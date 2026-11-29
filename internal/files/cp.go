@@ -36,9 +36,9 @@ func ValidateName(name string) error {
 		}
 	}
 	stem, _, _ := strings.Cut(name, ".")
-	stem = strings.ToUpper(stem)
+	stem = strings.ToUpper(strings.TrimRight(stem, " "))
 	switch stem {
-	case "CON", "PRN", "AUX", "NUL":
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
 		return fmt.Errorf("reserved filename %q", name)
 	}
 	if (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT")) && strings.Contains("123456789¹²³", stem[3:]) && utf8.RuneCountInString(stem[3:]) == 1 {
