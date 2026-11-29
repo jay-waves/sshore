@@ -106,6 +106,16 @@ func TestWindowsOpenSSH(t *testing.T) {
 	}) {
 		return
 	}
+	t.Run("program service relays redirected standard input", func(t *testing.T) {
+		args := append([]string{"go", host, "--ssh"}, sshOptions...)
+		args = append(args, "--", "findstr.exe", "/X", "/C:pipe marker")
+		cmd := command(args...)
+		cmd.Stdin = strings.NewReader("skip\r\npipe marker\r\n")
+		out, err := cmd.Output()
+		if err != nil || strings.TrimSpace(string(out)) != "pipe marker" {
+			t.Fatalf("remote redirected program: %v, stdout %q", err, out)
+		}
+	})
 	t.Run("deployed service rejects a release mismatch", func(t *testing.T) {
 		for _, operation := range []string{"shell", "cp-agent", "mount-agent", "forward-agent"} {
 			reply := raw(t, ctx, operation, "0.0.1", "new", "wrong-release")

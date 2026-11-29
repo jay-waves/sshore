@@ -241,9 +241,6 @@ func rootConsoleOptions(current options, command cliArguments) (*options, error)
 			noEscape: current.noEscape, session: cmp.Or(command.task.ref, command.operand(0))}
 		return next, resolveDetachedAttach(next, "")
 	}
-	if command.remoteCommand != "" {
-		return nil, usage("run sh HOST -- COMMAND from your shell")
-	}
 	next, err := shellOptions(command, selectedTask{})
 	if err != nil {
 		return nil, err

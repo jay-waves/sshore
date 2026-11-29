@@ -13,7 +13,7 @@ deploys a server from a release archive.
 | Command | Transport | Startup exchange |
 | --- | --- | --- |
 | `shell`, `start`, `attach` | The initiating client owns the SSH connection. Each attachment uses separate SSH TCP channels for control and terminal data. | An exec channel selects or creates the remote task. The daemon validates the version and data-channel token in the attach request. |
-| `sh HOST -- COMMAND` | One SSH exec channel. | SSH starts the command and returns its exit status. |
+| `go HOST -- PROGRAM` with standard streams | One SSH exec channel to the program service. | The service runs the program with the supplied arguments and returns its exit status. |
 | `copy` | One SSH exec channel carries SFTP for the entire batch. | The service returns the version and remote home, then SFTP negotiates its protocol. |
 | `mount` | One SSH exec channel carries a `StreamMux` with SFTP and optional notification streams. | The data stream returns the mount version, account identity and remote home before starting SFTP. |
 | `forward` | One SSH exec channel per connection attempt. A smux session carries one control stream and one stream per TCP connection or UDP sender. | The service reports readiness after opening the required remote listener. Reconnect attempts establish a new SSH connection. |

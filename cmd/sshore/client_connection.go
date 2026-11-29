@@ -300,6 +300,9 @@ func runClient(o options) (int, error) {
 			prune(&current)
 			return from, parentID
 		})
+		if o.redirectedPTY {
+			return code, err
+		}
 		if o.handoffDone != nil && pending == nil {
 			_ = o.handoffDone(context.Background(), err)
 			o.handoffDone = nil

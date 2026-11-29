@@ -18,6 +18,7 @@ import (
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
+	xterm "golang.org/x/term"
 )
 
 func run(args []string) (int, error) {
@@ -45,7 +46,7 @@ func run(args []string) (int, error) {
 		fmt.Println("sshore", version)
 		return 0, nil
 	case remoteServiceCommand:
-		return 0, runRemoteService(args)
+		return programResult(runRemoteService(args))
 	}
 
 	spec := cliCommands[command]
@@ -107,14 +108,24 @@ func runDetach(parsed cliArguments) (int, error) {
 }
 
 func runShell(parsed cliArguments) (int, error) {
-	if parsed.remoteCommand != "" {
-		return runSSHCommand(parsed)
-	}
 	o, err := shellOptions(parsed, selectedTask{})
 	if err != nil {
 		return 2, err
 	}
-	if parsed.command == "start" {
+	if len(o.argv) != 0 {
+		stdinTTY := xterm.IsTerminal(int(os.Stdin.Fd()))
+		wantPTY := parsed.terminalMode == "-tt" || parsed.terminalMode == "-t" && stdinTTY
+		if !wantPTY {
+			if o.pin || o.session != "" || o.noEscape {
+				return 2, usage("terminal options require a PTY; use -tt with redirected input")
+			}
+			if parsed.terminalMode == "-t" {
+				fmt.Fprintln(os.Stderr, "Pseudo-terminal will not be allocated because stdin is not a terminal.")
+			}
+			return runProgram(o)
+		}
+		o.redirectedPTY = !stdinTTY || !xterm.IsTerminal(int(os.Stdout.Fd()))
+	} else if parsed.command == "start" {
 		host := cleanText(o.host)
 		if o.local {
 			host = taskManagerLabel()
@@ -183,11 +194,6 @@ type exitStatusError interface {
 	ExitStatus() int
 }
 
-func runSSHCommand(parsed cliArguments) (int, error) {
-	connection := sshio.Options{Host: parsed.operands[0], Command: parsed.remoteCommand, Args: parsed.ssh, Confirm: confirmSSHHost, Secret: promptSSHSecret}
-	return runSSHProcess(connection)
-}
-
 func runSSHProcess(connection sshio.Options) (int, error) {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -251,6 +257,7 @@ func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
 }
 
 type options struct {
+	redirectedPTY    bool
 	hostInfo         hostInfo
 	hold             *clientTransport
 	fromTree         string

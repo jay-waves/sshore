@@ -24,6 +24,7 @@ const remoteServiceCommand = "service"
 const remoteServiceReady = byte(0)
 
 type remoteServiceRequest struct {
+	Argv      []string    `json:"argv,omitempty"`
 	Forward   *ports.Rule `json:"forward,omitempty"`
 	Release   string      `json:"release"`
 	Operation string      `json:"operation"`
@@ -228,7 +229,9 @@ func runRemoteService(args []string) error {
 	}
 	if req.Operation != "daemon-admin" {
 		if err := checkDeploymentAdmission(); err != nil {
-			_ = writeMessage(os.Stdout, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
+			if req.Operation != "program" {
+				_ = writeMessage(os.Stdout, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
+			}
 			return err
 		}
 	}

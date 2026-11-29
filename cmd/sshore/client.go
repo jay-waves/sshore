@@ -165,6 +165,59 @@ func readAttachmentEvents(ctx context.Context, control attachmentControl, termin
 	}()
 }
 
+// Redirected attachments forward bytes without the interactive command console.
+func relayRedirectedTerminal(ctx context.Context, control attachmentControl, terminal io.ReadWriter) (int, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	fd := int(os.Stdin.Fd())
+	if xterm.IsTerminal(fd) {
+		state, err := xterm.MakeRaw(fd)
+		if err != nil {
+			return 1, err
+		}
+		defer xterm.Restore(fd, state)
+	}
+	events := make(chan clientEvent, 32)
+	emit := func(event clientEvent) {
+		select {
+		case events <- event:
+		case <-ctx.Done():
+			if event.output != nil {
+				terminalReadBuffers.Put(event.output)
+			}
+		}
+	}
+	readAttachmentEvents(ctx, control, terminal, emit, nil)
+	go func() {
+		// PTYs have no stdin half-close. Leave the terminal attached on EOF.
+		_, _ = io.Copy(terminal, os.Stdin)
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return 1, ctx.Err()
+		case event := <-events:
+			switch {
+			case event.output != nil:
+				err := writeFull(os.Stdout, event.output[:event.outputLen])
+				terminalReadBuffers.Put(event.output)
+				if err != nil {
+					return 1, err
+				}
+			case event.err != nil:
+				return 1, event.err
+			case event.m != nil && event.m.Type == "exit":
+				if event.outputIncomplete {
+					return event.m.Code, fmt.Errorf("final terminal output was incomplete")
+				}
+				return event.m.Code, nil
+			case event.m != nil && event.m.Type == "fatal":
+				return 1, event.m.peerError("shell daemon")
+			}
+		}
+	}
+}
+
 // Learn the current shell name before saving approval metadata.
 func acceptSessionName(o *options, name string) error {
 	if o.session != "" && o.command != "attach" {
@@ -212,10 +265,12 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	// until the keyboard has stopped and terminal restoration has completed.
 	ctx, cancel := context.WithCancel(signalCtx)
 	defer cancel()
-	if !xterm.IsTerminal(int(os.Stdin.Fd())) || !xterm.IsTerminal(int(os.Stdout.Fd())) {
+	if !o.redirectedPTY && (!xterm.IsTerminal(int(os.Stdin.Fd())) || !xterm.IsTerminal(int(os.Stdout.Fd()))) {
 		return 1, fmt.Errorf("an interactive terminal is required")
 	}
-	term.ResetInputModes()
+	if !o.redirectedPTY {
+		term.ResetInputModes()
+	}
 	control, err := openClientTransportContext(ctx, &o, transports)
 	if err != nil {
 		return 1, fmt.Errorf("open shell connection: %w", err)
@@ -228,7 +283,10 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	defer terminalStream.Close()
 	cols, rows, err := xterm.GetSize(int(os.Stdout.Fd()))
 	if err != nil {
-		cols, rows = 80, 24
+		cols, rows, err = xterm.GetSize(int(os.Stdin.Fd()))
+		if err != nil {
+			cols, rows = 80, 24
+		}
 	}
 	termName := os.Getenv("TERM")
 	if termName == "" {
@@ -247,7 +305,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	if o.command == "sh" {
 		argv = o.argv
 	}
-	canApprove := (!o.local || o.hosted) && termName != "dumb"
+	canApprove := !o.redirectedPTY && (!o.local || o.hosted) && termName != "dumb"
 	request := message{
 		Type: "attach", SoftwareVersion: version, TreeKey: treeKey, Token: terminalToken,
 		SourceHost: sourceHost, MachineID: sourceMachine, Instance: o.instance, Action: action,
@@ -320,6 +378,14 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 				}
 			}
 		}()
+	}
+	if o.redirectedPTY {
+		code, err := relayRedirectedTerminal(ctx, control, terminalStream)
+		if err == nil {
+			terminalStateConfirmed, end.exit = true, true
+			return code, rememberShellExit(o)
+		}
+		return code, err
 	}
 	shellPID := m.PID
 
@@ -829,7 +895,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						console.stopEditor()
 						picker = startConsoleFilePicker(ctx, panel.directory, host, true, emit)
 					case "shell":
-						if command.remoteCommand != "" || command.task.scope != taskLocal || command.startupDirectory != "" || len(command.values) > 1 || len(command.values) == 1 && !command.has("--pin") {
+						if command.task.scope != taskLocal || command.startupDirectory != "" || len(command.values) > 1 || len(command.values) == 1 && !command.has("--pin") {
 							console.show("Usage: shell [--pin]")
 							break
 						}

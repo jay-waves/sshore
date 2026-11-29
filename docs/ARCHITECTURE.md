@@ -31,11 +31,11 @@ release and passes operation-specific arguments to the service handler.
 
 Linux and Windows 11 / Server 2025 or newer are core amd64 client and host platforms.
 Windows uses ConPTY for hosted shells.
-Each interactive task owns one terminal with one attachment at a time. `shell` and
-`new` follow the starting connection or parent unless pinned or explicitly detached.
-`new` reviews the launch in the client's full-screen console before attaching
-the terminal. With `-- PROGRAM` it starts the executable directly. Otherwise it
-opens a shell.
+Each interactive task owns one terminal with one attachment at a time. The
+starting connection or parent owns its lifetime unless pinned or explicitly detached.
+`sh` opens a managed shell. `go` opens the launch review when no program is supplied.
+An explicit program starts directly. By default it uses standard streams. `-t` or
+`-tt` selects a managed terminal according to the client's stdin.
 `Ctrl+B s` opens the [command console](approval.md#command-console).
 Use `pstree` to display the task tree.
 Enter a task ID in the console to attach. `Ctrl+B a` attaches the most recent
@@ -51,9 +51,9 @@ and [native PTY adapters](../internal/pty/).
 The [tmux manager](../internal/tmux/manager.go) owns live local and hosted sessions.
 On first attachment, [tmux startup](../internal/tmux/startup.go) uses the
 [shell package](../internal/shell/) to choose the executable and profile options,
-then starts and owns the PTY. `new -- PROGRAM` supplies an explicit argument vector.
-PowerShell startup embeds its [directory reporting script](../internal/shell/pwsh_directory.ps1).
-`sh HOST -- COMMAND` uses SSH exec with standard streams and no PTY.
+then starts and owns the PTY. `go -- PROGRAM` supplies an explicit argument vector.
+With standard streams, local `go` executes from the client. Remote `go` sends the argument
+vector to the [program service](../cmd/sshore/program.go) for direct execution.
 The account daemon supplies the working directory and environment and publishes task rows to bbolt.
 The initiating client owns SSH. The host daemon authenticates each incoming task stream.
 The daemon resolves selections by full task ID. The [terminal tree](../internal/tmux/tree.go) reserves input during attachment

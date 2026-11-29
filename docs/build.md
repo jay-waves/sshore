@@ -30,7 +30,7 @@ Start with these scenarios when reviewing a design change:
 | --- | --- |
 | Help, argument rejection, and recovery leave task state untouched | [CLI](../tests/integration/cli_test.go) |
 | Detach preserves shell state, attach resumes it, and shutdown ends it | [ConPTY](../tests/integration/client_windows_test.go) |
-| Confirming a launch preserves argument boundaries, including empty arguments | [Program lifecycle](../tests/integration/run_lifecycle_windows_test.go) |
+| Launching a program preserves argument boundaries, including empty arguments | [Program lifecycle](../tests/integration/run_lifecycle_windows_test.go) |
 | SSH trust, exact release matching, consent, and file integrity | [Linux OpenSSH](../tests/integration/openssh_linux_test.go), [Windows OpenSSH](../tests/integration/openssh_windows_test.go) |
 
 - `tests/integration/ssh_docker.sh` runs the Linux installer and the built

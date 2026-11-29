@@ -16,7 +16,7 @@ import (
 
 func serveRemoteRequest(req remoteServiceRequest) error {
 	if err := checkPeerVersion(req.Release, "client"); err != nil {
-		if req.Operation != "task-control" {
+		if req.Operation != "task-control" && req.Operation != "program" {
 			_ = writeMessage(os.Stdout, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
 		}
 		return err
@@ -26,6 +26,8 @@ func serveRemoteRequest(req remoteServiceRequest) error {
 		return serveDaemonAdmin(os.Stdin, os.Stdout, req.Mode == "reset")
 	case "task-control":
 		return serveTaskControl(req.Mode, taskQuery{Ref: req.Name, UID: req.Instance})
+	case "program":
+		return serveProgram(req)
 	case "shell":
 		return serveRemoteShell(req.Mode, req.Name, req.Instance, req.Directory)
 	case "cp-agent":

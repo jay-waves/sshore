@@ -46,6 +46,9 @@ type cliOption struct {
 // Canonical option definitions own the public command grammar.
 var cliOptions = map[string]cliOption{
 	"--lf":        {},
+	"-t":          {},
+	"-tt":         {},
+	"-T":          {},
 	"--udp":       {},
 	"-r":          {},
 	"--name":      {kind: cliText},
@@ -108,7 +111,7 @@ type cliArguments struct {
 	values           map[string]string
 	ssh              []string
 	argv             []string
-	remoteCommand    string
+	terminalMode     string
 }
 
 type taskScope uint8
@@ -275,19 +278,26 @@ func parseCLI(args []string, command string) (cliArguments, error) {
 			return a, usage("--no-login and --no-profile require starting the default shell")
 		}
 		a.argv = literalArgs
-	} else if command == "shell" && end >= 0 {
-		a.remoteCommand = strings.Join(literalArgs, " ")
-		if strings.TrimSpace(a.remoteCommand) == "" {
-			return a, usage("expected a command after --")
-		}
-		if len(a.operands) != 1 {
-			return a, usage("shell command execution requires one SSH host")
-		}
-		for _, flag := range []string{"--name", "--pin", "--no-login", "--no-profile", "--no-escape"} {
+		for _, flag := range []string{"-t", "-tt", "-T"} {
 			if a.has(flag) {
-				return a, usage("%s requires an interactive shell", flag)
+				if a.terminalMode != "" {
+					return a, usage("-t, -tt and -T are mutually exclusive")
+				}
+				a.terminalMode = flag
 			}
 		}
+		if a.terminalMode != "" && len(a.argv) == 0 {
+			return a, usage("PTY options require -- PROGRAM")
+		}
+		if len(a.argv) != 0 && a.terminalMode != "-t" && a.terminalMode != "-tt" {
+			for _, flag := range []string{"--pin", "--name", "--no-escape"} {
+				if a.has(flag) {
+					return a, usage("%s requires -t or -tt with -- PROGRAM", flag)
+				}
+			}
+		}
+	} else if command == "shell" && end >= 0 {
+		return a, usage("use sshore go [HOST] -- PROGRAM [ARG...] to run a program")
 	} else {
 		if slices.Contains(literalArgs, "") {
 			return a, usage("empty argument")
@@ -337,9 +347,6 @@ func parseCLI(args []string, command string) (cliArguments, error) {
 	case cliHostSelector:
 		return a, validateHostOperand(command, a.operand(0))
 	case cliStartupSelector:
-		if a.remoteCommand != "" {
-			return a, validateHostOperand(command, a.operand(0))
-		}
 		a.task, a.startupDirectory, err = parseStartupDestination(a.operand(0))
 	case cliAttachSelector:
 		a.task, err = parseAttachTarget(a.operand(0))
@@ -609,11 +616,9 @@ the intervals.
 			examples: "Measure latency to an SSH host\n  sshore ping work --count 20\n",
 		},
 		"shell": {
-			run: runShell, selector: cliStartupSelector, group: groupShell, summary: "Start a shell or execute a command over SSH", aliases: []string{"sh"},
+			run: runShell, selector: cliStartupSelector, group: groupShell, summary: "Open a managed shell", aliases: []string{"sh"},
 			ssh: true, max: 1, flags: strings.Fields(terminalStartupFlags),
 			help: `Usage: sshore shell [HOST[:[PATH]]] [--name NAME] [options] [--ssh SSH_OPTIONS...]
-
-       sshore shell HOST [--ssh SSH_OPTIONS...] -- COMMAND [ARG...]
 
 Alias: sh
 
@@ -621,30 +626,33 @@ Start a shell on this machine or an SSH host. A shell ends with its starting
 connection or parent shell unless started with --pin or explicitly detached.
 Opening a shell from an interactive session creates a child. Its parent waits for it to return.
 
-With -- COMMAND, join the words with spaces and execute once over SSH without
-a remote PTY or sshore installation. Standard streams and exit status pass through.
-
 ` + startupLocationHelp + shellStartupOptions + connectionOptions + shellConnectionHelp,
 			examples: "Open a remote shell\n  sshore sh work --name build\nOpen a local shell\n  sshore sh --name build\n",
 		},
 		"start": {
-			run: runShell, selector: cliStartupSelector, group: groupShell, summary: "Start a shell or program in a managed terminal", aliases: []string{"go"},
-			ssh: true, program: true, max: 1, flags: strings.Fields(terminalStartupFlags),
-			help: `Usage: sshore start [HOST[:[PATH]]] [--name NAME] [options] [--ssh SSH_OPTIONS...] [-- PROGRAM [ARG...]]
+			run: runShell, selector: cliStartupSelector, group: groupShell, summary: "Run a program or open the launch review", aliases: []string{"go"},
+			ssh: true, program: true, max: 1, flags: strings.Fields(terminalStartupFlags + " -t -tt -T"),
+			help: `Usage: sshore start [HOST[:[PATH]]] [--name NAME] [options] [-t | -tt | -T] [--ssh SSH_OPTIONS...] [-- PROGRAM [ARG...]]
 
 Alias: go
 
-Omit -- to open an interactive shell. The task ends with its starting connection
-or parent shell unless started with --pin or explicitly detached.
-The arguments after -- go directly to PROGRAM. Quote paths with spaces in
-your shell before invoking sshore.
-Review the launch in the full-screen prompt. Press Enter to start, e to edit
-the command line, or Esc to cancel.
+With -- PROGRAM, execute directly with separate standard streams and no PTY.
+Each argument is passed to PROGRAM. To use shell syntax, pass a shell explicitly.
+
+  -t     Use a managed PTY if standard input is a terminal
+  -tt    Use a managed PTY even with redirected standard input
+  -T     Disable PTY allocation (the default for explicit programs)
+
+--pin, --name and --no-escape apply to managed terminals. A managed task ends
+with its starting connection or parent unless pinned or explicitly detached.
+
+Omit -- PROGRAM to open the full-screen launch review. Press Enter to start
+the default shell, e to edit the command line, or Esc to cancel.
 Inside a managed session, the command returns the result of handing off the
 terminal. Control returns to the parent terminal when the child ends or detaches.
 
 ` + startupLocationHelp + shellStartupOptions + connectionOptions + shellConnectionHelp,
-			examples: "Open a shell\n  sshore start work\nKeep an editor running after disconnect\n  sshore start work:/srv/project --name editor --pin -- nvim .\n",
+			examples: "Run a program without a PTY\n  sshore go work -- make -j4\nUse shell syntax\n  sshore go work -- sh -c 'make && make test'\nKeep an editor running after disconnect\n  sshore go -t work:/srv/project --name editor --pin -- nvim .\n",
 		},
 		"attach": {
 			run: runTargetCommand, selector: cliAttachSelector, group: groupShell, summary: "Resume a detached session", aliases: []string{"a"},

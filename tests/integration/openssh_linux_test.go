@@ -72,8 +72,6 @@ func TestOpenSSH(t *testing.T) {
 Match final all
     Port 2222
     GSSAPIAuthentication yes
-Match command "printf forwarding-check"
-    RemoteForward 18889 localhost:18890
 `, filepath.Join(fixture, "identity"), filepath.Join(fixture, "known_hosts"))), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +104,7 @@ Match command "printf forwarding-check"
 			t.Fatal(err)
 		}
 		program := ".sshore/clients/" + string(id) + "/0.0.0/sshore"
-		return run(t, ctx, append([]string{"sh", host, "--", program}, args...)...)
+		return run(t, ctx, append([]string{"go", host, "--", program}, args...)...)
 	}
 	local := func(t *testing.T, ctx context.Context, args ...string) []byte {
 		t.Helper()
@@ -188,84 +186,6 @@ Match command "printf forwarding-check"
 		}
 	})
 
-	scenario("ssh trust and configuration", func(t *testing.T, ctx context.Context) {
-		if got := run(t, ctx, "sh", host, "--", "printf", "'<%s>'", "a b.txt"); got != "<a><b.txt>" {
-			t.Fatalf("SSH command did not join words: %q", got)
-		}
-		if got := run(t, ctx, "sh", host, "--", `printf '<%s>' "a b.txt"`); got != "<a b.txt>" {
-			t.Fatalf("SSH command did not preserve remote quoting: %q", got)
-		}
-		if got := run(t, ctx, "sh", "-p", "2222", "-i", filepath.Join(fixture, "identity"), host, "--", "printf", "'%s'", "'--help -- -p 1 -J jump -i literal'"); got != "--help -- -p 1 -J jump -i literal" {
-			t.Fatalf("exec changed the remote command text: %q", got)
-		}
-		wrongKey, err := os.ReadFile(filepath.Join(fixture, "identity.pub"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		knownHosts := filepath.Join(dir, "wrong-known-hosts")
-		if err := os.WriteFile(knownHosts, append([]byte("[127.0.0.1]:2222 "), wrongKey...), 0600); err != nil {
-			t.Fatal(err)
-		}
-		untrusted := exec.CommandContext(ctx, binary, "sh", host, "-F", config, "--ssh", "-o", "UserKnownHostsFile="+knownHosts,
-			"--", "printf unexpected")
-		if out, err := untrusted.CombinedOutput(); err == nil || !strings.Contains(string(out), "key mismatch") || strings.Contains(string(out), "unexpected") {
-			t.Fatalf("untrusted host: %s (%v)", out, err)
-		}
-		listener, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer listener.Close()
-		for _, args := range [][]string{
-			{"sh", host, "--", "printf forwarding-check"},
-			{"sh", host, "--ssh", "-L" + listener.Addr().String() + ":localhost:80", "-F", config, "--", "printf forwarding-check"},
-		} {
-			cmd := command(ctx, args...)
-			if len(args) > 4 {
-				cmd = exec.CommandContext(ctx, binary, args...)
-			}
-			var warning bytes.Buffer
-			cmd.Stderr = &warning
-			output, err := cmd.Output()
-			if err != nil || string(output) != "forwarding-check" || strings.Count(warning.String(), "WARNING: Ignoring SSH forwarding rules") != 1 {
-				t.Fatalf("ignored forwarding: stdout %q, stderr %q, error %v", output, warning.String(), err)
-			}
-		}
-	})
-	scenario("SSH verbosity reports the connection and authentication on stderr", func(t *testing.T, ctx context.Context) {
-		keyData, err := os.ReadFile(filepath.Join(fixture, "identity.pub"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		key, _, _, _, err := cryptossh.ParseAuthorizedKey(keyData)
-		if err != nil {
-			t.Fatal(err)
-		}
-		identity := key.Type() + " " + cryptossh.FingerprintSHA256(key)
-		var stderr bytes.Buffer
-		cmd := exec.CommandContext(ctx, binary, "sh", host, "--ssh", "-v", "-F", config, "--", "printf payload")
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil || string(out) != "payload" {
-			t.Fatalf("SSH stdout = %q, error = %v\n%s", out, err, &stderr)
-		}
-		for _, detail := range []string{
-			"Connecting to 127.0.0.1:2222", "Server host key verified",
-			"Negotiated kex=", "Authenticated using publickey " + identity,
-		} {
-			if !strings.Contains(stderr.String(), detail) {
-				t.Fatalf("missing %q in SSH diagnostics:\n%s", detail, &stderr)
-			}
-		}
-		stderr.Reset()
-		cmd = exec.CommandContext(ctx, binary, "sh", host, "-v", "-F", config,
-			"--ssh", "-o", "PubkeyAuthentication=no", "--", "printf unexpected")
-		cmd.Stderr = &stderr
-		if out, err := cmd.Output(); err == nil || len(out) != 0 ||
-			!strings.Contains(stderr.String(), "Negotiated kex=") || strings.Contains(stderr.String(), "Authenticated using") {
-			t.Fatalf("failed authentication: stdout %q, error %v\n%s", out, err, &stderr)
-		}
-	})
 	scenario("copy reports deployment and transfer progress and preserves destinations", func(t *testing.T, ctx context.Context) {
 		src, dst := filepath.Join(dir, "source"), filepath.Join(dir, "download")
 		const payload = "file from the client\n"
@@ -335,12 +255,12 @@ Match command "printf forwarding-check"
 				t.Fatal(err)
 			}
 		})
-		if got := run(t, ctx, "sh", host, "--", "cat integration-stdin"); got != stdinPayload {
+		if got := run(t, ctx, "go", host, "--", "sh", "-c", "cat integration-stdin"); got != stdinPayload {
 			t.Fatalf("streamed upload stored %d bytes, want %d", len(got), len(stdinPayload))
 		}
 		// Move the deployed binary aside without touching its state. A cached
 		// exec path must open SFTP to recover it and relay progress to the shell frontend.
-		run(t, ctx, "sh", host, "--", `for file in .sshore/clients/*/0.0.0/sshore; do mv "$file" "$file.fixture"; done`)
+		run(t, ctx, "go", host, "--", "sh", "-c", `for file in .sshore/clients/*/0.0.0/sshore; do mv "$file" "$file.fixture"; done`)
 		shell := command(ctx, "sh", host, "--name", "copy-recovery", "--no-profile")
 		runOpenSSHTerminal(t, ctx, shell, func(send func(string), wait terminalWait) {
 			wait("Deploy server 0.0.0 to "+host, true)
@@ -360,7 +280,7 @@ Match command "printf forwarding-check"
 		if out, err := command(ctx, "cp", src, remote).CombinedOutput(); err == nil || !strings.Contains(string(out), "already exists") {
 			t.Fatalf("copy over existing remote file: %v\n%s", err, out)
 		}
-		if got := run(t, ctx, "sh", host, "--", "cat integration-copy"); got != payload {
+		if got := run(t, ctx, "go", host, "--", "sh", "-c", "cat integration-copy"); got != payload {
 			t.Fatalf("upload changed the existing file: %q", got)
 		}
 
@@ -371,6 +291,97 @@ Match command "printf forwarding-check"
 			t.Fatalf("copy with a separately deployed release: %v\n%s", err, out)
 		}
 		requireFile(t, otherDownload, payload)
+	})
+
+	scenario("ssh trust and configuration", func(t *testing.T, ctx context.Context) {
+		cmd := command(ctx, "go", "-p", "2222", "-i", filepath.Join(fixture, "identity"), host, "--", "printf", "<%s>", "a b.txt", "", "--help")
+		if got, err := cmd.Output(); err != nil || string(got) != "<a b.txt><><--help>" {
+			t.Fatalf("program arguments: %q (%v)", got, err)
+		}
+		wrongKey, err := os.ReadFile(filepath.Join(fixture, "identity.pub"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		knownHosts := filepath.Join(dir, "wrong-known-hosts")
+		if err := os.WriteFile(knownHosts, append([]byte("[127.0.0.1]:2222 "), wrongKey...), 0600); err != nil {
+			t.Fatal(err)
+		}
+		untrusted := exec.CommandContext(ctx, binary, "go", host, "-F", config, "--ssh", "-o", "UserKnownHostsFile="+knownHosts,
+			"--", "printf", "unexpected")
+		if out, err := untrusted.CombinedOutput(); err == nil || !strings.Contains(string(out), "key mismatch") || strings.Contains(string(out), "unexpected") {
+			t.Fatalf("untrusted host: %s (%v)", out, err)
+		}
+		var warning bytes.Buffer
+		forwarding := exec.CommandContext(ctx, binary, "go", host, "--ssh", "-L18889:localhost:18890", "-F", config, "--", "printf", "forwarding-check")
+		forwarding.Stderr = &warning
+		output, err := forwarding.Output()
+		if err != nil || string(output) != "forwarding-check" || strings.Count(warning.String(), "WARNING: Ignoring SSH forwarding rules") != 1 {
+			t.Fatalf("ignored forwarding: stdout %q, stderr %q, error %v", output, warning.String(), err)
+		}
+	})
+	scenario("SSH verbosity reports the connection and authentication on stderr", func(t *testing.T, ctx context.Context) {
+		keyData, err := os.ReadFile(filepath.Join(fixture, "identity.pub"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, _, _, _, err := cryptossh.ParseAuthorizedKey(keyData)
+		if err != nil {
+			t.Fatal(err)
+		}
+		identity := key.Type() + " " + cryptossh.FingerprintSHA256(key)
+		var stderr bytes.Buffer
+		cmd := exec.CommandContext(ctx, binary, "go", host, "--ssh", "-v", "-F", config, "--", "printf", "payload")
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil || string(out) != "payload" {
+			t.Fatalf("SSH stdout = %q, error = %v\n%s", out, err, &stderr)
+		}
+		for _, detail := range []string{
+			"Connecting to 127.0.0.1:2222", "Server host key verified",
+			"Negotiated kex=", "Authenticated using publickey " + identity,
+		} {
+			if !strings.Contains(stderr.String(), detail) {
+				t.Fatalf("missing %q in SSH diagnostics:\n%s", detail, &stderr)
+			}
+		}
+		stderr.Reset()
+		cmd = exec.CommandContext(ctx, binary, "go", host, "-v", "-F", config,
+			"--ssh", "-o", "PubkeyAuthentication=no", "--", "printf", "unexpected")
+		cmd.Stderr = &stderr
+		if out, err := cmd.Output(); err == nil || len(out) != 0 ||
+			!strings.Contains(stderr.String(), "Negotiated kex=") || strings.Contains(stderr.String(), "Authenticated using") {
+			t.Fatalf("failed authentication: stdout %q, error %v\n%s", out, err, &stderr)
+		}
+	})
+	scenario("program streams and exit status are independent of PTY selection", func(t *testing.T, ctx context.Context) {
+		const script = `read -r line || exit 40
+if test -t 0; then printf 'pty=<%s>' "$line"; exit 0; fi
+if read -r extra; then exit 41; fi
+printf '<%s><%s><%s>' "$line" "$1" "$2"
+printf 'diagnostic' >&2
+exit 23`
+		for _, mode := range []string{"", "-T", "-t", "-tt"} {
+			args := []string{"go", host}
+			if mode != "" {
+				args = append(args, mode)
+			}
+			cmd := command(ctx, append(args, "--", "sh", "-c", script, "fixture", "a b.txt", "")...)
+			cmd.Stdin = strings.NewReader("stream input\n")
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if mode == "-tt" {
+				if err != nil || !strings.Contains(string(out), "pty=<stream input>") {
+					t.Fatalf("%s: stdout %q, stderr %q, exit %v", mode, out, &stderr, err)
+				}
+				continue
+			}
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 23 || string(out) != "<stream input><a b.txt><>" ||
+				!strings.HasSuffix(stderr.String(), "diagnostic") {
+				t.Fatalf("%q: stdout %q, stderr %q, exit %v", mode, out, &stderr, err)
+			}
+		}
 	})
 
 	scenario("upgrade reviews only the installed release and leaves the other release running", func(t *testing.T, ctx context.Context) {
@@ -475,7 +486,7 @@ Match command "printf forwarding-check"
 		}
 		requireFile(t, marker, "existing local history")
 		oldProgram := ".sshore/clients/*/0.0.0/sshore"
-		if output := run(t, ctx, "sh", host, "--", "for file in "+oldProgram+"; do \"$file\" list; done"); strings.Contains(output, name) {
+		if output := run(t, ctx, "go", host, "--", "sh", "-c", "for file in "+oldProgram+"; do \"$file\" list; done"); strings.Contains(output, name) {
 			t.Fatalf("old release task survived confirmed upgrade:\n%s", output)
 		}
 		// Reinstalling the same release can leave its detached remote task alone.
@@ -528,7 +539,7 @@ Match command "printf forwarding-check"
 			t.Fatal("copy did not use one local screen for both pickers")
 		}
 		for _, name := range names {
-			if got := run(t, ctx, "sh", host, "--", "cat "+name); got != name {
+			if got := run(t, ctx, "go", host, "--", "sh", "-c", "cat "+name); got != name {
 				t.Fatalf("uploaded %s content = %q", name, got)
 			}
 		}
@@ -554,7 +565,7 @@ Match command "printf forwarding-check"
 			t.Fatalf("copy to current directory: %v\n%s", err, out)
 		}
 		requireFile(t, filepath.Join(destination, "payload"), "tree")
-		run(t, ctx, "sh", host, "--", "printf second > default-copy-second")
+		run(t, ctx, "go", host, "--", "sh", "-c", "printf second > default-copy-second")
 		batch := t.TempDir()
 		cmd = command(ctx, "cp", host+":payload", host+":default-copy-second", ":")
 		cmd.Dir = batch
@@ -568,7 +579,7 @@ Match command "printf forwarding-check"
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("copy from current directory: %v\n%s", err, out)
 		}
-		if got := run(t, ctx, "sh", host, "--", "cat default-source-copy/lf-copy-tree/payload"); got != "tree" {
+		if got := run(t, ctx, "go", host, "--", "sh", "-c", "cat default-source-copy/lf-copy-tree/payload"); got != "tree" {
 			t.Fatalf("copied content = %q", got)
 		}
 		cmd = command(ctx, "cp", "--lf", ":", host+":")
@@ -584,7 +595,7 @@ Match command "printf forwarding-check"
 		if err != nil {
 			t.Fatalf("copy directory from LF: %v\n%s", err, transcript)
 		}
-		if got := run(t, ctx, "sh", host, "--", "cat payload lf-copy-tree/payload"); got != "treetree" {
+		if got := run(t, ctx, "go", host, "--", "sh", "-c", "cat payload lf-copy-tree/payload"); got != "treetree" {
 			t.Fatalf("copied content = %q", got)
 		}
 	})
@@ -673,7 +684,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		requireFile(t, log, "xdg-open "+folder+"\nxdg-open "+binaryPath+"\nxdg-open "+file+"\nxdg-open "+file+"\neditor "+file+"\npager "+file+"\n")
 	})
 	scenario("file browser operates on the selected remote path", func(t *testing.T, ctx context.Context) {
-		root := run(t, ctx, "sh", host, "--", `mkdir -p browser-demo && printf payload > browser-demo/marker && cd browser-demo && pwd`)
+		root := run(t, ctx, "go", host, "--", "sh", "-c", `mkdir -p browser-demo && printf payload > browser-demo/marker && cd browser-demo && pwd`)
 		root = strings.TrimSpace(root)
 		browse := func(key string, after func(func(string), terminalWait)) string {
 			cmd := command(ctx, "lf", host+":"+root, ":")
@@ -745,7 +756,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			wait("Copied")
 		})
 		requireFile(t, log, file+"\n")
-		if got := run(t, ctx, "sh", host, "--", "cat browser-upload"); got != "from here" {
+		if got := run(t, ctx, "go", host, "--", "sh", "-c", "cat browser-upload"); got != "from here" {
 			t.Fatalf("uploaded %q", got)
 		}
 	})
@@ -839,7 +850,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		}
 	})
 	scenario("console lf returns to the prompt or opens a shell in the selected remote directory", func(t *testing.T, ctx context.Context) {
-		home := run(t, ctx, "sh", host, "--", `printf '%s' "$HOME"; mkdir -p lf-console-parent/child`)
+		home := run(t, ctx, "go", host, "--", "sh", "-c", `printf '%s' "$HOME"; mkdir -p lf-console-parent/child`)
 		parent := home + "/lf-console-parent"
 		cmd := command(ctx, "sh", host+":"+parent, "--name", "lf-parent", "--no-profile")
 		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
@@ -863,7 +874,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		})
 	})
 	scenario("file routed through a shell requires consent", func(t *testing.T, ctx context.Context) {
-		run(t, ctx, "sh", host, "--", "printf 'approved content' > approval-source")
+		run(t, ctx, "go", host, "--", "sh", "-c", "printf 'approved content' > approval-source")
 		declined, approved := filepath.Join(dir, "declined"), filepath.Join(dir, "approved")
 		endpoint := host + ":approval"
 		cmd := command(ctx, "sh", host, "--name", strings.TrimPrefix(endpoint, host+":"), "--no-profile")
@@ -893,7 +904,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 
 	scenario("approved directory copies round trip through the selected roots", func(t *testing.T, ctx context.Context) {
 		dest := filepath.Join(t.TempDir(), "chosen")
-		run(t, ctx, "sh", host, "--", "mkdir -p tree-source/empty tree-target && printf payload > tree-source/file")
+		run(t, ctx, "go", host, "--", "sh", "-c", "mkdir -p tree-source/empty tree-target && printf payload > tree-source/file")
 		cmd := command(ctx, "sh", host, "--name", "tree-copy", "--no-profile")
 		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":tree-copy")
@@ -915,7 +926,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			wait("Connected " + host + ":tree-copy")
 			send("exit\n")
 		})
-		if got := run(t, ctx, "sh", host, "--", "test -d tree-target/chosen/empty && cat tree-target/chosen/file"); got != "payload" {
+		if got := run(t, ctx, "go", host, "--", "sh", "-c", "test -d tree-target/chosen/empty && cat tree-target/chosen/file"); got != "payload" {
 			t.Fatalf("uploaded tree content = %q", got)
 		}
 	})
@@ -981,7 +992,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			send("exit\n")
 			wait("Exited " + endpoint)
 		})
-		if got := run(t, ctx, "sh", host, "--", "cat approval-picker-source/origin-picker-file"); got != "from origin" {
+		if got := run(t, ctx, "go", host, "--", "sh", "-c", "cat approval-picker-source/origin-picker-file"); got != "from origin" {
 			t.Fatalf("uploaded content = %q", got)
 		}
 	})
@@ -1008,7 +1019,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		localPort := strconv.Itoa(probe.Addr().(*net.TCPAddr).Port)
 		probe.Close()
 		point := t.TempDir()
-		run(t, ctx, "sh", host, "--", "mkdir -p approval-lifecycle")
+		run(t, ctx, "go", host, "--", "sh", "-c", "mkdir -p approval-lifecycle")
 		quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'" }
 		parent := exec.CommandContext(ctx, binary, "sh", "--name", "approval-parent", "--no-profile", "--no-login")
 		runOpenSSHTerminal(t, ctx, parent, func(send func(string), wait terminalWait) {
@@ -1059,7 +1070,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		// End the requesting shell as well as its frontend before exercising fresh I/O.
 		// It may already have ended with the parent.
 		cleanup()
-		run(t, ctx, "sh", host, "--", `! kill -0 "$(cat approval-lifecycle/shell.pid)" 2>/dev/null`)
+		run(t, ctx, "go", host, "--", "sh", "-c", `! kill -0 "$(cat approval-lifecycle/shell.pid)" 2>/dev/null`)
 		inventory := string(local(t, ctx, "list"))
 		resourceID := func(detail string) string {
 			t.Helper()
@@ -1091,7 +1102,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			t.Fatalf("new forwarded connection after shell exit: %q (%v)", got, err)
 		}
 		local(t, ctx, "kill", forwardID)
-		run(t, ctx, "sh", host, "--", "printf independent > approval-lifecycle/after-exit")
+		run(t, ctx, "go", host, "--", "sh", "-c", "printf independent > approval-lifecycle/after-exit")
 		requireFile(t, filepath.Join(point, "after-exit"), "independent")
 	})
 
@@ -1480,9 +1491,12 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		port := strconv.Itoa(probe.Addr().(*net.TCPAddr).Port)
 		probe.Close()
 		// This dedicated fixture account may log in to its own OpenSSH server.
-		run(t, ctx, "sh", host, "--", `ssh-keygen -q -t ed25519 -N '' -f task-id-key && cat task-id-key.pub >> authorized_keys`)
+		run(t, ctx, "go", host, "--", "sh", "-c", `ssh-keygen -q -t ed25519 -N '' -f task-id-key && cat task-id-key.pub >> authorized_keys`)
 		run(t, ctx, "cp", host+":task-id-key.pub", filepath.Join(t.TempDir(), "public-key"))
-		out := remoteCLI(t, ctx, `forward 127.0.0.1:2222 :`+port+` --port 2222 --ssh -F none -i "$HOME/task-id-key" -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$HOME/task-id-hosts"`)
+		home := strings.TrimSpace(run(t, ctx, "go", host, "--", "printenv", "HOME"))
+		out := remoteCLI(t, ctx, "forward", "127.0.0.1:2222", ":"+port, "--port", "2222",
+			"--ssh", "-F", "none", "-i", filepath.Join(home, "task-id-key"),
+			"-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile="+filepath.Join(home, "task-id-hosts"))
 		_, description, _ := strings.Cut(out, "Started forward/")
 		name, _, _ := strings.Cut(description, ":")
 		if name == "" {
@@ -1525,7 +1539,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		return point
 	}
 	scenario("mount uses default paths without a terminal and LF browses", func(t *testing.T, ctx context.Context) {
-		run(t, ctx, "sh", host, "--", "printf mount-default > mount-default-marker")
+		run(t, ctx, "go", host, "--", "sh", "-c", "printf mount-default > mount-default-marker")
 		out := run(t, ctx, "mount", host+":", ":", "--read-only", "--verbose")
 		_, description, _ := strings.Cut(out, "Started mount/")
 		name, _, _ := strings.Cut(description, ":")
@@ -1558,7 +1572,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 	scenario("mount keeps open handles across replacement", func(t *testing.T, ctx context.Context) {
 		// An open handle keeps referring to the original file after the path is
 		// replaced. A new open of that path must see the replacement.
-		run(t, ctx, "sh", host, "--", "mkdir mount-source && printf original > mount-source/target")
+		run(t, ctx, "go", host, "--", "sh", "-c", "mkdir mount-source && printf original > mount-source/target")
 		point := mount(t, ctx, "mount-source")
 		target, replacement := filepath.Join(point, "target"), filepath.Join(point, "replacement")
 		old, err := os.Open(target)
@@ -1576,12 +1590,12 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			t.Fatalf("open handle followed the replacement: %q (%v)", got, err)
 		}
 		requireFile(t, target, "updated")
-		if got := run(t, ctx, "sh", host, "--", "cat mount-source/target"); got != "updated" {
+		if got := run(t, ctx, "go", host, "--", "sh", "-c", "cat mount-source/target"); got != "updated" {
 			t.Fatalf("mount did not publish the replacement: %q", got)
 		}
 	})
 	scenario("mount file writes append and truncate", func(t *testing.T, ctx context.Context) {
-		run(t, ctx, "sh", host, "--", "mkdir mount-io")
+		run(t, ctx, "go", host, "--", "sh", "-c", "mkdir mount-io")
 		point := mount(t, ctx, "mount-io")
 		file := filepath.Join(point, "payload")
 		checkData := func(want []byte) {
@@ -1616,12 +1630,12 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			t.Fatal(err)
 		}
 		want := fmt.Sprintf("%x", sha256.Sum256(data[:128<<10]))
-		if got := strings.Fields(run(t, ctx, "sh", host, "--", "sha256sum mount-io/payload")); len(got) != 2 || got[0] != want {
+		if got := strings.Fields(run(t, ctx, "go", host, "--", "sh", "-c", "sha256sum mount-io/payload")); len(got) != 2 || got[0] != want {
 			t.Fatalf("remote payload after truncate: %v, want SHA-256 %s", got, want)
 		}
 	})
 	scenario("mount creates lists renames and deletes directories", func(t *testing.T, ctx context.Context) {
-		run(t, ctx, "sh", host, "--", "mkdir mount-dirs")
+		run(t, ctx, "go", host, "--", "sh", "-c", "mkdir mount-dirs")
 		point := mount(t, ctx, "mount-dirs")
 		nested, renamed := filepath.Join(point, "nested"), filepath.Join(point, "renamed")
 		if err := os.Mkdir(nested, 0700); err != nil {
@@ -1637,7 +1651,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		if err != nil || len(entries) != 1 || entries[0].Name() != "renamed" || !entries[0].IsDir() {
 			t.Fatalf("mount directory after rename: %v (%v)", entries, err)
 		}
-		if got := run(t, ctx, "sh", host, "--", "cat mount-dirs/renamed/file"); got != "nested content" {
+		if got := run(t, ctx, "go", host, "--", "sh", "-c", "cat mount-dirs/renamed/file"); got != "nested content" {
 			t.Fatalf("remote renamed file: %q", got)
 		}
 		if err := os.Remove(filepath.Join(renamed, "file")); err != nil {
@@ -1646,10 +1660,10 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		if err := os.Remove(renamed); err != nil {
 			t.Fatal(err)
 		}
-		run(t, ctx, "sh", host, "--", "test -z \"$(ls -A mount-dirs)\"")
+		run(t, ctx, "go", host, "--", "sh", "-c", "test -z \"$(ls -A mount-dirs)\"")
 	})
 	scenario("mount observes remote changes and rejects escaping symlinks", func(t *testing.T, ctx context.Context) {
-		run(t, ctx, "sh", host, "--", "mkdir mount-remote && printf before > mount-remote/current && "+
+		run(t, ctx, "go", host, "--", "sh", "-c", "mkdir mount-remote && printf before > mount-remote/current && "+
 			"ln -s current mount-remote/inside && ln -s ../outside mount-remote/outside")
 		point := mount(t, ctx, "mount-remote")
 		inside := filepath.Join(point, "inside")
@@ -1657,7 +1671,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		if _, err := os.Readlink(filepath.Join(point, "outside")); !errors.Is(err, os.ErrPermission) {
 			t.Fatalf("read escaping symlink: %v, want permission denied", err)
 		}
-		run(t, ctx, "sh", host, "--", "printf after > mount-remote/new && mv mount-remote/new mount-remote/current")
+		run(t, ctx, "go", host, "--", "sh", "-c", "printf after > mount-remote/new && mv mount-remote/new mount-remote/current")
 		deadline := time.Now().Add(3 * time.Second)
 		for {
 			if got, err := os.ReadFile(inside); err == nil && string(got) == "after" {
@@ -1669,7 +1683,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		}
 	})
 	scenario("mount read only denies changes", func(t *testing.T, ctx context.Context) {
-		run(t, ctx, "sh", host, "--", "mkdir mount-ro && printf preserved > mount-ro/file")
+		run(t, ctx, "go", host, "--", "sh", "-c", "mkdir mount-ro && printf preserved > mount-ro/file")
 		point := mount(t, ctx, "mount-ro", "--read-only")
 		file := filepath.Join(point, "file")
 		requireFile(t, file, "preserved")
@@ -1692,11 +1706,9 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		const name = "program-inventory"
 		const argument = "private fixture argument"
 		cleanRemote(t, host+":"+name)
-		cmd := command(ctx, "start", host, "--name", name, "--", "/bin/sh", "-c",
+		cmd := command(ctx, "go", "-t", host, "--name", name, "--", "/bin/sh", "-c",
 			"read -r start; printf 'ARG=%s\\n' \"$1\"; read -r reply; exit 23", "fixture", argument)
 		out, err := runTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-			wait("[Esc] Cancel", true)
-			send("\r")
 			wait("Connected ")
 			beforeOutput := time.Now()
 			send("\n")

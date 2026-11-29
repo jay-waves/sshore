@@ -36,184 +36,106 @@ Managed remote shells require SSH TCP forwarding to loopback.
 See the [development notes](docs/ARCHITECTURE.md#terminal-and-mux-design-scope)
 for experimental Apple Silicon support.
 
-## ssh — Run remote commands and forward ports
+## Open a shell or run a program
 
-Use SSH host aliases from `ssh_config`.
+| To… | Run | PTY |
+| --- | --- | --- |
+| Open a shell | `sshore sh pi` | Yes |
+| Run a program in a script or pipeline | `sshore go pi -- make -j4` | No |
+| Run an interactive program | `sshore go -t pi -- vim notes.txt` | Yes, with terminal stdin |
 
-```sh
-sshore sh jay-waves@pi  # Log in as a specific SSH user.
-sshore sh pi -J jump    # Open a shell through a jump host.
-sshore forward pi:3000 :8080  # Reach the remote service on local port 8080.
-sshore ping pi                # Measure SSH latency.
-sshore fwd --udp pi:53 1053   # Forward a remote DNS service to local port 1053.
-```
+To resume a terminal later, detach before leaving or add `--pin` at launch
+to survive an unexpected disconnect. Reconnect with `sshore attach ID`.
 
-Run `sshore fwd :9090 ::9091` from an attached remote shell to request
-forwarding its port 9090 to port 9091 on the client. Use `sshore fwd 100 200 3000 ::`
-to request a batch that keeps the same port numbers. Approve the request on the client.
+Use `-tt` to allocate a PTY even with redirected stdin, or `-T` to explicitly
+disable it. See the [SSH channel map](docs/network.md#ssh-commands).
 
-### ssh-exec
-
-`sshore sh HOST -- COMMAND` joins the words after `--` for the remote shell.
-It runs without a remote PTY or sshore server.
+Omit `pi` to run locally. `go` passes each argument directly to the program.
+Omit the program to open the launch review. `start` and `go` are aliases for
+the same command.
 
 ```sh
-sshore sh pi -- uname -a
-sshore sh pi -- 'ls -l "a b.txt"'
+sshore go pi -- sh -c 'make && make test'
+sshore go pi -- bash -c 'diff <(sort before.txt) <(sort after.txt)'  # Bash process substitution
+sshore go -t pi -- vim 'meeting notes.txt'
+sshore sh pi -J jump
 ```
 
-### start — Start a shell or program in a terminal
-
-`sshore start HOST -- PROGRAM [ARG...]` preserves each argument and opens a
-launch review before starting the program in a PTY. `go` is an alias for
-`start`. Use `--pin` to keep the task running after disconnect.
+### Detach and reconnect
 
 ```sh
-sshore start pi -- vim 'a b.txt'  # Open one file whose name contains a space.
-sshore start pi --pin            # Open a shell that survives disconnect.
+sshore detach           # From the managed terminal you want to leave
+sshore list             # Find the task ID
+sshore attach 7b3a91    # Resume that task
 ```
 
-## mux — Start, detach and resume
+`Ctrl+B d` also detaches and keeps the task running. While a parent shell is
+alive, it owns reattachment to its child.
 
-`sshore detach` pins the current shell until it exits and returns you to its
-parent shell. If there is no parent shell, it opens the sshore command prompt
-(`sshore>`). You can also open the command prompt from an active shell with
-`Ctrl+B s`.
+Use `sshore pstree` to see task relationships and `sshore kill ID` to stop a
+task. Stopping a terminal can discard unsaved work. `Ctrl+B s` opens the
+[command console](docs/approval.md#command-console).
 
-```text
-$ sshore shell
-a1b2c3$ sshore shell
-7b3a91$ sshore detach
-a1b2c3$ sshore pstree
-local
-╰── * shell/a1b2c3  active
-    ╰── shell/7b3a91  detached
-
-a1b2c3$ exit
-sshore> exit
-$ sshore pstree
-local
-╰── shell/7b3a91  detached
-
-$ sshore shell
-e4f567$ sshore attach 7b3a91
-7b3a91$ sshore pstree
-local
-╰── shell/e4f567  waiting
-    ╰── * shell/7b3a91  active
-```
-
-While the original parent is alive, only it can reattach its child. Each tree
-has one foreground shell.
-
-### Resume a detached shell
+### Set up or check an SSH connection
 
 ```sh
-sshore attach              # Resume the most recently detached eligible local shell.
-sshore attach 7b3a91       # Resume a detached shell by task ID.
-sshore attach pi  # Match a known shell name first, then try the SSH host.
-sshore shell pi   # Start a new shell on the SSH host.
+sshore copy-id pi       # Install a configured public key for the remote account
+sshore ping pi          # Measure SSH latency
+sshore sh user@pi       # Connect as a specific user
 ```
 
-Use a task ID when a shell name is ambiguous.
+Host aliases come from `ssh_config`.
 
-### Find and manage tasks
-
-Run `sshore list` and `sshore pstree` for task details.
-Use `sshore kill ID` or `sshore kill NAME` to stop a shell, mount or forward.
-Killing a shell can discard unsaved work.
-
-## copy-id — Install an SSH public key for remote login
-
-Run `sshore copy-id pi` to add a configured public key to the remote
-account's `~/.ssh/authorized_keys`. Existing entries keep their restrictions.
-
-## scp (+lrzsz) — Transfer files from either end of an SSH session
+## Copy files or mount a directory
 
 ```sh
-sshore cp report.zip pi:/tmp/           # Upload a file.
-sshore cp pi:/tmp/report.zip ./         # Download a file.
-sshore cp -r ./project pi:/tmp/         # Upload a directory tree.
-sshore cp --lf : pi:                   # Pick both paths.
-sshore cp report.zip ::               # Send to the client from an attached shell.
-```
-
-A bare path belongs to the machine running the command. Use `:` for an
-explicit local endpoint and `[IPv6]:PATH` for an IPv6 host.
-An empty local path uses the current directory
-and an empty SSH path uses the remote home. Add `--lf` to pick omitted paths.
-Recursive copy includes empty directories, rejects symbolic links, and keeps
-existing files. `::` refers to the attached client and requests its approval.
-On Windows, use `C:\dir\file` or `:C:/dir/file` for a local drive path.
-
-## sftp (+fuse) — Mount a remote directory locally
-
-```sh
+sshore cp report.zip pi:/tmp/            # Upload a file
+sshore cp pi:/tmp/report.zip ./          # Download a file
+sshore cp -r ./project pi:/tmp/          # Upload a directory tree
+sshore cp report.zip ::                  # Send a file to the attached client
 sshore mount pi:/srv/project : --read-only
 sshore mount winhost:E:/project :
-sshore mount pi: :
-sshore mount --lf pi: :
 ```
 
-An empty remote path mounts the remote home and an empty local mountpoint
-allocates one automatically. Add `--lf` to pick omitted paths. Use `:` to
-keep automatic mountpoint allocation with `--lf`.
+`:` selects the local machine. In copy commands an empty path selects the local
+working directory or the remote home. For mounts, `HOST:` selects the remote
+home and `:` allocates a local mountpoint. `::` selects the attached client and
+requests its approval. Add `--lf` to pick paths.
 
-Windows hosts serve directories on NTFS and ReFS volumes; other filesystems are rejected.
-Mounts require FUSE on Linux, [WinFsp](https://winfsp.dev/) on Windows, or
-the [macFUSE](https://macfuse.github.io/) kernel extension on experimental
-macOS builds. Use `sshore kill ID` to unmount.
-
-## TUI
-
-### `lf` — Browse files
+Recursive copy includes empty directories, skips overwriting existing files,
+and rejects symbolic links. Use `[IPv6]:PATH` for an IPv6 host and `:C:/dir/file`
+for an explicit local Windows drive path. Use `-` to stream a file.
 
 ```sh
-sshore lf                      # Browse the local current directory
-sshore lf work                 # Browse the remote home directory
-sshore lf : pi:                # Browse locally with copy and mount enabled
-sshore lf work:/srv/project :  # Browse remotely with copy and mount enabled
+gzip -c report.txt | sshore cp - pi:/tmp/report.txt.gz
 ```
 
-| Key | Action |
-| --- | --- |
-| `o` | Open a local file or directory in the system default app |
-| `e` / `i` | Edit or view local text with `$EDITOR` / `$PAGER` |
-| `l` | Enter a directory or open a local file |
-| `y` | Copy the selected path |
-| `s` | Open a shell |
-| `c` / `m` | Copy / mount when both endpoints are set |
-| `q` | Quit |
+Mounts use FUSE on Linux, [WinFsp](https://winfsp.dev/) on Windows, or
+[macFUSE](https://macfuse.github.io/) on experimental macOS builds. Windows
+hosts serve NTFS and ReFS directories. Use `sshore kill ID` to unmount.
 
-Press `Enter` to confirm a path in the copy or mount picker.
-System open uses `xdg-open` on Linux, `open` on macOS, and `ShellExecute` on Windows.
-
-### `lp` — Browse TCP and UDP ports
+## Forward a port
 
 ```sh
-sshore lp          # List local ports
-sshore lp work     # List remote ports
-sshore lp work: :  # Select a remote service and listen locally
-sshore lp : work:  # Select a local service and listen remotely
+sshore forward pi:3000 :8080       # Reach the remote service on local port 8080
+sshore fwd --udp pi:53 1053         # Forward DNS to local port 1053
+sshore fwd :9090 ::9091             # From an attached shell, request a client-side listener
+sshore fwd 100 200 3000 ::          # Request matching client ports in one batch
 ```
 
-Use `/` to filter, `r` to refresh, `s` to sort by port or process, `y` to copy
-the selected address, and `q` to quit. With two endpoints, `Enter` chooses
-the listening port. Some process names may require administrator privileges.
+Approve requests for `::` on the client.
 
-## Advanced usage
+## Browse files and ports
 
-- Use `-J` to connect through a jump host, as in
-  `sshore start pi -J jump -- nvim`.
-- Use `-` to pipe a single file over SSH. Upload to a new remote filename with
-  `gzip -c report.txt | sshore cp - pi:/tmp/report.txt.gz`, or download with
-  `sshore cp pi:/tmp/report.txt.gz - | gzip -dc`.
-- The terminal supports OSC 52 passthrough. Both browsers use OSC 52 for `y`.
-- `Ctrl+B` shortcuts:
-  - `Ctrl+B c` opens a nested shell.
-  - `Ctrl+B d` pins and detaches the current shell.
-  - `Ctrl+B s` or `Ctrl+B :` opens the command prompt.
-  - `Ctrl+B r` redraws the terminal.
+```sh
+sshore lf                         # Browse the local directory
+sshore lf pi:/srv/project :       # Browse remotely with copy and mount actions
+sshore lp pi                      # Browse remote TCP and UDP ports
+sshore lp pi: :                   # Select a remote port to forward locally
+```
+
+Press `y` to copy the selected path or address and `q` to quit. See the
+[browser controls](docs/approval.md#standalone-browsers) for more actions.
 
 ## Help and troubleshooting
 

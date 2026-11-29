@@ -43,15 +43,13 @@ func TestWindowsLaunchReview(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, "start", "--", "vim", "a b.txt")
+	cmd := exec.CommandContext(ctx, binary, "go")
 	out, err := runWindowsTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 		wait(hostname)
-		wait("╰── vim")
-		wait(`╰── "a b.txt"`)
 		wait("[Esc] Cancel", true)
 		send("\x1b[A")
 		send("e")
-		wait(`Command> vim "a b.txt"`, true)
+		wait("Command>", true)
 		send("\x01\x0b" + `vim "unclosed` + "\r")
 		wait("Close double quotes")
 		wait("Command>", true)
@@ -109,6 +107,14 @@ func TestWindowsProgramArguments(t *testing.T) {
 			t.Fatalf("default shell: %v\n%s", err, out)
 		}
 	})
+	t.Run("default launch works with redirected streams and preserves arguments", func(t *testing.T) {
+		cmd := command("go", "--", filepath.Join(dir, "vim.exe"), "a b.txt", "")
+		out, err := cmd.Output()
+		if err != nil || strings.TrimSpace(string(out)) != `PROGRAM_ARGS=["a b.txt",""]` {
+			t.Fatalf("direct program launch: %v, stdout %q", err, out)
+		}
+	})
+
 	for _, tc := range []struct {
 		name, program string
 		args          []string
@@ -120,13 +126,12 @@ func TestWindowsProgramArguments(t *testing.T) {
 		{"less spaced file", "less.exe", []string{"xxx yyy"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			args := append([]string{"start", "--", filepath.Join(dir, tc.program)}, tc.args...)
+			args := append([]string{"go", "-t", "--", filepath.Join(dir, tc.program)}, tc.args...)
 			want, err := json.Marshal(tc.args)
 			if err != nil {
 				t.Fatal(err)
 			}
 			out, err := runWindowsTerminal(t, ctx, command(args...), func(send func(string), wait terminalWait) {
-				confirmLaunch(send, wait)
 				wait("PROGRAM_ARGS=" + string(want))
 				wait("Now in: calling terminal")
 			})
@@ -173,10 +178,10 @@ func TestWindowsRunLifecycle(t *testing.T) {
 	t.Setenv("SSHORE_SOCKET", "")
 	ctx, command := windowsClient(t)
 	start := func() *exec.Cmd {
-		return command("start", "--name", "lifecycle", "--pin", "--", program, "-test.run=^TestWindowsRunFixture$", "--", "fixture-args", "", "space value", `quote"value`, `back\slash`, "--ssh", "--")
+		return command("go", "-t", "--name", "lifecycle", "--pin", "--", program, "-test.run=^TestWindowsRunFixture$", "--", "fixture-args", "", "space value", `quote"value`, `back\slash`, "--ssh", "--")
 	}
 	missing := filepath.Join(t.TempDir(), "missing.exe")
-	out, err := runWindowsTerminal(t, ctx, command("start", "--name", "lifecycle", "--", missing), confirmLaunch)
+	out, err := runWindowsTerminal(t, ctx, command("go", "-t", "--name", "lifecycle", "--", missing), func(func(string), terminalWait) {})
 	if err == nil {
 		t.Fatalf("missing executable succeeded:\n%s", out)
 	}
@@ -184,7 +189,6 @@ func TestWindowsRunLifecycle(t *testing.T) {
 		t.Fatalf("failed launch left a task registered:\n%s", tree)
 	}
 	out, err = runWindowsTerminal(t, ctx, start(), func(send func(string), wait terminalWait) {
-		confirmLaunch(send, wait)
 		wait("Connected :lifecycle")
 		send("\x02d")
 		wait("Detached from :lifecycle")
