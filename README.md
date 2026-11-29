@@ -42,10 +42,8 @@ for experimental Apple Silicon support.
 | --- | --- | --- |
 | Open a shell | `sshore sh pi` | Yes |
 | Run a program in a script or pipeline | `sshore go pi -- make -j4` | No |
+| Use Bash process substitution | `sshore go pi -- bash -c 'diff <(sort before.txt) <(sort after.txt)'` | No |
 | Run an interactive program | `sshore go -t pi -- vim notes.txt` | Yes, with terminal stdin |
-
-To resume a terminal later, detach before leaving or add `--pin` at launch
-to survive an unexpected disconnect. Reconnect with `sshore attach ID`.
 
 Use `-tt` to allocate a PTY even with redirected stdin, or `-T` to explicitly
 disable it. See the [SSH channel map](docs/network.md#ssh-commands).
@@ -55,18 +53,21 @@ Omit the program to open the launch review. `start` and `go` are aliases for
 the same command.
 
 ```sh
-sshore go pi -- sh -c 'make && make test'
-sshore go pi -- bash -c 'diff <(sort before.txt) <(sort after.txt)'  # Bash process substitution
-sshore go -t pi -- vim 'meeting notes.txt'
-sshore sh pi -J jump
+sshore sh            # Open a local shell
+sshore sh pi -J jump # Open a remote shell through a jump host
 ```
 
 ### Detach and reconnect
+
+To resume a terminal later, detach before leaving or add `--pin` at launch
+to survive an unexpected disconnect. Reconnect with `sshore attach ID`.
 
 ```sh
 sshore detach           # From the managed terminal you want to leave
 sshore list             # Find the task ID
 sshore attach 7b3a91    # Resume that task
+
+sshore sh pi --pin   # Keep the remote shell after disconnect
 ```
 
 `Ctrl+B d` also detaches and keeps the task running. While a parent shell is
@@ -127,12 +128,30 @@ Approve requests for `::` on the client.
 
 ## Browse files and ports
 
+Run `sshore lf pi` to browse files or `sshore lp pi` to browse ports.
+To act on a selection, give the browser two endpoints. The first tells it
+where to look. The second tells it where to copy, mount, or listen.
+
+### Mount a remote directory on your computer
+
+From your computer, run `sshore lf pi:/srv/project :`. Highlight a directory
+and press `m` to mount it locally.
+
+If you are already inside an attached shell on `pi`, run:
+
 ```sh
-sshore lf                         # Browse the local directory
-sshore lf pi:/srv/project :       # Browse remotely with copy and mount actions
-sshore lp pi                      # Browse remote TCP and UDP ports
-sshore lp pi: :                   # Select a remote port to forward locally
+sshore lf : ::
 ```
+
+Here `:` browses the current directory on `pi`, and `::` points back to the
+client you attached from. Highlight a directory and press `m`, then approve
+the request and choose a mountpoint on the client.
+
+### Forward a port to your computer
+
+From your computer, run `sshore lp pi: :`. From an attached shell on `pi`,
+run `sshore lp : ::`. Select a listener and press `Enter` to choose the
+client-side port. Requests to `::` require approval on the client.
 
 Press `y` to copy the selected path or address and `q` to quit. See the
 [browser controls](docs/approval.md#standalone-browsers) for more actions.
