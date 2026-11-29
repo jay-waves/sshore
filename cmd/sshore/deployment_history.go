@@ -27,7 +27,8 @@ type deploymentEndpoint struct {
 	Host, Directory, Home string
 	Destination           deploymentDestination
 	SSH                   []string
-	Review                bool `json:",omitempty"`
+	CheckedClient         string `json:",omitempty"`
+	Review                bool   `json:",omitempty"`
 }
 
 // Deployment records are account-scoped across releases and state directories.
@@ -74,7 +75,7 @@ func (e deploymentEndpoint) cached() (entry deploymentEndpoint, err error) {
 	return entry, err
 }
 
-func (e deploymentEndpoint) remember(home string, review bool) error {
+func (e deploymentEndpoint) remember(home, clientID string, review bool) error {
 	key, err := json.Marshal(e.Destination)
 	if err != nil {
 		return err
@@ -91,6 +92,7 @@ func (e deploymentEndpoint) remember(home string, review bool) error {
 		if previous.Review && !review {
 			e = previous
 		}
+		e.CheckedClient = clientID
 		e.Home, e.Review = home, review || e.Review
 		data, err := marshalBoundedStateJSON("deployment endpoint", e, maxDeploymentRecordBytes)
 		if err != nil {

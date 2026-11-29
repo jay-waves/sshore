@@ -77,9 +77,9 @@ func (e deploymentEndpoint) openService(ctx context.Context, client *sshio.Clien
 	var previous string
 	var launchErr error
 	var pending *launchDiagnostics
-	if cached.Home != "" {
+	if cached.Home != "" && cached.CheckedClient == id {
 		if review && (!cached.Review || !e.sameRoute(cached)) {
-			if err := e.remember(cached.Home, true); err != nil {
+			if err := e.remember(cached.Home, id, true); err != nil {
 				return nil, err
 			}
 		}
@@ -141,7 +141,7 @@ func (e deploymentEndpoint) openService(ctx context.Context, client *sshio.Clien
 		return nil, launchErr
 	}
 	if install {
-		if err := e.remember(resolved, review); err != nil {
+		if err := e.remember(resolved, id, review); err != nil {
 			return nil, err
 		}
 	}

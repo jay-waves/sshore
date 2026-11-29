@@ -75,17 +75,13 @@ func Prepare(ctx context.Context, client *sshio.Client, id, version, releaseBase
 	if err != nil {
 		return "", false, err
 	}
+	if !exists && !install {
+		return "", false, ErrMissing
+	}
+	if err := checkDeployment(ctx, client, platform, home, relative, !exists); err != nil {
+		return "", false, err
+	}
 	if !exists {
-		if !install {
-			return "", false, ErrMissing
-		}
-		dir := home
-		for part := range strings.SplitSeq(path.Dir(relative), "/") {
-			dir = path.Join(dir, part)
-			if err := ensureDeploymentDirectory(ftp, dir, platform.os == "windows"); err != nil {
-				return "", false, err
-			}
-		}
 		marker := path.Join(path.Dir(destination), ResetMarker)
 		if err := ftp.RemoveFile(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return "", false, err
@@ -98,6 +94,9 @@ func Prepare(ctx context.Context, client *sshio.Client, id, version, releaseBase
 		if err := track(size, source, func(reader io.Reader) error {
 			return uploadDeployment(ftp, reader, destination, platform.os == "windows")
 		}); err != nil {
+			return "", false, err
+		}
+		if err := checkDeployment(ctx, client, platform, home, relative, false); err != nil {
 			return "", false, err
 		}
 		return home, true, nil
@@ -136,25 +135,6 @@ func Command(home, id, version, command string) (string, error) {
 		binary = shell.QuotePOSIX(path.Join(home, binary))
 	}
 	return binary + " " + command, nil
-}
-
-func ensureDeploymentDirectory(ftp *sftp.Client, dir string, windows bool) error {
-	info, err := ftp.LStat(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		// Another first connection may create the same directory.
-		createErr := ftp.Mkdir(dir, 0700)
-		info, err = ftp.LStat(dir)
-		if err != nil && createErr != nil {
-			return createErr
-		}
-	}
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || !windows && info.Mode().Perm()&0077 != 0 {
-		return fmt.Errorf("deployment directory is not private: %s", dir)
-	}
-	return nil
 }
 
 func deploymentExists(ftp *sftp.Client, name string) (bool, error) {
