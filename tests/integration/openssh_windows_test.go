@@ -29,6 +29,10 @@ func TestWindowsOpenSSH(t *testing.T) {
 	const endpoint = host + ":ci-shell"
 	sshOptions := []string{"-F", "none", "-p", "22222", "-l", "sshore-fixture", "-i", key,
 		"-o", "IdentitiesOnly=yes", "-o", "UserKnownHostsFile=" + hosts, "-o", "StrictHostKeyChecking=yes"}
+	fixtureSSH := func(ctx context.Context, remote string) *exec.Cmd {
+		args := append([]string{"-o", "BatchMode=yes"}, sshOptions...)
+		return exec.CommandContext(ctx, "ssh.exe", append(args, host, remote)...)
+	}
 	raw := func(t *testing.T, ctx context.Context, operation, release, mode, name string) (reply struct {
 		Type            string `json:"type"`
 		Error           string `json:"error"`
@@ -49,10 +53,8 @@ func TestWindowsOpenSSH(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		args := append(append([]string{"-o", "BatchMode=yes"}, sshOptions...), host,
-			`.\.sshore\clients\`+string(id)+`\0.0.0\sshore.exe service`)
 		var diagnostic strings.Builder
-		probe := exec.CommandContext(ctx, "ssh.exe", args...)
+		probe := fixtureSSH(ctx, `.\.sshore\clients\`+string(id)+`\0.0.0\sshore.exe service`)
 		probe.Stdin = strings.NewReader(string(request) + "\n")
 		probe.Stderr = &diagnostic
 		out, runErr := probe.Output()
@@ -166,9 +168,9 @@ func TestWindowsOpenSSH(t *testing.T) {
 			t.Fatal(err)
 		}
 		dir := `.\.sshore\clients\` + string(id) + `\0.0.0`
-		rawCommand := func(remote string) []byte {
-			args := append([]string{"sh", host, "--ssh"}, sshOptions...)
-			return windowsRun(t, command(append(args, "--", remote)...))
+		// Inspect the remote filesystem without deploying the server again.
+		rawCommand := func(remote string) {
+			windowsRun(t, fixtureSSH(ctx, remote))
 		}
 		state := dir + `\state\daemon\local.log`
 		rawCommand(`if not exist ` + state + ` exit /b 1`)
