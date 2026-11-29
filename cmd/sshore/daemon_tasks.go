@@ -334,13 +334,22 @@ func (s *daemonTasks) finishResource(t *daemonResourceTask) {
 	s.inventoryChanged(t.record.UID)
 }
 
+type taskStopRequest struct {
+	UID  string   `json:",omitempty"`
+	UIDs []string `json:",omitempty"`
+}
+
 func (s *daemonTasks) serveTaskStop(w http.ResponseWriter, r *http.Request) {
-	var request struct{ UID string }
+	var request taskStopRequest
 	if !readDaemonBody(w, r, &request) {
 		return
 	}
 	var reply resourceReply
-	if task := s.lookup(request.UID); task != nil {
+	if len(request.UIDs) != 0 && request.UID == "" {
+		reply = s.stopTaskBatch(request.UIDs)
+	} else if len(request.UIDs) != 0 {
+		reply.Error = "invalid task selection"
+	} else if task := s.lookup(request.UID); task != nil {
 		if err := task.stopTask(); err != nil {
 			reply.Error = err.Error()
 		}
@@ -348,6 +357,42 @@ func (s *daemonTasks) serveTaskStop(w http.ResponseWriter, r *http.Request) {
 		reply.Error = "task changed; refresh with sshore list"
 	}
 	_ = json.MarshalWrite(w, reply)
+}
+
+// Capture all registered identities under one lock. Stop operations release
+// registrations themselves, so they run after releasing the registry lock.
+func (s *daemonTasks) batchTasks(ids []string) ([]daemonTask, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tasks := make([]daemonTask, len(ids))
+	for i, id := range ids {
+		task := s.entries[id]
+		if !validTaskUID(id) || task == nil {
+			return nil, fmt.Errorf("task %s changed; refresh with sshore list", cleanText(id))
+		}
+		tasks[i] = task
+	}
+	return tasks, nil
+}
+
+func (s *daemonTasks) stopTaskBatch(ids []string) resourceReply {
+	tasks, err := s.batchTasks(ids)
+	if err != nil {
+		return resourceReply{Error: err.Error()}
+	}
+	failures := make([]string, len(tasks))
+	seen := make(map[string]bool, len(tasks))
+	for i, task := range tasks {
+		id := ids[i]
+		if seen[id] || s.lookup(id) != task {
+			continue
+		}
+		seen[id] = true
+		if err := task.stopTask(); err != nil && s.lookup(id) == task {
+			failures[i] = err.Error()
+		}
+	}
+	return resourceReply{Failures: failures}
 }
 
 func (s *daemonTasks) confirmedResourceLocked(change resourceMutation, id string) *daemonResourceTask {

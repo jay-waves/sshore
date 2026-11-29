@@ -47,6 +47,7 @@ func TestCLI(t *testing.T) {
 		{"cannot attach a typed selector", []string{"attach", "forward/485bad"}, 2, "attach expects a task ID, name or host"},
 		{"cannot attach a scoped selector", []string{"attach", "work:485bad"}, 2, "invalid host"},
 		{"cannot kill a scoped selector", []string{"kill", "work:485bad"}, 2, "kill requires"},
+		{"kill batch validates every selector before reading task state", []string{"kill", "known-name", "work:485bad"}, 2, "kill requires"},
 		{"creation name cannot be an ID", []string{"shell", "work", "--name", "db"}, 2, "reserved for task IDs"},
 		{"old shell name syntax is rejected", []string{"shell", "work:editor"}, 2, "use --name for a task name"},
 		{"go uses the same launch review as start", []string{"go"}, 2, "start requires an interactive terminal"},

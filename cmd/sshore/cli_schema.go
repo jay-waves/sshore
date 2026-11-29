@@ -112,6 +112,7 @@ type cliArguments struct {
 	ssh              []string
 	argv             []string
 	terminalMode     string
+	killTargets      []taskSelector
 }
 
 type taskScope uint8
@@ -351,7 +352,7 @@ func parseCLI(args []string, command string) (cliArguments, error) {
 	case cliAttachSelector:
 		a.task, err = parseAttachTarget(a.operand(0))
 	case cliKillSelector:
-		a.task, err = parseKillTarget(a)
+		err = parseKillTargets(&a)
 	}
 	if err == nil && a.task.scope == taskLocal && (len(a.ssh) != 0) && spec.selector != cliNoSelector {
 		err = usage("local tasks do not accept SSH options")
@@ -453,21 +454,33 @@ func parseAttachTarget(ref string) (taskSelector, error) {
 	return target, nil
 }
 
-func parseKillTarget(a cliArguments) (taskSelector, error) {
+func parseKillTargets(a *cliArguments) error {
 	if a.has("--all") {
-		return parseTaskAccount(a.operand(0))
+		if len(a.operands) > 1 {
+			return usage("unexpected argument: %s", a.operands[1])
+		}
+		var err error
+		a.task, err = parseTaskAccount(a.operand(0))
+		return err
 	}
 	if a.has("--reset") {
-		return taskSelector{}, usage("--reset requires --all")
+		return usage("--reset requires --all")
 	}
-	ref := a.operand(0)
-	if id := taskIDOperand(ref); id != "" {
-		return taskSelector{scope: taskKnown, ref: id}, nil
+	if len(a.operands) == 0 {
+		return usage("kill requires a task ID or name; use kill HOST --all for a remote account")
 	}
-	if validAlias(ref) == nil {
-		return taskSelector{scope: taskKnown, name: ref}, nil
+	for _, ref := range a.operands {
+		switch id := taskIDOperand(ref); {
+		case id != "":
+			a.killTargets = append(a.killTargets, taskSelector{scope: taskKnown, ref: id})
+		case validAlias(ref) == nil:
+			a.killTargets = append(a.killTargets, taskSelector{scope: taskKnown, name: ref})
+		default:
+			return usage("kill requires a task ID or name; use kill HOST --all for a remote account")
+		}
 	}
-	return taskSelector{}, usage("kill requires a task ID or name; use kill HOST --all for a remote account")
+	a.task = a.killTargets[0]
+	return nil
 }
 
 func parseTaskAccount(ref string) (taskSelector, error) {
@@ -698,13 +711,17 @@ the executable name. A forward's arrow points toward the target service.
 ` + inventoryStateHelp,
 		},
 		"kill": {
-			run: runTargetCommand, selector: cliKillSelector, group: groupTask, summary: "End a task or shut down the account daemon",
-			ssh: true, max: 1, flags: []string{"--all", "--reset"},
-			help: `Usage: sshore kill ID|NAME [--ssh SSH_OPTIONS...]
+			run: runTargetCommand, selector: cliKillSelector, group: groupTask, summary: "End tasks or shut down the account daemon",
+			ssh: true, max: -1, flags: []string{"--all", "--reset"},
+			help: `Usage: sshore kill ID|NAME [ID|NAME ...] [--ssh SSH_OPTIONS...]
        sshore kill [HOST] --all [--reset] [--ssh SSH_OPTIONS...]
 
 Select a known shell, mount or forward by its ID or name. An ambiguous name
-requires an ID. Stop resources listed under origin on the account that owns them.
+requires an ID. Batch targets must use the same account daemon. Every target is
+checked before stopping begins. Duplicate targets and tasks that exit during
+the batch are skipped. Stops are attempted in order and failures are reported
+afterward with a nonzero exit status. Stop resources listed under origin on
+the account that owns them.
 
 Effects:
   Shell     Kills the shell and its identified processes without confirmation.

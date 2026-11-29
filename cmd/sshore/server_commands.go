@@ -25,6 +25,7 @@ const remoteServiceReady = byte(0)
 
 type remoteServiceRequest struct {
 	Argv      []string    `json:"argv,omitempty"`
+	TaskIDs   []string    `json:"task_ids,omitempty"`
 	Forward   *ports.Rule `json:"forward,omitempty"`
 	Release   string      `json:"release"`
 	Operation string      `json:"operation"`

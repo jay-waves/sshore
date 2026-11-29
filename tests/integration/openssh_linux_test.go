@@ -1695,6 +1695,55 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		}
 		requireFile(t, file, "preserved")
 	})
+	scenario("kill validates the list and continues after a busy mount", func(t *testing.T, ctx context.Context) {
+		run(t, ctx, "go", host, "--", "sh", "-c", "mkdir batch-stop && printf data > batch-stop/file")
+		startMount := func() (name, point string) {
+			t.Helper()
+			point = t.TempDir()
+			out := run(t, ctx, "mount", host+":batch-stop", ":"+point)
+			_, details, _ := strings.Cut(out, "Started mount/")
+			name, _, _ = strings.Cut(details, ":")
+			if name == "" {
+				t.Fatalf("missing mount name: %s", out)
+			}
+			t.Cleanup(func() {
+				cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = exec.CommandContext(cleanup, binary, "kill", name).Run()
+			})
+			return name, point
+		}
+		busy, busyPoint := startMount()
+		free, freePoint := startMount()
+		holder, err := os.Open(filepath.Join(busyPoint, "file"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer holder.Close()
+
+		if out, err := exec.CommandContext(ctx, binary, "kill", free, "missing-batch-task").CombinedOutput(); err == nil ||
+			!strings.Contains(string(out), "missing-batch-task") {
+			t.Fatalf("unknown batch target: %v\n%s", err, out)
+		}
+		requireFile(t, filepath.Join(freePoint, "file"), "data")
+
+		if out, err := exec.CommandContext(ctx, binary, "kill", busy, free).CombinedOutput(); err == nil ||
+			!strings.Contains(string(out), busy) || !strings.Contains(string(out), "Ended "+free) {
+			t.Fatalf("partial batch outcome: %v\n%s", err, out)
+		}
+		requireFile(t, filepath.Join(busyPoint, "file"), "data")
+		if _, err := os.Stat(filepath.Join(freePoint, "file")); !os.IsNotExist(err) {
+			t.Fatalf("second mount should have been stopped: %v", err)
+		}
+		if err := holder.Close(); err != nil {
+			t.Fatal(err)
+		}
+		out := local(t, ctx, "kill", busy, busy)
+		if strings.Count(string(out), "Ended "+busy) != 1 {
+			t.Fatalf("duplicate target should be stopped once:\n%s", out)
+		}
+	})
+
 	cleanRemote := func(t *testing.T, endpoint string) {
 		t.Cleanup(func() {
 			cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1702,6 +1751,27 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			_ = exec.CommandContext(cleanup, binary, append([]string{"kill", strings.TrimPrefix(endpoint, host+":")}, ssh...)...).Run()
 		})
 	}
+	scenario("kill stops multiple shells through their saved account route", func(t *testing.T, ctx context.Context) {
+		names := []string{"kill-batch-first", "kill-batch-second"}
+		for _, name := range names {
+			cleanRemote(t, host+":"+name)
+			runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", name, "--no-profile"), func(send func(string), wait terminalWait) {
+				wait("Connected " + host + ":" + name)
+				send("\x02d")
+				wait("Detached from " + host + ":" + name)
+			})
+		}
+		out := local(t, ctx, "kill", names[0], names[1])
+		for _, name := range names {
+			if !strings.Contains(string(out), "Ended "+name) {
+				t.Fatalf("missing result for %s:\n%s", name, out)
+			}
+		}
+		if tree := string(local(t, ctx, "pstree")); strings.Contains(tree, names[0]) || strings.Contains(tree, names[1]) {
+			t.Fatalf("ended remote shells remained visible:\n%s", tree)
+		}
+	})
+
 	scenario("remote program exit and cached inventory", func(t *testing.T, ctx context.Context) {
 		const name = "program-inventory"
 		const argument = "private fixture argument"

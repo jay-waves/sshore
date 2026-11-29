@@ -25,6 +25,13 @@ func serveRemoteRequest(req remoteServiceRequest) error {
 	case "daemon-admin":
 		return serveDaemonAdmin(os.Stdin, os.Stdout, req.Mode == "reset")
 	case "task-control":
+		if req.Mode == "kill-batch" {
+			reply, err := requestKillBatch(context.Background(), req.TaskIDs)
+			if err != nil {
+				reply.Error = err.Error()
+			}
+			return writeControlJSON(os.Stdout, reply)
+		}
 		return serveTaskControl(req.Mode, taskQuery{Ref: req.Name, UID: req.Instance})
 	case "program":
 		return serveProgram(req)

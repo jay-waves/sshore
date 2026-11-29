@@ -1,0 +1,116 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"slices"
+	"syscall"
+	"time"
+
+	sshio "github.com/jay-waves/sshore/internal/ssh"
+	"github.com/jay-waves/sshore/internal/termui"
+)
+
+func runKillBatch(parsed cliArguments) (int, error) {
+	var route options
+	var ids, names []string
+	var selected []options
+	seen := make(map[string]bool, len(parsed.killTargets))
+	for i, selector := range parsed.killTargets {
+		parsed.task = selector
+		target, err := selectCLITask(parsed)
+		if err != nil {
+			return 2, err
+		}
+		o, err := shellOptions(parsed, target)
+		if err != nil {
+			return 2, err
+		}
+		if i == 0 {
+			route = o
+		} else if o.local != route.local || o.host != route.host || o.sshDirectory != route.sshDirectory ||
+			!slices.Equal(o.ssh, route.ssh) {
+			return 2, usage("kill batch requires one account daemon and SSH route")
+		}
+		id := canonicalTaskUID(target.Identity)
+		if !validTaskUID(id) || !o.local && id != o.instance {
+			return 2, usage("invalid task identity")
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+		names = append(names, target.Name)
+		selected = append(selected, o)
+	}
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	var reply resourceReply
+	var err error
+	if route.local {
+		reply, err = requestKillBatch(ctx, ids)
+	} else {
+		reply, err = remoteKillBatch(ctx, route, ids)
+	}
+	if err != nil {
+		return 1, err
+	}
+	if reply.Error != "" {
+		return 1, errors.New(reply.Error)
+	}
+	if len(reply.Failures) != len(ids) {
+		return 1, errors.New("invalid task stop response")
+	}
+	var failures []error
+	for i, detail := range reply.Failures {
+		label := fmt.Sprintf("%s (%s)", cleanText(names[i]), ids[i][:6])
+		if detail != "" {
+			failures = append(failures, fmt.Errorf("%s: %s", label, detail))
+			continue
+		}
+		fmt.Fprintf(os.Stdout, "Ended %s\n", label)
+		if err := rememberShellExit(selected[i]); err != nil {
+			termui.Log(os.Stderr, "", termui.Warning, "[sshore] Could not record shell exit: %s\n", cleanText(err.Error()))
+		}
+	}
+	if len(failures) != 0 {
+		return 1, errors.Join(failures...)
+	}
+	return 0, nil
+}
+
+func requestKillBatch(ctx context.Context, ids []string) (resourceReply, error) {
+	if len(ids) == 0 {
+		return resourceReply{}, errors.New("no tasks selected")
+	}
+	record, err := existingDaemonRecord()
+	if err != nil {
+		return resourceReply{}, err
+	}
+	// Each stop may need its full cleanup window before the next one begins.
+	timeout := daemonRequestTimeout * time.Duration(len(ids))
+	var reply resourceReply
+	err = daemonJSONWithTimeout(ctx, timeout, record, "/tasks/stop", taskStopRequest{UIDs: ids}, &reply)
+	return reply, err
+}
+
+func remoteKillBatch(ctx context.Context, route options, ids []string) (resourceReply, error) {
+	conn := remoteService(sshConnectionOptions(route), remoteServiceRequest{
+		Operation: "task-control", Mode: "kill-batch", TaskIDs: ids,
+	})
+	p, err := sshio.Start(ctx, withSSHDiagnostics(conn, os.Stderr, nil), os.Stderr)
+	if err != nil {
+		return resourceReply{}, err
+	}
+	defer p.CloseAndWait()
+	var reply resourceReply
+	if err := readControlJSON(p, &reply); err != nil {
+		return reply, fmt.Errorf("read task stop results: %w", err)
+	}
+	return reply, p.Wait()
+}

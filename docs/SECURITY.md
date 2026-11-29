@@ -221,6 +221,9 @@ Aliases are mutable references, not capabilities. Ambiguous short references mus
 not select an arbitrary task.
 Control resolves the immutable task ID in the daemon's memory table. Ending a
 task removes its live registration; clients do not infer lifetime from stale files.
+A batch targets one account daemon. It checks all full IDs under the registry lock before
+attempting any stop. After validation, it skips tasks that have already exited, attempts the
+remaining stops in order, and reports failures after the batch.
 Remote shell cancellation uses the same authenticated, exact-release control
 entry and targets the registered task. `kill --all` displays a
 fresh snapshot and requires explicit confirmation at a `[y/N]` prompt. A change to a reviewed task requires fresh review. For a

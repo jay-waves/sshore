@@ -153,6 +153,9 @@ func runTargetCommand(parsed cliArguments) (int, error) {
 	if parsed.command == "kill" && parsed.has("--all") {
 		return runKillAll(options{host: parsed.task.host, ssh: parsed.ssh}, parsed.has("--reset"))
 	}
+	if len(parsed.killTargets) > 1 {
+		return runKillBatch(parsed)
+	}
 	target, err := selectCLITask(parsed)
 	if err != nil {
 		return 2, err

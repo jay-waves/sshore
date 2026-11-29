@@ -47,7 +47,11 @@ var daemonHTTPClient = &http.Client{Transport: &http.Transport{DisableKeepAlives
 
 // daemonJSON sends a daemon request and decodes its response when output is non-nil.
 func daemonJSON(ctx context.Context, r localShellRecord, path string, input, output any) error {
-	ctx, cancel := context.WithTimeout(ctx, daemonRequestTimeout)
+	return daemonJSONWithTimeout(ctx, daemonRequestTimeout, r, path, input, output)
+}
+
+func daemonJSONWithTimeout(ctx context.Context, timeout time.Duration, r localShellRecord, path string, input, output any) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := daemonRequest(ctx, r, path, input)
 	if err != nil {
