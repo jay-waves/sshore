@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/jay-waves/sshore/internal/files"
@@ -289,7 +290,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 		}
 		prompt := ""
 		display.editBefore, display.editAfter = "", ""
-		display.insertRow = inputMode == 'o'
+		display.insertRow = inputMode == 'a'
 		if display.insertRow || inputMode == 'r' {
 			display.editBefore = CleanText(string(query[:cursor])) + "▏"
 			display.editAfter = CleanText(string(query[cursor:]))
@@ -382,11 +383,11 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 				if inputMode != 0 {
 					switch key {
 					case keyLeft:
-						if inputMode == 'r' || inputMode == 'o' {
+						if inputMode == 'r' || inputMode == 'a' {
 							cursor = max(0, cursor-1)
 						}
 					case keyRight:
-						if inputMode == 'r' || inputMode == 'o' {
+						if inputMode == 'r' || inputMode == 'a' {
 							cursor = min(len(query), cursor+1)
 						}
 					case 21:
@@ -401,7 +402,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 							cursor--
 						}
 					case '\n':
-						if inputMode == 'o' || inputMode == 'r' {
+						if inputMode == 'a' || inputMode == 'r' {
 							name := string(query)
 							if validationErr = files.ValidateName(name); validationErr != nil {
 								continue
@@ -462,23 +463,28 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					if done {
 						return "", nil
 					}
-				case '/', '?', 'o', 'r':
-					if key == 'o' && (options.browse == nil || options.archive != nil || options.Mkdir == nil || panes[1].loading || panes[1].err != nil) {
+				case '/', '?', 'a', 'r':
+					if key == 'a' && (options.browse == nil || options.archive != nil || options.Mkdir == nil || panes[1].loading || panes[1].err != nil) {
 						continue
 					}
 					query = query[:0]
+					cursor = 0
 					if key == 'r' {
 						if options.browse == nil || options.archive != nil || options.Rename == nil || index >= len(panes[1].entries) {
 							continue
 						}
-						name := panes[1].entries[index].Name
+						entry := panes[1].entries[index]
+						name := entry.Name
 						if name == "." {
 							continue
 						}
 						renameSource = options.Join(current, name)
 						query = []rune(name)
+						cursor = len(query)
+						if dot := strings.LastIndexByte(name, '.'); !entry.IsDir && dot > 0 {
+							cursor = utf8.RuneCountInString(name[:dot])
+						}
 					}
-					cursor = len(query)
 					inputMode = key
 					validationErr = nil
 				case 'n', 'N':
@@ -525,7 +531,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					command, err := lfFileCommand(ctx, variable, options.Join(current, panes[1].entries[index].Name), options.LocalFiles && startTerminal != nil)
 					validationErr = err
 					if errors.Is(err, errLFNonText) && options.browse != nil {
-						validationErr = fmt.Errorf("%w; use L to open with the system", err)
+						validationErr = fmt.Errorf("%w; use o to open with the system", err)
 					}
 					if err != nil {
 						continue
@@ -539,9 +545,9 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 						refresh()
 						validationErr = editErr
 					}
-				case 'L', 'l', keyRight, '\n':
+				case 'o', 'l', keyRight, '\n':
 					enter := key == '\n'
-					if (options.browse != nil && enter) || (options.browse == nil && key == 'L') {
+					if (options.browse != nil && enter) || (options.browse == nil && key == 'o') {
 						continue
 					}
 					if index >= len(panes[1].entries) {
@@ -559,7 +565,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 							options.browse.dir = current
 							return "", nil
 						}
-						if options.archive != nil && (key == 'l' || key == 'L') && startTerminal != nil {
+						if options.archive != nil && (key == 'l' || key == 'o') && startTerminal != nil {
 							err := runFileAction("Open", func() error { return options.archive.preview(ctx, name) })
 							if err != nil {
 								return "", err
@@ -567,7 +573,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 							continue
 						}
 					}
-					if options.browse != nil && (key == 'L' || key == 'l' && !entry.IsDir) {
+					if options.browse != nil && (key == 'o' || key == 'l' && !entry.IsDir) {
 						if !options.LocalFiles || startTerminal == nil {
 							validationErr = errors.New("System open is available for local paths")
 							continue
@@ -781,12 +787,12 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 		}
 
 		if !showFileActions {
-			hint += "  o New dir  l Navigate"
+			hint += "  a New dir  l Navigate"
 		}
 		hint += "  / Search  y Copy path  q Quit"
 	}
 	if options.archive != nil {
-		hint = "h Back  l Enter/Open  L Open"
+		hint = "h Back  l Enter/Open  o Open"
 		hint += "  Space Mark"
 		if options.browse.paired {
 			hint += "  Tab Switch"
@@ -794,7 +800,7 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 		hint += "  / Search  q Quit"
 	}
 	if showFileActions {
-		const actions = "o New dir  L Open  l Enter  e Editor  i Pager"
+		const actions = "a New dir  o Open  l Enter  e Editor  i Pager"
 		lines = append(lines, ansi.Truncate(shortcutLine(color, actions), width-1, ""))
 	}
 	if s.insertRow {
