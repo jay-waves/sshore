@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/ssh"
+	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
 
 // SFTP v3 framing guard. pkg/sftp's ReadDir accumulates all NAME packets before
@@ -27,7 +28,7 @@ const (
 
 type ftpRequest struct {
 	started time.Time
-	kind    byte
+	kind    sshfx.PacketType
 	budget  *ftpDirectoryBudget
 }
 type ftpDirectoryBudget struct{ entries, bytes uint64 }
@@ -42,6 +43,11 @@ type ftpWire struct {
 	directories                   map[string]*ftpDirectoryBudget
 	maxEntries, maxDirectoryBytes uint64
 }
+
+var (
+	_ sshfx.PacketWriter = (*ftpWire)(nil)
+	_ sshfx.PacketFilter = (*ftpWire)(nil)
+)
 
 // NewSFTPWire tracks SFTP requests and enforces directory response budgets.
 func NewSFTPWire(stream io.ReadWriteCloser) *ftpWire {
@@ -66,14 +72,14 @@ func (w *ftpWire) record(packet []byte, size uint32) error {
 	if len(packet) < 5 {
 		return fmt.Errorf("short outgoing SFTP packet")
 	}
-	kind := packet[0]
+	kind := sshfx.PacketType(packet[0])
 	id := binary.BigEndian.Uint32(packet[1:5])
 	key := uint64(id)
-	if kind == 1 {
+	if kind == sshfx.PacketTypeInit {
 		key = ftpHandshakeRequest
 	}
 	var handle []byte
-	if kind == 12 || kind == 4 {
+	if kind == sshfx.PacketTypeReadDir || kind == sshfx.PacketTypeClose {
 		var ok bool
 		handle, ok = ftpWireString(packet[5:])
 		if !ok {
@@ -90,7 +96,7 @@ func (w *ftpWire) record(packet []byte, size uint32) error {
 	}
 	req := ftpRequest{kind: kind, started: time.Now()}
 	switch kind {
-	case 12: // Bind the reply to this enumeration even if CLOSE races with it.
+	case sshfx.PacketTypeReadDir: // Bind the reply even if CLOSE races with it.
 		req.budget = w.directories[string(handle)]
 		if req.budget == nil {
 			req.budget = &ftpDirectoryBudget{}
@@ -99,7 +105,7 @@ func (w *ftpWire) record(packet []byte, size uint32) error {
 			}
 			w.directories[string(handle)] = req.budget
 		}
-	case 4:
+	case sshfx.PacketTypeClose:
 		delete(w.directories, string(handle))
 	}
 	empty := len(w.requests) == 0
@@ -107,7 +113,7 @@ func (w *ftpWire) record(packet []byte, size uint32) error {
 	if empty {
 		w.wakeRequestWatchLocked()
 	}
-	if w.totals != nil && kind != 1 {
+	if w.totals != nil && kind != sshfx.PacketTypeInit {
 		w.totals[kind].Started++
 		w.totals[kind].SentBytes += uint64(size) + 4
 		w.peakRequests = max(w.peakRequests, len(w.requests))
@@ -150,9 +156,9 @@ func (w *ftpWire) WriteSFTPPacket(header, payload []byte) error {
 func ftpDirectoryFailure(id uint32) []byte {
 	const msg = "directory exceeds sshore listing limit"
 	b := make([]byte, 1, 17+len(msg))
-	b[0] = 101 // SSH_FXP_STATUS
+	b[0] = byte(sshfx.PacketTypeStatus)
 	b = binary.BigEndian.AppendUint32(b, id)
-	b = binary.BigEndian.AppendUint32(b, 4) // SSH_FX_FAILURE
+	b = binary.BigEndian.AppendUint32(b, uint32(sshfx.StatusFailure))
 	b = binary.BigEndian.AppendUint32(b, uint32(len(msg)))
 	b = append(b, msg...)
 	return binary.BigEndian.AppendUint32(b, 0) // language
@@ -165,8 +171,9 @@ func (w *ftpWire) FilterSFTPPacket(packet []byte) ([]byte, error) {
 		return nil, fmt.Errorf("short SFTP response")
 	}
 	id := binary.BigEndian.Uint32(packet[1:5])
+	kind := sshfx.PacketType(packet[0])
 	key := uint64(id)
-	if packet[0] == 2 {
+	if kind == sshfx.PacketTypeVersion {
 		key = ftpHandshakeRequest
 	}
 	w.mu.Lock()
@@ -180,7 +187,7 @@ func (w *ftpWire) FilterSFTPPacket(packet []byte) ([]byte, error) {
 		w.wakeRequestWatchLocked()
 	}
 	overBudget := false
-	if req.budget != nil && packet[0] == 104 { // READDIR -> NAME
+	if req.budget != nil && kind == sshfx.PacketTypeName {
 		if len(packet) < 9 {
 			return nil, fmt.Errorf("short SFTP directory response")
 		}
@@ -196,7 +203,7 @@ func (w *ftpWire) FilterSFTPPacket(packet []byte) ([]byte, error) {
 		total.TotalNS += int64(elapsed)
 		total.MaxNS = max(total.MaxNS, int64(elapsed))
 		total.ReceivedBytes += uint64(len(packet) + 4)
-		if overBudget || packet[0] == 101 && len(packet) >= 9 && binary.BigEndian.Uint32(packet[5:9]) > 1 {
+		if overBudget || kind == sshfx.PacketTypeStatus && len(packet) >= 9 && binary.BigEndian.Uint32(packet[5:9]) > uint32(sshfx.StatusEOF) {
 			total.Errors++
 		}
 	}
@@ -240,7 +247,7 @@ func (w *ftpWire) watchRequests(ctx context.Context, timeout time.Duration) erro
 		w.mu.Unlock()
 
 		if expired {
-			if oldest.kind == 1 {
+			if oldest.kind == sshfx.PacketTypeInit {
 				return fmt.Errorf("SFTP handshake timed out after %s", timeout)
 			}
 			return fmt.Errorf("SFTP request timed out after %s; connection closed, remote writes may be incomplete or have completed; no retry performed", timeout)

@@ -55,7 +55,7 @@ func BenchmarkMountWireDataFrame(b *testing.B) {
 					b.Fatal(err)
 				}
 				var received sshfx.RawPacket
-				if err := received.ReadFrom(wire, buffer, uint32(len(buffer))); err != nil {
+				if err := received.ReadSSHFXPFrom(wire, buffer, uint32(len(buffer))); err != nil {
 					b.Fatal(err)
 				}
 				if received.RequestID != id || received.PacketType != sshfx.PacketType(frame[4]) {

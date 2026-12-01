@@ -36,7 +36,7 @@ func TestSFTPWirePreservesDirectoryBudgetAcrossPackets(t *testing.T) {
 		}
 		replies.Reset(reply)
 		var response sshfx.RawPacket
-		if err := response.ReadFrom(wire, nil, 1024); err != nil {
+		if err := response.ReadSSHFXPFrom(wire, nil, 1024); err != nil {
 			t.Fatal(err)
 		}
 		if response.PacketType != want || response.RequestID != id {

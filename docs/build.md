@@ -3,10 +3,24 @@
 Use Go and Git from the shared PATH and check the Go version against
 [go.mod](../go.mod). From the repository root, run
 `go run ./scripts go build -o dist/sshore ./cmd/sshore` on Linux or target
-`dist/sshore.exe` on Windows. The script applies the [SSH](../scripts/patches/x-crypto-ssh.patch),
-[SFTP](../scripts/patches/pkg-sftp-v2.patch) and [WinFsp](../scripts/patches/go-winfsp.patch)
-patches to temporary copies of the pinned modules and builds in a temporary Go workspace. Use the same entry
-point for tests and vet.
+`dist/sshore.exe` on Windows. The script applies the [SSH](../scripts/patches/x-crypto-ssh.patch)
+and [WinFsp](../scripts/patches/go-winfsp.patch) patches to temporary copies of the pinned modules
+and builds in a temporary Go workspace. Use the same entry point for tests and vet.
+
+## Updating SFTP
+
+The root [Go module](../go.mod) uses the source in [`sftp/`](../sftp/). It is part of every
+checkout. Sync only the upstream `dev-v2` branch using Git's subtree command.
+
+```sh
+git subtree pull --prefix=sftp https://github.com/pkg/sftp.git dev-v2 --squash
+```
+
+Keep local SFTP changes in separate commits. Update the SFTP requirement in `go.mod` to record
+the upstream revision. Run `go -C sftp test ./...` for the library and use the OpenSSH fixture
+below to check copy, mount and the negotiated extensions before pushing the subtree update.
+
+## Validation
 
 The permanent unit suite covers terminal byte handling, SSH option parsing
 and filtering of terminal output. Run it with `go run ./scripts go test ./...`.

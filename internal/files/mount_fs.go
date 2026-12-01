@@ -99,7 +99,8 @@ type ftpAttributeUpdate struct {
 
 func ftpAccessTime(info os.FileInfo) time.Time {
 	if attrs, ok := info.Sys().(*sshfx.Attributes); ok && attrs.HasACModTime() {
-		return time.Unix(int64(attrs.ATime), 0)
+		atime, _ := attrs.GetACModTime()
+		return time.Unix(int64(atime), 0)
 	}
 	return info.ModTime()
 }
