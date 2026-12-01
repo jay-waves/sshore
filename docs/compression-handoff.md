@@ -50,17 +50,44 @@ Run the targeted baseline from the checkout:
 tests/integration/ssh_docker.sh '^TestOpenSSH$/(^mount|^kill_validates_the_list|^SSH_disconnect_clears_forward_and_mount)'
 ```
 
-A disposable Linux checkout contains an **experimental sender hook** for per-handle reads
-and writes. It compiled with `GOFLAGS=-buildvcs=false`; there is **no native candidate
-test result** yet. Inspect the hook before reusing it: end-marked SFTP DATA may put the
-payload in the header, bypassing a separate-payload hook. Confirm per-direction skip
-counters, file-handle cleanup, seek reset and on-wire sizes on the actual path.
+The first sender hook compiled in a disposable checkout. The Windows transfer harness below
+extends it to handle end-marked SFTP DATA, which can carry the payload inside the header.
+It uses per-handle history for reads and writes and checks the reconstructed file bytes.
+Native Windows client mounts require WinFsp. ConPTY compression also awaits Windows validation.
 
-Next compare raw, stock Snappy and candidate on identical native mount workloads. Include
-cached and direct I/O, remote hash verification after writes, open handles across rename,
-directory snapshots, permissions and cleanup. Windows needs WinFsp on the **mounting
-client**; using a Windows SSH server from Linux tests FUSE. Use a dedicated Windows account.
-The native Windows candidate and ConPTY compression have not been validated.
+## Windows 11 transfer results
+
+A Linux FUSE client mounted an isolated directory on the real Windows 11 OpenSSH host.
+The harness used the project SSH client, mount protocol and Windows SFTP handler.
+Each round wrote and read four 2 MiB samples drawn from Dickens text, ZIP data, a Mozilla software
+archive and alternating text/ZIP blocks. Policies ran in shuffled order with fresh mounts.
+The confirmed timing runs disabled per-handle logging and used CPU inference on each sender.
+
+Median application MiB/s, **upload / download**. Each rate is 8 MiB divided by the sum
+of the four timed file operations in a direction. SSH setup and hashing were outside timing.
+
+| Link and FUSE mode | Raw | Stock Snappy | Skip on content history | Adaptive MLP |
+| --- | ---: | ---: | ---: | ---: |
+| Uncapped, direct (5 rounds) | 8.40 / 8.91 | 9.58 / 10.14 | 9.69 / 10.26 | 9.23 / 10.23 |
+| Uncapped, cached (5 rounds) | 8.17 / 11.07 | 9.50 / 11.07 | 9.55 / 10.97 | 9.57 / 11.10 |
+| 20 Mbit/s, direct (3 rounds) | 2.34 / 2.34 | 2.86 / 2.84 | 2.86 / 2.85 | 2.87 / 2.85 |
+
+- Text upload fell from 2,106,072 encrypted SSH bytes to 1,306,162 with stock Snappy
+  (38.0% fewer, median of two runs).
+- ZIP upload increased from 2,105,748 encrypted SSH bytes to 2,106,852 with stock Snappy.
+- In a traced direct-I/O pass, both senders skipped 29 of 32 ZIP trials with the rule
+  and 23 with the MLP. Neither skipped any text blocks. Skipping trials did not establish
+  a repeatable throughput advantage across both link conditions.
+- All 416 transfers in the final timing matrix passed SHA-256 checks. Windows hashed the
+  208 uploaded files separately, and Linux checked every download. The encrypted byte
+  comparison used 64 additional transfers and counts TCP payload, excluding TCP/IP headers.
+- Directory listing, reads through a renamed open file, nonsequential read hashes and
+  client read-only enforcement passed. A preliminary mount under Documents returned EBUSY
+  during unmount. It was removed explicitly; final timed mounts used private temp paths.
+- Use stock Snappy when choosing compression for this mixed workload. A single Windows
+  host and four sequential samples do not establish a universal link-speed threshold.
+  The cap paces SSH channel data in each direction; Windows disk caches were left warm.
+  Windows was the file server. WinFsp client throughput and sender CPU savings remain unmeasured.
 
 ## Local evidence
 
@@ -70,6 +97,7 @@ results and reproduction notes; some corpus replays require matching system file
 
 | Evidence | Path |
 | --- | --- |
+| Windows transfer sources, samples, raw timings and hashes | `mount-win11-IuGVIykY/windows-transfer.zip` |
 | Linux PTY captures, SSH replay and latency | `pty-compression-IONqlWEg/pty-experiment.zip` |
 | Expanded mount corpus and per-file results | `mount-corpora-3HmwhvSk/mount-corpus-results.zip` |
 | Rule, MLP, SSH throughput and framing control | `mount-context-tTMeVdP0/context-experiment.zip` |
