@@ -87,7 +87,51 @@ of the four timed file operations in a direction. SSH setup and hashing were out
 - Use stock Snappy when choosing compression for this mixed workload. A single Windows
   host and four sequential samples do not establish a universal link-speed threshold.
   The cap paces SSH channel data in each direction; Windows disk caches were left warm.
-  Windows was the file server. WinFsp client throughput and sender CPU savings remain unmeasured.
+  Windows was the file server. WinFsp client throughput remains unmeasured. The follow-up below measures sender CPU.
+
+## Sender CPU and request latency on Windows transfers
+
+Direct I/O, one outstanding 64 KiB application operation at a time. Each round uploaded and
+downloaded 8 MiB each of ZIP data, Dickens text and alternating ZIP/text. The comparison
+alternated run order across six uncapped pairs and four pairs at 20 Mbit/s. All 120 timed
+file transfers passed SHA-256 checks outside timing. This workload differs from the preceding
+whole-file test. Each cell shows **stock Snappy / skip rule**.
+
+| Link | Direction | MiB/s | Sender CPU s/GiB | P50 ms | P95 ms | P99 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Uncapped | upload | 7.18 / 8.24 | 9.11 / 8.97 | 7.78 / 7.56 | 17.78 / 14.95 | 25.26 / 22.88 |
+| Uncapped | download | 7.54 / 8.92 | 9.89 / 7.44 | 7.43 / 7.18 | 15.94 / 15.84 | 21.74 / 24.13 |
+| 20 Mbit/s | upload | 2.90 / 2.86 | 13.62 / 13.93 | 23.66 / 24.04 | 28.25 / 28.55 | 30.02 / 31.94 |
+| 20 Mbit/s | download | 2.87 / 2.84 | 11.50 / 11.83 | 25.45 / 25.52 | 27.21 / 28.20 | 41.42 / 47.35 |
+
+Throughput uses the median per round including open and close. Latencies pool individual
+read/write calls, excluding open and close. Sender CPU is summed user + kernel process time
+per logical GiB. Upload measures the Linux FUSE client including SSH; download measures
+the Windows file agent, excluding sshd. Windows CPU time had 15.625 ms granularity.
+
+- Uncapped uploads used 1.5% less sender CPU. The rule was faster in 4/6 paired rounds.
+- Uncapped downloads used 24.7% less sender CPU. The rule was faster in 3/6 paired rounds.
+- Windows agent cycles/GiB on uncapped downloads changed by -8.9%.
+
+A separate 1 GiB in-memory replay on each OS measured the encoder and framing paths with
+network and disk excluded. Values below are median **CPU ms/GiB**, six runs per mode.
+The control uses the candidate frame writer and always attempts compression.
+
+| Host | Sample | Stock | Skip rule | Always-try control |
+| --- | --- | ---: | ---: | ---: |
+| linux | zip | 80 | 49 | 78 |
+| linux | mixed | 1360 | 1324 | 1329 |
+| linux | text | 2637 | 2581 | 2581 |
+| windows | zip | 125 | 86 | 141 |
+| windows | mixed | 1625 | 1609 | 1594 |
+| windows | text | 3102 | 3258 | 3102 |
+
+The rule saved encoder CPU on ZIP on both hosts. Mixed files gained little and text showed
+no consistent saving. Keep stock Snappy as the general default in view of the capped results
+and the variability between paired rounds.
+
+Raw timings, paired differences, checksums, sources, build instructions and CPU replay
+are in `~/Documents/mount-win11-cpu-bVx0ZURw/cpu-latency.zip`.
 
 ## Local evidence
 
