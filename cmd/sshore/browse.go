@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"path"
 	"strings"
 
@@ -65,7 +66,8 @@ func runFileBrowser(a cliArguments) (int, error) {
 	}
 	var selection termui.BrowseSelection
 	var windowsHost bool
-	ctx := context.Background()
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
 	err = termui.RunLocalConsole(func(c *termui.LocalConsole) error {
 		pick := func(opts termui.LFOptions) error {
 			var err error
@@ -73,7 +75,19 @@ func runFileBrowser(a cliArguments) (int, error) {
 			if err != nil {
 				return err
 			}
-			return peer.choosePath(ctx, c, selection, a.ssh)
+			if selection.CloseArchive != nil {
+				defer selection.CloseArchive()
+			}
+			if err := peer.choosePath(ctx, c, selection, a.ssh); err != nil {
+				return err
+			}
+			if selection.Member == nil {
+				return nil
+			}
+			if err := c.Close(); err != nil {
+				return err
+			}
+			return copyBrowseMember(ctx, peer, selection, a.ssh)
 		}
 		const title = "Files"
 		if loc.host == "here" {
@@ -81,7 +95,9 @@ func runFileBrowser(a cliArguments) (int, error) {
 			if err != nil {
 				return err
 			}
-			return pick(termui.LocalFileSelection(dir, title, false))
+			opts := termui.LocalFileSelection(dir, title, false)
+			opts.OpenArchive = copyfs.OpenLocalArchive
+			return pick(opts)
 		}
 		return withRemoteFiles(ctx, loc.host, a.ssh, func(client *copyfs.Client, home string) error {
 			windowsHost = len(home) > 3 && home[0] == '/' && home[2:4] == ":/"
@@ -103,6 +119,9 @@ func runFileBrowser(a cliArguments) (int, error) {
 	}
 	if err != nil {
 		return 1, err
+	}
+	if selection.Member != nil {
+		return 0, nil
 	}
 	selected := selection.Path
 	source := formatCLIEndpoint(loc.host, selected)

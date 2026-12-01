@@ -113,6 +113,13 @@ Press `y` to copy the selected file path or port address through the terminal's
 OSC 52 clipboard support. Both browsers use `j` / `k` and the arrow keys to move.
 In the port browser, press Enter to apply a filter, then move through the results.
 `r` refreshes the list and `s` switches between port and process sorting.
+In standalone `sshore lf`, press `l` or Right to enter a ZIP, TAR, tar.gz/tgz or gzip
+file on either endpoint. Left at its root returns to the enclosing directory. Use
+`o` to open a temporary copy of one file, or `c` in a paired browser to copy it out.
+Temporary previews last while browsing that archive. The 128 MiB preview limit
+applies to decompressed content. For larger members of a local ZIP, `o` opens the ZIP
+in the system app. Copies can exceed the limit. Compressed TAR needs a sequential scan.
+The directory index accepts up to 250,000 files and directories, including the root.
 See the command help for endpoint syntax.
 
 ## Approved resources

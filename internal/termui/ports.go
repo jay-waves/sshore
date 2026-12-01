@@ -190,7 +190,7 @@ func (c *LocalConsole) PickPort(host string, forward bool, load func(context.Con
 					previous := selectedRow()
 					closeErr := terminal.close()
 					terminal = pickerTerminal{}
-					if err := errors.Join(closeErr, c.close()); err != nil {
+					if err := errors.Join(closeErr, c.Close()); err != nil {
 						return ports.Listener{}, err
 					}
 					next, loadErr := load(ctx)

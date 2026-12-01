@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 
 	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/files/archivefs"
 	sftp "github.com/pkg/sftp/v2"
 )
 
@@ -98,17 +99,18 @@ func (c *Client) ReadDir(ctx context.Context, name string) ([]fs.DirEntry, error
 
 // UploadFile transfers the file already opened by OpenSource.
 func (c *Client) UploadFile(source *Source, target string, progress *atomic.Int64) error {
-	return c.upload(CountReads(source.file, progress), target, source.size)
+	return c.UploadReader(source.file, target, source.size, progress)
 }
 
 // UploadStream transfers input with an unknown size.
 func (c *Client) UploadStream(source io.Reader, target string, progress *atomic.Int64) error {
-	return c.upload(CountReads(source, progress), target, -1)
+	return c.UploadReader(source, target, -1, progress)
 }
 
 // A negative size denotes stdin: count bytes until EOF, then verify that count
 // and digest before publishing. File sources still require their declared size.
-func (c *Client) upload(source io.Reader, target string, size int64) (err error) {
+func (c *Client) UploadReader(source io.Reader, target string, size int64, progress *atomic.Int64) (err error) {
+	source = CountReads(source, progress)
 	temporary := path.Join(path.Dir(target), copyTempName())
 	remote, err := c.client.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -232,4 +234,17 @@ func (r progressReader) Read(p []byte) (int, error) {
 	n, err := r.Reader.Read(p)
 	r.count.Add(int64(n))
 	return n, err
+}
+
+// OpenArchive keeps the SFTP handle available for random access to ZIP entries.
+func (c *Client) OpenArchive(name string) (archivefs.Source, int64, error) {
+	f, info, err := c.client.OpenWithStat(name)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !info.Mode().IsRegular() {
+		f.Close()
+		return nil, 0, fmt.Errorf("archive must be an ordinary file")
+	}
+	return f, info.Size(), nil
 }

@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
 	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/files/archivefs"
 )
 
 type Source struct {
@@ -120,4 +122,31 @@ func DownloadDestination(path, name string) (string, error) {
 		return "", fmt.Errorf("destination parent is not a directory")
 	}
 	return path, nil
+}
+
+func OpenLocalArchive(name string) (archivefs.Source, int64, error) {
+	source, err := OpenSource(name)
+	if err != nil {
+		return nil, 0, err
+	}
+	return source.file, source.size, nil
+}
+
+// SaveNew publishes a streamed member only after the complete read succeeds.
+func SaveNew(ctx context.Context, target string, source io.Reader, size int64) error {
+	f, err := stageCopyFile(target)
+	if err != nil {
+		return err
+	}
+	defer discardCopyFile(f, f.Name(), os.Remove)
+	n := size
+	if size >= 0 {
+		err = CopyExactSize(f, source, size)
+	} else {
+		n, err = io.Copy(f, source)
+	}
+	if err != nil {
+		return err
+	}
+	return publishStagedCopy(ctx, f, n, func() error { return os.Link(f.Name(), target) })
 }

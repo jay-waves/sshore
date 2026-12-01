@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/jay-waves/sshore/internal/files/archivefs"
 	"github.com/jay-waves/sshore/internal/files/dirlist"
 	"github.com/jay-waves/sshore/internal/shell"
 )
@@ -45,12 +46,18 @@ func LocalFileHost() string {
 type BrowseAction rune
 
 const (
-	BrowseShell BrowseAction = 's'
-	BrowseCopy  BrowseAction = 'c'
-	BrowseMount BrowseAction = 'm'
+	browseArchive BrowseAction = 'a'
+	browseBack    BrowseAction = 'h'
+	BrowseShell   BrowseAction = 's'
+	BrowseCopy    BrowseAction = 'c'
+	BrowseMount   BrowseAction = 'm'
 )
 
 type BrowseSelection struct {
+	ArchivePath  string
+	Member       *archivefs.Member
+	CloseArchive func()
+
 	Path   string
 	Action BrowseAction
 	IsDir  bool
@@ -58,6 +65,11 @@ type BrowseSelection struct {
 
 // LFOptions supplies path operations and directory listings for a picker.
 type LFOptions struct {
+	OpenArchive archivefs.OpenSource
+	archive     *lfArchive
+	reveal      string
+	notice      string
+
 	Dir             string
 	Directory       bool
 	ReadDir         func(context.Context, string) ([]dirlist.Entry, error)
@@ -145,7 +157,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 	var panes [3]lfPane
 	var paths [3]string
 	current, index := options.Dir, 0
-	var reveal string
+	reveal := options.reveal
 	var validationErr error
 	cache := make(map[string]lfCacheEntry)
 	inflight := make(map[string]bool)
@@ -261,12 +273,12 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 			child()
 		}
 	}
-	var display lfScreen
+	display := lfScreen{notice: options.notice}
 	runFileAction := func(action string, run func() error) error {
 		if err := stopTerminal(); err != nil {
 			return err
 		}
-		if err := options.console.close(); err != nil {
+		if err := options.console.Close(); err != nil {
 			return err
 		}
 		runErr := run()
@@ -403,6 +415,9 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 						continue
 					}
 					name := options.Join(current, panes[1].entries[index].Name)
+					if options.archive != nil {
+						name = options.archive.displayPath(name)
+					}
 					if err := copyToClipboard(out, name); err != nil {
 						return "", err
 					}
@@ -415,6 +430,9 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					}
 					entry := panes[1].entries[index]
 					name := options.Join(current, entry.Name)
+					if options.archive != nil && (action != BrowseCopy || entry.IsDir) {
+						continue
+					}
 					if action == BrowseShell && !entry.IsDir {
 						name = current
 					}
@@ -453,12 +471,19 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 				case 'j', keyDown:
 					move(index + 1)
 				case 'h', keyLeft:
+					if options.archive != nil && current == "." {
+						*options.browse = BrowseSelection{Action: browseBack}
+						return "", nil
+					}
 					if parent := options.Parent(current); parent != current {
 						reveal = current
 						current, index = parent, 0
 						refresh()
 					}
 				case 'e', 'i':
+					if options.archive != nil {
+						continue
+					}
 					if index >= len(panes[1].entries) || panes[1].entries[index].IsDir {
 						continue
 					}
@@ -495,6 +520,19 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					name := current
 					if entry.Name != "." {
 						name = options.Join(current, entry.Name)
+					}
+					if options.browse != nil && !entry.IsDir {
+						if options.OpenArchive != nil && archivefs.Supported(name) && (key == 'l' || key == keyRight) {
+							*options.browse = BrowseSelection{Action: browseArchive, Path: name}
+							return "", nil
+						}
+						if options.archive != nil && (key == 'l' || key == 'o') && startTerminal != nil {
+							err := runFileAction("Open", func() error { return options.archive.preview(ctx, name) })
+							if err != nil {
+								return "", err
+							}
+							continue
+						}
 					}
 					if options.browse != nil && (key == 'o' || key == 'l' && !entry.IsDir) {
 						if !options.LocalFiles || startTerminal == nil {
@@ -591,6 +629,9 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 	if height > 1 {
 		lines = append(lines, ansi.Truncate(header, width-1, "…"))
 	}
+	if options.archive != nil {
+		dir = options.archive.displayPath(dir)
+	}
 	if height > 2 {
 		lines = append(lines, ansi.Truncate(CleanText(dir), width-1, "…"))
 	}
@@ -683,6 +724,13 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 			hint += "  l Navigate"
 		}
 		hint += "  / Search  y Copy path  q Quit"
+	}
+	if options.archive != nil {
+		hint = "h Back  l Enter/Open  o Open"
+		if options.browseTransfers {
+			hint += "  c Copy file"
+		}
+		hint += "  / Search  q Quit"
 	}
 	if showFileActions {
 		const actions = "o Open  l Enter dir/Open file  e Editor  i Pager"

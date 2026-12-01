@@ -28,7 +28,7 @@ func RunLocalConsole(run func(*LocalConsole) error) (err error) {
 	if err := console.open(); err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, console.close()) }()
+	defer func() { err = errors.Join(err, console.Close()) }()
 	return run(&console)
 }
 
@@ -44,7 +44,8 @@ func (c *LocalConsole) open() error {
 	return nil
 }
 
-func (c *LocalConsole) close() error {
+// Close restores the terminal before a selected action takes ownership of it.
+func (c *LocalConsole) Close() error {
 	if c.restore == nil {
 		return nil
 	}
@@ -56,8 +57,26 @@ func (c *LocalConsole) close() error {
 func (c *LocalConsole) Browse(ctx context.Context, options LFOptions, transfers bool) (BrowseSelection, error) {
 	var selection BrowseSelection
 	options.console, options.browse, options.browseTransfers = c, &selection, transfers
-	_, err := PickLF(ctx, options)
-	return selection, err
+	for {
+		_, err := PickLF(ctx, options)
+		if err != nil || selection.Action != browseArchive {
+			return selection, err
+		}
+		archive := selection.Path
+		options.Dir, options.reveal = options.Parent(archive), archive
+		selection, err = c.browseArchive(ctx, options, archive)
+		if errors.Is(err, context.Canceled) {
+			return selection, err
+		}
+		if err != nil {
+			options.notice = err.Error()
+			continue
+		}
+		if selection.Action != browseBack {
+			return selection, nil
+		}
+		options.notice = ""
+	}
 }
 
 func (c *LocalConsole) PickLF(ctx context.Context, options LFOptions) (string, error) {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/files/archivefs"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/tmux"
 	"github.com/pkg/sftp/v2/localfs"
@@ -125,6 +126,9 @@ func approvedRemoteTransfer(st net.Conn, m message) error {
 	}
 	switch op.Kind {
 	case "download":
+		if op.Member != "" {
+			return serveArchiveDownload(st, nativePath, op)
+		}
 		source, err := copyfs.OpenSource(nativePath)
 		if err != nil {
 			return err
@@ -227,4 +231,44 @@ func (p *attachment) requestApproval(c net.Conn, m message, complete func(string
 		return cancel(err)
 	}
 	return p.controlMessage(message{Type: "approval_ack", Token: token})
+}
+
+// Materialize only the approved member for SFTP random reads. Keep the private
+// file alive for the transfer, including when the requesting lf has already exited.
+func serveArchiveDownload(st net.Conn, name string, op operation) error {
+	source, size, err := copyfs.OpenLocalArchive(name)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	a, err := archivefs.Index(context.Background(), filepath.Base(name), source, size)
+	if err != nil {
+		return err
+	}
+	member, err := a.Member(op.Member)
+	if err != nil {
+		return err
+	}
+	if member.Size >= 0 && member.Size != op.Size {
+		return fmt.Errorf("archive member size changed")
+	}
+	r, err := member.Open()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	dir, err := os.MkdirTemp("", "sshore-approved-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	target := filepath.Join(dir, op.Name)
+	if err := copyfs.SaveNew(context.Background(), target, r, op.Size); err != nil {
+		return err
+	}
+	f, err := copyfs.OpenSource(target)
+	if err != nil {
+		return err
+	}
+	return serveApprovedCopy(st, copyfs.NewSourceServer(f))
 }

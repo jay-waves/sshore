@@ -5,6 +5,7 @@ package tests_test
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -673,6 +674,59 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			t.Fatalf("mounted %q: %v", data, err)
 		}
 	})
+	scenario("archive members copy between paired endpoints and require consent from an attached client", func(t *testing.T, ctx context.Context) {
+		root := t.TempDir()
+		const payload = "single member"
+		gz, err := os.Create(filepath.Join(root, "note.txt.gz"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writer := gzip.NewWriter(gz)
+		if _, err := io.WriteString(writer, payload); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		remoteDir := "lf-archive"
+		run(t, ctx, "go", host, "--", "mkdir", "-p", remoteDir)
+		run(t, ctx, "cp", filepath.Join(root, "note.txt.gz"), host+":"+remoteDir+"/note.txt.gz")
+		choose := func(send func(string), wait terminalWait) {
+			wait("note.txt.gz ", true)
+			send("jl")
+			wait("note.txt ", true)
+			send("jc")
+		}
+		upload := command(ctx, "lf", ":"+root, host+":"+remoteDir+"/upload.txt")
+		runOpenSSHTerminal(t, ctx, upload, choose)
+		if got := run(t, ctx, "go", host, "--", "cat", remoteDir+"/upload.txt"); got != payload {
+			t.Fatalf("upload = %q", got)
+		}
+		dst := filepath.Join(root, "download.txt")
+		runOpenSSHTerminal(t, ctx, command(ctx, "lf", host+":"+remoteDir, ":"+dst), choose)
+		requireFile(t, dst, payload)
+		approved := filepath.Join(root, "approved.txt")
+		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "archive-consent", "--no-profile"), func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":archive-consent")
+			send("sshore lf :" + remoteDir + " ::" + approved + "\n")
+			choose(send, wait)
+			wait("note.txt.gz!/note.txt", true)
+			wait("Approve this request? [y/N]", true)
+			send("y\r")
+			wait("Save as:", true)
+			wait(approved, true)
+			send("\r")
+			wait("Saved " + approved)
+			wait("Connected " + host + ":archive-consent")
+			send("exit\n")
+			wait("Exited " + host + ":archive-consent")
+		})
+		requireFile(t, approved, payload)
+	})
+
 	scenario("paired file browser opens locally and confirms copy paths with Enter", func(t *testing.T, ctx context.Context) {
 		src, helpers := t.TempDir(), t.TempDir()
 		file := filepath.Join(src, "browser-upload")

@@ -21,9 +21,11 @@ func remoteFileSelection(dir, title, host string, directory bool, readDir func(c
 }
 
 func sftpFileSelection(dir, title, host string, directory bool, client *copyfs.Client) termui.LFOptions {
-	return remoteFileSelection(dir, title, host, directory, func(ctx context.Context, name string) ([]dirlist.Entry, error) {
+	picker := remoteFileSelection(dir, title, host, directory, func(ctx context.Context, name string) ([]dirlist.Entry, error) {
 		return dirlist.FromDirEntries(client.ReadDir(ctx, name))
 	})
+	picker.OpenArchive = client.OpenArchive
+	return picker
 }
 
 func pairedFileSelection(dir, title, host string, directory bool, read directoryPairReader) termui.LFOptions {

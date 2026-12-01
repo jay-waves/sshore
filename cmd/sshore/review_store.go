@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"io/fs"
+	"path"
 	"strings"
 	"sync"
 
@@ -12,6 +14,7 @@ import (
 const maxRequestItems = 16
 
 type operation struct {
+	Member    string     `json:"member,omitempty"`
 	Kind      string     `json:"kind"`
 	Recursive bool       `json:"recursive,omitempty"`
 	ReadOnly  bool       `json:"read_only,omitempty"`
@@ -49,6 +52,9 @@ func validateOperations(ops []operation) error {
 		}
 		if op.ReadOnly && op.Kind != "mount" {
 			return fmt.Errorf("unexpected read-only flag")
+		}
+		if op.Member != "" && (op.Kind != "download" || op.Recursive || !fs.ValidPath(op.Member) || len(op.Member) > 4096 || strings.ContainsAny(op.Member, "\\\r\n\x00") || path.Base(op.Member) != op.Name) {
+			return fmt.Errorf("invalid archive member")
 		}
 		if op.Recursive && (op.Kind != "download" && op.Kind != "upload" || op.Size != 0) {
 			return fmt.Errorf("invalid recursive copy request")
@@ -141,4 +147,11 @@ func (a *approvalExchanges) reply(m message) {
 	case a.response <- m:
 	default:
 	}
+}
+
+func (op operation) sourceDisplay() string {
+	if op.Member != "" {
+		return op.Path + "!/" + op.Member
+	}
+	return op.Path
 }
