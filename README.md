@@ -130,7 +130,7 @@ Approve requests for `::` on the client.
 
 Run `sshore lf` to browse locally or `sshore lf pi` to start on `pi`.
 Use Tab to switch machines. Space marks or unmarks an item. Navigate to the
-destination directory and press `p` to paste. Press `r` to rename the highlighted item.
+destination directory and press `p` to paste. Press `r` to refresh. Use `:mv OLD NEW` to rename.
 
 ### Mount a remote directory on your computer
 

@@ -291,6 +291,13 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 		}
 		return nil
 	}
+	escape := func() {
+		if inputMode == 0 && options.browse != nil {
+			options.browse.clearMarks()
+		}
+		inputMode, awaitingG = 0, false
+		validationErr, display.notice = nil, ""
+	}
 	size, resized := watchScreenSize(ctx)
 	for {
 		parentIndex := -1
@@ -312,10 +319,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 			return "", ctx.Err()
 		case <-decoder.escape:
 			decoder.finishEscape()
-			if inputMode != 0 {
-				validationErr = nil
-			}
-			inputMode = 0
+			escape()
 		case size = <-resized:
 		case <-hover:
 			hover = nil
@@ -370,10 +374,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					continue
 				}
 				if key == 0x1b {
-					if inputMode != 0 {
-						validationErr = nil
-					}
-					inputMode = 0
+					escape()
 					continue
 				}
 				if inputMode != 0 {
@@ -381,8 +382,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					case 21:
 						query = query[:0]
 					case 3:
-						validationErr = nil
-						inputMode = 0
+						return "", context.Canceled
 					case '\b':
 						if len(query) > 0 {
 							query = query[:len(query)-1]
@@ -406,22 +406,20 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 				awaitingG = key == 'g' && !goToTop
 				display.notice = ""
 				switch key {
-				case ':', 'r':
+				case 'r':
 					if options.browse == nil {
 						continue
 					}
-					initial := ""
-					if key == 'r' {
-						if options.archive != nil || index >= len(panes[1].entries) {
-							continue
-						}
-						name := panes[1].entries[index].Name
-						if name == "." {
-							continue
-						}
-						initial = shell.FormatCommand([]string{"mv", name}) + " "
+					options.browse.dir, options.browse.event, options.browse.focus = current, 'r', reveal
+					if index < len(panes[1].entries) {
+						options.browse.focus = options.Join(current, panes[1].entries[index].Name)
 					}
-					line, err := readLFCommand(ctx, out, input, &decoder, size.height, initial)
+					return "", nil
+				case ':':
+					if options.browse == nil {
+						continue
+					}
+					line, err := readLFCommand(ctx, out, input, &decoder, size.height, panes[1].entries)
 					if err != nil {
 						return "", err
 					}
@@ -460,6 +458,9 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					}
 					done, e := options.browse.key(key, options, current, entry)
 					validationErr = e
+					if key == ' ' && e == nil && entry.Name != "" {
+						move(index + 1)
+					}
 					if done {
 						return "", nil
 					}
@@ -660,7 +661,21 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 		if header != "" {
 			header += Render(color, Muted, "  ·  ")
 		}
-		header += Render(color, Accent, CleanText(options.Host))
+		if session := options.browse; session != nil && session.paired {
+			for side, name := range session.hosts {
+				if side > 0 {
+					header += " "
+				}
+				label := " " + CleanText(name) + " "
+				if side == session.side {
+					header += "\x1b[7m" + label + "\x1b[27m"
+				} else {
+					header += Render(color, Muted, label)
+				}
+			}
+		} else {
+			header += Render(color, Accent, CleanText(options.Host))
+		}
 	}
 	if height > 1 {
 		lines = append(lines, ansi.Truncate(header, width-1, "…"))
@@ -688,7 +703,7 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 		}
 	}
 	if options.browse != nil {
-		hint = "hjkl Move  : Command"
+		hint = "hjkl Move  : Command  r Refresh"
 		if options.browse.sortTime {
 			hint += "  s Sort(time)"
 		} else {
@@ -702,7 +717,7 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 		if options.archive != nil {
 			actions += "  o Open"
 		} else {
-			actions += "  p Paste  r Rename"
+			actions += "  p Paste"
 			if options.LocalFiles {
 				actions += "  o Open  e Editor  i Pager"
 			}
@@ -742,11 +757,12 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 			i := row + start[p]
 			text := ""
 			style := Color("")
+			margin := " "
 			if i < len(panes[p].entries) {
 				entry := panes[p].entries[i]
 				text = CleanText(entry.Name)
 				if p == 1 && options.browse != nil && options.browse.marked(options, listingDir, entry) {
-					text = "* " + text
+					margin = Render(color, Accent, "▌")
 				}
 				if entry.IsDir {
 					text += "/"
@@ -763,8 +779,8 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 				style = Warning
 			}
 			textWidth := w
-			if w >= 8 && width >= 15 {
-				b.WriteByte(' ')
+			if w >= 8 && width >= 15 || options.browse != nil && p == 1 {
+				b.WriteString(margin)
 				textWidth--
 			}
 			text = ansi.Truncate(text, textWidth, "…")
@@ -793,7 +809,11 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 	} else if validationErr != nil {
 		footer = Render(color, Warning, ansi.Truncate(CleanText(validationErr.Error()), width-1, "…"))
 	} else if s.notice != "" {
-		footer = Render(color, Muted, ansi.Truncate(s.notice, width-1, ""))
+		notice := CleanText(s.notice)
+		if strings.HasSuffix(notice, " (copied)") && ansi.StringWidth(notice) >= width {
+			notice = ansi.TruncateLeft(notice, ansi.StringWidth(notice)-width+2, "…")
+		}
+		footer = Render(color, Muted, ansi.Truncate(notice, width-1, ""))
 	} else {
 		footer = lfShortcutLine(color, hint, width-1)
 	}

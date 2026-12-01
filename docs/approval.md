@@ -36,10 +36,10 @@ trust boundary.
 ## Standalone browsers
 
 `sshore lf` opens the current directory. With a host it opens the SSH home directory.
-Use Tab to switch between machines. Space toggles marks and the header shows their count
-and known size. Directory contents are counted only when copying. Press `p` inside the
-destination directory to paste; `r` renames the highlighted item. To mount, mark one
-directory and press `m` inside the directory on the opposite machine. The remote directory
+Use Tab to switch between machines. Space toggles a mark and moves down one row. Esc clears all marks.
+The header shows their count and known size. Directory contents are counted only when copying.
+Press `p` inside the destination directory to paste. Press `r` to refresh or use `:mv OLD NEW`
+to rename. To mount, mark one directory and press `m` inside the directory on the opposite machine. The remote directory
 is the source. On Linux and macOS the local directory is the mountpoint. On Windows,
 `m` suggests a new mountpoint inside the local directory; a blank answer requests an available
 drive letter. Use `s` to toggle name and modification-time sorting (newest first).

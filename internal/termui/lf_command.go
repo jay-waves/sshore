@@ -10,6 +10,7 @@ import (
 
 	"github.com/chzyer/readline"
 	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/files/dirlist"
 	"github.com/jay-waves/sshore/internal/shell"
 )
 
@@ -34,6 +35,8 @@ func (r *lfCommandInput) Read(p []byte) (int, error) {
 				c = readline.CharBackward
 			case keyRight:
 				c = readline.CharForward
+			case readline.CharInterrupt:
+				r.err = context.Canceled
 			case 0x1b:
 				c = readline.CharInterrupt
 			case 0, keyUp, keyDown, readline.CharCtrlZ:
@@ -62,14 +65,16 @@ func (r *lfCommandInput) Read(p []byte) (int, error) {
 	}
 }
 
-func readLFCommand(ctx context.Context, out io.Writer, input <-chan KeyInput, decoder *keyDecoder, row int, initial string) (string, error) {
+func readLFCommand(ctx context.Context, out io.Writer, input <-chan KeyInput, decoder *keyDecoder, row int, entries []dirlist.Entry) (string, error) {
 	if _, err := fmt.Fprintf(out, "\x1b[%d;1H\x1b[2K\x1b[?25h", row); err != nil {
 		return "", err
 	}
 	noop := func() error { return nil }
 	keys := &lfCommandInput{ctx: ctx, input: input, decoder: decoder}
+	completion := &lfNameCompletion{entries: entries}
 	editor, err := readline.NewEx(&readline.Config{
 		Prompt: ":", Stdin: io.NopCloser(keys), Stdout: out, Stderr: out,
+		AutoComplete: completion, Listener: readline.FuncListener(completion.changed),
 		HistoryLimit: -1, DisableAutoSaveHistory: true, UniqueEditLine: true,
 		ForceUseInteractive: true, FuncMakeRaw: noop, FuncExitRaw: noop,
 		FuncGetWidth: func() int { return terminalSize().width }, FuncOnWidthChanged: func(func()) {},
@@ -77,7 +82,7 @@ func readLFCommand(ctx context.Context, out io.Writer, input <-chan KeyInput, de
 	if err != nil {
 		return "", err
 	}
-	line, err := editor.ReadlineWithDefault(initial)
+	line, err := editor.Readline()
 	if errors.Is(err, readline.ErrInterrupt) || errors.Is(err, io.EOF) {
 		line, err = "", nil
 	}
@@ -97,7 +102,7 @@ func lfCommand(o LFOptions, out io.Writer, dir, line string) (focus, notice stri
 		if o.archive != nil {
 			dir = o.archive.displayPath(dir)
 		}
-		return "", "Copied directory path", copyToClipboard(out, dir)
+		return "", dir + " (copied)", copyToClipboard(out, dir)
 	case "mkdir", "mv":
 		if o.archive != nil {
 			return "", "", errors.New("Archive is read-only")
@@ -127,4 +132,82 @@ func lfCommand(o LFOptions, out io.Writer, dir, line string) (focus, notice stri
 	}
 	dest := o.Join(dir, args[1])
 	return dest, "", o.browse.rename(o, o.Join(dir, args[0]), dest)
+}
+
+// Cycle whole names from the active pane. Replacing the argument lets Tab add
+// quotes around a name with spaces even when the user started typing unquoted.
+type lfNameCompletion struct {
+	entries []dirlist.Entry
+	pathCompletion
+}
+
+func (c *lfNameCompletion) Do(line []rune, pos int) ([][]rune, int) {
+	if len(c.candidates) > 0 {
+		c.cycle()
+		return nil, 0
+	}
+	if pos != len(line) {
+		return nil, 0
+	}
+	command, _, ok := strings.Cut(string(line), " ")
+	if !ok || (command != "mv" && command != "mkdir") {
+		return nil, 0
+	}
+	start := len(command) + 1
+	for start < pos && line[start] == ' ' {
+		start++
+	}
+	source := command == "mv"
+	if source {
+		quote := rune(0)
+		for i := start; i < pos; i++ {
+			r := line[i]
+			if quote != 0 {
+				if r == quote {
+					quote = 0
+				}
+			} else if i == start && (r == '"' || r == '\'') {
+				quote = r
+			} else if unicode.IsSpace(r) {
+				if !source {
+					return nil, 0
+				}
+				source = false
+				for i+1 < pos && unicode.IsSpace(line[i+1]) {
+					i++
+				}
+				start = i + 1
+			}
+		}
+	}
+	prefix := string(line[start:])
+	if command == "mv" && len(prefix) > 0 && (prefix[0] == '"' || prefix[0] == '\'') {
+		prefix = strings.Trim(prefix, prefix[:1])
+	}
+	for _, entry := range c.entries {
+		if !strings.HasPrefix(entry.Name, prefix) || files.ValidateName(entry.Name) != nil {
+			continue
+		}
+		name := entry.Name
+		if command == "mv" {
+			name = shell.FormatCommand([]string{name})
+		}
+		if source {
+			name += " "
+		}
+		c.candidates = append(c.candidates, []rune(name))
+	}
+	if len(c.candidates) > 0 {
+		c.line, c.pos, c.selected = append([]rune(nil), line[:start]...), start, -1
+		c.cycle()
+	}
+	return nil, 0
+}
+
+func (c *lfNameCompletion) changed(_ []rune, _ int, key rune) ([]rune, int, bool) {
+	if key == readline.CharTab && c.pending != nil {
+		return c.pending, c.pendingPos, true
+	}
+	c.pathCompletion = pathCompletion{}
+	return nil, 0, false
 }

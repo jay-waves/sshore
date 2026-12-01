@@ -167,8 +167,7 @@ func (c *LocalConsole) PickPort(host string, forward bool, load func(context.Con
 						filtering = false
 						continue
 					case 3:
-						filtering = false
-						query = nil
+						return ports.Listener{}, context.Canceled
 					case '\n':
 						filtering = false
 						continue

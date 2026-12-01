@@ -36,6 +36,7 @@ type BrowseOps struct {
 	Shell func(side int, dir string) error
 }
 type browseSession struct {
+	hosts      [2]string
 	side       int
 	paired     bool
 	sortTime   bool
@@ -59,6 +60,13 @@ func (b *browseSession) find(item BrowseItem) int {
 func (b *browseSession) marked(o LFOptions, dir string, e dirlist.Entry) bool {
 	return len(b.items) > 0 && b.find(b.item(o, dir, e)) >= 0
 }
+func (b *browseSession) clearMarks() {
+	for _, item := range b.items {
+		item.release()
+	}
+	b.items = nil
+}
+
 func (b *browseSession) summary() string {
 	if len(b.items) == 0 {
 		return ""
@@ -167,12 +175,11 @@ func (c *LocalConsole) Browse(ctx context.Context, local LFOptions, remote *LFOp
 	state := browseSession{paired: remote != nil}
 	if remote != nil {
 		tabs = append(tabs, browseTab{files: *remote})
+		state.hosts = [2]string{local.Host, remote.Host}
 		state.side = 1
 	}
 	defer func() {
-		for _, item := range state.items {
-			item.release()
-		}
+		state.clearMarks()
 		for i := range tabs {
 			tabs[i].leaveArchive()
 		}
@@ -181,11 +188,6 @@ func (c *LocalConsole) Browse(ctx context.Context, local LFOptions, remote *LFOp
 		t := &tabs[state.side]
 		view := t.view()
 		view.browse, view.console = &state, c
-		if state.paired {
-			labels := []string{local.Host, remote.Host}
-			labels[state.side] = "[" + labels[state.side] + "]"
-			view.Host = strings.Join(labels, "  |  ")
-		}
 		state.event = 0
 		if _, err := PickLF(ctx, *view); err != nil {
 			return err
@@ -193,6 +195,17 @@ func (c *LocalConsole) Browse(ctx context.Context, local LFOptions, remote *LFOp
 		view.Dir, view.reveal, view.notice = state.dir, state.focus, ""
 		var err error
 		switch state.event {
+		case 'r':
+			if view.archive != nil {
+				fresh, closeArchive, e := openLFArchive(ctx, t.files, view.archive.name)
+				if e != nil {
+					err = e
+					break
+				}
+				fresh.Dir, fresh.reveal = view.Dir, view.reveal
+				t.leaveArchive()
+				t.archive, t.closeArchive = fresh, closeArchive
+			}
 		case 'a':
 			t.archive, t.closeArchive, err = openLFArchive(ctx, *view, state.focus)
 		case 'h':

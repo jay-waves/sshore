@@ -361,3 +361,30 @@ func TestLFPasteStaysSearchText(t *testing.T) {
 		t.Fatalf("step %d, selected %q, error %v", step, selected, err)
 	}
 }
+
+func TestLFBrowseMarkKeepsFilenameColumn(t *testing.T) {
+	session := &browseSession{paired: true, hosts: [2]string{"here", "remote"}, side: 1}
+	options := LFOptions{Host: "remote", browse: session, Join: func(d, n string) string { return path.Join(d, n) }}
+	entry := dirlist.Entry{Name: "report"}
+	panes := [3]lfPane{{}, {entries: []dirlist.Entry{entry}}, {}}
+	for _, width := range []int{12, 80} {
+		var display lfScreen
+		draw := func() string {
+			t.Helper()
+			if err := display.draw(io.Discard, options, "/", panes, -1, 0, width, 8, nil, false, ""); err != nil {
+				t.Fatal(err)
+			}
+			return ansi.Strip(display.rows[3])
+		}
+		session.items = nil
+		plain := draw()
+		session.items = []BrowseItem{session.item(options, "/", entry)}
+		marked := draw()
+		if !strings.Contains(marked, "▌report") || strings.Replace(marked, "▌", " ", 1) != plain {
+			t.Fatalf("width %d: unmarked %q, marked %q", width, plain, marked)
+		}
+		if width == 80 && !strings.Contains(display.rows[0], "\x1b[7m remote \x1b[27m") {
+			t.Fatalf("active host: %q", display.rows[0])
+		}
+	}
+}

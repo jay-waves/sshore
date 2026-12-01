@@ -556,7 +556,15 @@ exit 23`
 		} {
 			out, err := runTerminal(t, ctx, exec.CommandContext(ctx, binary, tc.cmd), func(send func(string), wait terminalWait) {
 				wait(tc.marker, true)
-				send(tc.keys + "q")
+				send(tc.keys + "\x1b/sentinel")
+				wait("/sentinel", true)
+				send("\x1b")
+				if tc.cmd == "lf" {
+					wait("hjkl Move", true)
+				} else {
+					wait("/ Filter", true)
+				}
+				send("/exit\x03")
 			})
 			_, screen, opened := strings.Cut(out, "\x1b[?1049h")
 			if err != nil || !opened || !strings.Contains(screen, "\x1b[?1049l") {
@@ -632,6 +640,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			waitForRedraw("l")
 			send(":pwd\r")
 			wait(ansi.SetSystemClipboard(root), true)
+			wait(root+" (copied)", true)
 			send("e")
 			wait("\x1b[?1049h", true)
 			wait("\x1b[7mz file", true)
@@ -675,6 +684,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 				wait("marker ", true)
 				send("j:pwd\r")
 				wait(ansi.SetSystemClipboard(root), true)
+				wait(root+" (copied)", true)
 				send(key)
 				wait("Connected " + host + ":")
 				send("cat marker; echo\n")
@@ -706,6 +716,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 				send(" ")
 				wait("1 selected", true)
 				send("\t")
+				wait("\x1b[1;1H", true) // Wait for the new machine before acting on its cursor.
 				wait("\x1b[7m./", true)
 				send("m")
 				wait("Mounted ", true)
@@ -757,7 +768,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			wait("Copied selection", true)
 			send("/note.txt\r")
 			wait("\x1b[7mnote.txt", true)
-			send("r")
+			send(":mv not\t")
 			wait("mv note.txt ", true)
 			send("renamed.txt\r")
 			wait("\x1b[7mrenamed.txt", true)

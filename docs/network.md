@@ -103,14 +103,15 @@ The browser reads directories on demand and caches recent listings. The shell
 console's `lf` requests the same pair over its existing control channel.
 
 The file browser opens the remote home directory when given an SSH host. Tab switches
-machines while preserving each directory and cursor. Space marks items and `p` pastes them
-into the current directory. A second endpoint enables forwarding in the port browser.
-Use `u` for UDP and `t` for TCP.
+machines while preserving each directory and cursor. Space toggles a mark and moves down. Esc clears
+the marks. Press `p` to paste marked items into the current directory. A second endpoint enables
+forwarding in the port browser. Use `u` for UDP and `t` for TCP.
 The header shows whether the account on the selected host has administrator privileges.
 In standalone `sshore lf`, press `:` for the command line. `:pwd` copies the current directory
-path. `:mkdir My Folder` creates a directory on the active endpoint. Press `r` to prefill
-`:mv SOURCE ` from the highlighted item, then type the new name and press Enter. Quote names
-containing spaces in `mv`, for example `:mv "old note" "new note"`. Esc or Ctrl+C cancels.
+path. `:mkdir My Folder` creates a directory on the active endpoint. Press `r` to refresh the listing.
+Tab completes names from the active directory in `mv` and `mkdir`. Quote names
+containing spaces in `mv`, for example `:mv "old note" "new note"`. Esc cancels the command.
+Ctrl+C exits the browser.
 For local paths, `o` uses the system default app. Use
 `l` to enter a directory or open a file, `e` for the editor and `i` for the pager.
 In the port browser, press `y` to copy the selected address through the terminal's
