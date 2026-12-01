@@ -121,13 +121,11 @@ func (f *File) ReadDir(maxDataLen uint32) (entries []*sshfx.NameEntry, err error
 			return entries, nil
 		}
 
-		attrs := fileInfoToAttrs(fi)
-
 		entry := &sshfx.NameEntry{
 			Filename: fi.Name(),
 			Longname: sftp.FormatLongname(fi, f.idLookup),
-			Attrs:    *attrs,
 		}
+		setFileInfoAttrs(&entry.Attrs, fi)
 
 		size += entry.MarshalSize()
 

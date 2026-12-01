@@ -173,6 +173,11 @@ func (h *ServerHandler) Hardlink(_ context.Context, req *openssh.HardlinkExtende
 
 func fileInfoToAttrs(fi fs.FileInfo) *sshfx.Attributes {
 	attrs := new(sshfx.Attributes)
+	setFileInfoAttrs(attrs, fi)
+	return attrs
+}
+
+func setFileInfoAttrs(attrs *sshfx.Attributes, fi fs.FileInfo) {
 	attrs.SetSize(uint64(fi.Size()))
 	attrs.SetPermissions(sshfx.FromGoFileMode(fi.Mode()))
 
@@ -180,8 +185,6 @@ func fileInfoToAttrs(fi fs.FileInfo) *sshfx.Attributes {
 	attrs.SetACModTime(mtime, mtime)
 
 	fileStatFromInfoOs(fi, attrs)
-
-	return attrs
 }
 
 // LStat implements [sftp.ServerHandler].
