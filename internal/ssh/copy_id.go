@@ -19,40 +19,8 @@ import (
 
 const copyIDHeader = "sshore-copy-id"
 
-// Hold the lock across the snapshot and the client's append decision.
-const copyIDScript = `set -eu
-umask 077
-for tool in flock base64 tail; do
-    command -v "$tool" >/dev/null || { printf 'copy-id requires %s on the remote host\n' "$tool" >&2; exit 1; }
-done
-directory="${HOME:?}/.ssh"
-file="$directory/authorized_keys"
-if [ -L "$directory" ]; then
-    printf 'copy-id: %s is a symbolic link; use an account directory\n' "$directory" >&2
-    exit 1
-fi
-mkdir -p "$directory"
-chmod 700 "$directory"
-if [ -L "$file" ]; then
-    printf 'copy-id: %s is a symbolic link; use a regular authorized_keys file\n' "$file" >&2
-    exit 1
-fi
-if [ -e "$file" ] && [ ! -f "$file" ]; then
-    printf 'copy-id: %s exists but is not a regular file; check the remote path\n' "$file" >&2
-    exit 1
-fi
-exec 9>>"$file"
-flock -x 9
-chmod 600 "$file"
-printf '%s\n' '` + copyIDHeader + `'
-base64 "$file"
-printf '.\n'
-IFS= read -r key
-[ -n "$key" ] || exit 0
-if [ -s "$file" ] && [ -n "$(tail -c 1 "$file")" ]; then
-    printf '\n' >&9
-fi
-printf '%s\n' "$key" >&9`
+//go:embed copy_id.sh
+var posixCopyIDScript string
 
 //go:embed copy_id.ps1
 var windowsCopyIDScript string
@@ -100,7 +68,7 @@ func (c *connectionConfig) installIdentities() ([]installIdentity, error) {
 // CopyID installs one configured public key on the remote account. Select is
 // called only when several distinct configured keys are available.
 func CopyID(ctx context.Context, options Options, windowsAdmins bool, selectKey func([]string) (int, error), diagnostic io.Writer) error {
-	command := "exec sh -c " + shell.QuotePOSIX(copyIDScript)
+	command := "exec sh -c " + shell.QuotePOSIX(posixCopyIDScript)
 	options.Command = command
 	cfg, err := resolveDialConfig(ctx, options)
 	if err != nil {
