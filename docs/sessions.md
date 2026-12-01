@@ -41,6 +41,10 @@ tracked input and screen modes when you reattach. Use `Ctrl+B r` if a
 full-screen application needs to redraw. See
 [terminal compatibility](compatibility.md#terminal-compatibility).
 
+Remote attachments compress repetitive output already available from the PTY.
+Prompts are sent immediately. Input and control messages travel independently.
+Use `--no-compress` for verbatim remote output. See the [transport report](transport-results.md).
+
 ## Exit and disconnect
 
 A confirmed remote root exit returns the program or shell's exit status

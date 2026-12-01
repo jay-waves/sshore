@@ -16,9 +16,10 @@
   [the v6 draft's REALPATH with STAT](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-13#section-8.9).
   The client verifies that the root is a directory. Without the extension it
   sends separate REALPATH and STAT requests.
-- Direct mounts can request Snappy compression on the data stream. The client and agent
-  confirm the framing in the mount handshake. Each direction uses independent blocks and
-  sends poorly compressible blocks verbatim. The watch stream uses its usual framing.
+- Direct and approved mounts enable Snappy on the SFTP data stream by default.
+  The peers confirm the codec during startup. Each direction uses independent blocks up to
+  64 KiB and sends incompressible blocks verbatim. Use `--no-compress` for plain SFTP.
+  The watch stream carries its own messages.
 - Mounts run in the background. The account daemon owns the task, and one isolated worker
   owns the SSH connection and native mount.
   The credential broker handles SSH prompts. The worker reports readiness and

@@ -17,7 +17,7 @@ deploys a server from a release archive.
 | `copy` | One SSH exec channel carries SFTP for the entire batch. | The service returns the version and remote home, then SFTP negotiates its protocol. |
 | `mount` | One SSH exec channel carries a `StreamMux` with SFTP and optional notification streams. | The data stream returns the mount version, account identity and remote home before starting SFTP. |
 | `forward` | One SSH exec channel per connection attempt. A smux session carries one control stream and one stream per TCP connection or UDP sender. | The service reports readiness after opening the required remote listener. Reconnect attempts establish a new SSH connection. |
-| `ping` | An authenticated SSH connection for connection timing and echo probes. | Echo batches reuse one exec channel. |
+| `ping` | The client measures connection setup and SSH protocol round trips. | Probes request a reply on the authenticated connection. |
 | `copy-id` | An SSH exec operation against the selected account. | The command uses SSH authentication to install the selected public key. |
 
 For `copy-id`, the client selects its installer from the authenticated SSH server banner.
@@ -25,6 +25,8 @@ Native Windows OpenSSH uses Windows PowerShell. Standard accounts use the profil
 `.ssh/authorized_keys`; the default administrator configuration uses the shared
 `%ProgramData%/ssh/administrators_authorized_keys` and requires `--windows-admins`.
 Custom sshd key-file locations require installation at the configured path.
+The Windows installer streams the key list and rechecks its SHA-256 before appending.
+Each phase has a 30-second deadline, and the line parser accepts lines below 64 KiB.
 
 Each SSH control or terminal channel has its own flow-control window. Same-host switches reuse
 the authenticated SSH connection and open the same daemon endpoint by full task ID as ordinary
@@ -44,6 +46,15 @@ output and exit status.
 The daemon and mount protocols share bounded control framing before handing
 the same byte stream to their application protocol.
 
+Remote copies, file browsing, and mounts negotiate standard Snappy framing for SFTP by default.
+S2 handles independent blocks up to 64 KiB. Receivers check the frame CRC, and copy keeps its
+SHA-256 verification before publication. File notifications use their own stream.
+Remote PTY output and program stdout encode only immediately available blocks with a net saving.
+Stdin, separate stderr, approvals, ping, and TCP/UDP tunnel payloads keep their original bytes.
+Use `--no-compress` on a file or terminal command to request verbatim transfer.
+PTY output can contain echoed input. Use the same flag when output length is sensitive.
+See the [measurements and tradeoffs](transport-results.md).
+
 [The copy client](../internal/files/copyfs/client.go) and
 [server](../internal/files/copyfs/server.go) own approved endpoints, exact-size transfers, digest verification and no-overwrite publication.
 The [SFTP library](../sftp/) owns requests, file handles and negotiated extensions.
@@ -58,8 +69,8 @@ invalidation. The [scheduler](../internal/files/mountfs/scheduler.go) reserves c
 translate native callbacks, errors and attributes. The worker owns cancellation and unmount.
 
 [`StreamMux`](../internal/ssh/stream_mux.go) opens and accepts reliable child
-streams over one existing carrier. smux is its implementation. Forwarding and
-mounts use per-stream flow control. The terminal task manager in
+streams over one existing carrier. Forwarding and mounts use a 512 KiB flow-control window
+per stream, 32 KiB frames, and a 4 MiB receive budget per smux session. The terminal task manager in
 [`internal/tmux`](../internal/tmux/) owns terminal tasks and attachments.
 
 `Datagram` preserves packet boundaries on a child stream using length framing.
@@ -88,6 +99,10 @@ resolved endpoint and user, server version and host key fingerprint, identity fi
 and public-key fingerprints, authentication results, and negotiated key exchange, host key,
 ciphers and integrity algorithms. `--ssh -v` and SSH `LogLevel DEBUG` enable the same output.
 For example, `sshore sh work -v` traces a shell connection.
+
+On amd64, the default cipher order follows local AES-GCM hardware support. Explicit
+`Ciphers` still sets the order. Host certificate checks cover the CA signature and RSA size.
+The client checks the opened private key and SSH config against the account's permissions.
 
 Copy runs in the foreground. In a shell with job control, append `&` to run a
 non-interactive copy in the background. Use explicit paths and SSH credentials

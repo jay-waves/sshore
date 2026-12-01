@@ -1,9 +1,8 @@
 # Compression experiment handoff
 
-Baseline checkout: `5fab770`. Mount compression is opt-in. Both peers negotiate Snappy on
-the SFTP data stream; notifications have their own stream. The checked-in implementation
-tries every block, up to 64 KiB, and sends raw data if Snappy saves less than about 12.5%.
-The experiments below have not changed the shipping PTY or mount protocol.
+These experiments began at `5fab770`, when mount compression was opt-in. They compare
+block predictors, sender CPU, and latency on Linux and Windows.
+Current defaults and end-to-end results are in the [transport report](transport-results.md).
 
 ## Candidate for sequential mount traffic
 

@@ -3,6 +3,7 @@ package compression
 import (
 	"bytes"
 	"io"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/golang/snappy"
@@ -27,7 +28,9 @@ func TestFilePacketsFlushAndRestartWithinStandardSnappyFraming(t *testing.T) {
 	}
 	stream := Files(wire, true).(*fileStream)
 	standard := snappy.NewReader(wire)
-	for _, payload := range [][]byte{nil, bytes.Repeat([]byte("file\n"), 16<<10), {0xff, 0}} {
+	incompressible := make([]byte, fileBlock)
+	_, _ = rand.NewChaCha8([32]byte{1}).Read(incompressible)
+	for _, payload := range [][]byte{nil, bytes.Repeat([]byte("file\n"), 16<<10), incompressible, {0xff, 0}} {
 		header := []byte{0, 0, 0, 3, 'h'}
 		before := wire.writes
 		if err := stream.WriteSFTPPacket(header, payload); err != nil {
