@@ -3,8 +3,6 @@ package localfs
 import (
 	"io/fs"
 	"os"
-	"path/filepath"
-	"strings"
 	"time"
 	"unsafe"
 
@@ -16,16 +14,7 @@ const mountFileShare = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | wind
 // The SFTP server needs delete sharing so an open file can still be renamed
 // or replaced. os.OpenFile does not request it on Windows.
 func openSharedFile(name string, flag int, mode fs.FileMode) (*os.File, error) {
-	native, err := filepath.Abs(name)
-	if err != nil {
-		return nil, err
-	}
-	if strings.HasPrefix(native, `\\`) {
-		native = `\\?\UNC\` + native[2:]
-	} else {
-		native = `\\?\` + native
-	}
-	path, err := windows.UTF16PtrFromString(native)
+	path, err := windowsPathUTF16(name)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +83,7 @@ func (f *File) chmod(mode fs.FileMode) error {
 	return f.withWriteAttributes(func(handle windows.Handle) error {
 		type fileBasicInfo struct {
 			create, access, write, change int64
-			attributes uint32
+			attributes                    uint32
 		}
 		var info fileBasicInfo
 		data, size := (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))

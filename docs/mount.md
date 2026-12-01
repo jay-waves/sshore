@@ -57,6 +57,13 @@ See [cache keys and budgets](../internal/files/mount_metadata_cache.go),
 [directory prefetch](../internal/files/mount_prefetch.go) and
 [SFTP response limits](../internal/files/sftp.go).
 
+## File and directory deletion
+
+The mount sends one standard SFTP v3 request for each deletion, `REMOVE` for a file
+and `RMDIR` for an empty directory. The remote agent delegates to `localfs`, which
+uses separate native operations on Linux and Windows. See the
+[deletion integration example](../tests/integration/mount_remove_test.go).
+
 ## File and directory end markers
 
 Both mount peers opt in to end markers during the SFTP v3 handshake. The agent can

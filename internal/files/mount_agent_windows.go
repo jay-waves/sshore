@@ -98,28 +98,20 @@ func (h *mountSFTPHandler) ReadLink(ctx context.Context, req *sshfx.ReadLinkPack
 	return filepath.ToSlash(target), nil
 }
 
-func (h *mountSFTPHandler) Remove(_ context.Context, req *sshfx.RemovePacket) error {
+func (h *mountSFTPHandler) Remove(ctx context.Context, req *sshfx.RemovePacket) error {
 	name, err := mountWatchPath(req.Path)
 	if err != nil {
 		return err
 	}
-	native, err := windowsMountUTF16(name)
-	if err != nil {
-		return err
-	}
-	return windows.DeleteFile(native)
+	return h.ServerHandler.Remove(ctx, &sshfx.RemovePacket{Path: mountWatchEvent(name)})
 }
 
-func (h *mountSFTPHandler) Rmdir(_ context.Context, req *sshfx.RmdirPacket) error {
+func (h *mountSFTPHandler) Rmdir(ctx context.Context, req *sshfx.RmdirPacket) error {
 	name, err := mountWatchPath(req.Path)
 	if err != nil {
 		return err
 	}
-	native, err := windowsMountUTF16(name)
-	if err != nil {
-		return err
-	}
-	return windows.RemoveDirectory(native)
+	return h.ServerHandler.Rmdir(ctx, &sshfx.RmdirPacket{Path: mountWatchEvent(name)})
 }
 
 func (h *mountSFTPHandler) Rename(_ context.Context, req *sshfx.RenamePacket) error {

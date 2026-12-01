@@ -63,6 +63,30 @@ func toLocalPath(p string) (string, error) {
 	return lp, nil
 }
 
+func windowsPathUTF16(name string) (*uint16, error) {
+	native, err := filepath.Abs(name)
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasPrefix(native, `\\`) {
+		native = `\\?\UNC\` + native[2:]
+	} else {
+		native = `\\?\` + native
+	}
+	return windows.UTF16PtrFromString(native)
+}
+
+func removeLocalPath(name string, directory bool) error {
+	native, err := windowsPathUTF16(name)
+	if err != nil {
+		return err
+	}
+	if directory {
+		return windows.RemoveDirectory(native)
+	}
+	return windows.DeleteFile(native)
+}
+
 func bitsToDrives(bitmap uint32) []string {
 	var drive rune = 'a'
 	var drives []string

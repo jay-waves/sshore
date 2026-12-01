@@ -65,29 +65,31 @@ func (h *ServerHandler) Mkdir(_ context.Context, req *sshfx.MkdirPacket) error {
 
 // Remove implements [sftp.ServerHandler].
 func (h *ServerHandler) Remove(_ context.Context, req *sshfx.RemovePacket) error {
+	return h.remove(req.Path, false)
+}
+
+func (h *ServerHandler) remove(name string, directory bool) error {
 	if h.ReadOnly {
 		return sshfx.StatusPermissionDenied
 	}
 
-	lpath, err := h.toLocalPath(req.Path)
+	lpath, err := h.toLocalPath(name)
 	if err != nil {
 		return err
 	}
 
-	fi, err := os.Lstat(lpath)
-	if err != nil {
+	err = removeLocalPath(lpath, directory)
+	if err == nil {
+		return nil
+	}
+	if _, ok := err.(*fs.PathError); ok {
 		return err
 	}
-
-	if fi.IsDir() {
-		return &fs.PathError{
-			Op:   "remove",
-			Path: lpath,
-			Err:  fmt.Errorf("is a directory"),
-		}
+	op := "remove"
+	if directory {
+		op = "rmdir"
 	}
-
-	return os.Remove(lpath)
+	return &fs.PathError{Op: op, Path: lpath, Err: err}
 }
 
 // Rename implements [sftp.ServerHandler].
@@ -138,29 +140,7 @@ func (h *ServerHandler) POSIXRename(_ context.Context, req *openssh.POSIXRenameE
 
 // Rmdir implements [sftp.ServerHandler].
 func (h *ServerHandler) Rmdir(_ context.Context, req *sshfx.RmdirPacket) error {
-	if h.ReadOnly {
-		return sshfx.StatusPermissionDenied
-	}
-
-	lpath, err := h.toLocalPath(req.Path)
-	if err != nil {
-		return err
-	}
-
-	fi, err := os.Lstat(lpath)
-	if err != nil {
-		return err
-	}
-
-	if !fi.IsDir() {
-		return &fs.PathError{
-			Op:   "rmdir",
-			Path: lpath,
-			Err:  fmt.Errorf("not a directory"),
-		}
-	}
-
-	return os.Remove(lpath)
+	return h.remove(req.Path, true)
 }
 
 // SetStat implements [sftp.ServerHandler].
