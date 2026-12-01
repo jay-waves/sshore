@@ -56,22 +56,24 @@ func TestLFArchive(t *testing.T) {
 	cmd.Env = append(os.Environ(), "LF_RECORD="+record, "TERM=xterm", "NO_COLOR=1", "PATH="+tools+":"+os.Getenv("PATH"))
 	runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 		wait("sample.zip", true)
-		send("jl")
+		send("jL")
+		wait("e Editor", true)
+		send("l")
 		wait("oversized.bin", true)
 		send("jl")
 		wait("note.txt", true)
-		send("jo")
-		wait("o Open", true)
+		send("ojL")
+		wait("L Open", true)
 		send("h")
 		wait("oversized.bin", true)
-		send("jo")
+		send("ojL")
 		wait("original ZIP", true)
-		wait("o Open", true)
+		wait("L Open", true)
 		send("h")
 		wait("e Editor", true)
 		send("q")
 	})
-	requireFile(t, record, "opened note\nsample.zip\n")
+	requireFile(t, record, "sample.zip\nopened note\nsample.zip\n")
 }
 
 // Mark a directory and a file, rename the marked file, and paste into another directory.
@@ -81,10 +83,8 @@ func TestLFLocalSelection(t *testing.T) {
 		t.Skip("requires a built Linux client")
 	}
 	root := t.TempDir()
-	for _, dir := range []string{"dest", "tree"} {
-		if err := os.Mkdir(filepath.Join(root, dir), 0700); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.Mkdir(filepath.Join(root, "tree"), 0700); err != nil {
+		t.Fatal(err)
 	}
 	for _, name := range []string{"file", "tree/child", "existing"} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte("abc"), 0600); err != nil {
@@ -113,7 +113,13 @@ func TestLFLocalSelection(t *testing.T) {
 		wait("Rename to:", true)
 		send("\x15renamed\r")
 		wait("\x1b[7m* renamed", true)
-		send("/dest\r")
+		send("o草稿")
+		wait("+ 草稿▏", true)
+		send("\x1b")
+		wait("s Shell", true)
+		send("oexisting\r")
+		wait("file exists", true)
+		send("\x15dest\r")
 		wait("\x1b[7mdest/", true)
 		send("l")
 		wait("\x1b[7m./", true)
@@ -121,6 +127,9 @@ func TestLFLocalSelection(t *testing.T) {
 		wait("Copied selection", true)
 		send("q")
 	})
+	if _, err := os.Stat(filepath.Join(root, "草稿")); !os.IsNotExist(err) {
+		t.Fatalf("cancelled directory creation: stat returned %v", err)
+	}
 	requireFile(t, filepath.Join(root, "dest", "tree", "child"), "abc")
 	requireFile(t, filepath.Join(root, "dest", "renamed"), "abc")
 	requireFile(t, filepath.Join(root, "existing"), "abc")

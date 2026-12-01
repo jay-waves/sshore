@@ -59,6 +59,7 @@ type LFOptions struct {
 	LocalFiles bool // The listed paths belong to this process's filesystem.
 	browse     *browseSession
 	Lstat      func(string) (os.FileInfo, error)
+	Mkdir      func(string, os.FileMode) error
 	Rename     func(string, string) error
 	Input      <-chan KeyInput
 	Output     io.Writer
@@ -225,7 +226,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 	color := ColorEnabled(os.Stdout)
 	var decoder keyDecoder
 	var awaitingG bool
-	var searchPrompt rune
+	var inputMode rune
 	var query []rune
 	appendQuery := func(r rune) {
 		if unicode.IsPrint(r) && len(query) < 1024 {
@@ -284,8 +285,11 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 			}
 		}
 		prompt := ""
-		if searchPrompt != 0 {
-			prompt = string(searchPrompt) + string(query)
+		display.newDirRow = ""
+		if inputMode == 'o' {
+			display.newDirRow = "+ " + CleanText(string(query)) + "▏"
+		} else if inputMode != 0 {
+			prompt = string(inputMode) + string(query)
 		}
 		if err := display.draw(out, options, current, panes, parentIndex, index, size.width, size.height, validationErr, color, prompt); err != nil {
 			return "", err
@@ -295,7 +299,10 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 			return "", ctx.Err()
 		case <-decoder.escape:
 			decoder.finishEscape()
-			searchPrompt = 0
+			if inputMode != 0 {
+				validationErr = nil
+			}
+			inputMode = 0
 		case size = <-resized:
 		case <-hover:
 			hover = nil
@@ -352,33 +359,51 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 				key := event.value
 				if event.pasted {
 					awaitingG = false
-					if searchPrompt != 0 {
+					if inputMode != 0 {
 						appendQuery(key)
 					}
 					continue
 				}
 				if key == 0x1b {
-					searchPrompt = 0
+					if inputMode != 0 {
+						validationErr = nil
+					}
+					inputMode = 0
 					continue
 				}
-				if searchPrompt != 0 {
+				if inputMode != 0 {
 					switch key {
+					case 21:
+						query = query[:0]
 					case 3:
-						searchPrompt = 0
+						validationErr = nil
+						inputMode = 0
 					case '\b':
 						if len(query) > 0 {
 							query = query[:len(query)-1]
 						}
 					case '\n':
-						if len(query) > 0 {
+						if inputMode == 'o' {
+							name := string(query)
+							if validationErr = files.ValidateName(name); validationErr != nil {
+								continue
+							}
+							path := options.Join(current, name)
+							if validationErr = options.Mkdir(path, 0755); validationErr != nil {
+								continue
+							}
+							delete(cache, current)
+							reveal = path
+							refresh()
+						} else if len(query) > 0 {
 							searchPattern = string(query)
 							searchDirection = 1
-							if searchPrompt == '?' {
+							if inputMode == '?' {
 								searchDirection = -1
 							}
 							search(searchDirection)
 						}
-						searchPrompt = 0
+						inputMode = 0
 					default:
 						appendQuery(key)
 					}
@@ -414,8 +439,11 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					if done {
 						return "", nil
 					}
-				case '/', '?':
-					searchPrompt = key
+				case '/', '?', 'o':
+					if key == 'o' && (options.browse == nil || options.archive != nil || options.Mkdir == nil || panes[1].loading || panes[1].err != nil) {
+						continue
+					}
+					inputMode = key
 					query = query[:0]
 					validationErr = nil
 				case 'n', 'N':
@@ -462,7 +490,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					command, err := lfFileCommand(ctx, variable, options.Join(current, panes[1].entries[index].Name), options.LocalFiles && startTerminal != nil)
 					validationErr = err
 					if errors.Is(err, errLFNonText) && options.browse != nil {
-						validationErr = fmt.Errorf("%w; use o to open with the system", err)
+						validationErr = fmt.Errorf("%w; use L to open with the system", err)
 					}
 					if err != nil {
 						continue
@@ -476,9 +504,9 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 						refresh()
 						validationErr = editErr
 					}
-				case 'o', 'l', keyRight, '\n':
+				case 'L', 'l', keyRight, '\n':
 					enter := key == '\n'
-					if (options.browse != nil && enter) || (options.browse == nil && key == 'o') {
+					if (options.browse != nil && enter) || (options.browse == nil && key == 'L') {
 						continue
 					}
 					if index >= len(panes[1].entries) {
@@ -496,7 +524,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 							options.browse.dir = current
 							return "", nil
 						}
-						if options.archive != nil && (key == 'l' || key == 'o') && startTerminal != nil {
+						if options.archive != nil && (key == 'l' || key == 'L') && startTerminal != nil {
 							err := runFileAction("Open", func() error { return options.archive.preview(ctx, name) })
 							if err != nil {
 								return "", err
@@ -504,7 +532,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 							continue
 						}
 					}
-					if options.browse != nil && (key == 'o' || key == 'l' && !entry.IsDir) {
+					if options.browse != nil && (key == 'L' || key == 'l' && !entry.IsDir) {
 						if !options.LocalFiles || startTerminal == nil {
 							validationErr = errors.New("System open is available for local paths")
 							continue
@@ -583,6 +611,7 @@ type lfScreen struct {
 	listScreen
 	directory    string
 	firstVisible int
+	newDirRow    string
 	notice       string
 }
 
@@ -627,8 +656,13 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 		s.directory, s.firstVisible = dir, 0
 	}
 	if rows > 0 {
-		lastStart := max(0, len(panes[1].entries)-rows)
-		s.firstVisible = max(selected-rows+1, min(s.firstVisible, selected, lastStart))
+		focus, count := selected, len(panes[1].entries)
+		if s.newDirRow != "" {
+			focus++
+			count++
+		}
+		lastStart := max(0, count-rows)
+		s.firstVisible = max(focus-rows+1, min(s.firstVisible, selected, lastStart))
 	}
 	start := [3]int{max(0, parentIndex-rows+1), s.firstVisible, 0}
 	var b strings.Builder
@@ -643,7 +677,13 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 			i := row + start[p]
 			text := ""
 			style := Color("")
-			if i < len(panes[p].entries) {
+			inline := p == 1 && s.newDirRow != "" && i == selected+1
+			if p == 1 && s.newDirRow != "" && i > selected+1 {
+				i--
+			}
+			if inline {
+				text, style = s.newDirRow, Accent
+			} else if i < len(panes[p].entries) {
 				entry := panes[p].entries[i]
 				text = CleanText(entry.Name)
 				if p == 1 && options.browse != nil && options.browse.marked(options, listingDir, entry) {
@@ -667,6 +707,9 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 			if w >= 8 && width >= 15 {
 				b.WriteByte(' ')
 				textWidth--
+			}
+			if inline && ansi.StringWidth(text) > textWidth {
+				text = ansi.TruncateLeft(text, ansi.StringWidth(text)-textWidth, "")
 			}
 			text = ansi.Truncate(text, textWidth, "…")
 			padding := strings.Repeat(" ", max(0, textWidth-ansi.StringWidth(text)))
@@ -698,12 +741,12 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 		}
 
 		if !showFileActions {
-			hint += "  l Navigate"
+			hint += "  o New dir  l Navigate"
 		}
 		hint += "  / Search  y Copy path  q Quit"
 	}
 	if options.archive != nil {
-		hint = "h Back  l Enter/Open  o Open"
+		hint = "h Back  l Enter/Open  L Open"
 		hint += "  Space Mark"
 		if options.browse.paired {
 			hint += "  Tab Switch"
@@ -711,8 +754,11 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 		hint += "  / Search  q Quit"
 	}
 	if showFileActions {
-		const actions = "o Open  l Enter dir/Open file  e Editor  i Pager"
+		const actions = "o New dir  L Open  l Enter  e Editor  i Pager"
 		lines = append(lines, ansi.Truncate(shortcutLine(color, actions), width-1, ""))
+	}
+	if s.newDirRow != "" {
+		hint = "Enter Create directory  Esc Cancel"
 	}
 	var footer string
 	var cursorColumn int

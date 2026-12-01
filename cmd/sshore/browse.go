@@ -29,11 +29,13 @@ func runFileBrowser(a cliArguments) (int, error) {
 		local := termui.LocalFileSelection("", "Files", false)
 		local.OpenArchive = copyfs.OpenLocalRead
 		local.Lstat = os.Lstat
+		local.Mkdir = os.Mkdir
 		local.Rename = copyfs.RenameLocal
 		run := func(client *copyfs.Client, home string) error {
 			var remote *termui.LFOptions
 			if client != nil {
 				opts := sftpFileSelection(home, "Files", host, false, client)
+				opts.Mkdir = client.Mkdir
 				opts.Rename = client.Rename
 				opts.Lstat = client.Lstat
 				remote = &opts

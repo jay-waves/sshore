@@ -610,13 +610,13 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 				wait("\x1b[?1049h", true)
 				wait("s Shell", true)
 			}
-			waitForRedraw("j\ro")
+			waitForRedraw("j\rL")
 			send("Gei")
-			wait("use o to open with the system", true)
-			waitForRedraw("o")
+			wait("use L to open with the system", true)
+			waitForRedraw("L")
 			send("k")
 			wait("\x1b[7mz file", true)
-			waitForRedraw("o")
+			waitForRedraw("L")
 			waitForRedraw("l")
 			send("y")
 			wait(ansi.SetSystemClipboard(file), true)
@@ -707,7 +707,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		if err := gz.Close(); err != nil {
 			t.Fatal(err)
 		}
-		run(t, ctx, "go", host, "--", "mkdir", "-p", "lf-archive/sub")
+		run(t, ctx, "go", host, "--", "mkdir", "-p", "lf-archive")
 		cmd := command(ctx, "lf", host)
 		cmd.Dir = root
 		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
@@ -715,7 +715,9 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			send("/lf-archive\r")
 			wait("\x1b[7mlf-archive/", true)
 			send("l")
-			wait("sub/", true)
+			wait("\x1b[7m./", true)
+			send("osub\r")
+			wait("\x1b[7msub/", true)
 			send("\t")
 			wait("note.txt.gz ", true)
 			send("jl")
