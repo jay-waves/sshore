@@ -373,6 +373,10 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 				goToTop := key == 'g' && awaitingG
 				awaitingG = key == 'g' && !goToTop
 				display.notice = ""
+				var entry dirlist.Entry
+				if index < len(panes[1].entries) {
+					entry = panes[1].entries[index]
+				}
 				switch key {
 				case 'y':
 					if options.browse == nil {
@@ -389,8 +393,8 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 						continue
 					}
 					options.browse.dir, options.browse.event, options.browse.focus = current, 'r', reveal
-					if index < len(panes[1].entries) {
-						options.browse.focus = options.Join(current, panes[1].entries[index].Name)
+					if entry.Name != "" {
+						options.browse.focus = options.Join(current, entry.Name)
 					}
 					return "", nil
 				case ':', '/', '?':
@@ -438,8 +442,8 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					}
 					byTime = !byTime
 					options.browse.sortTime = byTime
-					if index < len(panes[1].entries) {
-						reveal = options.Join(current, panes[1].entries[index].Name)
+					if entry.Name != "" {
+						reveal = options.Join(current, entry.Name)
 					}
 					if byTime && options.LocalFiles && !readLocalTimes {
 						options.browse.event, options.browse.dir, options.browse.focus = 's', current, reveal
@@ -452,10 +456,6 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 				case ' ', 'p', 'm', 'w', '\t':
 					if options.browse == nil {
 						continue
-					}
-					var entry dirlist.Entry
-					if index < len(panes[1].entries) {
-						entry = panes[1].entries[index]
 					}
 					done, e := options.browse.key(key, options, current, entry)
 					validationErr = e
@@ -496,17 +496,14 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 						refresh()
 					}
 				case 'e', 'i':
-					if options.archive != nil {
-						continue
-					}
-					if index >= len(panes[1].entries) || panes[1].entries[index].IsDir {
+					if options.archive != nil || entry.Name == "" || entry.IsDir {
 						continue
 					}
 					variable := "EDITOR"
 					if key == 'i' {
 						variable = "PAGER"
 					}
-					command, err := lfFileCommand(ctx, variable, options.Join(current, panes[1].entries[index].Name), options.LocalFiles && startTerminal != nil)
+					command, err := lfFileCommand(ctx, variable, options.Join(current, entry.Name), options.LocalFiles && startTerminal != nil)
 					validationErr = err
 					if errors.Is(err, errLFNonText) && options.browse != nil {
 						validationErr = fmt.Errorf("%w; use o to open with the system", err)
@@ -528,10 +525,9 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					if (options.browse != nil && enter) || (options.browse == nil && key == 'o') {
 						continue
 					}
-					if index >= len(panes[1].entries) {
+					if entry.Name == "" {
 						continue
 					}
-					entry := panes[1].entries[index]
 					name := current
 					if entry.Name != "." {
 						name = options.Join(current, entry.Name)
@@ -808,7 +804,7 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 	} else {
 		footer = lfShortcutLine(color, hint, width-1)
 	}
-	return s.paint(out, width, append(lines, footer), 0)
+	return s.paint(out, width, append(lines, footer))
 }
 
 // Keep a shortcut and its label together on narrow terminals.

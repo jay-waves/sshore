@@ -75,17 +75,16 @@ func shortcutLine(color bool, line string) string {
 }
 
 type listScreen struct {
-	rows         []string
-	width        int
-	cursorColumn int
+	rows  []string
+	width int
 }
 
 // Paint only changed rows. Erasing to the right of each replacement removes
 // old text without blanking the screen between keystrokes.
-func (s *listScreen) paint(out io.Writer, width int, rows []string, cursorColumn int) error {
+func (s *listScreen) paint(out io.Writer, width int, rows []string) error {
 	full := len(rows) != len(s.rows) || width != s.width
 	var update strings.Builder
-	if full || s.cursorColumn != 0 && cursorColumn == 0 {
+	if full {
 		update.WriteString("\x1b[0m\x1b[?25l")
 	}
 	for i, row := range rows {
@@ -93,15 +92,12 @@ func (s *listScreen) paint(out io.Writer, width int, rows []string, cursorColumn
 			fmt.Fprintf(&update, "\x1b[%d;1H%s\x1b[K", i+1, row)
 		}
 	}
-	if cursorColumn != 0 && (update.Len() > 0 || s.cursorColumn != cursorColumn) {
-		fmt.Fprintf(&update, "\x1b[%d;%dH\x1b[?25h", len(rows), cursorColumn)
-	}
 	if update.Len() == 0 {
 		return nil
 	}
 	if _, err := io.WriteString(out, update.String()); err != nil {
 		return err
 	}
-	s.rows, s.width, s.cursorColumn = rows, width, cursorColumn
+	s.rows, s.width = rows, width
 	return nil
 }

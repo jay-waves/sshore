@@ -72,6 +72,9 @@ func (c *LocalConsole) pickPorts(host, peer string, limit int, load func(context
 	protocol := "tcp"
 	var query string
 	visible := make([]ports.Listener, 0, len(listeners.Rows))
+	move := func(delta int) {
+		index = max(0, min(index+delta, len(visible)-1))
+	}
 	filter := func() {
 		visible = visible[:0]
 		needle := strings.ToLower(query)
@@ -208,7 +211,7 @@ func (c *LocalConsole) pickPorts(host, peer string, limit int, load func(context
 		for i := range lines {
 			lines[i] = ansi.Truncate(lines[i], w-1, "…")
 		}
-		return screen.paint(terminal.out, w, lines, 0)
+		return screen.paint(terminal.out, w, lines)
 	}
 	for {
 		if err := draw(false); err != nil {
@@ -300,9 +303,9 @@ func (c *LocalConsole) pickPorts(host, peer string, limit int, load func(context
 							query = draft
 							filter()
 						case key == readline.CharNext:
-							index = min(index+1, max(0, len(visible)-1))
+							move(1)
 						case key == readline.CharPrev:
-							index = max(index-1, 0)
+							move(-1)
 						default:
 							return nil
 						}
@@ -321,9 +324,9 @@ func (c *LocalConsole) pickPorts(host, peer string, limit int, load func(context
 				case 'q', 3:
 					return PortSelection{}, context.Canceled
 				case 'j', keyDown:
-					index = min(max(0, len(visible)-1), index+1)
+					move(1)
 				case 'k', keyUp:
-					index = max(0, index-1)
+					move(-1)
 				case ' ':
 					if peer == "" || len(visible) == 0 {
 						continue
@@ -343,7 +346,7 @@ func (c *LocalConsole) pickPorts(host, peer string, limit int, load func(context
 						selected.Source, selected.Target, selected.Protocol = host, peer, protocol
 						selected.Ports = append(selected.Ports, port)
 					}
-					index = min(len(visible)-1, index+1)
+					move(1)
 				case 'f':
 					if peer == "" && host == "here" {
 						status = "Use sshore lp HOST to choose a forwarding destination"
