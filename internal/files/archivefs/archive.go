@@ -186,10 +186,8 @@ func Index(ctx context.Context, name string, source io.ReaderAt, size int64) (*A
 			if h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeDir {
 				continue
 			}
-			// Plain contiguous TAR members support range reads. Replay the TAR reader
-			// for gzip or PAX metadata, which can describe sparse file contents.
 			member := Member{Size: h.Size, Open: func() (io.ReadCloser, error) { return openTarMember(openStream, ordinal) }}
-			if kind == ".tar" && len(h.PAXRecords) == 0 {
+			if kind == ".tar" && !hasSparsePAX(h) {
 				offset, _ := raw.Seek(0, io.SeekCurrent)
 				if h.Size > size-offset {
 					return nil, io.ErrUnexpectedEOF
@@ -204,6 +202,16 @@ func Index(ctx context.Context, name string, source io.ReaderAt, size int64) (*A
 		return nil, fmt.Errorf("unsupported archive %q", name)
 	}
 	return a, nil
+}
+
+// GNU sparse members need tar.Reader to reconstruct holes in their contents.
+func hasSparsePAX(h *tar.Header) bool {
+	for key := range h.PAXRecords {
+		if strings.HasPrefix(key, "GNU.sparse.") {
+			return true
+		}
+	}
+	return false
 }
 
 func openTarMember(open func() (io.ReadCloser, error), ordinal int) (io.ReadCloser, error) {
