@@ -132,8 +132,8 @@ func TestLFLocalSelection(t *testing.T) {
 		wait("p Paste here", true)
 		send(":mkdir existing\r")
 		wait("file exists", true)
-		send(":mkdir dest\r")
-		wait("\x1b[7mdest/", true)
+		send(":mkdir \"dest folder\"\r")
+		wait("\x1b[7mdest folder/", true)
 		send("l")
 		wait("\x1b[7m./", true)
 		send("p")
@@ -143,7 +143,7 @@ func TestLFLocalSelection(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "草稿")); !os.IsNotExist(err) {
 		t.Fatalf("cancelled directory creation: stat returned %v", err)
 	}
-	requireFile(t, filepath.Join(root, "dest", "tree", "child"), "abc")
-	requireFile(t, filepath.Join(root, "dest", "renamed note"), "abc")
+	requireFile(t, filepath.Join(root, "dest folder", "tree", "child"), "abc")
+	requireFile(t, filepath.Join(root, "dest folder", "renamed note"), "abc")
 	requireFile(t, filepath.Join(root, "existing"), "abc")
 }

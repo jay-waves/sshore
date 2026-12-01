@@ -110,7 +110,8 @@ The header shows whether the account on the selected host has administrator priv
 In standalone `sshore lf`, press `:` for the command line. `:pwd` displays the current directory
 path. Press `y` to copy it. `:mkdir My Folder` creates a directory on the active endpoint. Press `r` to refresh the listing.
 Tab completes names from the active directory in `mv` and `mkdir`. Quote names
-containing spaces in `mv`, for example `:mv "old note" "new note"`. Esc cancels the command.
+containing spaces in `mv`, for example `:mv "old note" "new note"`. Quotes are optional in
+`mkdir`. Esc cancels the command.
 Ctrl+C exits the browser.
 For local paths, `o` uses the system default app. Use
 `l` to enter a directory or open a file, `e` for the editor and `i` for the pager.

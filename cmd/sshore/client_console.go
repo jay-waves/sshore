@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/jay-waves/sshore/internal/shell"
 	"github.com/jay-waves/sshore/internal/term"
 	"github.com/jay-waves/sshore/internal/termui"
 	xterm "golang.org/x/term"
@@ -215,7 +216,10 @@ func (c *commandConsole) show(body string) {
 }
 
 func parseConsoleCommand(line string, attached bool) (cliArguments, error) {
-	args := strings.Fields(line)
+	args, err := shell.ParseCommand(line)
+	if err != nil {
+		return cliArguments{}, err
+	}
 	if len(args) == 0 {
 		return cliArguments{}, nil
 	}

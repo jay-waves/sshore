@@ -109,6 +109,10 @@ func (s *shellTask) attach(c net.Conn, m message, extra func(*attachment, messag
 	}); err != nil {
 		return s.attachRejected(p, err)
 	}
+	// A fresh attachment retires any unused grants from the previous local review.
+	s.mu.Lock()
+	s.resourceApproval = resourceApproval{}
+	s.mu.Unlock()
 	defer func() {
 		detached, err := p.Disconnect()
 		<-controlClosed

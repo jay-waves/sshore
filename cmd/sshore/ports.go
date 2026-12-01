@@ -32,6 +32,12 @@ func runPortBrowser(a cliArguments) (int, error) {
 	if err != nil {
 		return 2, err
 	}
+	if !termui.HasLocalTerminal() {
+		return 1, errors.New("lp requires an interactive terminal; use sshore forward in scripts")
+	}
+	if peer.host == "origin" {
+		return 0, requestOperations([]operation{{Kind: "lp"}})
+	}
 	var selected termui.PortSelection
 	err = termui.RunLocalConsole(func(console *termui.LocalConsole) error {
 		var err error
@@ -51,14 +57,10 @@ func runPortBrowser(a cliArguments) (int, error) {
 		args = append(args, formatCLIEndpoint(selected.Source, strconv.FormatUint(uint64(port), 10)))
 	}
 	dest := ""
-	// The attached client chooses its own port during approval.
-	if len(args) == 1 && selected.Target != "origin" {
+	if len(args) == 1 {
 		dest, err = portPrompt("Listen on "+cleanText(selected.Target)+" at port: ", strconv.FormatUint(uint64(selected.Ports[0]), 10))
 		if err != nil {
 			return 1, err
-		}
-		if _, err = parsePort(dest); err != nil {
-			return 2, err
 		}
 	}
 	args = append(args, formatCLIEndpoint(selected.Target, dest))
@@ -69,16 +71,16 @@ func runPortBrowser(a cliArguments) (int, error) {
 }
 
 func portPrompt(prompt, initial string) (string, error) {
-	var value string
+	var port int
 	err := termui.RunLocalConsole(func(*termui.LocalConsole) error {
 		input, err := newLocalInput()
 		if err != nil {
 			return err
 		}
-		value, err = input.ReadPrefilled(prompt, false, initial)
+		port, err = readPortInput(input, prompt, initial)
 		return errors.Join(err, input.Close())
 	})
-	return value, err
+	return strconv.Itoa(port), err
 }
 
 type browseLocation struct{ host, dir string }
@@ -86,6 +88,10 @@ type browseLocation struct{ host, dir string }
 func parsePortLocations(a cliArguments) (source, peer browseLocation, err error) {
 	source.host = "here"
 	switch len(a.operands) {
+	case 0:
+		if os.Getenv("SSHORE_SOCKET") != "" {
+			peer.host = "origin"
+		}
 	case 1:
 		source.host = a.operand(0)
 		if err := validateHostOperand(a.command, source.host); err != nil {

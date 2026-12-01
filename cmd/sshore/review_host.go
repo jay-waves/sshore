@@ -95,7 +95,7 @@ func (s *shellTask) requestApproval(c net.Conn, m message) error {
 			s.mu.Lock()
 			s.resourceApproval = resourceApproval{
 				id: id, operations: m.Operations,
-				mirroredBatch: m.Operations[0].Kind == "forward" && len(m.Operations) > 1,
+				exactPorts: m.Operations[0].Kind == "forward" && len(m.Operations) > 1,
 			}
 			s.mu.Unlock()
 			return nil

@@ -96,7 +96,8 @@ func (p *Input) read(prompt string, paths bool, choices []string, initial string
 
 // ConfirmYes accepts an explicit affirmative answer to a default-no prompt.
 func ConfirmYes(line string) bool {
-	return strings.EqualFold(strings.TrimSpace(line), "y")
+	answer := strings.TrimSpace(line)
+	return strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes")
 }
 
 func (p *Input) Close() error {

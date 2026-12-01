@@ -61,6 +61,8 @@ func TestCLI(t *testing.T) {
 		{"shutdown accepts one account", []string{"kill", "--all", "one", "two"}, 2, "unexpected argument: two"},
 		{"empty host cannot become a local shutdown", []string{"kill", "--all", "--", ""}, 2, "empty argument"},
 		{"reset requires daemon shutdown scope", []string{"kill", "work", "--reset"}, 2, "--reset requires --all"},
+		{"file browser points scripts to copy", []string{"lf"}, 1, "use sshore copy"},
+		{"port browser points scripts to forward", []string{"lp"}, 1, "use sshore forward"},
 		{"reset help is read-only", []string{"kill", "--all", "--reset", "--help"}, 0, "--reset also clears"},
 		{"install help is read-only", []string{"install", "--help"}, 0, "Usage: sshore install"},
 		{"install rejects a remote path", []string{"install", "work:/usr/bin/sshore"}, 2, "install applies to this machine"},

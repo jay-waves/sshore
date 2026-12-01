@@ -73,7 +73,7 @@ func readSSHInput(ctx context.Context, read func(*termui.Input) (string, error))
 		return "", err
 	}
 	if !xterm.IsTerminal(int(os.Stdout.Fd())) {
-		return "", usage("local selection requires an interactive terminal; specify the local endpoint")
+		return "", usage("SSH authentication requires an interactive terminal")
 	}
 	term.ResetInputModes()
 	if err := term.FlushInput(); err != nil {

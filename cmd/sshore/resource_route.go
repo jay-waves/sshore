@@ -13,7 +13,7 @@ func approvedResourceRequest(session string, pid int, id string, op operation) m
 	return message{Type: "route_resource", Name: session, PID: pid, ApprovalID: id, Operations: []operation{op}}
 }
 
-func openIndependentResource(ctx context.Context, connection recentConnection, request message, service *resourceService) (net.Conn, error) {
+func openIndependentResource(ctx context.Context, connection recentConnection, request message, auth *sshAuthEndpoint) (net.Conn, error) {
 	o, err := independentResourceRoute(connection, &request)
 	if err != nil {
 		return nil, err
@@ -23,7 +23,7 @@ func openIndependentResource(ctx context.Context, connection recentConnection, r
 		c, err = openClientTransportContext(ctx, &o, nil)
 	} else {
 		o.environment = os.Environ()
-		c, err = openRemoteShellTransport(ctx, &o, nil, service.auth)
+		c, err = openRemoteShellTransport(ctx, &o, nil, auth)
 	}
 	if err != nil {
 		return nil, err

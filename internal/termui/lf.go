@@ -695,9 +695,9 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 	hint := "Enter Choose file  hjkl Move  q Quit"
 	actions := ""
 	if options.Directory {
-		hint = "Enter Choose highlighted dir  hjkl Move  q Cancel"
+		hint = "Enter Open shell in highlighted dir  hjkl Move  q Cancel"
 		if selected < len(panes[1].entries) && panes[1].entries[selected].Name == "." {
-			hint = "Enter Choose current dir  hjkl Move  q Cancel"
+			hint = "Enter Open shell here  hjkl Move  q Cancel"
 		}
 	}
 	if b := options.browse; b != nil && len(b.items) > 0 {

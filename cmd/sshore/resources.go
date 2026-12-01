@@ -300,12 +300,7 @@ func confirmKillAll(input io.Reader) bool {
 	if err != nil {
 		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(answer)) {
-	case "y", "yes", "kill":
-		return true
-	default:
-		return false
-	}
+	return termui.ConfirmYes(answer) || strings.EqualFold(strings.TrimSpace(answer), "kill")
 }
 
 func printDaemonSnapshot(w *os.File, host string, snapshot daemonSnapshot) {

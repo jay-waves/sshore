@@ -136,9 +136,7 @@ func (c *LocalConsole) PickPorts(host, peer string, limit int, load func(context
 			Render(color, Heading, privilege),
 			Render(color, Muted, sortLabel),
 		}, Render(color, Muted, "  ·  "))
-		if host == "origin" {
-			header = machine
-		}
+
 		lines := []string{header}
 		if len(selected.Ports) > 0 && host == selected.Target {
 			numbers := make([]string, len(selected.Ports))
@@ -171,9 +169,7 @@ func (c *LocalConsole) PickPorts(host, peer string, limit int, load func(context
 		}
 		if len(visible) == 0 {
 			message := "No listeners"
-			if host == "origin" {
-				message = "Attached client (forward destination)"
-			} else if len(query) > 0 {
+			if len(query) > 0 {
 				message = "No matches"
 			}
 			lines = append(lines, Render(color, Muted, " "+message))
@@ -183,9 +179,7 @@ func (c *LocalConsole) PickPorts(host, peer string, limit int, load func(context
 			hint = "Space Mark  Tab Switch  " + hint
 		}
 		hint += "  t TCP  u UDP  / Filter  r Refresh  s Sort  y Copy address  q Quit"
-		if host == "origin" {
-			hint = "Tab Back  q Quit"
-		}
+
 		if n := len(selected.Ports); n > 0 {
 			action := "Tab Choose destination"
 			if host != selected.Source {
@@ -274,11 +268,7 @@ func (c *LocalConsole) PickPorts(host, peer string, limit int, load func(context
 					if err := errors.Join(closeErr, c.Close()); err != nil {
 						return PortSelection{}, err
 					}
-					var next ports.ListenerSnapshot
-					var loadErr error
-					if nextHost != "origin" {
-						next, loadErr = load(ctx, nextHost)
-					}
+					next, loadErr := load(ctx, nextHost)
 					if err := c.open(); err != nil {
 						return PortSelection{}, errors.Join(loadErr, err)
 					}
@@ -321,9 +311,7 @@ func (c *LocalConsole) PickPorts(host, peer string, limit int, load func(context
 						status = "Copied address " + address
 					}
 				case '/':
-					if host == "origin" {
-						continue
-					}
+
 					savedQuery, savedFocus = string(query), selectedRow()
 					filtering = true
 				case 'q', 3:
@@ -355,6 +343,8 @@ func (c *LocalConsole) PickPorts(host, peer string, limit int, load func(context
 				case 'f':
 					if peer == "" && host == "here" {
 						status = "Use sshore lp HOST to choose a forwarding destination"
+					} else if peer == "" {
+						status = "Run sshore lp without a host inside the attached shell to forward ports"
 					}
 					if len(selected.Ports) > 0 && host == selected.Target {
 						return selected, nil

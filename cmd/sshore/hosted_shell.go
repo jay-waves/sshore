@@ -13,7 +13,6 @@ import (
 
 type hostedState struct {
 	hostedRoutes
-	resourceApproval resourceApproval
 }
 
 func (s *shellTask) serveHostedTask(c net.Conn, m message, relay func(net.Conn, message) error) (bool, error) {

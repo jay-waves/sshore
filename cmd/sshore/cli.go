@@ -668,10 +668,18 @@ type reviewPromptReader interface {
 func readForwardPort(input prefilledPromptReader, rule ports.Rule) (int, error) {
 	initial := strconv.Itoa(cmp.Or(rule.LocalPort, rule.RemotePort))
 	prompt := localForwardPortLabel(rule.Reverse) + " (Enter to approve, Ctrl-C to cancel): "
+	port, err := readPortInput(input, prompt, initial)
+	if err != nil {
+		return 0, fmt.Errorf("approval cancelled: %w", err)
+	}
+	return port, nil
+}
+
+func readPortInput(input prefilledPromptReader, prompt, initial string) (int, error) {
 	for {
 		line, err := input.ReadPrefilled(prompt, false, initial)
 		if err != nil {
-			return 0, fmt.Errorf("approval cancelled: %w", err)
+			return 0, err
 		}
 		port, err := parsePort(strings.TrimSpace(line))
 		if err == nil {

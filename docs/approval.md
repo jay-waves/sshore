@@ -10,7 +10,7 @@ The screen also handles any SSH credentials needed to start a mount or forward.
 File and mount requests show `Approve this request? [y/N]` before local endpoint
 selection. For a single forward, submitting a valid local port approves the mapping. The
 remote port is prefilled when the request omits the local port. A batch shows each mirrored
-mapping and asks for one confirmation. Each started mapping has its own task ID. For a
+mapping and asks for one confirmation. Answer `y` or `yes` to approve. Each started mapping has its own task ID. For a
 mount, edit the suggested mountpoint or press Enter on a blank line to allocate one
 automatically.
 
@@ -45,7 +45,9 @@ is the source. On Linux and macOS the local directory is the mountpoint. On Wind
 drive letter. Use `s` to toggle name and modification-time sorting (newest first).
 Use `w` or `$` to open a shell on the active machine.
 
-Use `sshore lp [HOST]` to browse ports.
+Use `sshore lp [HOST]` to browse ports. In an attached shell, plain `sshore lp` starts on
+the shell host. Tab shows the attached client’s listeners. The client runs the browser locally
+and sends only the approved mappings to the host. Quitting returns to the shell.
 It lists TCP listeners and bound UDP ports on IPv4 wildcard and loopback addresses. Filter
 with `/`. With a paired host, use Space to mark ports, Tab to switch to the destination, and
 `f` to forward. A single port prompts for its target number. A batch mirrors up to 16 ports

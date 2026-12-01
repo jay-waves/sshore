@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/jay-waves/sshore/internal/files/mountfs"
@@ -71,6 +73,16 @@ type localApproval struct {
 func (*localApproval) Error() string { return "local approval requested" }
 
 func executeLocalApproval(request requestRecord, source options) error {
+	if request.Operations[0].Kind == "lp" {
+		ops, err := pickAttachedPorts(request)
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		request.Operations, request.pickedPorts = ops, true
+	}
 	var selection approvedOperation
 	defer func() { closeCopyBatch(selection.files) }()
 	var started []resourceRecord
@@ -85,6 +97,11 @@ func executeLocalApproval(request requestRecord, source options) error {
 		err = errors.Join(err, input.Close())
 		if err != nil {
 			return err
+		}
+		if request.pickedPorts {
+			if err := approvePickedPorts(request, selection); err != nil {
+				return err
+			}
 		}
 		var failures []error
 		for _, config := range selection.configs {
@@ -189,7 +206,13 @@ func selectApprovedResource(input *termui.Input, r *requestRecord, op operation)
 	}
 
 	rule := op.Forward
-	if len(r.Operations) == 1 {
+	if len(r.Operations) == 1 && r.pickedPorts && rule.Reverse {
+		port, err := readPortInput(input, "Remote target port (Enter to approve, Ctrl-C to cancel): ", strconv.Itoa(rule.RemotePort))
+		if err != nil {
+			return resourceConfig{}, fmt.Errorf("approval cancelled: %w", err)
+		}
+		rule.RemotePort = port
+	} else if len(r.Operations) == 1 {
 		port, err := readForwardPort(input, rule)
 		if err != nil {
 			return resourceConfig{}, err

@@ -82,6 +82,9 @@ func runFileBrowser(a cliArguments) (int, error) {
 		}
 		return withRemoteFiles(ctx, host, a.ssh, run)
 	})
+	if errors.Is(err, termui.ErrTerminalRequired) {
+		return 1, errors.New("lf requires an interactive terminal; use sshore copy in scripts")
+	}
 	if errors.Is(err, context.Canceled) {
 		return 0, nil
 	}

@@ -109,6 +109,16 @@ func lfCommand(o LFOptions, dir, line string) (focus, notice string, err error) 
 	}
 	if cmd == "mkdir" {
 		name := strings.TrimLeft(arg, " ")
+		if strings.HasPrefix(name, `"`) || strings.HasPrefix(name, "'") && strings.HasSuffix(name, "'") {
+			args, err := shell.ParseCommand(name)
+			if err != nil {
+				return "", "", err
+			}
+			if len(args) != 1 {
+				return "", "", errors.New("Usage: mkdir NAME")
+			}
+			name = args[0]
+		}
 		if e := files.ValidateName(name); e != nil {
 			return "", "", e
 		}
@@ -178,17 +188,14 @@ func (c *lfNameCompletion) Do(line []rune, pos int) ([][]rune, int) {
 		}
 	}
 	prefix := string(line[start:])
-	if command == "mv" && len(prefix) > 0 && (prefix[0] == '"' || prefix[0] == '\'') {
+	if len(prefix) > 0 && (prefix[0] == '"' || prefix[0] == '\'') {
 		prefix = strings.Trim(prefix, prefix[:1])
 	}
 	for _, entry := range c.entries {
 		if !strings.HasPrefix(entry.Name, prefix) || files.ValidateName(entry.Name) != nil {
 			continue
 		}
-		name := entry.Name
-		if command == "mv" {
-			name = shell.FormatCommand([]string{name})
-		}
+		name := shell.FormatCommand([]string{entry.Name})
 		if source {
 			name += " "
 		}

@@ -12,7 +12,11 @@ import (
 	xterm "golang.org/x/term"
 )
 
-var ErrTerminalRequired = errors.New("local selection requires an interactive terminal; specify the local endpoint")
+var ErrTerminalRequired = errors.New("an interactive terminal is required")
+
+func HasLocalTerminal() bool {
+	return xterm.IsTerminal(int(os.Stdin.Fd())) && xterm.IsTerminal(int(os.Stdout.Fd()))
+}
 
 // LocalConsole owns the screen while a command collects local input.
 type LocalConsole struct {
@@ -21,7 +25,7 @@ type LocalConsole struct {
 }
 
 func RunLocalConsole(run func(*LocalConsole) error) (err error) {
-	if !xterm.IsTerminal(int(os.Stdin.Fd())) || !xterm.IsTerminal(int(os.Stdout.Fd())) {
+	if !HasLocalTerminal() {
 		return ErrTerminalRequired
 	}
 	var console LocalConsole
@@ -61,7 +65,7 @@ func (c *LocalConsole) PickLF(ctx context.Context, options LFOptions) (string, e
 
 // NewLocalInput obtains a local terminal after clearing application input modes.
 func NewLocalInput() (*Input, error) {
-	if !xterm.IsTerminal(int(os.Stdin.Fd())) || !xterm.IsTerminal(int(os.Stdout.Fd())) {
+	if !HasLocalTerminal() {
 		return nil, ErrTerminalRequired
 	}
 	term.ResetInputModes()

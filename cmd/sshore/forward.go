@@ -274,7 +274,7 @@ func startForwardConnection(ctx context.Context, f forwardConfig, s *resourceSer
 	return f.Rule.Start(ctx, true, func(ctx context.Context) (io.ReadWriteCloser, error) {
 		if f.Connection != nil {
 			request := approvedResourceRequest(f.Connection.Session, f.ResumePID, f.ApprovalID, operation{Kind: "forward", Forward: f.Rule})
-			return openIndependentResource(ctx, *f.Connection, request, s)
+			return openIndependentResource(ctx, *f.Connection, request, s.auth)
 		}
 		connection := remoteService(sshio.Options{
 			Host: f.Host, Args: f.SSH, Environment: os.Environ(), Directory: s.directory,

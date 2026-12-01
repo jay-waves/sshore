@@ -896,6 +896,9 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			wait("f Forward here", true)
 			send("f")
 			wait("Listen on here at port:", true)
+			send("\x1570000\r")
+			wait("port must be an integer", true)
+			wait("Listen on here at port:", true)
 			send("\x15" + port + "\r")
 			wait("Started forward/")
 		})
@@ -917,6 +920,10 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		}
 	})
 	scenario("local console restores the editor after cancelling the directory picker", func(t *testing.T, ctx context.Context) {
+		folder := filepath.Join(t.TempDir(), "quoted directory")
+		if err := os.Mkdir(folder, 0700); err != nil {
+			t.Fatal(err)
+		}
 		cmd := exec.CommandContext(ctx, binary, "sh", "--name", "picker-local", "--no-profile", "--no-login")
 		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 			wait("Connected :picker-local")
@@ -926,6 +933,13 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			send("lf\r")
 			wait("\x1b[7m./", true)
 			send("q")
+			wait("sshore on ", true)
+			send("sh \":" + folder + "\"\r")
+			wait("Connected :")
+			send("pwd\n")
+			wait(folder)
+			send("exit\n")
+			wait("No shell attached.")
 			wait("sshore on ", true)
 			send("exit\r")
 		})
@@ -1276,7 +1290,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 				wait(host + ":" + port + " -> ::" + port)
 			}
 			wait("Approve this request? [y/N]", true)
-			send("y\r")
+			send("yes\r")
 			for i, port := range ports {
 				line := wait("Started forward/")
 				tasks[i] = task(line)
@@ -1293,6 +1307,57 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		assertInventory(t, ctx, "forward/"+tasks[0], false)
 		assertInventory(t, ctx, "forward/"+tasks[1], true)
 	})
+	scenario("attached port browser approves the selected client ports as one batch", func(t *testing.T, ctx context.Context) {
+		var listeners []net.Listener
+		var numbers []int
+		for range 2 {
+			listener, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			listeners = append(listeners, listener)
+			numbers = append(numbers, listener.Addr().(*net.TCPAddr).Port)
+		}
+		slices.Sort(numbers)
+		endpoint := host + ":lp-batch"
+		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "lp-batch", "--no-profile"), func(send func(string), wait terminalWait) {
+			wait("Connected " + endpoint)
+			for _, answer := range []string{"n", "yes"} {
+				send("sshore lp\n")
+				wait("Space Mark", true)
+				send("\t")
+				wait("Space Mark", true)
+				send(fmt.Sprintf("/(%d)\r  ", os.Getpid()))
+				wait("2 TCP marked", true)
+				send("\t")
+				wait(fmt.Sprintf("attached client → %s  ·  TCP %d, %d", host, numbers[0], numbers[1]), true)
+				send("f")
+				wait("Approve this request? [y/N]", true)
+				if answer == "n" {
+					send("n\r")
+					wait("approval cancelled")
+				} else {
+					// Both accounts share the fixture's loopback. Free the targets before binding.
+					for _, l := range listeners {
+						_ = l.Close()
+					}
+					send("yes\r")
+					for _, port := range numbers {
+						line := wait("Started forward/")
+						if !strings.Contains(line, fmt.Sprintf("::%d -> %s:%d", port, host, port)) {
+							t.Fatalf("unexpected mapping %s", line)
+						}
+						_, task, _ := strings.Cut(line, "Started forward/")
+						name, _, _ := strings.Cut(task, ":")
+						local(t, ctx, "kill", name)
+					}
+				}
+				wait("Connected " + endpoint)
+			}
+			send("exit\n")
+		})
+	})
 	scenario("UDP forwards preserve datagrams and return replies to each sender", func(t *testing.T, ctx context.Context) {
 		// The two accounts share the fixture's loopback, so the test can drive
 		// the service and both clients in either forwarding direction.
@@ -1306,7 +1371,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		service := bind()
 		defer service.Close()
 		source := strconv.Itoa(service.LocalAddr().(*net.UDPAddr).Port)
-		for _, mode := range []string{"lp", "reverse", "origin"} {
+		for _, mode := range []string{"lp", "reverse", "origin", "origin reverse"} {
 			probe := bind()
 			dest := probe.LocalAddr().(*net.UDPAddr)
 			probe.Close()
@@ -1336,11 +1401,24 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 					send("\x15" + port + "\r")
 					wait("Started forward/")
 				})
-			case "origin":
+			case "origin", "origin reverse":
 				out, err = runTerminal(t, ctx, command(ctx, "sh", host, "--no-profile"), func(send func(string), wait terminalWait) {
 					wait("Connected " + host + ":")
-					send("sshore lp : ::\n")
+					if mode == "origin" {
+						send("sshore lp : ::\n")
+					} else {
+						send("sshore lp\n")
+					}
 					wait("Space Mark", true)
+					if mode == "origin reverse" {
+						// Quitting a client-owned browser must restore the same shell.
+						send("q")
+						wait("Connected " + host + ":")
+						send("sshore lp\n")
+						wait("Space Mark", true)
+						send("\t")
+						wait("Space Mark", true)
+					}
 					send("u/" + source + "\r \t")
 					wait("f Forward here", true)
 					send("f")

@@ -22,12 +22,19 @@ type operation struct {
 	LocalHint string     `json:"local_hint,omitempty"`
 }
 
+type resourceApproval struct {
+	id         string
+	operations []operation
+	exactPorts bool
+}
+
 type requestRecord struct {
-	Connection recentConnection
-	PID        int
-	ID         string
-	Directory  string
-	Operations []operation
+	pickedPorts bool
+	Connection  recentConnection
+	PID         int
+	ID          string
+	Directory   string
+	Operations  []operation
 }
 
 func validateOperations(ops []operation) error {
@@ -54,6 +61,10 @@ func validateOperations(ops []operation) error {
 			return fmt.Errorf("invalid recursive copy request")
 		}
 		switch op.Kind {
+		case "lp":
+			if len(ops) != 1 || op != (operation{Kind: "lp"}) {
+				return fmt.Errorf("invalid port browser request")
+			}
 		case "download", "upload", "mount":
 			// Paths are slash-prefixed on the wire on both host platforms.
 			if !strings.HasPrefix(op.Path, "/") || len(op.Path) > 4096 || strings.ContainsAny(op.Path, "\x00\r\n") {
