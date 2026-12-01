@@ -34,10 +34,9 @@ func (m *Manager) Create(config SessionConfig) (*Session, error) {
 	if config.Parent != nil && config.Parent.manager != m {
 		return nil, errors.New("parent belongs to another session manager")
 	}
-	done := make(chan struct{})
 	config.Process.Environment = slices.Clone(config.Process.Environment)
 	session := &Session{events: config.Events, manager: m, name: config.Name,
-		config: config.Process, retryStart: config.RetryStart, node: &treeNode{id: config.ID, Label: config.ID[:min(6, len(config.ID))], done: done}, done: done}
+		config: config.Process, retryStart: config.RetryStart, node: &treeNode{id: config.ID, done: make(chan struct{})}}
 	if m.sessions == nil {
 		m.sessions = make(map[string]*Session)
 	}

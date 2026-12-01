@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"slices"
 )
 
@@ -21,7 +22,7 @@ func openIndependentResource(ctx context.Context, connection recentConnection, r
 	if o.hosted {
 		c, err = openClientTransportContext(ctx, &o, nil)
 	} else {
-		o.environment = service.baseEnvironment()
+		o.environment = os.Environ()
 		c, err = openRemoteShellTransport(ctx, &o, nil, service.auth)
 	}
 	if err != nil {

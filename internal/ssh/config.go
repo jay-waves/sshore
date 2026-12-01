@@ -6,11 +6,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/jay-waves/sshore/internal/shell"
 	"github.com/jay-waves/sshore/internal/sshconfig"
 )
 
@@ -46,26 +45,15 @@ type Options struct {
 }
 
 type connectionConfig struct {
-	options                   Options
-	values                    map[string][]string
-	origins                   map[string]string
-	originalHost, localUser   string
+	options Options
+	sshconfig.Result
 	host, user, port, network string
 	passphrase                func(string) ([]byte, error)
 	passphraseAttempts        int
 }
 
-func environment(env []string, key string) string {
-	for _, e := range slices.Backward(env) {
-		k, v, ok := strings.Cut(e, "=")
-		if ok && (k == key || runtime.GOOS == "windows" && strings.EqualFold(k, key)) {
-			return v
-		}
-	}
-	return ""
-}
 func (c *connectionConfig) get(key string) string {
-	v := c.values[key]
+	v := c.Values[key]
 	if len(v) > 0 {
 		return v[0]
 	}
@@ -99,8 +87,7 @@ func resolveConfig(ctx context.Context, o Options) (*connectionConfig, error) {
 	}
 	c := &connectionConfig{
 		options: o, network: "tcp",
-		values: resolved.Values, origins: resolved.Origins,
-		originalHost: resolved.OriginalHost, localUser: resolved.LocalUser,
+		Result: resolved,
 	}
 	if err := c.validate(); err != nil {
 		return nil, err
@@ -140,7 +127,7 @@ func (c *connectionConfig) validate() error {
 	if c.get("tunnel") == "yes" || c.get("tunnel") == "point-to-point" || c.get("tunnel") == "ethernet" {
 		return fmt.Errorf("Tunnel is not supported")
 	}
-	if v := c.get("permitremoteopen"); v != "" && (v != "any" || len(c.values["permitremoteopen"]) != 1) {
+	if v := c.get("permitremoteopen"); v != "" && (v != "any" || len(c.Values["permitremoteopen"]) != 1) {
 		return fmt.Errorf("PermitRemoteOpen restrictions are not supported by the built-in SSH client")
 	}
 	if v := c.get("bindinterface"); v != "" {
@@ -157,7 +144,7 @@ func (c *connectionConfig) validate() error {
 }
 
 func (c *connectionConfig) unsupported(key string) error {
-	if where := c.origins[key]; where != "" {
+	if where := c.Origins[key]; where != "" {
 		return fmt.Errorf("%s: %s is not supported by the built-in SSH client", where, key)
 	}
 	return fmt.Errorf("%s is not supported by the built-in SSH client", key)
@@ -166,9 +153,9 @@ func (c *connectionConfig) unsupported(key string) error {
 func (c *connectionConfig) expand(value string) (string, error) {
 	home := homeDirectory(c.options.Environment)
 	tokens := map[byte]string{
-		'd': home, 'h': c.host, 'n': c.originalHost, 'p': c.port, 'r': c.user, 'u': c.localUser,
+		'd': home, 'h': c.host, 'n': c.OriginalHost, 'p': c.port, 'r': c.user, 'u': c.LocalUser,
 	}
-	result, err := sshconfig.Expand(value, tokens, func(key string) string { return environment(c.options.Environment, key) })
+	result, err := sshconfig.Expand(value, tokens, func(key string) string { return shell.EnvValue(c.options.Environment, key) })
 	if err != nil {
 		return "", fmt.Errorf("SSH path: %w", err)
 	}

@@ -61,16 +61,8 @@ func validateMountConfig(o ftpOptions) error {
 	return nil
 }
 
-func validateLocalMountpoint(path string) (string, error) {
-	path, err := files.ResolveMountpoint(path)
-	if err != nil {
-		return "", err
-	}
-	return path, files.ValidateMountpoint(path)
-}
-
 func readMountApprovalPath(input reviewPromptReader, hint string) (string, error) {
-	return readReviewPath(input, "Mountpoint (Enter on a blank line to auto-assign): ", hint, true, validateLocalMountpoint)
+	return readReviewPath(input, "Mountpoint (Enter on a blank line to auto-assign): ", hint, true, files.ResolveMountpoint)
 }
 
 var mountHistoryBucket = []byte("mount-visits")
@@ -174,7 +166,7 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 	} else {
 		connection := sshConnectionOptions(options{host: o.Host, ssh: o.SSH})
 		auth := s.auth
-		connection.Environment = s.baseEnvironment()
+		connection.Environment = os.Environ()
 		connection.Directory = s.directory
 		connection.Confirm, connection.Secret = auth.callbacks()
 		if o.PickRemote || o.PickMountpoint {
@@ -336,6 +328,6 @@ func pickLocalMountpoint(ctx context.Context, console *termui.LocalConsole, dir 
 	if err != nil {
 		return "", err
 	}
-	point, err = readReviewPath(input, "Mountpoint: ", "", false, validateLocalMountpoint)
+	point, err = readReviewPath(input, "Mountpoint: ", "", false, files.ResolveMountpoint)
 	return point, errors.Join(err, input.Close())
 }

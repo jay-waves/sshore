@@ -18,7 +18,7 @@ func TestFailedAdoptionLeavesParentReservationAvailable(t *testing.T) {
 		}
 		return r.adopted, err
 	}
-	parent, target := &treeNode{Label: "parent"}, &treeNode{Label: "target"}
+	parent, target := &treeNode{id: "parent"}, &treeNode{id: "target"}
 	allow := func() bool { return true }
 	var parentClaim *reservation
 	if _, err := attach(parent, "", allow, func(claim *reservation) error {

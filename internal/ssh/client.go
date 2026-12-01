@@ -65,7 +65,7 @@ func resolveDialConfig(ctx context.Context, o Options) (*connectionConfig, error
 func (cfg *connectionConfig) dial(ctx context.Context, depth int, budgets *authenticationBudgets) (*Client, error) {
 	cfg.warnIgnoredForwarding(ctx)
 	for _, key := range []string{"hostname", "user", "port"} {
-		if source := cfg.origins[key]; source != "" {
+		if source := cfg.Origins[key]; source != "" {
 			cfg.debugf(ctx, "SSH config %s from %q", key, source)
 		}
 	}
@@ -136,9 +136,9 @@ func (cfg *connectionConfig) handshake(ctx context.Context, depth int, budgets *
 		}
 	}()
 	var err error
-	cc.KeyExchanges = cfg.values["kexalgorithms"]
-	cc.Ciphers = cfg.values["ciphers"]
-	cc.MACs = cfg.values["macs"]
+	cc.KeyExchanges = cfg.Values["kexalgorithms"]
+	cc.Ciphers = cfg.Values["ciphers"]
+	cc.MACs = cfg.Values["macs"]
 	address := net.JoinHostPort(cfg.host, cfg.port)
 	var raw net.Conn
 	jump := cfg.get("proxyjump")

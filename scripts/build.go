@@ -79,9 +79,9 @@ func buildPackages(version string) error {
 }
 
 func build(version, target, workspace string) (string, string, error) {
-	name, ext := "sshore", ".tar.gz"
+	name, ext := release.BinaryName(target), ".tar.gz"
 	if target == "windows" {
-		name, ext = "sshore.exe", ".zip"
+		ext = ".zip"
 	}
 	binary := filepath.Join("dist", name)
 	cmd := workspaceGo(workspace, "build", "-trimpath", "-ldflags", "-s -w -X main.version="+version, "-o", binary, "./cmd/sshore")

@@ -62,16 +62,13 @@ func runFileBrowser(a cliArguments) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	var action byte
-	var directory, windowsHost bool
-	var selected string
+	var selection termui.BrowseSelection
+	var windowsHost bool
 	ctx := context.Background()
 	err = termui.RunLocalConsole(func(c *termui.LocalConsole) error {
 		pick := func(opts termui.LFOptions) error {
-			opts.BrowseTransfers = peer.host != ""
-			opts.BrowseAction = func(key byte, isDir bool) { action, directory = key, isDir }
 			var err error
-			selected, err = c.PickLF(ctx, opts)
+			selection, err = c.Browse(ctx, opts, peer.host != "")
 			return err
 		}
 		const title = "Files"
@@ -103,9 +100,10 @@ func runFileBrowser(a cliArguments) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	selected := selection.Path
 	source := formatCLIEndpoint(loc.host, selected)
-	switch action {
-	case 's':
+	switch selection.Action {
+	case termui.BrowseShell:
 		if loc.host == "here" {
 			return browseCommand("shell", nil, source)
 		}
@@ -114,14 +112,14 @@ func runFileBrowser(a cliArguments) (int, error) {
 			source = formatCLIEndpoint(loc.host, selected[1:])
 		}
 		return browseCommand("shell", a.ssh, source)
-	case 'm':
+	case termui.BrowseMount:
 		if loc.host != "here" || peer.host == "origin" {
 			return browseCommand("mount", a.ssh, source, peer.endpoint())
 		}
 		return browseCommand("mount", a.ssh, "--lf", peer.endpoint(), source)
-	case 'c':
+	case termui.BrowseCopy:
 		args := []string{"--lf", source, peer.endpoint()}
-		if directory {
+		if selection.IsDir {
 			args = append(args, "-r")
 		}
 		return browseCommand("copy", a.ssh, args...)

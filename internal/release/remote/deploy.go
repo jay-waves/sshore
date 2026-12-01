@@ -69,7 +69,7 @@ func Prepare(ctx context.Context, client *sshio.Client, id, version, releaseBase
 	if err != nil {
 		return "", false, err
 	}
-	relative := platform.binaryPath(id, version)
+	relative := binaryPath(platform, id, version)
 	destination := path.Join(home, relative)
 	exists, err := deploymentExists(ftp, destination)
 	if err != nil {
@@ -86,13 +86,13 @@ func Prepare(ctx context.Context, client *sshio.Client, id, version, releaseBase
 		if err := ftp.RemoveFile(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return "", false, err
 		}
-		source, size, err := release.OpenBinary(ctx, releaseBase, version, platform.os, platform.binary, progress)
+		source, size, err := release.OpenBinary(ctx, releaseBase, version, platform, progress)
 		if err != nil {
 			return "", false, err
 		}
 		defer source.Close()
 		if err := track(size, source, func(reader io.Reader) error {
-			return uploadDeployment(ftp, reader, destination, platform.os == "windows")
+			return uploadDeployment(ftp, reader, destination, platform == "windows")
 		}); err != nil {
 			return "", false, err
 		}
@@ -104,23 +104,19 @@ func Prepare(ctx context.Context, client *sshio.Client, id, version, releaseBase
 	return home, false, nil
 }
 
-type deploymentPlatform struct {
-	os, binary string
-}
-
-func remoteDeploymentPlatform(home string) (deploymentPlatform, error) {
+func remoteDeploymentPlatform(home string) (string, error) {
 	drive := strings.TrimPrefix(home, "/")
 	if len(drive) >= 3 && drive[1:3] == ":/" {
-		return deploymentPlatform{"windows", "sshore.exe"}, nil
+		return "windows", nil
 	}
 	if !strings.HasPrefix(home, "/") {
-		return deploymentPlatform{}, fmt.Errorf("unsupported SSH home path %q", home)
+		return "", fmt.Errorf("unsupported SSH home path %q", home)
 	}
-	return deploymentPlatform{"linux", "sshore"}, nil
+	return "linux", nil
 }
 
-func (p deploymentPlatform) binaryPath(id, version string) string {
-	return path.Join(ClientDirectory, id, version, p.binary)
+func binaryPath(platform, id, version string) string {
+	return path.Join(ClientDirectory, id, version, release.BinaryName(platform))
 }
 
 func Command(home, id, version, command string) (string, error) {
@@ -128,8 +124,8 @@ func Command(home, id, version, command string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	binary := p.binaryPath(id, version)
-	if p.os == "windows" {
+	binary := binaryPath(p, id, version)
+	if p == "windows" {
 		binary = `.\` + strings.ReplaceAll(binary, "/", `\`)
 	} else {
 		binary = shell.QuotePOSIX(path.Join(home, binary))
@@ -191,7 +187,7 @@ func Remove(ctx context.Context, client *sshio.Client, id, version string) error
 	if err != nil {
 		return err
 	}
-	target := path.Join(home, platform.binaryPath(id, version))
+	target := path.Join(home, binaryPath(platform, id, version))
 	if err := ftp.RemoveFile(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("remove remote server: %w", err)
 	}

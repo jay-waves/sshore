@@ -9,7 +9,9 @@ import (
 )
 
 type platformTerminal struct {
-	stop func() error
+	childMu    sync.Mutex
+	signalSafe bool
+	stop       func() error
 }
 
 func (t *Terminal) startChild(_ string) error {

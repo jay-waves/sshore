@@ -83,7 +83,7 @@ func (t *Session) completeClose(owner *Attachment) {
 	if t.events.Closed != nil {
 		t.events.Closed()
 	}
-	close(t.done)
+	close(t.node.done)
 	t.changed()
 }
 
@@ -137,7 +137,7 @@ func (t *Session) waitForClose(timeout time.Duration, detail string) error {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case <-t.done:
+	case <-t.node.done:
 		return nil
 	case <-timer.C:
 		return errors.New(detail)

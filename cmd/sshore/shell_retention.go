@@ -76,11 +76,11 @@ func (s *shellTask) reportScopeEnd(level termui.Color, reason string, stopping b
 	if stopping {
 		outcome = "Stopping unpinned shell."
 	}
-	termui.Log(s.log, canonicalTaskCode(s.treeIdentity()), level, "%s. %s", reason, outcome)
+	termui.Log(s.registry.log, canonicalTaskCode(s.treeIdentity()), level, "%s. %s", reason, outcome)
 }
 
 func (s *shellTask) reportReapFailure(err error) {
-	termui.Log(s.log, canonicalTaskCode(s.treeIdentity()), termui.Error, "Could not stop unpinned shell: %s", cleanText(err.Error()))
+	termui.Log(s.registry.log, canonicalTaskCode(s.treeIdentity()), termui.Error, "Could not stop unpinned shell: %s", cleanText(err.Error()))
 }
 
 // The owner lease is still live while the exit frame is being assembled.

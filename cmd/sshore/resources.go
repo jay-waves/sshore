@@ -71,9 +71,8 @@ func (c resourceConfig) kind() string {
 }
 
 type resourceService struct {
-	log         io.Writer
-	environment []string
-	directory   string
+	log       io.Writer
+	directory string
 
 	record resourceRecord
 	auth   *sshAuthEndpoint
@@ -83,12 +82,6 @@ func resourceToken() string {
 	var b [32]byte
 	rand.Read(b[:])
 	return hex.EncodeToString(b[:])
-}
-func (s *resourceService) baseEnvironment() []string {
-	if s.environment != nil {
-		return s.environment
-	}
-	return os.Environ()
 }
 func (s *resourceService) logWriter() io.Writer {
 	if s.log != nil {

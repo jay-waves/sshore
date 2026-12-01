@@ -277,7 +277,7 @@ func startForwardConnection(ctx context.Context, f forwardConfig, s *resourceSer
 			return openIndependentResource(ctx, *f.Connection, request, s)
 		}
 		connection := remoteService(sshio.Options{
-			Host: f.Host, Args: f.SSH, Environment: s.baseEnvironment(), Directory: s.directory,
+			Host: f.Host, Args: f.SSH, Environment: os.Environ(), Directory: s.directory,
 			RequireKnownHost: !initial,
 		}, remoteServiceRequest{
 			Operation: "forward-agent",

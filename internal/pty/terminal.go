@@ -7,8 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
-	"strings"
+
+	"github.com/jay-waves/sshore/internal/shell"
 )
 
 // Size is measured in character cells, excluding any client decorations.
@@ -35,15 +35,7 @@ func (c Config) getenv(key string) string {
 	if c.Env == nil {
 		return os.Getenv(key)
 	}
-	for _, entry := range slices.Backward(c.Env) {
-		if len(entry) > len(key) && entry[len(key)] == '=' {
-			name := entry[:len(key)]
-			if name == key || runtime.GOOS == "windows" && strings.EqualFold(name, key) {
-				return entry[len(key)+1:]
-			}
-		}
-	}
-	return ""
+	return shell.EnvValue(c.Env, key)
 }
 
 // Look up the shell using the launcher's environment and working directory.

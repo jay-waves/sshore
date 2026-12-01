@@ -173,7 +173,7 @@ func (c *connectionConfig) publicKeySigners(ctx context.Context) ([]cryptossh.Si
 	if c.get("pubkeyauthentication") == "false" || c.get("pubkeyauthentication") == "no" {
 		return nil, fmt.Errorf("public-key authentication is disabled")
 	}
-	algorithms := c.values["pubkeyacceptedalgorithms"]
+	algorithms := c.Values["pubkeyacceptedalgorithms"]
 	if algorithms != nil && len(algorithms) == 0 {
 		return nil, errors.New("PubkeyAcceptedAlgorithms permits no supported SSH public-key signature algorithm")
 	}
@@ -288,12 +288,12 @@ var knownHostsMu sync.Mutex
 func (c *connectionConfig) knownHostsPaths() (paths []string, userPath string, err error) {
 	for _, key := range []string{"userknownhostsfile", "globalknownhostsfile"} {
 		first := len(paths)
-		if key == "globalknownhostsfile" && len(c.values[key]) == 0 {
+		if key == "globalknownhostsfile" && len(c.Values[key]) == 0 {
 			system := systemConfigDirectory(c.options.Environment)
 			paths = append(paths, filepath.Join(system, "ssh_known_hosts"), filepath.Join(system, "ssh_known_hosts2"))
 			continue
 		}
-		for _, value := range c.values[key] {
+		for _, value := range c.Values[key] {
 			if value == "" || value == "none" {
 				continue
 			}
@@ -349,7 +349,7 @@ func (c *connectionConfig) hostKeys(ctx context.Context) (cryptossh.HostKeyCallb
 	ask := canRemember && policy == "ask"
 	hashHosts, batch := c.enabled("hashknownhosts"), c.enabled("batchmode")
 	confirm := c.options.Confirm
-	caPolicy := c.values["casignaturealgorithms"]
+	caPolicy := c.Values["casignaturealgorithms"]
 	check := func(remote net.Addr, key cryptossh.PublicKey, remember bool) error {
 		knownHostsMu.Lock()
 		defer knownHostsMu.Unlock()
@@ -404,7 +404,7 @@ func (c *connectionConfig) hostKeys(ctx context.Context) (cryptossh.HostKeyCallb
 	if preferred := db.HostKeyAlgorithms(verify); len(preferred) > 0 {
 		allowed = slices.DeleteFunc(preferred, func(a string) bool { return !slices.Contains(supported, a) })
 	}
-	if explicit := c.values["hostkeyalgorithms"]; explicit != nil {
+	if explicit := c.Values["hostkeyalgorithms"]; explicit != nil {
 		// Keep the resolved configuration's order within the supported, trusted set.
 		var ordered []string
 		for _, algorithm := range explicit {

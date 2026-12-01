@@ -60,6 +60,8 @@ type Datagram struct {
 
 func NewDatagram(stream Stream) *Datagram { return &Datagram{stream: stream} }
 
+// ReadPacket consumes the header before checking payload capacity. After any
+// read error the caller must close the stream.
 func (d *Datagram) ReadPacket(payload []byte) (int, error) {
 	if _, err := io.ReadFull(d.stream, d.header[:]); err != nil {
 		return 0, err

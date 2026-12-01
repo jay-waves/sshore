@@ -59,7 +59,7 @@ func openDaemonOwner(dir string) (*sys.FileLock, error) {
 }
 
 // Daemon ownership follows the authenticated OS account, independently of runtime state.
-var daemonLocation = func() (string, error) {
+func daemonLocation() (string, error) {
 	if root := deployedStateRoot(); root != "" {
 		return filepath.Join(root, "daemon"), nil
 	}

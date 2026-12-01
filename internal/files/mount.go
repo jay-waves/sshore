@@ -63,15 +63,16 @@ func RunMount(worker context.Context, o MountConfig, service MountLifecycle) (re
 	defer func() { cleanup() }()
 	prepareMountpoint := func() error {
 		automaticMountpoint = o.Mountpoint == ""
-		point, release, err := PrepareMountpoint(o.Mountpoint, o.Name)
-		if err != nil {
+		if automaticMountpoint {
+			point, release, err := defaultMountpoint(o.Name)
+			if err == nil {
+				o.Mountpoint, cleanup = point, release
+			}
 			return err
 		}
-		o.Mountpoint, cleanup = point, release
-		if automaticMountpoint {
-			return nil
-		}
-		return ValidateMountpoint(point)
+		var err error
+		o.Mountpoint, err = ResolveMountpoint(o.Mountpoint)
+		return err
 	}
 	if o.SelectPaths == nil {
 		if err := prepareMountpoint(); err != nil {
@@ -349,11 +350,16 @@ func writeMessage(w io.Writer, m message) error {
 }
 
 // OpenMountData opens the first stream and completes the mount handshake.
-func OpenMountData(session *ssh.StreamMux, version string, approval *MountApproval, peer jsontext.Value) (*mountStream, message, error) {
+func OpenMountData(session *ssh.StreamMux, version string, approval *MountApproval, peer jsontext.Value) (_ *mountStream, _ message, err error) {
 	stream, err := session.OpenStream()
 	if err != nil {
 		return nil, message{}, err
 	}
+	defer func() {
+		if err != nil {
+			stream.Close()
+		}
+	}()
 	data := newMountStream(stream)
 	if err := writeMessage(data, message{Type: "mount", SoftwareVersion: version, Approval: approval, PeerMetadata: peer}); err != nil {
 		return nil, message{}, err

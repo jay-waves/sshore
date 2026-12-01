@@ -14,11 +14,9 @@ import (
 
 const progressInterval = 200 * time.Millisecond
 
-// Progress displays one transfer. Call Update and Close from the same goroutine.
-type Progress struct {
+type progress struct {
 	out      io.Writer
 	terminal *os.File
-	restore  func() error
 	color    bool
 	label    string
 	total    int64
@@ -28,33 +26,23 @@ type Progress struct {
 	rate     float64
 }
 
-// NewProgress starts a progress bar, or periodic status lines without a terminal.
-// A negative total is indeterminate.
-func NewProgress(out io.Writer, label string, total int64) *Progress {
-	now := time.Now()
-	p := &Progress{out: out, label: CleanText(label), total: total, start: now, at: now}
-	if f, ok := out.(*os.File); ok && os.Getenv("TERM") != "dumb" && term.IsTerminal(int(f.Fd())) {
-		if restore, err := enableConsoleOutput(f); err == nil {
-			p.terminal, p.restore, p.color = f, restore, ColorEnabled(f)
-			p.draw(0)
-		}
-	}
-	return p
-}
-
 // RunProgress displays progress while run updates the byte counter.
 func RunProgress(out io.Writer, label string, total int64, run func(*atomic.Int64) error) error {
 	if out == nil || out == io.Discard {
 		return run(nil)
 	}
-	p := NewProgress(out, label, total)
-	defer p.Close()
-	return MonitorProgress(p.Update, run)
-}
-
-// MonitorProgress samples the counter until the transfer returns. Use it to
-// forward progress to a terminal owned by another process.
-func MonitorProgress(report func(int64), run func(*atomic.Int64) error) error {
+	now := time.Now()
+	p := &progress{out: out, label: CleanText(label), total: total, start: now, at: now}
+	if f, ok := out.(*os.File); ok && os.Getenv("TERM") != "dumb" && term.IsTerminal(int(f.Fd())) {
+		if restore, err := enableConsoleOutput(f); err == nil {
+			p.terminal, p.color = f, ColorEnabled(f)
+			defer func() {
+				fmt.Fprint(f, "\r\x1b[2K")
+				_ = restore()
+			}()
+			p.draw(0)
+		}
+	}
 	var transferred atomic.Int64
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
@@ -66,7 +54,7 @@ func MonitorProgress(report func(int64), run func(*atomic.Int64) error) error {
 			case <-stop:
 				return
 			case <-ticker.C:
-				report(transferred.Load())
+				p.update(transferred.Load())
 			}
 		}
 	}()
@@ -77,16 +65,7 @@ func MonitorProgress(report func(int64), run func(*atomic.Int64) error) error {
 	return run(&transferred)
 }
 
-// Close clears the progress bar before any subsequent terminal output.
-func (p *Progress) Close() {
-	if p.terminal != nil {
-		fmt.Fprint(p.terminal, "\r\x1b[2K")
-		_ = p.restore()
-	}
-}
-
-// Update displays the latest total number of bytes transferred.
-func (p *Progress) Update(done int64) {
+func (p *progress) update(done int64) {
 	now := time.Now()
 	elapsed := now.Sub(p.at)
 	if elapsed <= 0 || p.terminal == nil && elapsed < time.Second {
@@ -107,7 +86,7 @@ func (p *Progress) Update(done int64) {
 	}
 }
 
-func (p *Progress) draw(elapsed time.Duration) {
+func (p *progress) draw(elapsed time.Duration) {
 	width, _, err := term.GetSize(int(p.terminal.Fd()))
 	if err != nil || width <= 0 {
 		width = 80
@@ -134,7 +113,7 @@ func (p *Progress) draw(elapsed time.Duration) {
 	fmt.Fprintf(p.terminal, "\r\x1b[2K%s", line)
 }
 
-func (p *Progress) detail() string {
+func (p *progress) detail() string {
 	detail := FormatBytes(p.bytes)
 	if p.total >= 0 {
 		detail += "/" + FormatBytes(p.total)

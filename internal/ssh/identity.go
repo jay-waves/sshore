@@ -140,7 +140,7 @@ func publicIdentity(path string) cryptossh.PublicKey {
 func (c *connectionConfig) identityPaths() ([]string, error) {
 	var paths []string
 	var failures []error
-	for _, name := range c.values["identityfile"] {
+	for _, name := range c.Values["identityfile"] {
 		if name == "none" {
 			continue
 		}
@@ -161,7 +161,7 @@ func (c *connectionConfig) identityCertificates(paths []string) []*cryptossh.Cer
 			certificates = append(certificates, cert)
 		}
 	}
-	for _, name := range c.values["certificatefile"] {
+	for _, name := range c.Values["certificatefile"] {
 		if name != "none" {
 			if path, err := c.expand(name); err == nil {
 				if cert, ok := publicIdentity(path).(*cryptossh.Certificate); ok {

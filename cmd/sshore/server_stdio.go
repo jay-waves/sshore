@@ -52,23 +52,21 @@ func serveRemoteRequest(req remoteServiceRequest) error {
 }
 
 type stdioPipe struct {
-	io.Reader
-	io.Writer
-	closers []io.Closer
-	once    sync.Once
+	io.ReadCloser
+	io.WriteCloser
+	once sync.Once
 }
 
 func (p *stdioPipe) Close() error {
 	p.once.Do(func() {
-		for _, c := range p.closers {
-			_ = c.Close()
-		}
+		_ = p.ReadCloser.Close()
+		_ = p.WriteCloser.Close()
 	})
 	return nil
 }
 
 func agentStdio() *stdioPipe {
-	return &stdioPipe{Reader: os.Stdin, Writer: os.Stdout, closers: []io.Closer{os.Stdin, os.Stdout}}
+	return &stdioPipe{ReadCloser: os.Stdin, WriteCloser: os.Stdout}
 }
 
 func serveRemoteCopy() error {

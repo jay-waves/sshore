@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jay-waves/sshore/internal/shell"
 	"github.com/jay-waves/sshore/internal/sshconfig"
 	cryptossh "golang.org/x/crypto/ssh"
 )
@@ -19,7 +20,7 @@ func homeDirectory(env []string) string {
 	if runtime.GOOS == "windows" {
 		key = "USERPROFILE"
 	}
-	if home := environment(env, key); home != "" {
+	if home := shell.EnvValue(env, key); home != "" {
 		return home
 	}
 	home, _ := os.UserHomeDir()
@@ -30,7 +31,7 @@ func systemConfigDirectory(env []string) string {
 	if runtime.GOOS != "windows" {
 		return "/etc/ssh"
 	}
-	dir := environment(env, "ProgramData")
+	dir := shell.EnvValue(env, "ProgramData")
 	if dir == "" {
 		dir = `C:\ProgramData`
 	}
@@ -40,7 +41,7 @@ func systemConfigDirectory(env []string) string {
 func resolveNativeConfig(ctx context.Context, o Options) (sshconfig.Result, error) {
 	home := homeDirectory(o.Environment)
 	system := systemConfigDirectory(o.Environment)
-	lookup := func(key string) string { return environment(o.Environment, key) }
+	lookup := func(key string) string { return shell.EnvValue(o.Environment, key) }
 	req := sshconfig.Request{Home: home, LookupEnv: lookup, Command: o.Command}
 	target := o.Host
 	var login string

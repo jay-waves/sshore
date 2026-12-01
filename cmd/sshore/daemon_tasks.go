@@ -50,7 +50,7 @@ func (s *daemonTasks) newShell(record localShellRecord, env []string, parent *sh
 		terminalParent = parent.session
 	}
 	task := &shellTask{
-		registry: s, log: s.log, record: record, environment: env, hosted: hosted,
+		registry: s, record: record, environment: env, hosted: hosted,
 	}
 	startTimeout := 15 * time.Second
 	if hosted {

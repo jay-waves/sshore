@@ -12,7 +12,7 @@ import (
 	"github.com/jay-waves/sshore/internal/sys"
 )
 
-var resetCachePath = func() (string, error) {
+func resetCachePath() (string, error) {
 	root, err := os.UserCacheDir()
 	if err != nil {
 		return "", err

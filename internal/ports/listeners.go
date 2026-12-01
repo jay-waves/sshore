@@ -24,16 +24,11 @@ type ListenerSnapshot struct {
 }
 
 func ReadListenerSnapshot(ctx context.Context) (ListenerSnapshot, error) {
-	rows, err := Listeners(ctx)
-	return ListenerSnapshot{Rows: rows, Admin: isAdmin()}, err
-}
-
-func Listeners(ctx context.Context) ([]Listener, error) {
 	names := map[int32]string{}
 	var rows []Listener
 	sockets, err := gnet.ConnectionsWithContext(ctx, "inet4")
 	if err != nil {
-		return nil, err
+		return ListenerSnapshot{Admin: isAdmin()}, err
 	}
 	for _, socket := range sockets {
 		var protocol string
@@ -60,5 +55,5 @@ func Listeners(ctx context.Context) ([]Listener, error) {
 	slices.SortFunc(rows, func(a, b Listener) int {
 		return cmp.Or(cmp.Compare(a.Port, b.Port), cmp.Compare(a.Protocol, b.Protocol), cmp.Compare(a.Address, b.Address), cmp.Compare(a.PID, b.PID))
 	})
-	return rows, nil
+	return ListenerSnapshot{Rows: rows, Admin: isAdmin()}, nil
 }

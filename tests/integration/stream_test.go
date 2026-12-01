@@ -1,0 +1,78 @@
+//go:build integration && (linux || windows)
+
+package tests_test
+
+import (
+	"errors"
+	"io"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/ssh"
+)
+
+func streamPair(t *testing.T) (*ssh.StreamMux, *ssh.StreamMux) {
+	t.Helper()
+	a, b := net.Pipe()
+	open := func(conn net.Conn, initiator bool) *ssh.StreamMux {
+		t.Cleanup(func() { conn.Close() })
+		mux, err := ssh.NewStreamMux(conn, initiator)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { mux.Close() })
+		return mux
+	}
+	return open(a, true), open(b, false)
+}
+
+func TestRejectedMountClosesDataStream(t *testing.T) {
+	client, server := streamPair(t)
+	result := make(chan error, 1)
+	go func() {
+		_, _, err := files.OpenMountData(client, "1.0.0", nil, nil)
+		result <- err
+	}()
+	stream, err := server.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := ssh.ReadControlFrame(stream, 65536); err != nil {
+		t.Fatal(err)
+	}
+	if err := ssh.WriteControlFrame(stream, []byte(`{"type":"error","software_version":"1.0.0","error":"denied"}`), 65536); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err == nil {
+		t.Fatal("rejected mount succeeded")
+	}
+	if _, err := stream.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("peer expected EOF after rejection, got %v", err)
+	}
+}
+
+func TestShortDatagramBufferEndsStream(t *testing.T) {
+	client, server := streamPair(t)
+	sender, err := client.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiver, err := server.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ssh.NewDatagram(sender).WritePacket(ssh.NewDatagramPacket(2), 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ssh.NewDatagram(receiver).ReadPacket(make([]byte, 1)); !errors.Is(err, io.ErrShortBuffer) {
+		t.Fatalf("expected short buffer, got %v", err)
+	}
+	receiver.Close()
+	sender.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := sender.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("sender expected EOF, got %v", err)
+	}
+}

@@ -23,8 +23,6 @@ type Terminal struct {
 	wait        func() error
 	exited      chan struct{}
 	platformTerminal
-	childMu    sync.Mutex
-	signalSafe bool
 }
 
 func openTerminalPair() (*os.File, *os.File, error) {

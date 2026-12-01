@@ -16,28 +16,15 @@ import (
 	"github.com/jay-waves/sshore/internal/ports"
 )
 
-type PortRow struct {
-	Label, Address, Port, Process string
-	UDP                           bool
-}
-
-func portRows(listeners []ports.Listener) []PortRow {
-	rows := make([]PortRow, 0, len(listeners))
-	for _, listener := range listeners {
-		owner := listener.Process
-		if listener.PID > 0 {
-			owner = fmt.Sprintf("%s (%d)", cmp.Or(owner, "PID"), listener.PID)
-		}
-		port := strconv.FormatUint(uint64(listener.Port), 10)
-		rows = append(rows, PortRow{
-			Label:   fmt.Sprintf("%-5s  %-6s  %-15s  %s", strings.ToUpper(listener.Protocol), port, listener.Address, owner),
-			Address: net.JoinHostPort(listener.Address, port), Port: port, Process: listener.Process, UDP: listener.Protocol == "udp",
-		})
+func portLabel(listener ports.Listener) string {
+	owner := listener.Process
+	if listener.PID > 0 {
+		owner = fmt.Sprintf("%s (%d)", cmp.Or(owner, "PID"), listener.PID)
 	}
-	return rows
+	return fmt.Sprintf("%-5s  %-6d  %-15s  %s", strings.ToUpper(listener.Protocol), listener.Port, listener.Address, owner)
 }
 
-func comparePortProcess(a, b PortRow) int {
+func comparePortProcess(a, b ports.Listener) int {
 	if (a.Process == "") != (b.Process == "") {
 		if a.Process == "" {
 			return 1
@@ -48,35 +35,35 @@ func comparePortProcess(a, b PortRow) int {
 }
 
 // PickPort returns the selected listener when forwarding is enabled.
-func (c *LocalConsole) PickPort(host string, forward bool, load func(context.Context) (ports.ListenerSnapshot, error)) (selected PortRow, err error) {
+func (c *LocalConsole) PickPort(host string, forward bool, load func(context.Context) (ports.ListenerSnapshot, error)) (selected ports.Listener, err error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	listeners, err := load(ctx)
 	if err != nil {
-		return PortRow{}, err
+		return ports.Listener{}, err
 	}
 	terminal, err := openPickerTerminal(ctx)
 	if err != nil {
-		return PortRow{}, err
+		return ports.Listener{}, err
 	}
 	defer func() {
 		if terminal.close != nil {
 			err = errors.Join(err, terminal.close())
 		}
 	}()
-	rows := portRows(listeners.Rows)
 	var decoder keyDecoder
 	var screen listScreen
 	index := 0
 	size, resized := watchScreenSize(ctx)
-	var filtering, byProcess, udpOnly bool
+	var filtering, byProcess bool
+	protocol := "tcp"
 	var query []rune
-	visible := make([]PortRow, 0, len(rows))
+	visible := make([]ports.Listener, 0, len(listeners.Rows))
 	filter := func() {
 		visible = visible[:0]
 		needle := strings.ToLower(string(query))
-		for _, row := range rows {
-			if row.UDP == udpOnly && strings.Contains(strings.ToLower(row.Label), needle) {
+		for _, row := range listeners.Rows {
+			if row.Protocol == protocol && (needle == "" || strings.Contains(strings.ToLower(portLabel(row)), needle)) {
 				visible = append(visible, row)
 			}
 		}
@@ -86,16 +73,16 @@ func (c *LocalConsole) PickPort(host string, forward bool, load func(context.Con
 		index = 0
 	}
 	// Keep the same address and protocol when the rows are reordered or refreshed.
-	selectedRow := func() PortRow {
+	selectedRow := func() ports.Listener {
 		if len(visible) == 0 {
-			return PortRow{}
+			return ports.Listener{}
 		}
 		return visible[index]
 	}
-	rebuild := func(previous PortRow) {
+	rebuild := func(previous ports.Listener) {
 		filter()
-		if i := slices.IndexFunc(visible, func(row PortRow) bool {
-			return row.Address == previous.Address && row.UDP == previous.UDP
+		if i := slices.IndexFunc(visible, func(row ports.Listener) bool {
+			return row.Address == previous.Address && row.Port == previous.Port && row.Protocol == previous.Protocol
 		}); i >= 0 {
 			index = i
 		}
@@ -109,16 +96,12 @@ func (c *LocalConsole) PickPort(host string, forward bool, load func(context.Con
 		if byProcess {
 			sortLabel = "By process"
 		}
-		protocol := "TCP"
-		if udpOnly {
-			protocol = "UDP"
-		}
 		privilege := "Non-admin"
 		if listeners.Admin {
 			privilege = "Admin"
 		}
 		header := strings.Join([]string{
-			Render(color, Heading, protocol+" ports"),
+			Render(color, Heading, strings.ToUpper(protocol)+" ports"),
 			Render(color, Accent, CleanText(host)),
 			Render(color, Heading, privilege),
 			Render(color, Muted, sortLabel),
@@ -127,7 +110,7 @@ func (c *LocalConsole) PickPort(host string, forward bool, load func(context.Con
 		page := max(1, h-3)
 		first := max(0, index-page+1)
 		for i := first; i < min(len(visible), first+page); i++ {
-			row := CleanText(visible[i].Label)
+			row := CleanText(portLabel(visible[i]))
 			if i == index {
 				row = "\x1b[7m" + row + "\x1b[0m"
 			}
@@ -160,7 +143,7 @@ func (c *LocalConsole) PickPort(host string, forward bool, load func(context.Con
 			lines[i] = ansi.Truncate(lines[i], w-1, "…")
 		}
 		if err := screen.paint(terminal.out, w, lines, 0); err != nil {
-			return PortRow{}, err
+			return ports.Listener{}, err
 		}
 		select {
 		case size = <-resized:
@@ -169,7 +152,7 @@ func (c *LocalConsole) PickPort(host string, forward bool, load func(context.Con
 			filtering = false
 		case input := <-terminal.input:
 			if input.Err != nil {
-				return PortRow{}, input.Err
+				return ports.Listener{}, input.Err
 			}
 		keys:
 			for event := range decoder.feed(input.Data) {
@@ -208,16 +191,16 @@ func (c *LocalConsole) PickPort(host string, forward bool, load func(context.Con
 					closeErr := terminal.close()
 					terminal = pickerTerminal{}
 					if err := errors.Join(closeErr, c.close()); err != nil {
-						return PortRow{}, err
+						return ports.Listener{}, err
 					}
 					next, loadErr := load(ctx)
 					if err := c.open(); err != nil {
-						return PortRow{}, errors.Join(loadErr, err)
+						return ports.Listener{}, errors.Join(loadErr, err)
 					}
 					var err error
 					terminal, err = openPickerTerminal(ctx)
 					if err != nil {
-						return PortRow{}, errors.Join(loadErr, err)
+						return ports.Listener{}, errors.Join(loadErr, err)
 					}
 					screen, decoder = listScreen{}, keyDecoder{}
 					if loadErr != nil {
@@ -225,28 +208,31 @@ func (c *LocalConsole) PickPort(host string, forward bool, load func(context.Con
 						break keys
 					}
 					listeners = next
-					rows = portRows(next.Rows)
 					rebuild(previous)
 					status = "Ports refreshed"
 					break keys
 				case 't', 'u':
-					udpOnly = r == 'u'
+					protocol = "tcp"
+					if r == 'u' {
+						protocol = "udp"
+					}
 					rebuild(selectedRow())
 				case 's':
 					byProcess = !byProcess
 					rebuild(selectedRow())
 				case 'y':
 					if len(visible) > 0 {
-						address := visible[index].Address
+						row := visible[index]
+						address := net.JoinHostPort(row.Address, strconv.FormatUint(uint64(row.Port), 10))
 						if err := copyToClipboard(terminal.out, address); err != nil {
-							return PortRow{}, err
+							return ports.Listener{}, err
 						}
 						status = "Copied address " + address
 					}
 				case '/':
 					filtering = true
 				case 'q', 3:
-					return PortRow{}, context.Canceled
+					return ports.Listener{}, context.Canceled
 				case 'j', keyDown:
 					index = min(max(0, len(visible)-1), index+1)
 				case 'k', keyUp:

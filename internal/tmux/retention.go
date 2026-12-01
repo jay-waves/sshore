@@ -87,7 +87,7 @@ func (t *Session) watchParent(parent *treeNode) {
 			if live && t.events.ParentEnded != nil {
 				t.events.ParentEnded(parent.id, stopping)
 			}
-		case <-t.done:
+		case <-t.node.done:
 		}
 	}()
 }

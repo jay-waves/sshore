@@ -100,8 +100,6 @@ func RawConsole() (func(), error) {
 	}, nil
 }
 
-func terminalInputReader() io.Reader { return os.Stdin }
-
 func OutputWriter() (io.Writer, func() error) {
 	return os.Stdout, func() error { return nil }
 }

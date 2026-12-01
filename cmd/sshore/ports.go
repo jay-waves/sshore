@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"strconv"
 
 	"github.com/jay-waves/sshore/internal/ports"
 	"github.com/jay-waves/sshore/internal/termui"
@@ -30,13 +31,12 @@ func runPortBrowser(a cliArguments) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	var port string
-	var udp bool
+	var selected ports.Listener
 	err = termui.RunLocalConsole(func(console *termui.LocalConsole) error {
-		row, err := console.PickPort(loc.host, peer.host != "", func(ctx context.Context) (ports.ListenerSnapshot, error) {
+		var err error
+		selected, err = console.PickPort(loc.host, peer.host != "", func(ctx context.Context) (ports.ListenerSnapshot, error) {
 			return browseListeners(ctx, loc.host, a.ssh)
 		})
-		port, udp = row.Port, row.UDP
 		return err
 	})
 	if errors.Is(err, context.Canceled) {
@@ -45,6 +45,7 @@ func runPortBrowser(a cliArguments) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	port := strconv.FormatUint(uint64(selected.Port), 10)
 	dest, err := portPrompt("Listen on "+cleanText(peer.host)+" at port: ", port)
 	if err != nil {
 		return 1, err
@@ -53,7 +54,7 @@ func runPortBrowser(a cliArguments) (int, error) {
 		return 2, err
 	}
 	args := []string{formatCLIEndpoint(loc.host, port), formatCLIEndpoint(peer.host, dest)}
-	if udp {
+	if selected.Protocol == "udp" {
 		args = append(args, "--udp")
 	}
 	return browseCommand("forward", a.ssh, args...)

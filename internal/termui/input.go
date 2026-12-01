@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/chzyer/readline"
 	"github.com/jay-waves/sshore/internal/sys"
 	"golang.org/x/term"
@@ -272,22 +273,19 @@ func completionListing(candidates [][]rune, base string, width, height int, colo
 	// Count wrapped names too, rather than truncating potentially distinct paths.
 	width = max(1, width-1)
 	budget := min(8, height/2) - 2
-	rows := 0
-	for _, suffix := range candidates {
-		cells := 2 + (readline.Runes{}).WidthAll([]rune(base+string(suffix)))
-		rows += max(1, (cells+width-1)/width)
-	}
 	const help = "Tab: cycle | Enter: select | type to narrow\n"
-	rows += (len(help) - 1 + width - 1) / width
-	if rows > budget {
-		return fmt.Sprintf("%d matches; type more to narrow the list.\n", len(candidates)), false
-	}
+	rows := (len(help) - 1 + width - 1) / width
 	var b strings.Builder
 	for _, suffix := range candidates {
-		name := base + string(suffix)
+		name := CleanText(base + string(suffix))
+		cells := 2 + ansi.StringWidth(name)
+		rows += (cells + width - 1) / width
+		if rows > budget {
+			return fmt.Sprintf("%d matches; type more to narrow the list.\n", len(candidates)), false
+		}
 		isDir := strings.HasSuffix(name, "/") || os.PathSeparator == '\\' && strings.HasSuffix(name, `\`)
 		b.WriteString("  ")
-		b.WriteString(Format(color && isDir, Info, "%s", name))
+		b.WriteString(Render(color && isDir, Info, name))
 		b.WriteByte('\n')
 	}
 	b.WriteString(help)

@@ -41,7 +41,6 @@ type Session struct {
 	retryStart   bool
 	detached     time.Time
 	active       *Attachment
-	done         chan struct{}
 	closing      bool
 	stopReason   string
 	modes        term.InputState
@@ -159,7 +158,7 @@ func (t *Session) WorkingDirectory() string {
 	return t.config.Directory
 }
 
-func (t *Session) Done() <-chan struct{} { return t.done }
+func (t *Session) Done() <-chan struct{} { return t.node.done }
 
 func (t *Session) pumpOutput(reportDirectory bool) {
 	var buffer [8192]byte

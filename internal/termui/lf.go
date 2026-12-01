@@ -42,6 +42,20 @@ func LocalFileHost() string {
 	return "here"
 }
 
+type BrowseAction rune
+
+const (
+	BrowseShell BrowseAction = 's'
+	BrowseCopy  BrowseAction = 'c'
+	BrowseMount BrowseAction = 'm'
+)
+
+type BrowseSelection struct {
+	Path   string
+	Action BrowseAction
+	IsDir  bool
+}
+
 // LFOptions supplies path operations and directory listings for a picker.
 type LFOptions struct {
 	Dir               string
@@ -55,8 +69,8 @@ type LFOptions struct {
 	ChooseDirectories bool
 	Manual            bool
 	LocalFiles        bool // The listed paths belong to this process's filesystem.
-	BrowseAction      func(key byte, directory bool)
-	BrowseTransfers   bool
+	browse            *BrowseSelection
+	browseTransfers   bool
 	Validate          func(string) error
 	Input             <-chan KeyInput
 	Output            io.Writer
@@ -205,7 +219,7 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 		}
 	}
 	updateCursor := func() {
-		if (options.Directory || options.BrowseAction != nil) && panes[1].err == nil {
+		if (options.Directory || options.browse != nil) && panes[1].err == nil {
 			panes[1].entries = append([]dirlist.Entry{{Name: ".", IsDir: true}}, panes[1].entries...)
 		}
 		index = min(index, max(0, len(panes[1].entries)-1))
@@ -427,7 +441,7 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 				display.notice = ""
 				switch key {
 				case 'y':
-					if options.BrowseAction == nil || index >= len(panes[1].entries) {
+					if options.browse == nil || index >= len(panes[1].entries) {
 						continue
 					}
 					name := options.Join(current, panes[1].entries[index].Name)
@@ -436,21 +450,22 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 					}
 					validationErr = nil
 					display.notice = "Copied path"
-				case 's', 'c', 'm':
-					if options.BrowseAction == nil || (key != 's' && !options.BrowseTransfers) || index >= len(panes[1].entries) {
+				case rune(BrowseShell), rune(BrowseCopy), rune(BrowseMount):
+					action := BrowseAction(key)
+					if options.browse == nil || (action != BrowseShell && !options.browseTransfers) || index >= len(panes[1].entries) {
 						continue
 					}
 					entry := panes[1].entries[index]
 					name := options.Join(current, entry.Name)
-					if key == 's' && !entry.IsDir {
+					if action == BrowseShell && !entry.IsDir {
 						name = current
 					}
-					if key == 'm' && !entry.IsDir {
+					if action == BrowseMount && !entry.IsDir {
 						validationErr = errors.New("Choose a directory to mount")
 						continue
 					}
-					options.BrowseAction(byte(key), entry.IsDir)
-					return []string{name}, nil
+					*options.browse = BrowseSelection{Path: name, Action: action, IsDir: entry.IsDir}
+					return nil, nil
 				case '/', '?':
 					searchPrompt = key
 					query = query[:0]
@@ -495,7 +510,7 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 					}
 					command, err := lfFileCommand(ctx, variable, options.Join(current, panes[1].entries[index].Name), options.LocalFiles && startTerminal != nil)
 					validationErr = err
-					if errors.Is(err, errLFNonText) && options.BrowseAction != nil {
+					if errors.Is(err, errLFNonText) && options.browse != nil {
 						validationErr = fmt.Errorf("%w; use o to open with the system", err)
 					}
 					if err != nil {
@@ -524,7 +539,7 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 					move(index + 1)
 				case 'o', 'l', keyRight, '\n':
 					enter := key == '\n'
-					if (options.BrowseAction != nil && enter) || (options.BrowseAction == nil && key == 'o') {
+					if (options.browse != nil && enter) || (options.browse == nil && key == 'o') {
 						continue
 					}
 					if enter && len(marked) > 0 {
@@ -542,7 +557,7 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 					if entry.Name != "." {
 						name = options.Join(current, entry.Name)
 					}
-					if options.BrowseAction != nil && (key == 'o' || key == 'l' && !entry.IsDir) {
+					if options.browse != nil && (key == 'o' || key == 'l' && !entry.IsDir) {
 						if !options.LocalFiles || startTerminal == nil {
 							validationErr = errors.New("System open is available for local paths")
 							continue
@@ -561,7 +576,7 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 							}
 							continue
 						}
-					} else if options.BrowseAction != nil || options.Directory || !enter && multi {
+					} else if options.browse != nil || options.Directory || !enter && multi {
 						continue
 					}
 					validationErr = validateSelection([]string{name})
@@ -647,7 +662,7 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 	if height >= 5 {
 		lines = append(lines, "")
 	}
-	showFileActions := options.BrowseAction != nil && options.LocalFiles && height >= 4
+	showFileActions := options.browse != nil && options.LocalFiles && height >= 4
 	// Keep the current directory visible even on very narrow terminals.
 	widths := [3]int{width / 4, width / 3, width - width/4 - width/3 - 3}
 	if width < 15 {
@@ -750,9 +765,9 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 	if options.Manual {
 		hint += "  : Type path"
 	}
-	if options.BrowseAction != nil {
+	if options.browse != nil {
 		hint = "s Shell"
-		if options.BrowseTransfers {
+		if options.browseTransfers {
 			hint += "  c Copy  m Mount"
 		}
 		if !showFileActions {

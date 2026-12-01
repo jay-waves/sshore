@@ -53,6 +53,13 @@ func (c *LocalConsole) close() error {
 	return err
 }
 
+func (c *LocalConsole) Browse(ctx context.Context, options LFOptions, transfers bool) (BrowseSelection, error) {
+	var selection BrowseSelection
+	options.console, options.browse, options.browseTransfers = c, &selection, transfers
+	_, err := pickLF(ctx, options, false, nil)
+	return selection, err
+}
+
 func (c *LocalConsole) PickLF(ctx context.Context, options LFOptions) (string, error) {
 	options.console = c
 	return PickLF(ctx, options)

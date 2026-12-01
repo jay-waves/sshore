@@ -6,24 +6,14 @@ import (
 	"github.com/jay-waves/sshore/internal/sys"
 )
 
-// PrepareMountpoint resolves an explicit local path or allocates a default.
-// An automatic mountpoint uses the validated task name on Unix.
-// Call the returned cleanup function after using the mountpoint.
-func PrepareMountpoint(path, name string) (string, func(), error) {
-	if path == "" {
-		return defaultMountpoint(name)
-	}
-	absolute, err := ResolveMountpoint(path)
-	if err != nil {
-		return "", nil, err
-	}
-	return absolute, func() {}, nil
-}
-
-// ResolveMountpoint resolves an explicit path without creating it.
+// ResolveMountpoint resolves and validates an explicit mountpoint without creating it.
 func ResolveMountpoint(path string) (string, error) {
-	if runtime.GOOS == "windows" && len(path) == 2 && path[1] == ':' {
-		return path, nil
+	if !(runtime.GOOS == "windows" && len(path) == 2 && path[1] == ':') {
+		var err error
+		path, err = sys.Abs(path)
+		if err != nil {
+			return "", err
+		}
 	}
-	return sys.Abs(path)
+	return path, ValidateMountpoint(path)
 }

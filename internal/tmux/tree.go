@@ -14,12 +14,12 @@ var ErrEnded = errors.New("session is exiting")
 // A treeNode participates in a forest.
 type treeNode struct {
 	id     string
-	Label  string
-	done   <-chan struct{}
+	done   chan struct{}
 	parent atomic.Pointer[treeNode]
 	ended  atomic.Bool
 }
 
+func (n *treeNode) label() string     { return n.id[:min(6, len(n.id))] }
 func (n *treeNode) Parent() *treeNode { return n.parent.Load() }
 func (n *treeNode) Ended() bool       { return n.ended.Load() }
 
@@ -108,7 +108,7 @@ func (f *forest) reserve(node *treeNode, key string, canAttach func() bool) (*at
 		return nil, errors.New("target is an ancestor of the current shell")
 	}
 	if source != node && parent != nil && parent != source {
-		return nil, fmt.Errorf("enter shell %s from its parent %s", node.Label, parent.Label)
+		return nil, fmt.Errorf("enter shell %s from its parent %s", node.label(), parent.label())
 	}
 	adopt := source != nil && source != node && parent == nil
 	targetRoot := root(node)
@@ -121,7 +121,7 @@ func (f *forest) reserve(node *treeNode, key string, canAttach func() bool) (*at
 			continue
 		}
 		if r := root(claim.node); r == targetRoot || r == sourceRoot {
-			return nil, fmt.Errorf("shell tree is in use at %s", claim.node.Label)
+			return nil, fmt.Errorf("shell tree is in use at %s", claim.node.label())
 		}
 	}
 	claim := &reservation{node: node, key: rand.Text(), input: true}

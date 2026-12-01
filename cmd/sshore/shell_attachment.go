@@ -173,10 +173,10 @@ func (s *shellTask) attachmentReady(p *attachment, m message, key string, state 
 
 func (s *shellTask) reportAttachmentLoss(cause, err error) {
 	if cause != nil {
-		termui.Log(s.log, canonicalTaskCode(s.treeIdentity()), termui.Error, "Shell attachment disconnected: %s", cleanText(cause.Error()))
+		termui.Log(s.registry.log, canonicalTaskCode(s.treeIdentity()), termui.Error, "Shell attachment disconnected: %s", cleanText(cause.Error()))
 	}
 	if err != nil {
-		termui.Log(s.log, canonicalTaskCode(s.treeIdentity()), termui.Error, "Could not release shell input: %s", cleanText(err.Error()))
+		termui.Log(s.registry.log, canonicalTaskCode(s.treeIdentity()), termui.Error, "Could not release shell input: %s", cleanText(err.Error()))
 	}
 }
 

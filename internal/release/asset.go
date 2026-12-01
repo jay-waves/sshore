@@ -32,8 +32,15 @@ type AssetProgress struct {
 	Transfer func(name string, size int64, source io.Reader, read func(io.Reader) error) error
 }
 
+func BinaryName(target string) string {
+	if target == "windows" {
+		return "sshore.exe"
+	}
+	return "sshore"
+}
+
 // OpenBinary returns the deployment binary and its uncompressed size in bytes.
-func OpenBinary(ctx context.Context, baseURL, version, target, binary string, progress AssetProgress) (io.ReadCloser, int64, error) {
+func OpenBinary(ctx context.Context, baseURL, version, target string, progress AssetProgress) (io.ReadCloser, int64, error) {
 	if runtime.GOOS == target && runtime.GOARCH == "amd64" {
 		exe, err := os.Executable()
 		if err != nil {
@@ -53,14 +60,15 @@ func OpenBinary(ctx context.Context, baseURL, version, target, binary string, pr
 	if !Valid(version) {
 		return nil, 0, fmt.Errorf("cross-platform remote deployment requires a published release")
 	}
-	data, err := downloadBinary(ctx, baseURL, version, target, binary, progress)
+	data, err := downloadBinary(ctx, baseURL, version, target, progress)
 	if err != nil {
 		return nil, 0, err
 	}
 	return io.NopCloser(bytes.NewReader(data)), int64(len(data)), nil
 }
 
-func downloadBinary(ctx context.Context, baseURL, version, target, binary string, progress AssetProgress) ([]byte, error) {
+func downloadBinary(ctx context.Context, baseURL, version, target string, progress AssetProgress) ([]byte, error) {
+	binary := BinaryName(target)
 	extension := ".tar.gz"
 	if target == "windows" {
 		extension = ".zip"

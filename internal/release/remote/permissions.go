@@ -62,10 +62,10 @@ foreach ($part in $parts[0..($parts.Length-2)]) {
 if (!$create) { Check-Path ([IO.Path]::Combine($p, $parts[-1])) $false }
 `
 
-func checkDeployment(ctx context.Context, client *sshio.Client, platform deploymentPlatform, home, relative string, create bool) error {
+func checkDeployment(ctx context.Context, client *sshio.Client, platform, home, relative string, create bool) error {
 	parts := strings.Split(relative, "/")
 	var command string
-	if platform.os == "windows" {
+	if platform == "windows" {
 		// Keep path data out of PowerShell syntax, including smart quotes.
 		quote := func(s string) string {
 			return "[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + base64.StdEncoding.EncodeToString([]byte(s)) + "'))"
