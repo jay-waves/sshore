@@ -20,6 +20,12 @@ deploys a server from a release archive.
 | `ping` | An authenticated SSH connection for connection timing and echo probes. | Echo batches reuse one exec channel. |
 | `copy-id` | An SSH exec operation against the selected account. | The command uses SSH authentication to install the selected public key. |
 
+For `copy-id`, the client selects its installer from the authenticated SSH server banner.
+Native Windows OpenSSH uses Windows PowerShell. Standard accounts use the profile's
+`.ssh/authorized_keys`; the default administrator configuration uses the shared
+`%ProgramData%/ssh/administrators_authorized_keys` and requires `--windows-admins`.
+Custom sshd key-file locations require installation at the configured path.
+
 Each SSH control or terminal channel has its own flow-control window. Same-host switches reuse
 the authenticated SSH connection and open the same daemon endpoint by full task ID as ordinary
 attachments. The terminal tree validates the parent's reservation when the target attaches.

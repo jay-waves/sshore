@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net/textproto"
 	"strings"
 
+	"github.com/jay-waves/sshore/internal/shell"
 	cryptossh "golang.org/x/crypto/ssh"
 )
 
@@ -24,6 +26,10 @@ for tool in flock base64 tail; do
 done
 directory="${HOME:?}/.ssh"
 file="$directory/authorized_keys"
+if [ -L "$directory" ]; then
+    printf 'copy-id: %s is a symbolic link; use an account directory\n' "$directory" >&2
+    exit 1
+fi
 mkdir -p "$directory"
 chmod 700 "$directory"
 if [ -L "$file" ]; then
@@ -46,6 +52,9 @@ if [ -s "$file" ] && [ -n "$(tail -c 1 "$file")" ]; then
     printf '\n' >&9
 fi
 printf '%s\n' "$key" >&9`
+
+//go:embed copy_id.ps1
+var windowsCopyIDScript string
 
 type installIdentity struct {
 	path string
@@ -89,8 +98,8 @@ func (c *connectionConfig) installIdentities() ([]installIdentity, error) {
 
 // CopyID installs one configured public key on the remote account. Select is
 // called only when several distinct configured keys are available.
-func CopyID(ctx context.Context, options Options, selectKey func([]string) (int, error), diagnostic io.Writer) error {
-	command := "exec sh -c '" + strings.ReplaceAll(copyIDScript, "'", "'\"'\"'") + "'"
+func CopyID(ctx context.Context, options Options, windowsAdmins bool, selectKey func([]string) (int, error), diagnostic io.Writer) error {
+	command := "exec sh -c " + shell.QuotePOSIX(copyIDScript)
 	options.Command = command
 	cfg, err := resolveDialConfig(ctx, options)
 	if err != nil {
@@ -124,17 +133,36 @@ func CopyID(ctx context.Context, options Options, selectKey func([]string) (int,
 	}
 	stop := context.AfterFunc(ctx, func() { _ = client.Close() })
 	defer stop()
+	defer client.Close()
+	windows := strings.HasPrefix(string(client.transport.ServerVersion()), "SSH-2.0-OpenSSH_for_Windows_")
+	if windows {
+		// cmd.exe has an 8191-character command limit. Send the script over the
+		// channel before exchanging the key snapshot on the same stdin.
+		command = shell.PowerShellCommand(fmt.Sprintf(`$shared=$%t
+& ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine()))))`, windowsAdmins))
+	} else if windowsAdmins {
+		return errors.New("--windows-admins requires a Windows OpenSSH server")
+	}
 	stream, err := client.Start(command, diagnostic)
 	if err != nil {
-		client.Close()
 		return err
 	}
-	defer stream.Wait()
-	defer client.Close()
+	defer stream.CloseAndWait()
 
+	if windows {
+		if _, err := io.WriteString(stream, base64.StdEncoding.EncodeToString([]byte(windowsCopyIDScript))+"\n"); err != nil {
+			return fmt.Errorf("start Windows copy-id: %w", err)
+		}
+	}
 	reader := bufio.NewReader(stream)
 	line, err := copyIDKeyLine(reader, identities[choice].key)
 	if err != nil {
+		if errors.Is(err, io.EOF) {
+			_ = stream.CloseWrite()
+			if exitErr := stream.Wait(); exitErr != nil {
+				return fmt.Errorf("remote copy-id on %s: %w", options.Host, exitErr)
+			}
+		}
 		return fmt.Errorf("read authorized_keys on %s: %w", options.Host, err)
 	}
 	if _, err := stream.Write(line); err != nil {
@@ -156,7 +184,7 @@ func copyIDKeyLine(reader *bufio.Reader, key cryptossh.PublicKey) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
-	if string(header) != copyIDHeader+"\n" {
+	if string(header) != copyIDHeader+"\n" && string(header) != copyIDHeader+"\r\n" {
 		return nil, errors.New("unexpected output from remote shell")
 	}
 	// Base64 keeps the dot terminator separate from arbitrary file contents.

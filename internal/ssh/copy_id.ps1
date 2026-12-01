@@ -1,0 +1,66 @@
+$ErrorActionPreference = 'Stop'
+try {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $admins = 'S-1-5-32-544'
+    $system = 'S-1-5-18'
+    $member = $id.Groups.Value -contains $admins
+    if ($shared -and !$member) { throw '--windows-admins requires an administrator account' }
+    if ($member -and !$shared) {
+        throw 'Windows OpenSSH uses a shared key file for administrators by default. To authorize this key for the administrators group, rerun copy-id with --windows-admins.'
+    }
+    if ($shared) {
+        $dir = Join-Path $env:ProgramData 'ssh'
+        $name = 'administrators_authorized_keys'
+        $trusted = @($admins, $system)
+    } else {
+        $dir = Join-Path $env:USERPROFILE '.ssh'
+        $name = 'authorized_keys'
+        $trusted = @($id.User.Value, $admins, $system)
+        [void][IO.Directory]::CreateDirectory($dir)
+    }
+    $path = Join-Path $dir $name
+    foreach ($item in @(Get-Item -LiteralPath $dir -Force) + @(Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue)) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Reparse point: $item" }
+    }
+    $acl = [Security.AccessControl.FileSecurity]::new()
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in $trusted) {
+        $who = [Security.Principal.SecurityIdentifier]::new($sid)
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($who,'FullControl','Allow'))
+    }
+    if ($shared) { $acl.SetOwner([Security.Principal.SecurityIdentifier]::new($admins)) }
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    while ($true) {
+        try {
+            $f = [IO.FileStream]::new($path,'OpenOrCreate',[Security.AccessControl.FileSystemRights]'Read, Write, ReadPermissions','None',4096,'None',$acl)
+            break
+        } catch [IO.IOException] {
+            if (($_.Exception.HResult -band 65535) -ne 32 -or [DateTime]::UtcNow -ge $deadline) { throw }
+            Start-Sleep -Milliseconds 50
+        }
+    }
+    try {
+        $existing = $f.GetAccessControl()
+        $sidType = [Security.Principal.SecurityIdentifier]
+        if ($trusted -notcontains $existing.GetOwner($sidType).Value) { throw "Untrusted owner: $path" }
+        $raw = [Security.AccessControl.RawSecurityDescriptor]::new($existing.GetSecurityDescriptorBinaryForm(), 0)
+        if ($null -eq $raw.DiscretionaryAcl) { throw "Missing DACL: $path" }
+        foreach ($r in $existing.GetAccessRules($true,$true,$sidType)) {
+            if ($r.AccessControlType -eq 'Allow' -and $trusted -notcontains $r.IdentityReference.Value) { throw "Check ACL: $path" }
+        }
+        $snapshot = [IO.MemoryStream]::new()
+        $f.CopyTo($snapshot)
+        $bytes = $snapshot.ToArray()
+        if ([Array]::IndexOf($bytes, [byte]0) -ge 0) { throw "Expected an OpenSSH text file: $path" }
+        [Console]::WriteLine('sshore-copy-id')
+        [Console]::WriteLine([Convert]::ToBase64String($bytes))
+        [Console]::WriteLine('.')
+        $key = [Console]::ReadLine()
+        if ($null -eq $key) { throw 'Connection closed before append decision' }
+        if ($key) {
+            if ($bytes.Length -and $bytes[-1] -ne 10) { $f.WriteByte(10) }
+            $line = [Text.Encoding]::ASCII.GetBytes($key + [char]10)
+            $f.Write($line,0,$line.Length)
+        }
+    } finally { $f.Dispose() }
+} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }

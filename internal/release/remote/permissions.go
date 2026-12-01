@@ -3,10 +3,8 @@ package remote
 import (
 	"context"
 	"encoding/base64"
-	"encoding/binary"
 	"fmt"
 	"strings"
-	"unicode/utf16"
 
 	"github.com/jay-waves/sshore/internal/shell"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
@@ -74,12 +72,7 @@ func checkDeployment(ctx context.Context, client *sshio.Client, platform, home, 
 			parts[i] = quote(parts[i])
 		}
 		script := fmt.Sprintf("$p=%s\n$parts=@(%s)\n$create=$%t\n", quote(strings.TrimPrefix(home, "/")), strings.Join(parts, ","), create) + windowsPermissions
-		units := utf16.Encode([]rune(script))
-		buf := make([]byte, len(units)*2)
-		for i, unit := range units {
-			binary.LittleEndian.PutUint16(buf[2*i:], unit)
-		}
-		command = "powershell.exe -NoProfile -NonInteractive -EncodedCommand " + base64.StdEncoding.EncodeToString(buf)
+		command = shell.PowerShellCommand(script)
 	} else {
 		mode := "no"
 		if create {

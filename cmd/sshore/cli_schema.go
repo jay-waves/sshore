@@ -58,9 +58,10 @@ var cliOptions = map[string]cliOption{
 	"-i":          {kind: cliText},
 	"-F":          {kind: cliText},
 	"--no-escape": {}, "--live-on": {}, "--no-login": {}, "--no-profile": {},
-	"--all":       {},
-	"--reset":     {},
-	"--read-only": {}, "--stats": {}, "--direct-io": {}, "--compress": {},
+	"--all":            {},
+	"--windows-admins": {},
+	"--reset":          {},
+	"--read-only":      {}, "--stats": {}, "--direct-io": {}, "--compress": {},
 	"--io-timeout": {kind: cliDuration}, "--startup-timeout": {kind: cliDuration},
 	"--retries": {kind: cliRetries},
 	"--count":   {kind: cliPingCount},
@@ -594,12 +595,14 @@ Existing files are kept. Press Enter at the passphrase prompt for no passphrase.
 		},
 		"copy-id": {
 			run: runCopyID, selector: cliHostSelector, group: groupSSH, summary: "Install an SSH public key on a host",
-			ssh: true, min: 1, max: 1,
-			help: `Usage: sshore copy-id HOST [--ssh SSH_OPTIONS...]
+			ssh: true, min: 1, max: 1, flags: []string{"--windows-admins"},
+			help: `Usage: sshore copy-id HOST [--windows-admins] [--ssh SSH_OPTIONS...]
 
 Install a public key from the host's effective IdentityFile settings into
 the remote account's ~/.ssh/authorized_keys. If several keys are available,
 choose one in the terminal with Tab completion.
+On Windows, --windows-admins installs into the shared administrators_authorized_keys
+file, authorizing the key for administrator accounts under the default sshd configuration.
 ` + sshOptions,
 			examples: "Install the configured public key\n  sshore copy-id work\n",
 		},

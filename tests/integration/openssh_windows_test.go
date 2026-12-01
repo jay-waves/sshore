@@ -33,6 +33,79 @@ func TestWindowsOpenSSH(t *testing.T) {
 		args := append([]string{"-o", "BatchMode=yes"}, sshOptions...)
 		return exec.CommandContext(ctx, "ssh.exe", append(args, host, remote)...)
 	}
+	t.Run("copy-id installs one account key and preserves it on retry", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		binary := os.Getenv("SSHORE_TEST_WINDOWS_CLIENT")
+		copyKey := func(extra ...string) ([]byte, error) {
+			args := append([]string{"copy-id", host}, extra...)
+			args = append(append(args, "--ssh"), sshOptions...)
+			return exec.CommandContext(ctx, binary, args...).CombinedOutput()
+		}
+		// The fixture authenticates with a separate bootstrap file; installing
+		// the key must not depend on the managed remote service being deployed.
+		if b, e := copyKey("--windows-admins"); e == nil {
+			t.Fatalf("standard account accepted shared administrator store: %s", b)
+		}
+		if b, e := copyKey(); e != nil {
+			t.Fatalf("install: %v: %s", e, b)
+		}
+		seed := fixtureSSH(ctx, `powershell.exe -NoProfile -Command "[IO.File]::WriteAllText((Join-Path $env:USERPROFILE '.ssh/authorized_keys'),'# prior entry')"`)
+		if b, e := seed.CombinedOutput(); e != nil {
+			t.Fatalf("seed existing file: %v: %s", e, b)
+		}
+		for range 2 {
+			if b, e := copyKey(); e != nil {
+				t.Fatalf("append or retry: %v: %s", e, b)
+			}
+		}
+		got, e := fixtureSSH(ctx, `type .ssh\authorized_keys`).Output()
+		if e != nil {
+			t.Fatal(e)
+		}
+		pub, e := os.ReadFile(key + ".pub")
+		if e != nil {
+			t.Fatal(e)
+		}
+		fields := strings.Fields(string(pub))
+		want := "# prior entry\n" + strings.Join(fields[:2], " ") + "\n"
+		if strings.ReplaceAll(string(got), "\r\n", "\n") != want {
+			t.Fatalf("unexpected authorized_keys: %q", got)
+		}
+	})
+	t.Run("shared administrator store has a protected ACL", func(t *testing.T) {
+		// Exercise the real Windows ACL APIs under the fixture administrator,
+		// using an isolated ProgramData tree rather than the host's sshd files.
+		root := t.TempDir()
+		if err := os.Mkdir(filepath.Join(root, "ssh"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("ProgramData", root)
+		script, err := filepath.Abs(filepath.Join("..", "..", "internal", "ssh", "copy_id.ps1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("SSHORE_TEST_INSTALL_SCRIPT", script)
+		pub, err := os.ReadFile(key + ".pub")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `$shared=$true; & ([ScriptBlock]::Create([IO.File]::ReadAllText($env:SSHORE_TEST_INSTALL_SCRIPT)))`)
+		cmd.Stdin = strings.NewReader(strings.TrimSpace(string(pub)) + "\n")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("install into isolated shared store: %v: %s", err, out)
+		}
+		file := filepath.Join(root, "ssh", "administrators_authorized_keys")
+		got, err := os.ReadFile(file)
+		if err != nil || strings.TrimSpace(string(got)) != strings.TrimSpace(string(pub)) {
+			t.Fatalf("shared store: %q, %v", got, err)
+		}
+		cmd = exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `$a=Get-Acl "$env:ProgramData\ssh\administrators_authorized_keys"; if (!$a.AreAccessRulesProtected) {exit 2}; $a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | ForEach-Object {$_.IdentityReference.Value} | Sort-Object`)
+		acl, err := cmd.Output()
+		if err != nil || strings.Join(strings.Fields(string(acl)), ",") != "S-1-5-18,S-1-5-32-544" {
+			t.Fatalf("shared store ACL: %q, %v", acl, err)
+		}
+	})
 	raw := func(t *testing.T, ctx context.Context, operation, release, mode, name string) (reply struct {
 		Type            string `json:"type"`
 		Error           string `json:"error"`
