@@ -42,7 +42,8 @@ destination directory to paste; `r` renames the highlighted item. To mount, mark
 directory and press `m` inside the directory on the opposite machine. The remote directory
 is the source. On Linux and macOS the local directory is the mountpoint. On Windows,
 `m` suggests a new mountpoint inside the local directory; a blank answer requests an available
-drive letter. Use `s` to open a shell.
+drive letter. Use `s` to toggle name and modification-time sorting (newest first).
+Use `w` or `$` to open a shell on the active machine.
 
 Use `sshore lp [HOST]` to browse ports.
 It lists TCP listeners and bound UDP ports on IPv4 wildcard and loopback addresses. Filter

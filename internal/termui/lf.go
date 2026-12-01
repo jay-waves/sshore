@@ -75,6 +75,7 @@ type lfResult struct {
 type lfCacheEntry struct {
 	entries []dirlist.Entry
 	expires time.Time
+	byTime  bool
 }
 
 type lfPane struct {
@@ -138,6 +139,13 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 	current, index := options.Dir, 0
 	reveal := options.reveal
 	var validationErr error
+	byTime := options.browse != nil && options.browse.sortTime
+	readLocalTimes := options.LocalFiles && byTime
+	if readLocalTimes {
+		options.ReadDir = func(_ context.Context, dir string) ([]dirlist.Entry, error) {
+			return dirlist.WithModTimes(os.ReadDir(dir))
+		}
+	}
 	cache := make(map[string]lfCacheEntry)
 	inflight := make(map[string]bool)
 	var hover <-chan time.Time
@@ -149,7 +157,15 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 	}
 	cached := func(dir string) (lfCacheEntry, bool) {
 		item, ok := cache[dir]
-		return item, ok && time.Now().Before(item.expires)
+		if !ok || !time.Now().Before(item.expires) {
+			return item, false
+		}
+		if item.byTime != byTime {
+			sortLFEntries(item.entries, byTime)
+			item.byTime = byTime
+			cache[dir] = item
+		}
+		return item, true
 	}
 	load := func(pane int, dir string) {
 		paths[pane] = dir
@@ -310,15 +326,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 			delete(inflight, result.path)
 			if result.err == nil {
 				result.entries = slices.Clone(result.entries)
-				slices.SortFunc(result.entries, func(a, b dirlist.Entry) int {
-					if a.IsDir != b.IsDir {
-						if a.IsDir {
-							return -1
-						}
-						return 1
-					}
-					return cmp.Compare(a.Name, b.Name)
-				})
+				sortLFEntries(result.entries, byTime)
 				// Keep a small per-picker cache; expired entries refresh on next use.
 				if len(cache) >= 64 {
 					var oldest string
@@ -330,7 +338,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					}
 					delete(cache, oldest)
 				}
-				cache[result.path] = lfCacheEntry{result.entries, time.Now().Add(2 * time.Second)}
+				cache[result.path] = lfCacheEntry{result.entries, time.Now().Add(2 * time.Second), byTime}
 			}
 			for pane, path := range paths {
 				if path != result.path || path == "" {
@@ -425,7 +433,24 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 						reveal = focus
 						refresh()
 					}
-				case ' ', 'p', 'm', 's', '\t':
+				case 's':
+					if options.browse == nil {
+						continue
+					}
+					byTime = !byTime
+					options.browse.sortTime = byTime
+					if index < len(panes[1].entries) {
+						reveal = options.Join(current, panes[1].entries[index].Name)
+					}
+					if byTime && options.LocalFiles && !readLocalTimes {
+						options.browse.event, options.browse.dir, options.browse.focus = 's', current, reveal
+						return "", nil
+					}
+					refresh()
+				case '$':
+					key = 'w'
+					fallthrough
+				case ' ', 'p', 'm', 'w', '\t':
 					if options.browse == nil {
 						continue
 					}
@@ -585,6 +610,23 @@ func lfFileCommand(ctx context.Context, variable, name string, local bool) (*exe
 	return cmd, nil
 }
 
+func sortLFEntries(entries []dirlist.Entry, byTime bool) {
+	slices.SortFunc(entries, func(a, b dirlist.Entry) int {
+		if a.IsDir != b.IsDir {
+			if a.IsDir {
+				return -1
+			}
+			return 1
+		}
+		if byTime {
+			if order := b.ModTime.Compare(a.ModTime); order != 0 {
+				return order
+			}
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+}
+
 func lfSearch(entries []dirlist.Entry, index int, pattern string, direction int) (int, bool) {
 	fold := strings.IndexFunc(pattern, unicode.IsUpper) < 0
 	if fold {
@@ -647,6 +689,11 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 	}
 	if options.browse != nil {
 		hint = "hjkl Move  : Command"
+		if options.browse.sortTime {
+			hint += "  s Sort(time)"
+		} else {
+			hint += "  s Sort(name)"
+		}
 		if options.browse.paired {
 			hint += "  Tab Switch"
 		}
@@ -662,7 +709,7 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 			if options.browse.paired {
 				actions += "  m Mount"
 			}
-			actions += "  s Shell"
+			actions += "  w/$ Shell"
 		}
 	}
 	showActions := actions != "" && height >= 6

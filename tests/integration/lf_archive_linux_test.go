@@ -118,7 +118,7 @@ func TestLFLocalSelection(t *testing.T) {
 		send(":mkdir 草稿")
 		wait("mkdir 草稿", true)
 		send("\x1b")
-		wait("s Shell", true)
+		wait("w/$ Shell", true)
 		send(":mkdir existing\r")
 		wait("file exists", true)
 		send(":mkdir dest\r")

@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/jay-waves/sshore/internal/files/dirlist"
 )
@@ -52,7 +53,7 @@ func (a *Archive) Member(name string) (Member, error) {
 	return Member{}, fs.ErrNotExist
 }
 
-func (a *Archive) add(name string, dir bool, member Member) error {
+func (a *Archive) add(name string, dir bool, member Member, modified time.Time, implicit map[string]int) error {
 	name = strings.TrimPrefix(strings.TrimSuffix(name, "/"), "./")
 	if name == "." || name == "" {
 		return nil
@@ -73,11 +74,23 @@ func (a *Archive) add(name string, dir bool, member Member) error {
 			if !directory {
 				return fmt.Errorf("conflicting archive path %q", child)
 			}
+			if i == len(parts)-1 {
+				if n, found := implicit[child]; found {
+					a.dirs[parent][n].ModTime = modified
+					delete(implicit, child)
+				}
+			}
 		} else {
 			if len(a.dirs)+len(a.members) >= 250_000 {
 				return fmt.Errorf("archive directory index exceeds 250000 entries")
 			}
-			a.dirs[parent] = append(a.dirs[parent], dirlist.Entry{Name: part, IsDir: directory})
+			entry := dirlist.Entry{Name: part, IsDir: directory}
+			if i == len(parts)-1 {
+				entry.ModTime = modified
+			} else {
+				implicit[child] = len(a.dirs[parent])
+			}
+			a.dirs[parent] = append(a.dirs[parent], entry)
 			if directory {
 				a.dirs[child] = nil
 			} else {
@@ -103,6 +116,7 @@ func (r contextReaderAt) ReadAt(p []byte, off int64) (int, error) {
 
 func Index(ctx context.Context, name string, source io.ReaderAt, size int64) (*Archive, error) {
 	a := &Archive{dirs: map[string][]dirlist.Entry{".": nil}, members: make(map[string]Member)}
+	implicit := make(map[string]int)
 	r := contextReaderAt{ctx, source}
 	section := func() *io.SectionReader { return io.NewSectionReader(r, 0, size) }
 	unzip := func() (io.ReadCloser, error) { return gzip.NewReader(section()) }
@@ -121,12 +135,12 @@ func Index(ctx context.Context, name string, source io.ReaderAt, size int64) (*A
 			if !mode.IsRegular() && !mode.IsDir() {
 				continue
 			}
-			if err := a.add(f.Name, mode.IsDir(), Member{f.FileInfo().Size(), f.Open}); err != nil {
+			if err := a.add(f.Name, mode.IsDir(), Member{f.FileInfo().Size(), f.Open}, f.Modified, implicit); err != nil {
 				return nil, err
 			}
 		}
 	case ".gz", ".gzip":
-		header, err := unzip()
+		header, err := gzip.NewReader(section())
 		if err != nil {
 			return nil, err
 		}
@@ -135,7 +149,7 @@ func Index(ctx context.Context, name string, source io.ReaderAt, size int64) (*A
 		if member == "" {
 			member = "content"
 		}
-		if err := a.add(member, false, Member{-1, unzip}); err != nil {
+		if err := a.add(member, false, Member{-1, unzip}, header.ModTime, implicit); err != nil {
 			return nil, err
 		}
 	case ".tar", ".tgz", ".tar.gz", ".tar.gzip":
@@ -177,7 +191,7 @@ func Index(ctx context.Context, name string, source io.ReaderAt, size int64) (*A
 				}
 				member.Open = func() (io.ReadCloser, error) { return io.NopCloser(io.NewSectionReader(r, offset, h.Size)), nil }
 			}
-			if err := a.add(h.Name, h.Typeflag == tar.TypeDir, member); err != nil {
+			if err := a.add(h.Name, h.Typeflag == tar.TypeDir, member, h.ModTime, implicit); err != nil {
 				return nil, err
 			}
 		}

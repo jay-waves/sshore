@@ -22,7 +22,7 @@ func remoteFileSelection(dir, title, host string, directory bool, readDir func(c
 
 func sftpFileSelection(dir, title, host string, directory bool, client *copyfs.Client) termui.LFOptions {
 	picker := remoteFileSelection(dir, title, host, directory, func(ctx context.Context, name string) ([]dirlist.Entry, error) {
-		return dirlist.FromDirEntries(client.ReadDir(ctx, name))
+		return dirlist.WithModTimes(client.ReadDir(ctx, name))
 	})
 	picker.OpenArchive = client.OpenRead
 	return picker

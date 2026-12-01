@@ -38,6 +38,7 @@ type BrowseOps struct {
 type browseSession struct {
 	side       int
 	paired     bool
+	sortTime   bool
 	items      []BrowseItem
 	event      rune
 	dir, focus string
@@ -131,13 +132,13 @@ func (b *browseSession) key(key rune, o LFOptions, dir string, e dirlist.Entry) 
 		if key == 'm' && (!b.paired || len(b.items) != 1 || !b.items[0].IsDir || b.items[0].Side == b.side) {
 			return false, errors.New("Mark one directory and enter a directory on the other machine")
 		}
-	case 's':
+	case 'w':
 		if e.Name == "" || o.archive != nil {
 			return false, nil
 		}
 	}
 	b.event, b.dir, b.focus = key, dir, item.Path
-	if key == 's' && e.IsDir {
+	if key == 'w' && e.IsDir {
 		b.dir = item.Path
 	}
 	return true, nil
@@ -198,7 +199,7 @@ func (c *LocalConsole) Browse(ctx context.Context, local LFOptions, remote *LFOp
 			t.leaveArchive()
 		case '\t':
 			state.side = 1 - state.side
-		case 's':
+		case 'w':
 			if err := c.Close(); err != nil {
 				return err
 			}

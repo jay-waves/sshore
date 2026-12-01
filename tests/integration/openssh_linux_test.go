@@ -552,7 +552,7 @@ exit 23`
 			}
 		}
 		for _, tc := range []struct{ cmd, marker, keys, disabled string }{
-			{"lf", "s Shell", "cmf", "c Copy"}, {"lp", "/ Filter", "\r:", "Enter Forward"},
+			{"lf", "w/$ Shell", "cmf", "c Copy"}, {"lp", "/ Filter", "\r:", "Enter Forward"},
 		} {
 			out, err := runTerminal(t, ctx, exec.CommandContext(ctx, binary, tc.cmd), func(send func(string), wait terminalWait) {
 				wait(tc.marker, true)
@@ -589,6 +589,10 @@ exit 23`
 		if err := os.WriteFile(binaryPath, []byte("prefix\x00suffix"), 0600); err != nil {
 			t.Fatal(err)
 		}
+		old := time.Unix(1, 0)
+		if err := os.Chtimes(file, old, old); err != nil {
+			t.Fatal(err)
+		}
 		log := filepath.Join(helpers, "actions")
 		for _, name := range []string{"xdg-open", "editor", "pager"} {
 			const record = `#!/bin/sh
@@ -608,9 +612,17 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			waitForRedraw := func(keys string) {
 				send(keys)
 				wait("\x1b[?1049h", true)
-				wait("s Shell", true)
+				wait("w/$ Shell", true)
 			}
-			waitForRedraw("j\ro")
+			send("js")
+			wait("\x1b[7ma folder/", true)
+			send("j")
+			wait("\x1b[7mzz binary", true)
+			send("s")
+			wait("Sort(name)", true)
+			send("k")
+			wait("\x1b[7mz file", true)
+			waitForRedraw("k\ro")
 			send("Gei")
 			wait("use o to open with the system", true)
 			waitForRedraw("o")
@@ -629,7 +641,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		requireFile(t, log, "xdg-open "+folder+"\nxdg-open "+binaryPath+"\nxdg-open "+file+"\nxdg-open "+file+"\neditor "+file+"\npager "+file+"\n")
 	})
 	scenario("file browser marks across navigation and mounts the remote directory locally", func(t *testing.T, ctx context.Context) {
-		root := strings.TrimSpace(run(t, ctx, "go", host, "--", "sh", "-c", `mkdir -p browser-demo && printf payload > browser-demo/marker && cd browser-demo && pwd`))
+		root := strings.TrimSpace(run(t, ctx, "go", host, "--", "sh", "-c", `mkdir -p browser-demo && printf payload > browser-demo/marker && touch -t 200001010000 browser-demo/marker && touch browser-demo/z-new && cd browser-demo && pwd`))
 		browse := func(localDir string, steps func(func(string), terminalWait)) string {
 			cmd := command(ctx, "lf", host)
 			cmd.Dir = localDir
@@ -646,15 +658,30 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		}
 		browse(dir, func(send func(string), wait terminalWait) {
 			send("l")
-			wait("marker ", true)
-			send("j:pwd\r")
-			wait(ansi.SetSystemClipboard(root), true)
+			wait("\x1b[7m./", true)
 			send("s")
-			wait("Connected " + host + ":")
-			send("cat marker; echo\n")
-			wait("payload")
-			send("exit\n")
+			wait("Sort(time)", true)
+			send("j")
+			wait("\x1b[7mz-new", true)
+			send("s")
+			wait("Sort(name)", true)
+			send("k")
+			wait("\x1b[7mmarker", true)
+			send("q")
 		})
+		for _, key := range []string{"w", "$"} {
+			browse(dir, func(send func(string), wait terminalWait) {
+				send("l")
+				wait("marker ", true)
+				send("j:pwd\r")
+				wait(ansi.SetSystemClipboard(root), true)
+				send(key)
+				wait("Connected " + host + ":")
+				send("cat marker; echo\n")
+				wait("payload")
+				send("exit\n")
+			})
+		}
 		browse(dir, func(send func(string), wait terminalWait) {
 			send("l")
 			wait("marker ", true)
