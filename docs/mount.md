@@ -45,8 +45,10 @@ See [mount startup and path selection](../cmd/sshore/mount.go),
   file metadata and two seconds for capacity results. The cache has entry and
   byte budgets. Wire limits on directory replies apply independently of cache
   admission. An oversized reply fails rather than returning a partial listing.
-- Directory reads can seed short-lived metadata for regular entries. A bounded
-  prefetch follows likely child directories using visit history. The worker loads
+- FUSE lookup and WinFsp path queries reuse the same short-lived attributes from a directory
+  listing for regular files and directories. Symlinks and incomplete entries use the appropriate
+  remote query for the link or its target. Open-file attributes keep their handle identity.
+- A bounded prefetch follows likely child directories using visit history. The worker loads
   history from bbolt at startup and merges its visits in one transaction at unmount.
   Directory listings and file metadata live in the connection cache. Each
   operation checks permissions and file identity.

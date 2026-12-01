@@ -1572,12 +1572,18 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			"ln -s current mount-remote/inside && ln -s ../outside mount-remote/outside")
 		point := mount(t, ctx, "mount-remote")
 		inside := filepath.Join(point, "inside")
+		if entries, err := os.ReadDir(point); err != nil || len(entries) != 3 {
+			t.Fatalf("initial mount listing: %v (%v)", entries, err)
+		}
+		// Listing attributes can satisfy lookup for a regular file. A subsequent
+		// lookup of a symlink must still report the link itself.
+		link, err := os.Lstat(inside)
+		if err != nil || link.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("lookup of listed symlink: %v (%v)", link, err)
+		}
 		requireFile(t, inside, "before")
 		if _, err := os.Readlink(filepath.Join(point, "outside")); !errors.Is(err, os.ErrPermission) {
 			t.Fatalf("read escaping symlink: %v, want permission denied", err)
-		}
-		if entries, err := os.ReadDir(point); err != nil || len(entries) != 3 {
-			t.Fatalf("initial mount listing: %v (%v)", entries, err)
 		}
 		run(t, ctx, "go", host, "--", "sh", "-c", "printf after > mount-remote/new && "+
 			"mv mount-remote/new mount-remote/current && mkdir mount-remote/added")

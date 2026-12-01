@@ -70,6 +70,7 @@ type ftpCacheValue struct {
 	expires     time.Time
 	bytes       int
 	prefetched  bool
+	fromListing bool // A confirmed non-link directory entry can answer both STAT and LSTAT.
 	revision    uint64
 }
 
@@ -186,6 +187,24 @@ func (c *ftpMetadataCache) insertLocked(v ftpCacheValue) {
 		c.counters.Evictions++
 	}
 }
+
+// A listing identifies the entry itself. A standalone STAT may have followed
+// a symlink, so only listing-derived attributes can also satisfy LSTAT.
+func (c *ftpMetadataCache) lookupLocked(key ftpCacheKey) *list.Element {
+	exact := c.entries[key]
+	if key.kind != ftpLstatKey {
+		return exact
+	}
+	child := c.entries[ftpCacheKey{kind: ftpStatKey, name: key.name}]
+	if child != nil {
+		v := child.Value.(ftpCacheValue)
+		if v.fromListing && (exact == nil || v.expires.After(exact.Value.(ftpCacheValue).expires)) {
+			return child
+		}
+	}
+	return exact
+}
+
 func (c *ftpMetadataCache) loadMode(ctx context.Context, key ftpCacheKey, speculative bool, fetch func(context.Context, ftpCacheKey) (ftpCacheValue, error)) (ftpCacheValue, error) {
 	c.mu.Lock()
 	started, revision := time.Now(), c.revision
@@ -205,7 +224,7 @@ func (c *ftpMetadataCache) loadMode(ctx context.Context, key ftpCacheKey, specul
 			}
 		}
 	}
-	if e := c.entries[key]; e != nil {
+	if e := c.lookupLocked(key); e != nil {
 		v := e.Value.(ftpCacheValue)
 		if started.Before(v.expires) {
 			if !speculative {
@@ -291,13 +310,18 @@ func (c *ftpMetadataCache) seedDirectoryLocked(listing ftpCacheValue) bool {
 	}
 	name := listing.key.name
 	for _, info := range listing.entries[:min(len(listing.entries), ftpMetadataLimit)] {
-		if info.Mode()&os.ModeSymlink != 0 || files.ValidateName(info.Name()) != nil {
+		entry, ok := info.(*sshfx.NameEntry)
+		if !ok || !entry.Attrs.HasPermissions() || !entry.Attrs.HasSize() || !entry.Attrs.HasACModTime() {
 			continue
 		}
-		child := path.Join(name, info.Name())
+		mode := entry.Attrs.GetPermissions()
+		if (!mode.IsRegular() && !mode.IsDir()) || files.ValidateName(entry.Filename) != nil {
+			continue
+		}
+		child := path.Join(name, entry.Filename)
 		v := statCacheValue(child, info)
 		v.key, v.revision = ftpCacheKey{kind: ftpStatKey, name: child}, c.revision
-		v.expires = expires
+		v.expires, v.fromListing = expires, true
 		if c.admitsLocked(v) {
 			c.insertLocked(v)
 		}
