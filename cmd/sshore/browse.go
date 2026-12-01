@@ -12,7 +12,6 @@ import (
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
-	sftp "github.com/pkg/sftp/v2"
 )
 
 type browseLocation struct{ host, dir string }
@@ -83,7 +82,7 @@ func runFileBrowser(a cliArguments) (int, error) {
 			}
 			return pick(termui.LocalFileSelection(dir, title, false))
 		}
-		return withRemoteFiles(ctx, loc.host, a.ssh, func(client *sftp.Client, home string) error {
+		return withRemoteFiles(ctx, loc.host, a.ssh, func(client *files.CopyClient, home string) error {
 			windowsHost = len(home) > 3 && home[0] == '/' && home[2:4] == ":/"
 			if windowsHost && len(loc.dir) > 2 && loc.dir[1] == ':' {
 				loc.dir = "/" + strings.ReplaceAll(loc.dir, `\`, "/")
@@ -95,7 +94,7 @@ func runFileBrowser(a cliArguments) (int, error) {
 			if !path.IsAbs(dir) {
 				dir = path.Join(home, dir)
 			}
-			return pick(sftpFileSelection(dir, title, loc.host, false, files.NewSFTPDirectoryReader(client)))
+			return pick(sftpFileSelection(dir, title, loc.host, false, client.DirectoryReader()))
 		})
 	})
 	if errors.Is(err, context.Canceled) {

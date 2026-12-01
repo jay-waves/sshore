@@ -12,7 +12,6 @@ import (
 
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/termui"
-	sftp "github.com/pkg/sftp/v2"
 )
 
 func newApprovedFile(op operation, localPath string, opened *files.Source) fileCopy {
@@ -170,13 +169,12 @@ func executeApprovedFile(ctx context.Context, open func(operation, string, int64
 		if err != nil {
 			return err
 		}
-		defer stream.Close()
 		upload := remote.Kind == "upload"
 		source, target := "/", file.target
 		if upload {
 			source, target = file.source, "/"
 		}
-		return withCopySFTP(ctx, stream, func(client *sftp.Client) error {
+		return withCopyClient(ctx, stream, func(client *files.CopyClient) error {
 			options := copyOptions{upload: upload, sources: []copyEndpoint{{path: source}}, target: copyEndpoint{path: target}}
 			return executeRecursiveCopy(ctx, client, options, !upload)
 		})
@@ -200,8 +198,7 @@ func executeApprovedFile(ctx context.Context, open func(operation, string, int64
 	if err != nil {
 		return err
 	}
-	defer stream.Close()
-	err = withCopySFTP(ctx, stream, func(client *sftp.Client) error {
+	err = withCopyClient(ctx, stream, func(client *files.CopyClient) error {
 		return file.transfer(ctx, client, name)
 	})
 	if err != nil {

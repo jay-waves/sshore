@@ -1592,6 +1592,19 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			t.Fatalf("mount LF did not stay in path selection: %v\n%s", err, transcript)
 		}
 	})
+	scenario("mount refuses a missing root or an ordinary file", func(t *testing.T, ctx context.Context) {
+		run(t, ctx, "go", host, "--", "sh", "-c", "printf file > mount-invalid-root-file")
+		for _, remote := range []string{"mount-invalid-root-missing", "mount-invalid-root-file"} {
+			point := t.TempDir()
+			if out, err := command(ctx, "mount", host+":"+remote, point).CombinedOutput(); err == nil {
+				t.Fatalf("mounted invalid root %q: %s", remote, out)
+			}
+			var stat unix.Statfs_t
+			if err := unix.Statfs(point, &stat); err != nil || stat.Type == unix.FUSE_SUPER_MAGIC {
+				t.Fatalf("unexpected mountpoint after rejecting %q: %v", remote, err)
+			}
+		}
+	})
 	scenario("mount keeps open handles across replacement", func(t *testing.T, ctx context.Context) {
 		// An open handle keeps referring to the original file after the path is
 		// replaced. A new open of that path must see the replacement.

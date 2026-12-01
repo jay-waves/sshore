@@ -21,13 +21,13 @@ chmod 755 "$fixture" "$payload"
 cp install.sh "$payload/repo/"
 cp -R tests/integration/testdata "$payload/repo/tests/integration/"
 cp tests/integration/alpine_fixture.sh tests/integration/alpine_init.sh "$fixture/"
-printf '%s\n' "${1:-^Test(CLI|OpenSSH|LinuxInstaller|ShellCgroup|TmuxSession|TmuxSlowAttach|ResourceWorkerShutdown)$}" > "$payload/pattern"
+printf '%s\n' "${1:-^Test(CLI|OpenSSH|LinuxInstaller|ShellCgroup|TmuxSession|TmuxSlowAttach|ResourceWorkerShutdown|MountEndMarkers|MountRealPathStat)$}" > "$payload/pattern"
 
 go build -o "$fixture/build" ./scripts
 export GOOS=linux GOARCH=amd64 CGO_ENABLED=0
 "$fixture/build" go build -ldflags '-X main.version=0.0.0' -o "$payload/sshore" ./cmd/sshore
 "$fixture/build" go build -ldflags '-X main.version=0.0.1' -o "$payload/sshore-other" ./cmd/sshore
-go test -tags=integration -c -o "$payload/integration.test" ./tests/integration
+"$fixture/build" go test -tags=integration -c -o "$payload/integration.test" ./tests/integration
 
 "$container" build --platform linux/amd64 --target "$target" --iidfile "$fixture/image-id" \
     -f tests/integration/alpine.Dockerfile "$fixture"

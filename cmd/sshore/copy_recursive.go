@@ -9,8 +9,6 @@ import (
 	"path"
 	"path/filepath"
 
-	sftp "github.com/pkg/sftp/v2"
-
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/termui"
 )
@@ -28,14 +26,14 @@ type recursiveCopyEntry struct {
 	directory bool
 }
 
-func executeRecursiveCopy(ctx context.Context, client *sftp.Client, o copyOptions, exactTarget bool) error {
+func executeRecursiveCopy(ctx context.Context, client *files.CopyClient, o copyOptions, exactTarget bool) error {
 	local := copyFilesystem{
 		clean: filepath.Clean, base: filepath.Base, join: filepath.Join,
 		lstat: os.Lstat, dirFS: os.DirFS, mkdir: os.Mkdir,
 	}
 	remote := copyFilesystem{
 		clean: path.Clean, base: path.Base, join: path.Join,
-		lstat: client.LStat, mkdir: client.Mkdir,
+		lstat: client.Lstat, mkdir: client.Mkdir,
 		dirFS: client.DirFS,
 	}
 	sourceFS, targetFS := remote, local
@@ -127,7 +125,7 @@ func (side copyFilesystem) walk(source string, visit fs.WalkDirFunc) error {
 	return fs.WalkDir(side.dirFS(source), ".", visit)
 }
 
-func (entry recursiveCopyEntry) copy(ctx context.Context, client *sftp.Client, targetFS copyFilesystem, upload bool) error {
+func (entry recursiveCopyEntry) copy(ctx context.Context, client *files.CopyClient, targetFS copyFilesystem, upload bool) error {
 	if entry.directory {
 		info, err := targetFS.lstat(entry.target)
 		switch {

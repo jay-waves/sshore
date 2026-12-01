@@ -8,14 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path"
 	"sync"
 	"time"
 
 	"github.com/jay-waves/sshore/internal/ssh"
 	sftp "github.com/pkg/sftp/v2"
-	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
-	"github.com/pkg/sftp/v2/encoding/ssh/filexfer/openssh"
 	"github.com/pkg/sftp/v2/localfs"
 )
 
@@ -179,7 +176,7 @@ func RunMount(worker context.Context, o MountConfig, service MountLifecycle) (re
 		})
 	}
 	// The same limit covers directory replies on every client and 128 KiB FUSE reads in two requests.
-	client, err = NewMountSFTPClient(ctx, ftp, o.IOTimeout)
+	client, err = ftp.openMountClient(ctx, o.IOTimeout)
 	if err != nil {
 		if cause := context.Cause(ctx); cause != nil {
 			return cause
@@ -207,29 +204,14 @@ func RunMount(worker context.Context, o MountConfig, service MountLifecycle) (re
 	if err != nil {
 		return err
 	}
-	root, err = client.RealPath(remote)
-	if err != nil {
-		return fmt.Errorf("remote directory: %w", err)
-	}
-	info, err := client.Stat(root)
+	root, err = backend.resolveRoot(remote)
 	if err != nil {
 		return err
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("remote path is not a directory")
-	}
-	if !o.ReadOnly {
-		for _, extension := range []*sshfx.ExtensionPair{openssh.ExtensionPOSIXRename(), openssh.ExtensionFSync()} {
-			if !client.HasExtension(extension) {
-				return fmt.Errorf("writable mounts require SFTP extension %s; use --read-only or update the server", extension.Name)
-			}
-		}
 	}
 	var history VisitHistory
 	if o.History != nil && account != "" {
 		history = o.History(account, root, nil)
 	}
-	backend.root = path.Clean(root)
 	backend.notifications = startFTPNotifications(events, &backend.cache, o.NotificationsUnavailable)
 	backend.notifications.enqueue(backend.root)
 	if o.ReportStats != nil {
@@ -403,7 +385,10 @@ func readMessage(r *mountStream) (message, error) {
 }
 
 func serveMountData(data io.ReadWriteCloser) error {
-	server := sftp.Server{Handler: &mountSFTPHandler{}, Debug: io.Discard, MaxDataLength: MountSFTPDataLength}
+	server := sftp.Server{
+		Handler: &mountSFTPHandler{}, Debug: io.Discard,
+		MaxDataLength: MountSFTPDataLength, EnableEndMarkers: true, EnableRealPathStat: true,
+	}
 	return server.Serve(data)
 }
 

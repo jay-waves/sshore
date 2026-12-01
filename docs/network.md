@@ -38,6 +38,12 @@ output and exit status.
 The daemon and mount protocols share bounded control framing before handing
 the same byte stream to their application protocol.
 
+Copy and remote browsing use [CopyClient](../internal/files/cp.go) for transfer,
+directory access and stream ownership. The [mount backend](../internal/files/mount_fs.go)
+owns root validation and extension checks. Both use the same
+[SFTP packet guard](../internal/files/sftp.go) and transfer directly through the
+library's file handles.
+
 [`StreamMux`](../internal/ssh/stream_mux.go) opens and accepts reliable child
 streams over one existing carrier. smux is its implementation. Forwarding and
 mounts use per-stream flow control. The terminal task manager in

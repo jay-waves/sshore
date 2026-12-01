@@ -3,6 +3,7 @@ package files
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"math"
@@ -36,6 +37,25 @@ type ftpFS struct {
 	metrics       *ftpCallbackMetrics
 	notifications *ftpNotifications
 	prefetch      *directoryPrefetch
+}
+
+func (f *ftpFS) resolveRoot(remote string) (string, error) {
+	resolved, info, err := f.client.RealPathWithStat(remote)
+	if err != nil {
+		return "", fmt.Errorf("remote directory: %w", err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("remote path is not a directory")
+	}
+	if !f.readOnly {
+		for _, extension := range []*sshfx.ExtensionPair{openssh.ExtensionPOSIXRename(), openssh.ExtensionFSync()} {
+			if !f.client.HasExtension(extension) {
+				return "", fmt.Errorf("writable mounts require SFTP extension %s; use --read-only or update the server", extension.Name)
+			}
+		}
+	}
+	f.root = path.Clean(resolved)
+	return resolved, nil
 }
 
 func (f *ftpFS) remotePath(name string) (string, error) {
@@ -518,12 +538,6 @@ func (f *ftpFS) loadDirectoryMode(ctx context.Context, p string, prefetch bool) 
 
 type DirectoryReader func(context.Context, string) ([]fs.DirEntry, error)
 
-// NewSFTPDirectoryReader shares the mount directory cache policy within one
-// authenticated SFTP session.
-func NewSFTPDirectoryReader(client *sftp.Client) DirectoryReader {
-	return (&ftpFS{client: client}).browseDirectory
-}
-
 func (f *ftpFS) browseDirectory(ctx context.Context, name string) ([]fs.DirEntry, error) {
 	v, err := f.cache.loadMode(ctx, ftpCacheKey{kind: ftpDirectoryKey, name: name}, false, f.fetchMetadata)
 	if err != nil {
@@ -538,11 +552,6 @@ func (f *ftpFS) browseDirectory(ctx context.Context, name string) ([]fs.DirEntry
 func (f *ftpFS) lstat(p string) (os.FileInfo, error) {
 	v, err := f.loadMetadata(context.Background(), ftpCacheKey{kind: ftpLstatKey, name: p}, false)
 	return v.info, err
-}
-
-type ftpCapacityClient interface {
-	HasExtension(*sshfx.ExtensionPair) bool
-	StatVFS(string) (*openssh.StatVFSExtendedReplyPacket, error)
 }
 
 // Capacity is advisory; local mutations invalidate it and remote changes age out.
@@ -590,7 +599,7 @@ func (f *ftpFS) fetchMetadata(ctx context.Context, key ftpCacheKey) (ftpCacheVal
 		}
 		return directoryValue(name, entries), nil
 	case ftpCapacityKey:
-		capacity, err := ftpRemoteCapacity(f.client, name)
+		capacity, err := f.fetchCapacity(name)
 		// Bound failed advisory probes too; callers receive the original error.
 		return ftpCacheValue{capacity: capacity, capacityErr: err, bytes: 256 + len(name)}, nil
 	case ftpHandleKey:
@@ -601,11 +610,11 @@ func (f *ftpFS) fetchMetadata(ctx context.Context, key ftpCacheKey) (ftpCacheVal
 	}
 }
 
-func ftpRemoteCapacity(client ftpCapacityClient, root string) (*openssh.StatVFSExtendedReplyPacket, error) {
-	if !client.HasExtension(openssh.ExtensionStatVFS()) {
+func (f *ftpFS) fetchCapacity(root string) (*openssh.StatVFSExtendedReplyPacket, error) {
+	if !f.client.HasExtension(openssh.ExtensionStatVFS()) {
 		return nil, syscall.ENOTSUP
 	}
-	stat, err := client.StatVFS(root)
+	stat, err := f.client.StatVFS(root)
 	if err != nil {
 		return nil, err
 	}

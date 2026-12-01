@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -179,16 +180,71 @@ func checkCopySize(src io.Reader, n, size int64) error {
 	return nil
 }
 
-// Upload transfers the file already opened by OpenSource.
-func (f *Source) Upload(client *sftp.Client, target string, progress *atomic.Int64) error {
-	return UploadReader(client, CountReads(f.file, progress), target, f.size)
+const sftpCopyConcurrency = 64
+
+// CopyClient exposes the filesystem operations used by copy and browsing.
+type CopyClient struct {
+	client *sftp.Client
+	stream io.ReadWriteCloser
+}
+
+// OpenCopyClient takes ownership of the stream, including on handshake failure.
+func OpenCopyClient(ctx context.Context, stream io.ReadWriteCloser) (*CopyClient, error) {
+	wire := NewSFTPWire(stream)
+	client, err := sftp.NewClientPipe(ctx, wire, wire, sftp.WithMaxInflight(sftpCopyConcurrency))
+	if err != nil {
+		_ = stream.Close()
+		return nil, err
+	}
+	return &CopyClient{client: client, stream: stream}, nil
+}
+
+func (c *CopyClient) Close() error {
+	// Closing the transport releases blocked writes before SFTP takes its send lock.
+	err := c.stream.Close()
+	_ = c.client.Close()
+	return err
+}
+
+func (c *CopyClient) Stat(name string) (fs.FileInfo, error)  { return c.client.Stat(name) }
+func (c *CopyClient) Lstat(name string) (fs.FileInfo, error) { return c.client.LStat(name) }
+func (c *CopyClient) Mkdir(name string, mode fs.FileMode) error {
+	return c.client.Mkdir(name, mode)
+}
+func (c *CopyClient) DirFS(name string) fs.FS { return c.client.DirFS(name) }
+
+// RegularFileSize checks the named entry without following symlinks.
+func (c *CopyClient) RegularFileSize(name string) (int64, error) {
+	info, err := c.Lstat(name)
+	if err != nil {
+		return 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return 0, fmt.Errorf("only ordinary files are supported")
+	}
+	return info.Size(), nil
+}
+
+// DirectoryReader keeps a shared listing cache for one browsing operation.
+func (c *CopyClient) DirectoryReader() DirectoryReader {
+	return (&ftpFS{client: c.client}).browseDirectory
+}
+
+// UploadFile transfers the file already opened by OpenSource.
+func (c *CopyClient) UploadFile(source *Source, target string, progress *atomic.Int64) error {
+	return c.upload(CountReads(source.file, progress), target, source.size)
+}
+
+// UploadStream transfers input with an unknown size.
+func (c *CopyClient) UploadStream(source io.Reader, target string, progress *atomic.Int64) error {
+	return c.upload(CountReads(source, progress), target, -1)
 }
 
 // A negative size denotes stdin: count bytes until EOF, then verify that count
 // and digest before publishing. File sources still require their declared size.
-func UploadReader(client *sftp.Client, source io.Reader, target string, size int64) (err error) {
+func (c *CopyClient) upload(source io.Reader, target string, size int64) (err error) {
 	temporary := path.Join(path.Dir(target), copyTempName())
-	remote, err := client.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	remote, err := c.client.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
@@ -196,7 +252,7 @@ func UploadReader(client *sftp.Client, source io.Reader, target string, size int
 		// A successful Link transfers cleanup to the receiver. On failure it
 		// may still own the temporary pathname, so ask it to discard again.
 		if err != nil {
-			_ = client.RemoveFile(temporary)
+			_ = c.client.RemoveFile(temporary)
 		}
 	}()
 	digest := sha256.New()
@@ -219,13 +275,13 @@ func UploadReader(client *sftp.Client, source io.Reader, target string, size int
 	if closeErr != nil {
 		return closeErr
 	}
-	if err = client.Link(temporary, target); err != nil {
+	if err = c.client.Link(temporary, target); err != nil {
 		return fmt.Errorf("publish file without overwriting: %w", err)
 	}
 	return nil
 }
 
-func Download(ctx context.Context, client *sftp.Client, source, target string, size int64, progress *atomic.Int64) error {
+func (c *CopyClient) DownloadFile(ctx context.Context, source, target string, size int64, progress *atomic.Int64) error {
 	if size < 0 {
 		return fmt.Errorf("invalid file size")
 	}
@@ -237,14 +293,14 @@ func Download(ctx context.Context, client *sftp.Client, source, target string, s
 		return err
 	}
 	defer discardCopyFile(receiver, receiver.Name(), os.Remove)
-	if err = DownloadTo(client, source, receiver, size, progress); err != nil {
+	if err = c.DownloadTo(source, receiver, size, progress); err != nil {
 		return err
 	}
 	return publishStagedCopy(ctx, receiver, size, func() error { return os.Link(receiver.Name(), target) })
 }
 
-func DownloadTo(client *sftp.Client, source string, target io.Writer, size int64, progress *atomic.Int64) error {
-	sourceFile, err := client.Open(source)
+func (c *CopyClient) DownloadTo(source string, target io.Writer, size int64, progress *atomic.Int64) error {
+	sourceFile, err := c.client.Open(source)
 	if err != nil {
 		return err
 	}

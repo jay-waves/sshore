@@ -11,8 +11,11 @@
   `work-3`, and so on.
 - Direct mounts authenticate before opening a picker. After authentication the
   worker can warm the home listing, and can reply with the current and parent
-  listings in one startup message. The selected root is resolved and validated
-  through the existing SFTP client before mounting.
+  listings in one startup message. The agent can return the selected root's
+  canonical path and attributes in one SFTP request, following
+  [the v6 draft's REALPATH with STAT](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-13#section-8.9).
+  The client verifies that the root is a directory. Without the extension it
+  sends separate REALPATH and STAT requests.
 - Mounts run in the background. The CLI owns the picker, the account daemon owns
   the task, and one isolated worker owns the SSH connection and native mount.
   The daemon relays picker messages between the CLI and worker.
@@ -53,6 +56,18 @@ See [mount startup and path selection](../cmd/sshore/mount.go),
 See [cache keys and budgets](../internal/files/mount_metadata_cache.go),
 [directory prefetch](../internal/files/mount_prefetch.go) and
 [SFTP response limits](../internal/files/sftp.go).
+
+## File and directory end markers
+
+Both mount peers opt in to end markers during the SFTP v3 handshake. The agent can
+attach EOF to the last block of file data and EOL to the last batch of directory
+entries. Each marker saves a request to confirm the end. File EOF applies to that
+read only, so a later read on the same handle can see appended data. Unnegotiated
+sessions use ordinary v3 replies.
+
+The extension follows the optional fields in the SFTP v6 draft's
+[data response §9.3](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-13#section-9.3)
+and [name response §9.4](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-13#section-9.4).
 
 ## Request scheduling during bulk transfers
 

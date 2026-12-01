@@ -12,8 +12,6 @@ import (
 	"sync/atomic"
 	"syscall"
 
-	sftp "github.com/pkg/sftp/v2"
-
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
@@ -39,7 +37,7 @@ func executeCopyCommand(o copyOptions) (int, error) {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	err = withRemoteFiles(ctx, o.host, o.ssh, func(client *sftp.Client, remoteHome string) error {
+	err = withRemoteFiles(ctx, o.host, o.ssh, func(client *files.CopyClient, remoteHome string) error {
 		if o.upload {
 			o.target.path, err = files.ExpandRemoteHome(o.target.path, remoteHome)
 			if err != nil {
@@ -82,10 +80,10 @@ func executeCopyCommand(o copyOptions) (int, error) {
 	return 0, nil
 }
 
-func pickCopyPaths(ctx context.Context, console *termui.LocalConsole, client *sftp.Client, home string, o *copyOptions) ([]fileCopy, error) {
+func pickCopyPaths(ctx context.Context, console *termui.LocalConsole, client *files.CopyClient, home string, o *copyOptions) ([]fileCopy, error) {
 	var readDir files.DirectoryReader
 	if (o.upload && o.target.pick) || (!o.upload && o.sources[0].pick) {
-		readDir = files.NewSFTPDirectoryReader(client)
+		readDir = client.DirectoryReader()
 		go readDir(ctx, home)
 	}
 	remote := func(title string, dir bool) termui.LFOptions {
@@ -94,7 +92,7 @@ func pickCopyPaths(ctx context.Context, console *termui.LocalConsole, client *sf
 	var picked []fileCopy
 	if o.sources[0].pick {
 		picker := remote("Choose files to download", false)
-		stat := client.LStat
+		stat := client.Lstat
 		if o.upload {
 			picker = termui.LocalFileSelection("", "Choose files to upload", false)
 			stat = os.Lstat
@@ -159,7 +157,7 @@ func pickCopyPaths(ctx context.Context, console *termui.LocalConsole, client *sf
 }
 
 // Direct copy and file browsing share the same version-checked SFTP session.
-func withRemoteFiles(ctx context.Context, host string, ssh []string, run func(*sftp.Client, string) error) error {
+func withRemoteFiles(ctx context.Context, host string, ssh []string, run func(*files.CopyClient, string) error) error {
 	stream, err := startHostService(ctx, host, ssh, "cp-agent")
 	if err != nil {
 		return err
@@ -169,18 +167,15 @@ func withRemoteFiles(ctx context.Context, host string, ssh []string, run func(*s
 	if err != nil {
 		return err
 	}
-	return withCopySFTP(ctx, stream, func(client *sftp.Client) error { return run(client, reply.HomeDirectory) })
+	return withCopyClient(ctx, stream, func(client *files.CopyClient) error { return run(client, reply.HomeDirectory) })
 }
 
-// Closing the full transport first releases SFTP reads and writes before
-// client closure joins the protocol goroutines.
-func withCopySFTP(ctx context.Context, stream io.ReadWriteCloser, run func(*sftp.Client) error) error {
-	client, err := files.NewCopyClient(ctx, stream)
+func withCopyClient(ctx context.Context, stream io.ReadWriteCloser, run func(*files.CopyClient) error) error {
+	client, err := files.OpenCopyClient(ctx, stream)
 	if err != nil {
-		_ = stream.Close()
 		return err
 	}
-	defer func() { _ = stream.Close(); _ = client.Close() }()
+	defer client.Close()
 	return run(client)
 }
 
@@ -222,17 +217,17 @@ func transferCopyBatch(batch []fileCopy, transfer func(int, fileCopy) error) (in
 	return len(batch), nil
 }
 
-func (f fileCopy) transfer(ctx context.Context, client *sftp.Client, name string) error {
+func (f fileCopy) transfer(ctx context.Context, client *files.CopyClient, name string) error {
 	if f.opened != nil {
 		return termui.RunProgress(os.Stderr, "Upload "+f.opened.Name(), f.size(), func(progress *atomic.Int64) error {
-			return f.opened.Upload(client, f.target, progress)
+			return client.UploadFile(f.opened, f.target, progress)
 		})
 	}
 	if name == "" {
 		name = path.Base(f.source)
 	}
 	return termui.RunProgress(os.Stderr, "Download "+name, f.size(), func(progress *atomic.Int64) error {
-		return files.Download(ctx, client, f.source, f.target, f.size(), progress)
+		return client.DownloadFile(ctx, f.source, f.target, f.size(), progress)
 	})
 }
 
@@ -312,42 +307,31 @@ func prepareFileRequest(kind string, paths []string, hint string, recursive bool
 }
 
 // Streams refer to this process, independently of origin endpoint selection.
-func executeStreamCopy(client *sftp.Client, o copyOptions, input io.Reader, output io.Writer) error {
+func executeStreamCopy(client *files.CopyClient, o copyOptions, input io.Reader, output io.Writer) error {
 	if o.upload {
 		if err := files.ValidateName(path.Base(o.target.path)); err != nil {
 			return err
 		}
-		if _, err := client.LStat(o.target.path); err == nil {
+		if _, err := client.Lstat(o.target.path); err == nil {
 			return fmt.Errorf("stdin requires a new destination filename: %s", o.target.path)
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		return termui.RunProgress(os.Stderr, "Upload "+path.Base(o.target.path), -1, func(progress *atomic.Int64) error {
-			return files.UploadReader(client, files.CountReads(input, progress), o.target.path, -1)
+			return client.UploadStream(input, o.target.path, progress)
 		})
 	}
 	source := o.sources[0].path
-	size, err := remoteCopySize(client, source)
+	size, err := client.RegularFileSize(source)
 	if err != nil {
 		return err
 	}
 	return termui.RunProgress(os.Stderr, "Download "+path.Base(source), size, func(progress *atomic.Int64) error {
-		return files.DownloadTo(client, source, output, size, progress)
+		return client.DownloadTo(source, output, size, progress)
 	})
 }
 
-func remoteCopySize(client *sftp.Client, source string) (int64, error) {
-	info, err := client.LStat(source)
-	if err != nil {
-		return 0, err
-	}
-	if !info.Mode().IsRegular() {
-		return 0, fmt.Errorf("only ordinary files are supported")
-	}
-	return info.Size(), nil
-}
-
-func executeCopy(ctx context.Context, client *sftp.Client, o copyOptions, items []fileCopy) error {
+func executeCopy(ctx context.Context, client *files.CopyClient, o copyOptions, items []fileCopy) error {
 	if items == nil {
 		items = make([]fileCopy, len(o.sources))
 	}
@@ -388,11 +372,11 @@ func (o copyOptions) destinationIsDir(name string, stat func(string) (os.FileInf
 
 // Resolve all paths and open local sources before handing the batch to execution.
 // The caller owns cleanup, even if preparation fails partway through.
-func prepareCopyBatch(client *sftp.Client, o copyOptions, items []fileCopy) error {
+func prepareCopyBatch(client *files.CopyClient, o copyOptions, items []fileCopy) error {
 	targetStat, targetLstat := os.Stat, os.Lstat
 	join := filepath.Join
 	if o.upload {
-		targetStat, targetLstat = client.Stat, client.LStat
+		targetStat, targetLstat = client.Stat, client.Lstat
 		join = path.Join
 	}
 
@@ -415,7 +399,7 @@ func prepareCopyBatch(client *sftp.Client, o copyOptions, items []fileCopy) erro
 			}
 			name = item.opened.Name()
 		} else {
-			size, err := remoteCopySize(client, source.path)
+			size, err := client.RegularFileSize(source.path)
 			if err != nil {
 				return err
 			}

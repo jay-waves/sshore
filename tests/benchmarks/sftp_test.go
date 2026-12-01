@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/files"
+	sftp "github.com/pkg/sftp/v2"
 )
 
 // Fixed response latency preserves pipelining: sleeping in each Read/Write would
@@ -79,36 +80,62 @@ func BenchmarkSFTPCopyLatency(b *testing.B) {
 				a, z := net.Pipe()
 				conn := newLatencyConn(a, delay)
 				go func() { files.ServeCopy(conn); conn.Close() }()
-				client, err := files.NewCopyClient(b.Context(), z)
+				b.Cleanup(func() { conn.Close() })
+				b.SetBytes(int64(len(data)))
+				if operation == "sequential-download" {
+					benchmarkSequentialDownload(b, z, name, int64(len(data)))
+					return
+				}
+				client, err := files.OpenCopyClient(b.Context(), z)
 				if err != nil {
 					b.Fatal(err)
 				}
-				b.Cleanup(func() { client.Close(); conn.Close() })
-				b.SetBytes(int64(len(data)))
+				b.Cleanup(func() { client.Close() })
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
 					switch operation {
-					case "sequential-download":
-						file, e := client.Open(name)
-						if e != nil {
-							b.Fatal(e)
-						}
-						_, e = file.Stat()
-						if e == nil {
-							e = files.CopyExactSize(sha256.New(), progressReader{Reader: file}, int64(len(data)))
-						}
-						file.Close()
-						err = e
 					case "download":
-						err = files.DownloadTo(client, name, sha256.New(), int64(len(data)), nil)
+						err = client.DownloadTo(name, sha256.New(), int64(len(data)), nil)
 					case "upload-verified":
-						err = files.UploadReader(client, bytes.NewReader(data), filepath.ToSlash(filepath.Join(root, fmt.Sprint(i))), int64(len(data)))
+						b.StopTimer()
+						source, openErr := files.OpenSource(name)
+						if openErr != nil {
+							b.Fatal(openErr)
+						}
+						b.StartTimer()
+						err = client.UploadFile(source, filepath.ToSlash(filepath.Join(root, fmt.Sprint(i))), nil)
+						source.Close()
 					}
 					if err != nil {
 						b.Fatal(err)
 					}
 				}
 			})
+		}
+	}
+}
+
+func benchmarkSequentialDownload(b *testing.B, stream io.ReadWriteCloser, name string, size int64) {
+	b.Helper()
+	wire := files.NewSFTPWire(stream)
+	client, err := sftp.NewClientPipe(b.Context(), wire, wire)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { client.Close() })
+	b.ResetTimer()
+	for range b.N {
+		file, err := client.Open(name)
+		if err != nil {
+			b.Fatal(err)
+		}
+		_, err = file.Stat()
+		if err == nil {
+			err = files.CopyExactSize(sha256.New(), progressReader{Reader: file}, size)
+		}
+		file.Close()
+		if err != nil {
+			b.Fatal(err)
 		}
 	}
 }

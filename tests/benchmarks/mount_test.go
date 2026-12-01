@@ -140,12 +140,13 @@ func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string
 		watchRequest.Directory = "/" + root
 	}
 	watchEncoder, watchDecoder := json.NewEncoder(watch), json.NewDecoder(watch)
-	wire := files.NewSFTPWire(data)
 	var client *sftp.Client
 	if scheduled {
-		client, err = files.NewMountSFTPClient(b.Context(), wire, 0)
+		client, err = files.OpenMountSFTP(b.Context(), data, 0)
 	} else {
-		client, err = sftp.NewClientPipe(b.Context(), wire, wire, sftp.WithMaxDataLength(files.MountSFTPDataLength))
+		wire := files.NewSFTPWire(data)
+		client, err = sftp.NewClientPipe(b.Context(), wire, wire,
+			sftp.WithMaxDataLength(files.MountSFTPDataLength), sftp.WithEndMarkers())
 	}
 	if err != nil {
 		b.Fatal(err)

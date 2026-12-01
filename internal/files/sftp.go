@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/ssh"
-	sftp "github.com/pkg/sftp/v2"
 )
 
 // SFTP v3 framing guard. pkg/sftp's ReadDir accumulates all NAME packets before
@@ -23,7 +22,6 @@ const (
 	ftpMaxPacket         = 1024 * 1024
 	ftpMaxDirectoryBytes = 32 * 1024 * 1024
 	ftpMaxRequests       = 4096
-	sftpCopyConcurrency  = 64
 	ftpHandshakeRequest  = uint64(1) << 32 // INIT and VERSION have no request ID.
 )
 
@@ -53,10 +51,6 @@ func NewSFTPWire(stream io.ReadWriteCloser) *ftpWire {
 // Enable counters before passing the wire to the SFTP client.
 func (w *ftpWire) enableMetrics() { w.totals = new([256]ftpRequestTotals) }
 
-func NewCopyClient(ctx context.Context, stream io.ReadWriteCloser) (*sftp.Client, error) {
-	wire := NewSFTPWire(stream)
-	return sftp.NewClientPipe(ctx, wire, wire, sftp.WithMaxInflight(sftpCopyConcurrency))
-}
 func (w *ftpWire) Close() error { return w.writer.Close() }
 func ftpWireString(b []byte) ([]byte, bool) {
 	if len(b) < 4 {
