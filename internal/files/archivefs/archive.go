@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,6 +55,14 @@ func (a *Archive) Member(name string) (Member, error) {
 	return Member{}, fs.ErrNotExist
 }
 
+// Index keys are validated slash paths. Their parent and base are slices of the key.
+func splitMember(name string) (parent, base string) {
+	if i := strings.LastIndexByte(name, '/'); i >= 0 {
+		return name[:i], name[i+1:]
+	}
+	return ".", name
+}
+
 func (a *Archive) add(name string, dir bool, member Member, modified time.Time, implicit map[string]int) error {
 	name = strings.TrimPrefix(strings.TrimSuffix(name, "/"), "./")
 	if name == "." || name == "" {
@@ -62,43 +71,46 @@ func (a *Archive) add(name string, dir bool, member Member, modified time.Time, 
 	if len(name) > 4096 || !fs.ValidPath(name) || strings.ContainsAny(name, "\\\x00") {
 		return fmt.Errorf("invalid archive path %q", name)
 	}
-	// Construct missing parent directories iteratively, including those omitted from ZIP headers.
-	parts := strings.Split(name, "/")
-	parent := "."
-	for i, part := range parts {
-		child := path.Join(parent, part)
-		directory := i < len(parts)-1 || dir
-		if _, ok := a.members[child]; ok {
+	if _, exists := a.dirs[name]; exists {
+		if !dir {
+			return fmt.Errorf("conflicting archive path %q", name)
+		}
+		if n, found := implicit[name]; found {
+			parent, _ := splitMember(name)
+			a.dirs[parent][n].ModTime = modified
+			delete(implicit, name)
+		}
+		return nil
+	}
+	// Archives can omit directory headers. Stop at the first indexed parent so
+	// siblings reuse the index even when their shared path is many levels deep.
+	missing := []string{name}
+	for parent, _ := splitMember(name); ; parent, _ = splitMember(parent) {
+		if _, exists := a.dirs[parent]; exists {
+			break
+		}
+		missing = append(missing, parent)
+	}
+	for i, child := range slices.Backward(missing) {
+		if _, exists := a.members[child]; exists {
 			return fmt.Errorf("conflicting archive path %q", child)
 		}
-		if _, ok := a.dirs[child]; ok {
-			if !directory {
-				return fmt.Errorf("conflicting archive path %q", child)
-			}
-			if i == len(parts)-1 {
-				if n, found := implicit[child]; found {
-					a.dirs[parent][n].ModTime = modified
-					delete(implicit, child)
-				}
-			}
-		} else {
-			if len(a.dirs)+len(a.members) >= 250_000 {
-				return fmt.Errorf("archive directory index exceeds 250000 entries")
-			}
-			entry := dirlist.Entry{Name: part, IsDir: directory}
-			if i == len(parts)-1 {
-				entry.ModTime = modified
-			} else {
-				implicit[child] = len(a.dirs[parent])
-			}
-			a.dirs[parent] = append(a.dirs[parent], entry)
-			if directory {
-				a.dirs[child] = nil
-			} else {
-				a.members[child] = member
-			}
+		if len(a.dirs)+len(a.members) >= 250_000 {
+			return fmt.Errorf("archive directory index exceeds 250000 entries")
 		}
-		parent = child
+		parent, base := splitMember(child)
+		entry := dirlist.Entry{Name: base, IsDir: i != 0 || dir}
+		if i == 0 {
+			entry.ModTime = modified
+		} else {
+			implicit[child] = len(a.dirs[parent])
+		}
+		a.dirs[parent] = append(a.dirs[parent], entry)
+		if entry.IsDir {
+			a.dirs[child] = nil
+		} else {
+			a.members[child] = member
+		}
 	}
 	return nil
 }
@@ -164,9 +176,13 @@ func Index(ctx context.Context, name string, source io.ReaderAt, size int64) (*A
 			}
 			return unzip()
 		}
-		raw := section()
-		var input io.Reader = raw
-		if kind != ".tar" {
+		var raw *io.SectionReader
+		var input io.Reader
+		if kind == ".tar" {
+			headers := &tarIndexSource{source: io.NewSectionReader(source, 0, size)}
+			raw = io.NewSectionReader(contextReaderAt{ctx, headers}, 0, size)
+			input = raw
+		} else {
 			gz, err := unzip()
 			if err != nil {
 				return nil, err

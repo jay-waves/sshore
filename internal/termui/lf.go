@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
@@ -67,24 +66,6 @@ type LFOptions struct {
 	console    *LocalConsole
 }
 
-type lfResult struct {
-	path    string
-	entries []dirlist.Entry
-	err     error
-}
-
-type lfCacheEntry struct {
-	entries []dirlist.Entry
-	expires time.Time
-	byTime  bool
-}
-
-type lfPane struct {
-	entries []dirlist.Entry
-	err     error
-	loading bool
-}
-
 // PickLF presents parent, current and child directory lists. q and Ctrl-C
 // return context.Canceled. ReadDir must honor its context for prompt cleanup.
 func PickLF(ctx context.Context, options LFOptions) (selected string, err error) {
@@ -121,9 +102,6 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 			return "", err
 		}
 	}
-	results := make(chan lfResult, 16)
-	var panes [3]lfPane
-	var paths [3]string
 	current, index := options.Dir, 0
 	reveal := options.reveal
 	var validationErr error
@@ -134,60 +112,14 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 			return dirlist.WithModTimes(os.ReadDir(dir))
 		}
 	}
-	cache := make(map[string]lfCacheEntry)
-	inflight := make(map[string]bool)
-	var hover <-chan time.Time
-	send := func(dir string, entries []dirlist.Entry, err error) {
-		select {
-		case results <- lfResult{dir, entries, err}:
-		case <-ctx.Done():
-		}
-	}
-	cached := func(dir string) (lfCacheEntry, bool) {
-		item, ok := cache[dir]
-		if !ok || !time.Now().Before(item.expires) {
-			return item, false
-		}
-		if item.byTime != byTime {
-			sortLFEntries(item.entries, byTime)
-			item.byTime = byTime
-			cache[dir] = item
-		}
-		return item, true
-	}
-	load := func(pane int, dir string) {
-		paths[pane] = dir
-		if item, ok := cached(dir); ok {
-			panes[pane] = lfPane{entries: item.entries}
-			return
-		}
-		panes[pane] = lfPane{loading: true}
-		if inflight[dir] {
-			return
-		}
-		inflight[dir] = true
-		go func() {
-			entries, e := options.ReadDir(ctx, dir)
-			send(dir, entries, e)
-		}()
-	}
-	child := func() {
-		paths[2] = ""
-		panes[2] = lfPane{}
-		hover = nil
-		if index < len(panes[1].entries) && panes[1].entries[index].IsDir && panes[1].entries[index].Name != "." {
-			paths[2] = options.Join(current, panes[1].entries[index].Name)
-			panes[2].loading = true
-			hover = time.After(100 * time.Millisecond)
-		}
-	}
+	listings := newLFListings(ctx, options, byTime)
 	updateCursor := func() {
-		if (options.Directory || options.browse != nil) && panes[1].err == nil {
-			panes[1].entries = append([]dirlist.Entry{{Name: ".", IsDir: true}}, panes[1].entries...)
+		if (options.Directory || options.browse != nil) && listings.panes[1].err == nil {
+			listings.panes[1].entries = append([]dirlist.Entry{{Name: ".", IsDir: true}}, listings.panes[1].entries...)
 		}
-		index = min(index, max(0, len(panes[1].entries)-1))
+		index = min(index, max(0, len(listings.panes[1].entries)-1))
 		if reveal != "" {
-			for i, entry := range panes[1].entries {
+			for i, entry := range listings.panes[1].entries {
 				if options.Join(current, entry.Name) == reveal {
 					index = i
 					break
@@ -195,34 +127,12 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 			}
 			reveal = ""
 		}
-		child()
+		listings.preview(index)
 	}
 	refresh := func() {
-		hover = nil
-		paths = [3]string{}
 		validationErr = nil
-		panes = [3]lfPane{}
-		parent := options.Parent(current)
-		_, haveCurrent := cached(current)
-		_, haveParent := cached(parent)
-		if options.ReadPair != nil && parent != "" && parent != current &&
-			!haveCurrent && !haveParent && !inflight[current] && !inflight[parent] {
-			dir := current
-			paths[0], paths[1] = parent, dir
-			panes[0].loading, panes[1].loading = true, true
-			inflight[parent], inflight[dir] = true, true
-			go func() {
-				entries, err, siblings, parentErr := options.ReadPair(ctx, dir, parent)
-				send(dir, entries, err)
-				send(parent, siblings, parentErr)
-			}()
-			return
-		}
-		load(1, current)
-		if parent != current {
-			load(0, parent)
-		}
-		if !panes[1].loading {
+		listings.open(current)
+		if !listings.panes[1].loading {
 			updateCursor()
 		}
 	}
@@ -233,20 +143,20 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 	var searchPattern, searchWhenLoaded string
 	searchDirection := 1
 	search := func(direction int) {
-		next, ok := lfSearch(panes[1].entries, index, searchPattern, direction)
+		next, ok := lfSearch(listings.panes[1].entries, index, searchPattern, direction)
 		if !ok {
 			validationErr = fmt.Errorf("No match for %q", searchPattern)
 			return
 		}
 		validationErr = nil
 		index = next
-		child()
+		listings.preview(index)
 	}
 	move := func(next int) {
-		next = max(0, min(next, len(panes[1].entries)-1))
+		next = max(0, min(next, len(listings.panes[1].entries)-1))
 		if next != index {
 			index = next
-			child()
+			listings.preview(index)
 		}
 	}
 	display := lfScreen{notice: options.notice}
@@ -272,14 +182,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 	}
 	size, resized := watchScreenSize(ctx)
 	for {
-		parentIndex := -1
-		for i, entry := range panes[0].entries {
-			if options.Join(paths[0], entry.Name) == current {
-				parentIndex = i
-				break
-			}
-		}
-		if err := display.draw(terminal.out, options, current, panes, parentIndex, index, size.width, size.height, validationErr, color); err != nil {
+		if err := display.draw(terminal.out, options, current, listings.panes, listings.parentIndex, index, size.width, size.height, validationErr, color); err != nil {
 			return "", err
 		}
 		select {
@@ -289,45 +192,15 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 			decoder.finishEscape()
 			escape()
 		case size = <-resized:
-		case <-hover:
-			hover = nil
-			if paths[2] != "" {
-				load(2, paths[2])
-			}
-		case result := <-results:
-			delete(inflight, result.path)
-			if result.err == nil {
-				result.entries = slices.Clone(result.entries)
-				sortLFEntries(result.entries, byTime)
-				// Keep a small per-picker cache; expired entries refresh on next use.
-				if len(cache) >= 64 {
-					var oldest string
-					var expiry time.Time
-					for path, item := range cache {
-						if oldest == "" || item.expires.Before(expiry) {
-							oldest, expiry = path, item.expires
-						}
-					}
-					delete(cache, oldest)
-				}
-				cache[result.path] = lfCacheEntry{result.entries, time.Now().Add(2 * time.Second), byTime}
-			}
-			for pane, path := range paths {
-				if path != result.path || path == "" {
-					continue
-				}
-				// A hovered preview must wait for the debounce before displaying.
-				if pane == 2 && hover != nil {
-					continue
-				}
-				panes[pane] = lfPane{entries: result.entries, err: result.err}
-				if pane == 1 {
-					updateCursor()
-					if searchWhenLoaded == current {
-						searchWhenLoaded = ""
-						if result.err == nil {
-							search(searchDirection)
-						}
+		case <-listings.hover:
+			listings.loadPreview()
+		case result := <-listings.results:
+			if listings.accept(result) {
+				updateCursor()
+				if searchWhenLoaded == current {
+					searchWhenLoaded = ""
+					if result.err == nil {
+						search(searchDirection)
 					}
 				}
 			}
@@ -352,8 +225,8 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 				awaitingG = key == 'g' && !goToTop
 				display.notice = ""
 				var entry dirlist.Entry
-				if index < len(panes[1].entries) {
-					entry = panes[1].entries[index]
+				if index < len(listings.panes[1].entries) {
+					entry = listings.panes[1].entries[index]
 				}
 				switch key {
 				case 'y':
@@ -381,7 +254,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 						if options.browse == nil {
 							continue
 						}
-						names = &lfNameCompletion{entries: panes[1].entries}
+						names = &lfNameCompletion{entries: listings.panes[1].entries}
 					}
 					line, err := readPickerLine(ctx, terminal.out, terminal.input, &decoder, key, "", names, nil)
 					display.rows = nil
@@ -398,7 +271,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 							if key == '?' {
 								searchDirection = -1
 							}
-							if panes[1].loading {
+							if listings.panes[1].loading {
 								searchWhenLoaded = current
 							} else {
 								searchWhenLoaded = ""
@@ -410,7 +283,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					focus, notice, e := lfCommand(options, current, line)
 					validationErr, display.notice = e, notice
 					if e == nil && focus != "" {
-						clear(cache)
+						clear(listings.cache)
 						reveal = focus
 						refresh()
 					}
@@ -418,12 +291,12 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					if options.browse == nil {
 						continue
 					}
-					byTime = !byTime
-					options.browse.sortTime = byTime
+					listings.byTime = !listings.byTime
+					options.browse.sortTime = listings.byTime
 					if entry.Name != "" {
 						reveal = options.Join(current, entry.Name)
 					}
-					if byTime && options.LocalFiles && !readLocalTimes {
+					if listings.byTime && options.LocalFiles && !readLocalTimes {
 						options.browse.event, options.browse.dir, options.browse.focus = 's', current, reveal
 						return "", nil
 					}
@@ -456,7 +329,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 						move(0)
 					}
 				case 'G':
-					move(len(panes[1].entries) - 1)
+					move(len(listings.panes[1].entries) - 1)
 				case 3, 'q':
 					return "", context.Canceled
 				case 'k', keyUp:
@@ -493,7 +366,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 						return "", err
 					}
 					if key == 'e' {
-						delete(cache, current)
+						delete(listings.cache, current)
 						editErr := validationErr
 						refresh()
 						validationErr = editErr
