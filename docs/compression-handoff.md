@@ -133,6 +133,42 @@ and the variability between paired rounds.
 Raw timings, paired differences, checksums, sources, build instructions and CPU replay
 are in `~/Documents/mount-win11-cpu-bVx0ZURw/cpu-latency.zip`.
 
+## CPU cost of enabling Snappy for copy and mount
+
+On the same Windows SSH host, raw and standard Snappy each transferred the same ZIP,
+text and mixed samples. Direct-I/O mount used one 64 KiB request at a time; copy used
+its normal pipelined SFTP implementation and publication checks, with an experimental
+Snappy adapter. Six paired rounds used the live link and four used a 20 Mbit/s channel
+cap. Each command had an excluded warm-up pair. All 240 timed transfers passed SHA-256 checks.
+
+Measured CPU seconds per logical GiB, summed across the Linux client, Windows agent and
+the two sshd workers belonging to the test connection. Windows user + kernel times had
+15.625 ms granularity. The shared sshd service and unrelated OS work are excluded.
+
+| Transfer | Live raw → Snappy | Delta | 20 Mbit/s raw → Snappy | Delta |
+| --- | ---: | ---: | ---: | ---: |
+| cp upload | 10.19 → 9.79 | -0.40 | 25.69 → 24.30 | -1.39 |
+| cp download | 11.41 → 13.39 | +1.98 | 21.90 → 28.49 | +6.59 |
+| mount upload | 22.36 → 21.30 | -1.06 | 34.87 → 28.83 | -6.04 |
+| mount download | 17.44 → 17.69 | +0.26 | 32.82 → 33.94 | +1.11 |
+
+These are net process costs including SSH, framing and I/O. For a standalone codec
+measurement, four paired 1 GiB memory replays compared raw copying with framed Snappy.
+Median extra CPU seconds/GiB are shown as **encode / decode**.
+
+| Payload | Linux | Windows |
+| --- | ---: | ---: |
+| zip | 0.075 / 0.054 | 0.086 / 0.109 |
+| mixed | 1.346 / 0.607 | 1.516 / 0.781 |
+| text | 2.737 / 1.203 | 3.133 / 1.438 |
+
+For capped copy downloads, throughput grew from 2.37 to 2.91 MiB/s, while CPU cost rose
+in all four pairs. For uncapped copy uploads, the Linux client spent 1.16 more CPU s/GiB
+and the Windows SSH workers spent 1.56 fewer; the sign of the total varied across pairs.
+
+The raw measurements, per-process splits, paired spread, source and reproduction notes
+are in `~/Documents/snappy-cost-XGGGeAqM/snappy-cost.zip`.
+
 ## Local evidence
 
 On the experiment machine, paths below are relative to `~/Documents/`. They are local
