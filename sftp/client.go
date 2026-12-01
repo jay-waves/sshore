@@ -1732,6 +1732,10 @@ func (cl *Client) OpenFile(name string, flag int, perm fs.FileMode) (*File, erro
 	if err != nil {
 		return nil, wrapPathError("openfile", name, err)
 	}
+	return cl.openedFile(name, handle)
+}
+
+func (cl *Client) openedFile(name, handle string) (*File, error) {
 	if err := cl.addHandle(handle); err != nil {
 		return nil, wrapPathError("openfile", name, err)
 	}

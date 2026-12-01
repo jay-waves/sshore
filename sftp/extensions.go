@@ -19,6 +19,9 @@ func WithEndMarkers() ClientOption {
 }
 
 func (srv *Server) negotiateExtensions(offered []*sshfx.ExtensionPair) (extensions []*sshfx.ExtensionPair) {
+	if srv.supportsOpenStat() {
+		extensions = append(extensions, &openStatExtension)
+	}
 	if srv.EnableRealPathStat {
 		extensions = append(extensions, realPathStatExtensionPair())
 	}

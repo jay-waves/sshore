@@ -228,6 +228,9 @@ type Server struct {
 	// EnableEndMarkers allows file and directory end markers when the client opts in.
 	EnableEndMarkers bool
 
+	// EnableOpenStat allows clients to open a file for reading and stat its handle in one request.
+	EnableOpenStat bool
+
 	// EnableRealPathStat allows the client to resolve and stat a path in one request.
 	EnableRealPathStat bool
 
@@ -674,6 +677,9 @@ func (srv *Server) handle(req sshfx.Packet, hint []byte, maxDataLen uint32) (pkt
 		}, nil
 
 	case *sshfx.ExtendedPacket:
+		if srv.supportsOpenStat() && req.ExtendedRequest == openStatExtension.Name {
+			return get(srv, req, srv.openWithStat)
+		}
 		if srv.EnableRealPathStat && req.ExtendedRequest == realPathStatExtension {
 			return get(srv, req, srv.realPathWithStat)
 		}
