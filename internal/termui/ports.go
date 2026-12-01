@@ -129,10 +129,6 @@ func (c *LocalConsole) pickPorts(host, peer string, limit int, load func(context
 	color := ColorEnabled(os.Stdout)
 	draw := func(editing bool) error {
 		w, h := size.width, size.height
-		sortLabel := "By port"
-		if byProcess {
-			sortLabel = "By process"
-		}
 		privilege := "Non-admin"
 		if listeners.Admin {
 			privilege = "Admin"
@@ -145,7 +141,6 @@ func (c *LocalConsole) pickPorts(host, peer string, limit int, load func(context
 			Render(color, Heading, strings.ToUpper(protocol)+" ports"),
 			machine,
 			Render(color, Heading, privilege),
-			Render(color, Muted, sortLabel),
 		}, Render(color, Muted, "  ·  "))
 
 		lines := []string{header}
@@ -194,7 +189,15 @@ func (c *LocalConsole) pickPorts(host, peer string, limit int, load func(context
 		if peer != "" {
 			hint = "Space Mark  Tab Switch  " + hint
 		}
-		hint += "  t TCP  u UDP  / Filter  r Refresh  s Sort  y Copy address  q Quit"
+		protocolHint := "u UDP"
+		if protocol == "udp" {
+			protocolHint = "t TCP"
+		}
+		sortOrder := "port"
+		if byProcess {
+			sortOrder = "process"
+		}
+		hint += "  " + protocolHint + "  s Sort(" + sortOrder + ")  / Filter  r Refresh  y Copy address  q Quit"
 
 		if n := len(selected.Ports); n > 0 {
 			action := "Tab Choose destination"

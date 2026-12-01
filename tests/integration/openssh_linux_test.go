@@ -798,11 +798,15 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 	scenario("port browser keeps filter and sort on refresh and copies the selected address", func(t *testing.T, ctx context.Context) {
 		cmd := exec.CommandContext(ctx, binary, "lp")
 		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-			wait("r Refresh", true)
+			wait("u UDP  s Sort(port)", true)
+			send("u")
+			wait("t TCP  s Sort(port)", true)
+			send("t")
+			wait("u UDP  s Sort(port)", true)
 			send("f")
 			wait("sshore lp HOST", true)
 			send("s")
-			wait("By process", true)
+			wait("Sort(process)", true)
 			listener, err := net.Listen("tcp4", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
@@ -813,8 +817,9 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			send("/" + port[1:] + "\x01" + port[:1] + "\r")
 			wait("No matches", true)
 			send("r")
-			wait("By process", true)
 			wait("Ports refreshed", true)
+			send("j")
+			wait("Sort(process)", true)
 			send("/\x15missing-listener")
 			wait("No matches", true)
 			send("\x1b")
