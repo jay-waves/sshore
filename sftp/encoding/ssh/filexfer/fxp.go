@@ -126,9 +126,8 @@ func (f PacketType) String() string {
 }
 
 var (
-	readPool   = sync.NewPool[ReadPacket](64)
-	writePool  = sync.NewPool[WritePacket](64)
-	wrDataPool = sync.NewSlicePool[[]byte](64, DefaultMaxDataLength)
+	readPool  = sync.NewPool[ReadPacket](64)
+	writePool = sync.NewPool[WritePacket](64)
 )
 
 // PoolReturn adds a packet to an internal pool for its type, if one exists.
@@ -141,7 +140,6 @@ func PoolReturn(p Packet) {
 	case *ReadPacket:
 		readPool.Put(p)
 	case *WritePacket:
-		wrDataPool.Put(p.Data)
 		writePool.Put(p)
 	}
 }

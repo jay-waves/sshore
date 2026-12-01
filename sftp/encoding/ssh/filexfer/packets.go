@@ -286,16 +286,15 @@ func (p *RequestPacket) UnmarshalFrom(buf *Buffer) error {
 		return err
 	}
 
-	if wrPkt, ok := req.(*WritePacket); ok {
-		wrPkt.Data = wrDataPool.Get()
-	}
-
 	*p = RequestPacket{
 		RequestID: buf.ConsumeUint32(),
 		Request:   req,
 	}
 
-	return p.Request.UnmarshalPacketBody(buf)
+	if write, ok := req.(*WritePacket); ok {
+		return write.unmarshalBorrowed(buf)
+	}
+	return req.UnmarshalPacketBody(buf)
 }
 
 // UnmarshalBinary decodes a full request packet out of the given data.

@@ -145,13 +145,17 @@ func (p *WritePacket) MarshalPacket(reqid uint32, b []byte) (header, payload []b
 // This means this _does not_ alias any of the data buffer that is passed in.
 func (p *WritePacket) UnmarshalPacketBody(buf *Buffer) (err error) {
 	hint := p.Data
+	err = p.unmarshalBorrowed(buf)
+	p.Data = append(hint[:0], p.Data...)
+	return err
+}
 
+func (p *WritePacket) unmarshalBorrowed(buf *Buffer) error {
 	*p = WritePacket{
 		Handle: buf.ConsumeString(),
 		Offset: buf.ConsumeUint64(),
-		Data:   buf.ConsumeBytesCopy(hint),
+		Data:   buf.ConsumeBytes(),
 	}
-
 	return buf.Err
 }
 
