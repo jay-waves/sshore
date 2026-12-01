@@ -128,26 +128,10 @@ Approve requests for `::` on the client.
 
 ## Browse files and ports
 
-Run `sshore lf` to browse locally or `sshore lf pi` to start on `pi`.
-Use Tab to switch machines. Space marks or unmarks an item. Navigate to the
-destination directory and press `p` to paste. Press `r` to refresh. Use `:mv OLD NEW` to rename.
+Run `sshore lf` to browse files or `sshore lp` to browse ports. Add a host to either command
+(e.g. `sshore lf pi`) to browse that machine instead. Press `q` to quit.
 
-### Mount a remote directory on your computer
-
-In `sshore lf pi`, mark a remote directory with Space. Press Tab, enter an empty
-local mountpoint, and press `m`. You can also mark the local mountpoint first,
-then enter the remote directory and press `m`.
-
-Run `sshore lp pi` to browse ports. Give `lp` two endpoints to forward a port.
-
-### Forward a port to your computer
-
-From your computer, run `sshore lp pi: :`. From an attached shell on `pi`,
-run `sshore lp : ::`. Select a listener and press `Enter` to choose the
-client-side port. Requests to `::` require approval on the client.
-
-Use `:pwd` in `lf` to copy the current directory or `y` in `lp` to copy the selected address. See the
-[browser controls](docs/approval.md#standalone-browsers) for more actions.
+The rest is yours to discover. The hints at the bottom of the screen don’t count as cheating.
 
 ## Help and troubleshooting
 
