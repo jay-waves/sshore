@@ -58,12 +58,11 @@ try {
         $f.CopyTo($snapshot)
         $bytes = $snapshot.ToArray()
         if ([Array]::IndexOf($bytes, [byte]0) -ge 0) { throw "Expected an OpenSSH text file: $path" }
-        [Console]::WriteLine('sshore-copy-id')
-        [Console]::WriteLine([Convert]::ToBase64String($bytes))
-        [Console]::WriteLine('.')
-        $key = [Console]::ReadLine()
-        if ($null -eq $key) { throw 'Connection closed before append decision' }
-        if ($key) {
+        if (!$expected) {
+            [Console]::WriteLine([Convert]::ToBase64String($bytes))
+        } else {
+            $digest = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-', '')
+            if ($digest -ne $expected) { throw 'authorized_keys changed during installation. Run copy-id again.' }
             if ($bytes.Length -and $bytes[-1] -ne 10) { $f.WriteByte(10) }
             $line = [Text.Encoding]::ASCII.GetBytes($key + [char]10)
             $f.Write($line,0,$line.Length)

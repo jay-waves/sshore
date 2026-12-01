@@ -90,7 +90,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `$shared=$true; & ([ScriptBlock]::Create([IO.File]::ReadAllText($env:SSHORE_TEST_INSTALL_SCRIPT)))`)
+		cmd := exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `$shared=$true; $expected='e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'; $key=[Console]::ReadLine(); & ([ScriptBlock]::Create([IO.File]::ReadAllText($env:SSHORE_TEST_INSTALL_SCRIPT)))`)
 		cmd.Stdin = strings.NewReader(strings.TrimSpace(string(pub)) + "\n")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("install into isolated shared store: %v: %s", err, out)
@@ -100,8 +100,9 @@ func TestWindowsOpenSSH(t *testing.T) {
 		if err != nil || strings.TrimSpace(string(got)) != strings.TrimSpace(string(pub)) {
 			t.Fatalf("shared store: %q, %v", got, err)
 		}
-		cmd = exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `$a=Get-Acl "$env:ProgramData\ssh\administrators_authorized_keys"; if (!$a.AreAccessRulesProtected) {exit 2}; $a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | ForEach-Object {$_.IdentityReference.Value} | Sort-Object`)
-		acl, err := cmd.Output()
+		t.Setenv("SSHORE_TEST_KEY_FILE", file)
+		cmd = exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; $a=Get-Acl -LiteralPath $env:SSHORE_TEST_KEY_FILE; if (!$a.AreAccessRulesProtected) {throw $a.Sddl}; $a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | ForEach-Object {$_.IdentityReference.Value} | Sort-Object`)
+		acl, err := cmd.CombinedOutput()
 		if err != nil || strings.Join(strings.Fields(string(acl)), ",") != "S-1-5-18,S-1-5-32-544" {
 			t.Fatalf("shared store ACL: %q, %v", acl, err)
 		}

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
 	"errors"
@@ -136,12 +137,12 @@ func CopyID(ctx context.Context, options Options, windowsAdmins bool, selectKey 
 	defer client.Close()
 	windows := strings.HasPrefix(string(client.transport.ServerVersion()), "SSH-2.0-OpenSSH_for_Windows_")
 	if windows {
-		// cmd.exe has an 8191-character command limit. Send the script over the
-		// channel before exchanging the key snapshot on the same stdin.
-		command = shell.PowerShellCommand(fmt.Sprintf(`$ProgressPreference='SilentlyContinue'
-$shared=$%t
-& ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine()))))`, windowsAdmins))
-	} else if windowsAdmins {
+		if err := installWindowsKey(client, identities[choice].key, windowsAdmins, diagnostic); err != nil {
+			return fmt.Errorf("install public key on %s: %w", options.Host, err)
+		}
+		return nil
+	}
+	if windowsAdmins {
 		return errors.New("--windows-admins requires a Windows OpenSSH server")
 	}
 	stream, err := client.Start(command, diagnostic)
@@ -150,11 +151,6 @@ $shared=$%t
 	}
 	defer stream.CloseAndWait()
 
-	if windows {
-		if _, err := io.WriteString(stream, base64.StdEncoding.EncodeToString([]byte(windowsCopyIDScript))+"\n"); err != nil {
-			return fmt.Errorf("start Windows copy-id: %w", err)
-		}
-	}
 	reader := bufio.NewReader(stream)
 	line, err := copyIDKeyLine(reader, identities[choice].key)
 	if err != nil {
@@ -169,10 +165,6 @@ $shared=$%t
 	if _, err := stream.Write(line); err != nil {
 		return fmt.Errorf("install public key on %s: %w", options.Host, err)
 	}
-	// Windows OpenSSH can keep the remote stdin pump alive until channel EOF.
-	if err := stream.CloseWrite(); err != nil {
-		return fmt.Errorf("finish public-key input on %s: %w", options.Host, err)
-	}
 	if _, err := io.Copy(io.Discard, reader); err != nil {
 		return fmt.Errorf("install public key on %s: %w", options.Host, err)
 	}
@@ -180,6 +172,37 @@ $shared=$%t
 		return fmt.Errorf("install public key on %s: %w", options.Host, err)
 	}
 	return nil
+}
+
+// Windows OpenSSH gets a complete request and stdin EOF before it needs to
+// reply. Compare the snapshot under the file lock before appending so that a
+// concurrent edit cannot turn a restricted key into an unrestricted duplicate.
+func installWindowsKey(client *Client, key cryptossh.PublicKey, shared bool, diagnostic io.Writer) error {
+	run := func(expected, line string) ([]byte, error) {
+		session, err := client.NewSession()
+		if err != nil {
+			return nil, err
+		}
+		defer session.Close()
+		script := fmt.Sprintf("$shared=$%t\n$expected='%s'\n$key='%s'\n", shared, expected, line) + windowsCopyIDScript
+		session.Stdin = strings.NewReader(script)
+		session.Stderr = diagnostic
+		return session.Output(shell.PowerShellCommand("$ProgressPreference='SilentlyContinue'; & ([ScriptBlock]::Create([Console]::In.ReadToEnd()))"))
+	}
+	snapshot, err := run("", "")
+	if err != nil {
+		return err
+	}
+	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(snapshot)))
+	if err != nil {
+		return fmt.Errorf("decode authorized_keys: %w", err)
+	}
+	line, err := authorizedKeyLine(bytes.NewReader(data), key)
+	if err != nil || len(line) == 1 {
+		return err
+	}
+	_, err = run(fmt.Sprintf("%x", sha256.Sum256(data)), strings.TrimSpace(string(line)))
+	return err
 }
 
 // A blank reply keeps the existing entry. Read through the end marker before
@@ -194,7 +217,11 @@ func copyIDKeyLine(reader *bufio.Reader, key cryptossh.PublicKey) ([]byte, error
 	}
 	// Base64 keeps the dot terminator separate from arbitrary file contents.
 	encoded := textproto.NewReader(reader).DotReader()
-	lines := bufio.NewScanner(base64.NewDecoder(base64.StdEncoding, encoded))
+	return authorizedKeyLine(base64.NewDecoder(base64.StdEncoding, encoded), key)
+}
+
+func authorizedKeyLine(snapshot io.Reader, key cryptossh.PublicKey) ([]byte, error) {
+	lines := bufio.NewScanner(snapshot)
 	wanted := key.Marshal()
 	present := false
 	for lines.Scan() {
