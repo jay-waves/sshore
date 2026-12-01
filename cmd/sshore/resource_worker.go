@@ -13,18 +13,6 @@ import (
 	"syscall"
 )
 
-// Only worker-to-daemon startup traffic uses this envelope. The CLI receives
-// the path-selection payload or the daemon's own ready and commit replies.
-type workerStartupEvent struct {
-	Type string `json:"type"`
-	resourceStartup
-}
-
-const (
-	workerPaths   = "paths"
-	workerStartup = "startup"
-)
-
 func resourceWorkerReader(r io.Reader) func(any) error {
 	// The daemon encodes one JSON record per line. Bound each record so a
 	// long-lived control stream never exhausts a cumulative input budget.
@@ -47,7 +35,7 @@ func runResourceWorkerCommand(kind string) (code int, resultErr error) {
 	ready := false
 	defer func() {
 		if !ready && resultErr != nil {
-			_ = json.MarshalEncode(enc, workerStartupEvent{workerStartup, resourceStartup{Error: cleanText(resultErr.Error())}})
+			_ = json.MarshalEncode(enc, resourceStartup{Error: cleanText(resultErr.Error())})
 		}
 	}()
 	var config resourceConfig
@@ -58,7 +46,7 @@ func runResourceWorkerCommand(kind string) (code int, resultErr error) {
 		return 1, fmt.Errorf("%s worker requires a registered %s configuration", kind, kind)
 	}
 	publish := func(record resourceRecord) error {
-		err := json.MarshalEncode(enc, workerStartupEvent{workerStartup, resourceStartup{resourceRecord: record}})
+		err := json.MarshalEncode(enc, resourceStartup{resourceRecord: record})
 		ready = err == nil
 		return err
 	}

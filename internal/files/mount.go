@@ -139,7 +139,6 @@ func RunMount(worker context.Context, o MountConfig, service MountLifecycle) (re
 		disconnect(nil)
 		if backend != nil && backend.prefetch != nil {
 			<-backend.prefetch.done
-			<-backend.cache.refresh.done
 			if o.History != nil && account != "" {
 				backend.prefetch.mu.Lock()
 				delta := backend.prefetch.delta
@@ -237,7 +236,6 @@ func RunMount(worker context.Context, o MountConfig, service MountLifecycle) (re
 		backend.metrics = &ftpCallbackMetrics{}
 		stopStats = startFTPStats(ftp, backend, o.ReportStats)
 	}
-	startMetadataRefresh(ctx, backend)
 	backend.prefetch = startDirectoryPrefetch(ctx, backend, history)
 	mount, point, err := mountFTP(backend, o.Mountpoint, automaticMountpoint)
 	if err != nil {

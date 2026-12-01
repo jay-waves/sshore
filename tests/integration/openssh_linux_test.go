@@ -1685,13 +1685,22 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		if _, err := os.Readlink(filepath.Join(point, "outside")); !errors.Is(err, os.ErrPermission) {
 			t.Fatalf("read escaping symlink: %v, want permission denied", err)
 		}
-		run(t, ctx, "go", host, "--", "sh", "-c", "printf after > mount-remote/new && mv mount-remote/new mount-remote/current")
+		if entries, err := os.ReadDir(point); err != nil || len(entries) != 3 {
+			t.Fatalf("initial mount listing: %v (%v)", entries, err)
+		}
+		run(t, ctx, "go", host, "--", "sh", "-c", "printf after > mount-remote/new && "+
+			"mv mount-remote/new mount-remote/current && mkdir mount-remote/added")
 		deadline := time.Now().Add(3 * time.Second)
+		// The listing was warmed above and lives for five seconds without a
+		// notification. The mount should see the change before that expiry.
 		for {
-			if got, err := os.ReadFile(inside); err == nil && string(got) == "after" {
+			got, readErr := os.ReadFile(inside)
+			entries, listErr := os.ReadDir(point)
+			added := slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == "added" && e.IsDir() })
+			if readErr == nil && string(got) == "after" && listErr == nil && added {
 				break
 			} else if time.Now().After(deadline) {
-				t.Fatalf("remote replacement through mounted symlink: %q (%v)", got, err)
+				t.Fatalf("remote changes through mount: file %q (%v), listing %v (%v)", got, readErr, entries, listErr)
 			}
 			time.Sleep(50 * time.Millisecond)
 		}

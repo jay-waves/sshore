@@ -43,16 +43,15 @@ See [mount startup and path selection](../cmd/sshore/mount.go),
   byte budgets. Wire limits on directory replies apply independently of cache
   admission. An oversized reply fails rather than returning a partial listing.
 - Directory reads can seed short-lived metadata for regular entries. A bounded
-  prefetch follows likely child directories using visit history. Recent cached
-  directories can be checked in the background. The worker loads visit history
-  from bbolt at mount startup and merges its visits in one transaction at unmount.
+  prefetch follows likely child directories using visit history. The worker loads
+  history from bbolt at startup and merges its visits in one transaction at unmount.
   Directory listings and file metadata live in the connection cache. Each
   operation checks permissions and file identity.
 - The picker reuses recent lists and debounces right-column previews. It follows
   the current and parent directories without recursively scanning the remote tree.
 
 See [cache keys and budgets](../internal/files/mount_metadata_cache.go),
-[prefetch and refresh](../internal/files/mount_refresh.go) and
+[directory prefetch](../internal/files/mount_prefetch.go) and
 [SFTP response limits](../internal/files/sftp.go).
 
 ## Request scheduling during bulk transfers
@@ -113,8 +112,8 @@ go run ./scripts go test ./tests/benchmarks -run '^$' -bench '^BenchmarkMountWir
 
 - The remote agent watches requested directories on the notification stream and
   coalesces changes. Notifications invalidate cached paths and metadata. If
-  notifications are unavailable or the stream fails, TTL expiry and bounded
-  background refresh continue to provide updates.
+  notifications are unavailable or the stream fails, the next lookup after cache
+  expiry fetches fresh data.
 - Local mutations invalidate affected paths and parent listings. A rename
   includes both endpoints. Aliases and existing open snapshots can retain
   older observations. A notification remains advisory and grants no authority.

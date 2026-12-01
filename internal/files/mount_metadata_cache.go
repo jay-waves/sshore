@@ -74,7 +74,6 @@ type ftpCacheValue struct {
 
 func (v ftpCacheValue) isDirectory() bool { return v.key.kind == ftpDirectoryKey }
 
-// Cache entries retain enough information in the key to repeat the query.
 func (k ftpCacheKey) read(ctx context.Context, fetch func(context.Context, ftpCacheKey) (ftpCacheValue, error), started time.Time, revision uint64) (ftpCacheValue, error) {
 	result, err := fetch(ctx, k)
 	result.key, result.expires = k, started.Add(k.lifetime())
@@ -94,8 +93,6 @@ type ftpCacheFlight struct {
 type ftpCacheCounters struct {
 	Hits, Misses, Shared, Evictions, RemoteInvalidations, SubscriptionConfirmations uint64
 	PrefetchStored, PrefetchHits, PrefetchDiscarded                                 uint64
-	RefreshQueued, RefreshCoalesced, RefreshDropped                                 uint64
-	RefreshCompleted, RefreshErrors, RefreshDiscarded                               uint64
 }
 
 // Cached slices are immutable. Each directory handle retains its own cursor.
@@ -107,10 +104,9 @@ type ftpMetadataCache struct {
 	flights   map[ftpCacheKey]*ftpCacheFlight
 	writers   int
 	mutations map[string]int
-	revision  uint64
-	// Changes on mutations and invalidation, independently of refresh revisions.
+	revision  uint64 // Prevents listings fetched before a mutation from seeding child metadata.
+	// Open handles also cache attributes outside the shared cache.
 	handleEpoch             atomic.Uint64
-	refresh                 *metadataRefresh
 	bytes, dirs, dirEntries int
 	counters                ftpCacheCounters
 }
@@ -126,9 +122,6 @@ func (c *ftpMetadataCache) resetLocked() {
 	c.bytes, c.dirs, c.dirEntries = 0, 0, 0
 	// Existing callers still own their flights; new callers must not join them.
 	c.flights = nil
-	if c.refresh != nil {
-		c.refresh.queue = nil
-	}
 }
 func (c *ftpMetadataCache) removeLocked(e *list.Element) {
 	v := e.Value.(ftpCacheValue)
@@ -138,9 +131,6 @@ func (c *ftpMetadataCache) removeLocked(e *list.Element) {
 	} else {
 		c.lru.Remove(e)
 	}
-	// Queued refreshes can still reference the detached node. Drop its payload
-	// immediately so they cannot keep an evicted listing or handle alive.
-	e.Value = nil
 	delete(c.entries, v.key)
 	c.bytes -= v.bytes
 	if v.isDirectory() {
@@ -156,43 +146,31 @@ func (c *ftpMetadataCache) admitsLocked(v ftpCacheValue) bool {
 	return old == nil || !old.Value.(ftpCacheValue).expires.After(v.expires)
 }
 
-func (c *ftpMetadataCache) storeLocked(v ftpCacheValue, preserveRecency bool) bool {
+func (c *ftpMetadataCache) storeLocked(v ftpCacheValue) {
 	if !c.admitsLocked(v) {
-		return false
+		return
 	}
-	// Foreground listings enter ahead of their child attributes. Refreshes
-	// replace the listing in place, so they cannot promote a cold directory.
-	if !preserveRecency && c.seedDirectoryLocked(v) && !time.Now().Before(v.expires) {
-		return false
+	// Insert the listing after its child attributes so it is more recent.
+	if c.seedDirectoryLocked(v) && !time.Now().Before(v.expires) {
+		return
 	}
-	e := c.insertLocked(v, preserveRecency)
-	if preserveRecency && c.entries[v.key] == e {
-		c.seedDirectoryLocked(v)
-	}
-	return c.entries[v.key] == e
+	c.insertLocked(v)
 }
 
 // Insert an admitted entry and enforce the shared cache budget.
-func (c *ftpMetadataCache) insertLocked(v ftpCacheValue, preserveRecency bool) *list.Element {
+func (c *ftpMetadataCache) insertLocked(v ftpCacheValue) {
 	recency := &c.lru
 	if v.prefetched {
 		recency = &c.prefetch
 		c.counters.PrefetchStored++
 	}
-	var e *list.Element
 	if old := c.entries[v.key]; old != nil {
-		if preserveRecency && v.prefetched == old.Value.(ftpCacheValue).prefetched {
-			e = recency.InsertBefore(v, old)
-		}
 		c.removeLocked(old)
 	}
 	if c.entries == nil {
 		c.entries = make(map[ftpCacheKey]*list.Element)
 	}
-	if e == nil {
-		e = recency.PushFront(v)
-	}
-	c.entries[v.key] = e
+	c.entries[v.key] = recency.PushFront(v)
 	c.bytes += v.bytes
 	if v.isDirectory() {
 		c.dirs++
@@ -206,7 +184,6 @@ func (c *ftpMetadataCache) insertLocked(v ftpCacheValue, preserveRecency bool) *
 		c.removeLocked(oldest)
 		c.counters.Evictions++
 	}
-	return e
 }
 func (c *ftpMetadataCache) loadMode(ctx context.Context, key ftpCacheKey, speculative bool, fetch func(context.Context, ftpCacheKey) (ftpCacheValue, error)) (ftpCacheValue, error) {
 	c.mu.Lock()
@@ -267,7 +244,7 @@ func (c *ftpMetadataCache) loadMode(ctx context.Context, key ftpCacheKey, specul
 	if c.flights[key] == flight {
 		delete(c.flights, key)
 		if err == nil {
-			c.storeLocked(v, false)
+			c.storeLocked(v)
 			if speculative && !v.prefetched {
 				c.counters.PrefetchHits++
 			}
@@ -283,9 +260,6 @@ func (c *ftpMetadataCache) useLocked(e *list.Element) {
 	v := e.Value.(ftpCacheValue)
 	if !v.prefetched {
 		c.lru.MoveToFront(e)
-		if c.refresh.enqueueLocked(e) {
-			c.refresh.signal()
-		}
 		return
 	}
 	c.prefetch.Remove(e)
@@ -324,7 +298,7 @@ func (c *ftpMetadataCache) seedDirectoryLocked(listing ftpCacheValue) bool {
 		v.key, v.revision = ftpCacheKey{kind: ftpStatKey, name: child}, c.revision
 		v.expires = expires
 		if c.admitsLocked(v) {
-			c.insertLocked(v, false)
+			c.insertLocked(v)
 		}
 	}
 	return true
@@ -339,7 +313,6 @@ func (c *ftpMetadataCache) beginMutation(paths ...string) func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.changeMutationLocked(paths, -1)
-		c.refresh.scheduleRecentLocked()
 	}
 }
 
@@ -392,7 +365,7 @@ func (c *ftpMetadataCache) mutatingLocked(key ftpCacheKey) bool {
 	return false
 }
 
-// Retire values, pending refreshes and flights together under the cache lock.
+// Retire values and flights together under the cache lock.
 func (c *ftpMetadataCache) invalidateLocked(affected func(key ftpCacheKey) bool) {
 	c.handleEpoch.Add(1)
 	for key, e := range c.entries {

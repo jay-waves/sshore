@@ -45,8 +45,8 @@ func TestResourceWorkerShutdown(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer input.Close()
-				var output bytes.Buffer
-				cmd.Stdout, cmd.Stderr = &output, &output
+				var output, diagnostic bytes.Buffer
+				cmd.Stdout, cmd.Stderr = &output, &diagnostic
 				if err := cmd.Start(); err != nil {
 					t.Fatal(err)
 				}
@@ -79,8 +79,12 @@ func TestResourceWorkerShutdown(t *testing.T) {
 					t.Fatal(err)
 				}
 				_ = cmd.Wait()
-				if cmd.ProcessState.ExitCode() != 1 || !strings.Contains(output.String(), `"startup"`) {
-					t.Fatalf("expected a reported startup failure, got %v\n%s", cmd.ProcessState, &output)
+				var reply struct {
+					Error string `json:"error"`
+				}
+				err = json.Unmarshal(output.Bytes(), &reply)
+				if cmd.ProcessState.ExitCode() != 1 || err != nil || reply.Error == "" {
+					t.Fatalf("expected a reported startup failure, got %v and %q (%v)\n%s", cmd.ProcessState, &output, err, &diagnostic)
 				}
 			})
 		}

@@ -46,6 +46,19 @@ type resourceConfig struct {
 	Auth    *sshAuthEndpoint `json:",omitempty"`
 }
 
+func (c resourceConfig) record() resourceRecord {
+	record := resourceRecord{UID: c.UID, Kind: c.kind()}
+	switch record.Kind {
+	case "mount":
+		m := c.Mount
+		record.Name, record.Host, record.ReadOnly, record.Direction = m.Name, m.Host, m.ReadOnly, "<-"
+	case "forward":
+		f := c.Forward
+		record.Name, record.Host, record.Direction = f.Name, f.Host, f.direction()
+	}
+	return record
+}
+
 func (c resourceConfig) kind() string {
 	switch {
 	case c.Mount != nil && c.Forward == nil:

@@ -222,7 +222,7 @@ func runForwardWorker(parent context.Context, config resourceConfig, read func(a
 		return err
 	}
 	service := &resourceService{
-		record: resourceRecord{UID: config.UID, Kind: "forward", Name: f.Name, Host: f.Host, Direction: f.direction()},
+		record: config.record(),
 		auth:   config.Auth, directory: dir,
 	}
 	return runForward(ctx, f, service, func() error { return publish(service.record) })

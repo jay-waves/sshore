@@ -26,19 +26,11 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 		}
 	}()
 	config := *request.Resource
-	kind := config.kind()
 	if !validTaskUID(config.UID) {
 		return fmt.Errorf("invalid resource task ID")
 	}
-	record := resourceRecord{UID: config.UID, Kind: kind}
-	switch kind {
-	case "forward":
-		f := config.Forward
-		record.Name, record.Host, record.Direction = f.Name, f.Host, f.direction()
-	case "mount":
-		m := config.Mount
-		record.Name, record.Host, record.ReadOnly, record.Direction = m.Name, m.Host, m.ReadOnly, "<-"
-	default:
+	record := config.record()
+	if record.Kind == "" {
 		return errors.New("invalid resource configuration")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -203,27 +195,25 @@ func (tasks *daemonTasks) superviseResourceWorker(ctx context.Context, config re
 		return err
 	}
 	close(configured)
-	var startup resourceStartup
+	var ready resourceRecord
 	for {
-		var event workerStartupEvent
-		if err := json.UnmarshalDecode(child, &event); err != nil {
+		var startup resourceStartup
+		if err := json.UnmarshalDecode(child, &startup); err != nil {
 			return err
 		}
-		switch event.Type {
-		case workerPaths:
-			if err := json.MarshalEncode(enc, event.resourceStartup); err != nil {
-				return err
-			}
-			continue
-		case workerStartup:
-			startup = event.resourceStartup
-		default:
-			return fmt.Errorf("unexpected worker startup event %q", event.Type)
+		if startup.Error != "" {
+			return json.MarshalEncode(enc, startup)
 		}
-		break
-	}
-	if startup.Error != "" {
-		return json.MarshalEncode(enc, startup)
+		if !startup.Browse && startup.Listing == nil {
+			if startup.UID != config.UID {
+				return errors.New("invalid worker readiness reply")
+			}
+			ready = startup.resourceRecord
+			break
+		}
+		if err := json.MarshalEncode(enc, startup); err != nil {
+			return err
+		}
 	}
 	stop := func() error {
 		if config.Forward != nil {
@@ -248,7 +238,7 @@ func (tasks *daemonTasks) superviseResourceWorker(ctx context.Context, config re
 		releaseWorker()
 		return nil
 	}
-	if err = tasks.handoffResource(owner, c, enc, task, startup.resourceRecord, commit, stop); err != nil {
+	if err = tasks.handoffResource(owner, c, enc, task, ready, commit, stop); err != nil {
 		return err
 	}
 	<-exited

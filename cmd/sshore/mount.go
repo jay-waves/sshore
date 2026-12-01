@@ -199,8 +199,7 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 	if err := validateMountConfig(o); err != nil {
 		return err
 	}
-	record := resourceRecord{UID: config.UID, Kind: "mount", Name: o.Name, Host: o.Host, ReadOnly: o.ReadOnly, Direction: "<-"}
-	s := &resourceService{record: record, auth: config.Auth}
+	s := &resourceService{record: config.record(), auth: config.Auth}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	requests := make(chan mountPathRequest)
@@ -247,7 +246,7 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 		if o.PickRemote {
 			go readDir(ctx, home)
 		}
-		if err := json.MarshalEncode(enc, workerStartupEvent{workerPaths, resourceStartup{Browse: true, Home: home}}); err != nil {
+		if err := json.MarshalEncode(enc, resourceStartup{Browse: true, Home: home}); err != nil {
 			return "", "", err
 		}
 		for {
@@ -261,7 +260,7 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 				if request.Parent != "" {
 					listing.ParentEntries, listing.ParentError = listingEntries(readDir(ctx, request.Parent))
 				}
-				if err := json.MarshalEncode(enc, workerStartupEvent{workerPaths, resourceStartup{Listing: listing}}); err != nil {
+				if err := json.MarshalEncode(enc, resourceStartup{Listing: listing}); err != nil {
 					return "", "", err
 				}
 			case <-ctx.Done():
