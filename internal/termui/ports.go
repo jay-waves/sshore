@@ -170,7 +170,7 @@ func (c *LocalConsole) pickPorts(host, peer string, limit int, load func(context
 		for i := first; i < min(len(visible), first+page); i++ {
 			row := CleanText(portLabel(visible[i], addressWidth))
 			if i == index {
-				row = "\x1b[7m" + row + "\x1b[0m"
+				row = highlight.Render(row)
 			}
 			margin := " "
 			if selected.Source == host && selected.Protocol == protocol && slices.Contains(selected.Ports, visible[i].Port) {

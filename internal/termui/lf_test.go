@@ -26,7 +26,7 @@ func TestLFShowsHostBeforePathAndHighlightsCurrentEntry(t *testing.T) {
 		t.Fatalf("narrow header = %q", header)
 	}
 	_, highlighted, start := strings.Cut(out.String(), "\x1b[7m")
-	row, _, end := strings.Cut(highlighted, "\x1b[27m")
+	row, _, end := strings.Cut(highlighted, ansi.ResetStyle)
 	if !start || !end || strings.TrimSpace(row) != "src/" || ansi.StringWidth(row) != 13 {
 		t.Fatal("reverse video should highlight the full current column")
 	}
@@ -383,7 +383,7 @@ func TestLFBrowseMarkKeepsFilenameColumn(t *testing.T) {
 		if !strings.Contains(marked, "▌report") || strings.Replace(marked, "▌", " ", 1) != plain {
 			t.Fatalf("width %d: unmarked %q, marked %q", width, plain, marked)
 		}
-		if width == 80 && !strings.Contains(display.rows[0], "\x1b[7m remote \x1b[27m") {
+		if width == 80 && !strings.Contains(display.rows[0], "\x1b[7m remote "+ansi.ResetStyle) {
 			t.Fatalf("active host: %q", display.rows[0])
 		}
 	}

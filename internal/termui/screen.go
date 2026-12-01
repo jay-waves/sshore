@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	xterm "golang.org/x/term"
 )
 
@@ -22,25 +24,34 @@ func terminalSize() screenSize {
 }
 
 func watchScreenSize(ctx context.Context) (screenSize, <-chan screenSize) {
+	notifier := uv.NewSizeNotifier(os.Stdout)
+	var tick <-chan time.Time
+	var stop func()
+	if err := notifier.Start(); err == nil {
+		stop = func() { notifier.Stop() }
+	} else {
+		// Windows has no SIGWINCH. Its console is also used by the attached shell.
+		timer := time.NewTicker(100 * time.Millisecond)
+		tick, stop = timer.C, timer.Stop
+	}
 	initial := terminalSize()
 	changes := make(chan screenSize)
 	go func() {
+		defer stop()
 		size := initial
-		ticker := time.NewTicker(100 * time.Millisecond)
-		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
-				next := terminalSize()
-				if next != size {
-					select {
-					case changes <- next:
-						size = next
-					case <-ctx.Done():
-						return
-					}
+			case <-notifier.C:
+			case <-tick:
+			}
+			for next := terminalSize(); next != size; next = terminalSize() {
+				select {
+				case changes <- next:
+					size = next
+				case <-ctx.Done():
+					return
 				}
 			}
 		}
@@ -48,12 +59,14 @@ func watchScreenSize(ctx context.Context) (screenSize, <-chan screenSize) {
 	return initial, changes
 }
 
+var highlight = lipgloss.NewStyle().Inline(true).Reverse(true)
+
 func machineTabs(color bool, hosts [2]string, active string) string {
 	var labels [2]string
 	for i, host := range hosts {
 		label := " " + CleanText(host) + " "
 		if host == active {
-			labels[i] = "\x1b[7m" + label + "\x1b[27m"
+			labels[i] = highlight.Render(label)
 		} else {
 			labels[i] = Render(color, Muted, label)
 		}
