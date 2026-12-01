@@ -14,8 +14,20 @@ const (
 )
 
 // DecodePath translates an SFTP or Windows path into a native filesystem path.
-func DecodePath(name string) (string, error) {
-	if name == "/" {
+func DecodePath(name string) (string, error) { return decodePath(name, "") }
+
+// LocalPath resolves a client path against WorkDir. An unqualified rooted path
+// uses the volume of WorkDir, as in a Windows copy command.
+func (h *ServerHandler) LocalPath(name string) (string, error) {
+	native, err := decodePath(name, h.WorkDir)
+	if err != nil || h.WorkDir == "" || filepath.IsAbs(native) {
+		return native, err
+	}
+	return h.toLocalPath(native)
+}
+
+func decodePath(name, workDir string) (string, error) {
+	if name == "/" && workDir == "" {
 		return windowsDriveList, nil
 	}
 	name = filepath.ToSlash(name)
@@ -39,7 +51,18 @@ func DecodePath(name string) (string, error) {
 		if strings.EqualFold(host, "wsl$") || strings.EqualFold(host, "wsl.localhost") {
 			name = "//" + name
 		} else if !isDrivePath(name) {
-			return "", fs.ErrInvalid
+			if workDir == "" {
+				return "", fs.ErrInvalid
+			}
+			base, err := DecodePath(workDir)
+			if err != nil {
+				return "", err
+			}
+			volume := filepath.VolumeName(base)
+			if volume == "" {
+				return "", fs.ErrInvalid
+			}
+			name = filepath.ToSlash(volume) + "/" + name
 		}
 	}
 

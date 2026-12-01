@@ -35,6 +35,16 @@ func TestWindowsSFTPPaths(t *testing.T) {
 		})
 	}
 
+	handler := ServerHandler{WorkDir: "/D:/team"}
+	for input, want := range map[string]string{
+		"src": `D:\team\src`, "/Users/name": `D:\Users\name`, "/": `D:\`,
+		"/C:/Users/name": `C:\Users\name`, "/unc/nas/share": `\\nas\share`,
+	} {
+		if got, err := handler.LocalPath(input); err != nil || got != want {
+			t.Errorf("LocalPath(%q) = %q, %v; want %q", input, got, err, want)
+		}
+	}
+
 	for _, invalid := range []string{`D:relative`, `\\nas`, `/unc/nas/`, `/unc/nas/..`, `\\.\pipe\name`, `\\?\GLOBALROOT\Device`} {
 		if _, err := DecodePath(invalid); !errors.Is(err, fs.ErrInvalid) {
 			t.Errorf("DecodePath(%q) error = %v, want invalid path", invalid, err)
