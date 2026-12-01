@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/archivefs"
 	"github.com/jay-waves/sshore/internal/files/dirlist"
 )
@@ -132,10 +131,6 @@ func (b *browseSession) key(key rune, o LFOptions, dir string, e dirlist.Entry) 
 		if key == 'm' && (!b.paired || len(b.items) != 1 || !b.items[0].IsDir || b.items[0].Side == b.side) {
 			return false, errors.New("Mark one directory and enter a directory on the other machine")
 		}
-	case 'r':
-		if e.Name == "" || e.Name == "." || o.archive != nil {
-			return false, nil
-		}
 	case 's':
 		if e.Name == "" || o.archive != nil {
 			return false, nil
@@ -208,7 +203,7 @@ func (c *LocalConsole) Browse(ctx context.Context, local LFOptions, remote *LFOp
 				return err
 			}
 			return ops.Shell(state.side, state.dir)
-		case 'r', 'p', 'm':
+		case 'p', 'm':
 			if err := c.Close(); err != nil {
 				return err
 			}
@@ -226,8 +221,6 @@ func (c *LocalConsole) Browse(ctx context.Context, local LFOptions, remote *LFOp
 func (state *browseSession) apply(ctx context.Context, view *LFOptions, ops BrowseOps) error {
 	var err error
 	switch state.event {
-	case 'r':
-		err = state.rename(view)
 	case 'p':
 		for len(state.items) > 0 {
 			err = ops.Paste(ctx, state.items[0], state.side, state.dir)
@@ -255,24 +248,11 @@ func (state *browseSession) apply(ctx context.Context, view *LFOptions, ops Brow
 	return err
 }
 
-func (b *browseSession) rename(view *LFOptions) error {
-	input, err := NewLocalInput()
-	if err != nil {
-		return err
-	}
-	defer input.Close()
-	name, err := input.ReadPrefilled("Rename to: ", false, CleanText(filepath.Base(b.focus)))
-	if err != nil {
-		return err
-	}
-	if err := files.ValidateName(name); err != nil {
-		return err
-	}
-	dest := view.Join(b.dir, name)
-	if dest == b.focus {
+func (b *browseSession) rename(view LFOptions, old, dest string) error {
+	if old == dest {
 		return nil
 	}
-	if err := view.Rename(b.focus, dest); err != nil {
+	if err := view.Rename(old, dest); err != nil {
 		return err
 	}
 	for n := range b.items {
@@ -284,9 +264,8 @@ func (b *browseSession) rename(view *LFOptions) error {
 		if item.archive != "" {
 			field = &item.archive
 		}
-		*field = renamedPath(*view, *field, b.focus, dest)
+		*field = renamedPath(view, *field, old, dest)
 	}
-	view.reveal = dest
 	return nil
 }
 

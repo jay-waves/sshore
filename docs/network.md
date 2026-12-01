@@ -108,7 +108,8 @@ into the current directory. A second endpoint enables forwarding in the port bro
 Use `u` for UDP and `t` for TCP.
 The header shows whether the account on the selected host has administrator privileges.
 In standalone `sshore lf`, press `o` to name a new directory below the cursor on either
-endpoint. Enter creates it in the current directory and Esc cancels.
+endpoint. Press `r` to edit a name on its highlighted row. Left and Right move the cursor.
+Enter confirms the change and Esc cancels.
 For local paths, `L` uses the system default app. Use
 `l` to enter a directory or open a file, `e` for the editor and `i` for the pager.
 Press `y` to copy the selected file path or port address through the terminal's

@@ -228,9 +228,12 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 	var awaitingG bool
 	var inputMode rune
 	var query []rune
+	var cursor int
+	var renameSource string
 	appendQuery := func(r rune) {
 		if unicode.IsPrint(r) && len(query) < 1024 {
-			query = append(query, r)
+			query = slices.Insert(query, cursor, r)
+			cursor++
 		}
 	}
 	var searchPattern string
@@ -285,9 +288,14 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 			}
 		}
 		prompt := ""
-		display.newDirRow = ""
-		if inputMode == 'o' {
-			display.newDirRow = "+ " + CleanText(string(query)) + "▏"
+		display.editBefore, display.editAfter = "", ""
+		display.insertRow = inputMode == 'o'
+		if display.insertRow || inputMode == 'r' {
+			display.editBefore = CleanText(string(query[:cursor])) + "▏"
+			display.editAfter = CleanText(string(query[cursor:]))
+			if display.insertRow {
+				display.editBefore = "+ " + display.editBefore
+			}
 		} else if inputMode != 0 {
 			prompt = string(inputMode) + string(query)
 		}
@@ -373,26 +381,41 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 				}
 				if inputMode != 0 {
 					switch key {
+					case keyLeft:
+						if inputMode == 'r' || inputMode == 'o' {
+							cursor = max(0, cursor-1)
+						}
+					case keyRight:
+						if inputMode == 'r' || inputMode == 'o' {
+							cursor = min(len(query), cursor+1)
+						}
 					case 21:
+						cursor = 0
 						query = query[:0]
 					case 3:
 						validationErr = nil
 						inputMode = 0
 					case '\b':
-						if len(query) > 0 {
-							query = query[:len(query)-1]
+						if cursor > 0 {
+							query = slices.Delete(query, cursor-1, cursor)
+							cursor--
 						}
 					case '\n':
-						if inputMode == 'o' {
+						if inputMode == 'o' || inputMode == 'r' {
 							name := string(query)
 							if validationErr = files.ValidateName(name); validationErr != nil {
 								continue
 							}
 							path := options.Join(current, name)
-							if validationErr = options.Mkdir(path, 0755); validationErr != nil {
+							if inputMode == 'r' {
+								validationErr = options.browse.rename(options, renameSource, path)
+							} else {
+								validationErr = options.Mkdir(path, 0755)
+							}
+							if validationErr != nil {
 								continue
 							}
-							delete(cache, current)
+							clear(cache)
 							reveal = path
 							refresh()
 						} else if len(query) > 0 {
@@ -426,7 +449,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					}
 					validationErr = nil
 					display.notice = "Copied path"
-				case ' ', 'p', 'm', 's', 'r', '\t':
+				case ' ', 'p', 'm', 's', '\t':
 					if options.browse == nil {
 						continue
 					}
@@ -439,12 +462,24 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					if done {
 						return "", nil
 					}
-				case '/', '?', 'o':
+				case '/', '?', 'o', 'r':
 					if key == 'o' && (options.browse == nil || options.archive != nil || options.Mkdir == nil || panes[1].loading || panes[1].err != nil) {
 						continue
 					}
-					inputMode = key
 					query = query[:0]
+					if key == 'r' {
+						if options.browse == nil || options.archive != nil || options.Rename == nil || index >= len(panes[1].entries) {
+							continue
+						}
+						name := panes[1].entries[index].Name
+						if name == "." {
+							continue
+						}
+						renameSource = options.Join(current, name)
+						query = []rune(name)
+					}
+					cursor = len(query)
+					inputMode = key
 					validationErr = nil
 				case 'n', 'N':
 					if searchPattern != "" {
@@ -609,10 +644,11 @@ func lfSearch(entries []dirlist.Entry, index int, pattern string, direction int)
 
 type lfScreen struct {
 	listScreen
-	directory    string
-	firstVisible int
-	newDirRow    string
-	notice       string
+	directory             string
+	firstVisible          int
+	editBefore, editAfter string
+	insertRow             bool
+	notice                string
 }
 
 func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]lfPane, parentIndex, selected, width, height int, validationErr error, color bool, prompt string) error {
@@ -657,7 +693,7 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 	}
 	if rows > 0 {
 		focus, count := selected, len(panes[1].entries)
-		if s.newDirRow != "" {
+		if s.insertRow {
 			focus++
 			count++
 		}
@@ -677,12 +713,12 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 			i := row + start[p]
 			text := ""
 			style := Color("")
-			inline := p == 1 && s.newDirRow != "" && i == selected+1
-			if p == 1 && s.newDirRow != "" && i > selected+1 {
+			inline := p == 1 && (s.insertRow && i == selected+1 || !s.insertRow && s.editBefore != "" && i == selected)
+			if p == 1 && s.insertRow && i > selected+1 {
 				i--
 			}
 			if inline {
-				text, style = s.newDirRow, Accent
+				style = Accent
 			} else if i < len(panes[p].entries) {
 				entry := panes[p].entries[i]
 				text = CleanText(entry.Name)
@@ -708,8 +744,12 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 				b.WriteByte(' ')
 				textWidth--
 			}
-			if inline && ansi.StringWidth(text) > textWidth {
-				text = ansi.TruncateLeft(text, ansi.StringWidth(text)-textWidth, "")
+			if inline {
+				before := s.editBefore
+				if skip := ansi.StringWidth(before) - textWidth; skip > 0 {
+					before = ansi.TruncateLeft(before, skip, "")
+				}
+				text = before + ansi.Truncate(s.editAfter, max(0, textWidth-ansi.StringWidth(before)), "")
 			}
 			text = ansi.Truncate(text, textWidth, "…")
 			padding := strings.Repeat(" ", max(0, textWidth-ansi.StringWidth(text)))
@@ -757,8 +797,10 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 		const actions = "o New dir  L Open  l Enter  e Editor  i Pager"
 		lines = append(lines, ansi.Truncate(shortcutLine(color, actions), width-1, ""))
 	}
-	if s.newDirRow != "" {
+	if s.insertRow {
 		hint = "Enter Create directory  Esc Cancel"
+	} else if s.editBefore != "" {
+		hint = "Enter Rename  Esc Cancel"
 	}
 	var footer string
 	var cursorColumn int
