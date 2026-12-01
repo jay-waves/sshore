@@ -26,17 +26,12 @@ type activityLease struct {
 // All live advertisements and leases belong to the account daemon. No state
 // file or PID scan can recreate a lease after its connection has gone away.
 type daemonActivity struct {
-	root            string
-	instance        string
-	inventoryMu     sync.Mutex
-	inventoryClosed bool
-	inventoryRetry  *time.Timer
-	inventoryHost   hostInfo
-	pendingRows     map[string]struct{}
-	tasks           *daemonTasks
-	mu              sync.Mutex
-	leases          map[*activityLease]struct{}
-	nextPeerOrder   uint64
+	record        localShellRecord
+	host          atomic.Pointer[hostInfo]
+	tasks         *daemonTasks
+	mu            sync.Mutex
+	leases        map[*activityLease]struct{}
+	nextPeerOrder uint64
 }
 
 var accountActivity atomic.Pointer[daemonActivity]
@@ -70,18 +65,28 @@ func (s *daemonActivity) registerLease(request leaseRequest) (*activityLease, er
 	}
 	s.leases[l] = struct{}{}
 	s.mu.Unlock()
-	if l.peer != nil {
-		s.publishRows("peer/" + l.peer.Key)
-	}
 	return l, nil
 }
 func (s *daemonActivity) remove(l *activityLease) {
 	s.mu.Lock()
 	delete(s.leases, l)
 	s.mu.Unlock()
-	if l.peer != nil {
-		s.publishRows("peer/" + l.peer.Key)
+}
+
+func (s *daemonActivity) peerViews(rows []peerView) []peerView {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	newest := make(map[string]*activityLease)
+	for lease := range s.leases {
+		if p := lease.peer; p != nil && (newest[p.Key] == nil || newest[p.Key].order < lease.order) {
+			newest[p.Key] = lease
+		}
 	}
+	for _, lease := range newest {
+		p := lease.peer
+		rows = append(rows, peerView{Manager: p.Manager, UID: p.UID, ID: p.ID, Detail: p.Detail})
+	}
+	return rows
 }
 
 func openActivity(parent context.Context, r leaseRequest) (net.Conn, error) {

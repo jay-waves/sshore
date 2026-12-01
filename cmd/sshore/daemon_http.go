@@ -22,6 +22,7 @@ const (
 	daemonRequestTimeout = 40 * time.Second
 	daemonSnapshotRoute  = "/admin/snapshot"
 	daemonShutdownRoute  = "/admin/shutdown"
+	daemonInventoryRoute = "/tasks/inventory"
 )
 
 func daemonRequest(ctx context.Context, record localShellRecord, path string, input any) (*http.Request, error) {
@@ -178,6 +179,13 @@ func daemonResponseError(resp *http.Response) error {
 func daemonRoutes(record localShellRecord, activity *daemonActivity, stop func()) *http.ServeMux {
 	tasks := activity.tasks
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST "+daemonInventoryRoute, func(w http.ResponseWriter, r *http.Request) {
+		var prefix string
+		if !readDaemonBody(w, r, &prefix) {
+			return
+		}
+		_ = json.MarshalWrite(w, activity.liveInventory(prefix))
+	})
 	mux.HandleFunc("POST "+daemonSnapshotRoute, func(w http.ResponseWriter, r *http.Request) {
 		_ = json.MarshalWrite(w, tasks.adminSnapshot(record))
 	})

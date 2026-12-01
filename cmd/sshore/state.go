@@ -55,8 +55,8 @@ func writeStateFile(path string, data []byte) error {
 
 // Inside the daemon and on deployed hosts the state directory is already known.
 func fixedStateRoot() string {
-	if hub := accountActivity.Load(); hub != nil && hub.root != "" {
-		return hub.root
+	if hub := accountActivity.Load(); hub != nil && hub.record.Directory != "" {
+		return hub.record.Directory
 	}
 	return deployedStateRoot()
 }
@@ -65,27 +65,27 @@ func statePath(name string) (string, error) {
 	if root := fixedStateRoot(); root != "" {
 		return filepath.Join(root, name), nil
 	}
-	root, _, err := accountDatabaseLocation(time.Second)
+	root, _, err := accountState(time.Second)
 	if err != nil {
 		return "", err
 	}
 	return filepath.Join(root, name), nil
 }
 
-// Resolve the directory and the live bucket generation from one ownership probe.
-func accountDatabaseLocation(wait time.Duration) (root, instance string, err error) {
+// Resolve the state directory and live daemon from one ownership probe.
+func accountState(wait time.Duration) (string, localShellRecord, error) {
 	if daemon := accountActivity.Load(); daemon != nil {
-		return daemon.root, daemon.instance, nil
+		return daemon.record.Directory, daemon.record, nil
 	}
 	record, err := daemonRecordWithin(wait)
 	if err != nil && !os.IsNotExist(err) {
-		return "", "", err
+		return "", localShellRecord{}, err
 	}
 	if root := deployedStateRoot(); root != "" {
-		return root, record.UID, nil
+		return root, record, nil
 	}
-	root, err = configuredStateRoot(record)
-	return root, record.UID, err
+	root, err := configuredStateRoot(record)
+	return root, record, err
 }
 
 func configuredStateRoot(record localShellRecord) (string, error) {

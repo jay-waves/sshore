@@ -1,9 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
-	json "encoding/json/v2"
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -50,7 +50,7 @@ func (r resourceView) kindAndName() (string, string) {
 }
 
 type shellView struct {
-	Hosted     bool      `json:"-"`
+	Hosted     bool      `json:"hosted,omitempty"`
 	HostInfo   hostInfo  `json:"host_info,omitzero"`
 	SourceHost string    `json:"source_host,omitempty"`
 	Owner      string    `json:"owner,omitempty"`
@@ -139,197 +139,82 @@ func (inv inventory) incompleteError() error {
 	return nil
 }
 
-var liveTasksBucket = []byte("live-task-rows")
-
-// Only the daemon holding the account lock can start a generation.
-func (a *daemonActivity) startInventory() error {
-	return historyTransaction(a.root, true, func(tx *bolt.Tx) error {
-		if tx.Bucket(liveTasksBucket) != nil {
-			if err := tx.DeleteBucket(liveTasksBucket); err != nil {
-				return err
-			}
-		}
-		bucket, err := tx.CreateBucket(liveTasksBucket)
-		if err != nil {
-			return err
-		}
-		return bucket.Put([]byte("instance"), []byte(a.instance))
-	})
-}
-
-// Serialize projection and commit so delayed notifications always read the latest state.
-func (a *daemonActivity) publishRows(keys ...string) {
-	a.inventoryMu.Lock()
-	defer a.inventoryMu.Unlock()
-	if a.inventoryClosed {
-		return
-	}
-	if a.pendingRows == nil {
-		a.pendingRows = make(map[string]struct{}, len(keys))
-	}
-	for _, key := range keys {
-		a.pendingRows[key] = struct{}{}
-	}
-	if len(a.pendingRows) == 0 {
-		return
-	}
-	rows := make(map[string]any, len(a.pendingRows))
-	for key := range a.pendingRows {
-		rows[key] = a.currentRow(key)
-	}
-	err := historyTransaction(a.root, true, func(tx *bolt.Tx) error {
-		bucket := tx.Bucket(liveTasksBucket)
-		if bucket == nil {
-			return bolt.ErrBucketNotFound
-		}
-		for key, row := range rows {
-			if row == nil {
-				if err := bucket.Delete([]byte(key)); err != nil {
-					return err
-				}
-				continue
-			}
-			data, err := json.Marshal(row)
-			if err != nil {
-				return err
-			}
-			if err := bucket.Put([]byte(key), data); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err == nil {
-		a.pendingRows = nil
-		if a.inventoryRetry != nil {
-			a.inventoryRetry.Stop()
-			a.inventoryRetry = nil
-		}
-	} else if a.inventoryRetry == nil {
-		fmt.Fprintf(a.tasks.log, "publish task inventory: %v\n", err)
-		a.inventoryRetry = time.AfterFunc(time.Second, func() { a.publishRows() })
-	} else {
-		a.inventoryRetry.Reset(time.Second)
-	}
-}
-
 type liveTaskRow struct {
-	Shell    *shellView    `json:"shell,omitempty"`
-	Hosted   bool          `json:"hosted,omitempty"`
-	Resource *resourceView `json:"resource,omitempty"`
+	shell    *shellView
+	resource *resourceView
 }
 
-// Resolve each key again on retry: a lease can close or a task can be replaced.
-func (a *daemonActivity) currentRow(key string) any {
-	if key == "host" {
-		return a.inventoryHost
-	}
-	if peer, ok := strings.CutPrefix(key, "peer/"); ok {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		var newest *activityLease
-		for l := range a.leases {
-			if l.peer != nil && l.peer.Key == peer && (newest == nil || l.order > newest.order) {
-				newest = l
+// Serialize producers so delayed task notifications cannot overwrite a newer
+// view. Readers only hold rowsMu while copying completed rows.
+func (s *daemonTasks) inventoryChanged(ids ...string) {
+	s.inventoryMu.Lock()
+	defer s.inventoryMu.Unlock()
+	rows := make([]liveTaskRow, len(ids))
+	for i, id := range ids {
+		switch task := s.lookup(id).(type) {
+		case *shellTask:
+			view := task.snapshot()
+			if view.State != taskExited {
+				view.Hosted = task.hosted
+				rows[i].shell = &view
 			}
-		}
-		if newest == nil {
-			return nil
-		}
-		p := newest.peer
-		return peerView{Manager: p.Manager, UID: p.UID, ID: p.ID, Detail: p.Detail}
-	}
-	switch t := a.tasks.lookup(key).(type) {
-	case *shellTask:
-		view := t.snapshot()
-		if view.State != taskExited {
-			return liveTaskRow{Shell: &view, Hosted: t.hosted}
-
-		}
-	case *daemonResourceTask:
-		t.mu.Lock()
-		defer t.mu.Unlock()
-		if !t.expired() {
-			view := viewRecord(t.record)
-			return liveTaskRow{Resource: &view}
+		case *daemonResourceTask:
+			task.mu.Lock()
+			if !task.expired() {
+				view := viewRecord(task.record)
+				rows[i].resource = &view
+			}
+			task.mu.Unlock()
 		}
 	}
-	return nil
-}
-
-func (a *daemonActivity) closeInventory() {
-	a.inventoryMu.Lock()
-	defer a.inventoryMu.Unlock()
-	a.inventoryClosed = true
-	if a.inventoryRetry != nil {
-		a.inventoryRetry.Stop()
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	if s.rows == nil {
+		s.rows = make(map[string]liveTaskRow)
+	}
+	for i, row := range rows {
+		if row.shell == nil && row.resource == nil {
+			delete(s.rows, ids[i])
+		} else {
+			s.rows[ids[i]] = row
+		}
 	}
 }
 
-func appendLiveRow[T any](rows *[]T, data []byte) error {
-	var row T
-	if err := json.Unmarshal(data, &row); err != nil {
-		return err
-	}
-	*rows = append(*rows, row)
-	return nil
-}
-
-func currentLiveBucket(tx *bolt.Tx, instance string) *bolt.Bucket {
-	bucket := tx.Bucket(liveTasksBucket)
-	if instance == "" || bucket == nil || string(bucket.Get([]byte("instance"))) != instance {
-		return nil
-	}
-	return bucket
-}
-
-func (inv *inventory) readLiveRow(key, data []byte) error {
-	switch {
-	case bytes.Equal(key, []byte("host")):
-		return json.Unmarshal(data, &inv.LocalHost)
-	case bytes.HasPrefix(key, []byte("peer/")):
-		return appendLiveRow(&inv.Peers, data)
-	case validTaskUID(string(key)):
-		var row liveTaskRow
-		if err := json.Unmarshal(data, &row); err != nil {
-			return err
+func (s *daemonTasks) appendLiveTasks(inv *inventory, prefix string) {
+	s.rowsMu.RLock()
+	defer s.rowsMu.RUnlock()
+	for id, row := range s.rows {
+		if !strings.HasPrefix(id, prefix) {
+			continue
 		}
-		switch {
-		case row.Shell != nil:
-			row.Shell.Hosted = row.Hosted
-			inv.Shells = append(inv.Shells, *row.Shell)
-		case row.Resource != nil:
-			inv.Resources = append(inv.Resources, *row.Resource)
-		default:
-			return fmt.Errorf("invalid live task record %s", key)
+		if row.shell != nil {
+			inv.Shells = append(inv.Shells, *row.shell)
+		} else {
+			inv.Resources = append(inv.Resources, *row.resource)
 		}
 	}
-	return nil
 }
 
-func (inv *inventory) readPrefix(bucket *bolt.Bucket, prefix []byte) error {
-	cursor := bucket.Cursor()
-	for key, data := cursor.Seek(prefix); key != nil && bytes.HasPrefix(key, prefix); key, data = cursor.Next() {
-		if err := inv.readLiveRow(key, data); err != nil {
-			return err
-		}
-	}
-	return nil
+func (a *daemonActivity) liveInventory(prefix string) inventory {
+	inv := emptyInventory()
+	inv.LocalHost = a.host.Load()
+	a.tasks.appendLiveTasks(&inv, prefix)
+	inv.Peers = a.peerViews(inv.Peers)
+	return inv
 }
 
-func (inv *inventory) readTaskRows(bucket *bolt.Bucket, id string) error {
-	if bucket == nil {
-		return nil
+// Live rows exist only in the owning daemon. Never start a daemon for a read.
+func readLiveInventory(record localShellRecord, prefix string) (inventory, error) {
+	if a := accountActivity.Load(); a != nil && a.record.UID == record.UID {
+		return a.liveInventory(prefix), nil
 	}
-	if id != "" {
-		return inv.readPrefix(bucket, []byte(id))
+	inv := emptyInventory()
+	if record.UID == "" {
+		return inv, nil
 	}
-	return bucket.ForEach(func(key, data []byte) error {
-		if validTaskUID(string(key)) {
-			return inv.readLiveRow(key, data)
-		}
-		return nil
-	})
+	err := daemonJSONWithTimeout(context.Background(), time.Second, record, daemonInventoryRoute, prefix, &inv)
+	return inv, err
 }
 
 // The setup response advertises only hosted shells owned by the current daemon.
@@ -338,47 +223,33 @@ func readHostedShells() ([]shellView, error) {
 	if err != nil {
 		return nil, err
 	}
-	var rows []shellView
-	err = historyTransaction(record.Directory, false, func(tx *bolt.Tx) error {
-		bucket := currentLiveBucket(tx, record.UID)
-		var inv inventory
-		if err := inv.readTaskRows(bucket, ""); err != nil {
-			return err
-		}
-		for _, shell := range inv.Shells {
-			if shell.Hosted {
-				rows = append(rows, shell)
-			}
-		}
-		return nil
-	})
-	return rows, err
+	inv, err := readLiveInventory(record, "")
+	return slices.DeleteFunc(inv.Shells, func(shell shellView) bool { return !shell.Hosted }), err
 }
 
 func readPublishedInventory() (inventory, error) {
-	root, instance, err := accountDatabaseLocation(0)
+	root, record, err := accountState(0)
 	if err != nil {
 		return emptyInventory(), err
 	}
-	return loadInventory(root, instance)
+	inv, liveErr := readLiveInventory(record, "")
+	inv, historyErr := loadInventory(root, inv)
+	return inv, errors.Join(liveErr, historyErr)
 }
 
-func loadInventory(root, instance string) (inventory, error) {
-	inv := emptyInventory()
-	var observed []participatingShell
-	err := historyTransaction(root, false, func(tx *bolt.Tx) error {
-		if bucket := currentLiveBucket(tx, instance); bucket != nil {
-			if err := bucket.ForEach(inv.readLiveRow); err != nil {
-				return err
-			}
-		}
-		inv.Peers = excludeLocalResourcePeers(inv.Peers, inv.Resources)
-		var err error
-		observed, err = participatingShells(tx)
-		return err
-	})
+func loadInventory(root string, inv inventory) (inventory, error) {
+	inv.Peers = excludeLocalResourcePeers(inv.Peers, inv.Resources)
+	observed, err := accountParticipation(root)
 	if err != nil {
-		return mergeInventory(inv, nil), fmt.Errorf("read task inventory: %w", err)
+		return mergeInventory(inv, nil), fmt.Errorf("read task history: %w", err)
 	}
 	return mergeInventory(inv, observed), nil
+}
+
+func accountParticipation(root string) (rows []participatingShell, err error) {
+	err = historyTransaction(root, false, func(tx *bolt.Tx) error {
+		rows, err = participatingShells(tx)
+		return err
+	})
+	return
 }

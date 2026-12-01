@@ -239,8 +239,7 @@ func runDaemon() (result error) {
 	if err != nil {
 		return err
 	}
-	// A killed daemon can leave its endpoint behind. Withdraw it under the
-	// owner lock before opening the new generation of the account database.
+	// Withdraw a stale endpoint under the owner lock before publishing ours.
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -263,12 +262,7 @@ func runDaemon() (result error) {
 		defer log.Close()
 	}
 	tasks := &daemonTasks{log: log, cgroup: group, cgroupErr: cgroupErr}
-	activity := &daemonActivity{tasks: tasks, root: record.Directory, instance: record.UID}
-	if err := activity.startInventory(); err != nil {
-		return fmt.Errorf("start task inventory: %w", err)
-	}
-	tasks.publishInventory = activity.publishRows
-	defer activity.closeInventory()
+	activity := &daemonActivity{tasks: tasks, record: record}
 	if err = writeStateJSON(path, record); err != nil {
 		return err
 	}
@@ -298,8 +292,8 @@ func runDaemon() (result error) {
 		}
 	}()
 	go func() {
-		activity.inventoryHost = localHostInfo()
-		activity.publishRows("host")
+		host := localHostInfo()
+		activity.host.Store(&host)
 	}()
 	accountActivity.Store(activity)
 	defer accountActivity.Store(nil)
@@ -395,7 +389,14 @@ func serveDaemon(listener net.Listener, record localShellRecord, activity *daemo
 			}
 			active++
 			mu.Unlock()
-			defer func() { mu.Lock(); active--; last = time.Now(); mu.Unlock() }()
+			defer func() {
+				mu.Lock()
+				active--
+				if r.URL.Path != daemonInventoryRoute {
+					last = time.Now()
+				}
+				mu.Unlock()
+			}()
 			mux.ServeHTTP(w, r)
 		}),
 	}

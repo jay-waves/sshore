@@ -2302,6 +2302,38 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		}
 		return id
 	}
+	scenario("live tasks remain visible when the history database is locked", func(t *testing.T, ctx context.Context) {
+		const name = "listed-without-history"
+		id := detachLocalShell(t, ctx, name)
+		t.Cleanup(func() {
+			cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = exec.CommandContext(cleanup, binary, "kill", id).Run()
+		})
+		root := os.Getenv("SSHORE_STATE_DIR")
+		connections := filepath.Join(root, "connections")
+		if err := os.MkdirAll(connections, 0700); err != nil {
+			t.Fatal(err)
+		}
+		lock, err := os.OpenFile(filepath.Join(root, "history.lock"), os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lock.Close()
+		db, err := bolt.Open(filepath.Join(connections, "participation.db"), 0600, &bolt.Options{Timeout: time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		// Another process holds the history database open for writing. The
+		// listing should still show the detached shell owned by the daemon.
+		out, err := exec.CommandContext(ctx, binary, "list").CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 ||
+			!strings.Contains(string(out), name) || !strings.Contains(string(out), "inventory incomplete") {
+			t.Fatalf("expected live task and a history error, got %v\n%s", err, out)
+		}
+	})
 	scenario("shutdown confirmation rejects a replacement task", func(t *testing.T, ctx context.Context) {
 		// Confirmation applies to the tasks in the preview. Reusing a name
 		// between preview and confirmation must leave the replacement alive.

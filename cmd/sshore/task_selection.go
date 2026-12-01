@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	bolt "go.etcd.io/bbolt"
 	"os"
 	"slices"
 	"strings"
@@ -68,28 +67,25 @@ func matchTask(ref string, candidates []selectedTask) (selectedTask, error) {
 	return alias, nil
 }
 
-// Resolve ordinary selectors from bbolt. The account daemon rechecks the full
-// ID when the caller opens a stream or changes a task.
+// Resolve live selectors against the daemon's current inventory. The daemon
+// checks the full ID again when the caller opens a stream or changes a task.
 func queryRegisteredTasks(q taskQuery) ([]selectedTask, error) {
-	root, instance, err := accountDatabaseLocation(time.Second)
-	if err != nil || instance == "" {
-		return nil, err
-	}
-	return q.published(root, instance)
-}
-
-func (q taskQuery) published(root, instance string) ([]selectedTask, error) {
-	var inv inventory
-	err := historyTransaction(root, false, func(tx *bolt.Tx) error {
-		return inv.readTaskRows(currentLiveBucket(tx, instance), q.UID)
-	})
+	_, record, err := accountState(time.Second)
 	if err != nil {
 		return nil, err
 	}
-	return q.selectPublished(inv)
+	return q.readLive(record)
 }
 
-func (q taskQuery) selectPublished(inv inventory) ([]selectedTask, error) {
+func (q taskQuery) readLive(record localShellRecord) ([]selectedTask, error) {
+	inv, err := readLiveInventory(record, q.UID)
+	if err != nil {
+		return nil, err
+	}
+	return q.selectLive(inv)
+}
+
+func (q taskQuery) selectLive(inv inventory) ([]selectedTask, error) {
 	var rows []selectedTask
 	for _, shell := range inv.Shells {
 		switch q.Kind {
@@ -212,86 +208,75 @@ func selectCLITask(parsed cliArguments) (selectedTask, error) {
 }
 
 func publishedCandidates(id string, attach, hostedOnly bool) ([]selectedTask, error) {
-	var candidates []selectedTask
-	root, instance, err := accountDatabaseLocation(time.Second)
+	root, record, err := accountState(time.Second)
 	if err != nil {
 		return nil, err
 	}
-	err = historyTransaction(root, false, func(tx *bolt.Tx) error {
-		inv := emptyInventory()
-		bucket := currentLiveBucket(tx, instance)
-		if err := inv.readTaskRows(bucket, id); err != nil {
-			return err
-		}
-		for _, s := range inv.Shells {
-			if taskHiddenFromInventory(s.State) || hostedOnly && !s.Hosted {
-				continue
-			}
-			t := selectedTask{Kind: "shell", Name: s.Name, Identity: taskKey(s.Instance), Hosted: s.Hosted}
-			if t.Hosted {
-				t.Instance = s.Instance
-			}
-			candidates = append(candidates, t)
-		}
-		if !attach {
-			for _, r := range inv.Resources {
-				kind, name := r.kindAndName()
-				candidates = append(candidates, selectedTask{Kind: kind, Name: name, Identity: r.Identity})
-			}
-		}
-		if validTaskUID(id) && len(candidates) > 0 {
-			return nil
-		}
-		known := make(map[string]bool)
-		for _, t := range candidates {
-			known[t.Identity] = true
-		}
-		observed, err := participatingShells(tx)
-		if err != nil {
-			return err
-		}
-		var advisory []selectedTask
-		for _, s := range observed {
-			id := taskKey(s.Instance)
-			if known[id] {
-				continue
-			}
-			t := selectedTask{Kind: "shell", Name: s.Name, Identity: id, Instance: s.Instance}
-			if route := s.Route; route != nil && s.Owner == "" {
-				t.Connection = &recentConnection{Host: s.Host, Instance: s.Instance, Session: s.Name, Directory: route.Directory, SSH: route.SSH}
-				candidates = append(candidates, t)
-				continue
-			}
-			if attach {
-				t.RemoteHost = s.Host
-			} else {
-				t.Manager = s.Host
-			}
-			advisory = append(advisory, t)
-		}
-		for _, t := range candidates {
-			known[t.Identity] = true
-		}
-		if !attach && id != "" && bucket != nil {
-			if err := inv.readPrefix(bucket, []byte("peer/")); err != nil {
-				return err
-			}
-			for _, p := range inv.Peers {
-				id := taskKey(p.UID)
-				if p.Manager != "" {
-					advisory = append(advisory, selectedTask{Kind: peerKind(p.ID), Identity: id, Manager: p.Manager})
-				}
-			}
-		}
-		for _, t := range advisory {
-			if !known[t.Identity] {
-				candidates = append(candidates, t)
-			}
-		}
-		return nil
-	})
+	inv, err := readLiveInventory(record, id)
 	if err != nil {
 		return nil, err
+	}
+	var candidates []selectedTask
+	for _, s := range inv.Shells {
+		if taskHiddenFromInventory(s.State) || hostedOnly && !s.Hosted {
+			continue
+		}
+		t := selectedTask{Kind: "shell", Name: s.Name, Identity: taskKey(s.Instance), Hosted: s.Hosted}
+		if t.Hosted {
+			t.Instance = s.Instance
+		}
+		candidates = append(candidates, t)
+	}
+	if !attach {
+		for _, r := range inv.Resources {
+			kind, name := r.kindAndName()
+			candidates = append(candidates, selectedTask{Kind: kind, Name: name, Identity: r.Identity})
+		}
+	}
+	if validTaskUID(id) && len(candidates) > 0 {
+		return candidates, nil
+	}
+	observed, err := accountParticipation(root)
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]bool)
+	for _, t := range candidates {
+		known[t.Identity] = true
+	}
+	var advisory []selectedTask
+	for _, s := range observed {
+		id := taskKey(s.Instance)
+		if known[id] {
+			continue
+		}
+		t := selectedTask{Kind: "shell", Name: s.Name, Identity: id, Instance: s.Instance}
+		if route := s.Route; route != nil && s.Owner == "" {
+			t.Connection = &recentConnection{Host: s.Host, Instance: s.Instance, Session: s.Name, Directory: route.Directory, SSH: route.SSH}
+			candidates = append(candidates, t)
+			continue
+		}
+		if attach {
+			t.RemoteHost = s.Host
+		} else {
+			t.Manager = s.Host
+		}
+		advisory = append(advisory, t)
+	}
+	for _, t := range candidates {
+		known[t.Identity] = true
+	}
+	if !attach && id != "" {
+		for _, p := range inv.Peers {
+			if p.Manager != "" {
+				advisory = append(advisory, selectedTask{Kind: peerKind(p.ID), Identity: taskKey(p.UID), Manager: p.Manager})
+			}
+		}
+	}
+	for _, t := range advisory {
+		if !known[t.Identity] {
+			candidates = append(candidates, t)
+		}
 	}
 	return candidates, nil
 }

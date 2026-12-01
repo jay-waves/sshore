@@ -24,20 +24,16 @@ type daemonTask interface {
 var errDaemonDraining = errors.New("daemon is shutting down")
 
 type daemonTasks struct {
-	publishInventory func(...string)
-	log              io.Writer
-	cgroup           string
-	cgroupErr        error
-	sessions         tmux.Manager
-	draining         bool
-	mu               sync.Mutex
-	entries          map[string]daemonTask
-}
-
-func (s *daemonTasks) inventoryChanged(ids ...string) {
-	if s != nil && s.publishInventory != nil {
-		s.publishInventory(ids...)
-	}
+	inventoryMu sync.Mutex
+	rowsMu      sync.RWMutex
+	rows        map[string]liveTaskRow
+	log         io.Writer
+	cgroup      string
+	cgroupErr   error
+	sessions    tmux.Manager
+	draining    bool
+	mu          sync.Mutex
+	entries     map[string]daemonTask
 }
 
 func (s *daemonTasks) newShell(record localShellRecord, env []string, parent *shellTask, hosted bool) (*shellTask, error) {

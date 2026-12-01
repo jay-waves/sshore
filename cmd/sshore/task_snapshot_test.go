@@ -21,29 +21,34 @@ func TestInventoryReadsHistoryWhileShellIsBusy(t *testing.T) {
 		Host: "work", Instance: newTaskUID(), Name: "remembered-shell",
 		State: taskDetached, PID: 42, Attachment: newTaskUID(),
 	}
-	activity := &daemonActivity{tasks: tasks, root: root, instance: newTaskUID()}
-	if err := activity.startInventory(); err != nil {
-		t.Fatal(err)
-	}
+	activity := &daemonActivity{tasks: tasks}
 	if err := historyTransaction(root, true, func(tx *bolt.Tx) error { return observeParticipation(tx, row) }); err != nil {
 		t.Fatal(err)
 	}
 
-	activity.publishRows(shell.record.UID)
-	// Readers use the last published state even while the shell is busy.
+	defer shell.session.Close()
+	// Publishing a changed shell may wait for its frontend. Readers must
+	// still be able to read the completed rows.
 	shell.mu.Lock()
-	defer shell.mu.Unlock()
 	done := make(chan struct{})
+	defer func() { shell.mu.Unlock(); <-done }()
 	go func() {
-		// Shutdown review holds the registry lock while collecting task identity.
-		tasks.adminSnapshot(localShellRecord{})
-		close(done)
+		defer close(done)
+		tasks.inventoryChanged(shell.record.UID)
+	}()
+	type result struct {
+		inventory
+		error
+	}
+	read := make(chan result, 1)
+	go func() {
+		snapshot, err := loadInventory(root, activity.liveInventory(""))
+		read <- result{snapshot, err}
 	}()
 	select {
-	case <-done:
-		snapshot, err := loadInventory(root, activity.instance)
-		if err != nil {
-			t.Fatal(err)
+	case snapshot := <-read:
+		if snapshot.error != nil {
+			t.Fatal(snapshot.error)
 		}
 		if len(snapshot.Shells) != 2 || snapshot.Shells[0].State != taskStarting {
 			t.Fatalf("busy shell missing or mislabeled: %+v", snapshot.Shells)
@@ -54,11 +59,8 @@ func TestInventoryReadsHistoryWhileShellIsBusy(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("inventory blocked on a task")
 	}
-	restarted := &daemonActivity{root: root, instance: newTaskUID()}
-	if err := restarted.startInventory(); err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := loadInventory(root, restarted.instance)
+	restarted := &daemonActivity{tasks: &daemonTasks{}}
+	snapshot, err := loadInventory(root, restarted.liveInventory(""))
 	if err != nil || len(snapshot.Shells) != 1 || !snapshot.Shells[0].Observed || snapshot.Shells[0].Instance != row.Instance {
 		t.Fatalf("expected only the saved remote observation after restart: %+v, %v", snapshot.Shells, err)
 	}
@@ -123,7 +125,7 @@ func TestUnavailableInventoryReportsDatabaseFailure(t *testing.T) {
 	if err := writeStateFile(filepath.Join(dir, "participation.db"), []byte("invalid database")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadInventory(root, newTaskUID()); err == nil {
+	if _, err := loadInventory(root, emptyInventory()); err == nil {
 		t.Fatal("inventory reported success with an invalid database")
 	}
 }

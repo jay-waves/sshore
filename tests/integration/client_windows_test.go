@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/pty"
+	"github.com/jay-waves/sshore/internal/sys"
+	bolt "go.etcd.io/bbolt"
 )
 
 // The frontend runs inside the harness ConPTY's job. Start the real account
@@ -225,10 +227,31 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 
 func TestWindowsInventoryReadPreservesDatabasePermissions(t *testing.T) {
 	ctx, command := windowsClient(t)
+	root := os.Getenv("SSHORE_STATE_DIR")
+	connections := filepath.Join(root, "connections")
+	if err := os.MkdirAll(connections, 0700); err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(root, "history.lock")
+	if err := os.WriteFile(lock, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(connections, "participation.db")
+	history, err := bolt.Open(db, 0600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := history.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{root, connections, lock, db} {
+		if err := sys.EnsurePrivateStatePath(name, name == root || name == connections); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if out, err := command("ls").CombinedOutput(); err != nil {
 		t.Fatalf("read private inventory: %v\n%s", err, out)
 	}
-	db := filepath.Join(os.Getenv("SSHORE_STATE_DIR"), "connections", "participation.db")
 	// An extra read ACE makes this database fail the current-user-only policy.
 	acl := func(args ...string) string {
 		t.Helper()

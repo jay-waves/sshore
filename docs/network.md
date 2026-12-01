@@ -123,8 +123,11 @@ An approved copy uses an authorized file stream for SFTP.
 
 ## Task and account commands
 
-`list` and `pstree` read the local daemon's live registry and last published
-remote observations. Listing does not wait for history writes or SSH responses.
+`list` and `pstree` read the live task view from the local account daemon and
+merge it with the saved observations of remote tasks. Live task updates run
+in memory, so a slow or unavailable history database cannot delay publication.
+Listing never starts a daemon or opens an SSH connection. If either source is
+unavailable, listing shows the rows it could read and reports the failure.
 `detach` updates the active task through its managing daemon. `kill ID` and `kill NAME`
 resolve a known task and contact its managing daemon. `kill HOST --all` uses an
 administrative SSH exchange to preview

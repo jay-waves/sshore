@@ -33,7 +33,7 @@ func openNativeShell(ctx context.Context, ref, identity string) (net.Conn, local
 		if ref == "" {
 			return nil, localShellRecord{}, os.ErrNotExist
 		}
-		matches, err := (taskQuery{Kind: "native", Ref: ref}).published(record.Directory, record.UID)
+		matches, err := (taskQuery{Kind: "native", Ref: ref}).readLive(record)
 		if err != nil {
 			return nil, localShellRecord{}, err
 		}
