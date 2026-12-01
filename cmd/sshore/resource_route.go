@@ -12,19 +12,6 @@ func approvedResourceRequest(session string, pid int, id string, op operation) m
 	return message{Type: "route_resource", Name: session, PID: pid, ApprovalID: id, Operations: []operation{op}}
 }
 
-// Short file transfers can reuse the authenticated attachment path.
-func approvedFileOptions(connection recentConnection, attachment *options) (options, error) {
-	if err := validateRecentConnection(connection); err != nil {
-		return options{}, err
-	}
-	if !validTaskUID(connection.Instance) {
-		return options{}, fmt.Errorf("routed resource requires a live shell route")
-	}
-	o := options{command: "attach", host: connection.Host, session: connection.Session}
-	applyConnectionOptions(&o, connection, attachment)
-	return o, nil
-}
-
 func openIndependentResource(ctx context.Context, connection recentConnection, request message, service *resourceService) (net.Conn, error) {
 	o, err := independentResourceRoute(connection, &request)
 	if err != nil {
@@ -53,8 +40,8 @@ func independentResourceRoute(connection recentConnection, request *message) (op
 		request.ResourceRoute = append(request.ResourceRoute, resourceHop{Parent: root.Parent.Instance, Token: root.RouteToken})
 	}
 	slices.Reverse(request.ResourceRoute)
-	o := routeParentOptions(options{command: "attach", host: root.Host, session: root.Session, instance: root.Instance})
-	applyConnectionOptions(&o, *root, nil)
+	o := options{command: "attach", host: root.Host, session: root.Session, instance: root.Instance}
+	applyConnectionOptions(&o, *root)
 	return o, nil
 }
 
@@ -97,7 +84,7 @@ func openRemoteTaskEndpoint(ctx context.Context, record localShellRecord, dial f
 	if err != nil {
 		return nil, err
 	}
-	return upgradeDaemonConn(ctx, channel, record, "/tasks/"+record.UID+"/open", nil)
+	return upgradeDaemonConn(ctx, channel, record, taskOpenPath(record.UID), nil)
 }
 
 // Either direction ending closes the entire task or resource route.

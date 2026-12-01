@@ -36,12 +36,6 @@ type resourceHop struct {
 	Token  string
 }
 
-type terminalHop struct {
-	Parent string
-	Token  string `json:",omitempty"`
-	Select bool   `json:",omitzero"`
-}
-
 type terminalDisplay struct {
 	Cols  uint16 `json:"cols,omitzero"`
 	Rows  uint16 `json:"rows,omitzero"`
@@ -65,7 +59,6 @@ type message struct {
 	terminalDisplay  `json:",embed"`
 	ConsoleFiles     *consoleFilePayload `json:",embed"`
 	Host             *hostAnnouncement   `json:",embed"`
-	TerminalRoute    []terminalHop       `json:"terminal_route,omitempty"`
 	ResourceRoute    []resourceHop       `json:"resource_route,omitempty"`
 	NativeTargets    bool                `json:"native_targets,omitzero"`
 	RetainedShells   []retainedShell     `json:"retained_shells,omitempty"`

@@ -162,16 +162,12 @@ func (s *shellTask) attachmentOptions(m message) tmux.AttachOptions {
 }
 
 func (s *shellTask) attachmentReady(p *attachment, m message, key string, state tmux.Snapshot) error {
-	instance := state.ID
-	if !s.hosted {
-		instance = ""
-	}
 	machine, _ := localMachineIdentity()
 	if validMachineID(m.MachineID) && machine != m.MachineID && len(m.SourceHost) <= 256 {
 		p.sourceHost = cleanText(m.SourceHost)
 	}
 	return p.controlMessage(message{Type: "ready", SoftwareVersion: version, Owner: taskKey(state.OwnerID),
-		TreeKey: key, MachineID: machine, Pinned: state.Pinned, PinUntil: state.PinUntil, Instance: instance,
+		TreeKey: key, MachineID: machine, Pinned: state.Pinned, PinUntil: state.PinUntil, Instance: state.ID,
 		PID: state.PID, Name: state.Name, Shell: state.Process.Shell, Program: state.Process.ProgramLine != ""})
 }
 

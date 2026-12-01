@@ -150,7 +150,7 @@ func establishAttachment(control attachmentControl, request message, o *options,
 	if err := checkPeerVersion(m.SoftwareVersion, "shell daemon"); err != nil {
 		return message{}, 1, err
 	}
-	if (!o.local || o.hosted) && (!validTaskUID(m.Instance) || o.instance != "" && o.instance != m.Instance) {
+	if !validTaskUID(m.Instance) || o.instance != "" && o.instance != m.Instance {
 		return message{}, 1, fmt.Errorf("shell instance changed; refresh with sshore list")
 	}
 	if err := acceptSessionName(o, m.Name); err != nil {
@@ -168,9 +168,6 @@ func establishAttachment(control attachmentControl, request message, o *options,
 		termui.Log(os.Stderr, "", termui.Warning, "[sshore] Same identity through a new entry point; if this is a clone, reset that host's sshore state.\n")
 	}
 	o.instance = m.Instance
-	if o.reusable != nil {
-		o.reusable.session, o.reusable.instance = o.session, o.instance
-	}
 	return m, 0, nil
 }
 
@@ -485,8 +482,8 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		return streamMessage(control, message{Type: "session_targets", Action: pending.id, Name: ref, NativeTargets: o.local && o.routeParent == nil})
 	}
 	releaseOwnedTransport := func() {
-		if t := o.reusable; t != nil && t.ownsShell {
-			t.ownsShell = false
+		if t := o.reusable; t != nil && t.owner == o.instance {
+			t.owner = ""
 			delete(transports, t)
 			t.close()
 		}
@@ -967,7 +964,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						hint, target := "Reconnect: ", o
 						if m.Owner != "" {
 							hint = "Reconnect from its parent: "
-							target.local = target.local || target.sameHostRoute
+							target.local = target.local || target.routeParent != nil
 							target.routeParent, target.ssh = nil, nil
 						}
 						report("", title, hint+cleanText(reconnectCommand(target)))

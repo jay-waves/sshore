@@ -4,12 +4,10 @@ import (
 	"context"
 	"encoding/hex"
 	json "encoding/json/v2"
-	"errors"
 	"fmt"
 	"github.com/jay-waves/sshore/internal/shell"
 	"io"
 	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -23,46 +21,26 @@ type localShellRecord struct {
 	Name, Address, Token, Version, Directory string
 }
 
-func openNativeShell(ctx context.Context, ref, identity string) (net.Conn, localShellRecord, error) {
+func openNativeShell(ctx context.Context, ref, identity string) (net.Conn, string, error) {
 	record, err := existingDaemonRecord()
 	if err != nil {
-		return nil, localShellRecord{}, err
+		return nil, "", err
 	}
-	if identity == "" {
-		if ref == "" {
-			return nil, localShellRecord{}, os.ErrNotExist
-		}
+	uid := canonicalTaskUID(identity)
+	if identity == "" && ref != "" {
 		matches, err := (taskQuery{Kind: "native", Ref: ref}).readLive(record)
 		if err != nil {
-			return nil, localShellRecord{}, err
+			return nil, "", err
 		}
-		if len(matches) == 0 {
-			return nil, localShellRecord{}, os.ErrNotExist
-		}
-		ref, identity = matches[0].Name, matches[0].Identity
-	}
-	path := "/tasks/native/open?" + url.Values{"ref": {ref}, "identity": {identity}}.Encode()
-	conn, err := dialDaemonStream(ctx, record, time.Now().Add(5*time.Second), path, nil)
-	if err != nil {
-		return nil, localShellRecord{}, err
-	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-	var reply localStartup
-	err = readControlJSON(conn, &reply)
-	if err == nil {
-		switch {
-		case reply.Error != "":
-			err = errors.New(reply.Error)
-		case !validTaskUID(reply.Record.UID):
-			err = os.ErrNotExist
+		if len(matches) != 0 {
+			uid = canonicalTaskUID(matches[0].Identity)
 		}
 	}
-	if err != nil {
-		conn.Close()
-		return nil, localShellRecord{}, err
+	if uid == "" {
+		return nil, "", os.ErrNotExist
 	}
-	return conn, reply.Record, nil
+	conn, err := dialDaemonStream(ctx, record, time.Now().Add(5*time.Second), taskOpenPath(uid)+"?native=1", nil)
+	return conn, uid, err
 }
 
 func readDaemonRecord(path string) (localShellRecord, error) {
@@ -92,7 +70,7 @@ func readDaemonRecord(path string) (localShellRecord, error) {
 // Authenticate before sending any shell commands. Each exchange is bounded;
 // callers clear the deadline only when they take ownership of the connection.
 func dialLocalSessionContext(ctx context.Context, r localShellRecord, deadline time.Time) (net.Conn, error) {
-	return dialDaemonStream(ctx, r, deadline, "/tasks/"+r.UID+"/open", nil)
+	return dialDaemonStream(ctx, r, deadline, taskOpenPath(r.UID), nil)
 }
 func dialDaemonStream(ctx context.Context, r localShellRecord, deadline time.Time, path string, input any) (net.Conn, error) {
 	if err := checkPeerVersion(r.Version, "local shell"); err != nil {
@@ -175,8 +153,8 @@ func (s *shellTask) localAttachmentCommand(p *attachment, m message) error {
 	return nil
 }
 
-func localRequest(ref, identity string, request message) (message, error) {
-	c, _, err := openNativeShell(context.Background(), ref, identity)
+func localRequest(identity string, request message) (message, error) {
+	c, _, err := openNativeShell(context.Background(), "", identity)
 	if err != nil {
 		return message{}, err
 	}

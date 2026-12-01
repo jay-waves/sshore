@@ -120,10 +120,8 @@ func selectApprovedFiles(input reviewPromptReader, r requestRecord) ([]fileCopy,
 func runApprovedFiles(r requestRecord, source options, approvedFiles []fileCopy) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	target, err := approvedFileOptions(r.Connection, &source)
-	if err != nil {
-		return err
-	}
+	target := directShellOptions(source)
+	target.command = "attach"
 	open := func(op operation, name string, size int64) (net.Conn, error) {
 		request := approvedResourceRequest(r.Connection.Session, r.PID, r.ID, op)
 		request.FileName, request.Size = name, size

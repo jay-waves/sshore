@@ -891,14 +891,17 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		run(t, ctx, "go", host, "--", "sh", "-c", "printf 'approved content' > approval-source")
 		declined, approved := filepath.Join(dir, "declined"), filepath.Join(dir, "approved")
 		endpoint := host + ":approval"
+		child := host + ":approval-child"
 		cmd := command(ctx, "sh", host, "--name", strings.TrimPrefix(endpoint, host+":"), "--no-profile")
 		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 			wait("Connected " + endpoint)
+			send("sshore sh --name approval-child --no-profile\n")
+			wait("Connected " + child)
 			send("sshore cp :approval-source ::" + declined + "\n")
 			wait("Approve this request? [y/N]", true)
 			send("\r")
 			wait("approval cancelled")
-			wait("Connected " + endpoint)
+			wait("Connected " + child)
 			if _, err := os.Stat(declined); !os.IsNotExist(err) {
 				t.Fatalf("declined copy created the destination: %v", err)
 			}
@@ -909,8 +912,10 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			wait(approved, true)
 			send("\r")
 			wait("Saved " + approved)
-			wait("Connected " + endpoint)
+			wait("Connected " + child)
 			requireFile(t, approved, "approved content")
+			send("exit\n")
+			wait("Connected " + endpoint)
 			send("exit\n")
 			wait("Exited " + endpoint)
 		})
@@ -1040,12 +1045,16 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			wait("Connected :approval-parent")
 			send("sshore sh " + host + " --name approval-return --no-profile --ssh -F " + quote(config) + "\n")
 			wait("Connected " + endpoint)
+			send("sshore sh --name approval-mount-child --no-profile\n")
+			wait("Connected " + host + ":approval-mount-child")
 			send("printf '%s\\n' \"$$\" > approval-lifecycle/shell.pid && sshore mount :approval-lifecycle :: --read-only\n")
 			wait("Approve this request? [y/N]", true)
 			send("y\r")
 			wait("Mountpoint (Enter on a blank line to auto-assign):", true)
 			send(point + "\r")
 			wait("Started mount/")
+			wait("Connected " + host + ":approval-mount-child")
+			send("exit\n")
 			wait("Connected " + endpoint)
 			prompt := "Local target port (Enter to approve, Ctrl-C to cancel):"
 			send("sshore fwd :" + port + " ::\n")
@@ -2026,7 +2035,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			send("exit\n")
 		})
 	})
-	scenario("hosted shell uses explicit local selectors on its own daemon", func(t *testing.T, ctx context.Context) {
+	scenario("same host switches reuse task endpoints and preserve parent ownership", func(t *testing.T, ctx context.Context) {
 		root := host + ":scoped-root"
 		cleanRemote(t, root)
 		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", strings.TrimPrefix(root, host+":"), "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
@@ -2041,12 +2050,23 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			wait("HANDOFF_status=1")
 			send("exit\n")
 			wait("Connected " + host + ":scoped-child")
+			send("printf 'CHILD_%s=%s\\n' id \"$SSHORE_SOCKET\"\n")
+			_, uid, _ := strings.Cut(strings.TrimSpace(ansi.Strip(wait("CHILD_id="))), "CHILD_id=")
+			if len(uid) != 32 {
+				t.Fatalf("expected child task ID, got %q", uid)
+			}
 			send("export SSHORE_SCOPE_TEST=retained; printf 'SCOPE_%s=%s\\n' state \"$SSHORE_SCOPE_TEST\"\n")
 			wait("SCOPE_state=retained")
 			send("sshore d 3m\n")
 			wait("Connected " + root)
 			if tree := remoteCLI(t, ctx, "ps"); !strings.HasPrefix(tree, "local\n") || !strings.Contains(tree, " (scoped-root)  R") || !strings.Contains(tree, " (scoped-child)  T") {
 				t.Fatalf("hosted tree lost its local root or detached child:\n%s", tree)
+			}
+			// Knowing the full task ID on the same account does not grant
+			// the parent's reserved terminal.
+			out, err := runTerminal(t, ctx, command(ctx, "attach", uid), func(func(string), terminalWait) {})
+			if err == nil || !strings.Contains(string(out), "from its parent") {
+				t.Fatalf("independent client could enter the child: %v\n%s", err, out)
 			}
 			send("sshore a scoped-child\n")
 			wait("Connected " + host + ":scoped-child")

@@ -9,7 +9,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"github.com/jay-waves/sshore/internal/shell"
@@ -21,72 +20,12 @@ import (
 type shellRoute struct {
 	target       *shellTask
 	drain        context.Context
-	streams      sync.WaitGroup
 	confirmation *shellRouteConfirmation // consumed once under the shell lock
 }
 
 type shellRouteConfirmation struct {
 	token  string
 	result chan error
-}
-
-// Open an authenticated task endpoint within the scope of the parent capability.
-func (s *shellTask) connectShellRoute(c net.Conn, request message) {
-	fail := func() {
-		_ = writeMessage(c, message{Type: "error", SoftwareVersion: version, Error: "shell route is unavailable"})
-	}
-	if checkPeerVersion(request.SoftwareVersion, "client") != nil || !validTaskUID(request.Instance) ||
-		len(request.TerminalRoute) == 0 || len(request.TerminalRoute) > maxConnectionHops {
-		fail()
-		return
-	}
-	target := s
-	for i, hop := range request.TerminalRoute {
-		if hop.Parent != target.record.UID || s.registry.shell(hop.Parent) != target || hop.Token == "" && !hop.Select {
-			fail()
-			return
-		}
-		select {
-		case <-target.session.Done():
-			fail()
-			return
-		default:
-		}
-		if hop.Token != "" {
-			target.mu.Lock()
-			route := target.shellRoutes[hop.Token]
-			if route != nil {
-				route.streams.Add(1)
-			}
-			target.mu.Unlock()
-			if route == nil {
-				fail()
-				return
-			}
-			defer route.streams.Done()
-			stop := context.AfterFunc(route.drain, func() { c.Close() })
-			defer stop()
-			target = route.target
-		}
-		next := request.Instance
-		if i+1 < len(request.TerminalRoute) {
-			next = request.TerminalRoute[i+1].Parent
-		}
-		if hop.Select {
-			if target.session.Snapshot().PID == 0 {
-				fail()
-				return
-			}
-			target = s.registry.shell(next)
-		}
-		if target == nil || !target.hosted || target.record.UID != next || s.registry.shell(next) != target {
-			fail()
-			return
-		}
-	}
-	if writeMessage(c, message{Type: "route_connected", SoftwareVersion: version, Instance: request.Instance}) == nil {
-		serveTaskCommand(c, target.serveTask)
-	}
 }
 
 func (s *shellTask) requestShellRoute(c net.Conn, request message) {
@@ -164,7 +103,6 @@ func (s *shellTask) serveShellRoute(launcher net.Conn, parent *attachment, confi
 		s.mu.Unlock()
 		if cancel != nil {
 			cancel()
-			route.streams.Wait()
 		}
 	}()
 	if launcher != nil {
@@ -322,8 +260,6 @@ func (s *shellTask) serveHostedIngress(c net.Conn, first message) error {
 		s.confirmShellRoute(c, first)
 	case "shell_route_request":
 		s.requestShellRoute(c, first)
-	case "shell_route_connect":
-		s.connectShellRoute(c, first)
 	default:
 		return writeMessage(c, message{Type: "fatal", Error: "unsupported connection; update sshore on both computers"})
 	}

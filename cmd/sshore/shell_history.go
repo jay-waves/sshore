@@ -76,7 +76,6 @@ func rememberShellExit(o options) error {
 
 type recentConnection struct {
 	Hosted                   bool              `json:",omitempty"`
-	RouteTarget              bool              `json:",omitempty"`
 	Parent                   *recentConnection `json:",omitempty"`
 	RouteToken               string            `json:",omitempty"`
 	Instance                 string            `json:",omitempty"`
@@ -101,7 +100,7 @@ func validateRecentConnection(r recentConnection) error {
 			if len(token) != 64 || strings.Trim(token, "0123456789abcdef") != "" || hop.Instance == "" || hop.Parent.Instance == "" {
 				return fmt.Errorf("invalid saved shell route")
 			}
-		} else if hop.RouteToken != "" || hop.RouteTarget {
+		} else if hop.RouteToken != "" {
 			return fmt.Errorf("shell route parent missing")
 		}
 		if validSSHDestination(hop.Host) != nil || validSession(hop.Session) != nil {

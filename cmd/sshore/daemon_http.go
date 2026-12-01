@@ -25,6 +25,8 @@ const (
 	daemonInventoryRoute = "/tasks/inventory"
 )
 
+func taskOpenPath(uid string) string { return "/tasks/" + uid + "/open" }
+
 func daemonRequest(ctx context.Context, record localShellRecord, path string, input any) (*http.Request, error) {
 	var body bytes.Buffer
 	if input != nil {
@@ -205,7 +207,6 @@ func daemonRoutes(record localShellRecord, activity *daemonActivity, stop func()
 	mux.HandleFunc("POST /resources/for-host", tasks.serveResourcesForHost)
 	mux.HandleFunc("POST /resources/stop-confirmed", tasks.serveConfirmedResourceStops)
 	mux.HandleFunc("POST /tasks/stop", tasks.serveTaskStop)
-	mux.HandleFunc("POST /tasks/native/open", tasks.openNative)
 	mux.HandleFunc("POST /tasks/{id}/open", tasks.open)
 	mux.HandleFunc("POST /leases", func(w http.ResponseWriter, r *http.Request) {
 		var req leaseRequest

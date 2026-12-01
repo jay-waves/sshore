@@ -169,29 +169,11 @@ func (s *daemonTasks) open(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	task := s.shell(id)
-	if task == nil {
+	if task == nil || r.URL.Query().Get("native") == "1" && task.hosted {
 		http.Error(w, "task no longer exists", 404)
 		return
 	}
 	serveDaemonStream(w, r, func(c net.Conn) { serveTaskCommand(c, task.serveTask) })
-}
-
-func (s *daemonTasks) openNative(w http.ResponseWriter, r *http.Request) {
-	if r.ContentLength != 0 {
-		http.Error(w, "task stream upgrade requires an empty request body", http.StatusBadRequest)
-		return
-	}
-	query := r.URL.Query()
-	task, record, err := s.findNativeShell(query.Get("ref"), query.Get("identity"))
-	reply := localStartup{Record: record}
-	if err != nil {
-		reply.Error = err.Error()
-	}
-	serveDaemonStream(w, r, func(c net.Conn) {
-		if err := writeControlJSON(c, reply); err == nil && task != nil {
-			serveTaskCommand(c, task.serveTask)
-		}
-	})
 }
 
 func serveTaskCommand(c net.Conn, serve func(net.Conn, message) error) {
@@ -201,18 +183,6 @@ func serveTaskCommand(c net.Conn, serve func(net.Conn, message) error) {
 	}
 	_ = c.SetDeadline(time.Time{})
 	_ = serve(c, m)
-}
-
-func (s *daemonTasks) findNativeShell(ref, identity string) (*shellTask, localShellRecord, error) {
-	task := s.shell(canonicalTaskUID(identity))
-	if task == nil || task.hosted {
-		return nil, localShellRecord{}, nil
-	}
-	record := task.record
-	if record.identity() != identity || ref != "" && ref != record.Name && ref != record.UID {
-		return nil, localShellRecord{}, fmt.Errorf("local task changed; refresh with sshore list")
-	}
-	return task, record, nil
 }
 
 type resourceMutation struct {

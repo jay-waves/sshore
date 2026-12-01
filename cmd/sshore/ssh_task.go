@@ -94,14 +94,17 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 			_ = reconcileParticipatingShells(host, info, shells, since)
 		}
 	}()
-	open := func(ctx context.Context) (net.Conn, error) {
+	o.instance = record.UID
+	open := func(ctx context.Context, uid string) (net.Conn, error) {
+		task := record
+		task.UID = uid
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		return openRemoteTaskEndpoint(ctx, record, pipes.DialTCP)
+		return openRemoteTaskEndpoint(ctx, task, pipes.DialTCP)
 	}
 	closeTask := closeSSH
 	if mode == "new" {
-		stop, done, err := claimShellOwner(lifetime, func() (net.Conn, error) { return open(ctx) }, record.UID, true)
+		stop, done, err := claimShellOwner(lifetime, func() (net.Conn, error) { return open(ctx, record.UID) }, record.UID, true)
 		if err != nil {
 			closeSSH()
 			return nil, err

@@ -20,9 +20,11 @@ deploys a server from a release archive.
 | `ping` | An authenticated SSH connection for connection timing and echo probes. | Echo batches reuse one exec channel. |
 | `copy-id` | An SSH exec operation against the selected account. | The command uses SSH authentication to install the selected public key. |
 
-Each SSH control or terminal channel has its own flow-control window. Same-host session switches reuse the SSH transport. Each child stream sends its parent grants
-in one request. The daemon checks the chain and delivers the stream to the selected task. A connection started inside another shell uses that machine's client,
-SSH configuration and credentials. The outer session stays attached throughout.
+Each SSH control or terminal channel has its own flow-control window. Same-host switches reuse
+the authenticated SSH connection and open the same daemon endpoint by full task ID as ordinary
+attachments. The terminal tree validates the parent's reservation when the target attaches.
+A connection started inside another shell uses that machine's client, SSH configuration and
+credentials. The outer session stays attached throughout.
 
 The daemon owns each registered mount or forward worker through its control pipe. Closing the
 pipe or sending SIGTERM to the worker requests shutdown. A forward cancels its current connection

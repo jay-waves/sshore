@@ -201,7 +201,7 @@ func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
 		switch {
 		case target.Connection != nil:
 			o.host, o.session, o.local = target.Connection.Host, target.Instance, false
-			applyConnectionOptions(&o, *target.Connection, nil)
+			applyConnectionOptions(&o, *target.Connection)
 		case target.RemoteHost != "":
 			o.host, o.session, o.local = target.RemoteHost, target.Instance, false
 		default:
@@ -230,8 +230,6 @@ type options struct {
 	fromTree         string
 	recovering       bool
 	reusable         *clientTransport
-	routeTarget      bool
-	sameHostRoute    bool
 	handoffDone      func(context.Context, error) error
 	routeParent      *options
 	routeToken       string

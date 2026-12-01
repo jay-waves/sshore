@@ -55,16 +55,15 @@ func (c *clientStream) Close() error {
 type clientTransports map[*clientTransport]bool
 
 type clientTransport struct {
-	treeKey           string
-	open              func(context.Context) (net.Conn, error)
-	close             func()
-	ownsShell         bool
-	session, instance string
+	treeKey string
+	open    func(context.Context, string) (net.Conn, error)
+	close   func()
+	owner   string
 }
 
 func (ts clientTransports) releaseUnreferenced(keepShells bool) {
 	for t, keep := range ts {
-		if keep || keepShells && t.ownsShell {
+		if keep || keepShells && t.owner != "" {
 			ts[t] = false
 			continue
 		}
@@ -84,8 +83,8 @@ func (ts clientTransports) retainRoute(o *options) {
 		}
 	}
 }
-func (ts clientTransports) openTaskStream(ctx context.Context, o *options, open func(context.Context) (net.Conn, error), closeTask func()) (net.Conn, error) {
-	stream, err := open(ctx)
+func (ts clientTransports) openTaskStream(ctx context.Context, o *options, open func(context.Context, string) (net.Conn, error), closeTask func()) (net.Conn, error) {
+	stream, err := open(ctx, o.instance)
 	if err != nil {
 		closeTask()
 		return nil, err
@@ -93,14 +92,17 @@ func (ts clientTransports) openTaskStream(ctx context.Context, o *options, open 
 	if ts == nil {
 		return ownClientTransport(ctx, stream, closeTask), nil
 	}
-	t := &clientTransport{open: open, close: closeTask, ownsShell: o.command == "sh" && o.parent == "", session: o.session, instance: o.instance}
+	t := &clientTransport{open: open, close: closeTask}
+	if o.command == "sh" && o.parent == "" {
+		t.owner = o.instance
+	}
 	o.reusable = t
 	ts[t] = false
 	return ownClientTransport(ctx, stream, nil), nil
 }
 
-func openReusableTransport(ctx context.Context, connection *clientTransport) (net.Conn, error) {
-	c, err := connection.open(ctx)
+func openReusableTransport(ctx context.Context, connection *clientTransport, uid string) (net.Conn, error) {
+	c, err := connection.open(ctx, uid)
 	if err != nil {
 		return nil, err
 	}
@@ -110,12 +112,8 @@ func openReusableTransport(ctx context.Context, connection *clientTransport) (ne
 // The returned stream owns its cleanup. Reused attachments release only their
 // own stream. A retained daemon lease can open another stream without reauthenticating.
 func openTerminalEndpoint(ctx context.Context, o options) (stream net.Conn, token string, err error) {
-	if o.reusable != nil {
-		stream, err = openReusableTransport(ctx, o.reusable)
-	} else {
-		o.command = "attach"
-		stream, err = openClientTransportContext(ctx, &o, nil)
-	}
+	o.command = "attach"
+	stream, err = openClientTransportContext(ctx, &o, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -175,15 +173,9 @@ func openClientTransportContext(ctx context.Context, o *options, transports clie
 			err = ctx.Err()
 		}
 	}()
-	if o.reusable != nil && o.command == "attach" &&
-		(o.instance != "" && o.instance == o.reusable.instance || o.instance == "" && o.session == o.reusable.session) {
+	if o.reusable != nil {
 		warnUnusedRouteForwarding(o)
-		return openReusableTransport(ctx, o.reusable)
-	}
-	o.reusable = nil
-	if o.routeParent != nil {
-		warnUnusedRouteForwarding(o)
-		return openSessionRoute(ctx, o, transports)
+		return openReusableTransport(ctx, o.reusable, o.instance)
 	}
 	if o.local {
 		if o.hosted {
@@ -194,48 +186,51 @@ func openClientTransportContext(ctx context.Context, o *options, transports clie
 			_ = c.SetDeadline(time.Time{})
 			return ownClientTransport(ctx, c, nil), nil
 		}
-		var c net.Conn
-		var r localShellRecord
-		var err error
-		if o.command == "sh" {
-			r, err = startLocalSessionContext(ctx, *o)
-			if err == nil {
-				if o.taskIdentity != "" && o.taskIdentity != r.identity() {
-					return nil, fmt.Errorf("local task changed; refresh with sshore list")
-				}
-				open := func(ctx context.Context) (net.Conn, error) {
-					c, err := dialLocalSessionContext(ctx, r, time.Now().Add(5*time.Second))
-					if err == nil {
-						_ = c.SetDeadline(time.Time{})
-					}
-					return c, err
-				}
-				o.taskIdentity, o.session = r.identity(), r.Name
-				if o.parent == "" {
-					stop, _, err := claimShellOwner(context.Background(), func() (net.Conn, error) { return open(ctx) }, r.UID, false)
-					if err != nil {
-						return nil, err
-					}
-					return transports.openTaskStream(ctx, o, open, stop)
-				}
-				c, err = open(ctx)
-			}
-		} else {
-			ref := o.session
-			if canonicalTaskUID(o.taskIdentity) != "" {
-				ref = ""
-			}
-			c, r, err = openNativeShell(ctx, ref, o.taskIdentity)
-		}
+		return openLocalTask(ctx, o, transports)
+	}
+	return openRemoteShellTransport(ctx, o, transports, nil)
+}
+
+func openLocalTask(ctx context.Context, o *options, transports clientTransports) (net.Conn, error) {
+	if o.command != "sh" {
+		c, uid, err := openNativeShell(ctx, o.session, o.taskIdentity)
 		if err != nil {
 			return nil, err
 		}
-		o.taskIdentity = r.identity()
-		o.session = r.Name
+		o.taskIdentity, o.instance = taskKey(uid), uid
 		_ = c.SetDeadline(time.Time{})
 		return ownClientTransport(ctx, c, nil), nil
 	}
-	return openRemoteShellTransport(ctx, o, transports, nil)
+
+	record, err := startLocalSessionContext(ctx, *o)
+	if err != nil {
+		return nil, err
+	}
+	if o.taskIdentity != "" && o.taskIdentity != record.identity() {
+		return nil, fmt.Errorf("local task changed; refresh with sshore list")
+	}
+	o.taskIdentity, o.session, o.instance = record.identity(), record.Name, record.UID
+	open := func(ctx context.Context, uid string) (net.Conn, error) {
+		task := record
+		task.UID = uid
+		c, err := dialLocalSessionContext(ctx, task, time.Now().Add(5*time.Second))
+		if err == nil {
+			_ = c.SetDeadline(time.Time{})
+		}
+		return c, err
+	}
+	if o.parent != "" {
+		c, err := open(ctx, record.UID)
+		if err != nil {
+			return nil, err
+		}
+		return ownClientTransport(ctx, c, nil), nil
+	}
+	stop, _, err := claimShellOwner(context.Background(), func() (net.Conn, error) { return open(ctx, record.UID) }, record.UID, false)
+	if err != nil {
+		return nil, err
+	}
+	return transports.openTaskStream(ctx, o, open, stop)
 }
 
 type sessionSwitch struct {
@@ -409,7 +404,7 @@ func applyRecentConnection(o *options) error {
 		// The history supplies only transport configuration. The authenticated
 		// target resolves the supplied selector and confirms the actual instance.
 		r.Instance = ""
-		applyConnectionOptions(o, *r, nil)
+		applyConnectionOptions(o, *r)
 		return nil
 	}
 	if o.host == "" {
@@ -455,11 +450,11 @@ func connectionFromOptions(o options) (recentConnection, error) {
 			directory = cwd
 		}
 		*dst = recentConnection{
-			Hosted: src.hosted, Directory: directory, Host: src.host, Session: src.session,
+			Hosted: src.hosted && src.routeParent == nil, Directory: directory, Host: src.host, Session: src.session,
 			SSH: ssh, Instance: src.instance,
 		}
 		if src.routeParent != nil {
-			dst.Parent, dst.RouteToken, dst.RouteTarget = new(recentConnection), src.routeToken, src.routeTarget
+			dst.Parent, dst.RouteToken = new(recentConnection), src.routeToken
 		}
 		dst = dst.Parent
 	}
@@ -471,39 +466,25 @@ func connectionFromOptions(o options) (recentConnection, error) {
 	return record, nil
 }
 
-func applyConnectionOptions(o *options, r recentConnection, attachment *options) {
-	for hop := &r; ; hop = hop.Parent {
-		if attachment != nil {
-			o.reusable = attachment.reusable
-			attachment = attachment.routeParent
-		}
-		if hop.Hosted {
-			o.local, o.hosted = true, true
-			o.taskIdentity = "task:" + hop.Instance
-		}
-		if o.instance == "" && (o.session == "" || o.session == hop.Session) {
-			o.instance = hop.Instance
-		}
-		diagnostics := transportio.DiagnosticOptions(o.ssh)
-		ssh := hop.SSH
-		if len(diagnostics) != 0 {
-			ssh = transportio.WithoutDiagnostics(ssh)
-		}
-		if o.portOverrideOnly {
-			o.ssh = transportio.AppendWithoutPort(o.ssh, ssh)
-			o.sshDirectory = hop.Directory
-			o.portOverrideOnly = false
-		} else if len(transportio.RouteArgs(o.ssh)) == 0 {
-			o.ssh = append(o.ssh, ssh...)
-			o.sshDirectory = hop.Directory
-		}
-		parent := hop.Parent
-		if parent == nil {
-			return
-		}
-		o.routeParent = &options{command: "attach", host: parent.Host, session: parent.Session, ssh: diagnostics}
-		o.routeToken, o.routeTarget = hop.RouteToken, hop.RouteTarget
-		o = o.routeParent
+func applyConnectionOptions(o *options, r recentConnection) {
+	if r.Hosted {
+		o.local, o.hosted = true, true
+		o.taskIdentity = taskKey(r.Instance)
+	}
+	if o.instance == "" && (o.session == "" || o.session == r.Session) {
+		o.instance = r.Instance
+	}
+	ssh := r.SSH
+	if len(transportio.DiagnosticOptions(o.ssh)) != 0 {
+		ssh = transportio.WithoutDiagnostics(ssh)
+	}
+	if o.portOverrideOnly {
+		o.ssh = transportio.AppendWithoutPort(o.ssh, ssh)
+		o.sshDirectory = r.Directory
+		o.portOverrideOnly = false
+	} else if len(transportio.RouteArgs(o.ssh)) == 0 {
+		o.ssh = append(o.ssh, ssh...)
+		o.sshDirectory = r.Directory
 	}
 }
 
@@ -537,64 +518,13 @@ func rememberRemoteAttachment(tx *bolt.Tx, o options, row participatingShell) er
 }
 
 func directShellOptions(o options) options {
-	// A same-host child can be reached directly even after its parent exits.
-	hop := &o
-	for hop.sameHostRoute && hop.routeParent != nil {
-		hop = hop.routeParent
-	}
-	if hop != &o && hop.routeParent == nil {
-		if hop.local {
-			o.local, o.hosted, o.taskIdentity = true, true, taskKey(o.instance)
-		}
-		o.routeParent, o.routeToken, o.routeTarget = nil, "", false
-		o.ssh, o.sshDirectory = hop.ssh, hop.sshDirectory
-	}
-	return o
-}
-
-func routeParentOptions(parent options) options {
-	parent.command = "attach"
-	// The remote entry point accepts immutable task UIDs, so a changed label cannot sever
-	// an otherwise live child route. This transport never attaches a terminal.
-	if validTaskUID(parent.instance) {
-		parent.session = parent.instance
-	}
-	return parent
-}
-
-func openSessionRoute(ctx context.Context, o *options, transports clientTransports) (_ net.Conn, err error) {
-	request := message{Type: "shell_route_connect", Instance: o.instance}
-	root := o
+	root := &o
 	for root.routeParent != nil {
-		if len(request.TerminalRoute) >= maxConnectionHops {
-			return nil, fmt.Errorf("too many connection hops")
-		}
-		parent := root.routeParent
-		request.TerminalRoute = append(request.TerminalRoute, terminalHop{Parent: parent.instance, Token: root.routeToken, Select: root.routeTarget})
-		root = parent
+		root = root.routeParent
 	}
-	slices.Reverse(request.TerminalRoute)
-	endpoint := routeParentOptions(*root)
-	c, err := openClientTransportContext(ctx, &endpoint, transports)
-	if err != nil {
-		return nil, err
-	}
-	reply, err := exchangeRouteRequest(c, request)
-	if err == nil {
-		err = reply.peerError("shell route")
-	}
-	if err == nil && (reply.Type != "route_connected" || reply.Instance != o.instance) {
-		err = fmt.Errorf("invalid shell route confirmation")
-	}
-	if err != nil {
-		c.Close()
-		return nil, err
-	}
-	root.reusable = endpoint.reusable
-	if o.hostInfo == (hostInfo{}) {
-		o.hostInfo = endpoint.hostInfo
-	}
-	return c, nil
+	o.routeParent, o.routeToken = nil, ""
+	o.ssh, o.sshDirectory = root.ssh, root.sshDirectory
+	return o
 }
 
 func exchangeRouteRequest(c io.ReadWriter, request message) (message, error) {
@@ -606,22 +536,16 @@ func exchangeRouteRequest(c io.ReadWriter, request message) (message, error) {
 }
 
 func selectedShellSwitch(o options, selected sessionTarget) *sessionSwitch {
-	target := o
-	if o.routeParent != nil {
-		target.routeTarget = true
-	} else if !o.local && o.parent != "" && o.reusable != nil {
-		parent := o
-		target.routeParent, target.routeTarget, target.sameHostRoute = &parent, true, true
-	}
+	target := directShellOptions(o)
 	target.command, target.session = "attach", selected.Name
-	target.instance, target.taskIdentity = selected.Instance, "task:"+selected.Instance
+	target.instance, target.taskIdentity = selected.Instance, taskKey(selected.Instance)
 	target.hosted = o.local && selected.Hosted
 	target.argv = nil
 	return &sessionSwitch{to: target}
 }
 
 func routedShellSwitch(parent options, offer *message) *sessionSwitch {
-	if parent.local && !parent.hosted || len(offer.Token) != 64 || len(offer.HandoffToken) != 64 {
+	if parent.local && !parent.hosted || !validTaskUID(offer.Instance) || len(offer.Token) != 64 || len(offer.HandoffToken) != 64 {
 		return nil
 	}
 	var command string
@@ -636,8 +560,9 @@ func routedShellSwitch(parent options, offer *message) *sessionSwitch {
 	token, handoff := offer.Token, offer.HandoffToken
 	return &sessionSwitch{to: options{
 		command: command, host: parent.host, hostInfo: parent.hostInfo, session: offer.Name, instance: offer.Instance,
+		local: parent.local, hosted: parent.hosted, reusable: parent.reusable,
 		argv: offer.Argv, pin: offer.Pinned, noLogin: offer.NoLogin, noProfile: offer.NoProfile,
-		routeParent: &parent, sameHostRoute: true, routeToken: token,
+		routeParent: &parent, routeToken: token,
 		handoffDone: func(ctx context.Context, result error) error {
 			return confirmShellRoute(ctx, parent, token, handoff, result)
 		},
@@ -647,7 +572,7 @@ func routedShellSwitch(parent options, offer *message) *sessionSwitch {
 func confirmShellRoute(ctx context.Context, parent options, token, handoffToken string, result error) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	parent = routeParentOptions(parent)
+	parent.command = "attach"
 	c, err := openClientTransportContext(ctx, &parent, nil)
 	if err != nil {
 		return err
@@ -712,7 +637,7 @@ func (h *clientHandoff) prepareSwitch(sourceIdentity, token string) (*sessionSwi
 		if result != nil {
 			request.Error = result.Error()
 		}
-		reply, err := localRequest("", sourceIdentity, request)
+		reply, err := localRequest(sourceIdentity, request)
 		if err != nil {
 			return err
 		}
@@ -737,7 +662,7 @@ func handoffLocalClient(o options) (bool, error) {
 		cwd = o.sshDirectory
 	}
 	h := &clientHandoff{Shell: o.shellConfig(), Hosted: o.hosted, NoEscape: o.noEscape, Directory: cwd, Environment: os.Environ(), TaskIdentity: o.taskIdentity}
-	m, err := localRequest("", identity, message{Type: "handoff", Handoff: h})
+	m, err := localRequest(identity, message{Type: "handoff", Handoff: h})
 	if err != nil {
 		return true, err
 	}
