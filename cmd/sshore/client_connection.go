@@ -563,48 +563,37 @@ func routeParentOptions(parent options) options {
 }
 
 func openSessionRoute(ctx context.Context, o *options, transports clientTransports) (_ net.Conn, err error) {
-	parent := routeParentOptions(*o.routeParent)
-	c, err := openClientTransportContext(ctx, &parent, transports)
+	request := message{Type: "shell_route_connect", Instance: o.instance}
+	root := o
+	for root.routeParent != nil {
+		if len(request.TerminalRoute) >= maxConnectionHops {
+			return nil, fmt.Errorf("too many connection hops")
+		}
+		parent := root.routeParent
+		request.TerminalRoute = append(request.TerminalRoute, terminalHop{Parent: parent.instance, Token: root.routeToken, Select: root.routeTarget})
+		root = parent
+	}
+	slices.Reverse(request.TerminalRoute)
+	endpoint := routeParentOptions(*root)
+	c, err := openClientTransportContext(ctx, &endpoint, transports)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if err != nil {
-			_ = c.Close()
-		}
-	}()
-	if o.routeToken != "" {
-		reply, err := exchangeRouteRequest(c, message{Type: "shell_route_connect", Token: o.routeToken, Instance: parent.instance})
-		if err != nil {
-			return nil, err
-		}
-		if reply.Type != "route_connected" {
-			return nil, fmt.Errorf("shell route: %s", reply.Error)
-		}
-		if err := checkPeerVersion(reply.SoftwareVersion, "shell route"); err != nil {
-			return nil, err
-		}
+	reply, err := exchangeRouteRequest(c, request)
+	if err == nil {
+		err = reply.peerError("shell route")
 	}
-	if o.routeTarget {
-		reply, err := exchangeRouteRequest(c, message{Type: "shell_connect", Action: o.command, Name: o.session, Instance: o.instance})
-		if err != nil {
-			return nil, err
-		}
-		if reply.Type != "setup_ready" {
-			return nil, fmt.Errorf("shell connection: %s", reply.Error)
-		}
-		if err := checkPeerVersion(reply.SoftwareVersion, "routed shell"); err != nil {
-			return nil, err
-		}
-		if !validTaskUID(reply.Instance) || o.instance != "" && o.instance != reply.Instance {
-			return nil, fmt.Errorf("routed shell instance changed")
-		}
-		o.instance = reply.Instance
+	if err == nil && (reply.Type != "route_connected" || reply.Instance != o.instance) {
+		err = fmt.Errorf("invalid shell route confirmation")
 	}
-	if o.sameHostRoute && o.hostInfo == (hostInfo{}) {
-		o.hostInfo = parent.hostInfo
+	if err != nil {
+		c.Close()
+		return nil, err
 	}
-	o.routeParent.reusable = parent.reusable
+	root.reusable = endpoint.reusable
+	if o.hostInfo == (hostInfo{}) {
+		o.hostInfo = endpoint.hostInfo
+	}
 	return c, nil
 }
 
@@ -614,6 +603,45 @@ func exchangeRouteRequest(c io.ReadWriter, request message) (message, error) {
 		return message{}, err
 	}
 	return readMessage(c)
+}
+
+func selectedShellSwitch(o options, selected sessionTarget) *sessionSwitch {
+	target := o
+	if o.routeParent != nil {
+		target.routeTarget = true
+	} else if !o.local && o.parent != "" && o.reusable != nil {
+		parent := o
+		target.routeParent, target.routeTarget, target.sameHostRoute = &parent, true, true
+	}
+	target.command, target.session = "attach", selected.Name
+	target.instance, target.taskIdentity = selected.Instance, "task:"+selected.Instance
+	target.hosted = o.local && selected.Hosted
+	target.argv = nil
+	return &sessionSwitch{to: target}
+}
+
+func routedShellSwitch(parent options, offer *message) *sessionSwitch {
+	if parent.local && !parent.hosted || len(offer.Token) != 64 || len(offer.HandoffToken) != 64 {
+		return nil
+	}
+	var command string
+	switch offer.Action {
+	case "local":
+		command = "sh"
+	case "attach":
+		command = "attach"
+	default:
+		return nil
+	}
+	token, handoff := offer.Token, offer.HandoffToken
+	return &sessionSwitch{to: options{
+		command: command, host: parent.host, hostInfo: parent.hostInfo, session: offer.Name, instance: offer.Instance,
+		argv: offer.Argv, pin: offer.Pinned, noLogin: offer.NoLogin, noProfile: offer.NoProfile,
+		routeParent: &parent, sameHostRoute: true, routeToken: token,
+		handoffDone: func(ctx context.Context, result error) error {
+			return confirmShellRoute(ctx, parent, token, handoff, result)
+		},
+	}}
 }
 
 func confirmShellRoute(ctx context.Context, parent options, token, handoffToken string, result error) error {
@@ -669,6 +697,31 @@ func (h *clientHandoff) options() (options, error) {
 		argv: shell.Argv, startupDirectory: shell.StartupDirectory, pin: shell.Pin, noLogin: shell.NoLogin, noProfile: shell.NoProfile, noEscape: h.NoEscape,
 		sshDirectory: h.Directory, environment: h.Environment, taskIdentity: h.TaskIdentity, instance: shell.Instance, hosted: h.Hosted,
 	}, nil
+}
+
+func (h *clientHandoff) prepareSwitch(sourceIdentity, token string) (*sessionSwitch, error) {
+	target, err := h.options()
+	if err != nil {
+		return nil, err
+	}
+	if target.command == "sh" {
+		target.parent = canonicalTaskUID(sourceIdentity)
+	}
+	target.handoffDone = func(_ context.Context, result error) error {
+		request := message{Type: "handoff_confirm", Token: token}
+		if result != nil {
+			request.Error = result.Error()
+		}
+		reply, err := localRequest("", sourceIdentity, request)
+		if err != nil {
+			return err
+		}
+		if reply.Type != "handoff_confirmed" {
+			return fmt.Errorf("handoff: %s", reply.Error)
+		}
+		return nil
+	}
+	return &sessionSwitch{to: target}, nil
 }
 
 func handoffLocalClient(o options) (bool, error) {

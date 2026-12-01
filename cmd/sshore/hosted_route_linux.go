@@ -32,35 +32,61 @@ type shellRouteConfirmation struct {
 
 // Open an authenticated task endpoint within the scope of the parent capability.
 func (s *shellTask) connectShellRoute(c net.Conn, request message) {
-	if checkPeerVersion(request.SoftwareVersion, "client") != nil || request.Instance != s.record.UID {
-		_ = writeMessage(c, message{Type: "error", Error: "parent shell instance changed"})
+	fail := func() {
+		_ = writeMessage(c, message{Type: "error", SoftwareVersion: version, Error: "shell route is unavailable"})
+	}
+	if checkPeerVersion(request.SoftwareVersion, "client") != nil || !validTaskUID(request.Instance) ||
+		len(request.TerminalRoute) == 0 || len(request.TerminalRoute) > maxConnectionHops {
+		fail()
 		return
 	}
-	s.mu.Lock()
-	route := s.shellRoutes[request.Token]
-	if route != nil {
-		route.streams.Add(1)
+	target := s
+	for i, hop := range request.TerminalRoute {
+		if hop.Parent != target.record.UID || s.registry.shell(hop.Parent) != target || hop.Token == "" && !hop.Select {
+			fail()
+			return
+		}
+		select {
+		case <-target.session.Done():
+			fail()
+			return
+		default:
+		}
+		if hop.Token != "" {
+			target.mu.Lock()
+			route := target.shellRoutes[hop.Token]
+			if route != nil {
+				route.streams.Add(1)
+			}
+			target.mu.Unlock()
+			if route == nil {
+				fail()
+				return
+			}
+			defer route.streams.Done()
+			stop := context.AfterFunc(route.drain, func() { c.Close() })
+			defer stop()
+			target = route.target
+		}
+		next := request.Instance
+		if i+1 < len(request.TerminalRoute) {
+			next = request.TerminalRoute[i+1].Parent
+		}
+		if hop.Select {
+			if target.session.Snapshot().PID == 0 {
+				fail()
+				return
+			}
+			target = s.registry.shell(next)
+		}
+		if target == nil || !target.hosted || target.record.UID != next || s.registry.shell(next) != target {
+			fail()
+			return
+		}
 	}
-	s.mu.Unlock()
-	if route == nil {
-		_ = writeMessage(c, message{Type: "error", Error: "shell route is unavailable"})
-		return
+	if writeMessage(c, message{Type: "route_connected", SoftwareVersion: version, Instance: request.Instance}) == nil {
+		serveTaskCommand(c, target.serveTask)
 	}
-	defer route.streams.Done()
-	stop := context.AfterFunc(route.drain, func() { c.Close() })
-	defer stop()
-	stream, err := openHostedEndpoint(route.drain, route.target.record.UID)
-	if err != nil {
-		_ = writeMessage(c, message{Type: "error", Error: "shell route is unavailable"})
-		return
-	}
-	stopTarget := context.AfterFunc(route.drain, func() { stream.Close() })
-	defer stopTarget()
-	if writeMessage(c, message{Type: "route_connected", SoftwareVersion: version}) != nil {
-		_ = stream.Close()
-		return
-	}
-	relayRoute(c, stream)
 }
 
 func (s *shellTask) requestShellRoute(c net.Conn, request message) {
@@ -269,41 +295,6 @@ func openHostedEndpoint(ctx context.Context, instance string) (net.Conn, error) 
 	return c, nil
 }
 
-// Sibling selection stays on this machine; names never become root SSH aliases.
-func (s *shellTask) connectRouteShell(c net.Conn, request message) (err error) {
-	defer func() {
-		if err != nil {
-			_ = writeMessage(c, message{Type: "fatal", Error: err.Error()})
-		}
-	}()
-	if err = checkPeerVersion(request.SoftwareVersion, "client"); err != nil {
-		return err
-	}
-	if s.session.Snapshot().PID == 0 {
-		return fmt.Errorf("managed shell required")
-	}
-	if request.Action != "attach" {
-		return fmt.Errorf("invalid shell selection")
-	}
-	selected, err := resolveHostedShell(request.Name, request.Instance)
-	if err != nil {
-		return err
-	}
-	if selected.Instance == "" {
-		return fmt.Errorf("shell is unavailable")
-	}
-	target, err := openHostedEndpoint(context.Background(), selected.Instance)
-	if err != nil {
-		return err
-	}
-	defer target.Close()
-	if err := writeMessage(c, message{Type: "setup_ready", SoftwareVersion: version, Action: "managed", Instance: selected.Instance}); err != nil {
-		return err
-	}
-	relayRoute(c, target)
-	return nil
-}
-
 type hostedRoutes struct {
 	shellRoutes map[string]*shellRoute
 }
@@ -327,8 +318,6 @@ func (s *shellTask) serveHostedIngress(c net.Conn, first message) error {
 		return err
 	}
 	switch first.Type {
-	case "shell_connect":
-		return s.connectRouteShell(c, first)
 	case "shell_route_confirm":
 		s.confirmShellRoute(c, first)
 	case "shell_route_request":

@@ -26,6 +26,11 @@ disconnect or parent exit. Explicit detach records retention before releasing
 the terminal and keeps the parent relationship. A retained child becomes a
 root when its parent exits and keeps its own descendants.
 
+A keyboard or console detach first waits for queued input to reach the PTY. If that wait
+expires, the client warns and sends the detach request. It starts a separate timeout for
+the daemon's reply. If that expires, it reports the shell state as unknown. The client
+switches sessions or opens the local approval prompt only after the daemon confirms detach.
+
 Use `sshore attach ID` to resume a retained session. A bare host selects its
 most recently detached eligible session when it matches no known task name.
 The client uses the saved SSH route for a remote attachment. Use an ID when a

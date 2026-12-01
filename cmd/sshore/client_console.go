@@ -25,6 +25,8 @@ type clientConsole struct {
 }
 
 type commandConsole struct {
+	picker     *consoleFilePicker
+	escape     <-chan time.Time
 	output     []byte
 	editor     *termui.Console
 	targets    []sessionTarget
@@ -73,8 +75,77 @@ func (c *commandConsole) stopEditor() {
 	}
 }
 
+func (c *commandConsole) close() {
+	if c.picker != nil {
+		c.picker.cancel()
+		c.picker = nil
+	}
+	c.stopEditor()
+}
+
+func (c *commandConsole) browse(ctx context.Context, directory, host string, emit func(clientEvent)) {
+	c.escape = nil
+	c.stopEditor()
+	c.picker = startConsoleFilePicker(ctx, directory, host, c.attached, emit)
+}
+
+func (c *commandConsole) escapeDeadline() <-chan time.Time {
+	if c == nil {
+		return nil
+	}
+	return c.escape
+}
+
+func (c *commandConsole) input(data []byte) bool {
+	if c.picker != nil {
+		c.picker.send(data)
+		return true
+	}
+	if c.escape != nil {
+		c.escape = nil
+		data = append([]byte{27}, data...)
+	}
+	if len(data) == 1 {
+		switch data[0] {
+		case 27:
+			c.escape = time.After(50 * time.Millisecond)
+			return true
+		case 3, 4:
+			if c.attached {
+				return false
+			}
+		}
+	}
+	return c.editor.TryInput(data)
+}
+
+// Consume display events here. The session loop handles commands and successful selections.
+func (c *commandConsole) displayEvent(e clientEvent, out io.Writer) (bool, error) {
+	if e.filePicker != nil {
+		if c == nil || e.filePicker != c.picker {
+			return true, nil
+		}
+		if e.fileOutput != nil {
+			return true, writeFull(out, e.fileOutput)
+		}
+		if e.fileResult != nil && e.fileResult.err != nil {
+			return true, c.resumeAfterPicker(out, e.fileResult.err)
+		}
+	}
+	if e.consoleSource != nil {
+		if !c.accepts(e) {
+			return true, nil
+		}
+		if e.console.Output != nil {
+			return true, writeFull(out, e.console.Output)
+		}
+	}
+	return false, nil
+}
+
 // Move to the end, then clear the whole Readline draft.
 func (c *commandConsole) clearInput() {
+	c.escape = nil
 	c.editor.TryInput([]byte{5, 21})
 }
 
@@ -83,6 +154,8 @@ func (c *commandConsole) accepts(event clientEvent) bool {
 }
 
 func (c *commandConsole) resumeAfterPicker(out io.Writer, err error) error {
+	c.picker.cancel()
+	c.picker = nil
 	if err := writeFull(out, []byte("\x1b[2J\x1b[H")); err != nil {
 		return err
 	}
@@ -324,13 +397,7 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 	termui.WriteConsoleBody(terminalOutput, formatSessionEnd(ended, current, "local console"))
 	termui.WriteConsoleBody(terminalOutput, "No shell attached. Use attach or shell, or type exit to leave.")
 	console := openCommandConsole(ctx, emit, "local", cols, color, false)
-	defer console.stopEditor()
-	var picker *consoleFilePicker
-	defer func() {
-		if picker != nil {
-			picker.cancel()
-		}
-	}()
+	defer console.close()
 	keyCtx, cancelKeyboard := context.WithCancel(ctx)
 	stopKeyboard, err := term.StartKeyboard(keyCtx, func(data []byte, err error) {
 		select {
@@ -346,7 +413,6 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 		cancelKeyboard()
 		stopKeyboard()
 	}()
-	var escape <-chan time.Time
 	results := make(chan string)
 	var pendingInventory, queuedInventory string
 	loadInventory := func(command string) {
@@ -371,8 +437,7 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 	console.show(consoleInventoryBody(body, rows))
 	for {
 		select {
-		case <-escape:
-			escape = nil
+		case <-console.escapeDeadline():
 			console.clearInput()
 		case <-ctx.Done():
 			return nil, nil
@@ -388,57 +453,28 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 			queuedInventory = ""
 			console.show(consoleInventoryBody(result, rows))
 		case event := <-events:
-			if event.filePicker != nil {
-				if event.filePicker != picker {
-					continue
-				}
-				switch {
-				case event.fileOutput != nil:
-					if err := writeFull(terminalOutput, event.fileOutput); err != nil {
-						return nil, err
-					}
-				case event.fileResult != nil:
-					if event.fileResult.err == nil {
-						next, err := rootConsoleOptions(current, cliArguments{command: "shell", startupDirectory: event.fileResult.path})
-						if err == nil {
-							return next, nil
-						}
-						event.fileResult.err = err
-					}
-					picker.cancel()
-					picker = nil
-					if err := console.resumeAfterPicker(terminalOutput, event.fileResult.err); err != nil {
-						return nil, err
-					}
+			if handled, err := console.displayEvent(event, terminalOutput); handled {
+				if err != nil {
+					return nil, err
 				}
 				continue
 			}
-			if picker != nil && len(event.input) != 0 {
-				picker.send(event.input)
-				continue
-			}
-			if event.consoleSource != nil && !console.accepts(event) {
+			if event.fileResult != nil {
+				next, err := rootConsoleOptions(current, cliArguments{command: "shell", startupDirectory: event.fileResult.path})
+				if err == nil {
+					return next, nil
+				}
+				if err := console.resumeAfterPicker(terminalOutput, err); err != nil {
+					return nil, err
+				}
 				continue
 			}
 			switch {
 			case event.err != nil || event.console.Closed:
 				return nil, nil
 			case len(event.input) != 0:
-				data := event.input
-				if escape != nil {
-					escape = nil
-					data = append([]byte{27}, data...)
-				}
-				if len(data) == 1 && data[0] == 27 {
-					escape = time.After(50 * time.Millisecond)
-					continue
-				}
-				if !console.editor.TryInput(data) {
+				if !console.input(event.input) {
 					return nil, nil
-				}
-			case event.console.Output != nil:
-				if err := writeFull(terminalOutput, event.console.Output); err != nil {
-					return nil, err
 				}
 			case event.console.Line != nil:
 				command, ok := console.readCommand(*event.console.Line, panel.localDirectory)
@@ -452,9 +488,7 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 					loadInventory(command.command)
 					continue
 				case "lf":
-					escape = nil
-					console.stopEditor()
-					picker = startConsoleFilePicker(ctx, panel.localDirectory, "", false, emit)
+					console.browse(ctx, panel.localDirectory, "", emit)
 					continue
 				}
 				next, err := rootConsoleOptions(current, command)

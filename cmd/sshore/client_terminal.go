@@ -1,0 +1,185 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	xterm "golang.org/x/term"
+
+	"github.com/jay-waves/sshore/internal/term"
+)
+
+const terminalCloseGrace = 2 * time.Second
+
+type terminalReadBuffer [32 * 1024]byte
+
+var terminalReadBuffers = sync.Pool{New: func() any { return new(terminalReadBuffer) }}
+
+// Drain the terminal tail before publishing a confirmed exit. A data-stream
+// failure can truncate the tail without invalidating the control frame.
+func readAttachmentEvents(ctx context.Context, control attachmentControl, terminal io.Reader, emit func(clientEvent)) {
+	var outputBytes atomic.Uint64
+	outputProgress := make(chan struct{}, 1)
+	outputDone := make(chan struct{})
+	go func() {
+		for {
+			m, err := readMessage(control)
+			if err != nil {
+				emit(clientEvent{err: err})
+				return
+			}
+			if m.Type == "exit" && outputBytes.Load() < m.TerminalOffset {
+				deadline := time.NewTimer(5 * time.Second)
+			drain:
+				for outputBytes.Load() < m.TerminalOffset {
+					select {
+					case <-outputProgress:
+						deadline.Reset(5 * time.Second)
+					case <-deadline.C:
+						break drain
+					case <-outputDone:
+						break drain
+					case <-ctx.Done():
+						deadline.Stop()
+						return
+					}
+				}
+				deadline.Stop()
+			}
+			outputIncomplete := m.Type == "exit" && (m.OutputIncomplete || outputBytes.Load() < m.TerminalOffset)
+			emit(clientEvent{m: &m, outputIncomplete: outputIncomplete})
+			if m.Type == "exit" || m.Type == "detached" || m.Type == "fatal" {
+				return
+			}
+		}
+	}()
+	go func() {
+		defer close(outputDone)
+		for {
+			buf := terminalReadBuffers.Get().(*terminalReadBuffer)
+			n, e := terminal.Read(buf[:])
+			if n > 0 {
+				emit(clientEvent{output: buf, outputLen: n})
+				outputBytes.Add(uint64(n))
+				select {
+				case outputProgress <- struct{}{}:
+				default:
+				}
+			} else {
+				terminalReadBuffers.Put(buf)
+			}
+			if e != nil {
+				// The control stream can still have a confirmed exit in
+				// flight when a relay closes the terminal connection.
+				_ = control.SetReadDeadline(time.Now().Add(terminalCloseGrace))
+				return
+			}
+		}
+	}()
+}
+
+// Redirected attachments forward bytes without the interactive command console.
+func relayRedirectedTerminal(ctx context.Context, control attachmentControl, terminal io.ReadWriter) (int, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	fd := int(os.Stdin.Fd())
+	if xterm.IsTerminal(fd) {
+		state, err := xterm.MakeRaw(fd)
+		if err != nil {
+			return 1, err
+		}
+		defer xterm.Restore(fd, state)
+	}
+	events := make(chan clientEvent, 32)
+	emit := func(event clientEvent) {
+		select {
+		case events <- event:
+		case <-ctx.Done():
+			if event.output != nil {
+				terminalReadBuffers.Put(event.output)
+			}
+		}
+	}
+	readAttachmentEvents(ctx, control, terminal, emit)
+	go func() {
+		// PTYs have no stdin half-close. Leave the terminal attached on EOF.
+		_, _ = io.Copy(terminal, os.Stdin)
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return 1, ctx.Err()
+		case event := <-events:
+			switch {
+			case event.output != nil:
+				err := writeFull(os.Stdout, event.output[:event.outputLen])
+				terminalReadBuffers.Put(event.output)
+				if err != nil {
+					return 1, err
+				}
+			case event.err != nil:
+				return 1, event.err
+			case event.m != nil && event.m.Type == "exit":
+				if event.outputIncomplete {
+					return event.m.Code, fmt.Errorf("final terminal output was incomplete")
+				}
+				return event.m.Code, nil
+			case event.m != nil && event.m.Type == "fatal":
+				return 1, event.m.peerError("shell daemon")
+			}
+		}
+	}
+}
+
+type clientInputBatch struct {
+	keys    []term.KeyEvent
+	written chan<- uint64
+}
+
+type clientInputQueue chan clientInputBatch
+
+func (q clientInputQueue) offer(keys []term.KeyEvent, written chan<- uint64) bool {
+	select {
+	case q <- clientInputBatch{keys: keys, written: written}:
+		return true
+	default:
+		return false
+	}
+}
+
+// The writer serializes bytes and shortcuts. A detach marker reports the
+// offset after preceding writes. The control loop handles the daemon's reply.
+func writeAttachmentInput(ctx context.Context, terminal io.Writer, queue clientInputQueue, handled <-chan struct{}, emit func(clientEvent)) {
+	var offset uint64
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case batch := <-queue:
+			for _, key := range batch.keys {
+				if key.Action != term.KeyNone {
+					emit(clientEvent{keyAction: key.Action})
+					select {
+					case <-handled:
+					case <-ctx.Done():
+						return
+					}
+					continue
+				}
+				if err := writeFull(terminal, key.Data); err != nil {
+					emit(clientEvent{err: err, inputFailure: true})
+					return
+				}
+				offset += uint64(len(key.Data))
+			}
+			if batch.written != nil {
+				batch.written <- offset
+			}
+		}
+	}
+}

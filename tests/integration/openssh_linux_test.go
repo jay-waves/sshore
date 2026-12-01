@@ -849,6 +849,20 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			t.Fatalf("forwarded banner %q: %v", banner, err)
 		}
 	})
+	scenario("local console restores the editor after cancelling the directory picker", func(t *testing.T, ctx context.Context) {
+		cmd := exec.CommandContext(ctx, binary, "sh", "--name", "picker-local", "--no-profile", "--no-login")
+		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
+			wait("Connected :picker-local")
+			send("exit\n")
+			wait("No shell attached.")
+			wait("sshore on ", true)
+			send("lf\r")
+			wait("\x1b[7m./", true)
+			send("q")
+			wait("sshore on ", true)
+			send("exit\r")
+		})
+	})
 	scenario("console lf returns to the prompt or opens a shell in the selected remote directory", func(t *testing.T, ctx context.Context) {
 		home := run(t, ctx, "go", host, "--", "sh", "-c", `printf '%s' "$HOME"; mkdir -p lf-console-parent/child`)
 		parent := home + "/lf-console-parent"
@@ -1878,6 +1892,26 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			send("exit\n")
 		})
 	})
+	scenario("detach reports unconfirmed input and the shell can be reattached", func(t *testing.T, ctx context.Context) {
+		const name = "blocked-input"
+		cleanRemote(t, host+":"+name)
+		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", name, "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":" + name)
+			// Fill the PTY while the program holds it open without reading.
+			// The control connection must still be able to confirm detach.
+			send("stty -icanon -echo; printf 'INPUT_%s\\n' ready; exec sleep 60\n")
+			wait("INPUT_ready")
+			send(strings.Repeat("x", 32<<10) + "\x02d")
+			wait("Input delivery unconfirmed")
+			wait("Detached from " + host + ":" + name)
+		})
+		runOpenSSHTerminal(t, ctx, command(ctx, "attach", name), func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":" + name)
+			send("\x02d")
+			wait("Detached from " + host + ":" + name)
+		})
+	})
+
 	scenario("declining shutdown preserves the detached root", func(t *testing.T, ctx context.Context) {
 		endpoint := host + ":resume"
 		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", strings.TrimPrefix(endpoint, host+":"), "--live-on", "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
@@ -1986,6 +2020,14 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", strings.TrimPrefix(root, host+":"), "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
 			wait("Connected " + root)
 			send("sshore sh --name scoped-child --no-profile\n")
+			wait("Connected " + host + ":scoped-child")
+			// A grandchild on this daemon uses the original client's SSH connection.
+			send("sshore sh --name scoped-grandchild --no-profile\n")
+			wait("Connected " + host + ":scoped-grandchild")
+			// An ancestor already owns this tree. Failed entry must return input to the grandchild.
+			send("sshore attach scoped-root; printf 'HANDOFF_%s=%s\\n' status \"$?\"\n")
+			wait("HANDOFF_status=1")
+			send("exit\n")
 			wait("Connected " + host + ":scoped-child")
 			send("export SSHORE_SCOPE_TEST=retained; printf 'SCOPE_%s=%s\\n' state \"$SSHORE_SCOPE_TEST\"\n")
 			wait("SCOPE_state=retained")

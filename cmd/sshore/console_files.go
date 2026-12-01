@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/jay-waves/sshore/internal/files/dirlist"
@@ -91,6 +92,22 @@ func (p *consoleFilePicker) send(data []byte) {
 	case p.input <- termui.KeyInput{Data: data}:
 	default:
 		p.cancel()
+	}
+}
+
+func (p *consoleFilePicker) requestListing(control attachmentControl, id uint64, request *consoleFileRequest) error {
+	action := strconv.FormatUint(id, 10)
+	p.requests[action] = request
+	return streamMessage(control, message{Type: "console_files", Action: action, Directory: request.dir, ConsoleFiles: &consoleFilePayload{ParentDirectory: request.parent}})
+}
+
+func (c *commandConsole) receiveListing(reply message) {
+	if c == nil || c.picker == nil {
+		return
+	}
+	if request := c.picker.requests[reply.Action]; request != nil {
+		delete(c.picker.requests, reply.Action)
+		request.reply <- reply
 	}
 }
 
