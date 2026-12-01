@@ -16,13 +16,6 @@ import (
 
 func runFileBrowser(a cliArguments) (int, error) {
 	host := a.operand(0)
-	if len(a.operands) > 0 {
-		if err := validateHostOperand("lf", host); err != nil {
-			return 2, err
-		}
-	} else if len(a.ssh) > 0 {
-		return 2, usage("lf SSH options require a host")
-	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	err := termui.RunLocalConsole(func(c *termui.LocalConsole) error {

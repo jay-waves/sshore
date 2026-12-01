@@ -117,6 +117,8 @@ For local paths, `o` uses the system default app. Use
 `l` to enter a directory or open a file, `e` for the editor and `i` for the pager.
 In the port browser, press `y` to copy the selected address through the terminal's
 OSC 52 clipboard support. Both browsers use `j` / `k` and the arrow keys to move.
+File searches, file commands and port filters share Readline editing. Left and Right move the
+cursor, and Ctrl+A / Ctrl+E jump to the start or end of the line.
 In the port browser, `/` previews a filter as you type. Enter applies it, Esc restores the
 previous filter and cursor, and Ctrl+U erases the input. The applied filter stays visible.
 Outside the input, Esc clears marks first, then the active machine’s filter.

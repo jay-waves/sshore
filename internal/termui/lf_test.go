@@ -18,7 +18,7 @@ func TestLFShowsHostBeforePathAndHighlightsCurrentEntry(t *testing.T) {
 	var out strings.Builder
 	panes := [3]lfPane{{}, {entries: []dirlist.Entry{{Name: "src", IsDir: true}}}, {}}
 	var display lfScreen
-	if err := display.draw(&out, LFOptions{Host: "work", Title: "Open"}, "/project", panes, -1, 0, 14, 5, nil, true, ""); err != nil {
+	if err := display.draw(&out, LFOptions{Host: "work", Title: "Open"}, "/project", panes, -1, 0, 14, 5, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	header := display.rows
@@ -42,7 +42,7 @@ func TestLFRepaintsOnlyChangedRowsWithinTheViewport(t *testing.T) {
 	draw := func(selected int) string {
 		t.Helper()
 		out.Reset()
-		if err := display.draw(&out, LFOptions{Title: "Choose file"}, "/", panes, -1, selected, 80, 7, nil, false, ""); err != nil {
+		if err := display.draw(&out, LFOptions{Title: "Choose file"}, "/", panes, -1, selected, 80, 7, nil, false); err != nil {
 			t.Fatal(err)
 		}
 		return out.String()
@@ -371,7 +371,7 @@ func TestLFBrowseMarkKeepsFilenameColumn(t *testing.T) {
 		var display lfScreen
 		draw := func() string {
 			t.Helper()
-			if err := display.draw(io.Discard, options, "/", panes, -1, 0, width, 8, nil, false, ""); err != nil {
+			if err := display.draw(io.Discard, options, "/", panes, -1, 0, width, 8, nil, false); err != nil {
 				t.Fatal(err)
 			}
 			return ansi.Strip(display.rows[3])

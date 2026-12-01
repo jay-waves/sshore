@@ -99,7 +99,7 @@ func TestLFLocalSelection(t *testing.T) {
 	cmd.Dir = root
 	runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 		wait("\x1b[7m./", true)
-		send("/tree\r")
+		send("/ree\x01t\r")
 		wait("\x1b[7mtree/", true)
 		send(" ")
 		wait("1 selected", true)

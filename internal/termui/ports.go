@@ -10,9 +10,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/chzyer/readline"
 	"github.com/jay-waves/sshore/internal/ports"
 )
 
@@ -40,7 +40,15 @@ type PortSelection struct {
 	Ports                    []uint32
 }
 
-func (c *LocalConsole) PickPorts(host, peer string, limit int, load func(context.Context, string) (ports.ListenerSnapshot, error)) (selected PortSelection, err error) {
+func PickPorts(host, peer string, limit int, load func(context.Context, string) (ports.ListenerSnapshot, error)) (selected PortSelection, err error) {
+	err = RunLocalConsole(func(console *LocalConsole) error {
+		selected, err = console.pickPorts(host, peer, limit, load)
+		return err
+	})
+	return selected, err
+}
+
+func (c *LocalConsole) pickPorts(host, peer string, limit int, load func(context.Context, string) (ports.ListenerSnapshot, error)) (selected PortSelection, err error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	listeners, err := load(ctx, host)
@@ -60,13 +68,13 @@ func (c *LocalConsole) PickPorts(host, peer string, limit int, load func(context
 	var screen listScreen
 	index := 0
 	size, resized := watchScreenSize(ctx)
-	var filtering, byProcess bool
+	var byProcess bool
 	protocol := "tcp"
-	var query []rune
+	var query string
 	visible := make([]ports.Listener, 0, len(listeners.Rows))
 	filter := func() {
 		visible = visible[:0]
-		needle := strings.ToLower(string(query))
+		needle := strings.ToLower(query)
 		for _, row := range listeners.Rows {
 			if row.Protocol == protocol && (needle == "" || strings.Contains(strings.ToLower(portLabel(row)), needle)) {
 				visible = append(visible, row)
@@ -93,19 +101,14 @@ func (c *LocalConsole) PickPorts(host, peer string, limit int, load func(context
 		}
 	}
 	filter()
-	var status, savedQuery string
-	var savedFocus ports.Listener
+	var status string
 	escape := func() {
 		status = ""
-		if filtering {
-			filtering = false
-			query = []rune(savedQuery)
-			rebuild(savedFocus)
-		} else if len(selected.Ports) != 0 {
+		if len(selected.Ports) != 0 {
 			selected = PortSelection{}
 		} else if len(query) > 0 {
 			previous := selectedRow()
-			query = nil
+			query = ""
 			rebuild(previous)
 		}
 	}
@@ -116,7 +119,7 @@ func (c *LocalConsole) PickPorts(host, peer string, limit int, load func(context
 	views := make(map[string]view)
 	hosts := [2]string{host, peer}
 	color := ColorEnabled(os.Stdout)
-	for {
+	draw := func(editing bool) error {
 		w, h := size.width, size.height
 		sortLabel := "By port"
 		if byProcess {
@@ -146,15 +149,19 @@ func (c *LocalConsole) PickPorts(host, peer string, limit int, load func(context
 			preview := fmt.Sprintf("%s → %s  ·  %s %s", CleanText(selected.Source), CleanText(host), strings.ToUpper(selected.Protocol), strings.Join(numbers, ", "))
 			lines = append(lines, strings.Split(ansi.Wordwrap(preview, max(1, w-1), ""), "\n")...)
 		}
-		if !filtering && len(query) > 0 {
-			label := "Filter: " + string(query)
+		if !editing && len(query) > 0 {
+			label := "Filter: " + CleanText(query)
 			if len(selected.Ports) == 0 {
 				label += "  ·  Esc Clear filter"
 			}
 			lines = append(lines, Render(color, Info, label))
 		}
 		lines = append(lines, Render(color, Muted, " Proto  Port    Address          Process"))
-		page := max(1, h-len(lines)-1)
+		bottom := h - 1
+		if editing {
+			bottom--
+		}
+		page := max(1, bottom-len(lines))
 		first := max(0, index-page+1)
 		for i := first; i < min(len(visible), first+page); i++ {
 			row := CleanText(portLabel(visible[i]))
@@ -187,27 +194,24 @@ func (c *LocalConsole) PickPorts(host, peer string, limit int, load func(context
 			}
 			hint = fmt.Sprintf("%s  Esc Clear marks  ·  %d %s marked", action, n, strings.ToUpper(selected.Protocol))
 		}
-		cursorColumn := 0
-		if filtering {
-			prompt := "/" + string(query)
-			if n := ansi.StringWidth(prompt); n > w-2 {
-				prompt = ansi.TruncateLeft(prompt, n-w+3, "…")
-			}
-			cursorColumn = ansi.StringWidth(prompt) + 1
-			hint = prompt + "  ·  Enter Apply filter  Esc Cancel  Ctrl+U Clear"
+		if editing {
+			hint = "Enter Apply filter  Esc Cancel  Ctrl+U Clear"
 		} else if status != "" {
 			hint = Render(color, Info, status)
 		} else {
 			hint = shortcutLine(color, hint)
 		}
-		for len(lines) < h-1 {
+		for len(lines) < bottom {
 			lines = append(lines, "")
 		}
 		lines = append(lines, hint)
 		for i := range lines {
 			lines[i] = ansi.Truncate(lines[i], w-1, "…")
 		}
-		if err := screen.paint(terminal.out, w, lines, cursorColumn); err != nil {
+		return screen.paint(terminal.out, w, lines, 0)
+	}
+	for {
+		if err := draw(false); err != nil {
 			return PortSelection{}, err
 		}
 		select {
@@ -222,32 +226,7 @@ func (c *LocalConsole) PickPorts(host, peer string, limit int, load func(context
 		keys:
 			for event := range decoder.feed(input.Data) {
 				r := event.value
-				// Pasted text belongs only to the filter, never to command handling.
-				if event.pasted && (!filtering || !unicode.IsPrint(r)) {
-					continue
-				}
-				if filtering && r != keyUp && r != keyDown {
-					switch r {
-					case 0x1b:
-						escape()
-						continue
-					case 3:
-						return PortSelection{}, context.Canceled
-					case '\n':
-						filtering = false
-						continue
-					case 21: // Ctrl+U clears the draft.
-						query = nil
-					case '\b':
-						if len(query) > 0 {
-							query = query[:len(query)-1]
-						}
-					default:
-						if unicode.IsPrint(r) && len(query) < 128 {
-							query = append(query, r)
-						}
-					}
-					filter()
+				if event.pasted {
 					continue
 				}
 				status = ""
@@ -283,10 +262,10 @@ func (c *LocalConsole) PickPorts(host, peer string, limit int, load func(context
 						break keys
 					}
 					if r == '\t' {
-						views[host] = view{protocol, string(query), previous}
+						views[host] = view{protocol, query, previous}
 						host, peer = peer, host
 						v := views[host]
-						protocol, query, previous = cmp.Or(v.protocol, "tcp"), []rune(v.query), v.focus
+						protocol, query, previous = cmp.Or(v.protocol, "tcp"), v.query, v.focus
 					} else {
 						status = "Ports refreshed"
 					}
@@ -311,9 +290,34 @@ func (c *LocalConsole) PickPorts(host, peer string, limit int, load func(context
 						status = "Copied address " + address
 					}
 				case '/':
-
-					savedQuery, savedFocus = string(query), selectedRow()
-					filtering = true
+					previous, focus := query, selectedRow()
+					if err := draw(true); err != nil {
+						return PortSelection{}, err
+					}
+					preview := func(draft string, key rune) error {
+						switch {
+						case draft != query:
+							query = draft
+							filter()
+						case key == readline.CharNext:
+							index = min(index+1, max(0, len(visible)-1))
+						case key == readline.CharPrev:
+							index = max(index-1, 0)
+						default:
+							return nil
+						}
+						return draw(true)
+					}
+					line, err := readPickerLine(ctx, terminal.out, terminal.input, &decoder, '/', query, nil, preview)
+					if errors.Is(err, readline.ErrInterrupt) {
+						query = previous
+						rebuild(focus)
+					} else if err != nil {
+						return PortSelection{}, err
+					} else {
+						query = line
+					}
+					screen.rows = nil
 				case 'q', 3:
 					return PortSelection{}, context.Canceled
 				case 'j', keyDown:

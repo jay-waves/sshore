@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/chzyer/readline"
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/archivefs"
 	"github.com/jay-waves/sshore/internal/files/dirlist"
@@ -242,14 +243,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 	color := ColorEnabled(os.Stdout)
 	var decoder keyDecoder
 	var awaitingG bool
-	var inputMode rune
-	var query []rune
-	appendQuery := func(r rune) {
-		if unicode.IsPrint(r) && len(query) < 1024 {
-			query = append(query, r)
-		}
-	}
-	var searchPattern string
+	var searchPattern, searchWhenLoaded string
 	searchDirection := 1
 	search := func(direction int) {
 		next, ok := lfSearch(panes[1].entries, index, searchPattern, direction)
@@ -292,10 +286,10 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 		return nil
 	}
 	escape := func() {
-		if inputMode == 0 && options.browse != nil {
+		if options.browse != nil {
 			options.browse.clearMarks()
 		}
-		inputMode, awaitingG = 0, false
+		awaitingG = false
 		validationErr, display.notice = nil, ""
 	}
 	size, resized := watchScreenSize(ctx)
@@ -307,11 +301,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 				break
 			}
 		}
-		prompt := ""
-		if inputMode != 0 {
-			prompt = string(inputMode) + string(query)
-		}
-		if err := display.draw(out, options, current, panes, parentIndex, index, size.width, size.height, validationErr, color, prompt); err != nil {
+		if err := display.draw(out, options, current, panes, parentIndex, index, size.width, size.height, validationErr, color); err != nil {
 			return "", err
 		}
 		select {
@@ -355,6 +345,12 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 				panes[pane] = lfPane{entries: result.entries, err: result.err}
 				if pane == 1 {
 					updateCursor()
+					if searchWhenLoaded == current {
+						searchWhenLoaded = ""
+						if result.err == nil {
+							search(searchDirection)
+						}
+					}
 				}
 			}
 		case event, ok := <-input:
@@ -368,38 +364,10 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 				key := event.value
 				if event.pasted {
 					awaitingG = false
-					if inputMode != 0 {
-						appendQuery(key)
-					}
 					continue
 				}
 				if key == 0x1b {
 					escape()
-					continue
-				}
-				if inputMode != 0 {
-					switch key {
-					case 21:
-						query = query[:0]
-					case 3:
-						return "", context.Canceled
-					case '\b':
-						if len(query) > 0 {
-							query = query[:len(query)-1]
-						}
-					case '\n':
-						if len(query) > 0 {
-							searchPattern = string(query)
-							searchDirection = 1
-							if inputMode == '?' {
-								searchDirection = -1
-							}
-							search(searchDirection)
-						}
-						inputMode = 0
-					default:
-						appendQuery(key)
-					}
 					continue
 				}
 				goToTop := key == 'g' && awaitingG
@@ -425,15 +393,38 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 						options.browse.focus = options.Join(current, panes[1].entries[index].Name)
 					}
 					return "", nil
-				case ':':
-					if options.browse == nil {
+				case ':', '/', '?':
+					var names *lfNameCompletion
+					if key == ':' {
+						if options.browse == nil {
+							continue
+						}
+						names = &lfNameCompletion{entries: panes[1].entries}
+					}
+					line, err := readPickerLine(ctx, out, input, &decoder, key, "", names, nil)
+					display.rows = nil
+					if errors.Is(err, readline.ErrInterrupt) {
 						continue
 					}
-					line, err := readLFCommand(ctx, out, input, &decoder, size.height, panes[1].entries)
 					if err != nil {
 						return "", err
 					}
-					display.rows = nil
+					if key != ':' {
+						validationErr = nil
+						if line != "" {
+							searchPattern, searchDirection = line, 1
+							if key == '?' {
+								searchDirection = -1
+							}
+							if panes[1].loading {
+								searchWhenLoaded = current
+							} else {
+								searchWhenLoaded = ""
+								search(searchDirection)
+							}
+						}
+						continue
+					}
 					focus, notice, e := lfCommand(options, current, line)
 					validationErr, display.notice = e, notice
 					if e == nil && focus != "" {
@@ -474,10 +465,6 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					if done {
 						return "", nil
 					}
-				case '/', '?':
-					query = query[:0]
-					inputMode = key
-					validationErr = nil
 				case 'n', 'N':
 					if searchPattern != "" {
 						direction := searchDirection
@@ -663,7 +650,7 @@ type lfScreen struct {
 	notice       string
 }
 
-func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]lfPane, parentIndex, selected, width, height int, validationErr error, color bool, prompt string) error {
+func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]lfPane, parentIndex, selected, width, height int, validationErr error, color bool) error {
 	width, height = max(1, width), max(1, height)
 	lines := make([]string, 0, height)
 	header := Render(color, Heading, CleanText(options.Title))
@@ -810,11 +797,7 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 		lines = append(lines, lfShortcutLine(color, actions, width-1))
 	}
 	var footer string
-	var cursorColumn int
-	if prompt != "" {
-		footer = ansi.Truncate(CleanText(prompt), width-1, "…")
-		cursorColumn = ansi.StringWidth(footer) + 1
-	} else if validationErr != nil {
+	if validationErr != nil {
 		footer = Render(color, Warning, ansi.Truncate(CleanText(validationErr.Error()), width-1, "…"))
 	} else if s.notice != "" {
 		notice := CleanText(s.notice)
@@ -825,7 +808,7 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 	} else {
 		footer = lfShortcutLine(color, hint, width-1)
 	}
-	return s.paint(out, width, append(lines, footer), cursorColumn)
+	return s.paint(out, width, append(lines, footer), 0)
 }
 
 // Keep a shortcut and its label together on narrow terminals.

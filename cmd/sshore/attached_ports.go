@@ -12,23 +12,18 @@ import (
 func pickAttachedPorts(r requestRecord) ([]operation, error) {
 	host := r.Connection.Host
 	const client = "attached client"
-	var pick termui.PortSelection
-	err := termui.RunLocalConsole(func(console *termui.LocalConsole) error {
-		var err error
-		pick, err = console.PickPorts(host, client, maxRequestItems, func(ctx context.Context, side string) (ports.ListenerSnapshot, error) {
-			if side == client {
-				return ports.ReadListenerSnapshot(ctx)
-			}
-			var rows ports.ListenerSnapshot
-			c, err := openPortBrowserRoute(ctx, r, "listeners", r.Operations)
-			if err != nil {
-				return rows, err
-			}
-			defer c.Close()
-			err = readControlJSON(c, &rows)
+	pick, err := termui.PickPorts(host, client, maxRequestItems, func(ctx context.Context, side string) (ports.ListenerSnapshot, error) {
+		if side == client {
+			return ports.ReadListenerSnapshot(ctx)
+		}
+		var rows ports.ListenerSnapshot
+		c, err := openPortBrowserRoute(ctx, r, "listeners", r.Operations)
+		if err != nil {
 			return rows, err
-		})
-		return err
+		}
+		defer c.Close()
+		err = readControlJSON(c, &rows)
+		return rows, err
 	})
 	if err != nil {
 		return nil, err

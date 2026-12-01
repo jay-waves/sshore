@@ -340,7 +340,12 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 	}
 	switch spec.selector {
 	case cliHostSelector:
-		return a, validateHostOperand(command, a.operand(0))
+		if len(a.operands) > 0 {
+			return a, validateHostOperand(command, a.operand(0))
+		}
+		if len(a.ssh) > 0 {
+			return a, usage("%s SSH options require a host", command)
+		}
 	case cliStartupSelector:
 		a.task, a.startupDirectory, err = parseStartupDestination(a.operand(0))
 	case cliAttachSelector:
@@ -811,16 +816,16 @@ on Apple Silicon Macs (experimental).
 `,
 		},
 		"lf": {
-			run: runFileBrowser, group: groupSSH, ssh: true, max: 1,
+			run: runFileBrowser, selector: cliHostSelector, group: groupSSH, ssh: true, max: 1,
 			summary:  "Browse files locally or on an SSH host",
 			help:     "Usage: sshore lf [HOST] [options]\n\nSpace toggles a mark and moves down. Esc clears marks. Press p in the destination to paste.\nWith a host, Tab switches machines. Mark one directory and press m inside\nthe directory on the opposite machine to mount the remote directory locally.\n:pwd shows the current directory path. Press y to copy it. :mkdir NAME creates a directory here.\n:mv SOURCE DEST renames an entry here. Quote names with spaces for mv. mkdir also accepts a quoted name.\nTab completes names in mv and mkdir. r refreshes the directory. s toggles name/time sorting. w or $ opens a shell and q quits.\nUse l to enter directories or archives, o to open with the system, e for EDITOR and i for PAGER.\n" + sshOptions,
 			examples: "Browse this machine\n  sshore lf\nBrowse an SSH host and switch to this machine with Tab\n  sshore lf work\n",
 		},
 		"lp": {
-			run: runPortBrowser, group: groupSSH, ssh: true, max: 2,
+			run: runPortBrowser, selector: cliHostSelector, group: groupSSH, ssh: true, max: 1,
 			summary:  "Browse TCP and UDP ports and forward selected services",
-			help:     "Usage: sshore lp [HOST | SOURCE TARGET] [options]\n\nBrowse TCP listeners by default. Press u for UDP or t for TCP.\nThe header shows whether the browsing account is running as administrator.\nUse / to filter (Enter applies, Esc cancels, Ctrl+U clears the input).\nUse r to refresh, s to switch port/process sort, and y to copy the address.\nWith a host or two endpoints, mark ports with Space, switch machines with Tab,\nand press f at the destination. Esc clears marks first, then the filter. Choose a target port for one service,\nor mirror up to 16 ports of the same protocol at their original numbers.\nUse : for the local side and HOST: for the SSH side. In an attached shell,\nrun sshore lp (or sshore lp : ::) to browse the current machine and the attached client.\nTab switches between them. The client approves the selected forwards. q quits.\n" + sshOptions,
-			examples: "Browse services on an SSH host\n  sshore lp work\nStart on the remote side and select ports to forward locally\n  sshore lp work: :\n",
+			help:     "Usage: sshore lp [HOST] [options]\n\nBrowse TCP listeners by default. Press u for UDP or t for TCP.\nThe header shows whether the browsing account is running as administrator.\nUse / to filter (Enter applies, Esc cancels, Ctrl+U clears the input).\nUse r to refresh, s to switch port/process sort, and y to copy the address.\nWhen two machines are available, mark ports with Space, switch machines with Tab,\nand press f at the destination. Esc clears marks first, then the filter. Choose a target port for one service,\nor mirror up to 16 ports of the same protocol at their original numbers.\nIn an attached shell, run sshore lp to browse the current machine and the attached client.\nTab switches between them. The client approves the selected forwards. q quits.\n" + sshOptions,
+			examples: "Browse ports on this machine\n  sshore lp\nStart on an SSH host and switch machines with Tab\n  sshore lp work\n",
 		},
 		"forward": {
 			run: runEndpointForward, group: groupSSH, summary: "Forward TCP or UDP ports", aliases: []string{"fwd"},

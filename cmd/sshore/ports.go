@@ -28,23 +28,28 @@ func browseListeners(ctx context.Context, host string, ssh []string) (ports.List
 }
 
 func runPortBrowser(a cliArguments) (int, error) {
-	loc, peer, err := parsePortLocations(a)
-	if err != nil {
-		return 2, err
+	host := a.operand(0)
+	if host == "origin" {
+		return 2, usage("browse here or an SSH host")
 	}
+	if host == "here" && len(a.ssh) > 0 {
+		return 2, usage("lp SSH options require an SSH host")
+	}
+	attached := os.Getenv("SSHORE_SOCKET") != ""
 	if !termui.HasLocalTerminal() {
 		return 1, errors.New("lp requires an interactive terminal; use sshore forward in scripts")
 	}
-	if peer.host == "origin" {
+	if attached && host == "" {
 		return 0, requestOperations([]operation{{Kind: "lp"}})
 	}
-	var selected termui.PortSelection
-	err = termui.RunLocalConsole(func(console *termui.LocalConsole) error {
-		var err error
-		selected, err = console.PickPorts(loc.host, peer.host, maxRequestItems, func(ctx context.Context, host string) (ports.ListenerSnapshot, error) {
-			return browseListeners(ctx, host, a.ssh)
-		})
-		return err
+	peer := ""
+	if host == "" {
+		host = "here"
+	} else if !attached && host != "here" {
+		peer = "here"
+	}
+	selected, err := termui.PickPorts(host, peer, maxRequestItems, func(ctx context.Context, host string) (ports.ListenerSnapshot, error) {
+		return browseListeners(ctx, host, a.ssh)
 	})
 	if errors.Is(err, context.Canceled) {
 		return 0, nil
@@ -81,50 +86,4 @@ func portPrompt(prompt, initial string) (string, error) {
 		return errors.Join(err, input.Close())
 	})
 	return strconv.Itoa(port), err
-}
-
-type browseLocation struct{ host, dir string }
-
-func parsePortLocations(a cliArguments) (source, peer browseLocation, err error) {
-	source.host = "here"
-	switch len(a.operands) {
-	case 0:
-		if os.Getenv("SSHORE_SOCKET") != "" {
-			peer.host = "origin"
-		}
-	case 1:
-		source.host = a.operand(0)
-		if err := validateHostOperand(a.command, source.host); err != nil {
-			return source, peer, usage("use %s [HOST] or specify both endpoints", a.command)
-		}
-		if source.host != "here" && os.Getenv("SSHORE_SOCKET") == "" {
-			peer.host = "here"
-		}
-	case 2:
-		source.host, source.dir, err = splitEndpoint(a.operand(0))
-		if err != nil {
-			return source, peer, err
-		}
-		peer.host, peer.dir, err = splitEndpoint(a.operand(1))
-		if err != nil {
-			return source, peer, err
-		}
-		if (source.host == "here") == (peer.host == "here") {
-			return source, peer, usage("%s requires one local endpoint and one peer", a.command)
-		}
-		if source.dir != "" || peer.dir != "" {
-			return source, peer, usage("lp endpoints take no value after the colon")
-		}
-		attached := os.Getenv("SSHORE_SOCKET") != ""
-		if attached != (peer.host == "origin") {
-			return source, peer, usage("%s pairs use : and :: inside an attached shell, or : and an SSH host outside it", a.command)
-		}
-	}
-	if source.host == "origin" {
-		return source, peer, usage("browse here or an SSH host")
-	}
-	if source.host == "here" && (peer.host == "" || peer.host == "origin") && len(a.ssh) > 0 {
-		return source, peer, usage("this browser has no SSH host for the SSH options")
-	}
-	return source, peer, nil
 }

@@ -810,7 +810,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			defer listener.Close()
 			address := listener.Addr().String()
 			port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
-			send("/" + port + "\r")
+			send("/" + port[1:] + "\x01" + port[:1] + "\r")
 			wait("No matches", true)
 			send("r")
 			wait("By process", true)
@@ -838,7 +838,9 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		if listener.Addr().(*net.TCPAddr).Port > other.Addr().(*net.TCPAddr).Port {
 			listener, other = other, listener
 		}
-		runOpenSSHTerminal(t, ctx, command(ctx, "lp", ":", host+":"), func(send func(string), wait terminalWait) {
+		runOpenSSHTerminal(t, ctx, command(ctx, "lp", host), func(send func(string), wait terminalWait) {
+			wait("Space Mark", true)
+			send("\t")
 			wait("Space Mark", true)
 			send(fmt.Sprintf("/(%d)", os.Getpid()))
 			wait("Enter Apply filter", true)
@@ -1380,13 +1382,17 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			var err error
 			switch mode {
 			case "lp", "reverse":
-				first, peer := host+":", ":"
+
 				peerLabel := "here"
 				if mode == "reverse" {
-					first, peer = ":", host+":"
+
 					peerLabel = host
 				}
-				out, err = runTerminal(t, ctx, command(ctx, "lp", first, peer), func(send func(string), wait terminalWait) {
+				out, err = runTerminal(t, ctx, command(ctx, "lp", host), func(send func(string), wait terminalWait) {
+					if mode == "reverse" {
+						wait("Space Mark", true)
+						send("\t")
+					}
 					wait("Space Mark", true)
 					send("u")
 					wait("UDP ports", true)
@@ -1404,11 +1410,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			case "origin", "origin reverse":
 				out, err = runTerminal(t, ctx, command(ctx, "sh", host, "--no-profile"), func(send func(string), wait terminalWait) {
 					wait("Connected " + host + ":")
-					if mode == "origin" {
-						send("sshore lp : ::\n")
-					} else {
-						send("sshore lp\n")
-					}
+					send("sshore lp\n")
 					wait("Space Mark", true)
 					if mode == "origin reverse" {
 						// Quitting a client-owned browser must restore the same shell.
