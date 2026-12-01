@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/textproto"
 	"strings"
+	"time"
 
 	"github.com/jay-waves/sshore/internal/shell"
 	cryptossh "golang.org/x/crypto/ssh"
@@ -105,7 +106,7 @@ func CopyID(ctx context.Context, options Options, windowsAdmins bool, selectKey 
 	defer client.Close()
 	windows := strings.HasPrefix(string(client.transport.ServerVersion()), "SSH-2.0-OpenSSH_for_Windows_")
 	if windows {
-		if err := installWindowsKey(client, identities[choice].key, windowsAdmins, diagnostic); err != nil {
+		if err := cfg.installWindowsKey(ctx, client, identities[choice].key, windowsAdmins, diagnostic); err != nil {
 			return fmt.Errorf("install public key on %s: %w", options.Host, err)
 		}
 		return nil
@@ -142,11 +143,24 @@ func CopyID(ctx context.Context, options Options, windowsAdmins bool, selectKey 
 	return nil
 }
 
-// Windows OpenSSH gets a complete request and stdin EOF before it needs to
-// reply. Compare the snapshot under the file lock before appending so that a
+// Compare the snapshot under the file lock before appending so that a
 // concurrent edit cannot turn a restricted key into an unrestricted duplicate.
-func installWindowsKey(client *Client, key cryptossh.PublicKey, shared bool, diagnostic io.Writer) error {
-	run := func(expected, line string) ([]byte, error) {
+func (c *connectionConfig) installWindowsKey(ctx context.Context, client *Client, key cryptossh.PublicKey, shared bool, diagnostic io.Writer) error {
+	run := func(phase, expected, line string) (output []byte, err error) {
+		c.debugf(ctx, "copy-id: %s", phase)
+		// Bound channel open, input delivery and exit-status wait after authentication.
+		operation, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		stop := context.AfterFunc(operation, func() { _ = client.Close() })
+		defer stop()
+		defer func() {
+			if cause := operation.Err(); cause != nil {
+				err = cause
+			}
+			if err != nil {
+				err = fmt.Errorf("%s: %w", phase, err)
+			}
+		}()
 		session, err := client.NewSession()
 		if err != nil {
 			return nil, err
@@ -155,9 +169,18 @@ func installWindowsKey(client *Client, key cryptossh.PublicKey, shared bool, dia
 		script := fmt.Sprintf("$shared=$%t\n$expected='%s'\n$key='%s'\n", shared, expected, line) + windowsCopyIDScript
 		session.Stdin = strings.NewReader(script)
 		session.Stderr = diagnostic
-		return session.Output(shell.PowerShellCommand("$ProgressPreference='SilentlyContinue'; & ([ScriptBlock]::Create([Console]::In.ReadToEnd()))"))
+		// Read exactly one UTF-8 request. Pipe EOF delivery varies between
+		// Windows OpenSSH versions and is unnecessary for a framed message.
+		command := fmt.Sprintf(`$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+$size=%d
+$reader=[IO.BinaryReader]::new([Console]::OpenStandardInput())
+$bytes=$reader.ReadBytes($size)
+if ($bytes.Length -ne $size) { throw 'Incomplete copy-id request' }
+& ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString($bytes)))`, len(script))
+		return session.Output(shell.PowerShellCommand(command))
 	}
-	snapshot, err := run("", "")
+	snapshot, err := run("read authorized_keys", "", "")
 	if err != nil {
 		return err
 	}
@@ -169,7 +192,7 @@ func installWindowsKey(client *Client, key cryptossh.PublicKey, shared bool, dia
 	if err != nil || len(line) == 1 {
 		return err
 	}
-	_, err = run(fmt.Sprintf("%x", sha256.Sum256(data)), strings.TrimSpace(string(line)))
+	_, err = run("append public key", fmt.Sprintf("%x", sha256.Sum256(data)), strings.TrimSpace(string(line)))
 	return err
 }
 
