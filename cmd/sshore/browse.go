@@ -134,9 +134,5 @@ func browseCommand(command string, ssh []string, args ...string) (int, error) {
 	if len(ssh) > 0 {
 		args = append(append(args, "--ssh"), ssh...)
 	}
-	parsed, err := parseCLI(args, command)
-	if err != nil {
-		return 2, err
-	}
-	return cliCommands[command].run(parsed)
+	return dispatchCLI(command, args)
 }

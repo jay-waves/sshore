@@ -49,19 +49,23 @@ func run(args []string) (int, error) {
 		return programResult(runRemoteService(args))
 	}
 
-	spec := cliCommands[command]
+	return dispatchCLI(command, args)
+}
+
+func dispatchCLI(command string, args []string) (int, error) {
+	spec, ok := cliCommands[command]
+	if !ok {
+		return 2, usage("unknown command: %s", command)
+	}
 	if len(args) == 1 && args[0] == "--tldr" && spec.help != "" {
 		return 0, showTLDR(command, os.Stdout)
 	}
-	parsed, err := parseCLI(args, command)
+	parsed, err := spec.parse(args, command)
 	if errors.Is(err, errHelp) {
 		return 0, showHelp([]string{command}, os.Stdout)
 	}
 	if err != nil {
 		return 2, err
-	}
-	if spec.run == nil {
-		return 2, usage("unknown command: %s", command)
 	}
 	return spec.run(parsed)
 }
@@ -221,7 +225,7 @@ func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
 	o.portOverrideOnly = parsed.has("--port") && len(sshio.RouteArgs(parsed.ssh)) == 2
 	o.noEscape = parsed.has("--no-escape")
 	o.argv = parsed.argv
-	o.pin = parsed.has("--pin")
+	o.pin = parsed.has("--live-on")
 	o.noLogin = parsed.has("--no-login")
 	o.noProfile = parsed.has("--no-profile")
 	o.host, o.session = parsed.task.host, parsed.task.ref

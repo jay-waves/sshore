@@ -16,7 +16,10 @@ func Loopback(port int) string { return net.JoinHostPort("127.0.0.1", strconv.It
 
 // Start binds the listener before negotiating the rule. The initiator opens the first
 // stream for task metadata. The listener opens all subsequent streams.
-func (rule Rule) Start(parent context.Context, initiator bool, open func() (io.ReadWriteCloser, error), watch func(io.Reader) error) (_ *Session, err error) {
+func (rule Rule) Start(parent context.Context, initiator bool, open func(context.Context) (io.ReadWriteCloser, error), watch func(io.Reader) error) (_ *Session, err error) {
+	if err := parent.Err(); err != nil {
+		return nil, err
+	}
 	listenPort, targetPort := rule.ports(!initiator)
 	var tcp net.Listener
 	var udp *net.UDPConn
@@ -42,7 +45,7 @@ func (rule Rule) Start(parent context.Context, initiator bool, open func() (io.R
 			}
 		}()
 	}
-	conn, err := open()
+	conn, err := open(parent)
 	if err != nil {
 		return nil, err
 	}

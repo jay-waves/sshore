@@ -9,8 +9,13 @@ import (
 	"syscall"
 )
 
-// Private validates ownership, permissions and path type without following symlinks.
-func PrivateStatePath(path string, directory bool) error {
+// EnsurePrivateStatePath rejects an insecure Unix path.
+func EnsurePrivateStatePath(path string, directory bool) error {
+	return CheckPrivateStatePath(path, directory)
+}
+
+// CheckPrivateStatePath validates ownership, permissions and path type without following symlinks.
+func CheckPrivateStatePath(path string, directory bool) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err

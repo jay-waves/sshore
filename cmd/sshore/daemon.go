@@ -30,7 +30,7 @@ func openDaemonLog(dir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := sys.PrivateStatePath(path, false); err != nil {
+	if err := sys.EnsurePrivateStatePath(path, false); err != nil {
 		_ = log.Close()
 		return nil, err
 	}
@@ -51,7 +51,7 @@ func openDaemonOwner(dir string) (*sys.FileLock, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := sys.PrivateStatePath(owner.Name(), false); err != nil {
+	if err := sys.CheckPrivateStatePath(owner.Name(), false); err != nil {
 		owner.Close()
 		return nil, fmt.Errorf("validate account owner lock: %w", err)
 	}

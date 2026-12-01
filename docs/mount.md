@@ -76,8 +76,7 @@ By default, a request waiting for a send slot can time out after 60 seconds. A
 request that times out in this queue is removed before dispatch. Once dispatch
 reaches the SFTP transport, the request has its own timeout. A transport timeout
 closes the mount connection, and writes are never replayed. See
-[`sshore mount --help`](../cmd/sshore/cli_schema.go) for timeout settings and
-[SFTP mount safeguards](SECURITY.md#sftp-mounts) for failure semantics.
+[`sshore mount --help`](../cmd/sshore/cli_schema.go) for timeout settings.
 
 ## Benchmarks
 
@@ -123,10 +122,12 @@ go run ./scripts go test ./tests/benchmarks -run '^$' -bench '^BenchmarkMountWir
   The optional startup timeout covers authentication, selection and native mount creation.
   The remote result of a timed-out write can be unknown, so writes are never
   replayed. Graceful unmount attempts to release the filesystem while the
-  transport is live. A busy mount stays connected for retry.
+  transport is live. A busy mount stays connected for retry after a user stop request.
+  If the daemon control pipe closes or the worker receives SIGTERM, startup is canceled.
+  An active mount attempts graceful unmount before disconnecting, even if it is busy.
 
 See [notification client](../internal/files/mount_notify.go),
-[remote watcher](../internal/files/mount_agent.go), [security limits](SECURITY.md#sftp-mounts)
+[remote watcher](../internal/files/mount_agent.go)
 and [OpenSSH mount examples](../tests/integration/openssh_linux_test.go).
 
 When changing startup, verify that an abandoned worker releases its connection and any

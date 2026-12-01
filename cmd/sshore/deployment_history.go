@@ -203,7 +203,7 @@ func deploymentClientID() (string, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return "", err
 	}
-	if err := sys.PrivateStatePath(root, true); err != nil {
+	if err := sys.EnsurePrivateStatePath(root, true); err != nil {
 		return "", err
 	}
 	lock, err := lockStateFile(filepath.Join(root, "deployment-id.lock"))

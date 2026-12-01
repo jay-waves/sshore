@@ -1,4 +1,4 @@
-// Package tmux manages the ownership of terminals used by sh and new.
+// Package tmux manages terminal ownership for shells and programs.
 package tmux
 
 import (

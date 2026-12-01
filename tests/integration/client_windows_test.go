@@ -100,7 +100,7 @@ func TestWindowsConPTY(t *testing.T) {
 	t.Run("switch to a detached root and return to the parent", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		start := func(name string) *exec.Cmd {
-			return command("shell", "--name", name, "--pin", "--no-profile")
+			return command("shell", "--name", name, "--live-on", "--no-profile")
 		}
 		if out, err := runWindowsTerminal(t, ctx, start("panel-target"), func(send func(string), wait terminalWait) {
 			wait("Connected :panel-target", true)
@@ -183,7 +183,7 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 	}
 	directory := t.TempDir()
 	const endpoint = ":conpty"
-	run(command("shell", "--name", "conpty", "--pin", "--no-profile"), func(send func(string), wait terminalWait) {
+	run(command("shell", "--name", "conpty", "--live-on", "--no-profile"), func(send func(string), wait terminalWait) {
 		wait("Connected " + endpoint)
 		send("set \"SSHORE_RESUME=retained\"\r")
 		send("cd /d \"" + directory + "\"\r")
@@ -220,5 +220,31 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 		if out := string(windowsRun(t, command(commandName))); strings.Contains(out, "(conpty)") {
 			t.Fatalf("exited shell still registered in %s:\n%s", commandName, out)
 		}
+	}
+}
+
+func TestWindowsInventoryReadPreservesDatabasePermissions(t *testing.T) {
+	ctx, command := windowsClient(t)
+	if out, err := command("ls").CombinedOutput(); err != nil {
+		t.Fatalf("read private inventory: %v\n%s", err, out)
+	}
+	db := filepath.Join(os.Getenv("SSHORE_STATE_DIR"), "connections", "participation.db")
+	// An extra read ACE makes this database fail the current-user-only policy.
+	acl := func(args ...string) string {
+		t.Helper()
+		out, err := exec.CommandContext(ctx, "icacls.exe", append([]string{db}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("icacls: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+	acl("/grant", "*S-1-1-0:R")
+	defer acl("/remove:g", "*S-1-1-0")
+	before := acl()
+	if out, err := command("ls").CombinedOutput(); err == nil || !strings.Contains(string(out), "private current-user ACL") {
+		t.Fatalf("expected an inventory permission error, got %v\n%s", err, out)
+	}
+	if after := acl(); after != before {
+		t.Fatalf("inventory read changed the ACL\nbefore: %s\nafter: %s", before, after)
 	}
 }

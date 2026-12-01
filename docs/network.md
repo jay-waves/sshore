@@ -24,6 +24,10 @@ Each SSH control or terminal channel has its own flow-control window. Same-host 
 can reuse the SSH transport. A connection started inside another shell uses that machine's client,
 SSH configuration and credentials. The outer session stays attached throughout.
 
+The daemon owns each registered mount or forward worker through its control pipe. Closing the
+pipe or sending SIGTERM to the worker requests shutdown. A forward cancels its current connection
+attempt, active session, or retry delay. A mount follows its [unmount rules](mount.md).
+
 ## Transport boundaries
 
 [`internal/ssh`](../internal/ssh/) owns the authenticated `Client` and its SSH
@@ -111,7 +115,10 @@ independent SSH connection along that route so the resource can outlive the
 shell. Intermediate hosts relay the resource stream. The approved mount binds its
 data handshake to the authorized request, then opens its notification stream on
 the same carrier.
-Both forward paths preserve UDP datagram boundaries and expire idle senders after one minute.
+If the launch stream closes before startup commit, the daemon cancels
+the resource launch. After commit, the daemon owns the resource even if
+the initiating client loses the reply. Both forward paths preserve UDP
+datagram boundaries and expire idle senders after one minute.
 An approved copy uses an authorized file stream for SFTP.
 
 ## Task and account commands
@@ -128,5 +135,9 @@ client, it uses the installed client to review its local daemon and, on a versio
 change, its recorded shell hosts. A changed SSH destination stops the upgrade
 before it sends a shutdown request. Copies do not add hosts to the review.
 
-See [architecture](ARCHITECTURE.md), [security](SECURITY.md), [approval](approval.md),
+See [managed sessions](sessions.md), [approval](approval.md),
 [mount implementation](mount.md) and [build and validation](build.md).
+
+The built-in SSH client rejects executable configuration hooks and changed host keys.
+Background reconnects require existing host trust on every hop. Directory grants validate
+each path component and perform file operations relative to the opened directory.

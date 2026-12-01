@@ -9,163 +9,21 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"sync"
-	"time"
-
-	"github.com/jay-waves/sshore/internal/sys"
+	"os/signal"
+	"syscall"
 )
 
-const resourceWorkerExitGrace = 15 * time.Second
-
-func runResourceWorker(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, dec *jsontext.Decoder, log io.Writer, request localDaemonRequest, ready func(context.Context, resourceRecord, <-chan error, func() error) error) error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	cmd := exec.Command(exe, "daemon", config.kind())
-	sys.DetachWorker(cmd)
-	cmd.Dir = request.Record.Directory
-	cmd.Env = request.Env
-	cmd.Stderr = log
-	input, err := cmd.StdinPipe()
-	if err != nil {
-		return err
-	}
-	defer input.Close()
-	// Keep the read end independent of Cmd.Wait so a control request can
-	// consume the worker's final reply after it exits.
-	output, childOutput, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	defer output.Close()
-	defer childOutput.Close()
-	cmd.Stdout = childOutput
-	childInput := jsontext.NewEncoder(input)
-	child := jsontext.NewDecoder(output)
-	owner, releaseWorker := context.WithCancel(ctx)
-	defer releaseWorker()
-	if err = cmd.Start(); err != nil {
-		return err
-	}
-	childOutput.Close()
-	exited := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(exited)
-		releaseWorker()
-	}()
-	killWorker := func() {
-		_ = cmd.Process.Kill()
-		_ = input.Close()
-		_ = output.Close()
-	}
-	context.AfterFunc(owner, func() {
-		input.Close()
-		timer := time.NewTimer(resourceWorkerExitGrace)
-		defer timer.Stop()
-		select {
-		case <-exited:
-		case <-timer.C:
-			killWorker()
-		}
-	})
-	var control sync.Mutex
-	defer func() {
-		releaseWorker()
-		<-exited
-		// The worker has exited. Let any control call consume its final reply
-		// before closing the read end.
-		control.Lock()
-		output.Close()
-		control.Unlock()
-	}()
-	// Watch the initiator before writing to the worker, so cancellation also
-	// interrupts a blocked configuration write.
-	configured := make(chan struct{})
-	commit := awaitResourceCommit(func(value any) error {
-		for {
-			frame, err := dec.ReadValue()
-			if err != nil {
-				return err
-			}
-			if config.Mount == nil || frame.Kind() != '{' {
-				return json.Unmarshal(frame, value)
-			}
-			<-configured
-			if err := childInput.WriteValue(frame); err != nil {
-				return err
-			}
-		}
-	}, releaseWorker)
-	if err = json.MarshalEncode(childInput, config); err != nil {
-		close(configured)
-		return err
-	}
-	close(configured)
-	// The worker marks its startup result. Earlier frames belong to the
-	// CLI and worker's path-selection exchange.
-	for {
-		frame, err := child.ReadValue()
-		if err != nil {
-			return err
-		}
-		if frame.Kind() == '"' && string(frame) == resourceWorkerStartupFrame {
-			break
-		}
-		if frame.Kind() != '{' {
-			return errors.New("invalid resource worker frame")
-		}
-		if err = enc.WriteValue(frame); err != nil {
-			return err
-		}
-	}
-	var startup resourceStartup
-	if err = json.UnmarshalDecode(child, &startup); err != nil {
-		return err
-	}
-	if startup.Error != "" {
-		return json.MarshalEncode(enc, startup)
-	}
-	stop := func() error {
-		if config.Forward != nil {
-			releaseWorker()
-			return nil
-		}
-		control.Lock()
-		defer control.Unlock()
-		// A hung worker cannot keep daemon task control blocked on its pipe.
-		timer := time.AfterFunc(resourceStopTimeout, killWorker)
-		defer timer.Stop()
-		if err := json.MarshalEncode(childInput, "kill"); err != nil {
-			return err
-		}
-		var reply resourceReply
-		if err := json.UnmarshalDecode(child, &reply); err != nil {
-			return fmt.Errorf("resource worker stopped without a stop result: %w", err)
-		}
-		if reply.Error != "" {
-			return errors.New(reply.Error)
-		}
-		releaseWorker()
-		return nil
-	}
-	if err = ready(owner, startup.resourceRecord, commit, stop); err != nil {
-		return err
-	}
-	<-exited
-	return nil
+// Only worker-to-daemon startup traffic uses this envelope. The CLI receives
+// the path-selection payload or the daemon's own ready and commit replies.
+type workerStartupEvent struct {
+	Type string `json:"type"`
+	resourceStartup
 }
 
-const resourceWorkerStartupFrame = `"startup"`
-
-func writeResourceWorkerStartup(enc *jsontext.Encoder, result resourceStartup) error {
-	if err := enc.WriteValue(jsontext.Value(resourceWorkerStartupFrame)); err != nil {
-		return err
-	}
-	return json.MarshalEncode(enc, result)
-}
+const (
+	workerPaths   = "paths"
+	workerStartup = "startup"
+)
 
 func resourceWorkerReader(r io.Reader) func(any) error {
 	// The daemon encodes one JSON record per line. Bound each record so a
@@ -189,7 +47,7 @@ func runResourceWorkerCommand(kind string) (code int, resultErr error) {
 	ready := false
 	defer func() {
 		if !ready && resultErr != nil {
-			_ = writeResourceWorkerStartup(enc, resourceStartup{Error: cleanText(resultErr.Error())})
+			_ = json.MarshalEncode(enc, workerStartupEvent{workerStartup, resourceStartup{Error: cleanText(resultErr.Error())}})
 		}
 	}()
 	var config resourceConfig
@@ -200,35 +58,25 @@ func runResourceWorkerCommand(kind string) (code int, resultErr error) {
 		return 1, fmt.Errorf("%s worker requires a registered %s configuration", kind, kind)
 	}
 	publish := func(record resourceRecord) error {
-		err := writeResourceWorkerStartup(enc, resourceStartup{resourceRecord: record})
+		err := json.MarshalEncode(enc, workerStartupEvent{workerStartup, resourceStartup{resourceRecord: record}})
 		ready = err == nil
 		return err
 	}
+	// Once configured, both worker kinds shut down on SIGTERM or loss of
+	// their daemon control pipe. Before configuration the default signal
+	// action can terminate a worker blocked waiting for its first frame.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	defer stop()
 	if kind == "mount" {
-		return runMountWorker(config, read, enc, publish)
+		resultErr = runMountWorker(ctx, config, read, enc, publish)
+	} else {
+		resultErr = runForwardWorker(ctx, config, read, publish)
 	}
-	return 0, runForwardWorker(config, read, publish)
-}
-
-func runForwardWorker(config resourceConfig, read func(any) error, publish func(resourceRecord) error) error {
-	f := *config.Forward
-	if err := validateForwardConfig(f); err != nil {
-		return err
+	if !ready && resultErr == nil {
+		resultErr = errors.New("resource worker stopped before readiness")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() {
-		var unused string
-		_ = read(&unused)
-		cancel()
-	}()
-	dir, err := os.Getwd()
-	if err != nil {
-		return err
+	if resultErr != nil {
+		return 1, resultErr
 	}
-	service := &resourceService{
-		record: resourceRecord{UID: config.UID, Kind: "forward", Name: f.Name, Host: f.Host, Direction: f.direction()},
-		auth:   config.Auth, directory: dir,
-	}
-	return runForward(ctx, f, service, func() error { return publish(service.record) })
+	return 0, nil
 }

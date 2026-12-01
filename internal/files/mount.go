@@ -8,10 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/signal"
 	"path"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/jay-waves/sshore/internal/ssh"
@@ -39,8 +37,7 @@ type MountConfig struct {
 
 // MountLifecycle connects the worker's control pipe to the mount.
 type MountLifecycle struct {
-	OwnerDone <-chan struct{}
-	Ready     func(string, string) error
+	Ready func(string, string) error
 	// Stop receives a callback for the graceful-unmount result.
 	Stop <-chan func(error)
 }
@@ -49,16 +46,20 @@ type ftpMount interface {
 	Wait()
 }
 
-func RunMount(o MountConfig, service MountLifecycle) (code int, resultErr error) {
+// RunMount cancels setup when worker ends. After readiness it first tries to
+// unmount with the transport still connected so pending writes can finish.
+func RunMount(worker context.Context, o MountConfig, service MountLifecycle) (resultErr error) {
 	var stoppedReply func(error)
 	defer func() {
 		if stoppedReply != nil {
 			stoppedReply(resultErr)
 		}
 	}()
-	var err error
-	if err = CheckMountPlatform(); err != nil {
-		return 1, err
+	if err := worker.Err(); err != nil {
+		return err
+	}
+	if err := CheckMountPlatform(); err != nil {
+		return err
 	}
 	cleanup := func() {}
 	var automaticMountpoint bool
@@ -77,19 +78,17 @@ func RunMount(o MountConfig, service MountLifecycle) (code int, resultErr error)
 	}
 	if o.SelectPaths == nil {
 		if err := prepareMountpoint(); err != nil {
-			return 1, err
+			return err
 		}
 	}
-	ctx, cancel := context.WithCancelCause(context.Background())
+	// The transport must outlive worker cancellation during graceful unmount.
+	ctx, cancel := context.WithCancelCause(context.WithoutCancel(worker))
 	defer cancel(nil)
 	defer func() {
 		if cause := context.Cause(ctx); cause != nil && cause != context.Canceled && !errors.Is(resultErr, cause) {
-			code = 1
 			resultErr = errors.Join(resultErr, cause)
 		}
 	}()
-	signals, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM)
-	defer stopSignals()
 	var startupTimer *time.Timer
 	var startupDeadline <-chan time.Time
 	if o.StartupTimeout > 0 {
@@ -104,10 +103,8 @@ func RunMount(o MountConfig, service MountLifecycle) (code int, resultErr error)
 			defer startupTimer.Stop()
 		}
 		select {
-		case <-service.OwnerDone:
-			cancel(errors.New("mount startup abandoned"))
-		case <-signals.Done():
-			cancel(errors.New("mount startup interrupted"))
+		case <-worker.Done():
+			cancel(context.Cause(worker))
 		case <-startupDeadline:
 			cancel(fmt.Errorf("mount startup timed out after %s (including SSH authentication)", o.StartupTimeout))
 		case <-setup.Done():
@@ -117,12 +114,12 @@ func RunMount(o MountConfig, service MountLifecycle) (code int, resultErr error)
 	defer finishSetup()
 	endpoint, err := o.Open(ctx)
 	if err != nil {
-		return 1, err
+		return err
 	}
 	session, err := ssh.NewStreamMux(endpoint, true)
 	if err != nil {
 		_ = endpoint.Close()
-		return 1, err
+		return err
 	}
 	closeTransport := sync.OnceFunc(func() { _ = session.Close() })
 	stopTransport := context.AfterFunc(ctx, closeTransport)
@@ -164,7 +161,7 @@ func RunMount(o MountConfig, service MountLifecycle) (code int, resultErr error)
 	}()
 	data, ready, err := OpenMountData(session, o.Version, o.Approval, o.PeerMetadata)
 	if err != nil {
-		return 1, fmt.Errorf("mount agent handshake: %w", err)
+		return fmt.Errorf("mount agent handshake: %w", err)
 	}
 	account = ready.Account
 	var events *mountStream
@@ -186,9 +183,9 @@ func RunMount(o MountConfig, service MountLifecycle) (code int, resultErr error)
 	client, err = NewMountSFTPClient(ctx, ftp, o.IOTimeout)
 	if err != nil {
 		if cause := context.Cause(ctx); cause != nil {
-			return 1, cause
+			return cause
 		}
-		return 1, fmt.Errorf("SFTP handshake: %w", err)
+		return fmt.Errorf("SFTP handshake: %w", err)
 	}
 	sftpWorkers.Go(func() {
 		err := client.Wait()
@@ -201,31 +198,31 @@ func RunMount(o MountConfig, service MountLifecycle) (code int, resultErr error)
 	if o.SelectPaths != nil {
 		o.Remote, o.Mountpoint, err = o.SelectPaths(ctx, backend.browseDirectory, ready.HomeDirectory)
 		if err != nil {
-			return 1, err
+			return err
 		}
 		if err := prepareMountpoint(); err != nil {
-			return 1, err
+			return err
 		}
 	}
 	remote, err := ExpandRemoteHome(o.Remote, ready.HomeDirectory)
 	if err != nil {
-		return 1, err
+		return err
 	}
 	root, err = client.RealPath(remote)
 	if err != nil {
-		return 1, fmt.Errorf("remote directory: %w", err)
+		return fmt.Errorf("remote directory: %w", err)
 	}
 	info, err := client.Stat(root)
 	if err != nil {
-		return 1, err
+		return err
 	}
 	if !info.IsDir() {
-		return 1, fmt.Errorf("remote path is not a directory")
+		return fmt.Errorf("remote path is not a directory")
 	}
 	if !o.ReadOnly {
 		for _, extension := range []*sshfx.ExtensionPair{openssh.ExtensionPOSIXRename(), openssh.ExtensionFSync()} {
 			if !client.HasExtension(extension) {
-				return 1, fmt.Errorf("writable mounts require SFTP extension %s; use --read-only or update the server", extension.Name)
+				return fmt.Errorf("writable mounts require SFTP extension %s; use --read-only or update the server", extension.Name)
 			}
 		}
 	}
@@ -244,11 +241,11 @@ func RunMount(o MountConfig, service MountLifecycle) (code int, resultErr error)
 	backend.prefetch = startDirectoryPrefetch(ctx, backend, history)
 	mount, point, err := mountFTP(backend, o.Mountpoint, automaticMountpoint)
 	if err != nil {
-		return 1, err
+		return err
 	}
 	o.Mountpoint = point
 	finishSetup()
-	if ctx.Err() == nil {
+	if ctx.Err() == nil && worker.Err() == nil {
 		if err := service.Ready(root, o.Mountpoint); err != nil {
 			cancel(err)
 		}
@@ -266,19 +263,15 @@ func RunMount(o MountConfig, service MountLifecycle) (code int, resultErr error)
 			select {
 			case reply = <-service.Stop:
 			case <-done:
-				return 0, nil
+				return nil
 			case <-ctx.Done():
-			case <-service.OwnerDone:
-			case <-signals.Done():
+			case <-worker.Done():
 			}
 		}
 		stopped, stopErr := stopFTPMount(ctx, mount, disconnect, unmountGrace)
 		if stopped {
 			stoppedReply = reply
-			if stopErr != nil {
-				return 1, stopErr
-			}
-			return 0, nil
+			return stopErr
 		}
 		if reply != nil {
 			reply(stopErr)

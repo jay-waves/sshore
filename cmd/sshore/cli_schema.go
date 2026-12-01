@@ -58,7 +58,7 @@ var cliOptions = map[string]cliOption{
 	"-J":          {kind: cliText},
 	"-i":          {kind: cliText},
 	"-F":          {kind: cliText},
-	"--no-escape": {}, "--pin": {}, "--no-login": {}, "--no-profile": {},
+	"--no-escape": {}, "--live-on": {}, "--no-login": {}, "--no-profile": {},
 	"--all":       {},
 	"--reset":     {},
 	"--read-only": {}, "--stats": {}, "--direct-io": {},
@@ -186,13 +186,8 @@ func validateCLIValue(name, value string, option cliOption) error {
 
 // The literal suffix ends both sshore's options and the optional SSH block.
 // Parse each block independently without starting work or reading state.
-func parseCLI(args []string, command string) (cliArguments, error) {
-	command = canonicalCommand(command)
+func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 	a := cliArguments{command: command, values: make(map[string]string)}
-	spec, ok := cliCommands[command]
-	if !ok {
-		return a, usage("unknown command: %s", command)
-	}
 	var literalArgs, sshArgs, identityArgs []string
 	var hasSSH bool
 	end := slices.Index(args, "--")
@@ -291,7 +286,7 @@ func parseCLI(args []string, command string) (cliArguments, error) {
 			return a, usage("PTY options require -- PROGRAM")
 		}
 		if len(a.argv) != 0 && a.terminalMode != "-t" && a.terminalMode != "-tt" {
-			for _, flag := range []string{"--pin", "--name", "--no-escape"} {
+			for _, flag := range []string{"--live-on", "--name", "--no-escape"} {
 				if a.has(flag) {
 					return a, usage("%s requires -t or -tt with -- PROGRAM", flag)
 				}
@@ -553,7 +548,7 @@ PATH must be absolute or start with ./ or ../. Quote paths that contain spaces.
   --name NAME           Set a name for the new session
 `
 
-const shellStartupOptions = `  --pin                 Keep the task running after disconnect
+const shellStartupOptions = `  --live-on             Keep running after disconnect or parent exit
   --no-login            Use non-login startup (Linux and macOS)
   --no-profile          Skip optional shell startup files; implies --no-login on Linux and macOS
 `
@@ -563,7 +558,7 @@ Managed connections deploy the matching server through SSH and SFTP.
 ` + sshOptions
 
 const connectionFlags = "--no-escape"
-const terminalStartupFlags = connectionFlags + " --name --pin --no-login --no-profile"
+const terminalStartupFlags = connectionFlags + " --name --live-on --no-login --no-profile"
 
 var cliCommands map[string]cliSpec
 
@@ -636,7 +631,7 @@ the intervals.
 Alias: sh
 
 Start a shell on this machine or an SSH host. A shell ends with its starting
-connection or parent shell unless started with --pin or explicitly detached.
+connection or parent shell unless started with --live-on or explicitly detached.
 Opening a shell from an interactive session creates a child. Its parent waits for it to return.
 
 ` + startupLocationHelp + shellStartupOptions + connectionOptions + shellConnectionHelp,
@@ -656,7 +651,7 @@ Each argument is passed to PROGRAM. To use shell syntax, pass a shell explicitly
   -tt    Use a managed PTY even with redirected standard input
   -T     Disable PTY allocation (the default for explicit programs)
 
---pin, --name and --no-escape apply to managed terminals. A managed task ends
+--live-on, --name and --no-escape apply to managed terminals. A managed task ends
 with its starting connection or parent unless pinned or explicitly detached.
 
 Omit -- PROGRAM to open the full-screen launch review. Press Enter to start
@@ -665,7 +660,7 @@ Inside a managed session, the command returns the result of handing off the
 terminal. Control returns to the parent terminal when the child ends or detaches.
 
 ` + startupLocationHelp + shellStartupOptions + connectionOptions + shellConnectionHelp,
-			examples: "Run a program without a PTY\n  sshore go work -- make -j4\nUse shell syntax\n  sshore go work -- sh -c 'make && make test'\nKeep an editor running after disconnect\n  sshore go -t work:/srv/project --name editor --pin -- nvim .\n",
+			examples: "Run a program without a PTY\n  sshore go work -- make -j4\nUse shell syntax\n  sshore go work -- sh -c 'make && make test'\nKeep an editor running after disconnect\n  sshore go -t work:/srv/project --name editor --live-on -- nvim .\n",
 		},
 		"attach": {
 			run: runTargetCommand, selector: cliAttachSelector, group: groupShell, summary: "Resume a detached session", aliases: []string{"a"},

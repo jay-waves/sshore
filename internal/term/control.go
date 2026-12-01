@@ -14,6 +14,7 @@ const (
 )
 
 // controlBoundary recognizes 7-bit sequence boundaries without buffering bytes.
+// Mode tracking, Windows output filtering and keyboard decoding share these rules.
 type controlBoundary struct {
 	state      controlState
 	stringKind byte

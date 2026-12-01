@@ -10,8 +10,17 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Private validates the path type and applies a protected current-user DACL.
-func PrivateStatePath(path string, directory bool) error {
+// EnsurePrivateStatePath validates the path type and applies a protected current-user DACL.
+func EnsurePrivateStatePath(path string, directory bool) error {
+	return privateStatePath(path, directory, true)
+}
+
+// CheckPrivateStatePath verifies the existing permissions without changing them.
+func CheckPrivateStatePath(path string, directory bool) error {
+	return privateStatePath(path, directory, false)
+}
+
+func privateStatePath(path string, directory, secure bool) error {
 	native, err := filepath.Abs(path)
 	if err != nil {
 		return err
@@ -28,7 +37,11 @@ func PrivateStatePath(path string, directory bool) error {
 		return err
 	}
 	// Keep validation and ACL mutation on one object; never follow a reparse point.
-	handle, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL|windows.WRITE_DAC,
+	access := uint32(windows.FILE_READ_ATTRIBUTES | windows.READ_CONTROL)
+	if secure {
+		access |= windows.WRITE_DAC
+	}
+	handle, err := windows.CreateFile(name, access,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
 		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
@@ -65,6 +78,9 @@ func PrivateStatePath(path string, directory bool) error {
 	want, got := sd.String(), current.String()
 	if got == want || got == strings.Replace(want, "D:P", "D:PAI", 1) {
 		return nil
+	}
+	if !secure {
+		return fmt.Errorf("state path must have a private current-user ACL: %s", path)
 	}
 	dacl, _, err := sd.DACL()
 	if err != nil {

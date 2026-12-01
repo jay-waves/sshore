@@ -33,8 +33,8 @@ operation needs it.
 | PowerShell / cmd on Win11 or Server 2025 and newer | ✓ | ✓ | ✓ | ✓ |
 
 Managed remote shells require SSH TCP forwarding to loopback.
-See the [development notes](docs/ARCHITECTURE.md#terminal-and-mux-design-scope)
-for experimental Apple Silicon support.
+See [platform compatibility](docs/compatibility.md#platforms) for experimental
+Apple Silicon support.
 
 ## Open a shell or run a program
 
@@ -59,7 +59,7 @@ sshore sh pi -J jump # Open a remote shell through a jump host
 
 ### Detach and reconnect
 
-To resume a terminal later, detach before leaving or add `--pin` at launch
+To resume a terminal later, detach before leaving or add `--live-on` at launch
 to survive an unexpected disconnect. Reconnect with `sshore attach ID`.
 
 ```sh
@@ -67,7 +67,7 @@ sshore detach           # From the managed terminal you want to leave
 sshore list             # Find the task ID
 sshore attach 7b3a91    # Resume that task
 
-sshore sh pi --pin   # Keep the remote shell after disconnect
+sshore sh pi --live-on   # Keep the remote shell after disconnect
 ```
 
 `Ctrl+B d` also detaches and keeps the task running. While a parent shell is
@@ -164,7 +164,7 @@ Press `y` to copy the selected path or address and `q` to quit. See the
 
 ## Project documents
 
-[Architecture](docs/ARCHITECTURE.md) · [Security](docs/SECURITY.md) ·
+[Compatibility](docs/compatibility.md) · [Sessions](docs/sessions.md) ·
 [Approval and console](docs/approval.md) · [Mount implementation](docs/mount.md) ·
 [Glossary](docs/glossary.md) · [Contributor rules](AGENTS.md)
 

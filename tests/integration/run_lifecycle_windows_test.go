@@ -178,7 +178,7 @@ func TestWindowsRunLifecycle(t *testing.T) {
 	t.Setenv("SSHORE_SOCKET", "")
 	ctx, command := windowsClient(t)
 	start := func() *exec.Cmd {
-		return command("go", "-t", "--name", "lifecycle", "--pin", "--", program, "-test.run=^TestWindowsRunFixture$", "--", "fixture-args", "", "space value", `quote"value`, `back\slash`, "--ssh", "--")
+		return command("go", "-t", "--name", "lifecycle", "--live-on", "--", program, "-test.run=^TestWindowsRunFixture$", "--", "fixture-args", "", "space value", `quote"value`, `back\slash`, "--ssh", "--")
 	}
 	missing := filepath.Join(t.TempDir(), "missing.exe")
 	out, err := runWindowsTerminal(t, ctx, command("go", "-t", "--name", "lifecycle", "--", missing), func(func(string), terminalWait) {})

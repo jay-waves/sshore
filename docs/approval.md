@@ -33,7 +33,7 @@ An approved resource uses the scoped route described in the
 Remote output can imitate the local screen, and processes sharing a remote account can
 submit requests. A request provides no evidence of who typed it. Verify the context before
 entering credentials or granting access. Private records are within the local account's
-trust boundary. See the [security model](SECURITY.md#trust-boundaries).
+trust boundary.
 
 ## Standalone browsers
 

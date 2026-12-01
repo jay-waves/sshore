@@ -1880,7 +1880,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 	})
 	scenario("declining shutdown preserves the detached root", func(t *testing.T, ctx context.Context) {
 		endpoint := host + ":resume"
-		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", strings.TrimPrefix(endpoint, host+":"), "--pin", "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
+		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", strings.TrimPrefix(endpoint, host+":"), "--live-on", "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
 			wait("Connected " + endpoint)
 			send("\x02d")
 			wait("Detached from ")
@@ -2116,7 +2116,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 
 	scenario("terminal streams are single use and close with their session", func(t *testing.T, ctx context.Context) {
 		var uid string
-		cmd := exec.CommandContext(ctx, binary, "sh", "--name", "stream-owner", "--pin", "--no-profile")
+		cmd := exec.CommandContext(ctx, binary, "sh", "--name", "stream-owner", "--live-on", "--no-profile")
 		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 			wait("Connected :stream-owner")
 			send("printf 'STREAM_%s=%s\\n' id \"$SSHORE_LOCAL_SESSION\"\n")
@@ -2237,7 +2237,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 	detachLocalShell := func(t *testing.T, ctx context.Context, name string) string {
 		t.Helper()
 		var id string
-		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", "--name", name, "--pin", "--no-profile"), func(send func(string), wait terminalWait) {
+		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", "--name", name, "--live-on", "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected :" + name)
 			send("printf 'LOCAL_%s=%s\\n' session \"$SSHORE_LOCAL_SESSION\"\r")
 			line := strings.TrimSpace(ansi.Strip(wait("LOCAL_session=task:")))
@@ -2284,7 +2284,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		pidFile := filepath.Join(t.TempDir(), "shell-pid")
 		out, err := runTerminal(t, ctx, daemon, func(_ func(string), wait terminalWait) {
 			wait("Daemon running.")
-			shell := exec.CommandContext(ctx, binary, "sh", "--name", "signal-test", "--pin", "--no-profile")
+			shell := exec.CommandContext(ctx, binary, "sh", "--name", "signal-test", "--live-on", "--no-profile")
 			shell.Env = append(shell.Environ(), "SSHORE_SIGNAL_TEST_PIDFILE="+pidFile)
 			runOpenSSHTerminal(t, ctx, shell, func(send func(string), wait terminalWait) {
 				wait("Connected :signal-test")

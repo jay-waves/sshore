@@ -103,7 +103,7 @@ func serveForwardAgent(req *ports.Rule) error {
 
 func serveForward(c io.ReadWriteCloser, rule ports.Rule) {
 	published := false
-	s, err := rule.Start(context.Background(), false, func() (io.ReadWriteCloser, error) {
+	s, err := rule.Start(context.Background(), false, func(context.Context) (io.ReadWriteCloser, error) {
 		published = true
 		if err := writeMessage(c, message{Type: "resource_ready", SoftwareVersion: version}); err != nil {
 			return nil, err

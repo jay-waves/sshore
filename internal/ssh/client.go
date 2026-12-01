@@ -20,7 +20,7 @@ import (
 // Client owns one authenticated connection and its jump chain.
 // Closing a session never transfers connection ownership to another task.
 type Client struct {
-	*cryptossh.Client
+	transport   *cryptossh.Client
 	jump        *Client
 	once        sync.Once
 	done        chan struct{}
@@ -35,11 +35,12 @@ func (c *Client) Close() error {
 		if c.jump != nil {
 			c.jump.Close()
 		}
-		c.Client.Close()
+		c.transport.Close()
 	})
 	return nil
 }
 
+// Dial returns an authenticated connection. The caller must close it and may reuse it across sessions.
 func Dial(ctx context.Context, o Options) (*Client, error) {
 	var budgets authenticationBudgets
 	return dial(ctx, o, 0, &budgets)
@@ -155,7 +156,7 @@ func (cfg *connectionConfig) handshake(ctx context.Context, depth int, budgets *
 		// on the channel once it exists.
 		parent = hop
 		stopTransport = context.AfterFunc(connecting, func() { _ = hop.Close() })
-		raw, err = hop.Dial("tcp", address)
+		raw, err = hop.transport.Dial("tcp", address)
 	} else {
 		cfg.debugf(connecting, "Connecting to %s as %q", address, cfg.user)
 		dialer := net.Dialer{}
@@ -194,7 +195,7 @@ func (cfg *connectionConfig) handshake(ctx context.Context, depth int, budgets *
 			}
 		}
 	}
-	return &Client{Client: cryptossh.NewClient(conn, ch, req), jump: parent, done: make(chan struct{}), destination: Destination{User: cfg.user, Host: cfg.host, Port: cfg.port, PeerIP: peerIP, Jump: parent != nil}}, nil
+	return &Client{transport: cryptossh.NewClient(conn, ch, req), jump: parent, done: make(chan struct{}), destination: Destination{User: cfg.user, Host: cfg.host, Port: cfg.port, PeerIP: peerIP, Jump: parent != nil}}, nil
 }
 func describeDirection(a cryptossh.DirectionAlgorithms) string {
 	if a.MAC == "" {
@@ -266,7 +267,7 @@ func (c *Client) keepalive(interval time.Duration, count int) {
 				return
 			case <-timer.C:
 				timeout := time.AfterFunc(deadline, func() { c.Close() })
-				_, _, err := c.SendRequest("keepalive@openssh.com", true, nil)
+				_, _, err := c.transport.SendRequest("keepalive@openssh.com", true, nil)
 				if !timeout.Stop() || err != nil {
 					c.Close()
 					return
@@ -316,7 +317,7 @@ func (p *Process) DialTCP(ctx context.Context, address string) (net.Conn, error)
 }
 
 func (c *Client) DialTCP(ctx context.Context, address string) (net.Conn, error) {
-	return c.DialContext(ctx, "tcp", address)
+	return c.transport.DialContext(ctx, "tcp", address)
 }
 
 func (p *Process) Read(b []byte) (int, error) { return p.stdout.Read(b) }
@@ -375,6 +376,8 @@ func (p *Process) CloseAndWait() error {
 	return p.Wait()
 }
 
+// Start opens a dedicated connection. Canceling ctx or closing the returned process
+// closes that connection and its jump chain.
 func Start(ctx context.Context, o Options, diagnostic io.Writer) (process *Process, err error) {
 	client, err := Dial(ctx, o)
 	if err != nil {
@@ -402,7 +405,14 @@ func Start(ctx context.Context, o Options, diagnostic io.Writer) (process *Proce
 	return process, nil
 }
 
-// Start opens an exec channel owned by the caller's connection.
+// NewSession opens a session on this connection. The caller closes the session;
+// the connection remains available for other sessions.
+func (c *Client) NewSession() (*cryptossh.Session, error) {
+	return c.transport.NewSession()
+}
+
+// Start runs a command on this connection. Closing the returned process closes
+// only its exec channel. The caller retains ownership of the connection.
 func (c *Client) Start(command string, diagnostic io.Writer) (*Process, error) {
 	session, err := c.NewSession()
 	if err != nil {

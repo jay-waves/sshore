@@ -138,9 +138,9 @@ func executeMount(o ftpOptions) (int, error) {
 	return startResourceBackground(resourceConfig{Mount: &o})
 }
 
-func runFTPMount(o ftpOptions, s *resourceService, lifecycle files.MountLifecycle, selector func(context.Context, files.DirectoryReader, string) (string, string, error)) (int, error) {
+func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycle files.MountLifecycle, selector func(context.Context, files.DirectoryReader, string) (string, string, error)) error {
 	if !release.Valid(version) {
-		return 1, fmt.Errorf("mount requires a full sshore release, got %q", version)
+		return fmt.Errorf("mount requires a full sshore release, got %q", version)
 	}
 	c := files.MountConfig{
 		Remote: o.Remote, Mountpoint: o.Mountpoint, Version: version, Name: o.Name,
@@ -188,32 +188,31 @@ func runFTPMount(o ftpOptions, s *resourceService, lifecycle files.MountLifecycl
 			return process, err
 		}
 	}
-	return files.RunMount(c, lifecycle)
+	return files.RunMount(ctx, c, lifecycle)
 }
 
-func runMountWorker(config resourceConfig, read func(any) error, enc *jsontext.Encoder, publish func(resourceRecord) error) (int, error) {
+func runMountWorker(parent context.Context, config resourceConfig, read func(any) error, enc *jsontext.Encoder, publish func(resourceRecord) error) error {
 	o := *config.Mount
 	if err := validSession(o.Name); err != nil {
-		return 1, err
+		return err
 	}
 	if err := validateMountConfig(o); err != nil {
-		return 1, err
+		return err
 	}
 	record := resourceRecord{UID: config.UID, Kind: "mount", Name: o.Name, Host: o.Host, ReadOnly: o.ReadOnly, Direction: "<-"}
 	s := &resourceService{record: record, auth: config.Auth}
-	ownerDone := make(chan struct{})
-	workerDone := make(chan struct{})
-	defer close(workerDone)
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
 	requests := make(chan mountPathRequest)
 	unmount := make(chan func(error))
 	go func() {
-		defer close(ownerDone)
+		defer cancel()
 		if o.PickRemote || o.PickMountpoint {
 			err := readMountSelection(read, func(request mountPathRequest) error {
 				select {
 				case requests <- request:
 					return nil
-				case <-workerDone:
+				case <-ctx.Done():
 					return io.ErrClosedPipe
 				}
 			})
@@ -234,7 +233,7 @@ func runMountWorker(config resourceConfig, read func(any) error, enc *jsontext.E
 				}
 				_ = json.MarshalEncode(enc, reply)
 			}:
-			case <-workerDone:
+			case <-ctx.Done():
 				return
 			}
 		}
@@ -243,12 +242,12 @@ func runMountWorker(config resourceConfig, read func(any) error, enc *jsontext.E
 		s.record.Remote, s.record.Mountpoint = root, mountpoint
 		return publish(s.record)
 	}
-	lifecycle := files.MountLifecycle{OwnerDone: ownerDone, Ready: ready, Stop: unmount}
+	lifecycle := files.MountLifecycle{Ready: ready, Stop: unmount}
 	selector := func(ctx context.Context, readDir files.DirectoryReader, home string) (string, string, error) {
 		if o.PickRemote {
 			go readDir(ctx, home)
 		}
-		if err := json.MarshalEncode(enc, resourceStartup{Browse: true, Home: home}); err != nil {
+		if err := json.MarshalEncode(enc, workerStartupEvent{workerPaths, resourceStartup{Browse: true, Home: home}}); err != nil {
 			return "", "", err
 		}
 		for {
@@ -262,17 +261,15 @@ func runMountWorker(config resourceConfig, read func(any) error, enc *jsontext.E
 				if request.Parent != "" {
 					listing.ParentEntries, listing.ParentError = listingEntries(readDir(ctx, request.Parent))
 				}
-				if err := json.MarshalEncode(enc, resourceStartup{Listing: listing}); err != nil {
+				if err := json.MarshalEncode(enc, workerStartupEvent{workerPaths, resourceStartup{Listing: listing}}); err != nil {
 					return "", "", err
 				}
 			case <-ctx.Done():
 				return "", "", ctx.Err()
-			case <-ownerDone:
-				return "", "", fmt.Errorf("mount startup abandoned")
 			}
 		}
 	}
-	return runFTPMount(o, s, lifecycle, selector)
+	return runFTPMount(ctx, o, s, lifecycle, selector)
 }
 
 type mountPathRequest struct {

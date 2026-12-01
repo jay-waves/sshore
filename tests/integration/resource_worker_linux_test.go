@@ -1,0 +1,88 @@
+//go:build integration
+
+package tests_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func TestResourceWorkerShutdown(t *testing.T) {
+	binary := os.Getenv("SSHORE_TEST_OPENSSH")
+	if binary == "" {
+		t.Skip("set SSHORE_TEST_OPENSSH to a Linux release build")
+	}
+	for _, kind := range []string{"mount", "forward"} {
+		for _, stop := range []string{"SIGTERM", "owner EOF"} {
+			t.Run(kind+"/"+stop, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				peer, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer peer.Close()
+				deadline, _ := ctx.Deadline()
+				peer.SetDeadline(deadline)
+				options := map[string]any{"Host": "127.0.0.1", "Name": "test-worker", "SSH": []string{"-F", "none", "-p", strconv.Itoa(peer.Addr().(*net.TCPAddr).Port)}}
+				if kind == "forward" {
+					options["Rule"] = map[string]any{"local_port": 1234, "remote_port": 1234, "reverse": true}
+				} else {
+					options["Mountpoint"], options["Remote"] = t.TempDir(), "/"
+				}
+				cmd := exec.CommandContext(ctx, binary, "daemon", kind)
+				input, err := cmd.StdinPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer input.Close()
+				var output bytes.Buffer
+				cmd.Stdout, cmd.Stderr = &output, &output
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if cmd.ProcessState == nil {
+						_ = cmd.Process.Kill()
+						_ = cmd.Wait()
+					}
+				})
+				key := "Mount"
+				if kind == "forward" {
+					key = "Forward"
+				}
+				if err := json.NewEncoder(input).Encode(map[string]any{"UID": strings.Repeat("a", 32), key: options}); err != nil {
+					t.Fatal(err)
+				}
+				// Accept without sending an SSH banner. The worker owns a connection
+				// but cannot finish startup until cancellation interrupts the handshake.
+				conn, err := peer.Accept()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+				if stop == "SIGTERM" {
+					err = cmd.Process.Signal(syscall.SIGTERM)
+				} else {
+					err = input.Close()
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = cmd.Wait()
+				if cmd.ProcessState.ExitCode() != 1 || !strings.Contains(output.String(), `"startup"`) {
+					t.Fatalf("expected a reported startup failure, got %v\n%s", cmd.ProcessState, &output)
+				}
+			})
+		}
+	}
+}

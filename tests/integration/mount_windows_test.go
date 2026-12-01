@@ -139,11 +139,12 @@ type windowsMountFixture struct {
 func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool, barrier func(context.Context) error) *windowsMountFixture {
 	t.Helper()
 	const version = "0.0.0"
-	owner, done := make(chan struct{}), make(chan struct{})
+	worker, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	ready := make(chan string, 1)
 	mount := &windowsMountFixture{ready: ready, done: done}
 	mount.stop = sync.OnceFunc(func() {
-		close(owner)
+		cancel()
 		select {
 		case <-done:
 			if mount.err != nil {
@@ -156,7 +157,7 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 	t.Cleanup(mount.stop)
 	go func() {
 		defer close(done)
-		_, mount.err = files.RunMount(files.MountConfig{
+		mount.err = files.RunMount(worker, files.MountConfig{
 			Mountpoint: point, Remote: remote, Version: version, Name: "windows-mount",
 			ReadOnly: readOnly, StartupTimeout: 10 * time.Second, IOTimeout: 5 * time.Second,
 			Open: func(ctx context.Context) (io.ReadWriteCloser, error) {
@@ -171,7 +172,7 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 				}()
 				return client, nil
 			},
-		}, files.MountLifecycle{OwnerDone: owner, Ready: func(_, point string) error {
+		}, files.MountLifecycle{Ready: func(_, point string) error {
 			ready <- point
 			return nil
 		}})

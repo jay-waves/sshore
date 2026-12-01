@@ -28,12 +28,13 @@ func stateDBTransaction(root, file string, write bool, run func(*bolt.Tx) error)
 		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-	}
-	dir, err := prepareStateDir(root, "")
-	if err != nil {
+		if err := sys.CheckPrivateStatePath(root, true); err != nil {
+			return err
+		}
+	} else if _, err := prepareStateDir(root, ""); err != nil {
 		return err
 	}
-	lock, err := acquireStateFileLock(filepath.Join(dir, historyLock), !write)
+	lock, err := acquireStateFileLock(filepath.Join(root, historyLock), !write)
 	if err != nil {
 		return err
 	}
@@ -46,7 +47,7 @@ func stateDBTransaction(root, file string, write bool, run func(*bolt.Tx) error)
 			return err
 		}
 	} else {
-		if err := sys.PrivateStatePath(filepath.Dir(path), true); err != nil {
+		if err := sys.CheckPrivateStatePath(filepath.Dir(path), true); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return nil
 			}
@@ -70,7 +71,10 @@ func stateDBTransaction(root, file string, write bool, run func(*bolt.Tx) error)
 }
 
 func openHistoryFile(path string, flags int, mode os.FileMode) (*os.File, error) {
-	err := sys.PrivateStatePath(path, false)
+	if flags&(os.O_RDWR|os.O_WRONLY|os.O_CREATE) == 0 {
+		return openPrivateReadOnly(path)
+	}
+	err := sys.EnsurePrivateStatePath(path, false)
 	if err == nil {
 		return os.OpenFile(path, flags&^os.O_CREATE, mode)
 	}
@@ -81,7 +85,7 @@ func openHistoryFile(path string, flags int, mode os.FileMode) (*os.File, error)
 	if err != nil {
 		return nil, err
 	}
-	if err := sys.PrivateStatePath(path, false); err != nil {
+	if err := sys.EnsurePrivateStatePath(path, false); err != nil {
 		_ = file.Close()
 		return nil, err
 	}

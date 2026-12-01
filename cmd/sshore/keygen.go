@@ -111,7 +111,7 @@ func writeKeyFile(name string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	err = sys.PrivateStatePath(name, false)
+	err = sys.EnsurePrivateStatePath(name, false)
 	if err == nil {
 		err = writeFull(file, data)
 	}

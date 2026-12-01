@@ -22,3 +22,8 @@ transferring the executable to the remote host.
 ## Migration from JSON history
 
 Shell, mount, and deployment history use bbolt. Older JSON history is not imported.
+
+Updates verify the release checksum and executable version before replacement. Active tasks
+require confirmation of the reviewed snapshot. Reset requires confirmation even for an empty
+task list. Failed shutdown leaves state in place. Remote reset removes the selected deployment
+over the authenticated SFTP connection after the server clears its state.

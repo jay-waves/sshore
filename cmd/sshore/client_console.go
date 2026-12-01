@@ -42,7 +42,7 @@ list (ls)         Show task details
 pwd               Show the current directory
 attach [ID|name]  Resume a session (alias: a)
 ID                Resume a task by ID
-shell [--pin]     Open a shell (alias: sh)
+shell [--live-on] Open a shell (alias: sh)
 lf                Browse folders and open a shell
 exit              Close the command console`
 
@@ -164,7 +164,7 @@ func parseConsoleCommand(line string, attached bool) (cliArguments, error) {
 	default:
 		return cliArguments{}, usage("unknown command %q", args[0])
 	}
-	parsed, err := parseCLI(operands, name)
+	parsed, err := cliCommands[name].parse(operands, name)
 	if err == nil && name == "attach" && (len(parsed.ssh) != 0 || len(parsed.values) != 0) {
 		return cliArguments{}, usage("use attach [ID|name] in the command console")
 	}

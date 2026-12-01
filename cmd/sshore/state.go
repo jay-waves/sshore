@@ -41,7 +41,7 @@ func marshalBoundedStateJSON(path string, value any, maxBytes int) ([]byte, erro
 // no-overwrite publication instead; pending approvals use exclusive creation.
 func writeStateFile(path string, data []byte) error {
 	staged, err := sys.StageSiblingFile(path, ".state-*", func(f *os.File) error {
-		if err := sys.PrivateStatePath(f.Name(), false); err != nil {
+		if err := sys.EnsurePrivateStatePath(f.Name(), false); err != nil {
 			return err
 		}
 		return writeFull(f, data)
@@ -137,7 +137,7 @@ func prepareStateDir(root, name string) (string, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return "", err
 	}
-	if err := sys.PrivateStatePath(root, true); err != nil {
+	if err := sys.EnsurePrivateStatePath(root, true); err != nil {
 		return "", err
 	}
 	dir := filepath.Join(root, name)
@@ -147,7 +147,7 @@ func prepareStateDir(root, name string) (string, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
-	if err := sys.PrivateStatePath(dir, true); err != nil {
+	if err := sys.EnsurePrivateStatePath(dir, true); err != nil {
 		return "", err
 	}
 	return dir, nil
@@ -168,7 +168,7 @@ func openPrivateFileLock(path string) (*sys.FileLock, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = sys.PrivateStatePath(path, false); err != nil {
+	if err = sys.EnsurePrivateStatePath(path, false); err != nil {
 		f.Close()
 		return nil, err
 	}
@@ -192,8 +192,25 @@ func lockStateFile(path string) (*sys.FileLock, error) {
 	return acquireStateFileLock(path, false)
 }
 
+func openPrivateReadOnly(path string) (*os.File, error) {
+	if err := sys.CheckPrivateStatePath(path, false); err != nil {
+		return nil, err
+	}
+	return os.Open(path)
+}
+
 func acquireStateFileLock(path string, shared bool) (*sys.FileLock, error) {
-	lock, err := openPrivateFileLock(path)
+	var lock *sys.FileLock
+	var err error
+	if shared {
+		file, err := openPrivateReadOnly(path)
+		if err != nil {
+			return nil, err
+		}
+		lock = sys.NewFileLock(file)
+	} else {
+		lock, err = openPrivateFileLock(path)
+	}
 	if err != nil {
 		return nil, err
 	}

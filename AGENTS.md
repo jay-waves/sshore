@@ -3,11 +3,11 @@
 - Keep implementations and workflows simple. Avoid speculative fallbacks and redundant checks.
   The publisher handles release failures.
 - Treat Linux and Windows 11 / Server 2025 or newer as core amd64 client and host platforms.
-  Record deferred platform gaps in the architecture TODOs. Split panes and tiling are out of scope.
-  See [platform scope](docs/ARCHITECTURE.md#terminal-and-mux-design-scope).
+  Record deferred platform gaps in [TODOs](docs/TODO.md). Split panes and tiling are out of scope.
+  See [platform scope](docs/compatibility.md#platforms).
 - Manage only the authenticated account daemon and its registered tasks. Verify process identity
   before signaling. Never kill by process name or adopt unregistered processes. Require exact full
-  release versions for normal connections. Follow the [update, reset, and approval safeguards](docs/SECURITY.md).
+  release versions for normal connections. Follow the [update and reset safeguards](docs/release.md) and [approval rules](docs/approval.md).
 - Keep published Git tags immutable. Verify published assets before pruning older releases.
   Follow the [release workflow](docs/release.md).
 - Make repository changes and create commits in the local checkout, then push those same
@@ -33,8 +33,8 @@
 
 - Keep only `README.md` and `AGENTS.md` at the root among documentation files.
   Keep the license at `LICENSE.txt` and organize other documentation under [docs/](docs/).
-- Cap each project document in `docs/` at 200 lines. Only `SECURITY.md` and `glossary.md` may
-  exceed that cap. Aim for 100 columns per line, except in `SECURITY.md`. Keep third-party
+- Cap each project document in `docs/` at 200 lines. Only `glossary.md` may
+  exceed that cap. Aim for 100 columns per line. Keep third-party
   license notices verbatim.
 - Cut redundant prose and link to code and tests for implementation details. Use CLI help
   for command syntax and defaults. Update the relevant docs and diagrams when behavior changes.

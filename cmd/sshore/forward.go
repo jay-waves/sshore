@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -204,6 +205,29 @@ func startForwardSession(f forwardConfig) (int, error) {
 	return startResourceBackground(resourceConfig{Forward: &f})
 }
 
+func runForwardWorker(parent context.Context, config resourceConfig, read func(any) error, publish func(resourceRecord) error) error {
+	f := *config.Forward
+	if err := validateForwardConfig(f); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	go func() {
+		var unused string
+		_ = read(&unused)
+		cancel()
+	}()
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	service := &resourceService{
+		record: resourceRecord{UID: config.UID, Kind: "forward", Name: f.Name, Host: f.Host, Direction: f.direction()},
+		auth:   config.Auth, directory: dir,
+	}
+	return runForward(ctx, f, service, func() error { return publish(service.record) })
+}
+
 // Reconnect only an already-established, explicitly opted-in local forward.
 // Each retry owns a new transport; application TCP connections are not resumed.
 func runForward(ctx context.Context, f forwardConfig, s *resourceService, onReady func() error) error {
@@ -217,11 +241,17 @@ func runForward(ctx context.Context, f forwardConfig, s *resourceService, onRead
 		return err
 	}
 	advertisement = append(advertisement, '\n')
+	return s.retryForward(ctx, f.Retries, func(initial bool) (bool, error) {
+		return runForwardAttempt(ctx, f, s, initial, advertisement, onReady)
+	})
+}
+
+func (s *resourceService) retryForward(ctx context.Context, retries int, attempt func(initial bool) (established bool, err error)) error {
 	for retry := 0; ; retry++ {
 		if retry != 0 {
 			delay := time.Second * time.Duration(1<<min(retry-1, 5))
 			termui.Log(s.logWriter(), canonicalTaskCode(taskKey(s.record.UID)), termui.Info,
-				"Forward disconnected; active flows lost. Retry %d/%d in %s.", retry, f.Retries, delay)
+				"Forward disconnected; active flows lost. Retry %d/%d in %s.", retry, retries, delay)
 			timer := time.NewTimer(delay)
 			select {
 			case <-ctx.Done():
@@ -230,19 +260,18 @@ func runForward(ctx context.Context, f forwardConfig, s *resourceService, onRead
 			case <-timer.C:
 			}
 		}
-		var established bool
-		established, err = runForwardAttempt(ctx, f, s, retry == 0, advertisement, onReady)
+		established, err := attempt(retry == 0)
 		if ctx.Err() != nil {
 			return nil
 		}
-		if retry == f.Retries || retry == 0 && !established {
+		if retry == retries || retry == 0 && !established {
 			return err
 		}
 	}
 }
 
 func startForwardConnection(ctx context.Context, f forwardConfig, s *resourceService, initial bool, diagnostic io.Writer) (*ports.Session, error) {
-	return f.Rule.Start(ctx, true, func() (io.ReadWriteCloser, error) {
+	return f.Rule.Start(ctx, true, func(ctx context.Context) (io.ReadWriteCloser, error) {
 		if f.Connection != nil {
 			request := approvedResourceRequest(f.Connection.Session, f.ResumePID, f.ApprovalID, operation{Kind: "forward", Forward: f.Rule})
 			return openIndependentResource(ctx, *f.Connection, request, s)

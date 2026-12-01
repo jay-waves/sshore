@@ -5,11 +5,18 @@ Before implementation, review the SSH options and features and explicitly decide
 to support and which to reject. Pay particular attention to options that change PTY
 allocation, session lifetime, or routing, and to conflicts with sshore options.
 
-Lower priority: allow a Windows hosted shell to act as the intermediate hop in a nested shell route.
-
 Directory synchronization (`pull` / `push`) remains a proposal. Revisit deletion
 opt-in, conflict handling and optional watching before implementing it.
 
 Add an optional foreground editor shortcut for launch review and other multiline
 editors. Use the invoking shell's `EDITOR`, return to preview after editing, and
 keep `e` for inline readline editing.
+
+Run explicit `bash -c` in the command console on the host and in the directory
+shown by the prompt.
+
+## Platform gaps
+
+- Add a macFUSE FSKit backend that preserves `CGO_ENABLED=0`.
+- Support handle-based canonical paths for Windows directory mounts.
+- Allow a Windows hosted shell to act as the intermediate hop in a nested shell route.

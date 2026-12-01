@@ -21,6 +21,7 @@ type Exit struct {
 	Reason string
 }
 
+// Publish the changed session with its ancestors so readers see a coherent tree.
 func (t *Session) changed() {
 	if t.events.Changed != nil {
 		var ids []string

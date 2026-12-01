@@ -5,10 +5,9 @@
 - **Task** A daemon-owned item: a terminal shell, mount or forward. One in-memory account table owns
   its identity and lifecycle; each kind retains its execution mechanism. Programs running inside a
   shell are its processes, not another sshore task type.
-- **Shell / session** A daemon-owned shell process with one terminal. Local shells run on Linux or
-  Windows; remote shells currently run on Linux. A session means a shell session, never a mount or
-  forward.
-- **Pin** Retention on a shell. `sh --pin` retains it until exit. `detach [DURATION]` retains the
+- **Shell / session** A daemon-owned shell or program with one terminal. See
+  [platform compatibility](compatibility.md#platforms).
+- **Pin** Retention on a shell. `sh --live-on` retains it until exit. `detach [DURATION]` retains the
   running shell as it releases its terminal.
 - **Mount** A remote directory exposed to local applications through SFTP and FUSE/WinFsp.
 - **Forward** A fixed TCP or UDP port mapping through SSH. TCP forwards can carry existing
@@ -49,7 +48,7 @@
 
 Same-host switches share the current client. An SSH login started in a shell uses that host's
 SSH configuration and signing credentials. See
-[connection ownership](ARCHITECTURE.md#tmux-ownership-and-attachment).
+[terminal ownership](sessions.md#terminal-ownership).
 
 ## Requests and approval
 
@@ -89,4 +88,4 @@ starting at six characters.
 
 The selected host resolves task IDs in its live registry. Saved connections
 supply SSH settings and routes for reconnecting. Missing observations leave task state unknown.
-See [inventory and diagnostics](ARCHITECTURE.md#inventory-and-diagnostics).
+See [task inventory](sessions.md#find-tasks).

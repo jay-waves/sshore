@@ -895,14 +895,14 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						console.stopEditor()
 						picker = startConsoleFilePicker(ctx, panel.directory, host, true, emit)
 					case "shell":
-						if command.task.scope != taskLocal || command.startupDirectory != "" || len(command.values) > 1 || len(command.values) == 1 && !command.has("--pin") {
-							console.show("Usage: shell [--pin]")
+						if command.task.scope != taskLocal || command.startupDirectory != "" || len(command.values) > 1 || len(command.values) == 1 && !command.has("--live-on") {
+							console.show("Usage: shell [--live-on]")
 							break
 						}
 						if err := closeConsole(); err != nil {
 							return 1, err
 						}
-						if err := startChild(command.has("--pin"), ""); err != nil {
+						if err := startChild(command.has("--live-on"), ""); err != nil {
 							return 255, err
 						}
 					case "attach":
