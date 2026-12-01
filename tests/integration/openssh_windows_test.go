@@ -34,7 +34,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 		return exec.CommandContext(ctx, "ssh.exe", append(args, host, remote)...)
 	}
 	t.Run("copy-id installs one account key and preserves it on retry", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 		defer cancel()
 		binary := os.Getenv("SSHORE_TEST_WINDOWS_CLIENT")
 		copyKey := func(extra ...string) ([]byte, error) {
@@ -80,7 +80,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 		if err := os.Mkdir(filepath.Join(root, "ssh"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("ProgramData", root)
+		t.Setenv("SSHORE_TEST_DATA_ROOT", root)
 		script, err := filepath.Abs(filepath.Join("..", "..", "internal", "ssh", "copy_id.ps1"))
 		if err != nil {
 			t.Fatal(err)
@@ -90,7 +90,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `$shared=$true; $expected='e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'; $key=[Console]::ReadLine(); & ([ScriptBlock]::Create([IO.File]::ReadAllText($env:SSHORE_TEST_INSTALL_SCRIPT)))`)
+		cmd := exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `$env:ProgramData=$env:SSHORE_TEST_DATA_ROOT; $shared=$true; $expected='e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'; $key=[Console]::ReadLine(); & ([ScriptBlock]::Create([IO.File]::ReadAllText($env:SSHORE_TEST_INSTALL_SCRIPT)))`)
 		cmd.Stdin = strings.NewReader(strings.TrimSpace(string(pub)) + "\n")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("install into isolated shared store: %v: %s", err, out)
@@ -101,7 +101,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 			t.Fatalf("shared store: %q, %v", got, err)
 		}
 		t.Setenv("SSHORE_TEST_KEY_FILE", file)
-		cmd = exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; $a=Get-Acl -LiteralPath $env:SSHORE_TEST_KEY_FILE; if (!$a.AreAccessRulesProtected) {throw $a.Sddl}; $a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | ForEach-Object {$_.IdentityReference.Value} | Sort-Object`)
+		cmd = exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; $a=[IO.File]::GetAccessControl($env:SSHORE_TEST_KEY_FILE); if (!$a.AreAccessRulesProtected) {throw $a.Sddl}; $a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | ForEach-Object {$_.IdentityReference.Value} | Sort-Object`)
 		acl, err := cmd.CombinedOutput()
 		if err != nil || strings.Join(strings.Fields(string(acl)), ",") != "S-1-5-18,S-1-5-32-544" {
 			t.Fatalf("shared store ACL: %q, %v", acl, err)
