@@ -25,13 +25,34 @@ func WritePacketParts(w io.Writer, header, payload []byte) error {
 		}
 		return nil
 	}
-	if _, err := w.Write(header); err != nil {
+	if len(payload) > 0 {
+		if vector, ok := w.(interface{ WriteBuffers([][]byte) (int, error) }); ok {
+			n, err := vector.WriteBuffers([][]byte{header, payload})
+			if err == nil && n != len(header)+len(payload) {
+				err = io.ErrShortWrite
+			}
+			return err
+		}
+	}
+	if err := writePacketPart(w, header); err != nil {
 		return fmt.Errorf("write packet header: %w", err)
 	}
-	if len(payload) > 0 {
-		if _, err := w.Write(payload); err != nil {
-			return fmt.Errorf("write packet payload: %w", err)
+	if err := writePacketPart(w, payload); err != nil {
+		return fmt.Errorf("write packet payload: %w", err)
+	}
+	return nil
+}
+
+func writePacketPart(w io.Writer, p []byte) error {
+	for len(p) > 0 {
+		n, err := w.Write(p)
+		if err != nil {
+			return err
 		}
+		if n <= 0 || n > len(p) {
+			return io.ErrShortWrite
+		}
+		p = p[n:]
 	}
 	return nil
 }

@@ -3,6 +3,7 @@ package packetstream
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
 	"testing"
 
@@ -70,4 +71,43 @@ func (w *payloadWriter) Write(p []byte) (int, error) {
 		w.reused = &p[0] == &w.data[0]
 	}
 	return len(p), nil
+}
+
+type vectorStream struct {
+	wireTestStream
+	data  []byte
+	calls int
+	short bool
+}
+
+func (s *vectorStream) WriteBuffers(parts [][]byte) (int, error) {
+	s.calls++
+	if len(parts) != 2 || len(parts[1]) == 0 || &parts[1][0] != &s.data[0] {
+		return 0, errors.New("lost original payload")
+	}
+	if s.short {
+		return len(parts[0]), nil
+	}
+	return len(parts[0]) + len(parts[1]), nil
+}
+
+func TestSFTPWireWritesAnAdmittedPacketAsOneVector(t *testing.T) {
+	stream := &vectorStream{data: []byte("file data")}
+	wire := New(stream, Limits{}, false)
+	request := &sshfx.WritePacket{Handle: "file", Data: stream.data}
+	header, payload, err := request.MarshalPacket(1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wire.WriteSFTPPacket(header, payload); err != nil || stream.calls != 1 {
+		t.Fatalf("packet took %d vector writes, %v", stream.calls, err)
+	}
+	stream.short = true
+	header, payload, err = request.MarshalPacket(2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wire.WriteSFTPPacket(header, payload); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("short packet write returned %v", err)
+	}
 }

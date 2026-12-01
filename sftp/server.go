@@ -562,14 +562,8 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
 			return err
 		}
 
-		if _, err := conn.Write(hdr); err != nil {
-			return fmt.Errorf("sftp: write packet: %w", err)
-		}
-
-		if len(payload) > 0 {
-			if _, err := conn.Write(payload); err != nil {
-				return fmt.Errorf("sftp: write packet payload: %w", err)
-			}
+		if err := sshfx.WritePacketParts(conn, hdr, payload); err != nil {
+			return fmt.Errorf("sftp: write response: %w", err)
 		}
 
 		switch resp := resp.(type) {

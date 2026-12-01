@@ -154,24 +154,7 @@ func (w *Stream) WriteSFTPPacket(header, payload []byte) error {
 	if err := w.record(header[4:], size); err != nil {
 		return err
 	}
-	if err := writeFull(w.conn, header); err != nil {
-		return err
-	}
-	return writeFull(w.conn, payload)
-}
-
-func writeFull(w io.Writer, data []byte) error {
-	for len(data) > 0 {
-		n, err := w.Write(data)
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return io.ErrShortWrite
-		}
-		data = data[n:]
-	}
-	return nil
+	return sshfx.WritePacketParts(w.conn, header, payload)
 }
 
 // FilterSFTPPacket inspects the decoder buffer and substitutes a status only
