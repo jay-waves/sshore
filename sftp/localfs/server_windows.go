@@ -13,17 +13,6 @@ import (
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
 
-func removeLocalPath(name string, directory bool) error {
-	native, err := windowsPathUTF16(name)
-	if err != nil {
-		return err
-	}
-	if directory {
-		return windows.RemoveDirectory(native)
-	}
-	return windows.DeleteFile(native)
-}
-
 func bitsToDrives(bitmap uint32) []string {
 	var drive rune = 'a'
 	var drives []string

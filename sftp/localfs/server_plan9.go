@@ -5,8 +5,7 @@ import (
 	"path/filepath"
 )
 
-// DecodePath translates an SFTP path into a native filesystem path.
-func DecodePath(p string) (string, error) {
+func toLocalPath(p string) (string, error) {
 	p = path.Clean(p)
 	if path.IsAbs(p) {
 		tmp := p[1:]

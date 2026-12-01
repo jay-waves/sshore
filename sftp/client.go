@@ -39,13 +39,13 @@ type clientConn struct {
 	bufPool *sync.SlicePool[[]byte, byte]
 	pktPool *sync.Pool[sshfx.RawPacket]
 
-	mu         sync.Mutex
-	closed     chan struct{}
-	inflight   map[uint32]chan<- result
-	wr         io.WriteCloser
-	err        error
+	mu       sync.Mutex
+	closed   chan struct{}
+	inflight map[uint32]pendingRequest
+	wr       io.WriteCloser
+	err      error
+
 	admit      RequestAdmission
-	releases   map[uint32]func()
 	endMarkers bool
 }
 
@@ -114,16 +114,14 @@ func (c *clientConn) handshake(ctx context.Context, maxPacket uint32) (map[strin
 
 func (c *clientConn) getChan(reqid uint32) (chan<- result, bool) {
 	c.mu.Lock()
-	ch, loaded := c.inflight[reqid]
+	pending, loaded := c.inflight[reqid]
 	delete(c.inflight, reqid)
-	release := c.releases[reqid]
-	delete(c.releases, reqid)
 	c.mu.Unlock()
 
-	if release != nil {
-		release()
+	if pending.release != nil {
+		pending.release()
 	}
-	return ch, loaded
+	return pending.ch, loaded
 }
 
 func (c *clientConn) Wait() error {
@@ -169,20 +167,22 @@ func (c *clientConn) disconnect(err error) {
 	c.resPool.Close() // close and wait for inflight calls to end
 
 	c.mu.Lock()
-	releases := c.releases
-	c.releases = nil
+	var releases []func()
 
 	bcastRes := result{
 		err: sshfx.StatusConnectionLost,
 	}
 
-	for reqid, ch := range c.inflight {
-		ch <- bcastRes
+	for reqid, pending := range c.inflight {
+		pending.ch <- bcastRes
+		if pending.release != nil {
+			releases = append(releases, pending.release)
+		}
 
 		// Replace the chan inflight,
 		// we have hijacked this chan,
 		// and this guarantees always-only-once sending.
-		c.inflight[reqid] = make(chan<- result, 1)
+		c.inflight[reqid] = pendingRequest{ch: make(chan<- result, 1)}
 	}
 	c.mu.Unlock()
 
@@ -232,21 +232,14 @@ func (c *clientConn) recvLoop(maxPacket uint32) error {
 // then dispatch will return an [fs.ErrClosed] error.
 func (c *clientConn) dispatch(cancel <-chan struct{}, req sshfx.PacketMarshaller) (uint32, chan result, error) {
 	reqid := c.reqid.Add(1)
-	var release func()
+	var slot sendReservation
 	if c.admit != nil {
-		sent, done, err := c.admit(c.closed, cancel, req)
+		var err error
+		slot.sent, slot.release, err = c.admit(c.closed, cancel, req)
 		if err != nil {
 			return reqid, nil, err
 		}
-		release = done
-		if sent != nil {
-			defer sent()
-		}
-		defer func() {
-			if release != nil {
-				release()
-			}
-		}()
+		defer slot.finish()
 	}
 
 	header, payload, err := req.MarshalPacket(reqid, c.bufPool.Get())
@@ -280,36 +273,16 @@ func (c *clientConn) dispatch(cancel <-chan struct{}, req sshfx.PacketMarshaller
 	default:
 	}
 
-	if writer, ok := c.wr.(sshfx.PacketWriter); ok {
-		if err := writer.WriteSFTPPacket(header, payload); err != nil {
-			c.resPool.Put(ch)
-			return reqid, nil, fmt.Errorf("%w: write packet: %v", sshfx.StatusConnectionLost, err)
-		}
-	} else {
-		if _, err := c.wr.Write(header); err != nil {
-			c.resPool.Put(ch)
-			return reqid, nil, fmt.Errorf("%w: write packet header: %v", sshfx.StatusConnectionLost, err)
-		}
-
-		if len(payload) != 0 {
-			if _, err := c.wr.Write(payload); err != nil {
-				c.resPool.Put(ch)
-				return reqid, nil, fmt.Errorf("%w: write packet payload: %v", sshfx.StatusConnectionLost, err)
-			}
-		}
+	if err := sshfx.WritePacketParts(c.wr, header, payload); err != nil {
+		c.resPool.Put(ch)
+		return reqid, nil, fmt.Errorf("%w: %v", sshfx.StatusConnectionLost, err)
 	}
 
 	if c.inflight == nil {
-		c.inflight = make(map[uint32]chan<- result)
+		c.inflight = make(map[uint32]pendingRequest)
 	}
-	c.inflight[reqid] = ch
-	if release != nil {
-		if c.releases == nil {
-			c.releases = make(map[uint32]func())
-		}
-		c.releases[reqid] = release
-		release = nil
-	}
+	c.inflight[reqid] = pendingRequest{ch: ch, release: slot.release}
+	slot.release = nil
 
 	return reqid, ch, nil
 }
@@ -386,29 +359,6 @@ func (c *clientConn) send(ctx context.Context, cancel <-chan struct{}, req sshfx
 
 // ClientOption specifies an optional that can be set on a client.
 type ClientOption func(*Client) error
-
-// RequestAdmission runs before a request takes a result slot or the send lock.
-// It may wait for capacity until closed (connection) or cancel (request) is
-// signaled. After admission, sent releases the writer reservation once the
-// send attempt finishes. release frees the in-flight reservation on reply,
-// send failure or disconnect. Either callback may be nil.
-type RequestAdmission func(closed, cancel <-chan struct{}, req sshfx.PacketMarshaller) (sent, release func(), err error)
-
-// WithDispatchAdmission installs an optional request scheduler.
-func WithDispatchAdmission(admit RequestAdmission) ClientOption {
-	return func(cl *Client) error {
-		cl.conn.admit = admit
-		return nil
-	}
-}
-
-// WithEndMarkers offers to receive end markers on DATA and READDIR replies.
-func WithEndMarkers() ClientOption {
-	return func(cl *Client) error {
-		cl.conn.endMarkers = true
-		return nil
-	}
-}
 
 // WithMaxInflight sets the maximum number of inflight packets at one time.
 //
@@ -981,16 +931,6 @@ func (cl *Client) MkdirAll(name string, perm fs.FileMode) error {
 	return nil
 }
 
-// RemoveFile removes a file by sending SSH_FXP_REMOVE.
-func (cl *Client) RemoveFile(name string) error {
-	return wrapPathError("remove", name, cl.sendPacket(context.Background(), nil, &sshfx.RemovePacket{Path: name}))
-}
-
-// RemoveDirectory removes an empty directory by sending SSH_FXP_RMDIR.
-func (cl *Client) RemoveDirectory(name string) error {
-	return wrapPathError("rmdir", name, cl.sendPacket(context.Background(), nil, &sshfx.RmdirPacket{Path: name}))
-}
-
 // Remove removes the named file or (empty) directory.
 //
 // If both operations fail, then Remove will stat the named filesystem object.
@@ -1463,8 +1403,9 @@ type Dir struct {
 	handle handle
 	req    sshfx.ReadDirPacket // save on allocations with a scratch request packet.
 
-	mu        sync.Mutex
-	entries   []*sshfx.NameEntry
+	mu      sync.Mutex
+	entries []*sshfx.NameEntry
+
 	endOfList bool
 }
 
@@ -1561,23 +1502,20 @@ func (d *Dir) rangedir(ctx context.Context, grow func(int)) iter.Seq2[*sshfx.Nam
 				return
 			}
 
-			if d.endOfList {
-				yield(nil, io.EOF)
-				return
-			}
-
-			reply, err := getPacket[*sshfx.NamePacket](ctx, closed, d.cl, &d.req)
+			entries, err := d.getNames(ctx, closed)
 			if err != nil {
+				// No need to loop, SFTP can only return either an error or a result, never both.
 				yield(nil, err)
 				return
 			}
 
-			d.endOfList = d.cl.conn.endMarkers && reply.EndOfList
-			if len(reply.Entries) == 0 && !d.endOfList {
+			if len(entries) == 0 {
+				// No need to loop, SFTP can only return either an error or a result, never both.
 				yield(nil, io.ErrNoProgress)
 				return
 			}
-			d.entries = reply.Entries
+
+			d.entries = entries
 		}
 	}
 }

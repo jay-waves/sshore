@@ -132,11 +132,7 @@ func (p *DataPacket) Type() PacketType {
 // MarshalSize returns the number of bytes that the packet would marshal into.
 func (p *DataPacket) MarshalSize() int {
 	// uint32(length) + uint8(type) + uint32(request-id) + bytes(data)
-	size := 4 + 1 + 4 + 4 + len(p.Data)
-	if p.EndOfFile {
-		size++
-	}
-	return size
+	return 4 + 1 + 4 + 4 + len(p.Data) + endMarkerSize(p.EndOfFile)
 }
 
 // MarshalPacket returns p as a two-part binary encoding of p.
@@ -172,7 +168,7 @@ func (p *DataPacket) UnmarshalPacketBody(buf *Buffer) (err error) {
 	*p = DataPacket{
 		Data: buf.ConsumeBytesCopy(p.Data),
 	}
-	p.EndOfFile = buf.Err == nil && buf.Len() == 1 && buf.ConsumeBool()
+	p.EndOfFile = buf.consumeEndMarker()
 	return buf.Err
 }
 
@@ -195,10 +191,7 @@ func (p *NamePacket) MarshalSize() int {
 	for _, e := range p.Entries {
 		size += e.MarshalSize()
 	}
-	if p.EndOfList {
-		size++
-	}
-	return size
+	return size + endMarkerSize(p.EndOfList)
 }
 
 // MarshalPacket returns p as a two-part binary encoding of p.
@@ -244,7 +237,7 @@ func (p *NamePacket) UnmarshalPacketBody(buf *Buffer) (err error) {
 
 		p.Entries = append(p.Entries, &e)
 	}
-	p.EndOfList = buf.Err == nil && buf.Len() == 1 && buf.ConsumeBool()
+	p.EndOfList = buf.consumeEndMarker()
 	return buf.Err
 }
 

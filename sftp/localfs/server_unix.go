@@ -3,10 +3,6 @@
 
 package localfs
 
-// DecodePath translates an SFTP path into a native filesystem path.
-func DecodePath(p string) (string, error) {
-	if p == "" {
-		return ".", nil
-	}
+func toLocalPath(p string) (string, error) {
 	return p, nil
 }

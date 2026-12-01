@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"sync/atomic"
 	"time"
 
@@ -24,18 +23,6 @@ type ServerHandler struct {
 	WorkDir  string
 
 	handles atomic.Uint64
-}
-
-func (h *ServerHandler) toLocalPath(p string) (string, error) {
-	name, err := DecodePath(p)
-	if err != nil || h.WorkDir == "" || filepath.IsAbs(name) {
-		return name, err
-	}
-	dir, err := DecodePath(h.WorkDir)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, name), nil
 }
 
 // Mkdir implements [sftp.ServerHandler].
@@ -60,30 +47,6 @@ func (h *ServerHandler) Mkdir(_ context.Context, req *sshfx.MkdirPacket) error {
 // Remove implements [sftp.ServerHandler].
 func (h *ServerHandler) Remove(_ context.Context, req *sshfx.RemovePacket) error {
 	return h.remove(req.Path, false)
-}
-
-func (h *ServerHandler) remove(name string, directory bool) error {
-	if h.ReadOnly {
-		return sshfx.StatusPermissionDenied
-	}
-
-	lpath, err := h.toLocalPath(name)
-	if err != nil {
-		return err
-	}
-
-	err = removeLocalPath(lpath, directory)
-	if err == nil {
-		return nil
-	}
-	if _, ok := err.(*fs.PathError); ok {
-		return err
-	}
-	op := "remove"
-	if directory {
-		op = "rmdir"
-	}
-	return &fs.PathError{Op: op, Path: lpath, Err: err}
 }
 
 // Rename implements [sftp.ServerHandler].
@@ -258,33 +221,12 @@ func (h *ServerHandler) ReadLink(_ context.Context, req *sshfx.ReadLinkPacket) (
 		return "", err
 	}
 
-	target, err := os.Readlink(lpath)
-	if err != nil {
-		return "", err
-	}
-	return encodeLinkTarget(target)
+	return readLink(lpath)
 }
 
 // RealPath implements [sftp.ServerHandler].
 func (h *ServerHandler) RealPath(_ context.Context, req *sshfx.RealPathPacket) (string, error) {
-	if req.Path == "/" {
-		return "/", nil
-	}
-	lpath, err := h.toLocalPath(req.Path)
-	if err != nil {
-		return "", err
-	}
-
-	resolved, err := filepath.EvalSymlinks(lpath)
-	if err != nil {
-		return "", err
-	}
-	abs, err := filepath.Abs(resolved)
-	if err != nil {
-		return "", err
-	}
-
-	return EncodePath(abs)
+	return h.canonicalPath(req.Path)
 }
 
 // Open implements [sftp.ServerHandler].

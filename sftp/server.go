@@ -279,18 +279,7 @@ func (srv *Server) handshake(conn io.ReadWriter, maxPktLen uint32) error {
 	verPkt := sshfx.VersionPacket{
 		Version: sftpProtocolVersion,
 	}
-	if srv.EnableRealPathStat {
-		verPkt.Extensions = append(verPkt.Extensions, realPathStatExtensionPair())
-	}
-	if srv.EnableEndMarkers {
-		for _, ext := range initPkt.Extensions {
-			if ext.Name == endMarkersExtension && ext.Data == "1" {
-				srv.endMarkers = true
-				verPkt.Extensions = append(verPkt.Extensions, ext)
-				break
-			}
-		}
-	}
+	verPkt.Extensions = srv.negotiateExtensions(initPkt.Extensions)
 
 	sshfx.RegisterExtendedPacketType[openssh.FSyncExtendedPacket]()
 	verPkt.Extensions = append(verPkt.Extensions, openssh.ExtensionFSync())
@@ -812,16 +801,17 @@ func (srv *Server) handle(req sshfx.Packet, hint []byte, maxDataLen uint32) (pkt
 		}
 
 		entries, err := dir.ReadDir(maxDataLen)
-		eol := errors.Is(err, io.EOF)
-		if err != nil && (!eol || len(entries) == 0) {
-			return nil, err
+		if err != nil {
+			if !errors.Is(err, io.EOF) || len(entries) == 0 {
+				return nil, err
+			}
 		}
 
 		if len(entries) == 0 {
 			return nil, io.ErrNoProgress
 		}
 
-		return &sshfx.NamePacket{Entries: entries, EndOfList: srv.endMarkers && eol}, nil
+		return &sshfx.NamePacket{Entries: entries, EndOfList: srv.endMarkers && errors.Is(err, io.EOF)}, nil
 
 	case interface{ GetHandle() string }:
 		file, err := srv.FileFromHandle(req.GetHandle())
@@ -838,13 +828,17 @@ func (srv *Server) handle(req sshfx.Packet, hint []byte, maxDataLen uint32) (pkt
 			hint = slices.Grow(hint[:0], int(req.Length))[:req.Length]
 
 			n, err := file.ReadAt(hint, int64(req.Offset))
-			eof := errors.Is(err, io.EOF)
-			if err != nil && (!eof || n == 0) {
-				return nil, err
+			if err != nil {
+				// We cannot return results AND a status like SSH_FX_EOF,
+				// so we return io.EOF only if we didn't read anything at all.
+				if !errors.Is(err, io.EOF) || n == 0 {
+					return nil, err
+				}
 			}
 
 			pkt := srv.dataPktPool.Get()
-			*pkt = sshfx.DataPacket{Data: hint[:n], EndOfFile: srv.endMarkers && eof}
+			pkt.Data = hint[:n]
+			pkt.EndOfFile = srv.endMarkers && errors.Is(err, io.EOF)
 
 			return pkt, nil
 
