@@ -708,7 +708,7 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 			hint += "  Tab Switch"
 		}
 		hint += "  / Search  q Quit"
-		actions = "Space Mark  y Copy dir"
+		actions = "Space Mark  y Copy path"
 		if options.archive != nil {
 			actions += "  o Open"
 		} else {

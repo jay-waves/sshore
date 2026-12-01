@@ -16,12 +16,14 @@ import (
 	"github.com/jay-waves/sshore/internal/ports"
 )
 
-func portLabel(listener ports.Listener) string {
-	owner := listener.Process
+const portColumns = "%-5s  %-6s  %-*s  %-7s  %s"
+
+func portLabel(listener ports.Listener, addressWidth int) string {
+	pid := ""
 	if listener.PID > 0 {
-		owner = fmt.Sprintf("%s (%d)", cmp.Or(owner, "PID"), listener.PID)
+		pid = strconv.FormatInt(int64(listener.PID), 10)
 	}
-	return fmt.Sprintf("%-5s  %-6d  %-15s  %s", strings.ToUpper(listener.Protocol), listener.Port, listener.Address, owner)
+	return fmt.Sprintf(portColumns, strings.ToUpper(listener.Protocol), strconv.FormatUint(uint64(listener.Port), 10), addressWidth, listener.Address, pid, listener.Process)
 }
 
 func comparePortProcess(a, b ports.Listener) int {
@@ -75,12 +77,15 @@ func (c *LocalConsole) pickPorts(host, peer string, limit int, load func(context
 	move := func(delta int) {
 		index = max(0, min(index+delta, len(visible)-1))
 	}
+	var addressWidth int
 	filter := func() {
+		addressWidth = len("Address")
 		visible = visible[:0]
 		needle := strings.ToLower(query)
 		for _, row := range listeners.Rows {
-			if row.Protocol == protocol && (needle == "" || strings.Contains(strings.ToLower(portLabel(row)), needle)) {
+			if row.Protocol == protocol && (needle == "" || strings.Contains(strings.ToLower(portLabel(row, 0)), needle)) {
 				visible = append(visible, row)
+				addressWidth = max(addressWidth, len(row.Address))
 			}
 		}
 		if byProcess {
@@ -159,7 +164,8 @@ func (c *LocalConsole) pickPorts(host, peer string, limit int, load func(context
 			}
 			lines = append(lines, Render(color, Info, label))
 		}
-		lines = append(lines, Render(color, Muted, " Proto  Port    Address          Process"))
+		columns := fmt.Sprintf(portColumns, "Proto", "Port", addressWidth, "Address", "PID", "Process")
+		lines = append(lines, Render(color, Muted, " "+columns))
 		bottom := h - 1
 		if editing {
 			bottom--
@@ -167,7 +173,7 @@ func (c *LocalConsole) pickPorts(host, peer string, limit int, load func(context
 		page := max(1, bottom-len(lines))
 		first := max(0, index-page+1)
 		for i := first; i < min(len(visible), first+page); i++ {
-			row := CleanText(portLabel(visible[i]))
+			row := CleanText(portLabel(visible[i], addressWidth))
 			if i == index {
 				row = "\x1b[7m" + row + "\x1b[0m"
 			}
