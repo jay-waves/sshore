@@ -4,6 +4,7 @@ package archivefs
 import (
 	"archive/tar"
 	"archive/zip"
+	"bufio"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -119,7 +120,11 @@ func Index(ctx context.Context, name string, source io.ReaderAt, size int64) (*A
 	implicit := make(map[string]int)
 	r := contextReaderAt{ctx, source}
 	section := func() *io.SectionReader { return io.NewSectionReader(r, 0, size) }
-	unzip := func() (io.ReadCloser, error) { return gzip.NewReader(section()) }
+	unzip := func() (io.ReadCloser, error) {
+		// Batch sequential reads so gzip doesn't incur a remote round trip for every 4 KiB.
+		input := bufio.NewReaderSize(section(), int(min(size, 128<<10)))
+		return gzip.NewReader(input)
+	}
 	kind := format(name)
 	switch kind {
 	case ".zip":
