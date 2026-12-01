@@ -715,8 +715,9 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 				}
 				send(" ")
 				wait("1 selected", true)
+				wait("Switch sides, then m to mount", true)
 				send("\t")
-				wait("\x1b[1;1H", true) // Wait for the new machine before acting on its cursor.
+				wait("m Mount here", true)
 				wait("\x1b[7m./", true)
 				send("m")
 				wait("Mounted ", true)

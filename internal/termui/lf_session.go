@@ -92,6 +92,10 @@ func (b *browseSession) summary() string {
 	return s
 }
 
+func (b *browseSession) oneMountDir() bool {
+	return b.paired && len(b.items) == 1 && b.items[0].IsDir
+}
+
 func (b *browseSession) key(key rune, o LFOptions, dir string, e dirlist.Entry) (bool, error) {
 	item := b.item(o, dir, e)
 	switch key {
@@ -137,7 +141,7 @@ func (b *browseSession) key(key rune, o LFOptions, dir string, e dirlist.Entry) 
 		if o.archive != nil {
 			return false, errors.New("Choose a filesystem directory")
 		}
-		if key == 'm' && (!b.paired || len(b.items) != 1 || !b.items[0].IsDir || b.items[0].Side == b.side) {
+		if key == 'm' && (!b.oneMountDir() || b.items[0].Side == b.side) {
 			return false, errors.New("Mark one directory and enter a directory on the other machine")
 		}
 	case 'w':

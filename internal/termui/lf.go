@@ -702,7 +702,21 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 			hint = "Enter Choose current dir  hjkl Move  q Cancel"
 		}
 	}
-	if options.browse != nil {
+	if b := options.browse; b != nil && len(b.items) > 0 {
+		hint = "p Paste here"
+		if options.archive != nil {
+			hint = "h Back to paste outside archive"
+		}
+		actions = "Esc Clear marks  Space Toggle mark"
+		if b.oneMountDir() && b.items[0].Side == b.side {
+			hint += "  Tab Switch sides, then m to mount"
+		} else if b.paired {
+			actions += "  Tab Switch"
+			if b.oneMountDir() && options.archive == nil {
+				hint += "  m Mount here"
+			}
+		}
+	} else if b != nil {
 		hint = "hjkl Move  : Command  r Refresh"
 		if options.browse.sortTime {
 			hint += "  s Sort(time)"
@@ -717,12 +731,8 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 		if options.archive != nil {
 			actions += "  o Open"
 		} else {
-			actions += "  p Paste"
 			if options.LocalFiles {
 				actions += "  o Open  e Editor  i Pager"
-			}
-			if options.browse.paired {
-				actions += "  m Mount"
 			}
 			actions += "  w/$ Shell"
 		}
