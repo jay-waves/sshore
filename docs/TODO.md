@@ -17,6 +17,9 @@ shown by the prompt.
 
 ## Platform gaps
 
+- Diagnose intermittent WSL 1 downloads on the Windows Server 2025 runner. The CLI
+  reported success, then `cmp` saw no destination. The fixture captures directory entries
+  on failure. Native Windows 11 with WSL 1 passed 120 raw and 120 compressed SFTP downloads.
 - Add a macFUSE FSKit backend that preserves `CGO_ENABLED=0`.
 - Support handle-based canonical paths for Windows directory mounts.
 - Allow a Windows hosted shell to act as the intermediate hop in a nested shell route.

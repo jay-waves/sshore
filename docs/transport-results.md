@@ -78,6 +78,11 @@ scenarios passed. The structure review catalogued all 429 baseline files, with 1
 on the selected hotspots. The local experiment bundles retain runner sources, round-by-round
 timings, CPU, hashes, and the decisions made in each iteration.
 
+The Windows Server 2025 WSL 1 fixture intermittently reported a missing destination
+immediately after a successful download, including on an earlier revision. A separate
+Windows 11 WSL 1 fixture read back 120 raw and 120 compressed downloads from the native
+Windows file agent. The runner records directory entries on a failure. [Tracking](TODO.md)
+
 | Local bundle under `~/Documents` | Contents |
 | --- | --- |
 | `sshore-transport-oBGYuswL/measurements.zip` | File, codec, PTY, CLI, mux, UDP and SHA comparisons |

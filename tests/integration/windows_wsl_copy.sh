@@ -29,6 +29,17 @@ copy() {
         -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$tmp/hosts"
 }
 
+check_download() {
+    if cmp original "$1"; then
+        return 0
+    fi
+    # Capture names and inode numbers in the private WSL fixture immediately
+    # after a reported success, while any surviving staged file is still visible.
+    pwd >&2
+    ls -lai . >&2
+    return 1
+}
+
 printf 'WSL to Windows\000\377\r\n' > original
 if ! copy original '127.0.0.1:~/WSL transfer.bin' 2>deploy.log; then
     cat deploy.log >&2
@@ -37,7 +48,7 @@ fi
 cat deploy.log >&2
 grep -F 'Downloading sshore_0.0.0_windows_amd64.zip' deploy.log
 copy '127.0.0.1:C:/Users/sshore-fixture/WSL transfer.bin' downloaded
-cmp original downloaded
+check_download downloaded
 
 printf 'replacement\n' > replacement
 if copy replacement '127.0.0.1:~/WSL transfer.bin' > overwrite.log 2>&1; then
@@ -46,7 +57,7 @@ if copy replacement '127.0.0.1:~/WSL transfer.bin' > overwrite.log 2>&1; then
 fi
 cat overwrite.log
 grep -F 'destination already exists' overwrite.log
-copy '127.0.0.1:~/WSL transfer.bin' after-refusal
-cmp original after-refusal
+copy --no-compress '127.0.0.1:~/WSL transfer.bin' after-refusal
+check_download after-refusal
 
 echo 'Windows OpenSSH copy from WSL passed'
