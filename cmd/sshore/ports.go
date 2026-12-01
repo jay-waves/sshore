@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"os"
 	"strconv"
 
 	"github.com/jay-waves/sshore/internal/ports"
@@ -27,7 +28,7 @@ func browseListeners(ctx context.Context, host string, ssh []string) (ports.List
 }
 
 func runPortBrowser(a cliArguments) (int, error) {
-	loc, peer, err := parseBrowseLocations(a)
+	loc, peer, err := parsePortLocations(a)
 	if err != nil {
 		return 2, err
 	}
@@ -71,4 +72,43 @@ func portPrompt(prompt, initial string) (string, error) {
 		return errors.Join(err, input.Close())
 	})
 	return value, err
+}
+
+type browseLocation struct{ host, dir string }
+
+func parsePortLocations(a cliArguments) (source, peer browseLocation, err error) {
+	source.host = "here"
+	switch len(a.operands) {
+	case 1:
+		source.host = a.operand(0)
+		if err := validateHostOperand(a.command, source.host); err != nil {
+			return source, peer, usage("use %s [HOST] or specify both endpoints", a.command)
+		}
+	case 2:
+		source.host, source.dir, err = splitEndpoint(a.operand(0))
+		if err != nil {
+			return source, peer, err
+		}
+		peer.host, peer.dir, err = splitEndpoint(a.operand(1))
+		if err != nil {
+			return source, peer, err
+		}
+		if (source.host == "here") == (peer.host == "here") {
+			return source, peer, usage("%s requires one local endpoint and one peer", a.command)
+		}
+		if source.dir != "" || peer.dir != "" {
+			return source, peer, usage("lp endpoints take no value after the colon")
+		}
+		attached := os.Getenv("SSHORE_SOCKET") != ""
+		if attached != (peer.host == "origin") {
+			return source, peer, usage("%s pairs use : and :: inside an attached shell, or : and an SSH host outside it", a.command)
+		}
+	}
+	if source.host == "origin" {
+		return source, peer, usage("browse here or an SSH host")
+	}
+	if source.host == "here" && (peer.host == "" || peer.host == "origin") && len(a.ssh) > 0 {
+		return source, peer, usage("this browser has no SSH host for the SSH options")
+	}
+	return source, peer, nil
 }

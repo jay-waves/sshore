@@ -14,7 +14,6 @@ import (
 	"sync/atomic"
 
 	"github.com/jay-waves/sshore/internal/files"
-	"github.com/jay-waves/sshore/internal/files/archivefs"
 	sftp "github.com/pkg/sftp/v2"
 )
 
@@ -236,8 +235,8 @@ func (r progressReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// OpenArchive keeps the SFTP handle available for random access to ZIP entries.
-func (c *Client) OpenArchive(name string) (archivefs.Source, int64, error) {
+// OpenRead obtains the size from the same handle used for subsequent reads.
+func (c *Client) OpenRead(name string) (files.ReadFile, int64, error) {
 	f, info, err := c.client.OpenWithStat(name)
 	if err != nil {
 		return nil, 0, err
@@ -248,3 +247,5 @@ func (c *Client) OpenArchive(name string) (archivefs.Source, int64, error) {
 	}
 	return f, info.Size(), nil
 }
+
+func (c *Client) Rename(old, new string) error { return c.client.Rename(old, new) }

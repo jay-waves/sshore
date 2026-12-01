@@ -74,7 +74,7 @@ func selectApprovedFiles(input reviewPromptReader, r requestRecord) ([]fileCopy,
 			if op.Recursive {
 				prompt = "Save directory as: "
 			} else {
-				termui.Log(os.Stdout, "", termui.Info, "Download %s · %s\n", cleanText(op.sourceDisplay()), termui.FormatBytes(op.Size))
+				termui.Log(os.Stdout, "", termui.Info, "Download %s · %s\n", cleanText(op.Path), termui.FormatBytes(op.Size))
 			}
 			name, selectErr := readApprovalPath(input, prompt, cmp.Or(hint, filepath.Join(r.Directory, op.Name)), func(name string) (string, error) {
 				var err error

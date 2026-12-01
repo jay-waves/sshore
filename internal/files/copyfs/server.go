@@ -464,3 +464,25 @@ func (f *Server) Close() {
 		f.source.Close()
 	}
 }
+
+// Scoped upload/download grants never authorize renaming filesystem entries.
+func (f *Server) Rename(_ context.Context, req *sshfx.RenamePacket) error {
+	if !f.direct {
+		return os.ErrPermission
+	}
+	old, err := f.resolve(req.OldPath)
+	if err != nil {
+		return err
+	}
+	new, err := f.resolve(req.NewPath)
+	if err != nil {
+		return err
+	}
+	if filepath.Dir(old) != filepath.Dir(new) {
+		return os.ErrPermission
+	}
+	if err := files.ValidateName(filepath.Base(new)); err != nil {
+		return err
+	}
+	return RenameLocal(old, new)
+}

@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 
 	"github.com/jay-waves/sshore/internal/files"
-	"github.com/jay-waves/sshore/internal/files/archivefs"
 )
 
 type Source struct {
@@ -124,7 +123,7 @@ func DownloadDestination(path, name string) (string, error) {
 	return path, nil
 }
 
-func OpenLocalArchive(name string) (archivefs.Source, int64, error) {
+func OpenLocalRead(name string) (files.ReadFile, int64, error) {
 	source, err := OpenSource(name)
 	if err != nil {
 		return nil, 0, err

@@ -54,31 +54,6 @@ func (c *LocalConsole) Close() error {
 	return err
 }
 
-func (c *LocalConsole) Browse(ctx context.Context, options LFOptions, transfers bool) (BrowseSelection, error) {
-	var selection BrowseSelection
-	options.console, options.browse, options.browseTransfers = c, &selection, transfers
-	for {
-		_, err := PickLF(ctx, options)
-		if err != nil || selection.Action != browseArchive {
-			return selection, err
-		}
-		archive := selection.Path
-		options.Dir, options.reveal = options.Parent(archive), archive
-		selection, err = c.browseArchive(ctx, options, archive)
-		if errors.Is(err, context.Canceled) {
-			return selection, err
-		}
-		if err != nil {
-			options.notice = err.Error()
-			continue
-		}
-		if selection.Action != browseBack {
-			return selection, nil
-		}
-		options.notice = ""
-	}
-}
-
 func (c *LocalConsole) PickLF(ctx context.Context, options LFOptions) (string, error) {
 	options.console = c
 	return PickLF(ctx, options)

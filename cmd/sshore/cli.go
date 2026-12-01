@@ -695,17 +695,3 @@ func readReviewPath(input reviewPromptReader, prompt, initial string, allowEmpty
 	}
 	return path, nil
 }
-
-func readCopyPath(input reviewPromptReader, prompt string, validate func(string) (string, error)) (string, error) {
-	path, err := input.ReadPath(prompt, termui.PathOptions{Validate: func(path string) (string, error) {
-		path, err := filepath.Abs(path)
-		if err != nil {
-			return "", err
-		}
-		return validate(path)
-	}})
-	if err != nil {
-		return "", fmt.Errorf("copy cancelled: %w", err)
-	}
-	return path, nil
-}

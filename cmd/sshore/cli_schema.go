@@ -811,10 +811,10 @@ on Apple Silicon Macs (experimental).
 `,
 		},
 		"lf": {
-			run: runFileBrowser, group: groupSSH, ssh: true, max: 2,
-			summary:  "Browse files and open a shell, copy or mount",
-			help:     "Usage: sshore lf [HOST | SOURCE PEER] [options]\n\nBrowse the current directory or the given host's home. Press s to open a shell.\nPress o to open a local file or directory with the system default app.\nUse l to enter a directory or open a local file, e for EDITOR and i for PAGER.\nPress y to copy the selected path.\nWith two endpoints, browse the first and use c to copy or m to mount.\nUse : for the local side and HOST:[PATH] for the SSH side. In an attached\nshell, use :: as the second endpoint to request approval. q quits.\n" + sshOptions,
-			examples: "Browse the current directory\n  sshore lf\nBrowse a remote project and operate on it locally\n  sshore lf work:/srv/project :\nCopy a local selection to an SSH host\n  sshore lf : work:\n",
+			run: runFileBrowser, group: groupSSH, ssh: true, max: 1,
+			summary:  "Browse files locally or on an SSH host",
+			help:     "Usage: sshore lf [HOST] [options]\n\nSpace marks items. Navigate to a directory and press p to paste there.\nWith a host, Tab switches machines. Mark one directory and press m inside\nthe directory on the opposite machine to mount the remote directory locally.\nr renames the highlighted item. s opens a shell, y copies the path and q quits.\nUse l to enter directories or archives, o to open, e for EDITOR and i for PAGER.\n" + sshOptions,
+			examples: "Browse this machine\n  sshore lf\nBrowse an SSH host and switch to this machine with Tab\n  sshore lf work\n",
 		},
 		"lp": {
 			run: runPortBrowser, group: groupSSH, ssh: true, max: 2,

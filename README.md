@@ -128,24 +128,17 @@ Approve requests for `::` on the client.
 
 ## Browse files and ports
 
-Run `sshore lf pi` to browse files or `sshore lp pi` to browse ports.
-To act on a selection, give the browser two endpoints. The first tells it
-where to look. The second tells it where to copy, mount, or listen.
+Run `sshore lf` to browse locally or `sshore lf pi` to start on `pi`.
+Use Tab to switch machines. Space marks or unmarks an item. Navigate to the
+destination directory and press `p` to paste. Press `r` to rename the highlighted item.
 
 ### Mount a remote directory on your computer
 
-From your computer, run `sshore lf pi:/srv/project :`. Highlight a directory
-and press `m` to mount it locally.
+In `sshore lf pi`, mark a remote directory with Space. Press Tab, enter an empty
+local mountpoint, and press `m`. You can also mark the local mountpoint first,
+then enter the remote directory and press `m`.
 
-If you are already inside an attached shell on `pi`, run:
-
-```sh
-sshore lf : ::
-```
-
-Here `:` browses the current directory on `pi`, and `::` points back to the
-client you attached from. Highlight a directory and press `m`, then approve
-the request and choose a mountpoint on the client.
+Run `sshore lp pi` to browse ports. Give `lp` two endpoints to forward a port.
 
 ### Forward a port to your computer
 

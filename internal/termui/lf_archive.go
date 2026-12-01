@@ -15,14 +15,24 @@ import (
 )
 
 type lfArchive struct {
-	name       string
-	local      bool
-	index      *archivefs.Archive
-	err        error
-	ready      chan struct{}
-	previewDir string
+	name        string
+	local       bool
+	index       *archivefs.Archive
+	err         error
+	ready       chan struct{}
+	previewDir  string
+	refs        int
+	closeSource func()
 }
 
+// The view and each marked member hold a reference. Leaving the archive can
+// release the view while a later paste still reads the originally opened file.
+func (a *lfArchive) release() {
+	a.refs--
+	if a.refs == 0 {
+		a.closeSource()
+	}
+}
 func (a *lfArchive) displayPath(member string) string {
 	if member == "." {
 		member = ""
@@ -75,54 +85,38 @@ func (a *lfArchive) preview(ctx context.Context, name string) error {
 				fmt.Fprintln(os.Stderr, "File exceeds 128 MiB; opening the original ZIP.")
 				return openLFPath(ctx, a.name)
 			}
-			return fmt.Errorf("%w; use a paired browser to copy this file", err)
+			return fmt.Errorf("%w; mark the file and paste it into a directory", err)
 		}
 		return err
 	}
 	return openLFPath(ctx, file)
 }
 
-func (c *LocalConsole) browseArchive(ctx context.Context, outer LFOptions, name string) (BrowseSelection, error) {
-	var selection BrowseSelection
+func openLFArchive(ctx context.Context, outer LFOptions, name string) (LFOptions, func(), error) {
 	src, size, err := outer.OpenArchive(name)
 	if err != nil {
-		return selection, err
+		return LFOptions{}, nil, err
 	}
 	life, cancel := context.WithCancel(ctx)
-	a := &lfArchive{name: name, local: outer.LocalFiles, ready: make(chan struct{})}
+	a := &lfArchive{name: name, local: outer.LocalFiles, ready: make(chan struct{}), refs: 1}
 	go func() {
 		defer close(a.ready)
 		a.index, a.err = archivefs.Index(life, filepath.Base(name), src, size)
 	}()
-	closeArchive := func() {
+	a.closeSource = func() {
 		cancel()
 		src.Close()
 		<-a.ready
 	}
-	defer func() {
-		if selection.CloseArchive == nil {
-			closeArchive()
-		}
+	closeArchive := func() {
+		a.release()
 		if a.previewDir != "" {
 			os.RemoveAll(a.previewDir)
 		}
-	}()
-	opts := LFOptions{
-		Dir: ".", Title: outer.Title, Host: outer.Host, archive: a,
-		ReadDir: a.readDir, Join: func(d, n string) string { return path.Join(d, n) }, Parent: path.Dir,
-		browse: &selection, browseTransfers: outer.browseTransfers, console: c,
+	}
+	return LFOptions{
+		Dir: ".", Host: outer.Host, Title: outer.Title, archive: a, ReadDir: a.readDir,
+		Join: func(d, n string) string { return path.Join(d, n) }, Parent: path.Dir,
 		Input: outer.Input, Output: outer.Output,
-	}
-
-	_, err = PickLF(ctx, opts)
-	if err == nil && selection.Action == BrowseCopy {
-		m, err := a.index.Member(selection.Path)
-		if err != nil {
-			return BrowseSelection{}, err
-		}
-		selection.ArchivePath = name
-		selection.Member = &m
-		selection.CloseArchive = closeArchive
-	}
-	return selection, err
+	}, closeArchive, nil
 }

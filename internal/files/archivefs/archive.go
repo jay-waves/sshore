@@ -16,13 +16,6 @@ import (
 	"github.com/jay-waves/sshore/internal/files/dirlist"
 )
 
-type Source interface {
-	io.ReaderAt
-	io.Closer
-}
-
-type OpenSource func(string) (Source, int64, error)
-
 func format(name string) string {
 	name = strings.ToLower(name)
 	for _, suffix := range []string{".tar.gzip", ".tar.gz", ".tgz", ".zip", ".tar", ".gzip", ".gz"} {

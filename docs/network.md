@@ -102,10 +102,10 @@ skip likely binary files. Missing settings are shown in the picker.
 The browser reads directories on demand and caches recent listings. The shell
 console's `lf` requests the same pair over its existing control channel.
 
-The standalone file and port browsers open the first endpoint. A second endpoint
-enables copy and mount in the file browser or forwarding in the port browser.
-With a single SSH host or no arguments, the file browser can open a shell and the
-port browser shows TCP listeners by default. Use `u` for UDP and `t` for TCP.
+The file browser opens the remote home directory when given an SSH host. Tab switches
+machines while preserving each directory and cursor. Space marks items and `p` pastes them
+into the current directory. A second endpoint enables forwarding in the port browser.
+Use `u` for UDP and `t` for TCP.
 The header shows whether the account on the selected host has administrator privileges.
 In the standalone local file browser, `o` uses the system default app. Use
 `l` to enter a directory or open a file, `e` for the editor and `i` for the pager.
@@ -115,7 +115,7 @@ In the port browser, press Enter to apply a filter, then move through the result
 `r` refreshes the list and `s` switches between port and process sorting.
 In standalone `sshore lf`, press `l` or Right to enter a ZIP, TAR, tar.gz/tgz or gzip
 file on either endpoint. Left at its root returns to the enclosing directory. Use
-`o` to open a temporary copy of one file, or `c` in a paired browser to copy it out.
+`o` to open a temporary copy, or mark a file and paste it outside the archive.
 Temporary previews last while browsing that archive. The 128 MiB preview limit
 applies to decompressed content. For larger members of a local ZIP, `o` opens the ZIP
 in the system app. Copies can exceed the limit. Compressed TAR needs a sequential scan.

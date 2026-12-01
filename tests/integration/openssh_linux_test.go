@@ -628,53 +628,69 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		})
 		requireFile(t, log, "xdg-open "+folder+"\nxdg-open "+binaryPath+"\nxdg-open "+file+"\nxdg-open "+file+"\neditor "+file+"\npager "+file+"\n")
 	})
-	scenario("file browser operates on the selected remote path", func(t *testing.T, ctx context.Context) {
-		root := run(t, ctx, "go", host, "--", "sh", "-c", `mkdir -p browser-demo && printf payload > browser-demo/marker && cd browser-demo && pwd`)
-		root = strings.TrimSpace(root)
-		browse := func(key string, after func(func(string), terminalWait)) string {
-			cmd := command(ctx, "lf", host+":"+root, ":")
-			cmd.Dir = dir
+	scenario("file browser marks across navigation and mounts the remote directory locally", func(t *testing.T, ctx context.Context) {
+		root := strings.TrimSpace(run(t, ctx, "go", host, "--", "sh", "-c", `mkdir -p browser-demo && printf payload > browser-demo/marker && cd browser-demo && pwd`))
+		browse := func(localDir string, steps func(func(string), terminalWait)) string {
+			cmd := command(ctx, "lf", host)
+			cmd.Dir = localDir
 			out, err := runTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 				wait("\x1b[7m./", true)
-				send(key)
-				after(send, wait)
+				send("/browser-demo\r")
+				wait("\x1b[7mbrowser-demo/", true)
+				steps(send, wait)
 			})
 			if err != nil {
-				t.Fatalf("lf %q: %v\n%s", key, err, out)
+				t.Fatal(err, out)
 			}
 			return out
 		}
-		browse("jy", func(send func(string), wait terminalWait) {
+		browse(dir, func(send func(string), wait terminalWait) {
+			send("l")
+			wait("marker ", true)
+			send("jy")
 			wait(ansi.SetSystemClipboard(root+"/marker"), true)
-			send("q")
-		})
-		browse("s", func(send func(string), wait terminalWait) {
+			send("s")
 			wait("Connected " + host + ":")
 			send("cat marker; echo\n")
 			wait("payload")
 			send("exit\n")
 		})
-		browse("jc", func(send func(string), wait terminalWait) {
-			wait("Choose download destination", true)
+		browse(dir, func(send func(string), wait terminalWait) {
+			send("l")
+			wait("marker ", true)
+			send("j ")
+			wait("1 selected · 7 B", true)
+			send("\t")
 			wait("\x1b[7m./", true)
-			send("\r")
+			send("p")
+			wait("Copied selection", true)
+			send("q")
 		})
-		if data, err := os.ReadFile(filepath.Join(dir, "marker")); err != nil || string(data) != "payload" {
-			t.Fatalf("downloaded %q: %v", data, err)
-		}
-		out := browse("m", func(send func(string), wait terminalWait) { wait("Started mount/") })
-		_, task, _ := strings.Cut(out, "Started mount/")
-		name, _, _ := strings.Cut(task, ":")
-		defer local(t, ctx, "kill", name)
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if data, err := os.ReadFile(filepath.Join(home, "mnt", name, "marker")); err != nil || string(data) != "payload" {
-			t.Fatalf("mounted %q: %v", data, err)
+		requireFile(t, filepath.Join(dir, "marker"), "payload")
+		for _, localFirst := range []bool{false, true} {
+			mountpoint := t.TempDir()
+			out := browse(mountpoint, func(send func(string), wait terminalWait) {
+				if localFirst {
+					send("l")
+					wait("marker ", true)
+					send("\t")
+					wait("\x1b[7m./", true)
+				}
+				send(" ")
+				wait("1 selected", true)
+				send("\t")
+				wait("\x1b[7m./", true)
+				send("m")
+				wait("Mounted ", true)
+				send("q")
+			})
+			_, task, _ := strings.Cut(out, "Started mount/")
+			name, _, _ := strings.Cut(task, ":")
+			requireFile(t, filepath.Join(mountpoint, "marker"), "payload")
+			local(t, ctx, "kill", name)
 		}
 	})
-	scenario("archive members copy between paired endpoints and require consent from an attached client", func(t *testing.T, ctx context.Context) {
+	scenario("file browser pastes archive files and renames on the remote machine", func(t *testing.T, ctx context.Context) {
 		root := t.TempDir()
 		const payload = "single member"
 		gz, err := os.Create(filepath.Join(root, "note.txt.gz"))
@@ -682,7 +698,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			t.Fatal(err)
 		}
 		writer := gzip.NewWriter(gz)
-		if _, err := io.WriteString(writer, payload); err != nil {
+		if _, err = io.WriteString(writer, payload); err != nil {
 			t.Fatal(err)
 		}
 		if err := writer.Close(); err != nil {
@@ -691,71 +707,43 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		if err := gz.Close(); err != nil {
 			t.Fatal(err)
 		}
-		remoteDir := "lf-archive"
-		run(t, ctx, "go", host, "--", "mkdir", "-p", remoteDir)
-		run(t, ctx, "cp", filepath.Join(root, "note.txt.gz"), host+":"+remoteDir+"/note.txt.gz")
-		choose := func(send func(string), wait terminalWait) {
+		run(t, ctx, "go", host, "--", "mkdir", "-p", "lf-archive/sub")
+		cmd := command(ctx, "lf", host)
+		cmd.Dir = root
+		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
+			wait("\x1b[7m./", true)
+			send("/lf-archive\r")
+			wait("\x1b[7mlf-archive/", true)
+			send("l")
+			wait("sub/", true)
+			send("\t")
 			wait("note.txt.gz ", true)
 			send("jl")
 			wait("note.txt ", true)
-			send("jc")
-		}
-		upload := command(ctx, "lf", ":"+root, host+":"+remoteDir+"/upload.txt")
-		runOpenSSHTerminal(t, ctx, upload, choose)
-		if got := run(t, ctx, "go", host, "--", "cat", remoteDir+"/upload.txt"); got != payload {
-			t.Fatalf("upload = %q", got)
-		}
-		dst := filepath.Join(root, "download.txt")
-		runOpenSSHTerminal(t, ctx, command(ctx, "lf", host+":"+remoteDir, ":"+dst), choose)
-		requireFile(t, dst, payload)
-		approved := filepath.Join(root, "approved.txt")
-		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "archive-consent", "--no-profile"), func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":archive-consent")
-			send("sshore lf :" + remoteDir + " ::" + approved + "\n")
-			choose(send, wait)
-			wait("note.txt.gz!/note.txt", true)
-			wait("Approve this request? [y/N]", true)
-			send("y\r")
-			wait("Save as:", true)
-			wait(approved, true)
-			send("\r")
-			wait("Saved " + approved)
-			wait("Connected " + host + ":archive-consent")
-			send("exit\n")
-			wait("Exited " + host + ":archive-consent")
-		})
-		requireFile(t, approved, payload)
-	})
-
-	scenario("paired file browser opens locally and confirms copy paths with Enter", func(t *testing.T, ctx context.Context) {
-		src, helpers := t.TempDir(), t.TempDir()
-		file := filepath.Join(src, "browser-upload")
-		if err := os.WriteFile(file, []byte("from here"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		log := filepath.Join(helpers, "open.log")
-		const opener = "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$SSHORE_TEST_LF_ACTIONS\"\n"
-		if err := os.WriteFile(filepath.Join(helpers, "xdg-open"), []byte(opener), 0700); err != nil {
-			t.Fatal(err)
-		}
-		cmd := command(ctx, "lf", ":", host+":")
-		cmd.Dir = src
-		cmd.Env = append(cmd.Environ(), "PATH="+helpers+string(os.PathListSeparator)+os.Getenv("PATH"),
-			"SSHORE_TEST_LF_ACTIONS="+log)
-		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
+			send("j ")
+			wait("1 selected", true)
+			send("\t")
+			wait("sub/", true)
+			send("p")
+			wait("Copied selection", true)
+			send("/note.txt\r")
+			wait("\x1b[7mnote.txt", true)
+			send("r")
+			wait("Rename to:", true)
+			send("\x15renamed.txt\r")
+			wait("\x1b[7mrenamed.txt", true)
+			send(" ")
+			wait("1 selected", true)
+			send("/sub\r")
+			wait("\x1b[7msub/", true)
+			send("l")
 			wait("\x1b[7m./", true)
-			send("j\ro")
-			wait("\x1b[?1049h", true)
-			wait("\x1b[7mbrowser-upload", true)
-			send("c")
-			wait("Choose upload destination", true)
-			wait("\x1b[7m./", true)
-			send("\r")
-			wait("Copied")
+			send("p")
+			wait("Copied selection", true)
+			send("q")
 		})
-		requireFile(t, log, file+"\n")
-		if got := run(t, ctx, "go", host, "--", "sh", "-c", "cat browser-upload"); got != "from here" {
-			t.Fatalf("uploaded %q", got)
+		if got := run(t, ctx, "go", host, "--", "cat", "lf-archive/sub/renamed.txt"); got != payload {
+			t.Fatalf("remote paste = %q", got)
 		}
 	})
 	scenario("port browser keeps filter and sort on refresh and copies the selected address", func(t *testing.T, ctx context.Context) {

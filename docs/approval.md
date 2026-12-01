@@ -6,7 +6,6 @@ A program in an attached shell can request a copy, mount or port forward through
 The request contains bounded operation metadata and optional path or port suggestions. The
 client leaves the remote attachment and presents the request in a local approval screen.
 The screen also handles any SSH credentials needed to start a mount or forward.
-Use `sshore lf : ::` to browse files in the attached shell before requesting a copy or mount.
 
 File and mount requests show `Approve this request? [y/N]` before local endpoint
 selection. For a single forward, submitting a valid local port approves the mapping. The
@@ -36,12 +35,16 @@ trust boundary.
 
 ## Standalone browsers
 
-`sshore lf` opens the current directory. Give it a host or a host-qualified path to browse over
-SFTP. Use `s` to open a shell at the selected directory, `c` to copy, or `m` to mount. On the local
-machine, select an empty directory to use as the mountpoint. On a remote host, select the directory
-to mount. Selecting a directory for copy includes its contents.
+`sshore lf` opens the current directory. With a host it opens the SSH home directory.
+Use Tab to switch between machines. Space toggles marks and the header shows their count
+and known size. Directory contents are counted only when copying. Press `p` inside the
+destination directory to paste; `r` renames the highlighted item. To mount, mark one
+directory and press `m` inside the directory on the opposite machine. The remote directory
+is the source. On Linux and macOS the local directory is the mountpoint. On Windows,
+`m` suggests a new mountpoint inside the local directory; a blank answer requests an available
+drive letter. Use `s` to open a shell.
 
-`f` opens the port list for the same host. Use `sshore lp [HOST]` to open that list directly.
+Use `sshore lp [HOST]` to browse ports.
 It lists TCP listeners and bound UDP ports on IPv4 wildcard and loopback addresses. Filter
 with `/`, select a listener, and press Enter. Submit the target port to start the forward
 using the selected protocol.

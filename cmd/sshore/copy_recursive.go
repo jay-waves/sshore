@@ -27,7 +27,7 @@ type recursiveCopyEntry struct {
 	directory bool
 }
 
-func executeRecursiveCopy(ctx context.Context, client *copyfs.Client, o copyOptions, exactTarget bool) error {
+func copyFilesystems(client *copyfs.Client) (copyFilesystem, copyFilesystem) {
 	local := copyFilesystem{
 		clean: filepath.Clean, base: filepath.Base, join: filepath.Join,
 		lstat: os.Lstat, dirFS: os.DirFS, mkdir: os.Mkdir,
@@ -37,6 +37,11 @@ func executeRecursiveCopy(ctx context.Context, client *copyfs.Client, o copyOpti
 		lstat: client.Lstat, mkdir: client.Mkdir,
 		dirFS: client.DirFS,
 	}
+	return local, remote
+}
+
+func executeRecursiveCopy(ctx context.Context, client *copyfs.Client, o copyOptions, exactTarget bool) error {
+	local, remote := copyFilesystems(client)
 	sourceFS, targetFS := remote, local
 	if o.upload {
 		sourceFS, targetFS = local, remote
@@ -63,43 +68,17 @@ func executeRecursiveCopy(ctx context.Context, client *copyfs.Client, o copyOpti
 				destination = targetFS.join(target, name)
 			}
 		}
-		err := sourceFS.walk(source, func(rel string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if rel != "." {
-				if err := files.ValidateName(entry.Name()); err != nil {
-					return err
-				}
-			}
-			from, to := sourceFS.join(source, rel), targetFS.join(destination, rel)
-			if entry.Type()&fs.ModeSymlink != 0 {
-				return fmt.Errorf("symbolic link: %s", cleanText(from))
-			}
-			if !entry.IsDir() && !entry.Type().IsRegular() {
-				return fmt.Errorf("%s: recursive copy supports only directories and ordinary files", cleanText(from))
-			}
-			if destinations[to] {
-				return fmt.Errorf("duplicate destination: %s", cleanText(to))
-			}
-			destinations[to] = true
-			file := fileCopy{source: from, target: to}
-			if !o.upload && !entry.IsDir() {
-				info, err := entry.Info()
-				if err != nil {
-					return err
-				}
-				file.downloadSize = info.Size()
-			}
-			entries = append(entries, recursiveCopyEntry{fileCopy: file, directory: entry.IsDir()})
-			return nil
-		})
+		tree, err := sourceFS.plan(ctx, source, destination, targetFS, !o.upload)
 		if err != nil {
 			return fmt.Errorf("prepare copy of %s: %w", cleanText(source), err)
 		}
+		for _, entry := range tree {
+			if destinations[entry.target] {
+				return fmt.Errorf("duplicate destination: %s", cleanText(entry.target))
+			}
+			destinations[entry.target] = true
+		}
+		entries = append(entries, tree...)
 	}
 
 	for _, entry := range entries {
@@ -112,6 +91,41 @@ func executeRecursiveCopy(ctx context.Context, client *copyfs.Client, o copyOpti
 	}
 	termui.Log(os.Stderr, "", termui.Success, "Copied %d entries to %s\n", len(entries), cleanText(o.target.path))
 	return nil
+}
+
+func (side copyFilesystem) plan(ctx context.Context, source, destination string, target copyFilesystem, sizes bool) ([]recursiveCopyEntry, error) {
+	var entries []recursiveCopyEntry
+	err := side.walk(source, func(rel string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if rel != "." {
+			if err := files.ValidateName(entry.Name()); err != nil {
+				return err
+			}
+		}
+		from, to := side.join(source, rel), target.join(destination, rel)
+		if entry.Type()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("symbolic link: %s", cleanText(from))
+		}
+		if !entry.IsDir() && !entry.Type().IsRegular() {
+			return fmt.Errorf("%s: recursive copy supports only directories and ordinary files", cleanText(from))
+		}
+		file := fileCopy{source: from, target: to}
+		if sizes && !entry.IsDir() {
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			file.downloadSize = info.Size()
+		}
+		entries = append(entries, recursiveCopyEntry{fileCopy: file, directory: entry.IsDir()})
+		return nil
+	})
+	return entries, err
 }
 
 func (side copyFilesystem) walk(source string, visit fs.WalkDirFunc) error {

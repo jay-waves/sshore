@@ -17,14 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/files/archivefs"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
-	"github.com/jay-waves/sshore/internal/files/dirlist"
-	"github.com/jay-waves/sshore/internal/termui"
 )
-
-type archiveScreen func(string)
-
-func (f archiveScreen) Write(p []byte) (int, error) { f(string(p)); return len(p), nil }
 
 func TestLFRemoteArchiveCopy(t *testing.T) {
 	const payload = "file from peer"
@@ -85,40 +80,30 @@ func TestLFRemoteArchiveCopy(t *testing.T) {
 			}
 			defer client.Close()
 			root := mountTestRemotePath(dir)
-			input := make(chan termui.KeyInput, 4)
-			step := 0
-			opts := termui.LFOptions{Dir: root, OpenArchive: client.OpenArchive, Join: func(d, n string) string { return path.Join(d, n) }, Parent: path.Dir,
-				ReadDir: func(ctx context.Context, name string) ([]dirlist.Entry, error) {
-					return dirlist.FromDirEntries(client.ReadDir(ctx, name))
-				}, Input: input,
-				Output: archiveScreen(func(frame string) {
-					switch {
-					case step == 0 && strings.Contains(frame, "│ "+tc.name+" "):
-						input <- termui.KeyInput{Data: []byte("jl")}
-						step++
-					case step == 1 && tc.nested && strings.Contains(frame, "│ notes/ "):
-						input <- termui.KeyInput{Data: []byte("jl")}
-						step++
-					case step >= 1 && step <= 2 && strings.Contains(frame, "│ item.txt ") && (!tc.nested || step == 2):
-						input <- termui.KeyInput{Data: []byte("jc")}
-						step = 3
-					}
-				})}
-			selection, err := new(termui.LocalConsole).Browse(ctx, opts, true)
+			file, size, err := client.OpenRead(path.Join(root, tc.name))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if selection.Member == nil {
-				t.Fatalf("selected ordinary path %q", selection.Path)
+			defer file.Close()
+			index, err := archivefs.Index(ctx, tc.name, file, size)
+			if err != nil {
+				t.Fatal(err)
 			}
-			defer selection.CloseArchive()
+			name := "item.txt"
+			if tc.nested {
+				name = "notes/" + name
+			}
+			member, err := index.Member(name)
+			if err != nil {
+				t.Fatal(err)
+			}
 			target := filepath.Join(t.TempDir(), "item.txt")
-			source, err := selection.Member.Open()
+			source, err := member.Open()
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer source.Close()
-			if err := copyfs.SaveNew(ctx, target, source, selection.Member.Size); err != nil {
+			if err := copyfs.SaveNew(ctx, target, source, member.Size); err != nil {
 				t.Fatal(err)
 			}
 			requireFile(t, target, payload)
@@ -128,4 +113,36 @@ func TestLFRemoteArchiveCopy(t *testing.T) {
 			requireFile(t, target, payload)
 		})
 	}
+}
+
+func TestLFRename(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "source"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "source", "file"), []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	local, remote := net.Pipe()
+	defer local.Close()
+	go copyfs.Serve(remote)
+	client, err := copyfs.OpenClient(t.Context(), local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	onPeer := func(name string) string { return mountTestRemotePath(filepath.Join(dir, name)) }
+	if err := copyfs.RenameLocal(filepath.Join(dir, "source"), filepath.Join(dir, "local")); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Rename(onPeer("local"), onPeer("remote")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "occupied"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Rename(onPeer("remote"), onPeer("occupied")); err == nil {
+		t.Fatal("renamed onto an existing directory")
+	}
+	requireFile(t, filepath.Join(dir, "remote", "file"), "original")
 }

@@ -24,7 +24,7 @@ func sftpFileSelection(dir, title, host string, directory bool, client *copyfs.C
 	picker := remoteFileSelection(dir, title, host, directory, func(ctx context.Context, name string) ([]dirlist.Entry, error) {
 		return dirlist.FromDirEntries(client.ReadDir(ctx, name))
 	})
-	picker.OpenArchive = client.OpenArchive
+	picker.OpenArchive = client.OpenRead
 	return picker
 }
 

@@ -81,6 +81,9 @@ func TestCLI(t *testing.T) {
 		{"forward batch validates every source before startup", []string{"fwd", "work:100", "work:70000", ":"}, 2, "port must be an integer"},
 		{"copy rejects the retired picker flag before dialing", []string{"cp", "--lf", ":", "work:"}, 2, "unsupported option"},
 		{"mount rejects the retired picker flag before dialing", []string{"mount", "--lf", "work:", ":"}, 2, "unsupported option"},
+		{"lf takes a bare SSH host", []string{"lf", ":"}, 2, "SSH host"},
+		{"lf rejects the origin operand", []string{"lf", "::"}, 2, "SSH host"},
+		{"lf rejects endpoint pairs", []string{"lf", "work:", ":"}, 2, "unexpected argument"},
 		{"mount requires a destination", []string{"mount", "work:~"}, 2, "not enough arguments"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

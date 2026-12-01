@@ -73,3 +73,55 @@ func TestLFArchive(t *testing.T) {
 	})
 	requireFile(t, record, "opened note\nsample.zip\n")
 }
+
+// Mark a directory and a file, rename the marked file, and paste into another directory.
+func TestLFLocalSelection(t *testing.T) {
+	binary := os.Getenv("SSHORE_TEST_OPENSSH")
+	if binary == "" {
+		t.Skip("requires a built Linux client")
+	}
+	root := t.TempDir()
+	for _, dir := range []string{"dest", "tree"} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"file", "tree/child", "existing"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("abc"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, "lf")
+	cmd.Dir = root
+	runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
+		wait("\x1b[7m./", true)
+		send("/tree\r")
+		wait("\x1b[7mtree/", true)
+		send(" ")
+		wait("1 selected", true)
+		send("/file\r")
+		wait("\x1b[7mfile", true)
+		send(" ")
+		wait("2 selected · 3 B", true)
+		send("r")
+		wait("Rename to:", true)
+		send("\x15existing\r")
+		wait("file exists", true)
+		send("r")
+		wait("Rename to:", true)
+		send("\x15renamed\r")
+		wait("\x1b[7m* renamed", true)
+		send("/dest\r")
+		wait("\x1b[7mdest/", true)
+		send("l")
+		wait("\x1b[7m./", true)
+		send("p")
+		wait("Copied selection", true)
+		send("q")
+	})
+	requireFile(t, filepath.Join(root, "dest", "tree", "child"), "abc")
+	requireFile(t, filepath.Join(root, "dest", "renamed"), "abc")
+	requireFile(t, filepath.Join(root, "existing"), "abc")
+}
