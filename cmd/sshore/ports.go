@@ -32,11 +32,11 @@ func runPortBrowser(a cliArguments) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	var selected ports.Listener
+	var selected termui.PortSelection
 	err = termui.RunLocalConsole(func(console *termui.LocalConsole) error {
 		var err error
-		selected, err = console.PickPort(loc.host, peer.host != "", func(ctx context.Context) (ports.ListenerSnapshot, error) {
-			return browseListeners(ctx, loc.host, a.ssh)
+		selected, err = console.PickPorts(loc.host, peer.host, maxRequestItems, func(ctx context.Context, host string) (ports.ListenerSnapshot, error) {
+			return browseListeners(ctx, host, a.ssh)
 		})
 		return err
 	})
@@ -46,15 +46,22 @@ func runPortBrowser(a cliArguments) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	port := strconv.FormatUint(uint64(selected.Port), 10)
-	dest, err := portPrompt("Listen on "+cleanText(peer.host)+" at port: ", port)
-	if err != nil {
-		return 1, err
+	args := make([]string, 0, len(selected.Ports)+2)
+	for _, port := range selected.Ports {
+		args = append(args, formatCLIEndpoint(selected.Source, strconv.FormatUint(uint64(port), 10)))
 	}
-	if _, err = parsePort(dest); err != nil {
-		return 2, err
+	dest := ""
+	// The attached client chooses its own port during approval.
+	if len(args) == 1 && selected.Target != "origin" {
+		dest, err = portPrompt("Listen on "+cleanText(selected.Target)+" at port: ", strconv.FormatUint(uint64(selected.Ports[0]), 10))
+		if err != nil {
+			return 1, err
+		}
+		if _, err = parsePort(dest); err != nil {
+			return 2, err
+		}
 	}
-	args := []string{formatCLIEndpoint(loc.host, port), formatCLIEndpoint(peer.host, dest)}
+	args = append(args, formatCLIEndpoint(selected.Target, dest))
 	if selected.Protocol == "udp" {
 		args = append(args, "--udp")
 	}
@@ -83,6 +90,9 @@ func parsePortLocations(a cliArguments) (source, peer browseLocation, err error)
 		source.host = a.operand(0)
 		if err := validateHostOperand(a.command, source.host); err != nil {
 			return source, peer, usage("use %s [HOST] or specify both endpoints", a.command)
+		}
+		if source.host != "here" && os.Getenv("SSHORE_SOCKET") == "" {
+			peer.host = "here"
 		}
 	case 2:
 		source.host, source.dir, err = splitEndpoint(a.operand(0))

@@ -48,6 +48,19 @@ func watchScreenSize(ctx context.Context) (screenSize, <-chan screenSize) {
 	return initial, changes
 }
 
+func machineTabs(color bool, hosts [2]string, active string) string {
+	var labels [2]string
+	for i, host := range hosts {
+		label := " " + CleanText(host) + " "
+		if host == active {
+			labels[i] = "\x1b[7m" + label + "\x1b[27m"
+		} else {
+			labels[i] = Render(color, Muted, label)
+		}
+	}
+	return strings.Join(labels[:], " ")
+}
+
 // Shortcut groups use two spaces between commands and one after the key.
 func shortcutLine(color bool, line string) string {
 	if !color {

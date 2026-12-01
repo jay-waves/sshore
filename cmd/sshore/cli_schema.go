@@ -818,9 +818,9 @@ on Apple Silicon Macs (experimental).
 		},
 		"lp": {
 			run: runPortBrowser, group: groupSSH, ssh: true, max: 2,
-			summary:  "Browse TCP and UDP ports and forward a service",
-			help:     "Usage: sshore lp [HOST | SOURCE TARGET] [options]\n\nBrowse TCP listeners by default. Press u for UDP or t for TCP.\nThe header shows whether the browsing account is running as administrator.\nUse / to filter, r to refresh, s to switch port/process sort, and y to copy the address.\nWith two endpoints, press Enter on a listener to choose the destination port.\nUse : for the local side and HOST: for the SSH side. In an attached shell,\nuse :: as the second endpoint to request approval. q quits.\n" + sshOptions,
-			examples: "Browse services on an SSH host\n  sshore lp work\nBrowse remote services and forward one to a local port\n  sshore lp work: :\n",
+			summary:  "Browse TCP and UDP ports and forward selected services",
+			help:     "Usage: sshore lp [HOST | SOURCE TARGET] [options]\n\nBrowse TCP listeners by default. Press u for UDP or t for TCP.\nThe header shows whether the browsing account is running as administrator.\nUse / to filter, r to refresh, s to switch port/process sort, and y to copy the address.\nWith a host or two endpoints, mark ports with Space, switch machines with Tab,\nand press f at the destination. Esc clears marks. Choose a target port for one service,\nor mirror up to 16 ports of the same protocol at their original numbers.\nUse : for the local side and HOST: for the SSH side. In an attached shell,\nuse :: as the second endpoint to request approval. q quits.\n" + sshOptions,
+			examples: "Browse services on an SSH host\n  sshore lp work\nStart on the remote side and select ports to forward locally\n  sshore lp work: :\n",
 		},
 		"forward": {
 			run: runEndpointForward, group: groupSSH, summary: "Forward TCP or UDP ports", aliases: []string{"fwd"},

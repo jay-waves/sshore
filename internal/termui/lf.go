@@ -672,17 +672,7 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 			header += Render(color, Muted, "  ·  ")
 		}
 		if session := options.browse; session != nil && session.paired {
-			for side, name := range session.hosts {
-				if side > 0 {
-					header += " "
-				}
-				label := " " + CleanText(name) + " "
-				if side == session.side {
-					header += "\x1b[7m" + label + "\x1b[27m"
-				} else {
-					header += Render(color, Muted, label)
-				}
-			}
+			header += machineTabs(color, session.hosts, session.hosts[session.side])
 		} else {
 			header += Render(color, Accent, CleanText(options.Host))
 		}

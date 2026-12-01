@@ -552,7 +552,7 @@ exit 23`
 			}
 		}
 		for _, tc := range []struct{ cmd, marker, keys, disabled string }{
-			{"lf", "w/$ Shell", "cmf", "c Copy"}, {"lp", "/ Filter", "\r:", "Enter Forward"},
+			{"lf", "w/$ Shell", "cmf", "c Copy"}, {"lp", "/ Filter", "\r:", "Space Mark"},
 		} {
 			out, err := runTerminal(t, ctx, exec.CommandContext(ctx, binary, tc.cmd), func(send func(string), wait terminalWait) {
 				wait(tc.marker, true)
@@ -818,7 +818,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			send("q")
 		})
 	})
-	scenario("port browser moves with j and k after applying a filter", func(t *testing.T, ctx context.Context) {
+	scenario("port browser marks two filtered local ports and forwards both on the chosen host", func(t *testing.T, ctx context.Context) {
 		listener, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -832,17 +832,34 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		if listener.Addr().(*net.TCPAddr).Port > other.Addr().(*net.TCPAddr).Port {
 			listener, other = other, listener
 		}
-		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "lp", ":", host+":"), func(send func(string), wait terminalWait) {
-			wait("Enter Forward", true)
+		runOpenSSHTerminal(t, ctx, command(ctx, "lp", ":", host+":"), func(send func(string), wait terminalWait) {
+			wait("Space Mark", true)
 			send(fmt.Sprintf("/(%d)", os.Getpid()))
 			wait("Enter Apply filter", true)
 			send("\r")
-			wait("Enter Forward", true)
+			wait("Space Mark", true)
 			send("jy")
 			wait(ansi.SetSystemClipboard(other.Addr().String()), true)
 			send("ky")
 			wait(ansi.SetSystemClipboard(listener.Addr().String()), true)
-			send("q")
+			send("  ")
+			wait("2 TCP marked", true)
+			send("\t")
+			wait("f Forward here", true)
+			// Both fixture accounts share loopback. Release the marked ports so the target can bind them.
+			listener.Close()
+			other.Close()
+			send("f")
+			for _, service := range []net.Listener{listener, other} {
+				line := wait("Started forward/")
+				port := strconv.Itoa(service.Addr().(*net.TCPAddr).Port)
+				if !strings.Contains(line, ":"+port+" -> "+host+":"+port) {
+					t.Fatalf("unexpected mapping: %s", line)
+				}
+				_, task, _ := strings.Cut(line, "Started forward/")
+				name, _, _ := strings.Cut(task, ":")
+				local(t, ctx, "kill", name)
+			}
 		})
 	})
 	scenario("port browser filters listeners and forwards the selected SSH service", func(t *testing.T, ctx context.Context) {
@@ -853,7 +870,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		dest := probe.Addr().String()
 		port := strconv.Itoa(probe.Addr().(*net.TCPAddr).Port)
 		probe.Close()
-		out, err := runTerminal(t, ctx, command(ctx, "lp", host+":", ":"), func(send func(string), wait terminalWait) {
+		out, err := runTerminal(t, ctx, command(ctx, "lp", host), func(send func(string), wait terminalWait) {
 			wait("2222", true)
 			// A colon leaves the browser open for listener selection.
 			send(":r")
@@ -862,7 +879,9 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			// Pasted shortcuts stay inert, including Enter inside the filter.
 			send("\x1b[200~q\r\x1b[201~/\x1b[200~2222\r\x1b[201~")
 			wait("/2222", true)
-			send("\r\r")
+			send("\r \t")
+			wait("f Forward here", true)
+			send("f")
 			wait("Listen on here at port:", true)
 			send("\x15" + port + "\r")
 			wait("Started forward/")
@@ -1280,14 +1299,16 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 					peerLabel = host
 				}
 				out, err = runTerminal(t, ctx, command(ctx, "lp", first, peer), func(send func(string), wait terminalWait) {
-					wait("Enter Forward", true)
+					wait("Space Mark", true)
 					send("u")
 					wait("UDP ports", true)
 					send("t")
 					wait("TCP ports", true)
 					send("u")
 					wait("UDP ports", true)
-					send("/" + source + "\r\r")
+					send("/" + source + "\r \t")
+					wait("f Forward here", true)
+					send("f")
 					wait("Listen on "+peerLabel+" at port:", true)
 					send("\x15" + port + "\r")
 					wait("Started forward/")
@@ -1295,10 +1316,14 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			case "origin":
 				out, err = runTerminal(t, ctx, command(ctx, "sh", host, "--no-profile"), func(send func(string), wait terminalWait) {
 					wait("Connected " + host + ":")
-					send("sshore fwd --udp " + source + " ::" + port + "\n")
+					send("sshore lp : ::\n")
+					wait("Space Mark", true)
+					send("u/" + source + "\r \t")
+					wait("f Forward here", true)
+					send("f")
 					wait("UDP service", true)
 					wait("Enter to approve", true)
-					send("\r")
+					send("\x15" + port + "\r")
 					wait("Started forward/")
 					send("exit\n")
 				})

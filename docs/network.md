@@ -104,8 +104,8 @@ console's `lf` requests the same pair over its existing control channel.
 
 The file browser opens the remote home directory when given an SSH host. Tab switches
 machines while preserving each directory and cursor. Space toggles a mark and moves down. Esc clears
-the marks. Press `p` to paste marked items into the current directory. A second endpoint enables
-forwarding in the port browser. Use `u` for UDP and `t` for TCP.
+the marks. Press `p` to paste marked items into the current directory. In `sshore lp HOST`, mark ports with Space and switch machines with Tab.
+Press `f` on the destination to forward the marked ports. Esc clears the selection. Use `u` for UDP and `t` for TCP.
 The header shows whether the account on the selected host has administrator privileges.
 In standalone `sshore lf`, press `:` for the command line. `:pwd` displays the current directory
 path. Press `y` to copy it. `:mkdir My Folder` creates a directory on the active endpoint. Press `r` to refresh the listing.

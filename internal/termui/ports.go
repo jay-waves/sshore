@@ -34,17 +34,22 @@ func comparePortProcess(a, b ports.Listener) int {
 	return cmp.Compare(strings.ToLower(a.Process), strings.ToLower(b.Process))
 }
 
-// PickPort returns the selected listener when forwarding is enabled.
-func (c *LocalConsole) PickPort(host string, forward bool, load func(context.Context) (ports.ListenerSnapshot, error)) (selected ports.Listener, err error) {
+// PortSelection mirrors ports from one machine onto the other.
+type PortSelection struct {
+	Source, Target, Protocol string
+	Ports                    []uint32
+}
+
+func (c *LocalConsole) PickPorts(host, peer string, limit int, load func(context.Context, string) (ports.ListenerSnapshot, error)) (selected PortSelection, err error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	listeners, err := load(ctx)
+	listeners, err := load(ctx, host)
 	if err != nil {
-		return ports.Listener{}, err
+		return PortSelection{}, err
 	}
 	terminal, err := openPickerTerminal(ctx)
 	if err != nil {
-		return ports.Listener{}, err
+		return PortSelection{}, err
 	}
 	defer func() {
 		if terminal.close != nil {
@@ -89,6 +94,20 @@ func (c *LocalConsole) PickPort(host string, forward bool, load func(context.Con
 	}
 	filter()
 	var status string
+	escape := func() {
+		if filtering {
+			filtering = false
+		} else {
+			selected = PortSelection{}
+			status = ""
+		}
+	}
+	type view struct {
+		protocol, query string
+		focus           ports.Listener
+	}
+	views := make(map[string]view)
+	hosts := [2]string{host, peer}
 	color := ColorEnabled(os.Stdout)
 	for {
 		w, h := size.width, size.height
@@ -100,12 +119,19 @@ func (c *LocalConsole) PickPort(host string, forward bool, load func(context.Con
 		if listeners.Admin {
 			privilege = "Admin"
 		}
+		machine := Render(color, Accent, CleanText(host))
+		if peer != "" {
+			machine = machineTabs(color, hosts, host)
+		}
 		header := strings.Join([]string{
 			Render(color, Heading, strings.ToUpper(protocol)+" ports"),
-			Render(color, Accent, CleanText(host)),
+			machine,
 			Render(color, Heading, privilege),
 			Render(color, Muted, sortLabel),
 		}, Render(color, Muted, "  ·  "))
+		if host == "origin" {
+			header = machine
+		}
 		lines := []string{header, Render(color, Muted, " Proto  Port    Address          Process")}
 		page := max(1, h-3)
 		first := max(0, index-page+1)
@@ -114,20 +140,33 @@ func (c *LocalConsole) PickPort(host string, forward bool, load func(context.Con
 			if i == index {
 				row = "\x1b[7m" + row + "\x1b[0m"
 			}
-			lines = append(lines, " "+row)
+			margin := " "
+			if selected.Source == host && selected.Protocol == protocol && slices.Contains(selected.Ports, visible[i].Port) {
+				margin = Render(color, Accent, "▌")
+			}
+			lines = append(lines, margin+row)
 		}
 		if len(visible) == 0 {
 			message := "No listeners"
-			if len(query) > 0 {
+			if host == "origin" {
+				message = "Attached client (forward destination)"
+			} else if len(query) > 0 {
 				message = "No matches"
 			}
 			lines = append(lines, Render(color, Muted, " "+message))
 		}
 		hint := "j/k Move"
-		if forward {
-			hint += "  Enter Forward"
+		if peer != "" {
+			hint = "Space Mark  Tab Switch  " + hint
 		}
 		hint += "  t TCP  u UDP  / Filter  r Refresh  s Sort  y Copy address  q Quit"
+		if n := len(selected.Ports); n > 0 {
+			action := "Tab Choose destination"
+			if host != selected.Source {
+				action = "f Forward here  Tab Back"
+			}
+			hint = fmt.Sprintf("%s  Esc Clear  ·  %d %s marked", action, n, strings.ToUpper(selected.Protocol))
+		}
 		if filtering {
 			hint = "/" + string(query) + "  ·  Enter Apply filter"
 		} else if status != "" {
@@ -143,16 +182,16 @@ func (c *LocalConsole) PickPort(host string, forward bool, load func(context.Con
 			lines[i] = ansi.Truncate(lines[i], w-1, "…")
 		}
 		if err := screen.paint(terminal.out, w, lines, 0); err != nil {
-			return ports.Listener{}, err
+			return PortSelection{}, err
 		}
 		select {
 		case size = <-resized:
 		case <-decoder.escape:
 			decoder.finishEscape()
-			filtering = false
+			escape()
 		case input := <-terminal.input:
 			if input.Err != nil {
-				return ports.Listener{}, input.Err
+				return PortSelection{}, input.Err
 			}
 		keys:
 			for event := range decoder.feed(input.Data) {
@@ -167,7 +206,7 @@ func (c *LocalConsole) PickPort(host string, forward bool, load func(context.Con
 						filtering = false
 						continue
 					case 3:
-						return ports.Listener{}, context.Canceled
+						return PortSelection{}, context.Canceled
 					case '\n':
 						filtering = false
 						continue
@@ -185,31 +224,50 @@ func (c *LocalConsole) PickPort(host string, forward bool, load func(context.Con
 				}
 				status = ""
 				switch r {
-				case 'r':
+				case 0x1b:
+					escape()
+				case 'r', '\t':
+					nextHost := host
+					if r == '\t' {
+						if peer == "" {
+							continue
+						}
+						nextHost = peer
+					}
 					previous := selectedRow()
 					closeErr := terminal.close()
 					terminal = pickerTerminal{}
 					if err := errors.Join(closeErr, c.Close()); err != nil {
-						return ports.Listener{}, err
+						return PortSelection{}, err
 					}
-					next, loadErr := load(ctx)
+					var next ports.ListenerSnapshot
+					var loadErr error
+					if nextHost != "origin" {
+						next, loadErr = load(ctx, nextHost)
+					}
 					if err := c.open(); err != nil {
-						return ports.Listener{}, errors.Join(loadErr, err)
+						return PortSelection{}, errors.Join(loadErr, err)
 					}
 					var err error
 					terminal, err = openPickerTerminal(ctx)
 					if err != nil {
-						return ports.Listener{}, errors.Join(loadErr, err)
+						return PortSelection{}, errors.Join(loadErr, err)
 					}
-					screen, decoder = listScreen{}, keyDecoder{}
+					screen = listScreen{}
 					if loadErr != nil {
-						status = "Refresh failed. " + CleanText(loadErr.Error())
+						status = "Could not load ports. " + CleanText(loadErr.Error())
 						break keys
+					}
+					if r == '\t' {
+						views[host] = view{protocol, string(query), previous}
+						host, peer = peer, host
+						v := views[host]
+						protocol, query, previous = cmp.Or(v.protocol, "tcp"), []rune(v.query), v.focus
+					} else {
+						status = "Ports refreshed"
 					}
 					listeners = next
 					rebuild(previous)
-					status = "Ports refreshed"
-					break keys
 				case 't', 'u':
 					protocol = "tcp"
 					if r == 'u' {
@@ -224,21 +282,41 @@ func (c *LocalConsole) PickPort(host string, forward bool, load func(context.Con
 						row := visible[index]
 						address := net.JoinHostPort(row.Address, strconv.FormatUint(uint64(row.Port), 10))
 						if err := copyToClipboard(terminal.out, address); err != nil {
-							return ports.Listener{}, err
+							return PortSelection{}, err
 						}
 						status = "Copied address " + address
 					}
 				case '/':
 					filtering = true
 				case 'q', 3:
-					return ports.Listener{}, context.Canceled
+					return PortSelection{}, context.Canceled
 				case 'j', keyDown:
 					index = min(max(0, len(visible)-1), index+1)
 				case 'k', keyUp:
 					index = max(0, index-1)
-				case '\n':
-					if forward && len(visible) > 0 {
-						return visible[index], nil
+				case ' ':
+					if peer == "" || len(visible) == 0 {
+						continue
+					}
+					if len(selected.Ports) > 0 && (host != selected.Source || protocol != selected.Protocol) {
+						status = "Mark ports on one machine using one protocol. Esc clears marks."
+						continue
+					}
+					port := selectedRow().Port
+					if i := slices.Index(selected.Ports, port); i >= 0 {
+						selected.Ports = slices.Delete(selected.Ports, i, i+1)
+					} else {
+						if len(selected.Ports) == limit {
+							status = fmt.Sprintf("At most %d ports per forward", limit)
+							continue
+						}
+						selected.Source, selected.Target, selected.Protocol = host, peer, protocol
+						selected.Ports = append(selected.Ports, port)
+					}
+					index = min(len(visible)-1, index+1)
+				case 'f':
+					if len(selected.Ports) > 0 && host == selected.Target {
+						return selected, nil
 					}
 				}
 			}
