@@ -94,11 +94,14 @@
  // Mount attempts to mount a file system to specified mount
  // point, returning the handle to the real filesystem.
  func Mount(
-@@ -1728,6 +1735,9 @@
+@@ -1728,6 +1735,12 @@
  	runtime.KeepAlive(volumeParams)
  	runtime.KeepAlive(fileSystemOps)
  	if err != nil {
-+		if option.volumePrefix != "" && errors.Is(err, windows.STATUS_OBJECT_NAME_COLLISION) {
++		// WinFsp also reports a claimed prefix as HRESULT_FROM_WIN32(ERROR_FILE_EXISTS).
++		const prefixExists = windows.NTStatus(0x80070000 | windows.ERROR_FILE_EXISTS)
++		if option.volumePrefix != "" &&
++			(errors.Is(err, windows.STATUS_OBJECT_NAME_COLLISION) || errors.Is(err, prefixExists)) {
 +			return nil, ErrVolumePrefixInUse
 +		}
  		return nil, errors.Wrap(err, "create file system")
