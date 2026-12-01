@@ -69,24 +69,33 @@ func TestWindowsOpenSSH(t *testing.T) {
 		}
 		return reply
 	}
-	ctx, command := windowsClient(t)
-	run := func(t *testing.T, verb, target string, args []string, steps func(func(string), terminalWait)) {
+	// Each scenario owns its deadline and account daemon. An idle daemon from
+	// an earlier scenario may have exited, and a ConPTY frontend cannot
+	// start a replacement outside its enclosing test job.
+	type terminalRun func(verb, target string, args []string, steps func(func(string), terminalWait))
+	client := func(t *testing.T) (context.Context, func(...string) *exec.Cmd, terminalRun) {
 		t.Helper()
-		if verb == "shell" {
-			hostName, name, _ := strings.Cut(target, ":")
-			target = hostName
-			if name != "" {
-				args = append(args, "--name", name)
+		ctx, command := windowsClient(t)
+		run := func(verb, target string, args []string, steps func(func(string), terminalWait)) {
+			t.Helper()
+			if verb == "shell" {
+				hostName, name, _ := strings.Cut(target, ":")
+				target = hostName
+				if name != "" {
+					args = append(args, "--name", name)
+				}
+			}
+			args = append(append([]string{verb, target}, args...), "--ssh")
+			args = append(args, sshOptions...)
+			if out, err := runWindowsTerminal(t, ctx, command(args...), steps); err != nil {
+				t.Fatalf("Windows OpenSSH client: %v\n%s", err, out)
 			}
 		}
-		args = append(append([]string{verb, target}, args...), "--ssh")
-		args = append(args, sshOptions...)
-		if out, err := runWindowsTerminal(t, ctx, command(args...), steps); err != nil {
-			t.Fatalf("Windows OpenSSH client: %v\n%s", err, out)
-		}
+		return ctx, command, run
 	}
 	if !t.Run("cold start detach and reattach", func(t *testing.T) {
-		run(t, "shell", endpoint, []string{"--no-profile"}, func(send func(string), wait terminalWait) {
+		ctx, _, run := client(t)
+		run("shell", endpoint, []string{"--no-profile"}, func(send func(string), wait terminalWait) {
 			wait("Connected " + endpoint)
 			send("echo CI_ACCOUNT=%USERNAME%\r")
 			wait("CI_ACCOUNT=sshore-fixture")
@@ -96,7 +105,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 			send("\x02d")
 			wait("Detached from " + endpoint)
 		})
-		run(t, "attach", host, nil, func(send func(string), wait terminalWait) {
+		run("attach", host, nil, func(send func(string), wait terminalWait) {
 			wait("CI_READY=retained")
 			send("echo CI_RESUMED=%SSHORE_REMOTE_STATE%\r")
 			wait("CI_RESUMED=retained")
@@ -109,6 +118,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 		return
 	}
 	t.Run("program service relays redirected standard input", func(t *testing.T) {
+		_, command := windowsClient(t)
 		args := append([]string{"go", host, "--ssh"}, sshOptions...)
 		args = append(args, "--", "findstr.exe", "/X", "/C:pipe marker")
 		cmd := command(args...)
@@ -119,6 +129,8 @@ func TestWindowsOpenSSH(t *testing.T) {
 		}
 	})
 	t.Run("deployed service rejects a release mismatch", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
 		for _, operation := range []string{"shell", "cp-agent", "mount-agent", "forward-agent"} {
 			reply := raw(t, ctx, operation, "0.0.1", "new", "wrong-release")
 			if reply.SoftwareVersion != "0.0.0" || !strings.Contains(reply.Error, "0.0.1") {
@@ -127,13 +139,15 @@ func TestWindowsOpenSSH(t *testing.T) {
 		}
 	})
 	t.Run("origin resource approval", func(t *testing.T) {
+		_, command, run := client(t)
 		testWindowsOriginApproval(t, host, command, func(t *testing.T, endpoint string, steps func(func(string), terminalWait)) {
-			run(t, "shell", endpoint, []string{"--no-profile"}, steps)
+			run("shell", endpoint, []string{"--no-profile"}, steps)
 		})
 	})
 	t.Run("kill a detached shell", func(t *testing.T) {
+		ctx, command, run := client(t)
 		const target = host + ":ci-kill"
-		run(t, "shell", target, []string{"--no-profile"}, func(send func(string), wait terminalWait) {
+		run("shell", target, []string{"--no-profile"}, func(send func(string), wait terminalWait) {
 			wait("Connected " + target)
 			send("\x02d")
 			wait("Detached from " + target)
@@ -149,12 +163,14 @@ func TestWindowsOpenSSH(t *testing.T) {
 			name = "reverse forward"
 		}
 		t.Run(name, func(t *testing.T) {
+			_, command := windowsClient(t)
 			testWindowsForward(t, command, host, sshOptions, reverse)
 		})
 	}
 	t.Run("remote reset removes the matching server and its state", func(t *testing.T) {
+		ctx, command, run := client(t)
 		const name = "ci-reset"
-		run(t, "shell", host+":"+name, []string{"--no-profile"}, func(send func(string), wait terminalWait) {
+		run("shell", host+":"+name, []string{"--no-profile"}, func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":" + name)
 			send("\x02d")
 			wait("Detached from " + host + ":" + name)
@@ -181,7 +197,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 		}
 		rawCommand(`if exist ` + dir + `\sshore.exe exit /b 1`)
 		rawCommand(`if exist ` + state + ` exit /b 1`)
-		run(t, "shell", host+":ci-after-reset", []string{"--no-profile"}, func(send func(string), wait terminalWait) {
+		run("shell", host+":ci-after-reset", []string{"--no-profile"}, func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":ci-after-reset")
 			send("exit\r")
 		})
