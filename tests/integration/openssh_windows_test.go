@@ -3,7 +3,9 @@
 package tests_test
 
 import (
+	"bufio"
 	"context"
+	"encoding/base64"
 	json "encoding/json/v2"
 	"fmt"
 	"io"
@@ -106,6 +108,51 @@ func TestWindowsOpenSSH(t *testing.T) {
 		if err != nil || strings.Join(strings.Fields(string(acl)), ",") != "S-1-5-18,S-1-5-32-544" {
 			t.Fatalf("shared store ACL: %q, %v", acl, err)
 		}
+		t.Run("copy-id tolerates a reader and waits for a writer to finish", func(t *testing.T) {
+			reader, err := os.Open(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reader.Close()
+			writer, err := os.OpenFile(file, os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Close()
+
+			cmd := exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `$env:ProgramData=$env:SSHORE_TEST_DATA_ROOT; $shared=$true; [Console]::WriteLine('ready'); & ([ScriptBlock]::Create([IO.File]::ReadAllText($env:SSHORE_TEST_INSTALL_SCRIPT)))`)
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd.Stderr = os.Stderr
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer cmd.Process.Kill()
+			output := bufio.NewReader(stdout)
+			ready, err := output.ReadString('\n')
+			if err != nil || strings.TrimSpace(ready) != "ready" {
+				t.Fatalf("start snapshot: %q, %v", ready, err)
+			}
+			// Keep the writer open through the first attempt. The reader stays
+			// open for the entire operation, including the successful retry.
+			time.Sleep(time.Second)
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := io.ReadAll(output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Wait(); err != nil {
+				t.Fatal(err)
+			}
+			if strings.TrimSpace(string(snapshot)) != base64.StdEncoding.EncodeToString(got) {
+				t.Fatalf("unexpected snapshot: %q", snapshot)
+			}
+		})
+
 	})
 	raw := func(t *testing.T, ctx context.Context, operation, release, mode, name string) (reply struct {
 		Type            string `json:"type"`

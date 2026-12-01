@@ -34,10 +34,14 @@ try {
     $deadline = [DateTime]::UtcNow.AddSeconds(10)
     while ($true) {
         try {
-            $f = [IO.FileStream]::new($path,'OpenOrCreate',$rights,'None',4096,'None',$acl)
+            $f = [IO.FileStream]::new($path,'OpenOrCreate',$rights,'Read',4096,'None',$acl)
             break
         } catch [IO.IOException] {
-            if (($_.Exception.HResult -band 65535) -ne 32 -or [DateTime]::UtcNow -ge $deadline) { throw }
+            $cause = $_.Exception.GetBaseException()
+            if (($cause.HResult -band 65535) -ne 32) { throw }
+            if ([DateTime]::UtcNow -ge $deadline) {
+                throw "Another process is blocking writes to $path. Retry after it releases the file."
+            }
             Start-Sleep -Milliseconds 50
         }
     }
