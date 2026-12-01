@@ -1,5 +1,5 @@
 #!/bin/sh
-# Linux amd64 release installer.
+# Linux amd64 and Apple Silicon release installer.
 # Downloads HTTPS assets, verifies SHA256SUMS and version, then atomically installs.
 # Requires curl, tar and sha256sum/shasum. Default: ~/.local/bin; --bin-dir overrides.
 # No sudo. Upgrades stop the account daemon after any task confirmation.
@@ -11,7 +11,7 @@ usage() {
     cat <<'HELP'
 Usage: sh install.sh [--version X.Y.Z] [--path PATH | --bin-dir DIRECTORY]
 
-Install a published Linux amd64 release and add its directory to user PATH.
+Install a published Linux amd64 or macOS arm64 release and add its directory to user PATH.
 Default: latest release into $HOME/.local/bin. Explicit --version is recommended
 when matching a local client. Requires curl, tar and sha256sum (or shasum).
 The installer reviews running tasks before replacement.
@@ -63,10 +63,10 @@ main() {
     if [ -n "$install_version" ]; then
         valid_version "$install_version" || fail 'version must be X.Y.Z (without v)'
     fi
-    [ "$(uname -s)" = Linux ] || fail 'only Linux servers/clients are supported by this script; Windows clients use install.ps1 or release ZIPs'
-    case "$(uname -m)" in
-        x86_64|amd64) install_arch=amd64 ;;
-        *) fail 'unsupported CPU architecture (requires amd64; ARM is not supported)' ;;
+    case "$(uname -s)/$(uname -m)" in
+        Linux/x86_64|Linux/amd64) install_platform=linux_amd64 ;;
+        Darwin/arm64) install_platform=darwin_arm64 ;;
+        *) fail 'unsupported CPU architecture or platform (requires Linux amd64 or macOS arm64)' ;;
     esac
     for dependency in curl tar awk mktemp; do
         command -v "$dependency" >/dev/null 2>&1 || fail "required command missing: $dependency"
@@ -94,15 +94,15 @@ main() {
     if [ -z "$install_version" ]; then
         download "$install_checks_url" "$install_tmp/SHA256SUMS" 262144
         # Infer the version from a single matching asset, without jq or API quota.
-        install_version=$(awk -v arch="$install_arch" '
-            $2 ~ ("^sshore_[0-9]+\\.[0-9]+\\.[0-9]+_linux_" arch "\\.tar\\.gz$") {
+        install_version=$(awk -v platform="$install_platform" '
+            $2 ~ ("^sshore_[0-9]+\\.[0-9]+\\.[0-9]+_" platform "\\.tar\\.gz$") {
                 split($2, parts, "_"); version=parts[2]; n++
             }
             END { if (n==1) print version; else exit 1 }
-        ' "$install_tmp/SHA256SUMS") || fail 'release manifest does not identify one matching Linux asset'
+        ' "$install_tmp/SHA256SUMS") || fail 'release manifest does not identify one matching platform asset'
         valid_version "$install_version" || fail 'invalid version in release manifest'
     fi
-    install_asset=sshore_${install_version}_linux_${install_arch}.tar.gz
+    install_asset=sshore_${install_version}_${install_platform}.tar.gz
     [ -f "$install_tmp/SHA256SUMS" ] || download "$install_checks_url" "$install_tmp/SHA256SUMS" 262144
     install_archive=$install_tmp/$install_asset
     download "$install_releases/download/v$install_version/$install_asset" "$install_archive" 67108864
@@ -139,6 +139,9 @@ main() {
         "$install_tmp/sshore" "$install_action" --apply "$install_endpoint$install_target"
     fi
     add_to_path
+    if [ "$install_platform" = darwin_arm64 ] && [ ! -d /Library/Filesystems/macfuse.fs ]; then
+        printf '%s\n' 'Optional for mount: download macFUSE from https://macfuse.github.io/' >&2
+    fi
     printf 'Installed sshore %s: %s\n' "$install_version" "$install_target"
     printf '%s\n' 'SHA256 verified. No sudo required.'
     printf '%s\n' 'Managed SSH connections deploy the matching server automatically.'

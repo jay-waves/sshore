@@ -20,7 +20,7 @@ param([string]$Version = '', [string]$Path = '')
 
 function Get-SshoreArchitecture {
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
-        throw 'This installer supports Windows only; use install.sh on Linux.'
+        throw 'This installer supports Windows only; use install.sh on Linux or Apple Silicon macOS.'
     }
     if ([Environment]::OSVersion.Version.Build -lt 22000) {
         throw 'Windows 11 / Server 2025 or newer required.'
@@ -238,6 +238,9 @@ function Install-Sshore([string]$Version = '', [string]$Path = '') {
                 throw "Installed successfully, but PATH setup failed. Add '$directory' to your user PATH manually. $($_.Exception.Message)"
             }
             Write-Host 'Added to user and current session PATH. Restart other terminals to use sshore.'
+        }
+        if (-not (Get-Service -Name WinFsp.Launcher -ErrorAction SilentlyContinue)) {
+            Write-Warning 'Optional for mount: download WinFsp from https://winfsp.dev/rel/'
         }
         Write-Host 'SHA256 verified. Managed SSH connections deploy the matching server automatically.'
 

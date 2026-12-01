@@ -28,4 +28,5 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --latest \
             --title "sshore $GITHUB_REF_NAME" \
             "packages/sshore_${version}_linux_amd64.tar.gz" \
+            "packages/sshore_${version}_darwin_arm64.tar.gz" \
             "packages/sshore_${version}_windows_amd64.zip" packages/SHA256SUMS

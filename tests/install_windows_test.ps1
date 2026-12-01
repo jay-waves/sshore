@@ -21,6 +21,8 @@ function Assert-Fails([scriptblock]$Action, [string]$Message) {
     }
     throw "Expected failure: $Message"
 }
+# Simulate the optional launcher service on either test host.
+function Get-Service([string]$Name) { if ($Name -eq 'WinFsp.Launcher' -and $script:HasWinFsp) { return $true } }
 function Get-SshoreArchitecture { return $script:TestArchitecture }
 function Get-FileHash { throw 'Get-FileHash is unavailable in this session' }
 function Receive-SshoreFile([uri]$Uri, [string]$Destination) {
@@ -107,13 +109,16 @@ func main() {
     $env:PATH = $installDirectory + [IO.Path]::PathSeparator + $oldPath
     $paths['Process'] = $env:PATH
     Assert-True ((Get-SshoreInstallDirectory) -eq $installDirectory) 'Did not select existing PATH installation'
-    Install-Sshore -Version '0.3.3'
+    $warnings = @(Install-Sshore -Version '0.3.3' 3>&1)
+    Assert-True ([bool]($warnings -like '*https://winfsp.dev/rel/*')) 'Missing WinFsp download hint'
     Assert-True ((Read-SshoreBinaryVersion $target) -eq 'sshore 0.3.3') 'Wrong installed binary'
     Assert-True ($script:Downloads[0] -like '*/download/v0.3.3/SHA256SUMS') 'Pinned URL not used'
     $script:TestArchitecture = 'amd64'
     $script:Downloads = @()
     $archivePath = New-TestRelease '0.3.3' 'amd64'
-    Install-Sshore
+    $script:HasWinFsp = $true
+    $warnings = @(Install-Sshore 3>&1)
+    Assert-True (-not ($warnings -like '*https://winfsp.dev/rel/*')) 'Installed WinFsp reported missing'
     Assert-True ($script:Downloads[0] -like '*/latest/download/SHA256SUMS') 'Latest URL not used'
     Assert-True ($script:Downloads[1] -like '*/download/v0.3.3/*_windows_amd64.zip') 'Wrong architecture/version URL'
     foreach ($scope in $pathTargets) {

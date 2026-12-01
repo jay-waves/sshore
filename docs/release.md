@@ -1,12 +1,12 @@
 # Release
 
 1. Run the relevant checks and push to `main`. [CI](../.github/workflows/ci.yml)
-   builds Linux and Windows amd64 archives and checksums as short-lived artifacts.
+   builds Linux and Windows amd64 and macOS arm64 archives and checksums as short-lived artifacts.
 2. At the intended commit, run `git tag vX.Y.Z` and
    `git push origin vX.Y.Z`. [Publish](../.github/workflows/publish.yml)
-   builds both archives and publishes them with their `SHA256SUMS`,
+   builds all three archives and publishes them with their `SHA256SUMS`,
    using the pushed tag as the binary version. It generates the GitHub release notes.
-3. Verify the published commit/tag, both archives and their checksums. Retain
+3. Verify the published commit/tag, all three archives and their checksums. Retain
    published tags and assets unchanged. A client can need either archive from
    its exact release to deploy to a new host.
 

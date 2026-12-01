@@ -61,7 +61,7 @@ func buildPackages(version string) error {
 	}
 	var sums strings.Builder
 	err := withPatchedModules(func(workspace string) error {
-		for _, target := range []string{"linux", "windows"} {
+		for _, target := range []string{"linux", "windows", "darwin"} {
 			archive, checksum, err := build(version, target, workspace)
 			if err != nil {
 				return err
@@ -83,13 +83,19 @@ func build(version, target, workspace string) (string, string, error) {
 	if target == "windows" {
 		ext = ".zip"
 	}
-	binary := filepath.Join("dist", name)
+	arch := "amd64"
+	binaryDir := "dist"
+	if target == "darwin" {
+		arch = "arm64"
+		binaryDir = filepath.Join(binaryDir, "darwin_arm64")
+	}
+	binary := filepath.Join(binaryDir, name)
 	cmd := workspaceGo(workspace, "build", "-trimpath", "-ldflags", "-s -w -X main.version="+version, "-o", binary, "./cmd/sshore")
-	cmd.Env = append(cmd.Env, "CGO_ENABLED=0", "GOARCH=amd64", "GOOS="+target)
+	cmd.Env = append(cmd.Env, "CGO_ENABLED=0", "GOARCH="+arch, "GOOS="+target)
 	if err := cmd.Run(); err != nil {
 		return "", "", err
 	}
-	archive := filepath.Join("packages", "sshore_"+version+"_"+target+"_amd64"+ext)
+	archive := filepath.Join("packages", "sshore_"+version+"_"+target+"_"+arch+ext)
 	f, err := os.Create(archive)
 	if err != nil {
 		return "", "", err
