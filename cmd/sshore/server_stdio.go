@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/files/copyfs"
+	"github.com/jay-waves/sshore/internal/files/mountfs"
 	"github.com/jay-waves/sshore/internal/ports"
+	"github.com/pkg/sftp/v2/localfs"
 )
 
 func serveRemoteRequest(req remoteServiceRequest) error {
@@ -38,7 +40,7 @@ func serveRemoteRequest(req remoteServiceRequest) error {
 		return serveRemoteCopy()
 	case "mount-agent":
 		account, _ := localMachineIdentity()
-		return files.ServeMount(agentStdio(), version, account, remoteFileHome(), nil, beginIncomingMountTask)
+		return mountfs.Serve(agentStdio(), version, account, remoteFileHome(), nil, beginIncomingMountTask)
 	case "listeners":
 		rows, err := ports.ReadListenerSnapshot(context.Background())
 		if err != nil {
@@ -74,15 +76,16 @@ func serveRemoteCopy() error {
 	if err := writeMessage(stream, message{Type: "setup_ready", SoftwareVersion: version, Action: "managed", HomeDirectory: remoteFileHome()}); err != nil {
 		return err
 	}
-	return files.ServeCopy(stream)
+	return copyfs.Serve(stream)
 }
 
 func remoteFileHome() string {
-	home, _ := os.UserHomeDir()
-	if filepath.IsAbs(home) && filepath.VolumeName(home) != "" {
-		home = "/" + filepath.ToSlash(home)
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return ""
 	}
-	return home
+	wire, _ := localfs.EncodePath(home)
+	return wire
 }
 
 func serveForwardAgent(req *ports.Rule) error {

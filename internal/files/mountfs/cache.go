@@ -1,4 +1,4 @@
-package files
+package mountfs
 
 import (
 	"container/list"
@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/files"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 	"github.com/pkg/sftp/v2/encoding/ssh/filexfer/openssh"
 )
@@ -35,7 +36,7 @@ const (
 type ftpCacheKey struct {
 	kind ftpCacheKind
 	name string // Remote path, or containing directory for a handle.
-	file *ftpFile
+	file *fileHandle
 }
 
 func (k ftpCacheKey) parentDirectory() string {
@@ -290,7 +291,7 @@ func (c *ftpMetadataCache) seedDirectoryLocked(listing ftpCacheValue) bool {
 	}
 	name := listing.key.name
 	for _, info := range listing.entries[:min(len(listing.entries), ftpMetadataLimit)] {
-		if info.Mode()&os.ModeSymlink != 0 || ValidateName(info.Name()) != nil {
+		if info.Mode()&os.ModeSymlink != 0 || files.ValidateName(info.Name()) != nil {
 			continue
 		}
 		child := path.Join(name, info.Name())

@@ -1,6 +1,6 @@
 //go:build linux || (darwin && arm64)
 
-package files
+package mountfs
 
 import (
 	"fmt"

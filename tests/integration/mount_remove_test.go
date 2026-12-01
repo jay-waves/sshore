@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jay-waves/sshore/internal/files/mountfs"
 )
 
 func TestMountRemovesFilesAndEmptyDirectories(t *testing.T) {
@@ -24,7 +26,7 @@ func TestMountRemovesFilesAndEmptyDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 	remote := mountTestRemotePath(root)
-	client, _ := mountAgentTestClient(t, remote, true)
+	client, _ := mountAgentTestClient(t, remote, true, nil)
 	remoteFile, remoteDir := path.Join(remote, "file.txt"), path.Join(remote, "empty")
 
 	if err := client.RemoveFile(remoteDir); err == nil {
@@ -50,5 +52,22 @@ func TestMountRemovesFilesAndEmptyDirectories(t *testing.T) {
 		if _, err := os.Lstat(name); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("expected %q to be gone: %v", name, err)
 		}
+	}
+}
+
+func TestApprovedReadOnlyMountRejectsServerMutation(t *testing.T) {
+	root := t.TempDir()
+	remote := mountTestRemotePath(root)
+	if err := os.WriteFile(filepath.Join(root, "keep"), []byte("contents"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	client, _ := mountAgentTestClient(t, remote, true, &mountfs.Approval{Path: remote, ReadOnly: true})
+	// Issue the operation directly so the native mount's read-only flag cannot mask a writable server.
+	name := path.Join(remote, "keep")
+	if err := client.RemoveFile(name); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("remove: %v", err)
+	}
+	if info, err := client.Stat(name); err != nil || info.Size() != int64(len("contents")) {
+		t.Fatalf("stat after rejection: %v, %v", info, err)
 	}
 }

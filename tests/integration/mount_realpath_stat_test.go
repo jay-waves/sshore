@@ -32,7 +32,7 @@ func TestMountRealPathStat(t *testing.T) {
 	}
 
 	t.Run("mount agent returns the canonical path and type in one request", func(t *testing.T) {
-		client, counts := mountAgentTestClient(t, remote, true)
+		client, counts := mountAgentTestClient(t, remote, true, nil)
 		resolved, info, err := client.RealPathWithStat(remote)
 		if err != nil || resolved != remote || !info.IsDir() {
 			t.Fatalf("resolve directory: %q, %v, %v", resolved, info, err)

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"net"
 
-	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/files/mountfs"
 	"github.com/jay-waves/sshore/internal/tmux"
 )
 
@@ -64,12 +64,12 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message, relay func(
 		if writeMessage(c, message{Type: "resource_ready", SoftwareVersion: version}) != nil {
 			return
 		}
-		approval := files.MountApproval{
+		approval := mountfs.Approval{
 			Session: request.Name, PID: request.PID, ID: request.ApprovalID, Instance: request.Instance,
 			Path: op.Path, ReadOnly: op.ReadOnly,
 		}
 		account, _ := localMachineIdentity()
-		_ = files.ServeMount(c, version, account, "", &approval, beginIncomingMountTask)
+		_ = mountfs.Serve(c, version, account, "", &approval, beginIncomingMountTask)
 	}
 }
 

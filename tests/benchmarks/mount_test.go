@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/files/mountfs"
 	"github.com/jay-waves/sshore/internal/ssh"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
@@ -25,7 +26,7 @@ import (
 
 func BenchmarkMountWireDataFrame(b *testing.B) {
 	const id = 1
-	data := make([]byte, files.MountSFTPDataLength)
+	data := make([]byte, mountfs.MaxDataLength)
 	for _, upload := range []bool{false, true} {
 		name := "read"
 		var request sshfx.PacketMarshaller = &sshfx.ReadPacket{Handle: "bulk", Length: uint32(len(data))}
@@ -47,7 +48,7 @@ func BenchmarkMountWireDataFrame(b *testing.B) {
 			frame := append(replyHeader, replyBody...)
 			buffer := make([]byte, binary.BigEndian.Uint32(frame[:4]))
 			var reader bytes.Reader
-			wire := files.NewSFTPWire(benchmarkWireStream{Reader: &reader, Writer: io.Discard})
+			wire := files.NewSFTPWire(benchmarkWireStream{Reader: &reader, Writer: io.Discard}, false)
 			b.ReportAllocs()
 			for b.Loop() {
 				reader.Reset(frame)
@@ -89,7 +90,7 @@ func BenchmarkMountResponsiveness(b *testing.B) {
 
 func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string) {
 	root := filepath.ToSlash(b.TempDir())
-	const block = 2 * files.MountSFTPDataLength
+	const block = 2 * mountfs.MaxDataLength
 	if err := os.WriteFile(root+"/bulk", make([]byte, 32*block), 0600); err != nil {
 		b.Fatal(err)
 	}
@@ -116,14 +117,14 @@ func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string
 	carrier := &pacedMountReplies{Conn: peer, firstData: sync.OnceFunc(func() { close(firstData) })}
 	go func() {
 		defer peer.Close()
-		_ = files.ServeMount(carrier, "0.0.0", "benchmark", "", nil, nil)
+		_ = mountfs.Serve(carrier, "0.0.0", "benchmark", "", nil, nil)
 	}()
 	mux, err := ssh.NewStreamMux(conn, true)
 	if err != nil {
 		b.Fatal(err)
 	}
 	defer mux.Close()
-	data, _, err := files.OpenMountData(mux, "0.0.0", nil, nil)
+	data, _, err := mountfs.OpenData(mux, "0.0.0", nil, nil)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -142,11 +143,11 @@ func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string
 	watchEncoder, watchDecoder := json.NewEncoder(watch), json.NewDecoder(watch)
 	var client *sftp.Client
 	if scheduled {
-		client, err = files.OpenMountSFTP(b.Context(), data, 0)
+		client, err = mountfs.OpenClient(b.Context(), data, 0)
 	} else {
-		wire := files.NewSFTPWire(data)
+		wire := files.NewSFTPWire(data, false)
 		client, err = sftp.NewClientPipe(b.Context(), wire, wire,
-			sftp.WithMaxDataLength(files.MountSFTPDataLength), sftp.WithEndMarkers())
+			sftp.WithMaxDataLength(mountfs.MaxDataLength), sftp.WithEndMarkers())
 	}
 	if err != nil {
 		b.Fatal(err)
@@ -246,8 +247,8 @@ func (c *pacedMountReplies) Write(p []byte) (int, error) {
 		return c.Conn.Write(p)
 	}
 	c.bulkBytes += len(p)
-	if c.bulkBytes >= files.MountSFTPDataLength {
-		c.bulkBytes -= files.MountSFTPDataLength
+	if c.bulkBytes >= mountfs.MaxDataLength {
+		c.bulkBytes -= mountfs.MaxDataLength
 		time.Sleep(2 * time.Millisecond)
 	}
 	n, err := c.Conn.Write(p)

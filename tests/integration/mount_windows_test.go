@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/files/mountfs"
 	"golang.org/x/sys/windows"
 )
 
@@ -28,7 +28,7 @@ func TestWindowsMountFileOperations(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	client, _ := mountAgentTestClient(t, mountTestRemotePath(root), true)
+	client, _ := mountAgentTestClient(t, mountTestRemotePath(root), true, nil)
 	remote, info, err := client.RealPathWithStat(root)
 	if err != nil || remote != mountTestRemotePath(root) || !info.IsDir() {
 		t.Fatalf("resolve native directory: %q, %v, %v", remote, info, err)
@@ -54,7 +54,7 @@ func TestWindowsMountFileOperations(t *testing.T) {
 }
 
 func TestWindowsMount(t *testing.T) {
-	if err := files.CheckMountPlatform(); err != nil {
+	if err := mountfs.CheckPlatform(); err != nil {
 		t.Skipf("requires WinFsp: %v", err)
 	}
 
@@ -106,7 +106,7 @@ func TestWindowsMount(t *testing.T) {
 		if strings.EqualFold(first, second) || strings.EqualFold(firstUNC, secondUNC) {
 			t.Fatalf("mounts shared a drive or UNC path: %s and %s", first, second)
 		}
-		if err := files.ValidateMountpoint(strings.ToLower(first)); err == nil {
+		if err := mountfs.ValidateMountpoint(strings.ToLower(first)); err == nil {
 			t.Fatalf("accepted occupied drive %s as an explicit mountpoint", first)
 		}
 		if data, err := os.ReadFile(firstUNC); err != nil || string(data) != original {
@@ -193,7 +193,7 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 	t.Cleanup(mount.stop)
 	go func() {
 		defer close(done)
-		mount.err = files.RunMount(worker, files.MountConfig{
+		mount.err = mountfs.Run(worker, mountfs.Config{
 			Mountpoint: point, Remote: remote, Version: version, Name: "windows-mount",
 			ReadOnly: readOnly, StartupTimeout: 10 * time.Second, IOTimeout: 5 * time.Second,
 			Open: func(ctx context.Context) (io.ReadWriteCloser, error) {
@@ -204,11 +204,11 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 				}
 				client, server := net.Pipe()
 				go func() {
-					_ = files.ServeMount(server, version, "fixture", "/"+filepath.ToSlash(source), nil, nil)
+					_ = mountfs.Serve(server, version, "fixture", "/"+filepath.ToSlash(source), nil, nil)
 				}()
 				return client, nil
 			},
-		}, files.MountLifecycle{Ready: func(_, point string) error {
+		}, mountfs.Lifecycle{Ready: func(_, point string) error {
 			ready <- point
 			return nil
 		}})

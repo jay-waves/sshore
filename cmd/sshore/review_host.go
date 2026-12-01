@@ -10,21 +10,25 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"time"
 
 	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/tmux"
+	"github.com/pkg/sftp/v2/localfs"
 )
 
 func requestOperations(ops []operation) error {
-	if runtime.GOOS == "windows" {
-		// Match the drive-qualified paths used by the Windows mount agent.
-		for i := range ops {
-			if ops[i].Path != "" {
-				ops[i].Path = "/" + filepath.ToSlash(ops[i].Path)
+	for i := range ops {
+		if ops[i].Path != "" {
+			if !filepath.IsAbs(ops[i].Path) {
+				return fmt.Errorf("expected absolute operation path")
 			}
+			wire, err := localfs.EncodePath(ops[i].Path)
+			if err != nil {
+				return err
+			}
+			ops[i].Path = wire
 		}
 	}
 	if err := validateOperations(ops); err != nil {
@@ -103,18 +107,18 @@ func (s *shellTask) requestApproval(c net.Conn, m message) error {
 // The authenticated file endpoint serves one operation after its approval check.
 func approvedRemoteTransfer(st net.Conn, m message) error {
 	op := m.Operations[0]
-	nativePath := op.Path
-	if runtime.GOOS == "windows" {
-		nativePath = filepath.FromSlash(strings.TrimPrefix(nativePath, "/"))
-		if !filepath.IsAbs(nativePath) {
-			return fmt.Errorf("invalid absolute Windows path")
-		}
+	nativePath, err := localfs.DecodePath(op.Path)
+	if err != nil {
+		return err
+	}
+	if !filepath.IsAbs(nativePath) {
+		return fmt.Errorf("invalid absolute operation path")
 	}
 	if op.Recursive {
 		if m.FileName != "" || m.Size != 0 {
 			return fmt.Errorf("unexpected metadata for directory transfer")
 		}
-		backend, err := files.NewDirectoryFS(nativePath, op.Kind == "upload")
+		backend, err := copyfs.NewDirectoryServer(nativePath, op.Kind == "upload")
 		if err != nil {
 			return err
 		}
@@ -122,7 +126,7 @@ func approvedRemoteTransfer(st net.Conn, m message) error {
 	}
 	switch op.Kind {
 	case "download":
-		source, err := files.OpenSource(nativePath)
+		source, err := copyfs.OpenSource(nativePath)
 		if err != nil {
 			return err
 		}
@@ -130,7 +134,7 @@ func approvedRemoteTransfer(st net.Conn, m message) error {
 			source.Close()
 			return fmt.Errorf("remote file metadata changed; request again")
 		}
-		return serveApprovedCopy(st, files.NewSourceFS(source))
+		return serveApprovedCopy(st, copyfs.NewSourceServer(source))
 	case "upload":
 		if err := files.ValidateName(m.FileName); err != nil {
 			return err
@@ -145,13 +149,13 @@ func approvedRemoteTransfer(st net.Conn, m message) error {
 		if !info.IsDir() {
 			return fmt.Errorf("upload destination must be a directory")
 		}
-		return serveApprovedCopy(st, files.NewTargetFS(filepath.Join(nativePath, m.FileName), m.Size))
+		return serveApprovedCopy(st, copyfs.NewTargetServer(filepath.Join(nativePath, m.FileName), m.Size))
 	default:
 		return fmt.Errorf("invalid transfer kind")
 	}
 }
 
-func serveApprovedCopy(st net.Conn, backend *files.FS) error {
+func serveApprovedCopy(st net.Conn, backend *copyfs.Server) error {
 	defer backend.Close()
 	if err := writeMessage(st, message{Type: "resource_ready", SoftwareVersion: version}); err != nil {
 		return err

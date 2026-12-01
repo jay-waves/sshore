@@ -34,10 +34,12 @@
   The approved route binds the remote directory and access mode to the original
   detached shell. The resulting resource owns its connection and can outlive that shell.
   Both routes carry data and notifications in separate `StreamMux` streams. The
-  data handshake validates the version and approval before starting SFTP.
+  data handshake validates the version and approval before starting SFTP. An approved read-only
+  mount also sets the host filesystem handler to read-only. The selected directory is the mount’s
+  navigation root. Remote symlinks are resolved with the SSH account’s filesystem permissions.
 
 See [mount startup and path selection](../cmd/sshore/mount.go),
-[mount lifecycle](../internal/files/mount.go) and [SSH topology](network.md).
+[mount lifecycle](../internal/files/mountfs/mount.go) and [SSH topology](network.md).
 
 ## Directory and metadata caches
 
@@ -57,9 +59,9 @@ See [mount startup and path selection](../cmd/sshore/mount.go),
 - The picker reuses recent lists and debounces right-column previews. It follows
   the current and parent directories without recursively scanning the remote tree.
 
-See [cache keys and budgets](../internal/files/mount_metadata_cache.go),
-[directory prefetch](../internal/files/mount_prefetch.go) and
-[SFTP response limits](../internal/files/sftp.go).
+See [cache keys and budgets](../internal/files/mountfs/cache.go),
+[directory prefetch](../internal/files/mountfs/prefetch.go) and
+[SFTP response limits](../sftp/packetstream/stream.go).
 
 ## File and directory deletion
 
@@ -151,8 +153,8 @@ go run ./scripts go test ./tests/benchmarks -run '^$' -bench '^BenchmarkMountWir
   If the daemon control pipe closes or the worker receives SIGTERM, startup is canceled.
   An active mount attempts graceful unmount before disconnecting, even if it is busy.
 
-See [notification client](../internal/files/mount_notify.go),
-[remote watcher](../internal/files/mount_agent.go)
+See [notification client](../internal/files/mountfs/notify.go),
+[remote watcher](../internal/files/mountfs/agent.go)
 and [OpenSSH mount examples](../tests/integration/openssh_linux_test.go).
 
 When changing startup, verify that an abandoned worker releases its connection and any

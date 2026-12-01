@@ -1,4 +1,4 @@
-package files
+package copyfs
 
 import (
 	"fmt"
@@ -6,12 +6,12 @@ import (
 	"path/filepath"
 	"strings"
 
-	sftp "github.com/pkg/sftp/v2"
+	"github.com/jay-waves/sshore/internal/files"
 )
 
-// NewDirectoryFS exposes one opened directory through a read or write grant.
+// NewDirectoryServer exposes one opened directory through a read or write grant.
 // The filesystem owns the root until Close removes any unfinished uploads.
-func NewDirectoryFS(name string, write bool) (*FS, error) {
+func NewDirectoryServer(name string, write bool) (*Server, error) {
 	info, err := os.Lstat(name)
 	if err != nil {
 		return nil, err
@@ -28,7 +28,7 @@ func NewDirectoryFS(name string, write bool) (*FS, error) {
 		_ = root.Close()
 		return nil, fmt.Errorf("approved directory changed; request again")
 	}
-	f := &FS{root: root, writeTree: write}
+	f := &Server{root: root, writeTree: write}
 	if write {
 		f.uploads = make(map[string]*copyUpload)
 	}
@@ -41,14 +41,14 @@ func treePath(name string) string {
 		return "."
 	}
 	for part := range strings.SplitSeq(name, "/") {
-		if ValidateName(part) != nil {
+		if files.ValidateName(part) != nil {
 			return ""
 		}
 	}
 	return filepath.FromSlash(name)
 }
 
-func (f *FS) openTreeEntry(name string, directory bool) (*os.File, error) {
+func (f *Server) openTreeEntry(name string, directory bool) (*os.File, error) {
 	info, err := f.root.Lstat(name)
 	if err != nil {
 		return nil, err
@@ -67,10 +67,3 @@ func (f *FS) openTreeEntry(name string, directory bool) (*os.File, error) {
 	}
 	return file, nil
 }
-
-type copyTreeDir struct {
-	sftp.DirHandler
-	handle string
-}
-
-func (d copyTreeDir) Handle() string { return d.handle }

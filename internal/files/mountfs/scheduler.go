@@ -1,4 +1,4 @@
-package files
+package mountfs
 
 import (
 	"container/list"
@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/files"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
@@ -26,14 +27,14 @@ var mountRequestWindows = [2]int{8, 16}
 
 var errMountRequestQueueTimeout = errors.New("SFTP request timed out waiting for a send slot")
 
-// OpenMountSFTP applies the mount's packet guard, request scheduler and SFTP options.
-func OpenMountSFTP(ctx context.Context, stream io.ReadWriteCloser, queueTimeout time.Duration) (*sftp.Client, error) {
-	return NewSFTPWire(stream).openMountClient(ctx, queueTimeout)
+// OpenClient applies the mount's packet guard, request scheduler and SFTP options.
+func OpenClient(ctx context.Context, stream io.ReadWriteCloser, queueTimeout time.Duration) (*sftp.Client, error) {
+	return openMountClient(ctx, files.NewSFTPWire(stream, false), queueTimeout)
 }
 
-func (wire *ftpWire) openMountClient(ctx context.Context, timeout time.Duration) (*sftp.Client, error) {
+func openMountClient(ctx context.Context, wire io.ReadWriteCloser, timeout time.Duration) (*sftp.Client, error) {
 	scheduler := &mountRequestScheduler{ctx: ctx, timeout: timeout}
-	return sftp.NewClientPipe(ctx, wire, wire, sftp.WithMaxDataLength(MountSFTPDataLength),
+	return sftp.NewClientPipe(ctx, wire, wire, sftp.WithMaxDataLength(MaxDataLength),
 		sftp.WithEndMarkers(),
 		sftp.WithDispatchAdmission(scheduler.admit))
 }

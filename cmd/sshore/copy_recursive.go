@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/termui"
 )
 
@@ -26,7 +27,7 @@ type recursiveCopyEntry struct {
 	directory bool
 }
 
-func executeRecursiveCopy(ctx context.Context, client *files.CopyClient, o copyOptions, exactTarget bool) error {
+func executeRecursiveCopy(ctx context.Context, client *copyfs.Client, o copyOptions, exactTarget bool) error {
 	local := copyFilesystem{
 		clean: filepath.Clean, base: filepath.Base, join: filepath.Join,
 		lstat: os.Lstat, dirFS: os.DirFS, mkdir: os.Mkdir,
@@ -125,7 +126,7 @@ func (side copyFilesystem) walk(source string, visit fs.WalkDirFunc) error {
 	return fs.WalkDir(side.dirFS(source), ".", visit)
 }
 
-func (entry recursiveCopyEntry) copy(ctx context.Context, client *files.CopyClient, targetFS copyFilesystem, upload bool) error {
+func (entry recursiveCopyEntry) copy(ctx context.Context, client *copyfs.Client, targetFS copyFilesystem, upload bool) error {
 	if entry.directory {
 		info, err := targetFS.lstat(entry.target)
 		switch {
@@ -139,14 +140,14 @@ func (entry recursiveCopyEntry) copy(ctx context.Context, client *files.CopyClie
 			return nil
 		}
 	}
-	if err := files.CheckCopyTarget(entry.target, targetFS.lstat); err != nil {
+	if err := copyfs.CheckTarget(entry.target, targetFS.lstat); err != nil {
 		return err
 	}
 	if upload {
 		if err := files.ValidateName(path.Base(entry.target)); err != nil {
 			return err
 		}
-		source, err := files.OpenSource(entry.source)
+		source, err := copyfs.OpenSource(entry.source)
 		if err != nil {
 			return err
 		}

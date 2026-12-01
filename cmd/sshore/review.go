@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/files/mountfs"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
 )
@@ -176,7 +176,7 @@ func selectApprovedResource(console *termui.LocalConsole, input *termui.Input, r
 		if err != nil {
 			return resourceConfig{}, err
 		}
-		if err := files.CheckMountPlatform(); err != nil {
+		if err := mountfs.CheckPlatform(); err != nil {
 			return resourceConfig{}, err
 		}
 		var mountpoint string

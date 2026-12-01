@@ -38,14 +38,18 @@ output and exit status.
 The daemon and mount protocols share bounded control framing before handing
 the same byte stream to their application protocol.
 
-Copy and remote browsing use [CopyClient](../internal/files/cp.go) for transfers,
-directory access, staged uploads and stream ownership. The [mount backend](../internal/files/mount_fs.go)
-owns root validation, and the [mount scheduler](../internal/files/mount_schedule.go) sets
-request priorities. Both use the same [SFTP packet guard](../internal/files/sftp.go) for
-directory limits and transfer directly through the [SFTP library](../sftp/)'s file handles.
-The library negotiates extensions and exposes packet hooks for the guard and scheduler.
-The mount agent serves filesystem operations through [localfs](../sftp/localfs/) on both
-platforms and uses the same path conversion for directory notifications.
+[The copy client](../internal/files/copyfs/client.go) and
+[server](../internal/files/copyfs/server.go) own approved endpoints, exact-size transfers, digest verification and no-overwrite publication.
+The [SFTP library](../sftp/) owns requests, file handles and negotiated extensions.
+Its [packet stream](../sftp/packetstream/) tracks in-flight requests and limits directory
+replies before decoding. Copy and mount select the [same limits](../internal/files/sftp.go).
+[localfs](../sftp/localfs/) translates remote host paths, including Windows drives and UNC shares,
+for direct copy, mount operations and directory watches.
+
+The [mount backend](../internal/files/mountfs/backend.go) owns the selected root, snapshots, cache and
+invalidation. The [scheduler](../internal/files/mountfs/scheduler.go) reserves capacity for browsing.
+[FUSE](../internal/files/mountfs/fuse_unix.go) and [WinFsp](../internal/files/mountfs/winfsp_windows.go)
+translate native callbacks, errors and attributes. The worker owns cancellation and unmount.
 
 [`StreamMux`](../internal/ssh/stream_mux.go) opens and accepts reliable child
 streams over one existing carrier. smux is its implementation. Forwarding and
@@ -100,8 +104,8 @@ the highlighted directory.
 In a local picker that owns the terminal, `e` opens the highlighted file with
 `EDITOR` and `i` opens it with `PAGER`. Both sample the start of the file and
 skip likely binary files. Missing settings are shown in the picker.
-The client starts by reading the remote home into its directory cache. A mount
-worker returns the current and parent listings together over the startup
+The copy picker reads directories on demand and caches recent listings for the current visit.
+A mount worker returns the current and parent listings together over the startup
 stream and reuses that cache when it mounts the selected directory. The shell
 console's `lf` requests the same pair over its existing control channel.
 

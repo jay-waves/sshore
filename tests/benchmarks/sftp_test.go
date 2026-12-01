@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/files/copyfs"
 	sftp "github.com/pkg/sftp/v2"
 )
 
@@ -79,14 +80,14 @@ func BenchmarkSFTPCopyLatency(b *testing.B) {
 				}
 				a, z := net.Pipe()
 				conn := newLatencyConn(a, delay)
-				go func() { files.ServeCopy(conn); conn.Close() }()
+				go func() { copyfs.Serve(conn); conn.Close() }()
 				b.Cleanup(func() { conn.Close() })
 				b.SetBytes(int64(len(data)))
 				if operation == "sequential-download" {
 					benchmarkSequentialDownload(b, z, name, int64(len(data)))
 					return
 				}
-				client, err := files.OpenCopyClient(b.Context(), z)
+				client, err := copyfs.OpenClient(b.Context(), z)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -98,7 +99,7 @@ func BenchmarkSFTPCopyLatency(b *testing.B) {
 						err = client.DownloadTo(name, sha256.New(), int64(len(data)), nil)
 					case "upload-verified":
 						b.StopTimer()
-						source, openErr := files.OpenSource(name)
+						source, openErr := copyfs.OpenSource(name)
 						if openErr != nil {
 							b.Fatal(openErr)
 						}
@@ -117,7 +118,7 @@ func BenchmarkSFTPCopyLatency(b *testing.B) {
 
 func benchmarkSequentialDownload(b *testing.B, stream io.ReadWriteCloser, name string, size int64) {
 	b.Helper()
-	wire := files.NewSFTPWire(stream)
+	wire := files.NewSFTPWire(stream, false)
 	client, err := sftp.NewClientPipe(b.Context(), wire, wire)
 	if err != nil {
 		b.Fatal(err)
@@ -131,7 +132,7 @@ func benchmarkSequentialDownload(b *testing.B, stream io.ReadWriteCloser, name s
 		}
 		_, err = file.Stat()
 		if err == nil {
-			err = files.CopyExactSize(sha256.New(), progressReader{Reader: file}, size)
+			err = copyfs.CopyExactSize(sha256.New(), progressReader{Reader: file}, size)
 		}
 		file.Close()
 		if err != nil {

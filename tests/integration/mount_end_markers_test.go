@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/files/mountfs"
 	"github.com/jay-waves/sshore/internal/ssh"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
@@ -53,7 +54,7 @@ func TestMountEndMarkers(t *testing.T) {
 			if err := os.WriteFile(localFile, []byte(contents), 0600); err != nil {
 				t.Fatal(err)
 			}
-			client, counts := mountAgentTestClient(t, remote, markers)
+			client, counts := mountAgentTestClient(t, remote, markers, nil)
 			f, err := client.Open(path.Join(remote, "document.txt"))
 			if err != nil {
 				t.Fatal(err)
@@ -156,7 +157,7 @@ func mountTestRemotePath(local string) string {
 	return remote
 }
 
-func mountAgentTestClient(t *testing.T, remote string, markers bool) (*sftp.Client, *mountTestRequests) {
+func mountAgentTestClient(t *testing.T, remote string, markers bool, approval *mountfs.Approval) (*sftp.Client, *mountTestRequests) {
 	t.Helper()
 	local, peer := net.Pipe()
 	t.Cleanup(func() { _ = local.Close(); _ = peer.Close() })
@@ -165,13 +166,13 @@ func mountAgentTestClient(t *testing.T, remote string, markers bool) (*sftp.Clie
 	_ = peer.SetDeadline(deadline)
 
 	const version = "1.0.0"
-	go func() { _ = files.ServeMount(peer, version, "fixture", remote, nil, nil) }()
+	go func() { _ = mountfs.Serve(peer, version, "fixture", remote, approval, nil) }()
 	mux, err := ssh.NewStreamMux(local, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = mux.Close() })
-	data, _, err := files.OpenMountData(mux, version, nil, nil)
+	data, _, err := mountfs.OpenData(mux, version, approval, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,10 +187,10 @@ func openMountTestSFTP(t *testing.T, data io.ReadWriteCloser, deadline time.Time
 	var client *sftp.Client
 	var err error
 	if markers {
-		client, err = files.OpenMountSFTP(ctx, counts, 5*time.Second)
+		client, err = mountfs.OpenClient(ctx, counts, 5*time.Second)
 	} else {
-		wire := files.NewSFTPWire(counts)
-		client, err = sftp.NewClientPipe(ctx, wire, wire, sftp.WithMaxDataLength(files.MountSFTPDataLength))
+		wire := files.NewSFTPWire(counts, false)
+		client, err = sftp.NewClientPipe(ctx, wire, wire, sftp.WithMaxDataLength(mountfs.MaxDataLength))
 	}
 	if err != nil {
 		t.Fatal(err)

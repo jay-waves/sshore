@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
 )
@@ -37,7 +38,7 @@ func executeCopyCommand(o copyOptions) (int, error) {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	err = withRemoteFiles(ctx, o.host, o.ssh, func(client *files.CopyClient, remoteHome string) error {
+	err = withRemoteFiles(ctx, o.host, o.ssh, func(client *copyfs.Client, remoteHome string) error {
 		if o.upload {
 			o.target.path, err = files.ExpandRemoteHome(o.target.path, remoteHome)
 			if err != nil {
@@ -80,14 +81,9 @@ func executeCopyCommand(o copyOptions) (int, error) {
 	return 0, nil
 }
 
-func pickCopyPaths(ctx context.Context, console *termui.LocalConsole, client *files.CopyClient, home string, o *copyOptions) ([]fileCopy, error) {
-	var readDir files.DirectoryReader
-	if (o.upload && o.target.pick) || (!o.upload && o.sources[0].pick) {
-		readDir = client.DirectoryReader()
-		go readDir(ctx, home)
-	}
+func pickCopyPaths(ctx context.Context, console *termui.LocalConsole, client *copyfs.Client, home string, o *copyOptions) ([]fileCopy, error) {
 	remote := func(title string, dir bool) termui.LFOptions {
-		return sftpFileSelection(home, title, o.host, dir, readDir)
+		return sftpFileSelection(home, title, o.host, dir, client.ReadDir)
 	}
 	var picked []fileCopy
 	if o.sources[0].pick {
@@ -109,7 +105,7 @@ func pickCopyPaths(ctx context.Context, console *termui.LocalConsole, client *fi
 			if o.upload && !o.recursive {
 				batch := make([]fileCopy, len(names))
 				for i, name := range names {
-					source, err := files.OpenSource(name)
+					source, err := copyfs.OpenSource(name)
 					if err != nil {
 						closeCopyBatch(batch)
 						return fmt.Errorf("open %s: %w", filepath.Base(name), err)
@@ -144,7 +140,7 @@ func pickCopyPaths(ctx context.Context, console *termui.LocalConsole, client *fi
 				return picked, inputErr
 			}
 			o.target.path, err = readCopyPath(input, "Save as: ", func(p string) (string, error) {
-				return files.DownloadDestination(p, path.Base(o.sources[0].path))
+				return copyfs.DownloadDestination(p, path.Base(o.sources[0].path))
 			})
 			err = errors.Join(err, input.Close())
 			o.target.pick = false
@@ -157,7 +153,7 @@ func pickCopyPaths(ctx context.Context, console *termui.LocalConsole, client *fi
 }
 
 // Direct copy and file browsing share the same version-checked SFTP session.
-func withRemoteFiles(ctx context.Context, host string, ssh []string, run func(*files.CopyClient, string) error) error {
+func withRemoteFiles(ctx context.Context, host string, ssh []string, run func(*copyfs.Client, string) error) error {
 	stream, err := startHostService(ctx, host, ssh, "cp-agent")
 	if err != nil {
 		return err
@@ -167,11 +163,11 @@ func withRemoteFiles(ctx context.Context, host string, ssh []string, run func(*f
 	if err != nil {
 		return err
 	}
-	return withCopyClient(ctx, stream, func(client *files.CopyClient) error { return run(client, reply.HomeDirectory) })
+	return withCopyClient(ctx, stream, func(client *copyfs.Client) error { return run(client, reply.HomeDirectory) })
 }
 
-func withCopyClient(ctx context.Context, stream io.ReadWriteCloser, run func(*files.CopyClient) error) error {
-	client, err := files.OpenCopyClient(ctx, stream)
+func withCopyClient(ctx context.Context, stream io.ReadWriteCloser, run func(*copyfs.Client) error) error {
+	client, err := copyfs.OpenClient(ctx, stream)
 	if err != nil {
 		return err
 	}
@@ -182,7 +178,7 @@ func withCopyClient(ctx context.Context, stream io.ReadWriteCloser, run func(*fi
 type fileCopy struct {
 	source, target string
 	downloadSize   int64
-	opened         *files.Source
+	opened         *copyfs.Source
 }
 
 func (f fileCopy) size() int64 {
@@ -192,7 +188,7 @@ func (f fileCopy) size() int64 {
 	return f.downloadSize
 }
 
-func closeCopySource(source **files.Source) {
+func closeCopySource(source **copyfs.Source) {
 	if *source != nil {
 		(*source).Close()
 		*source = nil
@@ -217,7 +213,7 @@ func transferCopyBatch(batch []fileCopy, transfer func(int, fileCopy) error) (in
 	return len(batch), nil
 }
 
-func (f fileCopy) transfer(ctx context.Context, client *files.CopyClient, name string) error {
+func (f fileCopy) transfer(ctx context.Context, client *copyfs.Client, name string) error {
 	if f.opened != nil {
 		return termui.RunProgress(os.Stderr, "Upload "+f.opened.Name(), f.size(), func(progress *atomic.Int64) error {
 			return client.UploadFile(f.opened, f.target, progress)
@@ -286,7 +282,7 @@ func prepareFileRequest(kind string, paths []string, hint string, recursive bool
 				op.Name = filepath.Base(absolute)
 			}
 		} else if kind == "download" {
-			f, err := files.OpenSource(absolute)
+			f, err := copyfs.OpenSource(absolute)
 			if err != nil {
 				return nil, err
 			}
@@ -307,7 +303,7 @@ func prepareFileRequest(kind string, paths []string, hint string, recursive bool
 }
 
 // Streams refer to this process, independently of origin endpoint selection.
-func executeStreamCopy(client *files.CopyClient, o copyOptions, input io.Reader, output io.Writer) error {
+func executeStreamCopy(client *copyfs.Client, o copyOptions, input io.Reader, output io.Writer) error {
 	if o.upload {
 		if err := files.ValidateName(path.Base(o.target.path)); err != nil {
 			return err
@@ -331,7 +327,7 @@ func executeStreamCopy(client *files.CopyClient, o copyOptions, input io.Reader,
 	})
 }
 
-func executeCopy(ctx context.Context, client *files.CopyClient, o copyOptions, items []fileCopy) error {
+func executeCopy(ctx context.Context, client *copyfs.Client, o copyOptions, items []fileCopy) error {
 	if items == nil {
 		items = make([]fileCopy, len(o.sources))
 	}
@@ -372,7 +368,7 @@ func (o copyOptions) destinationIsDir(name string, stat func(string) (os.FileInf
 
 // Resolve all paths and open local sources before handing the batch to execution.
 // The caller owns cleanup, even if preparation fails partway through.
-func prepareCopyBatch(client *files.CopyClient, o copyOptions, items []fileCopy) error {
+func prepareCopyBatch(client *copyfs.Client, o copyOptions, items []fileCopy) error {
 	targetStat, targetLstat := os.Stat, os.Lstat
 	join := filepath.Join
 	if o.upload {
@@ -391,7 +387,7 @@ func prepareCopyBatch(client *files.CopyClient, o copyOptions, items []fileCopy)
 		var name string
 		if o.upload {
 			if item.opened == nil {
-				f, err := files.OpenSource(source.path)
+				f, err := copyfs.OpenSource(source.path)
 				if err != nil {
 					return err
 				}
@@ -417,7 +413,7 @@ func prepareCopyBatch(client *files.CopyClient, o copyOptions, items []fileCopy)
 				return err
 			}
 		}
-		if err := files.CheckCopyTarget(target, targetLstat); err != nil {
+		if err := copyfs.CheckTarget(target, targetLstat); err != nil {
 			return err
 		}
 		if seen[target] {

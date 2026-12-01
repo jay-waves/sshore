@@ -1,6 +1,6 @@
 //go:build linux || windows
 
-package files
+package mountfs
 
 import (
 	"encoding/json/jsontext"
@@ -16,12 +16,13 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/jay-waves/sshore/internal/ssh"
+	sftp "github.com/pkg/sftp/v2"
 	"github.com/pkg/sftp/v2/localfs"
 )
 
-// ServeMount serves the same stream protocol on a direct exec channel or an
+// Serve serves the same stream protocol on a direct exec channel or an
 // approved resource route. The data handshake authorizes the entire carrier.
-func ServeMount(conn io.ReadWriteCloser, version, account, home string, approval *MountApproval, observe func(jsontext.Value) func()) error {
+func Serve(conn io.ReadWriteCloser, version, account, home string, approval *Approval, observe func(jsontext.Value) func()) error {
 	defer conn.Close()
 	if runtime.GOARCH != "amd64" {
 		return fmt.Errorf("mount agent requires amd64")
@@ -67,7 +68,11 @@ func ServeMount(conn io.ReadWriteCloser, version, account, home string, approval
 			serveFTPWatch(newMountStream(watch))
 		}
 	}()
-	err = serveMountData(data)
+	server := sftp.Server{
+		Handler: &localfs.ServerHandler{ReadOnly: approval != nil && approval.ReadOnly}, Debug: io.Discard,
+		MaxDataLength: MaxDataLength, EnableEndMarkers: true, EnableRealPathStat: true,
+	}
+	err = server.Serve(data)
 	_ = session.Close()
 	<-watchDone
 	return err

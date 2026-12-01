@@ -1,6 +1,6 @@
 //go:build linux || windows
 
-package files
+package mountfs
 
 import (
 	"errors"
@@ -12,7 +12,7 @@ import (
 
 func TestMountRequestSchedulerReservesMetadataCapacity(t *testing.T) {
 	s := &mountRequestScheduler{ctx: t.Context(), timeout: 20 * time.Millisecond}
-	largeRead := &sshfx.ReadPacket{Length: MountSFTPDataLength}
+	largeRead := &sshfx.ReadPacket{Length: MaxDataLength}
 	var releases []func()
 	for range mountRequestWindows[mountData] {
 		sent, release, err := s.admit(nil, nil, largeRead)

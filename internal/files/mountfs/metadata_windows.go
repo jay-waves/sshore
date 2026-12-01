@@ -1,6 +1,6 @@
 //go:build windows
 
-package files
+package mountfs
 
 import (
 	"os"
@@ -40,7 +40,7 @@ const ftpWindowsMetadataHandleTTL = 5 * time.Second
 
 type ftpWindowsMetadataEntry struct {
 	name    string
-	file    *ftpFile // Immutable once ready closes.
+	file    *fileHandle // Immutable once ready closes.
 	epoch   uint64
 	expires time.Time
 	ready   chan struct{}
@@ -48,7 +48,7 @@ type ftpWindowsMetadataEntry struct {
 	refs    int
 }
 type ftpWindowsMetadataPool struct {
-	backend *ftpFS
+	backend *backendFS
 	mu      sync.Mutex
 	entries map[string]*ftpWindowsMetadataEntry
 	all     map[*ftpWindowsMetadataEntry]struct{}
@@ -67,7 +67,7 @@ func (p *ftpWindowsMetadataPool) acquire(name string) (gofs.File, error) {
 	// entry another caller already opened in a newer epoch.
 	epoch, now := p.backend.cache.handleEpoch.Load(), time.Now()
 	e := p.entries[name]
-	var retired *ftpFile
+	var retired *fileHandle
 	if e != nil && (e.epoch != epoch || !now.Before(e.expires)) {
 		retired = p.retireLocked(e)
 		e = nil
@@ -133,7 +133,7 @@ func (p *ftpWindowsMetadataPool) open(e *ftpWindowsMetadataEntry) {
 	close(e.ready)
 	p.mu.Unlock()
 }
-func (p *ftpWindowsMetadataPool) retireLocked(e *ftpWindowsMetadataEntry) *ftpFile {
+func (p *ftpWindowsMetadataPool) retireLocked(e *ftpWindowsMetadataEntry) *fileHandle {
 	if p.entries[e.name] == e {
 		delete(p.entries, e.name)
 	}
@@ -149,7 +149,7 @@ func (p *ftpWindowsMetadataPool) expire() {
 		return
 	}
 	var next time.Time
-	var files []*ftpFile
+	var files []*fileHandle
 	now := time.Now()
 	for _, e := range p.entries {
 		if !now.Before(e.expires) {
@@ -171,7 +171,7 @@ func (p *ftpWindowsMetadataPool) expire() {
 	}
 }
 
-func (p *ftpWindowsMetadataPool) takeFileLocked(e *ftpWindowsMetadataEntry) *ftpFile {
+func (p *ftpWindowsMetadataPool) takeFileLocked(e *ftpWindowsMetadataEntry) *fileHandle {
 	if _, owned := p.all[e]; !owned {
 		return nil
 	}
@@ -204,7 +204,7 @@ func (p *ftpWindowsMetadataPool) close() {
 	}
 	// Detach every published file before waiting. Pending opens close their
 	// own files without publishing, so no work can be added after this pass.
-	var files []*ftpFile
+	var files []*fileHandle
 	for e := range p.all {
 		if file := p.takeFileLocked(e); file != nil {
 			files = append(files, file)
@@ -217,7 +217,7 @@ func (p *ftpWindowsMetadataPool) close() {
 	}
 	p.io.Wait()
 }
-func (p *ftpWindowsMetadataPool) closeFile(file *ftpFile) { defer p.io.Done(); _ = file.Close() }
+func (p *ftpWindowsMetadataPool) closeFile(file *fileHandle) { defer p.io.Done(); _ = file.Close() }
 
 type ftpWindowsMetadataLease struct {
 	pool  *ftpWindowsMetadataPool

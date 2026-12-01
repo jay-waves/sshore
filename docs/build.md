@@ -16,9 +16,11 @@ checkout. Sync only the upstream `dev-v2` branch using Git's subtree command.
 git subtree pull --prefix=sftp https://github.com/pkg/sftp.git dev-v2 --squash
 ```
 
-Keep local SFTP changes in separate commits. Update the SFTP requirement in `go.mod` to record
-the upstream revision. Run `go -C sftp test ./...` for the library and use the OpenSSH fixture
-below to check copy, mount and the negotiated extensions before pushing the subtree update.
+Prefer a new file or subpackage for local extensions. Keep changes to upstream files at the
+protocol or filesystem hook that needs them. Keep local SFTP changes in separate commits.
+Update the SFTP requirement in `go.mod` to record the upstream revision. Run `go -C sftp test ./...`
+for the library and use the OpenSSH fixture below to check copy, mount and the negotiated extensions
+before pushing the subtree update.
 
 ## Validation
 

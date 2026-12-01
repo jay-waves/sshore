@@ -1,6 +1,6 @@
 //go:build linux || (darwin && arm64)
 
-package files
+package mountfs
 
 import (
 	"context"
@@ -10,18 +10,15 @@ import (
 	"os"
 	"os/exec"
 	"path"
-	"path/filepath"
 	"runtime"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
-	"golang.org/x/sys/unix"
 )
 
-func CheckMountPlatform() error {
+func CheckPlatform() error {
 	if runtime.GOOS == "linux" {
 		return nil
 	}
@@ -53,13 +50,13 @@ func ValidateMountpoint(p string) error {
 	}
 	return nil
 }
-func mountFTP(f *ftpFS, p string, _ bool) (ftpMount, string, error) {
+func mountFTP(f *backendFS, p string, _ bool) (nativeMount, string, error) {
 	timeout := time.Second
 	opts := &fs.Options{AttrTimeout: &timeout, EntryTimeout: &timeout, MountOptions: fuse.MountOptions{FsName: "sshore", Name: "sshore", DisableXAttrs: true, MaxReadAhead: 128 * 1024}}
 	if f.readOnly {
 		opts.MountOptions.Options = []string{"ro"}
 	}
-	mounted, err := fs.Mount(p, &ftpNode{backend: f}, opts)
+	mounted, err := fs.Mount(p, &fuseNode{backend: f}, opts)
 	var helper *exec.Error
 	if runtime.GOOS == "linux" && errors.As(err, &helper) && errors.Is(err, os.ErrNotExist) && path.Base(helper.Name) == "fusermount" {
 		return nil, "", fmt.Errorf("%w; install fuse3 on the machine creating the mount (Fedora: sudo dnf install fuse3)", err)
@@ -67,17 +64,17 @@ func mountFTP(f *ftpFS, p string, _ bool) (ftpMount, string, error) {
 	return mounted, p, err
 }
 
-type ftpNode struct {
+type fuseNode struct {
 	fs.Inode
-	backend *ftpFS
+	backend *backendFS
 }
 
-func (n *ftpNode) name() string { return n.Path(nil) }
-func (n *ftpNode) childName(name string) string {
+func (n *fuseNode) name() string { return n.Path(nil) }
+func (n *fuseNode) childName(name string) string {
 	// Preserve the components until remotePath validates them.
 	return n.name() + "/" + name
 }
-func (n *ftpNode) remote() (string, error) { return n.backend.remotePath(n.name()) }
+func (n *fuseNode) remote() (string, error) { return n.backend.remotePath(n.name()) }
 func ftpMode(i os.FileInfo) uint32 {
 	m := uint32(i.Mode().Perm())
 	switch {
@@ -107,7 +104,7 @@ func ftpAttr(i os.FileInfo, a *fuse.Attr) {
 	a.Blksize = 4096
 	a.Blocks = (a.Size + 511) / 512
 }
-func (n *ftpNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
+func (n *fuseNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
 	p, e := n.backend.remotePath(n.childName(name))
 	if e != nil {
 		return nil, ftpErrno(e)
@@ -117,9 +114,9 @@ func (n *ftpNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (
 		return nil, ftpErrno(e)
 	}
 	ftpAttr(i, &out.Attr)
-	return n.NewInode(ctx, &ftpNode{backend: n.backend}, fs.StableAttr{Mode: ftpMode(i)}), 0
+	return n.NewInode(ctx, &fuseNode{backend: n.backend}, fs.StableAttr{Mode: ftpMode(i)}), 0
 }
-func (n *ftpNode) Getattr(ctx context.Context, h fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
+func (n *fuseNode) Getattr(ctx context.Context, h fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
 	f, _ := h.(*ftpFuseFile)
 	var p string
 	if f == nil {
@@ -132,7 +129,7 @@ func (n *ftpNode) Getattr(ctx context.Context, h fs.FileHandle, out *fuse.AttrOu
 	return n.getattrAt(p, f, out)
 }
 
-func (n *ftpNode) getattrAt(p string, f *ftpFuseFile, out *fuse.AttrOut) syscall.Errno {
+func (n *fuseNode) getattrAt(p string, f *ftpFuseFile, out *fuse.AttrOut) syscall.Errno {
 	var i os.FileInfo
 	var e error
 	if f != nil {
@@ -146,7 +143,7 @@ func (n *ftpNode) getattrAt(p string, f *ftpFuseFile, out *fuse.AttrOut) syscall
 	ftpAttr(i, &out.Attr)
 	return 0
 }
-func (n *ftpNode) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno) {
+func (n *fuseNode) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno) {
 	p, e := n.remote()
 	if e != nil {
 		return nil, ftpErrno(e)
@@ -176,21 +173,21 @@ func (d *ftpFuseDirStream) Seekdir(_ context.Context, off uint64) syscall.Errno 
 
 // Without KEEP_CACHE, reopening invalidates cached content. WritebackCache is
 // not enabled: write callbacks still wait for the remote SFTP response.
-func (n *ftpNode) openFlags() uint32 {
+func (n *fuseNode) openFlags() uint32 {
 	if n.backend.directIO {
 		return fuse.FOPEN_DIRECT_IO
 	}
 	return 0
 }
 
-func (n *ftpNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
+func (n *fuseNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
 	h, e := n.backend.open(n.name(), int(flags)&^syscall.O_NOFOLLOW, 0)
 	if e != nil {
 		return nil, 0, ftpErrno(e)
 	}
 	return &ftpFuseFile{file: h}, n.openFlags(), 0
 }
-func (n *ftpNode) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
+func (n *fuseNode) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
 	h, e := n.backend.open(n.childName(name), int(flags)|os.O_CREATE, os.FileMode(mode))
 	if e != nil {
 		return nil, nil, 0, ftpErrno(e)
@@ -201,61 +198,37 @@ func (n *ftpNode) Create(ctx context.Context, name string, flags uint32, mode ui
 		return nil, nil, 0, ftpErrno(e)
 	}
 	ftpAttr(i, &out.Attr)
-	return n.NewInode(ctx, &ftpNode{backend: n.backend}, fs.StableAttr{Mode: ftpMode(i)}), &ftpFuseFile{file: h}, n.openFlags(), 0
+	return n.NewInode(ctx, &fuseNode{backend: n.backend}, fs.StableAttr{Mode: ftpMode(i)}), &ftpFuseFile{file: h}, n.openFlags(), 0
 }
-func (n *ftpNode) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
+func (n *fuseNode) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
 	if e := n.backend.mkdir(n.childName(name), os.FileMode(mode)); e != nil {
 		return nil, ftpErrno(e)
 	}
 	return n.Lookup(ctx, name, out)
 }
-func (n *ftpNode) Unlink(ctx context.Context, name string) syscall.Errno {
-	return ftpErrno(n.backend.remove(n.childName(name), false))
+func (n *fuseNode) Unlink(ctx context.Context, name string) syscall.Errno {
+	return ftpErrno(n.backend.remove(n.childName(name), removeFile))
 }
-func (n *ftpNode) Rmdir(ctx context.Context, name string) syscall.Errno {
-	return ftpErrno(n.backend.remove(n.childName(name), true))
+func (n *fuseNode) Rmdir(ctx context.Context, name string) syscall.Errno {
+	return ftpErrno(n.backend.remove(n.childName(name), removeDirectory))
 }
-func (n *ftpNode) Rename(ctx context.Context, name string, parent fs.InodeEmbedder, newname string, flags uint32) syscall.Errno {
+func (n *fuseNode) Rename(ctx context.Context, name string, parent fs.InodeEmbedder, newname string, flags uint32) syscall.Errno {
 	if flags != 0 {
 		return syscall.ENOTSUP
 	}
-	p, ok := parent.(*ftpNode)
+	p, ok := parent.(*fuseNode)
 	if !ok {
 		return syscall.EXDEV
 	}
 	return ftpErrno(n.backend.rename(n.childName(name), p.childName(newname)))
 }
 
-// A remote symlink must never resolve into the local machine outside the
-// mount. Rewrite absolute targets within the selected remote tree to relative
-// paths; reject escaping links. The SFTP account can still follow links remotely.
-func (n *ftpNode) Readlink(ctx context.Context) ([]byte, syscall.Errno) {
-	p, e := n.remote()
-	if e != nil {
-		return nil, ftpErrno(e)
-	}
-	target, e := n.backend.client.ReadLink(p)
-	if e != nil {
-		return nil, ftpErrno(e)
-	}
-	parent := path.Dir(p)
-	resolved := target
-	if !path.IsAbs(resolved) {
-		resolved = path.Join(parent, resolved)
-	}
-	resolved = path.Clean(resolved)
-	root := n.backend.root
-	if resolved != root && !strings.HasPrefix(resolved, strings.TrimSuffix(root, "/")+"/") {
-		return nil, syscall.EACCES
-	}
-	relative, e := filepath.Rel(parent, resolved)
-	if e != nil {
-		return nil, syscall.EIO
-	}
-	return []byte(relative), 0
+func (n *fuseNode) Readlink(ctx context.Context) ([]byte, syscall.Errno) {
+	target, err := n.backend.readlink(n.name())
+	return []byte(target), ftpErrno(err)
 }
 
-func (n *ftpNode) Setattr(ctx context.Context, h fs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
+func (n *fuseNode) Setattr(ctx context.Context, h fs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
 	if e := n.backend.writable(); e != nil {
 		return ftpErrno(e)
 	}
@@ -270,7 +243,7 @@ func (n *ftpNode) Setattr(ctx context.Context, h fs.FileHandle, in *fuse.SetAttr
 		return ftpErrno(err)
 	}
 	f, _ := h.(*ftpFuseFile)
-	var opened *ftpFile
+	var opened *fileHandle
 	if f != nil {
 		opened = f.file
 	}
@@ -295,7 +268,7 @@ func (n *ftpNode) Setattr(ctx context.Context, h fs.FileHandle, in *fuse.SetAttr
 	return n.getattrAt(p, f, out)
 }
 
-type ftpFuseFile struct{ file *ftpFile }
+type ftpFuseFile struct{ file *fileHandle }
 
 func (f *ftpFuseFile) Read(ctx context.Context, b []byte, off int64) (fuse.ReadResult, syscall.Errno) {
 	n, e := f.file.ReadAt(b, off)
@@ -314,9 +287,9 @@ func (f *ftpFuseFile) Fsync(ctx context.Context, flags uint32) syscall.Errno {
 	return ftpErrno(f.file.Sync())
 }
 
-var _ fs.NodeStatfser = (*ftpNode)(nil)
+var _ fs.NodeStatfser = (*fuseNode)(nil)
 
-func (n *ftpNode) Statfs(_ context.Context, out *fuse.StatfsOut) syscall.Errno {
+func (n *fuseNode) Statfs(_ context.Context, out *fuse.StatfsOut) syscall.Errno {
 	p, err := n.remote()
 	if err != nil {
 		return ftpErrno(err)
@@ -328,19 +301,4 @@ func (n *ftpNode) Statfs(_ context.Context, out *fuse.StatfsOut) syscall.Errno {
 	*out = fuse.StatfsOut{Blocks: s.Blocks, Bfree: s.BlocksFree, Bavail: s.BlocksAvail,
 		Files: s.Files, Ffree: s.FilesFree, Bsize: uint32(s.BlockSize), Frsize: uint32(s.FragmentSize), NameLen: uint32(s.MaxNameLength)}
 	return 0
-}
-
-func openSourceFile(path string) (*os.File, error) {
-	// Nonblocking open prevents a replacement FIFO from waiting for a writer
-	// before OpenSource can reject its type. The returned handle never follows
-	// a replacement symlink and cannot leak across exec.
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
-	}
-	return os.NewFile(uintptr(fd), path), nil
-}
-
-func openRootCopySource(root *os.Root, name string) (*os.File, error) {
-	return root.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 }

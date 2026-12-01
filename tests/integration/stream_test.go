@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/files/mountfs"
 	"github.com/jay-waves/sshore/internal/ssh"
 )
 
@@ -32,7 +32,7 @@ func TestRejectedMountClosesDataStream(t *testing.T) {
 	client, server := streamPair(t)
 	result := make(chan error, 1)
 	go func() {
-		_, _, err := files.OpenMountData(client, "1.0.0", nil, nil)
+		_, _, err := mountfs.OpenData(client, "1.0.0", nil, nil)
 		result <- err
 	}()
 	stream, err := server.AcceptStream()

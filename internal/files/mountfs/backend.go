@@ -1,4 +1,4 @@
-package files
+package mountfs
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -26,9 +27,7 @@ import (
 // determine remote access. Directory handles hold one bounded snapshot; reopening
 // may reuse a short-lived mount cache. Native adapters own OS-specific names, attributes and errors.
 
-const ftpMaxDirectoryEntries = 100000
-
-type ftpFS struct {
+type backendFS struct {
 	client        *sftp.Client
 	root          string
 	readOnly      bool
@@ -39,7 +38,7 @@ type ftpFS struct {
 	prefetch      *directoryPrefetch
 }
 
-func (f *ftpFS) resolveRoot(remote string) (string, error) {
+func (f *backendFS) resolveRoot(remote string) (string, error) {
 	resolved, info, err := f.client.RealPathWithStat(remote)
 	if err != nil {
 		return "", fmt.Errorf("remote directory: %w", err)
@@ -58,7 +57,7 @@ func (f *ftpFS) resolveRoot(remote string) (string, error) {
 	return resolved, nil
 }
 
-func (f *ftpFS) remotePath(name string) (string, error) {
+func (f *backendFS) remotePath(name string) (string, error) {
 	if strings.ContainsRune(name, 0) {
 		return "", os.ErrInvalid
 	}
@@ -69,13 +68,13 @@ func (f *ftpFS) remotePath(name string) (string, error) {
 	}
 	return path.Join(f.root, path.Clean("/"+name)), nil
 }
-func (f *ftpFS) writable() error {
+func (f *backendFS) writable() error {
 	if f.readOnly {
 		return syscall.EROFS
 	}
 	return nil
 }
-func (f *ftpFS) stat(name string) (os.FileInfo, error) {
+func (f *backendFS) stat(name string) (os.FileInfo, error) {
 	p, e := f.remotePath(name)
 	if e != nil {
 		return nil, e
@@ -83,7 +82,7 @@ func (f *ftpFS) stat(name string) (os.FileInfo, error) {
 	return f.statPath(p)
 }
 
-func (f *ftpFS) statPath(p string) (os.FileInfo, error) {
+func (f *backendFS) statPath(p string) (os.FileInfo, error) {
 	v, err := f.loadMetadata(context.Background(), ftpCacheKey{kind: ftpStatKey, name: p}, false)
 	return v.info, err
 }
@@ -105,7 +104,7 @@ func ftpAccessTime(info os.FileInfo) time.Time {
 	return info.ModTime()
 }
 
-func (f *ftpFS) setAttributes(p string, opened *ftpFile, update ftpAttributeUpdate) error {
+func (f *backendFS) setAttributes(p string, opened *fileHandle, update ftpAttributeUpdate) error {
 	paths := []string{p}
 	var handle *sftp.File
 	if opened != nil {
@@ -193,7 +192,7 @@ func (f *ftpFS) setAttributes(p string, opened *ftpFile, update ftpAttributeUpda
 	return f.client.Chtimes(p, *atime, *mtime)
 }
 
-func (f *ftpFS) mkdir(name string, mode os.FileMode) error {
+func (f *backendFS) mkdir(name string, mode os.FileMode) error {
 	if e := f.writable(); e != nil {
 		return e
 	}
@@ -207,7 +206,45 @@ func (f *ftpFS) mkdir(name string, mode os.FileMode) error {
 	}
 	return f.client.Chmod(p, mode.Perm())
 }
-func (f *ftpFS) remove(name string, dir bool) error {
+
+// A remote symlink must never resolve into the local machine outside the
+// mount. Rewrite absolute targets within the selected remote tree to relative
+// paths; reject escaping links. The SFTP account can still follow links remotely.
+func (f *backendFS) readlink(name string) (string, error) {
+	p, e := f.remotePath(name)
+	if e != nil {
+		return "", e
+	}
+	target, e := f.client.ReadLink(p)
+	if e != nil {
+		return "", e
+	}
+	parent := path.Dir(p)
+	resolved := target
+	if !path.IsAbs(resolved) {
+		resolved = path.Join(parent, resolved)
+	}
+	resolved = path.Clean(resolved)
+	root := f.root
+	if resolved != root && !strings.HasPrefix(resolved, strings.TrimSuffix(root, "/")+"/") {
+		return "", syscall.EACCES
+	}
+	relative, e := filepath.Rel(parent, resolved)
+	if e != nil {
+		return "", syscall.EIO
+	}
+	return relative, nil
+}
+
+type removeKind uint8
+
+const (
+	removeFile removeKind = iota
+	removeDirectory
+	removeByType // The native callback supplies only a name.
+)
+
+func (f *backendFS) remove(name string, kind removeKind) error {
 	if e := f.writable(); e != nil {
 		return e
 	}
@@ -218,13 +255,24 @@ func (f *ftpFS) remove(name string, dir bool) error {
 	if p == f.root {
 		return os.ErrPermission
 	}
+	if kind == removeByType {
+		// Query the link itself immediately before deletion. A stale directory
+		// snapshot could select the wrong operation after a replacement.
+		info, err := f.client.LStat(p)
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			kind = removeDirectory
+		}
+	}
 	defer f.cache.beginMutation(p)()
-	if dir {
+	if kind == removeDirectory {
 		return f.client.RemoveDirectory(p)
 	}
 	return f.client.RemoveFile(p)
 }
-func (f *ftpFS) rename(old, new string) error {
+func (f *backendFS) rename(old, new string) error {
 	if e := f.writable(); e != nil {
 		return e
 	}
@@ -244,11 +292,11 @@ func (f *ftpFS) rename(old, new string) error {
 	// mounts. Never emulate replacement by deleting the destination first.
 	return f.client.Rename(a, b)
 }
-func (f *ftpFS) open(name string, flags int, mode os.FileMode) (*ftpFile, error) {
+func (f *backendFS) open(name string, flags int, mode os.FileMode) (*fileHandle, error) {
 	return f.openWithMetadata(name, flags, mode, false)
 }
 
-func (f *ftpFS) openWithMetadata(name string, flags int, mode os.FileMode, cached bool) (*ftpFile, error) {
+func (f *backendFS) openWithMetadata(name string, flags int, mode os.FileMode, cached bool) (*fileHandle, error) {
 	writing := flags&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC|os.O_APPEND) != 0
 	if writing {
 		if e := f.writable(); e != nil {
@@ -276,7 +324,7 @@ func (f *ftpFS) openWithMetadata(name string, flags int, mode os.FileMode, cache
 	}
 	if e == nil {
 		if info.IsDir() && !writing {
-			return &ftpFile{fs: f, path: p}, nil
+			return &fileHandle{fs: f, path: p}, nil
 		}
 		if err := mountedRegularFile(info); err != nil {
 			return nil, err
@@ -286,7 +334,7 @@ func (f *ftpFS) openWithMetadata(name string, flags int, mode os.FileMode, cache
 	if e != nil {
 		return nil, e
 	}
-	return &ftpFile{handle: file, fs: f, path: p}, nil
+	return &fileHandle{handle: file, fs: f, path: p}, nil
 }
 
 func mountedRegularFile(info os.FileInfo) error {
@@ -299,7 +347,7 @@ func mountedRegularFile(info os.FileInfo) error {
 	return nil
 }
 
-func (f *ftpFS) openRegular(p string, flags int, mode os.FileMode, exists bool) (*sftp.File, error) {
+func (f *backendFS) openRegular(p string, flags int, mode os.FileMode, exists bool) (*sftp.File, error) {
 	if flags&os.O_CREATE == 0 {
 		return f.client.OpenFile(p, flags, mode.Perm())
 	}
@@ -336,16 +384,16 @@ func (f *ftpFS) openRegular(p string, flags int, mode os.FileMode, exists bool) 
 	return file, nil
 }
 
-type ftpFile struct {
+type fileHandle struct {
 	handle *sftp.File // nil for path-based directory handles
-	fs     *ftpFS
+	fs     *backendFS
 	path   string
 	mu     sync.Mutex
 	dir    *ftpDirectory
 	closed bool
 }
 
-func (f *ftpFile) Close() error {
+func (f *fileHandle) Close() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.closed {
@@ -363,7 +411,7 @@ func (f *ftpFile) Close() error {
 	}
 	return f.handle.Close()
 }
-func (f *ftpFile) Stat() (os.FileInfo, error) {
+func (f *fileHandle) Stat() (os.FileInfo, error) {
 	if f.handle == nil {
 		return f.fs.client.Stat(f.path)
 	}
@@ -372,10 +420,10 @@ func (f *ftpFile) Stat() (os.FileInfo, error) {
 
 // Handle-scoped keys preserve the identity of an open file across rename or
 // replacement. Windows polls these handles independently of path metadata.
-func (f *ftpFile) statCacheKey() ftpCacheKey {
+func (f *fileHandle) statCacheKey() ftpCacheKey {
 	return ftpCacheKey{kind: ftpHandleKey, name: path.Dir(f.path), file: f}
 }
-func (f *ftpFile) cachedStat() (os.FileInfo, error) {
+func (f *fileHandle) cachedStat() (os.FileInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.closed {
@@ -390,7 +438,7 @@ func (f *ftpFile) cachedStat() (os.FileInfo, error) {
 	return v.info, err
 }
 
-func (f *ftpFile) Readdir(n int) ([]os.FileInfo, error) {
+func (f *fileHandle) Readdir(n int) ([]os.FileInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.closed {
@@ -411,19 +459,19 @@ func (f *ftpFile) Readdir(n int) ([]os.FileInfo, error) {
 	}
 	return f.dir.take(n), nil
 }
-func (f *ftpFile) Read(b []byte) (int, error) {
+func (f *fileHandle) Read(b []byte) (int, error) {
 	if f.handle == nil {
 		return 0, syscall.EISDIR
 	}
 	return f.handle.Read(b)
 }
-func (f *ftpFile) ReadAt(b []byte, o int64) (int, error) {
+func (f *fileHandle) ReadAt(b []byte, o int64) (int, error) {
 	if f.handle == nil {
 		return 0, syscall.EISDIR
 	}
 	return f.handle.ReadAt(b, o)
 }
-func (f *ftpFile) Write(b []byte) (int, error) {
+func (f *fileHandle) Write(b []byte) (int, error) {
 	if e := f.fs.writable(); e != nil {
 		return 0, e
 	}
@@ -433,7 +481,7 @@ func (f *ftpFile) Write(b []byte) (int, error) {
 	defer f.fs.cache.beginMutation(f.path)()
 	return f.handle.Write(b)
 }
-func (f *ftpFile) WriteAt(b []byte, o int64) (int, error) {
+func (f *fileHandle) WriteAt(b []byte, o int64) (int, error) {
 	if e := f.fs.writable(); e != nil {
 		return 0, e
 	}
@@ -443,13 +491,13 @@ func (f *ftpFile) WriteAt(b []byte, o int64) (int, error) {
 	defer f.fs.cache.beginMutation(f.path)()
 	return f.handle.WriteAt(b, o)
 }
-func (f *ftpFile) Seek(o int64, w int) (int64, error) {
+func (f *fileHandle) Seek(o int64, w int) (int64, error) {
 	if f.handle == nil {
 		return 0, syscall.EISDIR
 	}
 	return f.handle.Seek(o, w)
 }
-func (f *ftpFile) Truncate(n int64) error {
+func (f *fileHandle) Truncate(n int64) error {
 	if e := f.fs.writable(); e != nil {
 		return e
 	}
@@ -458,7 +506,7 @@ func (f *ftpFile) Truncate(n int64) error {
 	}
 	return f.fs.setAttributes(f.path, f, ftpAttributeUpdate{size: &n})
 }
-func (f *ftpFile) Sync() error {
+func (f *fileHandle) Sync() error {
 	if f.handle == nil || f.fs.readOnly {
 		return nil
 	}
@@ -512,7 +560,7 @@ func (d *ftpDirectory) take(n int) []os.FileInfo {
 	return entries
 }
 
-func (f *ftpFS) openDirectory(p string) (ftpDirectory, error) {
+func (f *backendFS) openDirectory(p string) (ftpDirectory, error) {
 	entries, err := f.readDirectory(p)
 	if err != nil {
 		return ftpDirectory{}, err
@@ -520,7 +568,7 @@ func (f *ftpFS) openDirectory(p string) (ftpDirectory, error) {
 	return ftpDirectory{entries: entries}, nil
 }
 
-func (f *ftpFS) readDirectory(p string) ([]os.FileInfo, error) {
+func (f *backendFS) readDirectory(p string) ([]os.FileInfo, error) {
 	entries, err := f.loadDirectoryMode(context.Background(), p, false)
 	// A foreground reader may have joined a speculative fetch that exhausted
 	// its shorter deadline. Retry this read with the normal request deadline.
@@ -532,14 +580,12 @@ func (f *ftpFS) readDirectory(p string) ([]os.FileInfo, error) {
 	}
 	return entries, err
 }
-func (f *ftpFS) loadDirectoryMode(ctx context.Context, p string, prefetch bool) ([]os.FileInfo, error) {
+func (f *backendFS) loadDirectoryMode(ctx context.Context, p string, prefetch bool) ([]os.FileInfo, error) {
 	v, err := f.loadMetadata(ctx, ftpCacheKey{kind: ftpDirectoryKey, name: p}, prefetch)
 	return v.entries, err
 }
 
-type DirectoryReader func(context.Context, string) ([]fs.DirEntry, error)
-
-func (f *ftpFS) browseDirectory(ctx context.Context, name string) ([]fs.DirEntry, error) {
+func (f *backendFS) browseDirectory(ctx context.Context, name string) ([]fs.DirEntry, error) {
 	v, err := f.cache.loadMode(ctx, ftpCacheKey{kind: ftpDirectoryKey, name: name}, false, f.fetchMetadata)
 	if err != nil {
 		return nil, err
@@ -550,13 +596,13 @@ func (f *ftpFS) browseDirectory(ctx context.Context, name string) ([]fs.DirEntry
 	}
 	return entries, nil
 }
-func (f *ftpFS) lstat(p string) (os.FileInfo, error) {
+func (f *backendFS) lstat(p string) (os.FileInfo, error) {
 	v, err := f.loadMetadata(context.Background(), ftpCacheKey{kind: ftpLstatKey, name: p}, false)
 	return v.info, err
 }
 
 // Capacity is advisory; local mutations invalidate it and remote changes age out.
-func (f *ftpFS) cachedCapacity(p string) (*openssh.StatVFSExtendedReplyPacket, error) {
+func (f *backendFS) cachedCapacity(p string) (*openssh.StatVFSExtendedReplyPacket, error) {
 	v, err := f.loadMetadata(context.Background(), ftpCacheKey{kind: ftpCapacityKey, name: p}, false)
 	if err != nil {
 		return nil, err
@@ -564,7 +610,7 @@ func (f *ftpFS) cachedCapacity(p string) (*openssh.StatVFSExtendedReplyPacket, e
 	return v.capacity, v.capacityErr
 }
 
-func (f *ftpFS) loadMetadata(ctx context.Context, key ftpCacheKey, speculative bool) (ftpCacheValue, error) {
+func (f *backendFS) loadMetadata(ctx context.Context, key ftpCacheKey, speculative bool) (ftpCacheValue, error) {
 	if !speculative {
 		dir := key.parentDirectory()
 		if key.kind == ftpDirectoryKey {
@@ -576,7 +622,7 @@ func (f *ftpFS) loadMetadata(ctx context.Context, key ftpCacheKey, speculative b
 }
 
 // Foreground and background path queries use the same metadata source.
-func (f *ftpFS) fetchMetadata(ctx context.Context, key ftpCacheKey) (ftpCacheValue, error) {
+func (f *backendFS) fetchMetadata(ctx context.Context, key ftpCacheKey) (ftpCacheValue, error) {
 	name := key.name
 	switch key.kind {
 	case ftpStatKey:
@@ -595,9 +641,6 @@ func (f *ftpFS) fetchMetadata(ctx context.Context, key ftpCacheKey) (ftpCacheVal
 		if err != nil {
 			return ftpCacheValue{}, err
 		}
-		if len(entries) > ftpMaxDirectoryEntries {
-			return ftpCacheValue{}, syscall.EOVERFLOW
-		}
 		return directoryValue(name, entries), nil
 	case ftpCapacityKey:
 		capacity, err := f.fetchCapacity(name)
@@ -611,7 +654,7 @@ func (f *ftpFS) fetchMetadata(ctx context.Context, key ftpCacheKey) (ftpCacheVal
 	}
 }
 
-func (f *ftpFS) fetchCapacity(root string) (*openssh.StatVFSExtendedReplyPacket, error) {
+func (f *backendFS) fetchCapacity(root string) (*openssh.StatVFSExtendedReplyPacket, error) {
 	if !f.client.HasExtension(openssh.ExtensionStatVFS()) {
 		return nil, syscall.ENOTSUP
 	}

@@ -10,11 +10,11 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/termui"
 )
 
-func newApprovedFile(op operation, localPath string, opened *files.Source) fileCopy {
+func newApprovedFile(op operation, localPath string, opened *copyfs.Source) fileCopy {
 	if op.Kind == "upload" {
 		return fileCopy{source: localPath, target: "/target", opened: opened}
 	}
@@ -56,7 +56,7 @@ func approvedUpload(op operation, name string) (fileCopy, error) {
 	if op.Recursive {
 		return newApprovedFile(op, name, nil), checkCopyDirectory(name, false)
 	}
-	source, err := files.OpenSource(name)
+	source, err := copyfs.OpenSource(name)
 	return newApprovedFile(op, name, source), err
 }
 
@@ -95,7 +95,7 @@ func selectApprovedFiles(input reviewPromptReader, r requestRecord) ([]fileCopy,
 				if op.Recursive {
 					err = checkCopyDirectory(name, true)
 				} else {
-					name, err = files.DownloadDestination(name, op.Name)
+					name, err = copyfs.DownloadDestination(name, op.Name)
 				}
 				if err == nil && destinations[name] {
 					return "", fmt.Errorf("destination already selected: %s", name)
@@ -174,7 +174,7 @@ func executeApprovedFile(ctx context.Context, open func(operation, string, int64
 		if upload {
 			source, target = file.source, "/"
 		}
-		return withCopyClient(ctx, stream, func(client *files.CopyClient) error {
+		return withCopyClient(ctx, stream, func(client *copyfs.Client) error {
 			options := copyOptions{upload: upload, sources: []copyEndpoint{{path: source}}, target: copyEndpoint{path: target}}
 			return executeRecursiveCopy(ctx, client, options, !upload)
 		})
@@ -198,7 +198,7 @@ func executeApprovedFile(ctx context.Context, open func(operation, string, int64
 	if err != nil {
 		return err
 	}
-	err = withCopyClient(ctx, stream, func(client *files.CopyClient) error {
+	err = withCopyClient(ctx, stream, func(client *copyfs.Client) error {
 		return file.transfer(ctx, client, name)
 	})
 	if err != nil {

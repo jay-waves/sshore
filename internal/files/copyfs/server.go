@@ -1,4 +1,4 @@
-package files
+package copyfs
 
 import (
 	"bytes"
@@ -13,19 +13,19 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jay-waves/sshore/internal/files"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 	"github.com/pkg/sftp/v2/encoding/ssh/filexfer/openssh"
 	"github.com/pkg/sftp/v2/localfs"
 )
 
-// Each approved stream sees one virtual source or target, never a general
-// filesystem. Its temporary upload is removed when the stream ends.
-type FS struct {
+// Server serves one copy stream. A grant exposes one source, target or directory
+// tree. Closing the stream discards unfinished uploads.
+type Server struct {
 	sftp.UnimplementedServerHandler
 	directories localfs.ServerHandler
 	nextHandle  uint64
-	cwd         string
 	source      *Source
 	target      string
 	size        int64
@@ -36,21 +36,38 @@ type FS struct {
 	ctx         context.Context
 }
 
-func (f *FS) OpenDir(ctx context.Context, req *sshfx.OpenDirPacket) (sftp.DirHandler, error) {
+func (f *Server) OpenDir(ctx context.Context, req *sshfx.OpenDirPacket) (sftp.DirHandler, error) {
 	if f.root != nil && !f.writeTree {
-		file, err := f.openTreeEntry(f.resolve(req.Path), true)
+		file, err := f.openTreeEntry(treePath(req.Path), true)
 		if err != nil {
 			return nil, err
 		}
-		return copyTreeDir{DirHandler: &localfs.File{File: file}, handle: f.allocateHandle()}, nil
+		return copyDir{DirHandler: &localfs.File{File: file}, handle: f.allocateHandle()}, nil
 	}
 	if !f.direct {
 		return nil, os.ErrPermission
 	}
-	request := *req
-	request.Path = filepath.ToSlash(f.resolve(req.Path))
-	return f.directories.OpenDir(ctx, &request)
+	native, err := f.resolve(req.Path)
+	if err != nil {
+		return nil, err
+	}
+	wire, err := localfs.EncodePath(native)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := f.directories.OpenDir(ctx, &sshfx.OpenDirPacket{Path: wire})
+	if err != nil {
+		return nil, err
+	}
+	return copyDir{DirHandler: dir, handle: f.allocateHandle()}, nil
 }
+
+type copyDir struct {
+	sftp.DirHandler
+	handle string
+}
+
+func (d copyDir) Handle() string { return d.handle }
 
 type copyUpload struct {
 	size  int64
@@ -69,33 +86,25 @@ const (
 )
 
 // Paths on approved streams are virtual. Direct copies use the remote working directory.
-func (f *FS) resolve(name string) string {
+func (f *Server) resolve(name string) (string, error) {
 	if f.root != nil {
-		return treePath(name)
+		return treePath(name), nil
 	}
 	if f.direct {
-		// Windows advertises its home as /C:/... so clients can use POSIX joins.
-		if drivePath, ok := strings.CutPrefix(name, "/"); ok {
-			native := filepath.FromSlash(drivePath)
-			if len(filepath.VolumeName(native)) == 2 {
-				if len(native) == 2 {
-					native += string(filepath.Separator)
-				}
-				if filepath.IsAbs(native) {
-					return filepath.Clean(native)
-				}
-			}
+		native, err := f.directories.LocalPath(name)
+		if err != nil {
+			return "", err
 		}
-		if !path.IsAbs(name) && !filepath.IsAbs(filepath.FromSlash(name)) {
-			name = path.Join(f.cwd, name)
-		}
-		return filepath.Clean(filepath.FromSlash(name))
+		return filepath.Clean(native), nil
 	}
-	return path.Join("/", name)
+	return path.Join("/", name), nil
 }
 
-func (f *FS) Open(_ context.Context, req *sshfx.OpenPacket) (sftp.FileHandler, error) {
-	name := f.resolve(req.Filename)
+func (f *Server) Open(_ context.Context, req *sshfx.OpenPacket) (sftp.FileHandler, error) {
+	name, err := f.resolve(req.Filename)
+	if err != nil {
+		return nil, err
+	}
 	flags := req.PFlags
 	if flags == sshfx.FlagRead {
 		if f.root != nil && !f.writeTree {
@@ -152,7 +161,7 @@ func (f *FS) Open(_ context.Context, req *sshfx.OpenPacket) (sftp.FileHandler, e
 	return f.newHandle(file, upload, false), nil
 }
 
-func (f *FS) stageUpload(target string) (*os.File, string, error) {
+func (f *Server) stageUpload(target string) (*os.File, string, error) {
 	if f.writeTree {
 		temp := filepath.Join(filepath.Dir(target), copyTempName())
 		file, err := f.root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
@@ -165,22 +174,28 @@ func (f *FS) stageUpload(target string) (*os.File, string, error) {
 	return file, file.Name(), nil
 }
 
-func (f *FS) Mkdir(_ context.Context, req *sshfx.MkdirPacket) error {
+func (f *Server) Mkdir(_ context.Context, req *sshfx.MkdirPacket) error {
 	if f.writeTree {
-		return f.root.Mkdir(f.resolve(req.Path), 0755)
+		return f.root.Mkdir(treePath(req.Path), 0755)
 	}
 	if !f.direct {
 		return os.ErrPermission
 	}
-	name := f.resolve(req.Path)
-	if err := ValidateName(filepath.Base(name)); err != nil {
+	name, err := f.resolve(req.Path)
+	if err != nil {
+		return err
+	}
+	if err := files.ValidateName(filepath.Base(name)); err != nil {
 		return err
 	}
 	return os.Mkdir(name, 0755)
 }
 
-func (f *FS) Remove(_ context.Context, req *sshfx.RemovePacket) error {
-	name := f.resolve(req.Path)
+func (f *Server) Remove(_ context.Context, req *sshfx.RemovePacket) error {
+	name, err := f.resolve(req.Path)
+	if err != nil {
+		return err
+	}
 	upload := f.uploads[name]
 	if upload == nil {
 		return os.ErrPermission
@@ -188,8 +203,15 @@ func (f *FS) Remove(_ context.Context, req *sshfx.RemovePacket) error {
 	return f.discardUpload(name, upload)
 }
 
-func (f *FS) Hardlink(_ context.Context, req *openssh.HardlinkExtendedPacket) error {
-	name, destination := f.resolve(req.OldPath), f.resolve(req.NewPath)
+func (f *Server) Hardlink(_ context.Context, req *openssh.HardlinkExtendedPacket) error {
+	name, err := f.resolve(req.OldPath)
+	if err != nil {
+		return err
+	}
+	destination, err := f.resolve(req.NewPath)
+	if err != nil {
+		return err
+	}
 	upload := f.uploads[name]
 	if upload == nil || upload.state != uploadSealed {
 		return os.ErrPermission
@@ -203,7 +225,7 @@ func (f *FS) Hardlink(_ context.Context, req *openssh.HardlinkExtendedPacket) er
 		if filepath.Dir(destination) != filepath.Dir(upload.temp) {
 			return os.ErrPermission
 		}
-		if err := ValidateName(filepath.Base(destination)); err != nil {
+		if err := files.ValidateName(filepath.Base(destination)); err != nil {
 			return err
 		}
 		target = destination
@@ -217,7 +239,7 @@ func (f *FS) Hardlink(_ context.Context, req *openssh.HardlinkExtendedPacket) er
 	return publishStagedCopy(f.ctx, upload.file, upload.size, func() error { return link(upload.temp, target) })
 }
 
-func (f *FS) discardUpload(name string, upload *copyUpload) error {
+func (f *Server) discardUpload(name string, upload *copyUpload) error {
 	upload.state = uploadDiscarding
 	if upload.file != nil {
 		remove := os.Remove
@@ -235,18 +257,22 @@ func (f *FS) discardUpload(name string, upload *copyUpload) error {
 	return nil
 }
 
-func (f *FS) Stat(_ context.Context, req *sshfx.StatPacket) (*sshfx.Attributes, error) {
-	return copyAttributes(f.stat(f.resolve(req.Path), false))
+func (f *Server) Stat(_ context.Context, req *sshfx.StatPacket) (*sshfx.Attributes, error) {
+	return copyAttributes(f.stat(req.Path, false))
 }
 
-func (f *FS) LStat(_ context.Context, req *sshfx.LStatPacket) (*sshfx.Attributes, error) {
+func (f *Server) LStat(_ context.Context, req *sshfx.LStatPacket) (*sshfx.Attributes, error) {
 	if !f.direct && f.root == nil {
 		return nil, os.ErrPermission
 	}
-	return copyAttributes(f.stat(f.resolve(req.Path), true))
+	return copyAttributes(f.stat(req.Path, true))
 }
 
-func (f *FS) stat(name string, lstat bool) (os.FileInfo, error) {
+func (f *Server) stat(path string, lstat bool) (os.FileInfo, error) {
+	name, err := f.resolve(path)
+	if err != nil {
+		return nil, err
+	}
 	if upload := f.uploads[name]; upload != nil {
 		if upload.state == uploadDiscarding {
 			return nil, os.ErrNotExist
@@ -292,11 +318,11 @@ type copyFile struct {
 	owned  bool
 }
 
-func (f *FS) newHandle(file *os.File, upload *copyUpload, owned bool) *copyFile {
+func (f *Server) newHandle(file *os.File, upload *copyUpload, owned bool) *copyFile {
 	return &copyFile{file: file, handle: f.allocateHandle(), upload: upload, owned: owned}
 }
 
-func (f *FS) allocateHandle() string {
+func (f *Server) allocateHandle() string {
 	f.nextHandle++
 	return strconv.FormatUint(f.nextHandle, 10)
 }
@@ -375,20 +401,23 @@ func (w copyContextWriter) Write(p []byte) (int, error) {
 	return w.Writer.Write(p)
 }
 
-func ServeCopy(conn io.ReadWriteCloser) error {
-	backend := &FS{direct: true, uploads: make(map[string]*copyUpload)}
+func Serve(conn io.ReadWriteCloser) error {
+	backend := &Server{direct: true, uploads: make(map[string]*copyUpload)}
 	defer backend.Close()
 	return backend.Serve(conn)
 }
 
-func (backend *FS) Serve(conn io.ReadWriteCloser) error {
+func (backend *Server) Serve(conn io.ReadWriteCloser) error {
 	defer conn.Close()
-	if backend.direct && backend.cwd == "" {
+	if backend.direct {
 		cwd, err := os.Getwd()
 		if err != nil {
 			return err
 		}
-		backend.cwd = filepath.ToSlash(cwd)
+		backend.directories.WorkDir, err = localfs.EncodePath(cwd)
+		if err != nil {
+			return err
+		}
 	}
 	// Read transport input independently so a disconnect cancels verification
 	// while the server is processing a request.
@@ -419,12 +448,12 @@ type copyStream struct {
 
 func (c copyStream) Read(p []byte) (int, error) { return c.input.Read(p) }
 
-// NewSourceFS takes ownership of the opened source.
-func NewSourceFS(source *Source) *FS { return &FS{source: source} }
-func NewTargetFS(path string, size int64) *FS {
-	return &FS{target: path, size: size, uploads: make(map[string]*copyUpload)}
+// NewSourceServer takes ownership of the opened source.
+func NewSourceServer(source *Source) *Server { return &Server{source: source} }
+func NewTargetServer(path string, size int64) *Server {
+	return &Server{target: path, size: size, uploads: make(map[string]*copyUpload)}
 }
-func (f *FS) Close() {
+func (f *Server) Close() {
 	for name, upload := range f.uploads {
 		_ = f.discardUpload(name, upload)
 	}

@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/ports"
 	"github.com/jay-waves/sshore/internal/release"
 	deployment "github.com/jay-waves/sshore/internal/release/remote"
@@ -106,7 +106,7 @@ func (e deploymentEndpoint) openService(ctx context.Context, client *sshio.Clien
 	}
 	track := func(label string, size int64, source io.Reader, transfer func(io.Reader) error) error {
 		return termui.RunProgress(progressOut, label, size, func(count *atomic.Int64) error {
-			return transfer(files.CountReads(source, count))
+			return transfer(copyfs.CountReads(source, count))
 		})
 	}
 	progress := release.AssetProgress{

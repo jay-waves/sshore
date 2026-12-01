@@ -14,6 +14,7 @@ import (
 
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/dirlist"
+	"github.com/jay-waves/sshore/internal/files/mountfs"
 	"github.com/jay-waves/sshore/internal/release"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/termui"
@@ -62,13 +63,13 @@ func validateMountConfig(o ftpOptions) error {
 }
 
 func readMountApprovalPath(input reviewPromptReader, hint string) (string, error) {
-	return readReviewPath(input, "Mountpoint (Enter on a blank line to auto-assign): ", hint, true, files.ResolveMountpoint)
+	return readReviewPath(input, "Mountpoint (Enter on a blank line to auto-assign): ", hint, true, mountfs.ResolveMountpoint)
 }
 
 var mountHistoryBucket = []byte("mount-visits")
 
 // Mount workers read history once and merge their in-memory visits on unmount.
-func mountVisitHistory(account, root string, delta files.VisitHistory) files.VisitHistory {
+func mountVisitHistory(account, root string, delta mountfs.VisitHistory) mountfs.VisitHistory {
 	if !validMachineID(account) {
 		return nil
 	}
@@ -77,20 +78,20 @@ func mountVisitHistory(account, root string, delta files.VisitHistory) files.Vis
 		return nil
 	}
 	key := sha256.Sum256([]byte(account + "\x00" + root))
-	const maxHistoryBytes = files.VisitHistoryLimit * (6*4096 + 128)
-	var history files.VisitHistory
+	const maxHistoryBytes = mountfs.VisitHistoryLimit * (6*4096 + 128)
+	var history mountfs.VisitHistory
 	err = historyTransaction(state, len(delta) > 0, func(tx *bolt.Tx) error {
 		bucket := tx.Bucket(mountHistoryBucket)
 		if bucket != nil {
 			data := bucket.Get(key[:])
 			if len(data) > 0 && len(data) <= maxHistoryBytes {
-				if err := json.Unmarshal(data, &history); err != nil || len(history) > files.VisitHistoryLimit {
+				if err := json.Unmarshal(data, &history); err != nil || len(history) > mountfs.VisitHistoryLimit {
 					history = nil
 				}
 			}
 		}
 		if history == nil {
-			history = files.VisitHistory{}
+			history = mountfs.VisitHistory{}
 		}
 		history.Merge(delta, time.Now())
 		if len(delta) == 0 {
@@ -124,17 +125,17 @@ func executeMount(o ftpOptions) (int, error) {
 			return 2, err
 		}
 	}
-	if err := files.CheckMountPlatform(); err != nil {
+	if err := mountfs.CheckPlatform(); err != nil {
 		return 1, err
 	}
 	return startResourceBackground(resourceConfig{Mount: &o})
 }
 
-func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycle files.MountLifecycle, selector func(context.Context, files.DirectoryReader, string) (string, string, error)) error {
+func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycle mountfs.Lifecycle, selector func(context.Context, files.DirectoryReader, string) (string, string, error)) error {
 	if !release.Valid(version) {
 		return fmt.Errorf("mount requires a full sshore release, got %q", version)
 	}
-	c := files.MountConfig{
+	c := mountfs.Config{
 		Remote: o.Remote, Mountpoint: o.Mountpoint, Version: version, Name: o.Name,
 		ReadOnly: o.ReadOnly, DirectIO: o.DirectIO, StartupTimeout: time.Duration(o.StartupTimeoutNanos), IOTimeout: time.Duration(o.IOTimeoutNanos),
 		History: mountVisitHistory,
@@ -143,11 +144,11 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 		},
 	}
 	if o.Stats {
-		c.ReportStats = func(stats files.MountStats) {
+		c.ReportStats = func(stats mountfs.Stats) {
 			_ = json.MarshalEncode(jsontext.NewEncoder(os.Stderr), struct {
 				Type string
-				files.MountStats
-			}{Type: "mount_stats", MountStats: stats})
+				mountfs.Stats
+			}{Type: "mount_stats", Stats: stats})
 		}
 	}
 	c.PeerMetadata, _ = json.Marshal(s.peerTask("export " + s.record.Remote))
@@ -158,7 +159,7 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 		}
 	}()
 	if o.Connection != nil {
-		c.Approval = &files.MountApproval{Session: o.Connection.Session, PID: o.ResumePID, ID: o.ApprovalID, Instance: o.Connection.Instance, Path: o.Remote, ReadOnly: o.ReadOnly}
+		c.Approval = &mountfs.Approval{Session: o.Connection.Session, PID: o.ResumePID, ID: o.ApprovalID, Instance: o.Connection.Instance, Path: o.Remote, ReadOnly: o.ReadOnly}
 		c.Open = func(ctx context.Context) (io.ReadWriteCloser, error) {
 			request := approvedResourceRequest(o.Connection.Session, o.ResumePID, o.ApprovalID, operation{Kind: "mount", Path: o.Remote, ReadOnly: o.ReadOnly})
 			return openIndependentResource(ctx, *o.Connection, request, s)
@@ -180,7 +181,7 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 			return process, err
 		}
 	}
-	return files.RunMount(ctx, c, lifecycle)
+	return mountfs.Run(ctx, c, lifecycle)
 }
 
 func runMountWorker(parent context.Context, config resourceConfig, read func(any) error, enc *jsontext.Encoder, publish func(resourceRecord) error) error {
@@ -233,7 +234,7 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 		s.record.Remote, s.record.Mountpoint = root, mountpoint
 		return publish(s.record)
 	}
-	lifecycle := files.MountLifecycle{Ready: ready, Stop: unmount}
+	lifecycle := mountfs.Lifecycle{Ready: ready, Stop: unmount}
 	selector := func(ctx context.Context, readDir files.DirectoryReader, home string) (string, string, error) {
 		if o.PickRemote {
 			go readDir(ctx, home)
@@ -319,7 +320,7 @@ func (o ftpOptions) selectMountPaths(ctx context.Context, console *termui.LocalC
 func pickLocalMountpoint(ctx context.Context, console *termui.LocalConsole, dir string) (string, error) {
 	picker := termui.LocalFileSelection(dir, "Mountpoint", true)
 	picker.Manual = true
-	picker.Validate = files.ValidateMountpoint
+	picker.Validate = mountfs.ValidateMountpoint
 	point, err := console.PickLF(ctx, picker)
 	if !errors.Is(err, termui.ErrLFManual) {
 		return point, err
@@ -328,6 +329,6 @@ func pickLocalMountpoint(ctx context.Context, console *termui.LocalConsole, dir 
 	if err != nil {
 		return "", err
 	}
-	point, err = readReviewPath(input, "Mountpoint: ", "", false, files.ResolveMountpoint)
+	point, err = readReviewPath(input, "Mountpoint: ", "", false, mountfs.ResolveMountpoint)
 	return point, errors.Join(err, input.Close())
 }

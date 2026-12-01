@@ -1,6 +1,6 @@
 //go:build windows
 
-package files
+package mountfs
 
 import (
 	"errors"
@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf16"
 
+	"github.com/jay-waves/sshore/internal/files"
 	"github.com/winfsp/go-winfsp"
 	"github.com/winfsp/go-winfsp/gofs"
 	"golang.org/x/sys/windows"
@@ -61,7 +61,7 @@ func (m *ftpWindowsMount) Unmount() error {
 	m.once.Do(func() { m.fs.Unmount(); m.cleanup(); close(m.done) })
 	return nil
 }
-func mountFTP(f *ftpFS, p string, automatic bool) (ftpMount, string, error) {
+func mountFTP(f *backendFS, p string, automatic bool) (nativeMount, string, error) {
 	opts := []winfsp.Option{winfsp.FileSystemName("sshore")}
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
@@ -141,7 +141,7 @@ func windowsMountShareName(root string) string {
 }
 
 type ftpWindowsFS struct {
-	backend *ftpFS
+	backend *backendFS
 	pool    *ftpWindowsMetadataPool
 }
 
@@ -151,7 +151,7 @@ func ftpWindowsPath(p string) (string, error) {
 		if part == "" {
 			continue
 		}
-		if e := ValidateName(part); e != nil {
+		if e := files.ValidateName(part); e != nil {
 			return "", windows.ERROR_INVALID_NAME
 		}
 	}
@@ -197,7 +197,7 @@ func (f *ftpWindowsFS) OpenFile(p string, flags int, perm os.FileMode) (gofs.Fil
 	if e != nil {
 		return nil, ftpWindowsError(e)
 	}
-	return &ftpWindowsFile{ftpFile: h}, nil
+	return &ftpWindowsFile{fileHandle: h}, nil
 }
 func (f *ftpWindowsFS) Stat(p string) (os.FileInfo, error) {
 	p, e := ftpWindowsPath(p)
@@ -219,15 +219,7 @@ func (f *ftpWindowsFS) Remove(p string) error {
 	if e != nil {
 		return e
 	}
-	remote, e := f.backend.remotePath(p)
-	if e != nil {
-		return ftpWindowsError(e)
-	}
-	i, e := f.backend.client.LStat(remote)
-	if e != nil {
-		return ftpWindowsError(e)
-	}
-	return ftpWindowsError(f.backend.remove(p, i.IsDir()))
+	return ftpWindowsError(f.backend.remove(p, removeByType))
 }
 func (f *ftpWindowsFS) Rename(a, b string) error {
 	a, e := ftpWindowsPath(a)
@@ -242,16 +234,16 @@ func (f *ftpWindowsFS) Rename(a, b string) error {
 }
 
 type ftpWindowsFile struct {
-	*ftpFile
+	*fileHandle
 }
 
 func (f *ftpWindowsFile) Readdir(n int) ([]os.FileInfo, error) {
-	list, e := f.ftpFile.Readdir(n)
+	list, e := f.fileHandle.Readdir(n)
 	if e != nil {
 		return nil, ftpWindowsError(e)
 	}
 	for _, i := range list {
-		if e := ValidateName(i.Name()); e != nil {
+		if e := files.ValidateName(i.Name()); e != nil {
 			return nil, windows.ERROR_INVALID_NAME
 		}
 	}
@@ -259,30 +251,30 @@ func (f *ftpWindowsFile) Readdir(n int) ([]os.FileInfo, error) {
 }
 
 func (f *ftpWindowsFile) Stat() (os.FileInfo, error) {
-	i, e := f.ftpFile.cachedStat()
+	i, e := f.fileHandle.cachedStat()
 	return i, ftpWindowsError(e)
 }
 func (f *ftpWindowsFile) Read(b []byte) (int, error) {
-	n, e := f.ftpFile.Read(b)
+	n, e := f.fileHandle.Read(b)
 	return n, ftpWindowsError(e)
 }
 func (f *ftpWindowsFile) ReadAt(b []byte, o int64) (int, error) {
-	n, e := f.ftpFile.ReadAt(b, o)
+	n, e := f.fileHandle.ReadAt(b, o)
 	return n, ftpWindowsError(e)
 }
 func (f *ftpWindowsFile) Write(b []byte) (int, error) {
-	n, e := f.ftpFile.Write(b)
+	n, e := f.fileHandle.Write(b)
 	return n, ftpWindowsError(e)
 }
 func (f *ftpWindowsFile) WriteAt(b []byte, o int64) (int, error) {
-	n, e := f.ftpFile.WriteAt(b, o)
+	n, e := f.fileHandle.WriteAt(b, o)
 	return n, ftpWindowsError(e)
 }
 func (f *ftpWindowsFile) Truncate(n int64) error {
-	return ftpWindowsError(f.ftpFile.Truncate(n))
+	return ftpWindowsError(f.fileHandle.Truncate(n))
 }
-func (f *ftpWindowsFile) Sync() error  { return ftpWindowsError(f.ftpFile.Sync()) }
-func (f *ftpWindowsFile) Close() error { return ftpWindowsError(f.ftpFile.Close()) }
+func (f *ftpWindowsFile) Sync() error  { return ftpWindowsError(f.fileHandle.Sync()) }
+func (f *ftpWindowsFile) Close() error { return ftpWindowsError(f.fileHandle.Close()) }
 
 const winFspInstallURL = "https://winfsp.dev/"
 
@@ -290,7 +282,7 @@ var checkMountPlatform = sync.OnceValue(func() error {
 	return winFspLoadError(winfsp.LoadWinFSP(), winfsp.BinPath)
 })
 
-func CheckMountPlatform() error { return checkMountPlatform() }
+func CheckPlatform() error { return checkMountPlatform() }
 func winFspLoadError(loadErr error, find func() (string, error)) error {
 	if loadErr == nil {
 		return nil
@@ -331,7 +323,7 @@ type ftpWindowsBehaviour interface {
 
 type ftpWindowsAttributes struct {
 	ftpWindowsBehaviour
-	backend  *ftpFS
+	backend  *backendFS
 	security *windows.SECURITY_DESCRIPTOR
 }
 
@@ -406,7 +398,7 @@ func (f *ftpWindowsFile) SetBasicInfo(name string, flags winfsp.SetBasicInfoFlag
 		update.mtime = &mt
 	}
 	if update != (ftpAttributeUpdate{}) {
-		if err := f.fs.setAttributes(p, f.ftpFile, update); err != nil {
+		if err := f.fs.setAttributes(p, f.fileHandle, update); err != nil {
 			return nil, ftpWindowsError(err)
 		}
 	}
@@ -446,34 +438,4 @@ func (a *ftpWindowsAttributes) SetVolumeLabel(ref *winfsp.FileSystemRef, label s
 		return err
 	}
 	return a.GetVolumeInfo(ref, info)
-}
-
-func openSourceFile(path string) (*os.File, error) {
-	// Use an extended absolute path so native CreateFile retains os.Open's long
-	// path support rather than imposing a new MAX_PATH restriction.
-	native, err := filepath.Abs(path)
-	if err != nil {
-		return nil, err
-	}
-	if !strings.HasPrefix(native, `\\?\`) && !strings.HasPrefix(native, `\\.\`) {
-		if strings.HasPrefix(native, `\\`) {
-			native = `\\?\UNC\` + native[2:]
-		} else {
-			native = `\\?\` + native
-		}
-	}
-	name, err := windows.UTF16PtrFromString(native)
-	if err != nil {
-		return nil, err
-	}
-	// Inspect the reparse point itself, rather than following a replacement link.
-	handle, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
-	}
-	return os.NewFile(uintptr(handle), path), nil
-}
-
-func openRootCopySource(root *os.Root, name string) (*os.File, error) {
-	return root.Open(name)
 }

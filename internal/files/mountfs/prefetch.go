@@ -1,4 +1,4 @@
-package files
+package mountfs
 
 import (
 	"cmp"
@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jay-waves/sshore/internal/files"
 )
 
 const VisitHistoryLimit = 1024
@@ -102,7 +104,7 @@ type directoryPrefetchBatch struct {
 }
 
 type directoryPrefetch struct {
-	fs             *ftpFS
+	fs             *backendFS
 	ctx            context.Context
 	mu             sync.Mutex
 	history, delta VisitHistory
@@ -113,7 +115,7 @@ type directoryPrefetch struct {
 	done           chan struct{}
 }
 
-func startDirectoryPrefetch(ctx context.Context, fs *ftpFS, history VisitHistory) *directoryPrefetch {
+func startDirectoryPrefetch(ctx context.Context, fs *backendFS, history VisitHistory) *directoryPrefetch {
 	p := &directoryPrefetch{fs: fs, ctx: ctx, history: history, delta: VisitHistory{}, pending: make(chan *directoryPrefetchBatch, 1), done: make(chan struct{})}
 	go p.run()
 	return p
@@ -144,7 +146,7 @@ func (p *directoryPrefetch) schedule(parent string, entries []os.FileInfo) {
 	visible := 0
 	for _, e := range entries {
 		name := e.Name()
-		if strings.HasPrefix(name, ".") || !e.IsDir() || e.Mode()&os.ModeSymlink != 0 || ValidateName(name) != nil {
+		if strings.HasPrefix(name, ".") || !e.IsDir() || e.Mode()&os.ModeSymlink != 0 || files.ValidateName(name) != nil {
 			continue
 		}
 		visible++
