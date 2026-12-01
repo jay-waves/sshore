@@ -375,9 +375,11 @@ func (c *connectionConfig) hostKeys(ctx context.Context) (cryptossh.HostKeyCallb
 			return err
 		}
 		if cert, ok := key.(*cryptossh.Certificate); ok {
-			if caPolicy != nil &&
-				(cert.Signature == nil || !slices.Contains(caPolicy, cert.Signature.Format)) {
+			if cert.Signature == nil || !slices.Contains(caPolicy, cert.Signature.Format) {
 				return fmt.Errorf("SSH host certificate signature is disallowed by CASignatureAlgorithms")
+			}
+			if err := checkRSAKeySize(cert.SignatureKey, minimumRSA); err != nil {
+				return fmt.Errorf("SSH host certificate authority: %w", err)
 			}
 		}
 		err := check(remote, key, canRemember && !ask)
@@ -402,6 +404,15 @@ func (c *connectionConfig) hostKeys(ctx context.Context) (cryptossh.HostKeyCallb
 	supported := cryptossh.SupportedAlgorithms().HostKeys
 	allowed := supported
 	if preferred := db.HostKeyAlgorithms(verify); len(preferred) > 0 {
+		// A trusted CA can sign a host key of any supported type. knownhosts
+		// puts the certificate type corresponding to the CA's own key first.
+		if slices.ContainsFunc(preferred, certificateHostAlgorithm) {
+			for _, algorithm := range supported {
+				if certificateHostAlgorithm(algorithm) && !slices.Contains(preferred, algorithm) {
+					preferred = append(preferred, algorithm)
+				}
+			}
+		}
 		allowed = slices.DeleteFunc(preferred, func(a string) bool { return !slices.Contains(supported, a) })
 	}
 	if explicit := c.Values["hostkeyalgorithms"]; explicit != nil {
@@ -414,15 +425,17 @@ func (c *connectionConfig) hostKeys(ctx context.Context) (cryptossh.HostKeyCallb
 		}
 		allowed = ordered
 	}
-	if caPolicy != nil && len(caPolicy) == 0 {
-		allowed = slices.DeleteFunc(slices.Clone(allowed), func(algorithm string) bool {
-			return strings.HasSuffix(algorithm, "-cert-v01@openssh.com")
-		})
+	if len(caPolicy) == 0 {
+		allowed = slices.DeleteFunc(slices.Clone(allowed), certificateHostAlgorithm)
 	}
 	if len(allowed) == 0 {
 		return nil, nil, fmt.Errorf("no supported modern SSH host key algorithm")
 	}
 	return callback, allowed, nil
+}
+
+func certificateHostAlgorithm(algorithm string) bool {
+	return strings.HasSuffix(algorithm, "-cert-v01@openssh.com")
 }
 
 func appendKnownHost(path, line string) error {

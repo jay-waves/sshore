@@ -123,7 +123,7 @@ func (r *resolver) read(ctx context.Context, source Source, depth int) error {
 	}
 	defer file.Close()
 	if source.CheckMode {
-		if err := checkPermissions(file); err != nil {
+		if err := checkPermissions(file, false); err != nil {
 			return err
 		}
 	}
@@ -171,6 +171,11 @@ func (r *resolver) read(ctx context.Context, source Source, depth int) error {
 		return fmt.Errorf("%s: %w", source.Path, err)
 	}
 	return nil
+}
+
+// CheckPrivateKeyFile verifies the opened identity before its private key is used.
+func CheckPrivateKeyFile(file *os.File) error {
+	return checkPermissions(file, true)
 }
 
 func (r *resolver) include(ctx context.Context, base string, patterns []string, depth int) error {

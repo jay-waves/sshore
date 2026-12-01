@@ -250,6 +250,13 @@ func (cfg *connectionConfig) proxyJumpOptions(jump string) (Options, error) {
 	return options, nil
 }
 
+// Ping waits for one authenticated SSH reply. Servers may reply to a keepalive
+// with SSH_MSG_REQUEST_FAILURE, which also confirms the peer is responsive.
+func (c *Client) Ping() error {
+	_, _, err := c.transport.SendRequest("keepalive@openssh.com", true, nil)
+	return err
+}
+
 func (c *Client) keepalive(interval time.Duration, count int) {
 	if interval == 0 {
 		return
@@ -267,7 +274,7 @@ func (c *Client) keepalive(interval time.Duration, count int) {
 				return
 			case <-timer.C:
 				timeout := time.AfterFunc(deadline, func() { c.Close() })
-				_, _, err := c.transport.SendRequest("keepalive@openssh.com", true, nil)
+				err := c.Ping()
 				if !timeout.Stop() || err != nil {
 					c.Close()
 					return

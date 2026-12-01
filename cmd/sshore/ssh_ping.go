@@ -30,7 +30,6 @@ func runPing(parsed cliArguments) (int, error) {
 }
 
 const pingBatchSize = 10
-const pingEchoCommand = "cat"
 
 type pingBatch struct {
 	minimum, total, maximum time.Duration
@@ -57,7 +56,7 @@ func (s pingSummary) render(color bool) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "%s: %s", termui.Render(color, termui.Heading, "SSH connection"), s.connection.Round(time.Microsecond))
 	for i, batch := range s.batches {
-		fmt.Fprintf(&out, "\n%s %d (%d samples): min %s, avg %s, max %s", termui.Render(color, termui.Heading, "Echo RTT"), i+1, batch.count, batch.minimum.Round(time.Microsecond), (batch.total / time.Duration(batch.count)).Round(time.Microsecond), batch.maximum.Round(time.Microsecond))
+		fmt.Fprintf(&out, "\n%s %d (%d samples): min %s, avg %s, max %s", termui.Render(color, termui.Heading, "SSH RTT"), i+1, batch.count, batch.minimum.Round(time.Microsecond), (batch.total / time.Duration(batch.count)).Round(time.Microsecond), batch.maximum.Round(time.Microsecond))
 	}
 	return out.String()
 }
@@ -67,7 +66,6 @@ func measureSSHPing(ctx context.Context, options sshio.Options, count int, diagn
 		count = 30
 	}
 	start := time.Now()
-	options.Command = pingEchoCommand
 	options = withSSHDiagnostics(options, diagnostic, nil)
 	client, err := sshio.Dial(ctx, options)
 	connectionTime := time.Since(start)
@@ -76,74 +74,38 @@ func measureSSHPing(ctx context.Context, options sshio.Options, count int, diagn
 	}
 	defer client.Close()
 
-	echoContext, cancel := context.WithTimeout(ctx, 30*time.Second+time.Duration((count-1)/pingBatchSize)*time.Second)
+	probeContext, cancel := context.WithTimeout(ctx, 30*time.Second+time.Duration((count-1)/pingBatchSize)*time.Second)
 	defer cancel()
-	stop := context.AfterFunc(echoContext, func() { client.Close() })
+	stop := context.AfterFunc(probeContext, func() { client.Close() })
 	defer stop()
 
-	batches, err := measureSSHEcho(echoContext, client, count, diagnostic)
+	batches, err := measurePingSamples(probeContext, client, count)
 	if err != nil {
-		if echoContext.Err() != nil {
-			err = echoContext.Err()
+		if probeContext.Err() != nil {
+			err = probeContext.Err()
 		}
-		return pingSummary{}, fmt.Errorf("SSH echo: %w", err)
+		return pingSummary{}, fmt.Errorf("SSH ping: %w", err)
 	}
 	return pingSummary{connection: connectionTime, batches: batches}, nil
 }
 
-func measureSSHEcho(ctx context.Context, client *sshio.Client, count int, diagnostic io.Writer) ([]pingBatch, error) {
-	process, err := client.Start(pingEchoCommand, diagnostic)
-	if err != nil {
-		return nil, err
-	}
-	batches, err := measurePingSamples(ctx, process, count, waitPingInterval)
-	if err != nil {
-		return nil, err
-	}
-	if err := process.CloseWrite(); err != nil {
-		return nil, err
-	}
-	if err := process.Wait(); err != nil {
-		return nil, err
-	}
-	return batches, nil
-}
-
-func waitPingInterval(ctx context.Context) error {
-	timer := time.NewTimer(time.Second)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
-}
-
-func measurePingSamples(ctx context.Context, stream io.ReadWriter, count int, pause func(context.Context) error) ([]pingBatch, error) {
+func measurePingSamples(ctx context.Context, client *sshio.Client, count int) ([]pingBatch, error) {
 	batches := make([]pingBatch, 0, (count+pingBatchSize-1)/pingBatchSize)
 	var batch pingBatch
-	var sent, received [1]byte
 	for i := range count {
-		sent[0] = byte(i)
 		start := time.Now()
-		if _, err := stream.Write(sent[:]); err != nil {
+		if err := client.Ping(); err != nil {
 			return nil, err
 		}
-		if _, err := io.ReadFull(stream, received[:]); err != nil {
-			return nil, err
-		}
-		elapsed := time.Since(start)
-		if received != sent {
-			return nil, fmt.Errorf("remote command returned an unexpected byte")
-		}
-		batch.add(elapsed)
+		batch.add(time.Since(start))
 		if batch.count == pingBatchSize || i == count-1 {
 			batches = append(batches, batch)
 			batch = pingBatch{}
 			if i+1 < count {
-				if err := pause(ctx); err != nil {
-					return nil, err
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(time.Second):
 				}
 			}
 		}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/jay-waves/sshore/internal/sshconfig"
 	cryptossh "golang.org/x/crypto/ssh"
 )
 
@@ -38,8 +39,20 @@ func (s privateFileSigner) SignWithAlgorithm(random io.Reader, data []byte, algo
 	return nil, fmt.Errorf("IdentityFile key does not support %s", algorithm)
 }
 
+func readPrivateIdentity(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	if err := sshconfig.CheckPrivateKeyFile(file); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(file)
+}
+
 func privateIdentity(path string) (cryptossh.Signer, error) {
-	data, err := os.ReadFile(path)
+	data, err := readPrivateIdentity(path)
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +61,7 @@ func privateIdentity(path string) (cryptossh.Signer, error) {
 }
 
 func (c *connectionConfig) unlockIdentity(path string) (cryptossh.Signer, error) {
-	data, err := os.ReadFile(path)
+	data, err := readPrivateIdentity(path)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +88,7 @@ func (c *connectionConfig) privateIdentities(ctx context.Context, paths []string
 	var signers []cryptossh.Signer
 	var failures []error
 	for _, path := range paths {
-		public := publicIdentity(path + ".pub")
+		var public cryptossh.PublicKey
 		signer, err := privateIdentity(path)
 		switch {
 		case err == nil:
@@ -87,8 +100,9 @@ func (c *connectionConfig) privateIdentities(ctx context.Context, paths []string
 				failures = append(failures, fmt.Errorf("IdentityFile %q: %w", path, err))
 				continue
 			}
-			if encrypted.PublicKey != nil {
-				public = encrypted.PublicKey
+			public = encrypted.PublicKey
+			if public == nil {
+				public = publicIdentity(path + ".pub")
 			}
 			if public == nil {
 				signer, err = c.unlockIdentity(path)

@@ -31,6 +31,15 @@ func TestWindowsOpenSSH(t *testing.T) {
 	const endpoint = host + ":ci-shell"
 	sshOptions := []string{"-F", "none", "-p", "22222", "-l", "sshore-fixture", "-i", key,
 		"-o", "IdentitiesOnly=yes", "-o", "UserKnownHostsFile=" + hosts, "-o", "StrictHostKeyChecking=yes"}
+	t.Run("ping measures the authenticated SSH connection", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		args := append([]string{"ping", host, "--count", "3", "--ssh"}, sshOptions...)
+		output, err := exec.CommandContext(ctx, os.Getenv("SSHORE_TEST_WINDOWS_CLIENT"), args...).CombinedOutput()
+		if err != nil || !strings.Contains(string(output), "(3 samples)") {
+			t.Fatalf("ping: %s (%v)", output, err)
+		}
+	})
 	fixtureSSH := func(ctx context.Context, remote string) *exec.Cmd {
 		args := append([]string{"-o", "BatchMode=yes"}, sshOptions...)
 		return exec.CommandContext(ctx, "ssh.exe", append(args, host, remote)...)
@@ -52,7 +61,9 @@ func TestWindowsOpenSSH(t *testing.T) {
 		if b, e := copyKey(); e != nil {
 			t.Fatalf("install: %v: %s", e, b)
 		}
-		seed := fixtureSSH(ctx, `powershell.exe -NoProfile -Command "[IO.File]::WriteAllText((Join-Path $env:USERPROFILE '.ssh/authorized_keys'),'# prior entry')"`)
+		// Keep the first installed key past a snapshot block and start with an
+		// unterminated final line. A second installation must find the key.
+		seed := fixtureSSH(ctx, `powershell.exe -NoProfile -Command "$prefix=('#'+('x'*100)+[char]10)*1000; [IO.File]::WriteAllText((Join-Path $env:USERPROFILE '.ssh/authorized_keys'),$prefix+'# prior entry',[Text.Encoding]::ASCII)"`)
 		if b, e := seed.CombinedOutput(); e != nil {
 			t.Fatalf("seed existing file: %v: %s", e, b)
 		}
@@ -70,9 +81,9 @@ func TestWindowsOpenSSH(t *testing.T) {
 			t.Fatal(e)
 		}
 		fields := strings.Fields(string(pub))
-		want := "# prior entry\n" + strings.Join(fields[:2], " ") + "\n"
+		want := strings.Repeat("#"+strings.Repeat("x", 100)+"\n", 1000) + "# prior entry\n" + strings.Join(fields[:2], " ") + "\n"
 		if strings.ReplaceAll(string(got), "\r\n", "\n") != want {
-			t.Fatalf("unexpected authorized_keys: %q", got)
+			t.Fatalf("authorized_keys changed on append or retry (%d bytes)", len(got))
 		}
 	})
 	t.Run("shared administrator store has a protected ACL", func(t *testing.T) {

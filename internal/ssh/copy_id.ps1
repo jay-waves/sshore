@@ -58,16 +58,22 @@ try {
             $existing.SetAccessRuleProtection($true, $true)
             $f.SetAccessControl($existing)
         }
-        $snapshot = [IO.MemoryStream]::new()
-        $f.CopyTo($snapshot)
-        $bytes = $snapshot.ToArray()
-        if ([Array]::IndexOf($bytes, [byte]0) -ge 0) { throw "Expected an OpenSSH text file: $path" }
         if (!$expected) {
-            [Console]::WriteLine([Convert]::ToBase64String($bytes))
+            # Full chunks are multiples of three, so only EOF can emit Base64 padding.
+            $reader = [IO.BinaryReader]::new($f)
+            while (($part = $reader.ReadBytes(49152)).Length) {
+                if ([Array]::IndexOf($part, [byte]0) -ge 0) { throw "Expected an OpenSSH text file: $path" }
+                [Console]::WriteLine([Convert]::ToBase64String($part))
+            }
         } else {
-            $digest = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-', '')
+            $hash = [Security.Cryptography.SHA256]::Create()
+            try { $digest = [BitConverter]::ToString($hash.ComputeHash($f)).Replace('-', '') }
+            finally { $hash.Dispose() }
             if ($digest -ne $expected) { throw 'authorized_keys changed during installation. Run copy-id again.' }
-            if ($bytes.Length -and $bytes[-1] -ne 10) { $f.WriteByte(10) }
+            if ($f.Length) {
+                [void]$f.Seek(-1, [IO.SeekOrigin]::End)
+                if ($f.ReadByte() -ne 10) { $f.WriteByte(10) }
+            }
             $line = [Text.Encoding]::ASCII.GetBytes($key + [char]10)
             $f.Write($line,0,$line.Length)
         }

@@ -13,6 +13,7 @@ import (
 	"github.com/jay-waves/sshore/internal/shell"
 	"github.com/jay-waves/sshore/internal/sshconfig"
 	cryptossh "golang.org/x/crypto/ssh"
+	"golang.org/x/sys/cpu"
 )
 
 func homeDirectory(env []string) string {
@@ -107,6 +108,13 @@ func resolveNativeConfig(ctx context.Context, o Options) (sshconfig.Result, erro
 	}
 
 	modern := cryptossh.SupportedAlgorithms()
+	// Apply the CPU's preference before the user's Ciphers additions/removals.
+	if runtime.GOARCH == "amd64" && !(cpu.X86.HasAES && cpu.X86.HasPCLMULQDQ && cpu.X86.HasSSE41 && cpu.X86.HasSSSE3) {
+		if i := slices.Index(modern.Ciphers, cryptossh.CipherChaCha20Poly1305); i > 0 {
+			copy(modern.Ciphers[1:i+1], modern.Ciphers[:i])
+			modern.Ciphers[0] = cryptossh.CipherChaCha20Poly1305
+		}
+	}
 	signatures := slices.Clone(modern.PublicKeyAuths)
 	for _, algorithm := range modern.PublicKeyAuths {
 		signatures = append(signatures, certificateAlgorithm(algorithm))
@@ -124,9 +132,8 @@ func resolveNativeConfig(ctx context.Context, o Options) (sshconfig.Result, erro
 		spec := ""
 		if configured := result.Values[policy.key]; len(configured) != 0 {
 			spec = configured[0]
-		} else if policy.key == "hostkeyalgorithms" || policy.key == "casignaturealgorithms" {
-			// Absent an explicit policy, host-key verification keeps its
-			// known_hosts preference and the SSH library's CA checks.
+		} else if policy.key == "hostkeyalgorithms" {
+			// Preserve the known_hosts preference when no order was requested.
 			continue
 		}
 		algorithms, err := sshconfig.Algorithms(policy.allowed, spec)

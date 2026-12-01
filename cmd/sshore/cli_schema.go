@@ -618,14 +618,14 @@ Run outside managed shells. Use :PATH to specify an absolute executable path.
 			examples: "Install the latest client release\n  sshore install\n",
 		},
 		"ping": {
-			run: runPing, selector: cliHostSelector, group: groupSSH, summary: "Measure SSH connection and echo latency",
+			run: runPing, selector: cliHostSelector, group: groupSSH, summary: "Measure SSH connection and round-trip latency",
 			ssh: true, min: 1, max: 1, flags: []string{"--count"},
 			help: `Usage: sshore ping HOST [--count N] [--port PORT] [--ssh SSH_OPTIONS...]
 
-Measure authenticated SSH connection time and character round-trip latency
-over one SSH session. The remote account must be able to run cat.
+Measure authenticated SSH connection time and round-trip latency. Each sample
+times a keepalive request and its reply on the same SSH connection.
 --count accepts 1 to 1000 total samples (default 30). Each group has up to
-10 samples; groups are 1 second apart. Echo testing has a 30s budget, excluding
+10 samples. Groups are 1 second apart. Probes have a 30s budget, excluding
 the intervals.
 ` + sshOptions,
 			examples: "Measure latency to an SSH host\n  sshore ping work --count 20\n",

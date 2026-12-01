@@ -104,8 +104,7 @@ func CopyID(ctx context.Context, options Options, windowsAdmins bool, selectKey 
 	stop := context.AfterFunc(ctx, func() { _ = client.Close() })
 	defer stop()
 	defer client.Close()
-	windows := strings.HasPrefix(string(client.transport.ServerVersion()), "SSH-2.0-OpenSSH_for_Windows_")
-	if windows {
+	if strings.HasPrefix(string(client.transport.ServerVersion()), "SSH-2.0-OpenSSH_for_Windows_") {
 		if err := cfg.installWindowsKey(ctx, client, identities[choice].key, windowsAdmins, diagnostic); err != nil {
 			return fmt.Errorf("install public key on %s: %w", options.Host, err)
 		}
@@ -146,6 +145,7 @@ func CopyID(ctx context.Context, options Options, windowsAdmins bool, selectKey 
 // Compare the snapshot under the file lock before appending so that a
 // concurrent edit cannot turn a restricted key into an unrestricted duplicate.
 func (c *connectionConfig) installWindowsKey(ctx context.Context, client *Client, key cryptossh.PublicKey, shared bool, diagnostic io.Writer) error {
+	digest := sha256.New()
 	run := func(phase, expected, line string) (output []byte, err error) {
 		c.debugf(ctx, "copy-id: %s", phase)
 		// Bound channel open, input delivery and exit-status wait after authentication.
@@ -178,21 +178,29 @@ $reader=[IO.BinaryReader]::new([Console]::OpenStandardInput())
 $bytes=$reader.ReadBytes($size)
 if ($bytes.Length -ne $size) { throw 'Incomplete copy-id request' }
 & ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString($bytes)))`, len(script))
-		return session.Output(shell.PowerShellCommand(command))
+		stdout, err := session.StdoutPipe()
+		if err != nil {
+			return nil, err
+		}
+		if err := session.Start(shell.PowerShellCommand(command)); err != nil {
+			return nil, err
+		}
+		if expected == "" {
+			decoded := base64.NewDecoder(base64.StdEncoding, stdout)
+			output, err = authorizedKeyLine(io.TeeReader(decoded, digest), key)
+		} else {
+			_, err = io.Copy(io.Discard, stdout)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return output, session.Wait()
 	}
-	snapshot, err := run("read authorized_keys", "", "")
-	if err != nil {
-		return err
-	}
-	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(snapshot)))
-	if err != nil {
-		return fmt.Errorf("decode authorized_keys: %w", err)
-	}
-	line, err := authorizedKeyLine(bytes.NewReader(data), key)
+	line, err := run("read authorized_keys", "", "")
 	if err != nil || len(line) == 1 {
 		return err
 	}
-	_, err = run("append public key", fmt.Sprintf("%x", sha256.Sum256(data)), strings.TrimSpace(string(line)))
+	_, err = run("append public key", fmt.Sprintf("%x", digest.Sum(nil)), strings.TrimSpace(string(line)))
 	return err
 }
 
