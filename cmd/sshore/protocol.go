@@ -77,6 +77,7 @@ type message struct {
 	LocalRequest     *localDaemonRequest `json:"local_request,omitempty"`
 	Instance         string              `json:"instance,omitempty"`
 	Token            string              `json:"token,omitempty"`
+	Compression      string              `json:"compression,omitempty"`
 	HandoffToken     string              `json:"handoff_token,omitempty"`
 	CanApprove       bool                `json:"can_approve,omitzero"`
 	ApprovalID       string              `json:"approval_id,omitempty"`

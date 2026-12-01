@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/golang/snappy"
+	"github.com/jay-waves/sshore/internal/compression"
 	"github.com/jay-waves/sshore/internal/ssh"
 )
 
@@ -70,10 +70,7 @@ func OpenData(session *ssh.StreamMux, version string, approval *Approval, peer j
 		}
 	}()
 	data := newMountStream(stream)
-	var codec string
-	if compress {
-		codec = snappyCodec
-	}
+	codec := compression.FileCodec(compress)
 	if err := writeMessage(data, message{Type: "mount", Compression: codec, SoftwareVersion: version, Approval: approval, PeerMetadata: peer}); err != nil {
 		return nil, message{}, err
 	}
@@ -90,34 +87,7 @@ func OpenData(session *ssh.StreamMux, version string, approval *Approval, peer j
 	if ready.Compression != codec {
 		return nil, message{}, fmt.Errorf("mount agent did not negotiate requested compression %q", codec)
 	}
-	return data.transport(codec), ready, nil
-}
-
-const snappyCodec = "snappy-framed"
-
-type compressedStream struct {
-	io.Reader
-	encoder *snappy.Writer
-	output  *bufio.Writer
-	io.Closer
-}
-
-// Coalesce a verbatim chunk's framing and short payload into one mux write.
-func (s compressedStream) Write(p []byte) (int, error) {
-	n, err := s.encoder.Write(p)
-	if err == nil {
-		err = s.output.Flush()
-	}
-	return n, err
-}
-
-func (c *mountStream) transport(codec string) io.ReadWriteCloser {
-	if codec == "" {
-		return c
-	}
-	// Each SFTP write must reach the peer before its caller waits for a reply.
-	out := bufio.NewWriter(c)
-	return compressedStream{snappy.NewReader(c), snappy.NewWriter(out), out, c}
+	return compression.Files(data, compress), ready, nil
 }
 
 func readMessage(r *mountStream) (message, error) {

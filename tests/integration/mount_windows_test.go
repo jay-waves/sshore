@@ -195,7 +195,7 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 		defer close(done)
 		mount.err = mountfs.Run(worker, mountfs.Config{
 			Mountpoint: point, Remote: remote, Version: version, Name: "windows-mount",
-			ReadOnly: readOnly, StartupTimeout: 10 * time.Second, IOTimeout: 5 * time.Second,
+			ReadOnly: readOnly, Compress: true, StartupTimeout: 10 * time.Second, IOTimeout: 5 * time.Second,
 			Open: func(ctx context.Context) (io.ReadWriteCloser, error) {
 				if barrier != nil {
 					if err := barrier(ctx); err != nil {

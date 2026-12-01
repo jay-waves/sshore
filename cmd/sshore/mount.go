@@ -148,7 +148,7 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 	if o.Connection != nil {
 		c.Approval = &mountfs.Approval{Session: o.Connection.Session, PID: o.ResumePID, ID: o.ApprovalID, Instance: o.Connection.Instance, Path: o.Remote, ReadOnly: o.ReadOnly}
 		c.Open = func(ctx context.Context) (io.ReadWriteCloser, error) {
-			request := approvedResourceRequest(o.Connection.Session, o.ResumePID, o.ApprovalID, operation{Kind: "mount", Path: o.Remote, ReadOnly: o.ReadOnly})
+			request := approvedResourceRequest(o.Connection.Session, o.ResumePID, o.ApprovalID, operation{Kind: "mount", Path: o.Remote, ReadOnly: o.ReadOnly, NoCompress: !o.Compress})
 			return openIndependentResource(ctx, *o.Connection, request, s.auth)
 		}
 	} else {

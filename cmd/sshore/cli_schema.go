@@ -61,7 +61,7 @@ var cliOptions = map[string]cliOption{
 	"--all":            {},
 	"--windows-admins": {},
 	"--reset":          {},
-	"--read-only":      {}, "--stats": {}, "--direct-io": {}, "--compress": {},
+	"--read-only":      {}, "--stats": {}, "--direct-io": {}, "--compress": {}, "--no-compress": {},
 	"--io-timeout": {kind: cliDuration}, "--startup-timeout": {kind: cliDuration},
 	"--retries": {kind: cliRetries},
 	"--count":   {kind: cliPingCount},
@@ -265,6 +265,9 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 		if err := validateCLIValue(canonical, value, option); err != nil {
 			return a, err
 		}
+	}
+	if a.has("--compress") && a.has("--no-compress") {
+		return a, usage("--compress and --no-compress are mutually exclusive")
 	}
 	if spec.program {
 		if end >= 0 && (len(literalArgs) == 0 || literalArgs[0] == "") {
@@ -544,6 +547,7 @@ ProxyCommand are unsupported.
 `
 
 const connectionOptions = `  --no-escape           Disable Ctrl+B shortcuts
+  --no-compress         Send remote output verbatim
 `
 
 const startupLocationHelp = `HOST and HOST: use the host's default startup directory. Use : for
@@ -562,7 +566,7 @@ const shellConnectionHelp = `
 Managed connections deploy the matching server through SSH and SFTP.
 ` + sshOptions
 
-const connectionFlags = "--no-escape"
+const connectionFlags = "--no-escape --no-compress"
 const terminalStartupFlags = connectionFlags + " --name --live-on --no-login --no-profile"
 
 var cliCommands map[string]cliSpec
@@ -742,8 +746,8 @@ requires confirmation. Run local reset outside managed shells.
 		},
 		"copy": {
 			run: runCopy, group: groupSSH, summary: "Copy files over SSH", aliases: []string{"cp"},
-			ssh: true, min: 2, max: -1, flags: []string{"-r"},
-			help: `Usage: sshore copy [-r] SOURCE... TARGET [--ssh SSH_OPTIONS...]
+			ssh: true, min: 2, max: -1, flags: []string{"-r", "--no-compress"},
+			help: `Usage: sshore copy [-r] [--no-compress] SOURCE... TARGET [--ssh SSH_OPTIONS...]
 
 Alias: cp
 
@@ -753,6 +757,7 @@ In an attached remote shell, :: selects the attached client and requests its app
 An empty local path uses the current directory and an empty SSH path uses the
 remote home. An empty source selects a directory and requires -r. Use - for standard input or output
 with an explicit file.
+Remote copies use Snappy framing by default. Use --no-compress to send plain SFTP.
 Copy accepts up to 16 source arguments. Multiple sources require a destination directory.
 Use -r to copy directories over SSH, including empty directories. Recursive
 copy rejects symbolic links and does not overwrite existing files.
@@ -777,7 +782,7 @@ Use a different SSH port
 		},
 		"mount": {
 			run: runMount, group: groupSSH, summary: "Mount a remote directory", aliases: []string{"mnt"},
-			ssh: true, min: 2, max: 2, flags: strings.Fields("--read-only --io-timeout --startup-timeout --stats --direct-io --compress"),
+			ssh: true, min: 2, max: 2, flags: strings.Fields("--read-only --io-timeout --startup-timeout --stats --direct-io --compress --no-compress"),
 			help: `Usage: sshore mount HOST:SOURCE MOUNTPOINT [options] [--ssh SSH_OPTIONS...]
        sshore mount :[DIRECTORY] ::[MOUNTPOINT] [--read-only]
 
@@ -799,7 +804,8 @@ Options:
   --io-timeout DURATION        SFTP queue, request and handshake timeouts (60s; 0s disables)
   --startup-timeout DURATION   Startup including authentication (0s disables)
   --stats                      Report request and cache statistics
-  --compress                   Compress mount traffic on bandwidth-limited links
+  --compress                   Use Snappy on the SFTP data stream (default)
+  --no-compress                Send plain SFTP
   --direct-io                  Disable kernel read caching (Linux)
 
 From an attached remote shell, :: selects the attached client.
@@ -820,9 +826,9 @@ on Apple Silicon Macs (experimental).
 `,
 		},
 		"lf": {
-			run: runFileBrowser, selector: cliHostSelector, group: groupSSH, ssh: true, max: 1,
+			run: runFileBrowser, selector: cliHostSelector, group: groupSSH, ssh: true, max: 1, flags: []string{"--no-compress"},
 			summary:  "Browse files locally or on an SSH host",
-			help:     "Usage: sshore lf [HOST] [options]\n\nSpace toggles a mark and moves down. Esc clears marks. Press p in the destination to paste.\nWith a host, Tab switches machines. Mark one directory and press m inside\nthe directory on the opposite machine to mount the remote directory locally.\n:pwd shows the current directory path. Press y to copy it. :mkdir NAME creates a directory here.\n:mv SOURCE DEST renames an entry here. Quote names with spaces for mv. mkdir also accepts a quoted name.\nTab completes names in mv and mkdir. r refreshes the directory. s toggles name/time sorting. w or $ opens a shell and q quits.\nUse l to enter directories or archives, o to open with the system, e for EDITOR and i for PAGER.\n" + sshOptions,
+			help:     "Usage: sshore lf [HOST] [--no-compress] [options]\n\nUse --no-compress for plain file transfers and mounts.\nSpace toggles a mark and moves down. Esc clears marks. Press p in the destination to paste.\nWith a host, Tab switches machines. Mark one directory and press m inside\nthe directory on the opposite machine to mount the remote directory locally.\n:pwd shows the current directory path. Press y to copy it. :mkdir NAME creates a directory here.\n:mv SOURCE DEST renames an entry here. Quote names with spaces for mv. mkdir also accepts a quoted name.\nTab completes names in mv and mkdir. r refreshes the directory. s toggles name/time sorting. w or $ opens a shell and q quits.\nUse l to enter directories or archives, o to open with the system, e for EDITOR and i for PAGER.\n" + sshOptions,
 			examples: "Browse this machine\n  sshore lf\nBrowse an SSH host and switch to this machine with Tab\n  sshore lf work\n",
 		},
 		"lp": {

@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"syscall"
 
+	"github.com/jay-waves/sshore/internal/compression"
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/sys"
@@ -32,7 +33,7 @@ func executeCopyCommand(o copyOptions) (int, error) {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	err = withRemoteFiles(ctx, o.host, o.ssh, func(client *copyfs.Client, remoteHome string) error {
+	err = withRemoteFiles(ctx, o.host, o.ssh, !o.noCompress, func(client *copyfs.Client, remoteHome string) error {
 		if o.upload {
 			o.target.path, err = files.ExpandRemoteHome(o.target.path, remoteHome)
 			if err != nil {
@@ -64,8 +65,9 @@ func executeCopyCommand(o copyOptions) (int, error) {
 	return 0, nil
 }
 
-func withRemoteFiles(ctx context.Context, host string, ssh []string, run func(*copyfs.Client, string) error) error {
-	stream, err := startHostService(ctx, host, ssh, "cp-agent")
+func withRemoteFiles(ctx context.Context, host string, ssh []string, compress bool, run func(*copyfs.Client, string) error) error {
+	codec := compression.FileCodec(compress)
+	stream, err := startHostService(ctx, host, ssh, remoteServiceRequest{Operation: "cp-agent", Compression: codec})
 	if err != nil {
 		return err
 	}
@@ -74,7 +76,13 @@ func withRemoteFiles(ctx context.Context, host string, ssh []string, run func(*c
 	if err != nil {
 		return err
 	}
-	return withCopyClient(ctx, stream, func(client *copyfs.Client) error { return run(client, reply.HomeDirectory) })
+	if err := checkPeerVersion(reply.SoftwareVersion, "copy agent"); err != nil {
+		return err
+	}
+	if reply.Compression != codec {
+		return fmt.Errorf("copy agent did not negotiate requested compression %q", codec)
+	}
+	return withCopyClient(ctx, compression.Files(stream, compress), func(client *copyfs.Client) error { return run(client, reply.HomeDirectory) })
 }
 
 func withCopyClient(ctx context.Context, stream io.ReadWriteCloser, run func(*copyfs.Client) error) error {

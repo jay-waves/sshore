@@ -16,6 +16,7 @@ import (
 
 func runFileBrowser(a cliArguments) (int, error) {
 	host := a.operand(0)
+	compress := !a.has("--no-compress")
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	err := termui.RunLocalConsole(func(c *termui.LocalConsole) error {
@@ -65,7 +66,7 @@ func runFileBrowser(a cliArguments) (int, error) {
 							return err
 						}
 					}
-					_, err := executeMount(ftpOptions{Host: host, Remote: remote, Mountpoint: local, SSH: a.ssh, IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds()})
+					_, err := executeMount(ftpOptions{Host: host, Remote: remote, Mountpoint: local, SSH: a.ssh, Compress: compress, IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds()})
 					return err
 				},
 			})
@@ -73,7 +74,7 @@ func runFileBrowser(a cliArguments) (int, error) {
 		if host == "" {
 			return run(nil, "")
 		}
-		return withRemoteFiles(ctx, host, a.ssh, run)
+		return withRemoteFiles(ctx, host, a.ssh, compress, run)
 	})
 	if errors.Is(err, termui.ErrTerminalRequired) {
 		return 1, errors.New("lf requires an interactive terminal; use sshore copy in scripts")

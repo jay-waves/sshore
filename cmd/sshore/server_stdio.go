@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/jay-waves/sshore/internal/compression"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/files/mountfs"
 	"github.com/jay-waves/sshore/internal/ports"
@@ -37,7 +38,7 @@ func serveRemoteRequest(req remoteServiceRequest) error {
 	case "shell":
 		return serveRemoteShell(req.Mode, req.Name, req.Instance, req.Directory)
 	case "cp-agent":
-		return serveRemoteCopy()
+		return serveRemoteCopy(req.Compression)
 	case "mount-agent":
 		account, _ := localMachineIdentity()
 		return mountfs.Serve(agentStdio(), version, account, remoteFileHome(), nil, beginIncomingMountTask)
@@ -71,12 +72,15 @@ func agentStdio() *stdioPipe {
 	return &stdioPipe{ReadCloser: os.Stdin, WriteCloser: os.Stdout}
 }
 
-func serveRemoteCopy() error {
+func serveRemoteCopy(codec string) error {
 	stream := agentStdio()
-	if err := writeMessage(stream, message{Type: "setup_ready", SoftwareVersion: version, Action: "managed", HomeDirectory: remoteFileHome()}); err != nil {
+	if codec != "" && codec != compression.SnappyFramed {
+		return fmt.Errorf("unsupported copy compression %q", codec)
+	}
+	if err := writeMessage(stream, message{Type: "setup_ready", SoftwareVersion: version, Action: "managed", Compression: codec, HomeDirectory: remoteFileHome()}); err != nil {
 		return err
 	}
-	return copyfs.Serve(stream)
+	return copyfs.Serve(compression.Files(stream, codec != ""))
 }
 
 func remoteFileHome() string {

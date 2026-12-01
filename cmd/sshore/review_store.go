@@ -12,14 +12,15 @@ import (
 const maxRequestItems = 16
 
 type operation struct {
-	Kind      string     `json:"kind"`
-	Recursive bool       `json:"recursive,omitempty"`
-	ReadOnly  bool       `json:"read_only,omitempty"`
-	Path      string     `json:"path,omitempty"`
-	Name      string     `json:"name,omitempty"`
-	Size      int64      `json:"size,omitempty"`
-	Forward   ports.Rule `json:"forward,omitzero"`
-	LocalHint string     `json:"local_hint,omitempty"`
+	Kind       string     `json:"kind"`
+	Recursive  bool       `json:"recursive,omitempty"`
+	NoCompress bool       `json:"no_compress,omitempty"`
+	ReadOnly   bool       `json:"read_only,omitempty"`
+	Path       string     `json:"path,omitempty"`
+	Name       string     `json:"name,omitempty"`
+	Size       int64      `json:"size,omitempty"`
+	Forward    ports.Rule `json:"forward,omitzero"`
+	LocalHint  string     `json:"local_hint,omitempty"`
 }
 
 type resourceApproval struct {
@@ -53,6 +54,9 @@ func validateOperations(ops []operation) error {
 		}
 		if len(op.LocalHint) > 4096 || strings.ContainsAny(op.LocalHint, "\x00\r\n") {
 			return fmt.Errorf("invalid local endpoint hint")
+		}
+		if op.NoCompress && op.Kind != "mount" && op.Kind != "upload" && op.Kind != "download" {
+			return fmt.Errorf("unexpected file compression flag")
 		}
 		if op.ReadOnly && op.Kind != "mount" {
 			return fmt.Errorf("unexpected read-only flag")

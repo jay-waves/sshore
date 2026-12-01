@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"os/signal"
 	"syscall"
 
+	"github.com/jay-waves/sshore/internal/compression"
 	"github.com/jay-waves/sshore/internal/shell"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 )
@@ -25,8 +27,12 @@ func runProgram(o options) (int, error) {
 		cmd.Stdin = os.Stdin
 		return programResult(cmd.Run())
 	}
+	var codec string
+	if !o.noCompress {
+		codec = compression.OutputCodec
+	}
 	connection := remoteService(sshConnectionOptions(o), remoteServiceRequest{
-		Operation: "program", Directory: o.startupDirectory, Argv: o.argv,
+		Operation: "program", Directory: o.startupDirectory, Argv: o.argv, Compression: codec,
 	})
 	p, err := sshio.Start(ctx, withSSHDiagnostics(connection, os.Stderr, nil), os.Stderr)
 	if err != nil {
@@ -39,7 +45,21 @@ func runProgram(o options) (int, error) {
 			_ = p.CloseWrite()
 		}
 	}()
-	if _, err := io.Copy(os.Stdout, p); err != nil {
+	var output io.Reader = p
+	if codec != "" {
+		ready, err := readMessage(p)
+		if err != nil {
+			return 1, fmt.Errorf("program output handshake: %w", err)
+		}
+		if err := checkPeerVersion(ready.SoftwareVersion, "program service"); err != nil {
+			return 1, err
+		}
+		if ready.Type != "program_ready" || ready.Compression != codec {
+			return 1, fmt.Errorf("program service did not negotiate requested compression %q", codec)
+		}
+		output = compression.NewOutputReader(p)
+	}
+	if _, err := io.Copy(os.Stdout, output); err != nil {
 		return 1, err
 	}
 	err = p.Wait()
@@ -106,6 +126,14 @@ func sendProgramInput(out io.Writer, input io.Reader) error {
 }
 
 func serveProgram(req remoteServiceRequest) error {
+	if req.Compression != "" {
+		if req.Compression != compression.OutputCodec {
+			return fmt.Errorf("unsupported program compression %q", req.Compression)
+		}
+		if err := writeMessage(os.Stdout, message{Type: "program_ready", SoftwareVersion: version, Compression: req.Compression}); err != nil {
+			return err
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cmd, err := programCommand(ctx, req.Directory, req.Argv)
@@ -118,6 +146,9 @@ func serveProgram(req remoteServiceRequest) error {
 	}
 	defer writer.Close()
 	cmd.Stdin = input
+	if req.Compression != "" {
+		cmd.Stdout = compression.NewOutputWriter(os.Stdout)
+	}
 	err = cmd.Start()
 	_ = input.Close()
 	if err != nil {

@@ -198,7 +198,7 @@ func selectApprovedResource(input *termui.Input, r *requestRecord, op operation)
 			return resourceConfig{}, err
 		}
 		return resourceConfig{Mount: &ftpOptions{
-			Host: r.Connection.Host, Remote: op.Path, Mountpoint: mountpoint, ReadOnly: op.ReadOnly,
+			Host: r.Connection.Host, Remote: op.Path, Mountpoint: mountpoint, ReadOnly: op.ReadOnly, Compress: !op.NoCompress,
 			IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds(),
 			ApprovalID:     r.ID, ResumePID: r.PID,
 			Connection: &r.Connection,

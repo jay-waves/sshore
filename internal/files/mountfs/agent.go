@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+	"github.com/jay-waves/sshore/internal/compression"
 	"github.com/jay-waves/sshore/internal/ssh"
 	sftp "github.com/pkg/sftp/v2"
 	"github.com/pkg/sftp/v2/localfs"
@@ -43,7 +44,7 @@ func Serve(conn io.ReadWriteCloser, version, account, home string, approval *App
 	}
 	if request.SoftwareVersion != version {
 		err = fmt.Errorf("mount version mismatch: agent=%s, client=%q", version, request.SoftwareVersion)
-	} else if request.Compression != "" && request.Compression != snappyCodec {
+	} else if request.Compression != "" && request.Compression != compression.SnappyFramed {
 		err = fmt.Errorf("unsupported mount compression %q", request.Compression)
 	} else if request.Type != "mount" {
 		err = fmt.Errorf("invalid mount handshake")
@@ -74,7 +75,7 @@ func Serve(conn io.ReadWriteCloser, version, account, home string, approval *App
 		Handler: &localfs.ServerHandler{ReadOnly: approval != nil && approval.ReadOnly}, Debug: io.Discard,
 		MaxDataLength: MaxDataLength, EnableEndMarkers: true, EnableRealPathStat: true,
 	}
-	err = server.Serve(data.transport(request.Compression))
+	err = server.Serve(compression.Files(data, request.Compression != ""))
 	_ = session.Close()
 	<-watchDone
 	return err

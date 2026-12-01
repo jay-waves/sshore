@@ -218,6 +218,10 @@ Match final all
 			t.Fatalf("warm copy from another directory: %v\n%s", err, out)
 		}
 		requireFile(t, dst, payload)
+		plain := command(ctx, "cp", "--no-compress", remote, ":-")
+		if out, err := plain.Output(); err != nil || string(out) != payload {
+			t.Fatalf("plain copy to stdout returned %q, %v", out, err)
+		}
 		colonPath := command(ctx, "cp", remote, ":./::report")
 		colonPath.Dir = dir
 		if out, err := colonPath.CombinedOutput(); err != nil {
@@ -362,7 +366,7 @@ if read -r extra; then exit 41; fi
 printf '<%s><%s><%s>' "$line" "$1" "$2"
 printf 'diagnostic' >&2
 exit 23`
-		for _, mode := range []string{"", "-T", "-t", "-tt"} {
+		for _, mode := range []string{"", "--no-compress", "-T", "-t", "-tt"} {
 			args := []string{"go", host}
 			if mode != "" {
 				args = append(args, mode)
@@ -382,6 +386,31 @@ exit 23`
 			if !errors.As(err, &exit) || exit.ExitCode() != 23 || string(out) != "<stream input><a b.txt><>" ||
 				!strings.HasSuffix(stderr.String(), "diagnostic") {
 				t.Fatalf("%q: stdout %q, stderr %q, exit %v", mode, out, &stderr, err)
+			}
+		}
+		// The same stdout carries literal markers, compressed records, and an
+		// incompressible binary tail. Diagnostic output has its own SSH channel.
+		data := bytes.Repeat([]byte{0xff, 0, 'z', '\n'}, 8<<10)
+		tail := make([]byte, 8<<10)
+		if _, err := rand.Read(tail); err != nil {
+			t.Fatal(err)
+		}
+		data = append(data, tail...)
+		cmd := command(ctx, "go", host, "--", "cat")
+		cmd.Stdin = bytes.NewReader(data)
+		if got, err := cmd.Output(); err != nil || !bytes.Equal(got, data) {
+			t.Fatalf("program stdout returned %d of %d bytes, %v", len(got), len(data), err)
+		}
+		// Redirected -tt uses the real terminal endpoint. Disable terminal
+		// output translation so both codecs must preserve the same byte sequence.
+		for _, flags := range [][]string{nil, {"--no-compress"}} {
+			args := append([]string{"go", host, "-tt"}, flags...)
+			cmd := command(ctx, append(args, "--", "sh", "-c",
+				`stty -opost && printf '\377BEGIN' && head -c 24576 /dev/zero && printf 'END\377'`)...)
+			want := append([]byte("\xffBEGIN"), make([]byte, 24576)...)
+			want = append(want, "END\xff"...)
+			if got, err := cmd.Output(); err != nil || !bytes.Contains(got, want) {
+				t.Fatalf("terminal flags %v returned %d bytes, %v", flags, len(got), err)
 			}
 		}
 	})
@@ -1025,7 +1054,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			wait("Connected " + host + ":tree-copy")
 			requireFile(t, filepath.Join(dest, "file"), "payload")
 			// The resumed attachment can receive another approval as soon as it accepts input.
-			send("sshore cp -r ::" + dest + " :tree-target\n")
+			send("sshore cp -r --no-compress ::" + dest + " :tree-target\n")
 			wait("Approve this request?", true)
 			send("y\r")
 			wait("Local directory to upload:", true)
@@ -1741,7 +1770,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 	})
 	scenario("mount reads writes appends and truncates mixed data with compression", func(t *testing.T, ctx context.Context) {
 		run(t, ctx, "go", host, "--", "sh", "-c", "mkdir mount-io")
-		point := mount(t, ctx, "mount-io", "--compress", "--direct-io")
+		point := mount(t, ctx, "mount-io", "--direct-io")
 		file := filepath.Join(point, "payload")
 		checkData := func(want []byte) {
 			t.Helper()
@@ -1846,7 +1875,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 	})
 	scenario("mount read only denies changes", func(t *testing.T, ctx context.Context) {
 		run(t, ctx, "go", host, "--", "sh", "-c", "mkdir mount-ro && printf preserved > mount-ro/file")
-		point := mount(t, ctx, "mount-ro", "--read-only")
+		point := mount(t, ctx, "mount-ro", "--read-only", "--no-compress")
 		file := filepath.Join(point, "file")
 		requireFile(t, file, "preserved")
 		if err, want := os.WriteFile(file, []byte("changed"), 0600), unix.EROFS; !errors.Is(err, want) {

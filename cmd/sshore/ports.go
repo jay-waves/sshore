@@ -15,7 +15,7 @@ func browseListeners(ctx context.Context, host string, ssh []string) (ports.List
 	if host == "here" {
 		return ports.ReadListenerSnapshot(ctx)
 	}
-	stream, err := startHostService(ctx, host, ssh, "listeners")
+	stream, err := startHostService(ctx, host, ssh, remoteServiceRequest{Operation: "listeners"})
 	if err != nil {
 		return ports.ListenerSnapshot{}, err
 	}

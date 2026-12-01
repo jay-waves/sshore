@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/compression"
 	transportio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/termui"
 	"github.com/jay-waves/sshore/internal/tmux"
@@ -118,14 +119,19 @@ func openTerminalEndpoint(ctx context.Context, o options) (stream net.Conn, toke
 	if err != nil {
 		return nil, "", err
 	}
-	timer := time.AfterFunc(5*time.Second, func() { stream.Close() })
+	endpoint := stream
+	timer := time.AfterFunc(5*time.Second, func() { endpoint.Close() })
 	defer timer.Stop()
 	defer func() {
 		if err != nil {
 			stream.Close()
 		}
 	}()
-	reply, err := exchangeRouteRequest(stream, message{Type: "terminal_open"})
+	var codec string
+	if !o.local && !o.noCompress {
+		codec = compression.OutputCodec
+	}
+	reply, err := exchangeRouteRequest(stream, message{Type: "terminal_open", Compression: codec})
 	if err != nil {
 		return stream, "", err
 	}
@@ -134,6 +140,12 @@ func openTerminalEndpoint(ctx context.Context, o options) (stream net.Conn, toke
 	}
 	if reply.Type != "terminal_ready" || len(reply.Token) < 26 || len(reply.Token) > 128 {
 		return stream, "", fmt.Errorf("invalid terminal endpoint")
+	}
+	if reply.Compression != codec {
+		return stream, "", fmt.Errorf("terminal did not negotiate requested compression %q", codec)
+	}
+	if codec != "" {
+		stream = decodedTerminal{Conn: stream, output: compression.NewOutputReader(stream)}
 	}
 	return stream, reply.Token, nil
 }
@@ -563,7 +575,7 @@ func routedShellSwitch(parent options, offer *message) *sessionSwitch {
 	token, handoff := offer.Token, offer.HandoffToken
 	return &sessionSwitch{to: options{
 		command: command, host: parent.host, hostInfo: parent.hostInfo, session: offer.Name, instance: offer.Instance,
-		local: parent.local, hosted: parent.hosted, reusable: parent.reusable,
+		local: parent.local, hosted: parent.hosted, reusable: parent.reusable, noCompress: parent.noCompress,
 		argv: offer.Argv, pin: offer.Pinned, noLogin: offer.NoLogin, noProfile: offer.NoProfile,
 		routeParent: &parent, routeToken: token,
 		handoffDone: func(ctx context.Context, result error) error {
@@ -600,6 +612,7 @@ type clientHandoff struct {
 	Shell        shellConfig
 	Hosted       bool
 	NoEscape     bool
+	NoCompress   bool
 	Directory    string
 	Environment  []string
 	TaskIdentity string
@@ -622,7 +635,7 @@ func (h *clientHandoff) options() (options, error) {
 	}
 	return options{
 		command: shell.Command, local: true, host: "local", session: shell.Name,
-		argv: shell.Argv, startupDirectory: shell.StartupDirectory, pin: shell.Pin, noLogin: shell.NoLogin, noProfile: shell.NoProfile, noEscape: h.NoEscape,
+		argv: shell.Argv, startupDirectory: shell.StartupDirectory, pin: shell.Pin, noLogin: shell.NoLogin, noProfile: shell.NoProfile, noEscape: h.NoEscape, noCompress: h.NoCompress,
 		sshDirectory: h.Directory, environment: h.Environment, taskIdentity: h.TaskIdentity, instance: shell.Instance, hosted: h.Hosted,
 	}, nil
 }
@@ -664,7 +677,7 @@ func handoffLocalClient(o options) (bool, error) {
 	if o.sshDirectory != "" {
 		cwd = o.sshDirectory
 	}
-	h := &clientHandoff{Shell: o.shellConfig(), Hosted: o.hosted, NoEscape: o.noEscape, Directory: cwd, Environment: os.Environ(), TaskIdentity: o.taskIdentity}
+	h := &clientHandoff{Shell: o.shellConfig(), Hosted: o.hosted, NoEscape: o.noEscape, NoCompress: o.noCompress, Directory: cwd, Environment: os.Environ(), TaskIdentity: o.taskIdentity}
 	m, err := localRequest(identity, message{Type: "handoff", Handoff: h})
 	if err != nil {
 		return true, err

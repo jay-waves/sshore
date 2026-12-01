@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/compression"
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/tmux"
@@ -106,6 +107,9 @@ func (s *shellTask) requestApproval(c net.Conn, m message) error {
 // The authenticated file endpoint serves one operation after its approval check.
 func approvedRemoteTransfer(st net.Conn, m message) error {
 	op := m.Operations[0]
+	if m.Compression != "" && (op.NoCompress || m.Compression != compression.SnappyFramed) {
+		return fmt.Errorf("unsupported approved copy compression %q", m.Compression)
+	}
 	nativePath, err := localfs.DecodePath(op.Path)
 	if err != nil {
 		return err
@@ -121,7 +125,7 @@ func approvedRemoteTransfer(st net.Conn, m message) error {
 		if err != nil {
 			return err
 		}
-		return serveApprovedCopy(st, backend)
+		return serveApprovedCopy(st, backend, m.Compression)
 	}
 	switch op.Kind {
 	case "download":
@@ -133,7 +137,7 @@ func approvedRemoteTransfer(st net.Conn, m message) error {
 			source.Close()
 			return fmt.Errorf("remote file metadata changed; request again")
 		}
-		return serveApprovedCopy(st, copyfs.NewSourceServer(source))
+		return serveApprovedCopy(st, copyfs.NewSourceServer(source), m.Compression)
 	case "upload":
 		if err := files.ValidateName(m.FileName); err != nil {
 			return err
@@ -148,18 +152,18 @@ func approvedRemoteTransfer(st net.Conn, m message) error {
 		if !info.IsDir() {
 			return fmt.Errorf("upload destination must be a directory")
 		}
-		return serveApprovedCopy(st, copyfs.NewTargetServer(filepath.Join(nativePath, m.FileName), m.Size))
+		return serveApprovedCopy(st, copyfs.NewTargetServer(filepath.Join(nativePath, m.FileName), m.Size), m.Compression)
 	default:
 		return fmt.Errorf("invalid transfer kind")
 	}
 }
 
-func serveApprovedCopy(st net.Conn, backend *copyfs.Server) error {
+func serveApprovedCopy(st net.Conn, backend *copyfs.Server, codec string) error {
 	defer backend.Close()
-	if err := writeMessage(st, message{Type: "resource_ready", SoftwareVersion: version}); err != nil {
+	if err := writeMessage(st, message{Type: "resource_ready", SoftwareVersion: version, Compression: codec}); err != nil {
 		return err
 	}
-	_ = backend.Serve(st)
+	_ = backend.Serve(compression.Files(st, codec != ""))
 	return nil
 }
 

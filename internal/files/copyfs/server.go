@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/jay-waves/sshore/internal/files"
 	sftp "github.com/pkg/sftp/v2"
@@ -355,6 +356,8 @@ func (f *copyFile) Close() error {
 	return nil
 }
 
+var verifyBuffers = sync.Pool{New: func() any { return new([32 << 10]byte) }}
+
 // The final 32 bytes carry the sender's SHA-256. Verify the sealed payload
 // on the receiving host, then strip the digest before publication.
 func (u *copyUpload) verify(ctx context.Context) error {
@@ -372,7 +375,9 @@ func (u *copyUpload) verify(ctx context.Context) error {
 	}
 	digest := sha256.New()
 	reader := io.NewSectionReader(u.file, 0, size)
-	n, err := io.Copy(copyContextWriter{ctx, digest}, reader)
+	buf := verifyBuffers.Get().(*[32 << 10]byte)
+	n, err := io.CopyBuffer(copyContextWriter{ctx, digest}, reader, buf[:])
+	verifyBuffers.Put(buf)
 	if err != nil {
 		return err
 	}
@@ -447,6 +452,10 @@ type copyStream struct {
 }
 
 func (c copyStream) Read(p []byte) (int, error) { return c.input.Read(p) }
+
+func (c copyStream) WriteSFTPPacket(header, payload []byte) error {
+	return sshfx.WritePacketParts(c.ReadWriteCloser, header, payload)
+}
 
 // NewSourceServer takes ownership of the opened source.
 func NewSourceServer(source *Source) *Server { return &Server{source: source} }

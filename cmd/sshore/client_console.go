@@ -315,7 +315,7 @@ func consoleInventoryBody(body string, rows int) string {
 func rootConsoleOptions(current options, command cliArguments) (*options, error) {
 	if command.command == "attach" {
 		next := &options{command: "attach", local: true, environment: current.environment,
-			noEscape: current.noEscape, session: cmp.Or(command.task.ref, command.operand(0))}
+			noEscape: current.noEscape, noCompress: current.noCompress, session: cmp.Or(command.task.ref, command.operand(0))}
 		return next, resolveDetachedAttach(next, "")
 	}
 	next, err := shellOptions(command, selectedTask{})

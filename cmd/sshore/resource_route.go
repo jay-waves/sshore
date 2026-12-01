@@ -7,10 +7,16 @@ import (
 	"net"
 	"os"
 	"slices"
+
+	"github.com/jay-waves/sshore/internal/compression"
 )
 
 func approvedResourceRequest(session string, pid int, id string, op operation) message {
-	return message{Type: "route_resource", Name: session, PID: pid, ApprovalID: id, Operations: []operation{op}}
+	request := message{Type: "route_resource", Name: session, PID: pid, ApprovalID: id, Operations: []operation{op}}
+	if op.Kind == "upload" || op.Kind == "download" {
+		request.Compression = compression.FileCodec(!op.NoCompress)
+	}
+	return request
 }
 
 func openIndependentResource(ctx context.Context, connection recentConnection, request message, auth *sshAuthEndpoint) (net.Conn, error) {
@@ -76,6 +82,9 @@ func negotiateResourceEndpoint(ctx context.Context, c net.Conn, request message)
 	}
 	if reply.Type != "resource_ready" {
 		return nil, fmt.Errorf("routed resource: %s", reply.Error)
+	}
+	if reply.Compression != request.Compression {
+		return nil, fmt.Errorf("resource did not negotiate requested compression %q", request.Compression)
 	}
 	return c, nil
 }

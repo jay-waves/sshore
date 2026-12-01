@@ -67,7 +67,7 @@ func (s *shellTask) serveCommand(c net.Conn, m message, extra func(*attachment, 
 		if err := checkPeerVersion(m.SoftwareVersion, "terminal client"); err != nil {
 			return true, err
 		}
-		return true, s.offerTerminal(c)
+		return true, s.offerTerminal(c, m.Compression)
 	case "attach":
 		if err := checkPeerVersion(m.SoftwareVersion, "client"); err != nil {
 			return true, writeMessage(c, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})

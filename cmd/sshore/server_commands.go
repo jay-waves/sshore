@@ -24,19 +24,20 @@ const remoteServiceCommand = "service"
 const remoteServiceReady = byte(0)
 
 type remoteServiceRequest struct {
-	Argv      []string    `json:"argv,omitempty"`
-	TaskIDs   []string    `json:"task_ids,omitempty"`
-	Forward   *ports.Rule `json:"forward,omitempty"`
-	Release   string      `json:"release"`
-	Operation string      `json:"operation"`
-	Mode      string      `json:"mode,omitempty"`
-	Name      string      `json:"name,omitempty"`
-	Directory string      `json:"directory,omitempty"`
-	Instance  string      `json:"instance,omitempty"`
+	Compression string      `json:"compression,omitempty"`
+	Argv        []string    `json:"argv,omitempty"`
+	TaskIDs     []string    `json:"task_ids,omitempty"`
+	Forward     *ports.Rule `json:"forward,omitempty"`
+	Release     string      `json:"release"`
+	Operation   string      `json:"operation"`
+	Mode        string      `json:"mode,omitempty"`
+	Name        string      `json:"name,omitempty"`
+	Directory   string      `json:"directory,omitempty"`
+	Instance    string      `json:"instance,omitempty"`
 }
 
-func startHostService(ctx context.Context, host string, ssh []string, op string) (*sshio.Process, error) {
-	conn := remoteService(sshConnectionOptions(options{host: host, ssh: ssh}), remoteServiceRequest{Operation: op})
+func startHostService(ctx context.Context, host string, ssh []string, req remoteServiceRequest) (*sshio.Process, error) {
+	conn := remoteService(sshConnectionOptions(options{host: host, ssh: ssh}), req)
 	return sshio.Start(ctx, withSSHDiagnostics(conn, os.Stderr, nil), os.Stderr)
 }
 

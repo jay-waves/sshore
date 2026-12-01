@@ -3,10 +3,13 @@ package main
 import (
 	"crypto/rand"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"sync"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/compression"
 	"github.com/jay-waves/sshore/internal/tmux"
 )
 
@@ -14,9 +17,19 @@ var errTerminalEndpoint = errors.New("terminal endpoint expired or already claim
 
 type pendingTerminal struct {
 	net.Conn
-	done chan struct{}
-	once sync.Once
+	output io.Writer
+	done   chan struct{}
+	once   sync.Once
 }
+
+func (t *pendingTerminal) Write(p []byte) (int, error) { return t.output.Write(p) }
+
+type decodedTerminal struct {
+	net.Conn
+	output io.Reader
+}
+
+func (t decodedTerminal) Read(p []byte) (int, error) { return t.output.Read(p) }
 
 func (t *pendingTerminal) Close() error {
 	var err error
@@ -28,12 +41,18 @@ func (t *pendingTerminal) Close() error {
 }
 
 // Pair the SSH or loopback data channel with one authenticated attach request.
-func (s *shellTask) offerTerminal(conn net.Conn) error {
+func (s *shellTask) offerTerminal(conn net.Conn, codec string) error {
+	if codec != "" && codec != compression.OutputCodec {
+		return fmt.Errorf("unsupported terminal compression %q", codec)
+	}
 	state := s.session.Snapshot()
 	if state.State == tmux.StateExited || state.Stopping {
 		return tmux.ErrEnded
 	}
-	terminal := &pendingTerminal{Conn: conn, done: make(chan struct{})}
+	terminal := &pendingTerminal{Conn: conn, output: conn, done: make(chan struct{})}
+	if codec != "" {
+		terminal.output = compression.NewOutputWriter(conn)
+	}
 	defer terminal.Close()
 	token := rand.Text()
 	s.mu.Lock()
@@ -54,7 +73,7 @@ func (s *shellTask) offerTerminal(conn net.Conn) error {
 		}
 	})
 	defer timer.Stop()
-	if err := streamMessage(conn, message{Type: "terminal_ready", SoftwareVersion: version, Token: token}); err != nil {
+	if err := streamMessage(conn, message{Type: "terminal_ready", SoftwareVersion: version, Token: token, Compression: codec}); err != nil {
 		return err
 	}
 	select {

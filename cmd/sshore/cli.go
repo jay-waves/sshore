@@ -184,6 +184,7 @@ func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
 	o.ssh, o.local = parsed.ssh, parsed.task.scope != taskSSH
 	o.portOverrideOnly = parsed.has("--port") && len(sshio.RouteArgs(parsed.ssh)) == 2
 	o.noEscape = parsed.has("--no-escape")
+	o.noCompress = parsed.has("--no-compress")
 	o.argv = parsed.argv
 	o.pin = parsed.has("--live-on")
 	o.noLogin = parsed.has("--no-login")
@@ -238,6 +239,7 @@ type options struct {
 	host, session    string
 	command          string
 	noEscape         bool
+	noCompress       bool
 	ssh              []string
 	argv             []string
 	local            bool
@@ -447,11 +449,11 @@ func remoteMountRequest(parsed cliArguments) (operation, error) {
 		return operation{}, usage("remote mount requests inherit the attached connection")
 	}
 	for name := range parsed.values {
-		if name != "--read-only" {
-			return operation{}, usage("remote mount requests accept only --read-only")
+		if name != "--read-only" && name != "--compress" && name != "--no-compress" {
+			return operation{}, usage("remote mount requests accept --read-only, --compress and --no-compress")
 		}
 	}
-	return operation{Kind: "mount", Path: source, LocalHint: hint, ReadOnly: parsed.has("--read-only")}, nil
+	return operation{Kind: "mount", Path: source, LocalHint: hint, ReadOnly: parsed.has("--read-only"), NoCompress: parsed.has("--no-compress")}, nil
 }
 
 // validSSHDestination applies to SSH aliases as well as user@host addresses.
@@ -467,12 +469,13 @@ type copyEndpoint struct {
 	stream     bool
 }
 type copyOptions struct {
-	sources   []copyEndpoint
-	target    copyEndpoint
-	host      string
-	upload    bool
-	recursive bool
-	ssh       []string
+	noCompress bool
+	sources    []copyEndpoint
+	target     copyEndpoint
+	host       string
+	upload     bool
+	recursive  bool
+	ssh        []string
 }
 
 func parseCopyEndpoint(value string) (copyEndpoint, error) {
@@ -490,7 +493,7 @@ func parseCopyEndpoint(value string) (copyEndpoint, error) {
 }
 
 func parseCopyCommand(parsed cliArguments) (copyOptions, error) {
-	o := copyOptions{ssh: parsed.ssh, recursive: parsed.has("-r")}
+	o := copyOptions{ssh: parsed.ssh, recursive: parsed.has("-r"), noCompress: parsed.has("--no-compress")}
 	var endpoints []copyEndpoint
 	for _, a := range parsed.operands {
 		e, err := parseCopyEndpoint(a)
@@ -558,7 +561,7 @@ func parseFTPOptions(parsed cliArguments) (ftpOptions, error) {
 	o := ftpOptions{
 		Host: host, Remote: remote, Mountpoint: mountpoint,
 		SSH:      parsed.ssh,
-		ReadOnly: parsed.has("--read-only"), Stats: parsed.has("--stats"), DirectIO: parsed.has("--direct-io"), Compress: parsed.has("--compress"),
+		ReadOnly: parsed.has("--read-only"), Stats: parsed.has("--stats"), DirectIO: parsed.has("--direct-io"), Compress: !parsed.has("--no-compress"),
 		IOTimeoutNanos: parsed.duration("--io-timeout", defaultMountIOTimeout).Nanoseconds(), StartupTimeoutNanos: parsed.duration("--startup-timeout", 0).Nanoseconds(),
 	}
 	if strings.ContainsRune(o.Remote, 0) || strings.ContainsRune(o.Mountpoint, 0) {
@@ -603,6 +606,9 @@ func runCopy(parsed cliArguments) (int, error) {
 		ops, err := prepareFileRequest(kind, paths, hint, parsed.has("-r"))
 		if err != nil {
 			return 1, err
+		}
+		for i := range ops {
+			ops[i].NoCompress = parsed.has("--no-compress")
 		}
 		return 0, requestOperations(ops)
 	}

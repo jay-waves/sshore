@@ -22,6 +22,9 @@ type StreamMux struct{ session *smux.Session }
 func NewStreamMux(transport io.ReadWriteCloser, initiator bool) (*StreamMux, error) {
 	config := smux.DefaultConfig()
 	config.Version = 2
+	// Keep several frames in flight across a WAN while bounding how far
+	// one bulk stream can get ahead of another. The session cap stays 4 MiB.
+	config.MaxStreamBuffer = 512 << 10
 	open := smux.Server
 	if initiator {
 		open = smux.Client
