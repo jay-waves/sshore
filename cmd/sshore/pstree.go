@@ -122,7 +122,7 @@ func taskTreeNodes(inv inventory) []shellTreeNode {
 		if taskHiddenFromInventory(n.State) {
 			return
 		}
-		n.ShortID = shortTaskObservation(n.Identity)
+		n.ShortID = canonicalTaskCode(n.Identity)
 		if i, found := visible[n.Identity]; found {
 			if !nodes[i].SeenAt.IsZero() && (n.SeenAt.IsZero() || n.SeenAt.After(nodes[i].SeenAt)) {
 				nodes[i] = n

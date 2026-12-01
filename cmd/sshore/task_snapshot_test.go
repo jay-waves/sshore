@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,6 +77,27 @@ func TestInventoryProbeSkipsDaemonBeforeEndpointPublication(t *testing.T) {
 	// An account can already own the lock while loading its history.
 	if _, err := ownedDaemonRecord(dir, 0); !os.IsNotExist(err) {
 		t.Fatalf("unpublished daemon endpoint: %v", err)
+	}
+}
+
+func TestDaemonRecordAllowsOlderLocatorForInstallation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "daemon.json")
+	r := localShellRecord{Name: "daemon", Address: "127.0.0.1:1234", Token: strings.Repeat("a", 64), Version: "0.10.0"}
+	if r.Version == version {
+		r.Version = "0.9.0"
+	}
+	if err := writeStateJSON(path, r); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readDaemonRecord(path); err != nil || got.Version != r.Version {
+		t.Fatalf("installed daemon could not be identified: %+v, %v", got, err)
+	}
+	r.Version = version
+	if err := writeStateJSON(path, r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readDaemonRecord(path); err == nil {
+		t.Fatal("accepted a current daemon without an ID")
 	}
 }
 

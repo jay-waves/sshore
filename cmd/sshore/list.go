@@ -63,16 +63,16 @@ func writeListWidth(out io.Writer, inv inventory, current string, color bool, sc
 		}
 		detail = shellListDetail(detail, s.SourceHost)
 		detail = pinDetail(detail, s.Pinned, s.PinUntil)
-		rows = append(rows, taskTableRow{taskObservationUID(taskKey(s.Instance)), s.Name, terminalTaskKind(s.Program), host, s.State, shortTaskObservation(s.Owner), detail, selected})
+		rows = append(rows, taskTableRow{s.Instance, s.Name, terminalTaskKind(s.Program), host, s.State, canonicalTaskCode(s.Owner), detail, selected})
 	}
 	for _, r := range inv.Resources {
 		kind, name := r.kindAndName()
-		rows = append(rows, taskTableRow{taskObservationUID(r.Identity), name, kind, localInventoryHost, taskActive, "", resourceListDetail(r), false})
+		rows = append(rows, taskTableRow{canonicalTaskUID(r.Identity), name, kind, localInventoryHost, taskActive, "", resourceListDetail(r), false})
 	}
 	for _, p := range inv.Peers {
 		kind, name, _ := strings.Cut(p.ID, "/")
 		identity := peerTaskIdentity(p)
-		rows = append(rows, taskTableRow{taskObservationUID(identity), name, kind, originInventoryHost, taskActive, "", readOnlyDetail(p.Detail), false})
+		rows = append(rows, taskTableRow{canonicalTaskUID(identity), name, kind, originInventoryHost, taskActive, "", readOnlyDetail(p.Detail), false})
 	}
 	rows = slices.DeleteFunc(rows, func(row taskTableRow) bool {
 		return taskHiddenFromInventory(row.state)

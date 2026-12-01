@@ -330,29 +330,11 @@ func (s *daemonTasks) finishResource(t *daemonResourceTask) {
 	s.inventoryChanged(t.record.UID)
 }
 
-type taskStopRequest struct {
-	UID  string   `json:",omitempty"`
-	UIDs []string `json:",omitempty"`
-}
-
 func (s *daemonTasks) serveTaskStop(w http.ResponseWriter, r *http.Request) {
-	var request taskStopRequest
-	if !readDaemonBody(w, r, &request) {
-		return
+	var ids []string
+	if readDaemonBody(w, r, &ids) {
+		_ = json.MarshalWrite(w, s.stopTaskBatch(ids))
 	}
-	var reply resourceReply
-	if len(request.UIDs) != 0 && request.UID == "" {
-		reply = s.stopTaskBatch(request.UIDs)
-	} else if len(request.UIDs) != 0 {
-		reply.Error = "invalid task selection"
-	} else if task := s.lookup(request.UID); task != nil {
-		if err := task.stopTask(); err != nil {
-			reply.Error = err.Error()
-		}
-	} else {
-		reply.Error = "task changed; refresh with sshore list"
-	}
-	_ = json.MarshalWrite(w, reply)
 }
 
 // Capture all registered identities under one lock. Stop operations release
@@ -372,6 +354,9 @@ func (s *daemonTasks) batchTasks(ids []string) ([]daemonTask, error) {
 }
 
 func (s *daemonTasks) stopTaskBatch(ids []string) resourceReply {
+	if len(ids) == 0 {
+		return resourceReply{Error: "no tasks selected"}
+	}
 	tasks, err := s.batchTasks(ids)
 	if err != nil {
 		return resourceReply{Error: err.Error()}

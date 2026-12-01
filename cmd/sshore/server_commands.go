@@ -61,12 +61,12 @@ func remoteService(connection sshio.Options, req remoteServiceRequest) sshio.Opt
 }
 
 func (e deploymentEndpoint) openService(ctx context.Context, client *sshio.Client, req remoteServiceRequest, diagnostic io.Writer) (*sshio.Process, error) {
+	if !release.Valid(version) {
+		return nil, fmt.Errorf("remote services require a full sshore release, got %q", version)
+	}
 	id, err := deploymentClientID()
 	if err != nil {
 		return nil, err
-	}
-	if !release.Valid(version) && version != "dev" {
-		return nil, fmt.Errorf("invalid deployment version %q", version)
 	}
 	cached, err := e.cached()
 	if err != nil {

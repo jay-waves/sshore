@@ -115,7 +115,7 @@ func ownedDaemonRecord(dir string, wait time.Duration) (localShellRecord, error)
 		} else if !errors.Is(err, sys.ErrFileLockBusy) {
 			return localShellRecord{}, err
 		}
-		record, err := readLocalRecord(path, "daemon")
+		record, err := readDaemonRecord(path)
 		if err == nil {
 			return record, nil
 		}
@@ -226,7 +226,7 @@ func runDaemon() (result error) {
 			return err
 		}
 	}
-	if record.Name != "daemon" || record.Version != version || len(record.Token) != 64 || !filepath.IsAbs(record.Directory) {
+	if record.Name != "daemon" || !validTaskUID(record.UID) || record.Version != version || len(record.Token) != 64 || !filepath.IsAbs(record.Directory) {
 		return fmt.Errorf("invalid daemon startup")
 	}
 	group, cgroupErr := sys.DaemonTaskCgroup()
@@ -536,7 +536,7 @@ func launchLocalDaemonContext(ctx context.Context, executable ...string) (localS
 	if reply.Error != "" {
 		return empty, fmt.Errorf("start local daemon: %s", reply.Error)
 	}
-	r, err := readLocalRecord(filepath.Join(dir, "daemon.json"), "daemon")
+	r, err := readDaemonRecord(filepath.Join(dir, "daemon.json"))
 	if err != nil {
 		return empty, err
 	}

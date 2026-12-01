@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"context"
 	"fmt"
 	"os"
 	"slices"
@@ -279,33 +278,6 @@ func publishedCandidates(id string, attach, hostedOnly bool) ([]selectedTask, er
 		}
 	}
 	return candidates, nil
-}
-
-func selectRegisteredTask(query taskQuery) (selectedTask, error) {
-	rows, err := queryRegisteredTasks(query)
-	if err != nil {
-		return selectedTask{}, err
-	}
-	if len(rows) == 0 {
-		return selectedTask{}, usage("unknown task %s; refresh with sshore list", cleanText(query.Ref))
-	}
-	return rows[0], nil
-}
-
-func killRegisteredTask(target selectedTask) (int, error) {
-	uid := canonicalTaskUID(target.Identity)
-	if uid == "" {
-		return 1, fmt.Errorf("invalid task identity")
-	}
-	if _, err := daemonResourceRequest(context.Background(), "/tasks/stop", struct{ UID string }{uid}); err != nil {
-		return 1, err
-	}
-	if target.Kind != "shell" {
-		printStoppedResource(target.Kind, target.Name, target.Identity)
-	} else if target.Hosted {
-		fmt.Fprintf(os.Stdout, "Ended shell %s\n", target.Name)
-	}
-	return 0, nil
 }
 
 func attachmentChoices(candidates []selectedTask) ([]sessionTarget, error) {

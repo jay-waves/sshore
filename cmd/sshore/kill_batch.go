@@ -14,16 +14,20 @@ import (
 	"github.com/jay-waves/sshore/internal/termui"
 )
 
-func runKillBatch(parsed cliArguments) (int, error) {
+func runTaskStops(parsed cliArguments) (int, error) {
 	var route options
 	var ids, names []string
 	var selected []options
+	var single selectedTask
 	seen := make(map[string]bool, len(parsed.killTargets))
 	for i, selector := range parsed.killTargets {
 		parsed.task = selector
 		target, err := selectCLITask(parsed)
 		if err != nil {
 			return 2, err
+		}
+		if len(parsed.killTargets) == 1 {
+			single = target
 		}
 		o, err := shellOptions(parsed, target)
 		if err != nil {
@@ -53,9 +57,9 @@ func runKillBatch(parsed cliArguments) (int, error) {
 	var reply resourceReply
 	var err error
 	if route.local {
-		reply, err = requestKillBatch(ctx, ids)
+		reply, err = requestTaskStops(ctx, ids)
 	} else {
-		reply, err = remoteKillBatch(ctx, route, ids)
+		reply, err = remoteTaskStops(ctx, route, ids)
 	}
 	if err != nil {
 		return 1, err
@@ -73,7 +77,14 @@ func runKillBatch(parsed cliArguments) (int, error) {
 			failures = append(failures, fmt.Errorf("%s: %s", label, detail))
 			continue
 		}
-		fmt.Fprintf(os.Stdout, "Ended %s\n", label)
+		switch {
+		case single.Identity == "":
+			fmt.Fprintf(os.Stdout, "Ended %s\n", label)
+		case single.Kind != "shell":
+			printStoppedResource(single.Kind, single.Name, single.Identity)
+		case !route.local || single.Hosted:
+			fmt.Fprintf(os.Stdout, "Ended shell %s\n", single.Name)
+		}
 		if err := rememberShellExit(selected[i]); err != nil {
 			termui.Log(os.Stderr, "", termui.Warning, "[sshore] Could not record shell exit: %s\n", cleanText(err.Error()))
 		}
@@ -84,7 +95,7 @@ func runKillBatch(parsed cliArguments) (int, error) {
 	return 0, nil
 }
 
-func requestKillBatch(ctx context.Context, ids []string) (resourceReply, error) {
+func requestTaskStops(ctx context.Context, ids []string) (resourceReply, error) {
 	if len(ids) == 0 {
 		return resourceReply{}, errors.New("no tasks selected")
 	}
@@ -95,13 +106,13 @@ func requestKillBatch(ctx context.Context, ids []string) (resourceReply, error) 
 	// Each stop may need its full cleanup window before the next one begins.
 	timeout := daemonRequestTimeout * time.Duration(len(ids))
 	var reply resourceReply
-	err = daemonJSONWithTimeout(ctx, timeout, record, "/tasks/stop", taskStopRequest{UIDs: ids}, &reply)
+	err = daemonJSONWithTimeout(ctx, timeout, record, "/tasks/stop", ids, &reply)
 	return reply, err
 }
 
-func remoteKillBatch(ctx context.Context, route options, ids []string) (resourceReply, error) {
+func remoteTaskStops(ctx context.Context, route options, ids []string) (resourceReply, error) {
 	conn := remoteService(sshConnectionOptions(route), remoteServiceRequest{
-		Operation: "task-control", Mode: "kill-batch", TaskIDs: ids,
+		Operation: "task-stop", TaskIDs: ids,
 	})
 	p, err := sshio.Start(ctx, withSSHDiagnostics(conn, os.Stderr, nil), os.Stderr)
 	if err != nil {

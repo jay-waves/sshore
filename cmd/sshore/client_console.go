@@ -194,7 +194,7 @@ func (completion consoleCompleter) Do(line []rune, pos int) ([][]rune, int) {
 	}
 	if !ok || canonicalCommand(command) == "attach" {
 		for _, target := range completion.targets {
-			candidates = append(candidates, shortTaskObservation(taskKey(target.Instance)))
+			candidates = append(candidates, canonicalTaskCode(taskKey(target.Instance)))
 		}
 	}
 
@@ -353,7 +353,7 @@ func formatSessionEnd(ended sessionEnd, current options, destination string) str
 				host = "here"
 			}
 		}
-		name := taskDisplayID(shortTaskObservation(taskKey(child.Instance)), child.Name, false)
+		name := taskDisplayID(canonicalTaskCode(taskKey(child.Instance)), child.Name, false)
 		endpoint := formatCLIEndpoint(host, name)
 		pin := "pinned indefinitely"
 		if !child.PinUntil.IsZero() {

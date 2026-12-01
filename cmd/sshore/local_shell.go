@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	json "encoding/json/v2"
 	"errors"
@@ -66,7 +65,7 @@ func openNativeShell(ctx context.Context, ref, identity string) (net.Conn, local
 	return conn, reply.Record, nil
 }
 
-func readLocalRecord(path, name string) (localShellRecord, error) {
+func readDaemonRecord(path string) (localShellRecord, error) {
 	var r localShellRecord
 	f, err := openPrivateReadOnly(path)
 	if err != nil {
@@ -80,8 +79,12 @@ func readLocalRecord(path, name string) (localShellRecord, error) {
 	host, port, err := net.SplitHostPort(r.Address)
 	n, portErr := strconv.Atoi(port)
 	token, tokenErr := hex.DecodeString(r.Token)
-	if err != nil || host != "127.0.0.1" || portErr != nil || n < 1 || n > 65535 || tokenErr != nil || len(token) != 32 || (r.Name != name && r.UID != name) || r.UID != "" && !validTaskUID(r.UID) || r.Version == "" {
-		return r, fmt.Errorf("invalid local shell record: %s", name)
+	// The installer must recognize older locators before handing shutdown to
+	// their installed client. New daemons always publish a UID.
+	legacy := r.UID == "" && r.Version != version
+	if err != nil || host != "127.0.0.1" || portErr != nil || n < 1 || n > 65535 || tokenErr != nil || len(token) != 32 ||
+		r.Name != "daemon" || r.Version == "" || !legacy && !validTaskUID(r.UID) {
+		return r, fmt.Errorf("invalid daemon record: %s", path)
 	}
 	return r, nil
 }
@@ -107,12 +110,7 @@ func dialDaemonStream(ctx context.Context, r localShellRecord, deadline time.Tim
 	return upgradeDaemonConn(ctx, c, r, path, input)
 }
 
-func (r localShellRecord) identity() string {
-	if validTaskUID(r.UID) {
-		return "task:" + r.UID
-	}
-	return fmt.Sprintf("local:%x", sha256.Sum256([]byte(r.Token)))
-}
+func (r localShellRecord) identity() string { return taskKey(r.UID) }
 
 func retentionLocalShell(identity string, m message) error {
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)

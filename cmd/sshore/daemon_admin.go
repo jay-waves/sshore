@@ -59,7 +59,7 @@ func shutdownDaemonEndpoint(ctx context.Context, dir string, record localShellRe
 			return lockErr
 		}
 		// Locator removal precedes owner release; absence alone is not exit.
-		r, err := readLocalRecord(recordPath, "daemon")
+		r, err := readDaemonRecord(recordPath)
 		if err != nil && !os.IsNotExist(err) {
 			return err
 		}

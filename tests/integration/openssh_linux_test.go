@@ -1774,8 +1774,8 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			_ = exec.CommandContext(cleanup, binary, append([]string{"kill", strings.TrimPrefix(endpoint, host+":")}, ssh...)...).Run()
 		})
 	}
-	scenario("kill stops multiple shells through their saved account route", func(t *testing.T, ctx context.Context) {
-		names := []string{"kill-batch-first", "kill-batch-second"}
+	scenario("kill stops one or more shells through their saved account route", func(t *testing.T, ctx context.Context) {
+		names := []string{"kill-batch-first", "kill-batch-second", "kill-single"}
 		for _, name := range names {
 			cleanRemote(t, host+":"+name)
 			runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", name, "--no-profile"), func(send func(string), wait terminalWait) {
@@ -1785,12 +1785,15 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			})
 		}
 		out := local(t, ctx, "kill", names[0], names[1])
-		for _, name := range names {
+		for _, name := range names[:2] {
 			if !strings.Contains(string(out), "Ended "+name) {
 				t.Fatalf("missing result for %s:\n%s", name, out)
 			}
 		}
-		if tree := string(local(t, ctx, "pstree")); strings.Contains(tree, names[0]) || strings.Contains(tree, names[1]) {
+		if out := local(t, ctx, "kill", names[2]); !strings.Contains(string(out), "Ended shell "+names[2]) {
+			t.Fatalf("missing result for single task:\n%s", out)
+		}
+		if tree := string(local(t, ctx, "pstree")); slices.ContainsFunc(names, func(name string) bool { return strings.Contains(tree, name) }) {
 			t.Fatalf("ended remote shells remained visible:\n%s", tree)
 		}
 	})

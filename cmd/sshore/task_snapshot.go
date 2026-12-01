@@ -119,7 +119,7 @@ func mergeInventory(inv inventory, observed []participatingShell) inventory {
 		}
 	}
 	slices.SortStableFunc(inv.Resources, func(a, b resourceView) int {
-		return cmp.Compare(taskObservationUID(a.Identity), taskObservationUID(b.Identity))
+		return cmp.Compare(canonicalTaskUID(a.Identity), canonicalTaskUID(b.Identity))
 	})
 	return inv
 }
@@ -210,8 +210,11 @@ func readLiveInventory(record localShellRecord, prefix string) (inventory, error
 		return a.liveInventory(prefix), nil
 	}
 	inv := emptyInventory()
-	if record.UID == "" {
+	if record.Name == "" {
 		return inv, nil
+	}
+	if err := checkPeerVersion(record.Version, "daemon"); err != nil {
+		return inv, err
 	}
 	err := daemonJSONWithTimeout(context.Background(), time.Second, record, daemonInventoryRoute, prefix, &inv)
 	return inv, err

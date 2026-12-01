@@ -57,8 +57,6 @@ SSH configuration and signing credentials. See
 - **Approval** The user's explicit acceptance of a request and local endpoints, after source
   validation. Consent means the same thing; SSH authentication alone is insufficient. Approval is
   single-use.
-- **Legacy recovery** A temporary shell offered by older releases when setup could not complete.
-  Current setup aborts instead; inherited disabled-mode restrictions remain until reconnecting.
 
 An approved copy runs on a separate file stream. An approved mount or forward
 becomes an independent task with its own UID and name.

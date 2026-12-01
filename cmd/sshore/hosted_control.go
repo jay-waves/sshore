@@ -31,18 +31,3 @@ func runHostedCommand(o options) (int, error) {
 		return 2, usage("unsupported hosted shell action %s", o.command)
 	}
 }
-
-func serveTaskControl(mode string, query taskQuery) error {
-	if mode != "kill" {
-		return usage("invalid task operation")
-	}
-	if err := validSession(query.Ref); err != nil {
-		return err
-	}
-	target, err := selectRegisteredTask(query)
-	if err != nil {
-		return err
-	}
-	_, err = killRegisteredTask(target)
-	return err
-}

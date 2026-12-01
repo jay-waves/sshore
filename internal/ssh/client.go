@@ -376,9 +376,12 @@ func (p *Process) CloseAndWait() error {
 	return p.Wait()
 }
 
-// Start opens a dedicated connection. Canceling ctx or closing the returned process
-// closes that connection and its jump chain.
+// Start opens a dedicated connection and starts the configured service. Canceling
+// ctx or closing the returned process closes the connection and its jump chain.
 func Start(ctx context.Context, o Options, diagnostic io.Writer) (process *Process, err error) {
+	if o.OpenCommand == nil {
+		return nil, fmt.Errorf("SSH command opener is required")
+	}
 	client, err := Dial(ctx, o)
 	if err != nil {
 		return nil, err
@@ -390,11 +393,7 @@ func Start(ctx context.Context, o Options, diagnostic io.Writer) (process *Proce
 			client.Close()
 		}
 	}()
-	if o.OpenCommand != nil {
-		process, err = o.OpenCommand(ctx, client, diagnostic)
-	} else {
-		process, err = client.Start(o.Command, diagnostic)
-	}
+	process, err = o.OpenCommand(ctx, client, diagnostic)
 	if err != nil {
 		return nil, err
 	}
@@ -433,27 +432,6 @@ func (c *Client) Start(command string, diagnostic io.Writer) (*Process, error) {
 		return nil, err
 	}
 	return p, nil
-}
-func Run(ctx context.Context, o Options, input io.Reader, output, diagnostic io.Writer) error {
-	p, err := Start(ctx, o, diagnostic)
-	if err != nil {
-		return err
-	}
-	defer p.CloseAndWait()
-	// Input may be an interactive terminal. Application owns and cancels its reader.
-	if input != nil {
-		go func() { io.Copy(p, input); p.CloseWrite() }()
-	} else {
-		p.CloseWrite()
-	}
-	if output == nil {
-		output = io.Discard
-	}
-	_, err = io.Copy(output, p)
-	if err != nil {
-		return err
-	}
-	return p.Wait()
 }
 
 // crypto/ssh's session stdin does not serialize CloseWrite with concurrent writes.

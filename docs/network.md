@@ -129,7 +129,8 @@ in memory, so a slow or unavailable history database cannot delay publication.
 Listing never starts a daemon or opens an SSH connection. If either source is
 unavailable, listing shows the rows it could read and reports the failure.
 `detach` updates the active task through its managing daemon. `kill ID` and `kill NAME`
-resolve a known task and contact its managing daemon. `kill HOST --all` uses an
+resolve known tasks and send their full IDs to the managing daemon in one request.
+`kill HOST --all` uses an
 administrative SSH exchange to preview
 and confirm shutdown. Add `--reset` to remove this client's current version
 of the remote server and its data, or omit HOST to clear local state and caches.

@@ -46,22 +46,10 @@ func (s *shellTask) snapshot() shellView {
 	return view
 }
 
-func (s *shellTask) treeIdentity() string {
-	if s.hosted || validTaskUID(s.record.UID) {
-		return taskKey(s.record.UID)
-	}
-	return (localShellRecord{Token: s.record.Token}).identity()
-}
+func (s *shellTask) treeIdentity() string { return s.record.identity() }
 
 func (s *shellTask) stopTask() error {
-	return s.kill(s.record.UID, "killed by sshore kill")
-}
-
-func (s *shellTask) kill(instance, reason string) error {
-	if s.hosted && (instance == "" || instance != s.record.UID) {
-		return fmt.Errorf("shell instance changed; refresh with sshore list")
-	}
-	return s.session.Stop(reason)
+	return s.session.Stop("killed by sshore kill")
 }
 
 func (s *shellTask) serveTask(c net.Conn, m message) error {
@@ -86,13 +74,6 @@ func (s *shellTask) serveCommand(c net.Conn, m message, extra func(*attachment, 
 			return true, writeMessage(c, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
 		}
 		return true, s.attach(c, m, extra)
-	case "status":
-		view := s.snapshot()
-		if s.hosted {
-			reply = message{Type: "session", Owner: view.Owner, Action: view.State, Pinned: view.Pinned, PinUntil: view.PinUntil, Instance: view.Instance, Name: view.Name, SoftwareVersion: version}
-		} else {
-			reply = message{Type: "session", Pinned: view.Pinned, PinUntil: view.PinUntil, Name: s.record.Name, SoftwareVersion: s.record.Version}
-		}
 	case "shell_owner":
 		return true, s.serveOwner(c, m)
 	case "detach":
@@ -107,18 +88,6 @@ func (s *shellTask) serveCommand(c net.Conn, m message, extra func(*attachment, 
 			} else {
 				err = fmt.Errorf("shell has no active attachment")
 			}
-		}
-		if err != nil {
-			reply = message{Type: "error", Error: err.Error()}
-		}
-	case "kill":
-		var err error
-		if s.hosted {
-			err = checkPeerVersion(m.SoftwareVersion, "client")
-		}
-		if err == nil {
-			err = s.kill(m.Instance, "killed by sshore kill")
-			reply.Type = "killed"
 		}
 		if err != nil {
 			reply = message{Type: "error", Error: err.Error()}

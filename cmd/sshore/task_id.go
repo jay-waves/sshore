@@ -2,7 +2,6 @@ package main
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"strings"
 )
@@ -13,18 +12,6 @@ func canonicalTaskUID(key string) string {
 		return uid
 	}
 	return ""
-}
-
-func taskObservationUID(key string) string {
-	if key == "" {
-		return ""
-	}
-	if uid := canonicalTaskUID(key); uid != "" {
-		return uid
-	}
-	// Legacy observations retain a deterministic reference without allocating state.
-	sum := sha256.Sum256([]byte(key))
-	return hex.EncodeToString(sum[:16])
 }
 
 func canonicalTaskCode(key string) string {
@@ -39,10 +26,6 @@ func newTaskUID() string {
 	var random [16]byte
 	rand.Read(random[:])
 	return hex.EncodeToString(random[:])
-}
-
-func shortTaskObservation(key string) string {
-	return shortTaskUID(taskObservationUID(key))
 }
 
 // shortTaskUID returns the display prefix of a UID, or empty for a missing UID.

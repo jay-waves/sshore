@@ -99,9 +99,9 @@ func (s *resourceService) logWriter() io.Writer {
 func printStoppedResource(kind, name, identity string) {
 	switch kind {
 	case "mount":
-		termui.Log(os.Stdout, shortTaskObservation(identity), termui.Info, "Unmounted mount/%s.", name)
+		termui.Log(os.Stdout, canonicalTaskCode(identity), termui.Info, "Unmounted mount/%s.", name)
 	case "forward":
-		termui.Log(os.Stdout, shortTaskObservation(identity), termui.Info, "Closed forward/%s.", name)
+		termui.Log(os.Stdout, canonicalTaskCode(identity), termui.Info, "Closed forward/%s.", name)
 	}
 }
 

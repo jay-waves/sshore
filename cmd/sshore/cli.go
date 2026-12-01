@@ -7,11 +7,9 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/jay-waves/sshore/internal/ports"
@@ -154,64 +152,26 @@ func runShell(parsed cliArguments) (int, error) {
 }
 
 func runTargetCommand(parsed cliArguments) (int, error) {
-	if parsed.command == "kill" && parsed.has("--all") {
-		return runKillAll(options{host: parsed.task.host, ssh: parsed.ssh}, parsed.has("--reset"))
-	}
-	if len(parsed.killTargets) > 1 {
-		return runKillBatch(parsed)
+	if parsed.command == "kill" {
+		if parsed.has("--all") {
+			return runKillAll(options{host: parsed.task.host, ssh: parsed.ssh}, parsed.has("--reset"))
+		}
+		return runTaskStops(parsed)
 	}
 	target, err := selectCLITask(parsed)
 	if err != nil {
 		return 2, err
 	}
-	if parsed.command == "kill" && target.Connection == nil && target.RemoteHost == "" {
-		if len(parsed.ssh) != 0 {
-			return 2, usage("local tasks do not accept SSH options")
-		}
-		return killRegisteredTask(target)
-	}
 	o, err := shellOptions(parsed, target)
 	if err != nil {
 		return 2, err
 	}
-	if parsed.command == "kill" {
-		return runRemoteTaskStop(o)
-	}
 	return executeShellCommand(o)
-}
-
-func runRemoteTaskStop(o options) (int, error) {
-	if !validTaskUID(o.instance) {
-		return 2, usage("remote task selection requires a full task ID")
-	}
-	connection := remoteService(sshConnectionOptions(o), remoteServiceRequest{
-		Operation: "task-control", Mode: "kill", Name: o.instance, Instance: o.instance,
-	})
-	if code, err := runSSHProcess(connection); code != 0 || err != nil {
-		return code, err
-	}
-	if err := rememberShellExit(o); err != nil {
-		termui.Log(os.Stderr, "", termui.Warning, "[sshore] Could not record shell exit: %s\n", cleanText(err.Error()))
-	}
-	return 0, nil
 }
 
 type exitStatusError interface {
 	error
 	ExitStatus() int
-}
-
-func runSSHProcess(connection sshio.Options) (int, error) {
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	connection = withSSHDiagnostics(connection, os.Stderr, nil)
-	if err := sshio.Run(ctx, connection, os.Stdin, os.Stdout, os.Stderr); err != nil {
-		if exit, ok := errors.AsType[exitStatusError](err); ok {
-			return exit.ExitStatus(), nil
-		}
-		return 1, err
-	}
-	return 0, nil
 }
 
 func shellOptions(parsed cliArguments, target selectedTask) (options, error) {

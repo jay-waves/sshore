@@ -16,7 +16,7 @@ import (
 
 func serveRemoteRequest(req remoteServiceRequest) error {
 	if err := checkPeerVersion(req.Release, "client"); err != nil {
-		if req.Operation != "task-control" && req.Operation != "program" {
+		if req.Operation != "task-stop" && req.Operation != "program" {
 			_ = writeMessage(os.Stdout, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
 		}
 		return err
@@ -24,15 +24,12 @@ func serveRemoteRequest(req remoteServiceRequest) error {
 	switch req.Operation {
 	case "daemon-admin":
 		return serveDaemonAdmin(os.Stdin, os.Stdout, req.Mode == "reset")
-	case "task-control":
-		if req.Mode == "kill-batch" {
-			reply, err := requestKillBatch(context.Background(), req.TaskIDs)
-			if err != nil {
-				reply.Error = err.Error()
-			}
-			return writeControlJSON(os.Stdout, reply)
+	case "task-stop":
+		reply, err := requestTaskStops(context.Background(), req.TaskIDs)
+		if err != nil {
+			reply.Error = err.Error()
 		}
-		return serveTaskControl(req.Mode, taskQuery{Ref: req.Name, UID: req.Instance})
+		return writeControlJSON(os.Stdout, reply)
 	case "program":
 		return serveProgram(req)
 	case "shell":
