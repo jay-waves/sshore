@@ -44,6 +44,8 @@ owns root validation, and the [mount scheduler](../internal/files/mount_schedule
 request priorities. Both use the same [SFTP packet guard](../internal/files/sftp.go) for
 directory limits and transfer directly through the [SFTP library](../sftp/)'s file handles.
 The library negotiates extensions and exposes packet hooks for the guard and scheduler.
+The mount agent serves filesystem operations through [localfs](../sftp/localfs/) on both
+platforms and uses the same path conversion for directory notifications.
 
 [`StreamMux`](../internal/ssh/stream_mux.go) opens and accepts reliable child
 streams over one existing carrier. smux is its implementation. Forwarding and

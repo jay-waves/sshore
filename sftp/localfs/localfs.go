@@ -3,11 +3,9 @@ package localfs
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"sync/atomic"
 	"time"
@@ -29,19 +27,15 @@ type ServerHandler struct {
 }
 
 func (h *ServerHandler) toLocalPath(p string) (string, error) {
-	if h.WorkDir != "" && !path.IsAbs(p) {
-		p = path.Join(h.WorkDir, p)
-	} else {
-		// Ensure both paths are cleaning the path.
-		// This has important reasons for Windows, but is a good idea in general.
-		p = path.Clean(p)
+	name, err := DecodePath(p)
+	if err != nil || h.WorkDir == "" || filepath.IsAbs(name) {
+		return name, err
 	}
-
-	if p == "" {
-		return "", sshfx.StatusNoSuchFile
+	dir, err := DecodePath(h.WorkDir)
+	if err != nil {
+		return "", err
 	}
-
-	return toLocalPath(p)
+	return filepath.Join(dir, name), nil
 }
 
 // Mkdir implements [sftp.ServerHandler].
@@ -108,15 +102,7 @@ func (h *ServerHandler) Rename(_ context.Context, req *sshfx.RenamePacket) error
 		return err
 	}
 
-	if _, err := os.Lstat(to); !errors.Is(err, fs.ErrNotExist) {
-		if err == nil {
-			return fs.ErrExist
-		}
-
-		return err
-	}
-
-	return os.Rename(from, to)
+	return renameNoReplace(from, to)
 }
 
 // POSIXRename implements [sftp.POSIXRenameServerHandler].
@@ -272,22 +258,33 @@ func (h *ServerHandler) ReadLink(_ context.Context, req *sshfx.ReadLinkPacket) (
 		return "", err
 	}
 
-	return os.Readlink(lpath)
+	target, err := os.Readlink(lpath)
+	if err != nil {
+		return "", err
+	}
+	return encodeLinkTarget(target)
 }
 
 // RealPath implements [sftp.ServerHandler].
 func (h *ServerHandler) RealPath(_ context.Context, req *sshfx.RealPathPacket) (string, error) {
+	if req.Path == "/" {
+		return "/", nil
+	}
 	lpath, err := h.toLocalPath(req.Path)
 	if err != nil {
 		return "", err
 	}
 
-	abs, err := filepath.Abs(lpath)
+	resolved, err := filepath.EvalSymlinks(lpath)
+	if err != nil {
+		return "", err
+	}
+	abs, err := filepath.Abs(resolved)
 	if err != nil {
 		return "", err
 	}
 
-	return path.Join("/", filepath.ToSlash(abs)), nil
+	return EncodePath(abs)
 }
 
 // Open implements [sftp.ServerHandler].

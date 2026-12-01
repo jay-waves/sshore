@@ -5,9 +5,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -15,66 +12,6 @@ import (
 	"github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
-
-func toLocalPath(p string) (string, error) {
-	if !path.IsAbs(p) {
-		// Relative path: just convert from slashes.
-		return filepath.FromSlash(p), nil
-	}
-
-	if p == "/" {
-		// This returns a sorta technically valid filename.
-		// This is a DOS device path specifier.
-		// Paths that start with this _must_ then be followed by a volume specifier.
-		// So, arguably, listing this path should enumerate drives.
-		//
-		// Since we cleaned the path in ServerHandler.toLocalPath,
-		// we shouldn’t be able to return anything like this from any other code path.
-		return `\\.\`, nil
-	}
-
-	// Convert the path and strip the leading '/'.
-	lp := filepath.FromSlash(p[1:])
-
-	if strings.HasPrefix(lp, `wsl.localhost\`) || strings.HasPrefix(lp, `wsl$\`) {
-		// Exceptionally permit local Windows Subservice for Linux .
-		return `\\` + lp, nil
-	}
-
-	if strings.HasPrefix(lp, `\??\`) {
-		// This is a native NT path
-		return "", fs.ErrInvalid
-	}
-
-	// path.Clean drops the separator at a drive root.
-	if len(lp) == 2 && lp[1] == ':' && ((lp[0] >= 'A' && lp[0] <= 'Z') || (lp[0] >= 'a' && lp[0] <= 'z')) {
-		return lp + `\`, nil
-	}
-
-	if !filepath.IsAbs(lp) {
-		// In ServerHandler.toLocalPath, we already removed all repeat slashes with path.Clean.
-		// So, the only `filepath.IsAbs(lp) == true` paths are simple drive letter paths.
-		//
-		// This means, we avoid UNC paths, both device path specifiers, and \\wsl$\ paths.
-		// Hopefully, this leads to a lower chance of accidentally exposing every UNC path the host can access.
-		return "", fs.ErrInvalid
-	}
-
-	return lp, nil
-}
-
-func windowsPathUTF16(name string) (*uint16, error) {
-	native, err := filepath.Abs(name)
-	if err != nil {
-		return nil, err
-	}
-	if strings.HasPrefix(native, `\\`) {
-		native = `\\?\UNC\` + native[2:]
-	} else {
-		native = `\\?\` + native
-	}
-	return windows.UTF16PtrFromString(native)
-}
 
 func removeLocalPath(name string, directory bool) error {
 	native, err := windowsPathUTF16(name)
@@ -222,7 +159,7 @@ type fileDir interface {
 }
 
 func (h *ServerHandler) openfile(path string, flag int, mode fs.FileMode) (fileDir, error) {
-	if path == `\\.\` {
+	if path == windowsDriveList {
 		return h.newWinRoot()
 	}
 

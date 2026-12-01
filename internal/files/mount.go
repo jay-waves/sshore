@@ -392,13 +392,11 @@ func readMessage(r *mountStream) (message, error) {
 
 func serveMountData(data io.ReadWriteCloser) error {
 	server := sftp.Server{
-		Handler: &mountSFTPHandler{}, Debug: io.Discard,
+		Handler: &localfs.ServerHandler{}, Debug: io.Discard,
 		MaxDataLength: MountSFTPDataLength, EnableEndMarkers: true, EnableRealPathStat: true,
 	}
 	return server.Serve(data)
 }
-
-type mountSFTPHandler struct{ localfs.ServerHandler }
 
 type ftpRequestTotals struct {
 	Started, Completed, Errors uint64

@@ -10,8 +10,9 @@
 
 - **Linux.** Managed shells need delegated cgroup v2 with `cgroup.kill` and
   `CLONE_INTO_CGROUP`. Local mounts need FUSE.
-- **Windows.** Managed shells use ConPTY. Local mounts need WinFsp. Windows
-  hosts expose NTFS and ReFS directories for mounts.
+- **Windows.** Managed shells use ConPTY. Local mounts need WinFsp. Remote mounts
+  can use local drives and [shared paths](mount.md#path-selection-and-startup)
+  that the Windows SSH session can open.
 - **macOS.** Build and install manually. Local mounts use go-fuse with the
   macFUSE kernel extension. Install macFUSE and enable the extension before mounting.
 

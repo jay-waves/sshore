@@ -1,34 +1,53 @@
 package localfs
 
 import (
-	"os"
-	"syscall"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
+func renameNoReplace(oldpath, newpath string) error {
+	return renameWindowsPath(oldpath, newpath, 0)
+}
+
 func posixRename(oldpath, newpath string) error {
-	// To be consistent with POSIX rename(),
-	// if newpath is a directory and is empty
-	// then delete it so that MoveFileEx will succeed.
-	oldfi, err := os.Stat(oldpath)
-	newfi, err2 := os.Stat(newpath)
-	if err == nil && err2 == nil && oldfi.IsDir() && newfi.IsDir() {
-		if err = os.Remove(newpath); err != nil {
-			// If this fails, then directory wasn’t empty,
-			// and the MoveFileEx below would fail anyways.
-			return err
-		}
-	}
+	return renameWindowsPath(oldpath, newpath, windows.FILE_RENAME_REPLACE_IF_EXISTS|windows.FILE_RENAME_POSIX_SEMANTICS)
+}
 
-	from, err := syscall.UTF16PtrFromString(oldpath)
+func renameWindowsPath(oldpath, newpath string, flags uint32) error {
+	source, err := windowsPathUTF16(oldpath)
 	if err != nil {
 		return err
 	}
-	to, err := syscall.UTF16PtrFromString(newpath)
+	destination, err := windowsExtendedPath(newpath)
 	if err != nil {
 		return err
 	}
+	target, err := windows.UTF16FromString(destination)
+	if err != nil {
+		return err
+	}
+	// Rename the entry itself, including when it is a symlink or junction.
+	handle, err := windows.CreateFile(source, windows.DELETE, mountFileShare,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(handle)
 
-	return windows.MoveFileEx(from, to, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_COPY_ALLOWED)
+	// FILE_RENAME_INFO carries the UTF-16 name in a variable-length tail.
+	type fileRenameInfo struct {
+		flags     uint32
+		root      windows.Handle
+		nameBytes uint32
+		name      [1]uint16
+	}
+	var info fileRenameInfo
+	size := int(unsafe.Offsetof(info.name)) + len(target)*2
+	buffer := make([]byte, size)
+	rename := (*fileRenameInfo)(unsafe.Pointer(&buffer[0]))
+	rename.flags = flags
+	rename.nameBytes = uint32((len(target) - 1) * 2)
+	copy(unsafe.Slice(&rename.name[0], len(target)), target)
+	return windows.SetFileInformationByHandle(handle, windows.FileRenameInfoEx, &buffer[0], uint32(size))
 }

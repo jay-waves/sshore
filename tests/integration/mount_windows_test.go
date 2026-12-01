@@ -17,6 +17,42 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func TestWindowsMountFileOperations(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const oldData, newData = "old document", "replacement"
+	for name, data := range map[string]string{"document.txt": oldData, "replacement.txt": newData} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client, _ := mountAgentTestClient(t, mountTestRemotePath(root), true)
+	remote, info, err := client.RealPathWithStat(root)
+	if err != nil || remote != mountTestRemotePath(root) || !info.IsDir() {
+		t.Fatalf("resolve native directory: %q, %v, %v", remote, info, err)
+	}
+	if stat, err := client.StatVFS(remote); err != nil || stat.Blocks == 0 || stat.BlocksAvail > stat.BlocksFree {
+		t.Fatalf("directory capacity: %+v, %v", stat, err)
+	}
+	document, replacement := remote+"/document.txt", remote+"/replacement.txt"
+	old, err := client.Open(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	if err := client.Rename(replacement, document); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := io.ReadAll(old); err != nil || string(data) != oldData {
+		t.Fatalf("original open handle: %q, %v", data, err)
+	}
+	if data, err := client.ReadFile(document); err != nil || string(data) != newData {
+		t.Fatalf("replaced document: %q, %v", data, err)
+	}
+}
+
 func TestWindowsMount(t *testing.T) {
 	if err := files.CheckMountPlatform(); err != nil {
 		t.Skipf("requires WinFsp: %v", err)

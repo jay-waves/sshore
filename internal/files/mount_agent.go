@@ -16,6 +16,7 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/jay-waves/sshore/internal/ssh"
+	"github.com/pkg/sftp/v2/localfs"
 )
 
 // ServeMount serves the same stream protocol on a direct exec channel or an
@@ -118,8 +119,8 @@ func serveFTPWatch(stream *mountStream) {
 					return
 				}
 				reset := e.Has(fsnotify.Remove) || e.Has(fsnotify.Rename)
-				name := mountWatchEvent(e.Name)
-				pending.add(path.Dir(name), reset)
+				name, err := localfs.EncodePath(e.Name)
+				pending.add(path.Dir(name), reset || err != nil)
 				if !pending.reset && slices.Contains(watcher.WatchList(), e.Name) {
 					pending.add(name, false)
 				}
@@ -157,12 +158,12 @@ func serveFTPWatch(stream *mountStream) {
 				return
 			}
 			if m.Name != "" {
-				if name, err := mountWatchPath(m.Name); err == nil {
+				if name, err := localfs.DecodePath(m.Name); err == nil {
 					_ = watcher.Remove(name)
 				}
 			}
 			ack := message{Type: "watch_ack", Error: "directory notifications unavailable"}
-			if dir, err := mountWatchPath(m.Directory); err == nil {
+			if dir, err := localfs.DecodePath(m.Directory); err == nil {
 				if info, err := os.Stat(dir); err == nil && info.IsDir() {
 					watches := watcher.WatchList()
 					if (len(watches) < ftpWatchLimit || slices.Contains(watches, dir)) && watcher.Add(dir) == nil {

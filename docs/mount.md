@@ -9,6 +9,10 @@
   For example, `/srv/projects/work` mounts as `\\sshore\work`. Share names use lowercase.
   Concurrent mounts with the same name use the first free name from `work`, `work-2`,
   `work-3`, and so on.
+- Windows hosts accept local paths and UNC paths such as `\\nas\share` and
+  `\\wsl$\Ubuntu\home`. NFS paths exposed by Windows use the same path handling.
+  Access depends on what the remote SSH session can open.
+  Capacity reports, change notifications and atomic replacement depend on the provider.
 - Direct mounts authenticate before opening a picker. After authentication the
   worker can warm the home listing, and can reply with the current and parent
   listings in one startup message. The agent can return the selected root's
