@@ -639,6 +639,9 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			waitForRedraw("o")
 			waitForRedraw("l")
 			send(":pwd\r")
+			wait("\x1b[24;1H", true)
+			wait(root, true)
+			send("y")
 			wait(ansi.SetSystemClipboard(root), true)
 			wait(root+" (copied)", true)
 			send("e")
@@ -679,10 +682,12 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			send("q")
 		})
 		for _, key := range []string{"w", "$"} {
-			browse(dir, func(send func(string), wait terminalWait) {
+			transcript := browse(dir, func(send func(string), wait terminalWait) {
 				send("l")
 				wait("marker ", true)
 				send("j:pwd\r")
+				wait(root, true)
+				send("y")
 				wait(ansi.SetSystemClipboard(root), true)
 				wait(root+" (copied)", true)
 				send(key)
@@ -691,6 +696,9 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 				wait("payload")
 				send("exit\n")
 			})
+			if strings.Count(transcript, ansi.SetSystemClipboard(root)) != 1 {
+				t.Fatal("only y should write the directory to the clipboard")
+			}
 		}
 		browse(dir, func(send func(string), wait terminalWait) {
 			send("l")

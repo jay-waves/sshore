@@ -90,7 +90,7 @@ func readLFCommand(ctx context.Context, out io.Writer, input <-chan KeyInput, de
 }
 
 // All filesystem operands are entry names in the active directory.
-func lfCommand(o LFOptions, out io.Writer, dir, line string) (focus, notice string, err error) {
+func lfCommand(o LFOptions, dir, line string) (focus, notice string, err error) {
 	cmd, arg, _ := strings.Cut(strings.TrimSpace(line), " ")
 	switch cmd {
 	case "":
@@ -99,10 +99,7 @@ func lfCommand(o LFOptions, out io.Writer, dir, line string) (focus, notice stri
 		if arg != "" {
 			return "", "", errors.New("Usage: pwd")
 		}
-		if o.archive != nil {
-			dir = o.archive.displayPath(dir)
-		}
-		return "", dir + " (copied)", copyToClipboard(out, dir)
+		return "", o.displayPath(dir), nil
 	case "mkdir", "mv":
 		if o.archive != nil {
 			return "", "", errors.New("Archive is read-only")

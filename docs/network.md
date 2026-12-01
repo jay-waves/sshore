@@ -107,8 +107,8 @@ machines while preserving each directory and cursor. Space toggles a mark and mo
 the marks. Press `p` to paste marked items into the current directory. A second endpoint enables
 forwarding in the port browser. Use `u` for UDP and `t` for TCP.
 The header shows whether the account on the selected host has administrator privileges.
-In standalone `sshore lf`, press `:` for the command line. `:pwd` copies the current directory
-path. `:mkdir My Folder` creates a directory on the active endpoint. Press `r` to refresh the listing.
+In standalone `sshore lf`, press `:` for the command line. `:pwd` displays the current directory
+path. Press `y` to copy it. `:mkdir My Folder` creates a directory on the active endpoint. Press `r` to refresh the listing.
 Tab completes names from the active directory in `mv` and `mkdir`. Quote names
 containing spaces in `mv`, for example `:mv "old note" "new note"`. Esc cancels the command.
 Ctrl+C exits the browser.

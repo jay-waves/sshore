@@ -33,11 +33,14 @@ func (a *lfArchive) release() {
 		a.closeSource()
 	}
 }
-func (a *lfArchive) displayPath(member string) string {
+func (o LFOptions) displayPath(member string) string {
+	if o.archive == nil {
+		return member
+	}
 	if member == "." {
 		member = ""
 	}
-	return a.name + "!/" + member
+	return o.archive.name + "!/" + member
 }
 
 func (a *lfArchive) readDir(ctx context.Context, dir string) ([]dirlist.Entry, error) {

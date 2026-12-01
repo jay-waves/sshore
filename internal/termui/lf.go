@@ -406,6 +406,16 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 				awaitingG = key == 'g' && !goToTop
 				display.notice = ""
 				switch key {
+				case 'y':
+					if options.browse == nil {
+						continue
+					}
+					path := options.displayPath(current)
+					if err := copyToClipboard(out, path); err != nil {
+						return "", err
+					}
+					validationErr = nil
+					display.notice = path + " (copied)"
 				case 'r':
 					if options.browse == nil {
 						continue
@@ -424,7 +434,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 						return "", err
 					}
 					display.rows = nil
-					focus, notice, e := lfCommand(options, out, current, line)
+					focus, notice, e := lfCommand(options, current, line)
 					validationErr, display.notice = e, notice
 					if e == nil && focus != "" {
 						clear(cache)
@@ -681,9 +691,7 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 		lines = append(lines, ansi.Truncate(header, width-1, "…"))
 	}
 	listingDir := dir
-	if options.archive != nil {
-		dir = options.archive.displayPath(dir)
-	}
+	dir = options.displayPath(dir)
 	if height > 2 {
 		lines = append(lines, ansi.Truncate(CleanText(dir), width-1, "…"))
 	}
@@ -727,7 +735,7 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 			hint += "  Tab Switch"
 		}
 		hint += "  / Search  q Quit"
-		actions = "Space Mark"
+		actions = "Space Mark  y Copy dir"
 		if options.archive != nil {
 			actions += "  o Open"
 		} else {
