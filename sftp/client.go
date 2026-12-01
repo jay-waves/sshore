@@ -39,18 +39,22 @@ type clientConn struct {
 	bufPool *sync.SlicePool[[]byte, byte]
 	pktPool *sync.Pool[sshfx.RawPacket]
 
-	mu       sync.Mutex
-	closed   chan struct{}
-	inflight map[uint32]chan<- result
-	wr       io.WriteCloser
-	err      error
-	admit    RequestAdmission
-	releases map[uint32]func()
+	mu         sync.Mutex
+	closed     chan struct{}
+	inflight   map[uint32]chan<- result
+	wr         io.WriteCloser
+	err        error
+	admit      RequestAdmission
+	releases   map[uint32]func()
+	endMarkers bool
 }
 
 func (c *clientConn) handshake(ctx context.Context, maxPacket uint32) (map[string]string, error) {
 	initPkt := &sshfx.InitPacket{
 		Version: sftpProtocolVersion,
+	}
+	if c.endMarkers {
+		initPkt.Extensions = []*sshfx.ExtensionPair{{Name: endMarkersExtension, Data: "1"}}
 	}
 
 	data, err := initPkt.MarshalBinary()
@@ -398,6 +402,14 @@ func WithDispatchAdmission(admit RequestAdmission) ClientOption {
 	}
 }
 
+// WithEndMarkers offers to receive end markers on DATA and READDIR replies.
+func WithEndMarkers() ClientOption {
+	return func(cl *Client) error {
+		cl.conn.endMarkers = true
+		return nil
+	}
+}
+
 // WithMaxInflight sets the maximum number of inflight packets at one time.
 //
 // It will generate an error if one attempts to set it to a value less than one.
@@ -612,14 +624,6 @@ func (cl *Client) removeHandle(handle string) {
 	cl.handlesMu.Unlock()
 }
 
-func (cl *Client) getNames(ctx context.Context, cancel <-chan struct{}, req sshfx.PacketMarshaller) ([]*sshfx.NameEntry, error) {
-	resp, err := getPacket[*sshfx.NamePacket](ctx, cancel, cl, req)
-	if err != nil {
-		return nil, err
-	}
-	return resp.Entries, nil
-}
-
 func (cl *Client) getPath(ctx context.Context, cancel <-chan struct{}, req sshfx.PacketMarshaller) (string, error) {
 	resp, err := getPacket[*sshfx.PathPseudoPacket](ctx, cancel, cl, req)
 	if err != nil {
@@ -703,6 +707,9 @@ func (cl *Client) recvData(ctx context.Context, reqid uint32, ch chan result, re
 	switch raw.PacketType {
 	case sshfx.PacketTypeData:
 		err := resp.UnmarshalPacketBody(&raw.Data)
+		if err == nil && cl.conn.endMarkers && resp.EndOfFile {
+			err = io.EOF
+		}
 		return len(resp.Data), err
 
 	case sshfx.PacketTypeStatus:
@@ -843,6 +850,7 @@ func newClientPipe(ctx context.Context, rd, stderr io.Reader, wr io.WriteCloser,
 	}
 
 	cl.exts = exts
+	cl.conn.endMarkers = cl.conn.endMarkers && exts[endMarkersExtension] == "1"
 
 	cl.conn.resPool = sync.NewWorkPool[result](cl.maxInflight)
 	cl.conn.bufPool = sync.NewSlicePool[[]byte](cl.maxInflight, int(cl.maxPacket))
@@ -1455,8 +1463,9 @@ type Dir struct {
 	handle handle
 	req    sshfx.ReadDirPacket // save on allocations with a scratch request packet.
 
-	mu      sync.Mutex
-	entries []*sshfx.NameEntry
+	mu        sync.Mutex
+	entries   []*sshfx.NameEntry
+	endOfList bool
 }
 
 // OpenDir opens the named directory for reading.
@@ -1552,20 +1561,23 @@ func (d *Dir) rangedir(ctx context.Context, grow func(int)) iter.Seq2[*sshfx.Nam
 				return
 			}
 
-			entries, err := d.cl.getNames(ctx, closed, &d.req)
+			if d.endOfList {
+				yield(nil, io.EOF)
+				return
+			}
+
+			reply, err := getPacket[*sshfx.NamePacket](ctx, closed, d.cl, &d.req)
 			if err != nil {
-				// No need to loop, SFTP can only return either an error or a result, never both.
 				yield(nil, err)
 				return
 			}
 
-			if len(entries) == 0 {
-				// No need to loop, SFTP can only return either an error or a result, never both.
+			d.endOfList = d.cl.conn.endMarkers && reply.EndOfList
+			if len(reply.Entries) == 0 && !d.endOfList {
 				yield(nil, io.ErrNoProgress)
 				return
 			}
-
-			d.entries = entries
+			d.entries = reply.Entries
 		}
 	}
 }
@@ -2665,8 +2677,7 @@ func (f *File) WriteTo(w io.Writer) (written int64, err error) {
 	// Since we issue them in order, the recv on the channel will be in order.
 	for work := range workCh {
 		n, recvErr := f.cl.recvData(ctx, work.reqid, work.res, &resp)
-		// Because of how SFTP works, it should not be possible to return n > 0 && err != nil.
-		// But we treat it like it could, just to keep consistency with the other Read+Write code.
+		// A reply with an end marker can return data and EOF together.
 
 		n = min(n, chunkSize) // Just in case we received an over-long data packet.
 

@@ -225,6 +225,9 @@ type Server struct {
 
 	Extensions map[string]string
 
+	// EnableEndMarkers allows file and directory end markers when the client opts in.
+	EnableEndMarkers bool
+
 	Debug io.Writer
 
 	wg      sync.WaitGroup
@@ -232,6 +235,7 @@ type Server struct {
 	hijacks map[sshfx.PacketType]wrapHandler
 
 	dataPktPool *sync.Pool[sshfx.DataPacket]
+	endMarkers  bool
 
 	mu       sync.Mutex
 	shutdown chan struct{}
@@ -271,6 +275,15 @@ func (srv *Server) handshake(conn io.ReadWriter, maxPktLen uint32) error {
 
 	verPkt := sshfx.VersionPacket{
 		Version: sftpProtocolVersion,
+	}
+	if srv.EnableEndMarkers {
+		for _, ext := range initPkt.Extensions {
+			if ext.Name == endMarkersExtension && ext.Data == "1" {
+				srv.endMarkers = true
+				verPkt.Extensions = append(verPkt.Extensions, ext)
+				break
+			}
+		}
 	}
 
 	sshfx.RegisterExtendedPacketType[openssh.FSyncExtendedPacket]()
@@ -790,17 +803,16 @@ func (srv *Server) handle(req sshfx.Packet, hint []byte, maxDataLen uint32) (pkt
 		}
 
 		entries, err := dir.ReadDir(maxDataLen)
-		if err != nil {
-			if !errors.Is(err, io.EOF) || len(entries) == 0 {
-				return nil, err
-			}
+		eol := errors.Is(err, io.EOF)
+		if err != nil && (!eol || len(entries) == 0) {
+			return nil, err
 		}
 
 		if len(entries) == 0 {
 			return nil, io.ErrNoProgress
 		}
 
-		return &sshfx.NamePacket{Entries: entries}, nil
+		return &sshfx.NamePacket{Entries: entries, EndOfList: srv.endMarkers && eol}, nil
 
 	case interface{ GetHandle() string }:
 		file, err := srv.FileFromHandle(req.GetHandle())
@@ -817,16 +829,13 @@ func (srv *Server) handle(req sshfx.Packet, hint []byte, maxDataLen uint32) (pkt
 			hint = slices.Grow(hint[:0], int(req.Length))[:req.Length]
 
 			n, err := file.ReadAt(hint, int64(req.Offset))
-			if err != nil {
-				// We cannot return results AND a status like SSH_FX_EOF,
-				// so we return io.EOF only if we didn't read anything at all.
-				if !errors.Is(err, io.EOF) || n == 0 {
-					return nil, err
-				}
+			eof := errors.Is(err, io.EOF)
+			if err != nil && (!eof || n == 0) {
+				return nil, err
 			}
 
 			pkt := srv.dataPktPool.Get()
-			pkt.Data = hint[:n]
+			*pkt = sshfx.DataPacket{Data: hint[:n], EndOfFile: srv.endMarkers && eof}
 
 			return pkt, nil
 

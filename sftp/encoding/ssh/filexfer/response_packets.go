@@ -120,7 +120,8 @@ func (p *HandlePacket) UnmarshalPacketBody(buf *Buffer) (err error) {
 
 // DataPacket defines the SSH_FXP_DATA packet.
 type DataPacket struct {
-	Data []byte
+	Data      []byte
+	EndOfFile bool // Optional trailer, used only after negotiation.
 }
 
 // Type returns the SSH_FXP_xy value associated with this packet type.
@@ -131,7 +132,11 @@ func (p *DataPacket) Type() PacketType {
 // MarshalSize returns the number of bytes that the packet would marshal into.
 func (p *DataPacket) MarshalSize() int {
 	// uint32(length) + uint8(type) + uint32(request-id) + bytes(data)
-	return 4 + 1 + 4 + 4 + len(p.Data)
+	size := 4 + 1 + 4 + 4 + len(p.Data)
+	if p.EndOfFile {
+		size++
+	}
+	return size
 }
 
 // MarshalPacket returns p as a two-part binary encoding of p.
@@ -143,6 +148,11 @@ func (p *DataPacket) MarshalPacket(reqid uint32, b []byte) (header, payload []by
 	}
 
 	buf.StartPacket(PacketTypeData, reqid)
+	if p.EndOfFile {
+		buf.AppendBytes(p.Data)
+		buf.AppendBool(true)
+		return buf.Packet(nil)
+	}
 	buf.AppendUint32(uint32(len(p.Data)))
 
 	return buf.Packet(p.Data)
@@ -162,13 +172,14 @@ func (p *DataPacket) UnmarshalPacketBody(buf *Buffer) (err error) {
 	*p = DataPacket{
 		Data: buf.ConsumeBytesCopy(p.Data),
 	}
-
+	p.EndOfFile = buf.Err == nil && buf.Len() == 1 && buf.ConsumeBool()
 	return buf.Err
 }
 
 // NamePacket defines the SSH_FXP_NAME packet.
 type NamePacket struct {
-	Entries []*NameEntry
+	Entries   []*NameEntry
+	EndOfList bool // Optional trailer, used only after negotiation.
 }
 
 // Type returns the SSH_FXP_xy value associated with this packet type.
@@ -184,7 +195,9 @@ func (p *NamePacket) MarshalSize() int {
 	for _, e := range p.Entries {
 		size += e.MarshalSize()
 	}
-
+	if p.EndOfList {
+		size++
+	}
 	return size
 }
 
@@ -201,7 +214,9 @@ func (p *NamePacket) MarshalPacket(reqid uint32, b []byte) (header, payload []by
 	for _, e := range p.Entries {
 		e.MarshalInto(buf)
 	}
-
+	if p.EndOfList {
+		buf.AppendBool(true)
+	}
 	return buf.Packet(payload)
 }
 
@@ -229,7 +244,7 @@ func (p *NamePacket) UnmarshalPacketBody(buf *Buffer) (err error) {
 
 		p.Entries = append(p.Entries, &e)
 	}
-
+	p.EndOfList = buf.Err == nil && buf.Len() == 1 && buf.ConsumeBool()
 	return buf.Err
 }
 

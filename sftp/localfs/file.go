@@ -2,7 +2,9 @@ package localfs
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"iter"
 	"os"
@@ -113,11 +115,10 @@ func (f *File) ReadDir(maxDataLen uint32) (entries []*sshfx.NameEntry, err error
 
 	for fi, err := range f.rangedir(grow) {
 		if err != nil {
-			if len(entries) != 0 {
-				return entries, nil
+			if errors.Is(err, io.EOF) || len(entries) == 0 {
+				return entries, err
 			}
-
-			return nil, err
+			return entries, nil
 		}
 
 		attrs := fileInfoToAttrs(fi)
