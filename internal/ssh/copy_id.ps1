@@ -29,10 +29,12 @@ try {
         $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($who,'FullControl','Allow'))
     }
     if ($shared) { $acl.SetOwner([Security.Principal.SecurityIdentifier]::new($admins)) }
+    $rights = [Security.AccessControl.FileSystemRights]'Read, Write, ReadPermissions'
+    if ($shared) { $rights = $rights -bor [Security.AccessControl.FileSystemRights]::ChangePermissions }
     $deadline = [DateTime]::UtcNow.AddSeconds(10)
     while ($true) {
         try {
-            $f = [IO.FileStream]::new($path,'OpenOrCreate',[Security.AccessControl.FileSystemRights]'Read, Write, ReadPermissions','None',4096,'None',$acl)
+            $f = [IO.FileStream]::new($path,'OpenOrCreate',$rights,'None',4096,'None',$acl)
             break
         } catch [IO.IOException] {
             if (($_.Exception.HResult -band 65535) -ne 32 -or [DateTime]::UtcNow -ge $deadline) { throw }
@@ -47,6 +49,10 @@ try {
         if ($null -eq $raw.DiscretionaryAcl) { throw "Missing DACL: $path" }
         foreach ($r in $existing.GetAccessRules($true,$true,$sidType)) {
             if ($r.AccessControlType -eq 'Allow' -and $trusted -notcontains $r.IdentityReference.Value) { throw "Check ACL: $path" }
+        }
+        if ($shared -and !$existing.AreAccessRulesProtected) {
+            $existing.SetAccessRuleProtection($true, $true)
+            $f.SetAccessControl($existing)
         }
         $snapshot = [IO.MemoryStream]::new()
         $f.CopyTo($snapshot)

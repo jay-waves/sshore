@@ -13,5 +13,5 @@ func PowerShellCommand(script string) string {
 	for i, unit := range units {
 		binary.LittleEndian.PutUint16(buf[2*i:], unit)
 	}
-	return "powershell.exe -NoProfile -NonInteractive -EncodedCommand " + base64.StdEncoding.EncodeToString(buf)
+	return "powershell.exe -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand " + base64.StdEncoding.EncodeToString(buf)
 }

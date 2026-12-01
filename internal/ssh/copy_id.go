@@ -138,7 +138,8 @@ func CopyID(ctx context.Context, options Options, windowsAdmins bool, selectKey 
 	if windows {
 		// cmd.exe has an 8191-character command limit. Send the script over the
 		// channel before exchanging the key snapshot on the same stdin.
-		command = shell.PowerShellCommand(fmt.Sprintf(`$shared=$%t
+		command = shell.PowerShellCommand(fmt.Sprintf(`$ProgressPreference='SilentlyContinue'
+$shared=$%t
 & ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine()))))`, windowsAdmins))
 	} else if windowsAdmins {
 		return errors.New("--windows-admins requires a Windows OpenSSH server")
@@ -167,6 +168,10 @@ func CopyID(ctx context.Context, options Options, windowsAdmins bool, selectKey 
 	}
 	if _, err := stream.Write(line); err != nil {
 		return fmt.Errorf("install public key on %s: %w", options.Host, err)
+	}
+	// Windows OpenSSH can keep the remote stdin pump alive until channel EOF.
+	if err := stream.CloseWrite(); err != nil {
+		return fmt.Errorf("finish public-key input on %s: %w", options.Host, err)
 	}
 	if _, err := io.Copy(io.Discard, reader); err != nil {
 		return fmt.Errorf("install public key on %s: %w", options.Host, err)

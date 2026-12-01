@@ -151,21 +151,6 @@ Match final all
 			exercise(t, ctx)
 		})
 	}
-	scenario("copy-id preserves existing lines and appends the configured key once", func(t *testing.T, ctx context.Context) {
-		// Authentication uses the fixture's separate bootstrap key file.
-		run(t, ctx, "go", host, "--", "sh", "-c", "mkdir -p ~/.ssh && printf '# prior entry' > ~/.ssh/authorized_keys")
-		for range 2 {
-			run(t, ctx, "copy-id", host)
-		}
-		pub, err := os.ReadFile(filepath.Join(fixture, "identity.pub"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := "# prior entry\n" + strings.Join(strings.Fields(string(pub))[:2], " ") + "\n"
-		if got := run(t, ctx, "go", host, "--", "sh", "-c", "cat ~/.ssh/authorized_keys"); got != want {
-			t.Fatalf("unexpected authorized_keys: %q", got)
-		}
-	})
 	scenario("keygen writes a matching pair and preserves it on retry", func(t *testing.T, ctx context.Context) {
 		target := filepath.Join(t.TempDir(), "id_ed25519")
 		generate := func() ([]byte, error) {
@@ -1650,6 +1635,21 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		remoteCLI(t, ctx, "kill", ref.ShortID)
 		if got := findResource(t, []byte(remoteCLI(t, ctx, "list")), "forward/"+name); got.Identity != "" {
 			t.Fatalf("remote forward still registered: %+v", got)
+		}
+	})
+	scenario("copy-id preserves existing lines and appends the configured key once", func(t *testing.T, ctx context.Context) {
+		// Authentication uses the fixture's separate bootstrap key file.
+		run(t, ctx, "go", host, "--", "sh", "-c", "mkdir -p ~/.ssh && printf '# prior entry' > ~/.ssh/authorized_keys")
+		for range 2 {
+			run(t, ctx, "copy-id", host)
+		}
+		pub, err := os.ReadFile(filepath.Join(fixture, "identity.pub"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "# prior entry\n" + strings.Join(strings.Fields(string(pub))[:2], " ") + "\n"
+		if got := run(t, ctx, "go", host, "--", "sh", "-c", "cat ~/.ssh/authorized_keys"); got != want {
+			t.Fatalf("unexpected authorized_keys: %q", got)
 		}
 	})
 	mount := func(t *testing.T, ctx context.Context, source string, options ...string) string {
