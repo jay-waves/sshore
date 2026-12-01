@@ -34,10 +34,21 @@ mode 6 in `policy.go` in the corpus bundle below. Output remains ordinary Snappy
 
 ## PTY is a separate experiment
 
-The best candidate tested used independent Snappy blocks from 32 bytes up, requiring at
+The initial Linux experiment used independent Snappy blocks from 32 bytes up, requiring at
 least 8 bytes net savings after a 4-byte escape header. Short literal output was sent
-immediately. Eight of 14 Linux PTY workloads saved encrypted SSH bytes; two binary workloads
+immediately. Eight of 14 Linux PTY workloads saved encrypted SSH bytes. Two binary workloads
 grew about 0.3%. These thresholds and escape framing apply only to the PTY experiment.
+
+On Windows 11, a native ConPTY sent 71 KiB bursts over OpenSSH. The S2 fast encoder tried
+output reads of at least 256 B, kept the 8 B net savings rule and forwarded smaller writes
+immediately. At a 10 Mbit/s output cap, median log completion fell from 75.1 to 32.6 ms.
+Key-echo p95 during output fell from 61.8 to 21.7 ms. Random Base64 took 74.9 ms raw and
+75.1 ms with S2. Four crossover rounds per condition verified the decoded PTY bytes.
+
+Across 42 Linux captures, a 256 B cutoff tried 4,027 blocks and saved 2.03% of stream
+bytes. At 1 KiB it tried 499 and saved 0.71%. Use 256 B as a starting point on output
+already available. Keep input immediate. Shipping this experimental framing would require
+peer negotiation on the PTY stream.
 
 ## Native validation and next run
 
@@ -53,7 +64,7 @@ tests/integration/ssh_docker.sh '^TestOpenSSH$/(^mount|^kill_validates_the_list|
 The first sender hook compiled in a disposable checkout. The Windows transfer harness below
 extends it to handle end-marked SFTP DATA, which can carry the payload inside the header.
 It uses per-handle history for reads and writes and checks the reconstructed file bytes.
-Native Windows client mounts require WinFsp. ConPTY compression also awaits Windows validation.
+Native Windows client mounts require WinFsp.
 
 ## Windows 11 transfer results
 
@@ -179,6 +190,7 @@ results and reproduction notes; some corpus replays require matching system file
 | --- | --- |
 | Windows transfer sources, samples, raw timings and hashes | `mount-win11-IuGVIykY/windows-transfer.zip` |
 | Linux PTY captures, SSH replay and latency | `pty-compression-IONqlWEg/pty-experiment.zip` |
+| Windows ConPTY key echo under load and S2 replay | `pty-large-laHp90Wi/experiment.zip` |
 | Expanded mount corpus and per-file results | `mount-corpora-3HmwhvSk/mount-corpus-results.zip` |
 | Rule, MLP, SSH throughput and framing control | `mount-context-tTMeVdP0/context-experiment.zip` |
 | Byte-cost regression and weights | `mount-bytecost-esvFsPCM/mount-bytecost.zip` |
