@@ -44,6 +44,8 @@ type clientConn struct {
 	inflight map[uint32]chan<- result
 	wr       io.WriteCloser
 	err      error
+	admit    RequestAdmission
+	releases map[uint32]func()
 }
 
 func (c *clientConn) handshake(ctx context.Context, maxPacket uint32) (map[string]string, error) {
@@ -108,11 +110,15 @@ func (c *clientConn) handshake(ctx context.Context, maxPacket uint32) (map[strin
 
 func (c *clientConn) getChan(reqid uint32) (chan<- result, bool) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	ch, loaded := c.inflight[reqid]
 	delete(c.inflight, reqid)
+	release := c.releases[reqid]
+	delete(c.releases, reqid)
+	c.mu.Unlock()
 
+	if release != nil {
+		release()
+	}
 	return ch, loaded
 }
 
@@ -159,7 +165,8 @@ func (c *clientConn) disconnect(err error) {
 	c.resPool.Close() // close and wait for inflight calls to end
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	releases := c.releases
+	c.releases = nil
 
 	bcastRes := result{
 		err: sshfx.StatusConnectionLost,
@@ -172,6 +179,11 @@ func (c *clientConn) disconnect(err error) {
 		// we have hijacked this chan,
 		// and this guarantees always-only-once sending.
 		c.inflight[reqid] = make(chan<- result, 1)
+	}
+	c.mu.Unlock()
+
+	for _, release := range releases {
+		release()
 	}
 }
 
@@ -216,6 +228,22 @@ func (c *clientConn) recvLoop(maxPacket uint32) error {
 // then dispatch will return an [fs.ErrClosed] error.
 func (c *clientConn) dispatch(cancel <-chan struct{}, req sshfx.PacketMarshaller) (uint32, chan result, error) {
 	reqid := c.reqid.Add(1)
+	var release func()
+	if c.admit != nil {
+		sent, done, err := c.admit(c.closed, cancel, req)
+		if err != nil {
+			return reqid, nil, err
+		}
+		release = done
+		if sent != nil {
+			defer sent()
+		}
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
+	}
 
 	header, payload, err := req.MarshalPacket(reqid, c.bufPool.Get())
 	if err != nil {
@@ -248,15 +276,22 @@ func (c *clientConn) dispatch(cancel <-chan struct{}, req sshfx.PacketMarshaller
 	default:
 	}
 
-	if _, err := c.wr.Write(header); err != nil {
-		c.resPool.Put(ch)
-		return reqid, nil, fmt.Errorf("%w: write packet header: %v", sshfx.StatusConnectionLost, err)
-	}
-
-	if len(payload) != 0 {
-		if _, err := c.wr.Write(payload); err != nil {
+	if writer, ok := c.wr.(sshfx.PacketWriter); ok {
+		if err := writer.WriteSFTPPacket(header, payload); err != nil {
 			c.resPool.Put(ch)
-			return reqid, nil, fmt.Errorf("%w: write packet payload: %v", sshfx.StatusConnectionLost, err)
+			return reqid, nil, fmt.Errorf("%w: write packet: %v", sshfx.StatusConnectionLost, err)
+		}
+	} else {
+		if _, err := c.wr.Write(header); err != nil {
+			c.resPool.Put(ch)
+			return reqid, nil, fmt.Errorf("%w: write packet header: %v", sshfx.StatusConnectionLost, err)
+		}
+
+		if len(payload) != 0 {
+			if _, err := c.wr.Write(payload); err != nil {
+				c.resPool.Put(ch)
+				return reqid, nil, fmt.Errorf("%w: write packet payload: %v", sshfx.StatusConnectionLost, err)
+			}
 		}
 	}
 
@@ -264,6 +299,13 @@ func (c *clientConn) dispatch(cancel <-chan struct{}, req sshfx.PacketMarshaller
 		c.inflight = make(map[uint32]chan<- result)
 	}
 	c.inflight[reqid] = ch
+	if release != nil {
+		if c.releases == nil {
+			c.releases = make(map[uint32]func())
+		}
+		c.releases[reqid] = release
+		release = nil
+	}
 
 	return reqid, ch, nil
 }
@@ -340,6 +382,21 @@ func (c *clientConn) send(ctx context.Context, cancel <-chan struct{}, req sshfx
 
 // ClientOption specifies an optional that can be set on a client.
 type ClientOption func(*Client) error
+
+// RequestAdmission runs before a request takes a result slot or the send lock.
+// It may wait for capacity until closed (connection) or cancel (request) is
+// signaled. After admission, sent releases the writer reservation once the
+// send attempt finishes. release frees the in-flight reservation on reply,
+// send failure or disconnect. Either callback may be nil.
+type RequestAdmission func(closed, cancel <-chan struct{}, req sshfx.PacketMarshaller) (sent, release func(), err error)
+
+// WithDispatchAdmission installs an optional request scheduler.
+func WithDispatchAdmission(admit RequestAdmission) ClientOption {
+	return func(cl *Client) error {
+		cl.conn.admit = admit
+		return nil
+	}
+}
 
 // WithMaxInflight sets the maximum number of inflight packets at one time.
 //

@@ -9,6 +9,18 @@ import (
 // smallBufferSize is an initial allocation minimal capacity.
 const smallBufferSize = 64
 
+// PacketWriter writes the header (including the length field) and payload of
+// one packet in order. Its slices are borrowed and must not be retained.
+type PacketWriter interface {
+	WriteSFTPPacket(header, payload []byte) error
+}
+
+// PacketFilter inspects or replaces a received packet. The slice begins at
+// the packet type, after the validated length field, and must not be retained.
+type PacketFilter interface {
+	FilterSFTPPacket(packet []byte) ([]byte, error)
+}
+
 // RawPacket implements the general packet format from draft-ietf-secsh-filexfer-02
 //
 // RawPacket is intended for use in clients receiving responses,
@@ -180,6 +192,10 @@ func readPacket(r io.Reader, b []byte, maxPacketLength uint32) ([]byte, error) {
 		return b, fmt.Errorf("error reading packet body: %d of %d: %w", n, length, err)
 	}
 
+	// The reader can inspect the decoder's buffer without copying the frame.
+	if filter, ok := r.(PacketFilter); ok {
+		return filter.FilterSFTPPacket(b)
+	}
 	return b, nil
 }
 
