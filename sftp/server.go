@@ -228,6 +228,9 @@ type Server struct {
 	// EnableEndMarkers allows file and directory end markers when the client opts in.
 	EnableEndMarkers bool
 
+	// EnableRealPathStat allows the client to resolve and stat a path in one request.
+	EnableRealPathStat bool
+
 	Debug io.Writer
 
 	wg      sync.WaitGroup
@@ -275,6 +278,9 @@ func (srv *Server) handshake(conn io.ReadWriter, maxPktLen uint32) error {
 
 	verPkt := sshfx.VersionPacket{
 		Version: sftpProtocolVersion,
+	}
+	if srv.EnableRealPathStat {
+		verPkt.Extensions = append(verPkt.Extensions, realPathStatExtensionPair())
 	}
 	if srv.EnableEndMarkers {
 		for _, ext := range initPkt.Extensions {
@@ -679,6 +685,9 @@ func (srv *Server) handle(req sshfx.Packet, hint []byte, maxDataLen uint32) (pkt
 		}, nil
 
 	case *sshfx.ExtendedPacket:
+		if srv.EnableRealPathStat && req.ExtendedRequest == realPathStatExtension {
+			return get(srv, req, srv.realPathWithStat)
+		}
 		// specially: falling out of this switch statement returns an SSH_FX_OP_UNSUPPORTED response.
 		switch req := req.Data.(type) {
 		case *openssh.POSIXRenameExtendedPacket:
