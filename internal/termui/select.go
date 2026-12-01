@@ -56,18 +56,13 @@ func (c *LocalConsole) close() error {
 func (c *LocalConsole) Browse(ctx context.Context, options LFOptions, transfers bool) (BrowseSelection, error) {
 	var selection BrowseSelection
 	options.console, options.browse, options.browseTransfers = c, &selection, transfers
-	_, err := pickLF(ctx, options, false, nil)
+	_, err := PickLF(ctx, options)
 	return selection, err
 }
 
 func (c *LocalConsole) PickLF(ctx context.Context, options LFOptions) (string, error) {
 	options.console = c
 	return PickLF(ctx, options)
-}
-
-func (c *LocalConsole) PickLFFiles(ctx context.Context, options LFOptions, validate func([]string) error) ([]string, error) {
-	options.console = c
-	return PickLFFiles(ctx, options, validate)
 }
 
 // NewLocalInput obtains a local terminal after clearing application input modes.

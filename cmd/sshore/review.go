@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -40,7 +39,7 @@ type approvedOperation struct {
 	files   []fileCopy
 }
 
-func selectApprovedOperation(console *termui.LocalConsole, input *termui.Input, request requestRecord) (approvedOperation, error) {
+func selectApprovedOperation(input *termui.Input, request requestRecord) (approvedOperation, error) {
 	var selected approvedOperation
 	var err error
 	if request.Operations[0].Kind != "forward" || len(request.Operations) > 1 {
@@ -52,21 +51,14 @@ func selectApprovedOperation(console *termui.LocalConsole, input *termui.Input, 
 	switch request.Operations[0].Kind {
 	case "mount", "forward":
 		for _, op := range request.Operations {
-			config, err := selectApprovedResource(console, input, &request, op)
+			config, err := selectApprovedResource(input, &request, op)
 			if err != nil {
 				return selected, err
 			}
 			selected.configs = append(selected.configs, config)
 		}
 	default:
-		if request.Operations[0].LF {
-			if err := input.Close(); err != nil {
-				return selected, err
-			}
-			selected.files, err = pickApprovedUpload(console, request)
-		} else {
-			selected.files, err = selectApprovedFiles(input, request)
-		}
+		selected.files, err = selectApprovedFiles(input, request)
 	}
 	return selected, err
 }
@@ -88,7 +80,7 @@ func executeLocalApproval(request requestRecord, source options) error {
 			return err
 		}
 		termui.WriteConsoleBody(os.Stdout, approvalDescription(request))
-		selection, err = selectApprovedOperation(console, input, request)
+		selection, err = selectApprovedOperation(input, request)
 		// Release stdin before the SSH broker reads credentials in this console.
 		err = errors.Join(err, input.Close())
 		if err != nil {
@@ -170,7 +162,7 @@ func prepareApprovalDirectory(r *requestRecord) error {
 	return nil
 }
 
-func selectApprovedResource(console *termui.LocalConsole, input *termui.Input, r *requestRecord, op operation) (resourceConfig, error) {
+func selectApprovedResource(input *termui.Input, r *requestRecord, op operation) (resourceConfig, error) {
 	if op.Kind == "mount" {
 		hint, err := approvalPathHint(op.LocalHint)
 		if err != nil {
@@ -179,18 +171,7 @@ func selectApprovedResource(console *termui.LocalConsole, input *termui.Input, r
 		if err := mountfs.CheckPlatform(); err != nil {
 			return resourceConfig{}, err
 		}
-		var mountpoint string
-		if op.LF {
-			if err := input.Close(); err != nil {
-				return resourceConfig{}, err
-			}
-			mountpoint, err = pickLocalMountpoint(context.Background(), console, r.Directory)
-			if errors.Is(err, context.Canceled) {
-				err = fmt.Errorf("approval cancelled: %w", err)
-			}
-		} else {
-			mountpoint, err = readMountApprovalPath(input, hint)
-		}
+		mountpoint, err := readMountApprovalPath(input, hint)
 		if err != nil {
 			return resourceConfig{}, err
 		}

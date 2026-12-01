@@ -14,9 +14,7 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 
-	"github.com/jay-waves/sshore/internal/files/dirlist"
 	deployment "github.com/jay-waves/sshore/internal/release/remote"
 	transportio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
@@ -33,10 +31,7 @@ type resourceRecord struct {
 
 type resourceStartup struct {
 	resourceRecord
-	Error   string            `json:"error,omitempty"`
-	Browse  bool              `json:"browse,omitempty"`
-	Home    string            `json:"home,omitempty"`
-	Listing *mountPathListing `json:"listing,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 type resourceConfig struct {
@@ -393,88 +388,6 @@ func launchResourceBackground(config resourceConfig, directory string) (resource
 	var startup resourceStartup
 	if e = json.UnmarshalDecode(dec, &startup); e != nil {
 		return resourceRecord{}, fmt.Errorf("resource startup failed: %w", e)
-	}
-	if startup.Browse {
-		if config.Mount == nil {
-			return resourceRecord{}, fmt.Errorf("unexpected mount selection")
-		}
-		browseCtx, stopBrowse := context.WithCancelCause(context.Background())
-		defer stopBrowse(nil)
-		replies := make(chan resourceStartup, 1)
-		go func() {
-			for {
-				var reply resourceStartup
-				if err := json.UnmarshalDecode(dec, &reply); err != nil {
-					stopBrowse(err)
-					return
-				}
-				if reply.Error != "" {
-					stopBrowse(errors.New(reply.Error))
-					return
-				}
-				select {
-				case replies <- reply:
-				case <-browseCtx.Done():
-					return
-				}
-				if reply.Listing == nil {
-					return
-				}
-			}
-		}()
-		var requestMu sync.Mutex
-		read := func(ctx context.Context, name, parent string) ([]dirlist.Entry, error, []dirlist.Entry, error) {
-			requestMu.Lock()
-			defer requestMu.Unlock()
-			if err := ctx.Err(); err != nil {
-				return nil, err, nil, err
-			}
-			if err := json.MarshalEncode(enc, mountPathRequest{Directory: &name, Parent: parent}); err != nil {
-				return nil, err, nil, err
-			}
-			select {
-			case reply := <-replies:
-				if reply.Listing == nil {
-					err := errors.New("mount startup ended before replying to the directory request")
-					stopBrowse(err)
-					return nil, err, nil, err
-				}
-				if err := ctx.Err(); err != nil {
-					return nil, err, nil, err
-				}
-				listing := reply.Listing
-				return listing.Entries, listingError(listing.Error), listing.ParentEntries, listingError(listing.ParentError)
-			case <-browseCtx.Done():
-				err := context.Cause(browseCtx)
-				return nil, err, nil, err
-			}
-		}
-		var remote, local string
-		err := termui.RunLocalConsole(func(console *termui.LocalConsole) error {
-			var err error
-			remote, local, err = config.Mount.selectMountPaths(browseCtx, console, startup.Home, read)
-			return err
-		})
-		if err != nil {
-			if cause := context.Cause(browseCtx); cause != nil {
-				return resourceRecord{}, cause
-			}
-			return resourceRecord{}, err
-		}
-		requestMu.Lock()
-		err = json.MarshalEncode(enc, mountPathRequest{Remote: remote, Local: local})
-		requestMu.Unlock()
-		if err != nil {
-			return resourceRecord{}, err
-		}
-		select {
-		case startup = <-replies:
-			if startup.Listing != nil {
-				return resourceRecord{}, fmt.Errorf("unexpected directory listing after mount selection")
-			}
-		case <-browseCtx.Done():
-			return resourceRecord{}, context.Cause(browseCtx)
-		}
 	}
 	if startup.Error != "" {
 		return resourceRecord{}, fmt.Errorf("%s", startup.Error)

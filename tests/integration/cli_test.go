@@ -79,10 +79,9 @@ func TestCLI(t *testing.T) {
 		{"reverse forward batch requires distinct source ports", []string{"fwd", "100", ":0100", "work:"}, 2, "duplicate source port"},
 		{"forward batch requires a single source host", []string{"fwd", "work:100", "other:200", ":"}, 2, "must be on the same machine"},
 		{"forward batch validates every source before startup", []string{"fwd", "work:100", "work:70000", ":"}, 2, "port must be an integer"},
-		{"LF copy requires a terminal before dialing", []string{"copy", "--lf", ":", "work:"}, 2, "file selection requires an interactive terminal"},
-		{"LF mount requires a terminal before dialing", []string{"mount", "--lf", "work:", ":"}, 2, "file selection requires an interactive terminal"},
-		{"LF mount browses an omitted mountpoint", []string{"mount", "--lf", "work:~"}, 2, "file selection requires an interactive terminal"},
-		{"noninteractive mount requires a destination", []string{"mount", "work:~"}, 2, "mount requires a destination"},
+		{"copy rejects the retired picker flag before dialing", []string{"cp", "--lf", ":", "work:"}, 2, "unsupported option"},
+		{"mount rejects the retired picker flag before dialing", []string{"mount", "--lf", "work:", ":"}, 2, "unsupported option"},
+		{"mount requires a destination", []string{"mount", "work:~"}, 2, "not enough arguments"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "state")

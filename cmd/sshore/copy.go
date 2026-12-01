@@ -20,12 +20,6 @@ import (
 
 func executeCopyCommand(o copyOptions) (int, error) {
 	var err error
-	interactive := o.target.pick || o.sources[0].pick
-	if interactive {
-		if err := requireFileSelectionTerminal(); err != nil {
-			return 2, err
-		}
-	}
 	if o.upload {
 		for i := range o.sources {
 			o.sources[i].path, err = sys.ExpandHome(o.sources[i].path)
@@ -59,21 +53,10 @@ func executeCopyCommand(o copyOptions) (int, error) {
 		if o.sources[0].stream || o.target.stream {
 			return executeStreamCopy(client, o, os.Stdin, os.Stdout)
 		}
-		var picked []fileCopy
-		if interactive {
-			if err := termui.RunLocalConsole(func(console *termui.LocalConsole) error {
-				var err error
-				picked, err = pickCopyPaths(ctx, console, client, remoteHome, &o)
-				return err
-			}); err != nil {
-				closeCopyBatch(picked)
-				return err
-			}
-		}
 		if o.recursive {
 			return executeRecursiveCopy(ctx, client, o, false)
 		}
-		return executeCopy(ctx, client, o, picked)
+		return executeCopy(ctx, client, o)
 	})
 	if err != nil {
 		return 1, err
@@ -81,78 +64,6 @@ func executeCopyCommand(o copyOptions) (int, error) {
 	return 0, nil
 }
 
-func pickCopyPaths(ctx context.Context, console *termui.LocalConsole, client *copyfs.Client, home string, o *copyOptions) ([]fileCopy, error) {
-	remote := func(title string, dir bool) termui.LFOptions {
-		return sftpFileSelection(home, title, o.host, dir, client.ReadDir)
-	}
-	var picked []fileCopy
-	if o.sources[0].pick {
-		picker := remote("Choose files to download", false)
-		stat := client.Lstat
-		if o.upload {
-			picker = termui.LocalFileSelection("", "Choose files to upload", false)
-			stat = os.Lstat
-		}
-		picker.ChooseDirectories = true
-		validate := func(names []string) error {
-			if !o.recursive && len(names) == 1 {
-				info, err := stat(names[0])
-				if err != nil {
-					return err
-				}
-				o.recursive = info.IsDir()
-			}
-			if o.upload && !o.recursive {
-				batch := make([]fileCopy, len(names))
-				for i, name := range names {
-					source, err := copyfs.OpenSource(name)
-					if err != nil {
-						closeCopyBatch(batch)
-						return fmt.Errorf("open %s: %w", filepath.Base(name), err)
-					}
-					batch[i].opened = source
-				}
-				picked = batch
-			}
-			return nil
-		}
-		names, err := console.PickLFFiles(ctx, picker, validate)
-		if err != nil {
-			return picked, err
-		}
-		o.sources = make([]copyEndpoint, len(names))
-		for i, name := range names {
-			o.sources[i].path = name
-		}
-	}
-	if o.target.pick {
-		picker := termui.LocalFileSelection("", "Choose download destination", true)
-		if o.upload {
-			picker = remote("Choose upload destination", true)
-		} else {
-			picker.Manual = !o.recursive && len(o.sources) == 1
-		}
-		var err error
-		o.target.path, err = console.PickLF(ctx, picker)
-		if errors.Is(err, termui.ErrLFManual) {
-			input, inputErr := newLocalInput()
-			if inputErr != nil {
-				return picked, inputErr
-			}
-			o.target.path, err = readCopyPath(input, "Save as: ", func(p string) (string, error) {
-				return copyfs.DownloadDestination(p, path.Base(o.sources[0].path))
-			})
-			err = errors.Join(err, input.Close())
-			o.target.pick = false
-		}
-		if err != nil {
-			return picked, err
-		}
-	}
-	return picked, nil
-}
-
-// Direct copy and file browsing share the same version-checked SFTP session.
 func withRemoteFiles(ctx context.Context, host string, ssh []string, run func(*copyfs.Client, string) error) error {
 	stream, err := startHostService(ctx, host, ssh, "cp-agent")
 	if err != nil {
@@ -227,42 +138,6 @@ func (f fileCopy) transfer(ctx context.Context, client *copyfs.Client, name stri
 	})
 }
 
-func prepareRemoteCopy(kind string, paths []string, hint string, recursive, browse bool) ([]operation, error) {
-	if kind == "download" && paths[0] == "" {
-		if browse {
-			if err := requireFileSelectionTerminal(); err != nil {
-				return nil, err
-			}
-			picker := termui.LocalFileSelection("", "Choose files to send to origin", false)
-			picker.ChooseDirectories = true
-			var ops []operation
-			err := termui.RunLocalConsole(func(console *termui.LocalConsole) error {
-				_, err := console.PickLFFiles(context.Background(), picker, func(names []string) error {
-					tree := recursive
-					if len(names) == 1 {
-						info, err := os.Lstat(names[0])
-						if err != nil {
-							return err
-						}
-						tree = tree || info.IsDir()
-					}
-					var err error
-					ops, err = prepareFileRequest(kind, names, hint, tree)
-					return err
-				})
-				return err
-			})
-			return ops, err
-		}
-		paths[0] = "."
-	}
-	ops, err := prepareFileRequest(kind, paths, hint, recursive)
-	if err == nil && kind == "upload" && browse && hint == "" {
-		ops[0].LF = true
-	}
-	return ops, err
-}
-
 func prepareFileRequest(kind string, paths []string, hint string, recursive bool) ([]operation, error) {
 	if len(paths) > maxRequestItems {
 		return nil, usage("at most %d files per copy", maxRequestItems)
@@ -327,10 +202,8 @@ func executeStreamCopy(client *copyfs.Client, o copyOptions, input io.Reader, ou
 	})
 }
 
-func executeCopy(ctx context.Context, client *copyfs.Client, o copyOptions, items []fileCopy) error {
-	if items == nil {
-		items = make([]fileCopy, len(o.sources))
-	}
+func executeCopy(ctx context.Context, client *copyfs.Client, o copyOptions) error {
+	items := make([]fileCopy, len(o.sources))
 	defer closeCopyBatch(items)
 	if err := prepareCopyBatch(client, o, items); err != nil {
 		return err
@@ -360,7 +233,7 @@ func (o copyOptions) destinationIsDir(name string, stat func(string) (os.FileInf
 		return false, err
 	}
 	dir := err == nil && info.IsDir()
-	if !dir && (len(o.sources) > 1 || o.target.pick) {
+	if !dir && len(o.sources) > 1 {
 		return false, fmt.Errorf("copy requires a destination directory")
 	}
 	return dir, nil
@@ -386,12 +259,9 @@ func prepareCopyBatch(client *copyfs.Client, o copyOptions, items []fileCopy) er
 		item.source = source.path
 		var name string
 		if o.upload {
-			if item.opened == nil {
-				f, err := copyfs.OpenSource(source.path)
-				if err != nil {
-					return err
-				}
-				item.opened = f
+			item.opened, err = copyfs.OpenSource(source.path)
+			if err != nil {
+				return err
 			}
 			name = item.opened.Name()
 		} else {

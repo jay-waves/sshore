@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"path"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,7 +18,7 @@ func TestLFShowsHostBeforePathAndHighlightsCurrentEntry(t *testing.T) {
 	var out strings.Builder
 	panes := [3]lfPane{{}, {entries: []dirlist.Entry{{Name: "src", IsDir: true}}}, {}}
 	var display lfScreen
-	if err := display.draw(&out, LFOptions{Host: "work", Title: "Open"}, "/project", panes, -1, 0, 14, 5, nil, true, false, nil, ""); err != nil {
+	if err := display.draw(&out, LFOptions{Host: "work", Title: "Open"}, "/project", panes, -1, 0, 14, 5, nil, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	header := display.rows
@@ -43,7 +42,7 @@ func TestLFRepaintsOnlyChangedRowsWithinTheViewport(t *testing.T) {
 	draw := func(selected int) string {
 		t.Helper()
 		out.Reset()
-		if err := display.draw(&out, LFOptions{Title: "Choose file"}, "/", panes, -1, selected, 80, 7, nil, false, false, nil, ""); err != nil {
+		if err := display.draw(&out, LFOptions{Title: "Choose file"}, "/", panes, -1, selected, 80, 7, nil, false, ""); err != nil {
 			t.Fatal(err)
 		}
 		return out.String()
@@ -219,10 +218,6 @@ func TestLFCancelDoesNotChooseAFolder(t *testing.T) {
 					close(stopped)
 					return nil, ctx.Err()
 				},
-				Validate: func(dir string) error {
-					t.Errorf("cancel validated %q", dir)
-					return nil
-				},
 			})
 			if selected != "" || !errors.Is(err, context.Canceled) {
 				t.Fatalf("selected %q, error %v", selected, err)
@@ -271,39 +266,6 @@ func TestLFArrowsReturnFocusToTheDirectoryJustLeft(t *testing.T) {
 	})
 	if err != nil || selected != "/second" {
 		t.Fatalf("navigation step %d, selected %q, error %v", step, selected, err)
-	}
-}
-
-func TestLFMarksFilesAcrossDirectories(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	input := make(chan KeyInput, 1)
-	step := 0
-	selected, err := PickLFFiles(ctx, LFOptions{
-		Dir: "/", Input: input,
-		Join: func(dir, name string) string { return path.Join(dir, name) }, Parent: path.Dir,
-		ReadDir: func(_ context.Context, dir string) ([]dirlist.Entry, error) {
-			if dir == "/" {
-				return []dirlist.Entry{{Name: "sub", IsDir: true}, {Name: "a"}, {Name: "b"}}, nil
-			}
-			return []dirlist.Entry{{Name: "c"}}, nil
-		},
-		Output: lfTestOutput(func(frame string) {
-			switch {
-			case step == 0 && strings.Contains(frame, "\x1b[7msub/"):
-				step++
-				input <- KeyInput{Data: []byte("j  ")}
-			case step == 1 && strings.Contains(ansi.Strip(frame), "▌ a ") && strings.Contains(ansi.Strip(frame), "▌ b ") && strings.Contains(frame, "2 files marked  Enter Continue"):
-				step++
-				input <- KeyInput{Data: []byte("kkl")}
-			case step == 2 && strings.Contains(frame, "\x1b[7mc"):
-				step++
-				input <- KeyInput{Data: []byte(" \r")}
-			}
-		}),
-	}, nil)
-	if err != nil || !slices.Equal(selected, []string{"/a", "/b", "/sub/c"}) {
-		t.Fatalf("selected %q, error %v", selected, err)
 	}
 }
 
@@ -397,35 +359,5 @@ func TestLFPasteStaysSearchText(t *testing.T) {
 	})
 	if err != nil || selected != "/报告.txt" || step != 3 {
 		t.Fatalf("step %d, selected %q, error %v", step, selected, err)
-	}
-}
-
-func TestLFEscapeClearsMarksAndQQuits(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	input := make(chan KeyInput, 1)
-	step := 0
-	_, err := PickLFFiles(ctx, LFOptions{
-		Dir: "/", Input: input,
-		Join: func(dir, name string) string { return path.Join(dir, name) }, Parent: path.Dir,
-		ReadDir: func(context.Context, string) ([]dirlist.Entry, error) {
-			return []dirlist.Entry{{Name: "file.txt"}}, nil
-		},
-		Output: lfTestOutput(func(frame string) {
-			switch {
-			case step == 0 && strings.Contains(frame, "\x1b[7mfile.txt"):
-				step++
-				input <- KeyInput{Data: []byte(" ")}
-			case step == 1 && strings.Contains(frame, "1 file marked"):
-				step++
-				input <- KeyInput{Data: []byte("\x1b")}
-			case step == 2 && strings.Contains(frame, "Enter Choose file"):
-				step++
-				input <- KeyInput{Data: []byte("\x1bq")}
-			}
-		}),
-	}, nil)
-	if step != 3 || !errors.Is(err, context.Canceled) {
-		t.Fatalf("step %d, error %v", step, err)
 	}
 }

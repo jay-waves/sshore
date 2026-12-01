@@ -58,23 +58,21 @@ type BrowseSelection struct {
 
 // LFOptions supplies path operations and directory listings for a picker.
 type LFOptions struct {
-	Dir               string
-	Directory         bool
-	ReadDir           func(context.Context, string) ([]dirlist.Entry, error)
-	ReadPair          func(ctx context.Context, current, parent string) (currentEntries []dirlist.Entry, currentErr error, parentEntries []dirlist.Entry, parentErr error)
-	Join              func(string, string) string
-	Parent            func(string) string
-	Title             string
-	Host              string
-	ChooseDirectories bool
-	Manual            bool
-	LocalFiles        bool // The listed paths belong to this process's filesystem.
-	browse            *BrowseSelection
-	browseTransfers   bool
-	Validate          func(string) error
-	Input             <-chan KeyInput
-	Output            io.Writer
-	console           *LocalConsole
+	Dir             string
+	Directory       bool
+	ReadDir         func(context.Context, string) ([]dirlist.Entry, error)
+	ReadPair        func(ctx context.Context, current, parent string) (currentEntries []dirlist.Entry, currentErr error, parentEntries []dirlist.Entry, parentErr error)
+	Join            func(string, string) string
+	Parent          func(string) string
+	Title           string
+	Host            string
+	Manual          bool
+	LocalFiles      bool // The listed paths belong to this process's filesystem.
+	browse          *BrowseSelection
+	browseTransfers bool
+	Input           <-chan KeyInput
+	Output          io.Writer
+	console         *LocalConsole
 }
 
 type lfResult struct {
@@ -96,28 +94,12 @@ type lfPane struct {
 
 // PickLF presents parent, current and child directory lists. q and Ctrl-C
 // return context.Canceled. ReadDir must honor its context for prompt cleanup.
-func PickLF(ctx context.Context, options LFOptions) (string, error) {
-	paths, err := pickLF(ctx, options, false, nil)
-	if len(paths) == 0 {
-		return "", err
-	}
-	return paths[0], err
-}
-
-// PickLFFiles adds Space selection for a batch of files.
-func PickLFFiles(ctx context.Context, options LFOptions, validate func([]string) error) ([]string, error) {
-	if options.Directory {
-		return nil, errors.New("file multiselect requires a file picker")
-	}
-	return pickLF(ctx, options, true, validate)
-}
-
-func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles func([]string) error) (selected []string, err error) {
+func PickLF(ctx context.Context, options LFOptions) (selected string, err error) {
 	if options.ReadDir == nil || options.Join == nil || options.Parent == nil || options.Dir == "" {
-		return nil, errors.New("picker requires a directory, path operations and a directory reader")
+		return "", errors.New("picker requires a directory, path operations and a directory reader")
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return "", err
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -127,7 +109,7 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 	var stopTerminal func() error
 	if input != nil {
 		if options.Output == nil {
-			return nil, errors.New("embedded picker requires an output writer")
+			return "", errors.New("embedded picker requires an output writer")
 		}
 		out = options.Output
 		defer func() {
@@ -135,11 +117,11 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 			err = errors.Join(err, e)
 		}()
 		if _, err := fmt.Fprint(out, "\x1b[?2004h"); err != nil {
-			return nil, err
+			return "", err
 		}
 	} else {
 		if options.console == nil {
-			return nil, errors.New("picker requires a local console or an input stream")
+			return "", errors.New("picker requires a local console or an input stream")
 		}
 		startTerminal = func() error {
 			terminal, err := openPickerTerminal(ctx)
@@ -151,7 +133,7 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 			return nil
 		}
 		if err := startTerminal(); err != nil {
-			return nil, err
+			return "", err
 		}
 		defer func() {
 			if stopTerminal != nil {
@@ -159,26 +141,12 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 			}
 		}()
 	}
-	validateSelection := func(names []string) error {
-		if options.Validate != nil {
-			for _, name := range names {
-				if err := options.Validate(name); err != nil {
-					return fmt.Errorf("%s: %w", name, err)
-				}
-			}
-		}
-		if validateFiles != nil {
-			return validateFiles(names)
-		}
-		return nil
-	}
 	results := make(chan lfResult, 16)
 	var panes [3]lfPane
 	var paths [3]string
 	current, index := options.Dir, 0
 	var reveal string
 	var validationErr error
-	var marked []string
 	cache := make(map[string]lfCacheEntry)
 	inflight := make(map[string]bool)
 	var hover <-chan time.Time
@@ -268,16 +236,6 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 	var decoder keyDecoder
 	var awaitingG bool
 	var searchPrompt rune
-	cancelLayer := func() {
-		if searchPrompt != 0 {
-			searchPrompt = 0
-			return
-		}
-		if len(marked) == 0 {
-			return
-		}
-		marked, validationErr = nil, nil
-	}
 	var query []rune
 	appendQuery := func(r rune) {
 		if unicode.IsPrint(r) && len(query) < 1024 {
@@ -339,15 +297,15 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 		if searchPrompt != 0 {
 			prompt = string(searchPrompt) + string(query)
 		}
-		if err := display.draw(out, options, current, panes, parentIndex, index, size.width, size.height, validationErr, color, multi, marked, prompt); err != nil {
-			return nil, err
+		if err := display.draw(out, options, current, panes, parentIndex, index, size.width, size.height, validationErr, color, prompt); err != nil {
+			return "", err
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return "", ctx.Err()
 		case <-decoder.escape:
 			decoder.finishEscape()
-			cancelLayer()
+			searchPrompt = 0
 		case size = <-resized:
 		case <-hover:
 			hover = nil
@@ -395,10 +353,10 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 			}
 		case event, ok := <-input:
 			if !ok {
-				return nil, io.EOF
+				return "", io.EOF
 			}
 			if event.Err != nil {
-				return nil, event.Err
+				return "", event.Err
 			}
 			for event := range decoder.feed(event.Data) {
 				key := event.value
@@ -410,7 +368,7 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 					continue
 				}
 				if key == 0x1b {
-					cancelLayer()
+					searchPrompt = 0
 					continue
 				}
 				if searchPrompt != 0 {
@@ -446,7 +404,7 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 					}
 					name := options.Join(current, panes[1].entries[index].Name)
 					if err := copyToClipboard(out, name); err != nil {
-						return nil, err
+						return "", err
 					}
 					validationErr = nil
 					display.notice = "Copied path"
@@ -465,7 +423,7 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 						continue
 					}
 					*options.browse = BrowseSelection{Path: name, Action: action, IsDir: entry.IsDir}
-					return nil, nil
+					return "", nil
 				case '/', '?':
 					searchPrompt = key
 					query = query[:0]
@@ -485,10 +443,10 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 				case 'G':
 					move(len(panes[1].entries) - 1)
 				case 3, 'q':
-					return nil, context.Canceled
+					return "", context.Canceled
 				case ':':
 					if options.Manual {
-						return nil, ErrLFManual
+						return "", ErrLFManual
 					}
 				case 'k', keyUp:
 					move(index - 1)
@@ -517,7 +475,7 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 						continue
 					}
 					if err := runFileAction(variable, command.Run); err != nil {
-						return nil, err
+						return "", err
 					}
 					if key == 'e' {
 						delete(cache, current)
@@ -525,28 +483,9 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 						refresh()
 						validationErr = editErr
 					}
-				case ' ':
-					if !multi || index >= len(panes[1].entries) || panes[1].entries[index].IsDir {
-						continue
-					}
-					name := options.Join(current, panes[1].entries[index].Name)
-					if i := slices.Index(marked, name); i >= 0 {
-						marked = slices.Delete(marked, i, i+1)
-					} else {
-						marked = append(marked, name)
-					}
-					validationErr = nil
-					move(index + 1)
 				case 'o', 'l', keyRight, '\n':
 					enter := key == '\n'
 					if (options.browse != nil && enter) || (options.browse == nil && key == 'o') {
-						continue
-					}
-					if enter && len(marked) > 0 {
-						validationErr = validateSelection(marked)
-						if validationErr == nil {
-							return marked, nil
-						}
 						continue
 					}
 					if index >= len(panes[1].entries) {
@@ -563,12 +502,12 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 							continue
 						}
 						if err := runFileAction("Open", func() error { return openLFPath(ctx, name) }); err != nil {
-							return nil, err
+							return "", err
 						}
 						continue
 					}
 					if entry.IsDir {
-						if !(options.Directory || options.ChooseDirectories) || !enter {
+						if !options.Directory || !enter {
 							if name != current {
 								reveal = ""
 								current, index = name, 0
@@ -576,14 +515,10 @@ func pickLF(ctx context.Context, options LFOptions, multi bool, validateFiles fu
 							}
 							continue
 						}
-					} else if options.browse != nil || options.Directory || !enter && multi {
+					} else if options.browse != nil || options.Directory {
 						continue
 					}
-					validationErr = validateSelection([]string{name})
-					if validationErr != nil {
-						continue
-					}
-					return []string{name}, nil
+					return name, nil
 				}
 			}
 		}
@@ -643,7 +578,7 @@ type lfScreen struct {
 	notice       string
 }
 
-func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]lfPane, parentIndex, selected, width, height int, validationErr error, color, multi bool, marked []string, prompt string) error {
+func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]lfPane, parentIndex, selected, width, height int, validationErr error, color bool, prompt string) error {
 	width, height = max(1, width), max(1, height)
 	lines := make([]string, 0, height)
 	header := Render(color, Heading, CleanText(options.Title))
@@ -691,7 +626,6 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 			}
 			i := row + start[p]
 			text := ""
-			markedEntry := false
 			style := Color("")
 			if i < len(panes[p].entries) {
 				entry := panes[p].entries[i]
@@ -703,7 +637,6 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 						style = Info
 					}
 				}
-				markedEntry = multi && p == 1 && !entry.IsDir && len(marked) > 0 && slices.Contains(marked, options.Join(dir, entry.Name))
 			} else if i == 0 && panes[p].loading {
 				text = "…"
 				style = Muted
@@ -715,14 +648,6 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 			if w >= 8 && width >= 15 {
 				b.WriteByte(' ')
 				textWidth--
-			}
-			if multi && p == 1 && w >= 3 {
-				if markedEntry {
-					b.WriteString(Render(color, Success, "▌ "))
-				} else {
-					b.WriteString("  ")
-				}
-				textWidth -= 2
 			}
 			text = ansi.Truncate(text, textWidth, "…")
 			padding := strings.Repeat(" ", max(0, textWidth-ansi.StringWidth(text)))
@@ -744,22 +669,6 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 		hint = "Enter Choose highlighted dir  l Open  q Cancel"
 		if selected < len(panes[1].entries) && panes[1].entries[selected].Name == "." {
 			hint = "Enter Choose current dir  l Open  q Cancel"
-		}
-	}
-	if multi {
-		hint = "Enter Choose file  Space Mark  / Search  q Cancel"
-		if selected < len(panes[1].entries) && panes[1].entries[selected].IsDir {
-			hint = "Enter Open directory  Space Mark files  / Search  q Cancel"
-			if options.ChooseDirectories {
-				hint = "Enter Copy directory recursively  l Open  q Cancel"
-			}
-		}
-		if len(marked) > 0 {
-			noun := "files"
-			if len(marked) == 1 {
-				noun = "file"
-			}
-			hint = fmt.Sprintf("%d %s marked  Enter Continue  Esc Clear  Space Toggle", len(marked), noun)
 		}
 	}
 	if options.Manual {

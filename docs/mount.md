@@ -2,9 +2,7 @@
 
 ## Path selection and startup
 
-- `HOST:` uses the remote home and `:` allocates a local mountpoint. With `--lf`, omit the
-  remote path or the entire mountpoint argument to browse for that directory. Explicit
-  `HOST:~` and `:` use the defaults even with `--lf`.
+- `HOST:` uses the remote home and `:` allocates a local mountpoint.
 - Windows drive-letter mounts use the last component of the resolved remote directory.
   For example, `/srv/projects/work` mounts as `\\sshore\work`. Share names use lowercase.
   Concurrent mounts with the same name use the first free name from `work`, `work-2`,
@@ -13,19 +11,16 @@
   `\\wsl$\Ubuntu\home`. NFS paths exposed by Windows use the same path handling.
   Access depends on what the remote SSH session can open.
   Capacity reports, change notifications and atomic replacement depend on the provider.
-- Direct mounts authenticate before opening a picker. After authentication the
-  worker can warm the home listing, and can reply with the current and parent
-  listings in one startup message. The agent can return the selected root's
-  canonical path and attributes in one SFTP request, following
+- The agent can return the selected root's canonical path and attributes in one SFTP request,
+  following
   [the v6 draft's REALPATH with STAT](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-13#section-8.9).
   The client verifies that the root is a directory. Without the extension it
   sends separate REALPATH and STAT requests.
-- Mounts run in the background. The CLI owns the picker, the account daemon owns
-  the task, and one isolated worker owns the SSH connection and native mount.
-  The daemon relays picker messages between the CLI and worker.
+- Mounts run in the background. The account daemon owns the task, and one isolated worker
+  owns the SSH connection and native mount.
   The credential broker handles SSH prompts. The worker reports readiness and
   the CLI commits startup with the daemon. Losing the CLI before commit cancels
-  startup, including during authentication or browsing.
+  startup, including during authentication.
 - Use `sshore kill TASK` to unmount. A busy unmount can be retried after files are
   closed. If the worker stops responding during shutdown, the daemon terminates
   that worker.
@@ -43,8 +38,7 @@ See [mount startup and path selection](../cmd/sshore/mount.go),
 
 ## Directory and metadata caches
 
-- The SFTP client used for browsing also backs the mount. Its cache is scoped to
-  the authenticated connection. Directory listings are immutable snapshots.
+- The mount caches immutable directory snapshots for the authenticated connection.
   Concurrent reads of the same key share a request, and open directory handles
   advance through their own snapshot.
 - Current lifetimes are five seconds for directory listings, one second for
@@ -56,8 +50,6 @@ See [mount startup and path selection](../cmd/sshore/mount.go),
   history from bbolt at startup and merges its visits in one transaction at unmount.
   Directory listings and file metadata live in the connection cache. Each
   operation checks permissions and file identity.
-- The picker reuses recent lists and debounces right-column previews. It follows
-  the current and parent directories without recursively scanning the remote tree.
 
 See [cache keys and budgets](../internal/files/mountfs/cache.go),
 [directory prefetch](../internal/files/mountfs/prefetch.go) and
@@ -146,7 +138,7 @@ go run ./scripts go test ./tests/benchmarks -run '^$' -bench '^BenchmarkMountWir
   includes both endpoints. Aliases and existing open snapshots can retain
   older observations. A notification remains advisory and grants no authority.
 - An in-flight SFTP request timeout closes the transport.
-  The optional startup timeout covers authentication, selection and native mount creation.
+  The optional startup timeout covers authentication and native mount creation.
   The remote result of a timed-out write can be unknown, so writes are never
   replayed. Graceful unmount attempts to release the filesystem while the
   transport is live. A busy mount stays connected for retry after a user stop request.

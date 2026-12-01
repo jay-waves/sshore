@@ -13,7 +13,6 @@ const maxRequestItems = 16
 
 type operation struct {
 	Kind      string     `json:"kind"`
-	LF        bool       `json:"lf,omitempty"`
 	Recursive bool       `json:"recursive,omitempty"`
 	ReadOnly  bool       `json:"read_only,omitempty"`
 	Path      string     `json:"path,omitempty"`
@@ -47,9 +46,6 @@ func validateOperations(ops []operation) error {
 		}
 		if len(op.LocalHint) > 4096 || strings.ContainsAny(op.LocalHint, "\x00\r\n") {
 			return fmt.Errorf("invalid local endpoint hint")
-		}
-		if op.LF && op.Kind != "mount" && (op.Kind != "upload" || len(ops) != 1 || op.LocalHint != "") {
-			return fmt.Errorf("unexpected LF flag")
 		}
 		if op.ReadOnly && op.Kind != "mount" {
 			return fmt.Errorf("unexpected read-only flag")

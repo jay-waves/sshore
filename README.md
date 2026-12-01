@@ -101,7 +101,7 @@ sshore mount winhost:E:/project :
 `:` selects the local machine. In copy commands an empty path selects the local
 working directory or the remote home. For mounts, `HOST:` selects the remote
 home and `:` allocates a local mountpoint. `::` selects the attached client and
-requests its approval. Add `--lf` to pick paths.
+requests its approval. Use `sshore lf` to browse files.
 
 Recursive copy includes empty directories, skips overwriting existing files,
 and rejects symbolic links. Use `[IPv6]:PATH` for an IPv6 host and `:C:/dir/file`

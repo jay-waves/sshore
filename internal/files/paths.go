@@ -2,16 +2,12 @@
 package files
 
 import (
-	"context"
 	"fmt"
-	"io/fs"
 	"path"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
-
-type DirectoryReader func(context.Context, string) ([]fs.DirEntry, error)
 
 func ValidateName(name string) error {
 	if name == "" || name == "." || name == ".." || !utf8.ValidString(name) || strings.ContainsAny(name, `/\:<>"|?*`) || strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {

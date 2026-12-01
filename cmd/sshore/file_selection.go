@@ -4,23 +4,14 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"os"
 	"path"
 
-	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/files/dirlist"
 	"github.com/jay-waves/sshore/internal/termui"
-	xterm "golang.org/x/term"
 )
 
 type directoryPairReader func(ctx context.Context, dir, parent string) ([]dirlist.Entry, error, []dirlist.Entry, error)
-
-func requireFileSelectionTerminal() error {
-	if !xterm.IsTerminal(int(os.Stdin.Fd())) || !xterm.IsTerminal(int(os.Stdout.Fd())) {
-		return usage("file selection requires an interactive terminal; specify the paths")
-	}
-	return nil
-}
 
 func remoteFileSelection(dir, title, host string, directory bool, readDir func(context.Context, string) ([]dirlist.Entry, error)) termui.LFOptions {
 	return termui.LFOptions{
@@ -29,9 +20,9 @@ func remoteFileSelection(dir, title, host string, directory bool, readDir func(c
 	}
 }
 
-func sftpFileSelection(dir, title, host string, directory bool, read files.DirectoryReader) termui.LFOptions {
+func sftpFileSelection(dir, title, host string, directory bool, client *copyfs.Client) termui.LFOptions {
 	return remoteFileSelection(dir, title, host, directory, func(ctx context.Context, name string) ([]dirlist.Entry, error) {
-		return dirlist.FromDirEntries(read(ctx, name))
+		return dirlist.FromDirEntries(client.ReadDir(ctx, name))
 	})
 }
 

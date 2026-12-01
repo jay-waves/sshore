@@ -87,7 +87,6 @@ func (s *shellTask) requestApproval(c net.Conn, m message) error {
 		}
 		for i := range m.Operations {
 			m.Operations[i].LocalHint = ""
-			m.Operations[i].LF = false
 		}
 		return s.session.Inspect(func(state tmux.Snapshot) error {
 			if state.Active != p.Attachment || state.Stopping {

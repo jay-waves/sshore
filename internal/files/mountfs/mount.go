@@ -27,7 +27,6 @@ type Config struct {
 	ReadOnly, DirectIO          bool
 	StartupTimeout, IOTimeout   time.Duration
 	Open                        func(context.Context) (io.ReadWriteCloser, error)
-	SelectPaths                 func(context.Context, files.DirectoryReader, string) (string, string, error)
 	NotificationsUnavailable    func()
 	ReportStats                 func(Stats)
 }
@@ -58,26 +57,20 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 	if err := CheckPlatform(); err != nil {
 		return err
 	}
-	cleanup := func() {}
-	var automaticMountpoint bool
-	defer func() { cleanup() }()
-	prepareMountpoint := func() error {
-		automaticMountpoint = o.Mountpoint == ""
-		if automaticMountpoint {
-			point, release, err := defaultMountpoint(o.Name)
-			if err == nil {
-				o.Mountpoint, cleanup = point, release
-			}
+	automaticMountpoint := o.Mountpoint == ""
+	if automaticMountpoint {
+		point, release, err := defaultMountpoint(o.Name)
+		if err != nil {
 			return err
 		}
-		var err error
-		o.Mountpoint, err = ResolveMountpoint(o.Mountpoint)
-		return err
-	}
-	if o.SelectPaths == nil {
-		if err := prepareMountpoint(); err != nil {
+		defer release()
+		o.Mountpoint = point
+	} else {
+		point, err := ResolveMountpoint(o.Mountpoint)
+		if err != nil {
 			return err
 		}
+		o.Mountpoint = point
 	}
 	// The transport must outlive worker cancellation during graceful unmount.
 	ctx, cancel := context.WithCancelCause(context.WithoutCancel(worker))
@@ -193,15 +186,6 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 		cancel(fmt.Errorf("SFTP disconnected: %w", err))
 	})
 	backend = &backendFS{client: client, readOnly: o.ReadOnly, directIO: o.DirectIO}
-	if o.SelectPaths != nil {
-		o.Remote, o.Mountpoint, err = o.SelectPaths(ctx, backend.browseDirectory, ready.HomeDirectory)
-		if err != nil {
-			return err
-		}
-		if err := prepareMountpoint(); err != nil {
-			return err
-		}
-	}
 	remote, err := files.ExpandRemoteHome(o.Remote, ready.HomeDirectory)
 	if err != nil {
 		return err

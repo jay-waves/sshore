@@ -504,47 +504,7 @@ exit 23`
 		stopLocal(installed)
 	})
 
-	scenario("copy selects multiple files and the current remote directory", func(t *testing.T, ctx context.Context) {
-		source := t.TempDir()
-		names := []string{"integration-picked-a", "integration-picked-b"}
-		for _, name := range names {
-			if err := os.WriteFile(filepath.Join(source, name), []byte(name), 0600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := os.WriteFile(filepath.Join(source, "different.txt"), []byte("skip"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		cmd := command(ctx, "copy", "--lf", ":", host+":")
-		cmd.Dir = source
-		transcript, err := runTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-			wait("\x1b[7mdifferent.txt", true)
-			send("/picked\r")
-			wait("\x1b[7m"+names[0], true)
-			send("  ")
-			wait("2 files marked  Enter Continue", true)
-			send("\r")
-			wait("Choose upload destination", true)
-			wait("\x1b[7m./", true)
-			send("\r")
-			wait("Copied " + filepath.Join(source, names[len(names)-1]))
-		})
-		if err != nil {
-			t.Fatalf("interactive copy: %v\n%s", err, transcript)
-		}
-		// Both pickers share one local screen, restored before transfer output.
-		selection, transfer, found := strings.Cut(transcript, "Copied ")
-		if !found || strings.Count(selection, "\x1b[?1049h") != 1 ||
-			strings.Count(selection, "\x1b[?1049l") != 1 || strings.Contains(transfer, "\x1b[?1049h") {
-			t.Fatal("copy did not use one local screen for both pickers")
-		}
-		for _, name := range names {
-			if got := run(t, ctx, "go", host, "--", "sh", "-c", "cat "+name); got != name {
-				t.Fatalf("uploaded %s content = %q", name, got)
-			}
-		}
-	})
-	scenario("copy uses default paths without a terminal and LF Enter selects a directory tree", func(t *testing.T, ctx context.Context) {
+	scenario("copy uses default paths without a terminal", func(t *testing.T, ctx context.Context) {
 		source := t.TempDir()
 		tree := filepath.Join(source, "lf-copy-tree")
 		if err := os.Mkdir(tree, 0700); err != nil {
@@ -580,22 +540,6 @@ exit 23`
 			t.Fatalf("copy from current directory: %v\n%s", err, out)
 		}
 		if got := run(t, ctx, "go", host, "--", "sh", "-c", "cat default-source-copy/lf-copy-tree/payload"); got != "tree" {
-			t.Fatalf("copied content = %q", got)
-		}
-		cmd = command(ctx, "cp", "--lf", ":", host+":")
-		cmd.Dir = source
-		transcript, err := runTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-			wait("\x1b[7mlf-copy-tree/", true)
-			send("\r")
-			wait("Choose upload destination", true)
-			wait("\x1b[7m./", true)
-			send("\r")
-			wait("Copied 2 entries")
-		})
-		if err != nil {
-			t.Fatalf("copy directory from LF: %v\n%s", err, transcript)
-		}
-		if got := run(t, ctx, "go", host, "--", "sh", "-c", "cat payload lf-copy-tree/payload"); got != "treetree" {
 			t.Fatalf("copied content = %q", got)
 		}
 	})
@@ -947,72 +891,6 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		})
 		if got := run(t, ctx, "go", host, "--", "sh", "-c", "test -d tree-target/chosen/empty && cat tree-target/chosen/file"); got != "payload" {
 			t.Fatalf("uploaded tree content = %q", got)
-		}
-	})
-
-	scenario("attached copy and mount browse empty endpoints before using origin resources", func(t *testing.T, ctx context.Context) {
-		origin := t.TempDir()
-		point := filepath.Join(origin, "picker-mountpoint")
-		if err := os.Mkdir(point, 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(origin, "origin-picker-file"), []byte("from origin"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		endpoint := host + ":approval-picker"
-		cmd := command(ctx, "sh", host, "--name", "approval-picker", "--no-profile")
-		cmd.Dir = origin
-		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-			wait("Connected " + endpoint)
-			send("mkdir -p approval-picker-source && cd approval-picker-source && printf 'from host' > remote-picker-file && printf 'picker-%s\\n' ready\n")
-			wait("picker-ready")
-			send("sshore cp : :: --lf\n")
-			wait("Choose files to send to origin", true)
-			wait("remote-picker-file", true)
-			send("\r")
-			wait("Approve this request? [y/N]", true)
-			send("y\r")
-			wait("Save as:", true)
-			dest := filepath.Join(origin, "received")
-			send("\x15" + dest + "\r")
-			wait("Saved " + dest)
-			wait("Connected " + endpoint)
-			requireFile(t, dest, "from host")
-
-			send("sshore mount : :: --lf --read-only\n")
-			wait("Choose directory to mount", true)
-			wait("Enter Choose current dir", true)
-			send("\r")
-			wait("Approve this request? [y/N]", true)
-			send("y\r")
-			wait("Mountpoint", true)
-			wait("picker-mountpoint/", true)
-			send("j")
-			wait("\x1b[7mpicker-mountpoint/", true)
-			send("\r")
-			_, description, _ := strings.Cut(wait("Started mount/"), "Started mount/")
-			name, _, _ := strings.Cut(description, ":")
-			if name == "" {
-				t.Fatal("missing started mount name")
-			}
-			defer local(t, ctx, "kill", name)
-			wait("Connected " + endpoint)
-			requireFile(t, filepath.Join(point, "remote-picker-file"), "from host")
-			send("sshore cp :: : --lf\n")
-			wait("Approve this request? [y/N]", true)
-			send("y\r")
-			wait("Choose source to upload", true)
-			wait("origin-picker-file", true)
-			send("/origin-picker-file\r")
-			wait("\x1b[7morigin-picker-file", true)
-			send("\r")
-			wait("Uploaded " + filepath.Join(origin, "origin-picker-file"))
-			wait("Connected " + endpoint)
-			send("exit\n")
-			wait("Exited " + endpoint)
-		})
-		if got := run(t, ctx, "go", host, "--", "sh", "-c", "cat approval-picker-source/origin-picker-file"); got != "from origin" {
-			t.Fatalf("uploaded content = %q", got)
 		}
 	})
 
@@ -1561,7 +1439,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		})
 		return point
 	}
-	scenario("mount uses default paths without a terminal and LF browses", func(t *testing.T, ctx context.Context) {
+	scenario("mount uses default paths without a terminal", func(t *testing.T, ctx context.Context) {
 		run(t, ctx, "go", host, "--", "sh", "-c", "printf mount-default > mount-default-marker")
 		out := run(t, ctx, "mount", host+":", ":", "--read-only", "--verbose")
 		_, description, _ := strings.Cut(out, "Started mount/")
@@ -1582,15 +1460,6 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		requireFile(t, filepath.Join(point, "mount-default-marker"), "mount-default")
 		local(t, ctx, "kill", name)
 
-		cmd := command(ctx, "mount", "--lf", host+":~")
-		transcript, err := runTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-			wait("Mountpoint", true)
-			wait("Enter Choose current dir", true)
-			send("aq")
-		})
-		if err == nil || strings.Contains(transcript, "a Automatic") || strings.Contains(transcript, "Started mount/") {
-			t.Fatalf("mount LF did not stay in path selection: %v\n%s", err, transcript)
-		}
 	})
 	scenario("mount refuses a missing root or an ordinary file", func(t *testing.T, ctx context.Context) {
 		run(t, ctx, "go", host, "--", "sh", "-c", "printf file > mount-invalid-root-file")

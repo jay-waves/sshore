@@ -55,11 +55,11 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 	return tasks.superviseResourceWorker(ctx, config, enc, c, log, request, task)
 }
 
-func awaitResourceCommit(read func(any) error, abandon func()) <-chan error {
+func awaitResourceCommit(dec *jsontext.Decoder, abandon func()) <-chan error {
 	ack := make(chan error, 1)
 	go func() {
 		var answer string
-		err := read(&answer)
+		err := json.UnmarshalDecode(dec, &answer)
 		if err == nil && answer != "commit" {
 			err = fmt.Errorf("invalid startup acknowledgement")
 		}
@@ -174,47 +174,21 @@ func (tasks *daemonTasks) superviseResourceWorker(ctx context.Context, config re
 	// Watch the initiator before writing to the worker, so cancellation also
 	// interrupts a blocked configuration write.
 	dec := jsontext.NewDecoder(io.LimitReader(c, daemonBodyLimit))
-	configured := make(chan struct{})
-	commit := awaitResourceCommit(func(value any) error {
-		for {
-			frame, err := dec.ReadValue()
-			if err != nil {
-				return err
-			}
-			if config.Mount == nil || frame.Kind() != '{' {
-				return json.Unmarshal(frame, value)
-			}
-			<-configured
-			if err := childInput.WriteValue(frame); err != nil {
-				return err
-			}
-		}
-	}, releaseWorker)
+	commit := awaitResourceCommit(dec, releaseWorker)
 	if err = json.MarshalEncode(childInput, config); err != nil {
-		close(configured)
 		return err
 	}
-	close(configured)
-	var ready resourceRecord
-	for {
-		var startup resourceStartup
-		if err := json.UnmarshalDecode(child, &startup); err != nil {
-			return err
-		}
-		if startup.Error != "" {
-			return json.MarshalEncode(enc, startup)
-		}
-		if !startup.Browse && startup.Listing == nil {
-			if startup.UID != config.UID {
-				return errors.New("invalid worker readiness reply")
-			}
-			ready = startup.resourceRecord
-			break
-		}
-		if err := json.MarshalEncode(enc, startup); err != nil {
-			return err
-		}
+	var startup resourceStartup
+	if err := json.UnmarshalDecode(child, &startup); err != nil {
+		return err
 	}
+	if startup.Error != "" {
+		return json.MarshalEncode(enc, startup)
+	}
+	if startup.UID != config.UID {
+		return errors.New("invalid worker readiness reply")
+	}
+	ready := startup.resourceRecord
 	stop := func() error {
 		if config.Forward != nil {
 			releaseWorker()

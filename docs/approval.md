@@ -6,15 +6,14 @@ A program in an attached shell can request a copy, mount or port forward through
 The request contains bounded operation metadata and optional path or port suggestions. The
 client leaves the remote attachment and presents the request in a local approval screen.
 The screen also handles any SSH credentials needed to start a mount or forward.
-In an attached shell, use `: :: --lf` with `cp` or `mount` to browse the host
-before requesting approval. Use `cp :: : --lf` to browse for the source on the client after approving.
+Use `sshore lf : ::` to browse files in the attached shell before requesting a copy or mount.
 
 File and mount requests show `Approve this request? [y/N]` before local endpoint
 selection. For a single forward, submitting a valid local port approves the mapping. The
 remote port is prefilled when the request omits the local port. A batch shows each mirrored
 mapping and asks for one confirmation. Each started mapping has its own task ID. For a
 mount, edit the suggested mountpoint or press Enter on a blank line to allocate one
-automatically. Use `--lf` to browse for a mountpoint.
+automatically.
 
 Cancel, EOF or lack of an interactive terminal rejects the request without executing it.
 Grants are single-use, and there is no pending request queue. Unsolicited transfer offers,

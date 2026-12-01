@@ -397,7 +397,7 @@ func remoteCopyRequest(parsed cliArguments) (string, []string, string, error) {
 		if err != nil || host != "here" || path == "-" || (path == "" && len(args) != 2) {
 			return fail()
 		}
-		if path == "" && kind == "upload" {
+		if path == "" {
 			path = "."
 		}
 		paths = append(paths, path)
@@ -440,18 +440,18 @@ func remoteMountRequest(parsed cliArguments) (operation, error) {
 	if sourceHost != "here" || targetHost != "origin" {
 		return operation{}, usage("use mount :[DIRECTORY] ::[MOUNTPOINT]")
 	}
-	if source == "" && !parsed.has("--lf") {
+	if source == "" {
 		source = "."
 	}
 	if len(parsed.ssh) != 0 {
 		return operation{}, usage("remote mount requests inherit the attached connection")
 	}
 	for name := range parsed.values {
-		if name != "--read-only" && name != "--lf" {
-			return operation{}, usage("remote mount requests accept only --read-only and --lf")
+		if name != "--read-only" {
+			return operation{}, usage("remote mount requests accept only --read-only")
 		}
 	}
-	return operation{Kind: "mount", Path: source, LocalHint: hint, LF: parsed.has("--lf"), ReadOnly: parsed.has("--read-only")}, nil
+	return operation{Kind: "mount", Path: source, LocalHint: hint, ReadOnly: parsed.has("--read-only")}, nil
 }
 
 // validSSHDestination applies to SSH aliases as well as user@host addresses.
@@ -463,8 +463,8 @@ func validSSHDestination(host string) error {
 }
 
 type copyEndpoint struct {
-	host, path   string
-	pick, stream bool
+	host, path string
+	stream     bool
 }
 type copyOptions struct {
 	sources   []copyEndpoint
@@ -482,16 +482,15 @@ func parseCopyEndpoint(value string) (copyEndpoint, error) {
 	}
 	switch host {
 	case "here":
-		return copyEndpoint{path: path, pick: path == "", stream: path == "-"}, nil
+		return copyEndpoint{path: path, stream: path == "-"}, nil
 	case "origin":
 		return copyEndpoint{}, usage(":: requires an attached sshore shell")
 	}
-	return copyEndpoint{host: host, path: path, pick: path == ""}, nil
+	return copyEndpoint{host: host, path: path}, nil
 }
 
 func parseCopyCommand(parsed cliArguments) (copyOptions, error) {
 	o := copyOptions{ssh: parsed.ssh, recursive: parsed.has("-r")}
-	browse := parsed.has("--lf")
 	var endpoints []copyEndpoint
 	for _, a := range parsed.operands {
 		e, err := parseCopyEndpoint(a)
@@ -509,10 +508,10 @@ func parseCopyCommand(parsed cliArguments) (copyOptions, error) {
 		if o.recursive && (source.stream || o.target.stream) {
 			return o, usage("recursive copy requires filesystem paths")
 		}
-		if (source.pick || browse && o.target.pick || source.stream || o.target.stream) && len(o.sources) != 1 {
-			return o, usage("selection and standard streams require exactly one source")
+		if (source.path == "" || source.stream || o.target.stream) && len(o.sources) != 1 {
+			return o, usage("empty sources and standard streams require exactly one source")
 		}
-		if (source.pick && o.target.stream) || (source.stream && o.target.pick) {
+		if (source.path == "" && o.target.stream) || (source.stream && o.target.path == "") {
 			return o, usage("standard streams require an explicit file path")
 		}
 		if o.upload {
@@ -532,19 +531,12 @@ func parseCopyCommand(parsed cliArguments) (copyOptions, error) {
 	if len(o.sources) > maxRequestItems {
 		return o, usage("at most %d files per copy", maxRequestItems)
 	}
-	if !browse {
-		local, remote := ".", "~"
-		sourceDefault, targetDefault := remote, local
-		if o.upload {
-			sourceDefault, targetDefault = local, remote
-		}
-		if o.sources[0].pick {
-			o.sources[0].path, o.sources[0].pick = sourceDefault, false
-		}
-		if o.target.pick {
-			o.target.path, o.target.pick = targetDefault, false
-		}
+	sourceDefault, targetDefault := "~", "."
+	if o.upload {
+		sourceDefault, targetDefault = ".", "~"
 	}
+	o.sources[0].path = cmp.Or(o.sources[0].path, sourceDefault)
+	o.target.path = cmp.Or(o.target.path, targetDefault)
 	return o, nil
 }
 
@@ -553,24 +545,18 @@ func parseFTPOptions(parsed cliArguments) (ftpOptions, error) {
 	if err != nil {
 		return ftpOptions{}, err
 	}
-	var mountpoint string
-	targetHost := "here"
-	if len(parsed.operands) == 2 {
-		targetHost, mountpoint, err = splitFileEndpoint(parsed.operands[1])
-		if err != nil {
-			return ftpOptions{}, err
-		}
+	targetHost, mountpoint, err := splitFileEndpoint(parsed.operands[1])
+	if err != nil {
+		return ftpOptions{}, err
 	}
 	if host == "here" || host == "origin" || targetHost != "here" {
 		return ftpOptions{}, usage("use mount HOST:SOURCE :[MOUNTPOINT]")
 	}
-	browse := parsed.has("--lf")
-	if remote == "" && !browse {
+	if remote == "" {
 		remote = "~"
 	}
 	o := ftpOptions{
 		Host: host, Remote: remote, Mountpoint: mountpoint,
-		PickRemote: browse && remote == "", PickMountpoint: len(parsed.operands) == 1,
 		SSH:      parsed.ssh,
 		ReadOnly: parsed.has("--read-only"), Stats: parsed.has("--stats"), DirectIO: parsed.has("--direct-io"),
 		IOTimeoutNanos: parsed.duration("--io-timeout", defaultMountIOTimeout).Nanoseconds(), StartupTimeoutNanos: parsed.duration("--startup-timeout", 0).Nanoseconds(),
@@ -582,27 +568,10 @@ func parseFTPOptions(parsed cliArguments) (ftpOptions, error) {
 }
 
 func runMount(parsed cliArguments) (int, error) {
-	attached := os.Getenv("SSHORE_SOCKET") != ""
-	if len(parsed.operands) == 1 && (attached || !parsed.has("--lf")) {
-		return 2, usage("mount requires a destination; see sshore mount --help")
-	}
-	if attached {
+	if os.Getenv("SSHORE_SOCKET") != "" {
 		op, err := remoteMountRequest(parsed)
 		if err != nil {
 			return 2, err
-		}
-		if op.Path == "" {
-			if err := requireFileSelectionTerminal(); err != nil {
-				return 2, err
-			}
-			err = termui.RunLocalConsole(func(console *termui.LocalConsole) error {
-				var err error
-				op.Path, err = console.PickLF(context.Background(), termui.LocalFileSelection("", "Choose directory to mount", true))
-				return err
-			})
-			if err != nil {
-				return 1, err
-			}
 		}
 		op.Path, err = sys.Abs(op.Path)
 		if err != nil {
@@ -631,7 +600,7 @@ func runCopy(parsed cliArguments) (int, error) {
 		if err != nil {
 			return 2, err
 		}
-		ops, err := prepareRemoteCopy(kind, paths, hint, parsed.has("-r"), parsed.has("--lf"))
+		ops, err := prepareFileRequest(kind, paths, hint, parsed.has("-r"))
 		if err != nil {
 			return 1, err
 		}

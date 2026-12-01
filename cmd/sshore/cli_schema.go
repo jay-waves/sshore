@@ -45,7 +45,6 @@ type cliOption struct {
 
 // Canonical option definitions own the public command grammar.
 var cliOptions = map[string]cliOption{
-	"--lf":        {},
 	"-t":          {},
 	"-tt":         {},
 	"-T":          {},
@@ -735,19 +734,16 @@ requires confirmation. Run local reset outside managed shells.
 		},
 		"copy": {
 			run: runCopy, group: groupSSH, summary: "Copy files over SSH", aliases: []string{"cp"},
-			ssh: true, min: 2, max: -1, flags: []string{"-r", "--lf"},
-			help: `Usage: sshore copy [-r] [--lf] SOURCE... TARGET [--ssh SSH_OPTIONS...]
+			ssh: true, min: 2, max: -1, flags: []string{"-r"},
+			help: `Usage: sshore copy [-r] SOURCE... TARGET [--ssh SSH_OPTIONS...]
 
 Alias: cp
 
 A bare path belongs to the machine running this command. Use HOST:PATH
 for an SSH host. Use : for an explicit local endpoint.
 In an attached remote shell, :: selects the attached client and requests its approval.
-Use : and --lf to browse on the host before sending to the client.
-Use :: as an empty source with --lf to browse during approval.
 An empty local path uses the current directory and an empty SSH path uses the
-remote home. An empty source selects a directory and requires -r unless you
-use --lf to browse. Use - for standard input or output
+remote home. An empty source selects a directory and requires -r. Use - for standard input or output
 with an explicit file.
 Copy accepts up to 16 source arguments. Multiple sources require a destination directory.
 Use -r to copy directories over SSH, including empty directories. Recursive
@@ -756,7 +752,7 @@ Recursive copy requires filesystem paths. With ::, approval is per directory.
 
   sshore copy report.zip work:/tmp/
   sshore cp -r ./project work:/tmp/
-  sshore copy : work:
+  sshore cp -r : work:
   sshore copy work:/tmp/report.txt -
   sshore copy - work:/tmp/report.txt
 
@@ -773,9 +769,8 @@ Use a different SSH port
 		},
 		"mount": {
 			run: runMount, group: groupSSH, summary: "Mount a remote directory", aliases: []string{"mnt"},
-			ssh: true, min: 1, max: 2, flags: strings.Fields("--read-only --io-timeout --startup-timeout --stats --direct-io --lf"),
+			ssh: true, min: 2, max: 2, flags: strings.Fields("--read-only --io-timeout --startup-timeout --stats --direct-io"),
 			help: `Usage: sshore mount HOST:SOURCE MOUNTPOINT [options] [--ssh SSH_OPTIONS...]
-       sshore mount --lf HOST:SOURCE [MOUNTPOINT] [options]
        sshore mount :[DIRECTORY] ::[MOUNTPOINT] [--read-only]
 
 Mount a remote directory over SFTP. The client deploys and starts a remote
@@ -784,7 +779,6 @@ On a Windows host, use a drive-letter path such as HOST:E:/project.
 Mounts run in the background. Use sshore kill TASK to unmount.
 HOST: and HOST:~ mount the remote home.
 Use [HOST]:SOURCE for an IPv6 address.
-With --lf, omit MOUNTPOINT to browse for a local mountpoint.
 Pass : to allocate a mountpoint automatically. Linux and macOS use
 ~/mnt/NAME. Windows selects a free drive letter.
 Requires FUSE on Linux, WinFsp on Windows, or macFUSE with its kernel extension
@@ -800,7 +794,6 @@ Options:
   --direct-io                  Disable kernel read caching (Linux)
 
 From an attached remote shell, :: selects the attached client.
-Use : as the source with --lf to browse on the host.
 Approve the request on the attached client and choose a mountpoint.
 If the filesystem reports a busy mount, close files and retry sshore kill TASK.
 In-flight request timeouts close the whole mount connection;

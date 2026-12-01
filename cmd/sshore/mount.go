@@ -5,19 +5,15 @@ import (
 	"crypto/sha256"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files"
-	"github.com/jay-waves/sshore/internal/files/dirlist"
 	"github.com/jay-waves/sshore/internal/files/mountfs"
 	"github.com/jay-waves/sshore/internal/release"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
-	"github.com/jay-waves/sshore/internal/termui"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -32,7 +28,6 @@ type ftpOptions struct {
 	Host, Remote, Mountpoint            string
 	SSH                                 []string
 	ReadOnly, DirectIO, Stats           bool
-	PickRemote, PickMountpoint          bool
 	Name                                string
 }
 
@@ -40,16 +35,13 @@ func validateMountConfig(o ftpOptions) error {
 	if err := validSSHDestination(o.Host); err != nil {
 		return err
 	}
-	if o.Host == "here" || o.Host == "origin" || (o.Remote == "" && !o.PickRemote) || strings.ContainsRune(o.Remote, 0) || strings.ContainsRune(o.Mountpoint, 0) {
+	if o.Host == "here" || o.Host == "origin" || o.Remote == "" || strings.ContainsRune(o.Remote, 0) || strings.ContainsRune(o.Mountpoint, 0) {
 		return fmt.Errorf("invalid mount endpoints")
 	}
 	if o.IOTimeoutNanos < 0 || o.StartupTimeoutNanos < 0 {
 		return fmt.Errorf("invalid mount timeout")
 	}
 	if o.Connection != nil || o.ApprovalID != "" || o.ResumePID != 0 {
-		if o.PickRemote || o.PickMountpoint {
-			return fmt.Errorf("approved mounts already specify their paths")
-		}
 		if o.Connection == nil || !validTaskUID(o.Connection.Instance) || o.ResumePID <= 0 || !validRequestID(o.ApprovalID) || o.Connection.Host != o.Host {
 			return fmt.Errorf("invalid mount approval")
 		}
@@ -120,18 +112,13 @@ func mountVisitHistory(account, root string, delta mountfs.VisitHistory) mountfs
 }
 
 func executeMount(o ftpOptions) (int, error) {
-	if o.PickRemote || o.PickMountpoint {
-		if err := requireFileSelectionTerminal(); err != nil {
-			return 2, err
-		}
-	}
 	if err := mountfs.CheckPlatform(); err != nil {
 		return 1, err
 	}
 	return startResourceBackground(resourceConfig{Mount: &o})
 }
 
-func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycle mountfs.Lifecycle, selector func(context.Context, files.DirectoryReader, string) (string, string, error)) error {
+func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycle mountfs.Lifecycle) error {
 	if !release.Valid(version) {
 		return fmt.Errorf("mount requires a full sshore release, got %q", version)
 	}
@@ -170,9 +157,6 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 		connection.Environment = os.Environ()
 		connection.Directory = s.directory
 		connection.Confirm, connection.Secret = auth.callbacks()
-		if o.PickRemote || o.PickMountpoint {
-			c.SelectPaths = selector
-		}
 		connection = withSSHDiagnostics(connection, os.Stderr, auth)
 		connection = remoteService(connection, remoteServiceRequest{Operation: "mount-agent"})
 		c.Open = func(ctx context.Context) (io.ReadWriteCloser, error) {
@@ -195,23 +179,9 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 	s := &resourceService{record: config.record(), auth: config.Auth}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	requests := make(chan mountPathRequest)
 	unmount := make(chan func(error))
 	go func() {
 		defer cancel()
-		if o.PickRemote || o.PickMountpoint {
-			err := readMountSelection(read, func(request mountPathRequest) error {
-				select {
-				case requests <- request:
-					return nil
-				case <-ctx.Done():
-					return io.ErrClosedPipe
-				}
-			})
-			if err != nil {
-				return
-			}
-		}
 		for {
 			var action string
 			if err := read(&action); err != nil || action != "kill" {
@@ -235,100 +205,5 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 		return publish(s.record)
 	}
 	lifecycle := mountfs.Lifecycle{Ready: ready, Stop: unmount}
-	selector := func(ctx context.Context, readDir files.DirectoryReader, home string) (string, string, error) {
-		if o.PickRemote {
-			go readDir(ctx, home)
-		}
-		if err := json.MarshalEncode(enc, resourceStartup{Browse: true, Home: home}); err != nil {
-			return "", "", err
-		}
-		for {
-			select {
-			case request := <-requests:
-				if request.Directory == nil {
-					return request.Remote, request.Local, nil
-				}
-				listing := &mountPathListing{}
-				listing.Entries, listing.Error = listingEntries(readDir(ctx, *request.Directory))
-				if request.Parent != "" {
-					listing.ParentEntries, listing.ParentError = listingEntries(readDir(ctx, request.Parent))
-				}
-				if err := json.MarshalEncode(enc, resourceStartup{Listing: listing}); err != nil {
-					return "", "", err
-				}
-			case <-ctx.Done():
-				return "", "", ctx.Err()
-			}
-		}
-	}
-	return runFTPMount(ctx, o, s, lifecycle, selector)
-}
-
-type mountPathRequest struct {
-	Directory *string
-	Parent    string
-	Remote    string
-	Local     string
-}
-
-type mountPathListing struct {
-	Entries       []dirlist.Entry
-	Error         string
-	ParentEntries []dirlist.Entry
-	ParentError   string
-}
-
-func readMountSelection(read func(any) error, selectPath func(mountPathRequest) error) error {
-	for {
-		var raw jsontext.Value
-		if err := read(&raw); err != nil {
-			return err
-		}
-		var request mountPathRequest
-		if raw.Kind() != '{' || json.Unmarshal(raw, &request) != nil {
-			return errors.New("invalid mount selection request")
-		}
-		if err := selectPath(request); err != nil {
-			return err
-		}
-		if request.Directory == nil {
-			return nil
-		}
-	}
-}
-
-func (o ftpOptions) selectMountPaths(ctx context.Context, console *termui.LocalConsole, home string, read directoryPairReader) (string, string, error) {
-	remote, local := o.Remote, o.Mountpoint
-	if o.PickRemote {
-		var err error
-		picker := pairedFileSelection(home, "Mount directory", o.Host, true, read)
-		remote, err = console.PickLF(ctx, picker)
-		if err != nil {
-			return "", "", err
-		}
-	}
-	if o.PickMountpoint {
-		var err error
-		local, err = pickLocalMountpoint(ctx, console, "")
-		if err != nil {
-			return "", "", err
-		}
-	}
-	return remote, local, nil
-}
-
-func pickLocalMountpoint(ctx context.Context, console *termui.LocalConsole, dir string) (string, error) {
-	picker := termui.LocalFileSelection(dir, "Mountpoint", true)
-	picker.Manual = true
-	picker.Validate = mountfs.ValidateMountpoint
-	point, err := console.PickLF(ctx, picker)
-	if !errors.Is(err, termui.ErrLFManual) {
-		return point, err
-	}
-	input, err := newLocalInput()
-	if err != nil {
-		return "", err
-	}
-	point, err = readReviewPath(input, "Mountpoint: ", "", false, mountfs.ResolveMountpoint)
-	return point, errors.Join(err, input.Close())
+	return runFTPMount(ctx, o, s, lifecycle)
 }

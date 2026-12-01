@@ -89,24 +89,17 @@ that require no prompt.
 
 Direct copies use the current directory for an empty local path and the remote home for an
 empty SSH path. Copy transfers show byte progress on stderr. Stdin uploads show the bytes read
-so far. Use `--lf` to browse omitted paths in the three-column picker.
+so far. Use `sshore lf` for the three-column browser.
 The header identifies the host and directory being browsed. Use `gg` and `G`
 to jump to the top or bottom of the current list. Use `/` or `?` to search
 filenames forward or backward. Use `n` to repeat in the same direction and
 `N` to repeat in reverse. In a directory picker, Enter
 chooses the highlighted directory and `./` chooses the directory being browsed.
-Use `l` or the right arrow to enter a highlighted directory. In the copy source
-picker, Space marks or unmarks a file and moves down. A bar to the left identifies
-marked files, and the footer shows the total across directories. Esc clears
-all marks and leaves the picker open. Press `q` to quit. Enter submits the marked
-files. With no marks, Enter chooses the highlighted file or recursively copies
-the highlighted directory.
+Use `l` or the right arrow to enter a highlighted directory.
 In a local picker that owns the terminal, `e` opens the highlighted file with
 `EDITOR` and `i` opens it with `PAGER`. Both sample the start of the file and
 skip likely binary files. Missing settings are shown in the picker.
-The copy picker reads directories on demand and caches recent listings for the current visit.
-A mount worker returns the current and parent listings together over the startup
-stream and reuses that cache when it mounts the selected directory. The shell
+The browser reads directories on demand and caches recent listings. The shell
 console's `lf` requests the same pair over its existing control channel.
 
 The standalone file and port browsers open the first endpoint. A second endpoint
