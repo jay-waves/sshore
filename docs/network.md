@@ -127,7 +127,9 @@ If the launch stream closes before startup commit, the daemon cancels
 the resource launch. After commit, the daemon owns the resource even if
 the initiating client loses the reply. Both forward paths preserve UDP
 datagram boundaries and expire idle senders after one minute.
-An approved copy uses an authorized file stream for SFTP.
+An approved copy uses an authorized file stream for SFTP. For downloads, copy servers advertise
+`open-stat@jay-waves.github.io` so a client can open its source and check the attributes of that
+handle in one round trip. Other servers receive the usual `OPEN` and `FSTAT` requests.
 
 ## Task and account commands
 

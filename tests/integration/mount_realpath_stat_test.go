@@ -113,12 +113,16 @@ func (*deniedPathStat) Stat(_ context.Context, req *sshfx.StatPacket) (*sshfx.At
 
 func plainPathTestClient(t *testing.T, handler sftp.ServerHandler, realPathStat bool) (*sftp.Client, *mountTestRequests) {
 	t.Helper()
+	return plainServerTestClient(t, &sftp.Server{Handler: handler, EnableRealPathStat: realPathStat})
+}
+
+func plainServerTestClient(t *testing.T, server *sftp.Server) (*sftp.Client, *mountTestRequests) {
+	t.Helper()
 	local, peer := net.Pipe()
 	t.Cleanup(func() { _ = local.Close(); _ = peer.Close() })
 	deadline := time.Now().Add(5 * time.Second)
 	_ = local.SetDeadline(deadline)
 	_ = peer.SetDeadline(deadline)
-	server := sftp.Server{Handler: handler, EnableRealPathStat: realPathStat}
 	go func() { _ = server.Serve(peer) }()
 	return openMountTestSFTP(t, local, deadline, false)
 }

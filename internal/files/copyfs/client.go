@@ -166,15 +166,11 @@ func (c *Client) DownloadFile(ctx context.Context, source, target string, size i
 }
 
 func (c *Client) DownloadTo(source string, target io.Writer, size int64, progress *atomic.Int64) error {
-	sourceFile, err := c.client.Open(source)
+	sourceFile, info, err := c.client.OpenWithStat(source)
 	if err != nil {
 		return err
 	}
 	defer sourceFile.Close()
-	info, err := sourceFile.Stat()
-	if err != nil {
-		return err
-	}
 	if !info.Mode().IsRegular() || info.Size() != size {
 		return fmt.Errorf("source metadata changed")
 	}

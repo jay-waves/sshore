@@ -70,10 +70,14 @@ func (c *latencyConn) Close() error { c.shutdown(); <-c.done; return nil }
 
 func BenchmarkSFTPCopyLatency(b *testing.B) {
 	for _, delay := range []time.Duration{20 * time.Millisecond, 80 * time.Millisecond} {
-		for _, operation := range []string{"sequential-download", "download", "upload-verified"} {
+		for _, operation := range []string{"sequential-download", "download", "download-4KiB", "upload-verified"} {
 			b.Run(delay.String()+"/"+operation, func(b *testing.B) {
 				root := b.TempDir()
-				data := bytes.Repeat([]byte("12345678"), 128*1024)
+				size := 1 << 20
+				if operation == "download-4KiB" {
+					size = 4 << 10
+				}
+				data := bytes.Repeat([]byte("12345678"), size/8)
 				name := filepath.ToSlash(filepath.Join(root, "source"))
 				if err := os.WriteFile(name, data, 0600); err != nil {
 					b.Fatal(err)
@@ -95,7 +99,7 @@ func BenchmarkSFTPCopyLatency(b *testing.B) {
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
 					switch operation {
-					case "download":
+					case "download", "download-4KiB":
 						err = client.DownloadTo(name, sha256.New(), int64(len(data)), nil)
 					case "upload-verified":
 						b.StopTimer()
