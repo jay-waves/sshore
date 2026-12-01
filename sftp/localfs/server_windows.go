@@ -46,6 +46,11 @@ func toLocalPath(p string) (string, error) {
 		return "", fs.ErrInvalid
 	}
 
+	// path.Clean drops the separator at a drive root.
+	if len(lp) == 2 && lp[1] == ':' && ((lp[0] >= 'A' && lp[0] <= 'Z') || (lp[0] >= 'a' && lp[0] <= 'z')) {
+		return lp + `\`, nil
+	}
+
 	if !filepath.IsAbs(lp) {
 		// In ServerHandler.toLocalPath, we already removed all repeat slashes with path.Clean.
 		// So, the only `filepath.IsAbs(lp) == true` paths are simple drive letter paths.
@@ -53,12 +58,6 @@ func toLocalPath(p string) (string, error) {
 		// This means, we avoid UNC paths, both device path specifiers, and \\wsl$\ paths.
 		// Hopefully, this leads to a lower chance of accidentally exposing every UNC path the host can access.
 		return "", fs.ErrInvalid
-	}
-
-	if len(lp) == 2 {
-		// This could only be a simple drive letter.
-		// We need to add a backslash at the end to be valid.
-		return lp + `\`, nil
 	}
 
 	return lp, nil
@@ -203,7 +202,7 @@ func (h *ServerHandler) openfile(path string, flag int, mode fs.FileMode) (fileD
 		return h.newWinRoot()
 	}
 
-	f, err := os.OpenFile(path, flag, mode)
+	f, err := openSharedFile(path, flag, mode)
 	if err != nil {
 		return nil, err
 	}

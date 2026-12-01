@@ -258,12 +258,6 @@ func (srv *Server) GracefulStop() error {
 
 	srv.wg.Wait()
 
-	if srv.Debug != nil {
-		for handle, f := range srv.handles.Range {
-			fmt.Fprintf(srv.Debug, "sftp server file with handle %q left open: %q\n", handle, f.Name())
-		}
-	}
-
 	return srv.err
 }
 
@@ -500,11 +494,11 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
 	srv.wg.Add(1)
 	defer func() {
 		conn.Close()
-		srv.wg.Done()
-
-		for _, f := range srv.handles.Range {
-			f.Close()
+		for handle, file := range srv.handles.Range {
+			srv.handles.Delete(handle)
+			_ = file.Close()
 		}
+		srv.wg.Done()
 	}()
 
 	var reqPkt sshfx.RequestPacket

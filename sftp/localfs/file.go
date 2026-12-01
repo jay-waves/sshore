@@ -161,12 +161,12 @@ func (f *File) SetStat(attrs *sshfx.Attributes) (err error) {
 
 	if attrs.HasPermissions() {
 		perm := attrs.GetPermissions()
-		err = cmp.Or(f.Chmod(fs.FileMode(perm.ChmodPerm())), err)
+		err = cmp.Or(f.chmod(fs.FileMode(perm.ChmodPerm())), err)
 	}
 
 	if attrs.HasACModTime() {
 		atime, mtime := attrs.GetACModTime()
-		err = cmp.Or(os.Chtimes(f.filename, time.Unix(int64(atime), 0), time.Unix(int64(mtime), 0)), err)
+		err = cmp.Or(f.chtimes(time.Unix(int64(atime), 0), time.Unix(int64(mtime), 0)), err)
 	}
 
 	if attrs.HasUserGroup() {
