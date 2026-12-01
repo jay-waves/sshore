@@ -86,14 +86,19 @@ func executeLocalApproval(request requestRecord, source options) error {
 		if err != nil {
 			return err
 		}
+		var failures []error
 		for _, config := range selection.configs {
 			record, err := launchResourceBackground(config, request.Connection.Directory)
 			if err != nil {
-				return err
+				if config.Forward == nil {
+					return err
+				}
+				failures = append(failures, fmt.Errorf("%s: %w", config.Forward.description(originLabel, request.Connection.Host), err))
+				continue
 			}
 			started = append(started, record)
 		}
-		return nil
+		return errors.Join(failures...)
 	})
 	for _, record := range started {
 		reportResourceStartup(record)

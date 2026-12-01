@@ -140,6 +140,14 @@ func (c *LocalConsole) PickPorts(host, peer string, limit int, load func(context
 			header = machine
 		}
 		lines := []string{header}
+		if len(selected.Ports) > 0 && host == selected.Target {
+			numbers := make([]string, len(selected.Ports))
+			for i, port := range selected.Ports {
+				numbers[i] = strconv.FormatUint(uint64(port), 10)
+			}
+			preview := fmt.Sprintf("%s → %s  ·  %s %s", CleanText(selected.Source), CleanText(host), strings.ToUpper(selected.Protocol), strings.Join(numbers, ", "))
+			lines = append(lines, strings.Split(ansi.Wordwrap(preview, max(1, w-1), ""), "\n")...)
+		}
 		if !filtering && len(query) > 0 {
 			label := "Filter: " + string(query)
 			if len(selected.Ports) == 0 {
@@ -345,6 +353,9 @@ func (c *LocalConsole) PickPorts(host, peer string, limit int, load func(context
 					}
 					index = min(len(visible)-1, index+1)
 				case 'f':
+					if peer == "" && host == "here" {
+						status = "Use sshore lp HOST to choose a forwarding destination"
+					}
 					if len(selected.Ports) > 0 && host == selected.Target {
 						return selected, nil
 					}

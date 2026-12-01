@@ -49,7 +49,9 @@ Use `sshore lp [HOST]` to browse ports.
 It lists TCP listeners and bound UDP ports on IPv4 wildcard and loopback addresses. Filter
 with `/`. With a paired host, use Space to mark ports, Tab to switch to the destination, and
 `f` to forward. A single port prompts for its target number. A batch mirrors up to 16 ports
-of one protocol at the same numbers.
+of one protocol at the same numbers. The destination shows the direction, protocol and ports.
+After approval, every mapping is attempted. Successful forwards stay active and startup errors
+identify the failed mappings.
 Both browsers restore the terminal before running the chosen command.
 Requests sent to `::` follow the same approval flow as the corresponding CLI command.
 

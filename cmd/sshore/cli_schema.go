@@ -835,7 +835,7 @@ Use a target without a port to mirror each source port, for example:
   sshore forward work:3000 work:3001 :
   sshore forward 3000 3001 ::
 The attached client approves the batch together. Each mapping has its own task ID.
-A startup failure stops the batch and keeps previously started forwards.
+Every mapping is attempted. Successful forwards stay running and failures are reported together.
 The account daemon manages the forward. Use sshore kill ID to stop it.
 
   sshore forward work:3000 8080

@@ -799,6 +799,8 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		cmd := exec.CommandContext(ctx, binary, "lp")
 		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 			wait("r Refresh", true)
+			send("f")
+			wait("sshore lp HOST", true)
 			send("s")
 			wait("By process", true)
 			listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -855,6 +857,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			send(fmt.Sprintf("/(%d)\r  ", os.Getpid()))
 			wait("2 TCP marked", true)
 			send("\t")
+			wait(fmt.Sprintf("here → %s  ·  TCP %d, %d", host, listener.Addr().(*net.TCPAddr).Port, other.Addr().(*net.TCPAddr).Port), true)
 			wait("f Forward here", true)
 			// Both fixture accounts share loopback. Release the marked ports so the target can bind them.
 			listener.Close()
@@ -1232,12 +1235,21 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			})
 			return name
 		}
-		ports := freePorts()
-		out := run(t, ctx, "fwd", host+":"+ports[0], host+":"+ports[1], ":")
-		started := strings.Split(strings.TrimSpace(out), "\n")
-		if len(started) != 2 {
-			t.Fatalf("expected two forward tasks: %s", out)
+		// Two occupied targets must both be reported after the free targets start.
+		busy, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
 		}
+		defer busy.Close()
+		blocked := strconv.Itoa(busy.Addr().(*net.TCPAddr).Port)
+		ports := freePorts()
+
+		output, err := command(ctx, "fwd", host+":2222", host+":"+ports[0], host+":"+blocked, host+":"+ports[1], ":").CombinedOutput()
+		lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+		if err == nil || len(lines) != 4 || !strings.Contains(lines[2], host+":2222 -> :2222") || !strings.Contains(lines[3], host+":"+blocked+" -> :"+blocked) {
+			t.Fatalf("unexpected batch result: %v\n%s", err, output)
+		}
+		started := lines[:2]
 		for i, line := range started {
 			task(line)
 			if mapping := host + ":" + ports[i] + " -> :" + ports[i]; !strings.Contains(line, mapping) {
@@ -1252,7 +1264,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		// listener can bind and check mappings without dialling back into it.
 		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "approval-batch", "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected " + endpoint)
-			request := "sshore fwd " + ports[0] + " " + ports[1] + " ::\n"
+			request := "sshore fwd 2222 " + ports[0] + " " + ports[1] + " ::\n"
 			send(request)
 			wait("Approve this request? [y/N]", true)
 			send("\r")
@@ -1272,6 +1284,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 					t.Fatalf("missing approved mapping %s in %s", mapping, line)
 				}
 			}
+			wait(host+":2222 -> ::2222:", true)
 			wait("Connected " + endpoint)
 			send("exit\n")
 			wait("Exited " + endpoint)

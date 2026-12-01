@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"net"
+	"slices"
 
 	"github.com/jay-waves/sshore/internal/files/mountfs"
 	"github.com/jay-waves/sshore/internal/tmux"
@@ -85,15 +86,24 @@ func (s *shellTask) consumeResourceApproval(request message, op operation) error
 		if grant.id == "" || grant.id != request.ApprovalID {
 			return fmt.Errorf("resource approval changed or was already used; request the operation again")
 		}
-		expected := grant.operations[0]
-		// Only the origin port may differ from the proposal.
-		if expected.Kind == "forward" && !grant.mirroredBatch {
-			expected.Forward.LocalPort = op.Forward.LocalPort
+		consumed := 1
+		if grant.mirroredBatch {
+			// A local bind can fail before the host sees the mapping. Retire skipped
+			// grants together with the next exact match to keep the batch single-use.
+			consumed = slices.Index(grant.operations, op) + 1
+		} else {
+			expected := grant.operations[0]
+			if expected.Kind == "forward" {
+				expected.Forward.LocalPort = op.Forward.LocalPort
+			}
+			if expected != op {
+				consumed = 0
+			}
 		}
-		if expected != op {
+		if consumed == 0 {
 			return fmt.Errorf("operation does not match the resource approval")
 		}
-		grant.operations = grant.operations[1:]
+		grant.operations = grant.operations[consumed:]
 		if len(grant.operations) == 0 {
 			*grant = resourceApproval{}
 		}

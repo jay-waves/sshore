@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -317,7 +318,9 @@ func runClient(o options) (int, error) {
 		}
 		if approval, ok := errors.AsType[*localApproval](err); ok {
 			if err := executeLocalApproval(approval.request, approval.source); err != nil {
-				termui.Log(os.Stderr, "", termui.Warning, "[sshore] %s\n", cleanText(err.Error()))
+				for line := range strings.SplitSeq(err.Error(), "\n") {
+					termui.Log(os.Stderr, "", termui.Warning, "[sshore] %s\n", cleanText(line))
+				}
 			}
 			returning = true
 			o = approval.source

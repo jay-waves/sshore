@@ -622,6 +622,8 @@ func runEndpointForward(parsed cliArguments) (int, error) {
 	if err != nil {
 		return 2, err
 	}
+	var failures []error
+	exitCode := 0
 	ops := make([]operation, 0, len(rules))
 	for _, rule := range rules {
 		rule.UDP = parsed.has("--udp")
@@ -632,13 +634,14 @@ func runEndpointForward(parsed cliArguments) (int, error) {
 		rule.LocalPort = cmp.Or(rule.LocalPort, rule.RemotePort)
 		f := forwardConfig{Host: host, SSH: parsed.ssh, Retries: parsed.integer("--retries"), Rule: rule}
 		if code, err := startForwardSession(f); err != nil {
-			return code, err
+			exitCode = code
+			failures = append(failures, fmt.Errorf("%s: %w", f.description("here", host), err))
 		}
 	}
 	if attached {
 		return 0, requestOperations(ops)
 	}
-	return 0, nil
+	return exitCode, errors.Join(failures...)
 }
 
 func newLocalInput() (*termui.Input, error) {
