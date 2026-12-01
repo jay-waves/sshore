@@ -813,7 +813,7 @@ on Apple Silicon Macs (experimental).
 		"lf": {
 			run: runFileBrowser, group: groupSSH, ssh: true, max: 1,
 			summary:  "Browse files locally or on an SSH host",
-			help:     "Usage: sshore lf [HOST] [options]\n\nSpace marks items. Navigate to a directory and press p to paste there.\nWith a host, Tab switches machines. Mark one directory and press m inside\nthe directory on the opposite machine to mount the remote directory locally.\na creates a directory here. r renames the highlighted item. s opens a shell, y copies the path and q quits.\nUse l to enter directories or archives, o to open with the system, e for EDITOR and i for PAGER.\n" + sshOptions,
+			help:     "Usage: sshore lf [HOST] [options]\n\nSpace marks items. Navigate to a directory and press p to paste there.\nWith a host, Tab switches machines. Mark one directory and press m inside\nthe directory on the opposite machine to mount the remote directory locally.\n:pwd copies the current directory path. :mkdir NAME creates a directory here.\n:mv SOURCE DEST renames an entry here. Quote names with spaces for mv.\nr fills in the source for mv. s opens a shell and q quits.\nUse l to enter directories or archives, o to open with the system, e for EDITOR and i for PAGER.\n" + sshOptions,
 			examples: "Browse this machine\n  sshore lf\nBrowse an SSH host and switch to this machine with Tab\n  sshore lf work\n",
 		},
 		"lp": {

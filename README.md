@@ -146,7 +146,7 @@ From your computer, run `sshore lp pi: :`. From an attached shell on `pi`,
 run `sshore lp : ::`. Select a listener and press `Enter` to choose the
 client-side port. Requests to `::` require approval on the client.
 
-Press `y` to copy the selected path or address and `q` to quit. See the
+Use `:pwd` in `lf` to copy the current directory or `y` in `lp` to copy the selected address. See the
 [browser controls](docs/approval.md#standalone-browsers) for more actions.
 
 ## Help and troubleshooting

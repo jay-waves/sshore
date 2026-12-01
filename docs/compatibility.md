@@ -57,8 +57,8 @@ sshore go win -- pwsh -NoProfile -Command 'Get-Process | Sort-Object CPU'
 The local terminal renders the attached application's output. Support for
 clicking links or writing to the clipboard depends on the terminal and its settings.
 
-- **OSC 52 clipboard writes.** sshore forwards clipboard writes. Press `y`
-  in `lf` or `lp` to copy the selected path or address.
+- **OSC 52 clipboard writes.** sshore forwards clipboard writes. Use `:pwd` in `lf` to copy the
+  current directory path, or `y` in `lp` to copy the selected address.
 - **OSC 8 hyperlinks.** sshore passes link sequences through its client output
   path. A terminal that supports OSC 8 can display the link text as clickable.
 - **Bracketed paste and xterm mouse and focus reporting.** sshore restores

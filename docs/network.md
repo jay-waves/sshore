@@ -107,13 +107,13 @@ machines while preserving each directory and cursor. Space marks items and `p` p
 into the current directory. A second endpoint enables forwarding in the port browser.
 Use `u` for UDP and `t` for TCP.
 The header shows whether the account on the selected host has administrator privileges.
-In standalone `sshore lf`, press `a` to name a new directory below the cursor on either
-endpoint. Press `r` to edit a name on its highlighted row. For files, the cursor starts before the final
-extension. For directories and extensionless names, it starts at the end.
-Enter confirms the change and Esc cancels.
+In standalone `sshore lf`, press `:` for the command line. `:pwd` copies the current directory
+path. `:mkdir My Folder` creates a directory on the active endpoint. Press `r` to prefill
+`:mv SOURCE ` from the highlighted item, then type the new name and press Enter. Quote names
+containing spaces in `mv`, for example `:mv "old note" "new note"`. Esc or Ctrl+C cancels.
 For local paths, `o` uses the system default app. Use
 `l` to enter a directory or open a file, `e` for the editor and `i` for the pager.
-Press `y` to copy the selected file path or port address through the terminal's
+In the port browser, press `y` to copy the selected address through the terminal's
 OSC 52 clipboard support. Both browsers use `j` / `k` and the arrow keys to move.
 In the port browser, press Enter to apply a filter, then move through the results.
 `r` refreshes the list and `s` switches between port and process sorting.
