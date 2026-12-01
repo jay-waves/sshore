@@ -637,14 +637,42 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 		}
 		lines = append(lines, ansi.Truncate(status, width-1, "…"))
 	}
-	showFileActions := options.browse != nil && options.LocalFiles && height >= 4
+	hint := "Enter Choose file  hjkl Move  q Quit"
+	actions := ""
+	if options.Directory {
+		hint = "Enter Choose highlighted dir  hjkl Move  q Cancel"
+		if selected < len(panes[1].entries) && panes[1].entries[selected].Name == "." {
+			hint = "Enter Choose current dir  hjkl Move  q Cancel"
+		}
+	}
+	if options.browse != nil {
+		hint = "hjkl Move  : Command"
+		if options.browse.paired {
+			hint += "  Tab Switch"
+		}
+		hint += "  / Search  q Quit"
+		actions = "Space Mark"
+		if options.archive != nil {
+			actions += "  o Open"
+		} else {
+			actions += "  p Paste  r Rename"
+			if options.LocalFiles {
+				actions += "  o Open  e Editor  i Pager"
+			}
+			if options.browse.paired {
+				actions += "  m Mount"
+			}
+			actions += "  s Shell"
+		}
+	}
+	showActions := actions != "" && height >= 6
 	// Keep the current directory visible even on very narrow terminals.
 	widths := [3]int{width / 4, width / 3, width - width/4 - width/3 - 3}
 	if width < 15 {
 		widths = [3]int{0, width - 1, 0}
 	}
 	rows := height - len(lines) - 1
-	if showFileActions {
+	if showActions {
 		rows--
 	}
 	if s.directory != dir {
@@ -707,36 +735,8 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 		lines = append(lines, b.String())
 		b.Reset()
 	}
-	hint := "Enter Choose file  q Quit"
-	if options.Directory {
-		hint = "Enter Choose highlighted dir  l Open  q Cancel"
-		if selected < len(panes[1].entries) && panes[1].entries[selected].Name == "." {
-			hint = "Enter Choose current dir  l Open  q Cancel"
-		}
-	}
-	if options.browse != nil {
-		hint = "s Shell  : Command"
-		hint += "  Space Mark  p Paste  r Rename"
-		if options.browse.paired {
-			hint += "  m Mount  Tab Switch"
-		}
-
-		if !showFileActions {
-			hint += "  l Navigate"
-		}
-		hint += "  / Search  q Quit"
-	}
-	if options.archive != nil {
-		hint = "h Back  : Command  l Enter/Open  o Open"
-		hint += "  Space Mark"
-		if options.browse.paired {
-			hint += "  Tab Switch"
-		}
-		hint += "  / Search  q Quit"
-	}
-	if showFileActions {
-		const actions = "o Open  l Enter  e Editor  i Pager"
-		lines = append(lines, ansi.Truncate(shortcutLine(color, actions), width-1, ""))
+	if showActions {
+		lines = append(lines, lfShortcutLine(color, actions, width-1))
 	}
 	var footer string
 	var cursorColumn int
@@ -748,7 +748,19 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 	} else if s.notice != "" {
 		footer = Render(color, Muted, ansi.Truncate(s.notice, width-1, ""))
 	} else {
-		footer = ansi.Truncate(shortcutLine(color, hint), width-1, "")
+		footer = lfShortcutLine(color, hint, width-1)
 	}
 	return s.paint(out, width, append(lines, footer), cursorColumn)
+}
+
+// Keep a shortcut and its label together on narrow terminals.
+func lfShortcutLine(color bool, line string, width int) string {
+	for len(line) > width {
+		end := strings.LastIndex(line, "  ")
+		if end < 0 {
+			return ""
+		}
+		line = line[:end]
+	}
+	return shortcutLine(color, line)
 }
