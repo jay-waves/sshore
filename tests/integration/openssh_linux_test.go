@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -1723,9 +1724,9 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			t.Fatalf("mount did not publish the replacement: %q", got)
 		}
 	})
-	scenario("mount file writes append and truncate", func(t *testing.T, ctx context.Context) {
+	scenario("mount reads writes appends and truncates mixed data with compression", func(t *testing.T, ctx context.Context) {
 		run(t, ctx, "go", host, "--", "sh", "-c", "mkdir mount-io")
-		point := mount(t, ctx, "mount-io")
+		point := mount(t, ctx, "mount-io", "--compress", "--direct-io")
 		file := filepath.Join(point, "payload")
 		checkData := func(want []byte) {
 			t.Helper()
@@ -1735,7 +1736,9 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 					len(got), sha256.Sum256(got), len(want), sha256.Sum256(want), err)
 			}
 		}
+		// Cross raw and compressed block boundaries through the native mount.
 		data := bytes.Repeat([]byte("sshore-mount\n"), 32768)
+		rand.Read(data[64<<10 : 128<<10])
 		if err := os.WriteFile(file, data, 0600); err != nil {
 			t.Fatal(err)
 		}

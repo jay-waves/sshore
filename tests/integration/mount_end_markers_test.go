@@ -172,7 +172,7 @@ func mountAgentTestClient(t *testing.T, remote string, markers bool, approval *m
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = mux.Close() })
-	data, _, err := mountfs.OpenData(mux, version, approval, nil)
+	data, _, err := mountfs.OpenData(mux, version, approval, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

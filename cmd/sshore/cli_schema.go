@@ -60,7 +60,7 @@ var cliOptions = map[string]cliOption{
 	"--no-escape": {}, "--live-on": {}, "--no-login": {}, "--no-profile": {},
 	"--all":       {},
 	"--reset":     {},
-	"--read-only": {}, "--stats": {}, "--direct-io": {},
+	"--read-only": {}, "--stats": {}, "--direct-io": {}, "--compress": {},
 	"--io-timeout": {kind: cliDuration}, "--startup-timeout": {kind: cliDuration},
 	"--retries": {kind: cliRetries},
 	"--count":   {kind: cliPingCount},
@@ -774,7 +774,7 @@ Use a different SSH port
 		},
 		"mount": {
 			run: runMount, group: groupSSH, summary: "Mount a remote directory", aliases: []string{"mnt"},
-			ssh: true, min: 2, max: 2, flags: strings.Fields("--read-only --io-timeout --startup-timeout --stats --direct-io"),
+			ssh: true, min: 2, max: 2, flags: strings.Fields("--read-only --io-timeout --startup-timeout --stats --direct-io --compress"),
 			help: `Usage: sshore mount HOST:SOURCE MOUNTPOINT [options] [--ssh SSH_OPTIONS...]
        sshore mount :[DIRECTORY] ::[MOUNTPOINT] [--read-only]
 
@@ -796,6 +796,7 @@ Options:
   --io-timeout DURATION        SFTP queue, request and handshake timeouts (60s; 0s disables)
   --startup-timeout DURATION   Startup including authentication (0s disables)
   --stats                      Report request and cache statistics
+  --compress                   Compress mount traffic on bandwidth-limited links
   --direct-io                  Disable kernel read caching (Linux)
 
 From an attached remote shell, :: selects the attached client.

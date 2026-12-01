@@ -43,6 +43,8 @@ func Serve(conn io.ReadWriteCloser, version, account, home string, approval *App
 	}
 	if request.SoftwareVersion != version {
 		err = fmt.Errorf("mount version mismatch: agent=%s, client=%q", version, request.SoftwareVersion)
+	} else if request.Compression != "" && request.Compression != snappyCodec {
+		err = fmt.Errorf("unsupported mount compression %q", request.Compression)
 	} else if request.Type != "mount" {
 		err = fmt.Errorf("invalid mount handshake")
 	} else if (request.Approval == nil) != (approval == nil) || approval != nil && *request.Approval != *approval {
@@ -57,7 +59,7 @@ func Serve(conn io.ReadWriteCloser, version, account, home string, approval *App
 			defer cleanup()
 		}
 	}
-	if err := writeMessage(data, message{Type: "mount_ready", SoftwareVersion: version, Account: account, HomeDirectory: home}); err != nil {
+	if err := writeMessage(data, message{Type: "mount_ready", Compression: request.Compression, SoftwareVersion: version, Account: account, HomeDirectory: home}); err != nil {
 		return err
 	}
 	watchDone := make(chan struct{})
@@ -72,7 +74,7 @@ func Serve(conn io.ReadWriteCloser, version, account, home string, approval *App
 		Handler: &localfs.ServerHandler{ReadOnly: approval != nil && approval.ReadOnly}, Debug: io.Discard,
 		MaxDataLength: MaxDataLength, EnableEndMarkers: true, EnableRealPathStat: true,
 	}
-	err = server.Serve(data)
+	err = server.Serve(data.transport(request.Compression))
 	_ = session.Close()
 	<-watchDone
 	return err

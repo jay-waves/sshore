@@ -124,7 +124,7 @@ func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string
 		b.Fatal(err)
 	}
 	defer mux.Close()
-	data, _, err := mountfs.OpenData(mux, "0.0.0", nil, nil)
+	data, _, err := mountfs.OpenData(mux, "0.0.0", nil, nil, false)
 	if err != nil {
 		b.Fatal(err)
 	}

@@ -25,6 +25,7 @@ type Config struct {
 	Remote, Mountpoint, Version string
 	Name                        string
 	ReadOnly, DirectIO          bool
+	Compress                    bool
 	StartupTimeout, IOTimeout   time.Duration
 	Open                        func(context.Context) (io.ReadWriteCloser, error)
 	NotificationsUnavailable    func()
@@ -149,7 +150,7 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 		}
 		sftpWorkers.Wait()
 	}()
-	data, ready, err := OpenData(session, o.Version, o.Approval, o.PeerMetadata)
+	data, ready, err := OpenData(session, o.Version, o.Approval, o.PeerMetadata, o.Compress)
 	if err != nil {
 		return fmt.Errorf("mount agent handshake: %w", err)
 	}

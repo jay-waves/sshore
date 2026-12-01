@@ -29,28 +29,39 @@ func streamPair(t *testing.T) (*ssh.StreamMux, *ssh.StreamMux) {
 }
 
 func TestRejectedMountClosesDataStream(t *testing.T) {
-	client, server := streamPair(t)
-	result := make(chan error, 1)
-	go func() {
-		_, _, err := mountfs.OpenData(client, "1.0.0", nil, nil)
-		result <- err
-	}()
-	stream, err := server.AcceptStream()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stream.SetDeadline(time.Now().Add(5 * time.Second))
-	if _, err := ssh.ReadControlFrame(stream, 65536); err != nil {
-		t.Fatal(err)
-	}
-	if err := ssh.WriteControlFrame(stream, []byte(`{"type":"error","software_version":"1.0.0","error":"denied"}`), 65536); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-result; err == nil {
-		t.Fatal("rejected mount succeeded")
-	}
-	if _, err := stream.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
-		t.Fatalf("peer expected EOF after rejection, got %v", err)
+	for _, tc := range []struct {
+		name     string
+		compress bool
+		reply    string
+	}{
+		{"agent denies the mount", false, `{"type":"error","software_version":"1.0.0","error":"denied"}`},
+		{"agent omits requested compression", true, `{"type":"mount_ready","software_version":"1.0.0"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, server := streamPair(t)
+			result := make(chan error, 1)
+			go func() {
+				_, _, err := mountfs.OpenData(client, "1.0.0", nil, nil, tc.compress)
+				result <- err
+			}()
+			stream, err := server.AcceptStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream.SetDeadline(time.Now().Add(5 * time.Second))
+			if _, err := ssh.ReadControlFrame(stream, 65536); err != nil {
+				t.Fatal(err)
+			}
+			if err := ssh.WriteControlFrame(stream, []byte(tc.reply), 65536); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-result; err == nil {
+				t.Fatal("rejected mount succeeded")
+			}
+			if _, err := stream.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+				t.Fatalf("peer expected EOF after rejection, got %v", err)
+			}
+		})
 	}
 }
 
