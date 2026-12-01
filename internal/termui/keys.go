@@ -136,9 +136,36 @@ func (d *keyDecoder) next() (pickerKey, bool) {
 func (d *keyDecoder) finishEscape() { d.pending = nil; d.escape = nil }
 
 type pickerTerminal struct {
-	input <-chan KeyInput
-	out   io.Writer
-	close func() error
+	input   <-chan KeyInput
+	out     io.Writer
+	restore func() error
+}
+
+func (t *pickerTerminal) close() error {
+	if t.restore == nil {
+		return nil
+	}
+	restore := t.restore
+	*t = pickerTerminal{}
+	return restore()
+}
+
+// suspend distinguishes an action failure (shown in the picker) from failure
+// to restore the terminal (the picker must exit).
+func (t *pickerTerminal) suspend(ctx context.Context, c *LocalConsole, run func() error) (actionErr, terminalErr error) {
+	if err := errors.Join(t.close(), c.Close()); err != nil {
+		return nil, err
+	}
+	actionErr = run()
+	if err := c.open(); err != nil {
+		return actionErr, errors.Join(actionErr, err)
+	}
+	var err error
+	*t, err = openPickerTerminal(ctx)
+	if err != nil {
+		return actionErr, errors.Join(actionErr, err)
+	}
+	return actionErr, nil
 }
 
 func openPickerTerminal(ctx context.Context) (pickerTerminal, error) {

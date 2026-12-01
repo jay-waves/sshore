@@ -50,7 +50,7 @@ func PickPorts(host, peer string, limit int, load func(context.Context, string) 
 	return selected, err
 }
 
-func (c *LocalConsole) pickPorts(host, peer string, limit int, load func(context.Context, string) (ports.ListenerSnapshot, error)) (selected PortSelection, err error) {
+func (c *LocalConsole) pickPorts(host, peer string, limit int, load func(context.Context, string) (ports.ListenerSnapshot, error)) (selection PortSelection, err error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	listeners, err := load(ctx, host)
@@ -61,166 +61,20 @@ func (c *LocalConsole) pickPorts(host, peer string, limit int, load func(context
 	if err != nil {
 		return PortSelection{}, err
 	}
-	defer func() {
-		if terminal.close != nil {
-			err = errors.Join(err, terminal.close())
-		}
-	}()
+	defer func() { err = errors.Join(err, terminal.close()) }()
 	var decoder keyDecoder
 	var screen listScreen
-	index := 0
-	size, resized := watchScreenSize(ctx)
-	var byProcess bool
-	protocol := "tcp"
-	var query string
-	visible := make([]ports.Listener, 0, len(listeners.Rows))
-	move := func(delta int) {
-		index = max(0, min(index+delta, len(visible)-1))
-	}
-	var addressWidth int
-	filter := func() {
-		addressWidth = len("Address")
-		visible = visible[:0]
-		needle := strings.ToLower(query)
-		for _, row := range listeners.Rows {
-			if row.Protocol == protocol && (needle == "" || strings.Contains(strings.ToLower(portLabel(row, 0)), needle)) {
-				visible = append(visible, row)
-				addressWidth = max(addressWidth, len(row.Address))
-			}
-		}
-		if byProcess {
-			slices.SortStableFunc(visible, comparePortProcess)
-		}
-		index = 0
-	}
-	// Keep the same address and protocol when the rows are reordered or refreshed.
-	selectedRow := func() ports.Listener {
-		if len(visible) == 0 {
-			return ports.Listener{}
-		}
-		return visible[index]
-	}
-	rebuild := func(previous ports.Listener) {
-		filter()
-		if i := slices.IndexFunc(visible, func(row ports.Listener) bool {
-			return row.Address == previous.Address && row.Port == previous.Port && row.Protocol == previous.Protocol
-		}); i >= 0 {
-			index = i
-		}
-	}
-	filter()
-	var status string
-	escape := func() {
-		status = ""
-		if len(selected.Ports) != 0 {
-			selected = PortSelection{}
-		} else if len(query) > 0 {
-			previous := selectedRow()
-			query = ""
-			rebuild(previous)
-		}
-	}
-	type view struct {
+	v := portView{host: host, peer: peer, hosts: [2]string{host, peer}, listeners: listeners, protocol: "tcp"}
+	v.filter()
+	type savedView struct {
 		protocol, query string
 		focus           ports.Listener
 	}
-	views := make(map[string]view)
-	hosts := [2]string{host, peer}
+	views := make(map[string]savedView)
+	size, resized := watchScreenSize(ctx)
 	color := ColorEnabled(os.Stdout)
 	draw := func(editing bool) error {
-		w, h := size.width, size.height
-		privilege := "Non-admin"
-		if listeners.Admin {
-			privilege = "Admin"
-		}
-		machine := Render(color, Accent, CleanText(host))
-		if peer != "" {
-			machine = machineTabs(color, hosts, host)
-		}
-		header := strings.Join([]string{
-			Render(color, Heading, strings.ToUpper(protocol)+" ports"),
-			machine,
-			Render(color, Heading, privilege),
-		}, Render(color, Muted, "  ·  "))
-
-		lines := []string{header}
-		if len(selected.Ports) > 0 && host == selected.Target {
-			numbers := make([]string, len(selected.Ports))
-			for i, port := range selected.Ports {
-				numbers[i] = strconv.FormatUint(uint64(port), 10)
-			}
-			preview := fmt.Sprintf("%s → %s  ·  %s %s", CleanText(selected.Source), CleanText(host), strings.ToUpper(selected.Protocol), strings.Join(numbers, ", "))
-			lines = append(lines, strings.Split(ansi.Wordwrap(preview, max(1, w-1), ""), "\n")...)
-		}
-		if !editing && len(query) > 0 {
-			label := "Filter: " + CleanText(query)
-			if len(selected.Ports) == 0 {
-				label += "  ·  Esc Clear filter"
-			}
-			lines = append(lines, Render(color, Info, label))
-		}
-		columns := fmt.Sprintf(portColumns, "Proto", "Port", addressWidth, "Address", "PID", "Process")
-		lines = append(lines, Render(color, Muted, " "+columns))
-		bottom := h - 1
-		if editing {
-			bottom--
-		}
-		page := max(1, bottom-len(lines))
-		first := max(0, index-page+1)
-		for i := first; i < min(len(visible), first+page); i++ {
-			row := CleanText(portLabel(visible[i], addressWidth))
-			if i == index {
-				row = highlight.Render(row)
-			}
-			margin := " "
-			if selected.Source == host && selected.Protocol == protocol && slices.Contains(selected.Ports, visible[i].Port) {
-				margin = Render(color, Accent, "▌")
-			}
-			lines = append(lines, margin+row)
-		}
-		if len(visible) == 0 {
-			message := "No listeners"
-			if len(query) > 0 {
-				message = "No matches"
-			}
-			lines = append(lines, Render(color, Muted, " "+message))
-		}
-		hint := "j/k Move"
-		if peer != "" {
-			hint = "Space Mark  Tab Switch  " + hint
-		}
-		protocolHint := "u UDP"
-		if protocol == "udp" {
-			protocolHint = "t TCP"
-		}
-		sortOrder := "port"
-		if byProcess {
-			sortOrder = "process"
-		}
-		hint += "  " + protocolHint + "  s Sort(" + sortOrder + ")  / Filter  r Refresh  y Copy address  q Quit"
-
-		if n := len(selected.Ports); n > 0 {
-			action := "Tab Choose destination"
-			if host != selected.Source {
-				action = "f Forward here  Tab Back"
-			}
-			hint = fmt.Sprintf("%s  Esc Clear marks  ·  %d %s marked", action, n, strings.ToUpper(selected.Protocol))
-		}
-		if editing {
-			hint = "Enter Apply filter  Esc Cancel  Ctrl+U Clear"
-		} else if status != "" {
-			hint = Render(color, Info, status)
-		} else {
-			hint = shortcutLine(color, hint)
-		}
-		for len(lines) < bottom {
-			lines = append(lines, "")
-		}
-		lines = append(lines, hint)
-		for i := range lines {
-			lines[i] = ansi.Truncate(lines[i], w-1, "…")
-		}
-		return screen.paint(terminal.out, w, lines)
+		return screen.paint(terminal.out, size.width, v.rows(size, color, editing))
 	}
 	for {
 		if err := draw(false); err != nil {
@@ -230,7 +84,7 @@ func (c *LocalConsole) pickPorts(host, peer string, limit int, load func(context
 		case size = <-resized:
 		case <-decoder.escape:
 			decoder.finishEscape()
-			escape()
+			v.escape()
 		case input := <-terminal.input:
 			if input.Err != nil {
 				return PortSelection{}, input.Err
@@ -241,132 +95,284 @@ func (c *LocalConsole) pickPorts(host, peer string, limit int, load func(context
 				if event.pasted {
 					continue
 				}
-				status = ""
+				v.status = ""
 				switch r {
 				case 0x1b:
-					escape()
+					v.escape()
 				case 'r', '\t':
-					nextHost := host
+					nextHost := v.host
 					if r == '\t' {
-						if peer == "" {
+						if v.peer == "" {
 							continue
 						}
-						nextHost = peer
+						nextHost = v.peer
 					}
-					previous := selectedRow()
-					closeErr := terminal.close()
-					terminal = pickerTerminal{}
-					if err := errors.Join(closeErr, c.Close()); err != nil {
-						return PortSelection{}, err
-					}
-					next, loadErr := load(ctx, nextHost)
-					if err := c.open(); err != nil {
-						return PortSelection{}, errors.Join(loadErr, err)
-					}
-					var err error
-					terminal, err = openPickerTerminal(ctx)
+					previous := v.selectedRow()
+					var next ports.ListenerSnapshot
+					loadErr, err := terminal.suspend(ctx, c, func() error {
+						next, err = load(ctx, nextHost)
+						return err
+					})
 					if err != nil {
-						return PortSelection{}, errors.Join(loadErr, err)
+						return PortSelection{}, err
 					}
 					screen = listScreen{}
 					if loadErr != nil {
-						status = "Could not load ports. " + CleanText(loadErr.Error())
+						v.status = "Could not load ports. " + CleanText(loadErr.Error())
 						break keys
 					}
 					if r == '\t' {
-						views[host] = view{protocol, query, previous}
-						host, peer = peer, host
-						v := views[host]
-						protocol, query, previous = cmp.Or(v.protocol, "tcp"), v.query, v.focus
+						views[v.host] = savedView{v.protocol, v.query, previous}
+						v.host, v.peer = v.peer, v.host
+						saved := views[v.host]
+						v.protocol, v.query, previous = cmp.Or(saved.protocol, "tcp"), saved.query, saved.focus
 					} else {
-						status = "Ports refreshed"
+						v.status = "Ports refreshed"
 					}
-					listeners = next
-					rebuild(previous)
+					v.listeners = next
+					v.rebuild(previous)
 				case 't', 'u':
-					protocol = "tcp"
+					v.protocol = "tcp"
 					if r == 'u' {
-						protocol = "udp"
+						v.protocol = "udp"
 					}
-					rebuild(selectedRow())
+					v.rebuild(v.selectedRow())
 				case 's':
-					byProcess = !byProcess
-					rebuild(selectedRow())
+					v.byProcess = !v.byProcess
+					v.rebuild(v.selectedRow())
 				case 'y':
-					if len(visible) > 0 {
-						row := visible[index]
+					if len(v.visible) > 0 {
+						row := v.visible[v.index]
 						address := net.JoinHostPort(row.Address, strconv.FormatUint(uint64(row.Port), 10))
 						if err := copyToClipboard(terminal.out, address); err != nil {
 							return PortSelection{}, err
 						}
-						status = "Copied address " + address
+						v.status = "Copied address " + address
 					}
 				case '/':
-					previous, focus := query, selectedRow()
+					previous, focus := v.query, v.selectedRow()
 					if err := draw(true); err != nil {
 						return PortSelection{}, err
 					}
 					preview := func(draft string, key rune) error {
 						switch {
-						case draft != query:
-							query = draft
-							filter()
+						case draft != v.query:
+							v.query = draft
+							v.filter()
 						case key == readline.CharNext:
-							move(1)
+							v.move(1)
 						case key == readline.CharPrev:
-							move(-1)
+							v.move(-1)
 						default:
 							return nil
 						}
 						return draw(true)
 					}
-					line, err := readPickerLine(ctx, terminal.out, terminal.input, &decoder, '/', query, nil, preview)
+					line, err := readPickerLine(ctx, terminal.out, terminal.input, &decoder, '/', v.query, nil, preview)
 					if errors.Is(err, readline.ErrInterrupt) {
-						query = previous
-						rebuild(focus)
+						v.query = previous
+						v.rebuild(focus)
 					} else if err != nil {
 						return PortSelection{}, err
 					} else {
-						query = line
+						v.query = line
 					}
 					screen.rows = nil
 				case 'q', 3:
 					return PortSelection{}, context.Canceled
 				case 'j', keyDown:
-					move(1)
+					v.move(1)
 				case 'k', keyUp:
-					move(-1)
+					v.move(-1)
 				case ' ':
-					if peer == "" || len(visible) == 0 {
+					if v.peer == "" || len(v.visible) == 0 {
 						continue
 					}
-					if len(selected.Ports) > 0 && (host != selected.Source || protocol != selected.Protocol) {
-						status = "Mark ports on one machine using one protocol. Esc clears marks."
+					if len(v.selected.Ports) > 0 && (v.host != v.selected.Source || v.protocol != v.selected.Protocol) {
+						v.status = "Mark ports on one machine using one protocol. Esc clears marks."
 						continue
 					}
-					port := selectedRow().Port
-					if i := slices.Index(selected.Ports, port); i >= 0 {
-						selected.Ports = slices.Delete(selected.Ports, i, i+1)
+					port := v.selectedRow().Port
+					if i := slices.Index(v.selected.Ports, port); i >= 0 {
+						v.selected.Ports = slices.Delete(v.selected.Ports, i, i+1)
 					} else {
-						if len(selected.Ports) == limit {
-							status = fmt.Sprintf("At most %d ports per forward", limit)
+						if len(v.selected.Ports) == limit {
+							v.status = fmt.Sprintf("At most %d ports per forward", limit)
 							continue
 						}
-						selected.Source, selected.Target, selected.Protocol = host, peer, protocol
-						selected.Ports = append(selected.Ports, port)
+						v.selected.Source, v.selected.Target, v.selected.Protocol = v.host, v.peer, v.protocol
+						v.selected.Ports = append(v.selected.Ports, port)
 					}
-					move(1)
+					v.move(1)
 				case 'f':
-					if peer == "" && host == "here" {
-						status = "Use sshore lp HOST to choose a forwarding destination"
-					} else if peer == "" {
-						status = "Run sshore lp without a host inside the attached shell to forward ports"
+					if v.peer == "" && v.host == "here" {
+						v.status = "Use sshore lp HOST to choose a forwarding destination"
+					} else if v.peer == "" {
+						v.status = "Run sshore lp without a host inside the attached shell to forward ports"
 					}
-					if len(selected.Ports) > 0 && host == selected.Target {
-						return selected, nil
+					if len(v.selected.Ports) > 0 && v.host == v.selected.Target {
+						return v.selected, nil
 					}
 				}
 			}
 		}
 	}
+}
+
+type portView struct {
+	host, peer              string
+	hosts                   [2]string
+	listeners               ports.ListenerSnapshot
+	protocol, query, status string
+	byProcess               bool
+	visible                 []ports.Listener
+	index, addressWidth     int
+	selected                PortSelection
+}
+
+func (v *portView) move(delta int) {
+	v.index = max(0, min(v.index+delta, len(v.visible)-1))
+}
+
+func (v *portView) filter() {
+	v.addressWidth = len("Address")
+	v.visible = v.visible[:0]
+	needle := strings.ToLower(v.query)
+	for _, row := range v.listeners.Rows {
+		if row.Protocol == v.protocol && (needle == "" || strings.Contains(strings.ToLower(portLabel(row, 0)), needle)) {
+			v.visible = append(v.visible, row)
+			v.addressWidth = max(v.addressWidth, len(row.Address))
+		}
+	}
+	if v.byProcess {
+		slices.SortStableFunc(v.visible, comparePortProcess)
+	}
+	v.index = 0
+}
+
+func (v *portView) selectedRow() ports.Listener {
+	if len(v.visible) == 0 {
+		return ports.Listener{}
+	}
+	return v.visible[v.index]
+}
+
+// Preserve focus when the rows are reordered or refreshed.
+func (v *portView) rebuild(previous ports.Listener) {
+	v.filter()
+	if i := slices.IndexFunc(v.visible, func(row ports.Listener) bool {
+		return row.Address == previous.Address && row.Port == previous.Port && row.Protocol == previous.Protocol
+	}); i >= 0 {
+		v.index = i
+	}
+}
+
+func (v *portView) escape() {
+	v.status = ""
+	if len(v.selected.Ports) != 0 {
+		v.selected = PortSelection{}
+	} else if len(v.query) > 0 {
+		previous := v.selectedRow()
+		v.query = ""
+		v.rebuild(previous)
+	}
+}
+
+func (v *portView) rows(size screenSize, color, editing bool) []string {
+	w, h := size.width, size.height
+	privilege := "Non-admin"
+	if v.listeners.Admin {
+		privilege = "Admin"
+	}
+	machine := Render(color, Accent, CleanText(v.host))
+	if v.peer != "" {
+		machine = machineTabs(color, v.hosts, v.host)
+	}
+	header := strings.Join([]string{
+		Render(color, Heading, strings.ToUpper(v.protocol)+" ports"),
+		machine,
+		Render(color, Heading, privilege),
+	}, Render(color, Muted, "  ·  "))
+
+	lines := []string{header}
+	if len(v.selected.Ports) > 0 && v.host == v.selected.Target {
+		numbers := make([]string, len(v.selected.Ports))
+		for i, port := range v.selected.Ports {
+			numbers[i] = strconv.FormatUint(uint64(port), 10)
+		}
+		preview := fmt.Sprintf("%s → %s  ·  %s %s", CleanText(v.selected.Source), CleanText(v.host), strings.ToUpper(v.selected.Protocol), strings.Join(numbers, ", "))
+		lines = append(lines, strings.Split(ansi.Wordwrap(preview, max(1, w-1), ""), "\n")...)
+	}
+	if !editing && len(v.query) > 0 {
+		label := "Filter: " + CleanText(v.query)
+		if len(v.selected.Ports) == 0 {
+			label += "  ·  Esc Clear filter"
+		}
+		lines = append(lines, Render(color, Info, label))
+	}
+	columns := fmt.Sprintf(portColumns, "Proto", "Port", v.addressWidth, "Address", "PID", "Process")
+	lines = append(lines, Render(color, Muted, " "+columns))
+	bottom := h - 1
+	if editing {
+		bottom--
+	}
+	page := max(1, bottom-len(lines))
+	first := max(0, v.index-page+1)
+	for i := first; i < min(len(v.visible), first+page); i++ {
+		row := CleanText(portLabel(v.visible[i], v.addressWidth))
+		if i == v.index {
+			row = highlight.Styled(row)
+		}
+		margin := " "
+		if v.selected.Source == v.host && v.selected.Protocol == v.protocol && slices.Contains(v.selected.Ports, v.visible[i].Port) {
+			margin = Render(color, Accent, "▌")
+		}
+		lines = append(lines, margin+row)
+	}
+	if len(v.visible) == 0 {
+		message := "No listeners"
+		if len(v.query) > 0 {
+			message = "No matches"
+		}
+		lines = append(lines, Render(color, Muted, " "+message))
+	}
+	for len(lines) < bottom {
+		lines = append(lines, "")
+	}
+	lines = append(lines, v.hint(color, editing))
+	for i := range lines {
+		lines[i] = ansi.Truncate(lines[i], w-1, "…")
+	}
+	return lines
+}
+
+func (v *portView) hint(color, editing bool) string {
+	if editing {
+		return "Enter Apply filter  Esc Cancel  Ctrl+U Clear"
+	}
+	if v.status != "" {
+		return Render(color, Info, v.status)
+	}
+	if n := len(v.selected.Ports); n > 0 {
+		action := "Tab Choose destination"
+		if v.host != v.selected.Source {
+			action = "f Forward here  Tab Back"
+		}
+		return shortcutLine(color, fmt.Sprintf("%s  Esc Clear marks  ·  %d %s marked", action, n, strings.ToUpper(v.selected.Protocol)))
+	}
+	hint := "j/k Move"
+	if v.peer != "" {
+		hint = "Space Mark  Tab Switch  " + hint
+	}
+	protocolHint := "u UDP"
+	if v.protocol == "udp" {
+		protocolHint = "t TCP"
+	}
+	sortOrder := "port"
+	if v.byProcess {
+		sortOrder = "process"
+	}
+	hint += "  " + protocolHint + "  s Sort(" + sortOrder + ")  / Filter  r Refresh  y Copy address  q Quit"
+
+	return shortcutLine(color, hint)
 }

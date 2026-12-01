@@ -96,43 +96,30 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	input := options.Input
-	var out io.Writer
-	var startTerminal func() error
-	var stopTerminal func() error
-	if input != nil {
-		if options.Output == nil {
-			return "", errors.New("embedded picker requires an output writer")
-		}
-		out = options.Output
-		defer func() {
-			_, e := fmt.Fprint(out, "\x1b[?2004l\x1b[0m\x1b[?25h")
-			err = errors.Join(err, e)
-		}()
-		if _, err := fmt.Fprint(out, "\x1b[?2004h"); err != nil {
-			return "", err
-		}
-	} else {
+	terminal := pickerTerminal{input: options.Input, out: options.Output}
+	local := terminal.input == nil
+	if local {
 		if options.console == nil {
 			return "", errors.New("picker requires a local console or an input stream")
 		}
-		startTerminal = func() error {
-			terminal, err := openPickerTerminal(ctx)
-			if err != nil {
-				return err
-			}
-			out, input = terminal.out, terminal.input
-			stopTerminal = func() error { stopTerminal = nil; return terminal.close() }
-			return nil
-		}
-		if err := startTerminal(); err != nil {
+		terminal, err = openPickerTerminal(ctx)
+		if err != nil {
 			return "", err
 		}
-		defer func() {
-			if stopTerminal != nil {
-				err = errors.Join(err, stopTerminal())
-			}
-		}()
+	} else {
+		if terminal.out == nil {
+			return "", errors.New("embedded picker requires an output writer")
+		}
+		terminal.restore = func() error {
+			_, err := fmt.Fprint(options.Output, "\x1b[?2004l\x1b[0m\x1b[?25h")
+			return err
+		}
+	}
+	defer func() { err = errors.Join(err, terminal.close()) }()
+	if !local {
+		if _, err := fmt.Fprint(terminal.out, "\x1b[?2004h"); err != nil {
+			return "", err
+		}
 	}
 	results := make(chan lfResult, 16)
 	var panes [3]lfPane
@@ -264,18 +251,9 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 	}
 	display := lfScreen{notice: options.notice}
 	runFileAction := func(action string, run func() error) error {
-		if err := stopTerminal(); err != nil {
+		runErr, err := terminal.suspend(ctx, options.console, run)
+		if err != nil {
 			return err
-		}
-		if err := options.console.Close(); err != nil {
-			return err
-		}
-		runErr := run()
-		if err := options.console.open(); err != nil {
-			return errors.Join(runErr, err)
-		}
-		if err := startTerminal(); err != nil {
-			return errors.Join(runErr, err)
 		}
 		decoder = keyDecoder{}
 		display.rows = nil
@@ -301,7 +279,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 				break
 			}
 		}
-		if err := display.draw(out, options, current, panes, parentIndex, index, size.width, size.height, validationErr, color); err != nil {
+		if err := display.draw(terminal.out, options, current, panes, parentIndex, index, size.width, size.height, validationErr, color); err != nil {
 			return "", err
 		}
 		select {
@@ -353,7 +331,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					}
 				}
 			}
-		case event, ok := <-input:
+		case event, ok := <-terminal.input:
 			if !ok {
 				return "", io.EOF
 			}
@@ -383,7 +361,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 						continue
 					}
 					path := options.displayPath(current)
-					if err := copyToClipboard(out, path); err != nil {
+					if err := copyToClipboard(terminal.out, path); err != nil {
 						return "", err
 					}
 					validationErr = nil
@@ -405,7 +383,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 						}
 						names = &lfNameCompletion{entries: panes[1].entries}
 					}
-					line, err := readPickerLine(ctx, out, input, &decoder, key, "", names, nil)
+					line, err := readPickerLine(ctx, terminal.out, terminal.input, &decoder, key, "", names, nil)
 					display.rows = nil
 					if errors.Is(err, readline.ErrInterrupt) {
 						continue
@@ -503,7 +481,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					if key == 'i' {
 						variable = "PAGER"
 					}
-					command, err := lfFileCommand(ctx, variable, options.Join(current, entry.Name), options.LocalFiles && startTerminal != nil)
+					command, err := lfFileCommand(ctx, variable, options.Join(current, entry.Name), options.LocalFiles && local)
 					validationErr = err
 					if errors.Is(err, errLFNonText) && options.browse != nil {
 						validationErr = fmt.Errorf("%w; use o to open with the system", err)
@@ -539,7 +517,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 							options.browse.dir = current
 							return "", nil
 						}
-						if options.archive != nil && (key == 'l' || key == 'o') && startTerminal != nil {
+						if options.archive != nil && (key == 'l' || key == 'o') && local {
 							err := runFileAction("Open", func() error { return options.archive.preview(ctx, name) })
 							if err != nil {
 								return "", err
@@ -548,7 +526,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 						}
 					}
 					if options.browse != nil && (key == 'o' || key == 'l' && !entry.IsDir) {
-						if !options.LocalFiles || startTerminal == nil {
+						if !options.LocalFiles || !local {
 							validationErr = errors.New("System open is available for local paths")
 							continue
 						}
@@ -777,7 +755,7 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 			text = ansi.Truncate(text, textWidth, "…")
 			padding := strings.Repeat(" ", max(0, textWidth-ansi.StringWidth(text)))
 			if p == 1 && i == selected && i < len(panes[1].entries) {
-				b.WriteString(highlight.Render(text + padding))
+				b.WriteString(highlight.Styled(text + padding))
 				continue
 			}
 			if p == 0 && i == parentIndex {

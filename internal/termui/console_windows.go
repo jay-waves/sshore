@@ -4,6 +4,7 @@ package termui
 
 import (
 	"os"
+	"time"
 
 	"github.com/chzyer/readline"
 	"golang.org/x/sys/windows"
@@ -81,4 +82,9 @@ func configureInputConsole(config *readline.Config, get func(*uint32) error, set
 func supportsANSI(f *os.File) bool {
 	var mode uint32
 	return windows.GetConsoleMode(windows.Handle(f.Fd()), &mode) == nil && mode&windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0
+}
+
+func screenResizeEvents() (<-chan time.Time, func()) {
+	timer := time.NewTicker(100 * time.Millisecond)
+	return timer.C, timer.Stop
 }

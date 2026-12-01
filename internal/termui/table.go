@@ -5,8 +5,6 @@ import (
 	"io"
 	"strings"
 
-	"charm.land/lipgloss/v2"
-	"charm.land/lipgloss/v2/table"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -15,72 +13,107 @@ type TableCell struct {
 	Color Color
 }
 
-// WriteTable reserves the fixed columns before truncating the detail column.
+// WriteTable lays out a header and rows. The last column uses the space left
+// by the fixed columns. A width of zero produces unbounded plain output.
 func WriteTable(out io.Writer, rows [][]TableCell, screenWidth, currentRow int, color bool) {
 	if len(rows) == 0 || len(rows[0]) == 0 {
 		return
 	}
 	columns := len(rows[0])
+	stride := columns
 	last := columns - 1
+	type measuredCell struct {
+		TableCell
+		width int
+	}
+	// A single allocation holds the measured cells of all rows.
+	cells := make([]measuredCell, len(rows)*columns)
 	widths := make([]int, columns)
-	data := make([][]string, len(rows))
 	for i, row := range rows {
-		data[i] = make([]string, columns)
 		for j, cell := range row[:min(len(row), columns)] {
-			text := CleanText(cell.Text)
-			if j < last {
-				widths[j] = max(widths[j], ansi.StringWidth(text))
-			}
-			data[i][j] = text
+			cell.Text = CleanText(cell.Text)
+			width := ansi.StringWidth(cell.Text)
+			cells[i*columns+j] = measuredCell{cell, width}
+			widths[j] = max(widths[j], width)
 		}
 	}
-	limit := screenWidth
-	for _, width := range widths[:last] {
-		limit -= width + 2
+
+	limit := -1
+	bordered := false
+	if screenWidth > 0 {
+		limit = screenWidth
+		for _, width := range widths[:last] {
+			limit -= width + 2
+		}
+		// A border adds one vertical rule and one extra cell per column,
+		// plus the two padding cells around the last column.
+		borderLimit := limit - columns - 3
+		bordered = screenWidth >= 64 && borderLimit > 0 && cells[last].width <= borderLimit
+		if bordered {
+			limit = borderLimit
+		} else if limit <= 0 {
+			columns = last
+		}
 	}
-	borderLimit := limit - columns - 3
-	bordered := screenWidth >= 64 && borderLimit > 0 && ansi.StringWidth(data[0][last]) <= borderLimit
-	header, current := Heading, Accent
+	if columns > last && limit >= 0 && widths[last] > limit {
+		widths[last] = 0
+		for i := range rows {
+			cell := &cells[i*stride+last]
+			if cell.width > limit {
+				cell.Text = ansi.Truncate(cell.Text, limit, "…")
+				cell.width = ansi.StringWidth(cell.Text)
+			}
+			widths[last] = max(widths[last], cell.width)
+		}
+	}
+
+	var edges []string
+	divider := ""
 	if bordered {
-		header, current = Accent, Info
-		limit = borderLimit
+		edges = make([]string, columns)
+		for j, width := range widths {
+			edges[j] = strings.Repeat("─", width+2)
+		}
+		divider = Render(color, Muted, "│")
+		writeTableBorder(out, edges, "╭", "┬", "╮", color)
 	}
-	for i, row := range data {
-		if screenWidth > 0 && limit <= 0 {
-			row = row[:last]
-			data[i] = row
-		} else if screenWidth > 0 {
-			row[last] = ansi.Truncate(row[last], limit, "…")
-		}
-		var rowStyle Color
-		switch i {
-		case 0:
-			rowStyle = header
-		case currentRow:
-			rowStyle = current
-		}
-		for j, text := range row {
-			style := rowStyle
-			if style == "" && j < len(rows[i]) {
-				style = rows[i][j].Color
+	for i := range rows {
+		row := cells[i*stride:][:columns]
+		var line strings.Builder
+		line.WriteString(divider)
+		for j, cell := range row {
+			style := cell.Color
+			if bordered {
+				if i == 0 {
+					style = Accent
+				} else if i == currentRow {
+					style = Info
+				}
+				line.WriteByte(' ')
 			}
-			row[j] = Render(color && style != "", style, text)
-			if !bordered && j+1 < len(row) {
-				row[j] += strings.Repeat(" ", widths[j]-ansi.StringWidth(text)+2)
+			line.WriteString(Render(color && (bordered || (i != 0 && i != currentRow)) && style != "", style, cell.Text))
+			if bordered {
+				line.WriteString(strings.Repeat(" ", widths[j]-cell.width+1))
+				line.WriteString(divider)
+			} else if j < columns-1 {
+				line.WriteString(strings.Repeat(" ", widths[j]-cell.width+2))
 			}
 		}
+		text := line.String()
 		if !bordered {
-			fmt.Fprintln(out, strings.Join(row, ""))
+			text = Render(color && i == 0, Heading, text)
+			text = Render(color && i == currentRow, Accent, text)
+		}
+		fmt.Fprintln(out, text)
+		if bordered && i == 0 {
+			writeTableBorder(out, edges, "├", "┼", "┤", color)
 		}
 	}
-	if !bordered {
-		return
+	if bordered {
+		writeTableBorder(out, edges, "╰", "┴", "╯", color)
 	}
-	padding := lipgloss.NewStyle().Padding(0, 1)
-	t := table.New().Headers(data[0]...).Rows(data[1:]...).Border(lipgloss.RoundedBorder()).
-		StyleFunc(func(int, int) lipgloss.Style { return padding })
-	if color {
-		t.BorderStyle(lipgloss.NewStyle().Foreground(ansi.BrightBlack))
-	}
-	fmt.Fprintln(out, t.String())
+}
+
+func writeTableBorder(out io.Writer, edges []string, left, middle, right string, color bool) {
+	fmt.Fprintln(out, Render(color, Muted, left+strings.Join(edges, middle)+right))
 }
