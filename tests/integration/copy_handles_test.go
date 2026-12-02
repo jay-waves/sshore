@@ -11,6 +11,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +21,63 @@ import (
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 	"github.com/pkg/sftp/v2/localfs"
 )
+
+func TestApprovedDirectoryUploadStaysInDestination(t *testing.T) {
+	parent := t.TempDir()
+	sibling := filepath.Join(parent, "sibling")
+	if err := os.Mkdir(sibling, 0700); err != nil {
+		t.Fatal(err)
+	}
+	chosen := filepath.Join(parent, "chosen")
+	if err := os.Mkdir(chosen, 0700); err != nil {
+		t.Fatal(err)
+	}
+	backend, err := copyfs.NewDirectoryServer(chosen, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, remote := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer backend.Close()
+		_ = backend.Serve(remote)
+	}()
+	t.Cleanup(func() {
+		_ = local.Close()
+		_ = remote.Close()
+		<-done
+	})
+	if err := local.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	client, err := copyfs.OpenClient(t.Context(), local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if err := client.Mkdir("/../sibling/new", 0755); err == nil {
+		t.Fatal("the opened destination granted access to its sibling")
+	}
+	if err := client.Mkdir("/sibling", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.UploadReader(strings.NewReader("tree payload"), "/sibling/file", 12, nil); err != nil {
+		t.Fatal(err)
+	}
+	requireFile(t, filepath.Join(parent, "chosen", "sibling", "file"), "tree payload")
+	if runtime.GOOS == "linux" {
+		if err := os.Symlink("../sibling", filepath.Join(parent, "chosen", "escape")); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.Mkdir("/escape/new", 0755); err == nil {
+			t.Fatal("a symbolic link granted access to the destination's sibling")
+		}
+	}
+	if entries, err := os.ReadDir(sibling); err != nil || len(entries) != 0 {
+		t.Fatalf("sibling changed: %v (%v)", entries, err)
+	}
+}
 
 func TestDirectCopyKeepsFileOpenWhileListing(t *testing.T) {
 	root := t.TempDir()

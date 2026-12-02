@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,27 +16,34 @@ import (
 	"github.com/chzyer/readline"
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/zipfs"
-	"github.com/jay-waves/sshore/internal/shell"
 )
 
-func LocalFileSelection(dir, title string, directory bool) LFOptions {
+func LocalFileSelection(dir string) LFOptions {
 	if dir == "" {
 		dir, _ = os.Getwd()
 	}
 	return LFOptions{
-		Dir: dir, Title: title, Host: LocalFileHost(), Directory: directory, LocalFiles: true,
+		Dir: dir, Title: "Files", Host: localFileHost(), LocalFiles: true,
 		Join: func(dir, name string) string { return filepath.Join(dir, name) }, Parent: filepath.Dir,
 		ReadDir: func(_ context.Context, name string) ([]files.DirEntry, error) {
 			return files.FromDirEntries(os.ReadDir(name))
 		},
+		ReadAhead: func(_ context.Context, name string, limit int) ([]files.DirEntry, error) {
+			dir, err := os.Open(name)
+			if err != nil {
+				return nil, err
+			}
+			defer dir.Close()
+			return files.ReadDirWithinLimit(dir.ReadDir, limit)
+		},
 	}
 }
 
-func LocalFileHost() string {
+func localFileHost() string {
 	if host, _ := os.Hostname(); host != "" {
-		return host + " (here)"
+		return host
 	}
-	return "here"
+	return "localhost"
 }
 
 // LFOptions supplies path operations and directory listings for a picker.
@@ -48,72 +54,35 @@ type LFOptions struct {
 	notice      string
 
 	Dir        string
-	Directory  bool
 	ReadDir    func(context.Context, string) ([]files.DirEntry, error)
-	ReadPair   func(ctx context.Context, current, parent string) (currentEntries []files.DirEntry, currentErr error, parentEntries []files.DirEntry, parentErr error)
+	ReadAhead  func(context.Context, string, int) ([]files.DirEntry, error) // Complete listings up to the entry limit.
 	Join       func(string, string) string
 	Parent     func(string) string
 	Title      string
 	Host       string
 	LocalFiles bool // The listed paths belong to this process's filesystem.
 	browse     *browseSession
-	Lstat      func(string) (os.FileInfo, error)
-	Mkdir      func(string, os.FileMode) error
-	Rename     func(string, string) error
-	Input      <-chan KeyInput
-	Output     io.Writer
-	console    *LocalConsole
 }
 
-// PickLF presents parent, current and child directory lists. q and Ctrl-C
-// return context.Canceled. ReadDir must honor its context for prompt cleanup.
-func PickLF(ctx context.Context, options LFOptions) (selected string, err error) {
-	if options.ReadDir == nil || options.Join == nil || options.Parent == nil || options.Dir == "" {
-		return "", errors.New("picker requires a directory, path operations and a directory reader")
-	}
-	if err := ctx.Err(); err != nil {
-		return "", err
+// runLF browses one view until the user quits or requests a change of view.
+func runLF(ctx context.Context, options LFOptions, terminal pickerTerminal) (string, error) {
+	if options.Dir == "" {
+		return "", errors.New("directory is unavailable")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	terminal := pickerTerminal{input: options.Input, out: options.Output}
-	local := terminal.input == nil
-	if local {
-		if options.console == nil {
-			return "", errors.New("picker requires a local console or an input stream")
-		}
-		terminal, err = openPickerTerminal(ctx)
-		if err != nil {
-			return "", err
-		}
-	} else {
-		if terminal.out == nil {
-			return "", errors.New("embedded picker requires an output writer")
-		}
-		terminal.restore = func() error {
-			_, err := fmt.Fprint(options.Output, "\x1b[?2004l\x1b[0m\x1b[?25h")
-			return err
-		}
-	}
-	defer func() { err = errors.Join(err, terminal.close()) }()
-	if !local {
-		if _, err := fmt.Fprint(terminal.out, "\x1b[?2004h"); err != nil {
-			return "", err
-		}
-	}
 	current, index := options.Dir, 0
 	reveal := options.reveal
 	var validationErr error
-	byTime := options.browse != nil && options.browse.sortTime
-	readLocalTimes := options.LocalFiles && byTime
-	if readLocalTimes {
+	byTime := options.browse.sortTime
+	if options.LocalFiles && options.archive == nil && byTime {
 		options.ReadDir = func(_ context.Context, dir string) ([]files.DirEntry, error) {
 			return files.DirEntriesWithModTimes(os.ReadDir(dir))
 		}
 	}
 	listings := newLFListings(ctx, options, byTime)
 	updateCursor := func() {
-		if (options.Directory || options.browse != nil) && listings.panes[1].err == nil {
+		if listings.panes[1].err == nil {
 			listings.panes[1].entries = append([]files.DirEntry{{Name: ".", IsDir: true}}, listings.panes[1].entries...)
 		}
 		index = min(index, max(0, len(listings.panes[1].entries)-1))
@@ -142,7 +111,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 	var searchPattern, searchWhenLoaded string
 	searchDirection := 1
 	search := func(direction int) {
-		next, ok := lfSearch(listings.panes[1].entries, index, searchPattern, direction)
+		next, ok := lfSearch(listings.panes[1], index, searchPattern, direction)
 		if !ok {
 			validationErr = fmt.Errorf("No match for %q", searchPattern)
 			return
@@ -159,23 +128,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 		}
 	}
 	display := lfScreen{notice: options.notice}
-	runFileAction := func(action string, run func() error) error {
-		runErr, err := terminal.suspend(ctx, options.console, run)
-		if err != nil {
-			return err
-		}
-		decoder = keyDecoder{}
-		display.rows = nil
-		validationErr = nil
-		if runErr != nil {
-			validationErr = fmt.Errorf("%s: %w", action, runErr)
-		}
-		return nil
-	}
 	escape := func() {
-		if options.browse != nil {
-			options.browse.clearMarks()
-		}
 		awaitingG = false
 		validationErr, display.notice = nil, ""
 	}
@@ -192,7 +145,8 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 			escape()
 		case size = <-resized:
 		case <-listings.hover:
-			listings.loadPreview()
+			listings.hover = nil
+			listings.continuePreview()
 		case result := <-listings.results:
 			if listings.accept(result) {
 				updateCursor()
@@ -203,6 +157,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					}
 				}
 			}
+			listings.continuePreview()
 		case event, ok := <-terminal.input:
 			if !ok {
 				return "", io.EOF
@@ -228,34 +183,18 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					entry = listings.panes[1].entries[index]
 				}
 				switch key {
-				case 'y':
-					if options.browse == nil {
+				case 'e', 'i', 'o':
+					if !options.LocalFiles || entry.Name == "" || entry.IsDir && (key != 'o' || options.archive != nil) {
 						continue
 					}
-					path := options.displayPath(current)
-					if err := copyToClipboard(terminal.out, path); err != nil {
-						return "", err
-					}
-					validationErr = nil
-					display.notice = path + " (copied)"
-				case 'r':
-					if options.browse == nil {
+					if options.archive != nil && key == 'e' {
+						validationErr = errors.New("Archive members are read-only")
 						continue
 					}
-					options.browse.dir, options.browse.event, options.browse.focus = current, 'r', reveal
-					if entry.Name != "" {
-						options.browse.focus = options.Join(current, entry.Name)
-					}
-					return "", nil
-				case ':', '/', '?':
-					var names *lfNameCompletion
-					if key == ':' {
-						if options.browse == nil {
-							continue
-						}
-						names = &lfNameCompletion{entries: listings.panes[1].entries}
-					}
-					line, err := readPickerLine(ctx, terminal.out, terminal.input, &decoder, key, "", names, nil)
+					options.browse.event, options.browse.focus = key, options.Join(current, entry.Name)
+					return current, nil
+				case '/', '?':
+					line, err := readPickerLine(ctx, terminal.out, terminal.input, &decoder, key)
 					display.rows = nil
 					if errors.Is(err, readline.ErrInterrupt) {
 						continue
@@ -263,58 +202,33 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					if err != nil {
 						return "", err
 					}
-					if key != ':' {
-						validationErr = nil
-						if line != "" {
-							searchPattern, searchDirection = line, 1
-							if key == '?' {
-								searchDirection = -1
-							}
-							if listings.panes[1].loading {
-								searchWhenLoaded = current
-							} else {
-								searchWhenLoaded = ""
-								search(searchDirection)
-							}
+					validationErr = nil
+					if line != "" {
+						searchPattern, searchDirection = line, 1
+						if key == '?' {
+							searchDirection = -1
 						}
+						if listings.panes[1].loading {
+							searchWhenLoaded = current
+						} else {
+							searchWhenLoaded = ""
+							search(searchDirection)
+						}
+					}
+				case 'r', 's', '\t':
+					b := options.browse
+					if key == '\t' && b.hosts[1] == "" {
 						continue
 					}
-					focus, notice, e := lfCommand(options, current, line)
-					validationErr, display.notice = e, notice
-					if e == nil && focus != "" {
-						clear(listings.cache)
-						reveal = focus
-						refresh()
+					b.event = key
+					if key == 's' {
+						b.sortTime = !b.sortTime
 					}
-				case 's':
-					if options.browse == nil {
-						continue
-					}
-					listings.byTime = !listings.byTime
-					options.browse.sortTime = listings.byTime
+					b.focus = reveal
 					if entry.Name != "" {
-						reveal = options.Join(current, entry.Name)
+						b.focus = options.Join(current, entry.Name)
 					}
-					if listings.byTime && options.LocalFiles && !readLocalTimes {
-						options.browse.event, options.browse.dir, options.browse.focus = 's', current, reveal
-						return "", nil
-					}
-					refresh()
-				case '$':
-					key = 'w'
-					fallthrough
-				case ' ', 'p', 'm', 'w', '\t':
-					if options.browse == nil {
-						continue
-					}
-					done, e := options.browse.key(key, options, current, entry)
-					validationErr = e
-					if key == ' ' && e == nil && entry.Name != "" {
-						move(index + 1)
-					}
-					if done {
-						return "", nil
-					}
+					return current, nil
 				case 'n', 'N':
 					if searchPattern != "" {
 						direction := searchDirection
@@ -329,7 +243,10 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 					}
 				case 'G':
 					move(len(listings.panes[1].entries) - 1)
-				case 3, 'q':
+				case 'q':
+					options.browse.event = key
+					return current, nil
+				case 3:
 					return "", context.Canceled
 				case 'k', keyUp:
 					move(index - 1)
@@ -338,120 +255,31 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 				case 'h', keyLeft:
 					if options.archive != nil && current == "." {
 						options.browse.event = 'h'
-						return "", nil
+						return current, nil
 					}
-					if parent := options.Parent(current); parent != current {
+					if parent := options.Parent(current); parent != "" && parent != current {
 						reveal = current
 						current, index = parent, 0
 						refresh()
 					}
-				case 'e', 'i':
-					if options.archive != nil || entry.Name == "" || entry.IsDir {
-						continue
-					}
-					variable := "EDITOR"
-					if key == 'i' {
-						variable = "PAGER"
-					}
-					command, err := lfFileCommand(ctx, variable, options.Join(current, entry.Name), options.LocalFiles && local)
-					validationErr = err
-					if errors.Is(err, errLFNonText) && options.browse != nil {
-						validationErr = fmt.Errorf("%w; use o to open with the system", err)
-					}
-					if err != nil {
-						continue
-					}
-					if err := runFileAction(variable, command.Run); err != nil {
-						return "", err
-					}
-					if key == 'e' {
-						delete(listings.cache, current)
-						editErr := validationErr
-						refresh()
-						validationErr = editErr
-					}
-				case 'o', 'l', keyRight, '\n':
-					enter := key == '\n'
-					if (options.browse != nil && enter) || (options.browse == nil && key == 'o') {
-						continue
-					}
+				case 'l', keyRight, '\n':
 					if entry.Name == "" {
 						continue
 					}
-					name := current
-					if entry.Name != "." {
-						name = options.Join(current, entry.Name)
+					name := listings.panes[1].row(entry).path
+					if !entry.IsDir && options.OpenArchive != nil && zipfs.Supported(name) {
+						options.browse.event, options.browse.focus = 'a', name
+						return current, nil
 					}
-					if options.browse != nil && !entry.IsDir {
-						if options.OpenArchive != nil && zipfs.Supported(name) && (key == 'l' || key == keyRight) {
-							options.browse.event = 'a'
-							options.browse.focus = name
-							options.browse.dir = current
-							return "", nil
-						}
-						if options.archive != nil && (key == 'l' || key == 'o') && local {
-							err := runFileAction("Open", func() error { return options.archive.preview(ctx, name) })
-							if err != nil {
-								return "", err
-							}
-							continue
-						}
+					if entry.IsDir && name != current {
+						reveal = ""
+						current, index = name, 0
+						refresh()
 					}
-					if options.browse != nil && (key == 'o' || key == 'l' && !entry.IsDir) {
-						if !options.LocalFiles || !local {
-							validationErr = errors.New("System open is available for local paths")
-							continue
-						}
-						if err := runFileAction("Open", func() error { return openLFPath(ctx, name) }); err != nil {
-							return "", err
-						}
-						continue
-					}
-					if entry.IsDir {
-						if !options.Directory || !enter {
-							if name != current {
-								reveal = ""
-								current, index = name, 0
-								refresh()
-							}
-							continue
-						}
-					} else if options.browse != nil || options.Directory {
-						continue
-					}
-					return name, nil
 				}
 			}
 		}
 	}
-}
-
-func lfFileCommand(ctx context.Context, variable, name string, local bool) (*exec.Cmd, error) {
-	if !local {
-		return nil, fmt.Errorf("%s requires a local picker with terminal access", variable)
-	}
-	name, err := filepath.Abs(name)
-	if err != nil {
-		return nil, err
-	}
-	if err := checkLFText(name); err != nil {
-		return nil, err
-	}
-	value := strings.TrimSpace(os.Getenv(variable))
-	if value == "" {
-		return nil, fmt.Errorf("%s is not set", variable)
-	}
-	argv, err := shell.ParseCommand(value)
-	if err != nil || len(argv) == 0 || argv[0] == "" {
-		return nil, fmt.Errorf("invalid %s command", variable)
-	}
-	cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], name)...)
-	if cmd.Err != nil {
-		return nil, fmt.Errorf("%s: %w", variable, cmd.Err)
-	}
-	cmd.Dir = filepath.Dir(name)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	return cmd, nil
 }
 
 func sortLFEntries(entries []files.DirEntry, byTime bool) {
@@ -471,14 +299,14 @@ func sortLFEntries(entries []files.DirEntry, byTime bool) {
 	})
 }
 
-func lfSearch(entries []files.DirEntry, index int, pattern string, direction int) (int, bool) {
+func lfSearch(pane lfPane, index int, pattern string, direction int) (int, bool) {
 	fold := strings.IndexFunc(pattern, unicode.IsUpper) < 0
 	if fold {
 		pattern = strings.ToLower(pattern)
 	}
-	for range entries {
-		index = (index + direction + len(entries)) % len(entries)
-		name := entries[index].Name
+	for range pane.entries {
+		index = (index + direction + len(pane.entries)) % len(pane.entries)
+		name := pane.row(pane.entries[index]).label
 		if fold {
 			name = strings.ToLower(name)
 		}
@@ -504,8 +332,8 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 		if header != "" {
 			header += Render(color, Muted, "  ·  ")
 		}
-		if session := options.browse; session != nil && session.paired {
-			header += machineTabs(color, session.hosts, session.hosts[session.side])
+		if session := options.browse; session.hosts[1] != "" {
+			header += machineTabs(color, session.hosts, session.side)
 		} else {
 			header += Render(color, Accent, CleanText(options.Host))
 		}
@@ -513,71 +341,34 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 	if height > 1 {
 		lines = append(lines, ansi.Truncate(header, width-1, "…"))
 	}
-	listingDir := dir
-	dir = options.displayPath(dir)
+	if options.archive != nil {
+		dir = archiveMemberPath(options.archive.name, dir)
+	}
 	if height > 2 {
 		lines = append(lines, ansi.Truncate(CleanText(dir), width-1, "…"))
 	}
-	if height >= 5 {
-		status := ""
-		if options.browse != nil {
-			status = options.browse.summary()
-		}
-		lines = append(lines, ansi.Truncate(status, width-1, "…"))
+	hint := "q Return path"
+	if options.browse.hosts[1] != "" {
+		hint += "  Tab Switch"
 	}
-	hint := "Enter Choose file  hjkl Move  q Quit"
-	actions := ""
-	if options.Directory {
-		hint = "Enter Open shell in highlighted dir  hjkl Move  q Cancel"
-		if selected < len(panes[1].entries) && panes[1].entries[selected].Name == "." {
-			hint = "Enter Open shell here  hjkl Move  q Cancel"
-		}
+	if options.LocalFiles {
+		hint += "  o Open  i Pager"
 	}
-	if b := options.browse; b != nil && len(b.items) > 0 {
-		hint = "p Paste here"
-		if options.archive != nil {
-			hint = "h Back to paste outside archive"
-		}
-		actions = "Esc Clear marks  Space Toggle mark"
-		if b.oneMountDir() && b.items[0].Side == b.side {
-			hint += "  Tab Switch sides, then m to mount"
-		} else if b.paired {
-			actions += "  Tab Switch"
-			if b.oneMountDir() && options.archive == nil {
-				hint += "  m Mount here"
-			}
-		}
-	} else if b != nil {
-		hint = "hjkl Move  : Command  r Refresh"
-		if options.browse.sortTime {
-			hint += "  s Sort(time)"
-		} else {
-			hint += "  s Sort(name)"
-		}
-		if options.browse.paired {
-			hint += "  Tab Switch"
-		}
-		hint += "  / Search  q Quit"
-		actions = "Space Mark  y Copy path"
-		if options.archive != nil {
-			actions += "  o Open"
-		} else {
-			if options.LocalFiles {
-				actions += "  o Open  e Editor  i Pager"
-			}
-			actions += "  w/$ Shell"
-		}
+	if options.LocalFiles && options.archive == nil {
+		hint += "  e Edit"
 	}
-	showActions := actions != "" && height >= 6
+	hint += "  ↵ Enter  / Search  r Refresh"
+	if options.browse.sortTime {
+		hint += "  s Sort(time)"
+	} else {
+		hint += "  s Sort(name)"
+	}
 	// Keep the current directory visible even on very narrow terminals.
 	widths := [3]int{width / 4, width / 3, width - width/4 - width/3 - 3}
 	if width < 15 {
 		widths = [3]int{0, width - 1, 0}
 	}
 	rows := height - len(lines) - 1
-	if showActions {
-		rows--
-	}
 	if s.directory != dir {
 		s.directory, s.firstVisible = dir, 0
 	}
@@ -598,13 +389,10 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 			i := row + start[p]
 			text := ""
 			style := Color("")
-			margin := " "
 			if i < len(panes[p].entries) {
 				entry := panes[p].entries[i]
-				text = CleanText(entry.Name)
-				if p == 1 && options.browse != nil && options.browse.marked(options, listingDir, entry) {
-					margin = Render(color, Accent, "▌")
-				}
+				item := panes[p].row(entry)
+				text = CleanText(item.label)
 				if entry.IsDir {
 					text += "/"
 					style = Muted
@@ -620,8 +408,8 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 				style = Warning
 			}
 			textWidth := w
-			if w >= 8 && width >= 15 || options.browse != nil && p == 1 {
-				b.WriteString(margin)
+			if w >= 8 && width >= 15 {
+				b.WriteByte(' ')
 				textWidth--
 			}
 			text = ansi.Truncate(text, textWidth, "…")
@@ -639,18 +427,11 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 		lines = append(lines, b.String())
 		b.Reset()
 	}
-	if showActions {
-		lines = append(lines, lfShortcutLine(color, actions, width-1))
-	}
 	var footer string
 	if validationErr != nil {
 		footer = Render(color, Warning, ansi.Truncate(CleanText(validationErr.Error()), width-1, "…"))
 	} else if s.notice != "" {
-		notice := CleanText(s.notice)
-		if strings.HasSuffix(notice, " (copied)") && ansi.StringWidth(notice) >= width {
-			notice = ansi.TruncateLeft(notice, ansi.StringWidth(notice)-width+2, "…")
-		}
-		footer = Render(color, Muted, ansi.Truncate(notice, width-1, ""))
+		footer = Render(color, Muted, ansi.Truncate(CleanText(s.notice), width-1, ""))
 	} else {
 		footer = lfShortcutLine(color, hint, width-1)
 	}
@@ -659,7 +440,7 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 
 // Keep a shortcut and its label together on narrow terminals.
 func lfShortcutLine(color bool, line string, width int) string {
-	for len(line) > width {
+	for ansi.StringWidth(line) > width {
 		end := strings.LastIndex(line, "  ")
 		if end < 0 {
 			return ""

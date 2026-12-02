@@ -126,12 +126,10 @@ sshore fwd 100 200 3000 ::          # Request matching client ports in one batch
 
 Approve requests for `::` on the client.
 
-## Browse files and ports
+## Browse files and list ports
 
-Run `sshore lf` to browse files or `sshore lp` to browse ports. Add a host to either command
-(e.g. `sshore lf pi`) to browse that machine instead. Press `q` to quit.
-
-The rest is yours to discover. The hints at the bottom of the screen don’t count as cheating.
+Run `sshore lf [HOST]` to browse files. Press `q` to quit.
+Run `sshore lp [HOST]` to print a table of TCP and UDP listeners on that machine.
 
 ## Help and troubleshooting
 

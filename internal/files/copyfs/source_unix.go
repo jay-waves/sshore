@@ -4,6 +4,7 @@ package copyfs
 
 import (
 	"os"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -21,4 +22,21 @@ func openSourceFile(path string) (*os.File, error) {
 
 func openRootCopySource(root *os.Root, name string) (*os.File, error) {
 	return root.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+}
+
+// Apply the timestamp to the private staging handle before publication.
+func setCopyTime(file *os.File, modified time.Time) error {
+	conn, err := file.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var timeErr error
+	err = conn.Control(func(fd uintptr) {
+		stamp := unix.NsecToTimeval(modified.UnixNano())
+		timeErr = unix.Futimes(int(fd), []unix.Timeval{stamp, stamp})
+	})
+	if err != nil {
+		return err
+	}
+	return timeErr
 }

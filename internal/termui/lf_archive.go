@@ -14,52 +14,65 @@ import (
 )
 
 type lfArchive struct {
-	name        string
-	local       bool
-	index       *zipfs.Archive
-	err         error
-	ready       chan struct{}
-	previewDir  string
-	refs        int
-	closeSource func()
+	name       string
+	ready      chan struct{}
+	index      *zipfs.Archive
+	err        error
+	previewDir string
+	close      func()
 }
 
-// The view and each marked member hold a reference. Leaving the archive can
-// release the view while a later paste still reads the originally opened file.
-func (a *lfArchive) release() {
-	a.refs--
-	if a.refs == 0 {
-		a.closeSource()
+func openLFArchive(ctx context.Context, outer LFOptions, name string) (*LFOptions, error) {
+	src, size, err := outer.OpenArchive(name)
+	if err != nil {
+		return nil, err
 	}
+	life, cancel := context.WithCancel(ctx)
+	a := &lfArchive{name: name, ready: make(chan struct{})}
+	go func() {
+		defer close(a.ready)
+		a.index, a.err = zipfs.Index(life, filepath.Base(name), src, size)
+	}()
+	a.close = func() {
+		cancel()
+		_ = src.Close()
+		<-a.ready
+		if a.previewDir != "" {
+			_ = os.RemoveAll(a.previewDir)
+		}
+	}
+	return &LFOptions{
+		Dir: ".", archive: a, Host: outer.Host, Title: outer.Title, LocalFiles: outer.LocalFiles,
+		Join: func(d, n string) string { return path.Join(d, n) }, Parent: path.Dir,
+		ReadDir: a.readDir,
+	}, nil
 }
-func (o LFOptions) displayPath(member string) string {
-	if o.archive == nil {
-		return member
+
+func (a *lfArchive) wait(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-a.ready:
+		return a.err
 	}
-	if member == "." {
-		member = ""
-	}
-	return o.archive.name + "!/" + member
 }
 
 func (a *lfArchive) readDir(ctx context.Context, dir string) ([]files.DirEntry, error) {
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-a.ready:
-	}
-	if a.err != nil {
-		return nil, a.err
+	if err := a.wait(ctx); err != nil {
+		return nil, err
 	}
 	return a.index.ReadDir(dir)
 }
 
-func (a *lfArchive) preview(ctx context.Context, name string) error {
-	m, err := a.index.Member(name)
+func (a *lfArchive) preview(ctx context.Context, member string, key rune) error {
+	if err := a.wait(ctx); err != nil {
+		return err
+	}
+	m, err := a.index.Member(member)
 	if err != nil {
 		return err
 	}
-	base := path.Base(name)
+	base := path.Base(member)
 	if err := files.ValidateName(base); err != nil {
 		return err
 	}
@@ -73,52 +86,28 @@ func (a *lfArchive) preview(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	file := filepath.Join(dir, base)
-	f, err := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
+	name := filepath.Join(dir, base)
+	file, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err == nil {
+		_, err = m.Preview(file)
+		err = errors.Join(err, file.Close())
 	}
-	_, err = m.Preview(f)
-	err = errors.Join(err, f.Close())
-	if err != nil {
-		os.RemoveAll(dir)
-		if errors.Is(err, zipfs.ErrPreviewLimit) {
-			if a.local && strings.HasSuffix(strings.ToLower(a.name), ".zip") {
-				fmt.Fprintln(os.Stderr, "File exceeds 128 MiB; opening the original ZIP.")
-				return openLFPath(ctx, a.name)
-			}
-			return fmt.Errorf("%w; mark the file and paste it into a directory", err)
-		}
-		return err
+	if err == nil {
+		err = openLFFile(ctx, key, name)
 	}
-	return openLFPath(ctx, file)
+	if err != nil || key == 'i' {
+		_ = os.RemoveAll(dir)
+	}
+	if errors.Is(err, zipfs.ErrPreviewLimit) && key == 'o' && strings.HasSuffix(strings.ToLower(a.name), ".zip") {
+		fmt.Fprintln(os.Stderr, "File exceeds 128 MiB; opening the original ZIP.")
+		return openLFPath(ctx, a.name)
+	}
+	return err
 }
 
-func openLFArchive(ctx context.Context, outer LFOptions, name string) (LFOptions, func(), error) {
-	src, size, err := outer.OpenArchive(name)
-	if err != nil {
-		return LFOptions{}, nil, err
+func archiveMemberPath(archive, dir string) string {
+	if dir == "." {
+		dir = ""
 	}
-	life, cancel := context.WithCancel(ctx)
-	a := &lfArchive{name: name, local: outer.LocalFiles, ready: make(chan struct{}), refs: 1}
-	go func() {
-		defer close(a.ready)
-		a.index, a.err = zipfs.Index(life, filepath.Base(name), src, size)
-	}()
-	a.closeSource = func() {
-		cancel()
-		src.Close()
-		<-a.ready
-	}
-	closeArchive := func() {
-		a.release()
-		if a.previewDir != "" {
-			os.RemoveAll(a.previewDir)
-		}
-	}
-	return LFOptions{
-		Dir: ".", Host: outer.Host, Title: outer.Title, archive: a, ReadDir: a.readDir,
-		Join: func(d, n string) string { return path.Join(d, n) }, Parent: path.Dir,
-		Input: outer.Input, Output: outer.Output,
-	}, closeArchive, nil
+	return archive + "!/" + dir
 }

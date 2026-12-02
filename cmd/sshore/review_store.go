@@ -1,9 +1,9 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strings"
-	"sync"
 
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/ports"
@@ -11,31 +11,31 @@ import (
 
 const maxRequestItems = 16
 
-type operation struct {
-	Kind       string     `json:"kind"`
-	Recursive  bool       `json:"recursive,omitempty"`
-	NoCompress bool       `json:"no_compress,omitempty"`
-	ReadOnly   bool       `json:"read_only,omitempty"`
-	Path       string     `json:"path,omitempty"`
-	Name       string     `json:"name,omitempty"`
-	Size       int64      `json:"size,omitempty"`
-	Forward    ports.Rule `json:"forward,omitzero"`
-	LocalHint  string     `json:"local_hint,omitempty"`
-}
+const listFiles = "lf"
 
-type resourceApproval struct {
-	id         string
-	operations []operation
-	exactPorts bool
+type operation struct {
+	Kind      string     `json:"kind"`
+	Checksum  bool       `json:"checksum,omitempty"`
+	Recursive bool       `json:"recursive,omitempty"`
+	ReadOnly  bool       `json:"read_only,omitempty"`
+	Path      string     `json:"path,omitempty"`
+	Name      string     `json:"name,omitempty"`
+	Size      int64      `json:"size,omitempty"`
+	Forward   ports.Rule `json:"forward,omitzero"`
+	LocalHint string     `json:"local_hint,omitempty"`
 }
 
 type requestRecord struct {
-	pickedPorts bool
-	Connection  recentConnection
-	PID         int
-	ID          string
-	Directory   string
-	Operations  []operation
+	scope        context.Context
+	succeeded    bool
+	selectedDir  string
+	windowsPaths bool
+	transport    *clientTransport
+	Connection   recentConnection
+	PID          int
+	ID           string
+	Directory    string
+	Operations   []operation
 }
 
 func validateOperations(ops []operation) error {
@@ -55,23 +55,23 @@ func validateOperations(ops []operation) error {
 		if len(op.LocalHint) > 4096 || strings.ContainsAny(op.LocalHint, "\x00\r\n") {
 			return fmt.Errorf("invalid local endpoint hint")
 		}
-		if op.NoCompress && op.Kind != "mount" && op.Kind != "upload" && op.Kind != "download" {
-			return fmt.Errorf("unexpected file compression flag")
-		}
+
 		if op.ReadOnly && op.Kind != "mount" {
 			return fmt.Errorf("unexpected read-only flag")
+		}
+		if op.Checksum && !op.Recursive {
+			return fmt.Errorf("checksum requires recursive copy")
 		}
 		if op.Recursive && (op.Kind != "download" && op.Kind != "upload" || op.Size != 0) {
 			return fmt.Errorf("invalid recursive copy request")
 		}
 		switch op.Kind {
-		case "lp":
-			if len(ops) != 1 || op != (operation{Kind: "lp"}) {
-				return fmt.Errorf("invalid port browser request")
+		case listFiles:
+			if len(ops) != 1 || !validOperationPath(op.Path) || op != (operation{Kind: listFiles, Path: op.Path}) {
+				return fmt.Errorf("invalid file browser request")
 			}
 		case "download", "upload", "mount":
-			// Paths are slash-prefixed on the wire on both host platforms.
-			if !strings.HasPrefix(op.Path, "/") || len(op.Path) > 4096 || strings.ContainsAny(op.Path, "\x00\r\n") {
+			if !validOperationPath(op.Path) {
 				return fmt.Errorf("invalid remote path")
 			}
 			if op.Forward != (ports.Rule{}) {
@@ -110,50 +110,9 @@ func validateOperations(ops []operation) error {
 	return nil
 }
 
+// Paths are slash-prefixed on the wire on both host platforms.
+func validOperationPath(path string) bool {
+	return strings.HasPrefix(path, "/") && len(path) <= 4096 && !strings.ContainsAny(path, "\x00\r\n")
+}
+
 func validRequestID(id string) bool { return validTaskUID(id) }
-
-// Only one helper can hand a request to the attached client at a time.
-type approvalExchanges struct {
-	mu       sync.Mutex
-	token    string
-	response chan message
-	ready    bool
-}
-
-func (a *approvalExchanges) disable() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.ready = false
-}
-
-func (a *approvalExchanges) open(token string) (<-chan message, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if !a.ready {
-		return nil, fmt.Errorf("attached client unavailable for approval")
-	}
-	if a.response != nil {
-		return nil, fmt.Errorf("another approval is in progress")
-	}
-	a.token = token
-	a.response = make(chan message, 1)
-	return a.response, nil
-}
-func (a *approvalExchanges) remove(token string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.token == token {
-		a.token, a.response = "", nil
-	}
-}
-func (a *approvalExchanges) reply(m message) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.token != m.Token {
-		return
-	}
-	select {
-	case a.response <- m:
-	default:
-	}
-}

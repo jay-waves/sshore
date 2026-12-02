@@ -21,7 +21,8 @@ the shell on `pi` returns to the outer shell.
 In an attached shell, press `Ctrl+B`, then `s` or `:` to open the local `sshore>` prompt.
 The client buffers remote output while the console owns the terminal and restores the
 application screen and input modes when you leave. Console commands follow the same session
-ownership rules. Requests for local resources require [local approval](approval.md).
+ownership rules. Run `sshore lf` from the shell to browse files. Requests for local resources
+require [local approval](approval.md).
 
 - `Ctrl+B d` detaches and keeps the task running.
 - `Ctrl+B r` asks the attached application to redraw.
@@ -50,9 +51,22 @@ and process identity before stopping it. See [task IDs](glossary.md#task-id).
 
 A root follows its starting connection. A same-host child follows its parent.
 Use `--live-on` at launch to keep a shell or managed program running after a
-disconnect or parent exit. Explicit detach records retention before releasing
-the terminal and keeps the parent relationship. A retained child becomes a
-root when its parent exits and keeps its own descendants.
+disconnect or parent exit. If an interactive SSH connection to a pinned task drops,
+the client tries to reattach the original task over the same SSH route. This also applies
+after a manual `sshore attach ID`. The delay doubles from one second
+to a maximum of 16 seconds. Retries continue through temporary network failures.
+Ctrl+C cancels the wait or the current connection attempt.
+The client discards keystrokes entered while disconnected and uses existing SSH trust
+and credentials without prompting. It stops if SSH rejects the host or credentials,
+the releases differ, or the original task is gone. The client and daemon exchange
+heartbeats so each can detect a lost connection even when its socket stays open.
+The daemon releases the old attachment's terminal so the task can accept a new connection.
+If a child still belongs to a live parent, open the parent's command console and
+enter `attach ID` to resume it.
+
+Explicit detach records retention before releasing the terminal and keeps the parent
+relationship. A retained child becomes a root when its parent exits and keeps its
+own descendants.
 
 A keyboard or console detach first waits for queued input to reach the PTY. If that wait
 expires, the client warns and sends the detach request. It starts a separate timeout for

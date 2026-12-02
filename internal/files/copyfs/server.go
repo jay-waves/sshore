@@ -13,8 +13,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/files/zipfs"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 	"github.com/pkg/sftp/v2/encoding/ssh/filexfer/openssh"
@@ -71,11 +73,12 @@ type copyDir struct {
 func (d copyDir) Handle() string { return d.handle }
 
 type copyUpload struct {
-	size  int64
-	limit int64
-	file  *os.File
-	temp  string
-	state uploadState
+	modified time.Time
+	size     int64
+	limit    int64
+	file     *os.File
+	temp     string
+	state    uploadState
 }
 
 type uploadState uint8
@@ -162,6 +165,41 @@ func (f *Server) Open(_ context.Context, req *sshfx.OpenPacket) (sftp.FileHandle
 	return f.newHandle(file, upload, false), nil
 }
 
+func fileDigest(ctx context.Context, file *os.File) ([sha256.Size]byte, error) {
+	info, err := file.Stat()
+	if err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	hash := sha256.New()
+	if err := CopyExactSize(copyContextWriter{ctx, hash}, file, info.Size()); err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	return [sha256.Size]byte(hash.Sum(nil)), nil
+}
+
+func (f *Server) matchSHA256(_ context.Context, path string, expected [sha256.Size]byte) (bool, error) {
+	name, err := f.resolve(path)
+	if err != nil {
+		return false, err
+	}
+	var file *os.File
+	if f.root != nil {
+		file, err = f.openTreeEntry(name, false)
+	} else {
+		source, openErr := OpenSource(name)
+		if openErr != nil {
+			return false, openErr
+		}
+		file = source.file
+	}
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	digest, err := fileDigest(f.ctx, file)
+	return digest == expected, err
+}
+
 func (f *Server) stageUpload(target string) (*os.File, string, error) {
 	if f.writeTree {
 		temp := filepath.Join(filepath.Dir(target), copyTempName())
@@ -177,7 +215,8 @@ func (f *Server) stageUpload(target string) (*os.File, string, error) {
 
 func (f *Server) Mkdir(_ context.Context, req *sshfx.MkdirPacket) error {
 	if f.writeTree {
-		return f.root.Mkdir(treePath(req.Path), 0755)
+		name := treePath(req.Path)
+		return f.root.Mkdir(name, 0755)
 	}
 	if !f.direct {
 		return os.ErrPermission
@@ -307,6 +346,8 @@ func copyAttributes(info os.FileInfo, err error) (*sshfx.Attributes, error) {
 		return nil, err
 	}
 	var attrs sshfx.Attributes
+	seconds := uint32(info.ModTime().Unix())
+	attrs.SetACModTime(seconds, seconds)
 	attrs.SetSize(uint64(info.Size()))
 	attrs.SetPermissions(sshfx.FromGoFileMode(info.Mode()))
 	return &attrs, nil
@@ -344,8 +385,15 @@ func (f *copyFile) WriteAt(p []byte, off int64) (int, error) {
 	}
 	return f.file.WriteAt(p, off)
 }
-func (f *copyFile) SetStat(*sshfx.Attributes) error { return os.ErrPermission }
-func (f *copyFile) Sync() error                     { return os.ErrPermission }
+func (f *copyFile) SetStat(attrs *sshfx.Attributes) error {
+	if f.upload == nil || f.upload.state != uploadWriting || !attrs.HasACModTime() || attrs.HasSize() || attrs.HasPermissions() || attrs.HasUserGroup() || attrs.HasExtended() {
+		return os.ErrPermission
+	}
+	_, seconds := attrs.GetACModTime()
+	f.upload.modified = time.Unix(int64(seconds), 0)
+	return nil
+}
+func (f *copyFile) Sync() error { return os.ErrPermission }
 func (f *copyFile) Close() error {
 	if f.upload != nil && f.upload.state == uploadWriting {
 		f.upload.state = uploadSealed
@@ -390,6 +438,11 @@ func (u *copyUpload) verify(ctx context.Context) error {
 	if err := u.file.Truncate(size); err != nil {
 		return err
 	}
+	if !u.modified.IsZero() {
+		if err := setCopyTime(u.file, u.modified); err != nil {
+			return err
+		}
+	}
 	u.size = size
 	return nil
 }
@@ -410,6 +463,31 @@ func Serve(conn io.ReadWriteCloser) error {
 	backend := &Server{direct: true, uploads: make(map[string]*copyUpload)}
 	defer backend.Close()
 	return backend.Serve(conn)
+}
+
+// The browser exposes directory entries and read-only handles to supported
+// archives. All other SFTP operations inherit the unsupported handler.
+type browserFilesystem struct {
+	sftp.UnimplementedServerHandler
+	files Server
+}
+
+func (b *browserFilesystem) OpenDir(ctx context.Context, req *sshfx.OpenDirPacket) (sftp.DirHandler, error) {
+	return b.files.OpenDir(ctx, req)
+}
+
+func (b *browserFilesystem) Open(ctx context.Context, req *sshfx.OpenPacket) (sftp.FileHandler, error) {
+	if req.PFlags != sshfx.FlagRead || !zipfs.Supported(req.Filename) {
+		return nil, os.ErrPermission
+	}
+	return b.files.Open(ctx, req)
+}
+
+func ServeBrowser(conn io.ReadWriteCloser) error {
+	defer conn.Close()
+	backend := &browserFilesystem{files: Server{direct: true}}
+	srv := sftp.Server{Handler: backend, MaxDataLength: files.SFTPDataLength, EnableEndMarkers: true, EnableOpenStat: true}
+	return srv.Serve(conn)
 }
 
 func (backend *Server) Serve(conn io.ReadWriteCloser) error {
@@ -442,7 +520,10 @@ func (backend *Server) Serve(conn io.ReadWriteCloser) error {
 		_ = conn.Close()
 		<-done
 	}()
-	server := sftp.Server{Handler: backend, MaxDataLength: files.SFTPDataLength, EnableOpenStat: true, Debug: io.Discard}
+	server := sftp.Server{Handler: backend, MaxDataLength: files.SFTPDataLength, EnableOpenStat: true, EnableEndMarkers: true, Debug: io.Discard}
+	if backend.direct || backend.root != nil {
+		server.MatchSHA256 = backend.matchSHA256
+	}
 	return server.Serve(copyStream{ReadWriteCloser: conn, input: input})
 }
 
@@ -472,26 +553,4 @@ func (f *Server) Close() {
 	if f.source != nil {
 		f.source.Close()
 	}
-}
-
-// Scoped upload/download grants never authorize renaming filesystem entries.
-func (f *Server) Rename(_ context.Context, req *sshfx.RenamePacket) error {
-	if !f.direct {
-		return os.ErrPermission
-	}
-	old, err := f.resolve(req.OldPath)
-	if err != nil {
-		return err
-	}
-	new, err := f.resolve(req.NewPath)
-	if err != nil {
-		return err
-	}
-	if filepath.Dir(old) != filepath.Dir(new) {
-		return os.ErrPermission
-	}
-	if err := files.ValidateName(filepath.Base(new)); err != nil {
-		return err
-	}
-	return RenameLocal(old, new)
 }

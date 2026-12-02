@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -58,21 +59,79 @@ func (c *LocalConsole) Close() error {
 	return err
 }
 
-func (c *LocalConsole) PickLF(ctx context.Context, options LFOptions) (string, error) {
-	options.console = c
-	return PickLF(ctx, options)
-}
-
-// NewLocalInput obtains a local terminal after clearing application input modes.
-func NewLocalInput() (*Input, error) {
+func prepareLocalInput() error {
 	if !HasLocalTerminal() {
-		return nil, ErrTerminalRequired
+		return ErrTerminalRequired
 	}
 	term.ResetInputModes()
-	if err := term.FlushInput(); err != nil {
-		return nil, err
+	return term.FlushInput()
+}
+
+// WithLocalInput gives one editor fresh terminal input and releases it on
+// cancellation, including when the user is waiting at a prompt.
+func WithLocalInput(ctx context.Context, run func(*Input) error) (err error) {
+	if err := ctx.Err(); err != nil {
+		return context.Cause(ctx)
 	}
-	return NewInput()
+	if err := prepareLocalInput(); err != nil {
+		return err
+	}
+	restore, err := term.RawConsole()
+	if err != nil {
+		return err
+	}
+	defer restore()
+
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	input, err := NewInputFrom(reader)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, input.Close()) }()
+	// Wake a blocked pipe write before joining the keyboard reader. The owner
+	// is the only goroutine that closes the editor and restores terminal modes.
+	keys, cancel := context.WithCancel(ctx)
+	defer cancel()
+	wake := context.AfterFunc(keys, func() { _ = writer.CloseWithError(keys.Err()) })
+	defer wake()
+	stop, err := term.StartKeyboard(keys, func(data []byte, err error) {
+		defer clear(data)
+		if len(data) != 0 {
+			_, _ = writer.Write(data)
+		}
+		if err != nil {
+			_ = writer.CloseWithError(err)
+		}
+	})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		cancel()
+		_ = writer.Close()
+		stop()
+	}()
+	err = run(input)
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	return err
+}
+
+// ConfirmLocal takes fresh input on the client's terminal. Losing the scope of
+// the request also closes the prompt, including while readline is waiting.
+func ConfirmLocal(ctx context.Context, body, prompt string) (approved bool, err error) {
+	err = RunLocalConsole(func(*LocalConsole) error {
+		return WithLocalInput(ctx, func(input *Input) error {
+			WriteConsoleBody(os.Stdout, body)
+			line, err := input.Read(prompt, false)
+			approved = err == nil && ConfirmYes(line)
+			return err
+		})
+	})
+	return approved && err == nil, err
 }
 
 // ItemReader supplies input for a filtered local selection.
@@ -133,17 +192,13 @@ type PathOptions struct {
 	Validate   func(string) (string, error)
 }
 
-type prefilledReader interface {
-	ReadPrefilled(string, bool, string) (string, error)
-}
-
-// ReadPath reads and validates a local path using the supplied line editor.
-func ReadPath(input prefilledReader, prompt string, options PathOptions) (string, error) {
+// ReadPath prompts for a local path with editing and filename completion.
+func (p *Input) ReadPath(prompt string, options PathOptions) (string, error) {
 	if CleanText(options.Initial) != options.Initial {
 		return "", fmt.Errorf("invalid suggested value")
 	}
 	for {
-		line, err := input.ReadPrefilled(prompt, true, options.Initial)
+		line, err := p.ReadPrefilled(prompt, true, options.Initial)
 		if err != nil {
 			return "", err
 		}
@@ -162,9 +217,4 @@ func ReadPath(input prefilledReader, prompt string, options PathOptions) (string
 		}
 		Log(os.Stdout, "", Warning, "%s\n", CleanText(err.Error()))
 	}
-}
-
-// ReadPath prompts for a local path with editing and filename completion.
-func (p *Input) ReadPath(prompt string, options PathOptions) (string, error) {
-	return ReadPath(p, prompt, options)
 }

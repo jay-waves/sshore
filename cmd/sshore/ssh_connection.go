@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	json "encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -69,56 +70,14 @@ func readSSHLine(ctx context.Context, prompt string) (string, error) {
 }
 
 func readSSHInput(ctx context.Context, read func(*termui.Input) (string, error)) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	if !xterm.IsTerminal(int(os.Stdout.Fd())) {
-		return "", usage("SSH authentication requires an interactive terminal")
-	}
-	term.ResetInputModes()
-	if err := term.FlushInput(); err != nil {
-		return "", err
-	}
-	restore, err := term.RawConsole()
-	if err != nil {
-		return "", err
-	}
-	defer restore()
-
-	reader, writer := io.Pipe()
-	defer reader.Close()
-	defer writer.Close()
-	input, err := termui.NewInputFrom(reader)
-	if err != nil {
-		return "", err
-	}
-	defer input.Close()
-	// Interrupt the editor via its input pipe. Only the owning goroutine
-	// closes the editor and restores terminal modes.
-	keyboardCtx, cancelKeyboard := context.WithCancel(ctx)
-	defer cancelKeyboard()
-	stopCancel := context.AfterFunc(keyboardCtx, func() { _ = writer.CloseWithError(keyboardCtx.Err()) })
-	defer stopCancel()
-	stopKeyboard, err := term.StartKeyboard(keyboardCtx, func(data []byte, err error) {
-		defer clear(data)
-		if len(data) != 0 {
-			_, _ = writer.Write(data)
-		}
-		if err != nil {
-			_ = writer.CloseWithError(err)
-		}
+	var answer string
+	err := termui.WithLocalInput(ctx, func(input *termui.Input) error {
+		var err error
+		answer, err = read(input)
+		return err
 	})
-	if err != nil {
-		return "", err
-	}
-	defer func() {
-		cancelKeyboard()
-		_ = writer.Close()
-		stopKeyboard()
-	}()
-	answer, err := read(input)
-	if ctx.Err() != nil {
-		return "", ctx.Err()
+	if errors.Is(err, termui.ErrTerminalRequired) {
+		return "", usage("SSH authentication requires an interactive terminal")
 	}
 	return answer, err
 }

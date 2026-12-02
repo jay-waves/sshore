@@ -10,6 +10,7 @@ import (
 )
 
 var ErrEnded = errors.New("session is exiting")
+var ErrParentRequired = errors.New("enter this shell from its parent")
 
 // A treeNode participates in a forest.
 type treeNode struct {
@@ -108,7 +109,7 @@ func (f *forest) reserve(node *treeNode, key string, canAttach func() bool) (*at
 		return nil, errors.New("target is an ancestor of the current shell")
 	}
 	if source != node && parent != nil && parent != source {
-		return nil, fmt.Errorf("enter shell %s from its parent %s", node.label(), parent.label())
+		return nil, fmt.Errorf("%w %s", ErrParentRequired, parent.label())
 	}
 	adopt := source != nil && source != node && parent == nil
 	targetRoot := root(node)

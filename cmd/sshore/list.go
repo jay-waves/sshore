@@ -130,7 +130,7 @@ func writeListWidth(out io.Writer, inv inventory, current string, color bool, sc
 		start = end
 	}
 	fmt.Fprintln(out)
-	fmt.Fprintln(out, termui.Render(color, termui.Muted, "R attached or registered  ·  T detached  ·  ? unknown"))
+	fmt.Fprintln(out, termui.Render(color, termui.Muted, "R running  ·  T detached  ·  ? unknown"))
 }
 
 func joinTaskDetails(first, second string) string {

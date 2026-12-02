@@ -53,6 +53,10 @@ func (s *shellTask) relayResourceRoute(c net.Conn, request message) error {
 		return nil
 	}
 	cancel()
+	if request.Operations[0].Kind == listFiles {
+		stop := context.AfterFunc(route.drain, func() { _ = stream.Close() })
+		defer stop()
+	}
 	relayRoute(c, stream)
 	return nil
 }

@@ -3,6 +3,7 @@ package ssh
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -12,10 +13,26 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	cryptossh "golang.org/x/crypto/ssh"
 )
+
+// IsConnectionLoss reports a transport interruption, including one reported
+// while opening an SSH connection or channel.
+func IsConnectionLoss(err error) bool {
+	if errors.Is(err, errHostKeyRejected) {
+		return false
+	}
+	if channel, ok := errors.AsType[*cryptossh.OpenChannelError](err); ok {
+		return channel.Reason == cryptossh.ConnectionFailed || channel.Reason == cryptossh.ResourceShortage
+	}
+	_, network := errors.AsType[net.Error](err)
+	_, noExitStatus := errors.AsType[*cryptossh.ExitMissingError](err)
+	return network || noExitStatus || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.EPIPE)
+}
 
 // Client owns one authenticated connection and its jump chain.
 // Closing a session never transfers connection ownership to another task.

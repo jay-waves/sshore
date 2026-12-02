@@ -106,25 +106,12 @@ func TestSwitchCommitsOnlyAfterTheMatchingHandoffAndDetach(t *testing.T) {
 	})
 }
 
-func TestApprovalNeedsItsOwnAckAndAConfirmedDetach(t *testing.T) {
+func TestApprovalWaitsForAConfirmedDetach(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var session clientTransition
 		queue := make(clientInputQueue, 1)
-		session.pending.await("approval", "token", requestTimeout)
-		session.pending.approval = &requestRecord{ID: "request"}
-		if err := session.acknowledgeApproval(queue, "stale"); err != nil || len(queue) != 0 {
-			t.Fatal("another request's acknowledgement started approval")
-		}
-		// The acknowledgement and the timeout can both be ready in the same select.
-		time.Sleep(requestTimeout)
-		if err := session.acknowledgeApproval(queue, "token"); err != nil || len(queue) != 0 {
-			t.Fatal("expired offer started approval")
-		}
-		session.pending.take()
-		session.pending.await("approval", "new-token", requestTimeout)
-		session.pending.approval = &requestRecord{ID: "request"}
-		if err := session.acknowledgeApproval(queue, "new-token"); err != nil || len(queue) != 1 {
-			t.Fatalf("valid acknowledgement failed to queue approval: %v", err)
+		if !session.queueDetach(queue, nil, &clientDeparture{approval: &requestRecord{ID: "request"}}) {
+			t.Fatal("could not queue the approval")
 		}
 		if session.detached(options{}) != nil {
 			t.Fatal("entered approval before sending detach")
@@ -138,7 +125,7 @@ func TestApprovalNeedsItsOwnAckAndAConfirmedDetach(t *testing.T) {
 		source := options{instance: "source"}
 		approval, ok := session.detached(source).(*localApproval)
 		if !ok || approval.source.instance != source.instance || approval.request.ID != "request" {
-			t.Fatal("confirmed detach did not transfer the acknowledged approval")
+			t.Fatal("confirmed detach did not transfer the approval")
 		}
 	})
 }

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/release"
 	"github.com/jay-waves/sshore/internal/ssh"
 )
@@ -43,13 +42,6 @@ type terminalDisplay struct {
 	Term  string `json:"term,omitempty"`
 }
 
-type consoleFilePayload struct {
-	Files           []files.DirEntry `json:"files,omitempty"`
-	ParentDirectory string           `json:"parent_directory,omitempty"`
-	ParentFiles     []files.DirEntry `json:"parent_files,omitempty"`
-	ParentError     string           `json:"parent_error,omitempty"`
-}
-
 type hostAnnouncement struct {
 	Info      hostInfo `json:"host_info,omitzero"`
 	SSHServer string   `json:"ssh_server_ip,omitempty"`
@@ -57,7 +49,6 @@ type hostAnnouncement struct {
 
 type message struct {
 	terminalDisplay  `json:",embed"`
-	ConsoleFiles     *consoleFilePayload `json:",embed"`
 	Host             *hostAnnouncement   `json:",embed"`
 	ResourceRoute    []resourceHop       `json:"resource_route,omitempty"`
 	NativeTargets    bool                `json:"native_targets,omitzero"`
@@ -74,6 +65,7 @@ type message struct {
 	SourceHost       string              `json:"source_host,omitempty"`
 	MachineID        string              `json:"machine_id,omitempty"`
 	Pinned           bool                `json:"pinned,omitzero"`
+	Heartbeat        bool                `json:"heartbeat,omitzero"`
 	LocalRequest     *localDaemonRequest `json:"local_request,omitempty"`
 	Instance         string              `json:"instance,omitempty"`
 	Token            string              `json:"token,omitempty"`
@@ -83,6 +75,7 @@ type message struct {
 	ApprovalID       string              `json:"approval_id,omitempty"`
 	Directory        string              `json:"directory,omitempty"`
 	HomeDirectory    string              `json:"home_directory,omitempty"`
+	WindowsPaths     bool                `json:"windows_paths,omitzero"`
 	Targets          []sessionTarget     `json:"targets,omitempty"`
 	SoftwareVersion  string              `json:"software_version,omitempty"`
 	Operations       []operation         `json:"operations,omitempty"`

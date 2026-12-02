@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"syscall"
 
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
@@ -65,9 +63,15 @@ func selectApprovedFiles(input reviewPromptReader, r requestRecord) ([]fileCopy,
 			} else {
 				termui.Log(os.Stdout, "", termui.Info, "Upload → %s\n", cleanText(op.Path))
 			}
-			_, err = readApprovalPath(input, prompt, hint, func(name string) (string, error) {
-				var openErr error
+			_, err = readReviewPath(input, prompt, hint, false, func(selected string) (string, error) {
+				name, openErr := filepath.Abs(selected)
+				if openErr != nil {
+					return "", openErr
+				}
 				file, openErr = approvedUpload(op, name)
+				if openErr == nil && op.Recursive && directoryContents(filepath.ToSlash(selected)) {
+					file.source += string(filepath.Separator) + "."
+				}
 				return name, openErr
 			})
 		} else {
@@ -103,15 +107,11 @@ func selectApprovedFiles(input reviewPromptReader, r requestRecord) ([]fileCopy,
 	return batch, nil
 }
 
-func runApprovedFiles(r requestRecord, source options, approvedFiles []fileCopy) error {
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	target := directShellOptions(source)
-	target.command = "attach"
+func runApprovedFiles(ctx context.Context, r requestRecord, approvedFiles []fileCopy) error {
 	open := func(op operation, name string, size int64) (net.Conn, error) {
 		request := approvedResourceRequest(r.Connection.Session, r.PID, r.ID, op)
 		request.FileName, request.Size = name, size
-		return openResourceEndpoint(ctx, &target, request, nil)
+		return openAttachedResource(ctx, r, request)
 	}
 	return executeApprovedFiles(ctx, open, r.Operations, approvedFiles)
 }
@@ -160,8 +160,8 @@ func executeApprovedFile(ctx context.Context, open func(operation, string, int64
 		if upload {
 			source, target = file.source, "/"
 		}
-		return withCopyClient(ctx, files.SFTPStream(stream, !remote.NoCompress), func(client *copyfs.Client) error {
-			options := copyOptions{upload: upload, sources: []copyEndpoint{{path: source}}, target: copyEndpoint{path: target}}
+		return withCopyClient(ctx, files.SFTPStream(stream, true), func(client *copyfs.Client) error {
+			options := copyOptions{upload: upload, checksum: remote.Checksum, sources: []copyEndpoint{{path: source}}, target: copyEndpoint{path: target}}
 			return executeRecursiveCopy(ctx, client, options, !upload)
 		})
 	}
@@ -184,7 +184,7 @@ func executeApprovedFile(ctx context.Context, open func(operation, string, int64
 	if err != nil {
 		return err
 	}
-	err = withCopyClient(ctx, files.SFTPStream(stream, !remote.NoCompress), func(client *copyfs.Client) error {
+	err = withCopyClient(ctx, files.SFTPStream(stream, true), func(client *copyfs.Client) error {
 		return file.transfer(ctx, client, name)
 	})
 	if err != nil {

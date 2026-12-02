@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sync"
+	"syscall"
 
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
@@ -37,8 +40,8 @@ func serveRemoteRequest(req remoteServiceRequest) error {
 		return serveProgram(req)
 	case "shell":
 		return serveRemoteShell(req.Mode, req.Name, req.Instance, req.Directory)
-	case "cp-agent":
-		return serveRemoteCopy(req.Compression)
+	case "cp-agent", listFiles:
+		return serveRemoteFiles(req.Operation, req.Compression)
 	case "mount-agent":
 		account, _ := localMachineIdentity()
 		return mountfs.Serve(agentStdio(), version, account, remoteFileHome(), nil, beginIncomingMountTask)
@@ -72,15 +75,26 @@ func agentStdio() *stdioPipe {
 	return &stdioPipe{ReadCloser: os.Stdin, WriteCloser: os.Stdout}
 }
 
-func serveRemoteCopy(codec string) error {
+func serveRemoteFiles(operation, codec string) error {
+	// A disconnected SSH client closes stdout while replies may still be queued.
+	// Let the write return EPIPE so the copy server can discard its staged files.
+	brokenPipe := make(chan os.Signal, 1)
+	signal.Notify(brokenPipe, syscall.SIGPIPE)
+	defer signal.Stop(brokenPipe)
 	stream := agentStdio()
 	if codec != "" && codec != files.SnappyFramed {
 		return fmt.Errorf("unsupported copy compression %q", codec)
 	}
-	if err := writeMessage(stream, message{Type: "setup_ready", SoftwareVersion: version, Action: "managed", Compression: codec, HomeDirectory: remoteFileHome()}); err != nil {
+	ready := message{Type: "setup_ready", SoftwareVersion: version, Action: "managed", Compression: codec,
+		HomeDirectory: remoteFileHome(), WindowsPaths: runtime.GOOS == "windows"}
+	if err := writeMessage(stream, ready); err != nil {
 		return err
 	}
-	return copyfs.Serve(files.SFTPStream(stream, codec != ""))
+	sftp := files.SFTPStream(stream, codec != "")
+	if operation == listFiles {
+		return copyfs.ServeBrowser(sftp)
+	}
+	return copyfs.Serve(sftp)
 }
 
 func remoteFileHome() string {

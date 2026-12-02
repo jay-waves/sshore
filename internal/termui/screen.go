@@ -49,11 +49,11 @@ func watchScreenSize(ctx context.Context) (screenSize, <-chan screenSize) {
 
 var highlight = ansi.NewStyle().Reverse(true)
 
-func machineTabs(color bool, hosts [2]string, active string) string {
+func machineTabs(color bool, hosts [2]string, active int) string {
 	var labels [2]string
 	for i, host := range hosts {
 		label := " " + CleanText(host) + " "
-		if host == active {
+		if i == active {
 			labels[i] = highlight.Styled(label)
 		} else {
 			labels[i] = Render(color, Muted, label)

@@ -19,6 +19,8 @@ import (
 	xknownhosts "golang.org/x/crypto/ssh/knownhosts"
 )
 
+var errHostKeyRejected = errors.New("SSH host key rejected")
+
 // Keep authentication prompts local to this handshake.
 func (c connectionConfig) configureAuthentication(ctx context.Context, cc *cryptossh.ClientConfig, budgets *authenticationBudgets, authenticatedWith *string) error {
 	if confirm := c.options.Confirm; confirm != nil {
@@ -38,10 +40,11 @@ func (c connectionConfig) configureAuthentication(ctx context.Context, cc *crypt
 			c.debugf(ctx, "Server host key: %s", describePublicKey(key))
 		}
 		err := hostKey(host, remote, key)
-		if err == nil {
-			c.debugf(ctx, "Server host key verified")
+		if err != nil {
+			return fmt.Errorf("%w: %w", errHostKeyRejected, err)
 		}
-		return err
+		c.debugf(ctx, "Server host key verified")
+		return nil
 	}
 
 	// Let the server accept none authentication before requiring local identities.

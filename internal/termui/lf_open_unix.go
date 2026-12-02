@@ -4,6 +4,7 @@ package termui
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -18,5 +19,7 @@ func openLFPath(ctx context.Context, name string) error {
 	if runtime.GOOS == "darwin" {
 		opener = "open"
 	}
-	return exec.CommandContext(ctx, opener, name).Run()
+	cmd := exec.CommandContext(ctx, opener, name)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd.Run()
 }

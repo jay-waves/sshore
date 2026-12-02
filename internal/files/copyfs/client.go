@@ -3,15 +3,19 @@
 package copyfs
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path"
 	"sync/atomic"
+	"time"
 
 	"github.com/jay-waves/sshore/internal/files"
 	sftp "github.com/pkg/sftp/v2"
@@ -56,7 +60,7 @@ type Client struct {
 func OpenClient(ctx context.Context, stream io.ReadWriteCloser) (*Client, error) {
 	wire := files.NewSFTPWire(stream, false)
 	client, err := sftp.NewClientPipe(ctx, wire, wire,
-		sftp.WithMaxInflight(files.CopyMaxInflight), sftp.WithMaxDataLength(files.SFTPDataLength))
+		sftp.WithMaxInflight(files.CopyMaxInflight), sftp.WithMaxDataLength(files.SFTPDataLength), sftp.WithEndMarkers())
 	if err != nil {
 		_ = stream.Close()
 		return nil, err
@@ -70,6 +74,8 @@ func (c *Client) Close() error {
 	_ = c.client.Close()
 	return err
 }
+
+func (c *Client) Wait() error { return c.client.Wait() }
 
 func (c *Client) Stat(name string) (fs.FileInfo, error)  { return c.client.Stat(name) }
 func (c *Client) Lstat(name string) (fs.FileInfo, error) { return c.client.LStat(name) }
@@ -90,14 +96,31 @@ func (c *Client) RegularFileSize(name string) (int64, error) {
 	return info.Size(), nil
 }
 
-// ReadDir reads one directory for the remote picker.
-func (c *Client) ReadDir(ctx context.Context, name string) ([]fs.DirEntry, error) {
-	return c.client.ReadDirContext(ctx, name)
+// ReadDir reads one directory for the remote picker. A positive count limits the read.
+func (c *Client) ReadDir(ctx context.Context, name string, count int) ([]fs.DirEntry, error) {
+	if count <= 0 {
+		return c.client.ReadDirContext(ctx, name)
+	}
+	dir, err := c.client.OpenDir(name)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	return dir.ReadDirContext(ctx, count)
 }
 
 // UploadFile transfers the file already opened by OpenSource.
-func (c *Client) UploadFile(source *Source, target string, progress *atomic.Int64) error {
-	return c.UploadReader(source.file, target, source.size, progress)
+func (c *Client) UploadFile(source *Source, target string, modified time.Time, progress *atomic.Int64) error {
+	if !modified.IsZero() {
+		info, err := source.file.Stat()
+		if err != nil {
+			return err
+		}
+		if info.Size() != source.size || !info.ModTime().Equal(modified) {
+			return fmt.Errorf("source metadata changed")
+		}
+	}
+	return c.uploadReader(source.file, target, source.size, modified, progress)
 }
 
 // UploadStream transfers input with an unknown size.
@@ -107,7 +130,14 @@ func (c *Client) UploadStream(source io.Reader, target string, progress *atomic.
 
 // A negative size denotes stdin: count bytes until EOF, then verify that count
 // and digest before publishing. File sources still require their declared size.
-func (c *Client) UploadReader(source io.Reader, target string, size int64, progress *atomic.Int64) (err error) {
+func (c *Client) UploadReader(source io.Reader, target string, size int64, progress *atomic.Int64) error {
+	return c.uploadReader(source, target, size, time.Time{}, progress)
+}
+
+func (c *Client) uploadReader(source io.Reader, target string, size int64, modified time.Time, progress *atomic.Int64) (err error) {
+	if !modified.IsZero() && (modified.Unix() < 0 || modified.Unix() > math.MaxUint32) {
+		return fmt.Errorf("file modification time outside SFTP v3 range: %s", modified)
+	}
 	source = CountReads(source, progress)
 	temporary := path.Join(path.Dir(target), copyTempName())
 	remote, err := c.client.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -121,18 +151,21 @@ func (c *Client) UploadReader(source io.Reader, target string, size int64, progr
 			_ = c.client.RemoveFile(temporary)
 		}
 	}()
-	digest := sha256.New()
 	input := source
 	if size >= 0 {
 		input = io.LimitReader(source, size)
 	}
-	// Hash in source order; only the private temporary file receives concurrent writes.
-	n, err := remote.ReadFrom(io.TeeReader(input, digest))
-	if err == nil && size >= 0 {
-		err = checkCopySize(source, n, size)
+	// ReadFrom can send the final payload bytes and their digest in one WRITE.
+	trailer := uploadDigest{Hash: sha256.New()}
+	n, err := remote.ReadFrom(io.MultiReader(io.TeeReader(input, trailer.Hash), &trailer))
+	if err == nil && trailer.bytes == nil {
+		err = io.ErrUnexpectedEOF
 	}
-	if err == nil {
-		_, err = remote.WriteAt(digest.Sum(nil), n)
+	if err == nil && size >= 0 {
+		err = checkCopySize(source, n-sha256.Size, size)
+	}
+	if err == nil && !modified.IsZero() {
+		err = remote.Chtimes(modified, modified)
 	}
 	closeErr := remote.Close()
 	if err != nil {
@@ -147,7 +180,19 @@ func (c *Client) UploadReader(source io.Reader, target string, size int64, progr
 	return nil
 }
 
-func (c *Client) DownloadFile(ctx context.Context, source, target string, size int64, progress *atomic.Int64) error {
+type uploadDigest struct {
+	hash.Hash
+	bytes *bytes.Reader
+}
+
+func (d *uploadDigest) Read(p []byte) (int, error) {
+	if d.bytes == nil {
+		d.bytes = bytes.NewReader(d.Sum(nil))
+	}
+	return d.bytes.Read(p)
+}
+
+func (c *Client) DownloadFile(ctx context.Context, source, target string, size int64, modified time.Time, progress *atomic.Int64) error {
 	if size < 0 {
 		return fmt.Errorf("invalid file size")
 	}
@@ -159,32 +204,52 @@ func (c *Client) DownloadFile(ctx context.Context, source, target string, size i
 		return err
 	}
 	defer discardCopyFile(receiver, receiver.Name(), os.Remove)
-	if err = c.DownloadTo(source, receiver, size, progress); err != nil {
+	if err = c.downloadTo(source, receiver, size, modified, progress); err != nil {
 		return err
+	}
+	if !modified.IsZero() {
+		if err := setCopyTime(receiver, modified); err != nil {
+			return err
+		}
 	}
 	return publishStagedCopy(ctx, receiver, size, func() error { return os.Link(receiver.Name(), target) })
 }
 
 func (c *Client) DownloadTo(source string, target io.Writer, size int64, progress *atomic.Int64) error {
+	return c.downloadTo(source, target, size, time.Time{}, progress)
+}
+
+func (c *Client) downloadTo(source string, target io.Writer, size int64, modified time.Time, progress *atomic.Int64) error {
 	sourceFile, info, err := c.client.OpenWithStat(source)
 	if err != nil {
 		return err
 	}
 	defer sourceFile.Close()
-	if !info.Mode().IsRegular() || info.Size() != size {
+	if !info.Mode().IsRegular() || info.Size() != size || !modified.IsZero() && !info.ModTime().Equal(modified) {
 		return fmt.Errorf("source metadata changed")
 	}
 	return copySFTPExact(target, sourceFile, size, progress)
 }
 
-// Keep WriteTo visible so pkg/sftp pipelines reads, while bounding output even
-// if the source grows after its metadata was checked. WriteTo drains its workers
-// before returning; the destination and digest are written in file order.
+// Probe one byte beyond a small file to detect growth in the same READ.
+// Large files stream through WriteTo to keep the SFTP pipeline full.
 func copySFTPExact(dst io.Writer, src *sftp.File, size int64, progress *atomic.Int64) error {
 	if size < 0 {
 		return fmt.Errorf("invalid file size")
 	}
 	writer := &exactCopyWriter{Writer: dst, remaining: size, progress: progress}
+	if size < files.SFTPDataLength {
+		buf := make([]byte, size+1)
+		n, err := src.ReadAt(buf, 0)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		if int64(n) != size {
+			return errCopySizeChanged
+		}
+		_, err = writer.Write(buf[:n])
+		return err
+	}
 	if _, err := src.WriteTo(writer); err != nil {
 		return err
 	}
@@ -247,4 +312,18 @@ func (c *Client) OpenRead(name string) (files.ReadFile, int64, error) {
 	return f, info.Size(), nil
 }
 
-func (c *Client) Rename(old, new string) error { return c.client.Rename(old, new) }
+func (c *Client) SameFileContents(ctx context.Context, local, remote string, remoteSize int64) (bool, error) {
+	source, err := OpenSource(local)
+	if err != nil {
+		return false, err
+	}
+	defer source.Close()
+	if source.size != remoteSize {
+		return false, nil
+	}
+	digest, err := fileDigest(ctx, source.file)
+	if err != nil {
+		return false, err
+	}
+	return c.client.MatchSHA256(ctx, remote, digest)
+}

@@ -1,6 +1,9 @@
 package main
 
-import "net"
+import (
+	"fmt"
+	"net"
+)
 
 type hostedRoutes struct{}
 
@@ -16,6 +19,6 @@ func (s *shellTask) hostedAttachmentCommand(p *attachment, m message) error {
 	case "sh_child":
 		return p.controlMessage(message{Type: "sh_child_error", Error: "Windows hosted shells do not support nested routes"})
 	default:
-		return attachmentApprovalCommand(p, m)
+		return fmt.Errorf("unexpected control message: %s", m.Type)
 	}
 }

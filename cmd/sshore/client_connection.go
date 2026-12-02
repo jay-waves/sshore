@@ -57,9 +57,11 @@ func (c *clientStream) Close() error {
 type clientTransports map[*clientTransport]bool
 
 type clientTransport struct {
+	review  *requestRecord
 	treeKey string
 	open    func(context.Context, string) (net.Conn, error)
 	close   func()
+	abort   func()
 	owner   string
 }
 
@@ -85,21 +87,20 @@ func (ts clientTransports) retainRoute(o *options) {
 		}
 	}
 }
-func (ts clientTransports) openTaskStream(ctx context.Context, o *options, open func(context.Context, string) (net.Conn, error), closeTask func()) (net.Conn, error) {
-	stream, err := open(ctx, o.instance)
+func (ts clientTransports) openTaskStream(ctx context.Context, o *options, t clientTransport) (net.Conn, error) {
+	stream, err := t.open(ctx, o.instance)
 	if err != nil {
-		closeTask()
+		t.close()
 		return nil, err
 	}
 	if ts == nil {
-		return ownClientTransport(ctx, stream, closeTask), nil
+		return ownClientTransport(ctx, stream, t.close), nil
 	}
-	t := &clientTransport{open: open, close: closeTask}
 	if o.command == "sh" && o.parent == "" {
 		t.owner = o.instance
 	}
-	o.reusable = t
-	ts[t] = false
+	o.reusable = &t
+	ts[&t] = false
 	return ownClientTransport(ctx, stream, nil), nil
 }
 
@@ -128,7 +129,7 @@ func openTerminalEndpoint(ctx context.Context, o options) (stream net.Conn, toke
 		}
 	}()
 	var codec string
-	if !o.local && !o.noCompress {
+	if !o.local {
 		codec = term.OutputCodec
 	}
 	reply, err := exchangeRouteRequest(stream, message{Type: "terminal_open", Compression: codec})
@@ -150,10 +151,7 @@ func openTerminalEndpoint(ctx context.Context, o options) (stream net.Conn, toke
 	return stream, reply.Token, nil
 }
 
-// The tmux input lease prevents a former attachment's in-flight write from reaching a new
-// owner. Stop must finish before another lease uses the same terminal.
-
-func holdClientTree(o options, key string, transports clientTransports) (*clientTransport, error) {
+func holdClientTree(o options, key string, transports clientTransports, review *requestRecord) (*clientTransport, error) {
 	o.command = "attach"
 	ctx, cancel := context.WithCancel(context.Background())
 	timeout := time.AfterFunc(requestTimeout, cancel)
@@ -163,7 +161,11 @@ func holdClientTree(o options, key string, transports clientTransports) (*client
 		cancel()
 		return nil, err
 	}
-	reply, err := exchangeRouteRequest(c, message{Type: "tree_hold", TreeKey: key})
+	request := message{Type: "tree_hold", TreeKey: key}
+	if review != nil {
+		request.ApprovalID = review.ID
+	}
+	reply, err := exchangeRouteRequest(c, request)
 	if err != nil || reply.Type != "tree_held" {
 		cancel()
 		c.Close()
@@ -172,7 +174,15 @@ func holdClientTree(o options, key string, transports clientTransports) (*client
 		}
 		return nil, fmt.Errorf("reserve shell tree: %s", reply.Error)
 	}
-	lease := &clientTransport{treeKey: key, close: func() { c.Close(); cancel() }}
+	lease := &clientTransport{treeKey: key, review: review, close: func() { c.Close(); cancel() }}
+	if review != nil {
+		scope, ended := context.WithCancelCause(ctx)
+		review.scope = scope
+		go func() {
+			_, _ = readMessage(c)
+			ended(errors.New("approval request ended"))
+		}()
+	}
 	transports[lease] = false
 	return lease, nil
 }
@@ -243,7 +253,7 @@ func openLocalTask(ctx context.Context, o *options, transports clientTransports)
 	if err != nil {
 		return nil, err
 	}
-	return transports.openTaskStream(ctx, o, open, stop)
+	return transports.openTaskStream(ctx, o, clientTransport{open: open, close: stop})
 }
 
 type sessionSwitch struct {
@@ -252,6 +262,7 @@ type sessionSwitch struct {
 }
 
 func (s *sessionSwitch) Error() string { return "switch session" }
+
 func runClient(o options) (int, error) {
 	dir, _ := os.Getwd()
 	console := &clientConsole{localDirectory: dir}
@@ -271,6 +282,7 @@ func runClient(o options) (int, error) {
 	var returnSource options
 	returning := false
 	lastExit := 0
+	var retryDelay time.Duration
 	prune := func(current *options) {
 		transports.retainRoute(current)
 		if pending != nil {
@@ -284,7 +296,8 @@ func runClient(o options) (int, error) {
 	for {
 		prune(&o)
 		var ended sessionEnd
-		code, err := runClientOnce(o, transports, console, &ended, func(attached options) (from, parentID string) {
+		code, err := runClientOnce(o, transports, console, &ended, retryDelay, signals, func(attached options) (from, parentID string) {
+			retryDelay = 0
 			current, menu = attached, nil
 			if returnEnd != nil {
 				fmt.Fprintln(os.Stderr, formatSessionEnd(*returnEnd, returnSource, shellDisplayEndpoint(attached)))
@@ -329,7 +342,9 @@ func runClient(o options) (int, error) {
 			continue
 		}
 		if approval, ok := errors.AsType[*localApproval](err); ok {
-			if err := executeLocalApproval(approval.request, approval.source); err != nil {
+			err := executeLocalApproval(approval.request)
+			approval.request.succeeded = err == nil
+			if err != nil {
 				for line := range strings.SplitSeq(err.Error(), "\n") {
 					termui.Log(os.Stderr, "", termui.Warning, "[sshore] %s\n", cleanText(line))
 				}
@@ -339,6 +354,50 @@ func runClient(o options) (int, error) {
 			o.command, o.recovering = "attach", true
 			continue
 		}
+		if returning && o.pin && !o.local && o.hold != nil && o.hold.review != nil && transportio.IsConnectionLoss(err) {
+			// A lost review resumes only the pinned shell. Its grant belonged to the old reservation.
+			ended.reconnect = true
+		}
+		if ended.reconnect {
+			o = current
+			o.command, o.argv, o.recovering = "attach", nil, false
+			o.reconnecting = true
+			route := directShellOptions(o)
+			o.ssh, o.sshDirectory, o.environment = route.ssh, route.sshDirectory, route.environment
+			if stale := o.reusable; stale != nil {
+				stale.close()
+				delete(transports, stale)
+				for i := range parents {
+					if parents[i].reusable == stale {
+						route := directShellOptions(parents[i])
+						parents[i].ssh, parents[i].sshDirectory, parents[i].environment = route.ssh, route.sshDirectory, route.environment
+						parents[i].reusable = nil
+						parents[i].reconnecting = true
+						if hold := parents[i].hold; hold != nil {
+							hold.close()
+							delete(transports, hold)
+							parents[i].hold = nil
+						}
+					}
+				}
+				o.reusable = nil
+			}
+		}
+		if ended.reconnect || retryDelay > 0 && (transportio.IsConnectionLoss(err) || errors.Is(err, errShellAlreadyAttached)) {
+			retryDelay = min(max(time.Second, 2*retryDelay), 16*time.Second)
+			continue
+		}
+		if retryDelay > 0 && err != nil {
+			switch _, parentRequired := errors.AsType[shellParentRequiredError](err); {
+			case errors.Is(err, context.Canceled):
+				sessionNotice(termui.Info, "Reconnect canceled.", cleanText(reconnectCommand(o)))
+			case parentRequired:
+				sessionNotice(termui.Warning, "Reconnect stopped. Open the parent shell's command console with Ctrl+B s, then run the attach command.", "attach "+o.instance)
+			default:
+				sessionNotice(termui.Warning, "Reconnect stopped.", cleanText(reconnectCommand(o)))
+			}
+		}
+		retryDelay = 0
 		if !returning {
 			lastExit = code
 		}
@@ -382,7 +441,7 @@ func runClient(o options) (int, error) {
 				}
 				return code, err
 			}
-			next, menuErr := runRootConsole(current, console, problem, ended)
+			next, menuErr := runRootConsole(current, console, problem, ended, signals)
 			if menuErr != nil {
 				return 1, menuErr
 			}
@@ -538,7 +597,7 @@ func directShellOptions(o options) options {
 		root = root.routeParent
 	}
 	o.routeParent, o.routeToken = nil, ""
-	o.ssh, o.sshDirectory = root.ssh, root.sshDirectory
+	o.ssh, o.sshDirectory, o.environment = root.ssh, root.sshDirectory, root.environment
 	return o
 }
 
@@ -575,7 +634,7 @@ func routedShellSwitch(parent options, offer *message) *sessionSwitch {
 	token, handoff := offer.Token, offer.HandoffToken
 	return &sessionSwitch{to: options{
 		command: command, host: parent.host, hostInfo: parent.hostInfo, session: offer.Name, instance: offer.Instance,
-		local: parent.local, hosted: parent.hosted, reusable: parent.reusable, noCompress: parent.noCompress,
+		local: parent.local, hosted: parent.hosted, reusable: parent.reusable,
 		argv: offer.Argv, pin: offer.Pinned, noLogin: offer.NoLogin, noProfile: offer.NoProfile,
 		routeParent: &parent, routeToken: token,
 		handoffDone: func(ctx context.Context, result error) error {
@@ -612,7 +671,6 @@ type clientHandoff struct {
 	Shell        shellConfig
 	Hosted       bool
 	NoEscape     bool
-	NoCompress   bool
 	Directory    string
 	Environment  []string
 	TaskIdentity string
@@ -635,7 +693,7 @@ func (h *clientHandoff) options() (options, error) {
 	}
 	return options{
 		command: shell.Command, local: true, host: "local", session: shell.Name,
-		argv: shell.Argv, startupDirectory: shell.StartupDirectory, pin: shell.Pin, noLogin: shell.NoLogin, noProfile: shell.NoProfile, noEscape: h.NoEscape, noCompress: h.NoCompress,
+		argv: shell.Argv, startupDirectory: shell.StartupDirectory, pin: shell.Pin, noLogin: shell.NoLogin, noProfile: shell.NoProfile, noEscape: h.NoEscape,
 		sshDirectory: h.Directory, environment: h.Environment, taskIdentity: h.TaskIdentity, instance: shell.Instance, hosted: h.Hosted,
 	}, nil
 }
@@ -677,7 +735,7 @@ func handoffLocalClient(o options) (bool, error) {
 	if o.sshDirectory != "" {
 		cwd = o.sshDirectory
 	}
-	h := &clientHandoff{Shell: o.shellConfig(), Hosted: o.hosted, NoEscape: o.noEscape, NoCompress: o.noCompress, Directory: cwd, Environment: os.Environ(), TaskIdentity: o.taskIdentity}
+	h := &clientHandoff{Shell: o.shellConfig(), Hosted: o.hosted, NoEscape: o.noEscape, Directory: cwd, Environment: os.Environ(), TaskIdentity: o.taskIdentity}
 	m, err := localRequest(identity, message{Type: "handoff", Handoff: h})
 	if err != nil {
 		return true, err

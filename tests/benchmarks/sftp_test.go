@@ -108,7 +108,7 @@ func BenchmarkSFTPCopyLatency(b *testing.B) {
 							b.Fatal(openErr)
 						}
 						b.StartTimer()
-						err = client.UploadFile(source, filepath.ToSlash(filepath.Join(root, fmt.Sprint(i))), nil)
+						err = client.UploadFile(source, filepath.ToSlash(filepath.Join(root, fmt.Sprint(i))), time.Time{}, nil)
 						source.Close()
 					}
 					if err != nil {

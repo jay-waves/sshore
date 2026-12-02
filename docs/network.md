@@ -16,6 +16,7 @@ deploys a server from a release archive.
 | `go HOST -- PROGRAM` with standard streams | One SSH exec channel to the program service. | The service runs the program with the supplied arguments and returns its exit status. |
 | `copy` | One SSH exec channel carries SFTP for the entire batch. | The service returns the version and remote home, then SFTP negotiates its protocol. |
 | `mount` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The data stream returns the mount version, account identity and remote home before starting SFTP. |
+| `lp HOST` | One SSH exec channel to the selected host. | The host returns its listener table in one reply. |
 | `forward` | One SSH exec channel per connection attempt. A smux session carries one control stream and one stream per TCP connection or UDP sender. | The service reports readiness after opening the required remote listener. Reconnect attempts establish a new SSH connection. |
 | `ping` | The client measures connection setup and SSH protocol round trips. | Probes request a reply on the authenticated connection. |
 | `copy-id` | An SSH exec operation against the selected account. | The command uses SSH authentication to install the selected public key. |
@@ -45,8 +46,7 @@ independent blocks up to 64 KiB and sends incompressible blocks verbatim. Receiv
 each frame’s CRC. Copies also verify SHA-256 before publication.
 Remote PTY output and `go` stdout compress only when the available bytes yield a net saving.
 Prompts go out immediately. Stdin, separate stderr, approvals, ping and
-forwarded TCP/UDP payloads travel uncompressed. Use `--no-compress` for verbatim transfer,
-including when the length of echoed terminal input is sensitive. See [measurements](benchmark.md).
+forwarded TCP/UDP payloads travel uncompressed. See [measurements](benchmark.md).
 
 ## Transport boundaries
 

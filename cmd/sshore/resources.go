@@ -348,16 +348,37 @@ func commitResourceStartup(enc *jsontext.Encoder, dec *jsontext.Decoder) error {
 	return fmt.Errorf("invalid resource startup reply")
 }
 
-func startResourceBackground(config resourceConfig) (int, error) {
-	record, err := launchResourceBackground(config, "")
-	if err != nil {
-		return 1, err
+// Start every approved mapping even if a different local bind fails.
+func startResources(ctx context.Context, configs []resourceConfig, started func(resourceRecord)) error {
+	var failures []error
+	for _, config := range configs {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(failures, err)...)
+		}
+		var connection *recentConnection
+		if config.Mount != nil {
+			connection = config.Mount.Connection
+		} else {
+			connection = config.Forward.Connection
+		}
+		directory, local := "", "here"
+		if connection != nil {
+			directory, local = connection.Directory, originLabel
+		}
+		record, err := launchResourceBackground(ctx, config, directory)
+		if err == nil {
+			started(record)
+			continue
+		}
+		if f := config.Forward; f != nil {
+			err = fmt.Errorf("%s: %w", f.description(local, f.Host), err)
+		}
+		failures = append(failures, err)
 	}
-	reportResourceStartup(record)
-	return 0, nil
+	return errors.Join(failures...)
 }
 
-func launchResourceBackground(config resourceConfig, directory string) (resourceRecord, error) {
+func launchResourceBackground(ctx context.Context, config resourceConfig, directory string) (resourceRecord, error) {
 	config.UID = newTaskUID()
 	auth, stopAuth, e := startSSHAuthBroker()
 	if e != nil {
@@ -371,7 +392,7 @@ func launchResourceBackground(config resourceConfig, directory string) (resource
 		}
 	}
 	config.Auth = auth
-	c, e := openLocalDaemonContext(context.Background(), localDaemonRequest{
+	c, e := openLocalDaemonContext(ctx, localDaemonRequest{
 		Kind: "resource", Record: localShellRecord{Directory: directory},
 		Env: os.Environ(), Resource: &config,
 	})
@@ -379,6 +400,8 @@ func launchResourceBackground(config resourceConfig, directory string) (resource
 		return resourceRecord{}, e
 	}
 	defer c.Close()
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer stop()
 	enc, dec := jsontext.NewEncoder(c), jsontext.NewDecoder(c)
 	var startup resourceStartup
 	if e = json.UnmarshalDecode(dec, &startup); e != nil {

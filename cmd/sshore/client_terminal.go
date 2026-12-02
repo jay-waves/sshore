@@ -20,6 +20,42 @@ type terminalReadBuffer [32 * 1024]byte
 
 var terminalReadBuffers = sync.Pool{New: func() any { return new(terminalReadBuffer) }}
 
+func watchAttachmentHeartbeat(abort func(), emit func(clientEvent)) (func(clientEvent), func()) {
+	replies := make(chan struct{}, 1)
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		timeout := time.NewTimer(daemonHeartbeatTimeout)
+		defer timeout.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-replies:
+				timeout.Reset(daemonHeartbeatTimeout)
+			case <-timeout.C:
+				// A forwarded channel has no usable deadline and its Close
+				// cannot wake a read when the SSH peer is unreachable.
+				abort()
+				return
+			}
+		}
+	}()
+	return func(e clientEvent) {
+			if e.m != nil && e.m.Type == "alive" {
+				select {
+				case replies <- struct{}{}:
+				default:
+				}
+				return
+			}
+			emit(e)
+		}, func() {
+			close(stop)
+			<-done
+		}
+}
+
 // Drain the terminal tail before publishing a confirmed exit. A data-stream
 // failure can truncate the tail without invalidating the control frame.
 func readAttachmentEvents(ctx context.Context, control attachmentControl, terminal io.Reader, emit func(clientEvent)) {
@@ -30,7 +66,7 @@ func readAttachmentEvents(ctx context.Context, control attachmentControl, termin
 		for {
 			m, err := readMessage(control)
 			if err != nil {
-				emit(clientEvent{err: err})
+				emit(clientEvent{err: err, transportLost: true})
 				return
 			}
 			if m.Type == "exit" && outputBytes.Load() < m.TerminalOffset {

@@ -4,146 +4,136 @@ package tests_test
 
 import (
 	"archive/zip"
+	"compress/gzip"
 	"context"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
 
-// Drive the normal CLI and use a recording system opener so no desktop is needed.
-func TestLFArchive(t *testing.T) {
+func TestLFOpensLocalFilesAndPreviewsArchives(t *testing.T) {
 	binary := os.Getenv("SSHORE_TEST_OPENSSH")
 	if binary == "" {
 		t.Skip("requires a built Linux client")
 	}
-	root := t.TempDir()
-	tools := t.TempDir()
+	root, tools := t.TempDir(), t.TempDir()
 	record := filepath.Join(tools, "opened")
-	if err := os.WriteFile(filepath.Join(tools, "xdg-open"), []byte("#!/bin/sh\ncase \"$1\" in *.zip) basename \"$1\";; *) cat \"$1\";; esac >> \"$LF_RECORD\"\n"), 0700); err != nil {
+	for name, script := range map[string]string{
+		"editor":   "printf 'edited' > \"$1\"\nprintf 'EDITOR_RAN\\n'",
+		"pager":    "printf 'PAGER_READ=%s\\n' \"$(cat \"$1\")\"",
+		"xdg-open": "printf '%s\\n' \"$1\" >> \"$LF_RECORD\"\ncase \"$1\" in *.zip) printf 'SYSTEM_ZIP\\n';; *) printf 'SYSTEM_READ=%s\\n' \"$(cat \"$1\")\";; esac",
+	} {
+		if err := os.WriteFile(filepath.Join(tools, name), []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "plain.txt"), []byte("original"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	f, err := os.Create(filepath.Join(root, "sample.zip"))
+	if err := os.WriteFile(filepath.Join(root, "raw.bin"), []byte("prefix\x00suffix"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(root, "sample.zip")
+	f, err := os.Create(archive)
 	if err != nil {
 		t.Fatal(err)
 	}
 	z := zip.NewWriter(f)
-	small, err := z.Create("nested/note.txt")
+	member, err := z.Create("docs/note.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.WriteString(small, "opened note\n"); err != nil {
+	if _, err := io.WriteString(member, "archive text"); err != nil {
 		t.Fatal(err)
 	}
-	// The large entry only needs central-directory metadata: opening it must hand
-	// the original ZIP to the system without trying to read its payload.
-	_, err = z.CreateRaw(&zip.FileHeader{Name: "oversized.bin", UncompressedSize64: (128 << 20) + 1})
-	if err != nil {
+	// Metadata alone should trigger the fallback before reading the large member.
+	if _, err := z.CreateRaw(&zip.FileHeader{Name: "oversized.bin", UncompressedSize64: (128 << 20) + 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err = z.Close(); err != nil {
+	if err := z.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err = f.Close(); err != nil {
+	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, "lf")
-	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "LF_RECORD="+record, "TERM=xterm", "NO_COLOR=1", "PATH="+tools+":"+os.Getenv("PATH"))
-	runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-		wait("sample.zip", true)
-		send("jo")
-		wait("e Editor", true)
-		send("l")
-		wait("oversized.bin", true)
-		send(":mkdir invalid\r")
-		wait("Archive is read-only", true)
-		send("jl")
-		wait("note.txt", true)
-		send("jo")
-		wait("o Open", true)
-		send("h")
-		wait("oversized.bin", true)
-		send("jo")
-		wait("original ZIP", true)
-		wait("o Open", true)
-		send("h")
-		wait("e Editor", true)
-		send("q")
-	})
-	requireFile(t, record, "sample.zip\nopened note\nsample.zip\n")
-}
 
-// Mark a directory and a file, rename the marked file, and paste into another directory.
-func TestLFLocalSelection(t *testing.T) {
-	binary := os.Getenv("SSHORE_TEST_OPENSSH")
-	if binary == "" {
-		t.Skip("requires a built Linux client")
-	}
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, "tree"), 0700); err != nil {
+	gzipFile, err := os.Create(filepath.Join(root, "single.txt.gz"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"file one", "tree/child", "existing"} {
-		if err := os.WriteFile(filepath.Join(root, name), []byte("abc"), 0600); err != nil {
-			t.Fatal(err)
-		}
+	gz := gzip.NewWriter(gzipFile)
+	if _, err := io.WriteString(gz, "gzip text"); err != nil {
+		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gzipFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "lf")
 	cmd.Dir = root
+	cmd.Env = append(os.Environ(),
+		"EDITOR="+filepath.Join(tools, "editor"), "PAGER="+filepath.Join(tools, "pager"),
+		"LF_RECORD="+record, "TERM=xterm", "NO_COLOR=1", "PATH="+tools+":"+os.Getenv("PATH"))
 	runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-		wait("\x1b[7m./", true)
-		send("/ree\x01t\r")
-		wait("\x1b[7mtree/", true)
-		send(" ")
-		wait("1 selected", true)
-		wait("\x1b[7mexisting", true)
-		send("\x1bp")
-		wait("Mark items with Space first", true)
-		send("\x1bk ")
-		wait("1 selected", true)
-		if err := os.WriteFile(filepath.Join(root, "fresh"), nil, 0600); err != nil {
-			t.Fatal(err)
-		}
-		send("r")
-		wait("fresh", true)
-		send("/file\r")
-		wait("\x1b[7mfile", true)
-		send(" ")
-		wait("2 selected · 3 B", true)
-		wait("\x1b[7mfresh", true)
-		send(":mv fi\t")
-		wait(`mv "file one" `, true)
-		send("existing\r")
-		wait("file exists", true)
-		send(":mv fi\t")
-		wait(`mv "file one" `, true)
-		send("\"renamed note\"\r")
-		wait("▌renamed note", true)
-		send(":mkdir 草稿")
-		wait("mkdir 草稿", true)
-		send("\x1b")
-		wait("p Paste here", true)
-		send(":mkdir existing\r")
-		wait("file exists", true)
-		send(":mkdir \"dest folder\"\r")
-		wait("\x1b[7mdest folder/", true)
-		send("l")
-		wait("\x1b[7m./", true)
-		send("p")
-		wait("Copied selection", true)
+		wait("o Open  i Pager  e Edit", true)
+		send("/plain.txt\ri")
+		wait("PAGER_READ=original")
+		wait("\x1b[7mplain.txt", true)
+		send("e")
+		wait("EDITOR_RAN")
+		wait("\x1b[7mplain.txt", true)
+		send("o")
+		wait("SYSTEM_READ=edited")
+		wait("\x1b[7mplain.txt", true)
+		send("/raw.bin\ri")
+		wait("File does not look like text", true)
+		send("/sample.zip\rl")
+		wait("sample.zip!/", true)
+		send("/docs\rl")
+		wait("sample.zip!/docs", true)
+		send("/note.txt\ri")
+		wait("PAGER_READ=archive text")
+		wait("\x1b[7mnote.txt", true)
+		send("e")
+		wait("Archive members are read-only", true)
+		send("o")
+		wait("SYSTEM_READ=archive text")
+		wait("\x1b[7mnote.txt", true)
+		send("h")
+		wait("oversized.bin", true)
+		send("/oversized.bin\ro")
+		wait("opening the original ZIP")
+		wait("SYSTEM_ZIP")
+		wait("\x1b[7moversized.bin", true)
+		send("h")
+		wait("\x1b[7msample.zip", true)
+		send("/single.txt.gz\rl")
+		wait("single.txt.gz!/", true)
+		send("/single.txt\ri")
+		wait("PAGER_READ=gzip text")
+		wait("\x1b[7msingle.txt", true)
 		send("q")
 	})
-	if _, err := os.Stat(filepath.Join(root, "草稿")); !os.IsNotExist(err) {
-		t.Fatalf("cancelled directory creation: stat returned %v", err)
+	requireFile(t, filepath.Join(root, "plain.txt"), "edited")
+	opened, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
 	}
-	requireFile(t, filepath.Join(root, "dest folder", "tree", "child"), "abc")
-	requireFile(t, filepath.Join(root, "dest folder", "renamed note"), "abc")
-	requireFile(t, filepath.Join(root, "existing"), "abc")
+	paths := strings.Split(strings.TrimSuffix(string(opened), "\n"), "\n")
+	if len(paths) != 3 || paths[0] != filepath.Join(root, "plain.txt") ||
+		filepath.Base(paths[1]) != "note.txt" || paths[2] != archive {
+		t.Fatalf("system opener received %q", paths)
+	}
+	if _, err := os.Stat(filepath.Dir(paths[1])); !os.IsNotExist(err) {
+		t.Fatalf("archive preview directory remained after quit: %v", err)
+	}
 }

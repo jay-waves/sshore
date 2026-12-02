@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
@@ -32,7 +33,8 @@ func executeCopyCommand(o copyOptions) (int, error) {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	err = withRemoteFiles(ctx, o.host, o.ssh, !o.noCompress, func(client *copyfs.Client, remoteHome string) error {
+	err = withRemoteFiles(ctx, o.host, o.ssh, "cp-agent", func(client *copyfs.Client, setup message) error {
+		remoteHome := setup.HomeDirectory
 		if o.upload {
 			o.target.path, err = files.ExpandRemoteHome(o.target.path, remoteHome)
 			if err != nil {
@@ -53,9 +55,6 @@ func executeCopyCommand(o copyOptions) (int, error) {
 		if o.sources[0].stream || o.target.stream {
 			return executeStreamCopy(client, o, os.Stdin, os.Stdout)
 		}
-		if o.recursive {
-			return executeRecursiveCopy(ctx, client, o, false)
-		}
 		return executeCopy(ctx, client, o)
 	})
 	if err != nil {
@@ -64,9 +63,9 @@ func executeCopyCommand(o copyOptions) (int, error) {
 	return 0, nil
 }
 
-func withRemoteFiles(ctx context.Context, host string, ssh []string, compress bool, run func(*copyfs.Client, string) error) error {
-	codec := files.FileCodec(compress)
-	stream, err := startHostService(ctx, host, ssh, remoteServiceRequest{Operation: "cp-agent", Compression: codec})
+func withRemoteFiles(ctx context.Context, host string, ssh []string, operation string, run func(*copyfs.Client, message) error) error {
+	const codec = files.SnappyFramed
+	stream, err := startHostService(ctx, host, ssh, remoteServiceRequest{Operation: operation, Compression: codec})
 	if err != nil {
 		return err
 	}
@@ -75,13 +74,13 @@ func withRemoteFiles(ctx context.Context, host string, ssh []string, compress bo
 	if err != nil {
 		return err
 	}
-	if err := checkPeerVersion(reply.SoftwareVersion, "copy agent"); err != nil {
+	if err := checkPeerVersion(reply.SoftwareVersion, "file service"); err != nil {
 		return err
 	}
 	if reply.Compression != codec {
-		return fmt.Errorf("copy agent did not negotiate requested compression %q", codec)
+		return fmt.Errorf("file service did not negotiate requested compression %q", codec)
 	}
-	return withCopyClient(ctx, files.SFTPStream(stream, compress), func(client *copyfs.Client) error { return run(client, reply.HomeDirectory) })
+	return withCopyClient(ctx, files.SFTPStream(stream, true), func(client *copyfs.Client) error { return run(client, reply) })
 }
 
 func withCopyClient(ctx context.Context, stream io.ReadWriteCloser, run func(*copyfs.Client) error) error {
@@ -94,6 +93,7 @@ func withCopyClient(ctx context.Context, stream io.ReadWriteCloser, run func(*co
 }
 
 type fileCopy struct {
+	modified       time.Time
 	source, target string
 	downloadSize   int64
 	opened         *copyfs.Source
@@ -132,17 +132,22 @@ func transferCopyBatch(batch []fileCopy, transfer func(int, fileCopy) error) (in
 }
 
 func (f fileCopy) transfer(ctx context.Context, client *copyfs.Client, name string) error {
+	label := "Download " + name
 	if f.opened != nil {
-		return termui.RunProgress(os.Stderr, "Upload "+f.opened.Name(), f.size(), func(progress *atomic.Int64) error {
-			return client.UploadFile(f.opened, f.target, progress)
-		})
+		label = "Upload " + f.opened.Name()
+	} else if name == "" {
+		label = "Download " + path.Base(f.source)
 	}
-	if name == "" {
-		name = path.Base(f.source)
-	}
-	return termui.RunProgress(os.Stderr, "Download "+name, f.size(), func(progress *atomic.Int64) error {
-		return client.DownloadFile(ctx, f.source, f.target, f.size(), progress)
+	return termui.RunProgress(os.Stderr, label, f.size(), func(progress *atomic.Int64) error {
+		return f.transferData(ctx, client, progress)
 	})
+}
+
+func (f fileCopy) transferData(ctx context.Context, client *copyfs.Client, progress *atomic.Int64) error {
+	if f.opened != nil {
+		return client.UploadFile(f.opened, f.target, f.modified, progress)
+	}
+	return client.DownloadFile(ctx, f.source, f.target, f.size(), f.modified, progress)
 }
 
 func prepareFileRequest(kind string, paths []string, hint string, recursive bool) ([]operation, error) {
@@ -210,6 +215,9 @@ func executeStreamCopy(client *copyfs.Client, o copyOptions, input io.Reader, ou
 }
 
 func executeCopy(ctx context.Context, client *copyfs.Client, o copyOptions) error {
+	if o.recursive {
+		return executeRecursiveCopy(ctx, client, o, false)
+	}
 	items := make([]fileCopy, len(o.sources))
 	defer closeCopyBatch(items)
 	if err := prepareCopyBatch(client, o, items); err != nil {

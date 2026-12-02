@@ -143,9 +143,6 @@ func (s *shellTask) localAttachmentCommand(p *attachment, m message) error {
 		s.finishHandoff(p, m)
 	case "sh_child":
 		h := &clientHandoff{Shell: (options{command: "sh", local: true, host: "local", pin: m.Pinned}).shellConfig(), Directory: s.session.WorkingDirectory(), Environment: append([]string(nil), s.environment...)}
-		if m.Directory != "" {
-			h.Directory = m.Directory
-		}
 		go func() { p.childResult(s.requestHandoff(p, h, time.Now().Add(2*time.Minute))) }()
 	default:
 		return fmt.Errorf("unexpected local control request")

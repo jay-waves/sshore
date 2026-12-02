@@ -26,14 +26,11 @@ type clientConsole struct {
 }
 
 type commandConsole struct {
-	picker     *consoleFilePicker
-	escape     <-chan time.Time
-	output     []byte
-	editor     *termui.Console
-	targets    []sessionTarget
-	attached   bool
-	generation uint64
-	newEditor  func(uint64) *termui.Console
+	escape   <-chan time.Time
+	output   []byte
+	editor   *termui.Console
+	targets  []sessionTarget
+	attached bool
 }
 
 const consoleTargetLookup = "console:targets:"
@@ -46,7 +43,6 @@ pwd               Show the current directory
 attach [ID|name]  Resume a session (alias: a)
 ID                Resume a task by ID
 shell [--live-on] Open a shell (alias: sh)
-lf                Browse folders and open a shell
 exit              Close the command console`
 
 func openCommandConsole(ctx context.Context, send func(clientEvent), host string, width int, color, attached bool) *commandConsole {
@@ -55,39 +51,14 @@ func openCommandConsole(ctx context.Context, send func(clientEvent), host string
 	const suffix = "> "
 	host = ansi.Truncate(cleanText(host), max(1, width-len(prefix)-len(suffix)-4), "…")
 	prompt := termui.FormatPrompt(color, prefix+host+suffix)
-	c.newEditor = func(generation uint64) *termui.Console {
-		return termui.StartConsole(ctx, prompt, width, color, func(e termui.ConsoleEvent) {
-			send(clientEvent{consoleSource: c, consoleGeneration: generation, console: e})
-		})
-	}
-	c.startEditor()
+	c.editor = termui.StartConsole(ctx, prompt, width, color, func(e termui.ConsoleEvent) {
+		send(clientEvent{consoleSource: c, console: e})
+	})
 	return c
 }
 
-func (c *commandConsole) startEditor() {
-	c.generation++
-	c.editor = c.newEditor(c.generation)
-}
-
-func (c *commandConsole) stopEditor() {
-	if c.editor != nil {
-		c.editor.Close()
-		c.editor = nil
-	}
-}
-
 func (c *commandConsole) close() {
-	if c.picker != nil {
-		c.picker.cancel()
-		c.picker = nil
-	}
-	c.stopEditor()
-}
-
-func (c *commandConsole) browse(ctx context.Context, directory, host string, emit func(clientEvent)) {
-	c.escape = nil
-	c.stopEditor()
-	c.picker = startConsoleFilePicker(ctx, directory, host, c.attached, emit)
+	c.editor.Close()
 }
 
 func (c *commandConsole) escapeDeadline() <-chan time.Time {
@@ -98,10 +69,6 @@ func (c *commandConsole) escapeDeadline() <-chan time.Time {
 }
 
 func (c *commandConsole) input(data []byte) bool {
-	if c.picker != nil {
-		c.picker.send(data)
-		return true
-	}
 	if c.escape != nil {
 		c.escape = nil
 		data = append([]byte{27}, data...)
@@ -120,21 +87,10 @@ func (c *commandConsole) input(data []byte) bool {
 	return c.editor.TryInput(data)
 }
 
-// Consume display events here. The session loop handles commands and successful selections.
+// Discard events from old consoles and render output from the current one.
 func (c *commandConsole) displayEvent(e clientEvent, out io.Writer) (bool, error) {
-	if e.filePicker != nil {
-		if c == nil || e.filePicker != c.picker {
-			return true, nil
-		}
-		if e.fileOutput != nil {
-			return true, writeFull(out, e.fileOutput)
-		}
-		if e.fileResult != nil && e.fileResult.err != nil {
-			return true, c.resumeAfterPicker(out, e.fileResult.err)
-		}
-	}
 	if e.consoleSource != nil {
-		if !c.accepts(e) {
+		if e.consoleSource != c {
 			return true, nil
 		}
 		if e.console.Output != nil {
@@ -150,25 +106,6 @@ func (c *commandConsole) clearInput() {
 	c.editor.TryInput([]byte{5, 21})
 }
 
-func (c *commandConsole) accepts(event clientEvent) bool {
-	return c != nil && c.editor != nil && event.consoleSource == c && event.consoleGeneration == c.generation
-}
-
-func (c *commandConsole) resumeAfterPicker(out io.Writer, err error) error {
-	c.picker.cancel()
-	c.picker = nil
-	if err := writeFull(out, []byte("\x1b[2J\x1b[H")); err != nil {
-		return err
-	}
-	c.startEditor()
-	if err != nil && !errors.Is(err, context.Canceled) {
-		c.show(err.Error())
-	} else {
-		c.show("")
-	}
-	return nil
-}
-
 type consoleCompleter struct {
 	targets  []sessionTarget
 	attached bool
@@ -177,7 +114,7 @@ type consoleCompleter struct {
 func (completion consoleCompleter) Do(line []rune, pos int) ([][]rune, int) {
 	prefix := string(line[:pos])
 	word := prefix
-	candidates := []string{"attach", "exit", "help", "lf", "shell", "list", "pstree", "pwd"}
+	candidates := []string{"attach", "exit", "help", "shell", "list", "pstree", "pwd"}
 	if completion.attached {
 		candidates = append(candidates, "detach")
 	}
@@ -228,7 +165,7 @@ func parseConsoleCommand(line string, attached bool) (cliArguments, error) {
 		name, operands = "attach", args
 	}
 	switch name {
-	case "help", "pwd", "exit", "lf":
+	case "help", "pwd", "exit":
 		if len(operands) != 0 {
 			return cliArguments{}, usage("%s does not accept arguments in the command console", name)
 		}
@@ -315,7 +252,7 @@ func consoleInventoryBody(body string, rows int) string {
 func rootConsoleOptions(current options, command cliArguments) (*options, error) {
 	if command.command == "attach" {
 		next := &options{command: "attach", local: true, environment: current.environment,
-			noEscape: current.noEscape, noCompress: current.noCompress, session: cmp.Or(command.task.ref, command.operand(0))}
+			noEscape: current.noEscape, session: cmp.Or(command.task.ref, command.operand(0))}
 		return next, resolveDetachedAttach(next, "")
 	}
 	next, err := shellOptions(command, selectedTask{})
@@ -371,8 +308,8 @@ func formatSessionEnd(ended sessionEnd, current options, destination string) str
 	return notice.String()
 }
 
-func runRootConsole(current options, panel *clientConsole, problem string, ended sessionEnd) (*options, error) {
-	ctx, _, stopSignals := newClientSignals(false)
+func runRootConsole(current options, panel *clientConsole, problem string, ended sessionEnd, signals <-chan os.Signal) (*options, error) {
+	ctx, _, stopSignals := watchClientSignals(signals, false)
 	defer stopSignals()
 	restore, err := term.RawConsole()
 	if err != nil {
@@ -463,16 +400,6 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 				}
 				continue
 			}
-			if event.fileResult != nil {
-				next, err := rootConsoleOptions(current, cliArguments{command: "shell", startupDirectory: event.fileResult.path})
-				if err == nil {
-					return next, nil
-				}
-				if err := console.resumeAfterPicker(terminalOutput, err); err != nil {
-					return nil, err
-				}
-				continue
-			}
 			switch {
 			case event.err != nil || event.console.Closed:
 				return nil, nil
@@ -490,9 +417,6 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 					return nil, nil
 				case "list", "pstree":
 					loadInventory(command.command)
-					continue
-				case "lf":
-					console.browse(ctx, panel.localDirectory, "", emit)
 					continue
 				}
 				next, err := rootConsoleOptions(current, command)

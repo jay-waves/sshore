@@ -241,12 +241,9 @@ func (s *shellTask) hostedAttachmentCommand(p *attachment, m message) error {
 	switch m.Type {
 	case "sh_child":
 		req := &localDaemonRequest{Record: localShellRecord{Directory: s.session.WorkingDirectory()}, Env: append([]string(nil), s.environment...), Shell: &shellConfig{Command: "sh", Local: true, Pin: m.Pinned}}
-		if m.Directory != "" {
-			req.Record.Directory = m.Directory
-		}
 		go func() { p.childResult(s.localShellRoute(nil, p, *req)) }()
 	default:
-		return attachmentApprovalCommand(p, m)
+		return fmt.Errorf("unexpected control message: %s", m.Type)
 	}
 	return nil
 }

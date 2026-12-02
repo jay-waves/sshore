@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 
@@ -129,23 +128,4 @@ func OpenLocalRead(name string) (files.ReadFile, int64, error) {
 		return nil, 0, err
 	}
 	return source.file, source.size, nil
-}
-
-// SaveNew publishes a streamed member only after the complete read succeeds.
-func SaveNew(ctx context.Context, target string, source io.Reader, size int64) error {
-	f, err := stageCopyFile(target)
-	if err != nil {
-		return err
-	}
-	defer discardCopyFile(f, f.Name(), os.Remove)
-	n := size
-	if size >= 0 {
-		err = CopyExactSize(f, source, size)
-	} else {
-		n, err = io.Copy(f, source)
-	}
-	if err != nil {
-		return err
-	}
-	return publishStagedCopy(ctx, f, n, func() error { return os.Link(f.Name(), target) })
 }

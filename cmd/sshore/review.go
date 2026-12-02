@@ -5,16 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strconv"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/jay-waves/sshore/internal/files/mountfs"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
 )
 
-func newApprovalRequest(o options, shellPID int, ops []operation) (requestRecord, error) {
-	if err := validateOperations(ops); err != nil {
+func newApprovalRequest(o options, shellPID int, offer *message) (requestRecord, error) {
+	if err := validateOperations(offer.Operations); err != nil {
 		return requestRecord{}, err
 	}
 	cwd, err := os.Getwd()
@@ -25,7 +26,8 @@ func newApprovalRequest(o options, shellPID int, ops []operation) (requestRecord
 	if err != nil {
 		return requestRecord{}, err
 	}
-	request := requestRecord{Connection: connection, PID: shellPID, ID: newTaskUID(), Directory: cwd, Operations: ops}
+	request := requestRecord{Connection: connection, PID: shellPID, ID: offer.ApprovalID, Directory: cwd,
+		Operations: offer.Operations, transport: o.reusable, windowsPaths: offer.WindowsPaths}
 	if !validTaskUID(connection.Instance) || request.PID <= 0 {
 		return requestRecord{}, fmt.Errorf("invalid source shell identity")
 	}
@@ -66,62 +68,43 @@ func selectApprovedOperation(input *termui.Input, request requestRecord) (approv
 }
 
 type localApproval struct {
-	request requestRecord
+	request *requestRecord
 	source  options
 }
 
 func (*localApproval) Error() string { return "local approval requested" }
 
-func executeLocalApproval(request requestRecord, source options) error {
-	if request.Operations[0].Kind == "lp" {
-		ops, err := pickAttachedPorts(request)
-		if errors.Is(err, context.Canceled) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		request.Operations, request.pickedPorts = ops, true
+func executeLocalApproval(request *requestRecord) error {
+	ctx, stop := signal.NotifyContext(request.scope, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if request.Operations[0].Kind == listFiles {
+		return browseAttachedFiles(ctx, request)
 	}
+	return reviewLocalOperations(ctx, *request)
+}
+
+func reviewLocalOperations(ctx context.Context, request requestRecord) error {
 	var selection approvedOperation
 	defer func() { closeCopyBatch(selection.files) }()
 	var started []resourceRecord
-	err := termui.RunLocalConsole(func(console *termui.LocalConsole) error {
-		input, err := newLocalInput()
-		if err != nil {
-			return err
-		}
-		termui.WriteConsoleBody(os.Stdout, approvalDescription(request))
-		selection, err = selectApprovedOperation(input, request)
+	err := termui.RunLocalConsole(func(*termui.LocalConsole) error {
 		// Release stdin before the SSH broker reads credentials in this console.
-		err = errors.Join(err, input.Close())
+		err := termui.WithLocalInput(ctx, func(input *termui.Input) error {
+			termui.WriteConsoleBody(os.Stdout, approvalDescription(request))
+			var err error
+			selection, err = selectApprovedOperation(input, request)
+			return err
+		})
 		if err != nil {
 			return err
 		}
-		if request.pickedPorts {
-			if err := approvePickedPorts(request, selection); err != nil {
-				return err
-			}
-		}
-		var failures []error
-		for _, config := range selection.configs {
-			record, err := launchResourceBackground(config, request.Connection.Directory)
-			if err != nil {
-				if config.Forward == nil {
-					return err
-				}
-				failures = append(failures, fmt.Errorf("%s: %w", config.Forward.description(originLabel, request.Connection.Host), err))
-				continue
-			}
-			started = append(started, record)
-		}
-		return errors.Join(failures...)
+		return startResources(ctx, selection.configs, func(record resourceRecord) { started = append(started, record) })
 	})
 	for _, record := range started {
 		reportResourceStartup(record)
 	}
 	if err == nil && len(selection.files) != 0 {
-		err = runApprovedFiles(request, source, selection.files)
+		err = runApprovedFiles(ctx, request, selection.files)
 	}
 	return err
 }
@@ -198,21 +181,14 @@ func selectApprovedResource(input *termui.Input, r *requestRecord, op operation)
 			return resourceConfig{}, err
 		}
 		return resourceConfig{Mount: &ftpOptions{
-			Host: r.Connection.Host, Remote: op.Path, Mountpoint: mountpoint, ReadOnly: op.ReadOnly, Compress: !op.NoCompress,
+			Host: r.Connection.Host, Remote: op.Path, Mountpoint: mountpoint, ReadOnly: op.ReadOnly,
 			IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds(),
-			ApprovalID:     r.ID, ResumePID: r.PID,
-			Connection: &r.Connection,
+			ApprovalID:     r.ID, ResumePID: r.PID, Connection: &r.Connection,
 		}}, nil
 	}
 
 	rule := op.Forward
-	if len(r.Operations) == 1 && r.pickedPorts && rule.Reverse {
-		port, err := readPortInput(input, "Remote target port (Enter to approve, Ctrl-C to cancel): ", strconv.Itoa(rule.RemotePort))
-		if err != nil {
-			return resourceConfig{}, fmt.Errorf("approval cancelled: %w", err)
-		}
-		rule.RemotePort = port
-	} else if len(r.Operations) == 1 {
+	if len(r.Operations) == 1 {
 		port, err := readForwardPort(input, rule)
 		if err != nil {
 			return resourceConfig{}, err

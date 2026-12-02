@@ -40,21 +40,23 @@ func testWindowsOriginApproval(t *testing.T, host string, command func(...string
 
 	run(t, endpoint, func(send func(string), wait terminalWait) {
 		wait("Connected " + endpoint)
+		send("set RESULT=ORIGIN\r")
 		send("mkdir ci-origin-first ci-origin-second ci-origin-upload\r")
 		send("echo first>ci-origin-first\\source.txt\r")
 		send("echo second>ci-origin-second\\source.txt\r")
 		// Consent belongs to the origin terminal. Declining must leave no local file.
-		send("sshore cp :ci-origin-first\\source.txt ::\"" + first + "\"\r")
+		send("sshore cp :ci-origin-first\\source.txt ::\"" + first + "\" || echo %RESULT%_REFUSED\r")
 		wait("Approve this request? [y/N]", true)
 		send("\r")
 		wait("approval cancelled")
+		wait("ORIGIN_REFUSED", true)
 		wait("C:\\Users\\sshore-fixture>", true)
 		if _, err := os.Stat(first); !os.IsNotExist(err) {
 			t.Fatalf("declined copy destination: %v", err)
 		}
 
 		// A multi-file approval gives each destination its own review.
-		send("sshore cp :ci-origin-first\\source.txt :ci-origin-second\\source.txt ::\"" + first + "\"\r")
+		send("sshore cp :ci-origin-first\\source.txt :ci-origin-second\\source.txt ::\"" + first + "\" && echo %RESULT%_COPIED\r")
 		wait("Approve this request? [y/N]", true)
 		send("y\r")
 		wait("Save as:", true)
@@ -62,6 +64,7 @@ func testWindowsOriginApproval(t *testing.T, host string, command func(...string
 		wait("Save as:", true)
 		send("\x15" + second + "\r")
 		wait("Transferred 2/2 files.")
+		wait("ORIGIN_COPIED", true)
 		wait("C:\\Users\\sshore-fixture>", true)
 
 		send("sshore cp ::\"" + first + "\" :ci-origin-upload\r")

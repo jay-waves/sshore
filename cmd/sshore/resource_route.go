@@ -14,18 +14,28 @@ import (
 func approvedResourceRequest(session string, pid int, id string, op operation) message {
 	request := message{Type: "route_resource", Name: session, PID: pid, ApprovalID: id, Operations: []operation{op}}
 	if op.Kind == "upload" || op.Kind == "download" {
-		request.Compression = files.FileCodec(!op.NoCompress)
+		request.Compression = files.SnappyFramed
 	}
 	return request
 }
 
 func openIndependentResource(ctx context.Context, connection recentConnection, request message, auth *sshAuthEndpoint) (net.Conn, error) {
+	return openRoutedResource(ctx, connection, request, nil, auth)
+}
+
+func openAttachedResource(ctx context.Context, r requestRecord, request message) (net.Conn, error) {
+	return openRoutedResource(ctx, r.Connection, request, r.transport, nil)
+}
+
+func openRoutedResource(ctx context.Context, connection recentConnection, request message, transport *clientTransport, auth *sshAuthEndpoint) (net.Conn, error) {
 	o, err := independentResourceRoute(connection, &request)
 	if err != nil {
 		return nil, err
 	}
 	var c net.Conn
-	if o.hosted {
+	if transport != nil {
+		c, err = openReusableTransport(ctx, transport, o.instance)
+	} else if o.hosted {
 		c, err = openClientTransportContext(ctx, &o, nil)
 	} else {
 		o.environment = os.Environ()
@@ -50,15 +60,6 @@ func independentResourceRoute(connection recentConnection, request *message) (op
 	o := options{command: "attach", host: root.Host, session: root.Session, instance: root.Instance}
 	applyConnectionOptions(&o, *root)
 	return o, nil
-}
-
-func openResourceEndpoint(ctx context.Context, o *options, request message, transports clientTransports) (_ net.Conn, err error) {
-	request.Instance = o.instance
-	c, err := openClientTransportContext(ctx, o, transports)
-	if err != nil {
-		return nil, err
-	}
-	return negotiateResourceEndpoint(ctx, c, request)
 }
 
 func negotiateResourceEndpoint(ctx context.Context, c net.Conn, request message) (_ net.Conn, err error) {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -18,7 +19,7 @@ type attachment struct {
 	sourceHost string
 	control    attachmentControl
 	controlMu  sync.Mutex
-	approvals  approvalExchanges
+	canApprove bool
 }
 
 func (a *attachment) controlMessage(m message) error {
@@ -81,7 +82,7 @@ func (s *shellTask) attach(c net.Conn, m message, extra func(*attachment, messag
 		return s.attachRejected(p, tmux.ErrUnavailable)
 	}
 	p.Attachment = tmux.NewAttachment(terminal)
-	p.approvals.ready = s.hosted && m.CanApprove
+	p.canApprove = s.hosted && m.CanApprove
 	s.mu.Lock()
 	if s.frontends == nil {
 		s.frontends = make(map[*tmux.Attachment]*attachment)
@@ -91,6 +92,9 @@ func (s *shellTask) attach(c net.Conn, m message, extra func(*attachment, messag
 	defer func() {
 		s.mu.Lock()
 		delete(s.frontends, p.Attachment)
+		if grant := s.resourceApproval; grant != nil && grant.source == p && grant.treeKey == "" {
+			s.finishApprovalLocked(false)
+		}
 		s.mu.Unlock()
 	}()
 	controlClosed := make(chan struct{})
@@ -104,15 +108,14 @@ func (s *shellTask) attach(c net.Conn, m message, extra func(*attachment, messag
 		case <-finished:
 		}
 	}()
+	var heartbeat bool
 	if err := s.session.Attach(p.Attachment, s.attachmentOptions(m), func(key string, state tmux.Snapshot) error {
+		heartbeat = s.hosted && m.Heartbeat && state.Pinned
 		return s.attachmentReady(p, m, key, state)
 	}); err != nil {
 		return s.attachRejected(p, err)
 	}
-	// A fresh attachment retires any unused grants from the previous local review.
-	s.mu.Lock()
-	s.resourceApproval = resourceApproval{}
-	s.mu.Unlock()
+	s.resumeApproval(p, m)
 	defer func() {
 		detached, err := p.Disconnect()
 		<-controlClosed
@@ -120,7 +123,7 @@ func (s *shellTask) attach(c net.Conn, m message, extra func(*attachment, messag
 			s.reportAttachmentLoss(result, err)
 		}
 	}()
-	return s.serveAttachment(p, extra)
+	return s.serveAttachment(p, heartbeat, extra)
 }
 
 func (s *shellTask) frontend(active *tmux.Attachment) *attachment {
@@ -143,7 +146,10 @@ func (s *shellTask) attachRejected(p *attachment, err error) error {
 		case errors.Is(err, tmux.ErrEnded):
 			err = fmt.Errorf("shell is exiting; use sshore shell HOST to create a new one")
 		case errors.Is(err, tmux.ErrAttached):
-			err = fmt.Errorf("shell already attached; detach the other connection first")
+			fatal.Reason = "already_attached"
+			err = errShellAlreadyAttached
+		case errors.Is(err, tmux.ErrParentRequired):
+			fatal.Reason = "parent_required"
 		}
 	} else if errors.Is(err, tmux.ErrEnded) || errors.Is(err, tmux.ErrAttached) {
 		err = fmt.Errorf("local shell unavailable or already attached")
@@ -194,7 +200,6 @@ func (s *shellTask) detachAttachment(p *attachment, request message) (bool, erro
 	if _, failed := errors.AsType[tmux.PinFailure](err); failed {
 		return false, p.controlMessage(message{Type: "pin_failed", Error: err.Error()})
 	}
-	p.approvals.disable()
 	if err != nil {
 		s.reportAttachmentLoss(nil, err)
 	} else if detached.Released {
@@ -204,11 +209,22 @@ func (s *shellTask) detachAttachment(p *attachment, request message) (bool, erro
 }
 
 // The control loop translates messages while tmux runs the terminal byte stream.
-func (s *shellTask) serveAttachment(p *attachment, extra func(*attachment, message) error) error {
+func (s *shellTask) serveAttachment(p *attachment, heartbeat bool, extra func(*attachment, message) error) error {
 	for {
+		if heartbeat {
+			// SSH can leave a half-open connection after the frontend suspends
+			// or changes networks. Expire only this frontend's input lease.
+			_ = p.control.SetReadDeadline(time.Now().Add(daemonHeartbeatTimeout))
+		}
 		request, err := readMessage(p.control)
 		if err != nil {
 			return err
+		}
+		if heartbeat && request.Type == "pulse" {
+			if err := p.controlMessage(message{Type: "alive"}); err != nil {
+				return err
+			}
+			continue
 		}
 		if request.Type == "detach" {
 			finished, err := s.detachAttachment(p, request)
@@ -225,6 +241,13 @@ func (s *shellTask) serveAttachment(p *attachment, extra func(*attachment, messa
 
 func (s *shellTask) attachmentControl(p *attachment, request message, extra func(*attachment, message) error) error {
 	switch request.Type {
+	case "approval_rejected":
+		s.mu.Lock()
+		if grant := s.resourceApproval; grant != nil && grant.source == p && grant.id == request.ApprovalID {
+			s.finishApprovalLocked(false)
+		}
+		s.mu.Unlock()
+		return nil
 	case "input_barrier":
 		ready, err := p.DrainInput(request.TerminalOffset)
 		if err != nil || !ready {
@@ -244,8 +267,6 @@ func (s *shellTask) attachmentControl(p *attachment, request message, extra func
 		return p.controlMessage(message{Type: "redrawn"})
 	case "session_targets":
 		return p.controlMessage(s.sessionTargets(request))
-	case "console_files":
-		return p.controlMessage(consoleFileListing(request))
 	case "console_inventory":
 		return p.controlMessage(consoleInventory(request, s.treeIdentity()))
 	default:
@@ -262,8 +283,25 @@ func (s *shellTask) holdTree(conn net.Conn, m message) error {
 		return writeMessage(conn, message{Type: "error", Error: "current shell attachment changed"})
 	}
 	defer release()
+	var grant *resourceApproval
+	if m.ApprovalID != "" {
+		var err error
+		grant, err = s.reserveApproval(m.ApprovalID, m.TreeKey)
+		if err != nil {
+			return writeMessage(conn, message{Type: "error", Error: err.Error()})
+		}
+		defer s.withdrawApproval(grant)
+	}
 	if err := writeMessage(conn, message{Type: "tree_held"}); err != nil {
 		return err
+	}
+	if grant != nil {
+		// Revoking a review wakes its local UI. The tree remains reserved until
+		// that client returns to the shell or its connection actually closes.
+		stop := context.AfterFunc(grant.scope, func() {
+			_ = streamMessage(conn, message{Type: "approval_ended"})
+		})
+		defer stop()
 	}
 	// EOF releases this reservation, including on client or SSH loss.
 	var b [1]byte

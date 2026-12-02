@@ -6,7 +6,6 @@ import (
 	"net"
 	"os"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -480,51 +479,52 @@ var cliGroupNames = [...]string{
 	groupAccount: "Account maintenance",
 }
 
-const helpFooter = `Start: sshore shell work  Resume: sshore attach 7afe22
-In a session: Ctrl+B c opens a nested shell; d pins and detaches; r redraws.
-Ctrl+B a attaches the latest eligible session; s or : opens the command prompt.
-Examples: sshore --tldr             Details: sshore COMMAND --help
-Version: sshore --version
-Endpoints: : selects this machine; :: selects the attached client.
-Use brackets around IPv6 hosts in endpoints.
+const helpFooter = `  sshore COMMAND --help   Usage and options
+  sshore COMMAND --tldr   Examples
+  sshore --tldr           Quick start
+  sshore --version        Release version
+
+In a shell, Ctrl+B s opens the command console and Ctrl+B d detaches.
 `
 
 const sshOptions = `
--p PORT selects the SSH port (1–65535).
--J DEST selects a jump host. -i FILE adds a private key file and may be repeated.
--F FILE selects an SSH configuration file. -F none uses built-in defaults.
--v prints SSH connection, authentication and negotiation details to stderr.
-Other SSH options follow --ssh.
-Do not repeat a top-level port, jump host or configuration file after --ssh.
-Configuration options: -p -i -J -F -l -o -c -m -v/-vv/-vvv -4 -6.
-An interactive terminal is required for passphrases, passwords and
-keyboard-interactive login.
-Forwarding rules in SSH config and -L, -R, -D produce a warning and are ignored.
-Use sshore forward for port forwarding. Compression, agent/X11 forwarding and
-ProxyCommand are unsupported.
+SSH options
+  -p PORT    SSH port (1–65535)
+  -J HOST    Jump host
+  -i FILE    Identity file (repeatable)
+  -F FILE    SSH config file (-F none uses built-in defaults)
+  -v         SSH diagnostics on stderr
+
+Put extra SSH options after --ssh, for example --ssh -o ConnectTimeout=5.
+This also accepts -l, -c, -m, -4, -6, -vv and -vvv.
+Specify the port, jump host and config file only once across both option blocks.
+Use a terminal for host key prompts and interactive authentication.
+Use sshore forward for ports. SSH forwarding rules are ignored.
+The SSH client rejects ProxyCommand, SSH compression and agent or X11 forwarding.
 `
 
-const connectionOptions = `  --no-escape           Disable Ctrl+B shortcuts
-  --no-compress         Send remote output verbatim
+const connectionOptions = `  --no-escape    Disable Ctrl+B shortcuts
 `
 
-const startupLocationHelp = `HOST and HOST: use the host's default startup directory. Use : for
-the local default. To select a directory, use HOST:PATH or :PATH.
-PATH must be absolute or start with ./ or ../. Quote paths that contain spaces.
-
-  --name NAME           Set a name for the new session
+const startupLocationHelp = `Use HOST for an SSH host, or omit DESTINATION or use : for this machine.
+Set the startup directory with HOST:PATH or :PATH. PATH must be absolute or
+start with ./ or ../. Quote paths with spaces.
 `
 
-const shellStartupOptions = `  --live-on             Keep running after disconnect or parent exit
-  --no-login            Use non-login startup (Linux and macOS)
-  --no-profile          Skip optional shell startup files; implies --no-login on Linux and macOS
-`
+const shellStartupOptions = `
+Terminal options
+  --name NAME    Name the session
+  --live-on      Keep it running after disconnect or parent exit
+                 Reconnect automatically from an interactive SSH terminal
+  --no-login     Start a non-login shell (Linux and macOS)
+  --no-profile   Skip optional startup files (implies --no-login on Linux and macOS)
+` + connectionOptions
 
 const shellConnectionHelp = `
-Managed connections deploy the matching server through SSH and SFTP.
+Managed SSH sessions use the same SSHore release on both ends.
 ` + sshOptions
 
-const connectionFlags = "--no-escape --no-compress"
+const connectionFlags = "--no-escape"
 const terminalStartupFlags = connectionFlags + " --name --live-on --no-login --no-profile"
 
 var cliCommands map[string]cliSpec
@@ -533,16 +533,19 @@ func init() {
 	cliCommands = map[string]cliSpec{
 		"": {
 			flags: []string{"--version"},
-			examples: `Start a temporary remote shell
+			examples: `Open a remote shell
   sshore shell work
-Resume it after detaching with Ctrl+B d
+
+Resume a detached task shown by sshore list
   sshore attach 7afe22
+
 Upload a file
-  sshore copy ./report.txt work:/tmp/report.txt
-Mirror a remote service on a local port
+  sshore copy report.txt work:/tmp/
+
+Reach a remote service on local port 8080
   sshore forward work:3000 8080
 
-More examples: sshore shell|copy|mount|forward --tldr
+Run sshore COMMAND --tldr for more examples.
 `,
 		},
 		"keygen": {
@@ -550,280 +553,322 @@ More examples: sshore shell|copy|mount|forward --tldr
 			max: 1,
 			help: `Usage: sshore keygen [PATH]
 
-Generate an OpenSSH Ed25519 key pair. The default private key path is
-~/.ssh/id_ed25519. The public key uses the same path with a .pub suffix.
-Existing files are kept. Press Enter at the passphrase prompt for no passphrase.
+Create an OpenSSH Ed25519 key pair at PATH and PATH.pub.
+The default private key is ~/.ssh/id_ed25519. Existing files are kept.
+Press Enter at the passphrase prompt to leave the key unencrypted.
+`,
+			examples: `Create an SSH key at the default path
+  sshore keygen
+
+Create a key at a separate path
+  sshore keygen ~/.ssh/work_ed25519
 `,
 		},
 		"copy-id": {
 			run: runCopyID, selector: cliHostSelector, group: groupSSH, summary: "Install an SSH public key on a host",
 			ssh: true, min: 1, max: 1, flags: []string{"--windows-admins"},
-			help: `Usage: sshore copy-id HOST [--windows-admins] [--ssh SSH_OPTIONS...]
+			help: `Usage: sshore copy-id HOST [--windows-admins] [SSH options]
 
-Install a public key from the host's effective IdentityFile settings into
-the remote account's ~/.ssh/authorized_keys. If several keys are available,
-choose one in the terminal with Tab completion.
-On Windows, --windows-admins installs into the shared administrators_authorized_keys
-file, authorizing the key for administrator accounts under the default sshd configuration.
+Install a public key from the host's IdentityFile settings into the remote
+account's ~/.ssh/authorized_keys. If several keys are available, choose one.
+On Windows, --windows-admins writes to the shared administrators_authorized_keys
+file. The default sshd configuration uses it for administrator accounts.
 ` + sshOptions,
-			examples: "Install the configured public key\n  sshore copy-id work\n",
+			examples: "Install a configured public key on an SSH host\n  sshore copy-id work\n",
 		},
 		"install": {
 			run: runInstall, group: groupAccount, summary: "Install the local sshore client",
 			max: 1, flags: []string{"--apply"},
-			help: `Usage: sshore install [:[PATH]]
+			help: `Usage: sshore install [:|:PATH]
 
-Install the latest client release. Review running tasks before replacement.
-Installation preserves settings and history. Use kill --all --reset to clear state.
-Run outside managed shells. Use :PATH to specify an absolute executable path.
+Install the latest client release from outside a managed shell.
+Omit PATH for the default location or use :PATH with an absolute executable path.
+The installer preserves settings and history and asks before ending running tasks.
 `,
 			examples: "Install the latest client release\n  sshore install\n",
 		},
 		"ping": {
-			run: runPing, selector: cliHostSelector, group: groupSSH, summary: "Measure SSH connection and round-trip latency",
+			run: runPing, selector: cliHostSelector, group: groupSSH, summary: "Measure SSH connection time and latency",
 			ssh: true, min: 1, max: 1, flags: []string{"--count"},
-			help: `Usage: sshore ping HOST [--count N] [-p PORT] [--ssh SSH_OPTIONS...]
+			help: `Usage: sshore ping HOST [--count N] [SSH options]
 
-Measure authenticated SSH connection time and round-trip latency. Each sample
-times a keepalive request and its reply on the same SSH connection.
---count accepts 1 to 1000 total samples (default 30). Each group has up to
-10 samples. Groups are 1 second apart. Probes have a 30s budget, excluding
-the intervals.
+Report SSH connection time and the min, average and max round-trip time of
+keepalive probes. Probes run in groups of up to 10, one second apart.
+--count N sets the total number of probes (1–1000, default 30).
 ` + sshOptions,
 			examples: "Measure latency to an SSH host\n  sshore ping work --count 20\n",
 		},
 		"shell": {
 			run: runShell, selector: cliStartupSelector, group: groupShell, summary: "Open a managed shell", aliases: []string{"sh"},
 			ssh: true, max: 1, flags: strings.Fields(terminalStartupFlags),
-			help: `Usage: sshore shell [HOST[:[PATH]]] [--name NAME] [options] [--ssh SSH_OPTIONS...]
+			help: `Usage: sshore shell [DESTINATION] [terminal options] [SSH options]
 
-Alias: sh
+Open a managed shell. A shell ends when its connection or parent ends unless
+you detach it or start it with --live-on.
 
-Start a shell on this machine or an SSH host. A shell ends with its starting
-connection or parent shell unless started with --live-on or explicitly detached.
-Opening a shell from an interactive session creates a child. Its parent waits for it to return.
+` + startupLocationHelp + shellStartupOptions + shellConnectionHelp,
+			examples: `Open a local shell
+  sshore shell
 
-` + startupLocationHelp + shellStartupOptions + connectionOptions + shellConnectionHelp,
-			examples: "Open a remote shell\n  sshore sh work --name build\nOpen a local shell\n  sshore sh --name build\n",
+Name a remote shell and keep it running across disconnects
+  sshore shell work --name build --live-on
+`,
 		},
 		"start": {
 			run: runShell, selector: cliStartupSelector, group: groupShell, summary: "Run a program or open the launch review", aliases: []string{"go"},
 			ssh: true, program: true, max: 1, flags: strings.Fields(terminalStartupFlags + " -t -tt -T"),
-			help: `Usage: sshore start [HOST[:[PATH]]] [--name NAME] [options] [-t | -tt | -T] [--ssh SSH_OPTIONS...] [-- PROGRAM [ARG...]]
+			help: `Usage: sshore start [DESTINATION] [terminal options] [SSH options]
+       sshore start [DESTINATION] [options] -- PROGRAM [ARG...]
 
-Alias: go
+Omit PROGRAM to review the launch. Enter starts the shell, e edits the command
+and Esc cancels.
+An explicit PROGRAM gets its arguments directly. Pass a shell for shell syntax.
 
-With -- PROGRAM, execute directly with separate standard streams and no PTY.
-Each argument is passed to PROGRAM. To use shell syntax, pass a shell explicitly.
+Program terminal modes
+  -t     Allocate a managed PTY when stdin is a terminal
+  -tt    Allocate a managed PTY even with redirected stdin
+  -T     Use separate streams without a PTY (default)
 
-  -t     Use a managed PTY if standard input is a terminal
-  -tt    Use a managed PTY even with redirected standard input
-  -T     Disable PTY allocation (the default for explicit programs)
+With PROGRAM, --name, --live-on and --no-escape require a PTY.
+--no-login and --no-profile apply only to the default shell.
 
---live-on, --name and --no-escape apply to managed terminals. A managed task ends
-with its starting connection or parent unless pinned or explicitly detached.
+` + startupLocationHelp + shellStartupOptions + shellConnectionHelp,
+			examples: `Run a program on an SSH host
+  sshore start work -- make -j4
 
-Omit -- PROGRAM to open the full-screen launch review. Press Enter to start
-the default shell, e to edit the command line, or Esc to cancel.
-Inside a managed session, the command returns the result of handing off the
-terminal. Control returns to the parent terminal when the child ends or detaches.
+Run a command through the remote shell
+  sshore start work -- sh -c 'make && make test'
 
-` + startupLocationHelp + shellStartupOptions + connectionOptions + shellConnectionHelp,
-			examples: "Run a program without a PTY\n  sshore go work -- make -j4\nUse shell syntax\n  sshore go work -- sh -c 'make && make test'\nKeep an editor running after disconnect\n  sshore go -t work:/srv/project --name editor --live-on -- nvim .\n",
+Keep a remote editor running across disconnects
+  sshore start work:/srv/project -t --live-on -- nvim .
+`,
 		},
 		"attach": {
 			run: runTargetCommand, selector: cliAttachSelector, group: groupShell, summary: "Resume a detached session", aliases: []string{"a"},
 			ssh: true, max: 1, flags: strings.Fields(connectionFlags),
-			help: `Usage: sshore attach [ID|NAME|HOST] [options] [--ssh SSH_OPTIONS...]
+			help: `Usage: sshore attach [ID|NAME|HOST] [--no-escape] [SSH options]
 
-With no operand, resume the most recently detached eligible local session.
-An ID selects a task. Other operands match a known session name first, then
-the most recently detached eligible session on that SSH host. If a name is
-ambiguous, use an ID.
+Resume the latest eligible local session with no operand. A name matches a
+known session first, then an SSH host's latest detached session. Use an ID
+when a name is ambiguous.
 
-Options:
+Terminal options
 ` + connectionOptions + shellConnectionHelp,
+			examples: `Resume the latest eligible local session
+  sshore attach
+
+Resume a detached session by ID
+  sshore attach 7afe22
+`,
 		},
 		"detach": {
 			run: runDetach, group: groupShell, summary: "Pin and leave the current shell", aliases: []string{"d"},
 			max: 1,
 			help: `Usage: sshore detach [DURATION]
 
-Pin the current shell and return to its parent or the root prompt.
-Detach keeps its parent edge. Omit DURATION to keep the shell until it exits.
-Use attach to resume it. Ctrl+B d also pins and detaches.
+Leave the current shell running and return to its parent or the command prompt.
+Omit DURATION to keep it indefinitely, or set a limit such as 2h.
+Ctrl+B d detaches with no limit. Use sshore attach to resume.
 `,
+			examples: "Detach and keep the shell for two hours\n  sshore detach 2h\n",
 		},
 		"pstree": {
 			run: runPstree, group: groupTask, summary: "Show the task tree", aliases: []string{"ps"},
-			help: `Usage: sshore pstree  (alias: ps)
+			help: `Usage: sshore pstree
 
-Show tasks under their host roots, with type/ID labels and terminal parent edges.
-A * after the ID marks the current shell. Use list for details.
+Show tasks grouped by host, with child shells beneath their parents.
+A * after the ID marks the current shell.
 
 ` + inventoryStateHelp,
+			examples: "See which shells belong to each host and parent\n  sshore pstree\n",
 		},
 		"list": {
 			run: runList, group: groupTask, summary: "Show task details", aliases: []string{"ls"},
-			help: `Usage: sshore list  (alias: ls)
+			help: `Usage: sshore list
 
-List terminal sessions, mounts and forwards, including read-only resources under origin.
-A * after the ID marks the current shell.
-PARENT shows the parent session's short ID. For a terminal, DETAIL starts with
-the executable name. A forward's arrow points from the service to the machine listening on its behalf.
+List session, mount and forward IDs. PARENT is the parent shell's ID.
+A * after an ID marks the current shell. A forward's arrow goes from the
+service to the listening endpoint.
 
 ` + inventoryStateHelp,
+			examples: "Find a task ID for attach or kill\n  sshore list\n",
 		},
 		"kill": {
 			run: runTargetCommand, selector: cliKillSelector, group: groupTask, summary: "End tasks or shut down the account daemon",
 			ssh: true, max: -1, flags: []string{"--all", "--reset"},
-			help: `Usage: sshore kill ID|NAME [ID|NAME ...] [--ssh SSH_OPTIONS...]
-       sshore kill [HOST] --all [--reset] [--ssh SSH_OPTIONS...]
+			help: `Usage: sshore kill ID|NAME [ID|NAME ...] [SSH options]
+       sshore kill [HOST] --all [--reset] [SSH options]
 
-Select a known shell, mount or forward by its ID or name. An ambiguous name
-requires an ID. Batch targets must use the same account daemon. Every target is
-checked before stopping begins. Duplicate targets and tasks that exit during
-the batch are skipped. Stops are attempted in order and failures are reported
-afterward with a nonzero exit status. Stop resources listed under origin on
-the account that owns them.
+Stop tasks by ID or unambiguous name. Use one account for a batch.
+SSHore checks every target before stopping any and reports stop failures together.
+Stop resources listed under origin from the account that owns them.
 
-Effects:
-  Shell     Kills the shell and its identified processes without confirmation.
-            Unsaved work may be lost.
-  Mount     Unmounts first; a busy mount stays active for retry.
+Effects
+  Shell     Ends the shell and its managed processes immediately. Save work first.
+  Mount     Unmounts first. A busy mount stays active for retry.
   Forward   Closes the forward and its active connections.
 
---all stops the local daemon when HOST is omitted. With HOST it stops this
-client's matching remote daemon and local resources connected to HOST.
-It shows running tasks before shutdown. Answer y to end them.
+Explicit task targets stop without confirmation. --all asks before ending tasks
+and stopping the local daemon.
+With HOST, it stops this client's daemon on that host and the local resources
+connected to it.
 
---reset also clears local sshore state and caches when HOST is omitted. With
-HOST it removes this client's current remote server and its state. Reset always
-requires confirmation. Run local reset outside managed shells.
+--reset also clears local state and caches. With HOST, it removes this client's
+current remote server and its state. Reset always asks for confirmation.
+Run a local reset outside managed shells.
 ` + sshOptions,
+			examples: `Stop a task by ID from sshore list
+  sshore kill 7afe22
+
+Stop the local account daemon
+  sshore kill --all
+`,
 		},
 		"copy": {
 			run: runCopy, group: groupSSH, summary: "Copy files over SSH", aliases: []string{"cp"},
-			ssh: true, min: 2, max: -1, flags: []string{"-r", "--no-compress"},
-			help: `Usage: sshore copy [-r] [--no-compress] SOURCE... TARGET [--ssh SSH_OPTIONS...]
+			ssh: true, min: 2, max: -1, flags: []string{"-r", "--checksum"},
+			help: `Usage: sshore copy [-r [--checksum]] SOURCE... TARGET [SSH options]
 
-Alias: cp
+A bare path or :PATH selects this machine. HOST:PATH selects an SSH host.
+Use one SSH host per copy. Bracket IPv6 addresses in HOST:PATH.
+An empty path uses the current directory on this machine or the SSH host's home.
+From an attached shell, ::[PATH] requests the attached client's approval.
 
-A bare path belongs to the machine running this command. Use HOST:PATH
-for an SSH host. Use : for an explicit local endpoint.
-In an attached remote shell, :: selects the attached client and requests its approval.
-An empty local path uses the current directory and an empty SSH path uses the
-remote home. An empty source selects a directory and requires -r. Use - for standard input or output
-with an explicit file.
-Remote copies use Snappy framing by default. Use --no-compress to send plain SFTP.
-Copy accepts up to 16 source arguments. Multiple sources require a destination directory.
-Use -r to copy directories over SSH, including empty directories. Recursive
-copy rejects symbolic links and does not overwrite existing files.
-Recursive copy requires filesystem paths. With ::, approval is per directory.
+Copy up to 16 sources from one machine. Multiple sources need a destination directory.
+Use - for stdin or stdout with one explicit file on an SSH host.
+A failed transfer can leave partial data on stdout.
 
-  sshore copy report.zip work:/tmp/
-  sshore cp -r ./project work:/tmp/
-  sshore cp -r : work:
-  sshore copy work:/tmp/report.txt -
-  sshore copy - work:/tmp/report.txt
+  -r           Copy directories, including empty ones
+  --checksum   With -r, compare equal-size files by SHA-256
 
-A failure stops the batch and keeps completed files. Stdout may already
-contain partial data. The remote sshore release must match exactly.
+Without --checksum, recursive copy skips files with matching size and
+modification time to the second. It keeps conflicts, reports them after copying
+other files and rejects symlinks. A named directory is copied under TARGET.
+Use src/ or src/. to copy just its contents.
 ` + sshOptions,
 			examples: `Upload a file
-  sshore copy ./report.txt work:/tmp/report.txt
+  sshore copy report.txt work:/tmp/
+
 Download a file
   sshore copy work:/tmp/report.txt ./report.txt
-Use a different SSH port
-  sshore copy ./report.txt work:/tmp/report.txt -p 2222
+
+Copy the contents of a directory
+  sshore copy -r ./project/ work:/srv/project/
+
+Stream a remote file to stdout
+  sshore copy work:/tmp/report.txt -
+
+Ask the attached client to receive a file
+  sshore copy report.txt ::
 `,
 		},
 		"mount": {
 			run: runMount, group: groupSSH, summary: "Mount a remote directory", aliases: []string{"mnt"},
-			ssh: true, min: 2, max: 2, flags: strings.Fields("--read-only --io-timeout --startup-timeout --stats --no-compress"),
-			help: `Usage: sshore mount HOST:SOURCE MOUNTPOINT [options] [--ssh SSH_OPTIONS...]
-       sshore mount :[DIRECTORY] ::[MOUNTPOINT] [--read-only] [--no-compress]
+			ssh: true, min: 2, max: 2, flags: strings.Fields("--read-only --io-timeout --startup-timeout --stats"),
+			help: `Usage: sshore mount HOST:SOURCE MOUNTPOINT [options] [SSH options]
+       sshore mount :[DIRECTORY] ::[MOUNTPOINT] [--read-only]
 
-Mount a remote directory over SFTP. The client deploys and starts a remote
-helper with the same release version.
-On a Windows host, use a drive-letter path such as HOST:E:/project.
-Mounts run in the background. Use sshore kill TASK to unmount.
-HOST: and HOST:~ mount the remote home.
-Use [HOST]:SOURCE for an IPv6 address.
-Pass : to allocate a mountpoint automatically. Linux and macOS use
-~/mnt/NAME. Windows selects a free drive letter.
-Requires FUSE on Linux, WinFsp on Windows, or macFUSE with its kernel extension
-on Apple Silicon Macs (experimental).
-A custom mountpoint must be an existing empty directory on Linux or macOS, or a
-free drive letter or nonexistent directory on Windows.
+Mount a directory in the background. Use sshore kill ID to unmount.
+HOST: and HOST:~ select the remote home. Use HOST:E:/project for a Windows drive.
+Pass : as the mountpoint to use ~/mnt/NAME on Linux or macOS, or a free drive
+letter on Windows. A custom mountpoint must be an existing empty directory on
+Linux or macOS, or a free drive letter or nonexistent directory on Windows.
 
-Options:
+Needs FUSE on Linux, WinFsp on Windows, or macFUSE with its kernel extension
+on Apple Silicon (experimental).
+
+Options
   --read-only                  Reject changes through the mount
-  --io-timeout DURATION        SFTP queue, request and handshake timeouts (60s; 0s disables)
-  --startup-timeout DURATION   Startup including authentication (0s disables)
+  --io-timeout DURATION        SFTP queue, request and handshake limit (default 60s)
+  --startup-timeout DURATION   Startup limit, including authentication (default 0s)
   --stats                      Report request and cache statistics
-  --no-compress                Disable Snappy framing on the SFTP data stream
 
-From an attached remote shell, :: selects the attached client.
-Approve the request on the attached client and choose a mountpoint.
-If the filesystem reports a busy mount, close files and retry sshore kill TASK.
-In-flight request timeouts close the whole mount connection;
-affected writes are not retried.
-
-Example: sshore mount work:/srv/project : --read-only
+Use 0s to disable a time limit. An in-flight SFTP timeout closes the connection.
+From an attached shell, :: asks the client to approve and pick the mountpoint.
 ` + sshOptions,
-			examples: `Mount a remote directory at the default local mountpoint
-  sshore mount work:/srv/project :
-Mount read-only
+			examples: `Mount the remote home at an automatic mountpoint
+  sshore mount work: :
+
+Mount a directory read-only
   sshore mount work:/srv/project : --read-only
 
-Requires FUSE on Linux, WinFsp on Windows, or macFUSE with its kernel extension
-on Apple Silicon Macs (experimental).
+Request a mount on the attached client
+  sshore mount :/srv/project :: --read-only
 `,
 		},
 		"lf": {
-			run: runFileBrowser, selector: cliHostSelector, group: groupSSH, ssh: true, max: 1, flags: []string{"--no-compress"},
-			summary:  "Browse files locally or on an SSH host",
-			help:     "Usage: sshore lf [HOST] [--no-compress] [options]\n\nUse --no-compress for plain file transfers and mounts.\nSpace toggles a mark and moves down. Esc clears marks. Press p in the destination to paste.\nWith a host, Tab switches machines. Mark one directory and press m inside\nthe directory on the opposite machine to mount the remote directory locally.\n:pwd shows the current directory path. Press y to copy it. :mkdir NAME creates a directory here.\n:mv SOURCE DEST renames an entry here. Quote names with spaces for mv. mkdir also accepts a quoted name.\nTab completes names in mv and mkdir. r refreshes the directory. s toggles name/time sorting. w or $ opens a shell and q quits.\nUse l to enter directories or archives, o to open with the system, e for EDITOR and i for PAGER.\n" + sshOptions,
-			examples: "Browse this machine\n  sshore lf\nBrowse an SSH host and switch to this machine with Tab\n  sshore lf work\n",
+			run: runFileBrowser, selector: cliHostSelector, group: groupSSH, ssh: true, max: 1,
+			summary: "Browse local or SSH directories",
+			help: `Usage: sshore lf [HOST] [SSH options]
+
+Browse the current directory or an SSH host's home. Tab switches machines.
+From an attached shell, bare sshore lf starts in that shell's current directory.
+The first switch to the client asks permission to browse its files and return
+the chosen directory to the requesting shell.
+
+Keys
+  Enter           Open a directory or archive
+  /, r, s         Search, refresh or change sort order
+  e, i, o         Edit, page or open on the local tab
+  q               Print the selected machine's absolute path to stdout
+  Ctrl+C          Cancel
+
+Use arrows or hjkl to navigate. From inside an archive, q returns the directory
+containing it. Use cd when the path is on the same machine as your shell.
+` + sshOptions,
+			examples: `Browse an SSH host
+  sshore lf work
+
+Choose a directory and change to it in a POSIX shell
+  dir=$(sshore lf) && cd -- "$dir"
+`,
 		},
 		"lp": {
-			run: runPortBrowser, selector: cliHostSelector, group: groupSSH, ssh: true, max: 1,
-			summary:  "Browse TCP and UDP ports and forward selected services",
-			help:     "Usage: sshore lp [HOST] [options]\n\nBrowse TCP listeners by default. Press u for UDP or t for TCP.\nThe header shows whether the browsing account is running as administrator.\nUse / to filter (Enter applies, Esc cancels, Ctrl+U clears the input).\nUse r to refresh, s to switch port/process sort, and y to copy the address.\nWhen two machines are available, mark ports with Space, switch machines with Tab,\nand press f at the destination. Esc clears marks first, then the filter. Choose a target port for one service,\nor mirror up to 16 ports of the same protocol at their original numbers.\nIn an attached shell, run sshore lp to browse the current machine and the attached client.\nTab switches between them. The client approves the selected forwards. q quits.\n" + sshOptions,
-			examples: "Browse ports on this machine\n  sshore lp\nStart on an SSH host and switch machines with Tab\n  sshore lp work\n",
+			run: runPortList, selector: cliHostSelector, group: groupSSH, ssh: true, max: 1,
+			summary: "List TCP and UDP listeners",
+			help: `Usage: sshore lp [HOST] [SSH options]
+
+Print TCP and UDP listeners on 127.0.0.1 or 0.0.0.0, sorted by port.
+Omit HOST to inspect this machine. A dash means the PID or process name
+could not be resolved. Use sshore forward to expose a port.
+` + sshOptions,
+			examples: `List listeners on this machine
+  sshore lp
+
+List listeners on an SSH host
+  sshore lp work
+`,
 		},
 		"forward": {
 			run: runEndpointForward, group: groupSSH, summary: "Forward TCP or UDP ports", aliases: []string{"fwd"},
 			ssh: true, min: 2, max: maxRequestItems + 1, flags: []string{"--retries", "--udp"},
-			help: `Usage: sshore forward SOURCE... TARGET [options] [--ssh SSH_OPTIONS...]
+			help: `Usage: sshore forward SOURCE... TARGET [--udp] [--retries N] [SSH options]
 
-Mirror the service at SOURCE on TARGET. Use a bare port for the current machine
-and HOST:PORT for an SSH host. Use : to use the same port on the local machine.
-Use :: for the attached client from an attached remote shell.
-With multiple sources, specify up to 16 distinct ports on the same machine.
-Use a target without a port to mirror each source port, for example:
-  sshore forward work:3000 work:3001 :
-  sshore forward 3000 3001 ::
-The attached client approves the batch together. Each mapping has its own task ID.
-Every mapping is attempted. Successful forwards stay running and failures are reported together.
-The account daemon manages the forward. Use sshore kill ID to stop it.
+Listen on TARGET and send traffic to SOURCE. A bare port or :PORT selects this
+machine. HOST:PORT selects an SSH host. In an attached shell, :: selects the
+attached client and requests its approval.
 
-  sshore forward work:3000 8080
-  sshore forward 8080 work:3000
+Omit the client-side port to reuse the service's port. A batch takes up to 16
+distinct source ports on one machine and a target without a port. Each mapping
+gets its own task ID. Successful mappings stay active if another fails.
+Use sshore kill ID to stop one.
 
-Options:
-  --udp          Forward UDP datagrams (default: TCP)
-  --retries N    Retry lost SSH connections (0–10; default 0)
+  --udp          Forward UDP (default TCP)
+  --retries N    Reconnect after SSH loss (0–10, default 0)
 
-Retries cannot prompt for credentials or host keys. Existing connections
-do not survive reconnect. SSH -L/-R/-D are not accepted here.
+Retries require noninteractive SSH authentication. Open connections close on
+disconnect. Requests from an attached shell inherit its SSH settings.
 ` + sshOptions,
-			examples: `Expose a remote service on a local port
+			examples: `Reach a remote service on local port 8080
   sshore forward work:3000 8080
-Expose a local service on a remote port
-  sshore forward :3000 work:8080
-Forward a remote UDP DNS service to local port 1053
+
+Reach a local service on the SSH host's port 8080
+  sshore forward 3000 work:8080
+
+Mirror two remote ports locally
+  sshore forward work:3000 work:3001 :
+
+Forward a remote DNS service to local UDP port 1053
   sshore forward --udp work:53 1053
 `,
 		},
@@ -832,11 +877,11 @@ Forward a remote UDP DNS service to local port 1053
 			max: 1,
 			help: `Usage: sshore daemon [mount|forward]
 
-Run the account daemon in the foreground. Clients start it automatically when needed.
-The daemon owns shells and coordinates mounts and forwards.
+Run the account daemon in the foreground. SSHore normally starts it on demand.
 It exits after 30 seconds without tasks or connections.
-The mount and forward subcommands run isolated workers started by the daemon.
+The daemon uses mount and forward to start its workers.
 `,
+			examples: "Run the account daemon in the foreground\n  sshore daemon\n",
 		},
 	}
 	for command, spec := range cliCommands {
@@ -857,31 +902,34 @@ func showHelp(args []string, w io.Writer) error {
 			}
 		}
 		for group, names := range grouped {
-			sort.Strings(names)
+			slices.Sort(names)
 			fmt.Fprintf(&out, "\n%s\n", cliGroupNames[group])
 			for _, name := range names {
-				fmt.Fprintf(&out, "  %-11s %s\n", name, cliCommands[name].summary)
+				spec := cliCommands[name]
+				label := name
+				if len(spec.aliases) != 0 {
+					label += " (" + strings.Join(spec.aliases, ", ") + ")"
+				}
+				fmt.Fprintf(&out, "  %-16s %s\n", label, spec.summary)
 			}
 		}
 		out.WriteString("\n" + helpFooter)
-		aliases := make([]string, 0, len(commandAliases))
-		for alias, command := range commandAliases {
-			aliases = append(aliases, alias+"="+command)
-		}
-		sort.Strings(aliases)
-		out.WriteString("\nAliases: " + strings.Join(aliases, ", ") + "\n")
 		_, err := io.WriteString(w, out.String())
 		return err
 	}
 	if len(args) != 1 {
 		return usage("usage: sshore help [COMMAND]")
 	}
-	topic := canonicalCommand(args[0])
-	h := cliCommands[topic].help
-	if h == "" {
+	spec := cliCommands[canonicalCommand(args[0])]
+	if spec.help == "" {
 		return usage("unknown help topic: %s", args[0])
 	}
-	_, err := io.WriteString(w, h)
+	first, rest, _ := strings.Cut(spec.help, "\n\n")
+	h := first + "\n\n"
+	if len(spec.aliases) != 0 {
+		h += "Also available as " + strings.Join(spec.aliases, ", ") + ".\n\n"
+	}
+	_, err := io.WriteString(w, h+rest)
 	return err
 }
 
@@ -895,7 +943,7 @@ func showTLDR(command string, w io.Writer) error {
 		color = termui.ColorEnabled(f)
 	}
 	for _, line := range strings.SplitAfter(examples, "\n") {
-		if strings.HasPrefix(line, "  sshore ") {
+		if strings.HasPrefix(line, "  ") {
 			line = termui.Format(color, termui.Info, "%s", line)
 		}
 		if _, err := io.WriteString(w, line); err != nil {

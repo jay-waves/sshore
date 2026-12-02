@@ -274,7 +274,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 		if out, err := copyFile("source", target).CombinedOutput(); err == nil || !strings.Contains(string(out), "destination already exists") {
 			t.Fatalf("overwrite: %v\n%s", err, out)
 		}
-		windowsRun(t, copyFile("--no-compress", host+":C:/Users/sshore-fixture/"+name, "download"))
+		windowsRun(t, copyFile(host+":C:/Users/sshore-fixture/"+name, "download"))
 		requireFile(t, filepath.Join(dir, "download"), payload)
 	})
 	t.Run("program service relays redirected standard input", func(t *testing.T) {

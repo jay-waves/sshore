@@ -23,7 +23,6 @@ type clientTransition struct {
 type clientReply struct {
 	kind, id string
 	handoff  *sessionSwitch
-	approval *requestRecord
 	deadline time.Time
 	timeout  <-chan time.Time
 }
@@ -79,7 +78,7 @@ func (t *clientTransition) pendingSwitch() (target *sessionSwitch, interruptible
 	if t.departure != nil {
 		return t.departure.next, t.departure.next != nil
 	}
-	return t.pending.handoff, t.pending.kind != "" && t.pending.approval == nil
+	return t.pending.handoff, t.pending.kind != ""
 }
 
 func (t *clientTransition) awaitingDetach() bool {
@@ -119,16 +118,6 @@ func (t *clientTransition) commitHandoff(q clientInputQueue, token string) (*ses
 		return target, errors.New("remote handoff failed: terminal input queue is busy")
 	}
 	return nil, nil
-}
-
-func (t *clientTransition) acknowledgeApproval(q clientInputQueue, token string) error {
-	if !t.pending.matches("approval", token) || t.departure != nil {
-		return nil
-	}
-	if !t.queueDetach(q, nil, &clientDeparture{approval: t.pending.approval}) {
-		return errors.New("terminal input queue is busy; request the operation again")
-	}
-	return nil
 }
 
 func (t *clientTransition) returnToSource(q clientInputQueue, source options) bool {
@@ -181,6 +170,8 @@ func (t *clientTransition) advance(event detachEvent) detachAction {
 			return writeDetach
 		}
 		d.byDaemon = true
+		// An external detach returns control to its caller, even during a review handoff.
+		d.approval = nil
 	case inputAcknowledged:
 		if d != nil && t.inputOffset == nil && !d.sent {
 			return writeDetach
@@ -224,7 +215,7 @@ func (t *clientTransition) detached(source options) error {
 	}
 	d := t.departure
 	if d.approval != nil {
-		return &localApproval{request: *d.approval, source: source}
+		return &localApproval{request: d.approval, source: source}
 	}
 	if next := d.next; next != nil {
 		next.from = source

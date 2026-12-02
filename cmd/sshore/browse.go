@@ -3,94 +3,94 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/signal"
 	"path"
-	"path/filepath"
-	"runtime"
+	"strings"
+	"unicode"
 
-	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/termui"
+	"golang.org/x/term"
 )
 
 func runFileBrowser(a cliArguments) (int, error) {
 	host := a.operand(0)
-	compress := !a.has("--no-compress")
+	if host == "" && os.Getenv("SSHORE_SOCKET") != "" {
+		if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stderr.Fd())) {
+			return 1, errors.New("lf requires an interactive terminal; use sshore copy in scripts")
+		}
+		dir, err := os.Getwd()
+		if err != nil {
+			return 1, err
+		}
+		return requestOperations([]operation{{Kind: listFiles, Path: dir}})
+	}
+	var selectedDir string
+	// This process runs one CLI command. Keep stdout for its result and give
+	// the picker, authentication prompts and any editor the terminal on stderr.
+	result := os.Stdout
+	os.Stdout = os.Stderr
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	err := termui.RunLocalConsole(func(c *termui.LocalConsole) error {
-		local := termui.LocalFileSelection("", "Files", false)
+		local := termui.LocalFileSelection("")
 		local.OpenArchive = copyfs.OpenLocalRead
-		local.Lstat = os.Lstat
-		local.Mkdir = os.Mkdir
-		local.Rename = copyfs.RenameLocal
-		run := func(client *copyfs.Client, home string) error {
-			var remote *termui.LFOptions
-			if client != nil {
-				opts := sftpFileSelection(home, "Files", host, false, client)
-				opts.Mkdir = client.Mkdir
-				opts.Rename = client.Rename
-				opts.Lstat = client.Lstat
-				remote = &opts
-			}
-			return c.Browse(ctx, local, remote, termui.BrowseOps{
-				Paste: func(ctx context.Context, item termui.BrowseItem, side int, dir string) error {
-					return pasteBrowseItem(ctx, client, item, side, dir)
-				},
-				Shell: func(side int, dir string) error {
-					target := "here"
-					var ssh []string
-					if side == 1 {
-						target, ssh = host, a.ssh
-						if len(home) > 3 && home[0] == '/' && home[2:4] == ":/" && len(dir) > 3 && dir[0] == '/' && dir[2:4] == ":/" {
-							dir = dir[1:]
-						}
-					}
-					_, err := browseCommand("shell", ssh, formatCLIEndpoint(target, dir))
-					return err
-				},
-				Mount: func(remote, local string) error {
-					if runtime.GOOS == "windows" {
-						// WinFsp creates its directory mountpoint. Start in the selected local parent.
-						name := path.Base(remote)
-						if files.ValidateName(name) != nil {
-							name = "mount"
-						}
-						input, err := termui.NewLocalInput()
-						if err != nil {
-							return err
-						}
-						local, err = readMountApprovalPath(input, filepath.Join(local, name))
-						if err = errors.Join(err, input.Close()); err != nil {
-							return err
-						}
-					}
-					_, err := executeMount(ftpOptions{Host: host, Remote: remote, Mountpoint: local, SSH: a.ssh, Compress: compress, IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds()})
-					return err
-				},
-			})
-		}
 		if host == "" {
-			return run(nil, "")
+			picked, err := c.Browse(ctx, local, nil, nil)
+			selectedDir = picked.Path
+			return err
 		}
-		return withRemoteFiles(ctx, host, a.ssh, compress, run)
+		return withRemoteFiles(ctx, host, a.ssh, listFiles, func(client *copyfs.Client, setup message) error {
+			remote := sftpFileSelection(setup.HomeDirectory, host, client)
+			picked, err := c.Browse(ctx, local, &remote, nil)
+			if err != nil {
+				return err
+			}
+			selectedDir, err = browserResultPath(picked, setup.WindowsPaths)
+			return err
+		})
 	})
 	if errors.Is(err, termui.ErrTerminalRequired) {
 		return 1, errors.New("lf requires an interactive terminal; use sshore copy in scripts")
 	}
 	if errors.Is(err, context.Canceled) {
-		return 0, nil
+		return 1, nil
 	}
 	if err != nil {
 		return 1, err
 	}
-	return 0, nil
+	return printBrowserDir(result, selectedDir)
 }
 
-func browseCommand(command string, ssh []string, args ...string) (int, error) {
-	if len(ssh) > 0 {
-		args = append(append(args, "--ssh"), ssh...)
+// The Windows SFTP namespace has a virtual root with no native directory.
+func browserResultPath(picked termui.BrowsedDirectory, windows bool) (string, error) {
+	if picked.Local || !windows {
+		return picked.Path, nil
 	}
-	return dispatchCLI(command, args)
+	if unc, ok := strings.CutPrefix(picked.Path, "/unc/"); ok {
+		return `\\` + strings.ReplaceAll(unc, "/", `\`), nil
+	}
+	drive, tail, _ := strings.Cut(strings.TrimPrefix(picked.Path, "/"), "/")
+	if len(drive) != 2 || drive[1] != ':' {
+		return "", errors.New("choose a directory on a Windows drive or share")
+	}
+	return drive + `\` + strings.ReplaceAll(tail, "/", `\`), nil
+}
+
+func validBrowserResult(dir string) bool {
+	// A result is one line. Reject terminal control characters in directory names.
+	return dir != "" && !strings.ContainsFunc(dir, unicode.IsControl) &&
+		(path.IsAbs(dir) || strings.HasPrefix(dir, `\\`) || len(dir) >= 3 && dir[1:3] == `:\`)
+}
+
+func printBrowserDir(out *os.File, dir string) (int, error) {
+	if !validBrowserResult(dir) {
+		return 1, errors.New("the selected directory cannot be printed as an absolute path")
+	}
+	if _, err := fmt.Fprintln(out, dir); err != nil {
+		return 1, err
+	}
+	return 0, nil
 }

@@ -28,7 +28,7 @@ func taskHiddenFromInventory(state string) bool {
 }
 
 const inventoryStateHelp = `Task states
-  R  Attached session or registered resource
+  R  Running
   S  Waiting for terminal control
   T  Detached session (can keep running)
   ?  Unknown

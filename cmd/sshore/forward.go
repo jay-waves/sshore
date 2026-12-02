@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	json "encoding/json/v2"
 	"errors"
@@ -198,11 +199,28 @@ func validateForwardConfig(f forwardConfig) error {
 	return f.Rule.Validate(false)
 }
 
-func startForwardSession(f forwardConfig) (int, error) {
-	if e := validateForwardConfig(f); e != nil {
-		return 2, e
+func forwardOperations(rules []ports.Rule) []operation {
+	ops := make([]operation, len(rules))
+	for i, rule := range rules {
+		ops[i] = operation{Kind: "forward", Forward: rule}
 	}
-	return startResourceBackground(resourceConfig{Forward: &f})
+	return ops
+}
+
+func startForwards(host string, ssh []string, retries int, rules []ports.Rule) (int, error) {
+	configs := make([]resourceConfig, 0, len(rules))
+	for _, rule := range rules {
+		rule.LocalPort = cmp.Or(rule.LocalPort, rule.RemotePort)
+		f := forwardConfig{Host: host, SSH: ssh, Retries: retries, Rule: rule}
+		if err := validateForwardConfig(f); err != nil {
+			return 2, err
+		}
+		configs = append(configs, resourceConfig{Forward: &f})
+	}
+	if err := startResources(context.Background(), configs, reportResourceStartup); err != nil {
+		return 1, err
+	}
+	return 0, nil
 }
 
 func runForwardWorker(parent context.Context, config resourceConfig, read func(any) error, publish func(resourceRecord) error) error {

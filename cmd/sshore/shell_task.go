@@ -17,7 +17,7 @@ import (
 // shellTask is the daemon endpoint for a terminal session.
 type shellTask struct {
 	hostedState
-	resourceApproval resourceApproval
+	resourceApproval *resourceApproval
 	handoff          *localHandoff
 	mu               sync.Mutex // Protect daemon routes, protocol streams and approvals.
 	session          *tmux.Session

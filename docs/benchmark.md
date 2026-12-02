@@ -22,6 +22,22 @@ both SSH workers per logical GiB. Windows was the file server throughout.
 On the uncapped route, text copy throughput rose from 22.0 to 31.4 MiB/s and ZIP stayed near
 16 MiB/s. All 1,920 timed transfers across the file benchmarks passed SHA-256 verification.
 
+### Recursive copy over a high-latency link
+
+Two Linux accounts used OpenSSH over loopback with 20 ms added in each direction. Times are
+medians of three complete `cp -r` commands, including SSH login, with the release already deployed.
+Each file contained 25 bytes. The baseline copied one directory entry at a time.
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| Retry 1,000 matching files | 41.93 s | 3.14 s |
+| Check 2 matching files in a directory of 20,000 | 0.58 s | 0.54 s |
+| Upload 64 new files | 19.73 s | 1.74 s |
+| Download 64 new files | 10.89 s | 1.17 s |
+
+The download used 43 KB of SSH traffic in both directions combined, down from 615 KB.
+See the [copy I/O policy](sftp.md#copy-io).
+
 ## Interactive output
 
 Ten paired runs measured the effect of output compression on Windows ConPTY over 10 Mbit/s SSH.
@@ -60,6 +76,6 @@ See the [mount benchmark](mount.md#benchmarks).
   With AES acceleration disabled on Linux, ChaCha20-Poly1305 reached 418 MiB/s versus
   68 MiB/s for AES-128-GCM. The amd64 default follows hardware support.
 
-Benchmark baseline: `1dbc7b7`. The main local results bundle is
+The original transport benchmarks used baseline `1dbc7b7`. The main local results bundle is
 `~/Documents/sshore-transport-oBGYuswL/measurements.zip`. See [network protocols](network.md)
 and [session behavior](sessions.md) for the corresponding runtime rules.

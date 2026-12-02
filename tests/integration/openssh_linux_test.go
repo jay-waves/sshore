@@ -3,9 +3,9 @@
 package tests_test
 
 import (
+	"archive/zip"
 	"bufio"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -218,9 +218,9 @@ Match final all
 			t.Fatalf("warm copy from another directory: %v\n%s", err, out)
 		}
 		requireFile(t, dst, payload)
-		plain := command(ctx, "cp", "--no-compress", remote, ":-")
-		if out, err := plain.Output(); err != nil || string(out) != payload {
-			t.Fatalf("plain copy to stdout returned %q, %v", out, err)
+		stdout := command(ctx, "cp", remote, ":-")
+		if out, err := stdout.Output(); err != nil || string(out) != payload {
+			t.Fatalf("copy to stdout returned %q, %v", out, err)
 		}
 		colonPath := command(ctx, "cp", remote, ":./::report")
 		colonPath.Dir = dir
@@ -413,7 +413,7 @@ if read -r extra; then exit 41; fi
 printf '<%s><%s><%s>' "$line" "$1" "$2"
 printf 'diagnostic' >&2
 exit 23`
-		for _, mode := range []string{"", "--no-compress", "-T", "-t", "-tt"} {
+		for _, mode := range []string{"", "-T", "-t", "-tt"} {
 			args := []string{"go", host}
 			if mode != "" {
 				args = append(args, mode)
@@ -448,17 +448,13 @@ exit 23`
 		if got, err := cmd.Output(); err != nil || !bytes.Equal(got, data) {
 			t.Fatalf("program stdout returned %d of %d bytes, %v", len(got), len(data), err)
 		}
-		// Redirected -tt uses the real terminal endpoint. Disable terminal
-		// output translation so both codecs must preserve the same byte sequence.
-		for _, flags := range [][]string{nil, {"--no-compress"}} {
-			args := append([]string{"go", host, "-tt"}, flags...)
-			cmd := command(ctx, append(args, "--", "sh", "-c",
-				`stty -opost && printf '\377BEGIN' && head -c 24576 /dev/zero && printf 'END\377'`)...)
-			want := append([]byte("\xffBEGIN"), make([]byte, 24576)...)
-			want = append(want, "END\xff"...)
-			if got, err := cmd.Output(); err != nil || !bytes.Contains(got, want) {
-				t.Fatalf("terminal flags %v returned %d bytes, %v", flags, len(got), err)
-			}
+		// Disable PTY output translation to check the exact binary payload.
+		cmd = command(ctx, "go", host, "-tt", "--", "sh", "-c",
+			`stty -opost && printf '\377BEGIN' && head -c 24576 /dev/zero && printf 'END\377'`)
+		want := append([]byte("\xffBEGIN"), make([]byte, 24576)...)
+		want = append(want, "END\xff"...)
+		if got, err := cmd.Output(); err != nil || !bytes.Contains(got, want) {
+			t.Fatalf("redirected terminal returned %d bytes, %v", len(got), err)
 		}
 	})
 
@@ -621,389 +617,197 @@ exit 23`
 			t.Fatalf("copied content = %q", got)
 		}
 	})
-	scenario("local browsers restore the terminal on quit", func(t *testing.T, ctx context.Context) {
-		for _, args := range [][]string{{"lf", host + ":/tmp"}, {"lp", host + ":"}, {"lf", ":", ":"}, {"lp", host + ":22", ":"}} {
-			var status *exec.ExitError
-			if out, err := command(ctx, args...).CombinedOutput(); !errors.As(err, &status) || status.ExitCode() != 2 {
-				t.Fatalf("expected usage error for %v: %v\n%s", args, err, out)
-			}
-		}
-		for _, tc := range []struct{ cmd, marker, keys, disabled string }{
-			{"lf", "w/$ Shell", "cmf", "c Copy"}, {"lp", "/ Filter", "\r:", "Space Mark"},
-		} {
-			out, err := runTerminal(t, ctx, exec.CommandContext(ctx, binary, tc.cmd), func(send func(string), wait terminalWait) {
-				wait(tc.marker, true)
-				send(tc.keys + "\x1b/sentinel")
-				wait("/sentinel", true)
-				send("\x1b")
-				if tc.cmd == "lf" {
-					wait("hjkl Move", true)
-				} else {
-					wait("/ Filter", true)
-				}
-				send("/exit\x03")
-			})
-			_, screen, opened := strings.Cut(out, "\x1b[?1049h")
-			if err != nil || !opened || !strings.Contains(screen, "\x1b[?1049l") {
-				t.Fatalf("%s did not restore the terminal: %v\n%s", tc.cmd, err, out)
-			}
-			if tc.cmd == "lp" {
-				privilege := "Non-admin"
-				if os.Geteuid() == 0 {
-					privilege = "Admin"
-				}
-				if !strings.Contains(ansi.Strip(out), "TCP ports  ·  here  ·  "+privilege) {
-					t.Fatalf("port browser omitted its TCP or privilege status:\n%s", out)
-				}
-			}
-			if strings.Contains(out, tc.disabled) {
-				t.Fatalf("%s offered a transfer without a second endpoint:\n%s", tc.cmd, out)
-			}
-		}
-	})
-	scenario("local file browser distinguishes open editor and pager", func(t *testing.T, ctx context.Context) {
-		root, helpers := t.TempDir(), t.TempDir()
-		folder, file := filepath.Join(root, "a folder"), filepath.Join(root, "z file")
-		if err := os.Mkdir(folder, 0700); err != nil {
+	scenario("recursive retries compare existing files and finish missing files", func(t *testing.T, ctx context.Context) {
+		source := filepath.Join(t.TempDir(), "tree")
+		if err := os.Mkdir(source, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(file, nil, 0600); err != nil {
-			t.Fatal(err)
-		}
-		binaryPath := filepath.Join(root, "zz binary")
-		if err := os.WriteFile(binaryPath, []byte("prefix\x00suffix"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		old := time.Unix(1, 0)
-		if err := os.Chtimes(file, old, old); err != nil {
-			t.Fatal(err)
-		}
-		log := filepath.Join(helpers, "actions")
-		for _, name := range []string{"xdg-open", "editor", "pager"} {
-			const record = `#!/bin/sh
-printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
-`
-			if err := os.WriteFile(filepath.Join(helpers, name), []byte(record), 0700); err != nil {
+		for _, name := range []string{"a", "b", "c", "d"} {
+			if err := os.WriteFile(filepath.Join(source, name), []byte(name), 0600); err != nil {
 				t.Fatal(err)
 			}
 		}
-		cmd := exec.CommandContext(ctx, binary, "lf")
-		cmd.Dir = root
-		cmd.Env = append(cmd.Environ(), "PATH="+helpers+string(os.PathListSeparator)+os.Getenv("PATH"),
-			"EDITOR="+filepath.Join(helpers, "editor"), "PAGER="+filepath.Join(helpers, "pager"),
-			"SSHORE_TEST_LF_ACTIONS="+log)
-		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-			wait("\x1b[7m./", true)
-			waitForRedraw := func(keys string) {
-				send(keys)
-				wait("\x1b[?1049h", true)
-				wait("w/$ Shell", true)
-			}
-			send("js")
-			wait("\x1b[7ma folder/", true)
-			send("j")
-			wait("\x1b[7mzz binary", true)
-			send("s")
-			wait("Sort(name)", true)
-			send("k")
-			wait("\x1b[7mz file", true)
-			waitForRedraw("k\ro")
-			send("Gei")
-			wait("use o to open with the system", true)
-			waitForRedraw("o")
-			send("k")
-			wait("\x1b[7mz file", true)
-			waitForRedraw("o")
-			waitForRedraw("l")
-			send(":pwd\r")
-			wait("\x1b[24;1H", true)
-			wait(root, true)
-			send("y")
-			wait(ansi.SetSystemClipboard(root), true)
-			wait(root+" (copied)", true)
-			send("e")
-			wait("\x1b[?1049h", true)
-			wait("\x1b[7mz file", true)
-			waitForRedraw("i")
-			send("q")
-		})
-		requireFile(t, log, "xdg-open "+folder+"\nxdg-open "+binaryPath+"\nxdg-open "+file+"\nxdg-open "+file+"\neditor "+file+"\npager "+file+"\n")
-	})
-	scenario("file browser marks across navigation and mounts the remote directory locally", func(t *testing.T, ctx context.Context) {
-		root := strings.TrimSpace(run(t, ctx, "go", host, "--", "sh", "-c", `mkdir -p browser-demo && printf payload > browser-demo/marker && touch -t 200001010000 browser-demo/marker && touch browser-demo/z-new && cd browser-demo && pwd`))
-		browse := func(localDir string, steps func(func(string), terminalWait)) string {
-			cmd := command(ctx, "lf", host)
-			cmd.Dir = localDir
-			out, err := runTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-				wait("\x1b[7m./", true)
-				send("/browser-demo\r")
-				wait("\x1b[7mbrowser-demo/", true)
-				steps(send, wait)
-			})
-			if err != nil {
-				t.Fatal(err, out)
-			}
-			return out
-		}
-		browse(dir, func(send func(string), wait terminalWait) {
-			send("l")
-			wait("\x1b[7m./", true)
-			send("s")
-			wait("Sort(time)", true)
-			send("j")
-			wait("\x1b[7mz-new", true)
-			send("s")
-			wait("Sort(name)", true)
-			send("k")
-			wait("\x1b[7mmarker", true)
-			send("q")
-		})
-		for _, key := range []string{"w", "$"} {
-			transcript := browse(dir, func(send func(string), wait terminalWait) {
-				send("l")
-				wait("marker ", true)
-				send("j:pwd\r")
-				wait(root, true)
-				send("y")
-				wait(ansi.SetSystemClipboard(root), true)
-				wait(root+" (copied)", true)
-				send(key)
-				wait("Connected " + host + ":")
-				send("cat marker; echo\n")
-				wait("payload")
-				send("exit\n")
-			})
-			if strings.Count(transcript, ansi.SetSystemClipboard(root)) != 1 {
-				t.Fatal("only y should write the directory to the clipboard")
+		// An old fixed time distinguishes preserved mtimes from transfer time.
+		for _, name := range []string{"a", "b", "c", "d"} {
+			stamp := time.Unix(1000000000, 123456789)
+			if err := os.Chtimes(filepath.Join(source, name), stamp, stamp); err != nil {
+				t.Fatal(err)
 			}
 		}
-		browse(dir, func(send func(string), wait terminalWait) {
-			send("l")
-			wait("marker ", true)
-			send("j ")
-			wait("1 selected · 7 B", true)
-			send("\t")
-			wait("\x1b[7m./", true)
-			send("p")
-			wait("Copied selection", true)
-			send("q")
-		})
-		requireFile(t, filepath.Join(dir, "marker"), "payload")
-		for _, localFirst := range []bool{false, true} {
-			mountpoint := t.TempDir()
-			out := browse(mountpoint, func(send func(string), wait terminalWait) {
-				if localFirst {
-					send("l")
-					wait("marker ", true)
-					send("\t")
-					wait("\x1b[7m./", true)
-				}
-				send(" ")
-				wait("1 selected", true)
-				wait("Switch sides, then m to mount", true)
-				send("\t")
-				wait("m Mount here", true)
-				wait("\x1b[7m./", true)
-				send("m")
-				wait("Mounted ", true)
-				send("q")
-			})
-			_, task, _ := strings.Cut(out, "Started mount/")
-			name, _, _ := strings.Cut(task, ":")
-			requireFile(t, filepath.Join(mountpoint, "marker"), "payload")
-			local(t, ctx, "kill", name)
+		upload := []string{"cp", "-r", source, host + ":retry-dir"}
+		run(t, ctx, upload...)
+		run(t, ctx, "go", host, "--", "sh", "-c", "cd retry-dir/tree && printf X > b && touch -r a b")
+		if out := run(t, ctx, upload...); !strings.Contains(out, "skipped 4 matching") {
+			t.Fatal(out)
+		}
+		// Equal content with a different mtime is a quick-check conflict.
+		run(t, ctx, "go", host, "--", "touch", "retry-dir/tree/a")
+		if out, err := command(ctx, upload...).CombinedOutput(); err == nil || !strings.Contains(string(out), "conflicts: retry-dir/tree/a") {
+			t.Fatalf("mtime conflict: %v %s", err, out)
+		}
+		run(t, ctx, "go", host, "--", "sh", "-c", "cd retry-dir/tree && printf longer > c && rm d")
+		checkConflicts := func(args []string) {
+			out, err := command(ctx, args...).CombinedOutput()
+			if err == nil || !strings.Contains(string(out), "skipped 1 matching") || !strings.Contains(string(out), "tree/b") || !strings.Contains(string(out), "tree/c") {
+				t.Fatalf("copy conflicts: %v\n%s", err, out)
+			}
+		}
+		checkConflicts([]string{"cp", "-r", "--checksum", source, host + ":retry-dir"})
+		if got := run(t, ctx, "go", host, "--", "sh", "-c", "cd retry-dir/tree && cat a b c d"); got != "aXlongerd" {
+			t.Fatal(got)
+		}
+		if err := os.Remove(filepath.Join(source, "d")); err != nil {
+			t.Fatal(err)
+		}
+		checkConflicts([]string{"cp", "-r", "--checksum", host + ":retry-dir/tree", filepath.Dir(source)})
+		requireFile(t, filepath.Join(source, "b"), "b")
+		requireFile(t, filepath.Join(source, "c"), "c")
+		requireFile(t, filepath.Join(source, "d"), "d")
+		// A trailing separator selects the contents on either side, on first copy and retry.
+		run(t, ctx, "cp", "-r", source+"/", host+":contents")
+		contents := filepath.Join(t.TempDir(), "contents")
+		run(t, ctx, "cp", "-r", host+":contents/", contents)
+		requireFile(t, filepath.Join(contents, "a"), "a")
+		for _, args := range [][]string{{"cp", "-r", source + "/", host + ":contents"}, {"cp", "-r", host + ":contents/", contents}} {
+			if out := run(t, ctx, args...); !strings.Contains(out, "skipped 4 matching") {
+				t.Fatal(out)
+			}
 		}
 	})
-	scenario("file browser pastes archive files and renames on the remote machine", func(t *testing.T, ctx context.Context) {
-		root := t.TempDir()
-		const payload = "single member"
-		gz, err := os.Create(filepath.Join(root, "note.txt.gz"))
+	scenario("interrupting an upload releases the destination for a retry", func(t *testing.T, ctx context.Context) {
+		dir := strings.TrimSpace(run(t, ctx, "go", host, "--", "mktemp", "-d"))
+		remote := host + ":" + filepath.Join(dir, "payload")
+		cmd := command(ctx, "cp", "-", remote)
+		stdin, err := cmd.StdinPipe()
 		if err != nil {
 			t.Fatal(err)
 		}
-		writer := gzip.NewWriter(gz)
-		if _, err = io.WriteString(writer, payload); err != nil {
+		defer stdin.Close()
+		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
-		if err := writer.Close(); err != nil {
+		// Leave stdin open so the receiver holds an unpublished file when SSH closes.
+		if _, err := stdin.Write(make([]byte, 8<<20)); err != nil {
 			t.Fatal(err)
 		}
-		if err := gz.Close(); err != nil {
+		if err := cmd.Process.Signal(os.Interrupt); err != nil {
 			t.Fatal(err)
 		}
-		run(t, ctx, "go", host, "--", "mkdir", "-p", "lf-archive")
-		cmd := command(ctx, "lf", host)
-		cmd.Dir = root
-		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-			wait("\x1b[7m./", true)
-			send("/lf-archive\r")
-			wait("\x1b[7mlf-archive/", true)
-			send("l")
-			wait("\x1b[7m./", true)
-			send(":mkdir sub\r")
-			wait("\x1b[7msub/", true)
-			send("\t")
-			wait("note.txt.gz ", true)
-			send("jl")
-			wait("note.txt ", true)
-			send("j ")
-			wait("1 selected", true)
-			send("\t")
-			wait("sub/", true)
-			send("p")
-			wait("Copied selection", true)
-			send("/note.txt\r")
-			wait("\x1b[7mnote.txt", true)
-			send(":mv not\t")
-			wait("mv note.txt ", true)
-			send("renamed.txt\r")
-			wait("\x1b[7mrenamed.txt", true)
-			send(" ")
-			wait("1 selected", true)
-			send("/sub\r")
-			wait("\x1b[7msub/", true)
-			send("l")
-			wait("\x1b[7m./", true)
-			send("p")
-			wait("Copied selection", true)
-			send("q")
-		})
-		if got := run(t, ctx, "go", host, "--", "cat", "lf-archive/sub/renamed.txt"); got != payload {
-			t.Fatalf("remote paste = %q", got)
+		if err := cmd.Wait(); err == nil {
+			t.Fatal("interrupted upload reported success")
 		}
-	})
-	scenario("port browser keeps filter and sort on refresh and copies the selected address", func(t *testing.T, ctx context.Context) {
-		cmd := exec.CommandContext(ctx, binary, "lp")
-		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-			wait("u UDP  s Sort(port)", true)
-			send("u")
-			wait("t TCP  s Sort(port)", true)
-			send("t")
-			wait("u UDP  s Sort(port)", true)
-			send("f")
-			wait("sshore lp HOST", true)
-			send("s")
-			wait("Sort(process)", true)
-			listener, err := net.Listen("tcp4", "127.0.0.1:0")
+		// The two fixture accounts share a filesystem. Observe receiver cleanup directly.
+		for {
+			entries, err := os.ReadDir(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer listener.Close()
-			address := listener.Addr().String()
-			port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
-			send("/" + port[1:] + "\x01" + port[:1] + "\r")
-			wait("No matches", true)
-			send("r")
-			wait("Ports refreshed", true)
-			send("j")
-			wait("Sort(process)", true)
-			send("/\x15missing-listener")
-			wait("No matches", true)
-			send("\x1b")
-			wait("Filter: "+port, true)
-			send("y")
-			wait(ansi.SetSystemClipboard(address), true)
-			send("q")
-		})
-	})
-	scenario("port browser marks two filtered local ports and forwards both on the chosen host", func(t *testing.T, ctx context.Context) {
-		listener, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer listener.Close()
-		other, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer other.Close()
-		if listener.Addr().(*net.TCPAddr).Port > other.Addr().(*net.TCPAddr).Port {
-			listener, other = other, listener
-		}
-		runOpenSSHTerminal(t, ctx, command(ctx, "lp", host), func(send func(string), wait terminalWait) {
-			wait("Space Mark", true)
-			send("\t")
-			wait("Space Mark", true)
-			send("/" + filepath.Base(os.Args[0]))
-			wait("Enter Apply filter", true)
-			send("\r")
-			wait("Space Mark", true)
-			send("jy")
-			wait(ansi.SetSystemClipboard(other.Addr().String()), true)
-			send("ky")
-			wait(ansi.SetSystemClipboard(listener.Addr().String()), true)
-			send("  ")
-			wait("2 TCP marked", true)
-			send("\x1b")
-			wait("Esc Clear filter", true)
-			send("\x1b")
-			wait("sshd", true)
-			send("/" + filepath.Base(os.Args[0]) + "\r  ")
-			wait("2 TCP marked", true)
-			send("\t")
-			wait(fmt.Sprintf("here → %s  ·  TCP %d, %d", host, listener.Addr().(*net.TCPAddr).Port, other.Addr().(*net.TCPAddr).Port), true)
-			wait("f Forward here", true)
-			// Both fixture accounts share loopback. Release the marked ports so the target can bind them.
-			listener.Close()
-			other.Close()
-			send("f")
-			for _, service := range []net.Listener{listener, other} {
-				line := wait("Started forward/")
-				port := strconv.Itoa(service.Addr().(*net.TCPAddr).Port)
-				if !strings.Contains(line, ":"+port+" -> "+host+":"+port) {
-					t.Fatalf("unexpected mapping: %s", line)
-				}
-				_, task, _ := strings.Cut(line, "Started forward/")
-				name, _, _ := strings.Cut(task, ":")
-				local(t, ctx, "kill", name)
+			if len(entries) == 0 {
+				break
 			}
-		})
+			select {
+			case <-ctx.Done():
+				t.Fatalf("interrupted upload left %v", entries)
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+		retry := command(ctx, "cp", "-", remote)
+		retry.Stdin = strings.NewReader("complete")
+		if out, err := retry.CombinedOutput(); err != nil {
+			t.Fatalf("retry: %v\n%s", err, out)
+		}
+		requireFile(t, filepath.Join(dir, "payload"), "complete")
 	})
-	scenario("port browser filters listeners and forwards the selected SSH service", func(t *testing.T, ctx context.Context) {
-		probe, err := net.Listen("tcp4", "127.0.0.1:0")
+	scenario("lf browses a remote archive without launching local programs", func(t *testing.T, ctx context.Context) {
+		var data bytes.Buffer
+		z := zip.NewWriter(&data)
+		member, err := z.Create("docs/guide.txt")
 		if err != nil {
 			t.Fatal(err)
 		}
-		dest := probe.Addr().String()
-		port := strconv.Itoa(probe.Addr().(*net.TCPAddr).Port)
-		probe.Close()
-		out, err := runTerminal(t, ctx, command(ctx, "lp", host), func(send func(string), wait terminalWait) {
-			wait("2222", true)
-			// A colon leaves the browser open for listener selection.
-			send(":r")
-			wait("Ports refreshed", true)
-			// Select sshd by port even if other fixture services are listening.
-			// Pasted shortcuts stay inert, including Enter inside the filter.
-			send("\x1b[200~q\r\x1b[201~/\x1b[200~2222\r\x1b[201~")
-			wait("/2222", true)
-			send("\r \t")
-			wait("f Forward here", true)
-			send("f")
-			wait("Listen on here at port:", true)
-			send("\x1570000\r")
-			wait("port must be an integer", true)
-			wait("Listen on here at port:", true)
-			send("\x15" + port + "\r")
-			wait("Started forward/")
-		})
-		if err != nil {
-			t.Fatalf("lp: %v\n%s", err, out)
+		if _, err := io.WriteString(member, "remote archive text\n"); err != nil {
+			t.Fatal(err)
 		}
-		_, task, _ := strings.Cut(out, "Started forward/")
-		name, _, _ := strings.Cut(task, ":")
-		defer local(t, ctx, "kill", name)
-		conn, err := net.DialTimeout("tcp4", dest, time.Second)
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		home := run(t, ctx, "go", host, "--", "printenv", "HOME")
+		archive := host + ":" + strings.TrimSpace(home) + "/lf-example.zip"
+		upload := command(ctx, "cp", "-", archive)
+		upload.Stdin = &data
+		if out, err := upload.CombinedOutput(); err != nil {
+			t.Fatalf("upload archive: %v\n%s", err, out)
+		}
+		browse := command(ctx, "lf", host)
+		browse.Env = append(os.Environ(), "PAGER=cat")
+		picked := filepath.Join(t.TempDir(), "picked")
+		stdout, err := os.Create(picked)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer conn.Close()
-		conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-		banner, err := bufio.NewReader(conn).ReadString('\n')
-		if err != nil || !strings.HasPrefix(banner, "SSH-") {
-			t.Fatalf("forwarded banner %q: %v", banner, err)
+		defer stdout.Close()
+		browse.Stdout = stdout
+		output, err := runTerminal(t, ctx, browse, func(send func(string), wait terminalWait) {
+			wait("lf-example.zip", true)
+			send("/lf-example.zip\rl")
+			wait("lf-example.zip!/", true)
+			send("/docs\rl")
+			wait("lf-example.zip!/docs", true)
+			send("/guide.txt\r")
+			wait("\x1b[7mguide.txt", true)
+			send("eioq")
+		})
+		if err != nil || strings.Contains(output, "remote archive text") || strings.Contains(output, "o Open") ||
+			strings.Contains(output, "i Pager") || strings.Contains(output, "e Edit") {
+			t.Fatalf("remote archive actions: %v\n%s", err, output)
+		}
+		requireFile(t, picked, strings.TrimSpace(home)+"\n")
+	})
+	scenario("lp prints local and SSH listener tables without a terminal", func(t *testing.T, ctx context.Context) {
+		udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer udp.Close()
+		port := strconv.Itoa(udp.LocalAddr().(*net.UDPAddr).Port)
+		localRow := []string{"UDP", port, "127.0.0.1", strconv.Itoa(os.Getpid())}
+		for _, machine := range []string{"", host} {
+			cmd := exec.CommandContext(ctx, binary, "lp")
+			if machine != "" {
+				cmd = command(ctx, "lp", machine)
+			}
+			table, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			header, rows, _ := strings.Cut(string(table), "\n")
+			if strings.ContainsRune(string(table), '\x1b') || strings.Join(strings.Fields(header), " ") != "PROTO PORT ADDRESS PID PROCESS" {
+				t.Fatalf("unexpected table: %s", table)
+			}
+			var tcp, ownedUDP bool
+			for line := range strings.SplitSeq(rows, "\n") {
+				fields := strings.Fields(line)
+				if len(fields) < 5 {
+					continue
+				}
+				tcp = tcp || slices.Equal(fields[:3], []string{"TCP", "2222", "127.0.0.1"})
+				ownedUDP = ownedUDP || slices.Equal(fields[:4], localRow)
+			}
+			// The fixture shares loopback. Only the local account can identify our process.
+			if !tcp || ownedUDP != (machine == "") {
+				t.Fatalf("wrong listeners for %v:\n%s", cmd.Args, table)
+			}
 		}
 	})
-	scenario("local console restores the editor after cancelling the directory picker", func(t *testing.T, ctx context.Context) {
+	scenario("lp inside an attached shell can be piped on the remote host", func(t *testing.T, ctx context.Context) {
+		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "port-list", "--no-profile"), func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":port-list")
+			send("sshore lp | awk '$1 == \"TCP\" && $2 == 2222 {print \"REMOTE_PORT=\" $2}'\n")
+			wait("REMOTE_PORT=2222")
+			send("exit\n")
+		})
+	})
+	scenario("local console opens a shell in a quoted directory", func(t *testing.T, ctx context.Context) {
 		folder := filepath.Join(t.TempDir(), "quoted directory")
 		if err := os.Mkdir(folder, 0700); err != nil {
 			t.Fatal(err)
@@ -1013,10 +817,6 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			wait("Connected :picker-local")
 			send("exit\n")
 			wait("No shell attached.")
-			wait("sshore on ", true)
-			send("lf\r")
-			wait("\x1b[7m./", true)
-			send("q")
 			wait("sshore on ", true)
 			send("sh \":" + folder + "\"\r")
 			wait("Connected :")
@@ -1028,28 +828,21 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			send("exit\r")
 		})
 	})
-	scenario("console lf returns to the prompt or opens a shell in the selected remote directory", func(t *testing.T, ctx context.Context) {
-		home := run(t, ctx, "go", host, "--", "sh", "-c", `printf '%s' "$HOME"; mkdir -p lf-console-parent/child`)
-		parent := home + "/lf-console-parent"
-		cmd := command(ctx, "sh", host+":"+parent, "--name", "lf-parent", "--no-profile")
+	scenario("attached command console rejects lf and returns to the shell", func(t *testing.T, ctx context.Context) {
+		endpoint := host + ":console-browser"
+		cmd := command(ctx, "sh", host, "--name", "console-browser", "--no-profile")
 		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":lf-parent")
+			wait("Connected " + endpoint)
 			send("\x02:")
 			wait("sshore on ", true)
 			send("lf\r")
-			wait("\x1b[7m./", true)
-			send("q")
-			wait("sshore on ", true)
-			send("lf\r")
-			wait("\x1b[7m./", true)
-			send("j\r")
-			wait("Connected " + host + ":")
-			send("pwd\n")
-			wait(parent + "/child")
+			wait("unknown command \"lf\"", true)
+			send("exit\r")
+			wait("\x1b[?1049l", true)
+			send("printf 'BROWSER_%s\\n' returned\n")
+			wait("BROWSER_returned")
 			send("exit\n")
-			wait("Connected " + host + ":lf-parent")
-			send("exit\n")
-			wait("Exited " + host + ":lf-parent")
+			wait("Exited " + endpoint)
 		})
 	})
 	scenario("file routed through a shell requires consent", func(t *testing.T, ctx context.Context) {
@@ -1062,22 +855,22 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			wait("Connected " + endpoint)
 			send("sshore sh --name approval-child --no-profile\n")
 			wait("Connected " + child)
-			send("sshore cp :approval-source ::" + declined + "\n")
+			send("sshore cp :approval-source ::" + declined + " && touch ran-after-refusal; printf 'DENIED_%s\\n' \"$?\"\n")
 			wait("Approve this request? [y/N]", true)
 			send("\r")
 			wait("approval cancelled")
-			wait("Connected " + child)
+			wait("DENIED_1")
 			if _, err := os.Stat(declined); !os.IsNotExist(err) {
 				t.Fatalf("declined copy created the destination: %v", err)
 			}
-			send("sshore cp :approval-source ::" + approved + "\n")
+			send("sshore cp :approval-source ::" + approved + " && test ! -e ran-after-refusal && printf 'COPY_%s\\n' done\n")
 			wait("Approve this request? [y/N]", true)
 			send("y\r")
 			wait("Save as:", true)
 			wait(approved, true)
 			send("\r")
 			wait("Saved " + approved)
-			wait("Connected " + child)
+			wait("COPY_done")
 			requireFile(t, approved, "approved content")
 			send("exit\n")
 			wait("Connected " + endpoint)
@@ -1086,9 +879,30 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		})
 	})
 
+	scenario("withdrawing the copy command closes approval and restores its shell", func(t *testing.T, ctx context.Context) {
+		dest := filepath.Join(t.TempDir(), "withdrawn")
+		endpoint := host + ":withdraw-copy"
+		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "withdraw-copy", "--no-profile"), func(send func(string), wait terminalWait) {
+			wait("Connected " + endpoint)
+			// Only the copy child exits. Its parent shell stays alive throughout the review.
+			send("mkdir -p withdraw-copy && cd withdraw-copy && mkfifo signal && echo data > source\n")
+			send("sshore cp :source ::" + dest + " & helper=$!; read -r _ < signal; " +
+				"test \"$(readlink /proc/$helper/exe)\" = \"$(readlink -f \"$(command -v sshore)\")\" && kill \"$helper\"; wait \"$helper\"\n")
+			wait("Approve this request?", true)
+			run(t, ctx, "go", host, "--", "sh", "-c", "echo withdraw > withdraw-copy/signal")
+			wait("Connected " + endpoint)
+			send("printf 'RESTORED_%s\\n' \"${PWD##*/}\"; exit\n")
+			wait("RESTORED_withdraw-copy")
+			wait("Exited " + endpoint)
+		})
+		if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("withdrawn copy destination: %v", err)
+		}
+	})
+
 	scenario("approved directory copies round trip through the selected roots", func(t *testing.T, ctx context.Context) {
 		dest := filepath.Join(t.TempDir(), "chosen")
-		run(t, ctx, "go", host, "--", "sh", "-c", "mkdir -p tree-source/empty tree-target && printf payload > tree-source/file")
+		run(t, ctx, "go", host, "--", "sh", "-c", "mkdir -p tree-source/empty tree-target && printf payload > tree-source/file && cp tree-source/file tree-target/file && touch -t 200101010000 tree-target/file")
 		cmd := command(ctx, "sh", host, "--name", "tree-copy", "--no-profile")
 		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":tree-copy")
@@ -1101,16 +915,17 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			wait("Connected " + host + ":tree-copy")
 			requireFile(t, filepath.Join(dest, "file"), "payload")
 			// The resumed attachment can receive another approval as soon as it accepts input.
-			send("sshore cp -r --no-compress ::" + dest + " :tree-target\n")
+			send("sshore cp -r --checksum ::" + dest + "/ :tree-target\n")
 			wait("Approve this request?", true)
 			send("y\r")
 			wait("Local directory to upload:", true)
 			wait(dest, true)
 			send("\r")
+			wait("skipped 1 matching")
 			wait("Connected " + host + ":tree-copy")
 			send("exit\n")
 		})
-		if got := run(t, ctx, "go", host, "--", "sh", "-c", "test -d tree-target/chosen/empty && cat tree-target/chosen/file"); got != "payload" {
+		if got := run(t, ctx, "go", host, "--", "sh", "-c", "test -d tree-target/empty && cat tree-target/file"); got != "payload" {
 			t.Fatalf("uploaded tree content = %q", got)
 		}
 	})
@@ -1269,7 +1084,8 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			setConfig(plain)
 			send("\x03")
 			wait("Connected " + endpoint)
-			send("exit\n")
+			send("printf 'CREDENTIAL_EXIT_%s\\n' \"$?\"; exit\n")
+			wait("CREDENTIAL_EXIT_1")
 			wait("Exited " + endpoint)
 		})
 		before, _, found := strings.Cut(transcript, credential)
@@ -1384,63 +1200,95 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 			}
 			wait(host+":2222 -> ::2222:", true)
 			wait("Connected " + endpoint)
-			send("exit\n")
+			send("printf 'PARTIAL_EXIT_%s\\n' \"$?\"; exit\n")
+			wait("PARTIAL_EXIT_1")
 			wait("Exited " + endpoint)
 		})
 		local(t, ctx, "kill", tasks[0])
 		assertInventory(t, ctx, "forward/"+tasks[0], false)
 		assertInventory(t, ctx, "forward/"+tasks[1], true)
 	})
-	scenario("attached port browser approves the selected client ports as one batch", func(t *testing.T, ctx context.Context) {
-		var listeners []net.Listener
-		var numbers []int
-		for range 2 {
-			listener, err := net.Listen("tcp4", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer listener.Close()
-			listeners = append(listeners, listener)
-			numbers = append(numbers, listener.Addr().(*net.TCPAddr).Port)
+	scenario("attached file browser asks before showing local files and restores the shell", func(t *testing.T, ctx context.Context) {
+		remote := run(t, ctx, "go", host, "--", "sh", "-c", "mkdir -p lf-remote && touch lf-remote/remote-marker && cd lf-remote && printf '%s' \"$PWD\"")
+		origin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(origin, "origin-only.txt"), []byte("Local pager contents\n"), 0600); err != nil {
+			t.Fatal(err)
 		}
-		slices.Sort(numbers)
-		endpoint := host + ":lp-batch"
-		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "lp-batch", "--no-profile"), func(send func(string), wait terminalWait) {
-			wait("Connected " + endpoint)
-			for _, answer := range []string{"n", "yes"} {
-				send("sshore lp\n")
-				wait("Space Mark", true)
-				send("\t")
-				wait("Space Mark", true)
-				send("/" + filepath.Base(os.Args[0]) + "\r  ")
-				wait("2 TCP marked", true)
-				send("\t")
-				wait(fmt.Sprintf("attached client → %s  ·  TCP %d, %d", host, numbers[0], numbers[1]), true)
-				send("f")
-				wait("Approve this request? [y/N]", true)
-				if answer == "n" {
-					send("n\r")
-					wait("approval cancelled")
-				} else {
-					// Both accounts share the fixture's loopback. Free the targets before binding.
-					for _, l := range listeners {
-						_ = l.Close()
-					}
-					send("yes\r")
-					for _, port := range numbers {
-						line := wait("Started forward/")
-						if !strings.Contains(line, fmt.Sprintf("::%d -> %s:%d", port, host, port)) {
-							t.Fatalf("unexpected mapping %s", line)
-						}
-						_, task, _ := strings.Cut(line, "Started forward/")
-						name, _, _ := strings.Cut(task, ":")
-						local(t, ctx, "kill", name)
-					}
-				}
-				wait("Connected " + endpoint)
-			}
+		cmd := command(ctx, "sh", host, "--name", "lf-browser-parent", "--no-profile")
+		cmd.Dir = origin
+		cmd.Env = append(os.Environ(), "PAGER=cat")
+		child := host + ":lf-browser-child"
+		transcript, err := runTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":lf-browser-parent")
+			// Exercise the route through the parent back to the original client.
+			send("sshore sh --name lf-browser-child --no-profile\n")
+			wait("Connected " + child)
+			send("cd lf-remote && dir=$(sshore lf) && printf 'LOCAL_%s\\n' \"$dir\"\n")
+			wait("remote-marker", true)
+			send("\t")
+			wait("Allow browsing local files", true)
+			send("\r")
+			wait("Local browsing declined", true)
+			send("\t")
+			wait("Allow browsing local files", true)
+			send("y\r")
+			wait("origin-only.txt", true)
+			send("/origin-only.txt\ri")
+			wait("Local pager contents")
+			wait("\x1b[7morigin-only.txt", true)
+			send("\t")
+			wait("remote-marker", true)
+			send("\t")
+			wait("origin-only.txt", true)
+			send("q")
+			wait("LOCAL_" + origin)
+			send("dir=$(sshore lf) && cd -- \"$dir\" && printf 'PICKED_%s\\n' \"$PWD\"\n")
+			wait("remote-marker", true)
+			send("h")
+			wait("\x1b[7mlf-remote", true)
+			send("q")
+			wait("PICKED_" + filepath.Dir(remote))
+			send("dir=$(sshore lf); printf 'CANCELLED_%s=<%s>\\n' \"$?\" \"$dir\"\n")
+			wait("Tab Switch", true)
+			send("\t")
+			wait("Allow browsing local files", true)
+			send("y\r")
+			wait("origin-only.txt", true)
+			send("\x03")
+			wait("CANCELLED_1=<>")
+			send("exit\n")
+			wait("Connected " + host + ":lf-browser-parent")
 			send("exit\n")
 		})
+		if err != nil {
+			t.Fatalf("file browser: %v\n%s", err, transcript)
+		}
+		before, _, _ := strings.Cut(transcript, "Local browsing declined")
+		if strings.Contains(before, "origin-only.txt") {
+			t.Fatal("local entries appeared before browsing approval")
+		}
+	})
+	scenario("attached file browser closes when its source shell ends", func(t *testing.T, ctx context.Context) {
+		origin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(origin, "local-scope-marker"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := command(ctx, "sh", host, "--name", "lf-expiry", "--no-profile")
+		cmd.Dir = origin
+		output, err := runTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":lf-expiry")
+			send("sshore lf\n")
+			wait("Tab Switch", true)
+			send("\t")
+			wait("Allow browsing local files", true)
+			send("y\r")
+			wait("local-scope-marker", true)
+			remoteCLI(t, ctx, "kill", "lf-expiry")
+			wait("browser disconnected", true)
+		})
+		if err == nil || ctx.Err() != nil {
+			t.Fatalf("lf returned %v after its source ended: %s", err, output)
+		}
 	})
 	scenario("UDP forwards preserve datagrams and return replies to each sender", func(t *testing.T, ctx context.Context) {
 		// The two accounts share the fixture's loopback, so the test can drive
@@ -1455,66 +1303,35 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		service := bind()
 		defer service.Close()
 		source := strconv.Itoa(service.LocalAddr().(*net.UDPAddr).Port)
-		for _, mode := range []string{"lp", "reverse", "origin", "origin reverse"} {
+		for _, mode := range []string{"forward", "reverse", "origin", "origin reverse"} {
 			probe := bind()
 			dest := probe.LocalAddr().(*net.UDPAddr)
 			probe.Close()
 			port := strconv.Itoa(dest.Port)
 			var out string
-			var err error
 			switch mode {
-			case "lp", "reverse":
-
-				peerLabel := "here"
-				if mode == "reverse" {
-
-					peerLabel = host
-				}
-				out, err = runTerminal(t, ctx, command(ctx, "lp", host), func(send func(string), wait terminalWait) {
-					if mode == "reverse" {
-						wait("Space Mark", true)
-						send("\t")
-					}
-					wait("Space Mark", true)
-					send("u")
-					wait("UDP ports", true)
-					send("t")
-					wait("TCP ports", true)
-					send("u")
-					wait("UDP ports", true)
-					send("/" + source + "\r \t")
-					wait("f Forward here", true)
-					send("f")
-					wait("Listen on "+peerLabel+" at port:", true)
-					send("\x15" + port + "\r")
-					wait("Started forward/")
-				})
+			case "forward":
+				out = run(t, ctx, "forward", "--udp", host+":"+source, port)
+			case "reverse":
+				out = run(t, ctx, "forward", "--udp", source, host+":"+port)
 			case "origin", "origin reverse":
+				from, to := ":"+source, "::"+port
+				if mode == "origin reverse" {
+					from, to = "::"+source, ":"+port
+				}
+				var err error
 				out, err = runTerminal(t, ctx, command(ctx, "sh", host, "--no-profile"), func(send func(string), wait terminalWait) {
 					wait("Connected " + host + ":")
-					send("sshore lp\n")
-					wait("Space Mark", true)
-					if mode == "origin reverse" {
-						// Quitting a client-owned browser must restore the same shell.
-						send("q")
-						wait("Connected " + host + ":")
-						send("sshore lp\n")
-						wait("Space Mark", true)
-						send("\t")
-						wait("Space Mark", true)
-					}
-					send("u/" + source + "\r \t")
-					wait("f Forward here", true)
-					send("f")
-					wait("UDP service", true)
+					send("sshore forward --udp " + from + " " + to + "\n")
 					wait("Enter to approve", true)
-					send("\x15" + port + "\r")
+					send("\r")
 					wait("Started forward/")
+					wait("Connected " + host + ":")
 					send("exit\n")
 				})
-			}
-			if err != nil {
-				t.Fatalf("%s: %v\n%s", mode, err, out)
+				if err != nil {
+					t.Fatalf("%s: %v\n%s", mode, err, out)
+				}
 			}
 			_, task, ok := strings.Cut(out, "Started forward/")
 			name, _, _ := strings.Cut(task, ":")
@@ -1605,6 +1422,199 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		local(t, ctx, "kill", ref.ShortID)
 		assertInventory(t, ctx, "forward/"+name, false)
 	})
+	proxyConfig := func(t *testing.T, proxy net.Listener) string {
+		t.Helper()
+		dir := t.TempDir()
+		port := strconv.Itoa(proxy.Addr().(*net.TCPAddr).Port)
+		knownHosts, configFile := filepath.Join(dir, "known_hosts"), filepath.Join(dir, "config")
+		for _, file := range []struct{ from, to, old, replacement string }{
+			{filepath.Join(fixture, "known_hosts"), knownHosts, "[127.0.0.1]:2222", "[127.0.0.1]:" + port},
+			{config, configFile, "Port 2222", "Port " + port},
+		} {
+			data, err := os.ReadFile(file.from)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data = bytes.ReplaceAll(data, []byte(file.old), []byte(file.replacement))
+			data = bytes.ReplaceAll(data, []byte(filepath.Join(fixture, "known_hosts")), []byte(knownHosts))
+			if err := os.WriteFile(file.to, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return configFile
+	}
+	scenario("live-on reconnects after launch and manual attach without replaying input", func(t *testing.T, ctx context.Context) {
+		proxy, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer proxy.Close()
+		connections := make(chan net.Conn, 1)
+		connecting := make(chan struct{})
+		stalled := make(chan net.Conn, 1)
+		go func() {
+			for attempt := 1; ; attempt++ {
+				front, err := proxy.Accept()
+				if err != nil {
+					return
+				}
+				switch attempt {
+				case 2:
+					front.Close()
+					continue
+				case 6:
+					// Leave the SSH handshake waiting for the server banner.
+					stalled <- front
+					close(connecting)
+					return
+				}
+				back, err := net.Dial("tcp4", "127.0.0.1:2222")
+				if err != nil {
+					front.Close()
+					return
+				}
+				go func() {
+					defer back.Close()
+					defer front.Close()
+					go io.Copy(front, back)
+					io.Copy(back, front)
+				}()
+				connections <- front
+			}
+		}()
+		defer func() {
+			select {
+			case conn := <-stalled:
+				conn.Close()
+			default:
+			}
+		}()
+		const name = "retained-reconnect"
+		configFile := proxyConfig(t, proxy)
+		launch := exec.CommandContext(ctx, binary, "sh", host, "--name", name, "--live-on", "--no-profile", "--ssh", "-F", configFile)
+		var uid string
+		destination := filepath.Join(t.TempDir(), "withdrawn")
+		runOpenSSHTerminal(t, ctx, launch, func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":" + name)
+			send("state=original; printf 'READY_%s=%s\\n' id \"$SSHORE_SOCKET\"\n")
+			_, uid, _ = strings.Cut(strings.TrimSpace(ansi.Strip(wait("READY_id="))), "READY_id=")
+			if len(uid) != 32 {
+				t.Fatalf("expected task ID, got %q", uid)
+			}
+			// The shell survives a lost SSH connection while the first client is reviewing a copy.
+			send("echo data > review-source; sshore cp :review-source ::" + destination + " && review=copied || review=withdrawn\n")
+			wait("Approve this request?", true)
+			(<-connections).Close()
+			wait("Reconnecting")
+			send("state=replayed\n")
+			wait("Connected " + host + ":" + name)
+			send("printf 'STATE_%s_%s\\n' \"$state\" \"$review\"\n")
+			wait("STATE_original_withdrawn")
+			if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("withdrawn copy destination: %v", err)
+			}
+			<-connections
+			send("\x02d")
+			wait("Detached from " + host + ":" + name)
+		})
+		attach := exec.CommandContext(ctx, binary, "attach", uid, "--ssh", "-F", configFile)
+		out, err := runTerminal(t, ctx, attach, func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":" + name)
+			(<-connections).Close()
+			wait("Reconnecting")
+			wait("Connected " + host + ":" + name)
+			send("printf 'ATTACH_%s\\n' \"$state\"\n")
+			wait("ATTACH_original")
+			(<-connections).Close()
+			wait("Reconnecting")
+			select {
+			case <-connecting:
+			case <-ctx.Done():
+				t.Fatal("did not start the reconnect handshake")
+			}
+			send("\x03")
+		})
+		var status *exec.ExitError
+		if !errors.As(err, &status) || status.ExitCode() != 130 {
+			t.Fatalf("cancel reconnect: %v\n%s", err, out)
+		}
+		runOpenSSHTerminal(t, ctx, command(ctx, "attach", uid), func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":" + name)
+			send("printf 'AFTER_CANCEL_%s\\n' \"$state\"\n")
+			wait("AFTER_CANCEL_original")
+			send("exit\n")
+			wait("Exited ")
+		})
+	})
+	scenario("live-on stops when a different task takes the old name", func(t *testing.T, ctx context.Context) {
+		proxy, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer proxy.Close()
+		first := make(chan net.Conn, 1)
+		replaced := make(chan struct{})
+		go func() {
+			for attempt := 1; ; attempt++ {
+				front, err := proxy.Accept()
+				if err != nil {
+					return
+				}
+				if attempt == 1 {
+					first <- front
+				}
+				go func() {
+					defer front.Close()
+					if attempt != 1 {
+						select {
+						case <-replaced:
+						case <-ctx.Done():
+							return
+						}
+					}
+					back, err := (&net.Dialer{}).DialContext(ctx, "tcp4", "127.0.0.1:2222")
+					if err != nil {
+						return
+					}
+					defer back.Close()
+					go io.Copy(front, back)
+					_, _ = io.Copy(back, front)
+				}()
+			}
+		}()
+		const name = "retained-replaced"
+		var replacementID string
+		cmd := exec.CommandContext(ctx, binary, "sh", host, "--name", name, "--live-on", "--no-profile", "--ssh", "-F", proxyConfig(t, proxy))
+		out, err := runTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":" + name)
+			(<-first).Close()
+			wait("Reconnecting")
+			remoteCLI(t, ctx, "kill", name)
+			runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", name, "--live-on", "--no-profile"), func(send func(string), wait terminalWait) {
+				wait("Connected " + host + ":" + name)
+				send("state=replacement; printf 'STATE_%s\\n' \"$state\"\n")
+				wait("STATE_replacement")
+				send("\x02d")
+				wait("Detached from " + host + ":" + name)
+			})
+			replacementID = findResource(t, []byte(remoteCLI(t, ctx, "list")), "shell/"+name).ShortID
+			if replacementID == "" {
+				t.Fatal("replacement task is missing from the host's inventory")
+			}
+			close(replaced)
+			wait("Reconnect stopped")
+		})
+		if err == nil || !strings.Contains(out, "does not exist") || strings.Count(ansi.Strip(out), "Connected "+host+":"+name) != 1 {
+			t.Fatalf("reconnect to missing task: %v\n%s", err, out)
+		}
+		runOpenSSHTerminal(t, ctx, command(ctx, "attach", replacementID), func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":" + name)
+			send("printf 'AFTER_STOP_%s\\n' \"$state\"\n")
+			wait("AFTER_STOP_replacement")
+			send("exit\n")
+			wait("Exited ")
+		})
+	})
 	scenario("SSH disconnect clears forward and mount registrations", func(t *testing.T, ctx context.Context) {
 		proxy, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
@@ -1634,22 +1644,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 				}()
 			}
 		}()
-		port := strconv.Itoa(proxy.Addr().(*net.TCPAddr).Port)
-		knownHosts, configFile := filepath.Join(dir, "disconnect_hosts"), filepath.Join(dir, "disconnect_config")
-		for _, file := range []struct{ from, to, old, replacement string }{
-			{filepath.Join(fixture, "known_hosts"), knownHosts, "[127.0.0.1]:2222", "[127.0.0.1]:" + port},
-			{config, configFile, "Port 2222", "Port " + port},
-		} {
-			data, err := os.ReadFile(file.from)
-			if err != nil {
-				t.Fatal(err)
-			}
-			data = bytes.ReplaceAll(data, []byte(file.old), []byte(file.replacement))
-			data = bytes.ReplaceAll(data, []byte(filepath.Join(fixture, "known_hosts")), []byte(knownHosts))
-			if err := os.WriteFile(file.to, data, 0600); err != nil {
-				t.Fatal(err)
-			}
-		}
+		configFile := proxyConfig(t, proxy)
 		start := func(kind string, args ...string) string {
 			t.Helper()
 			out := local(t, ctx, append(append([]string{kind}, args...), "--ssh", "-F", configFile)...)
@@ -1922,7 +1917,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 	})
 	scenario("mount read only denies changes", func(t *testing.T, ctx context.Context) {
 		run(t, ctx, "go", host, "--", "sh", "-c", "mkdir mount-ro && printf preserved > mount-ro/file")
-		point := mount(t, ctx, "mount-ro", "--read-only", "--no-compress")
+		point := mount(t, ctx, "mount-ro", "--read-only")
 		file := filepath.Join(point, "file")
 		requireFile(t, file, "preserved")
 		if err, want := os.WriteFile(file, []byte("changed"), 0600), unix.EROFS; !errors.Is(err, want) {

@@ -13,11 +13,20 @@ The explicit UNC prefix preserves the server and share when slash paths are clea
 An unqualified rooted copy path uses the working directory’s volume. See the
 [host path resolver](../sftp/localfs/path.go) and [Windows mapping](../sftp/localfs/path_windows.go).
 
+While browsing a remote directory, `lf` reuses recent SFTP listings for the preview and
+for compacting single-child directories. When the cursor rests, one background reader checks
+nearby directories. Moving the cursor cancels that work. The cache lasts only within the picker.
+The browsing service supports directory listings and read-only archive handles for indexing.
+On the local tab, opening a member extracts a temporary preview with a 128 MiB limit.
+The browser removes these files when the archive view closes.
+Pressing `q` prints the active tab's absolute directory path to stdout. Inside an archive,
+this is the directory containing the archive. The path belongs to the selected machine.
+
 ## Copy I/O
 
-Remote `sshore cp` streams directly through SFTP. Uploads use `ReadFrom` and downloads
-use `WriteTo` to pipeline requests. This path bypasses the mount layer. Local files use
-ordinary OS caching; the Unix copy path does not set `O_DIRECT`. See the
+Remote `sshore cp` streams directly through SFTP. Uploads pipeline writes and append the
+SHA-256 digest to the data stream. A small download reads the expected size plus one byte
+to detect growth. Larger downloads pipeline reads. Local files use ordinary OS caching. See the
 [copy client](../internal/files/copyfs/client.go) and [Unix open flags](../internal/files/copyfs/source_unix.go).
 
 Copy and mount share a 64 KiB data limit per SFTP request. The packet reader bounds
@@ -25,6 +34,18 @@ directory replies before decoding. Uploads stage the data and verify SHA-256 bef
 publication and preserve an existing destination. Copy runs in the foreground and reports byte progress on stderr, including
 bytes read from stdin. A shell with job control can background a non-interactive copy with
 `&`. See [transfer limits](../internal/files/sftp.go) and the [copy server](../internal/files/copyfs/server.go).
+
+Recursive copies put a named source directory under the destination directory, creating
+the destination if needed. Use `src/` or `src/.` to copy its contents directly.
+New files retain the source modification time to whole seconds. After an interrupted transfer,
+the receiver discards the unfinished file. Repeating the command skips files with matching
+sizes and modification times without reading their contents.
+With `--checksum`, equal sizes trigger SHA-256 comparison at each endpoint regardless of time.
+Conflicting files are preserved and reported after other files finish.
+Sibling files share one connection for concurrent metadata checks and small transfers.
+Each check names its destination, so even a large destination directory needs no listing.
+Large files use the data pipeline one at a time.
+See the [recursive copy timings](benchmark.md#recursive-copy-over-a-high-latency-link).
 
 ## Metadata in one round trip
 
@@ -35,7 +56,7 @@ bytes read from stdin. A shell with job control can background a non-interactive
 
 ## End markers
 
-Both mount peers opt in to end markers during the SFTP v3 handshake. The agent can
+Copy and mount peers opt in to end markers during the SFTP v3 handshake. The agent can
 attach EOF to the last block of file data and EOL to the last batch of directory
 entries. Each marker saves a request to confirm the end. File EOF applies to that
 read only, so a later read on the same handle can see appended data. Unnegotiated

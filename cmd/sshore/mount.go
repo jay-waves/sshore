@@ -27,7 +27,7 @@ type ftpOptions struct {
 	IOTimeoutNanos, StartupTimeoutNanos int64
 	Host, Remote, Mountpoint            string
 	SSH                                 []string
-	ReadOnly, Stats, Compress           bool
+	ReadOnly, Stats                     bool
 	Name                                string
 }
 
@@ -115,7 +115,10 @@ func executeMount(o ftpOptions) (int, error) {
 	if err := mountfs.CheckPlatform(); err != nil {
 		return 1, err
 	}
-	return startResourceBackground(resourceConfig{Mount: &o})
+	if err := startResources(context.Background(), []resourceConfig{{Mount: &o}}, reportResourceStartup); err != nil {
+		return 1, err
+	}
+	return 0, nil
 }
 
 func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycle mountfs.Lifecycle) error {
@@ -124,7 +127,7 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 	}
 	c := mountfs.Config{
 		Remote: o.Remote, Mountpoint: o.Mountpoint, Version: version, Name: o.Name,
-		ReadOnly: o.ReadOnly, Compress: o.Compress, StartupTimeout: time.Duration(o.StartupTimeoutNanos), IOTimeout: time.Duration(o.IOTimeoutNanos),
+		ReadOnly: o.ReadOnly, StartupTimeout: time.Duration(o.StartupTimeoutNanos), IOTimeout: time.Duration(o.IOTimeoutNanos),
 		History: mountVisitHistory,
 		NotificationsUnavailable: func() {
 			fmt.Fprintln(os.Stderr, "File notifications unavailable; using short-lived metadata caches.")
@@ -148,7 +151,7 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 	if o.Connection != nil {
 		c.Approval = &mountfs.Approval{Session: o.Connection.Session, PID: o.ResumePID, ID: o.ApprovalID, Instance: o.Connection.Instance, Path: o.Remote, ReadOnly: o.ReadOnly}
 		c.Open = func(ctx context.Context) (io.ReadWriteCloser, error) {
-			request := approvedResourceRequest(o.Connection.Session, o.ResumePID, o.ApprovalID, operation{Kind: "mount", Path: o.Remote, ReadOnly: o.ReadOnly, NoCompress: !o.Compress})
+			request := approvedResourceRequest(o.Connection.Session, o.ResumePID, o.ApprovalID, operation{Kind: "mount", Path: o.Remote, ReadOnly: o.ReadOnly})
 			return openIndependentResource(ctx, *o.Connection, request, s.auth)
 		}
 	} else {

@@ -49,6 +49,10 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	if auth != nil {
 		connection.Confirm, connection.Secret = auth.callbacks()
 	}
+	if o.reconnecting {
+		connection.RequireKnownHost = true
+		connection.Confirm, connection.Secret = nil, nil
+	}
 	connection = withSSHDiagnostics(connection, os.Stderr, auth)
 	// Cancellation covers setup. Once open, the transport lives until the client releases it.
 	lifetime, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -78,6 +82,10 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	if err != nil {
 		closeSSH()
 		return nil, err
+	}
+	if mode == "attach" && o.instance != "" && o.instance != record.UID {
+		closeSSH()
+		return nil, fmt.Errorf("shell instance changed; refresh with sshore list")
 	}
 	info := ready.advertisedHost()
 	destination := pipes.Destination()
@@ -112,7 +120,7 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 		go func() { <-done; cancel() }()
 		closeTask = func() { stop(); closeSSH() }
 	}
-	return transports.openTaskStream(ctx, o, open, closeTask)
+	return transports.openTaskStream(ctx, o, clientTransport{open: open, close: closeTask, abort: cancel})
 }
 
 type shellDiagnostics struct {

@@ -65,8 +65,8 @@ func (r *pickerLineInput) Read(p []byte) (int, error) {
 	}
 }
 
-// Readline owns the last row. Repaint live matches above it without moving its cursor.
-func readPickerLine(ctx context.Context, out io.Writer, input <-chan KeyInput, decoder *keyDecoder, prefix rune, initial string, names *lfNameCompletion, preview func(string, rune) error) (string, error) {
+// Readline owns the last row while editing a search.
+func readPickerLine(ctx context.Context, out io.Writer, input <-chan KeyInput, decoder *keyDecoder, prefix rune) (string, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if _, err := fmt.Fprintf(out, "\x1b[%d;1H\x1b[2K\x1b[?25h", terminalSize().height); err != nil {
@@ -79,50 +79,27 @@ func readPickerLine(ctx context.Context, out io.Writer, input <-chan KeyInput, d
 		HistoryLimit: -1, DisableAutoSaveHistory: true, UniqueEditLine: true, ForceUseInteractive: true,
 		FuncMakeRaw: noop, FuncExitRaw: noop, FuncGetWidth: func() int { return terminalSize().width }, FuncOnWidthChanged: func(func()) {},
 	}
-	var paintErr error
-	if names != nil {
-		cfg.AutoComplete, cfg.Listener = names, readline.FuncListener(names.changed)
-	} else {
-		limit, length := 1024, len([]rune(initial))
-		if preview != nil {
-			limit = 128
+	length := 0
+	cfg.FuncFilterInputRune = func(key rune) (rune, bool) {
+		if key == readline.CharDelete && length == 0 {
+			return readline.CharInterrupt, true
 		}
-		cfg.FuncFilterInputRune = func(key rune) (rune, bool) {
-			if key == readline.CharDelete && length == 0 {
-				return readline.CharInterrupt, true
-			}
-			return key, key != readline.CharTab
-		}
-		cfg.SetListener(func(line []rune, pos int, key rune) ([]rune, int, bool) {
-			// Ignore initialization and notifications delivered after submission or cancellation.
-			switch key {
-			case 0, readline.CharEnter, readline.CharCtrlJ, readline.CharInterrupt:
-				return nil, 0, false
-			}
-			length = min(len(line), limit)
-			if preview != nil {
-				_, save := io.WriteString(out, "\x1b7")
-				paintErr = errors.Join(save, preview(string(line[:length]), key))
-				if _, err := io.WriteString(out, "\x1b8"); err != nil {
-					paintErr = err
-				}
-				if paintErr != nil {
-					cancel()
-				}
-			}
-			return line[:length], min(pos, length), len(line) > limit
-		})
+		return key, key != readline.CharTab
 	}
+	cfg.SetListener(func(line []rune, pos int, key rune) ([]rune, int, bool) {
+		length = min(len(line), 1024)
+		return line[:length], min(pos, length), len(line) > length
+	})
 	editor, err := readline.NewEx(cfg)
 	if err != nil {
 		return "", err
 	}
-	line, err := editor.ReadlineWithDefault(initial)
+	line, err := editor.Readline()
 	if errors.Is(err, io.EOF) {
 		err = readline.ErrInterrupt
 	}
 	closeErr := editor.Close()
-	if failure := errors.Join(closeErr, paintErr, ctx.Err(), keys.err); failure != nil {
+	if failure := errors.Join(closeErr, ctx.Err(), keys.err); failure != nil {
 		return "", failure
 	}
 	return line, err

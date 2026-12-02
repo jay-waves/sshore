@@ -27,10 +27,7 @@ func runProgram(o options) (int, error) {
 		cmd.Stdin = os.Stdin
 		return programResult(cmd.Run())
 	}
-	var codec string
-	if !o.noCompress {
-		codec = term.OutputCodec
-	}
+	const codec = term.OutputCodec
 	connection := remoteService(sshConnectionOptions(o), remoteServiceRequest{
 		Operation: "program", Directory: o.startupDirectory, Argv: o.argv, Compression: codec,
 	})
@@ -45,20 +42,17 @@ func runProgram(o options) (int, error) {
 			_ = p.CloseWrite()
 		}
 	}()
-	var output io.Reader = p
-	if codec != "" {
-		ready, err := readMessage(p)
-		if err != nil {
-			return 1, fmt.Errorf("program output handshake: %w", err)
-		}
-		if err := checkPeerVersion(ready.SoftwareVersion, "program service"); err != nil {
-			return 1, err
-		}
-		if ready.Type != "program_ready" || ready.Compression != codec {
-			return 1, fmt.Errorf("program service did not negotiate requested compression %q", codec)
-		}
-		output = term.NewOutputReader(p)
+	ready, err := readMessage(p)
+	if err != nil {
+		return 1, fmt.Errorf("program output handshake: %w", err)
 	}
+	if err := checkPeerVersion(ready.SoftwareVersion, "program service"); err != nil {
+		return 1, err
+	}
+	if ready.Type != "program_ready" || ready.Compression != codec {
+		return 1, fmt.Errorf("program service did not negotiate requested compression %q", codec)
+	}
+	output := term.NewOutputReader(p)
 	if _, err := io.Copy(os.Stdout, output); err != nil {
 		return 1, err
 	}

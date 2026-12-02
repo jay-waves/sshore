@@ -23,7 +23,6 @@ type Console struct {
 
 type consolePrompt struct {
 	body      string
-	prompt    string
 	completer readline.AutoCompleter
 }
 
@@ -170,13 +169,6 @@ func (c *Console) edit(in *io.PipeReader, prompt string, width int, color bool, 
 			return
 		case screen := <-c.prompts:
 			complete.set(screen.completer)
-			if screen.prompt != "" {
-				editor.SetPrompt(screen.prompt)
-				// The local panel owns this screen. Clear it before replacing the prompt.
-				fmt.Fprint(out, "\x1b[2J\x1b[H")
-			} else {
-				editor.SetPrompt(prompt)
-			}
 			writeConsoleBody(out, screen.body, color)
 		}
 		line, err := editor.Readline()
@@ -247,15 +239,7 @@ func (c *consoleCompletion) Do(line []rune, pos int) ([][]rune, int) {
 
 // Show displays the next prompt with completion for that prompt's context.
 func (c *Console) Show(body string, completer readline.AutoCompleter) {
-	c.show(consolePrompt{body: body, completer: completer})
-}
-
-// Replace clears the panel and presents a different prompt without completion.
-func (c *Console) Replace(body, prompt string) {
-	c.show(consolePrompt{body: body, prompt: prompt})
-}
-
-func (c *Console) show(screen consolePrompt) {
+	screen := consolePrompt{body: body, completer: completer}
 	select {
 	case <-c.ctx.Done():
 	case c.prompts <- screen:

@@ -47,10 +47,6 @@ func run(args []string) (int, error) {
 		return programResult(runRemoteService(args))
 	}
 
-	return dispatchCLI(command, args)
-}
-
-func dispatchCLI(command string, args []string) (int, error) {
 	spec, ok := cliCommands[command]
 	if !ok {
 		return 2, usage("unknown command: %s", command)
@@ -184,7 +180,6 @@ func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
 	o.ssh, o.local = parsed.ssh, parsed.task.scope != taskSSH
 	o.portOverrideOnly = parsed.has("-p") && len(sshio.RouteArgs(parsed.ssh)) == 2
 	o.noEscape = parsed.has("--no-escape")
-	o.noCompress = parsed.has("--no-compress")
 	o.argv = parsed.argv
 	o.pin = parsed.has("--live-on")
 	o.noLogin = parsed.has("--no-login")
@@ -230,6 +225,7 @@ type options struct {
 	hold             *clientTransport
 	fromTree         string
 	recovering       bool
+	reconnecting     bool
 	reusable         *clientTransport
 	handoffDone      func(context.Context, error) error
 	routeParent      *options
@@ -239,7 +235,6 @@ type options struct {
 	host, session    string
 	command          string
 	noEscape         bool
-	noCompress       bool
 	ssh              []string
 	argv             []string
 	local            bool
@@ -445,11 +440,11 @@ func remoteMountRequest(parsed cliArguments) (operation, error) {
 		return operation{}, usage("remote mount requests inherit the attached connection")
 	}
 	for name := range parsed.values {
-		if name != "--read-only" && name != "--no-compress" {
-			return operation{}, usage("remote mount requests accept --read-only and --no-compress")
+		if name != "--read-only" {
+			return operation{}, usage("remote mount requests accept only --read-only")
 		}
 	}
-	return operation{Kind: "mount", Path: source, LocalHint: hint, ReadOnly: parsed.has("--read-only"), NoCompress: parsed.has("--no-compress")}, nil
+	return operation{Kind: "mount", Path: source, LocalHint: hint, ReadOnly: parsed.has("--read-only")}, nil
 }
 
 // validSSHDestination applies to SSH aliases as well as user@host addresses.
@@ -461,17 +456,22 @@ func validSSHDestination(host string) error {
 }
 
 type copyEndpoint struct {
-	host, path string
-	stream     bool
+	contentsOnly bool
+	host, path   string
+	stream       bool
 }
 type copyOptions struct {
-	noCompress bool
-	sources    []copyEndpoint
-	target     copyEndpoint
-	host       string
-	upload     bool
-	recursive  bool
-	ssh        []string
+	checksum  bool
+	sources   []copyEndpoint
+	target    copyEndpoint
+	host      string
+	upload    bool
+	recursive bool
+	ssh       []string
+}
+
+func directoryContents(name string) bool {
+	return name == "" || name == "." || strings.HasSuffix(name, "/") || strings.HasSuffix(name, "/.")
 }
 
 func parseCopyEndpoint(value string) (copyEndpoint, error) {
@@ -481,15 +481,15 @@ func parseCopyEndpoint(value string) (copyEndpoint, error) {
 	}
 	switch host {
 	case "here":
-		return copyEndpoint{path: path, stream: path == "-"}, nil
+		return copyEndpoint{contentsOnly: directoryContents(filepath.ToSlash(path)), path: path, stream: path == "-"}, nil
 	case "origin":
 		return copyEndpoint{}, usage(":: requires an attached sshore shell")
 	}
-	return copyEndpoint{host: host, path: path}, nil
+	return copyEndpoint{contentsOnly: directoryContents(path), host: host, path: path}, nil
 }
 
 func parseCopyCommand(parsed cliArguments) (copyOptions, error) {
-	o := copyOptions{ssh: parsed.ssh, recursive: parsed.has("-r"), noCompress: parsed.has("--no-compress")}
+	o := copyOptions{ssh: parsed.ssh, checksum: parsed.has("--checksum"), recursive: parsed.has("-r")}
 	var endpoints []copyEndpoint
 	for _, a := range parsed.operands {
 		e, err := parseCopyEndpoint(a)
@@ -557,7 +557,7 @@ func parseFTPOptions(parsed cliArguments) (ftpOptions, error) {
 	o := ftpOptions{
 		Host: host, Remote: remote, Mountpoint: mountpoint,
 		SSH:      parsed.ssh,
-		ReadOnly: parsed.has("--read-only"), Stats: parsed.has("--stats"), Compress: !parsed.has("--no-compress"),
+		ReadOnly: parsed.has("--read-only"), Stats: parsed.has("--stats"),
 		IOTimeoutNanos: parsed.duration("--io-timeout", defaultMountIOTimeout).Nanoseconds(), StartupTimeoutNanos: parsed.duration("--startup-timeout", 0).Nanoseconds(),
 	}
 	if strings.ContainsRune(o.Remote, 0) || strings.ContainsRune(o.Mountpoint, 0) {
@@ -583,7 +583,7 @@ func runMount(parsed cliArguments) (int, error) {
 		if !info.IsDir() {
 			return 1, fmt.Errorf("mount source must be a directory")
 		}
-		return 0, requestOperations([]operation{op})
+		return requestOperations([]operation{op})
 	}
 
 	o, err := parseFTPOptions(parsed)
@@ -594,6 +594,9 @@ func runMount(parsed cliArguments) (int, error) {
 }
 
 func runCopy(parsed cliArguments) (int, error) {
+	if parsed.has("--checksum") && !parsed.has("-r") {
+		return 2, usage("--checksum requires -r")
+	}
 	if os.Getenv("SSHORE_SOCKET") != "" {
 		kind, paths, hint, err := remoteCopyRequest(parsed)
 		if err != nil {
@@ -604,9 +607,9 @@ func runCopy(parsed cliArguments) (int, error) {
 			return 1, err
 		}
 		for i := range ops {
-			ops[i].NoCompress = parsed.has("--no-compress")
+			ops[i].Checksum = parsed.has("--checksum")
 		}
-		return 0, requestOperations(ops)
+		return requestOperations(ops)
 	}
 	o, err := parseCopyCommand(parsed)
 	if err != nil {
@@ -624,64 +627,28 @@ func runEndpointForward(parsed cliArguments) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	var failures []error
-	exitCode := 0
-	ops := make([]operation, 0, len(rules))
-	for _, rule := range rules {
-		rule.UDP = parsed.has("--udp")
-		if attached {
-			ops = append(ops, operation{Kind: "forward", Forward: rule})
-			continue
-		}
-		rule.LocalPort = cmp.Or(rule.LocalPort, rule.RemotePort)
-		f := forwardConfig{Host: host, SSH: parsed.ssh, Retries: parsed.integer("--retries"), Rule: rule}
-		if code, err := startForwardSession(f); err != nil {
-			exitCode = code
-			failures = append(failures, fmt.Errorf("%s: %w", f.description("here", host), err))
-		}
+	for i := range rules {
+		rules[i].UDP = parsed.has("--udp")
 	}
 	if attached {
-		return 0, requestOperations(ops)
+		return requestOperations(forwardOperations(rules))
 	}
-	return exitCode, errors.Join(failures...)
-}
-
-func newLocalInput() (*termui.Input, error) {
-	input, err := termui.NewLocalInput()
-	if errors.Is(err, termui.ErrTerminalRequired) {
-		return nil, usage("%s", err)
-	}
-	return input, err
+	return startForwards(host, parsed.ssh, parsed.integer("--retries"), rules)
 }
 
 func cleanText(s string) string { return termui.CleanText(s) }
 
-// Display only the trailing two components of deep directories. Home is shown
-// as ~, and a rune limit bounds terminal output without splitting UTF-8.
-type prefilledPromptReader interface {
-	ReadPrefilled(string, bool, string) (string, error)
-}
-
 type reviewPromptReader interface {
-	prefilledPromptReader
 	ReadPath(string, termui.PathOptions) (string, error)
 }
 
-func readForwardPort(input prefilledPromptReader, rule ports.Rule) (int, error) {
+func readForwardPort(input *termui.Input, rule ports.Rule) (int, error) {
 	initial := strconv.Itoa(cmp.Or(rule.LocalPort, rule.RemotePort))
 	prompt := localForwardPortLabel(rule.Reverse) + " (Enter to approve, Ctrl-C to cancel): "
-	port, err := readPortInput(input, prompt, initial)
-	if err != nil {
-		return 0, fmt.Errorf("approval cancelled: %w", err)
-	}
-	return port, nil
-}
-
-func readPortInput(input prefilledPromptReader, prompt, initial string) (int, error) {
 	for {
 		line, err := input.ReadPrefilled(prompt, false, initial)
 		if err != nil {
-			return 0, err
+			return 0, fmt.Errorf("approval cancelled: %w", err)
 		}
 		port, err := parsePort(strings.TrimSpace(line))
 		if err == nil {

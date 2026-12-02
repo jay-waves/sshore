@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -38,4 +39,21 @@ func openSourceFile(path string) (*os.File, error) {
 
 func openRootCopySource(root *os.Root, name string) (*os.File, error) {
 	return root.Open(name)
+}
+
+// Apply the timestamp to the private staging handle before publication.
+func setCopyTime(file *os.File, modified time.Time) error {
+	conn, err := file.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var timeErr error
+	err = conn.Control(func(fd uintptr) {
+		stamp := windows.NsecToFiletime(modified.UnixNano())
+		timeErr = windows.SetFileTime(windows.Handle(fd), nil, nil, &stamp)
+	})
+	if err != nil {
+		return err
+	}
+	return timeErr
 }

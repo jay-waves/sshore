@@ -150,24 +150,6 @@ func (t *pickerTerminal) close() error {
 	return restore()
 }
 
-// suspend distinguishes an action failure (shown in the picker) from failure
-// to restore the terminal (the picker must exit).
-func (t *pickerTerminal) suspend(ctx context.Context, c *LocalConsole, run func() error) (actionErr, terminalErr error) {
-	if err := errors.Join(t.close(), c.Close()); err != nil {
-		return nil, err
-	}
-	actionErr = run()
-	if err := c.open(); err != nil {
-		return actionErr, errors.Join(actionErr, err)
-	}
-	var err error
-	*t, err = openPickerTerminal(ctx)
-	if err != nil {
-		return actionErr, errors.Join(actionErr, err)
-	}
-	return actionErr, nil
-}
-
 func openPickerTerminal(ctx context.Context) (pickerTerminal, error) {
 	restore, err := term.RawConsole()
 	if err != nil {
