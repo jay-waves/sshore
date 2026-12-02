@@ -466,14 +466,14 @@ type copyEndpoint struct {
 	stream       bool
 }
 type copyOptions struct {
-	checksum      bool
-	sources       []copyEndpoint
-	target        copyEndpoint
-	host          string
-	upload        bool
-	mountedTarget bool
-	recursive     bool
-	ssh           []string
+	checksum    bool
+	sources     []copyEndpoint
+	target      copyEndpoint
+	host        string
+	sameMachine bool
+	upload      bool
+	recursive   bool
+	ssh         []string
 }
 
 func directoryContents(name string) bool {
@@ -505,15 +505,14 @@ func parseCopyCommand(parsed cliArguments) (copyOptions, error) {
 		endpoints = append(endpoints, e)
 	}
 	o.sources, o.target = endpoints[:len(endpoints)-1], endpoints[len(endpoints)-1]
-	o.mountedTarget = o.target.host == "" && o.sources[0].host == "" && !o.target.stream && o.target.path != ""
-	if o.mountedTarget && len(sshio.WithoutDiagnostics(o.ssh)) != 0 {
-		return o, usage("mounted copies use the mount’s SSH route")
+	if len(o.sources) > maxRequestItems {
+		return o, usage("at most %d files per copy", maxRequestItems)
 	}
-	o.upload = o.target.host != "" || o.mountedTarget
-	if o.upload {
-		o.host = o.target.host
-	}
+	sourceHost := o.sources[0].host
 	for _, source := range o.sources {
+		if source.host != sourceHost {
+			return o, usage("all sources must be on the same machine")
+		}
 		if o.recursive && (source.stream || o.target.stream) {
 			return o, usage("recursive copy requires filesystem paths")
 		}
@@ -523,29 +522,21 @@ func parseCopyCommand(parsed cliArguments) (copyOptions, error) {
 		if (source.path == "" && o.target.stream) || (source.stream && o.target.path == "") {
 			return o, usage("standard streams require an explicit file path")
 		}
-		if o.upload {
-			if source.host != "" {
-				return o, usage("remote-to-remote copies are not supported")
-			}
-		} else {
-			if source.host == "" {
-				return o, usage("copy requires a remote source or destination")
-			}
-			if o.host != "" && o.host != source.host {
-				return o, usage("all sources must use the same SSH destination")
-			}
-			o.host = source.host
+	}
+	if sourceHost != "" && o.target.host != "" && sourceHost != o.target.host {
+		return o, usage("copy between different SSH hosts is not supported")
+	}
+	o.host = cmp.Or(o.target.host, sourceHost)
+	o.sameMachine = sourceHost == o.target.host
+	o.upload = o.target.host != "" && !o.sameMachine
+	defaultPath := func(host string) string {
+		if host == "" {
+			return "."
 		}
+		return "~"
 	}
-	if len(o.sources) > maxRequestItems {
-		return o, usage("at most %d files per copy", maxRequestItems)
-	}
-	sourceDefault, targetDefault := "~", "."
-	if o.upload {
-		sourceDefault, targetDefault = ".", "~"
-	}
-	o.sources[0].path = cmp.Or(o.sources[0].path, sourceDefault)
-	o.target.path = cmp.Or(o.target.path, targetDefault)
+	o.sources[0].path = cmp.Or(o.sources[0].path, defaultPath(sourceHost))
+	o.target.path = cmp.Or(o.target.path, defaultPath(o.target.host))
 	return o, nil
 }
 
@@ -607,7 +598,9 @@ func runCopy(parsed cliArguments) (int, error) {
 	if parsed.has("--checksum") && !parsed.has("-r") {
 		return 2, usage("--checksum requires -r")
 	}
-	if os.Getenv("SSHORE_SOCKET") != "" {
+	attached := os.Getenv("SSHORE_SOCKET") != ""
+	if attached && (strings.HasPrefix(parsed.operands[0], "::") ||
+		strings.HasPrefix(parsed.operands[len(parsed.operands)-1], "::")) {
 		kind, paths, hint, err := remoteCopyRequest(parsed)
 		if err != nil {
 			return 2, err
@@ -624,6 +617,9 @@ func runCopy(parsed cliArguments) (int, error) {
 	o, err := parseCopyCommand(parsed)
 	if err != nil {
 		return 2, err
+	}
+	if attached && !o.sameMachine {
+		return 2, usage("use copy :SOURCE... ::[PATH] or copy ::[PATH] :DIRECTORY")
 	}
 	return executeCopyCommand(o)
 }

@@ -772,29 +772,37 @@ Stop the local account daemon
 `,
 		},
 		"copy": {
-			run: runCopy, group: groupSSH, summary: "Copy files over SSH", aliases: []string{"cp"},
+			run: runCopy, group: groupSSH, summary: "Copy files locally or over SSH", aliases: []string{"cp"},
 			ssh: true, min: 2, max: -1, flags: []string{"-r", "--checksum"},
 			help: `Usage: sshore copy [-r [--checksum]] SOURCE... TARGET [SSH options]
 
 A bare path or :PATH selects this machine. HOST:PATH selects an SSH host.
 For an upload, TARGET can also be a path in a writable SSHore mount.
-Use one SSH host per copy. Bracket IPv6 addresses in HOST:PATH.
+Use the same HOST on both ends to copy on the SSH host itself.
+Copies between different SSH hosts are unsupported. Bracket IPv6 addresses in HOST:PATH.
 An empty path uses the current directory on this machine or the SSH host's home.
 From an attached shell, ::[PATH] requests the attached client's approval.
 
 Copy up to 16 sources from one machine. Multiple sources need a destination directory.
-Use - for stdin or stdout with one explicit file on an SSH host.
+Same-machine copies use the system copy command and keep existing files.
+For a transfer, use - for stdin or stdout with one explicit file on an SSH host.
 A failed transfer can leave partial data on stdout.
 
   -r           Copy directories, including empty ones
-  --checksum   With -r, compare equal-size files by SHA-256
+  --checksum   During a recursive transfer, compare equal-size files by SHA-256
 
-Without --checksum, recursive copy skips files with matching size and
-modification time to the second. It keeps conflicts, reports them after copying
-other files and rejects symlinks. A named directory is copied under TARGET.
+Without --checksum, recursive transfers skip files with matching size and
+modification time to the second. Transfers keep conflicts, report them after
+copying other files and reject symlinks.
 Use src/ or src/. to copy just its contents.
 ` + sshOptions,
-			examples: `Upload a file
+			examples: `Copy a local file
+  sshore copy report.txt report.bak
+
+Copy within one SSH host
+  sshore copy work:/data/report.txt work:/backup/
+
+Upload a file
   sshore copy report.txt work:/tmp/
 
 Upload through an active mount

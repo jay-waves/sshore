@@ -27,10 +27,13 @@ func runProgram(o options) (int, error) {
 		cmd.Stdin = os.Stdin
 		return programResult(cmd.Run())
 	}
-	const codec = term.OutputCodec
-	connection := remoteService(sshConnectionOptions(o), remoteServiceRequest{
-		Operation: "program", Directory: o.startupDirectory, Argv: o.argv, Compression: codec,
-	})
+	req := remoteServiceRequest{Operation: "program", Directory: o.startupDirectory, Argv: o.argv}
+	return runRemoteProgram(ctx, o, req, os.Stdin)
+}
+
+func runRemoteProgram(ctx context.Context, o options, req remoteServiceRequest, input io.Reader) (int, error) {
+	req.Compression = term.OutputCodec
+	connection := remoteService(sshConnectionOptions(o), req)
 	p, err := sshio.Start(ctx, withSSHDiagnostics(connection, os.Stderr, nil), os.Stderr)
 	if err != nil {
 		return 1, err
@@ -38,7 +41,7 @@ func runProgram(o options) (int, error) {
 	defer p.CloseAndWait()
 
 	go func() {
-		if err := sendProgramInput(p, os.Stdin); err != nil {
+		if err := sendProgramInput(p, input); err != nil {
 			_ = p.CloseWrite()
 		}
 	}()
@@ -49,8 +52,8 @@ func runProgram(o options) (int, error) {
 	if err := checkPeerVersion(ready.SoftwareVersion, "program service"); err != nil {
 		return 1, err
 	}
-	if ready.Type != "program_ready" || ready.Compression != codec {
-		return 1, fmt.Errorf("program service did not negotiate requested compression %q", codec)
+	if ready.Type != "program_ready" || ready.Compression != req.Compression {
+		return 1, fmt.Errorf("program service did not negotiate requested compression %q", req.Compression)
 	}
 	output := term.NewOutputReader(p)
 	if _, err := io.Copy(os.Stdout, output); err != nil {
@@ -130,7 +133,13 @@ func serveProgram(req remoteServiceRequest) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cmd, err := programCommand(ctx, req.Directory, req.Argv)
+	var cmd *exec.Cmd
+	var err error
+	if req.Operation == nativeCopyService {
+		cmd, err = nativeCopyCommand(ctx, req.Argv, req.Mode == "recursive")
+	} else {
+		cmd, err = programCommand(ctx, req.Directory, req.Argv)
+	}
 	if err != nil {
 		return err
 	}
@@ -139,7 +148,9 @@ func serveProgram(req remoteServiceRequest) error {
 		return err
 	}
 	defer writer.Close()
-	cmd.Stdin = input
+	if req.Operation != nativeCopyService {
+		cmd.Stdin = input
+	}
 	if req.Compression != "" {
 		cmd.Stdout = term.NewOutputWriter(os.Stdout)
 	}

@@ -603,6 +603,18 @@ exit 23`
 			t.Fatalf("copied content = %q", got)
 		}
 	})
+	scenario("copy runs on one SSH host and preserves existing files", func(t *testing.T, ctx context.Context) {
+		run(t, ctx, "go", host, "--", "sh", "-c",
+			"mkdir -p native-copy/in/empty native-copy/out && printf first > 'native-copy/in/a [1]' && printf second > native-copy/in/b && printf keep > 'native-copy/out/a [1]'")
+		source := host + ":~/native-copy/in/"
+		target := host + ":~/native-copy/out/"
+		run(t, ctx, "cp", source+"b", target+"renamed")
+		run(t, ctx, "cp", source+"b", target+"renamed", host+":~/native-copy/")
+		run(t, ctx, "cp", "-r", source, target)
+		run(t, ctx, "go", host, "--", "sh", "-c", `cd native-copy &&
+			test "$(cat 'out/a [1]')" = keep && test "$(cat out/b)" = second &&
+			test "$(cat b)" = second && test "$(cat renamed)" = second && test -d out/empty`)
+	})
 	scenario("recursive retries compare existing files and finish missing files", func(t *testing.T, ctx context.Context) {
 		source := filepath.Join(t.TempDir(), "tree")
 		if err := os.Mkdir(source, 0700); err != nil {
@@ -1851,7 +1863,7 @@ exit 23`
 		}
 		local(t, ctx, "cp", "-r", "--checksum", source, target)
 		readOnly := mount(t, ctx, "mounted-copy", "--read-only")
-		for _, rejected := range []string{target, filepath.Join(target, "outside", "escape.txt"), filepath.Join(readOnly, "denied.txt"), filepath.Join(t.TempDir(), "local.txt")} {
+		for _, rejected := range []string{target, filepath.Join(target, "outside", "escape.txt"), filepath.Join(readOnly, "denied.txt")} {
 			if out, err := exec.CommandContext(ctx, binary, "cp", source, rejected).CombinedOutput(); err == nil {
 				t.Fatalf("unexpected copy to %s: %s", rejected, out)
 			}

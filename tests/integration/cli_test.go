@@ -75,6 +75,7 @@ func TestCLI(t *testing.T) {
 		{"install apply requires an explicit local path", []string{"install", "--apply"}, 2, "requires :PATH"},
 		{"installation requires an absolute local path", []string{"install", "--apply", ":relative"}, 2, "installation path must be absolute"},
 		{"client endpoint requires an attached shell", []string{"cp", "./file", "::"}, 2, "requires an attached sshore shell"},
+		{"copy rejects two SSH hosts before connecting", []string{"cp", "one:./file", "two:./file"}, 2, "different SSH hosts"},
 		{"IPv6-shaped origin is rejected without an attachment", []string{"fwd", "3000", "::1"}, 2, "requires an attached sshore shell"},
 		{"startup reserves IPv6-shaped origin", []string{"sh", "::1"}, 2, "select : or an SSH host"},
 		{"bracketed IPv6 accepts a startup path", []string{"sh", "[::1]:/tmp"}, 1, "an interactive terminal is required"},
@@ -112,4 +113,35 @@ func TestCLI(t *testing.T) {
 			}
 		})
 	}
+	t.Run("local copy handles literal paths and keeps existing files", func(t *testing.T) {
+		dir := t.TempDir()
+		source := "-source [literal].txt"
+		if err := os.WriteFile(filepath.Join(dir, source), []byte("new"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(dir, "tree"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		copyFile := func(args ...string) {
+			t.Helper()
+			cmd := exec.CommandContext(t.Context(), binary, append([]string{"cp"}, args...)...)
+			cmd.Dir = dir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("copy %v: %v\n%s", args, err, out)
+			}
+		}
+		copyFile("--", source, "tree")
+		requireFile(t, filepath.Join(dir, "tree", source), "new")
+		copyFile("-r", "tree", "tree copy")
+		target := filepath.Join(dir, "tree copy", source)
+		requireFile(t, target, "new")
+		if err := os.WriteFile(target, []byte("keep this"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		// Native cp versions differ on the exit status for skipped files.
+		cmd := exec.CommandContext(t.Context(), binary, "cp", "--", source, "tree copy")
+		cmd.Dir = dir
+		_, _ = cmd.CombinedOutput()
+		requireFile(t, target, "keep this")
+	})
 }

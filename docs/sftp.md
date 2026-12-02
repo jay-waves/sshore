@@ -24,12 +24,19 @@ this is the directory containing the archive. The path belongs to the selected m
 
 ## Copy I/O
 
+When both operands are local or both name the same SSH host, the machine holding
+the files runs the native copy. Linux and macOS use `cp -i` with closed stdin.
+Windows uses PowerShell and `File.Copy` with overwrite disabled. A host-local SSH copy
+uses the [program service](../cmd/sshore/program.go) and sends back the command's output
+and exit status. An interrupted native copy can leave a partially written file.
+
 An upload can use a path in a running writable SSH-backed mount as its destination,
 for example `sshore cp report.txt ~/pi/src/`. The client reuses the mount's SSH route and
-the receiver confines the copy to the mounted tree. An unmounted destination fails.
+the receiver confines the copy to the mounted tree. An ordinary local destination
+uses the local copy command.
 
-Remote `sshore cp` streams directly through SFTP. Uploads pipeline writes and append the
-SHA-256 digest to the data stream. A small download reads the expected size plus one byte
+Transfers between the client and a remote host stream through SFTP. Uploads pipeline writes
+and append the SHA-256 digest to the data stream. A small download reads the expected size plus one byte
 to detect growth. Larger downloads pipeline reads. Local files use ordinary OS caching. See the
 [copy client](../internal/files/copyfs/client.go) and [Unix open flags](../internal/files/copyfs/source_unix.go).
 
@@ -39,7 +46,7 @@ publication and preserve an existing destination. Copy runs in the foreground an
 bytes read from stdin. A shell with job control can background a non-interactive copy with
 `&`. See [transfer limits](../internal/files/sftp.go) and the [copy server](../internal/files/copyfs/server.go).
 
-Recursive copies put a named source directory under the destination directory, creating
+Recursive transfers put a named source directory under the destination directory, creating
 the destination if needed. Use `src/` or `src/.` to copy its contents directly.
 New files retain the source modification time to whole seconds. After an interrupted transfer,
 the receiver discards the unfinished file. Repeating the command skips files with matching

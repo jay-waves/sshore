@@ -20,7 +20,7 @@ import (
 
 func serveRemoteRequest(req remoteServiceRequest) error {
 	if err := checkPeerVersion(req.Release, "client"); err != nil {
-		if req.Operation != "task-stop" && req.Operation != "program" {
+		if req.Operation != "task-stop" && req.Operation != "program" && req.Operation != nativeCopyService {
 			_ = writeMessage(os.Stdout, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
 		}
 		return err
@@ -34,7 +34,7 @@ func serveRemoteRequest(req remoteServiceRequest) error {
 			reply.Error = err.Error()
 		}
 		return writeControlJSON(os.Stdout, reply)
-	case "program":
+	case "program", nativeCopyService:
 		return serveProgram(req)
 	case "shell":
 		return serveRemoteShell(req.Mode, req.Name, req.Instance, req.Directory)

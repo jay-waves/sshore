@@ -277,6 +277,34 @@ func TestWindowsOpenSSH(t *testing.T) {
 		windowsRun(t, copyFile(host+":C:/Users/sshore-fixture/"+name, "download"))
 		requireFile(t, filepath.Join(dir, "download"), payload)
 	})
+	t.Run("copies files and directories within the SSH host", func(t *testing.T) {
+		ctx, command := windowsClient(t)
+		project := "native-copy-" + rand.Text()
+		windowsRun(t, fixtureSSH(ctx, `mkdir `+project+`\tree\empty`))
+		windowsRun(t, fixtureSSH(ctx, `mkdir `+project+`\out`))
+		defer func() { windowsRun(t, fixtureSSH(ctx, `rmdir /s /q `+project)) }()
+
+		copyFile := func(args ...string) {
+			t.Helper()
+			args = append(append([]string{"cp"}, args...), "--ssh")
+			windowsRun(t, command(append(args, sshOptions...)...))
+		}
+		file := filepath.Join(t.TempDir(), "source")
+		if err := os.WriteFile(file, []byte("on the Windows SSH host"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		root := host + ":~/" + project + "/"
+		copyFile(file, root+"tree/report [1].txt")
+		copyFile(root+"tree/report [1].txt", root+"out/renamed.txt")
+		copyFile("-r", root+"tree/", root+"out/")
+		for _, name := range []string{"renamed.txt", "report [1].txt"} {
+			got, err := command(append([]string{"cp", root + "out/" + name, "-", "--ssh"}, sshOptions...)...).Output()
+			if err != nil || string(got) != "on the Windows SSH host" {
+				t.Fatalf("copied content for %s = %q (%v)", name, got, err)
+			}
+		}
+		windowsRun(t, fixtureSSH(ctx, `if not exist `+project+`\out\empty\NUL exit /b 1`))
+	})
 	t.Run("program service relays redirected standard input", func(t *testing.T) {
 		_, command := windowsClient(t)
 		args := append([]string{"go", host, "--ssh"}, sshOptions...)

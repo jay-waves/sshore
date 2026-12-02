@@ -15,22 +15,12 @@ import (
 
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
 )
 
 func executeCopyCommand(o copyOptions) (int, error) {
-	var err error
-	if o.upload {
-		for i := range o.sources {
-			o.sources[i].path, err = sys.ExpandHome(o.sources[i].path)
-			if err != nil {
-				return 1, err
-			}
-		}
-	} else if o.target.path, err = sys.ExpandHome(o.target.path); err != nil {
-		return 1, err
-	}
 	ctx := context.Background()
 	// A blocking stdin read can outlive cancellation. On a stream upload,
 	// SIGINT exits the process and the receiver discards the partial file.
@@ -41,14 +31,23 @@ func executeCopyCommand(o copyOptions) (int, error) {
 	}
 	route := options{host: o.host, ssh: o.ssh}
 	request := remoteServiceRequest{Operation: "cp-agent"}
-	if o.mountedTarget {
+	if o.sameMachine {
+		if o.host != "" || o.target.stream {
+			return runNativeCopy(ctx, o, route)
+		}
 		target, err := sys.Abs(mountPath(o.target.path))
 		if err != nil {
 			return 1, err
 		}
 		mount, err := lookupMountedPath(ctx, target)
+		if errors.Is(err, errNoRunningMount) {
+			return runNativeCopy(ctx, o, route)
+		}
 		if err != nil {
 			return 1, err
+		}
+		if len(sshio.WithoutDiagnostics(o.ssh)) != 0 {
+			return 2, usage("mounted copies use the mount's SSH route")
 		}
 		if mount.ReadOnly {
 			return 1, fmt.Errorf("mount is read-only: %s", cleanText(target))
@@ -58,6 +57,18 @@ func executeCopyCommand(o copyOptions) (int, error) {
 		request.Operation = "mounted-copy"
 		request.Directory = mount.Root
 		o.target.path = path.Join("/", mount.Relative)
+		o.upload = true
+	}
+	var err error
+	if o.upload {
+		for i := range o.sources {
+			o.sources[i].path, err = sys.ExpandHome(o.sources[i].path)
+			if err != nil {
+				return 1, err
+			}
+		}
+	} else if o.target.path, err = sys.ExpandHome(o.target.path); err != nil {
+		return 1, err
 	}
 	err = withRemoteFiles(ctx, route, request, func(client *copyfs.Client, setup message) error {
 		remoteHome := setup.HomeDirectory

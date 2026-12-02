@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	json "encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -16,6 +17,8 @@ import (
 )
 
 const daemonMountLaunchRoute = "/resources/mount-launch"
+
+var errNoRunningMount = errors.New("path is outside this account's running sshore mounts")
 
 type mountStartup struct {
 	Alias        string
@@ -61,6 +64,9 @@ func applyMountLaunch(o *options) error {
 	}
 	launch, err := lookupMountedPath(context.Background(), local)
 	if err != nil {
+		if errors.Is(err, errNoRunningMount) {
+			return fmt.Errorf("%q: %w", local, err)
+		}
 		return err
 	}
 	info, err := os.Stat(local)
@@ -79,16 +85,19 @@ func applyMountLaunch(o *options) error {
 func lookupMountedPath(ctx context.Context, local string) (mountLaunch, error) {
 	daemon, err := existingDaemonRecord()
 	if os.IsNotExist(err) {
-		return mountLaunch{}, missingMount(local)
+		return mountLaunch{}, errNoRunningMount
 	}
 	if err != nil {
 		return mountLaunch{}, err
 	}
-	var launch mountLaunch
+	var launch *mountLaunch
 	if err := daemonJSON(ctx, daemon, daemonMountLaunchRoute, local, &launch); err != nil {
 		return mountLaunch{}, err
 	}
-	return launch, nil
+	if launch == nil {
+		return mountLaunch{}, errNoRunningMount
+	}
+	return *launch, nil
 }
 
 func (s *daemonTasks) serveMountLaunch(w http.ResponseWriter, r *http.Request) {
@@ -101,6 +110,10 @@ func (s *daemonTasks) serveMountLaunch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	launch, err := s.mountLaunch(local)
+	if errors.Is(err, errNoRunningMount) {
+		_ = json.MarshalWrite(w, (*mountLaunch)(nil))
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
@@ -133,7 +146,7 @@ func (s *daemonTasks) mountLaunch(local string) (mountLaunch, error) {
 		}
 	}
 	if mount == nil || mount.owner.Err() != nil {
-		return mountLaunch{}, missingMount(local)
+		return mountLaunch{}, errNoRunningMount
 	}
 	launch := mount.route
 	if launch.Destination.User == "" {
@@ -150,10 +163,6 @@ func (s *daemonTasks) mountLaunch(local string) (mountLaunch, error) {
 	launch.Relative, launch.ReadOnly = filepath.ToSlash(relative), readOnly
 	launch.Directory = directory
 	return launch, nil
-}
-
-func missingMount(local string) error {
-	return fmt.Errorf("%q is outside this account's running sshore mounts", local)
 }
 
 // Windows drive mounts publish the drive letter and their WinFsp share. Accept
