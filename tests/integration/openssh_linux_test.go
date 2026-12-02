@@ -1881,8 +1881,13 @@ exit 23`
 			}
 		})
 		local(t, ctx, "go", point+":", "--", "sh", "-c", `test "$PWD" = "$HOME/mount-project" && test "$(id -un)" = sshore-fixture`)
-		child := filepath.Join(point, "source files") + ":"
-		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", child, "--name", "mounted-shell", "--no-profile"), func(send func(string), wait terminalWait) {
+		child := filepath.Join(point, "source files")
+		build := exec.CommandContext(ctx, binary, "go", ".:", "--", "sh", "-c", `test "$PWD" = "$HOME/mount-project/source files" && test "$(id -un)" = sshore-fixture`)
+		build.Dir = child
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("run from mounted working directory: %v\n%s", err, out)
+		}
+		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", child+":", "--name", "mounted-shell", "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":mounted-shell")
 			send("test \"$PWD\" = \"$HOME/mount-project/source files\" && printf 'remote_%s\\n' directory\n")
 			wait("remote_directory")

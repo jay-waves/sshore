@@ -31,6 +31,7 @@
 If `~/pi` mounts `pi:/srv/app`, then `sshore sh ~/pi/src:` opens a shell in
 `/srv/app/src` on `pi`. Use `sshore go ~/pi: -- pwd` to run a program at the mount root.
 The trailing colon selects a directory in an active SSHore mount on the invoking machine.
+After `cd ~/pi/src`, run `sshore go .: -- make` to build in `/srv/app/src` on `pi`.
 An unmounted directory gives an error.
 
 The client opens a new SSH connection using the mount’s route. Remote programs run with

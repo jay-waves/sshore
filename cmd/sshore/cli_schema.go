@@ -541,6 +541,7 @@ Set the startup directory with HOST:PATH or :PATH. PATH must be absolute or
 start with ./ or ../. Quote paths with spaces.
 Use a local directory under a running SSHore mount followed by a colon, such
 as ~/pi/src:, to use the mount's saved SSH route and remote directory.
+Inside a mount, .: selects the current directory on its SSH host.
 Use ./NAME: for a mounted directory named NAME in the current directory.
 `
 
@@ -668,6 +669,10 @@ With PROGRAM, --name, --live-on and --no-escape require a PTY.
 ` + startupLocationHelp + shellStartupOptions + shellConnectionHelp,
 			examples: `Run a program on an SSH host
   sshore start work -- make -j4
+
+Build on the SSH host from inside a mounted project
+  cd ~/pi/src
+  sshore go .: -- make
 
 Run a command through the remote shell
   sshore start work -- sh -c 'make && make test'
