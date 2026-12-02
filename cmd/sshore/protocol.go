@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files/dirlist"
+	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/release"
 	"github.com/jay-waves/sshore/internal/ssh"
 )
@@ -44,10 +44,10 @@ type terminalDisplay struct {
 }
 
 type consoleFilePayload struct {
-	Files           []dirlist.Entry `json:"files,omitempty"`
-	ParentDirectory string          `json:"parent_directory,omitempty"`
-	ParentFiles     []dirlist.Entry `json:"parent_files,omitempty"`
-	ParentError     string          `json:"parent_error,omitempty"`
+	Files           []files.DirEntry `json:"files,omitempty"`
+	ParentDirectory string           `json:"parent_directory,omitempty"`
+	ParentFiles     []files.DirEntry `json:"parent_files,omitempty"`
+	ParentError     string           `json:"parent_error,omitempty"`
 }
 
 type hostAnnouncement struct {

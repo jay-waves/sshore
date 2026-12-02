@@ -5,23 +5,23 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files/dirlist"
+	"github.com/jay-waves/sshore/internal/files"
 )
 
 type lfResult struct {
 	path    string
-	entries []dirlist.Entry
+	entries []files.DirEntry
 	err     error
 }
 
 type lfCacheEntry struct {
-	entries []dirlist.Entry
+	entries []files.DirEntry
 	expires time.Time
 	byTime  bool
 }
 
 type lfPane struct {
-	entries []dirlist.Entry
+	entries []files.DirEntry
 	err     error
 	loading bool
 }
@@ -48,7 +48,7 @@ func newLFListings(ctx context.Context, options LFOptions, byTime bool) *lfListi
 	}
 }
 
-func (l *lfListings) send(dir string, entries []dirlist.Entry, err error) {
+func (l *lfListings) send(dir string, entries []files.DirEntry, err error) {
 	select {
 	case l.results <- lfResult{dir, entries, err}:
 	case <-l.ctx.Done():
@@ -58,7 +58,7 @@ func (l *lfListings) send(dir string, entries []dirlist.Entry, err error) {
 func (l *lfListings) setPane(pane int, view lfPane) {
 	l.panes[pane] = view
 	if pane == 0 {
-		l.parentIndex = slices.IndexFunc(view.entries, func(e dirlist.Entry) bool {
+		l.parentIndex = slices.IndexFunc(view.entries, func(e files.DirEntry) bool {
 			return l.options.Join(l.paths[0], e.Name) == l.paths[1]
 		})
 	}

@@ -1,4 +1,4 @@
-package compression
+package term
 
 import (
 	"bytes"
@@ -12,9 +12,9 @@ func TestOutputPreservesWriteBoundariesAndBinaryData(t *testing.T) {
 	var wire, want bytes.Buffer
 	out := NewOutputWriter(&wire)
 	for _, p := range [][]byte{
-		[]byte("$ "), {escape}, bytes.Repeat([]byte{escape}, minBlock-1),
+		[]byte("$ "), {outputEscape}, bytes.Repeat([]byte{outputEscape}, minBlock-1),
 		bytes.Repeat([]byte("a"), minBlock-1),
-		bytes.Repeat([]byte{escape}, minBlock), bytes.Repeat([]byte("log\n"), outputBlock+1),
+		bytes.Repeat([]byte{outputEscape}, minBlock), bytes.Repeat([]byte("log\n"), outputBlock+1),
 	} {
 		previous := wire.Len()
 		n, err := out.Write(p)
@@ -23,12 +23,12 @@ func TestOutputPreservesWriteBoundariesAndBinaryData(t *testing.T) {
 		}
 		encoded := wire.Bytes()[previous:]
 		switch {
-		case len(p) < minBlock && !bytes.Contains(p, []byte{escape}):
+		case len(p) < minBlock && !bytes.Contains(p, []byte{outputEscape}):
 			if !bytes.Equal(encoded, p) {
 				t.Fatal("a short literal acquired framing")
 			}
 		case len(p) >= minBlock:
-			if len(encoded) >= len(p) || encoded[0] != escape || encoded[1] != 1 {
+			if len(encoded) >= len(p) || encoded[0] != outputEscape || encoded[1] != 1 {
 				t.Fatal("repetitive output did not use a compressed record")
 			}
 		}
@@ -46,10 +46,10 @@ func TestOutputPreservesWriteBoundariesAndBinaryData(t *testing.T) {
 
 func TestOutputRejectsIncompleteAndOversizedRecords(t *testing.T) {
 	for _, wire := range [][]byte{
-		{escape}, {escape, 0, 0, 2}, {escape, 0, 0, 2, 'x'},
-		{escape, 2, 0, 1, 'x'}, {escape, 0, 0, 0}, {escape, 0, 0x20, 1},
-		{escape, 1, 0, 2, 0x81, 0x40}, // decoded size 8193
-		{escape, 1, 0, 1, 1},          // one decoded byte promised, no body
+		{outputEscape}, {outputEscape, 0, 0, 2}, {outputEscape, 0, 0, 2, 'x'},
+		{outputEscape, 2, 0, 1, 'x'}, {outputEscape, 0, 0, 0}, {outputEscape, 0, 0x20, 1},
+		{outputEscape, 1, 0, 2, 0x81, 0x40}, // decoded size 8193
+		{outputEscape, 1, 0, 1, 1},          // one decoded byte promised, no body
 	} {
 		got, err := io.ReadAll(NewOutputReader(bytes.NewReader(wire)))
 		if err == nil || len(got) != 0 {

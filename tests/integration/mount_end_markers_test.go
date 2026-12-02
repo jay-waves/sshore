@@ -21,7 +21,6 @@ import (
 
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/mountfs"
-	"github.com/jay-waves/sshore/internal/ssh"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
@@ -167,12 +166,7 @@ func mountAgentTestClient(t *testing.T, remote string, markers bool, approval *m
 
 	const version = "1.0.0"
 	go func() { _ = mountfs.Serve(peer, version, "fixture", remote, approval, nil) }()
-	mux, err := ssh.NewStreamMux(local, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = mux.Close() })
-	data, _, err := mountfs.OpenData(mux, version, approval, nil, false)
+	data, _, err := mountfs.OpenData(local, version, approval, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

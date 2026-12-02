@@ -11,9 +11,9 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/jay-waves/sshore/internal/compression"
 	"github.com/jay-waves/sshore/internal/shell"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
+	"github.com/jay-waves/sshore/internal/term"
 )
 
 func runProgram(o options) (int, error) {
@@ -29,7 +29,7 @@ func runProgram(o options) (int, error) {
 	}
 	var codec string
 	if !o.noCompress {
-		codec = compression.OutputCodec
+		codec = term.OutputCodec
 	}
 	connection := remoteService(sshConnectionOptions(o), remoteServiceRequest{
 		Operation: "program", Directory: o.startupDirectory, Argv: o.argv, Compression: codec,
@@ -57,7 +57,7 @@ func runProgram(o options) (int, error) {
 		if ready.Type != "program_ready" || ready.Compression != codec {
 			return 1, fmt.Errorf("program service did not negotiate requested compression %q", codec)
 		}
-		output = compression.NewOutputReader(p)
+		output = term.NewOutputReader(p)
 	}
 	if _, err := io.Copy(os.Stdout, output); err != nil {
 		return 1, err
@@ -127,7 +127,7 @@ func sendProgramInput(out io.Writer, input io.Reader) error {
 
 func serveProgram(req remoteServiceRequest) error {
 	if req.Compression != "" {
-		if req.Compression != compression.OutputCodec {
+		if req.Compression != term.OutputCodec {
 			return fmt.Errorf("unsupported program compression %q", req.Compression)
 		}
 		if err := writeMessage(os.Stdout, message{Type: "program_ready", SoftwareVersion: version, Compression: req.Compression}); err != nil {
@@ -147,7 +147,7 @@ func serveProgram(req remoteServiceRequest) error {
 	defer writer.Close()
 	cmd.Stdin = input
 	if req.Compression != "" {
-		cmd.Stdout = compression.NewOutputWriter(os.Stdout)
+		cmd.Stdout = term.NewOutputWriter(os.Stdout)
 	}
 	err = cmd.Start()
 	_ = input.Close()

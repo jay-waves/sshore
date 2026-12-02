@@ -1,4 +1,4 @@
-package archivefs
+package zipfs
 
 import (
 	"archive/tar"

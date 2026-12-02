@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/jay-waves/sshore/internal/compression"
+	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/ssh"
 )
 
@@ -30,8 +30,6 @@ type message struct {
 	Type            string `json:"type"`
 	SoftwareVersion string `json:"software_version,omitempty"`
 	Error           string `json:"error,omitempty"`
-	Directory       string `json:"directory,omitempty"`
-	Name            string `json:"name,omitempty"`
 }
 
 const maxMountMessage = 64*1024 + 4096
@@ -54,19 +52,15 @@ func writeMessage(w io.Writer, m message) error {
 	return ssh.WriteControlFrame(w, body, maxMountMessage)
 }
 
-// OpenData opens the first stream and completes the mount handshake.
-func OpenData(session *ssh.StreamMux, version string, approval *Approval, peer jsontext.Value, compress bool) (_ io.ReadWriteCloser, _ message, err error) {
-	stream, err := session.OpenStream()
-	if err != nil {
-		return nil, message{}, err
-	}
+// OpenData completes the mount handshake.
+func OpenData(stream io.ReadWriteCloser, version string, approval *Approval, peer jsontext.Value, compress bool) (_ io.ReadWriteCloser, _ message, err error) {
 	defer func() {
 		if err != nil {
 			stream.Close()
 		}
 	}()
 	data := newMountStream(stream)
-	codec := compression.FileCodec(compress)
+	codec := files.FileCodec(compress)
 	if err := writeMessage(data, message{Type: "mount", Compression: codec, SoftwareVersion: version, Approval: approval, PeerMetadata: peer}); err != nil {
 		return nil, message{}, err
 	}
@@ -83,7 +77,7 @@ func OpenData(session *ssh.StreamMux, version string, approval *Approval, peer j
 	if ready.Compression != codec {
 		return nil, message{}, fmt.Errorf("mount agent did not negotiate requested compression %q", codec)
 	}
-	return compression.Files(data, compress), ready, nil
+	return files.SFTPStream(data, compress), ready, nil
 }
 
 func readMessage(r *mountStream) (message, error) {

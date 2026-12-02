@@ -16,8 +16,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/chzyer/readline"
 	"github.com/jay-waves/sshore/internal/files"
-	"github.com/jay-waves/sshore/internal/files/archivefs"
-	"github.com/jay-waves/sshore/internal/files/dirlist"
+	"github.com/jay-waves/sshore/internal/files/zipfs"
 	"github.com/jay-waves/sshore/internal/shell"
 )
 
@@ -28,8 +27,8 @@ func LocalFileSelection(dir, title string, directory bool) LFOptions {
 	return LFOptions{
 		Dir: dir, Title: title, Host: LocalFileHost(), Directory: directory, LocalFiles: true,
 		Join: func(dir, name string) string { return filepath.Join(dir, name) }, Parent: filepath.Dir,
-		ReadDir: func(_ context.Context, name string) ([]dirlist.Entry, error) {
-			return dirlist.FromDirEntries(os.ReadDir(name))
+		ReadDir: func(_ context.Context, name string) ([]files.DirEntry, error) {
+			return files.FromDirEntries(os.ReadDir(name))
 		},
 	}
 }
@@ -50,8 +49,8 @@ type LFOptions struct {
 
 	Dir        string
 	Directory  bool
-	ReadDir    func(context.Context, string) ([]dirlist.Entry, error)
-	ReadPair   func(ctx context.Context, current, parent string) (currentEntries []dirlist.Entry, currentErr error, parentEntries []dirlist.Entry, parentErr error)
+	ReadDir    func(context.Context, string) ([]files.DirEntry, error)
+	ReadPair   func(ctx context.Context, current, parent string) (currentEntries []files.DirEntry, currentErr error, parentEntries []files.DirEntry, parentErr error)
 	Join       func(string, string) string
 	Parent     func(string) string
 	Title      string
@@ -108,14 +107,14 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 	byTime := options.browse != nil && options.browse.sortTime
 	readLocalTimes := options.LocalFiles && byTime
 	if readLocalTimes {
-		options.ReadDir = func(_ context.Context, dir string) ([]dirlist.Entry, error) {
-			return dirlist.WithModTimes(os.ReadDir(dir))
+		options.ReadDir = func(_ context.Context, dir string) ([]files.DirEntry, error) {
+			return files.DirEntriesWithModTimes(os.ReadDir(dir))
 		}
 	}
 	listings := newLFListings(ctx, options, byTime)
 	updateCursor := func() {
 		if (options.Directory || options.browse != nil) && listings.panes[1].err == nil {
-			listings.panes[1].entries = append([]dirlist.Entry{{Name: ".", IsDir: true}}, listings.panes[1].entries...)
+			listings.panes[1].entries = append([]files.DirEntry{{Name: ".", IsDir: true}}, listings.panes[1].entries...)
 		}
 		index = min(index, max(0, len(listings.panes[1].entries)-1))
 		if reveal != "" {
@@ -224,7 +223,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 				goToTop := key == 'g' && awaitingG
 				awaitingG = key == 'g' && !goToTop
 				display.notice = ""
-				var entry dirlist.Entry
+				var entry files.DirEntry
 				if index < len(listings.panes[1].entries) {
 					entry = listings.panes[1].entries[index]
 				}
@@ -384,7 +383,7 @@ func PickLF(ctx context.Context, options LFOptions) (selected string, err error)
 						name = options.Join(current, entry.Name)
 					}
 					if options.browse != nil && !entry.IsDir {
-						if options.OpenArchive != nil && archivefs.Supported(name) && (key == 'l' || key == keyRight) {
+						if options.OpenArchive != nil && zipfs.Supported(name) && (key == 'l' || key == keyRight) {
 							options.browse.event = 'a'
 							options.browse.focus = name
 							options.browse.dir = current
@@ -455,8 +454,8 @@ func lfFileCommand(ctx context.Context, variable, name string, local bool) (*exe
 	return cmd, nil
 }
 
-func sortLFEntries(entries []dirlist.Entry, byTime bool) {
-	slices.SortFunc(entries, func(a, b dirlist.Entry) int {
+func sortLFEntries(entries []files.DirEntry, byTime bool) {
+	slices.SortFunc(entries, func(a, b files.DirEntry) int {
 		if a.IsDir != b.IsDir {
 			if a.IsDir {
 				return -1
@@ -472,7 +471,7 @@ func sortLFEntries(entries []dirlist.Entry, byTime bool) {
 	})
 }
 
-func lfSearch(entries []dirlist.Entry, index int, pattern string, direction int) (int, bool) {
+func lfSearch(entries []files.DirEntry, index int, pattern string, direction int) (int, bool) {
 	fold := strings.IndexFunc(pattern, unicode.IsUpper) < 0
 	if fold {
 		pattern = strings.ToLower(pattern)

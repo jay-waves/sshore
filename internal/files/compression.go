@@ -1,5 +1,4 @@
-// Package compression encodes application data after its transport handshake.
-package compression
+package files
 
 import (
 	"bufio"
@@ -31,9 +30,9 @@ type fileStream struct {
 	written int64
 }
 
-// Files keeps the standard 64 KiB Snappy framing and CRC on both file endpoints.
+// SFTPStream keeps the standard 64 KiB Snappy framing and CRC on both file endpoints.
 // Writes are synchronous. Closing the carrier must interrupt a blocked request.
-func Files(c io.ReadWriteCloser, enabled bool) io.ReadWriteCloser {
+func SFTPStream(c io.ReadWriteCloser, enabled bool) io.ReadWriteCloser {
 	if !enabled {
 		return c
 	}

@@ -15,7 +15,7 @@ deploys a server from a release archive.
 | `shell`, `start`, `attach` | The initiating client owns the SSH connection. Each attachment uses separate SSH TCP channels for control and terminal data. | An exec channel selects or creates the remote task. The daemon validates the version and data-channel token in the attach request. |
 | `go HOST -- PROGRAM` with standard streams | One SSH exec channel to the program service. | The service runs the program with the supplied arguments and returns its exit status. |
 | `copy` | One SSH exec channel carries SFTP for the entire batch. | The service returns the version and remote home, then SFTP negotiates its protocol. |
-| `mount` | One SSH exec channel carries a `StreamMux` with SFTP and optional notification streams. | The data stream returns the mount version, account identity and remote home before starting SFTP. |
+| `mount` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The data stream returns the mount version, account identity and remote home before starting SFTP. |
 | `forward` | One SSH exec channel per connection attempt. A smux session carries one control stream and one stream per TCP connection or UDP sender. | The service reports readiness after opening the required remote listener. Reconnect attempts establish a new SSH connection. |
 | `ping` | The client measures connection setup and SSH protocol round trips. | Probes request a reply on the authenticated connection. |
 | `copy-id` | An SSH exec operation against the selected account. | The command uses SSH authentication to install the selected public key. |
@@ -44,7 +44,7 @@ Remote `cp`, `lf` and `mount` negotiate Snappy framing for SFTP by default. S2 e
 independent blocks up to 64 KiB and sends incompressible blocks verbatim. Receivers check
 each frame’s CRC. Copies also verify SHA-256 before publication.
 Remote PTY output and `go` stdout compress only when the available bytes yield a net saving.
-Prompts go out immediately. Stdin, separate stderr, approvals, file notifications, ping and
+Prompts go out immediately. Stdin, separate stderr, approvals, ping and
 forwarded TCP/UDP payloads travel uncompressed. Use `--no-compress` for verbatim transfer,
 including when the length of echoed terminal input is sensitive. See [measurements](benchmark.md).
 
@@ -60,7 +60,7 @@ File channels hand their streams to [SFTP](sftp.md) for paths, handles and file 
 The [mount worker](mount.md) serves the native filesystem and handles unmount.
 
 [`StreamMux`](../internal/ssh/stream_mux.go) opens and accepts reliable child
-streams over one existing carrier. Forwarding and mounts use a 512 KiB flow-control window
+streams over one existing carrier. Port forwards use a 512 KiB flow-control window
 per stream, 32 KiB frames, and a 4 MiB receive budget per smux session. The terminal task manager in
 [`internal/tmux`](../internal/tmux/) owns terminal tasks and attachments.
 
@@ -104,8 +104,7 @@ When a remote shell requests access to the origin account, the origin daemon
 checks the request and uses the authorized route. A mount or forward opens an
 independent SSH connection along that route so the resource can outlive the
 shell. Intermediate hosts relay the resource stream. The approved mount binds its
-data handshake to the authorized request, then opens its notification stream on
-the same carrier.
+data handshake to the authorized request before starting SFTP on that carrier.
 If the launch stream closes before startup commit, the daemon cancels
 the resource launch. After commit, the daemon owns the resource even if
 the initiating client loses the reply. Both forward paths preserve UDP

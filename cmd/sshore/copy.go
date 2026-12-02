@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"syscall"
 
-	"github.com/jay-waves/sshore/internal/compression"
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/sys"
@@ -66,7 +65,7 @@ func executeCopyCommand(o copyOptions) (int, error) {
 }
 
 func withRemoteFiles(ctx context.Context, host string, ssh []string, compress bool, run func(*copyfs.Client, string) error) error {
-	codec := compression.FileCodec(compress)
+	codec := files.FileCodec(compress)
 	stream, err := startHostService(ctx, host, ssh, remoteServiceRequest{Operation: "cp-agent", Compression: codec})
 	if err != nil {
 		return err
@@ -82,7 +81,7 @@ func withRemoteFiles(ctx context.Context, host string, ssh []string, compress bo
 	if reply.Compression != codec {
 		return fmt.Errorf("copy agent did not negotiate requested compression %q", codec)
 	}
-	return withCopyClient(ctx, compression.Files(stream, compress), func(client *copyfs.Client) error { return run(client, reply.HomeDirectory) })
+	return withCopyClient(ctx, files.SFTPStream(stream, compress), func(client *copyfs.Client) error { return run(client, reply.HomeDirectory) })
 }
 
 func withCopyClient(ctx context.Context, stream io.ReadWriteCloser, run func(*copyfs.Client) error) error {

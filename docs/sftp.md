@@ -45,6 +45,16 @@ The extension follows the optional fields in the SFTP v6 draft's
 [data response §9.3](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-13#section-9.3)
 and [name response §9.4](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-13#section-9.4).
 
+## Directory watches
+
+When both peers offer `directory-watch@jay-waves.github.io` version 1, a mount can subscribe
+to a directory and optionally drop a previous subscription in the same extended request.
+The server replies with ordinary SFTP status. After a change, it sends a private type-210
+packet with a zero ID and one path string. An empty path invalidates all cached metadata.
+Events share the file stream’s framing and compression. They do not complete requests or
+occupy a request slot while the directory is idle. See the [extension](../sftp/directory_watch.go)
+and [mount cache behavior](mount.md#change-notification-and-teardown).
+
 ## Request scheduling
 
 The library lets a client admit requests before they take a reply slot or the send lock.

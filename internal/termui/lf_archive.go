@@ -10,14 +10,13 @@ import (
 	"strings"
 
 	"github.com/jay-waves/sshore/internal/files"
-	"github.com/jay-waves/sshore/internal/files/archivefs"
-	"github.com/jay-waves/sshore/internal/files/dirlist"
+	"github.com/jay-waves/sshore/internal/files/zipfs"
 )
 
 type lfArchive struct {
 	name        string
 	local       bool
-	index       *archivefs.Archive
+	index       *zipfs.Archive
 	err         error
 	ready       chan struct{}
 	previewDir  string
@@ -43,7 +42,7 @@ func (o LFOptions) displayPath(member string) string {
 	return o.archive.name + "!/" + member
 }
 
-func (a *lfArchive) readDir(ctx context.Context, dir string) ([]dirlist.Entry, error) {
+func (a *lfArchive) readDir(ctx context.Context, dir string) ([]files.DirEntry, error) {
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -83,7 +82,7 @@ func (a *lfArchive) preview(ctx context.Context, name string) error {
 	err = errors.Join(err, f.Close())
 	if err != nil {
 		os.RemoveAll(dir)
-		if errors.Is(err, archivefs.ErrPreviewLimit) {
+		if errors.Is(err, zipfs.ErrPreviewLimit) {
 			if a.local && strings.HasSuffix(strings.ToLower(a.name), ".zip") {
 				fmt.Fprintln(os.Stderr, "File exceeds 128 MiB; opening the original ZIP.")
 				return openLFPath(ctx, a.name)
@@ -104,7 +103,7 @@ func openLFArchive(ctx context.Context, outer LFOptions, name string) (LFOptions
 	a := &lfArchive{name: name, local: outer.LocalFiles, ready: make(chan struct{}), refs: 1}
 	go func() {
 		defer close(a.ready)
-		a.index, a.err = archivefs.Index(life, filepath.Base(name), src, size)
+		a.index, a.err = zipfs.Index(life, filepath.Base(name), src, size)
 	}()
 	a.closeSource = func() {
 		cancel()

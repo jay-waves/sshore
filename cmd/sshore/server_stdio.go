@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/jay-waves/sshore/internal/compression"
+	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/files/mountfs"
 	"github.com/jay-waves/sshore/internal/ports"
@@ -74,13 +74,13 @@ func agentStdio() *stdioPipe {
 
 func serveRemoteCopy(codec string) error {
 	stream := agentStdio()
-	if codec != "" && codec != compression.SnappyFramed {
+	if codec != "" && codec != files.SnappyFramed {
 		return fmt.Errorf("unsupported copy compression %q", codec)
 	}
 	if err := writeMessage(stream, message{Type: "setup_ready", SoftwareVersion: version, Action: "managed", Compression: codec, HomeDirectory: remoteFileHome()}); err != nil {
 		return err
 	}
-	return copyfs.Serve(compression.Files(stream, codec != ""))
+	return copyfs.Serve(files.SFTPStream(stream, codec != ""))
 }
 
 func remoteFileHome() string {

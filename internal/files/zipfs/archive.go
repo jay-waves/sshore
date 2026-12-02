@@ -1,5 +1,5 @@
-// Package archivefs browses ordinary files in read-only archives without extracting a tree.
-package archivefs
+// Package zipfs browses ordinary files in read-only archives without extracting a tree.
+package zipfs
 
 import (
 	"archive/tar"
@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files/dirlist"
+	"github.com/jay-waves/sshore/internal/files"
 )
 
 func format(name string) string {
@@ -37,11 +37,11 @@ type Member struct {
 }
 
 type Archive struct {
-	dirs    map[string][]dirlist.Entry
+	dirs    map[string][]files.DirEntry
 	members map[string]Member
 }
 
-func (a *Archive) ReadDir(dir string) ([]dirlist.Entry, error) {
+func (a *Archive) ReadDir(dir string) ([]files.DirEntry, error) {
 	if entries, ok := a.dirs[dir]; ok {
 		return entries, nil
 	}
@@ -99,7 +99,7 @@ func (a *Archive) add(name string, dir bool, member Member, modified time.Time, 
 			return fmt.Errorf("archive directory index exceeds 250000 entries")
 		}
 		parent, base := splitMember(child)
-		entry := dirlist.Entry{Name: base, IsDir: i != 0 || dir}
+		entry := files.DirEntry{Name: base, IsDir: i != 0 || dir}
 		if i == 0 {
 			entry.ModTime = modified
 		} else {
@@ -128,7 +128,7 @@ func (r contextReaderAt) ReadAt(p []byte, off int64) (int, error) {
 }
 
 func Index(ctx context.Context, name string, source io.ReaderAt, size int64) (*Archive, error) {
-	a := &Archive{dirs: map[string][]dirlist.Entry{".": nil}, members: make(map[string]Member)}
+	a := &Archive{dirs: map[string][]files.DirEntry{".": nil}, members: make(map[string]Member)}
 	implicit := make(map[string]int)
 	r := contextReaderAt{ctx, source}
 	section := func() *io.SectionReader { return io.NewSectionReader(r, 0, size) }

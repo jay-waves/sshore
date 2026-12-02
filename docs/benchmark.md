@@ -37,6 +37,15 @@ Across 42 Linux PTY captures, a 256-byte cutoff saved 2.03% of stream bytes. Rai
 1 KiB saved 0.71%. For program stdout, a Linux command returning 2 MiB of text over a
 20 Mbit/s relay finished in 925 → 710 ms, including login and startup. ZIP took 925 ms either way.
 
+## Mount change notifications
+
+Under 32 concurrent readers on paced Linux loopback TCP, moving directory watches from a
+separate smux stream into SFTP raised subscription p95 from 2.3 to 36.9 ms. An established
+watch delivered a host-side change in 52.1 → 55.0 ms p95, with bulk throughput of
+27.7 → 27.5 MiB/s during that test. Values are medians of three 20-operation runs.
+Subscriptions now queue alongside file requests. Idle watches occupy no request slots.
+See the [mount benchmark](mount.md#benchmarks).
+
 ## Transport choices
 
 - **File encoder.** Across 406 MB of samples on Linux, S2 fast reduced encoder CPU from

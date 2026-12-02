@@ -1,4 +1,4 @@
-package compression
+package files
 
 import (
 	"bytes"
@@ -23,10 +23,10 @@ func (*memoryStream) Close() error { return nil }
 
 func TestFilePacketsFlushAndRestartWithinStandardSnappyFraming(t *testing.T) {
 	wire := new(memoryStream)
-	if Files(wire, false) != wire {
+	if SFTPStream(wire, false) != wire {
 		t.Fatal("plain SFTP changed the carrier")
 	}
-	stream := Files(wire, true).(*fileStream)
+	stream := SFTPStream(wire, true).(*fileStream)
 	standard := snappy.NewReader(wire)
 	incompressible := make([]byte, fileBlock)
 	_, _ = rand.NewChaCha8([32]byte{1}).Read(incompressible)

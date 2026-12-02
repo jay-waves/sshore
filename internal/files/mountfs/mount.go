@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/files"
-	"github.com/jay-waves/sshore/internal/ssh"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
@@ -107,12 +106,7 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 	if err != nil {
 		return err
 	}
-	session, err := ssh.NewStreamMux(endpoint, true)
-	if err != nil {
-		_ = endpoint.Close()
-		return err
-	}
-	closeTransport := sync.OnceFunc(func() { _ = session.Close() })
+	closeTransport := sync.OnceFunc(func() { _ = endpoint.Close() })
 	stopTransport := context.AfterFunc(ctx, closeTransport)
 	defer stopTransport()
 	disconnect := func(reason error) {
@@ -142,6 +136,8 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 			if stopStats != nil {
 				stopStats()
 			}
+		}
+		if backend != nil {
 			backend.notifications.Close()
 		}
 		if client != nil {
@@ -149,15 +145,11 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 		}
 		sftpWorkers.Wait()
 	}()
-	data, ready, err := OpenData(session, o.Version, o.Approval, o.PeerMetadata, o.Compress)
+	data, ready, err := OpenData(endpoint, o.Version, o.Approval, o.PeerMetadata, o.Compress)
 	if err != nil {
 		return fmt.Errorf("mount agent handshake: %w", err)
 	}
 	account = ready.Account
-	var events *mountStream
-	if watch, err := session.OpenStream(); err == nil {
-		events = newMountStream(watch)
-	}
 	ftp := files.NewSFTPWire(data, o.ReportStats != nil)
 	if o.IOTimeout > 0 {
 		sftpWorkers.Go(func() {
@@ -170,7 +162,9 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 			}
 		})
 	}
-	client, err = openMountClient(ctx, ftp, o.IOTimeout)
+	backend = &backendFS{readOnly: o.ReadOnly}
+	backend.notifications = newFTPNotifications(&backend.cache, o.NotificationsUnavailable)
+	client, err = openMountClient(ctx, ftp, o.IOTimeout, sftp.WithDirectoryChanges(backend.notifications.changed))
 	if err != nil {
 		if cause := context.Cause(ctx); cause != nil {
 			return cause
@@ -184,7 +178,7 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 		}
 		cancel(fmt.Errorf("SFTP disconnected: %w", err))
 	})
-	backend = &backendFS{client: client, readOnly: o.ReadOnly}
+	backend.client = client
 	remote, err := files.ExpandRemoteHome(o.Remote, ready.HomeDirectory)
 	if err != nil {
 		return err
@@ -197,7 +191,7 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 	if o.History != nil && account != "" {
 		history = o.History(account, root, nil)
 	}
-	backend.notifications = startFTPNotifications(events, &backend.cache, o.NotificationsUnavailable)
+	backend.notifications.start(ctx, client)
 	backend.notifications.enqueue(backend.root)
 	if o.ReportStats != nil {
 		backend.metrics = &ftpCallbackMetrics{}

@@ -17,12 +17,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/compression"
 	transportio "github.com/jay-waves/sshore/internal/ssh"
+	"github.com/jay-waves/sshore/internal/term"
 	"github.com/jay-waves/sshore/internal/termui"
 	"github.com/jay-waves/sshore/internal/tmux"
 	bolt "go.etcd.io/bbolt"
-	"golang.org/x/term"
+	xterm "golang.org/x/term"
 )
 
 // The reader remains with the lease stream when a handshake switches to raw I/O.
@@ -129,7 +129,7 @@ func openTerminalEndpoint(ctx context.Context, o options) (stream net.Conn, toke
 	}()
 	var codec string
 	if !o.local && !o.noCompress {
-		codec = compression.OutputCodec
+		codec = term.OutputCodec
 	}
 	reply, err := exchangeRouteRequest(stream, message{Type: "terminal_open", Compression: codec})
 	if err != nil {
@@ -145,7 +145,7 @@ func openTerminalEndpoint(ctx context.Context, o options) (stream net.Conn, toke
 		return stream, "", fmt.Errorf("terminal did not negotiate requested compression %q", codec)
 	}
 	if codec != "" {
-		stream = decodedTerminal{Conn: stream, output: compression.NewOutputReader(stream)}
+		stream = decodedTerminal{Conn: stream, output: term.NewOutputReader(stream)}
 	}
 	return stream, reply.Token, nil
 }
@@ -667,7 +667,7 @@ func (h *clientHandoff) prepareSwitch(sourceIdentity, token string) (*sessionSwi
 
 func handoffLocalClient(o options) (bool, error) {
 	identity := os.Getenv("SSHORE_LOCAL_SESSION")
-	if identity == "" || (o.command != "sh" && o.command != "attach") || !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
+	if identity == "" || (o.command != "sh" && o.command != "attach") || !xterm.IsTerminal(int(os.Stdin.Fd())) || !xterm.IsTerminal(int(os.Stdout.Fd())) {
 		return false, nil
 	}
 	cwd, err := os.Getwd()

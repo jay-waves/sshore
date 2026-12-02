@@ -1,5 +1,4 @@
-// Package dirlist describes file listings shared by local and remote browsers.
-package dirlist
+package files
 
 import (
 	"io/fs"
@@ -7,29 +6,29 @@ import (
 	"time"
 )
 
-type Entry struct {
+type DirEntry struct {
 	Name    string
 	IsDir   bool
 	ModTime time.Time `json:",omitzero"`
 }
 
-func FromDirEntries(entries []fs.DirEntry, err error) ([]Entry, error) {
+func FromDirEntries(entries []fs.DirEntry, err error) ([]DirEntry, error) {
 	return fromDirEntries(entries, err, false)
 }
 
-func WithModTimes(entries []fs.DirEntry, err error) ([]Entry, error) {
+func DirEntriesWithModTimes(entries []fs.DirEntry, err error) ([]DirEntry, error) {
 	return fromDirEntries(entries, err, true)
 }
 
-func fromDirEntries(entries []fs.DirEntry, err error, times bool) ([]Entry, error) {
+func fromDirEntries(entries []fs.DirEntry, err error, times bool) ([]DirEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	list := make([]Entry, 0, len(entries))
+	list := make([]DirEntry, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
 		if name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00") {
-			item := Entry{Name: name, IsDir: entry.IsDir()}
+			item := DirEntry{Name: name, IsDir: entry.IsDir()}
 			if times {
 				if info, e := entry.Info(); e == nil {
 					item.ModTime = info.ModTime()

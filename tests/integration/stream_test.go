@@ -38,16 +38,14 @@ func TestRejectedMountClosesDataStream(t *testing.T) {
 		{"agent omits requested compression", true, `{"type":"mount_ready","software_version":"1.0.0"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, server := streamPair(t)
+			client, stream := net.Pipe()
+			defer client.Close()
+			defer stream.Close()
 			result := make(chan error, 1)
 			go func() {
 				_, _, err := mountfs.OpenData(client, "1.0.0", nil, nil, tc.compress)
 				result <- err
 			}()
-			stream, err := server.AcceptStream()
-			if err != nil {
-				t.Fatal(err)
-			}
 			stream.SetDeadline(time.Now().Add(5 * time.Second))
 			if _, err := ssh.ReadControlFrame(stream, 65536); err != nil {
 				t.Fatal(err)

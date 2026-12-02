@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/jay-waves/sshore/internal/compression"
+	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/termui"
 )
@@ -160,7 +160,7 @@ func executeApprovedFile(ctx context.Context, open func(operation, string, int64
 		if upload {
 			source, target = file.source, "/"
 		}
-		return withCopyClient(ctx, compression.Files(stream, !remote.NoCompress), func(client *copyfs.Client) error {
+		return withCopyClient(ctx, files.SFTPStream(stream, !remote.NoCompress), func(client *copyfs.Client) error {
 			options := copyOptions{upload: upload, sources: []copyEndpoint{{path: source}}, target: copyEndpoint{path: target}}
 			return executeRecursiveCopy(ctx, client, options, !upload)
 		})
@@ -184,7 +184,7 @@ func executeApprovedFile(ctx context.Context, open func(operation, string, int64
 	if err != nil {
 		return err
 	}
-	err = withCopyClient(ctx, compression.Files(stream, !remote.NoCompress), func(client *copyfs.Client) error {
+	err = withCopyClient(ctx, files.SFTPStream(stream, !remote.NoCompress), func(client *copyfs.Client) error {
 		return file.transfer(ctx, client, name)
 	})
 	if err != nil {

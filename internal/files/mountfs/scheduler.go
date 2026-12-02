@@ -27,15 +27,16 @@ var mountRequestWindows = [...]int{
 var errMountRequestQueueTimeout = errors.New("SFTP request timed out waiting for a send slot")
 
 // OpenClient applies the mount's packet guard, request scheduler and SFTP options.
-func OpenClient(ctx context.Context, stream io.ReadWriteCloser, queueTimeout time.Duration) (*sftp.Client, error) {
-	return openMountClient(ctx, files.NewSFTPWire(stream, false), queueTimeout)
+func OpenClient(ctx context.Context, stream io.ReadWriteCloser, queueTimeout time.Duration, opts ...sftp.ClientOption) (*sftp.Client, error) {
+	return openMountClient(ctx, files.NewSFTPWire(stream, false), queueTimeout, opts...)
 }
 
-func openMountClient(ctx context.Context, wire io.ReadWriteCloser, timeout time.Duration) (*sftp.Client, error) {
+func openMountClient(ctx context.Context, wire io.ReadWriteCloser, timeout time.Duration, opts ...sftp.ClientOption) (*sftp.Client, error) {
 	scheduler := &mountRequestScheduler{ctx: ctx, timeout: timeout}
-	return sftp.NewClientPipe(ctx, wire, wire, sftp.WithMaxDataLength(files.SFTPDataLength),
+	opts = append(opts, sftp.WithMaxDataLength(files.SFTPDataLength),
 		sftp.WithEndMarkers(),
 		sftp.WithDispatchAdmission(scheduler.admit))
+	return sftp.NewClientPipe(ctx, wire, wire, opts...)
 }
 
 type mountRequestScheduler struct {

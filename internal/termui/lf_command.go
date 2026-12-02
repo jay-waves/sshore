@@ -8,7 +8,6 @@ import (
 
 	"github.com/chzyer/readline"
 	"github.com/jay-waves/sshore/internal/files"
-	"github.com/jay-waves/sshore/internal/files/dirlist"
 	"github.com/jay-waves/sshore/internal/shell"
 )
 
@@ -67,7 +66,7 @@ func lfCommand(o LFOptions, dir, line string) (focus, notice string, err error) 
 // Cycle whole names from the active pane. Replacing the argument lets Tab add
 // quotes around a name with spaces even when the user started typing unquoted.
 type lfNameCompletion struct {
-	entries []dirlist.Entry
+	entries []files.DirEntry
 	pathCompletion
 }
 

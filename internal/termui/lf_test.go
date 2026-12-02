@@ -11,12 +11,12 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/jay-waves/sshore/internal/files/dirlist"
+	"github.com/jay-waves/sshore/internal/files"
 )
 
 func TestLFShowsHostBeforePathAndHighlightsCurrentEntry(t *testing.T) {
 	var out strings.Builder
-	panes := [3]lfPane{{}, {entries: []dirlist.Entry{{Name: "src", IsDir: true}}}, {}}
+	panes := [3]lfPane{{}, {entries: []files.DirEntry{{Name: "src", IsDir: true}}}, {}}
 	var display lfScreen
 	if err := display.draw(&out, LFOptions{Host: "work", Title: "Open"}, "/project", panes, -1, 0, 14, 5, nil, true); err != nil {
 		t.Fatal(err)
@@ -37,7 +37,7 @@ func TestLFRepaintsOnlyChangedRowsWithinTheViewport(t *testing.T) {
 	var out strings.Builder
 	var panes [3]lfPane
 	for _, name := range []string{"a", "b", "c", "d", "e", "f"} {
-		panes[1].entries = append(panes[1].entries, dirlist.Entry{Name: name})
+		panes[1].entries = append(panes[1].entries, files.DirEntry{Name: name})
 	}
 	draw := func(selected int) string {
 		t.Helper()
@@ -69,15 +69,15 @@ func TestLFReusesPreviewWhenEnteringAndReturning(t *testing.T) {
 	_, err := PickLF(ctx, LFOptions{
 		Dir: "/root", Title: "Pick", Input: input,
 		Join: func(a, b string) string { return path.Join(a, b) }, Parent: path.Dir,
-		ReadDir: func(_ context.Context, dir string) ([]dirlist.Entry, error) {
+		ReadDir: func(_ context.Context, dir string) ([]files.DirEntry, error) {
 			mu.Lock()
 			counts[dir]++
 			mu.Unlock()
 			switch dir {
 			case "/root":
-				return []dirlist.Entry{{Name: "child", IsDir: true}}, nil
+				return []files.DirEntry{{Name: "child", IsDir: true}}, nil
 			case "/root/child":
-				return []dirlist.Entry{{Name: "preview-file"}}, nil
+				return []files.DirEntry{{Name: "preview-file"}}, nil
 			}
 			return nil, nil
 		},
@@ -138,9 +138,9 @@ func TestLFOpenUsesDirectoryFirstOrdering(t *testing.T) {
 		}),
 		Join:   func(dir, name string) string { return path.Join(dir, name) },
 		Parent: path.Dir,
-		ReadDir: func(_ context.Context, dir string) ([]dirlist.Entry, error) {
+		ReadDir: func(_ context.Context, dir string) ([]files.DirEntry, error) {
 			if dir == "/" {
-				return []dirlist.Entry{{Name: "z"}, {Name: "folder", IsDir: true}, {Name: "a"}}, nil
+				return []files.DirEntry{{Name: "z"}, {Name: "folder", IsDir: true}, {Name: "a"}}, nil
 			}
 			return nil, nil
 		},
@@ -168,11 +168,11 @@ func TestLFLoadsCurrentAndParentTogether(t *testing.T) {
 			Dir: "/start", Input: input, Output: io.Discard,
 			Join:   func(dir, name string) string { return path.Join(dir, name) },
 			Parent: path.Dir,
-			ReadDir: func(_ context.Context, dir string) ([]dirlist.Entry, error) {
+			ReadDir: func(_ context.Context, dir string) ([]files.DirEntry, error) {
 				singles <- dir
 				return nil, nil
 			},
-			ReadPair: func(_ context.Context, current, parent string) ([]dirlist.Entry, error, []dirlist.Entry, error) {
+			ReadPair: func(_ context.Context, current, parent string) ([]files.DirEntry, error, []files.DirEntry, error) {
 				calls <- [2]string{current, parent}
 				return nil, nil, nil, nil
 			},
@@ -212,7 +212,7 @@ func TestLFCancelDoesNotChooseAFolder(t *testing.T) {
 				Dir: "/", Directory: true, Input: input, Output: io.Discard,
 				Join:   func(dir, name string) string { return path.Join(dir, name) },
 				Parent: path.Dir,
-				ReadDir: func(ctx context.Context, _ string) ([]dirlist.Entry, error) {
+				ReadDir: func(ctx context.Context, _ string) ([]files.DirEntry, error) {
 					input <- KeyInput{Data: []byte(key.bytes)}
 					<-ctx.Done()
 					close(stopped)
@@ -240,9 +240,9 @@ func TestLFArrowsReturnFocusToTheDirectoryJustLeft(t *testing.T) {
 		Dir: "/", Title: "Pick", Directory: true, Input: input,
 		Join:   func(dir, name string) string { return path.Join(dir, name) },
 		Parent: path.Dir,
-		ReadDir: func(_ context.Context, dir string) ([]dirlist.Entry, error) {
+		ReadDir: func(_ context.Context, dir string) ([]files.DirEntry, error) {
 			if dir == "/" {
-				return []dirlist.Entry{{Name: "first", IsDir: true}, {Name: "second", IsDir: true}}, nil
+				return []files.DirEntry{{Name: "first", IsDir: true}, {Name: "second", IsDir: true}}, nil
 			}
 			return nil, nil
 		},
@@ -277,8 +277,8 @@ func TestLFJumpsToTopAndBottom(t *testing.T) {
 	selected, err := PickLF(ctx, LFOptions{
 		Dir: "/", Directory: true, Input: input,
 		Join: func(dir, name string) string { return path.Join(dir, name) }, Parent: path.Dir,
-		ReadDir: func(context.Context, string) ([]dirlist.Entry, error) {
-			return []dirlist.Entry{{Name: "first", IsDir: true}, {Name: "last", IsDir: true}}, nil
+		ReadDir: func(context.Context, string) ([]files.DirEntry, error) {
+			return []files.DirEntry{{Name: "first", IsDir: true}, {Name: "last", IsDir: true}}, nil
 		},
 		Output: lfTestOutput(func(frame string) {
 			switch {
@@ -311,10 +311,10 @@ func TestLFSearchRepeatsInOriginalDirection(t *testing.T) {
 	selected, err := PickLF(ctx, LFOptions{
 		Dir: "/", Input: input,
 		Join: func(dir, name string) string { return path.Join(dir, name) }, Parent: path.Dir,
-		ReadDir: func(context.Context, string) ([]dirlist.Entry, error) {
-			var entries []dirlist.Entry
+		ReadDir: func(context.Context, string) ([]files.DirEntry, error) {
+			var entries []files.DirEntry
 			for _, name := range names {
-				entries = append(entries, dirlist.Entry{Name: name})
+				entries = append(entries, files.DirEntry{Name: name})
 			}
 			return entries, nil
 		},
@@ -338,8 +338,8 @@ func TestLFPasteStaysSearchText(t *testing.T) {
 	selected, err := PickLF(ctx, LFOptions{
 		Dir: "/", Input: input,
 		Join: func(dir, name string) string { return path.Join(dir, name) }, Parent: path.Dir,
-		ReadDir: func(context.Context, string) ([]dirlist.Entry, error) {
-			return []dirlist.Entry{{Name: "a"}, {Name: "报告.txt"}}, nil
+		ReadDir: func(context.Context, string) ([]files.DirEntry, error) {
+			return []files.DirEntry{{Name: "a"}, {Name: "报告.txt"}}, nil
 		},
 		Output: lfTestOutput(func(frame string) {
 			switch {
@@ -365,8 +365,8 @@ func TestLFPasteStaysSearchText(t *testing.T) {
 func TestLFBrowseMarkKeepsFilenameColumn(t *testing.T) {
 	session := &browseSession{paired: true, hosts: [2]string{"here", "remote"}, side: 1}
 	options := LFOptions{Host: "remote", browse: session, Join: func(d, n string) string { return path.Join(d, n) }}
-	entry := dirlist.Entry{Name: "report"}
-	panes := [3]lfPane{{}, {entries: []dirlist.Entry{entry}}, {}}
+	entry := files.DirEntry{Name: "report"}
+	panes := [3]lfPane{{}, {entries: []files.DirEntry{entry}}, {}}
 	for _, width := range []int{12, 80} {
 		var display lfScreen
 		draw := func() string {

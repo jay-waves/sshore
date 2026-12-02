@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files/archivefs"
+	"github.com/jay-waves/sshore/internal/files/zipfs"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
 )
 
@@ -85,7 +85,7 @@ func TestLFRemoteArchiveCopy(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer file.Close()
-			index, err := archivefs.Index(ctx, tc.name, file, size)
+			index, err := zipfs.Index(ctx, tc.name, file, size)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -69,7 +69,7 @@ jobs:
         run: choco install winfsp --yes --no-progress
       - name: Windows CLI, installer, ConPTY and mount integration
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: go run ./scripts go test -tags=integration -count=1 -timeout=90s -run '^Test(CLI|WindowsConPTY|WindowsInventoryReadPreservesDatabasePermissions|WindowsLaunchReview|WindowsInstallWaitsForExecutable|WindowsMount|WindowsMountFileOperations|MountRealPathStat|MountRemovesFilesAndEmptyDirectories|ApprovedReadOnlyMountRejectsServerMutation|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication|DirectCopyKeepsFileOpenWhileListing|LFRename|CopyOpenWithStat)$' -v ./tests/integration
+        run: go run ./scripts go test -tags=integration -count=1 -timeout=90s -run '^Test(CLI|WindowsConPTY|WindowsInventoryReadPreservesDatabasePermissions|WindowsLaunchReview|WindowsInstallWaitsForExecutable|WindowsMount|WindowsMountFileOperations|MountDirectoryWatch|MountRealPathStat|MountRemovesFilesAndEmptyDirectories|ApprovedReadOnlyMountRejectsServerMutation|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication|DirectCopyKeepsFileOpenWhileListing|LFRename|CopyOpenWithStat)$' -v ./tests/integration
       - name: Configure Windows OpenSSH fixture
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         id: windows-sshd

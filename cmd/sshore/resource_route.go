@@ -8,13 +8,13 @@ import (
 	"os"
 	"slices"
 
-	"github.com/jay-waves/sshore/internal/compression"
+	"github.com/jay-waves/sshore/internal/files"
 )
 
 func approvedResourceRequest(session string, pid int, id string, op operation) message {
 	request := message{Type: "route_resource", Name: session, PID: pid, ApprovalID: id, Operations: []operation{op}}
 	if op.Kind == "upload" || op.Kind == "download" {
-		request.Compression = compression.FileCodec(!op.NoCompress)
+		request.Compression = files.FileCodec(!op.NoCompress)
 	}
 	return request
 }

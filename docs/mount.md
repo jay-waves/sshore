@@ -12,7 +12,7 @@
   Capacity reports, notifications and atomic replacement depend on the provider.
   See [SFTP path handling](sftp.md#paths).
 - Direct and approved mounts negotiate [SFTP compression](network.md#transparent-compression)
-  on the data stream during startup. The watch stream carries notifications separately.
+  during startup. File operations and change notifications share that stream.
 - Mounts run in the background. The account daemon owns the task, and one isolated worker
   owns the SSH connection and native mount.
   The credential broker handles SSH prompts. The worker reports readiness and
@@ -97,10 +97,9 @@ Run on Windows or Linux with the repository's Go toolchain:
 go run ./scripts go test ./tests/benchmarks -run '^$' -bench '^BenchmarkMountResponsiveness$' -benchtime=20x
 ```
 
-The benchmark uses the real SFTP client and mount agent through `StreamMux` on
-a local TCP connection. Thirty-two workers issue 128 KiB reads while the
-foreground lists a directory, opens and reads a short file, or waits for a
-directory watch acknowledgment on the second stream. The carrier pauses for
+The benchmark runs the SFTP client and mount agent over local TCP. Thirty-two workers issue
+128 KiB reads while the foreground lists a directory, reads a short file, registers a watch,
+or waits for notification of a host-side change. The carrier pauses for
 2 ms per 64 KiB of bulk frames to keep the connection busy. Both modes use the
 same carrier. The shared request window provides the unscheduled baseline and
 the reserved request windows use the mount scheduler. The output reports
@@ -122,9 +121,9 @@ go run ./scripts go test ./tests/benchmarks -run '^$' -bench '^BenchmarkMountWir
 
 ## Change notification and teardown
 
-- The remote agent watches requested directories on the notification stream and
+- The remote agent negotiates [directory watches](sftp.md#directory-watches) and
   coalesces changes. Notifications invalidate cached paths and metadata. If
-  notifications are unavailable or the stream fails, the next lookup after cache
+  the extension or a directory watch is unavailable, the next lookup after cache
   expiry fetches fresh data.
 - Local mutations invalidate affected paths and parent listings. A rename
   includes both endpoints. Aliases and existing open snapshots can retain
@@ -138,7 +137,7 @@ go run ./scripts go test ./tests/benchmarks -run '^$' -bench '^BenchmarkMountWir
   An active mount attempts graceful unmount before disconnecting, even if it is busy.
 
 See [notification client](../internal/files/mountfs/notify.go),
-[remote watcher](../internal/files/mountfs/agent.go)
+[remote watcher](../internal/files/mountfs/watch_host.go)
 and [OpenSSH mount examples](../tests/integration/openssh_linux_test.go).
 
 When changing startup, verify that an abandoned worker releases its connection and any

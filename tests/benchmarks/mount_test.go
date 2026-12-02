@@ -4,8 +4,8 @@ package benchmarks
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
-	"encoding/json"
 	"io"
 	"net"
 	"os"
@@ -19,7 +19,6 @@ import (
 
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/mountfs"
-	"github.com/jay-waves/sshore/internal/ssh"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
@@ -80,7 +79,7 @@ func BenchmarkMountResponsiveness(b *testing.B) {
 		if scheduled {
 			mode = "reserved-windows"
 		}
-		for _, operation := range []string{"readdir", "open-small-read", "watch-ack"} {
+		for _, operation := range []string{"readdir", "open-small-read", "watch-ack", "watch-change"} {
 			b.Run(mode+"/"+operation, func(b *testing.B) {
 				benchmarkMountDuringDownload(b, scheduled, operation)
 			})
@@ -119,35 +118,28 @@ func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string
 		defer peer.Close()
 		_ = mountfs.Serve(carrier, "0.0.0", "benchmark", "", nil, nil)
 	}()
-	mux, err := ssh.NewStreamMux(conn, true)
+	data, _, err := mountfs.OpenData(conn, "0.0.0", nil, nil, false)
 	if err != nil {
 		b.Fatal(err)
 	}
-	defer mux.Close()
-	data, _, err := mountfs.OpenData(mux, "0.0.0", nil, nil, false)
-	if err != nil {
-		b.Fatal(err)
-	}
-	watch, err := mux.OpenStream()
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer watch.Close()
-	watchRequest := struct {
-		Type      string `json:"type"`
-		Directory string `json:"directory"`
-	}{Type: "watch", Directory: root}
+	watchDir := root
 	if !strings.HasPrefix(root, "/") {
-		watchRequest.Directory = "/" + root
+		watchDir = "/" + root
 	}
-	watchEncoder, watchDecoder := json.NewEncoder(watch), json.NewDecoder(watch)
+	changed := make(chan string, 1)
+	watch := sftp.WithDirectoryChanges(func(dir string) {
+		select {
+		case changed <- dir:
+		default:
+		}
+	})
 	var client *sftp.Client
 	if scheduled {
-		client, err = mountfs.OpenClient(b.Context(), data, 0)
+		client, err = mountfs.OpenClient(b.Context(), data, 0, watch)
 	} else {
 		wire := files.NewSFTPWire(data, false)
 		client, err = sftp.NewClientPipe(b.Context(), wire, wire,
-			sftp.WithMaxDataLength(files.SFTPDataLength), sftp.WithEndMarkers())
+			sftp.WithMaxDataLength(files.SFTPDataLength), sftp.WithEndMarkers(), watch)
 	}
 	if err != nil {
 		b.Fatal(err)
@@ -159,6 +151,11 @@ func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string
 	}
 	defer bulk.Close()
 
+	if operation == "watch-change" {
+		if err := client.WatchDirectory(b.Context(), watchDir, ""); err != nil {
+			b.Fatal(err)
+		}
+	}
 	var readers sync.WaitGroup
 	stop := make(chan struct{})
 	defer func() { close(stop); readers.Wait() }()
@@ -207,19 +204,24 @@ func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string
 			if readErr != nil || closeErr != nil || string(buf[:]) != "short document" {
 				b.Fatalf("read small file: %q, %v, %v", buf, readErr, closeErr)
 			}
+		case "watch-change":
+			if err := os.Chtimes(root+"/small", started, started); err != nil {
+				b.Fatal(err)
+			}
+			select {
+			case dir := <-changed:
+				if dir != watchDir {
+					b.Fatalf("unexpected changed directory %q", dir)
+				}
+			case <-time.After(5 * time.Second):
+				b.Fatal("directory change timed out")
+			}
 		case "watch-ack":
-			var ack struct {
-				Type  string `json:"type"`
-				Error string `json:"error"`
-			}
-			if err := watch.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			ctx, cancel := context.WithTimeout(b.Context(), 3*time.Second)
+			err := client.WatchDirectory(ctx, watchDir, "")
+			cancel()
+			if err != nil {
 				b.Fatal(err)
-			}
-			if err := watchEncoder.Encode(watchRequest); err != nil {
-				b.Fatal(err)
-			}
-			if err := watchDecoder.Decode(&ack); err != nil || ack.Type != "watch_ack" || ack.Error != "" {
-				b.Fatalf("watch reply %+v, %v", ack, err)
 			}
 		}
 		latencies = append(latencies, time.Since(started))

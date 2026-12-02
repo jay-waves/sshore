@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/compression"
+	"github.com/jay-waves/sshore/internal/term"
 	"github.com/jay-waves/sshore/internal/tmux"
 )
 
@@ -42,7 +42,7 @@ func (t *pendingTerminal) Close() error {
 
 // Pair the SSH or loopback data channel with one authenticated attach request.
 func (s *shellTask) offerTerminal(conn net.Conn, codec string) error {
-	if codec != "" && codec != compression.OutputCodec {
+	if codec != "" && codec != term.OutputCodec {
 		return fmt.Errorf("unsupported terminal compression %q", codec)
 	}
 	state := s.session.Snapshot()
@@ -51,7 +51,7 @@ func (s *shellTask) offerTerminal(conn net.Conn, codec string) error {
 	}
 	terminal := &pendingTerminal{Conn: conn, output: conn, done: make(chan struct{})}
 	if codec != "" {
-		terminal.output = compression.NewOutputWriter(conn)
+		terminal.output = term.NewOutputWriter(conn)
 	}
 	defer terminal.Close()
 	token := rand.Text()

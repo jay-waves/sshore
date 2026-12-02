@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jay-waves/sshore/internal/files/dirlist"
+	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/termui"
 )
 
@@ -49,7 +49,7 @@ func startConsoleFilePicker(ctx context.Context, directory, host string, attache
 		if windows {
 			directory = strings.ReplaceAll(directory, "\\", "/")
 		}
-		options = pairedFileSelection(directory, "Open shell", host, true, func(ctx context.Context, dir, parent string) ([]dirlist.Entry, error, []dirlist.Entry, error) {
+		options = pairedFileSelection(directory, "Open shell", host, true, func(ctx context.Context, dir, parent string) ([]files.DirEntry, error, []files.DirEntry, error) {
 			request := consoleFileRequest{ctx: ctx, dir: dir, parent: parent, reply: make(chan message, 1)}
 			emit(clientEvent{filePicker: picker, fileRequest: &request})
 			select {

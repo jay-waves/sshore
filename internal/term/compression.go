@@ -1,4 +1,4 @@
-package compression
+package term
 
 import (
 	"bufio"
@@ -16,10 +16,11 @@ import (
 const OutputCodec = "snappy-output-v1"
 
 const (
-	outputBlock = 8192 // the native terminal pump's read size
-	escape      = 0xff
-	headerSize  = 4
-	minSaving   = 8
+	minBlock     = 256
+	outputBlock  = 8192 // the native terminal pump's read size
+	outputEscape = 0xff
+	headerSize   = 4
+	minSaving    = 8
 )
 
 type outputWriter struct {
@@ -48,14 +49,14 @@ func (w *outputWriter) Write(p []byte) (int, error) {
 }
 
 func (w *outputWriter) record(p []byte) []byte {
-	if len(p) < minBlock && bytes.IndexByte(p, escape) < 0 {
+	if len(p) < minBlock && bytes.IndexByte(p, outputEscape) < 0 {
 		return p
 	}
 	if w.scratch == nil {
 		w.scratch = make([]byte, headerSize+s2.MaxEncodedLen(outputBlock))
 	}
 	frame := w.scratch
-	frame[0] = escape
+	frame[0] = outputEscape
 	if len(p) >= minBlock {
 		enc := s2.EncodeSnappy(frame[headerSize:], p)
 		if headerSize+len(enc)+minSaving <= len(p) {
@@ -63,7 +64,7 @@ func (w *outputWriter) record(p []byte) []byte {
 			binary.BigEndian.PutUint16(frame[2:], uint16(len(enc)))
 			return frame[:headerSize+len(enc)]
 		}
-		if bytes.IndexByte(p, escape) < 0 {
+		if bytes.IndexByte(p, outputEscape) < 0 {
 			return p
 		}
 	}
@@ -96,11 +97,11 @@ func (r *outputReader) Read(p []byte) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if first[0] == escape {
+	if first[0] == outputEscape {
 		return r.readRecord(p)
 	}
 	b, _ := r.r.Peek(min(len(p), r.r.Buffered()))
-	if i := bytes.IndexByte(b, escape); i >= 0 {
+	if i := bytes.IndexByte(b, outputEscape); i >= 0 {
 		b = b[:i]
 	}
 	return r.r.Read(p[:len(b)])

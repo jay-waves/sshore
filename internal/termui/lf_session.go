@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jay-waves/sshore/internal/files/archivefs"
-	"github.com/jay-waves/sshore/internal/files/dirlist"
+	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/files/zipfs"
 )
 
 // BrowseItem paths are native to their side. Archive members use slash paths.
@@ -17,7 +17,7 @@ type BrowseItem struct {
 	Side    int
 	Path    string
 	archive string
-	Member  *archivefs.Member
+	Member  *zipfs.Member
 	owner   *lfArchive
 	IsDir   bool
 	Size    int64
@@ -45,7 +45,7 @@ type browseSession struct {
 	dir, focus string
 }
 
-func (b *browseSession) item(o LFOptions, dir string, e dirlist.Entry) BrowseItem {
+func (b *browseSession) item(o LFOptions, dir string, e files.DirEntry) BrowseItem {
 	item := BrowseItem{Side: b.side, Path: o.Join(dir, e.Name), IsDir: e.IsDir}
 	if o.archive != nil {
 		item.archive = o.archive.name
@@ -57,7 +57,7 @@ func (b *browseSession) find(item BrowseItem) int {
 		return i.Side == item.Side && i.Path == item.Path && i.archive == item.archive
 	})
 }
-func (b *browseSession) marked(o LFOptions, dir string, e dirlist.Entry) bool {
+func (b *browseSession) marked(o LFOptions, dir string, e files.DirEntry) bool {
 	return len(b.items) > 0 && b.find(b.item(o, dir, e)) >= 0
 }
 func (b *browseSession) clearMarks() {
@@ -96,7 +96,7 @@ func (b *browseSession) oneMountDir() bool {
 	return b.paired && len(b.items) == 1 && b.items[0].IsDir
 }
 
-func (b *browseSession) key(key rune, o LFOptions, dir string, e dirlist.Entry) (bool, error) {
+func (b *browseSession) key(key rune, o LFOptions, dir string, e files.DirEntry) (bool, error) {
 	item := b.item(o, dir, e)
 	switch key {
 	case ' ':

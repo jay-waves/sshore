@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/compression"
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/tmux"
@@ -107,7 +106,7 @@ func (s *shellTask) requestApproval(c net.Conn, m message) error {
 // The authenticated file endpoint serves one operation after its approval check.
 func approvedRemoteTransfer(st net.Conn, m message) error {
 	op := m.Operations[0]
-	if m.Compression != "" && (op.NoCompress || m.Compression != compression.SnappyFramed) {
+	if m.Compression != "" && (op.NoCompress || m.Compression != files.SnappyFramed) {
 		return fmt.Errorf("unsupported approved copy compression %q", m.Compression)
 	}
 	nativePath, err := localfs.DecodePath(op.Path)
@@ -163,7 +162,7 @@ func serveApprovedCopy(st net.Conn, backend *copyfs.Server, codec string) error 
 	if err := writeMessage(st, message{Type: "resource_ready", SoftwareVersion: version, Compression: codec}); err != nil {
 		return err
 	}
-	_ = backend.Serve(compression.Files(st, codec != ""))
+	_ = backend.Serve(files.SFTPStream(st, codec != ""))
 	return nil
 }
 
