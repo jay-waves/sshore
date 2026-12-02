@@ -62,7 +62,8 @@ Start with these scenarios when reviewing a design change:
   local ConPTY, and remote shell creation, detach, reattach, exit, and
   kill through Windows OpenSSH under a separate account.
   A native client also uploads and reads back a binary file and verifies overwrite refusal.
-- On Windows with WinFsp installed, run
+- Windows CI installs WinFsp and exercises drive and directory mounts. To repeat this on a
+  Windows machine with WinFsp installed, run
   `go run ./scripts go test -tags integration -run '^TestWindowsMount$' ./tests/integration`
   to check native drive and directory mounts against a local SFTP fixture.
 

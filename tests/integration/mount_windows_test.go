@@ -55,7 +55,7 @@ func TestWindowsMountFileOperations(t *testing.T) {
 
 func TestWindowsMount(t *testing.T) {
 	if err := mountfs.CheckPlatform(); err != nil {
-		t.Skipf("requires WinFsp: %v", err)
+		t.Fatalf("requires WinFsp: %v", err)
 	}
 
 	t.Run("concurrent mounts of the same directory get numbered shares and release their drives", func(t *testing.T) {
