@@ -115,7 +115,7 @@ Mounts use FUSE on Linux, [WinFsp](https://winfsp.dev/) on Windows, or
 [macFUSE](https://macfuse.github.io/) on experimental macOS builds. Windows
 hosts serve NTFS and ReFS directories. Use `sshore kill ID` to unmount.
 
-## Forward a port
+## Forward and list ports
 
 ```sh
 sshore forward pi:3000 :8080       # Reach the remote service on local port 8080
@@ -126,10 +126,11 @@ sshore fwd 100 200 3000 ::          # Request matching client ports in one batch
 
 Approve requests for `::` on the client.
 
-## Browse files and list ports
+Run `sshore lp [HOST]` to print a table of TCP and UDP listeners on that machine.
+
+## Browse files
 
 Run `sshore lf [HOST]` to browse files. Press `q` to quit.
-Run `sshore lp [HOST]` to print a table of TCP and UDP listeners on that machine.
 
 ## Help and troubleshooting
 
