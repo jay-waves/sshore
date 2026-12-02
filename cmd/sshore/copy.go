@@ -31,8 +31,14 @@ func executeCopyCommand(o copyOptions) (int, error) {
 	} else if o.target.path, err = sys.ExpandHome(o.target.path); err != nil {
 		return 1, err
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
+	ctx := context.Background()
+	// A blocking stdin read can outlive cancellation. On a stream upload,
+	// SIGINT exits the process and the receiver discards the partial file.
+	if !o.sources[0].stream {
+		var cancel context.CancelFunc
+		ctx, cancel = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+	}
 	err = withRemoteFiles(ctx, o.host, o.ssh, "cp-agent", func(client *copyfs.Client, setup message) error {
 		remoteHome := setup.HomeDirectory
 		if o.upload {
@@ -47,10 +53,6 @@ func executeCopyCommand(o copyOptions) (int, error) {
 					return err
 				}
 			}
-		}
-		if o.sources[0].stream {
-			stopInput := context.AfterFunc(ctx, func() { _ = os.Stdin.Close() })
-			defer stopInput()
 		}
 		if o.sources[0].stream || o.target.stream {
 			return executeStreamCopy(client, o, os.Stdin, os.Stdout)

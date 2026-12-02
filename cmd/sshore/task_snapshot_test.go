@@ -80,40 +80,20 @@ func TestInventoryProbeSkipsDaemonBeforeEndpointPublication(t *testing.T) {
 	}
 }
 
-func TestDaemonRecordAllowsOlderLocatorForInstallation(t *testing.T) {
+func TestDaemonRecordRequiresUID(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "daemon.json")
-	r := localShellRecord{Name: "daemon", Address: "127.0.0.1:1234", Token: strings.Repeat("a", 64), Version: "0.10.0"}
-	if r.Version == version {
-		r.Version = "0.9.0"
-	}
-	if err := writeStateJSON(path, r); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := readDaemonRecord(path); err != nil || got.Version != r.Version {
-		t.Fatalf("installed daemon could not be identified: %+v, %v", got, err)
-	}
-	r.Version = version
+	r := localShellRecord{Name: "daemon", Address: "127.0.0.1:1234", Token: strings.Repeat("a", 64), Version: "0.0.1"}
 	if err := writeStateJSON(path, r); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := readDaemonRecord(path); err == nil {
-		t.Fatal("accepted a current daemon without an ID")
+		t.Fatal("accepted a daemon without an ID")
 	}
 }
 
 func TestParticipationForgetAndStaleAttachment(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "state")
 	row := participatingShell{Host: "work", Instance: newTaskUID(), Name: "shell-name", State: taskActive, PID: 42, Attachment: newTaskUID()}
-	dir, err := prepareStateDir(root, "connections")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeStateJSON(filepath.Join(dir, "participation.json"), []participatingShell{row}); err != nil {
-		t.Fatal(err)
-	}
-	if rows, err := testParticipationRows(root); err != nil || len(rows) != 0 {
-		t.Fatalf("expected empty database with legacy JSON present: %+v, %v", rows, err)
-	}
 	if err := historyTransaction(root, true, func(tx *bolt.Tx) error { return observeParticipation(tx, row) }); err != nil {
 		t.Fatal(err)
 	}

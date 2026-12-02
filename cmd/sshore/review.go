@@ -123,7 +123,7 @@ func approvalDescription(request requestRecord) string {
 		case "forward":
 			if len(request.Operations) > 1 {
 				f := forwardConfig{Rule: op.Forward}
-				fmt.Fprintf(&body, "\n%s", f.description(originLabel, request.Connection.Host))
+				fmt.Fprintf(&body, "\n%s", f.description(originHostKey, request.Connection.Host))
 			} else {
 				fmt.Fprintf(&body, "\n%s", pendingForwardDescription(op.Forward))
 			}

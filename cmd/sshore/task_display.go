@@ -7,8 +7,9 @@ import (
 )
 
 const localInventoryHost = "\x00local"
-const originLabel = "origin"
-const originInventoryHost = "\x00" + originLabel
+
+// An attached client cannot collide with an SSH host name or an IPv6 address.
+const originHostKey = "\x00origin"
 
 func terminalTaskKind(program bool) string {
 	if program {
@@ -60,8 +61,8 @@ func hostDisplayLabel(host string) string {
 	if host == localInventoryHost {
 		return "local"
 	}
-	if host == originInventoryHost {
-		return originLabel
+	if host == originHostKey {
+		return "origin"
 	}
 	return cleanText(host)
 }

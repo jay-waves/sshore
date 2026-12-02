@@ -14,7 +14,7 @@ import (
 )
 
 func listListeners(ctx context.Context, host string, ssh []string) (ports.ListenerSnapshot, error) {
-	if host == "" || host == "here" {
+	if host == "" {
 		return ports.ReadListenerSnapshot(ctx)
 	}
 	stream, err := startHostService(ctx, host, ssh, remoteServiceRequest{Operation: "listeners"})
@@ -30,14 +30,7 @@ func listListeners(ctx context.Context, host string, ssh []string) (ports.Listen
 }
 
 func runPortList(a cliArguments) (int, error) {
-	host := a.operand(0)
-	if host == "origin" {
-		return 2, usage("lp lists ports on this machine or an SSH host")
-	}
-	if host == "here" && len(a.ssh) > 0 {
-		return 2, usage("lp SSH options require an SSH host")
-	}
-	snapshot, err := listListeners(context.Background(), host, a.ssh)
+	snapshot, err := listListeners(context.Background(), a.operand(0), a.ssh)
 	if err != nil {
 		return 1, err
 	}

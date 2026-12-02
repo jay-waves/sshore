@@ -361,9 +361,9 @@ func startResources(ctx context.Context, configs []resourceConfig, started func(
 		} else {
 			connection = config.Forward.Connection
 		}
-		directory, local := "", "here"
+		var directory, local string
 		if connection != nil {
-			directory, local = connection.Directory, originLabel
+			directory, local = connection.Directory, originHostKey
 		}
 		record, err := launchResourceBackground(ctx, config, directory)
 		if err == nil {

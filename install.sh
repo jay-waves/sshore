@@ -120,22 +120,13 @@ main() {
     [ ! -d "$install_target" ] || fail 'installation target is a directory'
     chmod 755 "$install_tmp/sshore"
     [ "$("$install_tmp/sshore" --version)" = "sshore $install_version" ] || fail 'binary version does not match release'
-    # The installer arguments are a release interface, independent of help text.
-    install_action=install
-    case "$install_version" in
-        0.7.1[0-9]|0.7.2[01]) install_endpoint=self: ;;
-        0.9.*|0.10.[0-6]) install_endpoint=here:; install_action=bootstrap ;;
-        0.11.2|0.11.3) install_endpoint=.: ;;
-        0.[0-9].*|0.10.*|0.11.[01]) install_endpoint=here: ;;
-        *) install_endpoint=: ;;
-    esac
 
     # Keep the script's stdin on the pipe. Only the apply step reads from the
     # terminal when available; otherwise it inherits stdin (e.g. SSH exec).
     if ( : 2>/dev/null </dev/tty ); then
-        "$install_tmp/sshore" "$install_action" --apply "$install_endpoint$install_target" </dev/tty
+        "$install_tmp/sshore" install --apply ":$install_target" </dev/tty
     else
-        "$install_tmp/sshore" "$install_action" --apply "$install_endpoint$install_target"
+        "$install_tmp/sshore" install --apply ":$install_target"
     fi
     add_to_path
     if [ "$install_platform" = darwin_arm64 ] && [ ! -d /Library/Filesystems/macfuse.fs ]; then

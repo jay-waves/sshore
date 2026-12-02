@@ -380,14 +380,16 @@ func parseStartupDestination(ref string) (taskSelector, string, error) {
 	if err != nil {
 		return taskSelector{}, "", err
 	}
-	target, err := scopedTaskAccount(host)
-	if err != nil {
-		return taskSelector{}, "", err
+	if host == originHostKey {
+		return taskSelector{}, "", usage("select : or an SSH host")
 	}
 	if path != "" && !shell.ValidStartupPath(path) {
 		return taskSelector{}, "", usage("invalid startup path %q; use an absolute path, ./ or ../; use --name for a task name", path)
 	}
-	return target, path, nil
+	if host == "" {
+		return taskSelector{}, path, nil
+	}
+	return taskSelector{scope: taskSSH, host: host}, path, nil
 }
 
 func taskIDOperand(ref string) string {
@@ -451,16 +453,6 @@ func parseTaskAccount(ref string) (taskSelector, error) {
 		return taskSelector{}, usage("invalid host")
 	}
 	return taskSelector{scope: taskSSH, host: ref}, validSSHDestination(ref)
-}
-
-func scopedTaskAccount(host string) (taskSelector, error) {
-	switch host {
-	case "here":
-		return taskSelector{}, nil
-	case "origin":
-		return taskSelector{}, usage("select : or an SSH host")
-	}
-	return taskSelector{scope: taskSSH, host: host}, nil
 }
 
 type cliGroup uint8

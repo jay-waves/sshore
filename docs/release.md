@@ -1,7 +1,7 @@
 # Release
 
-1. Run the relevant checks and push to `main`. [CI](../.github/workflows/ci.yml)
-   builds Linux and Windows amd64 and macOS arm64 archives and checksums as short-lived artifacts.
+1. Push to `main` and wait for [Tests](../.github/workflows/tests.yml) to pass on the exact
+   commit. [CI](../.github/workflows/ci.yml) builds Linux and Windows amd64 and macOS arm64 archives.
 2. At the intended commit, run `git tag vX.Y.Z` and
    `git push origin vX.Y.Z`. [Publish](../.github/workflows/publish.yml)
    builds all three archives and publishes them with their `SHA256SUMS`,
@@ -19,9 +19,10 @@ an interactive terminal. When a first connection needs another platform's
 archive, the client reports its download before verifying the checksum and
 transferring the executable to the remote host.
 
-## Migration from JSON history
+## Updating an installation
 
-Shell, mount, and deployment history use bbolt. Older JSON history is not imported.
+Both installers pass the destination as `install --apply :PATH`. When pinning an older
+release with a different command syntax, use the install script from its tag.
 
 Updates verify the release checksum and executable version before replacement. Active tasks
 require confirmation of the reviewed snapshot. Reset requires confirmation even for an empty

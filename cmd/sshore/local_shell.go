@@ -57,11 +57,8 @@ func readDaemonRecord(path string) (localShellRecord, error) {
 	host, port, err := net.SplitHostPort(r.Address)
 	n, portErr := strconv.Atoi(port)
 	token, tokenErr := hex.DecodeString(r.Token)
-	// The installer must recognize older locators before handing shutdown to
-	// their installed client. New daemons always publish a UID.
-	legacy := r.UID == "" && r.Version != version
 	if err != nil || host != "127.0.0.1" || portErr != nil || n < 1 || n > 65535 || tokenErr != nil || len(token) != 32 ||
-		r.Name != "daemon" || r.Version == "" || !legacy && !validTaskUID(r.UID) {
+		r.Name != "daemon" || r.Version == "" || !validTaskUID(r.UID) {
 		return r, fmt.Errorf("invalid daemon record: %s", path)
 	}
 	return r, nil

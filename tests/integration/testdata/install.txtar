@@ -19,7 +19,7 @@ stderr 'unsupported CPU architecture or platform'
 env TEST_OS=Linux
 ! exists downloads
 
-exec sh bundle 0.10.6
+exec sh bundle 0.12.6
 cp SHA256SUMS good-sums
 exec sh -c 'cat good-sums good-sums > SHA256SUMS'
 ! exec sh $INSTALL --bin-dir $BIN
@@ -27,7 +27,7 @@ stderr 'release manifest does not identify one matching platform asset'
 cmp $BIN/sshore old
 cp good-sums SHA256SUMS
 env TEST_DOWNLOAD_FAIL=1
-! exec sh $INSTALL --bin-dir $BIN --version 0.10.6
+! exec sh $INSTALL --bin-dir $BIN --version 0.12.6
 stderr 'download failed: .*SHA256SUMS'
 cmp $BIN/sshore old
 ! exists $BIN/sshore-backup
@@ -36,46 +36,30 @@ rm downloads
 
 stdin $INSTALL
 exec sh -s -- --bin-dir $BIN
-stderr 'Downloading sshore_0.10.6_linux_amd64.tar.gz'
+stderr 'Downloading sshore_0.12.6_linux_amd64.tar.gz'
 exec $BIN/sshore --version
-stdout '^sshore 0.10.6$'
+stdout '^sshore 0.12.6$'
 exec sh -c '. "$HOME/.profile"; command -v sshore'
 stdout 'directory with spaces/sshore$'
 cmp $BIN/sshore-backup old
 grep '/latest/download/SHA256SUMS' downloads
-grep '/download/v0.10.6/sshore_0.10.6_linux_amd64.tar.gz' downloads
+grep '/download/v0.12.6/sshore_0.12.6_linux_amd64.tar.gz' downloads
 
-exec sh -c 'printf tampered >> sshore_0.10.6_linux_amd64.tar.gz'
+exec sh -c 'printf tampered >> sshore_0.12.6_linux_amd64.tar.gz'
 ! exec sh $INSTALL --bin-dir $BIN
 stderr 'SHA256 mismatch'
 cmp $BIN/sshore sshore
 cmp $BIN/sshore-backup old
 
-# A release with the renamed command uses install for the apply step.
-exec sh bundle 0.11.1
-exec sh $INSTALL --bin-dir $BIN --version 0.11.1
-exec $BIN/sshore --version
-stdout '^sshore 0.11.1$'
-
-# The pinned releases that used a dot keep their installer syntax.
-exec sh bundle 0.11.3
-exec sh $INSTALL --bin-dir $BIN --version 0.11.3
-exec $BIN/sshore --version
-stdout '^sshore 0.11.3$'
-
-# Modern releases install without reading the payload's help.
-exec sh bundle 0.12.6
-stdin $INSTALL
-exec sh -s -- --bin-dir $BIN
-exec $BIN/sshore --version
-stdout '^sshore 0.12.6$'
-
 # Apple Silicon uses the Darwin package and can install without macFUSE.
 env TEST_OS=Darwin TEST_ARCH=arm64
 exec sh bundle 0.12.6 darwin_arm64
-exec sh $INSTALL --bin-dir $BIN
+exec sh $INSTALL --bin-dir $BIN --version 0.12.6
 stderr 'Downloading sshore_0.12.6_darwin_arm64.tar.gz'
 stderr 'https://macfuse.github.io/'
+exec $BIN/sshore --version
+stdout '^sshore 0.12.6$'
+grep '/download/v0.12.6/SHA256SUMS' downloads
 
 -- bundle --
 set -eu
@@ -88,12 +72,8 @@ sha256sum "$asset" > SHA256SUMS
 -- payload --
 set -eu
 if [ "$1" = --version ]; then echo "sshore $version"; exit; fi
-action=bootstrap
-if [ "$version" != 0.10.6 ]; then action=install; fi
-[ "$1" = "$action" ] && [ "$2" = --apply ] || exit 2
-prefix=here:
-case "$version" in 0.11.3) prefix=.: ;; 0.12.6) prefix=: ;; esac
-case "$3" in "$prefix"*) target=${3#"$prefix"};; *) exit 2;; esac
+[ "$1" = install ] && [ "$2" = --apply ] || exit 2
+case "$3" in :*) target=${3#:};; *) exit 2;; esac
 cp -p "$target" "$target-backup"
 cp "$0" "$target.next"
 mv "$target.next" "$target"

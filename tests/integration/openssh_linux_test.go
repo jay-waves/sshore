@@ -63,7 +63,7 @@ func TestOpenSSH(t *testing.T) {
 	}
 	host := "fixture-alias"
 	config := filepath.Join(dir, "ssh_config")
-	if err := os.WriteFile(config, []byte(fmt.Sprintf(`Host fixture-alias
+	if err := os.WriteFile(config, []byte(fmt.Sprintf(`Host fixture-alias inventory-host
     HostName 127.0.0.1
     User sshore-fixture
     IdentityFile %q
@@ -494,20 +494,6 @@ exit 23`
 		}
 		startDetached(installed, "0.0.0")
 		startDetached(newer, "0.0.1")
-		account, err := user.Current()
-		if err != nil {
-			t.Fatal(err)
-		}
-		// An obsolete ledger must have no effect on reviewing the bbolt records.
-		legacy := filepath.Join(account.HomeDir, ".sshore", "deployments", "0.0.0.json")
-		ledger, err := os.OpenFile(legacy, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Remove(legacy) })
-		if err := ledger.Close(); err != nil {
-			t.Fatal(err)
-		}
 		connections := filepath.Join(os.Getenv("SSHORE_STATE_DIR"), "connections")
 		if err := os.MkdirAll(connections, 0700); err != nil {
 			t.Fatal(err)
@@ -686,9 +672,31 @@ exit 23`
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
-		// Leave stdin open so the receiver holds an unpublished file when SSH closes.
-		if _, err := stdin.Write(make([]byte, 8<<20)); err != nil {
+		const stagedBytes = 8 << 20
+		// Leave stdin open, then wait until all supplied bytes reached the staged
+		// file. At that point the client is waiting for another stdin read.
+		if _, err := stdin.Write(make([]byte, stagedBytes)); err != nil {
 			t.Fatal(err)
+		}
+		for {
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) == 1 && strings.HasPrefix(entries[0].Name(), ".sshore-") {
+				info, err := entries[0].Info()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.Size() == stagedBytes {
+					break
+				}
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("upload did not stage all stdin bytes before the interrupt")
+			case <-time.After(20 * time.Millisecond):
+			}
 		}
 		if err := cmd.Process.Signal(os.Interrupt); err != nil {
 			t.Fatal(err)
@@ -749,9 +757,13 @@ exit 23`
 		browse.Stdout = stdout
 		output, err := runTerminal(t, ctx, browse, func(send func(string), wait terminalWait) {
 			wait("lf-example.zip", true)
-			send("/lf-example.zip\rl")
+			send("/lf-example.zip\r")
+			wait("\x1b[7mlf-example.zip", true)
+			send("l")
 			wait("lf-example.zip!/", true)
-			send("/docs\rl")
+			send("/docs\r")
+			wait("\x1b[7mdocs", true)
+			send("l")
 			wait("lf-example.zip!/docs", true)
 			send("/guide.txt\r")
 			wait("\x1b[7mguide.txt", true)
@@ -2011,8 +2023,11 @@ exit 23`
 	scenario("remote program exit and cached inventory", func(t *testing.T, ctx context.Context) {
 		const name = "program-inventory"
 		const argument = "private fixture argument"
-		cleanRemote(t, host+":"+name)
-		cmd := command(ctx, "go", "-t", host, "--name", name, "--", "/bin/sh", "-c",
+		// The host title can show an address only when the alias names a single
+		// endpoint. Other scenarios deliberately route fixture-alias through a proxy.
+		const inventoryHost = "inventory-host"
+		cleanRemote(t, inventoryHost+":"+name)
+		cmd := command(ctx, "go", "-t", inventoryHost, "--name", name, "--", "/bin/sh", "-c",
 			"read -r start; printf 'ARG=%s\\n' \"$1\"; read -r reply; exit 23", "fixture", argument)
 		out, err := runTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 			wait("Connected ")
@@ -2074,11 +2089,11 @@ exit 23`
 				t.Fatalf("managing account lost program arguments:\n%s", remoteList)
 			}
 			localList := string(local(t, ctx, "list"))
-			if !strings.Contains(localList, "HOST  fixture-alias  sshore-fixture@127.0.0.1:2222 (") || !strings.Contains(localList, name) || strings.Contains(localList, argument) {
+			if !strings.Contains(localList, "HOST  "+inventoryHost+"  sshore-fixture@127.0.0.1:2222 (") || !strings.Contains(localList, name) || strings.Contains(localList, argument) {
 				t.Fatalf("unexpected cached program details:\n%s", localList)
 			}
 			tree := string(local(t, ctx, "ps"))
-			if !strings.Contains(tree, "fixture-alias\n") {
+			if !strings.Contains(tree, inventoryHost+"\n") {
 				t.Fatalf("SSH alias missing from tree:\n%s", tree)
 			}
 			send("\n")

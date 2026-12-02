@@ -293,13 +293,13 @@ const originEndpointPrefix = "::"
 
 func formatCLIEndpoint(host, value string) string {
 	switch host {
-	case "here":
+	case "":
 		// A leading colon in a local relative path must survive formatting.
 		if strings.HasPrefix(value, ":") {
 			value = "./" + value
 		}
 		return localEndpointPrefix + value
-	case "origin":
+	case originHostKey:
 		return originEndpointPrefix + value
 	default:
 		return sshio.FormatEndpoint(host, value)
@@ -309,9 +309,9 @@ func formatCLIEndpoint(host, value string) string {
 func splitEndpoint(value string) (host, suffix string, err error) {
 	switch {
 	case strings.HasPrefix(value, originEndpointPrefix):
-		return "origin", value[len(originEndpointPrefix):], nil
+		return originHostKey, value[len(originEndpointPrefix):], nil
 	case strings.HasPrefix(value, localEndpointPrefix):
-		return "here", value[len(localEndpointPrefix):], nil
+		return "", value[len(localEndpointPrefix):], nil
 	}
 	address, offset := value, 0
 	if user, after, ok := strings.Cut(value, "@"); ok && !strings.ContainsAny(user, ":/\\") {
@@ -332,14 +332,11 @@ func splitEndpoint(value string) (host, suffix string, err error) {
 		return "", "", usage("endpoint requires a colon: use HOST:VALUE, :VALUE or ::VALUE")
 	}
 	separator += offset + start
-	if strings.ContainsAny(value[:separator], "/\\") {
+	host = value[:separator]
+	if strings.ContainsAny(host, "/\\") || host == "." || host == ".." {
 		return "", "", usage("invalid endpoint host")
 	}
-	switch value[:separator] {
-	case ".", "..", "0", "here", "origin":
-		return "", "", usage("invalid endpoint host %q", value[:separator])
-	}
-	host, err = endpointHost(value[:separator])
+	host, err = endpointHost(host)
 	return host, value[separator+1:], err
 }
 
@@ -352,7 +349,7 @@ func splitFileEndpoint(value string) (string, string, error) {
 	slash := strings.IndexAny(value, "/\\")
 	drive := colon == 1 && strings.HasPrefix(value[2:], "\\") && ((value[0] >= 'a' && value[0] <= 'z') || (value[0] >= 'A' && value[0] <= 'Z'))
 	if colon < 0 || slash >= 0 && slash < colon || drive {
-		return "here", value, nil
+		return "", value, nil
 	}
 	return splitEndpoint(value)
 }
@@ -375,9 +372,9 @@ func remoteCopyRequest(parsed cliArguments) (string, []string, string, error) {
 	}
 	kind, sources, hint := "download", args[:len(args)-1], lastPath
 	switch {
-	case first == "origin" && last == "here" && len(args) == 2:
+	case first == originHostKey && last == "" && len(args) == 2:
 		kind, sources, hint = "upload", args[1:], firstPath
-	case first == "here" && last == "origin":
+	case first == "" && last == originHostKey:
 	default:
 		return fail()
 	}
@@ -387,7 +384,7 @@ func remoteCopyRequest(parsed cliArguments) (string, []string, string, error) {
 	paths := make([]string, 0, len(sources))
 	for _, source := range sources {
 		host, path, err := splitFileEndpoint(source)
-		if err != nil || host != "here" || path == "-" || (path == "" && len(args) != 2) {
+		if err != nil || host != "" || path == "-" || (path == "" && len(args) != 2) {
 			return fail()
 		}
 		if path == "" {
@@ -430,7 +427,7 @@ func remoteMountRequest(parsed cliArguments) (operation, error) {
 	if err != nil {
 		return operation{}, err
 	}
-	if sourceHost != "here" || targetHost != "origin" {
+	if sourceHost != "" || targetHost != originHostKey {
 		return operation{}, usage("use mount :[DIRECTORY] ::[MOUNTPOINT]")
 	}
 	if source == "" {
@@ -480,9 +477,9 @@ func parseCopyEndpoint(value string) (copyEndpoint, error) {
 		return copyEndpoint{}, err
 	}
 	switch host {
-	case "here":
+	case "":
 		return copyEndpoint{contentsOnly: directoryContents(filepath.ToSlash(path)), path: path, stream: path == "-"}, nil
-	case "origin":
+	case originHostKey:
 		return copyEndpoint{}, usage(":: requires an attached sshore shell")
 	}
 	return copyEndpoint{contentsOnly: directoryContents(path), host: host, path: path}, nil
@@ -548,7 +545,7 @@ func parseFTPOptions(parsed cliArguments) (ftpOptions, error) {
 	if err != nil {
 		return ftpOptions{}, err
 	}
-	if host == "here" || host == "origin" || targetHost != "here" {
+	if host == "" || host == originHostKey || targetHost != "" {
 		return ftpOptions{}, usage("use mount HOST:SOURCE :[MOUNTPOINT]")
 	}
 	if remote == "" {

@@ -28,7 +28,7 @@ func parsePort(s string) (int, error) {
 
 func splitPortEndpoint(value string) (string, string, error) {
 	if value != "" && !strings.Contains(value, ":") {
-		return "here", value, nil
+		return "", value, nil
 	}
 	return splitEndpoint(value)
 }
@@ -89,10 +89,10 @@ func parseForwardEndpoints(args []string, attached bool) (string, ports.Rule, er
 	if err != nil {
 		return "", rule, err
 	}
-	client := "here"
+	client := ""
 	if attached {
-		client = originLabel
-	} else if source == "origin" || target == "origin" {
+		client = originHostKey
+	} else if source == originHostKey || target == originHostKey {
 		return "", rule, usage(":: requires an attached sshore shell")
 	}
 	rule.Reverse = source == client
@@ -100,7 +100,7 @@ func parseForwardEndpoints(args []string, attached bool) (string, ports.Rule, er
 	if rule.Reverse {
 		host, remotePort, localPort = target, targetPort, sourcePort
 	}
-	if attached && host != "here" {
+	if attached && host != "" {
 		return "", rule, usage("forward requires one :PORT and one ::[PORT]")
 	}
 	if (source == client) == (target == client) {
@@ -249,12 +249,12 @@ func runForwardWorker(parent context.Context, config resourceConfig, read func(a
 // Reconnect only an already-established, explicitly opted-in local forward.
 // Each retry owns a new transport; application TCP connections are not resumed.
 func runForward(ctx context.Context, f forwardConfig, s *resourceService, onReady func() error) error {
-	client := "here"
+	client := ""
 	if f.Connection != nil {
-		client = originLabel
+		client = originHostKey
 	}
 	s.record.Detail = f.description(client, f.Host)
-	advertisement, err := json.Marshal(s.peerTask(f.description(originLabel, "here")))
+	advertisement, err := json.Marshal(s.peerTask(f.description(originHostKey, "")))
 	if err != nil {
 		return err
 	}

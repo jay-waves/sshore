@@ -15,16 +15,11 @@ func runInstall(parsed cliArguments) (int, error) {
 	apply := parsed.has("--apply")
 	var target string
 	if len(parsed.operands) != 0 {
-		ref := parsed.operands[0]
-		if path, legacy := strings.CutPrefix(ref, "here:"); apply && legacy {
-			// Older embedded installers can send the retired prefix to a newer payload.
-			ref = ":" + path
-		}
-		host, path, err := splitEndpoint(ref)
+		host, path, err := splitEndpoint(parsed.operands[0])
 		if err != nil {
 			return 2, err
 		}
-		if host != "here" {
+		if host != "" {
 			return 2, usage("install applies to this machine; use : or :PATH")
 		}
 		target = path

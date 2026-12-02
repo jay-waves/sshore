@@ -288,11 +288,8 @@ func formatSessionEnd(ended sessionEnd, current options, destination string) str
 	const shown = 8
 	for _, child := range ended.retained[:min(shown, len(ended.retained))] {
 		host := child.Host
-		if host == "" {
+		if host == "" && !current.local {
 			host = current.host
-			if current.local {
-				host = "here"
-			}
 		}
 		name := taskDisplayID(canonicalTaskCode(taskKey(child.Instance)), child.Name, false)
 		endpoint := formatCLIEndpoint(host, name)
