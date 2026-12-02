@@ -122,9 +122,12 @@ func TestWindowsMount(t *testing.T) {
 		}
 		// UNC paths resolve outside the drive-letter namespace. Only the mounting
 		// account and SYSTEM receive access, even for callers who know the UNC path.
-		_, dacl, _ := strings.Cut(sd.String(), "D:")
-		if want := "P(A;;FA;;;" + user.User.Sid.String() + ")(A;;FA;;;SY)"; dacl != want {
-			t.Fatalf("unexpected UNC permissions: %s", sd.String())
+		want, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + user.User.Sid.String() + ")(A;;FA;;;SY)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sd.String() != want.String() {
+			t.Fatalf("UNC permissions %s, want %s", sd, want)
 		}
 		if file, err := os.OpenFile(firstUNC, os.O_WRONLY, 0); err == nil {
 			file.Close()
