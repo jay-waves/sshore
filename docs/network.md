@@ -103,6 +103,9 @@ For example, `sshore sh work -v` traces a shell connection.
 On amd64, the default cipher order follows local AES-GCM hardware support. Explicit
 `Ciphers` still sets the order. Host certificate checks cover the CA signature and RSA size.
 The client checks the opened private key and SSH config against the account's permissions.
+With one explicitly configured, unencrypted software key, the client sends its signature in
+the first public-key request. Key discovery, multiple identities, certificates and keys that
+need a passphrase use the usual public-key offer first when the public key is available.
 
 Copy runs in the foreground. In a shell with job control, append `&` to run a
 non-interactive copy in the background. Use explicit paths and SSH credentials

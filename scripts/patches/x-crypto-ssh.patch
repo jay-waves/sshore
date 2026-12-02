@@ -200,3 +200,23 @@
  			n += r
  			continue
  		}
+--- a/ssh/client_auth.go
++++ b/ssh/client_auth.go
+@@ -356,9 +356,14 @@
+ 			errSigAlgo = err
+ 			continue
+ 		}
+-		ok, err := validateKey(pub, algo, user, c)
+-		if err != nil {
+-			return authFailure, nil, err
++		// RFC 4252 section 7 permits sending the signature with the first request.
++		direct, _ := signer.(interface{ SignWithoutPublicKeyQuery() bool })
++		ok := direct != nil && direct.SignWithoutPublicKeyQuery()
++		if !ok {
++			ok, err = validateKey(pub, algo, user, c)
++			if err != nil {
++				return authFailure, nil, err
++			}
+ 		}
+ 		// OpenSSH 7.2-7.7 advertises support for rsa-sha2-256 and rsa-sha2-512
+ 		// in the "server-sig-algs" extension but doesn't support these

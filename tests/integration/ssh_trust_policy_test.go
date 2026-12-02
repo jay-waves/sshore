@@ -4,6 +4,7 @@ package tests_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/fips140"
 	"crypto/rand"
@@ -17,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
@@ -66,7 +68,7 @@ func TestSSHHostCertificateTrust(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			opts := trustFixture(t, &ssh.ServerConfig{NoClientAuth: true}, certified, "@cert-authority ", ca.PublicKey())
+			opts := trustFixture(t, &ssh.ServerConfig{NoClientAuth: true}, certified, "@cert-authority ", ca.PublicKey(), nil)
 			if tc.policy != "" {
 				opts.Args = append(opts.Args, "-o", tc.policy)
 			}
@@ -113,23 +115,7 @@ func TestSSHFileTrust(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, path := range []string{config, key} {
-				if runtime.GOOS == "windows" {
-					me, err := user.Current()
-					if err != nil {
-						t.Fatal(err)
-					}
-					args := []string{path, "/inheritance:r", "/grant:r", "*" + me.Uid + ":(F)"}
-					if tc.mode == 0644 {
-						args = append(args, "*S-1-1-0:(R)")
-					} else if tc.mode == 0666 {
-						args = append(args, "*S-1-1-0:(M)")
-					}
-					if out, err := exec.Command("icacls", args...).CombinedOutput(); err != nil {
-						t.Fatalf("set fixture ACL: %v: %s", err, out)
-					}
-				} else if err := os.Chmod(path, tc.mode); err != nil {
-					t.Fatal(err)
-				}
+				setSSHFileMode(t, path, tc.mode)
 			}
 			r, err := sshconfig.Resolve(t.Context(), sshconfig.Request{Host: "fixture", Sources: []sshconfig.Source{{Path: config, Base: dir, CheckMode: true}}})
 			if (err == nil) != tc.configOK || err == nil && !slices.Equal(r.Values["user"], []string{"alice"}) {
@@ -141,7 +127,7 @@ func TestSSHFileTrust(t *testing.T) {
 				}
 				return nil, nil
 			}}
-			opts := trustFixture(t, &server, signer, "", signer.PublicKey())
+			opts := trustFixture(t, &server, signer, "", signer.PublicKey(), nil)
 			opts.Args = append(opts.Args, "-i", key, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none")
 			client, err := sshio.Dial(t.Context(), opts)
 			if client != nil {
@@ -154,7 +140,149 @@ func TestSSHFileTrust(t *testing.T) {
 	}
 }
 
-func trustFixture(t *testing.T, config *ssh.ServerConfig, host ssh.Signer, marker string, trusted ssh.PublicKey) sshio.Options {
+func TestSSHPublicKeyAuthentication(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, ".ssh"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeKey := func(name string, private any, passphrase string) string {
+		t.Helper()
+		var block *pem.Block
+		var err error
+		if passphrase == "" {
+			block, err = ssh.MarshalPrivateKey(private, "")
+		} else {
+			block, err = ssh.MarshalPrivateKeyWithPassphrase(private, "", []byte(passphrase))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, ".ssh", name)
+		if err := os.WriteFile(path, pem.EncodeToMemory(block), 0600); err != nil {
+			t.Fatal(err)
+		}
+		setSSHFileMode(t, path, 0600)
+		return path
+	}
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := ssh.NewSignerFromKey(edKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaPublic, err := ssh.NewPublicKey(&rsaKey.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edFile := writeKey("id_ed25519", edKey, "")
+	locked := writeKey("locked", edKey, "fixture")
+	rsaFile := writeKey("rsa", rsaKey, "")
+	cert := &ssh.Certificate{Key: host.PublicKey(), CertType: ssh.UserCert, ValidBefore: ssh.CertTimeInfinity}
+	if err := cert.SignCert(rand.Reader, host); err != nil {
+		t.Fatal(err)
+	}
+	certPath := filepath.Join(dir, "user-cert.pub")
+	if err := os.WriteFile(certPath, ssh.MarshalAuthorizedKey(cert), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		accepted   ssh.PublicKey
+		algorithm  string
+		probe, ask bool
+	}{
+		{"one selected file signs on its first request", []string{"-i", edFile}, host.PublicKey(), ssh.KeyAlgoED25519, false, false},
+		{"a signed RSA request uses the selected SHA-2 algorithm", []string{"-i", rsaFile}, rsaPublic, ssh.KeyAlgoRSASHA512, false, false},
+		{"an encrypted key waits for acceptance before asking", []string{"-i", locked}, host.PublicKey(), ssh.KeyAlgoED25519, true, true},
+		{"a rejected encrypted identity stays locked while another key is tried", []string{"-i", locked, "-i", rsaFile}, rsaPublic, ssh.KeyAlgoRSASHA512, true, false},
+		{"a certificate and its underlying file keep separate offers", []string{"-i", edFile, "-o", "CertificateFile=" + certPath}, host.PublicKey(), ssh.KeyAlgoED25519, true, false},
+		{"default key discovery probes even with one usable key", nil, host.PublicKey(), ssh.KeyAlgoED25519, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes atomic.Uint32
+			var accepted atomic.Bool
+			var atOffer uint32
+			server := ssh.ServerConfig{
+				PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+					if !bytes.Equal(key.Marshal(), tc.accepted.Marshal()) {
+						return nil, fmt.Errorf("unrecognized key")
+					}
+					atOffer = writes.Load()
+					accepted.Store(true)
+					return nil, nil
+				},
+				VerifiedPublicKeyCallback: func(_ ssh.ConnMetadata, _ ssh.PublicKey, p *ssh.Permissions, algorithm string) (*ssh.Permissions, error) {
+					// Only an unsigned offer needs a server reply between accepting
+					// the key and verifying its signature on this connection.
+					if probe := writes.Load() != atOffer; probe != tc.probe || algorithm != tc.algorithm {
+						t.Errorf("key query=%t, signature=%s; want query=%t, signature=%s", probe, algorithm, tc.probe, tc.algorithm)
+					}
+					return p, nil
+				},
+			}
+			opts := trustFixture(t, &server, host, "", host.PublicKey(), &writes)
+			opts.Environment = []string{"HOME=" + dir, "USERPROFILE=" + dir}
+			opts.Args = append(opts.Args, "-o", "PreferredAuthentications=publickey", "-o", "PubkeyAcceptedAlgorithms=ssh-ed25519-cert-v01@openssh.com,ssh-ed25519,rsa-sha2-512")
+			opts.Args = append(opts.Args, tc.args...)
+			var asked bool
+			opts.Secret = func(context.Context, string) ([]byte, error) {
+				asked = true
+				if !tc.ask || !accepted.Load() {
+					return nil, fmt.Errorf("unexpected passphrase prompt")
+				}
+				return []byte("fixture"), nil
+			}
+			client, err := sshio.Dial(t.Context(), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.Close()
+			if asked != tc.ask {
+				t.Errorf("passphrase prompt=%t, want %t", asked, tc.ask)
+			}
+		})
+	}
+}
+
+func setSSHFileMode(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		me, err := user.Current()
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := []string{path, "/inheritance:r", "/grant:r", "*" + me.Uid + ":(F)"}
+		if mode == 0644 {
+			args = append(args, "*S-1-1-0:(R)")
+		} else if mode == 0666 {
+			args = append(args, "*S-1-1-0:(M)")
+		}
+		if out, err := exec.Command("icacls", args...).CombinedOutput(); err != nil {
+			t.Fatalf("set fixture ACL: %v: %s", err, out)
+		}
+	} else if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type sshReplyCounter struct {
+	net.Conn
+	writes *atomic.Uint32
+}
+
+func (c sshReplyCounter) Write(p []byte) (int, error) {
+	c.writes.Add(1)
+	return c.Conn.Write(p)
+}
+
+func trustFixture(t *testing.T, config *ssh.ServerConfig, host ssh.Signer, marker string, trusted ssh.PublicKey, writes *atomic.Uint32) sshio.Options {
 	t.Helper()
 	config.AddHostKey(host)
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -166,6 +294,9 @@ func trustFixture(t *testing.T, config *ssh.ServerConfig, host ssh.Signer, marke
 		raw, err := listener.Accept()
 		if err == nil {
 			defer raw.Close()
+			if writes != nil {
+				raw = sshReplyCounter{raw, writes}
+			}
 			if conn, _, _, err := ssh.NewServerConn(raw, config); err == nil {
 				conn.Close()
 			}

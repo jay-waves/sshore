@@ -98,8 +98,7 @@ func (c connectionConfig) configureAuthentication(ctx context.Context, cc *crypt
 				if len(publicKeys) == 0 {
 					continue
 				}
-				// One signer per attempt lets the next identity run even when
-				// the previous signer failed locally after its public-key probe.
+				// One signer per attempt lets the next identity run after a local signing error.
 				signer := publicKeys[0]
 				publicKeys = publicKeys[1:]
 				if c.debugEnabled() {
@@ -198,7 +197,8 @@ func (c *connectionConfig) publicKeySigners(ctx context.Context) ([]cryptossh.Si
 			}
 		}
 	}
-	constrained, err := constrainIdentitySigners(append(certificates, signers...), algorithms)
+	singleExplicitFile := c.Origins["identityfile"] != "" && pathErr == nil && len(paths) == 1 && len(certificates) == 0
+	constrained, err := constrainIdentitySigners(append(certificates, signers...), algorithms, singleExplicitFile)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +209,7 @@ func (c *connectionConfig) publicKeySigners(ctx context.Context) ([]cryptossh.Si
 	return constrained, nil
 }
 
-func constrainIdentitySigners(signers []cryptossh.Signer, configured []string) ([]cryptossh.Signer, error) {
+func constrainIdentitySigners(signers []cryptossh.Signer, configured []string, singleExplicitFile bool) ([]cryptossh.Signer, error) {
 	selected := signers[:0]
 	for _, signer := range signers {
 		key := signer.PublicKey()
@@ -249,6 +249,9 @@ func constrainIdentitySigners(signers []cryptossh.Signer, configured []string) (
 		wrapped, err := cryptossh.NewSignerWithAlgorithms(algorithmSigner, allowed)
 		if err != nil {
 			return nil, err
+		}
+		if file, ok := signer.(privateFileSigner); ok && singleExplicitFile && file.unencrypted {
+			wrapped = signedFileIdentity{wrapped}
 		}
 		selected = append(selected, wrapped)
 	}

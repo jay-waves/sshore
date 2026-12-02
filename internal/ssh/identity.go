@@ -13,11 +13,18 @@ import (
 	cryptossh "golang.org/x/crypto/ssh"
 )
 
-// privateFileSigner defers unlocking until the server accepts the public key.
+// privateFileSigner signs with a local key file and unlocks it on demand.
 type privateFileSigner struct {
-	key  cryptossh.PublicKey
-	load func() (cryptossh.Signer, error)
+	key         cryptossh.PublicKey
+	load        func() (cryptossh.Signer, error)
+	unencrypted bool
 }
+
+// signedFileIdentity retains the negotiated signature algorithms. The SSH
+// transport can send this key's signature in the first public-key request.
+type signedFileIdentity struct{ cryptossh.MultiAlgorithmSigner }
+
+func (signedFileIdentity) SignWithoutPublicKeyQuery() bool { return true }
 
 func (s privateFileSigner) PublicKey() cryptossh.PublicKey { return s.key }
 
@@ -90,10 +97,10 @@ func (c *connectionConfig) privateIdentities(ctx context.Context, paths []string
 	for _, path := range paths {
 		var public cryptossh.PublicKey
 		signer, err := privateIdentity(path)
-		switch {
-		case err == nil:
+		unencrypted := err == nil
+		if unencrypted {
 			public = signer.PublicKey()
-		default:
+		} else {
 			var encrypted *cryptossh.PassphraseMissingError
 			if !errors.As(err, &encrypted) || c.passphrase == nil || c.passphraseAttempts <= 0 {
 				c.debugf(ctx, "Identity file %q unavailable: %v", path, err)
@@ -121,7 +128,7 @@ func (c *connectionConfig) privateIdentities(ctx context.Context, paths []string
 		if c.debugEnabled() {
 			c.debugf(ctx, "Identity file %q: %s", path, describePublicKey(public))
 		}
-		signers = append(signers, privateFileSigner{key: public, load: func() (cryptossh.Signer, error) {
+		signers = append(signers, privateFileSigner{key: public, unencrypted: unencrypted, load: func() (cryptossh.Signer, error) {
 			if signer == nil {
 				loaded, err := c.unlockIdentity(path)
 				if err != nil {
