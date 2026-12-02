@@ -62,10 +62,6 @@ Start with these scenarios when reviewing a design change:
   local ConPTY, and remote shell creation, detach, reattach, exit, and
   kill through Windows OpenSSH under a separate account.
   A native client also uploads and reads back a binary file and verifies overwrite refusal.
-- To run that same copy test from Linux or WSL 2, set `SSHORE_TEST_WINDOWS_HOST` to a Windows
-  SSH alias and `SSHORE_TEST_WINDOWS_CLIENT` to the absolute path of the local release binary.
-  Run the example with
-  `go run ./scripts go test -tags integration -run '^TestCopyWindowsOpenSSH$' -count=1 ./tests/integration`.
 - On Windows with WinFsp installed, run
   `go run ./scripts go test -tags integration -run '^TestWindowsMount$' ./tests/integration`
   to check native drive and directory mounts against a local SFTP fixture.

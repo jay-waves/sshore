@@ -75,4 +75,4 @@ jobs:
         run: ./tests/integration/windows_sshd.ps1
       - name: Windows OpenSSH integration
         if: ${{ !cancelled() && steps.windows-sshd.outcome == 'success' }}
-        run: go run ./scripts go test -tags=integration -count=1 -timeout=120s -run '^Test(WindowsOpenSSH|CopyWindowsOpenSSH)$' -v ./tests/integration
+        run: go run ./scripts go test -tags=integration -count=1 -timeout=120s -run '^TestWindowsOpenSSH$' -v ./tests/integration

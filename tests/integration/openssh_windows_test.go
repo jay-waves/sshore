@@ -5,6 +5,7 @@ package tests_test
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	json "encoding/json/v2"
 	"fmt"
@@ -21,7 +22,15 @@ import (
 func TestWindowsOpenSSH(t *testing.T) {
 	const host = "127.0.0.1"
 	const endpoint = host + ":ci-shell"
-	key, sshOptions := windowsFixtureSSH(t)
+	key, hosts := os.Getenv("SSHORE_TEST_WINDOWS_SSH_KEY"), os.Getenv("SSHORE_TEST_WINDOWS_SSH_HOSTS")
+	if key == "" || hosts == "" {
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatal("Windows OpenSSH fixture was not configured")
+		}
+		t.Skip("requires the Windows OpenSSH fixture")
+	}
+	sshOptions := []string{"-F", "none", "-p", "22222", "-l", "sshore-fixture", "-i", key,
+		"-o", "IdentitiesOnly=yes", "-o", "UserKnownHostsFile=" + hosts, "-o", "StrictHostKeyChecking=yes"}
 	t.Run("ping measures the authenticated SSH connection", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
@@ -240,6 +249,34 @@ func TestWindowsOpenSSH(t *testing.T) {
 	}) {
 		return
 	}
+	t.Run("copy reads back the original bytes after a refused overwrite", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		dir := t.TempDir()
+		copyFile := func(args ...string) *exec.Cmd {
+			args = append(append([]string{"cp"}, args...), "--ssh")
+			cmd := exec.CommandContext(ctx, os.Getenv("SSHORE_TEST_WINDOWS_CLIENT"), append(args, sshOptions...)...)
+			cmd.Dir = dir
+			return cmd
+		}
+		name := "copy-" + rand.Text() + ".bin"
+		target := host + ":~/" + name
+		payload := strings.Repeat("Windows\x00\xff\r\n", 4096)
+		source := filepath.Join(dir, "source")
+		if err := os.WriteFile(source, []byte(payload), 0600); err != nil {
+			t.Fatal(err)
+		}
+		windowsRun(t, copyFile("source", target))
+		defer func() { windowsRun(t, fixtureSSH(ctx, "del "+name)) }()
+		if err := os.WriteFile(source, []byte("replacement"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := copyFile("source", target).CombinedOutput(); err == nil || !strings.Contains(string(out), "destination already exists") {
+			t.Fatalf("overwrite: %v\n%s", err, out)
+		}
+		windowsRun(t, copyFile("--no-compress", host+":C:/Users/sshore-fixture/"+name, "download"))
+		requireFile(t, filepath.Join(dir, "download"), payload)
+	})
 	t.Run("program service relays redirected standard input", func(t *testing.T) {
 		_, command := windowsClient(t)
 		args := append([]string{"go", host, "--ssh"}, sshOptions...)
