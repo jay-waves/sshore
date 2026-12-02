@@ -6,6 +6,7 @@ on:
 
 permissions:
   actions: read
+  checks: read
   contents: write
 
 jobs:
@@ -15,15 +16,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Require passing tests on the tagged commit
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          result=$(gh run list --workflow tests.yml --branch main --event push \
-            --commit "$(git rev-parse HEAD)" --limit 1 --json conclusion --jq '.[0].conclusion')
-          if [ "$result" != success ]; then
-            echo "::error::The tagged commit must pass the Tests workflow on main before publication."
-            exit 1
-          fi
+          commit=$(git rev-parse HEAD)
+          # Resolve workflow runs from the commit's check records. The workflow
+          # listing can omit a completed run when filtering by commit.
+          run_ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$commit/check-runs" \
+            --jq '.check_runs[] | select(.app.slug == "github-actions" and .conclusion == "success")
+              | .details_url | capture("/actions/runs/(?<id>[0-9]+)/job/").id' | sort -u)
+          for run_id in $run_ids; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" | jq -e --arg commit "$commit" '
+              .path == ".github/workflows/tests.yml" and .event == "push" and
+              .head_branch == "main" and .head_sha == $commit and .conclusion == "success"
+            ' >/dev/null; then
+              echo "Verified Tests run $run_id for $commit."
+              exit 0
+            fi
+          done
+          echo "::error::The tagged commit must pass the Tests workflow on main before publication."
+          exit 1
       - uses: actions/setup-go@v5
         with:
           go-version: stable
