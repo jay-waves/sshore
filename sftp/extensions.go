@@ -19,6 +19,9 @@ func WithEndMarkers() ClientOption {
 }
 
 func (srv *Server) negotiateExtensions(offered []*sshfx.ExtensionPair) (extensions []*sshfx.ExtensionPair) {
+	if srv.MatchSHA256 != nil {
+		extensions = append(extensions, &matchFileExtension)
+	}
 	if srv.supportsOpenStat() {
 		extensions = append(extensions, &openStatExtension)
 	}

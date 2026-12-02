@@ -234,6 +234,9 @@ type Server struct {
 	// EnableRealPathStat allows the client to resolve and stat a path in one request.
 	EnableRealPathStat bool
 
+	// MatchSHA256 enables digest comparison on authorized paths.
+	MatchSHA256 func(context.Context, string, [32]byte) (bool, error)
+
 	DirectoryWatcher DirectoryWatcher
 	watchEnabled     bool
 
@@ -677,6 +680,9 @@ func (srv *Server) handle(req sshfx.Packet, hint []byte, maxDataLen uint32) (pkt
 	case *sshfx.ExtendedPacket:
 		if srv.watchEnabled && req.ExtendedRequest == directoryWatch.Name {
 			return nil, srv.watchDirectory(req)
+		}
+		if srv.MatchSHA256 != nil && req.ExtendedRequest == matchFileExtension.Name {
+			return get(srv, req, srv.matchFile)
 		}
 		if srv.supportsOpenStat() && req.ExtendedRequest == openStatExtension.Name {
 			return get(srv, req, srv.openWithStat)
