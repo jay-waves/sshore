@@ -24,8 +24,7 @@ type Config struct {
 	Approval                    *Approval
 	Remote, Mountpoint, Version string
 	Name                        string
-	ReadOnly, DirectIO          bool
-	Compress                    bool
+	ReadOnly, Compress          bool
 	StartupTimeout, IOTimeout   time.Duration
 	Open                        func(context.Context) (io.ReadWriteCloser, error)
 	NotificationsUnavailable    func()
@@ -171,7 +170,6 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 			}
 		})
 	}
-	// The same limit covers directory replies on every client and 128 KiB FUSE reads in two requests.
 	client, err = openMountClient(ctx, ftp, o.IOTimeout)
 	if err != nil {
 		if cause := context.Cause(ctx); cause != nil {
@@ -186,7 +184,7 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 		}
 		cancel(fmt.Errorf("SFTP disconnected: %w", err))
 	})
-	backend = &backendFS{client: client, readOnly: o.ReadOnly, directIO: o.DirectIO}
+	backend = &backendFS{client: client, readOnly: o.ReadOnly}
 	remote, err := files.ExpandRemoteHome(o.Remote, ready.HomeDirectory)
 	if err != nil {
 		return err

@@ -1770,7 +1770,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 	})
 	scenario("mount reads writes appends and truncates mixed data with compression", func(t *testing.T, ctx context.Context) {
 		run(t, ctx, "go", host, "--", "sh", "-c", "mkdir mount-io")
-		point := mount(t, ctx, "mount-io", "--direct-io")
+		point := mount(t, ctx, "mount-io")
 		file := filepath.Join(point, "payload")
 		checkData := func(want []byte) {
 			t.Helper()

@@ -7,12 +7,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/files"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
 
 func TestMountRequestSchedulerReservesMetadataCapacity(t *testing.T) {
 	s := &mountRequestScheduler{ctx: t.Context(), timeout: 20 * time.Millisecond}
-	largeRead := &sshfx.ReadPacket{Length: MaxDataLength}
+	largeRead := &sshfx.ReadPacket{Length: files.SFTPDataLength}
 	var releases []func()
 	for range mountRequestWindows[mountData] {
 		sent, release, err := s.admit(nil, nil, largeRead)

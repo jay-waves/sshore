@@ -449,8 +449,8 @@ func remoteMountRequest(parsed cliArguments) (operation, error) {
 		return operation{}, usage("remote mount requests inherit the attached connection")
 	}
 	for name := range parsed.values {
-		if name != "--read-only" && name != "--compress" && name != "--no-compress" {
-			return operation{}, usage("remote mount requests accept --read-only, --compress and --no-compress")
+		if name != "--read-only" && name != "--no-compress" {
+			return operation{}, usage("remote mount requests accept --read-only and --no-compress")
 		}
 	}
 	return operation{Kind: "mount", Path: source, LocalHint: hint, ReadOnly: parsed.has("--read-only"), NoCompress: parsed.has("--no-compress")}, nil
@@ -561,7 +561,7 @@ func parseFTPOptions(parsed cliArguments) (ftpOptions, error) {
 	o := ftpOptions{
 		Host: host, Remote: remote, Mountpoint: mountpoint,
 		SSH:      parsed.ssh,
-		ReadOnly: parsed.has("--read-only"), Stats: parsed.has("--stats"), DirectIO: parsed.has("--direct-io"), Compress: !parsed.has("--no-compress"),
+		ReadOnly: parsed.has("--read-only"), Stats: parsed.has("--stats"), Compress: !parsed.has("--no-compress"),
 		IOTimeoutNanos: parsed.duration("--io-timeout", defaultMountIOTimeout).Nanoseconds(), StartupTimeoutNanos: parsed.duration("--startup-timeout", 0).Nanoseconds(),
 	}
 	if strings.ContainsRune(o.Remote, 0) || strings.ContainsRune(o.Mountpoint, 0) {

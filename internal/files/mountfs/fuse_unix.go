@@ -16,6 +16,7 @@ import (
 
 	"github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/jay-waves/sshore/internal/files"
 )
 
 func CheckPlatform() error {
@@ -30,8 +31,7 @@ func CheckPlatform() error {
 }
 
 // FUSE exposes remote modes/UIDs as the mounting user, while the SSH account
-// remains the authority for remote access. Read caching lasts until close/reopen unless direct IO is selected;
-// short attribute caches limit metadata round trips without a write-back queue.
+// remains the authority for remote access.
 
 func ValidateMountpoint(p string) error {
 	info, e := os.Lstat(p)
@@ -52,7 +52,13 @@ func ValidateMountpoint(p string) error {
 }
 func mountFTP(f *backendFS, p string, _ bool) (nativeMount, string, error) {
 	timeout := time.Second
-	opts := &fs.Options{AttrTimeout: &timeout, EntryTimeout: &timeout, MountOptions: fuse.MountOptions{FsName: "sshore", Name: "sshore", DisableXAttrs: true, MaxReadAhead: 128 * 1024}}
+	opts := &fs.Options{
+		AttrTimeout: &timeout, EntryTimeout: &timeout,
+		MountOptions: fuse.MountOptions{
+			FsName: "sshore", Name: "sshore", DisableXAttrs: true,
+			MaxReadAhead: files.MountReadAhead,
+		},
+	}
 	if f.readOnly {
 		opts.MountOptions.Options = []string{"ro"}
 	}
@@ -171,21 +177,13 @@ func (d *ftpFuseDirStream) Seekdir(_ context.Context, off uint64) syscall.Errno 
 	return 0
 }
 
-// Without KEEP_CACHE, reopening invalidates cached content. WritebackCache is
-// not enabled: write callbacks still wait for the remote SFTP response.
-func (n *fuseNode) openFlags() uint32 {
-	if n.backend.directIO {
-		return fuse.FOPEN_DIRECT_IO
-	}
-	return 0
-}
-
+// Zero FUSE open flags use the kernel cache and invalidate cached data on reopen.
 func (n *fuseNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
 	h, e := n.backend.open(n.name(), int(flags)&^syscall.O_NOFOLLOW, 0)
 	if e != nil {
 		return nil, 0, ftpErrno(e)
 	}
-	return &ftpFuseFile{file: h}, n.openFlags(), 0
+	return &ftpFuseFile{file: h}, 0, 0
 }
 func (n *fuseNode) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
 	h, e := n.backend.open(n.childName(name), int(flags)|os.O_CREATE, os.FileMode(mode))
@@ -198,7 +196,7 @@ func (n *fuseNode) Create(ctx context.Context, name string, flags uint32, mode u
 		return nil, nil, 0, ftpErrno(e)
 	}
 	ftpAttr(i, &out.Attr)
-	return n.NewInode(ctx, &fuseNode{backend: n.backend}, fs.StableAttr{Mode: ftpMode(i)}), &ftpFuseFile{file: h}, n.openFlags(), 0
+	return n.NewInode(ctx, &fuseNode{backend: n.backend}, fs.StableAttr{Mode: ftpMode(i)}), &ftpFuseFile{file: h}, 0, 0
 }
 func (n *fuseNode) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
 	if e := n.backend.mkdir(n.childName(name), os.FileMode(mode)); e != nil {

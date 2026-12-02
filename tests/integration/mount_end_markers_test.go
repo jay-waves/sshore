@@ -190,7 +190,7 @@ func openMountTestSFTP(t *testing.T, data io.ReadWriteCloser, deadline time.Time
 		client, err = mountfs.OpenClient(ctx, counts, 5*time.Second)
 	} else {
 		wire := files.NewSFTPWire(counts, false)
-		client, err = sftp.NewClientPipe(ctx, wire, wire, sftp.WithMaxDataLength(mountfs.MaxDataLength))
+		client, err = sftp.NewClientPipe(ctx, wire, wire, sftp.WithMaxDataLength(files.SFTPDataLength))
 	}
 	if err != nil {
 		t.Fatal(err)

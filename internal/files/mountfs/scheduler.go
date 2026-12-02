@@ -19,11 +19,10 @@ const (
 	mountData
 )
 
-const mountInteractiveReadSize = 4 * 1024
-
-// Leave space for metadata even when bulk transfers have filled their window.
-// The combined limit stays below the SFTP client's 64-slot result pool.
-var mountRequestWindows = [2]int{8, 16}
+var mountRequestWindows = [...]int{
+	mountMetadata: files.MountMetadataRequests,
+	mountData:     files.MountDataRequests,
+}
 
 var errMountRequestQueueTimeout = errors.New("SFTP request timed out waiting for a send slot")
 
@@ -34,7 +33,7 @@ func OpenClient(ctx context.Context, stream io.ReadWriteCloser, queueTimeout tim
 
 func openMountClient(ctx context.Context, wire io.ReadWriteCloser, timeout time.Duration) (*sftp.Client, error) {
 	scheduler := &mountRequestScheduler{ctx: ctx, timeout: timeout}
-	return sftp.NewClientPipe(ctx, wire, wire, sftp.WithMaxDataLength(MaxDataLength),
+	return sftp.NewClientPipe(ctx, wire, wire, sftp.WithMaxDataLength(files.SFTPDataLength),
 		sftp.WithEndMarkers(),
 		sftp.WithDispatchAdmission(scheduler.admit))
 }
@@ -54,7 +53,7 @@ func (s *mountRequestScheduler) admit(disconnected, cancelled <-chan struct{}, p
 	class := mountMetadata
 	switch packet := packet.(type) {
 	case *sshfx.ReadPacket:
-		if packet.Length > mountInteractiveReadSize {
+		if packet.Length > files.MountSmallReadSize {
 			class = mountData
 		}
 	case *sshfx.WritePacket:

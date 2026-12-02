@@ -34,11 +34,7 @@ type message struct {
 	Name            string `json:"name,omitempty"`
 }
 
-const (
-	// MaxDataLength is the largest data payload in one mount request.
-	MaxDataLength   = 64 * 1024
-	maxMountMessage = 64*1024 + 4096
-)
+const maxMountMessage = 64*1024 + 4096
 
 type mountStream struct {
 	io.ReadWriteCloser

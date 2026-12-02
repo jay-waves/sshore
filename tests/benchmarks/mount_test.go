@@ -26,7 +26,7 @@ import (
 
 func BenchmarkMountWireDataFrame(b *testing.B) {
 	const id = 1
-	data := make([]byte, mountfs.MaxDataLength)
+	data := make([]byte, files.SFTPDataLength)
 	for _, upload := range []bool{false, true} {
 		name := "read"
 		var request sshfx.PacketMarshaller = &sshfx.ReadPacket{Handle: "bulk", Length: uint32(len(data))}
@@ -90,7 +90,7 @@ func BenchmarkMountResponsiveness(b *testing.B) {
 
 func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string) {
 	root := filepath.ToSlash(b.TempDir())
-	const block = 2 * mountfs.MaxDataLength
+	const block = 2 * files.SFTPDataLength
 	if err := os.WriteFile(root+"/bulk", make([]byte, 32*block), 0600); err != nil {
 		b.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string
 	} else {
 		wire := files.NewSFTPWire(data, false)
 		client, err = sftp.NewClientPipe(b.Context(), wire, wire,
-			sftp.WithMaxDataLength(mountfs.MaxDataLength), sftp.WithEndMarkers())
+			sftp.WithMaxDataLength(files.SFTPDataLength), sftp.WithEndMarkers())
 	}
 	if err != nil {
 		b.Fatal(err)
@@ -247,8 +247,8 @@ func (c *pacedMountReplies) Write(p []byte) (int, error) {
 		return c.Conn.Write(p)
 	}
 	c.bulkBytes += len(p)
-	if c.bulkBytes >= mountfs.MaxDataLength {
-		c.bulkBytes -= mountfs.MaxDataLength
+	if c.bulkBytes >= files.SFTPDataLength {
+		c.bulkBytes -= files.SFTPDataLength
 		time.Sleep(2 * time.Millisecond)
 	}
 	n, err := c.Conn.Write(p)

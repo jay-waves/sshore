@@ -442,7 +442,7 @@ func (backend *Server) Serve(conn io.ReadWriteCloser) error {
 		_ = conn.Close()
 		<-done
 	}()
-	server := sftp.Server{Handler: backend, MaxDataLength: sftpCopyDataLength, EnableOpenStat: true, Debug: io.Discard}
+	server := sftp.Server{Handler: backend, MaxDataLength: files.SFTPDataLength, EnableOpenStat: true, Debug: io.Discard}
 	return server.Serve(copyStream{ReadWriteCloser: conn, input: input})
 }
 

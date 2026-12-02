@@ -16,6 +16,7 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/jay-waves/sshore/internal/compression"
+	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/ssh"
 	sftp "github.com/pkg/sftp/v2"
 	"github.com/pkg/sftp/v2/localfs"
@@ -73,7 +74,7 @@ func Serve(conn io.ReadWriteCloser, version, account, home string, approval *App
 	}()
 	server := sftp.Server{
 		Handler: &localfs.ServerHandler{ReadOnly: approval != nil && approval.ReadOnly}, Debug: io.Discard,
-		MaxDataLength: MaxDataLength, EnableEndMarkers: true, EnableRealPathStat: true,
+		MaxDataLength: files.SFTPDataLength, EnableEndMarkers: true, EnableRealPathStat: true,
 	}
 	err = server.Serve(compression.Files(data, request.Compression != ""))
 	_ = session.Close()

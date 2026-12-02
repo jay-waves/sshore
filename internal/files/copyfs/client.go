@@ -46,11 +46,6 @@ func checkCopySize(src io.Reader, n, size int64) error {
 	return nil
 }
 
-const (
-	sftpCopyConcurrency = 64
-	sftpCopyDataLength  = 64 << 10
-)
-
 // Client exposes the filesystem operations used by copy and browsing.
 type Client struct {
 	client *sftp.Client
@@ -61,7 +56,7 @@ type Client struct {
 func OpenClient(ctx context.Context, stream io.ReadWriteCloser) (*Client, error) {
 	wire := files.NewSFTPWire(stream, false)
 	client, err := sftp.NewClientPipe(ctx, wire, wire,
-		sftp.WithMaxInflight(sftpCopyConcurrency), sftp.WithMaxDataLength(sftpCopyDataLength))
+		sftp.WithMaxInflight(files.CopyMaxInflight), sftp.WithMaxDataLength(files.SFTPDataLength))
 	if err != nil {
 		_ = stream.Close()
 		return nil, err

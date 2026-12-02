@@ -31,7 +31,6 @@ type backendFS struct {
 	client        *sftp.Client
 	root          string
 	readOnly      bool
-	directIO      bool
 	cache         ftpMetadataCache
 	metrics       *ftpCallbackMetrics
 	notifications *ftpNotifications

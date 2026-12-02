@@ -5,7 +5,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -61,7 +60,7 @@ var cliOptions = map[string]cliOption{
 	"--all":            {},
 	"--windows-admins": {},
 	"--reset":          {},
-	"--read-only":      {}, "--stats": {}, "--direct-io": {}, "--compress": {}, "--no-compress": {},
+	"--read-only":      {}, "--stats": {}, "--no-compress": {},
 	"--io-timeout": {kind: cliDuration}, "--startup-timeout": {kind: cliDuration},
 	"--retries": {kind: cliRetries},
 	"--count":   {kind: cliPingCount},
@@ -178,9 +177,6 @@ func validateCLIValue(name, value string, option cliOption) error {
 	if name == "--name" {
 		return validAlias(value)
 	}
-	if name == "--direct-io" && runtime.GOOS != "linux" {
-		return usage("--direct-io is supported only on Linux")
-	}
 	return nil
 }
 
@@ -265,9 +261,6 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 		if err := validateCLIValue(canonical, value, option); err != nil {
 			return a, err
 		}
-	}
-	if a.has("--compress") && a.has("--no-compress") {
-		return a, usage("--compress and --no-compress are mutually exclusive")
 	}
 	if spec.program {
 		if end >= 0 && (len(literalArgs) == 0 || literalArgs[0] == "") {
@@ -782,9 +775,9 @@ Use a different SSH port
 		},
 		"mount": {
 			run: runMount, group: groupSSH, summary: "Mount a remote directory", aliases: []string{"mnt"},
-			ssh: true, min: 2, max: 2, flags: strings.Fields("--read-only --io-timeout --startup-timeout --stats --direct-io --compress --no-compress"),
+			ssh: true, min: 2, max: 2, flags: strings.Fields("--read-only --io-timeout --startup-timeout --stats --no-compress"),
 			help: `Usage: sshore mount HOST:SOURCE MOUNTPOINT [options] [--ssh SSH_OPTIONS...]
-       sshore mount :[DIRECTORY] ::[MOUNTPOINT] [--read-only]
+       sshore mount :[DIRECTORY] ::[MOUNTPOINT] [--read-only] [--no-compress]
 
 Mount a remote directory over SFTP. The client deploys and starts a remote
 helper with the same release version.
@@ -804,9 +797,7 @@ Options:
   --io-timeout DURATION        SFTP queue, request and handshake timeouts (60s; 0s disables)
   --startup-timeout DURATION   Startup including authentication (0s disables)
   --stats                      Report request and cache statistics
-  --compress                   Use Snappy on the SFTP data stream (default)
-  --no-compress                Send plain SFTP
-  --direct-io                  Disable kernel read caching (Linux)
+  --no-compress                Disable Snappy framing on the SFTP data stream
 
 From an attached remote shell, :: selects the attached client.
 Approve the request on the attached client and choose a mountpoint.

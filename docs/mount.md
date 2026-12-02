@@ -40,6 +40,9 @@
 See [mount startup and path selection](../cmd/sshore/mount.go),
 [mount lifecycle](../internal/files/mountfs/mount.go) and [SSH topology](network.md).
 
+Linux uses its page cache and read-ahead for ordinary file reads. An application that needs
+to observe in-place remote writes immediately can open that file with `O_DIRECT`.
+
 ## Directory and metadata caches
 
 - The mount caches immutable directory snapshots for the authenticated connection.
@@ -84,8 +87,9 @@ and [name response §9.4](https://datatracker.ietf.org/doc/html/draft-ietf-secsh
 
 Directory browsing and small file reads share the SFTP data stream with bulk transfers.
 
-Each mount reserves eight outstanding requests for metadata operations and reads
-of up to 4 KiB. Larger reads and writes share a separate 16-request window.
+Each mount reserves request slots for metadata and small reads. Larger reads and writes
+use a separate window. The [file transfer settings](../internal/files/sftp.go) define both
+windows, the small-read cutoff, FUSE read-ahead and the SFTP payload size for copy and mount.
 When both queues have a free slot and a request ready, the sender alternates
 between them. Requests in each queue are sent in arrival order. A bulk transfer
 may occupy its entire window while directory and attribute queries still have
@@ -93,7 +97,7 @@ room to send. Sustained browsing also leaves send opportunities for bulk I/O.
 
 The scheduler bounds how many bulk requests can get ahead on the data stream.
 Already-sent packets can still delay a response. A large directory listing,
-network stalls, and slow remote storage can also affect response times. The 4 KiB
+network stalls, and slow remote storage can also affect response times. The small-read
 cutoff applies to the SFTP read request size. A filesystem may request more bytes
 than the application reads.
 
