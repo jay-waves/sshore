@@ -3,12 +3,9 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"net"
 
-	"github.com/jay-waves/sshore/internal/files"
-	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/files/mountfs"
 	"github.com/jay-waves/sshore/internal/tmux"
 )
@@ -30,6 +27,10 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message, relay func(
 		return
 	}
 	op := request.Operations[0]
+	if op.Kind == listFiles {
+		fail(fmt.Errorf("file browser requests do not open resource streams"))
+		return
+	}
 	if op.Kind == "forward" && op.Forward.LocalPort == 0 {
 		fail(fmt.Errorf("invalid forward request"))
 		return
@@ -42,13 +43,7 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message, relay func(
 		}
 		return
 	}
-	if op.Kind == listFiles {
-		if err := s.serveFileListing(c, request); err != nil {
-			fail(err)
-		}
-		return
-	}
-	if _, err := s.consumeResourceApproval(request); err != nil {
+	if err := s.consumeResourceApproval(request); err != nil {
 		fail(err)
 		return
 	}
@@ -72,37 +67,14 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message, relay func(
 	}
 }
 
-func (s *shellTask) serveFileListing(c net.Conn, request message) error {
-	if request.Compression != files.SnappyFramed {
-		return fmt.Errorf("invalid resource browser compression")
-	}
-	scope, err := s.consumeResourceApproval(request)
-	if err != nil {
-		return err
-	}
-	stop := context.AfterFunc(scope, func() { _ = c.Close() })
-	defer stop()
-	if err := writeMessage(c, message{Type: "resource_ready", SoftwareVersion: version, Compression: request.Compression}); err != nil {
-		return err
-	}
-	_ = copyfs.ServeBrowser(files.SFTPStream(c, true))
-	return nil
-}
-
-func (s *shellTask) consumeResourceApproval(request message) (context.Context, error) {
-	var scope context.Context
-	err := s.session.Inspect(func(state tmux.Snapshot) error {
+func (s *shellTask) consumeResourceApproval(request message) error {
+	return s.session.Inspect(func(state tmux.Snapshot) error {
 		if state.State == tmux.StateExited || state.Stopping || state.Attaching || state.Active != nil ||
 			state.PID <= 0 || state.PID != request.PID || state.ID != request.Instance || state.Name != request.Name {
 			return fmt.Errorf("approved shell changed or remains attached; request the operation again")
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if err := s.resourceApproval.authorize(request); err != nil {
-			return err
-		}
-		scope = s.resourceApproval.scope
-		return nil
+		return s.resourceApproval.authorize(request)
 	})
-	return scope, err
 }

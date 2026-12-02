@@ -2,52 +2,61 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"os"
 
-	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/termui"
 )
 
-func browseAttachedFiles(ctx context.Context, r *requestRecord) error {
-	err := termui.RunLocalConsole(func(console *termui.LocalConsole) error {
-		op := r.Operations[0]
-		request := approvedResourceRequest(r.Connection.Session, r.PID, r.ID, op)
-		request.Compression = files.SnappyFramed
-		c, err := openAttachedResource(ctx, *r, request)
+type clientFileBrowser struct {
+	instance, token string
+	transport       *clientTransport
+	position        termui.LFPosition
+}
+
+func (b *clientFileBrowser) browse(ctx context.Context, r *requestRecord) (result error) {
+	defer func() {
+		if cause := context.Cause(r.scope); cause != nil {
+			result = fmt.Errorf("remote file browser disconnected: %w", cause)
+		}
+		if result != nil {
+			*b = clientFileBrowser{}
+		}
+	}()
+	token := r.Operations[0].Name
+	if b.instance != r.Connection.Instance || b.token != token || b.transport != r.transport {
+		*b = clientFileBrowser{}
+		source := fmt.Sprintf("From %s / %s", cleanText(r.Connection.Host), cleanText(r.Connection.Session))
+		allowed, err := termui.ConfirmLocal(ctx, source, "Allow browsing local files and returning the chosen directory to this shell? [y/N] ")
 		if err != nil {
 			return err
 		}
-		return withCopyClient(ctx, files.SFTPStream(c, true), func(client *copyfs.Client) error {
-			browseCtx, cancel := context.WithCancelCause(ctx)
-			defer cancel(nil)
-			go func() {
-				_ = client.Wait()
-				cancel(errors.New("remote file browser disconnected"))
-			}()
-			local := termui.LocalFileSelection(r.Directory)
-			local.OpenArchive = copyfs.OpenLocalRead
-			remote := sftpFileSelection(op.Path, r.Connection.Host, client)
-			picked, err := console.Browse(browseCtx, local, &remote, func(ctx context.Context) (bool, error) {
-				source := fmt.Sprintf("From %s / %s", cleanText(r.Connection.Host), cleanText(r.Connection.Session))
-				return termui.ConfirmLocal(ctx, source, "Allow browsing local files and returning the chosen directory to this shell? [y/N] ")
-			})
-			if cause := context.Cause(browseCtx); errors.Is(err, context.Canceled) && cause != nil {
-				return cause
-			}
-			if err != nil {
-				return err
-			}
-			r.selectedDir, err = browserResultPath(picked, r.windowsPaths)
-			return err
-		})
-	})
-	if cause := context.Cause(r.scope); cause != nil {
-		return fmt.Errorf("remote file browser disconnected: %w", cause)
+		if !allowed {
+			fmt.Fprintln(os.Stderr, "Local browsing declined")
+			return nil
+		}
+		*b = clientFileBrowser{instance: r.Connection.Instance, token: token, transport: r.transport}
 	}
-	if errors.Is(err, context.Canceled) && ctx.Err() == nil {
+	local := termui.LocalFileSelection(r.Directory)
+	local.OpenArchive = copyfs.OpenLocalRead
+	local.Position = &b.position
+	var picked termui.BrowsedDirectory
+	err := termui.RunLocalConsole(func(console *termui.LocalConsole) error {
+		var err error
+		picked, err = console.Browse(ctx, local, nil)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if picked.SwitchHost {
 		return nil
 	}
-	return err
+	*b = clientFileBrowser{}
+	if !validBrowserResult(picked.Path) {
+		return fmt.Errorf("the selected directory cannot be printed as an absolute path")
+	}
+	r.selectedDir = picked.Path
+	return nil
 }

@@ -793,15 +793,14 @@ Request a mount on the attached client
 			summary: "Browse local or SSH directories",
 			help: `Usage: sshore lf [HOST] [SSH options]
 
-Browse the current directory or an SSH host's home. Tab switches machines.
-From an attached shell, bare sshore lf starts in that shell's current directory.
-The first switch to the client asks permission to browse its files and return
-the chosen directory to the requesting shell.
+Without a host, browse the current directory on the machine running lf.
+With a host, start in that host's home. Tab switches machines.
+In an attached SSH shell, Tab switches to the client's browser after approval.
 
 Keys
   Enter           Open a directory or archive
   /, r, s         Search, refresh or change sort order
-  e, i, o         Edit, page or open on the local tab
+  e, i, o         Edit, page or open files on the machine running the browser
   q               Print the selected machine's absolute path to stdout
   Ctrl+C          Cancel
 
@@ -817,18 +816,20 @@ Choose a directory and change to it in a POSIX shell
 		},
 		"lp": {
 			run: runPortList, selector: cliHostSelector, group: groupSSH, ssh: true, max: 1,
-			summary: "List TCP and UDP listeners",
-			help: `Usage: sshore lp [HOST] [SSH options]
+			flags: []string{"--udp"}, summary: "List listening ports",
+			help: `Usage: sshore lp [HOST] [--udp] [SSH options]
 
-Print TCP and UDP listeners on 127.0.0.1 or 0.0.0.0, sorted by port.
+Print TCP listeners on 127.0.0.1 or 0.0.0.0, sorted by port.
 Omit HOST to inspect this machine. A dash means the PID or process name
 could not be resolved. Use sshore forward to expose a port.
+
+  --udp          Include UDP listeners
 ` + sshOptions,
 			examples: `List listeners on this machine
   sshore lp
 
-List listeners on an SSH host
-  sshore lp work
+List TCP and UDP listeners on an SSH host
+  sshore lp work --udp
 `,
 		},
 		"forward": {

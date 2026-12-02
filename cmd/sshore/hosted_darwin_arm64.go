@@ -11,8 +11,8 @@ func serveRemoteRequest(remoteServiceRequest) error {
 	return errors.New("remote services run on the Linux server")
 }
 
-func requestOperations([]operation) (int, error) {
-	return 1, errors.New("run this command inside an sshore shell on Linux or Windows")
+func requestApprovalResult(context.Context, []operation) (message, error) {
+	return message{}, errors.New("run this command inside an sshore shell on Linux or Windows")
 }
 
 func registerPlatformDaemonRoutes(*http.ServeMux, *daemonTasks) {}

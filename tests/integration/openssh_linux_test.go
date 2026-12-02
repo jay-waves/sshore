@@ -775,7 +775,7 @@ exit 23`
 		}
 		requireFile(t, picked, strings.TrimSpace(home)+"\n")
 	})
-	scenario("lp prints local and SSH listener tables without a terminal", func(t *testing.T, ctx context.Context) {
+	scenario("lp lists TCP by default and includes UDP on request locally and over SSH", func(t *testing.T, ctx context.Context) {
 		udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -784,30 +784,37 @@ exit 23`
 		port := strconv.Itoa(udp.LocalAddr().(*net.UDPAddr).Port)
 		localRow := []string{"UDP", port, "127.0.0.1", strconv.Itoa(os.Getpid())}
 		for _, machine := range []string{"", host} {
-			cmd := exec.CommandContext(ctx, binary, "lp")
-			if machine != "" {
-				cmd = command(ctx, "lp", machine)
-			}
-			table, err := cmd.Output()
-			if err != nil {
-				t.Fatal(err)
-			}
-			header, rows, _ := strings.Cut(string(table), "\n")
-			if strings.ContainsRune(string(table), '\x1b') || strings.Join(strings.Fields(header), " ") != "PROTO PORT ADDRESS PID PROCESS" {
-				t.Fatalf("unexpected table: %s", table)
-			}
-			var tcp, ownedUDP bool
-			for line := range strings.SplitSeq(rows, "\n") {
-				fields := strings.Fields(line)
-				if len(fields) < 5 {
-					continue
+			for _, includeUDP := range []bool{false, true} {
+				args := []string{"lp"}
+				if includeUDP {
+					args = append(args, "--udp")
 				}
-				tcp = tcp || slices.Equal(fields[:3], []string{"TCP", "2222", "127.0.0.1"})
-				ownedUDP = ownedUDP || slices.Equal(fields[:4], localRow)
-			}
-			// The fixture shares loopback. Only the local account can identify our process.
-			if !tcp || ownedUDP != (machine == "") {
-				t.Fatalf("wrong listeners for %v:\n%s", cmd.Args, table)
+				cmd := exec.CommandContext(ctx, binary, args...)
+				if machine != "" {
+					cmd = command(ctx, append(args, machine)...)
+				}
+				table, err := cmd.Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				header, rows, _ := strings.Cut(string(table), "\n")
+				if strings.ContainsRune(string(table), '\x1b') || strings.Join(strings.Fields(header), " ") != "PROTO PORT ADDRESS PID PROCESS" {
+					t.Fatalf("unexpected table: %s", table)
+				}
+				var tcp, listedUDP, ownedUDP bool
+				for line := range strings.SplitSeq(rows, "\n") {
+					fields := strings.Fields(line)
+					if len(fields) < 5 {
+						continue
+					}
+					tcp = tcp || slices.Equal(fields[:3], []string{"TCP", "2222", "127.0.0.1"})
+					listedUDP = listedUDP || slices.Equal(fields[:3], localRow[:3])
+					ownedUDP = ownedUDP || slices.Equal(fields[:4], localRow)
+				}
+				// The fixture shares loopback. Only the local account can identify our process.
+				if !tcp || listedUDP != includeUDP || ownedUDP != (includeUDP && machine == "") {
+					t.Fatalf("wrong listeners for %v:\n%s", cmd.Args, table)
+				}
 			}
 		}
 	})
@@ -816,6 +823,30 @@ exit 23`
 			wait("Connected " + host + ":port-list")
 			send("sshore lp | awk '$1 == \"TCP\" && $2 == 2222 {print \"REMOTE_PORT=\" $2}'\n")
 			wait("REMOTE_PORT=2222")
+			send("exit\n")
+		})
+	})
+	scenario("sudo sshore lp sees listener owners in a managed shell", func(t *testing.T, ctx context.Context) {
+		udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer udp.Close()
+		port := udp.LocalAddr().(*net.UDPAddr).Port
+		owner := fmt.Sprintf(" | awk '$1 == \"UDP\" && $2 == %d {print \"PORT_\" \"OWNER=\" $4}'\n", port)
+		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "sudo-port-list", "--no-profile"), func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":sudo-port-list")
+			send("sudo sshore lp | awk '$1 == \"TCP\" && $2 == 2222 {print \"TCP_\" \"PORT=\" $2}'\n")
+			wait("TCP_PORT=2222")
+			// The SSH account shares this loopback but cannot inspect the test process.
+			send("sshore lp --udp" + owner)
+			wait("PORT_OWNER=-")
+			send("sudo sshore lp --udp" + owner)
+			wait("PORT_OWNER=" + strconv.Itoa(os.Getpid()))
+			send("sudo --version\n")
+			wait("Sudo version")
+			send("sudo -n id -u >/dev/null 2>&1 || printf 'SUDO_OTHER_%s\\n' DENIED\n")
+			wait("SUDO_OTHER_DENIED")
 			send("exit\n")
 		})
 	})
@@ -1220,10 +1251,40 @@ exit 23`
 		assertInventory(t, ctx, "forward/"+tasks[0], false)
 		assertInventory(t, ctx, "forward/"+tasks[1], true)
 	})
-	scenario("attached file browser asks before showing local files and restores the shell", func(t *testing.T, ctx context.Context) {
-		remote := run(t, ctx, "go", host, "--", "sh", "-c", "mkdir -p lf-remote && touch lf-remote/remote-marker && cd lf-remote && printf '%s' \"$PWD\"")
+	scenario("attached lf uses the remote pager and returns the remote path", func(t *testing.T, ctx context.Context) {
+		const childDir = "with spaces"
+		remote := run(t, ctx, "go", host, "--", "sh", "-c", "mkdir -p 'lf-pager-root/with spaces' && cd lf-pager-root && "+
+			"printf 'Remote pager contents\\n' > 'with spaces/remote-pager.txt' && pwd")
+		selected := filepath.Join(strings.TrimSpace(remote), childDir)
+		cmd := command(ctx, "sh", host, "--name", "lf-remote-pager", "--no-profile")
+		// Only the pager configured on the browsing machine should run.
+		cmd.Env = append(os.Environ(), "PAGER=false")
+		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":lf-remote-pager")
+			send("cd lf-pager-root && dir=$(PAGER=cat sshore lf) && printf 'PICKED_%s=%s\\n' CWD \"$dir\"\n")
+			wait(childDir, true)
+			send("/" + childDir + "\r")
+			wait("\x1b[7m"+childDir, true)
+			send("l")
+			wait(selected, true)
+			send("/remote-pager.txt\ri")
+			wait("Remote pager contents")
+			wait("\x1b[7mremote-pager.txt", true)
+			send("q")
+			wait("PICKED_CWD=" + selected)
+			send("exit\n")
+		})
+	})
+	scenario("attached lf keeps each browser position after approval", func(t *testing.T, ctx context.Context) {
+		remote := run(t, ctx, "go", host, "--", "sh", "-c", "mkdir -p lf-remote/remote-view && "+
+			"touch lf-remote/remote-view/remote-marker && cd lf-remote/remote-view && pwd")
+		remoteDir := strings.TrimSpace(remote)
 		origin := t.TempDir()
-		if err := os.WriteFile(filepath.Join(origin, "origin-only.txt"), []byte("Local pager contents\n"), 0600); err != nil {
+		localDir := filepath.Join(origin, "origin-browser-view")
+		if err := os.Mkdir(localDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(localDir, "origin-only.txt"), []byte("Local pager contents\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		cmd := command(ctx, "sh", host, "--name", "lf-browser-parent", "--no-profile")
@@ -1236,36 +1297,42 @@ exit 23`
 			send("sshore sh --name lf-browser-child --no-profile\n")
 			wait("Connected " + child)
 			send("cd lf-remote && dir=$(sshore lf) && printf 'LOCAL_%s\\n' \"$dir\"\n")
-			wait("remote-marker", true)
+			wait("remote-view", true)
+			send("/remote-view\r")
+			wait("\x1b[7mremote-view", true)
+			send("l")
+			wait(remoteDir, true)
+			send("/remote-marker\r")
+			wait("\x1b[7mremote-marker", true)
 			send("\t")
 			wait("Allow browsing local files", true)
 			send("\r")
 			wait("Local browsing declined", true)
+			wait("\x1b[7mremote-marker", true)
 			send("\t")
 			wait("Allow browsing local files", true)
 			send("y\r")
-			wait("origin-only.txt", true)
+			wait("origin-browser-view", true)
+			send("/origin-browser-view\r")
+			wait("\x1b[7morigin-browser-view", true)
+			send("l")
+			wait(localDir, true)
 			send("/origin-only.txt\ri")
 			wait("Local pager contents")
 			wait("\x1b[7morigin-only.txt", true)
+			// Each browser resumes its own highlighted file within its subdirectory.
 			send("\t")
-			wait("remote-marker", true)
+			wait("\x1b[7mremote-marker", true)
 			send("\t")
-			wait("origin-only.txt", true)
+			wait("\x1b[7morigin-only.txt", true)
 			send("q")
-			wait("LOCAL_" + origin)
-			send("dir=$(sshore lf) && cd -- \"$dir\" && printf 'PICKED_%s\\n' \"$PWD\"\n")
-			wait("remote-marker", true)
-			send("h")
-			wait("\x1b[7mlf-remote", true)
-			send("q")
-			wait("PICKED_" + filepath.Dir(remote))
+			wait("LOCAL_" + localDir)
 			send("dir=$(sshore lf); printf 'CANCELLED_%s=<%s>\\n' \"$?\" \"$dir\"\n")
 			wait("Tab Switch", true)
 			send("\t")
 			wait("Allow browsing local files", true)
 			send("y\r")
-			wait("origin-only.txt", true)
+			wait("origin-browser-view", true)
 			send("\x03")
 			wait("CANCELLED_1=<>")
 			send("exit\n")
@@ -1276,11 +1343,11 @@ exit 23`
 			t.Fatalf("file browser: %v\n%s", err, transcript)
 		}
 		before, _, _ := strings.Cut(transcript, "Local browsing declined")
-		if strings.Contains(before, "origin-only.txt") {
+		if strings.Contains(before, "origin-browser-view") {
 			t.Fatal("local entries appeared before browsing approval")
 		}
 	})
-	scenario("attached file browser closes when its source shell ends", func(t *testing.T, ctx context.Context) {
+	scenario("local file browser closes when its source shell ends", func(t *testing.T, ctx context.Context) {
 		origin := t.TempDir()
 		if err := os.WriteFile(filepath.Join(origin, "local-scope-marker"), nil, 0600); err != nil {
 			t.Fatal(err)

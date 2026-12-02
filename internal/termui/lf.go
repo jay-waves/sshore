@@ -60,7 +60,8 @@ type LFOptions struct {
 	Parent     func(string) string
 	Title      string
 	Host       string
-	LocalFiles bool // The listed paths belong to this process's filesystem.
+	LocalFiles bool        // The listed paths belong to this process's filesystem.
+	Position   *LFPosition // Enables Tab handoff and remembers the current view.
 	browse     *browseSession
 }
 
@@ -217,7 +218,7 @@ func runLF(ctx context.Context, options LFOptions, terminal pickerTerminal) (str
 					}
 				case 'r', 's', '\t':
 					b := options.browse
-					if key == '\t' && b.hosts[1] == "" {
+					if key == '\t' && b.hosts[1] == "" && !b.paired {
 						continue
 					}
 					b.event = key
@@ -348,7 +349,7 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 		lines = append(lines, ansi.Truncate(CleanText(dir), width-1, "…"))
 	}
 	hint := "q Return path"
-	if options.browse.hosts[1] != "" {
+	if options.browse.hosts[1] != "" || options.browse.paired {
 		hint += "  Tab Switch"
 	}
 	if options.LocalFiles {

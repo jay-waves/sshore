@@ -27,7 +27,7 @@ func newApprovalRequest(o options, shellPID int, offer *message) (requestRecord,
 		return requestRecord{}, err
 	}
 	request := requestRecord{Connection: connection, PID: shellPID, ID: offer.ApprovalID, Directory: cwd,
-		Operations: offer.Operations, transport: o.reusable, windowsPaths: offer.WindowsPaths}
+		Operations: offer.Operations, transport: o.reusable}
 	if !validTaskUID(connection.Instance) || request.PID <= 0 {
 		return requestRecord{}, fmt.Errorf("invalid source shell identity")
 	}
@@ -74,11 +74,11 @@ type localApproval struct {
 
 func (*localApproval) Error() string { return "local approval requested" }
 
-func executeLocalApproval(request *requestRecord) error {
+func executeLocalApproval(request *requestRecord, browser *clientFileBrowser) error {
 	ctx, stop := signal.NotifyContext(request.scope, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if request.Operations[0].Kind == listFiles {
-		return browseAttachedFiles(ctx, request)
+		return browser.browse(ctx, request)
 	}
 	return reviewLocalOperations(ctx, *request)
 }

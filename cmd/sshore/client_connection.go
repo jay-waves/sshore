@@ -278,6 +278,7 @@ func runClient(o options) (int, error) {
 	var currentEndpoint string
 	var menu *options
 	var current options
+	var browser clientFileBrowser
 	var returnEnd *sessionEnd
 	var returnSource options
 	returning := false
@@ -342,7 +343,7 @@ func runClient(o options) (int, error) {
 			continue
 		}
 		if approval, ok := errors.AsType[*localApproval](err); ok {
-			err := executeLocalApproval(approval.request)
+			err := executeLocalApproval(approval.request, &browser)
 			approval.request.succeeded = err == nil
 			if err != nil {
 				for line := range strings.SplitSeq(err.Error(), "\n") {

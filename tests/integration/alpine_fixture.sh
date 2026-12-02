@@ -15,6 +15,14 @@ install -o sshore-fixture -g sshore-fixture -m 600 "$fixture/identity.pub" /home
 } > "$fixture/known_hosts"
 # The disposable SSH account can also initiate an independent login.
 install -o sshore-fixture -g sshore-fixture -m 600 "$fixture/identity" /home/sshore-fixture/nested-key
+# Sudo searches system directories and only authorizes this fixture's port list.
+cat > /etc/sudoers.d/sshore-fixture <<'EOF'
+Defaults:sshore-fixture secure_path="/usr/sbin:/usr/bin:/sbin:/bin"
+Cmnd_Alias SSHORE_PORTS = /home/sshore-fixture/.sshore/clients/*/0.0.0/sshore lp, \
+    /home/sshore-fixture/.sshore/clients/*/0.0.0/sshore lp --udp
+sshore-fixture ALL=(root) NOPASSWD: SSHORE_PORTS
+EOF
+chmod 0440 /etc/sudoers.d/sshore-fixture
 # Docker mounts the private cgroup subtree read-only. Change the mount flags
 # in this namespace without mounting the cgroup filesystem again.
 cg=/sys/fs/cgroup

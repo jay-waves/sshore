@@ -1,12 +1,14 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 
 	"github.com/jay-waves/sshore/internal/shell"
+	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/tmux"
 )
 
@@ -21,7 +23,15 @@ func (s *shellTask) processConfig() tmux.ProcessConfig {
 	}
 	if s.hosted {
 		executable, _ := os.Executable()
-		config.Environment = hostedShellEnvironment(source, s.record.UID, executable)
+		var sudoDir string
+		if config.SetupError == nil && executable != "" {
+			var err error
+			sudoDir, err = prepareHostedSudo(executable)
+			if err != nil {
+				config.SetupError = fmt.Errorf("prepare sudo for managed shell: %w", err)
+			}
+		}
+		config.Environment = hostedShellEnvironment(source, s.record.UID, executable, sudoDir)
 		config.FallbackShell = "/bin/bash"
 	} else {
 		config.Environment = localShellEnvironment(source, s.record.identity())
@@ -29,16 +39,62 @@ func (s *shellTask) processConfig() tmux.ProcessConfig {
 	return config
 }
 
-func hostedShellEnvironment(source []string, instance, executable string) []string {
+func hostedShellEnvironment(source []string, instance, executable, sudoDir string) []string {
 	env := append(append([]string(nil), source...), "SSHORE_SOCKET="+instance)
 	if executable != "" {
 		path := filepath.Dir(executable)
+		if sudoDir != "" {
+			path += string(os.PathListSeparator) + sudoDir
+		}
 		if inherited := shell.EnvValue(source, "PATH"); inherited != "" {
 			path += string(os.PathListSeparator) + inherited
 		}
 		env = append(env, "PATH="+path)
 	}
 	return env
+}
+
+// Sudo can replace PATH before resolving its command. Only the local
+// listener query needs the deployment path passed directly to system sudo.
+func prepareHostedSudo(executable string) (string, error) {
+	root := deployedStateRoot()
+	if runtime.GOOS != "linux" || root == "" {
+		return "", nil
+	}
+	const sudo = "/usr/bin/sudo"
+	if _, err := os.Stat(sudo); err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	dir, err := prepareStateDir(root, "shell-bin")
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "sudo")
+	script := `#!/bin/sh
+if [ "${1-}" = sshore ] && [ "${2-}" = lp ]; then
+    case $#:${3-} in
+        2:|3:--udp)
+            shift
+            exec ` + sudo + ` -- ` + shell.QuotePOSIX(executable) + ` "$@"
+            ;;
+    esac
+fi
+exec ` + sudo + ` "$@"
+`
+	staged, err := sys.StageSiblingFile(path, ".sudo-*", func(f *os.File) error {
+		if _, err := f.WriteString(script); err != nil {
+			return err
+		}
+		return f.Chmod(0700)
+	})
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(staged)
+	return dir, os.Rename(staged, path)
 }
 
 func localShellEnvironment(source []string, identity string) []string {

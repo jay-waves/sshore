@@ -26,16 +26,23 @@ type operation struct {
 }
 
 type requestRecord struct {
-	scope        context.Context
-	succeeded    bool
-	selectedDir  string
-	windowsPaths bool
-	transport    *clientTransport
-	Connection   recentConnection
-	PID          int
-	ID           string
-	Directory    string
-	Operations   []operation
+	scope       context.Context
+	succeeded   bool
+	selectedDir string
+	transport   *clientTransport
+	Connection  recentConnection
+	PID         int
+	ID          string
+	Directory   string
+	Operations  []operation
+}
+
+func requestOperations(ops []operation) (int, error) {
+	m, err := requestApprovalResult(context.Background(), ops)
+	if err != nil {
+		return 1, err
+	}
+	return m.Code, nil
 }
 
 func validateOperations(ops []operation) error {
@@ -67,7 +74,7 @@ func validateOperations(ops []operation) error {
 		}
 		switch op.Kind {
 		case listFiles:
-			if len(ops) != 1 || !validOperationPath(op.Path) || op != (operation{Kind: listFiles, Path: op.Path}) {
+			if len(ops) != 1 || !validTaskUID(op.Name) || op != (operation{Kind: listFiles, Name: op.Name}) {
 				return fmt.Errorf("invalid file browser request")
 			}
 		case "download", "upload", "mount":

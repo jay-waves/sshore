@@ -12,46 +12,36 @@ import (
 
 	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/termui"
-	"golang.org/x/term"
 )
 
 func runFileBrowser(a cliArguments) (int, error) {
 	host := a.operand(0)
-	if host == "" && os.Getenv("SSHORE_SOCKET") != "" {
-		if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stderr.Fd())) {
-			return 1, errors.New("lf requires an interactive terminal; use sshore copy in scripts")
-		}
-		dir, err := os.Getwd()
-		if err != nil {
-			return 1, err
-		}
-		return requestOperations([]operation{{Kind: listFiles, Path: dir}})
-	}
-	var selectedDir string
 	// This process runs one CLI command. Keep stdout for its result and give
-	// the picker, authentication prompts and any editor the terminal on stderr.
+	// the picker and interactive programs the terminal on stderr.
 	result := os.Stdout
 	os.Stdout = os.Stderr
+	defer func() { os.Stdout = result }()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	err := termui.RunLocalConsole(func(c *termui.LocalConsole) error {
-		local := termui.LocalFileSelection("")
-		local.OpenArchive = copyfs.OpenLocalRead
-		if host == "" {
-			picked, err := c.Browse(ctx, local, nil, nil)
-			selectedDir = picked.Path
-			return err
-		}
-		return withRemoteFiles(ctx, host, a.ssh, listFiles, func(client *copyfs.Client, setup message) error {
-			remote := sftpFileSelection(setup.HomeDirectory, host, client)
-			picked, err := c.Browse(ctx, local, &remote, nil)
-			if err != nil {
+	local := termui.LocalFileSelection("")
+	local.OpenArchive = copyfs.OpenLocalRead
+	var selected string
+	var err error
+	if host == "" {
+		selected, err = browseLocalFiles(ctx, local)
+	} else {
+		err = termui.RunLocalConsole(func(c *termui.LocalConsole) error {
+			return withRemoteFiles(ctx, host, a.ssh, listFiles, func(client *copyfs.Client, setup message) error {
+				remote := sftpFileSelection(setup.HomeDirectory, host, client)
+				picked, err := c.Browse(ctx, local, &remote)
+				if err != nil {
+					return err
+				}
+				selected, err = browserResultPath(picked, setup.WindowsPaths)
 				return err
-			}
-			selectedDir, err = browserResultPath(picked, setup.WindowsPaths)
-			return err
+			})
 		})
-	})
+	}
 	if errors.Is(err, termui.ErrTerminalRequired) {
 		return 1, errors.New("lf requires an interactive terminal; use sshore copy in scripts")
 	}
@@ -61,7 +51,36 @@ func runFileBrowser(a cliArguments) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	return printBrowserDir(result, selectedDir)
+	return printBrowserDir(result, selected)
+}
+
+func browseLocalFiles(ctx context.Context, local termui.LFOptions) (string, error) {
+	var browserID string
+	if os.Getenv("SSHORE_SOCKET") != "" {
+		local.Position = &termui.LFPosition{}
+		browserID = newTaskUID()
+	}
+	for {
+		var picked termui.BrowsedDirectory
+		err := termui.RunLocalConsole(func(c *termui.LocalConsole) error {
+			var err error
+			picked, err = c.Browse(ctx, local, nil)
+			return err
+		})
+		if err != nil || !picked.SwitchHost {
+			return picked.Path, err
+		}
+		reply, err := requestApprovalResult(ctx, []operation{{Kind: listFiles, Name: browserID}})
+		if err != nil {
+			return "", err
+		}
+		if reply.Code != 0 {
+			return "", context.Canceled
+		}
+		if reply.Directory != "" {
+			return reply.Directory, nil
+		}
+	}
 }
 
 // The Windows SFTP namespace has a virtual root with no native directory.

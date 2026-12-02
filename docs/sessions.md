@@ -21,8 +21,10 @@ the shell on `pi` returns to the outer shell.
 In an attached shell, press `Ctrl+B`, then `s` or `:` to open the local `sshore>` prompt.
 The client buffers remote output while the console owns the terminal and restores the
 application screen and input modes when you leave. Console commands follow the same session
-ownership rules. Run `sshore lf` from the shell to browse files. Requests for local resources
-require [local approval](approval.md).
+ownership rules. Run `sshore lf` from a shell to browse that machine's files. In an attached SSH
+shell, `Tab` switches between the remote browser in the shell's PTY and the browser on the
+client's terminal. Each browser keeps its directory and cursor. The first switch to the client
+requires [local approval](approval.md). Press `q` to return the displayed directory as a path.
 
 - `Ctrl+B d` detaches and keeps the task running.
 - `Ctrl+B r` asks the attached application to redraw.

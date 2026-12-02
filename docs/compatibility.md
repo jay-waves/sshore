@@ -42,6 +42,10 @@ operations can still run when shell delegation is unavailable. See
 See the [shell startup rules](../internal/shell/startup.go) for the arguments
 used for each executable.
 
+Inside a managed Linux SSH shell with the injected PATH, `sudo sshore lp` uses the deployed
+executable to list TCP listeners and their processes. Add `--udp` to include UDP listeners.
+The system `sudo` handles authentication and permissions.
+
 `sshore go HOST -- PROGRAM ARG...` passes arguments directly to the program.
 For shell syntax such as pipes, redirection or expansion, pass a shell
 explicitly. Use `go -t` when an interactive program needs a PTY.

@@ -34,8 +34,12 @@ func runPortList(a cliArguments) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	includeUDP := a.has("--udp")
 	rows := [][]termui.TableCell{{{Text: "PROTO"}, {Text: "PORT"}, {Text: "ADDRESS"}, {Text: "PID"}, {Text: "PROCESS"}}}
 	for _, listener := range snapshot.Rows {
+		if listener.Protocol == "udp" && !includeUDP {
+			continue
+		}
 		pid := "-"
 		if listener.PID > 0 {
 			pid = strconv.FormatInt(int64(listener.PID), 10)

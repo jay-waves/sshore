@@ -20,7 +20,7 @@ type resourceApproval struct {
 	selectedDir string
 }
 
-// The owner holds s.mu. Closing scope wakes the helper and revokes live listings.
+// The owner holds s.mu. Closing scope wakes the requesting helper.
 func (s *shellTask) finishApprovalLocked(succeeded bool) {
 	grant := s.resourceApproval
 	s.resourceApproval = nil
@@ -61,9 +61,14 @@ func (s *shellTask) resumeApproval(p *attachment, m message) {
 	}
 	// The original client reports the result as it takes back the reserved terminal.
 	ok := p.canApprove && m.ApprovalID == grant.id && grant.treeKey != "" &&
-		m.TreeKey == grant.treeKey && m.Code == 0 && len(grant.operations) == 0
-	if ok {
-		grant.selectedDir = m.Directory
+		m.TreeKey == grant.treeKey && m.Code == 0
+	if len(grant.operations) == 1 && grant.operations[0].Kind == listFiles {
+		ok = ok && (m.Directory == "" || validBrowserResult(m.Directory))
+		if ok {
+			grant.selectedDir = m.Directory
+		}
+	} else {
+		ok = ok && len(grant.operations) == 0
 	}
 	s.finishApprovalLocked(ok)
 }

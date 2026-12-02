@@ -8,7 +8,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"time"
 
@@ -18,50 +17,54 @@ import (
 	"github.com/pkg/sftp/v2/localfs"
 )
 
-func requestOperations(ops []operation) (int, error) {
+func requestApprovalResult(ctx context.Context, ops []operation) (_ message, result error) {
 	for i := range ops {
 		if ops[i].Path != "" {
 			if !filepath.IsAbs(ops[i].Path) {
-				return 1, fmt.Errorf("expected absolute operation path")
+				return message{}, fmt.Errorf("expected absolute operation path")
 			}
 			wire, err := localfs.EncodePath(ops[i].Path)
 			if err != nil {
-				return 1, err
+				return message{}, err
 			}
 			ops[i].Path = wire
 		}
 	}
 	if err := validateOperations(ops); err != nil {
-		return 1, err
+		return message{}, err
 	}
 	sock := os.Getenv("SSHORE_SOCKET")
 	if sock == "" {
-		return 1, fmt.Errorf("run this command inside an sshore shell")
+		return message{}, fmt.Errorf("run this command inside an sshore shell")
 	}
-	c, err := dialHostedTask(context.Background(), sock, requestTimeout)
+	c, err := dialHostedTask(ctx, sock, requestTimeout)
 	if err != nil {
-		return 1, err
+		return message{}, err
 	}
 	defer c.Close()
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer stop()
+	defer func() {
+		if result != nil && ctx.Err() != nil {
+			result = ctx.Err()
+		}
+	}()
 	// Dial bounds setup and the request write. Human review and transfer may take longer.
 	_ = c.SetReadDeadline(time.Time{})
 	if err = writeMessage(c, message{Type: "approval_request", SoftwareVersion: version, Operations: ops}); err != nil {
-		return 1, err
+		return message{}, err
 	}
 	m, err := readMessage(c)
 	if err != nil {
-		return 1, err
+		return message{}, err
 	}
 	if err = checkPeerVersion(m.SoftwareVersion, "approval host"); err != nil {
-		return 1, err
+		return message{}, err
 	}
 	if m.Type != "approval_result" || m.Code != 0 && m.Code != 1 {
-		return 1, fileResponseError(m)
+		return message{}, fileResponseError(m)
 	}
-	if m.Code == 0 && ops[0].Kind == listFiles {
-		return printBrowserDir(os.Stdout, m.Directory)
-	}
-	return m.Code, nil
+	return m, nil
 }
 
 func (s *shellTask) requestApproval(c net.Conn, m message) error {
@@ -98,7 +101,6 @@ func (s *shellTask) requestApproval(c net.Conn, m message) error {
 	}
 	defer s.withdrawApproval(grant)
 	m.ApprovalID = grant.id
-	m.WindowsPaths = runtime.GOOS == "windows"
 	if err := grant.source.controlMessage(m); err != nil {
 		return err
 	}
@@ -118,12 +120,8 @@ func (s *shellTask) requestApproval(c net.Conn, m message) error {
 		reply := message{Type: "approval_result", SoftwareVersion: version}
 		if !grant.succeeded {
 			reply.Code = 1
-		} else if m.Operations[0].Kind == listFiles {
-			if validBrowserResult(grant.selectedDir) {
-				reply.Directory = grant.selectedDir
-			} else {
-				reply.Code = 1
-			}
+		} else {
+			reply.Directory = grant.selectedDir
 		}
 		return writeMessage(c, reply)
 	}
