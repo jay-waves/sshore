@@ -25,6 +25,8 @@ type mountStartup struct {
 
 type mountLaunch struct {
 	Host, SSHDirectory, Directory string
+	Root, Relative                string
+	ReadOnly                      bool
 	SSH                           []string
 	Destination                   sshio.Destination
 }
@@ -57,15 +59,8 @@ func applyMountLaunch(o *options) error {
 	if err != nil {
 		return err
 	}
-	daemon, err := existingDaemonRecord()
-	if os.IsNotExist(err) {
-		return missingMount(local)
-	}
+	launch, err := lookupMountedPath(context.Background(), local)
 	if err != nil {
-		return err
-	}
-	var launch mountLaunch
-	if err := daemonJSON(context.Background(), daemon, daemonMountLaunchRoute, local, &launch); err != nil {
 		return err
 	}
 	info, err := os.Stat(local)
@@ -79,6 +74,21 @@ func applyMountLaunch(o *options) error {
 	o.ssh = append(o.ssh, launch.SSH...)
 	o.mountDestination = &launch.Destination
 	return nil
+}
+
+func lookupMountedPath(ctx context.Context, local string) (mountLaunch, error) {
+	daemon, err := existingDaemonRecord()
+	if os.IsNotExist(err) {
+		return mountLaunch{}, missingMount(local)
+	}
+	if err != nil {
+		return mountLaunch{}, err
+	}
+	var launch mountLaunch
+	if err := daemonJSON(ctx, daemon, daemonMountLaunchRoute, local, &launch); err != nil {
+		return mountLaunch{}, err
+	}
+	return launch, nil
 }
 
 func (s *daemonTasks) serveMountLaunch(w http.ResponseWriter, r *http.Request) {
@@ -101,6 +111,7 @@ func (s *daemonTasks) serveMountLaunch(w http.ResponseWriter, r *http.Request) {
 func (s *daemonTasks) mountLaunch(local string) (mountLaunch, error) {
 	var mount *registeredMount
 	var relative, root string
+	var readOnly bool
 	var longest int
 	for _, task := range s.resourceTasks() {
 		task.mu.Lock()
@@ -117,6 +128,7 @@ func (s *daemonTasks) mountLaunch(local string) (mountLaunch, error) {
 			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 				continue
 			}
+			readOnly = record.ReadOnly
 			longest, mount, relative, root = len(point), active, rel, record.Remote
 		}
 	}
@@ -134,6 +146,8 @@ func (s *daemonTasks) mountLaunch(local string) (mountLaunch, error) {
 	if !shell.ValidStartupPath(directory) {
 		return mountLaunch{}, fmt.Errorf("invalid remote startup directory %q", directory)
 	}
+	launch.Root = root
+	launch.Relative, launch.ReadOnly = filepath.ToSlash(relative), readOnly
 	launch.Directory = directory
 	return launch, nil
 }

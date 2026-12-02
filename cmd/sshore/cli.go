@@ -466,13 +466,14 @@ type copyEndpoint struct {
 	stream       bool
 }
 type copyOptions struct {
-	checksum  bool
-	sources   []copyEndpoint
-	target    copyEndpoint
-	host      string
-	upload    bool
-	recursive bool
-	ssh       []string
+	checksum      bool
+	sources       []copyEndpoint
+	target        copyEndpoint
+	host          string
+	upload        bool
+	mountedTarget bool
+	recursive     bool
+	ssh           []string
 }
 
 func directoryContents(name string) bool {
@@ -504,7 +505,11 @@ func parseCopyCommand(parsed cliArguments) (copyOptions, error) {
 		endpoints = append(endpoints, e)
 	}
 	o.sources, o.target = endpoints[:len(endpoints)-1], endpoints[len(endpoints)-1]
-	o.upload = o.target.host != ""
+	o.mountedTarget = o.target.host == "" && o.sources[0].host == "" && !o.target.stream && o.target.path != ""
+	if o.mountedTarget && len(sshio.WithoutDiagnostics(o.ssh)) != 0 {
+		return o, usage("mounted copies use the mount’s SSH route")
+	}
+	o.upload = o.target.host != "" || o.mountedTarget
 	if o.upload {
 		o.host = o.target.host
 	}

@@ -48,11 +48,10 @@ func localFileHost() string {
 
 // LFOptions supplies path operations and directory listings for a picker.
 type LFOptions struct {
-	OpenArchive   files.OpenReadFile
-	SearchContent func(context.Context, string, string) (files.ContentResults, error)
-	archive       *lfArchive
-	reveal        string
-	notice        string
+	OpenArchive files.OpenReadFile
+	archive     *lfArchive
+	reveal      string
+	notice      string
 
 	Dir        string
 	ReadDir    func(context.Context, string) ([]files.DirEntry, error)
@@ -196,7 +195,7 @@ func runLF(ctx context.Context, options LFOptions, terminal pickerTerminal) (str
 					options.browse.event, options.browse.focus = key, options.Join(current, entry.Name)
 					return current, nil
 				case '/', '?':
-					line, err := readPickerLine(ctx, terminal.out, terminal.input, &decoder, string(key))
+					line, err := readPickerLine(ctx, terminal.out, terminal.input, &decoder, key)
 					display.rows = nil
 					if errors.Is(err, readline.ErrInterrupt) {
 						continue
@@ -216,30 +215,6 @@ func runLF(ctx context.Context, options LFOptions, terminal pickerTerminal) (str
 							searchWhenLoaded = ""
 							search(searchDirection)
 						}
-					}
-				case 'f':
-					if options.SearchContent == nil {
-						continue
-					}
-					query, err := readPickerLine(ctx, terminal.out, terminal.input, &decoder, "Find text: ")
-					display.rows = nil
-					if errors.Is(err, readline.ErrInterrupt) || err == nil && query == "" {
-						continue
-					}
-					if err != nil {
-						return "", err
-					}
-					if validationErr = files.ValidateContentQuery(query); validationErr != nil {
-						continue
-					}
-					name, err := browseContentResults(ctx, terminal, &decoder, &size, resized, options, current, query, color)
-					if err != nil {
-						return "", err
-					}
-					if name != "" {
-						current, reveal, index = options.Parent(name), name, 0
-						searchWhenLoaded = ""
-						refresh()
 					}
 				case 'r', 's', '\t':
 					b := options.browse
@@ -376,9 +351,6 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 	hint := "q Return path"
 	if options.browse.hosts[1] != "" || options.browse.paired {
 		hint += "  Tab Switch"
-	}
-	if options.SearchContent != nil {
-		hint += "  f Find text"
 	}
 	if options.LocalFiles {
 		hint += "  o Open  i Pager"

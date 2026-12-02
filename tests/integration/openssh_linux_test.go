@@ -1259,65 +1259,7 @@ exit 23`
 		assertInventory(t, ctx, "forward/"+tasks[0], false)
 		assertInventory(t, ctx, "forward/"+tasks[1], true)
 	})
-	scenario("lf searches text on the SSH host within the browsed directory", func(t *testing.T, ctx context.Context) {
-		remote := run(t, ctx, "go", host, "--", "sh", "-c", `
-			mkdir -p 'lf-search-project/child with spaces' &&
-			printf 'needle[.]* outside the browsed directory\n' > lf-search-outside.txt &&
-			printf 'needle[.]* beyond one match line\n' > lf-search-project/'child with spaces'/neighbor.txt &&
-			printf 'heading\nneedle[.]* remote match \033]0;search-title\007\n' > 'lf-search-project/child with spaces/result.txt' &&
-			awk 'BEGIN { for (i = 0; i < 60; i++) print "many matches" }' > lf-search-project/many.txt &&
-			printf '\000needle[.]* binary data\n' > lf-search-project/binary.dat &&
-			ln -s ../lf-search-outside.txt lf-search-project/escape.txt &&
-			mkfifo lf-search-project/pipe && pwd`)
-		project := filepath.Join(strings.TrimSpace(remote), "lf-search-project")
-		selected := filepath.Join(project, "child with spaces")
-		lf := command(ctx, "lf", host)
-		args := append([]string{"-c", `dir=$("$@") && printf 'SEARCH_PICKED=%s\n' "$dir"`, "sh"}, lf.Args...)
-		cmd := exec.CommandContext(ctx, "sh", args...)
-		transcript, err := runTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-			wait("f Find text", true)
-			send("/lf-search-project\r")
-			wait("\x1b[7mlf-search-project/", true)
-			send("l")
-			wait(project, true)
-			send("f")
-			wait("Find text: ", true)
-			send("needle[.]*\r")
-			wait("Matches: 2", true)
-			wait("child with spaces/result.txt:2  needle[.]* remote match", true)
-			send("q")
-			wait(project, true)
-			send("f")
-			wait("Find text: ", true)
-			send("many matches\r")
-			wait("Matches: 50 · search limit reached", true)
-			send("q")
-			wait(project, true)
-			send("f")
-			wait("Find text: ", true)
-			send("no such content\r")
-			wait("No matches", true)
-			send("\x1b")
-			wait(project, true)
-			send("f")
-			wait("Find text: ", true)
-			send("remote match\r")
-			wait("\x1b[7mchild with spaces/result.txt:2", true)
-			send("\r")
-			wait("\x1b[7mresult.txt", true)
-			send("q")
-			wait("SEARCH_PICKED=" + selected)
-		})
-		if err != nil {
-			t.Fatalf("file search: %v\n%s", err, transcript)
-		}
-		// Scoped search skips the symlink and keeps escape sequences in the file from
-		// becoming terminal commands when it renders a remote excerpt.
-		if strings.Contains(transcript, "outside the browsed directory") || strings.Contains(transcript, "\x1b]0;search-title\x07") {
-			t.Fatalf("unsafe search result in transcript: %q", transcript)
-		}
-	})
-	scenario("attached lf searches and pages files on the remote host", func(t *testing.T, ctx context.Context) {
+	scenario("attached lf uses the remote pager and returns the remote path", func(t *testing.T, ctx context.Context) {
 		const childDir = "with spaces"
 		remote := run(t, ctx, "go", host, "--", "sh", "-c", "mkdir -p 'lf-pager-root/with spaces' && cd lf-pager-root && "+
 			"printf 'Remote pager contents\\n' > 'with spaces/remote-pager.txt' && pwd")
@@ -1329,14 +1271,11 @@ exit 23`
 			wait("Connected " + host + ":lf-remote-pager")
 			send("cd lf-pager-root && dir=$(PAGER=cat sshore lf) && printf 'PICKED_%s=%s\\n' CWD \"$dir\"\n")
 			wait(childDir, true)
-			send("f")
-			wait("Find text: ", true)
-			send("Remote pager\r")
-			wait("\x1b[7m"+childDir+"/remote-pager.txt:1  Remote pager contents", true)
-			send("\r")
+			send("/" + childDir + "\r")
+			wait("\x1b[7m"+childDir, true)
+			send("l")
 			wait(selected, true)
-			wait("\x1b[7mremote-pager.txt", true)
-			send("i")
+			send("/remote-pager.txt\ri")
 			wait("Remote pager contents")
 			wait("\x1b[7mremote-pager.txt", true)
 			send("q")
@@ -1898,6 +1837,27 @@ exit 23`
 		})
 		return point
 	}
+	scenario("copy writes to a mounted directory and honors its boundaries", func(t *testing.T, ctx context.Context) {
+		run(t, ctx, "go", host, "--", "sh", "-c", "mkdir -p mounted-copy/src && ln -s ../.. mounted-copy/src/outside")
+		point := mount(t, ctx, "mounted-copy")
+		source := filepath.Join(t.TempDir(), "report.txt")
+		if err := os.WriteFile(source, []byte("mounted upload"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(point, "src")
+		local(t, ctx, "cp", source, target)
+		if got := run(t, ctx, "go", host, "--", "cat", "mounted-copy/src/report.txt"); got != "mounted upload" {
+			t.Fatalf("remote content: %q", got)
+		}
+		local(t, ctx, "cp", "-r", "--checksum", source, target)
+		readOnly := mount(t, ctx, "mounted-copy", "--read-only")
+		for _, rejected := range []string{target, filepath.Join(target, "outside", "escape.txt"), filepath.Join(readOnly, "denied.txt"), filepath.Join(t.TempDir(), "local.txt")} {
+			if out, err := exec.CommandContext(ctx, binary, "cp", source, rejected).CombinedOutput(); err == nil {
+				t.Fatalf("unexpected copy to %s: %s", rejected, out)
+			}
+		}
+		run(t, ctx, "go", host, "--", "sh", "-c", "test ! -e escape.txt && test ! -e mounted-copy/denied.txt")
+	})
 	scenario("mount paths start shells and programs in the corresponding SSH directory", func(t *testing.T, ctx context.Context) {
 		run(t, ctx, "go", host, "--", "mkdir", "-p", "mount-project/source files")
 		point := t.TempDir()

@@ -772,6 +772,7 @@ Stop the local account daemon
 			help: `Usage: sshore copy [-r [--checksum]] SOURCE... TARGET [SSH options]
 
 A bare path or :PATH selects this machine. HOST:PATH selects an SSH host.
+For an upload, TARGET can also be a path in a writable SSHore mount.
 Use one SSH host per copy. Bracket IPv6 addresses in HOST:PATH.
 An empty path uses the current directory on this machine or the SSH host's home.
 From an attached shell, ::[PATH] requests the attached client's approval.
@@ -790,6 +791,9 @@ Use src/ or src/. to copy just its contents.
 ` + sshOptions,
 			examples: `Upload a file
   sshore copy report.txt work:/tmp/
+
+Upload through an active mount
+  sshore copy report.txt ~/pi/src/
 
 Download a file
   sshore copy work:/tmp/report.txt ./report.txt
@@ -850,14 +854,12 @@ In an attached SSH shell, Tab switches to the client's browser after approval.
 Keys
   Enter           Open a directory or archive
   /               Search file names in the current directory
-  f               Find literal text in files under the current directory
   r, s            Refresh or change sort order
   e, i, o         Edit, page or open files on the machine running the browser
   q               Print the selected machine's absolute path to stdout
   Ctrl+C          Cancel
 
-Use arrows or hjkl to navigate. In text results, Enter reveals the file and
-Escape returns to browsing. From inside an archive, q returns the directory
+Use arrows or hjkl to navigate. From inside an archive, q returns the directory
 containing it. Use cd when the path is on the same machine as your shell.
 ` + sshOptions,
 			examples: `Browse an SSH host

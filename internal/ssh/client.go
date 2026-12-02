@@ -339,15 +339,6 @@ func (c *Client) Destination() Destination { return c.destination }
 
 func (p *Process) Destination() Destination { return p.client.Destination() }
 
-// StartSibling opens a service on the same authenticated connection. Its
-// context covers startup. Closing the sibling leaves the connection open.
-func (p *Process) StartSibling(ctx context.Context, o Options, diagnostic io.Writer) (*Process, error) {
-	if o.OpenCommand == nil {
-		return nil, fmt.Errorf("SSH command opener is required")
-	}
-	return o.OpenCommand(ctx, p.client, diagnostic)
-}
-
 // DialTCP opens a sibling TCP channel. Closing it leaves the exec channel alive.
 func (p *Process) DialTCP(ctx context.Context, address string) (net.Conn, error) {
 	return p.client.DialTCP(ctx, address)

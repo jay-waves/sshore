@@ -33,12 +33,11 @@ type remoteServiceRequest struct {
 	Mode        string      `json:"mode,omitempty"`
 	Name        string      `json:"name,omitempty"`
 	Directory   string      `json:"directory,omitempty"`
-	Query       string      `json:"query,omitempty"`
 	Instance    string      `json:"instance,omitempty"`
 }
 
-func startHostService(ctx context.Context, host string, ssh []string, req remoteServiceRequest) (*sshio.Process, error) {
-	conn := remoteService(sshConnectionOptions(options{host: host, ssh: ssh}), req)
+func startHostService(ctx context.Context, route options, req remoteServiceRequest) (*sshio.Process, error) {
+	conn := remoteService(sshConnectionOptions(route), req)
 	return sshio.Start(ctx, withSSHDiagnostics(conn, os.Stderr, nil), os.Stderr)
 }
 
@@ -74,7 +73,7 @@ func (e deploymentEndpoint) openService(ctx context.Context, client *sshio.Clien
 	if err != nil {
 		return nil, err
 	}
-	install := req.Operation != "daemon-admin" && req.Operation != searchFiles
+	install := req.Operation != "daemon-admin"
 	review := req.Operation == "shell" && req.Mode == "new"
 	var previous string
 	var launchErr error

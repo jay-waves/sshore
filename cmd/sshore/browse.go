@@ -11,7 +11,6 @@ import (
 	"unicode"
 
 	"github.com/jay-waves/sshore/internal/files/copyfs"
-	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/termui"
 )
 
@@ -26,16 +25,14 @@ func runFileBrowser(a cliArguments) (int, error) {
 	defer cancel()
 	local := termui.LocalFileSelection("")
 	local.OpenArchive = copyfs.OpenLocalRead
-	local.SearchContent = copyfs.SearchContent
 	var selected string
 	var err error
 	if host == "" {
 		selected, err = browseLocalFiles(ctx, local)
 	} else {
 		err = termui.RunLocalConsole(func(c *termui.LocalConsole) error {
-			return withRemoteFiles(ctx, host, a.ssh, listFiles, func(client *copyfs.Client, setup message, stream *sshio.Process) error {
+			return withRemoteFiles(ctx, options{host: host, ssh: a.ssh}, remoteServiceRequest{Operation: listFiles}, func(client *copyfs.Client, setup message) error {
 				remote := sftpFileSelection(setup.HomeDirectory, host, client)
-				remote.SearchContent = remoteContentSearch(stream, sshConnectionOptions(options{host: host, ssh: a.ssh}), setup.WindowsPaths)
 				picked, err := c.Browse(ctx, local, &remote)
 				if err != nil {
 					return err

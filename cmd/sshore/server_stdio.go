@@ -38,10 +38,8 @@ func serveRemoteRequest(req remoteServiceRequest) error {
 		return serveProgram(req)
 	case "shell":
 		return serveRemoteShell(req.Mode, req.Name, req.Instance, req.Directory)
-	case "cp-agent", listFiles:
-		return serveRemoteFiles(req.Operation, req.Compression)
-	case searchFiles:
-		return serveContentSearch(req.Directory, req.Query)
+	case "cp-agent", "mounted-copy", listFiles:
+		return serveRemoteFiles(req.Operation, req.Compression, req.Directory)
 	case "mount-agent":
 		account, _ := localMachineIdentity()
 		return mountfs.Serve(agentStdio(), version, account, remoteFileHome(), nil, beginIncomingMountTask)
@@ -75,7 +73,7 @@ func agentStdio() *stdioPipe {
 	return &stdioPipe{ReadCloser: os.Stdin, WriteCloser: os.Stdout}
 }
 
-func serveRemoteFiles(operation, codec string) error {
+func serveRemoteFiles(operation, codec, directory string) error {
 	// A disconnected SSH client closes stdout while replies may still be queued.
 	// Let the write return EPIPE so the copy server can discard its staged files.
 	brokenPipe := make(chan os.Signal, 1)
@@ -85,12 +83,27 @@ func serveRemoteFiles(operation, codec string) error {
 	if codec != "" && codec != files.SnappyFramed {
 		return fmt.Errorf("unsupported copy compression %q", codec)
 	}
+	var tree *copyfs.Server
+	if operation == "mounted-copy" {
+		native, err := localfs.DecodePath(directory)
+		if err != nil || !filepath.IsAbs(native) {
+			return fmt.Errorf("invalid mounted copy root %q", directory)
+		}
+		tree, err = copyfs.NewDirectoryServer(native, true)
+		if err != nil {
+			return err
+		}
+		defer tree.Close()
+	}
 	ready := message{Type: "setup_ready", SoftwareVersion: version, Action: "managed", Compression: codec,
 		HomeDirectory: remoteFileHome(), WindowsPaths: runtime.GOOS == "windows"}
 	if err := writeMessage(stream, ready); err != nil {
 		return err
 	}
 	sftp := files.SFTPStream(stream, codec != "")
+	if tree != nil {
+		return tree.Serve(sftp)
+	}
 	if operation == listFiles {
 		return copyfs.ServeBrowser(sftp)
 	}
