@@ -234,6 +234,9 @@ type Server struct {
 	// EnableRealPathStat allows the client to resolve and stat a path in one request.
 	EnableRealPathStat bool
 
+	DirectoryWatcher DirectoryWatcher
+	watchEnabled     bool
+
 	Debug io.Writer
 
 	wg      sync.WaitGroup
@@ -502,9 +505,10 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
 		return fmt.Errorf("sftp: handshake failure: %w", err)
 	}
 
+	writeResponse, closeResponses := srv.responseWriter(conn)
 	srv.wg.Add(1)
 	defer func() {
-		conn.Close()
+		closeResponses()
 		for handle, file := range srv.handles.Range {
 			srv.handles.Delete(handle)
 			_ = file.Close()
@@ -562,7 +566,7 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
 			return err
 		}
 
-		if err := sshfx.WritePacketParts(conn, hdr, payload); err != nil {
+		if err := writeResponse(hdr, payload); err != nil {
 			return fmt.Errorf("sftp: write response: %w", err)
 		}
 
@@ -671,6 +675,9 @@ func (srv *Server) handle(req sshfx.Packet, hint []byte, maxDataLen uint32) (pkt
 		}, nil
 
 	case *sshfx.ExtendedPacket:
+		if srv.watchEnabled && req.ExtendedRequest == directoryWatch.Name {
+			return nil, srv.watchDirectory(req)
+		}
 		if srv.supportsOpenStat() && req.ExtendedRequest == openStatExtension.Name {
 			return get(srv, req, srv.openWithStat)
 		}

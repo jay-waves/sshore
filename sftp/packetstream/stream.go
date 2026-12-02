@@ -165,6 +165,9 @@ func (w *Stream) FilterSFTPPacket(packet []byte) ([]byte, error) {
 	}
 	id := binary.BigEndian.Uint32(packet[1:5])
 	kind := sshfx.PacketType(packet[0])
+	if kind == sshfx.PacketTypeDirectoryChange {
+		return packet, nil
+	}
 	key := uint64(id)
 	if kind == sshfx.PacketTypeVersion {
 		key = handshakeRequest

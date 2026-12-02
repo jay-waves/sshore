@@ -25,14 +25,16 @@ func (srv *Server) negotiateExtensions(offered []*sshfx.ExtensionPair) (extensio
 	if srv.EnableRealPathStat {
 		extensions = append(extensions, realPathStatExtensionPair())
 	}
-	if srv.EnableEndMarkers {
-		for _, ext := range offered {
-			if ext.Name == endMarkersExtension && ext.Data == "1" {
-				srv.endMarkers = true
-				extensions = append(extensions, ext)
-				break
-			}
+	for _, ext := range offered {
+		switch {
+		case srv.DirectoryWatcher != nil && *ext == directoryWatch && !srv.watchEnabled:
+			srv.watchEnabled = true
+		case srv.EnableEndMarkers && ext.Name == endMarkersExtension && ext.Data == "1" && !srv.endMarkers:
+			srv.endMarkers = true
+		default:
+			continue
 		}
+		extensions = append(extensions, ext)
 	}
 	return extensions
 }

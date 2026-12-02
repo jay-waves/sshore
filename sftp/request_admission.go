@@ -17,7 +17,7 @@ func WithDispatchAdmission(admit RequestAdmission) ClientOption {
 	}
 }
 
-// A successful send transfers the reservation to the pending reply.
+// A registered request holds its slot until reply, write failure or disconnect.
 type pendingRequest struct {
 	ch      chan<- result
 	release func()

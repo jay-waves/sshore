@@ -39,12 +39,14 @@ type clientConn struct {
 	bufPool *sync.SlicePool[[]byte, byte]
 	pktPool *sync.Pool[sshfx.RawPacket]
 
-	mu       sync.Mutex
+	writeMu  sync.Mutex // serializes complete outbound packets
+	mu       sync.Mutex // protects pending replies independently of a blocked write
 	closed   chan struct{}
 	inflight map[uint32]pendingRequest
 	wr       io.WriteCloser
 	err      error
 
+	changed    func(string)
 	admit      RequestAdmission
 	endMarkers bool
 }
@@ -55,6 +57,10 @@ func (c *clientConn) handshake(ctx context.Context, maxPacket uint32) (map[strin
 	}
 	if c.endMarkers {
 		initPkt.Extensions = []*sshfx.ExtensionPair{{Name: endMarkersExtension, Data: "1"}}
+	}
+
+	if c.changed != nil {
+		initPkt.Extensions = append(initPkt.Extensions, &directoryWatch)
 	}
 
 	data, err := initPkt.MarshalBinary()
@@ -149,22 +155,22 @@ func (c *clientConn) Wait() error {
 	return c.err
 }
 
-func (c *clientConn) disconnect(err error) {
+func (c *clientConn) disconnect(err error) error {
 	c.mu.Lock()
-
-	c.err = cmp.Or(c.err, err)
 
 	select {
 	case <-c.closed:
 		// already closed
 		c.mu.Unlock()
-		return
+		return nil
 	default:
 	}
+	c.err = err
 	close(c.closed)
 	c.mu.Unlock()
 
-	c.resPool.Close() // close and wait for inflight calls to end
+	closeErr := c.wr.Close() // interrupt dispatch before waiting for its reply slot
+	c.resPool.Close()        // close and wait for inflight calls to end
 
 	c.mu.Lock()
 	var releases []func()
@@ -189,11 +195,10 @@ func (c *clientConn) disconnect(err error) {
 	for _, release := range releases {
 		release()
 	}
+	return closeErr
 }
 
 func (c *clientConn) recvLoop(maxPacket uint32) error {
-	defer c.wr.Close()
-
 	for {
 		raw := c.pktPool.Get()
 		hint := c.bufPool.Get()
@@ -209,6 +214,15 @@ func (c *clientConn) recvLoop(maxPacket uint32) error {
 		if err := res.pkt.ReadSSHFXPFrom(c.rd, hint, maxPacket); err != nil {
 			// Do we plumb a context into this?
 			return err
+		}
+
+		if raw.PacketType == sshfx.PacketTypeDirectoryChange {
+			err := c.directoryChanged(raw)
+			c.returnRaw(raw)
+			if err != nil {
+				return err
+			}
+			continue
 		}
 
 		ch, loaded := c.getChan(res.pkt.RequestID)
@@ -256,33 +270,35 @@ func (c *clientConn) dispatch(cancel <-chan struct{}, req sshfx.PacketMarshaller
 		return reqid, nil, sshfx.StatusConnectionLost
 	}
 
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	select {
 	case <-c.closed:
+		c.mu.Unlock()
 		c.resPool.Put(ch)
 		return reqid, nil, sshfx.StatusConnectionLost
-	default:
-	}
-
-	select {
 	case <-cancel:
+		c.mu.Unlock()
 		c.resPool.Put(ch)
 		return reqid, nil, fs.ErrClosed
 	default:
 	}
-
-	if err := sshfx.WritePacketParts(c.wr, header, payload); err != nil {
-		c.resPool.Put(ch)
-		return reqid, nil, fmt.Errorf("%w: %v", sshfx.StatusConnectionLost, err)
-	}
-
+	// Register before writing. A reply may arrive before Write returns, and the
+	// reader must keep draining earlier replies while this packet waits to send.
 	if c.inflight == nil {
 		c.inflight = make(map[uint32]pendingRequest)
 	}
 	c.inflight[reqid] = pendingRequest{ch: ch, release: slot.release}
 	slot.release = nil
+	c.mu.Unlock()
+
+	if err := sshfx.WritePacketParts(c.wr, header, payload); err != nil {
+		c.getChan(reqid)
+		c.discard(ch)
+		_ = c.wr.Close()
+		return reqid, nil, fmt.Errorf("%w: %v", sshfx.StatusConnectionLost, err)
+	}
 
 	return reqid, ch, nil
 }
@@ -560,7 +576,6 @@ func (cl *Client) addHandle(handle string) error {
 		cl.handlesMu.Unlock()
 		err := fmt.Errorf("sftp: server returned handle %q which is already open; the server may not support multiple open files, use ForceSerialization", handle)
 		cl.conn.disconnect(err)
-		_ = cl.conn.wr.Close()
 		return err
 	}
 	cl.handles[handle] = struct{}{}
@@ -800,6 +815,9 @@ func newClientPipe(ctx context.Context, rd, stderr io.Reader, wr io.WriteCloser,
 	}
 
 	cl.exts = exts
+	if exts[directoryWatch.Name] != directoryWatch.Data {
+		cl.conn.changed = nil
+	}
 	cl.conn.endMarkers = cl.conn.endMarkers && exts[endMarkersExtension] == "1"
 
 	cl.conn.resPool = sync.NewWorkPool[result](cl.maxInflight)
@@ -836,8 +854,7 @@ func (cl *Client) Wait() error {
 
 // Close closes the SFTP session.
 func (cl *Client) Close() error {
-	cl.conn.disconnect(nil)
-	return cl.conn.wr.Close()
+	return cl.conn.disconnect(nil)
 }
 
 func wrapPathError(op, path string, err error) error {

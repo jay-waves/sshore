@@ -45,6 +45,25 @@ func TestSFTPWirePreservesDirectoryBudgetAcrossPackets(t *testing.T) {
 	}
 }
 
+func TestDirectoryChangeDoesNotAcknowledgeRequestZero(t *testing.T) {
+	// The request counter can wrap. An event's zero field is never a reply ID.
+	wire := New(wireTestStream{Writer: io.Discard}, Limits{}, true)
+	request, payload, err := (&sshfx.StatPacket{Path: "/"}).MarshalPacket(0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wire.WriteSFTPPacket(request, payload); err != nil {
+		t.Fatal(err)
+	}
+	event := []byte{byte(sshfx.PacketTypeDirectoryChange), 0, 0, 0, 0, 0, 0, 0, 0}
+	if _, err := wire.FilterSFTPPacket(event); err != nil {
+		t.Fatal(err)
+	}
+	if totals, pending, _ := wire.Stats(); pending != 1 || totals[sshfx.PacketTypeStat].Completed != 0 {
+		t.Fatal("directory event completed a file request")
+	}
+}
+
 func TestSFTPWireWritesOriginalPayload(t *testing.T) {
 	data := []byte("file data")
 	writer := &payloadWriter{data: data}
