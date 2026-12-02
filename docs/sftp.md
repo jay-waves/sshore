@@ -24,20 +24,19 @@ this is the directory containing the archive. The path belongs to the selected m
 
 ## Copy I/O
 
-When both operands are local or both name the same SSH host, the machine holding
-the files runs the native copy. Linux and macOS use `cp -i` with closed stdin.
-Windows uses PowerShell and `File.Copy` with overwrite disabled. A host-local SSH copy
-uses the [program service](../cmd/sshore/program.go) and sends back the command's output
-and exit status. An interrupted native copy can leave a partially written file.
+Copy runs on this machine for ordinary local paths. When both operands name the
+same SSH host, the [program service](../cmd/sshore/program.go) runs the copy there and
+returns its output and exit status. Linux and macOS use `cp -i` with closed stdin,
+which declines overwrite prompts. Windows uses PowerShell and `File.Copy` with
+overwrite disabled. An interrupted native copy can leave a partially written file.
 
 An upload can use a path in a running writable SSH-backed mount as its destination,
 for example `sshore cp report.txt ~/pi/src/`. The client reuses the mount's SSH route and
-the receiver confines the copy to the mounted tree. An ordinary local destination
-uses the local copy command.
+the receiver confines the copy to the mounted tree.
 
 Transfers between the client and a remote host stream through SFTP. Uploads pipeline writes
-and append the SHA-256 digest to the data stream. A small download reads the expected size plus one byte
-to detect growth. Larger downloads pipeline reads. Local files use ordinary OS caching. See the
+and append the SHA-256 digest to the data stream. A small download requests one extra byte to
+detect growth. Larger downloads pipeline reads. Local files use ordinary OS caching. See the
 [copy client](../internal/files/copyfs/client.go) and [Unix open flags](../internal/files/copyfs/source_unix.go).
 
 Copy and mount share a 64 KiB data limit per SFTP request. The packet reader bounds

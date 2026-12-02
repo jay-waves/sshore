@@ -27,18 +27,17 @@ type mountStartup struct {
 }
 
 type mountLaunch struct {
-	Host, SSHDirectory, Directory string
-	Root, Relative                string
-	ReadOnly                      bool
-	SSH                           []string
-	Destination                   sshio.Destination
+	Host, SSHDirectory     string
+	Root, Relative         string
+	ReadOnly, WindowsPaths bool
+	SSH                    []string
+	Destination            sshio.Destination
 }
 
 type registeredMount struct {
-	route        mountLaunch
-	owner        context.Context
-	alias        string
-	windowsPaths bool
+	route mountLaunch
+	owner context.Context
+	alias string
 }
 
 func newRegisteredMount(owner context.Context, m ftpOptions, cwd string, ready mountStartup) *registeredMount {
@@ -52,8 +51,9 @@ func newRegisteredMount(owner context.Context, m ftpOptions, cwd string, ready m
 		host, ssh, cwd = root.Host, root.SSH, root.Directory
 	}
 	return &registeredMount{
-		route: mountLaunch{Host: host, SSHDirectory: cwd, SSH: sshio.RouteArgs(ssh), Destination: ready.Destination},
-		owner: owner, alias: ready.Alias, windowsPaths: ready.WindowsPaths,
+		route: mountLaunch{Host: host, SSHDirectory: cwd, SSH: sshio.RouteArgs(ssh),
+			Destination: ready.Destination, WindowsPaths: ready.WindowsPaths},
+		owner: owner, alias: ready.Alias,
 	}
 }
 
@@ -69,6 +69,13 @@ func applyMountLaunch(o *options) error {
 		}
 		return err
 	}
+	directory, err := nativeRemoteDirectory(path.Join(launch.Root, launch.Relative), launch.WindowsPaths)
+	if err != nil {
+		return err
+	}
+	if !shell.ValidStartupPath(directory) {
+		return fmt.Errorf("invalid remote startup directory %q", directory)
+	}
 	info, err := os.Stat(local)
 	if err != nil {
 		return err
@@ -76,7 +83,7 @@ func applyMountLaunch(o *options) error {
 	if !info.IsDir() {
 		return fmt.Errorf("mounted path %q is not a directory", local)
 	}
-	o.host, o.sshDirectory, o.startupDirectory = launch.Host, launch.SSHDirectory, launch.Directory
+	o.host, o.sshDirectory, o.startupDirectory = launch.Host, launch.SSHDirectory, directory
 	o.ssh = append(o.ssh, launch.SSH...)
 	o.mountDestination = &launch.Destination
 	return nil
@@ -152,16 +159,7 @@ func (s *daemonTasks) mountLaunch(local string) (mountLaunch, error) {
 	if launch.Destination.User == "" {
 		return mountLaunch{}, fmt.Errorf("the mount containing %q has no SSH destination", local)
 	}
-	directory, err := nativeRemoteDirectory(path.Join(root, filepath.ToSlash(relative)), mount.windowsPaths)
-	if err != nil {
-		return mountLaunch{}, err
-	}
-	if !shell.ValidStartupPath(directory) {
-		return mountLaunch{}, fmt.Errorf("invalid remote startup directory %q", directory)
-	}
-	launch.Root = root
-	launch.Relative, launch.ReadOnly = filepath.ToSlash(relative), readOnly
-	launch.Directory = directory
+	launch.Root, launch.Relative, launch.ReadOnly = root, filepath.ToSlash(relative), readOnly
 	return launch, nil
 }
 
