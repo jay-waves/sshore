@@ -12,7 +12,8 @@ func TestOutputPreservesWriteBoundariesAndBinaryData(t *testing.T) {
 	var wire, want bytes.Buffer
 	out := NewOutputWriter(&wire)
 	for _, p := range [][]byte{
-		[]byte("$ "), {escape}, bytes.Repeat([]byte("a"), minBlock-1),
+		[]byte("$ "), {escape}, bytes.Repeat([]byte{escape}, minBlock-1),
+		bytes.Repeat([]byte("a"), minBlock-1),
 		bytes.Repeat([]byte{escape}, minBlock), bytes.Repeat([]byte("log\n"), outputBlock+1),
 	} {
 		previous := wire.Len()
@@ -33,9 +34,13 @@ func TestOutputPreservesWriteBoundariesAndBinaryData(t *testing.T) {
 		}
 		want.Write(p)
 	}
-	got, err := io.ReadAll(NewOutputReader(iotest.OneByteReader(&wire)))
+	got := make([]byte, want.Len())
+	_, err := io.ReadFull(NewOutputReader(bytes.NewReader(wire.Bytes())), got)
 	if err != nil || !bytes.Equal(got, want.Bytes()) {
-		t.Fatalf("read %d of %d original bytes, %v", len(got), want.Len(), err)
+		t.Fatalf("reading mixed output into a single buffer: %v", err)
+	}
+	if err := iotest.TestReader(NewOutputReader(iotest.OneByteReader(&wire)), want.Bytes()); err != nil {
+		t.Fatal(err)
 	}
 }
 

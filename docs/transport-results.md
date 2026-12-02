@@ -47,6 +47,11 @@ Plain SFTP is a useful option on a CPU-bound endpoint handling compressed data.
   16.6 → 16.4 ms p95. High-entropy Base64 bursts took 74.6 → 74.4 ms. Each condition
   had ten paired runs with 160 loaded and 300 idle probes per arm. Linux PTY and 42
   recorded traces also round-tripped byte for byte.
+- **Receiving output.** Ten paired in-memory runs per OS measured the terminal and stdout reader.
+  Reading four 8 KiB binary records into a 32 KiB buffer took 1.11 → 0.78 µs on Linux and
+  1.56 → 1.31 µs on Windows 11. Allocations per read fell from four to zero. The first 8 KiB
+  log record in a new reader allocated 20,708 → 12,496 bytes. A first prompt used 4,320 → 4,304
+  bytes. A 127-byte Windows log read took 25.3 → 25.8 ns. SSH and rendering were outside the timer.
 - **Program stdout.** A real Linux SSHore command returned 2 MiB of text in 925 → 710 ms
   over a 20 Mbit/s TCP relay. ZIP took 925 ms in both modes. Uncapped loopback commands
   took about 82 ms either way. These times include login and process startup.
@@ -86,5 +91,6 @@ Windows file agent. The runner records directory entries on a failure. [Tracking
 | Local bundle under `~/Documents` | Contents |
 | --- | --- |
 | `sshore-transport-oBGYuswL/measurements.zip` | File, codec, PTY, CLI, mux, UDP and SHA comparisons |
+| `sshore-transport-oBGYuswL/output-reader.zip` | Terminal and stdout reader benchmarks and samples |
 | `ssh-cipher-o81kLyBO/ssh-measurements.zip` | SSH trust, crypto, ping and key-inventory checks |
 | `sshore-structure-Vcuo7I5m/迭代.md` | Structure decisions, platform measurements and coverage |
