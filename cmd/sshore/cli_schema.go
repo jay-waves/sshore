@@ -37,33 +37,11 @@ const (
 	cliPingCount
 )
 
-type cliOption struct {
-	kind  cliValue
-	alias string
-}
-
-// Canonical option definitions own the public command grammar.
-var cliOptions = map[string]cliOption{
-	"-t":          {},
-	"-tt":         {},
-	"-T":          {},
-	"--udp":       {},
-	"-r":          {},
-	"--name":      {kind: cliText},
-	"--apply":     {},
-	"--port":      {kind: cliPort, alias: "-p"},
-	"--verbose":   {alias: "-v"},
-	"-J":          {kind: cliText},
-	"-i":          {kind: cliText},
-	"-F":          {kind: cliText},
-	"--no-escape": {}, "--live-on": {}, "--no-login": {}, "--no-profile": {},
-	"--all":            {},
-	"--windows-admins": {},
-	"--reset":          {},
-	"--read-only":      {}, "--stats": {}, "--no-compress": {},
-	"--io-timeout": {kind: cliDuration}, "--startup-timeout": {kind: cliDuration},
-	"--retries": {kind: cliRetries},
-	"--count":   {kind: cliPingCount},
+// Options listed by a command are switches unless they take a value here.
+var cliValueOptions = map[string]cliValue{
+	"--name": cliText, "-p": cliPort, "-J": cliText, "-i": cliText, "-F": cliText,
+	"--io-timeout": cliDuration, "--startup-timeout": cliDuration,
+	"--retries": cliRetries, "--count": cliPingCount,
 }
 
 type cliSpec struct {
@@ -87,19 +65,9 @@ const (
 	cliKillSelector
 )
 
-func (s cliSpec) option(name string) (string, cliOption, bool) {
-	if s.ssh {
-		for _, canonical := range [...]string{"--port", "-J", "-i", "-F", "--verbose"} {
-			option := cliOptions[canonical]
-			if name == canonical || name == option.alias {
-				return canonical, option, true
-			}
-		}
-	}
-	if slices.Contains(s.flags, name) {
-		return name, cliOptions[name], true
-	}
-	return "", cliOption{}, false
+func (s cliSpec) acceptsOption(name string) bool {
+	return slices.Contains(s.flags, name) ||
+		s.ssh && slices.Contains([]string{"-p", "-J", "-i", "-F", "-v"}, name)
 }
 
 type cliArguments struct {
@@ -152,8 +120,8 @@ func (a cliArguments) integer(name string) int {
 	return value
 }
 
-func validateCLIValue(name, value string, option cliOption) error {
-	switch option.kind {
+func validateCLIValue(name, value string, kind cliValue) error {
+	switch kind {
 	case cliDuration:
 		d, err := time.ParseDuration(value)
 		if err != nil || d < 0 {
@@ -218,31 +186,28 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 			continue
 		}
 		name, value, attached := strings.Cut(arg, "=")
-		canonical, option, found := spec.option(name)
+		found := spec.acceptsOption(name)
 		if !found && spec.ssh {
 			short, suffix, n := sshio.SplitOption([]string{arg})
-			switch short {
-			case "-J", "-p", "-i", "-F":
-				if n == 1 {
-					name, value, attached = short, suffix, true
-					canonical, option, found = spec.option(name)
+			if short != "" {
+				if !spec.acceptsOption(short) {
+					return a, usage("SSH option %s must follow --ssh", arg)
 				}
-			case "":
-			default:
-				return a, usage("SSH option %s must follow --ssh", arg)
+				name, value, attached, found = short, suffix, n == 1, true
 			}
 		}
 		if !found {
 			return a, usage("unsupported option: %s", name)
 		}
-		if a.has(canonical) {
-			return a, usage("%s may only be specified once", canonical)
+		if a.has(name) {
+			return a, usage("%s may only be specified once", name)
 		}
-		if option.kind != cliBool {
+		kind := cliValueOptions[name]
+		if kind != cliBool {
 			if !attached {
 				i++
 				if i == len(args) || strings.HasPrefix(args[i], "--") ||
-					(name == "-J" || name == "-p" || name == "-i" || name == "-F") && strings.HasPrefix(args[i], "-") {
+					!strings.HasPrefix(name, "--") && strings.HasPrefix(args[i], "-") {
 					return a, usage("missing value for %s", name)
 				}
 				value = args[i]
@@ -253,12 +218,12 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 		} else if attached {
 			return a, usage("%s does not accept a value", name)
 		}
-		if canonical == "-i" {
+		if name == "-i" {
 			identityArgs = append(identityArgs, "-i", value)
 			continue
 		}
-		a.values[canonical] = value
-		if err := validateCLIValue(canonical, value, option); err != nil {
+		a.values[name] = value
+		if err := validateCLIValue(name, value, kind); err != nil {
 			return a, err
 		}
 	}
@@ -307,11 +272,11 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 			return a, err
 		}
 	}
-	if a.has("--port") {
+	if a.has("-p") {
 		if sshOptionsUsed.port {
-			return a, usage("--port cannot be combined with SSH -p or -o Port")
+			return a, usage("-p cannot be combined with SSH -p or -o Port after --ssh")
 		}
-		a.ssh = append([]string{"-p", a.values["--port"]}, a.ssh...)
+		a.ssh = append([]string{"-p", a.values["-p"]}, a.ssh...)
 	}
 	if a.has("-J") {
 		if sshOptionsUsed.jump {
@@ -325,7 +290,7 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 		}
 		a.ssh = append([]string{"-F", a.values["-F"]}, a.ssh...)
 	}
-	if a.has("--verbose") {
+	if a.has("-v") {
 		a.ssh = append([]string{"-v"}, a.ssh...)
 	}
 	a.ssh = append(identityArgs, a.ssh...)
@@ -525,10 +490,10 @@ Use brackets around IPv6 hosts in endpoints.
 `
 
 const sshOptions = `
--p PORT (alias: --port) selects the SSH port (1–65535).
+-p PORT selects the SSH port (1–65535).
 -J DEST selects a jump host. -i FILE adds a private key file and may be repeated.
 -F FILE selects an SSH configuration file. -F none uses built-in defaults.
--v (alias: --verbose) prints SSH connection, authentication and negotiation details to stderr.
+-v prints SSH connection, authentication and negotiation details to stderr.
 Other SSH options follow --ssh.
 Do not repeat a top-level port, jump host or configuration file after --ssh.
 Configuration options: -p -i -J -F -l -o -c -m -v/-vv/-vvv -4 -6.
@@ -617,7 +582,7 @@ Run outside managed shells. Use :PATH to specify an absolute executable path.
 		"ping": {
 			run: runPing, selector: cliHostSelector, group: groupSSH, summary: "Measure SSH connection and round-trip latency",
 			ssh: true, min: 1, max: 1, flags: []string{"--count"},
-			help: `Usage: sshore ping HOST [--count N] [--port PORT] [--ssh SSH_OPTIONS...]
+			help: `Usage: sshore ping HOST [--count N] [-p PORT] [--ssh SSH_OPTIONS...]
 
 Measure authenticated SSH connection time and round-trip latency. Each sample
 times a keepalive request and its reply on the same SSH connection.
@@ -770,7 +735,7 @@ contain partial data. The remote sshore release must match exactly.
 Download a file
   sshore copy work:/tmp/report.txt ./report.txt
 Use a different SSH port
-  sshore copy ./report.txt work:/tmp/report.txt --port 2222
+  sshore copy ./report.txt work:/tmp/report.txt -p 2222
 `,
 		},
 		"mount": {

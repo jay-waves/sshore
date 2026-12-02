@@ -94,7 +94,7 @@ line. The channel benchmark measures allocations and latency for SSH echo traffi
 
 ## Diagnostics and browsing
 
-For SSH connections, `-v` and `--verbose` send diagnostics to stderr. These include the
+For SSH connections, `-v` sends diagnostics to stderr. These include the
 resolved endpoint and user, server version and host key fingerprint, identity file paths
 and public-key fingerprints, authentication results, and negotiated key exchange, host key,
 ciphers and integrity algorithms. `--ssh -v` and SSH `LogLevel DEBUG` enable the same output.

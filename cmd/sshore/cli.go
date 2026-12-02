@@ -23,7 +23,7 @@ func run(args []string) (int, error) {
 	if len(args) == 0 {
 		return 0, showHelp(nil, os.Stdout)
 	}
-	if len(args) > 1 && (args[0] == "-v" || args[0] == "--verbose") {
+	if len(args) > 1 && args[0] == "-v" {
 		args = append([]string{args[1], args[0]}, args[2:]...)
 	}
 	command, args := canonicalCommand(args[0]), args[1:]
@@ -182,7 +182,7 @@ func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
 		o.command = "sh" // Shell requests use the existing protocol operation.
 	}
 	o.ssh, o.local = parsed.ssh, parsed.task.scope != taskSSH
-	o.portOverrideOnly = parsed.has("--port") && len(sshio.RouteArgs(parsed.ssh)) == 2
+	o.portOverrideOnly = parsed.has("-p") && len(sshio.RouteArgs(parsed.ssh)) == 2
 	o.noEscape = parsed.has("--no-escape")
 	o.noCompress = parsed.has("--no-compress")
 	o.argv = parsed.argv
@@ -315,8 +315,6 @@ func splitEndpoint(value string) (host, suffix string, err error) {
 	switch {
 	case strings.HasPrefix(value, originEndpointPrefix):
 		return "origin", value[len(originEndpointPrefix):], nil
-	case strings.HasPrefix(value, "0:"):
-		return "", "", usage("use :: in place of 0: for the attached client")
 	case strings.HasPrefix(value, localEndpointPrefix):
 		return "here", value[len(localEndpointPrefix):], nil
 	}
@@ -343,10 +341,8 @@ func splitEndpoint(value string) (host, suffix string, err error) {
 		return "", "", usage("invalid endpoint host")
 	}
 	switch value[:separator] {
-	case ".", "here":
-		return "", "", usage("use : for the local endpoint")
-	case "..", "origin":
-		return "", "", usage("use :: for the attached client")
+	case ".", "..", "0", "here", "origin":
+		return "", "", usage("invalid endpoint host %q", value[:separator])
 	}
 	host, err = endpointHost(value[:separator])
 	return host, value[separator+1:], err

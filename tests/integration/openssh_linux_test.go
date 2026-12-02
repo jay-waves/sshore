@@ -212,7 +212,7 @@ Match final all
 		if got := countDeployments(); got != first+1 {
 			t.Fatalf("first copy opened %d SFTP subsystems, want one", got-first)
 		}
-		warm := command(ctx, "cp", remote, dst, "--verbose")
+		warm := command(ctx, "cp", remote, dst, "-v")
 		warm.Dir = dir
 		if out, err := warm.CombinedOutput(); err != nil || !strings.Contains(string(out), "Negotiated kex=") {
 			t.Fatalf("warm copy from another directory: %v\n%s", err, out)
@@ -1649,7 +1649,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 		run(t, ctx, "go", host, "--", "sh", "-c", `ssh-keygen -q -t ed25519 -N '' -f task-id-key && cat task-id-key.pub >> authorized_keys`)
 		run(t, ctx, "cp", host+":task-id-key.pub", filepath.Join(t.TempDir(), "public-key"))
 		home := strings.TrimSpace(run(t, ctx, "go", host, "--", "printenv", "HOME"))
-		out := remoteCLI(t, ctx, "forward", "127.0.0.1:2222", ":"+port, "--port", "2222",
+		out := remoteCLI(t, ctx, "forward", "127.0.0.1:2222", ":"+port, "-p", "2222",
 			"--ssh", "-F", "none", "-i", filepath.Join(home, "task-id-key"),
 			"-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile="+filepath.Join(home, "task-id-hosts"))
 		_, description, _ := strings.Cut(out, "Started forward/")
@@ -1710,7 +1710,7 @@ printf '%s %s\n' "${0##*/}" "$1" >> "$SSHORE_TEST_LF_ACTIONS"
 	}
 	scenario("mount uses default paths without a terminal", func(t *testing.T, ctx context.Context) {
 		run(t, ctx, "go", host, "--", "sh", "-c", "printf mount-default > mount-default-marker")
-		out := run(t, ctx, "mount", host+":", ":", "--read-only", "--verbose")
+		out := run(t, ctx, "mount", host+":", ":", "--read-only", "-v")
 		_, description, _ := strings.Cut(out, "Started mount/")
 		name, _, _ := strings.Cut(description, ":")
 		if name == "" || !strings.Contains(out, "Negotiated kex=") {
