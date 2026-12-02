@@ -80,11 +80,16 @@ try {
     [IO.File]::WriteAllText($source, @'
 package main
 import ("fmt"; "os"; "strings")
+var version = "0.10.6"
 func main() {
- if len(os.Args) == 2 && os.Args[1] == "--version" { fmt.Println("sshore 0.3.3"); return }
- if len(os.Args) == 2 && os.Args[1] == "--help" { fmt.Println("  bootstrap   Reinstall sshore"); return }
- if len(os.Args) != 4 || os.Args[1] != "bootstrap" || os.Args[2] != "--apply" || !strings.HasPrefix(os.Args[3], "here:") { os.Exit(2) }
- target := strings.TrimPrefix(os.Args[3], "here:")
+ action, prefix := "bootstrap", "here:"
+ switch version {
+ case "0.11.2": action, prefix = "install", ".:"
+ case "0.12.6": action, prefix = "install", ":"
+ }
+ if len(os.Args) == 2 && os.Args[1] == "--version" { fmt.Println("sshore", version); return }
+ if len(os.Args) != 4 || os.Args[1] != action || os.Args[2] != "--apply" || !strings.HasPrefix(os.Args[3], prefix) { os.Exit(2) }
+ target := strings.TrimPrefix(os.Args[3], prefix)
  exe, err := os.Executable()
  if err == nil {
   var data []byte
@@ -104,23 +109,23 @@ func main() {
 
     # Successful install/upgrade, pinned and latest URL selection, custom paths,
     # and PATH remaining unchanged are the user-visible installation contract.
-    $null = New-TestRelease '0.3.3' 'amd64'
+    $null = New-TestRelease '0.10.6' 'amd64'
     [IO.File]::Copy($fixture, $target)
     $env:PATH = $installDirectory + [IO.Path]::PathSeparator + $oldPath
     $paths['Process'] = $env:PATH
     Assert-True ((Get-SshoreInstallDirectory) -eq $installDirectory) 'Did not select existing PATH installation'
-    $warnings = @(Install-Sshore -Version '0.3.3' 3>&1)
+    $warnings = @(Install-Sshore -Version '0.10.6' 3>&1)
     Assert-True ([bool]($warnings -like '*https://winfsp.dev/rel/*')) 'Missing WinFsp download hint'
-    Assert-True ((Read-SshoreBinaryVersion $target) -eq 'sshore 0.3.3') 'Wrong installed binary'
-    Assert-True ($script:Downloads[0] -like '*/download/v0.3.3/SHA256SUMS') 'Pinned URL not used'
+    Assert-True ((Read-SshoreBinaryVersion $target) -eq 'sshore 0.10.6') 'Wrong installed binary'
+    Assert-True ($script:Downloads[0] -like '*/download/v0.10.6/SHA256SUMS') 'Pinned URL not used'
     $script:TestArchitecture = 'amd64'
     $script:Downloads = @()
-    $archivePath = New-TestRelease '0.3.3' 'amd64'
+    $archivePath = New-TestRelease '0.10.6' 'amd64'
     $script:HasWinFsp = $true
     $warnings = @(Install-Sshore 3>&1)
     Assert-True (-not ($warnings -like '*https://winfsp.dev/rel/*')) 'Installed WinFsp reported missing'
     Assert-True ($script:Downloads[0] -like '*/latest/download/SHA256SUMS') 'Latest URL not used'
-    Assert-True ($script:Downloads[1] -like '*/download/v0.3.3/*_windows_amd64.zip') 'Wrong architecture/version URL'
+    Assert-True ($script:Downloads[1] -like '*/download/v0.10.6/*_windows_amd64.zip') 'Wrong architecture/version URL'
     foreach ($scope in $pathTargets) {
         Assert-True ([Environment]::GetEnvironmentVariable('Path', $scope) -ceq $paths[$scope]) "Changed $scope PATH"
     }
@@ -131,26 +136,34 @@ func main() {
     $installedHash = (Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $target).Hash
     $stream = [IO.File]::OpenWrite($archivePath)
     try { $null = $stream.Seek(0, [IO.SeekOrigin]::End); $stream.WriteByte(1) } finally { $stream.Dispose() }
-    Assert-Fails { Install-Sshore -Version '0.3.3' } 'SHA256 mismatch'
-    $null = New-TestRelease '0.3.3' 'amd64' '../sshore.exe'
-    Assert-Fails { Install-Sshore -Version '0.3.3' } 'exactly one root sshore.exe'
-    $null = New-TestRelease '0.3.4' 'amd64'
-    Assert-Fails { Install-Sshore -Version '0.3.4' } 'Binary version does not match'
+    Assert-Fails { Install-Sshore -Version '0.10.6' } 'SHA256 mismatch'
+    $null = New-TestRelease '0.10.6' 'amd64' '../sshore.exe'
+    Assert-Fails { Install-Sshore -Version '0.10.6' } 'exactly one root sshore.exe'
+    $null = New-TestRelease '0.10.7' 'amd64'
+    Assert-Fails { Install-Sshore -Version '0.10.7' } 'Binary version does not match'
     Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $target).Hash -eq $installedHash) 'Existing binary changed on failure'
     Assert-True (@(Get-ChildItem -LiteralPath $installDirectory -Force).Count -eq 1) 'Installer left staging files'
     Write-Host 'PASS: failed verification preserves the existing executable'
 
     if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
-        $null = New-TestRelease '0.3.3' 'amd64'
+        $null = New-TestRelease '0.10.6' 'amd64'
         $locked = [IO.File]::Open($target, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
         try {
             $downloadCount = $script:Downloads.Count
-            Assert-Fails { Install-Sshore -Version '0.3.3' } 'installer exit code 1'
+            Assert-Fails { Install-Sshore -Version '0.10.6' } 'installer exit code 1'
             Assert-True ($script:Downloads.Count -eq ($downloadCount + 2)) 'Replacement was not prepared before cleanup'
         } finally { $locked.Dispose() }
         Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $target).Hash -eq $installedHash) 'Locked target was damaged'
         Write-Host 'PASS: locked executable fails without removing the installed version'
     }
+    foreach ($version in '0.11.2', '0.12.6') {
+        & go build -ldflags "-X main.version=$version" -o $fixture $source
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot build installer fixture' }
+        $null = New-TestRelease $version 'amd64'
+        if ($version -eq '0.11.2') { Install-Sshore -Version $version } else { Install-Sshore }
+        Assert-True ((Read-SshoreBinaryVersion $target) -eq "sshore $version") "Wrong installed binary for $version"
+    }
+    Write-Host 'PASS: colon and dot installer arguments work without reading help'
 } finally {
     $env:PATH = $oldPath
     if ([IO.Directory]::Exists($root)) { [IO.Directory]::Delete($root, $true) }

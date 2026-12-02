@@ -70,6 +70,8 @@ func TestCLI(t *testing.T) {
 		{"install help is read-only", []string{"install", "--help"}, 0, "Usage: sshore install"},
 		{"install rejects a remote path", []string{"install", "work:/usr/bin/sshore"}, 2, "install applies to this machine"},
 		{"install apply requires an explicit local path", []string{"install", "--apply"}, 2, "requires :PATH"},
+		{"legacy installer paths still require an absolute path", []string{"install", "--apply", "here:relative"}, 2, "installation path must be absolute"},
+		{"interactive install uses the public local endpoint", []string{"install", "here:relative"}, 2, "invalid endpoint host"},
 		{"client endpoint requires an attached shell", []string{"cp", "./file", "::"}, 2, "requires an attached sshore shell"},
 		{"numeric client endpoint is retired", []string{"cp", "./file", "0:"}, 2, "invalid endpoint host"},
 		{"IPv6-shaped origin is rejected without an attachment", []string{"fwd", "3000", "::1"}, 2, "requires an attached sshore shell"},

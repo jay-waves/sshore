@@ -12,9 +12,14 @@ import (
 )
 
 func runInstall(parsed cliArguments) (int, error) {
+	apply := parsed.has("--apply")
 	var target string
 	if len(parsed.operands) != 0 {
 		ref := parsed.operands[0]
+		if path, legacy := strings.CutPrefix(ref, "here:"); apply && legacy {
+			// Older embedded installers can send the retired prefix to a newer payload.
+			ref = ":" + path
+		}
 		host, path, err := splitEndpoint(ref)
 		if err != nil {
 			return 2, err
@@ -27,7 +32,6 @@ func runInstall(parsed cliArguments) (int, error) {
 	if target != "" && (!filepath.IsAbs(target) || strings.ContainsAny(target, "\x00\r\n")) {
 		return 2, usage("installation path must be absolute and contain no line breaks")
 	}
-	apply := parsed.has("--apply")
 	if apply && target == "" {
 		return 2, usage("applying a prepared release requires :PATH")
 	}

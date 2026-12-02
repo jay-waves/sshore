@@ -218,11 +218,19 @@ function Install-Sshore([string]$Version = '', [string]$Path = '') {
         if ((Read-SshoreBinaryVersion $payload) -cne "sshore $Version") {
             throw 'Binary version does not match release; installation unchanged.'
         }
-        # Select the staged binary's CLI, including for pinned older releases.
-        $commands = & $payload --help
-        if ($LASTEXITCODE -ne 0) { throw 'Could not read the staged client help.' }
-        $action = if ($commands -match '^\s+install\s') { 'install' } else { 'bootstrap' }
-        $endpoint = if ($commands -match '^Endpoints: : ') { ':' } else { 'here:' }
+        # The installer arguments are a release interface, independent of help text.
+        $action = 'install'
+        $endpoint = ':'
+        if ($Version -match '\A0\.7\.(?:1[0-9]|2[01])\z') {
+            $endpoint = 'self:'
+        } elseif ($Version -match '\A0\.(?:9\.\d+|10\.[0-6])\z') {
+            $action = 'bootstrap'
+            $endpoint = 'here:'
+        } elseif ($Version -in '0.11.2', '0.11.3') {
+            $endpoint = '.:'
+        } elseif ($Version -match '\A0\.(?:[0-9]\.\d+|10\.\d+|11\.[01])\z') {
+            $endpoint = 'here:'
+        }
         & $payload $action --apply "${endpoint}$target"
         if ($LASTEXITCODE -ne 0) { throw "Installation stopped (installer exit code $LASTEXITCODE). See the error above." }
         Write-Host "Installed sshore ${Version}: $target"

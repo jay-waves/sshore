@@ -120,16 +120,15 @@ main() {
     [ ! -d "$install_target" ] || fail 'installation target is a directory'
     chmod 755 "$install_tmp/sshore"
     [ "$("$install_tmp/sshore" --version)" = "sshore $install_version" ] || fail 'binary version does not match release'
-    # Select the staged binary's CLI, including for pinned older releases.
-    install_help=$("$install_tmp/sshore" --help) || fail 'cannot read staged client help'
-    install_action=bootstrap
-    if printf '%s\n' "$install_help" | grep -Eq '^[[:space:]]+install[[:space:]]'; then
-        install_action=install
-    fi
-    install_endpoint=here:
-    if printf '%s\n' "$install_help" | grep -q '^Endpoints: : '; then
-        install_endpoint=:
-    fi
+    # The installer arguments are a release interface, independent of help text.
+    install_action=install
+    case "$install_version" in
+        0.7.1[0-9]|0.7.2[01]) install_endpoint=self: ;;
+        0.9.*|0.10.[0-6]) install_endpoint=here:; install_action=bootstrap ;;
+        0.11.2|0.11.3) install_endpoint=.: ;;
+        0.[0-9].*|0.10.*|0.11.[01]) install_endpoint=here: ;;
+        *) install_endpoint=: ;;
+    esac
 
     # Keep the script's stdin on the pipe. Only the apply step reads from the
     # terminal when available; otherwise it inherits stdin (e.g. SSH exec).
