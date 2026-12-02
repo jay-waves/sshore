@@ -53,14 +53,19 @@ Start with these scenarios when reviewing a design change:
   Linux client in a disposable Alpine container with `/dev/fuse`. The client
   and OpenSSH server run under separate Linux accounts. Mount scenarios cover
   open handles across replacement, file I/O, directory operations, remote
-  changes, symlink handling, read-only mounts, and unmount.
+  changes, symlink handling, read-only mounts, and unmount. A local HTTP fixture also serves
+  the Windows release ZIP to the Linux client.
 - On a Linux amd64 host with QEMU and `/dev/kvm`, run the same fixture in an
   Alpine guest with `tests/integration/ssh_docker.sh --kvm`. Either mode accepts
   a Go test pattern, for example `'^TestOpenSSH$/^mount'`.
 - The Windows Server 2025 CI job checks installation on PowerShell 5.1 and 7,
   local ConPTY, and remote shell creation, detach, reattach, exit, and
   kill through Windows OpenSSH under a separate account.
-  A WSL client also tests Windows SFTP uploads, downloads and no-overwrite behavior.
+  A native client also uploads and reads back a binary file and verifies overwrite refusal.
+- To run that same copy test from Linux or WSL 2, set `SSHORE_TEST_WINDOWS_HOST` to a Windows
+  SSH alias and `SSHORE_TEST_WINDOWS_CLIENT` to the absolute path of the local release binary.
+  Run the example with
+  `go run ./scripts go test -tags integration -run '^TestCopyWindowsOpenSSH$' -count=1 ./tests/integration`.
 - On Windows with WinFsp installed, run
   `go run ./scripts go test -tags integration -run '^TestWindowsMount$' ./tests/integration`
   to check native drive and directory mounts against a local SFTP fixture.

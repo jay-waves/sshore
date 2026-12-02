@@ -86,7 +86,8 @@ timings, CPU, hashes, and the decisions made in each iteration.
 The Windows Server 2025 WSL 1 fixture intermittently reported a missing destination
 immediately after a successful download, including on an earlier revision. A separate
 Windows 11 WSL 1 fixture read back 120 raw and 120 compressed downloads from the native
-Windows file agent. The runner records directory entries on a failure. [Tracking](TODO.md)
+Windows file agent. The WSL 1 failure was not traced to a cause before the fixture was retired.
+The [native copy test](../tests/integration/copy_windows_host_test.go) checks the published files.
 
 | Local bundle under `~/Documents` | Contents |
 | --- | --- |

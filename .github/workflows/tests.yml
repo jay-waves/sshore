@@ -75,8 +75,4 @@ jobs:
         run: ./tests/integration/windows_sshd.ps1
       - name: Windows OpenSSH integration
         if: ${{ !cancelled() && steps.windows-sshd.outcome == 'success' }}
-        run: go run ./scripts go test -tags=integration -count=1 -timeout=120s -run '^TestWindowsOpenSSH$' -v ./tests/integration
-      - name: Copy files between WSL and Windows OpenSSH
-        if: ${{ !cancelled() && steps.windows-sshd.outcome == 'success' }}
-        shell: pwsh
-        run: ./tests/integration/windows_wsl_copy.ps1
+        run: go run ./scripts go test -tags=integration -count=1 -timeout=120s -run '^Test(WindowsOpenSSH|CopyWindowsOpenSSH)$' -v ./tests/integration

@@ -19,18 +19,9 @@ import (
 )
 
 func TestWindowsOpenSSH(t *testing.T) {
-	key := os.Getenv("SSHORE_TEST_WINDOWS_SSH_KEY")
-	hosts := os.Getenv("SSHORE_TEST_WINDOWS_SSH_HOSTS")
-	if key == "" || hosts == "" {
-		if os.Getenv("GITHUB_ACTIONS") == "true" {
-			t.Fatal("Windows OpenSSH fixture was not configured")
-		}
-		t.Skip("requires the isolated Windows OpenSSH fixture")
-	}
 	const host = "127.0.0.1"
 	const endpoint = host + ":ci-shell"
-	sshOptions := []string{"-F", "none", "-p", "22222", "-l", "sshore-fixture", "-i", key,
-		"-o", "IdentitiesOnly=yes", "-o", "UserKnownHostsFile=" + hosts, "-o", "StrictHostKeyChecking=yes"}
+	key, sshOptions := windowsFixtureSSH(t)
 	t.Run("ping measures the authenticated SSH connection", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()

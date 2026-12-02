@@ -21,7 +21,7 @@ chmod 755 "$fixture" "$payload"
 cp install.sh "$payload/repo/"
 cp -R tests/integration/testdata "$payload/repo/tests/integration/"
 cp tests/integration/alpine_fixture.sh tests/integration/alpine_init.sh "$fixture/"
-printf '%s\n' "${1:-^Test(CLI|OpenSSH|LFArchive|LFLocalSelection|LFRemoteArchiveCopy|LinuxInstaller|ShellCgroup|TmuxSession|TmuxSlowAttach|ResourceWorkerShutdown|MountEndMarkers|MountRealPathStat|MountRemovesFilesAndEmptyDirectories|ApprovedReadOnlyMountRejectsServerMutation|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication|DirectCopyKeepsFileOpenWhileListing|LFRename|CopyOpenWithStat)$}" > "$payload/pattern"
+printf '%s\n' "${1:-^Test(CLI|OpenSSH|LFArchive|LFLocalSelection|LFRemoteArchiveCopy|LinuxInstaller|WindowsReleaseFromLinux|ShellCgroup|TmuxSession|TmuxSlowAttach|ResourceWorkerShutdown|MountEndMarkers|MountRealPathStat|MountRemovesFilesAndEmptyDirectories|ApprovedReadOnlyMountRejectsServerMutation|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication|DirectCopyKeepsFileOpenWhileListing|LFRename|CopyOpenWithStat)$}" > "$payload/pattern"
 
 go build -o "$fixture/build" ./scripts
 export GOOS=linux GOARCH=amd64 CGO_ENABLED=0
