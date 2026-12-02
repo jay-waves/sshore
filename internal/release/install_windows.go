@@ -49,7 +49,7 @@ func startWindowsInstaller(path, target string) error {
 	if target != "" {
 		invocation += " -Path '" + strings.ReplaceAll(target, "'", "''") + "'"
 	}
-	script := fmt.Sprintf("Wait-Process -Id %d -ErrorAction SilentlyContinue; try { & %s } finally { Remove-Item -LiteralPath %s; Read-Host 'Press Enter to close' }", os.Getpid(), invocation, file)
+	script := fmt.Sprintf("Wait-Process -Id %d -ErrorAction SilentlyContinue; try { & %s } finally { Remove-Item -LiteralPath %s }", os.Getpid(), invocation, file)
 	cmdline, err := windows.UTF16PtrFromString(windows.ComposeCommandLine([]string{powershell, "-NoProfile", "-Command", script}))
 	if err != nil {
 		return err
