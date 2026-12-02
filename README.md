@@ -75,7 +75,7 @@ alive, it owns reattachment to its child.
 
 Use `sshore pstree` to see task relationships and `sshore kill ID` to stop a
 task. Stopping a terminal can discard unsaved work. `Ctrl+B s` opens the
-[command console](docs/approval.md#command-console).
+[command console](docs/sessions.md#command-console).
 
 ### Set up or check an SSH connection
 
@@ -142,12 +142,12 @@ The rest is yours to discover. The hints at the bottom of the screen don’t cou
 ## Project documents
 
 [Compatibility](docs/compatibility.md) · [Sessions](docs/sessions.md) ·
-[Approval and console](docs/approval.md) · [Mount implementation](docs/mount.md) ·
+[Local approval](docs/approval.md) · [Mount implementation](docs/mount.md) ·
 [Glossary](docs/glossary.md) · [Contributor rules](AGENTS.md)
 
 ## Acknowledgements
 
-Inspired by [dtach](https://github.com/crigler/dtach),
+Inspired by [dtach](https://github.com/crigler/dtach), [mosh](https://github.com/mobile-shell/mosh),
 [sshping](https://github.com/spook/sshping), [trzsz](https://github.com/trzsz/trzsz),
 [sshoq](https://github.com/h4sh5/sshoq), [lf](https://github.com/gokcehan/lf),
 and [lsoff](https://github.com/yutat23/lsoff).

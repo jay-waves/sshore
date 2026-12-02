@@ -38,6 +38,16 @@ The daemon owns each registered mount or forward worker through its control pipe
 pipe or sending SIGTERM to the worker requests shutdown. A forward cancels its current connection
 attempt, active session, or retry delay. A mount follows its [unmount rules](mount.md).
 
+## Transparent compression
+
+Remote `cp`, `lf` and `mount` negotiate Snappy framing for SFTP by default. S2 encodes
+independent blocks up to 64 KiB and sends incompressible blocks verbatim. Receivers check
+each frame’s CRC. Copies also verify SHA-256 before publication.
+Remote PTY output and `go` stdout compress only when the available bytes yield a net saving.
+Prompts go out immediately. Stdin, separate stderr, approvals, file notifications, ping and
+forwarded TCP/UDP payloads travel uncompressed. Use `--no-compress` for verbatim transfer,
+including when the length of echoed terminal input is sensitive. See [measurements](benchmark.md).
+
 ## Transport boundaries
 
 [`internal/ssh`](../internal/ssh/) owns the authenticated `Client` and its SSH
@@ -46,27 +56,8 @@ output and exit status.
 The daemon and mount protocols share bounded control framing before handing
 the same byte stream to their application protocol.
 
-Remote copies, file browsing, and mounts negotiate standard Snappy framing for SFTP by default.
-S2 handles independent blocks up to 64 KiB. Receivers check the frame CRC, and copy keeps its
-SHA-256 verification before publication. File notifications use their own stream.
-Remote PTY output and program stdout encode only immediately available blocks with a net saving.
-Stdin, separate stderr, approvals, ping, and TCP/UDP tunnel payloads keep their original bytes.
-Use `--no-compress` on a file or terminal command to request verbatim transfer.
-PTY output can contain echoed input. Use the same flag when output length is sensitive.
-See the [measurements and tradeoffs](transport-results.md).
-
-[The copy client](../internal/files/copyfs/client.go) and
-[server](../internal/files/copyfs/server.go) own approved endpoints, exact-size transfers, digest verification and no-overwrite publication.
-The [SFTP library](../sftp/) owns requests, file handles and negotiated extensions.
-Its [packet stream](../sftp/packetstream/) tracks in-flight requests and limits directory
-replies before decoding. Copy and mount select the [same limits](../internal/files/sftp.go).
-[localfs](../sftp/localfs/) translates remote host paths, including Windows drives and UNC shares,
-for direct copy, mount operations and directory watches.
-
-The [mount backend](../internal/files/mountfs/backend.go) owns the selected root, snapshots, cache and
-invalidation. The [scheduler](../internal/files/mountfs/scheduler.go) reserves capacity for browsing.
-[FUSE](../internal/files/mountfs/fuse_unix.go) and [WinFsp](../internal/files/mountfs/winfsp_windows.go)
-translate native callbacks, errors and attributes. The worker owns cancellation and unmount.
+File channels hand their streams to [SFTP](sftp.md) for paths, handles and file transfers.
+The [mount worker](mount.md) serves the native filesystem and handles unmount.
 
 [`StreamMux`](../internal/ssh/stream_mux.go) opens and accepts reliable child
 streams over one existing carrier. Forwarding and mounts use a 512 KiB flow-control window
@@ -92,7 +83,7 @@ go run ./scripts go test ./tests/benchmarks -run '^$' -bench '^BenchmarkSSH' -be
 The handshake benchmark reports reads through the end of the SSH identification
 line. The channel benchmark measures allocations and latency for SSH echo traffic.
 
-## Diagnostics and browsing
+## SSH diagnostics
 
 For SSH connections, `-v` sends diagnostics to stderr. These include the
 resolved endpoint and user, server version and host key fingerprint, identity file paths
@@ -107,55 +98,6 @@ With one explicitly configured, unencrypted software key, the client sends its s
 the first public-key request. Key discovery, multiple identities, certificates and keys that
 need a passphrase use the usual public-key offer first when the public key is available.
 
-Copy runs in the foreground. In a shell with job control, append `&` to run a
-non-interactive copy in the background. Use explicit paths and SSH credentials
-that require no prompt.
-
-Direct copies use the current directory for an empty local path and the remote home for an
-empty SSH path. Copy transfers show byte progress on stderr. Stdin uploads show the bytes read
-so far. Use `sshore lf` for the three-column browser.
-The header identifies the host and directory being browsed. Use `gg` and `G`
-to jump to the top or bottom of the current list. Use `/` or `?` to search
-filenames forward or backward. Use `n` to repeat in the same direction and
-`N` to repeat in reverse. In a directory picker, Enter
-chooses the highlighted directory and `./` chooses the directory being browsed.
-Use `l` or the right arrow to enter a highlighted directory.
-In a local picker that owns the terminal, `e` opens the highlighted file with
-`EDITOR` and `i` opens it with `PAGER`. Both sample the start of the file and
-skip likely binary files. Missing settings are shown in the picker.
-The browser reads directories on demand and caches recent listings. The shell
-console's `lf` requests the same pair over its existing control channel.
-
-The file browser opens the remote home directory when given an SSH host. Tab switches
-machines while preserving each directory and cursor. Space toggles a mark and moves down. Esc clears
-the marks. Press `p` to paste marked items into the current directory. In `sshore lp HOST`, mark ports with Space and switch machines with Tab.
-Press `f` on the destination to forward the marked ports. Esc clears the selection. Use `u` for UDP and `t` for TCP.
-The header shows whether the account on the selected host has administrator privileges.
-In standalone `sshore lf`, press `:` for the command line. `:pwd` displays the current directory
-path. Press `y` to copy it. `:mkdir My Folder` creates a directory on the active endpoint. Press `r` to refresh the listing.
-Tab completes names from the active directory in `mv` and `mkdir`. Quote names
-containing spaces in `mv`, for example `:mv "old note" "new note"`. Quotes are optional in
-`mkdir`. Esc cancels the command.
-Ctrl+C exits the browser.
-For local paths, `o` uses the system default app. Use
-`l` to enter a directory or open a file, `e` for the editor and `i` for the pager.
-In the port browser, press `y` to copy the selected address through the terminal's
-OSC 52 clipboard support. Both browsers use `j` / `k` and the arrow keys to move.
-File searches, file commands and port filters share Readline editing. Left and Right move the
-cursor, and Ctrl+A / Ctrl+E jump to the start or end of the line.
-In the port browser, `/` previews a filter as you type. Enter applies it, Esc restores the
-previous filter and cursor, and Ctrl+U erases the input. The applied filter stays visible.
-Outside the input, Esc clears marks first, then the active machine’s filter.
-`r` refreshes the list and `s` switches between port and process sorting.
-In standalone `sshore lf`, press `l` or Right to enter a ZIP, TAR, tar.gz/tgz or gzip
-file on either endpoint. Left at its root returns to the enclosing directory. Use
-`o` to open a temporary copy, or mark a file and paste it outside the archive.
-Temporary previews last while browsing that archive. The 128 MiB preview limit
-applies to decompressed content. For larger members of a local ZIP, `o` opens the ZIP
-in the system app. Copies can exceed the limit. Compressed TAR needs a sequential scan.
-The directory index accepts up to 250,000 files and directories, including the root.
-See the command help for endpoint syntax.
-
 ## Approved resources
 
 When a remote shell requests access to the origin account, the origin daemon
@@ -168,9 +110,8 @@ If the launch stream closes before startup commit, the daemon cancels
 the resource launch. After commit, the daemon owns the resource even if
 the initiating client loses the reply. Both forward paths preserve UDP
 datagram boundaries and expire idle senders after one minute.
-An approved copy uses an authorized file stream for SFTP. For downloads, copy servers advertise
-`open-stat@jay-waves.github.io` so a client can open its source and check the attributes of that
-handle in one round trip. Other servers receive the usual `OPEN` and `FSTAT` requests.
+An approved copy uses an authorized file stream for SFTP. See the
+[SFTP extensions](sftp.md) for download metadata and mount requests.
 
 ## Task and account commands
 

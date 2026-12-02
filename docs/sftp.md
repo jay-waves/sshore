@@ -1,0 +1,53 @@
+# SFTP implementation
+
+SSHore uses a [local copy of pkg/sftp v2](../sftp/) for managed file operations.
+Its patches reduce sequential network round trips and let mounts reserve capacity for
+interactive requests. Peers negotiate wire extensions during the SFTP v3 handshake.
+
+## Paths
+
+An empty local copy endpoint uses the current directory. An empty SSH endpoint uses the
+remote home. The host's SFTP handler resolves relative names against its working directory.
+On Windows, `C:\work` travels as `/C:/work` and `\\nas\share\work` as `/unc/nas/share/work`.
+The explicit UNC prefix preserves the server and share when slash paths are cleaned.
+An unqualified rooted copy path uses the working directory’s volume. See the
+[host path resolver](../sftp/localfs/path.go) and [Windows mapping](../sftp/localfs/path_windows.go).
+
+## Copy I/O
+
+Remote `sshore cp` streams directly through SFTP. Uploads use `ReadFrom` and downloads
+use `WriteTo` to pipeline requests. This path bypasses the mount layer. Local files use
+ordinary OS caching; the Unix copy path does not set `O_DIRECT`. See the
+[copy client](../internal/files/copyfs/client.go) and [Unix open flags](../internal/files/copyfs/source_unix.go).
+
+Copy and mount share a 64 KiB data limit per SFTP request. The packet reader bounds
+directory replies before decoding. Uploads stage the data and verify SHA-256 before
+publication and preserve an existing destination. Copy runs in the foreground and reports byte progress on stderr, including
+bytes read from stdin. A shell with job control can background a non-interactive copy with
+`&`. See [transfer limits](../internal/files/sftp.go) and the [copy server](../internal/files/copyfs/server.go).
+
+## Metadata in one round trip
+
+- A download opens its source and obtains attributes from the same handle in one reply.
+  Without the extension, the client sends `OPEN` followed by `FSTAT`. [OpenWithStat](../sftp/open_stat.go)
+- Mount startup obtains the canonical root and its attributes together. Other servers receive
+  `REALPATH` followed by `STAT`. [RealPathWithStat](../sftp/realpath_stat.go)
+
+## End markers
+
+Both mount peers opt in to end markers during the SFTP v3 handshake. The agent can
+attach EOF to the last block of file data and EOL to the last batch of directory
+entries. Each marker saves a request to confirm the end. File EOF applies to that
+read only, so a later read on the same handle can see appended data. Unnegotiated
+sessions use ordinary v3 replies.
+
+The extension follows the optional fields in the SFTP v6 draft's
+[data response §9.3](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-13#section-9.3)
+and [name response §9.4](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-13#section-9.4).
+
+## Request scheduling
+
+The library lets a client admit requests before they take a reply slot or the send lock.
+The mount uses this hook to reserve slots for metadata and small reads while bulk I/O is
+in flight. See the [admission hook](../sftp/request_admission.go) and
+[mount scheduling policy and benchmarks](mount.md#request-scheduling-during-bulk-transfers).

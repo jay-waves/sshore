@@ -7,19 +7,12 @@
   For example, `/srv/projects/work` mounts as `\\sshore\work`. Share names use lowercase.
   Concurrent mounts with the same name use the first free name from `work`, `work-2`,
   `work-3`, and so on.
-- Windows hosts accept local paths and UNC paths such as `\\nas\share` and
-  `\\wsl$\Ubuntu\home`. NFS paths exposed by Windows use the same path handling.
-  Access depends on what the remote SSH session can open.
-  Capacity reports, change notifications and atomic replacement depend on the provider.
-- The agent can return the selected root's canonical path and attributes in one SFTP request,
-  following
-  [the v6 draft's REALPATH with STAT](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-13#section-8.9).
-  The client verifies that the root is a directory. Without the extension it
-  sends separate REALPATH and STAT requests.
-- Direct and approved mounts enable Snappy on the SFTP data stream by default.
-  The peers confirm the codec during startup. Each direction uses independent blocks up to
-  64 KiB and sends incompressible blocks verbatim. Use `--no-compress` for plain SFTP.
-  The watch stream carries its own messages.
+- Startup resolves the remote root and checks that it is a directory. Windows shares
+  (including WSL and Windows-mounted NFS paths) must be accessible to the SSH account.
+  Capacity reports, notifications and atomic replacement depend on the provider.
+  See [SFTP path handling](sftp.md#paths).
+- Direct and approved mounts negotiate [SFTP compression](network.md#transparent-compression)
+  on the data stream during startup. The watch stream carries notifications separately.
 - Mounts run in the background. The account daemon owns the task, and one isolated worker
   owns the SSH connection and native mount.
   The credential broker handles SSH prompts. The worker reports readiness and
@@ -28,20 +21,21 @@
 - Use `sshore kill TASK` to unmount. A busy unmount can be retried after files are
   closed. If the worker stops responding during shutdown, the daemon terminates
   that worker.
-- Direct mounts start one SSH exec channel. An `::` request first goes through
-  [local approval](approval.md).
-  The approved route binds the remote directory and access mode to the original
-  detached shell. The resulting resource owns its connection and can outlive that shell.
-  Both routes carry data and notifications in separate `StreamMux` streams. The
-  data handshake validates the version and approval before starting SFTP. An approved read-only
-  mount also sets the host filesystem handler to read-only. The selected directory is the mount’s
-  navigation root. Remote symlinks are resolved with the SSH account’s filesystem permissions.
+- For an approved mount, the authorized directory becomes the navigation root and the host
+  enforces the requested read-only mode. The mount can outlive the shell that requested it.
+  Remote symlinks resolve with the SSH account’s
+  filesystem permissions. See [approved routes](network.md#approved-resources).
 
 See [mount startup and path selection](../cmd/sshore/mount.go),
 [mount lifecycle](../internal/files/mountfs/mount.go) and [SSH topology](network.md).
 
-Linux uses its page cache and read-ahead for ordinary file reads. An application that needs
-to observe in-place remote writes immediately can open that file with `O_DIRECT`.
+## File data caching
+
+Linux FUSE opens use the kernel page cache and read-ahead by default. Reopening a file
+invalidates cached data. An application reading a file that changes remotely can request
+`O_DIRECT` on that open to bypass the page cache. The mount returns zero FUSE open flags,
+so it does not force `FOPEN_DIRECT_IO` on every handle. See the
+[FUSE open path](../internal/files/mountfs/fuse_unix.go) and [copy I/O](sftp.md#copy-io).
 
 ## Directory and metadata caches
 
@@ -70,18 +64,6 @@ The mount sends one standard SFTP v3 request for each deletion, `REMOVE` for a f
 and `RMDIR` for an empty directory. The remote agent delegates to `localfs`, which
 uses separate native operations on Linux and Windows. See the
 [deletion integration example](../tests/integration/mount_remove_test.go).
-
-## File and directory end markers
-
-Both mount peers opt in to end markers during the SFTP v3 handshake. The agent can
-attach EOF to the last block of file data and EOL to the last batch of directory
-entries. Each marker saves a request to confirm the end. File EOF applies to that
-read only, so a later read on the same handle can see appended data. Unnegotiated
-sessions use ordinary v3 replies.
-
-The extension follows the optional fields in the SFTP v6 draft's
-[data response §9.3](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-13#section-9.3)
-and [name response §9.4](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-13#section-9.4).
 
 ## Request scheduling during bulk transfers
 

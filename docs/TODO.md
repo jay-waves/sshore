@@ -17,6 +17,11 @@ shown by the prompt.
 
 ## Platform gaps
 
-- Add a macFUSE FSKit backend that preserves `CGO_ENABLED=0`.
 - Support handle-based canonical paths for Windows directory mounts.
 - Allow a Windows hosted shell to act as the intermediate hop in a nested shell route.
+
+## Out of scope
+
+- Evaluating or implementing a macFUSE FSKit backend for macOS mounts.
+- Split panes and tiled terminal layouts.
+- Backward compatibility guarantees before v1.0.
