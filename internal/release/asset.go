@@ -39,9 +39,34 @@ func BinaryName(target string) string {
 	return "sshore"
 }
 
+// TargetArch returns the release architecture for the target OS.
+func TargetArch(target string) string {
+	switch target {
+	case "linux", "windows":
+		return "amd64"
+	case "darwin":
+		return "arm64"
+	default:
+		return ""
+	}
+}
+
+// ArchiveName names the packaged release asset for a supported target OS.
+func ArchiveName(version, target string) string {
+	extension := ".tar.gz"
+	if target == "windows" {
+		extension = ".zip"
+	}
+	return "sshore_" + version + "_" + target + "_" + TargetArch(target) + extension
+}
+
 // OpenBinary returns the deployment binary and its uncompressed size in bytes.
 func OpenBinary(ctx context.Context, baseURL, version, target string, progress AssetProgress) (io.ReadCloser, int64, error) {
-	if runtime.GOOS == target && runtime.GOARCH == "amd64" {
+	arch := TargetArch(target)
+	if arch == "" {
+		return nil, 0, fmt.Errorf("unsupported release platform %q", target)
+	}
+	if runtime.GOOS == target && runtime.GOARCH == arch {
 		exe, err := os.Executable()
 		if err != nil {
 			return nil, 0, err
@@ -69,11 +94,7 @@ func OpenBinary(ctx context.Context, baseURL, version, target string, progress A
 
 func downloadBinary(ctx context.Context, baseURL, version, target string, progress AssetProgress) ([]byte, error) {
 	binary := BinaryName(target)
-	extension := ".tar.gz"
-	if target == "windows" {
-		extension = ".zip"
-	}
-	name := "sshore_" + version + "_" + target + "_amd64" + extension
+	name := ArchiveName(version, target)
 	base := baseURL + "/v" + version + "/"
 	manifest, err := readAsset(ctx, base, "SHA256SUMS", 16<<10, progress)
 	if err != nil {

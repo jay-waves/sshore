@@ -7,6 +7,14 @@ Use Go and Git from the shared PATH and check the Go version against
 and [WinFsp](../scripts/patches/go-winfsp.patch) patches to temporary copies of the pinned modules
 and builds in a temporary Go workspace. Use the same entry point for tests and vet.
 
+To cross-build the macOS arm64 binary from Linux, build the wrapper for Linux
+first so it can prepare the workspace on the build machine.
+
+```sh
+go build -o dist/sshore-build ./scripts
+GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 dist/sshore-build go build -o dist/darwin_arm64/sshore ./cmd/sshore
+```
+
 ## Updating SFTP
 
 The root [Go module](../go.mod) uses the source in [`sftp/`](../sftp/). It is part of every
@@ -48,6 +56,7 @@ Start with these scenarios when reviewing a design change:
 | Detach preserves shell state, attach resumes it, and shutdown ends it | [ConPTY](../tests/integration/client_windows_test.go) |
 | Launching a program preserves argument boundaries, including empty arguments | [Program lifecycle](../tests/integration/run_lifecycle_windows_test.go) |
 | SSH trust, exact release matching, consent, and file integrity | [Linux OpenSSH](../tests/integration/openssh_linux_test.go), [Windows OpenSSH](../tests/integration/openssh_windows_test.go) |
+| Cross-platform deployment selects and verifies the target release asset | [Release downloads](../tests/integration/installer_linux_test.go) |
 
 - `tests/integration/ssh_docker.sh` runs the Linux installer and the built
   Linux client in a disposable Alpine container with `/dev/fuse`. The client

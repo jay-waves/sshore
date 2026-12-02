@@ -6,21 +6,22 @@
 | --- | --- |
 | Linux amd64 | Core client and host |
 | Windows 11 / Server 2025 or newer, amd64 | Core client and host |
-| macOS on Apple Silicon | Experimental client for Linux hosts, with local managed shells |
+| macOS on Apple Silicon | Experimental client and host |
 
 - **Linux.** Managed shells need delegated cgroup v2 with `cgroup.kill` and
   `CLONE_INTO_CGROUP`. Local mounts need FUSE.
 - **Windows.** Managed shells use ConPTY. Local mounts need WinFsp. Remote mounts
   can use local drives and [shared paths](mount.md#path-selection-and-startup)
   that the Windows SSH session can open.
-- **macOS.** Use `install.sh` on Apple Silicon. Local mounts use go-fuse with the
-  macFUSE kernel extension. Install macFUSE and enable the extension before mounting.
+- **macOS.** Use `install.sh` on Apple Silicon. Enable Remote Login for the account
+  that will host sshore. Mounting a filesystem **on** a Mac requires the macFUSE
+  kernel extension. Serving a directory to another machine uses SFTP.
 
 Managed remote shells require SSH TCP forwarding to loopback. The client deploys
 the matching release when it needs a remote service. See the
 [SSH channel map](network.md#ssh-commands) and [platform test coverage](build.md).
 
-Build the experimental macOS client on Apple Silicon.
+Build the experimental macOS client and host binary on Apple Silicon.
 
 ```sh
 CGO_ENABLED=0 go run ./scripts go build -o sshore ./cmd/sshore

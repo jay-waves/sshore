@@ -79,15 +79,10 @@ func buildPackages(version string) error {
 }
 
 func build(version, target, workspace string) (string, string, error) {
-	name, ext := release.BinaryName(target), ".tar.gz"
-	if target == "windows" {
-		ext = ".zip"
-	}
-	arch := "amd64"
+	name, arch := release.BinaryName(target), release.TargetArch(target)
 	binaryDir := "dist"
 	if target == "darwin" {
-		arch = "arm64"
-		binaryDir = filepath.Join(binaryDir, "darwin_arm64")
+		binaryDir = filepath.Join(binaryDir, target+"_"+arch)
 	}
 	binary := filepath.Join(binaryDir, name)
 	cmd := workspaceGo(workspace, "build", "-trimpath", "-ldflags", "-s -w -X main.version="+version, "-o", binary, "./cmd/sshore")
@@ -95,7 +90,7 @@ func build(version, target, workspace string) (string, string, error) {
 	if err := cmd.Run(); err != nil {
 		return "", "", err
 	}
-	archive := filepath.Join("packages", "sshore_"+version+"_"+target+"_"+arch+ext)
+	archive := filepath.Join("packages", release.ArchiveName(version, target))
 	f, err := os.Create(archive)
 	if err != nil {
 		return "", "", err

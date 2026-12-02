@@ -1,4 +1,4 @@
 package sys
 
-// MachineID returns empty on the experimental Darwin client.
+// MachineID leaves the macOS account identity based on its existing salt.
 func MachineID() string { return "" }

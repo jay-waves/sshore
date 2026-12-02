@@ -1,12 +1,9 @@
-//go:build linux || windows
-
 package mountfs
 
 import (
 	"encoding/json/jsontext"
 	"fmt"
 	"io"
-	"runtime"
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/jay-waves/sshore/internal/files"
@@ -18,9 +15,6 @@ import (
 // approved resource route. The data handshake authorizes the entire carrier.
 func Serve(conn io.ReadWriteCloser, version, account, home string, approval *Approval, observe func(jsontext.Value) func()) error {
 	defer conn.Close()
-	if runtime.GOARCH != "amd64" {
-		return fmt.Errorf("mount agent requires amd64")
-	}
 	data := newMountStream(conn)
 	request, err := readMessage(data)
 	if err != nil {

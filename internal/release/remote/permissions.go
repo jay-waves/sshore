@@ -10,16 +10,28 @@ import (
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 )
 
+const linuxMetadata = `metadata() { stat -c '%u %a' -- "$1"; }
+`
+
+// An ACL can grant access beyond the Unix mode. Permit deny-only ACLs such
+// as the standard macOS home directory's "everyone deny delete" entry.
+const darwinMetadata = `metadata() {
+  listing=$(/bin/ls -bden "$1") || return 1
+  printf '%s\n' "$listing" | /usr/bin/awk 'NR > 1 && $0 !~ / deny( [a-z_,]+)?[[:blank:]]*$/ { exit 1 }' || return 1
+  /usr/bin/stat -f '%u %OLp' "$1"
+}
+`
+
 // Check each parent before creating or trusting its child.
-const linuxPermissions = `set -eu
+const unixPermissions = `set -eu
 umask 077
 uid=$(id -u)
 p=$1
 create=$2
 shift 2
 check() {
-  [ ! -L "$p" ] && [ "$(stat -c %u -- "$p")" = "$uid" ] &&
-    [ $((0$(stat -c %a -- "$p") & $1)) -eq 0 ]
+  [ ! -L "$p" ] && owner_mode=$(metadata "$p") &&
+    [ "${owner_mode%% *}" = "$uid" ] && [ $((0${owner_mode#* } & $1)) -eq 0 ]
 }
 [ -d "$p" ] && check 022 || exit 1
 while [ "$#" -gt 1 ]; do
@@ -82,7 +94,11 @@ func checkDeployment(ctx context.Context, client *sshio.Client, platform, home, 
 		for i := range args {
 			args[i] = shell.QuotePOSIX(args[i])
 		}
-		command = "sh -c " + shell.QuotePOSIX(linuxPermissions) + " sh " + strings.Join(args, " ")
+		metadata := linuxMetadata
+		if platform == "darwin" {
+			metadata = darwinMetadata
+		}
+		command = "sh -c " + shell.QuotePOSIX(metadata+unixPermissions) + " sh " + strings.Join(args, " ")
 	}
 	session, err := client.NewSession()
 	if err != nil {

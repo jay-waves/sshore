@@ -4,9 +4,11 @@
 
 Installers set up the client on the current machine. On the first managed
 connection, the client deploys its matching server through SSH and the standard
-SFTP subsystem. Later connections use the saved path and only reopen SFTP
-when checking a failed launch. They publish a replacement if the binary is
-missing. Each client and release has its own remote daemon and state.
+SFTP subsystem. For Unix hosts, `uname` identifies the target OS and CPU before
+the client chooses a release and checks deployment permissions. Later
+connections use the saved path and reopen SFTP only when checking a failed
+launch. They publish a replacement if the binary is missing. Each client and
+release has its own remote daemon and state.
 The client shows HTTP download and SFTP upload progress on stderr when it
 deploys a server from a release archive.
 

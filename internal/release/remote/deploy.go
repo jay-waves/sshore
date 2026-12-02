@@ -65,11 +65,11 @@ func Prepare(ctx context.Context, client *sshio.Client, id, version, releaseBase
 	if err != nil {
 		return "", false, err
 	}
-	platform, err := remoteDeploymentPlatform(home)
+	pathPlatform, err := remotePathPlatform(home)
 	if err != nil {
 		return "", false, err
 	}
-	relative := binaryPath(platform, id, version)
+	relative := binaryPath(pathPlatform, id, version)
 	destination := path.Join(home, relative)
 	exists, err := deploymentExists(ftp, destination)
 	if err != nil {
@@ -77,6 +77,13 @@ func Prepare(ctx context.Context, client *sshio.Client, id, version, releaseBase
 	}
 	if !exists && !install {
 		return "", false, ErrMissing
+	}
+	platform := pathPlatform
+	if platform == "unix" {
+		platform, err = probeUnixPlatform(ctx, client)
+		if err != nil {
+			return "", false, err
+		}
 	}
 	if err := checkDeployment(ctx, client, platform, home, relative, !exists); err != nil {
 		return "", false, err
@@ -104,7 +111,8 @@ func Prepare(ctx context.Context, client *sshio.Client, id, version, releaseBase
 	return home, false, nil
 }
 
-func remoteDeploymentPlatform(home string) (string, error) {
+// The SFTP home determines path syntax but does not distinguish Unix hosts.
+func remotePathPlatform(home string) (string, error) {
 	drive := strings.TrimPrefix(home, "/")
 	if len(drive) >= 3 && drive[1:3] == ":/" {
 		return "windows", nil
@@ -112,7 +120,37 @@ func remoteDeploymentPlatform(home string) (string, error) {
 	if !strings.HasPrefix(home, "/") {
 		return "", fmt.Errorf("unsupported SSH home path %q", home)
 	}
-	return "linux", nil
+	return "unix", nil
+}
+
+func probeUnixPlatform(ctx context.Context, client *sshio.Client) (string, error) {
+	process, err := client.Start("uname -sm", io.Discard)
+	if err != nil {
+		return "", fmt.Errorf("detect remote platform: %w", err)
+	}
+	defer process.Close()
+	stop := context.AfterFunc(ctx, func() { process.Close() })
+	defer stop()
+	_ = process.CloseWrite()
+	const limit = 128
+	data, err := io.ReadAll(io.LimitReader(process, limit))
+	if err != nil {
+		return "", fmt.Errorf("detect remote platform: %w", err)
+	}
+	if len(data) == limit {
+		return "", fmt.Errorf("unexpected output detecting remote platform")
+	}
+	if err := process.Wait(); err != nil {
+		return "", fmt.Errorf("detect remote platform: %w", err)
+	}
+	switch platform := strings.Join(strings.Fields(string(data)), " "); platform {
+	case "Linux x86_64":
+		return "linux", nil
+	case "Darwin arm64":
+		return "darwin", nil
+	default:
+		return "", fmt.Errorf("unsupported SSH platform %q", platform)
+	}
 }
 
 func binaryPath(platform, id, version string) string {
@@ -120,7 +158,7 @@ func binaryPath(platform, id, version string) string {
 }
 
 func Command(home, id, version, command string) (string, error) {
-	p, err := remoteDeploymentPlatform(home)
+	p, err := remotePathPlatform(home)
 	if err != nil {
 		return "", err
 	}
@@ -183,7 +221,7 @@ func Remove(ctx context.Context, client *sshio.Client, id, version string) error
 	if err != nil {
 		return err
 	}
-	platform, err := remoteDeploymentPlatform(home)
+	platform, err := remotePathPlatform(home)
 	if err != nil {
 		return err
 	}

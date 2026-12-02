@@ -17,6 +17,8 @@ shown by the prompt.
 
 ## Platform gaps
 
+- Validate macOS hosted shell lifecycle, SSH deployment and mounts on Apple Silicon.
+- Add client and host builds for Intel macOS.
 - Support handle-based canonical paths for Windows directory mounts.
 - Allow a Windows hosted shell to act as the intermediate hop in a nested shell route.
 

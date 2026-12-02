@@ -39,7 +39,11 @@ func ReadListenerSnapshot(ctx context.Context) (ListenerSnapshot, error) {
 		default:
 			continue
 		}
-		if socket.Laddr.IP != "127.0.0.1" && socket.Laddr.IP != "0.0.0.0" {
+		address := socket.Laddr.IP
+		if address == "*" { // lsof reports the IPv4 wildcard as "*" on macOS.
+			address = "0.0.0.0"
+		}
+		if address != "127.0.0.1" && address != "0.0.0.0" {
 			continue
 		}
 		name, ok := names[socket.Pid]
@@ -49,7 +53,7 @@ func ReadListenerSnapshot(ctx context.Context) (ListenerSnapshot, error) {
 			}
 			names[socket.Pid] = name
 		}
-		rows = append(rows, Listener{protocol, socket.Laddr.IP, socket.Laddr.Port, socket.Pid, name})
+		rows = append(rows, Listener{protocol, address, socket.Laddr.Port, socket.Pid, name})
 	}
 	slices.SortFunc(rows, func(a, b Listener) int {
 		return cmp.Or(cmp.Compare(a.Port, b.Port), cmp.Compare(a.Protocol, b.Protocol), cmp.Compare(a.Address, b.Address), cmp.Compare(a.PID, b.PID))
