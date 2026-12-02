@@ -359,6 +359,53 @@ Match final all
 			t.Fatalf("failed authentication: stdout %q, error %v\n%s", out, err, &stderr)
 		}
 	})
+	scenario("slow shell typing previews visible input and keeps the next password hidden", func(t *testing.T, ctx context.Context) {
+		// This unmarked line editor withholds the 't' and its erase until it
+		// receives 'x'. Both edits must therefore be visible before its reply.
+		const editor = `stty -echo -icanon min 1
+key() { dd bs=1 count=1 2>/dev/null; }
+printf '\r\nplain-shell> '
+a=$(key); sleep 0.1; printf %s "$a"
+b=$(key); sleep 0.1; printf %s "$b"
+c=$(key); erase=$(key); d=$(key)
+test "$erase" = "$(printf '\177')" || exit 1
+printf '%s\b \b%s' "$c" "$d"
+IFS= read -r submit
+printf '\r\nPassword: '
+password=$(dd bs=1 count="$1" 2>/dev/null)
+test -n "$password" && printf '\r\nReceived <%s%s%s>\r\n' "$a" "$b" "$d"
+`
+		writeEditor := command(ctx, "go", host, "--", "sh", "-c", "cat > echo-editor.sh")
+		writeEditor.Stdin = strings.NewReader(editor)
+		if out, err := writeEditor.CombinedOutput(); err != nil {
+			t.Fatalf("write line editor: %v\n%s", err, out)
+		}
+		const secret = "example-secret"
+		cmd := command(ctx, "sh", host, "--no-profile")
+		out, err := runTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
+			wait("Connected "+host, true)
+			send("exec sh echo-editor.sh " + strconv.Itoa(len(secret)) + "\r")
+			wait("plain-shell> ", true)
+			send("g")
+			wait("g", true)
+			send("i")
+			wait("i", true)
+			send("t")
+			wait("\x1b[4mt", true)
+			send("\x7f")
+			wait("\x1b[1X", true)
+			send("x")
+			wait("\x1b[4mx", true)
+			send("\r")
+			wait("Password: ", true)
+			send(secret)
+			wait("Received <gix>")
+		})
+		if err != nil || strings.Contains(out, secret) {
+			t.Fatalf("shell exit %v, hidden input appeared: %v", err, strings.Contains(out, secret))
+		}
+	})
+
 	scenario("program streams and exit status are independent of PTY selection", func(t *testing.T, ctx context.Context) {
 		const script = `read -r line || exit 40
 if test -t 0; then printf 'pty=<%s>' "$line"; exit 0; fi

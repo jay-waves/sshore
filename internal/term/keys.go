@@ -45,6 +45,9 @@ type Keys struct {
 // Pending reports whether an ambiguous Escape/CSI needs a bounded input timeout.
 func (k *Keys) Pending() bool { return len(k.sequence) > 0 }
 
+// InPaste reports whether the next input bytes still belong to a bracketed paste.
+func (k *Keys) InPaste() bool { return k.paste }
+
 // FlushPending forwards an incomplete sequence verbatim. Continue observing its
 // framing so a late tail cannot become a shortcut. A Ctrl+B prefix has no timeout.
 func (k *Keys) FlushPending() []KeyEvent {

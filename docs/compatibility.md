@@ -76,6 +76,20 @@ Screen contents and scrollback remain with the terminal and application. See
 [keyboard decoding](../internal/term/keys.go) and
 [Windows shell directory reporting](../internal/shell/pwsh_directory.ps1).
 
+### Predictive typing on slow connections
+
+In an interactive remote shell, sshore previews ASCII typing and backspace at the end of
+a line when key echo takes 30 ms or more. An underline marks text awaiting confirmation.
+Remote output replaces the preview, including when the shell formats a key differently.
+
+At a plain prompt, two letters or digits must visibly echo in succession. The second must
+be typed after the first echo arrives. One match suffices at a prompt marked with OSC 133 B,
+OSC 633 B, or Bash Readline's bracketed-paste enable sequence. Return, Tab, bracketed paste
+and display changes discard the prediction. Silent password fields and full-screen editors
+use the application's output. The same applies to local shells, explicit programs, redirected
+streams and `--no-escape`. See the [prediction engine](../internal/term/pred_echo.go) and
+[line tracking](../internal/term/pred_line.go).
+
 ### Check whether OSC 8 links open
 
 Run the same example in your local shell and inside an attached sshore shell.

@@ -296,11 +296,12 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	term.ResetInputModes()
 	restoreTitle := term.SetTitle("sshore: " + shellDisplayEndpoint(o))
 	defer restoreTitle()
-	var outputModes term.InputState
 	var console *commandConsole
-	defer outputModes.RestoreScreen()
 	terminalOutput, flushOutput := term.OutputWriter()
+	display := newAttachmentDisplay(terminalOutput, cols, !o.local && !m.Program && !o.noEscape && request.Term != "dumb")
+	defer display.modes.RestoreScreen()
 	defer func() { _ = flushOutput() }()
+	defer func() { _ = display.reset() }()
 	closeConsole := func() error {
 		if console == nil {
 			return nil
@@ -308,14 +309,13 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		c := console
 		console = nil
 		c.close()
-		if err := outputModes.EndConsole(terminalOutput); err != nil {
+		if err := display.modes.EndConsole(terminalOutput); err != nil {
 			return err
 		}
-		if err := writeFull(terminalOutput, c.output); err != nil {
+		if err := display.output(c.output); err != nil {
 			return err
 		}
-		outputModes.Observe(c.output)
-		return term.SyncMouse(&outputModes)
+		return term.SyncMouse(&display.modes)
 	}
 	defer func() { _ = closeConsole() }()
 
@@ -381,6 +381,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		if console != nil {
 			return
 		}
+		_ = display.reset()
 		fmt.Fprint(os.Stdout, termui.Format(color, level, format, args...))
 	}
 	resizeInterval := 100 * time.Millisecond
@@ -422,6 +423,9 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		case detachUnconfirmed:
 			return errors.New("detach response timed out; shell preservation is unconfirmed")
 		case writeDetach, writeDetachWithWarning:
+			if err := display.reset(); err != nil {
+				return err
+			}
 			d := transition.departure
 			if d.reserveTree() && o.hold == nil {
 				hold, err := holdClientTree(o, m.TreeKey, transports)
@@ -451,7 +455,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		last := batch[len(batch)-1]
 		if last.Action == term.KeyDetach {
 			if transition.queueDetach(inputQueue, batch[:len(batch)-1], &clientDeparture{}) {
-				return nil
+				return display.reset()
 			}
 		} else if inputQueue.offer(batch, nil) {
 			switch last.Action {
@@ -461,7 +465,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			case term.KeyNew:
 				pending.kind = "sh_child"
 			}
-			return nil
+			return display.input(batch, keys.InPaste())
 		}
 		return errors.New("terminal input stalled; closing connection; reconnect to check the shell")
 	}
@@ -503,6 +507,9 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		return streamMessage(control, message{Type: "redraw"})
 	}
 	interrupt := func() error {
+		if err := display.reset(); err != nil {
+			return err
+		}
 		if target, switching := transition.pendingSwitch(); switching {
 			if target != nil && target.to.handoffDone != nil {
 				_ = target.to.handoffDone(ctx, context.Canceled)
@@ -568,13 +575,19 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			if err := advanceDetach(detachDeadlineExpired); err != nil {
 				return 255, err
 			}
-		case <-ticker.C:
+		case now := <-ticker.C:
 			c, r, e := xterm.GetSize(int(os.Stdout.Fd()))
 			if e == nil && (c != cols || r != rows) {
 				cols, rows = c, r
+				if err := display.resize(cols); err != nil {
+					return 1, err
+				}
 				if err = streamMessage(control, message{Type: "resize", terminalDisplay: terminalDisplay{Cols: uint16(c), Rows: uint16(r)}}); err != nil {
 					return 255, err
 				}
+			}
+			if err := display.tick(now); err != nil {
+				return 1, err
 			}
 
 		case e := <-events:
@@ -691,7 +704,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 							openingInput = nil
 							break
 						}
-						if keyErr = outputModes.BeginConsole(terminalOutput); keyErr != nil {
+						if keyErr = display.modes.BeginConsole(terminalOutput); keyErr != nil {
 							break
 						}
 						host := o.host
@@ -750,15 +763,12 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						return 255, err
 					}
 				}
-				err = writeFull(terminalOutput, output)
-				if err == nil {
-					outputModes.Observe(output)
-				}
+				err = display.output(output)
 				terminalReadBuffers.Put(e.output)
 				if err != nil {
 					return 1, err
 				}
-				if err = term.SyncMouse(&outputModes); err != nil {
+				if err = term.SyncMouse(&display.modes); err != nil {
 					return 1, fmt.Errorf("update terminal mouse mode: %w", err)
 				}
 			} else if e.input != nil && !transition.inputClosed {
