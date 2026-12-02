@@ -45,8 +45,8 @@ func runResourceWorkerCommand(kind string) (code int, resultErr error) {
 	if config.kind() != kind || !validTaskUID(config.UID) {
 		return 1, fmt.Errorf("%s worker requires a registered %s configuration", kind, kind)
 	}
-	publish := func(record resourceRecord) error {
-		err := json.MarshalEncode(enc, resourceStartup{resourceRecord: record})
+	publish := func(startup resourceStartup) error {
+		err := json.MarshalEncode(enc, startup)
 		ready = err == nil
 		return err
 	}

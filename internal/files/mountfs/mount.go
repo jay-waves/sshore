@@ -32,10 +32,20 @@ type Config struct {
 
 // Lifecycle connects the worker's control pipe to the mount.
 type Lifecycle struct {
-	Ready func(string, string) error
+	Ready func(MountInfo) error
 	// Stop receives a callback for the graceful-unmount result.
 	Stop <-chan func(error)
 }
+
+type MountInfo struct {
+	Root, Mountpoint, Alias string
+	WindowsPaths            bool
+}
+
+type mountPaths struct {
+	point, alias string
+}
+
 type nativeMount interface {
 	Unmount() error
 	Wait()
@@ -198,14 +208,15 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 		stopStats = startFTPStats(ftp, backend, o.ReportStats)
 	}
 	backend.prefetch = startDirectoryPrefetch(ctx, backend, history)
-	mount, point, err := mountFTP(backend, o.Mountpoint, automaticMountpoint)
+	mount, location, err := mountFTP(backend, o.Mountpoint, automaticMountpoint)
 	if err != nil {
 		return err
 	}
-	o.Mountpoint = point
 	finishSetup()
 	if ctx.Err() == nil && worker.Err() == nil {
-		if err := service.Ready(root, o.Mountpoint); err != nil {
+		if err := service.Ready(MountInfo{
+			Root: root, Mountpoint: location.point, Alias: location.alias, WindowsPaths: ready.WindowsPaths,
+		}); err != nil {
 			cancel(err)
 		}
 	}

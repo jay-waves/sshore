@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/jay-waves/sshore/internal/files/copyfs"
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/termui"
 )
 
@@ -25,14 +26,16 @@ func runFileBrowser(a cliArguments) (int, error) {
 	defer cancel()
 	local := termui.LocalFileSelection("")
 	local.OpenArchive = copyfs.OpenLocalRead
+	local.SearchContent = copyfs.SearchContent
 	var selected string
 	var err error
 	if host == "" {
 		selected, err = browseLocalFiles(ctx, local)
 	} else {
 		err = termui.RunLocalConsole(func(c *termui.LocalConsole) error {
-			return withRemoteFiles(ctx, host, a.ssh, listFiles, func(client *copyfs.Client, setup message) error {
+			return withRemoteFiles(ctx, host, a.ssh, listFiles, func(client *copyfs.Client, setup message, stream *sshio.Process) error {
 				remote := sftpFileSelection(setup.HomeDirectory, host, client)
+				remote.SearchContent = remoteContentSearch(stream, sshConnectionOptions(options{host: host, ssh: a.ssh}), setup.WindowsPaths)
 				picked, err := c.Browse(ctx, local, &remote)
 				if err != nil {
 					return err
@@ -83,15 +86,19 @@ func browseLocalFiles(ctx context.Context, local termui.LFOptions) (string, erro
 	}
 }
 
-// The Windows SFTP namespace has a virtual root with no native directory.
 func browserResultPath(picked termui.BrowsedDirectory, windows bool) (string, error) {
-	if picked.Local || !windows {
-		return picked.Path, nil
+	return nativeRemoteDirectory(picked.Path, windows && !picked.Local)
+}
+
+// The Windows SFTP namespace has a virtual root with no native directory.
+func nativeRemoteDirectory(dir string, windows bool) (string, error) {
+	if !windows {
+		return dir, nil
 	}
-	if unc, ok := strings.CutPrefix(picked.Path, "/unc/"); ok {
+	if unc, ok := strings.CutPrefix(dir, "/unc/"); ok {
 		return `\\` + strings.ReplaceAll(unc, "/", `\`), nil
 	}
-	drive, tail, _ := strings.Cut(strings.TrimPrefix(picked.Path, "/"), "/")
+	drive, tail, _ := strings.Cut(strings.TrimPrefix(dir, "/"), "/")
 	if len(drive) != 2 || drive[1] != ':' {
 		return "", errors.New("choose a directory on a Windows drive or share")
 	}

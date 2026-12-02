@@ -29,6 +29,7 @@ func TestCLI(t *testing.T) {
 	}{
 		{"main help groups commands", nil, 0, "Account maintenance"},
 		{"alias help", []string{"ps", "--help"}, 0, "Usage: sshore pstree"},
+		{"mounted directory help needs no live mount", []string{"sh", "./not-mounted:", "--help"}, 0, "Usage: sshore shell"},
 		{"go help shows the canonical start command", []string{"go", "--help"}, 0, "Usage: sshore start"},
 		{"quick start prints examples", []string{"--tldr"}, 0, "sshore COMMAND --tldr"},
 		{"alias prints examples for the canonical command", []string{"go", "--tldr"}, 0, "sshore start work --"},
@@ -57,6 +58,7 @@ func TestCLI(t *testing.T) {
 		{"shell help documents --live-on", []string{"sh", "--help"}, 0, "--live-on"},
 		{"go requires a managed terminal for --live-on", []string{"go", "work", "--live-on", "--", "uptime"}, 2, "requires -t or -tt"},
 		{"go rejects conflicting PTY modes", []string{"go", "work", "-tt", "-T", "--", "uptime"}, 2, "mutually exclusive"},
+		{"remote startup directory may end in a literal colon", []string{"sh", "work:/srv/build:"}, 1, "an interactive terminal is required"},
 		{"go requires a program for explicit PTY selection", []string{"go", "-t"}, 2, "PTY options require -- PROGRAM"},
 		{"shutdown accepts one account", []string{"kill", "--all", "one", "two"}, 2, "unexpected argument: two"},
 		{"empty host cannot become a local shutdown", []string{"kill", "--all", "--", ""}, 2, "empty argument"},
@@ -66,6 +68,7 @@ func TestCLI(t *testing.T) {
 		{"port list rejects the attached client endpoint", []string{"lp", "::"}, 2, "SSH host"},
 		{"file browser points scripts to copy", []string{"lf"}, 1, "use sshore copy"},
 		{"port list works with redirected output", []string{"lp"}, 0, "PROCESS"},
+		{"where outside a managed shell does not start a daemon", []string{"where"}, 0, "Shell: none"},
 		{"reset help is read-only", []string{"kill", "--all", "--reset", "--help"}, 0, "--reset also clears"},
 		{"install help is read-only", []string{"install", "--help"}, 0, "Usage: sshore install"},
 		{"install rejects a remote path", []string{"install", "work:/usr/bin/sshore"}, 2, "install applies to this machine"},
@@ -91,6 +94,7 @@ func TestCLI(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "state")
 			t.Setenv("SSHORE_STATE_DIR", state)
 			t.Setenv("SSHORE_SOCKET", "")
+			t.Setenv("SSHORE_LOCAL_SESSION", "")
 			cmd := exec.CommandContext(t.Context(), binary, tc.args...)
 			output, err := cmd.CombinedOutput()
 			status := 0

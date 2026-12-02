@@ -40,6 +40,7 @@ func (b *clientFileBrowser) browse(ctx context.Context, r *requestRecord) (resul
 	}
 	local := termui.LocalFileSelection(r.Directory)
 	local.OpenArchive = copyfs.OpenLocalRead
+	local.SearchContent = copyfs.SearchContent
 	local.Position = &b.position
 	var picked termui.BrowsedDirectory
 	err := termui.RunLocalConsole(func(console *termui.LocalConsole) error {

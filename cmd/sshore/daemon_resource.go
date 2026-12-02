@@ -71,7 +71,7 @@ func awaitResourceCommit(dec *jsontext.Decoder, abandon func()) <-chan error {
 	return ack
 }
 
-func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, enc *jsontext.Encoder, task *daemonResourceTask, ready resourceRecord, ack <-chan error, stop func() error) error {
+func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, enc *jsontext.Encoder, task *daemonResourceTask, ready resourceRecord, mount *registeredMount, ack <-chan error, stop func() error) error {
 	task.mu.Lock()
 	task.record.Detail, task.record.Remote, task.record.Mountpoint = ready.Detail, ready.Remote, ready.Mountpoint
 	record := task.record
@@ -98,6 +98,9 @@ func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, enc *json
 		return fmt.Errorf("resource stopped during startup")
 	}
 	task.stop = stop
+	task.mu.Lock()
+	task.mount = mount
+	task.mu.Unlock()
 	task.stopMu.Unlock()
 
 	// The daemon owns the committed task even if the initiator loses its reply.
@@ -189,6 +192,10 @@ func (tasks *daemonTasks) superviseResourceWorker(ctx context.Context, config re
 		return errors.New("invalid worker readiness reply")
 	}
 	ready := startup.resourceRecord
+	var mount *registeredMount
+	if config.Mount != nil && startup.Mount != nil {
+		mount = newRegisteredMount(owner, *config.Mount, request.Record.Directory, *startup.Mount)
+	}
 	stop := func() error {
 		if config.Forward != nil {
 			releaseWorker()
@@ -212,7 +219,7 @@ func (tasks *daemonTasks) superviseResourceWorker(ctx context.Context, config re
 		releaseWorker()
 		return nil
 	}
-	if err = tasks.handoffResource(owner, c, enc, task, ready, commit, stop); err != nil {
+	if err = tasks.handoffResource(owner, c, enc, task, ready, mount, commit, stop); err != nil {
 		return err
 	}
 	<-exited

@@ -288,6 +288,28 @@ func TestWindowsOpenSSH(t *testing.T) {
 			t.Fatalf("remote redirected program: %v, stdout %q", err, out)
 		}
 	})
+	t.Run("mounted drive starts a program in the remote Windows directory", func(t *testing.T) {
+		_, command := windowsClient(t)
+		args := append([]string{"mount", host + ":~", ":", "--read-only", "--ssh"}, sshOptions...)
+		out := string(windowsRun(t, command(args...)))
+		_, details, _ := strings.Cut(out, "Started mount/")
+		name, details, found := strings.Cut(details, ":")
+		if !found || name == "" {
+			t.Fatalf("missing mount task: %s", out)
+		}
+		defer windowsRun(t, command("kill", name))
+		_, point, _ := strings.Cut(details, " -> ")
+		drive, _, _ := strings.Cut(point, " · ")
+		if len(drive) != 2 || drive[1] != ':' {
+			t.Fatalf("missing mounted drive: %s", out)
+		}
+		// The initial mount deployed SSHore in the remote fixture account's .sshore directory.
+		got := windowsRun(t, command("go", drive+`\.sshore:`, "--", "cmd.exe", "/d", "/c", "cd"))
+		want := `C:\Users\sshore-fixture\.sshore`
+		if !strings.EqualFold(strings.TrimSpace(string(got)), want) {
+			t.Fatalf("remote working directory = %q, want %q", got, want)
+		}
+	})
 	t.Run("deployed service rejects a release mismatch", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()

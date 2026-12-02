@@ -15,6 +15,7 @@ import (
 
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
 )
@@ -39,7 +40,7 @@ func executeCopyCommand(o copyOptions) (int, error) {
 		ctx, cancel = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer cancel()
 	}
-	err = withRemoteFiles(ctx, o.host, o.ssh, "cp-agent", func(client *copyfs.Client, setup message) error {
+	err = withRemoteFiles(ctx, o.host, o.ssh, "cp-agent", func(client *copyfs.Client, setup message, _ *sshio.Process) error {
 		remoteHome := setup.HomeDirectory
 		if o.upload {
 			o.target.path, err = files.ExpandRemoteHome(o.target.path, remoteHome)
@@ -65,7 +66,7 @@ func executeCopyCommand(o copyOptions) (int, error) {
 	return 0, nil
 }
 
-func withRemoteFiles(ctx context.Context, host string, ssh []string, operation string, run func(*copyfs.Client, message) error) error {
+func withRemoteFiles(ctx context.Context, host string, ssh []string, operation string, run func(*copyfs.Client, message, *sshio.Process) error) error {
 	const codec = files.SnappyFramed
 	stream, err := startHostService(ctx, host, ssh, remoteServiceRequest{Operation: operation, Compression: codec})
 	if err != nil {
@@ -82,7 +83,7 @@ func withRemoteFiles(ctx context.Context, host string, ssh []string, operation s
 	if reply.Compression != codec {
 		return fmt.Errorf("file service did not negotiate requested compression %q", codec)
 	}
-	return withCopyClient(ctx, files.SFTPStream(stream, true), func(client *copyfs.Client) error { return run(client, reply) })
+	return withCopyClient(ctx, files.SFTPStream(stream, true), func(client *copyfs.Client) error { return run(client, reply, stream) })
 }
 
 func withCopyClient(ctx context.Context, stream io.ReadWriteCloser, run func(*copyfs.Client) error) error {

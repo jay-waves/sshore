@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 	"io"
+	"runtime"
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/jay-waves/sshore/internal/files"
@@ -38,7 +39,8 @@ func Serve(conn io.ReadWriteCloser, version, account, home string, approval *App
 			defer cleanup()
 		}
 	}
-	if err := writeMessage(data, message{Type: "mount_ready", Compression: request.Compression, SoftwareVersion: version, Account: account, HomeDirectory: home}); err != nil {
+	if err := writeMessage(data, message{Type: "mount_ready", Compression: request.Compression, SoftwareVersion: version,
+		Account: account, HomeDirectory: home, WindowsPaths: runtime.GOOS == "windows"}); err != nil {
 		return err
 	}
 	server := sftp.Server{

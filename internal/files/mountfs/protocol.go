@@ -24,6 +24,7 @@ type message struct {
 	Compression   string         `json:"compression,omitempty"`
 	HomeDirectory string         `json:"home_directory,omitempty"`
 	Account       string         `json:"account,omitempty"`
+	WindowsPaths  bool           `json:"windows_paths,omitempty"`
 	Approval      *Approval      `json:"mount_approval,omitempty"`
 	PeerMetadata  jsontext.Value `json:"peer_metadata,omitempty"`
 

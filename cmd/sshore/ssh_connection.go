@@ -22,7 +22,8 @@ import (
 )
 
 func sshConnectionOptions(o options) sshio.Options {
-	return sshio.Options{Host: o.host, Args: o.ssh, Environment: o.environment, Directory: o.sshDirectory, Confirm: confirmSSHHost, Secret: promptSSHSecret}
+	return sshio.Options{Host: o.host, Args: o.ssh, Environment: o.environment, Directory: o.sshDirectory,
+		ExpectedDestination: o.mountDestination, Confirm: confirmSSHHost, Secret: promptSSHSecret}
 }
 
 func withSSHDiagnostics(o sshio.Options, out io.Writer, auth *sshAuthEndpoint) sshio.Options {

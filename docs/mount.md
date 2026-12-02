@@ -26,6 +26,16 @@
   Remote symlinks resolve with the SSH account’s
   filesystem permissions. See [approved routes](network.md#approved-resources).
 
+## Start a shell or program from a mounted directory
+
+If `~/pi` mounts `pi:/srv/app`, then `sshore sh ~/pi/src:` opens a shell in
+`/srv/app/src` on `pi`. Use `sshore go ~/pi: -- pwd` to run a program at the mount root.
+The trailing colon selects a directory in an active SSHore mount on the invoking machine.
+An unmounted directory gives an error.
+
+The client opens a new SSH connection using the mount’s route. Remote programs run with
+the SSH account’s permissions, including when the filesystem mount is read-only.
+
 See [mount startup and path selection](../cmd/sshore/mount.go),
 [mount lifecycle](../internal/files/mountfs/mount.go) and [SSH topology](network.md).
 

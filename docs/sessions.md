@@ -43,6 +43,14 @@ editors use the application’s output. See [terminal compatibility](compatibili
 
 ## Find tasks
 
+Run `sshore where` in a shell or `where` from the command console to see the current
+account and hostname, the full managed shell ID, the known session route and the client
+that handles `::` approval. The route follows managed SSH sessions and omits SSH jump servers.
+A nested SSH login sends approvals to the client that opened that login. Reattaching uses the
+new client's route. A detached shell has no current route or approval client. Outside a managed
+shell, `where` shows the local account and hostname with no shell attached.
+See [local approval](approval.md).
+
 Use `sshore pstree` to see session parent relationships and `sshore list` for
 task details and the latest remote observations. Managed programs appear as
 `run`. Tasks have immutable IDs, and an ambiguous short ID requires a longer

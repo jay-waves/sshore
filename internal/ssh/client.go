@@ -191,6 +191,19 @@ func (cfg *connectionConfig) handshake(ctx context.Context, depth int, budgets *
 	if err != nil {
 		return nil, err
 	}
+	peerIP := ""
+	if parent == nil {
+		if addr, ok := raw.RemoteAddr().(*net.TCPAddr); ok {
+			peerIP = addr.IP.String()
+			if addr.Zone != "" {
+				peerIP += "%" + addr.Zone
+			}
+		}
+	}
+	if expected := cfg.options.ExpectedDestination; expected != nil && peerIP != expected.PeerIP {
+		_ = raw.Close()
+		return nil, fmt.Errorf("SSH address for %q changed since mount startup", cfg.options.Host)
+	}
 	cfg.debugf(connecting, "Connection established to %s", raw.RemoteAddr())
 	// NewClientConn takes ownership of raw, including on handshake failure.
 	conn, ch, req, err := cryptossh.NewClientConn(raw, address, cc)
@@ -202,15 +215,6 @@ func (cfg *connectionConfig) handshake(ctx context.Context, depth int, budgets *
 			reportNegotiation(conn, metadata.Algorithms())
 		}
 		cfg.debugf(connecting, "Authenticated using %s", authenticatedWith)
-	}
-	peerIP := ""
-	if parent == nil {
-		if addr, ok := raw.RemoteAddr().(*net.TCPAddr); ok {
-			peerIP = addr.IP.String()
-			if addr.Zone != "" {
-				peerIP += "%" + addr.Zone
-			}
-		}
 	}
 	return &Client{transport: cryptossh.NewClient(conn, ch, req), jump: parent, done: make(chan struct{}), destination: Destination{User: cfg.user, Host: cfg.host, Port: cfg.port, PeerIP: peerIP, Jump: parent != nil}}, nil
 }
@@ -334,6 +338,15 @@ func (d Destination) ObservedAddress(serverIP string) string {
 func (c *Client) Destination() Destination { return c.destination }
 
 func (p *Process) Destination() Destination { return p.client.Destination() }
+
+// StartSibling opens a service on the same authenticated connection. Its
+// context covers startup. Closing the sibling leaves the connection open.
+func (p *Process) StartSibling(ctx context.Context, o Options, diagnostic io.Writer) (*Process, error) {
+	if o.OpenCommand == nil {
+		return nil, fmt.Errorf("SSH command opener is required")
+	}
+	return o.OpenCommand(ctx, p.client, diagnostic)
+}
 
 // DialTCP opens a sibling TCP channel. Closing it leaves the exec channel alive.
 func (p *Process) DialTCP(ctx context.Context, address string) (net.Conn, error) {

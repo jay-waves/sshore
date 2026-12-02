@@ -206,6 +206,7 @@ type resourceReply struct {
 type daemonResourceTask struct {
 	mu     sync.Mutex
 	record resourceRecord // Only Detail, Remote and Mountpoint change after registration.
+	mount  *registeredMount
 	done   chan struct{}
 	stopMu sync.Mutex
 	stop   func() error // Cleared once the worker accepts the stop request.

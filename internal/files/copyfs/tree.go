@@ -56,7 +56,11 @@ func (f *Server) openTreeEntry(name string, directory bool) (*os.File, error) {
 	if !(directory && info.IsDir() || !directory && info.Mode().IsRegular()) {
 		return nil, os.ErrPermission
 	}
-	file, err := openRootCopySource(f.root, name)
+	return openRootEntry(f.root, name, info)
+}
+
+func openRootEntry(root *os.Root, name string, info os.FileInfo) (*os.File, error) {
+	file, err := openRootCopySource(root, name)
 	if err != nil {
 		return nil, err
 	}

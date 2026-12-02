@@ -23,6 +23,7 @@ import (
 // its editor, pending requests and buffered terminal output.
 type clientConsole struct {
 	directory, localDirectory string
+	clientLocation            accountLocation
 }
 
 type commandConsole struct {
@@ -40,6 +41,7 @@ const consoleParentLookup = "attach:parent:"
 const consoleHelp = `pstree (ps)       Show the task tree
 list (ls)         Show task details
 pwd               Show the current directory
+where             Show this shell and its approval client
 attach [ID|name]  Resume a session (alias: a)
 ID                Resume a task by ID
 shell [--live-on] Open a shell (alias: sh)
@@ -114,7 +116,7 @@ type consoleCompleter struct {
 func (completion consoleCompleter) Do(line []rune, pos int) ([][]rune, int) {
 	prefix := string(line[:pos])
 	word := prefix
-	candidates := []string{"attach", "exit", "help", "shell", "list", "pstree", "pwd"}
+	candidates := []string{"attach", "exit", "help", "shell", "list", "pstree", "pwd", "where"}
 	if completion.attached {
 		candidates = append(candidates, "detach")
 	}
@@ -174,7 +176,7 @@ func parseConsoleCommand(line string, attached bool) (cliArguments, error) {
 		if !attached {
 			return cliArguments{}, usage("detach requires an attached shell")
 		}
-	case "attach", "shell", "list", "pstree":
+	case "attach", "shell", "list", "pstree", "where":
 	default:
 		return cliArguments{}, usage("unknown command %q", args[0])
 	}
@@ -360,9 +362,14 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 		}
 		pendingInventory = command
 		go func() {
-			reply := consoleInventory(message{Name: command, terminalDisplay: terminalDisplay{Color: color, Cols: uint16(cols)}}, "")
+			var body string
+			if command == "where" {
+				body = shellLocation{Current: panel.clientLocation}.String()
+			} else {
+				body = consoleInventory(message{Name: command, terminalDisplay: terminalDisplay{Color: color, Cols: uint16(cols)}}, "").Output
+			}
 			select {
-			case results <- reply.Output:
+			case results <- body:
 			case <-ctx.Done():
 			}
 		}()
@@ -412,7 +419,7 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 				switch command.command {
 				case "exit":
 					return nil, nil
-				case "list", "pstree":
+				case "list", "pstree", "where":
 					loadInventory(command.command)
 					continue
 				}

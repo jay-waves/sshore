@@ -223,7 +223,7 @@ func startForwards(host string, ssh []string, retries int, rules []ports.Rule) (
 	return 0, nil
 }
 
-func runForwardWorker(parent context.Context, config resourceConfig, read func(any) error, publish func(resourceRecord) error) error {
+func runForwardWorker(parent context.Context, config resourceConfig, read func(any) error, publish func(resourceStartup) error) error {
 	f := *config.Forward
 	if err := validateForwardConfig(f); err != nil {
 		return err
@@ -243,7 +243,7 @@ func runForwardWorker(parent context.Context, config resourceConfig, read func(a
 		record: config.record(),
 		auth:   config.Auth, directory: dir,
 	}
-	return runForward(ctx, f, service, func() error { return publish(service.record) })
+	return runForward(ctx, f, service, func() error { return publish(resourceStartup{resourceRecord: service.record}) })
 }
 
 // Reconnect only an already-established, explicitly opted-in local forward.
@@ -292,7 +292,7 @@ func startForwardConnection(ctx context.Context, f forwardConfig, s *resourceSer
 	return f.Rule.Start(ctx, true, func(ctx context.Context) (io.ReadWriteCloser, error) {
 		if f.Connection != nil {
 			request := approvedResourceRequest(f.Connection.Session, f.ResumePID, f.ApprovalID, operation{Kind: "forward", Forward: f.Rule})
-			return openIndependentResource(ctx, *f.Connection, request, s.auth)
+			return openIndependentResource(ctx, *f.Connection, request, s.auth, nil)
 		}
 		connection := remoteService(sshio.Options{
 			Host: f.Host, Args: f.SSH, Environment: os.Environ(), Directory: s.directory,

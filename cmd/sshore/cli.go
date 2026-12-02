@@ -110,20 +110,27 @@ func runShell(parsed cliArguments) (int, error) {
 	if err != nil {
 		return 2, err
 	}
+	var wantPTY bool
 	if len(o.argv) != 0 {
 		stdinTTY := xterm.IsTerminal(int(os.Stdin.Fd()))
-		wantPTY := parsed.terminalMode == "-tt" || parsed.terminalMode == "-t" && stdinTTY
-		if !wantPTY {
-			if o.pin || o.session != "" || o.noEscape {
-				return 2, usage("terminal options require a PTY; use -tt with redirected input")
-			}
-			if parsed.terminalMode == "-t" {
-				fmt.Fprintln(os.Stderr, "Pseudo-terminal will not be allocated because stdin is not a terminal.")
-			}
-			return runProgram(o)
+		wantPTY = parsed.terminalMode == "-tt" || parsed.terminalMode == "-t" && stdinTTY
+		if !wantPTY && (o.pin || o.session != "" || o.noEscape) {
+			return 2, usage("terminal options require a PTY; use -tt with redirected input")
 		}
-		o.redirectedPTY = !stdinTTY || !xterm.IsTerminal(int(os.Stdout.Fd()))
-	} else if parsed.command == "start" {
+		o.redirectedPTY = wantPTY && (!stdinTTY || !xterm.IsTerminal(int(os.Stdout.Fd())))
+	}
+	if parsed.task.scope == taskMount {
+		if err := applyMountLaunch(&o); err != nil {
+			return 1, err
+		}
+	}
+	if len(o.argv) != 0 && !wantPTY {
+		if parsed.terminalMode == "-t" {
+			fmt.Fprintln(os.Stderr, "Pseudo-terminal will not be allocated because stdin is not a terminal.")
+		}
+		return runProgram(o)
+	}
+	if len(o.argv) == 0 && parsed.command == "start" {
 		host := cleanText(o.host)
 		if o.local {
 			host = taskManagerLabel()
@@ -177,7 +184,7 @@ func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
 	if creating {
 		o.command = "sh" // Shell requests use the existing protocol operation.
 	}
-	o.ssh, o.local = parsed.ssh, parsed.task.scope != taskSSH
+	o.ssh, o.local = parsed.ssh, parsed.task.scope != taskSSH && parsed.task.scope != taskMount
 	o.portOverrideOnly = parsed.has("-p") && len(sshio.RouteArgs(parsed.ssh)) == 2
 	o.noEscape = parsed.has("--no-escape")
 	o.argv = parsed.argv
@@ -208,7 +215,7 @@ func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
 		return o, usage("local shells do not accept SSH options")
 	}
 
-	if o.host != "" || o.command != "attach" {
+	if parsed.task.scope != taskMount && (o.host != "" || o.command != "attach") {
 		if err := validSSHDestination(o.host); err != nil {
 			return o, err
 		}
@@ -246,6 +253,7 @@ type options struct {
 	parent           string
 	portOverrideOnly bool
 	sshDirectory     string
+	mountDestination *sshio.Destination
 	startupDirectory string
 }
 

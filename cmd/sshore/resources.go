@@ -31,7 +31,8 @@ type resourceRecord struct {
 
 type resourceStartup struct {
 	resourceRecord
-	Error string `json:"error,omitempty"`
+	Mount *mountStartup `json:",omitempty"`
+	Error string        `json:"error,omitempty"`
 }
 
 type resourceConfig struct {

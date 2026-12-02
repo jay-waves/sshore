@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/jay-waves/sshore/internal/files"
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 )
 
 func approvedResourceRequest(session string, pid int, id string, op operation) message {
@@ -19,15 +20,15 @@ func approvedResourceRequest(session string, pid int, id string, op operation) m
 	return request
 }
 
-func openIndependentResource(ctx context.Context, connection recentConnection, request message, auth *sshAuthEndpoint) (net.Conn, error) {
-	return openRoutedResource(ctx, connection, request, nil, auth)
+func openIndependentResource(ctx context.Context, connection recentConnection, request message, auth *sshAuthEndpoint, destination *sshio.Destination) (net.Conn, error) {
+	return openRoutedResource(ctx, connection, request, nil, auth, destination)
 }
 
 func openAttachedResource(ctx context.Context, r requestRecord, request message) (net.Conn, error) {
-	return openRoutedResource(ctx, r.Connection, request, r.transport, nil)
+	return openRoutedResource(ctx, r.Connection, request, r.transport, nil, nil)
 }
 
-func openRoutedResource(ctx context.Context, connection recentConnection, request message, transport *clientTransport, auth *sshAuthEndpoint) (net.Conn, error) {
+func openRoutedResource(ctx context.Context, connection recentConnection, request message, transport *clientTransport, auth *sshAuthEndpoint, destination *sshio.Destination) (net.Conn, error) {
 	o, err := independentResourceRoute(connection, &request)
 	if err != nil {
 		return nil, err
@@ -39,7 +40,7 @@ func openRoutedResource(ctx context.Context, connection recentConnection, reques
 		c, err = openClientTransportContext(ctx, &o, nil)
 	} else {
 		o.environment = os.Environ()
-		c, err = openRemoteShellTransport(ctx, &o, nil, auth)
+		c, err = openRemoteShellTransport(ctx, &o, nil, auth, destination)
 	}
 	if err != nil {
 		return nil, err

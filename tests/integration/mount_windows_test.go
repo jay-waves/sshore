@@ -211,8 +211,8 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 				}()
 				return client, nil
 			},
-		}, mountfs.Lifecycle{Ready: func(_, point string) error {
-			ready <- point
+		}, mountfs.Lifecycle{Ready: func(info mountfs.MountInfo) error {
+			ready <- info.Mountpoint
 			return nil
 		}})
 	}()

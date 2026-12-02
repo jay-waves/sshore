@@ -22,6 +22,14 @@ The browser removes these files when the archive view closes.
 Pressing `q` prints the active tab's absolute directory path to stdout. Inside an archive,
 this is the directory containing the archive. The path belongs to the selected machine.
 
+Press `f` to find case-sensitive literal text in files under the current directory.
+The machine holding the files runs the scan and returns up to 50 `file:line` excerpts.
+An SSH browser uses a separate request on its authenticated connection. In an attached shell,
+searches on each tab stay on that tab's machine. Select a result with the arrows and press Enter
+to reveal the file, or press Esc to cancel or return. The scan checks UTF-8 lines up to 64 KiB
+and skips symlink entries, special files, and files over 8 MiB. It marks partial results when
+it reaches a search limit.
+
 ## Copy I/O
 
 Remote `sshore cp` streams directly through SFTP. Uploads pipeline writes and append the

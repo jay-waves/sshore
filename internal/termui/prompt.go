@@ -66,7 +66,7 @@ func (r *pickerLineInput) Read(p []byte) (int, error) {
 }
 
 // Readline owns the last row while editing a search.
-func readPickerLine(ctx context.Context, out io.Writer, input <-chan KeyInput, decoder *keyDecoder, prefix rune) (string, error) {
+func readPickerLine(ctx context.Context, out io.Writer, input <-chan KeyInput, decoder *keyDecoder, prompt string) (string, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if _, err := fmt.Fprintf(out, "\x1b[%d;1H\x1b[2K\x1b[?25h", terminalSize().height); err != nil {
@@ -75,7 +75,7 @@ func readPickerLine(ctx context.Context, out io.Writer, input <-chan KeyInput, d
 	keys := &pickerLineInput{ctx: ctx, input: input, decoder: decoder}
 	noop := func() error { return nil }
 	cfg := &readline.Config{
-		Prompt: string(prefix), Stdin: io.NopCloser(keys), Stdout: out, Stderr: out,
+		Prompt: prompt, Stdin: io.NopCloser(keys), Stdout: out, Stderr: out,
 		HistoryLimit: -1, DisableAutoSaveHistory: true, UniqueEditLine: true, ForceUseInteractive: true,
 		FuncMakeRaw: noop, FuncExitRaw: noop, FuncGetWidth: func() int { return terminalSize().width }, FuncOnWidthChanged: func(func()) {},
 	}

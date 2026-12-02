@@ -35,7 +35,7 @@ func (o options) shellConfig() shellConfig {
 }
 
 // The foreground client owns the SSH transport across its same-host switches.
-func openRemoteShellTransport(ctx context.Context, o *options, transports clientTransports, auth *sshAuthEndpoint) (net.Conn, error) {
+func openRemoteShellTransport(ctx context.Context, o *options, transports clientTransports, auth *sshAuthEndpoint, observed *transportio.Destination) (net.Conn, error) {
 	mode := "new"
 	name := o.session
 	if o.command == "attach" {
@@ -46,6 +46,9 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	}
 	req := remoteServiceRequest{Operation: "shell", Mode: mode, Name: name, Instance: o.instance, Directory: o.startupDirectory}
 	connection := remoteService(sshConnectionOptions(*o), req)
+	// Mount lookup applies to this launch. Later shell switches and
+	// reconnections use their own session route.
+	o.mountDestination = nil
 	if auth != nil {
 		connection.Confirm, connection.Secret = auth.callbacks()
 	}
@@ -89,6 +92,9 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	}
 	info := ready.advertisedHost()
 	destination := pipes.Destination()
+	if observed != nil {
+		*observed = destination
+	}
 	var serverIP string
 	if ready.Host != nil {
 		serverIP = ready.Host.SSHServer

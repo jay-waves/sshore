@@ -211,7 +211,7 @@ func openClientTransportContext(ctx context.Context, o *options, transports clie
 		}
 		return openLocalTask(ctx, o, transports)
 	}
-	return openRemoteShellTransport(ctx, o, transports, nil)
+	return openRemoteShellTransport(ctx, o, transports, nil, nil)
 }
 
 func openLocalTask(ctx context.Context, o *options, transports clientTransports) (net.Conn, error) {
@@ -265,7 +265,7 @@ func (s *sessionSwitch) Error() string { return "switch session" }
 
 func runClient(o options) (int, error) {
 	dir, _ := os.Getwd()
-	console := &clientConsole{localDirectory: dir}
+	console := &clientConsole{localDirectory: dir, clientLocation: currentAccountLocation()}
 	transports := make(clientTransports)
 	defer transports.releaseUnreferenced(false)
 	// Keep the frontend alive while an attempt unwinds and restores its parent.

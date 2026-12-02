@@ -33,6 +33,7 @@ type remoteServiceRequest struct {
 	Mode        string      `json:"mode,omitempty"`
 	Name        string      `json:"name,omitempty"`
 	Directory   string      `json:"directory,omitempty"`
+	Query       string      `json:"query,omitempty"`
 	Instance    string      `json:"instance,omitempty"`
 }
 
@@ -73,7 +74,7 @@ func (e deploymentEndpoint) openService(ctx context.Context, client *sshio.Clien
 	if err != nil {
 		return nil, err
 	}
-	install := req.Operation != "daemon-admin"
+	install := req.Operation != "daemon-admin" && req.Operation != searchFiles
 	review := req.Operation == "shell" && req.Mode == "new"
 	var previous string
 	var launchErr error

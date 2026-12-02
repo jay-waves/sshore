@@ -121,7 +121,7 @@ func executeMount(o ftpOptions) (int, error) {
 	return 0, nil
 }
 
-func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycle mountfs.Lifecycle) error {
+func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycle mountfs.Lifecycle, destination *sshio.Destination) error {
 	if !release.Valid(version) {
 		return fmt.Errorf("mount requires a full sshore release, got %q", version)
 	}
@@ -152,7 +152,7 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 		c.Approval = &mountfs.Approval{Session: o.Connection.Session, PID: o.ResumePID, ID: o.ApprovalID, Instance: o.Connection.Instance, Path: o.Remote, ReadOnly: o.ReadOnly}
 		c.Open = func(ctx context.Context) (io.ReadWriteCloser, error) {
 			request := approvedResourceRequest(o.Connection.Session, o.ResumePID, o.ApprovalID, operation{Kind: "mount", Path: o.Remote, ReadOnly: o.ReadOnly})
-			return openIndependentResource(ctx, *o.Connection, request, s.auth)
+			return openIndependentResource(ctx, *o.Connection, request, s.auth, destination)
 		}
 	} else {
 		connection := sshConnectionOptions(options{host: o.Host, ssh: o.SSH})
@@ -165,13 +165,16 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 		c.Open = func(ctx context.Context) (io.ReadWriteCloser, error) {
 			var err error
 			process, err = sshio.Start(ctx, connection, os.Stderr)
+			if err == nil {
+				*destination = process.Destination()
+			}
 			return process, err
 		}
 	}
 	return mountfs.Run(ctx, c, lifecycle)
 }
 
-func runMountWorker(parent context.Context, config resourceConfig, read func(any) error, enc *jsontext.Encoder, publish func(resourceRecord) error) error {
+func runMountWorker(parent context.Context, config resourceConfig, read func(any) error, enc *jsontext.Encoder, publish func(resourceStartup) error) error {
 	o := *config.Mount
 	if err := validSession(o.Name); err != nil {
 		return err
@@ -203,10 +206,13 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 			}
 		}
 	}()
-	ready := func(root, mountpoint string) error {
-		s.record.Remote, s.record.Mountpoint = root, mountpoint
-		return publish(s.record)
+	var destination sshio.Destination
+	ready := func(info mountfs.MountInfo) error {
+		s.record.Remote, s.record.Mountpoint = info.Root, info.Mountpoint
+		return publish(resourceStartup{resourceRecord: s.record, Mount: &mountStartup{
+			Alias: info.Alias, WindowsPaths: info.WindowsPaths, Destination: destination,
+		}})
 	}
 	lifecycle := mountfs.Lifecycle{Ready: ready, Stop: unmount}
-	return runFTPMount(ctx, o, s, lifecycle)
+	return runFTPMount(ctx, o, s, lifecycle, &destination)
 }

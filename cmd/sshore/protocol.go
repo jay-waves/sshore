@@ -63,6 +63,9 @@ type message struct {
 	Reason           string              `json:"reason,omitempty"`
 	Handoff          *clientHandoff      `json:"handoff,omitempty"`
 	SourceHost       string              `json:"source_host,omitempty"`
+	SourceAccount    string              `json:"source_account,omitempty"`
+	SourceRoute      []accountLocation   `json:"source_route,omitempty"`
+	Location         *shellLocation      `json:"location,omitempty"`
 	MachineID        string              `json:"machine_id,omitempty"`
 	Pinned           bool                `json:"pinned,omitzero"`
 	Heartbeat        bool                `json:"heartbeat,omitzero"`

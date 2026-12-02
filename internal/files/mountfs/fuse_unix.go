@@ -50,7 +50,7 @@ func ValidateMountpoint(p string) error {
 	}
 	return nil
 }
-func mountFTP(f *backendFS, p string, _ bool) (nativeMount, string, error) {
+func mountFTP(f *backendFS, p string, _ bool) (nativeMount, mountPaths, error) {
 	timeout := time.Second
 	opts := &fs.Options{
 		AttrTimeout: &timeout, EntryTimeout: &timeout,
@@ -65,9 +65,9 @@ func mountFTP(f *backendFS, p string, _ bool) (nativeMount, string, error) {
 	mounted, err := fs.Mount(p, &fuseNode{backend: f}, opts)
 	var helper *exec.Error
 	if runtime.GOOS == "linux" && errors.As(err, &helper) && errors.Is(err, os.ErrNotExist) && path.Base(helper.Name) == "fusermount" {
-		return nil, "", fmt.Errorf("%w; install fuse3 on the machine creating the mount (Fedora: sudo dnf install fuse3)", err)
+		return nil, mountPaths{}, fmt.Errorf("%w; install fuse3 on the machine creating the mount (Fedora: sudo dnf install fuse3)", err)
 	}
-	return mounted, p, err
+	return mounted, mountPaths{point: p}, err
 }
 
 type fuseNode struct {

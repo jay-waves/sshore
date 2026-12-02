@@ -75,6 +75,12 @@ func (s *shellTask) serveCommand(c net.Conn, m message, extra func(*attachment, 
 		return true, s.attach(c, m, extra)
 	case "shell_owner":
 		return true, s.serveOwner(c, m)
+	case "where":
+		if err := checkPeerVersion(m.SoftwareVersion, "requesting helper"); err != nil {
+			return true, writeMessage(c, message{Type: "error", SoftwareVersion: version, Error: err.Error()})
+		}
+		location := s.where(nil)
+		return true, writeMessage(c, message{Type: "where", SoftwareVersion: version, Location: &location})
 	case "detach":
 		if err := checkPeerVersion(m.SoftwareVersion, "client"); err != nil {
 			return true, writeMessage(c, message{Type: "error", Error: err.Error()})

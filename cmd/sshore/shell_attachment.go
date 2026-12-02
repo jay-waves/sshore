@@ -16,10 +16,12 @@ import (
 // attachment binds the application's control messages to a tmux byte stream.
 type attachment struct {
 	*tmux.Attachment
-	sourceHost string
-	control    attachmentControl
-	controlMu  sync.Mutex
-	canApprove bool
+	sourceHost     string
+	sourceLocation accountLocation
+	sourceRoute    []accountLocation
+	control        attachmentControl
+	controlMu      sync.Mutex
+	canApprove     bool
 }
 
 func (a *attachment) controlMessage(m message) error {
@@ -83,6 +85,10 @@ func (s *shellTask) attach(c net.Conn, m message, extra func(*attachment, messag
 	}
 	p.Attachment = tmux.NewAttachment(terminal)
 	p.canApprove = s.hosted && m.CanApprove
+	if len(m.SourceHost) <= 256 && len(m.SourceAccount) <= 256 {
+		p.sourceLocation = accountLocation{Host: m.SourceHost, Account: m.SourceAccount}
+	}
+	p.sourceRoute = validatedLocationRoute(m.SourceRoute)
 	s.mu.Lock()
 	if s.frontends == nil {
 		s.frontends = make(map[*tmux.Attachment]*attachment)
@@ -268,6 +274,9 @@ func (s *shellTask) attachmentControl(p *attachment, request message, extra func
 	case "session_targets":
 		return p.controlMessage(s.sessionTargets(request))
 	case "console_inventory":
+		if request.Name == "where" {
+			return p.controlMessage(message{Type: "console_inventory", Action: request.Action, Output: s.where(p).String()})
+		}
 		return p.controlMessage(consoleInventory(request, s.treeIdentity()))
 	default:
 		return extra(p, request)

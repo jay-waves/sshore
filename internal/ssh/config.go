@@ -30,6 +30,8 @@ func FormatEndpoint(host, operand string) string {
 type Options struct {
 	Host, Command, Directory string
 	Args, Environment        []string
+	// ExpectedDestination pins the authenticated route of an existing mount.
+	ExpectedDestination *Destination
 	// OpenCommand starts a managed command on the authenticated connection.
 	OpenCommand func(context.Context, *Client, io.Writer) (*Process, error)
 	// IgnoredForwarding reports the host whose configured forwards were skipped.
@@ -91,6 +93,13 @@ func resolveConfig(ctx context.Context, o Options) (*connectionConfig, error) {
 	}
 	if err := c.validate(); err != nil {
 		return nil, err
+	}
+	if expected := o.ExpectedDestination; expected != nil {
+		jump := c.get("proxyjump")
+		if c.user != expected.User || c.host != expected.Host || c.port != expected.Port ||
+			(jump != "" && jump != "none") != expected.Jump {
+			return nil, fmt.Errorf("SSH destination for %q changed since mount startup", o.Host)
+		}
 	}
 	return c, nil
 }

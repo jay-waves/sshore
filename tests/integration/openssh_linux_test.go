@@ -858,9 +858,15 @@ exit 23`
 		cmd := exec.CommandContext(ctx, binary, "sh", "--name", "picker-local", "--no-profile", "--no-login")
 		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 			wait("Connected :picker-local")
+			send("sshore where\n")
+			wait("(picker-local)")
+			wait(":: approval client: none")
 			send("exit\n")
 			wait("No shell attached.")
 			wait("sshore on ", true)
+			send("where\r")
+			wait("Shell: none")
+			wait("Known route: none")
 			send("sh \":" + folder + "\"\r")
 			wait("Connected :")
 			send("pwd\n")
@@ -1084,6 +1090,8 @@ exit 23`
 		local(t, ctx, "kill", forwardID)
 		run(t, ctx, "go", host, "--", "sh", "-c", "printf independent > approval-lifecycle/after-exit")
 		requireFile(t, filepath.Join(point, "after-exit"), "independent")
+		// A new SSH login can use the mounted directory after the approving session has gone.
+		local(t, ctx, "go", point+":", "--", "sh", "-c", `test "$PWD" = "$HOME/approval-lifecycle" && test -f after-exit`)
 	})
 
 	scenario("forward credential prompt stays in local approval screen", func(t *testing.T, ctx context.Context) {
@@ -1251,7 +1259,65 @@ exit 23`
 		assertInventory(t, ctx, "forward/"+tasks[0], false)
 		assertInventory(t, ctx, "forward/"+tasks[1], true)
 	})
-	scenario("attached lf uses the remote pager and returns the remote path", func(t *testing.T, ctx context.Context) {
+	scenario("lf searches text on the SSH host within the browsed directory", func(t *testing.T, ctx context.Context) {
+		remote := run(t, ctx, "go", host, "--", "sh", "-c", `
+			mkdir -p 'lf-search-project/child with spaces' &&
+			printf 'needle[.]* outside the browsed directory\n' > lf-search-outside.txt &&
+			printf 'needle[.]* beyond one match line\n' > lf-search-project/'child with spaces'/neighbor.txt &&
+			printf 'heading\nneedle[.]* remote match \033]0;search-title\007\n' > 'lf-search-project/child with spaces/result.txt' &&
+			awk 'BEGIN { for (i = 0; i < 60; i++) print "many matches" }' > lf-search-project/many.txt &&
+			printf '\000needle[.]* binary data\n' > lf-search-project/binary.dat &&
+			ln -s ../lf-search-outside.txt lf-search-project/escape.txt &&
+			mkfifo lf-search-project/pipe && pwd`)
+		project := filepath.Join(strings.TrimSpace(remote), "lf-search-project")
+		selected := filepath.Join(project, "child with spaces")
+		lf := command(ctx, "lf", host)
+		args := append([]string{"-c", `dir=$("$@") && printf 'SEARCH_PICKED=%s\n' "$dir"`, "sh"}, lf.Args...)
+		cmd := exec.CommandContext(ctx, "sh", args...)
+		transcript, err := runTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
+			wait("f Find text", true)
+			send("/lf-search-project\r")
+			wait("\x1b[7mlf-search-project/", true)
+			send("l")
+			wait(project, true)
+			send("f")
+			wait("Find text: ", true)
+			send("needle[.]*\r")
+			wait("Matches: 2", true)
+			wait("child with spaces/result.txt:2  needle[.]* remote match", true)
+			send("q")
+			wait(project, true)
+			send("f")
+			wait("Find text: ", true)
+			send("many matches\r")
+			wait("Matches: 50 · search limit reached", true)
+			send("q")
+			wait(project, true)
+			send("f")
+			wait("Find text: ", true)
+			send("no such content\r")
+			wait("No matches", true)
+			send("\x1b")
+			wait(project, true)
+			send("f")
+			wait("Find text: ", true)
+			send("remote match\r")
+			wait("\x1b[7mchild with spaces/result.txt:2", true)
+			send("\r")
+			wait("\x1b[7mresult.txt", true)
+			send("q")
+			wait("SEARCH_PICKED=" + selected)
+		})
+		if err != nil {
+			t.Fatalf("file search: %v\n%s", err, transcript)
+		}
+		// Scoped search skips the symlink and keeps escape sequences in the file from
+		// becoming terminal commands when it renders a remote excerpt.
+		if strings.Contains(transcript, "outside the browsed directory") || strings.Contains(transcript, "\x1b]0;search-title\x07") {
+			t.Fatalf("unsafe search result in transcript: %q", transcript)
+		}
+	})
+	scenario("attached lf searches and pages files on the remote host", func(t *testing.T, ctx context.Context) {
 		const childDir = "with spaces"
 		remote := run(t, ctx, "go", host, "--", "sh", "-c", "mkdir -p 'lf-pager-root/with spaces' && cd lf-pager-root && "+
 			"printf 'Remote pager contents\\n' > 'with spaces/remote-pager.txt' && pwd")
@@ -1263,11 +1329,14 @@ exit 23`
 			wait("Connected " + host + ":lf-remote-pager")
 			send("cd lf-pager-root && dir=$(PAGER=cat sshore lf) && printf 'PICKED_%s=%s\\n' CWD \"$dir\"\n")
 			wait(childDir, true)
-			send("/" + childDir + "\r")
-			wait("\x1b[7m"+childDir, true)
-			send("l")
+			send("f")
+			wait("Find text: ", true)
+			send("Remote pager\r")
+			wait("\x1b[7m"+childDir+"/remote-pager.txt:1  Remote pager contents", true)
+			send("\r")
 			wait(selected, true)
-			send("/remote-pager.txt\ri")
+			wait("\x1b[7mremote-pager.txt", true)
+			send("i")
 			wait("Remote pager contents")
 			wait("\x1b[7mremote-pager.txt", true)
 			send("q")
@@ -1829,6 +1898,44 @@ exit 23`
 		})
 		return point
 	}
+	scenario("mount paths start shells and programs in the corresponding SSH directory", func(t *testing.T, ctx context.Context) {
+		run(t, ctx, "go", host, "--", "mkdir", "-p", "mount-project/source files")
+		point := t.TempDir()
+		// The alias only exists in this config. Later commands run outside its directory.
+		cmd := exec.CommandContext(ctx, binary, "mount", host+":mount-project", ":"+point, "-F", "ssh_config")
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("mount project: %v\n%s", err, out)
+		}
+		_, details, _ := strings.Cut(string(out), "Started mount/")
+		name, _, found := strings.Cut(details, ":")
+		if !found || name == "" {
+			t.Fatalf("missing mount task: %s", out)
+		}
+		t.Cleanup(func() {
+			if name != "" {
+				cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = exec.CommandContext(cleanup, binary, "kill", name).Run()
+			}
+		})
+		local(t, ctx, "go", point+":", "--", "sh", "-c", `test "$PWD" = "$HOME/mount-project" && test "$(id -un)" = sshore-fixture`)
+		child := filepath.Join(point, "source files") + ":"
+		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", child, "--name", "mounted-shell", "--no-profile"), func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":mounted-shell")
+			send("test \"$PWD\" = \"$HOME/mount-project/source files\" && printf 'remote_%s\\n' directory\n")
+			wait("remote_directory")
+			send("exit\n")
+			wait("Exited " + host + ":mounted-shell")
+		})
+		local(t, ctx, "kill", name)
+		name = ""
+		// The ordinary local directory still exists after unmount.
+		if out, err := exec.CommandContext(ctx, binary, "go", point+":", "--", "true").CombinedOutput(); err == nil {
+			t.Fatalf("stale mount path launched a program: %s", out)
+		}
+	})
 	scenario("mount uses default paths without a terminal", func(t *testing.T, ctx context.Context) {
 		run(t, ctx, "go", host, "--", "sh", "-c", "printf mount-default > mount-default-marker")
 		out := run(t, ctx, "mount", host+":", ":", "--read-only", "-v")
@@ -2435,6 +2542,68 @@ exit 23`
 			wait("RETURN_shell=original:7")
 			send("exit\n")
 			wait("Exited " + outer)
+		})
+	})
+	scenario("where follows managed logins and the current approval client", func(t *testing.T, ctx context.Context) {
+		account, err := user.Current()
+		if err != nil {
+			t.Fatal(err)
+		}
+		hostname, err := os.Hostname()
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := account.Username + "@" + hostname
+		remote := "sshore-fixture@" + hostname
+		// Both SSH logins reach the same fixture account and hostname. Their
+		// separate attachments still appear in order, with different clients.
+		directRoute := client + " -> " + remote
+		outer := host + ":where-outer"
+		inner := "127.0.0.1:where-inner"
+		var innerID string
+		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "where-outer", "--no-profile"), func(send func(string), wait terminalWait) {
+			wait("Connected " + outer)
+			send("sshore where\n")
+			wait("Current: " + remote)
+			wait("(where-outer)")
+			wait("Known route: " + directRoute)
+			wait(":: approval client: " + client)
+			send("sshore sh 127.0.0.1 --name where-inner --no-profile --ssh -p 2222 -i ~/nested-key -o UserKnownHostsFile=" + filepath.Join(fixture, "known_hosts") + "\n")
+			wait("Connected " + inner)
+			send("printf 'WHERE_%s=%s\n' id \"$SSHORE_SOCKET\"\n")
+			_, id, _ := strings.Cut(ansi.Strip(wait("WHERE_id=")), "WHERE_id=")
+			innerID = strings.TrimSpace(id)
+			if len(innerID) != 32 {
+				t.Fatalf("expected the full managed shell ID, got %q", innerID)
+			}
+			send("\x02\x02:")
+			wait("sshore on ", true)
+			send("where\r")
+			wait("Current: " + remote)
+			wait("Shell: " + innerID + " (where-inner)")
+			wait("Known route: " + directRoute + " -> " + remote)
+			wait(":: approval client: " + remote)
+			send("exit\r")
+			wait("\x1b[?1049l", true)
+			send("sshore detach\n")
+			wait("Detached from " + inner)
+			// The ID still identifies the registered shell while its old approval
+			// client is gone. Query it through the same authenticated account.
+			send("SSHORE_SOCKET=" + innerID + " sshore where\n")
+			wait("Shell: " + innerID + " (where-inner) [detached]")
+			wait("Known route: none")
+			wait(":: approval client: none")
+			send("exit\n")
+			wait("Exited " + outer)
+		})
+		runOpenSSHTerminal(t, ctx, command(ctx, "attach", host), func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":where-inner")
+			send("sshore where\n")
+			wait("Shell: " + innerID + " (where-inner)")
+			wait("Known route: " + directRoute)
+			wait(":: approval client: " + client)
+			send("exit\n")
+			wait("Exited " + host + ":where-inner")
 		})
 	})
 	scenario("nested exit explains retained roots", func(t *testing.T, ctx context.Context) {

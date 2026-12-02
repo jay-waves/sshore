@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -87,6 +88,7 @@ const (
 	taskLocal taskScope = iota
 	taskKnown
 	taskSSH
+	taskMount
 )
 
 type taskSelector struct {
@@ -317,6 +319,9 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 	if err == nil && a.task.scope == taskLocal && (len(a.ssh) != 0) && spec.selector != cliNoSelector {
 		err = usage("local tasks do not accept SSH options")
 	}
+	if err == nil && a.task.scope == taskMount && len(a.ssh) != len(sshio.DiagnosticOptions(a.ssh)) {
+		err = usage("mounted directories use the mount's saved SSH route")
+	}
 	return a, err
 }
 
@@ -376,6 +381,12 @@ func parseStartupDestination(ref string) (taskSelector, string, error) {
 		target, err := parseTaskAccount(ref)
 		return target, "", err
 	}
+	if local, ok := mountedStartupPath(ref); ok {
+		if len(local) > 4096 || strings.ContainsAny(local, "\x00\r\n") {
+			return taskSelector{}, "", usage("invalid mounted directory %q", local)
+		}
+		return taskSelector{scope: taskMount}, local, nil
+	}
 	host, path, err := splitEndpoint(ref)
 	if err != nil {
 		return taskSelector{}, "", err
@@ -390,6 +401,33 @@ func parseStartupDestination(ref string) (taskSelector, string, error) {
 		return taskSelector{}, path, nil
 	}
 	return taskSelector{scope: taskSSH, host: host}, path, nil
+}
+
+// A native path separator before the colon distinguishes a mount from HOST:.
+func mountedStartupPath(ref string) (string, bool) {
+	local, ok := strings.CutSuffix(ref, ":")
+	if !ok {
+		return "", false
+	}
+	// Preserve HOST:/PATH when HOST is a single letter. A Windows drive
+	// uses its native backslash here, including C:\: for a drive root.
+	if hasDriveVolume(local) && len(local) > 2 && local[2] == '\\' {
+		return local, true
+	}
+	for i := 0; i < len(local); i++ {
+		if local[i] == ':' {
+			return "", false
+		}
+		if os.IsPathSeparator(local[i]) {
+			return local, true
+		}
+	}
+	return local, local == "." || local == ".."
+}
+
+func hasDriveVolume(name string) bool {
+	volume := filepath.VolumeName(name)
+	return len(volume) == 2 && volume[1] == ':'
 }
 
 func taskIDOperand(ref string) string {
@@ -501,6 +539,9 @@ const connectionOptions = `  --no-escape    Disable Ctrl+B shortcuts
 const startupLocationHelp = `Use HOST for an SSH host, or omit DESTINATION or use : for this machine.
 Set the startup directory with HOST:PATH or :PATH. PATH must be absolute or
 start with ./ or ../. Quote paths with spaces.
+Use a local directory under a running SSHore mount followed by a colon, such
+as ~/pi/src:, to use the mount's saved SSH route and remote directory.
+Use ./NAME: for a mounted directory named NAME in the current directory.
 `
 
 const shellStartupOptions = `
@@ -664,6 +705,15 @@ Ctrl+B d detaches with no limit. Use sshore attach to resume.
 `,
 			examples: "Detach and keep the shell for two hours\n  sshore detach 2h\n",
 		},
+		"where": {
+			run: runWhere, group: groupShell, summary: "Show the current host, shell and approval client",
+			help: `Usage: sshore where
+
+Show the current account and machine, the managed shell ID, the known session
+route and the client that handles :: approval for this shell.
+`,
+			examples: "Identify the current shell and approval client\n  sshore where\n",
+		},
 		"pstree": {
 			run: runPstree, group: groupTask, summary: "Show the task tree", aliases: []string{"ps"},
 			help: `Usage: sshore pstree
@@ -799,12 +849,15 @@ In an attached SSH shell, Tab switches to the client's browser after approval.
 
 Keys
   Enter           Open a directory or archive
-  /, r, s         Search, refresh or change sort order
+  /               Search file names in the current directory
+  f               Find literal text in files under the current directory
+  r, s            Refresh or change sort order
   e, i, o         Edit, page or open files on the machine running the browser
   q               Print the selected machine's absolute path to stdout
   Ctrl+C          Cancel
 
-Use arrows or hjkl to navigate. From inside an archive, q returns the directory
+Use arrows or hjkl to navigate. In text results, Enter reveals the file and
+Escape returns to browsing. From inside an archive, q returns the directory
 containing it. Use cd when the path is on the same machine as your shell.
 ` + sshOptions,
 			examples: `Browse an SSH host

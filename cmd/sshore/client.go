@@ -96,7 +96,7 @@ type sessionEnd struct {
 	retained            []retainedShell
 }
 
-func attachmentRequest(o options, terminalToken string, cols, rows int) message {
+func attachmentRequest(o options, here accountLocation, terminalToken string, cols, rows int) message {
 	termName := os.Getenv("TERM")
 	if termName == "" {
 		termName = "xterm-256color"
@@ -105,7 +105,7 @@ func attachmentRequest(o options, terminalToken string, cols, rows int) message 
 	if o.command == "attach" {
 		action = "existing"
 	}
-	sourceMachine, sourceHost := localMachineIdentity()
+	sourceMachine, _ := localMachineIdentity()
 	var argv []string
 	if o.command == "sh" {
 		argv = o.argv
@@ -113,7 +113,8 @@ func attachmentRequest(o options, terminalToken string, cols, rows int) message 
 	canApprove := !o.redirectedPTY && (!o.local || o.hosted) && termName != "dumb"
 	request := message{
 		Type: "attach", SoftwareVersion: version, TreeKey: o.fromTree, Token: terminalToken,
-		SourceHost: sourceHost, MachineID: sourceMachine, Instance: o.instance, Action: action,
+		SourceHost: here.Host, MachineID: sourceMachine, Instance: o.instance, Action: action,
+		SourceAccount: here.Account, SourceRoute: attachmentLocationRoute(invokingShellLocation(here), o.local),
 		CanApprove: canApprove, Pinned: o.command == "sh" && o.pin,
 		Heartbeat: !o.local && !o.redirectedPTY,
 		NoProfile: o.noProfile && o.command == "sh", NoLogin: o.noLogin && o.command == "sh", Argv: argv,
@@ -296,7 +297,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			cols, rows = 80, 24
 		}
 	}
-	request := attachmentRequest(o, terminalToken, cols, rows)
+	request := attachmentRequest(o, panel.clientLocation, terminalToken, cols, rows)
 	m, code, err := establishAttachment(control, request, &o, transports)
 	if err != nil {
 		return code, err
@@ -710,7 +711,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						break
 					}
 					switch command.command {
-					case "list", "pstree":
+					case "list", "pstree", "where":
 						if err := requestConsoleInventory(command.command); err != nil {
 							return 255, err
 						}

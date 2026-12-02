@@ -61,15 +61,15 @@ func (m *ftpWindowsMount) Unmount() error {
 	m.once.Do(func() { m.fs.Unmount(); m.cleanup(); close(m.done) })
 	return nil
 }
-func mountFTP(f *backendFS, p string, automatic bool) (nativeMount, string, error) {
+func mountFTP(f *backendFS, p string, automatic bool) (nativeMount, mountPaths, error) {
 	opts := []winfsp.Option{winfsp.FileSystemName("sshore")}
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
-		return nil, "", fmt.Errorf("identify Windows mount owner: %w", err)
+		return nil, mountPaths{}, fmt.Errorf("identify Windows mount owner: %w", err)
 	}
 	group, err := windows.GetCurrentProcessToken().GetTokenPrimaryGroup()
 	if err != nil {
-		return nil, "", fmt.Errorf("identify Windows mount group: %w", err)
+		return nil, mountPaths{}, fmt.Errorf("identify Windows mount group: %w", err)
 	}
 	sid := user.User.Sid.String()
 	// The UNC path can outlive a logon session's drive-letter namespace.
@@ -77,16 +77,17 @@ func mountFTP(f *backendFS, p string, automatic bool) (nativeMount, string, erro
 	sddl := "O:" + sid + "G:" + group.PrimaryGroup.String() + "D:P(A;;FA;;;" + sid + ")(A;;FA;;;SY)"
 	security, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
-		return nil, "", fmt.Errorf("create Windows mount permissions: %w", err)
+		return nil, mountPaths{}, fmt.Errorf("create Windows mount permissions: %w", err)
 	}
 	if f.readOnly {
 		opts = append(opts, winfsp.Attributes(winfsp.FspFSAttributeReadOnlyVolume))
 	}
-	name, number := "", 1
+	name, share, number := "", "", 1
 	if isDriveLetter(p) {
 		// Windows can resolve final paths on WinFsp network drives.
 		name = windowsMountShareName(f.root)
-		opts = append(opts, winfsp.VolumePrefix(`\sshore\`+name))
+		share = `\sshore\` + name
+		opts = append(opts, winfsp.VolumePrefix(share))
 	}
 	pool := &ftpWindowsMetadataPool{backend: f, entries: make(map[string]*ftpWindowsMetadataEntry)}
 	behaviour := gofs.New(&ftpWindowsFS{backend: f, pool: pool}).(ftpWindowsBehaviour)
@@ -95,23 +96,28 @@ func mountFTP(f *backendFS, p string, automatic bool) (nativeMount, string, erro
 	for {
 		host, err := winfsp.Mount(adapter, p, opts...)
 		if err == nil {
-			return &ftpWindowsMount{fs: host, done: make(chan struct{}), cleanup: pool.close}, p, nil
+			location := mountPaths{point: p}
+			if share != "" {
+				location.alias = `\` + share
+			}
+			return &ftpWindowsMount{fs: host, done: make(chan struct{}), cleanup: pool.close}, location, nil
 		}
 		if errors.Is(err, winfsp.ErrVolumePrefixInUse) {
 			number++
-			opts[len(opts)-1] = winfsp.VolumePrefix(`\sshore\` + name + "-" + strconv.Itoa(number))
+			share = `\sshore\` + name + "-" + strconv.Itoa(number)
+			opts[len(opts)-1] = winfsp.VolumePrefix(share)
 			continue
 		}
 		if !automatic || !errors.Is(err, windows.STATUS_OBJECT_NAME_COLLISION) {
 			pool.close()
-			return nil, "", fmt.Errorf("WinFsp mount failed: %w", err)
+			return nil, mountPaths{}, fmt.Errorf("WinFsp mount failed: %w", err)
 		}
 		// Another mount won this drive while this worker was connecting.
 		tried |= driveBit(p)
 		p, err = availableDrive(tried)
 		if err != nil {
 			pool.close()
-			return nil, "", err
+			return nil, mountPaths{}, err
 		}
 	}
 }
