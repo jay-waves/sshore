@@ -183,7 +183,7 @@ func TestSSHPublicKeyAuthentication(t *testing.T) {
 	edFile := writeKey("id_ed25519", edKey, "")
 	locked := writeKey("locked", edKey, "fixture")
 	rsaFile := writeKey("rsa", rsaKey, "")
-	cert := &ssh.Certificate{Key: host.PublicKey(), CertType: ssh.UserCert, ValidBefore: ssh.CertTimeInfinity}
+	cert := &ssh.Certificate{Key: host.PublicKey(), CertType: ssh.UserCert, ValidPrincipals: []string{"test"}, ValidBefore: ssh.CertTimeInfinity}
 	if err := cert.SignCert(rand.Reader, host); err != nil {
 		t.Fatal(err)
 	}

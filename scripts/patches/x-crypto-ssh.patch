@@ -153,13 +153,13 @@
  // Sends and receives a version line.  The versionLine string should
  // be US ASCII, start with "SSH-2.0-", and should not include a
  // newline. exchangeVersions returns the other side's version line.
-@@ -336,9 +343,15 @@
+@@ -343,9 +350,15 @@
  	versionString := make([]byte, 0, 64)
  	var ok bool
  	var buf [1]byte
 +	reader, buffered := r.(io.ByteReader)
  
- 	for length := 0; length < maxVersionStringBytes; length++ {
+ 	for lines := 0; len(versionString) < maxVersionStringBytes && lines < maxPreVersionLines; {
 -		_, err := io.ReadFull(r, buf[:])
 +		var err error
 +		if buffered {
