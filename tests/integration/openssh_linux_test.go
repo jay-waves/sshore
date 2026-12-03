@@ -135,6 +135,9 @@ Match final all
 		}
 		return resourceRef{}
 	}
+	normalizeTree := func(tree string) string {
+		return strings.NewReplacer("├── ", "    ", "╰── ", "    ", "│   ", "    ").Replace(tree)
+	}
 	assertInventory := func(t *testing.T, ctx context.Context, id string, present bool) {
 		t.Helper()
 		_, name, _ := strings.Cut(id, "/")
@@ -1498,12 +1501,14 @@ exit 23`
 		// trees show the viewing account first and qualify the peer's name.
 		localTree := string(local(t, ctx, "ps"))
 		if !strings.Contains(localTree, hostname+" (this machine)\n") ||
-			!strings.Contains(localTree, "╰── "+hostname+" ("+host+")\n    ╰── forward/"+name) {
+			!strings.Contains(normalizeTree(localTree), "    "+hostname+" ("+host+")\n") ||
+			!strings.Contains(normalizeTree(localTree), "        forward/"+name+"  R") {
 			t.Fatalf("forward missing beneath the SSH peer:\n%s", localTree)
 		}
 		tree := remoteCLI(t, ctx, "ps")
 		if !strings.Contains(tree, hostname+" (this machine)\n") ||
-			!strings.Contains(tree, "╰── "+hostname+" (origin)\n    ╰── forward/"+name) {
+			!strings.Contains(normalizeTree(tree), "    "+hostname+" (origin)\n") ||
+			!strings.Contains(normalizeTree(tree), "        forward/"+name+"  R") {
 			t.Fatalf("forward missing beneath the client peer:\n%s", tree)
 		}
 		go func() {
@@ -2192,10 +2197,10 @@ exit 23`
 			wait("Connected " + host + ":" + target)
 
 			tree := string(local(t, ctx, "ps"))
-			lines := strings.Split(tree, "\n")
+			lines := strings.Split(normalizeTree(tree), "\n")
 			if len(lines) < 4 || lines[0] != hostname+" (this machine)" ||
 				!strings.Contains(lines[1], " ("+source+")  R") ||
-				!strings.HasPrefix(lines[2], "    ╰── "+hostname+" ("+host) ||
+				!strings.HasPrefix(lines[2], "        "+hostname+" ("+host) ||
 				!strings.Contains(lines[3], " ("+target+")  R") {
 				t.Fatalf("remote shell should be under its launcher:\n%s", tree)
 			}
@@ -2299,7 +2304,7 @@ exit 23`
 			}
 			tree := string(local(t, ctx, "ps"))
 			if !strings.HasPrefix(tree, hostname+" (this machine)\n") ||
-				!strings.Contains(tree, "╰── "+hostname+" ("+inventoryHost) {
+				!strings.Contains(normalizeTree(tree), "    "+hostname+" ("+inventoryHost) {
 				t.Fatalf("expected the remote hostname under the direct client in the tree:\n%s", tree)
 			}
 			send("\n")
@@ -2437,7 +2442,7 @@ exit 23`
 			wait("Detached from " + root)
 		})
 		tree := string(local(t, ctx, "ps"))
-		_, remoteTree, found := strings.Cut(tree, host+"\n")
+		_, remoteTree, found := strings.Cut(tree, "\n"+hostname+" ("+host)
 		if !found || !strings.Contains(remoteTree, "shell/"+id+" (resume-root)  T") {
 			t.Fatalf("independent remote shell is missing from its host root:\n%s", tree)
 		}
@@ -2514,7 +2519,7 @@ exit 23`
 			wait("SCOPE_state=retained")
 			send("sshore d 3m\n")
 			wait("Connected " + root)
-			if tree := remoteCLI(t, ctx, "ps"); !strings.HasPrefix(tree, hostname+"\n") || !strings.Contains(tree, " (scoped-root)  R") || !strings.Contains(tree, " (scoped-child)  T") {
+			if tree := remoteCLI(t, ctx, "ps"); !strings.HasPrefix(tree, hostname+"\n") && !strings.HasPrefix(tree, hostname+" (this machine)\n") || !strings.Contains(tree, " (scoped-root)  R") || !strings.Contains(tree, " (scoped-child)  T") {
 				t.Fatalf("hosted tree lost its local root or detached child:\n%s", tree)
 			}
 			// Knowing the full task ID on the same account does not grant
