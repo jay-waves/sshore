@@ -19,12 +19,6 @@ import (
 )
 
 func serveRemoteRequest(req remoteServiceRequest) error {
-	if err := checkPeerVersion(req.Release, "client"); err != nil {
-		if req.Operation != "task-stop" && req.Operation != "program" && req.Operation != nativeCopyService {
-			_ = writeMessage(os.Stdout, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
-		}
-		return err
-	}
 	switch req.Operation {
 	case "daemon-admin":
 		return serveDaemonAdmin(os.Stdin, os.Stdout, req.Mode == "reset")

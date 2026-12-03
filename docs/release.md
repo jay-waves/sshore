@@ -19,6 +19,11 @@ an interactive terminal. When a first connection needs another platform's
 archive, the client reports its download before verifying the checksum and
 transferring the executable to the remote host.
 
+The remote service sends its protocol identifier, full release version, and hostname
+before the client sends a command. The client checks the protocol and release before
+starting work. An older deployment can remain active while the client deploys its own
+release to a separate version directory.
+
 ## Updating an installation
 
 Both installers pass the destination as `install --apply :PATH`. When pinning an older

@@ -21,10 +21,19 @@ import (
 )
 
 const remoteServiceCommand = "service"
-const remoteServiceReady = byte(0)
+
+// The first byte identifies the startup protocol. Zero was the legacy
+// process-ready marker, sent before the server read the request.
+const remoteServiceHelloV1 = byte(1)
+
+var errRemoteServiceProtocol = errors.New("remote service protocol does not match this client")
+
+type remoteServiceHello struct {
+	Release string   `json:"release"`
+	Host    hostInfo `json:"host"`
+}
 
 type remoteServiceRequest struct {
-	ReportHost  bool `json:"report_host,omitempty"`
 	onHost      func(hostInfo)
 	Compression string      `json:"compression,omitempty"`
 	Argv        []string    `json:"argv,omitempty"`
@@ -45,7 +54,6 @@ func startHostService(ctx context.Context, route options, req remoteServiceReque
 
 func remoteService(connection sshio.Options, req remoteServiceRequest) sshio.Options {
 	req.Release = version
-	req.ReportHost = req.onHost != nil
 	connection.OpenCommand = func(ctx context.Context, client *sshio.Client, diagnostic io.Writer) (*sshio.Process, error) {
 		endpoint, err := deploymentEndpointFor(connection, client.Destination())
 		if err != nil {
@@ -97,7 +105,7 @@ func (e deploymentEndpoint) openService(ctx context.Context, client *sshio.Clien
 			pending.forward(diagnostic)
 			return process, nil
 		}
-		if _, exited := errors.AsType[exitStatusError](err); !exited {
+		if _, exited := errors.AsType[exitStatusError](err); !exited && !errors.Is(err, errRemoteServiceProtocol) {
 			pending.forward(diagnostic)
 			return nil, err
 		}
@@ -166,9 +174,6 @@ func startRemoteService(ctx context.Context, client *sshio.Client, command strin
 			_ = process.CloseAndWait()
 		}
 	}()
-	// Send the request immediately. The first response byte distinguishes an
-	// exec failure from an operation that has reached the managed executable.
-	writeErr := writeControlJSON(process, req)
 	var ready [1]byte
 	if _, err = io.ReadFull(process, ready[:]); err != nil {
 		if startup.Err() != nil {
@@ -179,18 +184,21 @@ func startRemoteService(ctx context.Context, client *sshio.Client, command strin
 		}
 		return nil, fmt.Errorf("remote service did not acknowledge startup: %w", err)
 	}
-	if ready[0] != remoteServiceReady {
-		return nil, fmt.Errorf("invalid remote service startup response")
+	if ready[0] != remoteServiceHelloV1 {
+		return nil, errRemoteServiceProtocol
 	}
-	if writeErr != nil {
-		return nil, writeErr
+	var hello remoteServiceHello
+	if err := readControlJSON(process, &hello); err != nil {
+		return nil, fmt.Errorf("read remote service greeting: %w", err)
 	}
-	if req.ReportHost {
-		var info hostInfo
-		if err := readControlJSON(process, &info); err != nil {
-			return nil, fmt.Errorf("read remote hostname: %w", err)
-		}
-		req.onHost(info)
+	if err := checkPeerVersion(hello.Release, "remote service"); err != nil {
+		return nil, fmt.Errorf("%w: %v", errRemoteServiceProtocol, err)
+	}
+	if err := writeControlJSON(process, req); err != nil {
+		return nil, err
+	}
+	if req.onHost != nil {
+		req.onHost(hello.Host)
 	}
 	return process, nil
 }
@@ -229,23 +237,20 @@ func runRemoteService(args []string) error {
 	if deployedStateRoot() == "" {
 		return fmt.Errorf("remote service must run from a deployment directory")
 	}
-	if err := writeFull(os.Stdout, []byte{remoteServiceReady}); err != nil {
+	if err := writeFull(os.Stdout, []byte{remoteServiceHelloV1}); err != nil {
+		return err
+	}
+	if err := writeControlJSON(os.Stdout, remoteServiceHello{
+		Release: version, Host: hostInfo{Hostname: localHostname()},
+	}); err != nil {
 		return err
 	}
 	var req remoteServiceRequest
 	if err := readControlJSON(os.Stdin, &req, json.RejectUnknownMembers(true)); err != nil {
 		return fmt.Errorf("invalid remote service request: %w", err)
 	}
-	if req.Release == "" {
-		return usage("invalid remote service request")
-	}
-	if req.ReportHost {
-		if err := checkPeerVersion(req.Release, "client"); err != nil {
-			return err
-		}
-		if err := writeControlJSON(os.Stdout, hostInfo{Hostname: localHostname()}); err != nil {
-			return err
-		}
+	if err := checkPeerVersion(req.Release, "client"); err != nil {
+		return err
 	}
 	if req.Operation != "daemon-admin" {
 		if err := checkDeploymentAdmission(); err != nil {

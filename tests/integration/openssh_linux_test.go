@@ -465,7 +465,7 @@ exit 23`
 		}
 	})
 
-	scenario("upgrade reviews only the installed release and leaves the other release running", func(t *testing.T, ctx context.Context) {
+	scenario("a newer client opens a shell with its own release before retiring the old one", func(t *testing.T, ctx context.Context) {
 		const name = "release-isolation"
 		newer := filepath.Join(fixture, "sshore-other")
 		installed := filepath.Join(t.TempDir(), "sshore")
@@ -500,7 +500,12 @@ exit 23`
 			stopLocal(client)
 		}
 		startDetached(installed, "0.0.0")
+		// A newer client must open a shell with its own deployment while the
+		// older release is still installed and serving a detached shell.
 		startDetached(newer, "0.0.1")
+		if out := remoteCLI(t, ctx, "list"); !strings.Contains(out, name) {
+			t.Fatalf("new client disturbed the old release before upgrade approval:\n%s", out)
+		}
 		connections := filepath.Join(os.Getenv("SSHORE_STATE_DIR"), "connections")
 		if err := os.MkdirAll(connections, 0700); err != nil {
 			t.Fatal(err)
