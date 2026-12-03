@@ -98,7 +98,7 @@ type sessionEnd struct {
 	retained            []retainedShell
 }
 
-func attachmentRequest(o options, here accountLocation, terminalToken string, cols, rows int) message {
+func attachmentRequest(o options, terminalToken string, cols, rows int) message {
 	termName := os.Getenv("TERM")
 	if termName == "" {
 		termName = "xterm-256color"
@@ -115,8 +115,7 @@ func attachmentRequest(o options, here accountLocation, terminalToken string, co
 	canApprove := !o.redirectedPTY && (!o.local || o.hosted) && termName != "dumb"
 	request := message{
 		Type: "attach", SoftwareVersion: version, TreeKey: o.fromTree, Token: terminalToken,
-		SourceHost: here.Host, MachineID: sourceMachine, Instance: o.instance, Action: action,
-		SourceAccount: here.Account, SourceRoute: attachmentLocationRoute(invokingShellLocation(here), o.local),
+		SourceHost: localHostname(), SourceShell: o.sourceShell, MachineID: sourceMachine, Instance: o.instance, Action: action,
 		CanApprove: canApprove, Pinned: o.command == "sh" && o.pin,
 		Heartbeat: !o.local && !o.redirectedPTY,
 		NoProfile: o.noProfile && o.command == "sh", NoLogin: o.noLogin && o.command == "sh", Argv: argv,
@@ -204,6 +203,7 @@ func recordClientAttachment(o options, m message) *participatingShell {
 	}
 
 	participation := &participatingShell{HostInfo: o.hostInfo, Host: o.host, Owner: m.Owner, Instance: o.instance, Name: o.session, State: taskActive,
+		SourceShell: o.sourceShell, ClientAttached: true,
 		Pinned: m.Pinned, PinUntil: m.PinUntil, PID: m.PID, Shell: m.Shell, Program: m.Program, Attachment: newTaskUID()}
 	if err := updateHistory(func(tx *bolt.Tx) error {
 		if err := removeRecentDetach(tx, o.instance); err != nil {
@@ -297,7 +297,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			cols, rows = 80, 24
 		}
 	}
-	request := attachmentRequest(o, panel.clientLocation, terminalToken, cols, rows)
+	request := attachmentRequest(o, terminalToken, cols, rows)
 	m, code, err := establishAttachment(control, request, &o, transports)
 	if err != nil {
 		return code, err
@@ -707,7 +707,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						break
 					}
 					switch command.command {
-					case "list", "pstree", "where":
+					case "list", "pstree":
 						if err := requestConsoleInventory(command.command); err != nil {
 							return 255, err
 						}

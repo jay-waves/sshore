@@ -248,7 +248,7 @@ type sessionSwitch struct {
 
 func runClient(o options) (int, error) {
 	dir, _ := os.Getwd()
-	console := &clientConsole{localDirectory: dir, clientLocation: currentAccountLocation()}
+	console := &clientConsole{localDirectory: dir}
 	transports := make(clientTransports)
 	defer transports.releaseUnreferenced(false)
 	// Keep the frontend alive while an attempt unwinds and restores its parent.

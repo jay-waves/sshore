@@ -69,10 +69,8 @@ type message struct {
 	Switch           *shellSwitchRequest `json:"switch,omitempty"`
 	Hosted           bool                `json:"hosted,omitzero"`
 	NoEscape         bool                `json:"no_escape,omitzero"`
+	SourceShell      string              `json:"source_shell,omitempty"`
 	SourceHost       string              `json:"source_host,omitempty"`
-	SourceAccount    string              `json:"source_account,omitempty"`
-	SourceRoute      []accountLocation   `json:"source_route,omitempty"`
-	Location         *shellLocation      `json:"location,omitempty"`
 	MachineID        string              `json:"machine_id,omitempty"`
 	Pinned           bool                `json:"pinned,omitzero"`
 	Heartbeat        bool                `json:"heartbeat,omitzero"`

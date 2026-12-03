@@ -16,12 +16,11 @@ import (
 // attachment binds the application's control messages to a tmux byte stream.
 type attachment struct {
 	*tmux.Attachment
-	sourceHost     string
-	sourceLocation accountLocation
-	sourceRoute    []accountLocation
-	control        attachmentControl
-	controlMu      sync.Mutex
-	canApprove     bool
+	sourceHost  string
+	sourceShell string
+	control     attachmentControl
+	controlMu   sync.Mutex
+	canApprove  bool
 }
 
 func (a *attachment) controlMessage(m message) error {
@@ -85,10 +84,11 @@ func (s *shellTask) attach(c net.Conn, m message) (result error) {
 	}
 	p.Attachment = tmux.NewAttachment(terminal)
 	p.canApprove = s.Hosted && m.CanApprove
-	if len(m.SourceHost) <= 256 && len(m.SourceAccount) <= 256 {
-		p.sourceLocation = accountLocation{Host: m.SourceHost, Account: m.SourceAccount}
+	machine, _ := localMachineIdentity()
+	if validMachineID(m.MachineID) && machine != m.MachineID && len(m.SourceHost) <= 256 {
+		p.sourceHost = cleanText(m.SourceHost)
+		p.sourceShell = taskKey(canonicalTaskUID(m.SourceShell))
 	}
-	p.sourceRoute = validatedLocationRoute(m.SourceRoute)
 	s.mu.Lock()
 	if s.frontends == nil {
 		s.frontends = make(map[*tmux.Attachment]*attachment)
@@ -117,7 +117,9 @@ func (s *shellTask) attach(c net.Conn, m message) (result error) {
 	var heartbeat bool
 	if err := s.session.Attach(p.Attachment, s.attachmentOptions(m), func(key string, state tmux.Snapshot) error {
 		heartbeat = s.Hosted && m.Heartbeat && state.Pinned
-		return s.attachmentReady(p, m, key, state)
+		return p.controlMessage(message{Type: "ready", SoftwareVersion: version, Owner: taskKey(state.OwnerID),
+			TreeKey: key, MachineID: machine, Pinned: state.Pinned, PinUntil: state.PinUntil, Instance: state.ID,
+			PID: state.PID, Name: state.Name, Shell: state.Process.Shell, Program: state.Process.ProgramLine != ""})
 	}); err != nil {
 		return s.attachRejected(p, err)
 	}
@@ -175,16 +177,6 @@ func (s *shellTask) attachmentOptions(m message) tmux.AttachOptions {
 		Existing: m.Action == "existing",
 		Startup:  tmux.Startup{Argv: m.Argv, NoLogin: m.NoLogin, NoProfile: m.NoProfile},
 	}
-}
-
-func (s *shellTask) attachmentReady(p *attachment, m message, key string, state tmux.Snapshot) error {
-	machine, _ := localMachineIdentity()
-	if validMachineID(m.MachineID) && machine != m.MachineID && len(m.SourceHost) <= 256 {
-		p.sourceHost = cleanText(m.SourceHost)
-	}
-	return p.controlMessage(message{Type: "ready", SoftwareVersion: version, Owner: taskKey(state.OwnerID),
-		TreeKey: key, MachineID: machine, Pinned: state.Pinned, PinUntil: state.PinUntil, Instance: state.ID,
-		PID: state.PID, Name: state.Name, Shell: state.Process.Shell, Program: state.Process.ProgramLine != ""})
 }
 
 func (s *shellTask) reportAttachmentLoss(cause, err error) {
@@ -274,10 +266,6 @@ func (s *shellTask) attachmentControl(p *attachment, request message) error {
 	case "session_targets":
 		return p.controlMessage(s.sessionTargets(request))
 	case "console_inventory":
-		if request.Name == "where" {
-			return p.controlMessage(message{Type: "console_inventory", Action: request.Action,
-				Output: s.where(p).format(true, request.Color, int(request.Cols))})
-		}
 		return p.controlMessage(consoleInventory(request, s.treeIdentity()))
 	case "sh_child":
 		req := shellSwitchRequest{Command: "sh", Pin: request.Pinned, Directory: s.session.WorkingDirectory(), Environment: s.environment}

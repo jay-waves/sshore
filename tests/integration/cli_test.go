@@ -68,7 +68,7 @@ func TestCLI(t *testing.T) {
 		{"port list rejects the attached client endpoint", []string{"lp", "::"}, 2, "SSH host"},
 		{"file browser points scripts to copy", []string{"lf"}, 1, "use sshore copy"},
 		{"port list works with redirected output", []string{"lp"}, 0, "PROCESS"},
-		{"where outside a managed shell does not start a daemon", []string{"where"}, 0, "Shell: none"},
+		{"removed where command fails before reading state", []string{"where"}, 2, "unknown command: where"},
 		{"reset help is read-only", []string{"kill", "--all", "--reset", "--help"}, 0, "--reset also clears"},
 		{"install help is read-only", []string{"install", "--help"}, 0, "Usage: sshore install"},
 		{"install rejects a remote path", []string{"install", "work:/usr/bin/sshore"}, 2, "install applies to this machine"},

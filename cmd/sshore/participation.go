@@ -19,6 +19,8 @@ type participatingShell struct {
 	Route                *directSSHRoute `json:",omitempty"`
 	HostInfo             hostInfo        `json:",omitzero"`
 	Host, Instance, Name string
+	SourceShell          string `json:",omitempty"`
+	ClientAttached       bool   `json:",omitempty"`
 	Owner                string
 	Shell                string `json:",omitempty"`
 	Program              bool   `json:",omitempty"`
@@ -38,6 +40,8 @@ func validateParticipatingShell(row participatingShell) error {
 		return fmt.Errorf("remote shell has an invalid task ID")
 	case row.Owner != "" && row.Owner != taskKey(canonicalTaskUID(row.Owner)):
 		return fmt.Errorf("remote shell has an invalid parent task ID")
+	case row.SourceShell != "" && row.SourceShell != taskKey(canonicalTaskUID(row.SourceShell)):
+		return fmt.Errorf("remote shell has an invalid launching shell ID")
 	case validSession(row.Name) != nil:
 		return fmt.Errorf("remote shell has an invalid session name")
 	case row.PID <= 0:
@@ -110,6 +114,7 @@ func setParticipationState(tx *bolt.Tx, row participatingShell) error {
 	if row.State == taskDetached {
 		previous.Name = row.Name
 	}
+	previous.ClientAttached = row.State == taskActive
 	previous.State, previous.ChangedAt = row.State, time.Now()
 	previous.Pinned, previous.PinUntil = row.Pinned, row.PinUntil
 	if err := writeParticipation(bucket, key, previous); err != nil {
@@ -188,6 +193,7 @@ func reconcileParticipatingShells(host string, peer hostInfo, shells []shellView
 				continue
 			}
 			if validSession(view.Name) == nil && view.PID > 0 && (view.State == taskActive || view.State == taskWaiting || view.State == taskDetached) {
+				row.ClientAttached = row.ClientAttached && view.State == taskActive && row.SourceShell == view.SourceShell
 				row.Owner = view.Owner
 				row.Name, row.State, row.PID = view.Name, view.State, view.PID
 				row.Shell, row.Program = view.Shell, view.Program

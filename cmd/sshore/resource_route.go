@@ -20,15 +20,15 @@ func approvedResourceRequest(session string, pid int, id string, op operation) m
 	return request
 }
 
-func openIndependentResource(ctx context.Context, connection recentConnection, request message, auth *sshAuthEndpoint, destination *sshio.Destination) (net.Conn, error) {
-	return openRoutedResource(ctx, connection, request, nil, auth, destination)
+func openIndependentResource(ctx context.Context, connection recentConnection, request message, auth *sshAuthEndpoint, destination *sshio.Destination, onHost func(hostInfo)) (net.Conn, error) {
+	return openRoutedResource(ctx, connection, request, nil, auth, destination, onHost)
 }
 
 func openAttachedResource(ctx context.Context, r requestRecord, request message) (net.Conn, error) {
-	return openRoutedResource(ctx, r.Connection, request, r.transport, nil, nil)
+	return openRoutedResource(ctx, r.Connection, request, r.transport, nil, nil, nil)
 }
 
-func openRoutedResource(ctx context.Context, connection recentConnection, request message, transport *clientTransport, auth *sshAuthEndpoint, destination *sshio.Destination) (net.Conn, error) {
+func openRoutedResource(ctx context.Context, connection recentConnection, request message, transport *clientTransport, auth *sshAuthEndpoint, destination *sshio.Destination, onHost func(hostInfo)) (net.Conn, error) {
 	o, err := independentResourceRoute(connection, &request)
 	if err != nil {
 		return nil, err
@@ -44,6 +44,9 @@ func openRoutedResource(ctx context.Context, connection recentConnection, reques
 	}
 	if err != nil {
 		return nil, err
+	}
+	if onHost != nil {
+		onHost(o.hostInfo)
 	}
 	return negotiateResourceEndpoint(ctx, c, request)
 }

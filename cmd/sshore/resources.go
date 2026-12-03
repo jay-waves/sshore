@@ -25,6 +25,7 @@ import (
 type resourceRecord struct {
 	UID                                          string `json:",omitempty"`
 	Kind, Detail, Name, Host, Remote, Mountpoint string
+	PeerHostname                                 string `json:",omitempty"`
 	ReadOnly                                     bool
 	Direction                                    string `json:",omitempty"`
 }
@@ -72,6 +73,10 @@ type resourceService struct {
 
 	record resourceRecord
 	auth   *sshAuthEndpoint
+}
+
+func (s *resourceService) observePeer(info hostInfo) {
+	s.record.PeerHostname = cleanText(info.Hostname)
 }
 
 func resourceToken() string {

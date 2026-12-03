@@ -54,12 +54,8 @@ func writeListWidth(out io.Writer, inv inventory, current string, color bool, sc
 		}
 		selected := !s.Observed && current != "" && taskKey(s.Instance) == current && s.State == taskActive
 		detail := joinTaskDetails(cmp.Or(s.ProgramLine, s.Shell), s.Directory)
-		if s.Observed {
-			seen := "on " + hostDisplayLabel(host)
-			if !s.SeenAt.IsZero() {
-				seen += " · seen " + observationAge(s.SeenAt, now)
-			}
-			detail = joinTaskDetails(detail, seen)
+		if s.Observed && !s.SeenAt.IsZero() {
+			detail = joinTaskDetails(detail, "seen "+observationAge(s.SeenAt, now))
 		}
 		detail = shellListDetail(detail, s.SourceHost)
 		detail = pinDetail(detail, s.Pinned, s.PinUntil)
@@ -221,7 +217,10 @@ func taskStateCell(state string) termui.TableCell {
 }
 
 func inventoryHostTitle(route string, info hostInfo, color bool) string {
-	title := "HOST  " + hostDisplayLabel(route)
+	title := "HOST"
+	if route != localInventoryHost {
+		title += "  " + hostDisplayLabel(route)
+	}
 	if info.Address != "" {
 		address := info.Address
 		if info.Port != "" && info.Port != "22" {

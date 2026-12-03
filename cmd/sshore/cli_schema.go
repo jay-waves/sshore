@@ -710,15 +710,6 @@ Ctrl+B d detaches with no limit. Use sshore attach to resume.
 `,
 			examples: "Detach and keep the shell for two hours\n  sshore detach 2h\n",
 		},
-		"where": {
-			run: runWhere, group: groupShell, summary: "Show the current host, shell and approval client",
-			help: `Usage: sshore where
-
-Show the current account and machine, the managed shell ID, the known session
-route and the client that handles :: approval for this shell.
-`,
-			examples: "Identify the current shell and approval client\n  sshore where\n",
-		},
 		"pstree": {
 			run: runPstree, group: groupTask, summary: "Show the task tree", aliases: []string{"ps"},
 			help: `Usage: sshore pstree

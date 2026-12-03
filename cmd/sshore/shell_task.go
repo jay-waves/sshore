@@ -38,7 +38,7 @@ func (s *shellTask) snapshot() shellView {
 		DetachedAt: state.DetachedAt, Stopping: state.Stopping,
 		Directory: state.Directory}
 	if active := s.frontend(state.Active); active != nil {
-		view.SourceHost = active.sourceHost
+		view.SourceHost, view.SourceShell = active.sourceHost, active.sourceShell
 	}
 	return view
 }
@@ -66,12 +66,6 @@ func (s *shellTask) serveTask(c net.Conn, m message) error {
 		return s.attach(c, m)
 	case "shell_owner":
 		return s.serveOwner(c, m)
-	case "where":
-		if err := checkPeerVersion(m.SoftwareVersion, "requesting helper"); err != nil {
-			return writeMessage(c, message{Type: "error", SoftwareVersion: version, Error: err.Error()})
-		}
-		location := s.where(nil)
-		return writeMessage(c, message{Type: "where", SoftwareVersion: version, Location: &location})
 	case "detach":
 		if err := checkPeerVersion(m.SoftwareVersion, "client"); err != nil {
 			return writeMessage(c, message{Type: "error", Error: err.Error()})

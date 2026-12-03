@@ -38,6 +38,10 @@ func TestOpenSSH(t *testing.T) {
 	if binary == "" {
 		t.Skip("run in the disposable Alpine OpenSSH fixture")
 	}
+	hostname, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
 	fixture := filepath.Dir(binary)
 	startup, cancelStartup := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancelStartup()
@@ -870,14 +874,11 @@ exit 23`
 		cmd := exec.CommandContext(ctx, binary, "sh", "--name", "picker-local", "--no-profile", "--no-login")
 		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 			wait("Connected :picker-local")
-			send("sshore where\n")
-			wait("picker-local · ")
-			wait(":: approval  none")
 			send("exit\n")
 			wait("No shell attached.")
 			wait("sshore on ", true)
 			send("where\r")
-			wait("No managed shell")
+			wait("unknown command \"where\"")
 			send("sh \":" + folder + "\"\r")
 			wait("Connected :")
 			send("pwd\n")
@@ -1493,9 +1494,17 @@ exit 23`
 		if !strings.Contains(remoteList, "HOST  origin") || !strings.Contains(remoteList, "::"+localPort+" -> :"+remotePort) {
 			t.Fatalf("forward on SSH host: %s", remoteList)
 		}
+		// The fixture shares a hostname across its two SSH accounts. Both
+		// trees show the viewing account first and qualify the peer's name.
+		localTree := string(local(t, ctx, "ps"))
+		if !strings.Contains(localTree, hostname+" (this machine)\n") ||
+			!strings.Contains(localTree, "╰── "+hostname+" ("+host+")\n    ╰── forward/"+name) {
+			t.Fatalf("forward missing beneath the SSH peer:\n%s", localTree)
+		}
 		tree := remoteCLI(t, ctx, "ps")
-		if _, group, ok := strings.Cut("\n"+tree, "\norigin\n"); !ok || !strings.Contains(group, "forward/"+name) {
-			t.Fatalf("forward missing from origin tree: %s", tree)
+		if !strings.Contains(tree, hostname+" (this machine)\n") ||
+			!strings.Contains(tree, "╰── "+hostname+" (origin)\n    ╰── forward/"+name) {
+			t.Fatalf("forward missing beneath the client peer:\n%s", tree)
 		}
 		go func() {
 			conn, err := listener.Accept()
@@ -1763,6 +1772,10 @@ exit 23`
 		mountID := start("mount", host+":.", ":"+t.TempDir())
 		assertInventory(t, ctx, forwardID, true)
 		assertInventory(t, ctx, mountID, true)
+		tree := string(local(t, ctx, "ps"))
+		if strings.Count(tree, hostname+" ("+host+")\n") != 1 {
+			t.Fatalf("mount and forward should share their SSH peer branch:\n%s", tree)
+		}
 		cutLink()
 		for {
 			list := local(t, ctx, "list")
@@ -2170,6 +2183,46 @@ exit 23`
 		}
 	})
 
+	scenario("ps shows the launching shell on both sides of a remote login", func(t *testing.T, ctx context.Context) {
+		const source, target = "ps-source", "ps-target"
+		parent := exec.CommandContext(ctx, binary, "sh", "--name", source, "--no-profile", "--no-login")
+		runOpenSSHTerminal(t, ctx, parent, func(send func(string), wait terminalWait) {
+			wait("Connected :" + source)
+			send("sshore sh " + host + " --name " + target + " --no-profile -F " + config + "\n")
+			wait("Connected " + host + ":" + target)
+
+			tree := string(local(t, ctx, "ps"))
+			lines := strings.Split(tree, "\n")
+			if len(lines) < 4 || lines[0] != hostname+" (this machine)" ||
+				!strings.Contains(lines[1], " ("+source+")  R") ||
+				!strings.HasPrefix(lines[2], "    ╰── "+hostname+" ("+host) ||
+				!strings.Contains(lines[3], " ("+target+")  R") {
+				t.Fatalf("remote shell should be under its launcher:\n%s", tree)
+			}
+			_, launcher, _ := strings.Cut(lines[1], "shell/")
+			launcher, _, _ = strings.Cut(launcher, " ")
+
+			// The remote daemon knows the direct launcher's ID, even though it
+			// cannot read the launching account's local task registry.
+			send("sshore ps\n")
+			wait(hostname + " (client)")
+			wait("╰── shell/" + launcher)
+			wait("    ╰── " + hostname + " (this machine)")
+			wait("* (" + target + ")  R")
+			send("sshore detach\n")
+			wait("Detached from " + host + ":" + target)
+			tree = string(local(t, ctx, "ps"))
+			if !strings.Contains(tree, "\n"+hostname+" ("+host) ||
+				!strings.Contains(tree, " ("+target+")  T") {
+				t.Fatalf("detached shell should have its own host branch:\n%s", tree)
+			}
+			send("exit\n")
+			wait("No shell attached.")
+			wait("sshore on ", true)
+			send("exit\r")
+		})
+		cleanRemote(t, host+":"+target)
+	})
 	scenario("remote program exit and cached inventory", func(t *testing.T, ctx context.Context) {
 		const name = "program-inventory"
 		const argument = "private fixture argument"
@@ -2235,16 +2288,19 @@ exit 23`
 				}
 			}
 			remoteList := remoteCLI(t, ctx, "list")
-			if !strings.Contains(remoteList, argument) {
-				t.Fatalf("managing account lost program arguments:\n%s", remoteList)
+			if !strings.HasPrefix(remoteList, "HOST (") || !strings.Contains(remoteList, argument) {
+				t.Fatalf("unexpected managing account inventory:\n%s", remoteList)
 			}
 			localList := string(local(t, ctx, "list"))
-			if !strings.Contains(localList, "HOST  "+inventoryHost+"  sshore-fixture@127.0.0.1:2222 (") || !strings.Contains(localList, name) || strings.Contains(localList, argument) {
+			if !strings.Contains(localList, "HOST  "+inventoryHost+"  sshore-fixture@127.0.0.1:2222 (") ||
+				!strings.Contains(localList, name) || !strings.Contains(localList, "seen ") ||
+				strings.Contains(localList, "on "+inventoryHost) || strings.Contains(localList, argument) {
 				t.Fatalf("unexpected cached program details:\n%s", localList)
 			}
 			tree := string(local(t, ctx, "ps"))
-			if !strings.Contains(tree, inventoryHost+"\n") {
-				t.Fatalf("SSH alias missing from tree:\n%s", tree)
+			if !strings.HasPrefix(tree, hostname+" (this machine)\n") ||
+				!strings.Contains(tree, "╰── "+hostname+" ("+inventoryHost) {
+				t.Fatalf("expected the remote hostname under the direct client in the tree:\n%s", tree)
 			}
 			send("\n")
 			wait("Now in: calling terminal")
@@ -2434,6 +2490,11 @@ exit 23`
 		cleanRemote(t, root)
 		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", strings.TrimPrefix(root, host+":"), "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
 			wait("Connected " + root)
+			// Separate fixture accounts have distinct identities and share the system hostname.
+			send("sshore ps\n")
+			wait(hostname + " (client)")
+			wait("╰── " + hostname + " (this machine)")
+			wait("* (scoped-root)  R")
 			send("sshore sh --name scoped-child --no-profile\n")
 			wait("Connected " + host + ":scoped-child")
 			// A grandchild on this daemon uses the original client's SSH connection.
@@ -2453,7 +2514,7 @@ exit 23`
 			wait("SCOPE_state=retained")
 			send("sshore d 3m\n")
 			wait("Connected " + root)
-			if tree := remoteCLI(t, ctx, "ps"); !strings.HasPrefix(tree, "local\n") || !strings.Contains(tree, " (scoped-root)  R") || !strings.Contains(tree, " (scoped-child)  T") {
+			if tree := remoteCLI(t, ctx, "ps"); !strings.HasPrefix(tree, hostname+"\n") || !strings.Contains(tree, " (scoped-root)  R") || !strings.Contains(tree, " (scoped-child)  T") {
 				t.Fatalf("hosted tree lost its local root or detached child:\n%s", tree)
 			}
 			// Knowing the full task ID on the same account does not grant
@@ -2546,69 +2607,6 @@ exit 23`
 			wait("RETURN_shell=original:7")
 			send("exit\n")
 			wait("Exited " + outer)
-		})
-	})
-	scenario("where follows managed logins and the current approval client", func(t *testing.T, ctx context.Context) {
-		account, err := user.Current()
-		if err != nil {
-			t.Fatal(err)
-		}
-		hostname, err := os.Hostname()
-		if err != nil {
-			t.Fatal(err)
-		}
-		client := account.Username + "@" + hostname
-		remote := "sshore-fixture@" + hostname
-		// Both SSH logins reach the same fixture account and hostname. Their
-		// separate attachments still appear in order, with different clients.
-		directRoute := client + " → " + remote
-		outer := host + ":where-outer"
-		inner := "127.0.0.1:where-inner"
-		var innerID string
-		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "where-outer", "--no-profile"), func(send func(string), wait terminalWait) {
-			wait("Connected " + outer)
-			send("sshore where\n")
-			wait(remote)
-			wait("where-outer · ")
-			wait("Route        " + directRoute)
-			wait(":: approval  " + client)
-			send("sshore sh 127.0.0.1 --name where-inner --no-profile --ssh -p 2222 -i ~/nested-key -o UserKnownHostsFile=" + filepath.Join(fixture, "known_hosts") + "\n")
-			wait("Connected " + inner)
-			send("printf 'WHERE_%s=%s\n' id \"$SSHORE_SOCKET\"\n")
-			_, id, _ := strings.Cut(ansi.Strip(wait("WHERE_id=")), "WHERE_id=")
-			innerID = strings.TrimSpace(id)
-			if len(innerID) != 32 {
-				t.Fatalf("expected the full managed shell ID, got %q", innerID)
-			}
-			send("\x02\x02:")
-			wait("sshore on ", true)
-			send("where\r")
-			wait(remote)
-			wait("where-inner · " + innerID)
-			wait("Route        " + directRoute + " → " + remote)
-			wait(":: approval  " + remote)
-			send("exit\r")
-			wait("\x1b[?1049l", true)
-			send("sshore detach\n")
-			wait("Detached from " + inner)
-			// The ID still identifies the registered shell while its old approval
-			// client is gone. A pipe keeps the plain format even inside the terminal.
-			send("SSHORE_SOCKET=" + innerID + " sshore where | cat\n")
-			wait("Current: " + remote)
-			wait("Shell: " + innerID + " (where-inner) [detached]")
-			wait("Known route: none")
-			wait(":: approval client: none")
-			send("exit\n")
-			wait("Exited " + outer)
-		})
-		runOpenSSHTerminal(t, ctx, command(ctx, "attach", host), func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":where-inner")
-			send("sshore where\n")
-			wait("where-inner · " + innerID)
-			wait("Route        " + directRoute)
-			wait(":: approval  " + client)
-			send("exit\n")
-			wait("Exited " + host + ":where-inner")
 		})
 	})
 	scenario("nested exit explains retained roots", func(t *testing.T, ctx context.Context) {

@@ -37,11 +37,12 @@ Starting and exited tasks are omitted.
 `
 
 type resourceView struct {
-	Identity string `json:"identity,omitempty"`
-	ID       string `json:"id"`
-	Host     string `json:"host"`
-	Detail   string `json:"detail"`
-	ReadOnly bool   `json:"read_only,omitempty"`
+	Identity     string `json:"identity,omitempty"`
+	ID           string `json:"id"`
+	Host         string `json:"host"`
+	Detail       string `json:"detail"`
+	PeerHostname string `json:"peer_hostname,omitempty"`
+	ReadOnly     bool   `json:"read_only,omitempty"`
 }
 
 func (r resourceView) kindAndName() (string, string) {
@@ -50,26 +51,28 @@ func (r resourceView) kindAndName() (string, string) {
 }
 
 type shellView struct {
-	Hosted     bool      `json:"hosted,omitempty"`
-	HostInfo   hostInfo  `json:"host_info,omitzero"`
-	SourceHost string    `json:"source_host,omitempty"`
-	Owner      string    `json:"owner,omitempty"`
-	Pinned     bool      `json:"pinned,omitempty"`
-	PinUntil   time.Time `json:"pin_until,omitzero"`
-	DetachedAt time.Time `json:"detached_at,omitzero"`
-	Stopping   bool      `json:"stopping,omitempty"`
+	Hosted      bool      `json:"hosted,omitempty"`
+	HostInfo    hostInfo  `json:"host_info,omitzero"`
+	SourceShell string    `json:"source_shell,omitempty"`
+	SourceHost  string    `json:"source_host,omitempty"`
+	Owner       string    `json:"owner,omitempty"`
+	Pinned      bool      `json:"pinned,omitempty"`
+	PinUntil    time.Time `json:"pin_until,omitzero"`
+	DetachedAt  time.Time `json:"detached_at,omitzero"`
+	Stopping    bool      `json:"stopping,omitempty"`
 
-	Instance    string    `json:"instance,omitempty"`
-	Host        string    `json:"host,omitempty"`
-	Name        string    `json:"name"`
-	State       string    `json:"state"`
-	Observed    bool      `json:"observed,omitempty"`
-	SeenAt      time.Time `json:"seen_at,omitzero"`
-	PID         int       `json:"pid"`
-	Shell       string    `json:"shell,omitempty"`
-	Program     bool      `json:"program,omitempty"`
-	ProgramLine string    `json:"program_line,omitempty"`
-	Directory   string    `json:"directory"`
+	Instance       string    `json:"instance,omitempty"`
+	Host           string    `json:"host,omitempty"`
+	Name           string    `json:"name"`
+	State          string    `json:"state"`
+	ClientAttached bool      `json:"client_attached,omitempty"`
+	Observed       bool      `json:"observed,omitempty"`
+	SeenAt         time.Time `json:"seen_at,omitzero"`
+	PID            int       `json:"pid"`
+	Shell          string    `json:"shell,omitempty"`
+	Program        bool      `json:"program,omitempty"`
+	ProgramLine    string    `json:"program_line,omitempty"`
+	Directory      string    `json:"directory"`
 }
 type peerView struct {
 	Manager string `json:"manager,omitempty"`
@@ -89,7 +92,7 @@ func emptyInventory() inventory {
 	return inventory{Resources: []resourceView{}, Shells: []shellView{}, Peers: []peerView{}, Errors: []string{}}
 }
 func viewRecord(r resourceRecord) resourceView {
-	v := resourceView{Identity: taskKey(r.UID), ID: r.Kind + "/" + r.Name, Host: r.Host, Detail: r.Detail}
+	v := resourceView{Identity: taskKey(r.UID), ID: r.Kind + "/" + r.Name, Host: r.Host, PeerHostname: r.PeerHostname, Detail: r.Detail}
 	if r.Kind == "mount" {
 		v.ReadOnly = r.ReadOnly
 		v.Detail = sshio.FormatEndpoint(r.Host, r.Remote) + " -> " + r.Mountpoint
@@ -115,7 +118,7 @@ func mergeInventory(inv inventory, observed []participatingShell) inventory {
 	}
 	for _, row := range observed {
 		if !live[row.Instance] {
-			inv.Shells = append(inv.Shells, shellView{HostInfo: row.HostInfo, Host: row.Host, Owner: row.Owner, Instance: row.Instance, Name: row.Name, State: row.State, Observed: true, SeenAt: row.ChangedAt, Pinned: row.Pinned, PinUntil: row.PinUntil, PID: row.PID, Shell: row.Shell, Program: row.Program})
+			inv.Shells = append(inv.Shells, shellView{HostInfo: row.HostInfo, Host: row.Host, Owner: row.Owner, SourceShell: row.SourceShell, ClientAttached: row.ClientAttached, Instance: row.Instance, Name: row.Name, State: row.State, Observed: true, SeenAt: row.ChangedAt, Pinned: row.Pinned, PinUntil: row.PinUntil, PID: row.PID, Shell: row.Shell, Program: row.Program})
 		}
 	}
 	slices.SortStableFunc(inv.Resources, func(a, b resourceView) int {

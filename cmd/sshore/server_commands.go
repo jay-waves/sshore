@@ -24,6 +24,8 @@ const remoteServiceCommand = "service"
 const remoteServiceReady = byte(0)
 
 type remoteServiceRequest struct {
+	ReportHost  bool `json:"report_host,omitempty"`
+	onHost      func(hostInfo)
 	Compression string      `json:"compression,omitempty"`
 	Argv        []string    `json:"argv,omitempty"`
 	TaskIDs     []string    `json:"task_ids,omitempty"`
@@ -43,6 +45,7 @@ func startHostService(ctx context.Context, route options, req remoteServiceReque
 
 func remoteService(connection sshio.Options, req remoteServiceRequest) sshio.Options {
 	req.Release = version
+	req.ReportHost = req.onHost != nil
 	connection.OpenCommand = func(ctx context.Context, client *sshio.Client, diagnostic io.Writer) (*sshio.Process, error) {
 		endpoint, err := deploymentEndpointFor(connection, client.Destination())
 		if err != nil {
@@ -182,6 +185,13 @@ func startRemoteService(ctx context.Context, client *sshio.Client, command strin
 	if writeErr != nil {
 		return nil, writeErr
 	}
+	if req.ReportHost {
+		var info hostInfo
+		if err := readControlJSON(process, &info); err != nil {
+			return nil, fmt.Errorf("read remote hostname: %w", err)
+		}
+		req.onHost(info)
+	}
 	return process, nil
 }
 
@@ -228,6 +238,14 @@ func runRemoteService(args []string) error {
 	}
 	if req.Release == "" {
 		return usage("invalid remote service request")
+	}
+	if req.ReportHost {
+		if err := checkPeerVersion(req.Release, "client"); err != nil {
+			return err
+		}
+		if err := writeControlJSON(os.Stdout, hostInfo{Hostname: localHostname()}); err != nil {
+			return err
+		}
 	}
 	if req.Operation != "daemon-admin" {
 		if err := checkDeploymentAdmission(); err != nil {

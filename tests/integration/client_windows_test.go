@@ -197,9 +197,13 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 		wait("sshore on local>", true)
 		send("exit\r")
 	})
+	hostname, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
 	tree := string(windowsRun(t, command("ps")))
 	_, entry, found := strings.Cut(tree, "shell/")
-	if !strings.HasPrefix(tree, "local\n") || !found || !strings.Contains(entry, " (conpty)  T") {
+	if !strings.HasPrefix(tree, hostname+"\n") || !found || !strings.Contains(entry, " (conpty)  T") {
 		t.Fatalf("detached shell is missing from the local tree:\n%s", tree)
 	}
 	code, _, _ := strings.Cut(entry, " ")

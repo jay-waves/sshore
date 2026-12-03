@@ -227,6 +227,7 @@ func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
 }
 
 type options struct {
+	sourceShell      string // Task key of the shell that invoked this SSH client.
 	redirectedPTY    bool
 	hostInfo         hostInfo
 	hold             *clientTransport
@@ -277,6 +278,7 @@ func executeShellCommand(o options) (int, error) {
 		}
 	}
 	if !o.local {
+		o.sourceShell = taskKey(canonicalTaskUID(shellIdentityFromEnvironment()))
 		return runClient(o)
 	}
 	if handled, err := handoffShell(o); handled {

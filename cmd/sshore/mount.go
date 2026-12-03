@@ -152,7 +152,7 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 		c.Approval = &mountfs.Approval{Session: o.Connection.Session, PID: o.ResumePID, ID: o.ApprovalID, Instance: o.Connection.Instance, Path: o.Remote, ReadOnly: o.ReadOnly}
 		c.Open = func(ctx context.Context) (io.ReadWriteCloser, error) {
 			request := approvedResourceRequest(o.Connection.Session, o.ResumePID, o.ApprovalID, operation{Kind: "mount", Path: o.Remote, ReadOnly: o.ReadOnly})
-			return openIndependentResource(ctx, *o.Connection, request, s.auth, destination)
+			return openIndependentResource(ctx, *o.Connection, request, s.auth, destination, s.observePeer)
 		}
 	} else {
 		connection := sshConnectionOptions(options{host: o.Host, ssh: o.SSH})
@@ -161,7 +161,7 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 		connection.Directory = s.directory
 		connection.Confirm, connection.Secret = auth.callbacks()
 		connection = withSSHDiagnostics(connection, os.Stderr, auth)
-		connection = remoteService(connection, remoteServiceRequest{Operation: "mount-agent"})
+		connection = remoteService(connection, remoteServiceRequest{Operation: "mount-agent", onHost: s.observePeer})
 		c.Open = func(ctx context.Context) (io.ReadWriteCloser, error) {
 			var err error
 			process, err = sshio.Start(ctx, connection, os.Stderr)
