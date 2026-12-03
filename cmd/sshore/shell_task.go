@@ -115,7 +115,7 @@ func (s *shellTask) reportTerminalExit(active *tmux.Attachment, exit tmux.Exit) 
 			reason = exit.Err.Error()
 		}
 	}
-	termui.Log(s.registry.log, canonicalTaskCode(s.treeIdentity()), termui.Info, "Shell exited (code %d): %s", exit.Code, cleanText(reason))
+	termui.TaskLog(s.registry.log, "shell", canonicalTaskCode(s.treeIdentity()), termui.Info, "Shell exited (code %d): %s", exit.Code, cleanText(reason))
 	if p := s.frontend(active); p != nil {
 		p.finishExit(message{
 			Type: "exit", Code: exit.Code, Reason: reason,

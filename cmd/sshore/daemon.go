@@ -24,19 +24,6 @@ import (
 	"golang.org/x/term"
 )
 
-func openDaemonLog(dir string) (*os.File, error) {
-	path := filepath.Join(dir, "local.log")
-	log, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if err := sys.EnsurePrivateStatePath(path, false); err != nil {
-		_ = log.Close()
-		return nil, err
-	}
-	return log, nil
-}
-
 func daemonDirectory() (string, error) {
 	dir, err := daemonLocation()
 	if err != nil {
@@ -268,14 +255,11 @@ func runDaemon() (result error) {
 	defer listener.Close()
 	record.Address = listener.Addr().String()
 	record.ManagerPID = os.Getpid()
-	log := os.Stderr // Background launches inherit the account log as stderr.
-	if standalone {
-		log, err = openDaemonLog(filepath.Dir(path))
-		if err != nil {
-			return err
-		}
-		defer log.Close()
+	log, err := openDaemonLog()
+	if err != nil {
+		return err
 	}
+	defer log.Close()
 	tasks := &daemonTasks{log: log, cgroup: group, cgroupErr: cgroupErr}
 	activity := &daemonActivity{tasks: tasks, record: record}
 	if err = writeStateJSON(path, record); err != nil {
@@ -494,12 +478,6 @@ func launchLocalDaemonContext(ctx context.Context, executable ...string) (daemon
 	if err != nil {
 		return empty, err
 	}
-	log, err := openDaemonLog(dir)
-	if err != nil {
-		return empty, err
-	}
-	defer log.Close()
-	cmd.Stderr = log
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return empty, err

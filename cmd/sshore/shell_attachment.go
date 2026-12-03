@@ -123,6 +123,7 @@ func (s *shellTask) attach(c net.Conn, m message) (result error) {
 	}); err != nil {
 		return s.attachRejected(p, err)
 	}
+	termui.TaskLog(s.registry.log, "shell", canonicalTaskCode(s.treeIdentity()), termui.Info, "Attached")
 	s.resumeApproval(p, m)
 	defer func() {
 		detached, err := p.Disconnect()
@@ -181,10 +182,10 @@ func (s *shellTask) attachmentOptions(m message) tmux.AttachOptions {
 
 func (s *shellTask) reportAttachmentLoss(cause, err error) {
 	if cause != nil {
-		termui.Log(s.registry.log, canonicalTaskCode(s.treeIdentity()), termui.Error, "Shell attachment disconnected: %s", cleanText(cause.Error()))
+		termui.TaskLog(s.registry.log, "shell", canonicalTaskCode(s.treeIdentity()), termui.Error, "Shell attachment disconnected: %s", cleanText(cause.Error()))
 	}
 	if err != nil {
-		termui.Log(s.registry.log, canonicalTaskCode(s.treeIdentity()), termui.Error, "Could not release shell input: %s", cleanText(err.Error()))
+		termui.TaskLog(s.registry.log, "shell", canonicalTaskCode(s.treeIdentity()), termui.Error, "Could not release shell input: %s", cleanText(err.Error()))
 	}
 }
 
@@ -201,6 +202,7 @@ func (s *shellTask) detachAttachment(p *attachment, request message) (bool, erro
 	if err != nil {
 		s.reportAttachmentLoss(nil, err)
 	} else if detached.Released {
+		termui.TaskLog(s.registry.log, "shell", canonicalTaskCode(s.treeIdentity()), termui.Info, "Detached")
 		err = p.finishDetach(message{Type: "detached", Name: s.Name, Pinned: detached.Pinned, PinUntil: detached.PinUntil})
 	}
 	return true, err

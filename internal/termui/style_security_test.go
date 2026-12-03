@@ -18,6 +18,20 @@ func TestLogPrefix(t *testing.T) {
 	}
 }
 
+func TestTaskLogPrefixAndRelay(t *testing.T) {
+	var out bytes.Buffer
+	TaskLog(&out, "shell", "47365f", Info, "Detached")
+	line := out.String()
+	if !strings.HasSuffix(line, "] [info] [shell] [47365f] Detached\n") {
+		t.Fatalf("unexpected task log: %q", line)
+	}
+	out.Reset()
+	Log(&out, "", Info, "%s", line)
+	if out.String() != line {
+		t.Fatalf("relaying a formatted line changed it: %q", out.String())
+	}
+}
+
 func TestConsoleStyleFiltering(t *testing.T) {
 	const input = "\x1b[1;36mheader\x1b[m \x1b[2J \x1b]0;title\a"
 	plain := cleanConsoleLine(input, false)

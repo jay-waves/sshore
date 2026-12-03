@@ -152,6 +152,9 @@ func (e deploymentEndpoint) openService(ctx context.Context, client *sshio.Clien
 		pending.forward(diagnostic)
 		return nil, launchErr
 	}
+	if uploaded {
+		auditClient(termui.Info, "Deployed remote service %s", version)
+	}
 	if install {
 		if err := e.remember(resolved, id, review); err != nil {
 			return nil, err

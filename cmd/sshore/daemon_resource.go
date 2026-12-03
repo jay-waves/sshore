@@ -21,7 +21,7 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 	enc := jsontext.NewEncoder(c)
 	defer func() {
 		if result != nil {
-			termui.Log(tasks.log, canonicalTaskCode(taskKey(request.Resource.UID)), termui.Error, "%s", result)
+			termui.TaskLog(tasks.log, request.Resource.kind(), canonicalTaskCode(taskKey(request.Resource.UID)), termui.Error, "%s", result)
 			_ = json.MarshalEncode(enc, resourceStartup{Error: result.Error()})
 		}
 	}()
@@ -50,7 +50,7 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 		forward.Name = task.taskName()
 		config.Forward = &forward
 	}
-	log := termui.NewLogWriter(tasks.log, canonicalTaskCode(taskKey(config.UID)), termui.Error)
+	log := termui.NewLogWriter(tasks.log, config.kind(), canonicalTaskCode(taskKey(config.UID)), termui.Error)
 	defer log.Flush()
 	return tasks.superviseResourceWorker(ctx, config, enc, c, log, request, task)
 }
@@ -104,6 +104,7 @@ func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, enc *json
 	task.mu.Unlock()
 	task.stopMu.Unlock()
 
+	termui.TaskLog(s.log, record.Kind, canonicalTaskCode(taskKey(record.UID)), termui.Info, "Started")
 	// The daemon owns the committed task even if the initiator loses its reply.
 	_ = json.MarshalEncode(enc, resourceCommitReply{Started: true})
 	_ = c.Close()

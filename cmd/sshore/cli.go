@@ -61,7 +61,7 @@ func run(args []string) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	return spec.run(parsed)
+	return auditCommand(command, func() (int, error) { return spec.run(parsed) })
 }
 
 type usageError struct{ message string }

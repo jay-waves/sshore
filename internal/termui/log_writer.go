@@ -8,14 +8,14 @@ import (
 
 // LogWriter turns diagnostic output into individually identifiable log lines.
 type LogWriter struct {
-	mu          sync.Mutex
-	out         io.Writer
-	id, pending string
-	level       Color
+	mu                sync.Mutex
+	out               io.Writer
+	kind, id, pending string
+	level             Color
 }
 
-func NewLogWriter(out io.Writer, id string, level Color) *LogWriter {
-	return &LogWriter{out: out, id: id, level: level}
+func NewLogWriter(out io.Writer, kind, id string, level Color) *LogWriter {
+	return &LogWriter{out: out, kind: kind, id: id, level: level}
 }
 
 func (s *LogWriter) Write(p []byte) (int, error) {
@@ -27,7 +27,7 @@ func (s *LogWriter) Write(p []byte) (int, error) {
 		if !ok {
 			break
 		}
-		Log(s.out, s.id, s.level, "%s", strings.TrimSuffix(line, "\r"))
+		TaskLog(s.out, s.kind, s.id, s.level, "%s", strings.TrimSuffix(line, "\r"))
 		s.pending = rest
 	}
 	return len(p), nil
@@ -37,7 +37,7 @@ func (s *LogWriter) Flush() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.pending != "" {
-		Log(s.out, s.id, s.level, "%s", s.pending)
+		TaskLog(s.out, s.kind, s.id, s.level, "%s", s.pending)
 		s.pending = ""
 	}
 }

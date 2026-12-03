@@ -268,7 +268,7 @@ func (s *resourceService) retryForward(ctx context.Context, retries int, attempt
 	for retry := 0; ; retry++ {
 		if retry != 0 {
 			delay := time.Second * time.Duration(1<<min(retry-1, 5))
-			termui.Log(s.logWriter(), canonicalTaskCode(taskKey(s.record.UID)), termui.Info,
+			termui.TaskLog(s.logWriter(), "forward", canonicalTaskCode(taskKey(s.record.UID)), termui.Info,
 				"Forward disconnected; active flows lost. Retry %d/%d in %s.", retry, retries, delay)
 			timer := time.NewTimer(delay)
 			select {
@@ -361,7 +361,7 @@ func runForwardAttempt(parent context.Context, f forwardConfig, s *resourceServi
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
 	var diagnostics diagnosticsTail
-	log := termui.NewLogWriter(s.logWriter(), canonicalTaskCode(taskKey(s.record.UID)), termui.Error)
+	log := termui.NewLogWriter(s.logWriter(), "forward", canonicalTaskCode(taskKey(s.record.UID)), termui.Error)
 	defer log.Flush()
 	connection, err := startForwardConnection(ctx, f, s, initial, io.MultiWriter(log, &diagnostics))
 	if err != nil {

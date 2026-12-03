@@ -74,11 +74,11 @@ func (s *shellTask) reportScopeEnd(level termui.Color, reason string, stopping b
 	if stopping {
 		outcome = "Stopping unpinned shell."
 	}
-	termui.Log(s.registry.log, canonicalTaskCode(s.treeIdentity()), level, "%s. %s", reason, outcome)
+	termui.TaskLog(s.registry.log, "shell", canonicalTaskCode(s.treeIdentity()), level, "%s. %s", reason, outcome)
 }
 
 func (s *shellTask) reportReapFailure(err error) {
-	termui.Log(s.registry.log, canonicalTaskCode(s.treeIdentity()), termui.Error, "Could not stop unpinned shell: %s", cleanText(err.Error()))
+	termui.TaskLog(s.registry.log, "shell", canonicalTaskCode(s.treeIdentity()), termui.Error, "Could not stop unpinned shell: %s", cleanText(err.Error()))
 }
 
 func (s *shellTask) retainedChildren() []retainedShell {

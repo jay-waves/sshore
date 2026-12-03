@@ -92,6 +92,12 @@ func reviewLocalOperations(ctx context.Context, request requestRecord) error {
 			termui.WriteConsoleBody(os.Stdout, approvalDescription(request))
 			var err error
 			selection, err = selectApprovedOperation(input, request)
+			decision := "not granted"
+			if err == nil {
+				decision = "granted"
+			}
+			auditClient(termui.Info, "Local %s approval %s (shell %s)", request.Operations[0].Kind,
+				decision, canonicalTaskCode(taskKey(request.Connection.Instance)))
 			return err
 		})
 		if err != nil {

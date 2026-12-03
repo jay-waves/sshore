@@ -1076,6 +1076,36 @@ exit 23`
 			wait("No shell attached.")
 			send("exit\r")
 		})
+		account, err := user.Current()
+		if err != nil {
+			t.Fatal(err)
+		}
+		logDir := filepath.Join(account.HomeDir, ".sshore", "logs")
+		assertLog := func(log string, entries ...string) {
+			t.Helper()
+			for _, entry := range entries {
+				if !strings.Contains(log, entry) {
+					t.Fatalf("missing log entry %q:\n%s", entry, log)
+				}
+			}
+		}
+		readLog := func(name string) string {
+			t.Helper()
+			data, err := os.ReadFile(filepath.Join(logDir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(data)
+		}
+		audit := readLog("client.log")
+		assertLog(audit, "[audit] Local mount approval not granted", "[audit] Local mount approval granted")
+		if strings.Contains(audit, point) {
+			t.Fatal("audit log recorded the approved mount path")
+		}
+		assertLog(readLog("daemon.log"), "[mount] [", "[forward] [")
+		remoteLog := run(t, ctx, "go", host, "--", "sh", "-c", `cat "$HOME"/.sshore/logs/daemon-*-0.0.0.log`)
+		assertLog(remoteLog, "[shell] [", "Attached")
+
 		// End the requesting shell as well as its frontend before exercising fresh I/O.
 		// It may already have ended with the parent.
 		cleanup()
@@ -1115,6 +1145,18 @@ exit 23`
 		requireFile(t, filepath.Join(point, "after-exit"), "independent")
 		// A new SSH login can use the mounted directory after the approving session has gone.
 		local(t, ctx, "go", point+":", "--", "sh", "-c", `test "$PWD" = "$HOME/approval-lifecycle" && test -f after-exit`)
+		clientLog := filepath.Join(logDir, "client.log")
+		if err := os.Truncate(clientLog, 1024*1024); err != nil {
+			t.Fatal(err)
+		}
+		local(t, ctx, "cp", ":"+filepath.Join(point, "after-exit"), ":"+filepath.Join(t.TempDir(), "copy"))
+		assertLog(readLog("client.log"), "[audit] copy started", "[audit] copy finished")
+		backups, err := filepath.Glob(filepath.Join(logDir, "client-*.log"))
+		if err != nil || len(backups) != 1 {
+			t.Fatalf("expected one rotated client log, got %v (%v)", backups, err)
+		}
+		assertLog(readLog(filepath.Base(backups[0])), "[audit] Local mount approval granted")
+
 	})
 
 	scenario("forward credential prompt stays in local approval screen", func(t *testing.T, ctx context.Context) {

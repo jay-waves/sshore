@@ -105,3 +105,16 @@ before exit confirmation leaves the remote state unknown.
 A nested session returns control to its parent. When the local daemon shuts
 down, attached clients return to the invoking terminal. After approving or
 canceling a local resource request, the client resumes the requesting shell.
+
+## Logs
+
+Look in `~/.sshore/logs/` on the machine where the command ran. On Windows, use
+`$env:USERPROFILE\.sshore\logs\`. The client writes command outcomes and approval
+decisions to `client.log`. The local daemon writes to `daemon.log`, and a deployed
+daemon writes to `daemon-<client-id>-<version>.log` under the remote account's
+logs directory. Task entries include a type and short ID, such as `[shell] [47365f]`.
+
+Audit entries stay in the file. Prompts, progress and errors still appear in the
+terminal. Audit records omit command arguments, paths, terminal data and credentials.
+Logs are private to the account. Lumberjack rotates logs at 1 MiB and keeps one timestamped backup per
+log. It removes backups older than seven days during rotation.

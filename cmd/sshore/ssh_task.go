@@ -49,6 +49,7 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	pipes, err := transportio.Start(lifetime, connection, diagnostics)
 	if err != nil {
 		cancel()
+		auditClient(termui.Error, "SSH shell service setup failed")
 		return nil, err
 	}
 	closeSSH := func() { cancel(); _ = pipes.CloseAndWait() }
