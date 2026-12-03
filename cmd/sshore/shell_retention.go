@@ -4,10 +4,8 @@ import (
 	"cmp"
 	"fmt"
 	"io"
-
 	"net"
 	"slices"
-	"time"
 
 	"github.com/jay-waves/sshore/internal/termui"
 )
@@ -83,15 +81,10 @@ func (s *shellTask) reportReapFailure(err error) {
 	termui.Log(s.registry.log, canonicalTaskCode(s.treeIdentity()), termui.Error, "Could not stop unpinned shell: %s", cleanText(err.Error()))
 }
 
-// The owner lease is still live while the exit frame is being assembled.
 func (s *shellTask) retainedChildren() []retainedShell {
 	var retained []retainedShell
-	now := time.Now()
-	for _, child := range s.registry.sessions.Children(s.session) {
-		view := child.Snapshot()
-		if view.ParentID == s.record.UID && view.State != taskExited && !view.Stopping && view.Pinned && (view.PinUntil.IsZero() || now.Before(view.PinUntil)) {
-			retained = append(retained, retainedShell{Instance: view.ID, Name: view.Name, PinUntil: view.PinUntil})
-		}
+	for _, child := range s.session.RetainedChildren() {
+		retained = append(retained, retainedShell{Instance: child.ID, Name: child.Name, PinUntil: child.PinUntil})
 	}
 
 	slices.SortFunc(retained, func(a, b retainedShell) int {

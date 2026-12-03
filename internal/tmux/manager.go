@@ -59,7 +59,7 @@ func (m *Manager) Lookup(id string) *Session {
 	return m.sessions[id]
 }
 
-func (m *Manager) Children(parent *Session) []*Session {
+func (m *Manager) children(parent *Session) []*Session {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var children []*Session

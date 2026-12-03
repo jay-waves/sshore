@@ -2,9 +2,32 @@ package tmux
 
 import (
 	"errors"
-
 	"time"
 )
+
+type RetainedChild struct {
+	ID, Name string
+	PinUntil time.Time
+}
+
+// RetainedChildren lists live, pinned direct children. The Exit callback can
+// read this list before the children become independent roots.
+func (t *Session) RetainedChildren() []RetainedChild {
+	var retained []RetainedChild
+	now := time.Now()
+	for _, child := range t.manager.children(t) {
+		child.guard.Lock()
+		if child.node.Parent() == t.node && !child.exited() && !child.stoppingLocked() && child.pinnedAt(now) {
+			retained = append(retained, RetainedChild{ID: child.node.id, Name: child.name, PinUntil: *child.pinUntil})
+		}
+		child.guard.Unlock()
+	}
+	return retained
+}
+
+func (t *Session) pinnedAt(now time.Time) bool {
+	return t.pinUntil != nil && (t.pinUntil.IsZero() || now.Before(*t.pinUntil))
+}
 
 func (t *Session) pinStateLocked() (bool, time.Time) {
 	if t.pinUntil == nil {
@@ -58,7 +81,7 @@ func (t *Session) unretained(now time.Time) bool {
 		t.scopeLost = true
 	}
 	if t.pinUntil != nil {
-		if t.pinUntil.IsZero() || now.Before(*t.pinUntil) || t.scopeLost && t.active != nil {
+		if t.pinnedAt(now) || t.scopeLost && t.active != nil {
 			return false
 		}
 		t.pinUntil = nil

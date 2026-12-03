@@ -121,7 +121,18 @@ func TestTmuxSession(t *testing.T) {
 	program := `value=child; while IFS= read -r request; do ` + report + `; done`
 	first := attach(child, root.key, tmux.Startup{Argv: []string{"/bin/sh", "-c", program}}, false)
 	expectState(first, "report", "child", first.state.PID)
+	if retained := parent.RetainedChildren(); len(retained) != 0 {
+		t.Fatalf("unpinned child listed for retention: %v", retained)
+	}
+	_, until, err := child.RequestDetach(time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
 	disconnect(first)
+	want := tmux.RetainedChild{ID: "child", Name: "child", PinUntil: until}
+	if got := parent.RetainedChildren(); len(got) != 1 || got[0] != want {
+		t.Fatalf("retained children after timed detach = %v, want [%v]", got, want)
+	}
 
 	resumed := attach(child, root.key, tmux.Startup{}, true)
 	expectState(resumed, "report", "child", first.state.PID)

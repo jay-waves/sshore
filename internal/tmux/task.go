@@ -107,14 +107,14 @@ func (t *Session) stateLocked() string {
 }
 
 type Snapshot struct {
-	ID, Name                            string
-	OwnerID, ParentID, State, Directory string
-	PID                                 int
-	Process                             ProcessInfo
-	Active                              *Attachment
-	Pinned, Stopping                    bool
-	Attaching                           bool
-	PinUntil, DetachedAt                time.Time
+	ID, Name                  string
+	OwnerID, State, Directory string
+	PID                       int
+	Process                   ProcessInfo
+	Active                    *Attachment
+	Pinned, Stopping          bool
+	Attaching                 bool
+	PinUntil, DetachedAt      time.Time
 }
 
 // Snapshot is a consistent view of a live session for publication or display.
@@ -126,11 +126,7 @@ func (t *Session) Snapshot() Snapshot {
 
 func (t *Session) snapshotLocked() Snapshot {
 	pinned, until := t.pinStateLocked()
-	var parentID string
-	if parent := t.node.Parent(); parent != nil {
-		parentID = parent.id
-	}
-	return Snapshot{ID: t.node.id, Name: t.name, OwnerID: t.ownerIDLocked(), ParentID: parentID, State: t.stateLocked(), Directory: cmp.Or(t.directory, t.config.Directory),
+	return Snapshot{ID: t.node.id, Name: t.name, OwnerID: t.ownerIDLocked(), State: t.stateLocked(), Directory: cmp.Or(t.directory, t.config.Directory),
 		PID: t.pidLocked(), Process: t.process, Active: t.active, Pinned: pinned, PinUntil: until,
 		DetachedAt: t.detached, Attaching: t.pending != nil, Stopping: t.stoppingLocked()}
 }
