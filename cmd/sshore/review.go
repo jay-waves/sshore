@@ -46,13 +46,14 @@ type approvedOperation struct {
 func selectApprovedOperation(input *termui.Input, request requestRecord) (approvedOperation, error) {
 	var selected approvedOperation
 	var err error
-	if request.Operations[0].Kind != "forward" || len(request.Operations) > 1 {
+	kind := request.Operations[0].Kind
+	if kind != "mount" && (kind != "forward" || len(request.Operations) > 1) {
 		line, err := input.ReadPrefilled("Approve this request? [y/N] ", false, "")
 		if err != nil || !termui.ConfirmYes(line) {
 			return selected, errors.New("approval cancelled")
 		}
 	}
-	switch request.Operations[0].Kind {
+	switch kind {
 	case "mount", "forward":
 		for _, op := range request.Operations {
 			config, err := selectApprovedResource(input, &request, op)

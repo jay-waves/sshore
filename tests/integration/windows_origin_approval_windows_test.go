@@ -79,8 +79,8 @@ func testWindowsOriginApproval(t *testing.T, host string, command func(...string
 		wait("CI_UPLOADED=first")
 
 		send("sshore mount :ci-origin-first :: --read-only\r")
-		wait("Approve this request? [y/N]", true)
-		send("\r")
+		wait("Mountpoint (Enter to approve", true)
+		send("\x03")
 		wait("approval cancelled")
 		wait("C:\\Users\\sshore-fixture>", true)
 

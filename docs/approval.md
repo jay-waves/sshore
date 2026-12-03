@@ -9,9 +9,9 @@ local prompt. Verify the context before entering credentials or granting access.
 
 ## What the local user approves
 
-The client leaves the remote attachment and presents the request locally. Copy and mount
-require confirmation and local endpoint selection. For a single forward, submitting the
-local port approves the mapping. A batch requires confirmation of the listed mappings.
+The client leaves the remote attachment and presents the request locally. Copy requires confirmation and local
+endpoint selection. Submitting the mountpoint approves a mount. An empty mountpoint requests
+automatic assignment. For a single forward, submitting the local port approves the mapping. A batch requires confirmation of the listed mappings.
 Cancellation, EOF or lack of an interactive terminal rejects the request. The requesting command
 waits. Copy succeeds after transfer, mount and forward after startup. A refusal or failure gives
 the remote command a nonzero exit status.

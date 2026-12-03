@@ -55,7 +55,7 @@ func validateMountConfig(o ftpOptions) error {
 }
 
 func readMountApprovalPath(input reviewPromptReader, hint string) (string, error) {
-	return readReviewPath(input, "Mountpoint (Enter on a blank line to auto-assign): ", hint, true, mountfs.ResolveMountpoint)
+	return readReviewPath(input, "Mountpoint (Enter to approve, blank for auto-assign, Ctrl-C to cancel): ", hint, true, mountfs.ResolveMountpoint)
 }
 
 var mountHistoryBucket = []byte("mount-visits")
