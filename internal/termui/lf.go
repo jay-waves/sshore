@@ -263,7 +263,7 @@ func runLF(ctx context.Context, options LFOptions, terminal pickerTerminal) (str
 						current, index = parent, 0
 						refresh()
 					}
-				case 'l', keyRight, '\n':
+				case 'l', keyRight:
 					if entry.Name == "" {
 						continue
 					}
@@ -358,7 +358,7 @@ func (s *lfScreen) draw(out io.Writer, options LFOptions, dir string, panes [3]l
 	if options.LocalFiles && options.archive == nil {
 		hint += "  e Edit"
 	}
-	hint += "  ↵ Enter  / Search  r Refresh"
+	hint += "  hjkl Navigate  / Search  r Refresh"
 	if options.browse.sortTime {
 		hint += "  s Sort(time)"
 	} else {

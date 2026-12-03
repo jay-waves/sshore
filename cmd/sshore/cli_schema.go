@@ -865,14 +865,14 @@ With a host, start in that host's home. Tab switches machines.
 In an attached SSH shell, Tab switches to the client's browser after approval.
 
 Keys
-  Enter           Open a directory or archive
+  hjkl            Navigate (l opens a directory or archive)
   /               Search file names in the current directory
   r, s            Refresh or change sort order
   e, i, o         Edit, page or open files on the machine running the browser
   q               Print the selected machine's absolute path to stdout
   Ctrl+C          Cancel
 
-Use arrows or hjkl to navigate. From inside an archive, q returns the directory
+From inside an archive, q returns the directory
 containing it. Use cd when the path is on the same machine as your shell.
 ` + sshOptions,
 			examples: `Browse an SSH host

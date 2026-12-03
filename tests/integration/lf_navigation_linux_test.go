@@ -36,7 +36,10 @@ func TestLFCompactsDirectoriesAndReturnsTheAbsolutePath(t *testing.T) {
 		wait("\x1b[7m./", true)
 		send("/src\r")
 		wait("\x1b[7msrc/main/java/ ", true)
-		send("l")
+		// Enter in the browser leaves the selection in place. Move to its sibling and back.
+		send("\rj")
+		wait("\x1b[7mtarget/ ", true)
+		send("kl")
 		wait("\x1b[2;1H"+leaf+"\x1b[K", true)
 		send("q")
 	})
