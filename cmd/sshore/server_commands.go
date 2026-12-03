@@ -36,16 +36,17 @@ type remoteServiceHello struct {
 
 type remoteServiceRequest struct {
 	onHost      func(hostInfo)
-	Compression string      `json:"compression,omitempty"`
-	Argv        []string    `json:"argv,omitempty"`
-	TaskIDs     []string    `json:"task_ids,omitempty"`
-	Forward     *ports.Rule `json:"forward,omitempty"`
-	Release     string      `json:"release"`
-	Operation   string      `json:"operation"`
-	Mode        string      `json:"mode,omitempty"`
-	Name        string      `json:"name,omitempty"`
-	Directory   string      `json:"directory,omitempty"`
-	Instance    string      `json:"instance,omitempty"`
+	Compression string              `json:"compression,omitempty"`
+	Argv        []string            `json:"argv,omitempty"`
+	TaskIDs     []string            `json:"task_ids,omitempty"`
+	Mount       *mountExportRequest `json:"mount,omitempty"`
+	Forward     *ports.Rule         `json:"forward,omitempty"`
+	Release     string              `json:"release"`
+	Operation   string              `json:"operation"`
+	Mode        string              `json:"mode,omitempty"`
+	Name        string              `json:"name,omitempty"`
+	Directory   string              `json:"directory,omitempty"`
+	Instance    string              `json:"instance,omitempty"`
 }
 
 func startHostService(ctx context.Context, route options, req remoteServiceRequest) (*sshio.Process, error) {

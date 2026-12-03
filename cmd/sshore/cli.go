@@ -550,19 +550,25 @@ func parseFTPOptions(parsed cliArguments) (ftpOptions, error) {
 	if err != nil {
 		return ftpOptions{}, err
 	}
-	if host == "" || host == originHostKey || targetHost != "" {
-		return ftpOptions{}, usage("use mount HOST:SOURCE :[MOUNTPOINT]")
-	}
-	if remote == "" {
-		remote = "~"
+	var localSource string
+	switch {
+	case host != "" && host != originHostKey && targetHost == "":
+		remote = cmp.Or(remote, "~")
+	case host == "" && targetHost != "" && targetHost != originHostKey:
+		host, localSource, remote = targetHost, cmp.Or(remote, "."), "/"
+	default:
+		return ftpOptions{}, usage("use mount HOST:SOURCE :[MOUNTPOINT] or mount LOCAL HOST:[MOUNTPOINT]")
 	}
 	o := ftpOptions{
-		Host: host, Remote: remote, Mountpoint: mountpoint,
+		Host: host, Remote: remote, Mountpoint: mountpoint, LocalSource: localSource,
 		SSH:      parsed.ssh,
-		ReadOnly: parsed.has("--read-only"), Stats: parsed.has("--stats"),
+		ReadOnly: parsed.has("--read-only"), Stats: parsed.has("--stats"), LiveOn: parsed.has("--live-on"),
 		IOTimeoutNanos: parsed.duration("--io-timeout", defaultMountIOTimeout).Nanoseconds(), StartupTimeoutNanos: parsed.duration("--startup-timeout", 0).Nanoseconds(),
 	}
-	if strings.ContainsRune(o.Remote, 0) || strings.ContainsRune(o.Mountpoint, 0) {
+	if o.LiveOn && o.LocalSource != "" {
+		return ftpOptions{}, usage("--live-on requires a mountpoint on the client")
+	}
+	if strings.ContainsRune(o.Remote, 0) || strings.ContainsRune(o.Mountpoint, 0) || strings.ContainsRune(o.LocalSource, 0) {
 		return o, usage("invalid mount path")
 	}
 	return o, nil

@@ -2,7 +2,12 @@
 
 ## Path selection and startup
 
-- `HOST:` uses the remote home and `:` allocates a local mountpoint.
+- In a mount source, `HOST:` selects the remote home. An empty mountpoint
+  path selects an automatic location on the receiving machine.
+- A local source and an SSH destination mount the local directory on the
+  SSH host. The initiating account owns the task and serves the selected
+  directory over the outbound SSH connection. Stop the task on the initiating
+  machine. The receiving machine needs the native filesystem driver.
 - Windows drive-letter mounts use the last component of the resolved remote directory.
   For example, `/srv/projects/work` mounts as `\\sshore\work`. Share names use lowercase.
   Concurrent mounts with the same name use the first free name from `work`, `work-2`,
@@ -21,6 +26,11 @@
 - Use `sshore kill TASK` to unmount. A busy unmount can be retried after files are
   closed. If the worker stops responding during shutdown, the daemon terminates
   that worker.
+- With experimental `--live-on`, a direct mount on the client connects immediately.
+  SSH disconnect and `sshore kill TASK` leave the native directory or drive letter
+  mounted. A later filesystem request reconnects without interactive prompts.
+  Open files belong to the connection that opened them. Reopen a file after
+  disconnect. The entry lasts until unmount or account daemon shutdown.
 - For an approved mount, the authorized directory becomes the navigation root and the host
   enforces the requested read-only mode. The mount can outlive the shell that requested it.
   Remote symlinks resolve with the SSH account’s

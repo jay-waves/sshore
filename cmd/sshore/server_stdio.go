@@ -34,6 +34,8 @@ func serveRemoteRequest(req remoteServiceRequest) error {
 		return serveRemoteShell(req.Mode, req.Name, req.Instance, req.Directory)
 	case "cp-agent", "mounted-copy", listFiles:
 		return serveRemoteFiles(req.Operation, req.Compression, req.Directory)
+	case "mount-export":
+		return serveMountExport(req.Mount)
 	case "mount-agent":
 		account, _ := localMachineIdentity()
 		return mountfs.Serve(agentStdio(), version, account, remoteFileHome(), nil, beginIncomingMountTask)

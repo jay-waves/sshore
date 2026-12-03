@@ -21,7 +21,7 @@ func ftpWindowsMetadataOpen(opts, access uint32) bool {
 }
 
 func (f *ftpWindowsFS) OpenFileEx(name string, flags int, mode os.FileMode, opts, access uint32) (gofs.File, error) {
-	if !ftpWindowsMetadataOpen(opts, access) {
+	if f.backend.live != nil || !ftpWindowsMetadataOpen(opts, access) {
 		return f.OpenFile(name, flags, mode)
 	}
 	name, err := ftpWindowsPath(name)

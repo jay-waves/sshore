@@ -814,14 +814,15 @@ Ask the attached client to receive a file
 		},
 		"mount": {
 			run: runMount, group: groupSSH, summary: "Mount a remote directory", aliases: []string{"mnt"},
-			ssh: true, min: 2, max: 2, flags: strings.Fields("--read-only --io-timeout --startup-timeout --stats"),
-			help: `Usage: sshore mount HOST:SOURCE MOUNTPOINT [options] [SSH options]
+			ssh: true, min: 2, max: 2, flags: strings.Fields("--read-only --io-timeout --startup-timeout --stats --live-on"),
+			help: `Usage: sshore mount HOST:SOURCE :[MOUNTPOINT] [options] [SSH options]
+       sshore mount LOCAL HOST:[MOUNTPOINT] [options] [SSH options]
        sshore mount :[DIRECTORY] ::[MOUNTPOINT] [--read-only]
 
 Mount a directory in the background. Use sshore kill ID to unmount.
 HOST: and HOST:~ select the remote home. Use HOST:E:/project for a Windows drive.
-Pass : as the mountpoint to use ~/mnt/NAME on Linux or macOS, or a free drive
-letter on Windows. A custom mountpoint must be an existing empty directory on
+Omit the path after the mountpoint colon to use ~/mnt/NAME on Linux or macOS,
+or a free drive letter on Windows. A custom mountpoint must be an existing empty directory on
 Linux or macOS, or a free drive letter or nonexistent directory on Windows.
 
 Needs FUSE on Linux, WinFsp on Windows, or macFUSE with its kernel extension
@@ -832,8 +833,10 @@ Options
   --io-timeout DURATION        SFTP queue, request and handshake limit (default 60s)
   --startup-timeout DURATION   Startup limit, including authentication (default 0s)
   --stats                      Report request and cache statistics
+  --live-on                    Keep the client mountpoint and reconnect on access (experimental)
 
 Use 0s to disable a time limit. An in-flight SFTP timeout closes the connection.
+With --live-on, kill disconnects the mount. A later access reconnects without prompts.
 From an attached shell, :: asks the client to approve and pick the mountpoint.
 ` + sshOptions,
 			examples: `Mount the remote home at an automatic mountpoint
@@ -841,6 +844,9 @@ From an attached shell, :: asks the client to approve and pick the mountpoint.
 
 Mount a directory read-only
   sshore mount work:/srv/project : --read-only
+
+Mount the current directory on the SSH host
+  sshore mount . work:
 
 Request a mount on the attached client
   sshore mount :/srv/project :: --read-only

@@ -14,6 +14,7 @@ import (
 	"github.com/jay-waves/sshore/internal/files/mountfs"
 	"github.com/jay-waves/sshore/internal/release"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
+	"github.com/jay-waves/sshore/internal/sys"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -26,8 +27,9 @@ type ftpOptions struct {
 	Connection                          *recentConnection
 	IOTimeoutNanos, StartupTimeoutNanos int64
 	Host, Remote, Mountpoint            string
+	LocalSource                         string
 	SSH                                 []string
-	ReadOnly, Stats                     bool
+	ReadOnly, Stats, LiveOn             bool
 	Name                                string
 }
 
@@ -40,6 +42,9 @@ func validateMountConfig(o ftpOptions) error {
 	}
 	if o.IOTimeoutNanos < 0 || o.StartupTimeoutNanos < 0 {
 		return fmt.Errorf("invalid mount timeout")
+	}
+	if o.LiveOn && (o.LocalSource != "" || o.Connection != nil) {
+		return fmt.Errorf("--live-on requires a direct mount on the client")
 	}
 	if o.Connection != nil || o.ApprovalID != "" || o.ResumePID != 0 {
 		if o.Connection == nil || !validTaskUID(o.Connection.Instance) || o.ResumePID <= 0 || !validRequestID(o.ApprovalID) || o.Connection.Host != o.Host {
@@ -112,7 +117,24 @@ func mountVisitHistory(account, root string, delta mountfs.VisitHistory) mountfs
 }
 
 func executeMount(o ftpOptions) (int, error) {
-	if err := mountfs.CheckPlatform(); err != nil {
+	if o.LocalSource != "" {
+		source, err := sys.ExpandHome(o.LocalSource)
+		if err != nil {
+			return 1, err
+		}
+		source, err = sys.Abs(source)
+		if err != nil {
+			return 1, err
+		}
+		info, err := os.Stat(source)
+		if err != nil {
+			return 1, err
+		}
+		if !info.IsDir() {
+			return 1, fmt.Errorf("mount source must be a directory")
+		}
+		o.LocalSource = source
+	} else if err := mountfs.CheckPlatform(); err != nil {
 		return 1, err
 	}
 	if err := startResources(context.Background(), []resourceConfig{{Mount: &o}}, reportResourceStartup); err != nil {
@@ -127,7 +149,7 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 	}
 	c := mountfs.Config{
 		Remote: o.Remote, Mountpoint: o.Mountpoint, Version: version, Name: o.Name,
-		ReadOnly: o.ReadOnly, StartupTimeout: time.Duration(o.StartupTimeoutNanos), IOTimeout: time.Duration(o.IOTimeoutNanos),
+		ReadOnly: o.ReadOnly, LiveOn: o.LiveOn, StartupTimeout: time.Duration(o.StartupTimeoutNanos), IOTimeout: time.Duration(o.IOTimeoutNanos),
 		History: mountVisitHistory,
 		NotificationsUnavailable: func() {
 			fmt.Fprintln(os.Stderr, "File notifications unavailable; using short-lived metadata caches.")
@@ -142,12 +164,6 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 		}
 	}
 	c.PeerMetadata, _ = json.Marshal(s.peerTask("export " + s.record.Remote))
-	var process *sshio.Process
-	defer func() {
-		if process != nil {
-			_ = process.CloseAndWait()
-		}
-	}()
 	if o.Connection != nil {
 		c.Approval = &mountfs.Approval{Session: o.Connection.Session, PID: o.ResumePID, ID: o.ApprovalID, Instance: o.Connection.Instance, Path: o.Remote, ReadOnly: o.ReadOnly}
 		c.Open = func(ctx context.Context) (io.ReadWriteCloser, error) {
@@ -161,18 +177,31 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 		connection.Directory = s.directory
 		connection.Confirm, connection.Secret = auth.callbacks()
 		connection = withSSHDiagnostics(connection, os.Stderr, auth)
-		connection = remoteService(connection, remoteServiceRequest{Operation: "mount-agent", onHost: s.observePeer})
 		c.Open = func(ctx context.Context) (io.ReadWriteCloser, error) {
-			var err error
-			process, err = sshio.Start(ctx, connection, os.Stderr)
-			if err == nil {
+			req := remoteServiceRequest{Operation: "mount-agent", onHost: s.observePeer}
+			route := connection
+			first := destination.Host == ""
+			if !first {
+				req.onHost = nil
+				route.Confirm, route.Secret = nil, nil
+				route.ExpectedDestination = destination
+			}
+			process, err := sshio.Start(ctx, remoteService(route, req), os.Stderr)
+			if err != nil {
+				return nil, err
+			}
+			if first {
 				*destination = process.Destination()
 			}
-			return process, err
+			return mountSSHStream{Process: process}, nil
 		}
 	}
 	return mountfs.Run(ctx, c, lifecycle)
 }
+
+type mountSSHStream struct{ *sshio.Process }
+
+func (s mountSSHStream) Close() error { return s.CloseAndWait() }
 
 func runMountWorker(parent context.Context, config resourceConfig, read func(any) error, enc *jsontext.Encoder, publish func(resourceStartup) error) error {
 	o := *config.Mount
@@ -185,16 +214,25 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 	s := &resourceService{record: config.record(), auth: config.Auth}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	unmount := make(chan func(error))
+	unmount, suspend := make(chan func(error)), make(chan func(error))
 	go func() {
 		defer cancel()
 		for {
 			var action string
-			if err := read(&action); err != nil || action != "kill" {
+			if err := read(&action); err != nil {
+				return
+			}
+			var requests chan func(error)
+			switch {
+			case action == "kill":
+				requests = unmount
+			case action == "suspend" && o.LiveOn:
+				requests = suspend
+			default:
 				return
 			}
 			select {
-			case unmount <- func(err error) {
+			case requests <- func(err error) {
 				var reply resourceReply
 				if err != nil {
 					reply.Error = err.Error()
@@ -213,6 +251,9 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 			Alias: info.Alias, WindowsPaths: info.WindowsPaths, Destination: destination,
 		}})
 	}
-	lifecycle := mountfs.Lifecycle{Ready: ready, Stop: unmount}
+	lifecycle := mountfs.Lifecycle{Ready: ready, Stop: unmount, Suspend: suspend}
+	if o.LocalSource != "" {
+		return runMountExport(ctx, o, s, unmount, publish)
+	}
 	return runFTPMount(ctx, o, s, lifecycle, &destination)
 }

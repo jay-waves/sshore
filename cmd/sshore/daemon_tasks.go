@@ -200,16 +200,18 @@ func (change resourceMutation) confirmedUID() string {
 type resourceReply struct {
 	Error    string   `json:",omitempty"`
 	Failures []string `json:",omitempty"`
+	Retained []bool   `json:",omitempty"`
 }
 
 // Mount and forward workers share the account task table and bounded stop operation.
 type daemonResourceTask struct {
-	mu     sync.Mutex
-	record resourceRecord // Only Detail, Remote and Mountpoint change after registration.
-	mount  *registeredMount
-	done   chan struct{}
-	stopMu sync.Mutex
-	stop   func() error // Cleared once the worker accepts the stop request.
+	mu      sync.Mutex
+	record  resourceRecord // Only Detail, Remote and Mountpoint change after registration.
+	mount   *registeredMount
+	done    chan struct{}
+	stopMu  sync.Mutex
+	stop    func() error // Cleared once the worker accepts the stop request.
+	suspend func() error
 }
 
 func (s *daemonTasks) registerResource(record resourceRecord, cancel context.CancelFunc) (*daemonResourceTask, error) {
@@ -277,6 +279,20 @@ func (t *daemonResourceTask) requestStop() error {
 	return nil
 }
 
+func (t *daemonResourceTask) stopSession() (bool, error) {
+	t.stopMu.Lock()
+	if t.suspend != nil {
+		defer t.stopMu.Unlock()
+		if t.stop == nil || t.expired() {
+			return false, nil
+		}
+		err := t.suspend()
+		return err == nil, err
+	}
+	t.stopMu.Unlock()
+	return false, t.stopTask()
+}
+
 func (t *daemonResourceTask) stopTask() error {
 	if err := t.requestStop(); err != nil {
 		return err
@@ -333,6 +349,7 @@ func (s *daemonTasks) stopTaskBatch(ids []string) resourceReply {
 		return resourceReply{Error: err.Error()}
 	}
 	failures := make([]string, len(tasks))
+	retained := make([]bool, len(tasks))
 	seen := make(map[string]bool, len(tasks))
 	for i, task := range tasks {
 		id := ids[i]
@@ -340,11 +357,17 @@ func (s *daemonTasks) stopTaskBatch(ids []string) resourceReply {
 			continue
 		}
 		seen[id] = true
-		if err := task.stopTask(); err != nil && s.lookup(id) == task {
+		var err error
+		if resource, ok := task.(*daemonResourceTask); ok {
+			retained[i], err = resource.stopSession()
+		} else {
+			err = task.stopTask()
+		}
+		if err != nil && s.lookup(id) == task {
 			failures[i] = err.Error()
 		}
 	}
-	return resourceReply{Failures: failures}
+	return resourceReply{Failures: failures, Retained: retained}
 }
 
 func (s *daemonTasks) confirmedResourceLocked(change resourceMutation, id string) *daemonResourceTask {
@@ -397,11 +420,14 @@ func (s *daemonTasks) serveConfirmedResourceStops(w http.ResponseWriter, r *http
 		return
 	}
 	failures := make([]string, len(stops))
+	retained := make([]bool, len(stops))
 	// Each worker owns its result slot and can signal even if the caller leaves.
 	finished := make(chan struct{}, len(stops))
 	for i, task := range stops {
 		go func() {
-			if err := task.stopTask(); err != nil {
+			kept, err := task.stopSession()
+			retained[i] = kept
+			if err != nil {
 				failures[i] = err.Error()
 			}
 			finished <- struct{}{}
@@ -414,7 +440,7 @@ func (s *daemonTasks) serveConfirmedResourceStops(w http.ResponseWriter, r *http
 			return
 		}
 	}
-	_ = json.MarshalWrite(w, resourceReply{Failures: failures})
+	_ = json.MarshalWrite(w, resourceReply{Failures: failures, Retained: retained})
 }
 
 func daemonResourceRequest(ctx context.Context, path string, input any) (resourceReply, error) {

@@ -1997,6 +1997,130 @@ exit 23`
 		})
 		return point
 	}
+	scenario("mount sends a local directory to the SSH host and unmounts when stopped", func(t *testing.T, ctx context.Context) {
+		source := t.TempDir()
+		if err := os.WriteFile(filepath.Join(source, "from-client"), []byte("client content"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		outside := filepath.Join(t.TempDir(), "private")
+		if err := os.WriteFile(outside, []byte("outside the export"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(source, "outside")); err != nil {
+			t.Fatal(err)
+		}
+		run(t, ctx, "go", host, "--", "mkdir", "push-mount")
+		start := run(t, ctx, "mount", source, host+":push-mount")
+		_, task, _ := strings.Cut(start, "Started mount/")
+		name, _, _ := strings.Cut(task, ":")
+		if name == "" {
+			t.Fatalf("missing mount name: %s", start)
+		}
+		t.Cleanup(func() {
+			cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = exec.CommandContext(cleanup, binary, "kill", "mount/"+name).Run()
+		})
+		ref := findResource(t, local(t, ctx, "list"), "mount/"+name)
+		if ref.ShortID == "" {
+			t.Fatalf("missing local mount task for %s", name)
+		}
+		if got := run(t, ctx, "go", host, "--", "cat", "push-mount/from-client"); got != "client content" {
+			t.Fatalf("mounted local content: %q", got)
+		}
+		run(t, ctx, "go", host, "--", "sh", "-c", "if cat push-mount/outside; then exit 1; fi")
+		run(t, ctx, "go", host, "--", "sh", "-c", "printf 'host content' > push-mount/from-host")
+		requireFile(t, filepath.Join(source, "from-host"), "host content")
+		local(t, ctx, "kill", ref.ShortID)
+		run(t, ctx, "go", host, "--", "sh", "-c", "test -d push-mount && test ! -e push-mount/from-client")
+	})
+	scenario("live-on mount reconnects on access after disconnect and kill", func(t *testing.T, ctx context.Context) {
+		listener, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		accepted := make(chan net.Conn, 8)
+		go func() {
+			for {
+				front, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				select {
+				case accepted <- front:
+				case <-ctx.Done():
+					front.Close()
+					return
+				}
+				go func() {
+					defer front.Close()
+					back, err := (&net.Dialer{}).DialContext(ctx, "tcp4", "127.0.0.1:2222")
+					if err != nil {
+						return
+					}
+					defer back.Close()
+					defer context.AfterFunc(ctx, func() { front.Close(); back.Close() })()
+					go io.Copy(back, front)
+					_, _ = io.Copy(front, back)
+				}()
+			}
+		}()
+		nextConnection := func() net.Conn {
+			t.Helper()
+			select {
+			case c := <-accepted:
+				return c
+			case <-ctx.Done():
+				t.Fatal("mount did not open an SSH connection")
+				return nil
+			}
+		}
+		requireDormant := func() {
+			t.Helper()
+			select {
+			case connection := <-accepted:
+				connection.Close()
+				t.Fatal("mount reconnected before access")
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+		run(t, ctx, "go", host, "--", "sh", "-c", "mkdir live-mount && printf original > live-mount/file")
+		point, err := os.MkdirTemp("", "sshore-live-mount-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = exec.CommandContext(cleanup, "fusermount3", "-u", point).Run()
+			if err := os.Remove(point); err != nil {
+				t.Errorf("remove mountpoint: %v", err)
+			}
+		})
+		start := local(t, ctx, "mount", host+":live-mount", ":"+point, "--live-on", "--ssh", "-F", proxyConfig(t, listener))
+		_, task, _ := strings.Cut(string(start), "Started mount/")
+		name, _, _ := strings.Cut(task, ":")
+		ref := findResource(t, local(t, ctx, "list"), "mount/"+name)
+		if ref.ShortID == "" {
+			t.Fatalf("missing mount task: %s", start)
+		}
+		first := nextConnection()
+		file := filepath.Join(point, "file")
+		requireFile(t, file, "original")
+		first.Close()
+		requireDormant()
+		run(t, ctx, "go", host, "--", "sh", "-c", "printf after-disconnect > live-mount/file")
+		requireFile(t, file, "after-disconnect")
+		second := nextConnection()
+		defer second.Close()
+		local(t, ctx, "kill", ref.ShortID)
+		requireDormant()
+		run(t, ctx, "go", host, "--", "sh", "-c", "printf after-kill > live-mount/file")
+		requireFile(t, file, "after-kill")
+		third := nextConnection()
+		defer third.Close()
+	})
 	scenario("copy writes to a mounted directory and honors its boundaries", func(t *testing.T, ctx context.Context) {
 		run(t, ctx, "go", host, "--", "sh", "-c", "mkdir -p mounted-copy/src && ln -s ../.. mounted-copy/src/outside")
 		point := mount(t, ctx, "mounted-copy")

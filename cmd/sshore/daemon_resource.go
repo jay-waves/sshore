@@ -197,7 +197,7 @@ func (tasks *daemonTasks) superviseResourceWorker(ctx context.Context, config re
 	if config.Mount != nil && startup.Mount != nil {
 		mount = newRegisteredMount(owner, *config.Mount, request.Directory, *startup.Mount)
 	}
-	stop := func() error {
+	stop := func(action string) error {
 		if config.Forward != nil {
 			releaseWorker()
 			return nil
@@ -207,7 +207,7 @@ func (tasks *daemonTasks) superviseResourceWorker(ctx context.Context, config re
 		// A hung worker cannot keep daemon task control blocked on its pipe.
 		timer := time.AfterFunc(resourceStopTimeout, killWorker)
 		defer timer.Stop()
-		if err := json.MarshalEncode(childInput, "kill"); err != nil {
+		if err := json.MarshalEncode(childInput, action); err != nil {
 			return err
 		}
 		var reply resourceReply
@@ -217,10 +217,17 @@ func (tasks *daemonTasks) superviseResourceWorker(ctx context.Context, config re
 		if reply.Error != "" {
 			return errors.New(reply.Error)
 		}
-		releaseWorker()
+		if action == "kill" {
+			releaseWorker()
+		}
 		return nil
 	}
-	if err = tasks.handoffResource(owner, c, enc, task, ready, mount, commit, stop); err != nil {
+	if config.Mount != nil && config.Mount.LiveOn {
+		task.stopMu.Lock()
+		task.suspend = func() error { return stop("suspend") }
+		task.stopMu.Unlock()
+	}
+	if err = tasks.handoffResource(owner, c, enc, task, ready, mount, commit, func() error { return stop("kill") }); err != nil {
 		return err
 	}
 	<-exited

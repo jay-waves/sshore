@@ -66,7 +66,7 @@ func runTaskStops(parsed cliArguments) (int, error) {
 	if reply.Error != "" {
 		return 1, errors.New(reply.Error)
 	}
-	if len(reply.Failures) != len(ids) {
+	if len(reply.Failures) != len(ids) || len(reply.Retained) != 0 && len(reply.Retained) != len(ids) {
 		return 1, errors.New("invalid task stop response")
 	}
 	var failures []error
@@ -77,6 +77,8 @@ func runTaskStops(parsed cliArguments) (int, error) {
 			continue
 		}
 		switch {
+		case len(reply.Retained) != 0 && reply.Retained[i]:
+			fmt.Fprintf(os.Stdout, "Disconnected %s. Mountpoint retained.\n", label)
 		case single.Identity == "":
 			fmt.Fprintf(os.Stdout, "Ended %s\n", label)
 		case single.Kind != "shell":

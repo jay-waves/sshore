@@ -15,6 +15,11 @@ keep `e` for inline readline editing.
 Run explicit `bash -c` in the command console on the host and in the directory
 shown by the prompt.
 
+Keep the distinction between experimental `mnt --live-on` and `sshore sh`
+disconnect protection visible in task feedback. A shell survives for
+reattachment. A live-on mount preserves its client entry and opens a new
+file session after disconnect or `sshore kill`.
+
 ## Platform gaps
 
 - Validate macOS hosted shell lifecycle, SSH deployment and mounts on Apple Silicon.

@@ -52,6 +52,9 @@ func ValidateMountpoint(p string) error {
 }
 func mountFTP(f *backendFS, p string, _ bool) (nativeMount, mountPaths, error) {
 	timeout := time.Second
+	if f.live != nil {
+		timeout = 0
+	}
 	opts := &fs.Options{
 		AttrTimeout: &timeout, EntryTimeout: &timeout,
 		MountOptions: fuse.MountOptions{
@@ -183,8 +186,15 @@ func (n *fuseNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint3
 	if e != nil {
 		return nil, 0, ftpErrno(e)
 	}
-	return &ftpFuseFile{file: h}, 0, 0
+	return &ftpFuseFile{file: h}, n.openFlags(), 0
 }
+func (n *fuseNode) openFlags() uint32 {
+	if n.backend.live != nil {
+		return fuse.FOPEN_DIRECT_IO
+	}
+	return 0
+}
+
 func (n *fuseNode) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
 	h, e := n.backend.open(n.childName(name), int(flags)|os.O_CREATE, os.FileMode(mode))
 	if e != nil {
@@ -196,7 +206,7 @@ func (n *fuseNode) Create(ctx context.Context, name string, flags uint32, mode u
 		return nil, nil, 0, ftpErrno(e)
 	}
 	ftpAttr(i, &out.Attr)
-	return n.NewInode(ctx, &fuseNode{backend: n.backend}, fs.StableAttr{Mode: ftpMode(i)}), &ftpFuseFile{file: h}, 0, 0
+	return n.NewInode(ctx, &fuseNode{backend: n.backend}, fs.StableAttr{Mode: ftpMode(i)}), &ftpFuseFile{file: h}, n.openFlags(), 0
 }
 func (n *fuseNode) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
 	if e := n.backend.mkdir(n.childName(name), os.FileMode(mode)); e != nil {

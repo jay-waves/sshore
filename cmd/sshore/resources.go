@@ -49,6 +49,9 @@ func (c resourceConfig) record() resourceRecord {
 	case "mount":
 		m := c.Mount
 		record.Name, record.Host, record.ReadOnly, record.Direction = m.Name, m.Host, m.ReadOnly, "<-"
+		if m.LocalSource != "" {
+			record.Direction = "->"
+		}
 	case "forward":
 		f := c.Forward
 		record.Name, record.Host, record.Direction = f.Name, f.Host, f.direction()
@@ -112,7 +115,7 @@ func stopConfirmedResources(ctx context.Context, views []resourceView) error {
 	if err != nil {
 		return err
 	}
-	if len(reply.Failures) != len(changes) {
+	if len(reply.Failures) != len(changes) || len(reply.Retained) != 0 && len(reply.Retained) != len(changes) {
 		return fmt.Errorf("invalid resource cancellation response")
 	}
 	var failures []error
@@ -120,6 +123,8 @@ func stopConfirmedResources(ctx context.Context, views []resourceView) error {
 		change := changes[i]
 		if failure != "" {
 			failures = append(failures, fmt.Errorf("%s/%s: %s", change.Kind, change.Ref, failure))
+		} else if len(reply.Retained) != 0 && reply.Retained[i] {
+			fmt.Fprintf(os.Stdout, "Disconnected %s/%s. Mountpoint retained.\n", change.Kind, change.Ref)
 		} else {
 			printStoppedResource(change.Kind, change.Ref)
 		}
@@ -433,7 +438,11 @@ func reportResourceStartup(record resourceRecord) {
 		if record.ReadOnly {
 			mode = "read-only"
 		}
-		detail = fmt.Sprintf("%s:%s -> %s · %s", record.Host, record.Remote, record.Mountpoint, mode)
+		if record.Direction == "->" {
+			detail = fmt.Sprintf("%s -> %s:%s · %s", record.Remote, record.Host, record.Mountpoint, mode)
+		} else {
+			detail = fmt.Sprintf("%s:%s -> %s · %s", record.Host, record.Remote, record.Mountpoint, mode)
+		}
 	}
 	consoleLog(os.Stdout).Info().Msgf("Started %s/%s: %s", record.Kind, record.Name, cleanText(detail))
 }

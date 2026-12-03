@@ -28,6 +28,7 @@ import (
 // may reuse a short-lived mount cache. Native adapters own OS-specific names, attributes and errors.
 
 type backendFS struct {
+	live          *liveMount
 	client        *sftp.Client
 	root          string
 	readOnly      bool
@@ -104,6 +105,16 @@ func ftpAccessTime(info os.FileInfo) time.Time {
 }
 
 func (f *backendFS) setAttributes(p string, opened *fileHandle, update ftpAttributeUpdate) error {
+	if f.live != nil {
+		if opened != nil {
+			return opened.fs.setAttributes(p, opened, update)
+		}
+		backend, err := f.live.backend()
+		if err != nil {
+			return err
+		}
+		return backend.setAttributes(p, opened, update)
+	}
 	paths := []string{p}
 	var handle *sftp.File
 	if opened != nil {
@@ -192,6 +203,13 @@ func (f *backendFS) setAttributes(p string, opened *fileHandle, update ftpAttrib
 }
 
 func (f *backendFS) mkdir(name string, mode os.FileMode) error {
+	if f.live != nil {
+		backend, err := f.live.backend()
+		if err != nil {
+			return err
+		}
+		return backend.mkdir(name, mode)
+	}
 	if e := f.writable(); e != nil {
 		return e
 	}
@@ -210,6 +228,13 @@ func (f *backendFS) mkdir(name string, mode os.FileMode) error {
 // mount. Rewrite absolute targets within the selected remote tree to relative
 // paths; reject escaping links. The SFTP account can still follow links remotely.
 func (f *backendFS) readlink(name string) (string, error) {
+	if f.live != nil {
+		backend, err := f.live.backend()
+		if err != nil {
+			return "", err
+		}
+		return backend.readlink(name)
+	}
 	p, e := f.remotePath(name)
 	if e != nil {
 		return "", e
@@ -244,6 +269,13 @@ const (
 )
 
 func (f *backendFS) remove(name string, kind removeKind) error {
+	if f.live != nil {
+		backend, err := f.live.backend()
+		if err != nil {
+			return err
+		}
+		return backend.remove(name, kind)
+	}
 	if e := f.writable(); e != nil {
 		return e
 	}
@@ -272,6 +304,13 @@ func (f *backendFS) remove(name string, kind removeKind) error {
 	return f.client.RemoveFile(p)
 }
 func (f *backendFS) rename(old, new string) error {
+	if f.live != nil {
+		backend, err := f.live.backend()
+		if err != nil {
+			return err
+		}
+		return backend.rename(old, new)
+	}
 	if e := f.writable(); e != nil {
 		return e
 	}
@@ -296,6 +335,13 @@ func (f *backendFS) open(name string, flags int, mode os.FileMode) (*fileHandle,
 }
 
 func (f *backendFS) openWithMetadata(name string, flags int, mode os.FileMode, cached bool) (*fileHandle, error) {
+	if f.live != nil {
+		backend, err := f.live.backend()
+		if err != nil {
+			return nil, err
+		}
+		return backend.openWithMetadata(name, flags, mode, cached)
+	}
 	writing := flags&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC|os.O_APPEND) != 0
 	if writing {
 		if e := f.writable(); e != nil {
@@ -568,6 +614,13 @@ func (f *backendFS) openDirectory(p string) (ftpDirectory, error) {
 }
 
 func (f *backendFS) readDirectory(p string) ([]os.FileInfo, error) {
+	if f.live != nil {
+		backend, err := f.live.backend()
+		if err != nil {
+			return nil, err
+		}
+		return backend.readDirectory(p)
+	}
 	entries, err := f.loadDirectoryMode(context.Background(), p, false)
 	// A foreground reader may have joined a speculative fetch that exhausted
 	// its shorter deadline. Retry this read with the normal request deadline.
@@ -599,6 +652,13 @@ func (f *backendFS) cachedCapacity(p string) (*openssh.StatVFSExtendedReplyPacke
 }
 
 func (f *backendFS) loadMetadata(ctx context.Context, key ftpCacheKey, speculative bool) (ftpCacheValue, error) {
+	if f.live != nil {
+		backend, err := f.live.backend()
+		if err != nil {
+			return ftpCacheValue{}, err
+		}
+		return backend.loadMetadata(ctx, key, speculative)
+	}
 	if !speculative {
 		dir := key.parentDirectory()
 		if key.kind == ftpDirectoryKey {
