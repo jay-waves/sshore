@@ -183,10 +183,12 @@ func killLocalAccount(ctx context.Context, reset bool) error {
 		if err := paths.clear(startup, owner); err != nil {
 			return err
 		}
+		auditAction("account_state_reset", "kill")
 		fmt.Println("Local sshore state and caches cleared.")
 	} else if snapshot.Instance == "" {
 		fmt.Println("No account daemon is running.")
 	} else {
+		auditAction("daemon_stopped", "kill")
 		fmt.Println("Tasks ended; daemon stopped.")
 	}
 	return nil
@@ -252,10 +254,12 @@ func killRemoteAccount(ctx context.Context, o options, reset bool) error {
 		if err := removeRemoteServer(ctx, client); err != nil {
 			return err
 		}
+		auditAction("account_state_reset", "kill")
 		fmt.Println("Remote sshore server and data cleared.")
 	} else if snapshot.Instance == "" {
 		fmt.Println("No remote daemon is running.")
 	} else {
+		auditAction("daemon_stopped", "kill")
 		fmt.Println("Tasks ended; daemon stopped.")
 	}
 	return nil

@@ -1089,8 +1089,12 @@ exit 23`
 				if err := jsonv2.Unmarshal([]byte(line), &event); err != nil {
 					t.Fatalf("invalid JSON log entry: %v", err)
 				}
-				if event["t"] == nil || event["l"] == nil {
-					t.Fatalf("missing compact timestamp or level: %s", line)
+				stamp, _ := event["t"].(string)
+				if _, err := time.Parse(time.RFC3339, stamp); err != nil || !strings.HasSuffix(stamp, "Z") {
+					t.Fatalf("expected a readable UTC timestamp: %s", line)
+				}
+				if event["l"] == nil || event["kind"] != nil {
+					t.Fatalf("expected a level and no redundant kind: %s", line)
 				}
 				matches := true
 				for key, value := range fields {
@@ -1114,17 +1118,18 @@ exit 23`
 			return string(data)
 		}
 		audit := readLog("client.jsonl")
+		assertEvent(audit, map[string]string{"m": "task_created", "cmd": "shell"})
 		for _, decision := range []string{"not granted", "granted"} {
-			assertEvent(audit, map[string]string{"kind": "audit", "m": "approval", "op": "mount", "decision": decision})
+			assertEvent(audit, map[string]string{"m": "approval", "op": "mount", "decision": decision})
 		}
 		if strings.Contains(audit, point) {
 			t.Fatal("audit log recorded the approved mount path")
 		}
 		for _, kind := range []string{"mount", "forward"} {
-			assertEvent(readLog("daemon.jsonl"), map[string]string{"kind": kind, "m": "Started"})
+			assertEvent(readLog("daemon.jsonl"), map[string]string{"m": kind + " started"})
 		}
 		remoteLog := run(t, ctx, "go", host, "--", "sh", "-c", `cat "$HOME"/.sshore/logs/daemon-*-0.0.0.jsonl`)
-		assertEvent(remoteLog, map[string]string{"kind": "shell", "m": "Attached"})
+		assertEvent(remoteLog, map[string]string{"m": "shell attached"})
 
 		// End the requesting shell as well as its frontend before exercising fresh I/O.
 		// It may already have ended with the parent.
@@ -1166,7 +1171,7 @@ exit 23`
 		// A new SSH login can use the mounted directory after the approving session has gone.
 		local(t, ctx, "go", point+":", "--", "sh", "-c", `test "$PWD" = "$HOME/approval-lifecycle" && test -f after-exit`)
 		clientLog := filepath.Join(logDir, "client.jsonl")
-		padding := "{\"t\":0,\"l\":\"info\",\"m\":\"rotation fixture\"}\n"
+		padding := "{\"t\":\"1970-01-01T00:00:00Z\",\"l\":\"info\",\"m\":\"rotation fixture\"}\n"
 		file, err := os.OpenFile(clientLog, os.O_APPEND|os.O_WRONLY, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -1176,14 +1181,30 @@ exit 23`
 			t.Fatal(err)
 		}
 		local(t, ctx, "cp", ":"+filepath.Join(point, "after-exit"), ":"+filepath.Join(t.TempDir(), "copy"))
-		for _, action := range []string{"command_started", "command_finished"} {
-			assertEvent(readLog("client.jsonl"), map[string]string{"kind": "audit", "m": action, "cmd": "copy"})
+		log := readLog("client.jsonl")
+		assertEvent(log, map[string]string{"m": "files_copied", "cmd": "copy"})
+		if lines := strings.Count(strings.TrimSpace(log), "\n") + 1; lines != 1 {
+			t.Fatalf("successful copy wrote %d audit records after rotation: %s", lines, log)
+		}
+
+		missing := ":" + filepath.Join(t.TempDir(), "missing")
+		failedCopy := exec.CommandContext(ctx, binary, "cp", missing, ":"+t.TempDir())
+		if out, err := failedCopy.CombinedOutput(); err == nil {
+			t.Fatalf("copy of a missing file succeeded: %s", out)
+		}
+		failedLog := strings.TrimPrefix(readLog("client.jsonl"), log)
+		assertEvent(failedLog, map[string]string{"m": "command_failed", "cmd": "copy", "l": "error"})
+		var failure struct {
+			Exit int `json:"exit"`
+		}
+		if err := jsonv2.Unmarshal([]byte(failedLog), &failure); err != nil || failure.Exit == 0 {
+			t.Fatalf("expected one failed copy event with a nonzero exit status: %s (%v)", failedLog, err)
 		}
 		backups, err := filepath.Glob(filepath.Join(logDir, "client-*.jsonl"))
 		if err != nil || len(backups) != 1 {
 			t.Fatalf("expected one rotated client log, got %v (%v)", backups, err)
 		}
-		assertEvent(readLog(filepath.Base(backups[0])), map[string]string{"kind": "audit", "m": "approval", "op": "mount", "decision": "granted"})
+		assertEvent(readLog(filepath.Base(backups[0])), map[string]string{"m": "approval", "op": "mount", "decision": "granted"})
 
 	})
 

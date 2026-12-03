@@ -63,26 +63,53 @@ func auditClient(level zerolog.Level, event string, fields map[string]any) {
 	}
 	defer lock.Close()
 	defer log.Close()
-	logger := zerolog.New(log).With().Timestamp().Str("kind", "audit").Logger()
+	logger := zerolog.New(log).With().Timestamp().Logger()
 	logger.WithLevel(level).Fields(fields).Msg(event)
 }
 
-func auditCommand(command string, run func() (int, error)) (code int, err error) {
+func auditAction(event, command string) {
+	auditClient(zerolog.InfoLevel, event, map[string]any{"cmd": command, "pid": os.Getpid()})
+}
+
+func auditCommand(parsed cliArguments, run func() (int, error)) (int, error) {
+	command := parsed.command
+	var success string
 	switch command {
-	case "shell", "start", "attach", "detach", "kill", "mount", "forward", "copy", "install", "copy-id":
+	case "copy":
+		success = "files_copied"
+	case "mount":
+		success = "mount_established"
+	case "forward":
+		success = "forward_established"
+	case "detach":
+		success = "shell_detach_accepted"
+	case "copy-id":
+		success = "public_key_authorized"
+	case "install":
+		// The installer invokes --apply to publish the release.
+		if parsed.has("--apply") {
+			success = "release_installed"
+		}
+	case "kill":
+		if !parsed.has("--all") {
+			success = "tasks_stopped"
+		}
+	case "shell", "start", "attach":
+		// Attachment readiness and program completion are reported at their source.
 	default:
 		return run()
 	}
-	auditClient(zerolog.InfoLevel, "command_started", map[string]any{"cmd": command, "pid": os.Getpid()})
-	code, err = run()
-	level := zerolog.InfoLevel
-	if err != nil || code != 0 {
-		level = zerolog.ErrorLevel
+	code, err := run()
+	if err == nil && code == 0 {
+		if success != "" {
+			auditAction(success, command)
+		}
+		return code, err
 	}
 	loggedCode := code
-	if err != nil && loggedCode == 0 {
+	if loggedCode == 0 {
 		loggedCode = 1
 	}
-	auditClient(level, "command_finished", map[string]any{"cmd": command, "pid": os.Getpid(), "exit": loggedCode})
+	auditClient(zerolog.ErrorLevel, "command_failed", map[string]any{"cmd": command, "pid": os.Getpid(), "exit": loggedCode})
 	return code, err
 }

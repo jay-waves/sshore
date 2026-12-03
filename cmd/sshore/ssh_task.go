@@ -5,7 +5,6 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
-	"github.com/rs/zerolog"
 	"io"
 	"net"
 	"os"
@@ -49,7 +48,6 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	pipes, err := transportio.Start(lifetime, connection, diagnostics)
 	if err != nil {
 		cancel()
-		auditClient(zerolog.ErrorLevel, "ssh_shell_setup_failed", nil)
 		return nil, err
 	}
 	closeSSH := func() { cancel(); _ = pipes.CloseAndWait() }

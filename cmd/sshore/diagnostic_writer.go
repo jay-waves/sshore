@@ -12,10 +12,11 @@ type diagnosticWriter struct {
 	mu      sync.Mutex
 	log     *zerolog.Logger
 	pending string
+	kind    string
 }
 
-func newDiagnosticWriter(log *zerolog.Logger) *diagnosticWriter {
-	return &diagnosticWriter{log: log}
+func newDiagnosticWriter(log *zerolog.Logger, kind string) *diagnosticWriter {
+	return &diagnosticWriter{log: log, kind: kind}
 }
 
 func (s *diagnosticWriter) Write(p []byte) (int, error) {
@@ -27,7 +28,7 @@ func (s *diagnosticWriter) Write(p []byte) (int, error) {
 		if !ok {
 			break
 		}
-		s.log.Warn().Msg(cleanText(line))
+		s.log.Warn().Msgf("%s: %s", s.kind, cleanText(line))
 		s.pending = rest
 	}
 	return len(p), nil
@@ -37,7 +38,7 @@ func (s *diagnosticWriter) Flush() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.pending != "" {
-		s.log.Warn().Msg(cleanText(s.pending))
+		s.log.Warn().Msgf("%s: %s", s.kind, cleanText(s.pending))
 		s.pending = ""
 	}
 }

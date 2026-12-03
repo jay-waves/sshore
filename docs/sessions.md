@@ -112,9 +112,13 @@ Look in `~/.sshore/logs/` on the machine where the command ran. On Windows, use
 `$env:USERPROFILE\.sshore\logs\`. The client writes command outcomes and approval
 decisions to `client.jsonl`. The local daemon writes to `daemon.jsonl`, and a deployed
 daemon writes to `daemon-<client-id>-<version>.jsonl` under the remote account's
-logs directory. Each line is a JSON record. Short keys include `t` (Unix seconds),
-`l` (level), `m` (message), `cmd` (command) and `op` (operation). Task records
-include `kind` and `id`.
+logs directory. Each line is a JSON record. The `t` field is UTC in RFC 3339 format,
+for example `2026-12-03T08:15:30Z`. Other keys include `l` (level), `m` (event or message),
+`cmd` (command) and `op` (operation). Daemon task records include the task `id` and name the task type in `m`.
+
+The client records successful actions such as `files_copied` and `task_created` when
+confirmed. Failed commands record `command_failed` with the exit status. A client that
+exits before observing an outcome may leave no command record.
 
 Audit entries stay in the file. The terminal shows short diagnostic messages with
 time and level, along with prompts and progress. Audit records omit command arguments,

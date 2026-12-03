@@ -282,6 +282,7 @@ func runClient(o options) (int, error) {
 		var ended sessionEnd
 		code, err := runClientOnce(o, transports, console, &ended, retryDelay, signals, func(attached options) (from, parentID string) {
 			retryDelay = 0
+			o.auditCommand, attached.auditCommand = "", ""
 			current, menu = attached, nil
 			if returnEnd != nil {
 				sessionNotice(termui.Info, formatSessionEnd(*returnEnd, returnSource, shellDisplayEndpoint(attached)), "")

@@ -61,7 +61,7 @@ func run(args []string) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	return auditCommand(command, func() (int, error) { return spec.run(parsed) })
+	return auditCommand(parsed, func() (int, error) { return spec.run(parsed) })
 }
 
 type usageError struct{ message string }
@@ -128,7 +128,11 @@ func runShell(parsed cliArguments) (int, error) {
 		if parsed.terminalMode == "-t" {
 			fmt.Fprintln(os.Stderr, "Pseudo-terminal will not be allocated because stdin is not a terminal.")
 		}
-		return runProgram(o)
+		code, err := runProgram(o)
+		if err == nil && code == 0 {
+			auditAction("program_completed", parsed.command)
+		}
+		return code, err
 	}
 	if len(o.argv) == 0 && parsed.command == "start" {
 		host := cleanText(o.host)
@@ -179,7 +183,7 @@ type exitStatusError interface {
 
 func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
 	command := parsed.command
-	o := options{command: command}
+	o := options{command: command, auditCommand: command}
 	creating := command == "shell" || command == "start"
 	if creating {
 		o.command = "sh" // Shell requests use the existing protocol operation.
@@ -242,6 +246,7 @@ type options struct {
 	hosted           bool
 	host, session    string
 	command          string
+	auditCommand     string
 	noEscape         bool
 	ssh              []string
 	argv             []string
@@ -285,6 +290,7 @@ func executeShellCommand(o options) (int, error) {
 		if err != nil {
 			return 1, err
 		}
+		auditAction("shell_handoff_accepted", o.auditCommand)
 		return 0, nil
 	}
 

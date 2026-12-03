@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/jay-waves/sshore/internal/termui"
 	"github.com/rs/zerolog"
@@ -13,7 +14,8 @@ func init() {
 	zerolog.TimestampFieldName = "t"
 	zerolog.LevelFieldName = "l"
 	zerolog.MessageFieldName = "m"
-	zerolog.TimeFieldFormat = zerolog.TimeFormatUnix
+	zerolog.TimeFieldFormat = time.RFC3339
+	zerolog.TimestampFunc = func() time.Time { return time.Now().UTC() }
 }
 
 func consoleLog(out io.Writer) *zerolog.Logger {
@@ -28,11 +30,11 @@ func consoleLogTo(out io.Writer, color bool) *zerolog.Logger {
 	return &logger
 }
 
-func taskLog(log *zerolog.Logger, kind, id string) *zerolog.Logger {
+func taskLog(log *zerolog.Logger, id string) *zerolog.Logger {
 	if log == nil {
 		return new(zerolog.Logger)
 	}
-	task := log.With().Str("kind", kind).Str("id", id).Logger()
+	task := log.With().Str("id", id).Logger()
 	return &task
 }
 

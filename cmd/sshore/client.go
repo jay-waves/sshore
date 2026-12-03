@@ -315,6 +315,13 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			return 130, err
 		}
 	}
+	if o.auditCommand != "" && !o.recovering && !o.reconnecting {
+		event := "task_created"
+		if request.Action == "existing" {
+			event = "shell_attached"
+		}
+		auditAction(event, o.auditCommand)
+	}
 	participation := recordClientAttachment(o, m)
 	var terminalStateConfirmed bool
 	if participation != nil {

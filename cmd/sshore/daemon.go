@@ -283,12 +283,12 @@ func runDaemon() (result error) {
 	} else {
 		consoleLog(os.Stderr).Info().Msg("Daemon running.")
 	}
-	logger.Info().Str("kind", "daemon").Int("pid", record.ManagerPID).Msg("Daemon running.")
+	logger.Info().Int("pid", record.ManagerPID).Msg("Daemon running.")
 	defer func() {
 		if result != nil {
-			logger.Error().Str("kind", "daemon").Err(result).Msg("Daemon stopped.")
+			logger.Error().Err(result).Msg("Daemon stopped.")
 		} else {
-			logger.Info().Str("kind", "daemon").Msg("Daemon stopped.")
+			logger.Info().Msg("Daemon stopped.")
 		}
 	}()
 	go func() {
@@ -337,7 +337,7 @@ func serveDaemon(listener net.Listener, record daemonRecord, activity *daemonAct
 				return
 			case received := <-signals:
 				if err := activity.tasks.stopTasks(nil); err != nil {
-					activity.tasks.log.Error().Str("kind", "daemon").Msgf("Could not stop after %s: %s", received, cleanText(err.Error()))
+					activity.tasks.log.Error().Msgf("Could not stop daemon after %s: %s", received, cleanText(err.Error()))
 					continue
 				}
 				stop(false)
