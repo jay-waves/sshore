@@ -271,7 +271,7 @@ func formatSessionEnd(ended sessionEnd, current options, destination string) str
 		return ""
 	}
 	var notice strings.Builder
-	notice.WriteString("[sshore] " + ended.title)
+	notice.WriteString(ended.title)
 	if ended.detail != "" {
 		notice.WriteString("\n  " + ended.detail)
 	}
@@ -332,7 +332,9 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 		}
 	}
 	color := termui.ColorEnabled(os.Stdout)
-	termui.WriteConsoleBody(terminalOutput, formatSessionEnd(ended, current, "local console"))
+	if summary := formatSessionEnd(ended, current, "local console"); summary != "" {
+		consoleLogTo(sessionNoticeOutput{terminalOutput}, color).Info().Msg(summary)
+	}
 	termui.WriteConsoleBody(terminalOutput, "No shell attached. Use attach or shell, or type exit to leave.")
 	console := openCommandConsole(ctx, emit, "local", cols, color, false)
 	defer console.close()

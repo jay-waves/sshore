@@ -73,7 +73,7 @@ func auditCommand(command string, run func() (int, error)) (code int, err error)
 	default:
 		return run()
 	}
-	auditClient(zerolog.InfoLevel, "command_started", map[string]any{"command": command, "pid": os.Getpid()})
+	auditClient(zerolog.InfoLevel, "command_started", map[string]any{"cmd": command, "pid": os.Getpid()})
 	code, err = run()
 	level := zerolog.InfoLevel
 	if err != nil || code != 0 {
@@ -83,6 +83,6 @@ func auditCommand(command string, run func() (int, error)) (code int, err error)
 	if err != nil && loggedCode == 0 {
 		loggedCode = 1
 	}
-	auditClient(level, "command_finished", map[string]any{"command": command, "pid": os.Getpid(), "exit": loggedCode})
+	auditClient(level, "command_finished", map[string]any{"cmd": command, "pid": os.Getpid(), "exit": loggedCode})
 	return code, err
 }

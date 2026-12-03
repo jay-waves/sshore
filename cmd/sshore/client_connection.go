@@ -284,7 +284,7 @@ func runClient(o options) (int, error) {
 			retryDelay = 0
 			current, menu = attached, nil
 			if returnEnd != nil {
-				fmt.Fprintln(os.Stderr, formatSessionEnd(*returnEnd, returnSource, shellDisplayEndpoint(attached)))
+				sessionNotice(termui.Info, formatSessionEnd(*returnEnd, returnSource, shellDisplayEndpoint(attached)), "")
 				returnEnd = nil
 			}
 			from = currentEndpoint
@@ -313,7 +313,7 @@ func runClient(o options) (int, error) {
 			o.handoffDone = nil
 		}
 		if ended.localDaemonShutdown {
-			fmt.Fprintln(os.Stderr, formatSessionEnd(ended, current, "calling terminal"))
+			sessionNotice(termui.Info, formatSessionEnd(ended, current, "calling terminal"), "")
 			return code, err
 		}
 		if next := ended.next; next != nil {
@@ -387,7 +387,7 @@ func runClient(o options) (int, error) {
 		}
 		if returning && err != nil {
 			if returnEnd != nil {
-				fmt.Fprintln(os.Stderr, formatSessionEnd(*returnEnd, returnSource, ""))
+				sessionNotice(termui.Info, formatSessionEnd(*returnEnd, returnSource, ""), "")
 				returnEnd = nil
 			}
 			problem := fmt.Sprintf("Could not return to %s: %s", cleanText(o.session), cleanText(err.Error()))
@@ -421,7 +421,7 @@ func runClient(o options) (int, error) {
 			}
 			if !current.local || len(o.argv) != 0 && ended.exit {
 				if ended.exit {
-					fmt.Fprintln(os.Stderr, formatSessionEnd(ended, current, "calling terminal"))
+					sessionNotice(termui.Info, formatSessionEnd(ended, current, "calling terminal"), "")
 				}
 				return code, err
 			}

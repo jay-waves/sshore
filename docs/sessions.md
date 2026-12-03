@@ -112,10 +112,12 @@ Look in `~/.sshore/logs/` on the machine where the command ran. On Windows, use
 `$env:USERPROFILE\.sshore\logs\`. The client writes command outcomes and approval
 decisions to `client.jsonl`. The local daemon writes to `daemon.jsonl`, and a deployed
 daemon writes to `daemon-<client-id>-<version>.jsonl` under the remote account's
-logs directory. Each line is a JSON record. Task records include `kind` and `id`.
+logs directory. Each line is a JSON record. Short keys include `t` (Unix seconds),
+`l` (level), `m` (message), `cmd` (command) and `op` (operation). Task records
+include `kind` and `id`.
 
 Audit entries stay in the file. The terminal shows short diagnostic messages with
 time and level, along with prompts and progress. Audit records omit command arguments,
 paths, terminal data and credentials.
 Logs are private to the account. Lumberjack rotates logs at 1 MiB and keeps one timestamped
-backup per log.
+backup per log. Reset leaves the account log directory in place.

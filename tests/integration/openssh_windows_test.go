@@ -416,8 +416,10 @@ func TestWindowsOpenSSH(t *testing.T) {
 		rawCommand := func(remote string) {
 			windowsRun(t, fixtureSSH(ctx, remote))
 		}
-		state := dir + `\state\daemon\local.log`
+		state := dir + `\state\daemon\daemon.json`
+		log := `.\.sshore\logs\daemon-` + string(id) + `-0.0.0.jsonl`
 		rawCommand(`if not exist ` + state + ` exit /b 1`)
+		rawCommand(`if not exist ` + log + ` exit /b 1`)
 		reset := command(append([]string{"kill", host, "--all", "--reset", "--ssh"}, sshOptions...)...)
 		reset.Stdin = strings.NewReader("y\n")
 		if out := windowsRun(t, reset); !strings.Contains(string(out), name) {
@@ -425,6 +427,8 @@ func TestWindowsOpenSSH(t *testing.T) {
 		}
 		rawCommand(`if exist ` + dir + `\sshore.exe exit /b 1`)
 		rawCommand(`if exist ` + state + ` exit /b 1`)
+		// The account log is outside the deployment and preserves reset history.
+		rawCommand(`if not exist ` + log + ` exit /b 1`)
 		run("shell", host+":ci-after-reset", []string{"--no-profile"}, func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":ci-after-reset")
 			send("exit\r")

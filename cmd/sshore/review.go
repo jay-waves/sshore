@@ -98,7 +98,7 @@ func reviewLocalOperations(ctx context.Context, request requestRecord) error {
 				decision = "granted"
 			}
 			auditClient(zerolog.InfoLevel, "approval", map[string]any{
-				"operation": request.Operations[0].Kind, "decision": decision,
+				"op": request.Operations[0].Kind, "decision": decision,
 				"id": canonicalTaskCode(taskKey(request.Connection.Instance)),
 			})
 			return err

@@ -1089,6 +1089,9 @@ exit 23`
 				if err := jsonv2.Unmarshal([]byte(line), &event); err != nil {
 					t.Fatalf("invalid JSON log entry: %v", err)
 				}
+				if event["t"] == nil || event["l"] == nil {
+					t.Fatalf("missing compact timestamp or level: %s", line)
+				}
 				matches := true
 				for key, value := range fields {
 					if event[key] != value {
@@ -1112,16 +1115,16 @@ exit 23`
 		}
 		audit := readLog("client.jsonl")
 		for _, decision := range []string{"not granted", "granted"} {
-			assertEvent(audit, map[string]string{"kind": "audit", "message": "approval", "operation": "mount", "decision": decision})
+			assertEvent(audit, map[string]string{"kind": "audit", "m": "approval", "op": "mount", "decision": decision})
 		}
 		if strings.Contains(audit, point) {
 			t.Fatal("audit log recorded the approved mount path")
 		}
 		for _, kind := range []string{"mount", "forward"} {
-			assertEvent(readLog("daemon.jsonl"), map[string]string{"kind": kind, "message": "Started"})
+			assertEvent(readLog("daemon.jsonl"), map[string]string{"kind": kind, "m": "Started"})
 		}
 		remoteLog := run(t, ctx, "go", host, "--", "sh", "-c", `cat "$HOME"/.sshore/logs/daemon-*-0.0.0.jsonl`)
-		assertEvent(remoteLog, map[string]string{"kind": "shell", "message": "Attached"})
+		assertEvent(remoteLog, map[string]string{"kind": "shell", "m": "Attached"})
 
 		// End the requesting shell as well as its frontend before exercising fresh I/O.
 		// It may already have ended with the parent.
@@ -1163,7 +1166,7 @@ exit 23`
 		// A new SSH login can use the mounted directory after the approving session has gone.
 		local(t, ctx, "go", point+":", "--", "sh", "-c", `test "$PWD" = "$HOME/approval-lifecycle" && test -f after-exit`)
 		clientLog := filepath.Join(logDir, "client.jsonl")
-		padding := "{\"message\":\"rotation fixture\"}\n"
+		padding := "{\"t\":0,\"l\":\"info\",\"m\":\"rotation fixture\"}\n"
 		file, err := os.OpenFile(clientLog, os.O_APPEND|os.O_WRONLY, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -1174,13 +1177,13 @@ exit 23`
 		}
 		local(t, ctx, "cp", ":"+filepath.Join(point, "after-exit"), ":"+filepath.Join(t.TempDir(), "copy"))
 		for _, action := range []string{"command_started", "command_finished"} {
-			assertEvent(readLog("client.jsonl"), map[string]string{"kind": "audit", "message": action, "command": "copy"})
+			assertEvent(readLog("client.jsonl"), map[string]string{"kind": "audit", "m": action, "cmd": "copy"})
 		}
 		backups, err := filepath.Glob(filepath.Join(logDir, "client-*.jsonl"))
 		if err != nil || len(backups) != 1 {
 			t.Fatalf("expected one rotated client log, got %v (%v)", backups, err)
 		}
-		assertEvent(readLog(filepath.Base(backups[0])), map[string]string{"kind": "audit", "message": "approval", "operation": "mount", "decision": "granted"})
+		assertEvent(readLog(filepath.Base(backups[0])), map[string]string{"kind": "audit", "m": "approval", "op": "mount", "decision": "granted"})
 
 	})
 
@@ -1867,8 +1870,23 @@ exit 23`
 		assertInventory(t, ctx, forwardID, true)
 		assertInventory(t, ctx, mountID, true)
 		tree := string(local(t, ctx, "ps"))
-		if strings.Count(tree, hostname+" ("+host+")\n") != 1 {
-			t.Fatalf("mount and forward should share their SSH peer branch:\n%s", tree)
+		// An earlier scenario can add the endpoint to the peer label. Check the
+		// branch holding these two tasks, regardless of the label's detail.
+		branch, forwardBranch, mountBranch := -1, -1, -1
+		for i, line := range strings.Split(normalizeTree(tree), "\n") {
+			if strings.HasPrefix(line, "    ") && !strings.HasPrefix(line, "        ") {
+				branch = i
+			}
+			fields := strings.Fields(line)
+			if len(fields) == 0 || !strings.HasPrefix(line, "        ") {
+				continue
+			}
+			switch fields[0] {
+			case forwardID:
+				forwardBranch = branch
+			case mountID:
+				mountBranch = branch
+			}
 		}
 		cutLink()
 		for {
@@ -1884,6 +1902,9 @@ exit 23`
 		}
 		assertInventory(t, ctx, forwardID, false)
 		assertInventory(t, ctx, mountID, false)
+		if forwardBranch < 0 || forwardBranch != mountBranch {
+			t.Fatalf("mount and forward should share their SSH peer branch:\n%s", tree)
+		}
 	})
 	scenario("control forward on its SSH account", func(t *testing.T, ctx context.Context) {
 		probe, err := net.Listen("tcp4", "127.0.0.1:0")

@@ -1008,10 +1008,6 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 				case "exit":
 					terminalStateConfirmed = true
 					releaseOwnedTransport()
-					var level termui.Color
-					if e.m.Code != 0 {
-						level = termui.Error
-					}
 					exit := e.m
 					end.exit, end.retained = true, exit.RetainedShells
 					end.localDaemonShutdown = o.local && exit.DaemonShutdown
@@ -1026,7 +1022,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						if e.outputIncomplete {
 							detail = "Final terminal output was incomplete."
 						}
-						report(level, title, detail)
+						report(termui.Info, title, detail)
 						if end.localDaemonShutdown {
 							return
 						}
@@ -1062,19 +1058,18 @@ func sessionDisconnectReason(err error) string {
 }
 
 func sessionNotice(level termui.Color, title, detail string) {
-	title = formatSessionNotice(os.Stderr, level, title)
+	if title == "" {
+		return
+	}
 	if detail != "" {
-		title += "\r\n  " + detail
+		title += "\n  " + detail
 	}
-	fmt.Fprintf(os.Stderr, "\r\n%s\r\n", title)
-}
-
-func formatSessionNotice(f *os.File, level termui.Color, title string) string {
-	if level != "" && termui.ColorEnabled(f) {
-		word, rest, _ := strings.Cut(title, " ")
-		title = termui.Render(true, level, word) + " " + rest
+	log := consoleLogTo(sessionNoticeOutput{os.Stderr}, termui.ColorEnabled(os.Stderr))
+	if level == termui.Warning {
+		log.Warn().Msg(title)
+	} else {
+		log.Info().Msg(title)
 	}
-	return "[sshore] " + title
 }
 
 // Retain transport options in the reconnect hint, including custom ports and keys.
