@@ -27,14 +27,14 @@ operation needs it.
 
 ## OS and shell support
 
-| Shell on OS (amd64) | Shell / reattach | File copy | SFTP mount | TCP / UDP forward |
+| OS | Shell / tmux | SCP | SFTP mount | TCP / UDP forward |
 | --- | --- | --- | --- | --- |
-| bash / sh / zsh / fish on Linux | ✓ | ✓ | ✓ | ✓ |
-| PowerShell / cmd on Win11 or Server 2025 and newer | ✓ | ✓ | ✓ | ✓ |
+| Linux | Y | Y | Y | Y |
+| Win11 | Y | Y | Y | Y |
+| MacOS (exp) | Y | Y | Y | Y |
+| FreeBSD (exp) | Y | | | |
 
-Managed remote shells require SSH TCP forwarding to loopback.
-See [platform compatibility](docs/compatibility.md#platforms) for experimental
-Apple Silicon support.
+Support shell: sh, bash, zsh, fish, Powhershell, cmd and niubash. See [platform compatibility](docs/compatibility.md#platforms).
 
 ## Open a shell or run a program
 
@@ -85,7 +85,7 @@ sshore ping pi          # Measure SSH latency
 sshore sh user@pi       # Connect as a specific user
 ```
 
-Host aliases come from `ssh_config`.
+Host aliases come from `ssh_config` (`~/.ssh/config` by default)
 
 ## Copy files or mount a directory
 
@@ -93,19 +93,22 @@ Host aliases come from `ssh_config`.
 sshore cp report.zip pi:/tmp/            # Upload a file
 sshore cp pi:/tmp/report.zip ./          # Download a file
 sshore cp -r ./project pi:/tmp/          # Upload a directory tree
-sshore cp report.zip ::                  # Send a file to the attached client
 sshore mount pi:/srv/project : --read-only
 sshore mount winhost:E:/project :
 ```
 
-`:` selects the local machine. In copy commands an empty path selects the local
-working directory or the remote home. For mounts, `HOST:` selects the remote
-home and `:` allocates a local mountpoint. `::` selects the attached client and
-requests its approval. Use `sshore lf` to browse files.
+`HOST:/path/to` selects the remote path and `:` allocates a local mountpoint. 
+`::` selects the attached client and requests its approval.
+
+```sh
+sshore cp xxx.zip ::    # In the remote shell, send xx.zip to attached client machine
+```
 
 Recursive copy includes empty directories, skips overwriting existing files,
 and rejects symbolic links. Use `[IPv6]:PATH` for an IPv6 host and `:C:/dir/file`
-for an explicit local Windows drive path. Use `-` to stream a file.
+for an explicit local Windows drive path. 
+
+Use `-` to stream a file:
 
 ```sh
 gzip -c report.txt | sshore cp - pi:/tmp/report.txt.gz
@@ -118,15 +121,13 @@ hosts serve NTFS and ReFS directories. Use `sshore kill ID` to unmount.
 ## Forward and list ports
 
 ```sh
-sshore forward pi:3000 :8080       # Reach the remote service on local port 8080
+sshore lp                           # List local tcp port listeners
+sshore lp --udp pi                  # List udp ports on remote pi
+sshore forward pi:3000 :8080        # Reach the remote service on local port 8080
 sshore fwd --udp pi:53 1053         # Forward DNS to local port 1053
 sshore fwd :9090 ::9091             # From an attached shell, request a client-side listener
 sshore fwd 100 200 3000 ::          # Request matching client ports in one batch
 ```
-
-Approve requests for `::` on the client.
-
-Run `sshore lp [HOST]` to print a table of TCP and UDP listeners on that machine.
 
 ## Browse files
 
