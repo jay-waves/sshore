@@ -24,6 +24,11 @@ type sessionTarget struct {
 	Hosted   bool   `json:"hosted,omitzero"`
 }
 
+type shellSetup struct {
+	Daemon daemonEndpoint `json:"daemon"`
+	Target sessionTarget  `json:"target"`
+}
+
 // Control metadata uses JSON; terminal bytes remain binary.
 type retainedShell struct {
 	Host, Instance, Name string
@@ -71,7 +76,7 @@ type message struct {
 	MachineID        string              `json:"machine_id,omitempty"`
 	Pinned           bool                `json:"pinned,omitzero"`
 	Heartbeat        bool                `json:"heartbeat,omitzero"`
-	LocalRequest     *localDaemonRequest `json:"local_request,omitempty"`
+	Setup            *shellSetup         `json:"setup,omitempty"`
 	Instance         string              `json:"instance,omitempty"`
 	Token            string              `json:"token,omitempty"`
 	Compression      string              `json:"compression,omitempty"`

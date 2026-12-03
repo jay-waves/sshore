@@ -13,7 +13,7 @@ import (
 
 func (s *shellTask) relayResourceRoute(c net.Conn, request message) error {
 	hop := request.ResourceRoute[0]
-	if len(request.ResourceRoute) >= maxConnectionHops || hop.Parent != s.record.UID {
+	if len(request.ResourceRoute) >= maxConnectionHops || hop.Parent != s.Instance {
 		return fmt.Errorf("resource route parent changed")
 	}
 	request.ResourceRoute = request.ResourceRoute[1:]
@@ -26,7 +26,7 @@ func (s *shellTask) relayResourceRoute(c net.Conn, request message) error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		route = s.shellRoutes[hop.Token]
-		if state.State == tmux.StateExited || state.Stopping || route == nil || route.target.record.UID != next || route.drain.Err() != nil {
+		if state.State == tmux.StateExited || state.Stopping || route == nil || route.target.Instance != next || route.drain.Err() != nil {
 			return fmt.Errorf("resource route is unavailable")
 		}
 		return nil

@@ -63,12 +63,12 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	diagnostics.mu.Lock()
 	diagnostics.finished = true
 	diagnostics.mu.Unlock()
-	record, err := remoteTaskRecord(ready)
+	setup, err := remoteShellSetup(ready)
 	if err != nil {
 		closeSSH()
 		return nil, err
 	}
-	if mode == "attach" && o.instance != "" && o.instance != record.UID {
+	if mode == "attach" && o.instance != "" && o.instance != setup.Target.Instance {
 		closeSSH()
 		return nil, fmt.Errorf("shell instance changed; refresh with sshore list")
 	}
@@ -90,17 +90,15 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 			_ = reconcileParticipatingShells(host, info, shells, since)
 		}
 	}()
-	o.instance = record.UID
+	o.instance = setup.Target.Instance
 	open := func(ctx context.Context, uid string) (net.Conn, error) {
-		task := record
-		task.UID = uid
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		return openRemoteTaskEndpoint(ctx, task, pipes.DialTCP)
+		return openRemoteTaskEndpoint(ctx, setup.Daemon, uid, pipes.DialTCP)
 	}
 	closeTask := closeSSH
 	if mode == "new" {
-		stop, done, err := claimShellOwner(lifetime, func() (net.Conn, error) { return open(ctx, record.UID) }, record.UID, true)
+		stop, done, err := claimShellOwner(lifetime, func() (net.Conn, error) { return open(ctx, setup.Target.Instance) }, setup.Target.Instance, true)
 		if err != nil {
 			closeSSH()
 			return nil, err
@@ -139,16 +137,19 @@ func claimShellOwner(ctx context.Context, open func() (net.Conn, error), instanc
 	return acceptActivityLease(ctx, c, hosted)
 }
 
-func remoteTaskRecord(ready message) (localShellRecord, error) {
-	if ready.LocalRequest == nil {
-		return localShellRecord{}, fmt.Errorf("remote daemon endpoint missing")
+func remoteShellSetup(ready message) (*shellSetup, error) {
+	setup := ready.Setup
+	if setup == nil {
+		return nil, fmt.Errorf("remote daemon endpoint missing")
 	}
-	record := ready.LocalRequest.Record
-	host, _, err := net.SplitHostPort(record.Address)
-	if err != nil || host != "127.0.0.1" || !validTaskUID(record.UID) || ready.Instance != record.UID || len(record.Token) != 64 {
-		return localShellRecord{}, fmt.Errorf("invalid daemon endpoint")
+	host, _, err := net.SplitHostPort(setup.Daemon.Address)
+	if err != nil || host != "127.0.0.1" || len(setup.Daemon.Token) != 64 {
+		return nil, fmt.Errorf("invalid daemon endpoint")
 	}
-	return record, checkPeerVersion(record.Version, "daemon")
+	if !validTaskUID(setup.Target.Instance) || validSession(setup.Target.Name) != nil {
+		return nil, fmt.Errorf("invalid remote shell target")
+	}
+	return setup, checkPeerVersion(setup.Daemon.Version, "daemon")
 }
 
 func remoteSetupExit(pipes *transportio.Process) error {

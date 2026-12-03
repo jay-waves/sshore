@@ -73,13 +73,13 @@ func statePath(name string) (string, error) {
 }
 
 // Resolve the state directory and live daemon from one ownership probe.
-func accountState(wait time.Duration) (string, localShellRecord, error) {
+func accountState(wait time.Duration) (string, daemonRecord, error) {
 	if daemon := accountActivity.Load(); daemon != nil {
 		return daemon.record.Directory, daemon.record, nil
 	}
 	record, err := daemonRecordWithin(wait)
 	if err != nil && !os.IsNotExist(err) {
-		return "", localShellRecord{}, err
+		return "", daemonRecord{}, err
 	}
 	if root := deployedStateRoot(); root != "" {
 		return root, record, nil
@@ -88,7 +88,7 @@ func accountState(wait time.Duration) (string, localShellRecord, error) {
 	return root, record, err
 }
 
-func configuredStateRoot(record localShellRecord) (string, error) {
+func configuredStateRoot(record daemonRecord) (string, error) {
 	root := os.Getenv("SSHORE_STATE_DIR")
 	explicit := root != ""
 	if !explicit {

@@ -80,11 +80,11 @@ func (s *shellTask) attach(c net.Conn, m message) (result error) {
 	if err := validateAttach(m); err != nil {
 		return s.attachRejected(p, err)
 	}
-	if m.Instance != "" && m.Instance != s.record.UID {
+	if m.Instance != "" && m.Instance != s.Instance {
 		return s.attachRejected(p, tmux.ErrUnavailable)
 	}
 	p.Attachment = tmux.NewAttachment(terminal)
-	p.canApprove = s.hosted && m.CanApprove
+	p.canApprove = s.Hosted && m.CanApprove
 	if len(m.SourceHost) <= 256 && len(m.SourceAccount) <= 256 {
 		p.sourceLocation = accountLocation{Host: m.SourceHost, Account: m.SourceAccount}
 	}
@@ -116,7 +116,7 @@ func (s *shellTask) attach(c net.Conn, m message) (result error) {
 	}()
 	var heartbeat bool
 	if err := s.session.Attach(p.Attachment, s.attachmentOptions(m), func(key string, state tmux.Snapshot) error {
-		heartbeat = s.hosted && m.Heartbeat && state.Pinned
+		heartbeat = s.Hosted && m.Heartbeat && state.Pinned
 		return s.attachmentReady(p, m, key, state)
 	}); err != nil {
 		return s.attachRejected(p, err)
@@ -146,7 +146,7 @@ func (s *shellTask) attachRejected(p *attachment, err error) error {
 		err = fmt.Errorf("shell changed or is unavailable; refresh with sshore list")
 	}
 	fatal := message{Type: "fatal"}
-	if s.hosted {
+	if s.Hosted {
 		fatal.SoftwareVersion = version
 		switch {
 		case errors.Is(err, tmux.ErrEnded):
@@ -162,7 +162,7 @@ func (s *shellTask) attachRejected(p *attachment, err error) error {
 	}
 	fatal.Error = err.Error()
 	_ = p.controlMessage(fatal)
-	if s.hosted {
+	if s.Hosted {
 		_ = p.control.SetReadDeadline(time.Now().Add(2 * time.Second))
 		_, _ = readMessage(p.control)
 	}
@@ -209,7 +209,7 @@ func (s *shellTask) detachAttachment(p *attachment, request message) (bool, erro
 	if err != nil {
 		s.reportAttachmentLoss(nil, err)
 	} else if detached.Released {
-		err = p.finishDetach(message{Type: "detached", Name: s.record.Name, Pinned: detached.Pinned, PinUntil: detached.PinUntil})
+		err = p.finishDetach(message{Type: "detached", Name: s.Name, Pinned: detached.Pinned, PinUntil: detached.PinUntil})
 	}
 	return true, err
 }
@@ -264,7 +264,7 @@ func (s *shellTask) attachmentControl(p *attachment, request message) error {
 		if err := s.session.ResizeAttached(p.Attachment, shellSize(request)); err != nil {
 			return fmt.Errorf("resize terminal: %w", err)
 		}
-		if s.hosted {
+		if s.Hosted {
 			return p.controlMessage(message{Type: "resized", terminalDisplay: terminalDisplay{Cols: request.Cols, Rows: request.Rows}})
 		}
 		return nil

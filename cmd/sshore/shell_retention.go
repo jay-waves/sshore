@@ -28,7 +28,7 @@ func requestShellRetention(c io.ReadWriter, request message) error {
 // A root lease belongs to the frontend. A child on another daemon gets its
 // parent identity and private entry token from this lease.
 func (s *shellTask) serveOwner(c net.Conn, m message) (result error) {
-	if m.Instance != s.record.UID || m.SoftwareVersion != version ||
+	if m.Instance != s.Instance || m.SoftwareVersion != version ||
 		m.Owner != "" || m.Token != "" ||
 		!s.session.ClaimOwner() {
 		return writeMessage(c, message{Type: "error", Error: "shell owner unavailable"})
@@ -44,7 +44,7 @@ func (s *shellTask) serveOwner(c net.Conn, m message) (result error) {
 		}
 	}()
 	if activity := accountActivity.Load(); activity != nil {
-		return activity.serve(c, leaseRequest{Kind: "heartbeat"}, s.hosted)
+		return activity.serve(c, leaseRequest{Kind: "heartbeat"}, s.Hosted)
 	}
 	return fmt.Errorf("account daemon unavailable")
 }

@@ -118,7 +118,7 @@ func (tasks *daemonTasks) superviseResourceWorker(ctx context.Context, config re
 	}
 	cmd := exec.Command(exe, "daemon", config.kind())
 	sys.DetachWorker(cmd)
-	cmd.Dir = request.Record.Directory
+	cmd.Dir = request.Directory
 	cmd.Env = request.Env
 	cmd.Stderr = log
 	input, err := cmd.StdinPipe()
@@ -194,7 +194,7 @@ func (tasks *daemonTasks) superviseResourceWorker(ctx context.Context, config re
 	ready := startup.resourceRecord
 	var mount *registeredMount
 	if config.Mount != nil && startup.Mount != nil {
-		mount = newRegisteredMount(owner, *config.Mount, request.Record.Directory, *startup.Mount)
+		mount = newRegisteredMount(owner, *config.Mount, request.Directory, *startup.Mount)
 	}
 	stop := func() error {
 		if config.Forward != nil {

@@ -393,8 +393,8 @@ func launchResourceBackground(ctx context.Context, config resourceConfig, direct
 		}
 	}
 	config.Auth = auth
-	c, e := openLocalDaemonContext(ctx, localDaemonRequest{
-		Kind: "resource", Record: localShellRecord{Directory: directory},
+	c, _, e := openLocalDaemonContext(ctx, localDaemonRequest{
+		Kind: "resource", Directory: directory,
 		Env: os.Environ(), Resource: &config,
 	})
 	if e != nil {

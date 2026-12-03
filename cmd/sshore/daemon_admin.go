@@ -36,7 +36,7 @@ func requestDaemonShutdown(expected daemonSnapshot) error {
 	})
 }
 
-func shutdownDaemonEndpoint(ctx context.Context, dir string, record localShellRecord, expected daemonSnapshot) error {
+func shutdownDaemonEndpoint(ctx context.Context, dir string, record daemonRecord, expected daemonSnapshot) error {
 	// The account lock file survives shutdown and reset. Keep its identity
 	// until ownership is released, then close it before any process-exit wait.
 	owner, err := openDaemonOwner(dir)
@@ -84,7 +84,7 @@ type daemonAdminReply struct {
 	Error    string `json:",omitempty"`
 }
 
-func (s *daemonTasks) adminSnapshot(record localShellRecord) daemonAdminReply {
+func (s *daemonTasks) adminSnapshot(record daemonRecord) daemonAdminReply {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return daemonAdminReply{Snapshot: daemonSnapshot{
@@ -129,7 +129,7 @@ func readDaemonSnapshot(ctx context.Context) (daemonSnapshot, error) {
 	return daemonAdminRequest(ctx, r, daemonSnapshotRoute, nil)
 }
 
-func daemonAdminRequest(ctx context.Context, r localShellRecord, route string, expected *daemonSnapshot) (daemonSnapshot, error) {
+func daemonAdminRequest(ctx context.Context, r daemonRecord, route string, expected *daemonSnapshot) (daemonSnapshot, error) {
 	var reply daemonAdminReply
 	if err := daemonJSON(ctx, r, route, expected, &reply); err != nil {
 		return daemonSnapshot{}, err
@@ -176,7 +176,7 @@ func (s *daemonTasks) isShuttingDown() bool {
 	return s.draining
 }
 
-func (s *daemonTasks) shutdown(record localShellRecord, expected daemonSnapshot) error {
+func (s *daemonTasks) shutdown(record daemonRecord, expected daemonSnapshot) error {
 	if record.Version != expected.Version || record.identity() != expected.Instance {
 		return errShutdownChanged
 	}

@@ -21,15 +21,14 @@ type shellTask struct {
 	mu               sync.Mutex // Protect daemon routes, protocol streams and approvals.
 	session          *tmux.Session
 
-	registry    *daemonTasks
-	record      localShellRecord // Immutable after registration.
-	environment []string
-	hosted      bool
-	frontends   map[*tmux.Attachment]*attachment // Keep protocol state through detach acknowledgement.
-	terminals   map[string]*pendingTerminal
+	registry      *daemonTasks
+	sessionTarget // Immutable after registration.
+	environment   []string
+	frontends     map[*tmux.Attachment]*attachment // Keep protocol state through detach acknowledgement.
+	terminals     map[string]*pendingTerminal
 }
 
-func (s *shellTask) taskName() string { return s.record.Name }
+func (s *shellTask) taskName() string { return s.Name }
 
 func (s *shellTask) snapshot() shellView {
 	state := s.session.Snapshot()
@@ -44,7 +43,7 @@ func (s *shellTask) snapshot() shellView {
 	return view
 }
 
-func (s *shellTask) treeIdentity() string { return s.record.identity() }
+func (s *shellTask) treeIdentity() string { return taskKey(s.Instance) }
 
 func (s *shellTask) stopTask() error {
 	return s.session.Stop("killed by sshore kill")
@@ -95,7 +94,7 @@ func (s *shellTask) serveTask(c net.Conn, m message) error {
 		s.confirmShellRoute(c, m)
 		return nil
 	default:
-		if s.hosted {
+		if s.Hosted {
 			return s.serveHostedTask(c, m)
 		}
 		return fmt.Errorf("unexpected local request")
@@ -111,7 +110,7 @@ func (s *shellTask) reportTerminalExit(active *tmux.Attachment, exit tmux.Exit) 
 	reason := exit.Reason
 	if reason == "" {
 		reason = "shell exited"
-		if s.hosted {
+		if s.Hosted {
 			reason = fmt.Sprintf("shell exited (code %d)", exit.Code)
 			if e, ok := errors.AsType[*exec.ExitError](exit.Err); ok {
 				if status, ok := e.Sys().(syscall.WaitStatus); ok && status.Signaled() {

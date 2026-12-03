@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"time"
 )
 
 func (s *shellTask) serveHostedTask(c net.Conn, m message) error {
@@ -24,7 +25,7 @@ func (s *shellTask) serveHostedTask(c net.Conn, m message) error {
 }
 
 func (tasks *daemonTasks) registerHostedShell(req hostedShellRequest) (*shellTask, error) {
-	s, err := tasks.newShell(localShellRecord{Name: req.Name, Directory: req.Directory}, req.Env, req.parent, true)
+	s, err := tasks.newShell(req.Name, req.Directory, req.Env, req.parent, true)
 	if err != nil {
 		if errors.Is(err, errObjectNameInUse) {
 			return nil, fmt.Errorf("name %s already exists; use a different shell name", req.Name)
@@ -34,15 +35,24 @@ func (tasks *daemonTasks) registerHostedShell(req hostedShellRequest) (*shellTas
 	return s, nil
 }
 
-func resolveHostedShell(name, instance string) (selectedTask, error) {
+// Resolve the target against the same daemon that will accept the connection.
+func resolveHostedShell(name, instance string) (shellSetup, error) {
 	if err := validSession(name); err != nil {
-		return selectedTask{}, err
+		return shellSetup{}, err
 	}
-	rows, err := queryRegisteredTasks(taskQuery{Kind: "hosted", Ref: name, UID: instance})
+	_, record, err := accountState(time.Second)
+	if err != nil {
+		return shellSetup{}, err
+	}
+	rows, err := (taskQuery{Kind: "hosted", Ref: name, UID: instance}).readLive(record)
 	if err != nil || len(rows) == 0 {
-		return selectedTask{}, err
+		return shellSetup{}, err
 	}
-	return rows[0], nil
+	row := rows[0]
+	return shellSetup{
+		Daemon: record.daemonEndpoint,
+		Target: sessionTarget{Instance: row.Instance, Name: row.Name, Hosted: true},
+	}, nil
 }
 
 func registerPlatformDaemonRoutes(mux *http.ServeMux, tasks *daemonTasks) {
@@ -64,6 +74,6 @@ func registerPlatformDaemonRoutes(mux *http.ServeMux, tasks *daemonTasks) {
 			http.Error(w, err.Error(), status)
 			return
 		}
-		_ = json.MarshalWrite(w, sessionTarget{Instance: shell.record.UID, Name: shell.taskName()})
+		_ = json.MarshalWrite(w, shell.sessionTarget)
 	})
 }

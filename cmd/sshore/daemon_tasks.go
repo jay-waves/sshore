@@ -36,28 +36,28 @@ type daemonTasks struct {
 	entries     map[string]daemonTask
 }
 
-func (s *daemonTasks) newShell(record localShellRecord, env []string, parent *shellTask, hosted bool) (*shellTask, error) {
+func (s *daemonTasks) newShell(name, directory string, env []string, parent *shellTask, hosted bool) (*shellTask, error) {
 	s.mu.Lock()
 	uid := newTaskUID()
-	name, err := s.admitLocked(uid, record.Name)
+	name, err := s.admitLocked(uid, name)
 	if err != nil {
 		s.mu.Unlock()
 		return nil, err
 	}
-	record.UID, record.Name = uid, name
+	target := sessionTarget{Instance: uid, Name: name, Hosted: hosted}
 	var terminalParent *tmux.Session
 	if parent != nil {
 		terminalParent = parent.session
 	}
 	task := &shellTask{
-		registry: s, record: record, environment: env, hosted: hosted,
+		registry: s, sessionTarget: target, environment: env,
 	}
 	startTimeout := 15 * time.Second
 	if hosted {
 		startTimeout = 30 * time.Second
 	}
 	task.session, err = s.sessions.Create(tmux.SessionConfig{
-		ID: uid, Name: name, Parent: terminalParent, Process: task.processConfig(),
+		ID: uid, Name: name, Parent: terminalParent, Process: task.processConfig(directory),
 		StartTimeout: startTimeout, RetryStart: hosted,
 		Events: tmux.Events{
 			Changed: s.inventoryChanged, Exit: task.reportTerminalExit,
@@ -169,7 +169,7 @@ func (s *daemonTasks) open(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	task := s.shell(id)
-	if task == nil || r.URL.Query().Get("native") == "1" && task.hosted {
+	if task == nil || r.URL.Query().Get("native") == "1" && task.Hosted {
 		http.Error(w, "task no longer exists", 404)
 		return
 	}

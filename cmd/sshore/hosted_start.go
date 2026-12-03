@@ -13,48 +13,43 @@ import (
 	"github.com/jay-waves/sshore/internal/shell"
 )
 
-func prepareHostedShell(name, mode, instance, directory string) (localShellRecord, error) {
+func prepareHostedShell(name, mode, instance, directory string) (shellSetup, error) {
 	if mode == "attach" {
-		target, err := resolveHostedShell(name, instance)
+		setup, err := resolveHostedShell(name, instance)
 		if err != nil {
-			return localShellRecord{}, err
+			return shellSetup{}, err
 		}
-		if target.Instance == "" {
-			return localShellRecord{}, fmt.Errorf("shell %s does not exist; check known IDs with sshore list", name)
+		if setup.Target.Instance == "" {
+			return shellSetup{}, fmt.Errorf("shell %s does not exist; check known IDs with sshore list", name)
 		}
-		record, err := existingDaemonRecord()
-		if err != nil {
-			return localShellRecord{}, err
-		}
-		record.UID = target.Instance
-		return record, checkPeerVersion(record.Version, "daemon")
+		return setup, nil
 	}
 	if isShortTaskID(name) {
 		name = ""
 	}
 	executable, err := os.Executable()
 	if err != nil {
-		return localShellRecord{}, err
+		return shellSetup{}, err
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
-		return localShellRecord{}, err
+		return shellSetup{}, err
 	}
 	cwd, err = shell.ResolveStartupDirectory(cwd, directory)
 	if err != nil {
-		return localShellRecord{}, err
+		return shellSetup{}, err
 	}
 	return createHostedShell(context.Background(), executable, name, cwd, os.Environ())
 }
 
-func reportHostedShell(record localShellRecord) error {
+func reportHostedShell(setup shellSetup) error {
 	var serverIP string
 	if fields := strings.Fields(os.Getenv("SSH_CONNECTION")); len(fields) == 4 {
 		if addr, err := netip.ParseAddr(fields[2]); err == nil {
 			serverIP = addr.Unmap().String()
 		}
 	}
-	if err := writeMessage(os.Stdout, message{Type: "setup_ready", SoftwareVersion: version, Action: "managed", Host: &hostAnnouncement{Info: localHostInfo(), SSHServer: serverIP}, Instance: record.UID, LocalRequest: &localDaemonRequest{Record: record}}); err != nil {
+	if err := writeMessage(os.Stdout, message{Type: "setup_ready", SoftwareVersion: version, Action: "managed", Host: &hostAnnouncement{Info: localHostInfo(), SSHServer: serverIP}, Setup: &setup}); err != nil {
 		return err
 	}
 	if rows, err := readHostedShells(); err == nil {
@@ -134,11 +129,11 @@ func serveRemoteShell(mode, name, instance, directory string) (result error) {
 		}
 		name = selected.Instance
 	}
-	record, err := prepareHostedShell(name, mode, instance, directory)
+	setup, err := prepareHostedShell(name, mode, instance, directory)
 	if err != nil {
 		return err
 	}
-	return reportHostedShell(record)
+	return reportHostedShell(setup)
 }
 
 func dialHostedTask(ctx context.Context, ref string, timeout time.Duration) (net.Conn, error) {
@@ -149,6 +144,5 @@ func dialHostedTask(ctx context.Context, ref string, timeout time.Duration) (net
 	if !validTaskUID(ref) {
 		return nil, fmt.Errorf("invalid task ID")
 	}
-	r.UID = ref
-	return dialLocalSessionContext(ctx, r, time.Now().Add(timeout))
+	return dialLocalSessionContext(ctx, r.daemonEndpoint, ref, time.Now().Add(timeout))
 }

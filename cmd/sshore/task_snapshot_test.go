@@ -13,7 +13,7 @@ import (
 
 func TestInventoryReadsHistoryWhileShellIsBusy(t *testing.T) {
 	tasks := &daemonTasks{}
-	shell, err := tasks.newShell(localShellRecord{Name: "busy-shell"}, nil, nil, false)
+	shell, err := tasks.newShell("busy-shell", "", nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func TestInventoryReadsHistoryWhileShellIsBusy(t *testing.T) {
 	defer func() { shell.mu.Unlock(); <-done }()
 	go func() {
 		defer close(done)
-		tasks.inventoryChanged(shell.record.UID)
+		tasks.inventoryChanged(shell.Instance)
 	}()
 	type result struct {
 		inventory
@@ -80,10 +80,23 @@ func TestInventoryProbeSkipsDaemonBeforeEndpointPublication(t *testing.T) {
 	}
 }
 
-func TestDaemonRecordRequiresUID(t *testing.T) {
+func TestDaemonRecordReadsExistingLocatorAndRequiresUID(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "daemon.json")
-	r := localShellRecord{Name: "daemon", Address: "127.0.0.1:1234", Token: strings.Repeat("a", 64), Version: "0.0.1"}
-	if err := writeStateJSON(path, r); err != nil {
+	// The on-disk locator predates the separate endpoint and task types.
+	locator := map[string]any{
+		"Name": "daemon", "UID": newTaskUID(), "ManagerPID": 1234, "Directory": t.TempDir(),
+		"Address": "127.0.0.1:1234", "Token": strings.Repeat("a", 64), "Version": "0.0.1",
+	}
+	if err := writeStateJSON(path, locator); err != nil {
+		t.Fatal(err)
+	}
+	record, err := readDaemonRecord(path)
+	if err != nil || record.UID != locator["UID"] || record.Directory != locator["Directory"] ||
+		record.Address != locator["Address"] || record.Token != locator["Token"] || record.Version != locator["Version"] {
+		t.Fatalf("did not recover the daemon identity and endpoint from its locator: %v", err)
+	}
+	delete(locator, "UID")
+	if err := writeStateJSON(path, locator); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := readDaemonRecord(path); err == nil {

@@ -70,12 +70,29 @@ func daemonLocation() (string, error) {
 	return filepath.Join(account.HomeDir, ".sshore", "daemon"), nil
 }
 
+// A daemon endpoint authenticates connections to any task in the same daemon.
+type daemonEndpoint struct {
+	Address, Token, Version string
+}
+
+type daemonRecord struct {
+	daemonEndpoint
+	UID             string `json:",omitempty"`
+	ManagerPID      int
+	Name, Directory string
+}
+
+type daemonStartup struct {
+	Record daemonRecord
+	Error  string
+}
+
 type localDaemonRequest struct {
-	Resource *resourceConfig  `json:",omitempty"`
-	Auth     *sshAuthEndpoint `json:",omitempty"`
-	Kind     string
-	Record   localShellRecord
-	Env      []string
+	Resource        *resourceConfig  `json:",omitempty"`
+	Auth            *sshAuthEndpoint `json:",omitempty"`
+	Kind            string
+	Name, Directory string
+	Env             []string
 }
 
 func daemonPath() (string, error) {
@@ -88,30 +105,30 @@ func daemonPath() (string, error) {
 
 // Reads never start a manager or create locator/lock files. The owner lock,
 // rather than a leftover locator, establishes whether pending state exists.
-func existingDaemonRecord() (localShellRecord, error) {
+func existingDaemonRecord() (daemonRecord, error) {
 	return daemonRecordWithin(time.Second)
 }
 
-func daemonRecordWithin(wait time.Duration) (localShellRecord, error) {
+func daemonRecordWithin(wait time.Duration) (daemonRecord, error) {
 	dir, err := daemonLocation()
 	if err != nil {
-		return localShellRecord{}, err
+		return daemonRecord{}, err
 	}
 	return ownedDaemonRecord(dir, wait)
 }
 
-func ownedDaemonRecord(dir string, wait time.Duration) (localShellRecord, error) {
+func ownedDaemonRecord(dir string, wait time.Duration) (daemonRecord, error) {
 	owner, err := openDaemonOwner(dir)
 	if err != nil {
-		return localShellRecord{}, err
+		return daemonRecord{}, err
 	}
 	defer owner.Close()
 	path := filepath.Join(dir, "daemon.json")
 	for until := time.Now().Add(wait); ; {
 		if err := owner.TryLock(); err == nil {
-			return localShellRecord{}, os.ErrNotExist
+			return daemonRecord{}, os.ErrNotExist
 		} else if !errors.Is(err, sys.ErrFileLockBusy) {
-			return localShellRecord{}, err
+			return daemonRecord{}, err
 		}
 		record, err := readDaemonRecord(path)
 		if err == nil {
@@ -141,23 +158,23 @@ func daemonFileLock(name string) (*sys.FileLock, error) {
 	return tryPrivateFileLock(path)
 }
 
-func openLocalDaemonContext(ctx context.Context, request localDaemonRequest) (net.Conn, error) {
+func openLocalDaemonContext(ctx context.Context, request localDaemonRequest) (net.Conn, daemonEndpoint, error) {
 	record, err := ensureLocalDaemonContext(ctx)
 	if err != nil {
-		return nil, err
+		return nil, daemonEndpoint{}, err
 	}
-	c, err := dialDaemonStream(ctx, record, time.Now().Add(5*time.Second), "/launch", request)
+	c, err := dialDaemonStream(ctx, record.daemonEndpoint, time.Now().Add(5*time.Second), "/launch", request)
 	if err == nil {
 		_ = c.SetDeadline(time.Time{})
 	}
-	return c, err
+	return c, record.daemonEndpoint, err
 }
 
-func ensureLocalDaemonContext(ctx context.Context, executable ...string) (localShellRecord, error) {
+func ensureLocalDaemonContext(ctx context.Context, executable ...string) (daemonRecord, error) {
 	if err := ctx.Err(); err != nil {
-		return localShellRecord{}, err
+		return daemonRecord{}, err
 	}
-	var empty localShellRecord
+	var empty daemonRecord
 	deadline := time.Now().Add(10 * time.Second)
 	var lock *sys.FileLock
 	var err error
@@ -189,12 +206,12 @@ func ensureLocalDaemonContext(ctx context.Context, executable ...string) (localS
 	return record, checkPeerVersion(record.Version, "local daemon")
 }
 
-func newDaemonRecord() (localShellRecord, error) {
+func newDaemonRecord() (daemonRecord, error) {
 	root, err := statePath("")
 	if err != nil {
-		return localShellRecord{}, err
+		return daemonRecord{}, err
 	}
-	return localShellRecord{Name: "daemon", UID: newTaskUID(), Version: version, Token: resourceToken(), Directory: root}, nil
+	return daemonRecord{Name: "daemon", UID: newTaskUID(), daemonEndpoint: daemonEndpoint{Version: version, Token: resourceToken()}, Directory: root}, nil
 }
 
 func runDaemon() (result error) {
@@ -204,11 +221,11 @@ func runDaemon() (result error) {
 	enc := jsontext.NewEncoder(os.Stdout)
 	defer func() {
 		if result != nil && !standalone {
-			_ = json.MarshalEncode(enc, localStartup{Error: result.Error()})
+			_ = json.MarshalEncode(enc, daemonStartup{Error: result.Error()})
 		}
 	}()
 	dec := jsontext.NewDecoder(io.LimitReader(os.Stdin, 16*1024))
-	var record localShellRecord
+	var record daemonRecord
 	if !standalone {
 		if err := json.UnmarshalDecode(dec, &record); err != nil {
 			if err != io.EOF {
@@ -269,7 +286,7 @@ func runDaemon() (result error) {
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)
 	if !standalone {
-		if err = json.MarshalEncode(enc, localStartup{Record: record}); err != nil {
+		if err = json.MarshalEncode(enc, daemonStartup{Record: record}); err != nil {
 			return err
 		}
 		var ack string
@@ -298,7 +315,7 @@ func runDaemon() (result error) {
 	return serveDaemon(listener, record, activity, signals)
 }
 
-func serveDaemon(listener net.Listener, record localShellRecord, activity *daemonActivity, signals <-chan os.Signal) error {
+func serveDaemon(listener net.Listener, record daemonRecord, activity *daemonActivity, signals <-chan os.Signal) error {
 	// The mutex protects bookkeeping only, never terminal I/O or worker startup.
 	var mu sync.Mutex
 	active := 0
@@ -426,17 +443,15 @@ func daemonChildEnvironment(source []string, root string) []string {
 	return append(env, "SSHORE_STATE_DIR="+root)
 }
 
-func runDaemonLaunch(c net.Conn, req localDaemonRequest, record localShellRecord, tasks *daemonTasks) {
+func runDaemonLaunch(c net.Conn, req localDaemonRequest, record daemonRecord, tasks *daemonTasks) {
 	req.Env = daemonChildEnvironment(req.Env, record.Directory)
-	req.Record.ManagerPID = os.Getpid()
 	_ = c.SetDeadline(time.Time{})
 
 	switch req.Kind {
 	case "shell":
-		req.Record.Address, req.Record.Token = record.Address, record.Token
-		err := runLocalShell(tasks, req.Record, req.Env, func(r localShellRecord) error {
+		err := runLocalShell(tasks, req, func(target sessionTarget) error {
 			_ = c.SetDeadline(time.Now().Add(10 * time.Second))
-			if e := writeControlJSON(c, localStartup{Record: r}); e != nil {
+			if e := writeControlJSON(c, shellStartup{Target: target}); e != nil {
 				return e
 			}
 			var ack string
@@ -450,18 +465,18 @@ func runDaemonLaunch(c net.Conn, req localDaemonRequest, record localShellRecord
 			return nil
 		})
 		if err != nil {
-			_ = writeControlJSON(c, localStartup{Error: err.Error()})
+			_ = writeControlJSON(c, shellStartup{Error: err.Error()})
 		}
 	case "resource":
 		_ = runDaemonResource(c, req, tasks)
 	}
 }
 
-func launchLocalDaemonContext(ctx context.Context, executable ...string) (localShellRecord, error) {
+func launchLocalDaemonContext(ctx context.Context, executable ...string) (daemonRecord, error) {
 	if err := ctx.Err(); err != nil {
-		return localShellRecord{}, err
+		return daemonRecord{}, err
 	}
-	var empty localShellRecord
+	var empty daemonRecord
 	request, err := newDaemonRecord()
 	if err != nil {
 		return empty, err
@@ -521,7 +536,7 @@ func launchLocalDaemonContext(ctx context.Context, executable ...string) (localS
 	if err := json.MarshalEncode(enc, request); err != nil {
 		return empty, pipeError(err)
 	}
-	var reply localStartup
+	var reply daemonStartup
 	if err := json.UnmarshalDecode(jsontext.NewDecoder(output), &reply); err != nil {
 		return empty, pipeError(fmt.Errorf("start local daemon: %w", err))
 	}

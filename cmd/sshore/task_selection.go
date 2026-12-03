@@ -76,7 +76,7 @@ func queryRegisteredTasks(q taskQuery) ([]selectedTask, error) {
 	return q.readLive(record)
 }
 
-func (q taskQuery) readLive(record localShellRecord) ([]selectedTask, error) {
+func (q taskQuery) readLive(record daemonRecord) ([]selectedTask, error) {
 	inv, err := readLiveInventory(record, q.UID)
 	if err != nil {
 		return nil, err
@@ -299,7 +299,7 @@ func (s *shellTask) sessionTargets(request message) message {
 		reply.Directory = s.session.WorkingDirectory()
 	}
 	query := taskQuery{Kind: "shell", Parent: s.treeIdentity(), Ref: request.Name, Detached: !parentLookup}
-	if s.hosted && !request.NativeTargets {
+	if s.Hosted && !request.NativeTargets {
 		query.Kind = "hosted"
 	}
 	query.Recent = query.Ref == "" && query.Detached && !list

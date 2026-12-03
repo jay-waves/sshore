@@ -222,21 +222,19 @@ func openLocalTask(ctx context.Context, o *options, transports clientTransports)
 		return ownClientTransport(ctx, c, nil), nil
 	}
 
-	record, err := startLocalSessionContext(ctx, *o)
+	setup, err := startLocalSessionContext(ctx, *o)
 	if err != nil {
 		return nil, err
 	}
-	o.taskIdentity, o.session, o.instance = record.identity(), record.Name, record.UID
+	o.taskIdentity, o.session, o.instance = taskKey(setup.Target.Instance), setup.Target.Name, setup.Target.Instance
 	open := func(ctx context.Context, uid string) (net.Conn, error) {
-		task := record
-		task.UID = uid
-		c, err := dialLocalSessionContext(ctx, task, time.Now().Add(5*time.Second))
+		c, err := dialLocalSessionContext(ctx, setup.Daemon, uid, time.Now().Add(5*time.Second))
 		if err == nil {
 			_ = c.SetDeadline(time.Time{})
 		}
 		return c, err
 	}
-	stop, _, err := claimShellOwner(context.Background(), func() (net.Conn, error) { return open(ctx, record.UID) }, record.UID, false)
+	stop, _, err := claimShellOwner(context.Background(), func() (net.Conn, error) { return open(ctx, setup.Target.Instance) }, setup.Target.Instance, false)
 	if err != nil {
 		return nil, err
 	}

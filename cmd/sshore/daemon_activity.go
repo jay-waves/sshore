@@ -26,7 +26,7 @@ type activityLease struct {
 // All live advertisements and leases belong to the account daemon. No state
 // file or PID scan can recreate a lease after its connection has gone away.
 type daemonActivity struct {
-	record        localShellRecord
+	record        daemonRecord
 	host          atomic.Pointer[hostInfo]
 	tasks         *daemonTasks
 	mu            sync.Mutex
@@ -96,7 +96,7 @@ func openActivity(parent context.Context, r leaseRequest) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return dialDaemonStream(ctx, record, time.Now().Add(10*time.Second), "/leases", r)
+	return dialDaemonStream(ctx, record.daemonEndpoint, time.Now().Add(10*time.Second), "/leases", r)
 }
 func (s *daemonActivity) serve(c net.Conn, r leaseRequest, heartbeat bool) error {
 	l, err := s.registerLease(r)

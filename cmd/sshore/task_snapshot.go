@@ -155,7 +155,7 @@ func (s *daemonTasks) inventoryChanged(ids ...string) {
 		case *shellTask:
 			view := task.snapshot()
 			if view.State != taskExited {
-				view.Hosted = task.hosted
+				view.Hosted = task.Hosted
 				rows[i].shell = &view
 			}
 		case *daemonResourceTask:
@@ -205,7 +205,7 @@ func (a *daemonActivity) liveInventory(prefix string) inventory {
 }
 
 // Live rows exist only in the owning daemon. Never start a daemon for a read.
-func readLiveInventory(record localShellRecord, prefix string) (inventory, error) {
+func readLiveInventory(record daemonRecord, prefix string) (inventory, error) {
 	if a := accountActivity.Load(); a != nil && a.record.UID == record.UID {
 		return a.liveInventory(prefix), nil
 	}

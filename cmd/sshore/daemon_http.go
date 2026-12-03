@@ -27,7 +27,7 @@ const (
 
 func taskOpenPath(uid string) string { return "/tasks/" + uid + "/open" }
 
-func daemonRequest(ctx context.Context, record localShellRecord, path string, input any) (*http.Request, error) {
+func daemonRequest(ctx context.Context, record daemonEndpoint, path string, input any) (*http.Request, error) {
 	var body bytes.Buffer
 	if input != nil {
 		if err := json.MarshalWrite(&body, input); err != nil {
@@ -49,14 +49,14 @@ func daemonRequest(ctx context.Context, record localShellRecord, path string, in
 var daemonHTTPClient = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 // daemonJSON sends a daemon request and decodes its response when output is non-nil.
-func daemonJSON(ctx context.Context, r localShellRecord, path string, input, output any) error {
+func daemonJSON(ctx context.Context, r daemonRecord, path string, input, output any) error {
 	return daemonJSONWithTimeout(ctx, daemonRequestTimeout, r, path, input, output)
 }
 
-func daemonJSONWithTimeout(ctx context.Context, timeout time.Duration, r localShellRecord, path string, input, output any) error {
+func daemonJSONWithTimeout(ctx context.Context, timeout time.Duration, r daemonRecord, path string, input, output any) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, err := daemonRequest(ctx, r, path, input)
+	req, err := daemonRequest(ctx, r.daemonEndpoint, path, input)
 	if err != nil {
 		return err
 	}
@@ -71,7 +71,7 @@ func daemonJSONWithTimeout(ctx context.Context, timeout time.Duration, r localSh
 	return json.UnmarshalRead(resp.Body, output)
 }
 
-func daemonAuthorized(r *http.Request, record localShellRecord) bool {
+func daemonAuthorized(r *http.Request, record daemonRecord) bool {
 	return subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+record.Token)) == 1
 }
 
@@ -84,7 +84,7 @@ func (s bufferedConn) Read(b []byte) (int, error)           { return s.reader.Re
 func (s bufferedConn) WriteTo(w io.Writer) (int64, error)   { return s.reader.WriteTo(w) }
 func (s bufferedConn) ReadSlice(delim byte) ([]byte, error) { return s.reader.ReadSlice(delim) }
 
-func upgradeDaemonConn(ctx context.Context, c net.Conn, record localShellRecord, path string, input any) (stream net.Conn, result error) {
+func upgradeDaemonConn(ctx context.Context, c net.Conn, record daemonEndpoint, path string, input any) (stream net.Conn, result error) {
 	closeConn := sync.OnceFunc(func() { _ = c.Close() })
 	stop := context.AfterFunc(ctx, closeConn)
 	defer func() {
@@ -178,7 +178,7 @@ func daemonResponseError(resp *http.Response) error {
 	return fmt.Errorf("daemon: %s", resp.Status)
 }
 
-func daemonRoutes(record localShellRecord, activity *daemonActivity, stop func()) *http.ServeMux {
+func daemonRoutes(record daemonRecord, activity *daemonActivity, stop func()) *http.ServeMux {
 	tasks := activity.tasks
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+daemonInventoryRoute, func(w http.ResponseWriter, r *http.Request) {
@@ -223,7 +223,7 @@ func daemonRoutes(record localShellRecord, activity *daemonActivity, stop func()
 		}
 		shell := req.Kind == "shell"
 		resource := req.Kind == "resource" && req.Resource != nil
-		if !(shell || resource) || !filepath.IsAbs(req.Record.Directory) {
+		if !(shell || resource) || !filepath.IsAbs(req.Directory) {
 			http.Error(w, "invalid launch", 400)
 			return
 		}

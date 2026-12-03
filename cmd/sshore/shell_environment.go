@@ -12,16 +12,16 @@ import (
 	"github.com/jay-waves/sshore/internal/tmux"
 )
 
-func (s *shellTask) processConfig() tmux.ProcessConfig {
+func (s *shellTask) processConfig(directory string) tmux.ProcessConfig {
 	source := s.environment
 	if source == nil {
 		source = os.Environ()
 	}
 	config := tmux.ProcessConfig{
-		Directory: s.record.Directory, TaskCgroup: s.registry.cgroup, SetupError: s.registry.cgroupErr,
-		ReportDirectory: runtime.GOOS == "windows" && !s.hosted,
+		Directory: directory, TaskCgroup: s.registry.cgroup, SetupError: s.registry.cgroupErr,
+		ReportDirectory: runtime.GOOS == "windows" && !s.Hosted,
 	}
-	if s.hosted {
+	if s.Hosted {
 		executable, _ := os.Executable()
 		var sudoDir string
 		if config.SetupError == nil && executable != "" {
@@ -31,10 +31,10 @@ func (s *shellTask) processConfig() tmux.ProcessConfig {
 				config.SetupError = fmt.Errorf("prepare sudo for managed shell: %w", err)
 			}
 		}
-		config.Environment = hostedShellEnvironment(source, s.record.UID, executable, sudoDir)
+		config.Environment = hostedShellEnvironment(source, s.Instance, executable, sudoDir)
 		config.FallbackShell = "/bin/bash"
 	} else {
-		config.Environment = localShellEnvironment(source, s.record.identity())
+		config.Environment = localShellEnvironment(source, s.treeIdentity())
 	}
 	return config
 }

@@ -31,9 +31,10 @@ Custom sshd key-file locations require installation at the configured path.
 The Windows installer streams the key list and rechecks its SHA-256 before appending.
 Each phase has a 30-second deadline, and the line parser accepts lines below 64 KiB.
 
-Each SSH control or terminal channel has its own flow-control window. Same-host switches reuse
-the authenticated SSH connection and open the same daemon endpoint by full task ID as ordinary
-attachments. The terminal tree validates the parent's reservation when the target attaches.
+Each SSH control or terminal channel has its own flow-control window. Shell setup returns the
+daemon endpoint and the selected shell's full task ID separately. Same-host switches reuse the
+authenticated connection and open the new task ID at that endpoint. The terminal tree validates
+the parent's reservation when the target attaches.
 A connection started inside another shell uses that machine's client, SSH configuration and
 credentials. The outer session stays attached throughout.
 

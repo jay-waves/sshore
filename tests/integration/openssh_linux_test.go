@@ -2673,13 +2673,16 @@ exit 23`
 		if err != nil {
 			t.Fatal(err)
 		}
-		var daemon struct{ Address, Token, Version string }
+		var daemon struct{ UID, Address, Token, Version string }
 		if err := json.Unmarshal(data, &daemon); err != nil {
 			t.Fatal(err)
 		}
+		if len(daemon.UID) != 32 || daemon.UID == uid {
+			t.Fatal("the daemon and its registered shell must have distinct IDs")
+		}
 		// Use the authenticated account endpoint and bind every stream to the
 		// same full task ID, just as a regular frontend does.
-		type terminalReply struct{ Type, Token string }
+		type terminalReply struct{ Type, Token, Instance string }
 		open := func(request map[string]any) (net.Conn, *bufio.Reader, terminalReply) {
 			t.Helper()
 			c, err := (&net.Dialer{}).DialContext(ctx, "tcp4", daemon.Address)
@@ -2734,8 +2737,8 @@ exit 23`
 		terminal, output, token := offer()
 		attach := map[string]any{"type": "attach", "action": "existing", "token": token, "term": "xterm", "cols": 100, "rows": 25}
 		control, _, ready := open(attach)
-		if ready.Type != "ready" {
-			t.Fatal("terminal stream did not attach")
+		if ready.Type != "ready" || ready.Instance != uid {
+			t.Fatalf("attach returned %q for shell %q, wanted %q", ready.Type, ready.Instance, uid)
 		}
 		if _, _, reply := open(attach); reply.Type != "fatal" {
 			t.Fatal("the terminal offer was accepted twice")
