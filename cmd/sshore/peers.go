@@ -37,7 +37,13 @@ func localHostname() string {
 }
 
 func localHostInfo() hostInfo {
-	info := hostInfo{Hostname: localHostname()}
+	info := localHostPlatform()
+	info.Hostname = localHostname()
+	return info
+}
+
+func localHostPlatform() hostInfo {
+	var info hostInfo
 	if platform, _, version, err := host.PlatformInformation(); err == nil {
 		if platform == "ubuntu" {
 			platform = "Ubuntu"

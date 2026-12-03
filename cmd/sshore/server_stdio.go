@@ -89,7 +89,7 @@ func serveRemoteFiles(operation, codec, directory string) error {
 		}
 		defer tree.Close()
 	}
-	ready := message{Type: "setup_ready", SoftwareVersion: version, Action: "managed", Compression: codec,
+	ready := message{Type: "setup_ready", Action: "managed", Compression: codec,
 		HomeDirectory: remoteFileHome(), WindowsPaths: runtime.GOOS == "windows"}
 	if err := writeMessage(stream, ready); err != nil {
 		return err

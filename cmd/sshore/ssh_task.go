@@ -27,6 +27,8 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 		}
 	}
 	req := remoteServiceRequest{Operation: "shell", Mode: mode, Name: name, Instance: o.instance, Directory: o.startupDirectory}
+	var hostname string
+	req.onHost = func(info hostInfo) { hostname = info.Hostname }
 	connection := remoteService(sshConnectionOptions(*o), req)
 	// Mount lookup applies to this launch. Later shell switches and
 	// reconnections use their own session route.
@@ -73,6 +75,7 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 		return nil, fmt.Errorf("shell instance changed; refresh with sshore list")
 	}
 	info := ready.advertisedHost()
+	info.Hostname = hostname
 	destination := pipes.Destination()
 	if observed != nil {
 		*observed = destination

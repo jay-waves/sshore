@@ -49,7 +49,7 @@ func reportHostedShell(setup shellSetup) error {
 			serverIP = addr.Unmap().String()
 		}
 	}
-	if err := writeMessage(os.Stdout, message{Type: "setup_ready", SoftwareVersion: version, Action: "managed", Host: &hostAnnouncement{Info: localHostInfo(), SSHServer: serverIP}, Setup: &setup}); err != nil {
+	if err := writeMessage(os.Stdout, message{Type: "setup_ready", Action: "managed", Host: &hostAnnouncement{Info: localHostPlatform(), SSHServer: serverIP}, Setup: &setup}); err != nil {
 		return err
 	}
 	if rows, err := readHostedShells(); err == nil {

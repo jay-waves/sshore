@@ -250,6 +250,7 @@ func runRemoteService(args []string) error {
 		return fmt.Errorf("invalid remote service request: %w", err)
 	}
 	if err := checkPeerVersion(req.Release, "client"); err != nil {
+		_ = writeMessage(os.Stdout, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
 		return err
 	}
 	if req.Operation != "daemon-admin" {

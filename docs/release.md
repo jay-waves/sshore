@@ -21,7 +21,9 @@ transferring the executable to the remote host.
 
 The remote service sends its protocol identifier, full release version, and hostname
 before the client sends a command. The client checks the protocol and release before
-starting work. An older deployment can remain active while the client deploys its own
+starting work. Successful shell and file setup replies reuse that version check, and
+the shell client uses the hostname from the greeting. An older deployment can remain active
+while the client deploys its own
 release to a separate version directory.
 
 ## Updating an installation

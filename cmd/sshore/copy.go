@@ -108,9 +108,6 @@ func withRemoteFiles(ctx context.Context, route options, request remoteServiceRe
 	if err != nil {
 		return err
 	}
-	if err := checkPeerVersion(reply.SoftwareVersion, "file service"); err != nil {
-		return err
-	}
 	if reply.Compression != codec {
 		return fmt.Errorf("file service did not negotiate requested compression %q", codec)
 	}

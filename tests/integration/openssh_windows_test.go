@@ -4,6 +4,7 @@ package tests_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 )
 
 func TestWindowsOpenSSH(t *testing.T) {
@@ -190,10 +193,25 @@ func TestWindowsOpenSSH(t *testing.T) {
 		probe.Stdin = strings.NewReader(string(request) + "\n")
 		probe.Stderr = &diagnostic
 		out, runErr := probe.Output()
-		if len(out) == 0 || out[0] != 0 {
+		if len(out) == 0 || out[0] != 1 {
 			t.Fatalf("remote %s did not acknowledge startup: %v\n%s\n%s", operation, runErr, out, diagnostic.String())
 		}
-		if err := json.Unmarshal(out[1:], &reply); err != nil {
+		frames := bufio.NewReader(bytes.NewReader(out[1:]))
+		greeting, err := sshio.ReadControlFrame(frames, 4096)
+		if err != nil {
+			t.Fatalf("read remote greeting: %v", err)
+		}
+		var hello struct {
+			Release string `json:"release"`
+		}
+		if err := json.Unmarshal(greeting, &hello); err != nil || hello.Release != "0.0.0" {
+			t.Fatalf("unexpected remote greeting: %q (%v)", greeting, err)
+		}
+		body, err := sshio.ReadControlFrame(frames, 4096)
+		if err != nil {
+			t.Fatalf("read remote %s response: %v", operation, err)
+		}
+		if err := json.Unmarshal(body, &reply); err != nil {
 			t.Fatalf("remote %s response: %v (%v)\n%s\n%s", operation, err, runErr, out, diagnostic.String())
 		}
 		if runErr == nil || reply.Type != "fatal" {
