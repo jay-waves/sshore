@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/sys"
-	"github.com/jay-waves/sshore/internal/termui"
+	"github.com/rs/zerolog"
 	"golang.org/x/term"
 )
 
@@ -260,7 +260,8 @@ func runDaemon() (result error) {
 		return err
 	}
 	defer log.Close()
-	tasks := &daemonTasks{log: log, cgroup: group, cgroupErr: cgroupErr}
+	logger := zerolog.New(log).With().Timestamp().Logger()
+	tasks := &daemonTasks{log: &logger, cgroup: group, cgroupErr: cgroupErr}
 	activity := &daemonActivity{tasks: tasks, record: record}
 	if err = writeStateJSON(path, record); err != nil {
 		return err
@@ -280,14 +281,14 @@ func runDaemon() (result error) {
 		os.Stdin.Close()
 		os.Stdout.Close()
 	} else {
-		termui.Log(os.Stderr, "daemon", termui.Info, "Daemon running.")
+		consoleLog(os.Stderr).Info().Msg("Daemon running.")
 	}
-	termui.Log(log, "daemon", termui.Info, "Daemon running (PID %d).", record.ManagerPID)
+	logger.Info().Str("kind", "daemon").Int("pid", record.ManagerPID).Msg("Daemon running.")
 	defer func() {
 		if result != nil {
-			termui.Log(log, "daemon", termui.Error, "Daemon stopped: %s", cleanText(result.Error()))
+			logger.Error().Str("kind", "daemon").Err(result).Msg("Daemon stopped.")
 		} else {
-			termui.Log(log, "daemon", termui.Info, "Daemon stopped.")
+			logger.Info().Str("kind", "daemon").Msg("Daemon stopped.")
 		}
 	}()
 	go func() {
@@ -336,7 +337,7 @@ func serveDaemon(listener net.Listener, record daemonRecord, activity *daemonAct
 				return
 			case received := <-signals:
 				if err := activity.tasks.stopTasks(nil); err != nil {
-					termui.Log(activity.tasks.log, "daemon", termui.Error, "Could not stop after %s: %s", received, cleanText(err.Error()))
+					activity.tasks.log.Error().Str("kind", "daemon").Msgf("Could not stop after %s: %s", received, cleanText(err.Error()))
 					continue
 				}
 				stop(false)

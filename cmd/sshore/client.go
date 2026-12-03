@@ -189,9 +189,9 @@ func establishAttachment(control attachmentControl, request message, o *options,
 	}
 	o.fromTree = ""
 	if warn, err := observeIdentityRoute(m.MachineID, o.host, o.ssh); err != nil {
-		termui.Log(os.Stderr, "", termui.Warning, "[sshore] Identity tracking failed: %s\n", cleanText(err.Error()))
+		consoleLog(os.Stderr).Warn().Msgf("Identity tracking failed: %s", cleanText(err.Error()))
 	} else if warn {
-		termui.Log(os.Stderr, "", termui.Warning, "[sshore] Same identity through a new entry point; if this is a clone, reset that host's sshore state.\n")
+		consoleLog(os.Stderr).Warn().Msg("Same identity through a new entry point; if this is a clone, reset that host's sshore state.")
 	}
 	o.instance = m.Instance
 	return m, 0, nil
@@ -211,7 +211,7 @@ func recordClientAttachment(o options, m message) *participatingShell {
 		}
 		return rememberRemoteAttachment(tx, o, *participation)
 	}); err != nil {
-		termui.Log(os.Stderr, "", termui.Warning, "[sshore] Could not save shell history: %s\n", cleanText(err.Error()))
+		consoleLog(os.Stderr).Warn().Msgf("Could not save shell history: %s", cleanText(err.Error()))
 		return nil
 	}
 	return participation
@@ -324,7 +324,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 				if err := updateHistory(func(tx *bolt.Tx) error {
 					return setParticipationState(tx, *participation)
 				}); err != nil {
-					termui.Log(os.Stderr, "", termui.Warning, "[sshore] Could not update shell history: %s\n", cleanText(err.Error()))
+					consoleLog(os.Stderr).Warn().Msgf("Could not update shell history: %s", cleanText(err.Error()))
 				}
 			}
 		}()
@@ -355,7 +355,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		if err := updateHistory(func(tx *bolt.Tx) error {
 			return setParticipationState(tx, *participation)
 		}); err != nil {
-			termui.Log(os.Stderr, "", termui.Warning, "[sshore] Could not save detach history: %s\n", cleanText(err.Error()))
+			consoleLog(os.Stderr).Warn().Msgf("Could not save detach history: %s", cleanText(err.Error()))
 		}
 	}
 	restore, err := term.RawConsole()
@@ -1031,7 +1031,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 							return
 						}
 						if exitErr := rememberShellExit(o); exitErr != nil {
-							termui.Log(os.Stderr, "", termui.Warning, "[sshore] Could not record shell exit: %s\n", cleanText(exitErr.Error()))
+							consoleLog(os.Stderr).Warn().Msgf("Could not record shell exit: %s", cleanText(exitErr.Error()))
 						}
 					}
 					return e.m.Code, nil

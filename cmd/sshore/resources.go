@@ -90,12 +90,12 @@ func (s *resourceService) logWriter() io.Writer {
 	}
 	return os.Stderr
 }
-func printStoppedResource(kind, name, identity string) {
+func printStoppedResource(kind, name string) {
 	switch kind {
 	case "mount":
-		termui.Log(os.Stdout, canonicalTaskCode(identity), termui.Info, "Unmounted mount/%s.", name)
+		consoleLog(os.Stdout).Info().Msgf("Unmounted mount/%s.", name)
 	case "forward":
-		termui.Log(os.Stdout, canonicalTaskCode(identity), termui.Info, "Closed forward/%s.", name)
+		consoleLog(os.Stdout).Info().Msgf("Closed forward/%s.", name)
 	}
 }
 
@@ -121,7 +121,7 @@ func stopConfirmedResources(ctx context.Context, views []resourceView) error {
 		if failure != "" {
 			failures = append(failures, fmt.Errorf("%s/%s: %s", change.Kind, change.Ref, failure))
 		} else {
-			printStoppedResource(change.Kind, change.Ref, change.Identity)
+			printStoppedResource(change.Kind, change.Ref)
 		}
 	}
 	return errors.Join(failures...)
@@ -431,7 +431,7 @@ func reportResourceStartup(record resourceRecord) {
 		}
 		detail = fmt.Sprintf("%s:%s -> %s · %s", record.Host, record.Remote, record.Mountpoint, mode)
 	}
-	termui.Log(os.Stdout, canonicalTaskCode(taskKey(record.UID)), termui.Info, "Started %s/%s: %s", record.Kind, record.Name, cleanText(detail))
+	consoleLog(os.Stdout).Info().Msgf("Started %s/%s: %s", record.Kind, record.Name, cleanText(detail))
 }
 
 func (s *resourceService) peerTask(detail string) peerRecord {

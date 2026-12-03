@@ -330,7 +330,7 @@ func runClient(o options) (int, error) {
 			approval.request.succeeded = err == nil
 			if err != nil {
 				for line := range strings.SplitSeq(err.Error(), "\n") {
-					termui.Log(os.Stderr, "", termui.Warning, "[sshore] %s\n", cleanText(line))
+					consoleLog(os.Stderr).Warn().Msg(cleanText(line))
 				}
 			}
 			returning = true
@@ -391,7 +391,7 @@ func runClient(o options) (int, error) {
 				returnEnd = nil
 			}
 			problem := fmt.Sprintf("Could not return to %s: %s", cleanText(o.session), cleanText(err.Error()))
-			termui.Log(os.Stderr, "", termui.Warning, "[sshore] %s\n", problem)
+			consoleLog(os.Stderr).Warn().Msg(problem)
 			if len(parents) == 0 && o.local {
 				menu = &o
 			}
@@ -410,7 +410,7 @@ func runClient(o options) (int, error) {
 			if err != nil {
 				reason = " " + cleanText(err.Error())
 			}
-			termui.Log(os.Stderr, "", termui.Warning, "[sshore] Target unavailable; restoring %s.%s\n", cleanText(target.session), reason)
+			consoleLog(os.Stderr).Warn().Msgf("Target unavailable; restoring %s.%s", cleanText(target.session), reason)
 		case len(parents) == 0:
 			if err != nil && menu == nil {
 				return code, err
@@ -443,7 +443,7 @@ func runClient(o options) (int, error) {
 				returnEnd, returnSource = &ended, current
 			}
 			if err != nil && !returning {
-				termui.Log(os.Stderr, "", termui.Warning, "[sshore] %s\n", cleanText(err.Error()))
+				consoleLog(os.Stderr).Warn().Msg(cleanText(err.Error()))
 			}
 		}
 		returning = true

@@ -52,7 +52,7 @@ func ignoredSSHForwarding(host string) string {
 func logSSHWarning(out io.Writer, warning string) {
 	warning = cleanText(warning)
 	if file, ok := out.(*os.File); ok {
-		termui.Log(file, "", termui.Warning, "WARNING: %s", warning)
+		consoleLog(file).Warn().Msgf("WARNING: %s", warning)
 		return
 	}
 	fmt.Fprintf(out, "[sshore] WARNING: %s\n", warning)

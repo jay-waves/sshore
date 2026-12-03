@@ -11,7 +11,6 @@ import (
 	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
-	"github.com/jay-waves/sshore/internal/termui"
 )
 
 func runTaskStops(parsed cliArguments) (int, error) {
@@ -81,12 +80,12 @@ func runTaskStops(parsed cliArguments) (int, error) {
 		case single.Identity == "":
 			fmt.Fprintf(os.Stdout, "Ended %s\n", label)
 		case single.Kind != "shell":
-			printStoppedResource(single.Kind, single.Name, single.Identity)
+			printStoppedResource(single.Kind, single.Name)
 		case !route.local || single.Hosted:
 			fmt.Fprintf(os.Stdout, "Ended shell %s\n", single.Name)
 		}
 		if err := rememberShellExit(selected[i]); err != nil {
-			termui.Log(os.Stderr, "", termui.Warning, "[sshore] Could not record shell exit: %s\n", cleanText(err.Error()))
+			consoleLog(os.Stderr).Warn().Msgf("Could not record shell exit: %s", cleanText(err.Error()))
 		}
 	}
 	if len(failures) != 0 {

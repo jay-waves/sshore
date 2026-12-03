@@ -110,11 +110,12 @@ canceling a local resource request, the client resumes the requesting shell.
 
 Look in `~/.sshore/logs/` on the machine where the command ran. On Windows, use
 `$env:USERPROFILE\.sshore\logs\`. The client writes command outcomes and approval
-decisions to `client.log`. The local daemon writes to `daemon.log`, and a deployed
-daemon writes to `daemon-<client-id>-<version>.log` under the remote account's
-logs directory. Task entries include a type and short ID, such as `[shell] [47365f]`.
+decisions to `client.jsonl`. The local daemon writes to `daemon.jsonl`, and a deployed
+daemon writes to `daemon-<client-id>-<version>.jsonl` under the remote account's
+logs directory. Each line is a JSON record. Task records include `kind` and `id`.
 
-Audit entries stay in the file. Prompts, progress and errors still appear in the
-terminal. Audit records omit command arguments, paths, terminal data and credentials.
-Logs are private to the account. Lumberjack rotates logs at 1 MiB and keeps one timestamped backup per
-log. It removes backups older than seven days during rotation.
+Audit entries stay in the file. The terminal shows short diagnostic messages with
+time and level, along with prompts and progress. Audit records omit command arguments,
+paths, terminal data and credentials.
+Logs are private to the account. Lumberjack rotates logs at 1 MiB and keeps one timestamped
+backup per log.

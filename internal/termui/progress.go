@@ -82,7 +82,7 @@ func (p *progress) update(done int64) {
 	if p.terminal != nil {
 		p.draw(now.Sub(p.start))
 	} else {
-		Log(p.out, "", Info, "%s · %s", p.label, p.detail())
+		fmt.Fprintf(p.out, "%s · %s\n", p.label, p.detail())
 	}
 }
 

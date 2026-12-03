@@ -2,58 +2,10 @@ package termui
 
 import (
 	"fmt"
-	"io"
-	"os"
-	"regexp"
 	"strings"
-	"time"
 
 	"github.com/charmbracelet/x/ansi"
 )
-
-// Log writes a diagnostic or status line to a terminal or log file.
-func Log(out io.Writer, id string, level Color, format string, args ...any) {
-	logMessage(out, "", id, level, fmt.Sprintf(format, args...))
-}
-
-func TaskLog(out io.Writer, kind, id string, level Color, format string, args ...any) {
-	logMessage(out, kind, id, level, fmt.Sprintf(format, args...))
-}
-
-var formattedLogLine = regexp.MustCompile(`^\[(?:[0-9]{4}-)?[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}(?::[0-9]{2})?\] \[(?:info|error)\] `)
-
-func logMessage(out io.Writer, kind, id string, level Color, message string) {
-	color := false
-	layout := "01-02 15:04"
-	if f, ok := out.(*os.File); ok {
-		color = ColorEnabled(f)
-		if info, err := f.Stat(); err == nil && info.Mode().IsRegular() {
-			layout = time.DateTime
-		}
-	}
-	severity, label := Info, "info"
-	if level == Error || level == Warning {
-		severity, label = Error, "error"
-	}
-	stamp := Render(color, Muted, "["+time.Now().Format(layout)+"]")
-	label = Render(color, severity, "["+label+"]")
-	prefix := stamp + " " + label
-	if kind != "" {
-		prefix += " " + Render(color, Accent, "["+kind+"]")
-	}
-	if id != "" {
-		prefix += " " + Render(color, Accent, "["+id+"]")
-	}
-	message = strings.TrimSuffix(message, "\n")
-	message = strings.TrimPrefix(message, "[sshore] ")
-	for line := range strings.SplitSeq(message, "\n") {
-		if formattedLogLine.MatchString(ansi.Strip(line)) {
-			fmt.Fprintln(out, line)
-		} else {
-			fmt.Fprintf(out, "%s %s\n", prefix, line)
-		}
-	}
-}
 
 const (
 	Heading Color = "heading"

@@ -215,6 +215,6 @@ func (p *Input) ReadPath(prompt string, options PathOptions) (string, error) {
 		if err == nil {
 			return path, nil
 		}
-		Log(os.Stdout, "", Warning, "%s\n", CleanText(err.Error()))
+		fmt.Fprintln(os.Stdout, StatusLine(ColorEnabled(os.Stdout), Warning, CleanText(err.Error())))
 	}
 }

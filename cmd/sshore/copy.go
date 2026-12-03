@@ -264,7 +264,7 @@ func executeCopy(ctx context.Context, client *copyfs.Client, o copyOptions) erro
 		} else {
 			source = o.host + ":" + source
 		}
-		termui.Log(os.Stderr, "", termui.Success, "Copied %s -> %s\n", cleanText(source), cleanText(target))
+		consoleLog(os.Stderr).Info().Msgf("Copied %s -> %s", cleanText(source), cleanText(target))
 		return nil
 	})
 	if err != nil {

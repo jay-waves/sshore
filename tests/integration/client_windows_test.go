@@ -58,7 +58,7 @@ func windowsClient(t *testing.T) (context.Context, func(...string) *exec.Cmd) {
 	})
 	reader := bufio.NewReader(stderr)
 	line, err := reader.ReadString('\n')
-	if err != nil || !strings.HasSuffix(strings.TrimSpace(line), " [info] [daemon] Daemon running.") {
+	if err != nil || !strings.HasSuffix(strings.TrimSpace(line), " INF Daemon running.") {
 		t.Fatalf("fixture daemon did not start: %q (%v)", line, err)
 	}
 	ready = true

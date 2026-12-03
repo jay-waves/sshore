@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/jay-waves/sshore/internal/sys"
-	"github.com/jay-waves/sshore/internal/termui"
 )
 
 // Overridden by release builds using -ldflags '-X main.version=...'.
@@ -20,11 +19,11 @@ func main() {
 	}
 	if err != nil {
 		for line := range strings.SplitSeq(err.Error(), "\n") {
-			termui.Log(os.Stderr, "", termui.Error, "%s\n", cleanText(line))
+			consoleLog(os.Stderr).Error().Msg(cleanText(line))
 		}
 		if _, ok := errors.AsType[*usageError](err); ok {
 			code = 2
-			termui.Log(os.Stderr, "", termui.Info, "Try 'sshore --help'.\n")
+			consoleLog(os.Stderr).Info().Msg("Try 'sshore --help'.")
 		} else if code == 0 {
 			code = 1
 		}

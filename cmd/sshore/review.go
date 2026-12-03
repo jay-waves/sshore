@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/rs/zerolog"
 	"os"
 	"os/signal"
 	"strings"
@@ -96,8 +97,10 @@ func reviewLocalOperations(ctx context.Context, request requestRecord) error {
 			if err == nil {
 				decision = "granted"
 			}
-			auditClient(termui.Info, "Local %s approval %s (shell %s)", request.Operations[0].Kind,
-				decision, canonicalTaskCode(taskKey(request.Connection.Instance)))
+			auditClient(zerolog.InfoLevel, "approval", map[string]any{
+				"operation": request.Operations[0].Kind, "decision": decision,
+				"id": canonicalTaskCode(taskKey(request.Connection.Instance)),
+			})
 			return err
 		})
 		if err != nil {

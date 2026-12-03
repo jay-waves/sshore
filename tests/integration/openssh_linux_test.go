@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -1081,13 +1082,25 @@ exit 23`
 			t.Fatal(err)
 		}
 		logDir := filepath.Join(account.HomeDir, ".sshore", "logs")
-		assertLog := func(log string, entries ...string) {
+		assertEvent := func(log string, fields map[string]string) {
 			t.Helper()
-			for _, entry := range entries {
-				if !strings.Contains(log, entry) {
-					t.Fatalf("missing log entry %q:\n%s", entry, log)
+			for line := range strings.SplitSeq(strings.TrimSpace(log), "\n") {
+				var event map[string]any
+				if err := jsonv2.Unmarshal([]byte(line), &event); err != nil {
+					t.Fatalf("invalid JSON log entry: %v", err)
+				}
+				matches := true
+				for key, value := range fields {
+					if event[key] != value {
+						matches = false
+						break
+					}
+				}
+				if matches {
+					return
 				}
 			}
+			t.Fatalf("missing log event %v", fields)
 		}
 		readLog := func(name string) string {
 			t.Helper()
@@ -1097,14 +1110,18 @@ exit 23`
 			}
 			return string(data)
 		}
-		audit := readLog("client.log")
-		assertLog(audit, "[audit] Local mount approval not granted", "[audit] Local mount approval granted")
+		audit := readLog("client.jsonl")
+		for _, decision := range []string{"not granted", "granted"} {
+			assertEvent(audit, map[string]string{"kind": "audit", "message": "approval", "operation": "mount", "decision": decision})
+		}
 		if strings.Contains(audit, point) {
 			t.Fatal("audit log recorded the approved mount path")
 		}
-		assertLog(readLog("daemon.log"), "[mount] [", "[forward] [")
-		remoteLog := run(t, ctx, "go", host, "--", "sh", "-c", `cat "$HOME"/.sshore/logs/daemon-*-0.0.0.log`)
-		assertLog(remoteLog, "[shell] [", "Attached")
+		for _, kind := range []string{"mount", "forward"} {
+			assertEvent(readLog("daemon.jsonl"), map[string]string{"kind": kind, "message": "Started"})
+		}
+		remoteLog := run(t, ctx, "go", host, "--", "sh", "-c", `cat "$HOME"/.sshore/logs/daemon-*-0.0.0.jsonl`)
+		assertEvent(remoteLog, map[string]string{"kind": "shell", "message": "Attached"})
 
 		// End the requesting shell as well as its frontend before exercising fresh I/O.
 		// It may already have ended with the parent.
@@ -1145,17 +1162,25 @@ exit 23`
 		requireFile(t, filepath.Join(point, "after-exit"), "independent")
 		// A new SSH login can use the mounted directory after the approving session has gone.
 		local(t, ctx, "go", point+":", "--", "sh", "-c", `test "$PWD" = "$HOME/approval-lifecycle" && test -f after-exit`)
-		clientLog := filepath.Join(logDir, "client.log")
-		if err := os.Truncate(clientLog, 1024*1024); err != nil {
+		clientLog := filepath.Join(logDir, "client.jsonl")
+		padding := "{\"message\":\"rotation fixture\"}\n"
+		file, err := os.OpenFile(clientLog, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = file.WriteString(strings.Repeat(padding, 1024*1024/len(padding)+1))
+		if err := errors.Join(err, file.Close()); err != nil {
 			t.Fatal(err)
 		}
 		local(t, ctx, "cp", ":"+filepath.Join(point, "after-exit"), ":"+filepath.Join(t.TempDir(), "copy"))
-		assertLog(readLog("client.log"), "[audit] copy started", "[audit] copy finished")
-		backups, err := filepath.Glob(filepath.Join(logDir, "client-*.log"))
+		for _, action := range []string{"command_started", "command_finished"} {
+			assertEvent(readLog("client.jsonl"), map[string]string{"kind": "audit", "message": action, "command": "copy"})
+		}
+		backups, err := filepath.Glob(filepath.Join(logDir, "client-*.jsonl"))
 		if err != nil || len(backups) != 1 {
 			t.Fatalf("expected one rotated client log, got %v (%v)", backups, err)
 		}
-		assertLog(readLog(filepath.Base(backups[0])), "[audit] Local mount approval granted")
+		assertEvent(readLog(filepath.Base(backups[0])), map[string]string{"kind": "audit", "message": "approval", "operation": "mount", "decision": "granted"})
 
 	})
 

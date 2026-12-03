@@ -7,7 +7,7 @@ import (
 	"net"
 	"slices"
 
-	"github.com/jay-waves/sshore/internal/termui"
+	"github.com/rs/zerolog"
 )
 
 func requestShellRetention(c io.ReadWriter, request message) error {
@@ -55,30 +55,30 @@ func (s *shellTask) ownerConnectionEnded(cause error) {
 		return
 	}
 	reason := "Shell owner released its lease"
-	level := termui.Info
+	level := zerolog.InfoLevel
 	if cause == io.EOF {
 		reason = "Shell owner connection closed"
 	} else if cause != nil {
-		level = termui.Error
+		level = zerolog.ErrorLevel
 		reason = "Shell owner connection ended: " + cleanText(cause.Error())
 	}
 	s.reportScopeEnd(level, reason, stopping)
 }
 
 func (s *shellTask) reportParentEnd(parent string, stopping bool) {
-	s.reportScopeEnd(termui.Info, "Parent shell "+canonicalTaskCode(taskKey(parent))+" ended", stopping)
+	s.reportScopeEnd(zerolog.InfoLevel, "Parent shell "+canonicalTaskCode(taskKey(parent))+" ended", stopping)
 }
 
-func (s *shellTask) reportScopeEnd(level termui.Color, reason string, stopping bool) {
+func (s *shellTask) reportScopeEnd(level zerolog.Level, reason string, stopping bool) {
 	outcome := "Keeping pinned shell."
 	if stopping {
 		outcome = "Stopping unpinned shell."
 	}
-	termui.TaskLog(s.registry.log, "shell", canonicalTaskCode(s.treeIdentity()), level, "%s. %s", reason, outcome)
+	taskLog(s.registry.log, "shell", canonicalTaskCode(s.treeIdentity())).WithLevel(level).Msgf("%s. %s", reason, outcome)
 }
 
 func (s *shellTask) reportReapFailure(err error) {
-	termui.TaskLog(s.registry.log, "shell", canonicalTaskCode(s.treeIdentity()), termui.Error, "Could not stop unpinned shell: %s", cleanText(err.Error()))
+	taskLog(s.registry.log, "shell", canonicalTaskCode(s.treeIdentity())).Error().Msgf("Could not stop unpinned shell: %s", cleanText(err.Error()))
 }
 
 func (s *shellTask) retainedChildren() []retainedShell {

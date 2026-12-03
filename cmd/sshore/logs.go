@@ -8,7 +8,7 @@ import (
 	"sync"
 
 	"github.com/jay-waves/sshore/internal/sys"
-	"github.com/jay-waves/sshore/internal/termui"
+	"github.com/rs/zerolog"
 	"gopkg.in/natefinch/lumberjack.v2"
 )
 
@@ -26,7 +26,7 @@ func openAccountLog(path string) (*lumberjack.Logger, error) {
 		return nil, err
 	}
 	return &lumberjack.Logger{
-		Filename: path, MaxSize: 1, MaxBackups: 1, MaxAge: 7,
+		Filename: path, MaxSize: 1, MaxBackups: 1,
 	}, nil
 }
 
@@ -35,9 +35,9 @@ func openDaemonLog() (*lumberjack.Logger, error) {
 	if err != nil {
 		return nil, err
 	}
-	name := "daemon.log"
+	name := "daemon.jsonl"
 	if _, id := deploymentCoordinates(); id != "" {
-		name = fmt.Sprintf("daemon-%s-%s.log", id, version)
+		name = fmt.Sprintf("daemon-%s-%s.jsonl", id, version)
 	}
 	return openAccountLog(filepath.Join(dir, name))
 }
@@ -48,11 +48,11 @@ var clientLog = sync.OnceValues(func() (*lumberjack.Logger, error) {
 	if err != nil {
 		return nil, err
 	}
-	return openAccountLog(filepath.Join(dir, "client.log"))
+	return openAccountLog(filepath.Join(dir, "client.jsonl"))
 })
 
 // Close the file before releasing the lock so the next writer rechecks its size.
-func auditClient(level termui.Color, format string, args ...any) {
+func auditClient(level zerolog.Level, event string, fields map[string]any) {
 	log, err := clientLog()
 	if err != nil {
 		return
@@ -63,7 +63,8 @@ func auditClient(level termui.Color, format string, args ...any) {
 	}
 	defer lock.Close()
 	defer log.Close()
-	termui.Log(log, "audit", level, format, args...)
+	logger := zerolog.New(log).With().Timestamp().Str("kind", "audit").Logger()
+	logger.WithLevel(level).Fields(fields).Msg(event)
 }
 
 func auditCommand(command string, run func() (int, error)) (code int, err error) {
@@ -72,16 +73,16 @@ func auditCommand(command string, run func() (int, error)) (code int, err error)
 	default:
 		return run()
 	}
-	auditClient(termui.Info, "%s started (PID %d)", command, os.Getpid())
+	auditClient(zerolog.InfoLevel, "command_started", map[string]any{"command": command, "pid": os.Getpid()})
 	code, err = run()
-	level := termui.Info
+	level := zerolog.InfoLevel
 	if err != nil || code != 0 {
-		level = termui.Error
+		level = zerolog.ErrorLevel
 	}
 	loggedCode := code
 	if err != nil && loggedCode == 0 {
 		loggedCode = 1
 	}
-	auditClient(level, "%s finished (PID %d, exit %d)", command, os.Getpid(), loggedCode)
+	auditClient(level, "command_finished", map[string]any{"command": command, "pid": os.Getpid(), "exit": loggedCode})
 	return code, err
 }

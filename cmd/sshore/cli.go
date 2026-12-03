@@ -655,7 +655,7 @@ func readForwardPort(input *termui.Input, rule ports.Rule) (int, error) {
 		if err == nil {
 			return port, nil
 		}
-		termui.Log(os.Stdout, "", termui.Warning, "%s\n", cleanText(err.Error()))
+		consoleLog(os.Stdout).Warn().Msg(cleanText(err.Error()))
 	}
 }
 

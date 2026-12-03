@@ -5,6 +5,7 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
+	"github.com/rs/zerolog"
 	"io"
 	"net"
 	"os"
@@ -13,7 +14,6 @@ import (
 	"time"
 
 	transportio "github.com/jay-waves/sshore/internal/ssh"
-	"github.com/jay-waves/sshore/internal/termui"
 )
 
 // The foreground client owns the SSH transport across its same-host switches.
@@ -49,7 +49,7 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	pipes, err := transportio.Start(lifetime, connection, diagnostics)
 	if err != nil {
 		cancel()
-		auditClient(termui.Error, "SSH shell service setup failed")
+		auditClient(zerolog.ErrorLevel, "ssh_shell_setup_failed", nil)
 		return nil, err
 	}
 	closeSSH := func() { cancel(); _ = pipes.CloseAndWait() }
@@ -122,7 +122,9 @@ func (d *shellDiagnostics) Write(data []byte) (int, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !d.finished {
-		termui.Log(os.Stderr, "", termui.Info, "%s", cleanText(strings.TrimSpace(string(data))))
+		for line := range strings.SplitSeq(strings.TrimSuffix(string(data), "\n"), "\n") {
+			fmt.Fprintln(os.Stderr, cleanText(strings.TrimSuffix(line, "\r")))
+		}
 	}
 	return len(data), nil
 }

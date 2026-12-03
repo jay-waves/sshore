@@ -5,7 +5,7 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
+	"github.com/rs/zerolog"
 	"net"
 	"net/http"
 	"strings"
@@ -27,7 +27,7 @@ type daemonTasks struct {
 	inventoryMu sync.Mutex
 	rowsMu      sync.RWMutex
 	rows        map[string]liveTaskRow
-	log         io.Writer
+	log         *zerolog.Logger
 	cgroup      string
 	cgroupErr   error
 	sessions    tmux.Manager
