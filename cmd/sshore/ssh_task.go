@@ -16,24 +16,6 @@ import (
 	"github.com/jay-waves/sshore/internal/termui"
 )
 
-type shellConfig struct {
-	NoLogin, NoProfile bool
-	Pin                bool
-	Local              bool
-	Host, Name         string
-	StartupDirectory   string
-	Command, Instance  string
-	SSH                []string
-	Argv               []string
-}
-
-func (o options) shellConfig() shellConfig {
-	return shellConfig{
-		StartupDirectory: o.startupDirectory, Command: o.command, Instance: o.instance, Local: o.local, Host: o.host, Name: o.session, SSH: o.ssh,
-		NoLogin: o.noLogin, NoProfile: o.noProfile, Pin: o.pin, Argv: o.argv,
-	}
-}
-
 // The foreground client owns the SSH transport across its same-host switches.
 func openRemoteShellTransport(ctx context.Context, o *options, transports clientTransports, auth *sshAuthEndpoint, observed *transportio.Destination) (net.Conn, error) {
 	mode := "new"

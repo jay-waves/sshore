@@ -16,9 +16,8 @@ import (
 
 // shellTask is the daemon endpoint for a terminal session.
 type shellTask struct {
-	hostedState
+	shellRoutes      map[string]*shellRoute
 	resourceApproval *resourceApproval
-	handoff          *localHandoff
 	mu               sync.Mutex // Protect daemon routes, protocol streams and approvals.
 	session          *tmux.Session
 
@@ -52,38 +51,31 @@ func (s *shellTask) stopTask() error {
 }
 
 func (s *shellTask) serveTask(c net.Conn, m message) error {
-	if s.hosted {
-		return s.serveHostedIngress(c, m)
-	}
-	return s.serveLocalTask(c, m)
-}
-
-func (s *shellTask) serveCommand(c net.Conn, m message, extra func(*attachment, message) error) (bool, error) {
 	var reply message
 	switch m.Type {
 	case "tree_hold":
-		return true, s.holdTree(c, m)
+		return s.holdTree(c, m)
 	case "terminal_open":
 		if err := checkPeerVersion(m.SoftwareVersion, "terminal client"); err != nil {
-			return true, err
+			return err
 		}
-		return true, s.offerTerminal(c, m.Compression)
+		return s.offerTerminal(c, m.Compression)
 	case "attach":
 		if err := checkPeerVersion(m.SoftwareVersion, "client"); err != nil {
-			return true, writeMessage(c, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
+			return writeMessage(c, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
 		}
-		return true, s.attach(c, m, extra)
+		return s.attach(c, m)
 	case "shell_owner":
-		return true, s.serveOwner(c, m)
+		return s.serveOwner(c, m)
 	case "where":
 		if err := checkPeerVersion(m.SoftwareVersion, "requesting helper"); err != nil {
-			return true, writeMessage(c, message{Type: "error", SoftwareVersion: version, Error: err.Error()})
+			return writeMessage(c, message{Type: "error", SoftwareVersion: version, Error: err.Error()})
 		}
 		location := s.where(nil)
-		return true, writeMessage(c, message{Type: "where", SoftwareVersion: version, Location: &location})
+		return writeMessage(c, message{Type: "where", SoftwareVersion: version, Location: &location})
 	case "detach":
 		if err := checkPeerVersion(m.SoftwareVersion, "client"); err != nil {
-			return true, writeMessage(c, message{Type: "error", Error: err.Error()})
+			return writeMessage(c, message{Type: "error", Error: err.Error()})
 		}
 		active, until, err := s.session.RequestDetach(time.Duration(m.TTLNanos))
 		reply = message{Type: "pinned", PinUntil: until}
@@ -97,10 +89,18 @@ func (s *shellTask) serveCommand(c net.Conn, m message, extra func(*attachment, 
 		if err != nil {
 			reply = message{Type: "error", Error: err.Error()}
 		}
+	case "shell_route_request":
+		return s.requestShellRoute(c, m)
+	case "shell_route_confirm":
+		s.confirmShellRoute(c, m)
+		return nil
 	default:
-		return false, nil
+		if s.hosted {
+			return s.serveHostedTask(c, m)
+		}
+		return fmt.Errorf("unexpected local request")
 	}
-	return true, writeMessage(c, reply)
+	return writeMessage(c, reply)
 }
 
 func shellSize(m message) pty.Size {

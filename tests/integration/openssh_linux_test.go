@@ -2401,6 +2401,34 @@ exit 23`
 			send("exit\n")
 		})
 	})
+	scenario("a local child inherits its launch context and returns the terminal to its parent", func(t *testing.T, ctx context.Context) {
+		parent := exec.CommandContext(ctx, binary, "shell", "--name", "local-parent", "--no-profile")
+		parent.Dir = t.TempDir()
+		runOpenSSHTerminal(t, ctx, parent, func(send func(string), wait terminalWait) {
+			wait("Connected :local-parent")
+			send("mkdir child-dir; export CHILD_MARK=from-parent; sshore sh :./child-dir --name local-child --no-profile; launch_status=$?\n")
+			wait("Connected :local-child")
+			send("printf 'CHILD_%s=%s:%s\\n' context \"$CHILD_MARK\" \"${PWD##*/}\"\n")
+			wait("CHILD_context=from-parent:child-dir")
+			// A live ancestor cannot become this child's target. The invoking
+			// command receives failure once this terminal is back in the child.
+			send("sshore attach local-parent; printf 'SWITCH_%s=%s\\n' status \"$?\"\n")
+			wait("SWITCH_status=1")
+			send("exit\n")
+			wait("Connected :local-parent")
+			send("printf 'LAUNCH_%s=%s\\n' status \"$launch_status\"\n")
+			wait("LAUNCH_status=0")
+			// A program that exits immediately still completed its terminal handoff.
+			send("sshore go -t --name quick-child -- printf 'ARG_%s=[%s]\\n' value 'two words'; quick_status=$?\n")
+			wait("ARG_value=[two words]")
+			wait("Connected :local-parent")
+			send("printf 'QUICK_%s=%s\\n' status \"$quick_status\"\n")
+			wait("QUICK_status=0")
+			send("exit\n")
+			wait("sshore on local>", true)
+			send("exit\n")
+		})
+	})
 	scenario("same host switches reuse task endpoints and preserve parent ownership", func(t *testing.T, ctx context.Context) {
 		root := host + ":scoped-root"
 		cleanRemote(t, root)

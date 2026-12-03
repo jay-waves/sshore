@@ -71,10 +71,8 @@ func daemonLocation() (string, error) {
 }
 
 type localDaemonRequest struct {
-	Shell    *shellConfig
 	Resource *resourceConfig  `json:",omitempty"`
 	Auth     *sshAuthEndpoint `json:",omitempty"`
-	Parent   string
 	Kind     string
 	Record   localShellRecord
 	Env      []string
@@ -414,35 +412,29 @@ func serveDaemon(listener net.Listener, record localShellRecord, activity *daemo
 	return errors.Join(serveErr, server.Shutdown(ctx))
 }
 
-func runDaemonLaunch(c net.Conn, req localDaemonRequest, record localShellRecord, tasks *daemonTasks) {
+func daemonChildEnvironment(source []string, root string) []string {
 	// All children share this daemon's private state root, regardless of the
 	// launcher's inherited environment casing or stale state-directory value.
-	env := make([]string, 0, len(req.Env)+1)
-	for _, item := range req.Env {
+	env := make([]string, 0, len(source)+1)
+	for _, item := range source {
 		key, _, _ := strings.Cut(item, "=")
 		if strings.EqualFold(key, "SSHORE_STATE_DIR") {
 			continue
 		}
 		env = append(env, item)
 	}
-	env = append(env, "SSHORE_STATE_DIR="+record.Directory)
-	req.Env = env
+	return append(env, "SSHORE_STATE_DIR="+root)
+}
+
+func runDaemonLaunch(c net.Conn, req localDaemonRequest, record localShellRecord, tasks *daemonTasks) {
+	req.Env = daemonChildEnvironment(req.Env, record.Directory)
 	req.Record.ManagerPID = os.Getpid()
 	_ = c.SetDeadline(time.Time{})
 
 	switch req.Kind {
 	case "shell":
 		req.Record.Address, req.Record.Token = record.Address, record.Token
-		var parent *shellTask
-		if req.Parent != "" {
-			task := tasks.shell(req.Parent)
-			if task == nil || task.hosted {
-				_ = writeControlJSON(c, localStartup{Error: "parent shell is unavailable"})
-				return
-			}
-			parent = task
-		}
-		err := runLocalShell(tasks, req.Record, req.Env, parent, func(r localShellRecord) error {
+		err := runLocalShell(tasks, req.Record, req.Env, func(r localShellRecord) error {
 			_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 			if e := writeControlJSON(c, localStartup{Record: r}); e != nil {
 				return e

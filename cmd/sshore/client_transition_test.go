@@ -77,20 +77,17 @@ func TestRejectedDetachKeepsTheWriterAndIgnoresItsLateBarrier(t *testing.T) {
 	})
 }
 
-func TestSwitchCommitsOnlyAfterTheMatchingHandoffAndDetach(t *testing.T) {
+func TestSwitchWaitsForConfirmedDetach(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var session clientTransition
 		queue := make(clientInputQueue, 1)
 		source := options{session: "parent", hold: &clientTransport{treeKey: "held"}}
 		next := &sessionSwitch{to: options{session: "child"}}
-		session.pending.await("handoff", "offer", time.Second)
-		session.pending.handoff = next
-		_, err := session.commitHandoff(queue, "stale")
-		if target, approval := session.detached(source); err != nil || len(queue) != 0 || target != nil || approval != nil {
-			t.Fatal("unmatched commit started a switch")
+		if !session.switchTo(queue, next) {
+			t.Fatal("could not queue the offered target")
 		}
-		if _, err := session.commitHandoff(queue, "offer"); err != nil {
-			t.Fatal(err)
+		if target, approval := session.detached(source); target != nil || approval != nil {
+			t.Fatal("entered target before sending detach")
 		}
 		(<-queue).written <- 0
 		session.inputBarrier(<-session.inputOffset)

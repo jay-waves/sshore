@@ -7,6 +7,10 @@ attachment. A parent waits while its child has the terminal, and only that
 parent can reattach the child while the parent is alive. An idle root can be
 entered from outside the tree or adopted by another shell on the same daemon.
 
+For a same-host switch, the daemon registers the child or resolves an existing task and sends its
+full ID to the attached client. The client waits for the parent to confirm detach, connects to that
+ID, then reports the result to the invoking command. If entry fails, the client restores the parent.
+
 Use the command console to return the terminal to the parent shell. An ambiguous target leaves the
 current attachment in place. A failed attachment rolls back its terminal
 reservation and any new parent relationship. See the

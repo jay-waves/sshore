@@ -8,7 +8,7 @@ import (
 	"github.com/jay-waves/sshore/internal/tmux"
 )
 
-func (s *shellTask) serveRoutedResource(c net.Conn, request message, relay func(net.Conn, message) error) {
+func (s *shellTask) serveRoutedResource(c net.Conn, request message) {
 	fail := func(err error) {
 		_ = writeMessage(c, message{Type: "error", SoftwareVersion: version, Error: err.Error()})
 	}
@@ -34,9 +34,7 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message, relay func(
 		return
 	}
 	if len(request.ResourceRoute) != 0 {
-		if relay == nil {
-			fail(fmt.Errorf("Windows hosted shells do not support nested routes"))
-		} else if err := relay(c, request); err != nil {
+		if err := s.relayResourceRoute(c, request); err != nil {
 			fail(err)
 		}
 		return

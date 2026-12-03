@@ -250,7 +250,6 @@ type options struct {
 	noProfile        bool
 	taskIdentity     string
 	instance         string
-	parent           string
 	portOverrideOnly bool
 	sshDirectory     string
 	mountDestination *sshio.Destination
@@ -280,13 +279,7 @@ func executeShellCommand(o options) (int, error) {
 	if !o.local {
 		return runClient(o)
 	}
-	if handled, err := handoffRemoteShell(o); handled {
-		if err != nil {
-			return 1, err
-		}
-		return 0, nil
-	}
-	if handled, err := handoffLocalClient(o); handled {
+	if handled, err := handoffShell(o); handled {
 		if err != nil {
 			return 1, err
 		}

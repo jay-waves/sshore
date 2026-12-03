@@ -9,25 +9,18 @@ import (
 	"path/filepath"
 )
 
-type hostedState struct {
-	hostedRoutes
-}
-
-func (s *shellTask) serveHostedTask(c net.Conn, m message, relay func(net.Conn, message) error) (bool, error) {
-	if handled, err := s.serveCommand(c, m, s.hostedAttachmentCommand); handled {
-		return true, err
-	}
+func (s *shellTask) serveHostedTask(c net.Conn, m message) error {
 	switch m.Type {
 	case "route_resource":
-		s.serveRoutedResource(c, m, relay)
+		s.serveRoutedResource(c, m)
 	case "approval_request":
 		if err := s.requestApproval(c, m); err != nil {
-			return true, writeMessage(c, message{Type: "error", SoftwareVersion: version, Error: err.Error()})
+			return writeMessage(c, message{Type: "error", SoftwareVersion: version, Error: err.Error()})
 		}
 	default:
-		return false, nil
+		return writeMessage(c, message{Type: "fatal", Error: "unsupported hosted shell operation"})
 	}
-	return true, nil
+	return nil
 }
 
 func (tasks *daemonTasks) registerHostedShell(req hostedShellRequest) (*shellTask, error) {

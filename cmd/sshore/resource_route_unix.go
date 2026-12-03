@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"time"
 
 	"github.com/jay-waves/sshore/internal/tmux"
 )
@@ -57,4 +58,13 @@ func (s *shellTask) relayResourceRoute(c net.Conn, request message) error {
 	cancel()
 	relayRoute(c, stream)
 	return nil
+}
+
+func openHostedEndpoint(ctx context.Context, instance string) (net.Conn, error) {
+	c, err := dialHostedTask(ctx, instance, time.Second)
+	if err != nil {
+		return nil, err
+	}
+	_ = c.SetDeadline(time.Time{})
+	return c, nil
 }

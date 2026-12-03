@@ -10,7 +10,6 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,9 +19,7 @@ import (
 	transportio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/term"
 	"github.com/jay-waves/sshore/internal/termui"
-	"github.com/jay-waves/sshore/internal/tmux"
 	bolt "go.etcd.io/bbolt"
-	xterm "golang.org/x/term"
 )
 
 // The reader remains with the lease stream when a handshake switches to raw I/O.
@@ -96,7 +93,7 @@ func (ts clientTransports) openTaskStream(ctx context.Context, o *options, t cli
 	if ts == nil {
 		return ownClientTransport(ctx, stream, t.close), nil
 	}
-	if o.command == "sh" && o.parent == "" {
+	if o.command == "sh" {
 		t.owner = o.instance
 	}
 	o.reusable = &t
@@ -215,7 +212,7 @@ func openClientTransportContext(ctx context.Context, o *options, transports clie
 }
 
 func openLocalTask(ctx context.Context, o *options, transports clientTransports) (net.Conn, error) {
-	if o.command != "sh" {
+	if o.taskIdentity != "" || o.command != "sh" {
 		c, uid, err := openNativeShell(ctx, o.session, o.taskIdentity)
 		if err != nil {
 			return nil, err
@@ -229,9 +226,6 @@ func openLocalTask(ctx context.Context, o *options, transports clientTransports)
 	if err != nil {
 		return nil, err
 	}
-	if o.taskIdentity != "" && o.taskIdentity != record.identity() {
-		return nil, fmt.Errorf("local task changed; refresh with sshore list")
-	}
 	o.taskIdentity, o.session, o.instance = record.identity(), record.Name, record.UID
 	open := func(ctx context.Context, uid string) (net.Conn, error) {
 		task := record
@@ -241,13 +235,6 @@ func openLocalTask(ctx context.Context, o *options, transports clientTransports)
 			_ = c.SetDeadline(time.Time{})
 		}
 		return c, err
-	}
-	if o.parent != "" {
-		c, err := open(ctx, record.UID)
-		if err != nil {
-			return nil, err
-		}
-		return ownClientTransport(ctx, c, nil), nil
 	}
 	stop, _, err := claimShellOwner(context.Background(), func() (net.Conn, error) { return open(ctx, record.UID) }, record.UID, false)
 	if err != nil {
@@ -618,28 +605,28 @@ func selectedShellSwitch(o options, selected sessionTarget) *sessionSwitch {
 }
 
 func routedShellSwitch(parent options, offer *message) *sessionSwitch {
-	if parent.local && !parent.hosted || !validTaskUID(offer.Instance) || len(offer.Token) != 64 || len(offer.HandoffToken) != 64 {
+	if validSession(offer.Name) != nil || !validTaskUID(offer.Instance) || len(offer.Token) != 64 || len(offer.HandoffToken) != 64 {
 		return nil
 	}
-	var command string
-	switch offer.Action {
-	case "local":
-		command = "sh"
-	case "attach":
-		command = "attach"
-	default:
+	if offer.Action != "sh" && offer.Action != "attach" {
 		return nil
 	}
 	token, handoff := offer.Token, offer.HandoffToken
-	return &sessionSwitch{to: options{
-		command: command, host: parent.host, hostInfo: parent.hostInfo, session: offer.Name, instance: offer.Instance,
+	target := options{
+		command: offer.Action, host: parent.host, hostInfo: parent.hostInfo, session: offer.Name, instance: offer.Instance,
 		local: parent.local, hosted: parent.hosted, reusable: parent.reusable,
 		argv: offer.Argv, pin: offer.Pinned, noLogin: offer.NoLogin, noProfile: offer.NoProfile,
-		routeParent: &parent, routeToken: token,
 		handoffDone: func(ctx context.Context, result error) error {
 			return confirmShellRoute(ctx, parent, token, handoff, result)
 		},
-	}}
+	}
+	if parent.local && !parent.hosted {
+		target.taskIdentity = taskKey(offer.Instance)
+		target.hosted, target.noEscape = offer.Hosted, offer.NoEscape
+	} else {
+		target.routeParent, target.routeToken = &parent, token
+	}
+	return &sessionSwitch{to: target}
 }
 
 func confirmShellRoute(ctx context.Context, parent options, token, handoffToken string, result error) error {
@@ -663,181 +650,6 @@ func confirmShellRoute(ctx context.Context, parent options, token, handoffToken 
 		return fmt.Errorf("shell confirmation: %s", reply.Error)
 	}
 	return nil
-}
-
-// Only local authenticated control carries this request; terminal output never does.
-type clientHandoff struct {
-	Shell        shellConfig
-	Hosted       bool
-	NoEscape     bool
-	Directory    string
-	Environment  []string
-	TaskIdentity string
-}
-
-func (h *clientHandoff) options() (options, error) {
-	if h == nil {
-		return options{}, fmt.Errorf("missing handoff request")
-	}
-	shell := h.Shell
-	if !shell.Local || len(shell.SSH) != 0 {
-		return options{}, fmt.Errorf("only same-host shells can switch this terminal")
-	}
-	if (shell.Command != "sh" && shell.Command != "attach") || !filepath.IsAbs(h.Directory) ||
-		shell.Instance != "" && !validTaskUID(shell.Instance) || shell.Name != "" && validSession(shell.Name) != nil {
-		return options{}, fmt.Errorf("invalid shell handoff")
-	}
-	if h.Hosted && (shell.Command != "attach" || !validTaskUID(shell.Instance) || h.TaskIdentity != taskKey(shell.Instance)) {
-		return options{}, fmt.Errorf("invalid hosted shell handoff")
-	}
-	return options{
-		command: shell.Command, local: true, host: "local", session: shell.Name,
-		argv: shell.Argv, startupDirectory: shell.StartupDirectory, pin: shell.Pin, noLogin: shell.NoLogin, noProfile: shell.NoProfile, noEscape: h.NoEscape,
-		sshDirectory: h.Directory, environment: h.Environment, taskIdentity: h.TaskIdentity, instance: shell.Instance, hosted: h.Hosted,
-	}, nil
-}
-
-func (h *clientHandoff) prepareSwitch(sourceIdentity, token string) (*sessionSwitch, error) {
-	target, err := h.options()
-	if err != nil {
-		return nil, err
-	}
-	if target.command == "sh" {
-		target.parent = canonicalTaskUID(sourceIdentity)
-	}
-	target.handoffDone = func(_ context.Context, result error) error {
-		request := message{Type: "handoff_confirm", Token: token}
-		if result != nil {
-			request.Error = result.Error()
-		}
-		reply, err := localRequest(sourceIdentity, request)
-		if err != nil {
-			return err
-		}
-		if reply.Type != "handoff_confirmed" {
-			return fmt.Errorf("handoff: %s", reply.Error)
-		}
-		return nil
-	}
-	return &sessionSwitch{to: target}, nil
-}
-
-func handoffLocalClient(o options) (bool, error) {
-	identity := os.Getenv("SSHORE_LOCAL_SESSION")
-	if identity == "" || (o.command != "sh" && o.command != "attach") || !xterm.IsTerminal(int(os.Stdin.Fd())) || !xterm.IsTerminal(int(os.Stdout.Fd())) {
-		return false, nil
-	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return true, err
-	}
-	if o.sshDirectory != "" {
-		cwd = o.sshDirectory
-	}
-	h := &clientHandoff{Shell: o.shellConfig(), Hosted: o.hosted, NoEscape: o.noEscape, Directory: cwd, Environment: os.Environ(), TaskIdentity: o.taskIdentity}
-	m, err := localRequest(identity, message{Type: "handoff", Handoff: h})
-	if err != nil {
-		return true, err
-	}
-	if m.Type != "handoff_accepted" {
-		return true, fmt.Errorf("remote handoff: %s", m.Error)
-	}
-	return true, nil
-}
-
-type localHandoff struct {
-	token      string
-	attachment *attachment // The preparing frontend; nil while awaiting startup.
-	reply      chan string // Owned by one phase and cleared on delivery.
-}
-
-// The caller holds the shell lock.
-func (h *localHandoff) deliver(errorText string) bool {
-	if h.reply == nil {
-		return false
-	}
-	h.reply <- errorText
-	h.reply = nil
-	return true
-}
-
-func (s *shellTask) requestHandoff(origin *attachment, h *clientHandoff, deadline time.Time) error {
-	if _, err := h.options(); err != nil {
-		return err
-	}
-	prepared := make(chan string, 1)
-	var p *attachment
-	var pending *localHandoff
-	if err := s.session.Inspect(func(state tmux.Snapshot) error {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		p = s.frontends[state.Active]
-		if p == nil || origin != nil && p != origin || s.handoff != nil {
-			return errors.New("local frontend unavailable or busy")
-		}
-		pending = &localHandoff{token: resourceToken(), attachment: p, reply: prepared}
-		s.handoff = pending
-		return nil
-	}); err != nil {
-		return err
-	}
-	defer func() {
-		s.mu.Lock()
-		if s.handoff == pending {
-			s.handoff = nil
-		}
-		s.mu.Unlock()
-	}()
-	if err := p.controlMessage(message{Type: "handoff", Handoff: h, Token: pending.token}); err != nil {
-		return err
-	}
-	select {
-	case errorText := <-prepared:
-		if errorText != "" {
-			return errors.New(errorText)
-		}
-	case <-p.Done():
-		return errors.New("local frontend disconnected")
-	case <-time.After(4 * time.Second):
-		return errors.New("local frontend handoff timed out")
-	}
-	started := make(chan string, 1)
-	s.mu.Lock()
-	pending.attachment, pending.reply = nil, started
-	s.mu.Unlock()
-	if err := p.controlMessage(message{Type: "handoff_commit", Token: pending.token}); err != nil {
-		return err
-	}
-	select {
-	case errorText := <-started:
-		if errorText != "" {
-			return errors.New(errorText)
-		}
-		return nil
-	case <-s.session.Done():
-		return errors.New("parent shell exited")
-	case <-time.After(time.Until(deadline)):
-		return errors.New("attachment startup timed out")
-	}
-}
-
-func (s *shellTask) finishHandoff(p *attachment, m message) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if h := s.handoff; h != nil && h.attachment == p && h.token == m.Token {
-		h.deliver(m.Error)
-	}
-}
-
-func (s *shellTask) confirmHandoff(c net.Conn, m message) error {
-	s.mu.Lock()
-	pending := s.handoff
-	delivered := pending != nil && pending.attachment == nil && pending.token == m.Token && pending.deliver(m.Error)
-	s.mu.Unlock()
-	if !delivered {
-		return writeMessage(c, message{Type: "error", Error: "handoff expired or not committed"})
-	}
-	return writeMessage(c, message{Type: "handoff_confirmed"})
 }
 
 func resolveDetachedAttach(o *options, parent string) error {

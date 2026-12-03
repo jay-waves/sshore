@@ -61,7 +61,9 @@ type message struct {
 	OutputIncomplete bool                `json:"output_incomplete,omitzero"`
 	DaemonShutdown   bool                `json:"daemon_shutdown,omitzero"`
 	Reason           string              `json:"reason,omitempty"`
-	Handoff          *clientHandoff      `json:"handoff,omitempty"`
+	Switch           *shellSwitchRequest `json:"switch,omitempty"`
+	Hosted           bool                `json:"hosted,omitzero"`
+	NoEscape         bool                `json:"no_escape,omitzero"`
 	SourceHost       string              `json:"source_host,omitempty"`
 	SourceAccount    string              `json:"source_account,omitempty"`
 	SourceRoute      []accountLocation   `json:"source_route,omitempty"`

@@ -99,12 +99,12 @@ func retentionLocalShell(identity string, m message) error {
 	return requestShellRetention(c, m)
 }
 
-func runLocalShell(tasks *daemonTasks, record localShellRecord, env []string, parent *shellTask, ready func(localShellRecord) error) error {
+func runLocalShell(tasks *daemonTasks, record localShellRecord, env []string, ready func(localShellRecord) error) error {
 	if record.Version != version || len(record.Token) != 64 || !filepath.IsAbs(record.Directory) {
 		return fmt.Errorf("invalid local startup request")
 	}
 	// Register before publishing readiness. Attachments do not own the shell.
-	s, err := tasks.newShell(record, env, parent, false)
+	s, err := tasks.newShell(record, env, nil, false)
 	if err != nil {
 		return err
 	}
@@ -114,53 +114,6 @@ func runLocalShell(tasks *daemonTasks, record localShellRecord, env []string, pa
 	}
 	<-s.session.Done()
 	return nil
-}
-
-func (s *shellTask) serveLocalTask(c net.Conn, m message) error {
-	switch m.Type {
-	case "handoff_confirm":
-		return s.confirmHandoff(c, m)
-	case "handoff":
-		deadline := time.Now().Add(2 * time.Minute)
-		_ = c.SetDeadline(deadline)
-		if err := s.requestHandoff(nil, m.Handoff, deadline); err != nil {
-			return writeMessage(c, message{Type: "error", Error: err.Error()})
-		}
-		return writeMessage(c, message{Type: "handoff_accepted"})
-	}
-	if handled, err := s.serveCommand(c, m, s.localAttachmentCommand); handled {
-		return err
-	}
-	return fmt.Errorf("unexpected local request")
-}
-
-func (s *shellTask) localAttachmentCommand(p *attachment, m message) error {
-	switch m.Type {
-	case "handoff_result":
-		s.finishHandoff(p, m)
-	case "sh_child":
-		h := &clientHandoff{Shell: (options{command: "sh", local: true, host: "local", pin: m.Pinned}).shellConfig(), Directory: s.session.WorkingDirectory(), Environment: append([]string(nil), s.environment...)}
-		go func() { p.childResult(s.requestHandoff(p, h, time.Now().Add(2*time.Minute))) }()
-	default:
-		return fmt.Errorf("unexpected local control request")
-	}
-	return nil
-}
-
-func localRequest(identity string, request message) (message, error) {
-	c, _, err := openNativeShell(context.Background(), "", identity)
-	if err != nil {
-		return message{}, err
-	}
-	defer c.Close()
-	switch request.Type {
-	case "handoff":
-		_ = c.SetDeadline(time.Now().Add(2 * time.Minute))
-	}
-	if err = writeMessage(c, request); err != nil {
-		return message{}, err
-	}
-	return readMessage(c)
 }
 
 func runLocalCommand(o options) (int, error) {
@@ -229,7 +182,7 @@ func startLocalSessionContext(ctx context.Context, o options) (localShellRecord,
 	}
 
 	request := localShellRecord{Name: name, Directory: dir, Version: version}
-	c, err := openLocalDaemonContext(ctx, localDaemonRequest{Kind: "shell", Record: request, Env: env, Parent: o.parent})
+	c, err := openLocalDaemonContext(ctx, localDaemonRequest{Kind: "shell", Record: request, Env: env})
 	if err != nil {
 		return empty, err
 	}

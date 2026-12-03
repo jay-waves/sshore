@@ -37,18 +37,21 @@ func (t *Session) expireUnstarted(after time.Duration) {
 	t.guard.Lock()
 	defer t.guard.Unlock()
 	if !t.startedLocked() && !t.exited() {
-		t.setTimer(after, func() {
-			t.guard.Lock()
-			if t.startedLocked() {
-				t.guard.Unlock()
-				return
-			}
-			owner, ok := t.beginCloseLocked()
-			t.guard.Unlock()
-			if ok {
-				t.completeClose(owner)
-			}
-		})
+		t.setTimer(after, t.CloseUnstarted)
+	}
+}
+
+// CloseUnstarted withdraws an unused registration after a failed switch or startup timeout.
+func (t *Session) CloseUnstarted() {
+	t.guard.Lock()
+	if t.startedLocked() {
+		t.guard.Unlock()
+		return
+	}
+	owner, ok := t.beginCloseLocked()
+	t.guard.Unlock()
+	if ok {
+		t.completeClose(owner)
 	}
 }
 

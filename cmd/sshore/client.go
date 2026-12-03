@@ -658,10 +658,6 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		case <-pending.timeout:
 			expired := pending.take()
 			switch {
-			case expired.handoff != nil:
-				report := expired.handoff.to.handoffDone
-				go func() { _ = report(ctx, context.DeadlineExceeded) }()
-				notice(termui.Warning, "\r\n[sshore] Handoff timed out; staying here.\r\n")
 			case console != nil && expired.kind == "console_inventory":
 				console.show("Inventory lookup timed out.")
 			case console != nil:
@@ -959,34 +955,6 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 					pending.received("sh_child", "")
 					if next := routedShellSwitch(o, e.m); next != nil && (console != nil || !transition.switchTo(inputQueue, next)) {
 						go next.to.handoffDone(ctx, errors.New("client is switching sessions; try again"))
-					}
-				case "handoff":
-					pending.received("sh_child", "")
-					// Only authenticated local control can redirect this frontend.
-					if !o.local {
-						return 1, fmt.Errorf("remote attachment requested local handoff")
-					}
-					next, handoffErr := e.m.Handoff.prepareSwitch(o.taskIdentity, e.m.Token)
-					if !transition.idle() || console != nil {
-						handoffErr = fmt.Errorf("client is switching sessions")
-					}
-					reply := message{Type: "handoff_result", Token: e.m.Token}
-					if handoffErr != nil {
-						reply.Error = handoffErr.Error()
-					} else {
-						pending.await("handoff", e.m.Token, 5*time.Second)
-						pending.handoff = next
-					}
-					if err = streamMessage(control, reply); err != nil {
-						return 255, err
-					}
-				case "handoff_commit":
-					if !o.local {
-						return 1, fmt.Errorf("remote attachment requested local handoff")
-					}
-					if rejected, err := transition.commitHandoff(inputQueue, e.m.Token); err != nil {
-						go rejected.to.handoffDone(ctx, err)
-						notice(termui.Warning, "\r\n[sshore] %s.\r\n", err)
 					}
 				case "approval_request":
 					if request.CanApprove && transition.idle() && !openingConsole && console == nil && validRequestID(e.m.ApprovalID) {

@@ -68,7 +68,7 @@ func (a *attachment) finishDetach(reply message) error {
 	return err
 }
 
-func (s *shellTask) attach(c net.Conn, m message, extra func(*attachment, message) error) (result error) {
+func (s *shellTask) attach(c net.Conn, m message) (result error) {
 	// The initial request deadline must not expire an attached shell.
 	_ = c.SetReadDeadline(time.Time{})
 	p := &attachment{control: c}
@@ -80,7 +80,7 @@ func (s *shellTask) attach(c net.Conn, m message, extra func(*attachment, messag
 	if err := validateAttach(m); err != nil {
 		return s.attachRejected(p, err)
 	}
-	if s.hosted && m.Instance != "" && m.Instance != s.record.UID {
+	if m.Instance != "" && m.Instance != s.record.UID {
 		return s.attachRejected(p, tmux.ErrUnavailable)
 	}
 	p.Attachment = tmux.NewAttachment(terminal)
@@ -129,7 +129,7 @@ func (s *shellTask) attach(c net.Conn, m message, extra func(*attachment, messag
 			s.reportAttachmentLoss(result, err)
 		}
 	}()
-	return s.serveAttachment(p, heartbeat, extra)
+	return s.serveAttachment(p, heartbeat)
 }
 
 func (s *shellTask) frontend(active *tmux.Attachment) *attachment {
@@ -172,7 +172,7 @@ func (s *shellTask) attachRejected(p *attachment, err error) error {
 func (s *shellTask) attachmentOptions(m message) tmux.AttachOptions {
 	return tmux.AttachOptions{
 		TreeKey: m.TreeKey, Size: shellSize(m), Term: m.Term, Pin: m.Pinned,
-		Existing: s.hosted && m.Action == "existing",
+		Existing: m.Action == "existing",
 		Startup:  tmux.Startup{Argv: m.Argv, NoLogin: m.NoLogin, NoProfile: m.NoProfile},
 	}
 }
@@ -215,7 +215,7 @@ func (s *shellTask) detachAttachment(p *attachment, request message) (bool, erro
 }
 
 // The control loop translates messages while tmux runs the terminal byte stream.
-func (s *shellTask) serveAttachment(p *attachment, heartbeat bool, extra func(*attachment, message) error) error {
+func (s *shellTask) serveAttachment(p *attachment, heartbeat bool) error {
 	for {
 		if heartbeat {
 			// SSH can leave a half-open connection after the frontend suspends
@@ -239,13 +239,13 @@ func (s *shellTask) serveAttachment(p *attachment, heartbeat bool, extra func(*a
 			}
 			continue
 		}
-		if err := s.attachmentControl(p, request, extra); err != nil {
+		if err := s.attachmentControl(p, request); err != nil {
 			return err
 		}
 	}
 }
 
-func (s *shellTask) attachmentControl(p *attachment, request message, extra func(*attachment, message) error) error {
+func (s *shellTask) attachmentControl(p *attachment, request message) error {
 	switch request.Type {
 	case "approval_rejected":
 		s.mu.Lock()
@@ -279,8 +279,12 @@ func (s *shellTask) attachmentControl(p *attachment, request message, extra func
 				Output: s.where(p).format(true, request.Color, int(request.Cols))})
 		}
 		return p.controlMessage(consoleInventory(request, s.treeIdentity()))
+	case "sh_child":
+		req := shellSwitchRequest{Command: "sh", Pin: request.Pinned, Directory: s.session.WorkingDirectory(), Environment: s.environment}
+		go func() { p.childResult(s.localShellRoute(nil, p, req)) }()
+		return nil
 	default:
-		return extra(p, request)
+		return fmt.Errorf("unexpected control message: %s", request.Type)
 	}
 }
 

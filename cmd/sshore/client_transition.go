@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"time"
 
 	"github.com/jay-waves/sshore/internal/term"
@@ -22,7 +21,6 @@ type clientTransition struct {
 
 type clientReply struct {
 	kind, id string
-	handoff  *sessionSwitch
 	deadline time.Time
 	timeout  <-chan time.Time
 }
@@ -78,7 +76,7 @@ func (t *clientTransition) pendingSwitch() (target *sessionSwitch, interruptible
 	if t.departure != nil {
 		return t.departure.next, t.departure.next != nil
 	}
-	return t.pending.handoff, t.pending.kind != ""
+	return nil, t.pending.kind != ""
 }
 
 func (t *clientTransition) awaitingDetach() bool {
@@ -103,21 +101,6 @@ func (t *clientTransition) queueDetach(q clientInputQueue, keys []term.KeyEvent,
 
 func (t *clientTransition) switchTo(q clientInputQueue, next *sessionSwitch) bool {
 	return t.idle() && t.queueDetach(q, nil, &clientDeparture{next: next})
-}
-
-func (t *clientTransition) commitHandoff(q clientInputQueue, token string) (*sessionSwitch, error) {
-	r := &t.pending
-	if !r.matches("handoff", token) {
-		return nil, nil
-	}
-	target := r.take().handoff
-	if t.departure != nil {
-		return target, errors.New("remote handoff interrupted by session switch")
-	}
-	if !t.switchTo(q, target) {
-		return target, errors.New("remote handoff failed: terminal input queue is busy")
-	}
-	return nil, nil
 }
 
 func (t *clientTransition) returnToSource(q clientInputQueue, source options) bool {
@@ -160,11 +143,7 @@ func (t *clientTransition) advance(event detachEvent) detachAction {
 	d := t.departure
 	switch event {
 	case daemonRequestedDetach:
-		// A closed console cannot consume a late lookup. Keep a prepared handoff
-		// until commit or expiry so its requester can still receive the result.
-		if t.pending.handoff == nil {
-			t.pending.take()
-		}
+		t.pending.take()
 		if d == nil {
 			t.departure = &clientDeparture{byDaemon: true}
 			return writeDetach
