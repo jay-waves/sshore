@@ -871,14 +871,13 @@ exit 23`
 		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 			wait("Connected :picker-local")
 			send("sshore where\n")
-			wait("(picker-local)")
-			wait(":: approval client: none")
+			wait("picker-local · ")
+			wait(":: approval  none")
 			send("exit\n")
 			wait("No shell attached.")
 			wait("sshore on ", true)
 			send("where\r")
-			wait("Shell: none")
-			wait("Known route: none")
+			wait("No managed shell")
 			send("sh \":" + folder + "\"\r")
 			wait("Connected :")
 			send("pwd\n")
@@ -2534,17 +2533,17 @@ exit 23`
 		remote := "sshore-fixture@" + hostname
 		// Both SSH logins reach the same fixture account and hostname. Their
 		// separate attachments still appear in order, with different clients.
-		directRoute := client + " -> " + remote
+		directRoute := client + " → " + remote
 		outer := host + ":where-outer"
 		inner := "127.0.0.1:where-inner"
 		var innerID string
 		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "where-outer", "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected " + outer)
 			send("sshore where\n")
-			wait("Current: " + remote)
-			wait("(where-outer)")
-			wait("Known route: " + directRoute)
-			wait(":: approval client: " + client)
+			wait(remote)
+			wait("where-outer · ")
+			wait("Route        " + directRoute)
+			wait(":: approval  " + client)
 			send("sshore sh 127.0.0.1 --name where-inner --no-profile --ssh -p 2222 -i ~/nested-key -o UserKnownHostsFile=" + filepath.Join(fixture, "known_hosts") + "\n")
 			wait("Connected " + inner)
 			send("printf 'WHERE_%s=%s\n' id \"$SSHORE_SOCKET\"\n")
@@ -2556,17 +2555,18 @@ exit 23`
 			send("\x02\x02:")
 			wait("sshore on ", true)
 			send("where\r")
-			wait("Current: " + remote)
-			wait("Shell: " + innerID + " (where-inner)")
-			wait("Known route: " + directRoute + " -> " + remote)
-			wait(":: approval client: " + remote)
+			wait(remote)
+			wait("where-inner · " + innerID)
+			wait("Route        " + directRoute + " → " + remote)
+			wait(":: approval  " + remote)
 			send("exit\r")
 			wait("\x1b[?1049l", true)
 			send("sshore detach\n")
 			wait("Detached from " + inner)
 			// The ID still identifies the registered shell while its old approval
-			// client is gone. Query it through the same authenticated account.
-			send("SSHORE_SOCKET=" + innerID + " sshore where\n")
+			// client is gone. A pipe keeps the plain format even inside the terminal.
+			send("SSHORE_SOCKET=" + innerID + " sshore where | cat\n")
+			wait("Current: " + remote)
 			wait("Shell: " + innerID + " (where-inner) [detached]")
 			wait("Known route: none")
 			wait(":: approval client: none")
@@ -2576,9 +2576,9 @@ exit 23`
 		runOpenSSHTerminal(t, ctx, command(ctx, "attach", host), func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":where-inner")
 			send("sshore where\n")
-			wait("Shell: " + innerID + " (where-inner)")
-			wait("Known route: " + directRoute)
-			wait(":: approval client: " + client)
+			wait("where-inner · " + innerID)
+			wait("Route        " + directRoute)
+			wait(":: approval  " + client)
 			send("exit\n")
 			wait("Exited " + host + ":where-inner")
 		})

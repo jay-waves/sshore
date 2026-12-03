@@ -9,7 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
+	"github.com/jay-waves/sshore/internal/termui"
 	"github.com/jay-waves/sshore/internal/tmux"
+	"golang.org/x/term"
 )
 
 const maxRouteLocations = 32
@@ -47,10 +50,17 @@ func (a accountLocation) String() string {
 	}
 }
 
-func (w shellLocation) String() string {
+func (w shellLocation) format(interactive, color bool, cols int) string {
 	shell, route, approval := "none", "none", "none"
 	if w.Instance != "" {
-		shell = taskDisplayID(w.Instance, w.Name, false)
+		if interactive {
+			shell = cleanText(w.Instance)
+			if w.Name != "" && w.Name != w.Instance {
+				shell = termui.Render(color, termui.Heading, cleanText(w.Name)) + " · " + shell
+			}
+		} else {
+			shell = taskDisplayID(w.Instance, w.Name, false)
+		}
 		if w.State != tmux.StateActive {
 			shell += " [" + cleanText(w.State) + "]"
 		}
@@ -62,16 +72,40 @@ func (w shellLocation) String() string {
 		for i, location := range w.Route {
 			parts[i] = location.String()
 		}
-		route = strings.Join(parts, " -> ")
+		arrow := " -> "
+		if interactive {
+			arrow = termui.Render(color, termui.Muted, " → ")
+		}
+		route = strings.Join(parts, arrow)
 	}
 	if w.ApprovalClient != nil {
 		approval = w.ApprovalClient.String()
 	}
-	return fmt.Sprintf("Current: %s\nShell: %s\nKnown route: %s\n:: approval client: %s", w.Current, shell, route, approval)
+	if !interactive {
+		return fmt.Sprintf("Current: %s\nShell: %s\nKnown route: %s\n:: approval client: %s", w.Current, shell, route, approval)
+	}
+
+	title := termui.Render(color, termui.Accent, w.Current.String())
+	if w.Instance == "" && w.State != taskUnknown {
+		return title + "\n  " + termui.Render(color, termui.Muted, "No managed shell")
+	}
+	return title + whereRow("Shell", shell, color, cols) + whereRow("Route", route, color, cols) +
+		whereRow(":: approval", approval, color, cols)
+}
+
+func whereRow(label, value string, color bool, cols int) string {
+	prefix := fmt.Sprintf("  %-11s  ", label)
+	if valueWidth := cols - len(prefix); valueWidth > 0 {
+		value = strings.ReplaceAll(ansi.Wrap(value, valueWidth, ""), "\n", "\n"+strings.Repeat(" ", len(prefix)))
+	}
+	return "\n" + termui.Render(color, termui.Muted, prefix) + value
 }
 
 func runWhere(cliArguments) (int, error) {
-	_, err := fmt.Fprintln(os.Stdout, invokingShellLocation(currentAccountLocation()))
+	fd := int(os.Stdout.Fd())
+	location := invokingShellLocation(currentAccountLocation())
+	cols, _, _ := term.GetSize(fd)
+	_, err := fmt.Fprintln(os.Stdout, location.format(term.IsTerminal(fd), termui.ColorEnabled(os.Stdout), cols))
 	return 0, err
 }
 

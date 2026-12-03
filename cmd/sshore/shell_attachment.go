@@ -275,7 +275,8 @@ func (s *shellTask) attachmentControl(p *attachment, request message, extra func
 		return p.controlMessage(s.sessionTargets(request))
 	case "console_inventory":
 		if request.Name == "where" {
-			return p.controlMessage(message{Type: "console_inventory", Action: request.Action, Output: s.where(p).String()})
+			return p.controlMessage(message{Type: "console_inventory", Action: request.Action,
+				Output: s.where(p).format(true, request.Color, int(request.Cols))})
 		}
 		return p.controlMessage(consoleInventory(request, s.treeIdentity()))
 	default:

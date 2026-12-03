@@ -364,7 +364,7 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 		go func() {
 			var body string
 			if command == "where" {
-				body = shellLocation{Current: panel.clientLocation}.String()
+				body = shellLocation{Current: panel.clientLocation}.format(true, color, cols)
 			} else {
 				body = consoleInventory(message{Name: command, terminalDisplay: terminalDisplay{Color: color, Cols: uint16(cols)}}, "").Output
 			}
