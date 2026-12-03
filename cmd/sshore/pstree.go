@@ -32,6 +32,7 @@ func terminalTreeName(program bool, name, command string) string {
 
 func writePstree(out io.Writer, inv inventory, current string, color bool) {
 	nodes := taskTreeNodes(inv)
+	resolveTreeHosts(nodes)
 	if len(nodes) == 0 {
 		if len(inv.Errors) == 0 {
 			fmt.Fprintln(out, "No tasks.")
@@ -250,6 +251,30 @@ func observedTreeHost(s shellView) treeHost {
 		}
 	}
 	return treeHost{Route: s.Host, Hostname: info.Hostname, Endpoint: endpoint}
+}
+
+// A resource may know the SSH alias and hostname without recording the endpoint.
+func resolveTreeHosts(nodes []shellTreeNode) {
+	type routeHost struct{ route, hostname string }
+	endpoints := make(map[routeHost]string)
+	for _, node := range nodes {
+		host := node.Host
+		if host.Endpoint == "" || host.Hostname == "" {
+			continue
+		}
+		key := routeHost{host.Route, host.Hostname}
+		if endpoint, known := endpoints[key]; !known {
+			endpoints[key] = host.Endpoint
+		} else if endpoint != host.Endpoint {
+			endpoints[key] = "" // Multiple endpoints make this route ambiguous.
+		}
+	}
+	for i := range nodes {
+		host := &nodes[i].Host
+		if host.Endpoint == "" {
+			host.Endpoint = endpoints[routeHost{host.Route, host.Hostname}]
+		}
+	}
 }
 
 func treeHostLabels(hosts map[treeHost]bool) map[treeHost]string {

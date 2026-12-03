@@ -49,7 +49,8 @@ editors use the application’s output. See [terminal compatibility](compatibili
 
 Use `sshore pstree` to see session parent relationships and `sshore list` for
 task details and the latest remote observations. The tree shows machine hostnames and
-adds a qualifier when names collide. An active SSH connection appears beneath its
+adds a qualifier when different hosts share a name. Shells and resources on the same
+SSH peer use the same label. An active SSH connection appears beneath its
 launching shell, or directly beneath the client host when launched from an ordinary
 terminal. Inside the remote shell, the current branch shows the immediate client and
 launching shell ID when known. Detached tasks appear under their own host.

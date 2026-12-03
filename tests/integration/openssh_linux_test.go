@@ -1516,6 +1516,20 @@ exit 23`
 			!strings.Contains(normalizeTree(tree), "        forward/"+name+"  R") {
 			t.Fatalf("forward missing beneath the client peer:\n%s", tree)
 		}
+		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "forward-peer", "--no-profile"), func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":forward-peer")
+			tree := string(local(t, ctx, "ps"))
+			// The shell records the endpoint. The forward has only the alias
+			// and hostname, but both should use the same label for this peer.
+			if strings.Contains(tree, hostname+" ("+host+")\n") ||
+				!strings.Contains(tree, hostname+" ("+host+" · sshore-fixture@127.0.0.1:2222)") ||
+				!strings.Contains(tree, hostname+" (this machine)\n") {
+				t.Fatalf("shell and forward should use the same qualified peer label:\n%s", tree)
+			}
+			send("exit\n")
+			wait("Exited ")
+		})
+
 		go func() {
 			conn, err := listener.Accept()
 			if err == nil {
