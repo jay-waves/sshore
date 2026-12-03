@@ -261,8 +261,6 @@ type sessionSwitch struct {
 	to   options
 }
 
-func (s *sessionSwitch) Error() string { return "switch session" }
-
 func runClient(o options) (int, error) {
 	dir, _ := os.Getwd()
 	console := &clientConsole{localDirectory: dir, clientLocation: currentAccountLocation()}
@@ -333,7 +331,7 @@ func runClient(o options) (int, error) {
 			fmt.Fprintln(os.Stderr, formatSessionEnd(ended, current, "calling terminal"))
 			return code, err
 		}
-		if next, ok := errors.AsType[*sessionSwitch](err); ok {
+		if next := ended.next; next != nil {
 			if next.to.recovering {
 				returning = true
 			} else {
@@ -342,7 +340,7 @@ func runClient(o options) (int, error) {
 			o = next.to
 			continue
 		}
-		if approval, ok := errors.AsType[*localApproval](err); ok {
+		if approval := ended.approval; approval != nil {
 			err := executeLocalApproval(approval.request, &browser)
 			approval.request.succeeded = err == nil
 			if err != nil {

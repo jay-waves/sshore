@@ -72,8 +72,6 @@ type localApproval struct {
 	source  options
 }
 
-func (*localApproval) Error() string { return "local approval requested" }
-
 func executeLocalApproval(request *requestRecord, browser *clientFileBrowser) error {
 	ctx, stop := signal.NotifyContext(request.scope, os.Interrupt, syscall.SIGTERM)
 	defer stop()

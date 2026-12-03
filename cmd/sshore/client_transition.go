@@ -209,13 +209,13 @@ func (t *clientTransition) detachSent() {
 	t.detachDeadline = time.After(detachTimeout)
 }
 
-func (t *clientTransition) detached(source options) error {
+func (t *clientTransition) detached(source options) (*sessionSwitch, *localApproval) {
 	if !t.awaitingDetach() {
-		return nil
+		return nil, nil
 	}
 	d := t.departure
 	if d.approval != nil {
-		return &localApproval{request: d.approval, source: source}
+		return nil, &localApproval{request: d.approval, source: source}
 	}
 	if next := d.next; next != nil {
 		next.from = source
@@ -227,7 +227,7 @@ func (t *clientTransition) detached(source options) error {
 				next.to.fromTree = source.hold.treeKey
 			}
 		}
-		return next
+		return next, nil
 	}
-	return nil
+	return nil, nil
 }

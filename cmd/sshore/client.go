@@ -89,6 +89,8 @@ func acceptSessionName(o *options, name string) error {
 }
 
 type sessionEnd struct {
+	next                *sessionSwitch
+	approval            *localApproval
 	title, detail       string
 	exit                bool
 	localDaemonShutdown bool
@@ -230,9 +232,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			ended()
 			return
 		}
-		_, switching := errors.AsType[*sessionSwitch](resultErr)
-		_, approving := errors.AsType[*localApproval](resultErr)
-		if attached && resultErr != nil && !switching && !approving {
+		if attached && resultErr != nil {
 			report(termui.Warning, fmt.Sprintf("Disconnected from %s (%s). Shell state unconfirmed.", cleanText(shellDisplayEndpoint(o)), sessionDisconnectReason(resultErr)), "")
 		}
 	}()
@@ -1017,8 +1017,9 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 				case "detached":
 					confirmDetach(*e.m)
 					_ = streamMessage(control, message{Type: "bye"})
-					if next := transition.detached(o); next != nil {
-						return 0, next
+					end.next, end.approval = transition.detached(o)
+					if end.next != nil || end.approval != nil {
+						return 0, nil
 					}
 					releaseOwnedTransport()
 					retention := pinDetail("", e.m.Pinned, e.m.PinUntil)
