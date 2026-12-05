@@ -44,7 +44,7 @@ func Command(defaultPath string, argv []string, noLogin, noProfile bool) (string
 				for _, arg := range argv[1:] {
 					command += " " + quoteCmdArg(arg)
 				}
-				return defaultPath, []string{"/D", "/S", "/C", command}, nil
+				return defaultPath, []string{"/D", "/C", command}, nil
 			}
 		}
 		return defaultPath, []string{"-c", command}, nil
