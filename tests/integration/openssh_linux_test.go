@@ -777,7 +777,7 @@ exit 23`
 		}
 		local(t, ctx, "sh", ":", "--", "true")
 		rotatedLog := readLog("client.log")
-		assertEvent(rotatedLog, map[string]string{"m": "shell_command_completed", "cmd": "sh"})
+		assertEvent(rotatedLog, map[string]string{"m": "shell_command_completed", "cmd": "shell"})
 		if lines := strings.Count(strings.TrimSpace(rotatedLog), "\n") + 1; lines != 1 {
 			t.Fatalf("expected one audit record after rotation, got %d: %s", lines, rotatedLog)
 		}
