@@ -1130,6 +1130,8 @@ func reconnectCommand(o options) string {
 // Session notices can be written while a terminal is in raw mode.
 type sessionNoticeOutput struct{ out io.Writer }
 
+func (w sessionNoticeOutput) Unwrap() io.Writer { return w.out }
+
 func (w sessionNoticeOutput) Write(p []byte) (int, error) {
 	_, err := io.WriteString(w.out, "\r\n"+strings.ReplaceAll(string(p), "\n", "\r\n"))
 	if err != nil {

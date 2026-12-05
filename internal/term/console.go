@@ -153,6 +153,8 @@ type consoleOutput struct {
 	pending  []byte
 }
 
+func (w *consoleOutput) Unwrap() io.Writer { return w.out }
+
 func (w *consoleOutput) Write(data []byte) (int, error) {
 	out := make([]byte, 0, len(data)+len(w.pending))
 	for _, c := range data {

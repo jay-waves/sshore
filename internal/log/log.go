@@ -12,12 +12,25 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/sys"
+	"golang.org/x/term"
 	"gopkg.in/natefinch/lumberjack.v2"
 )
 
 // New writes one readable line per record, with UTC timestamps.
 func New(out io.Writer) *slog.Logger {
-	return slog.New(&handler{out: out, mu: new(sync.Mutex)})
+	var file *os.File
+	terminal := out
+	for {
+		wrapper, ok := terminal.(interface{ Unwrap() io.Writer })
+		if !ok {
+			break
+		}
+		terminal = wrapper.Unwrap()
+	}
+	if f, ok := terminal.(*os.File); ok && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" && term.IsTerminal(int(f.Fd())) {
+		file = f
+	}
+	return slog.New(&handler{out: out, terminal: file})
 }
 
 // Open creates a rotating writer. The caller holds the corresponding account lock.
@@ -36,27 +49,46 @@ func WithID(logger *slog.Logger, id string) *slog.Logger {
 	return logger.With("id", id)
 }
 
+var outputMu sync.Mutex
+
 type handler struct {
-	out    io.Writer
-	mu     *sync.Mutex
-	attrs  []slog.Attr
-	groups []string
+	out      io.Writer
+	terminal *os.File
+	attrs    []slog.Attr
+	groups   []string
 }
 
 func (h *handler) Enabled(_ context.Context, level slog.Level) bool { return level >= slog.LevelInfo }
 
 func (h *handler) Handle(_ context.Context, record slog.Record) error {
+	outputMu.Lock()
+	defer outputMu.Unlock()
+	color, restore := enableColor(h.terminal)
+	defer restore()
 	var b strings.Builder
-	fmt.Fprintf(&b, "[%s] [%s] %s", record.Time.UTC().Format(time.RFC3339), record.Level, escape(record.Message, false))
+	writeHeader(&b, record, color)
 	for _, attr := range h.attrs {
 		appendAttr(&b, attr, "")
 	}
 	record.Attrs(func(attr slog.Attr) bool { appendAttr(&b, attr, strings.Join(h.groups, ".")); return true })
 	b.WriteByte('\n')
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	_, err := io.WriteString(h.out, b.String())
 	return err
+}
+
+func writeHeader(b *strings.Builder, record slog.Record, color bool) {
+	stamp := record.Time.UTC().Format(time.RFC3339)
+	if color {
+		levelColor := "38;5;110"
+		if record.Level >= slog.LevelError {
+			levelColor = "38;5;174"
+		} else if record.Level >= slog.LevelWarn {
+			levelColor = "38;5;179"
+		}
+		fmt.Fprintf(b, "\x1b[38;5;103m[%s]\x1b[0m \x1b[%sm[%s]\x1b[0m %s", stamp, levelColor, record.Level, escape(record.Message, false))
+	} else {
+		fmt.Fprintf(b, "[%s] [%s] %s", stamp, record.Level, escape(record.Message, false))
+	}
 }
 
 func appendAttr(b *strings.Builder, attr slog.Attr, prefix string) {
