@@ -1072,10 +1072,12 @@ func sessionNotice(level termui.Color, title, detail string) {
 		title += "\n  " + detail
 	}
 	log := consoleLogTo(sessionNoticeOutput{os.Stderr}, termui.ColorEnabled(os.Stderr))
-	if level == termui.Warning {
-		log.Warn(title)
-	} else {
-		log.Info(title)
+	for _, line := range strings.Split(title, "\n") {
+		if level == termui.Warning {
+			log.Warn(line)
+		} else {
+			log.Info(line)
+		}
 	}
 }
 

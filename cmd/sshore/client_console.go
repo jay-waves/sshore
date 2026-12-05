@@ -333,7 +333,10 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 	}
 	color := termui.ColorEnabled(os.Stdout)
 	if summary := formatSessionEnd(ended, current, "local console"); summary != "" {
-		consoleLogTo(sessionNoticeOutput{terminalOutput}, color).Info(summary)
+		log := consoleLogTo(sessionNoticeOutput{terminalOutput}, color)
+		for _, line := range strings.Split(summary, "\n") {
+			log.Info(line)
+		}
 	}
 	termui.WriteConsoleBody(terminalOutput, "No shell attached. Use attach or shell, or type exit to leave.")
 	console := openCommandConsole(ctx, emit, "local", cols, color, false)
