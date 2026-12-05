@@ -173,31 +173,57 @@ func relayRedirectedTerminal(ctx context.Context, control attachmentControl, ter
 }
 
 type clientInputBatch struct {
-	keys    []term.KeyEvent
-	written chan<- uint64
+	keys       []term.KeyEvent
+	written    chan<- uint64
+	generation uint64
 }
 
-type clientInputQueue chan clientInputBatch
+type clientInputQueue struct {
+	batches    chan clientInputBatch
+	generation atomic.Uint64 // Odd while the attachment's input is locked.
+}
 
-func (q clientInputQueue) offer(keys []term.KeyEvent, written chan<- uint64) bool {
+func newClientInputQueue(size int) *clientInputQueue {
+	return &clientInputQueue{batches: make(chan clientInputBatch, size)}
+}
+
+func (q *clientInputQueue) offer(keys []term.KeyEvent, written chan<- uint64) bool {
 	select {
-	case q <- clientInputBatch{keys: keys, written: written}:
+	case q.batches <- clientInputBatch{keys: keys, written: written, generation: q.generation.Load()}:
 		return true
 	default:
 		return false
 	}
 }
 
+// Only the attachment loop enqueues input. Discard pending batches to make
+// room for the detach marker even if the terminal writer is stalled.
+func (q *clientInputQueue) lock() {
+	q.generation.Add(1)
+	for {
+		select {
+		case <-q.batches:
+		default:
+			return
+		}
+	}
+}
+
+func (q *clientInputQueue) unlock() { q.generation.Add(1) }
+
 // The writer serializes bytes and shortcuts. A detach marker reports the
 // offset after preceding writes. The control loop handles the daemon's reply.
-func writeAttachmentInput(ctx context.Context, terminal io.Writer, queue clientInputQueue, handled <-chan struct{}, emit func(clientEvent)) {
+func writeAttachmentInput(ctx context.Context, terminal io.Writer, queue *clientInputQueue, handled <-chan struct{}, emit func(clientEvent)) {
 	var offset uint64
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case batch := <-queue:
+		case batch := <-queue.batches:
 			for _, key := range batch.keys {
+				if batch.generation%2 != 0 || batch.generation != queue.generation.Load() {
+					break
+				}
 				if key.Action != term.KeyNone {
 					emit(clientEvent{keyAction: key.Action})
 					select {

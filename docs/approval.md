@@ -4,14 +4,18 @@
 
 A program in an attached shell can use `::` to request a copy, mount or port forward on the
 origin account. The request carries bounded operation metadata and optional endpoint suggestions.
-Any process sharing the remote account can submit a request, and remote output can imitate a
-local prompt. Verify the context before entering credentials or granting access.
+Any process sharing the remote account can submit a request. Remote output can imitate a
+local prompt. Never enter a local password, private key passphrase or security key PIN in
+the remote terminal. If a prompt looks suspicious, stop and check from a separate local
+terminal.
 
 ## What the local user approves
 
-The client leaves the remote attachment and presents the request locally. Copy requires confirmation and local
-endpoint selection. Submitting the mountpoint approves a mount. An empty mountpoint requests
-automatic assignment. For a single forward, submitting the local port approves the mapping. A batch requires confirmation of the listed mappings.
+When the client accepts a request for review, it locks remote keyboard input, discards
+queued input, and leaves the remote attachment to present the request locally.
+Copy requires confirmation and local endpoint selection. Submitting the mountpoint approves
+a mount. An empty mountpoint requests automatic assignment. For a single forward, submitting
+the local port approves the mapping. A batch requires confirmation of the listed mappings.
 Cancellation, EOF or lack of an interactive terminal rejects the request. The requesting command
 waits. Copy succeeds after transfer, mount and forward after startup. A refusal or failure gives
 the remote command a nonzero exit status.

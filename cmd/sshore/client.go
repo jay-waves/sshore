@@ -71,6 +71,7 @@ type clientEvent struct {
 	outputIncomplete bool
 	m                *message
 	input            []byte
+	inputGeneration  uint64
 	output           *terminalReadBuffer
 	outputLen        int
 	err              error
@@ -420,18 +421,35 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			return 1, err
 		}
 	}
-	stopKeyboard, err := term.StartKeyboard(ctx, func(data []byte, err error) {
-		if len(data) > 0 {
-			emit(clientEvent{input: data})
+	inputQueue := newClientInputQueue(16)
+	startKeyboard := func() (func(), error) {
+		readerCtx, stopReader := context.WithCancel(ctx)
+		generation := inputQueue.generation.Load() + 1 // Zero marks non-keyboard events.
+		emitKeyboard := func(e clientEvent) {
+			e.inputGeneration = generation
+			select {
+			case events <- e:
+			case <-readerCtx.Done():
+			}
 		}
+		stop, err := term.StartKeyboard(readerCtx, func(data []byte, err error) {
+			if len(data) > 0 {
+				emitKeyboard(clientEvent{input: data})
+			}
+			if err != nil {
+				emitKeyboard(clientEvent{err: err})
+			}
+		})
 		if err != nil {
-			emit(clientEvent{err: err})
+			stopReader()
+			return nil, err
 		}
-	})
+		return func() { stopReader(); stop() }, nil
+	}
+	stopKeyboard, err := startKeyboard()
 	if err != nil {
 		return 1, err
 	}
-	inputQueue := make(clientInputQueue, 16)
 	inputDone := make(chan struct{})
 	go func() {
 		defer close(inputDone)
@@ -512,6 +530,17 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			transportio.IsConnectionLoss(resultErr)
 	}()
 	pending := &transition.pending
+	resumeApprovalInput := func() error {
+		if err := term.FlushInput(); err != nil {
+			return err
+		}
+		inputQueue.unlock()
+		stop, err := startKeyboard()
+		if err == nil {
+			stopKeyboard = stop
+		}
+		return err
+	}
 	advanceDetach := func(event detachEvent) error {
 		switch step := transition.advance(event); step {
 		case waitForTerminalExit:
@@ -531,6 +560,9 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 					}
 					// The helper can withdraw the offer before our input barrier finishes.
 					transition.departure, transition.detachDeadline, transition.inputOffset = nil, nil, nil
+					if err := resumeApprovalInput(); err != nil {
+						return err
+					}
 					return streamMessage(control, message{Type: "approval_rejected", ApprovalID: d.approval.ID})
 				}
 				o.hold = hold
@@ -696,6 +728,9 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			}
 
 		case e := <-events:
+			if e.inputGeneration != 0 && e.inputGeneration != inputQueue.generation.Load()+1 {
+				continue
+			}
 			if handled, err := console.displayEvent(e, terminalOutput); handled {
 				if err != nil {
 					return 1, err
@@ -965,17 +1000,32 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 					}
 				case "approval_request":
 					if request.CanApprove && transition.idle() && !openingConsole && console == nil && validRequestID(e.m.ApprovalID) {
+						inputQueue.lock()
+						stopKeyboard()
+						keys = term.Keys{Bypass: o.noEscape}
+						armKeyTimeout()
 						review, err := newApprovalRequest(o, shellPID, e.m)
-						if err == nil && transition.queueDetach(inputQueue, nil, &clientDeparture{approval: &review}) {
+						if err == nil {
+							transition.queueDetach(inputQueue, nil, &clientDeparture{approval: &review})
 							continue
 						}
 					}
 					if err := streamMessage(control, message{Type: "approval_rejected", ApprovalID: e.m.ApprovalID}); err != nil {
 						return 255, err
 					}
+					if transition.departure == nil && inputQueue.generation.Load()%2 != 0 {
+						if err := resumeApprovalInput(); err != nil {
+							return 1, err
+						}
+					}
 				case "pin_failed":
 					if err := advanceDetach(pinRejected); err != nil {
 						return 255, err
+					}
+					if transition.departure == nil && inputQueue.generation.Load()%2 != 0 {
+						if err := resumeApprovalInput(); err != nil {
+							return 1, err
+						}
 					}
 					if console != nil {
 						console.show(cleanText(e.m.Error))

@@ -926,13 +926,14 @@ exit 23`
 			wait("Connected " + child)
 			send("sshore cp :approval-source ::" + declined + " && touch ran-after-refusal; printf 'DENIED_%s\\n' \"$?\"\n")
 			wait("Approve this request? [y/N]", true)
-			send("\r")
+			// Keys typed with the local response must never run in the remote shell.
+			send("\rtouch approval-input-leaked\r")
 			wait("approval cancelled")
 			wait("DENIED_1")
 			if _, err := os.Stat(declined); !os.IsNotExist(err) {
 				t.Fatalf("declined copy created the destination: %v", err)
 			}
-			send("sshore cp :approval-source ::" + approved + " && test ! -e ran-after-refusal && printf 'COPY_%s\\n' done\n")
+			send("sshore cp :approval-source ::" + approved + " && test ! -e ran-after-refusal && test ! -e approval-input-leaked && printf 'COPY_%s\\n' done\n")
 			wait("Approve this request? [y/N]", true)
 			send("y\r")
 			wait("Save as:", true)

@@ -15,13 +15,13 @@ import (
 func TestDetachWaitsSeparatelyForInputAndForTheDaemon(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var session clientTransition
-		queue := make(clientInputQueue, 1)
+		queue := newClientInputQueue(1)
 		const ttl = 30 * time.Minute
 		if !session.queueDetach(queue, nil, &clientDeparture{ttlNanos: int64(ttl)}) {
 			t.Fatal("could not start the input barrier")
 		}
 
-		(<-queue).written <- 12
+		(<-queue.batches).written <- 12
 		session.inputBarrier(<-session.inputOffset)
 		<-session.detachDeadline
 		if step := session.advance(detachDeadlineExpired); step != writeDetachWithWarning {
@@ -43,10 +43,39 @@ func TestDetachWaitsSeparatelyForInputAndForTheDaemon(t *testing.T) {
 	})
 }
 
+func TestApprovalLockDropsQueuedInputButDeliversDetachMarker(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		queue := newClientInputQueue(1)
+		keys := func(text string) []term.KeyEvent { return []term.KeyEvent{{Data: []byte(text)}} }
+		queue.offer(keys("already queued"), nil)
+		queue.lock()
+		var transition clientTransition
+		if !transition.queueDetach(queue, nil, &clientDeparture{approval: &requestRecord{}}) {
+			t.Fatal("a full input queue blocked approval")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var terminal bytes.Buffer
+		go writeAttachmentInput(ctx, &terminal, queue, nil, func(e clientEvent) {
+			t.Errorf("unexpected writer event: %+v", e)
+		})
+		if offset := <-transition.inputOffset; offset != 0 || terminal.Len() != 0 {
+			t.Fatalf("stale input reached the terminal: %q at offset %d", terminal.String(), offset)
+		}
+		queue.unlock()
+		written := make(chan uint64, 1)
+		queue.offer(keys("new input"), written)
+		<-written
+		if terminal.String() != "new input" {
+			t.Fatalf("terminal received %q", terminal.String())
+		}
+	})
+}
+
 func TestRejectedDetachKeepsTheWriterAndIgnoresItsLateBarrier(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var session clientTransition
-		queue := make(clientInputQueue, 2)
+		queue := newClientInputQueue(2)
 		keys := func(s string) []term.KeyEvent { return []term.KeyEvent{{Data: []byte(s)}} }
 		if !session.queueDetach(queue, keys("first"), &clientDeparture{}) {
 			t.Fatal("first detach was not queued")
@@ -82,7 +111,7 @@ func TestRejectedDetachKeepsTheWriterAndIgnoresItsLateBarrier(t *testing.T) {
 func TestSwitchWaitsForConfirmedDetach(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var session clientTransition
-		queue := make(clientInputQueue, 1)
+		queue := newClientInputQueue(1)
 		source := options{session: "parent", hold: &clientTransport{treeKey: "held"}}
 		next := &sessionSwitch{to: options{session: "child"}}
 		if !session.switchTo(queue, next) {
@@ -91,7 +120,7 @@ func TestSwitchWaitsForConfirmedDetach(t *testing.T) {
 		if target, approval := session.detached(source); target != nil || approval != nil {
 			t.Fatal("entered target before sending detach")
 		}
-		(<-queue).written <- 0
+		(<-queue.batches).written <- 0
 		session.inputBarrier(<-session.inputOffset)
 		if session.advance(inputAcknowledged) != writeDetach {
 			t.Fatal("could not send detach for the committed switch")
@@ -109,14 +138,14 @@ func TestSwitchWaitsForConfirmedDetach(t *testing.T) {
 func TestApprovalWaitsForAConfirmedDetach(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var session clientTransition
-		queue := make(clientInputQueue, 1)
+		queue := newClientInputQueue(1)
 		if !session.queueDetach(queue, nil, &clientDeparture{approval: &requestRecord{ID: "request"}}) {
 			t.Fatal("could not queue the approval")
 		}
 		if target, approval := session.detached(options{}); target != nil || approval != nil {
 			t.Fatal("entered approval before sending detach")
 		}
-		(<-queue).written <- 0
+		(<-queue.batches).written <- 0
 		session.inputBarrier(<-session.inputOffset)
 		if session.advance(inputAcknowledged) != writeDetach {
 			t.Fatal("approval did not drain the source terminal")
@@ -132,7 +161,7 @@ func TestApprovalWaitsForAConfirmedDetach(t *testing.T) {
 
 func TestCancelledSwitchReusesThePendingDetachAndReservation(t *testing.T) {
 	var session clientTransition
-	queue := make(clientInputQueue, 1)
+	queue := newClientInputQueue(1)
 	next := &sessionSwitch{to: options{session: "child"}}
 	if !session.switchTo(queue, next) {
 		t.Fatal("could not queue a switch")
@@ -146,7 +175,7 @@ func TestCancelledSwitchReusesThePendingDetachAndReservation(t *testing.T) {
 	if !session.returnToSource(queue, source) {
 		t.Fatal("could not redirect the pending detach")
 	}
-	(<-queue).written <- 0
+	(<-queue.batches).written <- 0
 	session.inputBarrier(<-session.inputOffset)
 	if session.advance(inputAcknowledged) != writeDetach {
 		t.Fatal("cancelled switch did not finish draining")

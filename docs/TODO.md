@@ -20,6 +20,11 @@ disconnect protection visible in task feedback. A shell survives for
 reattachment. A live-on mount preserves its client entry and opens a new
 file session after disconnect or `sshore kill`.
 
+Give users a way to verify a pending local approval from a trusted local action.
+A remote program can draw a fake approval prompt without requesting approval, so
+the remote input lock never starts. Treat suspicious prompts as remote output and
+check from a separate local terminal before proceeding.
+
 ## Platform gaps
 
 - Validate macOS hosted shell lifecycle, SSH deployment and mounts on Apple Silicon.

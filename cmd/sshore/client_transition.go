@@ -83,7 +83,7 @@ func (t *clientTransition) awaitingDetach() bool {
 	return t.departure != nil && t.departure.sent
 }
 
-func (t *clientTransition) queueDetach(q clientInputQueue, keys []term.KeyEvent, d *clientDeparture) bool {
+func (t *clientTransition) queueDetach(q *clientInputQueue, keys []term.KeyEvent, d *clientDeparture) bool {
 	if t.departure != nil {
 		return false
 	}
@@ -99,11 +99,11 @@ func (t *clientTransition) queueDetach(q clientInputQueue, keys []term.KeyEvent,
 	return true
 }
 
-func (t *clientTransition) switchTo(q clientInputQueue, next *sessionSwitch) bool {
+func (t *clientTransition) switchTo(q *clientInputQueue, next *sessionSwitch) bool {
 	return t.idle() && t.queueDetach(q, nil, &clientDeparture{next: next})
 }
 
-func (t *clientTransition) returnToSource(q clientInputQueue, source options) bool {
+func (t *clientTransition) returnToSource(q *clientInputQueue, source options) bool {
 	source.command, source.recovering = "attach", true
 	back := &sessionSwitch{to: source}
 	if t.departure == nil {
