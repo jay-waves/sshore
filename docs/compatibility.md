@@ -47,13 +47,13 @@ Inside a managed Linux SSH shell with the injected PATH, `sudo sshore lp` uses t
 executable to list TCP listeners and their processes. Add `--udp` to include UDP listeners.
 The system `sudo` handles authentication and permissions.
 
-`sshore go HOST -- PROGRAM ARG...` passes arguments directly to the program.
-For shell syntax such as pipes, redirection or expansion, pass a shell
-explicitly. Use `go -t` when an interactive program needs a PTY.
+`sshore sh HOST -- 'COMMAND'` runs COMMAND through the destination's shell.
+Use `-t` to request a PTY when stdin is a terminal, `-tt` to force one with
+redirected input, and `-T` to disable it. Use `sh -t` for interactive programs.
 
 ```sh
-sshore go pi -- sh -c 'make && make test'
-sshore go pi -- bash -c 'diff <(sort before.txt) <(sort after.txt)'
+sshore sh pi -- 'make && make test'
+sshore sh pi -- "bash -c 'diff <(sort before.txt) <(sort after.txt)'"
 sshore go win -- pwsh -NoProfile -Command 'Get-Process | Sort-Object CPU'
 ```
 

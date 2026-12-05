@@ -32,7 +32,7 @@ func TestCLI(t *testing.T) {
 		{"mounted directory help needs no live mount", []string{"sh", "./not-mounted:", "--help"}, 0, "Usage: sshore shell"},
 		{"go help is the shell help", []string{"go", "--help"}, 0, "Usage: sshore shell"},
 		{"quick start prints examples", []string{"--tldr"}, 0, "sshore COMMAND --tldr"},
-		{"go examples use the shell command", []string{"go", "--tldr"}, 0, "Usage: sshore shell"},
+		{"go examples use the shell command", []string{"go", "--tldr"}, 0, "sshore shell work"},
 		{"unknown command fails before reading state", []string{"unknown-command"}, 2, "unknown command: unknown-command"},
 		{"help before invalid switch", []string{"kill", "--unrecognized", "--help"}, 0, "Usage: sshore kill"},
 		{"help past SSH delimiter is an SSH argument", []string{"shell", "work", "--ssh", "--help"}, 2, "unsupported SSH option after --ssh"},

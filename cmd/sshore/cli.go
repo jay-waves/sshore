@@ -113,11 +113,12 @@ func runShell(parsed cliArguments) (int, error) {
 	}
 	var wantPTY bool
 	if len(o.argv) != 0 {
-		wantPTY = parsed.terminalMode == "-t" || parsed.terminalMode == "-tt"
+		stdinTTY := xterm.IsTerminal(int(os.Stdin.Fd()))
+		wantPTY = parsed.terminalMode == "-tt" || parsed.terminalMode == "-t" && stdinTTY
 		if !wantPTY && (o.pin || o.session != "" || o.noEscape) {
-			return 2, usage("terminal options require -t or -tt with -- COMMAND")
+			return 2, usage("terminal options require a PTY; use -tt with redirected input")
 		}
-		o.redirectedPTY = wantPTY && (!xterm.IsTerminal(int(os.Stdin.Fd())) || !xterm.IsTerminal(int(os.Stdout.Fd())))
+		o.redirectedPTY = wantPTY && (!stdinTTY || !xterm.IsTerminal(int(os.Stdout.Fd())))
 	}
 	if parsed.task.scope == taskMount {
 		if err := applyMountLaunch(&o); err != nil {
@@ -125,6 +126,9 @@ func runShell(parsed cliArguments) (int, error) {
 		}
 	}
 	if len(o.argv) != 0 && !wantPTY {
+		if parsed.terminalMode == "-t" {
+			fmt.Fprintln(os.Stderr, "Pseudo-terminal will not be allocated because stdin is not a terminal.")
+		}
 		if parsed.has("--breakaway") {
 			return runBreakaway(o)
 		}

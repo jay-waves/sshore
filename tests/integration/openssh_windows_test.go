@@ -323,10 +323,10 @@ func TestWindowsOpenSSH(t *testing.T) {
 		}
 		windowsRun(t, fixtureSSH(ctx, `if not exist `+project+`\out\empty\NUL exit /b 1`))
 	})
-	t.Run("program service relays redirected standard input", func(t *testing.T) {
+	t.Run("shell command relays redirected standard input", func(t *testing.T) {
 		_, command := windowsClient(t)
 		args := append([]string{"go", host, "--ssh"}, sshOptions...)
-		args = append(args, "--", "findstr.exe", "/X", "/C:pipe marker")
+		args = append(args, "--", `findstr.exe /X /C:"pipe marker"`)
 		cmd := command(args...)
 		cmd.Stdin = strings.NewReader("skip\r\npipe marker\r\n")
 		out, err := cmd.Output()
