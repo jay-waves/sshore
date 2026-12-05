@@ -35,15 +35,20 @@ func (s *shellTask) processConfig(directory string) tmux.ProcessConfig {
 		config.FallbackShell = "/bin/bash"
 	} else {
 		config.Environment = localShellEnvironment(source, s.Instance)
-		config.Environment = s.registry.withUsePaths(config.Environment)
+		config.Environment = s.registry.withUsePathsLocked(config.Environment)
 	}
 	return config
 }
 
-func (s *daemonTasks) withUsePaths(source []string) []string {
+// Called while daemonTasks.mu is held by newShell.
+func (s *daemonTasks) withUsePathsLocked(source []string) []string {
 	var additions []string
 	var names []string
-	for _, task := range s.resourceTasks() {
+	for _, registered := range s.entries {
+		task, ok := registered.(*daemonResourceTask)
+		if !ok {
+			continue
+		}
 		task.mu.Lock()
 		record := task.record
 		task.mu.Unlock()
