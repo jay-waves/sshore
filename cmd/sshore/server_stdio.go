@@ -28,6 +28,8 @@ func serveRemoteRequest(req remoteServiceRequest) error {
 			reply.Error = err.Error()
 		}
 		return writeControlJSON(os.Stdout, reply)
+	case "shell-command":
+		return serveShellCommand(req)
 	case "program", nativeCopyService:
 		return serveProgram(req)
 	case "shell":

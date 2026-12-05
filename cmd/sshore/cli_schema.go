@@ -254,8 +254,6 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 				}
 			}
 		}
-	} else if command == "shell" && end >= 0 {
-		return a, usage("use sshore go [HOST] -- PROGRAM [ARG...] to run a program")
 	} else {
 		if slices.Contains(literalArgs, "") {
 			return a, usage("empty argument")
@@ -640,12 +638,21 @@ keepalive probes. Probes run in groups of up to 10, one second apart.
 			examples: "Measure latency to an SSH host\n  sshore ping work --count 20\n",
 		},
 		"shell": {
-			run: runShell, selector: cliStartupSelector, group: groupShell, summary: "Open a managed shell", aliases: []string{"sh"},
-			ssh: true, max: 1, flags: strings.Fields(terminalStartupFlags),
-			help: `Usage: sshore shell [DESTINATION] [terminal options] [SSH options]
+			run: runShell, selector: cliStartupSelector, group: groupShell, summary: "Open a managed shell", aliases: []string{"sh", "go"},
+			ssh: true, program: true, max: 1, flags: strings.Fields(terminalStartupFlags + " -t -tt -T --breakaway"),
+			help: `Usage: sshore shell [DESTINATION] [options] [SSH options]
+       sshore shell [DESTINATION] [options] [SSH options] -- COMMAND [ARG...]
 
-Open a managed shell. A shell ends when its connection or parent ends unless
-you detach it or start it with --live-on.
+Open a managed shell, or run COMMAND through the destination's shell. Use the
+shell's exec command when you want COMMAND to replace that shell.
+An interactive shell ends when its connection or parent ends unless you detach
+it or start it with --live-on.
+
+Command terminal options
+  -t     Force a PTY
+  -tt    SSH spelling for forcing a PTY
+  -T     Run without a PTY (default for COMMAND)
+  --breakaway  Run a local command outside the current task
 
 ` + startupLocationHelp + shellStartupOptions + shellConnectionHelp,
 			examples: `Open a local shell
@@ -653,40 +660,7 @@ you detach it or start it with --live-on.
 
 Name a remote shell and keep it running across disconnects
   sshore shell work --name build --live-on
-`,
-		},
-		"start": {
-			run: runShell, selector: cliStartupSelector, group: groupShell, summary: "Run a program or open the launch review", aliases: []string{"go"},
-			ssh: true, program: true, max: 1, flags: strings.Fields(terminalStartupFlags + " -t -tt -T --breakaway"),
-			help: `Usage: sshore start [DESTINATION] [terminal options] [SSH options]
-       sshore start [DESTINATION] [options] -- PROGRAM [ARG...]
-
-Omit PROGRAM to review the launch. Enter starts the shell, e edits the command
-and Esc cancels.
-An explicit PROGRAM gets its arguments directly. Pass a shell for shell syntax.
-
-Program terminal modes
-  -t     Allocate a managed PTY when stdin is a terminal
-  -tt    Allocate a managed PTY even with redirected stdin
-  -T     Use separate streams without a PTY (default)
-  --breakaway  Run locally outside the current task, with no stdin
-
-With PROGRAM, --name, --live-on and --no-escape require a PTY.
---no-login and --no-profile apply only to the default shell.
-
-` + startupLocationHelp + shellStartupOptions + shellConnectionHelp,
-			examples: `Run a program on an SSH host
-  sshore start work -- make -j4
-
-Build on the SSH host from inside a mounted project
-  cd ~/pi/src
-  sshore go .: -- make
-
-Run a command through the remote shell
-  sshore start work -- sh -c 'make && make test'
-
-Keep a remote editor running across disconnects
-  sshore start work:/srv/project -t --live-on -- nvim .
+  sshore shell work -- 'exec make -j4'
 `,
 		},
 		"attach": {

@@ -89,7 +89,7 @@ func auditCommand(parsed cliArguments, run func() (int, error)) (int, error) {
 		if !parsed.has("--all") {
 			success = "tasks_stopped"
 		}
-	case "shell", "start", "attach":
+	case "shell", "attach":
 		// Attachment readiness and program completion are reported at their source.
 	default:
 		return run()

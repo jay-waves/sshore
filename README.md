@@ -36,22 +36,21 @@ operation needs it.
 
 Support shell: sh, bash, zsh, fish, Powhershell, cmd and niubash. See [platform compatibility](docs/compatibility.md#platforms).
 
-## Open a shell or run a program
+## Open a shell or run a shell command
 
 | To… | Run | PTY |
 | --- | --- | --- |
 | Open a shell | `sshore sh pi` | Yes |
-| Run a program in a script or pipeline | `sshore go pi -- make -j4` | No |
-| Use Bash process substitution | `sshore go pi -- bash -c 'diff <(sort before.txt) <(sort after.txt)'` | No |
-| Run an interactive program | `sshore go -t pi -- vim notes.txt` | Yes, with terminal stdin |
-| Run a local program outside the current task | `sshore go --breakaway -- webpty` | No |
+| Run a shell command | `sshore sh pi -- 'exec make -j4'` | No |
+| Use shell syntax | `sshore sh pi -- "bash -c 'diff <(sort before.txt) <(sort after.txt)'"` | No |
+| Run an interactive program | `sshore sh -t pi -- 'exec vim notes.txt'` | Yes |
+| Run a local command outside the current task | `sshore sh --breakaway -- webpty` | No |
 
-Use `-tt` to allocate a PTY even with redirected stdin, or `-T` to explicitly
-disable it. See the [SSH channel map](docs/network.md#ssh-commands).
+`-t` forces a PTY, `-T` disables it, and commands run through the destination's
+shell. Use the shell's `exec` when the command should replace that shell. The
+`sh`, `shell`, and `go` names are aliases for the same command.
 
-Omit `pi` to run locally. `go` passes each argument directly to the program.
-Omit the program to open the launch review. `start` and `go` are aliases for
-the same command.
+Omit `pi` to open a local shell.
 
 ```sh
 sshore sh            # Open a local shell

@@ -113,12 +113,11 @@ func runShell(parsed cliArguments) (int, error) {
 	}
 	var wantPTY bool
 	if len(o.argv) != 0 {
-		stdinTTY := xterm.IsTerminal(int(os.Stdin.Fd()))
-		wantPTY = parsed.terminalMode == "-tt" || parsed.terminalMode == "-t" && stdinTTY
+		wantPTY = parsed.terminalMode == "-t" || parsed.terminalMode == "-tt"
 		if !wantPTY && (o.pin || o.session != "" || o.noEscape) {
-			return 2, usage("terminal options require a PTY; use -tt with redirected input")
+			return 2, usage("terminal options require -t or -tt with -- COMMAND")
 		}
-		o.redirectedPTY = wantPTY && (!stdinTTY || !xterm.IsTerminal(int(os.Stdout.Fd())))
+		o.redirectedPTY = wantPTY && (!xterm.IsTerminal(int(os.Stdin.Fd())) || !xterm.IsTerminal(int(os.Stdout.Fd())))
 	}
 	if parsed.task.scope == taskMount {
 		if err := applyMountLaunch(&o); err != nil {
@@ -126,38 +125,14 @@ func runShell(parsed cliArguments) (int, error) {
 		}
 	}
 	if len(o.argv) != 0 && !wantPTY {
-		if parsed.terminalMode == "-t" {
-			fmt.Fprintln(os.Stderr, "Pseudo-terminal will not be allocated because stdin is not a terminal.")
-		}
 		if parsed.has("--breakaway") {
 			return runBreakaway(o)
 		}
-		code, err := runProgram(o)
+		code, err := runShellCommand(o)
 		if err == nil && code == 0 {
 			auditAction("program_completed", parsed.command)
 		}
 		return code, err
-	}
-	if len(o.argv) == 0 && parsed.command == "start" {
-		host := cleanText(o.host)
-		if o.local {
-			host = taskManagerLabel()
-		}
-		launch := termui.Launch{
-			Host: host, Directory: o.startupDirectory, Name: o.session,
-			Args: o.argv, Pinned: o.pin, DefaultShellOnly: o.noLogin || o.noProfile,
-		}
-		confirmed, err := launch.Review()
-		if errors.Is(err, termui.ErrTerminalRequired) {
-			return 1, usage("start requires an interactive terminal")
-		}
-		if err != nil {
-			return 1, err
-		}
-		if !confirmed {
-			return 0, nil
-		}
-		o.argv = launch.Args
 	}
 	return executeShellCommand(o)
 }
@@ -188,7 +163,7 @@ type exitStatusError interface {
 func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
 	command := parsed.command
 	o := options{command: command, auditCommand: command}
-	creating := command == "shell" || command == "start"
+	creating := command == "shell"
 	if creating {
 		o.command = "sh" // Shell requests use the existing protocol operation.
 	}

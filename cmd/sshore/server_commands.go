@@ -250,7 +250,7 @@ func runRemoteService(args []string) error {
 	}
 	if req.Operation != "daemon-admin" {
 		if err := checkDeploymentAdmission(); err != nil {
-			if req.Operation != "program" && req.Operation != nativeCopyService {
+			if req.Operation != "program" && req.Operation != "shell-command" && req.Operation != nativeCopyService {
 				_ = writeMessage(os.Stdout, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
 			}
 			return err

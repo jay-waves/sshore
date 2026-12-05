@@ -5,7 +5,8 @@ Use Go and Git from the shared PATH and check the Go version against
 `go run ./scripts go build -o dist/sshore ./cmd/sshore` on Linux or target
 `dist/sshore.exe` on Windows. The script applies the [SSH](../scripts/patches/x-crypto-ssh.patch)
 and [WinFsp](../scripts/patches/go-winfsp.patch) patches to temporary copies of the pinned modules
-and builds in a temporary Go workspace. Use the same entry point for tests and vet.
+and builds in a temporary Go workspace. CI uses this wrapper too; use it for local builds,
+tests and vet so validation sees the same patched dependencies.
 
 To cross-build the macOS arm64 binary from Linux, build the wrapper for Linux
 first so it can prepare the workspace on the build machine.
@@ -33,7 +34,8 @@ before pushing the subtree update.
 ## Validation
 
 The permanent unit suite covers terminal byte handling, SSH option parsing
-and filtering of terminal output. Run it with `go run ./scripts go test ./...`.
+and filtering of terminal output. Run it with `go run ./scripts go test ./...`,
+the same command as the CI core test step. CI also runs `go -C sftp test ./...`.
 Go tests that drive a built product or installer live under `tests/integration`
 and use the `integration` build tag. Installer checks on Windows use the
 [PowerShell harness](../tests/install_windows_test.ps1).
@@ -54,7 +56,7 @@ Start with these scenarios when reviewing a design change:
 | --- | --- |
 | Help, argument rejection, and recovery leave task state untouched | [CLI](../tests/integration/cli_test.go) |
 | Detach preserves shell state, attach resumes it, and shutdown ends it | [ConPTY](../tests/integration/client_windows_test.go) |
-| Launching a program preserves argument boundaries, including empty arguments | [Program lifecycle](../tests/integration/run_lifecycle_windows_test.go) |
+| CLI aliases and argument validation leave state untouched | [CLI](../tests/integration/cli_test.go) |
 | SSH trust, exact release matching, consent, and file integrity | [Linux OpenSSH](../tests/integration/openssh_linux_test.go), [Windows OpenSSH](../tests/integration/openssh_windows_test.go) |
 | Cross-platform deployment selects and verifies the target release asset | [Release downloads](../tests/integration/installer_linux_test.go) |
 
