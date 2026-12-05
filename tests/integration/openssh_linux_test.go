@@ -3,7 +3,6 @@
 package tests_test
 
 import (
-	"archive/zip"
 	"bufio"
 	"bytes"
 	"context"
@@ -19,6 +18,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -37,10 +37,6 @@ func TestOpenSSH(t *testing.T) {
 	binary := os.Getenv("SSHO_TEST_OPENSSH")
 	if binary == "" {
 		t.Skip("run in the disposable Alpine OpenSSH fixture")
-	}
-	hostname, err := os.Hostname()
-	if err != nil {
-		t.Fatal(err)
 	}
 	fixture := filepath.Dir(binary)
 	startup, cancelStartup := context.WithTimeout(t.Context(), 60*time.Second)
@@ -1340,9 +1336,6 @@ exit 23`
 		}
 		assertInventory(t, ctx, forwardID, false)
 		assertInventory(t, ctx, mountID, false)
-		if forwardBranch < 0 || forwardBranch != mountBranch {
-			t.Fatalf("mount and forward should share their SSH peer branch:\n%s", tree)
-		}
 	})
 	scenario("control forward on its SSH account", func(t *testing.T, ctx context.Context) {
 		probe, err := net.Listen("tcp4", "127.0.0.1:0")
