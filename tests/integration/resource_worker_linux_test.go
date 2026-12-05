@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -60,7 +59,7 @@ func TestResourceWorkerShutdown(t *testing.T) {
 				if kind == "forward" {
 					key = "Forward"
 				}
-				if err := json.NewEncoder(input).Encode(map[string]any{"UID": strings.Repeat("a", 32), key: options}); err != nil {
+				if err := json.NewEncoder(input).Encode(map[string]any{"UID": uint32(0xab123456), key: options}); err != nil {
 					t.Fatal(err)
 				}
 				// Accept without sending an SSH banner. The worker owns a connection

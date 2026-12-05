@@ -220,7 +220,7 @@ func (a *daemonActivity) liveInventory(prefix string) inventory {
 	inv := emptyInventory()
 	inv.LocalHost = a.host.Load()
 	a.tasks.appendLiveTasks(&inv, prefix)
-	inv.Peers = a.peerViews(inv.Peers)
+	inv.Peers = excludeLocalResourcePeers(a.peerViews(inv.Peers), inv.Resources)
 	return inv
 }
 

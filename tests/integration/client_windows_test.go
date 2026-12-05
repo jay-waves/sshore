@@ -207,7 +207,7 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 		t.Fatalf("detached shell is missing from the local tree:\n%s", tree)
 	}
 	code, _, _ := strings.Cut(entry, " ")
-	if len(code) != 6 {
+	if len(code) != 8 {
 		t.Fatalf("unexpected shell code %q in tree:\n%s", code, tree)
 	}
 	if list := string(windowsRun(t, command("ls"))); !strings.Contains(list, "(conpty)") {

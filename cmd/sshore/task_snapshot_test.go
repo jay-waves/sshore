@@ -80,6 +80,18 @@ func TestInventoryProbeSkipsDaemonBeforeEndpointPublication(t *testing.T) {
 	}
 }
 
+func TestLiveInventoryOmitsItsOwnResourcePeers(t *testing.T) {
+	resources := []resourceView{{PeerKey: "same-resource", UID: 0xab123456, ID: "forward/tunnel"}}
+	peers := []peerView{
+		{Key: "same-resource", UID: 0xab123456, Manager: "local", ID: "forward/tunnel"},
+		{Key: "other-resource", UID: 0xab123457, Manager: "remote", ID: "forward/other"},
+	}
+	got := excludeLocalResourcePeers(peers, resources)
+	if len(got) != 1 || got[0].Key != "other-resource" {
+		t.Fatalf("own resource appeared as an ambiguous peer: %+v", got)
+	}
+}
+
 func TestDaemonRecordReadsExistingLocatorAndRequiresUID(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "daemon.json")
 	// The on-disk locator predates the separate endpoint and task types.

@@ -2509,7 +2509,7 @@ exit 23`
 					}
 					var seen time.Time
 					err = db.View(func(tx *bolt.Tx) error {
-						b := tx.Bucket([]byte("participation"))
+						b := tx.Bucket([]byte("participation-v2"))
 						if b == nil {
 							return nil
 						}
@@ -2660,7 +2660,7 @@ exit 23`
 			wait("Connected " + host + ":" + name)
 			send("printf 'ROUTE_%s=%.8s\\n' id \"$SSHORE\"\n")
 			_, uid, _ := strings.Cut(strings.TrimSpace(ansi.Strip(wait("ROUTE_id="))), "ROUTE_id=")
-			if len(uid) != 6 {
+			if len(uid) != 8 {
 				t.Fatalf("invalid task ID %q", uid)
 			}
 			runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", host, "--name", "new-default", "--no-profile", "--ssh", "-F", second), func(send func(string), wait terminalWait) {
@@ -2704,7 +2704,7 @@ exit 23`
 		if findResource(t, local(t, ctx, "list"), "shell/resume-root").Identity == "" {
 			t.Fatal("detached shell is missing from list")
 		}
-		const missing = "ffffffffffffffffffffffffffffffff"
+		const missing = "ffffffff"
 		if out, err := exec.CommandContext(ctx, binary, "attach", missing).CombinedOutput(); err == nil || !strings.Contains(string(out), "unknown shell ID") {
 			t.Fatalf("unknown shell ID was accepted: %v\n%s", err, out)
 		}
@@ -2940,7 +2940,11 @@ exit 23`
 		}
 		// Use the authenticated account endpoint and bind every stream to the
 		// same full task ID, just as a regular frontend does.
-		type terminalReply struct{ Type, Token, Instance string }
+		type terminalReply struct {
+			Type     string
+			Token    string
+			Instance uint32
+		}
 		open := func(request map[string]any) (net.Conn, *bufio.Reader, terminalReply) {
 			t.Helper()
 			c, err := (&net.Dialer{}).DialContext(ctx, "tcp4", daemon.Address)
@@ -2995,8 +2999,12 @@ exit 23`
 		terminal, output, token := offer()
 		attach := map[string]any{"type": "attach", "action": "existing", "token": token, "term": "xterm", "cols": 100, "rows": 25}
 		control, _, ready := open(attach)
-		if ready.Type != "ready" || ready.Instance != uid {
-			t.Fatalf("attach returned %q for shell %q, wanted %q", ready.Type, ready.Instance, uid)
+		instance, err := strconv.ParseUint(uid, 16, 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ready.Type != "ready" || ready.Instance != uint32(instance) {
+			t.Fatalf("attach returned %q for shell %q, wanted %08x", ready.Type, uid, ready.Instance)
 		}
 		if _, _, reply := open(attach); reply.Type != "fatal" {
 			t.Fatal("the terminal offer was accepted twice")
