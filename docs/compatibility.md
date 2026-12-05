@@ -14,7 +14,7 @@
   can use local drives and [shared paths](mount.md#path-selection-and-startup)
   that the Windows SSH session can open.
 - **macOS.** Use `install.sh` on Apple Silicon. Enable Remote Login for the account
-  that will host sshore. Mounting a filesystem **on** a Mac requires the macFUSE
+  that will host ssho. Mounting a filesystem **on** a Mac requires the macFUSE
   kernel extension. Serving a directory to another machine uses SFTP.
 
 Managed remote shells require SSH TCP forwarding to loopback. The client deploys
@@ -24,7 +24,7 @@ the matching release when it needs a remote service. See the
 Build the experimental macOS client and host binary on Apple Silicon.
 
 ```sh
-CGO_ENABLED=0 go run ./scripts go build -o sshore ./cmd/sshore
+CGO_ENABLED=0 go run ./scripts go build -o ssho ./cmd/sshore
 ```
 
 On Linux, the daemon uses a writable delegated subtree or requests a
@@ -43,18 +43,18 @@ operations can still run when shell delegation is unavailable. See
 See the [shell startup rules](../internal/shell/startup.go) for the arguments
 used for each executable.
 
-Inside a managed Linux SSH shell with the injected PATH, `sudo sshore lp` uses the deployed
+Inside a managed Linux SSH shell with the injected PATH, `sudo ssho lp` uses the deployed
 executable to list TCP listeners and their processes. Add `--udp` to include UDP listeners.
 The system `sudo` handles authentication and permissions.
 
-`sshore go HOST -- PROGRAM ARG...` passes arguments directly to the program.
-For shell syntax such as pipes, redirection or expansion, pass a shell
-explicitly. Use `go -t` when an interactive program needs a PTY.
+`ssho sh HOST -- COMMAND...` runs the command through the destination's shell,
+like SSH. `-t` forces a PTY; `-T` disables it. Use the shell's `exec` when the
+command should replace that shell.
 
 ```sh
-sshore go pi -- sh -c 'make && make test'
-sshore go pi -- bash -c 'diff <(sort before.txt) <(sort after.txt)'
-sshore go win -- pwsh -NoProfile -Command 'Get-Process | Sort-Object CPU'
+ssho sh pi -- exec make -j4
+ssho sh pi -- "bash -c 'diff <(sort before.txt) <(sort after.txt)'"
+ssho sh win -- Get-Process '|' Sort-Object CPU
 ```
 
 ## Terminal compatibility
@@ -62,14 +62,14 @@ sshore go win -- pwsh -NoProfile -Command 'Get-Process | Sort-Object CPU'
 The local terminal renders the attached application's output. Support for
 clicking links or writing to the clipboard depends on the terminal and its settings.
 
-- **OSC 52 clipboard writes.** sshore forwards clipboard writes from the attached application.
-- **OSC 8 hyperlinks.** sshore passes link sequences through its client output
+- **OSC 52 clipboard writes.** ssho forwards clipboard writes from the attached application.
+- **OSC 8 hyperlinks.** ssho passes link sequences through its client output
   path. A terminal that supports OSC 8 can display the link text as clickable.
-- **Bracketed paste and xterm mouse and focus reporting.** sshore restores
+- **Bracketed paste and xterm mouse and focus reporting.** ssho restores
   application-requested modes on reattach and on return from the command console.
-- **xterm `modifyOtherKeys` and Kitty `CSI u`.** sshore recognizes encoded shortcuts
+- **xterm `modifyOtherKeys` and Kitty `CSI u`.** ssho recognizes encoded shortcuts
   such as `Ctrl+B` and restores tracked `modifyOtherKeys` modes.
-- **Alternate screen.** sshore restores the application's screen mode. Use
+- **Alternate screen.** ssho restores the application's screen mode. Use
   `Ctrl+B r` if a full-screen application needs to redraw.
 - **OSC 9;9 on Windows.** The shell host reads working-directory reports,
   including while detached. The command console and new child shells can start
@@ -89,7 +89,7 @@ See the [prediction engine](../internal/term/pred_echo.go) and [line tracking](.
 
 ### Check whether OSC 8 links open
 
-Run the same example in your local shell and inside an attached sshore shell.
+Run the same example in your local shell and inside an attached ssho shell.
 Try opening the displayed text `example link` with your terminal's link gesture.
 Comparing the results helps locate whether the difference is in the local
 terminal, the application, or an intermediate terminal layer.

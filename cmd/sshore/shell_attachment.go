@@ -146,14 +146,14 @@ func (s *shellTask) attachRejected(p *attachment, err error) error {
 		return p.controlMessage(message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
 	}
 	if errors.Is(err, tmux.ErrUnavailable) {
-		err = fmt.Errorf("shell changed or is unavailable; refresh with sshore list")
+		err = fmt.Errorf("shell changed or is unavailable; refresh with ssho list")
 	}
 	fatal := message{Type: "fatal"}
 	if s.Hosted {
 		fatal.SoftwareVersion = version
 		switch {
 		case errors.Is(err, tmux.ErrEnded):
-			err = fmt.Errorf("shell is exiting; use sshore shell HOST to create a new one")
+			err = fmt.Errorf("shell is exiting; use ssho shell HOST to create a new one")
 		case errors.Is(err, tmux.ErrAttached):
 			fatal.Reason = "already_attached"
 			err = errShellAlreadyAttached

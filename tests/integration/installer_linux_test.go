@@ -36,10 +36,10 @@ func TestLinuxInstaller(t *testing.T) {
 
 func TestWindowsReleaseFromLinux(t *testing.T) {
 	const binary = "Windows release fixture"
-	const name = "sshore_0.0.0_windows_amd64.zip"
+	const name = "ssho_0.0.0_windows_amd64.zip"
 	var archive bytes.Buffer
 	w := zip.NewWriter(&archive)
-	entry, err := w.Create("sshore.exe")
+	entry, err := w.Create("ssho.exe")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,11 +54,11 @@ func TestWindowsReleaseFromLinux(t *testing.T) {
 
 func TestMacOSReleaseFromLinux(t *testing.T) {
 	const binary = "macOS arm64 release fixture"
-	const name = "sshore_0.0.0_darwin_arm64.tar.gz"
+	const name = "ssho_0.0.0_darwin_arm64.tar.gz"
 	var archive bytes.Buffer
 	gz := gzip.NewWriter(&archive)
 	w := tar.NewWriter(gz)
-	if err := w.WriteHeader(&tar.Header{Name: "sshore", Mode: 0755, Size: int64(len(binary))}); err != nil {
+	if err := w.WriteHeader(&tar.Header{Name: "ssho", Mode: 0755, Size: int64(len(binary))}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := io.WriteString(w, binary); err != nil {

@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, plan9]
   pull_request:
   workflow_dispatch:
 
@@ -29,7 +29,7 @@ jobs:
         run: go run ./scripts
       - uses: actions/upload-artifact@v4
         with:
-          name: sshore-amd64
+          name: ssho-amd64
           path: packages/
           retention-days: 3
           if-no-files-found: error

@@ -31,7 +31,7 @@ func deploymentHistoryTransaction(write bool, run func(*bolt.Tx) error) error {
 	if err != nil {
 		return err
 	}
-	return stateDBTransaction(filepath.Join(account.HomeDir, ".sshore"), "history.db", write, run)
+	return stateDBTransaction(filepath.Join(account.HomeDir, ".ssho"), "history.db", write, run)
 }
 
 type deploymentDestination struct {

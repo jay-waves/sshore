@@ -18,7 +18,7 @@ func logDirectory() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return prepareStateDir(filepath.Join(account.HomeDir, ".sshore"), "logs")
+	return prepareStateDir(filepath.Join(account.HomeDir, ".ssho"), "logs")
 }
 
 func openDaemonLog() (*lumberjack.Logger, error) {
@@ -70,8 +70,6 @@ func auditCommand(parsed cliArguments, run func() (int, error)) (int, error) {
 	command := parsed.command
 	var success string
 	switch command {
-	case "copy":
-		success = "files_copied"
 	case "mount":
 		success = "mount_established"
 	case "forward":
@@ -89,7 +87,7 @@ func auditCommand(parsed cliArguments, run func() (int, error)) (int, error) {
 		if !parsed.has("--all") {
 			success = "tasks_stopped"
 		}
-	case "shell", "start", "attach":
+	case "shell", "attach":
 		// Attachment readiness and program completion are reported at their source.
 	default:
 		return run()

@@ -318,7 +318,7 @@ func (s *daemonTasks) batchTasks(ids []TaskID) ([]daemonTask, error) {
 	for i, id := range ids {
 		task := s.entries[id]
 		if id == 0 || task == nil {
-			return nil, fmt.Errorf("task %s changed; refresh with sshore list", id.String())
+			return nil, fmt.Errorf("task %s changed; refresh with ssho list", id.String())
 		}
 		tasks[i] = task
 	}

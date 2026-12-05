@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/shell"
 	"github.com/jay-waves/sshore/internal/sys"
 )
 
@@ -36,7 +37,7 @@ type breakawayFrame struct {
 func runBreakaway(o options) (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
-	cmd, err := programCommand(ctx, o.startupDirectory, o.argv)
+	cmd, err := breakawayCommand(ctx, o.startupDirectory, o.argv)
 	if err != nil {
 		return 1, err
 	}
@@ -49,7 +50,7 @@ func runBreakaway(o options) (int, error) {
 	}
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
-		return strings.EqualFold(key, "SSHORE")
+		return strings.EqualFold(key, "SSHO") || strings.EqualFold(key, "SSHORE")
 	})
 	record, err := ensureLocalDaemonContext(ctx)
 	if err != nil {
@@ -85,6 +86,24 @@ func runBreakaway(o options) (int, error) {
 	}
 }
 
+func breakawayCommand(ctx context.Context, directory string, argv []string) (*exec.Cmd, error) {
+	if len(argv) == 0 || argv[0] == "" {
+		return nil, usage("expected a command")
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	cwd, err = shell.ResolveStartupDirectory(cwd, directory)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Dir = cwd
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	return cmd, nil
+}
+
 func serveBreakaway(c net.Conn, req breakawayRequest) {
 	_ = c.SetDeadline(time.Time{})
 	encoder := json.NewEncoder(c)
@@ -105,7 +124,7 @@ func serveBreakaway(c net.Conn, req breakawayRequest) {
 	cmd.Dir, cmd.Env = req.Dir, req.Env
 	cmd.Stdout, cmd.Stderr = output(false), output(true)
 	sys.DetachWorker(cmd)
-	code, err := programResult(cmd.Run())
+	code, err := commandResult(cmd.Run())
 	frame := breakawayFrame{Exit: code}
 	if err != nil {
 		frame.Error = err.Error()

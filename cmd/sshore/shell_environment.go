@@ -43,11 +43,12 @@ func hostedShellEnvironment(source []string, instance, executable, sudoDir strin
 	env := make([]string, 0, len(source)+2)
 	for _, item := range source {
 		key, _, _ := strings.Cut(item, "=")
-		if key != "SSHORE" && (runtime.GOOS != "windows" || !strings.EqualFold(key, "SSHORE")) {
+		if key != "SSHO" && key != "SSHORE" && (runtime.GOOS != "windows" ||
+			!strings.EqualFold(key, "SSHO") && !strings.EqualFold(key, "SSHORE")) {
 			env = append(env, item)
 		}
 	}
-	env = append(env, "SSHORE="+instance)
+	env = append(env, "SSHO="+instance)
 	if executable != "" {
 		path := filepath.Dir(executable)
 		if sudoDir != "" {
@@ -81,7 +82,7 @@ func prepareHostedSudo(executable string) (string, error) {
 	}
 	path := filepath.Join(dir, "sudo")
 	script := `#!/bin/sh
-if [ "${1-}" = sshore ] && [ "${2-}" = lp ]; then
+if [ "${1-}" = ssho ] && [ "${2-}" = lp ]; then
     case $#:${3-} in
         2:|3:--udp)
             shift
@@ -112,10 +113,10 @@ func localShellEnvironment(source []string, id TaskID) []string {
 			key = strings.ToUpper(key)
 		}
 		switch key {
-		case "SSHORE", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "TERM":
+		case "SSHO", "SSHORE", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "TERM":
 			continue
 		}
 		env = append(env, item)
 	}
-	return append(env, "SSHORE="+id.String())
+	return append(env, "SSHO="+id.String())
 }

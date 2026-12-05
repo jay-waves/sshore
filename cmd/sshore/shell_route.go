@@ -230,7 +230,7 @@ func (s *shellTask) createRouteShell(req shellSwitchRequest) (*shellTask, error)
 	if req.Command == "attach" {
 		target := s.registry.shell(req.Instance.String())
 		if target == nil || s.Hosted && !target.Hosted {
-			return nil, fmt.Errorf("choose a registered shell on this host with sshore attach ID")
+			return nil, fmt.Errorf("choose a registered shell on this host with ssho attach ID")
 		}
 		return target, nil
 	}
@@ -241,6 +241,6 @@ func (s *shellTask) createRouteShell(req shellSwitchRequest) (*shellTask, error)
 	if s.Hosted {
 		return s.registry.registerHostedShell(hostedShellRequest{Directory: directory, Name: req.Name, Env: req.Environment, parent: s})
 	}
-	env := daemonChildEnvironment(req.Environment, shell.EnvValue(s.environment, "SSHORE_STATE_DIR"))
+	env := daemonChildEnvironment(req.Environment, shell.EnvValue(s.environment, "SSHO_STATE_DIR"))
 	return s.registry.newShell(req.Name, directory, env, s, false)
 }

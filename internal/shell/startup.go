@@ -1,4 +1,4 @@
-// Package shell prepares managed shell and program launches for the target OS.
+// Package shell prepares managed shell and command launches for the target OS.
 package shell
 
 import (
@@ -23,13 +23,41 @@ func ValidStartupPath(path string) bool {
 		path[1] == ':' && (path[2] == '/' || path[2] == '\\')
 }
 
-// Command selects an explicit program or builds the default shell's arguments.
+// Command builds arguments for the default shell and an optional command string.
 func Command(defaultPath string, argv []string, noLogin, noProfile bool) (string, []string, error) {
 	if len(argv) != 0 {
-		return argv[0], argv[1:], nil
+		command := argv[0]
+		for _, arg := range argv[1:] {
+			if runtime.GOOS == "windows" {
+				command += " '" + strings.ReplaceAll(arg, "'", "''") + "'"
+			} else {
+				command += " " + QuotePOSIX(arg)
+			}
+		}
+		if runtime.GOOS == "windows" {
+			name := strings.ToLower(filepath.Base(strings.ReplaceAll(defaultPath, "\\", "/")))
+			switch name {
+			case "pwsh", "pwsh.exe", "powershell", "powershell.exe":
+				return defaultPath, []string{"-NoProfile", "-Command", command + "; exit $LASTEXITCODE"}, nil
+			case "cmd", "cmd.exe":
+				command = argv[0]
+				for _, arg := range argv[1:] {
+					command += " " + quoteCmdArg(arg)
+				}
+				return defaultPath, []string{"/D", "/S", "/C", command}, nil
+			}
+		}
+		return defaultPath, []string{"-c", command}, nil
 	}
 	args, err := startupArgs(runtime.GOOS, defaultPath, noLogin, noProfile)
 	return defaultPath, args, err
+}
+
+func quoteCmdArg(arg string) string {
+	if !strings.ContainsAny(arg, " \t\"&|<>^()") {
+		return arg
+	}
+	return `"` + strings.ReplaceAll(arg, `"`, `\"`) + `"`
 }
 
 // ResolveStartupDirectory resolves a validated path using the target OS.

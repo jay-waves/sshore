@@ -4,13 +4,10 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"os"
 	"path/filepath"
 	"slices"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files"
-	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/tmux"
 	"github.com/pkg/sftp/v2/localfs"
 )
@@ -33,7 +30,7 @@ func requestApprovalResult(ctx context.Context, ops []operation) (_ message, res
 	}
 	current := currentShell()
 	if !current.Hosted {
-		return message{}, fmt.Errorf("run this command inside an sshore shell")
+		return message{}, fmt.Errorf("run this command inside an ssho shell")
 	}
 	c, err := dialHostedTask(ctx, current.instance(), requestTimeout)
 	if err != nil {
@@ -60,7 +57,7 @@ func requestApprovalResult(ctx context.Context, ops []operation) (_ message, res
 		return message{}, err
 	}
 	if m.Type != "approval_result" || m.Code != 0 && m.Code != 1 {
-		return message{}, fileResponseError(m)
+		return message{}, approvalResponseError(m)
 	}
 	return m, nil
 }
@@ -118,72 +115,7 @@ func (s *shellTask) requestApproval(c net.Conn, m message) error {
 		reply := message{Type: "approval_result", SoftwareVersion: version}
 		if !grant.succeeded {
 			reply.Code = 1
-		} else {
-			reply.Directory = grant.selectedDir
 		}
 		return writeMessage(c, reply)
 	}
-}
-
-// The authenticated file endpoint serves one operation after its approval check.
-func approvedRemoteTransfer(st net.Conn, m message) error {
-	op := m.Operations[0]
-	if m.Compression != "" && m.Compression != files.SnappyFramed {
-		return fmt.Errorf("unsupported approved copy compression %q", m.Compression)
-	}
-	nativePath, err := localfs.DecodePath(op.Path)
-	if err != nil {
-		return err
-	}
-	if !filepath.IsAbs(nativePath) {
-		return fmt.Errorf("invalid absolute operation path")
-	}
-	if op.Recursive {
-		if m.Size != 0 || m.FileName != "" {
-			return fmt.Errorf("unexpected metadata for directory transfer")
-		}
-		backend, err := copyfs.NewDirectoryServer(nativePath, op.Kind == "upload")
-		if err != nil {
-			return err
-		}
-		return serveApprovedCopy(st, backend, m.Compression)
-	}
-	switch op.Kind {
-	case "download":
-		source, err := copyfs.OpenSource(nativePath)
-		if err != nil {
-			return err
-		}
-		if source.Name() != op.Name || source.Size() != op.Size {
-			source.Close()
-			return fmt.Errorf("remote file metadata changed; request again")
-		}
-		return serveApprovedCopy(st, copyfs.NewSourceServer(source), m.Compression)
-	case "upload":
-		if err := files.ValidateName(m.FileName); err != nil {
-			return err
-		}
-		if m.Size < 0 {
-			return fmt.Errorf("invalid upload size")
-		}
-		info, err := os.Stat(nativePath)
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("upload destination must be a directory")
-		}
-		return serveApprovedCopy(st, copyfs.NewTargetServer(filepath.Join(nativePath, m.FileName), m.Size), m.Compression)
-	default:
-		return fmt.Errorf("invalid transfer kind")
-	}
-}
-
-func serveApprovedCopy(st net.Conn, backend *copyfs.Server, codec string) error {
-	defer backend.Close()
-	if err := writeMessage(st, message{Type: "resource_ready", SoftwareVersion: version, Compression: codec}); err != nil {
-		return err
-	}
-	_ = backend.Serve(files.SFTPStream(st, codec != ""))
-	return nil
 }

@@ -17,18 +17,15 @@ reservation and any new parent relationship. See the
 [command console](#command-console) and [tree admission](../internal/tmux/tree.go).
 
 A separate SSH login starts an independent session on the destination. For
-example, run `sshore sh pi` inside another attached shell. Exiting or detaching
+example, run `ssho sh pi` inside another attached shell. Exiting or detaching
 the shell on `pi` returns to the outer shell.
 
 ## Command console
 
-In an attached shell, press `Ctrl+B`, then `s` or `:` to open the local `sshore>` prompt.
+In an attached shell, press `Ctrl+B`, then `s` or `:` to open the local `ssho>` prompt.
 The client buffers remote output while the console owns the terminal and restores the
 application screen and input modes when you leave. Console commands follow the same session
-ownership rules. Run `sshore lf` from a shell to browse that machine's files. Run `sshore lf HOST`
-to start on an SSH host, or `sshore lf ::` inside an attached SSH shell to start on its client.
-In those two modes, `Tab` switches machines and each browser keeps its directory and cursor.
-Press `q` to return the displayed directory as a path.
+ownership rules. Use the command console to attach, detach, or return to the parent shell.
 
 - `Ctrl+B d` detaches and keeps the task running.
 - `Ctrl+B r` asks the attached application to redraw.
@@ -36,7 +33,7 @@ Press `q` to return the displayed directory as a path.
 
 ## Predictive typing
 
-In an interactive remote shell, sshore can preview ASCII typing and backspace at the end of
+In an interactive remote shell, ssho can preview ASCII typing and backspace at the end of
 a line when key echo takes at least 30 ms. Underlined text is waiting for confirmation.
 The remote shell’s echo replaces the preview.
 
@@ -47,18 +44,10 @@ editors use the application’s output. See [terminal compatibility](compatibili
 
 ## Find tasks
 
-Use `sshore pstree` to see session parent relationships and `sshore list` for
-task details and the latest remote observations. The tree shows machine hostnames and
-adds a qualifier when different hosts share a name. Shells and resources on the same
-SSH peer use the same label. An active SSH connection appears beneath its
-launching shell, or directly beneath the client host when launched from an ordinary
-terminal. Inside the remote shell, the current branch shows the immediate client and
-launching shell ID when known. Detached tasks appear under their own host.
-Forwarding and mount tasks appear under the peer of the machine viewing the tree.
-Managed programs appear as
-`run`. Tasks have immutable IDs, and an ambiguous short ID requires a longer
-prefix. The daemon checks the full task ID on attach and verifies the registered task
-and process identity before stopping it. See [task IDs](glossary.md#task-id).
+Use `ssho list` for task details and the latest remote observations. Tasks have immutable IDs,
+and an ambiguous short ID requires a longer prefix. The daemon checks the full task ID on attach
+and verifies the registered task and process identity before stopping it. See
+[task IDs](glossary.md#task-id).
 
 ## Detach and reconnect
 
@@ -66,7 +55,7 @@ A root follows its starting connection. A same-host child follows its parent.
 Use `--live-on` at launch to keep a shell or managed program running after a
 disconnect or parent exit. If an interactive SSH connection to a pinned task drops,
 the client tries to reattach the original task over the same SSH route. This also applies
-after a manual `sshore attach ID`. The delay doubles from one second
+after a manual `ssho attach ID`. The delay doubles from one second
 to a maximum of 16 seconds. Retries continue through temporary network failures.
 Ctrl+C cancels the wait or the current connection attempt.
 The client discards keystrokes entered while disconnected and uses existing SSH trust
@@ -86,12 +75,12 @@ expires, the client warns and sends the detach request. It starts a separate tim
 the daemon's reply. If that expires, it reports the shell state as unknown. The client
 switches sessions or opens the local approval prompt only after the daemon confirms detach.
 
-Use `sshore attach ID` to resume a retained session. A bare host selects its
+Use `ssho attach ID` to resume a retained session. A bare host selects its
 most recently detached eligible session when it matches no known task name.
 The client uses the saved SSH route for a remote attachment. Use an ID when a
 name is ambiguous.
 
-The terminal and application keep the live interactive state. sshore restores
+The terminal and application keep the live interactive state. ssho restores
 tracked input and screen modes when you reattach. See
 [terminal compatibility](compatibility.md#terminal-compatibility).
 
@@ -108,8 +97,8 @@ canceling a local resource request, the client resumes the requesting shell.
 
 ## Logs
 
-Look in `~/.sshore/logs/` on the machine where the command ran. On Windows, use
-`$env:USERPROFILE\.sshore\logs\`. The client writes command outcomes and approval
+Look in `~/.ssho/logs/` on the machine where the command ran. On Windows, use
+`$env:USERPROFILE\.ssho\logs\`. The client writes command outcomes and approval
 decisions to `client.log`. The local daemon writes to `daemon.log`, and a deployed
 daemon writes to `daemon-<client-id>-<version>.log` under the remote account's
 logs directory. Each line is a JSON record. The `t` field is UTC in RFC 3339 format,
@@ -128,7 +117,7 @@ backup per log. Reset leaves the account log directory in place.
 
 ## Independent local programs
 
-`sshore go --breakaway -- webpty` asks the local account daemon to launch a program
+`ssho sh --breakaway -- webpty` asks the local account daemon to launch a command
 outside the calling task. It forwards stdout and stderr and returns the program's
 exit status. The program receives no stdin or PTY. Ending the calling task does
 not stop the program. Use the program's own controls to stop it.

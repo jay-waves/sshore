@@ -43,11 +43,11 @@ func withSSHDiagnostics(o sshio.Options, out io.Writer, auth *sshAuthEndpoint) s
 }
 
 func logSSHDiagnostic(out io.Writer, detail string) {
-	fmt.Fprintf(out, "[sshore] %s\n", cleanText(detail))
+	fmt.Fprintf(out, "[ssho] %s\n", cleanText(detail))
 }
 
 func ignoredSSHForwarding(host string) string {
-	return fmt.Sprintf("Ignoring SSH forwarding rules for %q. Use sshore forward for TCP forwarding.", host)
+	return fmt.Sprintf("Ignoring SSH forwarding rules for %q. Use ssho forward for TCP forwarding.", host)
 }
 
 func logSSHWarning(out io.Writer, warning string) {
@@ -56,7 +56,7 @@ func logSSHWarning(out io.Writer, warning string) {
 		logutil.New(file).Warn(fmt.Sprintf("WARNING: %s", warning))
 		return
 	}
-	fmt.Fprintf(out, "[sshore] WARNING: %s\n", warning)
+	fmt.Fprintf(out, "[ssho] WARNING: %s\n", warning)
 }
 
 func confirmSSHHost(ctx context.Context, prompt string) (bool, error) {

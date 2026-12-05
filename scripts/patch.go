@@ -13,7 +13,7 @@ func withPatchedModules(run func(workspace string) error) error {
 	if err != nil {
 		return err
 	}
-	temp, err := os.MkdirTemp("", "sshore-build-")
+	temp, err := os.MkdirTemp("", "ssho-build-")
 	if err != nil {
 		return err
 	}

@@ -44,7 +44,7 @@ func (s *shellTask) snapshot() shellView {
 }
 
 func (s *shellTask) stopTask() error {
-	return s.session.Stop("killed by sshore kill")
+	return s.session.Stop("killed by ssho kill")
 }
 
 func (s *shellTask) serveTask(c net.Conn, m message) error {

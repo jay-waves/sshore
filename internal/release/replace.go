@@ -43,7 +43,7 @@ func PrepareReplacement(target, version string) (Replacement, error) {
 			return Replacement{}, fmt.Errorf("unknown installed release; update manually")
 		}
 		if order > 0 {
-			return Replacement{}, fmt.Errorf("installed sshore %s is newer than %s", installed, version)
+			return Replacement{}, fmt.Errorf("installed ssho %s is newer than %s", installed, version)
 		}
 	}
 	staged, err := stageReplacement(target, version)
@@ -101,7 +101,7 @@ func stageReplacement(target, version string) (string, error) {
 		return "", err
 	}
 	defer source.Close()
-	staged, err := sys.StageSiblingFile(target, ".sshore-update-*.exe", func(file *os.File) error {
+	staged, err := sys.StageSiblingFile(target, ".ssho-update-*.exe", func(file *os.File) error {
 		if _, err := io.Copy(file, source); err != nil {
 			return err
 		}
@@ -118,5 +118,5 @@ func stageReplacement(target, version string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("prepared executable verification failed: %w", err)
 	}
-	return "", fmt.Errorf("prepared executable reports sshore %q, expected %q", actual, version)
+	return "", fmt.Errorf("prepared executable reports ssho %q, expected %q", actual, version)
 }

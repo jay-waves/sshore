@@ -64,8 +64,8 @@ func executableVersion(path string) (string, error) {
 
 func parseExecutableVersion(out []byte) (string, error) {
 	line := strings.TrimSpace(string(out))
-	if !strings.HasPrefix(line, "sshore ") || strings.ContainsAny(line, "\r\n") {
+	if !strings.HasPrefix(line, "ssho ") || strings.ContainsAny(line, "\r\n") {
 		return "", fmt.Errorf("unrecognized version response")
 	}
-	return strings.TrimPrefix(line, "sshore "), nil
+	return strings.TrimPrefix(line, "ssho "), nil
 }

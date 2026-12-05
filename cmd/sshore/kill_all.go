@@ -74,7 +74,7 @@ func killLocalAccount(ctx context.Context, reset bool) error {
 			return err
 		}
 		auditAction("account_state_reset", "kill")
-		fmt.Println("Local sshore state and caches cleared.")
+		fmt.Println("Local ssho state and caches cleared.")
 	} else if snapshot.Instance == "" {
 		fmt.Println("No account daemon is running.")
 	} else {
@@ -168,7 +168,7 @@ func confirmDaemonShutdown(host string, snapshot daemonSnapshot, resources []res
 		host = "local"
 	}
 	if reset {
-		fmt.Fprintf(os.Stdout, "HOST  local · sshore %s\n", version)
+		fmt.Fprintf(os.Stdout, "HOST  local · ssho %s\n", version)
 	}
 	if !reset && len(snapshot.Tasks) > 0 {
 		printDaemonSnapshot(os.Stdout, host, snapshot)
@@ -178,7 +178,7 @@ func confirmDaemonShutdown(host string, snapshot daemonSnapshot, resources []res
 	}
 	question := "End the listed tasks and stop the daemon? [y/N]"
 	if reset {
-		question = "End tasks and clear local sshore state and caches? [y/N]"
+		question = "End tasks and clear local ssho state and caches? [y/N]"
 	}
 	return confirmShutdown(question)
 }

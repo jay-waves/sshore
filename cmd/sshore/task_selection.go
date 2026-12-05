@@ -153,7 +153,7 @@ func (q taskQuery) selectLive(inv inventory) ([]selectedTask, error) {
 	if q.Detached || q.Recent {
 		rows = slices.DeleteFunc(rows, func(row selectedTask) bool { return !row.attachable })
 		slices.SortFunc(rows, func(a, b selectedTask) int {
-			return cmp.Or(b.detachedAt.Compare(a.detachedAt), strings.Compare(a.Name, b.Name), compareTaskRefs(a.Ref, b.Ref))
+			return cmp.Or(b.detachedAt.Compare(a.detachedAt), strings.Compare(a.Name, b.Name), cmp.Compare(a.Ref.ID, b.Ref.ID), cmp.Compare(a.Ref.Host, b.Ref.Host))
 		})
 		if q.Recent && len(rows) > 1 {
 			rows = rows[:1]
@@ -200,10 +200,10 @@ func selectCLITask(parsed cliArguments) (selectedTask, error) {
 	}
 	if target.Ref.ID == 0 {
 		if byID && attach {
-			return selectedTask{}, usage("unknown shell ID %s; refresh with sshore list", ref)
+			return selectedTask{}, usage("unknown shell ID %s; refresh with ssho list", ref)
 		}
 		if byID {
-			return selectedTask{}, usage("unknown task %s; refresh with sshore list", ref)
+			return selectedTask{}, usage("unknown task %s; refresh with ssho list", ref)
 		}
 		if !attach {
 			return selectedTask{}, usage("unknown task %s; use kill HOST --all for a remote account", cleanText(ref))
@@ -248,7 +248,7 @@ func publishedCandidates(id string, attach, hostedOnly bool) ([]selectedTask, er
 	}
 	var advisory []selectedTask
 	for _, s := range observed {
-		ref := TaskRef{Host: observedTreeHost(shellView{Host: s.Host, HostInfo: s.HostInfo}).scope(), ID: s.Instance}
+		ref := TaskRef{Host: observedTaskHost(shellView{Host: s.Host, HostInfo: s.HostInfo}).identity(), ID: s.Instance}
 		if known[ref] {
 			continue
 		}

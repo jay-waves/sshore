@@ -19,7 +19,7 @@ import (
 	"github.com/pkg/sftp/v2"
 )
 
-const ClientDirectory = ".sshore/clients"
+const ClientDirectory = ".ssho/clients"
 const ResetMarker = ".reset"
 
 var ErrMissing = errors.New("remote deployment is absent")

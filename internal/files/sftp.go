@@ -18,7 +18,7 @@ const (
 	MountDataRequests     = 16
 )
 
-// NewSFTPWire applies the shared copy and mount resource limits.
+// NewSFTPWire applies the SFTP resource limits used by mounts.
 func NewSFTPWire(stream io.ReadWriteCloser, metrics bool) *packetstream.Stream {
 	return packetstream.New(stream, packetstream.Limits{
 		PacketBytes: 1 << 20, Requests: 4096,

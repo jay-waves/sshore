@@ -16,22 +16,22 @@ import (
 	"github.com/jay-waves/sshore/internal/term"
 )
 
-func runProgram(o options) (int, error) {
+func runShellCommand(o options) (int, error) {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if o.local {
-		cmd, err := programCommand(ctx, o.startupDirectory, o.argv)
+		cmd, err := shellCommand(ctx, o.startupDirectory, o.argv)
 		if err != nil {
-			return programResult(err)
+			return commandResult(err)
 		}
 		cmd.Stdin = os.Stdin
-		return programResult(cmd.Run())
+		return commandResult(cmd.Run())
 	}
-	req := remoteServiceRequest{Operation: "program", Directory: o.startupDirectory, Argv: o.argv}
-	return runRemoteProgram(ctx, o, req, os.Stdin)
+	req := remoteServiceRequest{Operation: "shell-command", Directory: o.startupDirectory, Argv: o.argv}
+	return runRemoteShellCommand(ctx, o, req, os.Stdin)
 }
 
-func runRemoteProgram(ctx context.Context, o options, req remoteServiceRequest, input io.Reader) (int, error) {
+func runRemoteShellCommand(ctx context.Context, o options, req remoteServiceRequest, input io.Reader) (int, error) {
 	req.Compression = term.OutputCodec
 	connection := remoteService(sshConnectionOptions(o), req)
 	p, err := sshio.Start(ctx, withSSHDiagnostics(connection, os.Stderr, nil), os.Stderr)
@@ -41,19 +41,19 @@ func runRemoteProgram(ctx context.Context, o options, req remoteServiceRequest, 
 	defer p.CloseAndWait()
 
 	go func() {
-		if err := sendProgramInput(p, input); err != nil {
+		if err := sendShellInput(p, input); err != nil {
 			_ = p.CloseWrite()
 		}
 	}()
 	ready, err := readMessage(p)
 	if err != nil {
-		return 1, fmt.Errorf("program output handshake: %w", err)
+		return 1, fmt.Errorf("shell command handshake: %w", err)
 	}
-	if err := checkPeerVersion(ready.SoftwareVersion, "program service"); err != nil {
+	if err := checkPeerVersion(ready.SoftwareVersion, "shell command service"); err != nil {
 		return 1, err
 	}
-	if ready.Type != "program_ready" || ready.Compression != req.Compression {
-		return 1, fmt.Errorf("program service did not negotiate requested compression %q", req.Compression)
+	if ready.Type != "shell_command_ready" || ready.Compression != req.Compression {
+		return 1, fmt.Errorf("shell command service did not negotiate requested compression %q", req.Compression)
 	}
 	output := term.NewOutputReader(p)
 	if _, err := io.Copy(os.Stdout, output); err != nil {
@@ -63,12 +63,12 @@ func runRemoteProgram(ctx context.Context, o options, req remoteServiceRequest, 
 	if exit, ok := errors.AsType[exitStatusError](err); ok {
 		return exit.ExitStatus(), nil
 	}
-	return programResult(err)
+	return commandResult(err)
 }
 
-func programCommand(ctx context.Context, directory string, argv []string) (*exec.Cmd, error) {
+func shellCommand(ctx context.Context, directory string, argv []string) (*exec.Cmd, error) {
 	if len(argv) == 0 || argv[0] == "" {
-		return nil, usage("expected an executable")
+		return nil, usage("expected a command")
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -78,13 +78,17 @@ func programCommand(ctx context.Context, directory string, argv []string) (*exec
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	path, args, err := shell.Command(shell.DefaultPath(os.Environ(), ""), argv, false, false)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = cwd
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd, nil
 }
 
-func programResult(err error) (int, error) {
+func commandResult(err error) (int, error) {
 	if err == nil {
 		return 0, nil
 	}
@@ -99,12 +103,12 @@ func programResult(err error) (int, error) {
 	return 1, err
 }
 
-const programInputChunk = 32 * 1024
+const shellInputChunk = 32 * 1024
 
 // A zero-length frame closes only the child's stdin. The SSH channel stays
 // open so the service can tell normal input EOF from loss of the client.
-func sendProgramInput(out io.Writer, input io.Reader) error {
-	frame := make([]byte, 2+programInputChunk)
+func sendShellInput(out io.Writer, input io.Reader) error {
+	frame := make([]byte, 2+shellInputChunk)
 	for {
 		n, err := input.Read(frame[2:])
 		if n != 0 {
@@ -122,12 +126,12 @@ func sendProgramInput(out io.Writer, input io.Reader) error {
 	}
 }
 
-func serveProgram(req remoteServiceRequest) error {
+func serveShellCommand(req remoteServiceRequest) error {
 	if req.Compression != "" {
 		if req.Compression != term.OutputCodec {
-			return fmt.Errorf("unsupported program compression %q", req.Compression)
+			return fmt.Errorf("unsupported shell command compression %q", req.Compression)
 		}
-		if err := writeMessage(os.Stdout, message{Type: "program_ready", SoftwareVersion: version, Compression: req.Compression}); err != nil {
+		if err := writeMessage(os.Stdout, message{Type: "shell_command_ready", SoftwareVersion: version, Compression: req.Compression}); err != nil {
 			return err
 		}
 	}
@@ -135,11 +139,7 @@ func serveProgram(req remoteServiceRequest) error {
 	defer cancel()
 	var cmd *exec.Cmd
 	var err error
-	if req.Operation == nativeCopyService {
-		cmd, err = nativeCopyCommand(ctx, req.Argv, req.Mode == "recursive")
-	} else {
-		cmd, err = programCommand(ctx, req.Directory, req.Argv)
-	}
+	cmd, err = shellCommand(ctx, req.Directory, req.Argv)
 	if err != nil {
 		return err
 	}
@@ -148,9 +148,7 @@ func serveProgram(req remoteServiceRequest) error {
 		return err
 	}
 	defer writer.Close()
-	if req.Operation != nativeCopyService {
-		cmd.Stdin = input
-	}
+	cmd.Stdin = input
 	if req.Compression != "" {
 		cmd.Stdout = term.NewOutputWriter(os.Stdout)
 	}
@@ -161,7 +159,7 @@ func serveProgram(req remoteServiceRequest) error {
 	}
 	go func() {
 		defer cancel()
-		frame := make([]byte, programInputChunk)
+		frame := make([]byte, shellInputChunk)
 		var header [2]byte
 		for {
 			if _, err := io.ReadFull(os.Stdin, header[:]); err != nil {

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -31,7 +30,7 @@ func run(args []string) (int, error) {
 	switch command {
 	case "--tldr":
 		if len(args) != 0 {
-			return 2, usage("usage: sshore --tldr or sshore COMMAND --tldr")
+			return 2, usage("usage: ssho --tldr or ssho COMMAND --tldr")
 		}
 		return 0, showTLDR("", os.Stdout)
 	case "help":
@@ -42,10 +41,10 @@ func run(args []string) (int, error) {
 		if len(args) != 0 {
 			return 2, usage("--version takes no arguments")
 		}
-		fmt.Println("sshore", version)
+		fmt.Println("ssho", version)
 		return 0, nil
 	case remoteServiceCommand:
-		return programResult(runRemoteService(args))
+		return commandResult(runRemoteService(args))
 	}
 
 	spec, ok := cliCommands[command]
@@ -79,7 +78,7 @@ func runDaemonCommand(parsed cliArguments) (int, error) {
 	case "mount", "forward":
 		return runResourceWorkerCommand(parsed.operand(0))
 	default:
-		return 2, usage("usage: sshore daemon [mount|forward]")
+		return 2, usage("usage: ssho daemon [mount|forward]")
 	}
 }
 
@@ -113,12 +112,11 @@ func runShell(parsed cliArguments) (int, error) {
 	}
 	var wantPTY bool
 	if len(o.argv) != 0 {
-		stdinTTY := xterm.IsTerminal(int(os.Stdin.Fd()))
-		wantPTY = parsed.terminalMode == "-tt" || parsed.terminalMode == "-t" && stdinTTY
+		wantPTY = parsed.terminalMode == "-t" || parsed.terminalMode == "-tt"
 		if !wantPTY && (o.pin || o.session != "" || o.noEscape) {
-			return 2, usage("terminal options require a PTY; use -tt with redirected input")
+			return 2, usage("terminal options require -t or -tt with -- COMMAND")
 		}
-		o.redirectedPTY = wantPTY && (!stdinTTY || !xterm.IsTerminal(int(os.Stdout.Fd())))
+		o.redirectedPTY = wantPTY && (!xterm.IsTerminal(int(os.Stdin.Fd())) || !xterm.IsTerminal(int(os.Stdout.Fd())))
 	}
 	if parsed.task.scope == taskMount {
 		if err := applyMountLaunch(&o); err != nil {
@@ -126,38 +124,14 @@ func runShell(parsed cliArguments) (int, error) {
 		}
 	}
 	if len(o.argv) != 0 && !wantPTY {
-		if parsed.terminalMode == "-t" {
-			fmt.Fprintln(os.Stderr, "Pseudo-terminal will not be allocated because stdin is not a terminal.")
-		}
 		if parsed.has("--breakaway") {
 			return runBreakaway(o)
 		}
-		code, err := runProgram(o)
+		code, err := runShellCommand(o)
 		if err == nil && code == 0 {
-			auditAction("program_completed", parsed.command)
+			auditAction("shell_command_completed", parsed.command)
 		}
 		return code, err
-	}
-	if len(o.argv) == 0 && parsed.command == "start" {
-		host := cleanText(o.host)
-		if o.local {
-			host = taskManagerLabel()
-		}
-		launch := termui.Launch{
-			Host: host, Directory: o.startupDirectory, Name: o.session,
-			Args: o.argv, Pinned: o.pin, DefaultShellOnly: o.noLogin || o.noProfile,
-		}
-		confirmed, err := launch.Review()
-		if errors.Is(err, termui.ErrTerminalRequired) {
-			return 1, usage("start requires an interactive terminal")
-		}
-		if err != nil {
-			return 1, err
-		}
-		if !confirmed {
-			return 0, nil
-		}
-		o.argv = launch.Args
 	}
 	return executeShellCommand(o)
 }
@@ -188,7 +162,7 @@ type exitStatusError interface {
 func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
 	command := parsed.command
 	o := options{command: command, auditCommand: command}
-	creating := command == "shell" || command == "start"
+	creating := command == "shell"
 	if creating {
 		o.command = "sh" // Shell requests use the existing protocol operation.
 	}
@@ -354,7 +328,7 @@ func splitEndpoint(value string) (host, suffix string, err error) {
 }
 
 // A colon before the first path separator qualifies a file endpoint.
-func splitFileEndpoint(value string) (string, string, error) {
+func splitMountEndpoint(value string) (string, string, error) {
 	if value == "" {
 		return "", "", usage("empty file operand; use : to select a local path")
 	}
@@ -365,47 +339,6 @@ func splitFileEndpoint(value string) (string, string, error) {
 		return "", value, nil
 	}
 	return splitEndpoint(value)
-}
-
-func remoteCopyRequest(parsed cliArguments) (string, []string, string, error) {
-	fail := func() (string, []string, string, error) {
-		return "", nil, "", usage("use copy :SOURCE... ::[PATH] or copy ::[PATH] :DIRECTORY")
-	}
-	if len(parsed.ssh) != 0 {
-		return "", nil, "", usage("remote copy requests inherit the attached connection")
-	}
-	args := parsed.operands
-	first, firstPath, err := splitFileEndpoint(args[0])
-	if err != nil {
-		return "", nil, "", err
-	}
-	last, lastPath, err := splitFileEndpoint(args[len(args)-1])
-	if err != nil {
-		return "", nil, "", err
-	}
-	kind, sources, hint := "download", args[:len(args)-1], lastPath
-	switch {
-	case first == originHostKey && last == "" && len(args) == 2:
-		kind, sources, hint = "upload", args[1:], firstPath
-	case first == "" && last == originHostKey:
-	default:
-		return fail()
-	}
-	if len(hint) > 4096 || strings.ContainsAny(hint, "\x00\r\n") {
-		return fail()
-	}
-	paths := make([]string, 0, len(sources))
-	for _, source := range sources {
-		host, path, err := splitFileEndpoint(source)
-		if err != nil || host != "" || path == "-" || (path == "" && len(args) != 2) {
-			return fail()
-		}
-		if path == "" {
-			path = "."
-		}
-		paths = append(paths, path)
-	}
-	return kind, paths, hint, nil
 }
 
 // Endpoint syntax requires brackets around IPv6; OpenSSH receives the bare address.
@@ -432,11 +365,11 @@ func endpointHost(host string) (string, error) {
 }
 
 func remoteMountRequest(parsed cliArguments) (operation, error) {
-	sourceHost, source, err := splitFileEndpoint(parsed.operands[0])
+	sourceHost, source, err := splitMountEndpoint(parsed.operands[0])
 	if err != nil {
 		return operation{}, err
 	}
-	targetHost, hint, err := splitFileEndpoint(parsed.operands[1])
+	targetHost, hint, err := splitMountEndpoint(parsed.operands[1])
 	if err != nil {
 		return operation{}, err
 	}
@@ -465,92 +398,12 @@ func validSSHDestination(host string) error {
 	return nil
 }
 
-type copyEndpoint struct {
-	contentsOnly bool
-	host, path   string
-	stream       bool
-}
-type copyOptions struct {
-	checksum    bool
-	sources     []copyEndpoint
-	target      copyEndpoint
-	host        string
-	sameMachine bool
-	upload      bool
-	recursive   bool
-	ssh         []string
-}
-
-func directoryContents(name string) bool {
-	return name == "" || name == "." || strings.HasSuffix(name, "/") || strings.HasSuffix(name, "/.")
-}
-
-func parseCopyEndpoint(value string) (copyEndpoint, error) {
-	host, path, err := splitFileEndpoint(value)
-	if err != nil {
-		return copyEndpoint{}, err
-	}
-	switch host {
-	case "":
-		return copyEndpoint{contentsOnly: directoryContents(filepath.ToSlash(path)), path: path, stream: path == "-"}, nil
-	case originHostKey:
-		return copyEndpoint{}, usage(":: requires an attached sshore shell")
-	}
-	return copyEndpoint{contentsOnly: directoryContents(path), host: host, path: path}, nil
-}
-
-func parseCopyCommand(parsed cliArguments) (copyOptions, error) {
-	o := copyOptions{ssh: parsed.ssh, checksum: parsed.has("--checksum"), recursive: parsed.has("-r")}
-	var endpoints []copyEndpoint
-	for _, a := range parsed.operands {
-		e, err := parseCopyEndpoint(a)
-		if err != nil {
-			return o, err
-		}
-		endpoints = append(endpoints, e)
-	}
-	o.sources, o.target = endpoints[:len(endpoints)-1], endpoints[len(endpoints)-1]
-	if len(o.sources) > maxRequestItems {
-		return o, usage("at most %d files per copy", maxRequestItems)
-	}
-	sourceHost := o.sources[0].host
-	for _, source := range o.sources {
-		if source.host != sourceHost {
-			return o, usage("all sources must be on the same machine")
-		}
-		if o.recursive && (source.stream || o.target.stream) {
-			return o, usage("recursive copy requires filesystem paths")
-		}
-		if (source.path == "" || source.stream || o.target.stream) && len(o.sources) != 1 {
-			return o, usage("empty sources and standard streams require exactly one source")
-		}
-		if (source.path == "" && o.target.stream) || (source.stream && o.target.path == "") {
-			return o, usage("standard streams require an explicit file path")
-		}
-	}
-	if sourceHost != "" && o.target.host != "" && sourceHost != o.target.host {
-		return o, usage("copy between different SSH hosts is not supported")
-	}
-	o.host = cmp.Or(o.target.host, sourceHost)
-	o.sameMachine = sourceHost == o.target.host
-	o.upload = o.target.host != "" && !o.sameMachine
-	defaultPath := func(host string) string {
-		if host == "" {
-			return "."
-		}
-		return "~"
-	}
-	o.sources[0].path = cmp.Or(o.sources[0].path, defaultPath(sourceHost))
-	o.target.path = cmp.Or(o.target.path, defaultPath(o.target.host))
-	return o, nil
-}
-
 func parseFTPOptions(parsed cliArguments) (ftpOptions, error) {
-	host, remote, err := splitFileEndpoint(parsed.operands[0])
+	host, remote, err := splitMountEndpoint(parsed.operands[0])
 	if err != nil {
 		return ftpOptions{}, err
 	}
-	targetHost, mountpoint, err := splitFileEndpoint(parsed.operands[1])
+	targetHost, mountpoint, err := splitMountEndpoint(parsed.operands[1])
 	if err != nil {
 		return ftpOptions{}, err
 	}
@@ -605,36 +458,6 @@ func runMount(parsed cliArguments) (int, error) {
 	return executeMount(o)
 }
 
-func runCopy(parsed cliArguments) (int, error) {
-	if parsed.has("--checksum") && !parsed.has("-r") {
-		return 2, usage("--checksum requires -r")
-	}
-	attached := currentShell().Hosted
-	if attached && (strings.HasPrefix(parsed.operands[0], "::") ||
-		strings.HasPrefix(parsed.operands[len(parsed.operands)-1], "::")) {
-		kind, paths, hint, err := remoteCopyRequest(parsed)
-		if err != nil {
-			return 2, err
-		}
-		ops, err := prepareFileRequest(kind, paths, hint, parsed.has("-r"))
-		if err != nil {
-			return 1, err
-		}
-		for i := range ops {
-			ops[i].Checksum = parsed.has("--checksum")
-		}
-		return requestOperations(ops)
-	}
-	o, err := parseCopyCommand(parsed)
-	if err != nil {
-		return 2, err
-	}
-	if attached && !o.sameMachine {
-		return 2, usage("use copy :SOURCE... ::[PATH] or copy ::[PATH] :DIRECTORY")
-	}
-	return executeCopyCommand(o)
-}
-
 func runEndpointForward(parsed cliArguments) (int, error) {
 	attached := currentShell().Hosted
 	if attached && (len(parsed.ssh) != 0 || parsed.has("--retries")) {
@@ -673,16 +496,6 @@ func readForwardPort(input *termui.Input, rule ports.Rule) (int, error) {
 		}
 		logutil.New(os.Stdout).Warn(cleanText(err.Error()))
 	}
-}
-
-func readApprovalPath(input reviewPromptReader, prompt, defaultPath string, validate func(string) (string, error)) (string, error) {
-	return readReviewPath(input, prompt, defaultPath, false, func(path string) (string, error) {
-		path, err := filepath.Abs(path)
-		if err != nil {
-			return "", err
-		}
-		return validate(path)
-	})
 }
 
 func readReviewPath(input reviewPromptReader, prompt, initial string, allowEmpty bool, validate func(string) (string, error)) (string, error) {

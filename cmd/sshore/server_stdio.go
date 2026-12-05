@@ -5,14 +5,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"runtime"
 	"sync"
-	"syscall"
 
-	"github.com/jay-waves/sshore/internal/files"
-	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/files/mountfs"
 	"github.com/jay-waves/sshore/internal/ports"
 	"github.com/pkg/sftp/v2/localfs"
@@ -28,12 +23,10 @@ func serveRemoteRequest(req remoteServiceRequest) error {
 			reply.Error = err.Error()
 		}
 		return writeControlJSON(os.Stdout, reply)
-	case "program", nativeCopyService:
-		return serveProgram(req)
+	case "shell-command":
+		return serveShellCommand(req)
 	case "shell":
 		return serveRemoteShell(req.Mode, req.Name, req.Instance.String(), req.Directory)
-	case "cp-agent", "mounted-copy", listFiles:
-		return serveRemoteFiles(req.Operation, req.Compression, req.Directory)
 	case "mount-export":
 		return serveMountExport(req.Mount)
 	case "mount-agent":
@@ -67,43 +60,6 @@ func (p *stdioPipe) Close() error {
 
 func agentStdio() *stdioPipe {
 	return &stdioPipe{ReadCloser: os.Stdin, WriteCloser: os.Stdout}
-}
-
-func serveRemoteFiles(operation, codec, directory string) error {
-	// A disconnected SSH client closes stdout while replies may still be queued.
-	// Let the write return EPIPE so the copy server can discard its staged files.
-	brokenPipe := make(chan os.Signal, 1)
-	signal.Notify(brokenPipe, syscall.SIGPIPE)
-	defer signal.Stop(brokenPipe)
-	stream := agentStdio()
-	if codec != "" && codec != files.SnappyFramed {
-		return fmt.Errorf("unsupported copy compression %q", codec)
-	}
-	var tree *copyfs.Server
-	if operation == "mounted-copy" {
-		native, err := localfs.DecodePath(directory)
-		if err != nil || !filepath.IsAbs(native) {
-			return fmt.Errorf("invalid mounted copy root %q", directory)
-		}
-		tree, err = copyfs.NewDirectoryServer(native, true)
-		if err != nil {
-			return err
-		}
-		defer tree.Close()
-	}
-	ready := message{Type: "setup_ready", Action: "managed", Compression: codec,
-		HomeDirectory: remoteFileHome(), WindowsPaths: runtime.GOOS == "windows"}
-	if err := writeMessage(stream, ready); err != nil {
-		return err
-	}
-	sftp := files.SFTPStream(stream, codec != "")
-	if tree != nil {
-		return tree.Serve(sftp)
-	}
-	if operation == listFiles {
-		return copyfs.ServeBrowser(sftp)
-	}
-	return copyfs.Serve(sftp)
 }
 
 func remoteFileHome() string {

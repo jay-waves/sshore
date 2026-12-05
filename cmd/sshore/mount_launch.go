@@ -18,7 +18,22 @@ import (
 
 const daemonMountLaunchRoute = "/resources/mount-launch"
 
-var errNoRunningMount = errors.New("path is outside this account's running sshore mounts")
+var errNoRunningMount = errors.New("path is outside this account's running ssho mounts")
+
+// Windows SFTP paths use a virtual root for drive letters and UNC shares.
+func nativeRemoteDirectory(dir string, windows bool) (string, error) {
+	if !windows {
+		return dir, nil
+	}
+	if unc, ok := strings.CutPrefix(dir, "/unc/"); ok {
+		return `\\` + strings.ReplaceAll(unc, "/", `\`), nil
+	}
+	drive, tail, _ := strings.Cut(strings.TrimPrefix(dir, "/"), "/")
+	if len(drive) != 2 || drive[1] != ':' {
+		return "", errors.New("choose a directory on a Windows drive or share")
+	}
+	return drive + `\` + strings.ReplaceAll(tail, "/", `\`), nil
+}
 
 type mountStartup struct {
 	Alias        string

@@ -34,9 +34,9 @@ type AssetProgress struct {
 
 func BinaryName(target string) string {
 	if target == "windows" {
-		return "sshore.exe"
+		return "ssho.exe"
 	}
-	return "sshore"
+	return "ssho"
 }
 
 // TargetArch returns the release architecture for the target OS.
@@ -57,7 +57,7 @@ func ArchiveName(version, target string) string {
 	if target == "windows" {
 		extension = ".zip"
 	}
-	return "sshore_" + version + "_" + target + "_" + TargetArch(target) + extension
+	return "ssho_" + version + "_" + target + "_" + TargetArch(target) + extension
 }
 
 // OpenBinary returns the deployment binary and its uncompressed size in bytes.

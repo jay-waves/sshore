@@ -24,7 +24,7 @@ func main() {
 		}
 		if _, ok := errors.AsType[*usageError](err); ok {
 			code = 2
-			logutil.New(os.Stderr).Info("Try 'sshore --help'.")
+			logutil.New(os.Stderr).Info("Try 'ssho --help'.")
 		} else if code == 0 {
 			code = 1
 		}

@@ -2,8 +2,8 @@
 
 Use Go and Git from the shared PATH and check the Go version against
 [go.mod](../go.mod). From the repository root, run
-`go run ./scripts go build -o dist/sshore ./cmd/sshore` on Linux or target
-`dist/sshore.exe` on Windows. The script applies the [SSH](../scripts/patches/x-crypto-ssh.patch)
+`go run ./scripts go build -o dist/ssho ./cmd/sshore` on Linux or target
+`dist/ssho.exe` on Windows. The script applies the [SSH](../scripts/patches/x-crypto-ssh.patch)
 and [WinFsp](../scripts/patches/go-winfsp.patch) patches to temporary copies of the pinned modules
 and builds in a temporary Go workspace. Use the same entry point for tests and vet.
 
@@ -11,8 +11,8 @@ To cross-build the macOS arm64 binary from Linux, build the wrapper for Linux
 first so it can prepare the workspace on the build machine.
 
 ```sh
-go build -o dist/sshore-build ./scripts
-GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 dist/sshore-build go build -o dist/darwin_arm64/sshore ./cmd/sshore
+go build -o dist/ssho-build ./scripts
+GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 dist/ssho-build go build -o dist/darwin_arm64/ssho ./cmd/sshore
 ```
 
 ## Updating SFTP
@@ -27,7 +27,7 @@ git subtree pull --prefix=sftp https://github.com/pkg/sftp.git dev-v2 --squash
 Prefer a new file or subpackage for local extensions. Keep changes to upstream files at the
 protocol or filesystem hook that needs them. Keep local SFTP changes in separate commits.
 Update the SFTP requirement in `go.mod` to record the upstream revision. Run `go -C sftp test ./...`
-for the library and use the OpenSSH fixture below to check copy, mount and the negotiated extensions
+for the library and use the OpenSSH fixture below to check mounts and negotiated extensions
 before pushing the subtree update.
 
 ## Validation
@@ -54,8 +54,8 @@ Start with these scenarios when reviewing a design change:
 | --- | --- |
 | Help, argument rejection, and recovery leave task state untouched | [CLI](../tests/integration/cli_test.go) |
 | Detach preserves shell state, attach resumes it, and shutdown ends it | [ConPTY](../tests/integration/client_windows_test.go) |
-| Launching a program preserves argument boundaries, including empty arguments | [Program lifecycle](../tests/integration/run_lifecycle_windows_test.go) |
-| SSH trust, exact release matching, consent, and file integrity | [Linux OpenSSH](../tests/integration/openssh_linux_test.go), [Windows OpenSSH](../tests/integration/openssh_windows_test.go) |
+| A local command can explicitly break away from its managed task | [Breakaway](../tests/integration/run_lifecycle_windows_test.go) |
+| SSH trust, exact release matching, consent, and resource lifecycle | [Linux OpenSSH](../tests/integration/openssh_linux_test.go), [Windows OpenSSH](../tests/integration/openssh_windows_test.go) |
 | Cross-platform deployment selects and verifies the target release asset | [Release downloads](../tests/integration/installer_linux_test.go) |
 
 - `tests/integration/ssh_docker.sh` runs the Linux installer and the built
@@ -70,7 +70,7 @@ Start with these scenarios when reviewing a design change:
 - The Windows Server 2025 CI job checks installation on PowerShell 5.1 and 7,
   local ConPTY, and remote shell creation, detach, reattach, exit, and
   kill through Windows OpenSSH under a separate account.
-  A native client also uploads and reads back a binary file and verifies overwrite refusal.
+  A native client also checks shell creation, detach, attach and shutdown.
 - Windows CI installs WinFsp and exercises drive and directory mounts. To repeat this on a
   Windows machine with WinFsp installed, run
   `go run ./scripts go test -tags integration -run '^TestWindowsMount$' ./tests/integration`

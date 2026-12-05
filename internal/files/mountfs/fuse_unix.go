@@ -58,7 +58,7 @@ func mountFTP(f *backendFS, p string, _ bool) (nativeMount, mountPaths, error) {
 	opts := &fs.Options{
 		AttrTimeout: &timeout, EntryTimeout: &timeout,
 		MountOptions: fuse.MountOptions{
-			FsName: "sshore", Name: "sshore", DisableXAttrs: true,
+			FsName: "ssho", Name: "ssho", DisableXAttrs: true,
 			MaxReadAhead: files.MountReadAhead,
 		},
 	}

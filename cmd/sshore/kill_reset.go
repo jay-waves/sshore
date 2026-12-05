@@ -15,11 +15,11 @@ func resetCachePath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Windows installs the executable in LocalAppData/sshore/bin alongside the cache.
+	// Windows installs the executable in LocalAppData/ssho/bin alongside the cache.
 	if runtime.GOOS == "windows" {
-		return filepath.Join(root, "sshore", "releases"), nil
+		return filepath.Join(root, "ssho", "releases"), nil
 	}
-	return filepath.Join(root, "sshore"), nil
+	return filepath.Join(root, "ssho"), nil
 }
 
 type resetPaths struct {
@@ -59,13 +59,13 @@ func prepareReset() (resetPaths, error) {
 		}
 		*path = checked
 	}
-	custom := os.Getenv("SSHORE_STATE_DIR") != ""
+	custom := os.Getenv("SSHO_STATE_DIR") != ""
 	if !custom {
 		base, err := os.UserConfigDir()
 		if err != nil {
 			return resetPaths{}, err
 		}
-		rel, err := filepath.Rel(filepath.Join(base, "sshore"), root)
+		rel, err := filepath.Rel(filepath.Join(base, "ssho"), root)
 		custom = err != nil || rel != "."
 	}
 	return resetPaths{state: root, cache: cache, account: account, customState: custom}, nil
@@ -93,7 +93,7 @@ func (p resetPaths) clear(locks ...*sys.FileLock) error {
 		keep[filepath.Join(parent, filepath.Base(lock.Path()))] = true
 	}
 	if p.customState {
-		// A custom state directory may contain user files; clear only sshore's
+		// A custom state directory may contain user files; clear only ssho's
 		// known entries and leave unrelated contents alone.
 		for _, name := range []string{"identity", "shells", "shell-tree", "connections", "approvals", "requests", "mounts", "mount-history", "forwards", "peers", "names", "activity"} {
 			if err := removeResetEntry(filepath.Join(p.state, name), keep); err != nil {

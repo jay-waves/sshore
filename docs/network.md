@@ -14,9 +14,8 @@ deploys a server from a release archive.
 
 | Command | Transport | Startup exchange |
 | --- | --- | --- |
-| `shell`, `start`, `attach` | The initiating client owns the SSH connection. Each attachment uses separate SSH TCP channels for control and terminal data. | An exec channel selects or creates the remote task. The daemon validates the version and data-channel token in the attach request. |
-| `go HOST -- PROGRAM` with standard streams | One SSH exec channel to the program service. | The service runs the program with the supplied arguments and returns its exit status. |
-| `copy` | Same-host copies use the program service. Transfers use one SSH exec channel carrying SFTP for the batch. | The program service returns the exit status. A transfer negotiates the version and remote home before SFTP setup. |
+| `shell`, `attach` | The initiating client owns the SSH connection. Each attachment uses separate SSH TCP channels for control and terminal data. | An exec channel selects or creates the remote task. The daemon validates the version and data-channel token in the attach request. |
+| `shell HOST -- COMMAND` without a PTY | One SSH exec channel to the shell-command service. | The service runs the command through the account's shell and returns its exit status. |
 | `mount` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The data stream returns the mount version, account identity and remote home before starting SFTP. |
 | `lp HOST` | One SSH exec channel to the selected host. | The host returns its listener table in one reply. |
 | `forward` | One SSH exec channel per connection attempt. A smux session carries one control stream and one stream per TCP connection or UDP sender. | The service reports readiness after opening the required remote listener. Reconnect attempts establish a new SSH connection. |
@@ -44,9 +43,9 @@ attempt, active session, or retry delay. A mount follows its [unmount rules](mou
 
 ## Transparent compression
 
-Remote `cp`, `lf` and `mount` negotiate Snappy framing for SFTP by default. S2 encodes
+Remote mounts negotiate Snappy framing for SFTP by default. S2 encodes
 independent blocks up to 64 KiB and sends incompressible blocks verbatim. Receivers check
-each frame’s CRC. Copies also verify SHA-256 before publication.
+each frame’s CRC.
 Remote PTY output and `go` stdout compress only when the available bytes yield a net saving.
 Prompts go out immediately. Stdin, separate stderr, approvals, ping and
 forwarded TCP/UDP payloads travel uncompressed. See [measurements](benchmark.md).
@@ -59,7 +58,7 @@ output and exit status.
 The daemon and mount protocols share bounded control framing before handing
 the same byte stream to their application protocol.
 
-File channels hand their streams to [SFTP](sftp.md) for paths, handles and file transfers.
+File channels hand their streams to [SFTP](sftp.md) for paths, handles and file access.
 The [mount worker](mount.md) serves the native filesystem and handles unmount.
 
 [`StreamMux`](../internal/ssh/stream_mux.go) opens and accepts reliable child
@@ -92,7 +91,7 @@ For SSH connections, `-v` sends diagnostics to stderr. These include the
 resolved endpoint and user, server version and host key fingerprint, identity file paths
 and public-key fingerprints, authentication results, and negotiated key exchange, host key,
 ciphers and integrity algorithms. `--ssh -v` and SSH `LogLevel DEBUG` enable the same output.
-For example, `sshore sh work -v` traces a shell connection.
+For example, `ssho sh work -v` traces a shell connection.
 
 On amd64, the default cipher order follows local AES-GCM hardware support. Explicit
 `Ciphers` still sets the order. Host certificate checks cover the CA signature and RSA size.
@@ -115,12 +114,11 @@ If the launch stream closes before startup commit, the daemon cancels
 the resource launch. After commit, the daemon owns the resource even if
 the initiating client loses the reply. Both forward paths preserve UDP
 datagram boundaries and expire idle senders after one minute.
-An approved copy uses an authorized file stream for SFTP. See the
-[SFTP extensions](sftp.md) for download metadata and mount requests.
+See the [SFTP extensions](sftp.md) for mount requests.
 
 ## Task and account commands
 
-`list` and `pstree` read the live task view from the local account daemon and
+`list` reads the live task view from the local account daemon and
 merge it with the saved observations of remote tasks. Live task updates run
 in memory, so a slow or unavailable history database cannot delay publication.
 Listing never starts a daemon or opens an SSH connection. If either source is
@@ -134,7 +132,7 @@ of the remote server and its data, or omit HOST to clear local state and caches.
 `install` downloads the release over HTTPS. Before replacing the local
 client, it uses the installed client to review its local daemon and, on a version
 change, its recorded shell hosts. A changed SSH destination stops the upgrade
-before it sends a shutdown request. Copies do not add hosts to the review.
+before it sends a shutdown request.
 
 See [managed sessions](sessions.md), [approval](approval.md),
 [mount implementation](mount.md) and [build and validation](build.md).

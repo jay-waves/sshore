@@ -71,7 +71,7 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	}
 	if mode == "attach" && o.instance != 0 && o.instance != setup.Target.Instance {
 		closeSSH()
-		return nil, fmt.Errorf("shell instance changed; refresh with sshore list")
+		return nil, fmt.Errorf("shell instance changed; refresh with ssho list")
 	}
 	info := ready.advertisedHost()
 	info.Hostname = hostname

@@ -20,7 +20,7 @@ func prepareHostedShell(name, mode, instance, directory string) (shellSetup, err
 			return shellSetup{}, err
 		}
 		if setup.Target.Instance == 0 {
-			return shellSetup{}, fmt.Errorf("shell %s does not exist; check known IDs with sshore list", name)
+			return shellSetup{}, fmt.Errorf("shell %s does not exist; check known IDs with ssho list", name)
 		}
 		return setup, nil
 	}
@@ -61,7 +61,7 @@ func reportHostedShell(setup shellSetup) error {
 func retentionHostedShell(m message) error {
 	current := currentShell()
 	if !current.Hosted {
-		return fmt.Errorf("run this command inside an sshore shell")
+		return fmt.Errorf("run this command inside an ssho shell")
 	}
 	c, err := dialHostedTask(context.Background(), current.instance(), requestTimeout)
 	if err != nil {
@@ -83,7 +83,7 @@ func chooseDetachedHostedShell() (sessionTarget, error) {
 	}
 	switch len(targets) {
 	case 0:
-		return sessionTarget{}, fmt.Errorf("no detached shells; use sshore shell HOST to create one")
+		return sessionTarget{}, fmt.Errorf("no detached shells; use ssho shell HOST to create one")
 	case 1:
 		return targets[0], nil
 	}

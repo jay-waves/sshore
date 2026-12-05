@@ -85,7 +85,7 @@ func build(version, target, workspace string) (string, string, error) {
 		binaryDir = filepath.Join(binaryDir, target+"_"+arch)
 	}
 	binary := filepath.Join(binaryDir, name)
-	cmd := workspaceGo(workspace, "build", "-trimpath", "-ldflags", "-s -w -X main.version="+version, "-o", binary, "./cmd/sshore")
+	cmd := workspaceGo(workspace, "build", "-trimpath", "-ldflags", "-s -w -X main.version="+version, "-o", binary, "./cmd/ssho")
 	cmd.Env = append(cmd.Env, "CGO_ENABLED=0", "GOARCH="+arch, "GOOS="+target)
 	if err := cmd.Run(); err != nil {
 		return "", "", err

@@ -41,14 +41,13 @@ func newApprovalRequest(o options, shellPID int, offer *message) (requestRecord,
 
 type approvedOperation struct {
 	configs []resourceConfig
-	files   []fileCopy
 }
 
 func selectApprovedOperation(input *termui.Input, request requestRecord) (approvedOperation, error) {
 	var selected approvedOperation
 	var err error
 	kind := request.Operations[0].Kind
-	if kind != "mount" && (kind != "forward" || len(request.Operations) > 1) {
+	if len(request.Operations) > 1 {
 		line, err := input.ReadPrefilled("Approve this request? [y/N] ", false, "")
 		if err != nil || !termui.ConfirmYes(line) {
 			return selected, errors.New("approval cancelled")
@@ -63,8 +62,6 @@ func selectApprovedOperation(input *termui.Input, request requestRecord) (approv
 			}
 			selected.configs = append(selected.configs, config)
 		}
-	default:
-		selected.files, err = selectApprovedFiles(input, request)
 	}
 	return selected, err
 }
@@ -74,18 +71,14 @@ type localApproval struct {
 	source  options
 }
 
-func executeLocalApproval(request *requestRecord, browser *clientFileBrowser) error {
+func executeLocalApproval(request *requestRecord) error {
 	ctx, stop := signal.NotifyContext(request.scope, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if request.Operations[0].Kind == listFiles {
-		return browser.browse(ctx, request)
-	}
 	return reviewLocalOperations(ctx, *request)
 }
 
 func reviewLocalOperations(ctx context.Context, request requestRecord) error {
 	var selection approvedOperation
-	defer func() { closeCopyBatch(selection.files) }()
 	var started []resourceRecord
 	err := termui.RunLocalConsole(func(*termui.LocalConsole) error {
 		// Release stdin before the SSH broker reads credentials in this console.
@@ -111,9 +104,6 @@ func reviewLocalOperations(ctx context.Context, request requestRecord) error {
 	for _, record := range started {
 		reportResourceStartup(record)
 	}
-	if err == nil && len(selection.files) != 0 {
-		err = runApprovedFiles(ctx, request, selection.files)
-	}
 	return err
 }
 
@@ -136,18 +126,6 @@ func approvalDescription(request requestRecord) string {
 				fmt.Fprintf(&body, "\n%s", pendingForwardDescription(op.Forward))
 			}
 			continue
-		case "download":
-			if op.Recursive {
-				fmt.Fprintf(&body, "\nDownload directory tree %s", cleanText(op.Path))
-			} else {
-				fmt.Fprintf(&body, "\nDownload %s (%s, %s)", cleanText(op.Path), cleanText(op.Name), termui.FormatBytes(op.Size))
-			}
-		case "upload":
-			if op.Recursive {
-				fmt.Fprintf(&body, "\nUpload a directory tree into %s", cleanText(op.Path))
-			} else {
-				fmt.Fprintf(&body, "\nUpload to %s", cleanText(op.Path))
-			}
 		}
 		if op.LocalHint != "" {
 			fmt.Fprintf(&body, "\nSuggested local endpoint: %s", cleanText(op.LocalHint))

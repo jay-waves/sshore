@@ -8,15 +8,11 @@ import (
 	"os"
 	"slices"
 
-	"github.com/jay-waves/sshore/internal/files"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 )
 
 func approvedResourceRequest(session string, pid int, id string, op operation) message {
 	request := message{Type: "route_resource", Name: session, PID: pid, ApprovalID: id, Operations: []operation{op}}
-	if op.Kind == "upload" || op.Kind == "download" {
-		request.Compression = files.SnappyFramed
-	}
 	return request
 }
 

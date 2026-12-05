@@ -9,7 +9,7 @@
   directory over the outbound SSH connection. Stop the task on the initiating
   machine. The receiving machine needs the native filesystem driver.
 - Windows drive-letter mounts use the last component of the resolved remote directory.
-  For example, `/srv/projects/work` mounts as `\\sshore\work`. Share names use lowercase.
+  For example, `/srv/projects/work` mounts as `\\ssho\work`. Share names use lowercase.
   Concurrent mounts with the same name use the first free name from `work`, `work-2`,
   `work-3`, and so on.
 - Startup resolves the remote root and checks that it is a directory. Windows shares
@@ -23,11 +23,11 @@
   The credential broker handles SSH prompts. The worker reports readiness and
   the CLI commits startup with the daemon. Losing the CLI before commit cancels
   startup, including during authentication.
-- Use `sshore kill TASK` to unmount. A busy unmount can be retried after files are
+- Use `ssho kill TASK` to unmount. A busy unmount can be retried after files are
   closed. If the worker stops responding during shutdown, the daemon terminates
   that worker.
 - With experimental `--live-on`, a direct mount on the client connects immediately.
-  SSH disconnect and `sshore kill TASK` leave the native directory or drive letter
+  SSH disconnect and `ssho kill TASK` leave the native directory or drive letter
   mounted. A later filesystem request reconnects without interactive prompts.
   Open files belong to the connection that opened them. Reopen a file after
   disconnect. The entry lasts until unmount or account daemon shutdown.
@@ -36,12 +36,12 @@
   Remote symlinks resolve with the SSH account’s
   filesystem permissions. See [approved routes](network.md#approved-resources).
 
-## Start a shell or program from a mounted directory
+## Start a shell or run a command from a mounted directory
 
-If `~/pi` mounts `pi:/srv/app`, then `sshore sh ~/pi/src:` opens a shell in
-`/srv/app/src` on `pi`. Use `sshore go ~/pi: -- pwd` to run a program at the mount root.
+If `~/pi` mounts `pi:/srv/app`, then `ssho sh ~/pi/src:` opens a shell in
+`/srv/app/src` on `pi`. Use `ssho sh ~/pi: -- pwd` to run a command at the mount root.
 The trailing colon selects a directory in an active SSHore mount on the invoking machine.
-After `cd ~/pi/src`, run `sshore go .: -- make` to build in `/srv/app/src` on `pi`.
+After `cd ~/pi/src`, run `ssho sh .: -- exec make` to build in `/srv/app/src` on `pi`.
 An unmounted directory gives an error.
 
 The client opens a new SSH connection using the mount’s route. Remote programs run with
@@ -56,7 +56,7 @@ Linux FUSE opens use the kernel page cache and read-ahead by default. Reopening 
 invalidates cached data. An application reading a file that changes remotely can request
 `O_DIRECT` on that open to bypass the page cache. The mount returns zero FUSE open flags,
 so it does not force `FOPEN_DIRECT_IO` on every handle. See the
-[FUSE open path](../internal/files/mountfs/fuse_unix.go) and [copy I/O](sftp.md#copy-io).
+[FUSE open path](../internal/files/mountfs/fuse_unix.go).
 
 ## Directory and metadata caches
 
@@ -92,7 +92,7 @@ Directory browsing and small file reads share the SFTP data stream with bulk tra
 
 Each mount reserves request slots for metadata and small reads. Larger reads and writes
 use a separate window. The [file transfer settings](../internal/files/sftp.go) define both
-windows, the small-read cutoff, FUSE read-ahead and the SFTP payload size for copy and mount.
+windows, the small-read cutoff, FUSE read-ahead and the SFTP payload size.
 When both queues have a free slot and a request ready, the sender alternates
 between them. Requests in each queue are sent in arrival order. A bulk transfer
 may occupy its entire window while directory and attribute queries still have
@@ -108,7 +108,7 @@ By default, a request waiting for a send slot can time out after 60 seconds. A
 request that times out in this queue is removed before dispatch. Once dispatch
 reaches the SFTP transport, the request has its own timeout. A transport timeout
 closes the mount connection, and writes are never replayed. See
-[`sshore mount --help`](../cmd/sshore/cli_schema.go) for timeout settings.
+[`ssho mount --help`](../cmd/sshore/cli_schema.go) for timeout settings.
 
 ## Benchmarks
 

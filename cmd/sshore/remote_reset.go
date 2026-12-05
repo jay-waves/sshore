@@ -42,16 +42,16 @@ func clearIdleRemoteReleases(ctx context.Context, client *sshio.Client, host, id
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("cannot check remote sshore %s: %w", deployed, err)
+			return fmt.Errorf("cannot check remote ssho %s: %w", deployed, err)
 		}
 		if n := len(target.snapshot.Tasks); n != 0 {
-			return fmt.Errorf("remote sshore %s still has %d task(s); end them or run sshore kill %s --all --reset before upgrading", deployed, n, cleanText(host))
+			return fmt.Errorf("remote ssho %s still has %d task(s); end them or run ssho kill %s --all --reset before upgrading", deployed, n, cleanText(host))
 		}
 		idle = append(idle, target)
 	}
 	for _, target := range idle {
 		if err := applyRemoteReset(ctx, client, id, target); err != nil {
-			return fmt.Errorf("cannot remove idle remote sshore %s: %w", target.release, err)
+			return fmt.Errorf("cannot remove idle remote ssho %s: %w", target.release, err)
 		}
 	}
 	return nil
@@ -73,14 +73,14 @@ func resetRemoteDeployments(ctx context.Context, client *sshio.Client, host stri
 		target, err := reviewRemoteReset(ctx, client, id, release)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("remote release %s retained: %w", release, err))
-			fmt.Fprintf(os.Stdout, "  sshore %s (unavailable)\n", release)
+			fmt.Fprintf(os.Stdout, "  ssho %s (unavailable)\n", release)
 			continue
 		}
-		fmt.Fprintf(os.Stdout, "  sshore %s\n", release)
+		fmt.Fprintf(os.Stdout, "  ssho %s\n", release)
 		reviewed = append(reviewed, target)
 	}
 
-	question := fmt.Sprintf("End tasks and remove this client's reviewed sshore releases and related local resources for %s? [y/N]", cleanText(host))
+	question := fmt.Sprintf("End tasks and remove this client's reviewed ssho releases and related local resources for %s? [y/N]", cleanText(host))
 	if err := confirmShutdown(question); err != nil {
 		return err
 	}
@@ -90,7 +90,7 @@ func resetRemoteDeployments(ctx context.Context, client *sshio.Client, host stri
 			failures = append(failures, fmt.Errorf("remote release %s retained: %w", target.release, err))
 			continue
 		}
-		fmt.Fprintf(os.Stdout, "Removed remote sshore %s.\n", target.release)
+		fmt.Fprintf(os.Stdout, "Removed remote ssho %s.\n", target.release)
 	}
 	if err := stopConfirmedResources(ctx, local); err != nil {
 		failures = append(failures, fmt.Errorf("local resource cleanup: %w", err))
@@ -100,7 +100,7 @@ func resetRemoteDeployments(ctx context.Context, client *sshio.Client, host stri
 	}
 	auditAction("account_state_reset", "kill")
 	if len(reviewed) == 0 {
-		fmt.Println("No remote sshore releases were found.")
+		fmt.Println("No remote ssho releases were found.")
 	}
 	return nil
 }

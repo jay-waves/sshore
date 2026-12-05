@@ -36,7 +36,7 @@ tasks, the upload stops and shows the reset command. Otherwise, the older releas
 own state and the client removes their executables before uploading the new release.
 
 Stopping all tasks shows the task list and requires confirmation. Reset shows the host and
-release versions and requires confirmation even for an empty task list. `sshore kill HOST --all --reset` reviews all releases deployed by this
+release versions and requires confirmation even for an empty task list. `ssho kill HOST --all --reset` reviews all releases deployed by this
 client on that SSH account. It uses each release's own server to review and stop its tasks and
 clear its state, then removes its executable over SFTP. A release that fails review or shutdown
 is left installed and reported.

@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files/copyfs"
 	logutil "github.com/jay-waves/sshore/internal/log"
 	"github.com/jay-waves/sshore/internal/ports"
 	"github.com/jay-waves/sshore/internal/release"
@@ -23,6 +22,17 @@ import (
 )
 
 const remoteServiceCommand = "service"
+
+type countReader struct {
+	io.Reader
+	count *atomic.Int64
+}
+
+func (r countReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	r.count.Add(int64(n))
+	return n, err
+}
 
 // The first byte identifies the startup protocol. Zero was the legacy
 // process-ready marker, sent before the server read the request.
@@ -70,7 +80,7 @@ func remoteService(connection sshio.Options, req remoteServiceRequest) sshio.Opt
 
 func (e deploymentEndpoint) openService(ctx context.Context, client *sshio.Client, req remoteServiceRequest, diagnostic io.Writer) (*sshio.Process, error) {
 	if !release.Valid(version) {
-		return nil, fmt.Errorf("remote services require a full sshore release, got %q", version)
+		return nil, fmt.Errorf("remote services require a full ssho release, got %q", version)
 	}
 	id, err := deploymentClientID()
 	if err != nil {
@@ -108,7 +118,7 @@ func (e deploymentEndpoint) openService(ctx context.Context, client *sshio.Clien
 	}
 	track := func(label string, size int64, source io.Reader, transfer func(io.Reader) error) error {
 		return termui.RunProgress(progressOut, label, size, func(count *atomic.Int64) error {
-			return transfer(copyfs.CountReads(source, count))
+			return transfer(countReader{Reader: source, count: count})
 		})
 	}
 	progress := release.AssetProgress{
@@ -250,7 +260,7 @@ func runRemoteService(args []string) error {
 	}
 	if req.Operation != "daemon-admin" {
 		if err := checkDeploymentAdmission(); err != nil {
-			if req.Operation != "program" && req.Operation != nativeCopyService {
+			if req.Operation != "shell-command" {
 				_ = writeMessage(os.Stdout, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
 			}
 			return err

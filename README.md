@@ -1,29 +1,20 @@
-# sshore
+# ssho
 
 [![CI](https://github.com/jay-waves/sshore/actions/workflows/ci.yml/badge.svg)](https://github.com/jay-waves/sshore/actions/workflows/ci.yml)
 [![Linux amd64 and Windows amd64](.github/badges/platforms.svg)](#os-and-shell-support)
 
-Start a shell on this computer or over SSH, detach, and pick up where you left
-off. Copy files, forward TCP or UDP ports, and mount remote directories.
+Experimental `plan9` branch of sshore. This build is named `ssho` and keeps
+its local and remote state separate so it can run beside `sshore`.
 
-## Install the client
-
-Download a [release package](https://github.com/jay-waves/sshore/releases), or run:
-
-**Linux**
+## Build
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/jay-waves/sshore/main/install.sh | sh
+go run ./scripts go build -o dist/ssho ./cmd/sshore
 ```
 
-**Windows** — PowerShell 5.1 or 7:
-
-```powershell
-irm https://raw.githubusercontent.com/jay-waves/sshore/main/install.ps1 | iex
-```
-
-The client deploys the matching server over SSH and SFTP when a remote
-operation needs it.
+On Windows, use `-o dist/ssho.exe`. The client deploys its matching server under
+`~/.ssho/clients` on SSH hosts. Local state defaults to the `ssho` user config
+directory; `SSHO_STATE_DIR` overrides it.
 
 ## OS and shell support
 
@@ -36,109 +27,85 @@ operation needs it.
 
 Support shell: sh, bash, zsh, fish, Powhershell, cmd and niubash. See [platform compatibility](docs/compatibility.md#platforms).
 
-## Open a shell or run a program
+## Open a shell or run a shell command
 
 | To… | Run | PTY |
 | --- | --- | --- |
-| Open a shell | `sshore sh pi` | Yes |
-| Run a program in a script or pipeline | `sshore go pi -- make -j4` | No |
-| Use Bash process substitution | `sshore go pi -- bash -c 'diff <(sort before.txt) <(sort after.txt)'` | No |
-| Run an interactive program | `sshore go -t pi -- vim notes.txt` | Yes, with terminal stdin |
-| Run a local program outside the current task | `sshore go --breakaway -- webpty` | No |
+| Open a shell | `ssho sh pi` | Yes |
+| Run a shell command | `ssho sh pi -- make -j4` | No |
+| Use shell syntax | `ssho sh pi -- "printf '%s\\n' one | sort"` | No |
+| Run an interactive program | `ssho sh -t pi -- exec vim notes.txt` | Yes |
+| Run a local command outside the current task | `ssho sh --breakaway -- webpty` | No |
 
-Use `-tt` to allocate a PTY even with redirected stdin, or `-T` to explicitly
-disable it. See the [SSH channel map](docs/network.md#ssh-commands).
+`-t` forces a PTY, `-T` disables it, and commands run through the destination's
+shell as with SSH. Use the shell's `exec` when the command should replace that
+shell. See the [SSH channel map](docs/network.md#ssh-commands).
 
-Omit `pi` to run locally. `go` passes each argument directly to the program.
-Omit the program to open the launch review. `start` and `go` are aliases for
-the same command.
+Omit `pi` to open a local shell.
 
 ```sh
-sshore sh            # Open a local shell
-sshore sh pi -J jump # Open a remote shell through a jump host
+ssho sh            # Open a local shell
+ssho sh pi -J jump # Open a remote shell through a jump host
+ssho sh pi -- exec make -j4
 ```
 
 ### Detach and reconnect
 
 To resume a terminal later, detach before leaving or add `--live-on` at launch
-to survive an unexpected disconnect. Reconnect with `sshore attach ID`.
+to survive an unexpected disconnect. Reconnect with `ssho attach ID`.
 
 ```sh
-sshore detach           # From the managed terminal you want to leave
-sshore list             # Find the task ID
-sshore attach 7b3a91    # Resume that task
+ssho detach           # From the managed terminal you want to leave
+ssho list             # Find the task ID
+ssho attach 7b3a91    # Resume that task
 
-sshore sh pi --live-on   # Keep the remote shell after disconnect
+ssho sh pi --live-on   # Keep the remote shell after disconnect
 ```
 
 `Ctrl+B d` also detaches and keeps the task running. While a parent shell is
 alive, it owns reattachment to its child.
 
-Use `sshore pstree` to see task relationships and `sshore kill ID` to stop a
-task. Stopping a terminal can discard unsaved work. `Ctrl+B s` opens the
+Use `ssho list` to see tasks and `ssho kill ID` to stop one. Stopping a
+terminal can discard unsaved work. `Ctrl+B s` opens the
 [command console](docs/sessions.md#command-console).
 
 ### Set up or check an SSH connection
 
 ```sh
-sshore copy-id pi       # Install a configured public key for the remote account
-sshore ping pi          # Measure SSH latency
-sshore sh user@pi       # Connect as a specific user
+ssho copy-id pi       # Install a configured public key for the remote account
+ssho ping pi          # Measure SSH latency
+ssho sh user@pi       # Connect as a specific user
 ```
 
 Host aliases come from `ssh_config` (`~/.ssh/config` by default)
 
-## Copy files or mount a directory
+## Mount a directory
 
 ```sh
-sshore cp report.zip pi:/tmp/            # Upload a file
-sshore cp pi:/tmp/report.zip ./          # Download a file
-sshore cp -r ./project pi:/tmp/          # Upload a directory tree
-sshore mount pi:/srv/project : --read-only
-sshore mount winhost:E:/project :
-```
-
-`HOST:/path/to` selects the remote path and `:` allocates a local mountpoint. 
-`::` selects the attached client and requests its approval.
-
-```sh
-sshore cp xxx.zip ::    # In the remote shell, send xx.zip to attached client machine
-```
-
-Recursive copy includes empty directories, skips overwriting existing files,
-and rejects symbolic links. Use `[IPv6]:PATH` for an IPv6 host and `:C:/dir/file`
-for an explicit local Windows drive path. 
-
-Use `-` to stream a file:
-
-```sh
-gzip -c report.txt | sshore cp - pi:/tmp/report.txt.gz
+ssho mount pi:/srv/project : --read-only
+ssho mount winhost:E:/project :
 ```
 
 Mounts use FUSE on Linux, [WinFsp](https://winfsp.dev/) on Windows, or
 [macFUSE](https://macfuse.github.io/) on experimental macOS builds. Windows
-hosts serve NTFS and ReFS directories. Use `sshore kill ID` to unmount.
+hosts serve NTFS and ReFS directories. Use `ssho kill ID` to unmount.
 
 ## Forward and list ports
 
 ```sh
-sshore lp                           # List local tcp port listeners
-sshore lp --udp pi                  # List udp ports on remote pi
-sshore forward pi:3000 :8080        # Reach the remote service on local port 8080
-sshore fwd --udp pi:53 1053         # Forward DNS to local port 1053
-sshore fwd :9090 ::9091             # From an attached shell, request a client-side listener
-sshore fwd 100 200 3000 ::          # Request matching client ports in one batch
+ssho lp                           # List local tcp port listeners
+ssho lp --udp pi                  # List udp ports on remote pi
+ssho forward pi:3000 :8080        # Reach the remote service on local port 8080
+ssho fwd --udp pi:53 1053         # Forward DNS to local port 1053
+ssho fwd :9090 ::9091             # From an attached shell, request a client-side listener
+ssho fwd 100 200 3000 ::          # Request matching client ports in one batch
 ```
-
-## Browse files
-
-Run `sshore lf [HOST]` to browse files. Press `q` to quit.
 
 ## Help and troubleshooting
 
-- Run `sshore --tldr` for examples or `sshore COMMAND --help` for options.
+- Run `ssho --tldr` for examples or `ssho COMMAND --help` for options.
 - Each host's account daemon records shell disconnects, retention and other
-  background diagnostics in `~/.sshore/daemon/local.log`.
+  background diagnostics in `~/.ssho/logs/daemon.log`.
 
 ## Project documents
 

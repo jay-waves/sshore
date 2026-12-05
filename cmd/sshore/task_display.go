@@ -77,7 +77,7 @@ func compareInventoryHosts(a, b string) int {
 }
 
 func shellIDFromEnvironment() TaskID {
-	return taskNumber(os.Getenv("SSHORE"))
+	return taskNumber(os.Getenv("SSHO"))
 }
 
 func currentShell() selectedTask {

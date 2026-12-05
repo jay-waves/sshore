@@ -14,5 +14,5 @@ modprobe fuse
 
 status=0
 /bin/sh /usr/local/bin/alpine-fixture || status=$?
-printf '\nSSHORE_ALPINE_TEST_STATUS=%d\n' "$status"
+printf '\nSSHO_ALPINE_TEST_STATUS=%d\n' "$status"
 poweroff -f

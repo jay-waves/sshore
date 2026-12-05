@@ -54,7 +54,7 @@ func daemonLocation() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(account.HomeDir, ".sshore", "daemon"), nil
+	return filepath.Join(account.HomeDir, ".ssho", "daemon"), nil
 }
 
 // A daemon endpoint authenticates connections to any task in the same daemon.
@@ -376,8 +376,8 @@ func serveDaemon(listener net.Listener, record daemonRecord, activity *daemonAct
 				http.Error(w, "unauthorized", 401)
 				return
 			}
-			if err := checkReleaseVersions(record.Version, r.Header.Get("Sshore-Version"), "daemon client"); err != nil {
-				w.Header().Set("Sshore-Version", record.Version)
+			if err := checkReleaseVersions(record.Version, r.Header.Get("Ssho-Version"), "daemon client"); err != nil {
+				w.Header().Set("Ssho-Version", record.Version)
 				http.Error(w, err.Error(), http.StatusConflict)
 				return
 			}
@@ -420,12 +420,12 @@ func daemonChildEnvironment(source []string, root string) []string {
 	env := make([]string, 0, len(source)+1)
 	for _, item := range source {
 		key, _, _ := strings.Cut(item, "=")
-		if strings.EqualFold(key, "SSHORE_STATE_DIR") {
+		if strings.EqualFold(key, "SSHO_STATE_DIR") || strings.EqualFold(key, "SSHORE_STATE_DIR") {
 			continue
 		}
 		env = append(env, item)
 	}
-	return append(env, "SSHORE_STATE_DIR="+root)
+	return append(env, "SSHO_STATE_DIR="+root)
 }
 
 func runDaemonLaunch(c net.Conn, req localDaemonRequest, record daemonRecord, tasks *daemonTasks) {

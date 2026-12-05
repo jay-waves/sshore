@@ -52,11 +52,11 @@ func delegateDaemonScope() error {
 	defer conn.Close()
 	result := make(chan string, 1)
 	properties := []systemd.Property{
-		systemd.PropDescription("sshore account daemon"),
+		systemd.PropDescription("ssho account daemon"),
 		systemd.PropPids(uint32(os.Getpid())),
 		{Name: "Delegate", Value: dbus.MakeVariant(true)},
 	}
-	name := "sshore-" + rand.Text() + ".scope"
+	name := "ssho-" + rand.Text() + ".scope"
 	if _, err := conn.StartTransientUnitContext(ctx, name, "fail", properties, result); err != nil {
 		return fmt.Errorf("start delegated systemd user scope: %w", err)
 	}

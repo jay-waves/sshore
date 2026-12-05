@@ -88,7 +88,7 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 		if len(inv.Errors) > 0 {
 			return
 		}
-		fmt.Fprintln(out, "No tasks. Create a local shell with sshore shell.")
+		fmt.Fprintln(out, "No tasks. Create a local shell with ssho shell.")
 		return
 	}
 	for start := 0; start < len(rows); {

@@ -1,42 +1,18 @@
 # Transport performance
 
-## File transfers
+## Mount file data
 
 On a 20 Mbit/s link, [transparent compression](network.md#transparent-compression) raised text
 throughput by about 54%, mixed data by about 19%, and left ZIP throughput unchanged.
+A Linux client mounted a Windows 11 OpenSSH 9.5 server with FUSE. Each row covers ten paired
+rounds with the same binary, varying compression off and on. Each pair included a 2 MiB read
+and write. CPU sums the client, file agent and both SSH workers per logical GiB.
 
-A Linux client copied files or mounted them with FUSE direct I/O against Windows 11 OpenSSH 9.5.
-Each row covers ten paired rounds with the same binary, varying the order of compression off
-and on. Each pair included a 2 MiB upload and download. CPU sums the client, file agent and
-both SSH workers per logical GiB. Windows was the file server throughout.
-
-| Operation | Payload | MiB/s, off → on | File p95 ms, off → on | CPU s/GiB, off → on |
-| --- | --- | ---: | ---: | ---: |
-| `cp` | text | 2.35 → 3.60 | 856 → 561 | 23.9 → 25.5 |
-| `cp` | mixed | 2.35 → 2.79 | 854 → 718 | 25.6 → 24.2 |
-| `cp` | ZIP | 2.35 → 2.35 | 856 → 855 | 28.4 → 27.9 |
-| `mount` | text | 2.34 → 3.61 | 860 → 559 | 29.3 → 23.2 |
-| `mount` | mixed | 2.35 → 2.80 | 858 → 851 | 31.6 → 24.7 |
-| `mount` | ZIP | 2.35 → 2.35 | 860 → 862 | 31.9 → 28.3 |
-
-On the uncapped route, text copy throughput rose from 22.0 to 31.4 MiB/s and ZIP stayed near
-16 MiB/s. All 1,920 timed transfers across the file benchmarks passed SHA-256 verification.
-
-### Recursive copy over a high-latency link
-
-Two Linux accounts used OpenSSH over loopback with 20 ms added in each direction. Times are
-medians of three complete `cp -r` commands, including SSH login, with the release already deployed.
-Each file contained 25 bytes. The baseline copied one directory entry at a time.
-
-| Operation | Before | After |
-| --- | ---: | ---: |
-| Retry 1,000 matching files | 41.93 s | 3.14 s |
-| Check 2 matching files in a directory of 20,000 | 0.58 s | 0.54 s |
-| Upload 64 new files | 19.73 s | 1.74 s |
-| Download 64 new files | 10.89 s | 1.17 s |
-
-The download used 43 KB of SSH traffic in both directions combined, down from 615 KB.
-See the [copy I/O policy](sftp.md#copy-io).
+| Payload | MiB/s, off → on | File p95 ms, off → on | CPU s/GiB, off → on |
+| --- | ---: | ---: | ---: |
+| text | 2.34 → 3.61 | 860 → 559 | 29.3 → 23.2 |
+| mixed | 2.35 → 2.80 | 858 → 851 | 31.6 → 24.7 |
+| ZIP | 2.35 → 2.35 | 860 → 862 | 31.9 → 28.3 |
 
 ## Interactive output
 

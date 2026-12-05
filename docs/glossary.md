@@ -4,7 +4,7 @@
 
 - **Task** A daemon-owned item: a terminal shell, mount or forward. One in-memory account table owns
   its identity and lifecycle; each kind retains its execution mechanism. Programs running inside a
-  shell are its processes, not another sshore task type.
+  shell are its processes, not another ssho task type.
 - **Shell / session** A daemon-owned shell or program with one terminal. See
   [platform compatibility](compatibility.md#platforms).
 - **Pin** Retention on a shell. `sh --live-on` retains it until exit. `detach [DURATION]` retains the
@@ -12,8 +12,6 @@
 - **Mount** A remote directory exposed to local applications through SFTP and FUSE/WinFsp.
 - **Forward** A fixed TCP or UDP port mapping through SSH. TCP forwards can carry existing
   SOCKS services. Use this term instead of tunnel.
-- **Copy / transfer** A one-time regular-file copy through SFTP, invoked directly or executed after
-  approval. It belongs to its executing connection.
 - **Resource** A collective name for mounts and forwards, which have lifetimes independent of shell
   attachments. It does not introduce another task type.
 
@@ -22,10 +20,10 @@
 - **Local / remote** Relative to the operation: local is the computer running the client or managing
   the resource; remote is its SSH destination. The remote account is the authenticated Unix account,
   excluding other users.
-- **Client** The sshore process interacting with the user. Each SSH login has its own client.
+- **Client** The ssho process interacting with the user. Each SSH login has its own client.
 - **Origin** The client side of a connection. In an attached shell, `::`
   addresses the attached client. For a mount or forward, the origin account owns the task.
-  On the SSH host, `list` and `ps` (`pstree`) group these read-only records under `origin`.
+  On the SSH host, `list` groups these read-only records under `origin`.
   Each record refers to its own connection, so several clients can appear in this group.
 - **Daemon** The background process for an OS account, reached through one authenticated
   loopback TCP endpoint. It owns the terminals, activity leases and mount workers. On startup it
@@ -52,14 +50,13 @@ SSH configuration and signing credentials. See
 
 ## Requests and approval
 
-- **Request** An immutable proposed copy, mount or forward presented to the local user. Receiving a
+- **Request** An immutable proposed mount or forward presented to the local user. Receiving a
   request grants no permission.
 - **Approval** The user's explicit acceptance of a request and local endpoints, after source
   validation. Consent means the same thing; SSH authentication alone is insufficient. Approval is
   single-use.
 
-An approved copy runs on a separate file stream. An approved mount or forward
-becomes an independent task with its own UID and name.
+An approved mount or forward becomes an independent task with its own UID and name.
 Ending a source shell does not stop its independent resources.
 
 `:` identifies the machine running the command. A remote request's path or port is an

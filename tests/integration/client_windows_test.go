@@ -23,11 +23,11 @@ import (
 // daemon outside that job so its lifetime can span two frontend processes.
 func windowsClient(t *testing.T) (context.Context, func(...string) *exec.Cmd) {
 	t.Helper()
-	binary := os.Getenv("SSHORE_TEST_WINDOWS_CLIENT")
+	binary := os.Getenv("SSHO_TEST_WINDOWS_CLIENT")
 	if binary == "" {
-		t.Skip("set SSHORE_TEST_WINDOWS_CLIENT to the built Windows executable on an isolated runner")
+		t.Skip("set SSHO_TEST_WINDOWS_CLIENT to the built Windows executable on an isolated runner")
 	}
-	t.Setenv("SSHORE_STATE_DIR", filepath.Join(t.TempDir(), "state"))
+	t.Setenv("SSHO_STATE_DIR", filepath.Join(t.TempDir(), "state"))
 	t.Setenv("SHELL", filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe"))
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	t.Cleanup(cancel)
@@ -108,21 +108,20 @@ func TestWindowsConPTY(t *testing.T) {
 			wait("Connected :panel-target", true)
 			send("\x02d")
 			wait("Detached from :panel-target")
-			wait("sshore on local>", true)
+			wait("ssho on local>", true)
 			send("exit\r")
 		}); err != nil {
 			t.Fatalf("prepare detached root: %v\n%s", err, out)
 		}
 		taskID := func(name string) string {
-			tree := string(windowsRun(t, command("ps")))
-			for _, line := range strings.Split(tree, "\n") {
-				_, entry, found := strings.Cut(line, "shell/")
-				id, _, _ := strings.Cut(entry, " ")
-				if found && len(id) == 8 && strings.Contains(entry, "("+name+")") {
-					return id
+			list := string(windowsRun(t, command("list")))
+			for _, line := range strings.Split(list, "\n") {
+				fields := strings.Fields(line)
+				if len(fields) > 1 && strings.Contains(line, "("+name+")") && len(fields[0]) == 8 {
+					return fields[0]
 				}
 			}
-			t.Fatalf("shell %q missing:\n%s", name, tree)
+			t.Fatalf("shell %q missing:\n%s", name, list)
 			return ""
 		}
 		id := taskID("panel-target")
@@ -130,23 +129,21 @@ func TestWindowsConPTY(t *testing.T) {
 			wait("Connected :panel-source", true)
 			parentID := taskID("panel-source")
 			send("\x02a")
-			wait("\x1b]0;sshore: :panel-target\a", true)
+			wait("\x1b]0;ssho: :panel-target\a", true)
 			send("\x02s")
-			wait("sshore on local>", true)
+			wait("ssho on local>", true)
 			// Selecting the parent returns to its live shell. Selecting the detached
 			// root by ID creates a new switch, which ends when that shell exits.
 			send("attach " + parentID + "\r")
-			wait("\x1b]0;sshore: :panel-source\a", true)
+			wait("\x1b]0;ssho: :panel-source\a", true)
 			send("\x02s")
-			wait("sshore on local>", true)
-			send("pstree\r")
-			wait("shell/" + parentID + "* (panel-source)")
+			wait("ssho on local>", true)
 			send(id + "\r")
-			wait("\x1b]0;sshore: :panel-target\a", true)
+			wait("\x1b]0;ssho: :panel-target\a", true)
 			send("exit\r")
-			wait("\x1b]0;sshore: :panel-source\a", true)
+			wait("\x1b]0;ssho: :panel-source\a", true)
 			send("exit\r")
-			wait("sshore on local>", true)
+			wait("ssho on local>", true)
 			send("exit\r")
 		}); err != nil {
 			t.Fatalf("attach and command panels: %v\n%s", err, out)
@@ -187,51 +184,45 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 	const endpoint = ":conpty"
 	run(command("shell", "--name", "conpty", "--live-on", "--no-profile"), func(send func(string), wait terminalWait) {
 		wait("Connected " + endpoint)
-		send("set \"SSHORE_RESUME=retained\"\r")
+		send("set \"SSHO_RESUME=retained\"\r")
 		send("cd /d \"" + directory + "\"\r")
-		send("echo WIN_READY=%SSHORE_RESUME%\r")
+		send("echo WIN_READY=%SSHO_RESUME%\r")
 		wait("WIN_READY=retained")
 		send("\x02d")
 		wait("Detached from " + endpoint)
 		wait("No shell attached.")
-		wait("sshore on local>", true)
+		wait("ssho on local>", true)
 		send("exit\r")
 	})
-	hostname, err := os.Hostname()
-	if err != nil {
-		t.Fatal(err)
+	list := string(windowsRun(t, command("list")))
+	var code string
+	for _, line := range strings.Split(list, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 1 && strings.Contains(line, "(conpty)") && len(fields[0]) == 8 {
+			code = fields[0]
+			break
+		}
 	}
-	tree := string(windowsRun(t, command("ps")))
-	_, entry, found := strings.Cut(tree, "shell/")
-	if !strings.HasPrefix(tree, hostname+"\n") || !found || !strings.Contains(entry, " (conpty)  T") {
-		t.Fatalf("detached shell is missing from the local tree:\n%s", tree)
-	}
-	code, _, _ := strings.Cut(entry, " ")
-	if len(code) != 8 {
-		t.Fatalf("unexpected shell code %q in tree:\n%s", code, tree)
-	}
-	if list := string(windowsRun(t, command("ls"))); !strings.Contains(list, "(conpty)") {
+	if code == "" {
 		t.Fatalf("detached shell is missing from the local list:\n%s", list)
 	}
 	run(command("a", code), func(send func(string), wait terminalWait) {
 		wait("WIN_READY=retained")
-		send("echo WIN_RESUMED=%SSHORE_RESUME%:%CD%\r")
+		send("echo WIN_RESUMED=%SSHO_RESUME%:%CD%\r")
 		wait("WIN_RESUMED=retained:" + directory)
 		send("exit\r")
 		wait("No shell attached.")
-		wait("sshore on local>", true)
+		wait("ssho on local>", true)
 		send("exit\r")
 	})
-	for _, commandName := range []string{"ls", "ps"} {
-		if out := string(windowsRun(t, command(commandName))); strings.Contains(out, "(conpty)") {
-			t.Fatalf("exited shell still registered in %s:\n%s", commandName, out)
-		}
+	if out := string(windowsRun(t, command("list"))); strings.Contains(out, "(conpty)") {
+		t.Fatalf("exited shell still registered:\n%s", out)
 	}
 }
 
 func TestWindowsInventoryReadPreservesDatabasePermissions(t *testing.T) {
 	ctx, command := windowsClient(t)
-	root := os.Getenv("SSHORE_STATE_DIR")
+	root := os.Getenv("SSHO_STATE_DIR")
 	connections := filepath.Join(root, "connections")
 	if err := os.MkdirAll(connections, 0700); err != nil {
 		t.Fatal(err)

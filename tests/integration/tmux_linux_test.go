@@ -22,7 +22,7 @@ import (
 
 func tmuxTestCgroup(t *testing.T) string {
 	t.Helper()
-	if os.Getenv("SSHORE_TEST_CGROUP") == "" {
+	if os.Getenv("SSHO_TEST_CGROUP") == "" {
 		t.Skip("run in the disposable Alpine fixture with a delegated cgroup")
 	}
 	cgroup, err := sys.DaemonTaskCgroup()

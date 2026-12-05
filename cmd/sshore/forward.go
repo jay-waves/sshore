@@ -93,7 +93,7 @@ func parseForwardEndpoints(args []string, attached bool) (string, ports.Rule, er
 	if attached {
 		client = originHostKey
 	} else if source == originHostKey || target == originHostKey {
-		return "", rule, usage(":: requires an attached sshore shell")
+		return "", rule, usage(":: requires an attached ssho shell")
 	}
 	rule.Reverse = source == client
 	host, remotePort, localPort := source, sourcePort, targetPort
@@ -147,7 +147,7 @@ func (f forwardConfig) description(client, remote string) string {
 }
 
 func validateForwardProposal(op operation) error {
-	if op.LocalHint != "" || op.Path != "" || op.Name != "" || op.Size != 0 ||
+	if op.LocalHint != "" || op.Path != "" ||
 		op.Forward.Validate(true) != nil {
 		return fmt.Errorf("invalid port request")
 	}

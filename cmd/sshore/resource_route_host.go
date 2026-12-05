@@ -25,10 +25,6 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message) {
 		return
 	}
 	op := request.Operations[0]
-	if op.Kind == listFiles {
-		fail(fmt.Errorf("file browser requests do not open resource streams"))
-		return
-	}
 	if op.Kind == "forward" && op.Forward.LocalPort == 0 {
 		fail(fmt.Errorf("invalid forward request"))
 		return
@@ -46,10 +42,6 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message) {
 	switch op.Kind {
 	case "forward":
 		serveForward(c, op.Forward)
-	case "upload", "download":
-		if err := approvedRemoteTransfer(c, request); err != nil {
-			fail(err)
-		}
 	case "mount":
 		if writeMessage(c, message{Type: "resource_ready", SoftwareVersion: version}) != nil {
 			return

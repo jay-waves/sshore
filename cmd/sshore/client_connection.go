@@ -262,7 +262,6 @@ func runClient(o options) (int, error) {
 	var currentEndpoint string
 	var menu *options
 	var current options
-	var browser clientFileBrowser
 	var returnEnd *sessionEnd
 	var returnSource options
 	returning := false
@@ -328,7 +327,7 @@ func runClient(o options) (int, error) {
 			continue
 		}
 		if approval := ended.approval; approval != nil {
-			err := executeLocalApproval(approval.request, &browser)
+			err := executeLocalApproval(approval.request)
 			approval.request.succeeded = err == nil
 			if err != nil {
 				for line := range strings.SplitSeq(err.Error(), "\n") {
@@ -468,7 +467,7 @@ func applyRecentConnection(o *options) error {
 		return nil
 	}
 	if o.host == "" {
-		return usage("no recent connection; use sshore attach HOST or sshore shell HOST")
+		return usage("no recent connection; use ssho attach HOST or ssho shell HOST")
 	}
 	return nil
 }
@@ -665,7 +664,7 @@ func resolveDetachedAttach(o *options, parent TaskID) error {
 	}
 	if len(rows) == 0 {
 		if query.Recent {
-			return fmt.Errorf("no detached local shells; use sshore shell")
+			return fmt.Errorf("no detached local shells; use ssho shell")
 		}
 		return missingAttachTarget(query.Ref)
 	}

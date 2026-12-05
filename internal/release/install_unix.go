@@ -20,7 +20,7 @@ func RunInstaller(target string, scripts embed.FS) error {
 		if err != nil {
 			return err
 		}
-		target = filepath.Join(filepath.Dir(executable), "sshore")
+		target = filepath.Join(filepath.Dir(executable), "ssho")
 	}
 	cmd := exec.Command("sh", "-c", string(script), "install.sh", "--path", target)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr

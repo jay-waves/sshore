@@ -100,7 +100,7 @@ func TestWindowsMount(t *testing.T) {
 		if firstShare > secondShare {
 			firstShare, secondShare = secondShare, firstShare
 		}
-		if base := `\\?\UNC\sshore\项目 files`; !strings.EqualFold(firstShare, base) || !strings.EqualFold(secondShare, base+"-2") {
+		if base := `\\?\UNC\ssho\项目 files`; !strings.EqualFold(firstShare, base) || !strings.EqualFold(secondShare, base+"-2") {
 			t.Fatalf("expected the directory name and its numbered share, got %q and %q", firstShare, secondShare)
 		}
 		if strings.EqualFold(first, second) || strings.EqualFold(firstUNC, secondUNC) {

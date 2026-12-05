@@ -6,7 +6,7 @@
 # Usage: curl -fsSL https://raw.githubusercontent.com/jay-waves/sshore/main/install.sh | sh -s -- [--version 0.3.2] [--bin-dir DIR]
 set -eu
 
-fail() { printf 'sshore install: %s\n' "$*" >&2; exit 1; }
+fail() { printf 'ssho install: %s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
 Usage: sh install.sh [--version X.Y.Z] [--path PATH | --bin-dir DIRECTORY]
@@ -21,13 +21,13 @@ HELP
 
 add_to_path() {
     quoted_dir=$(printf '%s' "$install_bin_dir" | sed "s/'/'\\\\''/g")
-    assignment="sshore_install_dir='$quoted_dir'"
+    assignment="ssho_install_dir='$quoted_dir'"
     for profile in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshenv"; do
         if [ ! -f "$profile" ] || ! grep -Fqx -- "$assignment" "$profile"; then
             {
-                printf '\n%s\n' '# sshore executable directory' "$assignment"
-                printf '%s\n' 'case ":$PATH:" in *":$sshore_install_dir:"*) ;; *) export PATH="$sshore_install_dir:$PATH" ;; esac'
-                printf '%s\n' 'unset sshore_install_dir'
+                printf '\n%s\n' '# ssho executable directory' "$assignment"
+                printf '%s\n' 'case ":$PATH:" in *":$ssho_install_dir:"*) ;; *) export PATH="$ssho_install_dir:$PATH" ;; esac'
+                printf '%s\n' 'unset ssho_install_dir'
             } >> "$profile"
         fi
     done
@@ -58,7 +58,7 @@ main() {
         install_name=$(basename -- "$install_path")
     else
         install_bin_dir=${install_bin_dir:-${HOME:?HOME must be set}/.local/bin}
-        install_name=sshore
+        install_name=ssho
     fi
     if [ -n "$install_version" ]; then
         valid_version "$install_version" || fail 'version must be X.Y.Z (without v)'
@@ -81,7 +81,7 @@ main() {
 
     # Downloads and checksum verification precede changes to the installation.
     umask 077
-    install_tmp=$(mktemp -d "${TMPDIR:-/tmp}/sshore-install.XXXXXXXX")
+    install_tmp=$(mktemp -d "${TMPDIR:-/tmp}/ssho-install.XXXXXXXX")
     trap 'rm -rf "$install_tmp"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM HUP
@@ -95,44 +95,44 @@ main() {
         download "$install_checks_url" "$install_tmp/SHA256SUMS" 262144
         # Infer the version from a single matching asset, without jq or API quota.
         install_version=$(awk -v platform="$install_platform" '
-            $2 ~ ("^sshore_[0-9]+\\.[0-9]+\\.[0-9]+_" platform "\\.tar\\.gz$") {
+            $2 ~ ("^ssho_[0-9]+\\.[0-9]+\\.[0-9]+_" platform "\\.tar\\.gz$") {
                 split($2, parts, "_"); version=parts[2]; n++
             }
             END { if (n==1) print version; else exit 1 }
         ' "$install_tmp/SHA256SUMS") || fail 'release manifest does not identify one matching platform asset'
         valid_version "$install_version" || fail 'invalid version in release manifest'
     fi
-    install_asset=sshore_${install_version}_${install_platform}.tar.gz
+    install_asset=ssho_${install_version}_${install_platform}.tar.gz
     [ -f "$install_tmp/SHA256SUMS" ] || download "$install_checks_url" "$install_tmp/SHA256SUMS" 262144
     install_archive=$install_tmp/$install_asset
     download "$install_releases/download/v$install_version/$install_asset" "$install_archive" 67108864
     verify_archive "$install_tmp/SHA256SUMS" "$install_archive" || fail 'SHA256 mismatch or invalid checksum entry'
-    entry=$(LC_ALL=C tar -tvzf "$install_archive" -- sshore) || fail 'cannot inspect release archive'
+    entry=$(LC_ALL=C tar -tvzf "$install_archive" -- ssho) || fail 'cannot inspect release archive'
     case "$entry" in -* ) ;; *) fail 'release executable must be a regular file' ;; esac
     [ "$(printf '%s\n' "$entry" | wc -l)" -eq 1 ] || fail 'duplicate release executable'
-    (ulimit -f 65536; tar -xzOf "$install_archive" -- sshore > "$install_tmp/sshore") || fail 'cannot extract sshore'
-    [ -s "$install_tmp/sshore" ] && [ "$(wc -c < "$install_tmp/sshore")" -le 67108864 ] || fail 'invalid release executable size'
+    (ulimit -f 65536; tar -xzOf "$install_archive" -- ssho > "$install_tmp/ssho") || fail 'cannot extract ssho'
+    [ -s "$install_tmp/ssho" ] && [ "$(wc -c < "$install_tmp/ssho")" -le 67108864 ] || fail 'invalid release executable size'
 
     # Use an absolute directory so options/relative paths cannot confuse tools.
     mkdir -p -- "$install_bin_dir"
     install_bin_dir=$(cd -- "$install_bin_dir" && pwd -P)
     install_target=$install_bin_dir/$install_name
     [ ! -d "$install_target" ] || fail 'installation target is a directory'
-    chmod 755 "$install_tmp/sshore"
-    [ "$("$install_tmp/sshore" --version)" = "sshore $install_version" ] || fail 'binary version does not match release'
+    chmod 755 "$install_tmp/ssho"
+    [ "$("$install_tmp/ssho" --version)" = "ssho $install_version" ] || fail 'binary version does not match release'
 
     # Keep the script's stdin on the pipe. Only the apply step reads from the
     # terminal when available; otherwise it inherits stdin (e.g. SSH exec).
     if ( : 2>/dev/null </dev/tty ); then
-        "$install_tmp/sshore" install --apply ":$install_target" </dev/tty
+        "$install_tmp/ssho" install --apply ":$install_target" </dev/tty
     else
-        "$install_tmp/sshore" install --apply ":$install_target"
+        "$install_tmp/ssho" install --apply ":$install_target"
     fi
     add_to_path
     if [ "$install_platform" = darwin_arm64 ] && [ ! -d /Library/Filesystems/macfuse.fs ]; then
         printf '%s\n' 'Optional for mount: download macFUSE from https://macfuse.github.io/' >&2
     fi
-    printf 'Installed sshore %s: %s\n' "$install_version" "$install_target"
+    printf 'Installed ssho %s: %s\n' "$install_version" "$install_target"
     printf '%s\n' 'SHA256 verified. No sudo required.'
     printf '%s\n' 'Managed SSH connections deploy the matching server automatically.'
     printf 'Added %s to user PATH; start a new shell to apply it.\n' "$install_bin_dir"

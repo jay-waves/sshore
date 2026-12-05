@@ -38,5 +38,3 @@
   license notices verbatim.
 - Cut redundant prose and link to code and tests for implementation details. Use CLI help
   for command syntax and defaults. Update the relevant docs and diagrams when behavior changes.
-- Show the user the exact proposed `README.md` edits for review and wait for explicit approval.
-  Apply only the approved edits.

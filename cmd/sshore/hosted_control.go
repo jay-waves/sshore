@@ -16,7 +16,7 @@ func openHostedTransport(ctx context.Context, o options) (net.Conn, error) {
 		return nil, err
 	}
 	if setup.Target.Instance == 0 {
-		return nil, fmt.Errorf("shell instance changed; refresh with sshore list")
+		return nil, fmt.Errorf("shell instance changed; refresh with ssho list")
 	}
 	return dialLocalSessionContext(ctx, setup.Daemon, setup.Target.Instance.String(), time.Now().Add(time.Second))
 }

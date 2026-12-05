@@ -1,4 +1,4 @@
-// Package files defines the path rules and SFTP limits shared by copy and mount.
+// Package files defines the path rules and SFTP limits used by mounts.
 package files
 
 import (

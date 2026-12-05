@@ -16,9 +16,9 @@ import (
 )
 
 func TestResourceWorkerShutdown(t *testing.T) {
-	binary := os.Getenv("SSHORE_TEST_OPENSSH")
+	binary := os.Getenv("SSHO_TEST_OPENSSH")
 	if binary == "" {
-		t.Skip("set SSHORE_TEST_OPENSSH to a Linux release build")
+		t.Skip("set SSHO_TEST_OPENSSH to a Linux release build")
 	}
 	for _, kind := range []string{"mount", "forward"} {
 		for _, stop := range []string{"SIGTERM", "owner EOF"} {

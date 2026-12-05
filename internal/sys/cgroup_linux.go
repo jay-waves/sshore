@@ -60,7 +60,7 @@ func NewTaskCgroup(parent string) (*TaskCgroup, *os.File, error) {
 	if parent == "" {
 		return nil, nil, errors.New("a delegated cgroup v2 subtree is required")
 	}
-	path, err := os.MkdirTemp(parent, "sshore-task-")
+	path, err := os.MkdirTemp(parent, "ssho-task-")
 	if err != nil {
 		return nil, nil, err
 	}

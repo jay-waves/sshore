@@ -13,8 +13,8 @@ import (
 	"github.com/jay-waves/sshore/internal/ssh"
 )
 
-// Control metadata uses bounded frames. Approved file streams switch to
-// SFTP after their metadata handshake.
+// Control metadata uses bounded frames. Mount streams switch to SFTP after
+// their metadata handshake.
 
 const requestTimeout = 10 * time.Second
 
@@ -83,8 +83,6 @@ type message struct {
 	CanApprove       bool                `json:"can_approve,omitzero"`
 	ApprovalID       string              `json:"approval_id,omitempty"`
 	Directory        string              `json:"directory,omitempty"`
-	HomeDirectory    string              `json:"home_directory,omitempty"`
-	WindowsPaths     bool                `json:"windows_paths,omitzero"`
 	Targets          []sessionTarget     `json:"targets,omitempty"`
 	SoftwareVersion  string              `json:"software_version,omitempty"`
 	Operations       []operation         `json:"operations,omitempty"`
@@ -95,10 +93,8 @@ type message struct {
 	NoLogin          bool                `json:"no_login,omitzero"`
 	PID              int                 `json:"pid,omitzero"`
 	Name             string              `json:"name,omitempty"`
-	FileName         string              `json:"file_name,omitempty"`
 	Shell            string              `json:"shell,omitempty"`
 	Program          bool                `json:"program,omitzero"`
-	Size             int64               `json:"size,omitzero"`
 	Output           string              `json:"output,omitempty"`
 	Error            string              `json:"error,omitempty"`
 	Code             int                 `json:"code,omitzero"`
@@ -169,11 +165,11 @@ func readControlJSON(r io.Reader, target any, opts ...json.Options) error {
 
 func writeFull(w io.Writer, b []byte) error { return ssh.WriteFull(w, b) }
 
-func fileResponseError(m message) error {
+func approvalResponseError(m message) error {
 	if m.Error != "" {
 		return fmt.Errorf("%s", m.Error)
 	}
-	return fmt.Errorf("transfer cancelled or unexpected response: %s", m.Type)
+	return fmt.Errorf("approval cancelled or unexpected response: %s", m.Type)
 }
 
 func streamMessage(s attachmentControl, m message) error {
@@ -197,7 +193,7 @@ func checkReleaseVersions(local, peer, role string) error {
 	if peer == "" {
 		peer = "unknown"
 	}
-	return fmt.Errorf("sshore version mismatch: this process=%s, %s=%q", local, role, peer)
+	return fmt.Errorf("ssho version mismatch: this process=%s, %s=%q", local, role, peer)
 }
 
 // Prefer a reported release mismatch to the peer's error text. Relays can

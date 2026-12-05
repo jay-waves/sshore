@@ -89,7 +89,7 @@ func accountState(wait time.Duration) (string, daemonRecord, error) {
 }
 
 func configuredStateRoot(record daemonRecord) (string, error) {
-	root := os.Getenv("SSHORE_STATE_DIR")
+	root := os.Getenv("SSHO_STATE_DIR")
 	explicit := root != ""
 	if !explicit {
 		var err error
@@ -97,7 +97,7 @@ func configuredStateRoot(record daemonRecord) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		root = filepath.Join(root, "sshore")
+		root = filepath.Join(root, "ssho")
 	}
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -119,7 +119,7 @@ func configuredStateRoot(record daemonRecord) (string, error) {
 		same = aErr == nil && bErr == nil && os.SameFile(a, b)
 	}
 	if !same {
-		return "", fmt.Errorf("account daemon uses %s; SSHORE_STATE_DIR cannot select another root while it is running", record.Directory)
+		return "", fmt.Errorf("account daemon uses %s; SSHO_STATE_DIR cannot select another root while it is running", record.Directory)
 	}
 	return record.Directory, nil
 }
@@ -250,9 +250,9 @@ func persistentMachineIdentity(reset bool) (string, error) {
 		return "", err
 	}
 	if len(salt) != 32 {
-		return "", fmt.Errorf("invalid identity salt; run sshore reset")
+		return "", fmt.Errorf("invalid identity salt; run ssho reset")
 	}
-	sum := md5.Sum(append(append([]byte("sshore\x00"+sys.MachineID()+"\x00"), salt...), '\x00'))
+	sum := md5.Sum(append(append([]byte("ssho\x00"+sys.MachineID()+"\x00"), salt...), '\x00'))
 	return hex.EncodeToString(sum[:]), nil
 }
 

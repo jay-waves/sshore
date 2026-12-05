@@ -38,8 +38,7 @@ const consoleTargetLookup = "console:targets:"
 const consoleAttachLookup = "attach:"
 const consoleParentLookup = "attach:parent:"
 
-const consoleHelp = `pstree (ps)       Show the task tree
-list (ls)         Show task details
+const consoleHelp = `list (ls)         Show task details
 pwd               Show the current directory
 attach [ID|name]  Resume a session (alias: a)
 ID                Resume a task by ID
@@ -48,7 +47,7 @@ exit              Close the command console`
 
 func openCommandConsole(ctx context.Context, send func(clientEvent), host string, width int, color, attached bool) *commandConsole {
 	c := &commandConsole{attached: attached}
-	const prefix = "sshore on "
+	const prefix = "ssho on "
 	const suffix = "> "
 	host = ansi.Truncate(cleanText(host), max(1, width-len(prefix)-len(suffix)-4), "…")
 	prompt := termui.FormatPrompt(color, prefix+host+suffix)
@@ -115,7 +114,7 @@ type consoleCompleter struct {
 func (completion consoleCompleter) Do(line []rune, pos int) ([][]rune, int) {
 	prefix := string(line[:pos])
 	word := prefix
-	candidates := []string{"attach", "exit", "help", "shell", "list", "pstree", "pwd"}
+	candidates := []string{"attach", "exit", "help", "shell", "list", "pwd"}
 	if completion.attached {
 		candidates = append(candidates, "detach")
 	}
@@ -175,7 +174,7 @@ func parseConsoleCommand(line string, attached bool) (cliArguments, error) {
 		if !attached {
 			return cliArguments{}, usage("detach requires an attached shell")
 		}
-	case "attach", "shell", "list", "pstree":
+	case "attach", "shell", "list":
 	default:
 		return cliArguments{}, usage("unknown command %q", args[0])
 	}
@@ -214,16 +213,12 @@ func consoleInventory(request message, current TaskID) message {
 	reply := message{Type: "console_inventory", Action: request.Action}
 	var body bytes.Buffer
 	command := canonicalCommand(request.Name)
-	if command != "list" && command != "pstree" {
+	if command != "list" {
 		reply.Output = "Unknown inventory command."
 		return reply
 	}
 	inv, err := collectInventory()
-	if command == "list" {
-		writeListWidth(&body, inv, current, request.Color, int(request.Cols))
-	} else {
-		writePstree(&body, inv, current, request.Color)
-	}
+	writeListWidth(&body, inv, current, request.Color, int(request.Cols))
 	reply.Output = strings.TrimRight(body.String(), "\n")
 	if err != nil {
 		reply.Output = strings.TrimRight(cleanText(err.Error())+"\n\n"+reply.Output, "\n")
@@ -373,7 +368,7 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 			}
 		}()
 	}
-	loadInventory("pstree")
+	loadInventory("list")
 	body := "Loading task inventory…"
 	if problem != "" {
 		body = cleanText(problem) + "\n\n" + body
@@ -418,7 +413,7 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 				switch command.command {
 				case "exit":
 					return nil, nil
-				case "list", "pstree":
+				case "list":
 					loadInventory(command.command)
 					continue
 				}

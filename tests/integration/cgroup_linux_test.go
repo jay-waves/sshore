@@ -16,9 +16,9 @@ import (
 // Run with a disposable account daemon. The background job starts a new
 // POSIX session and relinquishes the PTY before the frontend detaches.
 func TestShellCgroup(t *testing.T) {
-	binary := os.Getenv("SSHORE_TEST_CGROUP")
+	binary := os.Getenv("SSHO_TEST_CGROUP")
 	if binary == "" {
-		t.Skip("set SSHORE_TEST_CGROUP to the fixture binary")
+		t.Skip("set SSHO_TEST_CGROUP to the fixture binary")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()

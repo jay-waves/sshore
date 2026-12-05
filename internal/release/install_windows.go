@@ -18,7 +18,7 @@ func RunInstaller(target string, scripts embed.FS) error {
 	}
 
 	// Start the installer in a separate console so this executable can exit before replacement.
-	f, err := os.CreateTemp("", "sshore-install-*.ps1")
+	f, err := os.CreateTemp("", "ssho-install-*.ps1")
 	if err != nil {
 		return err
 	}

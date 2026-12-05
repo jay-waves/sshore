@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	daemonUpgrade        = "sshore-stream"
+	daemonUpgrade        = "ssho-stream"
 	daemonBodyLimit      = 1 << 20
 	daemonRequestTimeout = 40 * time.Second
 	daemonSnapshotRoute  = "/admin/snapshot"
@@ -42,7 +42,7 @@ func daemonRequest(ctx context.Context, record daemonEndpoint, path string, inpu
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Authorization", "Bearer "+record.Token)
-	req.Header.Set("Sshore-Version", version)
+	req.Header.Set("Ssho-Version", version)
 	return req, nil
 }
 
@@ -117,7 +117,7 @@ func upgradeDaemonConn(ctx context.Context, c net.Conn, record daemonEndpoint, p
 	if resp.Header.Get("Upgrade") != daemonUpgrade {
 		return nil, fmt.Errorf("invalid daemon stream upgrade response")
 	}
-	if err := checkPeerVersion(resp.Header.Get("Sshore-Version"), "daemon"); err != nil {
+	if err := checkPeerVersion(resp.Header.Get("Ssho-Version"), "daemon"); err != nil {
 		return nil, err
 	}
 	return bufferedConn{c, reader}, nil
@@ -134,7 +134,7 @@ func serveDaemonStream(w http.ResponseWriter, r *http.Request, serve func(net.Co
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-	if _, err = fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: %s\r\nSshore-Version: %s\r\n\r\n", daemonUpgrade, version); err != nil {
+	if _, err = fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: %s\r\nSsho-Version: %s\r\n\r\n", daemonUpgrade, version); err != nil {
 		return
 	}
 	if rw.Flush() != nil {
@@ -166,7 +166,7 @@ func daemonDo(req *http.Request) (*http.Response, error) {
 }
 
 func daemonResponseError(resp *http.Response) error {
-	if peer := resp.Header.Get("Sshore-Version"); resp.StatusCode == http.StatusConflict && peer != "" && peer != version {
+	if peer := resp.Header.Get("Ssho-Version"); resp.StatusCode == http.StatusConflict && peer != "" && peer != version {
 		return checkPeerVersion(peer, "daemon")
 	}
 	if resp.StatusCode >= 400 {

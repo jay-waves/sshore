@@ -24,7 +24,7 @@ fi
 exec 9>>"$file"
 flock -x 9
 chmod 600 "$file"
-printf '%s\n' 'sshore-copy-id'
+printf '%s\n' 'ssho-copy-id'
 base64 "$file"
 printf '.\n'
 IFS= read -r key

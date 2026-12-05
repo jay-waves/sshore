@@ -18,7 +18,7 @@ import (
 	cryptossh "golang.org/x/crypto/ssh"
 )
 
-const copyIDHeader = "sshore-copy-id"
+const copyIDHeader = "ssho-copy-id"
 
 //go:embed copy_id.sh
 var posixCopyIDScript string

@@ -139,7 +139,7 @@ func terminalEnvironment(env []string) ([]uint16, error) {
 
 // Return the synchronous ConPTY handle and the daemon's pollable end.
 func consolePipe(daemonReads bool) (windows.Handle, *os.File, error) {
-	name, err := windows.UTF16PtrFromString(`\\.\pipe\sshore-conpty-` + rand.Text())
+	name, err := windows.UTF16PtrFromString(`\\.\pipe\ssho-conpty-` + rand.Text())
 	if err != nil {
 		return 0, nil, err
 	}

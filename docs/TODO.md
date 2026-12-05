@@ -3,22 +3,18 @@
 Parse selected SSH connection options directly in the CLI for SSH-capable commands.
 Before implementation, review the SSH options and features and explicitly decide which
 to support and which to reject. Pay particular attention to options that change PTY
-allocation, session lifetime, or routing, and to conflicts with sshore options.
+allocation, session lifetime, or routing, and to conflicts with ssho options.
 
 Directory synchronization (`pull` / `push`) remains a proposal. Revisit deletion
 opt-in, conflict handling and optional watching before implementing it.
 
-Add an optional foreground editor shortcut for launch review and other multiline
-editors. Use the invoking shell's `EDITOR`, return to preview after editing, and
-keep `e` for inline readline editing.
-
 Run explicit `bash -c` in the command console on the host and in the directory
 shown by the prompt.
 
-Keep the distinction between experimental `mnt --live-on` and `sshore sh`
+Keep the distinction between experimental `mnt --live-on` and `ssho sh`
 disconnect protection visible in task feedback. A shell survives for
 reattachment. A live-on mount preserves its client entry and opens a new
-file session after disconnect or `sshore kill`.
+file session after disconnect or `ssho kill`.
 
 Give users a way to verify a pending local approval from a trusted local action.
 A remote program can draw a fake approval prompt without requesting approval, so

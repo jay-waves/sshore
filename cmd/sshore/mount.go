@@ -145,7 +145,7 @@ func executeMount(o ftpOptions) (int, error) {
 
 func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycle mountfs.Lifecycle, destination *sshio.Destination) error {
 	if !release.Valid(version) {
-		return fmt.Errorf("mount requires a full sshore release, got %q", version)
+		return fmt.Errorf("mount requires a full ssho release, got %q", version)
 	}
 	c := mountfs.Config{
 		Remote: o.Remote, Mountpoint: o.Mountpoint, Version: version, Name: o.Name,

@@ -59,13 +59,13 @@ func installRelease(target string) error {
 		return err
 	}
 	if running && record.Version != installed {
-		return fmt.Errorf("stop the local daemon using its sshore %s client before installing", cleanText(record.Version))
+		return fmt.Errorf("stop the local daemon using its ssho %s client before installing", cleanText(record.Version))
 	}
 	if running {
 		command := exec.Command(target, "kill", "--all")
 		command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
 		if err := command.Run(); err != nil {
-			return fmt.Errorf("stopping the local sshore %s daemon: %w", installed, err)
+			return fmt.Errorf("stopping the local ssho %s daemon: %w", installed, err)
 		}
 	}
 	// A direct daemon invocation can race even while we hold the startup lock.

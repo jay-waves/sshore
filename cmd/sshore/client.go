@@ -128,8 +128,6 @@ func attachmentRequest(o options, terminalToken string, cols, rows int) message 
 			request.ApprovalID = review.ID
 			if !review.succeeded {
 				request.Code = 1
-			} else if review.Operations[0].Kind == listFiles {
-				request.Directory = review.selectedDir
 			}
 		}
 	}
@@ -169,7 +167,7 @@ func establishAttachment(control attachmentControl, request message, o *options,
 		return message{}, 1, err
 	}
 	if m.Instance == 0 || o.instance != 0 && o.instance != m.Instance {
-		return message{}, 1, fmt.Errorf("shell instance changed; refresh with sshore list")
+		return message{}, 1, fmt.Errorf("shell instance changed; refresh with ssho list")
 	}
 	if err := acceptSessionName(o, m.Name); err != nil {
 		return message{}, 1, err
@@ -192,7 +190,7 @@ func establishAttachment(control attachmentControl, request message, o *options,
 	if warn, err := observeIdentityRoute(m.MachineID, o.host, o.ssh); err != nil {
 		logutil.New(os.Stderr).Warn(fmt.Sprintf("Identity tracking failed: %s", cleanText(err.Error())))
 	} else if warn {
-		logutil.New(os.Stderr).Warn("Same identity through a new entry point; if this is a clone, reset that host's sshore state.")
+		logutil.New(os.Stderr).Warn("Same identity through a new entry point; if this is a clone, reset that host's ssho state.")
 	}
 	o.instance = m.Instance
 	return m, 0, nil
@@ -372,7 +370,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	}
 	defer func() { restore(); _ = term.FlushInput() }()
 	term.ResetInputModes()
-	restoreTitle := term.SetTitle("sshore: " + shellDisplayEndpoint(o))
+	restoreTitle := term.SetTitle("ssho: " + shellDisplayEndpoint(o))
 	defer restoreTitle()
 	var console *commandConsole
 	terminalOutput, flushOutput := term.OutputWriter()
@@ -572,7 +570,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			}
 			transition.detachSent()
 			if step == writeDetachWithWarning {
-				notice(termui.Warning, "\r\n[sshore] Input delivery unconfirmed; detaching.\r\n")
+				notice(termui.Warning, "\r\n[ssho] Input delivery unconfirmed; detaching.\r\n")
 			}
 		}
 		return nil
@@ -650,7 +648,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			if !transition.returnToSource(inputQueue, o) {
 				return errors.New("terminal input queue is busy")
 			}
-			notice(termui.Info, "\r\n[sshore] Cancelled; returning to %s.\r\n", cleanText(o.session))
+			notice(termui.Info, "\r\n[ssho] Cancelled; returning to %s.\r\n", cleanText(o.session))
 		} else if transition.departure == nil && !inputQueue.offer([]term.KeyEvent{{Data: []byte{3}}}, nil) {
 			return errors.New("terminal input queue is busy")
 		}
@@ -702,7 +700,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			case console != nil:
 				console.show("Session lookup timed out.")
 			default:
-				notice(termui.Warning, "\r\n[sshore] Session lookup timed out; staying here.\r\n")
+				notice(termui.Warning, "\r\n[ssho] Session lookup timed out; staying here.\r\n")
 			}
 		case offset := <-transition.inputOffset:
 			if err := streamMessage(control, transition.inputBarrier(offset)); err != nil {
@@ -749,7 +747,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						break
 					}
 					switch command.command {
-					case "list", "pstree":
+					case "list":
 						if err := requestConsoleInventory(command.command); err != nil {
 							return 255, err
 						}
@@ -930,7 +928,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 					}
 				case "sh_child_error":
 					pending.received("sh_child", "")
-					notice(termui.Warning, "\r\n[sshore] %s\r\n", cleanText(e.m.Error))
+					notice(termui.Warning, "\r\n[ssho] %s\r\n", cleanText(e.m.Error))
 				case "console_inventory":
 					if console != nil && pending.received("console_inventory", e.m.Action) {
 						console.show(consoleInventoryBody(e.m.Output, rows))
@@ -943,7 +941,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						if console != nil {
 							console.show(e.m.Error)
 						} else {
-							notice(termui.Warning, "\r\n[sshore] %s\r\n", cleanText(e.m.Error))
+							notice(termui.Warning, "\r\n[ssho] %s\r\n", cleanText(e.m.Error))
 						}
 						continue
 					}
@@ -980,7 +978,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						if console != nil {
 							console.show(message)
 						} else {
-							notice(termui.Info, "\r\n[sshore] %s\r\n", message)
+							notice(termui.Info, "\r\n[ssho] %s\r\n", message)
 						}
 						continue
 					}
@@ -988,7 +986,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						return 1, err
 					}
 					if !transition.switchTo(inputQueue, selectedShellSwitch(o, e.m.Targets[0])) {
-						notice(termui.Warning, "\r\n[sshore] terminal input queue is busy\r\n")
+						notice(termui.Warning, "\r\n[ssho] terminal input queue is busy\r\n")
 						if err := streamMessage(control, message{Type: "redraw"}); err != nil {
 							return 255, err
 						}
@@ -1030,7 +1028,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 					if console != nil {
 						console.show(cleanText(e.m.Error))
 					} else {
-						notice(termui.Warning, "\r\n[sshore] %s\r\n", cleanText(e.m.Error))
+						notice(termui.Warning, "\r\n[ssho] %s\r\n", cleanText(e.m.Error))
 					}
 				case "detach_requested":
 					if err := closeConsole(); err != nil {
@@ -1166,7 +1164,7 @@ func reconnectCommand(o options) string {
 			selector = identity.String()
 		}
 	}
-	args := []string{"sshore", "attach", selector}
+	args := []string{"ssho", "attach", selector}
 	if len(o.ssh) > 0 {
 		args = append(args, "--ssh")
 		args = append(args, o.ssh...)

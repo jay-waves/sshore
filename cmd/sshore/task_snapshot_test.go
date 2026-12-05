@@ -185,13 +185,7 @@ func TestInventoryKeepsSameIDOnDifferentHosts(t *testing.T) {
 		{Name: "other", Host: "home", Instance: taskNumber(uid), State: taskDetached},
 	}
 	inv := mergeInventory(inventory{Shells: []shellView{live}}, observed)
-	if len(inv.Shells) != 3 || len(taskTreeNodes(inv)) != 3 {
+	if len(inv.Shells) != 3 {
 		t.Fatalf("hosts with the same task ID were merged: %+v", inv.Shells)
-	}
-	child := shellTreeNode{Host: treeHost{Route: "home"}, Ref: TaskRef{Host: "home", ID: taskNumber("ab123457")}, Owner: taskNumber(uid)}
-	nodes := append(taskTreeNodes(inv), child)
-	owners := shellTreeOwners(nodes)
-	if owner := owners[len(nodes)-1]; owner < 0 || nodes[owner].Host.Route != "home" {
-		t.Fatalf("resolved parent outside the child's host: %v", owners)
 	}
 }

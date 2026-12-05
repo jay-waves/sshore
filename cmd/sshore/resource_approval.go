@@ -9,15 +9,14 @@ import (
 )
 
 type resourceApproval struct {
-	id          string
-	source      *attachment
-	treeKey     string
-	operations  []operation
-	exactPorts  bool
-	scope       context.Context
-	cancel      context.CancelFunc
-	succeeded   bool
-	selectedDir string
+	id         string
+	source     *attachment
+	treeKey    string
+	operations []operation
+	exactPorts bool
+	scope      context.Context
+	cancel     context.CancelFunc
+	succeeded  bool
 }
 
 // The owner holds s.mu. Closing scope wakes the requesting helper.
@@ -62,14 +61,7 @@ func (s *shellTask) resumeApproval(p *attachment, m message) {
 	// The original client reports the result as it takes back the reserved terminal.
 	ok := p.canApprove && m.ApprovalID == grant.id && grant.treeKey != "" &&
 		m.TreeKey == grant.treeKey && m.Code == 0
-	if len(grant.operations) == 1 && grant.operations[0].Kind == listFiles {
-		ok = ok && (m.Directory == "" || validBrowserResult(m.Directory))
-		if ok {
-			grant.selectedDir = m.Directory
-		}
-	} else {
-		ok = ok && len(grant.operations) == 0
-	}
+	ok = ok && len(grant.operations) == 0
 	s.finishApprovalLocked(ok)
 }
 
@@ -79,7 +71,7 @@ func (grant *resourceApproval) authorize(request message) error {
 		return fmt.Errorf("resource approval changed or was already used; request the operation again")
 	}
 	expected := grant.operations[0]
-	if request.Action != "" || op.Recursive && request.FileName != "" {
+	if request.Action != "" {
 		return fmt.Errorf("operation does not match the resource approval")
 	}
 	consumed := 1

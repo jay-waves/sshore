@@ -1,10 +1,10 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-Install the Windows sshore client without requiring elevation.
+Install the Windows ssho client without requiring elevation.
 .DESCRIPTION
-Windows amd64 only; supports PowerShell 5.1 and 7. Updates the first sshore.exe
-on PATH; otherwise install to %LOCALAPPDATA%\sshore\bin. Add a new or explicit
+Windows amd64 only; supports PowerShell 5.1 and 7. Updates the first ssho.exe
+on PATH; otherwise install to %LOCALAPPDATA%\ssho\bin. Add a new or explicit
 install directory to the user and current session PATH. Verify SHA256SUMS and executable version before
 replacement. Never modify system PATH, profiles or execution
 policy; never elevate or create versioned backups. The installer stops the account daemon
@@ -18,7 +18,7 @@ Published X.Y.Z version (without v). Defaults to the latest release.
 [CmdletBinding()]
 param([string]$Version = '', [string]$Path = '')
 
-function Get-SshoreArchitecture {
+function Get-SshoArchitecture {
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
         throw 'This installer supports Windows only; use install.sh on Linux or Apple Silicon macOS.'
     }
@@ -38,7 +38,7 @@ function Get-SshoreArchitecture {
     }
 }
 
-function Save-SshoreResponse($Content, [string]$Destination, [long]$Limit,
+function Save-SshoResponse($Content, [string]$Destination, [long]$Limit,
         [Threading.CancellationToken]$Token, [string]$Activity) {
     $total = $Content.Headers.ContentLength
     if ($total -gt $Limit) { throw "Download exceeds $Limit bytes." }
@@ -75,7 +75,7 @@ function Save-SshoreResponse($Content, [string]$Destination, [long]$Limit,
     }
 }
 
-function Receive-SshoreFile([uri]$Uri, [string]$Destination, [long]$Limit = [int]::MaxValue) {
+function Receive-SshoFile([uri]$Uri, [string]$Destination, [long]$Limit = [int]::MaxValue) {
     Add-Type -AssemblyName System.Net.Http
     $oldTls = [Net.ServicePointManager]::SecurityProtocol
     $handler = New-Object Net.Http.HttpClientHandler
@@ -101,7 +101,7 @@ function Receive-SshoreFile([uri]$Uri, [string]$Destination, [long]$Limit = [int
                     continue
                 }
                 $null = $response.EnsureSuccessStatusCode()
-                Save-SshoreResponse $response.Content $Destination $Limit $timeout.Token $activity
+                Save-SshoResponse $response.Content $Destination $Limit $timeout.Token $activity
                 return
             } finally { $response.Dispose() }
         }
@@ -114,13 +114,13 @@ function Receive-SshoreFile([uri]$Uri, [string]$Destination, [long]$Limit = [int
     }
 }
 
-function Read-SshoreBinaryVersion([string]$Path) {
+function Read-SshoBinaryVersion([string]$Path) {
     $lines = @(& $Path --version 2>$null)
     if ($LASTEXITCODE -ne 0) { throw "Version check failed: $Path" }
     return ($lines -join "`n")
 }
 
-function Get-SshoreSha256([string]$Path) {
+function Get-SshoSha256([string]$Path) {
     $sha256 = [Security.Cryptography.SHA256]::Create()
     try {
         $stream = [IO.File]::OpenRead($Path)
@@ -129,16 +129,16 @@ function Get-SshoreSha256([string]$Path) {
     } finally { $sha256.Dispose() }
 }
 
-function Get-SshoreInstallDirectory([ref]$FoundOnPath) {
-    $command = Get-Command sshore.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+function Get-SshoInstallDirectory([ref]$FoundOnPath) {
+    $command = Get-Command ssho.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($FoundOnPath) { $FoundOnPath.Value = [bool]$command }
     if ($command) { return [IO.Path]::GetDirectoryName($command.Path) }
     $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
     if (-not $localAppData) { throw 'Cannot find LocalAppData.' }
-    return Join-Path $localAppData 'sshore\bin'
+    return Join-Path $localAppData 'ssho\bin'
 }
 
-function Add-SshorePathDirectory([string]$Path, [string]$Directory) {
+function Add-SshoPathDirectory([string]$Path, [string]$Directory) {
     $normalized = $Directory.Replace('/', '\').TrimEnd('\')
     foreach ($entry in ($Path -split ';')) {
         $expanded = [Environment]::ExpandEnvironmentVariables($entry.Trim().Trim('"'))
@@ -148,38 +148,38 @@ function Add-SshorePathDirectory([string]$Path, [string]$Directory) {
     return $Path.TrimEnd(';') + ';' + $Directory
 }
 
-function Install-Sshore([string]$Version = '', [string]$Path = '') {
+function Install-Ssho([string]$Version = '', [string]$Path = '') {
     $ErrorActionPreference = 'Stop'
     $versionPattern = '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
     if ($Version -and $Version -cnotmatch "\A$versionPattern\z") {
         throw 'Version must be X.Y.Z (without v).'
     }
-    $architecture = Get-SshoreArchitecture
+    $architecture = Get-SshoArchitecture
     $foundOnPath = $false
     if ($Path) {
         if ($Path -notmatch '\A([A-Za-z]:[\\/]|\\\\)') { throw 'Installation path must be absolute.' }
         $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
         $directory = [IO.Path]::GetDirectoryName($target)
     } else {
-        $directory = Get-SshoreInstallDirectory ([ref]$foundOnPath)
+        $directory = Get-SshoInstallDirectory ([ref]$foundOnPath)
         $directory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($directory)
-        $target = Join-Path $directory 'sshore.exe'
+        $target = Join-Path $directory 'ssho.exe'
     }
     $existing = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
     if ($existing -and ($existing.PSIsContainer -or ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
         throw 'Installation target is a directory or reparse point; installation unchanged.'
     }
-    $temp = Join-Path ([IO.Path]::GetTempPath()) ('sshore-install-' + [Guid]::NewGuid().ToString('N'))
+    $temp = Join-Path ([IO.Path]::GetTempPath()) ('ssho-install-' + [Guid]::NewGuid().ToString('N'))
     $null = [IO.Directory]::CreateDirectory($temp)
     try {
         $releases = 'https://github.com/jay-waves/sshore/releases'
         $manifestUrl = "$releases/latest/download/SHA256SUMS"
         if ($Version) { $manifestUrl = "$releases/download/v$Version/SHA256SUMS" }
         $manifest = Join-Path $temp 'SHA256SUMS'
-        Receive-SshoreFile $manifestUrl $manifest
+        Receive-SshoFile $manifestUrl $manifest
         $entries = @(
             foreach ($line in [IO.File]::ReadAllLines($manifest)) {
-                if ($line -cmatch "\A(?<hash>[0-9a-fA-F]{64})[ `t]+\*?(?<asset>sshore_(?<version>$versionPattern)_windows_(?<arch>amd64)\.zip)\z") {
+                if ($line -cmatch "\A(?<hash>[0-9a-fA-F]{64})[ `t]+\*?(?<asset>ssho_(?<version>$versionPattern)_windows_(?<arch>amd64)\.zip)\z") {
                     if ($Matches.arch -eq $architecture -and (-not $Version -or $Matches.version -eq $Version)) {
                         [pscustomobject]@{ Hash = $Matches.hash; Asset = $Matches.asset; Version = $Matches.version }
                     }
@@ -190,19 +190,19 @@ function Install-Sshore([string]$Version = '', [string]$Path = '') {
         $entry = $entries[0]
         $Version = $entry.Version
         $archivePath = Join-Path $temp 'release.zip'
-        Receive-SshoreFile "$releases/download/v$Version/$($entry.Asset)" $archivePath
-        if ((Get-SshoreSha256 $archivePath) -ine $entry.Hash) {
+        Receive-SshoFile "$releases/download/v$Version/$($entry.Asset)" $archivePath
+        if ((Get-SshoSha256 $archivePath) -ine $entry.Hash) {
             throw 'SHA256 mismatch; installation unchanged.'
         }
         # Windows PowerShell 5.1 does not automatically load the ZIP core assembly.
         Add-Type -AssemblyName System.IO.Compression
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $archive = [IO.Compression.ZipFile]::OpenRead($archivePath)
-        $payload = Join-Path $temp 'sshore.exe'
+        $payload = Join-Path $temp 'ssho.exe'
         try {
             # Never extract archive paths: copy only one exact root executable.
-            $executables = @($archive.Entries | Where-Object { $_.FullName -ceq 'sshore.exe' })
-            if ($executables.Count -ne 1) { throw 'Release ZIP must contain exactly one root sshore.exe.' }
+            $executables = @($archive.Entries | Where-Object { $_.FullName -ceq 'ssho.exe' })
+            if ($executables.Count -ne 1) { throw 'Release ZIP must contain exactly one root ssho.exe.' }
             $source = $executables[0].Open()
             try {
                 $output = [IO.File]::Create($payload)
@@ -215,24 +215,24 @@ function Install-Sshore([string]$Version = '', [string]$Path = '') {
         if ($existing -and ($existing.PSIsContainer -or ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
             throw 'Installation target is a directory or reparse point; installation unchanged.'
         }
-        if ((Read-SshoreBinaryVersion $payload) -cne "sshore $Version") {
+        if ((Read-SshoBinaryVersion $payload) -cne "ssho $Version") {
             throw 'Binary version does not match release; installation unchanged.'
         }
         & $payload install --apply ":$target"
         if ($LASTEXITCODE -ne 0) { throw "Installation stopped (installer exit code $LASTEXITCODE). See the error above." }
-        Write-Host "Installed sshore ${Version}: $target"
+        Write-Host "Installed ssho ${Version}: $target"
         if ($Path -or -not $foundOnPath) {
             try {
                 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-                $updatedPath = Add-SshorePathDirectory $userPath $directory
+                $updatedPath = Add-SshoPathDirectory $userPath $directory
                 if ($updatedPath -cne $userPath) {
                     [Environment]::SetEnvironmentVariable('Path', $updatedPath, 'User')
                 }
-                $env:Path = Add-SshorePathDirectory $env:Path $directory
+                $env:Path = Add-SshoPathDirectory $env:Path $directory
             } catch {
                 throw "Installed successfully, but PATH setup failed. Add '$directory' to your user PATH manually. $($_.Exception.Message)"
             }
-            Write-Host 'Added to user and current session PATH. Restart other terminals to use sshore.'
+            Write-Host 'Added to user and current session PATH. Restart other terminals to use ssho.'
         }
         if (-not (Get-Service -Name WinFsp.Launcher -ErrorAction SilentlyContinue)) {
             Write-Warning 'Optional for mount: download WinFsp from https://winfsp.dev/rel/'
@@ -246,5 +246,5 @@ function Install-Sshore([string]$Version = '', [string]$Path = '') {
 
 # Dot-sourcing loads helpers for offline tests.
 if ($MyInvocation.InvocationName -ne '.') {
-    Install-Sshore -Version $Version -Path $Path
+    Install-Ssho -Version $Version -Path $Path
 }

@@ -62,7 +62,7 @@ func (m *ftpWindowsMount) Unmount() error {
 	return nil
 }
 func mountFTP(f *backendFS, p string, automatic bool) (nativeMount, mountPaths, error) {
-	opts := []winfsp.Option{winfsp.FileSystemName("sshore")}
+	opts := []winfsp.Option{winfsp.FileSystemName("ssho")}
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return nil, mountPaths{}, fmt.Errorf("identify Windows mount owner: %w", err)
@@ -86,7 +86,7 @@ func mountFTP(f *backendFS, p string, automatic bool) (nativeMount, mountPaths, 
 	if isDriveLetter(p) {
 		// Windows can resolve final paths on WinFsp network drives.
 		name = windowsMountShareName(f.root)
-		share = `\sshore\` + name
+		share = `\ssho\` + name
 		opts = append(opts, winfsp.VolumePrefix(share))
 	}
 	pool := &ftpWindowsMetadataPool{backend: f, entries: make(map[string]*ftpWindowsMetadataEntry)}
@@ -104,7 +104,7 @@ func mountFTP(f *backendFS, p string, automatic bool) (nativeMount, mountPaths, 
 		}
 		if errors.Is(err, winfsp.ErrVolumePrefixInUse) {
 			number++
-			share = `\sshore\` + name + "-" + strconv.Itoa(number)
+			share = `\ssho\` + name + "-" + strconv.Itoa(number)
 			opts[len(opts)-1] = winfsp.VolumePrefix(share)
 			continue
 		}

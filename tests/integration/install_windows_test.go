@@ -14,13 +14,13 @@ import (
 )
 
 func TestWindowsInstallWaitsForExecutable(t *testing.T) {
-	binary := os.Getenv("SSHORE_TEST_WINDOWS_CLIENT")
+	binary := os.Getenv("SSHO_TEST_WINDOWS_CLIENT")
 	if binary == "" {
-		t.Skip("set SSHORE_TEST_WINDOWS_CLIENT to the built Windows executable")
+		t.Skip("set SSHO_TEST_WINDOWS_CLIENT to the built Windows executable")
 	}
 	dir := t.TempDir()
-	t.Setenv("SSHORE_STATE_DIR", filepath.Join(dir, "state"))
-	target := filepath.Join(dir, "sshore.exe")
+	t.Setenv("SSHO_STATE_DIR", filepath.Join(dir, "state"))
+	target := filepath.Join(dir, "ssho.exe")
 	data, err := os.ReadFile(binary)
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +66,7 @@ func TestWindowsInstallWaitsForExecutable(t *testing.T) {
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if matches, _ := filepath.Glob(filepath.Join(dir, ".sshore-update-*.exe")); len(matches) != 0 {
+		if matches, _ := filepath.Glob(filepath.Join(dir, ".ssho-update-*.exe")); len(matches) != 0 {
 			break
 		}
 		select {

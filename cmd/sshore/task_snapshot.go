@@ -122,12 +122,12 @@ func mergeInventory(inv inventory, observed []participatingShell) inventory {
 	known := make(map[TaskRef]int, len(inv.Shells))
 	for i, shell := range inv.Shells {
 		if !shell.Observed && shell.Instance != 0 && !taskHiddenFromInventory(shell.State) {
-			known[TaskRef{Host: observedTreeHost(shell).scope(), ID: shell.Instance}] = i
+			known[TaskRef{Host: observedTaskHost(shell).identity(), ID: shell.Instance}] = i
 		}
 	}
 	for _, row := range observed {
 		shell := shellView{HostInfo: row.HostInfo, Host: row.Host, Owner: row.Owner, SourceShell: row.SourceShell, ClientAttached: row.ClientAttached, Instance: row.Instance, Name: row.Name, State: row.State, Observed: true, SeenAt: row.ChangedAt, Pinned: row.Pinned, PinUntil: row.PinUntil, PID: row.PID, Shell: row.Shell, Program: row.Program}
-		key := TaskRef{Host: observedTreeHost(shell).scope(), ID: row.Instance}
+		key := TaskRef{Host: observedTaskHost(shell).identity(), ID: row.Instance}
 		if i, ok := known[key]; ok {
 			prior := inv.Shells[i]
 			if prior.Observed && shell.SeenAt.After(prior.SeenAt) {
