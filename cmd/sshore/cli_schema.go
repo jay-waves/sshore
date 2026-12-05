@@ -640,8 +640,8 @@ An interactive shell ends when its connection or parent ends unless you detach
 it or start it with --live-on.
 
 Command terminal options
-  -t     Force a PTY
-  -tt    SSH spelling for forcing a PTY
+  -t     Request a PTY when stdin is a terminal
+  -tt    Force a PTY, including with redirected input
   -T     Run without a PTY (default for COMMAND)
   --breakaway  Run a local command outside the current task
 

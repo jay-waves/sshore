@@ -775,6 +775,12 @@ exit 23`
 		if err := errors.Join(err, file.Close()); err != nil {
 			t.Fatal(err)
 		}
+		local(t, ctx, "sh", ":", "--", "true")
+		rotatedLog := readLog("client.log")
+		assertEvent(rotatedLog, map[string]string{"m": "shell_command_completed", "cmd": "sh"})
+		if lines := strings.Count(strings.TrimSpace(rotatedLog), "\n") + 1; lines != 1 {
+			t.Fatalf("expected one audit record after rotation, got %d: %s", lines, rotatedLog)
+		}
 		backups, err := filepath.Glob(filepath.Join(logDir, "client-*.log"))
 		if err != nil || len(backups) != 1 {
 			t.Fatalf("expected one rotated client log, got %v (%v)", backups, err)

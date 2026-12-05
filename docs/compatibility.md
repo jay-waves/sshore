@@ -48,8 +48,9 @@ executable to list TCP listeners and their processes. Add `--udp` to include UDP
 The system `sudo` handles authentication and permissions.
 
 `ssho sh HOST -- COMMAND...` runs the command through the destination's shell,
-like SSH. `-t` forces a PTY; `-T` disables it. Use the shell's `exec` when the
-command should replace that shell.
+like SSH. `-t` requests a PTY when stdin is a terminal, `-tt` forces one with
+redirected input, and `-T` disables it. Use the shell's `exec` when the command
+should replace that shell.
 
 ```sh
 ssho sh pi -- exec make -j4

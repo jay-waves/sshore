@@ -37,7 +37,8 @@ Support shell: sh, bash, zsh, fish, Powhershell, cmd and niubash. See [platform 
 | Run an interactive program | `ssho sh -t pi -- exec vim notes.txt` | Yes |
 | Run a local command outside the current task | `ssho sh --breakaway -- webpty` | No |
 
-`-t` forces a PTY, `-T` disables it, and commands run through the destination's
+`-t` requests a PTY when stdin is a terminal, `-tt` forces one even with
+redirected input, and `-T` disables it. Commands run through the destination's
 shell as with SSH. Use the shell's `exec` when the command should replace that
 shell. See the [SSH channel map](docs/network.md#ssh-commands).
 
