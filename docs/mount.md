@@ -36,6 +36,13 @@
   Remote symlinks resolve with the SSH account’s
   filesystem permissions. See [approved routes](network.md#approved-resources).
 
+## Use a host home from local shells
+
+`ssho use HOST` mounts the remote home at the local ssho data directory's
+`n/HOST` path (`%LOCALAPPDATA%\ssho\n\HOST` on Windows). Later local managed
+shells receive `HOST_HOME` and `HOST` variables pointing there. The mount stays
+active until stopped with `ssho kill`.
+
 ## Start a shell or run a command from a mounted directory
 
 If `~/pi` mounts `pi:/srv/app`, then `ssho sh ~/pi/src:` opens a shell in

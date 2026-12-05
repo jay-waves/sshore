@@ -769,6 +769,17 @@ Request a mount on the attached client
   ssho mount :/srv/project :: --read-only
 `,
 		},
+		"use": {
+			run: runUse, selector: cliHostSelector, group: groupSSH, summary: "Mount a host home directory for local shells",
+			ssh: true, min: 1, max: 1,
+			help: `Usage: ssho use HOST [SSH options]
+
+Mount HOST's home directory under the local ssho data directory at n/HOST.
+New local managed shells receive HOST_HOME and HOST variables with that path.
+Use ssho kill to unmount it.
+` + sshOptions,
+			examples: "Make a host home available to local shells\n  ssho use pi\n",
+		},
 		"lp": {
 			run: runPortList, selector: cliHostSelector, group: groupSSH, ssh: true, max: 1,
 			flags: []string{"--udp"}, summary: "List listening ports",

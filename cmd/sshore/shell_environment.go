@@ -35,8 +35,58 @@ func (s *shellTask) processConfig(directory string) tmux.ProcessConfig {
 		config.FallbackShell = "/bin/bash"
 	} else {
 		config.Environment = localShellEnvironment(source, s.Instance)
+		config.Environment = s.registry.withUsePaths(config.Environment)
 	}
 	return config
+}
+
+func (s *daemonTasks) withUsePaths(source []string) []string {
+	var additions []string
+	var names []string
+	for _, task := range s.resourceTasks() {
+		task.mu.Lock()
+		record := task.record
+		task.mu.Unlock()
+		if record.Kind != "mount" || record.Host == "" || record.Mountpoint == "" {
+			continue
+		}
+		name := strings.ToUpper(record.Host)
+		name = strings.Map(func(r rune) rune {
+			if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' {
+				return r
+			}
+			return '_'
+		}, name)
+		if name == "" {
+			continue
+		}
+		if name[0] >= '0' && name[0] <= '9' {
+			name = "_" + name
+		}
+		for _, suffix := range []string{"", "_HOME"} {
+			key := name + suffix
+			names = append(names, key)
+			additions = append(additions, key+"="+record.Mountpoint)
+		}
+	}
+	if len(names) == 0 {
+		return source
+	}
+	env := make([]string, 0, len(source)+len(additions))
+	for _, item := range source {
+		key, _, _ := strings.Cut(item, "=")
+		remove := false
+		for _, name := range names {
+			if strings.EqualFold(key, name) {
+				remove = true
+				break
+			}
+		}
+		if !remove {
+			env = append(env, item)
+		}
+	}
+	return append(env, additions...)
 }
 
 func hostedShellEnvironment(source []string, instance, executable, sudoDir string) []string {
