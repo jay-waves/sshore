@@ -16,6 +16,7 @@ import (
 
 	deployment "github.com/jay-waves/sshore/internal/release/remote"
 	transportio "github.com/jay-waves/sshore/internal/ssh"
+	logutil "github.com/jay-waves/sshore/internal/log"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
 )
@@ -99,9 +100,9 @@ func (s *resourceService) logWriter() io.Writer {
 func printStoppedResource(kind, name string) {
 	switch kind {
 	case "mount":
-		consoleLog(os.Stdout).Info(fmt.Sprintf("Unmounted mount/%s.", name))
+		logutil.New(os.Stdout).Info(fmt.Sprintf("Unmounted mount/%s.", name))
 	case "forward":
-		consoleLog(os.Stdout).Info(fmt.Sprintf("Closed forward/%s.", name))
+		logutil.New(os.Stdout).Info(fmt.Sprintf("Closed forward/%s.", name))
 	}
 }
 
@@ -433,7 +434,7 @@ func reportResourceStartup(record resourceRecord) {
 			detail = fmt.Sprintf("%s:%s -> %s · %s", record.Host, record.Remote, record.Mountpoint, mode)
 		}
 	}
-	consoleLog(os.Stdout).Info(fmt.Sprintf("Started %s/%s: %s", record.Kind, record.Name, cleanText(detail)))
+	logutil.New(os.Stdout).Info(fmt.Sprintf("Started %s/%s: %s", record.Kind, record.Name, cleanText(detail)))
 }
 
 func (s *resourceService) peerTask(detail string) peerRecord {

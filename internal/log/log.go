@@ -5,15 +5,35 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jay-waves/sshore/internal/sys"
+	"gopkg.in/natefinch/lumberjack.v2"
 )
 
 // New writes one readable line per record, with UTC timestamps.
 func New(out io.Writer) *slog.Logger {
 	return slog.New(&handler{out: out, mu: new(sync.Mutex)})
+}
+
+// Open creates a rotating writer. The caller holds the corresponding account lock.
+func Open(path string) (*lumberjack.Logger, error) {
+	if err := sys.EnsurePrivateStatePath(path, false); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	return &lumberjack.Logger{Filename: path, MaxSize: 1, MaxBackups: 1}, nil
+}
+
+// WithID associates a task ID with records from logger.
+func WithID(logger *slog.Logger, id string) *slog.Logger {
+	if logger == nil {
+		return New(io.Discard)
+	}
+	return logger.With("id", id)
 }
 
 type handler struct {

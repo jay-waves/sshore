@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	logutil "github.com/jay-waves/sshore/internal/log"
 	"github.com/jay-waves/sshore/internal/pty"
 	"github.com/jay-waves/sshore/internal/tmux"
 )
@@ -112,7 +113,7 @@ func (s *shellTask) reportTerminalExit(active *tmux.Attachment, exit tmux.Exit) 
 			reason = exit.Err.Error()
 		}
 	}
-	taskLog(s.registry.log, s.Instance.String()).Info(fmt.Sprintf("Shell exited (code %d): %s", exit.Code, cleanText(reason)))
+	logutil.WithID(s.registry.log, s.Instance.String()).Info(fmt.Sprintf("Shell exited (code %d): %s", exit.Code, cleanText(reason)))
 	if p := s.frontend(active); p != nil {
 		p.finishExit(message{
 			Type: "exit", Code: exit.Code, Reason: reason,

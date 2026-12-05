@@ -5,10 +5,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"slices"
 
-	"log/slog"
+	logutil "github.com/jay-waves/sshore/internal/log"
 )
 
 func requestShellRetention(c io.ReadWriter, request message) error {
@@ -75,11 +76,11 @@ func (s *shellTask) reportScopeEnd(level slog.Level, reason string, stopping boo
 	if stopping {
 		outcome = "Stopping unpinned shell."
 	}
-	taskLog(s.registry.log, s.Instance.String()).Log(context.Background(), level, fmt.Sprintf("%s. %s", reason, outcome))
+	logutil.WithID(s.registry.log, s.Instance.String()).Log(context.Background(), level, fmt.Sprintf("%s. %s", reason, outcome))
 }
 
 func (s *shellTask) reportReapFailure(err error) {
-	taskLog(s.registry.log, s.Instance.String()).Error(fmt.Sprintf("Could not stop unpinned shell: %s", cleanText(err.Error())))
+	logutil.WithID(s.registry.log, s.Instance.String()).Error(fmt.Sprintf("Could not stop unpinned shell: %s", cleanText(err.Error())))
 }
 
 func (s *shellTask) retainedChildren() []retainedShell {

@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	logutil "github.com/jay-waves/sshore/internal/log"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/term"
 	"github.com/jay-waves/sshore/internal/termui"
@@ -52,7 +53,7 @@ func ignoredSSHForwarding(host string) string {
 func logSSHWarning(out io.Writer, warning string) {
 	warning = cleanText(warning)
 	if file, ok := out.(*os.File); ok {
-		consoleLog(file).Warn(fmt.Sprintf("WARNING: %s", warning))
+		logutil.New(file).Warn(fmt.Sprintf("WARNING: %s", warning))
 		return
 	}
 	fmt.Fprintf(out, "[sshore] WARNING: %s\n", warning)

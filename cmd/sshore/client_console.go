@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
+	logutil "github.com/jay-waves/sshore/internal/log"
 	"github.com/jay-waves/sshore/internal/shell"
 	"github.com/jay-waves/sshore/internal/term"
 	"github.com/jay-waves/sshore/internal/termui"
@@ -333,7 +334,7 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 	}
 	color := termui.ColorEnabled(os.Stdout)
 	if summary := formatSessionEnd(ended, current, "local console"); summary != "" {
-		log := consoleLogTo(sessionNoticeOutput{terminalOutput}, color)
+		log := logutil.New(sessionNoticeOutput{terminalOutput})
 		for _, line := range strings.Split(summary, "\n") {
 			log.Info(line)
 		}

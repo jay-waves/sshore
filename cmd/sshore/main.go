@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 
+	logutil "github.com/jay-waves/sshore/internal/log"
 	"github.com/jay-waves/sshore/internal/sys"
 )
 
@@ -19,11 +20,11 @@ func main() {
 	}
 	if err != nil {
 		for line := range strings.SplitSeq(err.Error(), "\n") {
-			consoleLog(os.Stderr).Error(cleanText(line))
+			logutil.New(os.Stderr).Error(cleanText(line))
 		}
 		if _, ok := errors.AsType[*usageError](err); ok {
 			code = 2
-			consoleLog(os.Stderr).Info("Try 'sshore --help'.")
+			logutil.New(os.Stderr).Info("Try 'sshore --help'.")
 		} else if code == 0 {
 			code = 1
 		}

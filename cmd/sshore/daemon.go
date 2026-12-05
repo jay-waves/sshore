@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	logutil "github.com/jay-waves/sshore/internal/log"
 	"github.com/jay-waves/sshore/internal/sys"
 	"golang.org/x/term"
 )
@@ -259,7 +260,7 @@ func runDaemon() (result error) {
 		return err
 	}
 	defer log.Close()
-	logger := newLogger(log)
+	logger := logutil.New(log)
 	tasks := &daemonTasks{log: logger, cgroup: group, cgroupErr: cgroupErr}
 	activity := &daemonActivity{tasks: tasks, record: record}
 	if err = writeStateJSON(path, record); err != nil {
@@ -280,7 +281,7 @@ func runDaemon() (result error) {
 		os.Stdin.Close()
 		os.Stdout.Close()
 	} else {
-		consoleLog(os.Stderr).Info("Daemon running.")
+		logutil.New(os.Stderr).Info("Daemon running.")
 	}
 	logger.Info("Daemon running.", "pid", record.ManagerPID)
 	defer func() {

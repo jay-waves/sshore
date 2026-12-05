@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"regexp"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	logutil "github.com/jay-waves/sshore/internal/log"
 	"github.com/jay-waves/sshore/internal/term"
 )
 
@@ -168,5 +170,14 @@ func TestDaemonRequestedDetachDoesNotPinOrReserveAgain(t *testing.T) {
 	session.detachSent()
 	if session.pending.received("session_targets", "lookup") || session.advance(daemonRequestedDetach) != waitForDetachEvent {
 		t.Fatal("late lookup or repeated detach reopened the transition")
+	}
+}
+
+func TestSessionNoticePreservesRawTerminalNewlines(t *testing.T) {
+	var output bytes.Buffer
+	logutil.New(sessionNoticeOutput{&output}).Info("Exited (code 130)\nNow in: calling terminal")
+	pattern := regexp.MustCompile(`^\r\n\[[^]]+\] \[INFO\] "Exited \(code 130\)\\nNow in: calling terminal"\r\n$`)
+	if !pattern.MatchString(output.String()) {
+		t.Fatalf("unexpected session notice %q", output.String())
 	}
 }

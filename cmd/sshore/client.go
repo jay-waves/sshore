@@ -17,13 +17,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	xterm "golang.org/x/term"
-
+	logutil "github.com/jay-waves/sshore/internal/log"
 	"github.com/jay-waves/sshore/internal/shell"
 	transportio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/term"
 	"github.com/jay-waves/sshore/internal/termui"
 	bolt "go.etcd.io/bbolt"
+	xterm "golang.org/x/term"
 )
 
 // An interrupt cancels setup, but becomes terminal input after attachment.
@@ -189,9 +189,9 @@ func establishAttachment(control attachmentControl, request message, o *options,
 	}
 	o.fromTree = ""
 	if warn, err := observeIdentityRoute(m.MachineID, o.host, o.ssh); err != nil {
-		consoleLog(os.Stderr).Warn(fmt.Sprintf("Identity tracking failed: %s", cleanText(err.Error())))
+		logutil.New(os.Stderr).Warn(fmt.Sprintf("Identity tracking failed: %s", cleanText(err.Error())))
 	} else if warn {
-		consoleLog(os.Stderr).Warn("Same identity through a new entry point; if this is a clone, reset that host's sshore state.")
+		logutil.New(os.Stderr).Warn("Same identity through a new entry point; if this is a clone, reset that host's sshore state.")
 	}
 	o.instance = m.Instance
 	return m, 0, nil
@@ -211,7 +211,7 @@ func recordClientAttachment(o options, m message) *participatingShell {
 		}
 		return rememberRemoteAttachment(tx, o, *participation)
 	}); err != nil {
-		consoleLog(os.Stderr).Warn(fmt.Sprintf("Could not save shell history: %s", cleanText(err.Error())))
+		logutil.New(os.Stderr).Warn(fmt.Sprintf("Could not save shell history: %s", cleanText(err.Error())))
 		return nil
 	}
 	return participation
@@ -331,7 +331,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 				if err := updateHistory(func(tx *bolt.Tx) error {
 					return setParticipationState(tx, *participation)
 				}); err != nil {
-					consoleLog(os.Stderr).Warn(fmt.Sprintf("Could not update shell history: %s", cleanText(err.Error())))
+					logutil.New(os.Stderr).Warn(fmt.Sprintf("Could not update shell history: %s", cleanText(err.Error())))
 				}
 			}
 		}()
@@ -362,7 +362,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		if err := updateHistory(func(tx *bolt.Tx) error {
 			return setParticipationState(tx, *participation)
 		}); err != nil {
-			consoleLog(os.Stderr).Warn(fmt.Sprintf("Could not save detach history: %s", cleanText(err.Error())))
+			logutil.New(os.Stderr).Warn(fmt.Sprintf("Could not save detach history: %s", cleanText(err.Error())))
 		}
 	}
 	restore, err := term.RawConsole()
@@ -1034,7 +1034,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 							return
 						}
 						if exitErr := rememberShellExit(o); exitErr != nil {
-							consoleLog(os.Stderr).Warn(fmt.Sprintf("Could not record shell exit: %s", cleanText(exitErr.Error())))
+							logutil.New(os.Stderr).Warn(fmt.Sprintf("Could not record shell exit: %s", cleanText(exitErr.Error())))
 						}
 					}
 					return e.m.Code, nil
@@ -1071,7 +1071,7 @@ func sessionNotice(level termui.Color, title, detail string) {
 	if detail != "" {
 		title += "\n  " + detail
 	}
-	log := consoleLogTo(sessionNoticeOutput{os.Stderr}, termui.ColorEnabled(os.Stderr))
+	log := logutil.New(sessionNoticeOutput{os.Stderr})
 	for _, line := range strings.Split(title, "\n") {
 		if level == termui.Warning {
 			log.Warn(line)
@@ -1125,4 +1125,15 @@ func reconnectCommand(o options) string {
 		args[i] = quote(args[i])
 	}
 	return strings.Join(args, " ")
+}
+
+// Session notices can be written while a terminal is in raw mode.
+type sessionNoticeOutput struct{ out io.Writer }
+
+func (w sessionNoticeOutput) Write(p []byte) (int, error) {
+	_, err := io.WriteString(w.out, "\r\n"+strings.ReplaceAll(string(p), "\n", "\r\n"))
+	if err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }

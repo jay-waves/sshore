@@ -15,6 +15,7 @@ import (
 
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
+	logutil "github.com/jay-waves/sshore/internal/log"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
@@ -264,7 +265,7 @@ func executeCopy(ctx context.Context, client *copyfs.Client, o copyOptions) erro
 		} else {
 			source = o.host + ":" + source
 		}
-		consoleLog(os.Stderr).Info(fmt.Sprintf("Copied %s -> %s", cleanText(source), cleanText(target)))
+		logutil.New(os.Stderr).Info(fmt.Sprintf("Copied %s -> %s", cleanText(source), cleanText(target)))
 		return nil
 	})
 	if err != nil {

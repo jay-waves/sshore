@@ -13,6 +13,7 @@ import (
 
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
+	logutil "github.com/jay-waves/sshore/internal/log"
 	"github.com/jay-waves/sshore/internal/termui"
 )
 
@@ -104,7 +105,7 @@ func executeRecursiveCopy(ctx context.Context, client *copyfs.Client, o copyOpti
 	err = termui.RunProgress(os.Stderr, "Copy to "+cleanText(o.target.path), -1, func(progress *atomic.Int64) error {
 		return copier.run(ctx, entries, progress)
 	})
-	consoleLog(os.Stderr).Info(fmt.Sprintf("Copied %d entries to %s, skipped %d matching files", copier.copied, cleanText(o.target.path), copier.skipped))
+	logutil.New(os.Stderr).Info(fmt.Sprintf("Copied %d entries to %s, skipped %d matching files", copier.copied, cleanText(o.target.path), copier.skipped))
 	return err
 }
 

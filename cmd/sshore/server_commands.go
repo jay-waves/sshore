@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	logutil "github.com/jay-waves/sshore/internal/log"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/ports"
 	"github.com/jay-waves/sshore/internal/release"
@@ -126,7 +127,7 @@ func (e deploymentEndpoint) openService(ctx context.Context, client *sshio.Clien
 	progress := release.AssetProgress{
 		Start: func(name string) {
 			if progressOut != nil {
-				consoleLog(progressOut).Info(fmt.Sprintf("Downloading %s", name))
+				logutil.New(progressOut).Info(fmt.Sprintf("Downloading %s", name))
 			}
 		},
 		Transfer: func(name string, size int64, source io.Reader, read func(io.Reader) error) error {

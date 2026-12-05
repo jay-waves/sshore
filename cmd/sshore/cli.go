@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	logutil "github.com/jay-waves/sshore/internal/log"
 	"github.com/jay-waves/sshore/internal/ports"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
@@ -667,7 +668,7 @@ func readForwardPort(input *termui.Input, rule ports.Rule) (int, error) {
 		if err == nil {
 			return port, nil
 		}
-		consoleLog(os.Stdout).Warn(cleanText(err.Error()))
+		logutil.New(os.Stdout).Warn(cleanText(err.Error()))
 	}
 }
 
