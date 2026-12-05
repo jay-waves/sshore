@@ -120,7 +120,9 @@ func (c *connectionConfig) validate() error {
 	case "inet6":
 		c.network = "tcp6"
 	}
-	for _, key := range []string{"proxycommand", "knownhostscommand", "revokedhostkeys"} {
+	// "none" disables the hook or provider. Any other value stops the connection,
+	// including an agent socket path or SSH_AUTH_SOCK.
+	for _, key := range []string{"proxycommand", "knownhostscommand", "revokedhostkeys", "identityagent", "pkcs11provider"} {
 		if v := c.get(key); v != "" && v != "none" {
 			return c.unsupported(key)
 		}

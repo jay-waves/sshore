@@ -27,13 +27,17 @@ import (
 )
 
 func TestSSHHostCertificateTrust(t *testing.T) {
-	authority, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ca, err := ssh.NewSignerFromKey(authority)
-	if err != nil {
-		t.Fatal(err)
+	authorities := make(map[int]ssh.Signer, 2)
+	for _, bits := range []int{2048, 3072} {
+		key, err := rsa.GenerateKey(rand.Reader, bits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer, err := ssh.NewSignerFromKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		authorities[bits] = signer
 	}
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -45,17 +49,21 @@ func TestSSHHostCertificateTrust(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, signature, policy string
+		bits                    int
 		accept                  bool
 	}{
-		{"an RSA authority vouches for an Ed25519 host", ssh.KeyAlgoRSASHA256, "", true},
-		{"the CA signature follows its own configured policy", ssh.KeyAlgoRSASHA256, "CASignatureAlgorithms=rsa-sha2-512", false},
-		{"the minimum RSA size also applies to the authority", ssh.KeyAlgoRSASHA256, "RequiredRSASize=3072", false},
-		{"the default CA policy rejects obsolete signatures", ssh.KeyAlgoRSA, "", false},
+		{"an RSA authority vouches for an Ed25519 host", ssh.KeyAlgoRSASHA256, "", 3072, true},
+		{"the CA signature follows its own configured policy", ssh.KeyAlgoRSASHA256, "CASignatureAlgorithms=rsa-sha2-512", 3072, false},
+		{"the default RSA floor rejects a shorter authority", ssh.KeyAlgoRSASHA256, "", 2048, false},
+		{"an explicit RequiredRSASize keeps a shorter authority", ssh.KeyAlgoRSASHA256, "RequiredRSASize=2048", 2048, true},
+		{"the minimum RSA size also applies to the authority", ssh.KeyAlgoRSASHA256, "RequiredRSASize=4096", 3072, false},
+		{"the default CA policy rejects obsolete signatures", ssh.KeyAlgoRSA, "", 3072, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.signature == ssh.KeyAlgoRSA && fips140.Enabled() {
 				t.Skip("FIPS mode cannot create the obsolete test signature")
 			}
+			ca := authorities[tc.bits]
 			sign, err := ssh.NewSignerWithAlgorithms(ca.(ssh.AlgorithmSigner), []string{tc.signature})
 			if err != nil {
 				t.Fatal(err)
@@ -172,7 +180,8 @@ func TestSSHPublicKeyAuthentication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	// 3072 matches the unset RequiredRSASize floor.
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 3072)
 	if err != nil {
 		t.Fatal(err)
 	}

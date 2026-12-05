@@ -294,7 +294,8 @@ func constrainIdentitySigners(signers []cryptossh.Signer, configured []string, s
 func (c *connectionConfig) minimumRSASize() (int, error) {
 	value := c.get("requiredrsasize")
 	if value == "" {
-		return 1024, nil
+		// Current OpenSSH floor. An explicit RequiredRSASize may be lower, down to 1024.
+		return 3072, nil
 	}
 	minimum, err := strconv.Atoi(value)
 	if err != nil || minimum < 1024 {
