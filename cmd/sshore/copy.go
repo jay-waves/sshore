@@ -264,7 +264,7 @@ func executeCopy(ctx context.Context, client *copyfs.Client, o copyOptions) erro
 		} else {
 			source = o.host + ":" + source
 		}
-		consoleLog(os.Stderr).Info().Msgf("Copied %s -> %s", cleanText(source), cleanText(target))
+		consoleLog(os.Stderr).Info(fmt.Sprintf("Copied %s -> %s", cleanText(source), cleanText(target)))
 		return nil
 	})
 	if err != nil {

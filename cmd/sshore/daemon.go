@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/sys"
-	"github.com/rs/zerolog"
 	"golang.org/x/term"
 )
 
@@ -260,8 +259,8 @@ func runDaemon() (result error) {
 		return err
 	}
 	defer log.Close()
-	logger := zerolog.New(log).With().Timestamp().Logger()
-	tasks := &daemonTasks{log: &logger, cgroup: group, cgroupErr: cgroupErr}
+	logger := newLogger(log)
+	tasks := &daemonTasks{log: logger, cgroup: group, cgroupErr: cgroupErr}
 	activity := &daemonActivity{tasks: tasks, record: record}
 	if err = writeStateJSON(path, record); err != nil {
 		return err
@@ -281,14 +280,14 @@ func runDaemon() (result error) {
 		os.Stdin.Close()
 		os.Stdout.Close()
 	} else {
-		consoleLog(os.Stderr).Info().Msg("Daemon running.")
+		consoleLog(os.Stderr).Info("Daemon running.")
 	}
-	logger.Info().Int("pid", record.ManagerPID).Msg("Daemon running.")
+	logger.Info("Daemon running.", "pid", record.ManagerPID)
 	defer func() {
 		if result != nil {
-			logger.Error().Err(result).Msg("Daemon stopped.")
+			logger.Error("Daemon stopped.", "error", result)
 		} else {
-			logger.Info().Msg("Daemon stopped.")
+			logger.Info("Daemon stopped.")
 		}
 	}()
 	go func() {
@@ -337,7 +336,7 @@ func serveDaemon(listener net.Listener, record daemonRecord, activity *daemonAct
 				return
 			case received := <-signals:
 				if err := activity.tasks.stopTasks(nil); err != nil {
-					activity.tasks.log.Error().Msgf("Could not stop daemon after %s: %s", received, cleanText(err.Error()))
+					activity.tasks.log.Error(fmt.Sprintf("Could not stop daemon after %s: %s", received, cleanText(err.Error())))
 					continue
 				}
 				stop(false)

@@ -10,7 +10,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -1085,20 +1084,31 @@ exit 23`
 		assertEvent := func(log string, fields map[string]string) {
 			t.Helper()
 			for line := range strings.SplitSeq(strings.TrimSpace(log), "\n") {
-				var event map[string]any
-				if err := jsonv2.Unmarshal([]byte(line), &event); err != nil {
-					t.Fatalf("invalid JSON log entry: %v", err)
+				parts := strings.SplitN(line, "] ", 3)
+				if len(parts) != 3 || !strings.HasPrefix(parts[0], "[") || !strings.HasPrefix(parts[1], "[") {
+					t.Fatalf("invalid log entry: %s", line)
 				}
-				stamp, _ := event["t"].(string)
+				stamp := strings.TrimPrefix(parts[0], "[")
 				if _, err := time.Parse(time.RFC3339, stamp); err != nil || !strings.HasSuffix(stamp, "Z") {
 					t.Fatalf("expected a readable UTC timestamp: %s", line)
 				}
-				if event["l"] == nil || event["kind"] != nil {
-					t.Fatalf("expected a level and no redundant kind: %s", line)
+				message := fields["m"]
+				if !strings.HasPrefix(parts[2], message) || (len(parts[2]) > len(message) && parts[2][len(message)] != ' ') {
+					continue
 				}
 				matches := true
 				for key, value := range fields {
-					if event[key] != value {
+					if key == "m" {
+						continue
+					}
+					if key == "l" {
+						matches = matches && strings.EqualFold(strings.TrimPrefix(parts[1], "["), value)
+						continue
+					}
+					if strings.Contains(value, " ") {
+						value = strconv.Quote(value)
+					}
+					if !strings.Contains(" "+parts[2]+" ", " "+key+"="+value+" ") {
 						matches = false
 						break
 					}
@@ -1117,7 +1127,7 @@ exit 23`
 			}
 			return string(data)
 		}
-		audit := readLog("client.jsonl")
+		audit := readLog("client.log")
 		assertEvent(audit, map[string]string{"m": "task_created", "cmd": "shell"})
 		for _, decision := range []string{"not granted", "granted"} {
 			assertEvent(audit, map[string]string{"m": "approval", "op": "mount", "decision": decision})
@@ -1126,9 +1136,9 @@ exit 23`
 			t.Fatal("audit log recorded the approved mount path")
 		}
 		for _, kind := range []string{"mount", "forward"} {
-			assertEvent(readLog("daemon.jsonl"), map[string]string{"m": kind + " started"})
+			assertEvent(readLog("daemon.log"), map[string]string{"m": kind + " started"})
 		}
-		remoteLog := run(t, ctx, "go", host, "--", "sh", "-c", `cat "$HOME"/.sshore/logs/daemon-*-0.0.0.jsonl`)
+		remoteLog := run(t, ctx, "go", host, "--", "sh", "-c", `cat "$HOME"/.sshore/logs/daemon-*-0.0.0.log`)
 		assertEvent(remoteLog, map[string]string{"m": "shell attached"})
 
 		// End the requesting shell as well as its frontend before exercising fresh I/O.
@@ -1170,8 +1180,8 @@ exit 23`
 		requireFile(t, filepath.Join(point, "after-exit"), "independent")
 		// A new SSH login can use the mounted directory after the approving session has gone.
 		local(t, ctx, "go", point+":", "--", "sh", "-c", `test "$PWD" = "$HOME/approval-lifecycle" && test -f after-exit`)
-		clientLog := filepath.Join(logDir, "client.jsonl")
-		padding := "{\"t\":\"1970-01-01T00:00:00Z\",\"l\":\"info\",\"m\":\"rotation fixture\"}\n"
+		clientLog := filepath.Join(logDir, "client.log")
+		padding := "[1970-01-01T00:00:00Z] [INFO] rotation fixture\n"
 		file, err := os.OpenFile(clientLog, os.O_APPEND|os.O_WRONLY, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -1181,7 +1191,7 @@ exit 23`
 			t.Fatal(err)
 		}
 		local(t, ctx, "cp", ":"+filepath.Join(point, "after-exit"), ":"+filepath.Join(t.TempDir(), "copy"))
-		log := readLog("client.jsonl")
+		log := readLog("client.log")
 		assertEvent(log, map[string]string{"m": "files_copied", "cmd": "copy"})
 		if lines := strings.Count(strings.TrimSpace(log), "\n") + 1; lines != 1 {
 			t.Fatalf("successful copy wrote %d audit records after rotation: %s", lines, log)
@@ -1192,15 +1202,12 @@ exit 23`
 		if out, err := failedCopy.CombinedOutput(); err == nil {
 			t.Fatalf("copy of a missing file succeeded: %s", out)
 		}
-		failedLog := strings.TrimPrefix(readLog("client.jsonl"), log)
+		failedLog := strings.TrimPrefix(readLog("client.log"), log)
 		assertEvent(failedLog, map[string]string{"m": "command_failed", "cmd": "copy", "l": "error"})
-		var failure struct {
-			Exit int `json:"exit"`
+		if !strings.Contains(failedLog, " exit=") || strings.Contains(failedLog, " exit=0\n") {
+			t.Fatalf("expected a failed copy event with a nonzero exit status: %s", failedLog)
 		}
-		if err := jsonv2.Unmarshal([]byte(failedLog), &failure); err != nil || failure.Exit == 0 {
-			t.Fatalf("expected one failed copy event with a nonzero exit status: %s (%v)", failedLog, err)
-		}
-		backups, err := filepath.Glob(filepath.Join(logDir, "client-*.jsonl"))
+		backups, err := filepath.Glob(filepath.Join(logDir, "client-*.log"))
 		if err != nil || len(backups) != 1 {
 			t.Fatalf("expected one rotated client log, got %v (%v)", backups, err)
 		}

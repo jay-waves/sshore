@@ -1,14 +1,15 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/user"
 	"path/filepath"
 	"sync"
 
 	"github.com/jay-waves/sshore/internal/sys"
-	"github.com/rs/zerolog"
 	"gopkg.in/natefinch/lumberjack.v2"
 )
 
@@ -35,9 +36,9 @@ func openDaemonLog() (*lumberjack.Logger, error) {
 	if err != nil {
 		return nil, err
 	}
-	name := "daemon.jsonl"
+	name := "daemon.log"
 	if _, id := deploymentCoordinates(); id != "" {
-		name = fmt.Sprintf("daemon-%s-%s.jsonl", id, version)
+		name = fmt.Sprintf("daemon-%s-%s.log", id, version)
 	}
 	return openAccountLog(filepath.Join(dir, name))
 }
@@ -48,11 +49,11 @@ var clientLog = sync.OnceValues(func() (*lumberjack.Logger, error) {
 	if err != nil {
 		return nil, err
 	}
-	return openAccountLog(filepath.Join(dir, "client.jsonl"))
+	return openAccountLog(filepath.Join(dir, "client.log"))
 })
 
 // Close the file before releasing the lock so the next writer rechecks its size.
-func auditClient(level zerolog.Level, event string, fields map[string]any) {
+func auditClient(level slog.Level, event string, fields map[string]any) {
 	log, err := clientLog()
 	if err != nil {
 		return
@@ -63,12 +64,16 @@ func auditClient(level zerolog.Level, event string, fields map[string]any) {
 	}
 	defer lock.Close()
 	defer log.Close()
-	logger := zerolog.New(log).With().Timestamp().Logger()
-	logger.WithLevel(level).Fields(fields).Msg(event)
+	logger := newLogger(log)
+	args := make([]any, 0, len(fields)*2)
+	for key, value := range fields {
+		args = append(args, key, value)
+	}
+	logger.Log(context.Background(), level, event, args...)
 }
 
 func auditAction(event, command string) {
-	auditClient(zerolog.InfoLevel, event, map[string]any{"cmd": command, "pid": os.Getpid()})
+	auditClient(slog.LevelInfo, event, map[string]any{"cmd": command, "pid": os.Getpid()})
 }
 
 func auditCommand(parsed cliArguments, run func() (int, error)) (int, error) {
@@ -110,6 +115,6 @@ func auditCommand(parsed cliArguments, run func() (int, error)) (int, error) {
 	if loggedCode == 0 {
 		loggedCode = 1
 	}
-	auditClient(zerolog.ErrorLevel, "command_failed", map[string]any{"cmd": command, "pid": os.Getpid(), "exit": loggedCode})
+	auditClient(slog.LevelError, "command_failed", map[string]any{"cmd": command, "pid": os.Getpid(), "exit": loggedCode})
 	return code, err
 }

@@ -331,7 +331,7 @@ func runClient(o options) (int, error) {
 			approval.request.succeeded = err == nil
 			if err != nil {
 				for line := range strings.SplitSeq(err.Error(), "\n") {
-					consoleLog(os.Stderr).Warn().Msg(cleanText(line))
+					consoleLog(os.Stderr).Warn(cleanText(line))
 				}
 			}
 			returning = true
@@ -392,7 +392,7 @@ func runClient(o options) (int, error) {
 				returnEnd = nil
 			}
 			problem := fmt.Sprintf("Could not return to %s: %s", cleanText(o.session), cleanText(err.Error()))
-			consoleLog(os.Stderr).Warn().Msg(problem)
+			consoleLog(os.Stderr).Warn(problem)
 			if len(parents) == 0 && o.local {
 				menu = &o
 			}
@@ -411,7 +411,7 @@ func runClient(o options) (int, error) {
 			if err != nil {
 				reason = " " + cleanText(err.Error())
 			}
-			consoleLog(os.Stderr).Warn().Msgf("Target unavailable; restoring %s.%s", cleanText(target.session), reason)
+			consoleLog(os.Stderr).Warn(fmt.Sprintf("Target unavailable; restoring %s.%s", cleanText(target.session), reason))
 		case len(parents) == 0:
 			if err != nil && menu == nil {
 				return code, err
@@ -444,7 +444,7 @@ func runClient(o options) (int, error) {
 				returnEnd, returnSource = &ended, current
 			}
 			if err != nil && !returning {
-				consoleLog(os.Stderr).Warn().Msg(cleanText(err.Error()))
+				consoleLog(os.Stderr).Warn(cleanText(err.Error()))
 			}
 		}
 		returning = true

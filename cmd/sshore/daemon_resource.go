@@ -20,7 +20,7 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 	enc := jsontext.NewEncoder(c)
 	defer func() {
 		if result != nil {
-			taskLog(tasks.log, request.Resource.UID.String()).Error().Err(result).Msgf("%s request failed", request.Resource.kind())
+			taskLog(tasks.log, request.Resource.UID.String()).Error(fmt.Sprintf("%s request failed", request.Resource.kind()), "error", result)
 			_ = json.MarshalEncode(enc, resourceStartup{Error: result.Error()})
 		}
 	}()
@@ -104,7 +104,7 @@ func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, enc *json
 	task.mu.Unlock()
 	task.stopMu.Unlock()
 
-	taskLog(s.log, record.UID.String()).Info().Msgf("%s started", record.Kind)
+	taskLog(s.log, record.UID.String()).Info(fmt.Sprintf("%s started", record.Kind))
 	// The daemon owns the committed task even if the initiator loses its reply.
 	_ = json.MarshalEncode(enc, resourceCommitReply{Started: true})
 	_ = c.Close()

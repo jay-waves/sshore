@@ -8,8 +8,8 @@ import (
 
 func TestConsoleLogUsesCompactText(t *testing.T) {
 	var output bytes.Buffer
-	consoleLog(&output).Info().Msg("Detached")
-	pattern := regexp.MustCompile(`^[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} INF Detached\n$`)
+	consoleLog(&output).Info("Detached")
+	pattern := regexp.MustCompile(`^\[[^]]+\] \[INFO\] Detached\n$`)
 	if !pattern.MatchString(output.String()) {
 		t.Fatalf("unexpected console output %q", output.String())
 	}
@@ -17,8 +17,8 @@ func TestConsoleLogUsesCompactText(t *testing.T) {
 
 func TestSessionNoticePreservesRawTerminalNewlines(t *testing.T) {
 	var output bytes.Buffer
-	consoleLogTo(sessionNoticeOutput{&output}, false).Info().Msg("Exited (code 130)\nNow in: calling terminal")
-	pattern := regexp.MustCompile(`^\r\n[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} INF Exited \(code 130\)\r\nNow in: calling terminal\r\n$`)
+	consoleLogTo(sessionNoticeOutput{&output}, false).Info("Exited (code 130)\nNow in: calling terminal")
+	pattern := regexp.MustCompile(`^\r\n\[[^]]+\] \[INFO\] "Exited \(code 130\)\\nNow in: calling terminal"\r\n$`)
 	if !pattern.MatchString(output.String()) {
 		t.Fatalf("unexpected session notice %q", output.String())
 	}

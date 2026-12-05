@@ -189,9 +189,9 @@ func establishAttachment(control attachmentControl, request message, o *options,
 	}
 	o.fromTree = ""
 	if warn, err := observeIdentityRoute(m.MachineID, o.host, o.ssh); err != nil {
-		consoleLog(os.Stderr).Warn().Msgf("Identity tracking failed: %s", cleanText(err.Error()))
+		consoleLog(os.Stderr).Warn(fmt.Sprintf("Identity tracking failed: %s", cleanText(err.Error())))
 	} else if warn {
-		consoleLog(os.Stderr).Warn().Msg("Same identity through a new entry point; if this is a clone, reset that host's sshore state.")
+		consoleLog(os.Stderr).Warn("Same identity through a new entry point; if this is a clone, reset that host's sshore state.")
 	}
 	o.instance = m.Instance
 	return m, 0, nil
@@ -211,7 +211,7 @@ func recordClientAttachment(o options, m message) *participatingShell {
 		}
 		return rememberRemoteAttachment(tx, o, *participation)
 	}); err != nil {
-		consoleLog(os.Stderr).Warn().Msgf("Could not save shell history: %s", cleanText(err.Error()))
+		consoleLog(os.Stderr).Warn(fmt.Sprintf("Could not save shell history: %s", cleanText(err.Error())))
 		return nil
 	}
 	return participation
@@ -331,7 +331,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 				if err := updateHistory(func(tx *bolt.Tx) error {
 					return setParticipationState(tx, *participation)
 				}); err != nil {
-					consoleLog(os.Stderr).Warn().Msgf("Could not update shell history: %s", cleanText(err.Error()))
+					consoleLog(os.Stderr).Warn(fmt.Sprintf("Could not update shell history: %s", cleanText(err.Error())))
 				}
 			}
 		}()
@@ -362,7 +362,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		if err := updateHistory(func(tx *bolt.Tx) error {
 			return setParticipationState(tx, *participation)
 		}); err != nil {
-			consoleLog(os.Stderr).Warn().Msgf("Could not save detach history: %s", cleanText(err.Error()))
+			consoleLog(os.Stderr).Warn(fmt.Sprintf("Could not save detach history: %s", cleanText(err.Error())))
 		}
 	}
 	restore, err := term.RawConsole()
@@ -1034,7 +1034,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 							return
 						}
 						if exitErr := rememberShellExit(o); exitErr != nil {
-							consoleLog(os.Stderr).Warn().Msgf("Could not record shell exit: %s", cleanText(exitErr.Error()))
+							consoleLog(os.Stderr).Warn(fmt.Sprintf("Could not record shell exit: %s", cleanText(exitErr.Error())))
 						}
 					}
 					return e.m.Code, nil
@@ -1073,9 +1073,9 @@ func sessionNotice(level termui.Color, title, detail string) {
 	}
 	log := consoleLogTo(sessionNoticeOutput{os.Stderr}, termui.ColorEnabled(os.Stderr))
 	if level == termui.Warning {
-		log.Warn().Msg(title)
+		log.Warn(title)
 	} else {
-		log.Info().Msg(title)
+		log.Info(title)
 	}
 }
 

@@ -88,7 +88,7 @@ func runTaskStops(parsed cliArguments) (int, error) {
 			fmt.Fprintf(os.Stdout, "Ended shell %s\n", single.Name)
 		}
 		if err := rememberShellExit(selected[i]); err != nil {
-			consoleLog(os.Stderr).Warn().Msgf("Could not record shell exit: %s", cleanText(err.Error()))
+			consoleLog(os.Stderr).Warn(fmt.Sprintf("Could not record shell exit: %s", cleanText(err.Error())))
 		}
 	}
 	if len(failures) != 0 {

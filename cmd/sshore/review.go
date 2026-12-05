@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/rs/zerolog"
+	"log/slog"
 	"os"
 	"os/signal"
 	"strings"
@@ -97,7 +97,7 @@ func reviewLocalOperations(ctx context.Context, request requestRecord) error {
 			if err == nil {
 				decision = "granted"
 			}
-			auditClient(zerolog.InfoLevel, "approval", map[string]any{
+			auditClient(slog.LevelInfo, "approval", map[string]any{
 				"op": request.Operations[0].Kind, "decision": decision,
 				"id": request.Connection.Instance.String(),
 			})

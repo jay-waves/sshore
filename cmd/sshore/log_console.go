@@ -2,40 +2,23 @@ package main
 
 import (
 	"io"
-	"os"
+	"log/slog"
 	"strings"
-	"time"
 
-	"github.com/jay-waves/sshore/internal/termui"
-	"github.com/rs/zerolog"
+	internalLog "github.com/jay-waves/sshore/internal/log"
 )
 
-func init() {
-	zerolog.TimestampFieldName = "t"
-	zerolog.LevelFieldName = "l"
-	zerolog.MessageFieldName = "m"
-	zerolog.TimeFieldFormat = time.RFC3339
-	zerolog.TimestampFunc = func() time.Time { return time.Now().UTC() }
-}
+func newLogger(out io.Writer) *slog.Logger { return internalLog.New(out) }
 
-func consoleLog(out io.Writer) *zerolog.Logger {
-	file, terminal := out.(*os.File)
-	return consoleLogTo(out, terminal && termui.ColorEnabled(file))
-}
+func consoleLog(out io.Writer) *slog.Logger { return newLogger(out) }
 
-func consoleLogTo(out io.Writer, color bool) *zerolog.Logger {
-	logger := zerolog.New(zerolog.ConsoleWriter{
-		Out: out, NoColor: !color, TimeFormat: "01-02 15:04",
-	}).With().Timestamp().Logger()
-	return &logger
-}
+func consoleLogTo(out io.Writer, _ bool) *slog.Logger { return newLogger(out) }
 
-func taskLog(log *zerolog.Logger, id string) *zerolog.Logger {
+func taskLog(log *slog.Logger, id string) *slog.Logger {
 	if log == nil {
-		return new(zerolog.Logger)
+		return newLogger(io.Discard)
 	}
-	task := log.With().Str("id", id).Logger()
-	return &task
+	return log.With("id", id)
 }
 
 // Session notices can be written while a terminal is in raw mode.

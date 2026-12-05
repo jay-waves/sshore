@@ -6,7 +6,7 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
-	"github.com/rs/zerolog"
+	"log/slog"
 	"io"
 	"os"
 	"sync"
@@ -126,7 +126,7 @@ func (e deploymentEndpoint) openService(ctx context.Context, client *sshio.Clien
 	progress := release.AssetProgress{
 		Start: func(name string) {
 			if progressOut != nil {
-				consoleLog(progressOut).Info().Msgf("Downloading %s", name)
+				consoleLog(progressOut).Info(fmt.Sprintf("Downloading %s", name))
 			}
 		},
 		Transfer: func(name string, size int64, source io.Reader, read func(io.Reader) error) error {
@@ -155,7 +155,7 @@ func (e deploymentEndpoint) openService(ctx context.Context, client *sshio.Clien
 		return nil, launchErr
 	}
 	if uploaded {
-		auditClient(zerolog.InfoLevel, "remote_service_deployed", map[string]any{"version": version})
+		auditClient(slog.LevelInfo, "remote_service_deployed", map[string]any{"version": version})
 	}
 	if install {
 		if err := e.remember(resolved, id, review); err != nil {

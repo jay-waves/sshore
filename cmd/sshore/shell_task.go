@@ -112,7 +112,7 @@ func (s *shellTask) reportTerminalExit(active *tmux.Attachment, exit tmux.Exit) 
 			reason = exit.Err.Error()
 		}
 	}
-	taskLog(s.registry.log, s.Instance.String()).Info().Msgf("Shell exited (code %d): %s", exit.Code, cleanText(reason))
+	taskLog(s.registry.log, s.Instance.String()).Info(fmt.Sprintf("Shell exited (code %d): %s", exit.Code, cleanText(reason)))
 	if p := s.frontend(active); p != nil {
 		p.finishExit(message{
 			Type: "exit", Code: exit.Code, Reason: reason,

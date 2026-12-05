@@ -61,7 +61,7 @@ func selectApprovedFiles(input reviewPromptReader, r requestRecord) ([]fileCopy,
 				prompt = "Local directory to upload: "
 				hint = cmp.Or(hint, r.Directory)
 			} else {
-				consoleLog(os.Stdout).Info().Msgf("Upload → %s", cleanText(op.Path))
+				consoleLog(os.Stdout).Info(fmt.Sprintf("Upload → %s", cleanText(op.Path)))
 			}
 			_, err = readReviewPath(input, prompt, hint, false, func(selected string) (string, error) {
 				name, openErr := filepath.Abs(selected)
@@ -79,7 +79,7 @@ func selectApprovedFiles(input reviewPromptReader, r requestRecord) ([]fileCopy,
 			if op.Recursive {
 				prompt = "Save directory as: "
 			} else {
-				consoleLog(os.Stdout).Info().Msgf("Download %s · %s", cleanText(op.Path), termui.FormatBytes(op.Size))
+				consoleLog(os.Stdout).Info(fmt.Sprintf("Download %s · %s", cleanText(op.Path), termui.FormatBytes(op.Size)))
 			}
 			name, selectErr := readApprovalPath(input, prompt, cmp.Or(hint, filepath.Join(r.Directory, op.Name)), func(name string) (string, error) {
 				var err error
@@ -124,12 +124,12 @@ func executeApprovedFiles(ctx context.Context, open func(operation, string, int6
 	completed, err := transferCopyBatch(batch, func(i int, file fileCopy) error {
 		op := ops[i]
 		if len(batch) > 1 {
-			consoleLog(os.Stderr).Info().Msgf("File %d/%d: %s %s", i+1, len(batch), op.Kind, cleanText(file.approvedName(op)))
+			consoleLog(os.Stderr).Info(fmt.Sprintf("File %d/%d: %s %s", i+1, len(batch), op.Kind, cleanText(file.approvedName(op))))
 		}
 		return executeApprovedFile(ctx, open, op, file)
 	})
 	if err != nil {
-		consoleLog(os.Stderr).Error().Msgf("Transfer: %d done, 1 failed/cancelled, %d not started. Completed files kept.", completed, len(batch)-completed-1)
+		consoleLog(os.Stderr).Error(fmt.Sprintf("Transfer: %d done, 1 failed/cancelled, %d not started. Completed files kept.", completed, len(batch)-completed-1))
 		for i, file := range batch {
 			state := "not started"
 			if i < completed {
@@ -137,13 +137,13 @@ func executeApprovedFiles(ctx context.Context, open func(operation, string, int6
 			} else if i == completed {
 				state = "failed/cancelled"
 			}
-			consoleLog(os.Stderr).Info().Msgf("%s: %s (%s)", state, cleanText(file.approvedName(ops[i])), cleanText(file.approvedLocalPath(ops[i])))
+			consoleLog(os.Stderr).Info(fmt.Sprintf("%s: %s (%s)", state, cleanText(file.approvedName(ops[i])), cleanText(file.approvedLocalPath(ops[i]))))
 		}
-		consoleLog(os.Stderr).Info().Msg("Cleanup may leave .sshore-*.part downloads or partial uploads.")
+		consoleLog(os.Stderr).Info("Cleanup may leave .sshore-*.part downloads or partial uploads.")
 		return err
 	}
 	if len(batch) > 1 {
-		consoleLog(os.Stderr).Info().Msgf("Transferred %d/%d files.", len(batch), len(batch))
+		consoleLog(os.Stderr).Info(fmt.Sprintf("Transferred %d/%d files.", len(batch), len(batch)))
 	}
 	return nil
 }
@@ -190,6 +190,6 @@ func executeApprovedFile(ctx context.Context, open func(operation, string, int64
 	if err != nil {
 		return err
 	}
-	consoleLog(os.Stderr).Info().Msg(cleanText(result))
+	consoleLog(os.Stderr).Info(cleanText(result))
 	return nil
 }

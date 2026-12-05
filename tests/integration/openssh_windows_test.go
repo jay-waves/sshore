@@ -417,7 +417,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 			windowsRun(t, fixtureSSH(ctx, remote))
 		}
 		state := dir + `\state\daemon\daemon.json`
-		log := `.\.sshore\logs\daemon-` + string(id) + `-0.0.0.jsonl`
+		log := `.\.sshore\logs\daemon-` + string(id) + `-0.0.0.log`
 		rawCommand(`if not exist ` + state + ` exit /b 1`)
 		rawCommand(`if not exist ` + log + ` exit /b 1`)
 		reset := command(append([]string{"kill", host, "--all", "--reset", "--ssh"}, sshOptions...)...)

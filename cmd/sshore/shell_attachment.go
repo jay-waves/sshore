@@ -122,7 +122,7 @@ func (s *shellTask) attach(c net.Conn, m message) (result error) {
 	}); err != nil {
 		return s.attachRejected(p, err)
 	}
-	taskLog(s.registry.log, s.Instance.String()).Info().Msg("shell attached")
+	taskLog(s.registry.log, s.Instance.String()).Info("shell attached")
 	s.resumeApproval(p, m)
 	defer func() {
 		detached, err := p.Disconnect()
@@ -181,10 +181,10 @@ func (s *shellTask) attachmentOptions(m message) tmux.AttachOptions {
 
 func (s *shellTask) reportAttachmentLoss(cause, err error) {
 	if cause != nil {
-		taskLog(s.registry.log, s.Instance.String()).Error().Msgf("Shell attachment disconnected: %s", cleanText(cause.Error()))
+		taskLog(s.registry.log, s.Instance.String()).Error(fmt.Sprintf("Shell attachment disconnected: %s", cleanText(cause.Error())))
 	}
 	if err != nil {
-		taskLog(s.registry.log, s.Instance.String()).Error().Msgf("Could not release shell input: %s", cleanText(err.Error()))
+		taskLog(s.registry.log, s.Instance.String()).Error(fmt.Sprintf("Could not release shell input: %s", cleanText(err.Error())))
 	}
 }
 
@@ -201,7 +201,7 @@ func (s *shellTask) detachAttachment(p *attachment, request message) (bool, erro
 	if err != nil {
 		s.reportAttachmentLoss(nil, err)
 	} else if detached.Released {
-		taskLog(s.registry.log, s.Instance.String()).Info().Msg("shell detached")
+		taskLog(s.registry.log, s.Instance.String()).Info("shell detached")
 		err = p.finishDetach(message{Type: "detached", Name: s.Name, Pinned: detached.Pinned, PinUntil: detached.PinUntil})
 	}
 	return true, err

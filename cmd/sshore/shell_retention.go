@@ -2,12 +2,13 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"io"
 	"net"
 	"slices"
 
-	"github.com/rs/zerolog"
+	"log/slog"
 )
 
 func requestShellRetention(c io.ReadWriter, request message) error {
@@ -55,30 +56,30 @@ func (s *shellTask) ownerConnectionEnded(cause error) {
 		return
 	}
 	reason := "Shell owner released its lease"
-	level := zerolog.InfoLevel
+	level := slog.LevelInfo
 	if cause == io.EOF {
 		reason = "Shell owner connection closed"
 	} else if cause != nil {
-		level = zerolog.ErrorLevel
+		level = slog.LevelError
 		reason = "Shell owner connection ended: " + cleanText(cause.Error())
 	}
 	s.reportScopeEnd(level, reason, stopping)
 }
 
 func (s *shellTask) reportParentEnd(parent string, stopping bool) {
-	s.reportScopeEnd(zerolog.InfoLevel, "Parent shell "+taskNumber(parent).String()+" ended", stopping)
+	s.reportScopeEnd(slog.LevelInfo, "Parent shell "+taskNumber(parent).String()+" ended", stopping)
 }
 
-func (s *shellTask) reportScopeEnd(level zerolog.Level, reason string, stopping bool) {
+func (s *shellTask) reportScopeEnd(level slog.Level, reason string, stopping bool) {
 	outcome := "Keeping pinned shell."
 	if stopping {
 		outcome = "Stopping unpinned shell."
 	}
-	taskLog(s.registry.log, s.Instance.String()).WithLevel(level).Msgf("%s. %s", reason, outcome)
+	taskLog(s.registry.log, s.Instance.String()).Log(context.Background(), level, fmt.Sprintf("%s. %s", reason, outcome))
 }
 
 func (s *shellTask) reportReapFailure(err error) {
-	taskLog(s.registry.log, s.Instance.String()).Error().Msgf("Could not stop unpinned shell: %s", cleanText(err.Error()))
+	taskLog(s.registry.log, s.Instance.String()).Error(fmt.Sprintf("Could not stop unpinned shell: %s", cleanText(err.Error())))
 }
 
 func (s *shellTask) retainedChildren() []retainedShell {
