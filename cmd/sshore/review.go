@@ -29,7 +29,7 @@ func newApprovalRequest(o options, shellPID int, offer *message) (requestRecord,
 	}
 	request := requestRecord{Connection: connection, PID: shellPID, ID: offer.ApprovalID, Directory: cwd,
 		Operations: offer.Operations, transport: o.reusable}
-	if !validTaskUID(connection.Instance) || request.PID <= 0 {
+	if connection.Instance == 0 || request.PID <= 0 {
 		return requestRecord{}, fmt.Errorf("invalid source shell identity")
 	}
 	if err := validateRecentConnection(connection); err != nil {
@@ -99,7 +99,7 @@ func reviewLocalOperations(ctx context.Context, request requestRecord) error {
 			}
 			auditClient(zerolog.InfoLevel, "approval", map[string]any{
 				"op": request.Operations[0].Kind, "decision": decision,
-				"id": canonicalTaskCode(taskKey(request.Connection.Instance)),
+				"id": request.Connection.Instance.String(),
 			})
 			return err
 		})

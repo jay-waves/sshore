@@ -431,9 +431,6 @@ func hasDriveVolume(name string) bool {
 }
 
 func taskIDOperand(ref string) string {
-	if id, ok := strings.CutPrefix(ref, "task:"); ok && validTaskUID(id) {
-		return id
-	}
 	if isTaskIDPrefix(ref) {
 		return strings.ToLower(ref)
 	}
@@ -1028,7 +1025,7 @@ func validAlias(name string) error {
 		return err
 	}
 	if isTaskIDPrefix(name) {
-		return usage("2–32 hexadecimal characters are reserved for task IDs; choose another name")
+		return usage("2–8 hexadecimal characters are reserved for task IDs; choose another name")
 	}
 	return nil
 }

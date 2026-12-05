@@ -42,7 +42,7 @@ func runResourceWorkerCommand(kind string) (code int, resultErr error) {
 	if err := read(&config); err != nil {
 		return 1, err
 	}
-	if config.kind() != kind || !validTaskUID(config.UID) {
+	if config.kind() != kind || config.UID == 0 {
 		return 1, fmt.Errorf("%s worker requires a registered %s configuration", kind, kind)
 	}
 	publish := func(startup resourceStartup) error {

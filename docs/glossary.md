@@ -67,10 +67,10 @@ editable default in local approval.
 
 ## Identity and state
 
-- **ID / NAME** A task has one immutable UID generated from 16 cryptographically random bytes and
-  encoded as 32 lowercase hexadecimal characters; the first six characters are its displayed
-  reference. An optional NAME is a readable label set at creation; it identifies the
-  same task. References are scoped to the managing account. An ID selector accepts 2–32 hexadecimal
+- **ID / NAME** A task has one immutable UID drawn from 32 random bits and shown as eight lowercase
+  hexadecimal characters. The daemon checks the ID against its live tasks at registration.
+  A stopped task’s ID can be issued again. An optional NAME is a readable label set at creation; it identifies the
+  same task. References are scoped to the managing account. An ID selector accepts 2–8 hexadecimal
   characters and must identify one task; collisions require a longer prefix, the full UID or an
   explicit scope.
 - **Account identity** A private identifier used to group account display records. It is not SSH
@@ -78,11 +78,10 @@ editable default in local approval.
 
 ### Task ID
 
-The UID identifies the instance; its prefix is the short form of that same ID.
+The displayed ID is the complete UID. A shorter prefix can select a task when unique.
 Shells, mounts and forwards share the managing computer's name namespace.
 The daemon claims the name when it registers the task. It rejects a requested name
-already in use. For an unnamed task it uses the shortest available prefix of the UID
-starting at six characters.
+already in use. An unnamed task uses its full eight-character ID as its name.
 
 The selected host resolves task IDs in its live registry. Saved connections
 supply SSH settings and routes for reconnecting. Missing observations leave task state unknown.

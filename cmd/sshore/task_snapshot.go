@@ -37,7 +37,8 @@ Starting and exited tasks are omitted.
 `
 
 type resourceView struct {
-	Identity     string `json:"identity,omitempty"`
+	PeerKey      string `json:"peer_key,omitempty"`
+	UID          TaskID `json:"uid"`
 	ID           string `json:"id"`
 	Host         string `json:"host"`
 	Detail       string `json:"detail"`
@@ -53,15 +54,15 @@ func (r resourceView) kindAndName() (string, string) {
 type shellView struct {
 	Hosted      bool      `json:"hosted,omitempty"`
 	HostInfo    hostInfo  `json:"host_info,omitzero"`
-	SourceShell string    `json:"source_shell,omitempty"`
+	SourceShell TaskID    `json:"source_shell,omitzero"`
 	SourceHost  string    `json:"source_host,omitempty"`
-	Owner       string    `json:"owner,omitempty"`
+	Owner       TaskID    `json:"owner,omitzero"`
 	Pinned      bool      `json:"pinned,omitempty"`
 	PinUntil    time.Time `json:"pin_until,omitzero"`
 	DetachedAt  time.Time `json:"detached_at,omitzero"`
 	Stopping    bool      `json:"stopping,omitempty"`
 
-	Instance       string    `json:"instance,omitempty"`
+	Instance       TaskID    `json:"instance,omitzero"`
 	Host           string    `json:"host,omitempty"`
 	Name           string    `json:"name"`
 	State          string    `json:"state"`
@@ -75,8 +76,9 @@ type shellView struct {
 	Directory      string    `json:"directory"`
 }
 type peerView struct {
+	Key     string `json:"key,omitempty"`
 	Manager string `json:"manager,omitempty"`
-	UID     string `json:"uid"`
+	UID     TaskID `json:"uid"`
 	ID      string `json:"id"`
 	Detail  string `json:"detail"`
 }
@@ -88,11 +90,16 @@ type inventory struct {
 	Errors    []string       `json:"errors"`
 }
 
+func (p peerView) taskRef() TaskRef {
+	// A resource key disambiguates peers with the same display name.
+	return TaskRef{Host: originHostKey + "\x00" + p.Manager + "\x00" + p.Key, ID: p.UID}
+}
+
 func emptyInventory() inventory {
 	return inventory{Resources: []resourceView{}, Shells: []shellView{}, Peers: []peerView{}, Errors: []string{}}
 }
 func viewRecord(r resourceRecord) resourceView {
-	v := resourceView{Identity: taskKey(r.UID), ID: r.Kind + "/" + r.Name, Host: r.Host, PeerHostname: r.PeerHostname, Detail: r.Detail}
+	v := resourceView{PeerKey: r.PeerKey, UID: r.UID, ID: r.Kind + "/" + r.Name, Host: r.Host, PeerHostname: r.PeerHostname, Detail: r.Detail}
 	if r.Kind == "mount" {
 		v.ReadOnly = r.ReadOnly
 		v.Detail = sshio.FormatEndpoint(r.Host, r.Remote) + " -> " + r.Mountpoint
@@ -103,26 +110,36 @@ func viewRecord(r resourceRecord) resourceView {
 func excludeLocalResourcePeers(peers []peerView, resources []resourceView) []peerView {
 	local := make(map[string]bool, len(resources))
 	for _, r := range resources {
-		local[canonicalTaskUID(r.Identity)] = true
+		if r.PeerKey != "" {
+			local[r.PeerKey] = true
+		}
 	}
-	return slices.DeleteFunc(peers, func(p peerView) bool { return local[p.UID] })
+	return slices.DeleteFunc(peers, func(p peerView) bool { return local[p.Key] })
 }
 
 func mergeInventory(inv inventory, observed []participatingShell) inventory {
 	// Both renderers prefer a live row over a cached observation of the same task.
-	live := make(map[string]bool, len(inv.Shells))
-	for _, shell := range inv.Shells {
-		if !shell.Observed && shell.Instance != "" && !taskHiddenFromInventory(shell.State) {
-			live[shell.Instance] = true
+	known := make(map[TaskRef]int, len(inv.Shells))
+	for i, shell := range inv.Shells {
+		if !shell.Observed && shell.Instance != 0 && !taskHiddenFromInventory(shell.State) {
+			known[TaskRef{Host: observedTreeHost(shell).scope(), ID: shell.Instance}] = i
 		}
 	}
 	for _, row := range observed {
-		if !live[row.Instance] {
-			inv.Shells = append(inv.Shells, shellView{HostInfo: row.HostInfo, Host: row.Host, Owner: row.Owner, SourceShell: row.SourceShell, ClientAttached: row.ClientAttached, Instance: row.Instance, Name: row.Name, State: row.State, Observed: true, SeenAt: row.ChangedAt, Pinned: row.Pinned, PinUntil: row.PinUntil, PID: row.PID, Shell: row.Shell, Program: row.Program})
+		shell := shellView{HostInfo: row.HostInfo, Host: row.Host, Owner: row.Owner, SourceShell: row.SourceShell, ClientAttached: row.ClientAttached, Instance: row.Instance, Name: row.Name, State: row.State, Observed: true, SeenAt: row.ChangedAt, Pinned: row.Pinned, PinUntil: row.PinUntil, PID: row.PID, Shell: row.Shell, Program: row.Program}
+		key := TaskRef{Host: observedTreeHost(shell).scope(), ID: row.Instance}
+		if i, ok := known[key]; ok {
+			prior := inv.Shells[i]
+			if prior.Observed && shell.SeenAt.After(prior.SeenAt) {
+				inv.Shells[i] = shell
+			}
+			continue
 		}
+		known[key] = len(inv.Shells)
+		inv.Shells = append(inv.Shells, shell)
 	}
 	slices.SortStableFunc(inv.Resources, func(a, b resourceView) int {
-		return cmp.Compare(canonicalTaskUID(a.Identity), canonicalTaskUID(b.Identity))
+		return cmp.Compare(a.UID, b.UID)
 	})
 	return inv
 }

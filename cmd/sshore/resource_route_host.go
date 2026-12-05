@@ -16,7 +16,7 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message) {
 		fail(err)
 		return
 	}
-	if !validTaskUID(request.Instance) {
+	if request.Instance == 0 {
 		fail(fmt.Errorf("resource shell changed or unavailable"))
 		return
 	}
@@ -55,7 +55,7 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message) {
 			return
 		}
 		approval := mountfs.Approval{
-			Session: request.Name, PID: request.PID, ID: request.ApprovalID, Instance: request.Instance,
+			Session: request.Name, PID: request.PID, ID: request.ApprovalID, Instance: request.Instance.String(),
 			Path: op.Path, ReadOnly: op.ReadOnly,
 		}
 		account, _ := localMachineIdentity()
@@ -66,7 +66,7 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message) {
 func (s *shellTask) consumeResourceApproval(request message) error {
 	return s.session.Inspect(func(state tmux.Snapshot) error {
 		if state.State == tmux.StateExited || state.Stopping || state.Attaching || state.Active != nil ||
-			state.PID <= 0 || state.PID != request.PID || state.ID != request.Instance || state.Name != request.Name {
+			state.PID <= 0 || state.PID != request.PID || taskNumber(state.ID) != request.Instance || state.Name != request.Name {
 			return fmt.Errorf("approved shell changed or remains attached; request the operation again")
 		}
 		s.mu.Lock()

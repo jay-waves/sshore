@@ -94,8 +94,7 @@ func TestCLI(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "state")
 			t.Setenv("SSHORE_STATE_DIR", state)
-			t.Setenv("SSHORE_SOCKET", "")
-			t.Setenv("SSHORE_LOCAL_SESSION", "")
+			t.Setenv("SSHORE", "")
 			cmd := exec.CommandContext(t.Context(), binary, tc.args...)
 			output, err := cmd.CombinedOutput()
 			status := 0

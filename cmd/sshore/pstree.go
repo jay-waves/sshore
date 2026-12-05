@@ -16,7 +16,7 @@ import (
 
 func runPstree(_ cliArguments) (int, error) {
 	inv, err := collectInventory()
-	writePstree(os.Stdout, inv, shellIdentityFromEnvironment(), termui.ColorEnabled(os.Stdout))
+	writePstree(os.Stdout, inv, shellIDFromEnvironment(), termui.ColorEnabled(os.Stdout))
 	if err != nil {
 		return 1, err
 	}
@@ -30,7 +30,8 @@ func terminalTreeName(program bool, name, command string) string {
 	return name
 }
 
-func writePstree(out io.Writer, inv inventory, current string, color bool) {
+func writePstree(out io.Writer, inv inventory, current TaskID, color bool) {
+	currentRef := TaskRef{Host: localInventoryHost, ID: current}
 	nodes := taskTreeNodes(inv)
 	resolveTreeHosts(nodes)
 	if len(nodes) == 0 {
@@ -57,10 +58,10 @@ func writePstree(out io.Writer, inv inventory, current string, color bool) {
 			hosts[local] = true
 			resourcePeers[n.Host] = append(resourcePeers[n.Host], i)
 		}
-		if n.outgoing() && n.Owner == "" {
+		if n.outgoing() && n.Owner == 0 {
 			hosts[local] = true
 		}
-		if current != "" && n.Identity == current && n.SourceHost != "" {
+		if n.Ref == currentRef && currentRef.ID != 0 && n.SourceHost != "" {
 			client = treeHost{Route: "\x00client", Hostname: n.SourceHost}
 			hosts[client] = true
 			connected = i
@@ -82,7 +83,7 @@ func writePstree(out io.Writer, inv inventory, current string, color bool) {
 					// Give the same cycle a root regardless of inventory order.
 					root := p
 					for member := owners[p]; member != p; member = owners[member] {
-						if nodes[member].Identity < nodes[root].Identity {
+						if compareTaskRefs(nodes[member].Ref, nodes[root].Ref) < 0 {
 							root = member
 						}
 					}
@@ -100,8 +101,7 @@ func writePstree(out io.Writer, inv inventory, current string, color bool) {
 		children[bucket] = append(children[bucket], i)
 	}
 	compare := func(a, b int) int {
-		return cmp.Or(cmp.Compare(nodes[a].ShortID, nodes[b].ShortID),
-			cmp.Compare(nodes[a].Identity, nodes[b].Identity))
+		return compareTaskRefs(nodes[a].Ref, nodes[b].Ref)
 	}
 	for _, siblings := range children {
 		slices.SortStableFunc(siblings, compare)
@@ -111,7 +111,7 @@ func writePstree(out io.Writer, inv inventory, current string, color bool) {
 	for _, i := range children[0] {
 		if i != connected && !(nodes[i].Resource && nodes[i].Host != local) {
 			host := nodes[i].Host
-			if nodes[i].outgoing() && nodes[i].Owner == "" {
+			if nodes[i].outgoing() && nodes[i].Owner == 0 {
 				host = local
 			}
 			byHost[host] = append(byHost[host], i)
@@ -138,7 +138,7 @@ func writePstree(out io.Writer, inv inventory, current string, color bool) {
 					onHost = labels[n.Host]
 				}
 			}
-			fmt.Fprintln(out, prefix+shellTreeLabel(n, onHost, current != "" && n.Identity == current, color))
+			fmt.Fprintln(out, prefix+shellTreeLabel(n, onHost, n.Ref == currentRef && currentRef.ID != 0, color))
 			writeChildren(children[i+1], nextIndent, n.Host, false)
 		}
 	}
@@ -146,8 +146,8 @@ func writePstree(out io.Writer, inv inventory, current string, color bool) {
 		host := nodes[connected].Host
 		fmt.Fprintln(out, labels[client])
 		prefix, indent := termui.TreeBranch(color, "", true)
-		if source := nodes[connected].SourceShell; source != "" {
-			fmt.Fprintln(out, prefix+"shell/"+canonicalTaskCode(source))
+		if source := nodes[connected].Source; source != 0 {
+			fmt.Fprintln(out, prefix+"shell/"+source.String())
 			prefix, indent = termui.TreeBranch(color, indent, true)
 		}
 		fmt.Fprintln(out, prefix+labels[host])
@@ -171,19 +171,18 @@ func writePstree(out io.Writer, inv inventory, current string, color bool) {
 }
 
 func shellTreeOwners(nodes []shellTreeNode) []int {
-	byID := make(map[string]int, len(nodes))
+	byID := make(map[TaskRef]int, len(nodes))
 	for i, n := range nodes {
-		if n.Identity != "" {
-			byID[n.Identity] = i
+		if n.Ref.ID != 0 {
+			byID[n.Ref] = i
 		}
 	}
 	owners := make([]int, len(nodes))
 	for i, n := range nodes {
-		owner, found := byID[n.Owner]
+		owner, found := byID[TaskRef{Host: n.Ref.Host, ID: n.Owner}]
 		if !found && n.outgoing() {
 			// A launch edge describes the current SSH client. It carries no task ownership.
-			owner, found = byID[n.SourceShell]
-			found = found && nodes[owner].Host.Route == localInventoryHost
+			owner, found = byID[TaskRef{Host: localInventoryHost, ID: n.Source}]
 		}
 		if !found || owner == i {
 			owner = -1
@@ -197,25 +196,26 @@ func shellTreeOwners(nodes []shellTreeNode) []int {
 // authenticated observation of each UID, even when two SSH aliases reach it.
 func taskTreeNodes(inv inventory) []shellTreeNode {
 	nodes := make([]shellTreeNode, 0, len(inv.Shells)+len(inv.Resources)+len(inv.Peers))
-	visible := make(map[string]int)
+	visible := make(map[TaskRef]int)
 	add := func(n shellTreeNode) {
 		if taskHiddenFromInventory(n.State) {
 			return
 		}
-		n.ShortID = canonicalTaskCode(n.Identity)
-		if i, found := visible[n.Identity]; found {
+		key := n.Ref
+		if i, found := visible[key]; found {
 			if !nodes[i].SeenAt.IsZero() && (n.SeenAt.IsZero() || n.SeenAt.After(nodes[i].SeenAt)) {
 				nodes[i] = n
 			}
 			return
 		}
-		visible[n.Identity] = len(nodes)
+		visible[key] = len(nodes)
 		nodes = append(nodes, n)
 	}
 	for _, s := range inv.Shells {
-		n := shellTreeNode{SourceShell: s.SourceShell, Kind: terminalTaskKind(s.Program), Identity: taskKey(s.Instance), Owner: s.Owner, Name: terminalTreeName(s.Program, s.Name, s.Shell), State: s.State}
+		host := observedTreeHost(s)
+		n := shellTreeNode{Host: host, Ref: TaskRef{Host: host.scope(), ID: s.Instance}, Source: s.SourceShell, Kind: terminalTaskKind(s.Program), Owner: s.Owner, Name: terminalTreeName(s.Program, s.Name, s.Shell), State: s.State}
 		if s.Observed {
-			n.Host, n.SeenAt, n.ClientAttached = observedTreeHost(s), s.SeenAt, s.ClientAttached
+			n.SeenAt, n.ClientAttached = s.SeenAt, s.ClientAttached
 		} else {
 			n.SourceHost = s.SourceHost
 		}
@@ -223,12 +223,11 @@ func taskTreeNodes(inv inventory) []shellTreeNode {
 	}
 	for _, r := range inv.Resources {
 		kind, name := r.kindAndName()
-		add(shellTreeNode{Kind: kind, Identity: r.Identity, Host: treeHost{Route: r.Host, Hostname: r.PeerHostname}, Resource: true, Name: name, State: taskActive})
+		add(shellTreeNode{Kind: kind, Ref: TaskRef{Host: localInventoryHost, ID: r.UID}, Host: treeHost{Route: r.Host, Hostname: r.PeerHostname}, Resource: true, Name: name, State: taskActive})
 	}
 	for _, p := range inv.Peers {
 		kind, name, _ := strings.Cut(p.ID, "/")
-		identity := peerTaskIdentity(p)
-		add(shellTreeNode{Kind: kind, Identity: identity, Host: treeHost{Route: originHostKey, Hostname: p.Manager}, Resource: true, Name: name, State: taskActive})
+		add(shellTreeNode{Kind: kind, Ref: p.taskRef(), Host: treeHost{Route: originHostKey, Hostname: p.Manager}, Resource: true, Name: name, State: taskActive})
 	}
 	return nodes
 }
@@ -237,6 +236,20 @@ func taskTreeNodes(inv inventory) []shellTreeNode {
 // merge different targets.
 type treeHost struct {
 	Route, Hostname, Endpoint string
+}
+
+func compareTaskRefs(a, b TaskRef) int {
+	return cmp.Or(cmp.Compare(a.ID, b.ID), cmp.Compare(a.Host, b.Host))
+}
+
+func (host treeHost) scope() string {
+	if host.Route == "" || host.Route == localInventoryHost {
+		return localInventoryHost
+	}
+	if host.Endpoint != "" {
+		return host.Endpoint
+	}
+	return host.Route
 }
 
 func observedTreeHost(s shellView) treeHost {
@@ -309,11 +322,13 @@ func treeHostLabels(hosts map[treeHost]bool) map[treeHost]string {
 }
 
 type shellTreeNode struct {
-	Resource                                                             bool
-	Kind, Identity, ShortID, Owner, Name, State, SourceHost, SourceShell string
-	Host                                                                 treeHost
-	SeenAt                                                               time.Time
-	ClientAttached                                                       bool
+	Resource                      bool
+	Kind, Name, State, SourceHost string
+	Ref                           TaskRef
+	Owner, Source                 TaskID
+	Host                          treeHost
+	SeenAt                        time.Time
+	ClientAttached                bool
 }
 
 func (n shellTreeNode) outgoing() bool {
@@ -321,7 +336,7 @@ func (n shellTreeNode) outgoing() bool {
 }
 
 func shellTreeLabel(n shellTreeNode, onHost string, current, color bool) string {
-	label := taskDisplayID(n.ShortID, n.Name, current)
+	label := taskDisplayID(n.Ref.ID.String(), n.Name, current)
 	if n.Kind != "" {
 		label = cleanText(n.Kind) + "/" + label
 	}

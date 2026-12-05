@@ -29,11 +29,12 @@ type shellRouteConfirmation struct {
 }
 
 type shellSwitchRequest struct {
-	Directory                                 string
-	Environment                               []string
-	Command, Name, Instance, StartupDirectory string
-	Argv                                      []string
-	Pin, NoLogin, NoProfile, NoEscape         bool
+	Directory                         string
+	Environment                       []string
+	Command, Name, StartupDirectory   string
+	Instance                          TaskID
+	Argv                              []string
+	Pin, NoLogin, NoProfile, NoEscape bool
 }
 
 func (s *shellTask) requestShellRoute(c net.Conn, request message) error {
@@ -158,8 +159,8 @@ func (s *shellTask) serveShellRoute(launcher net.Conn, parent *attachment, confi
 }
 
 func handoffShell(o options) (bool, error) {
-	socket, native := os.Getenv("SSHORE_SOCKET"), os.Getenv("SSHORE_LOCAL_SESSION")
-	if socket == "" && native == "" || socket != "" && runtime.GOOS == "windows" ||
+	current := currentShell()
+	if current.Ref.ID == 0 || current.Hosted && runtime.GOOS == "windows" || !sameShellTerminal(current.PID) ||
 		!term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return false, nil
 	}
@@ -172,17 +173,17 @@ func handoffShell(o options) (bool, error) {
 	}
 	var c net.Conn
 	var err error
-	if socket != "" {
-		c, err = dialHostedTask(context.Background(), socket, requestTimeout)
+	if current.Hosted {
+		c, err = dialHostedTask(context.Background(), current.instance(), requestTimeout)
 	} else {
-		c, _, err = openNativeShell(context.Background(), "", native)
+		c, _, err = openNativeShell(context.Background(), "", current.Ref.ID)
 	}
 	if err != nil {
 		return true, err
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(2 * time.Minute))
-	req := &shellSwitchRequest{Directory: cwd, Environment: os.Environ(), Command: o.command, Instance: cmp.Or(o.instance, canonicalTaskUID(o.taskIdentity)),
+	req := &shellSwitchRequest{Directory: cwd, Environment: os.Environ(), Command: o.command, Instance: cmp.Or(o.instance, o.selectedID),
 		Name: o.session, StartupDirectory: o.startupDirectory, Argv: o.argv,
 		Pin: o.pin, NoLogin: o.noLogin, NoProfile: o.noProfile, NoEscape: o.noEscape}
 	reply, err := exchangeRouteRequest(c, message{Type: "shell_route_request", Switch: req})
@@ -227,7 +228,7 @@ func (s *shellTask) confirmShellRoute(c net.Conn, request message) {
 
 func (s *shellTask) createRouteShell(req shellSwitchRequest) (*shellTask, error) {
 	if req.Command == "attach" {
-		target := s.registry.shell(req.Instance)
+		target := s.registry.shell(req.Instance.String())
 		if target == nil || s.Hosted && !target.Hosted {
 			return nil, fmt.Errorf("choose a registered shell on this host with sshore attach ID")
 		}

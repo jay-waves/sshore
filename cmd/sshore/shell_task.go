@@ -31,8 +31,8 @@ func (s *shellTask) taskName() string { return s.Name }
 
 func (s *shellTask) snapshot() shellView {
 	state := s.session.Snapshot()
-	view := shellView{Owner: taskKey(state.OwnerID), Pinned: state.Pinned, PinUntil: state.PinUntil,
-		Instance: state.ID, Name: state.Name, PID: state.PID, Shell: state.Process.Shell,
+	view := shellView{Owner: taskNumber(state.OwnerID), Pinned: state.Pinned, PinUntil: state.PinUntil,
+		Instance: s.Instance, Name: state.Name, PID: state.PID, Shell: state.Process.Shell,
 		Program: state.Process.ProgramLine != "", ProgramLine: state.Process.ProgramLine, State: state.State,
 		DetachedAt: state.DetachedAt, Stopping: state.Stopping,
 		Directory: state.Directory}
@@ -41,8 +41,6 @@ func (s *shellTask) snapshot() shellView {
 	}
 	return view
 }
-
-func (s *shellTask) treeIdentity() string { return taskKey(s.Instance) }
 
 func (s *shellTask) stopTask() error {
 	return s.session.Stop("killed by sshore kill")
@@ -114,7 +112,7 @@ func (s *shellTask) reportTerminalExit(active *tmux.Attachment, exit tmux.Exit) 
 			reason = exit.Err.Error()
 		}
 	}
-	taskLog(s.registry.log, canonicalTaskCode(s.treeIdentity())).Info().Msgf("Shell exited (code %d): %s", exit.Code, cleanText(reason))
+	taskLog(s.registry.log, s.Instance.String()).Info().Msgf("Shell exited (code %d): %s", exit.Code, cleanText(reason))
 	if p := s.frontend(active); p != nil {
 		p.finishExit(message{
 			Type: "exit", Code: exit.Code, Reason: reason,

@@ -1721,9 +1721,9 @@ exit 23`
 		destination := filepath.Join(t.TempDir(), "withdrawn")
 		runOpenSSHTerminal(t, ctx, launch, func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":" + name)
-			send("state=original; printf 'READY_%s=%s\\n' id \"$SSHORE_SOCKET\"\n")
+			send("state=original; printf 'READY_%s=%s\\n' id \"$SSHORE\"\n")
 			_, uid, _ = strings.Cut(strings.TrimSpace(ansi.Strip(wait("READY_id="))), "READY_id=")
-			if len(uid) != 32 {
+			if len(uid) != 8 {
 				t.Fatalf("expected task ID, got %q", uid)
 			}
 			// The shell survives a lost SSH connection while the first client is reviewing a copy.
@@ -2658,7 +2658,7 @@ exit 23`
 		cleanRemote(t, host+":"+name)
 		_, err = runTerminal(t, ctx, command(ctx, "sh", host, "--name", name, "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":" + name)
-			send("printf 'ROUTE_%s=%.6s\\n' id \"$SSHORE_SOCKET\"\n")
+			send("printf 'ROUTE_%s=%.8s\\n' id \"$SSHORE\"\n")
 			_, uid, _ := strings.Cut(strings.TrimSpace(ansi.Strip(wait("ROUTE_id="))), "ROUTE_id=")
 			if len(uid) != 6 {
 				t.Fatalf("invalid task ID %q", uid)
@@ -2683,13 +2683,13 @@ exit 23`
 		root := host + ":resume-root"
 		cleanRemote(t, root)
 		const marker = "RESUME_ID="
-		const report = "printf 'RESUME_%s=%.6s\\n' ID \"$SSHORE_SOCKET\"\n"
+		const report = "printf 'RESUME_%s=%.8s\\n' ID \"$SSHORE\"\n"
 		var id string
 		runOpenSSHTerminal(t, ctx, command(ctx, "shell", host, "--name", strings.TrimPrefix(root, host+":"), "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
 			wait("Connected " + root)
 			send(report)
 			_, id, _ = strings.Cut(strings.TrimSpace(ansi.Strip(wait(marker))), marker)
-			if len(id) != 6 {
+			if len(id) != 8 {
 				t.Fatalf("could not read remote shell ID: %q", id)
 			}
 
@@ -2765,9 +2765,9 @@ exit 23`
 			wait("HANDOFF_status=1")
 			send("exit\n")
 			wait("Connected " + host + ":scoped-child")
-			send("printf 'CHILD_%s=%s\\n' id \"$SSHORE_SOCKET\"\n")
+			send("printf 'CHILD_%s=%s\\n' id \"$SSHORE\"\n")
 			_, uid, _ := strings.Cut(strings.TrimSpace(ansi.Strip(wait("CHILD_id="))), "CHILD_id=")
-			if len(uid) != 32 {
+			if len(uid) != 8 {
 				t.Fatalf("expected child task ID, got %q", uid)
 			}
 			send("export SSHORE_SCOPE_TEST=retained; printf 'SCOPE_%s=%s\\n' state \"$SSHORE_SCOPE_TEST\"\n")
@@ -2798,7 +2798,7 @@ exit 23`
 		cleanRemote(t, child)
 		quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'" }
 		parent := exec.CommandContext(ctx, binary, "shell", "--name", "dev", "--no-profile", "--no-login")
-		const report = "printf 'BUILD_%s=%s:%s:%.6s\\n' state \"$$\" \"$SSHORE_BUILD\" \"$SSHORE_SOCKET\"\n"
+		const report = "printf 'BUILD_%s=%s:%s:%.8s\\n' state \"$$\" \"$SSHORE_BUILD\" \"$SSHORE\"\n"
 		var recorded string
 		runOpenSSHTerminal(t, ctx, parent, func(send func(string), wait terminalWait) {
 			wait("Connected :dev")
@@ -2810,7 +2810,7 @@ exit 23`
 			_, state, _ := strings.Cut(strings.TrimSpace(line), marker)
 			pid, remainder, _ := strings.Cut(state, ":")
 			value, childID, _ := strings.Cut(remainder, ":")
-			if number, err := strconv.Atoi(pid); err != nil || number <= 0 || value != "retained" || len(childID) != 6 {
+			if number, err := strconv.Atoi(pid); err != nil || number <= 0 || value != "retained" || len(childID) != 8 {
 				t.Fatalf("unexpected remote shell state: %q", line)
 			}
 			recorded = marker + state
@@ -2908,14 +2908,14 @@ exit 23`
 		cmd := exec.CommandContext(ctx, binary, "sh", "--name", "stream-owner", "--live-on", "--no-profile")
 		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 			wait("Connected :stream-owner")
-			send("printf 'STREAM_%s=%s\\n' id \"$SSHORE_LOCAL_SESSION\"\n")
+			send("printf 'STREAM_%s=%s\\n' id \"$SSHORE\"\n")
 			_, identity, _ := strings.Cut(ansi.Strip(wait("STREAM_id=")), "STREAM_id=")
 			uid = strings.TrimPrefix(strings.TrimSpace(identity), "task:")
 			send("\x02d")
 			wait("No shell attached.")
 			send("exit\r")
 		})
-		if len(uid) != 32 {
+		if len(uid) != 8 {
 			t.Fatalf("missing task ID: %q", uid)
 		}
 		t.Cleanup(func() {
@@ -3031,14 +3031,14 @@ exit 23`
 		var id string
 		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", "--name", name, "--live-on", "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected :" + name)
-			send("printf 'LOCAL_%s=%s\\n' session \"$SSHORE_LOCAL_SESSION\"\r")
-			line := strings.TrimSpace(ansi.Strip(wait("LOCAL_session=task:")))
-			_, id, _ = strings.Cut(line, "LOCAL_session=task:")
+			send("printf 'LOCAL_%s=%s\\n' session \"$SSHORE\"\r")
+			line := strings.TrimSpace(ansi.Strip(wait("LOCAL_session=")))
+			_, id, _ = strings.Cut(line, "LOCAL_session=")
 			send("\x02d")
 			wait("No shell attached.")
 			send("exit\r")
 		})
-		if len(id) != 32 {
+		if len(id) != 8 {
 			t.Fatalf("unexpected session ID %q", id)
 		}
 		return id

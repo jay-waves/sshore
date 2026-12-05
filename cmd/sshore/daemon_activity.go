@@ -84,7 +84,7 @@ func (s *daemonActivity) peerViews(rows []peerView) []peerView {
 	}
 	for _, lease := range newest {
 		p := lease.peer
-		rows = append(rows, peerView{Manager: p.Manager, UID: p.UID, ID: p.ID, Detail: p.Detail})
+		rows = append(rows, peerView{Manager: p.Manager, Key: p.Key, UID: p.UID, ID: p.ID, Detail: p.Detail})
 	}
 	return rows
 }

@@ -99,8 +99,8 @@ func runDetach(parsed cliArguments) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	if identity := os.Getenv("SSHORE_LOCAL_SESSION"); identity != "" {
-		return 0, retentionLocalShell(identity, m)
+	if current := currentShell(); current.Ref.ID != 0 && !current.Hosted {
+		return 0, retentionLocalShell(current.Ref.ID, m)
 	}
 	return 0, retentionHostedShell(m)
 }
@@ -203,14 +203,14 @@ func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
 		o.host = "local"
 	}
 
-	if target.Identity != "" {
-		o.taskIdentity, o.instance, o.hosted = target.Identity, target.Instance, target.Hosted
+	if target.Ref.ID != 0 {
+		o.selectedID, o.instance, o.hosted = target.Ref.ID, target.instance(), target.Hosted
 		switch {
 		case target.Connection != nil:
-			o.host, o.session, o.local = target.Connection.Host, target.Instance, false
+			o.host, o.session, o.local = target.Connection.Host, target.Ref.ID.String(), false
 			applyConnectionOptions(&o, *target.Connection)
 		case target.RemoteHost != "":
-			o.host, o.session, o.local = target.RemoteHost, target.Instance, false
+			o.host, o.session, o.local = target.RemoteHost, target.Ref.ID.String(), false
 		default:
 			o.host, o.session, o.local = "local", target.Name, true
 		}
@@ -231,7 +231,7 @@ func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
 }
 
 type options struct {
-	sourceShell      string // Task key of the shell that invoked this SSH client.
+	sourceShell      TaskID // Task ID of the shell that invoked this SSH client.
 	redirectedPTY    bool
 	hostInfo         hostInfo
 	hold             *clientTransport
@@ -254,8 +254,8 @@ type options struct {
 	pin              bool
 	noLogin          bool
 	noProfile        bool
-	taskIdentity     string
-	instance         string
+	selectedID       TaskID
+	instance         TaskID
 	portOverrideOnly bool
 	sshDirectory     string
 	mountDestination *sshio.Destination
@@ -271,10 +271,10 @@ func executeShellCommand(o options) (int, error) {
 		}
 		defer stop()
 	}
-	if o.command == "attach" && o.taskIdentity == "" {
+	if o.command == "attach" && o.selectedID == 0 {
 		var err error
 		if o.local && o.session == "" {
-			err = resolveDetachedAttach(&o, shellIdentityFromEnvironment())
+			err = resolveDetachedAttach(&o, shellIDFromEnvironment())
 		} else if !o.local {
 			err = applyRecentConnection(&o)
 		}
@@ -283,7 +283,7 @@ func executeShellCommand(o options) (int, error) {
 		}
 	}
 	if !o.local {
-		o.sourceShell = taskKey(canonicalTaskUID(shellIdentityFromEnvironment()))
+		o.sourceShell = shellIDFromEnvironment()
 		return runClient(o)
 	}
 	if handled, err := handoffShell(o); handled {
@@ -575,7 +575,7 @@ func parseFTPOptions(parsed cliArguments) (ftpOptions, error) {
 }
 
 func runMount(parsed cliArguments) (int, error) {
-	if os.Getenv("SSHORE_SOCKET") != "" {
+	if currentShell().Hosted {
 		op, err := remoteMountRequest(parsed)
 		if err != nil {
 			return 2, err
@@ -605,7 +605,7 @@ func runCopy(parsed cliArguments) (int, error) {
 	if parsed.has("--checksum") && !parsed.has("-r") {
 		return 2, usage("--checksum requires -r")
 	}
-	attached := os.Getenv("SSHORE_SOCKET") != ""
+	attached := currentShell().Hosted
 	if attached && (strings.HasPrefix(parsed.operands[0], "::") ||
 		strings.HasPrefix(parsed.operands[len(parsed.operands)-1], "::")) {
 		kind, paths, hint, err := remoteCopyRequest(parsed)
@@ -632,7 +632,7 @@ func runCopy(parsed cliArguments) (int, error) {
 }
 
 func runEndpointForward(parsed cliArguments) (int, error) {
-	attached := os.Getenv("SSHORE_SOCKET") != ""
+	attached := currentShell().Hosted
 	if attached && (len(parsed.ssh) != 0 || parsed.has("--retries")) {
 		return 2, usage("remote forward requests inherit the attached connection")
 	}

@@ -8,7 +8,6 @@ import (
 	"github.com/rs/zerolog"
 	"net"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -33,18 +32,19 @@ type daemonTasks struct {
 	sessions    tmux.Manager
 	draining    bool
 	mu          sync.Mutex
-	entries     map[string]daemonTask
+	entries     map[TaskID]daemonTask
 }
 
 func (s *daemonTasks) newShell(name, directory string, env []string, parent *shellTask, hosted bool) (*shellTask, error) {
 	s.mu.Lock()
-	uid := newTaskUID()
-	name, err := s.admitLocked(uid, name)
+	id := s.nextTaskNumberLocked()
+	uid := id.String()
+	name, err := s.admitLocked(id, name)
 	if err != nil {
 		s.mu.Unlock()
 		return nil, err
 	}
-	target := sessionTarget{Instance: uid, Name: name, Hosted: hosted}
+	target := sessionTarget{Instance: id, Name: name, Hosted: hosted}
 	var terminalParent *tmux.Session
 	if parent != nil {
 		terminalParent = parent.session
@@ -64,13 +64,13 @@ func (s *daemonTasks) newShell(name, directory string, env []string, parent *she
 			ParentEnded: task.reportParentEnd, StopFailed: task.reportReapFailure,
 			Closed: func() {
 				s.mu.Lock()
-				delete(s.entries, uid)
+				delete(s.entries, id)
 				s.mu.Unlock()
 			},
 		},
 	})
 	if err == nil {
-		s.insertLocked(uid, task)
+		s.insertLocked(id, task)
 	}
 	s.mu.Unlock()
 	if err != nil {
@@ -85,31 +85,36 @@ func (s *daemonTasks) shell(id string) *shellTask {
 	return task
 }
 
-func (s *daemonTasks) insertLocked(id string, task daemonTask) {
+func (s *daemonTasks) nextTaskNumberLocked() TaskID {
+	for {
+		if uid := newTaskNumber(); s.entries[uid] == nil {
+			return uid
+		}
+	}
+}
+
+func (s *daemonTasks) insertLocked(id TaskID, task daemonTask) {
 	if s.entries == nil {
-		s.entries = make(map[string]daemonTask)
+		s.entries = make(map[TaskID]daemonTask)
 	}
 	s.entries[id] = task
 }
 
 // The account keeps one namespace and one admission lock for shells and resources.
-func (s *daemonTasks) admitLocked(id, name string) (string, error) {
+func (s *daemonTasks) admitLocked(id TaskID, name string) (string, error) {
 	if s.draining {
 		return "", errDaemonDraining
 	}
-	if !validTaskUID(id) {
+	if id == 0 {
 		return "", fmt.Errorf("invalid task ID")
 	}
 	if s.entries[id] != nil {
 		return "", fmt.Errorf("task already exists")
 	}
 	if name == "" {
-		name = s.automaticNameLocked(id)
-		if name == "" {
-			return "", fmt.Errorf("no available task name for %s", id)
-		}
+		name = id.String()
 	} else {
-		if err := validSession(name); err != nil {
+		if err := validAlias(name); err != nil {
 			return "", err
 		}
 		for _, existing := range s.entries {
@@ -122,6 +127,10 @@ func (s *daemonTasks) admitLocked(id, name string) (string, error) {
 }
 
 func (s *daemonTasks) lookup(id string) daemonTask {
+	return s.lookupNumber(taskNumber(id))
+}
+
+func (s *daemonTasks) lookupNumber(id TaskID) daemonTask {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.entries[id]
@@ -143,23 +152,6 @@ func (s *daemonTasks) Busy() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.entries) != 0
-}
-
-func (s *daemonTasks) automaticNameLocked(uid string) string {
-	// An automatic name can only collide with prefixes of this UID.
-	var taken [33]bool
-	for _, task := range s.entries {
-		name := task.taskName()
-		if len(name) >= 6 && strings.HasPrefix(uid, name) {
-			taken[len(name)] = true
-		}
-	}
-	for length := 6; length <= len(uid); length++ {
-		if !taken[length] {
-			return uid[:length]
-		}
-	}
-	return ""
 }
 
 func (s *daemonTasks) open(w http.ResponseWriter, r *http.Request) {
@@ -186,15 +178,8 @@ func serveTaskCommand(c net.Conn, serve func(net.Conn, message) error) {
 }
 
 type resourceMutation struct {
-	Kind, Ref, Identity string
-}
-
-func (change resourceMutation) confirmedUID() string {
-	id, ok := strings.CutPrefix(change.Identity, "task:")
-	if ok && validTaskUID(id) {
-		return id
-	}
-	return ""
+	Kind, Ref string
+	ID        TaskID
 }
 
 type resourceReply struct {
@@ -215,10 +200,10 @@ type daemonResourceTask struct {
 }
 
 func (s *daemonTasks) registerResource(record resourceRecord, cancel context.CancelFunc) (*daemonResourceTask, error) {
-	if record.UID == "" {
-		record.UID = newTaskUID()
-	}
 	s.mu.Lock()
+	if record.UID == 0 {
+		record.UID = s.nextTaskNumberLocked()
+	}
 	name, err := s.admitLocked(record.UID, record.Name)
 	if err != nil {
 		s.mu.Unlock()
@@ -231,7 +216,7 @@ func (s *daemonTasks) registerResource(record resourceRecord, cancel context.Can
 	}}
 	s.insertLocked(record.UID, task)
 	s.mu.Unlock()
-	s.inventoryChanged(record.UID)
+	s.inventoryChanged(record.UID.String())
 	return task, nil
 }
 
@@ -314,11 +299,11 @@ func (s *daemonTasks) finishResource(t *daemonResourceTask) {
 	close(t.done)
 	t.mu.Unlock()
 	s.mu.Unlock()
-	s.inventoryChanged(t.record.UID)
+	s.inventoryChanged(t.record.UID.String())
 }
 
 func (s *daemonTasks) serveTaskStop(w http.ResponseWriter, r *http.Request) {
-	var ids []string
+	var ids []TaskID
 	if readDaemonBody(w, r, &ids) {
 		_ = json.MarshalWrite(w, s.stopTaskBatch(ids))
 	}
@@ -326,21 +311,21 @@ func (s *daemonTasks) serveTaskStop(w http.ResponseWriter, r *http.Request) {
 
 // Capture all registered identities under one lock. Stop operations release
 // registrations themselves, so they run after releasing the registry lock.
-func (s *daemonTasks) batchTasks(ids []string) ([]daemonTask, error) {
+func (s *daemonTasks) batchTasks(ids []TaskID) ([]daemonTask, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tasks := make([]daemonTask, len(ids))
 	for i, id := range ids {
 		task := s.entries[id]
-		if !validTaskUID(id) || task == nil {
-			return nil, fmt.Errorf("task %s changed; refresh with sshore list", cleanText(id))
+		if id == 0 || task == nil {
+			return nil, fmt.Errorf("task %s changed; refresh with sshore list", id.String())
 		}
 		tasks[i] = task
 	}
 	return tasks, nil
 }
 
-func (s *daemonTasks) stopTaskBatch(ids []string) resourceReply {
+func (s *daemonTasks) stopTaskBatch(ids []TaskID) resourceReply {
 	if len(ids) == 0 {
 		return resourceReply{Error: "no tasks selected"}
 	}
@@ -350,10 +335,10 @@ func (s *daemonTasks) stopTaskBatch(ids []string) resourceReply {
 	}
 	failures := make([]string, len(tasks))
 	retained := make([]bool, len(tasks))
-	seen := make(map[string]bool, len(tasks))
+	seen := make(map[TaskID]bool, len(tasks))
 	for i, task := range tasks {
 		id := ids[i]
-		if seen[id] || s.lookup(id) != task {
+		if seen[id] || s.lookupNumber(id) != task {
 			continue
 		}
 		seen[id] = true
@@ -363,14 +348,14 @@ func (s *daemonTasks) stopTaskBatch(ids []string) resourceReply {
 		} else {
 			err = task.stopTask()
 		}
-		if err != nil && s.lookup(id) == task {
+		if err != nil && s.lookupNumber(id) == task {
 			failures[i] = err.Error()
 		}
 	}
 	return resourceReply{Failures: failures, Retained: retained}
 }
 
-func (s *daemonTasks) confirmedResourceLocked(change resourceMutation, id string) *daemonResourceTask {
+func (s *daemonTasks) confirmedResourceLocked(change resourceMutation, id TaskID) *daemonResourceTask {
 	task, _ := s.entries[id].(*daemonResourceTask)
 	if task != nil && task.matches(change) {
 		return task
@@ -379,7 +364,7 @@ func (s *daemonTasks) confirmedResourceLocked(change resourceMutation, id string
 }
 
 func (t *daemonResourceTask) matches(change resourceMutation) bool {
-	return t.record.Kind == change.Kind && (t.record.Name == change.Ref || t.record.UID == change.Ref)
+	return t.record.Kind == change.Kind && (t.record.Name == change.Ref || t.record.UID == taskNumber(change.Ref))
 }
 
 // Resolve all confirmed identities before stopping any workers.
@@ -387,11 +372,11 @@ func (s *daemonTasks) confirmedResourceStops(changes []resourceMutation) ([]*dae
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	stops := make([]*daemonResourceTask, len(changes))
-	selected := make(map[string]struct{}, len(changes))
+	selected := make(map[TaskID]struct{}, len(changes))
 	for i, change := range changes {
-		id := change.confirmedUID()
+		id := change.ID
 		_, duplicate := selected[id]
-		if id == "" || duplicate || validSession(change.Ref) != nil {
+		if id == 0 || duplicate || validSession(change.Ref) != nil {
 			return nil, fmt.Errorf("invalid confirmed resource selection")
 		}
 		switch change.Kind {

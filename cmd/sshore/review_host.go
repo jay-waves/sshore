@@ -31,11 +31,11 @@ func requestApprovalResult(ctx context.Context, ops []operation) (_ message, res
 	if err := validateOperations(ops); err != nil {
 		return message{}, err
 	}
-	sock := os.Getenv("SSHORE_SOCKET")
-	if sock == "" {
+	current := currentShell()
+	if !current.Hosted {
 		return message{}, fmt.Errorf("run this command inside an sshore shell")
 	}
-	c, err := dialHostedTask(ctx, sock, requestTimeout)
+	c, err := dialHostedTask(ctx, current.instance(), requestTimeout)
 	if err != nil {
 		return message{}, err
 	}
@@ -75,7 +75,7 @@ func (s *shellTask) requestApproval(c net.Conn, m message) error {
 	scope, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	grant := &resourceApproval{
-		id: newTaskUID(), operations: slices.Clone(m.Operations), scope: scope, cancel: cancel,
+		id: newOpaqueUID(), operations: slices.Clone(m.Operations), scope: scope, cancel: cancel,
 		exactPorts: m.Operations[0].Kind == "forward" && len(m.Operations) > 1,
 	}
 	for i := range grant.operations {

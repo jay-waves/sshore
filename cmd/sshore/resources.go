@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
@@ -12,8 +11,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strings"
+	"sync"
 
 	deployment "github.com/jay-waves/sshore/internal/release/remote"
 	transportio "github.com/jay-waves/sshore/internal/ssh"
@@ -23,7 +22,8 @@ import (
 
 // The account daemon owns resource identity and controls each worker over pipes.
 type resourceRecord struct {
-	UID                                          string `json:",omitempty"`
+	UID                                          TaskID `json:",omitzero"`
+	PeerKey                                      string `json:",omitempty"`
 	Kind, Detail, Name, Host, Remote, Mountpoint string
 	PeerHostname                                 string `json:",omitempty"`
 	ReadOnly                                     bool
@@ -37,14 +37,15 @@ type resourceStartup struct {
 }
 
 type resourceConfig struct {
-	UID     string `json:",omitempty"`
+	UID     TaskID `json:",omitzero"`
+	PeerKey string `json:",omitempty"`
 	Mount   *ftpOptions
 	Forward *forwardConfig
 	Auth    *sshAuthEndpoint `json:",omitempty"`
 }
 
 func (c resourceConfig) record() resourceRecord {
-	record := resourceRecord{UID: c.UID, Kind: c.kind()}
+	record := resourceRecord{UID: c.UID, PeerKey: c.PeerKey, Kind: c.kind()}
 	switch record.Kind {
 	case "mount":
 		m := c.Mount
@@ -74,8 +75,10 @@ type resourceService struct {
 	log       io.Writer
 	directory string
 
-	record resourceRecord
-	auth   *sshAuthEndpoint
+	record      resourceRecord
+	auth        *sshAuthEndpoint
+	peerKeyOnce sync.Once
+	peerKey     string
 }
 
 func (s *resourceService) observePeer(info hostInfo) {
@@ -109,7 +112,7 @@ func stopConfirmedResources(ctx context.Context, views []resourceView) error {
 	changes := make([]resourceMutation, len(views))
 	for i, view := range views {
 		kind, name, _ := strings.Cut(view.ID, "/")
-		changes[i] = resourceMutation{Kind: kind, Ref: name, Identity: view.Identity}
+		changes[i] = resourceMutation{Kind: kind, Ref: name, ID: view.UID}
 	}
 	reply, err := daemonResourceRequest(ctx, "/resources/stop-confirmed", changes)
 	if err != nil {
@@ -293,7 +296,7 @@ func confirmDaemonShutdown(host string, snapshot daemonSnapshot, resources []res
 		printDaemonSnapshot(os.Stdout, host, snapshot)
 	}
 	if len(resources) > 0 {
-		writeList(os.Stdout, inventory{Resources: resources}, "", termui.ColorEnabled(os.Stdout))
+		writeList(os.Stdout, inventory{Resources: resources}, 0, termui.ColorEnabled(os.Stdout))
 	}
 	question := "End the listed tasks and stop the daemon? [y/N]"
 	if reset {
@@ -321,21 +324,8 @@ func confirmKillAll(input io.Reader) bool {
 func printDaemonSnapshot(w *os.File, host string, snapshot daemonSnapshot) {
 	fmt.Fprintf(w, "HOST  %s · daemon %s\n", cleanText(host), cleanText(snapshot.Version))
 	table := [][]termui.TableCell{{{Text: "ID"}, {Text: "TYPE"}}}
-	tasks := slices.Clone(snapshot.Tasks)
-	for i := range tasks {
-		tasks[i].ID = strings.TrimPrefix(tasks[i].ID, "task:")
-	}
-	for i, task := range tasks {
-		width := min(6, len(task.ID))
-		for _, neighbor := range []int{i - 1, i + 1} {
-			if neighbor < 0 || neighbor >= len(tasks) {
-				continue
-			}
-			for width < len(task.ID) && strings.HasPrefix(tasks[neighbor].ID, task.ID[:width]) {
-				width++
-			}
-		}
-		table = append(table, []termui.TableCell{{Text: taskDisplayID(task.ID[:width], task.Name, false)}, {Text: task.Kind}})
+	for _, task := range snapshot.Tasks {
+		table = append(table, []termui.TableCell{{Text: taskDisplayID(task.ID.String(), task.Name, false)}, {Text: task.Kind}})
 	}
 	termui.WriteTable(w, table, 0, -1, termui.ColorEnabled(w))
 }
@@ -394,7 +384,6 @@ func startResources(ctx context.Context, configs []resourceConfig, started func(
 }
 
 func launchResourceBackground(ctx context.Context, config resourceConfig, directory string) (resourceRecord, error) {
-	config.UID = newTaskUID()
 	auth, stopAuth, e := startSSHAuthBroker()
 	if e != nil {
 		return resourceRecord{}, e
@@ -448,7 +437,11 @@ func reportResourceStartup(record resourceRecord) {
 }
 
 func (s *resourceService) peerTask(detail string) peerRecord {
-	// Derive a stable mirror key without exposing the local control token.
-	key := sha256.Sum256([]byte("peer:" + s.record.UID))
-	return peerRecord{Direction: s.record.Direction, UID: s.record.UID, Version: version, Key: hex.EncodeToString(key[:16]), ID: s.record.Kind + "/" + s.record.Name, Manager: taskManagerLabel(), Detail: cleanText(detail)}
+	s.peerKeyOnce.Do(func() {
+		s.peerKey = s.record.PeerKey
+		if s.peerKey == "" {
+			s.peerKey = newOpaqueUID()
+		}
+	})
+	return peerRecord{Direction: s.record.Direction, UID: s.record.UID, Version: version, Key: s.peerKey, ID: s.record.Kind + "/" + s.record.Name, Manager: taskManagerLabel(), Detail: cleanText(detail)}
 }

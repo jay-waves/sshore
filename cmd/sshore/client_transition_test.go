@@ -120,7 +120,7 @@ func TestApprovalWaitsForAConfirmedDetach(t *testing.T) {
 			t.Fatal("approval did not drain the source terminal")
 		}
 		session.detachSent()
-		source := options{instance: "source"}
+		source := options{instance: 0x12345678}
 		target, approval := session.detached(source)
 		if target != nil || approval == nil || approval.source.instance != source.instance || approval.request.ID != "request" {
 			t.Fatal("confirmed detach did not transfer the approval")

@@ -19,8 +19,8 @@ func TestInventoryReadsHistoryWhileShellIsBusy(t *testing.T) {
 	}
 	root := filepath.Join(t.TempDir(), "state")
 	row := participatingShell{
-		Host: "work", Instance: newTaskUID(), Name: "remembered-shell",
-		State: taskDetached, PID: 42, Attachment: newTaskUID(),
+		Host: "work", Instance: newTaskNumber(), Name: "remembered-shell",
+		State: taskDetached, PID: 42, Attachment: newOpaqueUID(),
 	}
 	activity := &daemonActivity{tasks: tasks}
 	if err := historyTransaction(root, true, func(tx *bolt.Tx) error { return observeParticipation(tx, row) }); err != nil {
@@ -35,7 +35,7 @@ func TestInventoryReadsHistoryWhileShellIsBusy(t *testing.T) {
 	defer func() { shell.mu.Unlock(); <-done }()
 	go func() {
 		defer close(done)
-		tasks.inventoryChanged(shell.Instance)
+		tasks.inventoryChanged(shell.Instance.String())
 	}()
 	type result struct {
 		inventory
@@ -84,7 +84,7 @@ func TestDaemonRecordReadsExistingLocatorAndRequiresUID(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "daemon.json")
 	// The on-disk locator predates the separate endpoint and task types.
 	locator := map[string]any{
-		"Name": "daemon", "UID": newTaskUID(), "ManagerPID": 1234, "Directory": t.TempDir(),
+		"Name": "daemon", "UID": newOpaqueUID(), "ManagerPID": 1234, "Directory": t.TempDir(),
 		"Address": "127.0.0.1:1234", "Token": strings.Repeat("a", 64), "Version": "0.0.1",
 	}
 	if err := writeStateJSON(path, locator); err != nil {
@@ -106,12 +106,12 @@ func TestDaemonRecordReadsExistingLocatorAndRequiresUID(t *testing.T) {
 
 func TestParticipationForgetAndStaleAttachment(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "state")
-	row := participatingShell{Host: "work", Instance: newTaskUID(), Name: "shell-name", State: taskActive, PID: 42, Attachment: newTaskUID()}
+	row := participatingShell{Host: "work", Instance: newTaskNumber(), Name: "shell-name", State: taskActive, PID: 42, Attachment: newOpaqueUID()}
 	if err := historyTransaction(root, true, func(tx *bolt.Tx) error { return observeParticipation(tx, row) }); err != nil {
 		t.Fatal(err)
 	}
 	stale := row
-	stale.Attachment = newTaskUID()
+	stale.Attachment = newOpaqueUID()
 	stale.State = taskDetached
 	if err := historyTransaction(root, true, func(tx *bolt.Tx) error {
 		return setParticipationState(tx, stale)
@@ -122,7 +122,7 @@ func TestParticipationForgetAndStaleAttachment(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].State != taskActive {
 		t.Fatalf("stale attachment changed history: %+v, %v", rows, err)
 	}
-	if err := historyTransaction(root, true, func(tx *bolt.Tx) error { return forgetParticipation(tx, row.Host, row.Instance) }); err != nil {
+	if err := historyTransaction(root, true, func(tx *bolt.Tx) error { return forgetParticipation(tx, row.taskRef()) }); err != nil {
 		t.Fatal(err)
 	}
 	rows, err = testParticipationRows(root)
@@ -154,13 +154,32 @@ func testParticipationRows(root string) (rows []participatingShell, err error) {
 }
 
 func TestMergeInventoryPrefersLiveShellByInstance(t *testing.T) {
-	live := shellView{Name: "work", Instance: "current", State: taskActive}
+	live := shellView{Name: "work", Instance: 0xab123456, State: taskActive}
 	got := mergeInventory(inventory{Shells: []shellView{live}}, []participatingShell{
-		{Name: "work", Instance: "current", State: taskDetached},
-		{Name: "work", Instance: "other", State: taskDetached},
+		{Name: "work", Instance: 0xab123456, State: taskDetached},
+		{Name: "work", Instance: 0xab123457, State: taskDetached},
 	})
-	other := shellView{Name: "work", Instance: "other", State: taskDetached, Observed: true}
+	other := shellView{Name: "work", Instance: 0xab123457, State: taskDetached, Observed: true}
 	if len(got.Shells) != 2 || !slices.Contains(got.Shells, live) || !slices.Contains(got.Shells, other) {
 		t.Fatalf("merged shells: %+v", got.Shells)
+	}
+}
+
+func TestInventoryKeepsSameIDOnDifferentHosts(t *testing.T) {
+	const uid = "ab123456"
+	live := shellView{Name: "local", Instance: taskNumber(uid), State: taskActive}
+	observed := []participatingShell{
+		{Name: "remote", Host: "work", Instance: taskNumber(uid), State: taskDetached},
+		{Name: "other", Host: "home", Instance: taskNumber(uid), State: taskDetached},
+	}
+	inv := mergeInventory(inventory{Shells: []shellView{live}}, observed)
+	if len(inv.Shells) != 3 || len(taskTreeNodes(inv)) != 3 {
+		t.Fatalf("hosts with the same task ID were merged: %+v", inv.Shells)
+	}
+	child := shellTreeNode{Host: treeHost{Route: "home"}, Ref: TaskRef{Host: "home", ID: taskNumber("ab123457")}, Owner: taskNumber(uid)}
+	nodes := append(taskTreeNodes(inv), child)
+	owners := shellTreeOwners(nodes)
+	if owner := owners[len(nodes)-1]; owner < 0 || nodes[owner].Host.Route != "home" {
+		t.Fatalf("resolved parent outside the child's host: %v", owners)
 	}
 }

@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -11,18 +10,28 @@ import (
 
 // Kind limits the published account view to a task type.
 type taskQuery struct {
-	Kind, Ref, UID, Parent string
-	Detached, Recent       bool
+	Kind, Ref        string
+	UID, Parent      TaskID
+	Detached, Recent bool
 }
 
 type selectedTask struct {
-	detachedAt                     time.Time
-	attachable                     bool
-	Kind, Name, Identity, Instance string
-	Hosted                         bool
-	RemoteHost                     string // Host of a remote attach candidate without a saved direct route.
-	Connection                     *recentConnection
-	Manager                        string // A visible task without a control route.
+	detachedAt time.Time
+	attachable bool
+	Kind, Name string
+	Ref        TaskRef
+	Hosted     bool
+	PID        int
+	RemoteHost string // Host of a remote attach candidate without a saved direct route.
+	Connection *recentConnection
+	Manager    string // A visible task without a control route.
+}
+
+func (t selectedTask) instance() TaskID {
+	if t.Hosted || t.Ref.Host != localInventoryHost {
+		return t.Ref.ID
+	}
+	return 0
 }
 
 // IDs take precedence over aliases, including aliases that look like short hex
@@ -34,14 +43,14 @@ func matchTask(ref string, candidates []selectedTask) (selectedTask, error) {
 	var ambiguousRoute, ambiguousAlias bool
 	for _, target := range candidates {
 		switch {
-		case byID && strings.HasPrefix(canonicalTaskUID(target.Identity), prefix):
-			if idMatch.Identity != "" && idMatch.Identity != target.Identity {
+		case byID && target.Ref.ID != 0 && strings.HasPrefix(target.Ref.ID.String(), prefix):
+			if idMatch.Ref.ID != 0 && idMatch.Ref.ID != target.Ref.ID {
 				return selectedTask{}, usage("ambiguous task ID %s; use a longer prefix", ref)
 			}
-			if idMatch.Identity == target.Identity && idMatch.RemoteHost != target.RemoteHost {
+			if idMatch.Ref.ID != 0 && idMatch.Ref != target.Ref {
 				return selectedTask{}, usage("task ID %s matches multiple accounts", ref)
 			}
-			if idMatch.Identity == target.Identity && target.Connection != nil {
+			if idMatch.Ref == target.Ref && idMatch.Connection != nil && target.Connection != nil {
 				if saved, route := idMatch.Connection, target.Connection; saved != nil {
 					ambiguousRoute = ambiguousRoute || saved.Host != route.Host ||
 						saved.Directory != route.Directory || !slices.Equal(saved.SSH, route.SSH)
@@ -50,14 +59,14 @@ func matchTask(ref string, candidates []selectedTask) (selectedTask, error) {
 			}
 			idMatch = target
 		case target.Name == ref:
-			ambiguousAlias = ambiguousAlias || alias.Identity != "" && alias.Identity != target.Identity
+			ambiguousAlias = ambiguousAlias || alias.Ref.ID != 0 && alias.Ref != target.Ref
 			alias = target
 		}
 	}
 	if ambiguousRoute {
-		return selectedTask{}, usage("multiple saved connections for task %s", idMatch.Instance)
+		return selectedTask{}, usage("multiple saved connections for task %s", idMatch.Ref.ID)
 	}
-	if idMatch.Identity != "" {
+	if idMatch.Ref.ID != 0 {
 		return idMatch, nil
 	}
 	if ambiguousAlias {
@@ -77,7 +86,7 @@ func queryRegisteredTasks(q taskQuery) ([]selectedTask, error) {
 }
 
 func (q taskQuery) readLive(record daemonRecord) ([]selectedTask, error) {
-	inv, err := readLiveInventory(record, q.UID)
+	inv, err := readLiveInventory(record, q.UID.String())
 	if err != nil {
 		return nil, err
 	}
@@ -103,43 +112,40 @@ func (q taskQuery) selectLive(inv inventory) ([]selectedTask, error) {
 		if shell.State == taskExited {
 			continue
 		}
-		row := selectedTask{Kind: "shell", Name: shell.Name, Identity: taskKey(shell.Instance),
-			Hosted: shell.Hosted, detachedAt: shell.DetachedAt,
+		row := selectedTask{Kind: "shell", Name: shell.Name, Ref: TaskRef{Host: localInventoryHost, ID: shell.Instance},
+			Hosted: shell.Hosted, PID: shell.PID, detachedAt: shell.DetachedAt,
 			attachable: shell.State == taskDetached && !shell.Stopping &&
-				(shell.Owner == "" || shell.Owner == q.Parent)}
-		if shell.Hosted {
-			row.Instance = shell.Instance
-		}
+				(shell.Owner == 0 || shell.Owner == q.Parent)}
 		rows = append(rows, row)
 	}
 	for _, resource := range inv.Resources {
 		kind, name := resource.kindAndName()
 		if q.Kind == "" || q.Kind == kind {
-			rows = append(rows, selectedTask{Kind: kind, Name: name, Identity: resource.Identity})
+			rows = append(rows, selectedTask{Kind: kind, Name: name, Ref: TaskRef{Host: localInventoryHost, ID: resource.UID}})
 		}
 	}
 
 	// Resolve an exact ID before checking availability. A busy session never
 	// turns a reference to its ID into a different session's name.
-	if !q.Recent && (q.UID != "" || q.Ref != "") {
+	if !q.Recent && (q.UID != 0 || q.Ref != "") {
 		var row selectedTask
-		uid := cmp.Or(q.UID, strings.ToLower(q.Ref))
-		if validTaskUID(uid) {
+		uid := cmp.Or(q.UID, taskNumber(strings.ToLower(q.Ref)))
+		if uid != 0 {
 			for _, candidate := range rows {
-				if canonicalTaskUID(candidate.Identity) == uid {
+				if candidate.Ref.ID == uid {
 					row = candidate
 					break
 				}
 			}
 		}
-		if row.Identity == "" && q.UID == "" {
+		if row.Ref.ID == 0 && q.UID == 0 {
 			var err error
 			row, err = matchTask(q.Ref, rows)
 			if err != nil {
 				return nil, err
 			}
 		}
-		if row.Identity == "" || q.Detached && !row.attachable {
+		if row.Ref.ID == 0 || q.Detached && !row.attachable {
 			return nil, nil
 		}
 		return []selectedTask{row}, nil
@@ -147,7 +153,7 @@ func (q taskQuery) selectLive(inv inventory) ([]selectedTask, error) {
 	if q.Detached || q.Recent {
 		rows = slices.DeleteFunc(rows, func(row selectedTask) bool { return !row.attachable })
 		slices.SortFunc(rows, func(a, b selectedTask) int {
-			return cmp.Or(b.detachedAt.Compare(a.detachedAt), strings.Compare(a.Name, b.Name), strings.Compare(a.Identity, b.Identity))
+			return cmp.Or(b.detachedAt.Compare(a.detachedAt), strings.Compare(a.Name, b.Name), compareTaskRefs(a.Ref, b.Ref))
 		})
 		if q.Recent && len(rows) > 1 {
 			rows = rows[:1]
@@ -168,7 +174,7 @@ func selectCLITask(parsed cliArguments) (selectedTask, error) {
 		return selectedTask{}, nil
 	}
 	attach := parsed.command == "attach"
-	hostedOnly := attach && validTaskUID(os.Getenv("SSHORE_SOCKET"))
+	hostedOnly := attach && currentShell().Hosted
 	candidates, err := publishedCandidates(parsed.task.ref, attach, hostedOnly)
 	if err != nil {
 		return selectedTask{}, err
@@ -178,8 +184,8 @@ func selectCLITask(parsed cliArguments) (selectedTask, error) {
 		return selectedTask{}, err
 	}
 	// A name and an ID must resolve to the same unambiguous route.
-	if !byID && target.Identity != "" {
-		target, err = matchTask(canonicalTaskUID(target.Identity), candidates)
+	if !byID && target.Ref.ID != 0 {
+		target, err = matchTask(target.Ref.ID.String(), candidates)
 		if err != nil {
 			return selectedTask{}, err
 		}
@@ -192,7 +198,7 @@ func selectCLITask(parsed cliArguments) (selectedTask, error) {
 	if target.Manager != "" {
 		return selectedTask{}, usage("task %s is managed on %s; use an authenticated connection to that account", ref, cleanText(target.Manager))
 	}
-	if target.Identity == "" {
+	if target.Ref.ID == 0 {
 		if byID && attach {
 			return selectedTask{}, usage("unknown shell ID %s; refresh with sshore list", ref)
 		}
@@ -220,37 +226,34 @@ func publishedCandidates(id string, attach, hostedOnly bool) ([]selectedTask, er
 		if taskHiddenFromInventory(s.State) || hostedOnly && !s.Hosted {
 			continue
 		}
-		t := selectedTask{Kind: "shell", Name: s.Name, Identity: taskKey(s.Instance), Hosted: s.Hosted}
-		if t.Hosted {
-			t.Instance = s.Instance
-		}
+		t := selectedTask{Kind: "shell", Name: s.Name, Ref: TaskRef{Host: localInventoryHost, ID: s.Instance}, Hosted: s.Hosted}
 		candidates = append(candidates, t)
 	}
 	if !attach {
 		for _, r := range inv.Resources {
 			kind, name := r.kindAndName()
-			candidates = append(candidates, selectedTask{Kind: kind, Name: name, Identity: r.Identity})
+			candidates = append(candidates, selectedTask{Kind: kind, Name: name, Ref: TaskRef{Host: localInventoryHost, ID: r.UID}})
 		}
 	}
-	if validTaskUID(id) && len(candidates) > 0 {
+	if hostedOnly {
 		return candidates, nil
 	}
 	observed, err := accountParticipation(root)
 	if err != nil {
 		return nil, err
 	}
-	known := make(map[string]bool)
+	known := make(map[TaskRef]bool)
 	for _, t := range candidates {
-		known[t.Identity] = true
+		known[t.Ref] = true
 	}
 	var advisory []selectedTask
 	for _, s := range observed {
-		id := taskKey(s.Instance)
-		if known[id] {
+		ref := TaskRef{Host: observedTreeHost(shellView{Host: s.Host, HostInfo: s.HostInfo}).scope(), ID: s.Instance}
+		if known[ref] {
 			continue
 		}
-		t := selectedTask{Kind: "shell", Name: s.Name, Identity: id, Instance: s.Instance}
-		if route := s.Route; route != nil && s.Owner == "" {
+		t := selectedTask{Kind: "shell", Name: s.Name, Ref: ref}
+		if route := s.Route; route != nil && s.Owner == 0 {
 			t.Connection = &recentConnection{Host: s.Host, Instance: s.Instance, Session: s.Name, Directory: route.Directory, SSH: route.SSH}
 			candidates = append(candidates, t)
 			continue
@@ -263,17 +266,17 @@ func publishedCandidates(id string, attach, hostedOnly bool) ([]selectedTask, er
 		advisory = append(advisory, t)
 	}
 	for _, t := range candidates {
-		known[t.Identity] = true
+		known[t.Ref] = true
 	}
 	if !attach && id != "" {
 		for _, p := range inv.Peers {
 			if p.Manager != "" {
-				advisory = append(advisory, selectedTask{Kind: peerKind(p.ID), Identity: taskKey(p.UID), Manager: p.Manager})
+				advisory = append(advisory, selectedTask{Kind: peerKind(p.ID), Ref: p.taskRef(), Manager: p.Manager})
 			}
 		}
 	}
 	for _, t := range advisory {
-		if !known[t.Identity] {
+		if !known[t.Ref] {
 			candidates = append(candidates, t)
 		}
 	}
@@ -286,7 +289,7 @@ func attachmentChoices(candidates []selectedTask) ([]sessionTarget, error) {
 	}
 	targets := make([]sessionTarget, 0, len(candidates))
 	for _, t := range candidates {
-		targets = append(targets, sessionTarget{Name: t.Name, Instance: canonicalTaskUID(t.Identity), Hosted: t.Hosted})
+		targets = append(targets, sessionTarget{Name: t.Name, Instance: t.Ref.ID, Hosted: t.Hosted})
 	}
 	return targets, nil
 }
@@ -298,7 +301,7 @@ func (s *shellTask) sessionTargets(request message) message {
 	if list {
 		reply.Directory = s.session.WorkingDirectory()
 	}
-	query := taskQuery{Kind: "shell", Parent: s.treeIdentity(), Ref: request.Name, Detached: !parentLookup}
+	query := taskQuery{Kind: "shell", Parent: s.Instance, Ref: request.Name, Detached: !parentLookup}
 	if s.Hosted && !request.NativeTargets {
 		query.Kind = "hosted"
 	}

@@ -16,7 +16,9 @@ import (
 // Copy-Item can replace files in an existing directory when recursing.
 const windowsCopyScript = `
 $ErrorActionPreference = 'Stop'
-$copy = ConvertFrom-Json -InputObject $env:SSHORE_COPY_ARGUMENTS
+$reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.UTF8Encoding]::new($false), $true)
+$copy = ConvertFrom-Json -InputObject $reader.ReadToEnd()
+$reader.Dispose()
 $target = $copy.Target
 $targetIsDirectory = [IO.Directory]::Exists($target)
 if ($copy.Sources.Count -gt 1 -and -not $targetIsDirectory) {
@@ -101,6 +103,7 @@ func systemCopyCommand(ctx context.Context, paths []string, recursive bool) (*ex
 	}
 	args := strings.Fields(shell.PowerShellCommand(windowsCopyScript))
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	cmd.Env = append(os.Environ(), "SSHORE_COPY_ARGUMENTS="+string(payload))
+	cmd.Env = os.Environ()
+	cmd.Stdin = strings.NewReader(string(payload))
 	return cmd, nil
 }

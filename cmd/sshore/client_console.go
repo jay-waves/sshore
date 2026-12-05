@@ -132,7 +132,7 @@ func (completion consoleCompleter) Do(line []rune, pos int) ([][]rune, int) {
 	}
 	if !ok || canonicalCommand(command) == "attach" {
 		for _, target := range completion.targets {
-			candidates = append(candidates, canonicalTaskCode(taskKey(target.Instance)))
+			candidates = append(candidates, target.Instance.String())
 		}
 	}
 
@@ -209,7 +209,7 @@ func (c *commandConsole) readCommand(line, directory string) (cliArguments, bool
 
 const consoleMoreRows = "… more rows in the standalone command on this host"
 
-func consoleInventory(request message, current string) message {
+func consoleInventory(request message, current TaskID) message {
 	reply := message{Type: "console_inventory", Action: request.Action}
 	var body bytes.Buffer
 	command := canonicalCommand(request.Name)
@@ -253,7 +253,7 @@ func rootConsoleOptions(current options, command cliArguments) (*options, error)
 	if command.command == "attach" {
 		next := &options{command: "attach", local: true, environment: current.environment,
 			noEscape: current.noEscape, session: cmp.Or(command.task.ref, command.operand(0))}
-		return next, resolveDetachedAttach(next, "")
+		return next, resolveDetachedAttach(next, 0)
 	}
 	next, err := shellOptions(command, selectedTask{})
 	if err != nil {
@@ -291,7 +291,7 @@ func formatSessionEnd(ended sessionEnd, current options, destination string) str
 		if host == "" && !current.local {
 			host = current.host
 		}
-		name := taskDisplayID(canonicalTaskCode(taskKey(child.Instance)), child.Name, false)
+		name := taskDisplayID(child.Instance.String(), child.Name, false)
 		endpoint := formatCLIEndpoint(host, name)
 		pin := "pinned indefinitely"
 		if !child.PinUntil.IsZero() {
@@ -362,7 +362,7 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 		}
 		pendingInventory = command
 		go func() {
-			body := consoleInventory(message{Name: command, terminalDisplay: terminalDisplay{Color: color, Cols: uint16(cols)}}, "").Output
+			body := consoleInventory(message{Name: command, terminalDisplay: terminalDisplay{Color: color, Cols: uint16(cols)}}, 0).Output
 			select {
 			case results <- body:
 			case <-ctx.Done():

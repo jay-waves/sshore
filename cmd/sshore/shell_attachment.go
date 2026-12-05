@@ -16,7 +16,7 @@ import (
 type attachment struct {
 	*tmux.Attachment
 	sourceHost  string
-	sourceShell string
+	sourceShell TaskID
 	control     attachmentControl
 	controlMu   sync.Mutex
 	canApprove  bool
@@ -78,7 +78,7 @@ func (s *shellTask) attach(c net.Conn, m message) (result error) {
 	if err := validateAttach(m); err != nil {
 		return s.attachRejected(p, err)
 	}
-	if m.Instance != "" && m.Instance != s.Instance {
+	if m.Instance != 0 && m.Instance != s.Instance {
 		return s.attachRejected(p, tmux.ErrUnavailable)
 	}
 	p.Attachment = tmux.NewAttachment(terminal)
@@ -86,7 +86,7 @@ func (s *shellTask) attach(c net.Conn, m message) (result error) {
 	machine, _ := localMachineIdentity()
 	if validMachineID(m.MachineID) && machine != m.MachineID && len(m.SourceHost) <= 256 {
 		p.sourceHost = cleanText(m.SourceHost)
-		p.sourceShell = taskKey(canonicalTaskUID(m.SourceShell))
+		p.sourceShell = m.SourceShell
 	}
 	s.mu.Lock()
 	if s.frontends == nil {
@@ -116,13 +116,13 @@ func (s *shellTask) attach(c net.Conn, m message) (result error) {
 	var heartbeat bool
 	if err := s.session.Attach(p.Attachment, s.attachmentOptions(m), func(key string, state tmux.Snapshot) error {
 		heartbeat = s.Hosted && m.Heartbeat && state.Pinned
-		return p.controlMessage(message{Type: "ready", SoftwareVersion: version, Owner: taskKey(state.OwnerID),
-			TreeKey: key, MachineID: machine, Pinned: state.Pinned, PinUntil: state.PinUntil, Instance: state.ID,
+		return p.controlMessage(message{Type: "ready", SoftwareVersion: version, Owner: taskNumber(state.OwnerID),
+			TreeKey: key, MachineID: machine, Pinned: state.Pinned, PinUntil: state.PinUntil, Instance: taskNumber(state.ID),
 			PID: state.PID, Name: state.Name, Shell: state.Process.Shell, Program: state.Process.ProgramLine != ""})
 	}); err != nil {
 		return s.attachRejected(p, err)
 	}
-	taskLog(s.registry.log, canonicalTaskCode(s.treeIdentity())).Info().Msg("shell attached")
+	taskLog(s.registry.log, s.Instance.String()).Info().Msg("shell attached")
 	s.resumeApproval(p, m)
 	defer func() {
 		detached, err := p.Disconnect()
@@ -181,10 +181,10 @@ func (s *shellTask) attachmentOptions(m message) tmux.AttachOptions {
 
 func (s *shellTask) reportAttachmentLoss(cause, err error) {
 	if cause != nil {
-		taskLog(s.registry.log, canonicalTaskCode(s.treeIdentity())).Error().Msgf("Shell attachment disconnected: %s", cleanText(cause.Error()))
+		taskLog(s.registry.log, s.Instance.String()).Error().Msgf("Shell attachment disconnected: %s", cleanText(cause.Error()))
 	}
 	if err != nil {
-		taskLog(s.registry.log, canonicalTaskCode(s.treeIdentity())).Error().Msgf("Could not release shell input: %s", cleanText(err.Error()))
+		taskLog(s.registry.log, s.Instance.String()).Error().Msgf("Could not release shell input: %s", cleanText(err.Error()))
 	}
 }
 
@@ -201,7 +201,7 @@ func (s *shellTask) detachAttachment(p *attachment, request message) (bool, erro
 	if err != nil {
 		s.reportAttachmentLoss(nil, err)
 	} else if detached.Released {
-		taskLog(s.registry.log, canonicalTaskCode(s.treeIdentity())).Info().Msg("shell detached")
+		taskLog(s.registry.log, s.Instance.String()).Info().Msg("shell detached")
 		err = p.finishDetach(message{Type: "detached", Name: s.Name, Pinned: detached.Pinned, PinUntil: detached.PinUntil})
 	}
 	return true, err
@@ -267,7 +267,7 @@ func (s *shellTask) attachmentControl(p *attachment, request message) error {
 	case "session_targets":
 		return p.controlMessage(s.sessionTargets(request))
 	case "console_inventory":
-		return p.controlMessage(consoleInventory(request, s.treeIdentity()))
+		return p.controlMessage(consoleInventory(request, s.Instance))
 	case "sh_child":
 		req := shellSwitchRequest{Command: "sh", Pin: request.Pinned, Directory: s.session.WorkingDirectory(), Environment: s.environment}
 		go func() { p.childResult(s.localShellRoute(nil, p, req)) }()

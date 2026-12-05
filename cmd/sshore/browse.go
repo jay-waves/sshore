@@ -56,9 +56,9 @@ func runFileBrowser(a cliArguments) (int, error) {
 
 func browseLocalFiles(ctx context.Context, local termui.LFOptions) (string, error) {
 	var browserID string
-	if os.Getenv("SSHORE_SOCKET") != "" {
+	if currentShell().Hosted {
 		local.Position = &termui.LFPosition{}
-		browserID = newTaskUID()
+		browserID = newOpaqueUID()
 	}
 	for {
 		var picked termui.BrowsedDirectory

@@ -20,7 +20,7 @@ const requestTimeout = 10 * time.Second
 
 type sessionTarget struct {
 	Name     string `json:"name"`
-	Instance string `json:"instance"`
+	Instance TaskID `json:"instance"`
 	Hosted   bool   `json:"hosted,omitzero"`
 }
 
@@ -31,12 +31,13 @@ type shellSetup struct {
 
 // Control metadata uses JSON; terminal bytes remain binary.
 type retainedShell struct {
-	Host, Instance, Name string
-	PinUntil             time.Time
+	Host, Name string
+	Instance   TaskID
+	PinUntil   time.Time
 }
 
 type resourceHop struct {
-	Parent string
+	Parent TaskID
 	Token  string
 }
 
@@ -58,7 +59,7 @@ type message struct {
 	ResourceRoute    []resourceHop       `json:"resource_route,omitempty"`
 	NativeTargets    bool                `json:"native_targets,omitzero"`
 	RetainedShells   []retainedShell     `json:"retained_shells,omitempty"`
-	Owner            string              `json:"owner,omitempty"`
+	Owner            TaskID              `json:"owner,omitzero"`
 	TreeKey          string              `json:"tree_key,omitempty"`
 	TTLNanos         int64               `json:"ttl_nanos,omitzero"`
 	PinUntil         time.Time           `json:"pin_until,omitzero"`
@@ -69,13 +70,13 @@ type message struct {
 	Switch           *shellSwitchRequest `json:"switch,omitempty"`
 	Hosted           bool                `json:"hosted,omitzero"`
 	NoEscape         bool                `json:"no_escape,omitzero"`
-	SourceShell      string              `json:"source_shell,omitempty"`
+	SourceShell      TaskID              `json:"source_shell,omitzero"`
 	SourceHost       string              `json:"source_host,omitempty"`
 	MachineID        string              `json:"machine_id,omitempty"`
 	Pinned           bool                `json:"pinned,omitzero"`
 	Heartbeat        bool                `json:"heartbeat,omitzero"`
 	Setup            *shellSetup         `json:"setup,omitempty"`
-	Instance         string              `json:"instance,omitempty"`
+	Instance         TaskID              `json:"instance,omitzero"`
 	Token            string              `json:"token,omitempty"`
 	Compression      string              `json:"compression,omitempty"`
 	HandoffToken     string              `json:"handoff_token,omitempty"`
@@ -115,7 +116,7 @@ func validateSessionTargets(targets []sessionTarget) error {
 		return fmt.Errorf("too many session targets")
 	}
 	for i, target := range targets {
-		if validSession(target.Name) != nil || !validTaskUID(target.Instance) ||
+		if validSession(target.Name) != nil || target.Instance == 0 ||
 			slices.ContainsFunc(targets[:i], func(other sessionTarget) bool { return other.Name == target.Name }) {
 			return fmt.Errorf("invalid session target")
 		}

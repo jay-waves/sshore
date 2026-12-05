@@ -14,26 +14,25 @@ import (
 	"github.com/jay-waves/sshore/internal/shell"
 )
 
-func openNativeShell(ctx context.Context, ref, identity string) (net.Conn, string, error) {
+func openNativeShell(ctx context.Context, ref string, id TaskID) (net.Conn, TaskID, error) {
 	record, err := existingDaemonRecord()
 	if err != nil {
-		return nil, "", err
+		return nil, 0, err
 	}
-	uid := canonicalTaskUID(identity)
-	if identity == "" && ref != "" {
+	if id == 0 && ref != "" {
 		matches, err := (taskQuery{Kind: "native", Ref: ref}).readLive(record)
 		if err != nil {
-			return nil, "", err
+			return nil, 0, err
 		}
 		if len(matches) != 0 {
-			uid = canonicalTaskUID(matches[0].Identity)
+			id = matches[0].Ref.ID
 		}
 	}
-	if uid == "" {
-		return nil, "", os.ErrNotExist
+	if id == 0 {
+		return nil, 0, os.ErrNotExist
 	}
-	conn, err := dialDaemonStream(ctx, record.daemonEndpoint, time.Now().Add(5*time.Second), taskOpenPath(uid)+"?native=1", nil)
-	return conn, uid, err
+	conn, err := dialDaemonStream(ctx, record.daemonEndpoint, time.Now().Add(5*time.Second), taskOpenPath(id.String())+"?native=1", nil)
+	return conn, id, err
 }
 
 func readDaemonRecord(path string) (daemonRecord, error) {
@@ -51,7 +50,7 @@ func readDaemonRecord(path string) (daemonRecord, error) {
 	n, portErr := strconv.Atoi(port)
 	token, tokenErr := hex.DecodeString(r.Token)
 	if err != nil || host != "127.0.0.1" || portErr != nil || n < 1 || n > 65535 || tokenErr != nil || len(token) != 32 ||
-		r.Name != "daemon" || r.Version == "" || !validTaskUID(r.UID) {
+		r.Name != "daemon" || r.Version == "" || !validOpaqueUID(r.UID) {
 		return r, fmt.Errorf("invalid daemon record: %s", path)
 	}
 	return r, nil
@@ -78,12 +77,12 @@ func dialDaemonStream(ctx context.Context, r daemonEndpoint, deadline time.Time,
 	return upgradeDaemonConn(ctx, c, r, path, input)
 }
 
-func (r daemonRecord) identity() string { return taskKey(r.UID) }
+func (r daemonRecord) identity() string { return r.UID }
 
-func retentionLocalShell(identity string, m message) error {
+func retentionLocalShell(id TaskID, m message) error {
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
-	c, _, err := openNativeShell(ctx, "", identity)
+	c, _, err := openNativeShell(ctx, "", id)
 	if err != nil {
 		return err
 	}
@@ -185,7 +184,7 @@ func startLocalSessionContext(ctx context.Context, o options) (shellSetup, error
 	if reply.Error != "" {
 		return empty, fmt.Errorf("start local shell: %s", reply.Error)
 	}
-	if !validTaskUID(reply.Target.Instance) || validSession(reply.Target.Name) != nil {
+	if reply.Target.Instance == 0 || validSession(reply.Target.Name) != nil {
 		return empty, fmt.Errorf("invalid local shell startup response")
 	}
 	if err = writeControlJSON(c, "ready"); err != nil {

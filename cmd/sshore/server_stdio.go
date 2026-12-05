@@ -31,7 +31,7 @@ func serveRemoteRequest(req remoteServiceRequest) error {
 	case "program", nativeCopyService:
 		return serveProgram(req)
 	case "shell":
-		return serveRemoteShell(req.Mode, req.Name, req.Instance, req.Directory)
+		return serveRemoteShell(req.Mode, req.Name, req.Instance.String(), req.Directory)
 	case "cp-agent", "mounted-copy", listFiles:
 		return serveRemoteFiles(req.Operation, req.Compression, req.Directory)
 	case "mount-export":

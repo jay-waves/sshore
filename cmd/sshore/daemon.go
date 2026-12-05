@@ -198,7 +198,7 @@ func newDaemonRecord() (daemonRecord, error) {
 	if err != nil {
 		return daemonRecord{}, err
 	}
-	return daemonRecord{Name: "daemon", UID: newTaskUID(), daemonEndpoint: daemonEndpoint{Version: version, Token: resourceToken()}, Directory: root}, nil
+	return daemonRecord{Name: "daemon", UID: newOpaqueUID(), daemonEndpoint: daemonEndpoint{Version: version, Token: resourceToken()}, Directory: root}, nil
 }
 
 func runDaemon() (result error) {
@@ -228,7 +228,7 @@ func runDaemon() (result error) {
 			return err
 		}
 	}
-	if record.Name != "daemon" || !validTaskUID(record.UID) || record.Version != version || len(record.Token) != 64 || !filepath.IsAbs(record.Directory) {
+	if record.Name != "daemon" || !validOpaqueUID(record.UID) || record.Version != version || len(record.Token) != 64 || !filepath.IsAbs(record.Directory) {
 		return fmt.Errorf("invalid daemon startup")
 	}
 	group, cgroupErr := sys.DaemonTaskCgroup()

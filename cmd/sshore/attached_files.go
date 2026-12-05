@@ -25,7 +25,7 @@ func (b *clientFileBrowser) browse(ctx context.Context, r *requestRecord) (resul
 		}
 	}()
 	token := r.Operations[0].Name
-	if b.instance != r.Connection.Instance || b.token != token || b.transport != r.transport {
+	if taskNumber(b.instance) != r.Connection.Instance || b.token != token || b.transport != r.transport {
 		*b = clientFileBrowser{}
 		source := fmt.Sprintf("From %s / %s", cleanText(r.Connection.Host), cleanText(r.Connection.Session))
 		allowed, err := termui.ConfirmLocal(ctx, source, "Allow browsing local files and returning the chosen directory to this shell? [y/N] ")
@@ -36,7 +36,7 @@ func (b *clientFileBrowser) browse(ctx context.Context, r *requestRecord) (resul
 			fmt.Fprintln(os.Stderr, "Local browsing declined")
 			return nil
 		}
-		*b = clientFileBrowser{instance: r.Connection.Instance, token: token, transport: r.transport}
+		*b = clientFileBrowser{instance: r.Connection.Instance.String(), token: token, transport: r.transport}
 	}
 	local := termui.LocalFileSelection(r.Directory)
 	local.OpenArchive = copyfs.OpenLocalRead

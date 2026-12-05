@@ -47,7 +47,7 @@ func validateMountConfig(o ftpOptions) error {
 		return fmt.Errorf("--live-on requires a direct mount on the client")
 	}
 	if o.Connection != nil || o.ApprovalID != "" || o.ResumePID != 0 {
-		if o.Connection == nil || !validTaskUID(o.Connection.Instance) || o.ResumePID <= 0 || !validRequestID(o.ApprovalID) || o.Connection.Host != o.Host {
+		if o.Connection == nil || o.Connection.Instance == 0 || o.ResumePID <= 0 || !validRequestID(o.ApprovalID) || o.Connection.Host != o.Host {
 			return fmt.Errorf("invalid mount approval")
 		}
 		return validateRecentConnection(*o.Connection)
@@ -165,7 +165,7 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 	}
 	c.PeerMetadata, _ = json.Marshal(s.peerTask("export " + s.record.Remote))
 	if o.Connection != nil {
-		c.Approval = &mountfs.Approval{Session: o.Connection.Session, PID: o.ResumePID, ID: o.ApprovalID, Instance: o.Connection.Instance, Path: o.Remote, ReadOnly: o.ReadOnly}
+		c.Approval = &mountfs.Approval{Session: o.Connection.Session, PID: o.ResumePID, ID: o.ApprovalID, Instance: o.Connection.Instance.String(), Path: o.Remote, ReadOnly: o.ReadOnly}
 		c.Open = func(ctx context.Context) (io.ReadWriteCloser, error) {
 			request := approvedResourceRequest(o.Connection.Session, o.ResumePID, o.ApprovalID, operation{Kind: "mount", Path: o.Remote, ReadOnly: o.ReadOnly})
 			return openIndependentResource(ctx, *o.Connection, request, s.auth, destination, s.observePeer)

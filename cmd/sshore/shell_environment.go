@@ -31,16 +31,23 @@ func (s *shellTask) processConfig(directory string) tmux.ProcessConfig {
 				config.SetupError = fmt.Errorf("prepare sudo for managed shell: %w", err)
 			}
 		}
-		config.Environment = hostedShellEnvironment(source, s.Instance, executable, sudoDir)
+		config.Environment = hostedShellEnvironment(source, s.Instance.String(), executable, sudoDir)
 		config.FallbackShell = "/bin/bash"
 	} else {
-		config.Environment = localShellEnvironment(source, s.treeIdentity())
+		config.Environment = localShellEnvironment(source, s.Instance)
 	}
 	return config
 }
 
 func hostedShellEnvironment(source []string, instance, executable, sudoDir string) []string {
-	env := append(append([]string(nil), source...), "SSHORE_SOCKET="+instance)
+	env := make([]string, 0, len(source)+2)
+	for _, item := range source {
+		key, _, _ := strings.Cut(item, "=")
+		if key != "SSHORE" && (runtime.GOOS != "windows" || !strings.EqualFold(key, "SSHORE")) {
+			env = append(env, item)
+		}
+	}
+	env = append(env, "SSHORE="+instance)
 	if executable != "" {
 		path := filepath.Dir(executable)
 		if sudoDir != "" {
@@ -97,7 +104,7 @@ exec ` + sudo + ` "$@"
 	return dir, os.Rename(staged, path)
 }
 
-func localShellEnvironment(source []string, identity string) []string {
+func localShellEnvironment(source []string, id TaskID) []string {
 	env := make([]string, 0, len(source)+1)
 	for _, item := range source {
 		key, _, _ := strings.Cut(item, "=")
@@ -105,10 +112,10 @@ func localShellEnvironment(source []string, identity string) []string {
 			key = strings.ToUpper(key)
 		}
 		switch key {
-		case "SSHORE_SOCKET", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "SSHORE_LOCAL_SESSION", "TERM":
+		case "SSHORE", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "TERM":
 			continue
 		}
 		env = append(env, item)
 	}
-	return append(env, "SSHORE_LOCAL_SESSION="+identity)
+	return append(env, "SSHORE="+id.String())
 }

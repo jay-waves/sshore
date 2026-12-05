@@ -15,10 +15,11 @@ import (
 
 func runTaskStops(parsed cliArguments) (int, error) {
 	var route options
-	var ids, names []string
+	var ids []TaskID
+	var names []string
 	var selected []options
 	var single selectedTask
-	seen := make(map[string]bool, len(parsed.killTargets))
+	seen := make(map[TaskID]bool, len(parsed.killTargets))
 	for i, selector := range parsed.killTargets {
 		parsed.task = selector
 		target, err := selectCLITask(parsed)
@@ -38,8 +39,8 @@ func runTaskStops(parsed cliArguments) (int, error) {
 			!slices.Equal(o.ssh, route.ssh) {
 			return 2, usage("kill batch requires one account daemon and SSH route")
 		}
-		id := canonicalTaskUID(target.Identity)
-		if !validTaskUID(id) || !o.local && id != o.instance {
+		id := target.Ref.ID
+		if id == 0 || !o.local && id != o.instance {
 			return 2, usage("invalid task identity")
 		}
 		if seen[id] {
@@ -71,7 +72,7 @@ func runTaskStops(parsed cliArguments) (int, error) {
 	}
 	var failures []error
 	for i, detail := range reply.Failures {
-		label := fmt.Sprintf("%s (%s)", cleanText(names[i]), ids[i][:6])
+		label := fmt.Sprintf("%s (%s)", cleanText(names[i]), ids[i].String())
 		if detail != "" {
 			failures = append(failures, fmt.Errorf("%s: %s", label, detail))
 			continue
@@ -79,7 +80,7 @@ func runTaskStops(parsed cliArguments) (int, error) {
 		switch {
 		case len(reply.Retained) != 0 && reply.Retained[i]:
 			fmt.Fprintf(os.Stdout, "Disconnected %s. Mountpoint retained.\n", label)
-		case single.Identity == "":
+		case single.Ref.ID == 0:
 			fmt.Fprintf(os.Stdout, "Ended %s\n", label)
 		case single.Kind != "shell":
 			printStoppedResource(single.Kind, single.Name)
@@ -96,7 +97,7 @@ func runTaskStops(parsed cliArguments) (int, error) {
 	return 0, nil
 }
 
-func requestTaskStops(ctx context.Context, ids []string) (resourceReply, error) {
+func requestTaskStops(ctx context.Context, ids []TaskID) (resourceReply, error) {
 	if len(ids) == 0 {
 		return resourceReply{}, errors.New("no tasks selected")
 	}
@@ -111,7 +112,7 @@ func requestTaskStops(ctx context.Context, ids []string) (resourceReply, error) 
 	return reply, err
 }
 
-func remoteTaskStops(ctx context.Context, route options, ids []string) (resourceReply, error) {
+func remoteTaskStops(ctx context.Context, route options, ids []TaskID) (resourceReply, error) {
 	conn := remoteService(sshConnectionOptions(route), remoteServiceRequest{
 		Operation: "task-stop", TaskIDs: ids,
 	})

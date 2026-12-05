@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	json "encoding/json/v2"
 	"fmt"
 	"time"
@@ -16,37 +17,34 @@ type directSSHRoute struct {
 
 // Participation records only tasks opened through this client account.
 type participatingShell struct {
-	Route                *directSSHRoute `json:",omitempty"`
-	HostInfo             hostInfo        `json:",omitzero"`
-	Host, Instance, Name string
-	SourceShell          string `json:",omitempty"`
-	ClientAttached       bool   `json:",omitempty"`
-	Owner                string
-	Shell                string `json:",omitempty"`
-	Program              bool   `json:",omitempty"`
-	State                string
-	PID                  int
-	Pinned               bool
-	PinUntil             time.Time
-	Attachment           string
-	ChangedAt            time.Time
+	Route          *directSSHRoute `json:",omitempty"`
+	HostInfo       hostInfo        `json:",omitzero"`
+	Host, Name     string
+	Instance       TaskID
+	SourceShell    TaskID `json:",omitzero"`
+	ClientAttached bool   `json:",omitempty"`
+	Owner          TaskID
+	Shell          string `json:",omitempty"`
+	Program        bool   `json:",omitempty"`
+	State          string
+	PID            int
+	Pinned         bool
+	PinUntil       time.Time
+	Attachment     string
+	ChangedAt      time.Time
 }
 
 func validateParticipatingShell(row participatingShell) error {
 	switch {
 	case validSSHDestination(row.Host) != nil:
 		return fmt.Errorf("remote shell has an invalid SSH destination")
-	case !validTaskUID(row.Instance):
+	case row.Instance == 0:
 		return fmt.Errorf("remote shell has an invalid task ID")
-	case row.Owner != "" && row.Owner != taskKey(canonicalTaskUID(row.Owner)):
-		return fmt.Errorf("remote shell has an invalid parent task ID")
-	case row.SourceShell != "" && row.SourceShell != taskKey(canonicalTaskUID(row.SourceShell)):
-		return fmt.Errorf("remote shell has an invalid launching shell ID")
 	case validSession(row.Name) != nil:
 		return fmt.Errorf("remote shell has an invalid session name")
 	case row.PID <= 0:
 		return fmt.Errorf("remote shell has invalid PID %d (expected a positive PID)", row.PID)
-	case !validTaskUID(row.Attachment):
+	case !validOpaqueUID(row.Attachment):
 		return fmt.Errorf("remote shell has an invalid attachment ID")
 	}
 	switch row.State {
@@ -59,9 +57,13 @@ func validateParticipatingShell(row participatingShell) error {
 
 const participationLimit = 4096
 
-var participationBucket = []byte("participation")
+var participationBucket = []byte("participation-v2")
 
-func participationKey(host, instance string) []byte { return []byte(host + "\x00" + instance) }
+func participationKey(ref TaskRef) []byte {
+	return binary.BigEndian.AppendUint32([]byte(ref.Host+"\x00"), uint32(ref.ID))
+}
+
+func (row participatingShell) taskRef() TaskRef { return TaskRef{Host: row.Host, ID: row.Instance} }
 
 func participatingShells(tx *bolt.Tx) ([]participatingShell, error) {
 	return readHistoryRows(tx, participationBucket, validateParticipatingShell)
@@ -83,7 +85,7 @@ func observeParticipation(tx *bolt.Tx, row participatingShell) error {
 	if err != nil {
 		return err
 	}
-	key := participationKey(row.Host, row.Instance)
+	key := participationKey(row.taskRef())
 	var previous participatingShell
 	found, err := readBucketJSON(bucket, key, &previous)
 	if err != nil {
@@ -104,7 +106,7 @@ func setParticipationState(tx *bolt.Tx, row participatingShell) error {
 	if err := validateParticipatingShell(row); err != nil {
 		return err
 	}
-	key := participationKey(row.Host, row.Instance)
+	key := participationKey(row.taskRef())
 	var previous participatingShell
 	bucket := tx.Bucket(participationBucket)
 	found, err := readBucketJSON(bucket, key, &previous)
@@ -121,9 +123,9 @@ func setParticipationState(tx *bolt.Tx, row participatingShell) error {
 		return err
 	}
 	if previous.State == taskDetached && previous.Route != nil {
-		row := recentAttachment{Host: previous.Host, Instance: previous.Instance}
+		row := previous.taskRef()
 		return promoteRecent(tx, attachmentBucket, row, func(old recentAttachment) bool {
-			return old.Instance == row.Instance
+			return old == row
 		})
 	}
 	return nil
@@ -133,7 +135,7 @@ func setParticipationState(tx *bolt.Tx, row participatingShell) error {
 func touchParticipation(attachment participatingShell, seen time.Time) error {
 	return updateHistory(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket(participationBucket)
-		key := participationKey(attachment.Host, attachment.Instance)
+		key := participationKey(attachment.taskRef())
 		var row participatingShell
 		found, err := readBucketJSON(bucket, key, &row)
 		if err != nil || !found || row.Attachment != attachment.Attachment || row.State != taskActive || !row.ChangedAt.Before(seen) {
@@ -144,12 +146,12 @@ func touchParticipation(attachment participatingShell, seen time.Time) error {
 	})
 }
 
-func forgetParticipation(tx *bolt.Tx, host, instance string) error {
-	if !validTaskUID(instance) || validSSHDestination(host) != nil {
+func forgetParticipation(tx *bolt.Tx, ref TaskRef) error {
+	if ref.ID == 0 || validSSHDestination(ref.Host) != nil {
 		return fmt.Errorf("invalid participating shell identity")
 	}
 	if bucket := tx.Bucket(participationBucket); bucket != nil {
-		return bucket.Delete(participationKey(host, instance))
+		return bucket.Delete(participationKey(ref))
 	}
 	return nil
 }
@@ -161,10 +163,10 @@ func reconcileParticipatingShells(host string, peer hostInfo, shells []shellView
 	if peer.User == "" || peer.Address == "" || peer.Port == "" {
 		return nil
 	}
-	observed := make(map[string]shellView, len(shells))
+	observed := make(map[TaskID]shellView, len(shells))
 	for _, view := range shells {
-		if !validTaskUID(view.Instance) || view.Owner != "" && view.Owner != taskKey(canonicalTaskUID(view.Owner)) {
-			return fmt.Errorf("invalid shell or parent ID in participation refresh")
+		if view.Instance == 0 {
+			return fmt.Errorf("invalid shell ID in participation refresh")
 		}
 		observed[view.Instance] = view
 	}
@@ -207,7 +209,7 @@ func reconcileParticipatingShells(host string, peer hostInfo, shells []shellView
 			}
 		}
 		for _, row := range changed {
-			if err := writeParticipation(bucket, participationKey(row.Host, row.Instance), row); err != nil {
+			if err := writeParticipation(bucket, participationKey(row.taskRef()), row); err != nil {
 				return err
 			}
 		}

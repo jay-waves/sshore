@@ -17,7 +17,7 @@ const maxRemoteTaskSize = 8192
 
 type peerRecord struct {
 	Direction string `json:"direction,omitempty"`
-	UID       string `json:"uid"`
+	UID       TaskID `json:"uid"`
 	Version   string `json:"version"`
 	Key       string `json:"key"`
 	ID        string `json:"id"`
@@ -69,7 +69,7 @@ func taskManagerLabel() string {
 	return h
 }
 func validateRemoteTask(t peerRecord) error {
-	if !validTaskUID(t.UID) || t.Direction != "<-" && t.Direction != "->" {
+	if t.UID == 0 || t.Direction != "<-" && t.Direction != "->" {
 		return fmt.Errorf("invalid peer identity or direction")
 	}
 	if t.Version != version || !validRequestID(t.Key) || t.Manager == "" || len(t.Manager) > 128 || len(t.Detail) > 4096 {

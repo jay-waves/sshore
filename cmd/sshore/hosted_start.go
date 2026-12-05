@@ -19,7 +19,7 @@ func prepareHostedShell(name, mode, instance, directory string) (shellSetup, err
 		if err != nil {
 			return shellSetup{}, err
 		}
-		if setup.Target.Instance == "" {
+		if setup.Target.Instance == 0 {
 			return shellSetup{}, fmt.Errorf("shell %s does not exist; check known IDs with sshore list", name)
 		}
 		return setup, nil
@@ -59,11 +59,11 @@ func reportHostedShell(setup shellSetup) error {
 }
 
 func retentionHostedShell(m message) error {
-	sock := os.Getenv("SSHORE_SOCKET")
-	if sock == "" {
+	current := currentShell()
+	if !current.Hosted {
 		return fmt.Errorf("run this command inside an sshore shell")
 	}
-	c, err := dialHostedTask(context.Background(), sock, requestTimeout)
+	c, err := dialHostedTask(context.Background(), current.instance(), requestTimeout)
 	if err != nil {
 		return err
 	}
@@ -127,7 +127,7 @@ func serveRemoteShell(mode, name, instance, directory string) (result error) {
 		if err != nil {
 			return err
 		}
-		name = selected.Instance
+		name = selected.Instance.String()
 	}
 	setup, err := prepareHostedShell(name, mode, instance, directory)
 	if err != nil {
@@ -136,13 +136,13 @@ func serveRemoteShell(mode, name, instance, directory string) (result error) {
 	return reportHostedShell(setup)
 }
 
-func dialHostedTask(ctx context.Context, ref string, timeout time.Duration) (net.Conn, error) {
+func dialHostedTask(ctx context.Context, id TaskID, timeout time.Duration) (net.Conn, error) {
 	r, err := existingDaemonRecord()
 	if err != nil {
 		return nil, err
 	}
-	if !validTaskUID(ref) {
+	if id == 0 {
 		return nil, fmt.Errorf("invalid task ID")
 	}
-	return dialLocalSessionContext(ctx, r.daemonEndpoint, ref, time.Now().Add(timeout))
+	return dialLocalSessionContext(ctx, r.daemonEndpoint, id.String(), time.Now().Add(timeout))
 }

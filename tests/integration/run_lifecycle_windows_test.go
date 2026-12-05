@@ -90,8 +90,7 @@ func TestWindowsProgramArguments(t *testing.T) {
 		}
 	}
 	t.Setenv("SSHORE_PROGRAM_FIXTURE", "1")
-	t.Setenv("SSHORE_LOCAL_SESSION", "")
-	t.Setenv("SSHORE_SOCKET", "")
+	t.Setenv("SSHORE", "")
 	ctx, command := windowsClient(t)
 	t.Run("start without delimiter opens a shell", func(t *testing.T) {
 		out, err := runWindowsTerminal(t, ctx, command("start", "--name", "default-shell"), func(send func(string), wait terminalWait) {
@@ -174,8 +173,7 @@ func TestWindowsRunLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("SSHORE_RUN_FIXTURE", "1")
-	t.Setenv("SSHORE_LOCAL_SESSION", "")
-	t.Setenv("SSHORE_SOCKET", "")
+	t.Setenv("SSHORE", "")
 	ctx, command := windowsClient(t)
 	start := func() *exec.Cmd {
 		return command("go", "-t", "--name", "lifecycle", "--live-on", "--", program, "-test.run=^TestWindowsRunFixture$", "--", "fixture-args", "", "space value", `quote"value`, `back\slash`, "--ssh", "--")
@@ -204,7 +202,7 @@ func TestWindowsRunLifecycle(t *testing.T) {
 		t.Fatalf("detached task missing:\n%s", tree)
 	}
 	id, _, _ := strings.Cut(entry, " ")
-	if len(id) != 6 {
+	if len(id) != 8 {
 		t.Fatalf("unexpected task ID %q in:\n%s", id, tree)
 	}
 	detail := string(windowsRun(t, command("list")))

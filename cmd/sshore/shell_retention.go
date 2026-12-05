@@ -29,7 +29,7 @@ func requestShellRetention(c io.ReadWriter, request message) error {
 // parent identity and private entry token from this lease.
 func (s *shellTask) serveOwner(c net.Conn, m message) (result error) {
 	if m.Instance != s.Instance || m.SoftwareVersion != version ||
-		m.Owner != "" || m.Token != "" ||
+		m.Owner != 0 || m.Token != "" ||
 		!s.session.ClaimOwner() {
 		return writeMessage(c, message{Type: "error", Error: "shell owner unavailable"})
 	}
@@ -66,7 +66,7 @@ func (s *shellTask) ownerConnectionEnded(cause error) {
 }
 
 func (s *shellTask) reportParentEnd(parent string, stopping bool) {
-	s.reportScopeEnd(zerolog.InfoLevel, "Parent shell "+canonicalTaskCode(taskKey(parent))+" ended", stopping)
+	s.reportScopeEnd(zerolog.InfoLevel, "Parent shell "+taskNumber(parent).String()+" ended", stopping)
 }
 
 func (s *shellTask) reportScopeEnd(level zerolog.Level, reason string, stopping bool) {
@@ -74,17 +74,17 @@ func (s *shellTask) reportScopeEnd(level zerolog.Level, reason string, stopping 
 	if stopping {
 		outcome = "Stopping unpinned shell."
 	}
-	taskLog(s.registry.log, canonicalTaskCode(s.treeIdentity())).WithLevel(level).Msgf("%s. %s", reason, outcome)
+	taskLog(s.registry.log, s.Instance.String()).WithLevel(level).Msgf("%s. %s", reason, outcome)
 }
 
 func (s *shellTask) reportReapFailure(err error) {
-	taskLog(s.registry.log, canonicalTaskCode(s.treeIdentity())).Error().Msgf("Could not stop unpinned shell: %s", cleanText(err.Error()))
+	taskLog(s.registry.log, s.Instance.String()).Error().Msgf("Could not stop unpinned shell: %s", cleanText(err.Error()))
 }
 
 func (s *shellTask) retainedChildren() []retainedShell {
 	var retained []retainedShell
 	for _, child := range s.session.RetainedChildren() {
-		retained = append(retained, retainedShell{Instance: child.ID, Name: child.Name, PinUntil: child.PinUntil})
+		retained = append(retained, retainedShell{Instance: taskNumber(child.ID), Name: child.Name, PinUntil: child.PinUntil})
 	}
 
 	slices.SortFunc(retained, func(a, b retainedShell) int {

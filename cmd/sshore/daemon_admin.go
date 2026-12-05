@@ -74,7 +74,10 @@ func shutdownDaemonEndpoint(ctx context.Context, dir string, record daemonRecord
 	}
 }
 
-type daemonTaskInfo struct{ ID, Name, Kind string }
+type daemonTaskInfo struct {
+	ID         TaskID
+	Name, Kind string
+}
 type daemonSnapshot struct {
 	Version, Instance string
 	Tasks             []daemonTaskInfo

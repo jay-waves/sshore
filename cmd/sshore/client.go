@@ -167,7 +167,7 @@ func establishAttachment(control attachmentControl, request message, o *options,
 	if err := checkPeerVersion(m.SoftwareVersion, "shell daemon"); err != nil {
 		return message{}, 1, err
 	}
-	if !validTaskUID(m.Instance) || o.instance != "" && o.instance != m.Instance {
+	if m.Instance == 0 || o.instance != 0 && o.instance != m.Instance {
 		return message{}, 1, fmt.Errorf("shell instance changed; refresh with sshore list")
 	}
 	if err := acceptSessionName(o, m.Name); err != nil {
@@ -204,9 +204,9 @@ func recordClientAttachment(o options, m message) *participatingShell {
 
 	participation := &participatingShell{HostInfo: o.hostInfo, Host: o.host, Owner: m.Owner, Instance: o.instance, Name: o.session, State: taskActive,
 		SourceShell: o.sourceShell, ClientAttached: true,
-		Pinned: m.Pinned, PinUntil: m.PinUntil, PID: m.PID, Shell: m.Shell, Program: m.Program, Attachment: newTaskUID()}
+		Pinned: m.Pinned, PinUntil: m.PinUntil, PID: m.PID, Shell: m.Shell, Program: m.Program, Attachment: newOpaqueUID()}
 	if err := updateHistory(func(tx *bolt.Tx) error {
-		if err := removeRecentDetach(tx, o.instance); err != nil {
+		if err := removeRecentDetach(tx, TaskRef{Host: o.host, ID: o.instance}); err != nil {
 			return err
 		}
 		return rememberRemoteAttachment(tx, o, *participation)
@@ -588,7 +588,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	}
 	releaseOwnedTransport := func() {
 		if t := o.reusable; t != nil && t.owner == o.instance {
-			t.owner = ""
+			t.owner = 0
 			delete(transports, t)
 			t.close()
 		}
@@ -933,7 +933,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						continue
 					}
 					if strings.HasPrefix(e.m.Action, consoleParentLookup) {
-						if len(e.m.Targets) != 0 && e.m.Targets[0].Instance != parentID {
+						if len(e.m.Targets) != 0 && e.m.Targets[0].Instance != taskNumber(parentID) {
 							console.show("Ambiguous task ID. Use the full task ID to return to the parent.")
 						} else if err := detachFromConsole(message{Type: "detach"}); err != nil {
 							return 255, err
@@ -1004,7 +1004,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 							title += " (" + retention + ")"
 						}
 						hint, target := "Reconnect: ", o
-						if m.Owner != "" {
+						if m.Owner != 0 {
 							hint = "Reconnect from its parent: "
 							target.local = target.local || target.routeParent != nil
 							target.routeParent, target.ssh = nil, nil
@@ -1102,16 +1102,16 @@ func reconnectCommand(o options) string {
 		return shell.QuotePOSIX(s)
 	}
 	selector := o.session
-	if validTaskUID(o.instance) {
-		selector = o.instance
+	if o.instance != 0 {
+		selector = o.instance.String()
 	}
 	if o.local {
-		identity := o.taskIdentity
-		if identity == "" {
-			identity = taskKey(o.instance)
+		identity := o.selectedID
+		if identity == 0 {
+			identity = o.instance
 		}
-		if id := canonicalTaskUID(identity); id != "" {
-			selector = id
+		if identity != 0 {
+			selector = identity.String()
 		}
 	}
 	args := []string{"sshore", "attach", selector}

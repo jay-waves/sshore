@@ -11,14 +11,14 @@ import (
 // data connections select the immutable ID at the authenticated TCP endpoint.
 
 func openHostedTransport(ctx context.Context, o options) (net.Conn, error) {
-	setup, err := resolveHostedShell(o.session, o.instance)
+	setup, err := resolveHostedShell(o.session, o.instance.String())
 	if err != nil {
 		return nil, err
 	}
-	if setup.Target.Instance == "" {
+	if setup.Target.Instance == 0 {
 		return nil, fmt.Errorf("shell instance changed; refresh with sshore list")
 	}
-	return dialLocalSessionContext(ctx, setup.Daemon, setup.Target.Instance, time.Now().Add(time.Second))
+	return dialLocalSessionContext(ctx, setup.Daemon, setup.Target.Instance.String(), time.Now().Add(time.Second))
 }
 
 func runHostedCommand(o options) (int, error) {

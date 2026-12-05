@@ -188,7 +188,7 @@ func validateForwardConfig(f forwardConfig) error {
 		return err
 	}
 	if f.Connection != nil || f.ApprovalID != "" || f.ResumePID != 0 {
-		if f.Connection == nil || !validTaskUID(f.Connection.Instance) || !validRequestID(f.ApprovalID) ||
+		if f.Connection == nil || f.Connection.Instance == 0 || !validRequestID(f.ApprovalID) ||
 			f.ResumePID <= 0 || f.Retries != 0 || f.Connection.Host != f.Host {
 			return fmt.Errorf("invalid approved forward identity")
 		}

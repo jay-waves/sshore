@@ -11,8 +11,8 @@ import (
 )
 
 var (
-	connectionBucket = []byte("recent-connections")
-	attachmentBucket = []byte("remote-detach-order")
+	connectionBucket = []byte("recent-connections-v2")
+	attachmentBucket = []byte("remote-detach-order-v3")
 )
 
 const recentHistoryLimit = 32
@@ -56,21 +56,21 @@ func promoteRecent[T any](tx *bolt.Tx, name []byte, row T, same func(T) bool) er
 	return bucket.Put(binary.BigEndian.AppendUint64(nil, seq), data)
 }
 
-func removeRecentDetach(tx *bolt.Tx, instance string) error {
+func removeRecentDetach(tx *bolt.Tx, ref TaskRef) error {
 	return pruneRecent(tx.Bucket(attachmentBucket), recentHistoryLimit, func(row recentAttachment) bool {
-		return row.Instance == instance
+		return row == ref
 	})
 }
 
 func rememberShellExit(o options) error {
-	if o.local || !validTaskUID(o.instance) {
+	if o.local || o.instance == 0 {
 		return nil
 	}
 	return updateHistory(func(tx *bolt.Tx) error {
-		if err := removeRecentDetach(tx, o.instance); err != nil {
+		if err := removeRecentDetach(tx, TaskRef{Host: o.host, ID: o.instance}); err != nil {
 			return err
 		}
-		return forgetParticipation(tx, o.host, o.instance)
+		return forgetParticipation(tx, TaskRef{Host: o.host, ID: o.instance})
 	})
 }
 
@@ -78,7 +78,7 @@ type recentConnection struct {
 	Hosted                   bool              `json:",omitempty"`
 	Parent                   *recentConnection `json:",omitempty"`
 	RouteToken               string            `json:",omitempty"`
-	Instance                 string            `json:",omitempty"`
+	Instance                 TaskID            `json:",omitzero"`
 	Host, Session, Directory string
 	SSH                      []string
 }
@@ -92,12 +92,12 @@ func validateRecentConnection(r recentConnection) error {
 		if depth >= maxConnectionHops {
 			return fmt.Errorf("too many connection hops")
 		}
-		if hop.Hosted && (hop.Host != "local" || !validTaskUID(hop.Instance) || len(hop.SSH) != 0 || hop.Parent != nil) {
+		if hop.Hosted && (hop.Host != "local" || hop.Instance == 0 || len(hop.SSH) != 0 || hop.Parent != nil) {
 			return fmt.Errorf("invalid hosted shell connection")
 		}
 		if hop.Parent != nil {
 			token := hop.RouteToken
-			if len(token) != 64 || strings.Trim(token, "0123456789abcdef") != "" || hop.Instance == "" || hop.Parent.Instance == "" {
+			if len(token) != 64 || strings.Trim(token, "0123456789abcdef") != "" || hop.Instance == 0 || hop.Parent.Instance == 0 {
 				return fmt.Errorf("invalid saved shell route")
 			}
 		} else if hop.RouteToken != "" {
@@ -125,12 +125,10 @@ func validateShellHistoryConnection(record recentConnection) error {
 	return validateRecentConnection(record)
 }
 
-type recentAttachment struct {
-	Host, Instance string
-}
+type recentAttachment = TaskRef
 
 func validateRecentAttachment(row recentAttachment) error {
-	if !validTaskUID(row.Instance) || validSSHDestination(row.Host) != nil {
+	if row.ID == 0 || validSSHDestination(row.Host) != nil {
 		return fmt.Errorf("invalid detached attachment")
 	}
 	return nil
@@ -147,7 +145,7 @@ func recentRemoteChoice(host string, targets []sessionTarget) (string, error) {
 			continue
 		}
 		for _, target := range targets {
-			if target.Instance == row.Instance {
+			if target.Instance == row.ID {
 				return target.Name, nil
 			}
 		}

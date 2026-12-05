@@ -18,7 +18,7 @@ import (
 
 func runList(_ cliArguments) (int, error) {
 	inv, err := collectInventory()
-	writeList(os.Stdout, inv, shellIdentityFromEnvironment(), termui.ColorEnabled(os.Stdout))
+	writeList(os.Stdout, inv, shellIDFromEnvironment(), termui.ColorEnabled(os.Stdout))
 	if err != nil {
 		return 1, err
 	}
@@ -30,7 +30,7 @@ type taskTableRow struct {
 	current                                        bool
 }
 
-func writeList(out io.Writer, inv inventory, current string, color bool) {
+func writeList(out io.Writer, inv inventory, current TaskID, color bool) {
 	screenWidth := 0
 	if f, ok := out.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
 		screenWidth, _, _ = term.GetSize(int(f.Fd()))
@@ -38,7 +38,7 @@ func writeList(out io.Writer, inv inventory, current string, color bool) {
 	writeListWidth(out, inv, current, color, screenWidth)
 }
 
-func writeListWidth(out io.Writer, inv inventory, current string, color bool, screenWidth int) {
+func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, screenWidth int) {
 	rows := []taskTableRow{}
 	hostInfos := map[string]hostInfo{}
 	now := time.Now()
@@ -52,23 +52,22 @@ func writeListWidth(out io.Writer, inv inventory, current string, color bool, sc
 				hostInfos[host] = s.HostInfo
 			}
 		}
-		selected := !s.Observed && current != "" && taskKey(s.Instance) == current && s.State == taskActive
+		selected := !s.Observed && current != 0 && s.Instance == current && s.State == taskActive
 		detail := joinTaskDetails(cmp.Or(s.ProgramLine, s.Shell), s.Directory)
 		if s.Observed && !s.SeenAt.IsZero() {
 			detail = joinTaskDetails(detail, "seen "+observationAge(s.SeenAt, now))
 		}
 		detail = shellListDetail(detail, s.SourceHost)
 		detail = pinDetail(detail, s.Pinned, s.PinUntil)
-		rows = append(rows, taskTableRow{s.Instance, s.Name, terminalTaskKind(s.Program), host, s.State, canonicalTaskCode(s.Owner), detail, selected})
+		rows = append(rows, taskTableRow{s.Instance.String(), s.Name, terminalTaskKind(s.Program), host, s.State, s.Owner.String(), detail, selected})
 	}
 	for _, r := range inv.Resources {
 		kind, name := r.kindAndName()
-		rows = append(rows, taskTableRow{canonicalTaskUID(r.Identity), name, kind, localInventoryHost, taskActive, "", resourceListDetail(r), false})
+		rows = append(rows, taskTableRow{r.UID.String(), name, kind, localInventoryHost, taskActive, "", resourceListDetail(r), false})
 	}
 	for _, p := range inv.Peers {
 		kind, name, _ := strings.Cut(p.ID, "/")
-		identity := peerTaskIdentity(p)
-		rows = append(rows, taskTableRow{canonicalTaskUID(identity), name, kind, originHostKey, taskActive, "", readOnlyDetail(p.Detail), false})
+		rows = append(rows, taskTableRow{p.UID.String(), name, kind, originHostKey, taskActive, "", readOnlyDetail(p.Detail), false})
 	}
 	rows = slices.DeleteFunc(rows, func(row taskTableRow) bool {
 		return taskHiddenFromInventory(row.state)
@@ -192,7 +191,7 @@ func compactTaskDetail(detail string, limit int) string {
 }
 
 func taskTableID(row taskTableRow, screenWidth int) string {
-	code := shortTaskUID(row.uid)
+	code := row.uid
 	alias := row.alias
 	if screenWidth > 0 && alias != "" && alias != code {
 		limit := min(32, max(0, screenWidth/4-9))

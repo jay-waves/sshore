@@ -3,19 +3,34 @@ package main
 import (
 	"strings"
 	"testing"
+
+	json "encoding/json/v2"
 )
 
-func TestStoredKeysAndUserPrefixes(t *testing.T) {
-	uid := newTaskUID()
-	for _, key := range []string{taskKey(uid), "peer-task:" + uid} {
-		if canonicalTaskUID(key) != uid || canonicalTaskCode(key) != uid[:6] {
-			t.Fatalf("identity lost for stored key %q", key)
-		}
+func TestTaskIDRepresentation(t *testing.T) {
+	id := newTaskNumber()
+	label := id.String()
+	if len(label) != 8 || label[0] == '0' || taskNumber(label) != id || taskNumber(strings.Repeat("A", 8)) != 0 {
+		t.Fatalf("invalid displayed task ID %q", label)
 	}
-	if validTaskUID(strings.Repeat("A", 32)) || !isTaskIDPrefix("AF") || isShortTaskID("AF") || !isShortTaskID("ABCDEF") {
-		t.Fatal("stored UIDs require lowercase, selectors accept uppercase from two characters")
+	if !isTaskIDPrefix("AF") || isShortTaskID("AF") || !isShortTaskID("ABCDEF") {
+		t.Fatal("selectors accept uppercase prefixes from two characters")
 	}
-	if canonicalTaskUID("local:previous") != "" || canonicalTaskCode("local:previous") != "" {
-		t.Fatal("only registered task keys have a UID and display prefix")
+	// JSON has numeric IDs even though user-facing text uses hexadecimal.
+	const example TaskID = 0xab123456
+	wire, err := json.Marshal(sessionTarget{Name: "shell", Instance: example})
+	if err != nil || string(wire) != `{"name":"shell","instance":2870096982}` {
+		t.Fatalf("session target encoded as %s (%v)", wire, err)
+	}
+}
+
+func TestTaskSelectorRejectsSameIDOnDifferentHosts(t *testing.T) {
+	const id TaskID = 0xab123456
+	rows := []selectedTask{
+		{Name: "work-shell", Ref: TaskRef{Host: "work", ID: id}},
+		{Name: "home-shell", Ref: TaskRef{Host: "home", ID: id}},
+	}
+	if _, err := matchTask(id.String(), rows); err == nil {
+		t.Fatal("an unqualified ID matched across multiple hosts")
 	}
 }

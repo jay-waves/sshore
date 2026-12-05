@@ -20,14 +20,13 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 	enc := jsontext.NewEncoder(c)
 	defer func() {
 		if result != nil {
-			taskLog(tasks.log, canonicalTaskCode(taskKey(request.Resource.UID))).Error().Err(result).Msgf("%s request failed", request.Resource.kind())
+			taskLog(tasks.log, request.Resource.UID.String()).Error().Err(result).Msgf("%s request failed", request.Resource.kind())
 			_ = json.MarshalEncode(enc, resourceStartup{Error: result.Error()})
 		}
 	}()
 	config := *request.Resource
-	if !validTaskUID(config.UID) {
-		return fmt.Errorf("invalid resource task ID")
-	}
+	config.UID = 0
+	config.PeerKey = newOpaqueUID()
 	record := config.record()
 	if record.Kind == "" {
 		return errors.New("invalid resource configuration")
@@ -38,6 +37,8 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 	if err != nil {
 		return err
 	}
+	config.UID = task.record.UID
+	request.Resource = &config
 	defer tasks.finishResource(task)
 	defer func() { _ = c.SetReadDeadline(time.Now()) }()
 	if config.Mount != nil {
@@ -49,7 +50,7 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 		forward.Name = task.taskName()
 		config.Forward = &forward
 	}
-	log := newDiagnosticWriter(taskLog(tasks.log, canonicalTaskCode(taskKey(config.UID))), config.kind())
+	log := newDiagnosticWriter(taskLog(tasks.log, config.UID.String()), config.kind())
 	defer log.Flush()
 	return tasks.superviseResourceWorker(ctx, config, enc, c, log, request, task)
 }
@@ -76,7 +77,7 @@ func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, enc *json
 	task.record.PeerHostname = ready.PeerHostname
 	record := task.record
 	task.mu.Unlock()
-	s.inventoryChanged(record.UID)
+	s.inventoryChanged(record.UID.String())
 	if err := json.MarshalEncode(enc, record); err != nil {
 		return err
 	}
@@ -103,7 +104,7 @@ func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, enc *json
 	task.mu.Unlock()
 	task.stopMu.Unlock()
 
-	taskLog(s.log, canonicalTaskCode(taskKey(record.UID))).Info().Msgf("%s started", record.Kind)
+	taskLog(s.log, record.UID.String()).Info().Msgf("%s started", record.Kind)
 	// The daemon owns the committed task even if the initiator loses its reply.
 	_ = json.MarshalEncode(enc, resourceCommitReply{Started: true})
 	_ = c.Close()

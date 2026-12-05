@@ -59,12 +59,12 @@ type clientTransport struct {
 	open    func(context.Context, string) (net.Conn, error)
 	close   func()
 	abort   func()
-	owner   string
+	owner   TaskID
 }
 
 func (ts clientTransports) releaseUnreferenced(keepShells bool) {
 	for t, keep := range ts {
-		if keep || keepShells && t.owner != "" {
+		if keep || keepShells && t.owner != 0 {
 			ts[t] = false
 			continue
 		}
@@ -85,7 +85,7 @@ func (ts clientTransports) retainRoute(o *options) {
 	}
 }
 func (ts clientTransports) openTaskStream(ctx context.Context, o *options, t clientTransport) (net.Conn, error) {
-	stream, err := t.open(ctx, o.instance)
+	stream, err := t.open(ctx, o.instance.String())
 	if err != nil {
 		t.close()
 		return nil, err
@@ -101,8 +101,8 @@ func (ts clientTransports) openTaskStream(ctx context.Context, o *options, t cli
 	return ownClientTransport(ctx, stream, nil), nil
 }
 
-func openReusableTransport(ctx context.Context, connection *clientTransport, uid string) (net.Conn, error) {
-	c, err := connection.open(ctx, uid)
+func openReusableTransport(ctx context.Context, connection *clientTransport, uid TaskID) (net.Conn, error) {
+	c, err := connection.open(ctx, uid.String())
 	if err != nil {
 		return nil, err
 	}
@@ -212,12 +212,12 @@ func openClientTransportContext(ctx context.Context, o *options, transports clie
 }
 
 func openLocalTask(ctx context.Context, o *options, transports clientTransports) (net.Conn, error) {
-	if o.taskIdentity != "" || o.command != "sh" {
-		c, uid, err := openNativeShell(ctx, o.session, o.taskIdentity)
+	if o.selectedID != 0 || o.command != "sh" {
+		c, uid, err := openNativeShell(ctx, o.session, o.selectedID)
 		if err != nil {
 			return nil, err
 		}
-		o.taskIdentity, o.instance = taskKey(uid), uid
+		o.selectedID, o.instance = uid, uid
 		_ = c.SetDeadline(time.Time{})
 		return ownClientTransport(ctx, c, nil), nil
 	}
@@ -226,7 +226,7 @@ func openLocalTask(ctx context.Context, o *options, transports clientTransports)
 	if err != nil {
 		return nil, err
 	}
-	o.taskIdentity, o.session, o.instance = taskKey(setup.Target.Instance), setup.Target.Name, setup.Target.Instance
+	o.selectedID, o.session, o.instance = setup.Target.Instance, setup.Target.Name, setup.Target.Instance
 	open := func(ctx context.Context, uid string) (net.Conn, error) {
 		c, err := dialLocalSessionContext(ctx, setup.Daemon, uid, time.Now().Add(5*time.Second))
 		if err == nil {
@@ -234,7 +234,7 @@ func openLocalTask(ctx context.Context, o *options, transports clientTransports)
 		}
 		return c, err
 	}
-	stop, _, err := claimShellOwner(context.Background(), func() (net.Conn, error) { return open(ctx, setup.Target.Instance) }, setup.Target.Instance, false)
+	stop, _, err := claimShellOwner(context.Background(), func() (net.Conn, error) { return open(ctx, setup.Target.Instance.String()) }, setup.Target.Instance.String(), false)
 	if err != nil {
 		return nil, err
 	}
@@ -301,7 +301,7 @@ func runClient(o options) (int, error) {
 			}
 			if len(parents) != 0 {
 				parent := parents[len(parents)-1]
-				parentID = cmp.Or(canonicalTaskUID(parent.taskIdentity), parent.instance)
+				parentID = cmp.Or(parent.selectedID, parent.instance).String()
 			}
 			prune(&current)
 			return from, parentID
@@ -377,7 +377,7 @@ func runClient(o options) (int, error) {
 			case errors.Is(err, context.Canceled):
 				sessionNotice(termui.Info, "Reconnect canceled.", cleanText(reconnectCommand(o)))
 			case parentRequired:
-				sessionNotice(termui.Warning, "Reconnect stopped. Open the parent shell's command console with Ctrl+B s, then run the attach command.", "attach "+o.instance)
+				sessionNotice(termui.Warning, "Reconnect stopped. Open the parent shell's command console with Ctrl+B s, then run the attach command.", "attach "+o.instance.String())
 			default:
 				sessionNotice(termui.Warning, "Reconnect stopped.", cleanText(reconnectCommand(o)))
 			}
@@ -462,7 +462,7 @@ func applyRecentConnection(o *options) error {
 		o.host = r.Host
 		// The history supplies only transport configuration. The authenticated
 		// target resolves the supplied selector and confirms the actual instance.
-		r.Instance = ""
+		r.Instance = 0
 		applyConnectionOptions(o, *r)
 		return nil
 	}
@@ -528,9 +528,9 @@ func connectionFromOptions(o options) (recentConnection, error) {
 func applyConnectionOptions(o *options, r recentConnection) {
 	if r.Hosted {
 		o.local, o.hosted = true, true
-		o.taskIdentity = taskKey(r.Instance)
+		o.selectedID = r.Instance
 	}
-	if o.instance == "" && (o.session == "" || o.session == r.Session) {
+	if o.instance == 0 && (o.session == "" || o.session == r.Session) {
 		o.instance = r.Instance
 	}
 	ssh := r.SSH
@@ -597,14 +597,14 @@ func exchangeRouteRequest(c io.ReadWriter, request message) (message, error) {
 func selectedShellSwitch(o options, selected sessionTarget) *sessionSwitch {
 	target := directShellOptions(o)
 	target.command, target.session = "attach", selected.Name
-	target.instance, target.taskIdentity = selected.Instance, taskKey(selected.Instance)
+	target.instance, target.selectedID = selected.Instance, selected.Instance
 	target.hosted = o.local && selected.Hosted
 	target.argv = nil
 	return &sessionSwitch{to: target}
 }
 
 func routedShellSwitch(parent options, offer *message) *sessionSwitch {
-	if validSession(offer.Name) != nil || !validTaskUID(offer.Instance) || len(offer.Token) != 64 || len(offer.HandoffToken) != 64 {
+	if validSession(offer.Name) != nil || offer.Instance == 0 || len(offer.Token) != 64 || len(offer.HandoffToken) != 64 {
 		return nil
 	}
 	if offer.Action != "sh" && offer.Action != "attach" {
@@ -620,7 +620,7 @@ func routedShellSwitch(parent options, offer *message) *sessionSwitch {
 		},
 	}
 	if parent.local && !parent.hosted {
-		target.taskIdentity = taskKey(offer.Instance)
+		target.selectedID = offer.Instance
 		target.hosted, target.noEscape = offer.Hosted, offer.NoEscape
 	} else {
 		target.routeParent, target.routeToken = &parent, token
@@ -651,9 +651,9 @@ func confirmShellRoute(ctx context.Context, parent options, token, handoffToken 
 	return nil
 }
 
-func resolveDetachedAttach(o *options, parent string) error {
+func resolveDetachedAttach(o *options, parent TaskID) error {
 	kind := "shell"
-	if parent != "" && os.Getenv("SSHORE_SOCKET") != "" {
+	if parent != 0 && currentShell().Hosted {
 		kind = "hosted"
 	}
 	query := taskQuery{Kind: kind, Parent: parent, Ref: o.session, Detached: true}
@@ -669,6 +669,6 @@ func resolveDetachedAttach(o *options, parent string) error {
 		return missingAttachTarget(query.Ref)
 	}
 	target := rows[0]
-	o.session, o.taskIdentity, o.instance, o.hosted = target.Name, target.Identity, target.Instance, target.Hosted
+	o.session, o.selectedID, o.instance, o.hosted = target.Name, target.Ref.ID, target.instance(), target.Hosted
 	return nil
 }

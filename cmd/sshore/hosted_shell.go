@@ -44,14 +44,14 @@ func resolveHostedShell(name, instance string) (shellSetup, error) {
 	if err != nil {
 		return shellSetup{}, err
 	}
-	rows, err := (taskQuery{Kind: "hosted", Ref: name, UID: instance}).readLive(record)
+	rows, err := (taskQuery{Kind: "hosted", Ref: name, UID: taskNumber(instance)}).readLive(record)
 	if err != nil || len(rows) == 0 {
 		return shellSetup{}, err
 	}
 	row := rows[0]
 	return shellSetup{
 		Daemon: record.daemonEndpoint,
-		Target: sessionTarget{Instance: row.Instance, Name: row.Name, Hosted: true},
+		Target: sessionTarget{Instance: row.Ref.ID, Name: row.Name, Hosted: true},
 	}, nil
 }
 

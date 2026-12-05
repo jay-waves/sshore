@@ -118,7 +118,7 @@ func TestWindowsConPTY(t *testing.T) {
 			for _, line := range strings.Split(tree, "\n") {
 				_, entry, found := strings.Cut(line, "shell/")
 				id, _, _ := strings.Cut(entry, " ")
-				if found && len(id) == 6 && strings.Contains(entry, "("+name+")") {
+				if found && len(id) == 8 && strings.Contains(entry, "("+name+")") {
 					return id
 				}
 			}

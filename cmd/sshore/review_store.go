@@ -74,7 +74,7 @@ func validateOperations(ops []operation) error {
 		}
 		switch op.Kind {
 		case listFiles:
-			if len(ops) != 1 || !validTaskUID(op.Name) || op != (operation{Kind: listFiles, Name: op.Name}) {
+			if len(ops) != 1 || !validOpaqueUID(op.Name) || op != (operation{Kind: listFiles, Name: op.Name}) {
 				return fmt.Errorf("invalid file browser request")
 			}
 		case "download", "upload", "mount":
@@ -122,4 +122,4 @@ func validOperationPath(path string) bool {
 	return strings.HasPrefix(path, "/") && len(path) <= 4096 && !strings.ContainsAny(path, "\x00\r\n")
 }
 
-func validRequestID(id string) bool { return validTaskUID(id) }
+func validRequestID(id string) bool { return validOpaqueUID(id) }

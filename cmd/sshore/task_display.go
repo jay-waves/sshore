@@ -33,10 +33,6 @@ func taskStateCode(state string) string {
 	}
 }
 
-func peerTaskIdentity(p peerView) string {
-	return "peer-task:" + p.UID
-}
-
 func peerKind(name string) string {
 	kind, _, _ := strings.Cut(name, "/")
 	return kind
@@ -80,9 +76,17 @@ func compareInventoryHosts(a, b string) int {
 	}
 }
 
-func shellIdentityFromEnvironment() string {
-	if uid := os.Getenv("SSHORE_SOCKET"); uid != "" {
-		return taskKey(uid)
+func shellIDFromEnvironment() TaskID {
+	return taskNumber(os.Getenv("SSHORE"))
+}
+
+func currentShell() selectedTask {
+	uid := shellIDFromEnvironment()
+	if uid != 0 {
+		rows, err := queryRegisteredTasks(taskQuery{Kind: "shell", UID: uid})
+		if err == nil && len(rows) == 1 {
+			return rows[0]
+		}
 	}
-	return os.Getenv("SSHORE_LOCAL_SESSION")
+	return selectedTask{}
 }

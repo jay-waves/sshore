@@ -21,8 +21,8 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	name := o.session
 	if o.command == "attach" {
 		mode = "attach"
-		if validTaskUID(o.instance) {
-			name = o.instance
+		if o.instance != 0 {
+			name = o.instance.String()
 		}
 	}
 	req := remoteServiceRequest{Operation: "shell", Mode: mode, Name: name, Instance: o.instance, Directory: o.startupDirectory}
@@ -69,7 +69,7 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 		closeSSH()
 		return nil, err
 	}
-	if mode == "attach" && o.instance != "" && o.instance != setup.Target.Instance {
+	if mode == "attach" && o.instance != 0 && o.instance != setup.Target.Instance {
 		closeSSH()
 		return nil, fmt.Errorf("shell instance changed; refresh with sshore list")
 	}
@@ -100,7 +100,7 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	}
 	closeTask := closeSSH
 	if mode == "new" {
-		stop, done, err := claimShellOwner(lifetime, func() (net.Conn, error) { return open(ctx, setup.Target.Instance) }, setup.Target.Instance, true)
+		stop, done, err := claimShellOwner(lifetime, func() (net.Conn, error) { return open(ctx, setup.Target.Instance.String()) }, setup.Target.Instance.String(), true)
 		if err != nil {
 			closeSSH()
 			return nil, err
@@ -134,7 +134,7 @@ func claimShellOwner(ctx context.Context, open func() (net.Conn, error), instanc
 	}
 	handshake := time.AfterFunc(5*time.Second, func() { c.Close() })
 	defer handshake.Stop()
-	if err := writeMessage(c, message{Type: "shell_owner", Instance: instance, SoftwareVersion: version}); err != nil {
+	if err := writeMessage(c, message{Type: "shell_owner", Instance: taskNumber(instance), SoftwareVersion: version}); err != nil {
 		c.Close()
 		return nil, nil, err
 	}
@@ -150,7 +150,7 @@ func remoteShellSetup(ready message) (*shellSetup, error) {
 	if err != nil || host != "127.0.0.1" || len(setup.Daemon.Token) != 64 {
 		return nil, fmt.Errorf("invalid daemon endpoint")
 	}
-	if !validTaskUID(setup.Target.Instance) || validSession(setup.Target.Name) != nil {
+	if setup.Target.Instance == 0 || validSession(setup.Target.Name) != nil {
 		return nil, fmt.Errorf("invalid remote shell target")
 	}
 	return setup, checkPeerVersion(setup.Daemon.Version, "daemon")

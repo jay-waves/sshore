@@ -33,7 +33,7 @@ func requireLocalMaintenance(command string) error {
 	if deployedStateRoot() != "" {
 		return fmt.Errorf("%s applies to the installed client", command)
 	}
-	if os.Getenv("SSHORE_LOCAL_SESSION") != "" || os.Getenv("SSHORE_SOCKET") != "" {
+	if shellIDFromEnvironment() != 0 {
 		return fmt.Errorf("run %s outside managed shells; it ends their tasks", command)
 	}
 	return nil
