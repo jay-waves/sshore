@@ -1,0 +1,267 @@
+package ssh
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"net"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	cryptossh "golang.org/x/crypto/ssh"
+)
+
+func TestCopyAuthSecretsClearsSourceAfterCopy(t *testing.T) {
+	first := []byte("alpha")
+	second := []byte("beta")
+	got, err := copyAuthSecrets([][]byte{first, second}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != "alpha" || got[1] != "beta" {
+		t.Fatal("auth strings mismatch")
+	}
+	// The string must keep the secret after the source buffer is zeroed.
+	// A shared backing array would wipe the value the SSH library still needs.
+	requireCleared(t, first)
+	requireCleared(t, second)
+
+	password := []byte("alpha")
+	text, err := copyAuthSecret(password, nil)
+	if err != nil || text != "alpha" {
+		t.Fatal("password string mismatch")
+	}
+	requireCleared(t, password)
+
+	for _, secret := range [][]byte{nil, {}} {
+		text, err = copyAuthSecret(secret, nil)
+		if err != nil || text != "" {
+			t.Fatal("empty password mismatch")
+		}
+	}
+}
+
+func TestCopyAuthSecretsErrorClearsSourceWithoutStrings(t *testing.T) {
+	first := []byte("alpha")
+	second := []byte("beta")
+	stop := errors.New("stopped")
+	got, err := copyAuthSecrets([][]byte{first, nil, second}, stop)
+	if !errors.Is(err, stop) || got != nil {
+		t.Fatal("failed prompt returned auth strings")
+	}
+	requireCleared(t, first)
+	requireCleared(t, second)
+
+	password := []byte("alpha")
+	text, err := copyAuthSecret(password, stop)
+	if !errors.Is(err, stop) || text != "" {
+		t.Fatal("failed password prompt returned a string")
+	}
+	requireCleared(t, password)
+}
+
+func TestPasswordAuthClearsSecretAfterHandshake(t *testing.T) {
+	secret := []byte("alpha")
+	config, accepted := passwordServer(secret)
+	err := authHandshake(t, "password", config, func(_ context.Context, prompt string) ([]byte, error) {
+		if bytes.Contains([]byte(prompt), []byte("alpha")) {
+			t.Fatal("password prompt included the secret")
+		}
+		return secret, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !accepted.Load() {
+		t.Fatal("server did not accept the password")
+	}
+	requireCleared(t, secret)
+}
+
+func TestKeyboardInteractiveAuthClearsSecretsAfterHandshake(t *testing.T) {
+	secrets := [][]byte{[]byte("alpha"), []byte("beta")}
+	config, accepted := keyboardServer(secrets)
+	var prompts int
+	err := authHandshake(t, "keyboard-interactive", config, func(_ context.Context, prompt string) ([]byte, error) {
+		if bytes.Contains([]byte(prompt), []byte("alpha")) || bytes.Contains([]byte(prompt), []byte("beta")) {
+			t.Fatal("challenge prompt included a secret")
+		}
+		if prompts >= len(secrets) {
+			return nil, errors.New("unexpected extra challenge prompt")
+		}
+		secret := secrets[prompts]
+		prompts++
+		return secret, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prompts != len(secrets) {
+		t.Fatalf("challenge prompts = %d, want %d", prompts, len(secrets))
+	}
+	if !accepted.Load() {
+		t.Fatal("server did not accept the challenge answers")
+	}
+	for _, secret := range secrets {
+		requireCleared(t, secret)
+	}
+}
+
+func TestPasswordPromptErrorClearsSecret(t *testing.T) {
+	secret := []byte("alpha")
+	config, accepted := passwordServer(secret)
+	stop := errors.New("stopped")
+	err := authHandshake(t, "password", config, func(context.Context, string) ([]byte, error) {
+		return secret, stop
+	})
+	if !errors.Is(err, stop) {
+		t.Fatalf("dial error = %v, want stopped", err)
+	}
+	if accepted.Load() {
+		t.Fatal("server accepted a canceled password prompt")
+	}
+	requireCleared(t, secret)
+}
+
+func TestKeyboardInteractivePromptErrorClearsSecrets(t *testing.T) {
+	secrets := [][]byte{[]byte("alpha"), []byte("beta")}
+	config, accepted := keyboardServer(secrets)
+	stop := errors.New("stopped")
+	var prompts int
+	err := authHandshake(t, "keyboard-interactive", config, func(context.Context, string) ([]byte, error) {
+		secret := secrets[prompts]
+		prompts++
+		if prompts == 1 {
+			return secret, nil
+		}
+		return secret, stop
+	})
+	if !errors.Is(err, stop) {
+		t.Fatalf("dial error = %v, want stopped", err)
+	}
+	if prompts != len(secrets) {
+		t.Fatalf("challenge prompts = %d, want %d", prompts, len(secrets))
+	}
+	if accepted.Load() {
+		t.Fatal("server accepted a canceled challenge")
+	}
+	for _, secret := range secrets {
+		requireCleared(t, secret)
+	}
+}
+
+func requireCleared(t *testing.T, secret []byte) {
+	t.Helper()
+	for _, b := range secret {
+		if b != 0 {
+			t.Fatal("secret buffer was not cleared")
+		}
+	}
+}
+
+func passwordServer(want []byte) (*cryptossh.ServerConfig, *atomic.Bool) {
+	accepted := &atomic.Bool{}
+	expected := append([]byte(nil), want...)
+	return &cryptossh.ServerConfig{
+		PasswordCallback: func(_ cryptossh.ConnMetadata, password []byte) (*cryptossh.Permissions, error) {
+			if !bytes.Equal(password, expected) {
+				return nil, errors.New("rejected")
+			}
+			accepted.Store(true)
+			return nil, nil
+		},
+	}, accepted
+}
+
+func keyboardServer(want [][]byte) (*cryptossh.ServerConfig, *atomic.Bool) {
+	accepted := &atomic.Bool{}
+	expected := make([]string, len(want))
+	for i, secret := range want {
+		expected[i] = string(secret)
+	}
+	return &cryptossh.ServerConfig{
+		KeyboardInteractiveCallback: func(_ cryptossh.ConnMetadata, client cryptossh.KeyboardInteractiveChallenge) (*cryptossh.Permissions, error) {
+			questions := []string{"first", "second"}
+			echoes := []bool{false, true}
+			answers, err := client("title", "instruction", questions[:len(expected)], echoes[:len(expected)])
+			if err != nil {
+				return nil, err
+			}
+			if len(answers) != len(expected) {
+				return nil, errors.New("rejected")
+			}
+			for i := range expected {
+				if answers[i] != expected[i] {
+					return nil, errors.New("rejected")
+				}
+			}
+			accepted.Store(true)
+			return nil, nil
+		},
+	}, accepted
+}
+
+func authHandshake(t *testing.T, method string, config *cryptossh.ServerConfig, secret func(context.Context, string) ([]byte, error)) error {
+	t.Helper()
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := cryptossh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.AddHostKey(signer)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	go func() {
+		raw, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer raw.Close()
+		conn, _, _, err := cryptossh.NewServerConn(raw, config)
+		if err == nil {
+			conn.Close()
+		}
+	}()
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	known := filepath.Join(dir, "known_hosts")
+	entry := append([]byte("[127.0.0.1]:"+port+" "), cryptossh.MarshalAuthorizedKey(signer.PublicKey())...)
+	if err := os.WriteFile(known, entry, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	client, err := Dial(ctx, Options{
+		Host: "test@127.0.0.1", Directory: dir,
+		Environment: []string{"HOME=" + dir, "USERPROFILE=" + dir},
+		Args: []string{
+			"-F", "none", "-p", port,
+			"-o", "ConnectTimeout=5",
+			"-o", "StrictHostKeyChecking=yes",
+			"-o", "UserKnownHostsFile=" + known,
+			"-o", "GlobalKnownHostsFile=none",
+			"-o", "PreferredAuthentications=" + method,
+			"-o", "PubkeyAuthentication=no",
+		},
+		Secret: secret,
+	})
+	if err != nil {
+		return err
+	}
+	client.Close()
+	return nil
+}
