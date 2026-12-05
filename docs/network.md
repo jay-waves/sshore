@@ -96,6 +96,9 @@ For example, `sshore sh work -v` traces a shell connection.
 
 On amd64, the default cipher order follows local AES-GCM hardware support. Explicit
 `Ciphers` still sets the order. Host certificate checks cover the CA signature and RSA size.
+Unset `RequiredRSASize` is 3072 bits. Ed25519 keys are unchanged. An RSA host
+key or identity shorter than 3072 needs an explicit `RequiredRSASize`, which
+can be as low as 1024 bits.
 The client checks the opened private key and SSH config against the account's permissions.
 With one explicitly configured, unencrypted software key, the client sends its signature in
 the first public-key request. Key discovery, multiple identities, certificates and keys that
@@ -136,6 +139,9 @@ before it sends a shutdown request. Copies do not add hosts to the review.
 See [managed sessions](sessions.md), [approval](approval.md),
 [mount implementation](mount.md) and [build and validation](build.md).
 
-The built-in SSH client rejects executable configuration hooks and changed host keys.
+The built-in SSH client rejects executable configuration hooks, changed host
+keys, `IdentityAgent`, and `PKCS11Provider`. The value `none` is accepted.
+Any other setting, including a socket path or `SSH_AUTH_SOCK`, stops the
+connection.
 Background reconnects require existing host trust on every hop. Directory grants validate
 each path component and perform file operations relative to the opened directory.

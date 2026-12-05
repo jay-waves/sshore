@@ -72,11 +72,6 @@ func (c connectionConfig) configureAuthentication(ctx context.Context, cc *crypt
 		}
 		return secret, err
 	}
-	ask := func(prompt string) (string, error) {
-		secret, err := readSecret(prompt)
-		defer clear(secret)
-		return string(secret), err
-	}
 	if !c.enabled("batchmode") && c.options.Secret != nil {
 		c.passphrase, c.passphraseAttempts = readSecret, limit
 	}
@@ -123,7 +118,7 @@ func (c connectionConfig) configureAuthentication(ctx context.Context, cc *crypt
 				*authenticatedWith = method
 				c.debugf(ctx, "Trying %s authentication", method)
 				return cryptossh.PasswordCallback(func() (string, error) {
-					return ask("\x00password:" + c.user + "@" + c.host)
+					return copyAuthSecret(readSecret("\x00password:" + c.user + "@" + c.host))
 				}), nil
 			case "keyboard-interactive":
 				if c.get("kbdinteractiveauthentication") == "no" || c.get("kbdinteractiveauthentication") == "false" {
@@ -136,7 +131,9 @@ func (c connectionConfig) configureAuthentication(ctx context.Context, cc *crypt
 					if len(questions) != len(echoes) {
 						return nil, fmt.Errorf("invalid SSH authentication challenge")
 					}
-					answers := make([]string, len(questions))
+					// Stay on []byte until every prompt succeeds. A later failure
+					// then zeroes the earlier answers without copying them into strings.
+					secrets := make([][]byte, len(questions))
 					for i, question := range questions {
 						prompt := Challenge{Title: name, Instruction: instruction, Question: question, Echo: echoes[i]}
 						if i > 0 {
@@ -144,14 +141,14 @@ func (c connectionConfig) configureAuthentication(ctx context.Context, cc *crypt
 						}
 						data, err := json.Marshal(prompt)
 						if err != nil {
-							return nil, err
+							return copyAuthSecrets(secrets, err)
 						}
-						answers[i], err = ask("\x00challenge:" + string(data))
+						secrets[i], err = readSecret("\x00challenge:" + string(data))
 						if err != nil {
-							return nil, err
+							return copyAuthSecrets(secrets, err)
 						}
 					}
-					return answers, nil
+					return copyAuthSecrets(secrets, nil)
 				}), nil
 			}
 		}
@@ -161,6 +158,39 @@ func (c connectionConfig) configureAuthentication(ctx context.Context, cc *crypt
 		return nil, identityErr
 	}
 	return nil
+}
+
+// copyAuthSecret copies one password into the string PasswordCallback requires,
+// then zeroes secret. See copyAuthSecrets for why the string cannot be wiped.
+func copyAuthSecret(secret []byte, err error) (string, error) {
+	answers, err := copyAuthSecrets([][]byte{secret}, err)
+	if err != nil {
+		return "", err
+	}
+	return answers[0], nil
+}
+
+// copyAuthSecrets copies secrets into the strings golang.org/x/crypto/ssh client
+// authentication requires, then zeroes the buffers. A non-nil err zeroes every
+// buffer and returns no strings.
+//
+// v0.59.0 password and keyboard-interactive methods accept only strings, and
+// AuthMethod cannot be implemented outside that module. The library retains
+// the returned strings and the packets it marshals from them; those copies
+// cannot be wiped.
+func copyAuthSecrets(secrets [][]byte, err error) ([]string, error) {
+	if err != nil {
+		for _, secret := range secrets {
+			clear(secret)
+		}
+		return nil, err
+	}
+	answers := make([]string, len(secrets))
+	for i, secret := range secrets {
+		answers[i] = string(secret)
+		clear(secret)
+	}
+	return answers, nil
 }
 
 func describePublicKey(key cryptossh.PublicKey) string {
@@ -264,7 +294,8 @@ func constrainIdentitySigners(signers []cryptossh.Signer, configured []string, s
 func (c *connectionConfig) minimumRSASize() (int, error) {
 	value := c.get("requiredrsasize")
 	if value == "" {
-		return 1024, nil
+		// Current OpenSSH floor. An explicit RequiredRSASize may be lower, down to 1024.
+		return 3072, nil
 	}
 	minimum, err := strconv.Atoi(value)
 	if err != nil || minimum < 1024 {

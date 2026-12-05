@@ -536,7 +536,8 @@ This also accepts -l, -c, -m, -4, -6, -vv and -vvv.
 Specify the port, jump host and config file only once across both option blocks.
 Use a terminal for host key prompts and interactive authentication.
 Use sshore forward for ports. SSH forwarding rules are ignored.
-The SSH client rejects ProxyCommand, SSH compression and agent or X11 forwarding.
+The SSH client rejects ProxyCommand, SSH compression, IdentityAgent,
+PKCS11Provider, and agent or X11 forwarding.
 `
 
 const connectionOptions = `  --no-escape    Disable Ctrl+B shortcuts
