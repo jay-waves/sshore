@@ -6,15 +6,15 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
-	"log/slog"
 	"io"
+	"log/slog"
 	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	logutil "github.com/jay-waves/sshore/internal/log"
 	"github.com/jay-waves/sshore/internal/files/copyfs"
+	logutil "github.com/jay-waves/sshore/internal/log"
 	"github.com/jay-waves/sshore/internal/ports"
 	"github.com/jay-waves/sshore/internal/release"
 	deployment "github.com/jay-waves/sshore/internal/release/remote"
@@ -58,17 +58,10 @@ func startHostService(ctx context.Context, route options, req remoteServiceReque
 func remoteService(connection sshio.Options, req remoteServiceRequest) sshio.Options {
 	req.Release = version
 	connection.OpenCommand = func(ctx context.Context, client *sshio.Client, diagnostic io.Writer) (*sshio.Process, error) {
-		endpoint, err := deploymentEndpointFor(connection, client.Destination())
-		if err != nil {
-			return nil, err
-		}
-		if req.Operation == "daemon-admin" {
-			if saved := os.Getenv(shutdownDestinationEnv); saved != "" {
-				var expected deploymentDestination
-				if err := json.Unmarshal([]byte(saved), &expected); err != nil || expected != endpoint.Destination {
-					return nil, fmt.Errorf("SSH destination for %s changed since deployment", cleanText(endpoint.Host))
-				}
-			}
+		destination := client.Destination()
+		endpoint := deploymentEndpoint{
+			Host:        connection.Host,
+			Destination: deploymentDestination{destination.User, destination.Host, destination.Port},
 		}
 		return endpoint.openService(ctx, client, req, diagnostic)
 	}
@@ -88,16 +81,10 @@ func (e deploymentEndpoint) openService(ctx context.Context, client *sshio.Clien
 		return nil, err
 	}
 	install := req.Operation != "daemon-admin"
-	review := req.Operation == "shell" && req.Mode == "new"
 	var previous string
 	var launchErr error
 	var pending *launchDiagnostics
 	if cached.Home != "" && cached.CheckedClient == id {
-		if review && (!cached.Review || !e.sameRoute(cached)) {
-			if err := e.remember(cached.Home, id, true); err != nil {
-				return nil, err
-			}
-		}
 		previous, err = deployment.Command(cached.Home, id, version, remoteServiceCommand)
 		if err != nil {
 			return nil, err
@@ -137,7 +124,9 @@ func (e deploymentEndpoint) openService(ctx context.Context, client *sshio.Clien
 	upload := func(size int64, source io.Reader, send func(io.Reader) error) error {
 		return track("Deploy server "+version+" to "+e.Host, size, source, send)
 	}
-	resolved, uploaded, err := deployment.Prepare(ctx, client, id, version, deploymentReleaseBase, install, progress, upload)
+	resolved, uploaded, err := deployment.Prepare(ctx, client, id, version, deploymentReleaseBase, install, progress, upload, func(versions []string) error {
+		return clearIdleRemoteReleases(ctx, client, e.Host, id, versions)
+	})
 	if err != nil {
 		if pending != nil && !errors.Is(err, deployment.ErrMissing) {
 			pending.forward(diagnostic)
@@ -159,7 +148,7 @@ func (e deploymentEndpoint) openService(ctx context.Context, client *sshio.Clien
 		auditClient(slog.LevelInfo, "remote_service_deployed", map[string]any{"version": version})
 	}
 	if install {
-		if err := e.remember(resolved, id, review); err != nil {
+		if err := e.remember(resolved, id); err != nil {
 			return nil, err
 		}
 	}
@@ -197,7 +186,7 @@ func startRemoteService(ctx context.Context, client *sshio.Client, command strin
 	if err := readControlJSON(process, &hello); err != nil {
 		return nil, fmt.Errorf("read remote service greeting: %w", err)
 	}
-	if err := checkPeerVersion(hello.Release, "remote service"); err != nil {
+	if err := checkReleaseVersions(req.Release, hello.Release, "remote service"); err != nil {
 		return nil, fmt.Errorf("%w: %v", errRemoteServiceProtocol, err)
 	}
 	if err := writeControlJSON(process, req); err != nil {

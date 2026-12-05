@@ -304,6 +304,12 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 	switch spec.selector {
 	case cliHostSelector:
 		if len(a.operands) > 0 {
+			if command == "lf" && a.operand(0) == "::" {
+				if len(a.ssh) != 0 {
+					return a, usage("lf :: uses the attached client connection")
+				}
+				return a, nil
+			}
 			return a, validateHostOperand(command, a.operand(0))
 		}
 		if len(a.ssh) > 0 {
@@ -321,6 +327,9 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 	}
 	if err == nil && a.task.scope == taskMount && len(a.ssh) != len(sshio.DiagnosticOptions(a.ssh)) {
 		err = usage("mounted directories use the mount's saved SSH route")
+	}
+	if err == nil && a.has("--breakaway") && (a.task.scope != taskLocal || len(a.argv) == 0 || a.terminalMode == "-t" || a.terminalMode == "-tt") {
+		err = usage("--breakaway requires a local program without a PTY")
 	}
 	return a, err
 }
@@ -647,7 +656,7 @@ Name a remote shell and keep it running across disconnects
 		},
 		"start": {
 			run: runShell, selector: cliStartupSelector, group: groupShell, summary: "Run a program or open the launch review", aliases: []string{"go"},
-			ssh: true, program: true, max: 1, flags: strings.Fields(terminalStartupFlags + " -t -tt -T"),
+			ssh: true, program: true, max: 1, flags: strings.Fields(terminalStartupFlags + " -t -tt -T --breakaway"),
 			help: `Usage: sshore start [DESTINATION] [terminal options] [SSH options]
        sshore start [DESTINATION] [options] -- PROGRAM [ARG...]
 
@@ -659,6 +668,7 @@ Program terminal modes
   -t     Allocate a managed PTY when stdin is a terminal
   -tt    Allocate a managed PTY even with redirected stdin
   -T     Use separate streams without a PTY (default)
+  --breakaway  Run locally outside the current task, with no stdin
 
 With PROGRAM, --name, --live-on and --no-escape require a PTY.
 --no-login and --no-profile apply only to the default shell.
@@ -748,8 +758,10 @@ and stopping the local daemon.
 With HOST, it stops this client's daemon on that host and the local resources
 connected to it.
 
---reset also clears local state and caches. With HOST, it removes this client's
-current remote server and its state. Reset always asks for confirmation.
+--reset also clears local state and caches. With HOST, it reviews every release
+deployed by this client on that host, then stops tasks and removes server files
+and state after one confirmation. A release that fails to stop is kept.
+Reset always asks for confirmation.
 Run a local reset outside managed shells.
 ` + sshOptions,
 			examples: `Stop a task by ID from sshore list
@@ -852,11 +864,11 @@ Request a mount on the attached client
 		"lf": {
 			run: runFileBrowser, selector: cliHostSelector, group: groupSSH, ssh: true, max: 1,
 			summary: "Browse local or SSH directories",
-			help: `Usage: sshore lf [HOST] [SSH options]
+			help: `Usage: sshore lf [HOST|::] [SSH options]
 
 Without a host, browse the current directory on the machine running lf.
-With a host, start in that host's home. Tab switches machines.
-In an attached SSH shell, Tab switches to the client's browser after approval.
+With HOST, start in that host's home. From an attached SSH shell, :: starts
+on the attached client. Tab switches machines only with HOST or ::.
 
 Keys
   hjkl            Navigate (l opens a directory or archive)

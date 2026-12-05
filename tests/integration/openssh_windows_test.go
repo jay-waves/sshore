@@ -422,8 +422,9 @@ func TestWindowsOpenSSH(t *testing.T) {
 		rawCommand(`if not exist ` + log + ` exit /b 1`)
 		reset := command(append([]string{"kill", host, "--all", "--reset", "--ssh"}, sshOptions...)...)
 		reset.Stdin = strings.NewReader("y\n")
-		if out := windowsRun(t, reset); !strings.Contains(string(out), name) {
-			t.Fatalf("reset did not display the detached task:\n%s", out)
+		if out := windowsRun(t, reset); strings.Contains(string(out), name) ||
+			!strings.Contains(string(out), host) || !strings.Contains(string(out), "0.0.0") {
+			t.Fatalf("reset did not display the host and release:\n%s", out)
 		}
 		rawCommand(`if exist ` + dir + `\sshore.exe exit /b 1`)
 		rawCommand(`if exist ` + state + ` exit /b 1`)

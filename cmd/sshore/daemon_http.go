@@ -181,6 +181,12 @@ func daemonResponseError(resp *http.Response) error {
 func daemonRoutes(record daemonRecord, activity *daemonActivity, stop func()) *http.ServeMux {
 	tasks := activity.tasks
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST "+breakawayRoute, func(w http.ResponseWriter, r *http.Request) {
+		var req breakawayRequest
+		if readDaemonBody(w, r, &req) {
+			serveDaemonStream(w, r, func(c net.Conn) { serveBreakaway(c, req) })
+		}
+	})
 	mux.HandleFunc("POST "+daemonInventoryRoute, func(w http.ResponseWriter, r *http.Request) {
 		var prefix string
 		if !readDaemonBody(w, r, &prefix) {

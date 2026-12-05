@@ -38,7 +38,7 @@ func PrepareReplacement(target, version string) (Replacement, error) {
 			return Replacement{}, fmt.Errorf("installation target must be a regular executable: %s", target)
 		}
 		installed, err = executableVersion(target)
-		order, known := compare(installed, version)
+		order, known := Compare(installed, version)
 		if err != nil || !known {
 			return Replacement{}, fmt.Errorf("unknown installed release; update manually")
 		}

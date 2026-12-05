@@ -27,9 +27,14 @@ func runFileBrowser(a cliArguments) (int, error) {
 	local.OpenArchive = copyfs.OpenLocalRead
 	var selected string
 	var err error
-	if host == "" {
-		selected, err = browseLocalFiles(ctx, local)
-	} else {
+	switch host {
+	case "":
+		var picked termui.BrowsedDirectory
+		picked, err = browseHere(ctx, local)
+		selected = picked.Path
+	case "::":
+		selected, err = browseAttachedClient(ctx, local)
+	default:
 		err = termui.RunLocalConsole(func(c *termui.LocalConsole) error {
 			return withRemoteFiles(ctx, options{host: host, ssh: a.ssh}, remoteServiceRequest{Operation: listFiles}, func(client *copyfs.Client, setup message) error {
 				remote := sftpFileSelection(setup.HomeDirectory, host, client)
@@ -54,23 +59,11 @@ func runFileBrowser(a cliArguments) (int, error) {
 	return printBrowserDir(result, selected)
 }
 
-func browseLocalFiles(ctx context.Context, local termui.LFOptions) (string, error) {
-	var browserID string
-	if currentShell().Hosted {
-		local.Position = &termui.LFPosition{}
-		browserID = newOpaqueUID()
-	}
+func browseAttachedClient(ctx context.Context, local termui.LFOptions) (string, error) {
+	local.Position = &termui.LFPosition{}
+	op := operation{Kind: listFiles, Name: newOpaqueUID()}
 	for {
-		var picked termui.BrowsedDirectory
-		err := termui.RunLocalConsole(func(c *termui.LocalConsole) error {
-			var err error
-			picked, err = c.Browse(ctx, local, nil)
-			return err
-		})
-		if err != nil || !picked.SwitchHost {
-			return picked.Path, err
-		}
-		reply, err := requestApprovalResult(ctx, []operation{{Kind: listFiles, Name: browserID}})
+		reply, err := requestApprovalResult(ctx, []operation{op})
 		if err != nil {
 			return "", err
 		}
@@ -80,7 +73,19 @@ func browseLocalFiles(ctx context.Context, local termui.LFOptions) (string, erro
 		if reply.Directory != "" {
 			return reply.Directory, nil
 		}
+		picked, err := browseHere(ctx, local)
+		if err != nil || !picked.SwitchHost {
+			return picked.Path, err
+		}
 	}
+}
+
+func browseHere(ctx context.Context, options termui.LFOptions) (picked termui.BrowsedDirectory, err error) {
+	err = termui.RunLocalConsole(func(c *termui.LocalConsole) error {
+		picked, err = c.Browse(ctx, options, nil)
+		return err
+	})
+	return picked, err
 }
 
 func browserResultPath(picked termui.BrowsedDirectory, windows bool) (string, error) {

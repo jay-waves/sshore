@@ -44,6 +44,7 @@ Support shell: sh, bash, zsh, fish, Powhershell, cmd and niubash. See [platform 
 | Run a program in a script or pipeline | `sshore go pi -- make -j4` | No |
 | Use Bash process substitution | `sshore go pi -- bash -c 'diff <(sort before.txt) <(sort after.txt)'` | No |
 | Run an interactive program | `sshore go -t pi -- vim notes.txt` | Yes, with terminal stdin |
+| Run a local program outside the current task | `sshore go --breakaway -- webpty` | No |
 
 Use `-tt` to allocate a PTY even with redirected stdin, or `-T` to explicitly
 disable it. See the [SSH channel map](docs/network.md#ssh-commands).

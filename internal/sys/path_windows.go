@@ -1,6 +1,7 @@
 package sys
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -140,4 +141,18 @@ func IsInstallReplacementBlocked(err error) bool {
 	return errors.Is(err, windows.ERROR_ACCESS_DENIED) ||
 		errors.Is(err, windows.ERROR_SHARING_VIOLATION) ||
 		errors.Is(err, windows.ERROR_USER_MAPPED_FILE)
+}
+
+// OpenPath opens a path with the system default application.
+func OpenPath(_ context.Context, name string) error {
+	name, err := filepath.Abs(name)
+	if err != nil {
+		return err
+	}
+	path, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return err
+	}
+	// A nil verb uses the file association's default action.
+	return windows.ShellExecute(0, nil, path, nil, nil, windows.SW_SHOWNORMAL)
 }

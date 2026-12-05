@@ -20,12 +20,10 @@ Cancellation, EOF or lack of an interactive terminal rejects the request. The re
 waits. Copy succeeds after transfer, mount and forward after startup. A refusal or failure gives
 the remote command a nonzero exit status.
 
-Running `sshore lf` inside an attached SSH shell opens the browser on the remote host. The first
-`Tab` asks permission to switch to the client's browser and return a selected directory to the
-remote shell. Enter declines and resumes remote browsing. Consent lasts for this browser and
-client connection. `Tab` switches terminals and `q` returns one absolute path from the active
-browser. Local listings and editing stay on the client. Copies and mounts have their own commands
-and approvals.
+From an attached SSH shell, `sshore lf ::` opens the client's browser on the existing connection
+without another prompt. `Tab` switches terminals and `q` returns one absolute path from the
+active browser. Local listings and editing stay on the client. Copies and mounts have their
+own commands and approvals.
 
 Approval fixes the local endpoints and operation. The user selects every endpoint in a copy
 batch before execution. A recursive copy grants access to the selected tree for reading

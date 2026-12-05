@@ -1,14 +1,12 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 
 	deployment "github.com/jay-waves/sshore/internal/release/remote"
-	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 )
 
@@ -256,12 +254,4 @@ func resetRemoteState(snapshot daemonSnapshot) error {
 	}
 	paths := resetPaths{state: filepath.Join(dir, "state"), account: filepath.Dir(owner.Path())}
 	return paths.clear(startup, owner)
-}
-
-func removeRemoteServer(ctx context.Context, client *sshio.Client) error {
-	id, err := deploymentClientID()
-	if err != nil {
-		return err
-	}
-	return deployment.Remove(ctx, client, id, version)
 }

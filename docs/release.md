@@ -22,16 +22,21 @@ transferring the executable to the remote host.
 The remote service sends its protocol identifier, full release version, and hostname
 before the client sends a command. The client checks the protocol and release before
 starting work. Successful shell and file setup replies reuse that version check, and
-the shell client uses the hostname from the greeting. An older deployment can remain active
-while the client deploys its own
-release to a separate version directory.
+the shell client uses the hostname from the greeting.
 
 ## Updating an installation
 
 Both installers pass the destination as `install --apply :PATH`. When pinning an older
 release with a different command syntax, use the install script from its tag.
 
-Updates verify the release checksum and executable version before replacement. Active tasks
-require confirmation of the reviewed snapshot. Reset requires confirmation even for an empty
-task list. Failed shutdown leaves state in place. Remote reset removes the selected deployment
-over the authenticated SFTP connection after the server clears its state.
+Updates verify the release checksum and executable version before replacement. Installation
+reviews only the local account daemon and its tasks. Before uploading a missing remote release,
+the client checks its older deployments on that SSH account. If an older release still has
+tasks, the upload stops and shows the reset command. Otherwise, the older releases clear their
+own state and the client removes their executables before uploading the new release.
+
+Stopping all tasks shows the task list and requires confirmation. Reset shows the host and
+release versions and requires confirmation even for an empty task list. `sshore kill HOST --all --reset` reviews all releases deployed by this
+client on that SSH account. It uses each release's own server to review and stop its tasks and
+clear its state, then removes its executable over SFTP. A release that fails review or shutdown
+is left installed and reported.

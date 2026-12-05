@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 
 	"github.com/jay-waves/sshore/internal/files/copyfs"
 	"github.com/jay-waves/sshore/internal/termui"
@@ -26,27 +25,12 @@ func (b *clientFileBrowser) browse(ctx context.Context, r *requestRecord) (resul
 	}()
 	token := r.Operations[0].Name
 	if taskNumber(b.instance) != r.Connection.Instance || b.token != token || b.transport != r.transport {
-		*b = clientFileBrowser{}
-		source := fmt.Sprintf("From %s / %s", cleanText(r.Connection.Host), cleanText(r.Connection.Session))
-		allowed, err := termui.ConfirmLocal(ctx, source, "Allow browsing local files and returning the chosen directory to this shell? [y/N] ")
-		if err != nil {
-			return err
-		}
-		if !allowed {
-			fmt.Fprintln(os.Stderr, "Local browsing declined")
-			return nil
-		}
 		*b = clientFileBrowser{instance: r.Connection.Instance.String(), token: token, transport: r.transport}
 	}
 	local := termui.LocalFileSelection(r.Directory)
 	local.OpenArchive = copyfs.OpenLocalRead
 	local.Position = &b.position
-	var picked termui.BrowsedDirectory
-	err := termui.RunLocalConsole(func(console *termui.LocalConsole) error {
-		var err error
-		picked, err = console.Browse(ctx, local, nil)
-		return err
-	})
+	picked, err := browseHere(ctx, local)
 	if err != nil {
 		return err
 	}

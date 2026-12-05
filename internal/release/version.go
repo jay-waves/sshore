@@ -34,8 +34,8 @@ func parts(v string) ([3]string, bool) {
 	return parts, true
 }
 
-// Compare numeric components without overflowing on large release coordinates.
-func compare(a, b string) (int, bool) {
+// Compare orders full versions without overflowing their numeric components.
+func Compare(a, b string) (int, bool) {
 	aa, ok := parts(a)
 	if !ok {
 		return 0, false

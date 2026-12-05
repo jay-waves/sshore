@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/jay-waves/sshore/internal/release"
@@ -55,7 +56,8 @@ func openDeploymentFiles(ctx context.Context, client *sshio.Client) (_ *sftp.Cli
 }
 
 func Prepare(ctx context.Context, client *sshio.Client, id, version, releaseBase string, install bool,
-	progress release.AssetProgress, track func(int64, io.Reader, func(io.Reader) error) error) (home string, uploaded bool, err error) {
+	progress release.AssetProgress, track func(int64, io.Reader, func(io.Reader) error) error,
+	beforeUpload func([]string) error) (home string, uploaded bool, err error) {
 	ftp, closeFiles, err := openDeploymentFiles(ctx, client)
 	if err != nil {
 		return "", false, err
@@ -89,6 +91,13 @@ func Prepare(ctx context.Context, client *sshio.Client, id, version, releaseBase
 		return "", false, err
 	}
 	if !exists {
+		versions, err := listVersions(ctx, ftp, home, pathPlatform, id)
+		if err != nil {
+			return "", false, err
+		}
+		if err := beforeUpload(versions); err != nil {
+			return "", false, err
+		}
 		marker := path.Join(path.Dir(destination), ResetMarker)
 		if err := ftp.RemoveFile(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return "", false, err
@@ -209,6 +218,51 @@ func uploadDeployment(ftp *sftp.Client, source io.Reader, destination string, wi
 		}
 	}
 	return nil
+}
+
+// Versions lists executable deployments belonging to this client on the SSH account.
+func Versions(ctx context.Context, client *sshio.Client, id string) ([]string, error) {
+	ftp, closeFiles, err := openDeploymentFiles(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+	defer closeFiles()
+	home, err := ftp.RealPath(".")
+	if err != nil {
+		return nil, err
+	}
+	platform, err := remotePathPlatform(home)
+	if err != nil {
+		return nil, err
+	}
+	return listVersions(ctx, ftp, home, platform, id)
+}
+
+func listVersions(ctx context.Context, ftp *sftp.Client, home, platform, id string) ([]string, error) {
+	entries, err := ftp.ReadDirContext(ctx, path.Join(home, ClientDirectory, id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var versions []string
+	for _, entry := range entries {
+		version := entry.Name()
+		if !entry.IsDir() || !release.Valid(version) {
+			continue
+		}
+		_, err := ftp.LStat(path.Join(home, binaryPath(platform, id, version)))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		versions = append(versions, version)
+	}
+	slices.Sort(versions)
+	return versions, nil
 }
 
 func Remove(ctx context.Context, client *sshio.Client, id, version string) error {

@@ -3,9 +3,12 @@
 package sys
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"syscall"
 )
 
@@ -50,3 +53,18 @@ func ValidateInstallTarget(target string) error {
 func StatInstallTarget(path string) (os.FileInfo, error) { return os.Lstat(path) }
 
 func IsInstallReplacementBlocked(error) bool { return false }
+
+// OpenPath opens a path with the system default application.
+func OpenPath(ctx context.Context, name string) error {
+	name, err := filepath.Abs(name)
+	if err != nil {
+		return err
+	}
+	opener := "xdg-open"
+	if runtime.GOOS == "darwin" {
+		opener = "open"
+	}
+	cmd := exec.CommandContext(ctx, opener, name)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd.Run()
+}

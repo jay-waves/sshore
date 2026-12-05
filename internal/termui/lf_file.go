@@ -15,11 +15,12 @@ import (
 	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/files/zipfs"
 	"github.com/jay-waves/sshore/internal/shell"
+	"github.com/jay-waves/sshore/internal/sys"
 )
 
 func openLFFile(ctx context.Context, key rune, name string) error {
 	if key == 'o' {
-		return openLFPath(ctx, name)
+		return sys.OpenPath(ctx, name)
 	}
 	variable := "PAGER"
 	if key == 'e' {
@@ -190,7 +191,7 @@ func (a *lfArchive) preview(ctx context.Context, member string, key rune) error 
 	}
 	if errors.Is(err, zipfs.ErrPreviewLimit) && key == 'o' && strings.HasSuffix(strings.ToLower(a.name), ".zip") {
 		fmt.Fprintln(os.Stderr, "File exceeds 128 MiB; opening the original ZIP.")
-		return openLFPath(ctx, a.name)
+		return sys.OpenPath(ctx, a.name)
 	}
 	return err
 }

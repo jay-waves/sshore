@@ -129,6 +129,9 @@ func runShell(parsed cliArguments) (int, error) {
 		if parsed.terminalMode == "-t" {
 			fmt.Fprintln(os.Stderr, "Pseudo-terminal will not be allocated because stdin is not a terminal.")
 		}
+		if parsed.has("--breakaway") {
+			return runBreakaway(o)
+		}
 		code, err := runProgram(o)
 		if err == nil && code == 0 {
 			auditAction("program_completed", parsed.command)

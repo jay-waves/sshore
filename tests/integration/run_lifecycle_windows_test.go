@@ -113,6 +113,13 @@ func TestWindowsProgramArguments(t *testing.T) {
 			t.Fatalf("direct program launch: %v, stdout %q", err, out)
 		}
 	})
+	t.Run("breakaway returns output from the independent program", func(t *testing.T) {
+		cmd := command("go", "--breakaway", "--", filepath.Join(dir, "vim.exe"), "a b.txt", "")
+		out, err := cmd.Output()
+		if err != nil || strings.TrimSpace(string(out)) != `PROGRAM_ARGS=["a b.txt",""]` {
+			t.Fatalf("breakaway launch: %v, stdout %q", err, out)
+		}
+	})
 
 	for _, tc := range []struct {
 		name, program string

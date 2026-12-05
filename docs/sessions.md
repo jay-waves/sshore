@@ -25,10 +25,10 @@ the shell on `pi` returns to the outer shell.
 In an attached shell, press `Ctrl+B`, then `s` or `:` to open the local `sshore>` prompt.
 The client buffers remote output while the console owns the terminal and restores the
 application screen and input modes when you leave. Console commands follow the same session
-ownership rules. Run `sshore lf` from a shell to browse that machine's files. In an attached SSH
-shell, `Tab` switches between the remote browser in the shell's PTY and the browser on the
-client's terminal. Each browser keeps its directory and cursor. The first switch to the client
-requires [local approval](approval.md). Press `q` to return the displayed directory as a path.
+ownership rules. Run `sshore lf` from a shell to browse that machine's files. Run `sshore lf HOST`
+to start on an SSH host, or `sshore lf ::` inside an attached SSH shell to start on its client.
+In those two modes, `Tab` switches machines and each browser keeps its directory and cursor.
+Press `q` to return the displayed directory as a path.
 
 - `Ctrl+B d` detaches and keeps the task running.
 - `Ctrl+B r` asks the attached application to redraw.
@@ -125,3 +125,10 @@ time and level, along with prompts and progress. Audit records omit command argu
 paths, terminal data and credentials.
 Logs are private to the account. Lumberjack rotates logs at 1 MiB and keeps one timestamped
 backup per log. Reset leaves the account log directory in place.
+
+## Independent local programs
+
+`sshore go --breakaway -- webpty` asks the local account daemon to launch a program
+outside the calling task. It forwards stdout and stderr and returns the program's
+exit status. The program receives no stdin or PTY. Ending the calling task does
+not stop the program. Use the program's own controls to stop it.

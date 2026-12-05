@@ -30,6 +30,7 @@ import (
 	"github.com/creack/pty"
 	bolt "go.etcd.io/bbolt"
 	cryptossh "golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 	"golang.org/x/sys/unix"
 )
 
@@ -99,7 +100,7 @@ Match final all
 		}
 		return string(out)
 	}
-	remoteCLI := func(t *testing.T, ctx context.Context, args ...string) string {
+	deploymentRoot := func(t *testing.T) string {
 		t.Helper()
 		account, err := user.Current()
 		if err != nil {
@@ -109,8 +110,51 @@ Match final all
 		if err != nil {
 			t.Fatal(err)
 		}
-		program := ".sshore/clients/" + string(id) + "/0.0.0/sshore"
+		return ".sshore/clients/" + string(id)
+	}
+	remoteCLI := func(t *testing.T, ctx context.Context, args ...string) string {
+		t.Helper()
+		program := deploymentRoot(t) + "/0.0.0/sshore"
 		return run(t, ctx, append([]string{"go", host, "--", program}, args...)...)
+	}
+	remoteCheck := func(t *testing.T, ctx context.Context) func(string) {
+		t.Helper()
+		key, err := os.ReadFile(filepath.Join(fixture, "identity"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer, err := cryptossh.ParsePrivateKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hostKey, err := knownhosts.New(filepath.Join(fixture, "known_hosts"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := cryptossh.Dial("tcp", "127.0.0.1:2222", &cryptossh.ClientConfig{
+			User: "sshore-fixture", Auth: []cryptossh.AuthMethod{cryptossh.PublicKeys(signer)},
+			HostKeyCallback: hostKey, Timeout: 5 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stopRaw := context.AfterFunc(ctx, func() { _ = raw.Close() })
+		t.Cleanup(func() {
+			stopRaw()
+			_ = raw.Close()
+		})
+		// Inspect the files without letting sshore redeploy them.
+		return func(script string) {
+			t.Helper()
+			session, err := raw.NewSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			if out, err := session.CombinedOutput(script); err != nil {
+				t.Fatalf("check remote deployments: %v\n%s", err, out)
+			}
+		}
 	}
 	local := func(t *testing.T, ctx context.Context, args ...string) []byte {
 		t.Helper()
@@ -297,13 +341,6 @@ Match final all
 			t.Fatalf("upload changed the existing file: %q", got)
 		}
 
-		otherDownload := filepath.Join(dir, "other-version-copy")
-		other := filepath.Join(filepath.Dir(binary), "sshore-other")
-		cmd := exec.CommandContext(ctx, other, "cp", remote, otherDownload, "--ssh", "-F", config)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("copy with a separately deployed release: %v\n%s", err, out)
-		}
-		requireFile(t, otherDownload, payload)
 	})
 
 	scenario("ssh trust and configuration", func(t *testing.T, ctx context.Context) {
@@ -465,8 +502,9 @@ exit 23`
 		}
 	})
 
-	scenario("a newer client opens a shell with its own release before retiring the old one", func(t *testing.T, ctx context.Context) {
-		const name = "release-isolation"
+	scenario("remote upgrades wait for old tasks to finish", func(t *testing.T, ctx context.Context) {
+		const remoteName = "release-isolation"
+		const localName = "local-upgrade-review"
 		newer := filepath.Join(fixture, "sshore-other")
 		installed := filepath.Join(t.TempDir(), "sshore")
 		oldBinary, err := os.ReadFile(binary)
@@ -476,36 +514,22 @@ exit 23`
 		if err := os.WriteFile(installed, oldBinary, 0700); err != nil {
 			t.Fatal(err)
 		}
-		stopLocal := func(client string) {
-			t.Helper()
-			stop := exec.CommandContext(ctx, client, "kill", "--all")
-			stop.Stdin = strings.NewReader("yes\n")
-			if out, err := stop.CombinedOutput(); err != nil {
-				t.Fatalf("stop local daemon: %v\n%s", err, out)
-			}
-		}
-		startDetached := func(client, release string) {
-			t.Helper()
-			args := append([]string{"sh", host, "--name", name, "--no-profile"}, ssh...)
-			runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, client, args...), func(send func(string), wait terminalWait) {
-				wait("Connected " + host + ":" + name)
-				send("sshore --version\n")
-				wait("sshore " + release)
-				send("\x02d")
-				wait("Detached from " + host + ":" + name)
-				send("exit\n")
-			})
-			// Both clients run under the same local test account. Stopping
-			// the local daemon leaves the pinned remote release alive.
-			stopLocal(client)
-		}
-		startDetached(installed, "0.0.0")
-		// A newer client must open a shell with its own deployment while the
-		// older release is still installed and serving a detached shell.
-		startDetached(newer, "0.0.1")
-		if out := remoteCLI(t, ctx, "list"); !strings.Contains(out, name) {
-			t.Fatalf("new client disturbed the old release before upgrade approval:\n%s", out)
-		}
+
+		remote := append([]string{"sh", host, "--name", remoteName, "--no-profile"}, ssh...)
+		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, installed, remote...), func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":" + remoteName)
+			send("\x02d")
+			wait("Detached from " + host + ":" + remoteName)
+			send("exit\n")
+		})
+		localShell := exec.CommandContext(ctx, installed, "sh", "--name", localName, "--no-profile")
+		runOpenSSHTerminal(t, ctx, localShell, func(send func(string), wait terminalWait) {
+			wait("Connected :" + localName)
+			send("\x02d")
+			wait("No shell attached.")
+			send("exit\r")
+		})
+
 		connections := filepath.Join(os.Getenv("SSHORE_STATE_DIR"), "connections")
 		if err := os.MkdirAll(connections, 0700); err != nil {
 			t.Fatal(err)
@@ -523,57 +547,55 @@ exit 23`
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Use the same test listener and trusted key so authentication succeeds
-		// and the stored destination, rather than SSH trust, rejects the change.
-		redirected := bytes.Replace(originalConfig, []byte("HostName 127.0.0.1"),
-			[]byte("HostName localhost\n    HostKeyAlias 127.0.0.1:2222"), 1)
-		if err := os.WriteFile(config, redirected, 0600); err != nil {
+		// The cached SSH route cannot reach its host during installation.
+		offline := bytes.Replace(originalConfig, []byte("Port 2222"), []byte("Port 1"), 1)
+		if err := os.WriteFile(config, offline, 0600); err != nil {
 			t.Fatal(err)
 		}
-		redirectedOutput, redirectedErr := upgrade("y")
-		if err := os.WriteFile(config, originalConfig, 0600); err != nil {
-			t.Fatal(err)
-		}
-		if redirectedErr == nil || !strings.Contains(string(redirectedOutput), "changed since deployment") {
-			t.Fatalf("upgrade after SSH alias changes: %v\n%s", redirectedErr, redirectedOutput)
-		}
-		if out, err := upgrade("n"); err == nil || !strings.Contains(string(out), name) ||
+		defer func() {
+			if err := os.WriteFile(config, originalConfig, 0600); err != nil {
+				t.Error(err)
+			}
+		}()
+		if out, err := upgrade("n"); err == nil || !strings.Contains(string(out), localName) ||
 			!strings.Contains(string(out), "cancelled; no tasks ended") {
-			t.Fatalf("declined upgrade: %v\n%s", err, out)
+			t.Fatalf("declined local upgrade: %v\n%s", err, out)
 		}
 		if out, err := exec.CommandContext(ctx, installed, "--version").CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "sshore 0.0.0" {
 			t.Fatalf("declined upgrade replaced the installed client: %v\n%s", err, out)
 		}
-		// The original task still accepts an attachment after cancellation.
-		oldAttach := append([]string{"attach", host}, ssh...)
-		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, installed, oldAttach...), func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":" + name)
-			send("\x02d")
-			wait("Detached from " + host + ":" + name)
-			send("exit\n")
-		})
-		stopLocal(installed)
-		if out, err := upgrade("y"); err != nil || !strings.Contains(string(out), name) {
-			t.Fatalf("confirmed upgrade: %v\n%s", err, out)
+		if out, err := upgrade("y"); err != nil || !strings.Contains(string(out), localName) ||
+			strings.Contains(string(out), remoteName) {
+			t.Fatalf("confirmed local upgrade: %v\n%s", err, out)
 		}
 		requireFile(t, marker, "existing local history")
-		oldProgram := ".sshore/clients/*/0.0.0/sshore"
-		if output := run(t, ctx, "go", host, "--", "sh", "-c", "for file in "+oldProgram+"; do \"$file\" list; done"); strings.Contains(output, name) {
-			t.Fatalf("old release task survived confirmed upgrade:\n%s", output)
+		if out, err := exec.CommandContext(ctx, installed, "--version").CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "sshore 0.0.1" {
+			t.Fatalf("local upgrade did not publish the new client: %v\n%s", err, out)
 		}
-		// Reinstalling the same release can leave its detached remote task alone.
-		if out, err := upgrade("n"); err != nil {
-			t.Fatalf("same-version reinstall: %v\n%s", err, out)
+
+		if err := os.WriteFile(config, originalConfig, 0600); err != nil {
+			t.Fatal(err)
 		}
-		requireFile(t, marker, "existing local history")
-		newAttach := append([]string{"attach", host}, ssh...)
-		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, installed, newAttach...), func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":" + name)
-			send("sshore --version\n")
-			wait("sshore 0.0.1")
-			send("exit\n")
-		})
-		stopLocal(installed)
+		root := deploymentRoot(t)
+		check := remoteCheck(t, ctx)
+		oldServer, newServer := root+"/0.0.0/sshore", root+"/0.0.1/sshore"
+		connect := func() *exec.Cmd {
+			args := append([]string{"go", host}, ssh...)
+			return exec.CommandContext(ctx, installed, append(args, "--", newServer, "--version")...)
+		}
+		if out, err := connect().CombinedOutput(); err == nil ||
+			!strings.Contains(string(out), "sshore kill "+host+" --all --reset") {
+			t.Fatalf("remote upgrade with an active old task: %v\n%s", err, out)
+		}
+		check("test -x " + oldServer + " && test ! -e " + newServer)
+		if out := remoteCLI(t, ctx, "list"); !strings.Contains(out, remoteName) {
+			t.Fatalf("blocked upgrade stopped an old remote task:\n%s", out)
+		}
+		remoteCLI(t, ctx, "kill", remoteName)
+		if out, err := connect().Output(); err != nil || strings.TrimSpace(string(out)) != "sshore 0.0.1" {
+			t.Fatalf("remote upgrade after the old task stopped: %v\n%s", err, out)
+		}
+		check("test ! -e " + oldServer + " && test -x " + newServer)
 	})
 
 	scenario("copy uses default paths without a terminal", func(t *testing.T, ctx context.Context) {
@@ -1081,6 +1103,9 @@ exit 23`
 		if err != nil {
 			t.Fatal(err)
 		}
+		if _, err := os.Stat(filepath.Join(account.HomeDir, ".sshore", "history.db")); err != nil {
+			t.Fatalf("deployment history database: %v", err)
+		}
 		logDir := filepath.Join(account.HomeDir, ".sshore", "logs")
 		assertEvent := func(log string, fields map[string]string) {
 			t.Helper()
@@ -1405,7 +1430,7 @@ exit 23`
 			send("exit\n")
 		})
 	})
-	scenario("attached lf keeps each browser position after approval", func(t *testing.T, ctx context.Context) {
+	scenario("explicit origin lf switches machines and remembers each position", func(t *testing.T, ctx context.Context) {
 		remote := run(t, ctx, "go", host, "--", "sh", "-c", "mkdir -p lf-remote/remote-view && "+
 			"touch lf-remote/remote-view/remote-marker && cd lf-remote/remote-view && pwd")
 		remoteDir := strings.TrimSpace(remote)
@@ -1426,22 +1451,11 @@ exit 23`
 			// Exercise the route through the parent back to the original client.
 			send("sshore sh --name lf-browser-child --no-profile\n")
 			wait("Connected " + child)
-			send("cd lf-remote && dir=$(sshore lf) && printf 'LOCAL_%s\\n' \"$dir\"\n")
+			send("cd lf-remote && dir=$(sshore lf) && printf 'REMOTE_%s\\n' \"$dir\"\n")
 			wait("remote-view", true)
-			send("/remote-view\r")
-			wait("\x1b[7mremote-view", true)
-			send("l")
-			wait(remoteDir, true)
-			send("/remote-marker\r")
-			wait("\x1b[7mremote-marker", true)
-			send("\t")
-			wait("Allow browsing local files", true)
-			send("\r")
-			wait("Local browsing declined", true)
-			wait("\x1b[7mremote-marker", true)
-			send("\t")
-			wait("Allow browsing local files", true)
-			send("y\r")
+			send("\tq")
+			wait("REMOTE_" + filepath.Dir(remoteDir))
+			send("dir=$(sshore lf ::) && printf 'LOCAL_%s\\n' \"$dir\"\n")
 			wait("origin-browser-view", true)
 			send("/origin-browser-view\r")
 			wait("\x1b[7morigin-browser-view", true)
@@ -1450,18 +1464,24 @@ exit 23`
 			send("/origin-only.txt\ri")
 			wait("Local pager contents")
 			wait("\x1b[7morigin-only.txt", true)
+			send("\t")
+			wait("remote-view", true)
+			send("/remote-view\r")
+			wait("\x1b[7mremote-view", true)
+			send("l")
+			wait(remoteDir, true)
+			send("/remote-marker\r")
+			wait("\x1b[7mremote-marker", true)
 			// Each browser resumes its own highlighted file within its subdirectory.
+			send("\t")
+			wait("\x1b[7morigin-only.txt", true)
 			send("\t")
 			wait("\x1b[7mremote-marker", true)
 			send("\t")
 			wait("\x1b[7morigin-only.txt", true)
 			send("q")
 			wait("LOCAL_" + localDir)
-			send("dir=$(sshore lf); printf 'CANCELLED_%s=<%s>\\n' \"$?\" \"$dir\"\n")
-			wait("Tab Switch", true)
-			send("\t")
-			wait("Allow browsing local files", true)
-			send("y\r")
+			send("dir=$(sshore lf ::); printf 'CANCELLED_%s=<%s>\\n' \"$?\" \"$dir\"\n")
 			wait("origin-browser-view", true)
 			send("\x03")
 			wait("CANCELLED_1=<>")
@@ -1471,10 +1491,6 @@ exit 23`
 		})
 		if err != nil {
 			t.Fatalf("file browser: %v\n%s", err, transcript)
-		}
-		before, _, _ := strings.Cut(transcript, "Local browsing declined")
-		if strings.Contains(before, "origin-browser-view") {
-			t.Fatal("local entries appeared before browsing approval")
 		}
 	})
 	scenario("local file browser closes when its source shell ends", func(t *testing.T, ctx context.Context) {
@@ -1486,11 +1502,7 @@ exit 23`
 		cmd.Dir = origin
 		output, err := runTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":lf-expiry")
-			send("sshore lf\n")
-			wait("Tab Switch", true)
-			send("\t")
-			wait("Allow browsing local files", true)
-			send("y\r")
+			send("sshore lf ::\n")
 			wait("local-scope-marker", true)
 			remoteCLI(t, ctx, "kill", "lf-expiry")
 			wait("browser disconnected", true)
@@ -3225,6 +3237,58 @@ exit 23`
 			t.Fatalf("history remains after reset: %v", err)
 		}
 		requireFile(t, userFile, "fixture")
+	})
+	scenario("remote reset confirms once and clears each reviewed release", func(t *testing.T, ctx context.Context) {
+		const oldName = "reset-old-release"
+		const newName = "reset-new-release"
+		newer := filepath.Join(fixture, "sshore-other")
+		startDetached := func(executable, name string) {
+			t.Helper()
+			args := append([]string{"sh", host, "--name", name, "--no-profile"}, ssh...)
+			runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, executable, args...), func(send func(string), wait terminalWait) {
+				wait("Connected " + host + ":" + name)
+				send("\x02d")
+				wait("Detached from " + host + ":" + name)
+				send("exit\n")
+			})
+		}
+		// Installing an older version does not clean up a newer deployment.
+		startDetached(newer, newName)
+		stop := exec.CommandContext(ctx, newer, "kill", "--all")
+		stop.Stdin = strings.NewReader("yes\n")
+		if out, err := stop.CombinedOutput(); err != nil {
+			t.Fatalf("stop new local daemon: %v\n%s", err, out)
+		}
+		startDetached(binary, oldName)
+
+		root := deploymentRoot(t)
+		checkFiles := remoteCheck(t, ctx)
+		foreign := ".sshore/clients/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/0.0.0"
+		broken := root + "/0.0.9"
+		checkFiles("umask 077; mkdir -p " + foreign + " " + broken +
+			"; touch " + foreign + "/sshore; printf '#!/bin/sh\nexit 23\n' > " + broken + "/sshore; chmod 700 " + broken + "/sshore")
+
+		reset := func(answer string) (string, error) {
+			t.Helper()
+			args := append([]string{"kill", host, "--all", "--reset"}, ssh...)
+			cmd := exec.CommandContext(ctx, newer, args...)
+			cmd.Stdin = strings.NewReader(answer + "\n")
+			out, err := cmd.CombinedOutput()
+			return string(out), err
+		}
+		if out, err := reset("n"); err == nil || strings.Count(out, "[y/N]") != 1 ||
+			strings.Contains(out, oldName) || strings.Contains(out, newName) ||
+			!strings.Contains(out, "0.0.0") || !strings.Contains(out, "0.0.1") {
+			t.Fatalf("declined multi-release reset: %v\n%s", err, out)
+		}
+		checkFiles("test -x " + root + "/0.0.0/sshore && test -x " + root + "/0.0.1/sshore")
+
+		if out, err := reset("y"); err == nil || strings.Count(out, "[y/N]") != 1 ||
+			!strings.Contains(out, "0.0.9 retained") {
+			t.Fatalf("multi-release reset with a failed review: %v\n%s", err, out)
+		}
+		checkFiles("test ! -e " + root + "/0.0.0/sshore && test ! -e " + root +
+			"/0.0.1/sshore && test -e " + broken + "/sshore && test -e " + foreign + "/sshore")
 	})
 }
 

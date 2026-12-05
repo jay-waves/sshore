@@ -6,61 +6,36 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 
 	deployment "github.com/jay-waves/sshore/internal/release/remote"
-	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	bolt "go.etcd.io/bbolt"
 )
 
 const maxDeploymentRecordBytes = 1 << 20
-const shutdownDestinationEnv = "SSHORE_SHUTDOWN_DESTINATION"
 
 type deploymentEndpoint struct {
-	Host, Directory, Home string
-	Destination           deploymentDestination
-	SSH                   []string
-	CheckedClient         string `json:",omitempty"`
-	Review                bool   `json:",omitempty"`
+	Host, Home    string
+	Destination   deploymentDestination
+	CheckedClient string `json:",omitempty"`
 }
 
 // Deployment records are account-scoped across releases and state directories.
 func deploymentHistoryTransaction(write bool, run func(*bolt.Tx) error) error {
-	dir, err := daemonLocation()
+	account, err := user.Current()
 	if err != nil {
 		return err
 	}
-	return stateDBTransaction(filepath.Dir(dir), filepath.Join("deployments", "history.db"), write, run)
+	return stateDBTransaction(filepath.Join(account.HomeDir, ".sshore"), "history.db", write, run)
 }
 
 type deploymentDestination struct {
 	User, Host, Port string
-}
-
-func deploymentEndpointFor(connection sshio.Options, destination sshio.Destination) (deploymentEndpoint, error) {
-	endpoint := deploymentEndpoint{
-		Host: connection.Host, Directory: connection.Directory, SSH: connection.Args,
-		Destination: deploymentDestination{destination.User, destination.Host, destination.Port},
-	}
-	if endpoint.Directory == "" {
-		var err error
-		endpoint.Directory, err = os.Getwd()
-		if err != nil {
-			return deploymentEndpoint{}, err
-		}
-	}
-	return endpoint, nil
-}
-
-func (e deploymentEndpoint) sameRoute(other deploymentEndpoint) bool {
-	return e.Host == other.Host && e.Directory == other.Directory && slices.Equal(e.SSH, other.SSH)
 }
 
 func (e deploymentEndpoint) cached() (entry deploymentEndpoint, err error) {
@@ -75,7 +50,7 @@ func (e deploymentEndpoint) cached() (entry deploymentEndpoint, err error) {
 	return entry, err
 }
 
-func (e deploymentEndpoint) remember(home, clientID string, review bool) error {
+func (e deploymentEndpoint) remember(home, clientID string) error {
 	key, err := json.Marshal(e.Destination)
 	if err != nil {
 		return err
@@ -85,68 +60,13 @@ func (e deploymentEndpoint) remember(home, clientID string, review bool) error {
 		if err != nil {
 			return err
 		}
-		var previous deploymentEndpoint
-		if _, err := readBucketJSON(bucket, key, &previous); err != nil {
-			return err
-		}
-		if previous.Review && !review {
-			e = previous
-		}
-		e.CheckedClient = clientID
-		e.Home, e.Review = home, review || e.Review
+		e.Home, e.CheckedClient = home, clientID
 		data, err := marshalBoundedStateJSON("deployment endpoint", e, maxDeploymentRecordBytes)
 		if err != nil {
 			return err
 		}
 		return bucket.Put(key, data)
 	})
-}
-
-// Use the installed client so the shutdown request selects its own deployment.
-func stopInstalledDeployments(executable, release string) error {
-	var endpoints []deploymentEndpoint
-	err := deploymentHistoryTransaction(false, func(tx *bolt.Tx) error {
-		bucket := tx.Bucket([]byte(release))
-		if bucket == nil {
-			return nil
-		}
-		return bucket.ForEach(func(_, data []byte) error {
-			var endpoint deploymentEndpoint
-			if err := json.Unmarshal(data, &endpoint); err != nil {
-				return err
-			}
-			endpoints = append(endpoints, endpoint)
-			return nil
-		})
-	})
-	if err != nil {
-		return err
-	}
-	for _, endpoint := range endpoints {
-		if !endpoint.Review {
-			continue
-		}
-		if validSSHDestination(endpoint.Host) != nil || !filepath.IsAbs(endpoint.Directory) {
-			return fmt.Errorf("invalid deployment history entry")
-		}
-		args := []string{"kill", endpoint.Host, "--all"}
-		if len(endpoint.SSH) > 0 {
-			args = append(append(args, "--ssh"), endpoint.SSH...)
-		}
-		command := exec.Command(executable, args...)
-		command.Dir = endpoint.Directory
-		destination, err := json.Marshal(endpoint.Destination)
-		if err != nil {
-			return err
-		}
-		command.Env = append(command.Environ(), shutdownDestinationEnv+"="+string(destination))
-		command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
-		fmt.Fprintf(os.Stderr, "Review sshore %s tasks on %s.\n", release, cleanText(endpoint.Host))
-		if err := command.Run(); err != nil {
-			return fmt.Errorf("retiring sshore %s on %s: %w", release, cleanText(endpoint.Host), err)
-		}
-	}
-	return nil
 }
 
 var deploymentReleaseBase = "https://github.com/jay-waves/sshore/releases/download"

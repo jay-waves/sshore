@@ -120,20 +120,6 @@ func WithLocalInput(ctx context.Context, run func(*Input) error) (err error) {
 	return err
 }
 
-// ConfirmLocal takes fresh input on the client's terminal. Losing the scope of
-// the request also closes the prompt, including while readline is waiting.
-func ConfirmLocal(ctx context.Context, body, prompt string) (approved bool, err error) {
-	err = RunLocalConsole(func(*LocalConsole) error {
-		return WithLocalInput(ctx, func(input *Input) error {
-			WriteConsoleBody(os.Stdout, body)
-			line, err := input.Read(prompt, false)
-			approved = err == nil && ConfirmYes(line)
-			return err
-		})
-	})
-	return approved && err == nil, err
-}
-
 // ItemReader supplies input for a filtered local selection.
 type ItemReader interface {
 	Read(string, bool) (string, error)

@@ -61,11 +61,6 @@ func installRelease(target string) error {
 	if running && record.Version != installed {
 		return fmt.Errorf("stop the local daemon using its sshore %s client before installing", cleanText(record.Version))
 	}
-	if installed != "" && installed != version {
-		if err := stopInstalledDeployments(target, installed); err != nil {
-			return err
-		}
-	}
 	if running {
 		command := exec.Command(target, "kill", "--all")
 		command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
