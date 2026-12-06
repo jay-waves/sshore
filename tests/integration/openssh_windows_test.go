@@ -312,7 +312,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 			t.Fatalf("remote working directory = %q, want %q", got, want)
 		}
 	})
-	t.Run("network import routes TCP and UDP through the Wintun address", func(t *testing.T) {
+	t.Run("network imports share one Wintun subnet and stop independently", func(t *testing.T) {
 		tcp, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -354,7 +354,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 		output := string(windowsRun(t, command(args...)))
 		lines := strings.Split(strings.TrimSpace(output), "\n")
 		hostIP := strings.TrimSpace(lines[len(lines)-1])
-		if ip := net.ParseIP(hostIP); ip == nil || ip.To4() == nil {
+		if ip := net.ParseIP(hostIP); ip == nil || !strings.HasPrefix(hostIP, "172.30.0.") {
 			t.Fatalf("invalid imported network address %q\n%s", hostIP, output)
 		}
 		taskName := ""
@@ -367,6 +367,22 @@ func TestWindowsOpenSSH(t *testing.T) {
 		if taskName == "" {
 			t.Fatalf("missing network task identity:\n%s", output)
 		}
+		adapter, err := net.InterfaceByName("ssho-tun")
+		if err != nil {
+			t.Fatal(err)
+		}
+		secondArgs := append([]string{"import", "localhost://", "--ssh", "-o", "HostName=" + host}, sshOptions...)
+		second := strings.Split(strings.TrimSpace(string(windowsRun(t, command(secondArgs...)))), "\n")
+		secondIP := strings.TrimSpace(second[len(second)-1])
+
+		if secondIP == hostIP || net.ParseIP(secondIP) == nil || !strings.HasPrefix(secondIP, "172.30.0.") {
+			t.Fatalf("expected another address in the same subnet, got %q", secondIP)
+		}
+		shared, err := net.InterfaceByName("ssho-tun")
+		if err != nil || shared.Index != adapter.Index {
+			t.Fatalf("expected the original Wintun adapter: %v (%v)", shared, err)
+		}
+
 		port := strconv.Itoa(tcp.Addr().(*net.TCPAddr).Port)
 		dialer := net.Dialer{Timeout: 10 * time.Second}
 		conn, err := dialer.DialContext(ctx, "tcp4", net.JoinHostPort(hostIP, port))
@@ -389,7 +405,18 @@ func TestWindowsOpenSSH(t *testing.T) {
 			t.Fatal("TCP loopback service:", err)
 		}
 
-		udpAddress := net.JoinHostPort(hostIP, strconv.Itoa(udp.LocalAddr().(*net.UDPAddr).Port))
+		checkWindowsImportEnv(t, ctx, command, "_127_0_0_1_IP", hostIP)
+		home, err := os.UserHomeDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ipFile, err := os.ReadFile(filepath.Join(home, ".ssho", "net", host, "ip"))
+		if err != nil || strings.TrimSpace(string(ipFile)) != hostIP {
+			t.Fatalf("network IP record=%q, want %q (%v)", ipFile, hostIP, err)
+		}
+		windowsRun(t, command("kill", taskName))
+		// Stopping the first import must leave the shared route usable by the second.
+		udpAddress := net.JoinHostPort(secondIP, strconv.Itoa(udp.LocalAddr().(*net.UDPAddr).Port))
 		packet, err := dialer.DialContext(ctx, "udp4", udpAddress)
 		if err != nil {
 			t.Fatal(err)
@@ -407,16 +434,12 @@ func TestWindowsOpenSSH(t *testing.T) {
 			t.Fatal("UDP loopback service:", err)
 		}
 
-		checkWindowsImportEnv(t, ctx, command, "_127_0_0_1_IP", hostIP)
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Fatal(err)
+		reset := command("kill", "--all", "--reset")
+		reset.Stdin = strings.NewReader("y\n")
+		windowsRun(t, reset)
+		if _, err := net.InterfaceByName("ssho-tun"); err == nil {
+			t.Fatal("shared Wintun adapter survived reset")
 		}
-		ipFile, err := os.ReadFile(filepath.Join(home, ".ssho", "net", host, "ip"))
-		if err != nil || strings.TrimSpace(string(ipFile)) != hostIP {
-			t.Fatalf("network IP record=%q, want %q (%v)", ipFile, hostIP, err)
-		}
-		windowsRun(t, command("kill", taskName))
 	})
 	t.Run("deployed service rejects a release mismatch", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)

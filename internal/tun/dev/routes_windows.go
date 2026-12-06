@@ -13,19 +13,41 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func configureLocalAddress(name string, ip netip.Addr) (result error) {
+func checkSubnet(prefix netip.Prefix) error {
+	var table *windows.MibIpForwardTable2
+	if err := windows.GetIpForwardTable2(windows.AF_INET, &table); err != nil {
+		return fmt.Errorf("inspect IPv4 routes: %w", err)
+	}
+	defer windows.FreeMibTable(unsafe.Pointer(table))
+	for _, row := range table.Rows() {
+		dst := row.DestinationPrefix
+		if dst.PrefixLength == 0 {
+			continue
+		}
+		address := (*windows.RawSockaddrInet4)(unsafe.Pointer(&dst.Prefix))
+		existing := netip.PrefixFrom(netip.AddrFrom4(address.Addr), int(dst.PrefixLength))
+		if prefix.Overlaps(existing) {
+			return fmt.Errorf("TUN subnet %s overlaps existing route %s", prefix, existing)
+		}
+	}
+	return nil
+}
+
+func configureSubnet(name string, prefix netip.Prefix) (result error) {
+	ip := prefix.Addr()
+	mask := net.IP(net.CIDRMask(prefix.Bits(), 32)).String()
 	iface, err := net.InterfaceByName(name)
 	if err != nil {
 		return err
 	}
 	output, err := exec.Command("netsh.exe", "interface", "ipv4", "add", "address",
-		"name="+name, "address="+ip.String(), "mask=255.255.255.255", "store=active").CombinedOutput()
+		"name="+name, "address="+ip.String(), "mask="+mask, "store=active").CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("assign TUN address %s: %w: %s", ip, err, output)
 	}
 	defer func() {
 		if result != nil {
-			removeLocalAddress(name, ip)
+			removeSubnet(name, prefix)
 		}
 	}()
 	row := windows.MibUnicastIpAddressRow{InterfaceIndex: uint32(iface.Index)}
@@ -49,21 +71,7 @@ func configureLocalAddress(name string, ip netip.Addr) (result error) {
 	}
 }
 
-func removeLocalAddress(name string, ip netip.Addr) {
+func removeSubnet(name string, prefix netip.Prefix) {
 	_, _ = exec.Command("netsh.exe", "interface", "ipv4", "delete", "address",
-		"name="+name, "address="+ip.String(), "store=active").CombinedOutput()
-}
-
-func addHostRoute(name string, hostIP netip.Addr) error {
-	output, err := exec.Command("netsh.exe", "interface", "ipv4", "add", "route",
-		"prefix="+hostIP.String()+"/32", "interface="+name, "store=active").CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("route %s through TUN: %w: %s", hostIP, err, output)
-	}
-	return nil
-}
-
-func removeHostRoute(name string, hostIP netip.Addr) {
-	_, _ = exec.Command("netsh.exe", "interface", "ipv4", "delete", "route",
-		"prefix="+hostIP.String()+"/32", "interface="+name, "store=active").CombinedOutput()
+		"name="+name, "address="+prefix.Addr().String(), "store=active").CombinedOutput()
 }

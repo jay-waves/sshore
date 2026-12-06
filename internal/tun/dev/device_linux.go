@@ -9,7 +9,6 @@ import (
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/rawfile"
 	"gvisor.dev/gvisor/pkg/tcpip/link/fdbased"
-	"gvisor.dev/gvisor/pkg/tcpip/link/tun"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
@@ -21,12 +20,13 @@ type linuxDevice struct {
 }
 
 func openDevice(name string, mtu uint32) (networkDevice, error) {
-	if len(name) >= unix.IFNAMSIZ {
-		return nil, fmt.Errorf("interface name too long: %s", name)
-	}
-	fd, err := tun.Open(name)
+	request, err := unix.NewIfreq(name)
 	if err != nil {
-		return nil, fmt.Errorf("create TUN: %w", err)
+		return nil, err
+	}
+	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open /dev/net/tun: %w", err)
 	}
 	cleanup := true
 	defer func() {
@@ -34,6 +34,11 @@ func openDevice(name string, mtu uint32) (networkDevice, error) {
 			_ = unix.Close(fd)
 		}
 	}()
+	// Never attach to an interface created by another process.
+	request.SetUint16(unix.IFF_TUN | unix.IFF_NO_PI | unix.IFF_TUN_EXCL)
+	if err := unix.IoctlIfreq(fd, unix.TUNSETIFF, request); err != nil {
+		return nil, fmt.Errorf("create TUN: %w", err)
+	}
 	if mtu > 0 {
 		if err := setDeviceMTU(name, mtu); err != nil {
 			return nil, fmt.Errorf("set TUN MTU: %w", err)

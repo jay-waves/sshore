@@ -17,7 +17,7 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
-func createStack(device stack.LinkEndpoint, session *Session) (*stack.Stack, error) {
+func createStack(device stack.LinkEndpoint, network *Network) (*stack.Stack, error) {
 	s := stack.New(stack.Options{
 		NetworkProtocols: []stack.NetworkProtocolFactory{
 			ipv4.NewProtocol,
@@ -41,10 +41,10 @@ func createStack(device stack.LinkEndpoint, session *Session) (*stack.Stack, err
 	// Install handlers before attaching the TUN endpoint so no flow can arrive
 	// before its TCP or UDP forwarder exists.
 	tcpForwarder := tcp.NewForwarder(s, 0, 2<<10, func(request *tcp.ForwarderRequest) {
-		session.handleTCP(request)
+		network.handleTCP(request)
 	})
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpForwarder.HandlePacket)
-	udpForwarder := udp.NewForwarder(s, session.handleUDP)
+	udpForwarder := udp.NewForwarder(s, network.handleUDP)
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder.HandlePacket)
 
 	ttl := tcpip.DefaultTTLOption(64)
@@ -113,10 +113,10 @@ func createStack(device stack.LinkEndpoint, session *Session) (*stack.Stack, err
 	return s, nil
 }
 
-func (s *Session) handleTCP(request *tcp.ForwarderRequest) {
+func (n *Network) handleTCP(request *tcp.ForwarderRequest) {
 	id := request.ID()
-	target, ok := s.target(id)
-	if !ok {
+	s, target := n.target(id)
+	if s == nil {
 		request.Complete(true)
 		return
 	}
@@ -136,9 +136,9 @@ func (s *Session) handleTCP(request *tcp.ForwarderRequest) {
 	request.Complete(false)
 }
 
-func (s *Session) handleUDP(request *udp.ForwarderRequest) bool {
-	target, ok := s.target(request.ID())
-	if !ok {
+func (n *Network) handleUDP(request *udp.ForwarderRequest) bool {
+	s, target := n.target(request.ID())
+	if s == nil {
 		return false
 	}
 	var wq waiter.Queue

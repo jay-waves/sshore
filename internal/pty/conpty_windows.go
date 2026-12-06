@@ -78,7 +78,8 @@ func (t *Terminal) startProcess(path string, c Config) error {
 	if err = attrs.Update(windows.PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, consolePointer, unsafe.Sizeof(t.console)); err != nil {
 		return err
 	}
-	// Assign the job atomically with process creation, before any child code runs.
+	// Assign the terminal's job before any child code runs. Each managed shell
+	// has its own job so a pinned child can outlive its logical parent.
 	const jobListAttribute = 0x0002000D // PROC_THREAD_ATTRIBUTE_JOB_LIST
 	if err = attrs.Update(jobListAttribute, unsafe.Pointer(&t.job), unsafe.Sizeof(t.job)); err != nil {
 		return err

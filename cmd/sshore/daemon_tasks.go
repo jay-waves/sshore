@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/tmux"
+	"github.com/jay-waves/sshore/internal/tun/dev"
 )
 
 // The account daemon reviews shells and resources together for shutdown.
@@ -23,6 +24,8 @@ type daemonTask interface {
 var errDaemonDraining = errors.New("daemon is shutting down")
 
 type daemonTasks struct {
+	networkMu   sync.Mutex
+	network     dev.Network
 	inventoryMu sync.Mutex
 	rowsMu      sync.RWMutex
 	rows        map[string]liveTaskRow

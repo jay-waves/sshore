@@ -60,6 +60,9 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 	}
 	log := newDiagnosticWriter(logutil.WithID(tasks.log, config.UID.String()), config.kind())
 	defer log.Flush()
+	if config.Network != nil {
+		return tasks.runNetworkImport(ctx, config, enc, c, log, request, task)
+	}
 	return tasks.superviseResourceWorker(ctx, config, enc, c, log, request, task)
 }
 

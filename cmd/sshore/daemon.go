@@ -262,6 +262,7 @@ func runDaemon() (result error) {
 	defer log.Close()
 	logger := logutil.New(log)
 	tasks := &daemonTasks{log: logger, cgroup: group, cgroupErr: cgroupErr}
+	defer tasks.network.Close()
 	activity := &daemonActivity{tasks: tasks, record: record}
 	if err = writeStateJSON(path, record); err != nil {
 		return err

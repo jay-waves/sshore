@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"fmt"
 	"io"
 	"net"
@@ -24,19 +26,6 @@ type networkConfig struct {
 	Host string
 	Name string
 	SSH  []string
-}
-
-func networkAddress(host string) (local, remote netip.Addr, name string) {
-	hash := sha256.Sum256([]byte(host))
-	index := binary.BigEndian.Uint32(hash[:4]) & ((1 << 20) - 1)
-	base := netip.MustParseAddr("100.96.0.0").As4()
-	value := uint32(base[0])<<24 | uint32(base[1])<<16 | uint32(base[2])<<8 | uint32(base[3])
-	value += index * 2
-	local = netip.AddrFrom4([4]byte{byte(value >> 24), byte(value >> 16), byte(value >> 8), byte(value)})
-	value++
-	remote = netip.AddrFrom4([4]byte{byte(value >> 24), byte(value >> 16), byte(value >> 8), byte(value)})
-	name = fmt.Sprintf("ssho-%x", hash[:4])
-	return local, remote, name
 }
 
 func networkResourceName(host string) string {
@@ -91,41 +80,28 @@ func (n networkConfig) validate() error {
 	return validateImportHost(n.Host)
 }
 
-func runNetworkWorker(parent context.Context, config resourceConfig, read func(any) error, publish func(resourceStartup) error, stopped func() error) error {
+func (tasks *daemonTasks) runNetworkImport(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
 	n := *config.Network
 	if err := n.validate(); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stop := make(chan struct{})
-	go func() {
-		var action string
-		if err := read(&action); err == nil && action == "kill" {
-			close(stop)
-			return
-		}
-		cancel()
-	}()
-
-	directory, err := os.Getwd()
+	dec := jsontext.NewDecoder(io.LimitReader(client, daemonBodyLimit))
+	commit := awaitResourceCommit(dec, cancel)
+	service := &resourceService{record: config.record(), auth: config.Auth, directory: request.Directory, log: log}
+	connection, err := openNetworkAgent(ctx, n, service, request.Env)
 	if err != nil {
 		return err
 	}
-	service := &resourceService{record: config.record(), auth: config.Auth, directory: directory}
-	localIP, hostIP, tunName := networkAddress(n.Host)
-	connection, err := openNetworkAgent(ctx, n, service, true)
-	if err != nil {
-		return err
-	}
-	defer connection.mux.Close()
 	defer connection.process.CloseAndWait()
+	defer connection.mux.Close()
 	go func() {
 		_, _ = io.Copy(io.Discard, connection.control)
 		cancel()
 	}()
 
-	device, err := dev.Start(ctx, tunName, localIP, hostIP, networkDialer{mux: connection.mux})
+	device, err := tasks.attachNetworkHost(ctx, n.Host, networkDialer{mux: connection.mux})
 	if err != nil {
 		return err
 	}
@@ -134,21 +110,88 @@ func runNetworkWorker(parent context.Context, config resourceConfig, read func(a
 	if err != nil {
 		return err
 	}
-	service.record.HostIP = hostIP.String()
+	service.record.HostIP = device.Addr().String()
 	if err := os.WriteFile(filepath.Join(ipDirectory, "ip"), []byte(service.record.HostIP+"\n"), 0600); err != nil {
 		return err
 	}
-	if err := publish(resourceStartup{resourceRecord: service.record}); err != nil {
+	if err := tasks.handoffResource(ctx, client, enc, task, service.record, nil, commit, func() error {
+		cancel()
+		return nil
+	}); err != nil {
 		return err
 	}
-	select {
-	case <-stop:
-		cancel()
-		device.Close()
-		return stopped()
-	case <-ctx.Done():
-		return nil
+	<-device.Done()
+	return nil
+}
+
+const networkAddressFile = "network-addresses.json"
+
+func (tasks *daemonTasks) attachNetworkHost(ctx context.Context, host string, dialer dev.Dialer) (*dev.Session, error) {
+	tasks.networkMu.Lock()
+	defer tasks.networkMu.Unlock()
+
+	subnet := os.Getenv("SSHO_TUN_SUBNET")
+	if subnet == "" {
+		subnet = dev.DefaultSubnet
 	}
+	prefix, err := netip.ParsePrefix(subnet)
+	if err != nil || !prefix.Addr().Is4() || prefix != prefix.Masked() || prefix.Bits() > 30 {
+		return nil, fmt.Errorf("SSHO_TUN_SUBNET must be a private IPv4 network with room for an adapter and a remote")
+	}
+	private := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16")}
+	allowed := false
+	for _, block := range private {
+		allowed = allowed || (prefix.Bits() >= block.Bits() && block.Contains(prefix.Addr()))
+	}
+	if !allowed {
+		return nil, fmt.Errorf("SSHO_TUN_SUBNET must fit within one private IPv4 address block")
+	}
+	root, err := stateDir("")
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(root, networkAddressFile)
+	addresses := make(map[string]netip.Addr)
+	data, err := os.ReadFile(path)
+	if err == nil {
+		if err := json.Unmarshal(data, &addresses); err != nil {
+			return nil, fmt.Errorf("read network address reservations: %w", err)
+		}
+		if addresses == nil {
+			return nil, fmt.Errorf("network address reservations must be a JSON object")
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	key := prefix.String() + ":" + host
+	address, reserved := addresses[key]
+	if !reserved {
+		used := make(map[netip.Addr]bool)
+		for name, addr := range addresses {
+			if strings.HasPrefix(name, prefix.String()+":") {
+				used[addr] = true
+			}
+		}
+		address = prefix.Addr().Next().Next()
+		for prefix.Contains(address.Next()) && used[address] {
+			address = address.Next()
+		}
+		if !prefix.Contains(address.Next()) {
+			return nil, fmt.Errorf("no unreserved remote addresses in %s", prefix)
+		}
+	}
+	session, err := tasks.network.Start(ctx, prefix, address, dialer)
+	if err != nil {
+		return nil, err
+	}
+	if !reserved {
+		addresses[key] = address
+		if err := writeStateJSON(path, addresses); err != nil {
+			session.Close()
+			return nil, err
+		}
+	}
+	return session, nil
 }
 
 type networkAgentConnection struct {
@@ -157,17 +200,13 @@ type networkAgentConnection struct {
 	control sshio.Stream
 }
 
-func openNetworkAgent(ctx context.Context, config networkConfig, service *resourceService, initial bool) (*networkAgentConnection, error) {
-	var auth *sshAuthEndpoint
+func openNetworkAgent(ctx context.Context, config networkConfig, service *resourceService, env []string) (*networkAgentConnection, error) {
+	auth := service.auth
 	connection := remoteService(sshio.Options{
-		Host: config.Host, Args: config.SSH, Environment: os.Environ(), Directory: service.directory,
-		RequireKnownHost: !initial,
+		Host: config.Host, Args: config.SSH, Environment: env, Directory: service.directory,
 	}, remoteServiceRequest{Operation: "network-agent", onHost: service.observePeer})
-	if initial {
-		auth = service.auth
-		connection.Confirm, connection.Secret = auth.callbacks()
-	}
-	process, err := sshio.Start(ctx, withSSHDiagnostics(connection, os.Stderr, auth), os.Stderr)
+	connection.Confirm, connection.Secret = auth.callbacks()
+	process, err := sshio.Start(ctx, withSSHDiagnostics(connection, service.logWriter(), auth), service.logWriter())
 	if err != nil {
 		return nil, err
 	}

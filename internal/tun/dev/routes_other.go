@@ -7,14 +7,12 @@ import (
 	"net/netip"
 )
 
-func configureLocalAddress(name string, ip netip.Addr) error {
+func checkSubnet(prefix netip.Prefix) error {
 	return fmt.Errorf("virtual network imports are not supported on this platform")
 }
 
-func removeLocalAddress(name string, ip netip.Addr) {}
-
-func addHostRoute(name string, hostIP netip.Addr) error {
-	return fmt.Errorf("virtual network imports are not supported on this platform")
+func configureSubnet(name string, prefix netip.Prefix) error {
+	return checkSubnet(prefix)
 }
 
-func removeHostRoute(name string, hostIP netip.Addr) {}
+func removeSubnet(name string, prefix netip.Prefix) {}

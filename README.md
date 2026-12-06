@@ -88,8 +88,9 @@ ssho import pi://               # Assign an address; later shells get PI_IP
 ```
 
 The home is available at `~/.ssho/n/pi/home`. Network imports support Linux
-and Windows. They need permission to configure a TUN device; Windows also
-needs the bundled Wintun runtime. Use `ssho kill ID` to stop an import.
+and Windows and share a TUN adapter on `172.30.0.0/24` by default. The daemon needs
+network administration permission to set up the adapter. Use `ssho kill ID` to stop
+an import. See [network imports](docs/network.md) for subnet configuration.
 From an attached remote shell, `ssho import ::` requests approval to import
 that shell's current directory to the client.
 

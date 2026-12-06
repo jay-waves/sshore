@@ -45,18 +45,24 @@ func openDevice(name string, mtu uint32) (networkDevice, error) {
 	guid := adapterGUID(name)
 	adapter, err := wintun.CreateAdapter(name, "sshore", &guid)
 	if err != nil {
-		if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-			return nil, fmt.Errorf("create Wintun adapter: %w", err)
-		}
-		adapter, err = wintun.OpenAdapter(name)
-		if err != nil {
-			return nil, fmt.Errorf("open existing Wintun adapter: %w", err)
-		}
+		return nil, fmt.Errorf("create Wintun adapter: %w", err)
 	}
 	session, err := adapter.StartSession(wintunRingCapacity)
 	if err != nil {
 		_ = adapter.Close()
 		return nil, fmt.Errorf("start Wintun session: %w", err)
+	}
+	// Wintun may get a different alias when the requested name is taken.
+	// Verify ownership before configuring the interface by its alias.
+	row := windows.MibIfRow2{InterfaceLuid: adapter.LUID()}
+	err = windows.GetIfEntry2Ex(windows.MibIfEntryNormalWithoutStatistics, &row)
+	if err != nil || windows.UTF16ToString(row.Alias[:]) != name {
+		session.End()
+		_ = adapter.Close()
+		if err != nil {
+			return nil, fmt.Errorf("identify Wintun adapter: %w", err)
+		}
+		return nil, fmt.Errorf("Wintun assigned alias %q instead of %q", windows.UTF16ToString(row.Alias[:]), name)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &windowsDevice{

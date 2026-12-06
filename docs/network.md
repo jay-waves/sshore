@@ -17,7 +17,7 @@ deploys a server from a release archive.
 | `shell`, `attach` | The initiating client owns the SSH connection. Each attachment uses separate SSH TCP channels for control and terminal data. | An exec channel selects or creates the remote task. The daemon validates the version and data-channel token in the attach request. |
 | `shell HOST -- COMMAND` without a PTY | One SSH exec channel to the shell-command service. | The service runs the command through the account's shell and returns its exit status. |
 | `import HOST` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The data stream returns the mount version, account identity and remote home before starting SFTP. |
-| `import HOST://` | One SSH exec channel runs a network agent. A smux session carries control and one child stream per TCP connection or UDP association. | The client creates a TUN interface and a route for HOST_IP. The first packet to HOST_IP opens a remote loopback socket for its destination port. |
+| `import HOST://` | One SSH exec channel runs a network agent. A smux session carries control and one child stream per TCP connection or UDP association. | The account daemon assigns HOST_IP on its shared TUN subnet. The first packet to HOST_IP opens a remote loopback socket for its destination port. |
 | `import ::` | The attached SSH session carries an approved SFTP export from the current remote directory to the client. | The client reviews the request and chooses the local import directory. |
 | `lp HOST` | One SSH exec channel to the selected host. | The host returns its listener table in one reply. |
 | `ping` | The client measures connection setup and SSH protocol round trips. | Probes request a reply on the authenticated connection. |
@@ -38,17 +38,31 @@ the parent's reservation when the target attaches.
 A connection started inside another shell uses that machine's client, SSH configuration and
 credentials. The outer session stays attached throughout.
 
-The daemon owns each registered mount, forward, or network worker through its control pipe.
-Closing the pipe or sending SIGTERM to the worker requests shutdown. A network import keeps
-one SSH carrier open; the client TUN's TCP and UDP handlers open multiplexed streams on demand.
-Each address represents services listening on the remote host's loopback, addressed by port.
-The network import records its virtual peer address in `~/.ssho/net/HOST/ip`
-and sets HOST_IP in later local managed shells. `ip` is a readable address record;
-active routing belongs to the import task. Stop it with `ssho kill`.
+The daemon supervises mount and forward workers through their control pipes.
+It owns one TUN adapter and userspace network stack for all local network imports.
+Each imported host keeps its own SSH carrier. The stack selects the carrier by
+destination IP and forwards TCP and UDP flows to the remote loopback port.
+
+The first import configures the adapter at `172.30.0.1` and registers the connected
+route for `172.30.0.0/24`. Later imports use that route. A conflicting IPv4 route
+prevents setup. Set `SSHO_TUN_SUBNET` in the daemon's startup environment to use
+another private IPv4 prefix. The first usable address belongs to the adapter.
+The default subnet has 253 addresses for imported hosts.
+
+The daemon needs network administration permission when opening and configuring
+the adapter. Start it from an elevated terminal on Windows or with network
+administration privileges on Linux. Adding or killing an import on an already
+configured adapter only changes the daemon's mappings. Windows packages include
+Wintun. macOS network imports are unsupported.
+
+The daemon reserves each host's virtual address until reset, records it in
+`~/.ssho/net/HOST/ip`, and sets HOST_IP in later local managed shells.
+`ssho kill ID` ends that host's forwarding. Daemon shutdown removes the shared
+adapter and route. `ssho kill --all --reset` also clears address reservations.
+Before replacing an older release with a running daemon, run this command with
+that release to cleanly close its registered per-host adapters.
+
 A mount follows its [unmount rules](mount.md).
-Creating a TUN interface and routes needs network administration permission on
-Linux and Windows. Windows packages include Wintun; macOS network imports are
-not supported yet.
 Linux attaches the kernel TUN file descriptor to gVisor's fd based endpoint.
 Windows uses Wintun directly: inbound packets are copied once into gVisor and
 released from the driver ring immediately; outbound packet views are copied

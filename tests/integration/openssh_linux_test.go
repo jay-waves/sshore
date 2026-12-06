@@ -645,7 +645,7 @@ exit 23`
 			send("exit\r")
 		})
 	})
-	scenario("network import routes TCP and UDP through the host virtual address", func(t *testing.T, ctx context.Context) {
+	scenario("network imports share one TUN subnet and stop independently", func(t *testing.T, ctx context.Context) {
 		tcp, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -683,11 +683,29 @@ exit 23`
 		}()
 
 		const hostAlias = "inventory-host"
+		func() {
+			// An existing more-specific route would bypass the shared subnet.
+			const conflicting = "172.30.0.4/32"
+			if out, err := exec.CommandContext(ctx, "ip", "route", "add", "blackhole", conflicting).CombinedOutput(); err != nil {
+				t.Fatalf("install conflicting route: %v\n%s", err, out)
+			}
+			defer func() {
+				if out, err := exec.CommandContext(ctx, "ip", "route", "del", "blackhole", conflicting).CombinedOutput(); err != nil {
+					t.Fatalf("remove fixture route: %v\n%s", err, out)
+				}
+			}()
+			if out, err := command(ctx, "import", hostAlias+"://").CombinedOutput(); err == nil || !strings.Contains(string(out), conflicting) {
+				t.Fatalf("import should reject overlapping route: %v\n%s", err, out)
+			}
+			if _, err := net.InterfaceByName("ssho-tun"); err == nil {
+				t.Fatal("failed import left a TUN adapter")
+			}
+		}()
 		output := run(t, ctx, "import", hostAlias+"://")
 		lines := strings.Split(strings.TrimSpace(output), "\n")
 		hostIP := strings.TrimSpace(lines[len(lines)-1])
 		address, err := netip.ParseAddr(hostIP)
-		if err != nil || !address.Is4() || address.As4()[0] != 100 || address.As4()[1] < 96 || address.As4()[1] > 127 {
+		if err != nil || !address.Is4() || !netip.MustParsePrefix("172.30.0.0/24").Contains(address) {
 			t.Fatalf("invalid imported network address %q (%v)", hostIP, err)
 		}
 		home, err := os.UserHomeDir()
@@ -698,7 +716,12 @@ exit 23`
 		if err != nil || strings.TrimSpace(string(ipFile)) != hostIP {
 			t.Fatalf("network ip file=%q, want %q: %v", ipFile, hostIP, err)
 		}
-		defer local(t, ctx, "kill", hostAlias)
+		firstActive := true
+		defer func() {
+			if firstActive {
+				local(t, ctx, "kill", hostAlias)
+			}
+		}()
 		if listing := string(local(t, ctx, "list")); !strings.Contains(listing, hostAlias+" · "+hostIP) || strings.Contains(listing, "("+hostAlias+")") {
 			t.Fatalf("list should show the network host beside its IP in DETAIL:\n%s", listing)
 		}
@@ -714,6 +737,28 @@ exit 23`
 			wait("ssho on ", true)
 			send("exit\r")
 		})
+
+		adapter, err := net.InterfaceByName("ssho-tun")
+		if err != nil {
+			t.Fatal(err)
+		}
+		second := run(t, ctx, "import", host+"://")
+		secondLines := strings.Split(strings.TrimSpace(second), "\n")
+		secondIP := strings.TrimSpace(secondLines[len(secondLines)-1])
+		secondActive := true
+		defer func() {
+			if secondActive {
+				local(t, ctx, "kill", host)
+			}
+		}()
+		secondAddress, err := netip.ParseAddr(secondIP)
+		if err != nil || secondIP == hostIP || !netip.MustParsePrefix("172.30.0.0/24").Contains(secondAddress) {
+			t.Fatalf("expected another address in the same subnet, got %q", secondIP)
+		}
+		shared, err := net.InterfaceByName("ssho-tun")
+		if err != nil || shared.Index != adapter.Index {
+			t.Fatalf("expected the original shared adapter: %v (%v)", shared, err)
+		}
 
 		tcpPort := strconv.Itoa(tcp.Addr().(*net.TCPAddr).Port)
 		conn, err := net.DialTimeout("tcp4", net.JoinHostPort(hostIP, tcpPort), 5*time.Second)
@@ -735,8 +780,11 @@ exit 23`
 			t.Fatal("TCP loopback service:", err)
 		}
 
+		local(t, ctx, "kill", hostAlias)
+		firstActive = false
+		// Stopping the first import must leave the shared route usable by the second.
 		udpPort := strconv.Itoa(udp.LocalAddr().(*net.UDPAddr).Port)
-		packet, err := net.Dial("udp4", net.JoinHostPort(hostIP, udpPort))
+		packet, err := net.Dial("udp4", net.JoinHostPort(secondIP, udpPort))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -751,6 +799,25 @@ exit 23`
 		}
 		if err := <-udpDone; err != nil {
 			t.Fatal("UDP loopback service:", err)
+		}
+
+		reimport := strings.Split(strings.TrimSpace(run(t, ctx, "import", hostAlias+"://")), "\n")
+		firstActive = true
+		if got := reimport[len(reimport)-1]; got != hostIP {
+			t.Fatalf("reimport address %q, want %q", got, hostIP)
+		}
+
+		reset := exec.CommandContext(ctx, binary, "kill", "--all", "--reset")
+		reset.Stdin = strings.NewReader("y\n")
+		if out, err := reset.CombinedOutput(); err != nil {
+			t.Fatalf("reset shared network while both imports are active: %v\n%s", err, out)
+		}
+		firstActive, secondActive = false, false
+		if _, err := net.InterfaceByName("ssho-tun"); err == nil {
+			t.Fatal("shared network adapter survived reset")
+		}
+		if _, err := os.Stat(filepath.Join(os.Getenv("SSHO_STATE_DIR"), "network-addresses.json")); !os.IsNotExist(err) {
+			t.Fatalf("network address reservations survived reset: %v", err)
 		}
 	})
 

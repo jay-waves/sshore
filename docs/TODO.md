@@ -24,10 +24,15 @@ It replaces local-to-remote service access, but does not provide reverse listene
 Network import needs TUN permissions and Wintun on Windows; port forwarding does not.
 Decide whether to remove the old internal worker after reviewing these differences.
 
+Evaluate [eBPF for Windows](https://microsoft.github.io/ebpf-for-windows/) as a future
+alternative to Wintun for network imports. Verify TCP and UDP forwarding for the
+virtual address range, required privileges, and deployment on Windows 11 and Server 2025.
+
 ## Platform gaps
 
 - Validate macOS hosted shell lifecycle, SSH deployment and mounts on Apple Silicon.
-- Add virtual network import support on macOS.
+- Evaluate a macOS Network Extension packet tunnel for virtual network imports.
+  Verify entitlement, signing, and deployment requirements.
 - Add client and host builds for Intel macOS.
 - Support handle-based canonical paths for Windows directory mounts.
 - Allow a Windows hosted shell to act as the intermediate hop in a nested shell route.

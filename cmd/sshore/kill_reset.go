@@ -95,7 +95,7 @@ func (p resetPaths) clear(locks ...*sys.FileLock) error {
 	if p.customState {
 		// A custom state directory may contain user files; clear only ssho's
 		// known entries and leave unrelated contents alone.
-		for _, name := range []string{"identity", "shells", "shell-tree", "connections", "approvals", "requests", "mounts", "mount-history", "forwards", "peers", "names", "activity"} {
+		for _, name := range []string{"identity", "shells", "shell-tree", "connections", "approvals", "requests", "mounts", "mount-history", "forwards", "peers", "names", "activity", networkAddressFile} {
 			if err := removeResetEntry(filepath.Join(p.state, name), keep); err != nil {
 				return err
 			}
