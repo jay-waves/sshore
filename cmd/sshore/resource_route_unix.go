@@ -26,7 +26,7 @@ func (s *shellTask) relayResourceRoute(c net.Conn, request message) error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		route = s.shellRoutes[hop.Token]
-		if state.State == tmux.StateExited || state.Stopping || route == nil || route.target.Instance != next || route.drain.Err() != nil {
+		if state.State == tmux.StateExited || state.Stopping || route == nil || route.target.id() != next || route.drain.Err() != nil {
 			return fmt.Errorf("resource route is unavailable")
 		}
 		return nil
