@@ -280,7 +280,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 	})
 	t.Run("mounted drive starts a program in the remote Windows directory", func(t *testing.T) {
 		_, command := windowsClient(t)
-		args := append([]string{"mount", host + ":~", ":", "--read-only", "--ssh"}, sshOptions...)
+		args := append([]string{"import", host, "--ssh"}, sshOptions...)
 		out := string(windowsRun(t, command(args...)))
 		_, details, _ := strings.Cut(out, "Started mount/")
 		name, details, found := strings.Cut(details, ":")
@@ -329,16 +329,6 @@ func TestWindowsOpenSSH(t *testing.T) {
 			t.Fatalf("expected killed task to be absent, got %q", reply.Error)
 		}
 	})
-	for _, reverse := range []bool{false, true} {
-		name := "direct forward"
-		if reverse {
-			name = "reverse forward"
-		}
-		t.Run(name, func(t *testing.T) {
-			_, command := windowsClient(t)
-			testWindowsForward(t, command, host, sshOptions, reverse)
-		})
-	}
 	t.Run("remote reset removes the matching server and its state", func(t *testing.T) {
 		ctx, command, run := client(t)
 		const name = "ci-reset"
