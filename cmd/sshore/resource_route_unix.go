@@ -13,7 +13,7 @@ import (
 
 func (s *shellTask) relayResourceRoute(c net.Conn, request message) error {
 	hop := request.ResourceRoute[0]
-	if len(request.ResourceRoute) >= maxConnectionHops || hop.Parent != s.Instance {
+	if len(request.ResourceRoute) >= maxConnectionHops || hop.Parent != s.id() {
 		return fmt.Errorf("resource route parent changed")
 	}
 	request.ResourceRoute = request.ResourceRoute[1:]

@@ -4,14 +4,11 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/jay-waves/sshore/internal/ipc"
 )
 
-type operation struct {
-	Kind      string `json:"kind"`
-	ReadOnly  bool   `json:"read_only,omitempty"`
-	Path      string `json:"path,omitempty"`
-	LocalHint string `json:"local_hint,omitempty"`
-}
+type operation = ipc.Operation
 
 type requestRecord struct {
 	scope      context.Context
@@ -46,7 +43,7 @@ func validateOperations(ops []operation) error {
 	return nil
 }
 
-// Paths are slash-prefixed on the wire on both host platforms.
+// IPC paths are slash-prefixed on both host platforms.
 func validOperationPath(path string) bool {
 	return strings.HasPrefix(path, "/") && len(path) <= 4096 && !strings.ContainsAny(path, "\x00\r\n")
 }

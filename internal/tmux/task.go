@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"io"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -33,7 +34,9 @@ type Session struct {
 	events       Events
 	manager      *Manager
 	name         string
+	logger       *slog.Logger
 	node         *treeNode
+	endpoints    map[string]*terminalEndpoint
 	claim        *reservation
 	terminal     *pty.Terminal
 	process      ProcessInfo
@@ -52,7 +55,11 @@ type Session struct {
 	ownerClaimed bool
 }
 
-func (t *Session) ownerIDLocked() string {
+// Key and Name are immutable after registration.
+func (t *Session) Key() string  { return t.node.id }
+func (t *Session) Name() string { return t.name }
+
+func (t *Session) ownerKeyLocked() string {
 	if parent := t.node.Parent(); parent != nil && !parent.Ended() {
 		return parent.id
 	}
@@ -107,14 +114,14 @@ func (t *Session) stateLocked() string {
 }
 
 type Snapshot struct {
-	ID, Name                  string
-	OwnerID, State, Directory string
-	PID                       int
-	Process                   ProcessInfo
-	Active                    *Attachment
-	Pinned, Stopping          bool
-	Attaching                 bool
-	PinUntil, DetachedAt      time.Time
+	Key, Name                  string
+	OwnerKey, State, Directory string
+	PID                        int
+	Process                    ProcessInfo
+	Active                     *Attachment
+	Pinned, Stopping           bool
+	Attaching                  bool
+	PinUntil, DetachedAt       time.Time
 }
 
 // Snapshot is a consistent view of a live session for publication or display.
@@ -126,7 +133,7 @@ func (t *Session) Snapshot() Snapshot {
 
 func (t *Session) snapshotLocked() Snapshot {
 	pinned, until := t.pinStateLocked()
-	return Snapshot{ID: t.node.id, Name: t.name, OwnerID: t.ownerIDLocked(), State: t.stateLocked(), Directory: cmp.Or(t.directory, t.config.Directory),
+	return Snapshot{Key: t.node.id, Name: t.name, OwnerKey: t.ownerKeyLocked(), State: t.stateLocked(), Directory: cmp.Or(t.directory, t.config.Directory),
 		PID: t.pidLocked(), Process: t.process, Active: t.active, Pinned: pinned, PinUntil: until,
 		DetachedAt: t.detached, Attaching: t.pending != nil, Stopping: t.stoppingLocked()}
 }
@@ -203,6 +210,7 @@ type AttachOptions struct {
 	TreeKey, Term string
 	Size          pty.Size
 	Existing, Pin bool
+	Heartbeat     bool
 	Startup       Startup
 }
 
@@ -234,6 +242,7 @@ func (t *Session) Attach(owner *Attachment, req AttachOptions, ready func(string
 
 	t.outputMu.Lock()
 	state, initial, err := t.prepareAttachment(req)
+	owner.heartbeat = err == nil && req.Heartbeat && state.Pinned
 	if err == nil && ready != nil {
 		err = ready(r.claim.key, state)
 	}
@@ -279,6 +288,9 @@ func (t *Session) Attach(owner *Attachment, req AttachOptions, ready func(string
 	t.guard.Unlock()
 	t.outputMu.Unlock()
 	t.changed()
+	if err == nil && t.logger != nil {
+		t.logger.Info("shell attached")
+	}
 	if abort {
 		if t.retryStart {
 			t.Close()

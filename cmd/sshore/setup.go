@@ -25,7 +25,7 @@ func negotiateSetup(stream io.ReadWriter, choose func([]sessionTarget) (string, 
 			return message{}, fmt.Errorf("remote setup failed: %w", err)
 		}
 		if m.Type != "setup_ready" {
-			if err := m.peerError("remote"); err != nil {
+			if err := peerError(m, "remote"); err != nil {
 				return message{}, err
 			}
 		}

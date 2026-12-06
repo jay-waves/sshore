@@ -168,7 +168,7 @@ func openNetworkAgent(ctx context.Context, config networkConfig, service *resour
 	}
 	reply, err := readMessage(control)
 	if err == nil {
-		err = reply.peerError("network service")
+		err = peerError(reply, "network service")
 	}
 	if err == nil && reply.Type != "resource_ready" {
 		err = fmt.Errorf("unexpected network setup response: %s", reply.Type)

@@ -74,6 +74,6 @@ func registerPlatformDaemonRoutes(mux *http.ServeMux, tasks *daemonTasks) {
 			http.Error(w, err.Error(), status)
 			return
 		}
-		_ = json.MarshalWrite(w, shell.sessionTarget)
+		_ = json.MarshalWrite(w, shell.target())
 	})
 }

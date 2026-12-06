@@ -6,8 +6,8 @@ import (
 )
 
 type RetainedChild struct {
-	ID, Name string
-	PinUntil time.Time
+	Key, Name string
+	PinUntil  time.Time
 }
 
 // RetainedChildren lists live, pinned direct children. The Exit callback can
@@ -18,7 +18,7 @@ func (t *Session) RetainedChildren() []RetainedChild {
 	for _, child := range t.manager.children(t) {
 		child.guard.Lock()
 		if child.node.Parent() == t.node && !child.exited() && !child.stoppingLocked() && child.pinnedAt(now) {
-			retained = append(retained, RetainedChild{ID: child.node.id, Name: child.name, PinUntil: *child.pinUntil})
+			retained = append(retained, RetainedChild{Key: child.node.id, Name: child.name, PinUntil: *child.pinUntil})
 		}
 		child.guard.Unlock()
 	}
@@ -96,8 +96,8 @@ func (t *Session) reapUnretainedLocked() {
 	}
 	t.stopReason = "shell lifetime ended"
 	go func() {
-		if err := t.stopTerminal(); err != nil && t.events.StopFailed != nil {
-			t.events.StopFailed(err)
+		if err := t.stopTerminal(); err != nil && t.logger != nil {
+			t.logger.Error("could not stop unpinned shell", "error", err)
 		}
 	}()
 }
@@ -107,8 +107,8 @@ func (t *Session) watchParent(parent *treeNode) {
 		select {
 		case <-parent.done:
 			live, stopping := t.endScope(parent)
-			if live && t.events.ParentEnded != nil {
-				t.events.ParentEnded(parent.id, stopping)
+			if live && t.logger != nil {
+				t.logger.Info("parent shell ended", "stopping", stopping)
 			}
 		case <-t.node.done:
 		}

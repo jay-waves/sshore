@@ -22,8 +22,8 @@ func TestDetachWaitsSeparatelyForInputAndForTheDaemon(t *testing.T) {
 		}
 
 		(<-queue.batches).written <- 12
-		session.inputBarrier(<-session.inputOffset)
-		<-session.detachDeadline
+		session.inputBarrier(<-session.departure.inputOffset)
+		<-session.departure.replyDeadline
 		if step := session.advance(detachDeadlineExpired); step != writeDetachWithWarning {
 			t.Fatalf("missing input acknowledgement: got action %v", step)
 		}
@@ -36,7 +36,7 @@ func TestDetachWaitsSeparatelyForInputAndForTheDaemon(t *testing.T) {
 			t.Fatal("a late acknowledgement sent detach twice")
 		}
 
-		<-session.detachDeadline
+		<-session.departure.replyDeadline
 		if step := session.advance(detachDeadlineExpired); step != detachUnconfirmed {
 			t.Fatalf("missing detach acknowledgement: got action %v", step)
 		}
@@ -59,7 +59,7 @@ func TestApprovalLockDropsQueuedInputButDeliversDetachMarker(t *testing.T) {
 		go writeAttachmentInput(ctx, &terminal, queue, nil, func(e clientEvent) {
 			t.Errorf("unexpected writer event: %+v", e)
 		})
-		if offset := <-transition.inputOffset; offset != 0 || terminal.Len() != 0 {
+		if offset := <-transition.departure.inputOffset; offset != 0 || terminal.Len() != 0 {
 			t.Fatalf("stale input reached the terminal: %q at offset %d", terminal.String(), offset)
 		}
 		queue.unlock()
@@ -98,7 +98,7 @@ func TestRejectedDetachKeepsTheWriterAndIgnoresItsLateBarrier(t *testing.T) {
 			t.Errorf("unexpected writer event: %+v", e)
 		})
 		// The old marker finishes first. Only the retry's offset can reach the loop.
-		barrier := session.inputBarrier(<-session.inputOffset)
+		barrier := session.inputBarrier(<-session.departure.inputOffset)
 		if terminal.String() != "firstsecond" || barrier.Type != "input_barrier" || barrier.TerminalOffset != uint64(terminal.Len()) {
 			t.Fatalf("delivered %q with barrier %+v", terminal.String(), barrier)
 		}
@@ -121,7 +121,7 @@ func TestSwitchWaitsForConfirmedDetach(t *testing.T) {
 			t.Fatal("entered target before sending detach")
 		}
 		(<-queue.batches).written <- 0
-		session.inputBarrier(<-session.inputOffset)
+		session.inputBarrier(<-session.departure.inputOffset)
 		if session.advance(inputAcknowledged) != writeDetach {
 			t.Fatal("could not send detach for the committed switch")
 		}
@@ -146,7 +146,7 @@ func TestApprovalWaitsForAConfirmedDetach(t *testing.T) {
 			t.Fatal("entered approval before sending detach")
 		}
 		(<-queue.batches).written <- 0
-		session.inputBarrier(<-session.inputOffset)
+		session.inputBarrier(<-session.departure.inputOffset)
 		if session.advance(inputAcknowledged) != writeDetach {
 			t.Fatal("approval did not drain the source terminal")
 		}
@@ -176,7 +176,7 @@ func TestCancelledSwitchReusesThePendingDetachAndReservation(t *testing.T) {
 		t.Fatal("could not redirect the pending detach")
 	}
 	(<-queue.batches).written <- 0
-	session.inputBarrier(<-session.inputOffset)
+	session.inputBarrier(<-session.departure.inputOffset)
 	if session.advance(inputAcknowledged) != writeDetach {
 		t.Fatal("cancelled switch did not finish draining")
 	}

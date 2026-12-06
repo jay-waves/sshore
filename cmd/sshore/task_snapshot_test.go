@@ -36,7 +36,7 @@ func TestInventoryReadsHistoryWhileShellIsBusy(t *testing.T) {
 	defer func() { shell.mu.Unlock(); <-done }()
 	go func() {
 		defer close(done)
-		tasks.inventoryChanged(shell.Instance.String())
+		tasks.inventoryChanged(shell.id().String())
 	}()
 	type result struct {
 		inventory

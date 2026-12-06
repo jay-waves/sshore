@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/ipc"
 	logutil "github.com/jay-waves/sshore/internal/log"
 	"github.com/jay-waves/sshore/internal/sys"
 	"golang.org/x/term"
@@ -57,9 +58,7 @@ func daemonLocation() (string, error) {
 }
 
 // A daemon endpoint authenticates connections to any task in the same daemon.
-type daemonEndpoint struct {
-	Address, Token, Version string
-}
+type daemonEndpoint = ipc.DaemonEndpoint
 
 type daemonRecord struct {
 	daemonEndpoint

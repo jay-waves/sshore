@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/jay-waves/sshore/internal/ipc"
 	"github.com/shirou/gopsutil/v4/host"
 )
 
@@ -23,11 +24,7 @@ type peerRecord struct {
 	Detail    string `json:"detail"`
 }
 
-// hostInfo is display metadata for a peer reached through SSH.
-type hostInfo struct {
-	User, Address, Port string `json:",omitempty"`
-	OS, Arch, Hostname  string `json:",omitempty"`
-}
+type hostInfo = ipc.HostInfo
 
 func localHostname() string {
 	name, _ := os.Hostname()

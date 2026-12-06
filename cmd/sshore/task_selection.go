@@ -135,20 +135,18 @@ func (q taskQuery) selectLive(inv inventory) ([]selectedTask, error) {
 		}
 	}
 
-	// Resolve an exact ID before checking availability. A busy session never
+	// Resolve the selector before checking availability. A busy session never
 	// turns a reference to its ID into a different session's name.
 	if !q.Recent && (q.UID != 0 || q.Ref != "") {
 		var row selectedTask
-		uid := cmp.Or(q.UID, taskNumber(strings.ToLower(q.Ref)))
-		if uid != 0 {
+		if q.UID != 0 {
 			for _, candidate := range rows {
-				if candidate.Ref.ID == uid {
+				if candidate.Ref.ID == q.UID {
 					row = candidate
 					break
 				}
 			}
-		}
-		if row.Ref.ID == 0 && q.UID == 0 {
+		} else {
 			var err error
 			row, err = matchTask(q.Ref, rows)
 			if err != nil {
@@ -254,16 +252,23 @@ func publishedCandidates(id string, attach, hostedOnly bool) ([]selectedTask, er
 	for _, t := range candidates {
 		known[t.Ref] = true
 	}
+	appendCandidate := func(task selectedTask) {
+		if known[task.Ref] {
+			return
+		}
+		candidates = append(candidates, task)
+		known[task.Ref] = true
+	}
 	var advisory []selectedTask
 	for _, s := range observed {
-		ref := TaskRef{Host: observedTaskHost(s.view()).identity(), ID: s.Instance}
+		ref := s.view().taskRef()
 		if known[ref] {
 			continue
 		}
 		t := selectedTask{Kind: "shell", Name: s.Name, Ref: ref}
 		if route := s.Route; route != nil && s.Owner == 0 {
 			t.Connection = &recentConnection{Host: s.Host, Instance: s.Instance, Session: s.Name, Directory: route.Directory, SSH: route.SSH}
-			candidates = append(candidates, t)
+			appendCandidate(t)
 			continue
 		}
 		if attach {
@@ -273,9 +278,6 @@ func publishedCandidates(id string, attach, hostedOnly bool) ([]selectedTask, er
 		}
 		advisory = append(advisory, t)
 	}
-	for _, t := range candidates {
-		known[t.Ref] = true
-	}
 	if !attach && id != "" {
 		for _, p := range inv.Peers {
 			if p.Manager != "" {
@@ -284,9 +286,7 @@ func publishedCandidates(id string, attach, hostedOnly bool) ([]selectedTask, er
 		}
 	}
 	for _, t := range advisory {
-		if !known[t.Ref] {
-			candidates = append(candidates, t)
-		}
+		appendCandidate(t)
 	}
 	return candidates, nil
 }
@@ -309,8 +309,8 @@ func (s *shellTask) sessionTargets(request message) message {
 	if list {
 		reply.Directory = s.session.WorkingDirectory()
 	}
-	query := taskQuery{Kind: "shell", Parent: s.Instance, Ref: request.Name, Detached: !parentLookup}
-	if s.Hosted && !request.NativeTargets {
+	query := taskQuery{Kind: "shell", Parent: s.id(), Ref: request.Name, Detached: !parentLookup}
+	if s.hosted && !request.NativeTargets {
 		query.Kind = "hosted"
 	}
 	query.Recent = query.Ref == "" && query.Detached && !list

@@ -72,7 +72,7 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 		closeSSH()
 		return nil, fmt.Errorf("shell instance changed; refresh with ssho pslist")
 	}
-	info := ready.advertisedHost()
+	info := advertisedHost(ready)
 	info.Hostname = hostname
 	destination := pipes.Destination()
 	if observed != nil {

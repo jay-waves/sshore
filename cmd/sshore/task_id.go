@@ -4,25 +4,18 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
-	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/jay-waves/sshore/internal/ipc"
 )
 
-// TaskID is scoped to the account that issued it. Zero means no task.
-type TaskID uint32
+type TaskID = ipc.TaskID
 
 // TaskRef identifies a task in an inventory that can contain multiple hosts.
 type TaskRef struct {
 	Host string
 	ID   TaskID
-}
-
-func (id TaskID) String() string {
-	if id == 0 {
-		return ""
-	}
-	return fmt.Sprintf("%08x", uint32(id))
 }
 
 func validTaskUID(uid string) bool {

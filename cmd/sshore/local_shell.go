@@ -98,7 +98,7 @@ func runLocalShell(tasks *daemonTasks, req localDaemonRequest, ready func(sessio
 		return err
 	}
 	defer s.session.Close()
-	if err := ready(s.sessionTarget); err != nil {
+	if err := ready(s.target()); err != nil {
 		return err
 	}
 	<-s.session.Done()

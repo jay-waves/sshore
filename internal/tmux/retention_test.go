@@ -7,11 +7,11 @@ import (
 
 func TestExpiredPinKeepsActiveShellUntilDetach(t *testing.T) {
 	var manager Manager
-	parent, err := manager.Create(SessionConfig{ID: "parent"})
+	parent, err := manager.Create(SessionConfig{Name: "parent"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	child, err := manager.Create(SessionConfig{ID: "child", Parent: parent})
+	child, err := manager.Create(SessionConfig{Name: "child", Parent: parent})
 	if err != nil {
 		t.Fatal(err)
 	}

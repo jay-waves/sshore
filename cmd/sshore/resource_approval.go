@@ -8,13 +8,14 @@ import (
 )
 
 type resourceApproval struct {
-	id         string
-	source     *attachment
-	treeKey    string
-	operations []operation
-	scope      context.Context
-	cancel     context.CancelFunc
-	succeeded  bool
+	id        string
+	source    *tmux.Attachment
+	treeKey   string
+	operation operation
+	scope     context.Context
+	cancel    context.CancelFunc
+	succeeded bool
+	used      bool
 }
 
 // The owner holds s.mu. Closing scope wakes the requesting helper.
@@ -39,7 +40,7 @@ func (s *shellTask) reserveApproval(id, treeKey string) (*resourceApproval, erro
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		grant = s.resourceApproval
-		if grant == nil || grant.id != id || grant.source.Attachment != state.Active ||
+		if grant == nil || grant.id != id || grant.source != state.Active ||
 			state.Stopping || grant.treeKey != "" {
 			return fmt.Errorf("approval request expired")
 		}
@@ -49,7 +50,7 @@ func (s *shellTask) reserveApproval(id, treeKey string) (*resourceApproval, erro
 	return grant, err
 }
 
-func (s *shellTask) resumeApproval(p *attachment, m message) {
+func (s *shellTask) resumeApproval(p *tmux.Attachment, m message) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	grant := s.resourceApproval
@@ -57,20 +58,19 @@ func (s *shellTask) resumeApproval(p *attachment, m message) {
 		return
 	}
 	// The original client reports the result as it takes back the reserved terminal.
-	ok := p.canApprove && m.ApprovalID == grant.id && grant.treeKey != "" &&
+	ok := p.CanApprove && m.ApprovalID == grant.id && grant.treeKey != "" &&
 		m.TreeKey == grant.treeKey && m.Code == 0
-	ok = ok && len(grant.operations) == 0
+	ok = ok && grant.used
 	s.finishApprovalLocked(ok)
 }
 
 func (grant *resourceApproval) authorize(request message) error {
-	op := request.Operations[0]
-	if grant == nil || grant.id != request.ApprovalID || grant.treeKey == "" || len(grant.operations) == 0 {
+	if grant == nil || grant.id != request.ApprovalID || grant.treeKey == "" || grant.used {
 		return fmt.Errorf("resource approval changed or was already used; request the operation again")
 	}
-	if request.Action != "" || grant.operations[0] != op {
+	if len(request.Operations) != 1 || request.Action != "" || grant.operation != request.Operations[0] {
 		return fmt.Errorf("operation does not match the resource approval")
 	}
-	grant.operations = nil
+	grant.used = true
 	return nil
 }

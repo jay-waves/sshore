@@ -166,7 +166,7 @@ func relayRedirectedTerminal(ctx context.Context, control attachmentControl, ter
 				}
 				return event.m.Code, nil
 			case event.m != nil && event.m.Type == "fatal":
-				return 1, event.m.peerError("shell daemon")
+				return 1, peerError(*event.m, "shell daemon")
 			}
 		}
 	}

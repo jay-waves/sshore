@@ -361,7 +361,7 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 		}
 		pendingInventory = command
 		go func() {
-			body := consoleInventory(message{Name: command, terminalDisplay: terminalDisplay{Color: color, Cols: uint16(cols)}}, 0).Output
+			body := consoleInventory(message{Name: command, TerminalDisplay: terminalDisplay{Color: color, Cols: uint16(cols)}}, 0).Output
 			select {
 			case results <- body:
 			case <-ctx.Done():

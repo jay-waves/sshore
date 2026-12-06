@@ -114,11 +114,11 @@ func attachmentRequest(o options, terminalToken string, cols, rows int) message 
 	canApprove := !o.redirectedPTY && (!o.local || o.hosted) && termName != "dumb"
 	request := message{
 		Type: "attach", SoftwareVersion: version, TreeKey: o.fromTree, Token: terminalToken,
-		SourceHost: localHostname(), SourceShell: o.sourceShell, MachineID: sourceMachine, Instance: o.instance, Action: action,
+		SourceHost: localHostname(), MachineID: sourceMachine, Instance: o.instance, Action: action,
 		CanApprove: canApprove, Pinned: o.command == "sh" && o.pin,
 		Heartbeat: !o.local && !o.redirectedPTY,
 		NoProfile: o.noProfile && o.command == "sh", NoLogin: o.noLogin && o.command == "sh", Argv: argv,
-		terminalDisplay: terminalDisplay{Cols: uint16(cols), Rows: uint16(rows), Term: termName},
+		TerminalDisplay: terminalDisplay{Cols: uint16(cols), Rows: uint16(rows), Term: termName},
 	}
 	if o.hold != nil {
 		request.TreeKey = o.hold.treeKey
@@ -156,7 +156,7 @@ func establishAttachment(control attachmentControl, request message, o *options,
 				return message{}, 1, shellParentRequiredError(m.Error)
 			}
 		}
-		return message{}, 1, m.peerError("shell daemon")
+		return message{}, 1, peerError(m, "shell daemon")
 	}
 	if m.Type != "ready" {
 		return message{}, 1, fmt.Errorf("unexpected attach handshake")
@@ -517,7 +517,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						return err
 					}
 					// The helper can withdraw the offer before our input barrier finishes.
-					transition.departure, transition.detachDeadline, transition.inputOffset = nil, nil, nil
+					transition.departure = nil
 					if err := resumeApprovalInput(); err != nil {
 						return err
 					}
@@ -586,7 +586,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	requestConsoleInventory := func(name string) error {
 		consoleRequest++
 		pending.await("console_inventory", fmt.Sprintf("console:inventory:%d", consoleRequest), requestTimeout)
-		return streamMessage(control, message{Type: "console_inventory", Action: pending.id, Name: name, terminalDisplay: terminalDisplay{Color: color, Cols: uint16(cols)}})
+		return streamMessage(control, message{Type: "console_inventory", Action: pending.id, Name: name, TerminalDisplay: terminalDisplay{Color: color, Cols: uint16(cols)}})
 	}
 	leaveConsole := func() error {
 		if pending.kind == "session_targets" || pending.kind == "console_inventory" {
@@ -622,6 +622,12 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		heartbeatTicks = pulse.C
 	}
 	for {
+		var inputOffset <-chan uint64
+		var detachDeadline <-chan time.Time
+		if departure := transition.departure; departure != nil {
+			inputOffset = departure.inputOffset
+			detachDeadline = departure.replyDeadline
+		}
 		select {
 		case <-heartbeatTicks:
 			if err := streamMessage(control, message{Type: "pulse"}); err != nil {
@@ -659,11 +665,11 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			default:
 				notice(termui.Warning, "\r\n[ssho] Session lookup timed out; staying here.\r\n")
 			}
-		case offset := <-transition.inputOffset:
+		case offset := <-inputOffset:
 			if err := streamMessage(control, transition.inputBarrier(offset)); err != nil {
 				return 255, err
 			}
-		case <-transition.detachDeadline:
+		case <-detachDeadline:
 			if err := advanceDetach(detachDeadlineExpired); err != nil {
 				return 255, err
 			}
@@ -674,7 +680,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 				if err := display.resize(cols); err != nil {
 					return 1, err
 				}
-				if err = streamMessage(control, message{Type: "resize", terminalDisplay: terminalDisplay{Cols: uint16(c), Rows: uint16(r)}}); err != nil {
+				if err = streamMessage(control, message{Type: "resize", TerminalDisplay: terminalDisplay{Cols: uint16(c), Rows: uint16(r)}}); err != nil {
 					return 255, err
 				}
 			}

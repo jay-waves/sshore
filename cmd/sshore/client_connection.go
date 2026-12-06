@@ -30,6 +30,13 @@ type clientStream struct {
 	stop        func() bool
 }
 
+type decodedTerminal struct {
+	net.Conn
+	output io.Reader
+}
+
+func (t decodedTerminal) Read(p []byte) (int, error) { return t.output.Read(p) }
+
 func ownClientTransport(ctx context.Context, stream net.Conn, cleanup func()) *clientStream {
 	closeStream := sync.OnceFunc(func() {
 		_ = stream.Close()

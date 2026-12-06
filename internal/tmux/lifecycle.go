@@ -8,11 +8,9 @@ import (
 // Events connects terminal transitions to the application. These callbacks are
 // called with the task guard released. Exit runs before streams are closed.
 type Events struct {
-	Changed     func(...string)
-	Exit        func(*Attachment, Exit)
-	ParentEnded func(string, bool)
-	StopFailed  func(error)
-	Closed      func()
+	Changed func(...string)
+	Exit    func(*Attachment, Exit)
+	Closed  func()
 }
 
 type Exit struct {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/jay-waves/sshore/internal/tmux"
@@ -64,17 +63,16 @@ func (s *shellTask) requestApproval(c net.Conn, m message) error {
 	}
 	scope, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	op := m.Operations[0]
+	op.LocalHint = ""
 	grant := &resourceApproval{
-		id: newOpaqueUID(), operations: slices.Clone(m.Operations), scope: scope, cancel: cancel,
-	}
-	for i := range grant.operations {
-		grant.operations[i].LocalHint = ""
+		id: newOpaqueUID(), operation: op, scope: scope, cancel: cancel,
 	}
 	err := s.session.Inspect(func(state tmux.Snapshot) error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		grant.source = s.frontends[state.Active]
-		if state.Stopping || grant.source == nil || !grant.source.canApprove {
+		grant.source = state.Active
+		if state.Stopping || grant.source == nil || !grant.source.CanApprove {
 			return fmt.Errorf("no attached client available for approval")
 		}
 		if s.resourceApproval != nil {
@@ -88,7 +86,7 @@ func (s *shellTask) requestApproval(c net.Conn, m message) error {
 	}
 	defer s.withdrawApproval(grant)
 	m.ApprovalID = grant.id
-	if err := grant.source.controlMessage(m); err != nil {
+	if err := grant.source.ControlMessage(m); err != nil {
 		return err
 	}
 	// EOF on the original invocation withdraws its request, even while the origin is reviewing it.

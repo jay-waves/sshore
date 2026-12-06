@@ -1,7 +1,9 @@
 package tmux
 
 import (
+	"crypto/rand"
 	"errors"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -16,9 +18,10 @@ type Manager struct {
 }
 
 type SessionConfig struct {
-	ID, Name     string
+	Name         string
 	Parent       *Session
 	Process      ProcessConfig
+	Logger       *slog.Logger
 	StartTimeout time.Duration
 	RetryStart   bool
 	Events       Events
@@ -28,19 +31,20 @@ type SessionConfig struct {
 func (m *Manager) Create(config SessionConfig) (*Session, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if config.ID == "" || m.sessions[config.ID] != nil {
-		return nil, errors.New("invalid or duplicate session ID")
-	}
 	if config.Parent != nil && config.Parent.manager != m {
 		return nil, errors.New("parent belongs to another session manager")
 	}
+	key := rand.Text()
+	for m.sessions[key] != nil {
+		key = rand.Text()
+	}
 	config.Process.Environment = slices.Clone(config.Process.Environment)
-	session := &Session{events: config.Events, manager: m, name: config.Name,
-		config: config.Process, retryStart: config.RetryStart, node: &treeNode{id: config.ID, done: make(chan struct{})}}
+	session := &Session{events: config.Events, manager: m, name: config.Name, logger: config.Logger,
+		config: config.Process, retryStart: config.RetryStart, node: &treeNode{id: key, done: make(chan struct{})}}
 	if m.sessions == nil {
 		m.sessions = make(map[string]*Session)
 	}
-	m.sessions[config.ID] = session
+	m.sessions[key] = session
 	if parent := config.Parent; parent != nil {
 		m.forest.setParent(session.node, parent.node)
 	}

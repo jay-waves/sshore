@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"time"
@@ -74,6 +75,28 @@ type shellView struct {
 	ProgramLine string    `json:"program_line,omitempty"`
 	Directory   string    `json:"directory"`
 }
+
+func (s shellView) taskRef() TaskRef {
+	host := s.Host
+	if host == "" || host == localInventoryHost {
+		host = localInventoryHost
+	} else {
+		endpoint := s.HostInfo.Address
+		if endpoint != "" {
+			if s.HostInfo.Port != "" {
+				endpoint = net.JoinHostPort(endpoint, s.HostInfo.Port)
+			}
+			if s.HostInfo.User != "" {
+				endpoint = s.HostInfo.User + "@" + endpoint
+			}
+			if endpoint != "" {
+				host = endpoint
+			}
+		}
+	}
+	return TaskRef{Host: host, ID: s.Instance}
+}
+
 type peerView struct {
 	Key     string `json:"key,omitempty"`
 	Manager string `json:"manager,omitempty"`
@@ -126,12 +149,12 @@ func mergeInventory(inv inventory, observed []observedShell) inventory {
 	known := make(map[TaskRef]int, len(inv.Shells))
 	for i, shell := range inv.Shells {
 		if !shell.Observed && shell.Instance != 0 && !taskHiddenFromInventory(shell.State) {
-			known[TaskRef{Host: observedTaskHost(shell).identity(), ID: shell.Instance}] = i
+			known[shell.taskRef()] = i
 		}
 	}
 	for _, row := range observed {
 		shell := row.view()
-		key := TaskRef{Host: observedTaskHost(shell).identity(), ID: row.Instance}
+		key := shell.taskRef()
 		if i, ok := known[key]; ok {
 			prior := inv.Shells[i]
 			if prior.Observed && shell.SeenAt.After(prior.SeenAt) {
@@ -178,13 +201,15 @@ func (s *daemonTasks) inventoryChanged(ids ...string) {
 	defer s.inventoryMu.Unlock()
 	rows := make([]liveTaskRow, len(ids))
 	for i, id := range ids {
-		switch task := s.lookup(id).(type) {
-		case *shellTask:
+		task := s.shellForSessionKey(id)
+		if task != nil {
 			view := task.snapshot()
 			if view.State != taskExited {
-				view.Hosted = task.Hosted
 				rows[i].shell = &view
 			}
+			continue
+		}
+		switch task := s.lookup(id).(type) {
 		case *daemonResourceTask:
 			task.mu.Lock()
 			if !task.expired() {

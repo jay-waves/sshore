@@ -1,12 +1,14 @@
 package tmux
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/ipc"
 	"github.com/jay-waves/sshore/internal/pty"
 )
 
@@ -23,6 +25,11 @@ type Attachment struct {
 	input         *inputLease
 	inputDone     chan struct{}
 	release       func() (Detachment, error)
+	control       ControlStream
+	controlMu     sync.Mutex
+	heartbeat     bool
+	SourceHost    string
+	CanApprove    bool
 }
 
 // TerminalStream is an already connected terminal channel. A write deadline
@@ -32,8 +39,130 @@ type TerminalStream interface {
 	SetWriteDeadline(time.Time) error
 }
 
+type ControlStream = ipc.ControlStream
+
 func NewAttachment(terminal TerminalStream) *Attachment {
 	return &Attachment{terminal: terminal, done: make(chan struct{}), inputProgress: make(chan struct{}, 1)}
+}
+
+func (a *Attachment) SetControlStream(control ControlStream) { a.control = control }
+
+func (a *Attachment) ControlMessage(message ipc.Message) error {
+	a.controlMu.Lock()
+	defer a.controlMu.Unlock()
+	if a.control == nil {
+		return io.ErrClosedPipe
+	}
+	return ipc.WriteStream(a.control, message)
+}
+
+func (a *Attachment) ControlRead() (ipc.Message, error) {
+	if a.control == nil {
+		return ipc.Message{}, io.ErrClosedPipe
+	}
+	return ipc.ReadMessage(a.control)
+}
+
+// NextControlMessage handles liveness pulses before returning an attachment action.
+
+func (a *Attachment) NextControlMessage() (ipc.Message, error) {
+	for {
+		if a.heartbeat {
+			_ = a.SetControlReadDeadline(time.Now().Add(ipc.HeartbeatTimeout))
+		}
+		message, err := a.ControlRead()
+		if err != nil {
+			return message, err
+		}
+		if !a.heartbeat || message.Type != "pulse" {
+			return message, nil
+		}
+		if err := a.ControlMessage(ipc.Message{Type: "alive"}); err != nil {
+			return ipc.Message{}, err
+		}
+	}
+}
+
+func (a *Attachment) SetControlReadDeadline(deadline time.Time) error {
+	if a.control == nil {
+		return io.ErrClosedPipe
+	}
+	return a.control.SetReadDeadline(deadline)
+}
+
+func (a *Attachment) ChildResult(err error) {
+	if err != nil {
+		_ = a.ControlMessage(ipc.Message{Type: "sh_child_error", Error: err.Error()})
+	}
+}
+
+func (a *Attachment) FinishExit(message ipc.Message) {
+	message.TerminalOffset, message.OutputIncomplete = a.OutputStatus()
+	_ = a.ControlMessage(message)
+	select {
+	case <-a.Done():
+	case <-time.After(2 * time.Second):
+		a.Close()
+	}
+}
+
+func (a *Attachment) FinishDetach(message ipc.Message) error {
+	if err := a.ControlMessage(message); err != nil {
+		return err
+	}
+	_ = a.SetControlReadDeadline(time.Now().Add(2 * time.Second))
+	ack, err := a.ControlRead()
+	if err != nil {
+		return err
+	}
+	if ack.Type != "bye" {
+		return fmt.Errorf("expected bye in detach handshake, received %s", ack.Type)
+	}
+	return nil
+}
+
+func (t *Session) ServeAttachment(owner *Attachment,
+	onDetach func(ipc.Message) (bool, error), onControl func(ipc.Message) error,
+) error {
+	for {
+		request, err := owner.NextControlMessage()
+		if err != nil {
+			return err
+		}
+		if request.Type == "detach" {
+			finished, err := onDetach(request)
+			if finished || err != nil {
+				return err
+			}
+			continue
+		}
+		handled, err := t.handleAttachmentControl(owner, request)
+		if err != nil {
+			return err
+		}
+		if handled {
+			continue
+		}
+		if err := onControl(request); err != nil {
+			return err
+		}
+	}
+}
+
+func (t *Session) handleAttachmentControl(owner *Attachment, message ipc.Message) (bool, error) {
+	switch message.Type {
+	case "input_barrier":
+		ready, err := owner.DrainInput(message.TerminalOffset)
+		if err != nil || !ready {
+			return true, err
+		}
+		return true, owner.ControlMessage(ipc.Message{Type: "input_drained"})
+	case "redraw":
+		t.Redraw(owner)
+		return true, owner.ControlMessage(ipc.Message{Type: "redrawn"})
+	default:
+		return false, nil
+	}
 }
 
 func (a *Attachment) Done() <-chan struct{} { return a.done }
@@ -41,7 +170,12 @@ func (a *Attachment) Done() <-chan struct{} { return a.done }
 func (a *Attachment) Close() {
 	a.closeOnce.Do(func() {
 		close(a.done)
-		_ = a.terminal.Close()
+		if a.control != nil {
+			_ = a.control.Close()
+		}
+		if a.terminal != nil {
+			_ = a.terminal.Close()
+		}
 	})
 }
 

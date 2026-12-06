@@ -28,20 +28,11 @@ type shellRouteConfirmation struct {
 	result chan error
 }
 
-type shellSwitchRequest struct {
-	Directory                         string
-	Environment                       []string
-	Command, Name, StartupDirectory   string
-	Instance                          TaskID
-	Argv                              []string
-	Pin, NoLogin, NoProfile, NoEscape bool
-}
-
 func (s *shellTask) requestShellRoute(c net.Conn, request message) error {
 	if err := checkPeerVersion(request.SoftwareVersion, "launcher"); err != nil {
 		return writeMessage(c, message{Type: "fatal", Error: err.Error()})
 	}
-	parent := s.frontend(s.session.Snapshot().Active)
+	parent := s.session.Snapshot().Active
 	if parent == nil || request.Switch == nil {
 		return writeMessage(c, message{Type: "fatal", Error: "managed attachment and shell request required"})
 	}
@@ -51,8 +42,8 @@ func (s *shellTask) requestShellRoute(c net.Conn, request message) error {
 	return nil
 }
 
-func (s *shellTask) localShellRoute(launcher net.Conn, parent *attachment, req shellSwitchRequest) error {
-	if s.Hosted && runtime.GOOS == "windows" {
+func (s *shellTask) localShellRoute(launcher net.Conn, parent *tmux.Attachment, req shellSwitchRequest) error {
+	if s.hosted && runtime.GOOS == "windows" {
 		return fmt.Errorf("Windows hosted shells do not support nested routes")
 	}
 	if req.Command != "sh" && req.Command != "attach" {
@@ -72,19 +63,19 @@ func (s *shellTask) localShellRoute(launcher net.Conn, parent *attachment, req s
 	return err
 }
 
-func (s *shellTask) serveShellRoute(launcher net.Conn, parent *attachment, config shellSwitchRequest, target *shellTask) error {
+func (s *shellTask) serveShellRoute(launcher net.Conn, parent *tmux.Attachment, config shellSwitchRequest, target *shellTask) error {
 	confirmed := &shellRouteConfirmation{token: resourceToken(), result: make(chan error, 1)}
 	var token string
 	var route *shellRoute
 	var cancel context.CancelFunc
 	if err := s.session.Inspect(func(state tmux.Snapshot) error {
-		if state.Active != parent.Attachment {
+		if state.Active != parent {
 			return fmt.Errorf("parent attachment changed")
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		for key, candidate := range s.shellRoutes {
-			if s.Hosted && candidate.target == target {
+			if s.hosted && candidate.target == target {
 				token, route = key, candidate
 				break
 			}
@@ -119,13 +110,13 @@ func (s *shellTask) serveShellRoute(launcher net.Conn, parent *attachment, confi
 		}
 	}()
 	offer := message{Type: "shell_route", Action: config.Command, Token: token, HandoffToken: confirmed.token,
-		Instance: target.Instance, Name: target.taskName(), Hosted: target.Hosted,
+		Instance: target.id(), Name: target.taskName(), Hosted: target.hosted,
 		NoEscape: config.NoEscape, NoLogin: config.NoLogin, NoProfile: config.NoProfile, Pinned: config.Pin, Argv: config.Argv}
-	if err := parent.controlMessage(offer); err != nil {
+	if err := parent.ControlMessage(offer); err != nil {
 		return err
 	}
 	timeout := 15 * time.Second
-	if !s.Hosted {
+	if !s.hosted {
 		timeout = 2 * time.Minute
 	}
 	timer := time.NewTimer(timeout)
@@ -148,7 +139,7 @@ func (s *shellTask) serveShellRoute(launcher net.Conn, parent *attachment, confi
 		}
 		_ = launcher.Close()
 	}
-	if cancel == nil || !s.Hosted {
+	if cancel == nil || !s.hosted {
 		return nil
 	}
 	select {
@@ -190,7 +181,7 @@ func handoffShell(o options) (bool, error) {
 	if err != nil {
 		return true, err
 	}
-	if err := reply.peerError("shell daemon"); err != nil {
+	if err := peerError(reply, "shell daemon"); err != nil {
 		return true, err
 	}
 	if reply.Type != "handoff_accepted" {
@@ -200,7 +191,7 @@ func handoffShell(o options) (bool, error) {
 }
 
 func (s *shellTask) confirmShellRoute(c net.Conn, request message) {
-	if checkPeerVersion(request.SoftwareVersion, "client") != nil || request.Instance != s.Instance {
+	if checkPeerVersion(request.SoftwareVersion, "client") != nil || request.Instance != s.id() {
 		_ = writeMessage(c, message{Type: "error", Error: "parent shell instance changed"})
 		return
 	}
@@ -229,7 +220,7 @@ func (s *shellTask) confirmShellRoute(c net.Conn, request message) {
 func (s *shellTask) createRouteShell(req shellSwitchRequest) (*shellTask, error) {
 	if req.Command == "attach" {
 		target := s.registry.shell(req.Instance.String())
-		if target == nil || s.Hosted && !target.Hosted {
+		if target == nil || s.hosted && !target.hosted {
 			return nil, fmt.Errorf("choose a registered shell on this host with ssho attach ID")
 		}
 		return target, nil
@@ -238,7 +229,7 @@ func (s *shellTask) createRouteShell(req shellSwitchRequest) (*shellTask, error)
 	if err != nil {
 		return nil, err
 	}
-	if s.Hosted {
+	if s.hosted {
 		return s.registry.registerHostedShell(hostedShellRequest{Directory: directory, Name: req.Name, Env: req.Environment, parent: s})
 	}
 	home := shell.EnvValue(s.environment, "SSHO_HOME")

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	logutil "github.com/jay-waves/sshore/internal/log"
 	"github.com/jay-waves/sshore/internal/tmux"
 	"github.com/jay-waves/sshore/internal/tun"
 )
@@ -40,30 +41,32 @@ type daemonTasks struct {
 func (s *daemonTasks) newShell(name, directory string, env []string, parent *shellTask, hosted bool) (*shellTask, error) {
 	s.mu.Lock()
 	id := s.nextTaskNumberLocked()
-	uid := id.String()
 	name, err := s.admitLocked(id, name)
 	if err != nil {
 		s.mu.Unlock()
 		return nil, err
 	}
-	target := sessionTarget{Instance: id, Name: name, Hosted: hosted}
 	var terminalParent *tmux.Session
 	if parent != nil {
 		terminalParent = parent.session
 	}
 	task := &shellTask{
-		registry: s, sessionTarget: target, environment: env,
+		registry: s, taskID: id, hosted: hosted, environment: env,
+	}
+	var logger *slog.Logger
+	if s.log != nil {
+		logger = logutil.WithID(s.log, id.String())
 	}
 	startTimeout := 15 * time.Second
 	if hosted {
 		startTimeout = 30 * time.Second
 	}
 	task.session, err = s.sessions.Create(tmux.SessionConfig{
-		ID: uid, Name: name, Parent: terminalParent, Process: task.processConfig(directory),
+		Name: name, Parent: terminalParent, Process: task.processConfig(directory),
+		Logger:       logger,
 		StartTimeout: startTimeout, RetryStart: hosted,
 		Events: tmux.Events{
 			Changed: s.inventoryChanged, Exit: task.reportTerminalExit,
-			ParentEnded: task.reportParentEnd, StopFailed: task.reportReapFailure,
 			Closed: func() {
 				s.mu.Lock()
 				delete(s.entries, id)
@@ -78,13 +81,31 @@ func (s *daemonTasks) newShell(name, directory string, env []string, parent *she
 	if err != nil {
 		return nil, err
 	}
-	s.inventoryChanged(uid)
+	s.inventoryChanged(task.session.Key())
 	return task, nil
 }
 
 func (s *daemonTasks) shell(id string) *shellTask {
 	task, _ := s.lookup(id).(*shellTask)
 	return task
+}
+
+func (s *daemonTasks) taskIDForSessionKey(key string) TaskID {
+	if shell := s.shellForSessionKey(key); shell != nil {
+		return shell.id()
+	}
+	return 0
+}
+
+func (s *daemonTasks) shellForSessionKey(key string) *shellTask {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, task := range s.entries {
+		if shell, ok := task.(*shellTask); ok && shell.session != nil && shell.session.Key() == key {
+			return shell
+		}
+	}
+	return nil
 }
 
 func (s *daemonTasks) nextTaskNumberLocked() TaskID {
@@ -163,7 +184,7 @@ func (s *daemonTasks) open(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	task := s.shell(id)
-	if task == nil || r.URL.Query().Get("native") == "1" && task.Hosted {
+	if task == nil || r.URL.Query().Get("native") == "1" && task.hosted {
 		http.Error(w, "task no longer exists", 404)
 		return
 	}

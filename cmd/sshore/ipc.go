@@ -1,0 +1,110 @@
+package main
+
+import (
+	json "encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"time"
+
+	"github.com/jay-waves/sshore/internal/ipc"
+	"github.com/jay-waves/sshore/internal/release"
+	"github.com/jay-waves/sshore/internal/ssh"
+)
+
+// Control metadata uses bounded frames. Mount streams switch to SFTP after
+// their metadata handshake.
+
+const requestTimeout = 10 * time.Second
+
+type sessionTarget = ipc.SessionTarget
+type shellSetup = ipc.ShellSetup
+type retainedShell = ipc.RetainedShell
+type resourceHop = ipc.ResourceHop
+type terminalDisplay = ipc.TerminalDisplay
+type hostAnnouncement = ipc.HostAnnouncement
+type shellSwitchRequest = ipc.ShellSwitchRequest
+type message = ipc.Message
+
+func advertisedHost(m message) hostInfo { return m.AdvertisedHost() }
+
+func validateSessionTargets(targets []sessionTarget) error {
+	if len(targets) > 128 {
+		return fmt.Errorf("too many session targets")
+	}
+	for i, target := range targets {
+		if validSession(target.Name) != nil || target.Instance == 0 ||
+			slices.ContainsFunc(targets[:i], func(other sessionTarget) bool { return other.Name == target.Name }) {
+			return fmt.Errorf("invalid session target")
+		}
+	}
+	return nil
+}
+
+func sessionTargetNames(targets []sessionTarget) ([]string, error) {
+	if err := validateSessionTargets(targets); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(targets))
+	for _, target := range targets {
+		names = append(names, target.Name)
+	}
+	return names, nil
+}
+
+const maxControlMessage = ipc.MaxControlMessage
+
+func writeMessage(w io.Writer, m message) error { return ipc.WriteMessage(w, m) }
+
+func writeControlJSON(w io.Writer, value any) error { return ipc.WriteJSON(w, value) }
+
+func readMessage(r io.Reader) (message, error) {
+	return ipc.ReadMessage(r)
+}
+
+func readControlJSON(r io.Reader, target any, opts ...json.Options) error {
+	return ipc.ReadJSON(r, target, opts...)
+}
+
+func writeFull(w io.Writer, b []byte) error { return ssh.WriteFull(w, b) }
+
+func approvalResponseError(m message) error {
+	if m.Error != "" {
+		return fmt.Errorf("%s", m.Error)
+	}
+	return fmt.Errorf("approval cancelled or unexpected response: %s", m.Type)
+}
+
+func streamMessage(s attachmentControl, m message) error {
+	return ipc.WriteStream(s, m)
+}
+
+// Check the running process, not just the executable currently on disk.
+func checkPeerVersion(peer, role string) error {
+	return checkReleaseVersions(version, peer, role)
+}
+
+func checkReleaseVersions(local, peer, role string) error {
+	if local == peer {
+		if release.Valid(local) {
+			return nil
+		}
+	}
+	if peer == "" {
+		peer = "unknown"
+	}
+	return fmt.Errorf("ssho version mismatch: this process=%s, %s=%q", local, role, peer)
+}
+
+// Prefer a reported release mismatch to the peer's error text. Relays can
+// report failures before they have learned the peer's release.
+func peerError(m message, role string) error {
+	if (m.Type == "fatal" || m.Type == "error") &&
+		(m.SoftwareVersion == "" || m.SoftwareVersion == version) {
+		return errors.New(m.Error)
+	}
+	return checkPeerVersion(m.SoftwareVersion, role)
+}
+
+type attachmentControl = ipc.ControlStream

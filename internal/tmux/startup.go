@@ -18,6 +18,34 @@ type ProcessConfig struct {
 	ReportDirectory                      bool
 }
 
+type ProcessOptions struct {
+	ID, Directory, Home string
+	Environment         []string
+	TaskCgroup          string
+	Executable, SudoDir string
+	SetupError          error
+	Hosted              bool
+}
+
+func NewProcessConfig(options ProcessOptions) ProcessConfig {
+	source := options.Environment
+	if source == nil {
+		source = os.Environ()
+	}
+	config := ProcessConfig{
+		Directory: options.Directory, TaskCgroup: options.TaskCgroup,
+		SetupError:      options.SetupError,
+		ReportDirectory: runtime.GOOS == "windows" && !options.Hosted,
+	}
+	if options.Hosted {
+		config.Environment = shell.HostedEnvironment(source, options.ID, options.Executable, options.SudoDir, options.Home)
+		config.FallbackShell = "/bin/bash"
+		return config
+	}
+	config.Environment = shell.LocalEnvironment(source, options.ID, options.Home)
+	return config
+}
+
 type Startup struct {
 	Argv               []string
 	NoLogin, NoProfile bool

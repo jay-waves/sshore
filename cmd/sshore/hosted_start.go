@@ -116,7 +116,7 @@ func serveRemoteShell(mode, name, instance, directory string) (result error) {
 			return err
 		}
 	}
-	// Fatal setup replies are framed; no human text ever enters protocol stdout.
+	// Fatal setup replies are framed; no human text ever enters IPC stdout.
 	defer func() {
 		if result != nil {
 			_ = writeMessage(os.Stdout, message{Type: "fatal", SoftwareVersion: version, Error: result.Error()})

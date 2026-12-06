@@ -49,7 +49,7 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message) {
 func (s *shellTask) consumeResourceApproval(request message) error {
 	return s.session.Inspect(func(state tmux.Snapshot) error {
 		if state.State == tmux.StateExited || state.Stopping || state.Attaching || state.Active != nil ||
-			state.PID <= 0 || state.PID != request.PID || taskNumber(state.ID) != request.Instance || state.Name != request.Name {
+			state.PID <= 0 || state.PID != request.PID || s.id() != request.Instance || state.Name != request.Name {
 			return fmt.Errorf("approved shell changed or remains attached; request the operation again")
 		}
 		s.mu.Lock()

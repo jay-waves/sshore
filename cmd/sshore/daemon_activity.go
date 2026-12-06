@@ -9,10 +9,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jay-waves/sshore/internal/ipc"
 )
 
-const daemonHeartbeatInterval = 20 * time.Second
-const daemonHeartbeatTimeout = 75 * time.Second
+const daemonHeartbeatInterval = ipc.HeartbeatInterval
+const daemonHeartbeatTimeout = ipc.HeartbeatTimeout
 
 type leaseRequest struct {
 	Kind string

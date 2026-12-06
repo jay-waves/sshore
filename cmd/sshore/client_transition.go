@@ -12,11 +12,9 @@ const detachTimeout = 5 * time.Second
 // a destination. It becomes a departure only when its ordered input marker fits
 // in the queue, and becomes the next session only on a confirmed detach.
 type clientTransition struct {
-	pending        clientReply
-	departure      *clientDeparture
-	inputOffset    <-chan uint64
-	detachDeadline <-chan time.Time
-	inputClosed    bool
+	pending     clientReply
+	departure   *clientDeparture
+	inputClosed bool
 }
 
 type clientReply struct {
@@ -49,11 +47,13 @@ func (r *clientReply) received(kind, id string) bool {
 }
 
 type clientDeparture struct {
-	sent     bool
-	ttlNanos int64
-	byDaemon bool // The daemon already pinned the session before requesting detach.
-	next     *sessionSwitch
-	approval *requestRecord
+	sent          bool
+	ttlNanos      int64
+	byDaemon      bool // The daemon already pinned the session before requesting detach.
+	inputOffset   <-chan uint64
+	replyDeadline <-chan time.Time
+	next          *sessionSwitch
+	approval      *requestRecord
 }
 
 func (d *clientDeparture) reserveTree() bool {
@@ -94,8 +94,9 @@ func (t *clientTransition) queueDetach(q *clientInputQueue, keys []term.KeyEvent
 		return false
 	}
 	t.pending.take()
-	t.departure, t.inputOffset = d, written
-	t.detachDeadline = time.After(detachTimeout)
+	d.inputOffset = written
+	d.replyDeadline = time.After(detachTimeout)
+	t.departure = d
 	return true
 }
 
@@ -115,7 +116,7 @@ func (t *clientTransition) returnToSource(q *clientInputQueue, source options) b
 }
 
 func (t *clientTransition) inputBarrier(offset uint64) message {
-	t.inputOffset = nil
+	t.departure.inputOffset = nil
 	return message{Type: "input_barrier", TerminalOffset: offset}
 }
 
@@ -152,7 +153,7 @@ func (t *clientTransition) advance(event detachEvent) detachAction {
 		// An external detach returns control to its caller, even during a review handoff.
 		d.approval = nil
 	case inputAcknowledged:
-		if d != nil && t.inputOffset == nil && !d.sent {
+		if d != nil && d.inputOffset == nil && !d.sent {
 			return writeDetach
 		}
 	case inputWriteFailed:
@@ -165,7 +166,7 @@ func (t *clientTransition) advance(event detachEvent) detachAction {
 		}
 	case pinRejected:
 		if t.awaitingDetach() {
-			t.departure, t.detachDeadline = nil, nil
+			t.departure = nil
 			if t.inputClosed {
 				return waitForTerminalExit
 			}
@@ -183,9 +184,10 @@ func (t *clientTransition) advance(event detachEvent) detachAction {
 
 // Start the reply budget after the reservation and control write succeed.
 func (t *clientTransition) detachSent() {
-	t.departure.sent = true
-	t.inputOffset = nil
-	t.detachDeadline = time.After(detachTimeout)
+	d := t.departure
+	d.sent = true
+	d.replyDeadline = time.After(detachTimeout)
+	d.inputOffset = nil
 }
 
 func (t *clientTransition) detached(source options) (*sessionSwitch, *localApproval) {
