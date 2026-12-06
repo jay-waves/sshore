@@ -71,16 +71,13 @@ func TestCLI(t *testing.T) {
 		{"install rejects a remote path", []string{"install", "work:/usr/bin/ssho"}, 2, "install applies to this machine"},
 		{"install apply requires an explicit local path", []string{"install", "--apply"}, 2, "requires :PATH"},
 		{"installation requires an absolute local path", []string{"install", "--apply", ":relative"}, 2, "installation path must be absolute"},
-		{"IPv6-shaped origin is rejected without an attachment", []string{"fwd", "3000", "::1"}, 2, "requires an attached ssho shell"},
+		{"removed forward command fails before reading state", []string{"forward", "3000", "::1"}, 2, "unknown command: forward"},
+		{"removed forward alias fails before reading state", []string{"fwd", "3000", "::1"}, 2, "unknown command: fwd"},
+		{"removed mount command fails before reading state", []string{"mount", "work:~"}, 2, "unknown command: mount"},
+		{"renamed use command fails before reading state", []string{"use", "work"}, 2, "unknown command: use"},
 		{"startup reserves IPv6-shaped origin", []string{"sh", "::1"}, 2, "select : or an SSH host"},
 		{"bracketed IPv6 accepts a startup path", []string{"sh", "[::1]:/tmp"}, 1, "an interactive terminal is required"},
-		{"bracketed IPv6 accepts a forward port", []string{"fwd", "[::1]:70000", ":"}, 2, "port must be an integer"},
 		{"an SSH host named origin stays remote", []string{"sh", "origin:/tmp"}, 1, "an interactive terminal is required"},
-		{"forward batch requires a target without a port", []string{"fwd", "100", "200", "::3000"}, 2, "require a target without a port"},
-		{"reverse forward batch requires distinct source ports", []string{"fwd", "100", ":0100", "work:"}, 2, "duplicate source port"},
-		{"forward batch requires a single source host", []string{"fwd", "work:100", "other:200", ":"}, 2, "must be on the same machine"},
-		{"forward batch validates every source before startup", []string{"fwd", "work:100", "work:70000", ":"}, 2, "port must be an integer"},
-		{"mount requires a destination", []string{"mount", "work:~"}, 2, "not enough arguments"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "state")

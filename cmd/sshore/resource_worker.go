@@ -55,10 +55,13 @@ func runResourceWorkerCommand(kind string) (code int, resultErr error) {
 	// action can terminate a worker blocked waiting for its first frame.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 	defer stop()
-	if kind == "mount" {
+	switch kind {
+	case "mount":
 		resultErr = runMountWorker(ctx, config, read, enc, publish)
-	} else {
+	case "forward":
 		resultErr = runForwardWorker(ctx, config, read, publish)
+	case "network":
+		resultErr = runNetworkWorker(ctx, config, read, publish)
 	}
 	if !ready && resultErr == nil {
 		resultErr = errors.New("resource worker stopped before readiness")

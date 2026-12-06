@@ -11,7 +11,7 @@ policy; never elevate or create versioned backups. The installer stops the accou
 before replacement after reviewing its tasks.
 If replacement fails because the executable is in use, close its remaining clients and retry.
 .PARAMETER Version
-Published X.Y.Z version (without v). Defaults to the latest release.
+Published X.Y.Z version or oX.Y.Z plan9 version. Defaults to the latest stable release.
 .EXAMPLE
 .\install.ps1 -Version 0.3.4
 #>
@@ -151,8 +151,13 @@ function Add-SshoPathDirectory([string]$Path, [string]$Directory) {
 function Install-Ssho([string]$Version = '', [string]$Path = '') {
     $ErrorActionPreference = 'Stop'
     $versionPattern = '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+    $tagPrefix = 'v'
+    if ($Version.StartsWith('o')) {
+        $tagPrefix = 'o'
+        $Version = $Version.Substring(1)
+    }
     if ($Version -and $Version -cnotmatch "\A$versionPattern\z") {
-        throw 'Version must be X.Y.Z (without v).'
+        throw 'Version must be X.Y.Z or oX.Y.Z.'
     }
     $architecture = Get-SshoArchitecture
     $foundOnPath = $false
@@ -174,14 +179,15 @@ function Install-Ssho([string]$Version = '', [string]$Path = '') {
     try {
         $releases = 'https://github.com/jay-waves/sshore/releases'
         $manifestUrl = "$releases/latest/download/SHA256SUMS"
-        if ($Version) { $manifestUrl = "$releases/download/v$Version/SHA256SUMS" }
+        if ($Version) { $manifestUrl = "$releases/download/$tagPrefix$Version/SHA256SUMS" }
         $manifest = Join-Path $temp 'SHA256SUMS'
         Receive-SshoFile $manifestUrl $manifest
         $entries = @(
             foreach ($line in [IO.File]::ReadAllLines($manifest)) {
-                if ($line -cmatch "\A(?<hash>[0-9a-fA-F]{64})[ `t]+\*?(?<asset>ssho_(?<version>$versionPattern)_windows_(?<arch>amd64)\.zip)\z") {
-                    if ($Matches.arch -eq $architecture -and (-not $Version -or $Matches.version -eq $Version)) {
-                        [pscustomobject]@{ Hash = $Matches.hash; Asset = $Matches.asset; Version = $Matches.version }
+                if ($line -cmatch "\A(?<hash>[0-9a-fA-F]{64})[ `t]+\*?(?<asset>ssho_(?<prefix>o?)(?<version>$versionPattern)_windows_(?<arch>amd64)\.zip)\z") {
+                    $assetPrefix = if ($Matches.prefix) { 'o' } else { 'v' }
+                    if ($Matches.arch -eq $architecture -and $assetPrefix -eq $tagPrefix -and (-not $Version -or $Matches.version -eq $Version)) {
+                        [pscustomobject]@{ Hash = $Matches.hash; Asset = $Matches.asset; Version = $Matches.version; Prefix = $assetPrefix }
                     }
                 }
             }
@@ -190,7 +196,7 @@ function Install-Ssho([string]$Version = '', [string]$Path = '') {
         $entry = $entries[0]
         $Version = $entry.Version
         $archivePath = Join-Path $temp 'release.zip'
-        Receive-SshoFile "$releases/download/v$Version/$($entry.Asset)" $archivePath
+        Receive-SshoFile "$releases/download/$($entry.Prefix)$Version/$($entry.Asset)" $archivePath
         if ((Get-SshoSha256 $archivePath) -ine $entry.Hash) {
             throw 'SHA256 mismatch; installation unchanged.'
         }
@@ -199,6 +205,7 @@ function Install-Ssho([string]$Version = '', [string]$Path = '') {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $archive = [IO.Compression.ZipFile]::OpenRead($archivePath)
         $payload = Join-Path $temp 'ssho.exe'
+        $wintunPayload = Join-Path $temp 'wintun.dll'
         try {
             # Never extract archive paths: copy only one exact root executable.
             $executables = @($archive.Entries | Where-Object { $_.FullName -ceq 'ssho.exe' })
@@ -208,6 +215,17 @@ function Install-Ssho([string]$Version = '', [string]$Path = '') {
                 $output = [IO.File]::Create($payload)
                 try { $source.CopyTo($output) } finally { $output.Dispose() }
             } finally { $source.Dispose() }
+            $wintunEntries = @($archive.Entries | Where-Object { $_.FullName -ceq 'wintun.dll' })
+            if ($wintunEntries.Count -gt 1 -or ($entry.Prefix -eq 'o' -and $wintunEntries.Count -ne 1)) {
+                throw 'Release ZIP must contain exactly one root wintun.dll.'
+            }
+            if ($wintunEntries.Count -eq 1) {
+                $source = $wintunEntries[0].Open()
+                try {
+                    $output = [IO.File]::Create($wintunPayload)
+                    try { $source.CopyTo($output) } finally { $output.Dispose() }
+                } finally { $source.Dispose() }
+            }
         } finally { $archive.Dispose() }
 
         $null = [IO.Directory]::CreateDirectory($directory)
@@ -218,9 +236,19 @@ function Install-Ssho([string]$Version = '', [string]$Path = '') {
         if ((Read-SshoBinaryVersion $payload) -cne "ssho $Version") {
             throw 'Binary version does not match release; installation unchanged.'
         }
+        if (Test-Path -LiteralPath $wintunPayload) {
+            $wintunTarget = Join-Path $directory 'wintun.dll'
+            $wintunStage = Join-Path $directory ('.wintun-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+            [IO.File]::Copy($wintunPayload, $wintunStage)
+            if (Test-Path -LiteralPath $wintunTarget) {
+                [IO.File]::Replace($wintunStage, $wintunTarget, $null)
+            } else {
+                [IO.File]::Move($wintunStage, $wintunTarget)
+            }
+        }
         & $payload install --apply ":$target"
         if ($LASTEXITCODE -ne 0) { throw "Installation stopped (installer exit code $LASTEXITCODE). See the error above." }
-        Write-Host "Installed ssho ${Version}: $target"
+        Write-Host "Installed ssho $($entry.Prefix)$Version`: $target"
         if ($Path -or -not $foundOnPath) {
             try {
                 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')

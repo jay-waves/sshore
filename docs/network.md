@@ -16,9 +16,9 @@ deploys a server from a release archive.
 | --- | --- | --- |
 | `shell`, `attach` | The initiating client owns the SSH connection. Each attachment uses separate SSH TCP channels for control and terminal data. | An exec channel selects or creates the remote task. The daemon validates the version and data-channel token in the attach request. |
 | `shell HOST -- COMMAND` without a PTY | One SSH exec channel to the shell-command service. | The service runs the command through the account's shell and returns its exit status. |
-| `mount` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The data stream returns the mount version, account identity and remote home before starting SFTP. |
+| `import HOST` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The data stream returns the mount version, account identity and remote home before starting SFTP. |
+| `import HOST://` | One SSH exec channel runs a network agent. A smux session carries control and one child stream per TCP connection or UDP association. | The client creates a TUN interface and a route for HOST_IP. The first packet to HOST_IP opens a remote loopback socket for its destination port. |
 | `lp HOST` | One SSH exec channel to the selected host. | The host returns its listener table in one reply. |
-| `forward` | One SSH exec channel per connection attempt. A smux session carries one control stream and one stream per TCP connection or UDP sender. | The service reports readiness after opening the required remote listener. Reconnect attempts establish a new SSH connection. |
 | `ping` | The client measures connection setup and SSH protocol round trips. | Probes request a reply on the authenticated connection. |
 | `copy-id` | An SSH exec operation against the selected account. | The command uses SSH authentication to install the selected public key. |
 
@@ -37,9 +37,12 @@ the parent's reservation when the target attaches.
 A connection started inside another shell uses that machine's client, SSH configuration and
 credentials. The outer session stays attached throughout.
 
-The daemon owns each registered mount or forward worker through its control pipe. Closing the
-pipe or sending SIGTERM to the worker requests shutdown. A forward cancels its current connection
-attempt, active session, or retry delay. A mount follows its [unmount rules](mount.md).
+The daemon owns each registered mount, forward, or network worker through its control pipe.
+Closing the pipe or sending SIGTERM to the worker requests shutdown. A network import keeps
+one SSH carrier open; the client TUN's TCP and UDP handlers open multiplexed streams on demand.
+Each address represents services listening on the remote host's loopback, addressed by port.
+The network import sets HOST_IP in later local managed shells. Stop it with `ssho kill`.
+A mount follows its [unmount rules](mount.md).
 
 ## Transparent compression
 
@@ -68,7 +71,8 @@ per stream, 32 KiB frames, and a 4 MiB receive budget per smux session. The term
 
 `Datagram` preserves packet boundaries on a child stream using length framing.
 The carrier delivers packets reliably and in order. Retransmission can delay later
-packets. [UDP forwarding](../internal/ports/udp.go) owns local sockets, sender
+packets. UDP in a network import therefore runs over reliable SSH streams as well.
+[UDP forwarding](../internal/ports/udp.go) owns local sockets, sender
 routing, idle expiry and queue overflow. Small queued packets reuse storage after
 successful sends. The framing buffer travels with the payload through the send.
 

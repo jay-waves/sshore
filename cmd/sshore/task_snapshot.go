@@ -103,6 +103,8 @@ func viewRecord(r resourceRecord) resourceView {
 	if r.Kind == "mount" {
 		v.ReadOnly = r.ReadOnly
 		v.Detail = sshio.FormatEndpoint(r.Host, r.Remote) + " -> " + r.Mountpoint
+	} else if r.Kind == "network" {
+		v.Detail = r.HostIP
 	}
 	return v
 }

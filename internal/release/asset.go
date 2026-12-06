@@ -19,6 +19,10 @@ import (
 
 const maxAssetSize = 64 << 20
 
+// TagPrefix selects the release channel used for cross-platform deployment.
+// Stable releases use v, while the plan9 branch uses o.
+var TagPrefix = "v"
+
 var assetClient = &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 || req.URL.Scheme != via[0].URL.Scheme {
 		return fmt.Errorf("invalid release download redirect")
@@ -53,11 +57,19 @@ func TargetArch(target string) string {
 
 // ArchiveName names the packaged release asset for a supported target OS.
 func ArchiveName(version, target string) string {
+	return ArchiveNameForTag(version, "v", target)
+}
+
+func ArchiveNameForTag(version, prefix, target string) string {
 	extension := ".tar.gz"
 	if target == "windows" {
 		extension = ".zip"
 	}
-	return "ssho_" + version + "_" + target + "_" + TargetArch(target) + extension
+	name := "ssho_"
+	if prefix != "v" {
+		name += prefix
+	}
+	return name + version + "_" + target + "_" + TargetArch(target) + extension
 }
 
 // OpenBinary returns the deployment binary and its uncompressed size in bytes.
@@ -94,8 +106,8 @@ func OpenBinary(ctx context.Context, baseURL, version, target string, progress A
 
 func downloadBinary(ctx context.Context, baseURL, version, target string, progress AssetProgress) ([]byte, error) {
 	binary := BinaryName(target)
-	name := ArchiveName(version, target)
-	base := baseURL + "/v" + version + "/"
+	name := ArchiveNameForTag(version, TagPrefix, target)
+	base := baseURL + "/" + TagPrefix + version + "/"
 	manifest, err := readAsset(ctx, base, "SHA256SUMS", 16<<10, progress)
 	if err != nil {
 		return nil, err

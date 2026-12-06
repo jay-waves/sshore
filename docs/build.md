@@ -6,6 +6,9 @@ Use Go and Git from the shared PATH and check the Go version against
 `dist/ssho.exe` on Windows. The script applies the [SSH](../scripts/patches/x-crypto-ssh.patch)
 and [WinFsp](../scripts/patches/go-winfsp.patch) patches to temporary copies of the pinned modules
 and builds in a temporary Go workspace. Use the same entry point for tests and vet.
+Windows packages need the signed Wintun 0.14.1 DLL and its license. CI downloads
+the upstream ZIP, verifies its SHA-256, and passes both files to the packager.
+Local package builds set `SSHO_WINTUN_DLL` and `SSHO_WINTUN_LICENSE` to those files.
 
 To cross-build the macOS arm64 binary from Linux, build the wrapper for Linux
 first so it can prepare the workspace on the build machine.

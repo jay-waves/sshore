@@ -80,7 +80,7 @@ func validateRemoteTask(t peerRecord) error {
 		return fmt.Errorf("invalid peer resource ID")
 	}
 	switch kind {
-	case "mount", "forward":
+	case "mount", "forward", "network":
 		if validSession(name) != nil {
 			return fmt.Errorf("invalid peer resource")
 		}

@@ -52,7 +52,7 @@ func (s *daemonTasks) withUsePathsLocked(source []string) []string {
 		task.mu.Lock()
 		record := task.record
 		task.mu.Unlock()
-		if record.Kind != "mount" || record.Host == "" || record.Mountpoint == "" {
+		if record.Host == "" {
 			continue
 		}
 		name := strings.ToUpper(record.Host)
@@ -67,6 +67,15 @@ func (s *daemonTasks) withUsePathsLocked(source []string) []string {
 		}
 		if name[0] >= '0' && name[0] <= '9' {
 			name = "_" + name
+		}
+		if record.Kind == "network" && record.HostIP != "" {
+			key := name + "_IP"
+			names = append(names, key)
+			additions = append(additions, key+"="+record.HostIP)
+			continue
+		}
+		if record.Kind != "mount" || record.Mountpoint == "" {
+			continue
 		}
 		for _, suffix := range []string{"", "_HOME"} {
 			key := name + suffix

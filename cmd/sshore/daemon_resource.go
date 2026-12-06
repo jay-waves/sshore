@@ -44,14 +44,19 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 	request.Resource = &config
 	defer tasks.finishResource(task)
 	defer func() { _ = c.SetReadDeadline(time.Now()) }()
-	if config.Mount != nil {
+	switch {
+	case config.Mount != nil:
 		mount := *config.Mount
 		mount.Name = task.taskName()
 		config.Mount = &mount
-	} else {
+	case config.Forward != nil:
 		forward := *config.Forward
 		forward.Name = task.taskName()
 		config.Forward = &forward
+	case config.Network != nil:
+		network := *config.Network
+		network.Name = task.taskName()
+		config.Network = &network
 	}
 	log := newDiagnosticWriter(logutil.WithID(tasks.log, config.UID.String()), config.kind())
 	defer log.Flush()

@@ -1,0 +1,65 @@
+name: Publish plan9
+
+on:
+  push:
+    tags: ['o*']
+
+permissions:
+  actions: read
+  checks: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require passing tests on the tagged plan9 commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          run_ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$commit/check-runs" \
+            --jq '.check_runs[] | select(.app.slug == "github-actions" and .conclusion == "success")
+              | .details_url | capture("/actions/runs/(?<id>[0-9]+)/job/").id' | sort -u)
+          for run_id in $run_ids; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" | jq -e --arg commit "$commit" '
+              .path == ".github/workflows/tests.yml" and .event == "push" and
+              .head_branch == "plan9" and .head_sha == $commit and .conclusion == "success"
+            ' >/dev/null; then
+              echo "Verified Tests run $run_id for $commit."
+              exit 0
+            fi
+          done
+          echo "::error::The tagged commit must pass Tests on the plan9 branch before publication."
+          exit 1
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Prepare signed Wintun runtime
+        run: |
+          mkdir -p dist
+          curl --fail --location https://www.wintun.net/builds/wintun-0.14.1.zip -o "$RUNNER_TEMP/wintun.zip"
+          echo '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51  '"$RUNNER_TEMP/wintun.zip" | sha256sum --check
+          unzip -p "$RUNNER_TEMP/wintun.zip" wintun/bin/amd64/wintun.dll > dist/wintun.dll
+          unzip -p "$RUNNER_TEMP/wintun.zip" wintun/LICENSE.txt > dist/wintun-license.txt
+          echo "SSHO_WINTUN_DLL=$GITHUB_WORKSPACE/dist/wintun.dll" >> "$GITHUB_ENV"
+          echo "SSHO_WINTUN_LICENSE=$GITHUB_WORKSPACE/dist/wintun-license.txt" >> "$GITHUB_ENV"
+      - name: Build tagged packages
+        run: |
+          test "$GITHUB_REF_NAME" = o0.13.9 || [[ "$GITHUB_REF_NAME" =~ ^o[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          go run ./scripts "$GITHUB_REF_NAME"
+      - name: Publish plan9 release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#o}
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --prerelease \
+            --title "ssho plan9 $GITHUB_REF_NAME" \
+            "packages/ssho_o${version}_linux_amd64.tar.gz" \
+            "packages/ssho_o${version}_darwin_arm64.tar.gz" \
+            "packages/ssho_o${version}_windows_amd64.zip" packages/SHA256SUMS

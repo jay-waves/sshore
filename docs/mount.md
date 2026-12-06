@@ -36,12 +36,11 @@
   Remote symlinks resolve with the SSH account’s
   filesystem permissions. See [approved routes](network.md#approved-resources).
 
-## Use a host home from local shells
+## Import a host home into local shells
 
-`ssho use HOST` mounts the remote home at the local ssho data directory's
-`n/HOST` path (`%LOCALAPPDATA%\ssho\n\HOST` on Windows). Later local managed
-shells receive `HOST_HOME` and `HOST` variables pointing there. The mount stays
-active until stopped with `ssho kill`.
+`ssho import HOST` mounts the remote home at `~/.sshore/n/HOST/home`. Later
+local managed shells receive `HOST_HOME` and `HOST` variables pointing there.
+The mount stays active until stopped with `ssho kill`.
 
 ## Start a shell or run a command from a mounted directory
 
@@ -115,7 +114,6 @@ By default, a request waiting for a send slot can time out after 60 seconds. A
 request that times out in this queue is removed before dispatch. Once dispatch
 reaches the SFTP transport, the request has its own timeout. A transport timeout
 closes the mount connection, and writes are never replayed. See
-[`ssho mount --help`](../cmd/sshore/cli_schema.go) for timeout settings.
 
 ## Benchmarks
 

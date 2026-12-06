@@ -34,7 +34,7 @@ func run(args []string) error {
 	var tag string
 	switch len(args) {
 	case 0:
-		cmd := exec.Command("git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*.[0-9]*.[0-9]*", "--exclude", "*-*", "--exclude", "*+*")
+		cmd := exec.Command("git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*.[0-9]*.[0-9]*", "--match", "o[0-9]*.[0-9]*.[0-9]*", "--exclude", "*-*", "--exclude", "*+*")
 		cmd.Stderr = os.Stderr
 		out, err := cmd.Output()
 		if err != nil {
@@ -46,14 +46,18 @@ func run(args []string) error {
 	default:
 		return fmt.Errorf("usage: go run ./scripts [version]")
 	}
-	version := strings.TrimPrefix(tag, "v")
+	prefix := "v"
+	if strings.HasPrefix(tag, "o") {
+		prefix = "o"
+	}
+	version := strings.TrimPrefix(tag, prefix)
 	if !release.Valid(version) {
 		return fmt.Errorf("invalid release version %q", tag)
 	}
-	return buildPackages(version)
+	return buildPackages(version, prefix)
 }
 
-func buildPackages(version string) error {
+func buildPackages(version, prefix string) error {
 	for _, dir := range []string{"dist", "packages"} {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			return err
@@ -62,7 +66,7 @@ func buildPackages(version string) error {
 	var sums strings.Builder
 	err := withPatchedModules(func(workspace string) error {
 		for _, target := range []string{"linux", "windows", "darwin"} {
-			archive, checksum, err := build(version, target, workspace)
+			archive, checksum, err := build(version, prefix, target, workspace)
 			if err != nil {
 				return err
 			}
@@ -78,19 +82,20 @@ func buildPackages(version string) error {
 	return os.WriteFile(manifest, []byte(sums.String()), 0644)
 }
 
-func build(version, target, workspace string) (string, string, error) {
+func build(version, prefix, target, workspace string) (string, string, error) {
 	name, arch := release.BinaryName(target), release.TargetArch(target)
 	binaryDir := "dist"
 	if target == "darwin" {
 		binaryDir = filepath.Join(binaryDir, target+"_"+arch)
 	}
 	binary := filepath.Join(binaryDir, name)
-	cmd := workspaceGo(workspace, "build", "-trimpath", "-ldflags", "-s -w -X main.version="+version, "-o", binary, "./cmd/sshore")
+	ldflags := "-s -w -X main.version=" + version + " -X github.com/jay-waves/sshore/internal/release.TagPrefix=" + prefix
+	cmd := workspaceGo(workspace, "build", "-trimpath", "-ldflags", ldflags, "-o", binary, "./cmd/sshore")
 	cmd.Env = append(cmd.Env, "CGO_ENABLED=0", "GOARCH="+arch, "GOOS="+target)
 	if err := cmd.Run(); err != nil {
 		return "", "", err
 	}
-	archive := filepath.Join("packages", release.ArchiveName(version, target))
+	archive := filepath.Join("packages", release.ArchiveNameForTag(version, prefix, target))
 	f, err := os.Create(archive)
 	if err != nil {
 		return "", "", err
@@ -112,6 +117,15 @@ func pack(w io.Writer, binary, target string) error {
 		{binary, filepath.Base(binary)},
 		{"LICENSE.txt", "LICENSE"},
 		{filepath.Join("docs", "THIRD_PARTY_LICENSES.txt"), "THIRD_PARTY_LICENSES.txt"},
+	}
+	if target == "windows" {
+		wintunDLL := os.Getenv("SSHO_WINTUN_DLL")
+		wintunLicense := os.Getenv("SSHO_WINTUN_LICENSE")
+		if wintunDLL == "" || wintunLicense == "" {
+			return fmt.Errorf("SSHO_WINTUN_DLL and SSHO_WINTUN_LICENSE must name the signed Wintun runtime and license")
+		}
+		files = append(files, struct{ path, name string }{wintunDLL, "wintun.dll"})
+		files = append(files, struct{ path, name string }{wintunLicense, "WINTUN-LICENSE.txt"})
 	}
 	if target == "windows" {
 		z := zip.NewWriter(w)

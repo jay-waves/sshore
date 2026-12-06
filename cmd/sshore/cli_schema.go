@@ -527,7 +527,7 @@ Put extra SSH options after --ssh, for example --ssh -o ConnectTimeout=5.
 This also accepts -l, -c, -m, -4, -6, -vv and -vvv.
 Specify the port, jump host and config file only once across both option blocks.
 Use a terminal for host key prompts and interactive authentication.
-Use ssho forward for ports. SSH forwarding rules are ignored.
+SSH forwarding rules are ignored.
 The SSH client rejects ProxyCommand, SSH compression, IdentityAgent,
 PKCS11Provider, and agent or X11 forwarding.
 `
@@ -572,8 +572,8 @@ func init() {
 Resume a detached task shown by ssho list
   ssho attach 7afe22
 
-Reach a remote service on local port 8080
-  ssho forward work:3000 8080
+Import a remote home directory
+  ssho import work
 
 Run ssho COMMAND --tldr for more examples.
 `,
@@ -729,56 +729,24 @@ Stop the local account daemon
   ssho kill --all
 `,
 		},
-		"mount": {
-			run: runMount, group: groupSSH, summary: "Mount a remote directory", aliases: []string{"mnt"},
-			ssh: true, min: 2, max: 2, flags: strings.Fields("--read-only --io-timeout --startup-timeout --stats --live-on"),
-			help: `Usage: ssho mount HOST:SOURCE :[MOUNTPOINT] [options] [SSH options]
-       ssho mount LOCAL HOST:[MOUNTPOINT] [options] [SSH options]
-       ssho mount :[DIRECTORY] ::[MOUNTPOINT] [--read-only]
-
-Mount a directory in the background. Use ssho kill ID to unmount.
-HOST: and HOST:~ select the remote home. Use HOST:E:/project for a Windows drive.
-Omit the path after the mountpoint colon to use ~/mnt/NAME on Linux or macOS,
-or a free drive letter on Windows. A custom mountpoint must be an existing empty directory on
-Linux or macOS, or a free drive letter or nonexistent directory on Windows.
-
-Needs FUSE on Linux, WinFsp on Windows, or macFUSE with its kernel extension
-on Apple Silicon (experimental).
-
-Options
-  --read-only                  Reject changes through the mount
-  --io-timeout DURATION        SFTP queue, request and handshake limit (default 60s)
-  --startup-timeout DURATION   Startup limit, including authentication (default 0s)
-  --stats                      Report request and cache statistics
-  --live-on                    Keep the client mountpoint and reconnect on access (experimental)
-
-Use 0s to disable a time limit. An in-flight SFTP timeout closes the connection.
-With --live-on, kill disconnects the mount. A later access reconnects without prompts.
-From an attached shell, :: asks the client to approve and pick the mountpoint.
-` + sshOptions,
-			examples: `Mount the remote home at an automatic mountpoint
-  ssho mount work: :
-
-Mount a directory read-only
-  ssho mount work:/srv/project : --read-only
-
-Mount the current directory on the SSH host
-  ssho mount . work:
-
-Request a mount on the attached client
-  ssho mount :/srv/project :: --read-only
-`,
-		},
-		"use": {
-			run: runUse, selector: cliHostSelector, group: groupSSH, summary: "Mount a host home directory for local shells",
+		"import": {
+			run: runImport, selector: cliNoSelector, group: groupSSH, summary: "Import a host resource for local shells",
 			ssh: true, min: 1, max: 1,
-			help: `Usage: ssho use HOST [SSH options]
+			help: `Usage: ssho import HOST [SSH options]
+       ssho import HOST:// [SSH options]
+       ssho import ::
 
-Mount HOST's home directory under the local ssho data directory at n/HOST.
-New local managed shells receive HOST_HOME and HOST variables with that path.
-Use ssho kill to unmount it.
+Import HOST's home directory under ~/.sshore/n/HOST/home.
+Import HOST:// to assign a virtual address and route HOST_IP traffic through SSH.
+From an attached remote shell, import :: requests approval to import the current
+directory into the local machine. Use ssho kill to stop an import.
 ` + sshOptions,
-			examples: "Make a host home available to local shells\n  ssho use pi\n",
+			examples: `Make a host home available to local shells
+  ssho import pi
+
+Import a host network address
+  ssho import pi://
+`,
 		},
 		"lp": {
 			run: runPortList, selector: cliHostSelector, group: groupSSH, ssh: true, max: 1,
@@ -787,7 +755,7 @@ Use ssho kill to unmount it.
 
 Print TCP listeners on 127.0.0.1 or 0.0.0.0, sorted by port.
 Omit HOST to inspect this machine. A dash means the PID or process name
-could not be resolved. Use ssho forward to expose a port.
+could not be resolved.
 
   --udp          Include UDP listeners
 ` + sshOptions,
@@ -798,47 +766,14 @@ List TCP and UDP listeners on an SSH host
   ssho lp work --udp
 `,
 		},
-		"forward": {
-			run: runEndpointForward, group: groupSSH, summary: "Forward TCP or UDP ports", aliases: []string{"fwd"},
-			ssh: true, min: 2, max: maxRequestItems + 1, flags: []string{"--retries", "--udp"},
-			help: `Usage: ssho forward SOURCE... TARGET [--udp] [--retries N] [SSH options]
-
-Listen on TARGET and send traffic to SOURCE. A bare port or :PORT selects this
-machine. HOST:PORT selects an SSH host. In an attached shell, :: selects the
-attached client and requests its approval.
-
-Omit the client-side port to reuse the service's port. A batch takes up to 16
-distinct source ports on one machine and a target without a port. Each mapping
-gets its own task ID. Successful mappings stay active if another fails.
-Use ssho kill ID to stop one.
-
-  --udp          Forward UDP (default TCP)
-  --retries N    Reconnect after SSH loss (0–10, default 0)
-
-Retries require noninteractive SSH authentication. Open connections close on
-disconnect. Requests from an attached shell inherit its SSH settings.
-` + sshOptions,
-			examples: `Reach a remote service on local port 8080
-  ssho forward work:3000 8080
-
-Reach a local service on the SSH host's port 8080
-  ssho forward 3000 work:8080
-
-Mirror two remote ports locally
-  ssho forward work:3000 work:3001 :
-
-Forward a remote DNS service to local UDP port 1053
-  ssho forward --udp work:53 1053
-`,
-		},
 		"daemon": {
 			run: runDaemonCommand, group: groupAccount, summary: "Run the account daemon",
 			max: 1,
-			help: `Usage: ssho daemon [mount|forward]
+			help: `Usage: ssho daemon
 
 Run the account daemon in the foreground. SSHore normally starts it on demand.
 It exits after 30 seconds without tasks or connections.
-The daemon uses mount and forward to start its workers.
+The daemon starts registered resource workers.
 `,
 			examples: "Run the account daemon in the foreground\n  ssho daemon\n",
 		},

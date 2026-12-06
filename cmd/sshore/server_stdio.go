@@ -40,6 +40,8 @@ func serveRemoteRequest(req remoteServiceRequest) error {
 		return writeControlJSON(os.Stdout, rows)
 	case "forward-agent":
 		return serveForwardAgent(req.Forward)
+	case "network-agent":
+		return serveNetworkAgent(agentStdio())
 	}
 	return usage("unknown remote service operation")
 }

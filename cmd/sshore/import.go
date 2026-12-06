@@ -8,19 +8,19 @@ import (
 	"strings"
 )
 
-func useMountpoint(host string) (string, error) {
+func importHomeMountpoint(host string) (string, error) {
 	if strings.ContainsAny(host, `/\\`) || host == "." || host == ".." {
-		return "", usage("use requires a simple SSH host name")
+		return "", usage("import requires a simple SSH host name")
 	}
-	root, err := os.UserCacheDir()
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	parent := filepath.Join(root, "ssho", "n")
+	parent := filepath.Join(home, ".sshore", "n", host)
 	if err := os.MkdirAll(parent, 0700); err != nil {
 		return "", err
 	}
-	point := filepath.Join(parent, host)
+	point := filepath.Join(parent, "home")
 	if runtime.GOOS != "windows" {
 		if err := os.Mkdir(point, 0700); err != nil && !os.IsExist(err) {
 			return "", err
@@ -29,9 +29,18 @@ func useMountpoint(host string) (string, error) {
 	return point, nil
 }
 
-func runUse(parsed cliArguments) (int, error) {
+func runImport(parsed cliArguments) (int, error) {
 	host := parsed.operand(0)
-	point, err := useMountpoint(host)
+	if host == "::" {
+		return runRemoteImport(parsed)
+	}
+	if strings.HasSuffix(host, "://") {
+		return startNetworkImport(strings.TrimSuffix(host, "://"), parsed.ssh)
+	}
+	if err := validateHostOperand("import", host); err != nil {
+		return 2, err
+	}
+	point, err := importHomeMountpoint(host)
 	if err != nil {
 		return 1, err
 	}
@@ -42,7 +51,7 @@ func runUse(parsed cliArguments) (int, error) {
 	}
 	code, err := executeMount(o)
 	if err != nil {
-		return 1, fmt.Errorf("use %s: %w", host, err)
+		return 1, fmt.Errorf("import %s: %w", host, err)
 	}
 	if code != 0 {
 		return code, nil

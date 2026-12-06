@@ -21,6 +21,7 @@ type resourceRecord struct {
 	UID                                          TaskID `json:",omitzero"`
 	PeerKey                                      string `json:",omitempty"`
 	Kind, Detail, Name, Host, Remote, Mountpoint string
+	HostIP                                       string `json:"host_ip,omitempty"`
 	PeerHostname                                 string `json:",omitempty"`
 	ReadOnly                                     bool
 	Direction                                    string `json:",omitempty"`
@@ -37,6 +38,7 @@ type resourceConfig struct {
 	PeerKey string `json:",omitempty"`
 	Mount   *ftpOptions
 	Forward *forwardConfig
+	Network *networkConfig
 	Auth    *sshAuthEndpoint `json:",omitempty"`
 }
 
@@ -52,16 +54,21 @@ func (c resourceConfig) record() resourceRecord {
 	case "forward":
 		f := c.Forward
 		record.Name, record.Host, record.Direction = f.Name, f.Host, f.direction()
+	case "network":
+		n := c.Network
+		record.Name, record.Host, record.HostIP, record.Direction = n.Name, n.Host, n.IP, "<-"
 	}
 	return record
 }
 
 func (c resourceConfig) kind() string {
 	switch {
-	case c.Mount != nil && c.Forward == nil:
+	case c.Mount != nil && c.Forward == nil && c.Network == nil:
 		return "mount"
-	case c.Forward != nil && c.Mount == nil:
+	case c.Forward != nil && c.Mount == nil && c.Network == nil:
 		return "forward"
+	case c.Network != nil && c.Mount == nil && c.Forward == nil:
+		return "network"
 	default:
 		return ""
 	}
@@ -98,6 +105,8 @@ func printStoppedResource(kind, name string) {
 		logutil.New(os.Stdout).Info(fmt.Sprintf("Unmounted mount/%s.", name))
 	case "forward":
 		logutil.New(os.Stdout).Info(fmt.Sprintf("Closed forward/%s.", name))
+	case "network":
+		logutil.New(os.Stdout).Info(fmt.Sprintf("Disconnected network/%s.", name))
 	}
 }
 
@@ -164,7 +173,7 @@ func startResources(ctx context.Context, configs []resourceConfig, started func(
 		var connection *recentConnection
 		if config.Mount != nil {
 			connection = config.Mount.Connection
-		} else {
+		} else if config.Forward != nil {
 			connection = config.Forward.Connection
 		}
 		var directory, local string
@@ -178,6 +187,8 @@ func startResources(ctx context.Context, configs []resourceConfig, started func(
 		}
 		if f := config.Forward; f != nil {
 			err = fmt.Errorf("%s: %w", f.description(local, f.Host), err)
+		} else if n := config.Network; n != nil {
+			err = fmt.Errorf("network %s: %w", n.Host, err)
 		}
 		failures = append(failures, err)
 	}

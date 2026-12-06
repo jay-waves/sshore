@@ -9,7 +9,7 @@ set -eu
 fail() { printf 'ssho install: %s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
-Usage: sh install.sh [--version X.Y.Z] [--path PATH | --bin-dir DIRECTORY]
+Usage: sh install.sh [--version X.Y.Z|oX.Y.Z] [--path PATH | --bin-dir DIRECTORY]
 
 Install a published Linux amd64 or macOS arm64 release and add its directory to user PATH.
 Default: latest release into $HOME/.local/bin. Explicit --version is recommended
@@ -35,6 +35,7 @@ add_to_path() {
 
 main() {
     install_version=
+    install_tag_prefix=v
     install_bin_dir=
     install_path=
     while [ "$#" -gt 0 ]; do
@@ -60,8 +61,12 @@ main() {
         install_bin_dir=${install_bin_dir:-${HOME:?HOME must be set}/.local/bin}
         install_name=ssho
     fi
+    if [ "${install_version#o}" != "$install_version" ]; then
+        install_tag_prefix=o
+        install_version=${install_version#o}
+    fi
     if [ -n "$install_version" ]; then
-        valid_version "$install_version" || fail 'version must be X.Y.Z (without v)'
+        valid_version "$install_version" || fail 'version must be X.Y.Z or oX.Y.Z'
     fi
     case "$(uname -s)/$(uname -m)" in
         Linux/x86_64|Linux/amd64) install_platform=linux_amd64 ;;
@@ -87,7 +92,7 @@ main() {
     trap 'exit 143' TERM HUP
     install_releases=https://github.com/jay-waves/sshore/releases
     if [ -n "$install_version" ]; then
-        install_checks_url=$install_releases/download/v$install_version/SHA256SUMS
+        install_checks_url=$install_releases/download/$install_tag_prefix$install_version/SHA256SUMS
     else
         install_checks_url=$install_releases/latest/download/SHA256SUMS
     fi
@@ -102,10 +107,12 @@ main() {
         ' "$install_tmp/SHA256SUMS") || fail 'release manifest does not identify one matching platform asset'
         valid_version "$install_version" || fail 'invalid version in release manifest'
     fi
-    install_asset=ssho_${install_version}_${install_platform}.tar.gz
+    install_asset_prefix=
+    [ "$install_tag_prefix" = o ] && install_asset_prefix=o
+    install_asset=ssho_${install_asset_prefix}${install_version}_${install_platform}.tar.gz
     [ -f "$install_tmp/SHA256SUMS" ] || download "$install_checks_url" "$install_tmp/SHA256SUMS" 262144
     install_archive=$install_tmp/$install_asset
-    download "$install_releases/download/v$install_version/$install_asset" "$install_archive" 67108864
+    download "$install_releases/download/$install_tag_prefix$install_version/$install_asset" "$install_archive" 67108864
     verify_archive "$install_tmp/SHA256SUMS" "$install_archive" || fail 'SHA256 mismatch or invalid checksum entry'
     entry=$(LC_ALL=C tar -tvzf "$install_archive" -- ssho) || fail 'cannot inspect release archive'
     case "$entry" in -* ) ;; *) fail 'release executable must be a regular file' ;; esac

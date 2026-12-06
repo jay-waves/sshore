@@ -75,10 +75,10 @@ func runDaemonCommand(parsed cliArguments) (int, error) {
 	switch parsed.operand(0) {
 	case "":
 		return 0, runDaemon()
-	case "mount", "forward":
+	case "mount", "forward", "network":
 		return runResourceWorkerCommand(parsed.operand(0))
 	default:
-		return 2, usage("usage: ssho daemon [mount|forward]")
+		return 2, usage("usage: ssho daemon [mount|forward|network]")
 	}
 }
 

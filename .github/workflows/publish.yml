@@ -40,6 +40,15 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: stable
+      - name: Prepare signed Wintun runtime
+        run: |
+          mkdir -p dist
+          curl --fail --location https://www.wintun.net/builds/wintun-0.14.1.zip -o "$RUNNER_TEMP/wintun.zip"
+          echo '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51  '"$RUNNER_TEMP/wintun.zip" | sha256sum --check
+          unzip -p "$RUNNER_TEMP/wintun.zip" wintun/bin/amd64/wintun.dll > dist/wintun.dll
+          unzip -p "$RUNNER_TEMP/wintun.zip" wintun/LICENSE.txt > dist/wintun-license.txt
+          echo "SSHO_WINTUN_DLL=$GITHUB_WORKSPACE/dist/wintun.dll" >> "$GITHUB_ENV"
+          echo "SSHO_WINTUN_LICENSE=$GITHUB_WORKSPACE/dist/wintun-license.txt" >> "$GITHUB_ENV"
       - name: Build tagged packages
         run: |
           test "$GITHUB_REF_NAME" != v0.0.0
