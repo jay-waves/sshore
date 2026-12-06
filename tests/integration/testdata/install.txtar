@@ -9,7 +9,7 @@ chmod 755 $BIN/ssho
 
 # Bad arguments must fail before download or installation.
 ! exec sh $INSTALL --version ../main
-stderr 'version must be X.Y.Z'
+stderr 'version must be X.Y.Z or oX.Y.Z'
 env TEST_ARCH=aarch64
 ! exec sh $INSTALL
 stderr 'unsupported CPU architecture'
