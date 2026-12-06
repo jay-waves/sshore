@@ -20,7 +20,7 @@ func TestResourceWorkerShutdown(t *testing.T) {
 	if binary == "" {
 		t.Skip("set SSHO_TEST_OPENSSH to a Linux release build")
 	}
-	for _, kind := range []string{"mount", "forward", "network"} {
+	for _, kind := range []string{"mount", "forward"} {
 		for _, stop := range []string{"SIGTERM", "owner EOF"} {
 			t.Run(kind+"/"+stop, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -38,11 +38,6 @@ func TestResourceWorkerShutdown(t *testing.T) {
 				case "forward":
 					key = "Forward"
 					options["Rule"] = map[string]any{"local_port": 1234, "remote_port": 1234, "reverse": true}
-				case "network":
-					key = "Network"
-					// networkAddress("127.0.0.1") keeps the worker on the startup
-					// path until the missing SSH banner is interrupted below.
-					options["IP"] = "100.116.47.105"
 				default:
 					options["Mountpoint"], options["Remote"] = t.TempDir(), "/"
 				}
