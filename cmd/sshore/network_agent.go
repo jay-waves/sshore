@@ -103,6 +103,7 @@ func relayNetworkUDP(stream ssh.Stream, socket net.Conn) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer socket.Close()
 		packet := make([]byte, 65507)
 		for {
 			n, err := datagrams.ReadPacket(packet)

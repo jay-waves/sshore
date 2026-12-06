@@ -114,18 +114,14 @@ func pipeUDP(ctx context.Context, origin, remote net.PacketConn, target net.Addr
 		buffer := udpRelayBuffers.Get().([]byte)
 		defer udpRelayBuffers.Put(buffer)
 		for {
-			n, from, err := src.ReadFrom(buffer)
+			n, _, err := src.ReadFrom(buffer)
 			if err != nil {
 				closeBoth()
 				return
 			}
 			resetIdle()
-			destination := to
-			if destination == nil {
-				destination = from
-			}
 			_ = dst.SetWriteDeadline(time.Now().Add(udpIdleLimit))
-			if _, err := dst.WriteTo(buffer[:n], destination); err != nil {
+			if _, err := dst.WriteTo(buffer[:n], to); err != nil {
 				closeBoth()
 				return
 			}
@@ -137,6 +133,8 @@ func pipeUDP(ctx context.Context, origin, remote net.PacketConn, target net.Addr
 		copyPackets(remote, origin, target)
 		close(done)
 	}()
+	// The TUN endpoint is connected to the original client. The address
+	// returned by the SSH side identifies the imported host.
 	copyPackets(origin, remote, nil)
 	<-done
 }

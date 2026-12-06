@@ -3,6 +3,7 @@
 package tests_test
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,16 +11,26 @@ import (
 	"testing"
 )
 
+func checkWindowsImportEnv(t *testing.T, ctx context.Context, command func(...string) *exec.Cmd, key, value string) {
+	t.Helper()
+	out, err := runWindowsTerminal(t, ctx, command("sh", ":", "--no-profile"), func(send func(string), wait terminalWait) {
+		wait("Connected :")
+		send("echo imported=%" + key + "%\r")
+		wait("imported=" + value)
+		send("exit\r")
+		wait("ssho on local>", true)
+		send("exit\r")
+	})
+	if err != nil {
+		t.Fatalf("check %s in managed shell: %v\n%s", key, err, out)
+	}
+}
+
 func testWindowsOriginApproval(t *testing.T, host string, command func(...string) *exec.Cmd, run func(*testing.T, string, func(func(string), terminalWait))) {
 	t.Helper()
 	endpoint := host + ":ci-origin"
-	point := t.TempDir()
+	point := filepath.Join(t.TempDir(), "import")
 	var mountName string
-	t.Cleanup(func() {
-		if mountName != "" {
-			windowsRun(t, command("kill", mountName))
-		}
-	})
 	run(t, endpoint, func(send func(string), wait terminalWait) {
 		wait("Connected " + endpoint)
 		send("set RESULT=ORIGIN\r")
@@ -46,4 +57,5 @@ func testWindowsOriginApproval(t *testing.T, host string, command func(...string
 	if got, err := os.ReadFile(filepath.Join(point, "marker.txt")); err != nil || strings.TrimSpace(string(got)) != "imported-directory" {
 		t.Fatalf("read imported remote directory %q: %v", got, err)
 	}
+	windowsRun(t, command("kill", mountName))
 }

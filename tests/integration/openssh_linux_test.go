@@ -581,7 +581,8 @@ exit 23`
 		})
 	})
 	scenario("import :: approves the attached remote directory", func(t *testing.T, ctx context.Context) {
-		const endpoint = "fixture-alias:./import-origin"
+		const name = "import-origin-ci"
+		const endpoint = "fixture-alias:" + name
 		run(t, ctx, "sh", host, "--", "sh", "-c", "mkdir -p import-origin && printf imported-directory > import-origin/marker")
 		point := t.TempDir()
 		var mountName string
@@ -592,7 +593,7 @@ exit 23`
 				_ = exec.CommandContext(cleanup, binary, "kill", mountName).Run()
 			}
 		})
-		runOpenSSHTerminal(t, ctx, command(ctx, "sh", endpoint, "--no-profile"), func(send func(string), wait terminalWait) {
+		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", name, "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected " + endpoint)
 			send("cd import-origin\n")
 			send("ssho import ::\n")
@@ -622,15 +623,24 @@ exit 23`
 		if !strings.HasSuffix(filepath.Clean(mountpoint), wantSuffix) {
 			t.Fatalf("import path %q does not end in %q", mountpoint, wantSuffix)
 		}
-		defer local(t, ctx, "kill", host)
+		_, started, _ := strings.Cut(output, "Started mount/")
+		task, _, ok := strings.Cut(started, ":")
+		if !ok || task == "" {
+			t.Fatalf("missing mount task identity: %s", output)
+		}
+		defer local(t, ctx, "kill", task)
 		if got, err := os.ReadFile(filepath.Join(mountpoint, marker)); err != nil || string(got) != "imported-home" {
 			t.Fatalf("read imported home marker %q: %v", got, err)
 		}
-		env := strings.TrimSpace(string(local(t, ctx, "sh", ":", "--", "sh", "-c", `printf '%s\n%s' "$FIXTURE_ALIAS" "$FIXTURE_ALIAS_HOME"`)))
-		if got := strings.Split(env, "\n"); len(got) != 2 || got[0] != mountpoint || got[1] != mountpoint {
-			list := local(t, ctx, "list")
-			t.Fatalf("FIXTURE_ALIAS variables=%q, want both %q; resources:\n%s", env, mountpoint, list)
-		}
+		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", ":", "--no-profile"), func(send func(string), wait terminalWait) {
+			wait("Connected :")
+			send("printf 'HOME=%s\\nHOST=%s\\n' \"$FIXTURE_ALIAS_HOME\" \"$FIXTURE_ALIAS\"\n")
+			wait("HOME=" + mountpoint)
+			wait("HOST=" + mountpoint)
+			send("exit\n")
+			wait("ssho on ", true)
+			send("exit\r")
+		})
 	})
 	scenario("network import routes TCP and UDP through the host virtual address", func(t *testing.T, ctx context.Context) {
 		tcp, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -686,11 +696,14 @@ exit 23`
 			t.Fatalf("network ip file=%q, want %q: %v", ipFile, hostIP, err)
 		}
 		defer local(t, ctx, "kill", hostAlias)
-		env := strings.TrimSpace(string(local(t, ctx, "sh", ":", "--", "sh", "-c", `printf '%s' "$INVENTORY_HOST_IP"`)))
-		if env != hostIP {
-			list := local(t, ctx, "list")
-			t.Fatalf("INVENTORY_HOST_IP=%q, want %q; resources:\n%s", env, hostIP, list)
-		}
+		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", ":", "--no-profile"), func(send func(string), wait terminalWait) {
+			wait("Connected :")
+			send("printf 'IMPORT_IP=%s\\n' \"$INVENTORY_HOST_IP\"\n")
+			wait("IMPORT_IP=" + hostIP)
+			send("exit\n")
+			wait("ssho on ", true)
+			send("exit\r")
+		})
 
 		tcpPort := strconv.Itoa(tcp.Addr().(*net.TCPAddr).Port)
 		conn, err := net.DialTimeout("tcp4", net.JoinHostPort(hostIP, tcpPort), 5*time.Second)

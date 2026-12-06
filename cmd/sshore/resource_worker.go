@@ -61,7 +61,9 @@ func runResourceWorkerCommand(kind string) (code int, resultErr error) {
 	case "forward":
 		resultErr = runForwardWorker(ctx, config, read, publish)
 	case "network":
-		resultErr = runNetworkWorker(ctx, config, read, publish)
+		resultErr = runNetworkWorker(ctx, config, read, publish, func() error {
+			return json.MarshalEncode(enc, resourceReply{})
+		})
 	}
 	if !ready && resultErr == nil {
 		resultErr = errors.New("resource worker stopped before readiness")

@@ -119,16 +119,20 @@ func (n networkConfig) validate() error {
 	return nil
 }
 
-func runNetworkWorker(parent context.Context, config resourceConfig, read func(any) error, publish func(resourceStartup) error) error {
+func runNetworkWorker(parent context.Context, config resourceConfig, read func(any) error, publish func(resourceStartup) error, stopped func() error) error {
 	n := *config.Network
 	if err := n.validate(); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
+	stop := make(chan struct{})
 	go func() {
-		var unused string
-		_ = read(&unused)
+		var action string
+		if err := read(&action); err == nil && action == "kill" {
+			close(stop)
+			return
+		}
 		cancel()
 	}()
 
@@ -164,8 +168,16 @@ func runNetworkWorker(parent context.Context, config resourceConfig, read func(a
 	if err := publish(resourceStartup{resourceRecord: service.record}); err != nil {
 		return err
 	}
-	<-ctx.Done()
-	return nil
+	select {
+	case <-stop:
+		cancel()
+		if err := device.Close(); err != nil {
+			return err
+		}
+		return stopped()
+	case <-ctx.Done():
+		return nil
+	}
 }
 
 type networkAgentConnection struct {
@@ -244,7 +256,7 @@ func (d networkDialer) open(ctx context.Context, protocol byte, port uint16) (ss
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = stream.SetDeadline(deadline)
 	}
-	if err := ctx.Err(); err == nil {
+	if err = ctx.Err(); err == nil {
 		err = writeNetworkTarget(stream, protocol, port)
 	}
 	if err == nil {
