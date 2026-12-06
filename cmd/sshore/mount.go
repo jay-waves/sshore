@@ -30,6 +30,7 @@ type ftpOptions struct {
 	LocalSource                         string
 	SSH                                 []string
 	ReadOnly, Stats, LiveOn             bool
+	ImportHome                          bool `json:",omitempty"`
 	Name                                string
 }
 

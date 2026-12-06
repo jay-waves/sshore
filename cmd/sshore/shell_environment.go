@@ -35,13 +35,13 @@ func (s *shellTask) processConfig(directory string) tmux.ProcessConfig {
 		config.FallbackShell = "/bin/bash"
 	} else {
 		config.Environment = localShellEnvironment(source, s.Instance)
-		config.Environment = s.registry.withUsePathsLocked(config.Environment)
+		config.Environment = s.registry.withImportsLocked(config.Environment)
 	}
 	return config
 }
 
 // Called while daemonTasks.mu is held by newShell.
-func (s *daemonTasks) withUsePathsLocked(source []string) []string {
+func (s *daemonTasks) withImportsLocked(source []string) []string {
 	var additions []string
 	var names []string
 	for _, registered := range s.entries {
@@ -74,7 +74,7 @@ func (s *daemonTasks) withUsePathsLocked(source []string) []string {
 			additions = append(additions, key+"="+record.HostIP)
 			continue
 		}
-		if record.Kind != "mount" || record.Mountpoint == "" {
+		if !record.ImportHome || record.Mountpoint == "" {
 			continue
 		}
 		for _, suffix := range []string{"", "_HOME"} {

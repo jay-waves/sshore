@@ -24,6 +24,7 @@ type resourceRecord struct {
 	HostIP                                       string `json:"host_ip,omitempty"`
 	PeerHostname                                 string `json:",omitempty"`
 	ReadOnly                                     bool
+	ImportHome                                   bool   `json:",omitempty"`
 	Direction                                    string `json:",omitempty"`
 }
 
@@ -48,6 +49,7 @@ func (c resourceConfig) record() resourceRecord {
 	case "mount":
 		m := c.Mount
 		record.Name, record.Host, record.ReadOnly, record.Direction = m.Name, m.Host, m.ReadOnly, "<-"
+		record.ImportHome = m.ImportHome
 		if m.LocalSource != "" {
 			record.Direction = "->"
 		}
@@ -56,7 +58,7 @@ func (c resourceConfig) record() resourceRecord {
 		record.Name, record.Host, record.Direction = f.Name, f.Host, f.direction()
 	case "network":
 		n := c.Network
-		record.Name, record.Host, record.HostIP, record.Direction = n.Name, n.Host, n.IP, "<-"
+		record.Name, record.Host, record.Direction = n.Name, n.Host, "<-"
 	}
 	return record
 }
@@ -187,8 +189,6 @@ func startResources(ctx context.Context, configs []resourceConfig, started func(
 		}
 		if f := config.Forward; f != nil {
 			err = fmt.Errorf("%s: %w", f.description(local, f.Host), err)
-		} else if n := config.Network; n != nil {
-			err = fmt.Errorf("network %s: %w", n.Host, err)
 		}
 		failures = append(failures, err)
 	}

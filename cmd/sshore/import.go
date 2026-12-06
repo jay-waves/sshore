@@ -8,10 +8,14 @@ import (
 	"strings"
 )
 
-func importHomeMountpoint(host string) (string, error) {
-	if strings.ContainsAny(host, `/\\`) || host == "." || host == ".." {
-		return "", usage("import requires a simple SSH host name")
+func validateImportHost(host string) error {
+	if host == "." || host == ".." {
+		return usage("import requires an SSH host")
 	}
+	return validateHostOperand("import", host)
+}
+
+func importHomeMountpoint(host string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
@@ -37,7 +41,7 @@ func runImport(parsed cliArguments) (int, error) {
 	if strings.HasSuffix(host, "://") {
 		return startNetworkImport(strings.TrimSuffix(host, "://"), parsed.ssh)
 	}
-	if err := validateHostOperand("import", host); err != nil {
+	if err := validateImportHost(host); err != nil {
 		return 2, err
 	}
 	point, err := importHomeMountpoint(host)
@@ -45,7 +49,7 @@ func runImport(parsed cliArguments) (int, error) {
 		return 1, err
 	}
 	o := ftpOptions{Host: host, Remote: "~", Mountpoint: point, SSH: parsed.ssh,
-		IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds()}
+		IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds(), ImportHome: true}
 	if err := validateMountConfig(o); err != nil {
 		return 2, err
 	}

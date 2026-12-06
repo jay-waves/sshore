@@ -23,7 +23,6 @@ import (
 type networkConfig struct {
 	Host string
 	Name string
-	IP   string
 	SSH  []string
 }
 
@@ -84,24 +83,16 @@ func startNetworkImport(host string, sshArgs []string) (int, error) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		return 2, usage("network import is supported on Linux and Windows")
 	}
-	if err := validateHostOperand("import", host); err != nil {
+	if err := validateImportHost(host); err != nil {
 		return 2, err
 	}
-	_, remoteIP, _ := networkAddress(host)
-	directory, err := networkImportDirectory(host)
+	config := resourceConfig{Network: &networkConfig{Host: host, Name: networkResourceName(host), SSH: sshArgs}}
+	record, err := launchResourceBackground(context.Background(), config, "")
 	if err != nil {
-		return 1, err
-	}
-	ipFile := filepath.Join(directory, "ip")
-	if err := os.WriteFile(ipFile, []byte(remoteIP.String()+"\n"), 0600); err != nil {
-		return 1, err
-	}
-	config := networkConfig{Host: host, Name: networkResourceName(host), IP: remoteIP.String(), SSH: sshArgs}
-	if err := startResources(context.Background(), []resourceConfig{{Network: &config}}, reportResourceStartup); err != nil {
-		_ = os.Remove(ipFile)
 		return 1, fmt.Errorf("import network %s: %w", host, err)
 	}
-	fmt.Fprintln(os.Stdout, remoteIP)
+	reportResourceStartup(record)
+	fmt.Fprintln(os.Stdout, record.HostIP)
 	return 0, nil
 }
 
@@ -109,14 +100,7 @@ func (n networkConfig) validate() error {
 	if err := validSession(n.Name); err != nil {
 		return err
 	}
-	if err := validSSHDestination(n.Host); err != nil {
-		return err
-	}
-	ip, err := netip.ParseAddr(n.IP)
-	if err != nil || !ip.Is4() {
-		return fmt.Errorf("invalid imported host address %q", n.IP)
-	}
-	return nil
+	return validateImportHost(n.Host)
 }
 
 func runNetworkWorker(parent context.Context, config resourceConfig, read func(any) error, publish func(resourceStartup) error, stopped func() error) error {
@@ -142,9 +126,6 @@ func runNetworkWorker(parent context.Context, config resourceConfig, read func(a
 	}
 	service := &resourceService{record: config.record(), auth: config.Auth, directory: directory}
 	localIP, hostIP, tunName := networkAddress(n.Host)
-	if hostIP.String() != n.IP {
-		return fmt.Errorf("network address mismatch for %s", n.Host)
-	}
 	connection, err := openNetworkAgent(ctx, n, service, true)
 	if err != nil {
 		return err
@@ -164,7 +145,14 @@ func runNetworkWorker(parent context.Context, config resourceConfig, read func(a
 	if err := device.AddHost(hostIP); err != nil {
 		return err
 	}
+	ipDirectory, err := networkImportDirectory(n.Host)
+	if err != nil {
+		return err
+	}
 	service.record.HostIP = hostIP.String()
+	if err := os.WriteFile(filepath.Join(ipDirectory, "ip"), []byte(service.record.HostIP+"\n"), 0600); err != nil {
+		return err
+	}
 	if err := publish(resourceStartup{resourceRecord: service.record}); err != nil {
 		return err
 	}

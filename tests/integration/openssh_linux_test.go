@@ -696,6 +696,10 @@ exit 23`
 			t.Fatalf("network ip file=%q, want %q: %v", ipFile, hostIP, err)
 		}
 		defer local(t, ctx, "kill", hostAlias)
+		if out, err := command(ctx, "import", hostAlias+"://").CombinedOutput(); err == nil {
+			t.Fatalf("duplicate network import succeeded: %s", out)
+		}
+		requireFile(t, filepath.Join(home, ".sshore", "net", hostAlias, "ip"), hostIP+"\n")
 		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", ":", "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected :")
 			send("printf 'IMPORT_IP=%s\\n' \"$INVENTORY_HOST_IP\"\n")
