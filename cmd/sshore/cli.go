@@ -7,15 +7,12 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
-	logutil "github.com/jay-waves/sshore/internal/log"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
-	"github.com/jay-waves/sshore/internal/tun/port"
 	xterm "golang.org/x/term"
 )
 
@@ -75,10 +72,10 @@ func runDaemonCommand(parsed cliArguments) (int, error) {
 	switch parsed.operand(0) {
 	case "":
 		return 0, runDaemon()
-	case "mount", "forward":
-		return runResourceWorkerCommand(parsed.operand(0))
+	case "mount":
+		return runMountWorkerCommand()
 	default:
-		return 2, usage("usage: ssho daemon [mount|forward]")
+		return 2, usage("usage: ssho daemon [mount]")
 	}
 }
 
@@ -452,7 +449,7 @@ func runMount(parsed cliArguments) (int, error) {
 		if !info.IsDir() {
 			return 1, fmt.Errorf("mount source must be a directory")
 		}
-		return requestOperations([]operation{op})
+		return requestMountApproval(op)
 	}
 
 	o, err := parseFTPOptions(parsed)
@@ -462,44 +459,10 @@ func runMount(parsed cliArguments) (int, error) {
 	return executeMount(o)
 }
 
-func runEndpointForward(parsed cliArguments) (int, error) {
-	attached := currentShell().Hosted
-	if attached && (len(parsed.ssh) != 0 || parsed.has("--retries")) {
-		return 2, usage("remote forward requests inherit the attached connection")
-	}
-	host, rules, err := parseForwardRules(parsed.operands, attached)
-	if err != nil {
-		return 2, err
-	}
-	for i := range rules {
-		rules[i].UDP = parsed.has("--udp")
-	}
-	if attached {
-		return requestOperations(forwardOperations(rules))
-	}
-	return startForwards(host, parsed.ssh, parsed.integer("--retries"), rules)
-}
-
 func cleanText(s string) string { return termui.CleanText(s) }
 
 type reviewPromptReader interface {
 	ReadPath(string, termui.PathOptions) (string, error)
-}
-
-func readForwardPort(input *termui.Input, rule port.Rule) (int, error) {
-	initial := strconv.Itoa(cmp.Or(rule.LocalPort, rule.RemotePort))
-	prompt := localForwardPortLabel(rule.Reverse) + " (Enter to approve, Ctrl-C to cancel): "
-	for {
-		line, err := input.ReadPrefilled(prompt, false, initial)
-		if err != nil {
-			return 0, fmt.Errorf("approval cancelled: %w", err)
-		}
-		port, err := parsePort(strings.TrimSpace(line))
-		if err == nil {
-			return port, nil
-		}
-		logutil.New(os.Stdout).Warn(cleanText(err.Error()))
-	}
 }
 
 func readReviewPath(input reviewPromptReader, prompt, initial string, allowEmpty bool, validate func(string) (string, error)) (string, error) {

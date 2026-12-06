@@ -2,7 +2,7 @@
 
 ## Tasks
 
-- **Task** A daemon-owned item: a terminal shell, mount or forward. One in-memory account table owns
+- **Task** A daemon-owned item: a terminal shell, mount or network import. One in-memory account table owns
   its identity and lifecycle; each kind retains its execution mechanism. Programs running inside a
   shell are its processes, not another ssho task type.
 - **Shell / session** A daemon-owned shell or program with one terminal. See
@@ -10,9 +10,8 @@
 - **Pin** Retention on a shell. `sh --live-on` retains it until exit. `detach [DURATION]` retains the
   running shell as it releases its terminal.
 - **Mount** A remote directory exposed to local applications through SFTP and FUSE/WinFsp.
-- **Forward** A fixed TCP or UDP port mapping through SSH. TCP forwards can carry existing
-  SOCKS services. Use this term instead of tunnel.
-- **Resource** A collective name for mounts and forwards, which have lifetimes independent of shell
+- **Network import** A virtual IP for reaching a remote host's loopback services through SSH.
+- **Resource** A collective name for mounts and network imports, which have lifetimes independent of shell
   attachments. It does not introduce another task type.
 
 ## Connections and ownership
@@ -22,7 +21,7 @@
   excluding other users.
 - **Client** The ssho process interacting with the user. Each SSH login has its own client.
 - **Origin** The client side of a connection. In an attached shell, `::`
-  addresses the attached client. For a mount or forward, the origin account owns the task.
+  addresses the attached client. For an approved mount, the origin account owns the task.
   On the SSH host, `list` groups these read-only records under `origin`.
   Each record refers to its own connection, so several clients can appear in this group.
 - **Daemon** The background process for an OS account, reached through one authenticated
@@ -42,7 +41,7 @@
   daemon applies pins and cleans up ended tasks.
 - **Attachment source** The managed shell from which the current attachment was opened. It may
   change on reattachment and does not control the target shell's lifetime.
-- **Peer record** The read-only description of an origin-owned mount or forward on its SSH host.
+- **Peer record** The read-only description of an origin-owned mount on its SSH host.
 
 Same-host switches share the current client. An SSH login started in a shell uses that host's
 SSH configuration and signing credentials. See
@@ -50,16 +49,16 @@ SSH configuration and signing credentials. See
 
 ## Requests and approval
 
-- **Request** An immutable proposed mount or forward presented to the local user. Receiving a
+- **Request** An immutable proposed mount presented to the local user. Receiving a
   request grants no permission.
 - **Approval** The user's explicit acceptance of a request and local endpoints, after source
   validation. Consent means the same thing; SSH authentication alone is insufficient. Approval is
   single-use.
 
-An approved mount or forward becomes an independent task with its own UID and name.
+An approved mount becomes an independent task with its own UID and name.
 Ending a source shell does not stop its independent resources.
 
-`:` identifies the machine running the command. A remote request's path or port is an
+`:` identifies the machine running the command. A remote request's path is an
 editable default in local approval.
 
 ## Identity and state
@@ -76,7 +75,7 @@ editable default in local approval.
 ### Task ID
 
 The displayed ID is the complete UID. A shorter prefix can select a task when unique.
-Shells, mounts and forwards share the managing computer's name namespace.
+Shells, mounts and network imports share the managing computer's name namespace.
 The daemon claims the name when it registers the task. It rejects a requested name
 already in use. An unnamed task uses its full eight-character ID as its name.
 

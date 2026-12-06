@@ -25,10 +25,6 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message) {
 		return
 	}
 	op := request.Operations[0]
-	if op.Kind == "forward" && op.Forward.LocalPort == 0 {
-		fail(fmt.Errorf("invalid forward request"))
-		return
-	}
 	if len(request.ResourceRoute) != 0 {
 		if err := s.relayResourceRoute(c, request); err != nil {
 			fail(err)
@@ -39,20 +35,15 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message) {
 		fail(err)
 		return
 	}
-	switch op.Kind {
-	case "forward":
-		serveForward(c, op.Forward)
-	case "mount":
-		if writeMessage(c, message{Type: "resource_ready", SoftwareVersion: version}) != nil {
-			return
-		}
-		approval := mountfs.Approval{
-			Session: request.Name, PID: request.PID, ID: request.ApprovalID, Instance: request.Instance.String(),
-			Path: op.Path, ReadOnly: op.ReadOnly,
-		}
-		account, _ := localMachineIdentity()
-		_ = mountfs.Serve(c, version, account, "", &approval, beginIncomingMountTask)
+	if writeMessage(c, message{Type: "resource_ready", SoftwareVersion: version}) != nil {
+		return
 	}
+	approval := mountfs.Approval{
+		Session: request.Name, PID: request.PID, ID: request.ApprovalID, Instance: request.Instance.String(),
+		Path: op.Path, ReadOnly: op.ReadOnly,
+	}
+	account, _ := localMachineIdentity()
+	_ = mountfs.Serve(c, version, account, "", &approval, beginIncomingMountTask)
 }
 
 func (s *shellTask) consumeResourceApproval(request message) error {

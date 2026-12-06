@@ -6,14 +6,13 @@ import (
 	"github.com/pkg/sftp/v2/packetstream"
 )
 
-// Copy and mount use the same SFTP payload limit on both ends of a connection.
+// Mount client and server use the same SFTP payload limit.
 const (
-	SFTPDataLength  = 64 << 10
-	CopyMaxInflight = 64
+	SFTPDataLength = 64 << 10
 
 	MountReadAhead     = 128 << 10 // Maximum kernel read-ahead on FUSE.
 	MountSmallReadSize = 4 << 10   // Small reads share the metadata window.
-	// Keep room for browsing within the SFTP client's 64 pending requests.
+	// Keep room for metadata within the SFTP client's 64 pending requests.
 	MountMetadataRequests = 8
 	MountDataRequests     = 16
 )

@@ -38,7 +38,7 @@ the parent's reservation when the target attaches.
 A connection started inside another shell uses that machine's client, SSH configuration and
 credentials. The outer session stays attached throughout.
 
-The daemon supervises mount and forward workers through their control pipes.
+The daemon supervises mount workers through their control pipes.
 It owns one TUN adapter and userspace network stack for all local network imports.
 Each imported host keeps its own SSH carrier. The stack selects the carrier by
 destination IP and forwards TCP and UDP flows to the remote loopback port.
@@ -91,21 +91,17 @@ File channels hand their streams to [SFTP](sftp.md) for paths, handles and file 
 The [mount worker](mount.md) serves the native filesystem and handles unmount.
 
 [`StreamMux`](../internal/ssh/stream_mux.go) opens and accepts reliable child
-streams over one existing carrier. Port forwards use a 512 KiB flow-control window
+streams over one existing carrier. Network imports use a 512 KiB flow-control window
 per stream, 32 KiB frames, and a 4 MiB receive budget per smux session. The terminal task manager in
 [`internal/tmux`](../internal/tmux/) owns terminal tasks and attachments.
 
 `Datagram` preserves packet boundaries on a child stream using length framing.
 The carrier delivers packets reliably and in order. Retransmission can delay later
 packets. UDP in a network import therefore runs over reliable SSH streams as well.
-[UDP forwarding](../internal/tun/port/udp.go) owns local sockets, sender
-routing, idle expiry and queue overflow. Small queued packets reuse storage after
-successful sends. The framing buffer travels with the payload through the send.
 
 The SSH packet reader also reads the identification line, preserving any
 key-exchange bytes that arrived with it. Drained SSH channels reuse their last
-receive queue element. Direct forward clients put child stream headers and
-payloads into SSH packets from separate slices. Terminal output events own their
+receive queue element. Terminal output events own their
 read buffers until the frontend consumes them. Run the loopback SSH benchmarks with:
 
 ```sh
@@ -136,14 +132,13 @@ need a passphrase use the usual public-key offer first when the public key is av
 ## Approved resources
 
 When a remote shell requests access to the origin account, the origin daemon
-checks the request and uses the authorized route. A mount or forward opens an
+checks the request and uses the authorized route. An approved mount opens an
 independent SSH connection along that route so the resource can outlive the
 shell. Intermediate hosts relay the resource stream. The approved mount binds its
 data handshake to the authorized request before starting SFTP on that carrier.
 If the launch stream closes before startup commit, the daemon cancels
 the resource launch. After commit, the daemon owns the resource even if
-the initiating client loses the reply. Both forward paths preserve UDP
-datagram boundaries and expire idle senders after one minute.
+the initiating client loses the reply.
 See the [SFTP extensions](sftp.md) for mount requests.
 
 ## Task and account commands

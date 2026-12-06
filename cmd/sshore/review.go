@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -39,33 +38,6 @@ func newApprovalRequest(o options, shellPID int, offer *message) (requestRecord,
 	return request, err
 }
 
-type approvedOperation struct {
-	configs []resourceConfig
-}
-
-func selectApprovedOperation(input *termui.Input, request requestRecord) (approvedOperation, error) {
-	var selected approvedOperation
-	var err error
-	kind := request.Operations[0].Kind
-	if len(request.Operations) > 1 {
-		line, err := input.ReadPrefilled("Approve this request? [y/N] ", false, "")
-		if err != nil || !termui.ConfirmYes(line) {
-			return selected, errors.New("approval cancelled")
-		}
-	}
-	switch kind {
-	case "mount", "forward":
-		for _, op := range request.Operations {
-			config, err := selectApprovedResource(input, &request, op)
-			if err != nil {
-				return selected, err
-			}
-			selected.configs = append(selected.configs, config)
-		}
-	}
-	return selected, err
-}
-
 type localApproval struct {
 	request *requestRecord
 	source  options
@@ -78,31 +50,31 @@ func executeLocalApproval(request *requestRecord) error {
 }
 
 func reviewLocalOperations(ctx context.Context, request requestRecord) error {
-	var selection approvedOperation
-	var started []resourceRecord
+	var mount ftpOptions
+	var started resourceRecord
 	err := termui.RunLocalConsole(func(*termui.LocalConsole) error {
 		// Release stdin before the SSH broker reads credentials in this console.
 		err := termui.WithLocalInput(ctx, func(input *termui.Input) error {
 			termui.WriteConsoleBody(os.Stdout, approvalDescription(request))
 			var err error
-			selection, err = selectApprovedOperation(input, request)
+			mount, err = selectApprovedMount(input, &request)
 			decision := "not granted"
 			if err == nil {
 				decision = "granted"
 			}
 			auditClient(slog.LevelInfo, "approval", map[string]any{
-				"op": request.Operations[0].Kind, "decision": decision,
-				"id": request.Connection.Instance.String(),
+				"op": "mount", "decision": decision, "id": request.Connection.Instance.String(),
 			})
 			return err
 		})
 		if err != nil {
 			return err
 		}
-		return startResources(ctx, selection.configs, func(record resourceRecord) { started = append(started, record) })
+		started, err = launchMount(ctx, mount)
+		return err
 	})
-	for _, record := range started {
-		reportResourceStartup(record)
+	if started.UID != 0 {
+		reportResourceStartup(started)
 	}
 	return err
 }
@@ -110,26 +82,14 @@ func reviewLocalOperations(ctx context.Context, request requestRecord) error {
 func approvalDescription(request requestRecord) string {
 	var body strings.Builder
 	fmt.Fprintf(&body, "From %s / %s\n", cleanText(request.Connection.Host), cleanText(request.Connection.Session))
-	for _, op := range request.Operations {
-		switch op.Kind {
-		case "mount":
-			mode := "read-write"
-			if op.ReadOnly {
-				mode = "read-only"
-			}
-			fmt.Fprintf(&body, "\nMount remote directory %s (%s)", cleanText(op.Path), mode)
-		case "forward":
-			if len(request.Operations) > 1 {
-				f := forwardConfig{Rule: op.Forward}
-				fmt.Fprintf(&body, "\n%s", f.description(originHostKey, request.Connection.Host))
-			} else {
-				fmt.Fprintf(&body, "\n%s", pendingForwardDescription(op.Forward))
-			}
-			continue
-		}
-		if op.LocalHint != "" {
-			fmt.Fprintf(&body, "\nSuggested local endpoint: %s", cleanText(op.LocalHint))
-		}
+	op := request.Operations[0]
+	mode := "read-write"
+	if op.ReadOnly {
+		mode = "read-only"
+	}
+	fmt.Fprintf(&body, "\nMount remote directory %s (%s)", cleanText(op.Path), mode)
+	if op.LocalHint != "" {
+		fmt.Fprintf(&body, "\nSuggested local endpoint: %s", cleanText(op.LocalHint))
 	}
 	return body.String()
 }
@@ -153,39 +113,24 @@ func prepareApprovalDirectory(r *requestRecord) error {
 	return nil
 }
 
-func selectApprovedResource(input *termui.Input, r *requestRecord, op operation) (resourceConfig, error) {
-	if op.Kind == "mount" {
-		hint, err := approvalPathHint(op.LocalHint)
-		if err != nil {
-			return resourceConfig{}, err
-		}
-		if err := mountfs.CheckPlatform(); err != nil {
-			return resourceConfig{}, err
-		}
-		mountpoint, err := readMountApprovalPath(input, hint)
-		if err != nil {
-			return resourceConfig{}, err
-		}
-		return resourceConfig{Mount: &ftpOptions{
-			Host: r.Connection.Host, Remote: op.Path, Mountpoint: mountpoint, ReadOnly: op.ReadOnly,
-			IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds(),
-			ApprovalID:     r.ID, ResumePID: r.PID, Connection: &r.Connection,
-		}}, nil
+func selectApprovedMount(input *termui.Input, r *requestRecord) (ftpOptions, error) {
+	op := r.Operations[0]
+	hint, err := approvalPathHint(op.LocalHint)
+	if err != nil {
+		return ftpOptions{}, err
 	}
-
-	rule := op.Forward
-	if len(r.Operations) == 1 {
-		port, err := readForwardPort(input, rule)
-		if err != nil {
-			return resourceConfig{}, err
-		}
-		rule.LocalPort = port
+	if err := mountfs.CheckPlatform(); err != nil {
+		return ftpOptions{}, err
 	}
-	f := forwardConfig{
-		Host: r.Connection.Host, Rule: rule,
-		ResumePID: r.PID, ApprovalID: r.ID, Connection: &r.Connection,
+	mountpoint, err := readMountApprovalPath(input, hint)
+	if err != nil {
+		return ftpOptions{}, err
 	}
-	return resourceConfig{Forward: &f}, nil
+	return ftpOptions{
+		Host: r.Connection.Host, Remote: op.Path, Mountpoint: mountpoint, ReadOnly: op.ReadOnly,
+		IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds(),
+		ApprovalID:     r.ID, ResumePID: r.PID, Connection: &r.Connection,
+	}, nil
 }
 
 func approvalPathHint(hint string) (string, error) {

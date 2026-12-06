@@ -138,9 +138,11 @@ func executeMount(o ftpOptions) (int, error) {
 	} else if err := mountfs.CheckPlatform(); err != nil {
 		return 1, err
 	}
-	if err := startResources(context.Background(), []resourceConfig{{Mount: &o}}, reportResourceStartup); err != nil {
+	record, err := launchMount(context.Background(), o)
+	if err != nil {
 		return 1, err
 	}
+	reportResourceStartup(record)
 	return 0, nil
 }
 

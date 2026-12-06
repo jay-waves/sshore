@@ -18,7 +18,6 @@ import (
 	deployment "github.com/jay-waves/sshore/internal/release/remote"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/termui"
-	"github.com/jay-waves/sshore/internal/tun/port"
 )
 
 const remoteServiceCommand = "service"
@@ -51,7 +50,6 @@ type remoteServiceRequest struct {
 	Argv        []string            `json:"argv,omitempty"`
 	TaskIDs     []TaskID            `json:"task_ids,omitempty"`
 	Mount       *mountExportRequest `json:"mount,omitempty"`
-	Forward     *port.Rule          `json:"forward,omitempty"`
 	Release     string              `json:"release"`
 	Operation   string              `json:"operation"`
 	Mode        string              `json:"mode,omitempty"`

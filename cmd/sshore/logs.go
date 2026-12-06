@@ -72,8 +72,6 @@ func auditCommand(parsed cliArguments, run func() (int, error)) (int, error) {
 	switch command {
 	case "mount":
 		success = "mount_established"
-	case "forward":
-		success = "forward_established"
 	case "detach":
 		success = "shell_detach_accepted"
 	case "copy-id":

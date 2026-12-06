@@ -38,5 +38,5 @@ func runRemoteImport(parsed cliArguments) (int, error) {
 	if !info.IsDir() {
 		return 1, fmt.Errorf("import source must be a directory")
 	}
-	return requestOperations([]operation{op})
+	return requestMountApproval(op)
 }

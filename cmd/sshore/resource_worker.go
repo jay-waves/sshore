@@ -6,7 +6,6 @@ import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -29,7 +28,7 @@ func resourceWorkerReader(r io.Reader) func(any) error {
 	}
 }
 
-func runResourceWorkerCommand(kind string) (code int, resultErr error) {
+func runMountWorkerCommand() (code int, resultErr error) {
 	read := resourceWorkerReader(os.Stdin)
 	enc := jsontext.NewEncoder(os.Stdout)
 	ready := false
@@ -42,26 +41,20 @@ func runResourceWorkerCommand(kind string) (code int, resultErr error) {
 	if err := read(&config); err != nil {
 		return 1, err
 	}
-	if config.kind() != kind || config.UID == 0 {
-		return 1, fmt.Errorf("%s worker requires a registered %s configuration", kind, kind)
+	if config.kind() != "mount" || config.UID == 0 {
+		return 1, errors.New("mount worker requires a registered mount configuration")
 	}
 	publish := func(startup resourceStartup) error {
 		err := json.MarshalEncode(enc, startup)
 		ready = err == nil
 		return err
 	}
-	// Once configured, both worker kinds shut down on SIGTERM or loss of
+	// Once configured, the mount worker shuts down on SIGTERM or loss of
 	// their daemon control pipe. Before configuration the default signal
 	// action can terminate a worker blocked waiting for its first frame.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 	defer stop()
-	switch kind {
-	case "mount":
-		resultErr = runMountWorker(ctx, config, read, enc, publish)
-	case "forward":
-		resultErr = runForwardWorker(ctx, config, read, publish)
-
-	}
+	resultErr = runMountWorker(ctx, config, read, enc, publish)
 	if !ready && resultErr == nil {
 		resultErr = errors.New("resource worker stopped before readiness")
 	}

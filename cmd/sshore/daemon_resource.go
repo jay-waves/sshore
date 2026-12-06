@@ -49,10 +49,6 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 		mount := *config.Mount
 		mount.Name = task.taskName()
 		config.Mount = &mount
-	case config.Forward != nil:
-		forward := *config.Forward
-		forward.Name = task.taskName()
-		config.Forward = &forward
 	case config.Network != nil:
 		network := *config.Network
 		network.Name = task.taskName()
@@ -211,10 +207,6 @@ func (tasks *daemonTasks) superviseResourceWorker(ctx context.Context, config re
 		mount = newRegisteredMount(owner, *config.Mount, request.Directory, *startup.Mount)
 	}
 	stop := func(action string) error {
-		if config.Forward != nil {
-			releaseWorker()
-			return nil
-		}
 		control.Lock()
 		defer control.Unlock()
 		// A hung worker cannot keep daemon task control blocked on its pipe.

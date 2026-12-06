@@ -32,7 +32,6 @@ const (
 	cliBool cliValue = iota
 	cliText
 	cliDuration
-	cliRetries
 	cliPort
 	cliPingCount
 )
@@ -41,7 +40,7 @@ const (
 var cliValueOptions = map[string]cliValue{
 	"--name": cliText, "-p": cliPort, "-J": cliText, "-i": cliText, "-F": cliText,
 	"--io-timeout": cliDuration, "--startup-timeout": cliDuration,
-	"--retries": cliRetries, "--count": cliPingCount,
+	"--count": cliPingCount,
 }
 
 type cliSpec struct {
@@ -132,10 +131,6 @@ func validateCLIValue(name, value string, kind cliValue) error {
 		n, err := strconv.Atoi(value)
 		if err != nil || n < 1 || n > 65535 || strings.Trim(value, "0123456789") != "" {
 			return usage("%s requires a port from 1 to 65535", name)
-		}
-	case cliRetries:
-		if _, err := parseForwardRetries(value); err != nil {
-			return usage("%s: %s", name, err)
 		}
 	case cliPingCount:
 		n, err := strconv.Atoi(value)
@@ -689,9 +684,8 @@ Ctrl+B d detaches with no limit. Use ssho attach to resume.
 			run: runList, group: groupTask, summary: "Show task details", aliases: []string{"ls"},
 			help: `Usage: ssho list
 
-List session, mount and forward IDs. PARENT is the parent shell's ID.
-A * after an ID marks the current shell. A forward's arrow goes from the
-service to the listening endpoint.
+List shell, mount and network import IDs. PARENT is the parent shell's ID.
+A * after an ID marks the current shell.
 
 ` + inventoryStateHelp,
 			examples: "Find a task ID for attach or kill\n  ssho list\n",
@@ -709,7 +703,7 @@ Stop resources listed under origin from the account that owns them.
 Effects
   Shell     Ends the shell and its managed processes immediately. Save work first.
   Mount     Unmounts first. A busy mount stays active for retry.
-  Forward   Closes the forward and its active connections.
+  Network   Disconnects the imported host and closes its active connections.
 
 Explicit task targets stop without confirmation. --all asks before ending tasks
 and stopping the local daemon.

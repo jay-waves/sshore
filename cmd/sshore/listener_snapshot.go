@@ -1,4 +1,4 @@
-package port
+package main
 
 import (
 	"cmp"
@@ -10,7 +10,7 @@ import (
 	"github.com/shirou/gopsutil/v4/process"
 )
 
-type Listener struct {
+type listenerRow struct {
 	Protocol string
 	Address  string
 	Port     uint32
@@ -18,16 +18,16 @@ type Listener struct {
 	Process  string
 }
 
-type ListenerSnapshot struct {
-	Rows []Listener
+type listenerSnapshot struct {
+	Rows []listenerRow
 }
 
-func ReadListenerSnapshot(ctx context.Context) (ListenerSnapshot, error) {
+func readListenerSnapshot(ctx context.Context) (listenerSnapshot, error) {
 	names := map[int32]string{}
-	var rows []Listener
+	var rows []listenerRow
 	sockets, err := gnet.ConnectionsWithContext(ctx, "inet4")
 	if err != nil {
-		return ListenerSnapshot{}, err
+		return listenerSnapshot{}, err
 	}
 	for _, socket := range sockets {
 		var protocol string
@@ -53,10 +53,10 @@ func ReadListenerSnapshot(ctx context.Context) (ListenerSnapshot, error) {
 			}
 			names[socket.Pid] = name
 		}
-		rows = append(rows, Listener{protocol, address, socket.Laddr.Port, socket.Pid, name})
+		rows = append(rows, listenerRow{protocol, address, socket.Laddr.Port, socket.Pid, name})
 	}
-	slices.SortFunc(rows, func(a, b Listener) int {
+	slices.SortFunc(rows, func(a, b listenerRow) int {
 		return cmp.Or(cmp.Compare(a.Port, b.Port), cmp.Compare(a.Protocol, b.Protocol), cmp.Compare(a.Address, b.Address), cmp.Compare(a.PID, b.PID))
 	})
-	return ListenerSnapshot{Rows: rows}, nil
+	return listenerSnapshot{Rows: rows}, nil
 }

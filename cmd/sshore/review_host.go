@@ -12,22 +12,15 @@ import (
 	"github.com/pkg/sftp/v2/localfs"
 )
 
-func requestApprovalResult(ctx context.Context, ops []operation) (_ message, result error) {
-	for i := range ops {
-		if ops[i].Path != "" {
-			if !filepath.IsAbs(ops[i].Path) {
-				return message{}, fmt.Errorf("expected absolute operation path")
-			}
-			wire, err := localfs.EncodePath(ops[i].Path)
-			if err != nil {
-				return message{}, err
-			}
-			ops[i].Path = wire
-		}
+func requestApprovalResult(ctx context.Context, op operation) (_ message, result error) {
+	if !filepath.IsAbs(op.Path) {
+		return message{}, fmt.Errorf("expected absolute mount path")
 	}
-	if err := validateOperations(ops); err != nil {
+	wire, err := localfs.EncodePath(op.Path)
+	if err != nil {
 		return message{}, err
 	}
+	op.Path = wire
 	current := currentShell()
 	if !current.Hosted {
 		return message{}, fmt.Errorf("run this command inside an ssho shell")
@@ -46,7 +39,7 @@ func requestApprovalResult(ctx context.Context, ops []operation) (_ message, res
 	}()
 	// Dial bounds setup and the request write. Human review and transfer may take longer.
 	_ = c.SetReadDeadline(time.Time{})
-	if err = writeMessage(c, message{Type: "approval_request", SoftwareVersion: version, Operations: ops}); err != nil {
+	if err = writeMessage(c, message{Type: "approval_request", SoftwareVersion: version, Operations: []operation{op}}); err != nil {
 		return message{}, err
 	}
 	m, err := readMessage(c)
@@ -73,7 +66,6 @@ func (s *shellTask) requestApproval(c net.Conn, m message) error {
 	defer cancel()
 	grant := &resourceApproval{
 		id: newOpaqueUID(), operations: slices.Clone(m.Operations), scope: scope, cancel: cancel,
-		exactPorts: m.Operations[0].Kind == "forward" && len(m.Operations) > 1,
 	}
 	for i := range grant.operations {
 		grant.operations[i].LocalHint = ""

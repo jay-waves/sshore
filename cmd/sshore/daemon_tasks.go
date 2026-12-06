@@ -191,7 +191,7 @@ type resourceReply struct {
 	Retained []bool   `json:",omitempty"`
 }
 
-// Mount and forward workers share the account task table and bounded stop operation.
+// Mounts and network imports share the account task table and bounded stop operation.
 type daemonResourceTask struct {
 	mu      sync.Mutex
 	record  resourceRecord // Only Detail, Remote and Mountpoint change after registration.
@@ -383,7 +383,7 @@ func (s *daemonTasks) confirmedResourceStops(changes []resourceMutation) ([]*dae
 			return nil, fmt.Errorf("invalid confirmed resource selection")
 		}
 		switch change.Kind {
-		case "mount", "forward", "network":
+		case "mount", "network":
 			task := s.confirmedResourceLocked(change, id)
 			if task == nil {
 				return nil, fmt.Errorf("%s/%s changed; review again", change.Kind, change.Ref)

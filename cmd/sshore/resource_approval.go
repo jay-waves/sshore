@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/jay-waves/sshore/internal/tmux"
 )
@@ -13,7 +12,6 @@ type resourceApproval struct {
 	source     *attachment
 	treeKey    string
 	operations []operation
-	exactPorts bool
 	scope      context.Context
 	cancel     context.CancelFunc
 	succeeded  bool
@@ -70,26 +68,9 @@ func (grant *resourceApproval) authorize(request message) error {
 	if grant == nil || grant.id != request.ApprovalID || grant.treeKey == "" || len(grant.operations) == 0 {
 		return fmt.Errorf("resource approval changed or was already used; request the operation again")
 	}
-	expected := grant.operations[0]
-	if request.Action != "" {
+	if request.Action != "" || grant.operations[0] != op {
 		return fmt.Errorf("operation does not match the resource approval")
 	}
-	consumed := 1
-	if grant.exactPorts {
-		// A local bind can fail before the host sees the mapping. Retire skipped
-		// grants together with the next exact match to keep the batch single-use.
-		consumed = slices.Index(grant.operations, op) + 1
-	} else {
-		if expected.Kind == "forward" {
-			expected.Forward.LocalPort = op.Forward.LocalPort
-		}
-		if expected != op {
-			consumed = 0
-		}
-	}
-	if consumed == 0 {
-		return fmt.Errorf("operation does not match the resource approval")
-	}
-	grant.operations = grant.operations[consumed:]
+	grant.operations = nil
 	return nil
 }

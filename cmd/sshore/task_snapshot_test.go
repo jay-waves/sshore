@@ -81,10 +81,10 @@ func TestInventoryProbeSkipsDaemonBeforeEndpointPublication(t *testing.T) {
 }
 
 func TestLiveInventoryOmitsItsOwnResourcePeers(t *testing.T) {
-	resources := []resourceView{{PeerKey: "same-resource", UID: 0xab123456, ID: "forward/tunnel"}}
+	resources := []resourceView{{PeerKey: "same-resource", UID: 0xab123456, ID: "mount/shared"}}
 	peers := []peerView{
-		{Key: "same-resource", UID: 0xab123456, Manager: "local", ID: "forward/tunnel"},
-		{Key: "other-resource", UID: 0xab123457, Manager: "remote", ID: "forward/other"},
+		{Key: "same-resource", UID: 0xab123456, Manager: "local", ID: "mount/shared"},
+		{Key: "other-resource", UID: 0xab123457, Manager: "remote", ID: "mount/other"},
 	}
 	got := excludeLocalResourcePeers(peers, resources)
 	if len(got) != 1 || got[0].Key != "other-resource" {

@@ -444,7 +444,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 	t.Run("deployed service rejects a release mismatch", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		for _, operation := range []string{"shell", "mount-agent", "forward-agent"} {
+		for _, operation := range []string{"shell", "mount-agent", "network-agent"} {
 			reply := raw(t, ctx, operation, "0.0.1", "new", "wrong-release")
 			if reply.SoftwareVersion != "0.0.0" || !strings.Contains(reply.Error, "0.0.1") {
 				t.Fatalf("wrong release diagnostic: %+v", reply)

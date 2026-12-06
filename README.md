@@ -18,12 +18,12 @@ directory; `SSHO_STATE_DIR` overrides it.
 
 ## OS and shell support
 
-| OS | Shell / tmux | SCP | SFTP mount | TCP / UDP forward |
-| --- | --- | --- | --- | --- |
-| Linux | Y | Y | Y | Y |
-| Win11 | Y | Y | Y | Y |
-| MacOS (exp) | Y | Y | Y | Y |
-| FreeBSD (exp) | Y | | | |
+| OS | Shell / tmux | SFTP mount | Network import |
+| --- | --- | --- | --- |
+| Linux | Y | Y | Y |
+| Win11 | Y | Y | Y |
+| macOS (exp) | Y | Y | |
+| FreeBSD (exp) | Y | | |
 
 Support shell: sh, bash, zsh, fish, Powhershell, cmd and niubash. See [platform compatibility](docs/compatibility.md#platforms).
 

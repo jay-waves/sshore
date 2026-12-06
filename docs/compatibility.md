@@ -28,7 +28,7 @@ CGO_ENABLED=0 go run ./scripts go build -o ssho ./cmd/sshore
 ```
 
 On Linux, the daemon uses a writable delegated subtree or requests a
-delegated scope from the systemd user manager. File, mount and forward
+delegated scope from the systemd user manager. Mount and network
 operations can still run when shell delegation is unavailable. See
 [platform work in progress](TODO.md#platform-gaps).
 

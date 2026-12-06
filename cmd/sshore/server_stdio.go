@@ -2,14 +2,12 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sync"
 
 	"github.com/jay-waves/sshore/internal/files/mountfs"
-	"github.com/jay-waves/sshore/internal/tun/port"
 	"github.com/pkg/sftp/v2/localfs"
 )
 
@@ -33,13 +31,11 @@ func serveRemoteRequest(req remoteServiceRequest) error {
 		account, _ := localMachineIdentity()
 		return mountfs.Serve(agentStdio(), version, account, remoteFileHome(), nil, beginIncomingMountTask)
 	case "listeners":
-		rows, err := port.ReadListenerSnapshot(context.Background())
+		rows, err := readListenerSnapshot(context.Background())
 		if err != nil {
 			return err
 		}
 		return writeControlJSON(os.Stdout, rows)
-	case "forward-agent":
-		return serveForwardAgent(req.Forward)
 	case "network-agent":
 		return serveNetworkAgent(agentStdio())
 	}
@@ -71,31 +67,4 @@ func remoteFileHome() string {
 	}
 	wire, _ := localfs.EncodePath(home)
 	return wire
-}
-
-func serveForwardAgent(req *port.Rule) error {
-	if req == nil {
-		return fmt.Errorf("invalid forward request")
-	}
-	if err := req.Validate(false); err != nil {
-		return err
-	}
-	serveForward(agentStdio(), *req)
-	return nil
-}
-
-func serveForward(c io.ReadWriteCloser, rule port.Rule) {
-	published := false
-	s, err := rule.Start(context.Background(), false, func(context.Context) (io.ReadWriteCloser, error) {
-		published = true
-		if err := writeMessage(c, message{Type: "resource_ready", SoftwareVersion: version}); err != nil {
-			return nil, err
-		}
-		return c, nil
-	}, func(input io.Reader) error { return watchPeerRecords(input, "forward", nil) })
-	if err == nil {
-		s.Wait()
-	} else if !published {
-		_ = writeMessage(c, message{Type: "error", SoftwareVersion: version, Error: err.Error()})
-	}
 }

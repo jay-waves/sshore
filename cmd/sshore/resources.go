@@ -16,7 +16,7 @@ import (
 	logutil "github.com/jay-waves/sshore/internal/log"
 )
 
-// The account daemon owns resource identity and controls each worker over pipes.
+// The account daemon owns resource identity.
 type resourceRecord struct {
 	UID                                          TaskID `json:",omitzero"`
 	PeerKey                                      string `json:",omitempty"`
@@ -38,7 +38,6 @@ type resourceConfig struct {
 	UID     TaskID `json:",omitzero"`
 	PeerKey string `json:",omitempty"`
 	Mount   *ftpOptions
-	Forward *forwardConfig
 	Network *networkConfig
 	Auth    *sshAuthEndpoint `json:",omitempty"`
 }
@@ -53,9 +52,6 @@ func (c resourceConfig) record() resourceRecord {
 		if m.LocalSource != "" {
 			record.Direction = "->"
 		}
-	case "forward":
-		f := c.Forward
-		record.Name, record.Host, record.Direction = f.Name, f.Host, f.direction()
 	case "network":
 		n := c.Network
 		record.Name, record.Host, record.Direction = n.Name, n.Host, "<-"
@@ -65,11 +61,9 @@ func (c resourceConfig) record() resourceRecord {
 
 func (c resourceConfig) kind() string {
 	switch {
-	case c.Mount != nil && c.Forward == nil && c.Network == nil:
+	case c.Mount != nil && c.Network == nil:
 		return "mount"
-	case c.Forward != nil && c.Mount == nil && c.Network == nil:
-		return "forward"
-	case c.Network != nil && c.Mount == nil && c.Forward == nil:
+	case c.Network != nil && c.Mount == nil:
 		return "network"
 	default:
 		return ""
@@ -105,8 +99,6 @@ func printStoppedResource(kind, name string) {
 	switch kind {
 	case "mount":
 		logutil.New(os.Stdout).Info(fmt.Sprintf("Unmounted mount/%s.", name))
-	case "forward":
-		logutil.New(os.Stdout).Info(fmt.Sprintf("Closed forward/%s.", name))
 	case "network":
 		logutil.New(os.Stdout).Info(fmt.Sprintf("Disconnected network/%s.", name))
 	}
@@ -165,34 +157,12 @@ func commitResourceStartup(enc *jsontext.Encoder, dec *jsontext.Decoder) error {
 	return fmt.Errorf("invalid resource startup reply")
 }
 
-// Start every approved mapping even if a different local bind fails.
-func startResources(ctx context.Context, configs []resourceConfig, started func(resourceRecord)) error {
-	var failures []error
-	for _, config := range configs {
-		if err := ctx.Err(); err != nil {
-			return errors.Join(append(failures, err)...)
-		}
-		var connection *recentConnection
-		if config.Mount != nil {
-			connection = config.Mount.Connection
-		} else if config.Forward != nil {
-			connection = config.Forward.Connection
-		}
-		var directory, local string
-		if connection != nil {
-			directory, local = connection.Directory, originHostKey
-		}
-		record, err := launchResourceBackground(ctx, config, directory)
-		if err == nil {
-			started(record)
-			continue
-		}
-		if f := config.Forward; f != nil {
-			err = fmt.Errorf("%s: %w", f.description(local, f.Host), err)
-		}
-		failures = append(failures, err)
+func launchMount(ctx context.Context, mount ftpOptions) (resourceRecord, error) {
+	var directory string
+	if mount.Connection != nil {
+		directory = mount.Connection.Directory
 	}
-	return errors.Join(failures...)
+	return launchResourceBackground(ctx, resourceConfig{Mount: &mount}, directory)
 }
 
 func launchResourceBackground(ctx context.Context, config resourceConfig, directory string) (resourceRecord, error) {

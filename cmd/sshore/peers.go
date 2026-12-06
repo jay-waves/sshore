@@ -1,11 +1,9 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 
@@ -80,7 +78,7 @@ func validateRemoteTask(t peerRecord) error {
 		return fmt.Errorf("invalid peer resource ID")
 	}
 	switch kind {
-	case "mount", "forward", "network":
+	case "mount", "network":
 		if validSession(name) != nil {
 			return fmt.Errorf("invalid peer resource")
 		}
@@ -110,49 +108,4 @@ func beginIncomingMountTask(data jsontext.Value) func() {
 		return func() {}
 	}
 	return beginIncomingTask(task)
-}
-
-func watchPeerRecords(input io.Reader, kind string, report func(error)) error {
-	scanner := bufio.NewScanner(input)
-	scanner.Buffer(make([]byte, 1024), maxRemoteTaskSize)
-	var last peerRecord
-	var stop func()
-	defer func() {
-		if stop != nil {
-			stop()
-		}
-	}()
-	for scanner.Scan() {
-		var t peerRecord
-		if err := json.Unmarshal(scanner.Bytes(), &t); err != nil {
-			return err
-		}
-		if err := validateRemoteTask(t); err != nil {
-			return err
-		}
-		if kind != "" && peerKind(t.ID) != kind {
-			return fmt.Errorf("watch requires an active %s", kind)
-		}
-		if last.Key == "" {
-			last = t
-		} else if t.Key != last.Key || t.UID != last.UID || peerKind(t.ID) != peerKind(last.ID) || t.Manager != last.Manager || t.Direction != last.Direction {
-			return fmt.Errorf("resource identity changed during watch")
-		}
-		if stop != nil && t == last {
-			continue
-		}
-		next, err := leaseActivity(leaseRequest{Kind: "incoming", Peer: &t})
-		if err != nil {
-			if report != nil {
-				report(err)
-				report = nil
-			}
-			continue
-		}
-		if stop != nil {
-			stop()
-		}
-		stop, last = next, t
-	}
-	return scanner.Err()
 }
