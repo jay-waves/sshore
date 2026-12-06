@@ -53,7 +53,7 @@ func TestTmuxSession(t *testing.T) {
 	}
 	create := func(name string, parent *tmux.Session) *tmux.Session {
 		t.Helper()
-		session, err := manager.Create(tmux.SessionConfig{ID: name, Name: name, Process: config, Parent: parent, Events: events})
+		session, err := manager.Create(tmux.SessionConfig{Name: name, Process: config, Parent: parent, Events: events})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -129,7 +129,7 @@ func TestTmuxSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	disconnect(first)
-	want := tmux.RetainedChild{ID: "child", Name: "child", PinUntil: until}
+	want := tmux.RetainedChild{Key: child.Key(), Name: "child", PinUntil: until}
 	if got := parent.RetainedChildren(); len(got) != 1 || got[0] != want {
 		t.Fatalf("retained children after timed detach = %v, want [%v]", got, want)
 	}
@@ -154,7 +154,7 @@ func TestTmuxSession(t *testing.T) {
 	if directory := parent.WorkingDirectory(); directory != work {
 		t.Fatalf("resumed directory = %q, want %q", directory, work)
 	}
-	if manager.Lookup("child") != child {
+	if child.Snapshot().State == tmux.StateExited {
 		t.Fatal("disconnect removed the live child")
 	}
 }
@@ -175,7 +175,7 @@ func TestTmuxSlowAttach(t *testing.T) {
 	for _, phase := range []string{"ready", "replay"} {
 		t.Run(phase, func(t *testing.T) {
 			var manager tmux.Manager
-			session, err := manager.Create(tmux.SessionConfig{ID: phase, Process: tmux.ProcessConfig{
+			session, err := manager.Create(tmux.SessionConfig{Name: phase, Process: tmux.ProcessConfig{
 				Directory: t.TempDir(), TaskCgroup: cgroup,
 			}})
 			if err != nil {
