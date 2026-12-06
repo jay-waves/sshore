@@ -40,7 +40,9 @@ func TestResourceWorkerShutdown(t *testing.T) {
 					options["Rule"] = map[string]any{"local_port": 1234, "remote_port": 1234, "reverse": true}
 				case "network":
 					key = "Network"
-					options["IP"] = "100.96.0.1"
+					// networkAddress("127.0.0.1") keeps the worker on the startup
+					// path until the missing SSH banner is interrupted below.
+					options["IP"] = "100.116.47.105"
 				default:
 					options["Mountpoint"], options["Remote"] = t.TempDir(), "/"
 				}

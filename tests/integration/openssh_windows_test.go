@@ -303,7 +303,8 @@ func TestWindowsOpenSSH(t *testing.T) {
 		}
 		env := strings.TrimSpace(string(windowsRun(t, command("sh", ":", "--", "cmd.exe", "/d", "/c", "echo %_127_0_0_1_HOME%"))))
 		if !strings.EqualFold(filepath.Clean(env), filepath.Clean(wantHome)) {
-			t.Fatalf("_127_0_0_1_HOME=%q, want %q", env, wantHome)
+			list := windowsRun(t, command("list"))
+			t.Fatalf("_127_0_0_1_HOME=%q, want %q; resources:\n%s", env, wantHome, list)
 		}
 		// The initial mount deployed ssho in the remote fixture account's .ssho directory.
 		got := windowsRun(t, command("sh", mountpoint+`\.ssho:`, "--", "cmd.exe", "/d", "/c", "cd"))
@@ -376,7 +377,8 @@ func TestWindowsOpenSSH(t *testing.T) {
 		dialer := net.Dialer{Timeout: 10 * time.Second}
 		conn, err := dialer.DialContext(ctx, "tcp4", net.JoinHostPort(hostIP, port))
 		if err != nil {
-			t.Fatal("connect through Wintun TCP route:", err)
+			routes, _ := exec.CommandContext(ctx, "route.exe", "print", hostIP).CombinedOutput()
+			t.Fatalf("connect through Wintun TCP route: %v\nroute table:\n%s", err, routes)
 		}
 		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 		if _, err := io.WriteString(conn, "tcp-import"); err != nil {

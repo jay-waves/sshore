@@ -581,7 +581,7 @@ exit 23`
 		})
 	})
 	scenario("import :: approves the attached remote directory", func(t *testing.T, ctx context.Context) {
-		const endpoint = "fixture-alias:import-origin"
+		const endpoint = "fixture-alias:./import-origin"
 		run(t, ctx, "sh", host, "--", "sh", "-c", "mkdir -p import-origin && printf imported-directory > import-origin/marker")
 		point := t.TempDir()
 		var mountName string
@@ -628,7 +628,8 @@ exit 23`
 		}
 		env := strings.TrimSpace(string(local(t, ctx, "sh", ":", "--", "sh", "-c", `printf '%s\n%s' "$FIXTURE_ALIAS" "$FIXTURE_ALIAS_HOME"`)))
 		if got := strings.Split(env, "\n"); len(got) != 2 || got[0] != mountpoint || got[1] != mountpoint {
-			t.Fatalf("FIXTURE_ALIAS variables=%q, want both %q", env, mountpoint)
+			list := local(t, ctx, "list")
+			t.Fatalf("FIXTURE_ALIAS variables=%q, want both %q; resources:\n%s", env, mountpoint, list)
 		}
 	})
 	scenario("network import routes TCP and UDP through the host virtual address", func(t *testing.T, ctx context.Context) {
@@ -687,7 +688,8 @@ exit 23`
 		defer local(t, ctx, "kill", hostAlias)
 		env := strings.TrimSpace(string(local(t, ctx, "sh", ":", "--", "sh", "-c", `printf '%s' "$INVENTORY_HOST_IP"`)))
 		if env != hostIP {
-			t.Fatalf("INVENTORY_HOST_IP=%q, want %q", env, hostIP)
+			list := local(t, ctx, "list")
+			t.Fatalf("INVENTORY_HOST_IP=%q, want %q; resources:\n%s", env, hostIP, list)
 		}
 
 		tcpPort := strconv.Itoa(tcp.Addr().(*net.TCPAddr).Port)
