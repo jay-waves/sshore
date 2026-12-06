@@ -42,6 +42,7 @@ type resourceView struct {
 	ID           string `json:"id"`
 	Host         string `json:"host"`
 	Detail       string `json:"detail"`
+	Mountpoint   string `json:"mountpoint,omitempty"`
 	PeerHostname string `json:"peer_hostname,omitempty"`
 	ReadOnly     bool   `json:"read_only,omitempty"`
 }
@@ -102,6 +103,9 @@ func viewRecord(r resourceRecord) resourceView {
 	v := resourceView{PeerKey: r.PeerKey, UID: r.UID, ID: r.Kind + "/" + r.Name, Host: r.Host, PeerHostname: r.PeerHostname, Detail: r.Detail}
 	if r.Kind == "mount" {
 		v.ReadOnly = r.ReadOnly
+		if r.Direction != "->" {
+			v.Mountpoint = r.Mountpoint
+		}
 		v.Detail = sshio.FormatEndpoint(r.Host, r.Remote) + " -> " + r.Mountpoint
 	} else if r.Kind == "network" {
 		v.Detail = r.HostIP

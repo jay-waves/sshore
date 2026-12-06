@@ -297,9 +297,12 @@ func TestWindowsOpenSSH(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantHome := filepath.Join(home, ".sshore", "n", host, "home")
+		wantHome := filepath.Join(home, ".ssho", "n", host, "home")
 		if !strings.EqualFold(filepath.Clean(mountpoint), filepath.Clean(wantHome)) {
 			t.Fatalf("imported home path=%q, want %q", mountpoint, wantHome)
+		}
+		if listing := string(windowsRun(t, command("list"))); !strings.Contains(listing, "~/.ssho/n/"+host+"/home") || strings.Contains(listing, mountpoint) {
+			t.Fatalf("list should show the home-relative mountpoint:\n%s", listing)
 		}
 		checkWindowsImportEnv(t, ctx, command, "_127_0_0_1_HOME", wantHome)
 		// The initial mount deployed ssho in the remote fixture account's .ssho directory.
@@ -409,7 +412,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ipFile, err := os.ReadFile(filepath.Join(home, ".sshore", "net", host, "ip"))
+		ipFile, err := os.ReadFile(filepath.Join(home, ".ssho", "net", host, "ip"))
 		if err != nil || strings.TrimSpace(string(ipFile)) != hostIP {
 			t.Fatalf("network IP record=%q, want %q (%v)", ipFile, hostIP, err)
 		}

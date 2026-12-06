@@ -619,7 +619,7 @@ exit 23`
 		output := run(t, ctx, "import", host)
 		lines := strings.Split(strings.TrimSpace(output), "\n")
 		mountpoint := strings.TrimSpace(lines[len(lines)-1])
-		wantSuffix := filepath.Join(".sshore", "n", host, "home")
+		wantSuffix := filepath.Join(".ssho", "n", host, "home")
 		if !strings.HasSuffix(filepath.Clean(mountpoint), wantSuffix) {
 			t.Fatalf("import path %q does not end in %q", mountpoint, wantSuffix)
 		}
@@ -631,6 +631,9 @@ exit 23`
 		defer local(t, ctx, "kill", task)
 		if got, err := os.ReadFile(filepath.Join(mountpoint, marker)); err != nil || string(got) != "imported-home" {
 			t.Fatalf("read imported home marker %q: %v", got, err)
+		}
+		if listing := string(local(t, ctx, "list")); !strings.Contains(listing, "~/"+filepath.ToSlash(wantSuffix)) || strings.Contains(listing, mountpoint) {
+			t.Fatalf("list should show the home-relative mountpoint:\n%s", listing)
 		}
 		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", ":", "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected :")
@@ -691,15 +694,18 @@ exit 23`
 		if err != nil {
 			t.Fatal(err)
 		}
-		ipFile, err := os.ReadFile(filepath.Join(home, ".sshore", "net", hostAlias, "ip"))
+		ipFile, err := os.ReadFile(filepath.Join(home, ".ssho", "net", hostAlias, "ip"))
 		if err != nil || strings.TrimSpace(string(ipFile)) != hostIP {
 			t.Fatalf("network ip file=%q, want %q: %v", ipFile, hostIP, err)
 		}
 		defer local(t, ctx, "kill", hostAlias)
+		if listing := string(local(t, ctx, "list")); !strings.Contains(listing, hostAlias+" · "+hostIP) || strings.Contains(listing, "("+hostAlias+")") {
+			t.Fatalf("list should show the network host beside its IP in DETAIL:\n%s", listing)
+		}
 		if out, err := command(ctx, "import", hostAlias+"://").CombinedOutput(); err == nil {
 			t.Fatalf("duplicate network import succeeded: %s", out)
 		}
-		requireFile(t, filepath.Join(home, ".sshore", "net", hostAlias, "ip"), hostIP+"\n")
+		requireFile(t, filepath.Join(home, ".ssho", "net", hostAlias, "ip"), hostIP+"\n")
 		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", ":", "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected :")
 			send("printf 'IMPORT_IP=%s\\n' \"$INVENTORY_HOST_IP\"\n")

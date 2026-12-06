@@ -2,7 +2,7 @@
 
 ## Import paths and startup
 
-- `ssho import HOST` imports the remote home at `~/.sshore/n/HOST/home`.
+- `ssho import HOST` imports the remote home at `~/.ssho/n/HOST/home`.
 - From an attached remote shell, `ssho import ::` requests approval to import
   that shell's current directory onto the client.
 - The account daemon owns the SFTP task; its worker owns the SSH connection
@@ -28,15 +28,15 @@
 
 ## Import a host home into local shells
 
-`ssho import HOST` mounts the remote home at `~/.sshore/n/HOST/home`. Later
+`ssho import HOST` mounts the remote home at `~/.ssho/n/HOST/home`. Later
 local managed shells receive `HOST_HOME` and `HOST` variables pointing there.
 The mount stays active until stopped with `ssho kill`.
 
 ## Start a shell or run a command from a mounted directory
 
-If `ssho import pi` makes `~/.sshore/n/pi/home` available, then
-`ssho sh ~/.sshore/n/pi/home/src:` opens a shell in
-`/srv/app/src` on `pi`. Use `ssho sh ~/.sshore/n/pi/home: -- pwd` at the imported root.
+If `ssho import pi` makes `~/.ssho/n/pi/home` available, then
+`ssho sh ~/.ssho/n/pi/home/src:` opens a shell in
+`/srv/app/src` on `pi`. Use `ssho sh ~/.ssho/n/pi/home: -- pwd` at the imported root.
 The trailing colon selects a directory in an active imported SFTP filesystem.
 After changing into the imported directory, run `ssho sh .: -- exec make`.
 An unmounted directory gives an error.

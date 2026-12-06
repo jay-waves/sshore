@@ -67,18 +67,6 @@ func networkResourceName(host string) string {
 	return name + suffix
 }
 
-func networkImportDirectory(host string) (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	directory := filepath.Join(home, ".sshore", "net", host)
-	if err := os.MkdirAll(directory, 0700); err != nil {
-		return "", err
-	}
-	return directory, nil
-}
-
 func startNetworkImport(host string, sshArgs []string) (int, error) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		return 2, usage("network import is supported on Linux and Windows")
@@ -142,7 +130,7 @@ func runNetworkWorker(parent context.Context, config resourceConfig, read func(a
 		return err
 	}
 	defer device.Close()
-	ipDirectory, err := networkImportDirectory(n.Host)
+	ipDirectory, err := prepareImportDirectory("net", n.Host)
 	if err != nil {
 		return err
 	}

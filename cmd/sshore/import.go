@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/jay-waves/sshore/internal/sys"
 )
 
 func validateImportHost(host string) error {
@@ -15,13 +17,20 @@ func validateImportHost(host string) error {
 	return validateHostOperand("import", host)
 }
 
-func importHomeMountpoint(host string) (string, error) {
-	home, err := os.UserHomeDir()
+func prepareImportDirectory(kind, host string) (string, error) {
+	dir, err := sys.ExpandHome(filepath.Join("~", ".ssho", kind, host))
 	if err != nil {
 		return "", err
 	}
-	parent := filepath.Join(home, ".sshore", "n", host)
-	if err := os.MkdirAll(parent, 0700); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+func importHomeMountpoint(host string) (string, error) {
+	parent, err := prepareImportDirectory("n", host)
+	if err != nil {
 		return "", err
 	}
 	point := filepath.Join(parent, "home")

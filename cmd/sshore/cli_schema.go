@@ -736,7 +736,7 @@ Stop the local account daemon
        ssho import HOST:// [SSH options]
        ssho import ::
 
-Import HOST's home directory under ~/.sshore/n/HOST/home.
+Import HOST's home directory under ~/.ssho/n/HOST/home.
 Import HOST:// to assign a virtual address and route HOST_IP traffic through SSH.
 From an attached remote shell, import :: requests approval to import the current
 directory into the local machine. Use ssho kill to stop an import.

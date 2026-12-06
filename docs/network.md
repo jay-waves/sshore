@@ -42,7 +42,7 @@ The daemon owns each registered mount, forward, or network worker through its co
 Closing the pipe or sending SIGTERM to the worker requests shutdown. A network import keeps
 one SSH carrier open; the client TUN's TCP and UDP handlers open multiplexed streams on demand.
 Each address represents services listening on the remote host's loopback, addressed by port.
-The network import records its virtual peer address in `~/.sshore/net/HOST/ip`
+The network import records its virtual peer address in `~/.ssho/net/HOST/ip`
 and sets HOST_IP in later local managed shells. `ip` is a readable address record;
 active routing belongs to the import task. Stop it with `ssho kill`.
 A mount follows its [unmount rules](mount.md).

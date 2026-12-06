@@ -87,7 +87,7 @@ ssho import pi                  # Import the remote home
 ssho import pi://               # Assign an address; later shells get PI_IP
 ```
 
-The home is available at `~/.sshore/n/pi/home`. Network imports support Linux
+The home is available at `~/.ssho/n/pi/home`. Network imports support Linux
 and Windows. They need permission to configure a TUN device; Windows also
 needs the bundled Wintun runtime. Use `ssho kill ID` to stop an import.
 From an attached remote shell, `ssho import ::` requests approval to import

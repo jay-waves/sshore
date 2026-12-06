@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -41,6 +42,7 @@ func writeList(out io.Writer, inv inventory, current TaskID, color bool) {
 func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, screenWidth int) {
 	rows := []taskTableRow{}
 	hostInfos := map[string]hostInfo{}
+	home, _ := os.UserHomeDir()
 	now := time.Now()
 	for _, s := range inv.Shells {
 		host := cmp.Or(s.Host, localInventoryHost)
@@ -53,7 +55,11 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 			}
 		}
 		selected := !s.Observed && current != 0 && s.Instance == current && s.State == taskActive
-		detail := joinTaskDetails(cmp.Or(s.ProgramLine, s.Shell), s.Directory)
+		directory := s.Directory
+		if host == localInventoryHost && !s.Hosted {
+			directory = displayHomePath(home, directory)
+		}
+		detail := joinTaskDetails(cmp.Or(s.ProgramLine, s.Shell), directory)
 		if s.Observed && !s.SeenAt.IsZero() {
 			detail = joinTaskDetails(detail, "seen "+observationAge(s.SeenAt, now))
 		}
@@ -63,7 +69,12 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 	}
 	for _, r := range inv.Resources {
 		kind, name := r.kindAndName()
-		rows = append(rows, taskTableRow{r.UID.String(), name, kind, localInventoryHost, taskActive, "", resourceListDetail(r), false})
+		detail := resourceListDetail(r, home)
+		if kind == "network" {
+			name = ""
+			detail = joinTaskDetails(r.Host, detail)
+		}
+		rows = append(rows, taskTableRow{r.UID.String(), name, kind, localInventoryHost, taskActive, "", detail, false})
 	}
 	for _, p := range inv.Peers {
 		kind, name, _ := strings.Cut(p.ID, "/")
@@ -149,12 +160,31 @@ func readOnlyDetail(detail string) string {
 	return "read-only · " + detail
 }
 
-func resourceListDetail(r resourceView) string {
+func resourceListDetail(r resourceView, home string) string {
 	detail := r.Detail
+	if r.Mountpoint != "" {
+		if endpoint, ok := strings.CutSuffix(detail, r.Mountpoint); ok {
+			detail = endpoint + displayHomePath(home, r.Mountpoint)
+		}
+	}
 	if r.ReadOnly {
 		detail = readOnlyDetail(detail)
 	}
 	return detail
+}
+
+func displayHomePath(home, path string) string {
+	if !filepath.IsAbs(home) || !filepath.IsAbs(path) {
+		return path
+	}
+	relative, err := filepath.Rel(home, path)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return path
+	}
+	if relative == "." {
+		return "~"
+	}
+	return "~/" + filepath.ToSlash(relative)
 }
 
 func observationAge(seen, now time.Time) string {

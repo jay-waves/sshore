@@ -1,5 +1,34 @@
 # Transport performance
 
+## TUN network import and port forwarding
+
+The `o0.13.9` code was tested on Fedora with an Alpine OpenSSH fixture on the same
+machine. The benchmark enabled the old port-forward CLI in a temporary build so
+both paths used the same binary, SSH server and loopback service. Traffic was
+measured in alternating order with no added network delay.
+
+The table shows the 128 MiB run with six transfers per direction, 150 first-response
+samples per protocol and 1,200 established-flow samples per protocol. Two 32 MiB
+runs produced similar results.
+
+| Measure | Port forward | TUN import |
+| --- | ---: | ---: |
+| TCP upload, median MiB/s | 462 | 295 |
+| TCP download, median MiB/s | 414 | 175 |
+| TCP connect through first reply, p95 ms | 0.403 | 0.611 |
+| Established TCP round trip, p95 ms | 0.119 | 0.181 |
+| First UDP request and reply, p95 ms | 0.436 | 0.512 |
+| Established UDP round trip, p95 ms | 0.137 | 0.166 |
+| Startup to ready, ms | 104 per mapping | 135 per host |
+
+TCP upload was 36% slower and download was 58% slower through TUN in the 128 MiB
+run. The established TCP p95 difference was 0.062 ms, and established UDP differed
+by 0.029 ms. Each path returned all 4,050 sequential 64-byte UDP probes across
+the three runs. A TUN import exposes multiple TCP and UDP ports on one virtual
+address. The forward startup measurement covers one port and protocol. These
+results cover same-machine Linux traffic. WAN, Windows and concurrent load were
+outside the test.
+
 ## Mount file data
 
 On a 20 Mbit/s link, [transparent compression](network.md#transparent-compression) raised text
