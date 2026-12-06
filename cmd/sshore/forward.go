@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/ports"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/termui"
+	"github.com/jay-waves/sshore/internal/tun/port"
 )
 
 func parsePort(s string) (int, error) {
@@ -33,10 +33,10 @@ func splitPortEndpoint(value string) (string, string, error) {
 	return splitEndpoint(value)
 }
 
-func parseForwardRules(args []string, attached bool) (string, []ports.Rule, error) {
+func parseForwardRules(args []string, attached bool) (string, []port.Rule, error) {
 	if len(args) == 2 {
 		host, rule, err := parseForwardEndpoints(args, attached)
-		return host, []ports.Rule{rule}, err
+		return host, []port.Rule{rule}, err
 	}
 	target := args[len(args)-1]
 	_, targetPort, err := splitPortEndpoint(target)
@@ -47,7 +47,7 @@ func parseForwardRules(args []string, attached bool) (string, []ports.Rule, erro
 		return "", nil, usage("multiple sources require a target without a port")
 	}
 	var host string
-	rules := make([]ports.Rule, 0, len(args)-1)
+	rules := make([]port.Rule, 0, len(args)-1)
 	seen := make(map[int]bool, len(args)-1)
 	for _, source := range args[:len(args)-1] {
 		_, port, err := splitPortEndpoint(source)
@@ -76,8 +76,8 @@ func parseForwardRules(args []string, attached bool) (string, []ports.Rule, erro
 
 // Both entry points mirror SOURCE on TARGET. Only the client endpoint may
 // omit its port, and a remote request can only suggest that client port.
-func parseForwardEndpoints(args []string, attached bool) (string, ports.Rule, error) {
-	var rule ports.Rule
+func parseForwardEndpoints(args []string, attached bool) (string, port.Rule, error) {
+	var rule port.Rule
 	if len(args) != 2 {
 		return "", rule, usage("forward requires SOURCE TARGET")
 	}
@@ -154,19 +154,19 @@ func validateForwardProposal(op operation) error {
 	return nil
 }
 
-func pendingForwardDescription(r ports.Rule) string {
+func pendingForwardDescription(r port.Rule) string {
 	service := "service"
 	if r.UDP {
 		service = "UDP service"
 	}
 	if r.Reverse {
-		return fmt.Sprintf("Mirror a local %s on remote port %s", service, ports.Loopback(r.RemotePort))
+		return fmt.Sprintf("Mirror a local %s on remote port %s", service, port.Loopback(r.RemotePort))
 	}
-	return fmt.Sprintf("Mirror remote %s %s on a local port", service, ports.Loopback(r.RemotePort))
+	return fmt.Sprintf("Mirror remote %s %s on a local port", service, port.Loopback(r.RemotePort))
 }
 
 type forwardConfig struct {
-	Rule       ports.Rule
+	Rule       port.Rule
 	Connection *recentConnection
 	Retries    int
 	ApprovalID string
@@ -199,7 +199,7 @@ func validateForwardConfig(f forwardConfig) error {
 	return f.Rule.Validate(false)
 }
 
-func forwardOperations(rules []ports.Rule) []operation {
+func forwardOperations(rules []port.Rule) []operation {
 	ops := make([]operation, len(rules))
 	for i, rule := range rules {
 		ops[i] = operation{Kind: "forward", Forward: rule}
@@ -207,7 +207,7 @@ func forwardOperations(rules []ports.Rule) []operation {
 	return ops
 }
 
-func startForwards(host string, ssh []string, retries int, rules []ports.Rule) (int, error) {
+func startForwards(host string, ssh []string, retries int, rules []port.Rule) (int, error) {
 	configs := make([]resourceConfig, 0, len(rules))
 	for _, rule := range rules {
 		rule.LocalPort = cmp.Or(rule.LocalPort, rule.RemotePort)
@@ -288,7 +288,7 @@ func (s *resourceService) retryForward(ctx context.Context, retries int, attempt
 	}
 }
 
-func startForwardConnection(ctx context.Context, f forwardConfig, s *resourceService, initial bool, diagnostic io.Writer) (*ports.Session, error) {
+func startForwardConnection(ctx context.Context, f forwardConfig, s *resourceService, initial bool, diagnostic io.Writer) (*port.Session, error) {
 	return f.Rule.Start(ctx, true, func(ctx context.Context) (io.ReadWriteCloser, error) {
 		if f.Connection != nil {
 			request := approvedResourceRequest(f.Connection.Session, f.ResumePID, f.ApprovalID, operation{Kind: "forward", Forward: f.Rule})

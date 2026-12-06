@@ -5,17 +5,17 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jay-waves/sshore/internal/ports"
+	"github.com/jay-waves/sshore/internal/tun/port"
 )
 
 const maxRequestItems = 16
 
 type operation struct {
-	Kind      string     `json:"kind"`
-	ReadOnly  bool       `json:"read_only,omitempty"`
-	Path      string     `json:"path,omitempty"`
-	Forward   ports.Rule `json:"forward,omitzero"`
-	LocalHint string     `json:"local_hint,omitempty"`
+	Kind      string    `json:"kind"`
+	ReadOnly  bool      `json:"read_only,omitempty"`
+	Path      string    `json:"path,omitempty"`
+	Forward   port.Rule `json:"forward,omitzero"`
+	LocalHint string    `json:"local_hint,omitempty"`
 }
 
 type requestRecord struct {
@@ -62,7 +62,7 @@ func validateOperations(ops []operation) error {
 			if !validOperationPath(op.Path) {
 				return fmt.Errorf("invalid mount path")
 			}
-			if op.Forward != (ports.Rule{}) {
+			if op.Forward != (port.Rule{}) {
 				return fmt.Errorf("unexpected port in mount request")
 			}
 			if op.Kind == "mount" && len(ops) != 1 {

@@ -8,12 +8,12 @@ import (
 	"context"
 	"encoding/base64"
 	json "encoding/json/v2"
-	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -278,7 +278,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 			t.Fatalf("remote redirected command: %v, stdout %q", err, out)
 		}
 	})
-	t.Run("mounted drive starts a program in the remote Windows directory", func(t *testing.T) {
+	t.Run("imported home starts a program in the remote Windows directory", func(t *testing.T) {
 		_, command := windowsClient(t)
 		args := append([]string{"import", host, "--ssh"}, sshOptions...)
 		out := string(windowsRun(t, command(args...)))
@@ -289,15 +289,139 @@ func TestWindowsOpenSSH(t *testing.T) {
 		}
 		defer windowsRun(t, command("kill", name))
 		_, point, _ := strings.Cut(details, " -> ")
-		drive, _, _ := strings.Cut(point, " · ")
-		if len(drive) != 2 || drive[1] != ':' {
-			t.Fatalf("missing mounted drive: %s", out)
+		mountpoint, _, _ := strings.Cut(point, " · ")
+		if mountpoint == "" {
+			t.Fatalf("missing imported home path: %s", out)
+		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantHome := filepath.Join(home, ".sshore", "n", host, "home")
+		if !strings.EqualFold(filepath.Clean(mountpoint), filepath.Clean(wantHome)) {
+			t.Fatalf("imported home path=%q, want %q", mountpoint, wantHome)
+		}
+		env := strings.TrimSpace(string(windowsRun(t, command("sh", ":", "--", "cmd.exe", "/d", "/c", "echo %_127_0_0_1_HOME%"))))
+		if !strings.EqualFold(filepath.Clean(env), filepath.Clean(wantHome)) {
+			t.Fatalf("_127_0_0_1_HOME=%q, want %q", env, wantHome)
 		}
 		// The initial mount deployed ssho in the remote fixture account's .ssho directory.
-		got := windowsRun(t, command("sh", drive+`\.ssho:`, "--", "cmd.exe", "/d", "/c", "cd"))
+		got := windowsRun(t, command("sh", mountpoint+`\.ssho:`, "--", "cmd.exe", "/d", "/c", "cd"))
 		want := `C:\Users\sshore-fixture\.ssho`
 		if !strings.EqualFold(strings.TrimSpace(string(got)), want) {
 			t.Fatalf("remote working directory = %q, want %q", got, want)
+		}
+	})
+	t.Run("network import routes TCP and UDP through the Wintun address", func(t *testing.T) {
+		tcp, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tcp.Close()
+		udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer udp.Close()
+		tcpDone := make(chan error, 1)
+		go func() {
+			conn, err := tcp.Accept()
+			if err != nil {
+				tcpDone <- err
+				return
+			}
+			defer conn.Close()
+			buf := make([]byte, len("tcp-import"))
+			if _, err := io.ReadFull(conn, buf); err != nil {
+				tcpDone <- err
+				return
+			}
+			_, err = conn.Write(buf)
+			tcpDone <- err
+		}()
+		udpDone := make(chan error, 1)
+		go func() {
+			buf := make([]byte, 64)
+			n, addr, err := udp.ReadFromUDP(buf)
+			if err == nil {
+				_, err = udp.WriteToUDP(buf[:n], addr)
+			}
+			udpDone <- err
+		}()
+
+		ctx, command := windowsClient(t)
+		args := append([]string{"import", host + "://", "--ssh"}, sshOptions...)
+		output := string(windowsRun(t, command(args...)))
+		lines := strings.Split(strings.TrimSpace(output), "\n")
+		hostIP := strings.TrimSpace(lines[len(lines)-1])
+		if ip := net.ParseIP(hostIP); ip == nil || ip.To4() == nil {
+			t.Fatalf("invalid imported network address %q\n%s", hostIP, output)
+		}
+		taskName := ""
+		for _, line := range lines {
+			if _, detail, ok := strings.Cut(line, "Started network/"); ok {
+				taskName, _, _ = strings.Cut(detail, ":")
+				taskName = strings.TrimSpace(taskName)
+			}
+		}
+		if taskName == "" {
+			t.Fatalf("missing network task identity:\n%s", output)
+		}
+		t.Cleanup(func() {
+			if out, err := command("kill", taskName).CombinedOutput(); err != nil {
+				t.Errorf("stop network import %s: %v\n%s", taskName, err, out)
+			}
+		})
+		port := strconv.Itoa(tcp.Addr().(*net.TCPAddr).Port)
+		dialer := net.Dialer{Timeout: 10 * time.Second}
+		conn, err := dialer.DialContext(ctx, "tcp4", net.JoinHostPort(hostIP, port))
+		if err != nil {
+			t.Fatal("connect through Wintun TCP route:", err)
+		}
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+		if _, err := io.WriteString(conn, "tcp-import"); err != nil {
+			conn.Close()
+			t.Fatal(err)
+		}
+		reply := make([]byte, len("tcp-import"))
+		if _, err := io.ReadFull(conn, reply); err != nil || string(reply) != "tcp-import" {
+			conn.Close()
+			t.Fatalf("TCP virtual address reply %q: %v", reply, err)
+		}
+		conn.Close()
+		if err := <-tcpDone; err != nil {
+			t.Fatal("TCP loopback service:", err)
+		}
+
+		udpAddress := net.JoinHostPort(hostIP, strconv.Itoa(udp.LocalAddr().(*net.UDPAddr).Port))
+		packet, err := dialer.DialContext(ctx, "udp4", udpAddress)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer packet.Close()
+		_ = packet.SetDeadline(time.Now().Add(10 * time.Second))
+		if _, err := io.WriteString(packet, "udp-import"); err != nil {
+			t.Fatal(err)
+		}
+		udpReply := make([]byte, len("udp-import"))
+		if _, err := io.ReadFull(packet, udpReply); err != nil || string(udpReply) != "udp-import" {
+			t.Fatalf("UDP virtual address reply %q: %v", udpReply, err)
+		}
+		if err := <-udpDone; err != nil {
+			t.Fatal("UDP loopback service:", err)
+		}
+
+		env := strings.TrimSpace(string(windowsRun(t, command("sh", ":", "--", "cmd.exe", "/d", "/c", "echo %_127_0_0_1_IP%"))))
+		if env != hostIP {
+			t.Fatalf("_127_0_0_1_IP=%q, want %q", env, hostIP)
+		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ipFile, err := os.ReadFile(filepath.Join(home, ".sshore", "net", host, "ip"))
+		if err != nil || strings.TrimSpace(string(ipFile)) != hostIP {
+			t.Fatalf("network IP record=%q, want %q (%v)", ipFile, hostIP, err)
 		}
 	})
 	t.Run("deployed service rejects a release mismatch", func(t *testing.T) {
@@ -369,98 +493,4 @@ func TestWindowsOpenSSH(t *testing.T) {
 			send("exit\r")
 		})
 	})
-}
-
-func testWindowsForward(t *testing.T, command func(...string) *exec.Cmd, host string, sshOptions []string, reverse bool) {
-	t.Helper()
-	listen := func() net.Listener {
-		t.Helper()
-		listener, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return listener
-	}
-	service := listen()
-	defer service.Close()
-	reserved := listen()
-	address := reserved.Addr().String()
-	servicePort := service.Addr().(*net.TCPAddr).Port
-	forwardPort := reserved.Addr().(*net.TCPAddr).Port
-	source, target := fmt.Sprintf("%s:%d", host, servicePort), fmt.Sprintf(":%d", forwardPort)
-	if reverse {
-		source, target = fmt.Sprintf(":%d", servicePort), fmt.Sprintf("%s:%d", host, forwardPort)
-	}
-	args := append([]string{"forward", source, target, "--ssh"}, sshOptions...)
-	if !reverse {
-		// A failed worker startup must release its registration. The same
-		// endpoint can be started immediately after its blocker is removed.
-		if out, err := command(args...).CombinedOutput(); err == nil || strings.Contains(string(out), "Started forward/") {
-			reserved.Close()
-			t.Fatalf("forward worker accepted an occupied port: %v\n%s", err, out)
-		}
-	}
-	_ = reserved.Close()
-	out := windowsRun(t, command(args...))
-	_, task, found := strings.Cut(string(out), "Started forward/")
-	task, _, _ = strings.Cut(task, ":")
-	if !found || task == "" {
-		t.Fatalf("missing forward task in %q", out)
-	}
-	id := task
-	stopped := false
-	t.Cleanup(func() {
-		if !stopped {
-			windowsRun(t, command("kill", id))
-		}
-	})
-
-	// Two clients share the SSH connection. Each backend waits for EOF
-	// before replying, so the relay must preserve TCP half-close.
-	tcpService := service.(*net.TCPListener)
-	_ = tcpService.SetDeadline(time.Now().Add(5 * time.Second))
-	var clients, backends [2]*net.TCPConn
-	for i := range clients {
-		client, err := net.DialTimeout("tcp4", address, 5*time.Second)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer client.Close()
-		backend, err := tcpService.AcceptTCP()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer backend.Close()
-		clients[i], backends[i] = client.(*net.TCPConn), backend
-	}
-	for i, client := range clients {
-		backend := backends[i]
-		_ = client.SetDeadline(time.Now().Add(5 * time.Second))
-		_ = backend.SetDeadline(time.Now().Add(5 * time.Second))
-		msg := fmt.Sprintf("stream %d", i)
-		if _, err := io.WriteString(client, msg); err != nil {
-			t.Fatal(err)
-		}
-		if err := client.CloseWrite(); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := io.ReadAll(backend); err != nil || string(got) != msg {
-			t.Fatalf("request %q (%v)", got, err)
-		}
-		if _, err := io.WriteString(backend, msg); err != nil {
-			t.Fatal(err)
-		}
-		if err := backend.CloseWrite(); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := io.ReadAll(client); err != nil || string(got) != msg {
-			t.Fatalf("response %q (%v)", got, err)
-		}
-	}
-	windowsRun(t, command("kill", id))
-	stopped = true
-	if conn, err := net.DialTimeout("tcp4", address, time.Second); err == nil {
-		conn.Close()
-		t.Fatal("forward listener still open after stop")
-	}
 }

@@ -18,6 +18,7 @@ deploys a server from a release archive.
 | `shell HOST -- COMMAND` without a PTY | One SSH exec channel to the shell-command service. | The service runs the command through the account's shell and returns its exit status. |
 | `import HOST` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The data stream returns the mount version, account identity and remote home before starting SFTP. |
 | `import HOST://` | One SSH exec channel runs a network agent. A smux session carries control and one child stream per TCP connection or UDP association. | The client creates a TUN interface and a route for HOST_IP. The first packet to HOST_IP opens a remote loopback socket for its destination port. |
+| `import ::` | The attached SSH session carries an approved SFTP export from the current remote directory to the client. | The client reviews the request and chooses the local import directory. |
 | `lp HOST` | One SSH exec channel to the selected host. | The host returns its listener table in one reply. |
 | `ping` | The client measures connection setup and SSH protocol round trips. | Probes request a reply on the authenticated connection. |
 | `copy-id` | An SSH exec operation against the selected account. | The command uses SSH authentication to install the selected public key. |
@@ -41,8 +42,19 @@ The daemon owns each registered mount, forward, or network worker through its co
 Closing the pipe or sending SIGTERM to the worker requests shutdown. A network import keeps
 one SSH carrier open; the client TUN's TCP and UDP handlers open multiplexed streams on demand.
 Each address represents services listening on the remote host's loopback, addressed by port.
-The network import sets HOST_IP in later local managed shells. Stop it with `ssho kill`.
+The network import records its virtual peer address in `~/.sshore/net/HOST/ip`
+and sets HOST_IP in later local managed shells. `ip` is a readable address record;
+active routing belongs to the import task. Stop it with `ssho kill`.
 A mount follows its [unmount rules](mount.md).
+Creating a TUN interface and routes needs network administration permission on
+Linux and Windows. Windows packages include Wintun; macOS network imports are
+not supported yet.
+Linux attaches the kernel TUN file descriptor to gVisor's fd based endpoint.
+Windows uses Wintun directly: inbound packets are copied once into gVisor and
+released from the driver ring immediately; outbound packet views are copied
+straight into the Wintun send ring without flattening an intermediate buffer.
+The client uses Wintun as a packet device and does not use the WireGuard
+tunneling protocol.
 
 ## Transparent compression
 
@@ -72,7 +84,7 @@ per stream, 32 KiB frames, and a 4 MiB receive budget per smux session. The term
 `Datagram` preserves packet boundaries on a child stream using length framing.
 The carrier delivers packets reliably and in order. Retransmission can delay later
 packets. UDP in a network import therefore runs over reliable SSH streams as well.
-[UDP forwarding](../internal/ports/udp.go) owns local sockets, sender
+[UDP forwarding](../internal/tun/port/udp.go) owns local sockets, sender
 routing, idle expiry and queue overflow. Small queued packets reuse storage after
 successful sends. The framing buffer travels with the payload through the send.
 

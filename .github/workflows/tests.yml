@@ -29,6 +29,11 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache-dependency-path: |
+            go.mod
+            go.sum
+            sftp/go.mod
+            sftp/go.sum
       - name: Core unit tests
         run: |
           go run ./scripts go test ./...
@@ -48,6 +53,11 @@ jobs:
         with:
           # Use the patched Go release already in the Windows runner's tool cache.
           go-version: '1.27.x'
+          cache-dependency-path: |
+            go.mod
+            go.sum
+            sftp/go.mod
+            sftp/go.sum
       - name: Windows SFTP path parsing
         run: go -C sftp test -run '^TestWindowsSFTPPaths$' ./localfs
       - name: Installer on Windows PowerShell 5.1
@@ -65,6 +75,19 @@ jobs:
           $env:SSHO_TEST_WINDOWS_CLIENT = Join-Path $env:RUNNER_TEMP ssho.exe
           "SSHO_TEST_WINDOWS_CLIENT=$env:SSHO_TEST_WINDOWS_CLIENT" >> $env:GITHUB_ENV
           go run ./scripts go build -ldflags '-X main.version=0.0.0' -o $env:SSHO_TEST_WINDOWS_CLIENT ./cmd/sshore
+      - name: Prepare signed Wintun runtime
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'wintun.zip'
+          Invoke-WebRequest -Uri 'https://www.wintun.net/builds/wintun-0.14.1.zip' -OutFile $archive
+          $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+          if ($hash -ne '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51') {
+            throw "Unexpected Wintun archive SHA-256: $hash"
+          }
+          $extract = Join-Path $env:RUNNER_TEMP 'wintun-runtime'
+          Expand-Archive -Path $archive -DestinationPath $extract -Force
+          Copy-Item (Join-Path $extract 'wintun\bin\amd64\wintun.dll') (Join-Path $env:RUNNER_TEMP 'wintun.dll') -Force
       - name: Install WinFsp
         run: choco install winfsp --yes --no-progress
       - name: Windows CLI, installer, ConPTY and mount integration

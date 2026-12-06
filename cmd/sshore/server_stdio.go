@@ -9,7 +9,7 @@ import (
 	"sync"
 
 	"github.com/jay-waves/sshore/internal/files/mountfs"
-	"github.com/jay-waves/sshore/internal/ports"
+	"github.com/jay-waves/sshore/internal/tun/port"
 	"github.com/pkg/sftp/v2/localfs"
 )
 
@@ -33,7 +33,7 @@ func serveRemoteRequest(req remoteServiceRequest) error {
 		account, _ := localMachineIdentity()
 		return mountfs.Serve(agentStdio(), version, account, remoteFileHome(), nil, beginIncomingMountTask)
 	case "listeners":
-		rows, err := ports.ReadListenerSnapshot(context.Background())
+		rows, err := port.ReadListenerSnapshot(context.Background())
 		if err != nil {
 			return err
 		}
@@ -73,7 +73,7 @@ func remoteFileHome() string {
 	return wire
 }
 
-func serveForwardAgent(req *ports.Rule) error {
+func serveForwardAgent(req *port.Rule) error {
 	if req == nil {
 		return fmt.Errorf("invalid forward request")
 	}
@@ -84,7 +84,7 @@ func serveForwardAgent(req *ports.Rule) error {
 	return nil
 }
 
-func serveForward(c io.ReadWriteCloser, rule ports.Rule) {
+func serveForward(c io.ReadWriteCloser, rule port.Rule) {
 	published := false
 	s, err := rule.Start(context.Background(), false, func(context.Context) (io.ReadWriteCloser, error) {
 		published = true

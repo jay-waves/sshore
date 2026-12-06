@@ -29,6 +29,13 @@
 - Define CLI grammar once. Parsing and help must leave services and state untouched. Make
   destructive consequences and confirmations explicit.
 
+## Build and CI
+
+- Run Go build, test, and vet through `go run ./scripts go ...`; it applies the pinned SSH and
+  WinFsp patches in a temporary workspace. Raw Go commands can fail with missing WinFsp symbols.
+- Use `go run ./scripts go test ./...` for unit tests. CI workflows are in `.github/workflows/`;
+  local build and integration instructions are in [docs/build.md](docs/build.md).
+
 ## Documentation
 
 - Keep only `README.md` and `AGENTS.md` at the root among documentation files.

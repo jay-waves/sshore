@@ -1,6 +1,6 @@
 //go:build !linux && !windows
 
-package netstack
+package dev
 
 import (
 	"fmt"

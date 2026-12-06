@@ -11,19 +11,23 @@ opt-in, conflict handling and optional watching before implementing it.
 Run explicit `bash -c` in the command console on the host and in the directory
 shown by the prompt.
 
-Keep the distinction between experimental `mnt --live-on` and `ssho sh`
-disconnect protection visible in task feedback. A shell survives for
-reattachment. A live-on mount preserves its client entry and opens a new
-file session after disconnect or `ssho kill`.
-
 Give users a way to verify a pending local approval from a trusted local action.
 A remote program can draw a fake approval prompt without requesting approval, so
 the remote input lock never starts. Treat suspicious prompts as remote output and
 check from a separate local terminal before proceeding.
 
+Compare the old port-forward worker with `import HOST://` before removing the
+worker. The old design maps selected local and remote ports over SSH streams and
+supports reverse listeners and UDP. Network import assigns a virtual host IP;
+connections to `HOST_IP:PORT` open remote loopback TCP or UDP sockets on demand.
+It replaces local-to-remote service access, but does not provide reverse listeners.
+Network import needs TUN permissions and Wintun on Windows; port forwarding does not.
+Decide whether to remove the old internal worker after reviewing these differences.
+
 ## Platform gaps
 
 - Validate macOS hosted shell lifecycle, SSH deployment and mounts on Apple Silicon.
+- Add virtual network import support on macOS.
 - Add client and host builds for Intel macOS.
 - Support handle-based canonical paths for Windows directory mounts.
 - Allow a Windows hosted shell to act as the intermediate hop in a nested shell route.

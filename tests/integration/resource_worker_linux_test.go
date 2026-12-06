@@ -20,7 +20,7 @@ func TestResourceWorkerShutdown(t *testing.T) {
 	if binary == "" {
 		t.Skip("set SSHO_TEST_OPENSSH to a Linux release build")
 	}
-	for _, kind := range []string{"mount", "forward"} {
+	for _, kind := range []string{"mount", "forward", "network"} {
 		for _, stop := range []string{"SIGTERM", "owner EOF"} {
 			t.Run(kind+"/"+stop, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -33,9 +33,15 @@ func TestResourceWorkerShutdown(t *testing.T) {
 				deadline, _ := ctx.Deadline()
 				peer.SetDeadline(deadline)
 				options := map[string]any{"Host": "127.0.0.1", "Name": "test-worker", "SSH": []string{"-F", "none", "-p", strconv.Itoa(peer.Addr().(*net.TCPAddr).Port)}}
-				if kind == "forward" {
+				key := "Mount"
+				switch kind {
+				case "forward":
+					key = "Forward"
 					options["Rule"] = map[string]any{"local_port": 1234, "remote_port": 1234, "reverse": true}
-				} else {
+				case "network":
+					key = "Network"
+					options["IP"] = "100.96.0.1"
+				default:
 					options["Mountpoint"], options["Remote"] = t.TempDir(), "/"
 				}
 				cmd := exec.CommandContext(ctx, binary, "daemon", kind)
@@ -55,10 +61,6 @@ func TestResourceWorkerShutdown(t *testing.T) {
 						_ = cmd.Wait()
 					}
 				})
-				key := "Mount"
-				if kind == "forward" {
-					key = "Forward"
-				}
 				if err := json.NewEncoder(input).Encode(map[string]any{"UID": uint32(0xab123456), key: options}); err != nil {
 					t.Fatal(err)
 				}

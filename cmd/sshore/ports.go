@@ -8,23 +8,23 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jay-waves/sshore/internal/ports"
 	"github.com/jay-waves/sshore/internal/termui"
+	"github.com/jay-waves/sshore/internal/tun/port"
 	"golang.org/x/term"
 )
 
-func listListeners(ctx context.Context, host string, ssh []string) (ports.ListenerSnapshot, error) {
+func listListeners(ctx context.Context, host string, ssh []string) (port.ListenerSnapshot, error) {
 	if host == "" {
-		return ports.ReadListenerSnapshot(ctx)
+		return port.ReadListenerSnapshot(ctx)
 	}
 	stream, err := startHostService(ctx, options{host: host, ssh: ssh}, remoteServiceRequest{Operation: "listeners"})
 	if err != nil {
-		return ports.ListenerSnapshot{}, err
+		return port.ListenerSnapshot{}, err
 	}
 	defer stream.CloseAndWait()
-	var snapshot ports.ListenerSnapshot
+	var snapshot port.ListenerSnapshot
 	if err := readControlJSON(stream, &snapshot); err != nil {
-		return ports.ListenerSnapshot{}, err
+		return port.ListenerSnapshot{}, err
 	}
 	return snapshot, stream.Wait()
 }

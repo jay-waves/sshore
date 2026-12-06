@@ -12,10 +12,10 @@ import (
 	"time"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
-	"github.com/jay-waves/sshore/internal/ports"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
+	"github.com/jay-waves/sshore/internal/tun/port"
 	xterm "golang.org/x/term"
 )
 
@@ -486,7 +486,7 @@ type reviewPromptReader interface {
 	ReadPath(string, termui.PathOptions) (string, error)
 }
 
-func readForwardPort(input *termui.Input, rule ports.Rule) (int, error) {
+func readForwardPort(input *termui.Input, rule port.Rule) (int, error) {
 	initial := strconv.Itoa(cmp.Or(rule.LocalPort, rule.RemotePort))
 	prompt := localForwardPortLabel(rule.Reverse) + " (Enter to approve, Ctrl-C to cancel): "
 	for {

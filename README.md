@@ -80,26 +80,24 @@ ssho sh user@pi       # Connect as a specific user
 
 Host aliases come from `ssh_config` (`~/.ssh/config` by default)
 
-## Mount a directory
+## Import a remote home or network
 
 ```sh
-ssho mount pi:/srv/project : --read-only
-ssho mount winhost:E:/project :
+ssho import pi                  # Import the remote home
+ssho import pi://               # Assign an address; later shells get PI_IP
 ```
 
-Mounts use FUSE on Linux, [WinFsp](https://winfsp.dev/) on Windows, or
-[macFUSE](https://macfuse.github.io/) on experimental macOS builds. Windows
-hosts serve NTFS and ReFS directories. Use `ssho kill ID` to unmount.
+The home is available at `~/.sshore/n/pi/home`. Network imports support Linux
+and Windows. They need permission to configure a TUN device; Windows also
+needs the bundled Wintun runtime. Use `ssho kill ID` to stop an import.
+From an attached remote shell, `ssho import ::` requests approval to import
+that shell's current directory to the client.
 
-## Forward and list ports
+## List ports
 
 ```sh
-ssho lp                           # List local tcp port listeners
-ssho lp --udp pi                  # List udp ports on remote pi
-ssho forward pi:3000 :8080        # Reach the remote service on local port 8080
-ssho fwd --udp pi:53 1053         # Forward DNS to local port 1053
-ssho fwd :9090 ::9091             # From an attached shell, request a client-side listener
-ssho fwd 100 200 3000 ::          # Request matching client ports in one batch
+ssho lp           # List local TCP port listeners
+ssho lp --udp pi  # List UDP listeners on remote pi
 ```
 
 ## Help and troubleshooting
@@ -119,6 +117,9 @@ ssho fwd 100 200 3000 ::          # Request matching client ports in one batch
 Inspired by [dtach](https://github.com/crigler/dtach), [mosh](https://github.com/mobile-shell/mosh),
 [sshping](https://github.com/spook/sshping), [trzsz](https://github.com/trzsz/trzsz),
 [sshoq](https://github.com/h4sh5/sshoq), [lf](https://github.com/gokcehan/lf),
-and [lsoff](https://github.com/yutat23/lsoff).
+and [lsoff](https://github.com/yutat23/lsoff). Thanks to
+[SagerNet/sing-tun](https://github.com/SagerNet/sing-tun) and
+[wzshiming/wintun](https://github.com/wzshiming/wintun) for TUN device and Wintun packet-ring
+implementation references.
 
 [MIT license](LICENSE.txt) · [Third-party notices](docs/THIRD_PARTY_LICENSES.txt)

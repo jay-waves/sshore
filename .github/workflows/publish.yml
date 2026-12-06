@@ -39,7 +39,12 @@ jobs:
           exit 1
       - uses: actions/setup-go@v5
         with:
-          go-version: stable
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.mod
+            go.sum
+            sftp/go.mod
+            sftp/go.sum
       - name: Prepare signed Wintun runtime
         run: |
           mkdir -p dist

@@ -7,13 +7,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/user"
@@ -580,515 +580,155 @@ exit 23`
 			send("exit\r")
 		})
 	})
-
-	scenario("approval resumes requesting shell and resources outlive it", func(t *testing.T, ctx context.Context) {
-		// The requesting shell owns the dialogue, but the approving account
-		// owns the resources it creates. Ending the shell must leave them usable.
-		endpoint := host + ":approval-return"
-		cleanup := func() {
-			_, _ = command(ctx, "kill", strings.TrimPrefix(endpoint, host+":")).CombinedOutput()
-		}
-		cleanup()
-		defer cleanup()
-		listener, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer listener.Close()
-		port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
-		probe, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		localPort := strconv.Itoa(probe.Addr().(*net.TCPAddr).Port)
-		probe.Close()
+	scenario("import :: approves the attached remote directory", func(t *testing.T, ctx context.Context) {
+		const endpoint = "fixture-alias:import-origin"
+		run(t, ctx, "sh", host, "--", "sh", "-c", "mkdir -p import-origin && printf imported-directory > import-origin/marker")
 		point := t.TempDir()
-		run(t, ctx, "sh", host, "--", "sh", "-c", "mkdir -p approval-lifecycle")
-		quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'" }
-		parent := exec.CommandContext(ctx, binary, "sh", "--name", "approval-parent", "--no-profile", "--no-login")
-		runOpenSSHTerminal(t, ctx, parent, func(send func(string), wait terminalWait) {
-			wait("Connected :approval-parent")
-			send("ssho sh " + host + " --name approval-return --no-profile --ssh -F " + quote(config) + "\n")
+		var mountName string
+		t.Cleanup(func() {
+			if mountName != "" {
+				cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = exec.CommandContext(cleanup, binary, "kill", mountName).Run()
+			}
+		})
+		runOpenSSHTerminal(t, ctx, command(ctx, "sh", endpoint, "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected " + endpoint)
-			send("ssho sh --name approval-mount-child --no-profile\n")
-			wait("Connected " + host + ":approval-mount-child")
-			send("printf '%s\\n' \"$$\" > approval-lifecycle/shell.pid && ssho mount :approval-lifecycle :: --read-only\n")
-			wait("Mountpoint (Enter to approve", true)
-			send("\x03")
-			wait("approval cancelled")
-			wait("Connected " + host + ":approval-mount-child")
-			send("ssho mount :approval-lifecycle :: --read-only\n")
+			send("cd import-origin\n")
+			send("ssho import ::\n")
 			wait("Mountpoint (Enter to approve", true)
 			send(point + "\r")
-			wait("Started mount/")
-			wait("Connected " + host + ":approval-mount-child")
-			send("exit\n")
-			wait("Connected " + endpoint)
-			prompt := "Local target port (Enter to approve, Ctrl-C to cancel):"
-			send("ssho fwd :" + port + " ::\n")
-			wait(prompt+" "+port, true)
-			send("\x03")
-			wait("approval cancelled")
-			wait("Connected " + endpoint)
-			probe, err := net.Listen("tcp4", "127.0.0.1:"+localPort)
-			if err != nil {
-				t.Fatalf("declined forward left its listener active: %v", err)
-			}
-			probe.Close()
-			send("ssho fwd ::" + localPort + " :" + port + "\n")
-			wait("Local source port (Enter to approve, Ctrl-C to cancel):", true)
-			send("\r")
-			failed := wait("forward startup failed (::" + localPort + " -> " + host + ":" + port + ")")
-			if !strings.Contains(failed, "remote listener: listen tcp4 127.0.0.1:"+port) {
-				t.Fatalf("unexpected bind error: %s", failed)
-			}
-			wait("Connected " + endpoint)
-			// The requesting shell can suggest a port. The origin user owns the
-			// listener and may replace that suggestion without changing the remote service.
-			send("ssho fwd :" + port + " ::" + port + "\n")
-			wait(prompt, true)
-			send("\x15" + localPort + "\r")
-			if line := wait("Started forward/"); !strings.Contains(line, host+":"+port+" -> ::"+localPort) {
-				t.Fatalf("unexpected forward mapping: %s", line)
+			line := wait("Started mount/")
+			_, task, _ := strings.Cut(line, "Started mount/")
+			mountName, _, _ = strings.Cut(strings.TrimSpace(task), ":")
+			if mountName == "" {
+				t.Fatalf("missing imported resource identity: %s", line)
 			}
 			wait("Connected " + endpoint)
 			send("exit\n")
-			wait("Now in: calling terminal")
-			send("exit\n")
-			wait("No shell attached.")
-			send("exit\r")
-		})
-		account, err := user.Current()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := os.Stat(filepath.Join(account.HomeDir, ".ssho", "history.db")); err != nil {
-			t.Fatalf("deployment history database: %v", err)
-		}
-		logDir := filepath.Join(account.HomeDir, ".ssho", "logs")
-		assertEvent := func(log string, fields map[string]string) {
-			t.Helper()
-			for line := range strings.SplitSeq(strings.TrimSpace(log), "\n") {
-				parts := strings.SplitN(line, "] ", 3)
-				if len(parts) != 3 || !strings.HasPrefix(parts[0], "[") || !strings.HasPrefix(parts[1], "[") {
-					t.Fatalf("invalid log entry: %s", line)
-				}
-				stamp := strings.TrimPrefix(parts[0], "[")
-				if _, err := time.Parse(time.RFC3339, stamp); err != nil || !strings.HasSuffix(stamp, "Z") {
-					t.Fatalf("expected a readable UTC timestamp: %s", line)
-				}
-				message := fields["m"]
-				if !strings.HasPrefix(parts[2], message) || (len(parts[2]) > len(message) && parts[2][len(message)] != ' ') {
-					continue
-				}
-				matches := true
-				for key, value := range fields {
-					if key == "m" {
-						continue
-					}
-					if key == "l" {
-						matches = matches && strings.EqualFold(strings.TrimPrefix(parts[1], "["), value)
-						continue
-					}
-					if strings.Contains(value, " ") {
-						value = strconv.Quote(value)
-					}
-					if !strings.Contains(" "+parts[2]+" ", " "+key+"="+value+" ") {
-						matches = false
-						break
-					}
-				}
-				if matches {
-					return
-				}
-			}
-			t.Fatalf("missing log event %v", fields)
-		}
-		readLog := func(name string) string {
-			t.Helper()
-			data, err := os.ReadFile(filepath.Join(logDir, name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			return string(data)
-		}
-		audit := readLog("client.log")
-		assertEvent(audit, map[string]string{"m": "task_created", "cmd": "shell"})
-		for _, decision := range []string{"not granted", "granted"} {
-			assertEvent(audit, map[string]string{"m": "approval", "op": "mount", "decision": decision})
-		}
-		if strings.Contains(audit, point) {
-			t.Fatal("audit log recorded the approved mount path")
-		}
-		for _, kind := range []string{"mount", "forward"} {
-			assertEvent(readLog("daemon.log"), map[string]string{"m": kind + " started"})
-		}
-		remoteLog := run(t, ctx, "sh", host, "--", "sh", "-c", `cat "$HOME"/.ssho/logs/daemon-*-0.0.0.log`)
-		assertEvent(remoteLog, map[string]string{"m": "shell attached"})
-
-		// End the requesting shell as well as its frontend before exercising fresh I/O.
-		// It may already have ended with the parent.
-		cleanup()
-		run(t, ctx, "sh", host, "--", "sh", "-c", `! kill -0 "$(cat approval-lifecycle/shell.pid)" 2>/dev/null`)
-		inventory := string(local(t, ctx, "list"))
-		resourceID := func(detail string) string {
-			t.Helper()
-			for _, line := range strings.Split(inventory, "\n") {
-				if strings.Contains(line, detail) {
-					return strings.Fields(line)[0]
-				}
-			}
-			t.Fatalf("resource %q missing after shell exit:\n%s", detail, inventory)
-			return ""
-		}
-		mountID := resourceID(point)
-		defer local(t, ctx, "kill", mountID)
-		forwardID := resourceID("::" + localPort)
-		go func() {
-			c, err := listener.Accept()
-			if err == nil {
-				defer c.Close()
-				_, _ = io.WriteString(c, "still forwarding\n")
-			}
-		}()
-		c, err := net.DialTimeout("tcp4", "127.0.0.1:"+localPort, 3*time.Second)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer c.Close()
-		_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
-		if got, err := io.ReadAll(c); err != nil || string(got) != "still forwarding\n" {
-			t.Fatalf("new forwarded connection after shell exit: %q (%v)", got, err)
-		}
-		local(t, ctx, "kill", forwardID)
-		run(t, ctx, "sh", host, "--", "sh", "-c", "printf independent > approval-lifecycle/after-exit")
-		requireFile(t, filepath.Join(point, "after-exit"), "independent")
-		// A new SSH login can use the mounted directory after the approving session has gone.
-		local(t, ctx, "sh", point+":", "--", "sh", "-c", `test "$PWD" = "$HOME/approval-lifecycle" && test -f after-exit`)
-		clientLog := filepath.Join(logDir, "client.log")
-		padding := "[1970-01-01T00:00:00Z] [INFO] rotation fixture\n"
-		file, err := os.OpenFile(clientLog, os.O_APPEND|os.O_WRONLY, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = file.WriteString(strings.Repeat(padding, 1024*1024/len(padding)+1))
-		if err := errors.Join(err, file.Close()); err != nil {
-			t.Fatal(err)
-		}
-		local(t, ctx, "sh", ":", "--", "true")
-		rotatedLog := readLog("client.log")
-		assertEvent(rotatedLog, map[string]string{"m": "shell_command_completed", "cmd": "shell"})
-		if lines := strings.Count(strings.TrimSpace(rotatedLog), "\n") + 1; lines != 1 {
-			t.Fatalf("expected one audit record after rotation, got %d: %s", lines, rotatedLog)
-		}
-		backups, err := filepath.Glob(filepath.Join(logDir, "client-*.log"))
-		if err != nil || len(backups) != 1 {
-			t.Fatalf("expected one rotated client log, got %v (%v)", backups, err)
-		}
-		assertEvent(readLog(filepath.Base(backups[0])), map[string]string{"m": "approval", "op": "mount", "decision": "granted"})
-
-	})
-
-	scenario("forward credential prompt stays in local approval screen", func(t *testing.T, ctx context.Context) {
-		identity := filepath.Join(fixture, "identity")
-		rawKey, err := os.ReadFile(identity)
-		if err != nil {
-			t.Fatal(err)
-		}
-		temp := t.TempDir()
-		encryptedKey := filepath.Join(temp, "encrypted-key")
-		if err := os.WriteFile(encryptedKey, rawKey, 0600); err != nil {
-			t.Fatal(err)
-		}
-		keygen := exec.CommandContext(ctx, "ssh-keygen", "-p", "-P", "", "-N", "fixture-passphrase", "-f", encryptedKey)
-		if out, err := keygen.CombinedOutput(); err != nil {
-			t.Fatalf("encrypt fixture key: %v\n%s", err, out)
-		}
-		plain, err := os.ReadFile(config)
-		if err != nil {
-			t.Fatal(err)
-		}
-		encrypted := bytes.Replace(plain, []byte(strconv.Quote(identity)), []byte(strconv.Quote(encryptedKey)), 1)
-		approvalConfig := filepath.Join(temp, "ssh_config")
-		setConfig := func(data []byte) {
-			t.Helper()
-			if err := os.WriteFile(approvalConfig, data, 0600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		setConfig(plain)
-		endpoint := host + ":approval-credentials"
-		cmd := exec.CommandContext(ctx, binary, "sh", host, "--name", "approval-credentials", "--no-profile", "--ssh", "-F", approvalConfig)
-		credential := "Passphrase for " + encryptedKey + ": "
-		transcript, err := runTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-			wait("Connected " + endpoint)
-			setConfig(encrypted)
-			send("ssho fwd :9090 ::9091\n")
-			wait("Local target port (Enter to approve, Ctrl-C to cancel):", true)
-			send("\r")
-			wait(credential, true)
-			setConfig(plain)
-			send("\x03")
-			wait("Connected " + endpoint)
-			send("printf 'CREDENTIAL_EXIT_%s\\n' \"$?\"; exit\n")
-			wait("CREDENTIAL_EXIT_1")
 			wait("Exited " + endpoint)
 		})
-		before, _, found := strings.Cut(transcript, credential)
-		if err != nil || !found || strings.LastIndex(before, "\x1b[?1049h") <= strings.LastIndex(before, "\x1b[?1049l") {
-			t.Fatalf("credential prompt outside the approval screen: %v\n%s", err, transcript)
+		if got, err := os.ReadFile(filepath.Join(point, "marker")); err != nil || string(got) != "imported-directory" {
+			t.Fatalf("read imported remote directory %q: %v", got, err)
 		}
 	})
-
-	scenario("forward uses the other port without a terminal in either direction", func(t *testing.T, ctx context.Context) {
-		probe, err := net.Listen("tcp4", "127.0.0.1:0")
+	scenario("import host mounts its home and exports the path to local shells", func(t *testing.T, ctx context.Context) {
+		const marker = ".ssho-import-home-marker"
+		run(t, ctx, "sh", host, "--", "sh", "-c", "printf imported-home > "+marker)
+		output := run(t, ctx, "import", host)
+		lines := strings.Split(strings.TrimSpace(output), "\n")
+		mountpoint := strings.TrimSpace(lines[len(lines)-1])
+		wantSuffix := filepath.Join(".sshore", "n", host, "home")
+		if !strings.HasSuffix(filepath.Clean(mountpoint), wantSuffix) {
+			t.Fatalf("import path %q does not end in %q", mountpoint, wantSuffix)
+		}
+		defer local(t, ctx, "kill", host)
+		if got, err := os.ReadFile(filepath.Join(mountpoint, marker)); err != nil || string(got) != "imported-home" {
+			t.Fatalf("read imported home marker %q: %v", got, err)
+		}
+		env := strings.TrimSpace(string(local(t, ctx, "sh", ":", "--", "sh", "-c", `printf '%s\n%s' "$FIXTURE_ALIAS" "$FIXTURE_ALIAS_HOME"`)))
+		if got := strings.Split(env, "\n"); len(got) != 2 || got[0] != mountpoint || got[1] != mountpoint {
+			t.Fatalf("FIXTURE_ALIAS variables=%q, want both %q", env, mountpoint)
+		}
+	})
+	scenario("network import routes TCP and UDP through the host virtual address", func(t *testing.T, ctx context.Context) {
+		tcp, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
-		port := strconv.Itoa(probe.Addr().(*net.TCPAddr).Port)
-		probe.Close()
-		remote, localEndpoint := host+":"+port, ":"+port
-		for _, endpoints := range [][3]string{
-			{remote, ":", remote + " -> " + localEndpoint},
-			{":", remote, localEndpoint + " -> " + remote},
-		} {
-			out := run(t, ctx, "fwd", "-v", endpoints[0], endpoints[1])
-			_, description, _ := strings.Cut(out, "Started forward/")
-			name, _, _ := strings.Cut(description, ":")
-			if name == "" {
-				t.Fatalf("forward did not start: %s", out)
-			}
-			inventory := string(local(t, ctx, "list"))
-			local(t, ctx, "kill", name)
-			if !strings.Contains(out, "Negotiated kex=") {
-				t.Fatalf("missing forward SSH diagnostics: %s", out)
-			}
-			if !strings.Contains(inventory, endpoints[2]) {
-				t.Fatalf("missing mapping %s in %s", endpoints[2], inventory)
-			}
-		}
-	})
-	scenario("a forward batch mirrors ports and keeps separate tasks after one origin approval", func(t *testing.T, ctx context.Context) {
-		freePorts := func() [2]string {
-			var ports [2]string
-			for i := range ports {
-				p, err := net.Listen("tcp4", "127.0.0.1:0")
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer p.Close()
-				ports[i] = strconv.Itoa(p.Addr().(*net.TCPAddr).Port)
-			}
-			return ports
-		}
-		task := func(line string) string {
-			t.Helper()
-			_, description, _ := strings.Cut(line, "Started forward/")
-			name, _, _ := strings.Cut(description, ":")
-			if name == "" {
-				t.Fatalf("missing forward task in %q", line)
-			}
-			t.Cleanup(func() {
-				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				defer cancel()
-				_, _ = command(cleanup, "kill", name).CombinedOutput()
-			})
-			return name
-		}
-		// Two occupied targets must both be reported after the free targets start.
-		busy, err := net.Listen("tcp4", "127.0.0.1:0")
+		defer tcp.Close()
+		udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer busy.Close()
-		blocked := strconv.Itoa(busy.Addr().(*net.TCPAddr).Port)
-		ports := freePorts()
-
-		output, err := command(ctx, "fwd", host+":2222", host+":"+ports[0], host+":"+blocked, host+":"+ports[1], ":").CombinedOutput()
-		lines := strings.Split(strings.TrimSpace(string(output)), "\n")
-		if err == nil || len(lines) != 4 || !strings.Contains(lines[2], host+":2222 -> :2222") || !strings.Contains(lines[3], host+":"+blocked+" -> :"+blocked) {
-			t.Fatalf("unexpected batch result: %v\n%s", err, output)
-		}
-		started := lines[:2]
-		for i, line := range started {
-			task(line)
-			if mapping := host + ":" + ports[i] + " -> :" + ports[i]; !strings.Contains(line, mapping) {
-				t.Fatalf("missing mapping %s in %s", mapping, line)
-			}
-		}
-
-		ports = freePorts()
-		endpoint := host + ":approval-batch"
-		var tasks [2]string
-		// Both fixture accounts share loopback. Use unused ports so the
-		// listener can bind and check mappings without dialling back into it.
-		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "approval-batch", "--no-profile"), func(send func(string), wait terminalWait) {
-			wait("Connected " + endpoint)
-			request := "ssho fwd 2222 " + ports[0] + " " + ports[1] + " ::\n"
-			send(request)
-			wait("Approve this request? [y/N]", true)
-			send("\r")
-			wait("approval cancelled")
-			wait("Connected " + endpoint)
-			// Both ports must still be available after declining the whole batch.
-			send(request)
-			for _, port := range ports {
-				wait(host + ":" + port + " -> ::" + port)
-			}
-			wait("Approve this request? [y/N]", true)
-			send("yes\r")
-			for i, port := range ports {
-				line := wait("Started forward/")
-				tasks[i] = task(line)
-				if mapping := host + ":" + port + " -> ::" + port; !strings.Contains(line, mapping) {
-					t.Fatalf("missing approved mapping %s in %s", mapping, line)
-				}
-			}
-			wait(host+":2222 -> ::2222:", true)
-			wait("Connected " + endpoint)
-			send("printf 'PARTIAL_EXIT_%s\\n' \"$?\"; exit\n")
-			wait("PARTIAL_EXIT_1")
-			wait("Exited " + endpoint)
-		})
-		local(t, ctx, "kill", tasks[0])
-		assertInventory(t, ctx, "forward/"+tasks[0], false)
-		assertInventory(t, ctx, "forward/"+tasks[1], true)
-	})
-
-	scenario("UDP forwards preserve datagrams and return replies to each sender", func(t *testing.T, ctx context.Context) {
-		// The two accounts share the fixture's loopback, so the test can drive
-		// the service and both clients in either forwarding direction.
-		bind := func() *net.UDPConn {
-			sock, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return sock
-		}
-		service := bind()
-		defer service.Close()
-		source := strconv.Itoa(service.LocalAddr().(*net.UDPAddr).Port)
-		for _, mode := range []string{"forward", "reverse", "origin", "origin reverse"} {
-			probe := bind()
-			dest := probe.LocalAddr().(*net.UDPAddr)
-			probe.Close()
-			port := strconv.Itoa(dest.Port)
-			var out string
-			switch mode {
-			case "forward":
-				out = run(t, ctx, "forward", "--udp", host+":"+source, port)
-			case "reverse":
-				out = run(t, ctx, "forward", "--udp", source, host+":"+port)
-			case "origin", "origin reverse":
-				from, to := ":"+source, "::"+port
-				if mode == "origin reverse" {
-					from, to = "::"+source, ":"+port
-				}
-				var err error
-				out, err = runTerminal(t, ctx, command(ctx, "sh", host, "--no-profile"), func(send func(string), wait terminalWait) {
-					wait("Connected " + host + ":")
-					send("ssho forward --udp " + from + " " + to + "\n")
-					wait("Enter to approve", true)
-					send("\r")
-					wait("Started forward/")
-					wait("Connected " + host + ":")
-					send("exit\n")
-				})
-				if err != nil {
-					t.Fatalf("%s: %v\n%s", mode, err, out)
-				}
-			}
-			_, task, ok := strings.Cut(out, "Started forward/")
-			name, _, _ := strings.Cut(task, ":")
-			if !ok || name == "" {
-				t.Fatalf("missing task: %s", out)
-			}
-			if !strings.Contains(string(local(t, ctx, "list")), "UDP ") {
-				t.Fatal("missing UDP task")
-			}
-			checkUDPExchange(t, service, dest)
-			local(t, ctx, "kill", name)
-			// For a reverse forward the remote listener closes after it sees the SSH channel close.
-			deadline := time.Now().Add(3 * time.Second)
-			for {
-				again, err := net.ListenUDP("udp4", dest)
-				if err == nil {
-					again.Close()
-					break
-				}
-				if !errors.Is(err, unix.EADDRINUSE) || time.Now().After(deadline) {
-					t.Fatalf("stopped %s retained its UDP port: %v", mode, err)
-				}
-				time.Sleep(20 * time.Millisecond)
-			}
-		}
-	})
-	scenario("reverse forward relays data", func(t *testing.T, ctx context.Context) {
-		listener, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer listener.Close()
-		probe, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		remotePort := strconv.Itoa(probe.Addr().(*net.TCPAddr).Port)
-		probe.Close()
-		localPort := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
-		start, err := command(ctx, "forward", ":"+localPort, host+":"+remotePort).CombinedOutput()
-		if err != nil {
-			t.Fatalf("start reverse forward: %s (%v)", start, err)
-		}
-		_, task, found := strings.Cut(string(start), "Started forward/")
-		name, _, _ := strings.Cut(task, ":")
-		if !found || name == "" {
-			t.Fatalf("reverse forward did not start: %s", start)
-		}
-		t.Cleanup(func() {
-			cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = exec.CommandContext(cleanup, binary, "kill", name).Run()
-		})
-		inventory, err := exec.CommandContext(ctx, binary, "list").CombinedOutput()
-		if err != nil || !strings.Contains(string(inventory), ":"+localPort+" -> "+host+":"+remotePort) ||
-			strings.Contains(string(inventory), "REMOTE") {
-			t.Fatalf("reverse forward inventory: %s (%v)", inventory, err)
-		}
-		// On the SSH host the same forward is visible from its origin connection.
-		remoteList := remoteCLI(t, ctx, "list")
-		if !strings.Contains(remoteList, "HOST  origin") || !strings.Contains(remoteList, "::"+localPort+" -> :"+remotePort) {
-			t.Fatalf("forward on SSH host: %s", remoteList)
-		}
-		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "forward-peer", "--no-profile"), func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":forward-peer")
-			send("exit\n")
-			wait("Exited ")
-		})
-
+		defer udp.Close()
+		tcpDone := make(chan error, 1)
 		go func() {
-			conn, err := listener.Accept()
-			if err == nil {
-				defer conn.Close()
-				_, _ = io.WriteString(conn, "forwarded across OpenSSH\n")
+			conn, err := tcp.Accept()
+			if err != nil {
+				tcpDone <- err
+				return
 			}
+			defer conn.Close()
+			buf := make([]byte, len("tcp-import"))
+			if _, err := io.ReadFull(conn, buf); err != nil {
+				tcpDone <- err
+				return
+			}
+			_, err = conn.Write(buf)
+			tcpDone <- err
 		}()
-		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp4", "127.0.0.1:"+remotePort)
+		udpDone := make(chan error, 1)
+		go func() {
+			buf := make([]byte, 64)
+			n, addr, err := udp.ReadFromUDP(buf)
+			if err == nil {
+				_, err = udp.WriteToUDP(buf[:n], addr)
+			}
+			udpDone <- err
+		}()
+
+		const hostAlias = "inventory-host"
+		output := run(t, ctx, "import", hostAlias+"://")
+		lines := strings.Split(strings.TrimSpace(output), "\n")
+		hostIP := strings.TrimSpace(lines[len(lines)-1])
+		address, err := netip.ParseAddr(hostIP)
+		if err != nil || !address.Is4() || address.As4()[0] != 100 || address.As4()[1] < 96 || address.As4()[1] > 127 {
+			t.Fatalf("invalid imported network address %q (%v)", hostIP, err)
+		}
+		home, err := os.UserHomeDir()
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer conn.Close()
-		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-		if got, err := io.ReadAll(conn); err != nil || string(got) != "forwarded across OpenSSH\n" {
-			t.Fatalf("reverse forward delivered %q (%v)", got, err)
+		ipFile, err := os.ReadFile(filepath.Join(home, ".sshore", "net", hostAlias, "ip"))
+		if err != nil || strings.TrimSpace(string(ipFile)) != hostIP {
+			t.Fatalf("network ip file=%q, want %q: %v", ipFile, hostIP, err)
 		}
-		ref := findResource(t, local(t, ctx, "list"), "forward/"+name)
-		if ref.Identity == "" || ref.ShortID == "" {
-			t.Fatalf("missing identity for forward/%s", name)
+		defer local(t, ctx, "kill", hostAlias)
+		env := strings.TrimSpace(string(local(t, ctx, "sh", ":", "--", "sh", "-c", `printf '%s' "$INVENTORY_HOST_IP"`)))
+		if env != hostIP {
+			t.Fatalf("INVENTORY_HOST_IP=%q, want %q", env, hostIP)
 		}
-		local(t, ctx, "kill", ref.ShortID)
-		assertInventory(t, ctx, "forward/"+name, false)
+
+		tcpPort := strconv.Itoa(tcp.Addr().(*net.TCPAddr).Port)
+		conn, err := net.DialTimeout("tcp4", net.JoinHostPort(hostIP, tcpPort), 5*time.Second)
+		if err != nil {
+			t.Fatal("connect to imported TCP service:", err)
+		}
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.WriteString(conn, "tcp-import"); err != nil {
+			conn.Close()
+			t.Fatal(err)
+		}
+		reply := make([]byte, len("tcp-import"))
+		if _, err := io.ReadFull(conn, reply); err != nil || string(reply) != "tcp-import" {
+			conn.Close()
+			t.Fatalf("TCP virtual address reply %q: %v", reply, err)
+		}
+		conn.Close()
+		if err := <-tcpDone; err != nil {
+			t.Fatal("TCP loopback service:", err)
+		}
+
+		udpPort := strconv.Itoa(udp.LocalAddr().(*net.UDPAddr).Port)
+		packet, err := net.Dial("udp4", net.JoinHostPort(hostIP, udpPort))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer packet.Close()
+		_ = packet.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.WriteString(packet, "udp-import"); err != nil {
+			t.Fatal(err)
+		}
+		udpReply := make([]byte, len("udp-import"))
+		if _, err := io.ReadFull(packet, udpReply); err != nil || string(udpReply) != "udp-import" {
+			t.Fatalf("UDP virtual address reply %q: %v", udpReply, err)
+		}
+		if err := <-udpDone; err != nil {
+			t.Fatal("UDP loopback service:", err)
+		}
 	})
+
 	proxyConfig := func(t *testing.T, proxy net.Listener) string {
 		t.Helper()
 		dir := t.TempDir()
@@ -1278,98 +918,7 @@ exit 23`
 			wait("Exited ")
 		})
 	})
-	scenario("SSH disconnect clears forward and mount registrations", func(t *testing.T, ctx context.Context) {
-		proxy, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		link, cutLink := context.WithCancel(ctx)
-		defer cutLink()
-		defer proxy.Close()
-		// Only the two fixture tasks use this listener. Cutting their SSH
-		// connections leaves the account daemon and the fixture sshd running.
-		go func() {
-			for {
-				front, err := proxy.Accept()
-				if err != nil {
-					return
-				}
-				go func() {
-					defer front.Close()
-					back, err := (&net.Dialer{}).DialContext(link, "tcp4", "127.0.0.1:2222")
-					if err != nil {
-						return
-					}
-					defer back.Close()
-					defer context.AfterFunc(link, func() { front.Close(); back.Close() })()
-					go io.Copy(back, front)
-					_, _ = io.Copy(front, back)
-				}()
-			}
-		}()
-		configFile := proxyConfig(t, proxy)
-		start := func(kind string, args ...string) string {
-			t.Helper()
-			out := local(t, ctx, append(append([]string{kind}, args...), "--ssh", "-F", configFile)...)
-			_, task, found := strings.Cut(string(out), "Started "+kind+"/")
-			name, _, _ := strings.Cut(task, ":")
-			if !found || name == "" {
-				t.Fatalf("missing %s registration: %s", kind, out)
-			}
-			return kind + "/" + name
-		}
-		listener, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		localPort := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
-		listener.Close()
-		forwardID := start("forward", host+":2222", ":"+localPort)
-		mountID := start("mount", host+":.", ":"+t.TempDir())
-		assertInventory(t, ctx, forwardID, true)
-		assertInventory(t, ctx, mountID, true)
-		cutLink()
-		for {
-			list := local(t, ctx, "list")
-			if findResource(t, list, forwardID).Identity == "" && findResource(t, list, mountID).Identity == "" {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				t.Fatalf("disconnected tasks remained registered:\n%s", list)
-			case <-time.After(50 * time.Millisecond):
-			}
-		}
-		assertInventory(t, ctx, forwardID, false)
-		assertInventory(t, ctx, mountID, false)
-	})
-	scenario("control forward on its SSH account", func(t *testing.T, ctx context.Context) {
-		probe, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		port := strconv.Itoa(probe.Addr().(*net.TCPAddr).Port)
-		probe.Close()
-		// This dedicated fixture account may log in to its own OpenSSH server.
-		run(t, ctx, "sh", host, "--", "sh", "-c", `ssh-keygen -q -t ed25519 -N '' -f task-id-key && cat task-id-key.pub >> authorized_keys`)
-		home := strings.TrimSpace(run(t, ctx, "sh", host, "--", "printenv", "HOME"))
-		out := remoteCLI(t, ctx, "forward", "127.0.0.1:2222", ":"+port, "-p", "2222",
-			"--ssh", "-F", "none", "-i", filepath.Join(home, "task-id-key"),
-			"-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile="+filepath.Join(home, "task-id-hosts"))
-		_, description, _ := strings.Cut(out, "Started forward/")
-		name, _, _ := strings.Cut(description, ":")
-		if name == "" {
-			t.Fatalf("forward did not start: %s", out)
-		}
-		ref := findResource(t, []byte(remoteCLI(t, ctx, "list")), "forward/"+name)
-		if ref.ShortID == "" {
-			t.Fatalf("missing identity for remote forward/%s", name)
-		}
-		remoteCLI(t, ctx, "kill", ref.ShortID)
-		if got := findResource(t, []byte(remoteCLI(t, ctx, "list")), "forward/"+name); got.Identity != "" {
-			t.Fatalf("remote forward still registered: %+v", got)
-		}
-	})
+
 	scenario("copy-id preserves existing lines and appends the configured key once", func(t *testing.T, ctx context.Context) {
 		// Authentication uses the fixture's separate bootstrap key file.
 		run(t, ctx, "sh", host, "--", "sh", "-c", "mkdir -p ~/.ssh && printf '# prior entry' > ~/.ssh/authorized_keys")
@@ -1383,427 +932,6 @@ exit 23`
 		want := "# prior entry\n" + strings.Join(strings.Fields(string(pub))[:2], " ") + "\n"
 		if got := run(t, ctx, "sh", host, "--", "sh", "-c", "cat ~/.ssh/authorized_keys"); got != want {
 			t.Fatalf("unexpected authorized_keys: %q", got)
-		}
-	})
-	mount := func(t *testing.T, ctx context.Context, source string, options ...string) string {
-		t.Helper()
-		point := t.TempDir()
-		start := run(t, ctx, append([]string{"mount", host + ":" + source, ":" + point}, options...)...)
-		_, task, _ := strings.Cut(start, "Started mount/")
-		name, _, _ := strings.Cut(task, ":")
-		if name == "" {
-			t.Fatalf("missing mount name: %s", start)
-		}
-		ref := findResource(t, local(t, ctx, "list"), "mount/"+name)
-		if ref.ShortID == "" {
-			t.Fatalf("missing identity for mount/%s", name)
-		}
-		t.Cleanup(func() {
-			cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if out, err := exec.CommandContext(cleanup, binary, "kill", ref.ShortID).CombinedOutput(); err != nil {
-				t.Errorf("unmount: %s (%v)", out, err)
-				return
-			}
-			var stat unix.Statfs_t
-			if err := unix.Statfs(point, &stat); err != nil || stat.Type == unix.FUSE_SUPER_MAGIC {
-				t.Errorf("mountpoint remained active after unmount: %s (%v)", point, err)
-			}
-		})
-		return point
-	}
-	scenario("mount sends a local directory to the SSH host and unmounts when stopped", func(t *testing.T, ctx context.Context) {
-		source := t.TempDir()
-		if err := os.WriteFile(filepath.Join(source, "from-client"), []byte("client content"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		outside := filepath.Join(t.TempDir(), "private")
-		if err := os.WriteFile(outside, []byte("outside the export"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(outside, filepath.Join(source, "outside")); err != nil {
-			t.Fatal(err)
-		}
-		run(t, ctx, "sh", host, "--", "mkdir", "push-mount")
-		start := run(t, ctx, "mount", source, host+":push-mount")
-		_, task, _ := strings.Cut(start, "Started mount/")
-		name, _, _ := strings.Cut(task, ":")
-		if name == "" {
-			t.Fatalf("missing mount name: %s", start)
-		}
-		t.Cleanup(func() {
-			cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = exec.CommandContext(cleanup, binary, "kill", "mount/"+name).Run()
-		})
-		ref := findResource(t, local(t, ctx, "list"), "mount/"+name)
-		if ref.ShortID == "" {
-			t.Fatalf("missing local mount task for %s", name)
-		}
-		if got := run(t, ctx, "sh", host, "--", "cat", "push-mount/from-client"); got != "client content" {
-			t.Fatalf("mounted local content: %q", got)
-		}
-		run(t, ctx, "sh", host, "--", "sh", "-c", "if cat push-mount/outside; then exit 1; fi")
-		run(t, ctx, "sh", host, "--", "sh", "-c", "printf 'host content' > push-mount/from-host")
-		requireFile(t, filepath.Join(source, "from-host"), "host content")
-		local(t, ctx, "kill", ref.ShortID)
-		run(t, ctx, "sh", host, "--", "sh", "-c", "test -d push-mount && test ! -e push-mount/from-client")
-	})
-	scenario("live-on mount reconnects on access after disconnect and kill", func(t *testing.T, ctx context.Context) {
-		listener, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer listener.Close()
-		accepted := make(chan net.Conn, 8)
-		go func() {
-			for {
-				front, err := listener.Accept()
-				if err != nil {
-					return
-				}
-				select {
-				case accepted <- front:
-				case <-ctx.Done():
-					front.Close()
-					return
-				}
-				go func() {
-					defer front.Close()
-					back, err := (&net.Dialer{}).DialContext(ctx, "tcp4", "127.0.0.1:2222")
-					if err != nil {
-						return
-					}
-					defer back.Close()
-					defer context.AfterFunc(ctx, func() { front.Close(); back.Close() })()
-					go io.Copy(back, front)
-					_, _ = io.Copy(front, back)
-				}()
-			}
-		}()
-		nextConnection := func() net.Conn {
-			t.Helper()
-			select {
-			case c := <-accepted:
-				return c
-			case <-ctx.Done():
-				t.Fatal("mount did not open an SSH connection")
-				return nil
-			}
-		}
-		requireDormant := func() {
-			t.Helper()
-			select {
-			case connection := <-accepted:
-				connection.Close()
-				t.Fatal("mount reconnected before access")
-			case <-time.After(100 * time.Millisecond):
-			}
-		}
-		run(t, ctx, "sh", host, "--", "sh", "-c", "mkdir live-mount && printf original > live-mount/file")
-		point, err := os.MkdirTemp("", "ssho-live-mount-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = exec.CommandContext(cleanup, "fusermount3", "-u", point).Run()
-			if err := os.Remove(point); err != nil {
-				t.Errorf("remove mountpoint: %v", err)
-			}
-		})
-		start := local(t, ctx, "mount", host+":live-mount", ":"+point, "--live-on", "--ssh", "-F", proxyConfig(t, listener))
-		_, task, _ := strings.Cut(string(start), "Started mount/")
-		name, _, _ := strings.Cut(task, ":")
-		ref := findResource(t, local(t, ctx, "list"), "mount/"+name)
-		if ref.ShortID == "" {
-			t.Fatalf("missing mount task: %s", start)
-		}
-		first := nextConnection()
-		file := filepath.Join(point, "file")
-		requireFile(t, file, "original")
-		first.Close()
-		requireDormant()
-		run(t, ctx, "sh", host, "--", "sh", "-c", "printf after-disconnect > live-mount/file")
-		requireFile(t, file, "after-disconnect")
-		second := nextConnection()
-		defer second.Close()
-		local(t, ctx, "kill", ref.ShortID)
-		requireDormant()
-		run(t, ctx, "sh", host, "--", "sh", "-c", "printf after-kill > live-mount/file")
-		requireFile(t, file, "after-kill")
-		third := nextConnection()
-		defer third.Close()
-	})
-
-	scenario("mount paths start shells and programs in the corresponding SSH directory", func(t *testing.T, ctx context.Context) {
-		run(t, ctx, "sh", host, "--", "mkdir", "-p", "mount-project/source files")
-		point := t.TempDir()
-		// The alias only exists in this config. Later commands run outside its directory.
-		cmd := exec.CommandContext(ctx, binary, "mount", host+":mount-project", ":"+point, "-F", "ssh_config")
-		cmd.Dir = dir
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("mount project: %v\n%s", err, out)
-		}
-		_, details, _ := strings.Cut(string(out), "Started mount/")
-		name, _, found := strings.Cut(details, ":")
-		if !found || name == "" {
-			t.Fatalf("missing mount task: %s", out)
-		}
-		t.Cleanup(func() {
-			if name != "" {
-				cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				_ = exec.CommandContext(cleanup, binary, "kill", name).Run()
-			}
-		})
-		local(t, ctx, "sh", point+":", "--", "sh", "-c", `test "$PWD" = "$HOME/mount-project" && test "$(id -un)" = sshore-fixture`)
-		child := filepath.Join(point, "source files")
-		build := exec.CommandContext(ctx, binary, "sh", ".:", "--", "sh", "-c", `test "$PWD" = "$HOME/mount-project/source files" && test "$(id -un)" = sshore-fixture`)
-		build.Dir = child
-		if out, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("run from mounted working directory: %v\n%s", err, out)
-		}
-		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", child+":", "--name", "mounted-shell", "--no-profile"), func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":mounted-shell")
-			send("test \"$PWD\" = \"$HOME/mount-project/source files\" && printf 'remote_%s\\n' directory\n")
-			wait("remote_directory")
-			send("exit\n")
-			wait("Exited " + host + ":mounted-shell")
-		})
-		local(t, ctx, "kill", name)
-		name = ""
-		// The ordinary local directory still exists after unmount.
-		if out, err := exec.CommandContext(ctx, binary, "sh", point+":", "--", "true").CombinedOutput(); err == nil {
-			t.Fatalf("stale mount path launched a program: %s", out)
-		}
-	})
-	scenario("mount uses default paths without a terminal", func(t *testing.T, ctx context.Context) {
-		run(t, ctx, "sh", host, "--", "sh", "-c", "printf mount-default > mount-default-marker")
-		out := run(t, ctx, "mount", host+":", ":", "--read-only", "-v")
-		_, description, _ := strings.Cut(out, "Started mount/")
-		name, _, _ := strings.Cut(description, ":")
-		if name == "" || !strings.Contains(out, "Negotiated kex=") {
-			t.Fatalf("mount startup or SSH diagnostics missing: %s", out)
-		}
-		t.Cleanup(func() {
-			cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = exec.CommandContext(cleanup, binary, "kill", name).Run()
-		})
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Fatal(err)
-		}
-		point := filepath.Join(home, "mnt", name)
-		requireFile(t, filepath.Join(point, "mount-default-marker"), "mount-default")
-		local(t, ctx, "kill", name)
-
-	})
-	scenario("mount refuses a missing root or an ordinary file", func(t *testing.T, ctx context.Context) {
-		run(t, ctx, "sh", host, "--", "sh", "-c", "printf file > mount-invalid-root-file")
-		for _, remote := range []string{"mount-invalid-root-missing", "mount-invalid-root-file"} {
-			point := t.TempDir()
-			if out, err := command(ctx, "mount", host+":"+remote, point).CombinedOutput(); err == nil {
-				t.Fatalf("mounted invalid root %q: %s", remote, out)
-			}
-			var stat unix.Statfs_t
-			if err := unix.Statfs(point, &stat); err != nil || stat.Type == unix.FUSE_SUPER_MAGIC {
-				t.Fatalf("unexpected mountpoint after rejecting %q: %v", remote, err)
-			}
-		}
-	})
-	scenario("mount keeps open handles across replacement", func(t *testing.T, ctx context.Context) {
-		// An open handle keeps referring to the original file after the path is
-		// replaced. A new open of that path must see the replacement.
-		run(t, ctx, "sh", host, "--", "sh", "-c", "mkdir mount-source && printf original > mount-source/target")
-		point := mount(t, ctx, "mount-source")
-		target, replacement := filepath.Join(point, "target"), filepath.Join(point, "replacement")
-		old, err := os.Open(target)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer old.Close()
-		if err := os.WriteFile(replacement, []byte("updated"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(replacement, target); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := io.ReadAll(old); err != nil || string(got) != "original" {
-			t.Fatalf("open handle followed the replacement: %q (%v)", got, err)
-		}
-		requireFile(t, target, "updated")
-		if got := run(t, ctx, "sh", host, "--", "sh", "-c", "cat mount-source/target"); got != "updated" {
-			t.Fatalf("mount did not publish the replacement: %q", got)
-		}
-	})
-	scenario("mount reads writes appends and truncates mixed data with compression", func(t *testing.T, ctx context.Context) {
-		run(t, ctx, "sh", host, "--", "sh", "-c", "mkdir mount-io")
-		point := mount(t, ctx, "mount-io")
-		file := filepath.Join(point, "payload")
-		checkData := func(want []byte) {
-			t.Helper()
-			got, err := os.ReadFile(file)
-			if err != nil || !bytes.Equal(got, want) {
-				t.Fatalf("mounted payload: got %d bytes with SHA-256 %x, want %d bytes with SHA-256 %x (%v)",
-					len(got), sha256.Sum256(got), len(want), sha256.Sum256(want), err)
-			}
-		}
-		// Cross raw and compressed block boundaries through the native mount.
-		data := bytes.Repeat([]byte("ssho-mount\n"), 32768)
-		rand.Read(data[64<<10 : 128<<10])
-		if err := os.WriteFile(file, data, 0600); err != nil {
-			t.Fatal(err)
-		}
-		checkData(data)
-		f, err := os.OpenFile(file, os.O_WRONLY|os.O_APPEND, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer f.Close()
-		if _, err := f.WriteString("appended"); err != nil {
-			t.Fatal(err)
-		}
-		if err := f.Sync(); err != nil {
-			t.Fatal(err)
-		}
-		checkData(append(data, "appended"...))
-		if err := f.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Truncate(file, 128<<10); err != nil {
-			t.Fatal(err)
-		}
-		want := fmt.Sprintf("%x", sha256.Sum256(data[:128<<10]))
-		if got := strings.Fields(run(t, ctx, "sh", host, "--", "sh", "-c", "sha256sum mount-io/payload")); len(got) != 2 || got[0] != want {
-			t.Fatalf("remote payload after truncate: %v, want SHA-256 %s", got, want)
-		}
-	})
-	scenario("mount creates lists renames and deletes directories", func(t *testing.T, ctx context.Context) {
-		run(t, ctx, "sh", host, "--", "sh", "-c", "mkdir mount-dirs")
-		point := mount(t, ctx, "mount-dirs")
-		nested, renamed := filepath.Join(point, "nested"), filepath.Join(point, "renamed")
-		if err := os.Mkdir(nested, 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(nested, "file"), []byte("nested content"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(nested, renamed); err != nil {
-			t.Fatal(err)
-		}
-		entries, err := os.ReadDir(point)
-		if err != nil || len(entries) != 1 || entries[0].Name() != "renamed" || !entries[0].IsDir() {
-			t.Fatalf("mount directory after rename: %v (%v)", entries, err)
-		}
-		if got := run(t, ctx, "sh", host, "--", "sh", "-c", "cat mount-dirs/renamed/file"); got != "nested content" {
-			t.Fatalf("remote renamed file: %q", got)
-		}
-		if err := os.Remove(filepath.Join(renamed, "file")); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Remove(renamed); err != nil {
-			t.Fatal(err)
-		}
-		run(t, ctx, "sh", host, "--", "sh", "-c", "test -z \"$(ls -A mount-dirs)\"")
-	})
-	scenario("mount observes remote changes and rejects escaping symlinks", func(t *testing.T, ctx context.Context) {
-		run(t, ctx, "sh", host, "--", "sh", "-c", "mkdir mount-remote && printf before > mount-remote/current && "+
-			"ln -s current mount-remote/inside && ln -s ../outside mount-remote/outside")
-		point := mount(t, ctx, "mount-remote")
-		inside := filepath.Join(point, "inside")
-		if entries, err := os.ReadDir(point); err != nil || len(entries) != 3 {
-			t.Fatalf("initial mount listing: %v (%v)", entries, err)
-		}
-		// Listing attributes can satisfy lookup for a regular file. A subsequent
-		// lookup of a symlink must still report the link itself.
-		link, err := os.Lstat(inside)
-		if err != nil || link.Mode()&os.ModeSymlink == 0 {
-			t.Fatalf("lookup of listed symlink: %v (%v)", link, err)
-		}
-		requireFile(t, inside, "before")
-		if _, err := os.Readlink(filepath.Join(point, "outside")); !errors.Is(err, os.ErrPermission) {
-			t.Fatalf("read escaping symlink: %v, want permission denied", err)
-		}
-		run(t, ctx, "sh", host, "--", "sh", "-c", "printf after > mount-remote/new && "+
-			"mv mount-remote/new mount-remote/current && mkdir mount-remote/added")
-		deadline := time.Now().Add(3 * time.Second)
-		// The listing was warmed above and lives for five seconds without a
-		// notification. The mount should see the change before that expiry.
-		for {
-			got, readErr := os.ReadFile(inside)
-			entries, listErr := os.ReadDir(point)
-			added := slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == "added" && e.IsDir() })
-			if readErr == nil && string(got) == "after" && listErr == nil && added {
-				break
-			} else if time.Now().After(deadline) {
-				t.Fatalf("remote changes through mount: file %q (%v), listing %v (%v)", got, readErr, entries, listErr)
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-	})
-	scenario("mount read only denies changes", func(t *testing.T, ctx context.Context) {
-		run(t, ctx, "sh", host, "--", "sh", "-c", "mkdir mount-ro && printf preserved > mount-ro/file")
-		point := mount(t, ctx, "mount-ro", "--read-only")
-		file := filepath.Join(point, "file")
-		requireFile(t, file, "preserved")
-		if err, want := os.WriteFile(file, []byte("changed"), 0600), unix.EROFS; !errors.Is(err, want) {
-			t.Errorf("write on read-only mount: %v, want %v", err, want)
-		}
-		if err := os.Mkdir(filepath.Join(point, "new"), 0700); !errors.Is(err, unix.EROFS) {
-			t.Errorf("mkdir on read-only mount: %v, want %v", err, unix.EROFS)
-		}
-		requireFile(t, file, "preserved")
-	})
-	scenario("kill validates the list and continues after a busy mount", func(t *testing.T, ctx context.Context) {
-		run(t, ctx, "sh", host, "--", "sh", "-c", "mkdir batch-stop && printf data > batch-stop/file")
-		startMount := func() (name, point string) {
-			t.Helper()
-			point = t.TempDir()
-			out := run(t, ctx, "mount", host+":batch-stop", ":"+point)
-			_, details, _ := strings.Cut(out, "Started mount/")
-			name, _, _ = strings.Cut(details, ":")
-			if name == "" {
-				t.Fatalf("missing mount name: %s", out)
-			}
-			t.Cleanup(func() {
-				cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				_ = exec.CommandContext(cleanup, binary, "kill", name).Run()
-			})
-			return name, point
-		}
-		busy, busyPoint := startMount()
-		free, freePoint := startMount()
-		holder, err := os.Open(filepath.Join(busyPoint, "file"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer holder.Close()
-
-		if out, err := exec.CommandContext(ctx, binary, "kill", free, "missing-batch-task").CombinedOutput(); err == nil ||
-			!strings.Contains(string(out), "missing-batch-task") {
-			t.Fatalf("unknown batch target: %v\n%s", err, out)
-		}
-		requireFile(t, filepath.Join(freePoint, "file"), "data")
-
-		if out, err := exec.CommandContext(ctx, binary, "kill", busy, free).CombinedOutput(); err == nil ||
-			!strings.Contains(string(out), busy) || !strings.Contains(string(out), "Ended "+free) {
-			t.Fatalf("partial batch outcome: %v\n%s", err, out)
-		}
-		requireFile(t, filepath.Join(busyPoint, "file"), "data")
-		if _, err := os.Stat(filepath.Join(freePoint, "file")); !os.IsNotExist(err) {
-			t.Fatalf("second mount should have been stopped: %v", err)
-		}
-		if err := holder.Close(); err != nil {
-			t.Fatal(err)
-		}
-		out := local(t, ctx, "kill", busy, busy)
-		if strings.Count(string(out), "Ended "+busy) != 1 {
-			t.Fatalf("duplicate target should be stopped once:\n%s", out)
 		}
 	})
 

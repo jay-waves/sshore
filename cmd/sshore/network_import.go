@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
@@ -11,10 +12,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/netstack"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
+	"github.com/jay-waves/sshore/internal/tun/dev"
 )
 
 type networkConfig struct {
@@ -37,6 +40,34 @@ func networkAddress(host string) (local, remote netip.Addr, name string) {
 	return local, remote, name
 }
 
+func networkResourceName(host string) string {
+	if validSession(host) == nil {
+		return host
+	}
+	var base strings.Builder
+	separator := false
+	for _, r := range host {
+		valid := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-'
+		if valid {
+			base.WriteRune(r)
+			separator = r == '-' || r == '_'
+		} else if base.Len() > 0 && !separator {
+			base.WriteByte('-')
+			separator = true
+		}
+	}
+	name := strings.Trim(base.String(), "-_")
+	if name == "" {
+		name = "host"
+	}
+	digest := sha256.Sum256([]byte(host))
+	suffix := "-" + hex.EncodeToString(digest[:4])
+	if len(name) > 48-len(suffix) {
+		name = strings.TrimRight(name[:48-len(suffix)], "-_")
+	}
+	return name + suffix
+}
+
 func networkImportDirectory(host string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -44,10 +75,6 @@ func networkImportDirectory(host string) (string, error) {
 	}
 	directory := filepath.Join(home, ".sshore", "net", host)
 	if err := os.MkdirAll(directory, 0700); err != nil {
-		return "", err
-	}
-	_, ip, _ := networkAddress(host)
-	if err := os.WriteFile(filepath.Join(directory, "address"), []byte(ip.String()+"\n"), 0600); err != nil {
 		return "", err
 	}
 	return directory, nil
@@ -65,13 +92,13 @@ func startNetworkImport(host string, sshArgs []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	addressFile := filepath.Join(directory, "address")
-	if err := os.WriteFile(addressFile, []byte(remoteIP.String()+"\n"), 0600); err != nil {
+	ipFile := filepath.Join(directory, "ip")
+	if err := os.WriteFile(ipFile, []byte(remoteIP.String()+"\n"), 0600); err != nil {
 		return 1, err
 	}
-	config := networkConfig{Host: host, Name: host, IP: remoteIP.String(), SSH: sshArgs}
+	config := networkConfig{Host: host, Name: networkResourceName(host), IP: remoteIP.String(), SSH: sshArgs}
 	if err := startResources(context.Background(), []resourceConfig{{Network: &config}}, reportResourceStartup); err != nil {
-		_ = os.Remove(addressFile)
+		_ = os.Remove(ipFile)
 		return 1, fmt.Errorf("import network %s: %w", host, err)
 	}
 	fmt.Fprintln(os.Stdout, remoteIP)
@@ -125,7 +152,7 @@ func runNetworkWorker(parent context.Context, config resourceConfig, read func(a
 		cancel()
 	}()
 
-	device, err := netstack.Start(ctx, tunName, localIP, networkDialer{mux: connection.mux})
+	device, err := dev.Start(ctx, tunName, localIP, networkDialer{mux: connection.mux})
 	if err != nil {
 		return err
 	}
@@ -190,35 +217,49 @@ func openNetworkAgent(ctx context.Context, config networkConfig, service *resour
 type networkDialer struct{ mux *sshio.StreamMux }
 
 func (d networkDialer) DialTCP(ctx context.Context, target netip.AddrPort) (net.Conn, error) {
-	stream, err := d.mux.OpenStream()
+	stream, err := d.open(ctx, 't', target.Port())
 	if err != nil {
-		return nil, err
-	}
-	if err := writeNetworkTarget(stream, 't', target.Port()); err != nil {
-		stream.Close()
-		return nil, err
-	}
-	if err := readNetworkResult(stream); err != nil {
-		stream.Close()
 		return nil, err
 	}
 	return stream, nil
 }
 
 func (d networkDialer) DialUDP(ctx context.Context, target netip.AddrPort) (net.PacketConn, error) {
+	stream, err := d.open(ctx, 'u', target.Port())
+	if err != nil {
+		return nil, err
+	}
+	return newSSHUDPConn(stream, target), nil
+}
+
+func (d networkDialer) open(ctx context.Context, protocol byte, port uint16) (sshio.Stream, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	stream, err := d.mux.OpenStream()
 	if err != nil {
 		return nil, err
 	}
-	if err := writeNetworkTarget(stream, 'u', target.Port()); err != nil {
-		stream.Close()
+	stop := context.AfterFunc(ctx, func() { _ = stream.SetDeadline(time.Now()) })
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = stream.SetDeadline(deadline)
+	}
+	if err := ctx.Err(); err == nil {
+		err = writeNetworkTarget(stream, protocol, port)
+	}
+	if err == nil {
+		err = readNetworkResult(stream)
+	}
+	stop()
+	_ = stream.SetDeadline(time.Time{})
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		_ = stream.Close()
 		return nil, err
 	}
-	if err := readNetworkResult(stream); err != nil {
-		stream.Close()
-		return nil, err
-	}
-	return newSSHUDPConn(stream, target), nil
+	return stream, nil
 }
 
 func writeNetworkTarget(stream sshio.Stream, protocol byte, port uint16) error {
@@ -241,9 +282,11 @@ func readNetworkResult(stream sshio.Stream) error {
 }
 
 type sshUDPConn struct {
-	stream   sshio.Stream
-	datagram *sshio.Datagram
-	target   netip.AddrPort
+	stream     sshio.Stream
+	datagram   *sshio.Datagram
+	target     netip.AddrPort
+	writeMu    sync.Mutex
+	writeFrame *sshio.DatagramPacket
 }
 
 func newSSHUDPConn(stream sshio.Stream, target netip.AddrPort) *sshUDPConn {
@@ -251,16 +294,21 @@ func newSSHUDPConn(stream sshio.Stream, target netip.AddrPort) *sshUDPConn {
 }
 
 func (c *sshUDPConn) ReadFrom(p []byte) (int, net.Addr, error) {
-	packet := sshio.NewDatagramPacket(len(p))
-	n, err := c.datagram.ReadPacket(packet.Payload())
+	n, err := c.datagram.ReadPacket(p)
 	if err != nil {
 		return 0, nil, err
 	}
-	return copy(p, packet.Payload()[:n]), net.UDPAddrFromAddrPort(c.target), nil
+	return n, net.UDPAddrFromAddrPort(c.target), nil
 }
 
 func (c *sshUDPConn) WriteTo(p []byte, _ net.Addr) (int, error) {
-	packet := sshio.NewDatagramPacket(len(p))
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.writeFrame == nil || len(c.writeFrame.Payload()) < len(p) {
+		size := max(len(p), 2048)
+		c.writeFrame = sshio.NewDatagramPacket(size)
+	}
+	packet := c.writeFrame
 	copy(packet.Payload(), p)
 	if err := c.datagram.WritePacket(packet, len(p)); err != nil {
 		return 0, err
@@ -278,5 +326,5 @@ func (c *sshUDPConn) SetWriteDeadline(t time.Time) error {
 	return c.stream.SetWriteDeadline(t)
 }
 
-var _ netstack.Dialer = networkDialer{}
+var _ dev.Dialer = networkDialer{}
 var _ net.PacketConn = (*sshUDPConn)(nil)

@@ -1,13 +1,14 @@
-# SFTP mount implementation
+# SFTP import filesystem
 
-## Path selection and startup
+## Import paths and startup
 
-- In a mount source, `HOST:` selects the remote home. An empty mountpoint
-  path selects an automatic location on the receiving machine.
-- A local source and an SSH destination mount the local directory on the
-  SSH host. The initiating account owns the task and serves the selected
-  directory over the outbound SSH connection. Stop the task on the initiating
-  machine. The receiving machine needs the native filesystem driver.
+- `ssho import HOST` imports the remote home at `~/.sshore/n/HOST/home`.
+- From an attached remote shell, `ssho import ::` requests approval to import
+  that shell's current directory onto the client.
+- The account daemon owns the SFTP task; its worker owns the SSH connection
+  and native filesystem. Stop an import with `ssho kill ID`.
+- Local SFTP imports use FUSE on Linux, WinFsp on Windows, or macFUSE on
+  experimental macOS builds.
 - Windows drive-letter mounts use the last component of the resolved remote directory.
   For example, `/srv/projects/work` mounts as `\\ssho\work`. Share names use lowercase.
   Concurrent mounts with the same name use the first free name from `work`, `work-2`,
@@ -16,25 +17,14 @@
   (including WSL and Windows-mounted NFS paths) must be accessible to the SSH account.
   Capacity reports, notifications and atomic replacement depend on the provider.
   See [SFTP path handling](sftp.md#paths).
-- Direct and approved mounts negotiate [SFTP compression](network.md#transparent-compression)
+- Direct and approved imports negotiate [SFTP compression](network.md#transparent-compression)
   during startup. File operations and change notifications share that stream.
-- Mounts run in the background. The account daemon owns the task, and one isolated worker
-  owns the SSH connection and native mount.
-  The credential broker handles SSH prompts. The worker reports readiness and
+- The credential broker handles SSH prompts. A worker reports readiness and
   the CLI commits startup with the daemon. Losing the CLI before commit cancels
   startup, including during authentication.
-- Use `ssho kill TASK` to unmount. A busy unmount can be retried after files are
-  closed. If the worker stops responding during shutdown, the daemon terminates
-  that worker.
-- With experimental `--live-on`, a direct mount on the client connects immediately.
-  SSH disconnect and `ssho kill TASK` leave the native directory or drive letter
-  mounted. A later filesystem request reconnects without interactive prompts.
-  Open files belong to the connection that opened them. Reopen a file after
-  disconnect. The entry lasts until unmount or account daemon shutdown.
-- For an approved mount, the authorized directory becomes the navigation root and the host
-  enforces the requested read-only mode. The mount can outlive the shell that requested it.
-  Remote symlinks resolve with the SSH account’s
-  filesystem permissions. See [approved routes](network.md#approved-resources).
+- An approved directory can outlive the shell that requested it. Remote
+  symlinks resolve with the SSH account's filesystem permissions. See
+  [approved routes](network.md#approved-resources).
 
 ## Import a host home into local shells
 
@@ -44,10 +34,11 @@ The mount stays active until stopped with `ssho kill`.
 
 ## Start a shell or run a command from a mounted directory
 
-If `~/pi` mounts `pi:/srv/app`, then `ssho sh ~/pi/src:` opens a shell in
-`/srv/app/src` on `pi`. Use `ssho sh ~/pi: -- pwd` to run a command at the mount root.
-The trailing colon selects a directory in an active SSHore mount on the invoking machine.
-After `cd ~/pi/src`, run `ssho sh .: -- exec make` to build in `/srv/app/src` on `pi`.
+If `ssho import pi` makes `~/.sshore/n/pi/home` available, then
+`ssho sh ~/.sshore/n/pi/home/src:` opens a shell in
+`/srv/app/src` on `pi`. Use `ssho sh ~/.sshore/n/pi/home: -- pwd` at the imported root.
+The trailing colon selects a directory in an active imported SFTP filesystem.
+After changing into the imported directory, run `ssho sh .: -- exec make`.
 An unmounted directory gives an error.
 
 The client opens a new SSH connection using the mount’s route. Remote programs run with
