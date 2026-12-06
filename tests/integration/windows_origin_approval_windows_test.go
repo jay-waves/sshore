@@ -9,14 +9,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 func checkWindowsImportEnv(t *testing.T, ctx context.Context, command func(...string) *exec.Cmd, key, value string) {
 	t.Helper()
 	out, err := runWindowsTerminal(t, ctx, command("sh", ":", "--no-profile"), func(send func(string), wait terminalWait) {
 		wait("Connected :")
-		send("echo imported=%" + key + "%\r")
-		wait("imported=" + value)
+		send(`if /i "%` + key + `%"=="` + value + `" (set IMPORT_CHECK=OK) else (set IMPORT_CHECK=WRONG)` + "\r")
+		send("echo import-check=%IMPORT_CHECK%\r")
+		wait("import-check=OK")
 		send("exit\r")
 		wait("ssho on local>", true)
 		send("exit\r")
@@ -45,9 +48,10 @@ func testWindowsOriginApproval(t *testing.T, host string, command func(...string
 		send("ssho import ::\r")
 		wait("Mountpoint (Enter to approve", true)
 		send(point + "\r")
-		line := wait("Started mount/")
-		_, task, _ := strings.Cut(line, "Started mount/")
-		mountName, _, _ = strings.Cut(strings.TrimSpace(task), ":")
+		wait("Started mount/")
+		line := ansi.Strip(wait(":"))
+		task, _, _ := strings.Cut(line, ":")
+		mountName = strings.TrimSpace(task)
 		if mountName == "" {
 			t.Fatalf("missing imported resource identity: %s", line)
 		}

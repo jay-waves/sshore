@@ -301,7 +301,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 		if !strings.EqualFold(filepath.Clean(mountpoint), filepath.Clean(wantHome)) {
 			t.Fatalf("imported home path=%q, want %q", mountpoint, wantHome)
 		}
-		checkWindowsImportEnv(t, ctx, command, "_127_0_0_1_HOME", mountpoint)
+		checkWindowsImportEnv(t, ctx, command, "_127_0_0_1_HOME", wantHome)
 		// The initial mount deployed ssho in the remote fixture account's .ssho directory.
 		got := windowsRun(t, command("sh", mountpoint+`\.ssho:`, "--", "cmd.exe", "/d", "/c", "cd"))
 		want := `C:\Users\sshore-fixture\.ssho`

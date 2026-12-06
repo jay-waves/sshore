@@ -26,9 +26,7 @@ type networkDevice interface {
 	Close()
 }
 
-// Session owns one TUN device and its gVisor network stack. The operating
-// system interface address and routes are configured by AddHost and removed
-// by Close.
+// Session owns the TUN device, network stack and route for one imported host.
 type Session struct {
 	device networkDevice
 	stack  *stack.Stack
@@ -36,10 +34,8 @@ type Session struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu     sync.RWMutex
-	local  netip.Addr
-	routes map[netip.Addr]struct{}
-	closed bool
+	local netip.Addr
+	host  netip.Addr
 
 	workerMu sync.Mutex
 	closing  bool
@@ -47,18 +43,17 @@ type Session struct {
 	close    sync.Once
 }
 
-// Start creates the TUN device for one network import. AddHost assigns its /32
-// route. The TUN must be opened with sufficient network privileges.
-func Start(parent context.Context, name string, localIP netip.Addr, dialer Dialer) (*Session, error) {
-	if !localIP.IsValid() || !localIP.Is4() || dialer == nil {
-		return nil, fmt.Errorf("netstack requires an IPv4 local address and dialer")
+// Start configures the TUN and its host route before returning.
+func Start(parent context.Context, name string, localIP, hostIP netip.Addr, dialer Dialer) (*Session, error) {
+	if !localIP.Is4() || !hostIP.Is4() || localIP == hostIP || dialer == nil {
+		return nil, fmt.Errorf("network import requires distinct IPv4 addresses and a dialer")
 	}
 	dev, err := openDevice(name, 1420)
 	if err != nil {
 		return nil, fmt.Errorf("open TUN device: %w", err)
 	}
 	ctx, cancel := context.WithCancel(parent)
-	s := &Session{device: dev, dialer: dialer, ctx: ctx, cancel: cancel, local: localIP, routes: make(map[netip.Addr]struct{})}
+	s := &Session{device: dev, dialer: dialer, ctx: ctx, cancel: cancel, local: localIP, host: hostIP}
 	s.stack, err = createStack(dev, s)
 	if err != nil {
 		cancel()
@@ -66,7 +61,12 @@ func Start(parent context.Context, name string, localIP netip.Addr, dialer Diale
 		return nil, fmt.Errorf("create userspace network stack: %w", err)
 	}
 	if err := configureLocalAddress(dev.Name(), localIP); err != nil {
-		_ = s.Close()
+		s.closeStack()
+		return nil, err
+	}
+	if err := addHostRoute(dev.Name(), hostIP); err != nil {
+		removeLocalAddress(dev.Name(), localIP)
+		s.closeStack()
 		return nil, err
 	}
 	go func() {
@@ -79,42 +79,17 @@ func Start(parent context.Context, name string, localIP netip.Addr, dialer Diale
 		} else {
 			<-ctx.Done()
 		}
-		_ = s.Close()
+		s.Close()
 	}()
 	return s, nil
 }
 
-// AddHost directs packets for hostIP through this TUN and allows its transport
-// flows to open SSH streams before returning.
-func (s *Session) AddHost(hostIP netip.Addr) error {
-	if !hostIP.IsValid() || !hostIP.Is4() || hostIP == s.local {
-		return fmt.Errorf("invalid imported host IP %q", hostIP)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return fmt.Errorf("network import is closed")
-	}
-	if _, exists := s.routes[hostIP]; exists {
-		return nil
-	}
-	if err := addHostRoute(s.device.Name(), hostIP); err != nil {
-		return err
-	}
-	s.routes[hostIP] = struct{}{}
-	return nil
-}
-
 func (s *Session) target(id stack.TransportEndpointID) (netip.AddrPort, bool) {
 	ip, ok := netip.AddrFromSlice(id.LocalAddress.AsSlice())
-	if !ok || !ip.Is4() {
+	if !ok || ip != s.host {
 		return netip.AddrPort{}, false
 	}
-	target := netip.AddrPortFrom(ip, id.LocalPort)
-	s.mu.RLock()
-	_, imported := s.routes[ip]
-	s.mu.RUnlock()
-	return target, imported
+	return netip.AddrPortFrom(ip, id.LocalPort), true
 }
 
 func (s *Session) startWorker(run func()) bool {
@@ -131,31 +106,22 @@ func (s *Session) startWorker(run func()) bool {
 	return true
 }
 
-// Close removes imported host routes and releases the device and stack.
-func (s *Session) Close() error {
+// Close removes the host route and releases the device and stack.
+func (s *Session) Close() {
 	s.close.Do(func() {
-		s.workerMu.Lock()
-		s.closing = true
-		s.workerMu.Unlock()
-
-		s.mu.Lock()
-		s.closed = true
-		s.cancel()
-		routes := make([]netip.Addr, 0, len(s.routes))
-		for ip := range s.routes {
-			routes = append(routes, ip)
-		}
-		s.routes = make(map[netip.Addr]struct{})
-		s.mu.Unlock()
-
-		for _, ip := range routes {
-			removeHostRoute(s.device.Name(), ip)
-		}
+		removeHostRoute(s.device.Name(), s.host)
 		removeLocalAddress(s.device.Name(), s.local)
-		s.stack.Close()
-		s.device.Close()
-		s.stack.Wait()
-		s.workers.Wait()
+		s.closeStack()
 	})
-	return nil
+}
+
+func (s *Session) closeStack() {
+	s.workerMu.Lock()
+	s.closing = true
+	s.workerMu.Unlock()
+	s.cancel()
+	s.stack.Close()
+	s.device.Close()
+	s.stack.Wait()
+	s.workers.Wait()
 }

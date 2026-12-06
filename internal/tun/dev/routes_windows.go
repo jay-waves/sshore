@@ -13,7 +13,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func configureLocalAddress(name string, ip netip.Addr) error {
+func configureLocalAddress(name string, ip netip.Addr) (result error) {
 	iface, err := net.InterfaceByName(name)
 	if err != nil {
 		return err
@@ -23,6 +23,11 @@ func configureLocalAddress(name string, ip netip.Addr) error {
 	if err != nil {
 		return fmt.Errorf("assign TUN address %s: %w: %s", ip, err, output)
 	}
+	defer func() {
+		if result != nil {
+			removeLocalAddress(name, ip)
+		}
+	}()
 	row := windows.MibUnicastIpAddressRow{InterfaceIndex: uint32(iface.Index)}
 	// Windows stores either address family in the same SOCKADDR_INET union.
 	*(*windows.RawSockaddrInet4)(unsafe.Pointer(&row.Address)) = windows.RawSockaddrInet4{

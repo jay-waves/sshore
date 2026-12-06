@@ -137,14 +137,11 @@ func runNetworkWorker(parent context.Context, config resourceConfig, read func(a
 		cancel()
 	}()
 
-	device, err := dev.Start(ctx, tunName, localIP, networkDialer{mux: connection.mux})
+	device, err := dev.Start(ctx, tunName, localIP, hostIP, networkDialer{mux: connection.mux})
 	if err != nil {
 		return err
 	}
 	defer device.Close()
-	if err := device.AddHost(hostIP); err != nil {
-		return err
-	}
 	ipDirectory, err := networkImportDirectory(n.Host)
 	if err != nil {
 		return err
@@ -159,9 +156,7 @@ func runNetworkWorker(parent context.Context, config resourceConfig, read func(a
 	select {
 	case <-stop:
 		cancel()
-		if err := device.Close(); err != nil {
-			return err
-		}
+		device.Close()
 		return stopped()
 	case <-ctx.Done():
 		return nil
