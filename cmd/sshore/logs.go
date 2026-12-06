@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/user"
 	"path/filepath"
 	"sync"
 
@@ -14,11 +13,11 @@ import (
 )
 
 func logDirectory() (string, error) {
-	account, err := user.Current()
+	home, err := sshoHomePath()
 	if err != nil {
 		return "", err
 	}
-	return prepareStateDir(filepath.Join(account.HomeDir, ".ssho"), "logs")
+	return prepareStateDir(home, "logs")
 }
 
 func openDaemonLog() (*lumberjack.Logger, error) {

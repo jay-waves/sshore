@@ -280,7 +280,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 	})
 	t.Run("imported home starts a program in the remote Windows directory", func(t *testing.T) {
 		ctx, command := windowsClient(t)
-		args := append([]string{"import", host, "--ssh"}, sshOptions...)
+		args := append([]string{"mount", host, "--ssh"}, sshOptions...)
 		out := string(windowsRun(t, command(args...)))
 		_, details, _ := strings.Cut(out, "Started mount/")
 		name, details, found := strings.Cut(details, ":")
@@ -293,18 +293,13 @@ func TestWindowsOpenSSH(t *testing.T) {
 		if mountpoint == "" {
 			t.Fatalf("missing imported home path: %s", out)
 		}
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Fatal(err)
+		if len(mountpoint) != 2 || mountpoint[1] != ':' {
+			t.Fatalf("expected a drive-letter mount, got %q", mountpoint)
 		}
-		wantHome := filepath.Join(home, ".ssho", "n", host, "home")
-		if !strings.EqualFold(filepath.Clean(mountpoint), filepath.Clean(wantHome)) {
-			t.Fatalf("imported home path=%q, want %q", mountpoint, wantHome)
+		if listing := string(windowsRun(t, command("pslist"))); !strings.Contains(listing, mountpoint) {
+			t.Fatalf("list omitted the drive-letter mountpoint:\n%s", listing)
 		}
-		if listing := string(windowsRun(t, command("list"))); !strings.Contains(listing, "~/.ssho/n/"+host+"/home") || strings.Contains(listing, mountpoint) {
-			t.Fatalf("list should show the home-relative mountpoint:\n%s", listing)
-		}
-		checkWindowsImportEnv(t, ctx, command, "_127_0_0_1_HOME", wantHome)
+		checkWindowsImportEnv(t, ctx, command, "_127_0_0_1_HOME", mountpoint)
 		// The initial mount deployed ssho in the remote fixture account's .ssho directory.
 		got := windowsRun(t, command("sh", mountpoint+`\.ssho:`, "--", "cmd.exe", "/d", "/c", "cd"))
 		want := `C:\Users\sshore-fixture\.ssho`
@@ -312,8 +307,8 @@ func TestWindowsOpenSSH(t *testing.T) {
 			t.Fatalf("remote working directory = %q, want %q", got, want)
 		}
 	})
-	t.Run("network imports share one Wintun subnet and stop independently", func(t *testing.T) {
-		tcp, err := net.Listen("tcp4", "127.0.0.1:0")
+	t.Run("network imports share one WinDivert capture for TCP and UDP", func(t *testing.T) {
+		tcp, err := net.Listen("tcp4", "0.0.0.0:0")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -323,21 +318,21 @@ func TestWindowsOpenSSH(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer udp.Close()
-		tcpDone := make(chan error, 1)
+		tcpDone := make(chan error, 2)
 		go func() {
-			conn, err := tcp.Accept()
-			if err != nil {
+			for range 2 {
+				conn, err := tcp.Accept()
+				if err != nil {
+					tcpDone <- err
+					return
+				}
+				buf := make([]byte, len("tcp-import"))
+				if _, err := io.ReadFull(conn, buf); err == nil {
+					_, err = conn.Write(buf)
+				}
+				_ = conn.Close()
 				tcpDone <- err
-				return
 			}
-			defer conn.Close()
-			buf := make([]byte, len("tcp-import"))
-			if _, err := io.ReadFull(conn, buf); err != nil {
-				tcpDone <- err
-				return
-			}
-			_, err = conn.Write(buf)
-			tcpDone <- err
 		}()
 		udpDone := make(chan error, 1)
 		go func() {
@@ -350,12 +345,12 @@ func TestWindowsOpenSSH(t *testing.T) {
 		}()
 
 		ctx, command := windowsClient(t)
-		args := append([]string{"import", host + "://", "--ssh"}, sshOptions...)
+		args := append([]string{"tun", host, "--ssh"}, sshOptions...)
 		output := string(windowsRun(t, command(args...)))
 		lines := strings.Split(strings.TrimSpace(output), "\n")
 		hostIP := strings.TrimSpace(lines[len(lines)-1])
-		if ip := net.ParseIP(hostIP); ip == nil || !strings.HasPrefix(hostIP, "172.30.0.") {
-			t.Fatalf("invalid imported network address %q\n%s", hostIP, output)
+		if hostIP != host {
+			t.Fatalf("imported address=%q, want SSH peer %q\n%s", hostIP, host, output)
 		}
 		taskName := ""
 		for _, line := range lines {
@@ -367,56 +362,53 @@ func TestWindowsOpenSSH(t *testing.T) {
 		if taskName == "" {
 			t.Fatalf("missing network task identity:\n%s", output)
 		}
-		adapter, err := net.InterfaceByName("ssho-tun")
-		if err != nil {
-			t.Fatal(err)
+		control := fixtureSSH(ctx, "echo SSH_CONTROL_OK")
+		controlOutput, err := control.CombinedOutput()
+		if err != nil || strings.TrimSpace(string(controlOutput)) != "SSH_CONTROL_OK" {
+			t.Fatalf("SSH control port was intercepted by WinDivert: %v: %s", err, controlOutput)
 		}
-		secondArgs := append([]string{"import", "localhost://", "--ssh", "-o", "HostName=" + host}, sshOptions...)
-		second := strings.Split(strings.TrimSpace(string(windowsRun(t, command(secondArgs...)))), "\n")
-		secondIP := strings.TrimSpace(second[len(second)-1])
-
-		if secondIP == hostIP || net.ParseIP(secondIP) == nil || !strings.HasPrefix(secondIP, "172.30.0.") {
-			t.Fatalf("expected another address in the same subnet, got %q", secondIP)
+		secondArgs := append([]string{"tun", "loopback2", "--ssh", "-o", "HostName=127.0.0.2"}, sshOptions...)
+		secondLines := strings.Split(strings.TrimSpace(string(windowsRun(t, command(secondArgs...)))), "\n")
+		secondIP := strings.TrimSpace(secondLines[len(secondLines)-1])
+		if secondIP != "127.0.0.2" {
+			t.Fatalf("second imported address=%q, want 127.0.0.2", secondIP)
 		}
-		shared, err := net.InterfaceByName("ssho-tun")
-		if err != nil || shared.Index != adapter.Index {
-			t.Fatalf("expected the original Wintun adapter: %v (%v)", shared, err)
-		}
-
 		port := strconv.Itoa(tcp.Addr().(*net.TCPAddr).Port)
 		dialer := net.Dialer{Timeout: 10 * time.Second}
-		conn, err := dialer.DialContext(ctx, "tcp4", net.JoinHostPort(hostIP, port))
-		if err != nil {
-			routes, _ := exec.CommandContext(ctx, "route.exe", "print", hostIP).CombinedOutput()
-			t.Fatalf("connect through Wintun TCP route: %v\nroute table:\n%s", err, routes)
+		for _, address := range []string{hostIP, secondIP} {
+			conn, err := dialer.DialContext(ctx, "tcp4", net.JoinHostPort(address, port))
+			if err != nil {
+				t.Fatalf("connect to %s through shared WinDivert capture: %v", address, err)
+			}
+			_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+			if _, err := io.WriteString(conn, "tcp-import"); err != nil {
+				conn.Close()
+				t.Fatal(err)
+			}
+			reply := make([]byte, len("tcp-import"))
+			if _, err := io.ReadFull(conn, reply); err != nil || string(reply) != "tcp-import" {
+				conn.Close()
+				t.Fatalf("TCP peer address %s reply %q: %v", address, reply, err)
+			}
+			_ = conn.Close()
 		}
-		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-		if _, err := io.WriteString(conn, "tcp-import"); err != nil {
-			conn.Close()
-			t.Fatal(err)
-		}
-		reply := make([]byte, len("tcp-import"))
-		if _, err := io.ReadFull(conn, reply); err != nil || string(reply) != "tcp-import" {
-			conn.Close()
-			t.Fatalf("TCP virtual address reply %q: %v", reply, err)
-		}
-		conn.Close()
-		if err := <-tcpDone; err != nil {
-			t.Fatal("TCP loopback service:", err)
+		for range 2 {
+			if err := <-tcpDone; err != nil {
+				t.Fatal("TCP loopback service:", err)
+			}
 		}
 
 		checkWindowsImportEnv(t, ctx, command, "_127_0_0_1_IP", hostIP)
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Fatal(err)
-		}
-		ipFile, err := os.ReadFile(filepath.Join(home, ".ssho", "net", host, "ip"))
-		if err != nil || strings.TrimSpace(string(ipFile)) != hostIP {
-			t.Fatalf("network IP record=%q, want %q (%v)", ipFile, hostIP, err)
-		}
 		windowsRun(t, command("kill", taskName))
-		// Stopping the first import must leave the shared route usable by the second.
-		udpAddress := net.JoinHostPort(secondIP, strconv.Itoa(udp.LocalAddr().(*net.UDPAddr).Port))
+		windowsRun(t, command("kill", "loopback2"))
+		// The peer IP can be re-imported for UDP after its TCP task stops.
+		udpArgs := append([]string{"tun", "localhost:udp", "--ssh", "-o", "HostName=" + host}, sshOptions...)
+		udpLines := strings.Split(strings.TrimSpace(string(windowsRun(t, command(udpArgs...)))), "\n")
+		udpIP := strings.TrimSpace(udpLines[len(udpLines)-1])
+		if udpIP != hostIP {
+			t.Fatalf("UDP import address=%q, want SSH peer %q", udpIP, hostIP)
+		}
+		udpAddress := net.JoinHostPort(udpIP, strconv.Itoa(udp.LocalAddr().(*net.UDPAddr).Port))
 		packet, err := dialer.DialContext(ctx, "udp4", udpAddress)
 		if err != nil {
 			t.Fatal(err)
@@ -428,7 +420,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 		}
 		udpReply := make([]byte, len("udp-import"))
 		if _, err := io.ReadFull(packet, udpReply); err != nil || string(udpReply) != "udp-import" {
-			t.Fatalf("UDP virtual address reply %q: %v", udpReply, err)
+			t.Fatalf("UDP peer address reply %q: %v", udpReply, err)
 		}
 		if err := <-udpDone; err != nil {
 			t.Fatal("UDP loopback service:", err)
@@ -437,9 +429,6 @@ func TestWindowsOpenSSH(t *testing.T) {
 		reset := command("kill", "--all", "--reset")
 		reset.Stdin = strings.NewReader("y\n")
 		windowsRun(t, reset)
-		if _, err := net.InterfaceByName("ssho-tun"); err == nil {
-			t.Fatal("shared Wintun adapter survived reset")
-		}
 	})
 	t.Run("deployed service rejects a release mismatch", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)

@@ -38,7 +38,7 @@ const consoleTargetLookup = "console:targets:"
 const consoleAttachLookup = "attach:"
 const consoleParentLookup = "attach:parent:"
 
-const consoleHelp = `list (ls)         Show task details
+const consoleHelp = `pslist (ps)       Show task details
 pwd               Show the current directory
 attach [ID|name]  Resume a session (alias: a)
 ID                Resume a task by ID
@@ -114,7 +114,7 @@ type consoleCompleter struct {
 func (completion consoleCompleter) Do(line []rune, pos int) ([][]rune, int) {
 	prefix := string(line[:pos])
 	word := prefix
-	candidates := []string{"attach", "exit", "help", "shell", "list", "pwd"}
+	candidates := []string{"attach", "exit", "help", "shell", "pslist", "ps", "pwd"}
 	if completion.attached {
 		candidates = append(candidates, "detach")
 	}
@@ -174,7 +174,7 @@ func parseConsoleCommand(line string, attached bool) (cliArguments, error) {
 		if !attached {
 			return cliArguments{}, usage("detach requires an attached shell")
 		}
-	case "attach", "shell", "list":
+	case "attach", "shell", "pslist":
 	default:
 		return cliArguments{}, usage("unknown command %q", args[0])
 	}
@@ -213,7 +213,7 @@ func consoleInventory(request message, current TaskID) message {
 	reply := message{Type: "console_inventory", Action: request.Action}
 	var body bytes.Buffer
 	command := canonicalCommand(request.Name)
-	if command != "list" {
+	if command != "pslist" {
 		reply.Output = "Unknown inventory command."
 		return reply
 	}
@@ -368,7 +368,7 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 			}
 		}()
 	}
-	loadInventory("list")
+	loadInventory("pslist")
 	body := "Loading task inventory…"
 	if problem != "" {
 		body = cleanText(problem) + "\n\n" + body
@@ -413,7 +413,7 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 				switch command.command {
 				case "exit":
 					return nil, nil
-				case "list":
+				case "pslist":
 					loadInventory(command.command)
 					continue
 				}

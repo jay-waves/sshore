@@ -7,18 +7,18 @@ import (
 	"github.com/jay-waves/sshore/internal/sys"
 )
 
-// runRemoteImport lets an attached remote shell ask the local client to import
+// runRemoteMountApproval lets an attached remote shell ask the local client to mount
 // the shell's current directory. The existing mount approval flow chooses the
 // local mountpoint and owns the exported filesystem task.
-func runRemoteImport(parsed cliArguments) (int, error) {
+func runRemoteMountApproval(parsed cliArguments) (int, error) {
 	if len(parsed.operands) != 1 || parsed.operand(0) != "::" {
-		return 2, usage("usage: ssho import ::")
+		return 2, usage("usage: ssho mount ::")
 	}
 	if !currentShell().Hosted {
-		return 2, usage("import :: is available from an attached remote shell")
+		return 2, usage("mount :: is available from an attached remote shell")
 	}
 	if len(parsed.ssh) != 0 || len(parsed.values) != 0 {
-		return 2, usage("import :: does not accept options")
+		return 2, usage("mount :: does not accept options")
 	}
 
 	request := parsed
@@ -36,7 +36,7 @@ func runRemoteImport(parsed cliArguments) (int, error) {
 		return 1, err
 	}
 	if !info.IsDir() {
-		return 1, fmt.Errorf("import source must be a directory")
+		return 1, fmt.Errorf("mount source must be a directory")
 	}
 	return requestMountApproval(op)
 }

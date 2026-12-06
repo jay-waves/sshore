@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
+	sftpbind "github.com/jay-waves/sshore/files/sftp"
 	"github.com/jay-waves/sshore/internal/files"
-	"github.com/jay-waves/sshore/internal/files/mountfs"
 	sftp "github.com/pkg/sftp/v2"
 	"github.com/pkg/sftp/v2/localfs"
 )
@@ -40,7 +40,7 @@ func TestMountDirectoryWatch(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
 				if tc.mountAgent {
-					done <- mountfs.Serve(peer, "1.0.0", "fixture", dir, nil, nil)
+					done <- sftpbind.Serve(peer, "1.0.0", "fixture", dir, nil, nil)
 					return
 				}
 				server := sftp.Server{Handler: &localfs.ServerHandler{}, Debug: io.Discard, MaxDataLength: files.SFTPDataLength}
@@ -61,7 +61,7 @@ func TestMountDirectoryWatch(t *testing.T) {
 			var stream io.ReadWriteCloser = local
 			var err error
 			if tc.mountAgent {
-				stream, _, err = mountfs.OpenData(local, "1.0.0", nil, nil, tc.compress)
+				stream, _, err = sftpbind.OpenData(local, "1.0.0", nil, nil, tc.compress)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -76,7 +76,7 @@ func TestMountDirectoryWatch(t *testing.T) {
 					}
 				}))
 			}
-			client, err := mountfs.OpenClient(ctx, stream, 3*time.Second, opts...)
+			client, err := sftpbind.OpenClient(ctx, stream, 3*time.Second, opts...)
 			if err != nil {
 				t.Fatal(err)
 			}

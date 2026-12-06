@@ -44,7 +44,7 @@ editors use the application’s output. See [terminal compatibility](compatibili
 
 ## Find tasks
 
-Use `ssho list` for task details and the latest remote observations. Tasks have immutable IDs,
+Use `ssho pslist` for task details and the latest remote observations. Tasks have immutable IDs,
 and an ambiguous short ID requires a longer prefix. The daemon checks the full task ID on attach
 and verifies the registered task and process identity before stopping it. See
 [task IDs](glossary.md#task-id).
@@ -97,8 +97,8 @@ canceling a local resource request, the client resumes the requesting shell.
 
 ## Logs
 
-Look in `~/.ssho/logs/` on the machine where the command ran. On Windows, use
-`$env:USERPROFILE\.ssho\logs\`. The client writes command outcomes and approval
+Look in `$SSHO_HOME/logs/` on the machine where the command ran. In PowerShell,
+use `$env:SSHO_HOME\logs\`. The client writes command outcomes and approval
 decisions to `client.log`. The local daemon writes to `daemon.log`, and a deployed
 daemon writes to `daemon-<client-id>-<version>.log` under the remote account's
 logs directory. Each line is a JSON record. The `t` field is UTC in RFC 3339 format,

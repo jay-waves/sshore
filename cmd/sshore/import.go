@@ -1,74 +1,57 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
-
-	"github.com/jay-waves/sshore/internal/sys"
 )
 
 func validateImportHost(host string) error {
+	host, _, err := parseImportProtocol(host)
+	if err != nil {
+		return err
+	}
 	if host == "." || host == ".." {
-		return usage("import requires an SSH host")
+		return usage("tunnel requires an SSH host")
 	}
-	return validateHostOperand("import", host)
+	return validateHostOperand("tunnel", host)
 }
 
-func prepareImportDirectory(kind, host string) (string, error) {
-	dir, err := sys.ExpandHome(filepath.Join("~", ".ssho", kind, host))
-	if err != nil {
-		return "", err
+func parseImportProtocol(ref string) (string, string, error) {
+	index := strings.LastIndexByte(ref, ':')
+	if index < 0 {
+		return ref, "tcp", nil
 	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", err
+	host, protocol := ref[:index], ref[index+1:]
+	if protocol != "tcp" && protocol != "udp" {
+		return ref, "tcp", nil
 	}
-	return dir, nil
+	return host, protocol, nil
 }
 
-func importHomeMountpoint(host string) (string, error) {
-	parent, err := prepareImportDirectory("n", host)
-	if err != nil {
-		return "", err
-	}
-	point := filepath.Join(parent, "home")
-	if runtime.GOOS != "windows" {
-		if err := os.Mkdir(point, 0700); err != nil && !os.IsExist(err) {
-			return "", err
-		}
-	}
-	return point, nil
-}
-
-func runImport(parsed cliArguments) (int, error) {
+func runHomeMount(parsed cliArguments) (int, error) {
 	host := parsed.operand(0)
 	if host == "::" {
-		return runRemoteImport(parsed)
+		return runRemoteMountApproval(parsed)
 	}
-	if strings.HasSuffix(host, "://") {
-		return startNetworkImport(strings.TrimSuffix(host, "://"), parsed.ssh)
-	}
-	if err := validateImportHost(host); err != nil {
+	if err := validateHostOperand("mount", host); err != nil {
 		return 2, err
 	}
-	point, err := importHomeMountpoint(host)
-	if err != nil {
-		return 1, err
-	}
-	o := ftpOptions{Host: host, Remote: "~", Mountpoint: point, SSH: parsed.ssh,
+	o := ftpOptions{Host: host, Remote: "~", Name: importResourceName(host), SSH: parsed.ssh,
 		IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds(), ImportHome: true}
 	if err := validateMountConfig(o); err != nil {
 		return 2, err
 	}
-	code, err := executeMount(o)
+	record, err := launchMount(context.Background(), o)
 	if err != nil {
-		return 1, fmt.Errorf("import %s: %w", host, err)
+		return 1, fmt.Errorf("mount %s: %w", host, err)
 	}
-	if code != 0 {
-		return code, nil
-	}
-	fmt.Fprintln(os.Stdout, point)
+	reportResourceStartup(record)
+	fmt.Fprintln(os.Stdout, record.Mountpoint)
 	return 0, nil
+}
+
+func runTunnel(parsed cliArguments) (int, error) {
+	return startNetworkImport(parsed.operand(0), parsed.ssh)
 }

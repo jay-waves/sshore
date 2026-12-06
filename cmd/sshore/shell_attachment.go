@@ -146,7 +146,7 @@ func (s *shellTask) attachRejected(p *attachment, err error) error {
 		return p.controlMessage(message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
 	}
 	if errors.Is(err, tmux.ErrUnavailable) {
-		err = fmt.Errorf("shell changed or is unavailable; refresh with ssho list")
+		err = fmt.Errorf("shell changed or is unavailable; refresh with ssho pslist")
 	}
 	fatal := message{Type: "fatal"}
 	if s.Hosted {

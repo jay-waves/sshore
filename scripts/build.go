@@ -119,13 +119,17 @@ func pack(w io.Writer, binary, target string) error {
 		{filepath.Join("docs", "THIRD_PARTY_LICENSES.txt"), "THIRD_PARTY_LICENSES.txt"},
 	}
 	if target == "windows" {
-		wintunDLL := os.Getenv("SSHO_WINTUN_DLL")
-		wintunLicense := os.Getenv("SSHO_WINTUN_LICENSE")
-		if wintunDLL == "" || wintunLicense == "" {
-			return fmt.Errorf("SSHO_WINTUN_DLL and SSHO_WINTUN_LICENSE must name the signed Wintun runtime and license")
+		windivertDLL := os.Getenv("SSHO_WINDIVERT_DLL")
+		windivertDriver := os.Getenv("SSHO_WINDIVERT_SYS")
+		windivertLicense := os.Getenv("SSHO_WINDIVERT_LICENSE")
+		windivertReadme := os.Getenv("SSHO_WINDIVERT_README")
+		if windivertDLL == "" || windivertDriver == "" || windivertLicense == "" || windivertReadme == "" {
+			return fmt.Errorf("SSHO_WINDIVERT_DLL, SSHO_WINDIVERT_SYS, SSHO_WINDIVERT_LICENSE, and SSHO_WINDIVERT_README must name the official WinDivert runtime files")
 		}
-		files = append(files, struct{ path, name string }{wintunDLL, "wintun.dll"})
-		files = append(files, struct{ path, name string }{wintunLicense, "WINTUN-LICENSE.txt"})
+		files = append(files, struct{ path, name string }{windivertDLL, "WinDivert.dll"})
+		files = append(files, struct{ path, name string }{windivertDriver, "WinDivert64.sys"})
+		files = append(files, struct{ path, name string }{windivertLicense, "WinDivert-LICENSE.txt"})
+		files = append(files, struct{ path, name string }{windivertReadme, "WinDivert-README.txt"})
 	}
 	if target == "windows" {
 		z := zip.NewWriter(w)

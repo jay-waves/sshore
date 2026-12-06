@@ -17,8 +17,8 @@ reports `dev`.
 The `plan9` branch has an independent prerelease channel. Tag a tested commit as
 `oX.Y.Z` and push that tag. Its [publish workflow](../.github/workflows/publish-plan9.yml)
 verifies passing Tests on `plan9`, then publishes `o`-prefixed archives. The first
-channel release is `o0.13.9`. Windows packages include the signed Wintun runtime
-and its upstream license.
+channel release is `o0.13.9`. Windows packages include the signed WinDivert
+runtime and its upstream license and README.
 
 Installers announce the release files before downloading and show progress in
 an interactive terminal. When a first connection needs another platform's

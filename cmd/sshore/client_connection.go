@@ -555,11 +555,8 @@ func warnUnusedRouteForwarding(o *options) {
 	}
 }
 
-func rememberRemoteAttachment(tx *bolt.Tx, o options, row participatingShell) error {
+func rememberRemoteAttachment(o options, m message) error {
 	direct := directShellOptions(o)
-	if direct.local {
-		return observeParticipation(tx, row)
-	}
 	record, err := connectionFromOptions(direct)
 	if err != nil {
 		return err
@@ -567,13 +564,22 @@ func rememberRemoteAttachment(tx *bolt.Tx, o options, row participatingShell) er
 	if err := validateShellHistoryConnection(record); err != nil {
 		return err
 	}
-	row.Route = &directSSHRoute{SSH: record.SSH, Directory: record.Directory}
-	if err := promoteRecent(tx, connectionBucket, record, func(previous recentConnection) bool {
-		return previous.Host == record.Host
-	}); err != nil {
-		return err
-	}
-	return observeParticipation(tx, row)
+	return updateHistory(func(tx *bolt.Tx) error {
+		if err := removeRecentDetach(tx, TaskRef{Host: o.host, ID: o.instance}); err != nil {
+			return err
+		}
+		if err := promoteRecent(tx, connectionBucket, record, func(previous recentConnection) bool {
+			return previous.Host == record.Host
+		}); err != nil {
+			return err
+		}
+		return saveObservedShell(tx, observedShell{
+			Route:    &directSSHRoute{Directory: record.Directory, SSH: record.SSH},
+			HostInfo: o.hostInfo, Host: o.host, Name: o.session, Instance: o.instance,
+			Owner: m.Owner, Shell: m.Shell, Program: m.Program, State: taskActive,
+			PID: m.PID, Pinned: m.Pinned, PinUntil: m.PinUntil, SeenAt: time.Now(),
+		})
+	})
 }
 
 func directShellOptions(o options) options {

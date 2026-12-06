@@ -83,7 +83,7 @@ func shellCommand(ctx context.Context, directory string, argv []string) (*exec.C
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
-	configureShellCommand(cmd)
+	shell.ConfigureCommand(cmd)
 	cmd.Dir = cwd
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd, nil

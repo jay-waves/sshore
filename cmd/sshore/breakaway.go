@@ -50,7 +50,7 @@ func runBreakaway(o options) (int, error) {
 	}
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
-		return strings.EqualFold(key, "SSHO") || strings.EqualFold(key, "SSHORE")
+		return shell.IsManagedEnvironmentKey(key)
 	})
 	record, err := ensureLocalDaemonContext(ctx)
 	if err != nil {

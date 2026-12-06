@@ -17,8 +17,13 @@ the remote input lock never starts. Treat suspicious prompts as remote output an
 check from a separate local terminal before proceeding.
 
 Evaluate [eBPF for Windows](https://microsoft.github.io/ebpf-for-windows/) as a future
-alternative to Wintun for network imports. Verify TCP and UDP forwarding for the
-virtual address range, required privileges, and deployment on Windows 11 and Server 2025.
+alternative to WinDivert for exact SSH peer IP capture. Verify TCP and UDP forwarding,
+required privileges, and deployment on Windows 11 and Server 2025.
+
+Validate Linux eBPF TCP and UDP forwarding, cleanup, and privilege requirements on
+Fedora with the supported kernel versions.
+Evaluate narrower Linux eBPF authorization than a root account daemon, including
+`CAP_BPF`/`CAP_NET_ADMIN` and delegated BPF tokens for the user cgroup.
 
 ## Platform gaps
 

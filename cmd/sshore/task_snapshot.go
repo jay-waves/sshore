@@ -53,28 +53,26 @@ func (r resourceView) kindAndName() (string, string) {
 }
 
 type shellView struct {
-	Hosted      bool      `json:"hosted,omitempty"`
-	HostInfo    hostInfo  `json:"host_info,omitzero"`
-	SourceShell TaskID    `json:"source_shell,omitzero"`
-	SourceHost  string    `json:"source_host,omitempty"`
-	Owner       TaskID    `json:"owner,omitzero"`
-	Pinned      bool      `json:"pinned,omitempty"`
-	PinUntil    time.Time `json:"pin_until,omitzero"`
-	DetachedAt  time.Time `json:"detached_at,omitzero"`
-	Stopping    bool      `json:"stopping,omitempty"`
+	Hosted     bool      `json:"hosted,omitempty"`
+	HostInfo   hostInfo  `json:"host_info,omitzero"`
+	SourceHost string    `json:"source_host,omitempty"`
+	Owner      TaskID    `json:"owner,omitzero"`
+	Pinned     bool      `json:"pinned,omitempty"`
+	PinUntil   time.Time `json:"pin_until,omitzero"`
+	DetachedAt time.Time `json:"detached_at,omitzero"`
+	Stopping   bool      `json:"stopping,omitempty"`
 
-	Instance       TaskID    `json:"instance,omitzero"`
-	Host           string    `json:"host,omitempty"`
-	Name           string    `json:"name"`
-	State          string    `json:"state"`
-	ClientAttached bool      `json:"client_attached,omitempty"`
-	Observed       bool      `json:"observed,omitempty"`
-	SeenAt         time.Time `json:"seen_at,omitzero"`
-	PID            int       `json:"pid"`
-	Shell          string    `json:"shell,omitempty"`
-	Program        bool      `json:"program,omitempty"`
-	ProgramLine    string    `json:"program_line,omitempty"`
-	Directory      string    `json:"directory"`
+	Instance    TaskID    `json:"instance,omitzero"`
+	Host        string    `json:"host,omitempty"`
+	Name        string    `json:"name"`
+	State       string    `json:"state"`
+	Observed    bool      `json:"observed,omitempty"`
+	SeenAt      time.Time `json:"seen_at,omitzero"`
+	PID         int       `json:"pid"`
+	Shell       string    `json:"shell,omitempty"`
+	Program     bool      `json:"program,omitempty"`
+	ProgramLine string    `json:"program_line,omitempty"`
+	Directory   string    `json:"directory"`
 }
 type peerView struct {
 	Key     string `json:"key,omitempty"`
@@ -123,7 +121,7 @@ func excludeLocalResourcePeers(peers []peerView, resources []resourceView) []pee
 	return slices.DeleteFunc(peers, func(p peerView) bool { return local[p.Key] })
 }
 
-func mergeInventory(inv inventory, observed []participatingShell) inventory {
+func mergeInventory(inv inventory, observed []observedShell) inventory {
 	// Both renderers prefer a live row over a cached observation of the same task.
 	known := make(map[TaskRef]int, len(inv.Shells))
 	for i, shell := range inv.Shells {
@@ -132,7 +130,7 @@ func mergeInventory(inv inventory, observed []participatingShell) inventory {
 		}
 	}
 	for _, row := range observed {
-		shell := shellView{HostInfo: row.HostInfo, Host: row.Host, Owner: row.Owner, SourceShell: row.SourceShell, ClientAttached: row.ClientAttached, Instance: row.Instance, Name: row.Name, State: row.State, Observed: true, SeenAt: row.ChangedAt, Pinned: row.Pinned, PinUntil: row.PinUntil, PID: row.PID, Shell: row.Shell, Program: row.Program}
+		shell := row.view()
 		key := TaskRef{Host: observedTaskHost(shell).identity(), ID: row.Instance}
 		if i, ok := known[key]; ok {
 			prior := inv.Shells[i]
@@ -151,18 +149,21 @@ func mergeInventory(inv inventory, observed []participatingShell) inventory {
 }
 
 func collectInventory() (inventory, error) {
-	inv, err := readPublishedInventory()
+	inv := emptyInventory()
+	root, record, err := accountState(0)
+	if err == nil {
+		var liveErr, historyErr error
+		inv, liveErr = readLiveInventory(record, "")
+		inv, historyErr = loadInventory(root, inv)
+		err = errors.Join(liveErr, historyErr)
+	}
 	if err != nil {
 		inv.Errors = append(inv.Errors, cleanText(err.Error()))
 	}
-	return inv, inv.incompleteError()
-}
-
-func (inv inventory) incompleteError() error {
 	if len(inv.Errors) > 0 {
-		return fmt.Errorf("inventory incomplete: %s", strings.Join(inv.Errors, "; "))
+		return inv, fmt.Errorf("inventory incomplete: %s", strings.Join(inv.Errors, "; "))
 	}
-	return nil
+	return inv, nil
 }
 
 type liveTaskRow struct {
@@ -256,28 +257,18 @@ func readHostedShells() ([]shellView, error) {
 	return slices.DeleteFunc(inv.Shells, func(shell shellView) bool { return !shell.Hosted }), err
 }
 
-func readPublishedInventory() (inventory, error) {
-	root, record, err := accountState(0)
-	if err != nil {
-		return emptyInventory(), err
-	}
-	inv, liveErr := readLiveInventory(record, "")
-	inv, historyErr := loadInventory(root, inv)
-	return inv, errors.Join(liveErr, historyErr)
-}
-
 func loadInventory(root string, inv inventory) (inventory, error) {
 	inv.Peers = excludeLocalResourcePeers(inv.Peers, inv.Resources)
-	observed, err := accountParticipation(root)
+	observed, err := accountObservedShells(root)
 	if err != nil {
 		return mergeInventory(inv, nil), fmt.Errorf("read task history: %w", err)
 	}
 	return mergeInventory(inv, observed), nil
 }
 
-func accountParticipation(root string) (rows []participatingShell, err error) {
+func accountObservedShells(root string) (rows []observedShell, err error) {
 	err = historyTransaction(root, false, func(tx *bolt.Tx) error {
-		rows, err = participatingShells(tx)
+		rows, err = observedShells(tx)
 		return err
 	})
 	return

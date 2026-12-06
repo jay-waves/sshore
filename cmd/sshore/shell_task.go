@@ -38,7 +38,7 @@ func (s *shellTask) snapshot() shellView {
 		DetachedAt: state.DetachedAt, Stopping: state.Stopping,
 		Directory: state.Directory}
 	if active := s.frontend(state.Active); active != nil {
-		view.SourceHost, view.SourceShell = active.sourceHost, active.sourceShell
+		view.SourceHost = active.sourceHost
 	}
 	return view
 }

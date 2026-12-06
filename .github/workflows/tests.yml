@@ -75,19 +75,20 @@ jobs:
           $env:SSHO_TEST_WINDOWS_CLIENT = Join-Path $env:RUNNER_TEMP ssho.exe
           "SSHO_TEST_WINDOWS_CLIENT=$env:SSHO_TEST_WINDOWS_CLIENT" >> $env:GITHUB_ENV
           go run ./scripts go build -ldflags '-X main.version=0.0.0' -o $env:SSHO_TEST_WINDOWS_CLIENT ./cmd/sshore
-      - name: Prepare signed Wintun runtime
+      - name: Prepare signed WinDivert runtime
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
         run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'wintun.zip'
-          Invoke-WebRequest -Uri 'https://www.wintun.net/builds/wintun-0.14.1.zip' -OutFile $archive
+          $archive = Join-Path $env:RUNNER_TEMP 'windivert.zip'
+          Invoke-WebRequest -Uri 'https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip' -OutFile $archive
           $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
-          if ($hash -ne '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51') {
-            throw "Unexpected Wintun archive SHA-256: $hash"
+          if ($hash -ne '63cb41763bb4b20f600b6de04e991a9c2be73279e317d4d82f237b150c5f3f15') {
+            throw "Unexpected WinDivert archive SHA-256: $hash"
           }
-          $extract = Join-Path $env:RUNNER_TEMP 'wintun-runtime'
+          $extract = Join-Path $env:RUNNER_TEMP 'windivert-runtime'
           Expand-Archive -Path $archive -DestinationPath $extract -Force
-          Copy-Item (Join-Path $extract 'wintun\bin\amd64\wintun.dll') (Join-Path $env:RUNNER_TEMP 'wintun.dll') -Force
+          Copy-Item (Join-Path $extract 'WinDivert-2.2.2-A\x64\WinDivert.dll') (Join-Path $env:RUNNER_TEMP 'WinDivert.dll') -Force
+          Copy-Item (Join-Path $extract 'WinDivert-2.2.2-A\x64\WinDivert64.sys') (Join-Path $env:RUNNER_TEMP 'WinDivert64.sys') -Force
       - name: Install WinFsp
         run: choco install winfsp --yes --no-progress
       - name: Windows CLI, installer, ConPTY and mount integration

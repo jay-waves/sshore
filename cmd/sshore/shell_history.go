@@ -67,10 +67,19 @@ func rememberShellExit(o options) error {
 		return nil
 	}
 	return updateHistory(func(tx *bolt.Tx) error {
-		if err := removeRecentDetach(tx, TaskRef{Host: o.host, ID: o.instance}); err != nil {
-			return err
-		}
-		return forgetParticipation(tx, TaskRef{Host: o.host, ID: o.instance})
+		return removeRecentDetach(tx, TaskRef{Host: o.host, ID: o.instance})
+	})
+}
+
+func rememberRecentDetach(o options) error {
+	if o.local || o.instance == 0 {
+		return nil
+	}
+	return updateHistory(func(tx *bolt.Tx) error {
+		ref := TaskRef{Host: o.host, ID: o.instance}
+		return promoteRecent(tx, attachmentBucket, ref, func(previous recentAttachment) bool {
+			return previous == ref
+		})
 	})
 }
 

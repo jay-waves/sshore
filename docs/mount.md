@@ -2,11 +2,12 @@
 
 ## Import paths and startup
 
-- `ssho import HOST` imports the remote home at `~/.ssho/n/HOST/home`.
-- From an attached remote shell, `ssho import ::` requests approval to import
+- `ssho mount HOST` mounts the remote home at a free Windows drive or
+  `~/mnt/HOST` on Linux.
+- From an attached remote shell, `ssho mount ::` requests approval to mount
   that shell's current directory onto the client.
 - The account daemon owns the SFTP task; its worker owns the SSH connection
-  and native filesystem. Stop an import with `ssho kill ID`.
+  and native filesystem. Stop a mount with `ssho kill ID`.
 - Local SFTP imports use FUSE on Linux, WinFsp on Windows, or macFUSE on
   experimental macOS builds.
 - Windows drive-letter mounts use the last component of the resolved remote directory.
@@ -28,15 +29,16 @@
 
 ## Import a host home into local shells
 
-`ssho import HOST` mounts the remote home at `~/.ssho/n/HOST/home`. Later
-local managed shells receive `HOST_HOME` and `HOST` variables pointing there.
+`ssho mount HOST` mounts the remote home at a free Windows drive or
+`~/mnt/HOST` on Linux. Later local managed shells receive `HOST_HOME` and
+`HOST` variables pointing to the mount.
 The mount stays active until stopped with `ssho kill`.
 
 ## Start a shell or run a command from a mounted directory
 
-If `ssho import pi` makes `~/.ssho/n/pi/home` available, then
-`ssho sh ~/.ssho/n/pi/home/src:` opens a shell in
-`/srv/app/src` on `pi`. Use `ssho sh ~/.ssho/n/pi/home: -- pwd` at the imported root.
+If `ssho mount pi` makes `~/mnt/pi` available on Linux, then
+`ssho sh ~/mnt/pi/src:` opens a shell in
+`/srv/app/src` on `pi`. Use `ssho sh ~/mnt/pi: -- pwd` at the imported root.
 The trailing colon selects a directory in an active imported SFTP filesystem.
 After changing into the imported directory, run `ssho sh .: -- exec make`.
 An unmounted directory gives an error.
@@ -45,7 +47,7 @@ The client opens a new SSH connection using the mount’s route. Remote programs
 the SSH account’s permissions, including when the filesystem mount is read-only.
 
 See [mount startup and path selection](../cmd/sshore/mount.go),
-[mount lifecycle](../internal/files/mountfs/mount.go) and [SSH topology](network.md).
+[mount lifecycle](../files/sftp/mount.go) and [SSH topology](network.md).
 
 ## File data caching
 
@@ -53,7 +55,7 @@ Linux FUSE opens use the kernel page cache and read-ahead by default. Reopening 
 invalidates cached data. An application reading a file that changes remotely can request
 `O_DIRECT` on that open to bypass the page cache. The mount returns zero FUSE open flags,
 so it does not force `FOPEN_DIRECT_IO` on every handle. See the
-[FUSE open path](../internal/files/mountfs/fuse_unix.go).
+[FUSE open path](../files/sftp/fuse_unix.go).
 
 ## Directory and metadata caches
 
@@ -72,8 +74,8 @@ so it does not force `FOPEN_DIRECT_IO` on every handle. See the
   Directory listings and file metadata live in the connection cache. Each
   operation checks permissions and file identity.
 
-See [cache keys and budgets](../internal/files/mountfs/cache.go),
-[directory prefetch](../internal/files/mountfs/prefetch.go) and
+See [cache keys and budgets](../files/sftp/cache.go),
+[directory prefetch](../files/sftp/prefetch.go) and
 [SFTP response limits](../sftp/packetstream/stream.go).
 
 ## File and directory deletion
@@ -153,8 +155,8 @@ go run ./scripts go test ./tests/benchmarks -run '^$' -bench '^BenchmarkMountWir
   If the daemon control pipe closes or the worker receives SIGTERM, startup is canceled.
   An active mount attempts graceful unmount before disconnecting, even if it is busy.
 
-See [notification client](../internal/files/mountfs/notify.go),
-[remote watcher](../internal/files/mountfs/watch_host.go)
+See [notification client](../files/sftp/notify.go),
+[remote watcher](../files/sftp/watch_host.go)
 and [OpenSSH mount examples](../tests/integration/openssh_linux_test.go).
 
 When changing startup, verify that an abandoned worker releases its connection and any

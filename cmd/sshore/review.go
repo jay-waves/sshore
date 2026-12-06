@@ -9,7 +9,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/jay-waves/sshore/internal/files/mountfs"
+	"github.com/jay-waves/sshore/files/sftp"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
 )
@@ -119,7 +119,7 @@ func selectApprovedMount(input *termui.Input, r *requestRecord) (ftpOptions, err
 	if err != nil {
 		return ftpOptions{}, err
 	}
-	if err := mountfs.CheckPlatform(); err != nil {
+	if err := sftp.CheckPlatform(); err != nil {
 		return ftpOptions{}, err
 	}
 	mountpoint, err := readMountApprovalPath(input, hint)

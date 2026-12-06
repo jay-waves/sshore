@@ -1,5 +1,5 @@
 FROM alpine:3.24 AS fixture
-RUN apk add --no-cache openssh-server procps fuse3 sudo && \
+RUN apk add --no-cache iproute2 openssh-server procps fuse3 sudo && \
     adduser -D -s /bin/sh sshore-fixture && \
     printf 'sshore-fixture:NP\n' | chpasswd -e
 COPY alpine_fixture.sh /usr/local/bin/alpine-fixture

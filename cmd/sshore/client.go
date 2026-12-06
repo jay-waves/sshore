@@ -13,7 +13,6 @@ import (
 	"os"
 	"runtime"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,7 +21,6 @@ import (
 	transportio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/term"
 	"github.com/jay-waves/sshore/internal/termui"
-	bolt "go.etcd.io/bbolt"
 	xterm "golang.org/x/term"
 )
 
@@ -167,7 +165,7 @@ func establishAttachment(control attachmentControl, request message, o *options,
 		return message{}, 1, err
 	}
 	if m.Instance == 0 || o.instance != 0 && o.instance != m.Instance {
-		return message{}, 1, fmt.Errorf("shell instance changed; refresh with ssho list")
+		return message{}, 1, fmt.Errorf("shell instance changed; refresh with ssho pslist")
 	}
 	if err := acceptSessionName(o, m.Name); err != nil {
 		return message{}, 1, err
@@ -194,26 +192,6 @@ func establishAttachment(control attachmentControl, request message, o *options,
 	}
 	o.instance = m.Instance
 	return m, 0, nil
-}
-
-func recordClientAttachment(o options, m message) *participatingShell {
-	if o.local {
-		return nil
-	}
-
-	participation := &participatingShell{HostInfo: o.hostInfo, Host: o.host, Owner: m.Owner, Instance: o.instance, Name: o.session, State: taskActive,
-		SourceShell: o.sourceShell, ClientAttached: true,
-		Pinned: m.Pinned, PinUntil: m.PinUntil, PID: m.PID, Shell: m.Shell, Program: m.Program, Attachment: newOpaqueUID()}
-	if err := updateHistory(func(tx *bolt.Tx) error {
-		if err := removeRecentDetach(tx, TaskRef{Host: o.host, ID: o.instance}); err != nil {
-			return err
-		}
-		return rememberRemoteAttachment(tx, o, *participation)
-	}); err != nil {
-		logutil.New(os.Stderr).Warn(fmt.Sprintf("Could not save shell history: %s", cleanText(err.Error())))
-		return nil
-	}
-	return participation
 }
 
 func runClientOnce(o options, transports clientTransports, panel *clientConsole, end *sessionEnd, retryDelay time.Duration, signals <-chan os.Signal, ready func(options) (from, parentID string)) (resultCode int, resultErr error) {
@@ -321,24 +299,15 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		}
 		auditAction(event, o.auditCommand)
 	}
-	participation := recordClientAttachment(o, m)
-	var terminalStateConfirmed bool
-	if participation != nil {
-		defer func() {
-			if !terminalStateConfirmed {
-				participation.State = taskUnknown
-				if err := updateHistory(func(tx *bolt.Tx) error {
-					return setParticipationState(tx, *participation)
-				}); err != nil {
-					logutil.New(os.Stderr).Warn(fmt.Sprintf("Could not update shell history: %s", cleanText(err.Error())))
-				}
-			}
-		}()
+	if !o.local {
+		if err := rememberRemoteAttachment(o, m); err != nil {
+			logutil.New(os.Stderr).Warn(fmt.Sprintf("Could not save shell connection: %s", cleanText(err.Error())))
+		}
 	}
 	if o.redirectedPTY {
 		code, err := relayRedirectedTerminal(ctx, control, terminalStream)
 		if err == nil {
-			terminalStateConfirmed, end.exit = true, true
+			end.exit = true
 			return code, rememberShellExit(o)
 		}
 		return code, err
@@ -346,22 +315,13 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	shellPID := m.PID
 
 	confirmDetach := func(reply message) {
-		terminalStateConfirmed = true
 		if validSession(reply.Name) == nil {
 			o.session = reply.Name
 		}
-		if participation == nil {
-			return
-		}
-		participation.Name, participation.State = o.session, taskDetached
-		participation.Pinned, participation.PinUntil = reply.Pinned, reply.PinUntil
-		if o.hold != nil {
-			participation.State = taskWaiting
-		}
-		if err := updateHistory(func(tx *bolt.Tx) error {
-			return setParticipationState(tx, *participation)
-		}); err != nil {
-			logutil.New(os.Stderr).Warn(fmt.Sprintf("Could not save detach history: %s", cleanText(err.Error())))
+		if !o.local {
+			if err := rememberRecentDetach(o); err != nil {
+				logutil.New(os.Stderr).Warn(fmt.Sprintf("Could not save detach order: %s", cleanText(err.Error())))
+			}
 		}
 	}
 	restore, err := term.RawConsole()
@@ -655,9 +615,6 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		return nil
 	}
 	// A remote frame proves the attachment was seen. Sample it off the terminal I/O path.
-	var nextObservation time.Time
-	var observations sync.WaitGroup
-	defer observations.Wait()
 	var heartbeatTicks <-chan time.Time
 	if heartbeat {
 		pulse := time.NewTicker(daemonHeartbeatInterval)
@@ -747,7 +704,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						break
 					}
 					switch command.command {
-					case "list":
+					case "pslist":
 						if err := requestConsoleInventory(command.command); err != nil {
 							return 255, err
 						}
@@ -851,14 +808,6 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 				return 255, fmt.Errorf("connection lost; reconnect to check the shell: %w", e.err)
 			} else if e.output != nil {
 				output := e.output[:e.outputLen]
-				if participation != nil && time.Now().After(nextObservation) {
-					seen := time.Now()
-					nextObservation = seen.Add(time.Minute)
-					row := *participation
-					observations.Go(func() {
-						_ = touchParticipation(row, seen)
-					})
-				}
 				if transition.awaitingDetach() {
 					terminalReadBuffers.Put(e.output)
 					continue
@@ -1061,7 +1010,6 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 					}
 					return 0, nil
 				case "exit":
-					terminalStateConfirmed = true
 					releaseOwnedTransport()
 					exit := e.m
 					end.exit, end.retained = true, exit.RetainedShells

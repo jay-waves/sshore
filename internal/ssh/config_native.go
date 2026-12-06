@@ -17,6 +17,13 @@ import (
 )
 
 func homeDirectory(env []string) string {
+	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
+		if sudoUser := shell.EnvValue(env, "SUDO_USER"); sudoUser != "" {
+			if account, err := user.Lookup(sudoUser); err == nil {
+				return account.HomeDir
+			}
+		}
+	}
 	key := "HOME"
 	if runtime.GOOS == "windows" {
 		key = "USERPROFILE"
@@ -56,7 +63,15 @@ func resolveNativeConfig(ctx context.Context, o Options) (sshconfig.Result, erro
 		return sshconfig.Result{}, fmt.Errorf("invalid SSH destination")
 	}
 	req.Host = target
-	if account, err := user.Current(); err == nil {
+	account, err := user.Current()
+	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
+		if sudoUser := lookup("SUDO_USER"); sudoUser != "" {
+			if invokingUser, lookupErr := user.Lookup(sudoUser); lookupErr == nil {
+				account, err = invokingUser, nil
+			}
+		}
+	}
+	if err == nil {
 		req.LocalUser = account.Username
 		if runtime.GOOS == "windows" {
 			_, name, ok := strings.Cut(req.LocalUser, `\`)

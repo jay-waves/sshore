@@ -16,9 +16,9 @@ deploys a server from a release archive.
 | --- | --- | --- |
 | `shell`, `attach` | The initiating client owns the SSH connection. Each attachment uses separate SSH TCP channels for control and terminal data. | An exec channel selects or creates the remote task. The daemon validates the version and data-channel token in the attach request. |
 | `shell HOST -- COMMAND` without a PTY | One SSH exec channel to the shell-command service. | The service runs the command through the account's shell and returns its exit status. |
-| `import HOST` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The data stream returns the mount version, account identity and remote home before starting SFTP. |
-| `import HOST://` | One SSH exec channel runs a network agent. A smux session carries control and one child stream per TCP connection or UDP association. | The account daemon assigns HOST_IP on its shared TUN subnet. The first packet to HOST_IP opens a remote loopback socket for its destination port. |
-| `import ::` | The attached SSH session carries an approved SFTP export from the current remote directory to the client. | The client reviews the request and chooses the local import directory. |
+| `mount HOST` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The data stream returns the mount version, account identity and remote home before starting SFTP. |
+| `tun HOST[:tcp|udp]` | One SSH exec channel runs a network agent. TCP is the default; `:udp` selects UDP. | Windows captures selected protocols with WinDivert; Linux captures selected TCP or UDP flows with eBPF. |
+| `mount ::` | The attached SSH session carries an approved SFTP export from the current remote directory to the client. | The client reviews the request and chooses the local mount directory. |
 | `lp HOST` | One SSH exec channel to the selected host. | The host returns its listener table in one reply. |
 | `ping` | The client measures connection setup and SSH protocol round trips. | Probes request a reply on the authenticated connection. |
 | `copy-id` | An SSH exec operation against the selected account. | The command uses SSH authentication to install the selected public key. |
@@ -38,37 +38,46 @@ the parent's reservation when the target attaches.
 A connection started inside another shell uses that machine's client, SSH configuration and
 credentials. The outer session stays attached throughout.
 
-The daemon supervises mount workers through their control pipes.
-It owns one TUN adapter and userspace network stack for all local network imports.
-Each imported host keeps its own SSH carrier. The stack selects the carrier by
-destination IP and forwards TCP and UDP flows to the remote loopback port.
+The daemon supervises mount workers through their control pipes. Each imported
+host keeps its own SSH carrier. Windows shares one WinDivert capture across
+imports. Linux attaches one eBPF capture to the user's
+cgroup v2 slice and forwards matching TCP or UDP flows to the carrier selected by
+destination IP.
 
-The first import configures the adapter at `172.30.0.1` and registers the connected
-route for `172.30.0.0/24`. Later imports use that route. A conflicting IPv4 route
-prevents setup. Set `SSHO_TUN_SUBNET` in the daemon's startup environment to use
-another private IPv4 prefix. The first usable address belongs to the adapter.
-The default subnet has 253 addresses for imported hosts.
+The daemon resolves each SSH connection's IPv4 peer and captures traffic to
+that exact address. Windows shares one WinDivert capture and Linux uses one
+eBPF destination map, both across all imported peers. Neither platform creates
+a TUN adapter, assigns virtual addresses, or adds routes.
 
-The daemon needs network administration permission when opening and configuring
-the adapter. Start it from an elevated terminal on Windows or with network
-administration privileges on Linux. Adding or killing an import on an already
-configured adapter only changes the daemon's mappings. Windows packages include
-Wintun. macOS network imports are unsupported.
+The daemon needs administrator permission to load the Windows WinDivert driver
+or to attach Linux eBPF hooks. Linux attaches TCP and UDP hooks once. The small
+destination map has one entry per imported IPv4 address; its bits select TCP,
+UDP, or both. Unregistered destinations pass through. UDP passes through by
+default until `:udp` sets its bit.
+The eBPF hook excludes the ssho daemon itself so its SSH control connections
+cannot loop into the import. Both platforms also exempt the configured SSH
+TCP port at each peer address.
+A sudo-launched Linux daemon uses the invoking user's SSH config but has root
+account state; use sudo for its later network task commands. A capability-delegated daemon
+stays under the current account. Windows packages include the WinDivert runtime.
+macOS network imports are unsupported.
 
-The daemon reserves each host's virtual address until reset, records it in
-`~/.ssho/net/HOST/ip`, and sets HOST_IP in later local managed shells.
-`ssho kill ID` ends that host's forwarding. Daemon shutdown removes the shared
-adapter and route. `ssho kill --all --reset` also clears address reservations.
-Before replacing an older release with a running daemon, run this command with
-that release to cleanly close its registered per-host adapters.
+`HOST_IP` is available in later local managed shells while the import is active.
+`ssho kill ID` ends that host's forwarding. Windows daemon shutdown closes the
+shared WinDivert capture; Linux shutdown detaches the eBPF links.
+`ssho kill --all --reset` clears local state. Before replacing an older release
+with a running daemon, run this command with that release to cleanly stop its
+registered imports. Tunnel targets must resolve to direct IPv4 SSH peers;
+IPv6 peers and SSH proxy hops are unsupported.
 
 A mount follows its [unmount rules](mount.md).
-Linux attaches the kernel TUN file descriptor to gVisor's fd based endpoint.
-Windows uses Wintun directly: inbound packets are copied once into gVisor and
-released from the driver ring immediately; outbound packet views are copied
-straight into the Wintun send ring without flattening an intermediate buffer.
-The client uses Wintun as a packet device and does not use the WireGuard
-tunneling protocol.
+Windows uses the official WinDivert network layer driver to capture outbound
+TCP and UDP packets for imported addresses. TCP is redirected to a local
+listener and handled by the Windows TCP stack. UDP payloads travel over SSH
+as datagrams, and WinDivert injects their replies on the originating interface.
+The daemon package includes the signed driver,
+DLL, upstream license, and README; the account daemon must run elevated before
+the driver can load.
 
 ## Transparent compression
 
@@ -96,8 +105,9 @@ per stream, 32 KiB frames, and a 4 MiB receive budget per smux session. The term
 [`internal/tmux`](../internal/tmux/) owns terminal tasks and attachments.
 
 `Datagram` preserves packet boundaries on a child stream using length framing.
-The carrier delivers packets reliably and in order. Retransmission can delay later
-packets. UDP in a network import therefore runs over reliable SSH streams as well.
+On Windows, the carrier delivers UDP packets reliably and in order, so
+retransmission can delay later packets. Linux's shared eBPF map enables UDP
+capture separately for each `:udp` destination.
 
 The SSH packet reader also reads the identification line, preserving any
 key-exchange bytes that arrived with it. Drained SSH channels reuse their last
@@ -143,8 +153,9 @@ See the [SFTP extensions](sftp.md) for mount requests.
 
 ## Task and account commands
 
-`list` reads the live task view from the local account daemon and
-merge it with the saved observations of remote tasks. Live task updates run
+`pslist` reads the live task view from the local account daemon and
+merges it with the saved observations of remote tasks. Each SSH inventory
+replaces the saved snapshot for that destination. Live task updates run
 in memory, so a slow or unavailable history database cannot delay publication.
 Listing never starts a daemon or opens an SSH connection. If either source is
 unavailable, listing shows the rows it could read and reports the failure.

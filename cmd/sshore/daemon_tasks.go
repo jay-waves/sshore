@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/tmux"
-	"github.com/jay-waves/sshore/internal/tun/dev"
+	"github.com/jay-waves/sshore/internal/tun"
 )
 
 // The account daemon reviews shells and resources together for shutdown.
@@ -24,8 +24,7 @@ type daemonTask interface {
 var errDaemonDraining = errors.New("daemon is shutting down")
 
 type daemonTasks struct {
-	networkMu   sync.Mutex
-	network     dev.Network
+	network     tun.Network
 	inventoryMu sync.Mutex
 	rowsMu      sync.RWMutex
 	rows        map[string]liveTaskRow
@@ -321,7 +320,7 @@ func (s *daemonTasks) batchTasks(ids []TaskID) ([]daemonTask, error) {
 	for i, id := range ids {
 		task := s.entries[id]
 		if id == 0 || task == nil {
-			return nil, fmt.Errorf("task %s changed; refresh with ssho list", id.String())
+			return nil, fmt.Errorf("task %s changed; refresh with ssho pslist", id.String())
 		}
 		tasks[i] = task
 	}
@@ -358,14 +357,6 @@ func (s *daemonTasks) stopTaskBatch(ids []TaskID) resourceReply {
 	return resourceReply{Failures: failures, Retained: retained}
 }
 
-func (s *daemonTasks) confirmedResourceLocked(change resourceMutation, id TaskID) *daemonResourceTask {
-	task, _ := s.entries[id].(*daemonResourceTask)
-	if task != nil && task.matches(change) {
-		return task
-	}
-	return nil
-}
-
 func (t *daemonResourceTask) matches(change resourceMutation) bool {
 	return t.record.Kind == change.Kind && (t.record.Name == change.Ref || t.record.UID == taskNumber(change.Ref))
 }
@@ -384,8 +375,8 @@ func (s *daemonTasks) confirmedResourceStops(changes []resourceMutation) ([]*dae
 		}
 		switch change.Kind {
 		case "mount", "network":
-			task := s.confirmedResourceLocked(change, id)
-			if task == nil {
+			task, _ := s.entries[id].(*daemonResourceTask)
+			if task == nil || !task.matches(change) {
 				return nil, fmt.Errorf("%s/%s changed; review again", change.Kind, change.Ref)
 			}
 			stops[i] = task

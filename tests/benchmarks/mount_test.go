@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
+	sftpbind "github.com/jay-waves/sshore/files/sftp"
 	"github.com/jay-waves/sshore/internal/files"
-	"github.com/jay-waves/sshore/internal/files/mountfs"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
@@ -116,9 +116,9 @@ func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string
 	carrier := &pacedMountReplies{Conn: peer, firstData: sync.OnceFunc(func() { close(firstData) })}
 	go func() {
 		defer peer.Close()
-		_ = mountfs.Serve(carrier, "0.0.0", "benchmark", "", nil, nil)
+		_ = sftpbind.Serve(carrier, "0.0.0", "benchmark", "", nil, nil)
 	}()
-	data, _, err := mountfs.OpenData(conn, "0.0.0", nil, nil, false)
+	data, _, err := sftpbind.OpenData(conn, "0.0.0", nil, nil, false)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string
 	})
 	var client *sftp.Client
 	if scheduled {
-		client, err = mountfs.OpenClient(b.Context(), data, 0, watch)
+		client, err = sftpbind.OpenClient(b.Context(), data, 0, watch)
 	} else {
 		wire := files.NewSFTPWire(data, false)
 		client, err = sftp.NewClientPipe(b.Context(), wire, wire,

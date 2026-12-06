@@ -6,29 +6,29 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json/jsontext"
-	json "encoding/json/v2"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
-	"github.com/jay-waves/sshore/internal/tun/dev"
+	"github.com/jay-waves/sshore/internal/tun"
 )
 
 type networkConfig struct {
-	Host string
-	Name string
-	SSH  []string
+	Host     string
+	Name     string
+	Protocol string
+	SSH      []string
 }
 
-func networkResourceName(host string) string {
+func importResourceName(host string) string {
 	if validSession(host) == nil {
 		return host
 	}
@@ -60,13 +60,17 @@ func startNetworkImport(host string, sshArgs []string) (int, error) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		return 2, usage("network import is supported on Linux and Windows")
 	}
+	host, protocol, err := parseImportProtocol(host)
+	if err != nil {
+		return 2, err
+	}
 	if err := validateImportHost(host); err != nil {
 		return 2, err
 	}
-	config := resourceConfig{Network: &networkConfig{Host: host, Name: networkResourceName(host), SSH: sshArgs}}
+	config := resourceConfig{Network: &networkConfig{Host: host, Name: importResourceName(host), Protocol: protocol, SSH: sshArgs}}
 	record, err := launchResourceBackground(context.Background(), config, "")
 	if err != nil {
-		return 1, fmt.Errorf("import network %s: %w", host, err)
+		return 1, fmt.Errorf("tunnel %s: %w", host, err)
 	}
 	reportResourceStartup(record)
 	fmt.Fprintln(os.Stdout, record.HostIP)
@@ -77,7 +81,17 @@ func (n networkConfig) validate() error {
 	if err := validSession(n.Name); err != nil {
 		return err
 	}
+	if n.Protocol != "tcp" && n.Protocol != "udp" {
+		return fmt.Errorf("network protocol must be tcp or udp")
+	}
 	return validateImportHost(n.Host)
+}
+
+func (n networkConfig) transportProtocol() tun.Protocol {
+	if n.Protocol == "udp" {
+		return tun.ProtocolUDP
+	}
+	return tun.ProtocolTCP
 }
 
 func (tasks *daemonTasks) runNetworkImport(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
@@ -101,19 +115,20 @@ func (tasks *daemonTasks) runNetworkImport(ctx context.Context, config resourceC
 		cancel()
 	}()
 
-	device, err := tasks.attachNetworkHost(ctx, n.Host, networkDialer{mux: connection.mux})
+	targetIP, err := netip.ParseAddr(connection.process.Destination().PeerIP)
+	if err != nil || !targetIP.Is4() || !targetIP.IsGlobalUnicast() {
+		return fmt.Errorf("tunnel requires a direct SSH connection to a usable IPv4 address")
+	}
+	sshPort, err := strconv.ParseUint(connection.process.Destination().Port, 10, 16)
+	if err != nil || sshPort == 0 {
+		return fmt.Errorf("invalid SSH peer port %q", connection.process.Destination().Port)
+	}
+	device, err := tasks.network.Start(ctx, targetIP, uint16(sshPort), n.transportProtocol(), networkDialer{mux: connection.mux})
 	if err != nil {
 		return err
 	}
 	defer device.Close()
-	ipDirectory, err := prepareImportDirectory("net", n.Host)
-	if err != nil {
-		return err
-	}
 	service.record.HostIP = device.Addr().String()
-	if err := os.WriteFile(filepath.Join(ipDirectory, "ip"), []byte(service.record.HostIP+"\n"), 0600); err != nil {
-		return err
-	}
 	if err := tasks.handoffResource(ctx, client, enc, task, service.record, nil, commit, func() error {
 		cancel()
 		return nil
@@ -122,76 +137,6 @@ func (tasks *daemonTasks) runNetworkImport(ctx context.Context, config resourceC
 	}
 	<-device.Done()
 	return nil
-}
-
-const networkAddressFile = "network-addresses.json"
-
-func (tasks *daemonTasks) attachNetworkHost(ctx context.Context, host string, dialer dev.Dialer) (*dev.Session, error) {
-	tasks.networkMu.Lock()
-	defer tasks.networkMu.Unlock()
-
-	subnet := os.Getenv("SSHO_TUN_SUBNET")
-	if subnet == "" {
-		subnet = dev.DefaultSubnet
-	}
-	prefix, err := netip.ParsePrefix(subnet)
-	if err != nil || !prefix.Addr().Is4() || prefix != prefix.Masked() || prefix.Bits() > 30 {
-		return nil, fmt.Errorf("SSHO_TUN_SUBNET must be a private IPv4 network with room for an adapter and a remote")
-	}
-	private := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16")}
-	allowed := false
-	for _, block := range private {
-		allowed = allowed || (prefix.Bits() >= block.Bits() && block.Contains(prefix.Addr()))
-	}
-	if !allowed {
-		return nil, fmt.Errorf("SSHO_TUN_SUBNET must fit within one private IPv4 address block")
-	}
-	root, err := stateDir("")
-	if err != nil {
-		return nil, err
-	}
-	path := filepath.Join(root, networkAddressFile)
-	addresses := make(map[string]netip.Addr)
-	data, err := os.ReadFile(path)
-	if err == nil {
-		if err := json.Unmarshal(data, &addresses); err != nil {
-			return nil, fmt.Errorf("read network address reservations: %w", err)
-		}
-		if addresses == nil {
-			return nil, fmt.Errorf("network address reservations must be a JSON object")
-		}
-	} else if !os.IsNotExist(err) {
-		return nil, err
-	}
-	key := prefix.String() + ":" + host
-	address, reserved := addresses[key]
-	if !reserved {
-		used := make(map[netip.Addr]bool)
-		for name, addr := range addresses {
-			if strings.HasPrefix(name, prefix.String()+":") {
-				used[addr] = true
-			}
-		}
-		address = prefix.Addr().Next().Next()
-		for prefix.Contains(address.Next()) && used[address] {
-			address = address.Next()
-		}
-		if !prefix.Contains(address.Next()) {
-			return nil, fmt.Errorf("no unreserved remote addresses in %s", prefix)
-		}
-	}
-	session, err := tasks.network.Start(ctx, prefix, address, dialer)
-	if err != nil {
-		return nil, err
-	}
-	if !reserved {
-		addresses[key] = address
-		if err := writeStateJSON(path, addresses); err != nil {
-			session.Close()
-			return nil, err
-		}
-	}
-	return session, nil
 }
 
 type networkAgentConnection struct {
@@ -348,5 +293,5 @@ func (c *sshUDPConn) SetWriteDeadline(t time.Time) error {
 	return c.stream.SetWriteDeadline(t)
 }
 
-var _ dev.Dialer = networkDialer{}
+var _ tun.Dialer = networkDialer{}
 var _ net.PacketConn = (*sshUDPConn)(nil)

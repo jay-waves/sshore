@@ -28,6 +28,7 @@ icacls.exe $authorizedKeys /setowner $fixtureUser
 $keysPath = $authorizedKeys.Replace('\', '/')
 @"
 ListenAddress 127.0.0.1
+ListenAddress 127.0.0.2
 Port $port
 AllowUsers $account
 AuthorizedKeysFile "$keysPath"
@@ -40,5 +41,6 @@ Start-Service sshd
 
 $hostKey = (Get-Content (Join-Path $state 'ssh_host_ed25519_key.pub')).Split(' ')
 "[127.0.0.1]:$port $($hostKey[0]) $($hostKey[1])" | Set-Content -Encoding ascii $knownHosts
+"[127.0.0.2]:$port $($hostKey[0]) $($hostKey[1])" | Add-Content -Encoding ascii $knownHosts
 "SSHO_TEST_WINDOWS_SSH_KEY=$key" >> $env:GITHUB_ENV
 "SSHO_TEST_WINDOWS_SSH_HOSTS=$knownHosts" >> $env:GITHUB_ENV

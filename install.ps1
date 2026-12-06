@@ -205,7 +205,10 @@ function Install-Ssho([string]$Version = '', [string]$Path = '') {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $archive = [IO.Compression.ZipFile]::OpenRead($archivePath)
         $payload = Join-Path $temp 'ssho.exe'
-        $wintunPayload = Join-Path $temp 'wintun.dll'
+        $windivertDllPayload = Join-Path $temp 'WinDivert.dll'
+        $windivertSysPayload = Join-Path $temp 'WinDivert64.sys'
+        $windivertLicensePayload = Join-Path $temp 'WinDivert-LICENSE.txt'
+        $windivertReadmePayload = Join-Path $temp 'WinDivert-README.txt'
         try {
             # Never extract archive paths: copy only one exact root executable.
             $executables = @($archive.Entries | Where-Object { $_.FullName -ceq 'ssho.exe' })
@@ -215,14 +218,27 @@ function Install-Ssho([string]$Version = '', [string]$Path = '') {
                 $output = [IO.File]::Create($payload)
                 try { $source.CopyTo($output) } finally { $output.Dispose() }
             } finally { $source.Dispose() }
-            $wintunEntries = @($archive.Entries | Where-Object { $_.FullName -ceq 'wintun.dll' })
-            if ($wintunEntries.Count -gt 1 -or ($entry.Prefix -eq 'o' -and $wintunEntries.Count -ne 1)) {
-                throw 'Release ZIP must contain exactly one root wintun.dll.'
+            $windivertNames = @('WinDivert.dll', 'WinDivert64.sys', 'WinDivert-LICENSE.txt', 'WinDivert-README.txt')
+            $windivertEntries = @(
+                foreach ($name in $windivertNames) {
+                    $matches = @($archive.Entries | Where-Object { $_.FullName -ceq $name })
+                    if ($matches.Count -gt 1) { throw "Release ZIP contains duplicate $name entries." }
+                    if ($matches.Count -eq 1) { [pscustomobject]@{ Name = $name; Entry = $matches[0] } }
+                }
+            )
+            if ($windivertEntries.Count -ne $windivertNames.Count) {
+                throw 'Release ZIP must contain all four root WinDivert runtime and notice files.'
             }
-            if ($wintunEntries.Count -eq 1) {
-                $source = $wintunEntries[0].Open()
+            $windivertPayloads = @{
+                'WinDivert.dll' = $windivertDllPayload
+                'WinDivert64.sys' = $windivertSysPayload
+                'WinDivert-LICENSE.txt' = $windivertLicensePayload
+                'WinDivert-README.txt' = $windivertReadmePayload
+            }
+            foreach ($item in $windivertEntries) {
+                $source = $item.Entry.Open()
                 try {
-                    $output = [IO.File]::Create($wintunPayload)
+                    $output = [IO.File]::Create($windivertPayloads[$item.Name])
                     try { $source.CopyTo($output) } finally { $output.Dispose() }
                 } finally { $source.Dispose() }
             }
@@ -236,14 +252,20 @@ function Install-Ssho([string]$Version = '', [string]$Path = '') {
         if ((Read-SshoBinaryVersion $payload) -cne "ssho $Version") {
             throw 'Binary version does not match release; installation unchanged.'
         }
-        if (Test-Path -LiteralPath $wintunPayload) {
-            $wintunTarget = Join-Path $directory 'wintun.dll'
-            $wintunStage = Join-Path $directory ('.wintun-' + [Guid]::NewGuid().ToString('N') + '.tmp')
-            [IO.File]::Copy($wintunPayload, $wintunStage)
-            if (Test-Path -LiteralPath $wintunTarget) {
-                [IO.File]::Replace($wintunStage, $wintunTarget, $null)
+        $windivertRuntimeFiles = @(
+            [pscustomobject]@{ Path = $windivertDllPayload; Name = 'WinDivert.dll' }
+            [pscustomobject]@{ Path = $windivertSysPayload; Name = 'WinDivert64.sys' }
+            [pscustomobject]@{ Path = $windivertLicensePayload; Name = 'WinDivert-LICENSE.txt' }
+            [pscustomobject]@{ Path = $windivertReadmePayload; Name = 'WinDivert-README.txt' }
+        )
+        foreach ($runtime in $windivertRuntimeFiles) {
+            $runtimeTarget = Join-Path $directory $runtime.Name
+            $runtimeStage = Join-Path $directory ('.runtime-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+            [IO.File]::Copy($runtime.Path, $runtimeStage)
+            if (Test-Path -LiteralPath $runtimeTarget) {
+                [IO.File]::Replace($runtimeStage, $runtimeTarget, $null)
             } else {
-                [IO.File]::Move($wintunStage, $wintunTarget)
+                [IO.File]::Move($runtimeStage, $runtimeTarget)
             }
         }
         & $payload install --apply ":$target"

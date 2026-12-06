@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files/mountfs"
+	"github.com/jay-waves/sshore/files/sftp"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 )
@@ -76,7 +76,7 @@ func runMountExport(parent context.Context, o ftpOptions, service *resourceServi
 	exported := make(chan struct{})
 	go func() {
 		defer close(exported)
-		_ = mountfs.ServeExport(data, version, account, root, o.ReadOnly)
+		_ = sftp.ServeExport(data, version, account, root, o.ReadOnly)
 	}()
 	defer func() {
 		_ = data.Close()
@@ -178,16 +178,16 @@ func serveMountExport(request *mountExportRequest) error {
 		_ = writeControlJSON(control, resourceStartup{Error: err.Error()})
 		return err
 	}
-	config := mountfs.Config{
+	config := sftp.Config{
 		Remote: "/", Mountpoint: mountpoint, Name: request.Name, Version: version, ReadOnly: request.ReadOnly,
 		StartupTimeout: time.Duration(request.StartupTimeoutNanos), IOTimeout: time.Duration(request.IOTimeoutNanos),
 		Open: func(context.Context) (io.ReadWriteCloser, error) { return data, nil },
 	}
 	if request.Stats {
-		config.ReportStats = func(stats mountfs.Stats) {
+		config.ReportStats = func(stats sftp.Stats) {
 			_ = json.MarshalEncode(jsontext.NewEncoder(os.Stderr), struct {
 				Type string
-				mountfs.Stats
+				sftp.Stats
 			}{Type: "mount_stats", Stats: stats})
 		}
 	}
@@ -198,8 +198,8 @@ func serveMountExport(request *mountExportRequest) error {
 			releasePeer()
 		}
 	}()
-	err = mountfs.Run(ctx, config, mountfs.Lifecycle{
-		Ready: func(info mountfs.MountInfo) error {
+	err = sftp.Run(ctx, config, sftp.Lifecycle{
+		Ready: func(info sftp.MountInfo) error {
 			releasePeer = beginIncomingTask(request.Peer)
 			ready = true
 			return writeControlJSON(control, resourceStartup{resourceRecord: resourceRecord{Mountpoint: info.Mountpoint}})

@@ -51,7 +51,6 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 		return nil, err
 	}
 	closeSSH := func() { cancel(); _ = pipes.CloseAndWait() }
-	since := time.Now()
 	ready, err := negotiateShellSetup(pipes, o.host, mode == "attach" && name == "")
 	if err != nil {
 		if errors.Is(err, io.EOF) {
@@ -71,7 +70,7 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	}
 	if mode == "attach" && o.instance != 0 && o.instance != setup.Target.Instance {
 		closeSSH()
-		return nil, fmt.Errorf("shell instance changed; refresh with ssho list")
+		return nil, fmt.Errorf("shell instance changed; refresh with ssho pslist")
 	}
 	info := ready.advertisedHost()
 	info.Hostname = hostname
@@ -89,7 +88,7 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	go func() {
 		var shells []shellView
 		if err := json.UnmarshalRead(io.LimitReader(pipes, daemonBodyLimit), &shells); err == nil && shells != nil {
-			_ = reconcileParticipatingShells(host, info, shells, since)
+			_ = syncObservedShells(host, info, shells)
 		}
 	}()
 	o.instance = setup.Target.Instance

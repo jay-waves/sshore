@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net"
 
-	"github.com/jay-waves/sshore/internal/files/mountfs"
+	"github.com/jay-waves/sshore/files/sftp"
 	"github.com/jay-waves/sshore/internal/tmux"
 )
 
@@ -38,12 +38,12 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message) {
 	if writeMessage(c, message{Type: "resource_ready", SoftwareVersion: version}) != nil {
 		return
 	}
-	approval := mountfs.Approval{
+	approval := sftp.Approval{
 		Session: request.Name, PID: request.PID, ID: request.ApprovalID, Instance: request.Instance.String(),
 		Path: op.Path, ReadOnly: op.ReadOnly,
 	}
 	account, _ := localMachineIdentity()
-	_ = mountfs.Serve(c, version, account, "", &approval, beginIncomingMountTask)
+	_ = sftp.Serve(c, version, account, "", &approval, beginIncomingMountTask)
 }
 
 func (s *shellTask) consumeResourceApproval(request message) error {

@@ -20,7 +20,7 @@ func prepareHostedShell(name, mode, instance, directory string) (shellSetup, err
 			return shellSetup{}, err
 		}
 		if setup.Target.Instance == 0 {
-			return shellSetup{}, fmt.Errorf("shell %s does not exist; check known IDs with ssho list", name)
+			return shellSetup{}, fmt.Errorf("shell %s does not exist; check known IDs with ssho pslist", name)
 		}
 		return setup, nil
 	}

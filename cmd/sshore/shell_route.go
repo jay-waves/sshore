@@ -160,7 +160,7 @@ func (s *shellTask) serveShellRoute(launcher net.Conn, parent *attachment, confi
 
 func handoffShell(o options) (bool, error) {
 	current := currentShell()
-	if current.Ref.ID == 0 || current.Hosted && runtime.GOOS == "windows" || !sameShellTerminal(current.PID) ||
+	if current.Ref.ID == 0 || current.Hosted && runtime.GOOS == "windows" || !tmux.SameTerminal(current.PID) ||
 		!term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return false, nil
 	}
@@ -241,6 +241,14 @@ func (s *shellTask) createRouteShell(req shellSwitchRequest) (*shellTask, error)
 	if s.Hosted {
 		return s.registry.registerHostedShell(hostedShellRequest{Directory: directory, Name: req.Name, Env: req.Environment, parent: s})
 	}
-	env := daemonChildEnvironment(req.Environment, shell.EnvValue(s.environment, "SSHO_STATE_DIR"))
+	home := shell.EnvValue(s.environment, "SSHO_HOME")
+	if home == "" {
+		var err error
+		home, err = sshoHomePath()
+		if err != nil {
+			return nil, err
+		}
+	}
+	env := daemonChildEnvironment(req.Environment, home)
 	return s.registry.newShell(req.Name, directory, env, s, false)
 }

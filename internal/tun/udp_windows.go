@@ -1,0 +1,90 @@
+//go:build windows && amd64
+
+package tun
+
+import (
+	"context"
+	"encoding/binary"
+	"time"
+)
+
+type udpMapping struct {
+	packets chan []byte
+}
+
+func (c *windowsNetworkCapture) queueUDP(s *Session, key divertTuple, address divertAddress, payload []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	flow := c.udp[key]
+	if flow == nil {
+		if len(c.udp) >= divertFlowLimit {
+			return
+		}
+		flow = &udpMapping{packets: make(chan []byte, 32)}
+		c.udp[key] = flow
+		if !s.startWorker(func() { c.relayUDP(s, key, address, flow) }) {
+			delete(c.udp, key)
+			return
+		}
+	}
+	if len(flow.packets) < cap(flow.packets) {
+		flow.packets <- append([]byte(nil), payload...)
+	}
+}
+
+func (c *windowsNetworkCapture) relayUDP(s *Session, key divertTuple, address divertAddress, flow *udpMapping) {
+	defer func() { c.mu.Lock(); delete(c.udp, key); c.mu.Unlock() }()
+	dial, cancel := context.WithTimeout(s.ctx, tcpConnectTimeout)
+	remote, err := s.dialer.DialUDP(dial, key.dst)
+	cancel()
+	if err != nil {
+		return
+	}
+	ctx, stop := context.WithCancel(s.ctx)
+	defer stop()
+	wake := context.AfterFunc(ctx, func() { _ = remote.SetDeadline(time.Now()) })
+	defer wake()
+	defer remote.Close()
+	touch := func() { _ = remote.SetReadDeadline(time.Now().Add(udpIdleLimit)) }
+	touch()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case payload := <-flow.packets:
+				_ = remote.SetWriteDeadline(time.Now().Add(tcpConnectTimeout))
+				if _, err := remote.WriteTo(payload, nil); err != nil {
+					return
+				}
+				touch()
+			}
+		}
+	}()
+	defer func() { stop(); <-done }()
+	packet := make([]byte, 28+maxUDPPacket)
+	packet[0], packet[8], packet[9] = 0x45, 64, 17
+	rewriteIPv4(packet, 20, key.dst, key.src)
+	address.Flags &^= divertOutbound
+	for {
+		size, _, err := remote.ReadFrom(packet[28:])
+		if err != nil {
+			return
+		}
+		touch()
+		binary.BigEndian.PutUint16(packet[2:], uint16(28+size))
+		binary.BigEndian.PutUint16(packet[24:], uint16(8+size))
+		c.mu.Lock()
+		d := c.driver
+		if d != nil {
+			err = d.inject(packet[:28+size], &address, true)
+		}
+		c.mu.Unlock()
+		if err != nil || d == nil {
+			return
+		}
+	}
+}

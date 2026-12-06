@@ -42,7 +42,13 @@ func daemonRequest(ctx context.Context, record daemonEndpoint, path string, inpu
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Authorization", "Bearer "+record.Token)
-	req.Header.Set("Ssho-Version", version)
+	requestVersion := version
+	if record.Version != "" && (path == daemonSnapshotRoute || path == daemonShutdownRoute) {
+		// Administrative review and reset use the daemon's recorded release so
+		// a newer client can safely stop an older local daemon.
+		requestVersion = record.Version
+	}
+	req.Header.Set("Ssho-Version", requestVersion)
 	return req, nil
 }
 
@@ -234,7 +240,7 @@ func daemonRoutes(record daemonRecord, activity *daemonActivity, stop func()) *h
 			return
 		}
 		serveDaemonStream(w, r, func(c net.Conn) {
-			runDaemonLaunch(c, req, record, tasks)
+			runDaemonLaunch(c, req, tasks)
 		})
 	})
 	return mux

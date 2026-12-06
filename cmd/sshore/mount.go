@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files/mountfs"
+	"github.com/jay-waves/sshore/files/sftp"
 	"github.com/jay-waves/sshore/internal/release"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
@@ -61,13 +61,13 @@ func validateMountConfig(o ftpOptions) error {
 }
 
 func readMountApprovalPath(input reviewPromptReader, hint string) (string, error) {
-	return readReviewPath(input, "Mountpoint (Enter to approve, blank for auto-assign, Ctrl-C to cancel): ", hint, true, mountfs.ResolveMountpoint)
+	return readReviewPath(input, "Mountpoint (Enter to approve, blank for auto-assign, Ctrl-C to cancel): ", hint, true, sftp.ResolveMountpoint)
 }
 
 var mountHistoryBucket = []byte("mount-visits")
 
 // Mount workers read history once and merge their in-memory visits on unmount.
-func mountVisitHistory(account, root string, delta mountfs.VisitHistory) mountfs.VisitHistory {
+func mountVisitHistory(account, root string, delta sftp.VisitHistory) sftp.VisitHistory {
 	if !validMachineID(account) {
 		return nil
 	}
@@ -76,20 +76,20 @@ func mountVisitHistory(account, root string, delta mountfs.VisitHistory) mountfs
 		return nil
 	}
 	key := sha256.Sum256([]byte(account + "\x00" + root))
-	const maxHistoryBytes = mountfs.VisitHistoryLimit * (6*4096 + 128)
-	var history mountfs.VisitHistory
+	const maxHistoryBytes = sftp.VisitHistoryLimit * (6*4096 + 128)
+	var history sftp.VisitHistory
 	err = historyTransaction(state, len(delta) > 0, func(tx *bolt.Tx) error {
 		bucket := tx.Bucket(mountHistoryBucket)
 		if bucket != nil {
 			data := bucket.Get(key[:])
 			if len(data) > 0 && len(data) <= maxHistoryBytes {
-				if err := json.Unmarshal(data, &history); err != nil || len(history) > mountfs.VisitHistoryLimit {
+				if err := json.Unmarshal(data, &history); err != nil || len(history) > sftp.VisitHistoryLimit {
 					history = nil
 				}
 			}
 		}
 		if history == nil {
-			history = mountfs.VisitHistory{}
+			history = sftp.VisitHistory{}
 		}
 		history.Merge(delta, time.Now())
 		if len(delta) == 0 {
@@ -135,7 +135,7 @@ func executeMount(o ftpOptions) (int, error) {
 			return 1, fmt.Errorf("mount source must be a directory")
 		}
 		o.LocalSource = source
-	} else if err := mountfs.CheckPlatform(); err != nil {
+	} else if err := sftp.CheckPlatform(); err != nil {
 		return 1, err
 	}
 	record, err := launchMount(context.Background(), o)
@@ -146,11 +146,11 @@ func executeMount(o ftpOptions) (int, error) {
 	return 0, nil
 }
 
-func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycle mountfs.Lifecycle, destination *sshio.Destination) error {
+func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycle sftp.Lifecycle, destination *sshio.Destination) error {
 	if !release.Valid(version) {
 		return fmt.Errorf("mount requires a full ssho release, got %q", version)
 	}
-	c := mountfs.Config{
+	c := sftp.Config{
 		Remote: o.Remote, Mountpoint: o.Mountpoint, Version: version, Name: o.Name,
 		ReadOnly: o.ReadOnly, LiveOn: o.LiveOn, StartupTimeout: time.Duration(o.StartupTimeoutNanos), IOTimeout: time.Duration(o.IOTimeoutNanos),
 		History: mountVisitHistory,
@@ -159,16 +159,16 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 		},
 	}
 	if o.Stats {
-		c.ReportStats = func(stats mountfs.Stats) {
+		c.ReportStats = func(stats sftp.Stats) {
 			_ = json.MarshalEncode(jsontext.NewEncoder(os.Stderr), struct {
 				Type string
-				mountfs.Stats
+				sftp.Stats
 			}{Type: "mount_stats", Stats: stats})
 		}
 	}
 	c.PeerMetadata, _ = json.Marshal(s.peerTask("export " + s.record.Remote))
 	if o.Connection != nil {
-		c.Approval = &mountfs.Approval{Session: o.Connection.Session, PID: o.ResumePID, ID: o.ApprovalID, Instance: o.Connection.Instance.String(), Path: o.Remote, ReadOnly: o.ReadOnly}
+		c.Approval = &sftp.Approval{Session: o.Connection.Session, PID: o.ResumePID, ID: o.ApprovalID, Instance: o.Connection.Instance.String(), Path: o.Remote, ReadOnly: o.ReadOnly}
 		c.Open = func(ctx context.Context) (io.ReadWriteCloser, error) {
 			request := approvedResourceRequest(o.Connection.Session, o.ResumePID, o.ApprovalID, operation{Kind: "mount", Path: o.Remote, ReadOnly: o.ReadOnly})
 			return openIndependentResource(ctx, *o.Connection, request, s.auth, destination, s.observePeer)
@@ -199,7 +199,7 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 			return mountSSHStream{Process: process}, nil
 		}
 	}
-	return mountfs.Run(ctx, c, lifecycle)
+	return sftp.Run(ctx, c, lifecycle)
 }
 
 type mountSSHStream struct{ *sshio.Process }
@@ -248,13 +248,13 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 		}
 	}()
 	var destination sshio.Destination
-	ready := func(info mountfs.MountInfo) error {
+	ready := func(info sftp.MountInfo) error {
 		s.record.Remote, s.record.Mountpoint = info.Root, info.Mountpoint
 		return publish(resourceStartup{resourceRecord: s.record, Mount: &mountStartup{
 			Alias: info.Alias, WindowsPaths: info.WindowsPaths, Destination: destination,
 		}})
 	}
-	lifecycle := mountfs.Lifecycle{Ready: ready, Stop: unmount, Suspend: suspend}
+	lifecycle := sftp.Lifecycle{Ready: ready, Stop: unmount, Suspend: suspend}
 	if o.LocalSource != "" {
 		return runMountExport(ctx, o, s, unmount, publish)
 	}

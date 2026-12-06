@@ -33,9 +33,10 @@ export GOOS=linux GOARCH=amd64 CGO_ENABLED=0
     -f tests/integration/alpine.Dockerfile "$fixture"
 image=$(cat "$fixture/image-id")
 if [ "$target" = fixture ]; then
-    "$container" run --rm --init --cgroupns private --network none --device /dev/fuse --device /dev/net/tun \
-        --cap-add SYS_ADMIN --cap-add NET_ADMIN \
-        --security-opt apparmor=unconfined -v "$payload:/fixture:ro,Z" "$image"
+    "$container" run --rm --init --cgroupns private --network none --device /dev/fuse \
+        --cap-add BPF --cap-add SYS_ADMIN --cap-add NET_ADMIN \
+        --security-opt apparmor=unconfined --security-opt seccomp=unconfined \
+        -v "$payload:/fixture:ro,Z" "$image"
     exit
 fi
 

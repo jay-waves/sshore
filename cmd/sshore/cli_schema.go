@@ -564,11 +564,11 @@ func init() {
 			examples: `Open a remote shell
   ssho shell work
 
-Resume a detached task shown by ssho list
+Resume a detached task shown by ssho pslist
   ssho attach 7afe22
 
-Import a remote home directory
-  ssho import work
+Mount a remote home directory
+  ssho mount work
 
 Run ssho COMMAND --tldr for more examples.
 `,
@@ -680,15 +680,15 @@ Ctrl+B d detaches with no limit. Use ssho attach to resume.
 `,
 			examples: "Detach and keep the shell for two hours\n  ssho detach 2h\n",
 		},
-		"list": {
-			run: runList, group: groupTask, summary: "Show task details", aliases: []string{"ls"},
-			help: `Usage: ssho list
+		"pslist": {
+			run: runList, group: groupTask, summary: "Show task details", aliases: []string{"ps"},
+			help: `Usage: ssho pslist
 
 List shell, mount and network import IDs. PARENT is the parent shell's ID.
 A * after an ID marks the current shell.
 
 ` + inventoryStateHelp,
-			examples: "Find a task ID for attach or kill\n  ssho list\n",
+			examples: "Find a task ID for attach or kill\n  ssho pslist\n",
 		},
 		"kill": {
 			run: runTargetCommand, selector: cliKillSelector, group: groupTask, summary: "End tasks or shut down the account daemon",
@@ -716,31 +716,46 @@ and state after one confirmation. A release that fails to stop is kept.
 Reset always asks for confirmation.
 Run a local reset outside managed shells.
 ` + sshOptions,
-			examples: `Stop a task by ID from ssho list
+			examples: `Stop a task by ID from ssho pslist
   ssho kill 7afe22
 
 Stop the local account daemon
   ssho kill --all
 `,
 		},
-		"import": {
-			run: runImport, selector: cliNoSelector, group: groupSSH, summary: "Import a host resource for local shells",
-			ssh: true, min: 1, max: 1,
-			help: `Usage: ssho import HOST [SSH options]
-       ssho import HOST:// [SSH options]
-       ssho import ::
+		"mount": {
+			run: runHomeMount, selector: cliNoSelector, group: groupSSH, summary: "Mount a host home directory",
+			aliases: []string{"mnt"}, ssh: true, min: 1, max: 1,
+			help: `Usage: ssho mount HOST [SSH options]
+       ssho mount ::
 
-Import HOST's home directory under ~/.ssho/n/HOST/home.
-Import HOST:// to assign a virtual address and route HOST_IP traffic through SSH.
-From an attached remote shell, import :: requests approval to import the current
-directory into the local machine. Use ssho kill to stop an import.
+Mount HOST's home at a free Windows drive or under ~/mnt/HOST on Linux.
+From an attached remote shell, mount :: requests approval for the current directory.
+Use ssho kill to stop a mount.
 ` + sshOptions,
-			examples: `Make a host home available to local shells
-  ssho import pi
+			examples: "Mount a host home directory\n  ssho mount pi\n",
+		},
+		"tunnel": {
+			run: runTunnel, selector: cliNoSelector, group: groupSSH, summary: "Route a host network through SSH",
+			aliases: []string{"tun"}, ssh: true, min: 1, max: 1,
+			help: `Usage: ssho tun HOST[:tcp|udp] [SSH options]
 
-Import a host network address
-  ssho import pi://
-`,
+Capture the SSH server's IPv4 address and route selected traffic through SSH.
+TCP is the default; add :udp to select UDP. Linux uses eBPF; Windows uses
+WinDivert. Use ssho kill to stop a tunnel.
+` + sshOptions,
+			examples: "Route TCP through SSH\n  ssho tun pi\n\nRoute UDP through SSH\n  ssho tun pi:udp\n",
+		},
+		"ls": {
+			run: runLS, selector: cliNoSelector, group: groupSSH, summary: "List local or remote files",
+			ssh: true, max: 1,
+			help: `Usage: ssho ls [PATH]
+       ssho ls HOST[:PATH] [--ssh SSH options]
+
+List the current local directory or PATH. Use HOST to list the remote home,
+or HOST:/PATH to list a remote directory. Prefix local relative paths with ./.
+` + sshOptions,
+			examples: "List the local directory\n  ssho ls\n\nList a remote directory\n  ssho ls pi:/var/log\n",
 		},
 		"lp": {
 			run: runPortList, selector: cliHostSelector, group: groupSSH, ssh: true, max: 1,

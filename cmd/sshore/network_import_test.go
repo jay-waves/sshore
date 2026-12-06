@@ -14,12 +14,12 @@ func TestNetworkResourceName(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.host, func(t *testing.T) {
-			got := networkResourceName(test.host)
+			got := importResourceName(test.host)
 			if test.want != "" && got != test.want {
-				t.Fatalf("networkResourceName(%q) = %q, want %q", test.host, got, test.want)
+				t.Fatalf("importResourceName(%q) = %q, want %q", test.host, got, test.want)
 			}
 			if err := validSession(got); err != nil {
-				t.Fatalf("networkResourceName(%q) = invalid task name %q: %v", test.host, got, err)
+				t.Fatalf("importResourceName(%q) = invalid task name %q: %v", test.host, got, err)
 			}
 		})
 	}

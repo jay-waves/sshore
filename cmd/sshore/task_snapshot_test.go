@@ -18,12 +18,13 @@ func TestInventoryReadsHistoryWhileShellIsBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := filepath.Join(t.TempDir(), "state")
-	row := participatingShell{
+	t.Setenv("SSHO_HOME", filepath.Dir(root))
+	row := shellView{
 		Host: "work", Instance: newTaskNumber(), Name: "remembered-shell",
-		State: taskDetached, PID: 42, Attachment: newOpaqueUID(),
+		State: taskDetached, PID: 42,
 	}
 	activity := &daemonActivity{tasks: tasks}
-	if err := historyTransaction(root, true, func(tx *bolt.Tx) error { return observeParticipation(tx, row) }); err != nil {
+	if err := syncObservedShells("work", hostInfo{User: "u", Address: "127.0.0.1", Port: "22"}, []shellView{row}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -116,30 +117,33 @@ func TestDaemonRecordReadsExistingLocatorAndRequiresUID(t *testing.T) {
 	}
 }
 
-func TestParticipationForgetAndStaleAttachment(t *testing.T) {
+func TestSyncObservedShellsReplacesSeenTasks(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "state")
-	row := participatingShell{Host: "work", Instance: newTaskNumber(), Name: "shell-name", State: taskActive, PID: 42, Attachment: newOpaqueUID()}
-	if err := historyTransaction(root, true, func(tx *bolt.Tx) error { return observeParticipation(tx, row) }); err != nil {
-		t.Fatal(err)
-	}
-	stale := row
-	stale.Attachment = newOpaqueUID()
-	stale.State = taskDetached
+	t.Setenv("SSHO_HOME", filepath.Dir(root))
+	peer := hostInfo{User: "u", Address: "127.0.0.1", Port: "22"}
+	old := shellView{Instance: newTaskNumber(), Name: "old", State: taskDetached, PID: 42}
+	current := shellView{Instance: newTaskNumber(), Name: "current", State: taskActive, PID: 43}
 	if err := historyTransaction(root, true, func(tx *bolt.Tx) error {
-		return setParticipationState(tx, stale)
+		for _, row := range []observedShell{
+			{HostInfo: peer, Host: "work", Instance: old.Instance, Name: old.Name, State: taskDetached},
+			{HostInfo: peer, Host: "work", Instance: current.Instance, Name: current.Name,
+				State: taskActive, Route: &directSSHRoute{Directory: "/srv", SSH: []string{"-p", "2222"}}},
+		} {
+			if err := saveObservedShell(tx, row); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := testParticipationRows(root)
-	if err != nil || len(rows) != 1 || rows[0].State != taskActive {
-		t.Fatalf("stale attachment changed history: %+v, %v", rows, err)
-	}
-	if err := historyTransaction(root, true, func(tx *bolt.Tx) error { return forgetParticipation(tx, row.taskRef()) }); err != nil {
+	if err := syncObservedShells("work", peer, []shellView{current}); err != nil {
 		t.Fatal(err)
 	}
-	rows, err = testParticipationRows(root)
-	if err != nil || len(rows) != 0 {
-		t.Fatalf("forgotten observation returned after restart: %+v, %v", rows, err)
+	rows, err := testObservedShells(root)
+	if err != nil || len(rows) != 1 || rows[0].Instance != current.Instance ||
+		rows[0].Route == nil || rows[0].Route.Directory != "/srv" {
+		t.Fatalf("sync retained tasks absent from latest snapshot: %+v, %v", rows, err)
 	}
 }
 
@@ -157,9 +161,9 @@ func TestUnavailableInventoryReportsDatabaseFailure(t *testing.T) {
 	}
 }
 
-func testParticipationRows(root string) (rows []participatingShell, err error) {
+func testObservedShells(root string) (rows []observedShell, err error) {
 	err = historyTransaction(root, false, func(tx *bolt.Tx) error {
-		rows, err = participatingShells(tx)
+		rows, err = observedShells(tx)
 		return err
 	})
 	return
@@ -167,7 +171,7 @@ func testParticipationRows(root string) (rows []participatingShell, err error) {
 
 func TestMergeInventoryPrefersLiveShellByInstance(t *testing.T) {
 	live := shellView{Name: "work", Instance: 0xab123456, State: taskActive}
-	got := mergeInventory(inventory{Shells: []shellView{live}}, []participatingShell{
+	got := mergeInventory(inventory{Shells: []shellView{live}}, []observedShell{
 		{Name: "work", Instance: 0xab123456, State: taskDetached},
 		{Name: "work", Instance: 0xab123457, State: taskDetached},
 	})
@@ -180,7 +184,7 @@ func TestMergeInventoryPrefersLiveShellByInstance(t *testing.T) {
 func TestInventoryKeepsSameIDOnDifferentHosts(t *testing.T) {
 	const uid = "ab123456"
 	live := shellView{Name: "local", Instance: taskNumber(uid), State: taskActive}
-	observed := []participatingShell{
+	observed := []observedShell{
 		{Name: "remote", Host: "work", Instance: taskNumber(uid), State: taskDetached},
 		{Name: "other", Host: "home", Instance: taskNumber(uid), State: taskDetached},
 	}

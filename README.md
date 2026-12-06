@@ -13,8 +13,14 @@ go run ./scripts go build -o dist/ssho ./cmd/sshore
 ```
 
 On Windows, use `-o dist/ssho.exe`. The client deploys its matching server under
-`~/.ssho/clients` on SSH hosts. Local state defaults to the `ssho` user config
-directory; `SSHO_STATE_DIR` overrides it.
+`~/.ssho/clients` on SSH hosts. All local ssho data lives under `~/.ssho`:
+state in `state/`, logs in `logs/`, imports in `n/` and `net/`, and deployed
+clients and release files in `clients/` and `releases/`. `SSHO_HOME` overrides
+this root and is injected into managed shells. `SSHO_ID` identifies the current
+managed shell. On Windows the default root is `%USERPROFILE%\.ssho`.
+With the default root, `ssho kill --all --reset` can stop an older local daemon
+and removes previous default state and cache directories; it does not migrate
+their contents.
 
 ## OS and shell support
 
@@ -57,7 +63,7 @@ to survive an unexpected disconnect. Reconnect with `ssho attach ID`.
 
 ```sh
 ssho detach           # From the managed terminal you want to leave
-ssho list             # Find the task ID
+ssho pslist           # Find the task ID
 ssho attach 7b3a91    # Resume that task
 
 ssho sh pi --live-on   # Keep the remote shell after disconnect
@@ -66,7 +72,7 @@ ssho sh pi --live-on   # Keep the remote shell after disconnect
 `Ctrl+B d` also detaches and keeps the task running. While a parent shell is
 alive, it owns reattachment to its child.
 
-Use `ssho list` to see tasks and `ssho kill ID` to stop one. Stopping a
+Use `ssho pslist` to see tasks and `ssho kill ID` to stop one. Stopping a
 terminal can discard unsaved work. `Ctrl+B s` opens the
 [command console](docs/sessions.md#command-console).
 
@@ -83,16 +89,22 @@ Host aliases come from `ssh_config` (`~/.ssh/config` by default)
 ## Import a remote home or network
 
 ```sh
-ssho import pi                  # Import the remote home
-ssho import pi://               # Assign an address; later shells get PI_IP
+ssho mount pi                   # Mount the remote home
+ssho tun pi                     # Capture the SSH peer IP; later shells get PI_IP
+ssho tun pi:udp                 # Import UDP instead of TCP
 ```
 
 The home is available at `~/.ssho/n/pi/home`. Network imports support Linux
-and Windows and share a TUN adapter on `172.30.0.0/24` by default. The daemon needs
-network administration permission to set up the adapter. Use `ssho kill ID` to stop
-an import. See [network imports](docs/network.md) for subnet configuration.
-From an attached remote shell, `ssho import ::` requests approval to import
+and Windows. TCP is the default; `:udp` selects UDP. Linux uses eBPF and Windows
+uses WinDivert to capture selected traffic to the SSH peer IP. Starting an
+import requires network administration permission.
+Use `ssho kill ID` to stop an import. See
+[network imports](docs/network.md) for details.
+From an attached remote shell, `ssho mount ::` requests approval to mount
 that shell's current directory to the client.
+
+Use `ssho pslist` to see running tasks, `ssho ls` for the current local
+directory, and `ssho ls pi:/var/log` for a remote directory.
 
 ## List ports
 
@@ -119,8 +131,9 @@ Inspired by [dtach](https://github.com/crigler/dtach), [mosh](https://github.com
 [sshping](https://github.com/spook/sshping), [trzsz](https://github.com/trzsz/trzsz),
 [sshoq](https://github.com/h4sh5/sshoq), [lf](https://github.com/gokcehan/lf),
 and [lsoff](https://github.com/yutat23/lsoff). Thanks to
-[SagerNet/sing-tun](https://github.com/SagerNet/sing-tun) and
-[wzshiming/wintun](https://github.com/wzshiming/wintun) for TUN device and Wintun packet-ring
-implementation references.
+[SagerNet/sing-tun](https://github.com/SagerNet/sing-tun) for TUN implementation references and
+[bnkrr/app-divert](https://github.com/bnkrr/app-divert) for WinDivert packet interception
+references. [sshuttle](https://github.com/sshuttle/sshuttle) inspired the transparent SSH
+networking design.
 
 [MIT license](LICENSE.txt) · [Third-party notices](docs/THIRD_PARTY_LICENSES.txt)

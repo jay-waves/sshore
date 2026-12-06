@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -50,11 +49,11 @@ func daemonLocation() (string, error) {
 	if root := deployedStateRoot(); root != "" {
 		return filepath.Join(root, "daemon"), nil
 	}
-	account, err := user.Current()
+	home, err := sshoHomePath()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(account.HomeDir, ".ssho", "daemon"), nil
+	return filepath.Join(home, "daemon"), nil
 }
 
 // A daemon endpoint authenticates connections to any task in the same daemon.
@@ -415,22 +414,28 @@ func serveDaemon(listener net.Listener, record daemonRecord, activity *daemonAct
 	return errors.Join(serveErr, server.Shutdown(ctx))
 }
 
-func daemonChildEnvironment(source []string, root string) []string {
-	// All children share this daemon's private state root, regardless of the
-	// launcher's inherited environment casing or stale state-directory value.
+func daemonChildEnvironment(source []string, home string) []string {
+	// All children share this daemon's application home, regardless of the
+	// launcher's inherited environment casing or stale application-home value.
 	env := make([]string, 0, len(source)+1)
 	for _, item := range source {
 		key, _, _ := strings.Cut(item, "=")
-		if strings.EqualFold(key, "SSHO_STATE_DIR") || strings.EqualFold(key, "SSHORE_STATE_DIR") {
+		if strings.EqualFold(key, "SSHO_HOME") || strings.EqualFold(key, "SSHORE_HOME") ||
+			strings.EqualFold(key, "SSHO_STATE_DIR") || strings.EqualFold(key, "SSHORE_STATE_DIR") {
 			continue
 		}
 		env = append(env, item)
 	}
-	return append(env, "SSHO_STATE_DIR="+root)
+	return append(env, "SSHO_HOME="+home)
 }
 
-func runDaemonLaunch(c net.Conn, req localDaemonRequest, record daemonRecord, tasks *daemonTasks) {
-	req.Env = daemonChildEnvironment(req.Env, record.Directory)
+func runDaemonLaunch(c net.Conn, req localDaemonRequest, tasks *daemonTasks) {
+	home, err := sshoHomePath()
+	if err != nil {
+		_ = writeControlJSON(c, shellStartup{Error: err.Error()})
+		return
+	}
+	req.Env = daemonChildEnvironment(req.Env, home)
 	_ = c.SetDeadline(time.Time{})
 
 	switch req.Kind {

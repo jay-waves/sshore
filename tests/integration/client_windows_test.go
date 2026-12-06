@@ -27,7 +27,7 @@ func windowsClient(t *testing.T) (context.Context, func(...string) *exec.Cmd) {
 	if binary == "" {
 		t.Skip("set SSHO_TEST_WINDOWS_CLIENT to the built Windows executable on an isolated runner")
 	}
-	t.Setenv("SSHO_STATE_DIR", filepath.Join(t.TempDir(), "state"))
+	t.Setenv("SSHO_HOME", filepath.Join(t.TempDir(), "ssho"))
 	t.Setenv("SHELL", filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe"))
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	t.Cleanup(cancel)
@@ -114,7 +114,7 @@ func TestWindowsConPTY(t *testing.T) {
 			t.Fatalf("prepare detached root: %v\n%s", err, out)
 		}
 		taskID := func(name string) string {
-			list := string(windowsRun(t, command("list")))
+			list := string(windowsRun(t, command("pslist")))
 			for _, line := range strings.Split(list, "\n") {
 				fields := strings.Fields(line)
 				if len(fields) > 1 && strings.Contains(line, "("+name+")") && len(fields[0]) == 8 {
@@ -194,7 +194,7 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 		wait("ssho on local>", true)
 		send("exit\r")
 	})
-	list := string(windowsRun(t, command("list")))
+	list := string(windowsRun(t, command("pslist")))
 	var code string
 	for _, line := range strings.Split(list, "\n") {
 		fields := strings.Fields(line)
@@ -215,14 +215,14 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 		wait("ssho on local>", true)
 		send("exit\r")
 	})
-	if out := string(windowsRun(t, command("list"))); strings.Contains(out, "(conpty)") {
+	if out := string(windowsRun(t, command("pslist"))); strings.Contains(out, "(conpty)") {
 		t.Fatalf("exited shell still registered:\n%s", out)
 	}
 }
 
 func TestWindowsInventoryReadPreservesDatabasePermissions(t *testing.T) {
 	ctx, command := windowsClient(t)
-	root := os.Getenv("SSHO_STATE_DIR")
+	root := filepath.Join(os.Getenv("SSHO_HOME"), "state")
 	connections := filepath.Join(root, "connections")
 	if err := os.MkdirAll(connections, 0700); err != nil {
 		t.Fatal(err)
@@ -259,7 +259,7 @@ func TestWindowsInventoryReadPreservesDatabasePermissions(t *testing.T) {
 	acl("/grant", "*S-1-1-0:R")
 	defer acl("/remove:g", "*S-1-1-0")
 	before := acl()
-	if out, err := command("ls").CombinedOutput(); err == nil || !strings.Contains(string(out), "private current-user ACL") {
+	if out, err := command("pslist").CombinedOutput(); err == nil || !strings.Contains(string(out), "private current-user ACL") {
 		t.Fatalf("expected an inventory permission error, got %v\n%s", err, out)
 	}
 	if after := acl(); after != before {

@@ -27,11 +27,11 @@ type deploymentEndpoint struct {
 
 // Deployment records are account-scoped across releases and state directories.
 func deploymentHistoryTransaction(write bool, run func(*bolt.Tx) error) error {
-	account, err := user.Current()
+	home, err := sshoHomePath()
 	if err != nil {
 		return err
 	}
-	return stateDBTransaction(filepath.Join(account.HomeDir, ".ssho"), "history.db", write, run)
+	return stateDBTransaction(home, "history.db", write, run)
 }
 
 type deploymentDestination struct {

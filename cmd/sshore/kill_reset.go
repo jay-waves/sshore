@@ -11,27 +11,23 @@ import (
 )
 
 func resetCachePath() (string, error) {
-	root, err := os.UserCacheDir()
+	home, err := sshoHomePath()
 	if err != nil {
 		return "", err
 	}
-	// Windows installs the executable in LocalAppData/ssho/bin alongside the cache.
-	if runtime.GOOS == "windows" {
-		return filepath.Join(root, "ssho", "releases"), nil
-	}
-	return filepath.Join(root, "ssho"), nil
+	return filepath.Join(home, "releases"), nil
 }
 
 type resetPaths struct {
-	state, cache, account string
-	customState           bool
+	state, cache, account, legacy, legacyCache string
+	customState                                bool
 }
 
 func requireLocalMaintenance(command string) error {
 	if deployedStateRoot() != "" {
 		return fmt.Errorf("%s applies to the installed client", command)
 	}
-	if shellIDFromEnvironment() != 0 {
+	if shellIDFromEnvironment() != 0 || taskNumber(os.Getenv("SSHO")) != 0 {
 		return fmt.Errorf("run %s outside managed shells; it ends their tasks", command)
 	}
 	return nil
@@ -59,16 +55,38 @@ func prepareReset() (resetPaths, error) {
 		}
 		*path = checked
 	}
-	custom := os.Getenv("SSHO_STATE_DIR") != ""
+	custom := os.Getenv("SSHO_HOME") != ""
+	var legacy, legacyCache string
 	if !custom {
 		base, err := os.UserConfigDir()
 		if err != nil {
 			return resetPaths{}, err
 		}
-		rel, err := filepath.Rel(filepath.Join(base, "ssho"), root)
-		custom = err != nil || rel != "."
+		oldRoot := filepath.Join(base, "ssho")
+		if filepath.Clean(oldRoot) != filepath.Clean(root) {
+			legacy, err = validateResetDirectory(oldRoot)
+			if err != nil {
+				return resetPaths{}, err
+			}
+		}
+		oldCache, err := os.UserCacheDir()
+		if err != nil {
+			return resetPaths{}, err
+		}
+		if runtime.GOOS == "windows" {
+			oldCache = filepath.Join(oldCache, "ssho", "releases")
+		} else {
+			oldCache = filepath.Join(oldCache, "ssho")
+		}
+		legacyCache, err = validateResetDirectory(oldCache)
+		if err != nil {
+			return resetPaths{}, err
+		}
 	}
-	return resetPaths{state: root, cache: cache, account: account, customState: custom}, nil
+	return resetPaths{
+		state: root, cache: cache, account: account, legacy: legacy, legacyCache: legacyCache,
+		customState: custom,
+	}, nil
 }
 
 // clear runs with startup and owner locked.
@@ -95,7 +113,7 @@ func (p resetPaths) clear(locks ...*sys.FileLock) error {
 	if p.customState {
 		// A custom state directory may contain user files; clear only ssho's
 		// known entries and leave unrelated contents alone.
-		for _, name := range []string{"identity", "shells", "shell-tree", "connections", "approvals", "requests", "mounts", "mount-history", "forwards", "peers", "names", "activity", networkAddressFile} {
+		for _, name := range []string{"identity", "shells", "shell-tree", "connections", "approvals", "requests", "mounts", "mount-history", "forwards", "peers", "names", "activity", "network-addresses.json"} {
 			if err := removeResetEntry(filepath.Join(p.state, name), keep); err != nil {
 				return err
 			}
@@ -110,6 +128,16 @@ func (p resetPaths) clear(locks ...*sys.FileLock) error {
 	}
 	if p.cache != "" {
 		if err := removeResetData(p.cache, keep); err != nil {
+			return err
+		}
+	}
+	if p.legacy != "" && filepath.Clean(p.legacy) != filepath.Clean(p.state) {
+		if err := removeResetData(p.legacy, keep); err != nil {
+			return err
+		}
+	}
+	if p.legacyCache != "" && filepath.Clean(p.legacyCache) != filepath.Clean(p.cache) {
+		if err := removeResetData(p.legacyCache, keep); err != nil {
 			return err
 		}
 	}
@@ -196,7 +224,7 @@ func removeResetData(root string, keep map[string]bool) error {
 
 func removeResetEntry(path string, keep map[string]bool) error {
 	for protected := range keep {
-		if resetContains(protected, path) {
+		if sameResetEntry(protected, path) || resetContains(protected, path) {
 			return nil
 		}
 	}
@@ -206,6 +234,15 @@ func removeResetEntry(path string, keep map[string]bool) error {
 		}
 	}
 	return os.RemoveAll(path)
+}
+
+func sameResetEntry(a, b string) bool {
+	aInfo, err := os.Lstat(a)
+	if err != nil {
+		return false
+	}
+	bInfo, err := os.Lstat(b)
+	return err == nil && os.SameFile(aInfo, bInfo)
 }
 
 func checkDeploymentAdmission() error {

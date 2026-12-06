@@ -13,7 +13,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"os/exec"
 	"os/user"
@@ -71,10 +70,20 @@ func TestOpenSSH(t *testing.T) {
     UserKnownHostsFile %q
     Ciphers ^aes128-ctr
     PreferredAuthentications gssapi-with-mic,publickey,password
+Host real-ip-fixture
+    HostName 198.18.0.2
+    Port 2223
+    User sshore-fixture
+    IdentityFile %q
+    StrictHostKeyChecking yes
+    UserKnownHostsFile %q
+    Ciphers ^aes128-ctr
+    PreferredAuthentications gssapi-with-mic,publickey,password
 Match final all
     Port 2222
     GSSAPIAuthentication yes
-`, filepath.Join(fixture, "identity"), filepath.Join(fixture, "known_hosts"))), 0600); err != nil {
+
+`, filepath.Join(fixture, "identity"), filepath.Join(fixture, "known_hosts"), filepath.Join(fixture, "identity"), filepath.Join(fixture, "known_hosts"))), 0600); err != nil {
 		t.Fatal(err)
 	}
 	ssh := []string{"--ssh", "-F", config}
@@ -176,7 +185,7 @@ Match final all
 	}
 	assertInventory := func(t *testing.T, ctx context.Context, id string, present bool) {
 		t.Helper()
-		list := local(t, ctx, "list")
+		list := local(t, ctx, "pslist")
 		if listed := findResource(t, list, id).Identity != ""; listed != present {
 			t.Fatalf("task %s present=%v, list:\n%s", id, present, list)
 		}
@@ -414,7 +423,7 @@ exit 23`
 			send("exit\r")
 		})
 
-		connections := filepath.Join(os.Getenv("SSHO_STATE_DIR"), "connections")
+		connections := filepath.Join(os.Getenv("SSHO_HOME"), "state", "connections")
 		if err := os.MkdirAll(connections, 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -472,7 +481,7 @@ exit 23`
 			t.Fatalf("remote upgrade with an active old task: %v\n%s", err, out)
 		}
 		check("test -x " + oldServer + " && test ! -e " + newServer)
-		if out := remoteCLI(t, ctx, "list"); !strings.Contains(out, remoteName) {
+		if out := remoteCLI(t, ctx, "pslist"); !strings.Contains(out, remoteName) {
 			t.Fatalf("blocked upgrade stopped an old remote task:\n%s", out)
 		}
 		remoteCLI(t, ctx, "kill", remoteName)
@@ -580,7 +589,7 @@ exit 23`
 			send("exit\r")
 		})
 	})
-	scenario("import :: approves the attached remote directory", func(t *testing.T, ctx context.Context) {
+	scenario("mount :: approves the attached remote directory", func(t *testing.T, ctx context.Context) {
 		const name = "import-origin-ci"
 		const endpoint = "fixture-alias:" + name
 		run(t, ctx, "sh", host, "--", "sh", "-c", "mkdir -p import-origin && printf imported-directory > import-origin/marker")
@@ -596,7 +605,7 @@ exit 23`
 		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", name, "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected " + endpoint)
 			send("cd import-origin\n")
-			send("ssho import ::\n")
+			send("ssho mount ::\n")
 			wait("Mountpoint (Enter to approve", true)
 			send(point + "\r")
 			line := wait("Started mount/")
@@ -616,10 +625,10 @@ exit 23`
 	scenario("import host mounts its home and exports the path to local shells", func(t *testing.T, ctx context.Context) {
 		const marker = ".ssho-import-home-marker"
 		run(t, ctx, "sh", host, "--", "sh", "-c", "printf imported-home > "+marker)
-		output := run(t, ctx, "import", host)
+		output := run(t, ctx, "mount", host)
 		lines := strings.Split(strings.TrimSpace(output), "\n")
 		mountpoint := strings.TrimSpace(lines[len(lines)-1])
-		wantSuffix := filepath.Join(".ssho", "n", host, "home")
+		wantSuffix := filepath.Join("mnt", host)
 		if !strings.HasSuffix(filepath.Clean(mountpoint), wantSuffix) {
 			t.Fatalf("import path %q does not end in %q", mountpoint, wantSuffix)
 		}
@@ -632,7 +641,7 @@ exit 23`
 		if got, err := os.ReadFile(filepath.Join(mountpoint, marker)); err != nil || string(got) != "imported-home" {
 			t.Fatalf("read imported home marker %q: %v", got, err)
 		}
-		if listing := string(local(t, ctx, "list")); !strings.Contains(listing, "~/"+filepath.ToSlash(wantSuffix)) || strings.Contains(listing, mountpoint) {
+		if listing := string(local(t, ctx, "pslist")); !strings.Contains(listing, "~/"+filepath.ToSlash(wantSuffix)) || strings.Contains(listing, mountpoint) {
 			t.Fatalf("list should show the home-relative mountpoint:\n%s", listing)
 		}
 		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", ":", "--no-profile"), func(send func(string), wait terminalWait) {
@@ -645,179 +654,53 @@ exit 23`
 			send("exit\r")
 		})
 	})
-	scenario("network imports share one TUN subnet and stop independently", func(t *testing.T, ctx context.Context) {
-		tcp, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tcp.Close()
-		udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer udp.Close()
-		tcpDone := make(chan error, 1)
-		go func() {
-			conn, err := tcp.Accept()
-			if err != nil {
-				tcpDone <- err
-				return
-			}
-			defer conn.Close()
-			buf := make([]byte, len("tcp-import"))
-			if _, err := io.ReadFull(conn, buf); err != nil {
-				tcpDone <- err
-				return
-			}
-			_, err = conn.Write(buf)
-			tcpDone <- err
-		}()
-		udpDone := make(chan error, 1)
-		go func() {
-			buf := make([]byte, 64)
-			n, addr, err := udp.ReadFromUDP(buf)
-			if err == nil {
-				_, err = udp.WriteToUDP(buf[:n], addr)
-			}
-			udpDone <- err
-		}()
-
-		const hostAlias = "inventory-host"
-		func() {
-			// An existing more-specific route would bypass the shared subnet.
-			const conflicting = "172.30.0.4/32"
-			if out, err := exec.CommandContext(ctx, "ip", "route", "add", "blackhole", conflicting).CombinedOutput(); err != nil {
-				t.Fatalf("install conflicting route: %v\n%s", err, out)
-			}
-			defer func() {
-				if out, err := exec.CommandContext(ctx, "ip", "route", "del", "blackhole", conflicting).CombinedOutput(); err != nil {
-					t.Fatalf("remove fixture route: %v\n%s", err, out)
-				}
-			}()
-			if out, err := command(ctx, "import", hostAlias+"://").CombinedOutput(); err == nil || !strings.Contains(string(out), conflicting) {
-				t.Fatalf("import should reject overlapping route: %v\n%s", err, out)
-			}
-			if _, err := net.InterfaceByName("ssho-tun"); err == nil {
-				t.Fatal("failed import left a TUN adapter")
-			}
-		}()
-		output := run(t, ctx, "import", hostAlias+"://")
+	scenario("default tunnel captures the exact SSH peer address with eBPF", func(t *testing.T, ctx context.Context) {
+		const peerIP = "198.18.0.2"
+		output := run(t, ctx, "tunnel", "real-ip-fixture")
 		lines := strings.Split(strings.TrimSpace(output), "\n")
-		hostIP := strings.TrimSpace(lines[len(lines)-1])
-		address, err := netip.ParseAddr(hostIP)
-		if err != nil || !address.Is4() || !netip.MustParsePrefix("172.30.0.0/24").Contains(address) {
-			t.Fatalf("invalid imported network address %q (%v)", hostIP, err)
+		if got := strings.TrimSpace(lines[len(lines)-1]); got != peerIP {
+			t.Fatalf("tunnel address %q, want SSH peer %s", got, peerIP)
 		}
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Fatal(err)
+		if _, err := net.InterfaceByName("ssho-tun"); err == nil {
+			t.Fatal("eBPF import created a TUN adapter")
 		}
-		ipFile, err := os.ReadFile(filepath.Join(home, ".ssho", "net", hostAlias, "ip"))
-		if err != nil || strings.TrimSpace(string(ipFile)) != hostIP {
-			t.Fatalf("network ip file=%q, want %q: %v", ipFile, hostIP, err)
+		home := os.Getenv("SSHO_HOME")
+		if got, err := os.Stat(filepath.Join(home, "state", "network-addresses.json")); !os.IsNotExist(err) {
+			t.Fatalf("tunnel created legacy virtual address state (%v, %v)", got, err)
 		}
-		firstActive := true
+		if listing := string(local(t, ctx, "pslist")); !strings.Contains(listing, "real-ip-fixture · "+peerIP) {
+			t.Fatalf("task list omitted the SSH peer address:\n%s", listing)
+		}
+		peerRoute, err := exec.CommandContext(ctx, "ip", "route", "show", peerIP+"/32").CombinedOutput()
+		if err != nil || strings.TrimSpace(string(peerRoute)) != "" {
+			t.Fatalf("tunnel added a peer host route: %q (%v)", peerRoute, err)
+		}
+		active := true
 		defer func() {
-			if firstActive {
-				local(t, ctx, "kill", hostAlias)
+			if active {
+				local(t, ctx, "kill", "real-ip-fixture")
 			}
 		}()
-		if listing := string(local(t, ctx, "list")); !strings.Contains(listing, hostAlias+" · "+hostIP) || strings.Contains(listing, "("+hostAlias+")") {
-			t.Fatalf("list should show the network host beside its IP in DETAIL:\n%s", listing)
-		}
-		if out, err := command(ctx, "import", hostAlias+"://").CombinedOutput(); err == nil {
-			t.Fatalf("duplicate network import succeeded: %s", out)
-		}
-		requireFile(t, filepath.Join(home, ".ssho", "net", hostAlias, "ip"), hostIP+"\n")
-		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", ":", "--no-profile"), func(send func(string), wait terminalWait) {
-			wait("Connected :")
-			send("printf 'IMPORT_IP=%s\\n' \"$INVENTORY_HOST_IP\"\n")
-			wait("IMPORT_IP=" + hostIP)
-			send("exit\n")
-			wait("ssho on ", true)
-			send("exit\r")
-		})
-
-		adapter, err := net.InterfaceByName("ssho-tun")
+		conn, err := net.DialTimeout("tcp4", net.JoinHostPort(peerIP, "2223"), 5*time.Second)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatal("connect to SSH peer through default tunnel:", err)
 		}
-		second := run(t, ctx, "import", host+"://")
-		secondLines := strings.Split(strings.TrimSpace(second), "\n")
-		secondIP := strings.TrimSpace(secondLines[len(secondLines)-1])
-		secondActive := true
-		defer func() {
-			if secondActive {
-				local(t, ctx, "kill", host)
-			}
-		}()
-		secondAddress, err := netip.ParseAddr(secondIP)
-		if err != nil || secondIP == hostIP || !netip.MustParsePrefix("172.30.0.0/24").Contains(secondAddress) {
-			t.Fatalf("expected another address in the same subnet, got %q", secondIP)
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		banner, err := bufio.NewReader(conn).ReadString('\n')
+		_ = conn.Close()
+		if err != nil || !strings.HasPrefix(banner, "SSH-") {
+			t.Fatalf("SSH peer service returned %q: %v", banner, err)
 		}
-		shared, err := net.InterfaceByName("ssho-tun")
-		if err != nil || shared.Index != adapter.Index {
-			t.Fatalf("expected the original shared adapter: %v (%v)", shared, err)
+		local(t, ctx, "kill", "real-ip-fixture")
+		active = false
+		staleRoute, err := exec.CommandContext(ctx, "ip", "route", "show", peerIP+"/32").CombinedOutput()
+		if err != nil || strings.TrimSpace(string(staleRoute)) != "" {
+			t.Fatalf("tunnel left a host route: %q (%v)", staleRoute, err)
 		}
-
-		tcpPort := strconv.Itoa(tcp.Addr().(*net.TCPAddr).Port)
-		conn, err := net.DialTimeout("tcp4", net.JoinHostPort(hostIP, tcpPort), 5*time.Second)
-		if err != nil {
-			t.Fatal("connect to imported TCP service:", err)
-		}
-		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-		if _, err := io.WriteString(conn, "tcp-import"); err != nil {
-			conn.Close()
-			t.Fatal(err)
-		}
-		reply := make([]byte, len("tcp-import"))
-		if _, err := io.ReadFull(conn, reply); err != nil || string(reply) != "tcp-import" {
-			conn.Close()
-			t.Fatalf("TCP virtual address reply %q: %v", reply, err)
-		}
-		conn.Close()
-		if err := <-tcpDone; err != nil {
-			t.Fatal("TCP loopback service:", err)
-		}
-
-		local(t, ctx, "kill", hostAlias)
-		firstActive = false
-		// Stopping the first import must leave the shared route usable by the second.
-		udpPort := strconv.Itoa(udp.LocalAddr().(*net.UDPAddr).Port)
-		packet, err := net.Dial("udp4", net.JoinHostPort(secondIP, udpPort))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer packet.Close()
-		_ = packet.SetDeadline(time.Now().Add(5 * time.Second))
-		if _, err := io.WriteString(packet, "udp-import"); err != nil {
-			t.Fatal(err)
-		}
-		udpReply := make([]byte, len("udp-import"))
-		if _, err := io.ReadFull(packet, udpReply); err != nil || string(udpReply) != "udp-import" {
-			t.Fatalf("UDP virtual address reply %q: %v", udpReply, err)
-		}
-		if err := <-udpDone; err != nil {
-			t.Fatal("UDP loopback service:", err)
-		}
-
-		reimport := strings.Split(strings.TrimSpace(run(t, ctx, "import", hostAlias+"://")), "\n")
-		firstActive = true
-		if got := reimport[len(reimport)-1]; got != hostIP {
-			t.Fatalf("reimport address %q, want %q", got, hostIP)
-		}
-
 		reset := exec.CommandContext(ctx, binary, "kill", "--all", "--reset")
 		reset.Stdin = strings.NewReader("y\n")
 		if out, err := reset.CombinedOutput(); err != nil {
-			t.Fatalf("reset shared network while both imports are active: %v\n%s", err, out)
-		}
-		firstActive, secondActive = false, false
-		if _, err := net.InterfaceByName("ssho-tun"); err == nil {
-			t.Fatal("shared network adapter survived reset")
-		}
-		if _, err := os.Stat(filepath.Join(os.Getenv("SSHO_STATE_DIR"), "network-addresses.json")); !os.IsNotExist(err) {
-			t.Fatalf("network address reservations survived reset: %v", err)
+			t.Fatalf("reset after peer-IP import: %v\n%s", err, out)
 		}
 	})
 
@@ -894,7 +777,7 @@ exit 23`
 		var uid string
 		runOpenSSHTerminal(t, ctx, launch, func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":" + name)
-			send("state=original; printf 'READY_%s=%s\\n' id \"$SSHO\"\n")
+			send("state=original; printf 'READY_%s=%s\\n' id \"$SSHO_ID\"\n")
 			_, uid, _ = strings.Cut(strings.TrimSpace(ansi.Strip(wait("READY_id="))), "READY_id=")
 			if len(uid) != 8 {
 				t.Fatalf("expected task ID, got %q", uid)
@@ -992,7 +875,7 @@ exit 23`
 				send("\x02d")
 				wait("Detached from " + host + ":" + name)
 			})
-			replacementID = findResource(t, []byte(remoteCLI(t, ctx, "list")), "shell/"+name).ShortID
+			replacementID = findResource(t, []byte(remoteCLI(t, ctx, "pslist")), "shell/"+name).ShortID
 			if replacementID == "" {
 				t.Fatal("replacement task is missing from the host's inventory")
 			}
@@ -1072,8 +955,8 @@ exit 23`
 			beforeOutput := time.Now()
 			send("\n")
 			wait("ARG=" + argument)
-			if root := os.Getenv("SSHO_STATE_DIR"); root != "" {
-				path := filepath.Join(root, "connections", "participation.db")
+			if home := os.Getenv("SSHO_HOME"); home != "" {
+				path := filepath.Join(home, "state", "connections", "participation.db")
 				// The program was silent until prompted. Only its live stream can
 				// advance this observation while the same attachment remains open.
 				deadline := time.Now().Add(3 * time.Second)
@@ -1122,11 +1005,11 @@ exit 23`
 					t.Fatal("unexpected program details in participation state")
 				}
 			}
-			remoteList := remoteCLI(t, ctx, "list")
+			remoteList := remoteCLI(t, ctx, "pslist")
 			if !strings.HasPrefix(remoteList, "HOST (") || !strings.Contains(remoteList, argument) {
 				t.Fatalf("unexpected managing account inventory:\n%s", remoteList)
 			}
-			localList := string(local(t, ctx, "list"))
+			localList := string(local(t, ctx, "pslist"))
 			if !strings.Contains(localList, "HOST  "+inventoryHost+"  sshore-fixture@127.0.0.1:2222 (") ||
 				!strings.Contains(localList, name) || !strings.Contains(localList, "seen ") ||
 				strings.Contains(localList, "on "+inventoryHost) || strings.Contains(localList, argument) {
@@ -1228,7 +1111,7 @@ exit 23`
 		cleanRemote(t, host+":"+name)
 		_, err = runTerminal(t, ctx, command(ctx, "sh", host, "--name", name, "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":" + name)
-			send("printf 'ROUTE_%s=%.8s\\n' id \"$SSHO\"\n")
+			send("printf 'ROUTE_%s=%.8s\\n' id \"$SSHO_ID\"\n")
 			_, uid, _ := strings.Cut(strings.TrimSpace(ansi.Strip(wait("ROUTE_id="))), "ROUTE_id=")
 			if len(uid) != 8 {
 				t.Fatalf("invalid task ID %q", uid)
@@ -1253,7 +1136,7 @@ exit 23`
 		root := host + ":resume-root"
 		cleanRemote(t, root)
 		const marker = "RESUME_ID="
-		const report = "printf 'RESUME_%s=%.8s\\n' ID \"$SSHO\"\n"
+		const report = "printf 'RESUME_%s=%.8s\\n' ID \"$SSHO_ID\"\n"
 		var id string
 		runOpenSSHTerminal(t, ctx, command(ctx, "shell", host, "--name", strings.TrimPrefix(root, host+":"), "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
 			wait("Connected " + root)
@@ -1266,7 +1149,7 @@ exit 23`
 			send("\x02d")
 			wait("Detached from " + root)
 		})
-		if findResource(t, local(t, ctx, "list"), "shell/resume-root").Identity == "" {
+		if findResource(t, local(t, ctx, "pslist"), "shell/resume-root").Identity == "" {
 			t.Fatal("detached shell is missing from list")
 		}
 		const missing = "ffffffff"
@@ -1326,7 +1209,7 @@ exit 23`
 			wait("HANDOFF_status=1")
 			send("exit\n")
 			wait("Connected " + host + ":scoped-child")
-			send("printf 'CHILD_%s=%s\\n' id \"$SSHO\"\n")
+			send("printf 'CHILD_%s=%s\\n' id \"$SSHO_ID\"\n")
 			_, uid, _ := strings.Cut(strings.TrimSpace(ansi.Strip(wait("CHILD_id="))), "CHILD_id=")
 			if len(uid) != 8 {
 				t.Fatalf("expected child task ID, got %q", uid)
@@ -1356,7 +1239,7 @@ exit 23`
 		cleanRemote(t, child)
 		quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'" }
 		parent := exec.CommandContext(ctx, binary, "shell", "--name", "dev", "--no-profile", "--no-login")
-		const report = "printf 'BUILD_%s=%s:%s:%.8s\\n' state \"$$\" \"$SSHO_BUILD\" \"$SSHO\"\n"
+		const report = "printf 'BUILD_%s=%s:%s:%.8s\\n' state \"$$\" \"$SSHO_BUILD\" \"$SSHO_ID\"\n"
 		var recorded string
 		runOpenSSHTerminal(t, ctx, parent, func(send func(string), wait terminalWait) {
 			wait("Connected :dev")
@@ -1463,7 +1346,7 @@ exit 23`
 		cmd := exec.CommandContext(ctx, binary, "sh", "--name", "stream-owner", "--live-on", "--no-profile")
 		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 			wait("Connected :stream-owner")
-			send("printf 'STREAM_%s=%s\\n' id \"$SSHO\"\n")
+			send("printf 'STREAM_%s=%s\\n' id \"$SSHO_ID\"\n")
 			_, identity, _ := strings.Cut(ansi.Strip(wait("STREAM_id=")), "STREAM_id=")
 			uid = strings.TrimPrefix(strings.TrimSpace(identity), "task:")
 			send("\x02d")
@@ -1594,7 +1477,7 @@ exit 23`
 		var id string
 		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", "--name", name, "--live-on", "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected :" + name)
-			send("printf 'LOCAL_%s=%s\\n' session \"$SSHO\"\r")
+			send("printf 'LOCAL_%s=%s\\n' session \"$SSHO_ID\"\r")
 			line := strings.TrimSpace(ansi.Strip(wait("LOCAL_session=")))
 			_, id, _ = strings.Cut(line, "LOCAL_session=")
 			send("\x02d")
@@ -1614,7 +1497,7 @@ exit 23`
 			defer cancel()
 			_ = exec.CommandContext(cleanup, binary, "kill", id).Run()
 		})
-		root := os.Getenv("SSHO_STATE_DIR")
+		root := filepath.Join(os.Getenv("SSHO_HOME"), "state")
 		connections := filepath.Join(root, "connections")
 		if err := os.MkdirAll(connections, 0700); err != nil {
 			t.Fatal(err)
@@ -1631,7 +1514,7 @@ exit 23`
 		defer db.Close()
 		// Another process holds the history database open for writing. The
 		// listing should still show the detached shell owned by the daemon.
-		out, err := exec.CommandContext(ctx, binary, "list").CombinedOutput()
+		out, err := exec.CommandContext(ctx, binary, "pslist").CombinedOutput()
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) || exit.ExitCode() != 1 ||
 			!strings.Contains(string(out), name) || !strings.Contains(string(out), "inventory incomplete") {
@@ -1725,7 +1608,7 @@ exit 23`
 		if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
 			t.Fatalf("fixture daemon exit: %v", err)
 		}
-		if out := local(t, ctx, "list"); strings.Contains(string(out), name) {
+		if out := local(t, ctx, "pslist"); strings.Contains(string(out), name) {
 			t.Fatalf("listed a session from the crashed daemon:\n%s", out)
 		}
 		replacement := detachLocalShell(t, ctx, name)
@@ -1738,7 +1621,7 @@ exit 23`
 		local(t, ctx, "kill", replacement)
 	})
 	scenario("local reset asks before clearing state on an idle account", func(t *testing.T, ctx context.Context) {
-		root := os.Getenv("SSHO_STATE_DIR")
+		root := filepath.Join(os.Getenv("SSHO_HOME"), "state")
 		connections := filepath.Join(root, "connections")
 		if err := os.MkdirAll(connections, 0700); err != nil {
 			t.Fatal(err)

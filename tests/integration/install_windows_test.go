@@ -19,7 +19,7 @@ func TestWindowsInstallWaitsForExecutable(t *testing.T) {
 		t.Skip("set SSHO_TEST_WINDOWS_CLIENT to the built Windows executable")
 	}
 	dir := t.TempDir()
-	t.Setenv("SSHO_STATE_DIR", filepath.Join(dir, "state"))
+	t.Setenv("SSHO_HOME", filepath.Join(dir, "ssho"))
 	target := filepath.Join(dir, "ssho.exe")
 	data, err := os.ReadFile(binary)
 	if err != nil {

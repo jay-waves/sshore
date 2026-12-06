@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files/mountfs"
+	"github.com/jay-waves/sshore/files/sftp"
 	"golang.org/x/sys/windows"
 )
 
@@ -54,7 +54,7 @@ func TestWindowsMountFileOperations(t *testing.T) {
 }
 
 func TestWindowsMount(t *testing.T) {
-	if err := mountfs.CheckPlatform(); err != nil {
+	if err := sftp.CheckPlatform(); err != nil {
 		t.Fatalf("requires WinFsp: %v", err)
 	}
 
@@ -106,7 +106,7 @@ func TestWindowsMount(t *testing.T) {
 		if strings.EqualFold(first, second) || strings.EqualFold(firstUNC, secondUNC) {
 			t.Fatalf("mounts shared a drive or UNC path: %s and %s", first, second)
 		}
-		if err := mountfs.ValidateMountpoint(strings.ToLower(first)); err == nil {
+		if err := sftp.ValidateMountpoint(strings.ToLower(first)); err == nil {
 			t.Fatalf("accepted occupied drive %s as an explicit mountpoint", first)
 		}
 		if data, err := os.ReadFile(firstUNC); err != nil || string(data) != original {
@@ -196,7 +196,7 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 	t.Cleanup(mount.stop)
 	go func() {
 		defer close(done)
-		mount.err = mountfs.Run(worker, mountfs.Config{
+		mount.err = sftp.Run(worker, sftp.Config{
 			Mountpoint: point, Remote: remote, Version: version, Name: "windows-mount",
 			ReadOnly: readOnly, StartupTimeout: 10 * time.Second, IOTimeout: 5 * time.Second,
 			Open: func(ctx context.Context) (io.ReadWriteCloser, error) {
@@ -207,11 +207,11 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 				}
 				client, server := net.Pipe()
 				go func() {
-					_ = mountfs.Serve(server, version, "fixture", "/"+filepath.ToSlash(source), nil, nil)
+					_ = sftp.Serve(server, version, "fixture", "/"+filepath.ToSlash(source), nil, nil)
 				}()
 				return client, nil
 			},
-		}, mountfs.Lifecycle{Ready: func(info mountfs.MountInfo) error {
+		}, sftp.Lifecycle{Ready: func(info sftp.MountInfo) error {
 			ready <- info.Mountpoint
 			return nil
 		}})

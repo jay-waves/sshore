@@ -21,6 +21,11 @@ func (s *shellTask) processConfig(directory string) tmux.ProcessConfig {
 		Directory: directory, TaskCgroup: s.registry.cgroup, SetupError: s.registry.cgroupErr,
 		ReportDirectory: runtime.GOOS == "windows" && !s.Hosted,
 	}
+	home, err := sshoHomePath()
+	if err != nil {
+		config.SetupError = err
+		return config
+	}
 	if s.Hosted {
 		executable, _ := os.Executable()
 		var sudoDir string
@@ -31,10 +36,10 @@ func (s *shellTask) processConfig(directory string) tmux.ProcessConfig {
 				config.SetupError = fmt.Errorf("prepare sudo for managed shell: %w", err)
 			}
 		}
-		config.Environment = hostedShellEnvironment(source, s.Instance.String(), executable, sudoDir)
+		config.Environment = shell.HostedEnvironment(source, s.Instance.String(), executable, sudoDir, home)
 		config.FallbackShell = "/bin/bash"
 	} else {
-		config.Environment = localShellEnvironment(source, s.Instance)
+		config.Environment = shell.LocalEnvironment(source, s.Instance.String(), home)
 		config.Environment = s.registry.withImportsLocked(config.Environment)
 	}
 	return config
@@ -103,29 +108,6 @@ func (s *daemonTasks) withImportsLocked(source []string) []string {
 	return append(env, additions...)
 }
 
-func hostedShellEnvironment(source []string, instance, executable, sudoDir string) []string {
-	env := make([]string, 0, len(source)+2)
-	for _, item := range source {
-		key, _, _ := strings.Cut(item, "=")
-		if key != "SSHO" && key != "SSHORE" && (runtime.GOOS != "windows" ||
-			!strings.EqualFold(key, "SSHO") && !strings.EqualFold(key, "SSHORE")) {
-			env = append(env, item)
-		}
-	}
-	env = append(env, "SSHO="+instance)
-	if executable != "" {
-		path := filepath.Dir(executable)
-		if sudoDir != "" {
-			path += string(os.PathListSeparator) + sudoDir
-		}
-		if inherited := shell.EnvValue(source, "PATH"); inherited != "" {
-			path += string(os.PathListSeparator) + inherited
-		}
-		env = append(env, "PATH="+path)
-	}
-	return env
-}
-
 // Sudo can replace PATH before resolving its command. Only the local
 // listener query needs the deployment path passed directly to system sudo.
 func prepareHostedSudo(executable string) (string, error) {
@@ -167,20 +149,4 @@ exec ` + sudo + ` "$@"
 	}
 	defer os.Remove(staged)
 	return dir, os.Rename(staged, path)
-}
-
-func localShellEnvironment(source []string, id TaskID) []string {
-	env := make([]string, 0, len(source)+1)
-	for _, item := range source {
-		key, _, _ := strings.Cut(item, "=")
-		if runtime.GOOS == "windows" {
-			key = strings.ToUpper(key)
-		}
-		switch key {
-		case "SSHO", "SSHORE", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "TERM":
-			continue
-		}
-		env = append(env, item)
-	}
-	return append(env, "SSHO="+id.String())
 }

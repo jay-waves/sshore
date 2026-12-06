@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
+	sftpbind "github.com/jay-waves/sshore/files/sftp"
 	"github.com/jay-waves/sshore/internal/files"
-	"github.com/jay-waves/sshore/internal/files/mountfs"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
@@ -156,7 +156,7 @@ func mountTestRemotePath(local string) string {
 	return remote
 }
 
-func mountAgentTestClient(t *testing.T, remote string, markers bool, approval *mountfs.Approval) (*sftp.Client, *mountTestRequests) {
+func mountAgentTestClient(t *testing.T, remote string, markers bool, approval *sftpbind.Approval) (*sftp.Client, *mountTestRequests) {
 	t.Helper()
 	local, peer := net.Pipe()
 	t.Cleanup(func() { _ = local.Close(); _ = peer.Close() })
@@ -165,8 +165,8 @@ func mountAgentTestClient(t *testing.T, remote string, markers bool, approval *m
 	_ = peer.SetDeadline(deadline)
 
 	const version = "1.0.0"
-	go func() { _ = mountfs.Serve(peer, version, "fixture", remote, approval, nil) }()
-	data, _, err := mountfs.OpenData(local, version, approval, nil, false)
+	go func() { _ = sftpbind.Serve(peer, version, "fixture", remote, approval, nil) }()
+	data, _, err := sftpbind.OpenData(local, version, approval, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func openMountTestSFTP(t *testing.T, data io.ReadWriteCloser, deadline time.Time
 	var client *sftp.Client
 	var err error
 	if markers {
-		client, err = mountfs.OpenClient(ctx, counts, 5*time.Second)
+		client, err = sftpbind.OpenClient(ctx, counts, 5*time.Second)
 	} else {
 		wire := files.NewSFTPWire(counts, false)
 		client, err = sftp.NewClientPipe(ctx, wire, wire, sftp.WithMaxDataLength(files.SFTPDataLength))

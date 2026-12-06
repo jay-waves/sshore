@@ -34,6 +34,18 @@ func (t selectedTask) instance() TaskID {
 	return 0
 }
 
+func (s shellView) localCandidate() selectedTask {
+	return selectedTask{
+		Kind: "shell", Name: s.Name, Ref: TaskRef{Host: localInventoryHost, ID: s.Instance},
+		Hosted: s.Hosted,
+	}
+}
+
+func (r resourceView) localCandidate() selectedTask {
+	kind, name := r.kindAndName()
+	return selectedTask{Kind: kind, Name: name, Ref: TaskRef{Host: localInventoryHost, ID: r.UID}}
+}
+
 // IDs take precedence over aliases, including aliases that look like short hex
 // prefixes. A live registration takes precedence over saved routes to that UID.
 func matchTask(ref string, candidates []selectedTask) (selectedTask, error) {
@@ -50,11 +62,9 @@ func matchTask(ref string, candidates []selectedTask) (selectedTask, error) {
 			if idMatch.Ref.ID != 0 && idMatch.Ref != target.Ref {
 				return selectedTask{}, usage("task ID %s matches multiple accounts", ref)
 			}
-			if idMatch.Ref == target.Ref && idMatch.Connection != nil && target.Connection != nil {
-				if saved, route := idMatch.Connection, target.Connection; saved != nil {
-					ambiguousRoute = ambiguousRoute || saved.Host != route.Host ||
-						saved.Directory != route.Directory || !slices.Equal(saved.SSH, route.SSH)
-				}
+			if saved, route := idMatch.Connection, target.Connection; idMatch.Ref == target.Ref && saved != nil && route != nil {
+				ambiguousRoute = ambiguousRoute || saved.Host != route.Host ||
+					saved.Directory != route.Directory || !slices.Equal(saved.SSH, route.SSH)
 				continue
 			}
 			idMatch = target
@@ -112,16 +122,16 @@ func (q taskQuery) selectLive(inv inventory) ([]selectedTask, error) {
 		if shell.State == taskExited {
 			continue
 		}
-		row := selectedTask{Kind: "shell", Name: shell.Name, Ref: TaskRef{Host: localInventoryHost, ID: shell.Instance},
-			Hosted: shell.Hosted, PID: shell.PID, detachedAt: shell.DetachedAt,
-			attachable: shell.State == taskDetached && !shell.Stopping &&
-				(shell.Owner == 0 || shell.Owner == q.Parent)}
+		row := shell.localCandidate()
+		row.PID, row.detachedAt = shell.PID, shell.DetachedAt
+		row.attachable = shell.State == taskDetached && !shell.Stopping &&
+			(shell.Owner == 0 || shell.Owner == q.Parent)
 		rows = append(rows, row)
 	}
 	for _, resource := range inv.Resources {
-		kind, name := resource.kindAndName()
-		if q.Kind == "" || q.Kind == kind {
-			rows = append(rows, selectedTask{Kind: kind, Name: name, Ref: TaskRef{Host: localInventoryHost, ID: resource.UID}})
+		row := resource.localCandidate()
+		if q.Kind == "" || q.Kind == row.Kind {
+			rows = append(rows, row)
 		}
 	}
 
@@ -200,10 +210,10 @@ func selectCLITask(parsed cliArguments) (selectedTask, error) {
 	}
 	if target.Ref.ID == 0 {
 		if byID && attach {
-			return selectedTask{}, usage("unknown shell ID %s; refresh with ssho list", ref)
+			return selectedTask{}, usage("unknown shell ID %s; refresh with ssho pslist", ref)
 		}
 		if byID {
-			return selectedTask{}, usage("unknown task %s; refresh with ssho list", ref)
+			return selectedTask{}, usage("unknown task %s; refresh with ssho pslist", ref)
 		}
 		if !attach {
 			return selectedTask{}, usage("unknown task %s; use kill HOST --all for a remote account", cleanText(ref))
@@ -226,19 +236,17 @@ func publishedCandidates(id string, attach, hostedOnly bool) ([]selectedTask, er
 		if taskHiddenFromInventory(s.State) || hostedOnly && !s.Hosted {
 			continue
 		}
-		t := selectedTask{Kind: "shell", Name: s.Name, Ref: TaskRef{Host: localInventoryHost, ID: s.Instance}, Hosted: s.Hosted}
-		candidates = append(candidates, t)
+		candidates = append(candidates, s.localCandidate())
 	}
 	if !attach {
 		for _, r := range inv.Resources {
-			kind, name := r.kindAndName()
-			candidates = append(candidates, selectedTask{Kind: kind, Name: name, Ref: TaskRef{Host: localInventoryHost, ID: r.UID}})
+			candidates = append(candidates, r.localCandidate())
 		}
 	}
 	if hostedOnly {
 		return candidates, nil
 	}
-	observed, err := accountParticipation(root)
+	observed, err := accountObservedShells(root)
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +256,7 @@ func publishedCandidates(id string, attach, hostedOnly bool) ([]selectedTask, er
 	}
 	var advisory []selectedTask
 	for _, s := range observed {
-		ref := TaskRef{Host: observedTaskHost(shellView{Host: s.Host, HostInfo: s.HostInfo}).identity(), ID: s.Instance}
+		ref := TaskRef{Host: observedTaskHost(s.view()).identity(), ID: s.Instance}
 		if known[ref] {
 			continue
 		}

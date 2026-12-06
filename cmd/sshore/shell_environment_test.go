@@ -1,26 +1,49 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
-	"strings"
 	"testing"
 )
 
-func TestManagedShellReplacesInheritedSessionID(t *testing.T) {
-	uid := strings.Repeat("a", 8)
-	env := []string{
-		"SSHO=" + strings.Repeat("b", 8), "SSHORE=" + strings.Repeat("c", 8), "KEEP=value",
+func TestDaemonChildEnvironmentReplacesInheritedHome(t *testing.T) {
+	got := daemonChildEnvironment([]string{
+		"SSHO_HOME=stale", "SSHO_STATE_DIR=legacy", "KEEP=value",
+	}, "/home/user/.ssho")
+	want := []string{"KEEP=value", "SSHO_HOME=/home/user/.ssho"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("daemon child environment = %q, want %q", got, want)
 	}
-	for _, got := range [][]string{
-		localShellEnvironment(env, taskNumber(uid)),
-		hostedShellEnvironment(env, uid, "", ""),
-	} {
-		if !slices.Equal(got, []string{"KEEP=value", "SSHO=" + uid}) {
-			t.Fatalf("managed environment = %q", got)
-		}
+}
+
+func TestConfiguredStateRootUsesApplicationHome(t *testing.T) {
+	t.Setenv("SSHO_HOME", filepath.Join(t.TempDir(), "ssho"))
+	root, err := configuredStateRoot(daemonRecord{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Setenv("SSHO", uid)
-	if got := shellIDFromEnvironment(); got != taskNumber(uid) {
-		t.Fatalf("shell identity = %q", got)
+	want := filepath.Join(os.Getenv("SSHO_HOME"), "state")
+	if root != want {
+		t.Fatalf("state root = %q, want %q", root, want)
+	}
+}
+
+func TestConfiguredStateRootDefaultsUnderUserHome(t *testing.T) {
+	home := t.TempDir()
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+	} else {
+		t.Setenv("HOME", home)
+	}
+	t.Setenv("SSHO_HOME", "")
+	root, err := configuredStateRoot(daemonRecord{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(home, ".ssho", "state")
+	if root != want {
+		t.Fatalf("default state root = %q, want %q", root, want)
 	}
 }

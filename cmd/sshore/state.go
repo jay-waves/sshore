@@ -88,21 +88,25 @@ func accountState(wait time.Duration) (string, daemonRecord, error) {
 	return root, record, err
 }
 
-func configuredStateRoot(record daemonRecord) (string, error) {
-	root := os.Getenv("SSHO_STATE_DIR")
-	explicit := root != ""
-	if !explicit {
-		var err error
-		root, err = os.UserConfigDir()
+func sshoHomePath() (string, error) {
+	root := os.Getenv("SSHO_HOME")
+	if root == "" {
+		home, err := os.UserHomeDir()
 		if err != nil {
 			return "", err
 		}
-		root = filepath.Join(root, "ssho")
+		root = filepath.Join(home, ".ssho")
 	}
-	root, err := filepath.Abs(root)
+	return filepath.Abs(root)
+}
+
+func configuredStateRoot(record daemonRecord) (string, error) {
+	home, err := sshoHomePath()
 	if err != nil {
 		return "", err
 	}
+	root := filepath.Join(home, "state")
+	explicit := os.Getenv("SSHO_HOME") != ""
 	if record.Name == "" {
 		return root, nil
 	}
@@ -119,7 +123,7 @@ func configuredStateRoot(record daemonRecord) (string, error) {
 		same = aErr == nil && bErr == nil && os.SameFile(a, b)
 	}
 	if !same {
-		return "", fmt.Errorf("account daemon uses %s; SSHO_STATE_DIR cannot select another root while it is running", record.Directory)
+		return "", fmt.Errorf("account daemon uses %s; SSHO_HOME cannot select another root while it is running", record.Directory)
 	}
 	return record.Directory, nil
 }
