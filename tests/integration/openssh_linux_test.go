@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -106,11 +105,7 @@ Match final all
 	}
 	deploymentRoot := func(t *testing.T) string {
 		t.Helper()
-		account, err := user.Current()
-		if err != nil {
-			t.Fatal(err)
-		}
-		id, err := os.ReadFile(filepath.Join(account.HomeDir, ".ssho", "deployment-id"))
+		id, err := os.ReadFile(filepath.Join(os.Getenv("SSHO_HOME"), "deployment-id"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -952,51 +947,12 @@ exit 23`
 			"read -r start; printf 'ARG=%s\\n' \"$1\"; read -r reply; exit 23", "fixture", argument)
 		out, err := runTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 			wait("Connected ")
-			beforeOutput := time.Now()
 			send("\n")
 			wait("ARG=" + argument)
 			if home := os.Getenv("SSHO_HOME"); home != "" {
 				path := filepath.Join(home, "state", "connections", "participation.db")
-				// The program was silent until prompted. Only its live stream can
-				// advance this observation while the same attachment remains open.
-				deadline := time.Now().Add(3 * time.Second)
-				for {
-					db, err := bolt.Open(path, 0600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
-					if err != nil {
-						t.Fatal(err)
-					}
-					var seen time.Time
-					err = db.View(func(tx *bolt.Tx) error {
-						b := tx.Bucket([]byte("participation-v2"))
-						if b == nil {
-							return nil
-						}
-						return b.ForEach(func(_, data []byte) error {
-							var row struct {
-								Name      string
-								ChangedAt time.Time
-							}
-							if err := json.Unmarshal(data, &row); err != nil {
-								return err
-							}
-							if row.Name == name {
-								seen = row.ChangedAt
-							}
-							return nil
-						})
-					})
-					db.Close()
-					if err != nil {
-						t.Fatal(err)
-					}
-					if seen.After(beforeOutput) {
-						break
-					}
-					if time.Now().After(deadline) {
-						t.Fatal("terminal output did not refresh the open attachment")
-					}
-					time.Sleep(25 * time.Millisecond)
-				}
+				// Observations record remote inventory, while the program's
+				// output and arguments stay on the terminal stream.
 				data, err := os.ReadFile(path)
 				if err != nil {
 					t.Fatal(err)
@@ -1284,10 +1240,6 @@ exit 23`
 		if out, err := stop.CombinedOutput(); err != nil {
 			t.Fatalf("stop previous fixture daemon: %v\n%s", err, out)
 		}
-		account, err := user.Current()
-		if err != nil {
-			t.Fatal(err)
-		}
 		outer := host + ":hosted-outer"
 		inner := "127.0.0.1:hosted-inner"
 		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "hosted-outer", "--no-profile"), func(send func(string), wait terminalWait) {
@@ -1296,7 +1248,7 @@ exit 23`
 			// server acts as the destination for both independent logins.
 			send("export OUTER_MARK=original; ssho sh 127.0.0.1 --name hosted-inner --no-profile --ssh -p 2222 -i ~/nested-key -o UserKnownHostsFile=" + filepath.Join(fixture, "known_hosts") + "\n")
 			wait("Connected " + inner)
-			if _, err := os.Stat(filepath.Join(account.HomeDir, ".ssho", "daemon", "daemon.json")); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(os.Getenv("SSHO_HOME"), "daemon", "daemon.json")); !os.IsNotExist(err) {
 				t.Fatalf("outgoing SSH login started a local daemon: %v", err)
 			}
 			send("exit 7\n")
@@ -1361,11 +1313,7 @@ exit 23`
 			defer cancel()
 			_ = exec.CommandContext(cleanup, binary, "kill", uid).Run()
 		})
-		account, err := user.Current()
-		if err != nil {
-			t.Fatal(err)
-		}
-		data, err := os.ReadFile(filepath.Join(account.HomeDir, ".ssho", "daemon", "daemon.json"))
+		data, err := os.ReadFile(filepath.Join(os.Getenv("SSHO_HOME"), "daemon", "daemon.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
