@@ -270,7 +270,7 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 	}()
 	var destination sshio.Destination
 	ready := func(info sftp.MountInfo) error {
-		s.record.Remote, s.record.Mountpoint = info.Root, info.Mountpoint
+		s.record.Remote, s.record.Mountpoint = info.Root, mountPath(info.Mountpoint)
 		s.record.RemoteHome = info.HomeDirectory
 		s.record.WindowsPaths = info.WindowsPaths
 		return publish(resourceStartup{resourceRecord: s.record, Mount: &mountStartup{

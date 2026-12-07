@@ -730,7 +730,7 @@ Stop the local account daemon
 			help: `Usage: ssho mount HOST[:REMOTE-PATH] [SSH options]
        ssho mount ::
 
-Mirror a host filesystem under ~/mnt/<hostname> on Windows or Linux.
+Mirror a host filesystem on an assigned Windows drive or under ~/mnt/<hostname> on Unix.
 Windows remote drive C: appears as c in the mirror.
 REMOTE-PATH defaults to HOST's filesystem root. Use HOST:~ for its home directory.
 From an attached remote shell, mount :: requests approval to export this client's

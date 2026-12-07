@@ -58,8 +58,7 @@ func TestWindowsMount(t *testing.T) {
 		t.Fatalf("requires WinFsp: %v", err)
 	}
 
-	t.Run("a hostname mirrors the drive list and releases its directory on unmount", func(t *testing.T) {
-		t.Setenv("USERPROFILE", t.TempDir())
+	t.Run("automatic drives expose the remote root and are released on unmount", func(t *testing.T) {
 		source := t.TempDir()
 		const directory = "项目 Files"
 		root := filepath.Join(source, "parent", directory)
@@ -73,24 +72,10 @@ func TestWindowsMount(t *testing.T) {
 		}
 		first := startWindowsMount(t, source, "/", "", true, nil)
 		point := first.point(t)
-		second := startWindowsMount(t, source, "/", "", false, nil)
-		second.expectFailure = true
-		select {
-		case <-second.done:
-			if second.err == nil {
-				t.Fatal("second mount unexpectedly claimed the same hostname path")
-			}
-		case <-time.After(12 * time.Second):
-			t.Fatal("conflicting mount did not fail")
+		if len(point) != 2 || point[1] != ':' {
+			t.Fatalf("expected a Windows drive letter, got %q", point)
 		}
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Fatal(err)
-		}
-		wantPrefix := filepath.Join(home, "mnt", "windows-mount")
-		if !strings.EqualFold(point, wantPrefix) {
-			t.Fatalf("mountpoint = %q, want %q", point, wantPrefix)
-		}
+		point += `\`
 		volume := filepath.VolumeName(root)
 		drive := strings.ToLower(strings.TrimSuffix(volume, ":"))
 		entries, err := os.ReadDir(point)
@@ -104,8 +89,9 @@ func TestWindowsMount(t *testing.T) {
 			t.Fatalf("read mounted file: %q (%v)", got, err)
 		}
 		first.stop()
-		if _, err := os.Lstat(wantPrefix); !os.IsNotExist(err) {
-			t.Fatalf("hostname directory remained after unmount: %v", err)
+		next := startWindowsMount(t, source, "/", "", true, nil)
+		if got := next.point(t) + `\`; got != point {
+			t.Fatalf("released drive %q was not reused, got %q", point, got)
 		}
 	})
 

@@ -94,10 +94,11 @@ Start with these scenarios when reviewing a design change:
   detach, reattach, exit, and
   kill through Windows OpenSSH under a separate account.
   A native client also checks shell creation, detach, attach and shutdown.
-- The Windows job uses bundled WinFsp and exercises automatic and explicit directory mounts. To repeat this on a
+- The Windows job uses bundled WinFsp and exercises automatic drive mounts and
+  explicit directory mounts. To repeat this on a
   Windows machine with WinFsp installed, run
   `go run ./scripts go test -tags integration -run '^TestWindowsMount$' ./tests/integration`
-  to check native directory mounts against a local SFTP fixture.
+  to check native mounts against a local SFTP fixture.
 
 The [CI workflow](../.github/workflows/ci.yml) builds artifacts before its Linux
 and Windows test jobs consume them.

@@ -2,10 +2,12 @@
 
 ## Import paths and startup
 
-- `ssho mount HOST[:REMOTE-PATH]` mirrors a remote directory below `~/mnt/<hostname>`.
+- `ssho mount HOST[:REMOTE-PATH]` mirrors a remote directory below `~/mnt/<hostname>`
+  on Unix. Windows assigns one free drive letter per mounted hostname.
 - The namespace uses the SSH-reported hostname, not the SSH config alias. For example,
   remote `/srv/app` appears at `~/mnt/<hostname>/srv/app`; Windows `C:/ProgramData`
-  appears at `~/mnt/<hostname>/c/ProgramData`.
+  appears at `~/mnt/<hostname>/c/ProgramData`. A Windows client mounting the
+  whole host sees the same directories under its assigned drive, such as `Z:\c\ProgramData`.
 - The SSH-reported hostname names the namespace. A broader root stops existing child
   mounts; a child root is refused while its parent is mounted. A hostname collision fails.
 - From an attached remote shell, `ssho mount ::` requests approval to export the
@@ -30,13 +32,14 @@
 
 ## Mirror a host filesystem into local shells
 
-`ssho mount HOST` mirrors the remote filesystem root at `~/mnt/<hostname>` on Windows
-and Linux. Later local managed
+`ssho mount HOST` mirrors the remote filesystem root at `~/mnt/<hostname>` on Unix
+or at the assigned drive root on Windows. Later local managed
 shells receive `HOST` for the mirror root and `HOST_HOME` for the remote account's home.
 The mount stays active until stopped with `ssho kill`.
 
 `REMOTE-PATH` defaults to `/`. For example, `ssho mount pi:/srv/app` appears at
-`~/mnt/<hostname>/srv/app`; `ssho mount pi:~` mounts only the remote account's home.
+`~/mnt/<hostname>/srv/app` on Unix and at the assigned drive root on Windows.
+`ssho mount pi:~` mounts only the remote account's home.
 Remote access follows that SSH account's ordinary filesystem permissions.
 
 ## Start a shell or run a command from a mounted directory

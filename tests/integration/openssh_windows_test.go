@@ -271,12 +271,6 @@ func TestWindowsOpenSSH(t *testing.T) {
 	})
 	t.Run("imported root mirrors Windows drives and starts in the remote home", func(t *testing.T) {
 		ctx, command := windowsClient(t)
-		hostArgs := append([]string{"sh", host, "--ssh"}, sshOptions...)
-		hostArgs = append(hostArgs, "--", "hostname")
-		remoteHostname := strings.TrimSpace(string(windowsRun(t, command(hostArgs...))))
-		if remoteHostname == "" {
-			t.Fatal("remote host did not report a hostname")
-		}
 		args := append([]string{"mount", host, "--ssh"}, sshOptions...)
 		out := string(windowsRun(t, command(args...)))
 		_, details, _ := strings.Cut(out, "Started mount/")
@@ -287,12 +281,8 @@ func TestWindowsOpenSSH(t *testing.T) {
 		defer windowsRun(t, command("kill", name))
 		_, point, _ := strings.Cut(details, " -> ")
 		mountpoint, _, _ := strings.Cut(point, " · ")
-		if mountpoint == "" {
-			t.Fatalf("missing imported root path: %s", out)
-		}
-		wantSuffix := filepath.Join("mnt", remoteHostname)
-		if !strings.HasSuffix(strings.ToLower(filepath.Clean(mountpoint)), strings.ToLower(wantSuffix)) {
-			t.Fatalf("expected hostname root mirror ending in %q, got %q", wantSuffix, mountpoint)
+		if len(mountpoint) != 3 || mountpoint[1:] != `:\` {
+			t.Fatalf("expected a Windows drive root, got %q", mountpoint)
 		}
 		entries, err := os.ReadDir(mountpoint)
 		if err != nil {
