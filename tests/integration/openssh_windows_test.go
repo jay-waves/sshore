@@ -179,11 +179,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Fatal(err)
-		}
-		id, err := os.ReadFile(filepath.Join(home, ".ssho", "deployment-id"))
+		id, err := os.ReadFile(filepath.Join(os.Getenv("SSHO_HOME"), "deployment-id"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -467,11 +463,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 			send("\x02d")
 			wait("Detached from " + host + ":" + name)
 		})
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Fatal(err)
-		}
-		id, err := os.ReadFile(filepath.Join(home, ".ssho", "deployment-id"))
+		id, err := os.ReadFile(filepath.Join(os.Getenv("SSHO_HOME"), "deployment-id"))
 		if err != nil {
 			t.Fatal(err)
 		}

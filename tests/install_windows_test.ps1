@@ -142,7 +142,9 @@ func main() {
     $null = New-TestRelease '0.12.7' 'amd64'
     Assert-Fails { Install-Ssho -Version '0.12.7' } 'Binary version does not match'
     Assert-True ((Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $target).Hash -eq $installedHash) 'Existing binary changed on failure'
-    Assert-True (@(Get-ChildItem -LiteralPath $installDirectory -Force).Count -eq 1) 'Installer left staging files'
+    $installedFiles = @(Get-ChildItem -LiteralPath $installDirectory -Force | ForEach-Object { $_.Name } | Sort-Object)
+    $expectedFiles = @('ssho.exe', 'WinDivert.dll', 'WinDivert64.sys', 'WinDivert-LICENSE.txt', 'WinDivert-README.txt') | Sort-Object
+    Assert-True (($installedFiles -join ',') -ceq ($expectedFiles -join ',')) 'Unexpected installed files'
     Write-Host 'PASS: failed verification preserves the existing executable'
 
     if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {

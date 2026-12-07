@@ -263,7 +263,7 @@ function Install-Ssho([string]$Version = '', [string]$Path = '') {
             $runtimeStage = Join-Path $directory ('.runtime-' + [Guid]::NewGuid().ToString('N') + '.tmp')
             [IO.File]::Copy($runtime.Path, $runtimeStage)
             if (Test-Path -LiteralPath $runtimeTarget) {
-                [IO.File]::Replace($runtimeStage, $runtimeTarget, $null)
+                [IO.File]::Replace($runtimeStage, $runtimeTarget, [System.Management.Automation.Language.NullString]::Value)
             } else {
                 [IO.File]::Move($runtimeStage, $runtimeTarget)
             }
