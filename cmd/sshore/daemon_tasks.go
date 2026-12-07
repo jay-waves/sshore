@@ -8,10 +8,12 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
+	"github.com/jay-waves/sshore/internal/mnt"
 	"github.com/jay-waves/sshore/internal/tmux"
 	"github.com/jay-waves/sshore/internal/tun"
 )
@@ -26,6 +28,7 @@ var errDaemonDraining = errors.New("daemon is shutting down")
 
 type daemonTasks struct {
 	network     tun.Network
+	hostMountMu sync.Mutex
 	tunWorkerMu sync.Mutex
 	tunWorker   *elevatedTunWorker
 	inventoryMu sync.Mutex
@@ -185,6 +188,86 @@ func (s *daemonTasks) resourceTasks() []*daemonResourceTask {
 	return result
 }
 
+type hostMountRequest struct {
+	ID                      TaskID
+	Hostname, Address, Root string
+	WindowsPaths            bool
+}
+
+func (s *daemonTasks) prepareHostMount(id TaskID, hostname, address, root string, windowsPaths bool) error {
+	s.hostMountMu.Lock()
+	defer s.hostMountMu.Unlock()
+
+	var descendants []*daemonResourceTask
+	var current *daemonResourceTask
+	for _, task := range s.resourceTasks() {
+		task.mu.Lock()
+		record := task.record
+		task.mu.Unlock()
+		if record.UID == id {
+			current = task
+			continue
+		}
+		if record.Kind != "mount" || !strings.EqualFold(record.PeerHostname, hostname) {
+			continue
+		}
+		if record.HostIP != "" && address != "" && record.HostIP != address {
+			return fmt.Errorf("hostname %s is already used by another remote host", hostname)
+		}
+		if record.WindowsPaths != windowsPaths {
+			return fmt.Errorf("hostname %s reported inconsistent path types", hostname)
+		}
+		switch {
+		case mnt.RootContains(record.Remote, root, windowsPaths):
+			return fmt.Errorf("host %s already has a broader mount at %s", hostname, record.Remote)
+		case mnt.RootContains(root, record.Remote, windowsPaths):
+			descendants = append(descendants, task)
+		default:
+			return fmt.Errorf("host name %s is already in use by another mount", hostname)
+		}
+	}
+	if current == nil {
+		return fmt.Errorf("mount task %s no longer exists", id)
+	}
+	s.mu.Lock()
+	if s.entries[id] != current {
+		s.mu.Unlock()
+		return fmt.Errorf("mount task %s no longer exists", id)
+	}
+	current.mu.Lock()
+	current.record.PeerHostname = hostname
+	current.record.HostIP = address
+	current.record.Remote = root
+	current.record.WindowsPaths = windowsPaths
+	current.mu.Unlock()
+	s.mu.Unlock()
+	for _, task := range descendants {
+		task.mu.Lock()
+		remote := task.record.Remote
+		task.mu.Unlock()
+		if _, err := task.stopSession(); err != nil {
+			return fmt.Errorf("cannot replace nested mount %s: %w", remote, err)
+		}
+	}
+	return nil
+}
+
+func (s *daemonTasks) servePrepareHostMount(w http.ResponseWriter, r *http.Request) {
+	var request hostMountRequest
+	if !readDaemonBody(w, r, &request) {
+		return
+	}
+	if request.ID == 0 || request.Hostname == "" || !validOperationPath(request.Root) {
+		_ = json.MarshalWrite(w, resourceReply{Error: "invalid host mount identity"})
+		return
+	}
+	if err := s.prepareHostMount(request.ID, request.Hostname, request.Address, request.Root, request.WindowsPaths); err != nil {
+		_ = json.MarshalWrite(w, resourceReply{Error: err.Error()})
+		return
+	}
+	_ = json.MarshalWrite(w, resourceReply{})
+}
+
 func (s *daemonTasks) Busy() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -228,7 +311,7 @@ type resourceReply struct {
 // Mounts and tunnels share the account task table and bounded stop operation.
 type daemonResourceTask struct {
 	mu      sync.Mutex
-	record  resourceRecord // Only Detail, Remote and Mountpoint change after registration.
+	record  resourceRecord // Host identity is reserved before mount readiness.
 	mount   *registeredMount
 	done    chan struct{}
 	stopMu  sync.Mutex

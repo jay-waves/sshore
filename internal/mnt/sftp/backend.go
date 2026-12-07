@@ -31,6 +31,7 @@ type backendFS struct {
 	live          *liveMount
 	client        *sftp.Client
 	root          string
+	mountName     string
 	readOnly      bool
 	cache         ftpMetadataCache
 	metrics       *ftpCallbackMetrics

@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/mnt"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 	"github.com/pkg/sftp/v2/encoding/ssh/filexfer/openssh"
 )
@@ -315,7 +315,7 @@ func (c *ftpMetadataCache) seedDirectoryLocked(listing ftpCacheValue) bool {
 			continue
 		}
 		mode := entry.Attrs.GetPermissions()
-		if (!mode.IsRegular() && !mode.IsDir()) || files.ValidateName(entry.Filename) != nil {
+		if (!mode.IsRegular() && !mode.IsDir()) || mnt.ValidateName(entry.Filename) != nil {
 			continue
 		}
 		child := path.Join(name, entry.Filename)

@@ -1,5 +1,5 @@
-// Package files defines the path rules and SFTP limits used by mounts.
-package files
+// Package mnt defines path rules and SFTP transport settings for mounts.
+package mnt
 
 import (
 	"fmt"

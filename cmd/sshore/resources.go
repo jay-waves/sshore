@@ -23,6 +23,7 @@ type resourceRecord struct {
 	Kind, Detail, Name, Host, Remote, Mountpoint string
 	HostIP                                       string `json:"host_ip,omitempty"`
 	PeerHostname                                 string `json:",omitempty"`
+	WindowsPaths                                 bool   `json:"windows_paths,omitempty"`
 	ReadOnly                                     bool
 	ImportHome                                   bool   `json:",omitempty"`
 	Direction                                    string `json:",omitempty"`

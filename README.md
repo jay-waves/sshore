@@ -91,22 +91,20 @@ ssho sh user@pi       # Connect as a specific user
 
 Host aliases come from `ssh_config` (`~/.ssh/config` by default)
 
-## Mount a remote home or open a tunnel
+## Mount a remote directory or open a network tunnel
 
 ```sh
-ssho mount pi       # Mount the remote home
-ssho tunnel pi      # Capture the SSH peer IP; later shells get PI_IP
-ssho tunnel pi:udp  # Tunnel UDP instead of TCP
+ssho mount pi                 # Mirror remote home below ~/mnt/<reported-hostname>/
+ssho mount pi:/srv/app        # Appears below ~/mnt/<reported-hostname>/srv/app
+ssho mnt ::                   # From a remote shell, request client-home export
+ssho tunnel pi                # Route TCP traffic to the SSH peer
+ssho tunnel pi:udp            # Route UDP traffic to the SSH peer
 ```
 
-The home is available at `~/.ssho/n/pi/home`. Tunnels support Linux
-and Windows. TCP is the default; `:udp` selects UDP. Linux uses eBPF and Windows
-uses WinDivert to capture selected traffic to the SSH peer IP. Starting a
-tunnel requires network administration permission.
-Use `ssho kill ID` to stop a tunnel. See
-[tunnels](docs/network.md) for details.
-From an attached remote shell, `ssho mount ::` requests approval to mount
-that shell's current directory to the client.
+On Windows, each default mount gets a free drive letter and a stable
+`\\ssho\<remote-hostname>` UNC path. `mnt ::` asks for local approval and exposes the
+client home under `~/mnt/<client-hostname>` on the remote host. `tunnel` supports
+Linux and Windows. TCP is the default; `:udp` selects UDP. See [tunnels](docs/network.md).
 
 Use `ssho pslist` to see running tasks.
 

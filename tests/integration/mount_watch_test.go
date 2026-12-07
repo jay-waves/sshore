@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files"
-	sftpbind "github.com/jay-waves/sshore/internal/files/sftp"
+	"github.com/jay-waves/sshore/internal/mnt"
+	sftpbind "github.com/jay-waves/sshore/internal/mnt/sftp"
 	sftp "github.com/pkg/sftp/v2"
 	"github.com/pkg/sftp/v2/localfs"
 )
@@ -43,7 +43,7 @@ func TestMountDirectoryWatch(t *testing.T) {
 					done <- sftpbind.Serve(peer, "1.0.0", false, "fixture", dir, nil, nil)
 					return
 				}
-				server := sftp.Server{Handler: &localfs.ServerHandler{}, Debug: io.Discard, MaxDataLength: files.SFTPDataLength}
+				server := sftp.Server{Handler: &localfs.ServerHandler{}, Debug: io.Discard, MaxDataLength: mnt.SFTPDataLength}
 				done <- server.Serve(peer)
 			}()
 			defer func() {

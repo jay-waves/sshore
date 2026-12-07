@@ -83,6 +83,7 @@ func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, enc *json
 	task.record.Detail, task.record.Remote, task.record.Mountpoint = ready.Detail, ready.Remote, ready.Mountpoint
 	task.record.PeerHostname = ready.PeerHostname
 	task.record.HostIP = ready.HostIP
+	task.record.WindowsPaths = ready.WindowsPaths
 	record := task.record
 	task.mu.Unlock()
 	s.inventoryChanged(record.UID.String())

@@ -46,6 +46,10 @@ func validateOperations(ops []operation) error {
 		if !validOperationPath(op.Path) {
 			return fmt.Errorf("invalid mount path")
 		}
+	case "mount-reverse":
+		if op.Path != "/" || op.ReadOnly || op.LocalHint != "" || op.Protocol != "" || op.VirtualIP != "" || op.WorkerID != "" {
+			return fmt.Errorf("invalid reverse mount operation")
+		}
 	case "network":
 		if op.Path != "" || op.LocalHint != "" || op.ReadOnly || op.Protocol != "tcp" && op.Protocol != "udp" || op.VirtualIP != tun.ReverseAddress || !validRequestID(op.WorkerID) {
 			return fmt.Errorf("invalid reverse network operation")

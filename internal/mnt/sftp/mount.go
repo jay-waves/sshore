@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/mnt"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
@@ -23,6 +23,7 @@ type Config struct {
 	Approval                    *Approval
 	Remote, Mountpoint, Version string
 	Name                        string
+	MountpointName              func(string, bool) (string, error)
 	ReadOnly, LiveOn            bool
 	BackwardCompatible          bool
 	StartupTimeout, IOTimeout   time.Duration
@@ -69,15 +70,8 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 		return err
 	}
 	automaticMountpoint := o.Mountpoint == ""
-	if automaticMountpoint {
-		point, release, err := defaultMountpoint(o.Name)
-		if err != nil {
-			return err
-		}
-		defer release()
-		o.Mountpoint = point
-	} else {
-		point, err := ResolveMountpoint(o.Mountpoint)
+	if !automaticMountpoint {
+		point, err := mnt.ResolveMountpoint(o.Mountpoint, ValidateMountpoint)
 		if err != nil {
 			return err
 		}
@@ -120,11 +114,30 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 	}
 	defer session.close()
 	backend := session.backend
+	name := o.Name
+	if o.MountpointName != nil {
+		resolved, err := o.MountpointName(session.root, session.windowsPaths)
+		if err != nil {
+			return err
+		}
+		if resolved != "" {
+			name = resolved
+		}
+	}
+	backend.mountName = name
+	if automaticMountpoint {
+		point, release, err := mnt.DefaultMountpoint(name, session.root, session.windowsPaths, ValidateMountpoint)
+		if err != nil {
+			return err
+		}
+		defer release()
+		o.Mountpoint = point
+	}
 	var live *liveMount
 	if o.LiveOn {
 		live = &liveMount{worker: worker, config: o, session: session, sessionContext: ctx, root: session.root, windowsPaths: session.windowsPaths}
 		defer live.close()
-		backend = &backendFS{root: session.root, readOnly: o.ReadOnly, live: live}
+		backend = &backendFS{root: session.root, mountName: backend.mountName, readOnly: o.ReadOnly, live: live}
 	}
 	disconnect := func(reason error) {
 		cancel(reason)
@@ -237,7 +250,7 @@ func openMountSession(ctx context.Context, cancel context.CancelCauseFunc, o Con
 		return nil, fmt.Errorf("mount agent handshake: %w", err)
 	}
 	account = ready.Account
-	ftp := files.NewSFTPWire(data, o.ReportStats != nil)
+	ftp := mnt.NewSFTPWire(data, o.ReportStats != nil)
 	if o.IOTimeout > 0 {
 		sftpWorkers.Go(func() {
 			switch ftp.WaitTimeout(ctx, o.IOTimeout) {
@@ -266,7 +279,7 @@ func openMountSession(ctx context.Context, cancel context.CancelCauseFunc, o Con
 		cancel(fmt.Errorf("SFTP disconnected: %w", err))
 	})
 	backend.client = client
-	remote, err := files.ExpandRemoteHome(o.Remote, ready.HomeDirectory)
+	remote, err := mnt.ExpandRemoteHome(o.Remote, ready.HomeDirectory)
 	if err != nil {
 		return nil, err
 	}

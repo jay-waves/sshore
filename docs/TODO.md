@@ -8,6 +8,9 @@ allocation, session lifetime, or routing, and to conflicts with ssho options.
 Directory synchronization (`pull` / `push`) remains a proposal. Revisit deletion
 opt-in, conflict handling and optional watching before implementing it.
 
+Explore a `pipe` command that exposes command I/O through a path for programs that
+require one. Consider named pipes, streams, or character devices.
+
 Run explicit `bash -c` in the command console on the host and in the directory
 shown by the prompt.
 

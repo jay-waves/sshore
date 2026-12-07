@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net"
 
-	"github.com/jay-waves/sshore/internal/files/sftp"
+	"github.com/jay-waves/sshore/internal/mnt/sftp"
 	"github.com/jay-waves/sshore/internal/tmux"
 )
 

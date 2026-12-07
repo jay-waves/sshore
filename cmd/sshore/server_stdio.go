@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/jay-waves/sshore/internal/files/sftp"
+	"github.com/jay-waves/sshore/internal/mnt/sftp"
 	"github.com/pkg/sftp/v2/localfs"
 )
 

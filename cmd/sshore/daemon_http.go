@@ -218,6 +218,7 @@ func daemonRoutes(record daemonRecord, activity *daemonActivity, stop func()) *h
 	})
 	mux.HandleFunc("POST /resources/for-host", tasks.serveResourcesForHost)
 	mux.HandleFunc("POST "+daemonMountLaunchRoute, tasks.serveMountLaunch)
+	mux.HandleFunc("POST /resources/prepare-host-mount", tasks.servePrepareHostMount)
 	mux.HandleFunc("POST /resources/stop-confirmed", tasks.serveConfirmedResourceStops)
 	mux.HandleFunc("POST /tasks/stop", tasks.serveTaskStop)
 	mux.HandleFunc("POST /tasks/{id}/open", tasks.open)

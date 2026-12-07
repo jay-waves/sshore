@@ -16,7 +16,7 @@ import (
 	"unicode"
 	"unicode/utf16"
 
-	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/mnt"
 	"github.com/winfsp/go-winfsp"
 	"github.com/winfsp/go-winfsp/gofs"
 	"golang.org/x/sys/windows"
@@ -83,16 +83,15 @@ func mountFTP(f *backendFS, p string, automatic bool) (nativeMount, mountPaths, 
 		opts = append(opts, winfsp.Attributes(winfsp.FspFSAttributeReadOnlyVolume))
 	}
 	name, share, number := "", "", 1
-	if isDriveLetter(p) {
-		// Windows can resolve final paths on WinFsp network drives.
-		name = windowsMountShareName(f.root)
+	if automatic {
+		// Register a stable hostname-based UNC alias alongside the drive letter.
+		name = windowsMountShareName(f.mountName)
 		share = `\ssho\` + name
 		opts = append(opts, winfsp.VolumePrefix(share))
 	}
 	pool := &ftpWindowsMetadataPool{backend: f, entries: make(map[string]*ftpWindowsMetadataEntry)}
 	behaviour := gofs.New(&ftpWindowsFS{backend: f, pool: pool}).(ftpWindowsBehaviour)
 	adapter := &ftpWindowsAttributes{ftpWindowsBehaviour: behaviour, backend: f, security: security}
-	var tried uint32
 	for {
 		host, err := winfsp.Mount(adapter, p, opts...)
 		if err == nil {
@@ -103,22 +102,21 @@ func mountFTP(f *backendFS, p string, automatic bool) (nativeMount, mountPaths, 
 			return &ftpWindowsMount{fs: host, done: make(chan struct{}), cleanup: pool.close}, location, nil
 		}
 		if errors.Is(err, winfsp.ErrVolumePrefixInUse) {
+			if automatic {
+				pool.close()
+				return nil, mountPaths{}, fmt.Errorf("host share %s is already mounted", share)
+			}
 			number++
 			share = `\ssho\` + name + "-" + strconv.Itoa(number)
 			opts[len(opts)-1] = winfsp.VolumePrefix(share)
 			continue
 		}
-		if !automatic || !errors.Is(err, windows.STATUS_OBJECT_NAME_COLLISION) {
+		if !errors.Is(err, windows.STATUS_OBJECT_NAME_COLLISION) || !automatic {
 			pool.close()
 			return nil, mountPaths{}, fmt.Errorf("WinFsp mount failed: %w", err)
 		}
-		// Another mount won this drive while this worker was connecting.
-		tried |= driveBit(p)
-		p, err = availableDrive(tried)
-		if err != nil {
-			pool.close()
-			return nil, mountPaths{}, err
-		}
+		pool.close()
+		return nil, mountPaths{}, fmt.Errorf("WinFsp mountpoint %s is already in use: %w", p, err)
 	}
 }
 
@@ -157,7 +155,7 @@ func ftpWindowsPath(p string) (string, error) {
 		if part == "" {
 			continue
 		}
-		if e := files.ValidateName(part); e != nil {
+		if e := mnt.ValidateName(part); e != nil {
 			return "", windows.ERROR_INVALID_NAME
 		}
 	}
@@ -249,7 +247,7 @@ func (f *ftpWindowsFile) Readdir(n int) ([]os.FileInfo, error) {
 		return nil, ftpWindowsError(e)
 	}
 	for _, i := range list {
-		if e := files.ValidateName(i.Name()); e != nil {
+		if e := mnt.ValidateName(i.Name()); e != nil {
 			return nil, windows.ERROR_INVALID_NAME
 		}
 	}

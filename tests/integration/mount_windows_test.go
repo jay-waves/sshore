@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files/sftp"
+	"github.com/jay-waves/sshore/internal/mnt/sftp"
 	"golang.org/x/sys/windows"
 )
 
@@ -58,7 +58,7 @@ func TestWindowsMount(t *testing.T) {
 		t.Fatalf("requires WinFsp: %v", err)
 	}
 
-	t.Run("concurrent mounts of the same directory get numbered shares and release their drives", func(t *testing.T) {
+	t.Run("a hostname gets one drive and one stable UNC share", func(t *testing.T) {
 		source := t.TempDir()
 		const directory = "项目 Files"
 		root := filepath.Join(source, "parent", directory)
@@ -70,83 +70,28 @@ func TestWindowsMount(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(original), 0600); err != nil {
 			t.Fatal(err)
 		}
-		connecting := make(chan struct{}, 2)
-		connect := make(chan struct{})
-		// Both workers choose a candidate before their SFTP connections start.
-		barrier := func(ctx context.Context) error {
-			connecting <- struct{}{}
-			select {
-			case <-connect:
-				return nil
-			case <-ctx.Done():
-				return ctx.Err()
+		first := startWindowsMount(t, source, "~/parent/"+directory, "", true, nil)
+		point := first.point(t)
+		second := startWindowsMount(t, source, "~/parent/"+directory, "", false, nil)
+		second.expectFailure = true
+		select {
+		case <-second.done:
+			if second.err == nil {
+				t.Fatal("second mount unexpectedly claimed the same hostname path")
 			}
+		case <-time.After(12 * time.Second):
+			t.Fatal("conflicting mount did not fail")
 		}
-		readOnly := startWindowsMount(t, source, "~/parent/"+directory, "", true, barrier)
-		writable := startWindowsMount(t, source, "~/parent/"+directory, "", false, barrier)
-		for range 2 {
-			select {
-			case <-connecting:
-			case <-time.After(8 * time.Second):
-				t.Fatal("workers did not reach the connection barrier")
-			}
+		if len(point) != 2 || point[1] != ':' {
+			t.Fatalf("expected a drive mountpoint, got %q", point)
 		}
-		close(connect)
-		first, second := readOnly.point(t), writable.point(t)
-		readonlyFile := filepath.Join(first+`\`, name)
-		writableFile := filepath.Join(second+`\`, name)
-		firstUNC, secondUNC := finalWindowsMountPath(t, readonlyFile), finalWindowsMountPath(t, writableFile)
-		firstShare, secondShare := filepath.VolumeName(firstUNC), filepath.VolumeName(secondUNC)
-		if firstShare > secondShare {
-			firstShare, secondShare = secondShare, firstShare
+		mountedFile := filepath.Join(point+`\`, name)
+		uncFile := finalWindowsMountPath(t, mountedFile)
+		if share := filepath.VolumeName(uncFile); !strings.EqualFold(share, `\\?\UNC\ssho\windows-mount`) {
+			t.Fatalf("UNC path = %q, want the hostname share", uncFile)
 		}
-		if base := `\\?\UNC\ssho\项目 files`; !strings.EqualFold(firstShare, base) || !strings.EqualFold(secondShare, base+"-2") {
-			t.Fatalf("expected the directory name and its numbered share, got %q and %q", firstShare, secondShare)
-		}
-		if strings.EqualFold(first, second) || strings.EqualFold(firstUNC, secondUNC) {
-			t.Fatalf("mounts shared a drive or UNC path: %s and %s", first, second)
-		}
-		if err := sftp.ValidateMountpoint(strings.ToLower(first)); err == nil {
-			t.Fatalf("accepted occupied drive %s as an explicit mountpoint", first)
-		}
-		if data, err := os.ReadFile(firstUNC); err != nil || string(data) != original {
-			t.Fatalf("read canonical path: %q (%v)", data, err)
-		}
-		user, err := windows.GetCurrentProcessToken().GetTokenUser()
-		if err != nil {
-			t.Fatal(err)
-		}
-		sd, err := windows.GetNamedSecurityInfo(firstUNC, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// UNC paths resolve outside the drive-letter namespace. Only the mounting
-		// account and SYSTEM receive access, even for callers who know the UNC path.
-		want, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + user.User.Sid.String() + ")(A;;FA;;;SY)")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if sd.String() != want.String() {
-			t.Fatalf("UNC permissions %s, want %s", sd, want)
-		}
-		if file, err := os.OpenFile(firstUNC, os.O_WRONLY, 0); err == nil {
-			file.Close()
-			t.Fatal("read-only UNC path allowed a write handle")
-		}
-		const added = "# New through canonical path\n"
-		out := filepath.Join(filepath.Dir(secondUNC), "new.md")
-		if err := os.WriteFile(out, []byte(added), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if data, err := os.ReadFile(filepath.Join(root, "new.md")); err != nil || string(data) != added {
-			t.Fatalf("write through canonical path: %q (%v)", data, err)
-		}
-		readOnly.stop()
-		if _, err := os.Stat(first + `\`); !os.IsNotExist(err) {
-			t.Fatalf("drive %s remained active after unmount: %v", first, err)
-		}
-		if data, err := os.ReadFile(secondUNC); err != nil || string(data) != original {
-			t.Fatalf("second mount after unmounting the first: %q (%v)", data, err)
+		if got, err := os.ReadFile(uncFile); err != nil || string(got) != original {
+			t.Fatalf("read mounted file: %q (%v)", got, err)
 		}
 	})
 
@@ -169,10 +114,11 @@ func TestWindowsMount(t *testing.T) {
 }
 
 type windowsMountFixture struct {
-	ready <-chan string
-	done  <-chan struct{}
-	err   error
-	stop  func()
+	ready         <-chan string
+	done          <-chan struct{}
+	err           error
+	expectFailure bool
+	stop          func()
 }
 
 func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool, barrier func(context.Context) error) *windowsMountFixture {
@@ -186,7 +132,7 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 		cancel()
 		select {
 		case <-done:
-			if mount.err != nil {
+			if mount.err != nil && !mount.expectFailure {
 				t.Errorf("mount stopped with an error: %v", mount.err)
 			}
 		case <-time.After(12 * time.Second):

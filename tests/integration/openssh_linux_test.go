@@ -458,11 +458,29 @@ exit 23`
 			send("exit\r")
 		})
 	})
-	scenario("mount :: approves the attached remote directory", func(t *testing.T, ctx context.Context) {
+	scenario("mount :: exports the client home under its hostname", func(t *testing.T, ctx context.Context) {
 		const name = "import-origin-ci"
 		const endpoint = "fixture-alias:" + name
-		run(t, ctx, "sh", host, "--", "sh", "-c", "mkdir -p import-origin && printf imported-directory > import-origin/marker")
-		point := t.TempDir()
+		home, err := os.UserHomeDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		marker, err := os.CreateTemp(home, ".ssho-mount-marker-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		markerName := filepath.Base(marker.Name())
+		if _, err := marker.WriteString("exported-client-home"); err != nil {
+			t.Fatal(err)
+		}
+		if err := marker.Close(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(marker.Name()) })
+		hostname, err := os.Hostname()
+		if err != nil || hostname == "" {
+			t.Fatalf("client hostname: %q, %v", hostname, err)
+		}
 		var mountName string
 		t.Cleanup(func() {
 			if mountName != "" {
@@ -475,8 +493,7 @@ exit 23`
 			wait("Connected " + endpoint)
 			send("cd import-origin\n")
 			send("ssho mount ::\n")
-			wait("Mountpoint (Enter to approve", true)
-			send(point + "\r")
+			wait("Export this client's home directory")
 			line := wait("Started mount/")
 			_, task, _ := strings.Cut(line, "Started mount/")
 			mountName, _, _ = strings.Cut(strings.TrimSpace(task), ":")
@@ -487,8 +504,19 @@ exit 23`
 			send("exit\n")
 			wait("Exited " + endpoint)
 		})
-		if got, err := os.ReadFile(filepath.Join(point, "marker")); err != nil || string(got) != "imported-directory" {
-			t.Fatalf("read imported remote directory %q: %v", got, err)
+		remotePath := "~/mnt/" + hostname + "/" + markerName
+		out := run(t, ctx, "sh", host, "--", "cat", remotePath)
+		if string(out) != "exported-client-home" {
+			t.Fatalf("read exported client file %q: %q", remotePath, out)
+		}
+		entries := strings.Fields(string(run(t, ctx, "sh", host, "--", "ls", "-A", "~/mnt/"+hostname)))
+		foundMarker, foundManaged := false, false
+		for _, entry := range entries {
+			foundMarker = foundMarker || entry == markerName
+			foundManaged = foundManaged || entry == "mnt" || entry == ".ssho"
+		}
+		if !foundMarker || foundManaged {
+			t.Fatalf("exported home entries = %v, want marker and no managed directories", entries)
 		}
 	})
 	scenario("tun :: transparently captures a remote connection to the local virtual IP", func(t *testing.T, ctx context.Context) {
@@ -549,10 +577,19 @@ exit 23`
 	scenario("import host mounts its home and exports the path to local shells", func(t *testing.T, ctx context.Context) {
 		const marker = ".ssho-import-home-marker"
 		run(t, ctx, "sh", host, "--", "sh", "-c", "printf imported-home > "+marker)
+		remoteHostname := strings.TrimSpace(run(t, ctx, "sh", host, "--", "hostname"))
+		if remoteHostname == "" {
+			t.Fatal("remote host did not report a hostname")
+		}
+		remoteHome := strings.TrimSpace(run(t, ctx, "sh", host, "--", "sh", "-c", "printf '%s' \"$HOME\""))
+		if !filepath.IsAbs(remoteHome) {
+			t.Fatalf("remote home %q is not absolute", remoteHome)
+		}
 		output := run(t, ctx, "mount", host)
 		lines := strings.Split(strings.TrimSpace(output), "\n")
 		mountpoint := strings.TrimSpace(lines[len(lines)-1])
-		wantSuffix := filepath.Join("mnt", host)
+		remoteHomeParts := strings.TrimPrefix(filepath.Clean(remoteHome), string(filepath.Separator))
+		wantSuffix := filepath.Join("mnt", remoteHostname, remoteHomeParts)
 		if !strings.HasSuffix(filepath.Clean(mountpoint), wantSuffix) {
 			t.Fatalf("import path %q does not end in %q", mountpoint, wantSuffix)
 		}
@@ -561,7 +598,18 @@ exit 23`
 		if !ok || task == "" {
 			t.Fatalf("missing mount task identity: %s", output)
 		}
-		defer local(t, ctx, "kill", task)
+		task = strings.TrimSpace(task)
+		var childTask string
+		t.Cleanup(func() {
+			for _, name := range []string{task, childTask} {
+				if name == "" {
+					continue
+				}
+				cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = exec.CommandContext(cleanup, binary, "kill", name).Run()
+				cancel()
+			}
+		})
 		if got, err := os.ReadFile(filepath.Join(mountpoint, marker)); err != nil || string(got) != "imported-home" {
 			t.Fatalf("read imported home marker %q: %v", got, err)
 		}
@@ -577,6 +625,40 @@ exit 23`
 			wait("ssho on ", true)
 			send("exit\r")
 		})
+		remoteChild := filepath.Join(remoteHome, fmt.Sprintf(".ssho-nested-mount-%d", os.Getpid()))
+		run(t, ctx, "sh", host, "--", "mkdir", "-p", remoteChild)
+		childAttempt := command(ctx, "mount", host+":"+remoteChild)
+		if output, err := childAttempt.CombinedOutput(); err == nil || !strings.Contains(string(output), "already has a broader mount") {
+			t.Fatalf("child mount while its parent was active: %v\n%s", err, output)
+		}
+		disjointAttempt := command(ctx, "mount", host+":/etc")
+		if output, err := disjointAttempt.CombinedOutput(); err == nil || !strings.Contains(string(output), "already in use by another mount") {
+			t.Fatalf("disjoint mount reused the hostname namespace: %v\n%s", err, output)
+		}
+		if got, err := os.ReadFile(filepath.Join(mountpoint, marker)); err != nil || string(got) != "imported-home" {
+			t.Fatalf("parent mount did not survive the refused child: %q (%v)", got, err)
+		}
+		local(t, ctx, "kill", task)
+		task = ""
+		childOutput := run(t, ctx, "mount", host+":"+remoteChild)
+		_, childStarted, _ := strings.Cut(childOutput, "Started mount/")
+		childTask, _, _ = strings.Cut(childStarted, ":")
+		childTask = strings.TrimSpace(childTask)
+		if childTask == "" {
+			t.Fatalf("missing nested mount task identity: %s", childOutput)
+		}
+		parentOutput := run(t, ctx, "mount", host)
+		_, parentStarted, _ := strings.Cut(parentOutput, "Started mount/")
+		parentTask, _, _ := strings.Cut(parentStarted, ":")
+		parentTask = strings.TrimSpace(parentTask)
+		if parentTask == "" {
+			t.Fatalf("missing replacement parent mount task identity: %s", parentOutput)
+		}
+		assertInventory(t, ctx, "mount/"+childTask, false)
+		if got, err := os.ReadFile(filepath.Join(mountpoint, marker)); err != nil || string(got) != "imported-home" {
+			t.Fatalf("replacement parent mount marker: %q (%v)", got, err)
+		}
+		task = parentTask
 	})
 	scenario("default tunnel captures the exact SSH peer address with eBPF", func(t *testing.T, ctx context.Context) {
 		const peerIP = "198.18.0.2"

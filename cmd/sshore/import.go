@@ -31,15 +31,22 @@ func parseImportProtocol(ref string) (string, string, error) {
 }
 
 func runHomeMount(parsed cliArguments) (int, error) {
-	host := parsed.operand(0)
-	if host == "::" {
+	endpoint := parsed.operand(0)
+	if endpoint == "::" {
 		return runRemoteMountApproval(parsed)
+	}
+	host, remote, err := splitMountEndpoint(endpoint)
+	if err != nil {
+		return 2, err
+	}
+	if remote == "" {
+		remote = "~"
 	}
 	if err := validateHostOperand("mount", host); err != nil {
 		return 2, err
 	}
-	o := ftpOptions{Host: host, Remote: "~", Name: importResourceName(host), SSH: parsed.ssh,
-		IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds(), ImportHome: true}
+	o := ftpOptions{Host: host, Remote: remote, Name: importResourceName(host), SSH: parsed.ssh,
+		IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds(), ImportHome: remote == "~"}
 	if err := validateMountConfig(o); err != nil {
 		return 2, err
 	}

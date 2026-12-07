@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files"
-	sftpbind "github.com/jay-waves/sshore/internal/files/sftp"
+	"github.com/jay-waves/sshore/internal/mnt"
+	sftpbind "github.com/jay-waves/sshore/internal/mnt/sftp"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
@@ -183,8 +183,8 @@ func openMountTestSFTP(t *testing.T, data io.ReadWriteCloser, deadline time.Time
 	if markers {
 		client, err = sftpbind.OpenClient(ctx, counts, 5*time.Second)
 	} else {
-		wire := files.NewSFTPWire(counts, false)
-		client, err = sftp.NewClientPipe(ctx, wire, wire, sftp.WithMaxDataLength(files.SFTPDataLength))
+		wire := mnt.NewSFTPWire(counts, false)
+		client, err = sftp.NewClientPipe(ctx, wire, wire, sftp.WithMaxDataLength(mnt.SFTPDataLength))
 	}
 	if err != nil {
 		t.Fatal(err)

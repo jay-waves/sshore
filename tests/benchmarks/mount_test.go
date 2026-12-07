@@ -17,15 +17,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files"
-	sftpbind "github.com/jay-waves/sshore/internal/files/sftp"
+	"github.com/jay-waves/sshore/internal/mnt"
+	sftpbind "github.com/jay-waves/sshore/internal/mnt/sftp"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
 
 func BenchmarkMountWireDataFrame(b *testing.B) {
 	const id = 1
-	data := make([]byte, files.SFTPDataLength)
+	data := make([]byte, mnt.SFTPDataLength)
 	for _, upload := range []bool{false, true} {
 		name := "read"
 		var request sshfx.PacketMarshaller = &sshfx.ReadPacket{Handle: "bulk", Length: uint32(len(data))}
@@ -47,7 +47,7 @@ func BenchmarkMountWireDataFrame(b *testing.B) {
 			frame := append(replyHeader, replyBody...)
 			buffer := make([]byte, binary.BigEndian.Uint32(frame[:4]))
 			var reader bytes.Reader
-			wire := files.NewSFTPWire(benchmarkWireStream{Reader: &reader, Writer: io.Discard}, false)
+			wire := mnt.NewSFTPWire(benchmarkWireStream{Reader: &reader, Writer: io.Discard}, false)
 			b.ReportAllocs()
 			for b.Loop() {
 				reader.Reset(frame)
@@ -89,7 +89,7 @@ func BenchmarkMountResponsiveness(b *testing.B) {
 
 func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string) {
 	root := filepath.ToSlash(b.TempDir())
-	const block = 2 * files.SFTPDataLength
+	const block = 2 * mnt.SFTPDataLength
 	if err := os.WriteFile(root+"/bulk", make([]byte, 32*block), 0600); err != nil {
 		b.Fatal(err)
 	}
@@ -137,9 +137,9 @@ func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string
 	if scheduled {
 		client, err = sftpbind.OpenClient(b.Context(), data, 0, watch)
 	} else {
-		wire := files.NewSFTPWire(data, false)
+		wire := mnt.NewSFTPWire(data, false)
 		client, err = sftp.NewClientPipe(b.Context(), wire, wire,
-			sftp.WithMaxDataLength(files.SFTPDataLength), sftp.WithEndMarkers(), watch)
+			sftp.WithMaxDataLength(mnt.SFTPDataLength), sftp.WithEndMarkers(), watch)
 	}
 	if err != nil {
 		b.Fatal(err)
@@ -249,8 +249,8 @@ func (c *pacedMountReplies) Write(p []byte) (int, error) {
 		return c.Conn.Write(p)
 	}
 	c.bulkBytes += len(p)
-	if c.bulkBytes >= files.SFTPDataLength {
-		c.bulkBytes -= files.SFTPDataLength
+	if c.bulkBytes >= mnt.SFTPDataLength {
+		c.bulkBytes -= mnt.SFTPDataLength
 		time.Sleep(2 * time.Millisecond)
 	}
 	n, err := c.Conn.Write(p)

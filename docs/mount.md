@@ -2,18 +2,22 @@
 
 ## Import paths and startup
 
-- `ssho mount HOST` mounts the remote home at a free Windows drive or
-  `~/mnt/HOST` on Linux.
-- From an attached remote shell, `ssho mount ::` requests approval to mount
-  that shell's current directory onto the client.
+- `ssho mount HOST[:REMOTE-PATH]` mounts a remote directory on a free Windows drive
+  and mirrors its remote path under `~/mnt/<hostname>/` on Linux.
+- The namespace uses the SSH-reported hostname, not the SSH config alias. For example,
+  remote `/srv/app` appears at `~/mnt/<hostname>/srv/app`; Windows `C:/ProgramData`
+  appears at `~/mnt/<hostname>/c/ProgramData` on Linux clients.
+- The SSH-reported hostname names the namespace. A broader root stops existing child
+  mounts; a child root is refused while its parent is mounted. A hostname collision fails.
+- From an attached remote shell, `ssho mount ::` requests approval to export the
+  client's home directory under `~/mnt/<client-hostname>` on the remote host.
+- Reverse exports omit `~/mnt` and `~/.ssho` to avoid exporting ssho mounts and state.
 - The account daemon owns the SFTP task; its worker owns the SSH connection
   and native filesystem. Stop a mount with `ssho kill ID`.
 - Local SFTP imports use FUSE on Linux, WinFsp on Windows, or macFUSE on
   experimental macOS builds.
-- Windows drive-letter mounts use the last component of the resolved remote directory.
-  For example, `/srv/projects/work` mounts as `\\ssho\work`. Share names use lowercase.
-  Concurrent mounts with the same name use the first free name from `work`, `work-2`,
-  `work-3`, and so on.
+- Default Windows mounts expose the directory through an assigned drive and stable
+  UNC path `\\ssho\HOSTNAME`.
 - Startup resolves the remote root and checks that it is a directory. Windows shares
   (including WSL and Windows-mounted NFS paths) must be accessible to the SSH account.
   Capacity reports, notifications and atomic replacement depend on the provider.
@@ -29,16 +33,19 @@
 
 ## Import a host home into local shells
 
-`ssho mount HOST` mounts the remote home at a free Windows drive or
-`~/mnt/HOST` on Linux. Later local managed shells receive `HOST_HOME` and
-`HOST` variables pointing to the mount.
+`ssho mount HOST[:REMOTE-PATH]` uses one free drive and `\\ssho\HOSTNAME` by default on Windows.
+Linux mounts mirror the resolved remote root below `~/mnt/<hostname>/`. Later local
+managed shells receive `HOST_HOME` and `HOST` variables pointing to the mount.
 The mount stays active until stopped with `ssho kill`.
+
+`REMOTE-PATH` defaults to the remote home. For example, `ssho mount pi:/srv/app`
+mounts `/srv/app` from `pi`.
 
 ## Start a shell or run a command from a mounted directory
 
-If `ssho mount pi` makes `~/mnt/pi` available on Linux, then
-`ssho sh ~/mnt/pi/src:` opens a shell in
-`/srv/app/src` on `pi`. Use `ssho sh ~/mnt/pi: -- pwd` at the imported root.
+If `ssho mount pi` mirrors `/home/jay` at `~/mnt/<hostname>/home/jay`, then
+`ssho sh ~/mnt/<hostname>/home/jay/src:` opens a shell in `/home/jay/src` on `pi`.
+Use `ssho sh ~/mnt/<hostname>/home/jay:` at the imported root.
 The trailing colon selects a directory in an active imported SFTP filesystem.
 After changing into the imported directory, run `ssho sh .: -- exec make`.
 An unmounted directory gives an error.
@@ -47,7 +54,7 @@ The client opens a new SSH connection using the mount’s route. Remote programs
 the SSH account’s permissions, including when the filesystem mount is read-only.
 
 See [mount startup and path selection](../cmd/sshore/mount.go),
-[mount lifecycle](../internal/files/sftp/mount.go) and [SSH topology](network.md).
+[mount lifecycle](../internal/mnt/sftp/mount.go) and [SSH topology](network.md).
 
 ## File data caching
 
@@ -55,7 +62,7 @@ Linux FUSE opens use the kernel page cache and read-ahead by default. Reopening 
 invalidates cached data. An application reading a file that changes remotely can request
 `O_DIRECT` on that open to bypass the page cache. The mount returns zero FUSE open flags,
 so it does not force `FOPEN_DIRECT_IO` on every handle. See the
-[FUSE open path](../internal/files/sftp/fuse_unix.go).
+[FUSE open path](../internal/mnt/sftp/fuse_unix.go).
 
 ## Directory and metadata caches
 
@@ -74,8 +81,8 @@ so it does not force `FOPEN_DIRECT_IO` on every handle. See the
   Directory listings and file metadata live in the connection cache. Each
   operation checks permissions and file identity.
 
-See [cache keys and budgets](../internal/files/sftp/cache.go),
-[directory prefetch](../internal/files/sftp/prefetch.go) and
+See [cache keys and budgets](../internal/mnt/sftp/cache.go),
+[directory prefetch](../internal/mnt/sftp/prefetch.go) and
 [SFTP response limits](../sftp/packetstream/stream.go).
 
 ## File and directory deletion
@@ -90,7 +97,7 @@ uses separate native operations on Linux and Windows. See the
 Directory browsing and small file reads share the SFTP data stream with bulk transfers.
 
 Each mount reserves request slots for metadata and small reads. Larger reads and writes
-use a separate window. The [file transfer settings](../internal/files/sftp.go) define both
+use a separate window. The [file transfer settings](../internal/mnt/sftp.go) define both
 windows, the small-read cutoff, FUSE read-ahead and the SFTP payload size.
 When both queues have a free slot and a request ready, the sender alternates
 between them. Requests in each queue are sent in arrival order. A bulk transfer
@@ -155,8 +162,8 @@ go run ./scripts go test ./tests/benchmarks -run '^$' -bench '^BenchmarkMountWir
   If the daemon control pipe closes or the worker receives SIGTERM, startup is canceled.
   An active mount attempts graceful unmount before disconnecting, even if it is busy.
 
-See [notification client](../internal/files/sftp/notify.go),
-[remote watcher](../internal/files/sftp/watch_host.go)
+See [notification client](../internal/mnt/sftp/notify.go),
+[remote watcher](../internal/mnt/sftp/watch_host.go)
 and [OpenSSH mount examples](../tests/integration/openssh_linux_test.go).
 
 When changing startup, verify that an abandoned worker releases its connection and any

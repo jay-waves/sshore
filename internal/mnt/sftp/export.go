@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/mnt"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 	"github.com/pkg/sftp/v2/encoding/ssh/filexfer/openssh"
@@ -19,16 +19,31 @@ import (
 )
 
 // ServeExport exposes one opened directory to a peer over the mount protocol.
-func ServeExport(conn io.ReadWriteCloser, version string, backwardCompatible bool, account string, root *os.Root, readOnly bool) error {
-	handler := &exportHandler{root: root, readOnly: readOnly}
+func ServeExport(conn io.ReadWriteCloser, version string, backwardCompatible bool, account string, root *os.Root, readOnly, excludeMountTree bool) error {
+	handler := &exportHandler{root: root, readOnly: readOnly, excludeMountTree: excludeMountTree}
 	return serveMount(conn, version, backwardCompatible, account, "/", nil, nil, handler, false)
 }
 
 type exportHandler struct {
 	sftp.UnimplementedServerHandler
-	root     *os.Root
-	readOnly bool
-	next     atomic.Uint64
+	root             *os.Root
+	readOnly         bool
+	excludeMountTree bool
+	next             atomic.Uint64
+}
+
+func (h *exportHandler) path(name string) (string, error) {
+	name = exportPath(name)
+	if name == "" {
+		return "", os.ErrPermission
+	}
+	if h.excludeMountTree {
+		first, _, _ := strings.Cut(filepath.ToSlash(name), "/")
+		if strings.EqualFold(first, "mnt") || strings.EqualFold(first, ".ssho") {
+			return "", os.ErrPermission
+		}
+	}
+	return name, nil
 }
 
 // Keep wire paths relative to the grant, including on Windows.
@@ -38,7 +53,7 @@ func exportPath(name string) string {
 		return "."
 	}
 	for part := range strings.SplitSeq(name, "/") {
-		if files.ValidateName(part) != nil {
+		if mnt.ValidateName(part) != nil {
 			return ""
 		}
 	}
@@ -46,7 +61,10 @@ func exportPath(name string) string {
 }
 
 func (h *exportHandler) RealPath(_ context.Context, req *sshfx.RealPathPacket) (string, error) {
-	name := exportPath(req.Path)
+	name, err := h.path(req.Path)
+	if err != nil {
+		return "", err
+	}
 	if _, err := h.root.Stat(name); err != nil {
 		return "", err
 	}
@@ -66,11 +84,19 @@ func exportAttrs(info os.FileInfo, err error) (*sshfx.Attributes, error) {
 }
 
 func (h *exportHandler) Stat(_ context.Context, req *sshfx.StatPacket) (*sshfx.Attributes, error) {
-	return exportAttrs(h.root.Stat(exportPath(req.Path)))
+	name, err := h.path(req.Path)
+	if err != nil {
+		return nil, err
+	}
+	return exportAttrs(h.root.Stat(name))
 }
 
 func (h *exportHandler) LStat(_ context.Context, req *sshfx.LStatPacket) (*sshfx.Attributes, error) {
-	return exportAttrs(h.root.Lstat(exportPath(req.Path)))
+	name, err := h.path(req.Path)
+	if err != nil {
+		return nil, err
+	}
+	return exportAttrs(h.root.Lstat(name))
 }
 
 type exportFile struct {
@@ -100,7 +126,11 @@ func (f *exportFile) SetStat(attrs *sshfx.Attributes) error {
 }
 
 func (h *exportHandler) open(name string, flags int, mode os.FileMode) (*exportFile, error) {
-	file, err := h.root.OpenFile(exportPath(name), flags, mode)
+	name, err := h.path(name)
+	if err != nil {
+		return nil, err
+	}
+	file, err := h.root.OpenFile(name, flags, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +138,39 @@ func (h *exportHandler) open(name string, flags int, mode os.FileMode) (*exportF
 }
 
 func (h *exportHandler) OpenDir(_ context.Context, req *sshfx.OpenDirPacket) (sftp.DirHandler, error) {
-	return h.open(req.Path, os.O_RDONLY, 0)
+	name, err := h.path(req.Path)
+	if err != nil {
+		return nil, err
+	}
+	file, err := h.open(name, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	return &exportDir{exportFile: file, hideManagement: h.excludeMountTree && name == "."}, nil
+}
+
+type exportDir struct {
+	*exportFile
+	hideManagement bool
+}
+
+func (d *exportDir) ReadDir(maxDataLen uint32) ([]*sshfx.NameEntry, error) {
+	for {
+		entries, err := d.exportFile.ReadDir(maxDataLen)
+		if err != nil || !d.hideManagement {
+			return entries, err
+		}
+		filtered := entries[:0]
+		for _, entry := range entries {
+			if strings.EqualFold(entry.Filename, "mnt") || strings.EqualFold(entry.Filename, ".ssho") {
+				continue
+			}
+			filtered = append(filtered, entry)
+		}
+		if len(filtered) != 0 || len(entries) == 0 {
+			return filtered, nil
+		}
+	}
 }
 
 func (h *exportHandler) Open(_ context.Context, req *sshfx.OpenPacket) (sftp.FileHandler, error) {
@@ -149,7 +211,10 @@ func (h *exportHandler) SetStat(_ context.Context, req *sshfx.SetStatPacket) err
 	if h.readOnly {
 		return os.ErrPermission
 	}
-	name := exportPath(req.Path)
+	name, err := h.path(req.Path)
+	if err != nil {
+		return err
+	}
 	attrs := req.Attrs
 	if attrs.HasUserGroup() || attrs.HasExtended() {
 		return sshfx.StatusOpUnsupported
@@ -177,7 +242,11 @@ func (h *exportHandler) SetStat(_ context.Context, req *sshfx.SetStatPacket) err
 }
 
 func (h *exportHandler) ReadLink(_ context.Context, req *sshfx.ReadLinkPacket) (string, error) {
-	target, err := h.root.Readlink(exportPath(req.Path))
+	name, err := h.path(req.Path)
+	if err != nil {
+		return "", err
+	}
+	target, err := h.root.Readlink(name)
 	if filepath.IsAbs(target) || filepath.VolumeName(target) != "" {
 		return "", os.ErrPermission
 	}
@@ -192,14 +261,22 @@ func (h *exportHandler) Mkdir(_ context.Context, req *sshfx.MkdirPacket) error {
 	if req.Attrs.HasPermissions() {
 		perm = os.FileMode(req.Attrs.GetPermissions().Perm())
 	}
-	return h.root.Mkdir(exportPath(req.Path), perm)
+	name, err := h.path(req.Path)
+	if err != nil {
+		return err
+	}
+	return h.root.Mkdir(name, perm)
 }
 
 func (h *exportHandler) Remove(_ context.Context, req *sshfx.RemovePacket) error {
 	if h.readOnly {
 		return os.ErrPermission
 	}
-	return h.root.Remove(exportPath(req.Path))
+	name, err := h.path(req.Path)
+	if err != nil {
+		return err
+	}
+	return h.root.Remove(name)
 }
 
 func (h *exportHandler) Rmdir(ctx context.Context, req *sshfx.RmdirPacket) error {
@@ -210,7 +287,15 @@ func (h *exportHandler) Rename(_ context.Context, req *sshfx.RenamePacket) error
 	if h.readOnly {
 		return os.ErrPermission
 	}
-	return h.root.Rename(exportPath(req.OldPath), exportPath(req.NewPath))
+	oldName, err := h.path(req.OldPath)
+	if err != nil {
+		return err
+	}
+	newName, err := h.path(req.NewPath)
+	if err != nil {
+		return err
+	}
+	return h.root.Rename(oldName, newName)
 }
 
 func (h *exportHandler) POSIXRename(ctx context.Context, req *openssh.POSIXRenameExtendedPacket) error {

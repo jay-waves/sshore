@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files/sftp"
+	"github.com/jay-waves/sshore/internal/mnt/sftp"
 	"github.com/jay-waves/sshore/internal/ssh"
 )
 

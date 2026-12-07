@@ -9,7 +9,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/jay-waves/sshore/internal/files/sftp"
+	"github.com/jay-waves/sshore/internal/mnt"
+	"github.com/jay-waves/sshore/internal/mnt/sftp"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
 )
@@ -61,6 +62,8 @@ func reviewLocalOperations(ctx context.Context, request requestRecord) error {
 			switch request.Operations[0].Kind {
 			case "mount":
 				mount, err = selectApprovedMount(input, &request)
+			case "mount-reverse":
+				mount, err = selectApprovedReverseMount(&request)
 			case "network":
 				network, err = selectApprovedNetwork(input, &request)
 			default:
@@ -78,7 +81,7 @@ func reviewLocalOperations(ctx context.Context, request requestRecord) error {
 		if err != nil {
 			return err
 		}
-		if request.Operations[0].Kind == "mount" {
+		if request.Operations[0].Kind == "mount" || request.Operations[0].Kind == "mount-reverse" {
 			started, err = launchMount(ctx, mount)
 		} else {
 			started, err = launchResourceBackground(ctx, resourceConfig{Network: &network}, network.Connection.Directory)
@@ -97,6 +100,10 @@ func approvalDescription(request requestRecord) string {
 	op := request.Operations[0]
 	if op.Kind == "network" {
 		fmt.Fprintf(&body, "\nAllow remote %s connections to this machine at %s", strings.ToUpper(cleanText(op.Protocol)), cleanText(op.VirtualIP))
+		return body.String()
+	}
+	if op.Kind == "mount-reverse" {
+		fmt.Fprint(&body, "\nExport this client's home directory to the remote host")
 		return body.String()
 	}
 	mode := "read-write"
@@ -154,7 +161,8 @@ func selectApprovedMount(input *termui.Input, r *requestRecord) (ftpOptions, err
 	if err := sftp.CheckPlatform(); err != nil {
 		return ftpOptions{}, err
 	}
-	mountpoint, err := readMountApprovalPath(input, hint)
+	mountpoint, err := readReviewPath(input, "Mountpoint (Enter to approve, blank for auto-assign, Ctrl-C to cancel): ", hint, true,
+		func(path string) (string, error) { return mnt.ResolveMountpoint(path, sftp.ValidateMountpoint) })
 	if err != nil {
 		return ftpOptions{}, err
 	}
@@ -163,6 +171,24 @@ func selectApprovedMount(input *termui.Input, r *requestRecord) (ftpOptions, err
 		IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds(),
 		ApprovalID:     r.ID, ResumePID: r.PID, Connection: &r.Connection,
 	}, nil
+}
+
+func selectApprovedReverseMount(r *requestRecord) (ftpOptions, error) {
+	hostname := localHostname()
+	if hostname == "" || strings.ContainsAny(hostname, "/\\\x00\r\n") {
+		return ftpOptions{}, fmt.Errorf("cannot determine this client's hostname")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ftpOptions{}, err
+	}
+	home, err = sys.Abs(home)
+	if err != nil {
+		return ftpOptions{}, err
+	}
+	return ftpOptions{Host: r.Connection.Host, Remote: "/", Mountpoint: "~/mnt/" + hostname, LocalSource: home,
+		Name: importResourceName("reverse:" + r.Connection.Host), ExcludeMountTree: true,
+		IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds()}, nil
 }
 
 func approvalPathHint(hint string) (string, error) {

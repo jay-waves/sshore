@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/mnt"
 )
 
 const VisitHistoryLimit = 1024
@@ -146,7 +146,7 @@ func (p *directoryPrefetch) schedule(parent string, entries []os.FileInfo) {
 	visible := 0
 	for _, e := range entries {
 		name := e.Name()
-		if strings.HasPrefix(name, ".") || !e.IsDir() || e.Mode()&os.ModeSymlink != 0 || files.ValidateName(name) != nil {
+		if strings.HasPrefix(name, ".") || !e.IsDir() || e.Mode()&os.ModeSymlink != 0 || mnt.ValidateName(name) != nil {
 			continue
 		}
 		visible++

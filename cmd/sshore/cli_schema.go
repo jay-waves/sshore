@@ -725,16 +725,19 @@ Stop the local account daemon
 `,
 		},
 		"mount": {
-			run: runHomeMount, selector: cliNoSelector, group: groupPlan9, summary: "Mount a host home directory",
+			run: runHomeMount, selector: cliNoSelector, group: groupPlan9, summary: "Mount a host directory",
 			aliases: []string{"mnt"}, ssh: true, min: 1, max: 1,
-			help: `Usage: ssho mount HOST [SSH options]
+			help: `Usage: ssho mount HOST[:REMOTE-PATH] [SSH options]
        ssho mount ::
 
-Mount HOST's home at a free Windows drive or under ~/mnt/HOST on Linux.
-From an attached remote shell, mount :: requests approval for the current directory.
+Mount a directory under the remote hostname on Windows or Linux.
+On Windows, also access it at \\ssho\HOSTNAME.
+REMOTE-PATH defaults to HOST's home directory.
+From an attached remote shell, mount :: requests approval to export this client's
+home directory under ~/mnt/<client-hostname> on the remote host.
 Use ssho kill to stop a mount.
 ` + sshOptions,
-			examples: "Mount a host home directory\n  ssho mount pi\n",
+			examples: "Mount a host directory\n  ssho mount pi\n  ssho mount pi:/srv/projects\n",
 		},
 		"tunnel": {
 			run: runTunnel, selector: cliNoSelector, group: groupPlan9, summary: "Route a host network through SSH",
@@ -753,6 +756,7 @@ Use ssho kill to stop a tunnel.
 		},
 		"lsof": {
 			run: runPortList, selector: cliNoSelector, group: groupPlan9, ssh: true, max: 1,
+			summary: "List local or remote listening ports",
 			help: `Usage: ssho lsof [HOST[:tcp|udp]] [SSH options]
 
 List listeners on 127.0.0.1 or 0.0.0.0, sorted by port. TCP is the default;

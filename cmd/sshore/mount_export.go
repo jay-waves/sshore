@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files/sftp"
+	"github.com/jay-waves/sshore/internal/mnt/sftp"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 )
@@ -20,7 +20,7 @@ import (
 type mountExportRequest struct {
 	Peer                                peerRecord
 	Name, Mountpoint                    string
-	ReadOnly, Stats                     bool
+	ReadOnly, Stats, ExcludeMountTree   bool
 	IOTimeoutNanos, StartupTimeoutNanos int64
 }
 
@@ -44,7 +44,7 @@ func runMountExport(parent context.Context, o ftpOptions, service *resourceServi
 		name = o.Name
 	}
 	mount := &mountExportRequest{
-		Name: name, Mountpoint: o.Mountpoint, ReadOnly: o.ReadOnly, Stats: o.Stats,
+		Name: name, Mountpoint: o.Mountpoint, ReadOnly: o.ReadOnly, Stats: o.Stats, ExcludeMountTree: o.ExcludeMountTree,
 		Peer:           service.peerTask("mount " + name),
 		IOTimeoutNanos: o.IOTimeoutNanos, StartupTimeoutNanos: o.StartupTimeoutNanos,
 	}
@@ -76,7 +76,7 @@ func runMountExport(parent context.Context, o ftpOptions, service *resourceServi
 	exported := make(chan struct{})
 	go func() {
 		defer close(exported)
-		_ = sftp.ServeExport(data, version, backwardCompatible == "true", account, root, o.ReadOnly)
+		_ = sftp.ServeExport(data, version, backwardCompatible == "true", account, root, o.ReadOnly, o.ExcludeMountTree)
 	}()
 	defer func() {
 		_ = data.Close()
@@ -178,6 +178,15 @@ func serveMountExport(request *mountExportRequest) error {
 		_ = writeControlJSON(control, resourceStartup{Error: err.Error()})
 		return err
 	}
+	if err := os.MkdirAll(filepath.Dir(mountpoint), 0700); err != nil {
+		_ = writeControlJSON(control, resourceStartup{Error: err.Error()})
+		return err
+	}
+	if err := os.Mkdir(mountpoint, 0700); err != nil {
+		_ = writeControlJSON(control, resourceStartup{Error: fmt.Sprintf("remote mountpoint %s is unavailable: %v", mountpoint, err)})
+		return err
+	}
+	defer os.Remove(mountpoint)
 	config := sftp.Config{
 		Remote: "/", Mountpoint: mountpoint, Name: request.Name, Version: version, ReadOnly: request.ReadOnly,
 		StartupTimeout: time.Duration(request.StartupTimeoutNanos), IOTimeout: time.Duration(request.IOTimeoutNanos),

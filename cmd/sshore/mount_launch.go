@@ -17,8 +17,25 @@ import (
 )
 
 const daemonMountLaunchRoute = "/resources/mount-launch"
+const daemonPrepareHostMountRoute = "/resources/prepare-host-mount"
 
 var errNoRunningMount = errors.New("path is outside this account's running ssho mounts")
+
+func prepareHostMount(ctx context.Context, id TaskID, hostname, address, root string, windowsPaths bool) error {
+	daemon, err := existingDaemonRecord()
+	if err != nil {
+		return err
+	}
+	var reply resourceReply
+	request := hostMountRequest{ID: id, Hostname: hostname, Address: address, Root: root, WindowsPaths: windowsPaths}
+	if err := daemonJSON(ctx, daemon, daemonPrepareHostMountRoute, request, &reply); err != nil {
+		return err
+	}
+	if reply.Error != "" {
+		return errors.New(reply.Error)
+	}
+	return nil
+}
 
 // Windows SFTP paths use a virtual root for drive letters and UNC shares.
 func nativeRemoteDirectory(dir string, windows bool) (string, error) {

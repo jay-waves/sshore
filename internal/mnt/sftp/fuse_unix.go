@@ -16,7 +16,7 @@ import (
 
 	"github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
-	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/mnt"
 )
 
 func CheckPlatform() error {
@@ -59,7 +59,7 @@ func mountFTP(f *backendFS, p string, _ bool) (nativeMount, mountPaths, error) {
 		AttrTimeout: &timeout, EntryTimeout: &timeout,
 		MountOptions: fuse.MountOptions{
 			FsName: "ssho", Name: "ssho", DisableXAttrs: true,
-			MaxReadAhead: files.MountReadAhead,
+			MaxReadAhead: mnt.MountReadAhead,
 		},
 	}
 	if f.readOnly {

@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/ipc"
+	"github.com/jay-waves/sshore/internal/mnt"
 	"github.com/jay-waves/sshore/internal/ssh"
 )
 
@@ -62,7 +62,7 @@ func OpenData(stream io.ReadWriteCloser, version string, backwardCompatible bool
 		}
 	}()
 	data := newMountStream(stream)
-	codec := files.FileCodec(compress)
+	codec := mnt.FileCodec(compress)
 	if err := writeMessage(data, message{Type: "mount", Compression: codec, SoftwareVersion: version, Approval: approval, PeerMetadata: peer}); err != nil {
 		return nil, message{}, err
 	}
@@ -79,7 +79,7 @@ func OpenData(stream io.ReadWriteCloser, version string, backwardCompatible bool
 	if ready.Compression != codec {
 		return nil, message{}, fmt.Errorf("mount agent did not negotiate requested compression %q", codec)
 	}
-	return files.SFTPStream(data, compress), ready, nil
+	return mnt.SFTPStream(data, compress), ready, nil
 }
 
 func readMessage(r *mountStream) (message, error) {

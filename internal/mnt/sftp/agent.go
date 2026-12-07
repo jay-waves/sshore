@@ -7,8 +7,8 @@ import (
 	"runtime"
 
 	"github.com/fsnotify/fsnotify"
-	"github.com/jay-waves/sshore/internal/files"
 	"github.com/jay-waves/sshore/internal/ipc"
+	"github.com/jay-waves/sshore/internal/mnt"
 	sftp "github.com/pkg/sftp/v2"
 	"github.com/pkg/sftp/v2/localfs"
 )
@@ -28,7 +28,7 @@ func serveMount(conn io.ReadWriteCloser, version string, backwardCompatible bool
 	}
 	if !ipc.CompatibleVersions(version, request.SoftwareVersion, backwardCompatible) {
 		err = fmt.Errorf("mount versions are incompatible: agent=%s, client=%q", version, request.SoftwareVersion)
-	} else if request.Compression != "" && request.Compression != files.SnappyFramed {
+	} else if request.Compression != "" && request.Compression != mnt.SnappyFramed {
 		err = fmt.Errorf("unsupported mount compression %q", request.Compression)
 	} else if request.Type != "mount" {
 		err = fmt.Errorf("invalid mount handshake")
@@ -50,7 +50,7 @@ func serveMount(conn io.ReadWriteCloser, version string, backwardCompatible bool
 	}
 	server := sftp.Server{
 		Handler: handler, Debug: io.Discard,
-		MaxDataLength: files.SFTPDataLength, EnableEndMarkers: true, EnableRealPathStat: true,
+		MaxDataLength: mnt.SFTPDataLength, EnableEndMarkers: true, EnableRealPathStat: true,
 	}
 	if nativePaths {
 		if watcher, err := fsnotify.NewWatcher(); err == nil {
@@ -58,5 +58,5 @@ func serveMount(conn io.ReadWriteCloser, version string, backwardCompatible bool
 			server.DirectoryWatcher = directoryWatcher{watcher}
 		}
 	}
-	return server.Serve(files.SFTPStream(data, request.Compression != ""))
+	return server.Serve(mnt.SFTPStream(data, request.Compression != ""))
 }

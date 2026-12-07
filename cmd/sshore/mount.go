@@ -11,8 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/files/sftp"
 	"github.com/jay-waves/sshore/internal/ipc"
+	"github.com/jay-waves/sshore/internal/mnt"
+	"github.com/jay-waves/sshore/internal/mnt/sftp"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	bolt "go.etcd.io/bbolt"
@@ -30,6 +31,7 @@ type ftpOptions struct {
 	LocalSource                         string
 	SSH                                 []string
 	ReadOnly, Stats, LiveOn             bool
+	ExcludeMountTree                    bool `json:",omitempty"`
 	ImportHome                          bool `json:",omitempty"`
 	Name                                string
 }
@@ -61,7 +63,8 @@ func validateMountConfig(o ftpOptions) error {
 }
 
 func readMountApprovalPath(input reviewPromptReader, hint string) (string, error) {
-	return readReviewPath(input, "Mountpoint (Enter to approve, blank for auto-assign, Ctrl-C to cancel): ", hint, true, sftp.ResolveMountpoint)
+	return readReviewPath(input, "Mountpoint (Enter to approve, blank for auto-assign, Ctrl-C to cancel): ", hint, true,
+		func(path string) (string, error) { return mnt.ResolveMountpoint(path, sftp.ValidateMountpoint) })
 }
 
 var mountHistoryBucket = []byte("mount-visits")
@@ -150,8 +153,24 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 	if !ipc.ValidVersion(version) {
 		return fmt.Errorf("mount requires a full ssho release, got %q", version)
 	}
+	var hostname string
+	observeHost := func(info hostInfo) {
+		hostname = info.Hostname
+		s.observePeer(info)
+	}
 	c := sftp.Config{
 		Remote: o.Remote, Mountpoint: o.Mountpoint, Version: version, Name: o.Name,
+		MountpointName: func(root string, windows bool) (string, error) {
+			if hostname == "" {
+				return "", fmt.Errorf("remote host did not report its hostname")
+			}
+			address := destination.ObservedAddress("")
+			s.record.HostIP = address
+			if err := prepareHostMount(ctx, s.record.UID, hostname, address, root, windows); err != nil {
+				return "", err
+			}
+			return hostname, nil
+		},
 		BackwardCompatible: backwardCompatible == "true",
 		ReadOnly:           o.ReadOnly, LiveOn: o.LiveOn, StartupTimeout: time.Duration(o.StartupTimeoutNanos), IOTimeout: time.Duration(o.IOTimeoutNanos),
 		History: mountVisitHistory,
@@ -172,7 +191,7 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 		c.Approval = &sftp.Approval{Session: o.Connection.Session, PID: o.ResumePID, ID: o.ApprovalID, Instance: o.Connection.Instance.String(), Path: o.Remote, ReadOnly: o.ReadOnly}
 		c.Open = func(ctx context.Context) (io.ReadWriteCloser, error) {
 			request := approvedResourceRequest(o.Connection.Session, o.ResumePID, o.ApprovalID, operation{Kind: "mount", Path: o.Remote, ReadOnly: o.ReadOnly})
-			return openIndependentResource(ctx, *o.Connection, request, s.auth, destination, s.observePeer)
+			return openIndependentResource(ctx, *o.Connection, request, s.auth, destination, observeHost)
 		}
 	} else {
 		connection := sshConnectionOptions(options{host: o.Host, ssh: o.SSH})
@@ -182,7 +201,7 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 		connection.Confirm, connection.Secret = auth.callbacks()
 		connection = withSSHDiagnostics(connection, os.Stderr, auth)
 		c.Open = func(ctx context.Context) (io.ReadWriteCloser, error) {
-			req := remoteServiceRequest{Operation: "mount-agent", onHost: s.observePeer}
+			req := remoteServiceRequest{Operation: "mount-agent", onHost: observeHost}
 			route := connection
 			first := destination.Host == ""
 			if !first {
@@ -251,6 +270,7 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 	var destination sshio.Destination
 	ready := func(info sftp.MountInfo) error {
 		s.record.Remote, s.record.Mountpoint = info.Root, info.Mountpoint
+		s.record.WindowsPaths = info.WindowsPaths
 		return publish(resourceStartup{resourceRecord: s.record, Mount: &mountStartup{
 			Alias: info.Alias, WindowsPaths: info.WindowsPaths, Destination: destination,
 		}})
