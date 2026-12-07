@@ -348,24 +348,23 @@ func TestWindowsOpenSSH(t *testing.T) {
 			send("\x02d")
 			wait("Detached from " + host + ":" + name)
 		})
-		dir := `%USERPROFILE%\.ssho`
 		// The same installed binary serves the remote daemon and clears its own state.
 		rawCommand := func(remote string) {
 			windowsRun(t, fixtureSSH(ctx, remote))
 		}
-		state := dir + `\state\daemon\daemon.json`
-		log := dir + `\logs\daemon.log`
-		rawCommand(`if not exist ` + state + ` exit /b 1`)
-		rawCommand(`if not exist ` + log + ` exit /b 1`)
+		state := `Join-Path $env:USERPROFILE '.ssho\state\daemon\daemon.json'`
+		log := `Join-Path $env:USERPROFILE '.ssho\logs\daemon.log'`
+		rawCommand(`powershell.exe -NoProfile -Command "if (-not (Test-Path (` + state + `))) { exit 1 }"`)
+		rawCommand(`powershell.exe -NoProfile -Command "if (-not (Test-Path (` + log + `))) { exit 1 }"`)
 		reset := command(append([]string{"kill", host, "--all", "--reset", "--ssh"}, sshOptions...)...)
 		reset.Stdin = strings.NewReader("y\n")
 		if out := windowsRun(t, reset); strings.Contains(string(out), name) ||
 			!strings.Contains(string(out), host) || !strings.Contains(string(out), "0.0.0") {
 			t.Fatalf("reset did not display the host and release:\n%s", out)
 		}
-		rawCommand(`if exist ` + state + ` exit /b 1`)
+		rawCommand(`powershell.exe -NoProfile -Command "if (Test-Path (` + state + `)) { exit 1 }"`)
 		// Logs stay available after the state reset.
-		rawCommand(`if not exist ` + log + ` exit /b 1`)
+		rawCommand(`powershell.exe -NoProfile -Command "if (-not (Test-Path (` + log + `))) { exit 1 }"`)
 		run("shell", host+":ci-after-reset", []string{"--no-profile"}, func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":ci-after-reset")
 			send("exit\r")

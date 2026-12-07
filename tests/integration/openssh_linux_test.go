@@ -371,6 +371,8 @@ exit 23`
 				}
 				if remote {
 					args = append(args, destination)
+				} else if protocol == "udp" {
+					args = append(args, destination)
 				}
 				cmd := exec.CommandContext(ctx, binary, args...)
 				if remote {

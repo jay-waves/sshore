@@ -22,7 +22,7 @@ install -o sshore-fixture -g sshore-fixture -m 600 "$fixture/identity.pub" /home
 install -o sshore-fixture -g sshore-fixture -m 600 "$fixture/identity" /home/sshore-fixture/nested-key
 # Sudo searches system directories and only authorizes this fixture's port list.
 cat > /etc/sudoers.d/sshore-fixture <<'EOF'
-Defaults:sshore-fixture secure_path="/usr/sbin:/usr/bin:/sbin:/bin"
+Defaults:sshore-fixture secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 Cmnd_Alias SSHO_PORTS = /usr/local/bin/ssho lsof, /usr/local/bin/ssho lsof *
 Cmnd_Alias SSHO_NETWORK_WORKER = /usr/bin/setsid /usr/local/bin/ssho daemon network-worker 00000000000000000000000000000000 /home/sshore-fixture/.ssho
 sshore-fixture ALL=(root) NOPASSWD: SSHO_PORTS, SSHO_NETWORK_WORKER
