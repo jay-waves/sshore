@@ -301,12 +301,15 @@ func TestWindowsOpenSSH(t *testing.T) {
 			t.Fatalf("remote working directory = %q, want %q", got, want)
 		}
 	})
-	t.Run("tunnel rejects a loopback SSH peer", func(t *testing.T) {
+	t.Run("tunnel rejects a loopback SSH peer without registering a task", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		args := append([]string{"tun", host, "--ssh"}, sshOptions...)
 		if out, err := command(args...).CombinedOutput(); err == nil ||
 			!strings.Contains(string(out), "requires a direct SSH connection to a usable IPv4 address") {
 			t.Fatalf("expected loopback peer rejection: %v\n%s", err, out)
+		}
+		if listing := string(windowsRun(t, command("pslist"))); strings.Contains(listing, "network") {
+			t.Fatalf("rejected tunnel left a registered network task:\n%s", listing)
 		}
 		if out, err := fixtureSSH(ctx, "echo SSH_CONTROL_OK").CombinedOutput(); err != nil ||
 			strings.TrimSpace(string(out)) != "SSH_CONTROL_OK" {
