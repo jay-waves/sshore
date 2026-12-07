@@ -29,14 +29,25 @@ func listListeners(ctx context.Context, host string, ssh []string) (listenerSnap
 }
 
 func runPortList(a cliArguments) (int, error) {
-	snapshot, err := listListeners(context.Background(), a.operand(0), a.ssh)
+	host, protocol, err := parseImportProtocol(a.operand(0))
+	if err != nil {
+		return 2, err
+	}
+	if host != "" {
+		if err := validateHostOperand("lsof", host); err != nil {
+			return 2, err
+		}
+	}
+	if host == "" && len(a.ssh) != 0 {
+		return 2, usage("lsof SSH options require a host")
+	}
+	snapshot, err := listListeners(context.Background(), host, a.ssh)
 	if err != nil {
 		return 1, err
 	}
-	includeUDP := a.has("--udp")
 	rows := [][]termui.TableCell{{{Text: "PROTO"}, {Text: "PORT"}, {Text: "ADDRESS"}, {Text: "PID"}, {Text: "PROCESS"}}}
 	for _, listener := range snapshot.Rows {
-		if listener.Protocol == "udp" && !includeUDP {
+		if listener.Protocol != protocol {
 			continue
 		}
 		pid := "-"

@@ -20,8 +20,8 @@ install -o sshore-fixture -g sshore-fixture -m 600 "$fixture/identity" /home/ssh
 # Sudo searches system directories and only authorizes this fixture's port list.
 cat > /etc/sudoers.d/sshore-fixture <<'EOF'
 Defaults:sshore-fixture secure_path="/usr/sbin:/usr/bin:/sbin:/bin"
-Cmnd_Alias SSHO_PORTS = /home/sshore-fixture/.ssho/clients/*/0.0.0/ssho lp, \
-    /home/sshore-fixture/.ssho/clients/*/0.0.0/ssho lp --udp
+Cmnd_Alias SSHO_PORTS = /home/sshore-fixture/.ssho/clients/*/0.0.0/ssho lsof, \
+    /home/sshore-fixture/.ssho/clients/*/0.0.0/ssho lsof :udp
 sshore-fixture ALL=(root) NOPASSWD: SSHO_PORTS
 EOF
 chmod 0440 /etc/sudoers.d/sshore-fixture

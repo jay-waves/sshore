@@ -756,27 +756,25 @@ account. Use ssho kill to stop a tunnel.
 			help: `Usage: ssho ls [PATH]
        ssho ls HOST[:PATH] [--ssh SSH options]
 
-List the current local directory or PATH. Use HOST to list the remote home,
-or HOST:/PATH to list a remote directory. Prefix local relative paths with ./.
+List the current local directory or PATH. Use HOST:~ for the remote home,
+HOST:/PATH for a remote directory, or HOST:~/PATH for a path inside the remote
+home. Prefix local relative paths with ./.
 ` + sshOptions,
-			examples: "List the local directory\n  ssho ls\n\nList a remote directory\n  ssho ls pi:/var/log\n",
+			examples: "List the local directory\n  ssho ls\n\nList the remote home\n  ssho ls pi:~\n\nList a remote directory\n  ssho ls pi:/var/log\n",
 		},
-		"lp": {
-			run: runPortList, selector: cliHostSelector, group: groupPlan9, ssh: true, max: 1,
-			flags: []string{"--udp"}, summary: "List listening ports",
-			help: `Usage: ssho lp [HOST] [--udp] [SSH options]
+		"lsof": {
+			run: runPortList, selector: cliNoSelector, group: groupPlan9, ssh: true, max: 1,
+			help: `Usage: ssho lsof [HOST[:tcp|udp]] [SSH options]
 
-Print TCP listeners on 127.0.0.1 or 0.0.0.0, sorted by port.
-Omit HOST to inspect this machine. A dash means the PID or process name
-could not be resolved.
-
-  --udp          Include UDP listeners
+List listeners on 127.0.0.1 or 0.0.0.0, sorted by port. TCP is the default;
+append :udp to select UDP. Omit HOST to inspect this machine, or use :udp for
+local UDP listeners. A dash means the PID or process name could not be resolved.
 ` + sshOptions,
 			examples: `List listeners on this machine
-  ssho lp
+  ssho lsof
 
-List TCP and UDP listeners on an SSH host
-  ssho lp work --udp
+List UDP listeners on an SSH host
+  ssho lsof work:udp
 `,
 		},
 		"daemon": {

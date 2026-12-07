@@ -104,13 +104,14 @@ From an attached remote shell, `ssho mount ::` requests approval to mount
 that shell's current directory to the client.
 
 Use `ssho pslist` to see running tasks, `ssho ls` for the current local
-directory, and `ssho ls pi:/var/log` for a remote directory.
+directory, `ssho ls pi:~` for the remote home, and `ssho ls pi:/var/log` for
+a remote directory.
 
 ## List ports
 
 ```sh
-ssho lp           # List local TCP port listeners
-ssho lp --udp pi  # List UDP listeners on remote pi
+ssho lsof         # List local TCP listeners
+ssho lsof pi:udp  # List UDP listeners on remote pi
 ```
 
 ## Help and troubleshooting

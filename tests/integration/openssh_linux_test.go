@@ -486,7 +486,7 @@ exit 23`
 		check("test ! -e " + oldServer + " && test -x " + newServer)
 	})
 
-	scenario("lp lists TCP by default and includes UDP on request locally and over SSH", func(t *testing.T, ctx context.Context) {
+	scenario("lsof selects TCP by default and UDP with a protocol suffix locally and over SSH", func(t *testing.T, ctx context.Context) {
 		udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -494,15 +494,23 @@ exit 23`
 		defer udp.Close()
 		port := strconv.Itoa(udp.LocalAddr().(*net.UDPAddr).Port)
 		localRow := []string{"UDP", port, "127.0.0.1", strconv.Itoa(os.Getpid())}
-		for _, machine := range []string{"", host} {
-			for _, includeUDP := range []bool{false, true} {
-				args := []string{"lp"}
-				if includeUDP {
-					args = append(args, "--udp")
+		for _, remote := range []bool{false, true} {
+			for _, protocol := range []string{"tcp", "udp"} {
+				args := []string{"lsof"}
+				destination := host
+				if protocol == "udp" {
+					if remote {
+						destination += ":udp"
+					} else {
+						destination = ":udp"
+					}
+				}
+				if remote {
+					args = append(args, destination)
 				}
 				cmd := exec.CommandContext(ctx, binary, args...)
-				if machine != "" {
-					cmd = command(ctx, append(args, machine)...)
+				if remote {
+					cmd = command(ctx, args...)
 				}
 				table, err := cmd.Output()
 				if err != nil {
@@ -523,21 +531,33 @@ exit 23`
 					ownedUDP = ownedUDP || slices.Equal(fields[:4], localRow)
 				}
 				// The fixture shares loopback. Only the local account can identify our process.
-				if !tcp || listedUDP != includeUDP || ownedUDP != (includeUDP && machine == "") {
+				if protocol == "tcp" && !tcp || protocol == "udp" && !listedUDP || ownedUDP != (protocol == "udp" && !remote) {
 					t.Fatalf("wrong listeners for %v:\n%s", cmd.Args, table)
 				}
 			}
 		}
 	})
-	scenario("lp inside an attached shell can be piped on the remote host", func(t *testing.T, ctx context.Context) {
+	scenario("ls resolves remote home shorthand and paths under it", func(t *testing.T, ctx context.Context) {
+		run(t, ctx, "sh", host, "--", "sh", "-c",
+			`mkdir -p "$HOME/.ssho-ls-home-test" && printf marker > "$HOME/.ssho-ls-home-test/marker" && printf home > "$HOME/.ssho-ls-home-marker"`)
+		home := run(t, ctx, "ls", host+":~")
+		if !strings.Contains(home, ".ssho-ls-home-marker") || !strings.Contains(home, ".ssho-ls-home-test/") {
+			t.Fatalf("remote home listing omitted its fixture entries:\n%s", home)
+		}
+		subdirectory := run(t, ctx, "ls", host+":~/.ssho-ls-home-test")
+		if strings.TrimSpace(subdirectory) != "marker" {
+			t.Fatalf("remote home-relative listing: %q", subdirectory)
+		}
+	})
+	scenario("lsof inside an attached shell can be piped on the remote host", func(t *testing.T, ctx context.Context) {
 		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "port-list", "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":port-list")
-			send("ssho lp | awk '$1 == \"TCP\" && $2 == 2222 {print \"REMOTE_PORT=\" $2}'\n")
+			send("ssho lsof | awk '$1 == \"TCP\" && $2 == 2222 {print \"REMOTE_PORT=\" $2}'\n")
 			wait("REMOTE_PORT=2222")
 			send("exit\n")
 		})
 	})
-	scenario("sudo ssho lp sees listener owners in a managed shell", func(t *testing.T, ctx context.Context) {
+	scenario("sudo ssho lsof sees listener owners in a managed shell", func(t *testing.T, ctx context.Context) {
 		udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -547,12 +567,12 @@ exit 23`
 		owner := fmt.Sprintf(" | awk '$1 == \"UDP\" && $2 == %d {print \"PORT_\" \"OWNER=\" $4}'\n", port)
 		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "sudo-port-list", "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":sudo-port-list")
-			send("sudo ssho lp | awk '$1 == \"TCP\" && $2 == 2222 {print \"TCP_\" \"PORT=\" $2}'\n")
+			send("sudo ssho lsof | awk '$1 == \"TCP\" && $2 == 2222 {print \"TCP_\" \"PORT=\" $2}'\n")
 			wait("TCP_PORT=2222")
 			// The SSH account shares this loopback but cannot inspect the test process.
-			send("ssho lp --udp" + owner)
+			send("ssho lsof :udp" + owner)
 			wait("PORT_OWNER=-")
-			send("sudo ssho lp --udp" + owner)
+			send("sudo ssho lsof :udp" + owner)
 			wait("PORT_OWNER=" + strconv.Itoa(os.Getpid()))
 			send("sudo --version\n")
 			wait("Sudo version")

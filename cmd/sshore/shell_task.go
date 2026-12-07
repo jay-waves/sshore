@@ -453,9 +453,9 @@ func prepareHostedSudo(executable string) (string, error) {
 	}
 	path := filepath.Join(dir, "sudo")
 	script := `#!/bin/sh
-if [ "${1-}" = ssho ] && [ "${2-}" = lp ]; then
+if [ "${1-}" = ssho ] && [ "${2-}" = lsof ]; then
     case $#:${3-} in
-        2:|3:--udp)
+        2:|3::udp)
             shift
             exec ` + sudo + ` -- ` + shell.QuotePOSIX(executable) + ` "$@"
             ;;

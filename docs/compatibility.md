@@ -43,8 +43,9 @@ operations can still run when shell delegation is unavailable. See
 See the [shell startup rules](../internal/shell/startup.go) for the arguments
 used for each executable.
 
-Inside a managed Linux SSH shell with the injected PATH, `sudo ssho lp` uses the deployed
-executable to list TCP listeners and their processes. Add `--udp` to include UDP listeners.
+Inside a managed Linux SSH shell with the injected PATH, `sudo ssho lsof` uses the
+deployed executable to list TCP listeners and their processes. Use `lsof :udp` to
+list UDP listeners.
 The system `sudo` handles authentication and permissions.
 
 `ssho sh HOST -- COMMAND...` runs the command through the destination's shell,

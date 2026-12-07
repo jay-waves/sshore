@@ -88,6 +88,18 @@ func printRemoteDirectory(parsed cliArguments, host, remotePath string) (int, er
 		return 1, err
 	}
 	defer ftp.Close()
+	if remotePath == "~" || strings.HasPrefix(remotePath, "~/") {
+		// The SFTP session starts in the account's home directory.
+		home, err := ftp.RealPath(".")
+		if err != nil {
+			return 1, err
+		}
+		if remotePath == "~" {
+			remotePath = home
+		} else {
+			remotePath = path.Join(home, strings.TrimPrefix(remotePath, "~/"))
+		}
+	}
 	if remotePath == "" {
 		remotePath = "."
 	}

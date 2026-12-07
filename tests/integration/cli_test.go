@@ -85,9 +85,9 @@ func TestCLI(t *testing.T) {
 		{"shutdown accepts one account", []string{"kill", "--all", "one", "two"}, 2, "unexpected argument: two"},
 		{"empty host cannot become a local shutdown", []string{"kill", "--all", "--", ""}, 2, "empty argument"},
 		{"reset requires daemon shutdown scope", []string{"kill", "work", "--reset"}, 2, "--reset requires --all"},
-		{"port list takes a single host", []string{"lp", "work:", ":"}, 2, "unexpected argument"},
-		{"port list rejects the attached client endpoint", []string{"lp", "::"}, 2, "SSH host"},
-		{"port list works with redirected output", []string{"lp"}, 0, "PROCESS"},
+		{"port list takes a single host", []string{"lsof", "work:", ":"}, 2, "unexpected argument"},
+		{"port list rejects the attached client endpoint", []string{"lsof", "::"}, 2, "SSH host"},
+		{"port list works with redirected output", []string{"lsof"}, 0, "PROCESS"},
 		{"startup reserves IPv6-shaped origin", []string{"sh", "::1"}, 2, "select : or an SSH host"},
 	} {
 		run(tc, false)
