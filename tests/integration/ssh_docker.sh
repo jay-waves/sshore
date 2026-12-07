@@ -18,7 +18,6 @@ trap 'rm -rf "$fixture"' EXIT
 payload=$fixture/payload
 mkdir -p "$payload/repo/tests/integration"
 chmod 755 "$fixture" "$payload"
-cp -R tests/integration/testdata "$payload/repo/tests/integration/"
 cp tests/integration/alpine_fixture.sh tests/integration/alpine_init.sh "$fixture/"
 printf '%s\n' "${1:-^Test(CLI|OpenSSH|ShellCgroup|TmuxSession|TmuxSlowAttach|MountWorkerShutdown|MountEndMarkers|MountDirectoryWatch|MountRealPathStat|MountRemovesFilesAndEmptyDirectories|ApprovedReadOnlyMountRejectsServerMutation|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication)$}" > "$payload/pattern"
 

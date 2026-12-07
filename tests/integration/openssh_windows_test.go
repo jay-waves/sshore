@@ -94,7 +94,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Setenv("SSHO_TEST_DATA_ROOT", root)
-		script, err := filepath.Abs(filepath.Join("..", "..", "internal", "ssh", "copy_id.ps1"))
+		script, err := filepath.Abs(filepath.Join("internal", "ssh", "copy_id.ps1"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -348,7 +348,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 			send("\x02d")
 			wait("Detached from " + host + ":" + name)
 		})
-		dir := `.\.ssho`
+		dir := `%USERPROFILE%\.ssho`
 		// The same installed binary serves the remote daemon and clears its own state.
 		rawCommand := func(remote string) {
 			windowsRun(t, fixtureSSH(ctx, remote))
