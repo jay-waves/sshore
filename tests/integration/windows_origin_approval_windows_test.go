@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/charmbracelet/x/ansi"
 )
 
 func checkWindowsImportEnv(t *testing.T, ctx context.Context, command func(...string) *exec.Cmd, key, value string) {
@@ -53,12 +51,6 @@ func testWindowsOriginApproval(t *testing.T, host string, command func(...string
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Remove(marker.Name()) })
-	var mountName string
-	t.Cleanup(func() {
-		if mountName != "" {
-			_ = command("kill", mountName).Run()
-		}
-	})
 	run(t, endpoint, func(send func(string), wait terminalWait) {
 		wait("Connected " + endpoint)
 		send("set RESULT=ORIGIN\r")
@@ -73,13 +65,7 @@ func testWindowsOriginApproval(t *testing.T, host string, command func(...string
 		send("ssho mount ::\r")
 		wait("Export this client's home directory? [y/N]:", true)
 		send("y\r")
-		line := ansi.Strip(wait("Started mount/"))
-		_, task, _ := strings.Cut(line, "Started mount/")
-		mountName, _, _ = strings.Cut(strings.TrimSpace(task), ":")
-		mountName = strings.TrimSpace(mountName)
-		if mountName == "" {
-			t.Fatalf("missing imported resource identity: %s", line)
-		}
+		wait("C:\\Users\\sshore-fixture>", true)
 		send("echo MOUNT_STATUS=%ERRORLEVEL%\r")
 		wait("MOUNT_STATUS=0")
 		send("type \"%USERPROFILE%\\mnt\\" + hostname + "\\" + markerName + "\"\r")
@@ -87,4 +73,17 @@ func testWindowsOriginApproval(t *testing.T, host string, command func(...string
 		wait("C:\\Users\\sshore-fixture>", true)
 		send("exit 0\r")
 	})
+	// This client owns a disposable daemon. Its one mount survives the shell.
+	listing := string(windowsRun(t, command("pslist")))
+	var mounts []string
+	for _, line := range strings.Split(listing, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && fields[2] == "mount" {
+			mounts = append(mounts, fields[0])
+		}
+	}
+	if len(mounts) != 1 {
+		t.Fatalf("expected one exported mount after the shell exited:\n%s", listing)
+	}
+	windowsRun(t, command("kill", mounts[0]))
 }
