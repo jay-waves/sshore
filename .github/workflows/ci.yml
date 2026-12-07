@@ -148,14 +148,8 @@ jobs:
             ssho --version
             getcap /usr/bin/ssho | tee /dev/stderr | grep -Eq " (cap_net_admin,cap_bpf|cap_bpf,cap_net_admin)=ep$"
           '
-      - name: Prepare KVM for Alpine integration
-        run: |
-          test -c /dev/kvm
-          sudo chmod a+rw /dev/kvm
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86
       - name: Alpine OpenSSH and FUSE integration
-        run: tests/integration/ssh_docker.sh --kvm
+        run: tests/integration/ssh_docker.sh
   windows-tests:
     name: Windows tests
     if: github.event_name != 'pull_request'

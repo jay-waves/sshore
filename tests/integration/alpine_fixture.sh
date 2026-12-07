@@ -7,6 +7,9 @@ chmod 755 "$fixture"
 cp /fixture/ssho "$fixture/"
 install -o root -g root -m 755 /fixture/ssho /usr/local/bin/ssho
 mkdir -p /run/sshd
+# Docker exposes the FUSE device to the container. Allow the SSH test account
+# to open it for unprivileged mounts through fusermount.
+chmod 0666 /dev/fuse
 # The root mirror test verifies access through the unprivileged SSH account.
 chmod 0700 /root
 ssh-keygen -q -t ed25519 -N '' -f "$fixture/identity"
