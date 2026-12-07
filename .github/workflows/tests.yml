@@ -90,6 +90,7 @@ jobs:
           Copy-Item (Join-Path $extract 'WinDivert-2.2.2-A\x64\WinDivert.dll') (Join-Path $env:RUNNER_TEMP 'WinDivert.dll') -Force
           Copy-Item (Join-Path $extract 'WinDivert-2.2.2-A\x64\WinDivert64.sys') (Join-Path $env:RUNNER_TEMP 'WinDivert64.sys') -Force
       - name: Install WinFsp
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: choco install winfsp --yes --no-progress
       - name: Windows CLI, installer, ConPTY and mount integration
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

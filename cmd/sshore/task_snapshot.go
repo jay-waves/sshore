@@ -236,13 +236,12 @@ func (s *daemonTasks) inventoryChanged(ids ...string) {
 func (s *daemonTasks) appendLiveTasks(inv *inventory, prefix string) {
 	s.rowsMu.RLock()
 	defer s.rowsMu.RUnlock()
-	for id, row := range s.rows {
-		if !strings.HasPrefix(id, prefix) {
-			continue
-		}
+	for _, row := range s.rows {
 		if row.shell != nil {
-			inv.Shells = append(inv.Shells, *row.shell)
-		} else {
+			if strings.HasPrefix(row.shell.Instance.String(), prefix) {
+				inv.Shells = append(inv.Shells, *row.shell)
+			}
+		} else if strings.HasPrefix(row.resource.UID.String(), prefix) {
 			inv.Resources = append(inv.Resources, *row.resource)
 		}
 	}

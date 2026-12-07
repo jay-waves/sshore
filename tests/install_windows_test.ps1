@@ -44,7 +44,12 @@ function New-TestRelease([string]$ReleaseVersion, [string]$Architecture, [string
     $archivePath = Join-Path $root $asset
     if ([IO.File]::Exists($archivePath)) { [IO.File]::Delete($archivePath) }
     $zip = [IO.Compression.ZipFile]::Open($archivePath, [IO.Compression.ZipArchiveMode]::Create)
-    try { $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $fixture, $EntryName) }
+    try {
+        $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $fixture, $EntryName)
+        foreach ($name in @('WinDivert.dll', 'WinDivert64.sys', 'WinDivert-LICENSE.txt', 'WinDivert-README.txt')) {
+            $null = $zip.CreateEntry($name)
+        }
+    }
     finally { $zip.Dispose() }
     $hash = (Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
     [IO.File]::WriteAllText((Join-Path $root 'SHA256SUMS'), "$hash  $asset`r`n")
