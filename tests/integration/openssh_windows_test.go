@@ -354,8 +354,10 @@ func TestWindowsOpenSSH(t *testing.T) {
 		}
 		state := `Join-Path $env:USERPROFILE '.ssho\state\daemon\daemon.json'`
 		log := `Join-Path $env:USERPROFILE '.ssho\logs\daemon.log'`
+		legacy := `Join-Path $env:APPDATA 'ssho'`
 		rawCommand(`powershell.exe -NoProfile -Command "if (-not (Test-Path (` + state + `))) { exit 1 }"`)
 		rawCommand(`powershell.exe -NoProfile -Command "if (-not (Test-Path (` + log + `))) { exit 1 }"`)
+		rawCommand(`powershell.exe -NoProfile -Command "New-Item -ItemType Directory -Force (` + legacy + `) | Out-Null"`)
 		reset := command(append([]string{"kill", host, "--all", "--reset", "--ssh"}, sshOptions...)...)
 		reset.Stdin = strings.NewReader("y\n")
 		if out := windowsRun(t, reset); strings.Contains(string(out), name) ||
@@ -365,6 +367,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 		rawCommand(`powershell.exe -NoProfile -Command "if (Test-Path (` + state + `)) { exit 1 }"`)
 		// Logs stay available after the state reset.
 		rawCommand(`powershell.exe -NoProfile -Command "if (-not (Test-Path (` + log + `))) { exit 1 }"`)
+		rawCommand(`powershell.exe -NoProfile -Command "if (Test-Path (` + legacy + `)) { exit 1 }"`)
 		run("shell", host+":ci-after-reset", []string{"--no-profile"}, func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":ci-after-reset")
 			send("exit\r")

@@ -16,6 +16,14 @@ import (
 
 const historyLock = "history.lock"
 
+func historyLockPath() (string, error) {
+	dir, err := daemonDirectory()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, historyLock), nil
+}
+
 // historyTransaction opens the account database only for the supplied transaction.
 // The separate lock coordinates opening the database with removal by reset.
 func historyTransaction(root string, write bool, run func(*bolt.Tx) error) error {
@@ -36,7 +44,11 @@ func stateDBTransaction(root, file string, write bool, run func(*bolt.Tx) error)
 	} else if _, err := prepareStateDir(root, ""); err != nil {
 		return err
 	}
-	lock, err := acquireStateFileLock(filepath.Join(root, historyLock), !write)
+	lockPath, err := historyLockPath()
+	if err != nil {
+		return err
+	}
+	lock, err := acquireStateFileLock(lockPath, !write)
 	if err != nil {
 		return err
 	}

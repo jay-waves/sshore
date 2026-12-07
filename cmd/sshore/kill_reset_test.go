@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestResetClearsPreviousDefaultRoots(t *testing.T) {
+func TestResetRemovesStateAndLegacyConfigButKeepsLogs(t *testing.T) {
 	home := t.TempDir()
 	if runtime.GOOS == "windows" {
 		t.Setenv("USERPROFILE", home)
@@ -18,19 +18,26 @@ func TestResetClearsPreviousDefaultRoots(t *testing.T) {
 		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 		t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
 	}
-	t.Setenv("SSHO_HOME", "")
+	sshoHome := filepath.Join(home, "ssho-home")
+	t.Setenv("SSHO_HOME", sshoHome)
 
 	config, err := os.UserConfigDir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacyState := filepath.Join(config, "ssho")
-	stateFile := filepath.Join(legacyState, "old-state")
-	if err := os.MkdirAll(filepath.Dir(stateFile), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(stateFile, nil, 0600); err != nil {
-		t.Fatal(err)
+	stateRoot := filepath.Join(sshoHome, "state")
+	legacyRoot := filepath.Join(config, "ssho")
+	logFile := filepath.Join(sshoHome, "logs", "client.log")
+	userFile := filepath.Join(sshoHome, "user-data.txt")
+	for _, file := range []string{
+		filepath.Join(stateRoot, "old-state"), filepath.Join(legacyRoot, "old-state"), logFile, userFile,
+	} {
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	paths, err := prepareReset()
 	if err != nil {
@@ -39,7 +46,15 @@ func TestResetClearsPreviousDefaultRoots(t *testing.T) {
 	if err := paths.clear(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(stateFile); !os.IsNotExist(err) {
-		t.Fatalf("previous default state remains at %s: %v", stateFile, err)
+	for _, root := range []string{stateRoot, legacyRoot} {
+		if _, err := os.Stat(root); !os.IsNotExist(err) {
+			t.Fatalf("previous ssho data remains at %s: %v", root, err)
+		}
+	}
+	if _, err := os.Stat(logFile); err != nil {
+		t.Fatalf("reset removed logs: %v", err)
+	}
+	if _, err := os.Stat(userFile); err != nil {
+		t.Fatalf("reset removed data outside state: %v", err)
 	}
 }

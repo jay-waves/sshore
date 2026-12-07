@@ -702,9 +702,9 @@ and stopping the local daemon.
 With HOST, it stops this client's daemon on that host and the local resources
 connected to it.
 
---reset also clears account state while keeping the installed program. With
-HOST, it clears state on the remote account after one confirmation. Reset
-always asks for confirmation.
+--reset also removes account state and the old ssho config directory while
+keeping logs and the installed program. With HOST, it resets the remote account
+after one confirmation. Reset always asks for confirmation.
 Run a local reset outside managed shells.
 ` + sshOptions,
 			examples: `Stop a task by ID from ssho pslist

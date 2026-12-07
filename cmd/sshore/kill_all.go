@@ -68,7 +68,7 @@ func killLocalAccount(ctx context.Context, reset bool) error {
 			return err
 		}
 		defer owner.Close()
-		if err := paths.clear(startup, owner); err != nil {
+		if err := paths.clear(); err != nil {
 			return err
 		}
 		auditAction("account_state_reset", "kill")
