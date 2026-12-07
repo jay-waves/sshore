@@ -30,8 +30,10 @@ export GOOS=linux GOARCH=amd64 CGO_ENABLED=0
     -f tests/integration/alpine.Dockerfile "$fixture"
 image=$(cat "$fixture/image-id")
 if [ "$target" = fixture ]; then
+    # AppArmor permits fusermount3 to search private SSH home directories
+    # with DAC_READ_SEARCH, which Docker's default capability set omits.
     "$container" run --rm --init --cgroupns private --network none --device /dev/fuse \
-        --cap-add BPF --cap-add SYS_ADMIN --cap-add NET_ADMIN \
+        --cap-add BPF --cap-add SYS_ADMIN --cap-add NET_ADMIN --cap-add DAC_READ_SEARCH \
         --security-opt apparmor=unconfined --security-opt seccomp=unconfined \
         -v "$payload:/fixture:ro,Z" "$image"
     exit

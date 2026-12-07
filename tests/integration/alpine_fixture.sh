@@ -95,5 +95,8 @@ cd /fixture/repo/tests/integration
     -test.run "$(cat /fixture/pattern)" -test.v -test.timeout 90s || {
     status=$?
     cat "$fixture/sshd.log" >&2
+    for log in /home/sshore-fixture/.ssho/logs/daemon.log "$SSHO_HOME/logs/daemon.log"; do
+        if [ -f "$log" ]; then tail -n 60 "$log" >&2; fi
+    done
     exit "$status"
 }

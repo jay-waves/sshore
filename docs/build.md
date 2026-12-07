@@ -84,10 +84,11 @@ Start with these scenarios when reviewing a design change:
   its SSH account. Mount scenarios cover
   open handles across replacement, file I/O, directory operations, remote
   changes, symlink handling, read-only mounts, and unmount.
-- CI runs the fixture in an Alpine guest so FUSE and cgroups use the guest kernel
-  and device permissions. Reproduce it on a Linux amd64 host with QEMU and
-  `/dev/kvm` using `tests/integration/ssh_docker.sh --kvm`. Either mode accepts
-  a Go test pattern, for example `'^TestOpenSSH$/^mount'`.
+- CI uses the Docker fixture. Its `DAC_READ_SEARCH` capability lets the
+  AppArmor-confined `fusermount3` traverse the SSH account's private home.
+  To test against the Alpine guest kernel locally on Linux amd64 with QEMU and
+  `/dev/kvm`, use `tests/integration/ssh_docker.sh --kvm`. Either mode accepts a
+  Go test pattern, for example `'^TestOpenSSH$/^mount'`.
 - CI builds the Windows client and test executables and packages WinDivert and WinFsp.
   Test jobs install the setup bundle and run the artifacts from the same workflow.
 - The Windows Server 2025 job checks local ConPTY and remote shell creation,
