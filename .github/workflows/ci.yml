@@ -130,13 +130,14 @@ jobs:
         run: |
           sudo apt-get install -y ./packages/ssho_*_linux_amd64.deb
           ssho --version
-          getcap /usr/bin/ssho | grep -F 'cap_bpf,cap_net_admin=ep'
+          getcap /usr/bin/ssho | tee /dev/stderr | grep -Eq ' (cap_net_admin,cap_bpf|cap_bpf,cap_net_admin)=ep$'
       - name: Install Fedora package and verify capabilities
         run: |
-          docker run --rm -v "$GITHUB_WORKSPACE/packages:/packages:ro" fedora:latest bash -euc '
+          docker run --rm --cap-add BPF --cap-add NET_ADMIN \
+            -v "$GITHUB_WORKSPACE/packages:/packages:ro" fedora:latest bash -euc '
             dnf install -y /packages/ssho_*_linux_amd64.rpm
             ssho --version
-            getcap /usr/bin/ssho | grep -F "cap_bpf,cap_net_admin=ep"
+            getcap /usr/bin/ssho | tee /dev/stderr | grep -Eq " (cap_net_admin,cap_bpf|cap_bpf,cap_net_admin)=ep$"
           '
       - name: Core unit tests
         run: |
