@@ -352,10 +352,10 @@ func TestWindowsOpenSSH(t *testing.T) {
 		rawCommand := func(remote string) {
 			windowsRun(t, fixtureSSH(ctx, remote))
 		}
-		state := `Join-Path $env:USERPROFILE '.ssho\state\daemon\daemon.json'`
+		endpoint := `Join-Path $env:USERPROFILE '.ssho\daemon\daemon.json'`
 		log := `Join-Path $env:USERPROFILE '.ssho\logs\daemon.log'`
 		legacy := `Join-Path $env:APPDATA 'ssho'`
-		rawCommand(`powershell.exe -NoProfile -Command "if (-not (Test-Path (` + state + `))) { exit 1 }"`)
+		rawCommand(`powershell.exe -NoProfile -Command "if (-not (Test-Path (` + endpoint + `))) { exit 1 }"`)
 		rawCommand(`powershell.exe -NoProfile -Command "if (-not (Test-Path (` + log + `))) { exit 1 }"`)
 		rawCommand(`powershell.exe -NoProfile -Command "New-Item -ItemType Directory -Force (` + legacy + `) | Out-Null"`)
 		reset := command(append([]string{"kill", host, "--all", "--reset", "--ssh"}, sshOptions...)...)
@@ -364,7 +364,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 			!strings.Contains(string(out), host) || !strings.Contains(string(out), "0.0.0") {
 			t.Fatalf("reset did not display the host and release:\n%s", out)
 		}
-		rawCommand(`powershell.exe -NoProfile -Command "if (Test-Path (` + state + `)) { exit 1 }"`)
+		rawCommand(`powershell.exe -NoProfile -Command "if (Test-Path (` + endpoint + `)) { exit 1 }"`)
 		// Logs stay available after the state reset.
 		rawCommand(`powershell.exe -NoProfile -Command "if (-not (Test-Path (` + log + `))) { exit 1 }"`)
 		rawCommand(`powershell.exe -NoProfile -Command "if (Test-Path (` + legacy + `)) { exit 1 }"`)

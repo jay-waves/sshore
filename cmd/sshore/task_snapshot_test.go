@@ -17,8 +17,9 @@ func TestInventoryReadsHistoryWhileShellIsBusy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := filepath.Join(t.TempDir(), "state")
-	t.Setenv("SSHO_HOME", filepath.Dir(root))
+	home := filepath.Join(t.TempDir(), "ssho")
+	root := filepath.Join(home, "state")
+	t.Setenv("SSHO_HOME", home)
 	row := shellView{
 		Host: "work", Instance: newTaskNumber(), Name: "remembered-shell",
 		State: taskDetached, PID: 42,
@@ -118,8 +119,9 @@ func TestDaemonRecordReadsExistingLocatorAndRequiresUID(t *testing.T) {
 }
 
 func TestSyncObservedShellsReplacesSeenTasks(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "state")
-	t.Setenv("SSHO_HOME", filepath.Dir(root))
+	home := filepath.Join(t.TempDir(), "ssho")
+	root := filepath.Join(home, "state")
+	t.Setenv("SSHO_HOME", home)
 	peer := hostInfo{User: "u", Address: "127.0.0.1", Port: "22"}
 	old := shellView{Instance: newTaskNumber(), Name: "old", State: taskDetached, PID: 42}
 	current := shellView{Instance: newTaskNumber(), Name: "current", State: taskActive, PID: 43}

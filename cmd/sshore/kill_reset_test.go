@@ -58,3 +58,43 @@ func TestResetRemovesStateAndLegacyConfigButKeepsLogs(t *testing.T) {
 		t.Fatalf("reset removed data outside state: %v", err)
 	}
 }
+
+func TestResetKeepsCustomHomeWhenItIsLegacyConfigDirectory(t *testing.T) {
+	home := t.TempDir()
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	} else {
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	}
+	config, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	custom := filepath.Join(config, "ssho")
+	t.Setenv("SSHO_HOME", custom)
+	stateFile := filepath.Join(custom, "state", "data")
+	if err := os.MkdirAll(filepath.Dir(stateFile), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stateFile, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := prepareReset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paths.legacy != "" {
+		t.Fatalf("reset would remove its own coordination directory: %s", paths.legacy)
+	}
+	if err := paths.clear(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stateFile); !os.IsNotExist(err) {
+		t.Fatalf("state remains: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(custom, "daemon")); err != nil {
+		t.Fatalf("reset removed daemon coordination directory: %v", err)
+	}
+}

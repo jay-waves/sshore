@@ -202,17 +202,7 @@ func openPrivateReadOnly(path string) (*os.File, error) {
 }
 
 func acquireStateFileLock(path string, shared bool) (*sys.FileLock, error) {
-	var lock *sys.FileLock
-	var err error
-	if shared {
-		file, err := openPrivateReadOnly(path)
-		if err != nil {
-			return nil, err
-		}
-		lock = sys.NewFileLock(file)
-	} else {
-		lock, err = openPrivateFileLock(path)
-	}
+	lock, err := openPrivateFileLock(path)
 	if err != nil {
 		return nil, err
 	}

@@ -38,7 +38,7 @@ func prepareReset() (resetPaths, error) {
 		return resetPaths{}, err
 	}
 	legacy := filepath.Join(base, "ssho")
-	if filepath.Clean(legacy) != filepath.Clean(root) {
+	if filepath.Clean(legacy) != filepath.Clean(root) && !resetContains(legacy, account) {
 		legacy, err = validateResetDirectory(legacy)
 		if err != nil {
 			return resetPaths{}, err

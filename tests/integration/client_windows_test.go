@@ -227,10 +227,6 @@ func TestWindowsInventoryReadPreservesDatabasePermissions(t *testing.T) {
 	if err := os.MkdirAll(connections, 0700); err != nil {
 		t.Fatal(err)
 	}
-	lock := filepath.Join(root, "history.lock")
-	if err := os.WriteFile(lock, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
 	db := filepath.Join(connections, "participation.db")
 	history, err := bolt.Open(db, 0600, nil)
 	if err != nil {
@@ -239,7 +235,7 @@ func TestWindowsInventoryReadPreservesDatabasePermissions(t *testing.T) {
 	if err := history.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{root, connections, lock, db} {
+	for _, name := range []string{root, connections, db} {
 		if err := sys.EnsurePrivateStatePath(name, name == root || name == connections); err != nil {
 			t.Fatal(err)
 		}
