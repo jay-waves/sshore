@@ -6,6 +6,14 @@
 Experimental `plan9` branch of sshore. This build is named `ssho` and keeps
 its local and remote state separate so it can run beside `sshore`.
 
+## Install on Fedora
+
+```sh
+sudo dnf install https://github.com/jay-waves/sshore/releases/download/oX.Y.Z/ssho_X.Y.Z_linux_amd64.rpm
+```
+
+Replace `X.Y.Z` with the release version.
+
 ## Build
 
 ```sh

@@ -16,7 +16,7 @@ concurrency:
 jobs:
   build:
     name: Build packages
-    runs-on: ubuntu-latest
+    runs-on: windows-2025
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -31,6 +31,7 @@ jobs:
             sftp/go.mod
             sftp/go.sum
       - name: Prepare signed WinDivert runtime
+        shell: bash
         run: |
           mkdir -p dist
           curl --fail --location https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip -o "$RUNNER_TEMP/windivert.zip"
@@ -44,6 +45,7 @@ jobs:
           echo "SSHO_WINDIVERT_LICENSE=$GITHUB_WORKSPACE/dist/WinDivert-LICENSE.txt" >> "$GITHUB_ENV"
           echo "SSHO_WINDIVERT_README=$GITHUB_WORKSPACE/dist/WinDivert-README.txt" >> "$GITHUB_ENV"
       - name: Prepare WinFsp bundle prerequisite
+        shell: bash
         run: |
           curl --fail --location https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi -o dist/winfsp.msi
           echo '36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19  dist/winfsp.msi' | sha256sum --check
@@ -52,11 +54,13 @@ jobs:
         with:
           dotnet-version: 8.0.x
       - name: Install WiX bundle tools
+        shell: bash
         run: |
           dotnet tool install --global wix --version 5.0.2
           wix extension add --global WixToolset.Bal.wixext/5.0.2
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
       - name: Build and package
+        shell: bash
         run: |
           go run ./scripts
           cp dist/winfsp.msi packages/winfsp.msi
