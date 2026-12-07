@@ -26,6 +26,8 @@ var errDaemonDraining = errors.New("daemon is shutting down")
 
 type daemonTasks struct {
 	network     tun.Network
+	tunWorkerMu sync.Mutex
+	tunWorker   *elevatedTunWorker
 	inventoryMu sync.Mutex
 	rowsMu      sync.RWMutex
 	rows        map[string]liveTaskRow
@@ -36,6 +38,17 @@ type daemonTasks struct {
 	draining    bool
 	mu          sync.Mutex
 	entries     map[TaskID]daemonTask
+}
+
+func (s *daemonTasks) closeNetwork() {
+	s.network.Close()
+	s.tunWorkerMu.Lock()
+	worker := s.tunWorker
+	s.tunWorker = nil
+	s.tunWorkerMu.Unlock()
+	if worker != nil {
+		_ = worker.close()
+	}
 }
 
 func (s *daemonTasks) newShell(name, directory string, env []string, parent *shellTask, hosted bool) (*shellTask, error) {

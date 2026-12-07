@@ -742,7 +742,9 @@ Use ssho kill to stop a mount.
 
 Capture the SSH server's IPv4 address and route selected traffic through SSH.
 TCP is the default; add :udp to select UDP. Linux uses eBPF; Windows uses
-WinDivert. Use ssho kill to stop a tunnel.
+WinDivert and asks for UAC when the first tunnel starts. Windows reuses one
+elevated worker for the account daemon; UAC must elevate the current Windows
+account. Use ssho kill to stop a tunnel.
 ` + sshOptions,
 			examples: "Route TCP through SSH\n  ssho tun pi\n\nRoute UDP through SSH\n  ssho tun pi:udp\n",
 		},

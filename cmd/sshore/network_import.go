@@ -95,6 +95,9 @@ func (n networkConfig) transportProtocol() tun.Protocol {
 }
 
 func (tasks *daemonTasks) runNetworkImport(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
+	if runtime.GOOS == "windows" {
+		return tasks.runElevatedWindowsNetworkImport(ctx, config, enc, client, log, request, task)
+	}
 	n := *config.Network
 	if err := n.validate(); err != nil {
 		return err
@@ -104,30 +107,17 @@ func (tasks *daemonTasks) runNetworkImport(ctx context.Context, config resourceC
 	dec := jsontext.NewDecoder(io.LimitReader(client, daemonBodyLimit))
 	commit := awaitResourceCommit(dec, cancel)
 	service := &resourceService{record: config.record(), auth: config.Auth, directory: request.Directory, log: log}
-	connection, err := openNetworkAgent(ctx, n, service, request.Env)
+	connection, device, err := openNetworkTunnel(ctx, &tasks.network, n, service, request.Env)
 	if err != nil {
 		return err
 	}
 	defer connection.process.CloseAndWait()
 	defer connection.mux.Close()
+	defer device.Close()
 	go func() {
 		_, _ = io.Copy(io.Discard, connection.control)
 		cancel()
 	}()
-
-	targetIP, err := netip.ParseAddr(connection.process.Destination().PeerIP)
-	if err != nil || !targetIP.Is4() || !targetIP.IsGlobalUnicast() {
-		return fmt.Errorf("tunnel requires a direct SSH connection to a usable IPv4 address")
-	}
-	sshPort, err := strconv.ParseUint(connection.process.Destination().Port, 10, 16)
-	if err != nil || sshPort == 0 {
-		return fmt.Errorf("invalid SSH peer port %q", connection.process.Destination().Port)
-	}
-	device, err := tasks.network.Start(ctx, targetIP, uint16(sshPort), n.transportProtocol(), networkDialer{mux: connection.mux})
-	if err != nil {
-		return err
-	}
-	defer device.Close()
 	service.record.HostIP = device.Addr().String()
 	if err := tasks.handoffResource(ctx, client, enc, task, service.record, nil, commit, func() error {
 		cancel()
@@ -137,6 +127,33 @@ func (tasks *daemonTasks) runNetworkImport(ctx context.Context, config resourceC
 	}
 	<-device.Done()
 	return nil
+}
+
+func openNetworkTunnel(ctx context.Context, network *tun.Network, config networkConfig, service *resourceService, env []string) (*networkAgentConnection, *tun.Session, error) {
+	connection, err := openNetworkAgent(ctx, config, service, env)
+	if err != nil {
+		return nil, nil, err
+	}
+	closeConnection := func() {
+		_ = connection.mux.Close()
+		connection.process.CloseAndWait()
+	}
+	peer, err := netip.ParseAddr(connection.process.Destination().PeerIP)
+	if err != nil || !peer.Is4() || !peer.IsGlobalUnicast() {
+		closeConnection()
+		return nil, nil, fmt.Errorf("tunnel requires a direct SSH connection to a usable IPv4 address")
+	}
+	port, err := strconv.ParseUint(connection.process.Destination().Port, 10, 16)
+	if err != nil || port == 0 {
+		closeConnection()
+		return nil, nil, fmt.Errorf("invalid SSH peer port %q", connection.process.Destination().Port)
+	}
+	device, err := network.Start(ctx, peer, uint16(port), config.transportProtocol(), networkDialer{mux: connection.mux})
+	if err != nil {
+		closeConnection()
+		return nil, nil, err
+	}
+	return connection, device, nil
 }
 
 type networkAgentConnection struct {

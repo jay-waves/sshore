@@ -39,8 +39,10 @@ A connection started inside another shell uses that machine's client, SSH config
 credentials. The outer session stays attached throughout.
 
 The daemon supervises mount workers through their control pipes. Each imported
-host keeps its own SSH carrier. Windows shares one WinDivert capture across
-imports. Linux attaches one eBPF capture to the user's
+host keeps its own SSH carrier. Windows starts one UAC-elevated tunnel worker
+on the first import. That worker owns the SSH carriers and shares one WinDivert
+capture across imports; the account daemon remains unelevated and controls it
+through a private named pipe. Linux attaches one eBPF capture to the user's
 cgroup v2 slice and forwards matching TCP or UDP flows to the carrier selected by
 destination IP.
 
@@ -49,10 +51,13 @@ that exact address. Windows shares one WinDivert capture and Linux uses one
 eBPF destination map, both across all imported peers. Neither platform creates
 a TUN adapter, assigns virtual addresses, or adds routes.
 
-The daemon needs administrator permission to load the Windows WinDivert driver
-or to attach Linux eBPF hooks. Linux attaches TCP and UDP hooks once. The small
-destination map has one entry per imported IPv4 address; its bits select TCP,
-UDP, or both. Unregistered destinations pass through. UDP passes through by
+Windows requests administrator permission when the first tunnel starts. The
+elevated worker exits with the account daemon and is reused by later tunnel
+tasks. UAC must elevate the current Windows account; alternate administrator
+credentials cannot access that account's SSH key permissions. Linux needs
+permission to attach eBPF hooks. Linux attaches TCP and UDP
+hooks once. The small destination map has one entry per imported IPv4 address;
+its bits select TCP, UDP, or both. Unregistered destinations pass through. UDP passes through by
 default until `:udp` sets its bit.
 The eBPF hook excludes the ssho daemon itself so its SSH control connections
 cannot loop into the import. Both platforms also exempt the configured SSH
@@ -63,8 +68,9 @@ stays under the current account. Windows packages include the WinDivert runtime.
 macOS network imports are unsupported.
 
 `HOST_IP` is available in later local managed shells while the import is active.
-`ssho kill ID` ends that host's forwarding. Windows daemon shutdown closes the
-shared WinDivert capture; Linux shutdown detaches the eBPF links.
+`ssho kill ID` ends that host's forwarding. Windows tunnel shutdown closes that
+host's SSH carrier; account-daemon shutdown closes the worker pipe and shared
+WinDivert capture. Linux shutdown detaches the eBPF links.
 `ssho kill --all --reset` clears local state. Before replacing an older release
 with a running daemon, run this command with that release to cleanly stop its
 registered imports. Tunnel targets must resolve to direct IPv4 SSH peers;
@@ -75,9 +81,9 @@ Windows uses the official WinDivert network layer driver to capture outbound
 TCP and UDP packets for imported addresses. TCP is redirected to a local
 listener and handled by the Windows TCP stack. UDP payloads travel over SSH
 as datagrams, and WinDivert injects their replies on the originating interface.
-The daemon package includes the signed driver,
-DLL, upstream license, and README; the account daemon must run elevated before
-the driver can load.
+The daemon package includes the signed driver, DLL, upstream license, and
+README. The tunnel worker loads the driver after UAC elevation; the account
+daemon and unrelated tasks remain unelevated.
 
 ## Transparent compression
 
