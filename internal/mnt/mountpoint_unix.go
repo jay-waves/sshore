@@ -41,25 +41,38 @@ func DefaultMountpoint(name, remoteRoot string, windowsPaths bool, validate func
 		return "", nil, fmt.Errorf("cannot inspect mount namespace %s", root)
 	}
 	parent := root
+	createdParents := make([]string, 0, len(parts)-1)
+	keepParents := false
+	defer func() {
+		if !keepParents {
+			for i := len(createdParents) - 1; i >= 0; i-- {
+				_ = os.Remove(createdParents[i])
+			}
+		}
+	}()
 	for _, part := range parts[:len(parts)-1] {
 		parent = filepath.Join(parent, part)
-		parentInfo, err := os.Stat(filepath.Dir(parent))
+		parentInfo, err := os.Lstat(filepath.Dir(parent))
 		if err != nil {
 			return "", nil, err
 		}
 		parentStat, ok := parentInfo.Sys().(*syscall.Stat_t)
-		if !ok || parentStat.Dev != baseStat.Dev {
+		if !ok || !parentInfo.IsDir() || parentStat.Dev != baseStat.Dev {
 			return "", nil, fmt.Errorf("mountpoint %s is inside another mounted directory", filepath.Dir(parent))
 		}
-		if err := os.Mkdir(parent, 0700); err != nil && !os.IsExist(err) {
-			return "", nil, err
+		if err := os.Mkdir(parent, 0700); err != nil {
+			if !os.IsExist(err) {
+				return "", nil, err
+			}
+		} else {
+			createdParents = append(createdParents, parent)
 		}
-		info, err := os.Stat(parent)
+		info, err := os.Lstat(parent)
 		if err != nil {
 			return "", nil, err
 		}
 		stat, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || stat.Dev != baseStat.Dev {
+		if !ok || !info.IsDir() || stat.Dev != baseStat.Dev || stat.Uid != uint32(os.Geteuid()) || info.Mode().Perm()&0022 != 0 {
 			return "", nil, fmt.Errorf("mountpoint %s is inside another mounted directory", parent)
 		}
 	}
@@ -74,7 +87,16 @@ func DefaultMountpoint(name, remoteRoot string, windowsPaths bool, validate func
 		if err := validate(point); err != nil {
 			return "", nil, fmt.Errorf("mountpoint %s is already occupied: %w", point, err)
 		}
+		keepParents = true
 		return point, func() {}, nil
 	}
-	return point, func() { _ = os.Remove(point) }, nil
+	keepParents = true
+	return point, func() {
+		_ = os.Remove(point)
+		for i := len(createdParents) - 1; i >= 0; i-- {
+			if err := os.Remove(createdParents[i]); err != nil {
+				break
+			}
+		}
+	}, nil
 }

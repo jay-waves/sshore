@@ -54,16 +54,9 @@ func (h *ServerHandler) newWinRoot() (f *winRoot, myErr error) {
 
 	var entries []*sshfx.NameEntry
 	for _, drive := range drives {
-		fi, err := os.Stat(drive + `\`)
-		if err != nil {
-			return nil, err
-		}
-
-		attrs := fileInfoToAttrs(fi)
-
 		entry := &sshfx.NameEntry{
 			Filename: drive,
-			Attrs:    *attrs,
+			Attrs:    *driveListAttrs(),
 		}
 
 		entry.Longname = sftp.FormatLongname(entry, h)
@@ -98,10 +91,9 @@ func (f *winRoot) Handle() string {
 }
 
 func (f *winRoot) Stat() (*sshfx.Attributes, error) {
-	attrs := new(sshfx.Attributes)
+	attrs := driveListAttrs()
 	attrs.SetSize(0)
 	attrs.SetACModTime(f.mtime, f.mtime)
-	attrs.SetPermissions(0555)
 	return attrs, nil
 }
 

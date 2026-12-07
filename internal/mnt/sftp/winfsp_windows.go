@@ -7,14 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
-	"unicode"
-	"unicode/utf16"
 
 	"github.com/jay-waves/sshore/internal/mnt"
 	"github.com/winfsp/go-winfsp"
@@ -61,87 +57,34 @@ func (m *ftpWindowsMount) Unmount() error {
 	m.once.Do(func() { m.fs.Unmount(); m.cleanup(); close(m.done) })
 	return nil
 }
-func mountFTP(f *backendFS, p string, automatic bool) (nativeMount, mountPaths, error) {
+func mountFTP(f *backendFS, p string) (nativeMount, error) {
 	opts := []winfsp.Option{winfsp.FileSystemName("ssho")}
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
-		return nil, mountPaths{}, fmt.Errorf("identify Windows mount owner: %w", err)
+		return nil, fmt.Errorf("identify Windows mount owner: %w", err)
 	}
 	group, err := windows.GetCurrentProcessToken().GetTokenPrimaryGroup()
 	if err != nil {
-		return nil, mountPaths{}, fmt.Errorf("identify Windows mount group: %w", err)
+		return nil, fmt.Errorf("identify Windows mount group: %w", err)
 	}
 	sid := user.User.Sid.String()
-	// The UNC path can outlive a logon session's drive-letter namespace.
-	// Give the mounting account and SYSTEM access through either spelling.
 	sddl := "O:" + sid + "G:" + group.PrimaryGroup.String() + "D:P(A;;FA;;;" + sid + ")(A;;FA;;;SY)"
 	security, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
-		return nil, mountPaths{}, fmt.Errorf("create Windows mount permissions: %w", err)
+		return nil, fmt.Errorf("create Windows mount permissions: %w", err)
 	}
 	if f.readOnly {
 		opts = append(opts, winfsp.Attributes(winfsp.FspFSAttributeReadOnlyVolume))
 	}
-	name, share, number := "", "", 1
-	if automatic {
-		// Register a stable hostname-based UNC alias alongside the drive letter.
-		name = windowsMountShareName(f.mountName)
-		share = `\ssho\` + name
-		opts = append(opts, winfsp.VolumePrefix(share))
-	}
 	pool := &ftpWindowsMetadataPool{backend: f, entries: make(map[string]*ftpWindowsMetadataEntry)}
 	behaviour := gofs.New(&ftpWindowsFS{backend: f, pool: pool}).(ftpWindowsBehaviour)
 	adapter := &ftpWindowsAttributes{ftpWindowsBehaviour: behaviour, backend: f, security: security}
-	for {
-		host, err := winfsp.Mount(adapter, p, opts...)
-		if err == nil {
-			location := mountPaths{point: p}
-			if share != "" {
-				location.alias = `\` + share
-			}
-			return &ftpWindowsMount{fs: host, done: make(chan struct{}), cleanup: pool.close}, location, nil
-		}
-		if errors.Is(err, winfsp.ErrVolumePrefixInUse) {
-			if automatic {
-				pool.close()
-				return nil, mountPaths{}, fmt.Errorf("host share %s is already mounted", share)
-			}
-			number++
-			share = `\ssho\` + name + "-" + strconv.Itoa(number)
-			opts[len(opts)-1] = winfsp.VolumePrefix(share)
-			continue
-		}
-		if !errors.Is(err, windows.STATUS_OBJECT_NAME_COLLISION) || !automatic {
-			pool.close()
-			return nil, mountPaths{}, fmt.Errorf("WinFsp mount failed: %w", err)
-		}
+	host, err := winfsp.Mount(adapter, p, opts...)
+	if err != nil {
 		pool.close()
-		return nil, mountPaths{}, fmt.Errorf("WinFsp mountpoint %s is already in use: %w", p, err)
+		return nil, fmt.Errorf("WinFsp mount %s: %w", p, err)
 	}
-}
-
-func windowsMountShareName(root string) string {
-	name := strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || strings.ContainsRune(`"\/[]:|<>+=;,*?`, r) {
-			return '-'
-		}
-		// WinFsp resolves UNC paths case-insensitively.
-		return unicode.ToLower(unicode.ToUpper(r))
-	}, path.Base(root))
-	// Leave room for the numeric suffix in the 80-code-unit share name.
-	remaining := 60
-	for i, r := range name {
-		remaining -= utf16.RuneLen(r)
-		if remaining < 0 {
-			name = name[:i]
-			break
-		}
-	}
-	name = strings.Trim(name, " .-")
-	if name == "" {
-		return "root"
-	}
-	return name
+	return &ftpWindowsMount{fs: host, done: make(chan struct{}), cleanup: pool.close}, nil
 }
 
 type ftpWindowsFS struct {

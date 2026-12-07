@@ -84,8 +84,9 @@ Start with these scenarios when reviewing a design change:
   its SSH account. Mount scenarios cover
   open handles across replacement, file I/O, directory operations, remote
   changes, symlink handling, read-only mounts, and unmount.
-- On a Linux amd64 host with QEMU and `/dev/kvm`, run the same fixture in an
-  Alpine guest with `tests/integration/ssh_docker.sh --kvm`. Either mode accepts
+- CI runs the fixture in an Alpine guest so FUSE and cgroups use the guest kernel
+  and device permissions. Reproduce it on a Linux amd64 host with QEMU and
+  `/dev/kvm` using `tests/integration/ssh_docker.sh --kvm`. Either mode accepts
   a Go test pattern, for example `'^TestOpenSSH$/^mount'`.
 - CI builds the Windows client and test executables and packages WinDivert and WinFsp.
   Test jobs install the setup bundle and run the artifacts from the same workflow.
@@ -93,10 +94,10 @@ Start with these scenarios when reviewing a design change:
   detach, reattach, exit, and
   kill through Windows OpenSSH under a separate account.
   A native client also checks shell creation, detach, attach and shutdown.
-- The Windows job uses bundled WinFsp and exercises drive and directory mounts. To repeat this on a
+- The Windows job uses bundled WinFsp and exercises automatic and explicit directory mounts. To repeat this on a
   Windows machine with WinFsp installed, run
   `go run ./scripts go test -tags integration -run '^TestWindowsMount$' ./tests/integration`
-  to check native drive and directory mounts against a local SFTP fixture.
+  to check native directory mounts against a local SFTP fixture.
 
 The [CI workflow](../.github/workflows/ci.yml) builds artifacts before its Linux
 and Windows test jobs consume them.

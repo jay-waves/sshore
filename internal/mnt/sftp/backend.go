@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/mnt"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 	"github.com/pkg/sftp/v2/encoding/ssh/filexfer/openssh"
@@ -31,7 +32,7 @@ type backendFS struct {
 	live          *liveMount
 	client        *sftp.Client
 	root          string
-	mountName     string
+	windowsPaths  bool
 	readOnly      bool
 	cache         ftpMetadataCache
 	metrics       *ftpCallbackMetrics
@@ -67,7 +68,7 @@ func (f *backendFS) remotePath(name string) (string, error) {
 			return "", os.ErrPermission
 		}
 	}
-	return path.Join(f.root, path.Clean("/"+name)), nil
+	return mnt.WirePath(f.root, path.Clean("/"+name), f.windowsPaths), nil
 }
 func (f *backendFS) writable() error {
 	if f.readOnly {
@@ -254,7 +255,7 @@ func (f *backendFS) readlink(name string) (string, error) {
 	if resolved != root && !strings.HasPrefix(resolved, strings.TrimSuffix(root, "/")+"/") {
 		return "", syscall.EACCES
 	}
-	relative, e := filepath.Rel(parent, resolved)
+	relative, e := filepath.Rel(filepath.FromSlash(mnt.MirrorPath(parent, f.windowsPaths)), filepath.FromSlash(mnt.MirrorPath(resolved, f.windowsPaths)))
 	if e != nil {
 		return "", syscall.EIO
 	}
@@ -630,8 +631,21 @@ func (f *backendFS) readDirectory(p string) ([]os.FileInfo, error) {
 	}
 	if err == nil {
 		f.prefetch.schedule(p, entries)
+		if f.windowsPaths && p == "/" {
+			drives := make([]os.FileInfo, len(entries))
+			for i, entry := range entries {
+				drives[i] = mirrorDriveInfo{entry}
+			}
+			entries = drives
+		}
 	}
 	return entries, err
+}
+
+type mirrorDriveInfo struct{ os.FileInfo }
+
+func (i mirrorDriveInfo) Name() string {
+	return strings.TrimPrefix(mnt.MirrorPath(i.FileInfo.Name(), true), "/")
 }
 func (f *backendFS) loadDirectoryMode(ctx context.Context, p string, prefetch bool) ([]os.FileInfo, error) {
 	v, err := f.loadMetadata(ctx, ftpCacheKey{kind: ftpDirectoryKey, name: p}, prefetch)
@@ -704,6 +718,10 @@ func (f *backendFS) fetchMetadata(ctx context.Context, key ftpCacheKey) (ftpCach
 }
 
 func (f *backendFS) fetchCapacity(root string) (*openssh.StatVFSExtendedReplyPacket, error) {
+	if f.windowsPaths && root == "/" {
+		// The drive list has no single backing volume.
+		return &openssh.StatVFSExtendedReplyPacket{BlockSize: 1, FragmentSize: 1, MaxNameLength: 255}, nil
+	}
 	if !f.client.HasExtension(openssh.ExtensionStatVFS()) {
 		return nil, syscall.ENOTSUP
 	}

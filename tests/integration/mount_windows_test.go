@@ -8,13 +8,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jay-waves/sshore/internal/mnt/sftp"
-	"golang.org/x/sys/windows"
 )
 
 func TestWindowsMountFileOperations(t *testing.T) {
@@ -58,7 +58,8 @@ func TestWindowsMount(t *testing.T) {
 		t.Fatalf("requires WinFsp: %v", err)
 	}
 
-	t.Run("a hostname gets one drive and one stable UNC share", func(t *testing.T) {
+	t.Run("a hostname mirrors the drive list and releases its directory on unmount", func(t *testing.T) {
+		t.Setenv("USERPROFILE", t.TempDir())
 		source := t.TempDir()
 		const directory = "项目 Files"
 		root := filepath.Join(source, "parent", directory)
@@ -70,9 +71,9 @@ func TestWindowsMount(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(original), 0600); err != nil {
 			t.Fatal(err)
 		}
-		first := startWindowsMount(t, source, "~/parent/"+directory, "", true, nil)
+		first := startWindowsMount(t, source, "/", "", true, nil)
 		point := first.point(t)
-		second := startWindowsMount(t, source, "~/parent/"+directory, "", false, nil)
+		second := startWindowsMount(t, source, "/", "", false, nil)
 		second.expectFailure = true
 		select {
 		case <-second.done:
@@ -82,16 +83,29 @@ func TestWindowsMount(t *testing.T) {
 		case <-time.After(12 * time.Second):
 			t.Fatal("conflicting mount did not fail")
 		}
-		if len(point) != 2 || point[1] != ':' {
-			t.Fatalf("expected a drive mountpoint, got %q", point)
+		home, err := os.UserHomeDir()
+		if err != nil {
+			t.Fatal(err)
 		}
-		mountedFile := filepath.Join(point+`\`, name)
-		uncFile := finalWindowsMountPath(t, mountedFile)
-		if share := filepath.VolumeName(uncFile); !strings.EqualFold(share, `\\?\UNC\ssho\windows-mount`) {
-			t.Fatalf("UNC path = %q, want the hostname share", uncFile)
+		wantPrefix := filepath.Join(home, "mnt", "windows-mount")
+		if !strings.EqualFold(point, wantPrefix) {
+			t.Fatalf("mountpoint = %q, want %q", point, wantPrefix)
 		}
-		if got, err := os.ReadFile(uncFile); err != nil || string(got) != original {
+		volume := filepath.VolumeName(root)
+		drive := strings.ToLower(strings.TrimSuffix(volume, ":"))
+		entries, err := os.ReadDir(point)
+		if err != nil || !slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+			return entry.Name() == drive && entry.IsDir()
+		}) {
+			t.Fatalf("drive %s in directory mirror: %v, %v", drive, entries, err)
+		}
+		mountedFile := filepath.Join(point, drive, strings.TrimPrefix(root, volume), name)
+		if got, err := os.ReadFile(mountedFile); err != nil || string(got) != original {
 			t.Fatalf("read mounted file: %q (%v)", got, err)
+		}
+		first.stop()
+		if _, err := os.Lstat(wantPrefix); !os.IsNotExist(err) {
+			t.Fatalf("hostname directory remained after unmount: %v", err)
 		}
 	})
 
@@ -176,20 +190,4 @@ func (mount *windowsMountFixture) point(t *testing.T) string {
 		t.Fatal("mount did not become ready")
 	}
 	return ""
-}
-
-func finalWindowsMountPath(t *testing.T, name string) string {
-	t.Helper()
-	file, err := os.Open(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	var buffer [1024]uint16
-	// Flags 0 ask for the normalized DOS path used by Windows canonicalization.
-	n, err := windows.GetFinalPathNameByHandle(windows.Handle(file.Fd()), &buffer[0], uint32(len(buffer)), 0)
-	if err != nil || n >= uint32(len(buffer)) {
-		t.Fatalf("resolve final path of %s: length %d, error %v", name, n, err)
-	}
-	return windows.UTF16ToString(buffer[:n])
 }

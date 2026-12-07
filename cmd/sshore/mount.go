@@ -33,7 +33,7 @@ type ftpOptions struct {
 	SSHDirectory                        string
 	ReadOnly, Stats, LiveOn             bool
 	ExcludeMountTree                    bool `json:",omitempty"`
-	ImportHome                          bool `json:",omitempty"`
+	ExposeMountPaths                    bool `json:",omitempty"`
 	Name                                string
 }
 
@@ -271,9 +271,10 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 	var destination sshio.Destination
 	ready := func(info sftp.MountInfo) error {
 		s.record.Remote, s.record.Mountpoint = info.Root, info.Mountpoint
+		s.record.RemoteHome = info.HomeDirectory
 		s.record.WindowsPaths = info.WindowsPaths
 		return publish(resourceStartup{resourceRecord: s.record, Mount: &mountStartup{
-			Alias: info.Alias, WindowsPaths: info.WindowsPaths, Destination: destination,
+			WindowsPaths: info.WindowsPaths, Destination: destination,
 		}})
 	}
 	lifecycle := sftp.Lifecycle{Ready: ready, Stop: unmount, Suspend: suspend}

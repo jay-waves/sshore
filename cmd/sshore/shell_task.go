@@ -10,6 +10,8 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
+	"github.com/jay-waves/sshore/internal/mnt"
 	"github.com/jay-waves/sshore/internal/pty"
 	"github.com/jay-waves/sshore/internal/tmux"
 )
@@ -395,13 +398,17 @@ func (s *daemonTasks) withImportsLocked(source []string) []string {
 			additions = append(additions, key+"="+record.HostIP)
 			continue
 		}
-		if !record.ImportHome || record.Mountpoint == "" {
+		if !record.ExposeMountPaths || record.Mountpoint == "" {
 			continue
 		}
-		for _, suffix := range []string{"", "_HOME"} {
-			key := name + suffix
-			names = append(names, key)
-			additions = append(additions, key+"="+record.Mountpoint)
+		names = append(names, name, name+"_HOME")
+		additions = append(additions, name+"="+record.Mountpoint)
+		if strings.HasPrefix(record.RemoteHome, "/") && mnt.RootContains(record.Remote, record.RemoteHome, record.WindowsPaths) {
+			root := strings.TrimSuffix(path.Clean(record.Remote), "/")
+			relative := path.Clean(record.RemoteHome)[len(root):]
+			relative = mnt.MirrorPath(relative, record.WindowsPaths && root == "")
+			home := filepath.Join(record.Mountpoint, filepath.FromSlash(strings.TrimPrefix(relative, "/")))
+			additions = append(additions, name+"_HOME="+home)
 		}
 	}
 	if len(names) == 0 {

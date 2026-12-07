@@ -9,8 +9,12 @@ ln -sf pts/ptmx /dev/ptmx
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t cgroup2 none /sys/fs/cgroup
+hostname sshore-alpine
+export HOME=/root
 ip link set lo up
 modprobe fuse
+# devtmpfs starts without udev. The SSH fixture account also mounts via FUSE.
+chmod 0666 /dev/fuse
 
 status=0
 /bin/sh /usr/local/bin/alpine-fixture || status=$?

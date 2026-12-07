@@ -725,19 +725,19 @@ Stop the local account daemon
 `,
 		},
 		"mount": {
-			run: runHomeMount, selector: cliNoSelector, group: groupPlan9, summary: "Mount a host directory",
+			run: runHostMount, selector: cliNoSelector, group: groupPlan9, summary: "Mount a host directory",
 			aliases: []string{"mnt"}, ssh: true, min: 1, max: 1,
 			help: `Usage: ssho mount HOST[:REMOTE-PATH] [SSH options]
        ssho mount ::
 
-Mount a directory under the remote hostname on Windows or Linux.
-On Windows, also access it at \\ssho\HOSTNAME.
-REMOTE-PATH defaults to HOST's home directory.
+Mirror a host filesystem under ~/mnt/<hostname> on Windows or Linux.
+Windows remote drive C: appears as c in the mirror.
+REMOTE-PATH defaults to HOST's filesystem root. Use HOST:~ for its home directory.
 From an attached remote shell, mount :: requests approval to export this client's
 home directory under ~/mnt/<client-hostname> on the remote host.
 Use ssho kill to stop a mount.
 ` + sshOptions,
-			examples: "Mount a host directory\n  ssho mount pi\n  ssho mount pi:/srv/projects\n",
+			examples: "Mirror a host filesystem\n  ssho mount pi\n  ssho mount pi:~\n",
 		},
 		"tunnel": {
 			run: runTunnel, selector: cliNoSelector, group: groupPlan9, summary: "Route a host network through SSH",

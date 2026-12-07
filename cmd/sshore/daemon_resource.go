@@ -81,6 +81,7 @@ func awaitResourceCommit(dec *jsontext.Decoder, abandon func()) <-chan error {
 func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, enc *jsontext.Encoder, task *daemonResourceTask, ready resourceRecord, mount *registeredMount, ack <-chan error, stop func() error) error {
 	task.mu.Lock()
 	task.record.Detail, task.record.Remote, task.record.Mountpoint = ready.Detail, ready.Remote, ready.Mountpoint
+	task.record.RemoteHome = ready.RemoteHome
 	task.record.PeerHostname = ready.PeerHostname
 	task.record.HostIP = ready.HostIP
 	task.record.WindowsPaths = ready.WindowsPaths

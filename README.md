@@ -94,15 +94,16 @@ Host aliases come from `ssh_config` (`~/.ssh/config` by default)
 ## Mount a remote directory or open a network tunnel
 
 ```sh
-ssho mount pi                 # Mirror remote home below ~/mnt/<reported-hostname>/
+ssho mount pi                 # Mirror remote / below ~/mnt/<reported-hostname>/
 ssho mount pi:/srv/app        # Appears below ~/mnt/<reported-hostname>/srv/app
+ssho mount pi:~               # Mount only the remote account's home
 ssho mnt ::                   # From a remote shell, request client-home export
 ssho tunnel pi                # Route TCP traffic to the SSH peer
 ssho tunnel pi:udp            # Route UDP traffic to the SSH peer
 ```
 
-On Windows, each default mount gets a free drive letter and a stable
-`\\ssho\<remote-hostname>` UNC path. `mnt ::` asks for local approval and exposes the
+Windows remote drives appear as `c/`, `d/`, and so on under the hostname. `mnt ::` asks
+for local approval and exposes the
 client home under `~/mnt/<client-hostname>` on the remote host. `tunnel` supports
 Linux and Windows. TCP is the default; `:udp` selects UDP. See [tunnels](docs/network.md).
 

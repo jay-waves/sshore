@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -268,7 +269,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 			t.Fatalf("remote redirected command: %v, stdout %q", err, out)
 		}
 	})
-	t.Run("imported home starts a program in the remote Windows directory", func(t *testing.T) {
+	t.Run("imported root mirrors Windows drives and starts in the remote home", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		hostArgs := append([]string{"sh", host, "--ssh"}, sshOptions...)
 		hostArgs = append(hostArgs, "--", "hostname")
@@ -287,20 +288,23 @@ func TestWindowsOpenSSH(t *testing.T) {
 		_, point, _ := strings.Cut(details, " -> ")
 		mountpoint, _, _ := strings.Cut(point, " · ")
 		if mountpoint == "" {
-			t.Fatalf("missing imported home path: %s", out)
+			t.Fatalf("missing imported root path: %s", out)
 		}
-		if len(mountpoint) != 2 || mountpoint[1] != ':' {
-			t.Fatalf("expected a drive-letter mount, got %q", mountpoint)
+		wantSuffix := filepath.Join("mnt", remoteHostname)
+		if !strings.HasSuffix(strings.ToLower(filepath.Clean(mountpoint)), strings.ToLower(wantSuffix)) {
+			t.Fatalf("expected hostname root mirror ending in %q, got %q", wantSuffix, mountpoint)
 		}
-		if _, err := os.ReadDir(`\\ssho\` + remoteHostname); err != nil {
-			t.Fatalf("read the stable hostname UNC share \\\\ssho\\%s: %v", remoteHostname, err)
+		entries, err := os.ReadDir(mountpoint)
+		if err != nil {
+			t.Fatalf("list remote drives: %v", err)
 		}
-		if listing := string(windowsRun(t, command("pslist"))); !strings.Contains(listing, mountpoint) {
-			t.Fatalf("list omitted the drive-letter mountpoint:\n%s", listing)
+		if !slices.ContainsFunc(entries, func(entry os.DirEntry) bool { return entry.Name() == "c" && entry.IsDir() }) {
+			t.Fatalf("missing drive directory c in %v", entries)
 		}
-		checkWindowsImportEnv(t, ctx, command, "_127_0_0_1_HOME", mountpoint)
+		remoteHome := filepath.Join(mountpoint, "c", "Users", "sshore-fixture")
+		checkWindowsImportEnv(t, ctx, command, "_127_0_0_1_HOME", remoteHome)
 		// The fixture-installed ssho runs from the remote account's working directory.
-		got := windowsRun(t, command("sh", mountpoint+`\.ssho:`, "--", "cmd.exe", "/d", "/c", "cd"))
+		got := windowsRun(t, command("sh", filepath.Join(remoteHome, ".ssho")+":", "--", "cmd.exe", "/d", "/c", "cd"))
 		want := `C:\Users\sshore-fixture\.ssho`
 		if !strings.EqualFold(strings.TrimSpace(string(got)), want) {
 			t.Fatalf("remote working directory = %q, want %q", got, want)

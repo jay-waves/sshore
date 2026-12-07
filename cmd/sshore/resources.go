@@ -23,9 +23,10 @@ type resourceRecord struct {
 	Kind, Detail, Name, Host, Remote, Mountpoint string
 	HostIP                                       string `json:"host_ip,omitempty"`
 	PeerHostname                                 string `json:",omitempty"`
+	RemoteHome                                   string `json:"remote_home,omitempty"`
 	WindowsPaths                                 bool   `json:"windows_paths,omitempty"`
 	ReadOnly                                     bool
-	ImportHome                                   bool   `json:",omitempty"`
+	ExposeMountPaths                             bool   `json:",omitempty"`
 	Direction                                    string `json:",omitempty"`
 }
 
@@ -49,7 +50,7 @@ func (c resourceConfig) record() resourceRecord {
 	case "mount":
 		m := c.Mount
 		record.Name, record.Host, record.ReadOnly, record.Direction = m.Name, m.Host, m.ReadOnly, "<-"
-		record.ImportHome = m.ImportHome
+		record.ExposeMountPaths = m.ExposeMountPaths
 		if m.LocalSource != "" {
 			record.Direction = "->"
 		}

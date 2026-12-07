@@ -3,7 +3,6 @@ package mnt
 import (
 	"fmt"
 	"path"
-	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -30,20 +29,43 @@ func mountDirectoryParts(name, root string, windows bool) ([]string, error) {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00\r\n:") {
 		return nil, fmt.Errorf("invalid remote hostname %q", name)
 	}
-	root = strings.TrimPrefix(filepath.ToSlash(root), "/")
+	root = strings.TrimPrefix(MirrorPath(root, windows), "/")
 	if root == "" || root == "." {
 		return []string{name}, nil
 	}
 	parts := strings.Split(root, "/")
-	if windows && len(parts) > 0 && len(parts[0]) == 2 && parts[0][1] == ':' {
-		parts[0] = strings.ToLower(parts[0][:1])
-	}
 	for _, part := range parts {
 		if part == "" || part == "." || part == ".." || strings.ContainsAny(part, "\\\x00\r\n:") {
 			return nil, fmt.Errorf("invalid remote root %q", root)
 		}
 	}
 	return append([]string{name}, parts...), nil
+}
+
+// MirrorPath spells a Windows SFTP drive (/C:) as a local directory (/c).
+func MirrorPath(wire string, windows bool) string {
+	if windows {
+		drive, rest, _ := strings.Cut(strings.TrimPrefix(wire, "/"), "/")
+		if len(drive) == 2 && drive[1] == ':' && driveLetter(drive[0]) {
+			return "/" + strings.ToLower(drive[:1]) + strings.TrimSuffix("/"+rest, "/")
+		}
+	}
+	return wire
+}
+
+// WirePath resolves a path relative to the mirror into its SFTP path.
+func WirePath(root, relative string, windows bool) string {
+	if windows && root == "/" {
+		drive, rest, _ := strings.Cut(strings.TrimPrefix(relative, "/"), "/")
+		if len(drive) == 1 && driveLetter(drive[0]) {
+			return path.Join("/"+drive+":", rest)
+		}
+	}
+	return path.Join(root, relative)
+}
+
+func driveLetter(b byte) bool {
+	return b|0x20 >= 'a' && b|0x20 <= 'z'
 }
 
 // ResolveMountpoint resolves and validates an explicit mountpoint without creating it.

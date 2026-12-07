@@ -7,6 +7,8 @@ chmod 755 "$fixture"
 cp /fixture/ssho "$fixture/"
 install -o root -g root -m 755 /fixture/ssho /usr/local/bin/ssho
 mkdir -p /run/sshd
+# The root mirror test verifies access through the unprivileged SSH account.
+chmod 0700 /root
 ssh-keygen -q -t ed25519 -N '' -f "$fixture/identity"
 ssh-keygen -q -t ed25519 -N '' -f "$fixture/host"
 install -o sshore-fixture -g sshore-fixture -m 600 "$fixture/identity.pub" /home/sshore-fixture/authorized_keys

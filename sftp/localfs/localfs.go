@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"runtime"
 	"sync/atomic"
 	"time"
 
@@ -189,6 +190,9 @@ func setFileInfoAttrs(attrs *sshfx.Attributes, fi fs.FileInfo) {
 
 // LStat implements [sftp.ServerHandler].
 func (h *ServerHandler) LStat(_ context.Context, req *sshfx.LStatPacket) (*sshfx.Attributes, error) {
+	if runtime.GOOS == "windows" && req.Path == "/" {
+		return driveListAttrs(), nil
+	}
 	lpath, err := h.toLocalPath(req.Path)
 	if err != nil {
 		return nil, err
@@ -204,6 +208,9 @@ func (h *ServerHandler) LStat(_ context.Context, req *sshfx.LStatPacket) (*sshfx
 
 // Stat implements [sftp.ServerHandler].
 func (h *ServerHandler) Stat(_ context.Context, req *sshfx.StatPacket) (*sshfx.Attributes, error) {
+	if runtime.GOOS == "windows" && req.Path == "/" {
+		return driveListAttrs(), nil
+	}
 	lpath, err := h.toLocalPath(req.Path)
 	if err != nil {
 		return nil, err
@@ -215,6 +222,12 @@ func (h *ServerHandler) Stat(_ context.Context, req *sshfx.StatPacket) (*sshfx.A
 	}
 
 	return fileInfoToAttrs(fi), nil
+}
+
+func driveListAttrs() *sshfx.Attributes {
+	attrs := new(sshfx.Attributes)
+	attrs.SetPermissions(sshfx.ModeDir | 0555)
+	return attrs
 }
 
 // ReadLink implements [sftp.ServerHandler].

@@ -30,7 +30,7 @@ func parseImportProtocol(ref string) (string, string, error) {
 	return host, protocol, nil
 }
 
-func runHomeMount(parsed cliArguments) (int, error) {
+func runHostMount(parsed cliArguments) (int, error) {
 	endpoint := parsed.operand(0)
 	if endpoint == "::" {
 		return runRemoteMountApproval(parsed)
@@ -38,7 +38,7 @@ func runHomeMount(parsed cliArguments) (int, error) {
 	host, remote := "", ""
 	var err error
 	if !strings.ContainsAny(endpoint, ":/\\") {
-		host, remote = endpoint, "~"
+		host, remote = endpoint, "/"
 	} else {
 		host, remote, err = splitMountEndpoint(endpoint)
 	}
@@ -46,13 +46,13 @@ func runHomeMount(parsed cliArguments) (int, error) {
 		return 2, err
 	}
 	if remote == "" {
-		remote = "~"
+		remote = "/"
 	}
 	if err := validateHostOperand("mount", host); err != nil {
 		return 2, err
 	}
 	o := ftpOptions{Host: host, Remote: remote, Name: importResourceName(host + ":" + remote), SSH: parsed.ssh,
-		IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds(), ImportHome: remote == "~"}
+		IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds(), ExposeMountPaths: remote == "/" || remote == "~"}
 	if err := validateMountConfig(o); err != nil {
 		return 2, err
 	}

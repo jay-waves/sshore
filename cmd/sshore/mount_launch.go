@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 
+	"github.com/jay-waves/sshore/internal/mnt"
 	"github.com/jay-waves/sshore/internal/shell"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
@@ -53,7 +53,6 @@ func nativeRemoteDirectory(dir string, windows bool) (string, error) {
 }
 
 type mountStartup struct {
-	Alias        string
 	WindowsPaths bool
 	Destination  sshio.Destination
 }
@@ -69,7 +68,6 @@ type mountLaunch struct {
 type registeredMount struct {
 	route mountLaunch
 	owner context.Context
-	alias string
 }
 
 func newRegisteredMount(owner context.Context, m ftpOptions, cwd string, ready mountStartup) *registeredMount {
@@ -85,7 +83,7 @@ func newRegisteredMount(owner context.Context, m ftpOptions, cwd string, ready m
 	return &registeredMount{
 		route: mountLaunch{Host: host, SSHDirectory: cwd, SSH: sshio.RouteArgs(ssh),
 			Destination: ready.Destination, WindowsPaths: ready.WindowsPaths},
-		owner: owner, alias: ready.Alias,
+		owner: owner,
 	}
 }
 
@@ -101,7 +99,7 @@ func applyMountLaunch(o *options) error {
 		}
 		return err
 	}
-	directory, err := nativeRemoteDirectory(path.Join(launch.Root, launch.Relative), launch.WindowsPaths)
+	directory, err := nativeRemoteDirectory(mnt.WirePath(launch.Root, launch.Relative, launch.WindowsPaths), launch.WindowsPaths)
 	if err != nil {
 		return err
 	}
@@ -172,17 +170,16 @@ func (s *daemonTasks) mountLaunch(local string) (mountLaunch, error) {
 		if active == nil || active.owner.Err() != nil || task.expired() {
 			continue
 		}
-		for _, point := range []string{record.Mountpoint, active.alias} {
-			if len(point) <= longest {
-				continue
-			}
-			rel, err := filepath.Rel(mountPath(point), local)
-			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				continue
-			}
-			readOnly = record.ReadOnly
-			longest, mount, relative, root = len(point), active, rel, record.Remote
+		point := record.Mountpoint
+		if len(point) <= longest {
+			continue
 		}
+		rel, err := filepath.Rel(mountPath(point), local)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		readOnly = record.ReadOnly
+		longest, mount, relative, root = len(point), active, rel, record.Remote
 	}
 	if mount == nil || mount.owner.Err() != nil {
 		return mountLaunch{}, errNoRunningMount
@@ -195,8 +192,7 @@ func (s *daemonTasks) mountLaunch(local string) (mountLaunch, error) {
 	return launch, nil
 }
 
-// Windows drive mounts publish the drive letter and their WinFsp share. Accept
-// an extended Windows spelling when it names either of those native paths.
+// Accept the extended Windows spelling and resolve bare drive roots.
 func mountPath(name string) string {
 	if filepath.Separator == '\\' {
 		name = filepath.FromSlash(name)

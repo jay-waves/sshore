@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -182,11 +183,17 @@ func serveMountExport(request *mountExportRequest) error {
 		_ = writeControlJSON(control, resourceStartup{Error: err.Error()})
 		return err
 	}
-	if err := os.Mkdir(mountpoint, 0700); err != nil {
-		_ = writeControlJSON(control, resourceStartup{Error: fmt.Sprintf("remote mountpoint %s is unavailable: %v", mountpoint, err)})
-		return err
+	created := false
+	if runtime.GOOS != "windows" {
+		if err := os.Mkdir(mountpoint, 0700); err != nil {
+			_ = writeControlJSON(control, resourceStartup{Error: fmt.Sprintf("remote mountpoint %s is unavailable: %v", mountpoint, err)})
+			return err
+		}
+		created = true
 	}
-	defer os.Remove(mountpoint)
+	if created {
+		defer os.Remove(mountpoint)
+	}
 	config := sftp.Config{
 		Remote: "/", Mountpoint: mountpoint, Name: request.Name, Version: version, ReadOnly: request.ReadOnly,
 		StartupTimeout: time.Duration(request.StartupTimeoutNanos), IOTimeout: time.Duration(request.IOTimeoutNanos),

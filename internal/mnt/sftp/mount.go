@@ -41,12 +41,9 @@ type Lifecycle struct {
 }
 
 type MountInfo struct {
-	Root, Mountpoint, Alias string
-	WindowsPaths            bool
-}
-
-type mountPaths struct {
-	point, alias string
+	Root, Mountpoint string
+	HomeDirectory    string
+	WindowsPaths     bool
 }
 
 type nativeMount interface {
@@ -124,7 +121,6 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 			name = resolved
 		}
 	}
-	backend.mountName = name
 	if automaticMountpoint {
 		point, release, err := mnt.DefaultMountpoint(name, session.root, session.windowsPaths, ValidateMountpoint)
 		if err != nil {
@@ -137,19 +133,20 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 	if o.LiveOn {
 		live = &liveMount{worker: worker, config: o, session: session, sessionContext: ctx, root: session.root, windowsPaths: session.windowsPaths}
 		defer live.close()
-		backend = &backendFS{root: session.root, mountName: backend.mountName, readOnly: o.ReadOnly, live: live}
+		backend = &backendFS{root: session.root, windowsPaths: session.windowsPaths, readOnly: o.ReadOnly, live: live}
 	}
 	disconnect := func(reason error) {
 		cancel(reason)
 	}
-	mount, location, err := mountFTP(backend, o.Mountpoint, automaticMountpoint)
+	mount, err := mountFTP(backend, o.Mountpoint)
 	if err != nil {
 		return err
 	}
 	finishSetup()
 	if ctx.Err() == nil && worker.Err() == nil {
 		if err := service.Ready(MountInfo{
-			Root: session.root, Mountpoint: location.point, Alias: location.alias, WindowsPaths: session.windowsPaths,
+			Root: session.root, Mountpoint: o.Mountpoint,
+			HomeDirectory: session.home, WindowsPaths: session.windowsPaths,
 		}); err != nil {
 			cancel(err)
 		}
@@ -191,7 +188,7 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 
 type mountSession struct {
 	backend      *backendFS
-	root         string
+	root, home   string
 	windowsPaths bool
 	close        func()
 }
@@ -262,7 +259,7 @@ func openMountSession(ctx context.Context, cancel context.CancelCauseFunc, o Con
 			}
 		})
 	}
-	backend = &backendFS{readOnly: o.ReadOnly}
+	backend = &backendFS{readOnly: o.ReadOnly, windowsPaths: ready.WindowsPaths}
 	backend.notifications = newFTPNotifications(&backend.cache, o.NotificationsUnavailable)
 	client, err = openMountClient(ctx, ftp, o.IOTimeout, sftp.WithDirectoryChanges(backend.notifications.changed))
 	if err != nil {
@@ -298,7 +295,7 @@ func openMountSession(ctx context.Context, cancel context.CancelCauseFunc, o Con
 		stopStats = startFTPStats(ftp, backend, o.ReportStats)
 	}
 	backend.prefetch = startDirectoryPrefetch(ctx, backend, history)
-	return &mountSession{backend: backend, root: root, windowsPaths: ready.WindowsPaths, close: cleanup}, nil
+	return &mountSession{backend: backend, root: root, home: ready.HomeDirectory, windowsPaths: ready.WindowsPaths, close: cleanup}, nil
 }
 
 // stopFTPMount leaves a busy mount connected after a normal unmount refusal.

@@ -446,8 +446,6 @@ exit 23`
 			send("exit\n")
 			wait("No shell attached.")
 			wait("ssho on ", true)
-			send("where\r")
-			wait("unknown command \"where\"")
 			send("sh \":" + folder + "\"\r")
 			wait("Connected :")
 			send("pwd\n")
@@ -589,7 +587,7 @@ exit 23`
 			t.Fatal("local service did not receive the reverse flow:", ctx.Err())
 		}
 	})
-	scenario("import host mounts its home and exports the path to local shells", func(t *testing.T, ctx context.Context) {
+	scenario("import host mirrors its filesystem root and exports root and home paths", func(t *testing.T, ctx context.Context) {
 		const marker = ".ssho-import-home-marker"
 		run(t, ctx, "sh", host, "--", "sh", "-c", "printf imported-home > "+marker)
 		remoteHostname := strings.TrimSpace(run(t, ctx, "sh", host, "--", "hostname"))
@@ -600,11 +598,11 @@ exit 23`
 		if !filepath.IsAbs(remoteHome) {
 			t.Fatalf("remote home %q is not absolute", remoteHome)
 		}
+		remoteHomeParts := strings.TrimPrefix(filepath.Clean(remoteHome), string(filepath.Separator))
 		output := run(t, ctx, "mount", host)
 		lines := strings.Split(strings.TrimSpace(output), "\n")
 		mountpoint := strings.TrimSpace(lines[len(lines)-1])
-		remoteHomeParts := strings.TrimPrefix(filepath.Clean(remoteHome), string(filepath.Separator))
-		wantSuffix := filepath.Join("mnt", remoteHostname, remoteHomeParts)
+		wantSuffix := filepath.Join("mnt", remoteHostname)
 		if !strings.HasSuffix(filepath.Clean(mountpoint), wantSuffix) {
 			t.Fatalf("import path %q does not end in %q", mountpoint, wantSuffix)
 		}
@@ -625,16 +623,13 @@ exit 23`
 				cancel()
 			}
 		})
-		if got, err := os.ReadFile(filepath.Join(mountpoint, marker)); err != nil || string(got) != "imported-home" {
+		if got, err := os.ReadFile(filepath.Join(mountpoint, remoteHomeParts, marker)); err != nil || string(got) != "imported-home" {
 			t.Fatalf("read imported home marker %q: %v", got, err)
-		}
-		if listing := string(local(t, ctx, "pslist")); !strings.Contains(listing, "~/"+filepath.ToSlash(wantSuffix)) || strings.Contains(listing, mountpoint) {
-			t.Fatalf("list should show the home-relative mountpoint:\n%s", listing)
 		}
 		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", ":", "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected :")
 			send("printf 'HOME=%s\\nHOST=%s\\n' \"$FIXTURE_ALIAS_HOME\" \"$FIXTURE_ALIAS\"\n")
-			wait("HOME=" + mountpoint)
+			wait("HOME=" + filepath.Join(mountpoint, remoteHomeParts))
 			wait("HOST=" + mountpoint)
 			send("exit\n")
 			wait("ssho on ", true)
@@ -646,16 +641,15 @@ exit 23`
 		if output, err := childAttempt.CombinedOutput(); err == nil || !strings.Contains(string(output), "already has a broader mount") {
 			t.Fatalf("child mount while its parent was active: %v\n%s", err, output)
 		}
-		disjointAttempt := command(ctx, "mount", host+":/etc")
-		if output, err := disjointAttempt.CombinedOutput(); err == nil || !strings.Contains(string(output), "already in use by another mount") {
-			t.Fatalf("disjoint mount reused the hostname namespace: %v\n%s", err, output)
+		if _, err := os.ReadDir(filepath.Join(mountpoint, "root")); !os.IsPermission(err) {
+			t.Fatalf("remote account should not be able to list /root: %v", err)
 		}
-		if got, err := os.ReadFile(filepath.Join(mountpoint, marker)); err != nil || string(got) != "imported-home" {
+		if got, err := os.ReadFile(filepath.Join(mountpoint, remoteHomeParts, marker)); err != nil || string(got) != "imported-home" {
 			t.Fatalf("parent mount did not survive the refused child: %q (%v)", got, err)
 		}
 		local(t, ctx, "kill", task)
 		task = ""
-		childOutput := run(t, ctx, "mount", host+":"+remoteChild)
+		childOutput := run(t, ctx, "mount", host+":~")
 		_, childStarted, _ := strings.Cut(childOutput, "Started mount/")
 		childTask, _, _ = strings.Cut(childStarted, ":")
 		childTask = strings.TrimSpace(childTask)
@@ -670,7 +664,7 @@ exit 23`
 			t.Fatalf("missing replacement parent mount task identity: %s", parentOutput)
 		}
 		assertInventory(t, ctx, "mount/"+childTask, false)
-		if got, err := os.ReadFile(filepath.Join(mountpoint, marker)); err != nil || string(got) != "imported-home" {
+		if got, err := os.ReadFile(filepath.Join(mountpoint, remoteHomeParts, marker)); err != nil || string(got) != "imported-home" {
 			t.Fatalf("replacement parent mount marker: %q (%v)", got, err)
 		}
 		task = parentTask
