@@ -25,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ inputs.ref || github.sha }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -48,7 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ inputs.ref || github.sha }}
       - uses: actions/setup-go@v5
         with:
           # Use the patched Go release already in the Windows runner's tool cache.
@@ -92,6 +92,15 @@ jobs:
       - name: Install WinFsp
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: choco install winfsp --yes --no-progress
+      - name: WinDivert batch capture and injection
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'windivert-smoke.test.exe'
+          go run ./scripts go test -c -o $exe ./internal/tun
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:SSHO_TEST_WINDIVERT = '1'
+          & $exe -test.run '^TestWinDivertBatchLoopback$' -test.timeout=20s -test.v
       - name: Windows CLI, installer, ConPTY and mount integration
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: go run ./scripts go test -tags=integration -count=1 -timeout=90s -run '^Test(CLI|WindowsConPTY|WindowsInventoryReadPreservesDatabasePermissions|WindowsBreakaway|WindowsInstallWaitsForExecutable|WindowsMount|WindowsMountFileOperations|MountDirectoryWatch|MountRealPathStat|MountRemovesFilesAndEmptyDirectories|ApprovedReadOnlyMountRejectsServerMutation|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication)$' -v ./tests/integration
