@@ -389,7 +389,7 @@ func (s *daemonTasks) withImportsLocked(source []string) []string {
 		if name[0] >= '0' && name[0] <= '9' {
 			name = "_" + name
 		}
-		if record.Kind == "network" && record.HostIP != "" {
+		if record.Kind == "tunnel" && record.HostIP != "" {
 			key := name + "_IP"
 			names = append(names, key)
 			additions = append(additions, key+"="+record.HostIP)

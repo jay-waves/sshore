@@ -240,7 +240,7 @@ func TestWindowsInventoryReadPreservesDatabasePermissions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if out, err := command("ls").CombinedOutput(); err != nil {
+	if out, err := command("pslist").CombinedOutput(); err != nil {
 		t.Fatalf("read private inventory: %v\n%s", err, out)
 	}
 	// An extra read ACE makes this database fail the current-user-only policy.

@@ -304,8 +304,8 @@ func TestWindowsOpenSSH(t *testing.T) {
 			!strings.Contains(string(out), "requires a direct SSH connection to a usable IPv4 address") {
 			t.Fatalf("expected loopback peer rejection: %v\n%s", err, out)
 		}
-		if listing := string(windowsRun(t, command("pslist"))); strings.Contains(listing, "network") {
-			t.Fatalf("rejected tunnel left a registered network task:\n%s", listing)
+		if listing := string(windowsRun(t, command("pslist"))); strings.Contains(listing, "tunnel") {
+			t.Fatalf("rejected tunnel left a registered tunnel:\n%s", listing)
 		}
 		if out, err := fixtureSSH(ctx, "echo SSH_CONTROL_OK").CombinedOutput(); err != nil ||
 			strings.TrimSpace(string(out)) != "SSH_CONTROL_OK" {

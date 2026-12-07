@@ -128,7 +128,7 @@ func viewRecord(r resourceRecord) resourceView {
 			v.Mountpoint = r.Mountpoint
 		}
 		v.Detail = sshio.FormatEndpoint(r.Host, r.Remote) + " -> " + r.Mountpoint
-	} else if r.Kind == "network" {
+	} else if r.Kind == "tunnel" {
 		v.Detail = r.HostIP
 	}
 	return v

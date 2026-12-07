@@ -12,7 +12,7 @@ local IPC and SSH handshakes.
 | `shell`, `attach` | The initiating client owns the SSH connection. Each attachment uses separate SSH TCP channels for control and terminal data. | An exec channel selects or creates the remote task. The daemon validates the version and data-channel token in the attach request. |
 | `shell HOST -- COMMAND` without a PTY | One SSH exec channel to the shell-command service. | The service runs the command through the account's shell and returns its exit status. |
 | `mount HOST` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The data stream returns the mount version, account identity and remote home before starting SFTP. |
-| `tun HOST[:tcp|udp]` | One SSH exec channel runs a network agent. TCP is the default; `:udp` selects UDP. | Windows captures selected protocols with WinDivert; Linux captures selected TCP or UDP flows with eBPF. |
+| `tunnel HOST[:tcp|udp]` | One SSH exec channel runs a network agent. TCP is the default; `:udp` selects UDP. | Windows captures selected protocols with WinDivert; Linux captures selected TCP or UDP flows with eBPF. |
 | `mount ::` | The attached SSH session carries an approved SFTP export from the current remote directory to the client. | The client reviews the request and chooses the local mount directory. |
 | `lsof HOST[:tcp|udp]` | One SSH exec channel to the selected host. | The host returns listeners for the selected protocol in one reply. |
 | `ping` | The client measures connection setup and SSH protocol round trips. | Probes request a reply on the authenticated connection. |
@@ -59,9 +59,9 @@ cannot loop into the import. Both platforms also exempt the configured SSH
 TCP port at each peer address.
 A sudo-launched Linux worker uses the invoking user's SSH configuration and
 `~/.ssho` state; the account daemon stays under the current user. Windows
-packages include the WinDivert runtime. macOS network imports are unsupported.
+packages include the WinDivert runtime. macOS tunnels are unsupported.
 
-From an attached remote shell, `ssho tun ::` asks the local client to approve a
+From an attached remote shell, `ssho tunnel ::` asks the local client to approve a
 reverse TCP tunnel. The shared worker prompts for sudo if needed. Remote
 processes connect to `127.0.0.2:PORT`; the worker captures that exact
 destination in the invoking user's cgroup and sends the flow through SSH to the
@@ -106,7 +106,7 @@ File channels hand their streams to [SFTP](sftp.md) for paths, handles and file 
 The [mount worker](mount.md) serves the native filesystem and handles unmount.
 
 [`StreamMux`](../internal/ssh/stream_mux.go) opens and accepts reliable child
-streams over one existing carrier. Network imports use a 512 KiB flow-control window
+streams over one existing carrier. Tunnels use a 512 KiB flow-control window
 per stream, 32 KiB frames, and a 4 MiB receive budget per smux session. The terminal task manager in
 [`internal/tmux`](../internal/tmux/) owns terminal tasks and attachments.
 

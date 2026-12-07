@@ -538,7 +538,7 @@ func (tasks *daemonTasks) runElevatedWindowsNetworkImport(ctx context.Context, c
 	sessionDone := worker.sessionDone(config.UID.String())
 	select {
 	case <-sessionDone:
-		return errors.New("network tunnel stopped during startup")
+		return errors.New("tunnel stopped during startup")
 	default:
 	}
 	if err := tasks.handoffResource(ctx, client, enc, task, startup.resourceRecord, nil, commit, func() error {
@@ -550,7 +550,7 @@ func (tasks *daemonTasks) runElevatedWindowsNetworkImport(ctx context.Context, c
 	select {
 	case <-sessionDone:
 		if ctx.Err() == nil {
-			return errors.New("network tunnel stopped unexpectedly")
+			return errors.New("tunnel stopped unexpectedly")
 		}
 		return nil
 	case <-worker.done:

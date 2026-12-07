@@ -1,6 +1,6 @@
 # Transport performance
 
-## TUN network import and port forwarding
+## Tunnels and port forwarding
 
 The `o0.13.9` code was tested on Fedora with an Alpine OpenSSH fixture on the same
 machine. The benchmark enabled the old port-forward CLI in a temporary build so

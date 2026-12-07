@@ -4,7 +4,7 @@ platform: linux
 version: ${VERSION}
 release: 1
 maintainer: sshore maintainers
-description: Managed SSH shells, remote mounts and network imports
+description: Managed SSH shells, remote mounts and tunnels
 homepage: https://github.com/jay-waves/sshore
 license: MIT
 contents:

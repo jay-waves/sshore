@@ -52,7 +52,7 @@ func (c resourceConfig) record() resourceRecord {
 		if m.LocalSource != "" {
 			record.Direction = "->"
 		}
-	case "network":
+	case "tunnel":
 		n := c.Network
 		record.Name, record.Host, record.Direction = n.Name, n.Host, "<-"
 		if n.Reverse {
@@ -67,7 +67,7 @@ func (c resourceConfig) kind() string {
 	case c.Mount != nil && c.Network == nil:
 		return "mount"
 	case c.Network != nil && c.Mount == nil:
-		return "network"
+		return "tunnel"
 	default:
 		return ""
 	}
@@ -102,8 +102,8 @@ func printStoppedResource(kind, name string) {
 	switch kind {
 	case "mount":
 		logutil.New(os.Stdout).Info(fmt.Sprintf("Unmounted mount/%s.", name))
-	case "network":
-		logutil.New(os.Stdout).Info(fmt.Sprintf("Disconnected network/%s.", name))
+	case "tunnel":
+		logutil.New(os.Stdout).Info(fmt.Sprintf("Disconnected tunnel/%s.", name))
 	}
 }
 
@@ -217,7 +217,7 @@ func reportResourceStartup(record resourceRecord) {
 		} else {
 			detail = fmt.Sprintf("%s:%s -> %s · %s", record.Host, record.Remote, record.Mountpoint, mode)
 		}
-	} else if record.Kind == "network" && record.Direction == "->" {
+	} else if record.Kind == "tunnel" && record.Direction == "->" {
 		detail = fmt.Sprintf("%s -> local services at %s", record.Host, record.HostIP)
 	}
 	logutil.New(os.Stdout).Info(fmt.Sprintf("Started %s/%s: %s", record.Kind, record.Name, cleanText(detail)))

@@ -403,18 +403,6 @@ exit 23`
 			}
 		}
 	})
-	scenario("ls resolves remote home shorthand and paths under it", func(t *testing.T, ctx context.Context) {
-		run(t, ctx, "sh", host, "--", "sh", "-c",
-			`mkdir -p "$HOME/.ssho-ls-home-test" && printf marker > "$HOME/.ssho-ls-home-test/marker" && printf home > "$HOME/.ssho-ls-home-marker"`)
-		home := run(t, ctx, "ls", host+":~")
-		if !strings.Contains(home, ".ssho-ls-home-marker") || !strings.Contains(home, ".ssho-ls-home-test/") {
-			t.Fatalf("remote home listing omitted its fixture entries:\n%s", home)
-		}
-		subdirectory := run(t, ctx, "ls", host+":~/.ssho-ls-home-test")
-		if strings.TrimSpace(subdirectory) != "marker" {
-			t.Fatalf("remote home-relative listing: %q", subdirectory)
-		}
-	})
 	scenario("lsof inside an attached shell can be piped on the remote host", func(t *testing.T, ctx context.Context) {
 		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "port-list", "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":port-list")
@@ -533,8 +521,8 @@ exit 23`
 			send("ssho tun ::\n")
 			wait("Allow remote connections? [y/N]:", true)
 			send("y\r")
-			line := wait("Started network/")
-			_, started, _ := strings.Cut(line, "Started network/")
+			line := wait("Started tunnel/")
+			_, started, _ := strings.Cut(line, "Started tunnel/")
 			identity, _, ok := strings.Cut(strings.TrimSpace(started), ":")
 			resource = strings.TrimSpace(identity)
 			if !ok || resource == "" {
@@ -544,7 +532,7 @@ exit 23`
 			send(fmt.Sprintf("printf '' | nc -w 3 127.0.0.2 %d\n", port))
 			wait("reverse-client-marker")
 			local(t, ctx, "kill", resource)
-			assertInventory(t, ctx, "network/"+resource, false)
+			assertInventory(t, ctx, "tunnel/"+resource, false)
 			resource = ""
 			send("exit\n")
 			wait("Exited " + host + ":" + name)
@@ -604,8 +592,12 @@ exit 23`
 		if got, err := os.Stat(filepath.Join(home, "state", "network-addresses.json")); !os.IsNotExist(err) {
 			t.Fatalf("tunnel created legacy virtual address state (%v, %v)", got, err)
 		}
-		if listing := string(local(t, ctx, "pslist")); !strings.Contains(listing, "real-ip-fixture · "+peerIP) {
-			t.Fatalf("task list omitted the SSH peer address:\n%s", listing)
+		listing := string(local(t, ctx, "pslist"))
+		if !slices.ContainsFunc(strings.Split(listing, "\n"), func(line string) bool {
+			fields := strings.Fields(line)
+			return len(fields) >= 2 && fields[1] == "tunnel" && strings.Contains(line, "real-ip-fixture · "+peerIP)
+		}) {
+			t.Fatalf("task list omitted the tunnel and its SSH peer address:\n%s", listing)
 		}
 		peerRoute, err := exec.CommandContext(ctx, "ip", "route", "show", peerIP+"/32").CombinedOutput()
 		if err != nil || strings.TrimSpace(string(peerRoute)) != "" {

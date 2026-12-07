@@ -2,7 +2,7 @@
 
 ## Tasks
 
-- **Task** A daemon-owned item: a terminal shell, mount or network import. One in-memory account table owns
+- **Task** A daemon-owned item: a terminal shell, mount or tunnel. One in-memory account table owns
   its identity and lifecycle; each kind retains its execution mechanism. Programs running inside a
   shell are its processes, not another ssho task type.
 - **Shell / session** A daemon-owned shell or program with one terminal. See
@@ -10,8 +10,8 @@
 - **Pin** Retention on a shell. `sh --live-on` retains it until exit. `detach [DURATION]` retains the
   running shell as it releases its terminal.
 - **Mount** A remote directory exposed to local applications through SFTP and FUSE/WinFsp.
-- **Network import** A virtual IP for reaching a remote host's loopback services through SSH.
-- **Resource** A collective name for mounts and network imports, which have lifetimes independent of shell
+- **Tunnel** A virtual IP for reaching a remote host's loopback services through SSH.
+- **Resource** A collective name for mounts and tunnels, which have lifetimes independent of shell
   attachments. It does not introduce another task type.
 
 ## Connections and ownership
@@ -75,7 +75,7 @@ editable default in local approval.
 ### Task ID
 
 The displayed ID is the complete UID. A shorter prefix can select a task when unique.
-Shells, mounts and network imports share the managing computer's name namespace.
+Shells, mounts and tunnels share the managing computer's name namespace.
 The daemon claims the name when it registers the task. It rejects a requested name
 already in use. An unnamed task uses its full eight-character ID as its name.
 

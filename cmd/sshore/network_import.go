@@ -72,7 +72,7 @@ func importResourceName(host string) string {
 
 func startNetworkImport(host string, sshArgs []string) (int, error) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
-		return 2, usage("network import is supported on Linux and Windows")
+		return 2, usage("tunnel is supported on Linux and Windows")
 	}
 	host, protocol, err := parseImportProtocol(host)
 	if err != nil {
@@ -109,7 +109,7 @@ func (n networkConfig) validate() error {
 	}
 	if n.Reverse {
 		if n.VirtualIP != tun.ReverseAddress || !validRequestID(n.WorkerID) || n.Connection == nil || n.Connection.Host != n.Host || n.ResumePID <= 0 || !validRequestID(n.ApprovalID) {
-			return fmt.Errorf("invalid reverse network import")
+			return fmt.Errorf("invalid reverse tunnel")
 		}
 		if err := validateRecentConnection(*n.Connection); err != nil {
 			return err
@@ -173,7 +173,7 @@ func (tasks *daemonTasks) runLinuxNetworkImportWorker(ctx context.Context, confi
 		return err
 	}
 	if !validRequestID(n.WorkerID) {
-		return errors.New("Linux network tunnel requires its privileged worker")
+		return errors.New("Linux tunnel requires its privileged worker")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

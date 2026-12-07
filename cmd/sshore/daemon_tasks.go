@@ -225,7 +225,7 @@ type resourceReply struct {
 	Retained []bool   `json:",omitempty"`
 }
 
-// Mounts and network imports share the account task table and bounded stop operation.
+// Mounts and tunnels share the account task table and bounded stop operation.
 type daemonResourceTask struct {
 	mu      sync.Mutex
 	record  resourceRecord // Only Detail, Remote and Mountpoint change after registration.
@@ -409,7 +409,7 @@ func (s *daemonTasks) confirmedResourceStops(changes []resourceMutation) ([]*dae
 			return nil, fmt.Errorf("invalid confirmed resource selection")
 		}
 		switch change.Kind {
-		case "mount", "network":
+		case "mount", "tunnel":
 			task, _ := s.entries[id].(*daemonResourceTask)
 			if task == nil || !task.matches(change) {
 				return nil, fmt.Errorf("%s/%s changed; review again", change.Kind, change.Ref)

@@ -29,7 +29,7 @@ the default root is `%USERPROFILE%\.ssho`.
 
 ## OS and shell support
 
-| OS | Shell / tmux | SFTP mount | Network import |
+| OS | Shell / tmux | SFTP mount | Tunnel |
 | --- | --- | --- | --- |
 | Linux | Y | Y | Y |
 | Win11 | Y | Y | Y |
@@ -91,26 +91,24 @@ ssho sh user@pi       # Connect as a specific user
 
 Host aliases come from `ssh_config` (`~/.ssh/config` by default)
 
-## Import a remote home or network
+## Mount a remote home or open a tunnel
 
 ```sh
-ssho mount pi                   # Mount the remote home
-ssho tun pi                     # Capture the SSH peer IP; later shells get PI_IP
-ssho tun pi:udp                 # Import UDP instead of TCP
+ssho mount pi       # Mount the remote home
+ssho tunnel pi      # Capture the SSH peer IP; later shells get PI_IP
+ssho tunnel pi:udp  # Tunnel UDP instead of TCP
 ```
 
-The home is available at `~/.ssho/n/pi/home`. Network imports support Linux
+The home is available at `~/.ssho/n/pi/home`. Tunnels support Linux
 and Windows. TCP is the default; `:udp` selects UDP. Linux uses eBPF and Windows
-uses WinDivert to capture selected traffic to the SSH peer IP. Starting an
-import requires network administration permission.
-Use `ssho kill ID` to stop an import. See
-[network imports](docs/network.md) for details.
+uses WinDivert to capture selected traffic to the SSH peer IP. Starting a
+tunnel requires network administration permission.
+Use `ssho kill ID` to stop a tunnel. See
+[tunnels](docs/network.md) for details.
 From an attached remote shell, `ssho mount ::` requests approval to mount
 that shell's current directory to the client.
 
-Use `ssho pslist` to see running tasks, `ssho ls` for the current local
-directory, `ssho ls pi:~` for the remote home, and `ssho ls pi:/var/log` for
-a remote directory.
+Use `ssho pslist` to see running tasks.
 
 ## List ports
 

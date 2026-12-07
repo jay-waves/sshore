@@ -70,7 +70,7 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 	for _, r := range inv.Resources {
 		kind, name := r.kindAndName()
 		detail := resourceListDetail(r, home)
-		if kind == "network" {
+		if kind == "tunnel" {
 			name = ""
 			detail = joinTaskDetails(r.Host, detail)
 		}

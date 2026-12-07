@@ -676,7 +676,7 @@ Ctrl+B d detaches with no limit. Use ssho attach to resume.
 			run: runList, group: groupTask, summary: "Show task details", aliases: []string{"ps"},
 			help: `Usage: ssho pslist
 
-List shell, mount and network import IDs. PARENT is the parent shell's ID.
+List shell, mount and tunnel IDs. PARENT is the parent shell's ID.
 A * after an ID marks the current shell.
 
 ` + inventoryStateHelp,
@@ -729,8 +729,8 @@ Use ssho kill to stop a mount.
 		"tunnel": {
 			run: runTunnel, selector: cliNoSelector, group: groupPlan9, summary: "Route a host network through SSH",
 			aliases: []string{"tun"}, ssh: true, min: 1, max: 1,
-			help: `Usage: ssho tun HOST[:tcp|udp] [SSH options]
-       ssho tun ::[tcp|udp]  (from an attached remote shell)
+			help: `Usage: ssho tunnel HOST[:tcp|udp] [SSH options]
+       ssho tunnel ::[tcp|udp]  (from an attached remote shell)
 
 Capture the SSH server's IPv4 address and route selected traffic through SSH.
 TCP is the default; add :udp to select UDP. Linux starts a shared eBPF worker
@@ -739,19 +739,7 @@ tunnel starts. Both workers are reused by the account daemon. From an attached
 remote shell, use :: (TCP) or ::udp to expose local ports through 127.0.0.2.
 Use ssho kill to stop a tunnel.
 ` + sshOptions,
-			examples: "Route TCP through SSH\n  ssho tun pi\n\nRoute UDP through SSH\n  ssho tun pi:udp\n",
-		},
-		"ls": {
-			run: runLS, selector: cliNoSelector, group: groupPlan9, summary: "List local or remote files",
-			ssh: true, max: 1,
-			help: `Usage: ssho ls [PATH]
-       ssho ls HOST[:PATH] [--ssh SSH options]
-
-List the current local directory or PATH. Use HOST:~ for the remote home,
-HOST:/PATH for a remote directory, or HOST:~/PATH for a path inside the remote
-home. Prefix local relative paths with ./.
-` + sshOptions,
-			examples: "List the local directory\n  ssho ls\n\nList the remote home\n  ssho ls pi:~\n\nList a remote directory\n  ssho ls pi:/var/log\n",
+			examples: "Route TCP through SSH\n  ssho tunnel pi\n\nRoute UDP through SSH\n  ssho tunnel pi:udp\n",
 		},
 		"lsof": {
 			run: runPortList, selector: cliNoSelector, group: groupPlan9, ssh: true, max: 1,
