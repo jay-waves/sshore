@@ -1587,7 +1587,9 @@ exit 23`
 		if _, err := os.Stat(history); !os.IsNotExist(err) {
 			t.Fatalf("history remains after reset: %v", err)
 		}
-		requireFile(t, userFile, "fixture")
+		if _, err := os.Stat(userFile); !os.IsNotExist(err) {
+			t.Fatalf("reset left data inside the cleared state directory: %v", err)
+		}
 	})
 
 }

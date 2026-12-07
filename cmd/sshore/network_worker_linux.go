@@ -60,10 +60,10 @@ func startLinuxNetworkWorker() (*linuxNetworkWorker, string, error) {
 	workerArgs := append([]string{exe}, args...)
 	cmd := exec.Command(launcher, workerArgs...)
 	cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
+	if _, err := prepareStateDir(home, "state"); err != nil {
+		return nil, "", err
+	}
 	if os.Geteuid() != 0 {
-		if _, err := prepareStateDir(home, "state"); err != nil {
-			return nil, "", err
-		}
 		cmd = exec.Command("sudo", append([]string{launcher}, workerArgs...)...)
 		cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
 	}
