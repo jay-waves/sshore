@@ -1188,6 +1188,23 @@ exit 23`
 				t.Fatalf("unexpected remote shell state: %q", line)
 			}
 			recorded = marker + state
+			tree := string(local(t, ctx, "pstree"))
+			// An independent SSH session is grouped by host, even while its local launcher is alive.
+			rootHost, listed := "", false
+			for _, row := range strings.Split(tree, "\n") {
+				if strings.HasPrefix(row, "├── ") || strings.HasPrefix(row, "╰── ") {
+					_, rootHost, _ = strings.Cut(row, "── ")
+				} else if rootHost == host {
+					indent, label, ok := strings.Cut(row, "── ")
+					if ok && (indent == "    ├" || indent == "    ╰" || indent == "│   ├" || indent == "│   ╰") &&
+						strings.HasPrefix(label, "shell/"+childID+" ") {
+						listed = true
+					}
+				}
+			}
+			if !listed {
+				t.Fatalf("remote shell should be listed directly under its host:\n%s", tree)
+			}
 			// The calling shell keeps its foreground attachment while its client runs.
 			send("ssho detach\n")
 			wait("Detached from " + child)

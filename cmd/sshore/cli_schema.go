@@ -682,6 +682,16 @@ A * after an ID marks the current shell.
 ` + inventoryStateHelp,
 			examples: "Find a task ID for attach or kill\n  ssho pslist\n",
 		},
+		"pstree": {
+			run: runPstree, group: groupTask, summary: "Show shell relationships",
+			help: `Usage: ssho pstree
+
+Group shells by host and show children beneath their parents on that host.
+On the SSH host, show the current remote shell under its client and server hosts.
+A * after an ID marks the current shell.
+` + inventoryStateHelp,
+			examples: "Show local and remote shell relationships\n  ssho pstree\n",
+		},
 		"kill": {
 			run: runTargetCommand, selector: cliKillSelector, group: groupTask, summary: "End tasks or shut down the account daemon",
 			ssh: true, max: -1, flags: []string{"--all", "--reset"},

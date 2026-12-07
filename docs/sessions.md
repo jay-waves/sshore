@@ -49,6 +49,9 @@ and an ambiguous short ID requires a longer prefix. The daemon checks the full t
 and verifies the registered task and process identity before stopping it. See
 [task IDs](glossary.md#task-id).
 
+`ssho pstree` groups shells by host and shows their parent relationships.
+On the SSH host, the current remote shell is shown under the client and server hostnames.
+
 ## Detach and reconnect
 
 A root follows its starting connection. A same-host child follows its parent.
