@@ -96,7 +96,7 @@ func TestCLI(t *testing.T) {
 	// These commands reach the handler, which can record the failure in the client log.
 	for _, tc := range []scenario{
 		{"remote startup directory may end in a literal colon", []string{"sh", "work:/srv/build:"}, 1, "an interactive terminal is required"},
-		{"mount rejects a file endpoint", []string{"mount", "work:~"}, 2, "requires an SSH host"},
+		{"mount rejects a remote path without a host", []string{"mount", ":~/file"}, 2, "invalid SSH destination"},
 		{"bracketed IPv6 accepts a startup path", []string{"sh", "[::1]:/tmp"}, 1, "an interactive terminal is required"},
 	} {
 		run(tc, true)
