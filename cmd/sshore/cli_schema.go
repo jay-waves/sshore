@@ -491,13 +491,15 @@ type cliGroup uint8
 const (
 	groupShell cliGroup = iota
 	groupSSH
+	groupPlan9
 	groupTask
 	groupAccount
 )
 
 var cliGroupNames = [...]string{
 	groupShell:   "Shells",
-	groupSSH:     "SSH, files and ports",
+	groupSSH:     "SSH",
+	groupPlan9:   "Plan 9",
 	groupTask:    "Tasks",
 	groupAccount: "Account maintenance",
 }
@@ -724,7 +726,7 @@ Stop the local account daemon
 `,
 		},
 		"mount": {
-			run: runHomeMount, selector: cliNoSelector, group: groupSSH, summary: "Mount a host home directory",
+			run: runHomeMount, selector: cliNoSelector, group: groupPlan9, summary: "Mount a host home directory",
 			aliases: []string{"mnt"}, ssh: true, min: 1, max: 1,
 			help: `Usage: ssho mount HOST [SSH options]
        ssho mount ::
@@ -736,7 +738,7 @@ Use ssho kill to stop a mount.
 			examples: "Mount a host home directory\n  ssho mount pi\n",
 		},
 		"tunnel": {
-			run: runTunnel, selector: cliNoSelector, group: groupSSH, summary: "Route a host network through SSH",
+			run: runTunnel, selector: cliNoSelector, group: groupPlan9, summary: "Route a host network through SSH",
 			aliases: []string{"tun"}, ssh: true, min: 1, max: 1,
 			help: `Usage: ssho tun HOST[:tcp|udp] [SSH options]
 
@@ -749,7 +751,7 @@ account. Use ssho kill to stop a tunnel.
 			examples: "Route TCP through SSH\n  ssho tun pi\n\nRoute UDP through SSH\n  ssho tun pi:udp\n",
 		},
 		"ls": {
-			run: runLS, selector: cliNoSelector, group: groupSSH, summary: "List local or remote files",
+			run: runLS, selector: cliNoSelector, group: groupPlan9, summary: "List local or remote files",
 			ssh: true, max: 1,
 			help: `Usage: ssho ls [PATH]
        ssho ls HOST[:PATH] [--ssh SSH options]
@@ -760,7 +762,7 @@ or HOST:/PATH to list a remote directory. Prefix local relative paths with ./.
 			examples: "List the local directory\n  ssho ls\n\nList a remote directory\n  ssho ls pi:/var/log\n",
 		},
 		"lp": {
-			run: runPortList, selector: cliHostSelector, group: groupSSH, ssh: true, max: 1,
+			run: runPortList, selector: cliHostSelector, group: groupPlan9, ssh: true, max: 1,
 			flags: []string{"--udp"}, summary: "List listening ports",
 			help: `Usage: ssho lp [HOST] [--udp] [SSH options]
 
