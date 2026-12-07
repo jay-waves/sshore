@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,44 +45,9 @@ func packageNative(version, packager, target string) error {
 }
 
 func packageBundle(version, msi, target string) error {
-	winFSP := os.Getenv("SSHO_WINFSP_MSI")
-	if winFSP == "" {
-		return fmt.Errorf("SSHO_WINFSP_MSI must name the verified WinFsp MSI used by the Windows bundle")
-	}
-	if err := os.MkdirAll("dist", 0755); err != nil {
-		return err
-	}
-	destination := filepath.Join("dist", "winfsp.msi")
-	sourceInfo, err := os.Stat(winFSP)
-	if err != nil {
-		return err
-	}
-	if destinationInfo, err := os.Stat(destination); err != nil || !os.SameFile(sourceInfo, destinationInfo) {
-		if err := copyFileToPath(destination, winFSP); err != nil {
-			return err
-		}
-	}
 	cmd := exec.Command("wix", "build", "packaging/windows/Bundle.wxs",
-		"-d", "Version="+version, "-d", "SshoMsi="+filepath.Clean(msi),
-		"-ext", "WixToolset.Bal.wixext", "-o", target)
+		"-arch", "x64", "-d", "Version="+version, "-d", "SshoMsi="+filepath.Clean(msi),
+		"-ext", "WixToolset.BootstrapperApplications.wixext/5.0.2", "-o", target)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
-}
-
-func copyFileToPath(destination, source string) error {
-	in, err := os.Open(source)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.Create(destination)
-	if err != nil {
-		return err
-	}
-	_, copyErr := io.Copy(out, in)
-	closeErr := out.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	return closeErr
 }

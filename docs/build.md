@@ -17,12 +17,13 @@ clang -O2 -g -target bpf -c internal/tun/ebpf_linux/bpf/tunless.bpf.c \
 
 Windows packages include the official WinDivert 2.2.2-A x64 DLL and signed driver,
 plus its license and README. CI downloads the upstream ZIP, verifies its SHA-256,
-and passes those files to the packager. Local package builds set
-`SSHO_WINDIVERT_DLL`, `SSHO_WINDIVERT_SYS`, `SSHO_WINDIVERT_LICENSE`, and
-`SSHO_WINDIVERT_README` to the corresponding files.
-Tagged builds also set `SSHO_WINFSP_MSI` and need WiX 5 with the Burn extension.
+and extracts those files into `dist/`. To build installers locally, place
+`WinDivert.dll`, `WinDivert64.sys`, `WinDivert-LICENSE.txt`,
+`WinDivert-README.txt` and `winfsp.msi` there. Use Windows with WiX 5.0.2 and
+run `wix extension add WixToolset.BootstrapperApplications.wixext/5.0.2`
+from the repository root before running `go run ./scripts`.
 
-Tagged package builds also create Debian `.deb`, Fedora-compatible `.rpm`, Windows
+Package builds create Debian `.deb`, Fedora-compatible `.rpm`, Windows
 `.msi`, and a Burn setup `.exe` with nFPM and WiX. Linux package installation grants
 `CAP_BPF` and `CAP_NET_ADMIN` to `/usr/bin/ssho`; removal clears the capability
 attribute. The setup `.exe` bundles the ssho MSI and the unmodified WinFsp MSI.

@@ -1,11 +1,7 @@
 package main
 
 import (
-	"archive/tar"
-	"archive/zip"
-	"compress/gzip"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -48,29 +44,6 @@ func buildBinaryName(target string) string {
 	return "ssho"
 }
 
-func buildTargetArch(target string) string {
-	switch target {
-	case "linux", "windows":
-		return "amd64"
-	case "darwin":
-		return "arm64"
-	default:
-		return ""
-	}
-}
-
-func buildArchiveName(version, prefix, target string) string {
-	extension := ".tar.gz"
-	if target == "windows" {
-		extension = ".zip"
-	}
-	name := "ssho_"
-	if prefix != "v" {
-		name += prefix
-	}
-	return name + version + "_" + target + "_" + buildTargetArch(target) + extension
-}
-
 func run(args []string) error {
 	if len(args) > 0 && args[0] == "go" {
 		if len(args) == 1 {
@@ -95,130 +68,32 @@ func run(args []string) error {
 	default:
 		return fmt.Errorf("usage: go run ./scripts [version]")
 	}
-	prefix := "v"
-	if strings.HasPrefix(tag, "o") {
-		prefix = "o"
-	}
-	version := strings.TrimPrefix(tag, prefix)
-	if !validBuildVersion(version) {
+	version := strings.TrimLeft(tag, "vo")
+	if !validBuildVersion(version) || tag != version && tag != "v"+version && tag != "o"+version {
 		return fmt.Errorf("invalid release version %q", tag)
 	}
-	return buildPackages(version, prefix)
+	return buildPackages(version)
 }
 
-func buildPackages(version, prefix string) error {
+func buildPackages(version string) error {
 	for _, dir := range []string{"dist", "packages"} {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			return err
 		}
 	}
-	err := withPatchedModules(func(workspace string) error {
-		for _, target := range []string{"linux", "windows", "darwin"} {
-			archive, err := build(version, prefix, target, workspace)
-			if err != nil {
+	if err := withPatchedModules(func(workspace string) error {
+		for _, target := range []string{"linux", "windows"} {
+			binary := filepath.Join("dist", buildBinaryName(target))
+			ldflags := "-s -w -X main.version=" + version
+			cmd := workspaceGo(workspace, "build", "-trimpath", "-ldflags", ldflags, "-o", binary, "./cmd/sshore")
+			cmd.Env = append(cmd.Env, "CGO_ENABLED=0", "GOARCH=amd64", "GOOS="+target)
+			if err := cmd.Run(); err != nil {
 				return err
 			}
-			fmt.Println(archive)
 		}
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		return err
 	}
 	return packageInstallers(version)
-}
-
-func build(version, prefix, target, workspace string) (string, error) {
-	name, arch := buildBinaryName(target), buildTargetArch(target)
-	binaryDir := "dist"
-	if target == "darwin" {
-		binaryDir = filepath.Join(binaryDir, target+"_"+arch)
-	}
-	binary := filepath.Join(binaryDir, name)
-	ldflags := "-s -w -X main.version=" + version
-	cmd := workspaceGo(workspace, "build", "-trimpath", "-ldflags", ldflags, "-o", binary, "./cmd/sshore")
-	cmd.Env = append(cmd.Env, "CGO_ENABLED=0", "GOARCH="+arch, "GOOS="+target)
-	if err := cmd.Run(); err != nil {
-		return "", err
-	}
-	archive := filepath.Join("packages", buildArchiveName(version, prefix, target))
-	f, err := os.Create(archive)
-	if err != nil {
-		return "", err
-	}
-	err = pack(f, binary, target)
-	closeErr := f.Close()
-	if err != nil {
-		return "", err
-	}
-	if closeErr != nil {
-		return "", closeErr
-	}
-	return archive, nil
-}
-
-func pack(w io.Writer, binary, target string) error {
-	files := []struct{ path, name string }{
-		{binary, filepath.Base(binary)},
-		{"LICENSE.txt", "LICENSE"},
-		{filepath.Join("docs", "THIRD_PARTY_LICENSES.txt"), "THIRD_PARTY_LICENSES.txt"},
-	}
-	if target == "windows" {
-		windivertDLL := os.Getenv("SSHO_WINDIVERT_DLL")
-		windivertDriver := os.Getenv("SSHO_WINDIVERT_SYS")
-		windivertLicense := os.Getenv("SSHO_WINDIVERT_LICENSE")
-		windivertReadme := os.Getenv("SSHO_WINDIVERT_README")
-		if windivertDLL == "" || windivertDriver == "" || windivertLicense == "" || windivertReadme == "" {
-			return fmt.Errorf("SSHO_WINDIVERT_DLL, SSHO_WINDIVERT_SYS, SSHO_WINDIVERT_LICENSE, and SSHO_WINDIVERT_README must name the official WinDivert runtime files")
-		}
-		files = append(files, struct{ path, name string }{windivertDLL, "WinDivert.dll"})
-		files = append(files, struct{ path, name string }{windivertDriver, "WinDivert64.sys"})
-		files = append(files, struct{ path, name string }{windivertLicense, "WinDivert-LICENSE.txt"})
-		files = append(files, struct{ path, name string }{windivertReadme, "WinDivert-README.txt"})
-	}
-	if target == "windows" {
-		z := zip.NewWriter(w)
-		for _, file := range files {
-			entry, err := z.Create(file.name)
-			if err != nil {
-				return err
-			}
-			if err := copyFile(entry, file.path); err != nil {
-				return err
-			}
-		}
-		return z.Close()
-	}
-	gz := gzip.NewWriter(w)
-	t := tar.NewWriter(gz)
-	for _, file := range files {
-		info, err := os.Stat(file.path)
-		if err != nil {
-			return err
-		}
-		mode := int64(0644)
-		if file.path == binary {
-			mode = 0755
-		}
-		if err := t.WriteHeader(&tar.Header{Name: file.name, Mode: mode, Size: info.Size()}); err != nil {
-			return err
-		}
-		if err := copyFile(t, file.path); err != nil {
-			return err
-		}
-	}
-	if err := t.Close(); err != nil {
-		return err
-	}
-	return gz.Close()
-}
-
-func copyFile(w io.Writer, path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	_, err = io.Copy(w, f)
-	return err
 }

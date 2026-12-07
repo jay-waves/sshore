@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main, plan9]
+    tags: ['v*', 'o*']
   pull_request:
   workflow_dispatch:
 
@@ -22,6 +23,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Verify release branch
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^[vo][0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "${GITHUB_REF_NAME:1}" != 0.0.0
+          case "$GITHUB_REF_NAME" in
+            o*) branch=plan9 ;;
+            v*) branch=main ;;
+          esac
+          git merge-base --is-ancestor HEAD "origin/$branch"
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -40,16 +52,11 @@ jobs:
           unzip -p "$RUNNER_TEMP/windivert.zip" WinDivert-2.2.2-A/x64/WinDivert64.sys > dist/WinDivert64.sys
           unzip -p "$RUNNER_TEMP/windivert.zip" WinDivert-2.2.2-A/LICENSE > dist/WinDivert-LICENSE.txt
           unzip -p "$RUNNER_TEMP/windivert.zip" WinDivert-2.2.2-A/README > dist/WinDivert-README.txt
-          echo "SSHO_WINDIVERT_DLL=$GITHUB_WORKSPACE/dist/WinDivert.dll" >> "$GITHUB_ENV"
-          echo "SSHO_WINDIVERT_SYS=$GITHUB_WORKSPACE/dist/WinDivert64.sys" >> "$GITHUB_ENV"
-          echo "SSHO_WINDIVERT_LICENSE=$GITHUB_WORKSPACE/dist/WinDivert-LICENSE.txt" >> "$GITHUB_ENV"
-          echo "SSHO_WINDIVERT_README=$GITHUB_WORKSPACE/dist/WinDivert-README.txt" >> "$GITHUB_ENV"
       - name: Prepare WinFsp bundle prerequisite
         shell: bash
         run: |
           curl --fail --location https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi -o dist/winfsp.msi
           echo '36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19  dist/winfsp.msi' | sha256sum --check
-          echo "SSHO_WINFSP_MSI=$GITHUB_WORKSPACE/dist/winfsp.msi" >> "$GITHUB_ENV"
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
@@ -57,44 +64,31 @@ jobs:
         shell: bash
         run: |
           dotnet tool install --global wix --version 5.0.2
-          wix extension add --global WixToolset.Bal.wixext/5.0.2
-          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+          export PATH="$HOME/.dotnet/tools:$PATH"
+          wix extension add WixToolset.BootstrapperApplications.wixext/5.0.2
+          echo "$(cygpath -w "$HOME/.dotnet/tools")" >> "$GITHUB_PATH"
       - name: Build and package
         shell: bash
         run: |
-          go run ./scripts
-          cp dist/winfsp.msi packages/winfsp.msi
+          version=0.0.1
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version=$GITHUB_REF_NAME
+          fi
+          go run ./scripts "$version"
       - uses: actions/upload-artifact@v4
         with:
-          name: ssho-amd64
-          path: packages/
+          name: ssho-installers
+          path: |
+            packages/*.deb
+            packages/*.rpm
+            packages/*.msi
+            packages/*_setup.exe
           retention-days: 3
           if-no-files-found: error
-  windows-test-build:
-    name: Build Windows test artifacts
-    if: github.event_name != 'pull_request'
-    needs: build
-    runs-on: windows-2025
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.27.x'
-      - uses: actions/download-artifact@v4
-        with:
-          name: ssho-amd64
-          path: packages
       - name: Build test executables and collect runtime files
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $archive = Get-ChildItem packages -Filter 'ssho_*_windows_amd64.zip' | Select-Object -First 1
-          if (-not $archive) { throw 'Windows runtime archive missing' }
-          $payload = Join-Path $env:RUNNER_TEMP 'ssho-windows-payload'
-          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $payload -Force
           $output = Join-Path $env:RUNNER_TEMP 'ssho-windows-tests'
           New-Item -ItemType Directory -Path $output -Force | Out-Null
           go run ./scripts go build -ldflags '-X main.version=0.0.0' -o (Join-Path $output 'ssho.exe') ./cmd/sshore
@@ -103,10 +97,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go run ./scripts go test -c -tags=integration -o (Join-Path $output 'integration.test.exe') ./tests/integration
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item (Join-Path $payload 'WinDivert.dll') $output
-          Copy-Item (Join-Path $payload 'WinDivert64.sys') $output
-          Copy-Item packages/winfsp.msi $output
-          Get-ChildItem packages -Filter 'ssho_*_windows_amd64_setup.exe' | Copy-Item -Destination $output
+          Copy-Item dist/WinDivert.dll, dist/WinDivert64.sys $output
       - uses: actions/upload-artifact@v4
         with:
           name: ssho-windows-tests
@@ -133,7 +124,7 @@ jobs:
             sftp/go.sum
       - uses: actions/download-artifact@v4
         with:
-          name: ssho-amd64
+          name: ssho-installers
           path: packages
       - name: Install Debian package and verify capabilities
         run: |
@@ -156,7 +147,7 @@ jobs:
   windows-tests:
     name: Windows tests
     if: github.event_name != 'pull_request'
-    needs: [build, windows-test-build]
+    needs: build
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
@@ -165,7 +156,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.x'
+          go-version-file: go.mod
           cache-dependency-path: |
             go.mod
             go.sum
@@ -175,13 +166,21 @@ jobs:
         with:
           name: ssho-windows-tests
           path: ${{ runner.temp }}\ssho-windows-tests
+      - uses: actions/download-artifact@v4
+        with:
+          name: ssho-installers
+          path: packages
       - name: Install Windows setup bundle
         shell: pwsh
         run: |
-          $bundle = Get-ChildItem (Join-Path $env:RUNNER_TEMP 'ssho-windows-tests') -Filter 'ssho_*_windows_amd64_setup.exe' | Select-Object -First 1
+          $bundle = Get-ChildItem packages -Filter 'ssho_*_windows_amd64_setup.exe' | Select-Object -First 1
           if (-not $bundle) { throw 'Windows setup bundle missing from build artifact' }
-          $process = Start-Process $bundle.FullName -ArgumentList @('/quiet', '/norestart') -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw "Setup bundle failed: $($process.ExitCode)" }
+          $log = Join-Path $env:RUNNER_TEMP 'ssho-setup.log'
+          $process = Start-Process $bundle.FullName -ArgumentList '/quiet', '/norestart', '/log', ('"{0}"' -f $log) -Wait -PassThru
+          if ($process.ExitCode -ne 0) {
+            Get-ChildItem "$env:RUNNER_TEMP/ssho-setup*.log" | ForEach-Object { Get-Content $_ -Tail 40 }
+            throw "Setup bundle failed: $($process.ExitCode)"
+          }
           $ssho = Join-Path $env:ProgramFiles 'ssho\ssho.exe'
           if (-not (Test-Path $ssho)) { throw 'ssho was not installed by setup bundle' }
           $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
@@ -217,3 +216,31 @@ jobs:
           $exe = Join-Path $env:RUNNER_TEMP 'ssho-windows-tests\integration.test.exe'
           & $exe '-test.run=^TestWindowsOpenSSH$' '-test.count=1' '-test.timeout=120s' '-test.v'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  publish:
+    name: Publish installers
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [linux-tests, windows-tests]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ssho-installers
+          path: packages
+      - name: Publish tested installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$GITHUB_REF_NAME" in
+            o*) channel=--prerelease ;;
+            v*) channel=--latest ;;
+          esac
+          version=${GITHUB_REF_NAME:1}
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes "$channel" \
+            "packages/ssho_${version}_linux_amd64.deb" \
+            "packages/ssho_${version}_linux_amd64.rpm" \
+            "packages/ssho_${version}_windows_amd64.msi" \
+            "packages/ssho_${version}_windows_amd64_setup.exe"
