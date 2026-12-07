@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -519,6 +520,9 @@ func startElevatedNetworkSession(parent context.Context, network *tun.Network, r
 }
 
 func (tasks *daemonTasks) runElevatedWindowsNetworkImport(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
+	if peer, err := netip.ParseAddr(config.Network.Host); err == nil && peer.IsLoopback() {
+		return errors.New("tunnel requires a direct SSH connection to a usable IPv4 address")
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	commit := awaitResourceCommit(jsontext.NewDecoder(io.LimitReader(client, daemonBodyLimit)), cancel)
