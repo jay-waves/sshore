@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/jay-waves/sshore/internal/ipc"
+	"github.com/jay-waves/sshore/internal/tun"
 )
 
 type operation = ipc.Operation
@@ -30,15 +31,27 @@ func requestMountApproval(op operation) (int, error) {
 }
 
 func validateOperations(ops []operation) error {
-	if len(ops) != 1 || ops[0].Kind != "mount" {
-		return fmt.Errorf("request must contain one mount operation")
+	if len(ops) != 1 {
+		return fmt.Errorf("request must contain one resource operation")
 	}
 	op := ops[0]
-	if len(op.LocalHint) > 4096 || strings.ContainsAny(op.LocalHint, "\x00\r\n") {
-		return fmt.Errorf("invalid local endpoint hint")
-	}
-	if !validOperationPath(op.Path) {
-		return fmt.Errorf("invalid mount path")
+	switch op.Kind {
+	case "mount":
+		if op.Protocol != "" || op.VirtualIP != "" || op.WorkerID != "" {
+			return fmt.Errorf("invalid mount operation")
+		}
+		if len(op.LocalHint) > 4096 || strings.ContainsAny(op.LocalHint, "\x00\r\n") {
+			return fmt.Errorf("invalid local endpoint hint")
+		}
+		if !validOperationPath(op.Path) {
+			return fmt.Errorf("invalid mount path")
+		}
+	case "network":
+		if op.Path != "" || op.LocalHint != "" || op.ReadOnly || op.Protocol != "tcp" && op.Protocol != "udp" || op.VirtualIP != tun.ReverseAddress || !validRequestID(op.WorkerID) {
+			return fmt.Errorf("invalid reverse network operation")
+		}
+	default:
+		return fmt.Errorf("unsupported resource operation")
 	}
 	return nil
 }

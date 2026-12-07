@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/ipc"
-	"github.com/jay-waves/sshore/internal/release"
 	"github.com/jay-waves/sshore/internal/ssh"
 )
 
@@ -82,26 +81,30 @@ func streamMessage(s attachmentControl, m message) error {
 
 // Check the running process, not just the executable currently on disk.
 func checkPeerVersion(peer, role string) error {
-	return checkReleaseVersions(version, peer, role)
+	return checkVersionCompatibility(version, peer, role)
 }
 
-func checkReleaseVersions(local, peer, role string) error {
-	if local == peer {
-		if release.Valid(local) {
-			return nil
-		}
+func checkVersionCompatibility(local, peer, role string) error {
+	if ipc.CompatibleVersions(local, peer, backwardCompatible == "true") {
+		return nil
 	}
 	if peer == "" {
 		peer = "unknown"
 	}
-	return fmt.Errorf("ssho version mismatch: this process=%s, %s=%q", local, role, peer)
+	hint := "install or upgrade ssho on the remote host with ssh/scp, then retry"
+	if role == "local daemon" {
+		hint = "stop the local ssho daemon with `ssho kill --all`, then retry"
+	}
+	return fmt.Errorf("ssho versions are incompatible: this process=%s, %s=%q (this version does not support older versions); %s", local, role, peer, hint)
 }
 
-// Prefer a reported release mismatch to the peer's error text. Relays can
-// report failures before they have learned the peer's release.
 func peerError(m message, role string) error {
-	if (m.Type == "fatal" || m.Type == "error") &&
-		(m.SoftwareVersion == "" || m.SoftwareVersion == version) {
+	if m.Type == "fatal" || m.Type == "error" {
+		if m.SoftwareVersion != "" {
+			if err := checkPeerVersion(m.SoftwareVersion, role); err != nil {
+				return err
+			}
+		}
 		return errors.New(m.Error)
 	}
 	return checkPeerVersion(m.SoftwareVersion, role)

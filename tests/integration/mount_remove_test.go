@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jay-waves/sshore/files/sftp"
+	"github.com/jay-waves/sshore/internal/files/sftp"
 )
 
 func TestMountRemovesFilesAndEmptyDirectories(t *testing.T) {

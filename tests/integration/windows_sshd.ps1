@@ -7,6 +7,9 @@ $openssh = Join-Path $env:SystemRoot 'System32\OpenSSH'
 $state = Join-Path $env:ProgramData 'ssh'
 $key = Join-Path $env:RUNNER_TEMP 'sshore-fixture-key'
 $knownHosts = Join-Path $env:RUNNER_TEMP 'sshore-fixture-hosts'
+$serverClient = Join-Path $env:SystemRoot 'System32\ssho.exe'
+$testClient = Join-Path $env:RUNNER_TEMP 'ssho-windows-tests\ssho.exe'
+Copy-Item -LiteralPath $testClient -Destination $serverClient -Force
 
 if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
     Add-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0' | Out-Null

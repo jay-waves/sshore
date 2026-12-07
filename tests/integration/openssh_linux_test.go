@@ -27,7 +27,6 @@ import (
 	"github.com/creack/pty"
 	bolt "go.etcd.io/bbolt"
 	cryptossh "golang.org/x/crypto/ssh"
-	"golang.org/x/crypto/ssh/knownhosts"
 	"golang.org/x/sys/unix"
 )
 
@@ -78,11 +77,20 @@ Host real-ip-fixture
     UserKnownHostsFile %q
     Ciphers ^aes128-ctr
     PreferredAuthentications gssapi-with-mic,publickey,password
+Host real-ip-other-fixture
+    HostName 198.18.0.6
+    Port 2224
+    User sshore-fixture
+    IdentityFile %q
+    StrictHostKeyChecking yes
+    UserKnownHostsFile %q
+    Ciphers ^aes128-ctr
+    PreferredAuthentications gssapi-with-mic,publickey,password
 Match final all
     Port 2222
     GSSAPIAuthentication yes
 
-`, filepath.Join(fixture, "identity"), filepath.Join(fixture, "known_hosts"), filepath.Join(fixture, "identity"), filepath.Join(fixture, "known_hosts"))), 0600); err != nil {
+`, filepath.Join(fixture, "identity"), filepath.Join(fixture, "known_hosts"), filepath.Join(fixture, "identity"), filepath.Join(fixture, "known_hosts"), filepath.Join(fixture, "identity"), filepath.Join(fixture, "known_hosts"))), 0600); err != nil {
 		t.Fatal(err)
 	}
 	ssh := []string{"--ssh", "-F", config}
@@ -103,57 +111,9 @@ Match final all
 		}
 		return string(out)
 	}
-	deploymentRoot := func(t *testing.T) string {
-		t.Helper()
-		id, err := os.ReadFile(filepath.Join(os.Getenv("SSHO_HOME"), "deployment-id"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return ".ssho/clients/" + string(id)
-	}
 	remoteCLI := func(t *testing.T, ctx context.Context, args ...string) string {
 		t.Helper()
-		program := deploymentRoot(t) + "/0.0.0/ssho"
-		return run(t, ctx, append([]string{"sh", host, "--", program}, args...)...)
-	}
-	remoteCheck := func(t *testing.T, ctx context.Context) func(string) {
-		t.Helper()
-		key, err := os.ReadFile(filepath.Join(fixture, "identity"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		signer, err := cryptossh.ParsePrivateKey(key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		hostKey, err := knownhosts.New(filepath.Join(fixture, "known_hosts"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, err := cryptossh.Dial("tcp", "127.0.0.1:2222", &cryptossh.ClientConfig{
-			User: "sshore-fixture", Auth: []cryptossh.AuthMethod{cryptossh.PublicKeys(signer)},
-			HostKeyCallback: hostKey, Timeout: 5 * time.Second,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		stopRaw := context.AfterFunc(ctx, func() { _ = raw.Close() })
-		t.Cleanup(func() {
-			stopRaw()
-			_ = raw.Close()
-		})
-		// Inspect the files without letting ssho redeploy them.
-		return func(script string) {
-			t.Helper()
-			session, err := raw.NewSession()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer session.Close()
-			if out, err := session.CombinedOutput(script); err != nil {
-				t.Fatalf("check remote deployments: %v\n%s", err, out)
-			}
-		}
+		return run(t, ctx, append([]string{"sh", host, "--", "ssho"}, args...)...)
 	}
 	local := func(t *testing.T, ctx context.Context, args ...string) []byte {
 		t.Helper()
@@ -390,102 +350,6 @@ exit 23`
 		}
 	})
 
-	scenario("remote upgrades wait for old tasks to finish", func(t *testing.T, ctx context.Context) {
-		const remoteName = "release-isolation"
-		const localName = "local-upgrade-review"
-		newer := filepath.Join(fixture, "ssho-other")
-		installed := filepath.Join(t.TempDir(), "ssho")
-		oldBinary, err := os.ReadFile(binary)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(installed, oldBinary, 0700); err != nil {
-			t.Fatal(err)
-		}
-
-		remote := append([]string{"sh", host, "--name", remoteName, "--no-profile"}, ssh...)
-		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, installed, remote...), func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":" + remoteName)
-			send("\x02d")
-			wait("Detached from " + host + ":" + remoteName)
-			send("exit\n")
-		})
-		localShell := exec.CommandContext(ctx, installed, "sh", "--name", localName, "--no-profile")
-		runOpenSSHTerminal(t, ctx, localShell, func(send func(string), wait terminalWait) {
-			wait("Connected :" + localName)
-			send("\x02d")
-			wait("No shell attached.")
-			send("exit\r")
-		})
-
-		connections := filepath.Join(os.Getenv("SSHO_HOME"), "state", "connections")
-		if err := os.MkdirAll(connections, 0700); err != nil {
-			t.Fatal(err)
-		}
-		marker := filepath.Join(connections, "install-preserves-state")
-		if err := os.WriteFile(marker, []byte("existing local history"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		upgrade := func(answer string) ([]byte, error) {
-			cmd := exec.CommandContext(ctx, newer, "install", "--apply", ":"+installed)
-			cmd.Stdin = strings.NewReader(answer + "\n")
-			return cmd.CombinedOutput()
-		}
-		originalConfig, err := os.ReadFile(config)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// The cached SSH route cannot reach its host during installation.
-		offline := bytes.Replace(originalConfig, []byte("Port 2222"), []byte("Port 1"), 1)
-		if err := os.WriteFile(config, offline, 0600); err != nil {
-			t.Fatal(err)
-		}
-		defer func() {
-			if err := os.WriteFile(config, originalConfig, 0600); err != nil {
-				t.Error(err)
-			}
-		}()
-		if out, err := upgrade("n"); err == nil || !strings.Contains(string(out), localName) ||
-			!strings.Contains(string(out), "cancelled; no tasks ended") {
-			t.Fatalf("declined local upgrade: %v\n%s", err, out)
-		}
-		if out, err := exec.CommandContext(ctx, installed, "--version").CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "ssho 0.0.0" {
-			t.Fatalf("declined upgrade replaced the installed client: %v\n%s", err, out)
-		}
-		if out, err := upgrade("y"); err != nil || !strings.Contains(string(out), localName) ||
-			strings.Contains(string(out), remoteName) {
-			t.Fatalf("confirmed local upgrade: %v\n%s", err, out)
-		}
-		requireFile(t, marker, "existing local history")
-		if out, err := exec.CommandContext(ctx, installed, "--version").CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "ssho 0.0.1" {
-			t.Fatalf("local upgrade did not publish the new client: %v\n%s", err, out)
-		}
-
-		if err := os.WriteFile(config, originalConfig, 0600); err != nil {
-			t.Fatal(err)
-		}
-		root := deploymentRoot(t)
-		check := remoteCheck(t, ctx)
-		oldServer, newServer := root+"/0.0.0/ssho", root+"/0.0.1/ssho"
-		connect := func() *exec.Cmd {
-			args := append([]string{"sh", host}, ssh...)
-			return exec.CommandContext(ctx, installed, append(args, "--", newServer, "--version")...)
-		}
-		if out, err := connect().CombinedOutput(); err == nil ||
-			!strings.Contains(string(out), "ssho kill "+host+" --all --reset") {
-			t.Fatalf("remote upgrade with an active old task: %v\n%s", err, out)
-		}
-		check("test -x " + oldServer + " && test ! -e " + newServer)
-		if out := remoteCLI(t, ctx, "pslist"); !strings.Contains(out, remoteName) {
-			t.Fatalf("blocked upgrade stopped an old remote task:\n%s", out)
-		}
-		remoteCLI(t, ctx, "kill", remoteName)
-		if out, err := connect().Output(); err != nil || strings.TrimSpace(string(out)) != "ssho 0.0.1" {
-			t.Fatalf("remote upgrade after the old task stopped: %v\n%s", err, out)
-		}
-		check("test ! -e " + oldServer + " && test -x " + newServer)
-	})
-
 	scenario("lsof selects TCP by default and UDP with a protocol suffix locally and over SSH", func(t *testing.T, ctx context.Context) {
 		udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
 		if err != nil {
@@ -637,6 +501,61 @@ exit 23`
 			t.Fatalf("read imported remote directory %q: %v", got, err)
 		}
 	})
+	scenario("tun :: transparently captures a remote connection to the local virtual IP", func(t *testing.T, ctx context.Context) {
+		listener, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		port := listener.Addr().(*net.TCPAddr).Port
+		accepted := make(chan error, 1)
+		go func() {
+			conn, err := listener.Accept()
+			if err == nil {
+				_, err = io.WriteString(conn, "reverse-client-marker\n")
+				_ = conn.Close()
+			}
+			accepted <- err
+		}()
+		const name = "reverse-origin-ci"
+		var resource string
+		t.Cleanup(func() {
+			if resource != "" {
+				cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = exec.CommandContext(cleanup, binary, "kill", resource).Run()
+			}
+		})
+		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", name, "--no-profile"), func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":" + name)
+			send("ssho tun ::\n")
+			wait("Allow remote connections? [y/N]:", true)
+			send("y\r")
+			line := wait("Started network/")
+			_, started, _ := strings.Cut(line, "Started network/")
+			identity, _, ok := strings.Cut(strings.TrimSpace(started), ":")
+			resource = strings.TrimSpace(identity)
+			if !ok || resource == "" {
+				t.Fatalf("missing reverse tunnel task identity: %s", line)
+			}
+			wait("127.0.0.2")
+			send(fmt.Sprintf("printf '' | nc -w 3 127.0.0.2 %d\n", port))
+			wait("reverse-client-marker")
+			local(t, ctx, "kill", resource)
+			assertInventory(t, ctx, "network/"+resource, false)
+			resource = ""
+			send("exit\n")
+			wait("Exited " + host + ":" + name)
+		})
+		select {
+		case err := <-accepted:
+			if err != nil {
+				t.Fatal("local service did not receive the reverse flow:", err)
+			}
+		case <-ctx.Done():
+			t.Fatal("local service did not receive the reverse flow:", ctx.Err())
+		}
+	})
 	scenario("import host mounts its home and exports the path to local shells", func(t *testing.T, ctx context.Context) {
 		const marker = ".ssho-import-home-marker"
 		run(t, ctx, "sh", host, "--", "sh", "-c", "printf imported-home > "+marker)
@@ -717,6 +636,50 @@ exit 23`
 		if out, err := reset.CombinedOutput(); err != nil {
 			t.Fatalf("reset after peer-IP import: %v\n%s", err, out)
 		}
+	})
+	scenario("one Linux worker routes multiple SSH peer addresses independently", func(t *testing.T, ctx context.Context) {
+		peers := []struct {
+			host, address, port string
+		}{
+			{"real-ip-fixture", "198.18.0.2", "2223"},
+			{"real-ip-other-fixture", "198.18.0.6", "2224"},
+		}
+		active := make(map[string]bool, len(peers))
+		defer func() {
+			for _, peer := range peers {
+				if active[peer.host] {
+					local(t, ctx, "kill", peer.host)
+				}
+			}
+		}()
+		for _, peer := range peers {
+			output := run(t, ctx, "tunnel", peer.host)
+			lines := strings.Split(strings.TrimSpace(output), "\n")
+			if got := strings.TrimSpace(lines[len(lines)-1]); got != peer.address {
+				t.Fatalf("tunnel %s address %q, want %s", peer.host, got, peer.address)
+			}
+			active[peer.host] = true
+		}
+		assertBanner := func(peer struct{ host, address, port string }) {
+			t.Helper()
+			conn, err := net.DialTimeout("tcp4", net.JoinHostPort(peer.address, peer.port), 5*time.Second)
+			if err != nil {
+				t.Fatalf("connect through %s: %v", peer.host, err)
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			banner, err := bufio.NewReader(conn).ReadString('\n')
+			_ = conn.Close()
+			if err != nil || !strings.HasPrefix(banner, "SSH-") {
+				t.Fatalf("%s returned %q: %v", peer.host, banner, err)
+			}
+		}
+		assertBanner(peers[0])
+		assertBanner(peers[1])
+		local(t, ctx, "kill", peers[0].host)
+		active[peers[0].host] = false
+		assertBanner(peers[1])
+		local(t, ctx, "kill", peers[1].host)
+		active[peers[1].host] = false
 	})
 
 	proxyConfig := func(t *testing.T, proxy net.Listener) string {
@@ -1624,58 +1587,7 @@ exit 23`
 		}
 		requireFile(t, userFile, "fixture")
 	})
-	scenario("remote reset confirms once and clears each reviewed release", func(t *testing.T, ctx context.Context) {
-		const oldName = "reset-old-release"
-		const newName = "reset-new-release"
-		newer := filepath.Join(fixture, "ssho-other")
-		startDetached := func(executable, name string) {
-			t.Helper()
-			args := append([]string{"sh", host, "--name", name, "--no-profile"}, ssh...)
-			runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, executable, args...), func(send func(string), wait terminalWait) {
-				wait("Connected " + host + ":" + name)
-				send("\x02d")
-				wait("Detached from " + host + ":" + name)
-				send("exit\n")
-			})
-		}
-		// Installing an older version does not clean up a newer deployment.
-		startDetached(newer, newName)
-		stop := exec.CommandContext(ctx, newer, "kill", "--all")
-		stop.Stdin = strings.NewReader("yes\n")
-		if out, err := stop.CombinedOutput(); err != nil {
-			t.Fatalf("stop new local daemon: %v\n%s", err, out)
-		}
-		startDetached(binary, oldName)
 
-		root := deploymentRoot(t)
-		checkFiles := remoteCheck(t, ctx)
-		foreign := ".ssho/clients/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/0.0.0"
-		broken := root + "/0.0.9"
-		checkFiles("umask 077; mkdir -p " + foreign + " " + broken +
-			"; touch " + foreign + "/ssho; printf '#!/bin/sh\nexit 23\n' > " + broken + "/ssho; chmod 700 " + broken + "/ssho")
-
-		reset := func(answer string) (string, error) {
-			t.Helper()
-			args := append([]string{"kill", host, "--all", "--reset"}, ssh...)
-			cmd := exec.CommandContext(ctx, newer, args...)
-			cmd.Stdin = strings.NewReader(answer + "\n")
-			out, err := cmd.CombinedOutput()
-			return string(out), err
-		}
-		if out, err := reset("n"); err == nil || strings.Count(out, "[y/N]") != 1 ||
-			strings.Contains(out, oldName) || strings.Contains(out, newName) ||
-			!strings.Contains(out, "0.0.0") || !strings.Contains(out, "0.0.1") {
-			t.Fatalf("declined multi-release reset: %v\n%s", err, out)
-		}
-		checkFiles("test -x " + root + "/0.0.0/ssho && test -x " + root + "/0.0.1/ssho")
-
-		if out, err := reset("y"); err == nil || strings.Count(out, "[y/N]") != 1 ||
-			!strings.Contains(out, "0.0.9 retained") {
-			t.Fatalf("multi-release reset with a failed review: %v\n%s", err, out)
-		}
-		checkFiles("test ! -e " + root + "/0.0.0/ssho && test ! -e " + root +
-			"/0.0.1/ssho && test -e " + broken + "/ssho && test -e " + foreign + "/ssho")
-	})
 }
 
 // Outstanding requests receive replies in reverse order. Empty, ordinary and

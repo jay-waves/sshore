@@ -4,7 +4,8 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 fixture=$(mktemp -d)
 chmod 755 "$fixture"
-cp /fixture/ssho /fixture/ssho-other "$fixture/"
+cp /fixture/ssho "$fixture/"
+install -o root -g root -m 755 /fixture/ssho /usr/local/bin/ssho
 mkdir -p /run/sshd
 ssh-keygen -q -t ed25519 -N '' -f "$fixture/identity"
 ssh-keygen -q -t ed25519 -N '' -f "$fixture/host"
@@ -14,15 +15,17 @@ install -o sshore-fixture -g sshore-fixture -m 600 "$fixture/identity.pub" /home
     cat "$fixture/host.pub"
     printf '[198.18.0.2]:2223 '
     cat "$fixture/host.pub"
+    printf '[198.18.0.6]:2224 '
+    cat "$fixture/host.pub"
 } > "$fixture/known_hosts"
 # The disposable SSH account can also initiate an independent login.
 install -o sshore-fixture -g sshore-fixture -m 600 "$fixture/identity" /home/sshore-fixture/nested-key
 # Sudo searches system directories and only authorizes this fixture's port list.
 cat > /etc/sudoers.d/sshore-fixture <<'EOF'
 Defaults:sshore-fixture secure_path="/usr/sbin:/usr/bin:/sbin:/bin"
-Cmnd_Alias SSHO_PORTS = /home/sshore-fixture/.ssho/clients/*/0.0.0/ssho lsof, \
-    /home/sshore-fixture/.ssho/clients/*/0.0.0/ssho lsof :udp
-sshore-fixture ALL=(root) NOPASSWD: SSHO_PORTS
+Cmnd_Alias SSHO_PORTS = /usr/local/bin/ssho lsof, /usr/local/bin/ssho lsof *
+Cmnd_Alias SSHO_NETWORK_WORKER = /usr/bin/setsid /usr/local/bin/ssho daemon network-worker 00000000000000000000000000000000 /home/sshore-fixture/.ssho
+sshore-fixture ALL=(root) NOPASSWD: SSHO_PORTS, SSHO_NETWORK_WORKER
 EOF
 chmod 0440 /etc/sudoers.d/sshore-fixture
 # Docker mounts the private cgroup subtree read-only. Change the mount flags
@@ -33,7 +36,10 @@ if [ "${1:-}" = --mount-cgroup ]; then
 fi
 [ -f "$cg/cgroup.controllers" ] || { echo 'fixture requires cgroup v2' >&2; exit 1; }
 # Give the SSH test account its own subtree.
-ssh_group="$cg/sshore-fixture"
+ssh_uid=$(id -u sshore-fixture)
+ssh_slice="$cg/user.slice/user-$ssh_uid.slice"
+mkdir -p "$ssh_slice"
+ssh_group="$ssh_slice/ssshore-fixture"
 mkdir "$ssh_group"
 chown sshore-fixture:sshore-fixture "$ssh_group" "$ssh_group/cgroup.procs" "$ssh_group/cgroup.subtree_control" "$ssh_group/cgroup.threads"
 test_group="$cg/user.slice/user-0.slice"
@@ -54,12 +60,23 @@ ip addr add 198.18.0.1/30 dev sshore-host
 ip link set sshore-host up
 ip netns exec sshore-peer ip link set lo up
 ip netns exec sshore-peer ip addr add 198.18.0.2/30 dev sshore-peer0
+ip addr add 198.18.0.5/30 dev sshore-host
+ip netns exec sshore-peer ip addr add 198.18.0.6/30 dev sshore-peer0
 ip netns exec sshore-peer ip link set sshore-peer0 up
 (
     echo 0 > "$ssh_group/cgroup.procs"
     exec ip netns exec sshore-peer /usr/sbin/sshd -E "$fixture/peer-sshd.log" \
         -f /dev/null -p 2223 -h "$fixture/host" \
         -o ListenAddress=198.18.0.2 -o ListenAddress=127.0.0.1 \
+        -o AuthorizedKeysFile=authorized_keys -o PasswordAuthentication=no \
+        -o KbdInteractiveAuthentication=no -o PermitRootLogin=no -o LogLevel=VERBOSE \
+        -o AllowUsers=sshore-fixture -o 'Subsystem=sftp internal-sftp'
+) &
+(
+    echo 0 > "$ssh_group/cgroup.procs"
+    exec ip netns exec sshore-peer /usr/sbin/sshd -E "$fixture/peer-sshd-2.log" \
+        -f /dev/null -p 2224 -h "$fixture/host" \
+        -o ListenAddress=198.18.0.6 \
         -o AuthorizedKeysFile=authorized_keys -o PasswordAuthentication=no \
         -o KbdInteractiveAuthentication=no -o PermitRootLogin=no -o LogLevel=VERBOSE \
         -o AllowUsers=sshore-fixture -o 'Subsystem=sftp internal-sftp'

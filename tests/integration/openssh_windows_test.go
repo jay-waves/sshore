@@ -54,7 +54,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 			return exec.CommandContext(ctx, binary, args...).CombinedOutput()
 		}
 		// The fixture authenticates with a separate bootstrap file; installing
-		// the key must not depend on the managed remote service being deployed.
+		// the key must not depend on managed remote service startup.
 		if b, e := copyKey("--windows-admins"); e == nil {
 			t.Fatalf("standard account accepted shared administrator store: %s", b)
 		}
@@ -177,12 +177,8 @@ func TestWindowsOpenSSH(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		id, err := os.ReadFile(filepath.Join(os.Getenv("SSHO_HOME"), "deployment-id"))
-		if err != nil {
-			t.Fatal(err)
-		}
 		var diagnostic strings.Builder
-		probe := fixtureSSH(ctx, `.\.ssho\clients\`+string(id)+`\0.0.0\ssho.exe service`)
+		probe := fixtureSSH(ctx, "ssho service")
 		probe.Stdin = strings.NewReader(string(request) + "\n")
 		probe.Stderr = &diagnostic
 		out, runErr := probe.Output()
@@ -294,7 +290,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 			t.Fatalf("list omitted the drive-letter mountpoint:\n%s", listing)
 		}
 		checkWindowsImportEnv(t, ctx, command, "_127_0_0_1_HOME", mountpoint)
-		// The initial mount deployed ssho in the remote fixture account's .ssho directory.
+		// The fixture-installed ssho runs from the remote account's working directory.
 		got := windowsRun(t, command("sh", mountpoint+`\.ssho:`, "--", "cmd.exe", "/d", "/c", "cd"))
 		want := `C:\Users\sshore-fixture\.ssho`
 		if !strings.EqualFold(strings.TrimSpace(string(got)), want) {
@@ -316,13 +312,11 @@ func TestWindowsOpenSSH(t *testing.T) {
 			t.Fatalf("SSH control unavailable after rejecting the tunnel: %v: %s", err, out)
 		}
 	})
-	t.Run("deployed service rejects a release mismatch", func(t *testing.T) {
-		ctx, command, _ := client(t)
-		args := append([]string{"sh", host, "--ssh"}, sshOptions...)
-		windowsRun(t, command(append(args, "--", "echo", "DEPLOYED")...))
+	t.Run("service rejects invalid release metadata", func(t *testing.T) {
+		ctx, _, _ := client(t)
 		for _, operation := range []string{"shell", "mount-agent", "network-agent"} {
-			reply := raw(t, ctx, operation, "0.0.1", "new", "wrong-release")
-			if reply.SoftwareVersion != "0.0.0" || !strings.Contains(reply.Error, "0.0.1") {
+			reply := raw(t, ctx, operation, "not-a-release", "new", "wrong-release")
+			if reply.SoftwareVersion != "0.0.0" || !strings.Contains(reply.Error, "not-a-release") {
 				t.Fatalf("wrong release diagnostic: %+v", reply)
 			}
 		}
@@ -346,7 +340,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 			t.Fatalf("expected killed task to be absent, got %q", reply.Error)
 		}
 	})
-	t.Run("remote reset removes the matching server and its state", func(t *testing.T) {
+	t.Run("remote reset clears the installed server state", func(t *testing.T) {
 		ctx, command, run := client(t)
 		const name = "ci-reset"
 		run("shell", host+":"+name, []string{"--no-profile"}, func(send func(string), wait terminalWait) {
@@ -354,17 +348,13 @@ func TestWindowsOpenSSH(t *testing.T) {
 			send("\x02d")
 			wait("Detached from " + host + ":" + name)
 		})
-		id, err := os.ReadFile(filepath.Join(os.Getenv("SSHO_HOME"), "deployment-id"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		dir := `.\.ssho\clients\` + string(id) + `\0.0.0`
-		// Inspect the remote filesystem without deploying the server again.
+		dir := `.\.ssho`
+		// The same installed binary serves the remote daemon and clears its own state.
 		rawCommand := func(remote string) {
 			windowsRun(t, fixtureSSH(ctx, remote))
 		}
 		state := dir + `\state\daemon\daemon.json`
-		log := `.\.ssho\logs\daemon-` + string(id) + `-0.0.0.log`
+		log := dir + `\logs\daemon.log`
 		rawCommand(`if not exist ` + state + ` exit /b 1`)
 		rawCommand(`if not exist ` + log + ` exit /b 1`)
 		reset := command(append([]string{"kill", host, "--all", "--reset", "--ssh"}, sshOptions...)...)
@@ -373,9 +363,8 @@ func TestWindowsOpenSSH(t *testing.T) {
 			!strings.Contains(string(out), host) || !strings.Contains(string(out), "0.0.0") {
 			t.Fatalf("reset did not display the host and release:\n%s", out)
 		}
-		rawCommand(`if exist ` + dir + `\ssho.exe exit /b 1`)
 		rawCommand(`if exist ` + state + ` exit /b 1`)
-		// The account log is outside the deployment and preserves reset history.
+		// Logs stay available after the state reset.
 		rawCommand(`if not exist ` + log + ` exit /b 1`)
 		run("shell", host+":ci-after-reset", []string{"--no-profile"}, func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":ci-after-reset")

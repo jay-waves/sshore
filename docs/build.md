@@ -20,6 +20,14 @@ plus its license and README. CI downloads the upstream ZIP, verifies its SHA-256
 and passes those files to the packager. Local package builds set
 `SSHO_WINDIVERT_DLL`, `SSHO_WINDIVERT_SYS`, `SSHO_WINDIVERT_LICENSE`, and
 `SSHO_WINDIVERT_README` to the corresponding files.
+Stable local builds also set `SSHO_WINFSP_MSI` and need WiX 5 with the Burn extension.
+
+Stable package builds also create Debian `.deb`, Fedora-compatible `.rpm`, Windows
+`.msi`, and a Burn setup `.exe` with nFPM and WiX. Linux package installation grants
+`CAP_BPF` and `CAP_NET_ADMIN` to `/usr/bin/ssho`; removal clears the capability
+attribute. The setup `.exe` bundles the ssho MSI and the unmodified WinFsp MSI.
+WinFsp's required copyright notice is in the [third-party notices](THIRD_PARTY_LICENSES.txt)
+and the Windows installer license screen.
 
 To cross-build the macOS arm64 binary from Linux, build the wrapper for Linux
 first so it can prepare the workspace on the build machine.
@@ -48,9 +56,8 @@ before pushing the subtree update.
 
 The permanent unit suite covers terminal byte handling, SSH option parsing
 and filtering of terminal output. Run it with `go run ./scripts go test ./...`.
-Go tests that drive a built product or installer live under `tests/integration`
-and use the `integration` build tag. Installer checks on Windows use the
-[PowerShell harness](../tests/install_windows_test.ps1).
+Go tests that drive a built product live under `tests/integration` and use the
+`integration` build tag.
 
 Use an ad hoc check for ordinary feature work. Keep scripts, temporary
 regressions and fixture files outside the checkout and discard them after
@@ -58,7 +65,7 @@ validation. Read the permanent integration scenarios as examples of the
 product's contracts. Name the behavior each scenario demonstrates and keep
 the action and observable result together. Explain setup that establishes
 an ownership or trust boundary. Exercise those contracts through the CLI or
-installer in isolation. OS-specific validation uses the affected OS
+package in isolation. OS-specific validation uses the affected OS
 and its real terminal or mount driver. Keep real account shells out of tests
 that simulate upgrade confirmation or reset.
 
@@ -69,26 +76,26 @@ Start with these scenarios when reviewing a design change:
 | Help, argument rejection, and recovery leave task state untouched | [CLI](../tests/integration/cli_test.go) |
 | Detach preserves shell state, attach resumes it, and shutdown ends it | [ConPTY](../tests/integration/client_windows_test.go) |
 | A local command can explicitly break away from its managed task | [Breakaway](../tests/integration/run_lifecycle_windows_test.go) |
-| SSH trust, exact release matching, consent, and resource lifecycle | [Linux OpenSSH](../tests/integration/openssh_linux_test.go), [Windows OpenSSH](../tests/integration/openssh_windows_test.go) |
-| Cross-platform deployment selects and verifies the target release asset | [Release downloads](../tests/integration/installer_linux_test.go) |
+| SSH trust, version compatibility, consent, and resource lifecycle | [Linux OpenSSH](../tests/integration/openssh_linux_test.go), [Windows OpenSSH](../tests/integration/openssh_windows_test.go) |
 
-- `tests/integration/ssh_docker.sh` runs the Linux installer and the built
-  Linux client in a disposable Alpine container with `/dev/fuse`. The client
-  and OpenSSH server run under separate Linux accounts. Mount scenarios cover
+- `tests/integration/ssh_docker.sh` runs the Linux client in a disposable
+  Alpine container with `/dev/fuse`; the fixture installs the same binary for
+  its SSH account. Mount scenarios cover
   open handles across replacement, file I/O, directory operations, remote
-  changes, symlink handling, read-only mounts, and unmount. A local HTTP fixture also serves
-  the Windows release ZIP to the Linux client.
+  changes, symlink handling, read-only mounts, and unmount.
 - On a Linux amd64 host with QEMU and `/dev/kvm`, run the same fixture in an
   Alpine guest with `tests/integration/ssh_docker.sh --kvm`. Either mode accepts
   a Go test pattern, for example `'^TestOpenSSH$/^mount'`.
-- The Windows Server 2025 CI job checks installation on PowerShell 5.1 and 7,
-  local ConPTY, and remote shell creation, detach, reattach, exit, and
+- CI builds the Windows client and test executables and packages WinDivert and WinFsp.
+  Test jobs install the setup bundle and run the artifacts from the same workflow.
+- The Windows Server 2025 job checks local ConPTY and remote shell creation,
+  detach, reattach, exit, and
   kill through Windows OpenSSH under a separate account.
   A native client also checks shell creation, detach, attach and shutdown.
-- Windows CI installs WinFsp and exercises drive and directory mounts. To repeat this on a
+- The Windows job uses bundled WinFsp and exercises drive and directory mounts. To repeat this on a
   Windows machine with WinFsp installed, run
   `go run ./scripts go test -tags integration -run '^TestWindowsMount$' ./tests/integration`
   to check native drive and directory mounts against a local SFTP fixture.
 
-The [Tests workflow](../.github/workflows/tests.yml) runs on demand and on pushes
-to `main`.
+The [CI workflow](../.github/workflows/ci.yml) builds artifacts before its Linux
+and Windows test jobs consume them.

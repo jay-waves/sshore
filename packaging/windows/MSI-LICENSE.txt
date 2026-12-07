@@ -1,0 +1,8 @@
+ssho is distributed under the MIT License. The complete license is installed as
+LICENSE.txt.
+
+WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos
+https://github.com/winfsp/winfsp
+
+The optional setup bundle includes the unmodified official WinFsp installer.
+Third-party license notices are installed as THIRD_PARTY_LICENSES.txt.

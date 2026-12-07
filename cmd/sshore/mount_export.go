@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jay-waves/sshore/files/sftp"
+	"github.com/jay-waves/sshore/internal/files/sftp"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 )
@@ -76,7 +76,7 @@ func runMountExport(parent context.Context, o ftpOptions, service *resourceServi
 	exported := make(chan struct{})
 	go func() {
 		defer close(exported)
-		_ = sftp.ServeExport(data, version, account, root, o.ReadOnly)
+		_ = sftp.ServeExport(data, version, backwardCompatible == "true", account, root, o.ReadOnly)
 	}()
 	defer func() {
 		_ = data.Close()

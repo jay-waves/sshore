@@ -95,9 +95,6 @@ func TestCLI(t *testing.T) {
 	// These commands reach the handler, which can record the failure in the client log.
 	for _, tc := range []scenario{
 		{"remote startup directory may end in a literal colon", []string{"sh", "work:/srv/build:"}, 1, "an interactive terminal is required"},
-		{"install rejects a remote path", []string{"install", "work:/usr/bin/ssho"}, 2, "install applies to this machine"},
-		{"install apply requires an explicit local path", []string{"install", "--apply"}, 2, "requires :PATH"},
-		{"installation requires an absolute local path", []string{"install", "--apply", ":relative"}, 2, "installation path must be absolute"},
 		{"mount rejects a file endpoint", []string{"mount", "work:~"}, 2, "requires an SSH host"},
 		{"bracketed IPv6 accepts a startup path", []string{"sh", "[::1]:/tmp"}, 1, "an interactive terminal is required"},
 	} {

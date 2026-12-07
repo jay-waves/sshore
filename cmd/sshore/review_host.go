@@ -12,14 +12,16 @@ import (
 )
 
 func requestApprovalResult(ctx context.Context, op operation) (_ message, result error) {
-	if !filepath.IsAbs(op.Path) {
-		return message{}, fmt.Errorf("expected absolute mount path")
+	if op.Kind == "mount" {
+		if !filepath.IsAbs(op.Path) {
+			return message{}, fmt.Errorf("expected absolute mount path")
+		}
+		wire, err := localfs.EncodePath(op.Path)
+		if err != nil {
+			return message{}, err
+		}
+		op.Path = wire
 	}
-	wire, err := localfs.EncodePath(op.Path)
-	if err != nil {
-		return message{}, err
-	}
-	op.Path = wire
 	current := currentShell()
 	if !current.Hosted {
 		return message{}, fmt.Errorf("run this command inside an ssho shell")

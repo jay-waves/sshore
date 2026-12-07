@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	sftpbind "github.com/jay-waves/sshore/files/sftp"
 	"github.com/jay-waves/sshore/internal/files"
+	sftpbind "github.com/jay-waves/sshore/internal/files/sftp"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
@@ -118,7 +118,7 @@ func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string
 		defer peer.Close()
 		_ = sftpbind.Serve(carrier, "0.0.0", "benchmark", "", nil, nil)
 	}()
-	data, _, err := sftpbind.OpenData(conn, "0.0.0", nil, nil, false)
+	data, _, err := sftpbind.OpenData(conn, "0.0.0", false, nil, nil, false)
 	if err != nil {
 		b.Fatal(err)
 	}

@@ -48,7 +48,7 @@ func LocalEnvironment(source []string, id, home string) []string {
 	return append(env, "SSHO_ID="+id, "SSHO_HOME="+home)
 }
 
-func HostedEnvironment(source []string, id, executable, sudoDir, home string) []string {
+func HostedEnvironment(source []string, id, executable, home string) []string {
 	env := make([]string, 0, len(source)+3)
 	for _, item := range source {
 		key, _, _ := strings.Cut(item, "=")
@@ -59,9 +59,6 @@ func HostedEnvironment(source []string, id, executable, sudoDir, home string) []
 	env = append(env, "SSHO_ID="+id, "SSHO_HOME="+home)
 	if executable != "" {
 		path := filepath.Dir(executable)
-		if sudoDir != "" {
-			path += string(os.PathListSeparator) + sudoDir
-		}
 		if inherited := EnvValue(source, "PATH"); inherited != "" {
 			path += string(os.PathListSeparator) + inherited
 		}

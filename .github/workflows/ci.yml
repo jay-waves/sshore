@@ -17,7 +17,7 @@ jobs:
   build:
     name: Build packages
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,11 +43,185 @@ jobs:
           echo "SSHO_WINDIVERT_SYS=$GITHUB_WORKSPACE/dist/WinDivert64.sys" >> "$GITHUB_ENV"
           echo "SSHO_WINDIVERT_LICENSE=$GITHUB_WORKSPACE/dist/WinDivert-LICENSE.txt" >> "$GITHUB_ENV"
           echo "SSHO_WINDIVERT_README=$GITHUB_WORKSPACE/dist/WinDivert-README.txt" >> "$GITHUB_ENV"
+      - name: Prepare WinFsp bundle prerequisite
+        run: |
+          curl --fail --location https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi -o dist/winfsp.msi
+          echo '36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19  dist/winfsp.msi' | sha256sum --check
+          echo "SSHO_WINFSP_MSI=$GITHUB_WORKSPACE/dist/winfsp.msi" >> "$GITHUB_ENV"
+      - uses: actions/setup-dotnet@v4
+        if: github.ref != 'refs/heads/plan9' && github.base_ref != 'plan9'
+        with:
+          dotnet-version: 8.0.x
+      - name: Install WiX bundle tools
+        if: github.ref != 'refs/heads/plan9' && github.base_ref != 'plan9'
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add --global WixToolset.Bal.wixext/5.0.2
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
       - name: Build and package
-        run: go run ./scripts
+        run: |
+          go run ./scripts
+          cp dist/winfsp.msi packages/winfsp.msi
       - uses: actions/upload-artifact@v4
         with:
           name: ssho-amd64
           path: packages/
           retention-days: 3
           if-no-files-found: error
+  windows-test-build:
+    name: Build Windows test artifacts
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ssho-amd64
+          path: packages
+      - name: Build test executables and collect runtime files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Get-ChildItem packages -Filter 'ssho_*_windows_amd64.zip' | Select-Object -First 1
+          if (-not $archive) { throw 'Windows runtime archive missing' }
+          $payload = Join-Path $env:RUNNER_TEMP 'ssho-windows-payload'
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $payload -Force
+          $output = Join-Path $env:RUNNER_TEMP 'ssho-windows-tests'
+          New-Item -ItemType Directory -Path $output -Force | Out-Null
+          go run ./scripts go build -ldflags '-X main.version=0.0.0' -o (Join-Path $output 'ssho.exe') ./cmd/sshore
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go run ./scripts go test -c -o (Join-Path $output 'windivert.test.exe') ./internal/tun
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go run ./scripts go test -c -tags=integration -o (Join-Path $output 'integration.test.exe') ./tests/integration
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item (Join-Path $payload 'WinDivert.dll') $output
+          Copy-Item (Join-Path $payload 'WinDivert64.sys') $output
+          Copy-Item packages/winfsp.msi $output
+          Get-ChildItem packages -Filter 'ssho_*_windows_amd64_setup.exe' | Copy-Item -Destination $output
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ssho-windows-tests
+          path: ${{ runner.temp }}/ssho-windows-tests/
+          retention-days: 3
+          if-no-files-found: error
+  linux-tests:
+    name: Linux tests
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.mod
+            go.sum
+            sftp/go.mod
+            sftp/go.sum
+      - uses: actions/download-artifact@v4
+        with:
+          name: ssho-amd64
+          path: packages
+      - name: Install Debian package and verify capabilities
+        if: github.ref != 'refs/heads/plan9' && github.base_ref != 'plan9'
+        run: |
+          sudo apt-get install -y ./packages/ssho_*_linux_amd64.deb
+          ssho --version
+          getcap /usr/bin/ssho | grep -F 'cap_bpf,cap_net_admin=ep'
+      - name: Install Fedora package and verify capabilities
+        if: github.ref != 'refs/heads/plan9' && github.base_ref != 'plan9'
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE/packages:/packages:ro" fedora:latest bash -euc '
+            dnf install -y /packages/ssho_*_linux_amd64.rpm
+            ssho --version
+            getcap /usr/bin/ssho | grep -F "cap_bpf,cap_net_admin=ep"
+          '
+      - name: Core unit tests
+        run: |
+          go run ./scripts go test ./...
+          go -C sftp test ./...
+      - name: Alpine OpenSSH and FUSE integration
+        run: tests/integration/ssh_docker.sh
+  windows-tests:
+    name: Windows tests
+    if: github.event_name != 'pull_request'
+    needs: [build, windows-test-build]
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: |
+            go.mod
+            go.sum
+            sftp/go.mod
+            sftp/go.sum
+      - uses: actions/download-artifact@v4
+        with:
+          name: ssho-windows-tests
+          path: ${{ runner.temp }}\ssho-windows-tests
+      - name: Install Windows setup bundle
+        if: github.ref != 'refs/heads/plan9' && github.base_ref != 'plan9'
+        shell: pwsh
+        run: |
+          $bundle = Get-ChildItem (Join-Path $env:RUNNER_TEMP 'ssho-windows-tests') -Filter 'ssho_*_windows_amd64_setup.exe' | Select-Object -First 1
+          if (-not $bundle) { throw 'Windows setup bundle missing from build artifact' }
+          $process = Start-Process $bundle.FullName -ArgumentList @('/quiet', '/norestart') -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Setup bundle failed: $($process.ExitCode)" }
+          $ssho = Join-Path $env:ProgramFiles 'ssho\ssho.exe'
+          if (-not (Test-Path $ssho)) { throw 'ssho was not installed by setup bundle' }
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          ssho --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path (Join-Path $env:ProgramFiles 'ssho\WinDivert64.sys'))) { throw 'WinDivert driver missing after setup' }
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\WinFsp\bin")) { throw 'WinFsp was not installed by setup bundle' }
+      - name: Install WinFsp MSI on plan9
+        if: github.ref == 'refs/heads/plan9' || github.base_ref == 'plan9'
+        shell: pwsh
+        run: |
+          $msi = Join-Path $env:RUNNER_TEMP 'ssho-windows-tests\winfsp.msi'
+          $process = Start-Process msiexec.exe -ArgumentList @('/i', $msi, '/qn', '/norestart') -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "WinFsp installation failed: $($process.ExitCode)" }
+      - name: Windows SFTP path parsing
+        run: go -C sftp test -run '^TestWindowsSFTPPaths$' ./localfs
+      - name: WinDivert batch capture and injection
+        shell: pwsh
+        run: |
+          $env:SSHO_TEST_WINDIVERT = '1'
+          $exe = Join-Path $env:RUNNER_TEMP 'ssho-windows-tests\windivert.test.exe'
+          & $exe '-test.run=^TestWinDivertBatchLoopback$' '-test.timeout=20s' '-test.v'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Windows CLI, installer, ConPTY and mount integration
+        shell: pwsh
+        run: |
+          $env:SSHO_TEST_WINDOWS_CLIENT = Join-Path $env:RUNNER_TEMP 'ssho-windows-tests\ssho.exe'
+          $exe = Join-Path $env:RUNNER_TEMP 'ssho-windows-tests\integration.test.exe'
+          & $exe '-test.run=^Test(CLI|WindowsConPTY|WindowsInventoryReadPreservesDatabasePermissions|WindowsBreakaway|WindowsInstallWaitsForExecutable|WindowsMount|WindowsMountFileOperations|MountDirectoryWatch|MountRealPathStat|MountRemovesFilesAndEmptyDirectories|ApprovedReadOnlyMountRejectsServerMutation|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication)$' '-test.count=1' '-test.timeout=90s' '-test.v'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Configure Windows OpenSSH fixture
+        id: windows-sshd
+        shell: pwsh
+        run: ./tests/integration/windows_sshd.ps1
+      - name: Windows OpenSSH integration
+        if: ${{ !cancelled() && steps.windows-sshd.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $env:SSHO_TEST_WINDOWS_CLIENT = Join-Path $env:RUNNER_TEMP 'ssho-windows-tests\ssho.exe'
+          $exe = Join-Path $env:RUNNER_TEMP 'ssho-windows-tests\integration.test.exe'
+          & $exe '-test.run=^TestWindowsOpenSSH$' '-test.count=1' '-test.timeout=120s' '-test.v'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

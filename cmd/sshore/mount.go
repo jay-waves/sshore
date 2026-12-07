@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jay-waves/sshore/files/sftp"
-	"github.com/jay-waves/sshore/internal/release"
+	"github.com/jay-waves/sshore/internal/files/sftp"
+	"github.com/jay-waves/sshore/internal/ipc"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	bolt "go.etcd.io/bbolt"
@@ -147,12 +147,13 @@ func executeMount(o ftpOptions) (int, error) {
 }
 
 func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycle sftp.Lifecycle, destination *sshio.Destination) error {
-	if !release.Valid(version) {
+	if !ipc.ValidVersion(version) {
 		return fmt.Errorf("mount requires a full ssho release, got %q", version)
 	}
 	c := sftp.Config{
 		Remote: o.Remote, Mountpoint: o.Mountpoint, Version: version, Name: o.Name,
-		ReadOnly: o.ReadOnly, LiveOn: o.LiveOn, StartupTimeout: time.Duration(o.StartupTimeoutNanos), IOTimeout: time.Duration(o.IOTimeoutNanos),
+		BackwardCompatible: backwardCompatible == "true",
+		ReadOnly:           o.ReadOnly, LiveOn: o.LiveOn, StartupTimeout: time.Duration(o.StartupTimeoutNanos), IOTimeout: time.Duration(o.IOTimeoutNanos),
 		History: mountVisitHistory,
 		NotificationsUnavailable: func() {
 			fmt.Fprintln(os.Stderr, "File notifications unavailable; using short-lived metadata caches.")

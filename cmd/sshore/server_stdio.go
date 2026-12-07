@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/jay-waves/sshore/files/sftp"
+	"github.com/jay-waves/sshore/internal/files/sftp"
 	"github.com/pkg/sftp/v2/localfs"
 )
 
@@ -29,7 +29,7 @@ func serveRemoteRequest(req remoteServiceRequest) error {
 		return serveMountExport(req.Mount)
 	case "mount-agent":
 		account, _ := localMachineIdentity()
-		return sftp.Serve(agentStdio(), version, account, remoteFileHome(), nil, beginIncomingMountTask)
+		return sftp.Serve(agentStdio(), version, backwardCompatible == "true", account, remoteFileHome(), nil, beginIncomingMountTask)
 	case "listeners":
 		rows, err := readListenerSnapshot(context.Background())
 		if err != nil {

@@ -42,6 +42,7 @@ type daemonTasks struct {
 
 func (s *daemonTasks) closeNetwork() {
 	s.network.Close()
+	_ = closeLinuxNetworkWorker()
 	s.tunWorkerMu.Lock()
 	worker := s.tunWorker
 	s.tunWorker = nil

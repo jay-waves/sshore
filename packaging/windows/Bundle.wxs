@@ -1,0 +1,14 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+  <Bundle Name="ssho" Manufacturer="jay-waves" Version="$(var.Version)"
+          UpgradeCode="{2DAA84F4-3151-421D-AD1D-8E1BD84440A8}" Compressed="yes">
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense"
+        LicenseUrl="https://github.com/jay-waves/sshore/blob/main/docs/THIRD_PARTY_LICENSES.txt" />
+    </BootstrapperApplication>
+    <Chain>
+      <MsiPackage SourceFile="dist/winfsp.msi" Vital="yes" Permanent="yes" />
+      <MsiPackage SourceFile="$(var.SshoMsi)" Vital="yes" />
+    </Chain>
+  </Bundle>
+</Wix>

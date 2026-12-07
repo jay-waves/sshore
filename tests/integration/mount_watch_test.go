@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	sftpbind "github.com/jay-waves/sshore/files/sftp"
 	"github.com/jay-waves/sshore/internal/files"
+	sftpbind "github.com/jay-waves/sshore/internal/files/sftp"
 	sftp "github.com/pkg/sftp/v2"
 	"github.com/pkg/sftp/v2/localfs"
 )
@@ -61,7 +61,7 @@ func TestMountDirectoryWatch(t *testing.T) {
 			var stream io.ReadWriteCloser = local
 			var err error
 			if tc.mountAgent {
-				stream, _, err = sftpbind.OpenData(local, "1.0.0", nil, nil, tc.compress)
+				stream, _, err = sftpbind.OpenData(local, "1.0.0", false, nil, nil, tc.compress)
 				if err != nil {
 					t.Fatal(err)
 				}

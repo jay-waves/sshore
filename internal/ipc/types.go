@@ -29,6 +29,9 @@ type Operation struct {
 	ReadOnly  bool   `json:"read_only,omitempty"`
 	Path      string `json:"path,omitempty"`
 	LocalHint string `json:"local_hint,omitempty"`
+	Protocol  string `json:"protocol,omitempty"`
+	VirtualIP string `json:"virtual_ip,omitempty"`
+	WorkerID  string `json:"worker_id,omitempty"`
 }
 
 type SessionTarget struct {

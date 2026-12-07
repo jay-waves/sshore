@@ -19,9 +19,9 @@ import (
 )
 
 // ServeExport exposes one opened directory to a peer over the mount protocol.
-func ServeExport(conn io.ReadWriteCloser, version, account string, root *os.Root, readOnly bool) error {
+func ServeExport(conn io.ReadWriteCloser, version string, backwardCompatible bool, account string, root *os.Root, readOnly bool) error {
 	handler := &exportHandler{root: root, readOnly: readOnly}
-	return serveMount(conn, version, account, "/", nil, nil, handler, false)
+	return serveMount(conn, version, backwardCompatible, account, "/", nil, nil, handler, false)
 }
 
 type exportHandler struct {

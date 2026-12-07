@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"time"
@@ -53,17 +54,10 @@ func writeStateFile(path string, data []byte) error {
 	return os.Rename(staged, path)
 }
 
-// Inside the daemon and on deployed hosts the state directory is already known.
-func fixedStateRoot() string {
-	if hub := accountActivity.Load(); hub != nil && hub.record.Directory != "" {
-		return hub.record.Directory
-	}
-	return deployedStateRoot()
-}
-
+// Inside the daemon the state directory is already known.
 func statePath(name string) (string, error) {
-	if root := fixedStateRoot(); root != "" {
-		return filepath.Join(root, name), nil
+	if hub := accountActivity.Load(); hub != nil && hub.record.Directory != "" {
+		return filepath.Join(hub.record.Directory, name), nil
 	}
 	root, _, err := accountState(time.Second)
 	if err != nil {
@@ -81,9 +75,6 @@ func accountState(wait time.Duration) (string, daemonRecord, error) {
 	if err != nil && !os.IsNotExist(err) {
 		return "", daemonRecord{}, err
 	}
-	if root := deployedStateRoot(); root != "" {
-		return root, record, nil
-	}
 	root, err := configuredStateRoot(record)
 	return root, record, err
 }
@@ -94,6 +85,13 @@ func sshoHomePath() (string, error) {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return "", err
+		}
+		if os.Geteuid() == 0 {
+			if sudoUser := os.Getenv("SUDO_USER"); sudoUser != "" {
+				if account, lookupErr := user.Lookup(sudoUser); lookupErr == nil {
+					home = account.HomeDir
+				}
+			}
 		}
 		root = filepath.Join(home, ".ssho")
 	}

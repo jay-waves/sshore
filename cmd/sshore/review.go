@@ -9,7 +9,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/jay-waves/sshore/files/sftp"
+	"github.com/jay-waves/sshore/internal/files/sftp"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
 )
@@ -51,26 +51,38 @@ func executeLocalApproval(request *requestRecord) error {
 
 func reviewLocalOperations(ctx context.Context, request requestRecord) error {
 	var mount ftpOptions
+	var network networkConfig
 	var started resourceRecord
 	err := termui.RunLocalConsole(func(*termui.LocalConsole) error {
 		// Release stdin before the SSH broker reads credentials in this console.
 		err := termui.WithLocalInput(ctx, func(input *termui.Input) error {
 			termui.WriteConsoleBody(os.Stdout, approvalDescription(request))
 			var err error
-			mount, err = selectApprovedMount(input, &request)
+			switch request.Operations[0].Kind {
+			case "mount":
+				mount, err = selectApprovedMount(input, &request)
+			case "network":
+				network, err = selectApprovedNetwork(input, &request)
+			default:
+				err = fmt.Errorf("unsupported approval operation")
+			}
 			decision := "not granted"
 			if err == nil {
 				decision = "granted"
 			}
 			auditClient(slog.LevelInfo, "approval", map[string]any{
-				"op": "mount", "decision": decision, "id": request.Connection.Instance.String(),
+				"op": request.Operations[0].Kind, "decision": decision, "id": request.Connection.Instance.String(),
 			})
 			return err
 		})
 		if err != nil {
 			return err
 		}
-		started, err = launchMount(ctx, mount)
+		if request.Operations[0].Kind == "mount" {
+			started, err = launchMount(ctx, mount)
+		} else {
+			started, err = launchResourceBackground(ctx, resourceConfig{Network: &network}, network.Connection.Directory)
+		}
 		return err
 	})
 	if started.UID != 0 {
@@ -83,6 +95,10 @@ func approvalDescription(request requestRecord) string {
 	var body strings.Builder
 	fmt.Fprintf(&body, "From %s / %s\n", cleanText(request.Connection.Host), cleanText(request.Connection.Session))
 	op := request.Operations[0]
+	if op.Kind == "network" {
+		fmt.Fprintf(&body, "\nAllow remote %s connections to this machine at %s", strings.ToUpper(cleanText(op.Protocol)), cleanText(op.VirtualIP))
+		return body.String()
+	}
 	mode := "read-write"
 	if op.ReadOnly {
 		mode = "read-only"
@@ -92,6 +108,22 @@ func approvalDescription(request requestRecord) string {
 		fmt.Fprintf(&body, "\nSuggested local endpoint: %s", cleanText(op.LocalHint))
 	}
 	return body.String()
+}
+
+func selectApprovedNetwork(input *termui.Input, r *requestRecord) (networkConfig, error) {
+	op := r.Operations[0]
+	line, err := input.Read("Allow remote connections? [y/N]: ", false)
+	if err != nil {
+		return networkConfig{}, fmt.Errorf("approval cancelled: %w", err)
+	}
+	if !termui.ConfirmYes(line) {
+		return networkConfig{}, fmt.Errorf("approval declined")
+	}
+	return networkConfig{
+		Host: r.Connection.Host, Name: importResourceName("reverse:" + r.Connection.Host),
+		Protocol: op.Protocol, Reverse: true, VirtualIP: op.VirtualIP, WorkerID: op.WorkerID,
+		Connection: &r.Connection, ApprovalID: r.ID, ResumePID: r.PID,
+	}, nil
 }
 
 func prepareApprovalDirectory(r *requestRecord) error {

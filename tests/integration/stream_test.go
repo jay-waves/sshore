@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay-waves/sshore/files/sftp"
+	"github.com/jay-waves/sshore/internal/files/sftp"
 	"github.com/jay-waves/sshore/internal/ssh"
 )
 
@@ -43,7 +43,7 @@ func TestRejectedMountClosesDataStream(t *testing.T) {
 			defer stream.Close()
 			result := make(chan error, 1)
 			go func() {
-				_, _, err := sftp.OpenData(client, "1.0.0", nil, nil, tc.compress)
+				_, _, err := sftp.OpenData(client, "1.0.0", false, nil, nil, tc.compress)
 				result <- err
 			}()
 			stream.SetDeadline(time.Now().Add(5 * time.Second))

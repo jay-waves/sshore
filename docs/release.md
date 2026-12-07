@@ -1,48 +1,38 @@
 # Release
 
-1. Push to `main` and wait for [Tests](../.github/workflows/tests.yml) to pass on the exact
-   commit. [CI](../.github/workflows/ci.yml) builds Linux and Windows amd64 and macOS arm64 archives.
+1. Push to `main` and wait for [CI](../.github/workflows/ci.yml) to pass on the exact
+   commit. Its build job creates platform archives, Linux packages and Windows installers;
+   its test jobs install those artifacts and validate them.
 2. At the intended commit, run `git tag vX.Y.Z` and
    `git push origin vX.Y.Z`. [Publish](../.github/workflows/publish.yml)
-   builds all three archives and publishes them with their `SHA256SUMS`,
-   using the pushed tag as the binary version. It generates the GitHub release notes.
-3. Verify the published commit/tag, all three archives and their checksums. Retain
-   published tags and assets unchanged. A client can need either archive from
-   its exact release to deploy to a new host.
+   builds all platform archives and native packages, then publishes them with
+   `SHA256SUMS` using the pushed tag as the binary version.
+3. Verify the published commit/tag, platform archives, Linux packages, Windows MSI,
+   setup `.exe` and checksums. Retain published tags and assets unchanged.
 
-Run `go run ./scripts` to build development packages using the nearest
-full release tag for managed connections. The [single-binary build](build.md)
-reports `dev`.
+Run `go run ./scripts` to build development packages using the nearest full
+release tag. A single-binary build reports `dev`.
 
 The `plan9` branch has an independent prerelease channel. Tag a tested commit as
-`oX.Y.Z` and push that tag. Its [publish workflow](../.github/workflows/publish-plan9.yml)
-verifies passing Tests on `plan9`, then publishes `o`-prefixed archives. The first
-channel release is `o0.13.9`. Windows packages include the signed WinDivert
-runtime and its upstream license and README.
+`oX.Y.Z` and push it. Its [publish workflow](../.github/workflows/publish-plan9.yml)
+verifies CI on `plan9`, then publishes `o`-prefixed archives. The first channel
+release is `o0.13.9`.
 
-Installers announce the release files before downloading and show progress in
-an interactive terminal. When a first connection needs another platform's
-archive, the client reports its download before verifying the checksum and
-transferring the executable to the remote host.
+## Client and host versions
 
-The remote service sends its protocol identifier, full release version, and hostname
-before the client sends a command. The client checks the protocol and release before
-starting work. Successful shell and file setup replies reuse that version check, and
-the shell client uses the hostname from the greeting.
+Install the same `ssho` program on the client and every SSH host. Remote commands
+run `ssho service` from the SSH account's `PATH`; ssho does not download, cache,
+or replace remote executables. Install or upgrade the remote program separately
+with the host's package manager or `ssh`/`scp`.
+Old auto-uploaded copies under `~/.ssho/clients` are ignored. Stop any daemon
+still running from those copies before removing that directory manually.
 
-## Updating an installation
+The daemon checks full release versions during startup. The `backwardCompatible`
+field in `cmd/sshore/main.go` declares whether a release accepts older peers. It
+defaults to `"false"`; set it to `"true"` only when the wire protocol remains
+compatible with older releases. A newer process that rejects an older peer tells
+the user to upgrade the remote `ssho` with `ssh`/`scp`.
 
-Both installers pass the destination as `install --apply :PATH`. When pinning an older
-release with a different command syntax, use the install script from its tag.
-
-Updates verify the release checksum and executable version before replacement. Installation
-reviews only the local account daemon and its tasks. Before uploading a missing remote release,
-the client checks its older deployments on that SSH account. If an older release still has
-tasks, the upload stops and shows the reset command. Otherwise, the older releases clear their
-own state and the client removes their executables before uploading the new release.
-
-Stopping all tasks shows the task list and requires confirmation. Reset shows the host and
-release versions and requires confirmation even for an empty task list. `ssho kill HOST --all --reset` reviews all releases deployed by this
-client on that SSH account. It uses each release's own server to review and stop its tasks and
-clear its state, then removes its executable over SFTP. A release that fails review or shutdown
-is left installed and reported.
+Windows MSI and Linux packages own local installation, upgrades and cleanup.
+The `ssho install` self-updater and its scripts are removed. macOS currently has
+no native installer; place its binary on `PATH` manually.

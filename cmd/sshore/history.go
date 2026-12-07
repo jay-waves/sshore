@@ -42,9 +42,6 @@ func stateDBTransaction(root, file string, write bool, run func(*bolt.Tx) error)
 	}
 	defer lock.Close()
 	if write {
-		if err := checkDeploymentAdmission(); err != nil {
-			return err
-		}
 		if _, err := prepareStateDir(root, subdir); err != nil {
 			return err
 		}

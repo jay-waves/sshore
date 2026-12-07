@@ -67,8 +67,11 @@ func validateRemoteTask(t peerRecord) error {
 	if t.UID == 0 || t.Direction != "<-" && t.Direction != "->" {
 		return fmt.Errorf("invalid peer identity or direction")
 	}
-	if t.Version != version || !validRequestID(t.Key) || t.Manager == "" || len(t.Manager) > 128 || len(t.Detail) > 4096 {
+	if !validRequestID(t.Key) || t.Manager == "" || len(t.Manager) > 128 || len(t.Detail) > 4096 {
 		return fmt.Errorf("invalid peer task metadata")
+	}
+	if err := checkPeerVersion(t.Version, "resource manager"); err != nil {
+		return err
 	}
 	kind, name, ok := strings.Cut(t.ID, "/")
 	if !ok {

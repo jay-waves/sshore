@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay-waves/sshore/files/sftp"
+	"github.com/jay-waves/sshore/internal/files/sftp"
 	"golang.org/x/sys/windows"
 )
 
@@ -207,7 +207,7 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 				}
 				client, server := net.Pipe()
 				go func() {
-					_ = sftp.Serve(server, version, "fixture", "/"+filepath.ToSlash(source), nil, nil)
+					_ = sftp.Serve(server, version, false, "fixture", "/"+filepath.ToSlash(source), nil, nil)
 				}()
 				return client, nil
 			},

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -26,9 +25,6 @@ func openDaemonLog() (*lumberjack.Logger, error) {
 		return nil, err
 	}
 	name := "daemon.log"
-	if _, id := deploymentCoordinates(); id != "" {
-		name = fmt.Sprintf("daemon-%s-%s.log", id, version)
-	}
 	return logutil.Open(filepath.Join(dir, name))
 }
 
@@ -75,11 +71,6 @@ func auditCommand(parsed cliArguments, run func() (int, error)) (int, error) {
 		success = "shell_detach_accepted"
 	case "copy-id":
 		success = "public_key_authorized"
-	case "install":
-		// The installer invokes --apply to publish the release.
-		if parsed.has("--apply") {
-			success = "release_installed"
-		}
 	case "kill":
 		if !parsed.has("--all") {
 			success = "tasks_stopped"

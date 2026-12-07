@@ -60,7 +60,7 @@ to a maximum of 16 seconds. Retries continue through temporary network failures.
 Ctrl+C cancels the wait or the current connection attempt.
 The client discards keystrokes entered while disconnected and uses existing SSH trust
 and credentials without prompting. It stops if SSH rejects the host or credentials,
-the releases differ, or the original task is gone. The client and daemon exchange
+the versions are incompatible, or the original task is gone. The client and daemon exchange
 heartbeats so each can detect a lost connection even when its socket stays open.
 The daemon releases the old attachment's terminal so the task can accept a new connection.
 If a child still belongs to a live parent, open the parent's command console and
@@ -99,9 +99,8 @@ canceling a local resource request, the client resumes the requesting shell.
 
 Look in `$SSHO_HOME/logs/` on the machine where the command ran. In PowerShell,
 use `$env:SSHO_HOME\logs\`. The client writes command outcomes and approval
-decisions to `client.log`. The local daemon writes to `daemon.log`, and a deployed
-daemon writes to `daemon-<client-id>-<version>.log` under the remote account's
-logs directory. Each line is a JSON record. The `t` field is UTC in RFC 3339 format,
+decisions to `client.log`. Each account daemon writes to `daemon.log` under that
+account's logs directory. Each line is a JSON record. The `t` field is UTC in RFC 3339 format,
 for example `2026-12-03T08:15:30Z`. Other keys include `l` (level), `m` (event or message),
 `cmd` (command) and `op` (operation). Daemon task records include the task `id` and name the task type in `m`.
 

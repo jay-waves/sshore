@@ -47,7 +47,7 @@ The client opens a new SSH connection using the mount’s route. Remote programs
 the SSH account’s permissions, including when the filesystem mount is read-only.
 
 See [mount startup and path selection](../cmd/sshore/mount.go),
-[mount lifecycle](../files/sftp/mount.go) and [SSH topology](network.md).
+[mount lifecycle](../internal/files/sftp/mount.go) and [SSH topology](network.md).
 
 ## File data caching
 
@@ -55,7 +55,7 @@ Linux FUSE opens use the kernel page cache and read-ahead by default. Reopening 
 invalidates cached data. An application reading a file that changes remotely can request
 `O_DIRECT` on that open to bypass the page cache. The mount returns zero FUSE open flags,
 so it does not force `FOPEN_DIRECT_IO` on every handle. See the
-[FUSE open path](../files/sftp/fuse_unix.go).
+[FUSE open path](../internal/files/sftp/fuse_unix.go).
 
 ## Directory and metadata caches
 
@@ -74,8 +74,8 @@ so it does not force `FOPEN_DIRECT_IO` on every handle. See the
   Directory listings and file metadata live in the connection cache. Each
   operation checks permissions and file identity.
 
-See [cache keys and budgets](../files/sftp/cache.go),
-[directory prefetch](../files/sftp/prefetch.go) and
+See [cache keys and budgets](../internal/files/sftp/cache.go),
+[directory prefetch](../internal/files/sftp/prefetch.go) and
 [SFTP response limits](../sftp/packetstream/stream.go).
 
 ## File and directory deletion
@@ -155,8 +155,8 @@ go run ./scripts go test ./tests/benchmarks -run '^$' -bench '^BenchmarkMountWir
   If the daemon control pipe closes or the worker receives SIGTERM, startup is canceled.
   An active mount attempts graceful unmount before disconnecting, even if it is busy.
 
-See [notification client](../files/sftp/notify.go),
-[remote watcher](../files/sftp/watch_host.go)
+See [notification client](../internal/files/sftp/notify.go),
+[remote watcher](../internal/files/sftp/watch_host.go)
 and [OpenSSH mount examples](../tests/integration/openssh_linux_test.go).
 
 When changing startup, verify that an abandoned worker releases its connection and any

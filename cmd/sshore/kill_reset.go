@@ -4,29 +4,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 
-	deployment "github.com/jay-waves/sshore/internal/release/remote"
 	"github.com/jay-waves/sshore/internal/sys"
 )
 
-func resetCachePath() (string, error) {
-	home, err := sshoHomePath()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, "releases"), nil
-}
-
 type resetPaths struct {
-	state, cache, account, legacy, legacyCache string
-	customState                                bool
+	state, account, legacy string
+	customState            bool
 }
 
 func requireLocalMaintenance(command string) error {
-	if deployedStateRoot() != "" {
-		return fmt.Errorf("%s applies to the installed client", command)
-	}
 	if shellIDFromEnvironment() != 0 || taskNumber(os.Getenv("SSHO")) != 0 {
 		return fmt.Errorf("run %s outside managed shells; it ends their tasks", command)
 	}
@@ -39,16 +26,12 @@ func prepareReset() (resetPaths, error) {
 	if err != nil {
 		return resetPaths{}, err
 	}
-	cache, err := resetCachePath()
-	if err != nil {
-		return resetPaths{}, err
-	}
 	account, err := daemonLocation()
 	if err != nil {
 		return resetPaths{}, err
 	}
 	accountRoot := filepath.Dir(account)
-	for _, path := range []*string{&root, &cache, &accountRoot, &account} {
+	for _, path := range []*string{&root, &accountRoot, &account} {
 		checked, err := validateResetDirectory(*path)
 		if err != nil {
 			return resetPaths{}, err
@@ -56,7 +39,7 @@ func prepareReset() (resetPaths, error) {
 		*path = checked
 	}
 	custom := os.Getenv("SSHO_HOME") != ""
-	var legacy, legacyCache string
+	var legacy string
 	if !custom {
 		base, err := os.UserConfigDir()
 		if err != nil {
@@ -69,22 +52,9 @@ func prepareReset() (resetPaths, error) {
 				return resetPaths{}, err
 			}
 		}
-		oldCache, err := os.UserCacheDir()
-		if err != nil {
-			return resetPaths{}, err
-		}
-		if runtime.GOOS == "windows" {
-			oldCache = filepath.Join(oldCache, "ssho", "releases")
-		} else {
-			oldCache = filepath.Join(oldCache, "ssho")
-		}
-		legacyCache, err = validateResetDirectory(oldCache)
-		if err != nil {
-			return resetPaths{}, err
-		}
 	}
 	return resetPaths{
-		state: root, cache: cache, account: account, legacy: legacy, legacyCache: legacyCache,
+		state: root, account: account, legacy: legacy,
 		customState: custom,
 	}, nil
 }
@@ -118,26 +88,11 @@ func (p resetPaths) clear(locks ...*sys.FileLock) error {
 				return err
 			}
 		}
-		// Preserve custom state if the cache contains it. A dedicated cache
-		// below the state directory can still be cleared normally.
-		if resetContains(p.cache, p.state) {
-			keep[p.state] = true
-		}
 	} else if err := removeResetData(p.state, keep); err != nil {
 		return err
 	}
-	if p.cache != "" {
-		if err := removeResetData(p.cache, keep); err != nil {
-			return err
-		}
-	}
 	if p.legacy != "" && filepath.Clean(p.legacy) != filepath.Clean(p.state) {
 		if err := removeResetData(p.legacy, keep); err != nil {
-			return err
-		}
-	}
-	if p.legacyCache != "" && filepath.Clean(p.legacyCache) != filepath.Clean(p.cache) {
-		if err := removeResetData(p.legacyCache, keep); err != nil {
 			return err
 		}
 	}
@@ -151,7 +106,7 @@ func (p resetPaths) clear(locks ...*sys.FileLock) error {
 	return nil
 }
 
-// State/cache roots must be dedicated directories, never a home directory,
+// State roots must be dedicated directories, never a home directory,
 // filesystem root, or an ancestor containing the installed executable.
 func validateResetDirectory(path string) (string, error) {
 	absolute, err := filepath.Abs(path)
@@ -245,25 +200,10 @@ func sameResetEntry(a, b string) bool {
 	return err == nil && os.SameFile(aInfo, bInfo)
 }
 
-func checkDeploymentAdmission() error {
-	dir, _ := deploymentCoordinates()
-	if dir == "" {
-		return nil
-	}
-	_, err := os.Lstat(filepath.Join(dir, deployment.ResetMarker))
-	if os.IsNotExist(err) {
-		return nil
-	}
+func resetRemoteState(snapshot daemonSnapshot) error {
+	paths, err := prepareReset()
 	if err != nil {
 		return err
-	}
-	return fmt.Errorf("remote deployment reset is pending; retry kill HOST --all --reset")
-}
-
-func resetRemoteState(snapshot daemonSnapshot) error {
-	dir, _ := deploymentCoordinates()
-	if dir == "" {
-		return fmt.Errorf("remote reset requires a deployed server")
 	}
 	startup, err := daemonFileLock("startup")
 	if err != nil {
@@ -285,10 +225,5 @@ func resetRemoteState(snapshot daemonSnapshot) error {
 		return err
 	}
 	defer owner.Close()
-	// Keep new tasks out until the client removes the executable after exit.
-	if err := writeStateFile(filepath.Join(dir, deployment.ResetMarker), nil); err != nil {
-		return err
-	}
-	paths := resetPaths{state: filepath.Join(dir, "state"), account: filepath.Dir(owner.Path())}
 	return paths.clear(startup, owner)
 }

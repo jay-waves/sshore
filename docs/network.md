@@ -2,15 +2,10 @@
 
 ## SSH commands
 
-Installers set up the client on the current machine. On the first managed
-connection, the client deploys its matching server through SSH and the standard
-SFTP subsystem. For Unix hosts, `uname` identifies the target OS and CPU before
-the client chooses a release and checks deployment permissions. Later
-connections use the saved path and reopen SFTP only when checking a failed
-launch. They publish a replacement if the binary is missing. Each client and
-release has its own remote daemon and state.
-The client shows HTTP download and SFTP upload progress on stderr when it
-deploys a server from a release archive.
+Install `ssho` on the client and every SSH host. Remote commands run the
+installed `ssho service` from the account's `PATH`; the client does not upload,
+cache, or upgrade remote binaries. The same daemon version check applies to
+local IPC and SSH handshakes.
 
 | Command | Transport | Startup exchange |
 | --- | --- | --- |
@@ -40,40 +35,45 @@ credentials. The outer session stays attached throughout.
 
 The daemon supervises mount workers through their control pipes. Each imported
 host keeps its own SSH carrier. Windows starts one UAC-elevated tunnel worker
-on the first import. That worker owns the SSH carriers and shares one WinDivert
-capture across imports; the account daemon remains unelevated and controls it
-through a private named pipe. Linux attaches one eBPF capture to the user's
-cgroup v2 slice and forwards matching TCP or UDP flows to the carrier selected by
-destination IP.
+on the first import; it owns the carriers and shares one WinDivert capture.
+Linux starts one sudo-elevated worker on the first import; it owns one eBPF
+capture and forwards matching flows to the carrier selected by destination IP.
+The account daemon remains unprivileged on both platforms and controls worker
+lifecycle through a private pipe or socket.
 
 The daemon resolves each SSH connection's IPv4 peer and captures traffic to
 that exact address. Windows shares one WinDivert capture and Linux uses one
 eBPF destination map, both across all imported peers. Neither platform creates
 a TUN adapter, assigns virtual addresses, or adds routes.
 
-Windows requests administrator permission when the first tunnel starts. The
-elevated worker exits with the account daemon and is reused by later tunnel
-tasks. UAC must elevate the current Windows account; alternate administrator
-credentials cannot access that account's SSH key permissions. Linux needs
-permission to attach eBPF hooks. Linux attaches TCP and UDP
-hooks once. The small destination map has one entry per imported IPv4 address;
-its bits select TCP, UDP, or both. Unregistered destinations pass through. UDP passes through by
-default until `:udp` sets its bit.
+Windows requests administrator permission when the first tunnel starts. Linux
+requests sudo when its shared worker is absent; later tunnel tasks reuse it.
+Both workers close with the account daemon. UAC must elevate the current Windows
+account; alternate administrator credentials cannot access that account's SSH
+key permissions. Linux attaches TCP and UDP hooks once. The small destination
+map has one entry per imported IPv4 address; its bits select TCP, UDP, or both.
+Unregistered destinations pass through. UDP passes through by default until
+`:udp` sets its bit.
 The eBPF hook excludes the ssho daemon itself so its SSH control connections
 cannot loop into the import. Both platforms also exempt the configured SSH
 TCP port at each peer address.
-A sudo-launched Linux daemon uses the invoking user's SSH config but has root
-account state; use sudo for its later network task commands. A capability-delegated daemon
-stays under the current account. Windows packages include the WinDivert runtime.
-macOS network imports are unsupported.
+A sudo-launched Linux worker uses the invoking user's SSH configuration and
+`~/.ssho` state; the account daemon stays under the current user. Windows
+packages include the WinDivert runtime. macOS network imports are unsupported.
+
+From an attached remote shell, `ssho tun ::` asks the local client to approve a
+reverse TCP tunnel. The shared worker prompts for sudo if needed. Remote
+processes connect to `127.0.0.2:PORT`; the worker captures that exact
+destination in the invoking user's cgroup and sends the flow through SSH to the
+local `127.0.0.1:PORT`. Use `::udp` for UDP. The account daemon keeps the task
+identity and closes the worker when it shuts down.
 
 `HOST_IP` is available in later local managed shells while the import is active.
 `ssho kill ID` ends that host's forwarding. Windows tunnel shutdown closes that
 host's SSH carrier; account-daemon shutdown closes the worker pipe and shared
 WinDivert capture. Linux shutdown detaches the eBPF links.
-`ssho kill --all --reset` clears local state. Before replacing an older release
-with a running daemon, run this command with that release to cleanly stop its
-registered imports. Tunnel targets must resolve to direct IPv4 SSH peers;
+`ssho kill --all --reset` clears account state. Stop the daemon and its tasks
+before upgrading the installed program. Tunnel targets must resolve to direct IPv4 SSH peers;
 IPv6 peers and SSH proxy hops are unsupported.
 
 A mount follows its [unmount rules](mount.md).
@@ -167,14 +167,9 @@ Listing never starts a daemon or opens an SSH connection. If either source is
 unavailable, listing shows the rows it could read and reports the failure.
 `detach` updates the active task through its managing daemon. `kill ID` and `kill NAME`
 resolve known tasks and send their full IDs to the managing daemon in one request.
-`kill HOST --all` uses an
-administrative SSH exchange to preview
-and confirm shutdown. Add `--reset` to remove this client's current version
-of the remote server and its data, or omit HOST to clear local state and caches.
-`install` downloads the release over HTTPS. Before replacing the local
-client, it uses the installed client to review its local daemon and, on a version
-change, its recorded shell hosts. A changed SSH destination stops the upgrade
-before it sends a shutdown request.
+`kill HOST --all` uses an administrative SSH exchange to preview and confirm
+shutdown. Add `--reset` to clear the remote account's ssho state while keeping
+the installed program. Omit HOST to clear local state.
 
 See [managed sessions](sessions.md), [approval](approval.md),
 [mount implementation](mount.md) and [build and validation](build.md).

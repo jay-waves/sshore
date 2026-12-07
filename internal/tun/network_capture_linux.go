@@ -67,7 +67,7 @@ func newNetworkCapture(n *Network) (networkCapture, bool, error) {
 
 // Start attaches one cgroup eBPF backend and adds the SSH peer to its exact
 // destination map without detaching the hook or interrupting existing flows.
-func (c *linuxNetworkCapture) Start(parent context.Context, addr netip.Addr, sshPort uint16, protocol Protocol, dialer Dialer) (*Session, error) {
+func (c *linuxNetworkCapture) Start(parent context.Context, addr netip.Addr, sshPort uint16, protocol Protocol, dialer Dialer, reverse bool) (*Session, error) {
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
@@ -93,7 +93,7 @@ func (c *linuxNetworkCapture) Start(parent context.Context, addr netip.Addr, ssh
 	ctx, cancel := context.WithCancel(parent)
 	session := &Session{
 		network: c.network, capture: c, dialer: dialer,
-		ctx: ctx, cancel: cancel, host: addr, sshPort: sshPort, protocol: protocol,
+		ctx: ctx, cancel: cancel, host: addr, sshPort: sshPort, protocol: protocol, reverse: reverse,
 	}
 	c.network.hostsMu.Lock()
 	if c.network.hosts == nil {
@@ -107,7 +107,9 @@ func (c *linuxNetworkCapture) Start(parent context.Context, addr netip.Addr, ssh
 		delete(c.network.hosts, addr)
 		c.network.hostsMu.Unlock()
 		if protocol&ProtocolTCP != 0 {
-			_ = c.backend.UpdateSSHPort(addr, sshPort, false)
+			if !reverse {
+				_ = c.backend.UpdateSSHPort(addr, sshPort, false)
+			}
 			_ = c.backend.UpdateDestination(addr, linuxebpf.DestinationTCP, false)
 		}
 		if protocol&ProtocolUDP != 0 {
@@ -115,9 +117,11 @@ func (c *linuxNetworkCapture) Start(parent context.Context, addr netip.Addr, ssh
 		}
 	}
 	if protocol&ProtocolTCP != 0 {
-		if err := c.backend.UpdateSSHPort(addr, sshPort, true); err != nil {
-			rollback()
-			return nil, fmt.Errorf("exempt SSH control port %d: %w", sshPort, err)
+		if !reverse {
+			if err := c.backend.UpdateSSHPort(addr, sshPort, true); err != nil {
+				rollback()
+				return nil, fmt.Errorf("exempt SSH control port %d: %w", sshPort, err)
+			}
 		}
 		if err := c.backend.UpdateDestination(addr, linuxebpf.DestinationTCP, true); err != nil {
 			rollback()
@@ -180,8 +184,10 @@ func (c *linuxNetworkCapture) forward(runCtx context.Context, flows <-chan tunle
 // Release removes this host's exact protocol destinations from the shared maps.
 func (c *linuxNetworkCapture) Release(session *Session) {
 	if session.protocol&ProtocolTCP != 0 && c.backend != nil {
-		if err := c.backend.UpdateSSHPort(session.host, session.sshPort, false); err != nil {
-			log.Printf("remove Linux eBPF SSH port exemption %s:%d: %v", session.host, session.sshPort, err)
+		if !session.reverse {
+			if err := c.backend.UpdateSSHPort(session.host, session.sshPort, false); err != nil {
+				log.Printf("remove Linux eBPF SSH port exemption %s:%d: %v", session.host, session.sshPort, err)
+			}
 		}
 		if err := c.backend.UpdateDestination(session.host, linuxebpf.DestinationTCP, false); err != nil {
 			log.Printf("remove Linux eBPF TCP destination %s: %v", session.host, err)

@@ -53,5 +53,22 @@ func runHomeMount(parsed cliArguments) (int, error) {
 }
 
 func runTunnel(parsed cliArguments) (int, error) {
+	if protocol, ok := parseReverseProtocol(parsed.operand(0)); ok {
+		if len(parsed.ssh) != 0 {
+			return 2, usage("tunnel :: does not accept SSH options")
+		}
+		return runRemoteNetworkApproval(protocol)
+	}
 	return startNetworkImport(parsed.operand(0), parsed.ssh)
+}
+
+func parseReverseProtocol(ref string) (string, bool) {
+	switch ref {
+	case "::", "::tcp":
+		return "tcp", true
+	case "::udp":
+		return "udp", true
+	default:
+		return "", false
+	}
 }

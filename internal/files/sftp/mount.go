@@ -24,6 +24,7 @@ type Config struct {
 	Remote, Mountpoint, Version string
 	Name                        string
 	ReadOnly, LiveOn            bool
+	BackwardCompatible          bool
 	StartupTimeout, IOTimeout   time.Duration
 	Open                        func(context.Context) (io.ReadWriteCloser, error)
 	NotificationsUnavailable    func()
@@ -231,7 +232,7 @@ func openMountSession(ctx context.Context, cancel context.CancelCauseFunc, o Con
 			cleanup()
 		}
 	}()
-	data, ready, err := OpenData(endpoint, o.Version, o.Approval, o.PeerMetadata, true)
+	data, ready, err := OpenData(endpoint, o.Version, o.BackwardCompatible, o.Approval, o.PeerMetadata, true)
 	if err != nil {
 		return nil, fmt.Errorf("mount agent handshake: %w", err)
 	}

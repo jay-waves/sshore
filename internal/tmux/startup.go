@@ -22,7 +22,7 @@ type ProcessOptions struct {
 	ID, Directory, Home string
 	Environment         []string
 	TaskCgroup          string
-	Executable, SudoDir string
+	Executable          string
 	SetupError          error
 	Hosted              bool
 }
@@ -38,7 +38,7 @@ func NewProcessConfig(options ProcessOptions) ProcessConfig {
 		ReportDirectory: runtime.GOOS == "windows" && !options.Hosted,
 	}
 	if options.Hosted {
-		config.Environment = shell.HostedEnvironment(source, options.ID, options.Executable, options.SudoDir, options.Home)
+		config.Environment = shell.HostedEnvironment(source, options.ID, options.Executable, options.Home)
 		config.FallbackShell = "/bin/bash"
 		return config
 	}

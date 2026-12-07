@@ -19,7 +19,7 @@ type Dialer interface {
 }
 
 type networkCapture interface {
-	Start(context.Context, netip.Addr, uint16, Protocol, Dialer) (*Session, error)
+	Start(context.Context, netip.Addr, uint16, Protocol, Dialer, bool) (*Session, error)
 	Release(*Session)
 	Close()
 }
@@ -31,6 +31,10 @@ const (
 	ProtocolTCP Protocol = 1 << iota
 	ProtocolUDP
 )
+
+// ReverseAddress is the remote-visible virtual address of the connected
+// client. The Linux eBPF hook captures only this exact address.
+const ReverseAddress = "127.0.0.2"
 
 func (p Protocol) valid() bool { return p != 0 && p&^(ProtocolTCP|ProtocolUDP) == 0 }
 
@@ -55,6 +59,7 @@ type Session struct {
 	host     netip.Addr
 	sshPort  uint16
 	protocol Protocol
+	reverse  bool
 
 	workerMu sync.Mutex
 	closing  bool
@@ -63,6 +68,14 @@ type Session struct {
 }
 
 func (n *Network) Start(parent context.Context, addr netip.Addr, sshPort uint16, protocol Protocol, dialer Dialer) (*Session, error) {
+	return n.start(parent, addr, sshPort, protocol, dialer, false)
+}
+
+func (n *Network) StartReverse(parent context.Context, protocol Protocol, dialer Dialer) (*Session, error) {
+	return n.start(parent, netip.MustParseAddr(ReverseAddress), 0, protocol, dialer, true)
+}
+
+func (n *Network) start(parent context.Context, addr netip.Addr, sshPort uint16, protocol Protocol, dialer Dialer, reverse bool) (*Session, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closed {
@@ -77,10 +90,10 @@ func (n *Network) Start(parent context.Context, addr netip.Addr, sshPort uint16,
 	if !protocol.valid() {
 		return nil, fmt.Errorf("invalid network protocol selection %d", protocol)
 	}
-	if !addr.Is4() || !addr.IsGlobalUnicast() {
+	if !addr.Is4() || reverse && addr.String() != ReverseAddress || !reverse && !addr.IsGlobalUnicast() {
 		return nil, fmt.Errorf("invalid SSH peer address %s", addr)
 	}
-	if protocol&ProtocolTCP != 0 && sshPort == 0 {
+	if protocol&ProtocolTCP != 0 && sshPort == 0 && !reverse {
 		return nil, fmt.Errorf("invalid SSH peer port %d", sshPort)
 	}
 	if n.hosts[addr] != nil {
@@ -96,7 +109,7 @@ func (n *Network) Start(parent context.Context, addr netip.Addr, sshPort uint16,
 		}
 		n.capture = capture
 	}
-	session, err := n.capture.Start(parent, addr, sshPort, protocol, dialer)
+	session, err := n.capture.Start(parent, addr, sshPort, protocol, dialer, reverse)
 	n.hostsMu.RLock()
 	noHosts := len(n.hosts) == 0
 	n.hostsMu.RUnlock()

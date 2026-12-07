@@ -42,7 +42,10 @@ func newNetworkCapture(n *Network) (networkCapture, bool, error) {
 	return &windowsNetworkCapture{network: n, forward: make(map[divertTuple]*tcpMapping), reverse: make(map[divertTuple]*tcpMapping), udp: make(map[divertTuple]*udpMapping), next: 49152}, true, nil
 }
 
-func (c *windowsNetworkCapture) Start(parent context.Context, addr netip.Addr, sshPort uint16, protocol Protocol, dialer Dialer) (*Session, error) {
+func (c *windowsNetworkCapture) Start(parent context.Context, addr netip.Addr, sshPort uint16, protocol Protocol, dialer Dialer, reverse bool) (*Session, error) {
+	if reverse {
+		return nil, fmt.Errorf("reverse network capture is currently supported on Linux only")
+	}
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
@@ -56,7 +59,7 @@ func (c *windowsNetworkCapture) Start(parent context.Context, addr netip.Addr, s
 		go c.accept(listener)
 	}
 	ctx, cancel := context.WithCancel(parent)
-	session := &Session{network: c.network, capture: c, dialer: dialer, ctx: ctx, cancel: cancel, host: addr, sshPort: sshPort, protocol: protocol}
+	session := &Session{network: c.network, capture: c, dialer: dialer, ctx: ctx, cancel: cancel, host: addr, sshPort: sshPort, protocol: protocol, reverse: reverse}
 	c.network.hostsMu.Lock()
 	if c.network.hosts == nil {
 		c.network.hosts = make(map[netip.Addr]*Session)

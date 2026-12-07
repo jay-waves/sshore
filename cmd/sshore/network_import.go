@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json/jsontext"
+	json "encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -22,10 +24,22 @@ import (
 )
 
 type networkConfig struct {
-	Host     string
-	Name     string
-	Protocol string
-	SSH      []string
+	Host       string
+	Name       string
+	Protocol   string
+	SSH        []string
+	Reverse    bool
+	VirtualIP  string
+	WorkerID   string
+	Connection *recentConnection
+	ResumePID  int
+	ApprovalID string
+}
+
+type linuxNetworkWorkerRequest struct {
+	Config      resourceConfig
+	Directory   string
+	Environment []string
 }
 
 func importResourceName(host string) string {
@@ -68,10 +82,19 @@ func startNetworkImport(host string, sshArgs []string) (int, error) {
 		return 2, err
 	}
 	config := resourceConfig{Network: &networkConfig{Host: host, Name: importResourceName(host), Protocol: protocol, SSH: sshArgs}}
+	var worker *linuxNetworkWorker
+	if runtime.GOOS == "linux" {
+		worker, config.Network.WorkerID, err = startLinuxNetworkWorker()
+		if err != nil {
+			return 1, fmt.Errorf("tunnel %s: %w", host, err)
+		}
+	}
 	record, err := launchResourceBackground(context.Background(), config, "")
 	if err != nil {
+		worker.stop()
 		return 1, fmt.Errorf("tunnel %s: %w", host, err)
 	}
+	worker.detach()
 	reportResourceStartup(record)
 	fmt.Fprintln(os.Stdout, record.HostIP)
 	return 0, nil
@@ -84,6 +107,15 @@ func (n networkConfig) validate() error {
 	if n.Protocol != "tcp" && n.Protocol != "udp" {
 		return fmt.Errorf("network protocol must be tcp or udp")
 	}
+	if n.Reverse {
+		if n.VirtualIP != tun.ReverseAddress || !validRequestID(n.WorkerID) || n.Connection == nil || n.Connection.Host != n.Host || n.ResumePID <= 0 || !validRequestID(n.ApprovalID) {
+			return fmt.Errorf("invalid reverse network import")
+		}
+		if err := validateRecentConnection(*n.Connection); err != nil {
+			return err
+		}
+		return nil
+	}
 	return validateImportHost(n.Host)
 }
 
@@ -95,6 +127,12 @@ func (n networkConfig) transportProtocol() tun.Protocol {
 }
 
 func (tasks *daemonTasks) runNetworkImport(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
+	if config.Network.Reverse {
+		return tasks.runReverseNetworkImport(ctx, config, enc, client, log, request, task)
+	}
+	if runtime.GOOS == "linux" {
+		return tasks.runLinuxNetworkImportWorker(ctx, config, enc, client, request, task)
+	}
 	if runtime.GOOS == "windows" {
 		return tasks.runElevatedWindowsNetworkImport(ctx, config, enc, client, log, request, task)
 	}
@@ -127,6 +165,71 @@ func (tasks *daemonTasks) runNetworkImport(ctx context.Context, config resourceC
 	}
 	<-device.Done()
 	return nil
+}
+
+func (tasks *daemonTasks) runLinuxNetworkImportWorker(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, request localDaemonRequest, task *daemonResourceTask) error {
+	n := *config.Network
+	if err := n.validate(); err != nil {
+		return err
+	}
+	if !validRequestID(n.WorkerID) {
+		return errors.New("Linux network tunnel requires its privileged worker")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	dec := jsontext.NewDecoder(io.LimitReader(client, daemonBodyLimit))
+	commit := awaitResourceCommit(dec, cancel)
+	worker, err := connectLinuxNetworkWorker(n.WorkerID, 'f', n.Protocol)
+	if err != nil {
+		return err
+	}
+	defer worker.Close()
+	requestData := linuxNetworkWorkerRequest{Config: config, Directory: request.Directory, Environment: request.Env}
+	if err := json.MarshalEncode(jsontext.NewEncoder(worker), requestData); err != nil {
+		return err
+	}
+	var startup resourceStartup
+	if err := json.UnmarshalDecode(jsontext.NewDecoder(io.LimitReader(worker, daemonBodyLimit)), &startup); err != nil {
+		return fmt.Errorf("Linux network worker startup: %w", err)
+	}
+	if startup.Error != "" {
+		return errors.New(startup.Error)
+	}
+	if startup.UID != config.UID {
+		return errors.New("invalid Linux network worker startup record")
+	}
+	workerDone := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, worker)
+		workerDone <- err
+	}()
+	stopped := make(chan struct{})
+	var stopOnce sync.Once
+	stopWorker := func() error {
+		stopOnce.Do(func() { close(stopped) })
+		return worker.Close()
+	}
+	if err := tasks.handoffResource(ctx, client, enc, task, startup.resourceRecord, nil, commit, stopWorker); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		_ = stopWorker()
+		return nil
+	case err := <-workerDone:
+		if ctx.Err() != nil {
+			return nil
+		}
+		select {
+		case <-stopped:
+			return nil
+		default:
+		}
+		if err != nil {
+			return fmt.Errorf("Linux network worker stopped: %w", err)
+		}
+		return errors.New("Linux network worker stopped unexpectedly")
+	}
 }
 
 func openNetworkTunnel(ctx context.Context, network *tun.Network, config networkConfig, service *resourceService, env []string) (*networkAgentConnection, *tun.Session, error) {

@@ -8,6 +8,7 @@ import (
 	"io"
 
 	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/ipc"
 	"github.com/jay-waves/sshore/internal/ssh"
 )
 
@@ -54,7 +55,7 @@ func writeMessage(w io.Writer, m message) error {
 }
 
 // OpenData completes the mount handshake.
-func OpenData(stream io.ReadWriteCloser, version string, approval *Approval, peer jsontext.Value, compress bool) (_ io.ReadWriteCloser, _ message, err error) {
+func OpenData(stream io.ReadWriteCloser, version string, backwardCompatible bool, approval *Approval, peer jsontext.Value, compress bool) (_ io.ReadWriteCloser, _ message, err error) {
 	defer func() {
 		if err != nil {
 			stream.Close()
@@ -69,8 +70,8 @@ func OpenData(stream io.ReadWriteCloser, version string, approval *Approval, pee
 	if err != nil {
 		return nil, message{}, err
 	}
-	if ready.SoftwareVersion != version {
-		return nil, message{}, fmt.Errorf("mount version mismatch: client=%s, agent=%q", version, ready.SoftwareVersion)
+	if !ipc.CompatibleVersions(version, ready.SoftwareVersion, backwardCompatible) {
+		return nil, message{}, fmt.Errorf("mount versions are incompatible: client=%s, agent=%q", version, ready.SoftwareVersion)
 	}
 	if ready.Type != "mount_ready" {
 		return nil, message{}, fmt.Errorf("remote mount agent: %s", ready.Error)

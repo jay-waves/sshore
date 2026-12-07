@@ -42,6 +42,15 @@ https://github.com/basil00/WinDivert/archive/refs/tags/v2.2.2.tar.gz.
 
 
 ========================================================================
+WinFsp (Windows setup bundle)
+========================================================================
+
+The setup bundle includes the unmodified official WinFsp MSI installer.
+WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos
+https://github.com/winfsp/winfsp
+
+
+========================================================================
 app-divert (WinDivert wrapper reference)
 ========================================================================
 

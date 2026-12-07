@@ -47,9 +47,6 @@ func openDaemonOwner(dir string) (*sys.FileLock, error) {
 
 // Daemon ownership follows the authenticated OS account, independently of runtime state.
 func daemonLocation() (string, error) {
-	if root := deployedStateRoot(); root != "" {
-		return filepath.Join(root, "daemon"), nil
-	}
 	home, err := sshoHomePath()
 	if err != nil {
 		return "", err
@@ -178,9 +175,6 @@ func ensureLocalDaemonContext(ctx context.Context, executable ...string) (daemon
 		}
 	}
 	defer lock.Close()
-	if err := checkDeploymentAdmission(); err != nil {
-		return empty, err
-	}
 	record, err := existingDaemonRecord()
 	if os.IsNotExist(err) {
 		return launchLocalDaemonContext(ctx, executable...)
@@ -241,9 +235,6 @@ func runDaemon() (result error) {
 	}
 	// Withdraw a stale endpoint under the owner lock before publishing ours.
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	if err := checkDeploymentAdmission(); err != nil {
 		return err
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -375,7 +366,7 @@ func serveDaemon(listener net.Listener, record daemonRecord, activity *daemonAct
 				http.Error(w, "unauthorized", 401)
 				return
 			}
-			if err := checkReleaseVersions(record.Version, r.Header.Get("Ssho-Version"), "daemon client"); err != nil {
+			if err := checkVersionCompatibility(record.Version, r.Header.Get("Ssho-Version"), "daemon client"); err != nil {
 				w.Header().Set("Ssho-Version", record.Version)
 				http.Error(w, err.Error(), http.StatusConflict)
 				return

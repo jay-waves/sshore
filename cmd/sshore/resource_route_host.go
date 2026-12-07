@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net"
 
-	"github.com/jay-waves/sshore/files/sftp"
+	"github.com/jay-waves/sshore/internal/files/sftp"
 	"github.com/jay-waves/sshore/internal/tmux"
 )
 
@@ -35,7 +35,21 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message) {
 		fail(err)
 		return
 	}
+	var reverseRoute net.Conn
+	if op.Kind == "network" {
+		var err error
+		reverseRoute, err = connectLinuxNetworkWorker(op.WorkerID, 'r', op.Protocol)
+		if err != nil {
+			fail(err)
+			return
+		}
+		defer reverseRoute.Close()
+	}
 	if writeMessage(c, message{Type: "resource_ready", SoftwareVersion: version}) != nil {
+		return
+	}
+	if op.Kind == "network" {
+		relayRoute(c, reverseRoute)
 		return
 	}
 	approval := sftp.Approval{
@@ -43,9 +57,8 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message) {
 		Path: op.Path, ReadOnly: op.ReadOnly,
 	}
 	account, _ := localMachineIdentity()
-	_ = sftp.Serve(c, version, account, "", &approval, beginIncomingMountTask)
+	_ = sftp.Serve(c, version, backwardCompatible == "true", account, "", &approval, beginIncomingMountTask)
 }
-
 func (s *shellTask) consumeResourceApproval(request message) error {
 	return s.session.Inspect(func(state tmux.Snapshot) error {
 		if state.State == tmux.StateExited || state.Stopping || state.Attaching || state.Active != nil ||

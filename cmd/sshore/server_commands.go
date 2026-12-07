@@ -8,36 +8,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"os/exec"
 	"os/signal"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
-	logutil "github.com/jay-waves/sshore/internal/log"
-	"github.com/jay-waves/sshore/internal/release"
-	deployment "github.com/jay-waves/sshore/internal/release/remote"
 	"github.com/jay-waves/sshore/internal/shell"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/term"
-	"github.com/jay-waves/sshore/internal/termui"
 )
 
 const remoteServiceCommand = "service"
-
-type countReader struct {
-	io.Reader
-	count *atomic.Int64
-}
-
-func (r countReader) Read(p []byte) (int, error) {
-	n, err := r.Reader.Read(p)
-	r.count.Add(int64(n))
-	return n, err
-}
+const remoteServiceSSHCommand = "ssho service"
 
 // The first byte identifies the startup protocol. Zero was the legacy
 // process-ready marker, sent before the server read the request.
@@ -72,101 +56,16 @@ func startHostService(ctx context.Context, route options, req remoteServiceReque
 func remoteService(connection sshio.Options, req remoteServiceRequest) sshio.Options {
 	req.Release = version
 	connection.OpenCommand = func(ctx context.Context, client *sshio.Client, diagnostic io.Writer) (*sshio.Process, error) {
-		destination := client.Destination()
-		endpoint := deploymentEndpoint{
-			Host:        connection.Host,
-			Destination: deploymentDestination{destination.User, destination.Host, destination.Port},
+		process, err := startRemoteService(ctx, client, remoteServiceSSHCommand, req, diagnostic)
+		if err != nil {
+			if errors.Is(err, errRemoteServiceProtocol) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("cannot start remote ssho service; ensure ssho is installed and on PATH, or install/upgrade it with ssh/scp: %w", err)
 		}
-		return endpoint.openService(ctx, client, req, diagnostic)
+		return process, nil
 	}
 	return connection
-}
-
-func (e deploymentEndpoint) openService(ctx context.Context, client *sshio.Client, req remoteServiceRequest, diagnostic io.Writer) (*sshio.Process, error) {
-	if !release.Valid(version) {
-		return nil, fmt.Errorf("remote services require a full ssho release, got %q", version)
-	}
-	id, err := deploymentClientID()
-	if err != nil {
-		return nil, err
-	}
-	cached, err := e.cached()
-	if err != nil {
-		return nil, err
-	}
-	install := req.Operation != "daemon-admin"
-	var previous string
-	var launchErr error
-	var pending *launchDiagnostics
-	if cached.Home != "" && cached.CheckedClient == id {
-		previous, err = deployment.Command(cached.Home, id, version, remoteServiceCommand)
-		if err != nil {
-			return nil, err
-		}
-		pending = &launchDiagnostics{}
-		process, err := startRemoteService(ctx, client, previous, req, pending)
-		if err == nil {
-			pending.forward(diagnostic)
-			return process, nil
-		}
-		if _, exited := errors.AsType[exitStatusError](err); !exited && !errors.Is(err, errRemoteServiceProtocol) {
-			pending.forward(diagnostic)
-			return nil, err
-		}
-		launchErr = err
-	}
-
-	progressOut := diagnostic
-	if _, ok := diagnostic.(*shellDiagnostics); ok {
-		progressOut = os.Stderr
-	}
-	track := func(label string, size int64, source io.Reader, transfer func(io.Reader) error) error {
-		return termui.RunProgress(progressOut, label, size, func(count *atomic.Int64) error {
-			return transfer(countReader{Reader: source, count: count})
-		})
-	}
-	progress := release.AssetProgress{
-		Start: func(name string) {
-			if progressOut != nil {
-				logutil.New(progressOut).Info(fmt.Sprintf("Downloading %s", name))
-			}
-		},
-		Transfer: func(name string, size int64, source io.Reader, read func(io.Reader) error) error {
-			return track("Download "+name, size, source, read)
-		},
-	}
-	upload := func(size int64, source io.Reader, send func(io.Reader) error) error {
-		return track("Deploy server "+version+" to "+e.Host, size, source, send)
-	}
-	resolved, uploaded, err := deployment.Prepare(ctx, client, id, version, deploymentReleaseBase, install, progress, upload, func(versions []string) error {
-		return clearIdleRemoteReleases(ctx, client, e.Host, id, versions)
-	})
-	if err != nil {
-		if pending != nil && !errors.Is(err, deployment.ErrMissing) {
-			pending.forward(diagnostic)
-			err = errors.Join(launchErr, err)
-		}
-		return nil, err
-	}
-	command, err := deployment.Command(resolved, id, version, remoteServiceCommand)
-	if err != nil {
-		return nil, err
-	}
-	// An existing executable that failed to start must surface the original
-	// error. Retry only after upload or discovery of a different path.
-	if command == previous && !uploaded {
-		pending.forward(diagnostic)
-		return nil, launchErr
-	}
-	if uploaded {
-		auditClient(slog.LevelInfo, "remote_service_deployed", map[string]any{"version": version})
-	}
-	if install {
-		if err := e.remember(resolved, id); err != nil {
-			return nil, err
-		}
-	}
-	return startRemoteService(ctx, client, command, req, diagnostic)
 }
 
 func startRemoteService(ctx context.Context, client *sshio.Client, command string, req remoteServiceRequest, diagnostic io.Writer) (_ *sshio.Process, result error) {
@@ -200,7 +99,7 @@ func startRemoteService(ctx context.Context, client *sshio.Client, command strin
 	if err := readControlJSON(process, &hello); err != nil {
 		return nil, fmt.Errorf("read remote service greeting: %w", err)
 	}
-	if err := checkReleaseVersions(req.Release, hello.Release, "remote service"); err != nil {
+	if err := checkVersionCompatibility(req.Release, hello.Release, "remote service"); err != nil {
 		return nil, fmt.Errorf("%w: %v", errRemoteServiceProtocol, err)
 	}
 	if err := writeControlJSON(process, req); err != nil {
@@ -243,9 +142,6 @@ func runRemoteService(args []string) error {
 	if len(args) != 0 {
 		return usage("invalid remote service request")
 	}
-	if deployedStateRoot() == "" {
-		return fmt.Errorf("remote service must run from a deployment directory")
-	}
 	if err := writeFull(os.Stdout, []byte{remoteServiceHelloV1}); err != nil {
 		return err
 	}
@@ -261,14 +157,6 @@ func runRemoteService(args []string) error {
 	if err := checkPeerVersion(req.Release, "client"); err != nil {
 		_ = writeMessage(os.Stdout, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
 		return err
-	}
-	if req.Operation != "daemon-admin" {
-		if err := checkDeploymentAdmission(); err != nil {
-			if req.Operation != "shell-command" {
-				_ = writeMessage(os.Stdout, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
-			}
-			return err
-		}
 	}
 	return serveRemoteRequest(req)
 }
@@ -306,7 +194,7 @@ func runRemoteShellCommand(ctx context.Context, o options, req remoteServiceRequ
 	if err != nil {
 		return 1, fmt.Errorf("shell command handshake: %w", err)
 	}
-	if err := checkPeerVersion(ready.SoftwareVersion, "shell command service"); err != nil {
+	if err := peerError(ready, "shell command service"); err != nil {
 		return 1, err
 	}
 	if ready.Type != "shell_command_ready" || ready.Compression != req.Compression {

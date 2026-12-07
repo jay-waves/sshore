@@ -8,25 +8,26 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/jay-waves/sshore/internal/files"
+	"github.com/jay-waves/sshore/internal/ipc"
 	sftp "github.com/pkg/sftp/v2"
 	"github.com/pkg/sftp/v2/localfs"
 )
 
 // Serve serves the same stream protocol on a direct exec channel or an
 // approved resource route. The data handshake authorizes the entire carrier.
-func Serve(conn io.ReadWriteCloser, version, account, home string, approval *Approval, observe func(jsontext.Value) func()) error {
-	return serveMount(conn, version, account, home, approval, observe, &localfs.ServerHandler{ReadOnly: approval != nil && approval.ReadOnly}, true)
+func Serve(conn io.ReadWriteCloser, version string, backwardCompatible bool, account, home string, approval *Approval, observe func(jsontext.Value) func()) error {
+	return serveMount(conn, version, backwardCompatible, account, home, approval, observe, &localfs.ServerHandler{ReadOnly: approval != nil && approval.ReadOnly}, true)
 }
 
-func serveMount(conn io.ReadWriteCloser, version, account, home string, approval *Approval, observe func(jsontext.Value) func(), handler sftp.ServerHandler, nativePaths bool) error {
+func serveMount(conn io.ReadWriteCloser, version string, backwardCompatible bool, account, home string, approval *Approval, observe func(jsontext.Value) func(), handler sftp.ServerHandler, nativePaths bool) error {
 	defer conn.Close()
 	data := newMountStream(conn)
 	request, err := readMessage(data)
 	if err != nil {
 		return err
 	}
-	if request.SoftwareVersion != version {
-		err = fmt.Errorf("mount version mismatch: agent=%s, client=%q", version, request.SoftwareVersion)
+	if !ipc.CompatibleVersions(version, request.SoftwareVersion, backwardCompatible) {
+		err = fmt.Errorf("mount versions are incompatible: agent=%s, client=%q", version, request.SoftwareVersion)
 	} else if request.Compression != "" && request.Compression != files.SnappyFramed {
 		err = fmt.Errorf("unsupported mount compression %q", request.Compression)
 	} else if request.Type != "mount" {

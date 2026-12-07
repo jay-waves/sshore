@@ -13,7 +13,7 @@ import (
 )
 
 // Windows input uses ReadConsole directly; consoleInput decodes segmented UTF-16
-// and preserves control keys such as Ctrl-Z. The manual Tests workflow runs
+// and preserves control keys such as Ctrl-Z. Manual CI runs exercise it with
 // native Windows race tests,
 // but full interactive Windows Terminal behavior still needs manual testing;
 // cross-compilation alone does not validate console interaction. Native mouse

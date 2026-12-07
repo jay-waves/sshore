@@ -27,8 +27,10 @@ Evaluate narrower Linux eBPF authorization than a root account daemon, including
 
 ## Platform gaps
 
-- Validate macOS hosted shell lifecycle, SSH deployment and mounts on Apple Silicon.
-- Evaluate a macOS Network Extension packet tunnel for virtual network imports.
+- Add a native macOS installer. It should handle the Network Extension if adopted.
+- Validate macOS hosted shell lifecycle and mounts on Apple Silicon with ssho
+  preinstalled on the SSH host.
+- Evaluate a macOS Network Extension transparent proxy for virtual network imports.
   Verify entitlement, signing, and deployment requirements.
 - Add client and host builds for Intel macOS.
 - Support handle-based canonical paths for Windows directory mounts.

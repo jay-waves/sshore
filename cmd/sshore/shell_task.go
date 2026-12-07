@@ -10,7 +10,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -20,8 +19,6 @@ import (
 
 	logutil "github.com/jay-waves/sshore/internal/log"
 	"github.com/jay-waves/sshore/internal/pty"
-	"github.com/jay-waves/sshore/internal/shell"
-	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/tmux"
 )
 
@@ -347,16 +344,10 @@ func (s *shellTask) processConfig(directory string) tmux.ProcessConfig {
 			ReportDirectory: runtime.GOOS == "windows" && !s.hosted,
 		}
 	}
-	var executable, sudoDir string
+	var executable string
 	setupErr := s.registry.cgroupErr
 	if s.hosted {
 		executable, _ = os.Executable()
-		if setupErr == nil && executable != "" {
-			sudoDir, err = prepareHostedSudo(executable)
-			if err != nil {
-				setupErr = fmt.Errorf("prepare sudo for managed shell: %w", err)
-			}
-		}
 	}
 	environment := s.environment
 	if !s.hosted {
@@ -365,7 +356,7 @@ func (s *shellTask) processConfig(directory string) tmux.ProcessConfig {
 	return tmux.NewProcessConfig(tmux.ProcessOptions{
 		ID: s.id().String(), Directory: directory, Environment: environment,
 		Home: home, TaskCgroup: s.registry.cgroup,
-		Executable: executable, SudoDir: sudoDir, SetupError: setupErr,
+		Executable: executable, SetupError: setupErr,
 		Hosted: s.hosted,
 	})
 }
@@ -433,49 +424,6 @@ func (s *daemonTasks) withImportsLocked(source []string) []string {
 	return append(env, additions...)
 }
 
-// Sudo can replace PATH before resolving its command. Only the local
-// listener query needs the deployment path passed directly to system sudo.
-func prepareHostedSudo(executable string) (string, error) {
-	root := deployedStateRoot()
-	if runtime.GOOS != "linux" || root == "" {
-		return "", nil
-	}
-	const sudo = "/usr/bin/sudo"
-	if _, err := os.Stat(sudo); err != nil {
-		if os.IsNotExist(err) {
-			return "", nil
-		}
-		return "", err
-	}
-	dir, err := prepareStateDir(root, "shell-bin")
-	if err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, "sudo")
-	script := `#!/bin/sh
-if [ "${1-}" = ssho ] && [ "${2-}" = lsof ]; then
-    case $#:${3-} in
-        2:|3::udp)
-            shift
-            exec ` + sudo + ` -- ` + shell.QuotePOSIX(executable) + ` "$@"
-            ;;
-    esac
-fi
-exec ` + sudo + ` "$@"
-`
-	staged, err := sys.StageSiblingFile(path, ".sudo-*", func(f *os.File) error {
-		if _, err := f.WriteString(script); err != nil {
-			return err
-		}
-		return f.Chmod(0700)
-	})
-	if err != nil {
-		return "", err
-	}
-	defer os.Remove(staged)
-	return dir, os.Rename(staged, path)
-}
-
 func requestShellRetention(c io.ReadWriter, request message) error {
 	request.SoftwareVersion = version
 	if err := writeMessage(c, request); err != nil {
@@ -494,10 +442,14 @@ func requestShellRetention(c io.ReadWriter, request message) error {
 // A root lease belongs to the frontend. A child on another daemon gets its
 // parent identity and private entry token from this lease.
 func (s *shellTask) serveOwner(c net.Conn, m message) (result error) {
-	if m.Instance != s.id() || m.SoftwareVersion != version ||
-		m.Owner != 0 || m.Token != "" ||
-		!s.session.ClaimOwner() {
+	if m.Instance != s.id() || m.Owner != 0 || m.Token != "" {
 		return writeMessage(c, message{Type: "error", Error: "shell owner unavailable"})
+	}
+	if err := checkPeerVersion(m.SoftwareVersion, "shell owner"); err != nil {
+		return writeMessage(c, message{Type: "error", SoftwareVersion: version, Error: err.Error()})
+	}
+	if !s.session.ClaimOwner() {
+		return writeMessage(c, message{Type: "error", SoftwareVersion: version, Error: "shell owner unavailable"})
 	}
 	defer func() { s.ownerConnectionEnded(result) }()
 	done := make(chan struct{})

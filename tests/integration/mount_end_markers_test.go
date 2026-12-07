@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	sftpbind "github.com/jay-waves/sshore/files/sftp"
 	"github.com/jay-waves/sshore/internal/files"
+	sftpbind "github.com/jay-waves/sshore/internal/files/sftp"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
@@ -166,7 +166,7 @@ func mountAgentTestClient(t *testing.T, remote string, markers bool, approval *s
 
 	const version = "1.0.0"
 	go func() { _ = sftpbind.Serve(peer, version, "fixture", remote, approval, nil) }()
-	data, _, err := sftpbind.OpenData(local, version, approval, nil, false)
+	data, _, err := sftpbind.OpenData(local, version, false, approval, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

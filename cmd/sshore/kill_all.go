@@ -5,13 +5,11 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 
-	deployment "github.com/jay-waves/sshore/internal/release/remote"
 	transportio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
@@ -96,6 +94,9 @@ func killRemoteAccount(ctx context.Context, o options, reset bool) error {
 		return err
 	}
 	request := remoteServiceRequest{Operation: "daemon-admin"}
+	if reset {
+		request.Mode = "reset"
+	}
 	connection := remoteService(sshConnectionOptions(o), request)
 	connection = withSSHDiagnostics(connection, os.Stderr, nil)
 	client, err := transportio.Dial(ctx, connection)
@@ -105,11 +106,8 @@ func killRemoteAccount(ctx context.Context, o options, reset bool) error {
 	defer client.Close()
 	stop := context.AfterFunc(ctx, func() { client.Close() })
 	defer stop()
-	if reset {
-		return resetRemoteDeployments(ctx, client, o.host, local)
-	}
 	process, err := connection.OpenCommand(ctx, client, os.Stderr)
-	if err != nil && !errors.Is(err, deployment.ErrMissing) {
+	if err != nil {
 		return err
 	}
 	var snapshot daemonSnapshot
@@ -123,10 +121,10 @@ func killRemoteAccount(ctx context.Context, o options, reset bool) error {
 		}
 		snapshot = reply.Snapshot
 	}
-	if err := confirmDaemonShutdown(o.host, snapshot, local, false); err != nil {
+	if err := confirmDaemonShutdown(o.host, snapshot, local, reset); err != nil {
 		return err
 	}
-	if process != nil && snapshot.Instance != "" {
+	if process != nil && (snapshot.Instance != "" || reset) {
 		if err := writeControlJSON(process, true); err != nil {
 			return err
 		}
@@ -168,7 +166,7 @@ func confirmDaemonShutdown(host string, snapshot daemonSnapshot, resources []res
 		host = "local"
 	}
 	if reset {
-		fmt.Fprintf(os.Stdout, "HOST  local · ssho %s\n", version)
+		fmt.Fprintf(os.Stdout, "HOST  %s · ssho %s\n", cleanText(host), version)
 	}
 	if !reset && len(snapshot.Tasks) > 0 {
 		printDaemonSnapshot(os.Stdout, host, snapshot)

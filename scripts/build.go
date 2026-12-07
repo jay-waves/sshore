@@ -12,14 +12,64 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-
-	"github.com/jay-waves/sshore/internal/release"
 )
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func validBuildVersion(version string) bool {
+	major, rest, ok := strings.Cut(version, ".")
+	if !ok {
+		return false
+	}
+	minor, patch, ok := strings.Cut(rest, ".")
+	if !ok {
+		return false
+	}
+	for _, part := range []string{major, minor, patch} {
+		if part == "" || len(part) > 1 && part[0] == '0' {
+			return false
+		}
+		for _, c := range part {
+			if c < '0' || c > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func buildBinaryName(target string) string {
+	if target == "windows" {
+		return "ssho.exe"
+	}
+	return "ssho"
+}
+
+func buildTargetArch(target string) string {
+	switch target {
+	case "linux", "windows":
+		return "amd64"
+	case "darwin":
+		return "arm64"
+	default:
+		return ""
+	}
+}
+
+func buildArchiveName(version, prefix, target string) string {
+	extension := ".tar.gz"
+	if target == "windows" {
+		extension = ".zip"
+	}
+	name := "ssho_"
+	if prefix != "v" {
+		name += prefix
+	}
+	return name + version + "_" + target + "_" + buildTargetArch(target) + extension
 }
 
 func run(args []string) error {
@@ -51,7 +101,7 @@ func run(args []string) error {
 		prefix = "o"
 	}
 	version := strings.TrimPrefix(tag, prefix)
-	if !release.Valid(version) {
+	if !validBuildVersion(version) {
 		return fmt.Errorf("invalid release version %q", tag)
 	}
 	return buildPackages(version, prefix)
@@ -78,24 +128,31 @@ func buildPackages(version, prefix string) error {
 	if err != nil {
 		return err
 	}
+	if prefix == "v" {
+		installerSums, err := packageInstallers(version)
+		if err != nil {
+			return err
+		}
+		sums.WriteString(installerSums)
+	}
 	manifest := filepath.Join("packages", "SHA256SUMS")
 	return os.WriteFile(manifest, []byte(sums.String()), 0644)
 }
 
 func build(version, prefix, target, workspace string) (string, string, error) {
-	name, arch := release.BinaryName(target), release.TargetArch(target)
+	name, arch := buildBinaryName(target), buildTargetArch(target)
 	binaryDir := "dist"
 	if target == "darwin" {
 		binaryDir = filepath.Join(binaryDir, target+"_"+arch)
 	}
 	binary := filepath.Join(binaryDir, name)
-	ldflags := "-s -w -X main.version=" + version + " -X github.com/jay-waves/sshore/internal/release.TagPrefix=" + prefix
+	ldflags := "-s -w -X main.version=" + version
 	cmd := workspaceGo(workspace, "build", "-trimpath", "-ldflags", ldflags, "-o", binary, "./cmd/sshore")
 	cmd.Env = append(cmd.Env, "CGO_ENABLED=0", "GOARCH="+arch, "GOOS="+target)
 	if err := cmd.Run(); err != nil {
 		return "", "", err
 	}
-	archive := filepath.Join("packages", release.ArchiveNameForTag(version, prefix, target))
+	archive := filepath.Join("packages", buildArchiveName(version, prefix, target))
 	f, err := os.Create(archive)
 	if err != nil {
 		return "", "", err

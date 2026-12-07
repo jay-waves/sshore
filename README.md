@@ -12,15 +12,12 @@ its local and remote state separate so it can run beside `sshore`.
 go run ./scripts go build -o dist/ssho ./cmd/sshore
 ```
 
-On Windows, use `-o dist/ssho.exe`. The client deploys its matching server under
-`~/.ssho/clients` on SSH hosts. All local ssho data lives under `~/.ssho`:
-state in `state/`, logs in `logs/`, imports in `n/` and `net/`, and deployed
-clients and release files in `clients/` and `releases/`. `SSHO_HOME` overrides
-this root and is injected into managed shells. `SSHO_ID` identifies the current
-managed shell. On Windows the default root is `%USERPROFILE%\.ssho`.
-With the default root, `ssho kill --all --reset` can stop an older local daemon
-and removes previous default state and cache directories; it does not migrate
-their contents.
+On Windows, use `-o dist/ssho.exe`. Install `ssho` on each SSH host and make it
+available on that account's `PATH`; remote commands use the same binary as the
+client. Local ssho data lives under `~/.ssho`: state in `state/`, logs in `logs/`,
+and imports in `n/` and `net/`. `SSHO_HOME` overrides this root and is injected
+into managed shells. `SSHO_ID` identifies the current managed shell. On Windows
+the default root is `%USERPROFILE%\.ssho`.
 
 ## OS and shell support
 

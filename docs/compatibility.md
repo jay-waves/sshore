@@ -10,15 +10,16 @@
 
 - **Linux.** Managed shells need delegated cgroup v2 with `cgroup.kill` and
   `CLONE_INTO_CGROUP`. Local mounts need FUSE.
-- **Windows.** Managed shells use ConPTY. Local mounts need WinFsp. Remote mounts
+- **Windows.** Managed shells use ConPTY. Local mounts need WinFsp. The MSI installs
+  ssho and WinDivert; the setup `.exe` also installs WinFsp. Remote mounts
   can use local drives and [shared paths](mount.md#path-selection-and-startup)
   that the Windows SSH session can open.
-- **macOS.** Use `install.sh` on Apple Silicon. Enable Remote Login for the account
+- **macOS.** Place the Apple Silicon binary on `PATH`. Enable Remote Login for the account
   that will host ssho. Mounting a filesystem **on** a Mac requires the macFUSE
   kernel extension. Serving a directory to another machine uses SFTP.
 
-Managed remote shells require SSH TCP forwarding to loopback. The client deploys
-the matching release when it needs a remote service. See the
+Managed remote shells require SSH TCP forwarding to loopback. Install `ssho`
+on each remote host and expose it on the SSH account's `PATH`. See the
 [SSH channel map](network.md#ssh-commands) and [platform test coverage](build.md).
 
 Build the experimental macOS client and host binary on Apple Silicon.
@@ -44,7 +45,7 @@ See the [shell startup rules](../internal/shell/startup.go) for the arguments
 used for each executable.
 
 Inside a managed Linux SSH shell with the injected PATH, `sudo ssho lsof` uses the
-deployed executable to list TCP listeners and their processes. Use `lsof :udp` to
+installed executable to list TCP listeners and their processes. Use `lsof :udp` to
 list UDP listeners.
 The system `sudo` handles authentication and permissions.
 

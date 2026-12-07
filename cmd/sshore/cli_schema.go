@@ -551,7 +551,8 @@ Terminal options
 ` + connectionOptions
 
 const shellConnectionHelp = `
-Managed SSH sessions use the same SSHore release on both ends.
+Managed SSH sessions require ssho on the SSH host. Incompatible versions are
+rejected during startup; install or upgrade the remote binary with ssh/scp.
 ` + sshOptions
 
 const connectionFlags = "--no-escape"
@@ -602,17 +603,6 @@ On Windows, --windows-admins writes to the shared administrators_authorized_keys
 file. The default sshd configuration uses it for administrator accounts.
 ` + sshOptions,
 			examples: "Install a configured public key on an SSH host\n  ssho copy-id work\n",
-		},
-		"install": {
-			run: runInstall, group: groupAccount, summary: "Install the local ssho client",
-			max: 1, flags: []string{"--apply"},
-			help: `Usage: ssho install [:|:PATH]
-
-Install the latest client release from outside a managed shell.
-Omit PATH for the default location or use :PATH with an absolute executable path.
-The installer preserves settings and history and asks before ending running tasks.
-`,
-			examples: "Install the latest client release\n  ssho install\n",
 		},
 		"ping": {
 			run: runPing, selector: cliHostSelector, group: groupSSH, summary: "Measure SSH connection time and latency",
@@ -712,10 +702,9 @@ and stopping the local daemon.
 With HOST, it stops this client's daemon on that host and the local resources
 connected to it.
 
---reset also clears local state and caches. With HOST, it reviews every release
-deployed by this client on that host, then stops tasks and removes server files
-and state after one confirmation. A release that fails to stop is kept.
-Reset always asks for confirmation.
+--reset also clears account state while keeping the installed program. With
+HOST, it clears state on the remote account after one confirmation. Reset
+always asks for confirmation.
 Run a local reset outside managed shells.
 ` + sshOptions,
 			examples: `Stop a task by ID from ssho pslist
@@ -741,12 +730,14 @@ Use ssho kill to stop a mount.
 			run: runTunnel, selector: cliNoSelector, group: groupPlan9, summary: "Route a host network through SSH",
 			aliases: []string{"tun"}, ssh: true, min: 1, max: 1,
 			help: `Usage: ssho tun HOST[:tcp|udp] [SSH options]
+       ssho tun ::[tcp|udp]  (from an attached remote shell)
 
 Capture the SSH server's IPv4 address and route selected traffic through SSH.
-TCP is the default; add :udp to select UDP. Linux uses eBPF; Windows uses
-WinDivert and asks for UAC when the first tunnel starts. Windows reuses one
-elevated worker for the account daemon; UAC must elevate the current Windows
-account. Use ssho kill to stop a tunnel.
+TCP is the default; add :udp to select UDP. Linux starts a shared eBPF worker
+with sudo when needed; Windows uses WinDivert and asks for UAC when the first
+tunnel starts. Both workers are reused by the account daemon. From an attached
+remote shell, use :: (TCP) or ::udp to expose local ports through 127.0.0.2.
+Use ssho kill to stop a tunnel.
 ` + sshOptions,
 			examples: "Route TCP through SSH\n  ssho tun pi\n\nRoute UDP through SSH\n  ssho tun pi:udp\n",
 		},

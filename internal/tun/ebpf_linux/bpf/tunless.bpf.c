@@ -91,6 +91,12 @@ static __always_inline int capture4(struct config_value *cfg, __u32 addr) {
     return !cfg->has_include4 || bpf_map_lookup_elem(&include4, &key);
 }
 
+// 127.0.0.2 is reserved as SSHO's reverse-tunnel destination. It represents
+// the connected client and is captured only inside the approved user cgroup.
+static __always_inline int reverse_origin4(__u32 addr) {
+    return __builtin_bswap32(addr) == 0x7f000002;
+}
+
 static __always_inline int capture6(struct config_value *cfg, __u32 *addr) {
     struct lpm6_key key = { .prefixlen = 128 };
     key.addr[0] = ((__u8 *)addr)[0]; key.addr[1] = ((__u8 *)addr)[1]; key.addr[2] = ((__u8 *)addr)[2]; key.addr[3] = ((__u8 *)addr)[3];
@@ -133,12 +139,13 @@ SEC("cgroup/connect4")
 int connect4(struct bpf_sock_addr *ctx) {
     if (ctx->protocol != IPPROTO_TCP && ctx->protocol != IPPROTO_UDP)
         return 1;
-    if ((__builtin_bswap32(ctx->user_ip4) >> 24) == 127)
+    int reverse = reverse_origin4(ctx->user_ip4);
+    if ((__builtin_bswap32(ctx->user_ip4) >> 24) == 127 && !reverse)
         return 1;
     struct config_value *cfg = config();
     if (!cfg)
         return 1;
-    if (!capture4(cfg, ctx->user_ip4))
+    if (!reverse && !capture4(cfg, ctx->user_ip4))
         return 1;
     __u64 cookie = bpf_get_socket_cookie(ctx);
     if (!cookie)
@@ -246,7 +253,8 @@ static __always_inline int sendmsg4(struct bpf_sock_addr *ctx) {
         existing->port != ctx->user_port || *(__u32 *)&existing->addr[0] != ctx->user_ip4))
         return 0;
     if (!existing) {
-        if ((__builtin_bswap32(ctx->user_ip4) >> 24) == 127 || !capture4(cfg, ctx->user_ip4))
+        int reverse = reverse_origin4(ctx->user_ip4);
+        if (((__builtin_bswap32(ctx->user_ip4) >> 24) == 127 && !reverse) || (!reverse && !capture4(cfg, ctx->user_ip4)))
             return 1;
         struct original_value orig = {};
         __builtin_memcpy(orig.addr, &ctx->user_ip4, sizeof(ctx->user_ip4));

@@ -16,7 +16,7 @@ func TestManagedShellReplacesInheritedSession(t *testing.T) {
 	if got := LocalEnvironment(env, id, "/home/user/.ssho"); !slices.Equal(got, want) {
 		t.Fatalf("local environment = %q, want %q", got, want)
 	}
-	if got := HostedEnvironment(env, id, "", "", "/home/user/.ssho"); !slices.Equal(got, want) {
+	if got := HostedEnvironment(env, id, "", "/home/user/.ssho"); !slices.Equal(got, want) {
 		t.Fatalf("hosted environment = %q, want %q", got, want)
 	}
 }
