@@ -116,7 +116,7 @@ func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string
 	carrier := &pacedMountReplies{Conn: peer, firstData: sync.OnceFunc(func() { close(firstData) })}
 	go func() {
 		defer peer.Close()
-		_ = sftpbind.Serve(carrier, "0.0.0", "benchmark", "", nil, nil)
+		_ = sftpbind.Serve(carrier, "0.0.0", false, "benchmark", "", nil, nil)
 	}()
 	data, _, err := sftpbind.OpenData(conn, "0.0.0", false, nil, nil, false)
 	if err != nil {

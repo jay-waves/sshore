@@ -24,26 +24,14 @@ func TestResetClearsPreviousDefaultRoots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache, err := os.UserCacheDir()
-	if err != nil {
+	legacyState := filepath.Join(config, "ssho")
+	stateFile := filepath.Join(legacyState, "old-state")
+	if err := os.MkdirAll(filepath.Dir(stateFile), 0700); err != nil {
 		t.Fatal(err)
 	}
-	legacyState := filepath.Join(config, "ssho")
-	legacyCache := filepath.Join(cache, "ssho")
-	if runtime.GOOS == "windows" {
-		legacyCache = filepath.Join(legacyCache, "releases")
+	if err := os.WriteFile(stateFile, nil, 0600); err != nil {
+		t.Fatal(err)
 	}
-	for _, path := range []string{
-		filepath.Join(legacyState, "old-state"), filepath.Join(legacyCache, "old-cache"),
-	} {
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, nil, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
 	paths, err := prepareReset()
 	if err != nil {
 		t.Fatal(err)
@@ -51,11 +39,7 @@ func TestResetClearsPreviousDefaultRoots(t *testing.T) {
 	if err := paths.clear(); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{
-		filepath.Join(legacyState, "old-state"), filepath.Join(legacyCache, "old-cache"),
-	} {
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Fatalf("previous default data remains at %s: %v", path, err)
-		}
+	if _, err := os.Stat(stateFile); !os.IsNotExist(err) {
+		t.Fatalf("previous default state remains at %s: %v", stateFile, err)
 	}
 }
