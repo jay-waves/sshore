@@ -1,5 +1,5 @@
-// Package dev forwards traffic addressed to imported SSH hosts through their
-// SSH stream multiplexers using the platform's network capture backend.
+// Package tun forwards traffic addressed to imported SSH hosts through their
+// SSH stream multiplexers using the platform's tunnel backend.
 package tun
 
 import (
@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 )
 
 // Dialer opens a flow through the SSH connection selected by destination IP.
@@ -18,7 +19,8 @@ type Dialer interface {
 	DialUDP(context.Context, netip.AddrPort) (net.PacketConn, error)
 }
 
-type networkCapture interface {
+// Tunnel installs and removes the platform's forwarding rules.
+type Tunnel interface {
 	Start(context.Context, netip.Addr, uint16, Protocol, Dialer, bool) (*Session, error)
 	Release(*Session)
 	Close()
@@ -38,21 +40,56 @@ const ReverseAddress = "127.0.0.2"
 
 func (p Protocol) valid() bool { return p != 0 && p&^(ProtocolTCP|ProtocolUDP) == 0 }
 
-// Network owns the shared network capture for the lifetime of the account daemon.
+// Network owns the shared tunnel for the lifetime of the account daemon.
 type Network struct {
-	mu      sync.Mutex
-	capture networkCapture
-	closed  bool
-	failed  bool
+	mu     sync.Mutex
+	tunnel Tunnel
+	closed bool
+	failed bool
 
 	hostsMu sync.RWMutex
 	hosts   map[netip.Addr]*Session
+	// hostsSnapshot is immutable after publication; route reads avoid hostsMu.
+	hostsSnapshot atomic.Pointer[map[netip.Addr]*Session]
+}
+
+func (n *Network) addHost(session *Session) {
+	n.hostsMu.Lock()
+	defer n.hostsMu.Unlock()
+	if n.hosts == nil {
+		n.hosts = make(map[netip.Addr]*Session)
+	}
+	n.hosts[session.host] = session
+	n.publishHostsLocked()
+}
+
+func (n *Network) removeHost(addr netip.Addr) {
+	n.hostsMu.Lock()
+	defer n.hostsMu.Unlock()
+	delete(n.hosts, addr)
+	n.publishHostsLocked()
+}
+
+func (n *Network) publishHostsLocked() {
+	hosts := make(map[netip.Addr]*Session, len(n.hosts))
+	for addr, session := range n.hosts {
+		hosts[addr] = session
+	}
+	n.hostsSnapshot.Store(&hosts)
+}
+
+func (n *Network) host(addr netip.Addr) *Session {
+	hosts := n.hostsSnapshot.Load()
+	if hosts == nil {
+		return nil
+	}
+	return (*hosts)[addr]
 }
 
 // Session owns the flows for one SSH peer address.
 type Session struct {
 	network  *Network
-	capture  networkCapture
+	tunnel   Tunnel
 	dialer   Dialer
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -79,10 +116,10 @@ func (n *Network) start(parent context.Context, addr netip.Addr, sshPort uint16,
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.closed {
-		return nil, fmt.Errorf("shared network capture is shutting down")
+		return nil, fmt.Errorf("shared tunnel is shutting down")
 	}
 	if n.failed {
-		return nil, fmt.Errorf("shared network capture is recovering from a backend failure")
+		return nil, fmt.Errorf("shared tunnel is recovering from a backend failure")
 	}
 	if err := parent.Err(); err != nil {
 		return nil, err
@@ -99,23 +136,23 @@ func (n *Network) start(parent context.Context, addr netip.Addr, sshPort uint16,
 	if n.hosts[addr] != nil {
 		return nil, fmt.Errorf("import address %s is already active", addr)
 	}
-	if n.capture == nil {
-		capture, supported, err := newNetworkCapture(n)
+	if n.tunnel == nil {
+		tunnel, supported, err := newTunnel(n)
 		if err != nil {
 			return nil, err
 		}
 		if !supported {
-			return nil, fmt.Errorf("network capture is unsupported on this platform")
+			return nil, fmt.Errorf("tunnels are unsupported on this platform")
 		}
-		n.capture = capture
+		n.tunnel = tunnel
 	}
-	session, err := n.capture.Start(parent, addr, sshPort, protocol, dialer, reverse)
+	session, err := n.tunnel.Start(parent, addr, sshPort, protocol, dialer, reverse)
 	n.hostsMu.RLock()
 	noHosts := len(n.hosts) == 0
 	n.hostsMu.RUnlock()
 	if err != nil && noHosts {
-		n.capture.Close()
-		n.capture = nil
+		n.tunnel.Close()
+		n.tunnel = nil
 	}
 	return session, err
 }
@@ -149,15 +186,13 @@ func (s *Session) Close() {
 		n := s.network
 		n.mu.Lock()
 		defer n.mu.Unlock()
-		if s.capture != nil {
-			s.capture.Release(s)
+		if s.tunnel != nil {
+			s.tunnel.Release(s)
 		}
-		n.hostsMu.Lock()
-		delete(n.hosts, s.host)
-		n.hostsMu.Unlock()
-		if n.failed && len(n.hosts) == 0 && n.capture != nil {
-			n.capture.Close()
-			n.capture, n.failed = nil, false
+		n.removeHost(s.host)
+		if n.failed && len(n.hosts) == 0 && n.tunnel != nil {
+			n.tunnel.Close()
+			n.tunnel, n.failed = nil, false
 		}
 	})
 }
@@ -176,8 +211,8 @@ func (n *Network) Close() {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.capture != nil {
-		n.capture.Close()
-		n.capture = nil
+	if n.tunnel != nil {
+		n.tunnel.Close()
+		n.tunnel = nil
 	}
 }

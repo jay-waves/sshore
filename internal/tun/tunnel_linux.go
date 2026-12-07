@@ -17,7 +17,7 @@ import (
 	linuxebpf "github.com/jay-waves/sshore/internal/tun/ebpf_linux"
 )
 
-type linuxNetworkCapture struct {
+type linuxTunnel struct {
 	network *Network
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -61,13 +61,13 @@ func (packetConn) SetDeadline(time.Time) error      { return nil }
 func (packetConn) SetReadDeadline(time.Time) error  { return nil }
 func (packetConn) SetWriteDeadline(time.Time) error { return nil }
 
-func newNetworkCapture(n *Network) (networkCapture, bool, error) {
-	return &linuxNetworkCapture{network: n}, true, nil
+func newTunnel(n *Network) (Tunnel, bool, error) {
+	return &linuxTunnel{network: n}, true, nil
 }
 
 // Start attaches one cgroup eBPF backend and adds the SSH peer to its exact
 // destination map without detaching the hook or interrupting existing flows.
-func (c *linuxNetworkCapture) Start(parent context.Context, addr netip.Addr, sshPort uint16, protocol Protocol, dialer Dialer, reverse bool) (*Session, error) {
+func (c *linuxTunnel) Start(parent context.Context, addr netip.Addr, sshPort uint16, protocol Protocol, dialer Dialer, reverse bool) (*Session, error) {
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
@@ -86,26 +86,19 @@ func (c *linuxNetworkCapture) Start(parent context.Context, addr netip.Addr, ssh
 		if err != nil {
 			c.cancel()
 			c.backend, c.cancel, c.ctx = nil, nil, nil
-			return nil, fmt.Errorf("attach Linux eBPF capture (run with sudo or delegate CAP_BPF and CAP_NET_ADMIN): %w", err)
+			return nil, fmt.Errorf("attach Linux eBPF tunnel (run with sudo or delegate CAP_BPF and CAP_NET_ADMIN): %w", err)
 		}
 		go c.forward(c.ctx, flows)
 	}
 	ctx, cancel := context.WithCancel(parent)
 	session := &Session{
-		network: c.network, capture: c, dialer: dialer,
+		network: c.network, tunnel: c, dialer: dialer,
 		ctx: ctx, cancel: cancel, host: addr, sshPort: sshPort, protocol: protocol, reverse: reverse,
 	}
-	c.network.hostsMu.Lock()
-	if c.network.hosts == nil {
-		c.network.hosts = make(map[netip.Addr]*Session)
-	}
-	c.network.hosts[addr] = session
-	c.network.hostsMu.Unlock()
+	c.network.addHost(session)
 	rollback := func() {
 		cancel()
-		c.network.hostsMu.Lock()
-		delete(c.network.hosts, addr)
-		c.network.hostsMu.Unlock()
+		c.network.removeHost(addr)
 		if protocol&ProtocolTCP != 0 {
 			if !reverse {
 				_ = c.backend.UpdateSSHPort(addr, sshPort, false)
@@ -141,12 +134,10 @@ func (c *linuxNetworkCapture) Start(parent context.Context, addr netip.Addr, ssh
 	return session, nil
 }
 
-func (c *linuxNetworkCapture) forward(runCtx context.Context, flows <-chan tunless.Flow) {
+func (c *linuxTunnel) forward(runCtx context.Context, flows <-chan tunless.Flow) {
 	for flow := range flows {
 		if flow.Proto == tunless.UDP && flow.Packets != nil {
-			c.network.hostsMu.RLock()
-			session := c.network.hosts[flow.OrigDst.Addr()]
-			c.network.hostsMu.RUnlock()
+			session := c.network.host(flow.OrigDst.Addr())
 			if session == nil || session.protocol&ProtocolUDP == 0 || !session.startWorker(func() { session.relayUDP(packetConn{flow.Packets, flow.OrigDst}, flow.OrigDst) }) {
 				_ = flow.Packets.Close()
 			}
@@ -161,9 +152,7 @@ func (c *linuxNetworkCapture) forward(runCtx context.Context, flows <-chan tunle
 			}
 			continue
 		}
-		c.network.hostsMu.RLock()
-		session := c.network.hosts[flow.OrigDst.Addr()]
-		c.network.hostsMu.RUnlock()
+		session := c.network.host(flow.OrigDst.Addr())
 		if session == nil || session.protocol&ProtocolTCP == 0 || !session.startWorker(func() { session.relayTCP(flow.Conn, flow.OrigDst) }) {
 			_ = flow.Conn.Close()
 		}
@@ -182,7 +171,7 @@ func (c *linuxNetworkCapture) forward(runCtx context.Context, flows <-chan tunle
 }
 
 // Release removes this host's exact protocol destinations from the shared maps.
-func (c *linuxNetworkCapture) Release(session *Session) {
+func (c *linuxTunnel) Release(session *Session) {
 	if session.protocol&ProtocolTCP != 0 && c.backend != nil {
 		if !session.reverse {
 			if err := c.backend.UpdateSSHPort(session.host, session.sshPort, false); err != nil {
@@ -200,13 +189,13 @@ func (c *linuxNetworkCapture) Release(session *Session) {
 	}
 }
 
-func (c *linuxNetworkCapture) Close() {
+func (c *linuxTunnel) Close() {
 	if c.cancel != nil {
 		c.cancel()
 	}
 	if c.backend != nil {
 		if err := c.backend.Close(); err != nil {
-			log.Printf("close Linux eBPF capture: %v", err)
+			log.Printf("close Linux eBPF tunnel: %v", err)
 		}
 	}
 	c.backend, c.ctx, c.cancel = nil, nil, nil

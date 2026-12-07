@@ -27,7 +27,7 @@ type tcpMapping struct {
 	claimed             bool
 }
 
-type windowsNetworkCapture struct {
+type windowsTunnel struct {
 	network          *Network
 	mu               sync.Mutex
 	driver           *divertDriver
@@ -38,13 +38,13 @@ type windowsNetworkCapture struct {
 	next             uint16
 }
 
-func newNetworkCapture(n *Network) (networkCapture, bool, error) {
-	return &windowsNetworkCapture{network: n, forward: make(map[divertTuple]*tcpMapping), reverse: make(map[divertTuple]*tcpMapping), udp: make(map[divertTuple]*udpMapping), next: 49152}, true, nil
+func newTunnel(n *Network) (Tunnel, bool, error) {
+	return &windowsTunnel{network: n, forward: make(map[divertTuple]*tcpMapping), reverse: make(map[divertTuple]*tcpMapping), udp: make(map[divertTuple]*udpMapping), next: 49152}, true, nil
 }
 
-func (c *windowsNetworkCapture) Start(parent context.Context, addr netip.Addr, sshPort uint16, protocol Protocol, dialer Dialer, reverse bool) (*Session, error) {
+func (c *windowsTunnel) Start(parent context.Context, addr netip.Addr, sshPort uint16, protocol Protocol, dialer Dialer, reverse bool) (*Session, error) {
 	if reverse {
-		return nil, fmt.Errorf("reverse network capture is currently supported on Linux only")
+		return nil, fmt.Errorf("reverse tunnels are currently supported on Linux only")
 	}
 	if err := parent.Err(); err != nil {
 		return nil, err
@@ -59,24 +59,17 @@ func (c *windowsNetworkCapture) Start(parent context.Context, addr netip.Addr, s
 		go c.accept(listener)
 	}
 	ctx, cancel := context.WithCancel(parent)
-	session := &Session{network: c.network, capture: c, dialer: dialer, ctx: ctx, cancel: cancel, host: addr, sshPort: sshPort, protocol: protocol, reverse: reverse}
-	c.network.hostsMu.Lock()
-	if c.network.hosts == nil {
-		c.network.hosts = make(map[netip.Addr]*Session)
-	}
-	c.network.hosts[addr] = session
-	c.network.hostsMu.Unlock()
+	session := &Session{network: c.network, tunnel: c, dialer: dialer, ctx: ctx, cancel: cancel, host: addr, sshPort: sshPort, protocol: protocol, reverse: reverse}
+	c.network.addHost(session)
 	if err := c.configure(nil); err != nil {
 		cancel()
-		c.network.hostsMu.Lock()
-		delete(c.network.hosts, addr)
-		c.network.hostsMu.Unlock()
+		c.network.removeHost(addr)
 		return nil, err
 	}
 	return session, nil
 }
 
-func (c *windowsNetworkCapture) configure(exclude *Session) error {
+func (c *windowsTunnel) configure(exclude *Session) error {
 	var terms []string
 	c.network.hostsMu.RLock()
 	for _, s := range c.network.hosts {
@@ -122,13 +115,13 @@ func (c *windowsNetworkCapture) configure(exclude *Session) error {
 	return nil
 }
 
-func (c *windowsNetworkCapture) Release(s *Session) {
+func (c *windowsTunnel) Release(s *Session) {
 	if err := c.configure(s); err != nil {
 		log.Printf("update WinDivert filter: %v", err)
 	}
 }
 
-func (c *windowsNetworkCapture) Close() {
+func (c *windowsTunnel) Close() {
 	if c.listener != nil {
 		_ = c.listener.Close()
 	}
@@ -141,7 +134,7 @@ func (c *windowsNetworkCapture) Close() {
 	}
 }
 
-func (c *windowsNetworkCapture) read(d *divertDriver) {
+func (c *windowsTunnel) read(d *divertDriver) {
 	defer close(d.done)
 	buf := make([]byte, divertBatchSize*divertMaxPacketSize)
 	addresses := make([]divertAddress, divertBatchSize)
@@ -152,13 +145,13 @@ func (c *windowsNetworkCapture) read(d *divertDriver) {
 		}
 		if err != nil {
 			// Shutdown and filter replacement close the old handle to wake RecvEx.
-			go c.captureFailed(d, err)
+			go c.tunnelFailed(d, err)
 			return
 		}
 	}
 }
 
-func (c *windowsNetworkCapture) captureFailed(d *divertDriver, err error) {
+func (c *windowsTunnel) tunnelFailed(d *divertDriver, err error) {
 	c.network.mu.Lock()
 	defer c.network.mu.Unlock()
 	c.mu.Lock()
@@ -176,7 +169,7 @@ func (c *windowsNetworkCapture) captureFailed(d *divertDriver, err error) {
 	c.network.hostsMu.RUnlock()
 }
 
-func (c *windowsNetworkCapture) processBatch(d *divertDriver, data []byte, addresses []divertAddress) error {
+func (c *windowsTunnel) processBatch(d *divertDriver, data []byte, addresses []divertAddress) error {
 	out := data[:0]
 	send := addresses[:0]
 	for i := range addresses {
@@ -204,7 +197,7 @@ func (c *windowsNetworkCapture) processBatch(d *divertDriver, data []byte, addre
 	return d.injectBatch(out, send)
 }
 
-func (c *windowsNetworkCapture) process(p []byte, addr *divertAddress) (keep, modified bool) {
+func (c *windowsTunnel) process(p []byte, addr *divertAddress) (keep, modified bool) {
 	off := int(p[0]&15) * 4
 	if p[0]>>4 != 4 || len(p) < off+8 || binary.BigEndian.Uint16(p[6:8])&0x3fff != 0 {
 		return true, false
@@ -234,17 +227,15 @@ func (c *windowsNetworkCapture) process(p []byte, addr *divertAddress) (keep, mo
 	return true, false
 }
 
-func (c *windowsNetworkCapture) session(ip netip.Addr, protocol Protocol) *Session {
-	c.network.hostsMu.RLock()
-	s := c.network.hosts[ip]
-	c.network.hostsMu.RUnlock()
+func (c *windowsTunnel) session(ip netip.Addr, protocol Protocol) *Session {
+	s := c.network.host(ip)
 	if s == nil || s.protocol&protocol == 0 || s.ctx.Err() != nil {
 		return nil
 	}
 	return s
 }
 
-func (c *windowsNetworkCapture) translateTCP(p []byte, off int, t divertTuple, addr *divertAddress) (bool, bool) {
+func (c *windowsTunnel) translateTCP(p []byte, off int, t divertTuple, addr *divertAddress) (bool, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if m := c.reverse[t]; m != nil {
@@ -258,15 +249,21 @@ func (c *windowsNetworkCapture) translateTCP(p []byte, off int, t divertTuple, a
 	}
 	syn := p[off+13]&0x12 == 0x02
 	seq := binary.BigEndian.Uint32(p[off+4:])
-	now := time.Now()
+	now := time.Time{}
 	m := c.forward[t]
-	if m != nil && !m.expires.IsZero() && !now.Before(m.expires) {
-		c.deleteTCP(m)
-		m = nil
+	if m != nil && !m.expires.IsZero() {
+		now = time.Now()
+		if !now.Before(m.expires) {
+			c.deleteTCP(m)
+			m = nil
+		}
 	}
 	if m == nil {
 		if !syn {
 			return false, false
+		}
+		if now.IsZero() {
+			now = time.Now()
 		}
 		for _, f := range c.forward {
 			if !f.expires.IsZero() && !now.Before(f.expires) {
@@ -303,7 +300,7 @@ func (c *windowsNetworkCapture) translateTCP(p []byte, off int, t divertTuple, a
 	return true, true
 }
 
-func (c *windowsNetworkCapture) deleteTCP(m *tcpMapping) {
+func (c *windowsTunnel) deleteTCP(m *tcpMapping) {
 	delete(c.forward, m.original)
 	delete(c.reverse, divertTuple{m.reflected.dst, m.reflected.src})
 }
@@ -316,7 +313,7 @@ func rewriteIPv4(p []byte, off int, src, dst netip.AddrPort) {
 	binary.BigEndian.PutUint16(p[off+2:], dst.Port())
 }
 
-func (c *windowsNetworkCapture) accept(listener *net.TCPListener) {
+func (c *windowsTunnel) accept(listener *net.TCPListener) {
 	for {
 		conn, err := listener.AcceptTCP()
 		if err != nil {
@@ -345,7 +342,7 @@ func (c *windowsNetworkCapture) accept(listener *net.TCPListener) {
 	}
 }
 
-func (c *windowsNetworkCapture) finishTCP(m *tcpMapping) {
+func (c *windowsTunnel) finishTCP(m *tcpMapping) {
 	c.mu.Lock()
 	m.expires = time.Now().Add(2 * time.Minute)
 	c.mu.Unlock()

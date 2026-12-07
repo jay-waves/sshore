@@ -55,7 +55,7 @@ app-divert (WinDivert wrapper reference)
 ========================================================================
 
 The WinDivert DLL loading and packet send/receive wrapper in
-internal/tun/network_capture_windows.go is adapted from bnkrr/app-divert.
+internal/tun/tunnel_windows.go is adapted from bnkrr/app-divert.
 
 MIT License
 

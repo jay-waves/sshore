@@ -12,7 +12,7 @@ type udpMapping struct {
 	packets chan []byte
 }
 
-func (c *windowsNetworkCapture) queueUDP(s *Session, key divertTuple, address divertAddress, payload []byte) {
+func (c *windowsTunnel) queueUDP(s *Session, key divertTuple, address divertAddress, payload []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	flow := c.udp[key]
@@ -32,7 +32,7 @@ func (c *windowsNetworkCapture) queueUDP(s *Session, key divertTuple, address di
 	}
 }
 
-func (c *windowsNetworkCapture) relayUDP(s *Session, key divertTuple, address divertAddress, flow *udpMapping) {
+func (c *windowsTunnel) relayUDP(s *Session, key divertTuple, address divertAddress, flow *udpMapping) {
 	defer func() { c.mu.Lock(); delete(c.udp, key); c.mu.Unlock() }()
 	dial, cancel := context.WithTimeout(s.ctx, tcpConnectTimeout)
 	remote, err := s.dialer.DialUDP(dial, key.dst)
