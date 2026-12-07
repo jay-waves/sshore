@@ -49,9 +49,9 @@ func (h *exportHandler) path(name string) (string, error) {
 
 func isMountManagementName(name string) bool {
 	if runtime.GOOS == "windows" {
-		return strings.EqualFold(name, "mnt") || strings.EqualFold(name, ".ssho")
+		return strings.EqualFold(name, "n") || strings.EqualFold(name, ".ssho")
 	}
-	return name == "mnt" || name == ".ssho"
+	return name == "n" || name == ".ssho"
 }
 
 // Keep wire paths relative to the grant, including on Windows.
@@ -165,7 +165,7 @@ type exportDir struct {
 func (d *exportDir) ReadDir(maxDataLen uint32) ([]*sshfx.NameEntry, error) {
 	for {
 		entries, err := d.exportFile.ReadDir(maxDataLen)
-		if err != nil || !d.hideManagement {
+		if !d.hideManagement {
 			return entries, err
 		}
 		filtered := entries[:0]
@@ -175,8 +175,8 @@ func (d *exportDir) ReadDir(maxDataLen uint32) ([]*sshfx.NameEntry, error) {
 			}
 			filtered = append(filtered, entry)
 		}
-		if len(filtered) != 0 || len(entries) == 0 {
-			return filtered, nil
+		if err != nil || len(filtered) != 0 || len(entries) == 0 {
+			return filtered, err
 		}
 	}
 }

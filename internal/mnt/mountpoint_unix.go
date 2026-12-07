@@ -14,11 +14,11 @@ func DefaultMountpoint(name, remoteRoot string, windowsPaths bool, validate func
 	if err != nil {
 		return "", nil, err
 	}
-	root := filepath.Join(home, "mnt")
+	root := filepath.Join(home, "n")
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return "", nil, err
 	}
-	// ~/mnt may already be shared for other user-managed mounts (mode 0755).
+	// ~/n may already exist with mode 0755.
 	// Require ownership and prevent other users from replacing mount directories.
 	info, err := os.Lstat(root)
 	if err != nil {

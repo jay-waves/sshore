@@ -272,15 +272,18 @@ func TestWindowsOpenSSH(t *testing.T) {
 	t.Run("imported root mirrors Windows drives and starts in the remote home", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		args := append([]string{"mount", host, "--ssh"}, sshOptions...)
-		out := string(windowsRun(t, command(args...)))
+		stdout, err := command(args...).Output()
+		if err != nil {
+			t.Fatalf("mount host root: %v, stdout %q", err, stdout)
+		}
+		out := strings.TrimSpace(string(stdout))
 		_, details, _ := strings.Cut(out, "Started mount/")
-		name, details, found := strings.Cut(details, ":")
+		name, _, found := strings.Cut(details, ":")
 		if !found || name == "" {
 			t.Fatalf("missing mount task: %s", out)
 		}
 		defer windowsRun(t, command("kill", name))
-		_, point, _ := strings.Cut(details, " -> ")
-		mountpoint, _, _ := strings.Cut(point, " · ")
+		mountpoint := out[strings.LastIndexByte(out, '\n')+1:]
 		if len(mountpoint) != 3 || mountpoint[1:] != `:\` {
 			t.Fatalf("expected a Windows drive root, got %q", mountpoint)
 		}

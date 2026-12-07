@@ -194,7 +194,7 @@ func selectApprovedReverseMount(input *termui.Input, r *requestRecord) (ftpOptio
 		return ftpOptions{}, err
 	}
 	return ftpOptions{Host: r.Connection.Host, SSH: r.Connection.SSH, SSHDirectory: r.Connection.Directory,
-		Remote: "/", Mountpoint: "~/mnt/" + hostname, LocalSource: home,
+		Remote: "/", Mountpoint: "~/n/" + hostname, LocalSource: home,
 		Name: importResourceName("reverse:" + r.Connection.Host), ExcludeMountTree: true,
 		IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds()}, nil
 }

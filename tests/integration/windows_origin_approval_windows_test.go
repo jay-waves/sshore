@@ -68,7 +68,7 @@ func testWindowsOriginApproval(t *testing.T, host string, command func(...string
 		wait("C:\\Users\\sshore-fixture>", true)
 		send("echo MOUNT_STATUS=%ERRORLEVEL%\r")
 		wait("MOUNT_STATUS=0")
-		send("type \"%USERPROFILE%\\mnt\\" + hostname + "\\" + markerName + "\"\r")
+		send("type \"%USERPROFILE%\\n\\" + hostname + "\\" + markerName + "\"\r")
 		wait(markerText)
 		wait("C:\\Users\\sshore-fixture>", true)
 		send("exit 0\r")

@@ -10,9 +10,10 @@ func TestMountManagementNamesFollowFilesystemCase(t *testing.T) {
 		name string
 		want bool
 	}{
-		{name: "mnt", want: true},
+		{name: "n", want: true},
 		{name: ".ssho", want: true},
-		{name: "MNT", want: runtime.GOOS == "windows"},
+		{name: "N", want: runtime.GOOS == "windows"},
+		{name: "mnt", want: false},
 		{name: ".SSHO", want: runtime.GOOS == "windows"},
 		{name: "other", want: false},
 	} {

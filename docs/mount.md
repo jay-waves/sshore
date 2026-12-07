@@ -2,17 +2,17 @@
 
 ## Import paths and startup
 
-- `ssho mount HOST[:REMOTE-PATH]` mirrors a remote directory below `~/mnt/<hostname>`
+- `ssho mount HOST[:REMOTE-PATH]` mirrors a remote directory below `~/n/<hostname>`
   on Unix. Windows assigns one free drive letter per mounted hostname.
 - The namespace uses the SSH-reported hostname, not the SSH config alias. For example,
-  remote `/srv/app` appears at `~/mnt/<hostname>/srv/app`; Windows `C:/ProgramData`
-  appears at `~/mnt/<hostname>/c/ProgramData`. A Windows client mounting the
+  remote `/srv/app` appears at `~/n/<hostname>/srv/app`; Windows `C:/ProgramData`
+  appears at `~/n/<hostname>/c/ProgramData`. A Windows client mounting the
   whole host sees the same directories under its assigned drive, such as `Z:\c\ProgramData`.
 - The SSH-reported hostname names the namespace. A broader root stops existing child
   mounts; a child root is refused while its parent is mounted. A hostname collision fails.
 - From an attached remote shell, `ssho mount ::` requests approval to export the
-  client's home directory under `~/mnt/<client-hostname>` on the remote host.
-- Reverse exports omit `~/mnt` and `~/.ssho` to avoid exporting ssho mounts and state.
+  client's home directory under `~/n/<client-hostname>` on the remote host.
+- Reverse exports omit `~/n` and `~/.ssho` to avoid exporting ssho mounts and state.
 - The account daemon owns the SFTP task; its worker owns the SSH connection
   and native filesystem. Stop a mount with `ssho kill ID`.
 - Local SFTP imports use FUSE on Linux, WinFsp on Windows, or macFUSE on
@@ -32,21 +32,21 @@
 
 ## Mirror a host filesystem into local shells
 
-`ssho mount HOST` mirrors the remote filesystem root at `~/mnt/<hostname>` on Unix
+`ssho mount HOST` mirrors the remote filesystem root at `~/n/<hostname>` on Unix
 or at the assigned drive root on Windows. Later local managed
 shells receive `HOST` for the mirror root and `HOST_HOME` for the remote account's home.
 The mount stays active until stopped with `ssho kill`.
 
 `REMOTE-PATH` defaults to `/`. For example, `ssho mount pi:/srv/app` appears at
-`~/mnt/<hostname>/srv/app` on Unix and at the assigned drive root on Windows.
+`~/n/<hostname>/srv/app` on Unix and at the assigned drive root on Windows.
 `ssho mount pi:~` mounts only the remote account's home.
 Remote access follows that SSH account's ordinary filesystem permissions.
 
 ## Start a shell or run a command from a mounted directory
 
-If `ssho mount pi` mirrors `/` at `~/mnt/<hostname>`, then
-`ssho sh ~/mnt/<hostname>/home/jay/src:` opens a shell in `/home/jay/src` on `pi`.
-Use `ssho sh ~/mnt/<hostname>:` at the imported root.
+If `ssho mount pi` mirrors `/` at `~/n/<hostname>`, then
+`ssho sh ~/n/<hostname>/home/jay/src:` opens a shell in `/home/jay/src` on `pi`.
+Use `ssho sh ~/n/<hostname>:` at the imported root.
 The trailing colon selects a directory in an active imported SFTP filesystem.
 After changing into the imported directory, run `ssho sh .: -- exec make`.
 An unmounted directory gives an error.

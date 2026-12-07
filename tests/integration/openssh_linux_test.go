@@ -463,7 +463,7 @@ exit 23`
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{"MNT", ".SSHO"} {
+		for _, name := range []string{"n", "N", ".SSHO"} {
 			path := filepath.Join(home, name)
 			if err := os.Mkdir(path, 0700); err != nil {
 				t.Fatalf("create case-sensitive export fixture %q: %v", path, err)
@@ -515,7 +515,7 @@ exit 23`
 			wait("Exited " + endpoint)
 		})
 		remoteHome := strings.TrimSpace(run(t, ctx, "sh", host, "--", "sh", "-c", "printf '%s' \"$HOME\""))
-		remoteRoot := filepath.Join(remoteHome, "mnt", hostname)
+		remoteRoot := filepath.Join(remoteHome, "n", hostname)
 		remotePath := filepath.Join(remoteRoot, markerName)
 		out := run(t, ctx, "sh", host, "--", "cat", remotePath)
 		if string(out) != "exported-client-home" {
@@ -525,8 +525,8 @@ exit 23`
 		foundMarker, foundManaged, foundCaseVariants := false, false, false
 		for _, entry := range entries {
 			foundMarker = foundMarker || entry == markerName
-			foundManaged = foundManaged || entry == "mnt" || entry == ".ssho"
-			foundCaseVariants = foundCaseVariants || entry == "MNT" || entry == ".SSHO"
+			foundManaged = foundManaged || entry == "n" || entry == ".ssho"
+			foundCaseVariants = foundCaseVariants || entry == "N" || entry == ".SSHO"
 		}
 		if !foundMarker || foundManaged || !foundCaseVariants {
 			t.Fatalf("exported home entries = %v, want marker and case-sensitive entries, without managed directories", entries)
@@ -602,7 +602,7 @@ exit 23`
 		output := run(t, ctx, "mount", host)
 		lines := strings.Split(strings.TrimSpace(output), "\n")
 		mountpoint := strings.TrimSpace(lines[len(lines)-1])
-		wantSuffix := filepath.Join("mnt", remoteHostname)
+		wantSuffix := filepath.Join("n", remoteHostname)
 		if !strings.HasSuffix(filepath.Clean(mountpoint), wantSuffix) {
 			t.Fatalf("import path %q does not end in %q", mountpoint, wantSuffix)
 		}

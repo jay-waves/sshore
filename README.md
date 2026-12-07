@@ -102,9 +102,9 @@ ssho tunnel pi                # Route TCP traffic to the SSH peer
 ssho tunnel pi:udp            # Route UDP traffic to the SSH peer
 ```
 
-Unix mirrors paths under `~/mnt/<hostname>`. Windows assigns a free drive letter.
+Unix mirrors paths under `~/n/<hostname>`. Windows assigns a free drive letter.
 A Windows host's drives appear as `c/`, `d/`, and so on when mounting its root.
-`mnt ::` asks for approval and exports the client home to `~/mnt/<client-hostname>`.
+`mnt ::` asks for approval and exports the client home to `~/n/<client-hostname>`.
 `tunnel` supports
 Linux and Windows. TCP is the default; `:udp` selects UDP. See [tunnels](docs/network.md).
 
