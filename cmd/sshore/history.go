@@ -203,7 +203,13 @@ func rememberShellExit(o options) error {
 		return nil
 	}
 	return updateHistory(func(tx *bolt.Tx) error {
-		return removeRecentDetach(tx, TaskRef{Host: o.host, ID: o.instance})
+		if err := removeRecentDetach(tx, TaskRef{Host: o.host, ID: o.instance}); err != nil {
+			return err
+		}
+		if bucket := tx.Bucket(observedShellBucket); bucket != nil {
+			return bucket.Delete(observedShellKey(observedShell{Host: o.host, Instance: o.instance}))
+		}
+		return nil
 	})
 }
 
