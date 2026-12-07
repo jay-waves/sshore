@@ -35,7 +35,13 @@ func runHomeMount(parsed cliArguments) (int, error) {
 	if endpoint == "::" {
 		return runRemoteMountApproval(parsed)
 	}
-	host, remote, err := splitMountEndpoint(endpoint)
+	host, remote := "", ""
+	var err error
+	if !strings.ContainsAny(endpoint, ":/\\") {
+		host, remote = endpoint, "~"
+	} else {
+		host, remote, err = splitMountEndpoint(endpoint)
+	}
 	if err != nil {
 		return 2, err
 	}
