@@ -58,6 +58,19 @@ jobs:
           echo "SSHO_WINDIVERT_SYS=$GITHUB_WORKSPACE/dist/WinDivert64.sys" >> "$GITHUB_ENV"
           echo "SSHO_WINDIVERT_LICENSE=$GITHUB_WORKSPACE/dist/WinDivert-LICENSE.txt" >> "$GITHUB_ENV"
           echo "SSHO_WINDIVERT_README=$GITHUB_WORKSPACE/dist/WinDivert-README.txt" >> "$GITHUB_ENV"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Install WiX bundle tools
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add --global WixToolset.Bal.wixext/5.0.2
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+      - name: Prepare WinFsp bundle prerequisite
+        run: |
+          curl --fail --location https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi -o dist/winfsp.msi
+          echo '36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19  dist/winfsp.msi' | sha256sum --check
+          echo "SSHO_WINFSP_MSI=$GITHUB_WORKSPACE/dist/winfsp.msi" >> "$GITHUB_ENV"
       - name: Build tagged packages
         run: |
           test "$GITHUB_REF_NAME" = o0.13.9 || [[ "$GITHUB_REF_NAME" =~ ^o[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -69,6 +82,7 @@ jobs:
           version=${GITHUB_REF_NAME#o}
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --prerelease \
             --title "ssho plan9 $GITHUB_REF_NAME" \
-            "packages/ssho_o${version}_linux_amd64.tar.gz" \
-            "packages/ssho_o${version}_darwin_arm64.tar.gz" \
-            "packages/ssho_o${version}_windows_amd64.zip" packages/SHA256SUMS
+            "packages/ssho_${version}_linux_amd64.deb" \
+            "packages/ssho_${version}_linux_amd64.rpm" \
+            "packages/ssho_${version}_windows_amd64.msi" \
+            "packages/ssho_${version}_windows_amd64_setup.exe"

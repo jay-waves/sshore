@@ -20,9 +20,9 @@ plus its license and README. CI downloads the upstream ZIP, verifies its SHA-256
 and passes those files to the packager. Local package builds set
 `SSHO_WINDIVERT_DLL`, `SSHO_WINDIVERT_SYS`, `SSHO_WINDIVERT_LICENSE`, and
 `SSHO_WINDIVERT_README` to the corresponding files.
-Stable local builds also set `SSHO_WINFSP_MSI` and need WiX 5 with the Burn extension.
+Tagged builds also set `SSHO_WINFSP_MSI` and need WiX 5 with the Burn extension.
 
-Stable package builds also create Debian `.deb`, Fedora-compatible `.rpm`, Windows
+Tagged package builds also create Debian `.deb`, Fedora-compatible `.rpm`, Windows
 `.msi`, and a Burn setup `.exe` with nFPM and WiX. Linux package installation grants
 `CAP_BPF` and `CAP_NET_ADMIN` to `/usr/bin/ssho`; removal clears the capability
 attribute. The setup `.exe` bundles the ssho MSI and the unmodified WinFsp MSI.

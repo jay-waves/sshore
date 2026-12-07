@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
@@ -9,31 +8,20 @@ import (
 	"path/filepath"
 )
 
-func packageInstallers(version string) (string, error) {
-	var sums string
+func packageInstallers(version string) error {
 	for _, packager := range []string{"deb", "rpm", "msi"} {
 		target := filepath.Join("packages", fmt.Sprintf("ssho_%s_%s", version, installerSuffix(packager)))
 		if err := packageNative(version, packager, target); err != nil {
-			return "", err
+			return err
 		}
-		checksum, err := checksumFile(target)
-		if err != nil {
-			return "", err
-		}
-		sums += checksum
 		if packager == "msi" {
 			bundle := filepath.Join("packages", fmt.Sprintf("ssho_%s_windows_amd64_setup.exe", version))
 			if err := packageBundle(version, target, bundle); err != nil {
-				return "", err
+				return err
 			}
-			checksum, err := checksumFile(bundle)
-			if err != nil {
-				return "", err
-			}
-			sums += checksum
 		}
 	}
-	return sums, nil
+	return nil
 }
 
 func installerSuffix(packager string) string {
@@ -98,17 +86,4 @@ func copyFileToPath(destination, source string) error {
 		return copyErr
 	}
 	return closeErr
-}
-
-func checksumFile(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, f); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%x  %s\n", hash.Sum(nil), filepath.Base(path)), nil
 }

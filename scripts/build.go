@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
-	"crypto/sha256"
 	"fmt"
 	"io"
 	"log"
@@ -113,14 +112,12 @@ func buildPackages(version, prefix string) error {
 			return err
 		}
 	}
-	var sums strings.Builder
 	err := withPatchedModules(func(workspace string) error {
 		for _, target := range []string{"linux", "windows", "darwin"} {
-			archive, checksum, err := build(version, prefix, target, workspace)
+			archive, err := build(version, prefix, target, workspace)
 			if err != nil {
 				return err
 			}
-			sums.WriteString(checksum)
 			fmt.Println(archive)
 		}
 		return nil
@@ -128,18 +125,10 @@ func buildPackages(version, prefix string) error {
 	if err != nil {
 		return err
 	}
-	if prefix == "v" {
-		installerSums, err := packageInstallers(version)
-		if err != nil {
-			return err
-		}
-		sums.WriteString(installerSums)
-	}
-	manifest := filepath.Join("packages", "SHA256SUMS")
-	return os.WriteFile(manifest, []byte(sums.String()), 0644)
+	return packageInstallers(version)
 }
 
-func build(version, prefix, target, workspace string) (string, string, error) {
+func build(version, prefix, target, workspace string) (string, error) {
 	name, arch := buildBinaryName(target), buildTargetArch(target)
 	binaryDir := "dist"
 	if target == "darwin" {
@@ -150,23 +139,22 @@ func build(version, prefix, target, workspace string) (string, string, error) {
 	cmd := workspaceGo(workspace, "build", "-trimpath", "-ldflags", ldflags, "-o", binary, "./cmd/sshore")
 	cmd.Env = append(cmd.Env, "CGO_ENABLED=0", "GOARCH="+arch, "GOOS="+target)
 	if err := cmd.Run(); err != nil {
-		return "", "", err
+		return "", err
 	}
 	archive := filepath.Join("packages", buildArchiveName(version, prefix, target))
 	f, err := os.Create(archive)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	hash := sha256.New()
-	err = pack(io.MultiWriter(f, hash), binary, target)
+	err = pack(f, binary, target)
 	closeErr := f.Close()
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	if closeErr != nil {
-		return "", "", closeErr
+		return "", closeErr
 	}
-	return archive, fmt.Sprintf("%x  %s\n", hash.Sum(nil), filepath.Base(archive)), nil
+	return archive, nil
 }
 
 func pack(w io.Writer, binary, target string) error {

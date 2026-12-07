@@ -49,11 +49,9 @@ jobs:
           echo '36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19  dist/winfsp.msi' | sha256sum --check
           echo "SSHO_WINFSP_MSI=$GITHUB_WORKSPACE/dist/winfsp.msi" >> "$GITHUB_ENV"
       - uses: actions/setup-dotnet@v4
-        if: github.ref != 'refs/heads/plan9' && github.base_ref != 'plan9'
         with:
           dotnet-version: 8.0.x
       - name: Install WiX bundle tools
-        if: github.ref != 'refs/heads/plan9' && github.base_ref != 'plan9'
         run: |
           dotnet tool install --global wix --version 5.0.2
           wix extension add --global WixToolset.Bal.wixext/5.0.2
@@ -134,13 +132,11 @@ jobs:
           name: ssho-amd64
           path: packages
       - name: Install Debian package and verify capabilities
-        if: github.ref != 'refs/heads/plan9' && github.base_ref != 'plan9'
         run: |
           sudo apt-get install -y ./packages/ssho_*_linux_amd64.deb
           ssho --version
           getcap /usr/bin/ssho | grep -F 'cap_bpf,cap_net_admin=ep'
       - name: Install Fedora package and verify capabilities
-        if: github.ref != 'refs/heads/plan9' && github.base_ref != 'plan9'
         run: |
           docker run --rm -v "$GITHUB_WORKSPACE/packages:/packages:ro" fedora:latest bash -euc '
             dnf install -y /packages/ssho_*_linux_amd64.rpm
@@ -176,7 +172,6 @@ jobs:
           name: ssho-windows-tests
           path: ${{ runner.temp }}\ssho-windows-tests
       - name: Install Windows setup bundle
-        if: github.ref != 'refs/heads/plan9' && github.base_ref != 'plan9'
         shell: pwsh
         run: |
           $bundle = Get-ChildItem (Join-Path $env:RUNNER_TEMP 'ssho-windows-tests') -Filter 'ssho_*_windows_amd64_setup.exe' | Select-Object -First 1
@@ -190,13 +185,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path (Join-Path $env:ProgramFiles 'ssho\WinDivert64.sys'))) { throw 'WinDivert driver missing after setup' }
           if (-not (Test-Path "${env:ProgramFiles(x86)}\WinFsp\bin")) { throw 'WinFsp was not installed by setup bundle' }
-      - name: Install WinFsp MSI on plan9
-        if: github.ref == 'refs/heads/plan9' || github.base_ref == 'plan9'
-        shell: pwsh
-        run: |
-          $msi = Join-Path $env:RUNNER_TEMP 'ssho-windows-tests\winfsp.msi'
-          $process = Start-Process msiexec.exe -ArgumentList @('/i', $msi, '/qn', '/norestart') -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw "WinFsp installation failed: $($process.ExitCode)" }
       - name: Windows SFTP path parsing
         run: go -C sftp test -run '^TestWindowsSFTPPaths$' ./localfs
       - name: WinDivert batch capture and injection
