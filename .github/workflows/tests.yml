@@ -100,7 +100,7 @@ jobs:
           go run ./scripts go test -c -o $exe ./internal/tun
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:SSHO_TEST_WINDIVERT = '1'
-          & $exe -test.run '^TestWinDivertBatchLoopback$' -test.timeout=20s -test.v
+          & $exe '-test.run=^TestWinDivertBatchLoopback$' '-test.timeout=20s' '-test.v'
       - name: Windows CLI, installer, ConPTY and mount integration
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: go run ./scripts go test -tags=integration -count=1 -timeout=90s -run '^Test(CLI|WindowsConPTY|WindowsInventoryReadPreservesDatabasePermissions|WindowsBreakaway|WindowsInstallWaitsForExecutable|WindowsMount|WindowsMountFileOperations|MountDirectoryWatch|MountRealPathStat|MountRemovesFilesAndEmptyDirectories|ApprovedReadOnlyMountRejectsServerMutation|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication)$' -v ./tests/integration
