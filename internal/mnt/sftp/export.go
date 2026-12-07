@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -39,11 +40,18 @@ func (h *exportHandler) path(name string) (string, error) {
 	}
 	if h.excludeMountTree {
 		first, _, _ := strings.Cut(filepath.ToSlash(name), "/")
-		if strings.EqualFold(first, "mnt") || strings.EqualFold(first, ".ssho") {
+		if isMountManagementName(first) {
 			return "", os.ErrPermission
 		}
 	}
 	return name, nil
+}
+
+func isMountManagementName(name string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(name, "mnt") || strings.EqualFold(name, ".ssho")
+	}
+	return name == "mnt" || name == ".ssho"
 }
 
 // Keep wire paths relative to the grant, including on Windows.
@@ -162,7 +170,7 @@ func (d *exportDir) ReadDir(maxDataLen uint32) ([]*sshfx.NameEntry, error) {
 		}
 		filtered := entries[:0]
 		for _, entry := range entries {
-			if strings.EqualFold(entry.Filename, "mnt") || strings.EqualFold(entry.Filename, ".ssho") {
+			if isMountManagementName(entry.Filename) {
 				continue
 			}
 			filtered = append(filtered, entry)

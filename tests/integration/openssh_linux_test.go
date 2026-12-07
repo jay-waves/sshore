@@ -465,6 +465,13 @@ exit 23`
 		if err != nil {
 			t.Fatal(err)
 		}
+		for _, name := range []string{"MNT", ".SSHO"} {
+			path := filepath.Join(home, name)
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatalf("create case-sensitive export fixture %q: %v", path, err)
+			}
+			t.Cleanup(func() { _ = os.Remove(path) })
+		}
 		marker, err := os.CreateTemp(home, ".ssho-mount-marker-")
 		if err != nil {
 			t.Fatal(err)
@@ -489,11 +496,14 @@ exit 23`
 				_ = exec.CommandContext(cleanup, binary, "kill", mountName).Run()
 			}
 		})
-		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", name, "--no-profile"), func(send func(string), wait terminalWait) {
+		cmd := exec.CommandContext(ctx, binary, "sh", host, "--name", name, "--no-profile", "--ssh", "-F", filepath.Base(config))
+		cmd.Dir = dir
+		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 			wait("Connected " + endpoint)
-			send("cd import-origin\n")
 			send("ssho mount ::\n")
 			wait("Export this client's home directory")
+			wait("Export this client's home directory? [y/N]:", true)
+			send("y\n")
 			line := wait("Started mount/")
 			_, task, _ := strings.Cut(line, "Started mount/")
 			mountName, _, _ = strings.Cut(strings.TrimSpace(task), ":")
@@ -501,22 +511,27 @@ exit 23`
 				t.Fatalf("missing imported resource identity: %s", line)
 			}
 			wait("Connected " + endpoint)
-			send("exit\n")
+			send("printf 'mount-status=%s\\n' \"$?\"\n")
+			wait("mount-status=0")
+			send("exit 0\n")
 			wait("Exited " + endpoint)
 		})
-		remotePath := "~/mnt/" + hostname + "/" + markerName
+		remoteHome := strings.TrimSpace(run(t, ctx, "sh", host, "--", "sh", "-c", "printf '%s' \"$HOME\""))
+		remoteRoot := filepath.Join(remoteHome, "mnt", hostname)
+		remotePath := filepath.Join(remoteRoot, markerName)
 		out := run(t, ctx, "sh", host, "--", "cat", remotePath)
 		if string(out) != "exported-client-home" {
 			t.Fatalf("read exported client file %q: %q", remotePath, out)
 		}
-		entries := strings.Fields(string(run(t, ctx, "sh", host, "--", "ls", "-A", "~/mnt/"+hostname)))
-		foundMarker, foundManaged := false, false
+		entries := strings.Fields(string(run(t, ctx, "sh", host, "--", "ls", "-A", remoteRoot)))
+		foundMarker, foundManaged, foundCaseVariants := false, false, false
 		for _, entry := range entries {
 			foundMarker = foundMarker || entry == markerName
 			foundManaged = foundManaged || entry == "mnt" || entry == ".ssho"
+			foundCaseVariants = foundCaseVariants || entry == "MNT" || entry == ".SSHO"
 		}
-		if !foundMarker || foundManaged {
-			t.Fatalf("exported home entries = %v, want marker and no managed directories", entries)
+		if !foundMarker || foundManaged || !foundCaseVariants {
+			t.Fatalf("exported home entries = %v, want marker and case-sensitive entries, without managed directories", entries)
 		}
 	})
 	scenario("tun :: transparently captures a remote connection to the local virtual IP", func(t *testing.T, ctx context.Context) {

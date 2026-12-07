@@ -165,6 +165,8 @@ func launchMount(ctx context.Context, mount ftpOptions) (resourceRecord, error) 
 	var directory string
 	if mount.Connection != nil {
 		directory = mount.Connection.Directory
+	} else if mount.SSHDirectory != "" {
+		directory = mount.SSHDirectory
 	}
 	return launchResourceBackground(ctx, resourceConfig{Mount: &mount}, directory)
 }

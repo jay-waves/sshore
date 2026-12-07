@@ -51,7 +51,7 @@ func runHomeMount(parsed cliArguments) (int, error) {
 	if err := validateHostOperand("mount", host); err != nil {
 		return 2, err
 	}
-	o := ftpOptions{Host: host, Remote: remote, Name: importResourceName(host), SSH: parsed.ssh,
+	o := ftpOptions{Host: host, Remote: remote, Name: importResourceName(host + ":" + remote), SSH: parsed.ssh,
 		IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds(), ImportHome: remote == "~"}
 	if err := validateMountConfig(o); err != nil {
 		return 2, err

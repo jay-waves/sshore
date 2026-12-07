@@ -57,11 +57,17 @@ func (s *shellTask) resumeApproval(p *tmux.Attachment, m message) {
 	if grant == nil || grant.source == p {
 		return
 	}
-	// The original client reports the result as it takes back the reserved terminal.
-	ok := p.CanApprove && m.ApprovalID == grant.id && grant.treeKey != "" &&
-		m.TreeKey == grant.treeKey && m.Code == 0
-	ok = ok && grant.used
+	ok := approvalResumeSucceeded(p, grant, m)
 	s.finishApprovalLocked(ok)
+}
+
+func approvalResumeSucceeded(p *tmux.Attachment, grant *resourceApproval, m message) bool {
+	if p == nil || grant == nil || !p.CanApprove || m.ApprovalID != grant.id || grant.treeKey == "" ||
+		m.TreeKey != grant.treeKey || m.Code != 0 {
+		return false
+	}
+	// Reverse exports start a fresh SSH service instead of opening a routed resource.
+	return grant.used || grant.operation.Kind == "mount-reverse"
 }
 
 func (grant *resourceApproval) authorize(request message) error {

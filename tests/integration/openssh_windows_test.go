@@ -270,6 +270,12 @@ func TestWindowsOpenSSH(t *testing.T) {
 	})
 	t.Run("imported home starts a program in the remote Windows directory", func(t *testing.T) {
 		ctx, command := windowsClient(t)
+		hostArgs := append([]string{"sh", host, "--ssh"}, sshOptions...)
+		hostArgs = append(hostArgs, "--", "hostname")
+		remoteHostname := strings.TrimSpace(string(windowsRun(t, command(hostArgs...))))
+		if remoteHostname == "" {
+			t.Fatal("remote host did not report a hostname")
+		}
 		args := append([]string{"mount", host, "--ssh"}, sshOptions...)
 		out := string(windowsRun(t, command(args...)))
 		_, details, _ := strings.Cut(out, "Started mount/")
@@ -285,6 +291,9 @@ func TestWindowsOpenSSH(t *testing.T) {
 		}
 		if len(mountpoint) != 2 || mountpoint[1] != ':' {
 			t.Fatalf("expected a drive-letter mount, got %q", mountpoint)
+		}
+		if _, err := os.ReadDir(`\\ssho\` + remoteHostname); err != nil {
+			t.Fatalf("read the stable hostname UNC share \\\\ssho\\%s: %v", remoteHostname, err)
 		}
 		if listing := string(windowsRun(t, command("pslist"))); !strings.Contains(listing, mountpoint) {
 			t.Fatalf("list omitted the drive-letter mountpoint:\n%s", listing)

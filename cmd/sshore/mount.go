@@ -30,6 +30,7 @@ type ftpOptions struct {
 	Host, Remote, Mountpoint            string
 	LocalSource                         string
 	SSH                                 []string
+	SSHDirectory                        string
 	ReadOnly, Stats, LiveOn             bool
 	ExcludeMountTree                    bool `json:",omitempty"`
 	ImportHome                          bool `json:",omitempty"`

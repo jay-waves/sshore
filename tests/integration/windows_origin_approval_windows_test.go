@@ -32,34 +32,59 @@ func checkWindowsImportEnv(t *testing.T, ctx context.Context, command func(...st
 func testWindowsOriginApproval(t *testing.T, host string, command func(...string) *exec.Cmd, run func(*testing.T, string, func(func(string), terminalWait))) {
 	t.Helper()
 	endpoint := host + ":ci-origin"
-	point := filepath.Join(t.TempDir(), "import")
+	clientHome, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostname, err := os.Hostname()
+	if err != nil || hostname == "" {
+		t.Fatalf("client hostname: %q, %v", hostname, err)
+	}
+	marker, err := os.CreateTemp(clientHome, "ssho-origin-export-*.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markerName := filepath.Base(marker.Name())
+	const markerText = "exported-client-home"
+	if _, err := marker.WriteString(markerText); err != nil {
+		t.Fatal(err)
+	}
+	if err := marker.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(marker.Name()) })
 	var mountName string
+	t.Cleanup(func() {
+		if mountName != "" {
+			_ = command("kill", mountName).Run()
+		}
+	})
 	run(t, endpoint, func(send func(string), wait terminalWait) {
 		wait("Connected " + endpoint)
 		send("set RESULT=ORIGIN\r")
-		send("mkdir ci-origin-first\r")
-		send("cd ci-origin-first\r")
-		send("echo imported-directory>marker.txt\r")
 		send("ssho mount ::\r")
-		wait("Mountpoint (Enter to approve", true)
-		send("\x03")
-		wait("approval cancelled")
-		wait("C:\\Users\\sshore-fixture\\ci-origin-first>", true)
+		wait("Export this client's home directory")
+		wait("Export this client's home directory? [y/N]:", true)
+		send("n\r")
+		wait("approval declined")
+		wait("C:\\Users\\sshore-fixture>", true)
+		send("echo RESULT=%RESULT%\r")
+		wait("RESULT=ORIGIN")
 		send("ssho mount ::\r")
-		wait("Mountpoint (Enter to approve", true)
-		send(point + "\r")
-		wait("Started mount/")
-		line := ansi.Strip(wait(":"))
-		task, _, _ := strings.Cut(line, ":")
-		mountName = strings.TrimSpace(task)
+		wait("Export this client's home directory? [y/N]:", true)
+		send("y\r")
+		line := ansi.Strip(wait("Started mount/"))
+		_, task, _ := strings.Cut(line, "Started mount/")
+		mountName, _, _ = strings.Cut(strings.TrimSpace(task), ":")
+		mountName = strings.TrimSpace(mountName)
 		if mountName == "" {
 			t.Fatalf("missing imported resource identity: %s", line)
 		}
-		wait("C:\\Users\\sshore-fixture\\ci-origin-first>", true)
-		send("exit\r")
+		send("echo MOUNT_STATUS=%ERRORLEVEL%\r")
+		wait("MOUNT_STATUS=0")
+		send("type \"%USERPROFILE%\\mnt\\" + hostname + "\\" + markerName + "\"\r")
+		wait(markerText)
+		wait("C:\\Users\\sshore-fixture>", true)
+		send("exit 0\r")
 	})
-	if got, err := os.ReadFile(filepath.Join(point, "marker.txt")); err != nil || strings.TrimSpace(string(got)) != "imported-directory" {
-		t.Fatalf("read imported remote directory %q: %v", got, err)
-	}
-	windowsRun(t, command("kill", mountName))
 }

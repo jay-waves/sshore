@@ -13,7 +13,7 @@ local IPC and SSH handshakes.
 | `shell HOST -- COMMAND` without a PTY | One SSH exec channel to the shell-command service. | The service runs the command through the account's shell and returns its exit status. |
 | `mount HOST` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The data stream returns the mount version, account identity and remote home before starting SFTP. |
 | `tunnel HOST[:tcp|udp]` | One SSH exec channel runs a network agent. TCP is the default; `:udp` selects UDP. | Windows captures selected protocols with WinDivert; Linux captures selected TCP or UDP flows with eBPF. |
-| `mount ::` | The attached SSH session carries an approved SFTP export from the current remote directory to the client. | The client reviews the request and chooses the local mount directory. |
+| `mount ::` | The client opens an SFTP export of its home directory to the attached remote host. | The client confirms the export; the remote mount appears at `~/mnt/<client-hostname>`. |
 | `lsof HOST[:tcp|udp]` | One SSH exec channel to the selected host. | The host returns listeners for the selected protocol in one reply. |
 | `ping` | The client measures connection setup and SSH protocol round trips. | Probes request a reply on the authenticated connection. |
 | `copy-id` | An SSH exec operation against the selected account. | The command uses SSH authentication to install the selected public key. |

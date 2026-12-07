@@ -63,7 +63,7 @@ func reviewLocalOperations(ctx context.Context, request requestRecord) error {
 			case "mount":
 				mount, err = selectApprovedMount(input, &request)
 			case "mount-reverse":
-				mount, err = selectApprovedReverseMount(&request)
+				mount, err = selectApprovedReverseMount(input, &request)
 			case "network":
 				network, err = selectApprovedNetwork(input, &request)
 			default:
@@ -173,7 +173,14 @@ func selectApprovedMount(input *termui.Input, r *requestRecord) (ftpOptions, err
 	}, nil
 }
 
-func selectApprovedReverseMount(r *requestRecord) (ftpOptions, error) {
+func selectApprovedReverseMount(input *termui.Input, r *requestRecord) (ftpOptions, error) {
+	line, err := input.Read("Export this client's home directory? [y/N]: ", false)
+	if err != nil {
+		return ftpOptions{}, fmt.Errorf("approval cancelled: %w", err)
+	}
+	if !termui.ConfirmYes(line) {
+		return ftpOptions{}, fmt.Errorf("approval declined")
+	}
 	hostname := localHostname()
 	if hostname == "" || strings.ContainsAny(hostname, "/\\\x00\r\n") {
 		return ftpOptions{}, fmt.Errorf("cannot determine this client's hostname")
@@ -186,7 +193,8 @@ func selectApprovedReverseMount(r *requestRecord) (ftpOptions, error) {
 	if err != nil {
 		return ftpOptions{}, err
 	}
-	return ftpOptions{Host: r.Connection.Host, Remote: "/", Mountpoint: "~/mnt/" + hostname, LocalSource: home,
+	return ftpOptions{Host: r.Connection.Host, SSH: r.Connection.SSH, SSHDirectory: r.Connection.Directory,
+		Remote: "/", Mountpoint: "~/mnt/" + hostname, LocalSource: home,
 		Name: importResourceName("reverse:" + r.Connection.Host), ExcludeMountTree: true,
 		IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds()}, nil
 }
