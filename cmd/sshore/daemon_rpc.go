@@ -113,7 +113,10 @@ func daemonControlServer(record daemonRecord, activity *daemonActivity, peers *p
 			return daemonSnapshot{}, err
 		}
 		return snapshot, nil
-	}, func() { go stop() })
+	}, func() {
+		// ARPC Call.Write can return before the client has read the reply.
+		time.AfterFunc(100*time.Millisecond, stop)
+	})
 	return server
 }
 
