@@ -203,11 +203,14 @@ Match final all
 		select {
 		case err := <-processDone:
 			finished = true
-			if err == nil {
-				t.Fatal("daemon exited successfully before signal shutdown")
+			if err != nil {
+				t.Fatalf("daemon shutdown after locator check: %v", err)
 			}
 		case <-ctx.Done():
 			t.Fatalf("daemon shutdown after locator check: %v", ctx.Err())
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("daemon left its locator after shutdown: %v", err)
 		}
 	})
 	type resourceRef struct {
