@@ -46,6 +46,21 @@ type Options struct {
 	Secret func(context.Context, string) ([]byte, error)
 }
 
+// ResolveDestination applies SSH configuration without opening a connection.
+func ResolveDestination(ctx context.Context, options Options) (Destination, error) {
+	resolved, err := resolveNativeConfig(ctx, options)
+	if err != nil {
+		return Destination{}, err
+	}
+	first := func(key string) string {
+		if values := resolved.Values[key]; len(values) != 0 {
+			return values[0]
+		}
+		return ""
+	}
+	return Destination{User: first("user"), Host: first("hostname"), Port: first("port")}, nil
+}
+
 type connectionConfig struct {
 	options Options
 	sshconfig.Result

@@ -1,292 +1,167 @@
 package main
 
 import (
-	"cmp"
+	"bufio"
+	"context"
 	"fmt"
-	"io"
-	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
-	"sort"
 	"strings"
-	"time"
 
-	"github.com/charmbracelet/x/ansi"
+	sshio "github.com/jay-waves/sshore/internal/ssh"
+	"github.com/jay-waves/sshore/internal/sshconfig"
 	"github.com/jay-waves/sshore/internal/termui"
+	"github.com/jay-waves/sshore/internal/wsl"
 	"golang.org/x/term"
 )
 
+type destinationRow struct {
+	name, target, source string
+}
+
 func runList(_ cliArguments) (int, error) {
-	inv, err := collectInventory()
-	writeList(os.Stdout, inv, shellIDFromEnvironment(), termui.ColorEnabled(os.Stdout))
-	if err != nil {
-		return 1, err
+	rows := make(map[string]destinationRow)
+	add := func(name, source string) {
+		if name == "" {
+			return
+		}
+		key := strings.ToLower(name)
+		if row, ok := rows[key]; ok {
+			if !strings.Contains(row.source, source) {
+				row.source += ", " + source
+				rows[key] = row
+			}
+			return
+		}
+		rows[key] = destinationRow{name: name, source: source}
 	}
+
+	if runtime.GOOS == "windows" {
+		distros, err := wsl.Distributions()
+		if err != nil {
+			return 1, fmt.Errorf("list WSL distributions: %w", err)
+		}
+		for _, distro := range distros {
+			add(distro, "WSL")
+		}
+	}
+
+	home, _ := os.UserHomeDir()
+	userConfig := filepath.Join(home, ".ssh", "config")
+	files := []string{userConfig}
+	if runtime.GOOS == "windows" {
+		files = append(files, filepath.Join(os.Getenv("ProgramData"), "ssh", "ssh_config"))
+	} else {
+		files = append(files, "/etc/ssh/ssh_config")
+	}
+	for _, file := range files {
+		if err := collectSSHConfigHosts(file, make(map[string]bool), add); err != nil {
+			return 1, fmt.Errorf("read SSH config hosts: %w", err)
+		}
+	}
+
+	history, err := accountHistoryRows(connectionBucket, validateShellHistoryConnection)
+	if err != nil {
+		return 1, fmt.Errorf("read connection history: %w", err)
+	}
+	for _, connection := range history {
+		add(connection.Host, "history")
+	}
+	recent := make(map[string]recentConnection, len(history))
+	for _, connection := range history {
+		recent[strings.ToLower(connection.Host)] = connection
+	}
+
+	ordered := make([]destinationRow, 0, len(rows))
+	for _, row := range rows {
+		options := sshio.Options{Host: row.name}
+		if connection, ok := recent[strings.ToLower(row.name)]; ok {
+			options.Args, options.Directory = connection.SSH, connection.Directory
+		}
+		if strings.Contains(row.source, "WSL") {
+			row.target = "WSL distribution"
+		} else if target, err := sshio.ResolveDestination(context.Background(), options); err == nil && target.Host != "" {
+			row.target = target.User + "@" + sshio.FormatEndpoint(target.Host, target.Port)
+		}
+		ordered = append(ordered, row)
+	}
+	slices.SortFunc(ordered, func(a, b destinationRow) int {
+		priority := func(row destinationRow) int {
+			if strings.Contains(row.source, "SSH config") || strings.Contains(row.source, "WSL") {
+				return 0
+			}
+			return 1
+		}
+		if x, y := priority(a), priority(b); x != y {
+			return x - y
+		}
+		return strings.Compare(strings.ToLower(a.name), strings.ToLower(b.name))
+	})
+	if len(ordered) == 0 {
+		fmt.Fprintln(os.Stdout, "No WSL distributions, SSH config hosts or connection history.")
+		return 0, nil
+	}
+	table := [][]termui.TableCell{{{Text: "DESTINATION"}, {Text: "TARGET"}, {Text: "SOURCE"}}}
+	for _, row := range ordered {
+		table = append(table, []termui.TableCell{{Text: row.name}, {Text: row.target}, {Text: row.source}})
+	}
+	width := 0
+	if term.IsTerminal(int(os.Stdout.Fd())) {
+		width, _, _ = term.GetSize(int(os.Stdout.Fd()))
+	}
+	termui.WriteTable(os.Stdout, table, width, -1, termui.ColorEnabled(os.Stdout))
 	return 0, nil
 }
 
-type taskTableRow struct {
-	uid, alias, kind, owner, state, parent, detail string
-	current                                        bool
-}
-
-func writeList(out io.Writer, inv inventory, current TaskID, color bool) {
-	screenWidth := 0
-	if f, ok := out.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
-		screenWidth, _, _ = term.GetSize(int(f.Fd()))
+func collectSSHConfigHosts(file string, visited map[string]bool, add func(string, string)) error {
+	absolute, err := filepath.Abs(file)
+	if err != nil || visited[absolute] {
+		return err
 	}
-	writeListWidth(out, inv, current, color, screenWidth)
-}
-
-func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, screenWidth int) {
-	rows := []taskTableRow{}
-	hostInfos := map[string]hostInfo{}
-	home, _ := os.UserHomeDir()
-	now := time.Now()
-	for _, s := range inv.Shells {
-		host := cmp.Or(s.Host, localInventoryHost)
-		if s.HostInfo != (hostInfo{}) && !taskHiddenFromInventory(s.State) {
-			if previous, ok := hostInfos[host]; ok && previous != s.HostInfo {
-				// Different targets behind the same SSH name share only the name.
-				hostInfos[host] = hostInfo{}
-			} else {
-				hostInfos[host] = s.HostInfo
+	visited[absolute] = true
+	f, err := os.Open(absolute)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		option, err := sshconfig.ParseOption(scanner.Text())
+		if err != nil {
+			return fmt.Errorf("%s: %w", absolute, err)
+		}
+		switch option.Key {
+		case "host":
+			for _, name := range option.Values {
+				if name != "all" && !strings.HasPrefix(name, "!") && !strings.ContainsAny(name, "*?") {
+					add(name, "SSH config")
+				}
+			}
+		case "include":
+			for _, pattern := range option.Values {
+				if strings.HasPrefix(pattern, "~/") {
+					home, _ := os.UserHomeDir()
+					pattern = filepath.Join(home, pattern[2:])
+				}
+				if !filepath.IsAbs(pattern) {
+					pattern = filepath.Join(filepath.Dir(absolute), pattern)
+				}
+				matches, err := filepath.Glob(pattern)
+				if err != nil {
+					return err
+				}
+				for _, match := range matches {
+					if err := collectSSHConfigHosts(match, visited, add); err != nil {
+						return err
+					}
+				}
 			}
 		}
-		selected := !s.Observed && current != 0 && s.Instance == current && s.State == taskActive
-		directory := s.Directory
-		if host == localInventoryHost && !s.Hosted {
-			directory = displayHomePath(home, directory)
-		}
-		detail := joinTaskDetails(cmp.Or(s.ProgramLine, s.Shell), directory)
-		if s.Observed && !s.SeenAt.IsZero() {
-			detail = joinTaskDetails(detail, "seen "+observationAge(s.SeenAt, now))
-		}
-		detail = shellListDetail(detail, s.SourceHost)
-		detail = pinDetail(detail, s.Pinned, s.PinUntil)
-		rows = append(rows, taskTableRow{s.Instance.String(), s.Name, terminalTaskKind(s.Program), host, s.State, s.Owner.String(), detail, selected})
 	}
-	for _, r := range inv.Resources {
-		detail := resourceListDetail(r, home)
-		if r.Kind == "tunnel" {
-			detail = joinTaskDetails(r.Host, detail)
-		}
-		host := localInventoryHost
-		if r.Peer {
-			host = originHostKey
-			detail = readOnlyDetail(r.Detail)
-		}
-		rows = append(rows, taskTableRow{r.UID.String(), r.Name, r.Kind, host, taskActive, "", detail, false})
-	}
-	rows = slices.DeleteFunc(rows, func(row taskTableRow) bool {
-		return taskHiddenFromInventory(row.state)
-	})
-	sort.SliceStable(rows, func(i, j int) bool {
-		if order := compareInventoryHosts(rows[i].owner, rows[j].owner); order != 0 {
-			return order < 0
-		}
-		if rows[i].uid == "" {
-			return false
-		}
-		if rows[j].uid == "" {
-			return true
-		}
-		return rows[i].uid < rows[j].uid
-	})
-	if len(rows) == 0 {
-		if len(inv.Errors) > 0 {
-			return
-		}
-		fmt.Fprintln(out, "No tasks. Create a local shell with ssho shell.")
-		return
-	}
-	for start := 0; start < len(rows); {
-		end := start + 1
-		for end < len(rows) && rows[end].owner == rows[start].owner {
-			end++
-		}
-		if start > 0 {
-			fmt.Fprintln(out)
-		}
-		host := rows[start].owner
-		if host == "" {
-			host = "unknown"
-		}
-		info := hostInfos[host]
-		if host == localInventoryHost && inv.LocalHost != nil {
-			info = *inv.LocalHost
-		}
-		fmt.Fprintln(out, inventoryHostTitle(host, info, color))
-		table := [][]termui.TableCell{{{Text: "ID"}, {Text: "TYPE"}, {Text: "STATE"}, {Text: "PARENT"}, {Text: "DETAIL"}}}
-		currentRow := -1
-		for _, r := range rows[start:end] {
-			parent := cmp.Or(r.parent, "-")
-			cells := []termui.TableCell{
-				{Text: taskTableID(r, screenWidth)}, {Text: r.kind}, taskStateCell(r.state),
-				{Text: parent}, {Text: compactTaskDetail(r.detail, -1)},
-			}
-			if r.current {
-				currentRow = len(table)
-			}
-			table = append(table, cells)
-		}
-		termui.WriteTable(out, table, screenWidth, currentRow, color)
-		start = end
-	}
-	fmt.Fprintln(out)
-	fmt.Fprintln(out, termui.Render(color, termui.Muted, "R running  ·  T detached  ·  ? unknown"))
-}
-
-func joinTaskDetails(first, second string) string {
-	if first == "" || second == "" {
-		return first + second
-	}
-	return first + " · " + second
-}
-
-func shellListDetail(detail, source string) string {
-	if source == "" {
-		return detail
-	}
-	return joinTaskDetails(detail, "from "+source)
-}
-
-func readOnlyDetail(detail string) string {
-	if detail == "" {
-		return "read-only"
-	}
-	return "read-only · " + detail
-}
-
-func resourceListDetail(r resourceView, home string) string {
-	detail := r.Detail
-	if r.Mountpoint != "" {
-		if endpoint, ok := strings.CutSuffix(detail, r.Mountpoint); ok {
-			detail = endpoint + displayHomePath(home, r.Mountpoint)
-		}
-	}
-	if r.ReadOnly {
-		detail = readOnlyDetail(detail)
-	}
-	return detail
-}
-
-func displayHomePath(home, path string) string {
-	if !filepath.IsAbs(home) || !filepath.IsAbs(path) {
-		return path
-	}
-	relative, err := filepath.Rel(home, path)
-	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return path
-	}
-	if relative == "." {
-		return "~"
-	}
-	return "~/" + filepath.ToSlash(relative)
-}
-
-func observationAge(seen, now time.Time) string {
-	const day = 24 * time.Hour
-	age := now.Sub(seen)
-	var unit time.Duration
-	var name string
-	switch {
-	case age >= day:
-		unit, name = day, "day"
-	case age >= time.Hour:
-		unit, name = time.Hour, "hour"
-	case age >= time.Minute:
-		unit, name = time.Minute, "minute"
-	default:
-		return "just now"
-	}
-	count := age / unit
-	if count != 1 {
-		name += "s"
-	}
-	return fmt.Sprintf("%d %s ago", count, name)
-}
-
-func compactTaskDetail(detail string, limit int) string {
-	detail = cleanText(strings.Join(strings.Fields(detail), " "))
-	if detail == "" {
-		return "-"
-	}
-	if limit < 0 {
-		return detail
-	}
-	return ansi.Truncate(detail, limit, "…")
-}
-
-func taskTableID(row taskTableRow, screenWidth int) string {
-	code := row.uid
-	alias := row.alias
-	if screenWidth > 0 && alias != "" && alias != code {
-		limit := min(32, max(0, screenWidth/4-9))
-		if limit == 0 {
-			alias = ""
-		} else {
-			alias = compactTaskDetail(alias, limit)
-		}
-	}
-	return taskDisplayID(code, alias, row.current)
-}
-
-func taskStateCell(state string) termui.TableCell {
-	cell := termui.TableCell{Text: taskStateCode(state)}
-	switch cell.Text {
-	case "R":
-		cell.Color = termui.Success
-	case "?":
-		cell.Color = termui.Warning
-	}
-	return cell
-}
-
-func inventoryHostTitle(route string, info hostInfo, color bool) string {
-	title := "HOST"
-	if route != localInventoryHost {
-		title += "  " + hostDisplayLabel(route)
-	}
-	if info.Address != "" {
-		address := info.Address
-		if info.Port != "" && info.Port != "22" {
-			address = net.JoinHostPort(address, info.Port)
-		} else if strings.Contains(address, ":") {
-			address = "[" + address + "]"
-		}
-		if info.User != "" {
-			address = info.User + "@" + address
-		}
-		if address != route {
-			title += "  " + cleanText(address)
-		}
-	}
-	var details []string
-	for _, value := range []string{info.OS, info.Arch, info.Hostname} {
-		if value = cleanText(value); value != "" {
-			details = append(details, value)
-		}
-	}
-	title = termui.Render(color, termui.Accent, title)
-	if len(details) > 0 {
-		title += " " + termui.Render(color, termui.Muted, "("+strings.Join(details, ", ")+")")
-	}
-	return title
-}
-
-func pinDetail(detail string, pinned bool, deadline time.Time) string {
-	if !pinned {
-		return detail
-	}
-	pin := "pinned"
-	if !deadline.IsZero() {
-		if deadline.After(time.Now()) {
-			pin += " until " + deadline.Local().Format(time.RFC3339)
-		} else {
-			pin = "pin expired"
-		}
-	}
-	return strings.TrimSpace(strings.Join([]string{pin, detail}, " "))
+	return scanner.Err()
 }

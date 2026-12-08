@@ -14,11 +14,13 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 var (
@@ -90,6 +92,33 @@ func IsRegistered(name string) (bool, error) {
 	registered, _, _ := isRegistered.Call(uintptr(unsafe.Pointer(name16)))
 	runtime.KeepAlive(name16)
 	return registered != 0, nil
+}
+
+// Distributions returns the registered names from the per-user WSL registry.
+func Distributions() ([]string, error) {
+	key, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Lxss`, registry.READ)
+	if err != nil {
+		return nil, err
+	}
+	defer key.Close()
+	ids, err := key.ReadSubKeyNames(-1)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, id := range ids {
+		distro, err := registry.OpenKey(key, id, registry.READ)
+		if err != nil {
+			continue
+		}
+		name, _, nameErr := distro.GetStringValue("DistributionName")
+		_ = distro.Close()
+		if nameErr == nil && name != "" {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names, nil
 }
 
 // Launch starts command in a registered distribution using the provided Windows handles.

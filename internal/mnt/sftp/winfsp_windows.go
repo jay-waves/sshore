@@ -11,6 +11,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf16"
 
 	"github.com/jay-waves/sshore/internal/mnt"
 	"github.com/winfsp/go-winfsp"
@@ -377,6 +378,18 @@ func (a *ftpWindowsAttributes) GetVolumeInfo(ref *winfsp.FileSystemRef, info *wi
 	}
 	info.TotalSize = s.Blocks * s.FragmentSize
 	info.FreeSize = s.BlocksAvail * s.FragmentSize
+	if a.backend.volumeLabel != "" {
+		label := utf16.Encode([]rune(a.backend.volumeLabel))
+		if len(label) > len(info.VolumeLabel) {
+			label = label[:len(info.VolumeLabel)]
+			if label[len(label)-1] >= 0xD800 && label[len(label)-1] <= 0xDBFF {
+				label = label[:len(label)-1]
+			}
+		}
+		clear(info.VolumeLabel[:])
+		copy(info.VolumeLabel[:], label)
+		info.VolumeLabelLength = uint16(len(label) * 2)
+	}
 	return nil
 }
 

@@ -3,7 +3,8 @@
 ## Import paths and startup
 
 - `ssho mount HOST[:REMOTE-PATH]` mirrors a remote directory below `~/n/<hostname>`
-  on Unix. Windows assigns one free drive letter per mounted hostname.
+  on Unix. Windows assigns one free drive letter per mounted hostname and uses
+  the SSH-reported hostname as the volume label.
 - The namespace uses the SSH-reported hostname, not the SSH config alias. For example,
   remote `/srv/app` appears at `~/n/<hostname>/srv/app`; Windows `C:/ProgramData`
   appears at `~/n/<hostname>/c/ProgramData`. A Windows client mounting the

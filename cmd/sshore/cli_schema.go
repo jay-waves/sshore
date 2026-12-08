@@ -683,7 +683,7 @@ Ctrl+B d detaches with no limit. Use ssho attach to resume.
 			examples: "Detach and keep the shell for two hours\n  ssho detach 2h\n",
 		},
 		"pslist": {
-			run: runList, group: groupTask, summary: "Show task details", aliases: []string{"ps"},
+			run: runPSList, group: groupTask, summary: "Show task details", aliases: []string{"ps"},
 			help: `Usage: ssho pslist
 
 List shell, mount and tunnel IDs. PARENT is the parent shell's ID.
@@ -691,6 +691,14 @@ A * after an ID marks the current shell.
 
 ` + inventoryStateHelp,
 			examples: "Find a task ID for attach or kill\n  ssho pslist\n",
+		},
+		"list": {
+			run: runList, group: groupSSH, summary: "List known destinations", aliases: []string{"ls"},
+			help: `Usage: ssho list
+
+List WSL distributions, SSH config host aliases and hosts from SSHore connection history.
+`,
+			examples: "List destinations available to ssho\n  ssho ls\n",
 		},
 		"pstree": {
 			run: runPstree, group: groupTask, summary: "Show shell relationships",

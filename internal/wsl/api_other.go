@@ -18,6 +18,7 @@ type Configuration struct {
 func GetConfiguration(string) (Configuration, error) {
 	return Configuration{}, errors.New("WSL is only available on Windows")
 }
+func Distributions() ([]string, error) { return nil, errors.New("WSL is only available on Windows") }
 
 func IsRegistered(string) (bool, error) { return false, errors.New("WSL is only available on Windows") }
 func LaunchInteractive(string, string, bool) (uint32, error) {

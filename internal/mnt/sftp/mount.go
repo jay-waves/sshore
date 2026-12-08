@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -118,10 +119,20 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 		}
 		if resolved != "" {
 			name = resolved
+			backend.volumeLabel = resolved
 		}
 	}
 	if automaticMountpoint {
-		point, release, err := mnt.DefaultMountpoint(name, session.root, session.windowsPaths, ValidateMountpoint)
+		root := session.root
+		if session.windowsPaths && (root == "~" || strings.HasPrefix(root, "~/")) {
+			root, err = mnt.ExpandRemoteHome(root, session.home)
+			if err != nil {
+				return fmt.Errorf("resolve Windows remote home for mount path: %w", err)
+			}
+			session.root = root
+			session.backend.root = root
+		}
+		point, release, err := mnt.DefaultMountpoint(name, root, session.windowsPaths, ValidateMountpoint)
 		if err != nil {
 			return err
 		}
@@ -132,7 +143,7 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 	if o.LiveOn {
 		live = &liveMount{worker: worker, config: o, session: session, sessionContext: ctx, root: session.root, windowsPaths: session.windowsPaths}
 		defer live.close()
-		backend = &backendFS{root: session.root, windowsPaths: session.windowsPaths, readOnly: o.ReadOnly, live: live}
+		backend = &backendFS{root: session.root, volumeLabel: name, windowsPaths: session.windowsPaths, readOnly: o.ReadOnly, live: live}
 	}
 	disconnect := func(reason error) {
 		cancel(reason)

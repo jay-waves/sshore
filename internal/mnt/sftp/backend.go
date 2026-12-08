@@ -32,6 +32,7 @@ type backendFS struct {
 	live          *liveMount
 	client        *sftp.Client
 	root          string
+	volumeLabel   string
 	windowsPaths  bool
 	readOnly      bool
 	cache         ftpMetadataCache
