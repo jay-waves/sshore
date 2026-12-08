@@ -124,6 +124,71 @@ Match final all
 		}
 		return out
 	}
+	t.Run("daemon replaces an HTTP-era locator before publishing endpoints", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		home := t.TempDir()
+		t.Setenv("SSHO_HOME", home)
+		daemonDir := filepath.Join(home, "daemon")
+		if err := os.MkdirAll(daemonDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(daemonDir, "daemon.json")
+		legacy := map[string]any{
+			"UID": "legacy-http-daemon", "ManagerPID": 9876, "Directory": home,
+			"Address": "127.0.0.1:12345", "Token": strings.Repeat("a", 64), "Version": "0.0.1",
+		}
+		data, err := json.Marshal(legacy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(ctx, binary, "daemon")
+		terminal, err := pty.Start(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer terminal.Close()
+		defer func() {
+			if cmd.ProcessState == nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+			}
+		}()
+		deadline := time.Now().Add(5 * time.Second)
+		var current struct {
+			UID, Address, ControlAddress, DataAddress string
+			Token, Version                            string
+		}
+		for time.Now().Before(deadline) {
+			data, readErr := os.ReadFile(path)
+			if readErr == nil && json.Unmarshal(data, &current) == nil && current.ControlAddress != "" {
+				break
+			}
+			if cmd.ProcessState != nil {
+				t.Fatalf("daemon exited before publishing endpoints: %v", cmd.ProcessState)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		validEndpoint := func(address string) bool {
+			host, port, err := net.SplitHostPort(address)
+			n, parseErr := strconv.Atoi(port)
+			return err == nil && parseErr == nil && host == "127.0.0.1" && n > 0 && n <= 65535
+		}
+		if current.UID == "" || current.UID == legacy["UID"] || current.Address != "" ||
+			!validEndpoint(current.ControlAddress) || !validEndpoint(current.DataAddress) ||
+			len(current.Token) != 64 || current.Version == "" {
+			t.Fatalf("daemon did not replace legacy locator with current endpoints: %+v", current)
+		}
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("daemon shutdown after locator check: %v", err)
+		}
+	})
 	type resourceRef struct {
 		ID, Identity string
 		ShortID      string
