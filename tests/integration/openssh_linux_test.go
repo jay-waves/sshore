@@ -173,7 +173,8 @@ Match final all
 			select {
 			case err := <-processDone:
 				finished = true
-				t.Fatalf("daemon exited before publishing endpoints: %v", err)
+				output, _ := io.ReadAll(terminal)
+				t.Fatalf("daemon exited before publishing endpoints: %v\n%s", err, output)
 			default:
 			}
 			time.Sleep(20 * time.Millisecond)
