@@ -28,6 +28,11 @@ Fedora with the supported kernel versions.
 Evaluate narrower Linux eBPF authorization than a root account daemon, including
 `CAP_BPF`/`CAP_NET_ADMIN` and delegated BPF tokens for the user cgroup.
 
+## Local VM Native Fast Path
+
+- Evaluate VirtioFS for `mnt` across WSL, QEMU and Docker.
+- Evaluate native tunnel transports: `AF_VSOCK` and `AF_HYPERV` (vsock).
+
 ## Platform gaps
 
 - Add a native macOS installer. It should handle the Network Extension if adopted.
