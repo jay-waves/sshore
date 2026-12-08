@@ -105,35 +105,7 @@ func (tasks *daemonTasks) runTunnelTask(ctx context.Context, config resourceConf
 	if runtime.GOOS == "windows" {
 		return tasks.runElevatedTunnelWorker(ctx, config, enc, client, log, request, task)
 	}
-	n := *config.Tunnel
-	if err := n.validate(); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	dec := jsontext.NewDecoder(io.LimitReader(client, daemonBodyLimit))
-	commit := awaitResourceCommit(dec, cancel)
-	service := &resourceService{record: config.record(), accountID: config.AccountID, auth: config.Auth, directory: request.Directory, log: log}
-	connection, device, err := openTunnelDevice(ctx, &tasks.network, n, service, request.Env)
-	if err != nil {
-		return err
-	}
-	defer connection.process.CloseAndWait()
-	defer connection.mux.Close()
-	defer device.Close()
-	go func() {
-		_, _ = io.Copy(io.Discard, connection.control)
-		cancel()
-	}()
-	service.record.HostIP = device.Addr().String()
-	if err := tasks.handoffResource(ctx, client, enc, task, service.record, nil, commit, func(resourceStopMode) (bool, error) {
-		cancel()
-		return false, nil
-	}); err != nil {
-		return err
-	}
-	<-device.Done()
-	return nil
+	return fmt.Errorf("tunnel is supported on Linux and Windows")
 }
 
 func (tasks *daemonTasks) runLinuxTunnelWorker(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, request localDaemonRequest, task *daemonResourceTask) error {

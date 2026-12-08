@@ -15,7 +15,6 @@ import (
 	logutil "github.com/jay-waves/sshore/internal/log"
 	"github.com/jay-waves/sshore/internal/mnt"
 	"github.com/jay-waves/sshore/internal/tmux"
-	"github.com/jay-waves/sshore/internal/tun"
 )
 
 // The account daemon reviews shells and resources together for shutdown.
@@ -27,7 +26,6 @@ type daemonTask interface {
 var errDaemonDraining = errors.New("daemon is shutting down")
 
 type daemonTasks struct {
-	network     tun.Network
 	tunWorkerMu sync.Mutex
 	tunWorker   *elevatedTunWorker
 	log         *slog.Logger
@@ -41,7 +39,6 @@ type daemonTasks struct {
 }
 
 func (s *daemonTasks) closeNetwork() {
-	s.network.Close()
 	_ = closeLinuxNetworkWorker()
 	s.tunWorkerMu.Lock()
 	worker := s.tunWorker

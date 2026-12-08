@@ -16,9 +16,9 @@ Update this file in place; it records the current design, not a protocol contrac
 | Attachment | `Attachment` owns terminal/control stream lifetimes, byte offsets and input lease; input lease owns its forest claim. `shellTask` owns message loop, approval metadata and dispatch. | Removed tmux message parsing, approval fields, heartbeat policy, detach handshakes and application callbacks. One cmd protocol reader/writer is used on both sides of the shell connection. |
 | Retention | Session owns pin deadline/timer, scope loss, owner claim, and parent exit; snapshots expose retained children. | Former retention file merged into `lifecycle.go`; only collapse states with transition coverage. |
 | Inventory | Registry is live truth; history stores observations/routes; `resourceView` separates UID, kind, optional name. | UID selects/stops; explicit name labels. CLI merges history without making it live state. |
-| Resource | `runDaemonResource` registers UID, starts worker, commits readiness, then owns stop/cleanup. | `Resource != nil` selects resource launch; removed the duplicate string `Kind` and unread top-level `Auth`. One typed stop callback handles kill or suspend; batch replies keep each result together. |
+| Resource | `runDaemonResource` registers UID, starts worker, commits readiness, then owns stop/cleanup. | `Resource != nil` selects resource launch; removed the duplicate string `Kind`. `Auth` is passed to workers as their SSH auth broker. One typed stop callback handles kill or suspend; batch replies keep each result together. |
 | Peer lease | Owner `(account ID, UID)` projects into one registry task; mount/network/reverse route create leases; stop fans out. | Registry lock owns identity and lease list; last lease removes projection. No synthetic owner or latest-connection state. |
-| Tunnel | Account task owns logical tunnel; Linux/Windows helper owns OS routes; SSH agent or reverse stream carries traffic. | Stop follows task → worker → OS cleanup. `tunnel.go` and `tunnel_rev.go` share the same task lifecycle. |
+| Tunnel | Account task owns logical tunnel; Linux/Windows worker owns OS routes; SSH agent or reverse stream carries traffic. | Stop follows task → worker → OS cleanup. Removed the unused daemon-owned `tun.Network` and direct tunnel fallback; direct devices start only in platform workers. |
 | Resource route | `ResourceRoute` carries authenticated shell-parent hops; `Instance` selects the shell endpoint; `Peer` identifies the resource owner projected there. | These are distinct identities. Relays trim only the consumed hop and preserve `Peer`; endpoint lease provides stop fan-out. |
 | Selection | `taskQuery` reads live tasks; saved observations supplement them; ID wins over explicit alias. | Two-pass candidate building keeps history read-only. Kill batches carry one selection record per target instead of parallel ID/name/options slices. |
 | Client transition | Pending reply → input barrier → detach request → confirmed detach; only confirmation dispatches switch/approval. | `inputClosed` and `sent` encode separate writer and deadline facts; no safe collapse found. |
@@ -38,10 +38,12 @@ Update this file in place; it records the current design, not a protocol contrac
 1. ✓ Peer lease identity, fan-out stop and last-lease cleanup; local and Fedora checks pass.
 2. ✓ Tmux claim/lifecycle simplification and merges; input lease owns tree claim; Session owns typed TaskID without a `shellTask` copy.
 3. ✓ Selection projection and display-file merge; TaskID remains metadata, route key remains opaque.
-4. ✓ Moved the shell schema and dispatch into `cmd/sshore`; tmux no longer parses shell messages. Removed the unread `setup_ready` action and duplicate frame-size constant. Message fields all have an observed producer/consumer; low-count offset, liveness and shutdown fields preserve distinct outcomes. Continue the cross-end owner/stop audit.
+4. ✓ Moved the shell schema and dispatch into `cmd/sshore`; tmux no longer parses shell messages. `setup_ready` has no action field; removed the duplicate frame-size constant. Message fields all have an observed producer/consumer; low-count offset, liveness and shutdown fields preserve distinct outcomes. Continue the cross-end owner/stop audit.
 5. ✓ Pipe and PTY launches share one process description; standard SSH exec/PTY selection stays distinct from retention. Pipe commands use SSH channel EOF and have no daemon task; generated shell-name aliases are removed. Ordinary commands follow SSH session cleanup; disconnect does not guarantee process exit.
 
-Local `go run ./scripts go test ./...`, `go run ./scripts go vet ./...`, and `git diff --check`
-pass after the shared shell protocol move, typed Session TaskID, and unified resource stop callback. Fedora `TestOpenSSH` passed on the earlier integrated refactor;
-the current rerun timed out connecting to Fedora. `TestTmuxSession` needs `SSHO_TEST_CGROUP`.
-Race testing is unavailable on this Windows setup (`CGO_ENABLED=0`).
+On `268c284`, `go run ./scripts go test ./...`, vet, and diff checks passed; CI run
+[47985866152](https://github.com/jay-waves/sshore/actions/runs/47985866152) passed package builds,
+Linux Alpine OpenSSH/FUSE integration, and Windows OpenSSH integration. After this ablation, native and
+Linux amd64 command builds, vet, and diff checks pass. Fedora `TestOpenSSH` passed on the earlier
+integrated refactor; the latest rerun timed out connecting to Fedora. `TestTmuxSession` needs
+`SSHO_TEST_CGROUP`. Race testing is unavailable on this Windows setup (`CGO_ENABLED=0`).
