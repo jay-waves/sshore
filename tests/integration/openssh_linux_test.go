@@ -1030,7 +1030,7 @@ exit 23`
 		}
 		out := local(t, ctx, "kill", names[0], names[1])
 		for _, name := range names[:2] {
-			if !strings.Contains(string(out), "Ended "+name) {
+			if !strings.Contains(string(out), "Ended shell "+name) {
 				t.Fatalf("missing result for %s:\n%s", name, out)
 			}
 		}

@@ -78,7 +78,7 @@ func testWindowsOriginApproval(t *testing.T, host string, command func(...string
 	var mounts []string
 	for _, line := range strings.Split(listing, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) >= 3 && fields[2] == "mount" {
+		if len(fields) >= 2 && fields[1] == "mount" {
 			mounts = append(mounts, fields[0])
 		}
 	}
