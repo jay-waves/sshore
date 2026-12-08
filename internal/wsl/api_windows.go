@@ -50,7 +50,7 @@ func GetConfiguration(name string) (Configuration, error) {
 	if err := getConfiguration.Find(); err != nil {
 		return config, fmt.Errorf("load WSL API: %w", err)
 	}
-	var environmentArray uintptr
+	var environmentArray **byte
 	var environmentCount uint32
 	hresult, _, _ := getConfiguration.Call(
 		uintptr(unsafe.Pointer(name16)),
@@ -64,10 +64,10 @@ func GetConfiguration(name string) (Configuration, error) {
 	if failedHRESULT(hresult) {
 		return Configuration{}, hresultError("WslGetDistributionConfiguration", hresult)
 	}
-	if environmentArray != 0 {
-		defer coTaskMemFree.Call(environmentArray)
+	if environmentArray != nil {
+		defer coTaskMemFree.Call(uintptr(unsafe.Pointer(environmentArray)))
 		if environmentCount > 0 {
-			pointers := unsafe.Slice((**byte)(unsafe.Pointer(environmentArray)), int(environmentCount))
+			pointers := unsafe.Slice(environmentArray, int(environmentCount))
 			config.DefaultEnvironmentVariables = make([]string, 0, environmentCount)
 			for _, pointer := range pointers {
 				if pointer != nil {

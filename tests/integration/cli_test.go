@@ -63,7 +63,7 @@ func TestCLI(t *testing.T) {
 	}
 	for _, tc := range []scenario{
 		{"mounted directory help needs no live mount", []string{"sh", "./not-mounted:", "--help"}, 0, ""},
-		{"ls is no longer a command", []string{"ls"}, 2, "unknown command: ls"},
+		{"ls lists known destinations", []string{"ls"}, 0, "DESTINATION"},
 		{"unknown command fails before reading state", []string{"unknown-command"}, 2, "unknown command: unknown-command"},
 		{"help past SSH delimiter is an SSH argument", []string{"shell", "work", "--ssh", "--help"}, 2, "unsupported SSH option after --ssh"},
 		{"duplicate SSH port", []string{"a", "work", "-p", "2222", "--ssh", "-o", "Port=22"}, 2, "-p cannot be combined"},
