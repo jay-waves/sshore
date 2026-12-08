@@ -90,17 +90,6 @@ func negotiateResourceEndpoint(ctx context.Context, c net.Conn, request message)
 	return c, nil
 }
 
-func openRemoteTaskEndpoint(ctx context.Context, endpoint daemonEndpoint, uid string, dial func(context.Context, string) (net.Conn, error)) (net.Conn, error) {
-	if !validDaemonDataAddress(endpoint.DataAddress) {
-		return nil, fmt.Errorf("invalid daemon data endpoint")
-	}
-	channel, err := dial(ctx, endpoint.DataAddress)
-	if err != nil {
-		return nil, err
-	}
-	return openDaemonData(ctx, channel, endpoint, dataTask, uid)
-}
-
 // Either direction ending closes the entire task or resource route.
 func relayRoute(a, b io.ReadWriteCloser) {
 	copied := make(chan struct{}, 2)

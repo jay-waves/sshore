@@ -290,9 +290,6 @@ func runDaemon() (result error) {
 }
 
 func serveDaemon(data, control net.Listener, record daemonRecord, activity *daemonActivity, signals <-chan os.Signal) error {
-	peerCtx, closePeers := context.WithCancel(context.Background())
-	defer closePeers()
-	peers := peerControls{ctx: peerCtx, routes: make(map[[32]byte]*peerControl)}
 	// The mutex protects bookkeeping only, never terminal I/O or worker startup.
 	var mu sync.Mutex
 	last := time.Now()
@@ -310,7 +307,6 @@ func serveDaemon(data, control net.Listener, record daemonRecord, activity *daem
 		connections := streams
 		streams = nil
 		mu.Unlock()
-		closePeers()
 		close(stopped)
 		data.Close()
 		control.Close()
@@ -319,7 +315,7 @@ func serveDaemon(data, control net.Listener, record daemonRecord, activity *daem
 		}
 		return true
 	}
-	rpc := daemonControlServer(record, activity, &peers, func() { stop(false) })
+	rpc := daemonControlServer(record, activity, func() { stop(false) })
 	controlDone := make(chan error, 1)
 	go func() {
 		controlDone <- rpc.Serve(control)
@@ -344,7 +340,7 @@ func serveDaemon(data, control net.Listener, record daemonRecord, activity *daem
 				stop(false)
 				return
 			case <-tick.C:
-				if !peers.sweep() && stop(true) {
+				if stop(true) {
 					return
 				}
 			}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -65,13 +64,15 @@ func registerDaemonRPCThen[Request, Reply any](server *arpc.Server, record daemo
 	})
 }
 
-func daemonControlServer(record daemonRecord, activity *daemonActivity, peers *peerControls, stop func()) *arpc.Server {
+func daemonControlServer(record daemonRecord, activity *daemonActivity, stop func()) *arpc.Server {
 	server := arpc.NewServer()
 	server.MaxLoad = 64
 	server.Handler.SetMaxBodyLen(daemonBodyLimit)
-	registerPeerControls(server, record, activity, peers)
 	registerDaemonRPC(server, record, "Task.Inventory", func(_ context.Context, prefix string) (inventory, error) {
 		return activity.liveInventory(prefix), nil
+	})
+	registerDaemonRPC(server, record, "Resource.ForHost", func(_ context.Context, host string) ([]resourceView, error) {
+		return activity.tasks.resourcesForHost(host), nil
 	})
 	registerDaemonRPC(server, record, "Task.Stop", func(_ context.Context, ids []TaskID) (resourceReply, error) {
 		return activity.tasks.stopTaskBatch(ids), nil
@@ -126,7 +127,7 @@ func callDaemon[Request, Reply any](ctx context.Context, endpoint daemonEndpoint
 	}
 	client, err := newDaemonRPCClient(func() (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp4", endpoint.ControlAddress)
-	}, nil)
+	})
 	if err != nil {
 		return err
 	}
@@ -134,14 +135,10 @@ func callDaemon[Request, Reply any](ctx context.Context, endpoint daemonEndpoint
 	return controlCall(ctx, client, endpoint, method, request, reply)
 }
 
-func newDaemonRPCClient(dial arpc.DialerFunc, disconnected func(*arpc.Client)) (*arpc.Client, error) {
+func newDaemonRPCClient(dial arpc.DialerFunc) (*arpc.Client, error) {
 	handler := arpc.NewHandler()
 	handler.SetMaxBodyLen(daemonBodyLimit)
 	handler.SetMaxReconnectTimes(1)
-	if disconnected != nil {
-		var once sync.Once
-		handler.HandleDisconnected(func(client *arpc.Client) { once.Do(func() { disconnected(client) }) })
-	}
 	var opened atomic.Bool
 	return arpc.NewClient(func() (net.Conn, error) {
 		if opened.Swap(true) {

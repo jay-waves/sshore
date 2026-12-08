@@ -127,7 +127,10 @@ func remoteTaskStops(ctx context.Context, route options, ids []TaskID) (resource
 	timeout := daemonRequestTimeout * time.Duration(1+len(ids))
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	var reply resourceReply
-	err := callPeer(callCtx, route, "Peer.Stop", ids, &reply)
-	return reply, err
+	link, err := openPeerControl(callCtx, route)
+	if err != nil {
+		return resourceReply{}, err
+	}
+	defer link.close()
+	return peerCall[[]TaskID, resourceReply](callCtx, link, "Task.Stop", ids)
 }

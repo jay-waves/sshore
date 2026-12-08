@@ -1,6 +1,6 @@
 module github.com/jay-waves/sshore
 
-go 1.27.0
+go 1.27.4
 
 require (
 	github.com/bojieli/tunless v0.5.0

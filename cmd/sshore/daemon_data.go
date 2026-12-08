@@ -39,45 +39,26 @@ type daemonDataRequest struct {
 	Input          jsontext.Value
 }
 
-type daemonDataConn struct {
-	sshio.Stream
-	mux *sshio.StreamMux
-}
-
-func (c daemonDataConn) Close() error { return c.mux.Close() }
-
 func openDaemonData(ctx context.Context, raw net.Conn, endpoint daemonEndpoint, kind daemonDataKind, input any) (net.Conn, error) {
-	mux, err := sshio.NewStreamMux(raw, true)
-	if err != nil {
-		raw.Close()
-		return nil, err
-	}
-	stop := context.AfterFunc(ctx, func() { _ = mux.Close() })
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
 	defer stop()
-	stream, err := mux.OpenStream()
+	body, err := json.Marshal(input)
 	if err == nil {
-		_ = stream.SetDeadline(time.Now().Add(5 * time.Second))
-		var body []byte
-		body, err = json.Marshal(input)
-		if err == nil {
-			err = writeDaemonData(stream, daemonDataRequest{endpoint.Token, version, kind, body})
-		}
-		if err == nil {
-			var problem string
-			err = readDaemonData(stream, &problem)
-			if err == nil && problem != "" {
-				err = errors.New(problem)
-			}
-		}
-		if err == nil {
-			_ = raw.SetDeadline(time.Time{})
-			_ = stream.SetDeadline(time.Time{})
-		}
-		if err == nil && stop() {
-			return daemonDataConn{stream, mux}, nil
+		err = writeDaemonData(raw, daemonDataRequest{endpoint.Token, version, kind, body})
+	}
+	if err == nil {
+		var problem string
+		err = readDaemonData(raw, &problem)
+		if err == nil && problem != "" {
+			err = errors.New(problem)
 		}
 	}
-	_ = mux.Close()
+	if err == nil && stop() {
+		return raw, nil
+	}
+	_ = raw.Close()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -116,17 +97,8 @@ func readDaemonData(c net.Conn, v any) error {
 	return json.Unmarshal(body, v)
 }
 
-func serveDaemonData(raw net.Conn, record daemonRecord, activity *daemonActivity) {
-	_ = raw.SetDeadline(time.Now().Add(5 * time.Second))
-	mux, err := sshio.NewStreamMux(raw, false)
-	if err != nil {
-		return
-	}
-	defer mux.Close()
-	c, err := mux.AcceptStream()
-	if err != nil {
-		return
-	}
+func serveDaemonData(c net.Conn, record daemonRecord, activity *daemonActivity) {
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 	var req daemonDataRequest
 	if readDaemonData(c, &req) != nil {
 		return
@@ -145,7 +117,6 @@ func serveDaemonData(raw net.Conn, record daemonRecord, activity *daemonActivity
 		return
 	}
 	if writeDaemonData(c, "") == nil {
-		_ = raw.SetDeadline(time.Time{})
 		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 		run(c)
 	}

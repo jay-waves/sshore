@@ -95,7 +95,11 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	open := func(ctx context.Context, uid string) (net.Conn, error) {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		return openRemoteTaskEndpoint(ctx, setup.Daemon, uid, pipes.DialTCP)
+		channel, err := pipes.DialTCP(ctx, setup.Daemon.DataAddress)
+		if err != nil {
+			return nil, err
+		}
+		return openDaemonData(ctx, channel, setup.Daemon, dataTask, uid)
 	}
 	closeTask := closeSSH
 	if mode == "new" {
@@ -145,7 +149,7 @@ func remoteShellSetup(ready message) (*shellSetup, error) {
 	if setup == nil {
 		return nil, fmt.Errorf("remote daemon endpoint missing")
 	}
-	if !validDaemonControlAddress(setup.Daemon.ControlAddress) || !validDaemonDataAddress(setup.Daemon.DataAddress) || len(setup.Daemon.Token) != 64 {
+	if !validDaemonDataAddress(setup.Daemon.DataAddress) || len(setup.Daemon.Token) != 64 {
 		return nil, fmt.Errorf("invalid daemon endpoint")
 	}
 	if setup.Target.Instance == 0 || validOptionalSession(setup.Target.Name) != nil {

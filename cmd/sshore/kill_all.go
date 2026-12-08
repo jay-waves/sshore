@@ -80,20 +80,53 @@ func killLocalAccount(ctx context.Context, reset bool) error {
 }
 
 func killRemoteAccount(ctx context.Context, route options, reset bool) error {
-	var peer peerInventory
-	if err := callPeer(ctx, route, "Peer.Inventory", route.host, &peer); err != nil {
+	query, cancel := context.WithTimeout(ctx, daemonRequestTimeout)
+	defer cancel()
+	link, err := openPeerControl(query, route)
+	if err != nil {
 		return err
 	}
-	snapshot, resources := peer.Daemon, peer.Resources
+	defer link.close()
+	var snapshot daemonSnapshot
+	if link.rpc != nil {
+		snapshot, err = peerCall[struct{}, daemonSnapshot](query, link, "Admin.Snapshot", struct{}{})
+		if err != nil {
+			return err
+		}
+	}
+	var resources []resourceView
+	local, err := existingDaemonRecord()
+	if err == nil {
+		if snapshot.Instance != "" && snapshot.Instance == local.UID {
+			return fmt.Errorf("use local kill --all for this account daemon")
+		}
+		err = callDaemon(query, local.daemonEndpoint, "Resource.ForHost", route.host, &resources)
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	if err := confirmDaemonShutdown(route.host, snapshot, resources, reset); err != nil {
 		return err
 	}
+	action, cancelAction := context.WithTimeout(ctx, daemonRequestTimeout)
+	defer cancelAction()
 	if reset {
-		if err := callPeer(ctx, route, "Peer.Reset", snapshot, &struct{}{}); err != nil {
+		stop := context.AfterFunc(action, func() { _ = link.ssh.Close() })
+		defer stop()
+		process, err := startRemoteService(action, link.ssh, remoteServiceSSHCommand, remoteServiceRequest{
+			Release: version, Operation: "daemon-reset", Snapshot: &snapshot,
+		}, os.Stderr)
+		if err != nil {
+			return err
+		}
+		if err := process.Wait(); err != nil {
 			return err
 		}
 	} else if snapshot.Instance != "" {
-		if err := callPeer(ctx, route, "Peer.Shutdown", snapshot, &struct{}{}); err != nil {
+		if _, err := peerCall[daemonSnapshot, daemonSnapshot](action, link, "Admin.Shutdown", snapshot); err != nil {
+			return err
+		}
+		if err := waitRemoteDaemonShutdown(action, link.ssh, snapshot.Instance); err != nil {
 			return err
 		}
 	}

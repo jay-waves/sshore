@@ -25,7 +25,6 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/creack/pty"
-	sshio "github.com/jay-waves/sshore/internal/ssh"
 	bolt "go.etcd.io/bbolt"
 	cryptossh "golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
@@ -1556,16 +1555,8 @@ exit 23`
 			if err != nil {
 				t.Fatal(err)
 			}
-			mux, err := sshio.NewStreamMux(raw, true)
-			if err != nil {
-				_ = raw.Close()
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = mux.Close() })
-			stream, err := mux.OpenStream()
-			if err != nil {
-				t.Fatal(err)
-			}
+			t.Cleanup(func() { _ = raw.Close() })
+			stream := raw
 			if err := stream.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 				t.Fatal(err)
 			}

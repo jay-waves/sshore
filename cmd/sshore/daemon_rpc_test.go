@@ -57,7 +57,7 @@ func TestDaemonWaitsForARPCShutdown(t *testing.T) {
 	}
 }
 
-func TestDaemonDataHandsOffASmuxStream(t *testing.T) {
+func TestDaemonDataHandsOffTheConnection(t *testing.T) {
 	previousVersion := version
 	version = "1.0.0"
 	t.Cleanup(func() { version = previousVersion })
@@ -92,12 +92,12 @@ func TestDaemonDataHandsOffASmuxStream(t *testing.T) {
 	}
 	reply, err := readMessage(stream)
 	if err != nil || reply.Type != "activity_ready" {
-		t.Fatalf("smux data handoff = %q, %v", reply.Type, err)
+		t.Fatalf("daemon data handoff = %q, %v", reply.Type, err)
 	}
 	_ = stream.Close()
 	select {
 	case <-serverDone:
 	case <-ctx.Done():
-		t.Fatal("daemon did not close the smux session")
+		t.Fatal("daemon did not close the data connection")
 	}
 }
