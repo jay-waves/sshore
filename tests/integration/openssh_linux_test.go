@@ -128,6 +128,9 @@ Match final all
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
 		home := t.TempDir()
+		if err := os.Chmod(home, 0700); err != nil {
+			t.Fatal(err)
+		}
 		t.Setenv("SSHO_HOME", home)
 		daemonDir := filepath.Join(home, "daemon")
 		if err := os.MkdirAll(daemonDir, 0700); err != nil {
