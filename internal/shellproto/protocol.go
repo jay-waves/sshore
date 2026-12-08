@@ -1,11 +1,19 @@
-package ipc
+package shellproto
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"time"
+
+	"github.com/jay-waves/sshore/internal/ipc"
 )
 
-// TaskID is scoped to the account that issued it. Zero means no task.
+const (
+	HeartbeatInterval = 20 * time.Second
+	HeartbeatTimeout  = 75 * time.Second
+)
+
 type TaskID uint32
 
 func (id TaskID) String() string {
@@ -26,12 +34,22 @@ type HostInfo struct {
 
 type Operation struct {
 	Kind      string `json:"kind"`
+	Name      string `json:"name,omitempty"`
 	ReadOnly  bool   `json:"read_only,omitempty"`
 	Path      string `json:"path,omitempty"`
 	LocalHint string `json:"local_hint,omitempty"`
 	Protocol  string `json:"protocol,omitempty"`
 	VirtualIP string `json:"virtual_ip,omitempty"`
 	WorkerID  string `json:"worker_id,omitempty"`
+}
+
+type PeerTask struct {
+	AccountID string `json:"account_id"`
+	UID       TaskID `json:"uid"`
+	Version   string `json:"version"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name,omitempty"`
+	Detail    string `json:"detail"`
 }
 
 type SessionTarget struct {
@@ -77,11 +95,12 @@ type ShellSwitchRequest struct {
 	Pin, NoLogin, NoProfile, NoEscape bool
 }
 
-// Message is the bounded JSON control frame shared by clients and daemons.
+// Message is the shell control protocol.
 type Message struct {
 	TerminalDisplay  `json:",embed"`
 	Host             *HostAnnouncement   `json:",embed"`
 	ResourceRoute    []ResourceHop       `json:"resource_route,omitempty"`
+	Peer             *PeerTask           `json:"peer,omitempty"`
 	NativeTargets    bool                `json:"native_targets,omitzero"`
 	RetainedShells   []RetainedShell     `json:"retained_shells,omitempty"`
 	Owner            TaskID              `json:"owner,omitzero"`
@@ -122,6 +141,24 @@ type Message struct {
 	Output           string              `json:"output,omitempty"`
 	Error            string              `json:"error,omitempty"`
 	Code             int                 `json:"code,omitzero"`
+}
+
+func WriteMessage(w io.Writer, message Message) error { return ipc.WriteJSON(w, message) }
+
+func WriteStream(stream ipc.ControlStream, message Message) error {
+	return ipc.WriteStream(stream, message)
+}
+
+func ReadMessage(r io.Reader) (Message, error) {
+	var message Message
+	if err := ipc.ReadJSON(r, &message); err != nil {
+		return message, err
+	}
+	switch message.Type {
+	case "", "input", "output", "chunk":
+		return message, errors.New("invalid control type")
+	}
+	return message, nil
 }
 
 func (m *Message) AdvertisedHost() HostInfo {

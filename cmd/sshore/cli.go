@@ -249,7 +249,7 @@ type options struct {
 func executeShellCommand(o options) (int, error) {
 	if o.local {
 		// A local command console can outlive its last attached session.
-		stop, err := leaseActivity(leaseRequest{Kind: "heartbeat"})
+		stop, err := leaseActivity(leaseRequest{})
 		if err != nil {
 			return 1, err
 		}
@@ -388,11 +388,11 @@ func remoteMountRequest(parsed cliArguments) (operation, error) {
 		return operation{}, usage("remote mount requests inherit the attached connection")
 	}
 	for name := range parsed.values {
-		if name != "--read-only" {
-			return operation{}, usage("remote mount requests accept only --read-only")
+		if name != "--read-only" && name != "--name" {
+			return operation{}, usage("remote mount requests accept only --read-only and --name")
 		}
 	}
-	return operation{Kind: "mount", Path: source, LocalHint: hint, ReadOnly: parsed.has("--read-only")}, nil
+	return operation{Kind: "mount", Name: parsed.value("--name", ""), Path: source, LocalHint: hint, ReadOnly: parsed.has("--read-only")}, nil
 }
 
 // validSSHDestination applies to SSH aliases as well as user@host addresses.

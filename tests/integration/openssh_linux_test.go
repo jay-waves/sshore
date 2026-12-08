@@ -132,7 +132,7 @@ Match final all
 		kind, name, _ := strings.Cut(id, "/")
 		for _, line := range strings.Split(string(out), "\n") {
 			fields := strings.Fields(line)
-			if len(fields) >= 2 && (fields[1] == "("+name+")" || fields[0] == name && fields[1] == kind) {
+			if len(fields) >= 3 && (fields[1] == "("+name+")" && fields[2] == kind || fields[0] == name && fields[1] == kind) {
 				return resourceRef{ID: id, Identity: fields[0], ShortID: fields[0]}
 			}
 		}
@@ -486,12 +486,12 @@ exit 23`
 		if err != nil || hostname == "" {
 			t.Fatalf("client hostname: %q, %v", hostname, err)
 		}
-		var mountName string
+		var mountID string
 		t.Cleanup(func() {
-			if mountName != "" {
+			if mountID != "" {
 				cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				_ = exec.CommandContext(cleanup, binary, "kill", mountName).Run()
+				_ = exec.CommandContext(cleanup, binary, "kill", mountID).Run()
 			}
 		})
 		cmd := exec.CommandContext(ctx, binary, "sh", host, "--name", name, "--no-profile", "--ssh", "-F", filepath.Base(config))
@@ -504,8 +504,8 @@ exit 23`
 			send("y\n")
 			line := wait("Started mount/")
 			_, task, _ := strings.Cut(line, "Started mount/")
-			mountName, _, _ = strings.Cut(strings.TrimSpace(task), ":")
-			if mountName == "" {
+			mountID, _, _ = strings.Cut(strings.TrimSpace(task), ":")
+			if mountID == "" {
 				t.Fatalf("missing imported resource identity: %s", line)
 			}
 			wait("Connected " + endpoint)
@@ -531,6 +531,17 @@ exit 23`
 		if !foundMarker || foundManaged || !foundCaseVariants {
 			t.Fatalf("exported home entries = %v, want marker and case-sensitive entries, without managed directories", entries)
 		}
+		remoteListing := remoteCLI(t, ctx, "pslist")
+		listed := findResource(t, []byte(remoteListing), "mount/"+mountID).Identity
+		if listed == "" {
+			t.Fatalf("remote inventory omitted the unnamed mount task %s:\n%s", mountID, remoteListing)
+		}
+		if listed != mountID {
+			t.Fatalf("unnamed mount identity = %s, want UID %s", listed, mountID)
+		}
+		remoteCLI(t, ctx, "kill", listed)
+		assertInventory(t, ctx, "mount/"+mountID, false)
+		mountID = ""
 	})
 	scenario("tun :: transparently captures a remote connection to the local virtual IP", func(t *testing.T, ctx context.Context) {
 		listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -559,7 +570,7 @@ exit 23`
 		})
 		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", name, "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":" + name)
-			send("ssho tun ::\n")
+			send("ssho tun :: --name " + name + "\n")
 			wait("Allow remote connections? [y/N]:", true)
 			send("y\r")
 			line := wait("Started tunnel/")
@@ -572,7 +583,14 @@ exit 23`
 			wait("127.0.0.2")
 			send(fmt.Sprintf("printf '' | nc -w 3 127.0.0.2 %d\n", port))
 			wait("reverse-client-marker")
-			local(t, ctx, "kill", resource)
+			listed := findResource(t, []byte(remoteCLI(t, ctx, "pslist")), "tunnel/"+resource).Identity
+			if listed == "" {
+				t.Fatalf("remote inventory omitted the reverse tunnel task %s", resource)
+			}
+			if listed == resource {
+				t.Fatalf("user alias %s replaced the task ID", resource)
+			}
+			remoteCLI(t, ctx, "kill", listed)
 			assertInventory(t, ctx, "tunnel/"+resource, false)
 			resource = ""
 			send("exit\n")
@@ -684,11 +702,19 @@ exit 23`
 			t.Fatalf("tunnel created legacy virtual address state (%v, %v)", got, err)
 		}
 		listing := string(local(t, ctx, "pslist"))
+		taskID := ""
 		if !slices.ContainsFunc(strings.Split(listing, "\n"), func(line string) bool {
 			fields := strings.Fields(line)
-			return len(fields) >= 2 && fields[1] == "tunnel" && strings.Contains(line, "real-ip-fixture · "+peerIP)
+			if len(fields) >= 2 && fields[1] == "tunnel" && strings.Contains(line, peerIP) {
+				taskID = fields[0]
+				return true
+			}
+			return false
 		}) {
 			t.Fatalf("task list omitted the tunnel and its SSH peer address:\n%s", listing)
+		}
+		if taskID == "" {
+			t.Fatalf("task list omitted the tunnel ID:\n%s", listing)
 		}
 		peerRoute, err := exec.CommandContext(ctx, "ip", "route", "show", peerIP+"/32").CombinedOutput()
 		if err != nil || strings.TrimSpace(string(peerRoute)) != "" {
@@ -697,7 +723,7 @@ exit 23`
 		active := true
 		defer func() {
 			if active {
-				local(t, ctx, "kill", "real-ip-fixture")
+				local(t, ctx, "kill", taskID)
 			}
 		}()
 		conn, err := net.DialTimeout("tcp4", net.JoinHostPort(peerIP, "2223"), 5*time.Second)
@@ -710,7 +736,7 @@ exit 23`
 		if err != nil || !strings.HasPrefix(banner, "SSH-") {
 			t.Fatalf("SSH peer service returned %q: %v", banner, err)
 		}
-		local(t, ctx, "kill", "real-ip-fixture")
+		local(t, ctx, "kill", taskID)
 		active = false
 		staleRoute, err := exec.CommandContext(ctx, "ip", "route", "show", peerIP+"/32").CombinedOutput()
 		if err != nil || strings.TrimSpace(string(staleRoute)) != "" {
@@ -724,28 +750,40 @@ exit 23`
 	})
 	scenario("one Linux worker routes multiple SSH peer addresses independently", func(t *testing.T, ctx context.Context) {
 		peers := []struct {
-			host, address, port string
+			host, address, port, taskID string
 		}{
-			{"real-ip-fixture", "198.18.0.2", "2223"},
-			{"real-ip-other-fixture", "198.18.0.6", "2224"},
+			{"real-ip-fixture", "198.18.0.2", "2223", ""},
+			{"real-ip-other-fixture", "198.18.0.6", "2224", ""},
 		}
 		active := make(map[string]bool, len(peers))
 		defer func() {
 			for _, peer := range peers {
 				if active[peer.host] {
-					local(t, ctx, "kill", peer.host)
+					local(t, ctx, "kill", peer.taskID)
 				}
 			}
 		}()
-		for _, peer := range peers {
+		for i := range peers {
+			peer := &peers[i]
 			output := run(t, ctx, "tunnel", peer.host)
 			lines := strings.Split(strings.TrimSpace(output), "\n")
 			if got := strings.TrimSpace(lines[len(lines)-1]); got != peer.address {
 				t.Fatalf("tunnel %s address %q, want %s", peer.host, got, peer.address)
 			}
+			listing := string(local(t, ctx, "pslist"))
+			for _, line := range strings.Split(listing, "\n") {
+				fields := strings.Fields(line)
+				if len(fields) >= 2 && fields[1] == "tunnel" && strings.Contains(line, peer.address) {
+					peer.taskID = fields[0]
+					break
+				}
+			}
+			if peer.taskID == "" {
+				t.Fatalf("task list omitted tunnel ID for %s:\n%s", peer.host, listing)
+			}
 			active[peer.host] = true
 		}
-		assertBanner := func(peer struct{ host, address, port string }) {
+		assertBanner := func(peer struct{ host, address, port, taskID string }) {
 			t.Helper()
 			conn, err := net.DialTimeout("tcp4", net.JoinHostPort(peer.address, peer.port), 5*time.Second)
 			if err != nil {
@@ -760,10 +798,10 @@ exit 23`
 		}
 		assertBanner(peers[0])
 		assertBanner(peers[1])
-		local(t, ctx, "kill", peers[0].host)
+		local(t, ctx, "kill", peers[0].taskID)
 		active[peers[0].host] = false
 		assertBanner(peers[1])
-		local(t, ctx, "kill", peers[1].host)
+		local(t, ctx, "kill", peers[1].taskID)
 		active[peers[1].host] = false
 	})
 

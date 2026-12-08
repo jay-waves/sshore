@@ -7,16 +7,19 @@ import (
 
 func TestExpiredPinKeepsActiveShellUntilDetach(t *testing.T) {
 	var manager Manager
-	parent, err := manager.Create(SessionConfig{Name: "parent"})
+	parent, err := manager.Create(SessionConfig{ID: 1, Name: "parent"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	child, err := manager.Create(SessionConfig{Name: "child", Parent: parent})
+	child, err := manager.Create(SessionConfig{ID: 2, Name: "child", Parent: parent})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if state := child.Snapshot(); state.ID != 2 || state.OwnerID != 1 {
+		t.Fatalf("child identity = (%s, %s)", state.ID, state.OwnerID)
 	}
 	// Exercise retention with the parent marked as ended, independently of its watcher.
-	parent.node.ended.Store(true)
+	parent.node.state.Store(uint32(nodeWithdrawn))
 	defer parent.Close()
 	defer child.Close()
 	deadline := time.Now()

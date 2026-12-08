@@ -17,14 +17,14 @@ func runRemoteMountApproval(parsed cliArguments) (int, error) {
 	if !currentShell().Hosted {
 		return 2, usage("mount :: is available from an attached remote shell")
 	}
-	if len(parsed.ssh) != 0 || len(parsed.values) != 0 {
+	if len(parsed.ssh) != 0 || len(parsed.values) > 1 || len(parsed.values) == 1 && !parsed.has("--name") {
 		return 2, usage("mount :: does not accept options")
 	}
 
-	return requestMountApproval(operation{Kind: "mount-reverse", Path: "/"})
+	return requestMountApproval(operation{Kind: "mount-reverse", Path: "/", Name: parsed.value("--name", "")})
 }
 
-func runRemoteNetworkApproval(protocol string) (int, error) {
+func runRemoteNetworkApproval(protocol, name string) (int, error) {
 	if !currentShell().Hosted {
 		return 2, usage("tunnel :: is available from an attached remote shell")
 	}
@@ -43,7 +43,7 @@ func runRemoteNetworkApproval(protocol string) (int, error) {
 	}, 1)
 	go func() {
 		result, err := requestApprovalResult(ctx, operation{
-			Kind: "network", Protocol: protocol, VirtualIP: tun.ReverseAddress, WorkerID: workerID,
+			Kind: "tunnel", Name: name, Protocol: protocol, VirtualIP: tun.ReverseAddress, WorkerID: workerID,
 		})
 		resultCh <- struct {
 			message message

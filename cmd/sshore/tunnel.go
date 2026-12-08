@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
@@ -15,7 +13,6 @@ import (
 	"os"
 	"runtime"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -23,7 +20,7 @@ import (
 	"github.com/jay-waves/sshore/internal/tun"
 )
 
-type networkConfig struct {
+type tunnelConfig struct {
 	Host       string
 	Name       string
 	Protocol   string
@@ -36,41 +33,13 @@ type networkConfig struct {
 	ApprovalID string
 }
 
-type linuxNetworkWorkerRequest struct {
+type linuxTunnelWorkerRequest struct {
 	Config      resourceConfig
 	Directory   string
 	Environment []string
 }
 
-func importResourceName(host string) string {
-	if validSession(host) == nil {
-		return host
-	}
-	var base strings.Builder
-	separator := false
-	for _, r := range host {
-		valid := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-'
-		if valid {
-			base.WriteRune(r)
-			separator = r == '-' || r == '_'
-		} else if base.Len() > 0 && !separator {
-			base.WriteByte('-')
-			separator = true
-		}
-	}
-	name := strings.Trim(base.String(), "-_")
-	if name == "" {
-		name = "host"
-	}
-	digest := sha256.Sum256([]byte(host))
-	suffix := "-" + hex.EncodeToString(digest[:4])
-	if len(name) > 48-len(suffix) {
-		name = strings.TrimRight(name[:48-len(suffix)], "-_")
-	}
-	return name + suffix
-}
-
-func startNetworkImport(host string, sshArgs []string) (int, error) {
+func startTunnel(host string, sshArgs []string, name string) (int, error) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		return 2, usage("tunnel is supported on Linux and Windows")
 	}
@@ -81,10 +50,10 @@ func startNetworkImport(host string, sshArgs []string) (int, error) {
 	if err := validateImportHost(host); err != nil {
 		return 2, err
 	}
-	config := resourceConfig{Network: &networkConfig{Host: host, Name: importResourceName(host), Protocol: protocol, SSH: sshArgs}}
+	config := resourceConfig{Tunnel: &tunnelConfig{Host: host, Name: name, Protocol: protocol, SSH: sshArgs}}
 	var worker *linuxNetworkWorker
 	if runtime.GOOS == "linux" {
-		worker, config.Network.WorkerID, err = startLinuxNetworkWorker()
+		worker, config.Tunnel.WorkerID, err = startLinuxNetworkWorker()
 		if err != nil {
 			return 1, fmt.Errorf("tunnel %s: %w", host, err)
 		}
@@ -100,8 +69,8 @@ func startNetworkImport(host string, sshArgs []string) (int, error) {
 	return 0, nil
 }
 
-func (n networkConfig) validate() error {
-	if err := validSession(n.Name); err != nil {
+func (n tunnelConfig) validate() error {
+	if err := validOptionalAlias(n.Name); err != nil {
 		return err
 	}
 	if n.Protocol != "tcp" && n.Protocol != "udp" {
@@ -119,24 +88,24 @@ func (n networkConfig) validate() error {
 	return validateImportHost(n.Host)
 }
 
-func (n networkConfig) transportProtocol() tun.Protocol {
+func (n tunnelConfig) transportProtocol() tun.Protocol {
 	if n.Protocol == "udp" {
 		return tun.ProtocolUDP
 	}
 	return tun.ProtocolTCP
 }
 
-func (tasks *daemonTasks) runNetworkImport(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
-	if config.Network.Reverse {
-		return tasks.runReverseNetworkImport(ctx, config, enc, client, log, request, task)
+func (tasks *daemonTasks) runTunnelTask(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
+	if config.Tunnel.Reverse {
+		return tasks.runReverseTunnel(ctx, config, enc, client, log, request, task)
 	}
 	if runtime.GOOS == "linux" {
-		return tasks.runLinuxNetworkImportWorker(ctx, config, enc, client, request, task)
+		return tasks.runLinuxTunnelWorker(ctx, config, enc, client, request, task)
 	}
 	if runtime.GOOS == "windows" {
-		return tasks.runElevatedWindowsNetworkImport(ctx, config, enc, client, log, request, task)
+		return tasks.runElevatedTunnelWorker(ctx, config, enc, client, log, request, task)
 	}
-	n := *config.Network
+	n := *config.Tunnel
 	if err := n.validate(); err != nil {
 		return err
 	}
@@ -144,8 +113,8 @@ func (tasks *daemonTasks) runNetworkImport(ctx context.Context, config resourceC
 	defer cancel()
 	dec := jsontext.NewDecoder(io.LimitReader(client, daemonBodyLimit))
 	commit := awaitResourceCommit(dec, cancel)
-	service := &resourceService{record: config.record(), auth: config.Auth, directory: request.Directory, log: log}
-	connection, device, err := openNetworkTunnel(ctx, &tasks.network, n, service, request.Env)
+	service := &resourceService{record: config.record(), accountID: config.AccountID, auth: config.Auth, directory: request.Directory, log: log}
+	connection, device, err := openTunnelDevice(ctx, &tasks.network, n, service, request.Env)
 	if err != nil {
 		return err
 	}
@@ -157,9 +126,9 @@ func (tasks *daemonTasks) runNetworkImport(ctx context.Context, config resourceC
 		cancel()
 	}()
 	service.record.HostIP = device.Addr().String()
-	if err := tasks.handoffResource(ctx, client, enc, task, service.record, nil, commit, func() error {
+	if err := tasks.handoffResource(ctx, client, enc, task, service.record, nil, commit, func(resourceStopMode) (bool, error) {
 		cancel()
-		return nil
+		return false, nil
 	}); err != nil {
 		return err
 	}
@@ -167,8 +136,8 @@ func (tasks *daemonTasks) runNetworkImport(ctx context.Context, config resourceC
 	return nil
 }
 
-func (tasks *daemonTasks) runLinuxNetworkImportWorker(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, request localDaemonRequest, task *daemonResourceTask) error {
-	n := *config.Network
+func (tasks *daemonTasks) runLinuxTunnelWorker(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, request localDaemonRequest, task *daemonResourceTask) error {
+	n := *config.Tunnel
 	if err := n.validate(); err != nil {
 		return err
 	}
@@ -184,7 +153,7 @@ func (tasks *daemonTasks) runLinuxNetworkImportWorker(ctx context.Context, confi
 		return err
 	}
 	defer worker.Close()
-	requestData := linuxNetworkWorkerRequest{Config: config, Directory: request.Directory, Environment: request.Env}
+	requestData := linuxTunnelWorkerRequest{Config: config, Directory: request.Directory, Environment: request.Env}
 	if err := json.MarshalEncode(jsontext.NewEncoder(worker), requestData); err != nil {
 		return err
 	}
@@ -209,7 +178,9 @@ func (tasks *daemonTasks) runLinuxNetworkImportWorker(ctx context.Context, confi
 		stopOnce.Do(func() { close(stopped) })
 		return worker.Close()
 	}
-	if err := tasks.handoffResource(ctx, client, enc, task, startup.resourceRecord, nil, commit, stopWorker); err != nil {
+	if err := tasks.handoffResource(ctx, client, enc, task, startup.resourceRecord, nil, commit, func(resourceStopMode) (bool, error) {
+		return false, stopWorker()
+	}); err != nil {
 		return err
 	}
 	select {
@@ -232,8 +203,8 @@ func (tasks *daemonTasks) runLinuxNetworkImportWorker(ctx context.Context, confi
 	}
 }
 
-func openNetworkTunnel(ctx context.Context, network *tun.Network, config networkConfig, service *resourceService, env []string) (*networkAgentConnection, *tun.Session, error) {
-	connection, err := openNetworkAgent(ctx, config, service, env)
+func openTunnelDevice(ctx context.Context, network *tun.Network, config tunnelConfig, service *resourceService, env []string) (*tunnelAgent, *tun.Session, error) {
+	connection, err := openTunnelAgent(ctx, config, service, env)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -251,7 +222,7 @@ func openNetworkTunnel(ctx context.Context, network *tun.Network, config network
 		closeConnection()
 		return nil, nil, fmt.Errorf("invalid SSH peer port %q", connection.process.Destination().Port)
 	}
-	device, err := network.Start(ctx, peer, uint16(port), config.transportProtocol(), networkDialer{mux: connection.mux})
+	device, err := network.Start(ctx, peer, uint16(port), config.transportProtocol(), tunnelDialer{mux: connection.mux})
 	if err != nil {
 		closeConnection()
 		return nil, nil, err
@@ -259,17 +230,18 @@ func openNetworkTunnel(ctx context.Context, network *tun.Network, config network
 	return connection, device, nil
 }
 
-type networkAgentConnection struct {
+type tunnelAgent struct {
 	process *sshio.Process
 	mux     *sshio.StreamMux
 	control sshio.Stream
 }
 
-func openNetworkAgent(ctx context.Context, config networkConfig, service *resourceService, env []string) (*networkAgentConnection, error) {
+func openTunnelAgent(ctx context.Context, config tunnelConfig, service *resourceService, env []string) (*tunnelAgent, error) {
 	auth := service.auth
+	peer := service.peerTask("network tunnel")
 	connection := remoteService(sshio.Options{
 		Host: config.Host, Args: config.SSH, Environment: env, Directory: service.directory,
-	}, remoteServiceRequest{Operation: "network-agent", onHost: service.observePeer})
+	}, remoteServiceRequest{Operation: "network-agent", Peer: &peer, onHost: service.observePeer})
 	connection.Confirm, connection.Secret = auth.callbacks()
 	process, err := sshio.Start(ctx, withSSHDiagnostics(connection, service.logWriter(), auth), service.logWriter())
 	if err != nil {
@@ -298,12 +270,12 @@ func openNetworkAgent(ctx context.Context, config networkConfig, service *resour
 		process.CloseAndWait()
 		return nil, err
 	}
-	return &networkAgentConnection{process: process, mux: mux, control: control}, nil
+	return &tunnelAgent{process: process, mux: mux, control: control}, nil
 }
 
-type networkDialer struct{ mux *sshio.StreamMux }
+type tunnelDialer struct{ mux *sshio.StreamMux }
 
-func (d networkDialer) DialTCP(ctx context.Context, target netip.AddrPort) (net.Conn, error) {
+func (d tunnelDialer) DialTCP(ctx context.Context, target netip.AddrPort) (net.Conn, error) {
 	stream, err := d.open(ctx, 't', target.Port())
 	if err != nil {
 		return nil, err
@@ -311,7 +283,7 @@ func (d networkDialer) DialTCP(ctx context.Context, target netip.AddrPort) (net.
 	return stream, nil
 }
 
-func (d networkDialer) DialUDP(ctx context.Context, target netip.AddrPort) (net.PacketConn, error) {
+func (d tunnelDialer) DialUDP(ctx context.Context, target netip.AddrPort) (net.PacketConn, error) {
 	stream, err := d.open(ctx, 'u', target.Port())
 	if err != nil {
 		return nil, err
@@ -319,7 +291,7 @@ func (d networkDialer) DialUDP(ctx context.Context, target netip.AddrPort) (net.
 	return newSSHUDPConn(stream, target), nil
 }
 
-func (d networkDialer) open(ctx context.Context, protocol byte, port uint16) (sshio.Stream, error) {
+func (d tunnelDialer) open(ctx context.Context, protocol byte, port uint16) (sshio.Stream, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -413,5 +385,5 @@ func (c *sshUDPConn) SetWriteDeadline(t time.Time) error {
 	return c.stream.SetWriteDeadline(t)
 }
 
-var _ tun.Dialer = networkDialer{}
+var _ tun.Dialer = tunnelDialer{}
 var _ net.PacketConn = (*sshUDPConn)(nil)

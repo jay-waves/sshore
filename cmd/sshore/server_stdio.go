@@ -37,7 +37,7 @@ func serveRemoteRequest(req remoteServiceRequest) error {
 		}
 		return writeControlJSON(os.Stdout, rows)
 	case "network-agent":
-		return serveNetworkAgent(agentStdio())
+		return serveNetworkAgent(agentStdio(), req.Peer)
 	}
 	return usage("unknown remote service operation")
 }

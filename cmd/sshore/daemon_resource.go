@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
@@ -11,8 +12,10 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
@@ -29,7 +32,7 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 	}()
 	config := *request.Resource
 	config.UID = 0
-	config.PeerKey = newOpaqueUID()
+	config.AccountID = tasks.accountID
 	record := config.record()
 	if record.Kind == "" {
 		return errors.New("invalid resource configuration")
@@ -49,15 +52,15 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 		mount := *config.Mount
 		mount.Name = task.taskName()
 		config.Mount = &mount
-	case config.Network != nil:
-		network := *config.Network
-		network.Name = task.taskName()
-		config.Network = &network
+	case config.Tunnel != nil:
+		tunnel := *config.Tunnel
+		tunnel.Name = task.taskName()
+		config.Tunnel = &tunnel
 	}
 	log := newDiagnosticWriter(logutil.WithID(tasks.log, config.UID.String()), config.kind())
 	defer log.Flush()
-	if config.Network != nil {
-		return tasks.runNetworkImport(ctx, config, enc, c, log, request, task)
+	if config.Tunnel != nil {
+		return tasks.runTunnelTask(ctx, config, enc, c, log, request, task)
 	}
 	return tasks.superviseResourceWorker(ctx, config, enc, c, log, request, task)
 }
@@ -78,7 +81,7 @@ func awaitResourceCommit(dec *jsontext.Decoder, abandon func()) <-chan error {
 	return ack
 }
 
-func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, enc *jsontext.Encoder, task *daemonResourceTask, ready resourceRecord, mount *registeredMount, ack <-chan error, stop func() error) error {
+func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, enc *jsontext.Encoder, task *daemonResourceTask, ready resourceRecord, mount *registeredMount, ack <-chan error, stop resourceStop) error {
 	task.mu.Lock()
 	task.record.Detail, task.record.Remote, task.record.Mountpoint = ready.Detail, ready.Remote, ready.Mountpoint
 	task.record.RemoteHome = ready.RemoteHome
@@ -87,7 +90,6 @@ func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, enc *json
 	task.record.WindowsPaths = ready.WindowsPaths
 	record := task.record
 	task.mu.Unlock()
-	s.inventoryChanged(record.UID.String())
 	if err := json.MarshalEncode(enc, record); err != nil {
 		return err
 	}
@@ -208,33 +210,32 @@ func (tasks *daemonTasks) superviseResourceWorker(ctx context.Context, config re
 	if config.Mount != nil && startup.Mount != nil {
 		mount = newRegisteredMount(owner, *config.Mount, request.Directory, *startup.Mount)
 	}
-	stop := func(action string) error {
+	stop := func(mode resourceStopMode) (bool, error) {
+		action := "kill"
+		if mode == resourceSuspend && config.Mount != nil && config.Mount.LiveOn {
+			action = "suspend"
+		}
 		control.Lock()
 		defer control.Unlock()
 		// A hung worker cannot keep daemon task control blocked on its pipe.
 		timer := time.AfterFunc(resourceStopTimeout, killWorker)
 		defer timer.Stop()
 		if err := json.MarshalEncode(childInput, action); err != nil {
-			return err
+			return false, err
 		}
 		var reply resourceReply
 		if err := json.UnmarshalDecode(child, &reply); err != nil {
-			return fmt.Errorf("resource worker stopped without a stop result: %w", err)
+			return false, fmt.Errorf("resource worker stopped without a stop result: %w", err)
 		}
 		if reply.Error != "" {
-			return errors.New(reply.Error)
+			return false, errors.New(reply.Error)
 		}
 		if action == "kill" {
 			releaseWorker()
 		}
-		return nil
+		return action == "suspend", nil
 	}
-	if config.Mount != nil && config.Mount.LiveOn {
-		task.stopMu.Lock()
-		task.suspend = func() error { return stop("suspend") }
-		task.stopMu.Unlock()
-	}
-	if err = tasks.handoffResource(owner, c, enc, task, ready, mount, commit, func() error { return stop("kill") }); err != nil {
+	if err = tasks.handoffResource(owner, c, enc, task, ready, mount, commit, stop); err != nil {
 		return err
 	}
 	<-exited
@@ -275,4 +276,53 @@ func (s *diagnosticWriter) Flush() {
 		s.log.Warn(fmt.Sprintf("%s: %s", s.kind, cleanText(s.pending)))
 		s.pending = ""
 	}
+}
+
+func resourceWorkerReader(r io.Reader) func(any) error {
+	// Bound each JSON control frame independently on the long-lived worker pipe.
+	input := bufio.NewScanner(r)
+	input.Buffer(nil, daemonBodyLimit)
+	return func(value any) error {
+		if input.Scan() {
+			return json.Unmarshal(input.Bytes(), value)
+		}
+		if err := input.Err(); err != nil {
+			return err
+		}
+		return io.EOF
+	}
+}
+
+func runMountWorkerCommand() (code int, resultErr error) {
+	read := resourceWorkerReader(os.Stdin)
+	enc := jsontext.NewEncoder(os.Stdout)
+	ready := false
+	defer func() {
+		if !ready && resultErr != nil {
+			_ = json.MarshalEncode(enc, resourceStartup{Error: cleanText(resultErr.Error())})
+		}
+	}()
+	var config resourceConfig
+	if err := read(&config); err != nil {
+		return 1, err
+	}
+	if config.kind() != "mount" || config.UID == 0 {
+		return 1, errors.New("mount worker requires a registered mount configuration")
+	}
+	publish := func(startup resourceStartup) error {
+		err := json.MarshalEncode(enc, startup)
+		ready = err == nil
+		return err
+	}
+	// After configuration, turn TERM into worker cancellation.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	defer stop()
+	resultErr = runMountWorker(ctx, config, read, enc, publish)
+	if !ready && resultErr == nil {
+		resultErr = errors.New("resource worker stopped before readiness")
+	}
+	if resultErr != nil {
+		return 1, resultErr
+	}
+	return 0, nil
 }

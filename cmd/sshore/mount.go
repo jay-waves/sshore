@@ -229,13 +229,13 @@ func (s mountSSHStream) Close() error { return s.CloseAndWait() }
 
 func runMountWorker(parent context.Context, config resourceConfig, read func(any) error, enc *jsontext.Encoder, publish func(resourceStartup) error) error {
 	o := *config.Mount
-	if err := validSession(o.Name); err != nil {
+	if err := validOptionalAlias(o.Name); err != nil {
 		return err
 	}
 	if err := validateMountConfig(o); err != nil {
 		return err
 	}
-	s := &resourceService{record: config.record(), auth: config.Auth}
+	s := &resourceService{record: config.record(), accountID: config.AccountID, auth: config.Auth}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	unmount, suspend := make(chan func(error)), make(chan func(error))

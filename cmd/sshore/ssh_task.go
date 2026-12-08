@@ -72,7 +72,7 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 		closeSSH()
 		return nil, fmt.Errorf("shell instance changed; refresh with ssho pslist")
 	}
-	info := advertisedHost(ready)
+	info := ready.AdvertisedHost()
 	info.Hostname = hostname
 	destination := pipes.Destination()
 	if observed != nil {
@@ -99,7 +99,7 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	}
 	closeTask := closeSSH
 	if mode == "new" {
-		stop, done, err := claimShellOwner(lifetime, func() (net.Conn, error) { return open(ctx, setup.Target.Instance.String()) }, setup.Target.Instance.String(), true)
+		stop, done, err := claimShellOwner(lifetime, func() (net.Conn, error) { return open(ctx, setup.Target.Instance.String()) }, setup.Target.Instance.String())
 		if err != nil {
 			closeSSH()
 			return nil, err
@@ -126,7 +126,7 @@ func (d *shellDiagnostics) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
-func claimShellOwner(ctx context.Context, open func() (net.Conn, error), instance string, hosted bool) (func(), <-chan struct{}, error) {
+func claimShellOwner(ctx context.Context, open func() (net.Conn, error), instance string) (func(), <-chan struct{}, error) {
 	c, err := open()
 	if err != nil {
 		return nil, nil, err
@@ -137,7 +137,7 @@ func claimShellOwner(ctx context.Context, open func() (net.Conn, error), instanc
 		c.Close()
 		return nil, nil, err
 	}
-	return acceptActivityLease(ctx, c, hosted)
+	return acceptActivityLeaseControl(ctx, c, nil)
 }
 
 func remoteShellSetup(ready message) (*shellSetup, error) {

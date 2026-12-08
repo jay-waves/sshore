@@ -1,30 +1,23 @@
 package main
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"fmt"
 	"os"
 	"strings"
 
-	"github.com/jay-waves/sshore/internal/ipc"
+	"github.com/jay-waves/sshore/internal/shellproto"
 	"github.com/shirou/gopsutil/v4/host"
 )
 
 // Peer advertisements are advisory; only daemon socket leases establish activity.
 const maxRemoteTaskSize = 8192
 
-type peerRecord struct {
-	Direction string `json:"direction,omitempty"`
-	UID       TaskID `json:"uid"`
-	Version   string `json:"version"`
-	Key       string `json:"key"`
-	ID        string `json:"id"`
-	Manager   string `json:"manager"`
-	Detail    string `json:"detail"`
-}
+type peerRecord = shellproto.PeerTask
 
-type hostInfo = ipc.HostInfo
+type hostInfo = shellproto.HostInfo
 
 func localHostname() string {
 	name, _ := os.Hostname()
@@ -53,39 +46,25 @@ func localHostPlatform() hostInfo {
 	return info
 }
 
-func taskManagerLabel() string {
-	h := localHostname()
-	if h == "" {
-		return "client"
-	}
-	if len(h) > 128 {
-		h = h[:128]
-	}
-	return h
-}
 func validateRemoteTask(t peerRecord) error {
-	if t.UID == 0 || t.Direction != "<-" && t.Direction != "->" {
-		return fmt.Errorf("invalid peer identity or direction")
+	if t.UID == 0 {
+		return fmt.Errorf("invalid peer identity")
 	}
-	if !validRequestID(t.Key) || t.Manager == "" || len(t.Manager) > 128 || len(t.Detail) > 4096 {
+	if !validOpaqueUID(t.AccountID) || len(t.Detail) > 4096 {
 		return fmt.Errorf("invalid peer task metadata")
 	}
 	if err := checkPeerVersion(t.Version, "resource manager"); err != nil {
 		return err
 	}
-	kind, name, ok := strings.Cut(t.ID, "/")
-	if !ok {
-		return fmt.Errorf("invalid peer resource ID")
-	}
-	switch kind {
+	switch t.Kind {
 	case "mount", "tunnel":
-		if validSession(name) != nil {
-			return fmt.Errorf("invalid peer resource")
-		}
 	default:
 		return fmt.Errorf("unsupported peer resource")
 	}
-	if strings.ContainsAny(t.Manager+t.Detail, "\x00\r\n\x1b") {
+	if t.Name != "" && validAlias(t.Name) != nil {
+		return fmt.Errorf("invalid peer resource name")
+	}
+	if strings.ContainsAny(t.Detail, "\x00\r\n\x1b") {
 		return fmt.Errorf("invalid peer display text")
 	}
 	data, e := json.Marshal(t)
@@ -94,8 +73,12 @@ func validateRemoteTask(t peerRecord) error {
 	}
 	return nil
 }
-func beginIncomingTask(t peerRecord) func() {
-	stop, err := leaseActivity(leaseRequest{Kind: "incoming", Peer: &t})
+func beginIncomingTask(t peerRecord, onStop func()) func() {
+	c, err := openActivity(context.Background(), leaseRequest{Peer: &t})
+	if err != nil {
+		return func() {}
+	}
+	stop, _, err := acceptActivityLeaseControl(context.Background(), c, onStop)
 	if err != nil {
 		return func() {}
 	}
@@ -104,8 +87,8 @@ func beginIncomingTask(t peerRecord) func() {
 
 func beginIncomingMountTask(data jsontext.Value) func() {
 	var task peerRecord
-	if len(data) > maxRemoteTaskSize || json.Unmarshal(data, &task) != nil || !strings.HasPrefix(task.ID, "mount/") {
+	if len(data) > maxRemoteTaskSize || json.Unmarshal(data, &task) != nil || task.Kind != "mount" {
 		return func() {}
 	}
-	return beginIncomingTask(task)
+	return beginIncomingTask(task, nil)
 }

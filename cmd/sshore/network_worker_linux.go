@@ -194,14 +194,14 @@ func runLinuxNetworkWorker(args []string) (int, error) {
 				defer active.Add(-1)
 				defer conn.Close()
 				if mode == 'f' {
-					_, _ = runForwardNetworkWorker(conn, args[0], protocol, &network, ctx)
+					_, _ = runForwardTunnelWorker(conn, args[0], protocol, &network, ctx)
 					return
 				}
 				transport := tun.ProtocolTCP
 				if protocol == "udp" {
 					transport = tun.ProtocolUDP
 				}
-				_ = serveReverseNetworkRoute(conn, transport, &network, ctx)
+				_ = serveReverseTunnelRoute(conn, transport, &network, ctx)
 			}(conn, mode, protocol)
 		default:
 			_ = conn.Close()
@@ -379,7 +379,7 @@ func removeStaleNetworkWorkerSocket(workerID string) {
 	}
 }
 
-func serveReverseNetworkRoute(c net.Conn, protocol tun.Protocol, network *tun.Network, parent context.Context) error {
+func serveReverseTunnelRoute(c net.Conn, protocol tun.Protocol, network *tun.Network, parent context.Context) error {
 	mux, err := sshio.NewStreamMux(c, false)
 	if err != nil {
 		return err
@@ -396,7 +396,7 @@ func serveReverseNetworkRoute(c net.Conn, protocol tun.Protocol, network *tun.Ne
 		_, _ = io.Copy(io.Discard, control)
 		cancel()
 	}()
-	session, err := network.StartReverse(ctx, protocol, networkDialer{mux: mux})
+	session, err := network.StartReverse(ctx, protocol, tunnelDialer{mux: mux})
 	if err != nil {
 		_ = writeControlJSON(control, resourceStartup{Error: err.Error()})
 		return err
@@ -413,25 +413,25 @@ func serveReverseNetworkRoute(c net.Conn, protocol tun.Protocol, network *tun.Ne
 	return nil
 }
 
-func runForwardNetworkWorker(conn net.Conn, workerID, protocol string, network *tun.Network, parent context.Context) (int, error) {
+func runForwardTunnelWorker(conn net.Conn, workerID, protocol string, network *tun.Network, parent context.Context) (int, error) {
 	defer conn.Close()
 	dec := jsontext.NewDecoder(conn)
 	enc := jsontext.NewEncoder(conn)
-	var request linuxNetworkWorkerRequest
+	var request linuxTunnelWorkerRequest
 	if err := json.UnmarshalDecode(dec, &request); err != nil {
 		return 1, err
 	}
 	config := request.Config
-	if config.Network == nil || config.Mount != nil || config.Network.Reverse || config.Network.WorkerID != workerID || config.Network.Protocol != protocol || config.UID == 0 {
+	if config.Tunnel == nil || config.Mount != nil || config.Tunnel.Reverse || config.Tunnel.WorkerID != workerID || config.Tunnel.Protocol != protocol || config.UID == 0 {
 		return 1, errors.New("invalid Linux network worker configuration")
 	}
-	if err := config.Network.validate(); err != nil {
+	if err := config.Tunnel.validate(); err != nil {
 		return 1, err
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	service := &resourceService{record: config.record(), auth: config.Auth, directory: request.Directory, log: os.Stderr}
-	connection, device, err := openNetworkTunnel(ctx, network, *config.Network, service, request.Environment)
+	service := &resourceService{record: config.record(), accountID: config.AccountID, auth: config.Auth, directory: request.Directory, log: os.Stderr}
+	connection, device, err := openTunnelDevice(ctx, network, *config.Tunnel, service, request.Environment)
 	if err != nil {
 		_ = json.MarshalEncode(enc, resourceStartup{Error: err.Error()})
 		return 1, err

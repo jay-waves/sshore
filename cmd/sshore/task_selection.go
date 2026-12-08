@@ -3,10 +3,26 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
 )
+
+func shellIDFromEnvironment() TaskID {
+	return taskNumber(os.Getenv("SSHO_ID"))
+}
+
+func currentShell() selectedTask {
+	uid := shellIDFromEnvironment()
+	if uid != 0 {
+		rows, err := queryRegisteredTasks(taskQuery{Kind: "shell", UID: uid})
+		if err == nil && len(rows) == 1 {
+			return rows[0]
+		}
+	}
+	return selectedTask{}
+}
 
 // Kind limits the published account view to a task type.
 type taskQuery struct {
@@ -24,7 +40,6 @@ type selectedTask struct {
 	PID        int
 	RemoteHost string // Host of a remote attach candidate without a saved direct route.
 	Connection *recentConnection
-	Manager    string // A visible task without a control route.
 }
 
 func (t selectedTask) instance() TaskID {
@@ -42,8 +57,7 @@ func (s shellView) localCandidate() selectedTask {
 }
 
 func (r resourceView) localCandidate() selectedTask {
-	kind, name := r.kindAndName()
-	return selectedTask{Kind: kind, Name: name, Ref: TaskRef{Host: localInventoryHost, ID: r.UID}}
+	return selectedTask{Kind: r.Kind, Name: r.Name, Ref: TaskRef{Host: localInventoryHost, ID: r.UID}}
 }
 
 // IDs take precedence over aliases, including aliases that look like short hex
@@ -203,8 +217,8 @@ func selectCLITask(parsed cliArguments) (selectedTask, error) {
 			return selectedTask{}, err
 		}
 	}
-	if target.Manager != "" {
-		return selectedTask{}, usage("task %s is managed on %s; use an authenticated connection to that account", ref, cleanText(target.Manager))
+	if target.RemoteHost != "" && !attach {
+		return selectedTask{}, usage("task %s is managed on %s; use an authenticated connection to that account", ref, cleanText(target.RemoteHost))
 	}
 	if target.Ref.ID == 0 {
 		if byID && attach {
@@ -259,34 +273,22 @@ func publishedCandidates(id string, attach, hostedOnly bool) ([]selectedTask, er
 		candidates = append(candidates, task)
 		known[task.Ref] = true
 	}
-	var advisory []selectedTask
+	for _, s := range observed {
+		ref := s.view().taskRef()
+		if known[ref] || s.Route == nil || s.Owner != 0 {
+			continue
+		}
+		appendCandidate(selectedTask{
+			Kind: "shell", Name: s.Name, Ref: ref,
+			Connection: &recentConnection{Host: s.Host, Instance: s.Instance, Session: s.Name, Directory: s.Route.Directory, SSH: s.Route.SSH},
+		})
+	}
 	for _, s := range observed {
 		ref := s.view().taskRef()
 		if known[ref] {
 			continue
 		}
-		t := selectedTask{Kind: "shell", Name: s.Name, Ref: ref}
-		if route := s.Route; route != nil && s.Owner == 0 {
-			t.Connection = &recentConnection{Host: s.Host, Instance: s.Instance, Session: s.Name, Directory: route.Directory, SSH: route.SSH}
-			appendCandidate(t)
-			continue
-		}
-		if attach {
-			t.RemoteHost = s.Host
-		} else {
-			t.Manager = s.Host
-		}
-		advisory = append(advisory, t)
-	}
-	if !attach && id != "" {
-		for _, p := range inv.Peers {
-			if p.Manager != "" {
-				advisory = append(advisory, selectedTask{Kind: peerKind(p.ID), Ref: p.taskRef(), Manager: p.Manager})
-			}
-		}
-	}
-	for _, t := range advisory {
-		appendCandidate(t)
+		appendCandidate(selectedTask{Kind: "shell", Name: s.Name, Ref: ref, RemoteHost: s.Host})
 	}
 	return candidates, nil
 }

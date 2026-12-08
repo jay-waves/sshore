@@ -40,10 +40,7 @@ func runMountExport(parent context.Context, o ftpOptions, service *resourceServi
 		return err
 	}
 	defer root.Close()
-	name := filepath.Base(root.Name())
-	if validSession(name) != nil {
-		name = o.Name
-	}
+	name := o.Name
 	mount := &mountExportRequest{
 		Name: name, Mountpoint: o.Mountpoint, ReadOnly: o.ReadOnly, Stats: o.Stats, ExcludeMountTree: o.ExcludeMountTree,
 		Peer:           service.peerTask("mount " + name),
@@ -130,7 +127,7 @@ func runMountExport(parent context.Context, o ftpOptions, service *resourceServi
 }
 
 func serveMountExport(request *mountExportRequest) error {
-	if request == nil || validSession(request.Name) != nil || request.IOTimeoutNanos < 0 || request.StartupTimeoutNanos < 0 {
+	if request == nil || validOptionalAlias(request.Name) != nil || request.IOTimeoutNanos < 0 || request.StartupTimeoutNanos < 0 {
 		return fmt.Errorf("invalid mount export request")
 	}
 	if err := validateRemoteTask(request.Peer); err != nil {
@@ -216,7 +213,12 @@ func serveMountExport(request *mountExportRequest) error {
 	}()
 	err = sftp.Run(ctx, config, sftp.Lifecycle{
 		Ready: func(info sftp.MountInfo) error {
-			releasePeer = beginIncomingTask(request.Peer)
+			releasePeer = beginIncomingTask(request.Peer, func() {
+				select {
+				case unmount <- func(error) {}:
+				case <-ctx.Done():
+				}
+			})
 			ready = true
 			return writeControlJSON(control, resourceStartup{resourceRecord: resourceRecord{Mountpoint: info.Mountpoint}})
 		},

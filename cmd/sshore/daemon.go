@@ -18,8 +18,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/ipc"
 	logutil "github.com/jay-waves/sshore/internal/log"
+	"github.com/jay-waves/sshore/internal/shellproto"
 	"github.com/jay-waves/sshore/internal/sys"
 	"golang.org/x/term"
 )
@@ -55,7 +55,7 @@ func daemonLocation() (string, error) {
 }
 
 // A daemon endpoint authenticates connections to any task in the same daemon.
-type daemonEndpoint = ipc.DaemonEndpoint
+type daemonEndpoint = shellproto.DaemonEndpoint
 
 type daemonRecord struct {
 	daemonEndpoint
@@ -250,9 +250,9 @@ func runDaemon() (result error) {
 	}
 	defer log.Close()
 	logger := logutil.New(log)
-	tasks := &daemonTasks{log: logger, cgroup: group, cgroupErr: cgroupErr}
+	tasks := &daemonTasks{log: logger, cgroup: group, cgroupErr: cgroupErr, accountID: record.UID}
 	defer tasks.closeNetwork()
-	activity := &daemonActivity{tasks: tasks, record: record}
+	activity := &daemonActivity{tasks: tasks, record: record, host: localHostInfo()}
 	if err = writeStateJSON(path, record); err != nil {
 		return err
 	}
@@ -281,10 +281,6 @@ func runDaemon() (result error) {
 			logger.Info("Daemon stopped.")
 		}
 	}()
-	go func() {
-		host := localHostInfo()
-		activity.host.Store(&host)
-	}()
 	accountActivity.Store(activity)
 	defer accountActivity.Store(nil)
 	return serveDaemon(listener, record, activity, signals)
@@ -300,7 +296,7 @@ func serveDaemon(listener net.Listener, record daemonRecord, activity *daemonAct
 	pending := make(map[net.Conn]struct{})
 	stop := func(onlyIfIdle bool) bool {
 		mu.Lock()
-		if stopping || (onlyIfIdle && (active != 0 || activity.busy() || activity.tasks.Busy() || time.Since(last) <= 30*time.Second)) {
+		if stopping || (onlyIfIdle && (active != 0 || activity.tasks.Busy() || time.Since(last) <= 30*time.Second)) {
 			mu.Unlock()
 			return false
 		}

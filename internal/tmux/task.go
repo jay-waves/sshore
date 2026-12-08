@@ -2,13 +2,21 @@ package tmux
 
 import (
 	"cmp"
+	"crypto/rand"
 	"errors"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/jay-waves/sshore/internal/pty"
+	"github.com/jay-waves/sshore/internal/shell"
+	"github.com/jay-waves/sshore/internal/shellproto"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/term"
 )
@@ -26,6 +34,90 @@ const (
 	StateExited   = "exited"
 )
 
+// Manager owns a daemon's live terminal sessions and their parent tree.
+// Its zero value is ready to use.
+type Manager struct {
+	forest forest
+}
+
+type SessionConfig struct {
+	ID           shellproto.TaskID
+	Name         string
+	Parent       *Session
+	Process      ProcessConfig
+	Logger       *slog.Logger
+	StartTimeout time.Duration
+	RetryStart   bool
+	Events       Events
+}
+
+// ProcessConfig describes the host environment for a session's first attachment.
+type ProcessConfig struct {
+	Directory, FallbackShell, TaskCgroup string
+	Environment                          []string
+	SetupError                           error
+	ReportDirectory                      bool
+}
+
+type ProcessOptions struct {
+	ID, Directory, Home string
+	Environment         []string
+	TaskCgroup          string
+	Executable          string
+	SetupError          error
+	Hosted              bool
+}
+
+func NewProcessConfig(options ProcessOptions) ProcessConfig {
+	source := options.Environment
+	if source == nil {
+		source = os.Environ()
+	}
+	config := ProcessConfig{
+		Directory: options.Directory, TaskCgroup: options.TaskCgroup,
+		SetupError:      options.SetupError,
+		ReportDirectory: runtime.GOOS == "windows" && !options.Hosted,
+	}
+	if options.Hosted {
+		config.Environment = shell.HostedEnvironment(source, options.ID, options.Executable, options.Home)
+		config.FallbackShell = "/bin/bash"
+		return config
+	}
+	config.Environment = shell.LocalEnvironment(source, options.ID, options.Home)
+	return config
+}
+
+type Startup struct {
+	Argv               []string
+	NoLogin, NoProfile bool
+}
+
+func (s Startup) configured() bool {
+	return len(s.Argv) != 0 || s.NoLogin || s.NoProfile
+}
+
+// Create registers a session. The first attachment starts its process.
+func (m *Manager) Create(config SessionConfig) (*Session, error) {
+	if config.Parent != nil && config.Parent.manager != m {
+		return nil, errors.New("parent belongs to another session manager")
+	}
+	config.Process.Environment = slices.Clone(config.Process.Environment)
+	node := &treeNode{id: rand.Text(), done: make(chan struct{})}
+	session := &Session{events: config.Events, manager: m, id: config.ID, name: config.Name, logger: config.Logger,
+		config: config.Process, retryStart: config.RetryStart, node: node}
+	node.session = session
+	if parent := config.Parent; parent != nil {
+		m.forest.setParent(session.node, parent.node)
+	}
+	if config.StartTimeout > 0 {
+		session.expireUnstarted(config.StartTimeout)
+	}
+	if parent := config.Parent; parent != nil {
+		session.watchParent(parent.node)
+	}
+	return session, nil
+}
+
 // Session owns a process, its terminal and the active attachment.
 type Session struct {
 	guard        sync.Mutex
@@ -33,18 +125,17 @@ type Session struct {
 	pending      *Attachment
 	events       Events
 	manager      *Manager
+	id           shellproto.TaskID
 	name         string
 	logger       *slog.Logger
 	node         *treeNode
 	endpoints    map[string]*terminalEndpoint
-	claim        *reservation
 	terminal     *pty.Terminal
 	process      ProcessInfo
 	config       ProcessConfig
 	retryStart   bool
 	detached     time.Time
 	active       *Attachment
-	closing      bool
 	stopReason   string
 	modes        term.InputState
 	reports      term.DirectoryReport
@@ -56,14 +147,15 @@ type Session struct {
 }
 
 // Key and Name are immutable after registration.
-func (t *Session) Key() string  { return t.node.id }
-func (t *Session) Name() string { return t.name }
+func (t *Session) Key() string           { return t.node.id }
+func (t *Session) ID() shellproto.TaskID { return t.id }
+func (t *Session) Name() string          { return t.name }
 
-func (t *Session) ownerKeyLocked() string {
+func (t *Session) ownerIDLocked() shellproto.TaskID {
 	if parent := t.node.Parent(); parent != nil && !parent.Ended() {
-		return parent.id
+		return parent.session.id
 	}
-	return ""
+	return 0
 }
 
 func (t *Session) Hold(key string) (func(), bool) {
@@ -71,10 +163,8 @@ func (t *Session) Hold(key string) (func(), bool) {
 	if !ok {
 		return nil, false
 	}
-	t.changed()
 	return func() {
 		release()
-		t.changed()
 	}, true
 }
 
@@ -114,14 +204,15 @@ func (t *Session) stateLocked() string {
 }
 
 type Snapshot struct {
-	Key, Name                  string
-	OwnerKey, State, Directory string
-	PID                        int
-	Process                    ProcessInfo
-	Active                     *Attachment
-	Pinned, Stopping           bool
-	Attaching                  bool
-	PinUntil, DetachedAt       time.Time
+	Key, Name            string
+	ID, OwnerID          shellproto.TaskID
+	State, Directory     string
+	PID                  int
+	Process              ProcessInfo
+	Active               *Attachment
+	Pinned, Stopping     bool
+	Attaching            bool
+	PinUntil, DetachedAt time.Time
 }
 
 // Snapshot is a consistent view of a live session for publication or display.
@@ -133,7 +224,7 @@ func (t *Session) Snapshot() Snapshot {
 
 func (t *Session) snapshotLocked() Snapshot {
 	pinned, until := t.pinStateLocked()
-	return Snapshot{Key: t.node.id, Name: t.name, OwnerKey: t.ownerKeyLocked(), State: t.stateLocked(), Directory: cmp.Or(t.directory, t.config.Directory),
+	return Snapshot{Key: t.node.id, ID: t.id, Name: t.name, OwnerID: t.ownerIDLocked(), State: t.stateLocked(), Directory: cmp.Or(t.directory, t.config.Directory),
 		PID: t.pidLocked(), Process: t.process, Active: t.active, Pinned: pinned, PinUntil: until,
 		DetachedAt: t.detached, Attaching: t.pending != nil, Stopping: t.stoppingLocked()}
 }
@@ -190,8 +281,7 @@ func (t *Session) forwardOutput(data []byte, reportDirectory bool) {
 		t.modes.Observe(data)
 	}
 	t.guard.Lock()
-	changed := directory != "" && directory != t.directory
-	if changed {
+	if directory != "" && directory != t.directory {
 		t.directory = directory
 	}
 	owner := t.active
@@ -200,9 +290,6 @@ func (t *Session) forwardOutput(data []byte, reportDirectory bool) {
 		_ = owner.Output(data)
 	}
 	t.outputMu.Unlock()
-	if changed {
-		t.changed()
-	}
 }
 
 // AttachOptions supplies the requested terminal size and first-start options.
@@ -212,6 +299,40 @@ type AttachOptions struct {
 	Existing, Pin bool
 	Heartbeat     bool
 	Startup       Startup
+}
+
+func (t *Session) startLocked(startup Startup, size pty.Size, term string) error {
+	config := t.config
+	env := config.Environment
+	if env == nil {
+		env = os.Environ()
+	}
+	path, args, err := shell.Command(shell.DefaultPath(env, config.FallbackShell), startup.Argv, startup.NoLogin, startup.NoProfile)
+	if err != nil {
+		return err
+	}
+	if config.SetupError != nil {
+		return config.SetupError
+	}
+	env = append(append([]string(nil), env...), "TERM="+term)
+	terminal, err := pty.Start(pty.Config{
+		Path: path, Args: args, Dir: config.Directory, Size: size,
+		Env: shell.StartupEnv(path, env, startup.NoProfile), TaskCgroup: config.TaskCgroup,
+	})
+	if err != nil {
+		return err
+	}
+	name := filepath.Base(path)
+	if runtime.GOOS == "windows" {
+		name = strings.TrimSuffix(strings.ToLower(name), ".exe")
+	}
+	t.stopTimer()
+	t.terminal = terminal
+	t.process = ProcessInfo{Shell: name, ProgramLine: shell.FormatCommand(startup.Argv)}
+	// The child inherits its settings. The live session only needs its process state.
+	t.config = ProcessConfig{Directory: config.Directory}
+	go t.pumpOutput(config.ReportDirectory)
+	return nil
 }
 
 // Attach reserves the foreground, sends readiness, and starts exchanging bytes.
@@ -268,11 +389,11 @@ func (t *Session) Attach(owner *Attachment, req AttachOptions, ready func(string
 	}
 	t.pending = nil
 	if err == nil {
-		owner.input = &inputLease{terminal: t.terminal}
-		t.active, t.claim = owner, r.claim
-		if r.adopted != nil {
+		owner.input = &inputLease{terminal: t.terminal, claim: r.claim}
+		t.active = owner
+		if r.adopted {
 			t.scopeLost = false
-			t.watchParent(r.adopted)
+			t.watchParent(r.parent)
 		}
 		t.startInput(owner)
 		if !initial {
@@ -283,11 +404,10 @@ func (t *Session) Attach(owner *Attachment, req AttachOptions, ready func(string
 		(!t.retryStart || t.startedLocked())
 	if abort {
 		t.stopReason = "initial attachment failed"
-		t.endLocked()
+		t.endLocked(nodeWithdrawn)
 	}
 	t.guard.Unlock()
 	t.outputMu.Unlock()
-	t.changed()
 	if err == nil && t.logger != nil {
 		t.logger.Info("shell attached")
 	}
@@ -366,9 +486,6 @@ func (t *Session) Detach(owner *Attachment, retention *time.Duration) (Detachmen
 	}
 	pinned, until := t.pinStateLocked()
 	t.guard.Unlock()
-	if released || err != nil {
-		t.changed()
-	}
 	if err != nil {
 		t.Close()
 	}
@@ -389,26 +506,28 @@ func (t *Session) releaseInputLocked(owner *Attachment) (bool, error) {
 	}
 	if err != nil {
 		t.stopReason = "terminal input cancellation failed"
-		t.endLocked()
+		t.endLocked(nodeWithdrawn)
 		return false, err
 	}
-	t.manager.forest.releaseInput(t.claim)
-	t.active, t.claim = nil, nil
+	t.manager.forest.releaseInput(input.claim)
+	t.active = nil
 	t.detached = time.Now()
 	return true, nil
 }
 
-func (t *Session) endLocked() *Attachment {
+func (t *Session) endLocked(state nodeState) (*Attachment, bool) {
+	if !t.manager.forest.end(t.node, state) {
+		return nil, false
+	}
 	old := t.active
 	// Exit can precede the control loop's release. Revoke new writes now;
 	// Detach will interrupt and drain any write already in flight.
 	if old != nil {
 		old.input.stopped.Store(true)
 	}
-	t.active, t.claim = nil, nil
+	t.active = nil
 	t.stopTimer()
-	t.manager.forest.end(t.node)
-	return old
+	return old, true
 }
 
 func (t *Session) ResizeAttached(owner *Attachment, size pty.Size) error {

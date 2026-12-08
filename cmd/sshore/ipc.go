@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/ipc"
+	"github.com/jay-waves/sshore/internal/shellproto"
 	"github.com/jay-waves/sshore/internal/ssh"
 )
 
@@ -17,16 +18,19 @@ import (
 
 const requestTimeout = 10 * time.Second
 
-type sessionTarget = ipc.SessionTarget
-type shellSetup = ipc.ShellSetup
-type retainedShell = ipc.RetainedShell
-type resourceHop = ipc.ResourceHop
-type terminalDisplay = ipc.TerminalDisplay
-type hostAnnouncement = ipc.HostAnnouncement
-type shellSwitchRequest = ipc.ShellSwitchRequest
-type message = ipc.Message
+type sessionTarget = shellproto.SessionTarget
+type shellSetup = shellproto.ShellSetup
+type retainedShell = shellproto.RetainedShell
+type resourceHop = shellproto.ResourceHop
+type terminalDisplay = shellproto.TerminalDisplay
+type hostAnnouncement = shellproto.HostAnnouncement
+type shellSwitchRequest = shellproto.ShellSwitchRequest
+type message = shellproto.Message
 
-func advertisedHost(m message) hostInfo { return m.AdvertisedHost() }
+const (
+	daemonHeartbeatInterval = shellproto.HeartbeatInterval
+	daemonHeartbeatTimeout  = shellproto.HeartbeatTimeout
+)
 
 func validateSessionTargets(targets []sessionTarget) error {
 	if len(targets) > 128 {
@@ -54,12 +58,12 @@ func sessionTargetNames(targets []sessionTarget) ([]string, error) {
 
 const maxControlMessage = ipc.MaxControlMessage
 
-func writeMessage(w io.Writer, m message) error { return ipc.WriteMessage(w, m) }
+func writeMessage(w io.Writer, m message) error { return shellproto.WriteMessage(w, m) }
 
 func writeControlJSON(w io.Writer, value any) error { return ipc.WriteJSON(w, value) }
 
 func readMessage(r io.Reader) (message, error) {
-	return ipc.ReadMessage(r)
+	return shellproto.ReadMessage(r)
 }
 
 func readControlJSON(r io.Reader, target any, opts ...json.Options) error {
@@ -76,7 +80,7 @@ func approvalResponseError(m message) error {
 }
 
 func streamMessage(s attachmentControl, m message) error {
-	return ipc.WriteStream(s, m)
+	return shellproto.WriteStream(s, m)
 }
 
 // Check the running process, not just the executable currently on disk.

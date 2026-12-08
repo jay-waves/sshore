@@ -15,6 +15,11 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
+const localInventoryHost = "\x00local"
+
+// An attached client cannot collide with an SSH host name or an IPv6 address.
+const originHostKey = "\x00origin"
+
 const (
 	taskActive   = tmux.StateActive
 	taskDetached = tmux.StateDetached
@@ -28,6 +33,66 @@ func taskHiddenFromInventory(state string) bool {
 	return state == taskStarting || state == taskExited
 }
 
+func terminalTaskKind(program bool) string {
+	if program {
+		return "run"
+	}
+	return "shell"
+}
+
+func taskStateCode(state string) string {
+	switch state {
+	case taskActive:
+		return "R"
+	case taskWaiting:
+		return "S"
+	case taskDetached:
+		return "T"
+	case taskUnknown:
+		return "?"
+	default:
+		return state
+	}
+}
+
+func taskDisplayID(code, alias string, current bool) string {
+	code = cleanText(code)
+	if code == "" {
+		code = "-"
+	}
+	suffix := ""
+	if alias != "" && alias != code {
+		suffix = " (" + cleanText(alias) + ")"
+	}
+	if current {
+		code += "*"
+	}
+	return code + suffix
+}
+
+func hostDisplayLabel(host string) string {
+	if host == localInventoryHost {
+		return "local"
+	}
+	if host == originHostKey {
+		return "origin"
+	}
+	return cleanText(host)
+}
+
+func compareInventoryHosts(a, b string) int {
+	switch {
+	case a == b:
+		return 0
+	case a == localInventoryHost:
+		return -1
+	case b == localInventoryHost:
+		return 1
+	default:
+		return cmp.Compare(a, b)
+	}
+}
+
 const inventoryStateHelp = `Task states
   R  Running
   S  Waiting for terminal control
@@ -38,19 +103,15 @@ Starting and exited tasks are omitted.
 `
 
 type resourceView struct {
-	PeerKey      string `json:"peer_key,omitempty"`
+	Peer         bool   `json:"peer,omitempty"`
 	UID          TaskID `json:"uid"`
-	ID           string `json:"id"`
+	Kind         string `json:"kind"`
+	Name         string `json:"name,omitempty"`
 	Host         string `json:"host"`
 	Detail       string `json:"detail"`
 	Mountpoint   string `json:"mountpoint,omitempty"`
 	PeerHostname string `json:"peer_hostname,omitempty"`
 	ReadOnly     bool   `json:"read_only,omitempty"`
-}
-
-func (r resourceView) kindAndName() (string, string) {
-	kind, name, _ := strings.Cut(r.ID, "/")
-	return kind, name
 }
 
 type shellView struct {
@@ -97,31 +158,18 @@ func (s shellView) taskRef() TaskRef {
 	return TaskRef{Host: host, ID: s.Instance}
 }
 
-type peerView struct {
-	Key     string `json:"key,omitempty"`
-	Manager string `json:"manager,omitempty"`
-	UID     TaskID `json:"uid"`
-	ID      string `json:"id"`
-	Detail  string `json:"detail"`
-}
 type inventory struct {
 	LocalHost *hostInfo      `json:"local_host,omitempty"`
 	Resources []resourceView `json:"resources"`
 	Shells    []shellView    `json:"shells"`
-	Peers     []peerView     `json:"peers"`
 	Errors    []string       `json:"errors"`
 }
 
-func (p peerView) taskRef() TaskRef {
-	// A resource key disambiguates peers with the same display name.
-	return TaskRef{Host: originHostKey + "\x00" + p.Manager + "\x00" + p.Key, ID: p.UID}
-}
-
 func emptyInventory() inventory {
-	return inventory{Resources: []resourceView{}, Shells: []shellView{}, Peers: []peerView{}, Errors: []string{}}
+	return inventory{Resources: []resourceView{}, Shells: []shellView{}, Errors: []string{}}
 }
 func viewRecord(r resourceRecord) resourceView {
-	v := resourceView{PeerKey: r.PeerKey, UID: r.UID, ID: r.Kind + "/" + r.Name, Host: r.Host, PeerHostname: r.PeerHostname, Detail: r.Detail}
+	v := resourceView{UID: r.UID, Kind: r.Kind, Name: r.Name, Host: r.Host, PeerHostname: r.PeerHostname, Detail: r.Detail}
 	if r.Kind == "mount" {
 		v.ReadOnly = r.ReadOnly
 		if r.Direction != "->" {
@@ -132,16 +180,6 @@ func viewRecord(r resourceRecord) resourceView {
 		v.Detail = r.HostIP
 	}
 	return v
-}
-
-func excludeLocalResourcePeers(peers []peerView, resources []resourceView) []peerView {
-	local := make(map[string]bool, len(resources))
-	for _, r := range resources {
-		if r.PeerKey != "" {
-			local[r.PeerKey] = true
-		}
-	}
-	return slices.DeleteFunc(peers, func(p peerView) bool { return local[p.Key] })
 }
 
 func mergeInventory(inv inventory, observed []observedShell) inventory {
@@ -189,69 +227,36 @@ func collectInventory() (inventory, error) {
 	return inv, nil
 }
 
-type liveTaskRow struct {
-	shell    *shellView
-	resource *resourceView
-}
-
-// Serialize producers so delayed task notifications cannot overwrite a newer
-// view. Readers only hold rowsMu while copying completed rows.
-func (s *daemonTasks) inventoryChanged(ids ...string) {
-	s.inventoryMu.Lock()
-	defer s.inventoryMu.Unlock()
-	rows := make([]liveTaskRow, len(ids))
-	for i, id := range ids {
-		task := s.shellForSessionKey(id)
-		if task != nil {
+func (s *daemonTasks) appendLiveTasks(inv *inventory, prefix string) {
+	s.mu.Lock()
+	entries := make([]daemonTask, 0, len(s.entries))
+	for _, task := range s.entries {
+		entries = append(entries, task)
+	}
+	s.mu.Unlock()
+	for _, entry := range entries {
+		switch task := entry.(type) {
+		case *shellTask:
 			view := task.snapshot()
-			if view.State != taskExited {
-				rows[i].shell = &view
+			if view.State != taskExited && strings.HasPrefix(view.Instance.String(), prefix) {
+				inv.Shells = append(inv.Shells, view)
 			}
-			continue
-		}
-		switch task := s.lookup(id).(type) {
 		case *daemonResourceTask:
 			task.mu.Lock()
-			if !task.expired() {
+			if !task.expired() && strings.HasPrefix(task.record.UID.String(), prefix) {
 				view := viewRecord(task.record)
-				rows[i].resource = &view
+				view.Peer = task.peerUID != 0
+				inv.Resources = append(inv.Resources, view)
 			}
 			task.mu.Unlock()
-		}
-	}
-	s.rowsMu.Lock()
-	defer s.rowsMu.Unlock()
-	if s.rows == nil {
-		s.rows = make(map[string]liveTaskRow)
-	}
-	for i, row := range rows {
-		if row.shell == nil && row.resource == nil {
-			delete(s.rows, ids[i])
-		} else {
-			s.rows[ids[i]] = row
-		}
-	}
-}
-
-func (s *daemonTasks) appendLiveTasks(inv *inventory, prefix string) {
-	s.rowsMu.RLock()
-	defer s.rowsMu.RUnlock()
-	for _, row := range s.rows {
-		if row.shell != nil {
-			if strings.HasPrefix(row.shell.Instance.String(), prefix) {
-				inv.Shells = append(inv.Shells, *row.shell)
-			}
-		} else if strings.HasPrefix(row.resource.UID.String(), prefix) {
-			inv.Resources = append(inv.Resources, *row.resource)
 		}
 	}
 }
 
 func (a *daemonActivity) liveInventory(prefix string) inventory {
 	inv := emptyInventory()
-	inv.LocalHost = a.host.Load()
+	inv.LocalHost = &a.host
 	a.tasks.appendLiveTasks(&inv, prefix)
-	inv.Peers = excludeLocalResourcePeers(a.peerViews(inv.Peers), inv.Resources)
 	return inv
 }
 
@@ -282,7 +287,6 @@ func readHostedShells() ([]shellView, error) {
 }
 
 func loadInventory(root string, inv inventory) (inventory, error) {
-	inv.Peers = excludeLocalResourcePeers(inv.Peers, inv.Resources)
 	observed, err := accountObservedShells(root)
 	if err != nil {
 		return mergeInventory(inv, nil), fmt.Errorf("read task history: %w", err)

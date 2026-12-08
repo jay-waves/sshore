@@ -1,6 +1,11 @@
 package main
 
-import "testing"
+import (
+	"fmt"
+	"net"
+	"testing"
+	"time"
+)
 
 func TestPrepareHostMountReservesIdentityBeforeReadiness(t *testing.T) {
 	first := &daemonResourceTask{record: resourceRecord{UID: 1, Kind: "mount"}}
@@ -44,5 +49,89 @@ func TestPrepareHostMountRejectsConflictingRemoteIdentity(t *testing.T) {
 				t.Fatalf("prepareHostMount() error = %v, want %q", err, test.want)
 			}
 		})
+	}
+}
+
+func TestPeerResourceStopUsesAnActiveLeaseAfterTheNewestCloses(t *testing.T) {
+	firstServer, firstClient := net.Pipe()
+	defer firstServer.Close()
+	defer firstClient.Close()
+	secondServer, secondClient := net.Pipe()
+	defer secondServer.Close()
+	defer secondClient.Close()
+	newestServer, newestClient := net.Pipe()
+	defer newestServer.Close()
+	defer newestClient.Close()
+
+	tasks := daemonTasks{entries: make(map[TaskID]daemonTask)}
+	peer := peerRecord{AccountID: "peer-account", UID: 42, Version: version, Kind: "mount"}
+	task, first, err := tasks.registerPeer(peer, firstServer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, second, err := tasks.registerPeer(peer, secondServer)
+	if err != nil || current != task {
+		t.Fatalf("same peer task was not reused: %v", err)
+	}
+	current, newest, err := tasks.registerPeer(peer, newestServer)
+	if err != nil || current != task {
+		t.Fatalf("same peer task was not reused: %v", err)
+	}
+	_ = newestClient.Close()
+	tasks.finishPeerLease(task, newest)
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- task.stopTask() }()
+	received := make(chan error, 2)
+	for _, active := range []struct {
+		client net.Conn
+		lease  *peerLease
+	}{{firstClient, first}, {secondClient, second}} {
+		go func(client net.Conn, lease *peerLease) {
+			_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
+			request, err := readMessage(client)
+			if err == nil && request.Type != "stop" {
+				err = fmt.Errorf("active lease received %q", request.Type)
+			}
+			_ = client.Close()
+			tasks.finishPeerLease(task, lease)
+			received <- err
+		}(active.client, active.lease)
+	}
+	for range 2 {
+		if err := <-received; err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("peer task did not finish after its last lease closed")
+	}
+	if tasks.lookupNumber(peer.UID) != nil {
+		t.Fatal("peer task remained registered after its last lease closed")
+	}
+}
+
+func TestUnnamedResourceKeepsUIDSeparateFromName(t *testing.T) {
+	const id TaskID = 0x12345678
+	tasks := daemonTasks{entries: make(map[TaskID]daemonTask)}
+	task, err := tasks.registerResource(resourceRecord{UID: id, Kind: "mount"}, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := viewRecord(task.record)
+	if view.UID != id || view.Kind != "mount" || view.Name != "" {
+		t.Fatalf("unnamed resource identity = (%s, %q, %q)", view.UID, view.Kind, view.Name)
+	}
+	if task.taskName() != "" {
+		t.Fatalf("unnamed resource has task name %q", task.taskName())
+	}
+	selected, err := tasks.confirmedResourceStops([]resourceMutation{{Kind: view.Kind, Name: view.Name, ID: view.UID}})
+	if err != nil || len(selected) != 1 || selected[0] != task {
+		t.Fatalf("unnamed resource could not be selected by UID: %v", err)
 	}
 }

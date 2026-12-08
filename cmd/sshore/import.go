@@ -51,7 +51,7 @@ func runHostMount(parsed cliArguments) (int, error) {
 	if err := validateHostOperand("mount", host); err != nil {
 		return 2, err
 	}
-	o := ftpOptions{Host: host, Remote: remote, Name: importResourceName(host + ":" + remote), SSH: parsed.ssh,
+	o := ftpOptions{Host: host, Remote: remote, Name: parsed.value("--name", ""), SSH: parsed.ssh,
 		IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds(), ExposeMountPaths: remote == "/" || remote == "~"}
 	if err := validateMountConfig(o); err != nil {
 		return 2, err
@@ -70,9 +70,9 @@ func runTunnel(parsed cliArguments) (int, error) {
 		if len(parsed.ssh) != 0 {
 			return 2, usage("tunnel :: does not accept SSH options")
 		}
-		return runRemoteNetworkApproval(protocol)
+		return runRemoteNetworkApproval(protocol, parsed.value("--name", ""))
 	}
-	return startNetworkImport(parsed.operand(0), parsed.ssh)
+	return startTunnel(parsed.operand(0), parsed.ssh, parsed.value("--name", ""))
 }
 
 func parseReverseProtocol(ref string) (string, bool) {

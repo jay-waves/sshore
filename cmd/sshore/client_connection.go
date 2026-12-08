@@ -219,6 +219,17 @@ func openClientTransportContext(ctx context.Context, o *options, transports clie
 	return openRemoteShellTransport(ctx, o, transports, nil, nil)
 }
 
+func openHostedTransport(ctx context.Context, o options) (net.Conn, error) {
+	setup, err := resolveHostedShell(o.session, o.instance.String())
+	if err != nil {
+		return nil, err
+	}
+	if setup.Target.Instance == 0 {
+		return nil, fmt.Errorf("shell instance changed; refresh with ssho pslist")
+	}
+	return dialLocalSessionContext(ctx, setup.Daemon, setup.Target.Instance.String(), time.Now().Add(time.Second))
+}
+
 func openLocalTask(ctx context.Context, o *options, transports clientTransports) (net.Conn, error) {
 	if o.selectedID != 0 || o.command != "sh" {
 		c, uid, err := openNativeShell(ctx, o.session, o.selectedID)
@@ -242,7 +253,7 @@ func openLocalTask(ctx context.Context, o *options, transports clientTransports)
 		}
 		return c, err
 	}
-	stop, _, err := claimShellOwner(context.Background(), func() (net.Conn, error) { return open(ctx, setup.Target.Instance.String()) }, setup.Target.Instance.String(), false)
+	stop, _, err := claimShellOwner(context.Background(), func() (net.Conn, error) { return open(ctx, setup.Target.Instance.String()) }, setup.Target.Instance.String())
 	if err != nil {
 		return nil, err
 	}

@@ -14,7 +14,7 @@ type elevatedTunWorker struct{}
 
 func (*elevatedTunWorker) close() error { return nil }
 
-func (*daemonTasks) runElevatedWindowsNetworkImport(context.Context, resourceConfig, *jsontext.Encoder, net.Conn, io.Writer, localDaemonRequest, *daemonResourceTask) error {
+func (*daemonTasks) runElevatedTunnelWorker(context.Context, resourceConfig, *jsontext.Encoder, net.Conn, io.Writer, localDaemonRequest, *daemonResourceTask) error {
 	return errors.New("elevated Windows tunnel worker is unavailable on this platform")
 }
 

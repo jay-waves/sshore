@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/subtle"
 	json "encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -225,10 +226,29 @@ func daemonRoutes(record daemonRecord, activity *daemonActivity, stop func()) *h
 	mux.HandleFunc("POST /leases", func(w http.ResponseWriter, r *http.Request) {
 		var req leaseRequest
 		if readDaemonBody(w, r, &req) {
-			serveDaemonStream(w, r, func(c net.Conn) { activity.serve(c, req, true) })
+			serveDaemonStream(w, r, func(c net.Conn) { activity.serve(c, req) })
 		}
 	})
-	registerPlatformDaemonRoutes(mux, tasks)
+	mux.HandleFunc("POST /shells", func(w http.ResponseWriter, r *http.Request) {
+		var req hostedShellRequest
+		if !readDaemonBody(w, r, &req) {
+			return
+		}
+		if !filepath.IsAbs(req.Directory) {
+			http.Error(w, "invalid shell creation", 400)
+			return
+		}
+		shell, err := tasks.registerHostedShell(req)
+		if err != nil {
+			status := http.StatusConflict
+			if errors.Is(err, errDaemonDraining) {
+				status = http.StatusServiceUnavailable
+			}
+			http.Error(w, err.Error(), status)
+			return
+		}
+		_ = json.MarshalWrite(w, shell.target())
+	})
 	mux.HandleFunc("POST /launch", func(w http.ResponseWriter, r *http.Request) {
 		var req localDaemonRequest
 		if !readDaemonBody(w, r, &req) {

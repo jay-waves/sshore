@@ -10,8 +10,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
-	"sync"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
 )
@@ -19,7 +17,6 @@ import (
 // The account daemon owns resource identity.
 type resourceRecord struct {
 	UID                                          TaskID `json:",omitzero"`
-	PeerKey                                      string `json:",omitempty"`
 	Kind, Detail, Name, Host, Remote, Mountpoint string
 	HostIP                                       string `json:"host_ip,omitempty"`
 	PeerHostname                                 string `json:",omitempty"`
@@ -37,15 +34,15 @@ type resourceStartup struct {
 }
 
 type resourceConfig struct {
-	UID     TaskID `json:",omitzero"`
-	PeerKey string `json:",omitempty"`
-	Mount   *ftpOptions
-	Network *networkConfig
-	Auth    *sshAuthEndpoint `json:",omitempty"`
+	UID       TaskID `json:",omitzero"`
+	AccountID string `json:"account_id,omitempty"`
+	Mount     *ftpOptions
+	Tunnel    *tunnelConfig
+	Auth      *sshAuthEndpoint `json:",omitempty"`
 }
 
 func (c resourceConfig) record() resourceRecord {
-	record := resourceRecord{UID: c.UID, PeerKey: c.PeerKey, Kind: c.kind()}
+	record := resourceRecord{UID: c.UID, Kind: c.kind()}
 	switch record.Kind {
 	case "mount":
 		m := c.Mount
@@ -55,7 +52,7 @@ func (c resourceConfig) record() resourceRecord {
 			record.Direction = "->"
 		}
 	case "tunnel":
-		n := c.Network
+		n := c.Tunnel
 		record.Name, record.Host, record.Direction = n.Name, n.Host, "<-"
 		if n.Reverse {
 			record.Direction = "->"
@@ -66,9 +63,9 @@ func (c resourceConfig) record() resourceRecord {
 
 func (c resourceConfig) kind() string {
 	switch {
-	case c.Mount != nil && c.Network == nil:
+	case c.Mount != nil && c.Tunnel == nil:
 		return "mount"
-	case c.Network != nil && c.Mount == nil:
+	case c.Tunnel != nil && c.Mount == nil:
 		return "tunnel"
 	default:
 		return ""
@@ -79,10 +76,9 @@ type resourceService struct {
 	log       io.Writer
 	directory string
 
-	record      resourceRecord
-	auth        *sshAuthEndpoint
-	peerKeyOnce sync.Once
-	peerKey     string
+	record    resourceRecord
+	accountID string
+	auth      *sshAuthEndpoint
 }
 
 func (s *resourceService) observePeer(info hostInfo) {
@@ -115,8 +111,7 @@ func stopConfirmedResources(ctx context.Context, views []resourceView) error {
 	}
 	changes := make([]resourceMutation, len(views))
 	for i, view := range views {
-		kind, name, _ := strings.Cut(view.ID, "/")
-		changes[i] = resourceMutation{Kind: kind, Ref: name, ID: view.UID}
+		changes[i] = resourceMutation{Kind: view.Kind, Name: view.Name, ID: view.UID}
 	}
 	reply, err := daemonResourceRequest(ctx, "/resources/stop-confirmed", changes)
 	if err != nil {
@@ -129,11 +124,11 @@ func stopConfirmedResources(ctx context.Context, views []resourceView) error {
 	for i, failure := range reply.Failures {
 		change := changes[i]
 		if failure != "" {
-			failures = append(failures, fmt.Errorf("%s/%s: %s", change.Kind, change.Ref, failure))
+			failures = append(failures, fmt.Errorf("%s/%s: %s", change.Kind, change.displayName(), failure))
 		} else if len(reply.Retained) != 0 && reply.Retained[i] {
-			fmt.Fprintf(os.Stdout, "Disconnected %s/%s. Mountpoint retained.\n", change.Kind, change.Ref)
+			fmt.Fprintf(os.Stdout, "Disconnected %s/%s. Mountpoint retained.\n", change.Kind, change.displayName())
 		} else {
-			printStoppedResource(change.Kind, change.Ref)
+			printStoppedResource(change.Kind, change.displayName())
 		}
 	}
 	return errors.Join(failures...)
@@ -210,6 +205,10 @@ func launchResourceBackground(ctx context.Context, config resourceConfig, direct
 }
 
 func reportResourceStartup(record resourceRecord) {
+	name := record.Name
+	if name == "" {
+		name = record.UID.String()
+	}
 	detail := record.Detail
 	if record.Kind == "mount" {
 		mode := "read-write"
@@ -224,15 +223,9 @@ func reportResourceStartup(record resourceRecord) {
 	} else if record.Kind == "tunnel" && record.Direction == "->" {
 		detail = fmt.Sprintf("%s -> local services at %s", record.Host, record.HostIP)
 	}
-	logutil.New(os.Stdout).Info(fmt.Sprintf("Started %s/%s: %s", record.Kind, record.Name, cleanText(detail)))
+	logutil.New(os.Stdout).Info(fmt.Sprintf("Started %s/%s: %s", record.Kind, name, cleanText(detail)))
 }
 
 func (s *resourceService) peerTask(detail string) peerRecord {
-	s.peerKeyOnce.Do(func() {
-		s.peerKey = s.record.PeerKey
-		if s.peerKey == "" {
-			s.peerKey = newOpaqueUID()
-		}
-	})
-	return peerRecord{Direction: s.record.Direction, UID: s.record.UID, Version: version, Key: s.peerKey, ID: s.record.Kind + "/" + s.record.Name, Manager: taskManagerLabel(), Detail: cleanText(detail)}
+	return peerRecord{AccountID: s.accountID, UID: s.record.UID, Version: version, Kind: s.record.Kind, Name: s.record.Name, Detail: cleanText(detail)}
 }

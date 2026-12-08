@@ -13,7 +13,7 @@ func TestInlineControlPayloads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Cols != 80 || m.Host == nil || m.Host.SSHServer != "10.0.0.12" || advertisedHost(m).Hostname != "node-07" {
+	if m.Cols != 80 || m.Host == nil || m.Host.SSHServer != "10.0.0.12" || m.AdvertisedHost().Hostname != "node-07" {
 		t.Fatalf("incorrect control payloads: %+v", m)
 	}
 	var out bytes.Buffer

@@ -30,15 +30,9 @@ func TestInventoryReadsHistoryWhileShellIsBusy(t *testing.T) {
 	}
 
 	defer shell.session.Close()
-	// Publishing a changed shell may wait for its frontend. Readers must
-	// still be able to read the completed rows.
+	// A live snapshot must not depend on the frontend's route lock.
 	shell.mu.Lock()
-	done := make(chan struct{})
-	defer func() { shell.mu.Unlock(); <-done }()
-	go func() {
-		defer close(done)
-		tasks.inventoryChanged(shell.id().String())
-	}()
+	defer shell.mu.Unlock()
 	type result struct {
 		inventory
 		error
@@ -79,18 +73,6 @@ func TestInventoryProbeSkipsDaemonBeforeEndpointPublication(t *testing.T) {
 	// An account can already own the lock while loading its history.
 	if _, err := ownedDaemonRecord(dir, 0); !os.IsNotExist(err) {
 		t.Fatalf("unpublished daemon endpoint: %v", err)
-	}
-}
-
-func TestLiveInventoryOmitsItsOwnResourcePeers(t *testing.T) {
-	resources := []resourceView{{PeerKey: "same-resource", UID: 0xab123456, ID: "mount/shared"}}
-	peers := []peerView{
-		{Key: "same-resource", UID: 0xab123456, Manager: "local", ID: "mount/shared"},
-		{Key: "other-resource", UID: 0xab123457, Manager: "remote", ID: "mount/other"},
-	}
-	got := excludeLocalResourcePeers(peers, resources)
-	if len(got) != 1 || got[0].Key != "other-resource" {
-		t.Fatalf("own resource appeared as an ambiguous peer: %+v", got)
 	}
 }
 

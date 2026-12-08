@@ -5,6 +5,26 @@ import (
 	"testing"
 )
 
+func TestWithdrawnSessionCanBeCompletedOnce(t *testing.T) {
+	var tree forest
+	node := &treeNode{done: make(chan struct{})}
+	if !tree.end(node, nodeWithdrawn) || !node.Ended() {
+		t.Fatal("live session was not withdrawn")
+	}
+	if tree.end(node, nodeWithdrawn) {
+		t.Fatal("session was withdrawn twice")
+	}
+	if !tree.end(node, nodeClosing) {
+		t.Fatal("withdrawn session could not claim completion")
+	}
+	if tree.end(node, nodeClosing) {
+		t.Fatal("completion was claimed twice")
+	}
+	if tree.end(node, nodeWithdrawn) {
+		t.Fatal("completion regressed to withdrawn")
+	}
+}
+
 func TestFailedAdoptionLeavesParentReservationAvailable(t *testing.T) {
 	var tree forest
 	attach := func(node *treeNode, key string, canAttach func() bool, activate func(*reservation) error) (*treeNode, error) {
@@ -16,7 +36,10 @@ func TestFailedAdoptionLeavesParentReservationAvailable(t *testing.T) {
 		if !tree.finishAttach(r, err == nil) && err == nil {
 			err = ErrUnavailable
 		}
-		return r.adopted, err
+		if r.adopted {
+			return r.parent, err
+		}
+		return nil, err
 	}
 	parent, target := &treeNode{id: "parent"}, &treeNode{id: "target"}
 	allow := func() bool { return true }
@@ -31,8 +54,14 @@ func TestFailedAdoptionLeavesParentReservationAvailable(t *testing.T) {
 	if !ok {
 		t.Fatal("could not reserve the parent's terminal")
 	}
+	if parentClaim.state != reservationInputHeld {
+		t.Fatalf("held active claim state = %v", parentClaim.state)
+	}
 	defer release()
 	tree.releaseInput(parentClaim)
+	if parentClaim.state != reservationHeld {
+		t.Fatalf("detached held claim state = %v", parentClaim.state)
+	}
 
 	failure := errors.New("terminal setup failed")
 	if _, err := attach(target, parentClaim.key, allow, func(*reservation) error {
@@ -50,6 +79,9 @@ func TestFailedAdoptionLeavesParentReservationAvailable(t *testing.T) {
 	})
 	if err != nil || adopted != parent || target.Parent() != parent || !tree.waiting(parent) {
 		t.Fatalf("adoption did not suspend the parent: %v", err)
+	}
+	if childClaim.state != reservationInput || parentClaim.state != reservationHeld {
+		t.Fatalf("active child/held parent states = %v/%v", childClaim.state, parentClaim.state)
 	}
 	if _, err := attach(parent, parentClaim.key, allow, func(*reservation) error {
 		t.Fatal("parent received input during the child's attachment")

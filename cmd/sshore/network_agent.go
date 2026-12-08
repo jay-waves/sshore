@@ -12,12 +12,16 @@ import (
 	"github.com/jay-waves/sshore/internal/ssh"
 )
 
-func serveNetworkAgent(c *stdioPipe) error {
+func serveNetworkAgent(c *stdioPipe, peer *peerRecord) error {
 	mux, err := ssh.NewStreamMux(c, false)
 	if err != nil {
 		return err
 	}
 	defer mux.Close()
+	if peer != nil {
+		release := beginIncomingTask(*peer, func() { _ = mux.Close() })
+		defer release()
+	}
 	control, err := mux.AcceptStream()
 	if err != nil {
 		return err

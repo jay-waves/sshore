@@ -52,7 +52,7 @@ func executeLocalApproval(request *requestRecord) error {
 
 func reviewLocalOperations(ctx context.Context, request requestRecord) error {
 	var mount ftpOptions
-	var network networkConfig
+	var tunnel tunnelConfig
 	var started resourceRecord
 	err := termui.RunLocalConsole(func(*termui.LocalConsole) error {
 		// Release stdin before the SSH broker reads credentials in this console.
@@ -64,8 +64,8 @@ func reviewLocalOperations(ctx context.Context, request requestRecord) error {
 				mount, err = selectApprovedMount(input, &request)
 			case "mount-reverse":
 				mount, err = selectApprovedReverseMount(input, &request)
-			case "network":
-				network, err = selectApprovedNetwork(input, &request)
+			case "tunnel":
+				tunnel, err = selectApprovedTunnel(input, &request)
 			default:
 				err = fmt.Errorf("unsupported approval operation")
 			}
@@ -84,7 +84,7 @@ func reviewLocalOperations(ctx context.Context, request requestRecord) error {
 		if request.Operations[0].Kind == "mount" || request.Operations[0].Kind == "mount-reverse" {
 			started, err = launchMount(ctx, mount)
 		} else {
-			started, err = launchResourceBackground(ctx, resourceConfig{Network: &network}, network.Connection.Directory)
+			started, err = launchResourceBackground(ctx, resourceConfig{Tunnel: &tunnel}, tunnel.Connection.Directory)
 		}
 		return err
 	})
@@ -98,7 +98,7 @@ func approvalDescription(request requestRecord) string {
 	var body strings.Builder
 	fmt.Fprintf(&body, "From %s / %s\n", cleanText(request.Connection.Host), cleanText(request.Connection.Session))
 	op := request.Operations[0]
-	if op.Kind == "network" {
+	if op.Kind == "tunnel" {
 		fmt.Fprintf(&body, "\nAllow remote %s connections to this machine at %s", strings.ToUpper(cleanText(op.Protocol)), cleanText(op.VirtualIP))
 		return body.String()
 	}
@@ -117,17 +117,17 @@ func approvalDescription(request requestRecord) string {
 	return body.String()
 }
 
-func selectApprovedNetwork(input *termui.Input, r *requestRecord) (networkConfig, error) {
+func selectApprovedTunnel(input *termui.Input, r *requestRecord) (tunnelConfig, error) {
 	op := r.Operations[0]
 	line, err := input.Read("Allow remote connections? [y/N]: ", false)
 	if err != nil {
-		return networkConfig{}, fmt.Errorf("approval cancelled: %w", err)
+		return tunnelConfig{}, fmt.Errorf("approval cancelled: %w", err)
 	}
 	if !termui.ConfirmYes(line) {
-		return networkConfig{}, fmt.Errorf("approval declined")
+		return tunnelConfig{}, fmt.Errorf("approval declined")
 	}
-	return networkConfig{
-		Host: r.Connection.Host, Name: importResourceName("reverse:" + r.Connection.Host),
+	return tunnelConfig{
+		Host: r.Connection.Host, Name: op.Name,
 		Protocol: op.Protocol, Reverse: true, VirtualIP: op.VirtualIP, WorkerID: op.WorkerID,
 		Connection: &r.Connection, ApprovalID: r.ID, ResumePID: r.PID,
 	}, nil
@@ -167,13 +167,14 @@ func selectApprovedMount(input *termui.Input, r *requestRecord) (ftpOptions, err
 		return ftpOptions{}, err
 	}
 	return ftpOptions{
-		Host: r.Connection.Host, Remote: op.Path, Mountpoint: mountpoint, ReadOnly: op.ReadOnly,
+		Host: r.Connection.Host, Remote: op.Path, Mountpoint: mountpoint, ReadOnly: op.ReadOnly, Name: op.Name,
 		IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds(),
 		ApprovalID:     r.ID, ResumePID: r.PID, Connection: &r.Connection,
 	}, nil
 }
 
 func selectApprovedReverseMount(input *termui.Input, r *requestRecord) (ftpOptions, error) {
+	op := r.Operations[0]
 	line, err := input.Read("Export this client's home directory? [y/N]: ", false)
 	if err != nil {
 		return ftpOptions{}, fmt.Errorf("approval cancelled: %w", err)
@@ -195,7 +196,7 @@ func selectApprovedReverseMount(input *termui.Input, r *requestRecord) (ftpOptio
 	}
 	return ftpOptions{Host: r.Connection.Host, SSH: r.Connection.SSH, SSHDirectory: r.Connection.Directory,
 		Remote: "/", Mountpoint: "~/n/" + hostname, LocalSource: home,
-		Name: importResourceName("reverse:" + r.Connection.Host), ExcludeMountTree: true,
+		Name: op.Name, ExcludeMountTree: true,
 		IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds()}, nil
 }
 

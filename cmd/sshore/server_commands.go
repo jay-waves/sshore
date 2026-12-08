@@ -40,6 +40,7 @@ type remoteServiceRequest struct {
 	Argv        []string            `json:"argv,omitempty"`
 	TaskIDs     []TaskID            `json:"task_ids,omitempty"`
 	Mount       *mountExportRequest `json:"mount,omitempty"`
+	Peer        *peerRecord         `json:"peer,omitempty"`
 	Release     string              `json:"release"`
 	Operation   string              `json:"operation"`
 	Mode        string              `json:"mode,omitempty"`

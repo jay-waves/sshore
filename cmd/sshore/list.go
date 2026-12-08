@@ -68,17 +68,16 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 		rows = append(rows, taskTableRow{s.Instance.String(), s.Name, terminalTaskKind(s.Program), host, s.State, s.Owner.String(), detail, selected})
 	}
 	for _, r := range inv.Resources {
-		kind, name := r.kindAndName()
 		detail := resourceListDetail(r, home)
-		if kind == "tunnel" {
-			name = ""
+		if r.Kind == "tunnel" {
 			detail = joinTaskDetails(r.Host, detail)
 		}
-		rows = append(rows, taskTableRow{r.UID.String(), name, kind, localInventoryHost, taskActive, "", detail, false})
-	}
-	for _, p := range inv.Peers {
-		kind, name, _ := strings.Cut(p.ID, "/")
-		rows = append(rows, taskTableRow{p.UID.String(), name, kind, originHostKey, taskActive, "", readOnlyDetail(p.Detail), false})
+		host := localInventoryHost
+		if r.Peer {
+			host = originHostKey
+			detail = readOnlyDetail(r.Detail)
+		}
+		rows = append(rows, taskTableRow{r.UID.String(), r.Name, r.Kind, host, taskActive, "", detail, false})
 	}
 	rows = slices.DeleteFunc(rows, func(row taskTableRow) bool {
 		return taskHiddenFromInventory(row.state)

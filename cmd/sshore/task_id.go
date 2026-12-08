@@ -7,10 +7,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jay-waves/sshore/internal/ipc"
+	"github.com/jay-waves/sshore/internal/shellproto"
 )
 
-type TaskID = ipc.TaskID
+type TaskID = shellproto.TaskID
 
 // TaskRef identifies a task in an inventory that can contain multiple hosts.
 type TaskRef struct {

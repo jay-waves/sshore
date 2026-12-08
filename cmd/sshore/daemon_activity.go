@@ -2,93 +2,32 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/jay-waves/sshore/internal/ipc"
 )
 
-const daemonHeartbeatInterval = ipc.HeartbeatInterval
-const daemonHeartbeatTimeout = ipc.HeartbeatTimeout
-
 type leaseRequest struct {
-	Kind string
-	Peer *peerRecord
-}
-type activityLease struct {
-	order uint64
-	peer  *peerRecord
+	Peer *peerRecord `json:"peer,omitempty"`
 }
 
 // All live advertisements and leases belong to the account daemon. No state
 // file or PID scan can recreate a lease after its connection has gone away.
 type daemonActivity struct {
-	record        daemonRecord
-	host          atomic.Pointer[hostInfo]
-	tasks         *daemonTasks
-	mu            sync.Mutex
-	leases        map[*activityLease]struct{}
-	nextPeerOrder uint64
+	record daemonRecord
+	host   hostInfo
+	tasks  *daemonTasks
 }
 
 var accountActivity atomic.Pointer[daemonActivity]
 
-func (s *daemonActivity) registerLease(request leaseRequest) (*activityLease, error) {
-	if request.Kind != "incoming" && request.Peer != nil {
-		return nil, fmt.Errorf("unexpected activity lease metadata")
+func validateLeaseRequest(request leaseRequest) error {
+	if request.Peer != nil && validateRemoteTask(*request.Peer) != nil {
+		return fmt.Errorf("invalid origin resource record")
 	}
-	l := &activityLease{}
-	switch request.Kind {
-	case "heartbeat":
-	case "incoming":
-		if request.Peer == nil {
-			return nil, fmt.Errorf("invalid origin resource record")
-		}
-		peer := *request.Peer
-		if validateRemoteTask(peer) != nil {
-			return nil, fmt.Errorf("invalid origin resource record")
-		}
-		l.peer = &peer
-	default:
-		return nil, fmt.Errorf("invalid activity lease kind")
-	}
-	s.mu.Lock()
-	if s.leases == nil {
-		s.leases = make(map[*activityLease]struct{})
-	}
-	if l.peer != nil {
-		s.nextPeerOrder++
-		l.order = s.nextPeerOrder
-	}
-	s.leases[l] = struct{}{}
-	s.mu.Unlock()
-	return l, nil
-}
-func (s *daemonActivity) remove(l *activityLease) {
-	s.mu.Lock()
-	delete(s.leases, l)
-	s.mu.Unlock()
-}
-
-func (s *daemonActivity) peerViews(rows []peerView) []peerView {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	newest := make(map[string]*activityLease)
-	for lease := range s.leases {
-		if p := lease.peer; p != nil && (newest[p.Key] == nil || newest[p.Key].order < lease.order) {
-			newest[p.Key] = lease
-		}
-	}
-	for _, lease := range newest {
-		p := lease.peer
-		rows = append(rows, peerView{Manager: p.Manager, Key: p.Key, UID: p.UID, ID: p.ID, Detail: p.Detail})
-	}
-	return rows
+	return nil
 }
 
 func openActivity(parent context.Context, r leaseRequest) (net.Conn, error) {
@@ -100,66 +39,42 @@ func openActivity(parent context.Context, r leaseRequest) (net.Conn, error) {
 	}
 	return dialDaemonStream(ctx, record.daemonEndpoint, time.Now().Add(10*time.Second), "/leases", r)
 }
-func (s *daemonActivity) serve(c net.Conn, r leaseRequest, heartbeat bool) error {
-	l, err := s.registerLease(r)
-	if err != nil {
+func (s *daemonActivity) serve(c net.Conn, r leaseRequest) error {
+	if err := validateLeaseRequest(r); err != nil {
 		return err
 	}
+	var task *daemonResourceTask
+	var lease *peerLease
+	var err error
+	if r.Peer != nil {
+		task, lease, err = s.tasks.registerPeer(*r.Peer, c)
+		if err != nil {
+			return err
+		}
+	}
 	if err := writeMessage(c, message{Type: "activity_ready"}); err != nil {
-		s.remove(l)
+		if task != nil {
+			s.tasks.finishPeerLease(task, lease)
+		}
 		_ = c.Close()
 		return err
 	}
 	_ = c.SetDeadline(time.Time{})
-	if !heartbeat {
-		// Both endpoints suspend together. Only closure ends a native shell's lease.
-		defer s.remove(l)
-		defer c.Close()
-		_, err := readMessage(c)
-		if err == nil {
-			return fmt.Errorf("unexpected native owner message")
-		}
-		return err
+	if task != nil {
+		defer s.tasks.finishPeerLease(task, lease)
 	}
-	pulse := time.NewTicker(daemonHeartbeatInterval)
-	defer pulse.Stop()
-	done := make(chan error, 1)
-	defer func() {
-		_ = c.Close()
-		<-done
-	}()
-	go func() {
-		defer close(done)
-		// Read-side termination retires the lease even if a pulse write is blocked.
-		defer s.remove(l)
-		for {
-			_ = c.SetReadDeadline(time.Now().Add(daemonHeartbeatTimeout))
-			m, err := readMessage(c)
-			if err != nil {
-				if errors.Is(err, os.ErrDeadlineExceeded) {
-					err = fmt.Errorf("heartbeat acknowledgement timed out: %w", err)
-				}
-				done <- err
-				return
-			}
-			switch m.Type {
-			case "alive":
-			case "release":
-				return
-			default:
-				done <- fmt.Errorf("unexpected heartbeat reply")
-				return
-			}
-		}
-	}()
+	defer c.Close()
 	for {
-		select {
-		case err := <-done:
+		timeout := time.AfterFunc(daemonHeartbeatTimeout, func() { _ = c.Close() })
+		m, err := readMessage(c)
+		if !timeout.Stop() {
+			return fmt.Errorf("heartbeat timed out")
+		}
+		if err != nil {
 			return err
-		case <-pulse.C:
-			if err := sendLeaseMessage(c, "pulse"); err != nil {
-				return fmt.Errorf("send heartbeat: %w", err)
-			}
+		}
+		if m.Type != "pulse" {
+			return fmt.Errorf("unexpected activity message")
 		}
 	}
 }
@@ -170,29 +85,16 @@ func sendLeaseMessage(c net.Conn, kind string) error {
 	return writeMessage(c, message{Type: kind})
 }
 
-// A client has no polling timer. The daemon sends pulses and observes EOF or
-// missed acknowledgements; closing this lease releases activity immediately.
 func leaseActivity(r leaseRequest) (func(), error) {
-	if s := accountActivity.Load(); s != nil {
-		l, err := s.registerLease(r)
-		if err != nil {
-			return nil, err
-		}
-		return func() { s.remove(l) }, nil
+	c, err := openActivity(context.Background(), r)
+	if err != nil {
+		return nil, err
 	}
-	stop, _, err := remoteActivity(context.Background(), r)
+	stop, _, err := acceptActivityLeaseControl(context.Background(), c, nil)
 	return stop, err
 }
 
-func remoteActivity(ctx context.Context, r leaseRequest) (func(), <-chan struct{}, error) {
-	c, err := openActivity(ctx, r)
-	if err != nil {
-		return nil, nil, err
-	}
-	return acceptActivityLease(ctx, c, true)
-}
-
-func acceptActivityLease(ctx context.Context, c net.Conn, heartbeat bool) (func(), <-chan struct{}, error) {
+func acceptActivityLeaseControl(ctx context.Context, c net.Conn, onStop func()) (func(), <-chan struct{}, error) {
 	closeConnection := sync.OnceFunc(func() { _ = c.Close() })
 	stop := context.AfterFunc(ctx, closeConnection)
 	ready, err := readMessage(c)
@@ -211,57 +113,32 @@ func acceptActivityLease(ctx context.Context, c net.Conn, heartbeat bool) (func(
 	}
 	_ = c.SetDeadline(time.Time{})
 	finished := make(chan struct{})
-	if !heartbeat {
-		go func() {
-			defer close(finished)
-			defer closeConnection()
-			defer stop()
-			_, _ = readMessage(c)
-		}()
-		return func() { closeConnection(); <-finished }, finished, nil
-	}
-	var writeMu sync.Mutex
 	go func() {
 		defer close(finished)
 		defer closeConnection()
 		defer stop()
-		for {
-			_ = c.SetReadDeadline(time.Now().Add(daemonHeartbeatTimeout))
-			// SSH forwarded channels do not implement read deadlines. Closing the
-			// endpoint bounds a missing pulse on those transports as well.
-			timeout := time.AfterFunc(daemonHeartbeatTimeout, closeConnection)
-			m, err := readMessage(c)
-			alive := timeout.Stop()
-			if !alive || err != nil || m.Type != "pulse" {
-				return
+		ticker := time.NewTicker(daemonHeartbeatInterval)
+		defer ticker.Stop()
+		go func() {
+			for {
+				select {
+				case <-finished:
+					return
+				case <-ctx.Done():
+					closeConnection()
+					return
+				case <-ticker.C:
+					if sendLeaseMessage(c, "pulse") != nil {
+						closeConnection()
+						return
+					}
+				}
 			}
-			writeMu.Lock()
-			err = sendLeaseMessage(c, "alive")
-			writeMu.Unlock()
-			if err != nil {
-				return
-			}
+		}()
+		_, _ = readMessage(c)
+		if onStop != nil {
+			onStop()
 		}
 	}()
-	return sync.OnceFunc(func() {
-		select {
-		case <-finished:
-			return
-		default:
-		}
-		writeMu.Lock()
-		err := sendLeaseMessage(c, "release")
-		writeMu.Unlock()
-		if err == nil {
-			select {
-			case <-finished:
-			case <-time.After(5 * time.Second):
-			}
-		}
-		stop()
-		_ = c.Close()
-		<-finished
-	}), finished, nil
+	return sync.OnceFunc(func() { closeConnection(); <-finished }), finished, nil
 }
-
-func (s *daemonActivity) busy() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.leases) != 0 }

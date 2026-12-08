@@ -1,8 +1,11 @@
 package tmux
 
 import (
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -10,7 +13,95 @@ import (
 
 	"github.com/jay-waves/sshore/internal/ipc"
 	"github.com/jay-waves/sshore/internal/pty"
+	"github.com/jay-waves/sshore/internal/shellproto"
+	"github.com/jay-waves/sshore/internal/term"
 )
+
+var ErrTerminalEndpoint = errors.New("terminal endpoint expired or already claimed")
+
+type terminalEndpoint struct {
+	net.Conn
+	output io.Writer
+	done   chan struct{}
+	once   sync.Once
+}
+
+func (t *terminalEndpoint) Write(p []byte) (int, error) { return t.output.Write(p) }
+
+func (t *terminalEndpoint) Close() error {
+	var err error
+	t.once.Do(func() {
+		err = t.Conn.Close()
+		close(t.done)
+	})
+	return err
+}
+
+func (t *Session) OfferTerminal(conn net.Conn, codec, version string) error {
+	if codec != "" && codec != term.OutputCodec {
+		return fmt.Errorf("unsupported terminal compression %q", codec)
+	}
+	state := t.Snapshot()
+	if state.State == StateExited || state.Stopping {
+		return ErrEnded
+	}
+	terminal := &terminalEndpoint{Conn: conn, output: conn, done: make(chan struct{})}
+	if codec != "" {
+		terminal.output = term.NewOutputWriter(conn)
+	}
+	token := rand.Text()
+	t.guard.Lock()
+	if t.exited() || t.stoppingLocked() {
+		t.guard.Unlock()
+		return ErrEnded
+	}
+	if len(t.endpoints) >= 8 {
+		t.guard.Unlock()
+		return errors.New("too many pending terminal endpoints")
+	}
+	if t.endpoints == nil {
+		t.endpoints = make(map[string]*terminalEndpoint)
+	}
+	t.endpoints[token] = terminal
+	t.guard.Unlock()
+	defer func() {
+		t.guard.Lock()
+		if t.endpoints[token] == terminal {
+			delete(t.endpoints, token)
+		}
+		t.guard.Unlock()
+		_ = terminal.Close()
+	}()
+	timer := time.AfterFunc(5*time.Second, func() {
+		if expired := t.takeTerminal(token); expired != nil {
+			_ = expired.Close()
+		}
+	})
+	defer timer.Stop()
+	if err := shellproto.WriteStream(conn, shellproto.Message{Type: "terminal_ready", SoftwareVersion: version, Token: token, Compression: codec}); err != nil {
+		return err
+	}
+	select {
+	case <-terminal.done:
+	case <-t.Done():
+	}
+	return nil
+}
+
+func (t *Session) ClaimTerminal(token string) (TerminalStream, error) {
+	if terminal := t.takeTerminal(token); terminal != nil {
+		return terminal, nil
+	}
+	return nil, ErrTerminalEndpoint
+}
+
+func (t *Session) takeTerminal(token string) *terminalEndpoint {
+	t.guard.Lock()
+	defer t.guard.Unlock()
+	terminal := t.endpoints[token]
+	delete(t.endpoints, token)
+	return terminal
+}
 
 // Attachment owns a terminal byte stream and its delivered input/output offsets.
 type Attachment struct {
@@ -47,28 +138,28 @@ func NewAttachment(terminal TerminalStream) *Attachment {
 
 func (a *Attachment) SetControlStream(control ControlStream) { a.control = control }
 
-func (a *Attachment) ControlMessage(message ipc.Message) error {
+func (a *Attachment) ControlMessage(message shellproto.Message) error {
 	a.controlMu.Lock()
 	defer a.controlMu.Unlock()
 	if a.control == nil {
 		return io.ErrClosedPipe
 	}
-	return ipc.WriteStream(a.control, message)
+	return shellproto.WriteStream(a.control, message)
 }
 
-func (a *Attachment) ControlRead() (ipc.Message, error) {
+func (a *Attachment) ControlRead() (shellproto.Message, error) {
 	if a.control == nil {
-		return ipc.Message{}, io.ErrClosedPipe
+		return shellproto.Message{}, io.ErrClosedPipe
 	}
-	return ipc.ReadMessage(a.control)
+	return shellproto.ReadMessage(a.control)
 }
 
 // NextControlMessage handles liveness pulses before returning an attachment action.
 
-func (a *Attachment) NextControlMessage() (ipc.Message, error) {
+func (a *Attachment) NextControlMessage() (shellproto.Message, error) {
 	for {
 		if a.heartbeat {
-			_ = a.SetControlReadDeadline(time.Now().Add(ipc.HeartbeatTimeout))
+			_ = a.SetControlReadDeadline(time.Now().Add(shellproto.HeartbeatTimeout))
 		}
 		message, err := a.ControlRead()
 		if err != nil {
@@ -77,8 +168,8 @@ func (a *Attachment) NextControlMessage() (ipc.Message, error) {
 		if !a.heartbeat || message.Type != "pulse" {
 			return message, nil
 		}
-		if err := a.ControlMessage(ipc.Message{Type: "alive"}); err != nil {
-			return ipc.Message{}, err
+		if err := a.ControlMessage(shellproto.Message{Type: "alive"}); err != nil {
+			return shellproto.Message{}, err
 		}
 	}
 }
@@ -92,11 +183,11 @@ func (a *Attachment) SetControlReadDeadline(deadline time.Time) error {
 
 func (a *Attachment) ChildResult(err error) {
 	if err != nil {
-		_ = a.ControlMessage(ipc.Message{Type: "sh_child_error", Error: err.Error()})
+		_ = a.ControlMessage(shellproto.Message{Type: "sh_child_error", Error: err.Error()})
 	}
 }
 
-func (a *Attachment) FinishExit(message ipc.Message) {
+func (a *Attachment) FinishExit(message shellproto.Message) {
 	message.TerminalOffset, message.OutputIncomplete = a.OutputStatus()
 	_ = a.ControlMessage(message)
 	select {
@@ -106,7 +197,7 @@ func (a *Attachment) FinishExit(message ipc.Message) {
 	}
 }
 
-func (a *Attachment) FinishDetach(message ipc.Message) error {
+func (a *Attachment) FinishDetach(message shellproto.Message) error {
 	if err := a.ControlMessage(message); err != nil {
 		return err
 	}
@@ -122,7 +213,7 @@ func (a *Attachment) FinishDetach(message ipc.Message) error {
 }
 
 func (t *Session) ServeAttachment(owner *Attachment,
-	onDetach func(ipc.Message) (bool, error), onControl func(ipc.Message) error,
+	onDetach func(shellproto.Message) (bool, error), onControl func(shellproto.Message) error,
 ) error {
 	for {
 		request, err := owner.NextControlMessage()
@@ -149,17 +240,17 @@ func (t *Session) ServeAttachment(owner *Attachment,
 	}
 }
 
-func (t *Session) handleAttachmentControl(owner *Attachment, message ipc.Message) (bool, error) {
+func (t *Session) handleAttachmentControl(owner *Attachment, message shellproto.Message) (bool, error) {
 	switch message.Type {
 	case "input_barrier":
 		ready, err := owner.DrainInput(message.TerminalOffset)
 		if err != nil || !ready {
 			return true, err
 		}
-		return true, owner.ControlMessage(ipc.Message{Type: "input_drained"})
+		return true, owner.ControlMessage(shellproto.Message{Type: "input_drained"})
 	case "redraw":
 		t.Redraw(owner)
-		return true, owner.ControlMessage(ipc.Message{Type: "redrawn"})
+		return true, nil
 	default:
 		return false, nil
 	}
@@ -273,6 +364,7 @@ func (a *Attachment) readInput(input *inputLease) {
 
 type inputLease struct {
 	terminal *pty.Terminal
+	claim    *reservation
 	mu       sync.Mutex
 	stopped  atomic.Bool
 }

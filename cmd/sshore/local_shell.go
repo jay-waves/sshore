@@ -107,7 +107,10 @@ func runLocalShell(tasks *daemonTasks, req localDaemonRequest, ready func(sessio
 
 func runLocalCommand(o options) (int, error) {
 	if o.hosted {
-		return runHostedCommand(o)
+		if o.command == "attach" {
+			return runClient(o)
+		}
+		return 2, usage("unsupported hosted shell action %s", o.command)
 	}
 	switch o.command {
 	case "sh", "attach":

@@ -1,6 +1,46 @@
 package ipc
 
-import "strings"
+import (
+	json "encoding/json/v2"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/jay-waves/sshore/internal/ssh"
+)
+
+const (
+	MaxControlMessage = 64*1024 + 4096
+)
+
+type ControlStream interface {
+	io.ReadWriteCloser
+	SetReadDeadline(time.Time) error
+	SetWriteDeadline(time.Time) error
+}
+
+func WriteJSON(w io.Writer, value any) error {
+	body, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return ssh.WriteControlFrame(w, body, MaxControlMessage)
+}
+
+func ReadJSON(r io.Reader, target any, options ...json.Options) error {
+	body, err := ssh.ReadControlFrame(r, MaxControlMessage)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(body, target, options...)
+}
+
+func WriteStream(stream ControlStream, value any) error {
+	_ = stream.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	err := WriteJSON(stream, value)
+	_ = stream.SetWriteDeadline(time.Time{})
+	return err
+}
 
 func ValidVersion(version string) bool {
 	_, ok := versionParts(version)

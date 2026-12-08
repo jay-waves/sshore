@@ -11,17 +11,19 @@ import (
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 )
 
-func (tasks *daemonTasks) runReverseNetworkImport(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
-	n := *config.Network
+func (tasks *daemonTasks) runReverseTunnel(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
+	n := *config.Tunnel
 	if err := n.validate(); err != nil {
 		return err
 	}
-	service := &resourceService{record: config.record(), auth: config.Auth, directory: request.Directory, log: log}
+	service := &resourceService{record: config.record(), accountID: config.AccountID, auth: config.Auth, directory: request.Directory, log: log}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	commit := awaitResourceCommit(jsontext.NewDecoder(io.LimitReader(client, daemonBodyLimit)), cancel)
-	operation := operation{Kind: "network", Protocol: n.Protocol, VirtualIP: n.VirtualIP, WorkerID: n.WorkerID}
+	operation := operation{Kind: "tunnel", Name: n.Name, Protocol: n.Protocol, VirtualIP: n.VirtualIP, WorkerID: n.WorkerID}
 	routeRequest := approvedResourceRequest(n.Connection.Session, n.ResumePID, n.ApprovalID, operation)
+	peer := service.peerTask("network tunnel")
+	routeRequest.Peer = &peer
 	var destination sshio.Destination
 	carrier, err := openIndependentResource(ctx, *n.Connection, routeRequest, service.auth, &destination, service.observePeer)
 	if err != nil {
@@ -66,7 +68,9 @@ func (tasks *daemonTasks) runReverseNetworkImport(ctx context.Context, config re
 		_ = mux.Close()
 		return carrier.Close()
 	}
-	if err := tasks.handoffResource(ctx, client, enc, task, service.record, nil, commit, stopRoute); err != nil {
+	if err := tasks.handoffResource(ctx, client, enc, task, service.record, nil, commit, func(resourceStopMode) (bool, error) {
+		return false, stopRoute()
+	}); err != nil {
 		return err
 	}
 	for {

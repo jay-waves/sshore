@@ -35,13 +35,6 @@ func tmuxTestCgroup(t *testing.T) string {
 func TestTmuxSession(t *testing.T) {
 	cgroup := tmuxTestCgroup(t)
 	var manager tmux.Manager
-	changed := make(chan struct{}, 1)
-	events := tmux.Events{Changed: func(...string) {
-		select {
-		case changed <- struct{}{}:
-		default:
-		}
-	}}
 	home := t.TempDir()
 	work := filepath.Join(home, "work")
 	if err := os.Mkdir(work, 0700); err != nil {
@@ -53,7 +46,7 @@ func TestTmuxSession(t *testing.T) {
 	}
 	create := func(name string, parent *tmux.Session) *tmux.Session {
 		t.Helper()
-		session, err := manager.Create(tmux.SessionConfig{Name: name, Process: config, Parent: parent, Events: events})
+		session, err := manager.Create(tmux.SessionConfig{ID: "task-" + name, Name: name, Process: config, Parent: parent})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -129,7 +122,7 @@ func TestTmuxSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	disconnect(first)
-	want := tmux.RetainedChild{Key: child.Key(), Name: "child", PinUntil: until}
+	want := tmux.RetainedChild{Key: child.Key(), ID: "task-child", Name: "child", PinUntil: until}
 	if got := parent.RetainedChildren(); len(got) != 1 || got[0] != want {
 		t.Fatalf("retained children after timed detach = %v, want [%v]", got, want)
 	}
@@ -142,9 +135,11 @@ func TestTmuxSession(t *testing.T) {
 	}
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
 	for child.Snapshot().Active != nil {
 		select {
-		case <-changed:
+		case <-ticker.C:
 		case <-timer.C:
 			t.Fatal("terminal EOF left the child's input reserved")
 		}

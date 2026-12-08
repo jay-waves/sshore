@@ -726,30 +726,32 @@ Stop the local account daemon
 		},
 		"mount": {
 			run: runHostMount, selector: cliNoSelector, group: groupPlan9, summary: "Mount a host directory",
-			aliases: []string{"mnt"}, ssh: true, min: 1, max: 1,
-			help: `Usage: ssho mount HOST[:REMOTE-PATH] [SSH options]
-       ssho mount ::
+			aliases: []string{"mnt"}, ssh: true, min: 1, max: 1, flags: []string{"--name", "--read-only"},
+			help: `Usage: ssho mount HOST[:REMOTE-PATH] [--name NAME] [SSH options]
+       ssho mount :: [--name NAME]
 
 Mirror a host filesystem on an assigned Windows drive or under ~/n/<hostname> on Unix.
 Windows remote drive C: appears as c in the mirror.
 REMOTE-PATH defaults to HOST's filesystem root. Use HOST:~ for its home directory.
 From an attached remote shell, mount :: requests approval to export this client's
 home directory under ~/n/<client-hostname> on the remote host.
+Use --name to give the task an alias. Without it, use the task ID.
 Use ssho kill to stop a mount.
 ` + sshOptions,
 			examples: "Mirror a host filesystem\n  ssho mount pi\n  ssho mount pi:~\n",
 		},
 		"tunnel": {
 			run: runTunnel, selector: cliNoSelector, group: groupPlan9, summary: "Route a host network through SSH",
-			aliases: []string{"tun"}, ssh: true, min: 1, max: 1,
-			help: `Usage: ssho tunnel HOST[:tcp|udp] [SSH options]
-       ssho tunnel ::[tcp|udp]  (from an attached remote shell)
+			aliases: []string{"tun"}, ssh: true, min: 1, max: 1, flags: []string{"--name"},
+			help: `Usage: ssho tunnel HOST[:tcp|udp] [--name NAME] [SSH options]
+       ssho tunnel ::[tcp|udp] [--name NAME]  (from an attached remote shell)
 
 Capture the SSH server's IPv4 address and route selected traffic through SSH.
 TCP is the default; add :udp to select UDP. Linux starts a shared eBPF worker
 with sudo when needed; Windows uses WinDivert and asks for UAC when the first
 tunnel starts. Both workers are reused by the account daemon. From an attached
 remote shell, use :: (TCP) or ::udp to expose local ports through 127.0.0.2.
+Use --name to give the task an alias. Without it, use the task ID.
 Use ssho kill to stop a tunnel.
 ` + sshOptions,
 			examples: "Route TCP through SSH\n  ssho tunnel pi\n\nRoute UDP through SSH\n  ssho tunnel pi:udp\n",
@@ -871,4 +873,11 @@ func validAlias(name string) error {
 		return usage("2–8 hexadecimal characters are reserved for task IDs; choose another name")
 	}
 	return nil
+}
+
+func validOptionalAlias(name string) error {
+	if name == "" {
+		return nil
+	}
+	return validAlias(name)
 }

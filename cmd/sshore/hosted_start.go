@@ -13,6 +13,26 @@ import (
 	"github.com/jay-waves/sshore/internal/shell"
 )
 
+// Resolve the target against the same daemon that will accept the connection.
+func resolveHostedShell(name, instance string) (shellSetup, error) {
+	if err := validSession(name); err != nil {
+		return shellSetup{}, err
+	}
+	_, record, err := accountState(time.Second)
+	if err != nil {
+		return shellSetup{}, err
+	}
+	rows, err := (taskQuery{Kind: "hosted", Ref: name, UID: taskNumber(instance)}).readLive(record)
+	if err != nil || len(rows) == 0 {
+		return shellSetup{}, err
+	}
+	row := rows[0]
+	return shellSetup{
+		Daemon: record.daemonEndpoint,
+		Target: sessionTarget{Instance: row.Ref.ID, Name: row.Name, Hosted: true},
+	}, nil
+}
+
 func prepareHostedShell(name, mode, instance, directory string) (shellSetup, error) {
 	if mode == "attach" {
 		setup, err := resolveHostedShell(name, instance)

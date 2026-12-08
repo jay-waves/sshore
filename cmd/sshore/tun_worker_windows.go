@@ -454,7 +454,7 @@ func serveElevatedTunWorker(enc *jsontext.Encoder, read func(any) error) (int, e
 		response := tunWorkerResponse{ID: request.ID}
 		switch request.Action {
 		case "start":
-			startup, session, err := startElevatedNetworkSession(ctx, &network, request)
+			startup, session, err := startElevatedTunnelSession(ctx, &network, request)
 			if err != nil {
 				response.Error = cleanText(err.Error())
 			} else {
@@ -489,14 +489,14 @@ func serveElevatedTunWorker(enc *jsontext.Encoder, read func(any) error) (int, e
 	}
 }
 
-func startElevatedNetworkSession(parent context.Context, network *tun.Network, request tunWorkerRequest) (resourceStartup, *elevatedWorkerSession, error) {
+func startElevatedTunnelSession(parent context.Context, network *tun.Network, request tunWorkerRequest) (resourceStartup, *elevatedWorkerSession, error) {
 	config := request.Config
-	if config.Network == nil || config.Network.validate() != nil || config.UID == 0 || request.ID != config.UID.String() {
+	if config.Tunnel == nil || config.Tunnel.validate() != nil || config.UID == 0 || request.ID != config.UID.String() {
 		return resourceStartup{}, nil, errors.New("invalid tunnel worker configuration")
 	}
-	service := &resourceService{record: config.record(), auth: config.Auth, directory: request.Directory, log: io.Discard}
+	service := &resourceService{record: config.record(), accountID: config.AccountID, auth: config.Auth, directory: request.Directory, log: io.Discard}
 	ctx, cancel := context.WithCancel(parent)
-	connection, device, err := openNetworkTunnel(ctx, network, *config.Network, service, request.Environment)
+	connection, device, err := openTunnelDevice(ctx, network, *config.Tunnel, service, request.Environment)
 	if err != nil {
 		cancel()
 		return resourceStartup{}, nil, err
@@ -519,8 +519,8 @@ func startElevatedNetworkSession(parent context.Context, network *tun.Network, r
 	return resourceStartup{resourceRecord: service.record}, session, nil
 }
 
-func (tasks *daemonTasks) runElevatedWindowsNetworkImport(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
-	if peer, err := netip.ParseAddr(config.Network.Host); err == nil && peer.IsLoopback() {
+func (tasks *daemonTasks) runElevatedTunnelWorker(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
+	if peer, err := netip.ParseAddr(config.Tunnel.Host); err == nil && peer.IsLoopback() {
 		return errors.New("tunnel requires a direct SSH connection to a usable IPv4 address")
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -541,9 +541,9 @@ func (tasks *daemonTasks) runElevatedWindowsNetworkImport(ctx context.Context, c
 		return errors.New("tunnel stopped during startup")
 	default:
 	}
-	if err := tasks.handoffResource(ctx, client, enc, task, startup.resourceRecord, nil, commit, func() error {
+	if err := tasks.handoffResource(ctx, client, enc, task, startup.resourceRecord, nil, commit, func(resourceStopMode) (bool, error) {
 		cancel()
-		return worker.stop(config.UID.String())
+		return false, worker.stop(config.UID.String())
 	}); err != nil {
 		return err
 	}

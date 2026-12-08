@@ -36,7 +36,17 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message) {
 		return
 	}
 	var reverseRoute net.Conn
-	if op.Kind == "network" {
+	var releasePeer func()
+	if request.Peer != nil {
+		releasePeer = beginIncomingTask(*request.Peer, func() {
+			_ = c.Close()
+			if reverseRoute != nil {
+				_ = reverseRoute.Close()
+			}
+		})
+		defer releasePeer()
+	}
+	if op.Kind == "tunnel" {
 		var err error
 		reverseRoute, err = connectLinuxNetworkWorker(op.WorkerID, 'r', op.Protocol)
 		if err != nil {
@@ -48,7 +58,7 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message) {
 	if writeMessage(c, message{Type: "resource_ready", SoftwareVersion: version}) != nil {
 		return
 	}
-	if op.Kind == "network" {
+	if op.Kind == "tunnel" {
 		relayRoute(c, reverseRoute)
 		return
 	}

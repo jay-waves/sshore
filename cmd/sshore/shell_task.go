@@ -33,12 +33,11 @@ type shellTask struct {
 	session          *tmux.Session
 
 	registry    *daemonTasks
-	taskID      TaskID
 	hosted      bool
 	environment []string
 }
 
-func (s *shellTask) id() TaskID { return s.taskID }
+func (s *shellTask) id() TaskID { return s.session.ID() }
 
 func (s *shellTask) target() sessionTarget {
 	return sessionTarget{Name: s.session.Name(), Instance: s.id(), Hosted: s.hosted}
@@ -48,7 +47,7 @@ func (s *shellTask) taskName() string { return s.session.Name() }
 
 func (s *shellTask) snapshot() shellView {
 	state := s.session.Snapshot()
-	view := shellView{Owner: s.registry.taskIDForSessionKey(state.OwnerKey), Pinned: state.Pinned, PinUntil: state.PinUntil,
+	view := shellView{Owner: state.OwnerID, Pinned: state.Pinned, PinUntil: state.PinUntil,
 		Instance: s.id(), Name: state.Name, Hosted: s.hosted, PID: state.PID, Shell: state.Process.Shell,
 		Program: state.Process.ProgramLine != "", ProgramLine: state.Process.ProgramLine, State: state.State,
 		DetachedAt: state.DetachedAt, Stopping: state.Stopping,
@@ -97,9 +96,23 @@ func (s *shellTask) serveTask(c net.Conn, m message) error {
 	case "shell_route_confirm":
 		s.confirmShellRoute(c, m)
 		return nil
+	case "route_resource":
+		if !s.hosted {
+			return fmt.Errorf("unexpected local request")
+		}
+		s.serveRoutedResource(c, m)
+		return nil
+	case "approval_request":
+		if !s.hosted {
+			return fmt.Errorf("unexpected local request")
+		}
+		if err := s.requestApproval(c, m); err != nil {
+			return writeMessage(c, message{Type: "error", SoftwareVersion: version, Error: err.Error()})
+		}
+		return nil
 	default:
 		if s.hosted {
-			return s.serveHostedTask(c, m)
+			return writeMessage(c, message{Type: "fatal", Error: "unsupported hosted shell operation"})
 		}
 		return fmt.Errorf("unexpected local request")
 	}
@@ -189,7 +202,7 @@ func (s *shellTask) attach(c net.Conn, m message) (result error) {
 	opts := shellAttachOptions(m)
 	opts.Heartbeat = s.hosted && opts.Heartbeat
 	if err := s.session.Attach(p, opts, func(key string, state tmux.Snapshot) error {
-		return p.ControlMessage(message{Type: "ready", SoftwareVersion: version, Owner: s.registry.taskIDForSessionKey(state.OwnerKey),
+		return p.ControlMessage(message{Type: "ready", SoftwareVersion: version, Owner: state.OwnerID,
 			TreeKey: key, MachineID: machine, Pinned: state.Pinned, PinUntil: state.PinUntil, Instance: s.id(),
 			PID: state.PID, Name: state.Name, Shell: state.Process.Shell, Program: state.Process.ProgramLine != ""})
 	}); err != nil {
@@ -291,9 +304,6 @@ func (s *shellTask) attachmentControl(p *tmux.Attachment, request message) error
 		if err := s.session.ResizeAttached(p, shellSize(request)); err != nil {
 			return fmt.Errorf("resize terminal: %w", err)
 		}
-		if s.hosted {
-			return p.ControlMessage(message{Type: "resized", TerminalDisplay: terminalDisplay{Cols: request.Cols, Rows: request.Rows}})
-		}
 		return nil
 	case "sh_child":
 		req := shellSwitchRequest{Command: "sh", Pin: request.Pinned, Directory: s.session.WorkingDirectory(), Environment: s.environment}
@@ -339,7 +349,7 @@ func (s *shellTask) holdTree(conn net.Conn, m message) error {
 	return nil
 }
 
-func (s *shellTask) processConfig(directory string) tmux.ProcessConfig {
+func (s *shellTask) processConfig(directory string, id TaskID) tmux.ProcessConfig {
 	home, err := sshoHomePath()
 	if err != nil {
 		return tmux.ProcessConfig{
@@ -357,7 +367,7 @@ func (s *shellTask) processConfig(directory string) tmux.ProcessConfig {
 		environment = s.registry.withImportsLocked(environment)
 	}
 	return tmux.NewProcessConfig(tmux.ProcessOptions{
-		ID: s.id().String(), Directory: directory, Environment: environment,
+		ID: id.String(), Directory: directory, Environment: environment,
 		Home: home, TaskCgroup: s.registry.cgroup,
 		Executable: executable, SetupError: setupErr,
 		Hosted: s.hosted,
@@ -469,7 +479,7 @@ func (s *shellTask) serveOwner(c net.Conn, m message) (result error) {
 		}
 	}()
 	if activity := accountActivity.Load(); activity != nil {
-		return activity.serve(c, leaseRequest{Kind: "heartbeat"}, s.hosted)
+		return activity.serve(c, leaseRequest{})
 	}
 	return fmt.Errorf("account daemon unavailable")
 }
@@ -501,7 +511,7 @@ func (s *shellTask) reportScopeEnd(level slog.Level, reason string, stopping boo
 func (s *shellTask) retainedChildren() []retainedShell {
 	var retained []retainedShell
 	for _, child := range s.session.RetainedChildren() {
-		retained = append(retained, retainedShell{Instance: s.registry.taskIDForSessionKey(child.Key), Name: child.Name, PinUntil: child.PinUntil})
+		retained = append(retained, retainedShell{Instance: child.ID, Name: child.Name, PinUntil: child.PinUntil})
 	}
 
 	slices.SortFunc(retained, func(a, b retainedShell) int {
