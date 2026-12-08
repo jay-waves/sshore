@@ -299,6 +299,7 @@ func serveDaemon(data, control net.Listener, record daemonRecord, activity *daem
 	stopping := false
 	stopped := make(chan struct{})
 	streams := make(map[net.Conn]struct{})
+	var workers sync.WaitGroup
 	stop := func(onlyIfIdle bool) bool {
 		mu.Lock()
 		if stopping || (onlyIfIdle && (len(streams) != 0 || activity.tasks.Busy() || time.Since(last) <= 30*time.Second)) {
@@ -365,9 +366,11 @@ func serveDaemon(data, control net.Listener, record daemonRecord, activity *daem
 				continue
 			}
 			streams[c] = struct{}{}
+			workers.Add(1)
 			mu.Unlock()
 			go func() {
 				defer func() {
+					workers.Done()
 					c.Close()
 					mu.Lock()
 					delete(streams, c)
@@ -384,6 +387,7 @@ func serveDaemon(data, control net.Listener, record daemonRecord, activity *daem
 		dataErr = nil
 	}
 	controlErr := <-controlDone
+	workers.Wait()
 	_ = rpc.Stop()
 	if errors.Is(controlErr, net.ErrClosed) {
 		controlErr = nil

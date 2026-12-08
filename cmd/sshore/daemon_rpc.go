@@ -37,6 +37,11 @@ func authorizeDaemonRPC(call *arpc.Context, token, peerVersion string, record da
 }
 
 func registerDaemonRPC[Request, Reply any](server *arpc.Server, record daemonRecord, method string, handle func(context.Context, Request) (Reply, error)) {
+	registerDaemonRPCThen(server, record, method, handle, nil)
+}
+
+func registerDaemonRPCThen[Request, Reply any](server *arpc.Server, record daemonRecord, method string,
+	handle func(context.Context, Request) (Reply, error), afterReply func()) {
 	server.Handler.Handle(method, func(call *arpc.Context) {
 		var request daemonRPCRequest[Request]
 		if err := call.Bind(&request); err != nil {
@@ -51,7 +56,12 @@ func registerDaemonRPC[Request, Reply any](server *arpc.Server, record daemonRec
 			_ = call.Error(err.Error())
 			return
 		}
-		_ = call.Write(reply)
+		if err := call.Write(reply); err != nil {
+			return
+		}
+		if afterReply != nil {
+			afterReply()
+		}
 	})
 }
 
@@ -98,13 +108,12 @@ func daemonControlServer(record daemonRecord, activity *daemonActivity, peers *p
 	registerDaemonRPC(server, record, "Admin.Snapshot", func(_ context.Context, _ struct{}) (daemonSnapshot, error) {
 		return activity.tasks.adminSnapshot(record), nil
 	})
-	registerDaemonRPC(server, record, "Admin.Shutdown", func(_ context.Context, snapshot daemonSnapshot) (daemonSnapshot, error) {
+	registerDaemonRPCThen(server, record, "Admin.Shutdown", func(_ context.Context, snapshot daemonSnapshot) (daemonSnapshot, error) {
 		if err := activity.tasks.shutdown(record, snapshot); err != nil {
 			return daemonSnapshot{}, err
 		}
-		go stop()
 		return snapshot, nil
-	})
+	}, func() { go stop() })
 	return server
 }
 
