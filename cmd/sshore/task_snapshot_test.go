@@ -63,6 +63,21 @@ func TestInventoryReadsHistoryWhileShellIsBusy(t *testing.T) {
 	}
 }
 
+func TestUnnamedShellKeepsNameEmptyAndUsesTaskID(t *testing.T) {
+	tasks := &daemonTasks{}
+	shell, err := tasks.newShell("", "", nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shell.session.Close()
+	if shell.session.Name() != "" {
+		t.Fatalf("unnamed shell got generated name %q", shell.session.Name())
+	}
+	if shell.id() == 0 || shell.target().Name != "" || shell.target().Instance != shell.id() {
+		t.Fatalf("unnamed shell target = %+v", shell.target())
+	}
+}
+
 func TestInventoryProbeSkipsDaemonBeforeEndpointPublication(t *testing.T) {
 	dir := t.TempDir()
 	owner, err := tryPrivateFileLock(filepath.Join(dir, "owner.lock"))

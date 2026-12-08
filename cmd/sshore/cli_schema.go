@@ -865,6 +865,13 @@ func validSession(name string) error {
 	return nil
 }
 
+func validOptionalSession(name string) error {
+	if name == "" {
+		return nil
+	}
+	return validSession(name)
+}
+
 func validAlias(name string) error {
 	if err := validSession(name); err != nil {
 		return err

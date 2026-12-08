@@ -327,8 +327,8 @@ exit 23`
 				t.Fatalf("%q: stdout %q, stderr %q, exit %v", mode, out, &stderr, err)
 			}
 		}
-		// The same stdout carries literal markers, compressed records, and an
-		// incompressible binary tail. Diagnostic output has its own SSH channel.
+		// Pipe mode preserves binary input and returns after SSH stdin EOF.
+		// The forced PTY below also preserves bytes with translation disabled.
 		data := bytes.Repeat([]byte{0xff, 0, 'z', '\n'}, 8<<10)
 		tail := make([]byte, 8<<10)
 		if _, err := rand.Read(tail); err != nil {

@@ -74,7 +74,7 @@ func (s *shellTask) requestApproval(c net.Conn, m message) error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		grant.source = state.Active
-		if state.Stopping || grant.source == nil || !grant.source.CanApprove {
+		if state.Stopping || grant.source == nil || s.attachment != grant.source || !s.canApprove {
 			return fmt.Errorf("no attached client available for approval")
 		}
 		if s.resourceApproval != nil {
@@ -88,7 +88,7 @@ func (s *shellTask) requestApproval(c net.Conn, m message) error {
 	}
 	defer s.withdrawApproval(grant)
 	m.ApprovalID = grant.id
-	if err := grant.source.ControlMessage(m); err != nil {
+	if err := writeAttachmentMessage(grant.source, m); err != nil {
 		return err
 	}
 	// EOF on the original invocation withdraws its request, even while the origin is reviewing it.

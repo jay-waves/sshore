@@ -105,7 +105,7 @@ func configuredStateRoot(record daemonRecord) (string, error) {
 	}
 	root := filepath.Join(home, "state")
 	explicit := os.Getenv("SSHO_HOME") != ""
-	if record.Name == "" {
+	if record.UID == "" {
 		return root, nil
 	}
 	if !filepath.IsAbs(record.Directory) {

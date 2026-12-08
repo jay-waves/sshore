@@ -8,16 +8,14 @@ import (
 	"os"
 	"strings"
 
-	"github.com/jay-waves/sshore/internal/shellproto"
 	"github.com/shirou/gopsutil/v4/host"
 )
 
 // Peer advertisements are advisory; only daemon socket leases establish activity.
+type peerRecord = PeerTask
+type hostInfo = HostInfo
+
 const maxRemoteTaskSize = 8192
-
-type peerRecord = shellproto.PeerTask
-
-type hostInfo = shellproto.HostInfo
 
 func localHostname() string {
 	name, _ := os.Hostname()

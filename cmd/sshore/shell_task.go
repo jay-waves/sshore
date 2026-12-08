@@ -29,8 +29,11 @@ import (
 type shellTask struct {
 	shellRoutes      map[string]*shellRoute
 	resourceApproval *resourceApproval
-	mu               sync.Mutex // Protect daemon routes, control streams and approvals.
+	mu               sync.Mutex // Protect daemon routes, attachment metadata and approvals.
 	session          *tmux.Session
+	attachment       *tmux.Attachment
+	canApprove       bool
+	sourceHost       string
 
 	registry    *daemonTasks
 	hosted      bool
@@ -53,7 +56,11 @@ func (s *shellTask) snapshot() shellView {
 		DetachedAt: state.DetachedAt, Stopping: state.Stopping,
 		Directory: state.Directory}
 	if state.Active != nil {
-		view.SourceHost = state.Active.SourceHost
+		s.mu.Lock()
+		if s.attachment == state.Active {
+			view.SourceHost = s.sourceHost
+		}
+		s.mu.Unlock()
 	}
 	return view
 }
@@ -71,7 +78,9 @@ func (s *shellTask) serveTask(c net.Conn, m message) error {
 		if err := checkPeerVersion(m.SoftwareVersion, "terminal client"); err != nil {
 			return err
 		}
-		return s.session.OfferTerminal(c, m.Compression, version)
+		return s.session.OfferTerminal(c, m.Compression, func(token string) error {
+			return writeMessage(c, message{Type: "terminal_ready", SoftwareVersion: version, Token: token, Compression: m.Compression})
+		})
 	case "attach":
 		if err := checkPeerVersion(m.SoftwareVersion, "client"); err != nil {
 			return writeMessage(c, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
@@ -86,7 +95,7 @@ func (s *shellTask) serveTask(c net.Conn, m message) error {
 		active, until, err := s.session.RequestDetach(time.Duration(m.TTLNanos))
 		reply = message{Type: "pinned", PinUntil: until}
 		if err == nil {
-			err = active.ControlMessage(message{Type: "detach_requested"})
+			err = writeAttachmentMessage(active, message{Type: "detach_requested"})
 		}
 		if err != nil {
 			reply = message{Type: "error", Error: err.Error()}
@@ -136,12 +145,45 @@ func (s *shellTask) reportTerminalExit(active *tmux.Attachment, exit tmux.Exit) 
 	}
 	logutil.WithID(s.registry.log, s.id().String()).Info(fmt.Sprintf("Shell exited (code %d): %s", exit.Code, cleanText(reason)))
 	if active != nil {
-		active.FinishExit(message{
+		s.finishExit(active, message{
 			Type: "exit", Code: exit.Code, Reason: reason,
 			DaemonShutdown: s.registry.isShuttingDown(),
 			RetainedShells: s.retainedChildren(),
 		})
 	}
+}
+
+func (s *shellTask) finishExit(active *tmux.Attachment, m message) {
+	m.TerminalOffset, m.OutputIncomplete = active.OutputStatus()
+	_ = writeAttachmentMessage(active, m)
+	select {
+	case <-active.Done():
+	case <-time.After(2 * time.Second):
+		active.Close()
+	}
+}
+
+func (s *shellTask) finishDetach(p *tmux.Attachment, m message) error {
+	if err := writeAttachmentMessage(p, m); err != nil {
+		return err
+	}
+	_ = setAttachmentReadDeadline(p, time.Now().Add(2*time.Second))
+	ack, err := readMessage(p.Control())
+	if err != nil {
+		return err
+	}
+	if ack.Type != "bye" {
+		return fmt.Errorf("expected bye in detach handshake, received %s", ack.Type)
+	}
+	return nil
+}
+
+func setAttachmentReadDeadline(p *tmux.Attachment, deadline time.Time) error {
+	control, ok := p.Control().(interface{ SetReadDeadline(time.Time) error })
+	if !ok {
+		return nil
+	}
+	return control.SetReadDeadline(deadline)
 }
 
 func validateShellAttach(m message) error {
@@ -160,7 +202,7 @@ func validateShellAttach(m message) error {
 func shellAttachOptions(m message) tmux.AttachOptions {
 	return tmux.AttachOptions{
 		TreeKey: m.TreeKey, Size: shellSize(m), Term: m.Term,
-		Pin: m.Pinned, Existing: m.Action == "existing", Heartbeat: m.Heartbeat,
+		Pin: m.Pinned, Existing: m.Action == "existing",
 		Startup: tmux.Startup{Argv: m.Argv, NoLogin: m.NoLogin, NoProfile: m.NoProfile},
 	}
 }
@@ -175,19 +217,20 @@ func (s *shellTask) attach(c net.Conn, m message) (result error) {
 	terminal, err := s.session.ClaimTerminal(m.Token)
 	if err != nil {
 		p := tmux.NewAttachment(nil)
-		p.SetControlStream(c)
+		p.SetControl(c)
 		return s.attachRejected(p, err)
 	}
 	defer terminal.Close()
 	p := tmux.NewAttachment(terminal)
-	p.SetControlStream(c)
+	p.SetControl(c)
 	if m.Instance != 0 && m.Instance != s.id() {
 		return s.attachRejected(p, tmux.ErrUnavailable)
 	}
-	p.CanApprove = s.hosted && m.CanApprove
+	canApprove := s.hosted && m.CanApprove
+	sourceHost := ""
 	machine, _ := localMachineIdentity()
 	if validMachineID(m.MachineID) && machine != m.MachineID && len(m.SourceHost) <= 256 {
-		p.SourceHost = cleanText(m.SourceHost)
+		sourceHost = cleanText(m.SourceHost)
 	}
 	defer func() {
 		s.mu.Lock()
@@ -200,27 +243,41 @@ func (s *shellTask) attach(c net.Conn, m message) (result error) {
 		return s.attachRejected(p, err)
 	}
 	opts := shellAttachOptions(m)
-	opts.Heartbeat = s.hosted && opts.Heartbeat
+	heartbeat := false
 	if err := s.session.Attach(p, opts, func(key string, state tmux.Snapshot) error {
-		return p.ControlMessage(message{Type: "ready", SoftwareVersion: version, Owner: state.OwnerID,
+		s.mu.Lock()
+		s.attachment, s.canApprove, s.sourceHost = p, canApprove, sourceHost
+		s.mu.Unlock()
+		heartbeat = s.hosted && m.Heartbeat && state.Pinned
+		return writeAttachmentMessage(p, message{Type: "ready", SoftwareVersion: version, Owner: state.OwnerID,
 			TreeKey: key, MachineID: machine, Pinned: state.Pinned, PinUntil: state.PinUntil, Instance: s.id(),
 			PID: state.PID, Name: state.Name, Shell: state.Process.Shell, Program: state.Process.ProgramLine != ""})
 	}); err != nil {
+		s.clearAttachment(p)
 		return s.attachRejected(p, err)
 	}
 	s.resumeApproval(p, m)
 	defer func() {
+		s.clearAttachment(p)
 		detached, err := p.Disconnect()
 		if err != nil || result != nil && detached.Released {
 			s.reportAttachmentLoss(result, err)
 		}
 	}()
-	return s.serveAttachment(p)
+	return s.serveAttachment(p, heartbeat)
+}
+
+func (s *shellTask) clearAttachment(p *tmux.Attachment) {
+	s.mu.Lock()
+	if s.attachment == p {
+		s.attachment, s.canApprove, s.sourceHost = nil, false, ""
+	}
+	s.mu.Unlock()
 }
 
 func (s *shellTask) attachRejected(p *tmux.Attachment, err error) error {
 	if errors.Is(err, tmux.ErrTerminalEndpoint) {
-		return p.ControlMessage(message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
+		return writeAttachmentMessage(p, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
 	}
 	if errors.Is(err, tmux.ErrUnavailable) {
 		err = fmt.Errorf("shell changed or is unavailable; refresh with ssho pslist")
@@ -241,10 +298,10 @@ func (s *shellTask) attachRejected(p *tmux.Attachment, err error) error {
 		err = fmt.Errorf("local shell unavailable or already attached")
 	}
 	fatal.Error = err.Error()
-	_ = p.ControlMessage(fatal)
+	_ = writeAttachmentMessage(p, fatal)
 	if s.hosted {
-		_ = p.SetControlReadDeadline(time.Now().Add(2 * time.Second))
-		_, _ = p.ControlRead()
+		_ = setAttachmentReadDeadline(p, time.Now().Add(2*time.Second))
+		_, _ = readMessage(p.Control())
 	}
 	return err
 }
@@ -266,25 +323,60 @@ func (s *shellTask) detachAttachment(p *tmux.Attachment, request message) (bool,
 	}
 	detached, err := s.session.Detach(p, retention)
 	if _, failed := errors.AsType[tmux.PinFailure](err); failed {
-		return false, p.ControlMessage(message{Type: "pin_failed", Error: err.Error()})
+		return false, writeAttachmentMessage(p, message{Type: "pin_failed", Error: err.Error()})
 	}
 	if err != nil {
 		s.reportAttachmentLoss(nil, err)
 	} else if detached.Released {
 		logutil.WithID(s.registry.log, s.id().String()).Info("shell detached")
-		err = p.FinishDetach(message{Type: "detached", Name: s.session.Name(), Pinned: detached.Pinned, PinUntil: detached.PinUntil})
+		err = s.finishDetach(p, message{Type: "detached", Name: s.session.Name(), Pinned: detached.Pinned, PinUntil: detached.PinUntil})
 	}
 	return true, err
 }
 
 // The control loop translates messages while tmux runs the terminal byte stream.
-func (s *shellTask) serveAttachment(p *tmux.Attachment) error {
-	return s.session.ServeAttachment(p,
-		func(request message) (bool, error) {
-			return s.detachAttachment(p, request)
-		}, func(request message) error {
-			return s.attachmentControl(p, request)
-		})
+func (s *shellTask) serveAttachment(p *tmux.Attachment, heartbeat bool) error {
+	for {
+		if heartbeat {
+			_ = setAttachmentReadDeadline(p, time.Now().Add(HeartbeatTimeout))
+		}
+		request, err := readMessage(p.Control())
+		if err != nil {
+			return err
+		}
+		if heartbeat && request.Type == "pulse" {
+			if err := writeAttachmentMessage(p, message{Type: "alive"}); err != nil {
+				return err
+			}
+			continue
+		}
+		if request.Type == "detach" {
+			finished, err := s.detachAttachment(p, request)
+			if finished || err != nil {
+				return err
+			}
+			continue
+		}
+		switch request.Type {
+		case "input_barrier":
+			ready, err := p.DrainInput(request.TerminalOffset)
+			if err != nil {
+				return err
+			}
+			if ready {
+				if err := writeAttachmentMessage(p, message{Type: "input_drained"}); err != nil {
+					return err
+				}
+			}
+			continue
+		case "redraw":
+			s.session.Redraw(p)
+			continue
+		}
+		if err := s.attachmentControl(p, request); err != nil {
+			return err
+		}
+	}
 }
 
 func (s *shellTask) attachmentControl(p *tmux.Attachment, request message) error {
@@ -297,9 +389,9 @@ func (s *shellTask) attachmentControl(p *tmux.Attachment, request message) error
 		s.mu.Unlock()
 		return nil
 	case "session_targets":
-		return p.ControlMessage(s.sessionTargets(request))
+		return writeAttachmentMessage(p, s.sessionTargets(request))
 	case "console_inventory":
-		return p.ControlMessage(consoleInventory(request, s.id()))
+		return writeAttachmentMessage(p, consoleInventory(request, s.id()))
 	case "resize":
 		if err := s.session.ResizeAttached(p, shellSize(request)); err != nil {
 			return fmt.Errorf("resize terminal: %w", err)
@@ -307,7 +399,11 @@ func (s *shellTask) attachmentControl(p *tmux.Attachment, request message) error
 		return nil
 	case "sh_child":
 		req := shellSwitchRequest{Command: "sh", Pin: request.Pinned, Directory: s.session.WorkingDirectory(), Environment: s.environment}
-		go func() { p.ChildResult(s.localShellRoute(nil, p, req)) }()
+		go func() {
+			if err := s.localShellRoute(nil, p, req); err != nil {
+				_ = writeAttachmentMessage(p, message{Type: "sh_child_error", Error: err.Error()})
+			}
+		}()
 		return nil
 	default:
 		return fmt.Errorf("unexpected control message: %s", request.Type)

@@ -21,44 +21,41 @@ func (s Size) validate() error {
 	return nil
 }
 
-// Config uses an executable path and separate arguments, never a shell command.
-// A nil Env inherits the environment. Dir empty inherits the working directory.
+// Config adds terminal settings to the shared process launch description.
 type Config struct {
-	Path       string
-	Args, Env  []string
-	Dir        string
+	shell.Process
 	Size       Size
 	TaskCgroup string // Linux delegated cgroup v2 parent.
 }
 
 func (c Config) getenv(key string) string {
-	if c.Env == nil {
+	if c.Process.Env == nil {
 		return os.Getenv(key)
 	}
-	return shell.EnvValue(c.Env, key)
+	return shell.EnvValue(c.Process.Env, key)
 }
 
 // Look up the shell using the launcher's environment and working directory.
 // A bare name must not implicitly execute a file from a relative PATH entry.
 func (c Config) executablePath() (string, error) {
-	switch c.Path {
+	switch c.Process.Program {
 	case "", ".", "..":
-		return "", &exec.Error{Name: c.Path, Err: exec.ErrNotFound}
+		return "", &exec.Error{Name: c.Process.Program, Err: exec.ErrNotFound}
 	}
-	if filepath.Base(c.Path) != c.Path {
-		return c.findExecutable(c.Path)
+	if filepath.Base(c.Process.Program) != c.Process.Program {
+		return c.findExecutable(c.Process.Program)
 	}
 	for _, dir := range filepath.SplitList(c.getenv("PATH")) {
 		if runtime.GOOS == "windows" && dir == "" {
 			continue
 		}
-		path, err := c.findExecutable(filepath.Join(dir, c.Path))
+		path, err := c.findExecutable(filepath.Join(dir, c.Process.Program))
 		if err == nil {
 			if !filepath.IsAbs(dir) {
-				return "", &exec.Error{Name: c.Path, Err: exec.ErrDot}
+				return "", &exec.Error{Name: c.Process.Program, Err: exec.ErrDot}
 			}
 			return path, nil
 		}
 	}
-	return "", &exec.Error{Name: c.Path, Err: exec.ErrNotFound}
+	return "", &exec.Error{Name: c.Process.Program, Err: exec.ErrNotFound}
 }

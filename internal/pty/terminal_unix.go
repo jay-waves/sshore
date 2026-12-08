@@ -74,7 +74,7 @@ func Start(c Config) (result *Terminal, _ error) {
 		return nil, err
 	}
 	cmd := exec.Command(path, c.Args...)
-	cmd.Args[0] = c.Path
+	cmd.Args[0] = c.Program
 	cmd.Env, cmd.Dir = c.Env, c.Dir
 	master, slave, err := openTerminalPair()
 	if err != nil {

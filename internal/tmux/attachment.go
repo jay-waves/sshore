@@ -11,9 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/ipc"
 	"github.com/jay-waves/sshore/internal/pty"
-	"github.com/jay-waves/sshore/internal/shellproto"
 	"github.com/jay-waves/sshore/internal/term"
 )
 
@@ -37,7 +35,7 @@ func (t *terminalEndpoint) Close() error {
 	return err
 }
 
-func (t *Session) OfferTerminal(conn net.Conn, codec, version string) error {
+func (t *Session) OfferTerminal(conn net.Conn, codec string, ready func(string) error) error {
 	if codec != "" && codec != term.OutputCodec {
 		return fmt.Errorf("unsupported terminal compression %q", codec)
 	}
@@ -78,7 +76,7 @@ func (t *Session) OfferTerminal(conn net.Conn, codec, version string) error {
 		}
 	})
 	defer timer.Stop()
-	if err := shellproto.WriteStream(conn, shellproto.Message{Type: "terminal_ready", SoftwareVersion: version, Token: token, Compression: codec}); err != nil {
+	if err := ready(token); err != nil {
 		return err
 	}
 	select {
@@ -116,11 +114,8 @@ type Attachment struct {
 	input         *inputLease
 	inputDone     chan struct{}
 	release       func() (Detachment, error)
-	control       ControlStream
+	control       io.ReadWriteCloser
 	controlMu     sync.Mutex
-	heartbeat     bool
-	SourceHost    string
-	CanApprove    bool
 }
 
 // TerminalStream is an already connected terminal channel. A write deadline
@@ -130,130 +125,24 @@ type TerminalStream interface {
 	SetWriteDeadline(time.Time) error
 }
 
-type ControlStream = ipc.ControlStream
-
 func NewAttachment(terminal TerminalStream) *Attachment {
 	return &Attachment{terminal: terminal, done: make(chan struct{}), inputProgress: make(chan struct{}, 1)}
 }
 
-func (a *Attachment) SetControlStream(control ControlStream) { a.control = control }
+// SetControl transfers the control connection lifetime to the attachment.
+func (a *Attachment) SetControl(control io.ReadWriteCloser) { a.control = control }
 
-func (a *Attachment) ControlMessage(message shellproto.Message) error {
+func (a *Attachment) Control() io.ReadWriteCloser { return a.control }
+
+// WriteControl serializes application protocol writes without making tmux
+// aware of their format.
+func (a *Attachment) WriteControl(write func(io.Writer) error) error {
 	a.controlMu.Lock()
 	defer a.controlMu.Unlock()
 	if a.control == nil {
 		return io.ErrClosedPipe
 	}
-	return shellproto.WriteStream(a.control, message)
-}
-
-func (a *Attachment) ControlRead() (shellproto.Message, error) {
-	if a.control == nil {
-		return shellproto.Message{}, io.ErrClosedPipe
-	}
-	return shellproto.ReadMessage(a.control)
-}
-
-// NextControlMessage handles liveness pulses before returning an attachment action.
-
-func (a *Attachment) NextControlMessage() (shellproto.Message, error) {
-	for {
-		if a.heartbeat {
-			_ = a.SetControlReadDeadline(time.Now().Add(shellproto.HeartbeatTimeout))
-		}
-		message, err := a.ControlRead()
-		if err != nil {
-			return message, err
-		}
-		if !a.heartbeat || message.Type != "pulse" {
-			return message, nil
-		}
-		if err := a.ControlMessage(shellproto.Message{Type: "alive"}); err != nil {
-			return shellproto.Message{}, err
-		}
-	}
-}
-
-func (a *Attachment) SetControlReadDeadline(deadline time.Time) error {
-	if a.control == nil {
-		return io.ErrClosedPipe
-	}
-	return a.control.SetReadDeadline(deadline)
-}
-
-func (a *Attachment) ChildResult(err error) {
-	if err != nil {
-		_ = a.ControlMessage(shellproto.Message{Type: "sh_child_error", Error: err.Error()})
-	}
-}
-
-func (a *Attachment) FinishExit(message shellproto.Message) {
-	message.TerminalOffset, message.OutputIncomplete = a.OutputStatus()
-	_ = a.ControlMessage(message)
-	select {
-	case <-a.Done():
-	case <-time.After(2 * time.Second):
-		a.Close()
-	}
-}
-
-func (a *Attachment) FinishDetach(message shellproto.Message) error {
-	if err := a.ControlMessage(message); err != nil {
-		return err
-	}
-	_ = a.SetControlReadDeadline(time.Now().Add(2 * time.Second))
-	ack, err := a.ControlRead()
-	if err != nil {
-		return err
-	}
-	if ack.Type != "bye" {
-		return fmt.Errorf("expected bye in detach handshake, received %s", ack.Type)
-	}
-	return nil
-}
-
-func (t *Session) ServeAttachment(owner *Attachment,
-	onDetach func(shellproto.Message) (bool, error), onControl func(shellproto.Message) error,
-) error {
-	for {
-		request, err := owner.NextControlMessage()
-		if err != nil {
-			return err
-		}
-		if request.Type == "detach" {
-			finished, err := onDetach(request)
-			if finished || err != nil {
-				return err
-			}
-			continue
-		}
-		handled, err := t.handleAttachmentControl(owner, request)
-		if err != nil {
-			return err
-		}
-		if handled {
-			continue
-		}
-		if err := onControl(request); err != nil {
-			return err
-		}
-	}
-}
-
-func (t *Session) handleAttachmentControl(owner *Attachment, message shellproto.Message) (bool, error) {
-	switch message.Type {
-	case "input_barrier":
-		ready, err := owner.DrainInput(message.TerminalOffset)
-		if err != nil || !ready {
-			return true, err
-		}
-		return true, owner.ControlMessage(shellproto.Message{Type: "input_drained"})
-	case "redraw":
-		t.Redraw(owner)
-		return true, nil
-	default:
-		return false, nil
-	}
+	return write(a.control)
 }
 
 func (a *Attachment) Done() <-chan struct{} { return a.done }

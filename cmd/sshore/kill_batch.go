@@ -14,21 +14,20 @@ import (
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 )
 
+type taskStopSelection struct {
+	task selectedTask
+	conn options
+}
+
 func runTaskStops(parsed cliArguments) (int, error) {
 	var route options
-	var ids []TaskID
-	var names []string
-	var selected []options
-	var single selectedTask
+	var targets []taskStopSelection
 	seen := make(map[TaskID]bool, len(parsed.killTargets))
 	for i, selector := range parsed.killTargets {
 		parsed.task = selector
 		target, err := selectCLITask(parsed)
 		if err != nil {
 			return 2, err
-		}
-		if len(parsed.killTargets) == 1 {
-			single = target
 		}
 		o, err := shellOptions(parsed, target)
 		if err != nil {
@@ -48,9 +47,7 @@ func runTaskStops(parsed cliArguments) (int, error) {
 			continue
 		}
 		seen[id] = true
-		ids = append(ids, id)
-		names = append(names, target.Name)
-		selected = append(selected, o)
+		targets = append(targets, taskStopSelection{task: target, conn: o})
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -58,9 +55,9 @@ func runTaskStops(parsed cliArguments) (int, error) {
 	var reply resourceReply
 	var err error
 	if route.local {
-		reply, err = requestTaskStops(ctx, ids)
+		reply, err = requestTaskStops(ctx, taskStopIDs(targets))
 	} else {
-		reply, err = remoteTaskStops(ctx, route, ids)
+		reply, err = remoteTaskStops(ctx, route, taskStopIDs(targets))
 	}
 	if err != nil {
 		return 1, err
@@ -68,27 +65,31 @@ func runTaskStops(parsed cliArguments) (int, error) {
 	if reply.Error != "" {
 		return 1, errors.New(reply.Error)
 	}
-	if len(reply.Failures) != len(ids) || len(reply.Retained) != 0 && len(reply.Retained) != len(ids) {
+	if len(reply.Results) != len(targets) {
 		return 1, errors.New("invalid task stop response")
 	}
 	var failures []error
-	for i, detail := range reply.Failures {
-		label := fmt.Sprintf("%s (%s)", cleanText(names[i]), ids[i].String())
-		if detail != "" {
-			failures = append(failures, fmt.Errorf("%s: %s", label, detail))
+	for i, result := range reply.Results {
+		target := targets[i]
+		label := target.task.Ref.ID.String()
+		if target.task.Name != "" {
+			label = fmt.Sprintf("%s (%s)", cleanText(target.task.Name), label)
+		}
+		if result.Error != "" {
+			failures = append(failures, fmt.Errorf("%s: %s", label, result.Error))
 			continue
 		}
 		switch {
-		case len(reply.Retained) != 0 && reply.Retained[i]:
+		case result.Retained:
 			fmt.Fprintf(os.Stdout, "Disconnected %s. Mountpoint retained.\n", label)
-		case single.Ref.ID == 0:
+		case target.task.Ref.ID == 0:
 			fmt.Fprintf(os.Stdout, "Ended %s\n", label)
-		case single.Kind != "shell":
-			printStoppedResource(single.Kind, single.Name)
-		case !route.local || single.Hosted:
-			fmt.Fprintf(os.Stdout, "Ended shell %s\n", single.Name)
+		case target.task.Kind != "shell":
+			printStoppedResource(target.task.Kind, target.task.Name)
+		case !route.local || target.task.Hosted:
+			fmt.Fprintf(os.Stdout, "Ended shell %s\n", label)
 		}
-		if err := rememberShellExit(selected[i]); err != nil {
+		if err := rememberShellExit(target.conn); err != nil {
 			logutil.New(os.Stderr).Warn(fmt.Sprintf("Could not record shell exit: %s", cleanText(err.Error())))
 		}
 	}
@@ -96,6 +97,14 @@ func runTaskStops(parsed cliArguments) (int, error) {
 		return 1, errors.Join(failures...)
 	}
 	return 0, nil
+}
+
+func taskStopIDs(targets []taskStopSelection) []TaskID {
+	ids := make([]TaskID, len(targets))
+	for i, target := range targets {
+		ids[i] = target.task.Ref.ID
+	}
+	return ids
 }
 
 func requestTaskStops(ctx context.Context, ids []TaskID) (resourceReply, error) {

@@ -2,8 +2,6 @@ package main
 
 import (
 	"testing"
-
-	"github.com/jay-waves/sshore/internal/tmux"
 )
 
 func TestApprovalResumeRequiresAUsedResourceExceptForReverseExport(t *testing.T) {
@@ -19,13 +17,12 @@ func TestApprovalResumeRequiresAUsedResourceExceptForReverseExport(t *testing.T)
 		{name: "rejected review does not succeed", kind: "mount-reverse", code: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			p := &tmux.Attachment{CanApprove: true}
 			grant := &resourceApproval{
 				id: "approval", treeKey: "tree", used: test.used,
 				operation: operation{Kind: test.kind},
 			}
 			m := message{ApprovalID: grant.id, TreeKey: grant.treeKey, Code: test.code}
-			if got := approvalResumeSucceeded(p, grant, m); got != test.want {
+			if got := approvalResumeSucceeded(true, grant, m); got != test.want {
 				t.Fatalf("approvalResumeSucceeded() = %t, want %t", got, test.want)
 			}
 		})

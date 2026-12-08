@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	json "encoding/json/v2"
 	"fmt"
@@ -15,8 +16,12 @@ import (
 
 // Resolve the target against the same daemon that will accept the connection.
 func resolveHostedShell(name, instance string) (shellSetup, error) {
-	if err := validSession(name); err != nil {
-		return shellSetup{}, err
+	if name != "" {
+		if err := validSession(name); err != nil {
+			return shellSetup{}, err
+		}
+	} else if instance == "" {
+		return shellSetup{}, fmt.Errorf("missing shell ID")
 	}
 	_, record, err := accountState(time.Second)
 	if err != nil {
@@ -40,7 +45,7 @@ func prepareHostedShell(name, mode, instance, directory string) (shellSetup, err
 			return shellSetup{}, err
 		}
 		if setup.Target.Instance == 0 {
-			return shellSetup{}, fmt.Errorf("shell %s does not exist; check known IDs with ssho pslist", name)
+			return shellSetup{}, fmt.Errorf("shell %s does not exist; check known IDs with ssho pslist", cmp.Or(name, instance))
 		}
 		return setup, nil
 	}
@@ -69,7 +74,7 @@ func reportHostedShell(setup shellSetup) error {
 			serverIP = addr.Unmap().String()
 		}
 	}
-	if err := writeMessage(os.Stdout, message{Type: "setup_ready", Action: "managed", Host: &hostAnnouncement{Info: localHostPlatform(), SSHServer: serverIP}, Setup: &setup}); err != nil {
+	if err := writeMessage(os.Stdout, message{Type: "setup_ready", Host: &hostAnnouncement{Info: localHostPlatform(), SSHServer: serverIP}, Setup: &setup}); err != nil {
 		return err
 	}
 	if rows, err := readHostedShells(); err == nil {
@@ -116,7 +121,7 @@ func chooseDetachedHostedShell() (sessionTarget, error) {
 	}
 	if reply.Type == "session_select" {
 		for _, shell := range targets {
-			if reply.Name == shell.Name {
+			if reply.Name == cmp.Or(shell.Name, shell.Instance.String()) {
 				return shell, nil
 			}
 		}

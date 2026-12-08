@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -16,10 +17,19 @@ import (
 
 	"github.com/jay-waves/sshore/internal/pty"
 	"github.com/jay-waves/sshore/internal/shell"
-	"github.com/jay-waves/sshore/internal/shellproto"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/term"
 )
+
+// TaskID identifies a task within its owning account daemon.
+type TaskID uint32
+
+func (id TaskID) String() string {
+	if id == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%08x", uint32(id))
+}
 
 var (
 	ErrAttached    = errors.New("session already attached")
@@ -41,7 +51,7 @@ type Manager struct {
 }
 
 type SessionConfig struct {
-	ID           shellproto.TaskID
+	ID           TaskID
 	Name         string
 	Parent       *Session
 	Process      ProcessConfig
@@ -125,7 +135,7 @@ type Session struct {
 	pending      *Attachment
 	events       Events
 	manager      *Manager
-	id           shellproto.TaskID
+	id           TaskID
 	name         string
 	logger       *slog.Logger
 	node         *treeNode
@@ -147,11 +157,11 @@ type Session struct {
 }
 
 // Key and Name are immutable after registration.
-func (t *Session) Key() string           { return t.node.id }
-func (t *Session) ID() shellproto.TaskID { return t.id }
-func (t *Session) Name() string          { return t.name }
+func (t *Session) Key() string  { return t.node.id }
+func (t *Session) ID() TaskID   { return t.id }
+func (t *Session) Name() string { return t.name }
 
-func (t *Session) ownerIDLocked() shellproto.TaskID {
+func (t *Session) ownerIDLocked() TaskID {
 	if parent := t.node.Parent(); parent != nil && !parent.Ended() {
 		return parent.session.id
 	}
@@ -205,7 +215,7 @@ func (t *Session) stateLocked() string {
 
 type Snapshot struct {
 	Key, Name            string
-	ID, OwnerID          shellproto.TaskID
+	ID, OwnerID          TaskID
 	State, Directory     string
 	PID                  int
 	Process              ProcessInfo
@@ -297,7 +307,6 @@ type AttachOptions struct {
 	TreeKey, Term string
 	Size          pty.Size
 	Existing, Pin bool
-	Heartbeat     bool
 	Startup       Startup
 }
 
@@ -307,22 +316,21 @@ func (t *Session) startLocked(startup Startup, size pty.Size, term string) error
 	if env == nil {
 		env = os.Environ()
 	}
-	path, args, err := shell.Command(shell.DefaultPath(env, config.FallbackShell), startup.Argv, startup.NoLogin, startup.NoProfile)
-	if err != nil {
-		return err
-	}
 	if config.SetupError != nil {
 		return config.SetupError
 	}
 	env = append(append([]string(nil), env...), "TERM="+term)
+	process, err := shell.Build(env, config.FallbackShell, config.Directory, startup.Argv, startup.NoLogin, startup.NoProfile)
+	if err != nil {
+		return err
+	}
 	terminal, err := pty.Start(pty.Config{
-		Path: path, Args: args, Dir: config.Directory, Size: size,
-		Env: shell.StartupEnv(path, env, startup.NoProfile), TaskCgroup: config.TaskCgroup,
+		Process: process, Size: size, TaskCgroup: config.TaskCgroup,
 	})
 	if err != nil {
 		return err
 	}
-	name := filepath.Base(path)
+	name := filepath.Base(process.Program)
 	if runtime.GOOS == "windows" {
 		name = strings.TrimSuffix(strings.ToLower(name), ".exe")
 	}
@@ -363,7 +371,6 @@ func (t *Session) Attach(owner *Attachment, req AttachOptions, ready func(string
 
 	t.outputMu.Lock()
 	state, initial, err := t.prepareAttachment(req)
-	owner.heartbeat = err == nil && req.Heartbeat && state.Pinned
 	if err == nil && ready != nil {
 		err = ready(r.claim.key, state)
 	}

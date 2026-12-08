@@ -80,7 +80,7 @@ func acceptSessionName(o *options, name string) error {
 	if o.session != "" && o.command != "attach" {
 		return nil
 	}
-	if err := validSession(name); err != nil {
+	if err := validOptionalSession(name); err != nil {
 		return fmt.Errorf("server returned an invalid shell name: %w", err)
 	}
 	o.session = name
@@ -315,7 +315,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	shellPID := m.PID
 
 	confirmDetach := func(reply message) {
-		if validSession(reply.Name) == nil {
+		if validOptionalSession(reply.Name) == nil && reply.Name != "" {
 			o.session = reply.Name
 		}
 		if !o.local {
@@ -900,7 +900,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						}
 						continue
 					}
-					if validSession(e.m.Name) != nil {
+					if validOptionalSession(e.m.Name) != nil || e.m.Name == "" {
 						return 255, fmt.Errorf("invalid current session")
 					}
 					if err := validateSessionTargets(e.m.Targets); err != nil {
@@ -1086,10 +1086,11 @@ func sessionNotice(level termui.Color, title, detail string) {
 // Retain transport options in the reconnect hint, including custom ports and keys.
 // Use POSIX shell quoting on Linux and PowerShell quoting on Windows.
 func shellDisplayEndpoint(o options) string {
+	selector := cmp.Or(o.session, o.instance.String(), o.selectedID.String())
 	if o.local {
-		return localEndpointPrefix + o.session
+		return localEndpointPrefix + selector
 	}
-	return transportio.FormatEndpoint(o.host, o.session)
+	return transportio.FormatEndpoint(o.host, selector)
 }
 
 func reconnectCommand(o options) string {

@@ -7,10 +7,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jay-waves/sshore/internal/shellproto"
+	"github.com/jay-waves/sshore/internal/tmux"
 )
 
-type TaskID = shellproto.TaskID
+type TaskID = tmux.TaskID
 
 // TaskRef identifies a task in an inventory that can contain multiple hosts.
 type TaskRef struct {

@@ -5,11 +5,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jay-waves/sshore/internal/shellproto"
 	"github.com/jay-waves/sshore/internal/tun"
 )
 
-type operation = shellproto.Operation
+type operation = Operation
 
 type requestRecord struct {
 	scope      context.Context

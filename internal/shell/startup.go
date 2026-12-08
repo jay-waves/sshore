@@ -2,12 +2,38 @@
 package shell
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 )
+
+// Process is the complete OS launch description shared by pipe and PTY tasks.
+type Process struct {
+	Program   string
+	Args, Env []string
+	Dir       string
+}
+
+// Build prepares the same shell invocation for either I/O transport.
+func Build(env []string, fallbackShell, directory string, argv []string, noLogin, noProfile bool) (Process, error) {
+	program, args, err := command(DefaultPath(env, fallbackShell), argv, noLogin, noProfile)
+	if err != nil {
+		return Process{}, err
+	}
+	return Process{Program: program, Args: args, Env: StartupEnv(program, env, noProfile), Dir: directory}, nil
+}
+
+// ExecCommand starts a pipe-backed process from the shared launch description.
+func (p Process) ExecCommand(ctx context.Context) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, p.Program, p.Args...)
+	ConfigureCommand(cmd)
+	cmd.Env, cmd.Dir = p.Env, p.Dir
+	return cmd
+}
 
 // ValidStartupPath accepts absolute and explicitly relative paths on either supported OS.
 func ValidStartupPath(path string) bool {
@@ -24,7 +50,7 @@ func ValidStartupPath(path string) bool {
 }
 
 // Command builds arguments for the default shell and an optional command string.
-func Command(defaultPath string, argv []string, noLogin, noProfile bool) (string, []string, error) {
+func command(defaultPath string, argv []string, noLogin, noProfile bool) (string, []string, error) {
 	if len(argv) != 0 {
 		command := argv[0]
 		for _, arg := range argv[1:] {

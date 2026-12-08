@@ -126,7 +126,7 @@ type shellView struct {
 
 	Instance    TaskID    `json:"instance,omitzero"`
 	Host        string    `json:"host,omitempty"`
-	Name        string    `json:"name"`
+	Name        string    `json:"name,omitempty"`
 	State       string    `json:"state"`
 	Observed    bool      `json:"observed,omitempty"`
 	SeenAt      time.Time `json:"seen_at,omitzero"`
@@ -266,7 +266,7 @@ func readLiveInventory(record daemonRecord, prefix string) (inventory, error) {
 		return a.liveInventory(prefix), nil
 	}
 	inv := emptyInventory()
-	if record.Name == "" {
+	if record.UID == "" {
 		return inv, nil
 	}
 	if err := checkPeerVersion(record.Version, "daemon"); err != nil {

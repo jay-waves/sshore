@@ -149,7 +149,7 @@ func remoteShellSetup(ready message) (*shellSetup, error) {
 	if err != nil || host != "127.0.0.1" || len(setup.Daemon.Token) != 64 {
 		return nil, fmt.Errorf("invalid daemon endpoint")
 	}
-	if setup.Target.Instance == 0 || validSession(setup.Target.Name) != nil {
+	if setup.Target.Instance == 0 || validOptionalSession(setup.Target.Name) != nil {
 		return nil, fmt.Errorf("invalid remote shell target")
 	}
 	return setup, checkPeerVersion(setup.Daemon.Version, "daemon")

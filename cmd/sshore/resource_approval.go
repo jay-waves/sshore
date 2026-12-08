@@ -57,12 +57,12 @@ func (s *shellTask) resumeApproval(p *tmux.Attachment, m message) {
 	if grant == nil || grant.source == p {
 		return
 	}
-	ok := approvalResumeSucceeded(p, grant, m)
+	ok := approvalResumeSucceeded(s.attachment == p && s.canApprove, grant, m)
 	s.finishApprovalLocked(ok)
 }
 
-func approvalResumeSucceeded(p *tmux.Attachment, grant *resourceApproval, m message) bool {
-	if p == nil || grant == nil || !p.CanApprove || m.ApprovalID != grant.id || grant.treeKey == "" ||
+func approvalResumeSucceeded(canApprove bool, grant *resourceApproval, m message) bool {
+	if !canApprove || grant == nil || m.ApprovalID != grant.id || grant.treeKey == "" ||
 		m.TreeKey != grant.treeKey || m.Code != 0 {
 		return false
 	}

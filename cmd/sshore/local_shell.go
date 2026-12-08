@@ -50,7 +50,7 @@ func readDaemonRecord(path string) (daemonRecord, error) {
 	n, portErr := strconv.Atoi(port)
 	token, tokenErr := hex.DecodeString(r.Token)
 	if err != nil || host != "127.0.0.1" || portErr != nil || n < 1 || n > 65535 || tokenErr != nil || len(token) != 32 ||
-		r.Name != "daemon" || r.Version == "" || !validOpaqueUID(r.UID) {
+		r.Version == "" || !validOpaqueUID(r.UID) {
 		return r, fmt.Errorf("invalid daemon record: %s", path)
 	}
 	return r, nil
@@ -172,7 +172,7 @@ func startLocalSessionContext(ctx context.Context, o options) (shellSetup, error
 		env = os.Environ()
 	}
 
-	c, endpoint, err := openLocalDaemonContext(ctx, localDaemonRequest{Kind: "shell", Name: name, Directory: dir, Env: env})
+	c, endpoint, err := openLocalDaemonContext(ctx, localDaemonRequest{Name: name, Directory: dir, Env: env})
 	if err != nil {
 		return empty, err
 	}
@@ -187,7 +187,7 @@ func startLocalSessionContext(ctx context.Context, o options) (shellSetup, error
 	if reply.Error != "" {
 		return empty, fmt.Errorf("start local shell: %s", reply.Error)
 	}
-	if reply.Target.Instance == 0 || validSession(reply.Target.Name) != nil {
+	if reply.Target.Instance == 0 || validOptionalSession(reply.Target.Name) != nil {
 		return empty, fmt.Errorf("invalid local shell startup response")
 	}
 	if err = writeControlJSON(c, "ready"); err != nil {

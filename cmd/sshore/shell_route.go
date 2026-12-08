@@ -112,7 +112,7 @@ func (s *shellTask) serveShellRoute(launcher net.Conn, parent *tmux.Attachment, 
 	offer := message{Type: "shell_route", Action: config.Command, Token: token, HandoffToken: confirmed.token,
 		Instance: target.id(), Name: target.taskName(), Hosted: target.hosted,
 		NoEscape: config.NoEscape, NoLogin: config.NoLogin, NoProfile: config.NoProfile, Pinned: config.Pin, Argv: config.Argv}
-	if err := parent.ControlMessage(offer); err != nil {
+	if err := writeAttachmentMessage(parent, offer); err != nil {
 		return err
 	}
 	timeout := 15 * time.Second

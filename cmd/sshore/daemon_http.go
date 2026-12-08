@@ -254,9 +254,7 @@ func daemonRoutes(record daemonRecord, activity *daemonActivity, stop func()) *h
 		if !readDaemonBody(w, r, &req) {
 			return
 		}
-		shell := req.Kind == "shell"
-		resource := req.Kind == "resource" && req.Resource != nil
-		if !(shell || resource) || !filepath.IsAbs(req.Directory) {
+		if !filepath.IsAbs(req.Directory) {
 			http.Error(w, "invalid launch", 400)
 			return
 		}

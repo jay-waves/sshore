@@ -82,7 +82,7 @@ func matchTask(ref string, candidates []selectedTask) (selectedTask, error) {
 				continue
 			}
 			idMatch = target
-		case target.Name == ref:
+		case target.Name != "" && target.Name == ref:
 			ambiguousAlias = ambiguousAlias || alias.Ref.ID != 0 && alias.Ref != target.Ref
 			alias = target
 		}

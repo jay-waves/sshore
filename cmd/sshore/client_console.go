@@ -127,7 +127,7 @@ func (completion consoleCompleter) Do(line []rune, pos int) ([][]rune, int) {
 	if ok && canonicalCommand(command) == "attach" {
 		word, candidates = rest, nil
 		for _, target := range completion.targets {
-			candidates = append(candidates, target.Name)
+			candidates = append(candidates, cmp.Or(target.Name, target.Instance.String()))
 		}
 	}
 	if !ok || canonicalCommand(command) == "attach" {

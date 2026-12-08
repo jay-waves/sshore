@@ -19,7 +19,6 @@ import (
 	"time"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
-	"github.com/jay-waves/sshore/internal/shellproto"
 	"github.com/jay-waves/sshore/internal/sys"
 	"golang.org/x/term"
 )
@@ -55,13 +54,14 @@ func daemonLocation() (string, error) {
 }
 
 // A daemon endpoint authenticates connections to any task in the same daemon.
-type daemonEndpoint = shellproto.DaemonEndpoint
+
+type daemonEndpoint = DaemonEndpoint
 
 type daemonRecord struct {
 	daemonEndpoint
-	UID             string `json:",omitempty"`
-	ManagerPID      int
-	Name, Directory string
+	UID        string `json:",omitempty"`
+	ManagerPID int
+	Directory  string
 }
 
 type daemonStartup struct {
@@ -70,9 +70,7 @@ type daemonStartup struct {
 }
 
 type localDaemonRequest struct {
-	Resource        *resourceConfig  `json:",omitempty"`
-	Auth            *sshAuthEndpoint `json:",omitempty"`
-	Kind            string
+	Resource        *resourceConfig `json:",omitempty"`
 	Name, Directory string
 	Env             []string
 }
@@ -190,7 +188,7 @@ func newDaemonRecord() (daemonRecord, error) {
 	if err != nil {
 		return daemonRecord{}, err
 	}
-	return daemonRecord{Name: "daemon", UID: newOpaqueUID(), daemonEndpoint: daemonEndpoint{Version: version, Token: resourceToken()}, Directory: root}, nil
+	return daemonRecord{UID: newOpaqueUID(), daemonEndpoint: daemonEndpoint{Version: version, Token: resourceToken()}, Directory: root}, nil
 }
 
 func runDaemon() (result error) {
@@ -220,7 +218,7 @@ func runDaemon() (result error) {
 			return err
 		}
 	}
-	if record.Name != "daemon" || !validOpaqueUID(record.UID) || record.Version != version || len(record.Token) != 64 || !filepath.IsAbs(record.Directory) {
+	if !validOpaqueUID(record.UID) || record.Version != version || len(record.Token) != 64 || !filepath.IsAbs(record.Directory) {
 		return fmt.Errorf("invalid daemon startup")
 	}
 	group, cgroupErr := sys.DaemonTaskCgroup()
@@ -424,28 +422,27 @@ func runDaemonLaunch(c net.Conn, req localDaemonRequest, tasks *daemonTasks) {
 	req.Env = daemonChildEnvironment(req.Env, home)
 	_ = c.SetDeadline(time.Time{})
 
-	switch req.Kind {
-	case "shell":
-		err := runLocalShell(tasks, req, func(target sessionTarget) error {
-			_ = c.SetDeadline(time.Now().Add(10 * time.Second))
-			if e := writeControlJSON(c, shellStartup{Target: target}); e != nil {
-				return e
-			}
-			var ack string
-			if e := readControlJSON(c, &ack); e != nil {
-				return e
-			}
-			if ack != "ready" {
-				return fmt.Errorf("shell startup not committed")
-			}
-			c.Close()
-			return nil
-		})
-		if err != nil {
-			_ = writeControlJSON(c, shellStartup{Error: err.Error()})
-		}
-	case "resource":
+	if req.Resource != nil {
 		_ = runDaemonResource(c, req, tasks)
+		return
+	}
+	err = runLocalShell(tasks, req, func(target sessionTarget) error {
+		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+		if e := writeControlJSON(c, shellStartup{Target: target}); e != nil {
+			return e
+		}
+		var ack string
+		if e := readControlJSON(c, &ack); e != nil {
+			return e
+		}
+		if ack != "ready" {
+			return fmt.Errorf("shell startup not committed")
+		}
+		c.Close()
+		return nil
+	})
+	if err != nil {
+		_ = writeControlJSON(c, shellStartup{Error: err.Error()})
 	}
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/binary"
 	json "encoding/json/v2"
 	"errors"
@@ -263,7 +264,7 @@ func validateRecentConnection(r recentConnection) error {
 		} else if hop.RouteToken != "" {
 			return fmt.Errorf("shell route parent missing")
 		}
-		if validSSHDestination(hop.Host) != nil || validSession(hop.Session) != nil {
+		if validSSHDestination(hop.Host) != nil || hop.Session != "" && validSession(hop.Session) != nil || hop.Session == "" && hop.Instance == 0 {
 			return fmt.Errorf("invalid recent connection")
 		}
 		if hop.Directory != "" && !filepath.IsAbs(hop.Directory) {
@@ -306,7 +307,7 @@ func recentRemoteChoice(host string, targets []sessionTarget) (string, error) {
 		}
 		for _, target := range targets {
 			if target.Instance == row.ID {
-				return target.Name, nil
+				return cmp.Or(target.Name, target.Instance.String()), nil
 			}
 		}
 	}

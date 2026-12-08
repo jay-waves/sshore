@@ -3,9 +3,18 @@ package main
 import (
 	"bytes"
 	json "encoding/json/v2"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestUnnamedSessionTargetUsesIDAsSelector(t *testing.T) {
+	target := sessionTarget{Instance: 0x1234}
+	names, err := sessionTargetNames([]sessionTarget{target})
+	if err != nil || !slices.Equal(names, []string{"00001234"}) {
+		t.Fatalf("sessionTargetNames() = %q, %v", names, err)
+	}
+}
 
 func TestInlineControlPayloads(t *testing.T) {
 	const frame = `{"type":"attached","cols":80,"host_info":{"Hostname":"node-07"},"ssh_server_ip":"10.0.0.12"}`

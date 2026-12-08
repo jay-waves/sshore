@@ -409,7 +409,7 @@ func runClient(o options) (int, error) {
 				sessionNotice(termui.Info, formatSessionEnd(*returnEnd, returnSource, ""), "")
 				returnEnd = nil
 			}
-			problem := fmt.Sprintf("Could not return to %s: %s", cleanText(o.session), cleanText(err.Error()))
+			problem := fmt.Sprintf("Could not return to %s: %s", cleanText(shellDisplayEndpoint(o)), cleanText(err.Error()))
 			logutil.New(os.Stderr).Warn(problem)
 			if len(parents) == 0 && o.local {
 				menu = &o
@@ -628,7 +628,7 @@ func selectedShellSwitch(o options, selected sessionTarget) *sessionSwitch {
 }
 
 func routedShellSwitch(parent options, offer *message) *sessionSwitch {
-	if validSession(offer.Name) != nil || offer.Instance == 0 || len(offer.Token) != 64 || len(offer.HandoffToken) != 64 {
+	if validOptionalSession(offer.Name) != nil || offer.Instance == 0 || len(offer.Token) != 64 || len(offer.HandoffToken) != 64 {
 		return nil
 	}
 	if offer.Action != "sh" && offer.Action != "attach" {

@@ -3,13 +3,11 @@ package tmux
 import (
 	"errors"
 	"time"
-
-	"github.com/jay-waves/sshore/internal/shellproto"
 )
 
 type RetainedChild struct {
 	Key, Name string
-	ID        shellproto.TaskID
+	ID        TaskID
 	PinUntil  time.Time
 }
 

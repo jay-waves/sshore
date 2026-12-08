@@ -117,15 +117,15 @@ func stopConfirmedResources(ctx context.Context, views []resourceView) error {
 	if err != nil {
 		return err
 	}
-	if len(reply.Failures) != len(changes) || len(reply.Retained) != 0 && len(reply.Retained) != len(changes) {
+	if len(reply.Results) != len(changes) {
 		return fmt.Errorf("invalid resource cancellation response")
 	}
 	var failures []error
-	for i, failure := range reply.Failures {
+	for i, result := range reply.Results {
 		change := changes[i]
-		if failure != "" {
-			failures = append(failures, fmt.Errorf("%s/%s: %s", change.Kind, change.displayName(), failure))
-		} else if len(reply.Retained) != 0 && reply.Retained[i] {
+		if result.Error != "" {
+			failures = append(failures, fmt.Errorf("%s/%s: %s", change.Kind, change.displayName(), result.Error))
+		} else if result.Retained {
 			fmt.Fprintf(os.Stdout, "Disconnected %s/%s. Mountpoint retained.\n", change.Kind, change.displayName())
 		} else {
 			printStoppedResource(change.Kind, change.displayName())
@@ -181,8 +181,8 @@ func launchResourceBackground(ctx context.Context, config resourceConfig, direct
 	}
 	config.Auth = auth
 	c, _, e := openLocalDaemonContext(ctx, localDaemonRequest{
-		Kind: "resource", Directory: directory,
-		Env: os.Environ(), Resource: &config,
+		Directory: directory,
+		Env:       os.Environ(), Resource: &config,
 	})
 	if e != nil {
 		return resourceRecord{}, e
