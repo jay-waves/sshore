@@ -44,9 +44,11 @@ func TestTmuxSession(t *testing.T) {
 		Directory: home, TaskCgroup: cgroup,
 		Environment: []string{"HOME=" + home, "SHELL=/bin/sh", "PATH=/usr/bin:/bin"},
 	}
+	var id tmux.TaskID
 	create := func(name string, parent *tmux.Session) *tmux.Session {
 		t.Helper()
-		session, err := manager.Create(tmux.SessionConfig{ID: "task-" + name, Name: name, Process: config, Parent: parent})
+		id++
+		session, err := manager.Create(tmux.SessionConfig{ID: id, Name: name, Process: config, Parent: parent})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -122,7 +124,7 @@ func TestTmuxSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	disconnect(first)
-	want := tmux.RetainedChild{Key: child.Key(), ID: "task-child", Name: "child", PinUntil: until}
+	want := tmux.RetainedChild{Key: child.Key(), ID: child.ID(), Name: "child", PinUntil: until}
 	if got := parent.RetainedChildren(); len(got) != 1 || got[0] != want {
 		t.Fatalf("retained children after timed detach = %v, want [%v]", got, want)
 	}

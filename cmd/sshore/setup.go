@@ -31,9 +31,6 @@ func negotiateSetup(stream io.ReadWriter, choose func([]sessionTarget) (string, 
 		}
 		switch m.Type {
 		case "setup_ready":
-			if m.Action != "managed" {
-				return message{}, fmt.Errorf("invalid setup mode")
-			}
 			return m, nil
 		case "session_choice":
 			if choose == nil || len(m.Targets) < 2 {

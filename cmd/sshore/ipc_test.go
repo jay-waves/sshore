@@ -8,6 +8,17 @@ import (
 	"testing"
 )
 
+func TestSetupReadyNeedsNoMode(t *testing.T) {
+	var wire bytes.Buffer
+	if err := writeMessage(&wire, message{Type: "setup_ready", Setup: &shellSetup{}}); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := negotiateSetup(&wire, nil)
+	if err != nil || reply.Setup == nil {
+		t.Fatalf("setup reply = %+v, %v", reply, err)
+	}
+}
+
 func TestUnnamedSessionTargetUsesIDAsSelector(t *testing.T) {
 	target := sessionTarget{Instance: 0x1234}
 	names, err := sessionTargetNames([]sessionTarget{target})
