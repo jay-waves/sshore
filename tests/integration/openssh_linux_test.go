@@ -151,10 +151,13 @@ Match final all
 			t.Fatal(err)
 		}
 		defer terminal.Close()
+		processDone := make(chan error, 1)
+		go func() { processDone <- cmd.Wait() }()
+		finished := false
 		defer func() {
-			if cmd.ProcessState == nil {
+			if !finished {
 				_ = cmd.Process.Kill()
-				_ = cmd.Wait()
+				<-processDone
 			}
 		}()
 		deadline := time.Now().Add(5 * time.Second)
@@ -167,8 +170,11 @@ Match final all
 			if readErr == nil && json.Unmarshal(data, &current) == nil && current.ControlAddress != "" {
 				break
 			}
-			if cmd.ProcessState != nil {
-				t.Fatalf("daemon exited before publishing endpoints: %v", cmd.ProcessState)
+			select {
+			case err := <-processDone:
+				finished = true
+				t.Fatalf("daemon exited before publishing endpoints: %v", err)
+			default:
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
@@ -185,8 +191,14 @@ Match final all
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatal(err)
 		}
-		if err := cmd.Wait(); err != nil {
-			t.Fatalf("daemon shutdown after locator check: %v", err)
+		select {
+		case err := <-processDone:
+			finished = true
+			if err == nil {
+				t.Fatal("daemon exited successfully before signal shutdown")
+			}
+		case <-ctx.Done():
+			t.Fatalf("daemon shutdown after locator check: %v", ctx.Err())
 		}
 	})
 	type resourceRef struct {
