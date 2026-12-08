@@ -18,18 +18,17 @@ import (
 // Config contains mount settings and endpoint openers. Open provides the
 // data channel for direct SSH or the transport for an approved mount.
 type Config struct {
-	History                     func(account, root string, delta VisitHistory) VisitHistory
-	PeerMetadata                jsontext.Value
-	Approval                    *Approval
-	Remote, Mountpoint, Version string
-	Name                        string
-	MountpointName              func(string, bool) (string, error)
-	ReadOnly, LiveOn            bool
-	BackwardCompatible          bool
-	StartupTimeout, IOTimeout   time.Duration
-	Open                        func(context.Context) (io.ReadWriteCloser, error)
-	NotificationsUnavailable    func()
-	ReportStats                 func(Stats)
+	History                   func(account, root string, delta VisitHistory) VisitHistory
+	PeerMetadata              jsontext.Value
+	Approval                  *Approval
+	Remote, Mountpoint        string
+	Name                      string
+	MountpointName            func(string, bool) (string, error)
+	ReadOnly, LiveOn          bool
+	StartupTimeout, IOTimeout time.Duration
+	Open                      func(context.Context) (io.ReadWriteCloser, error)
+	NotificationsUnavailable  func()
+	ReportStats               func(Stats)
 }
 
 // Lifecycle connects the worker's control pipe to the mount.
@@ -242,7 +241,7 @@ func openMountSession(ctx context.Context, cancel context.CancelCauseFunc, o Con
 			cleanup()
 		}
 	}()
-	data, ready, err := OpenData(endpoint, o.Version, o.BackwardCompatible, o.Approval, o.PeerMetadata, true)
+	data, ready, err := OpenData(endpoint, o.Approval, o.PeerMetadata, true)
 	if err != nil {
 		return nil, fmt.Errorf("mount agent handshake: %w", err)
 	}

@@ -67,7 +67,7 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message) {
 		Path: op.Path, ReadOnly: op.ReadOnly,
 	}
 	account, _ := localMachineIdentity()
-	_ = sftp.Serve(c, version, backwardCompatible == "true", account, "", &approval, beginIncomingMountTask)
+	_ = sftp.Serve(c, account, "", &approval, beginIncomingMountTask)
 }
 func (s *shellTask) consumeResourceApproval(request message) error {
 	return s.session.Inspect(func(state tmux.Snapshot) error {

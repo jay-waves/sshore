@@ -9,6 +9,9 @@
   creation, and reviewed daemon shutdown. `Peer.Inventory` combines the remote daemon snapshot
   with local resources for that host in one control request; the CLI presents and approves it.
   Each request carries the daemon token and release; the server checks both before dispatch.
+- The top-level remote service and shell setup check release compatibility before feature
+  dispatch. The SFTP handshake carries only mount options and approval data; it does not repeat
+  release negotiation.
 - Each data connection owns one smux session and one stream. Its bounded handshake selects
   launch, lease, breakaway, shell task, or native shell, then gives the stream to that
   operation. Shell and SFTP bytes do not pass through ARPC.
@@ -25,6 +28,6 @@
 
 - Remote `--reset` stays a one-shot state-clear command to preserve startup/owner lock ordering;
   do not add another task router.
-- CI passes Windows and Linux OpenSSH integration plus Debian/Fedora package checks. Fedora host
-  runtime, ARPC latency during bulk transfer, and restart from a former HTTP-era locator remain
-  unverified. The local Fedora SSH target was unreachable during this pass.
+- The Linux OpenSSH integration starts a daemon from an HTTP-era locator and checks that it
+  publishes a new ID and both current endpoints. Fedora host runtime and ARPC latency during
+  bulk transfer remain unverified; the local Fedora SSH target was unreachable.

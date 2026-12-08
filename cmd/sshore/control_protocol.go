@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/ipc"
 	"github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/tmux"
 )
@@ -55,15 +55,22 @@ func sessionTargetNames(targets []sessionTarget) ([]string, error) {
 const (
 	daemonHeartbeatInterval = HeartbeatInterval
 	daemonHeartbeatTimeout  = HeartbeatTimeout
+	maxControlMessage       = 64*1024 + 4096
 )
 
-func writeMessage(w io.Writer, m message) error { return ipc.WriteJSON(w, m) }
+func writeMessage(w io.Writer, m message) error { return writeControlJSON(w, m) }
 
-func writeControlJSON(w io.Writer, value any) error { return ipc.WriteJSON(w, value) }
+func writeControlJSON(w io.Writer, value any) error {
+	body, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return ssh.WriteControlFrame(w, body, maxControlMessage)
+}
 
 func readMessage(r io.Reader) (message, error) {
 	var m message
-	if err := ipc.ReadJSON(r, &m); err != nil {
+	if err := readControlJSON(r, &m); err != nil {
 		return m, err
 	}
 	switch m.Type {
@@ -74,7 +81,11 @@ func readMessage(r io.Reader) (message, error) {
 }
 
 func readControlJSON(r io.Reader, target any, opts ...json.Options) error {
-	return ipc.ReadJSON(r, target, opts...)
+	body, err := ssh.ReadControlFrame(r, maxControlMessage)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(body, target, opts...)
 }
 
 func writeFull(w io.Writer, b []byte) error { return ssh.WriteFull(w, b) }
@@ -86,7 +97,12 @@ func approvalResponseError(m message) error {
 	return fmt.Errorf("approval cancelled or unexpected response: %s", m.Type)
 }
 
-func streamMessage(s attachmentControl, m message) error { return ipc.WriteStream(s, m) }
+func streamMessage(s attachmentControl, m message) error {
+	_ = s.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	err := writeMessage(s, m)
+	_ = s.SetWriteDeadline(time.Time{})
+	return err
+}
 
 func writeAttachmentMessage(p *tmux.Attachment, m message) error {
 	return p.WriteControl(func(w io.Writer) error {
@@ -104,7 +120,7 @@ func checkPeerVersion(peer, role string) error {
 }
 
 func checkVersionCompatibility(local, peer, role string) error {
-	if ipc.CompatibleVersions(local, peer, backwardCompatible == "true") {
+	if compatibleReleaseVersions(local, peer, backwardCompatible == "true") {
 		return nil
 	}
 	if peer == "" {
@@ -115,6 +131,51 @@ func checkVersionCompatibility(local, peer, role string) error {
 		hint = "stop the local ssho daemon with `ssho kill --all`, then retry"
 	}
 	return fmt.Errorf("ssho versions are incompatible: this process=%s, %s=%q (this version does not support older versions); %s", local, role, peer, hint)
+}
+
+func compatibleReleaseVersions(local, peer string, backwardCompatible bool) bool {
+	localParts, localOK := releaseVersionParts(local)
+	peerParts, peerOK := releaseVersionParts(peer)
+	if !localOK || !peerOK {
+		return false
+	}
+	for i := range localParts {
+		if len(localParts[i]) < len(peerParts[i]) || len(localParts[i]) == len(peerParts[i]) && localParts[i] < peerParts[i] {
+			return true
+		}
+		if len(localParts[i]) > len(peerParts[i]) || len(localParts[i]) == len(peerParts[i]) && localParts[i] > peerParts[i] {
+			return backwardCompatible
+		}
+	}
+	return true
+}
+
+func validReleaseVersion(version string) bool {
+	_, ok := releaseVersionParts(version)
+	return ok
+}
+
+func releaseVersionParts(version string) ([3]string, bool) {
+	major, rest, ok := strings.Cut(version, ".")
+	if !ok {
+		return [3]string{}, false
+	}
+	minor, patch, ok := strings.Cut(rest, ".")
+	if !ok {
+		return [3]string{}, false
+	}
+	parts := [3]string{major, minor, patch}
+	for _, part := range parts {
+		if part == "" || len(part) > 1 && part[0] == '0' {
+			return [3]string{}, false
+		}
+		for _, c := range part {
+			if c < '0' || c > '9' {
+				return [3]string{}, false
+			}
+		}
+	}
+	return parts, true
 }
 
 func peerError(m message, role string) error {

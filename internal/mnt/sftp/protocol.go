@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/jay-waves/sshore/internal/ipc"
 	"github.com/jay-waves/sshore/internal/mnt"
 	"github.com/jay-waves/sshore/internal/ssh"
 )
@@ -29,9 +28,8 @@ type message struct {
 	Approval      *Approval      `json:"mount_approval,omitempty"`
 	PeerMetadata  jsontext.Value `json:"peer_metadata,omitempty"`
 
-	Type            string `json:"type"`
-	SoftwareVersion string `json:"software_version,omitempty"`
-	Error           string `json:"error,omitempty"`
+	Type  string `json:"type"`
+	Error string `json:"error,omitempty"`
 }
 
 const maxMountMessage = 64*1024 + 4096
@@ -54,8 +52,9 @@ func writeMessage(w io.Writer, m message) error {
 	return ssh.WriteControlFrame(w, body, maxMountMessage)
 }
 
-// OpenData completes the mount handshake.
-func OpenData(stream io.ReadWriteCloser, version string, backwardCompatible bool, approval *Approval, peer jsontext.Value, compress bool) (_ io.ReadWriteCloser, _ message, err error) {
+// OpenData completes the SFTP-specific handshake. Release compatibility is
+// checked by the enclosing SSH service or shell session.
+func OpenData(stream io.ReadWriteCloser, approval *Approval, peer jsontext.Value, compress bool) (_ io.ReadWriteCloser, _ message, err error) {
 	defer func() {
 		if err != nil {
 			stream.Close()
@@ -63,15 +62,12 @@ func OpenData(stream io.ReadWriteCloser, version string, backwardCompatible bool
 	}()
 	data := newMountStream(stream)
 	codec := mnt.FileCodec(compress)
-	if err := writeMessage(data, message{Type: "mount", Compression: codec, SoftwareVersion: version, Approval: approval, PeerMetadata: peer}); err != nil {
+	if err := writeMessage(data, message{Type: "mount", Compression: codec, Approval: approval, PeerMetadata: peer}); err != nil {
 		return nil, message{}, err
 	}
 	ready, err := readMessage(data)
 	if err != nil {
 		return nil, message{}, err
-	}
-	if !ipc.CompatibleVersions(version, ready.SoftwareVersion, backwardCompatible) {
-		return nil, message{}, fmt.Errorf("mount versions are incompatible: client=%s, agent=%q", version, ready.SoftwareVersion)
 	}
 	if ready.Type != "mount_ready" {
 		return nil, message{}, fmt.Errorf("remote mount agent: %s", ready.Error)

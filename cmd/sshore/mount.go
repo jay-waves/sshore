@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/ipc"
 	"github.com/jay-waves/sshore/internal/mnt"
 	"github.com/jay-waves/sshore/internal/mnt/sftp"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
@@ -151,7 +150,7 @@ func executeMount(o ftpOptions) (int, error) {
 }
 
 func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycle sftp.Lifecycle, destination *sshio.Destination) error {
-	if !ipc.ValidVersion(version) {
+	if !validReleaseVersion(version) {
 		return fmt.Errorf("mount requires a full ssho release, got %q", version)
 	}
 	var hostname string
@@ -160,7 +159,7 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 		s.observePeer(info)
 	}
 	c := sftp.Config{
-		Remote: o.Remote, Mountpoint: o.Mountpoint, Version: version, Name: o.Name,
+		Remote: o.Remote, Mountpoint: o.Mountpoint, Name: o.Name,
 		MountpointName: func(root string, windows bool) (string, error) {
 			if hostname == "" {
 				return "", fmt.Errorf("remote host did not report its hostname")
@@ -172,8 +171,7 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 			}
 			return hostname, nil
 		},
-		BackwardCompatible: backwardCompatible == "true",
-		ReadOnly:           o.ReadOnly, LiveOn: o.LiveOn, StartupTimeout: time.Duration(o.StartupTimeoutNanos), IOTimeout: time.Duration(o.IOTimeoutNanos),
+		ReadOnly: o.ReadOnly, LiveOn: o.LiveOn, StartupTimeout: time.Duration(o.StartupTimeoutNanos), IOTimeout: time.Duration(o.IOTimeoutNanos),
 		History: mountVisitHistory,
 		NotificationsUnavailable: func() {
 			fmt.Fprintln(os.Stderr, "File notifications unavailable; using short-lived metadata caches.")

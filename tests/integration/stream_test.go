@@ -3,6 +3,8 @@
 package tests_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -34,8 +36,8 @@ func TestRejectedMountClosesDataStream(t *testing.T) {
 		compress bool
 		reply    string
 	}{
-		{"agent denies the mount", false, `{"type":"error","software_version":"1.0.0","error":"denied"}`},
-		{"agent omits requested compression", true, `{"type":"mount_ready","software_version":"1.0.0"}`},
+		{"agent denies the mount", false, `{"type":"error","error":"denied"}`},
+		{"agent omits requested compression", true, `{"type":"mount_ready"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, stream := net.Pipe()
@@ -43,12 +45,20 @@ func TestRejectedMountClosesDataStream(t *testing.T) {
 			defer stream.Close()
 			result := make(chan error, 1)
 			go func() {
-				_, _, err := sftp.OpenData(client, "1.0.0", false, nil, nil, tc.compress)
+				_, _, err := sftp.OpenData(client, nil, nil, tc.compress)
 				result <- err
 			}()
 			stream.SetDeadline(time.Now().Add(5 * time.Second))
-			if _, err := ssh.ReadControlFrame(stream, 65536); err != nil {
+			request, err := ssh.ReadControlFrame(stream, 65536)
+			if err != nil {
 				t.Fatal(err)
+			}
+			var fields map[string]any
+			if err := json.Unmarshal(request, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(request, []byte("software_version")) || fields["type"] != "mount" {
+				t.Fatalf("mount handshake repeated release negotiation: %s", request)
 			}
 			if err := ssh.WriteControlFrame(stream, []byte(tc.reply), 65536); err != nil {
 				t.Fatal(err)

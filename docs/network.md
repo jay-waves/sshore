@@ -4,14 +4,14 @@
 
 Install `ssho` on the client and every SSH host. Remote commands run the
 installed `ssho service` from the account's `PATH`; the client does not upload,
-cache, or upgrade remote binaries. The same daemon version check applies to
-local IPC and SSH handshakes.
+cache, or upgrade remote binaries. The top-level remote service and shell
+handshakes reject incompatible releases before dispatching feature protocols.
 
 | Command | Transport | Startup exchange |
 | --- | --- | --- |
 | `shell`, `attach` | The initiating client owns the SSH connection. Each attachment uses separate SSH TCP channels for control and terminal data. | An exec channel selects or creates the remote task. The daemon validates the version and data-channel token in the attach request. |
 | `shell HOST -- COMMAND` without a PTY | One SSH exec channel carries stdin, stdout and stderr. | The service runs the command through the account's shell and returns its exit status. |
-| `mount HOST` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The data stream returns the mount version, account identity and remote home before starting SFTP. |
+| `mount HOST` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The remote service checks release compatibility, then the mount handshake returns account identity and remote home. |
 | `tunnel HOST[:tcp|udp]` | One SSH exec channel runs a network agent. TCP is the default; `:udp` selects UDP. | Windows captures selected protocols with WinDivert; Linux captures selected TCP or UDP flows with eBPF. |
 | `mount ::` | The client opens an SFTP export of its home directory to the attached remote host. | The client confirms the export; the remote mount appears at `~/n/<client-hostname>`. |
 | `lsof HOST[:tcp|udp]` | One SSH exec channel to the selected host. | The host returns listeners for the selected protocol in one reply. |

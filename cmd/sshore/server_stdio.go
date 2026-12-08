@@ -35,7 +35,7 @@ func serveRemoteRequest(req remoteServiceRequest) error {
 		return serveMountExport(req.Mount)
 	case "mount-agent":
 		account, _ := localMachineIdentity()
-		return sftp.Serve(agentStdio(), version, backwardCompatible == "true", account, remoteFileHome(), nil, beginIncomingMountTask)
+		return sftp.Serve(agentStdio(), account, remoteFileHome(), nil, beginIncomingMountTask)
 	case "listeners":
 		rows, err := readListenerSnapshot(context.Background())
 		if err != nil {

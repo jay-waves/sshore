@@ -123,7 +123,6 @@ type windowsMountFixture struct {
 
 func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool, barrier func(context.Context) error) *windowsMountFixture {
 	t.Helper()
-	const version = "0.0.0"
 	worker, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	ready := make(chan string, 1)
@@ -143,7 +142,7 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 	go func() {
 		defer close(done)
 		mount.err = sftp.Run(worker, sftp.Config{
-			Mountpoint: point, Remote: remote, Version: version, Name: "windows-mount",
+			Mountpoint: point, Remote: remote, Name: "windows-mount",
 			ReadOnly: readOnly, StartupTimeout: 10 * time.Second, IOTimeout: 5 * time.Second,
 			Open: func(ctx context.Context) (io.ReadWriteCloser, error) {
 				if barrier != nil {
@@ -153,7 +152,7 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 				}
 				client, server := net.Pipe()
 				go func() {
-					_ = sftp.Serve(server, version, false, "fixture", "/"+filepath.ToSlash(source), nil, nil)
+					_ = sftp.Serve(server, "fixture", "/"+filepath.ToSlash(source), nil, nil)
 				}()
 				return client, nil
 			},

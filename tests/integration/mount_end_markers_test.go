@@ -164,9 +164,8 @@ func mountAgentTestClient(t *testing.T, remote string, markers bool, approval *s
 	_ = local.SetDeadline(deadline)
 	_ = peer.SetDeadline(deadline)
 
-	const version = "1.0.0"
-	go func() { _ = sftpbind.Serve(peer, version, false, "fixture", remote, approval, nil) }()
-	data, _, err := sftpbind.OpenData(local, version, false, approval, nil, false)
+	go func() { _ = sftpbind.Serve(peer, "fixture", remote, approval, nil) }()
+	data, _, err := sftpbind.OpenData(local, approval, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

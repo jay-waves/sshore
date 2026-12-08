@@ -74,7 +74,7 @@ func runMountExport(parent context.Context, o ftpOptions, service *resourceServi
 	exported := make(chan struct{})
 	go func() {
 		defer close(exported)
-		_ = sftp.ServeExport(data, version, backwardCompatible == "true", account, root, o.ReadOnly, o.ExcludeMountTree)
+		_ = sftp.ServeExport(data, account, root, o.ReadOnly, o.ExcludeMountTree)
 	}()
 	defer func() {
 		_ = data.Close()
@@ -192,7 +192,7 @@ func serveMountExport(request *mountExportRequest) error {
 		defer os.Remove(mountpoint)
 	}
 	config := sftp.Config{
-		Remote: "/", Mountpoint: mountpoint, Name: request.Name, Version: version, ReadOnly: request.ReadOnly,
+		Remote: "/", Mountpoint: mountpoint, Name: request.Name, ReadOnly: request.ReadOnly,
 		StartupTimeout: time.Duration(request.StartupTimeoutNanos), IOTimeout: time.Duration(request.IOTimeoutNanos),
 		Open: func(context.Context) (io.ReadWriteCloser, error) { return data, nil },
 	}

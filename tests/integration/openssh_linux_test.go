@@ -165,8 +165,8 @@ Match final all
 		}()
 		deadline := time.Now().Add(5 * time.Second)
 		type daemonLocator struct {
-			UID, Address, ControlAddress, DataAddress string
-			Token, Version                            string
+			UID, ControlAddress, DataAddress string
+			Token, Version                   string
 		}
 		var current daemonLocator
 		for time.Now().Before(deadline) {
@@ -192,7 +192,7 @@ Match final all
 			n, parseErr := strconv.Atoi(port)
 			return err == nil && parseErr == nil && host == "127.0.0.1" && n > 0 && n <= 65535
 		}
-		if current.UID == "" || current.UID == legacy["UID"] || current.Address != "" ||
+		if current.UID == "" || current.UID == legacy["UID"] ||
 			!validEndpoint(current.ControlAddress) || !validEndpoint(current.DataAddress) ||
 			len(current.Token) != 64 || current.Version == "" {
 			t.Fatalf("daemon did not replace legacy locator with current endpoints: %+v", current)
