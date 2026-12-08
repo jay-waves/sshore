@@ -41,7 +41,6 @@ const consoleParentLookup = "attach:parent:"
 const consoleHelp = `pslist (ps)       Show task details
 pwd               Show the current directory
 attach [ID|name]  Resume a session (alias: a)
-ID                Resume a task by ID
 shell [--live-on] Open a shell (alias: sh)
 exit              Close the command console`
 
@@ -127,12 +126,10 @@ func (completion consoleCompleter) Do(line []rune, pos int) ([][]rune, int) {
 	if ok && canonicalCommand(command) == "attach" {
 		word, candidates = rest, nil
 		for _, target := range completion.targets {
-			candidates = append(candidates, cmp.Or(target.Name, target.Instance.String()))
-		}
-	}
-	if !ok || canonicalCommand(command) == "attach" {
-		for _, target := range completion.targets {
 			candidates = append(candidates, target.Instance.String())
+			if target.Name != "" {
+				candidates = append(candidates, target.Name)
+			}
 		}
 	}
 
@@ -161,9 +158,6 @@ func parseConsoleCommand(line string, attached bool) (cliArguments, error) {
 		return cliArguments{}, nil
 	}
 	name, operands := canonicalCommand(args[0]), args[1:]
-	if _, known := cliCommands[name]; !known && len(args) == 1 && taskIDOperand(args[0]) != "" {
-		name, operands = "attach", args
-	}
 	switch name {
 	case "help", "pwd", "exit":
 		if len(operands) != 0 {

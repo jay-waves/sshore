@@ -25,7 +25,7 @@ the shell on `pi` returns to the outer shell.
 In an attached shell, press `Ctrl+B`, then `s` or `:` to open the local `ssho>` prompt.
 The client buffers remote output while the console owns the terminal and restores the
 application screen and input modes when you leave. Console commands follow the same session
-ownership rules. Use the command console to attach, detach, or return to the parent shell.
+ownership rules. Use `attach ID` or `attach NAME` to select a session.
 
 - `Ctrl+B d` detaches and keeps the task running.
 - `Ctrl+B r` asks the attached application to redraw.

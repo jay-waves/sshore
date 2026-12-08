@@ -96,6 +96,25 @@ func windowsRun(t *testing.T, cmd *exec.Cmd) []byte {
 }
 
 func TestWindowsConPTY(t *testing.T) {
+	t.Run("colon opens the command console from an unnamed shell", func(t *testing.T) {
+		ctx, command := windowsClient(t)
+		out, err := runWindowsTerminal(t, ctx, command("shell", "--no-profile"), func(send func(string), wait terminalWait) {
+			wait("Connected ")
+			send("\x02:")
+			wait("ssho on local>")
+			send("exit\r")
+			wait("\x1b[?1049l")
+			send("echo CONSOLE_RETURNED\r")
+			wait("CONSOLE_RETURNED")
+			send("exit\r")
+			wait("No shell attached.")
+			wait("ssho on local>")
+			send("exit\r")
+		})
+		if err != nil {
+			t.Fatalf("command console: %v\n%s", err, out)
+		}
+	})
 	t.Run("detach and reattach", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		testWindowsReattach(t, ctx, command)
@@ -140,6 +159,8 @@ func TestWindowsConPTY(t *testing.T) {
 			send("\x02s")
 			wait("ssho on local>", true)
 			send(id + "\r")
+			wait("unknown command")
+			send("attach " + id + "\r")
 			wait("\x1b]0;ssho: :panel-target\a", true)
 			send("exit\r")
 			wait("\x1b]0;ssho: :panel-source\a", true)

@@ -900,8 +900,8 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						}
 						continue
 					}
-					if validOptionalSession(e.m.Name) != nil || e.m.Name == "" {
-						return 255, fmt.Errorf("invalid current session")
+					if err := validOptionalSession(e.m.Name); err != nil {
+						return 255, fmt.Errorf("invalid current session: %w", err)
 					}
 					if err := validateSessionTargets(e.m.Targets); err != nil {
 						return 255, err
