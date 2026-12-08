@@ -164,14 +164,19 @@ Match final all
 			}
 		}()
 		deadline := time.Now().Add(5 * time.Second)
-		var current struct {
+		type daemonLocator struct {
 			UID, Address, ControlAddress, DataAddress string
 			Token, Version                            string
 		}
+		var current daemonLocator
 		for time.Now().Before(deadline) {
 			data, readErr := os.ReadFile(path)
-			if readErr == nil && json.Unmarshal(data, &current) == nil && current.ControlAddress != "" {
-				break
+			var candidate daemonLocator
+			if readErr == nil && json.Unmarshal(data, &candidate) == nil {
+				current = candidate
+				if current.ControlAddress != "" {
+					break
+				}
 			}
 			select {
 			case err := <-processDone:
