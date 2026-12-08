@@ -1246,8 +1246,9 @@ exit 23`
 			if err == nil || !strings.Contains(string(out), "cancelled; no tasks ended") || !strings.Contains(string(out), "resume") {
 				t.Fatalf("declined shutdown: %s (%v)", out, err)
 			}
-			if authenticated := strings.Contains(string(out), "Authenticated using"); authenticated != (attempt == 0) {
-				t.Fatalf("peer control SSH authentication on attempt %d: %s", attempt+1, out)
+			// Each CLI invocation owns one SSH connection for the entire operation.
+			if count := strings.Count(string(out), "Authenticated using"); count != 1 {
+				t.Fatalf("shutdown attempt %d authenticated %d times, want 1: %s", attempt+1, count, out)
 			}
 		}
 		attach("printf 'VALUE=%s:%s\\n' \"$(id -un)\" \"$SSHO_FIXTURE\"\nexit\n",
