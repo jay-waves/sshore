@@ -11,7 +11,6 @@ import (
 	"time"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
-	sshio "github.com/jay-waves/sshore/internal/ssh"
 )
 
 type taskStopSelection struct {
@@ -118,22 +117,17 @@ func requestTaskStops(ctx context.Context, ids []TaskID) (resourceReply, error) 
 	// Each stop may need its full cleanup window before the next one begins.
 	timeout := daemonRequestTimeout * time.Duration(len(ids))
 	var reply resourceReply
-	err = daemonJSONWithTimeout(ctx, timeout, record, "/tasks/stop", ids, &reply)
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	err = callDaemon(callCtx, record.daemonEndpoint, "Task.Stop", ids, &reply)
 	return reply, err
 }
 
 func remoteTaskStops(ctx context.Context, route options, ids []TaskID) (resourceReply, error) {
-	conn := remoteService(sshConnectionOptions(route), remoteServiceRequest{
-		Operation: "task-stop", TaskIDs: ids,
-	})
-	p, err := sshio.Start(ctx, withSSHDiagnostics(conn, os.Stderr, nil), os.Stderr)
-	if err != nil {
-		return resourceReply{}, err
-	}
-	defer p.CloseAndWait()
+	timeout := daemonRequestTimeout * time.Duration(1+len(ids))
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	var reply resourceReply
-	if err := readControlJSON(p, &reply); err != nil {
-		return reply, fmt.Errorf("read task stop results: %w", err)
-	}
-	return reply, p.Wait()
+	err := callPeer(callCtx, route, "Peer.Stop", ids, &reply)
+	return reply, err
 }

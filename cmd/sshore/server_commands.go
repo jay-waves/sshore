@@ -35,9 +35,9 @@ type remoteServiceHello struct {
 type remoteServiceRequest struct {
 	onHost    func(hostInfo)
 	Argv      []string            `json:"argv,omitempty"`
-	TaskIDs   []TaskID            `json:"task_ids,omitempty"`
 	Mount     *mountExportRequest `json:"mount,omitempty"`
 	Peer      *peerRecord         `json:"peer,omitempty"`
+	Snapshot  *daemonSnapshot     `json:"snapshot,omitempty"`
 	Release   string              `json:"release"`
 	Operation string              `json:"operation"`
 	Mode      string              `json:"mode,omitempty"`
@@ -107,6 +107,36 @@ func startRemoteService(ctx context.Context, client *sshio.Client, command strin
 		req.onHost(hello.Host)
 	}
 	return process, nil
+}
+
+func remoteDaemonEndpoint(ctx context.Context, client *sshio.Client) (daemonRecord, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { client.Close() })
+	defer stop()
+	process, err := startRemoteService(ctx, client, remoteServiceSSHCommand, remoteServiceRequest{
+		Release: version, Operation: "daemon-endpoint",
+	}, os.Stderr)
+	if err != nil {
+		return daemonRecord{}, err
+	}
+	var record daemonRecord
+	if err := readControlJSON(process, &record); err != nil {
+		_ = process.CloseAndWait()
+		return daemonRecord{}, fmt.Errorf("read remote daemon endpoint: %w", err)
+	}
+	if err := process.Wait(); err != nil {
+		return daemonRecord{}, fmt.Errorf("remote daemon endpoint: %w", err)
+	}
+	if record.UID != "" {
+		if !validOpaqueUID(record.UID) || !validDaemonControlAddress(record.ControlAddress) || len(record.Token) != 64 {
+			return daemonRecord{}, errors.New("invalid remote daemon endpoint")
+		}
+		if record.Version != version {
+			return daemonRecord{}, fmt.Errorf("peer control requires release %s; remote daemon is %q", version, record.Version)
+		}
+	}
+	return record, nil
 }
 
 // Hold early stderr until it is clear whether the attempt needs provisioning.

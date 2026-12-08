@@ -3,11 +3,8 @@ package main
 import (
 	"cmp"
 	"context"
-	"encoding/json/jsontext"
-	json "encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,7 +41,7 @@ func shutdownDaemonEndpoint(ctx context.Context, dir string, record daemonRecord
 		return err
 	}
 	defer owner.Close()
-	if _, err := daemonAdminRequest(ctx, record, daemonShutdownRoute, &expected); err != nil {
+	if _, err := daemonAdminRequest(ctx, record, "Admin.Shutdown", &expected); err != nil {
 		return err
 	}
 	recordPath := filepath.Join(dir, "daemon.json")
@@ -82,17 +79,13 @@ type daemonSnapshot struct {
 	Version, Instance string
 	Tasks             []daemonTaskInfo
 }
-type daemonAdminReply struct {
-	Snapshot daemonSnapshot
-	Error    string `json:",omitempty"`
-}
 
-func (s *daemonTasks) adminSnapshot(record daemonRecord) daemonAdminReply {
+func (s *daemonTasks) adminSnapshot(record daemonRecord) daemonSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return daemonAdminReply{Snapshot: daemonSnapshot{
+	return daemonSnapshot{
 		Version: record.Version, Instance: record.identity(), Tasks: s.taskInfosLocked(),
-	}}
+	}
 }
 
 type reviewedTask struct {
@@ -129,18 +122,21 @@ func readDaemonSnapshot(ctx context.Context) (daemonSnapshot, error) {
 	if err != nil {
 		return daemonSnapshot{}, err
 	}
-	return daemonAdminRequest(ctx, r, daemonSnapshotRoute, nil)
+	return daemonAdminRequest(ctx, r, "Admin.Snapshot", nil)
 }
 
-func daemonAdminRequest(ctx context.Context, r daemonRecord, route string, expected *daemonSnapshot) (daemonSnapshot, error) {
-	var reply daemonAdminReply
-	if err := daemonJSON(ctx, r, route, expected, &reply); err != nil {
+func daemonAdminRequest(ctx context.Context, r daemonRecord, method string, expected *daemonSnapshot) (daemonSnapshot, error) {
+	var reply daemonSnapshot
+	var err error
+	if expected == nil {
+		err = callDaemon(ctx, r.daemonEndpoint, method, struct{}{}, &reply)
+	} else {
+		err = callDaemon(ctx, r.daemonEndpoint, method, *expected, &reply)
+	}
+	if err != nil {
 		return daemonSnapshot{}, err
 	}
-	if reply.Error != "" {
-		return daemonSnapshot{}, fmt.Errorf("%s", reply.Error)
-	}
-	return reply.Snapshot, nil
+	return reply, nil
 }
 
 var errShutdownChanged = errors.New("tasks changed; review again")
@@ -227,41 +223,4 @@ func (s *daemonTasks) stopTasks(review *daemonSnapshot) error {
 	case <-ctx.Done():
 		return fmt.Errorf("daemon task cleanup timed out; shutdown stopped")
 	}
-}
-
-// An SSH exec channel exposes only the authenticated account's admin exchange.
-// Waiting for confirmation never grants the helper permission to start tasks.
-func serveDaemonAdmin(input io.Reader, output io.Writer, reset bool) error {
-	snapshot, err := readDaemonSnapshot(context.Background())
-	if os.IsNotExist(err) {
-		err = nil
-	}
-	reply := daemonAdminReply{Snapshot: snapshot}
-	if err != nil {
-		reply.Error = err.Error()
-	}
-	encoder := jsontext.NewEncoder(output)
-	if err := json.MarshalEncode(encoder, reply); err != nil {
-		return err
-	}
-	if reply.Error != "" || (snapshot.Instance == "" && !reset) {
-		return nil
-	}
-	var confirmed bool
-	if err := readControlJSON(input, &confirmed); err != nil {
-		return err
-	}
-	if !confirmed {
-		return json.MarshalEncode(encoder, daemonAdminReply{Error: "cancelled; no tasks ended"})
-	}
-	reply = daemonAdminReply{}
-	if reset {
-		err = resetRemoteState(snapshot)
-	} else {
-		err = requestDaemonShutdown(snapshot)
-	}
-	if err != nil {
-		reply.Error = err.Error()
-	}
-	return json.MarshalEncode(encoder, reply)
 }

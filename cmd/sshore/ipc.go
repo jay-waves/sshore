@@ -141,7 +141,7 @@ const (
 )
 
 type DaemonEndpoint struct {
-	Address, Token, Version string
+	ControlAddress, DataAddress, Token, Version string
 }
 
 type HostInfo struct {

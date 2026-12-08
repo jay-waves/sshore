@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -143,7 +142,7 @@ func openLocalDaemonContext(ctx context.Context, request localDaemonRequest) (ne
 	if err != nil {
 		return nil, daemonEndpoint{}, err
 	}
-	c, err := dialDaemonStream(ctx, record.daemonEndpoint, time.Now().Add(5*time.Second), "/launch", request)
+	c, err := dialDaemonStream(ctx, record.daemonEndpoint, time.Now().Add(5*time.Second), dataLaunch, request)
 	if err == nil {
 		_ = c.SetDeadline(time.Time{})
 	}
@@ -235,12 +234,18 @@ func runDaemon() (result error) {
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	control, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return err
 	}
-	defer listener.Close()
-	record.Address = listener.Addr().String()
+	defer control.Close()
+	record.ControlAddress = control.Addr().String()
+	data, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer data.Close()
+	record.DataAddress = data.Addr().String()
 	record.ManagerPID = os.Getpid()
 	log, err := openDaemonLog()
 	if err != nil {
@@ -281,33 +286,44 @@ func runDaemon() (result error) {
 	}()
 	accountActivity.Store(activity)
 	defer accountActivity.Store(nil)
-	return serveDaemon(listener, record, activity, signals)
+	return serveDaemon(data, control, record, activity, signals)
 }
 
-func serveDaemon(listener net.Listener, record daemonRecord, activity *daemonActivity, signals <-chan os.Signal) error {
+func serveDaemon(data, control net.Listener, record daemonRecord, activity *daemonActivity, signals <-chan os.Signal) error {
+	peerCtx, closePeers := context.WithCancel(context.Background())
+	defer closePeers()
+	peers := peerControls{ctx: peerCtx, routes: make(map[[32]byte]*peerControl)}
 	// The mutex protects bookkeeping only, never terminal I/O or worker startup.
 	var mu sync.Mutex
-	active := 0
 	last := time.Now()
 	stopping := false
-	// Only sockets still reading their initial headers are pending.
-	pending := make(map[net.Conn]struct{})
+	stopped := make(chan struct{})
+	streams := make(map[net.Conn]struct{})
 	stop := func(onlyIfIdle bool) bool {
 		mu.Lock()
-		if stopping || (onlyIfIdle && (active != 0 || activity.tasks.Busy() || time.Since(last) <= 30*time.Second)) {
+		if stopping || (onlyIfIdle && (len(streams) != 0 || activity.tasks.Busy() || time.Since(last) <= 30*time.Second)) {
 			mu.Unlock()
 			return false
 		}
 		stopping = true
-		headers := pending
-		pending = nil
+		connections := streams
+		streams = nil
 		mu.Unlock()
-		listener.Close()
-		for c := range headers {
+		closePeers()
+		close(stopped)
+		data.Close()
+		control.Close()
+		for c := range connections {
 			c.Close()
 		}
 		return true
 	}
+	rpc := daemonControlServer(record, activity, &peers, func() { stop(false) })
+	controlDone := make(chan error, 1)
+	go func() {
+		controlDone <- rpc.Serve(control)
+		stop(false)
+	}()
 	done := make(chan struct{})
 	monitorDone := make(chan struct{})
 	defer func() { close(done); <-monitorDone }()
@@ -327,75 +343,52 @@ func serveDaemon(listener net.Listener, record daemonRecord, activity *daemonAct
 				stop(false)
 				return
 			case <-tick.C:
-				if stop(true) {
+				if !peers.sweep() && stop(true) {
 					return
 				}
 			}
 		}
 	}()
-	mux := daemonRoutes(record, activity, func() { stop(false) })
-	server := http.Server{
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       5 * time.Second,
-		MaxHeaderBytes:    8192,
-		ConnState: func(c net.Conn, state http.ConnState) {
-			mu.Lock()
-			reject := false
-			switch state {
-			case http.StateNew:
-				reject = stopping || len(pending) >= 64
-				if !reject {
-					pending[c] = struct{}{}
-				}
-			case http.StateActive, http.StateClosed:
-				delete(pending, c)
-			}
-			mu.Unlock()
-			if reject {
-				_ = c.Close()
-			}
-		},
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !daemonAuthorized(r, record) {
-				http.Error(w, "unauthorized", 401)
-				return
-			}
-			if err := checkVersionCompatibility(record.Version, r.Header.Get("Ssho-Version"), "daemon client"); err != nil {
-				w.Header().Set("Ssho-Version", record.Version)
-				http.Error(w, err.Error(), http.StatusConflict)
+	dataDone := make(chan error, 1)
+	go func() {
+		for {
+			c, err := data.Accept()
+			if err != nil {
+				dataDone <- err
+				stop(false)
 				return
 			}
 			mu.Lock()
-			if stopping {
+			if stopping || len(streams) >= 256 {
 				mu.Unlock()
-				http.Error(w, "daemon stopping", 503)
-				return
+				c.Close()
+				continue
 			}
-			active++
+			streams[c] = struct{}{}
 			mu.Unlock()
-			defer func() {
-				mu.Lock()
-				active--
-				if r.URL.Path != daemonInventoryRoute {
+			go func() {
+				defer func() {
+					c.Close()
+					mu.Lock()
+					delete(streams, c)
 					last = time.Now()
-				}
-				mu.Unlock()
+					mu.Unlock()
+				}()
+				serveDaemonData(c, record, activity)
 			}()
-			mux.ServeHTTP(w, r)
-		}),
+		}
+	}()
+	<-stopped
+	dataErr := <-dataDone
+	if errors.Is(dataErr, net.ErrClosed) {
+		dataErr = nil
 	}
-	server.SetKeepAlivesEnabled(false)
-	serveErr := server.Serve(listener)
-	// A listener failure uses the same connection cleanup as an explicit
-	// shutdown. If another path already stopped the listener, Serve's error
-	// just reports that closure.
-	if !stop(false) {
-		serveErr = nil
+	controlErr := <-controlDone
+	_ = rpc.Stop()
+	if errors.Is(controlErr, net.ErrClosed) {
+		controlErr = nil
 	}
-	// Drain admitted requests before releasing the daemon owner.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return errors.Join(serveErr, server.Shutdown(ctx))
+	return errors.Join(dataErr, controlErr)
 }
 
 func daemonChildEnvironment(source []string, home string) []string {

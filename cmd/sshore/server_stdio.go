@@ -13,14 +13,20 @@ import (
 
 func serveRemoteRequest(req remoteServiceRequest) error {
 	switch req.Operation {
-	case "daemon-admin":
-		return serveDaemonAdmin(os.Stdin, os.Stdout, req.Mode == "reset")
-	case "task-stop":
-		reply, err := requestTaskStops(context.Background(), req.TaskIDs)
-		if err != nil {
-			reply.Error = err.Error()
+	case "daemon-endpoint":
+		record, err := existingDaemonRecord()
+		if os.IsNotExist(err) {
+			return writeControlJSON(os.Stdout, daemonRecord{})
 		}
-		return writeControlJSON(os.Stdout, reply)
+		if err != nil {
+			return err
+		}
+		return writeControlJSON(os.Stdout, record)
+	case "daemon-reset":
+		if req.Snapshot == nil {
+			return usage("daemon reset requires an approved snapshot")
+		}
+		return resetRemoteState(*req.Snapshot)
 	case "shell-command":
 		return serveShellCommand(req)
 	case "shell":

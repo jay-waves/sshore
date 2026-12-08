@@ -113,7 +113,11 @@ func stopConfirmedResources(ctx context.Context, views []resourceView) error {
 	for i, view := range views {
 		changes[i] = resourceMutation{Kind: view.Kind, Name: view.Name, ID: view.UID}
 	}
-	reply, err := daemonResourceRequest(ctx, "/resources/stop-confirmed", changes)
+	var reply resourceReply
+	record, err := existingDaemonRecord()
+	if err == nil {
+		err = callDaemon(ctx, record.daemonEndpoint, "Resource.StopConfirmed", changes, &reply)
+	}
 	if err != nil {
 		return err
 	}

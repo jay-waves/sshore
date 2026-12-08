@@ -145,8 +145,7 @@ func remoteShellSetup(ready message) (*shellSetup, error) {
 	if setup == nil {
 		return nil, fmt.Errorf("remote daemon endpoint missing")
 	}
-	host, _, err := net.SplitHostPort(setup.Daemon.Address)
-	if err != nil || host != "127.0.0.1" || len(setup.Daemon.Token) != 64 {
+	if !validDaemonControlAddress(setup.Daemon.ControlAddress) || !validDaemonDataAddress(setup.Daemon.DataAddress) || len(setup.Daemon.Token) != 64 {
 		return nil, fmt.Errorf("invalid daemon endpoint")
 	}
 	if setup.Target.Instance == 0 || validOptionalSession(setup.Target.Name) != nil {

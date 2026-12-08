@@ -37,7 +37,7 @@ func openActivity(parent context.Context, r leaseRequest) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return dialDaemonStream(ctx, record.daemonEndpoint, time.Now().Add(10*time.Second), "/leases", r)
+	return dialDaemonStream(ctx, record.daemonEndpoint, time.Now().Add(10*time.Second), dataLease, r)
 }
 func (s *daemonActivity) serve(c net.Conn, r leaseRequest) error {
 	if err := validateLeaseRequest(r); err != nil {

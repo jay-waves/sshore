@@ -272,7 +272,9 @@ func readLiveInventory(record daemonRecord, prefix string) (inventory, error) {
 	if err := checkPeerVersion(record.Version, "daemon"); err != nil {
 		return inv, err
 	}
-	err := daemonJSONWithTimeout(context.Background(), time.Second, record, daemonInventoryRoute, prefix, &inv)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := callDaemon(ctx, record.daemonEndpoint, "Task.Inventory", prefix, &inv)
 	return inv, err
 }
 

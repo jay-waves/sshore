@@ -93,17 +93,19 @@ func TestInventoryProbeSkipsDaemonBeforeEndpointPublication(t *testing.T) {
 
 func TestDaemonRecordReadsExistingLocatorAndRequiresUID(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "daemon.json")
-	// The on-disk locator predates the separate endpoint and task types.
+	// The locator persists both independently authenticated daemon planes.
 	locator := map[string]any{
 		"Name": "daemon", "UID": newOpaqueUID(), "ManagerPID": 1234, "Directory": t.TempDir(),
-		"Address": "127.0.0.1:1234", "Token": strings.Repeat("a", 64), "Version": "0.0.1",
+		"ControlAddress": "127.0.0.1:1234", "DataAddress": "127.0.0.1:1235",
+		"Token": strings.Repeat("a", 64), "Version": "0.0.1",
 	}
 	if err := writeStateJSON(path, locator); err != nil {
 		t.Fatal(err)
 	}
 	record, err := readDaemonRecord(path)
 	if err != nil || record.UID != locator["UID"] || record.Directory != locator["Directory"] ||
-		record.Address != locator["Address"] || record.Token != locator["Token"] || record.Version != locator["Version"] {
+		record.ControlAddress != locator["ControlAddress"] || record.DataAddress != locator["DataAddress"] ||
+		record.Token != locator["Token"] || record.Version != locator["Version"] {
 		t.Fatalf("did not recover the daemon identity and endpoint from its locator: %v", err)
 	}
 	delete(locator, "UID")

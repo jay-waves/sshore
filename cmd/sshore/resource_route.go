@@ -91,11 +91,14 @@ func negotiateResourceEndpoint(ctx context.Context, c net.Conn, request message)
 }
 
 func openRemoteTaskEndpoint(ctx context.Context, endpoint daemonEndpoint, uid string, dial func(context.Context, string) (net.Conn, error)) (net.Conn, error) {
-	channel, err := dial(ctx, endpoint.Address)
+	if !validDaemonDataAddress(endpoint.DataAddress) {
+		return nil, fmt.Errorf("invalid daemon data endpoint")
+	}
+	channel, err := dial(ctx, endpoint.DataAddress)
 	if err != nil {
 		return nil, err
 	}
-	return upgradeDaemonConn(ctx, channel, endpoint, taskOpenPath(uid), nil)
+	return openDaemonData(ctx, channel, endpoint, dataTask, uid)
 }
 
 // Either direction ending closes the entire task or resource route.

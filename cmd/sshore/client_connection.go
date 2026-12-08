@@ -30,6 +30,15 @@ type clientStream struct {
 	stop        func() bool
 }
 
+type bufferedConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (s bufferedConn) Read(b []byte) (int, error)           { return s.reader.Read(b) }
+func (s bufferedConn) WriteTo(w io.Writer) (int64, error)   { return s.reader.WriteTo(w) }
+func (s bufferedConn) ReadSlice(delim byte) ([]byte, error) { return s.reader.ReadSlice(delim) }
+
 type decodedTerminal struct {
 	net.Conn
 	output io.Reader

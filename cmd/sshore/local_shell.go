@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"strconv"
 	"time"
 
 	"github.com/jay-waves/sshore/internal/shell"
@@ -31,7 +30,7 @@ func openNativeShell(ctx context.Context, ref string, id TaskID) (net.Conn, Task
 	if id == 0 {
 		return nil, 0, os.ErrNotExist
 	}
-	conn, err := dialDaemonStream(ctx, record.daemonEndpoint, time.Now().Add(5*time.Second), taskOpenPath(id.String())+"?native=1", nil)
+	conn, err := dialDaemonStream(ctx, record.daemonEndpoint, time.Now().Add(5*time.Second), dataNative, id.String())
 	return conn, id, err
 }
 
@@ -46,10 +45,8 @@ func readDaemonRecord(path string) (daemonRecord, error) {
 	if err != nil {
 		return r, err
 	}
-	host, port, err := net.SplitHostPort(r.Address)
-	n, portErr := strconv.Atoi(port)
 	token, tokenErr := hex.DecodeString(r.Token)
-	if err != nil || host != "127.0.0.1" || portErr != nil || n < 1 || n > 65535 || tokenErr != nil || len(token) != 32 ||
+	if !validDaemonControlAddress(r.ControlAddress) || !validDaemonDataAddress(r.DataAddress) || tokenErr != nil || len(token) != 32 ||
 		r.Version == "" || !validOpaqueUID(r.UID) {
 		return r, fmt.Errorf("invalid daemon record: %s", path)
 	}
@@ -59,9 +56,12 @@ func readDaemonRecord(path string) (daemonRecord, error) {
 // Authenticate before sending any shell commands. Each exchange is bounded;
 // callers clear the deadline only when they take ownership of the connection.
 func dialLocalSessionContext(ctx context.Context, endpoint daemonEndpoint, uid string, deadline time.Time) (net.Conn, error) {
-	return dialDaemonStream(ctx, endpoint, deadline, taskOpenPath(uid), nil)
+	return dialDaemonStream(ctx, endpoint, deadline, dataTask, uid)
 }
-func dialDaemonStream(ctx context.Context, r daemonEndpoint, deadline time.Time, path string, input any) (net.Conn, error) {
+func dialDaemonStream(ctx context.Context, r daemonEndpoint, deadline time.Time, kind daemonDataKind, input any) (net.Conn, error) {
+	if !validDaemonDataAddress(r.DataAddress) {
+		return nil, fmt.Errorf("invalid daemon data endpoint")
+	}
 	if err := checkPeerVersion(r.Version, "local shell"); err != nil {
 		return nil, err
 	}
@@ -69,12 +69,12 @@ func dialDaemonStream(ctx context.Context, r daemonEndpoint, deadline time.Time,
 	if remaining <= 0 {
 		return nil, os.ErrDeadlineExceeded
 	}
-	c, err := (&net.Dialer{Timeout: min(time.Second, remaining)}).DialContext(ctx, "tcp", r.Address)
+	c, err := (&net.Dialer{Timeout: min(time.Second, remaining)}).DialContext(ctx, "tcp", r.DataAddress)
 	if err != nil {
 		return nil, fmt.Errorf("local daemon unavailable: %w", err)
 	}
 	_ = c.SetDeadline(deadline)
-	return upgradeDaemonConn(ctx, c, r, path, input)
+	return openDaemonData(ctx, c, r, kind, input)
 }
 
 func (r daemonRecord) identity() string { return r.UID }
@@ -140,7 +140,7 @@ func createHostedShell(ctx context.Context, executable, name, cwd string, env []
 	}
 	req := hostedShellRequest{Directory: cwd, Name: name, Env: env}
 	var target sessionTarget
-	if err := daemonJSON(ctx, record, "/shells", req, &target); err != nil {
+	if err := callDaemon(ctx, record.daemonEndpoint, "Shell.Create", req, &target); err != nil {
 		return shellSetup{}, err
 	}
 	return shellSetup{Daemon: record.daemonEndpoint, Target: target}, nil

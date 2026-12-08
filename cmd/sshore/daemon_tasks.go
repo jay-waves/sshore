@@ -2,12 +2,10 @@ package main
 
 import (
 	"context"
-	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -238,40 +236,10 @@ func (s *daemonTasks) prepareHostMountLocked(id TaskID, hostname, address, root 
 	return descendants, nil
 }
 
-func (s *daemonTasks) servePrepareHostMount(w http.ResponseWriter, r *http.Request) {
-	var request hostMountRequest
-	if !readDaemonBody(w, r, &request) {
-		return
-	}
-	if request.ID == 0 || request.Hostname == "" || !validOperationPath(request.Root) {
-		_ = json.MarshalWrite(w, resourceReply{Error: "invalid host mount identity"})
-		return
-	}
-	if err := s.prepareHostMount(request.ID, request.Hostname, request.Address, request.Root, request.WindowsPaths); err != nil {
-		_ = json.MarshalWrite(w, resourceReply{Error: err.Error()})
-		return
-	}
-	_ = json.MarshalWrite(w, resourceReply{})
-}
-
 func (s *daemonTasks) Busy() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.entries) != 0
-}
-
-func (s *daemonTasks) open(w http.ResponseWriter, r *http.Request) {
-	if r.ContentLength != 0 {
-		http.Error(w, "task stream upgrade requires an empty request body", http.StatusBadRequest)
-		return
-	}
-	id := r.PathValue("id")
-	task := s.shell(id)
-	if task == nil || r.URL.Query().Get("native") == "1" && task.hosted {
-		http.Error(w, "task no longer exists", 404)
-		return
-	}
-	serveDaemonStream(w, r, func(c net.Conn) { serveTaskCommand(c, task.serveTask) })
 }
 
 func serveTaskCommand(c net.Conn, serve func(net.Conn, message) error) {
@@ -362,11 +330,7 @@ func (t *daemonResourceTask) expired() bool {
 	}
 }
 
-func (s *daemonTasks) serveResourcesForHost(w http.ResponseWriter, r *http.Request) {
-	var host string
-	if !readDaemonBody(w, r, &host) {
-		return
-	}
+func (s *daemonTasks) resourcesForHost(host string) []resourceView {
 	var rows []resourceView
 	for _, task := range s.resourceTasks() {
 		if task.record.Host == host {
@@ -375,8 +339,7 @@ func (s *daemonTasks) serveResourcesForHost(w http.ResponseWriter, r *http.Reque
 			task.mu.Unlock()
 		}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.MarshalWrite(w, rows)
+	return rows
 }
 
 const resourceStopTimeout = 20 * time.Second
@@ -508,13 +471,6 @@ func (s *daemonTasks) registerPeer(peer peerRecord, conn net.Conn) (*daemonResou
 	return task, lease, nil
 }
 
-func (s *daemonTasks) serveTaskStop(w http.ResponseWriter, r *http.Request) {
-	var ids []TaskID
-	if readDaemonBody(w, r, &ids) {
-		_ = json.MarshalWrite(w, s.stopTaskBatch(ids))
-	}
-}
-
 // Capture all registered identities under one lock. Stop operations release
 // registrations themselves, so they run after releasing the registry lock.
 func (s *daemonTasks) batchTasks(ids []TaskID) ([]daemonTask, error) {
@@ -591,15 +547,10 @@ func (s *daemonTasks) confirmedResourceStops(changes []resourceMutation) ([]*dae
 	return stops, nil
 }
 
-func (s *daemonTasks) serveConfirmedResourceStops(w http.ResponseWriter, r *http.Request) {
-	var changes []resourceMutation
-	if !readDaemonBody(w, r, &changes) {
-		return
-	}
+func (s *daemonTasks) stopConfirmedResources(ctx context.Context, changes []resourceMutation) (resourceReply, error) {
 	stops, err := s.confirmedResourceStops(changes)
 	if err != nil {
-		_ = json.MarshalWrite(w, resourceReply{Error: err.Error()})
-		return
+		return resourceReply{}, err
 	}
 	results := make([]resourceResult, len(stops))
 	// Each worker owns its result slot and can signal even if the caller leaves.
@@ -617,23 +568,11 @@ func (s *daemonTasks) serveConfirmedResourceStops(w http.ResponseWriter, r *http
 	for range stops {
 		select {
 		case <-finished:
-		case <-r.Context().Done():
-			return
+		case <-ctx.Done():
+			return resourceReply{}, ctx.Err()
 		}
 	}
-	_ = json.MarshalWrite(w, resourceReply{Results: results})
-}
-
-func daemonResourceRequest(ctx context.Context, path string, input any) (resourceReply, error) {
-	var reply resourceReply
-	record, err := existingDaemonRecord()
-	if err == nil {
-		err = daemonJSON(ctx, record, path, input, &reply)
-	}
-	if err == nil && reply.Error != "" {
-		err = fmt.Errorf("%s", reply.Error)
-	}
-	return reply, err
+	return resourceReply{Results: results}, nil
 }
 
 var errObjectNameInUse = errors.New("name is already in use")

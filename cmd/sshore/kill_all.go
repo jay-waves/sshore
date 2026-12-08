@@ -3,14 +3,11 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json/jsontext"
-	json "encoding/json/v2"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 
-	transportio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
 )
@@ -82,80 +79,37 @@ func killLocalAccount(ctx context.Context, reset bool) error {
 	return nil
 }
 
-func killRemoteAccount(ctx context.Context, o options, reset bool) error {
-	var local []resourceView
-	record, err := existingDaemonRecord()
-	if err == nil {
-		err = daemonJSON(ctx, record, "/resources/for-host", o.host, &local)
-	} else if os.IsNotExist(err) {
-		err = nil
-	}
-	if err != nil {
+func killRemoteAccount(ctx context.Context, route options, reset bool) error {
+	var peer peerInventory
+	if err := callPeer(ctx, route, "Peer.Inventory", route.host, &peer); err != nil {
 		return err
 	}
-	request := remoteServiceRequest{Operation: "daemon-admin"}
+	snapshot, resources := peer.Daemon, peer.Resources
+	if err := confirmDaemonShutdown(route.host, snapshot, resources, reset); err != nil {
+		return err
+	}
 	if reset {
-		request.Mode = "reset"
-	}
-	connection := remoteService(sshConnectionOptions(o), request)
-	connection = withSSHDiagnostics(connection, os.Stderr, nil)
-	client, err := transportio.Dial(ctx, connection)
-	if err != nil {
-		return err
-	}
-	defer client.Close()
-	stop := context.AfterFunc(ctx, func() { client.Close() })
-	defer stop()
-	process, err := connection.OpenCommand(ctx, client, os.Stderr)
-	if err != nil {
-		return err
-	}
-	var snapshot daemonSnapshot
-	var decoder *jsontext.Decoder
-	if process != nil {
-		defer process.CloseAndWait()
-		decoder = jsontext.NewDecoder(process)
-		reply, err := readDaemonAdminReply(decoder)
-		if err != nil {
+		if err := callPeer(ctx, route, "Peer.Reset", snapshot, &struct{}{}); err != nil {
 			return err
 		}
-		snapshot = reply.Snapshot
-	}
-	if err := confirmDaemonShutdown(o.host, snapshot, local, reset); err != nil {
-		return err
-	}
-	if process != nil && (snapshot.Instance != "" || reset) {
-		if err := writeControlJSON(process, true); err != nil {
-			return err
-		}
-		if _, err := readDaemonAdminReply(decoder); err != nil {
-			return err
-		}
-		if err := process.Wait(); err != nil {
+	} else if snapshot.Instance != "" {
+		if err := callPeer(ctx, route, "Peer.Shutdown", snapshot, &struct{}{}); err != nil {
 			return err
 		}
 	}
-	if err := stopConfirmedResources(ctx, local); err != nil {
+	if err := stopConfirmedResources(ctx, resources); err != nil {
 		return fmt.Errorf("local resource cleanup: %w", err)
 	}
-	if snapshot.Instance == "" {
+	if reset {
+		auditAction("account_state_reset", "kill")
+		fmt.Println("Remote ssho state and caches cleared.")
+	} else if snapshot.Instance == "" {
 		fmt.Println("No remote daemon is running.")
 	} else {
 		auditAction("daemon_stopped", "kill")
 		fmt.Println("Tasks ended; daemon stopped.")
 	}
 	return nil
-}
-
-func readDaemonAdminReply(decoder *jsontext.Decoder) (daemonAdminReply, error) {
-	var reply daemonAdminReply
-	if err := json.UnmarshalDecode(decoder, &reply); err != nil {
-		return reply, fmt.Errorf("remote daemon administration unavailable: %w", err)
-	}
-	if reply.Error != "" {
-		return reply, fmt.Errorf("%s", reply.Error)
-	}
-	return reply, nil
 }
 
 func confirmDaemonShutdown(host string, snapshot daemonSnapshot, resources []resourceView, reset bool) error {
@@ -176,7 +130,11 @@ func confirmDaemonShutdown(host string, snapshot daemonSnapshot, resources []res
 	}
 	question := "End the listed tasks and stop the daemon? [y/N]"
 	if reset {
-		question = "End tasks and clear local ssho state and caches? [y/N]"
+		target := "this account"
+		if host != "" {
+			target = cleanText(host)
+		}
+		question = fmt.Sprintf("End tasks and clear ssho state and caches for %s? [y/N]", target)
 	}
 	return confirmShutdown(question)
 }

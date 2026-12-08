@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	json "encoding/json/v2"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,9 +14,6 @@ import (
 	"github.com/jay-waves/sshore/internal/sys"
 )
 
-const daemonMountLaunchRoute = "/resources/mount-launch"
-const daemonPrepareHostMountRoute = "/resources/prepare-host-mount"
-
 var errNoRunningMount = errors.New("path is outside this account's running ssho mounts")
 
 func prepareHostMount(ctx context.Context, id TaskID, hostname, address, root string, windowsPaths bool) error {
@@ -28,11 +23,8 @@ func prepareHostMount(ctx context.Context, id TaskID, hostname, address, root st
 	}
 	var reply resourceReply
 	request := hostMountRequest{ID: id, Hostname: hostname, Address: address, Root: root, WindowsPaths: windowsPaths}
-	if err := daemonJSON(ctx, daemon, daemonPrepareHostMountRoute, request, &reply); err != nil {
+	if err := callDaemon(ctx, daemon.daemonEndpoint, "Mount.Prepare", request, &reply); err != nil {
 		return err
-	}
-	if reply.Error != "" {
-		return errors.New(reply.Error)
 	}
 	return nil
 }
@@ -127,35 +119,14 @@ func lookupMountedPath(ctx context.Context, local string) (mountLaunch, error) {
 	if err != nil {
 		return mountLaunch{}, err
 	}
-	var launch *mountLaunch
-	if err := daemonJSON(ctx, daemon, daemonMountLaunchRoute, local, &launch); err != nil {
+	var launch mountLaunch
+	if err := callDaemon(ctx, daemon.daemonEndpoint, "Mount.Launch", local, &launch); err != nil {
 		return mountLaunch{}, err
 	}
-	if launch == nil {
+	if launch.Destination.User == "" {
 		return mountLaunch{}, errNoRunningMount
 	}
-	return *launch, nil
-}
-
-func (s *daemonTasks) serveMountLaunch(w http.ResponseWriter, r *http.Request) {
-	var local string
-	if !readDaemonBody(w, r, &local) {
-		return
-	}
-	if !filepath.IsAbs(local) {
-		http.Error(w, "mount lookup requires an absolute path", http.StatusBadRequest)
-		return
-	}
-	launch, err := s.mountLaunch(local)
-	if errors.Is(err, errNoRunningMount) {
-		_ = json.MarshalWrite(w, (*mountLaunch)(nil))
-		return
-	}
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
-		return
-	}
-	_ = json.MarshalWrite(w, launch)
+	return launch, nil
 }
 
 func (s *daemonTasks) mountLaunch(local string) (mountLaunch, error) {

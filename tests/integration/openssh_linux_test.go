@@ -1150,10 +1150,16 @@ exit 23`
 			})
 		}
 		attach("export SSHO_FIXTURE=retained\n\x02d", "Detached from")
-		cancelShutdown := command(ctx, "kill", "--all", host)
-		cancelShutdown.Stdin = strings.NewReader("n\n")
-		if out, err := cancelShutdown.CombinedOutput(); err == nil || !strings.Contains(string(out), "cancelled; no tasks ended") {
-			t.Fatalf("declined shutdown: %s (%v)", out, err)
+		for attempt := range 2 {
+			cancelShutdown := exec.CommandContext(ctx, binary, "kill", "--all", host, "--ssh", "-v", "-F", config)
+			cancelShutdown.Stdin = strings.NewReader("n\n")
+			out, err := cancelShutdown.CombinedOutput()
+			if err == nil || !strings.Contains(string(out), "cancelled; no tasks ended") || !strings.Contains(string(out), "resume") {
+				t.Fatalf("declined shutdown: %s (%v)", out, err)
+			}
+			if authenticated := strings.Contains(string(out), "Authenticated using"); authenticated != (attempt == 0) {
+				t.Fatalf("peer control SSH authentication on attempt %d: %s", attempt+1, out)
+			}
 		}
 		attach("printf 'VALUE=%s:%s\\n' \"$(id -un)\" \"$SSHO_FIXTURE\"\nexit\n",
 			"VALUE=sshore-fixture:retained", "Exited ")
