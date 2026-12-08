@@ -29,5 +29,6 @@
 - Remote `--reset` stays a one-shot state-clear command to preserve startup/owner lock ordering;
   do not add another task router.
 - The Linux OpenSSH integration starts a daemon from an HTTP-era locator and checks that it
-  publishes a new ID and both current endpoints. Fedora host runtime and ARPC latency during
-  bulk transfer remain unverified; the local Fedora SSH target was unreachable.
+  publishes a new ID and both current endpoints. Control and data use separate listeners and
+  connections, so bulk bytes do not share ARPC framing or connection-level flow control. Fedora
+  host runtime remains unverified; the local Fedora SSH target was unreachable.
