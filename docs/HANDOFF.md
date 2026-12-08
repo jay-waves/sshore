@@ -7,13 +7,13 @@ Update this file in place; it records the current design, not a protocol contrac
 
 | State | Owner → readers / dispatch | Current simplification result or remaining coupling |
 | --- | --- | --- |
-| Wire | `cmd/sshore` owns shell messages and dispatch; `internal/ipc` owns bounded framing; mnt has SFTP messages; tun has its own config. | Removed `shellproto`. tmux receives a generic control stream and serializes writes only; route, approval, heartbeat and message validation stay in cmd. |
+| Wire | `cmd/sshore` owns shell messages and dispatch; `internal/ipc` owns bounded framing; mnt has SFTP messages; tun has its own config. | Removed `shellproto`. IPC stream writes require only a writer and write deadline; attachment lifetime and read deadlines stay in cmd. Route, approval, heartbeat and message validation stay in cmd. |
 | Daemon | Owner lock + UID-bearing `daemonRecord`; `runDaemon` publishes/removes; `ensureLocalDaemonContext` locates/starts. | Removed constant `Name:"daemon"`; UID now marks an absent endpoint. Host info remains the live inventory's source. Lock, endpoint and process have distinct jobs. |
 | HTTP admission | `serveDaemon`: `pending` bounds header sockets, `active` counts admitted handlers, `stopping` closes admission. | Task registry `draining` separately rejects task creation during reviewed shutdown. Keep these gates distinct. |
 | Task registry | `entries[TaskID]` → stop/open/inventory/admin/workers; registry lock owns registration and names. | One live-task source of truth. Host-mount identity updates are atomic; nested stops happen after unlock. Unnamed shells keep an empty Name; selection and routing use TaskID. |
 | Shell | `daemonTasks` allocates TaskID; `shellTask` dispatches/authenticates; `tmux.Session` owns process, terminal, attach and tree state. | Session keeps the typed TaskID; removed its duplicate from `shellTask`. PTY sessions and pipe commands now share `shell.Process{Program, Args, Env, Dir}` and its builder. PTY launches enter the task registry. `--live-on` retains the terminal across disconnects. |
 | Shell tree | `forest` owns parent/child edges and input/held reservations; attach reserves, commits or rolls back; detach releases. | One claim phase enum. Reservation identity is kept through attach; parent pointer and child set remain under forest lock. |
-| Attachment | `Attachment` owns terminal/control stream lifetimes, byte offsets and input lease; input lease owns its forest claim. `shellTask` owns message loop, approval metadata and dispatch. | Removed tmux message parsing, approval fields, heartbeat policy, detach handshakes and application callbacks. One cmd protocol reader/writer is used on both sides of the shell connection. |
+| Attachment | `Attachment` owns terminal/control stream lifetimes, byte offsets and input lease; input lease owns its forest claim. `shellTask` owns message loop, approval metadata and dispatch. | `attachmentControl` is cmd-owned; IPC writes through the narrower writer/deadline interface. Removed tmux message parsing, approval fields, heartbeat policy, detach handshakes and application callbacks. One cmd protocol reader/writer is used on both sides of the shell connection. |
 | Retention | Session owns pin deadline/timer, scope loss, owner claim, and parent exit; snapshots expose retained children. | Former retention file merged into `lifecycle.go`; only collapse states with transition coverage. |
 | Inventory | Registry is live truth; history stores observations/routes; `resourceView` separates UID, kind, optional name. | UID selects/stops; explicit name labels. CLI merges history without making it live state. |
 | Resource | `runDaemonResource` registers UID, starts worker, commits readiness, then owns stop/cleanup. | `Resource != nil` selects resource launch; removed the duplicate string `Kind`. `Auth` is passed to workers as their SSH auth broker. One typed stop callback handles kill or suspend; batch replies keep each result together. |
@@ -41,9 +41,12 @@ Update this file in place; it records the current design, not a protocol contrac
 4. ✓ Moved the shell schema and dispatch into `cmd/sshore`; tmux no longer parses shell messages. `setup_ready` has no action field; removed the duplicate frame-size constant. Message fields all have an observed producer/consumer; low-count offset, liveness and shutdown fields preserve distinct outcomes. Continue the cross-end owner/stop audit.
 5. ✓ Pipe and PTY launches share one process description; standard SSH exec/PTY selection stays distinct from retention. Pipe commands use SSH channel EOF and have no daemon task; generated shell-name aliases are removed. Ordinary commands follow SSH session cleanup; disconnect does not guarantee process exit.
 
-On `268c284`, `go run ./scripts go test ./...`, vet, and diff checks passed; CI run
+On `268c284`, local tests, vet, and diff checks passed; CI run
 [47985866152](https://github.com/jay-waves/sshore/actions/runs/47985866152) passed package builds,
-Linux Alpine OpenSSH/FUSE integration, and Windows OpenSSH integration. After this ablation, native and
-Linux amd64 command builds, vet, and diff checks pass. Fedora `TestOpenSSH` passed on the earlier
-integrated refactor; the latest rerun timed out connecting to Fedora. `TestTmuxSession` needs
-`SSHO_TEST_CGROUP`. Race testing is unavailable on this Windows setup (`CGO_ENABLED=0`).
+Linux Alpine OpenSSH/FUSE integration, and Windows OpenSSH integration. On `9944346`, native and Linux
+amd64 command builds, vet, and CI run
+[47987432143](https://github.com/jay-waves/sshore/actions/runs/47987432143) passed. After the IPC
+interface narrowing, native and Linux amd64 command builds, vet, and diff checks pass. Fedora
+`TestOpenSSH` passed on the earlier integrated refactor; the latest rerun timed out connecting to
+Fedora. `TestTmuxSession` needs `SSHO_TEST_CGROUP`. Race testing is unavailable on this Windows setup
+(`CGO_ENABLED=0`).

@@ -13,12 +13,6 @@ const (
 	MaxControlMessage = 64*1024 + 4096
 )
 
-type ControlStream interface {
-	io.ReadWriteCloser
-	SetReadDeadline(time.Time) error
-	SetWriteDeadline(time.Time) error
-}
-
 func WriteJSON(w io.Writer, value any) error {
 	body, err := json.Marshal(value)
 	if err != nil {
@@ -35,7 +29,10 @@ func ReadJSON(r io.Reader, target any, options ...json.Options) error {
 	return json.Unmarshal(body, target, options...)
 }
 
-func WriteStream(stream ControlStream, value any) error {
+func WriteStream(stream interface {
+	io.Writer
+	SetWriteDeadline(time.Time) error
+}, value any) error {
 	_ = stream.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	err := WriteJSON(stream, value)
 	_ = stream.SetWriteDeadline(time.Time{})

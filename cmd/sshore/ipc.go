@@ -129,7 +129,11 @@ func peerError(m message, role string) error {
 	return checkPeerVersion(m.SoftwareVersion, role)
 }
 
-type attachmentControl = ipc.ControlStream
+type attachmentControl interface {
+	io.ReadWriteCloser
+	SetReadDeadline(time.Time) error
+	SetWriteDeadline(time.Time) error
+}
 
 const (
 	HeartbeatInterval = 20 * time.Second
