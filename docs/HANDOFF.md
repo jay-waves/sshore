@@ -23,9 +23,8 @@
 
 ## Remaining work
 
-1. Remote `--reset` sends the approved snapshot to a one-shot state-clear command; that command
-   preserves startup/owner lock ordering. Keep it one-shot unless a daemon-owned transaction can
-   preserve that ordering on Windows too. Avoid adding a second task router.
-2. Exercise the new control/data split on Windows and Fedora, including remote attach, mount,
-   tunnel stop, shutdown, and ARPC latency during bulk transfer. Check daemon restart behavior
-   for locator files written by the former HTTP architecture.
+- Remote `--reset` stays a one-shot state-clear command to preserve startup/owner lock ordering;
+  do not add another task router.
+- CI passes Windows and Linux OpenSSH integration plus Debian/Fedora package checks. Fedora host
+  runtime, ARPC latency during bulk transfer, and restart from a former HTTP-era locator remain
+  unverified. The local Fedora SSH target was unreachable during this pass.
