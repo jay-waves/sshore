@@ -7,12 +7,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	binaryencoding "encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +25,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/creack/pty"
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	bolt "go.etcd.io/bbolt"
 	cryptossh "golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
@@ -1446,7 +1447,7 @@ exit 23`
 		if err != nil {
 			t.Fatal(err)
 		}
-		var daemon struct{ UID, Address, Token, Version string }
+		var daemon struct{ UID, DataAddress, Token, Version string }
 		if err := json.Unmarshal(data, &daemon); err != nil {
 			t.Fatal(err)
 		}
@@ -1462,38 +1463,56 @@ exit 23`
 		}
 		open := func(request map[string]any) (net.Conn, *bufio.Reader, terminalReply) {
 			t.Helper()
-			c, err := (&net.Dialer{}).DialContext(ctx, "tcp4", daemon.Address)
+			raw, err := (&net.Dialer{}).DialContext(ctx, "tcp4", daemon.DataAddress)
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = c.Close() })
-			if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			mux, err := sshio.NewStreamMux(raw, true)
+			if err != nil {
+				_ = raw.Close()
 				t.Fatal(err)
 			}
-			req, err := http.NewRequest(http.MethodPost, "http://"+daemon.Address+"/tasks/"+uid+"/open", nil)
+			t.Cleanup(func() { _ = mux.Close() })
+			stream, err := mux.OpenStream()
 			if err != nil {
 				t.Fatal(err)
 			}
-			req.Header.Set("Authorization", "Bearer "+daemon.Token)
-			req.Header.Set("Ssho-Version", daemon.Version)
-			req.Header.Set("Connection", "Upgrade")
-			req.Header.Set("Upgrade", "ssho-stream")
-			if err := req.Write(c); err != nil {
+			if err := stream.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 				t.Fatal(err)
-			}
-			reader := bufio.NewReader(c)
-			resp, err := http.ReadResponse(reader, req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if resp.StatusCode != http.StatusSwitchingProtocols {
-				t.Fatalf("task stream upgrade returned %s", resp.Status)
 			}
 			request["software_version"] = daemon.Version
-			if err := json.NewEncoder(c).Encode(request); err != nil {
+			input, err := json.Marshal(struct {
+				Token, Version, Kind string
+				Input                string
+			}{daemon.Token, daemon.Version, "task", uid})
+			if err != nil {
 				t.Fatal(err)
 			}
-			line, err := reader.ReadBytes('\n')
+			var header [4]byte
+			binaryencoding.BigEndian.PutUint32(header[:], uint32(len(input)))
+			if _, err := stream.Write(append(header[:], input...)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.ReadFull(stream, header[:]); err != nil {
+				t.Fatal(err)
+			}
+			body := make([]byte, binaryencoding.BigEndian.Uint32(header[:]))
+			if _, err := io.ReadFull(stream, body); err != nil {
+				t.Fatal(err)
+			}
+			var problem string
+			if err := json.Unmarshal(body, &problem); err != nil || problem != "" {
+				t.Fatalf("task stream rejected: %s (%v)", problem, err)
+			}
+			line, err := json.Marshal(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := stream.Write(append(line, '\n')); err != nil {
+				t.Fatal(err)
+			}
+			reader := bufio.NewReader(stream)
+			line, err = reader.ReadBytes('\n')
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1501,7 +1520,8 @@ exit 23`
 			if err := json.Unmarshal(line, &reply); err != nil {
 				t.Fatal(err)
 			}
-			return c, reader, reply
+			_ = stream.SetDeadline(time.Time{})
+			return stream, reader, reply
 		}
 		offer := func() (net.Conn, *bufio.Reader, string) {
 			t.Helper()
