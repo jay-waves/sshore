@@ -48,6 +48,10 @@ func (s *daemonTasks) closeNetwork() {
 }
 
 func (s *daemonTasks) newShell(name, directory string, env []string, parent *shellTask, hosted bool) (*shellTask, error) {
+	return s.newShellWithWSL(name, directory, env, parent, hosted, "")
+}
+
+func (s *daemonTasks) newShellWithWSL(name, directory string, env []string, parent *shellTask, hosted bool, distro string) (*shellTask, error) {
 	s.mu.Lock()
 	id := s.nextTaskNumberLocked()
 	name, err := s.admitLocked(id, name)
@@ -60,7 +64,7 @@ func (s *daemonTasks) newShell(name, directory string, env []string, parent *she
 		terminalParent = parent.session
 	}
 	task := &shellTask{
-		registry: s, hosted: hosted, environment: env,
+		registry: s, hosted: hosted, environment: env, wslDistribution: distro,
 	}
 	var logger *slog.Logger
 	if s.log != nil {

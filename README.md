@@ -90,6 +90,8 @@ ssho sh user@pi       # Connect as a specific user
 ```
 
 Host aliases come from `ssh_config` (`~/.ssh/config` by default)
+On Windows, a registered WSL distribution name opens that local distribution
+directly; it takes precedence over an SSH alias with the same name.
 
 ## Mount a remote directory or open a network tunnel
 
@@ -104,6 +106,9 @@ ssho tunnel pi:udp            # Route UDP traffic to the SSH peer
 
 Unix mirrors paths under `~/n/<hostname>`. Windows assigns a free drive letter.
 A Windows host's drives appear as `c/`, `d/`, and so on when mounting its root.
+On Windows, `ssho mount <WSL-distro>[:/path]` prints the WSL UNC directory
+directly instead of starting an SFTP mount. Pass that UNC path to `ssho sh` to
+open a WSL shell in the directory.
 `mnt ::` asks for approval and exports the client home to `~/n/<client-hostname>`.
 `tunnel` supports
 Linux and Windows. TCP is the default; `:udp` selects UDP. See [tunnels](docs/network.md).

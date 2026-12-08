@@ -10,12 +10,14 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/jay-waves/sshore/internal/shell"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
+	"github.com/jay-waves/sshore/internal/wsl"
 )
 
 const remoteServiceCommand = "service"
@@ -193,6 +195,15 @@ func runShellCommand(o options) (int, error) {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if o.local {
+		if o.wslDistribution != "" {
+			var words []string
+			for _, arg := range o.argv {
+				words = append(words, shell.QuotePOSIX(arg))
+			}
+			command := "sh -lc " + shell.QuotePOSIX(strings.Join(words, " "))
+			code, err := wsl.Run(ctx, o.wslDistribution, command, os.Stdin, os.Stdout, os.Stderr)
+			return int(code), err
+		}
 		cmd, err := shellCommand(ctx, o.startupDirectory, o.argv)
 		if err != nil {
 			return commandResult(err)

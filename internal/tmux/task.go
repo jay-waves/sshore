@@ -19,6 +19,7 @@ import (
 	"github.com/jay-waves/sshore/internal/shell"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/term"
+	"github.com/jay-waves/sshore/internal/wsl"
 )
 
 // TaskID identifies a task within its owning account daemon.
@@ -64,18 +65,22 @@ type SessionConfig struct {
 // ProcessConfig describes the host environment for a session's first attachment.
 type ProcessConfig struct {
 	Directory, FallbackShell, TaskCgroup string
+	WSLDistribution                      string
+	WSLVariables, WSLPathVariables       []string
 	Environment                          []string
 	SetupError                           error
 	ReportDirectory                      bool
 }
 
 type ProcessOptions struct {
-	ID, Directory, Home string
-	Environment         []string
-	TaskCgroup          string
-	Executable          string
-	SetupError          error
-	Hosted              bool
+	ID, Directory, Home            string
+	Environment                    []string
+	TaskCgroup                     string
+	Executable                     string
+	SetupError                     error
+	Hosted                         bool
+	WSLDistribution                string
+	WSLVariables, WSLPathVariables []string
 }
 
 func NewProcessConfig(options ProcessOptions) ProcessConfig {
@@ -86,6 +91,8 @@ func NewProcessConfig(options ProcessOptions) ProcessConfig {
 	config := ProcessConfig{
 		Directory: options.Directory, TaskCgroup: options.TaskCgroup,
 		SetupError:      options.SetupError,
+		WSLDistribution: options.WSLDistribution,
+		WSLVariables:    options.WSLVariables, WSLPathVariables: options.WSLPathVariables,
 		ReportDirectory: runtime.GOOS == "windows" && !options.Hosted,
 	}
 	if options.Hosted {
@@ -320,7 +327,26 @@ func (t *Session) startLocked(startup Startup, size pty.Size, term string) error
 		return config.SetupError
 	}
 	env = append(append([]string(nil), env...), "TERM="+term)
-	process, err := shell.Build(env, config.FallbackShell, config.Directory, startup.Argv, startup.NoLogin, startup.NoProfile)
+	var process shell.Process
+	var err error
+	if config.WSLDistribution != "" && runtime.GOOS == "windows" {
+		env = wsl.WithEnvironment(env, config.WSLVariables, config.WSLPathVariables)
+		var command string
+		if len(startup.Argv) != 0 {
+			var words []string
+			for _, arg := range startup.Argv {
+				words = append(words, shell.QuotePOSIX(arg))
+			}
+			command = "sh -lc " + shell.QuotePOSIX(strings.Join(words, " "))
+		}
+		var executable string
+		executable, err = os.Executable()
+		if err == nil {
+			process = shell.Process{Program: executable, Args: []string{"daemon", "wsl-worker", config.WSLDistribution, command}, Env: env, Dir: config.Directory}
+		}
+	} else {
+		process, err = shell.Build(env, config.FallbackShell, config.Directory, startup.Argv, startup.NoLogin, startup.NoProfile)
+	}
 	if err != nil {
 		return err
 	}
@@ -333,6 +359,9 @@ func (t *Session) startLocked(startup Startup, size pty.Size, term string) error
 	name := filepath.Base(process.Program)
 	if runtime.GOOS == "windows" {
 		name = strings.TrimSuffix(strings.ToLower(name), ".exe")
+	}
+	if config.WSLDistribution != "" {
+		name = "wsl:" + config.WSLDistribution
 	}
 	t.stopTimer()
 	t.terminal = terminal

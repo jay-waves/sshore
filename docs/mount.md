@@ -12,11 +12,20 @@
   mounts; a child root is refused while its parent is mounted. A hostname collision fails.
 - From an attached remote shell, `ssho mount ::` requests approval to export the
   client's home directory under `~/n/<client-hostname>` on the remote host.
+- From a local WSL shell, `ssho mount ::` explains that Windows drives are
+  already available under `/mnt` (for example, `C:` at `/mnt/c`).
 - Reverse exports omit `~/n` and `~/.ssho` to avoid exporting ssho mounts and state.
 - The account daemon owns the SFTP task; its worker owns the SSH connection
   and native filesystem. Stop a mount with `ssho kill ID`.
 - Local SFTP imports use FUSE on Linux, WinFsp on Windows, or macFUSE on
   experimental macOS builds.
+- On Windows, `ssho mount DISTRO[:PATH]` for a registered WSL distribution prints
+  its `\\wsl.localhost\DISTRO\...` path directly. It validates that the path is
+  a directory and creates no ssho mount task; `~` resolves through the distro's
+  default user's home directory.
+- Pass that UNC path directly to `ssho sh` to start a WSL shell in the directory;
+  a trailing colon is optional. The shell task uses the UNC directory as its
+  startup working directory.
 - Startup resolves the remote root and checks that it is a directory. Windows shares
   (including WSL and Windows-mounted NFS paths) must be accessible to the SSH account.
   Capacity reports, notifications and atomic replacement depend on the provider.

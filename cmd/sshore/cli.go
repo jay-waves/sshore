@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
+	"github.com/jay-waves/sshore/internal/wsl"
 	xterm "golang.org/x/term"
 )
 
@@ -22,6 +24,9 @@ func run(args []string) (int, error) {
 	}
 	if len(args) >= 2 && args[0] == "daemon" && args[1] == "tun-worker" {
 		return runElevatedTunWorker(args[2:])
+	}
+	if len(args) >= 2 && args[0] == "daemon" && args[1] == "wsl-worker" {
+		return runWSLWorker(args[2:])
 	}
 	if len(args) == 0 {
 		return 0, showHelp(nil, os.Stdout)
@@ -67,6 +72,17 @@ func run(args []string) (int, error) {
 	return auditCommand(parsed, func() (int, error) { return spec.run(parsed) })
 }
 
+func runWSLWorker(args []string) (int, error) {
+	if len(args) != 2 || args[0] == "" {
+		return 2, usage("invalid internal WSL worker request")
+	}
+	code, err := wsl.LaunchInteractive(args[0], args[1], true)
+	if err != nil {
+		return 1, err
+	}
+	return int(code), nil
+}
+
 type usageError struct{ message string }
 
 func (e *usageError) Error() string          { return e.message }
@@ -109,6 +125,22 @@ func runDetach(parsed cliArguments) (int, error) {
 }
 
 func runShell(parsed cliArguments) (int, error) {
+	if runtime.GOOS == "windows" && (parsed.command == "sh" || parsed.command == "shell") && parsed.task.scope == taskSSH {
+		registered, _ := wsl.IsRegistered(parsed.task.host)
+		if registered {
+			parsed.task.scope = taskLocal
+			parsed.wslDistribution = parsed.task.host
+		}
+	}
+	if runtime.GOOS == "windows" && parsed.task.scope == taskMount {
+		if distro, _, ok := wsl.ParseUNC(parsed.startupDirectory); ok {
+			registered, _ := wsl.IsRegistered(distro)
+			if registered {
+				parsed.task.scope = taskLocal
+				parsed.wslDistribution = distro
+			}
+		}
+	}
 	o, err := shellOptions(parsed, selectedTask{})
 	if err != nil {
 		return 2, err
@@ -127,11 +159,15 @@ func runShell(parsed cliArguments) (int, error) {
 			return 1, err
 		}
 	}
+	o.wslDistribution = parsed.wslDistribution
 	if len(o.argv) != 0 && !wantPTY {
 		if parsed.terminalMode == "-t" {
 			fmt.Fprintln(os.Stderr, "Pseudo-terminal will not be allocated because stdin is not a terminal.")
 		}
 		if parsed.has("--breakaway") {
+			if o.wslDistribution != "" {
+				return runShellCommand(o)
+			}
 			return runBreakaway(o)
 		}
 		code, err := runShellCommand(o)
@@ -244,6 +280,7 @@ type options struct {
 	sshDirectory     string
 	mountDestination *sshio.Destination
 	startupDirectory string
+	wslDistribution  string
 }
 
 func executeShellCommand(o options) (int, error) {

@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/jay-waves/sshore/internal/shell"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/termui"
+	"github.com/jay-waves/sshore/internal/wsl"
 )
 
 // Aliases resolve only command names, never operands or SSH arguments.
@@ -73,6 +75,7 @@ type cliArguments struct {
 	command          string
 	task             taskSelector
 	startupDirectory string
+	wslDistribution  string
 	operands         []string
 	values           map[string]string
 	ssh              []string
@@ -373,6 +376,11 @@ func validateHostOperand(command, ref string) error {
 }
 
 func parseStartupDestination(ref string) (taskSelector, string, error) {
+	if runtime.GOOS == "windows" {
+		if _, _, ok := wsl.ParseUNC(ref); ok {
+			return taskSelector{scope: taskMount}, strings.TrimSuffix(ref, ":"), nil
+		}
+	}
 	if ref == "" || isBareSSHHost(ref) {
 		target, err := parseTaskAccount(ref)
 		return target, "", err
@@ -625,6 +633,8 @@ Open a managed shell, or run COMMAND through the destination's shell. Use the
 shell's exec command when you want the command to replace that shell process.
 An interactive shell ends when its connection or parent ends unless you detach
 it or start it with --live-on.
+On Windows, a registered WSL distribution name opens that local distribution.
+Windows WSL UNC directories can also be passed directly as DESTINATION.
 
 Command terminal options
   -t     Request a PTY when stdin is a terminal
@@ -733,8 +743,11 @@ Stop the local account daemon
 Mirror a host filesystem on an assigned Windows drive or under ~/n/<hostname> on Unix.
 Windows remote drive C: appears as c in the mirror.
 REMOTE-PATH defaults to HOST's filesystem root. Use HOST:~ for its home directory.
+On Windows, a registered WSL distribution prints its \wsl.localhost UNC path directly.
+That path uses WSL's file provider and does not create an ssho mount task.
 From an attached remote shell, mount :: requests approval to export this client's
 home directory under ~/n/<client-hostname> on the remote host.
+In a local WSL shell, use /mnt/c to access the Windows C: drive.
 Use --name to give the task an alias. Without it, use the task ID.
 Use ssho kill to stop a mount.
 ` + sshOptions,
@@ -746,7 +759,9 @@ Use ssho kill to stop a mount.
 			help: `Usage: ssho tunnel HOST[:tcp|udp] [--name NAME] [SSH options]
        ssho tunnel ::[tcp|udp] [--name NAME]  (from an attached remote shell)
 
-Capture the SSH server's IPv4 address and route selected traffic through SSH.
+Capture an SSH server's IPv4 address and route selected traffic through SSH.
+On Windows, a registered WSL distribution prints its NAT IPv4 address directly;
+no SSH tunnel task is created for that destination.
 TCP is the default; add :udp to select UDP. Linux starts a shared eBPF worker
 with sudo when needed; Windows uses WinDivert and asks for UAC when the first
 tunnel starts. Both workers are reused by the account daemon. From an attached

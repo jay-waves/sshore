@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/jay-waves/sshore/internal/tun"
 )
@@ -15,6 +16,9 @@ func runRemoteMountApproval(parsed cliArguments) (int, error) {
 		return 2, usage("usage: ssho mount ::")
 	}
 	if !currentShell().Hosted {
+		if distro := strings.TrimSpace(os.Getenv("WSL_DISTRO_NAME")); distro != "" {
+			return 2, usage("mount :: is unnecessary in WSL %s; Windows drives are available under /mnt (for example /mnt/c). Use `ssho mount HOST` to mount an SSH host.", distro)
+		}
 		return 2, usage("mount :: is available from an attached remote shell")
 	}
 	if len(parsed.ssh) != 0 || len(parsed.values) > 1 || len(parsed.values) == 1 && !parsed.has("--name") {

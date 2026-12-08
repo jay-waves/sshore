@@ -35,9 +35,10 @@ type shellTask struct {
 	canApprove       bool
 	sourceHost       string
 
-	registry    *daemonTasks
-	hosted      bool
-	environment []string
+	registry        *daemonTasks
+	hosted          bool
+	environment     []string
+	wslDistribution string
 }
 
 func (s *shellTask) id() TaskID { return s.session.ID() }
@@ -459,21 +460,24 @@ func (s *shellTask) processConfig(directory string, id TaskID) tmux.ProcessConfi
 		executable, _ = os.Executable()
 	}
 	environment := s.environment
+	var wslVariables, wslPathVariables []string
 	if !s.hosted {
-		environment = s.registry.withImportsLocked(environment)
+		environment, wslVariables, wslPathVariables = s.registry.withImportsLocked(environment)
 	}
 	return tmux.NewProcessConfig(tmux.ProcessOptions{
 		ID: id.String(), Directory: directory, Environment: environment,
+		WSLVariables: wslVariables, WSLPathVariables: wslPathVariables,
 		Home: home, TaskCgroup: s.registry.cgroup,
 		Executable: executable, SetupError: setupErr,
-		Hosted: s.hosted,
+		Hosted: s.hosted, WSLDistribution: s.wslDistribution,
 	})
 }
 
 // Called while daemonTasks.mu is held by newShell.
-func (s *daemonTasks) withImportsLocked(source []string) []string {
+func (s *daemonTasks) withImportsLocked(source []string) ([]string, []string, []string) {
 	var additions []string
 	var names []string
+	var wslVariables, wslPathVariables []string
 	for _, registered := range s.entries {
 		task, ok := registered.(*daemonResourceTask)
 		if !ok {
@@ -502,12 +506,14 @@ func (s *daemonTasks) withImportsLocked(source []string) []string {
 			key := name + "_IP"
 			names = append(names, key)
 			additions = append(additions, key+"="+record.HostIP)
+			wslVariables = append(wslVariables, key)
 			continue
 		}
 		if !record.ExposeMountPaths || record.Mountpoint == "" {
 			continue
 		}
 		names = append(names, name, name+"_HOME")
+		wslPathVariables = append(wslPathVariables, name, name+"_HOME")
 		additions = append(additions, name+"="+record.Mountpoint)
 		if strings.HasPrefix(record.RemoteHome, "/") && mnt.RootContains(record.Remote, record.RemoteHome, record.WindowsPaths) {
 			root := strings.TrimSuffix(path.Clean(record.Remote), "/")
@@ -518,7 +524,7 @@ func (s *daemonTasks) withImportsLocked(source []string) []string {
 		}
 	}
 	if len(names) == 0 {
-		return source
+		return source, nil, nil
 	}
 	env := make([]string, 0, len(source)+len(additions))
 	for _, item := range source {
@@ -534,7 +540,7 @@ func (s *daemonTasks) withImportsLocked(source []string) []string {
 			env = append(env, item)
 		}
 	}
-	return append(env, additions...)
+	return append(env, additions...), wslVariables, wslPathVariables
 }
 
 func requestShellRetention(c io.ReadWriter, request message) error {

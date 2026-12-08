@@ -71,6 +71,7 @@ type daemonStartup struct {
 type localDaemonRequest struct {
 	Resource        *resourceConfig `json:",omitempty"`
 	Name, Directory string
+	WSLDistribution string `json:",omitempty"`
 	Env             []string
 }
 

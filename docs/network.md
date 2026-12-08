@@ -13,6 +13,7 @@ handshakes reject incompatible releases before dispatching feature protocols.
 | `shell HOST -- COMMAND` without a PTY | One SSH exec channel carries stdin, stdout and stderr. | The service runs the command through the account's shell and returns its exit status. |
 | `mount HOST` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The remote service checks release compatibility, then the mount handshake returns account identity and remote home. |
 | `tunnel HOST[:tcp|udp]` | One SSH exec channel runs a network agent. TCP is the default; `:udp` selects UDP. | Windows captures selected protocols with WinDivert; Linux captures selected TCP or UDP flows with eBPF. |
+| `tunnel WSL_DISTRO` on Windows | No SSH connection. | Requires WSL 2 NAT mode and a usable IPv4 address; prints it directly. |
 | `mount ::` | The client opens an SFTP export of its home directory to the attached remote host. | The client confirms the export; the remote mount appears at `~/n/<client-hostname>`. |
 | `lsof HOST[:tcp|udp]` | One SSH exec channel to the selected host. | The host returns listeners for the selected protocol in one reply. |
 | `ping` | The client measures connection setup and SSH protocol round trips. | Probes request a reply on the authenticated connection. |
@@ -68,7 +69,8 @@ destination in the invoking user's cgroup and sends the flow through SSH to the
 local `127.0.0.1:PORT`. Use `::udp` for UDP. The account daemon keeps the task
 identity and closes the worker when it shuts down.
 
-`HOST_IP` is available in later local managed shells while the import is active.
+`HOST_IP` is available in later local managed shells while the import is active,
+including WSL managed shells through `WSLENV`.
 `ssho kill ID` ends that host's forwarding. Windows tunnel shutdown closes that
 host's SSH carrier; account-daemon shutdown closes the worker pipe and shared
 WinDivert capture. Linux shutdown detaches the eBPF links.
