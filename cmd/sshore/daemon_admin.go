@@ -58,7 +58,12 @@ func shutdownDaemonEndpoint(ctx context.Context, dir string, record daemonRecord
 		// Locator removal precedes owner release; absence alone is not exit.
 		r, err := readDaemonRecord(recordPath)
 		if err != nil && !os.IsNotExist(err) {
-			return err
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("daemon did not release its account endpoint")
+			case <-tick.C:
+				continue
+			}
 		}
 		if err == nil && r.identity() != expected.Instance {
 			return fmt.Errorf("daemon changed during shutdown; review again")
