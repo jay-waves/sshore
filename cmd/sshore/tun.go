@@ -15,19 +15,23 @@ import (
 	"github.com/jay-waves/sshore/internal/tun"
 )
 
-// Only platforms with a tunnel worker register a backend.
-var tunnelBackend struct {
-	runWorker      func([]string) (int, error)
-	launchForward  func(resourceConfig) (ResourceRecord, error)
-	newDaemon      func(*daemonTasks) daemonTunnel
-	startReverse   func(protocol, name string) (int, error)
-	connectReverse func(workerID, protocol string) (net.Conn, error)
+type tunnelPlatform interface {
+	runWorker([]string) (int, error)
+	launchForward(resourceConfig) (ResourceRecord, error)
+	newDaemon(*daemonTasks) daemonTunnel
 }
 
-type daemonTunnel struct {
-	runForward func(context.Context, resourceConfig, *jsontext.Encoder, net.Conn, io.Writer, localDaemonRequest, *daemonResourceTask) error
-	close      func()
+type reverseTunnelPlatform interface {
+	startReverse(protocol, name string) (int, error)
+	connectReverse(workerID, protocol string) (net.Conn, error)
 }
+
+type daemonTunnel interface {
+	runForward(context.Context, resourceConfig, *jsontext.Encoder, net.Conn, io.Writer, localDaemonRequest, *daemonResourceTask) error
+	close()
+}
+
+var tunnelBackend tunnelPlatform
 
 var errReverseTunUnsupported = errors.New("eBPF tunnel worker requires Linux")
 
@@ -45,7 +49,7 @@ type tunConfig struct {
 }
 
 func startTun(host string, sshArgs []string, name string) (int, error) {
-	if tunnelBackend.launchForward == nil {
+	if tunnelBackend == nil {
 		return 2, usage("tunnel is supported on Linux and Windows amd64")
 	}
 	host, protocol, err := parseImportProtocol(host)
@@ -95,7 +99,7 @@ func (tasks *daemonTasks) runTunTask(ctx context.Context, config resourceConfig,
 	if config.Tunnel.Reverse {
 		return tasks.runReverseTun(ctx, config, enc, client, log, request, task)
 	}
-	if tasks.tunnel.runForward == nil {
+	if tasks.tunnel == nil {
 		return usage("tunnel is supported on Linux and Windows amd64")
 	}
 	return tasks.tunnel.runForward(ctx, config, enc, client, log, request, task)

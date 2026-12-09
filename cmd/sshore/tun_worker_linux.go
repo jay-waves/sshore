@@ -120,7 +120,7 @@ func (w *linuxTunWorker) stop() {
 
 func (w *linuxTunWorker) detach() { w.cmd = nil }
 
-func runTunWorker(args []string) (int, error) {
+func (linuxTunnelPlatform) runWorker(args []string) (int, error) {
 	if len(args) != 2 || !validOpaqueUID(args[0]) || !filepath.IsAbs(args[1]) || filepath.Clean(args[1]) != args[1] {
 		return 2, usage("invalid internal Linux tunnel worker arguments")
 	}
@@ -439,20 +439,19 @@ func runForwardTunWorker(conn net.Conn, request linuxTunWorkerRequest, network *
 	return 0, nil
 }
 
-func init() {
-	tunnelBackend.runWorker = runTunWorker
-	tunnelBackend.launchForward = launchForwardTun
-	tunnelBackend.startReverse = startReverseTun
-	tunnelBackend.connectReverse = connectReverseTun
-	tunnelBackend.newDaemon = func(tasks *daemonTasks) daemonTunnel {
-		return daemonTunnel{
-			runForward: tasks.runForwardTun,
-			close:      func() { _ = closeLinuxTunWorker() },
-		}
-	}
+type linuxTunnelPlatform struct{}
+
+func init() { tunnelBackend = linuxTunnelPlatform{} }
+
+type linuxTunDaemon struct{ tasks *daemonTasks }
+
+func (linuxTunnelPlatform) newDaemon(tasks *daemonTasks) daemonTunnel {
+	return linuxTunDaemon{tasks: tasks}
 }
 
-func launchForwardTun(config resourceConfig) (ResourceRecord, error) {
+func (linuxTunDaemon) close() { _ = closeLinuxTunWorker() }
+
+func (linuxTunnelPlatform) launchForward(config resourceConfig) (ResourceRecord, error) {
 	worker, id, err := startLinuxTunWorker()
 	if err != nil {
 		return ResourceRecord{}, err
@@ -467,7 +466,7 @@ func launchForwardTun(config resourceConfig) (ResourceRecord, error) {
 	return record, nil
 }
 
-func connectReverseTun(workerID, protocol string) (net.Conn, error) {
+func (linuxTunnelPlatform) connectReverse(workerID, protocol string) (net.Conn, error) {
 	return connectLinuxTunWorker(linuxTunWorkerRequest{WorkerID: workerID, Mode: 'r', Protocol: protocol})
 }
 
@@ -480,7 +479,7 @@ type linuxTunWorkerRequest struct {
 	Environment []string
 }
 
-func (tasks *daemonTasks) runForwardTun(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, _ io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
+func (s linuxTunDaemon) runForward(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, _ io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
 	n := *config.Tunnel
 	if err := n.validate(); err != nil {
 		return err
@@ -519,7 +518,7 @@ func (tasks *daemonTasks) runForwardTun(ctx context.Context, config resourceConf
 		stopOnce.Do(func() { close(stopped) })
 		return worker.Close()
 	}
-	if err := tasks.handoffResource(ctx, client, enc, task, startup.ResourceRecord, nil, commit, func(resourceStopMode) (bool, error) {
+	if err := s.tasks.handoffResource(ctx, client, enc, task, startup.ResourceRecord, nil, commit, func(resourceStopMode) (bool, error) {
 		return false, stopWorker()
 	}); err != nil {
 		return err
@@ -544,7 +543,7 @@ func (tasks *daemonTasks) runForwardTun(ctx context.Context, config resourceConf
 	}
 }
 
-func startReverseTun(protocol, name string) (int, error) {
+func (linuxTunnelPlatform) startReverse(protocol, name string) (int, error) {
 	worker, workerID, err := startLinuxTunWorker()
 	if err != nil {
 		return 1, err

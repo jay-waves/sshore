@@ -255,7 +255,7 @@ func runDaemon() (result error) {
 	defer log.Close()
 	logger := logutil.New(log)
 	tasks := &daemonTasks{log: logger, cgroup: group, cgroupErr: cgroupErr, accountID: record.UID}
-	if tunnelBackend.newDaemon != nil {
+	if tunnelBackend != nil {
 		tasks.tunnel = tunnelBackend.newDaemon(tasks)
 		defer tasks.tunnel.close()
 	}

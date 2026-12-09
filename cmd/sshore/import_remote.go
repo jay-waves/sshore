@@ -31,8 +31,9 @@ func runRemoteNetworkApproval(protocol, name string) (int, error) {
 	if protocol != "tcp" && protocol != "udp" {
 		return 2, usage("tunnel protocol must be tcp or udp")
 	}
-	if tunnelBackend.startReverse == nil {
+	backend, ok := tunnelBackend.(reverseTunnelPlatform)
+	if !ok {
 		return 1, errReverseTunUnsupported
 	}
-	return tunnelBackend.startReverse(protocol, name)
+	return backend.startReverse(protocol, name)
 }

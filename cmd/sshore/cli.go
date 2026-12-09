@@ -20,7 +20,7 @@ import (
 
 func run(args []string) (int, error) {
 	if len(args) >= 2 && args[0] == "daemon" && args[1] == "tun-worker" {
-		if tunnelBackend.runWorker == nil {
+		if tunnelBackend == nil {
 			return 2, usage("tunnel worker is supported on Linux and Windows amd64")
 		}
 		return tunnelBackend.runWorker(args[2:])
