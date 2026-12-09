@@ -2,8 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/gob"
 	"encoding/json/jsontext"
-	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -32,6 +32,9 @@ type tunConfig struct {
 }
 
 type linuxTunWorkerRequest struct {
+	WorkerID    string
+	Mode        byte
+	Protocol    string
 	Config      resourceConfig
 	Directory   string
 	Environment []string
@@ -118,17 +121,14 @@ func (tasks *daemonTasks) runLinuxTunWorker(ctx context.Context, config resource
 	defer cancel()
 	dec := jsontext.NewDecoder(io.LimitReader(client, daemonBodyLimit))
 	commit := awaitResourceCommit(dec, cancel)
-	worker, err := connectLinuxTunWorker(n.WorkerID, 'f', n.Protocol)
+	requestData := linuxTunWorkerRequest{WorkerID: n.WorkerID, Mode: 'f', Protocol: n.Protocol, Config: config, Directory: request.Directory, Environment: request.Env}
+	worker, err := connectLinuxTunWorker(requestData)
 	if err != nil {
 		return err
 	}
 	defer worker.Close()
-	requestData := linuxTunWorkerRequest{Config: config, Directory: request.Directory, Environment: request.Env}
-	if err := json.MarshalEncode(jsontext.NewEncoder(worker), requestData); err != nil {
-		return err
-	}
 	var startup resourceStartup
-	if err := json.UnmarshalDecode(jsontext.NewDecoder(io.LimitReader(worker, daemonBodyLimit)), &startup); err != nil {
+	if err := gob.NewDecoder(io.LimitReader(worker, daemonBodyLimit)).Decode(&startup); err != nil {
 		return fmt.Errorf("Linux tunnel worker startup: %w", err)
 	}
 	if startup.Error != "" {

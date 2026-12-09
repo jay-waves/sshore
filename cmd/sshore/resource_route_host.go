@@ -48,7 +48,7 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message) {
 	}
 	if op.Kind == "tunnel" {
 		var err error
-		reverseRoute, err = connectLinuxTunWorker(op.WorkerID, 'r', op.Protocol)
+		reverseRoute, err = connectLinuxTunWorker(linuxTunWorkerRequest{WorkerID: op.WorkerID, Mode: 'r', Protocol: op.Protocol})
 		if err != nil {
 			fail(err)
 			return

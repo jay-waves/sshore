@@ -21,7 +21,7 @@ func runLinuxTunWorkerProcess([]string) (int, error) {
 	return 2, errors.New("Linux tunnel worker requires Linux")
 }
 
-func connectLinuxTunWorker(string, byte, string) (net.Conn, error) {
+func connectLinuxTunWorker(linuxTunWorkerRequest) (net.Conn, error) {
 	return nil, fmt.Errorf("eBPF tunnel worker requires Linux")
 }
 

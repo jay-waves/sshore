@@ -5,8 +5,7 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json/jsontext"
-	json "encoding/json/v2"
+	"encoding/gob"
 	"errors"
 	"fmt"
 	"io"
@@ -169,17 +168,19 @@ func runLinuxTunWorkerProcess(args []string) (int, error) {
 			handlers.Wait()
 			return 1, err
 		}
-		mode, protocol, err := readLinuxTunWorkerHeader(conn, args[0])
-		if err != nil {
+		var request linuxTunWorkerRequest
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		if err := gob.NewDecoder(conn).Decode(&request); err != nil || request.WorkerID != args[0] || request.Mode != 'f' && request.Mode != 'r' && request.Mode != 'p' && request.Mode != 'c' || request.Protocol != "tcp" && request.Protocol != "udp" {
 			_ = conn.Close()
 			continue
 		}
-		switch mode {
+		_ = conn.SetDeadline(time.Time{})
+		switch request.Mode {
 		case 'p':
-			_ = writeFull(conn, []byte{1})
+			_ = gob.NewEncoder(conn).Encode(true)
 			_ = conn.Close()
 		case 'c':
-			_ = writeFull(conn, []byte{1})
+			_ = gob.NewEncoder(conn).Encode(true)
 			_ = conn.Close()
 			cancel()
 			_ = listener.Close()
@@ -189,20 +190,20 @@ func runLinuxTunWorkerProcess(args []string) (int, error) {
 		case 'f', 'r':
 			active.Add(1)
 			handlers.Add(1)
-			go func(conn net.Conn, mode byte, protocol string) {
+			go func(conn net.Conn, request linuxTunWorkerRequest) {
 				defer handlers.Done()
 				defer active.Add(-1)
 				defer conn.Close()
-				if mode == 'f' {
-					_, _ = runForwardTunWorker(conn, args[0], protocol, &network, ctx)
+				if request.Mode == 'f' {
+					_, _ = runForwardTunWorker(conn, request, &network, ctx)
 					return
 				}
 				transport := tun.ProtocolTCP
-				if protocol == "udp" {
+				if request.Protocol == "udp" {
 					transport = tun.ProtocolUDP
 				}
 				_ = serveReverseTunnelRoute(conn, transport, &network, ctx)
-			}(conn, mode, protocol)
+			}(conn, request)
 		default:
 			_ = conn.Close()
 		}
@@ -212,20 +213,6 @@ func runLinuxTunWorkerProcess(args []string) (int, error) {
 	network.Close()
 	handlers.Wait()
 	return 0, nil
-}
-
-func readLinuxTunWorkerHeader(conn net.Conn, workerID string) (byte, string, error) {
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-	var header [39]byte
-	if _, err := io.ReadFull(conn, header[:]); err != nil {
-		return 0, "", err
-	}
-	protocol := string(header[35:38])
-	if string(header[:32]) != workerID || header[32] != '\n' || header[34] != '\n' || header[38] != '\n' || protocol != "tcp" && protocol != "udp" {
-		return 0, "", errors.New("invalid Linux tunnel worker request")
-	}
-	_ = conn.SetDeadline(time.Time{})
-	return header[33], protocol, nil
 }
 
 func listenLinuxTunWorker(token string) (*net.UnixListener, string, error) {
@@ -294,21 +281,20 @@ func listenLinuxTunWorker(token string) (*net.UnixListener, string, error) {
 	return listener, path, nil
 }
 
-func connectLinuxTunWorker(workerID string, mode byte, protocol string) (net.Conn, error) {
-	if !validOpaqueUID(workerID) || mode != 'f' && mode != 'r' && mode != 'p' && mode != 'c' || protocol != "tcp" && protocol != "udp" {
+func connectLinuxTunWorker(request linuxTunWorkerRequest) (net.Conn, error) {
+	if !validOpaqueUID(request.WorkerID) || request.Mode != 'f' && request.Mode != 'r' && request.Mode != 'p' && request.Mode != 'c' || request.Protocol != "tcp" && request.Protocol != "udp" {
 		return nil, errors.New("invalid Linux tunnel worker request")
 	}
 	home, err := sshoHomePath()
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(home, "state", "tun-workers", workerID+".sock")
+	path := filepath.Join(home, "state", "tun-workers", request.WorkerID+".sock")
 	conn, err := net.DialTimeout("unix", path, 5*time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("connect to Linux tunnel worker: %w", err)
 	}
-	header := workerID + "\n" + string(mode) + "\n" + protocol + "\n"
-	if err := writeFull(conn, []byte(header)); err != nil {
+	if err := gob.NewEncoder(conn).Encode(request); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
@@ -316,24 +302,24 @@ func connectLinuxTunWorker(workerID string, mode byte, protocol string) (net.Con
 }
 
 func probeLinuxTunWorker() error {
-	conn, err := connectLinuxTunWorker(linuxTunWorkerID, 'p', "tcp")
+	conn, err := connectLinuxTunWorker(linuxTunWorkerRequest{WorkerID: linuxTunWorkerID, Mode: 'p', Protocol: "tcp"})
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
-	var ready [1]byte
-	if _, err := io.ReadFull(conn, ready[:]); err != nil {
+	var ready bool
+	if err := gob.NewDecoder(conn).Decode(&ready); err != nil {
 		return err
 	}
-	if ready[0] != 1 {
+	if !ready {
 		return errors.New("invalid Linux tunnel worker response")
 	}
 	return nil
 }
 
 func closeLinuxTunWorker() error {
-	conn, err := connectLinuxTunWorker(linuxTunWorkerID, 'c', "tcp")
+	conn, err := connectLinuxTunWorker(linuxTunWorkerRequest{WorkerID: linuxTunWorkerID, Mode: 'c', Protocol: "tcp"})
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -341,12 +327,12 @@ func closeLinuxTunWorker() error {
 		return err
 	}
 	defer conn.Close()
-	var closed [1]byte
 	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-	if _, err := io.ReadFull(conn, closed[:]); err != nil {
+	var closed bool
+	if err := gob.NewDecoder(conn).Decode(&closed); err != nil {
 		return err
 	}
-	if closed[0] != 1 {
+	if !closed {
 		return errors.New("invalid Linux tunnel worker shutdown response")
 	}
 	return nil
@@ -413,16 +399,11 @@ func serveReverseTunnelRoute(c net.Conn, protocol tun.Protocol, network *tun.Net
 	return nil
 }
 
-func runForwardTunWorker(conn net.Conn, workerID, protocol string, network *tun.Network, parent context.Context) (int, error) {
+func runForwardTunWorker(conn net.Conn, request linuxTunWorkerRequest, network *tun.Network, parent context.Context) (int, error) {
 	defer conn.Close()
-	dec := jsontext.NewDecoder(conn)
-	enc := jsontext.NewEncoder(conn)
-	var request linuxTunWorkerRequest
-	if err := json.UnmarshalDecode(dec, &request); err != nil {
-		return 1, err
-	}
+	enc := gob.NewEncoder(conn)
 	config := request.Config
-	if config.Tunnel == nil || config.Mount != nil || config.Tunnel.Reverse || config.Tunnel.WorkerID != workerID || config.Tunnel.Protocol != protocol || config.UID == 0 {
+	if config.Tunnel == nil || config.Mount != nil || config.Tunnel.Reverse || config.Tunnel.WorkerID != request.WorkerID || config.Tunnel.Protocol != request.Protocol || config.UID == 0 {
 		return 1, errors.New("invalid Linux tunnel worker configuration")
 	}
 	if err := config.Tunnel.validate(); err != nil {
@@ -433,14 +414,14 @@ func runForwardTunWorker(conn net.Conn, workerID, protocol string, network *tun.
 	service := &resourceService{record: config.record(), accountID: config.AccountID, auth: config.Auth, directory: request.Directory, log: os.Stderr}
 	connection, device, err := openTunDevice(ctx, network, *config.Tunnel, service, request.Environment)
 	if err != nil {
-		_ = json.MarshalEncode(enc, resourceStartup{Error: err.Error()})
+		_ = enc.Encode(resourceStartup{Error: err.Error()})
 		return 1, err
 	}
 	defer connection.process.CloseAndWait()
 	defer connection.mux.Close()
 	defer device.Close()
 	service.record.HostIP = device.Addr().String()
-	if err := json.MarshalEncode(enc, resourceStartup{resourceRecord: service.record}); err != nil {
+	if err := enc.Encode(resourceStartup{resourceRecord: service.record}); err != nil {
 		return 1, err
 	}
 	go func() {

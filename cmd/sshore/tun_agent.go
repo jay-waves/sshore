@@ -11,6 +11,7 @@ import (
 	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
+	"github.com/jay-waves/sshore/internal/tun"
 )
 
 func serveTunAgent(c *stdioPipe, peer *peerRecord) error {

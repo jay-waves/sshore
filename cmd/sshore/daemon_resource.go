@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/gob"
 	"encoding/json/jsontext"
@@ -301,7 +300,7 @@ func runMountWorkerCommand() (code int, resultErr error) {
 		return 1, errors.New("mount worker requires a registered mount configuration")
 	}
 	publish := func(startup resourceStartup) error {
-		err := json.MarshalEncode(enc, startup)
+		err := enc.Encode(startup)
 		ready = err == nil
 		return err
 	}
