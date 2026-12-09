@@ -24,27 +24,15 @@ type daemonTask interface {
 var errDaemonDraining = errors.New("daemon is shutting down")
 
 type daemonTasks struct {
-	tunWorkerMu sync.Mutex
-	tunWorker   *windowsTunWorker
-	log         *slog.Logger
-	cgroup      string
-	cgroupErr   error
-	sessions    tmux.Manager
-	draining    bool
-	mu          sync.Mutex
-	entries     map[TaskID]daemonTask
-	accountID   string
-}
-
-func (s *daemonTasks) closeNetwork() {
-	_ = closeLinuxTunWorker()
-	s.tunWorkerMu.Lock()
-	worker := s.tunWorker
-	s.tunWorker = nil
-	s.tunWorkerMu.Unlock()
-	if worker != nil {
-		_ = worker.close()
-	}
+	tunWorkerState
+	log       *slog.Logger
+	cgroup    string
+	cgroupErr error
+	sessions  tmux.Manager
+	draining  bool
+	mu        sync.Mutex
+	entries   map[TaskID]daemonTask
+	accountID string
 }
 
 func (s *daemonTasks) newShell(name, directory string, env []string, parent *shellTask, hosted bool) (*shellTask, error) {

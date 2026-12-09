@@ -381,7 +381,7 @@ func (s *windowsTunnelSession) close() {
 	})
 }
 
-func runWindowsTunWorker(args []string) (int, error) {
+func runTunWorker(args []string) (int, error) {
 	if len(args) != 2 || !strings.HasPrefix(strings.ToLower(args[0]), `\\.\pipe\ssho-tun-`) || len(args[1]) != 48 {
 		return 2, usage("invalid internal tunnel worker arguments")
 	}
@@ -519,7 +519,7 @@ func startWindowsTunnelSession(parent context.Context, network *tun.Network, req
 	return resourceStartup{ResourceRecord: service.record}, session, nil
 }
 
-func (tasks *daemonTasks) runWindowsTunWorker(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
+func (tasks *daemonTasks) runForwardTun(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
 	if peer, err := netip.ParseAddr(config.Tunnel.Host); err == nil && peer.IsLoopback() {
 		return errors.New("tunnel requires a direct SSH connection to a usable IPv4 address")
 	}
@@ -557,5 +557,26 @@ func (tasks *daemonTasks) runWindowsTunWorker(ctx context.Context, config resour
 		return worker.workerError()
 	case <-ctx.Done():
 		return nil
+	}
+}
+
+const forwardTunSupported = true
+
+type tunWorkerState struct {
+	tunWorkerMu sync.Mutex
+	tunWorker   *windowsTunWorker
+}
+
+func launchForwardTun(config resourceConfig) (ResourceRecord, error) {
+	return launchResourceBackground(context.Background(), config, "")
+}
+
+func (s *daemonTasks) closeNetwork() {
+	s.tunWorkerMu.Lock()
+	worker := s.tunWorker
+	s.tunWorker = nil
+	s.tunWorkerMu.Unlock()
+	if worker != nil {
+		_ = worker.close()
 	}
 }

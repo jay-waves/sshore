@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/gob"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -119,7 +120,7 @@ func (w *linuxTunWorker) stop() {
 
 func (w *linuxTunWorker) detach() { w.cmd = nil }
 
-func runLinuxTunWorkerProcess(args []string) (int, error) {
+func runTunWorker(args []string) (int, error) {
 	if len(args) != 2 || !validOpaqueUID(args[0]) || !filepath.IsAbs(args[1]) || filepath.Clean(args[1]) != args[1] {
 		return 2, usage("invalid internal Linux tunnel worker arguments")
 	}
@@ -435,5 +436,143 @@ func runForwardTunWorker(conn net.Conn, request linuxTunWorkerRequest, network *
 		cancel()
 	}()
 	<-device.Done()
+	return 0, nil
+}
+
+const forwardTunSupported = true
+
+type tunWorkerState struct{}
+
+func (*daemonTasks) closeNetwork() {
+	_ = closeLinuxTunWorker()
+}
+
+func launchForwardTun(config resourceConfig) (ResourceRecord, error) {
+	worker, id, err := startLinuxTunWorker()
+	if err != nil {
+		return ResourceRecord{}, err
+	}
+	config.Tunnel.WorkerID = id
+	record, err := launchResourceBackground(context.Background(), config, "")
+	if err != nil {
+		worker.stop()
+		return ResourceRecord{}, err
+	}
+	worker.detach()
+	return record, nil
+}
+
+func connectReverseTun(workerID, protocol string) (net.Conn, error) {
+	return connectLinuxTunWorker(linuxTunWorkerRequest{WorkerID: workerID, Mode: 'r', Protocol: protocol})
+}
+
+type linuxTunWorkerRequest struct {
+	WorkerID    string
+	Mode        byte
+	Protocol    string
+	Config      resourceConfig
+	Directory   string
+	Environment []string
+}
+
+func (tasks *daemonTasks) runForwardTun(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, _ io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
+	n := *config.Tunnel
+	if err := n.validate(); err != nil {
+		return err
+	}
+	if !validRequestID(n.WorkerID) {
+		return errors.New("Linux tunnel requires its privileged worker")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	dec := jsontext.NewDecoder(io.LimitReader(client, daemonBodyLimit))
+	commit := awaitResourceCommit(dec, cancel)
+	requestData := linuxTunWorkerRequest{WorkerID: n.WorkerID, Mode: 'f', Protocol: n.Protocol, Config: config, Directory: request.Directory, Environment: request.Env}
+	worker, err := connectLinuxTunWorker(requestData)
+	if err != nil {
+		return err
+	}
+	defer worker.Close()
+	var startup resourceStartup
+	if err := gob.NewDecoder(io.LimitReader(worker, daemonBodyLimit)).Decode(&startup); err != nil {
+		return fmt.Errorf("Linux tunnel worker startup: %w", err)
+	}
+	if startup.Error != "" {
+		return errors.New(startup.Error)
+	}
+	if startup.UID != config.UID {
+		return errors.New("invalid Linux tunnel worker startup record")
+	}
+	workerDone := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, worker)
+		workerDone <- err
+	}()
+	stopped := make(chan struct{})
+	var stopOnce sync.Once
+	stopWorker := func() error {
+		stopOnce.Do(func() { close(stopped) })
+		return worker.Close()
+	}
+	if err := tasks.handoffResource(ctx, client, enc, task, startup.ResourceRecord, nil, commit, func(resourceStopMode) (bool, error) {
+		return false, stopWorker()
+	}); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		_ = stopWorker()
+		return nil
+	case err := <-workerDone:
+		if ctx.Err() != nil {
+			return nil
+		}
+		select {
+		case <-stopped:
+			return nil
+		default:
+		}
+		if err != nil {
+			return fmt.Errorf("Linux tunnel worker stopped: %w", err)
+		}
+		return errors.New("Linux tunnel worker stopped unexpectedly")
+	}
+}
+
+func startReverseTun(protocol, name string) (int, error) {
+	worker, workerID, err := startLinuxTunWorker()
+	if err != nil {
+		return 1, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	resultCh := make(chan struct {
+		message message
+		err     error
+	}, 1)
+	go func() {
+		result, err := requestApprovalResult(ctx, operation{
+			Kind: "tunnel", Name: name, Protocol: protocol, VirtualIP: tun.ReverseAddress, WorkerID: workerID,
+		})
+		resultCh <- struct {
+			message message
+			err     error
+		}{result, err}
+	}()
+	outcome := <-resultCh
+	if outcome.err != nil {
+		worker.stop()
+		return 1, outcome.err
+	}
+	if outcome.message.Code != 0 {
+		worker.stop()
+		return 1, fmt.Errorf("reverse tunnel was not started")
+	}
+	if err := probeLinuxTunWorker(); err != nil {
+		worker.stop()
+		return 1, fmt.Errorf("reverse tunnel worker exited during startup: %w", err)
+	}
+	worker.detach()
+	fmt.Fprintln(os.Stdout, tun.ReverseAddress)
 	return 0, nil
 }

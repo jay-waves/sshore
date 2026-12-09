@@ -20,14 +20,7 @@ import (
 
 func run(args []string) (int, error) {
 	if len(args) >= 2 && args[0] == "daemon" && args[1] == "tun-worker" {
-		switch runtime.GOOS {
-		case "linux":
-			return runLinuxTunWorkerProcess(args[2:])
-		case "windows":
-			return runWindowsTunWorker(args[2:])
-		default:
-			return 2, usage("tunnel worker is supported on Linux and Windows")
-		}
+		return runTunWorker(args[2:])
 	}
 	if len(args) >= 2 && args[0] == "daemon" && args[1] == "wsl-worker" {
 		return runWSLWorker(args[2:])

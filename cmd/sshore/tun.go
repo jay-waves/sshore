@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/gob"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -10,9 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"runtime"
 	"strconv"
-	"sync"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/tun"
@@ -31,17 +28,8 @@ type tunConfig struct {
 	ApprovalID string
 }
 
-type linuxTunWorkerRequest struct {
-	WorkerID    string
-	Mode        byte
-	Protocol    string
-	Config      resourceConfig
-	Directory   string
-	Environment []string
-}
-
 func startTun(host string, sshArgs []string, name string) (int, error) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+	if !forwardTunSupported {
 		return 2, usage("tunnel is supported on Linux and Windows")
 	}
 	host, protocol, err := parseImportProtocol(host)
@@ -52,19 +40,10 @@ func startTun(host string, sshArgs []string, name string) (int, error) {
 		return 2, err
 	}
 	config := resourceConfig{Tunnel: &tunConfig{Host: host, Name: name, Protocol: protocol, SSH: sshArgs}}
-	var worker *linuxTunWorker
-	if runtime.GOOS == "linux" {
-		worker, config.Tunnel.WorkerID, err = startLinuxTunWorker()
-		if err != nil {
-			return 1, fmt.Errorf("tunnel %s: %w", host, err)
-		}
-	}
-	record, err := launchResourceBackground(context.Background(), config, "")
+	record, err := launchForwardTun(config)
 	if err != nil {
-		worker.stop()
 		return 1, fmt.Errorf("tunnel %s: %w", host, err)
 	}
-	worker.detach()
 	reportResourceStartup(record)
 	fmt.Fprintln(os.Stdout, record.HostIP)
 	return 0, nil
@@ -100,77 +79,7 @@ func (tasks *daemonTasks) runTunTask(ctx context.Context, config resourceConfig,
 	if config.Tunnel.Reverse {
 		return tasks.runReverseTun(ctx, config, enc, client, log, request, task)
 	}
-	if runtime.GOOS == "linux" {
-		return tasks.runLinuxTunWorker(ctx, config, enc, client, request, task)
-	}
-	if runtime.GOOS == "windows" {
-		return tasks.runWindowsTunWorker(ctx, config, enc, client, log, request, task)
-	}
-	return fmt.Errorf("tunnel is supported on Linux and Windows")
-}
-
-func (tasks *daemonTasks) runLinuxTunWorker(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, request localDaemonRequest, task *daemonResourceTask) error {
-	n := *config.Tunnel
-	if err := n.validate(); err != nil {
-		return err
-	}
-	if !validRequestID(n.WorkerID) {
-		return errors.New("Linux tunnel requires its privileged worker")
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	dec := jsontext.NewDecoder(io.LimitReader(client, daemonBodyLimit))
-	commit := awaitResourceCommit(dec, cancel)
-	requestData := linuxTunWorkerRequest{WorkerID: n.WorkerID, Mode: 'f', Protocol: n.Protocol, Config: config, Directory: request.Directory, Environment: request.Env}
-	worker, err := connectLinuxTunWorker(requestData)
-	if err != nil {
-		return err
-	}
-	defer worker.Close()
-	var startup resourceStartup
-	if err := gob.NewDecoder(io.LimitReader(worker, daemonBodyLimit)).Decode(&startup); err != nil {
-		return fmt.Errorf("Linux tunnel worker startup: %w", err)
-	}
-	if startup.Error != "" {
-		return errors.New(startup.Error)
-	}
-	if startup.UID != config.UID {
-		return errors.New("invalid Linux tunnel worker startup record")
-	}
-	workerDone := make(chan error, 1)
-	go func() {
-		_, err := io.Copy(io.Discard, worker)
-		workerDone <- err
-	}()
-	stopped := make(chan struct{})
-	var stopOnce sync.Once
-	stopWorker := func() error {
-		stopOnce.Do(func() { close(stopped) })
-		return worker.Close()
-	}
-	if err := tasks.handoffResource(ctx, client, enc, task, startup.ResourceRecord, nil, commit, func(resourceStopMode) (bool, error) {
-		return false, stopWorker()
-	}); err != nil {
-		return err
-	}
-	select {
-	case <-ctx.Done():
-		_ = stopWorker()
-		return nil
-	case err := <-workerDone:
-		if ctx.Err() != nil {
-			return nil
-		}
-		select {
-		case <-stopped:
-			return nil
-		default:
-		}
-		if err != nil {
-			return fmt.Errorf("Linux tunnel worker stopped: %w", err)
-		}
-		return errors.New("Linux tunnel worker stopped unexpectedly")
-	}
+	return tasks.runForwardTun(ctx, config, enc, client, log, request, task)
 }
 
 func openTunDevice(ctx context.Context, network *tun.Network, config tunConfig, service *resourceService, env []string) (*tunAgent, *tun.Session, error) {
