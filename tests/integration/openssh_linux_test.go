@@ -475,14 +475,15 @@ exit 23`
 	})
 
 	scenario("stats collects a compact overview locally and over SSH", func(t *testing.T, ctx context.Context) {
-		for _, args := range [][]string{{"stats"}, {"stats", host}} {
-			output := run(t, ctx, args...)
+		check := func(args []string, output string) {
 			for _, field := range []string{"OS", "CPU_ARCH", "UP", "CPU", "MEM"} {
 				if !strings.Contains(output, field) {
 					t.Fatalf("stats %v omitted %s:\n%s", args, field, output)
 				}
 			}
 		}
+		check([]string{"stats"}, string(local(t, ctx, "stats")))
+		check([]string{"stats", host}, run(t, ctx, "stats", host))
 	})
 	scenario("lsof selects TCP by default and UDP with a protocol suffix locally and over SSH", func(t *testing.T, ctx context.Context) {
 		udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
