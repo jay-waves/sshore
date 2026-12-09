@@ -44,6 +44,7 @@ func openWSLShellTransport(ctx context.Context, o *options, transports clientTra
 }
 
 func startWSLService(ctx context.Context, distro string, req remoteServiceRequest) (*wslCarrier, string, error) {
+	debugf("launching WSL service: distribution=%s operation=%s", distro, req.Operation)
 	cmd, err := wsl.Start(distro, remoteServiceSSHCommand)
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %w", errRemoteServiceUnavailable, err)

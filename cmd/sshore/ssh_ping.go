@@ -15,6 +15,7 @@ import (
 )
 
 func runPing(parsed cliArguments) (int, error) {
+	debugf("measuring SSH latency: target=%s count=%d", parsed.operand(0), parsed.integer("--count"))
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	connection := sshio.Options{
@@ -23,8 +24,10 @@ func runPing(parsed cliArguments) (int, error) {
 	}
 	summary, err := measureSSHPing(ctx, connection, parsed.integer("--count"), os.Stderr)
 	if err != nil {
+		debugf("SSH latency measurement failed: target=%s error=%v", parsed.operand(0), err)
 		return 1, err
 	}
+	debugf("SSH latency measurement complete: target=%s batches=%d", parsed.operand(0), len(summary.batches))
 	_, err = fmt.Fprintln(os.Stdout, summary.render(termui.ColorEnabled(os.Stdout)))
 	return 0, err
 }

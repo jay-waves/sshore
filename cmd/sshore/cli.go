@@ -17,6 +17,7 @@ import (
 )
 
 func run(args []string) (int, error) {
+	commandDebug = false
 	if len(args) >= 2 && args[0] == "daemon" && args[1] == "plain-shell-worker" {
 		return runPlainShellWorker(args[2:])
 	}
@@ -32,7 +33,7 @@ func run(args []string) (int, error) {
 	if len(args) == 0 {
 		return 0, showHelp(nil, os.Stdout)
 	}
-	if len(args) > 1 && args[0] == "-v" {
+	if len(args) > 1 && (args[0] == "-v" || args[0] == "--verbose") {
 		args = append([]string{args[1], args[0]}, args[2:]...)
 	}
 	command, args := canonicalCommand(args[0]), args[1:]
@@ -70,6 +71,21 @@ func run(args []string) (int, error) {
 	if err != nil {
 		return 2, err
 	}
+	commandDebug = parsed.has("-v")
+	if commandDebug && spec.ssh && len(parsed.operands) != 0 {
+		target := parsed.operand(0)
+		if parsed.command == "tunnel" || parsed.command == "lsof" {
+			target, _ = splitHostProtocol(target)
+		} else if parsed.command == "mount" && target != "::" {
+			target, _, _ = splitMountEndpoint(target)
+		} else if parsed.command == "mount" {
+			target = ""
+		}
+		if target != "" && !registeredWSL(target) {
+			parsed.ssh = append([]string{"-v"}, parsed.ssh...)
+		}
+	}
+	debugf("command started: %s", parsed.command)
 	return auditCommand(parsed, func() (int, error) { return spec.run(parsed) })
 }
 
@@ -126,6 +142,7 @@ func runDetach(parsed cliArguments) (int, error) {
 }
 
 func runShell(parsed cliArguments) (int, error) {
+	debugf("preparing shell: command=%s scope=%d host=%s", parsed.command, parsed.task.scope, parsed.task.host)
 	if runtime.GOOS == "windows" && (parsed.command == "sh" || parsed.command == "shell") && parsed.task.scope == taskSSH {
 		registered, _ := wsl.IsRegistered(parsed.task.host)
 		if registered {

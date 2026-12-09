@@ -51,6 +51,7 @@ type remoteServiceRequest struct {
 }
 
 func startHostService(ctx context.Context, route options, req remoteServiceRequest) (*sshio.Process, error) {
+	debugf("opening SSH host service: host=%s operation=%s", route.host, req.Operation)
 	conn := remoteService(sshConnectionOptions(route), req)
 	return sshio.Start(ctx, withSSHDiagnostics(conn, os.Stderr, nil), os.Stderr)
 }
@@ -63,6 +64,7 @@ type hostServiceStream interface {
 
 func startDestinationService(ctx context.Context, host string, ssh []string, req remoteServiceRequest) (hostServiceStream, error) {
 	if registeredWSL(host) {
+		debugf("opening WSL host service: distribution=%s operation=%s", host, req.Operation)
 		if len(ssh) != 0 {
 			return nil, usage("WSL distributions do not accept SSH options")
 		}
@@ -88,6 +90,7 @@ func remoteService(connection sshio.Options, req remoteServiceRequest) sshio.Opt
 }
 
 func startRemoteService(ctx context.Context, client *sshio.Client, command string, req remoteServiceRequest, diagnostic io.Writer) (_ *sshio.Process, result error) {
+	debugf("starting remote service command: operation=%s", req.Operation)
 	process, err := client.Start(command, diagnostic)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errRemoteServiceUnavailable, err)
@@ -130,6 +133,7 @@ func exchangeRemoteService(stream io.ReadWriter, req remoteServiceRequest) (host
 	if err := checkVersionCompatibility(req.Release, hello.Release, "remote service"); err != nil {
 		return hostInfo{}, fmt.Errorf("%w: %v", errRemoteServiceProtocol, err)
 	}
+	debugf("remote service ready: operation=%s release=%s host=%s", req.Operation, hello.Release, hello.Host.Hostname)
 	req.onHost = nil
 	if err := writeControlJSON(stream, req); err != nil {
 		return hostInfo{}, err

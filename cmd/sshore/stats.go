@@ -76,8 +76,10 @@ func collectHostStats(ctx context.Context) (hostStats, error) {
 
 func readHostStats(ctx context.Context, name string, sshArgs []string) (hostStats, error) {
 	if name == "" {
+		debugf("collecting local host statistics")
 		return collectHostStats(ctx)
 	}
+	debugf("collecting host statistics: target=%s", name)
 	stream, err := startDestinationService(ctx, name, sshArgs, remoteServiceRequest{Operation: "stats"})
 	if err != nil {
 		return hostStats{}, err

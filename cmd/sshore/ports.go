@@ -85,6 +85,7 @@ func readLocalListeners(ctx context.Context) (listenerList, error) {
 
 func runPortList(a cliArguments) (int, error) {
 	host, protocol := splitHostProtocol(a.operand(0))
+	debugf("listing listening sockets: target=%s protocol=%s", host, protocol)
 	if host != "" {
 		if err := validateHostOperand("lsof", host); err != nil {
 			return 2, err
@@ -95,8 +96,10 @@ func runPortList(a cliArguments) (int, error) {
 	}
 	listeners, err := listListeners(context.Background(), host, a.ssh)
 	if err != nil {
+		debugf("listening socket query failed: target=%s error=%v", host, err)
 		return 1, err
 	}
+	debugf("listening socket query complete: target=%s count=%d", host, len(listeners.Rows))
 	rows := [][]termui.TableCell{{{Text: "PROTO"}, {Text: "PORT"}, {Text: "ADDRESS"}, {Text: "PID"}, {Text: "PROCESS"}}}
 	for _, listener := range listeners.Rows {
 		if listener.Protocol != protocol {

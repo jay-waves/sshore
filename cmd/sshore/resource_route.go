@@ -17,8 +17,10 @@ func approvedResourceRequest(session string, pid int, id string, op operation) m
 }
 
 func openResourceRoute(ctx context.Context, connection recentConnection, request message, auth *sshAuthEndpoint, destination *sshio.Destination, onHost func(hostInfo)) (net.Conn, error) {
+	debugf("opening approved resource route: operation=%s hops=%d", request.Type, resourceRouteHops(connection))
 	o, err := buildResourceRoute(connection, &request)
 	if err != nil {
+		debugf("approved resource route failed: operation=%s error=%v", request.Type, err)
 		return nil, err
 	}
 	var c net.Conn
@@ -34,7 +36,21 @@ func openResourceRoute(ctx context.Context, connection recentConnection, request
 	if onHost != nil {
 		onHost(o.hostInfo)
 	}
-	return negotiateResourceEndpoint(ctx, c, request)
+	endpoint, err := negotiateResourceEndpoint(ctx, c, request)
+	if err != nil {
+		debugf("approved resource negotiation failed: operation=%s error=%v", request.Type, err)
+		return nil, err
+	}
+	debugf("approved resource route ready: operation=%s", request.Type)
+	return endpoint, nil
+}
+
+func resourceRouteHops(connection recentConnection) int {
+	hops := 0
+	for current := &connection; current.Parent != nil; current = current.Parent {
+		hops++
+	}
+	return hops
 }
 
 func buildResourceRoute(connection recentConnection, request *message) (options, error) {

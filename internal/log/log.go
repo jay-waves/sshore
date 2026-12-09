@@ -18,6 +18,11 @@ import (
 
 // New writes one readable line per record, with UTC timestamps.
 func New(out io.Writer) *slog.Logger {
+	return NewAtLevel(out, slog.LevelInfo)
+}
+
+// NewAtLevel writes records at or above minLevel using the standard ssho format.
+func NewAtLevel(out io.Writer, minLevel slog.Level) *slog.Logger {
 	var file *os.File
 	terminal := out
 	for {
@@ -30,7 +35,7 @@ func New(out io.Writer) *slog.Logger {
 	if f, ok := terminal.(*os.File); ok && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" && term.IsTerminal(int(f.Fd())) {
 		file = f
 	}
-	return slog.New(&handler{out: out, terminal: file})
+	return slog.New(&handler{out: out, terminal: file, minLevel: minLevel})
 }
 
 // Open creates a rotating writer. The caller holds the corresponding account lock.
@@ -54,11 +59,12 @@ var outputMu sync.Mutex
 type handler struct {
 	out      io.Writer
 	terminal *os.File
+	minLevel slog.Level
 	attrs    []slog.Attr
 	groups   []string
 }
 
-func (h *handler) Enabled(_ context.Context, level slog.Level) bool { return level >= slog.LevelInfo }
+func (h *handler) Enabled(_ context.Context, level slog.Level) bool { return level >= h.minLevel }
 
 func (h *handler) Handle(_ context.Context, record slog.Record) error {
 	outputMu.Lock()

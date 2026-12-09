@@ -47,6 +47,7 @@ var cliValueOptions = map[string]cliValue{
 
 type cliSpec struct {
 	flags, aliases      []string
+	sshFlags            []string
 	ssh, acceptsCommand bool
 	min, max            int
 	selector            cliSelectorKind
@@ -69,7 +70,7 @@ const (
 
 func (s cliSpec) acceptsOption(name string) bool {
 	return slices.Contains(s.flags, name) ||
-		s.ssh && slices.Contains([]string{"-p", "-J", "-i", "-F", "-v"}, name)
+		name == "-v" || name == "--verbose" || s.ssh && slices.Contains([]string{"-p", "-J", "-i", "-F"}, name)
 }
 
 type cliArguments struct {
@@ -186,6 +187,9 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 			continue
 		}
 		name, value, attached := strings.Cut(arg, "=")
+		if name == "--verbose" {
+			name = "-v"
+		}
 		found := spec.acceptsOption(name)
 		if !found && spec.ssh {
 			short, suffix, n := sshio.SplitOption([]string{arg})
@@ -223,6 +227,9 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 			continue
 		}
 		a.values[name] = value
+		if slices.Contains(spec.sshFlags, name) {
+			a.ssh = append(a.ssh, name)
+		}
 		if err := validateCLIValue(name, value, kind); err != nil {
 			return a, err
 		}
@@ -261,6 +268,7 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 	}
 	var err error
 	var sshOptionsUsed sshOptionPresence
+	nativeSSHArgs := append([]string(nil), a.ssh...)
 	if hasSSH {
 		if len(sshArgs) == 0 {
 			return a, usage("expected SSH options after --ssh")
@@ -270,6 +278,7 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 			return a, err
 		}
 	}
+	a.ssh = append(a.ssh, nativeSSHArgs...)
 	if a.has("-p") {
 		if sshOptionsUsed.port {
 			return a, usage("-p cannot be combined with SSH -p or -o Port after --ssh")
@@ -288,8 +297,8 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 		}
 		a.ssh = append([]string{"-F", a.values["-F"]}, a.ssh...)
 	}
-	if a.has("-v") {
-		a.ssh = append([]string{"-v"}, a.ssh...)
+	if a.has("-4") && a.has("-6") {
+		return a, usage("-4 and -6 are mutually exclusive")
 	}
 	a.ssh = append(identityArgs, a.ssh...)
 	if len(a.operands) < spec.min {
@@ -668,10 +677,14 @@ From an attached remote shell, request approval to mount this client's home
 		},
 		"tunnel": {
 			run: runTunnel, selector: cliNoSelector, group: groupPlan9, summary: "Route a host network through SSH",
-			aliases: []string{"tun"}, ssh: true, min: 1, max: 1, flags: []string{"--name"},
+			aliases: []string{"tun"}, ssh: true, min: 1, max: 1, flags: []string{"--name", "-4", "-6"}, sshFlags: []string{"-4", "-6"},
 			hasHelp: true,
-			examples: `Capture traffic to the SSH peer's IPv4 and send it through SSH (TCP default)
+			examples: `Capture traffic to the SSH peer's IPv4 and send it through SSH (TCP default; IPv6 peers are not yet supported)
   ssho tunnel work
+
+Select the SSH address family for a dual-stack host
+  ssho tunnel work -4
+  ssho tunnel work -6
 
 Reach the remote host's loopback service; HOST_IP is set in later local shells
   ssho shell -- 'curl http://$HOST_IP:3000'
@@ -739,7 +752,7 @@ SSH options
   -J HOST       Jump host
   -i FILE       Identity file (repeatable)
   -F FILE       Config file; -F none uses built-in defaults
-  -v            Connection diagnostics
+  -v, --verbose Debug output and SSH connection diagnostics
   --ssh OPTIONS Other supported SSH options, e.g. --ssh -o ConnectTimeout=5
 HOST may be an alias from ~/.ssh/config. Use a terminal for prompts.
 Specify -p, -J and -F only once.

@@ -12,6 +12,7 @@ import (
 
 func runMount(parsed cliArguments) (int, error) {
 	endpoint := parsed.operand(0)
+	debugf("mount request: endpoint=%s", endpoint)
 	if endpoint == "::" {
 		return requestReverseMount(parsed)
 	}
@@ -60,8 +61,10 @@ func runMount(parsed cliArguments) (int, error) {
 	}
 	record, err := launchMount(context.Background(), o)
 	if err != nil {
+		debugf("mount launch failed: host=%s error=%v", host, err)
 		return 1, fmt.Errorf("mount %s: %w", host, err)
 	}
+	debugf("mount ready: host=%s mountpoint=%s", host, record.Mountpoint)
 	reportResourceStartup(record)
 	fmt.Fprintln(os.Stdout, record.Mountpoint)
 	return 0, nil

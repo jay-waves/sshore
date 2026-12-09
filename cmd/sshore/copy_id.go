@@ -17,6 +17,7 @@ import (
 
 func runCopyID(parsed cliArguments) (int, error) {
 	host := parsed.operands[0]
+	debugf("copying SSH public key: target=%s", host)
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	connection := sshio.Options{Host: host, Args: parsed.ssh, Confirm: confirmSSHHost, Secret: promptSSHSecret}
@@ -47,8 +48,10 @@ func runCopyID(parsed cliArguments) (int, error) {
 		}
 	}
 	if err := sshio.CopyID(ctx, connection, parsed.has("--windows-admins"), selectKey, os.Stderr); err != nil {
+		debugf("SSH public key installation failed: target=%s error=%v", host, err)
 		return 1, err
 	}
+	debugf("SSH public key is available: target=%s", host)
 	fmt.Fprintf(os.Stdout, "Public key is present on %s.\n", cleanText(host))
 	return 0, nil
 }

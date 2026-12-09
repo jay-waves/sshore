@@ -96,8 +96,16 @@ func TestCLI(t *testing.T) {
 		{"port list takes a single host", []string{"lsof", "work:", ":"}, 2, "unexpected argument"},
 		{"port list rejects the attached client endpoint", []string{"lsof", "::"}, 2, "SSH host"},
 		{"port list works with redirected output", []string{"lsof"}, 0, "PROCESS"},
+		{"tunnel help exposes native address family options", []string{"tunnel", "--help"}, 0, "ssho tunnel work -4"},
+		{"tunnel accepts native IPv4 family flag", []string{"tunnel", "work", "-4", "-4"}, 2, "may only be specified once"},
+		{"tunnel accepts native IPv6 family flag", []string{"tunnel", "work", "-6", "-6"}, 2, "may only be specified once"},
+		{"tunnel address family options are exclusive", []string{"tunnel", "work", "-4", "-6"}, 2, "mutually exclusive"},
 		{"stats help describes local, SSH and WSL targets", []string{"stats", "--help"}, 0, "WSL distribution"},
 		{"stats shows local host summary", []string{"stats"}, 0, "CPU_ARCH"},
+		{"native verbose flag emits debug diagnostics", []string{"stats", "-v"}, 0, "[DEBUG] collecting local host statistics"},
+		{"long verbose flag emits the same debug diagnostics", []string{"stats", "--verbose"}, 0, "[DEBUG] collecting local host statistics"},
+		{"verbose flag works before the command", []string{"--verbose", "stats"}, 0, "[DEBUG] collecting local host statistics"},
+		{"verbose aliases share duplicate detection", []string{"stats", "-v", "--verbose"}, 2, "may only be specified once"},
 		{"startup reserves IPv6-shaped origin", []string{"sh", "::1"}, 2, "select : or an SSH host"},
 	} {
 		run(tc, false)

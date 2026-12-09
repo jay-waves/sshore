@@ -114,11 +114,12 @@ func openTunDevice(ctx context.Context, network *tun.Network, config tunConfig, 
 		_ = connection.mux.Close()
 		connection.process.CloseAndWait()
 	}
-	peer, err := netip.ParseAddr(connection.process.Destination().PeerIP)
-	if err != nil || !peer.Is4() || !peer.IsGlobalUnicast() {
+	peer, err := tunnelPeerAddress(connection.process.Destination().PeerIP)
+	if err != nil {
 		closeConnection()
-		return nil, nil, fmt.Errorf("tunnel requires a direct SSH connection to a usable IPv4 address")
+		return nil, nil, err
 	}
+	debugf("starting %s tunnel to SSH peer %s", config.Protocol, peer)
 	port, err := strconv.ParseUint(connection.process.Destination().Port, 10, 16)
 	if err != nil || port == 0 {
 		closeConnection()
@@ -129,7 +130,23 @@ func openTunDevice(ctx context.Context, network *tun.Network, config tunConfig, 
 		closeConnection()
 		return nil, nil, err
 	}
+	debugf("tunnel established: peer=%s:%d address=%s", peer, port, device.Addr())
 	return connection, device, nil
+}
+
+func tunnelPeerAddress(value string) (netip.Addr, error) {
+	peer, err := netip.ParseAddr(value)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("tunnel requires a direct SSH connection to a usable IPv4 address")
+	}
+	peer = peer.Unmap()
+	if peer.Is6() {
+		return netip.Addr{}, fmt.Errorf("IPv6 SSH peers are not supported by tunnel yet; use an IPv4 SSH destination")
+	}
+	if !peer.IsGlobalUnicast() {
+		return netip.Addr{}, fmt.Errorf("tunnel requires a direct SSH connection to a usable IPv4 address")
+	}
+	return peer, nil
 }
 
 func (tasks *daemonTasks) runReverseTun(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {

@@ -17,6 +17,10 @@ func runTunnel(parsed cliArguments) (int, error) {
 		return requestReverseTunnel(protocol, parsed.value("--name", ""))
 	}
 	host, protocol := splitHostProtocol(parsed.operand(0))
+	debugf("tunnel request: target=%s protocol=%s family=%s", host, protocol, map[bool]string{true: "IPv4", false: "default"}[parsed.has("-4")])
+	if parsed.has("-6") {
+		debugf("tunnel request forces IPv6 SSH")
+	}
 	if runtime.GOOS == "windows" {
 		if distro, _ := wsl.IsRegistered(host); distro {
 			if len(parsed.ssh) != 0 || parsed.has("--name") {
