@@ -19,7 +19,7 @@ payload=$fixture/payload
 mkdir -p "$payload/repo/tests/integration"
 chmod 755 "$fixture" "$payload"
 cp tests/integration/alpine_fixture.sh tests/integration/alpine_init.sh "$fixture/"
-printf '%s\n' "${1:-^Test(CLI|OpenSSH|ShellCgroup|TmuxSession|TmuxSlowAttach|MountWorkerShutdown|MountEndMarkers|MountDirectoryWatch|MountRealPathStat|MountRemovesFilesAndEmptyDirectories|ApprovedReadOnlyMountRejectsServerMutation|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication)$}" > "$payload/pattern"
+printf '%s\n' "${1:-^Test(CLI|OpenSSH|ShellCgroup|TmuxSession|TmuxSlowAttach|MountWorkerShutdown|MountEndMarkers|MountDirectoryWatch|MountRealPathStat|MountRemovesFilesAndEmptyDirectories|ApprovedReadOnlyMountRejectsServerMutation|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication|LiveLinuxReverseEBPFRedirect)$}" > "$payload/pattern"
 
 go build -o "$fixture/build" ./scripts
 export GOOS=linux GOARCH=amd64 CGO_ENABLED=0

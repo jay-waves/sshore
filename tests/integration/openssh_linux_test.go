@@ -243,6 +243,41 @@ Match final all
 			exercise(t, ctx)
 		})
 	}
+	scenario("managed shells replace inherited session variables", func(t *testing.T, ctx context.Context) {
+		check := func(t *testing.T, cmd *exec.Cmd, endpoint, home string) {
+			t.Helper()
+			runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
+				wait("Connected " + endpoint)
+				send("printf 'MANAGED_%s=%s|%s|%s|%s|%s\\n' env \"$SSHO_ID\" \"$SSHO_HOME\" " +
+					"\"${SSHO-unset}\" \"${SSHO_STATE_DIR-unset}\" \"$SSHO_ENV_TEST\"\n")
+				line := strings.TrimSpace(ansi.Strip(wait("MANAGED_env=")))
+				_, values, _ := strings.Cut(line, "MANAGED_env=")
+				id, environment, _ := strings.Cut(values, "|")
+				if _, err := strconv.ParseUint(id, 16, 32); err != nil || len(id) != 8 || id == "bbbbbbbb" ||
+					environment != home+"|unset|unset|retained" {
+					t.Fatalf("unexpected managed environment: %q", values)
+				}
+				send("exit\n")
+				wait("Exited " + endpoint)
+				if strings.HasPrefix(endpoint, ":") {
+					wait("No shell attached.")
+					wait("ssho on ", true)
+					send("exit\r")
+				}
+			})
+		}
+		t.Run("local", func(t *testing.T) {
+			home := filepath.Clean(os.Getenv("SSHO_HOME"))
+			cmd := exec.CommandContext(ctx, binary, "sh", "--name", "environment-local", "--no-profile", "--no-login")
+			cmd.Env = append(cmd.Environ(), "SSHO_ID=bbbbbbbb", "SSHO=cccccccc",
+				"SSHO_HOME="+home+"/.", "SSHO_STATE_DIR=stale", "SSHO_ENV_TEST=retained")
+			check(t, cmd, ":environment-local", home)
+		})
+		t.Run("hosted", func(t *testing.T) {
+			cmd := command(ctx, "sh", host, "--name", "environment-hosted", "--no-profile", "--no-login")
+			check(t, cmd, host+":environment-hosted", "/home/sshore-fixture/.ssho")
+		})
+	})
 	scenario("keygen writes a matching pair and preserves it on retry", func(t *testing.T, ctx context.Context) {
 		target := filepath.Join(t.TempDir(), "id_ed25519")
 		generate := func() ([]byte, error) {
@@ -632,7 +667,7 @@ exit 23`
 		assertInventory(t, ctx, "mount/"+mountID, false)
 		mountID = ""
 	})
-	scenario("tun :: transparently captures a remote connection to the local virtual IP", func(t *testing.T, ctx context.Context) {
+	scenario("tun :: routes through the authenticated SSH destination to the local virtual IP", func(t *testing.T, ctx context.Context) {
 		listener, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -1352,7 +1387,7 @@ exit 23`
 			send("exit\n")
 		})
 	})
-	scenario("same host switches reuse task endpoints and preserve parent ownership", func(t *testing.T, ctx context.Context) {
+	scenario("retained child sessions resume under their parent without losing state", func(t *testing.T, ctx context.Context) {
 		root := host + ":scoped-root"
 		cleanRemote(t, root)
 		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", strings.TrimPrefix(root, host+":"), "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {

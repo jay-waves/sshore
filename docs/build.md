@@ -90,6 +90,8 @@ Start with these scenarios when reviewing a design change:
   `/dev/kvm`, use `tests/integration/ssh_docker.sh --kvm`. Either mode accepts a
   Go test pattern, for example `'^TestOpenSSH$/^mount'`.
 - CI builds the Windows client and test executables and packages WinDivert and WinFsp.
+  The Windows job checks WinDivert by capturing and reinjecting one UDP loopback
+  packet in `tests/integration` without an SSH fixture.
   Test jobs install the setup bundle and run the artifacts from the same workflow.
 - The Windows Server 2025 job checks local ConPTY and remote shell creation,
   detach, reattach, exit, and

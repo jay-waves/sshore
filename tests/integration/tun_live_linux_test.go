@@ -1,6 +1,6 @@
-//go:build linux
+//go:build integration && linux
 
-package tun
+package tests_test
 
 import (
 	"context"
@@ -8,12 +8,13 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jay-waves/sshore/internal/tun"
 )
 
 type reverseSmokeDialer map[netip.Addr]string
@@ -31,10 +32,7 @@ func (reverseSmokeDialer) DialUDP(context.Context, netip.AddrPort) (net.PacketCo
 }
 
 func TestLiveLinuxReverseEBPFRedirect(t *testing.T) {
-	if os.Geteuid() != 0 || os.Getenv("SSHO_LIVE_SMOKE") != "1" {
-		t.Skip("requires the privileged Fedora smoke environment")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -48,15 +46,15 @@ func TestLiveLinuxReverseEBPFRedirect(t *testing.T) {
 			_ = conn.Close()
 		}
 	}()
-	dialer := reverseSmokeDialer{netip.MustParseAddr(ReverseAddress): listener.Addr().String()}
-	var network Network
-	session, err := network.StartReverse(ctx, ProtocolTCP, dialer)
+	dialer := reverseSmokeDialer{netip.MustParseAddr(tun.ReverseAddress): listener.Addr().String()}
+	var network tun.Network
+	session, err := network.StartReverse(ctx, tun.ProtocolTCP, dialer)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer network.Close()
 	port := listener.Addr().(*net.TCPAddr).Port
-	command := exec.CommandContext(ctx, "/bin/busybox", "nc", "-w", "5", net.JoinHostPort(ReverseAddress, strconv.Itoa(port)))
+	command := exec.CommandContext(ctx, "/bin/busybox", "nc", "-w", "5", net.JoinHostPort(tun.ReverseAddress, strconv.Itoa(port)))
 	output, err := command.Output()
 	if err != nil || strings.TrimSpace(string(output)) != "reverse-ok" {
 		t.Fatalf("reverse route returned %q: %v", output, err)

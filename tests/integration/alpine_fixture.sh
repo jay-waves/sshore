@@ -53,6 +53,7 @@ mkdir -p "$test_group"
     echo 0 > "$ssh_group/cgroup.procs"
     exec /usr/sbin/sshd -E "$fixture/sshd.log" -f /dev/null -p 2222 -h "$fixture/host" \
         -o ListenAddress=127.0.0.1 -o AuthorizedKeysFile=authorized_keys \
+        -o 'SetEnv=SSHO_ID=bbbbbbbb SSHO=cccccccc SSHO_STATE_DIR=stale SSHO_ENV_TEST=retained' \
         -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=no \
         -o LogLevel=VERBOSE -o AllowUsers=sshore-fixture -o 'Subsystem=sftp internal-sftp'
 )

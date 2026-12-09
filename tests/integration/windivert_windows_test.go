@@ -1,0 +1,56 @@
+//go:build integration && windows && amd64
+
+package tests_test
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/jay-waves/sshore/internal/tun"
+)
+
+func TestWinDivertBatchLoopback(t *testing.T) {
+	if os.Getenv("SSHO_TEST_WINDIVERT") != "1" {
+		t.Skip("requires an elevated test executable beside the signed WinDivert runtime")
+	}
+	listener, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	sender, err := net.DialUDP("udp4", nil, listener.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+	filter := fmt.Sprintf("outbound and loopback and ip and udp and udp.SrcPort == %d and udp.DstPort == %d",
+		sender.LocalAddr().(*net.UDPAddr).Port, listener.LocalAddr().(*net.UDPAddr).Port)
+	result, dispose, err := tun.ReinjectionProbe(filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dispose()
+	const payload = "ssho WinDivert smoke"
+	if _, err := sender.Write([]byte(payload)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("WinDivert did not capture the UDP packet")
+	}
+	if err := listener.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var reply [64]byte
+	n, _, err := listener.ReadFromUDP(reply[:])
+	if err != nil || string(reply[:n]) != payload {
+		t.Fatalf("reinjected UDP payload %q: %v", reply[:n], err)
+	}
+}

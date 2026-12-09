@@ -98,8 +98,6 @@ jobs:
           New-Item -ItemType Directory -Path $output -Force | Out-Null
           go run ./scripts go build -ldflags '-X main.version=0.0.0' -o (Join-Path $output 'ssho.exe') ./cmd/sshore
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go run ./scripts go test -c -o (Join-Path $output 'windivert.test.exe') ./internal/tun
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go run ./scripts go test -c -tags=integration -o (Join-Path $output 'integration.test.exe') ./tests/integration
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item dist/WinDivert.dll, dist/WinDivert64.sys $output
@@ -190,7 +188,7 @@ jobs:
         shell: pwsh
         run: |
           $env:SSHO_TEST_WINDIVERT = '1'
-          $exe = Join-Path $env:RUNNER_TEMP 'ssho-windows-tests\windivert.test.exe'
+          $exe = Join-Path $env:RUNNER_TEMP 'ssho-windows-tests\integration.test.exe'
           & $exe '-test.run=^TestWinDivertBatchLoopback$' '-test.timeout=20s' '-test.v'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Windows CLI, installer, ConPTY and mount integration
