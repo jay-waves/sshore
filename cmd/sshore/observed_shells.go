@@ -20,7 +20,6 @@ type observedShell struct {
 	Shell    string          `json:"shell,omitempty"`
 	Program  bool            `json:"program,omitempty"`
 	State    string          `json:"state"`
-	PID      int             `json:"pid"`
 	Pinned   bool            `json:"pinned,omitempty"`
 	PinUntil time.Time       `json:"pin_until,omitzero"`
 	SeenAt   time.Time       `json:"seen_at,omitzero"`
@@ -63,7 +62,7 @@ func (row observedShell) view() shellView {
 		HostInfo: row.HostInfo, Host: row.Host,
 		Owner: row.Owner, Pinned: row.Pinned, PinUntil: row.PinUntil,
 		Instance: row.Instance, Name: row.Name, State: row.State, Observed: true,
-		SeenAt: row.SeenAt, PID: row.PID, Shell: row.Shell, Program: row.Program,
+		SeenAt: row.SeenAt, Shell: row.Shell, Program: row.Program,
 	}
 }
 
@@ -76,17 +75,21 @@ func syncObservedShells(host string, peer hostInfo, shells []shellView) error {
 		}
 		prefix := []byte(host + "\x00")
 		routes := make(map[TaskID]*directSSHRoute)
+		var stale [][]byte
 		cursor := bucket.Cursor()
-		for key, _ := cursor.Seek(prefix); key != nil && bytes.HasPrefix(key, prefix); key, _ = cursor.Next() {
+		for key, value := cursor.Seek(prefix); key != nil && bytes.HasPrefix(key, prefix); key, value = cursor.Next() {
 			var previous observedShell
-			if err := json.Unmarshal(bucket.Get(key), &previous); err != nil {
+			if err := json.Unmarshal(value, &previous); err != nil {
 				return err
 			}
 			if sameObservedHost(previous.HostInfo, peer) {
 				routes[previous.Instance] = previous.Route
-				if err := cursor.Delete(); err != nil {
-					return err
-				}
+				stale = append(stale, bytes.Clone(key))
+			}
+		}
+		for _, key := range stale {
+			if err := bucket.Delete(key); err != nil {
+				return err
 			}
 		}
 		now := time.Now()
@@ -98,7 +101,7 @@ func syncObservedShells(host string, peer hostInfo, shells []shellView) error {
 				Route:    routes[view.Instance],
 				HostInfo: peer, Host: host, Name: view.Name, Instance: view.Instance,
 				Owner: view.Owner, Shell: view.Shell,
-				Program: view.Program, State: view.State, PID: view.PID,
+				Program: view.Program, State: view.State,
 				Pinned: view.Pinned, PinUntil: view.PinUntil, SeenAt: now,
 			}
 			if err := saveObservedShell(tx, row); err != nil {

@@ -1,9 +1,7 @@
 package sftp
 
 import (
-	"cmp"
 	"context"
-	"math"
 	"os"
 	"path"
 	"slices"
@@ -15,83 +13,13 @@ import (
 	"github.com/jay-waves/sshore/internal/mnt"
 )
 
-const VisitHistoryLimit = 1024
+const visitLifetime = 30 * 24 * time.Hour
 
-// VisitHistory stores relative directory paths and their time-weighted visit counts.
-type VisitHistory map[string]directoryVisit
-type directoryVisit struct {
-	Score float64
-	Last  time.Time
-}
+// VisitHistory maps relative directory paths to Unix timestamps in seconds.
+type VisitHistory map[string]int64
 
-func (v directoryVisit) weight(now time.Time) float64 {
-	age := now.Sub(v.Last)
-	if age < 0 || age > 30*24*time.Hour {
-		return 0
-	}
-	return v.Score * math.Exp2(-age.Hours()/(7*24))
-}
-func (h VisitHistory) add(key string, weight float64, now time.Time) {
-	h[key] = directoryVisit{h[key].weight(now) + weight, now}
-	h.trim(now)
-}
-func (h VisitHistory) trim(now time.Time) {
-	excess := len(h) - VisitHistoryLimit
-	if excess <= 0 {
-		return
-	}
-	type candidate struct {
-		key    string
-		weight float64
-	}
-	compare := func(a, b candidate) int {
-		return cmp.Or(cmp.Compare(a.weight, b.weight), cmp.Compare(a.key, b.key))
-	}
-	if excess == 1 {
-		// The live visit path can add at most one entry.
-		var worst candidate
-		first := true
-		for key, visit := range h {
-			entry := candidate{key, visit.weight(now)}
-			if first || compare(entry, worst) < 0 {
-				worst = entry
-				first = false
-			}
-		}
-		delete(h, worst.key)
-		return
-	}
-
-	// A merge can exceed the cap by a full session's history. Score each
-	// candidate once at the same instant and remove the lowest-ranked entries.
-	ranked := make([]candidate, 0, len(h))
-	for key, visit := range h {
-		ranked = append(ranked, candidate{key, visit.weight(now)})
-	}
-	slices.SortFunc(ranked, compare)
-	for _, entry := range ranked[:excess] {
-		delete(h, entry.key)
-	}
-}
-
-// Merge combines independent mount sessions at a common scoring time.
-func (h VisitHistory) Merge(delta VisitHistory, now time.Time) {
-	for k, v := range h {
-		if v.weight(now) <= 0 {
-			delete(h, k)
-		}
-	}
-	for k, v := range delta {
-		if v.weight(now) > 0 {
-			previous := h[k]
-			last := v.Last
-			if previous.Last.After(last) {
-				last = previous.Last
-			}
-			h[k] = directoryVisit{previous.weight(last) + v.weight(last), last}
-		}
-	}
-	h.trim(now)
+func RecentVisit(stamp int64, now time.Time) bool {
+	return stamp > 0 && stamp <= now.Unix() && stamp >= now.Add(-visitLifetime).Unix()
 }
 
 const directoryPrefetchCount = 10
@@ -136,11 +64,11 @@ func (p *directoryPrefetch) schedule(parent string, entries []os.FileInfo) {
 	}
 	if parent != p.lastParent && parent != p.fs.root {
 		key := strings.TrimPrefix(parent, prefix)
-		p.delta.add(key, 1, now)
+		p.delta[key] = max(p.delta[key], now.Unix())
 	}
 	type candidate struct {
-		dir    string
-		weight float64
+		dir  string
+		last int64
 	}
 	var ranked [directoryPrefetchCount]candidate
 	visible := 0
@@ -152,24 +80,27 @@ func (p *directoryPrefetch) schedule(parent string, entries []os.FileInfo) {
 		visible++
 		dir := path.Join(parent, name)
 		key := strings.TrimPrefix(dir, prefix)
-		weight := p.history[key].weight(now) + p.delta[key].weight(now)
-		if visible > directoryPrefetchCount && weight == 0 {
+		last := max(p.history[key], p.delta[key])
+		if !RecentVisit(last, now) {
+			last = 0
+		}
+		if visible > directoryPrefetchCount && last == 0 {
 			continue
 		}
 		for i, other := range ranked[:] {
 			if dir == other.dir {
 				break
 			}
-			if other.dir == "" || weight > other.weight || weight == other.weight && dir < other.dir {
+			if other.dir == "" || last > other.last || last == other.last && dir < other.dir {
 				copy(ranked[i+1:], ranked[i:])
-				ranked[i] = candidate{dir: dir, weight: weight}
+				ranked[i] = candidate{dir: dir, last: last}
 				break
 			}
 		}
 	}
 	var best [directoryPrefetchCount]string
 	for i, entry := range ranked {
-		if visible > directoryPrefetchCount && entry.weight == 0 {
+		if visible > directoryPrefetchCount && entry.last == 0 {
 			break
 		}
 		best[i] = entry.dir

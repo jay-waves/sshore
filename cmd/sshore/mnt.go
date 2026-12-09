@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/gob"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
@@ -68,9 +69,9 @@ func readMountApprovalPath(input reviewPromptReader, hint string) (string, error
 		func(path string) (string, error) { return mnt.ResolveMountpoint(path, sftp.ValidateMountpoint) })
 }
 
-var mountHistoryBucket = []byte("mount-visits")
+var mountHistoryKVBucket = []byte("mount-visits-kv")
 
-// Mount workers read history once and merge their in-memory visits on unmount.
+// Mount workers read history once and persist changed directory keys on unmount.
 func mountVisitHistory(account, root string, delta sftp.VisitHistory) sftp.VisitHistory {
 	if !validMachineID(account) {
 		return nil
@@ -79,41 +80,65 @@ func mountVisitHistory(account, root string, delta sftp.VisitHistory) sftp.Visit
 	if err != nil {
 		return nil
 	}
-	key := sha256.Sum256([]byte(account + "\x00" + root))
-	const maxHistoryBytes = sftp.VisitHistoryLimit * (6*4096 + 128)
-	var history sftp.VisitHistory
-	err = historyTransaction(state, len(delta) > 0, func(tx *bolt.Tx) error {
-		bucket := tx.Bucket(mountHistoryBucket)
-		if bucket != nil {
-			data := bucket.Get(key[:])
-			if len(data) > 0 && len(data) <= maxHistoryBytes {
-				if err := json.Unmarshal(data, &history); err != nil || len(history) > sftp.VisitHistoryLimit {
-					history = nil
+	rootKey := sha256.Sum256([]byte(root))
+	history := sftp.VisitHistory{}
+	write := len(delta) > 0
+	err = historyTransaction(state, write, func(tx *bolt.Tx) error {
+		bucket := tx.Bucket(mountHistoryKVBucket)
+		if write {
+			var err error
+			bucket, err = tx.CreateBucketIfNotExists(mountHistoryKVBucket)
+			if err != nil {
+				return err
+			}
+		}
+		for _, key := range [][]byte{[]byte(account), rootKey[:]} {
+			if write {
+				var err error
+				bucket, err = bucket.CreateBucketIfNotExists(key)
+				if err != nil {
+					return err
+				}
+			} else if bucket != nil {
+				bucket = bucket.Bucket(key)
+			}
+		}
+		if bucket == nil {
+			return nil
+		}
+		now := time.Now()
+		var expired []string
+		if err := bucket.ForEach(func(key, value []byte) error {
+			if len(value) == 8 {
+				stamp := int64(binary.BigEndian.Uint64(value))
+				if sftp.RecentVisit(stamp, now) {
+					history[string(key)] = stamp
+					return nil
 				}
 			}
-		}
-		if history == nil {
-			history = sftp.VisitHistory{}
-		}
-		history.Merge(delta, time.Now())
-		if len(delta) == 0 {
-			return nil
-		}
-		if len(history) == 0 {
-			if bucket != nil {
-				return bucket.Delete(key[:])
+			if write {
+				expired = append(expired, string(key))
 			}
 			return nil
-		}
-		data, err := marshalBoundedStateJSON("mount visit history", history, maxHistoryBytes)
-		if err != nil {
+		}); err != nil {
 			return err
 		}
-		bucket, err = tx.CreateBucketIfNotExists(mountHistoryBucket)
-		if err != nil {
-			return err
+		for _, path := range expired {
+			if err := bucket.Delete([]byte(path)); err != nil {
+				return err
+			}
 		}
-		return bucket.Put(key[:], data)
+		for path, stamp := range delta {
+			if len(path) == 0 || len(path) > 4096 || stamp <= history[path] || !sftp.RecentVisit(stamp, now) {
+				continue
+			}
+			value := binary.BigEndian.AppendUint64(nil, uint64(stamp))
+			if err := bucket.Put([]byte(path), value); err != nil {
+				return err
+			}
+			history[path] = stamp
+		}
+		return nil
 	})
 	if err != nil {
 		return nil
