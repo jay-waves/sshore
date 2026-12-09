@@ -18,14 +18,20 @@ jobs:
   build:
     name: Build packages
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 50
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Verify release branch
+      - name: Wait for CI on the release commit
         if: github.ref_type == 'tag'
+        timeout-minutes: 30
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           [[ "$GITHUB_REF_NAME" =~ ^[vo][0-9]+\.[0-9]+\.[0-9]+$ ]]
           test "${GITHUB_REF_NAME:1}" != 0.0.0
@@ -34,6 +40,18 @@ jobs:
             v*) branch=main ;;
           esac
           git merge-base --is-ancestor HEAD "origin/$branch"
+          commit=$(git rev-parse HEAD)
+          while true; do
+            result=$(gh api --method GET \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+              -f event=push -f branch="$branch" -f head_sha="$commit" -F per_page=1 \
+              --jq '.workflow_runs[0] | if . == null then "missing" elif .status == "completed" then .conclusion else "pending" end')
+            case "$result" in
+              success) break ;;
+              pending) sleep 30 ;;
+              *) echo "CI for $commit on $branch: $result"; exit 1 ;;
+            esac
+          done
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -43,6 +61,7 @@ jobs:
             sftp/go.mod
             sftp/go.sum
       - name: Windows unit tests
+        if: github.ref_type != 'tag'
         shell: bash
         run: |
           go run ./scripts go test ./...
@@ -91,6 +110,7 @@ jobs:
           retention-days: 3
           if-no-files-found: error
       - name: Build test executables and collect runtime files
+        if: github.ref_type != 'tag'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -102,6 +122,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item dist/WinDivert.dll, dist/WinDivert64.sys $output
       - uses: actions/upload-artifact@v4
+        if: github.ref_type != 'tag'
         with:
           name: ssho-windows-tests
           path: ${{ runner.temp }}/ssho-windows-tests/
@@ -109,7 +130,7 @@ jobs:
           if-no-files-found: error
   linux-tests:
     name: Build and test Linux
-    if: github.event_name != 'pull_request'
+    if: github.ref_type != 'tag' && github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -150,7 +171,7 @@ jobs:
         run: tests/integration/ssh_docker.sh
   windows-tests:
     name: Windows tests
-    if: github.event_name != 'pull_request'
+    if: github.ref_type != 'tag' && github.event_name != 'pull_request'
     needs: build
     runs-on: windows-2025
     timeout-minutes: 25
@@ -214,7 +235,7 @@ jobs:
   publish:
     name: Publish installers
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [linux-tests, windows-tests]
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -223,7 +244,7 @@ jobs:
         with:
           name: ssho-installers
           path: packages
-      - name: Publish tested installers
+      - name: Publish release installers
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

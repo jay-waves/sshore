@@ -4,9 +4,11 @@
    commit. Its build job creates Linux and Windows installers; its test jobs install
    those artifacts and validate them.
 2. At the intended commit, run `git tag vX.Y.Z` and
-   `git push origin vX.Y.Z`. The tag runs the same CI workflow with the release
-   version. After the tests pass, CI publishes the Debian, RPM, Windows MSI and
-   setup `.exe` files produced by that run.
+   `git push origin vX.Y.Z`. The tag checks the push CI run for the exact commit
+   on `main` and waits if it is still running. If the run is missing or did not
+   succeed, the tag fails. After a successful run, the tag builds and publishes
+   the Debian, RPM, Windows MSI and setup `.exe` files with the release version.
+   Tests and installer validation run on the branch.
 3. Verify the published commit/tag and installer assets. Retain published tags and
    assets unchanged.
 
@@ -14,7 +16,8 @@ Run `go run ./scripts` to build development packages using the nearest full
 release tag. A single-binary build reports `dev`.
 
 For the `plan9` prerelease channel, tag a tested commit on `plan9` as `oX.Y.Z`
-and push it. CI publishes the same installer formats as a GitHub prerelease.
+and push it. CI checks the push run on `plan9` and publishes the same installer
+formats as a GitHub prerelease.
 
 ## Client and host versions
 
