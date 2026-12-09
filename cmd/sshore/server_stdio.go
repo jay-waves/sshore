@@ -63,6 +63,12 @@ func runRemoteService(args []string) error {
 			return err
 		}
 		return writeControlJSON(os.Stdout, rows)
+	case "stats":
+		stats, err := collectHostStats(context.Background())
+		if err != nil {
+			return err
+		}
+		return writeControlJSON(os.Stdout, stats)
 	case "tun-agent":
 		return serveTunAgent(agentStdio(), req.Peer)
 	case "tcp-dial":

@@ -55,6 +55,23 @@ func startHostService(ctx context.Context, route options, req remoteServiceReque
 	return sshio.Start(ctx, withSSHDiagnostics(conn, os.Stderr, nil), os.Stderr)
 }
 
+type hostServiceStream interface {
+	io.ReadWriter
+	CloseAndWait() error
+	Wait() error
+}
+
+func startDestinationService(ctx context.Context, host string, ssh []string, req remoteServiceRequest) (hostServiceStream, error) {
+	if registeredWSL(host) {
+		if len(ssh) != 0 {
+			return nil, usage("WSL distributions do not accept SSH options")
+		}
+		stream, err := startWSLHostService(ctx, host, req)
+		return stream, err
+	}
+	return startHostService(ctx, options{host: host, ssh: ssh}, req)
+}
+
 func remoteService(connection sshio.Options, req remoteServiceRequest) sshio.Options {
 	req.Release = version
 	connection.OpenCommand = func(ctx context.Context, client *sshio.Client, diagnostic io.Writer) (*sshio.Process, error) {

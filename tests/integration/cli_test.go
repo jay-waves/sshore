@@ -96,6 +96,7 @@ func TestCLI(t *testing.T) {
 		{"port list takes a single host", []string{"lsof", "work:", ":"}, 2, "unexpected argument"},
 		{"port list rejects the attached client endpoint", []string{"lsof", "::"}, 2, "SSH host"},
 		{"port list works with redirected output", []string{"lsof"}, 0, "PROCESS"},
+		{"stats shows local host summary and process table", []string{"stats"}, 0, "COMMAND"},
 		{"startup reserves IPv6-shaped origin", []string{"sh", "::1"}, 2, "select : or an SSH host"},
 	} {
 		run(tc, false)

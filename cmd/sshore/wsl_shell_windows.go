@@ -61,6 +61,11 @@ func startWSLService(ctx context.Context, distro string, req remoteServiceReques
 	return carrier, hello.Hostname, nil
 }
 
+func startWSLHostService(ctx context.Context, distro string, req remoteServiceRequest) (hostServiceStream, error) {
+	stream, _, err := startWSLService(ctx, distro, req)
+	return stream, err
+}
+
 type wslCarrier struct {
 	distro string
 	cmd    *wsl.Command
@@ -69,6 +74,10 @@ type wslCarrier struct {
 func (w *wslCarrier) Read(p []byte) (int, error)  { return w.cmd.Stdout.Read(p) }
 func (w *wslCarrier) Write(p []byte) (int, error) { return w.cmd.Stdin.Write(p) }
 func (w *wslCarrier) CloseAndWait() error         { return w.cmd.Close() }
+func (w *wslCarrier) Wait() error {
+	_, err := w.cmd.Wait()
+	return err
+}
 func (w *wslCarrier) Destination() transportio.Destination {
 	return transportio.Destination{Host: w.distro}
 }

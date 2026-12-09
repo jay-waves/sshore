@@ -21,3 +21,7 @@ func registeredWSL(host string) bool {
 func openWSLShellTransport(context.Context, *options, clientTransports) (net.Conn, error) {
 	return nil, errors.New("WSL is only available on Windows")
 }
+
+func startWSLHostService(context.Context, string, remoteServiceRequest) (hostServiceStream, error) {
+	return nil, errors.New("WSL is only available on Windows")
+}

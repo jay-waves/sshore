@@ -32,7 +32,7 @@ func listListeners(ctx context.Context, host string, ssh []string) (listenerList
 	if host == "" {
 		return readLocalListeners(ctx)
 	}
-	stream, err := startHostService(ctx, options{host: host, ssh: ssh}, remoteServiceRequest{Operation: "listeners"})
+	stream, err := startDestinationService(ctx, host, ssh, remoteServiceRequest{Operation: "listeners"})
 	if err != nil {
 		return listenerList{}, err
 	}
