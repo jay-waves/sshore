@@ -661,14 +661,14 @@ func routedShellSwitch(parent options, offer *message) *sessionSwitch {
 	target := options{
 		command: offer.Action, host: parent.host, hostInfo: parent.hostInfo, session: offer.Name, instance: offer.Instance,
 		local: parent.local, hosted: parent.hosted, reusable: parent.reusable,
-		argv: offer.Argv, pin: offer.Pinned, noLogin: offer.NoLogin, noProfile: offer.NoProfile,
+		argv: offer.Argv, pin: offer.Pinned, noLogin: offer.NoLogin, noProfile: offer.NoProfile, noEscape: offer.NoEscape,
 		handoffDone: func(ctx context.Context, result error) error {
 			return confirmShellRoute(ctx, parent, token, handoff, result)
 		},
 	}
 	if parent.local && !parent.hosted {
 		target.selectedID = offer.Instance
-		target.hosted, target.noEscape = offer.Hosted, offer.NoEscape
+		target.hosted = offer.Hosted
 	} else {
 		target.routeParent, target.routeToken = &parent, token
 	}

@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
+	"strconv"
 	"strings"
 	"time"
 
+	logutil "github.com/jay-waves/sshore/internal/log"
 	"github.com/jay-waves/sshore/internal/shell"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/term"
@@ -31,8 +34,39 @@ func plainShellCause(err error) bool {
 	return errors.Is(err, errRemoteServiceProtocol) || errors.Is(err, errRemoteServiceUnavailable)
 }
 
+func handoffPlainRemoteShell(o options) (bool, error) {
+	if o.redirectedPTY || shellIDFromEnvironment() == 0 {
+		return false, nil
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return true, err
+	}
+	argv := []string{executable, "daemon", "plain-shell-worker", o.host, o.sshDirectory,
+		o.wslDistribution, strconv.Itoa(len(o.ssh))}
+	argv = append(argv, o.ssh...)
+	argv = append(argv, o.argv...)
+	// The parent switches to a child attachment with shortcut parsing disabled.
+	return handoffShell(options{command: "sh", local: true, noEscape: true,
+		argv: argv})
+}
+
+func runPlainShellWorker(args []string) (int, error) {
+	if len(args) < 4 {
+		return 2, usage("invalid plain shell worker request")
+	}
+	sshCount, err := strconv.Atoi(args[3])
+	if err != nil || sshCount < 0 || sshCount > len(args)-4 {
+		return 2, usage("invalid plain shell worker SSH arguments")
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+	return runPlainRemoteShell(ctx, options{host: args[0], sshDirectory: args[1],
+		wslDistribution: args[2], ssh: args[4 : 4+sshCount], argv: args[4+sshCount:], environment: os.Environ()})
+}
+
 func runPlainRemoteShell(ctx context.Context, o options) (int, error) {
-	fmt.Fprintln(os.Stderr, "Remote ssho is unavailable or incompatible. Starting a plain shell; detach, mount, and tunnel stay disabled.")
+	logutil.New(os.Stderr).Warn("Remote ssho is unavailable or incompatible. Starting a plain shell; detach, mount, and tunnel are unavailable.")
 	if o.wslDistribution != "" {
 		code, err := wsl.LaunchInteractive(o.wslDistribution, plainRemoteCommand(o.argv), true)
 		if err != nil {

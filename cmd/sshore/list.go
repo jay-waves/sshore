@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,6 +23,14 @@ type destinationRow struct {
 }
 
 func runList(_ cliArguments) (int, error) {
+	width := 0
+	if term.IsTerminal(int(os.Stdout.Fd())) {
+		width, _, _ = term.GetSize(int(os.Stdout.Fd()))
+	}
+	return commandResult(writeDestinations(os.Stdout, width, termui.ColorEnabled(os.Stdout)))
+}
+
+func writeDestinations(out io.Writer, width int, color bool) error {
 	rows := make(map[string]destinationRow)
 	add := func(name, source string) {
 		if name == "" {
@@ -41,7 +50,7 @@ func runList(_ cliArguments) (int, error) {
 	if runtime.GOOS == "windows" {
 		distros, err := wsl.Distributions()
 		if err != nil {
-			return 1, fmt.Errorf("list WSL distributions: %w", err)
+			return fmt.Errorf("list WSL distributions: %w", err)
 		}
 		for _, distro := range distros {
 			add(distro, "WSL")
@@ -58,13 +67,13 @@ func runList(_ cliArguments) (int, error) {
 	}
 	for _, file := range files {
 		if err := collectSSHConfigHosts(file, make(map[string]bool), add); err != nil {
-			return 1, fmt.Errorf("read SSH config hosts: %w", err)
+			return fmt.Errorf("read SSH config hosts: %w", err)
 		}
 	}
 
 	history, err := accountHistoryRows(connectionBucket, validateShellHistoryConnection)
 	if err != nil {
-		return 1, fmt.Errorf("read connection history: %w", err)
+		return fmt.Errorf("read connection history: %w", err)
 	}
 	for _, connection := range history {
 		add(connection.Host, "history")
@@ -100,19 +109,15 @@ func runList(_ cliArguments) (int, error) {
 		return strings.Compare(strings.ToLower(a.name), strings.ToLower(b.name))
 	})
 	if len(ordered) == 0 {
-		fmt.Fprintln(os.Stdout, "No WSL distributions, SSH config hosts or connection history.")
-		return 0, nil
+		fmt.Fprintln(out, "No WSL distributions, SSH config hosts or connection history.")
+		return nil
 	}
 	table := [][]termui.TableCell{{{Text: "DESTINATION"}, {Text: "TARGET"}, {Text: "SOURCE"}}}
 	for _, row := range ordered {
 		table = append(table, []termui.TableCell{{Text: row.name}, {Text: row.target}, {Text: row.source}})
 	}
-	width := 0
-	if term.IsTerminal(int(os.Stdout.Fd())) {
-		width, _, _ = term.GetSize(int(os.Stdout.Fd()))
-	}
-	termui.WriteTable(os.Stdout, table, width, -1, termui.ColorEnabled(os.Stdout))
-	return 0, nil
+	termui.WriteTable(out, table, width, -1, color)
+	return nil
 }
 
 func collectSSHConfigHosts(file string, visited map[string]bool, add func(string, string)) error {

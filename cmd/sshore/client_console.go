@@ -39,6 +39,7 @@ const consoleAttachLookup = "attach:"
 const consoleParentLookup = "attach:parent:"
 
 const consoleHelp = `pslist (ps)       Show task details
+list (ls)         List known destinations
 pwd               Show the current directory
 attach [ID|name]  Resume a session (alias: a)
 shell [--live-on] Open a shell (alias: sh)
@@ -113,7 +114,7 @@ type consoleCompleter struct {
 func (completion consoleCompleter) Do(line []rune, pos int) ([][]rune, int) {
 	prefix := string(line[:pos])
 	word := prefix
-	candidates := []string{"attach", "exit", "help", "shell", "pslist", "ps", "pwd"}
+	candidates := []string{"attach", "exit", "help", "shell", "pslist", "list", "pwd"}
 	if completion.attached {
 		candidates = append(candidates, "detach")
 	}
@@ -168,12 +169,13 @@ func parseConsoleCommand(line string, attached bool) (cliArguments, error) {
 		if !attached {
 			return cliArguments{}, usage("detach requires an attached shell")
 		}
-	case "attach", "shell", "pslist":
+	case "attach", "shell", "pslist", "list":
 	default:
 		return cliArguments{}, usage("unknown command %q", args[0])
 	}
 	parsed, err := cliCommands[name].parse(operands, name)
-	if err == nil && name == "attach" && (len(parsed.ssh) != 0 || len(parsed.values) != 0) {
+	if err == nil && name == "attach" && (len(parsed.ssh) != 0 || len(parsed.values) != 0 ||
+		parsed.operand(0) != "" && parsed.task.ref == "" && parsed.task.name == "") {
 		return cliArguments{}, usage("use attach [ID|name] in the command console")
 	}
 	return parsed, err
@@ -206,13 +208,18 @@ const consoleMoreRows = "… more rows in the standalone command on this host"
 func consoleInventory(request message, current TaskID) message {
 	reply := message{Type: "console_inventory", Action: request.Action}
 	var body bytes.Buffer
-	command := canonicalCommand(request.Name)
-	if command != "pslist" {
+	var err error
+	switch canonicalCommand(request.Name) {
+	case "list":
+		err = writeDestinations(&body, int(request.Cols), request.Color)
+	case "pslist":
+		var inv inventory
+		inv, err = collectInventory()
+		writeListWidth(&body, inv, current, request.Color, int(request.Cols))
+	default:
 		reply.Output = "Unknown inventory command."
 		return reply
 	}
-	inv, err := collectInventory()
-	writeListWidth(&body, inv, current, request.Color, int(request.Cols))
 	reply.Output = strings.TrimRight(body.String(), "\n")
 	if err != nil {
 		reply.Output = strings.TrimRight(cleanText(err.Error())+"\n\n"+reply.Output, "\n")
@@ -362,12 +369,7 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 			}
 		}()
 	}
-	loadInventory("pslist")
-	body := "Loading task inventory…"
-	if problem != "" {
-		body = cleanText(problem) + "\n\n" + body
-	}
-	console.show(consoleInventoryBody(body, rows))
+	console.show(consoleInventoryBody(cleanText(problem), rows))
 	for {
 		select {
 		case <-console.escapeDeadline():
@@ -407,7 +409,7 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 				switch command.command {
 				case "exit":
 					return nil, nil
-				case "pslist":
+				case "pslist", "list":
 					loadInventory(command.command)
 					continue
 				}

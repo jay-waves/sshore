@@ -20,12 +20,17 @@ A separate SSH login starts an independent session on the destination. For
 example, run `ssho sh pi` inside another attached shell. Exiting or detaching
 the shell on `pi` returns to the outer shell.
 
+If the destination falls back to plain SSH and the outer shell supports
+nested sessions, ssho forwards `Ctrl+B` to the remote terminal. Type `exit`
+to return to the outer shell and use its shortcuts again.
+
 ## Command console
 
 In an attached shell, press `Ctrl+B`, then `s` or `:` to open the local `ssho>` prompt.
 The client buffers remote output while the console owns the terminal and restores the
 application screen and input modes when you leave. Console commands follow the same session
 ownership rules. Use `attach ID` or `attach NAME` to select a session.
+Use `ls` to list known destinations or `ps` to list tasks on the console's host.
 
 - `Ctrl+B d` detaches and keeps the task running.
 - `Ctrl+B r` asks the attached application to redraw.

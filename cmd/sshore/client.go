@@ -252,6 +252,9 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	}
 	control, err := openClientTransportContext(ctx, &o, transports)
 	if errors.Is(err, errPlainRemoteShell) {
+		if handled, err := handoffPlainRemoteShell(o); handled {
+			return commandResult(err)
+		}
 		return runPlainRemoteShell(ctx, o)
 	}
 	if err != nil {
@@ -713,7 +716,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						break
 					}
 					switch command.command {
-					case "pslist":
+					case "pslist", "list":
 						if err := requestConsoleInventory(command.command); err != nil {
 							return 255, err
 						}
