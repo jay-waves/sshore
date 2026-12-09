@@ -315,7 +315,7 @@ Match final all
 		}
 	})
 
-	scenario("ssh trust and configuration", func(t *testing.T, ctx context.Context) {
+	scenario("SSH trust, configuration, and disabled forwarding", func(t *testing.T, ctx context.Context) {
 		cmd := command(ctx, "sh", "-p", "2222", "-i", filepath.Join(fixture, "identity"), host, "--", "printf", "<%s>", "a b.txt", "", "--help")
 		if got, err := cmd.Output(); err != nil || string(got) != "<a b.txt><><--help>" {
 			t.Fatalf("program arguments: %q (%v)", got, err)
@@ -333,12 +333,10 @@ Match final all
 		if out, err := untrusted.CombinedOutput(); err == nil || !strings.Contains(string(out), "key mismatch") || strings.Contains(string(out), "unexpected") {
 			t.Fatalf("untrusted host: %s (%v)", out, err)
 		}
-		var warning bytes.Buffer
 		forwarding := exec.CommandContext(ctx, binary, "sh", host, "-L18889:localhost:18890", "-F", config, "--", "printf", "forwarding-check")
-		forwarding.Stderr = &warning
-		output, err := forwarding.Output()
-		if err != nil || string(output) != "forwarding-check" || strings.Count(warning.String(), "WARNING: Ignoring SSH forwarding rules") != 1 {
-			t.Fatalf("ignored forwarding: stdout %q, stderr %q, error %v", output, warning.String(), err)
+		output, err := forwarding.CombinedOutput()
+		if err == nil || !strings.Contains(string(output), "SSH option -L is disabled") {
+			t.Fatalf("forwarding should be rejected before connecting: %s (%v)", output, err)
 		}
 	})
 	scenario("SSH verbosity reports the connection and authentication on stderr", func(t *testing.T, ctx context.Context) {

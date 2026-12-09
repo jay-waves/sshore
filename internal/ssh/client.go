@@ -97,6 +97,9 @@ func (cfg *connectionConfig) dial(ctx context.Context, depth int, budgets *authe
 }
 
 func (cfg *connectionConfig) warnIgnoredForwarding(ctx context.Context) {
+	if strings.EqualFold(cfg.get("loglevel"), "QUIET") {
+		return
+	}
 	if cfg.get("localforward") == "" && cfg.get("remoteforward") == "" && cfg.get("dynamicforward") == "" {
 		return
 	}

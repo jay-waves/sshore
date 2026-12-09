@@ -57,6 +57,53 @@ type cliSpec struct {
 	run                 func(cliArguments) (int, error)
 }
 
+type disabledSSHOption struct {
+	value  bool
+	reason string
+}
+
+var disabledSSHOptions = map[string]disabledSSHOption{
+	"-A": {reason: "agent forwarding"},
+	"-B": {value: true, reason: "binding to a local network interface"},
+	"-C": {reason: "SSH compression"},
+	"-D": {value: true, reason: "OpenSSH port forwarding; use ssho tunnel"},
+	"-E": {value: true, reason: "separate SSH log files"},
+	"-e": {value: true, reason: "SSH escape character; use ssho terminal options"},
+	"-f": {reason: "backgrounding; ssho manages task lifetime"},
+	"-G": {reason: "printing OpenSSH configuration"},
+	"-g": {reason: "exposing forwarded ports to remote hosts"},
+	"-I": {value: true, reason: "PKCS#11 providers"},
+	"-K": {reason: "GSSAPI authentication"},
+	"-k": {reason: "GSSAPI credential delegation"},
+	"-L": {value: true, reason: "OpenSSH port forwarding; use ssho tunnel"},
+	"-M": {reason: "OpenSSH connection multiplexing; ssho manages sessions"},
+	"-N": {reason: "omitting the remote service command"},
+	"-n": {reason: "ignoring stdin"},
+	"-O": {value: true, reason: "OpenSSH connection multiplexing; ssho manages sessions"},
+	"-P": {value: true, reason: "OpenSSH configuration tags"},
+	"-Q": {value: true, reason: "querying OpenSSH implementation algorithms"},
+	"-R": {value: true, reason: "OpenSSH port forwarding; use ssho tunnel"},
+	"-S": {value: true, reason: "OpenSSH connection multiplexing; ssho manages sessions"},
+	"-s": {reason: "SSH subsystem mode; ssho uses its service protocol"},
+	"-V": {reason: "use ssho --version"},
+	"-W": {value: true, reason: "raw SSH TCP forwarding; use ssho tunnel"},
+	"-w": {value: true, reason: "SSH tunnel devices; use ssho tunnel"},
+	"-X": {reason: "X11 forwarding"},
+	"-x": {reason: "X11 forwarding is unavailable"},
+	"-Y": {reason: "trusted X11 forwarding"},
+	"-y": {reason: "syslog SSH logging"},
+	"-Z": {reason: "listing authentication keys"},
+}
+
+func isDisabledSSHOption(arg string) (string, bool) {
+	for name, option := range disabledSSHOptions {
+		if arg == name || option.value && strings.HasPrefix(arg, name) && len(arg) > len(name) {
+			return option.reason, true
+		}
+	}
+	return "", false
+}
+
 type cliSelectorKind uint8
 
 const (
@@ -183,6 +230,11 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 			a.operands = append(a.operands, arg)
 			continue
 		}
+		if spec.ssh {
+			if reason, disabled := isDisabledSSHOption(arg); disabled {
+				return a, usage("SSH option %s is disabled: %s", arg[:2], reason)
+			}
+		}
 		name, value, attached := strings.Cut(arg, "=")
 		if name == "--verbose" {
 			name = "-v"
@@ -196,9 +248,6 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 				} else {
 					if n == 0 || suffix == "--" {
 						return a, usage("missing value for %s", short)
-					}
-					if short == "-C" {
-						return a, usage("SSH compression is unsupported")
 					}
 					a.ssh = append(a.ssh, args[i:i+n]...)
 					sshOptionsUsed.port = sshOptionsUsed.port || sshio.PortOption(short, suffix)
@@ -713,6 +762,8 @@ func showHelp(args []string, w io.Writer) error {
 		out.WriteString(`
 SSH options
   -4, -6        Select the SSH address family
+  -a            Keep agent forwarding disabled (default)
+  -b ADDRESS    Bind the local connection to a source address
   -p PORT       SSH port
   -J HOST       Jump host
   -l USER       Remote user
@@ -721,13 +772,21 @@ SSH options
   -c LIST       Cipher list
   -m LIST       MAC list
   -o KEY=VALUE  SSH configuration option, e.g. -o ConnectTimeout=5
+  -q            Suppress SSH progress diagnostics
   -v, --verbose Debug output and SSH connection diagnostics
   -vv, -vvv     Increase SSH diagnostic verbosity
-  -L, -R, -D    Accepted for compatibility; use ssho tunnel for forwarding
 HOST may be an alias from ~/.ssh/config. Use a terminal for prompts.
 Specify -p, -J and -F only once.
-SSH forwarding, compression, ProxyCommand and agent/X11 forwarding are disabled.
 `)
+		out.WriteString("\nDisabled OpenSSH options\n")
+		var disabled []string
+		for name := range disabledSSHOptions {
+			disabled = append(disabled, name)
+		}
+		slices.Sort(disabled)
+		for _, name := range disabled {
+			fmt.Fprintf(&out, "  %-4s %s\n", name, disabledSSHOptions[name].reason)
+		}
 		_, err := io.WriteString(w, out.String())
 		return err
 	}

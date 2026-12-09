@@ -17,12 +17,12 @@ func SplitOption(args []string) (name, value string, consumed int) {
 	}
 	arg := args[0]
 	switch arg {
-	case "-C", "-v", "-vv", "-vvv", "-4", "-6":
+	case "-a", "-q", "-C", "-v", "-vv", "-vvv", "-4", "-6":
 		return arg, "", 1
 	}
 	if len(arg) >= 2 {
 		switch arg[:2] {
-		case "-p", "-i", "-J", "-F", "-l", "-o", "-c", "-m", "-L", "-R", "-D":
+		case "-p", "-i", "-J", "-F", "-l", "-o", "-c", "-m", "-b", "-L", "-R", "-D":
 			if len(arg) > 2 {
 				return arg[:2], arg[2:], 1
 			}
@@ -75,7 +75,7 @@ func WithoutForwarding(args []string) []string {
 }
 
 func diagnosticOption(name, value string) bool {
-	return name == "-v" || name == "-vv" || name == "-vvv" || name == "-o" && ConfigKey(value) == "loglevel"
+	return name == "-q" || name == "-v" || name == "-vv" || name == "-vvv" || name == "-o" && ConfigKey(value) == "loglevel"
 }
 
 // RouteArgs retains connection settings for saving and reusing an SSH route.

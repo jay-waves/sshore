@@ -166,7 +166,7 @@ func resolveNativeConfig(ctx context.Context, o Options) (sshconfig.Result, erro
 func nativeOptions(args []string) (string, []sshconfig.Option, error) {
 	var config string
 	var overrides []sshconfig.Option
-	verbose := ""
+	logLevel := ""
 	setFlag := func(key, value string) {
 		overrides = slices.DeleteFunc(overrides, func(opt sshconfig.Option) bool { return opt.Key == key })
 		overrides = append(overrides, sshconfig.Option{Key: key, Values: []string{value}})
@@ -192,13 +192,18 @@ func nativeOptions(args []string) (string, []sshconfig.Option, error) {
 			}
 			overrides = append(overrides, option)
 		case "-v", "-vv", "-vvv":
-			verbose = fmt.Sprintf("DEBUG%d", len(name)-1)
+			logLevel = fmt.Sprintf("DEBUG%d", len(name)-1)
+		case "-q":
+			logLevel = "QUIET"
+		case "-a": // Agent forwarding is disabled by the client.
 		case "-4":
 			setFlag("addressfamily", "inet")
 		case "-6":
 			setFlag("addressfamily", "inet6")
 		case "-p":
 			setFlag("port", value)
+		case "-b":
+			setFlag("bindaddress", value)
 		case "-l":
 			setFlag("user", value)
 		case "-c":
@@ -215,8 +220,8 @@ func nativeOptions(args []string) (string, []sshconfig.Option, error) {
 			return "", nil, fmt.Errorf("unsupported SSH option %s", name)
 		}
 	}
-	if verbose != "" {
-		overrides = append([]sshconfig.Option{{Key: "loglevel", Values: []string{verbose}}}, overrides...)
+	if logLevel != "" {
+		overrides = append([]sshconfig.Option{{Key: "loglevel", Values: []string{logLevel}}}, overrides...)
 	}
 	return config, overrides, nil
 }

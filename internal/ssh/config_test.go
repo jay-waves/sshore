@@ -72,6 +72,19 @@ func TestDisabledIdentityAgentAndPKCS11ProviderAreAllowed(t *testing.T) {
 	}
 }
 
+func TestSourceAddressAndQuietOptions(t *testing.T) {
+	cfg, err := resolvedConfig(t, "-b", "127.0.0.2", "-q")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.get("bindaddress"); got != "127.0.0.2" {
+		t.Fatalf("BindAddress = %q", got)
+	}
+	if got := cfg.get("loglevel"); got != "QUIET" {
+		t.Fatalf("LogLevel = %q", got)
+	}
+}
+
 func resolvedConfig(t *testing.T, args ...string) (*connectionConfig, error) {
 	t.Helper()
 	dir := t.TempDir()
