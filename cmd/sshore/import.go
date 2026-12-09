@@ -110,7 +110,7 @@ func runTunnel(parsed cliArguments) (int, error) {
 			return 0, nil
 		}
 	}
-	return startTunnel(parsed.operand(0), parsed.ssh, parsed.value("--name", ""))
+	return startTun(parsed.operand(0), parsed.ssh, parsed.value("--name", ""))
 }
 
 func parseReverseProtocol(ref string) (string, bool) {

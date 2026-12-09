@@ -37,7 +37,7 @@ type resourceConfig struct {
 	UID       TaskID `json:",omitzero"`
 	AccountID string `json:"account_id,omitempty"`
 	Mount     *ftpOptions
-	Tunnel    *tunnelConfig
+	Tunnel    *tunConfig
 	Auth      *sshAuthEndpoint `json:",omitempty"`
 }
 

@@ -5,9 +5,8 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/gob"
 	"encoding/hex"
-	"encoding/json/jsontext"
-	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -71,9 +70,9 @@ func tunWorkerPipeIO(handle windows.Handle, b []byte, write bool) (int, error) {
 
 func (p *tunWorkerPipe) Close() error { return windows.CloseHandle(p.handle) }
 
-type elevatedTunWorker struct {
+type windowsTunWorker struct {
 	pipe       *tunWorkerPipe
-	encoder    *jsontext.Encoder
+	encoder    *gob.Encoder
 	responses  chan tunWorkerResponse
 	done       chan struct{}
 	requestMu  sync.Mutex
@@ -84,7 +83,7 @@ type elevatedTunWorker struct {
 	sessions   map[string]chan struct{}
 }
 
-func (s *daemonTasks) windowsTunWorker(ctx context.Context) (*elevatedTunWorker, error) {
+func (s *daemonTasks) windowsTunWorker(ctx context.Context) (*windowsTunWorker, error) {
 	s.tunWorkerMu.Lock()
 	defer s.tunWorkerMu.Unlock()
 	if s.tunWorker != nil {
@@ -95,14 +94,14 @@ func (s *daemonTasks) windowsTunWorker(ctx context.Context) (*elevatedTunWorker,
 			return s.tunWorker, nil
 		}
 	}
-	worker, err := startElevatedTunWorker(ctx)
+	worker, err := startWindowsTunWorker(ctx)
 	if err == nil {
 		s.tunWorker = worker
 	}
 	return worker, err
 }
 
-func startElevatedTunWorker(ctx context.Context) (*elevatedTunWorker, error) {
+func startWindowsTunWorker(ctx context.Context) (*windowsTunWorker, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -145,17 +144,17 @@ func startElevatedTunWorker(ctx context.Context) (*elevatedTunWorker, error) {
 	}
 	cwd16, _ := windows.UTF16PtrFromString(mustCurrentDirectory())
 	if err := windows.ShellExecute(0, verb, exe16, args16, cwd16, windows.SW_HIDE); err != nil {
-		return nil, fmt.Errorf("start elevated tunnel worker: %w", err)
+		return nil, fmt.Errorf("start Windows tunnel worker: %w", err)
 	}
 	if err := connectElevatedPipe(ctx, server); err != nil {
-		return nil, fmt.Errorf("connect elevated tunnel worker: %w", err)
+		return nil, fmt.Errorf("connect Windows tunnel worker: %w", err)
 	}
 	connected = true
 	if err := verifyElevatedWorkerIdentity(server); err != nil {
 		return nil, err
 	}
-	worker := &elevatedTunWorker{
-		pipe: pipe, encoder: jsontext.NewEncoder(pipe),
+	worker := &windowsTunWorker{
+		pipe: pipe, encoder: gob.NewEncoder(pipe),
 		responses: make(chan tunWorkerResponse, 1), done: make(chan struct{}), sessions: make(map[string]chan struct{}),
 	}
 	read := resourceWorkerReader(pipe)
@@ -163,7 +162,7 @@ func startElevatedTunWorker(ctx context.Context) (*elevatedTunWorker, error) {
 	if err := read(&greeting); err != nil || greeting.Token != hex.EncodeToString(nonce[:]) {
 		_ = pipe.Close()
 		if err == nil {
-			err = errors.New("invalid elevated tunnel worker handshake")
+			err = errors.New("invalid Windows tunnel worker handshake")
 		}
 		return nil, err
 	}
@@ -174,21 +173,21 @@ func startElevatedTunWorker(ctx context.Context) (*elevatedTunWorker, error) {
 func verifyElevatedWorkerIdentity(pipe windows.Handle) error {
 	var pid uint32
 	if err := windows.GetNamedPipeClientProcessId(pipe, &pid); err != nil {
-		return fmt.Errorf("identify elevated tunnel worker: %w", err)
+		return fmt.Errorf("identify Windows tunnel worker: %w", err)
 	}
 	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
-		return fmt.Errorf("open elevated tunnel worker identity: %w", err)
+		return fmt.Errorf("open Windows tunnel worker identity: %w", err)
 	}
 	defer windows.CloseHandle(process)
 	var token windows.Token
 	if err := windows.OpenProcessToken(process, windows.TOKEN_QUERY, &token); err != nil {
-		return fmt.Errorf("read elevated tunnel worker identity: %w", err)
+		return fmt.Errorf("read Windows tunnel worker identity: %w", err)
 	}
 	defer token.Close()
 	workerUser, err := token.GetTokenUser()
 	if err != nil {
-		return fmt.Errorf("read elevated tunnel worker account: %w", err)
+		return fmt.Errorf("read Windows tunnel worker account: %w", err)
 	}
 	ownerUser, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
@@ -250,7 +249,7 @@ func mustCurrentDirectory() string {
 	return dir
 }
 
-func (w *elevatedTunWorker) readResponses(read func(any) error) {
+func (w *windowsTunWorker) readResponses(read func(any) error) {
 	defer close(w.done)
 	for {
 		var response tunWorkerResponse
@@ -277,7 +276,7 @@ func (w *elevatedTunWorker) readResponses(read func(any) error) {
 	}
 }
 
-func (w *elevatedTunWorker) call(ctx context.Context, request tunWorkerRequest) (tunWorkerResponse, error) {
+func (w *windowsTunWorker) call(ctx context.Context, request tunWorkerRequest) (tunWorkerResponse, error) {
 	w.requestMu.Lock()
 	defer w.requestMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -288,13 +287,13 @@ func (w *elevatedTunWorker) call(ctx context.Context, request tunWorkerRequest) 
 		return tunWorkerResponse{}, w.workerError()
 	default:
 	}
-	if err := json.MarshalEncode(w.encoder, request); err != nil {
+	if err := w.encoder.Encode(request); err != nil {
 		return tunWorkerResponse{}, err
 	}
 	select {
 	case response := <-w.responses:
 		if response.ID != request.ID {
-			return tunWorkerResponse{}, errors.New("mismatched elevated tunnel worker response")
+			return tunWorkerResponse{}, errors.New("mismatched Windows tunnel worker response")
 		}
 		if response.Error != "" {
 			return response, errors.New(response.Error)
@@ -308,16 +307,16 @@ func (w *elevatedTunWorker) call(ctx context.Context, request tunWorkerRequest) 
 	}
 }
 
-func (w *elevatedTunWorker) workerError() error {
+func (w *windowsTunWorker) workerError() error {
 	w.errMu.Lock()
 	defer w.errMu.Unlock()
 	if w.err != nil && !errors.Is(w.err, io.EOF) && !errors.Is(w.err, syscall.Errno(windows.ERROR_BROKEN_PIPE)) {
-		return fmt.Errorf("elevated tunnel worker stopped: %w", w.err)
+		return fmt.Errorf("Windows tunnel worker stopped: %w", w.err)
 	}
-	return errors.New("elevated tunnel worker stopped")
+	return errors.New("Windows tunnel worker stopped")
 }
 
-func (w *elevatedTunWorker) start(ctx context.Context, config resourceConfig, directory string, env []string) (resourceStartup, error) {
+func (w *windowsTunWorker) start(ctx context.Context, config resourceConfig, directory string, env []string) (resourceStartup, error) {
 	id := config.UID.String()
 	done := make(chan struct{})
 	w.sessionsMu.Lock()
@@ -339,7 +338,7 @@ func (w *elevatedTunWorker) start(ctx context.Context, config resourceConfig, di
 	return *response.Startup, nil
 }
 
-func (w *elevatedTunWorker) sessionDone(id string) <-chan struct{} {
+func (w *windowsTunWorker) sessionDone(id string) <-chan struct{} {
 	w.sessionsMu.Lock()
 	defer w.sessionsMu.Unlock()
 	if done := w.sessions[id]; done != nil {
@@ -350,12 +349,12 @@ func (w *elevatedTunWorker) sessionDone(id string) <-chan struct{} {
 	return done
 }
 
-func (w *elevatedTunWorker) stop(id string) error {
+func (w *windowsTunWorker) stop(id string) error {
 	_, err := w.call(context.Background(), tunWorkerRequest{Action: "stop", ID: id})
 	return err
 }
 
-func (w *elevatedTunWorker) close() error {
+func (w *windowsTunWorker) close() error {
 	var err error
 	w.closeOnce.Do(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -366,14 +365,14 @@ func (w *elevatedTunWorker) close() error {
 	return err
 }
 
-type elevatedWorkerSession struct {
+type windowsTunnelSession struct {
 	cancel context.CancelFunc
 	device *tun.Session
 	done   chan struct{}
 	once   sync.Once
 }
 
-func (s *elevatedWorkerSession) close() {
+func (s *windowsTunnelSession) close() {
 	s.once.Do(func() {
 		s.cancel()
 		s.device.Close()
@@ -381,7 +380,7 @@ func (s *elevatedWorkerSession) close() {
 	})
 }
 
-func runElevatedTunWorker(args []string) (int, error) {
+func runWindowsTunWorker(args []string) (int, error) {
 	if len(args) != 2 || !strings.HasPrefix(strings.ToLower(args[0]), `\\.\pipe\ssho-tun-`) || len(args[1]) != 48 {
 		return 2, usage("invalid internal tunnel worker arguments")
 	}
@@ -409,33 +408,33 @@ func runElevatedTunWorker(args []string) (int, error) {
 	}
 	control := &tunWorkerPipe{handle: pipe}
 	defer control.Close()
-	enc, read := jsontext.NewEncoder(control), resourceWorkerReader(control)
-	if err := json.MarshalEncode(enc, struct{ Token string }{args[1]}); err != nil {
+	enc, read := gob.NewEncoder(control), resourceWorkerReader(control)
+	if err := enc.Encode(struct{ Token string }{args[1]}); err != nil {
 		return 1, err
 	}
-	return serveElevatedTunWorker(enc, read)
+	return serveWindowsTunWorker(enc, read)
 }
 
-func serveElevatedTunWorker(enc *jsontext.Encoder, read func(any) error) (int, error) {
+func serveWindowsTunWorker(enc *gob.Encoder, read func(any) error) (int, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var network tun.Network
 	var mu sync.Mutex
-	sessions := make(map[string]*elevatedWorkerSession)
+	sessions := make(map[string]*windowsTunnelSession)
 	var writeMu sync.Mutex
 	write := func(response tunWorkerResponse) error {
 		writeMu.Lock()
 		defer writeMu.Unlock()
-		return json.MarshalEncode(enc, response)
+		return enc.Encode(response)
 	}
 	closeAll := func() {
 		cancel()
 		mu.Lock()
-		active := make([]*elevatedWorkerSession, 0, len(sessions))
+		active := make([]*windowsTunnelSession, 0, len(sessions))
 		for _, session := range sessions {
 			active = append(active, session)
 		}
-		sessions = make(map[string]*elevatedWorkerSession)
+		sessions = make(map[string]*windowsTunnelSession)
 		mu.Unlock()
 		for _, session := range active {
 			session.close()
@@ -454,7 +453,7 @@ func serveElevatedTunWorker(enc *jsontext.Encoder, read func(any) error) (int, e
 		response := tunWorkerResponse{ID: request.ID}
 		switch request.Action {
 		case "start":
-			startup, session, err := startElevatedTunnelSession(ctx, &network, request)
+			startup, session, err := startWindowsTunnelSession(ctx, &network, request)
 			if err != nil {
 				response.Error = cleanText(err.Error())
 			} else {
@@ -462,7 +461,7 @@ func serveElevatedTunWorker(enc *jsontext.Encoder, read func(any) error) (int, e
 				sessions[request.ID] = session
 				mu.Unlock()
 				response.Startup = &startup
-				go func(id string, active *elevatedWorkerSession) {
+				go func(id string, active *windowsTunnelSession) {
 					<-active.done
 					_ = write(tunWorkerResponse{Action: "ended", ID: id})
 				}(request.ID, session)
@@ -489,19 +488,19 @@ func serveElevatedTunWorker(enc *jsontext.Encoder, read func(any) error) (int, e
 	}
 }
 
-func startElevatedTunnelSession(parent context.Context, network *tun.Network, request tunWorkerRequest) (resourceStartup, *elevatedWorkerSession, error) {
+func startWindowsTunnelSession(parent context.Context, network *tun.Network, request tunWorkerRequest) (resourceStartup, *windowsTunnelSession, error) {
 	config := request.Config
 	if config.Tunnel == nil || config.Tunnel.validate() != nil || config.UID == 0 || request.ID != config.UID.String() {
 		return resourceStartup{}, nil, errors.New("invalid tunnel worker configuration")
 	}
 	service := &resourceService{record: config.record(), accountID: config.AccountID, auth: config.Auth, directory: request.Directory, log: io.Discard}
 	ctx, cancel := context.WithCancel(parent)
-	connection, device, err := openTunnelDevice(ctx, network, *config.Tunnel, service, request.Environment)
+	connection, device, err := openTunDevice(ctx, network, *config.Tunnel, service, request.Environment)
 	if err != nil {
 		cancel()
 		return resourceStartup{}, nil, err
 	}
-	session := &elevatedWorkerSession{cancel: cancel, device: device, done: make(chan struct{})}
+	session := &windowsTunnelSession{cancel: cancel, device: device, done: make(chan struct{})}
 	go func() {
 		defer close(session.done)
 		<-device.Done()
@@ -519,7 +518,7 @@ func startElevatedTunnelSession(parent context.Context, network *tun.Network, re
 	return resourceStartup{resourceRecord: service.record}, session, nil
 }
 
-func (tasks *daemonTasks) runElevatedTunnelWorker(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
+func (tasks *daemonTasks) runWindowsTunWorker(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
 	if peer, err := netip.ParseAddr(config.Tunnel.Host); err == nil && peer.IsLoopback() {
 		return errors.New("tunnel requires a direct SSH connection to a usable IPv4 address")
 	}

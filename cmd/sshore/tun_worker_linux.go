@@ -27,23 +27,23 @@ import (
 )
 
 const (
-	linuxNetworkWorkerStartupTimeout = 10 * time.Second
-	linuxNetworkWorkerIdleTimeout    = 10 * time.Minute
-	linuxNetworkWorkerID             = "00000000000000000000000000000000"
+	linuxTunWorkerStartupTimeout = 10 * time.Second
+	linuxTunWorkerIdleTimeout    = 10 * time.Minute
+	linuxTunWorkerID             = "00000000000000000000000000000000"
 )
 
-type linuxNetworkWorker struct {
+type linuxTunWorker struct {
 	cmd     *exec.Cmd
 	done    chan error
 	started bool
 }
 
-func startLinuxNetworkWorker() (*linuxNetworkWorker, string, error) {
-	if err := probeLinuxNetworkWorker(); err == nil {
-		return &linuxNetworkWorker{}, linuxNetworkWorkerID, nil
+func startLinuxTunWorker() (*linuxTunWorker, string, error) {
+	if err := probeLinuxTunWorker(); err == nil {
+		return &linuxTunWorker{}, linuxTunWorkerID, nil
 	}
-	token := linuxNetworkWorkerID
-	removeStaleNetworkWorkerSocket(token)
+	token := linuxTunWorkerID
+	removeStaleTunWorkerSocket(token)
 	home, err := sshoHomePath()
 	if err != nil {
 		return nil, "", err
@@ -54,9 +54,9 @@ func startLinuxNetworkWorker() (*linuxNetworkWorker, string, error) {
 	}
 	launcher, err := exec.LookPath("setsid")
 	if err != nil {
-		return nil, "", fmt.Errorf("start Linux network worker: setsid is required: %w", err)
+		return nil, "", fmt.Errorf("start Linux tunnel worker: setsid is required: %w", err)
 	}
-	args := []string{"daemon", "network-worker", token, home}
+	args := []string{"daemon", "tun-worker", token, home}
 	workerArgs := append([]string{exe}, args...)
 	cmd := exec.Command(launcher, workerArgs...)
 	cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
@@ -74,42 +74,42 @@ func startLinuxNetworkWorker() (*linuxNetworkWorker, string, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, "", fmt.Errorf("start root tunnel worker: %w", err)
 	}
-	worker := &linuxNetworkWorker{cmd: cmd, started: true}
+	worker := &linuxTunWorker{cmd: cmd, started: true}
 	ready := make(chan error, 1)
 	go func() {
 		line, err := bufio.NewReader(stdout).ReadString('\n')
 		if err == nil && strings.TrimSpace(line) != token {
-			err = errors.New("invalid Linux network worker handshake")
+			err = errors.New("invalid Linux tunnel worker handshake")
 		}
 		ready <- err
 	}()
-	timer := time.NewTimer(linuxNetworkWorkerStartupTimeout)
+	timer := time.NewTimer(linuxTunWorkerStartupTimeout)
 	defer timer.Stop()
 	select {
 	case err := <-ready:
 		if err != nil {
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
-			if probeErr := probeLinuxNetworkWorker(); probeErr == nil {
-				return &linuxNetworkWorker{}, linuxNetworkWorkerID, nil
+			if probeErr := probeLinuxTunWorker(); probeErr == nil {
+				return &linuxTunWorker{}, linuxTunWorkerID, nil
 			}
-			return nil, "", fmt.Errorf("start Linux network worker: %w", err)
+			return nil, "", fmt.Errorf("start Linux tunnel worker: %w", err)
 		}
 	case <-timer.C:
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		return nil, "", errors.New("Linux network worker startup timed out")
+		return nil, "", errors.New("Linux tunnel worker startup timed out")
 	}
 	worker.done = make(chan error, 1)
 	go func() { worker.done <- cmd.Wait() }()
 	return worker, token, nil
 }
 
-func (w *linuxNetworkWorker) stop() {
+func (w *linuxTunWorker) stop() {
 	if w == nil || !w.started || w.cmd == nil || w.cmd.Process == nil {
 		return
 	}
-	_ = closeLinuxNetworkWorker()
+	_ = closeLinuxTunWorker()
 	select {
 	case <-w.done:
 	case <-time.After(3 * time.Second):
@@ -118,19 +118,19 @@ func (w *linuxNetworkWorker) stop() {
 	}
 }
 
-func (w *linuxNetworkWorker) detach() { w.cmd = nil }
+func (w *linuxTunWorker) detach() { w.cmd = nil }
 
-func runLinuxNetworkWorker(args []string) (int, error) {
+func runLinuxTunWorkerProcess(args []string) (int, error) {
 	if len(args) != 2 || !validOpaqueUID(args[0]) || !filepath.IsAbs(args[1]) || filepath.Clean(args[1]) != args[1] {
-		return 2, usage("invalid internal Linux network worker arguments")
+		return 2, usage("invalid internal Linux tunnel worker arguments")
 	}
 	if os.Geteuid() != 0 {
-		return 1, errors.New("Linux network worker must be started with sudo")
+		return 1, errors.New("Linux tunnel worker must be started with sudo")
 	}
 	if err := os.Setenv("SSHO_HOME", args[1]); err != nil {
 		return 1, err
 	}
-	listener, path, err := listenLinuxNetworkWorker(args[0])
+	listener, path, err := listenLinuxTunWorker(args[0])
 	if err != nil {
 		return 1, err
 	}
@@ -151,7 +151,7 @@ func runLinuxNetworkWorker(args []string) (int, error) {
 	var handlers sync.WaitGroup
 	var active atomic.Int32
 	for {
-		_ = listener.SetDeadline(time.Now().Add(linuxNetworkWorkerIdleTimeout))
+		_ = listener.SetDeadline(time.Now().Add(linuxTunWorkerIdleTimeout))
 		conn, err := listener.Accept()
 		if err != nil {
 			var netErr net.Error
@@ -169,7 +169,7 @@ func runLinuxNetworkWorker(args []string) (int, error) {
 			handlers.Wait()
 			return 1, err
 		}
-		mode, protocol, err := readLinuxNetworkWorkerHeader(conn, args[0])
+		mode, protocol, err := readLinuxTunWorkerHeader(conn, args[0])
 		if err != nil {
 			_ = conn.Close()
 			continue
@@ -194,7 +194,7 @@ func runLinuxNetworkWorker(args []string) (int, error) {
 				defer active.Add(-1)
 				defer conn.Close()
 				if mode == 'f' {
-					_, _ = runForwardTunnelWorker(conn, args[0], protocol, &network, ctx)
+					_, _ = runForwardTunWorker(conn, args[0], protocol, &network, ctx)
 					return
 				}
 				transport := tun.ProtocolTCP
@@ -214,7 +214,7 @@ func runLinuxNetworkWorker(args []string) (int, error) {
 	return 0, nil
 }
 
-func readLinuxNetworkWorkerHeader(conn net.Conn, workerID string) (byte, string, error) {
+func readLinuxTunWorkerHeader(conn net.Conn, workerID string) (byte, string, error) {
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	var header [39]byte
 	if _, err := io.ReadFull(conn, header[:]); err != nil {
@@ -222,13 +222,13 @@ func readLinuxNetworkWorkerHeader(conn net.Conn, workerID string) (byte, string,
 	}
 	protocol := string(header[35:38])
 	if string(header[:32]) != workerID || header[32] != '\n' || header[34] != '\n' || header[38] != '\n' || protocol != "tcp" && protocol != "udp" {
-		return 0, "", errors.New("invalid Linux network worker request")
+		return 0, "", errors.New("invalid Linux tunnel worker request")
 	}
 	_ = conn.SetDeadline(time.Time{})
 	return header[33], protocol, nil
 }
 
-func listenLinuxNetworkWorker(token string) (*net.UnixListener, string, error) {
+func listenLinuxTunWorker(token string) (*net.UnixListener, string, error) {
 	uidValue := os.Getenv("SUDO_UID")
 	if uidValue == "" {
 		uidValue = strconv.Itoa(os.Getuid())
@@ -252,13 +252,13 @@ func listenLinuxNetworkWorker(token string) (*net.UnixListener, string, error) {
 	state := filepath.Join(home, "state")
 	stateInfo, err := os.Lstat(state)
 	if err != nil || !stateInfo.IsDir() || stateInfo.Mode()&os.ModeSymlink != 0 {
-		return nil, "", errors.New("network worker requires the account's existing SSHO state directory")
+		return nil, "", errors.New("tunnel worker requires the account's existing SSHO state directory")
 	}
 	stateOwner, ok := stateInfo.Sys().(*syscall.Stat_t)
 	if !ok || uint64(stateOwner.Uid) != uid {
 		return nil, "", errors.New("SSHO state directory is not owned by the invoking user")
 	}
-	dir := filepath.Join(state, "network-workers")
+	dir := filepath.Join(state, "tun-workers")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		if !errors.Is(err, os.ErrExist) {
 			return nil, "", err
@@ -266,11 +266,11 @@ func listenLinuxNetworkWorker(token string) (*net.UnixListener, string, error) {
 	}
 	dirInfo, err := os.Lstat(dir)
 	if err != nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 {
-		return nil, "", errors.New("invalid network worker directory")
+		return nil, "", errors.New("invalid tunnel worker directory")
 	}
 	dirOwner, ok := dirInfo.Sys().(*syscall.Stat_t)
 	if !ok || uint64(dirOwner.Uid) != uid && dirOwner.Uid != 0 {
-		return nil, "", errors.New("network worker directory is not owned by the invoking user")
+		return nil, "", errors.New("tunnel worker directory is not owned by the invoking user")
 	}
 	if err := os.Chown(dir, int(uid), int(gid)); err != nil {
 		return nil, "", err
@@ -294,18 +294,18 @@ func listenLinuxNetworkWorker(token string) (*net.UnixListener, string, error) {
 	return listener, path, nil
 }
 
-func connectLinuxNetworkWorker(workerID string, mode byte, protocol string) (net.Conn, error) {
+func connectLinuxTunWorker(workerID string, mode byte, protocol string) (net.Conn, error) {
 	if !validOpaqueUID(workerID) || mode != 'f' && mode != 'r' && mode != 'p' && mode != 'c' || protocol != "tcp" && protocol != "udp" {
-		return nil, errors.New("invalid Linux network worker request")
+		return nil, errors.New("invalid Linux tunnel worker request")
 	}
 	home, err := sshoHomePath()
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(home, "state", "network-workers", workerID+".sock")
+	path := filepath.Join(home, "state", "tun-workers", workerID+".sock")
 	conn, err := net.DialTimeout("unix", path, 5*time.Second)
 	if err != nil {
-		return nil, fmt.Errorf("connect to Linux network worker: %w", err)
+		return nil, fmt.Errorf("connect to Linux tunnel worker: %w", err)
 	}
 	header := workerID + "\n" + string(mode) + "\n" + protocol + "\n"
 	if err := writeFull(conn, []byte(header)); err != nil {
@@ -315,8 +315,8 @@ func connectLinuxNetworkWorker(workerID string, mode byte, protocol string) (net
 	return conn, nil
 }
 
-func probeLinuxNetworkWorker() error {
-	conn, err := connectLinuxNetworkWorker(linuxNetworkWorkerID, 'p', "tcp")
+func probeLinuxTunWorker() error {
+	conn, err := connectLinuxTunWorker(linuxTunWorkerID, 'p', "tcp")
 	if err != nil {
 		return err
 	}
@@ -327,13 +327,13 @@ func probeLinuxNetworkWorker() error {
 		return err
 	}
 	if ready[0] != 1 {
-		return errors.New("invalid Linux network worker response")
+		return errors.New("invalid Linux tunnel worker response")
 	}
 	return nil
 }
 
-func closeLinuxNetworkWorker() error {
-	conn, err := connectLinuxNetworkWorker(linuxNetworkWorkerID, 'c', "tcp")
+func closeLinuxTunWorker() error {
+	conn, err := connectLinuxTunWorker(linuxTunWorkerID, 'c', "tcp")
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -347,17 +347,17 @@ func closeLinuxNetworkWorker() error {
 		return err
 	}
 	if closed[0] != 1 {
-		return errors.New("invalid Linux network worker shutdown response")
+		return errors.New("invalid Linux tunnel worker shutdown response")
 	}
 	return nil
 }
 
-func removeStaleNetworkWorkerSocket(workerID string) {
+func removeStaleTunWorkerSocket(workerID string) {
 	home, err := sshoHomePath()
 	if err != nil {
 		return
 	}
-	path := filepath.Join(home, "state", "network-workers", workerID+".sock")
+	path := filepath.Join(home, "state", "tun-workers", workerID+".sock")
 	info, err := os.Lstat(path)
 	if err != nil || info.Mode()&os.ModeSocket == 0 {
 		return
@@ -396,7 +396,7 @@ func serveReverseTunnelRoute(c net.Conn, protocol tun.Protocol, network *tun.Net
 		_, _ = io.Copy(io.Discard, control)
 		cancel()
 	}()
-	session, err := network.StartReverse(ctx, protocol, tunnelDialer{mux: mux})
+	session, err := network.StartReverse(ctx, protocol, tunDialer{mux: mux})
 	if err != nil {
 		_ = writeControlJSON(control, resourceStartup{Error: err.Error()})
 		return err
@@ -413,17 +413,17 @@ func serveReverseTunnelRoute(c net.Conn, protocol tun.Protocol, network *tun.Net
 	return nil
 }
 
-func runForwardTunnelWorker(conn net.Conn, workerID, protocol string, network *tun.Network, parent context.Context) (int, error) {
+func runForwardTunWorker(conn net.Conn, workerID, protocol string, network *tun.Network, parent context.Context) (int, error) {
 	defer conn.Close()
 	dec := jsontext.NewDecoder(conn)
 	enc := jsontext.NewEncoder(conn)
-	var request linuxTunnelWorkerRequest
+	var request linuxTunWorkerRequest
 	if err := json.UnmarshalDecode(dec, &request); err != nil {
 		return 1, err
 	}
 	config := request.Config
 	if config.Tunnel == nil || config.Mount != nil || config.Tunnel.Reverse || config.Tunnel.WorkerID != workerID || config.Tunnel.Protocol != protocol || config.UID == 0 {
-		return 1, errors.New("invalid Linux network worker configuration")
+		return 1, errors.New("invalid Linux tunnel worker configuration")
 	}
 	if err := config.Tunnel.validate(); err != nil {
 		return 1, err
@@ -431,7 +431,7 @@ func runForwardTunnelWorker(conn net.Conn, workerID, protocol string, network *t
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	service := &resourceService{record: config.record(), accountID: config.AccountID, auth: config.Auth, directory: request.Directory, log: os.Stderr}
-	connection, device, err := openTunnelDevice(ctx, network, *config.Tunnel, service, request.Environment)
+	connection, device, err := openTunDevice(ctx, network, *config.Tunnel, service, request.Environment)
 	if err != nil {
 		_ = json.MarshalEncode(enc, resourceStartup{Error: err.Error()})
 		return 1, err

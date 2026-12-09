@@ -64,7 +64,7 @@ An unmounted directory gives an error.
 The client opens a new SSH connection using the mount’s route. Remote programs run with
 the SSH account’s permissions, including when the filesystem mount is read-only.
 
-See [mount startup and path selection](../cmd/sshore/mount.go),
+See [mount startup and path selection](../cmd/sshore/mnt.go),
 [mount lifecycle](../internal/mnt/sftp/mount.go) and [SSH topology](network.md).
 
 ## File data caching

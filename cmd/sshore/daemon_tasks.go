@@ -25,7 +25,7 @@ var errDaemonDraining = errors.New("daemon is shutting down")
 
 type daemonTasks struct {
 	tunWorkerMu sync.Mutex
-	tunWorker   *elevatedTunWorker
+	tunWorker   *windowsTunWorker
 	log         *slog.Logger
 	cgroup      string
 	cgroupErr   error
@@ -37,7 +37,7 @@ type daemonTasks struct {
 }
 
 func (s *daemonTasks) closeNetwork() {
-	_ = closeLinuxNetworkWorker()
+	_ = closeLinuxTunWorker()
 	s.tunWorkerMu.Lock()
 	worker := s.tunWorker
 	s.tunWorker = nil

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/gob"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"fmt"
@@ -200,7 +201,7 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 		connection.Confirm, connection.Secret = auth.callbacks()
 		connection = withSSHDiagnostics(connection, os.Stderr, auth)
 		c.Open = func(ctx context.Context) (io.ReadWriteCloser, error) {
-			req := remoteServiceRequest{Operation: "mount-agent", onHost: observeHost}
+			req := remoteServiceRequest{Operation: "mnt-agent", onHost: observeHost}
 			route := connection
 			first := destination.Host == ""
 			if !first {
@@ -225,7 +226,7 @@ type mountSSHStream struct{ *sshio.Process }
 
 func (s mountSSHStream) Close() error { return s.CloseAndWait() }
 
-func runMountWorker(parent context.Context, config resourceConfig, read func(any) error, enc *jsontext.Encoder, publish func(resourceStartup) error) error {
+func runMountWorker(parent context.Context, config resourceConfig, read func(any) error, enc *gob.Encoder, publish func(resourceStartup) error) error {
 	o := *config.Mount
 	if err := validOptionalAlias(o.Name); err != nil {
 		return err
@@ -259,7 +260,7 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 				if err != nil {
 					reply.Error = err.Error()
 				}
-				_ = json.MarshalEncode(enc, reply)
+				_ = enc.Encode(reply)
 			}:
 			case <-ctx.Done():
 				return
@@ -277,7 +278,7 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 	}
 	lifecycle := sftp.Lifecycle{Ready: ready, Stop: unmount, Suspend: suspend}
 	if o.LocalSource != "" {
-		return runMountExport(ctx, o, s, unmount, publish)
+		return runMntExport(ctx, o, s, unmount, publish)
 	}
 	return runFTPMount(ctx, o, s, lifecycle, &destination)
 }

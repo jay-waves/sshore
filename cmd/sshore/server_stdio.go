@@ -31,19 +31,19 @@ func serveRemoteRequest(req remoteServiceRequest) error {
 		return serveShellCommand(req)
 	case "shell":
 		return serveRemoteShell(req.Mode, req.Name, req.Instance.String(), req.Directory)
-	case "mount-export":
-		return serveMountExport(req.Mount)
-	case "mount-agent":
+	case "mnt-export":
+		return serveMntExport(req.Mount)
+	case "mnt-agent":
 		account, _ := localMachineIdentity()
 		return sftp.Serve(agentStdio(), account, remoteFileHome(), nil, beginIncomingMountTask)
 	case "listeners":
-		rows, err := readListenerSnapshot(context.Background())
+		rows, err := readLocalListeners(context.Background())
 		if err != nil {
 			return err
 		}
 		return writeControlJSON(os.Stdout, rows)
-	case "network-agent":
-		return serveNetworkAgent(agentStdio(), req.Peer)
+	case "tun-agent":
+		return serveTunAgent(agentStdio(), req.Peer)
 	}
 	return usage("unknown remote service operation")
 }

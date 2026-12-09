@@ -37,7 +37,7 @@ type remoteServiceHello struct {
 type remoteServiceRequest struct {
 	onHost    func(hostInfo)
 	Argv      []string            `json:"argv,omitempty"`
-	Mount     *mountExportRequest `json:"mount,omitempty"`
+	Mount     *mntExportRequest `json:"mount,omitempty"`
 	Peer      *peerRecord         `json:"peer,omitempty"`
 	Snapshot  *daemonSnapshot     `json:"snapshot,omitempty"`
 	Release   string              `json:"release"`

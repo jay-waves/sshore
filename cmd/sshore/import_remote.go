@@ -35,7 +35,7 @@ func runRemoteNetworkApproval(protocol, name string) (int, error) {
 	if protocol != "tcp" && protocol != "udp" {
 		return 2, usage("tunnel protocol must be tcp or udp")
 	}
-	worker, workerID, err := startLinuxNetworkWorker()
+	worker, workerID, err := startLinuxTunWorker()
 	if err != nil {
 		return 1, err
 	}
@@ -63,7 +63,7 @@ func runRemoteNetworkApproval(protocol, name string) (int, error) {
 		worker.stop()
 		return 1, fmt.Errorf("reverse tunnel was not started")
 	}
-	if err := probeLinuxNetworkWorker(); err != nil {
+	if err := probeLinuxTunWorker(); err != nil {
 		worker.stop()
 		return 1, fmt.Errorf("reverse tunnel worker exited during startup: %w", err)
 	}

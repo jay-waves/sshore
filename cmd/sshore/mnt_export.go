@@ -18,14 +18,14 @@ import (
 	"github.com/jay-waves/sshore/internal/sys"
 )
 
-type mountExportRequest struct {
+type mntExportRequest struct {
 	Peer                                peerRecord
 	Name, Mountpoint                    string
 	ReadOnly, Stats, ExcludeMountTree   bool
 	IOTimeoutNanos, StartupTimeoutNanos int64
 }
 
-func runMountExport(parent context.Context, o ftpOptions, service *resourceService, stop <-chan func(error), publish func(resourceStartup) error) error {
+func runMntExport(parent context.Context, o ftpOptions, service *resourceService, stop <-chan func(error), publish func(resourceStartup) error) error {
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
 	var deadline *time.Timer
@@ -41,7 +41,7 @@ func runMountExport(parent context.Context, o ftpOptions, service *resourceServi
 	}
 	defer root.Close()
 	name := o.Name
-	mount := &mountExportRequest{
+	mount := &mntExportRequest{
 		Name: name, Mountpoint: o.Mountpoint, ReadOnly: o.ReadOnly, Stats: o.Stats, ExcludeMountTree: o.ExcludeMountTree,
 		Peer:           service.peerTask("mount " + name),
 		IOTimeoutNanos: o.IOTimeoutNanos, StartupTimeoutNanos: o.StartupTimeoutNanos,
@@ -49,7 +49,7 @@ func runMountExport(parent context.Context, o ftpOptions, service *resourceServi
 	connection := sshConnectionOptions(options{host: o.Host, ssh: o.SSH})
 	connection.Environment = os.Environ()
 	connection.Confirm, connection.Secret = service.auth.callbacks()
-	req := remoteServiceRequest{Operation: "mount-export", Mount: mount, onHost: service.observePeer}
+	req := remoteServiceRequest{Operation: "mnt-export", Mount: mount, onHost: service.observePeer}
 	process, err := sshio.Start(ctx, withSSHDiagnostics(remoteService(connection, req), os.Stderr, service.auth), os.Stderr)
 	if err != nil {
 		return err
@@ -126,7 +126,7 @@ func runMountExport(parent context.Context, o ftpOptions, service *resourceServi
 	}
 }
 
-func serveMountExport(request *mountExportRequest) error {
+func serveMntExport(request *mntExportRequest) error {
 	if request == nil || validOptionalAlias(request.Name) != nil || request.IOTimeoutNanos < 0 || request.StartupTimeoutNanos < 0 {
 		return fmt.Errorf("invalid mount export request")
 	}

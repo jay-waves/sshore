@@ -52,7 +52,7 @@ func executeLocalApproval(request *requestRecord) error {
 
 func reviewLocalOperations(ctx context.Context, request requestRecord) error {
 	var mount ftpOptions
-	var tunnel tunnelConfig
+	var tunnel tunConfig
 	var started resourceRecord
 	err := termui.RunLocalConsole(func(*termui.LocalConsole) error {
 		// Release stdin before the SSH broker reads credentials in this console.
@@ -117,16 +117,16 @@ func approvalDescription(request requestRecord) string {
 	return body.String()
 }
 
-func selectApprovedTunnel(input *termui.Input, r *requestRecord) (tunnelConfig, error) {
+func selectApprovedTunnel(input *termui.Input, r *requestRecord) (tunConfig, error) {
 	op := r.Operations[0]
 	line, err := input.Read("Allow remote connections? [y/N]: ", false)
 	if err != nil {
-		return tunnelConfig{}, fmt.Errorf("approval cancelled: %w", err)
+		return tunConfig{}, fmt.Errorf("approval cancelled: %w", err)
 	}
 	if !termui.ConfirmYes(line) {
-		return tunnelConfig{}, fmt.Errorf("approval declined")
+		return tunConfig{}, fmt.Errorf("approval declined")
 	}
-	return tunnelConfig{
+	return tunConfig{
 		Host: r.Connection.Host, Name: op.Name,
 		Protocol: op.Protocol, Reverse: true, VirtualIP: op.VirtualIP, WorkerID: op.WorkerID,
 		Connection: &r.Connection, ApprovalID: r.ID, ResumePID: r.PID,

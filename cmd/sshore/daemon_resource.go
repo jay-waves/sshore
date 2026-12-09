@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/gob"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
@@ -60,7 +61,7 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 	log := newDiagnosticWriter(logutil.WithID(tasks.log, config.UID.String()), config.kind())
 	defer log.Flush()
 	if config.Tunnel != nil {
-		return tasks.runTunnelTask(ctx, config, enc, c, log, request, task)
+		return tasks.runTunTask(ctx, config, enc, c, log, request, task)
 	}
 	return tasks.superviseResourceWorker(ctx, config, enc, c, log, request, task)
 }
@@ -149,8 +150,8 @@ func (tasks *daemonTasks) superviseResourceWorker(ctx context.Context, config re
 	defer output.Close()
 	defer childOutput.Close()
 	cmd.Stdout = childOutput
-	childInput := jsontext.NewEncoder(input)
-	child := jsontext.NewDecoder(output)
+	childInput := gob.NewEncoder(input)
+	child := gob.NewDecoder(output)
 	owner, releaseWorker := context.WithCancel(ctx)
 	defer releaseWorker()
 	if err = cmd.Start(); err != nil {
@@ -192,11 +193,11 @@ func (tasks *daemonTasks) superviseResourceWorker(ctx context.Context, config re
 	// interrupts a blocked configuration write.
 	dec := jsontext.NewDecoder(io.LimitReader(c, daemonBodyLimit))
 	commit := awaitResourceCommit(dec, releaseWorker)
-	if err = json.MarshalEncode(childInput, config); err != nil {
+	if err = childInput.Encode(config); err != nil {
 		return err
 	}
 	var startup resourceStartup
-	if err := json.UnmarshalDecode(child, &startup); err != nil {
+	if err := child.Decode(&startup); err != nil {
 		return err
 	}
 	if startup.Error != "" {
@@ -220,11 +221,11 @@ func (tasks *daemonTasks) superviseResourceWorker(ctx context.Context, config re
 		// A hung worker cannot keep daemon task control blocked on its pipe.
 		timer := time.AfterFunc(resourceStopTimeout, killWorker)
 		defer timer.Stop()
-		if err := json.MarshalEncode(childInput, action); err != nil {
+		if err := childInput.Encode(action); err != nil {
 			return false, err
 		}
 		var reply resourceReply
-		if err := json.UnmarshalDecode(child, &reply); err != nil {
+		if err := child.Decode(&reply); err != nil {
 			return false, fmt.Errorf("resource worker stopped without a stop result: %w", err)
 		}
 		if reply.Error != "" {
@@ -279,27 +280,17 @@ func (s *diagnosticWriter) Flush() {
 }
 
 func resourceWorkerReader(r io.Reader) func(any) error {
-	// Bound each JSON control frame independently on the long-lived worker pipe.
-	input := bufio.NewScanner(r)
-	input.Buffer(nil, daemonBodyLimit)
-	return func(value any) error {
-		if input.Scan() {
-			return json.Unmarshal(input.Bytes(), value)
-		}
-		if err := input.Err(); err != nil {
-			return err
-		}
-		return io.EOF
-	}
+	decoder := gob.NewDecoder(r)
+	return decoder.Decode
 }
 
 func runMountWorkerCommand() (code int, resultErr error) {
 	read := resourceWorkerReader(os.Stdin)
-	enc := jsontext.NewEncoder(os.Stdout)
+	enc := gob.NewEncoder(os.Stdout)
 	ready := false
 	defer func() {
 		if !ready && resultErr != nil {
-			_ = json.MarshalEncode(enc, resourceStartup{Error: cleanText(resultErr.Error())})
+			_ = enc.Encode(resourceStartup{Error: cleanText(resultErr.Error())})
 		}
 	}()
 	var config resourceConfig
