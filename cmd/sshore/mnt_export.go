@@ -95,7 +95,7 @@ func runMntExport(parent context.Context, o ftpOptions, service *resourceService
 		return context.Cause(ctx)
 	}
 	service.record.Remote, service.record.Mountpoint = o.LocalSource, startup.Mountpoint
-	if err := publish(resourceStartup{resourceRecord: service.record}); err != nil {
+	if err := publish(resourceStartup{ResourceRecord: service.record}); err != nil {
 		return err
 	}
 	remoteDone := make(chan struct{})
@@ -220,7 +220,7 @@ func serveMntExport(request *mntExportRequest) error {
 				}
 			})
 			ready = true
-			return writeControlJSON(control, resourceStartup{resourceRecord: resourceRecord{Mountpoint: info.Mountpoint}})
+			return writeControlJSON(control, resourceStartup{ResourceRecord: ResourceRecord{Mountpoint: info.Mountpoint}})
 		},
 		Stop: unmount,
 	})

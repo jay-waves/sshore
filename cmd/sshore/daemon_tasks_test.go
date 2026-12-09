@@ -8,8 +8,8 @@ import (
 )
 
 func TestPrepareHostMountReservesIdentityBeforeReadiness(t *testing.T) {
-	first := &daemonResourceTask{record: resourceRecord{UID: 1, Kind: "mount"}}
-	second := &daemonResourceTask{record: resourceRecord{UID: 2, Kind: "mount"}}
+	first := &daemonResourceTask{record: ResourceRecord{UID: 1, Kind: "mount"}}
+	second := &daemonResourceTask{record: ResourceRecord{UID: 2, Kind: "mount"}}
 	tasks := &daemonTasks{entries: map[TaskID]daemonTask{1: first, 2: second}}
 
 	if err := tasks.prepareHostMount(1, "node-07", "192.0.2.7", "/home/jay", false); err != nil {
@@ -40,8 +40,8 @@ func TestPrepareHostMountRejectsConflictingRemoteIdentity(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			current := &daemonResourceTask{record: resourceRecord{UID: 1, Kind: "mount"}}
-			existing := &daemonResourceTask{record: resourceRecord{
+			current := &daemonResourceTask{record: ResourceRecord{UID: 1, Kind: "mount"}}
+			existing := &daemonResourceTask{record: ResourceRecord{
 				UID: 2, Kind: "mount", PeerHostname: "node-07", HostIP: "192.0.2.7", Remote: "/home/jay",
 			}}
 			tasks := &daemonTasks{entries: map[TaskID]daemonTask{1: current, 2: existing}}
@@ -119,7 +119,7 @@ func TestPeerResourceStopUsesAnActiveLeaseAfterTheNewestCloses(t *testing.T) {
 func TestUnnamedResourceKeepsUIDSeparateFromName(t *testing.T) {
 	const id TaskID = 0x12345678
 	tasks := daemonTasks{entries: make(map[TaskID]daemonTask)}
-	task, err := tasks.registerResource(resourceRecord{UID: id, Kind: "mount"}, func() {})
+	task, err := tasks.registerResource(ResourceRecord{UID: id, Kind: "mount"}, func() {})
 	if err != nil {
 		t.Fatal(err)
 	}

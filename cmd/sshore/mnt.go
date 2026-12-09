@@ -297,7 +297,7 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 		s.record.Remote, s.record.Mountpoint = info.Root, mountPath(info.Mountpoint)
 		s.record.RemoteHome = info.HomeDirectory
 		s.record.WindowsPaths = info.WindowsPaths
-		return publish(resourceStartup{resourceRecord: s.record, Mount: &mountStartup{
+		return publish(resourceStartup{ResourceRecord: s.record, Mount: &mountStartup{
 			WindowsPaths: info.WindowsPaths, Destination: destination,
 		}})
 	}

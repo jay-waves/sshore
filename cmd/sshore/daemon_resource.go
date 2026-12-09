@@ -81,7 +81,7 @@ func awaitResourceCommit(dec *jsontext.Decoder, abandon func()) <-chan error {
 	return ack
 }
 
-func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, enc *jsontext.Encoder, task *daemonResourceTask, ready resourceRecord, mount *registeredMount, ack <-chan error, stop resourceStop) error {
+func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, enc *jsontext.Encoder, task *daemonResourceTask, ready ResourceRecord, mount *registeredMount, ack <-chan error, stop resourceStop) error {
 	task.mu.Lock()
 	task.record.Detail, task.record.Remote, task.record.Mountpoint = ready.Detail, ready.Remote, ready.Mountpoint
 	task.record.RemoteHome = ready.RemoteHome
@@ -205,7 +205,7 @@ func (tasks *daemonTasks) superviseResourceWorker(ctx context.Context, config re
 	if startup.UID != config.UID {
 		return errors.New("invalid worker readiness reply")
 	}
-	ready := startup.resourceRecord
+	ready := startup.ResourceRecord
 	var mount *registeredMount
 	if config.Mount != nil && startup.Mount != nil {
 		mount = newRegisteredMount(owner, *config.Mount, request.Directory, *startup.Mount)

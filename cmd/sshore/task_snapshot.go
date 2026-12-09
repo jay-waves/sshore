@@ -168,7 +168,7 @@ type inventory struct {
 func emptyInventory() inventory {
 	return inventory{Resources: []resourceView{}, Shells: []shellView{}, Errors: []string{}}
 }
-func viewRecord(r resourceRecord) resourceView {
+func viewRecord(r ResourceRecord) resourceView {
 	v := resourceView{UID: r.UID, Kind: r.Kind, Name: r.Name, Host: r.Host, PeerHostname: r.PeerHostname, Detail: r.Detail}
 	if r.Kind == "mount" {
 		v.ReadOnly = r.ReadOnly

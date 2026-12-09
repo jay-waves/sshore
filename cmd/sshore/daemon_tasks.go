@@ -290,7 +290,7 @@ type resourceStop func(resourceStopMode) (retained bool, err error)
 // Mounts and tunnels share the account task table and bounded stop operation.
 type daemonResourceTask struct {
 	mu            sync.Mutex
-	record        resourceRecord // Host identity is reserved before mount readiness.
+	record        ResourceRecord // Host identity is reserved before mount readiness.
 	mount         *registeredMount
 	peerAccountID string
 	peerUID       TaskID
@@ -302,7 +302,7 @@ type daemonResourceTask struct {
 
 type peerLease struct{ conn net.Conn }
 
-func (s *daemonTasks) registerResource(record resourceRecord, cancel context.CancelFunc) (*daemonResourceTask, error) {
+func (s *daemonTasks) registerResource(record ResourceRecord, cancel context.CancelFunc) (*daemonResourceTask, error) {
 	s.mu.Lock()
 	if record.UID == 0 {
 		record.UID = s.nextTaskNumberLocked()
@@ -448,7 +448,7 @@ func (s *daemonTasks) registerPeer(peer peerRecord, conn net.Conn) (*daemonResou
 	}
 	lease := &peerLease{conn: conn}
 	task := &daemonResourceTask{
-		record:        resourceRecord{UID: id, Name: name, Kind: kind, Detail: peer.Detail},
+		record:        ResourceRecord{UID: id, Name: name, Kind: kind, Detail: peer.Detail},
 		peerAccountID: peer.AccountID, peerUID: peer.UID,
 		peerLeases: []*peerLease{lease}, done: make(chan struct{}),
 	}

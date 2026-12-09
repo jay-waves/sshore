@@ -14,8 +14,9 @@ import (
 	logutil "github.com/jay-waves/sshore/internal/log"
 )
 
-// The account daemon owns resource identity.
-type resourceRecord struct {
+// ResourceRecord holds the identity owned by the account daemon. It is
+// exported so Gob includes it when sending an embedded startup record.
+type ResourceRecord struct {
 	UID                                          TaskID `json:",omitzero"`
 	Kind, Detail, Name, Host, Remote, Mountpoint string
 	HostIP                                       string `json:"host_ip,omitempty"`
@@ -28,7 +29,7 @@ type resourceRecord struct {
 }
 
 type resourceStartup struct {
-	resourceRecord
+	ResourceRecord
 	Mount *mountStartup `json:",omitempty"`
 	Error string        `json:"error,omitempty"`
 }
@@ -41,8 +42,8 @@ type resourceConfig struct {
 	Auth      *sshAuthEndpoint `json:",omitempty"`
 }
 
-func (c resourceConfig) record() resourceRecord {
-	record := resourceRecord{UID: c.UID, Kind: c.kind()}
+func (c resourceConfig) record() ResourceRecord {
+	record := ResourceRecord{UID: c.UID, Kind: c.kind()}
 	switch record.Kind {
 	case "mount":
 		m := c.Mount
@@ -76,7 +77,7 @@ type resourceService struct {
 	log       io.Writer
 	directory string
 
-	record    resourceRecord
+	record    ResourceRecord
 	accountID string
 	auth      *sshAuthEndpoint
 }
@@ -161,7 +162,7 @@ func commitResourceStartup(enc *jsontext.Encoder, dec *jsontext.Decoder) error {
 	return fmt.Errorf("invalid resource startup reply")
 }
 
-func launchMount(ctx context.Context, mount ftpOptions) (resourceRecord, error) {
+func launchMount(ctx context.Context, mount ftpOptions) (ResourceRecord, error) {
 	var directory string
 	if mount.Connection != nil {
 		directory = mount.Connection.Directory
@@ -171,16 +172,16 @@ func launchMount(ctx context.Context, mount ftpOptions) (resourceRecord, error) 
 	return launchResourceBackground(ctx, resourceConfig{Mount: &mount}, directory)
 }
 
-func launchResourceBackground(ctx context.Context, config resourceConfig, directory string) (resourceRecord, error) {
+func launchResourceBackground(ctx context.Context, config resourceConfig, directory string) (ResourceRecord, error) {
 	auth, stopAuth, e := startSSHAuthBroker()
 	if e != nil {
-		return resourceRecord{}, e
+		return ResourceRecord{}, e
 	}
 	defer stopAuth()
 	if directory == "" {
 		directory, e = os.Getwd()
 		if e != nil {
-			return resourceRecord{}, e
+			return ResourceRecord{}, e
 		}
 	}
 	config.Auth = auth
@@ -189,7 +190,7 @@ func launchResourceBackground(ctx context.Context, config resourceConfig, direct
 		Env:       os.Environ(), Resource: &config,
 	})
 	if e != nil {
-		return resourceRecord{}, e
+		return ResourceRecord{}, e
 	}
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
@@ -197,18 +198,18 @@ func launchResourceBackground(ctx context.Context, config resourceConfig, direct
 	enc, dec := jsontext.NewEncoder(c), jsontext.NewDecoder(c)
 	var startup resourceStartup
 	if e = json.UnmarshalDecode(dec, &startup); e != nil {
-		return resourceRecord{}, fmt.Errorf("resource startup failed: %w", e)
+		return ResourceRecord{}, fmt.Errorf("resource startup failed: %w", e)
 	}
 	if startup.Error != "" {
-		return resourceRecord{}, fmt.Errorf("%s", startup.Error)
+		return ResourceRecord{}, fmt.Errorf("%s", startup.Error)
 	}
 	if e = commitResourceStartup(enc, dec); e != nil {
-		return resourceRecord{}, e
+		return ResourceRecord{}, e
 	}
-	return startup.resourceRecord, nil
+	return startup.ResourceRecord, nil
 }
 
-func reportResourceStartup(record resourceRecord) {
+func reportResourceStartup(record ResourceRecord) {
 	name := record.Name
 	if name == "" {
 		name = record.UID.String()

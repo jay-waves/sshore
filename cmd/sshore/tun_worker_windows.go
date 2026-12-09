@@ -516,7 +516,7 @@ func startWindowsTunnelSession(parent context.Context, network *tun.Network, req
 	}()
 	service.record.HostIP = device.Addr().String()
 	service.record.PeerHostname = cleanText(service.record.PeerHostname)
-	return resourceStartup{resourceRecord: service.record}, session, nil
+	return resourceStartup{ResourceRecord: service.record}, session, nil
 }
 
 func (tasks *daemonTasks) runWindowsTunWorker(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
@@ -541,7 +541,7 @@ func (tasks *daemonTasks) runWindowsTunWorker(ctx context.Context, config resour
 		return errors.New("tunnel stopped during startup")
 	default:
 	}
-	if err := tasks.handoffResource(ctx, client, enc, task, startup.resourceRecord, nil, commit, func(resourceStopMode) (bool, error) {
+	if err := tasks.handoffResource(ctx, client, enc, task, startup.ResourceRecord, nil, commit, func(resourceStopMode) (bool, error) {
 		cancel()
 		return false, worker.stop(config.UID.String())
 	}); err != nil {

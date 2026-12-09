@@ -273,9 +273,12 @@ func TestWindowsOpenSSH(t *testing.T) {
 	t.Run("imported root mirrors Windows drives and starts in the remote home", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		args := append([]string{"mount", host, "--ssh"}, sshOptions...)
-		stdout, err := command(args...).Output()
+		cmd := command(args...)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		stdout, err := cmd.Output()
 		if err != nil {
-			t.Fatalf("mount host root: %v, stdout %q", err, stdout)
+			t.Fatalf("mount host root: %v, stdout %q, stderr %q", err, stdout, stderr.String())
 		}
 		out := strings.TrimSpace(string(stdout))
 		_, details, _ := strings.Cut(out, "Started mount/")
@@ -321,7 +324,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 	})
 	t.Run("service rejects invalid release metadata", func(t *testing.T) {
 		ctx, _, _ := client(t)
-		for _, operation := range []string{"shell", "mount-agent", "network-agent"} {
+		for _, operation := range []string{"shell", "mnt-agent", "tun-agent"} {
 			reply := raw(t, ctx, operation, "not-a-release", "new", "wrong-release")
 			if reply.SoftwareVersion != "0.0.0" || !strings.Contains(reply.Error, "not-a-release") {
 				t.Fatalf("wrong release diagnostic: %+v", reply)

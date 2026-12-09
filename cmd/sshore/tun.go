@@ -148,7 +148,7 @@ func (tasks *daemonTasks) runLinuxTunWorker(ctx context.Context, config resource
 		stopOnce.Do(func() { close(stopped) })
 		return worker.Close()
 	}
-	if err := tasks.handoffResource(ctx, client, enc, task, startup.resourceRecord, nil, commit, func(resourceStopMode) (bool, error) {
+	if err := tasks.handoffResource(ctx, client, enc, task, startup.ResourceRecord, nil, commit, func(resourceStopMode) (bool, error) {
 		return false, stopWorker()
 	}); err != nil {
 		return err
@@ -231,10 +231,6 @@ func (tasks *daemonTasks) runReverseTun(ctx context.Context, config resourceConf
 	defer control.Close()
 	remoteDone := make(chan error, 2)
 	go func() {
-		_, err := io.Copy(io.Discard, control)
-		remoteDone <- err
-	}()
-	go func() {
 		for {
 			stream, err := mux.AcceptStream()
 			if err != nil {
@@ -251,6 +247,10 @@ func (tasks *daemonTasks) runReverseTun(ctx context.Context, config resourceConf
 	if startup.Error != "" {
 		return fmt.Errorf("start reverse tunnel on %s: %s", n.Host, startup.Error)
 	}
+	go func() {
+		_, err := io.Copy(io.Discard, control)
+		remoteDone <- err
+	}()
 	service.record.HostIP = n.VirtualIP
 	stopRoute := func() error {
 		_ = control.Close()

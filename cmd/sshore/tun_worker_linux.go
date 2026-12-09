@@ -170,7 +170,9 @@ func runLinuxTunWorkerProcess(args []string) (int, error) {
 		}
 		var request linuxTunWorkerRequest
 		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-		if err := gob.NewDecoder(conn).Decode(&request); err != nil || request.WorkerID != args[0] || request.Mode != 'f' && request.Mode != 'r' && request.Mode != 'p' && request.Mode != 'c' || request.Protocol != "tcp" && request.Protocol != "udp" {
+		// Keep any bytes Gob reads ahead when a reverse request switches to the mux.
+		reader := bufio.NewReader(conn)
+		if err := gob.NewDecoder(reader).Decode(&request); err != nil || request.WorkerID != args[0] || request.Mode != 'f' && request.Mode != 'r' && request.Mode != 'p' && request.Mode != 'c' || request.Protocol != "tcp" && request.Protocol != "udp" {
 			_ = conn.Close()
 			continue
 		}
@@ -203,7 +205,7 @@ func runLinuxTunWorkerProcess(args []string) (int, error) {
 					transport = tun.ProtocolUDP
 				}
 				_ = serveReverseTunnelRoute(conn, transport, &network, ctx)
-			}(conn, request)
+			}(bufferedConn{Conn: conn, reader: reader}, request)
 		default:
 			_ = conn.Close()
 		}
@@ -392,7 +394,7 @@ func serveReverseTunnelRoute(c net.Conn, protocol tun.Protocol, network *tun.Net
 		_ = writeControlJSON(control, resourceStartup{Error: "reverse tunnel address mismatch"})
 		return errors.New("reverse tunnel address mismatch")
 	}
-	if err := writeControlJSON(control, resourceStartup{resourceRecord: resourceRecord{HostIP: tun.ReverseAddress}}); err != nil {
+	if err := writeControlJSON(control, resourceStartup{ResourceRecord: ResourceRecord{HostIP: tun.ReverseAddress}}); err != nil {
 		return err
 	}
 	<-ctx.Done()
@@ -421,7 +423,7 @@ func runForwardTunWorker(conn net.Conn, request linuxTunWorkerRequest, network *
 	defer connection.mux.Close()
 	defer device.Close()
 	service.record.HostIP = device.Addr().String()
-	if err := enc.Encode(resourceStartup{resourceRecord: service.record}); err != nil {
+	if err := enc.Encode(resourceStartup{ResourceRecord: service.record}); err != nil {
 		return 1, err
 	}
 	go func() {

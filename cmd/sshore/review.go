@@ -53,7 +53,7 @@ func executeLocalApproval(request *requestRecord) error {
 func reviewLocalOperations(ctx context.Context, request requestRecord) error {
 	var mount ftpOptions
 	var tunnel tunConfig
-	var started resourceRecord
+	var started ResourceRecord
 	err := termui.RunLocalConsole(func(*termui.LocalConsole) error {
 		// Release stdin before the SSH broker reads credentials in this console.
 		err := termui.WithLocalInput(ctx, func(input *termui.Input) error {
