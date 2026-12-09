@@ -19,9 +19,11 @@ func DetachWorker(cmd *exec.Cmd) {
 }
 
 func DetachAccountDaemon(cmd *exec.Cmd) {
-	DetachWorker(cmd)
+	// CREATE_NO_WINDOW still allocates a console host. The daemon only uses pipes and sockets.
 	// OpenSSH closes its session job when the setup command exits.
-	cmd.SysProcAttr.CreationFlags |= windows.CREATE_BREAKAWAY_FROM_JOB
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_BREAKAWAY_FROM_JOB,
+	}
 }
 
 // Retain a wait-only handle across authenticated shutdown. The owner lock can be
