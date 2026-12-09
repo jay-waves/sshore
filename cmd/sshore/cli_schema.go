@@ -577,10 +577,10 @@ Create a key at a separate path
 			examples: "Measure latency to an SSH host\n  ssho ping work --count 20\n",
 		},
 		"stats": {
-			run: runStats, selector: cliHostSelector, group: groupSSH, summary: "Show a host resource overview",
+			run: runStats, selector: cliHostSelector, group: groupPlan9, summary: "Show a host resource overview",
 			ssh: true, max: 1,
 			hasHelp:  true,
-			examples: "Show local host statistics\n  ssho stats\n\nShow statistics for an SSH host\n  ssho stats work\n",
+			examples: "Show this host's OS, CPU, uptime and memory\n  ssho stats\n\nShow an SSH host or WSL distribution\n  ssho stats work\n",
 		},
 		"shell": {
 			run: runShell, selector: cliStartupSelector, group: groupShell, summary: "Open a managed shell", aliases: []string{"sh"},

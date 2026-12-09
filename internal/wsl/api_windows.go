@@ -423,6 +423,28 @@ func IPv4Address(ctx context.Context, distro string) (string, error) {
 	return "", fmt.Errorf("WSL distribution %q has no usable IPv4 address in NAT mode", distro)
 }
 
+// TargetAddress returns the distribution's default user and NAT IPv4 address
+// in the same user@host form used for SSH destinations. When the address is
+// unavailable, it keeps the distribution name as the host component.
+func TargetAddress(ctx context.Context, distro string) string {
+	config, err := GetConfiguration(distro)
+	if err != nil {
+		return distro
+	}
+	user := fmt.Sprint(config.DefaultUID)
+	var stdout, stderr bytes.Buffer
+	if code, runErr := Run(ctx, distro, "getent passwd "+user, strings.NewReader(""), &stdout, &stderr); runErr == nil && code == 0 {
+		if entry, _, ok := strings.Cut(strings.TrimSpace(stdout.String()), ":"); ok && entry != "" {
+			user = entry
+		}
+	}
+	address, err := IPv4Address(ctx, distro)
+	if err != nil || address == "" {
+		address = distro
+	}
+	return user + "@" + address
+}
+
 func networkingMode() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {

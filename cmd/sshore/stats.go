@@ -11,6 +11,7 @@ import (
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/termui"
+	"github.com/jay-waves/sshore/internal/wsl"
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/host"
 	"github.com/shirou/gopsutil/v4/load"
@@ -97,7 +98,7 @@ func runStats(a cliArguments) (int, error) {
 	if target := a.operand(0); target != "" {
 		hostLabel = target
 		if registeredWSL(target) {
-			sshAddress = wslDisplayAddress(ctx, target)
+			sshAddress = wsl.TargetAddress(ctx, target)
 		} else {
 			destination, err := sshio.ResolveDestination(ctx, sshio.Options{Host: target, Args: a.ssh})
 			if err != nil {

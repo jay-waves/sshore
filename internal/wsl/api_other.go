@@ -49,3 +49,4 @@ func UNCPath(context.Context, string, string) (string, error) {
 func IPv4Address(context.Context, string) (string, error) {
 	return "", errors.New("WSL is only available on Windows")
 }
+func TargetAddress(_ context.Context, distro string) string { return distro }

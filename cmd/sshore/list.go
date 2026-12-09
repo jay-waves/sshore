@@ -90,7 +90,7 @@ func writeDestinations(out io.Writer, width int, color bool) error {
 			options.Args, options.Directory = connection.SSH, connection.Directory
 		}
 		if strings.Contains(row.source, "WSL") {
-			row.target = wslDisplayAddress(context.Background(), row.name)
+			row.target = wsl.TargetAddress(context.Background(), row.name)
 		} else if target, err := sshio.ResolveDestination(context.Background(), options); err == nil && target.Host != "" {
 			row.target = target.User + "@" + sshio.FormatEndpoint(target.Host, target.Port)
 		}
