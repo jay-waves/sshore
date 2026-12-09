@@ -1818,7 +1818,9 @@ exit 23`
 		}
 		decline := exec.CommandContext(ctx, binary, "kill", "--all", "--reset")
 		decline.Stdin = strings.NewReader("n\n")
-		if out, err := decline.CombinedOutput(); err == nil || !strings.Contains(string(out), "[y/N]") {
+		if out, err := decline.CombinedOutput(); err == nil ||
+			!strings.Contains(string(out), "0 active ssho tasks and clear state and caches for") ||
+			!strings.Contains(string(out), "[y/N]") {
 			t.Fatalf("declined reset: %v\n%s", err, out)
 		}
 		if _, err := os.Stat(history); err != nil {

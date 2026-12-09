@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -367,6 +368,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 		reset := command(append([]string{"kill", host, "--all", "--reset", "--ssh"}, sshOptions...)...)
 		reset.Stdin = strings.NewReader("y\n")
 		if out := windowsRun(t, reset); strings.Contains(string(out), name) ||
+			!regexp.MustCompile(`[1-9][0-9]* active ssho tasks and clear state and caches for `).Match(out) ||
 			!strings.Contains(string(out), host) || !strings.Contains(string(out), "0.0.0") {
 			t.Fatalf("reset did not display the host and release:\n%s", out)
 		}
