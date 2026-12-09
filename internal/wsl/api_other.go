@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 )
 
 type Configuration struct {
@@ -24,6 +25,21 @@ func IsRegistered(string) (bool, error) { return false, errors.New("WSL is only 
 func LaunchInteractive(string, string, bool) (uint32, error) {
 	return 0, errors.New("WSL is only available on Windows")
 }
+
+type Command struct {
+	Stdin  *os.File
+	Stdout *os.File
+	Stderr *os.File
+}
+
+func Start(string, string) (*Command, error) {
+	return nil, errors.New("WSL is only available on Windows")
+}
+func (c *Command) Kill() error { return errors.New("WSL is only available on Windows") }
+func (c *Command) Wait() (uint32, error) {
+	return 0, errors.New("WSL is only available on Windows")
+}
+func (c *Command) Close() error { return errors.New("WSL is only available on Windows") }
 func Run(context.Context, string, string, io.Reader, io.Writer, io.Writer) (uint32, error) {
 	return 0, errors.New("WSL is only available on Windows")
 }

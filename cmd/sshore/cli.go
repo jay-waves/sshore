@@ -126,7 +126,9 @@ func runShell(parsed cliArguments) (int, error) {
 	if runtime.GOOS == "windows" && (parsed.command == "sh" || parsed.command == "shell") && parsed.task.scope == taskSSH {
 		registered, _ := wsl.IsRegistered(parsed.task.host)
 		if registered {
-			parsed.task.scope = taskLocal
+			if len(parsed.ssh) != 0 {
+				return 2, usage("WSL distributions do not accept SSH options")
+			}
 			parsed.wslDistribution = parsed.task.host
 		}
 	}

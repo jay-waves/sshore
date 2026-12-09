@@ -225,7 +225,21 @@ func openClientTransportContext(ctx context.Context, o *options, transports clie
 		}
 		return openLocalTask(ctx, o, transports)
 	}
-	return openRemoteShellTransport(ctx, o, transports, nil, nil)
+	if o.wslDistribution != "" || registeredWSL(o.host) {
+		if o.wslDistribution == "" {
+			o.wslDistribution = o.host
+		}
+		stream, err = openWSLShellTransport(ctx, o, transports)
+		if err == nil || !canPlainRemoteShell(*o) || !plainShellCause(err) {
+			return stream, err
+		}
+		return nil, errPlainRemoteShell
+	}
+	stream, err = openRemoteShellTransport(ctx, o, transports, nil, nil)
+	if err == nil || !canPlainRemoteShell(*o) || !plainShellCause(err) {
+		return stream, err
+	}
+	return nil, errPlainRemoteShell
 }
 
 func openHostedTransport(ctx context.Context, o options) (net.Conn, error) {

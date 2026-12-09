@@ -121,6 +121,81 @@ func Distributions() ([]string, error) {
 	return names, nil
 }
 
+// Command is one WslLaunch process. Stdout and Stdin stay open for the service protocol.
+type Command struct {
+	Stdin   *os.File
+	Stdout  *os.File
+	Stderr  *os.File
+	handle  windows.Handle
+	once    sync.Once
+	code    uint32
+	waitErr error
+}
+
+// Start runs command inside the distribution and returns its pipes.
+func Start(name, command string) (*Command, error) {
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		inR.Close()
+		inW.Close()
+		return nil, err
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		inR.Close()
+		inW.Close()
+		outR.Close()
+		outW.Close()
+		return nil, err
+	}
+	process, err := Launch(name, command, false, windows.Handle(inR.Fd()), windows.Handle(outW.Fd()), windows.Handle(errW.Fd()))
+	if err != nil {
+		inR.Close()
+		inW.Close()
+		outR.Close()
+		outW.Close()
+		errR.Close()
+		errW.Close()
+		return nil, err
+	}
+	_ = inR.Close()
+	_ = outW.Close()
+	_ = errW.Close()
+	return &Command{Stdin: inW, Stdout: outR, Stderr: errR, handle: process}, nil
+}
+
+func (c *Command) Kill() error {
+	if c.handle == 0 {
+		return nil
+	}
+	return windows.TerminateProcess(c.handle, 1)
+}
+
+func (c *Command) Wait() (uint32, error) {
+	c.once.Do(func() {
+		_, c.waitErr = windows.WaitForSingleObject(c.handle, windows.INFINITE)
+		if c.waitErr == nil {
+			c.waitErr = windows.GetExitCodeProcess(c.handle, &c.code)
+		}
+		_ = windows.CloseHandle(c.handle)
+		c.handle = 0
+	})
+	return c.code, c.waitErr
+}
+
+func (c *Command) Close() error {
+	_ = c.Kill()
+	_, err := c.Wait()
+	_ = c.Stdin.Close()
+	_ = c.Stdout.Close()
+	_ = c.Stderr.Close()
+	return err
+}
+
 // Launch starts command in a registered distribution using the provided Windows handles.
 // The returned process handle belongs to the caller.
 func Launch(name, command string, useCurrentDirectory bool, stdin, stdout, stderr windows.Handle) (windows.Handle, error) {

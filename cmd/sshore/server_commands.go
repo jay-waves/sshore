@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -27,6 +28,7 @@ const remoteServiceSSHCommand = "ssho service"
 const remoteServiceHelloV1 = byte(1)
 
 var errRemoteServiceProtocol = errors.New("remote service protocol does not match this client")
+var errRemoteServiceUnavailable = errors.New("remote ssho service unavailable")
 
 type remoteServiceHello struct {
 	Release string   `json:"release"`
@@ -44,6 +46,7 @@ type remoteServiceRequest struct {
 	Mode      string            `json:"mode,omitempty"`
 	Name      string            `json:"name,omitempty"`
 	Directory string            `json:"directory,omitempty"`
+	Dial      string            `json:"dial,omitempty"`
 	Instance  TaskID            `json:"instance,omitzero"`
 }
 
@@ -57,7 +60,7 @@ func remoteService(connection sshio.Options, req remoteServiceRequest) sshio.Opt
 	connection.OpenCommand = func(ctx context.Context, client *sshio.Client, diagnostic io.Writer) (*sshio.Process, error) {
 		process, err := startRemoteService(ctx, client, remoteServiceSSHCommand, req, diagnostic)
 		if err != nil {
-			if errors.Is(err, errRemoteServiceProtocol) {
+			if errors.Is(err, errRemoteServiceProtocol) || errors.Is(err, errRemoteServiceUnavailable) {
 				return nil, err
 			}
 			return nil, fmt.Errorf("cannot start remote ssho service; ensure ssho is installed and on PATH, or install/upgrade it with ssh/scp: %w", err)
@@ -70,7 +73,7 @@ func remoteService(connection sshio.Options, req remoteServiceRequest) sshio.Opt
 func startRemoteService(ctx context.Context, client *sshio.Client, command string, req remoteServiceRequest, diagnostic io.Writer) (_ *sshio.Process, result error) {
 	process, err := client.Start(command, diagnostic)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errRemoteServiceUnavailable, err)
 	}
 	startup, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -81,33 +84,71 @@ func startRemoteService(ctx context.Context, client *sshio.Client, command strin
 			_ = process.CloseAndWait()
 		}
 	}()
-	var ready [1]byte
-	if _, err = io.ReadFull(process, ready[:]); err != nil {
+	hello, err := exchangeRemoteService(process, req)
+	if err != nil {
 		if startup.Err() != nil {
-			return nil, fmt.Errorf("remote service startup: %w", startup.Err())
+			return nil, fmt.Errorf("%w: remote service startup: %w", errRemoteServiceUnavailable, startup.Err())
 		}
-		if exit := process.Wait(); exit != nil {
-			return nil, fmt.Errorf("remote service startup: %w", exit)
-		}
-		return nil, fmt.Errorf("remote service did not acknowledge startup: %w", err)
-	}
-	if ready[0] != remoteServiceHelloV1 {
-		return nil, errRemoteServiceProtocol
-	}
-	var hello remoteServiceHello
-	if err := readControlJSON(process, &hello); err != nil {
-		return nil, fmt.Errorf("read remote service greeting: %w", err)
-	}
-	if err := checkVersionCompatibility(req.Release, hello.Release, "remote service"); err != nil {
-		return nil, fmt.Errorf("%w: %v", errRemoteServiceProtocol, err)
-	}
-	if err := writeControlJSON(process, req); err != nil {
 		return nil, err
 	}
 	if req.onHost != nil {
-		req.onHost(hello.Host)
+		req.onHost(hello)
 	}
 	return process, nil
+}
+
+// exchangeRemoteService reads the greeting, checks the release, and writes one request.
+func exchangeRemoteService(stream io.ReadWriter, req remoteServiceRequest) (hostInfo, error) {
+	var ready [1]byte
+	if _, err := io.ReadFull(stream, ready[:]); err != nil {
+		return hostInfo{}, fmt.Errorf("%w: remote service did not acknowledge startup: %w", errRemoteServiceUnavailable, err)
+	}
+	if ready[0] != remoteServiceHelloV1 {
+		return hostInfo{}, errRemoteServiceProtocol
+	}
+	var hello remoteServiceHello
+	if err := readControlJSON(stream, &hello); err != nil {
+		return hostInfo{}, fmt.Errorf("%w: read remote service greeting: %w", errRemoteServiceUnavailable, err)
+	}
+	if err := checkVersionCompatibility(req.Release, hello.Release, "remote service"); err != nil {
+		return hostInfo{}, fmt.Errorf("%w: %v", errRemoteServiceProtocol, err)
+	}
+	req.onHost = nil
+	if err := writeControlJSON(stream, req); err != nil {
+		return hostInfo{}, err
+	}
+	return hello.Host, nil
+}
+
+// A guest dial is the stdio substitute for an SSH direct-tcpip channel.
+// It only reaches the daemon's loopback listener.
+func guestDialTarget(address string) error {
+	if !validDaemonDataAddress(address) {
+		return fmt.Errorf("refusing dial outside 127.0.0.1")
+	}
+	return nil
+}
+
+func serveGuestDial(address string) error {
+	if err := guestDialTarget(address); err != nil {
+		return err
+	}
+	conn, err := net.Dial("tcp", address)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(conn, os.Stdin)
+		if closer, ok := conn.(interface{ CloseWrite() error }); ok {
+			_ = closer.CloseWrite()
+		}
+		close(done)
+	}()
+	_, _ = io.Copy(os.Stdout, conn)
+	<-done
+	return nil
 }
 
 func remoteDaemonEndpoint(ctx context.Context, client *sshio.Client) (daemonRecord, error) {

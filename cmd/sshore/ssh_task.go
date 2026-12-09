@@ -50,39 +50,62 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 		cancel()
 		return nil, err
 	}
-	closeSSH := func() { cancel(); _ = pipes.CloseAndWait() }
+	if observed != nil {
+		*observed = pipes.Destination()
+	}
+	return attachGuestShell(ctx, o, transports, pipes, hostname, diagnostics, lifetime, cancel)
+}
+
+// guestShell is one authenticated exec plus later loopback dials.
+// SSH dials through the connection. WSL dials through another service process.
+type guestShell interface {
+	io.ReadWriter
+	DialTCP(context.Context, string) (net.Conn, error)
+	CloseAndWait() error
+	Destination() transportio.Destination
+}
+
+func attachGuestShell(ctx context.Context, o *options, transports clientTransports, pipes guestShell, hostname string, diagnostics *shellDiagnostics, lifetime context.Context, cancel context.CancelFunc) (net.Conn, error) {
+	mode := "new"
+	name := o.session
+	if o.command == "attach" {
+		mode = "attach"
+		if o.instance != 0 {
+			name = o.instance.String()
+		}
+	}
+	closeGuest := func() { cancel(); _ = pipes.CloseAndWait() }
 	ready, err := negotiateShellSetup(pipes, o.host, mode == "attach" && name == "")
 	if err != nil {
 		if errors.Is(err, io.EOF) {
-			err = remoteSetupExit(pipes)
+			if process, ok := pipes.(*transportio.Process); ok {
+				err = remoteSetupExit(process)
+			}
 		}
-		closeSSH()
+		closeGuest()
 		return nil, err
 	}
-	// SSH setup stderr shares the screen with the terminal and later approval prompts.
-	diagnostics.mu.Lock()
-	diagnostics.finished = true
-	diagnostics.mu.Unlock()
+	if diagnostics != nil {
+		diagnostics.mu.Lock()
+		diagnostics.finished = true
+		diagnostics.mu.Unlock()
+	}
 	setup, err := remoteShellSetup(ready)
 	if err != nil {
-		closeSSH()
+		closeGuest()
 		return nil, err
 	}
 	if mode == "attach" && o.instance != 0 && o.instance != setup.Target.Instance {
-		closeSSH()
+		closeGuest()
 		return nil, fmt.Errorf("shell instance changed; refresh with ssho pslist")
 	}
 	info := ready.AdvertisedHost()
 	info.Hostname = hostname
 	destination := pipes.Destination()
-	if observed != nil {
-		*observed = destination
+	info.User, info.Address, info.Port = destination.User, destination.ObservedAddress(""), destination.Port
+	if ready.Host != nil && ready.Host.SSHServer != "" {
+		info.Address = destination.ObservedAddress(ready.Host.SSHServer)
 	}
-	var serverIP string
-	if ready.Host != nil {
-		serverIP = ready.Host.SSHServer
-	}
-	info.User, info.Address, info.Port = destination.User, destination.ObservedAddress(serverIP), destination.Port
 	o.hostInfo = info
 	host := o.host
 	go func() {
@@ -101,15 +124,15 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 		}
 		return openDaemonData(ctx, channel, setup.Daemon, dataTask, uid)
 	}
-	closeTask := closeSSH
+	closeTask := closeGuest
 	if mode == "new" {
 		stop, done, err := claimShellOwner(lifetime, func() (net.Conn, error) { return open(ctx, setup.Target.Instance.String()) }, setup.Target.Instance.String())
 		if err != nil {
-			closeSSH()
+			closeGuest()
 			return nil, err
 		}
 		go func() { <-done; cancel() }()
-		closeTask = func() { stop(); closeSSH() }
+		closeTask = func() { stop(); closeGuest() }
 	}
 	return transports.openTaskStream(ctx, o, clientTransport{open: open, close: closeTask, abort: cancel})
 }

@@ -6,6 +6,16 @@ Install `ssho` on the client and every SSH host. Remote commands run the
 installed `ssho service` from the account's `PATH`; the client does not upload,
 cache, or upgrade remote binaries. The top-level remote service and shell
 handshakes reject incompatible releases before dispatching feature protocols.
+An interactive `shell` without `--name`, `--live-on`, `--no-login`, or
+`--no-profile` still opens a PTY when that service is missing or the release
+does not match. The plain session has no task, so detach, mount, and tunnel
+stay unavailable. `attach` and reconnect keep the release check.
+
+A registered WSL distribution uses the same service. `WslLaunch` runs
+`ssho service` inside the distro. Each later daemon connection is another
+launch that dials only `127.0.0.1` and splices the pipes. The bytes stay on
+this machine, so that path adds no encryption. `mount DISTRO` and
+`tunnel DISTRO` keep their UNC and NAT-address shortcuts.
 
 | Command | Transport | Startup exchange |
 | --- | --- | --- |

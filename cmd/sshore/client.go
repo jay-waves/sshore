@@ -251,6 +251,9 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		}()
 	}
 	control, err := openClientTransportContext(ctx, &o, transports)
+	if errors.Is(err, errPlainRemoteShell) {
+		return runPlainRemoteShell(ctx, o)
+	}
 	if err != nil {
 		return 1, fmt.Errorf("open shell connection: %w", err)
 	}

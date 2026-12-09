@@ -65,6 +65,8 @@ func runRemoteService(args []string) error {
 		return writeControlJSON(os.Stdout, rows)
 	case "tun-agent":
 		return serveTunAgent(agentStdio(), req.Peer)
+	case "tcp-dial":
+		return serveGuestDial(req.Dial)
 	}
 	return usage("unknown remote service operation")
 }

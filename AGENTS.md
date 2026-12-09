@@ -32,10 +32,7 @@
   connection to the authorized shell. Each hop checks its route grant. The
   [destination](cmd/sshore/resource_route_host.go) validates the operation, consumes approval,
   and selects the resource handler once.
-- Daemons own registered work; workers execute it. Keep OS-specific dependencies in their
-  implementations and expose the capabilities that callers use through narrow interfaces.
-  Keep shared routing and policy in shared code. Keep release, identity, ownership, and
-  consent checks at the boundary where each is enforced.
+- Daemons own registered work; workers execute it. 
 
 | Command | Responsibility |
 | --- | --- |

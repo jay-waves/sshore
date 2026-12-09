@@ -1,0 +1,138 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/jay-waves/sshore/internal/shell"
+	sshio "github.com/jay-waves/sshore/internal/ssh"
+	"github.com/jay-waves/sshore/internal/term"
+	"github.com/jay-waves/sshore/internal/wsl"
+	cryptossh "golang.org/x/crypto/ssh"
+	xterm "golang.org/x/term"
+)
+
+// errPlainRemoteShell asks the client to open an ordinary SSH PTY.
+// The managed service was missing or rejected the release.
+var errPlainRemoteShell = errors.New("plain remote shell")
+
+func canPlainRemoteShell(o options) bool {
+	if o.local || o.reconnecting || o.pin || o.noLogin || o.noProfile || o.session != "" {
+		return false
+	}
+	return o.command == "sh" || o.command == "shell"
+}
+
+func plainShellCause(err error) bool {
+	return errors.Is(err, errRemoteServiceProtocol) || errors.Is(err, errRemoteServiceUnavailable)
+}
+
+func runPlainRemoteShell(ctx context.Context, o options) (int, error) {
+	fmt.Fprintln(os.Stderr, "Remote ssho is unavailable or incompatible. Starting a plain shell; detach, mount, and tunnel stay disabled.")
+	if o.wslDistribution != "" {
+		code, err := wsl.LaunchInteractive(o.wslDistribution, plainRemoteCommand(o.argv), true)
+		if err != nil {
+			return 1, err
+		}
+		return int(code), nil
+	}
+	connection := withSSHDiagnostics(sshConnectionOptions(o), os.Stderr, nil)
+	client, err := sshio.Dial(ctx, connection)
+	if err != nil {
+		return 1, err
+	}
+	defer client.Close()
+	session, err := client.NewSession()
+	if err != nil {
+		return 1, err
+	}
+	defer session.Close()
+	cols, rows, err := xterm.GetSize(int(os.Stdout.Fd()))
+	if err != nil {
+		cols, rows, err = xterm.GetSize(int(os.Stdin.Fd()))
+		if err != nil {
+			cols, rows = 80, 24
+		}
+	}
+	termName := shell.EnvValue(os.Environ(), "TERM")
+	if termName == "" || termName == "dumb" {
+		termName = "xterm-256color"
+	}
+	modes := cryptossh.TerminalModes{cryptossh.ECHO: 1, cryptossh.TTY_OP_ISPEED: 14400, cryptossh.TTY_OP_OSPEED: 14400}
+	if err := session.RequestPty(termName, rows, cols, modes); err != nil {
+		return 1, fmt.Errorf("request remote PTY: %w", err)
+	}
+	interactive := xterm.IsTerminal(int(os.Stdin.Fd())) && xterm.IsTerminal(int(os.Stdout.Fd()))
+	if interactive && !o.redirectedPTY {
+		restore, err := term.RawConsole()
+		if err != nil {
+			return 1, err
+		}
+		defer func() { restore(); _ = term.FlushInput() }()
+		restoreTitle := term.SetTitle("ssho: " + shellDisplayEndpoint(o))
+		defer restoreTitle()
+	}
+	session.Stdout = os.Stdout
+	session.Stderr = os.Stderr
+	session.Stdin = os.Stdin
+	go watchPlainShellSize(ctx, session, cols, rows)
+	command := plainRemoteCommand(o.argv)
+	if command == "" {
+		err = session.Shell()
+	} else {
+		err = session.Start(command)
+	}
+	if err != nil {
+		return 1, err
+	}
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- session.Wait() }()
+	select {
+	case <-ctx.Done():
+		_ = session.Close()
+		<-waitDone
+		return 130, ctx.Err()
+	case err = <-waitDone:
+	}
+	var exit *cryptossh.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitStatus(), nil
+	}
+	if err != nil {
+		return 1, err
+	}
+	return 0, nil
+}
+
+func plainRemoteCommand(argv []string) string {
+	if len(argv) == 0 {
+		return ""
+	}
+	words := make([]string, len(argv))
+	for i, arg := range argv {
+		words[i] = shell.QuotePOSIX(arg)
+	}
+	return "sh -lc " + shell.QuotePOSIX(strings.Join(words, " "))
+}
+
+func watchPlainShellSize(ctx context.Context, session *cryptossh.Session, cols, rows int) {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			nextCols, nextRows, err := xterm.GetSize(int(os.Stdout.Fd()))
+			if err != nil || nextCols == cols && nextRows == rows || nextCols <= 0 || nextRows <= 0 {
+				continue
+			}
+			cols, rows = nextCols, nextRows
+			_ = session.WindowChange(rows, cols)
+		}
+	}
+}
