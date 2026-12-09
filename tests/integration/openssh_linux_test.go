@@ -1243,7 +1243,8 @@ exit 23`
 			cancelShutdown := exec.CommandContext(ctx, binary, "kill", "--all", host, "--ssh", "-v", "-F", config)
 			cancelShutdown.Stdin = strings.NewReader("n\n")
 			out, err := cancelShutdown.CombinedOutput()
-			if err == nil || !strings.Contains(string(out), "cancelled; no tasks ended") || !strings.Contains(string(out), "resume") {
+			if err == nil || !strings.Contains(string(out), "End 1 active ssho tasks on "+host) ||
+				!strings.Contains(string(out), "cancelled; no tasks ended") {
 				t.Fatalf("declined shutdown: %s (%v)", out, err)
 			}
 			// Each CLI invocation owns one SSH connection for the entire operation.
@@ -1706,8 +1707,7 @@ exit 23`
 		first := detachLocalShell(t, ctx, name)
 		var replacement string
 		out, err := runTerminal(t, ctx, exec.CommandContext(ctx, binary, "kill", "--all"), func(send func(string), wait terminalWait) {
-			wait(name)
-			wait("[y/N]", true)
+			wait("End 1 active ssho tasks on local and stop the daemon? [y/N]", true)
 			local(t, ctx, "kill", first)
 			replacement = detachLocalShell(t, ctx, name)
 			send("y\n")

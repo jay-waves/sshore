@@ -5,7 +5,7 @@ package tests_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/gob"
 	"net"
 	"os"
 	"os/exec"
@@ -31,8 +31,17 @@ func TestMountWorkerShutdown(t *testing.T) {
 			defer peer.Close()
 			deadline, _ := ctx.Deadline()
 			peer.SetDeadline(deadline)
-			options := map[string]any{"Host": "127.0.0.1", "Name": "test-worker", "SSH": []string{"-F", "none", "-p", strconv.Itoa(peer.Addr().(*net.TCPAddr).Port)}}
-			options["Mountpoint"], options["Remote"] = t.TempDir(), "/"
+			var config struct {
+				UID   uint32
+				Mount struct {
+					Host, Name, Mountpoint, Remote string
+					SSH                            []string
+				}
+			}
+			config.UID = 0xab123456
+			config.Mount.Host, config.Mount.Name = "127.0.0.1", "test-worker"
+			config.Mount.Mountpoint, config.Mount.Remote = t.TempDir(), "/"
+			config.Mount.SSH = []string{"-F", "none", "-p", strconv.Itoa(peer.Addr().(*net.TCPAddr).Port)}
 			cmd := exec.CommandContext(ctx, binary, "daemon", "mount")
 			input, err := cmd.StdinPipe()
 			if err != nil {
@@ -50,14 +59,15 @@ func TestMountWorkerShutdown(t *testing.T) {
 					_ = cmd.Wait()
 				}
 			})
-			if err := json.NewEncoder(input).Encode(map[string]any{"UID": uint32(0xab123456), "Mount": options}); err != nil {
+			if err := gob.NewEncoder(input).Encode(config); err != nil {
 				t.Fatal(err)
 			}
 			// Accept without sending an SSH banner. The worker owns a connection
 			// but cannot finish startup until cancellation interrupts the handshake.
 			conn, err := peer.Accept()
 			if err != nil {
-				t.Fatal(err)
+				_ = cmd.Wait()
+				t.Fatalf("worker did not connect to SSH: %v\n%s", err, &diagnostic)
 			}
 			defer conn.Close()
 			if stop == "SIGTERM" {
@@ -70,11 +80,11 @@ func TestMountWorkerShutdown(t *testing.T) {
 			}
 			_ = cmd.Wait()
 			var reply struct {
-				Error string `json:"error"`
+				Error string
 			}
-			err = json.Unmarshal(output.Bytes(), &reply)
+			err = gob.NewDecoder(&output).Decode(&reply)
 			if cmd.ProcessState.ExitCode() != 1 || err != nil || reply.Error == "" {
-				t.Fatalf("expected a reported startup failure, got %v and %q (%v)\n%s", cmd.ProcessState, &output, err, &diagnostic)
+				t.Fatalf("expected a reported startup failure, got %v and %+v (%v)\n%s", cmd.ProcessState, reply, err, &diagnostic)
 			}
 		})
 	}
