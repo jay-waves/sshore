@@ -175,7 +175,7 @@ func handoffShell(o options) (bool, error) {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(2 * time.Minute))
 	req := &shellSwitchRequest{Directory: cwd, Environment: os.Environ(), Command: o.command, Instance: cmp.Or(o.instance, o.selectedID),
-		Name: o.session, StartupDirectory: o.startupDirectory, Argv: o.argv,
+		Name: o.session, StartupDirectory: o.startupDirectory, WSLDistribution: o.wslDistribution, Argv: o.argv,
 		Pin: o.pin, NoLogin: o.noLogin, NoProfile: o.noProfile, NoEscape: o.noEscape}
 	reply, err := exchangeRouteRequest(c, message{Type: "shell_route_request", Switch: req})
 	if err != nil {
@@ -241,5 +241,5 @@ func (s *shellTask) createRouteShell(req shellSwitchRequest) (*shellTask, error)
 		}
 	}
 	env := daemonChildEnvironment(req.Environment, home)
-	return s.registry.newShell(req.Name, directory, env, s, false)
+	return s.registry.newShellWithWSL(req.Name, directory, env, s, false, req.WSLDistribution)
 }
