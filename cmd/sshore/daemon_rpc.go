@@ -126,7 +126,7 @@ func callDaemon[Request, Reply any](ctx context.Context, endpoint daemonEndpoint
 		return fmt.Errorf("invalid daemon control endpoint")
 	}
 	client, err := newDaemonRPCClient(func() (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "tcp4", endpoint.ControlAddress)
+		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp4", endpoint.ControlAddress)
 	})
 	if err != nil {
 		return err

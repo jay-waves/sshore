@@ -2,13 +2,11 @@ package main
 
 import (
 	"context"
-	"crypto/subtle"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -19,6 +17,7 @@ import (
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/term"
 	"github.com/jay-waves/sshore/internal/termui"
+	"github.com/lesismal/arpc"
 	xterm "golang.org/x/term"
 )
 
@@ -214,53 +213,14 @@ func readSSHSecret(parent context.Context, prompt string) ([]byte, error) {
 
 // Bound loopback connection setup and idle retention. Prompt input stays
 // cancellable without imposing a fixed deadline on the user's decision.
-var sshAuthHTTPClient = &http.Client{
-	Transport: &http.Transport{
-		DialContext:  (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-		MaxIdleConns: 16, MaxIdleConnsPerHost: 2, IdleConnTimeout: 5 * time.Second,
-	},
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
-
-func postSSHAuth(ctx context.Context, address, token, route string, body io.Reader) (*http.Response, error) {
-	host, _, err := net.SplitHostPort(address)
-	if err != nil || host != "127.0.0.1" {
-		return nil, fmt.Errorf("invalid SSH authentication broker address")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+address+route, body)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	return sshAuthHTTPClient.Do(req)
-}
-
-func listenSSHAuth(ctx context.Context, token string, handler http.HandlerFunc) (net.Listener, *http.Server, error) {
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		return nil, nil, err
-	}
-	expected := []byte("Bearer " + token)
-	server := &http.Server{
-		ReadHeaderTimeout: 5 * time.Second,
-		IdleTimeout:       5 * time.Second,
-		MaxHeaderBytes:    8192,
-		BaseContext:       func(net.Listener) context.Context { return ctx },
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), expected) != 1 {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
-			handler(w, r)
-		}),
-	}
-	go server.Serve(listener)
-	return listener, server, nil
-}
-
 type sshAuthEndpoint struct {
 	Address string
 	Token   string
+}
+
+func callSSHAuth[Reply any](ctx context.Context, auth *sshAuthEndpoint, method, prompt string, reply *Reply) error {
+	endpoint := daemonEndpoint{ControlAddress: auth.Address, Token: auth.Token}
+	return callDaemon(ctx, endpoint, method, prompt, reply)
 }
 
 func (auth *sshAuthEndpoint) report(ctx context.Context, route, detail string) bool {
@@ -269,133 +229,135 @@ func (auth *sshAuthEndpoint) report(ctx context.Context, route, detail string) b
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	response, err := postSSHAuth(ctx, auth.Address, auth.Token, route, strings.NewReader(detail))
-	if err != nil {
-		return false
-	}
-	response.Body.Close()
-	return response.StatusCode == http.StatusNoContent
+	var ack struct{}
+	return callSSHAuth(ctx, auth, route, detail, &ack) == nil
 }
 
 func (auth *sshAuthEndpoint) callbacks() (confirm func(context.Context, string) (bool, error), secret func(context.Context, string) ([]byte, error)) {
 	if auth == nil {
 		return nil, nil
 	}
-	request := func(ctx context.Context, route, prompt, description string, limit int64) ([]byte, error) {
-		response, err := postSSHAuth(ctx, auth.Address, auth.Token, route, strings.NewReader(prompt))
-		if err != nil {
-			return nil, err
-		}
-		defer response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("%s unavailable", description)
-		}
-		data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-		if err != nil || int64(len(data)) > limit {
-			clear(data)
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			return nil, fmt.Errorf("invalid %s response", description)
-		}
-		return data, nil
-	}
 	confirm = func(ctx context.Context, prompt string) (bool, error) {
-		data, err := request(ctx, "/ask", prompt, "SSH host confirmation", 3)
-		if err != nil {
-			return false, err
-		}
-		switch string(data) {
-		case "yes":
-			return true, nil
-		case "no":
-			return false, nil
-		default:
-			return false, fmt.Errorf("invalid SSH host confirmation response")
-		}
+		var answer bool
+		err := callSSHAuth(ctx, auth, "/ask", prompt, &answer)
+		return answer, err
 	}
 	secret = func(ctx context.Context, prompt string) ([]byte, error) {
-		return request(ctx, "/unlock", prompt, "SSH authentication", maxSSHResponse)
+		var answer []byte
+		if err := callSSHAuth(ctx, auth, "/unlock", prompt, &answer); err != nil {
+			clear(answer)
+			return nil, err
+		}
+		if len(answer) > maxSSHResponse {
+			clear(answer)
+			return nil, fmt.Errorf("invalid SSH authentication response")
+		}
+		return answer, nil
 	}
 	return confirm, secret
 }
 
 func startSSHAuthBroker() (*sshAuthEndpoint, func(), error) {
-
-	ctx, cancel := context.WithCancel(context.Background())
-	token := resourceToken()
-	prompts := make(chan struct{}, 1)
-	listener, broker, err := listenSSHAuth(ctx, token, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.NotFound(w, r)
-			return
-		}
-		switch r.URL.Path {
-		case "/warn", "/diagnostic":
-			detail, err := io.ReadAll(io.LimitReader(r.Body, maxSSHPrompt+1))
-			if err != nil || len(detail) > maxSSHPrompt {
-				http.Error(w, "invalid SSH diagnostic", http.StatusBadRequest)
-				return
-			}
-			if r.URL.Path == "/warn" {
-				logSSHWarning(os.Stderr, string(detail))
-			} else {
-				logSSHDiagnostic(os.Stderr, string(detail))
-			}
-			w.WriteHeader(http.StatusNoContent)
-			return
-		case "/ask", "/unlock":
-		default:
-			http.NotFound(w, r)
-			return
-		}
-		select {
-		case prompts <- struct{}{}:
-			defer func() { <-prompts }()
-		case <-r.Context().Done():
-			return
-		}
-		if r.Context().Err() == nil {
-			serveSSHConfirmation(w, r)
-		}
-	})
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
-		cancel()
 		return nil, nil, err
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	token := resourceToken()
+	record := daemonRecord{daemonEndpoint: daemonEndpoint{Token: token, Version: version}}
+	prompts := make(chan struct{}, 1)
+	broker := arpc.NewServer()
+	broker.MaxLoad = 64
+	// JSON escaping can expand each prompt byte to six bytes.
+	broker.Handler.SetMaxBodyLen(6*maxSSHPrompt + 1024)
+	type connectionKey struct{}
+	type lifetime struct {
+		ctx    context.Context
+		cancel context.CancelFunc
+	}
+	// The server starts reading before invoking its connected callback.
+	var connections sync.Mutex
+	promptContext := func(client *arpc.Client) context.Context {
+		connections.Lock()
+		defer connections.Unlock()
+		if value, ok := client.Get(connectionKey{}); ok {
+			return value.(lifetime).ctx
+		}
+		connCtx, stop := context.WithCancel(ctx)
+		client.Set(connectionKey{}, lifetime{connCtx, stop})
+		return connCtx
+	}
+	broker.Handler.HandleDisconnected(func(client *arpc.Client) {
+		connections.Lock()
+		defer connections.Unlock()
+		if value, ok := client.Get(connectionKey{}); ok {
+			value.(lifetime).cancel()
+			return
+		}
+		connCtx, stop := context.WithCancel(ctx)
+		stop()
+		client.Set(connectionKey{}, lifetime{connCtx, stop})
+	})
+
+	for _, method := range []string{"/warn", "/diagnostic", "/ask", "/unlock"} {
+		// Keep the reader free to detect disconnects while a prompt is active.
+		broker.Handler.Handle(method, func(call *arpc.Context) {
+			var request daemonRPCRequest[string]
+			if err := call.Bind(&request); err != nil || len(request.Body) > maxSSHPrompt {
+				_ = call.Error("invalid SSH broker request")
+				return
+			}
+			if !authorizeDaemonRPC(call, request.Token, request.Version, record) {
+				return
+			}
+			switch method {
+			case "/warn":
+				logSSHWarning(os.Stderr, request.Body)
+			case "/diagnostic":
+				logSSHDiagnostic(os.Stderr, request.Body)
+			default:
+				promptCtx := promptContext(call.Client)
+				select {
+				case prompts <- struct{}{}:
+					defer func() { <-prompts }()
+				case <-promptCtx.Done():
+					return
+				}
+				if promptCtx.Err() != nil {
+					return
+				}
+				if method == "/ask" {
+					answer, err := confirmSSHHost(promptCtx, request.Body)
+					if err != nil {
+						_ = call.Error("terminal input failed")
+						return
+					}
+					_ = call.Write(answer)
+					return
+				}
+				answer, err := promptSSHSecret(promptCtx, request.Body)
+				defer clear(answer)
+				if err != nil {
+					_ = call.Error("terminal input failed")
+					return
+				}
+				_ = call.Write(answer)
+				return
+			}
+			_ = call.Write(struct{}{})
+		}, method == "/ask" || method == "/unlock")
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = broker.Serve(listener)
+		cancel()
+	}()
 	return &sshAuthEndpoint{Address: listener.Addr().String(), Token: token}, sync.OnceFunc(func() {
 		cancel()
-		_ = broker.Close()
+		_ = listener.Close()
+		<-done
 		// Join the active prompt so shutdown includes terminal restoration.
-		// Retain the slot after cancellation so no later handler can read input.
 		prompts <- struct{}{}
 	}), nil
-}
-
-func serveSSHConfirmation(w http.ResponseWriter, r *http.Request) {
-	prompt, err := io.ReadAll(io.LimitReader(r.Body, maxSSHPrompt+1))
-	if err != nil || len(prompt) > maxSSHPrompt {
-		http.Error(w, "invalid prompt", 400)
-		return
-	}
-	var answer []byte
-	if r.URL.Path == "/unlock" {
-		answer, err = promptSSHSecret(r.Context(), string(prompt))
-	} else {
-		var ok bool
-		ok, err = confirmSSHHost(r.Context(), string(prompt))
-		if ok {
-			answer = []byte("yes")
-		} else {
-			answer = []byte("no")
-		}
-	}
-	defer clear(answer)
-	if err != nil {
-		http.Error(w, "terminal input failed", 409)
-		return
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "application/octet-stream")
-	_, _ = w.Write(answer)
 }
