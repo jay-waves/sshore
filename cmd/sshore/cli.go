@@ -63,7 +63,7 @@ func run(args []string) (int, error) {
 	if !ok {
 		return 2, usage("unknown command: %s", command)
 	}
-	if len(args) == 1 && args[0] == "--tldr" && spec.help != "" {
+	if len(args) == 1 && args[0] == "--tldr" && spec.hasHelp {
 		return 0, showTLDR(command, os.Stdout)
 	}
 	parsed, err := spec.parse(args, command)

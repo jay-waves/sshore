@@ -52,7 +52,8 @@ type cliSpec struct {
 	selector            cliSelectorKind
 	group               cliGroup
 	summary             string
-	help, examples      string
+	hasHelp             bool
+	examples            string
 	run                 func(cliArguments) (int, error)
 }
 
@@ -162,7 +163,7 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 			hasSSH, sshArgs, args = true, args[end+1:], args[:end]
 		}
 	}
-	if spec.help != "" {
+	if spec.hasHelp {
 		for _, arg := range args {
 			if arg == "--help" || arg == "-h" {
 				return a, errHelp
@@ -513,55 +514,11 @@ var cliGroupNames = [...]string{
 }
 
 const helpFooter = `  ssho COMMAND --help   Usage and options
-  ssho COMMAND --tldr   Examples
-  ssho --tldr           Quick start
+  ssho COMMAND --tldr   Quick start with examples
   ssho --version        Release version
 
 In a shell, Ctrl+B s opens the command console and Ctrl+B d detaches.
 `
-
-const sshOptions = `
-SSH options
-  -p PORT    SSH port (1–65535)
-  -J HOST    Jump host
-  -i FILE    Identity file (repeatable)
-  -F FILE    SSH config file (-F none uses built-in defaults)
-  -v         SSH diagnostics on stderr
-
-Put extra SSH options after --ssh, for example --ssh -o ConnectTimeout=5.
-This also accepts -l, -c, -m, -4, -6, -vv and -vvv.
-Specify the port, jump host and config file only once across both option blocks.
-Use a terminal for host key prompts and interactive authentication.
-SSH forwarding rules are ignored.
-The SSH client rejects ProxyCommand, SSH compression, IdentityAgent,
-PKCS11Provider, and agent or X11 forwarding.
-`
-
-const connectionOptions = `  --no-escape    Disable Ctrl+B shortcuts
-`
-
-const startupLocationHelp = `Use HOST for an SSH host, or omit DESTINATION or use : for this machine.
-Set the startup directory with HOST:PATH or :PATH. PATH must be absolute or
-start with ./ or ../. Quote paths with spaces.
-Use a local directory under a running SSHore mount followed by a colon, such
-as ~/pi/src:, to use the mount's saved SSH route and remote directory.
-Inside a mount, .: selects the current directory on its SSH host.
-Use ./NAME: for a mounted directory named NAME in the current directory.
-`
-
-const shellStartupOptions = `
-Terminal options
-  --name NAME    Name the session
-  --live-on      Keep it running after disconnect or parent exit
-                 Reconnect automatically from an interactive SSH terminal
-  --no-login     Start a non-login shell (Linux and macOS)
-  --no-profile   Skip optional startup files (implies --no-login on Linux and macOS)
-` + connectionOptions
-
-const shellConnectionHelp = `
-Managed SSH sessions require ssho on the SSH host. Incompatible versions are
-rejected during startup; install or upgrade the remote binary with ssh/scp.
-` + sshOptions
 
 const connectionFlags = "--no-escape"
 const terminalStartupFlags = connectionFlags + " --name --live-on --no-login --no-profile"
@@ -586,13 +543,8 @@ Run ssho COMMAND --tldr for more examples.
 		},
 		"keygen": {
 			run: runKeygen, group: groupSSH, summary: "Generate an Ed25519 SSH key pair",
-			max: 1,
-			help: `Usage: ssho keygen [PATH]
-
-Create an OpenSSH Ed25519 key pair at PATH and PATH.pub.
-The default private key is ~/.ssh/id_ed25519. Existing files are kept.
-Press Enter at the passphrase prompt to leave the key unencrypted.
-`,
+			max:     1,
+			hasHelp: true,
 			examples: `Create an SSH key at the default path
   ssho keygen
 
@@ -603,67 +555,39 @@ Create a key at a separate path
 		"copy-id": {
 			run: runCopyID, selector: cliHostSelector, group: groupSSH, summary: "Install an SSH public key on a host",
 			ssh: true, min: 1, max: 1, flags: []string{"--windows-admins"},
-			help: `Usage: ssho copy-id HOST [--windows-admins] [SSH options]
-
-Install a public key from the host's IdentityFile settings into the remote
-account's ~/.ssh/authorized_keys. If several keys are available, choose one.
-On Windows, --windows-admins writes to the shared administrators_authorized_keys
-file. The default sshd configuration uses it for administrator accounts.
-` + sshOptions,
-			examples: "Install a configured public key on an SSH host\n  ssho copy-id work\n",
+			hasHelp:  true,
+			examples: "Install a key selected from SSH IdentityFile settings\n  ssho copy-id work\n\nUse the shared authorized_keys file for Windows administrators\n  ssho copy-id work --windows-admins\n",
 		},
 		"ping": {
 			run: runPing, selector: cliHostSelector, group: groupSSH, summary: "Measure SSH connection time and latency",
 			ssh: true, min: 1, max: 1, flags: []string{"--count"},
-			help: `Usage: ssho ping HOST [--count N] [SSH options]
-
-Report SSH connection time and the min, average and max round-trip time of
-keepalive probes. Probes run in groups of up to 10, one second apart.
---count N sets the total number of probes (1–1000, default 30).
-` + sshOptions,
+			hasHelp:  true,
 			examples: "Measure latency to an SSH host\n  ssho ping work --count 20\n",
 		},
 		"shell": {
 			run: runShell, selector: cliStartupSelector, group: groupShell, summary: "Open a managed shell", aliases: []string{"sh"},
 			ssh: true, acceptsCommand: true, max: 1, flags: strings.Fields(terminalStartupFlags + " -t -tt -T --breakaway"),
-			help: `Usage: ssho shell [DESTINATION] [options] [SSH options]
-       ssho shell [DESTINATION] [options] [SSH options] -- COMMAND [ARG...]
+			hasHelp: true,
+			examples: `Open a remote shell from ~/.ssh/config
+  ssho shell work
 
-Open a managed shell, or run COMMAND through the destination's shell. Use the
-shell's exec command when you want the command to replace that shell process.
-An interactive shell ends when its connection or parent ends unless you detach
-it or start it with --live-on.
-On Windows, a registered WSL distribution name opens that local distribution.
-Windows WSL UNC directories can also be passed directly as DESTINATION.
-
-Command terminal options
-  -t     Request a PTY when stdin is a terminal
-  -tt    Force a PTY, including with redirected input
-  -T     Run without a PTY (default for COMMAND)
-  --breakaway  Run a local command outside the current task
-
-` + startupLocationHelp + shellStartupOptions + shellConnectionHelp,
-			examples: `Open a local shell
-  ssho shell
-
-Name a remote shell and keep it running across disconnects
+Keep a named shell running after disconnect
   ssho shell work --name build --live-on
 
-Run a command through the remote shell
-  ssho shell work -- 'exec make -j4'
+Open WSL directly from Windows
+  ssho shell Ubuntu22
+
+Run a command in WSL; Windows C: is at /mnt/c
+  ssho shell Ubuntu22 -- 'ls /mnt/c/Users'
+
+Skip optional startup files with --no-profile; keep the session with --live-on
+  ssho shell work --no-profile --live-on
 `,
 		},
 		"attach": {
 			run: runTargetCommand, selector: cliAttachSelector, group: groupShell, summary: "Resume a detached session", aliases: []string{"a"},
 			ssh: true, max: 1, flags: strings.Fields(connectionFlags),
-			help: `Usage: ssho attach [ID|NAME|HOST] [--no-escape] [SSH options]
-
-Resume the latest eligible local session with no operand. A name matches a
-known session first, then an SSH host's latest detached session. Use an ID
-when a name is ambiguous.
-
-Terminal options
-` + connectionOptions + shellConnectionHelp,
+			hasHelp: true,
 			examples: `Resume the latest eligible local session
   ssho attach
 
@@ -673,121 +597,80 @@ Resume a detached session by ID
 		},
 		"detach": {
 			run: runDetach, group: groupShell, summary: "Pin and leave the current shell", aliases: []string{"d"},
-			max: 1,
-			help: `Usage: ssho detach [DURATION]
-
-Leave the current shell running and return to its parent or the command prompt.
-Omit DURATION to keep it indefinitely, or set a limit such as 2h.
-Ctrl+B d detaches with no limit. Use ssho attach to resume.
-`,
+			max:      1,
+			hasHelp:  true,
 			examples: "Detach and keep the shell for two hours\n  ssho detach 2h\n",
 		},
 		"pslist": {
 			run: runPSList, group: groupTask, summary: "Show task details", aliases: []string{"ps"},
-			help: `Usage: ssho pslist
-
-List shell, mount and tunnel IDs. PARENT is the parent shell's ID.
-A * after an ID marks the current shell.
-
-` + inventoryStateHelp,
+			hasHelp:  true,
 			examples: "Find a task ID for attach or kill\n  ssho pslist\n",
 		},
 		"list": {
 			run: runList, group: groupSSH, summary: "List known destinations", aliases: []string{"ls"},
-			help: `Usage: ssho list
-
-List WSL distributions, SSH config host aliases and hosts from SSHore connection history.
-`,
+			hasHelp:  true,
 			examples: "List destinations available to ssho\n  ssho ls\n",
 		},
 		"pstree": {
 			run: runPstree, group: groupTask, summary: "Show shell relationships",
-			help: `Usage: ssho pstree
-
-Group shells by host and show children beneath their parents on that host.
-On the SSH host, show the current remote shell under its client and server hosts.
-A * after an ID marks the current shell.
-` + inventoryStateHelp,
+			hasHelp:  true,
 			examples: "Show local and remote shell relationships\n  ssho pstree\n",
 		},
 		"kill": {
 			run: runTargetCommand, selector: cliKillSelector, group: groupTask, summary: "End tasks or shut down the account daemon",
 			ssh: true, max: -1, flags: []string{"--all", "--reset"},
-			help: `Usage: ssho kill ID|NAME [ID|NAME ...] [SSH options]
-       ssho kill [HOST] --all [--reset] [SSH options]
-
-Stop tasks by ID or unambiguous name. Use one account for a batch.
-SSHore checks every target before stopping any and reports stop failures together.
-Stop resources listed under origin from the account that owns them.
-
-Effects
-  Shell     Ends the shell and its managed processes immediately. Save work first.
-  Mount     Unmounts first. A busy mount stays active for retry.
-  Network   Disconnects the imported host and closes its active connections.
-
-Explicit task targets stop without confirmation. --all asks before ending tasks
-and stopping the local daemon.
-With HOST, it stops this client's daemon on that host and the local resources
-connected to it.
-
---reset also removes account state and the old ssho config directory while
-keeping logs and the installed program. With HOST, it resets the remote account
-after one confirmation. Reset always asks for confirmation.
-Run a local reset outside managed shells.
-` + sshOptions,
+			hasHelp: true,
 			examples: `Stop a task by ID from ssho pslist
   ssho kill 7afe22
 
-Stop the local account daemon
+Stop all local tasks; ssho asks before proceeding
   ssho kill --all
+
+Reset account state after confirmation; logs and the installed program remain
+  ssho kill --all --reset
 `,
 		},
 		"mount": {
 			run: runHostMount, selector: cliNoSelector, group: groupPlan9, summary: "Mount a host directory",
 			aliases: []string{"mnt"}, ssh: true, min: 1, max: 1, flags: []string{"--name", "--read-only"},
-			help: `Usage: ssho mount HOST[:REMOTE-PATH] [--name NAME] [SSH options]
-       ssho mount :: [--name NAME]
+			hasHelp: true,
+			examples: `Mount the remote filesystem root under ~/n/HOST
+  ssho mount user@192.168.1.42
+  ~/n/192.168.1.42/
+  ├── c/  (remote C:)
+  └── d/  (remote D:)
 
-Mirror a host filesystem on an assigned Windows drive or under ~/n/<hostname> on Unix.
-Windows remote drive C: appears as c in the mirror.
-REMOTE-PATH defaults to HOST's filesystem root. Use HOST:~ for its home directory.
-On Windows, a registered WSL distribution prints its \wsl.localhost UNC path directly.
-That path uses WSL's file provider and does not create an ssho mount task.
-From an attached remote shell, mount :: requests approval to export this client's
-home directory under ~/n/<client-hostname> on the remote host.
-In a local WSL shell, use /mnt/c to access the Windows C: drive.
-Use --name to give the task an alias. Without it, use the task ID.
-Use ssho kill to stop a mount.
-` + sshOptions,
-			examples: "Mirror a host filesystem\n  ssho mount pi\n  ssho mount pi:~\n",
+Mount the remote home with a short name; use --read-only to block writes
+  ssho mount work:~ --name home
+  ssho mount work:~/projects --name src --read-only
+
+From an attached remote shell, request approval to mount this client's home
+  ssho mount ::
+`,
 		},
 		"tunnel": {
 			run: runTunnel, selector: cliNoSelector, group: groupPlan9, summary: "Route a host network through SSH",
 			aliases: []string{"tun"}, ssh: true, min: 1, max: 1, flags: []string{"--name"},
-			help: `Usage: ssho tunnel HOST[:tcp|udp] [--name NAME] [SSH options]
-       ssho tunnel ::[tcp|udp] [--name NAME]  (from an attached remote shell)
+			hasHelp: true,
+			examples: `Capture traffic to the SSH peer's IPv4 and send it through SSH (TCP default)
+  ssho tunnel work
 
-Capture an SSH server's IPv4 address and route selected traffic through SSH.
-On Windows, a registered WSL distribution prints its NAT IPv4 address directly;
-no SSH tunnel task is created for that destination.
-TCP is the default; add :udp to select UDP. Linux starts a shared eBPF worker
-with sudo when needed; Windows uses WinDivert and asks for UAC when the first
-tunnel starts. Both workers are reused by the account daemon. From an attached
-remote shell, use :: (TCP) or ::udp to expose local ports through 127.0.0.2.
-Use --name to give the task an alias. Without it, use the task ID.
-Use ssho kill to stop a tunnel.
-` + sshOptions,
-			examples: "Route TCP through SSH\n  ssho tunnel pi\n\nRoute UDP through SSH\n  ssho tunnel pi:udp\n",
+Reach the remote host's loopback service; HOST_IP is set in later local shells
+  ssho shell -- 'curl http://$HOST_IP:3000'
+  local app → HOST_IP:3000 → SSH → remote 127.0.0.1:3000
+
+Capture UDP too; name the task for easy cleanup
+  ssho tunnel work:udp --name games
+  ssho kill games
+
+From an attached remote shell, reach a local port at 127.0.0.2:PORT
+  ssho tunnel ::
+`,
 		},
 		"lsof": {
 			run: runPortList, selector: cliNoSelector, group: groupPlan9, ssh: true, max: 1,
 			summary: "List local or remote listening ports",
-			help: `Usage: ssho lsof [HOST[:tcp|udp]] [SSH options]
-
-List listeners on 127.0.0.1 or 0.0.0.0, sorted by port. TCP is the default;
-append :udp to select UDP. Omit HOST to inspect this machine, or use :udp for
-local UDP listeners. A dash means the PID or process name could not be resolved.
-` + sshOptions,
+			hasHelp: true,
 			examples: `List listeners on this machine
   ssho lsof
 
@@ -797,13 +680,8 @@ List UDP listeners on an SSH host
 		},
 		"daemon": {
 			run: runDaemonCommand, group: groupAccount, summary: "Run the account daemon",
-			max: 1,
-			help: `Usage: ssho daemon
-
-Run the account daemon in the foreground. SSHore normally starts it on demand.
-It exits after 30 seconds without tasks or connections.
-The daemon starts registered resource workers.
-`,
+			max:      1,
+			hasHelp:  true,
 			examples: "Run the account daemon in the foreground\n  ssho daemon\n",
 		},
 	}
@@ -837,23 +715,30 @@ func showHelp(args []string, w io.Writer) error {
 			}
 		}
 		out.WriteString("\n" + helpFooter)
+		out.WriteString(`
+SSH options
+  -p PORT       SSH port
+  -J HOST       Jump host
+  -i FILE       Identity file (repeatable)
+  -F FILE       Config file; -F none uses built-in defaults
+  -v            Connection diagnostics
+  --ssh OPTIONS Other supported SSH options, e.g. --ssh -o ConnectTimeout=5
+HOST may be an alias from ~/.ssh/config. Use a terminal for prompts.
+Specify -p, -J and -F only once.
+SSH forwarding, compression, ProxyCommand and agent/X11 forwarding are disabled.
+`)
 		_, err := io.WriteString(w, out.String())
 		return err
 	}
 	if len(args) != 1 {
 		return usage("usage: ssho help [COMMAND]")
 	}
-	spec := cliCommands[canonicalCommand(args[0])]
-	if spec.help == "" {
+	command := canonicalCommand(args[0])
+	spec := cliCommands[command]
+	if !spec.hasHelp {
 		return usage("unknown help topic: %s", args[0])
 	}
-	first, rest, _ := strings.Cut(spec.help, "\n\n")
-	h := first + "\n\n"
-	if len(spec.aliases) != 0 {
-		h += "Also available as " + strings.Join(spec.aliases, ", ") + ".\n\n"
-	}
-	_, err := io.WriteString(w, h+rest)
-	return err
+	return showTLDR(command, w)
 }
 
 func showTLDR(command string, w io.Writer) error {

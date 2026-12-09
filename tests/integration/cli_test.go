@@ -66,6 +66,9 @@ func TestCLI(t *testing.T) {
 		})
 	}
 	for _, tc := range []scenario{
+		{"shell help shows concise WSL example", []string{"shell", "--help"}, 0, "ssho shell Ubuntu22"},
+		{"shell tldr shows same WSL example", []string{"shell", "--tldr"}, 0, "ssho shell Ubuntu22"},
+		{"copy-id help explains Windows administrator option", []string{"copy-id", "--help"}, 0, "--windows-admins"},
 		{"mounted directory help needs no live mount", []string{"sh", "./not-mounted:", "--help"}, 0, ""},
 		{"ls lists known destinations", []string{"ls"}, 0, "DESTINATION"},
 		{"unknown command fails before reading state", []string{"unknown-command"}, 2, "unknown command: unknown-command"},
