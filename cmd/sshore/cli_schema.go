@@ -47,7 +47,6 @@ var cliValueOptions = map[string]cliValue{
 
 type cliSpec struct {
 	flags, aliases      []string
-	sshFlags            []string
 	ssh, acceptsCommand bool
 	min, max            int
 	selector            cliSelectorKind
@@ -149,20 +148,15 @@ func validateCLIValue(name, value string, kind cliValue) error {
 	return nil
 }
 
-// The literal suffix ends both sshore's options and the optional SSH block.
-// Parse each block independently without starting work or reading state.
+// The literal suffix ends CLI and SSH option parsing.
+// Parse every option before starting work or reading state.
 func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 	a := cliArguments{command: command, values: make(map[string]string)}
-	var literalArgs, sshArgs, identityArgs []string
-	var hasSSH bool
+	var literalArgs []string
+	var sshOptionsUsed struct{ port, jump bool }
 	end := slices.Index(args, "--")
 	if end >= 0 {
 		literalArgs, args = args[end+1:], args[:end]
-	}
-	if spec.ssh {
-		if end := slices.Index(args, "--ssh"); end >= 0 {
-			hasSSH, sshArgs, args = true, args[end+1:], args[:end]
-		}
 	}
 	if spec.hasHelp {
 		for _, arg := range args {
@@ -179,6 +173,9 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 		if arg == "--tldr" {
 			return a, usage("use ssho %s --tldr without other arguments", command)
 		}
+		if arg == "--ssh" {
+			return a, usage("--ssh has been removed; put supported SSH options directly on the command")
+		}
 		if arg == "--help" || arg == "-h" {
 			return a, errHelp
 		}
@@ -192,12 +189,23 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 		}
 		found := spec.acceptsOption(name)
 		if !found && spec.ssh {
-			short, suffix, n := sshio.SplitOption([]string{arg})
+			short, suffix, n := sshio.SplitOption(args[i:])
 			if short != "" {
-				if !spec.acceptsOption(short) {
-					return a, usage("SSH option %s must follow --ssh", arg)
+				if spec.acceptsOption(short) {
+					name, value, attached, found = short, suffix, n == 1, true
+				} else {
+					if n == 0 || suffix == "--" {
+						return a, usage("missing value for %s", short)
+					}
+					if short == "-C" {
+						return a, usage("SSH compression is unsupported")
+					}
+					a.ssh = append(a.ssh, args[i:i+n]...)
+					sshOptionsUsed.port = sshOptionsUsed.port || sshio.PortOption(short, suffix)
+					sshOptionsUsed.jump = sshOptionsUsed.jump || short == "-J" || short == "-o" && sshio.ConfigKey(suffix) == "proxyjump"
+					i += n - 1
+					continue
 				}
-				name, value, attached, found = short, suffix, n == 1, true
 			}
 		}
 		if !found {
@@ -223,11 +231,14 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 			return a, usage("%s does not accept a value", name)
 		}
 		if name == "-i" {
-			identityArgs = append(identityArgs, "-i", value)
+			a.ssh = append(a.ssh, "-i", value)
 			continue
 		}
 		a.values[name] = value
-		if slices.Contains(spec.sshFlags, name) {
+		if name == "-p" || name == "-J" || name == "-F" {
+			a.ssh = append(a.ssh, name, value)
+		}
+		if spec.ssh && (name == "-4" || name == "-6") {
 			a.ssh = append(a.ssh, name)
 		}
 		if err := validateCLIValue(name, value, kind); err != nil {
@@ -267,40 +278,18 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 		a.operands = append(a.operands, literalArgs...)
 	}
 	var err error
-	var sshOptionsUsed sshOptionPresence
-	nativeSSHArgs := append([]string(nil), a.ssh...)
-	if hasSSH {
-		if len(sshArgs) == 0 {
-			return a, usage("expected SSH options after --ssh")
-		}
-		a.ssh, sshOptionsUsed, err = parseSSHOptions(sshArgs)
-		if err != nil {
-			return a, err
-		}
+	if a.has("-p") && sshOptionsUsed.port {
+		return a, usage("-p cannot be combined with SSH -o Port")
 	}
-	a.ssh = append(a.ssh, nativeSSHArgs...)
-	if a.has("-p") {
-		if sshOptionsUsed.port {
-			return a, usage("-p cannot be combined with SSH -p or -o Port after --ssh")
-		}
-		a.ssh = append([]string{"-p", a.values["-p"]}, a.ssh...)
+	if a.has("-J") && sshOptionsUsed.jump {
+		return a, usage("-J cannot be combined with SSH -o ProxyJump")
 	}
-	if a.has("-J") {
-		if sshOptionsUsed.jump {
-			return a, usage("-J cannot be combined with SSH -J or -o ProxyJump after --ssh")
-		}
-		a.ssh = append([]string{"-J", a.values["-J"]}, a.ssh...)
-	}
-	if a.has("-F") {
-		if sshOptionsUsed.config {
-			return a, usage("-F cannot be combined with SSH -F after --ssh")
-		}
-		a.ssh = append([]string{"-F", a.values["-F"]}, a.ssh...)
+	if err := sshio.ValidateArgs(a.ssh); err != nil {
+		return a, usage("%v", err)
 	}
 	if a.has("-4") && a.has("-6") {
 		return a, usage("-4 and -6 are mutually exclusive")
 	}
-	a.ssh = append(identityArgs, a.ssh...)
 	if len(a.operands) < spec.min {
 		return a, usage("not enough arguments for %s; see ssho %s --help", command, command)
 	}
@@ -332,31 +321,6 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 		err = usage("--breakaway requires a local command without a PTY")
 	}
 	return a, err
-}
-
-type sshOptionPresence struct{ port, jump, config bool }
-
-func parseSSHOptions(suffix []string) ([]string, sshOptionPresence, error) {
-	var ssh []string
-	var used sshOptionPresence
-	for len(suffix) > 0 {
-		name, value, n := sshio.SplitOption(suffix)
-		if name == "" {
-			return nil, used, usage("unsupported SSH option after --ssh: %s; put ssho arguments before --ssh", suffix[0])
-		}
-		if n == 0 || value == "--" {
-			return nil, used, usage("missing value for %s", name)
-		}
-		used.port = used.port || sshio.PortOption(name, value)
-		used.jump = used.jump || name == "-J" || name == "-o" && sshio.ConfigKey(value) == "proxyjump"
-		used.config = used.config || name == "-F"
-		ssh = append(ssh, name)
-		if value != "" {
-			ssh = append(ssh, value)
-		}
-		suffix = suffix[n:]
-	}
-	return ssh, used, nil
 }
 
 // Reserve the origin prefix even where a bare SSH host is accepted.
@@ -677,7 +641,7 @@ From an attached remote shell, request approval to mount this client's home
 		},
 		"tunnel": {
 			run: runTunnel, selector: cliNoSelector, group: groupPlan9, summary: "Route a host network through SSH",
-			aliases: []string{"tun"}, ssh: true, min: 1, max: 1, flags: []string{"--name", "-4", "-6"}, sshFlags: []string{"-4", "-6"},
+			aliases: []string{"tun"}, ssh: true, min: 1, max: 1, flags: []string{"--name", "-4", "-6"},
 			hasHelp: true,
 			examples: `Capture traffic to the SSH peer's IPv4 and send it through SSH (TCP default; IPv6 peers are not yet supported)
   ssho tunnel work
@@ -748,12 +712,18 @@ func showHelp(args []string, w io.Writer) error {
 		out.WriteString("\n" + helpFooter)
 		out.WriteString(`
 SSH options
+  -4, -6        Select the SSH address family
   -p PORT       SSH port
   -J HOST       Jump host
+  -l USER       Remote user
   -i FILE       Identity file (repeatable)
   -F FILE       Config file; -F none uses built-in defaults
+  -c LIST       Cipher list
+  -m LIST       MAC list
+  -o KEY=VALUE  SSH configuration option, e.g. -o ConnectTimeout=5
   -v, --verbose Debug output and SSH connection diagnostics
-  --ssh OPTIONS Other supported SSH options, e.g. --ssh -o ConnectTimeout=5
+  -vv, -vvv     Increase SSH diagnostic verbosity
+  -L, -R, -D    Accepted for compatibility; use ssho tunnel for forwarding
 HOST may be an alias from ~/.ssh/config. Use a terminal for prompts.
 Specify -p, -J and -F only once.
 SSH forwarding, compression, ProxyCommand and agent/X11 forwarding are disabled.

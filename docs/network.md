@@ -144,7 +144,8 @@ line. The channel benchmark measures allocations and latency for SSH echo traffi
 For SSH connections, `-v` sends diagnostics to stderr. These include the
 resolved endpoint and user, server version and host key fingerprint, identity file paths
 and public-key fingerprints, authentication results, and negotiated key exchange, host key,
-ciphers and integrity algorithms. `--ssh -v` and SSH `LogLevel DEBUG` enable the same output.
+ciphers and integrity algorithms. `-v` / `--verbose` and SSH `LogLevel DEBUG` enable
+connection diagnostics.
 For example, `ssho sh work -v` traces a shell connection.
 
 On amd64, the default cipher order follows local AES-GCM hardware support. Explicit

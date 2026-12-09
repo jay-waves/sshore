@@ -2,6 +2,12 @@ package ssh
 
 import "strings"
 
+// ValidateArgs parses the supported SSH client options without resolving a host.
+func ValidateArgs(args []string) error {
+	_, _, err := nativeOptions(args)
+	return err
+}
+
 // SplitOption reads one supported command-line option. An empty name denotes
 // an unrecognized token. An option missing its required value consumes
 // zero arguments so callers can report a missing value.

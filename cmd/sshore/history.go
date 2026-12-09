@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	bolt "go.etcd.io/bbolt"
 )
@@ -271,7 +272,7 @@ func validateRecentConnection(r recentConnection) error {
 			return fmt.Errorf("invalid recent connection directory")
 		}
 		if len(hop.SSH) > 0 {
-			if _, _, err := parseSSHOptions(hop.SSH); err != nil {
+			if err := sshio.ValidateArgs(hop.SSH); err != nil {
 				return err
 			}
 		}

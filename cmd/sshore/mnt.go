@@ -57,7 +57,7 @@ func validateMountConfig(o ftpOptions) error {
 		return validateRecentConnection(*o.Connection)
 	}
 	if len(o.SSH) != 0 {
-		_, _, err := parseSSHOptions(o.SSH)
+		err := sshio.ValidateArgs(o.SSH)
 		return err
 	}
 	return nil

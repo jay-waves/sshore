@@ -1127,7 +1127,6 @@ func reconnectCommand(o options) string {
 	}
 	args := []string{"ssho", "attach", selector}
 	if len(o.ssh) > 0 {
-		args = append(args, "--ssh")
 		args = append(args, o.ssh...)
 	}
 	for i := range args {

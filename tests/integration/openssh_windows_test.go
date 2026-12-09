@@ -36,7 +36,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 	t.Run("ping measures the authenticated SSH connection", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
-		args := append([]string{"ping", host, "--count", "3", "--ssh"}, sshOptions...)
+		args := append([]string{"ping", host, "--count", "3"}, sshOptions...)
 		output, err := exec.CommandContext(ctx, os.Getenv("SSHO_TEST_WINDOWS_CLIENT"), args...).CombinedOutput()
 		if err != nil || !strings.Contains(string(output), "(3 samples)") {
 			t.Fatalf("ping: %s (%v)", output, err)
@@ -52,7 +52,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 		binary := os.Getenv("SSHO_TEST_WINDOWS_CLIENT")
 		copyKey := func(extra ...string) ([]byte, error) {
 			args := append([]string{"copy-id", host}, extra...)
-			args = append(append(args, "--ssh"), sshOptions...)
+			args = append(args, sshOptions...)
 			return exec.CommandContext(ctx, binary, args...).CombinedOutput()
 		}
 		// The fixture authenticates with a separate bootstrap file; installing
@@ -226,7 +226,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 					args = append(args, "--name", name)
 				}
 			}
-			args = append(append([]string{verb, target}, args...), "--ssh")
+			args = append([]string{verb, target}, args...)
 			args = append(args, sshOptions...)
 			if out, err := runWindowsTerminal(t, ctx, command(args...), steps); err != nil {
 				t.Fatalf("Windows OpenSSH client: %v\n%s", err, out)
@@ -261,7 +261,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 
 	t.Run("shell command relays redirected standard input", func(t *testing.T) {
 		_, command := windowsClient(t)
-		args := append([]string{"sh", host, "--ssh"}, sshOptions...)
+		args := append([]string{"sh", host}, sshOptions...)
 		args = append(args, "--", "findstr.exe", "/X", "/C:pipe marker")
 		cmd := command(args...)
 		cmd.Stdin = strings.NewReader("skip\r\npipe marker\r\n")
@@ -272,7 +272,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 	})
 	t.Run("imported root mirrors Windows drives and starts in the remote home", func(t *testing.T) {
 		ctx, command := windowsClient(t)
-		args := append([]string{"mount", host, "--ssh"}, sshOptions...)
+		args := append([]string{"mount", host}, sshOptions...)
 		cmd := command(args...)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
@@ -309,7 +309,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 	})
 	t.Run("tunnel rejects a loopback SSH peer without registering a task", func(t *testing.T) {
 		ctx, command := windowsClient(t)
-		args := append([]string{"tun", host, "--ssh"}, sshOptions...)
+		args := append([]string{"tun", host}, sshOptions...)
 		if out, err := command(args...).CombinedOutput(); err == nil ||
 			!strings.Contains(string(out), "requires a direct SSH connection to a usable IPv4 address") {
 			t.Fatalf("expected loopback peer rejection: %v\n%s", err, out)
@@ -345,7 +345,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 			send("\x02d")
 			wait("Detached from " + target)
 		})
-		windowsRun(t, command(append([]string{"kill", "ci-kill", "--ssh"}, sshOptions...)...))
+		windowsRun(t, command(append([]string{"kill", "ci-kill"}, sshOptions...)...))
 		if reply := raw(t, ctx, "shell", "0.0.0", "attach", "ci-kill"); !strings.Contains(reply.Error, "does not exist") {
 			t.Fatalf("expected killed task to be absent, got %q", reply.Error)
 		}
@@ -368,7 +368,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 		rawCommand(`powershell.exe -NoProfile -Command "if (-not (Test-Path (` + endpoint + `))) { exit 1 }"`)
 		rawCommand(`powershell.exe -NoProfile -Command "if (-not (Test-Path (` + log + `))) { exit 1 }"`)
 		rawCommand(`powershell.exe -NoProfile -Command "New-Item -ItemType Directory -Force (` + legacy + `) | Out-Null"`)
-		reset := command(append([]string{"kill", host, "--all", "--reset", "--ssh"}, sshOptions...)...)
+		reset := command(append([]string{"kill", host, "--all", "--reset"}, sshOptions...)...)
 		reset.Stdin = strings.NewReader("y\n")
 		if out := windowsRun(t, reset); strings.Contains(string(out), name) ||
 			!regexp.MustCompile(`[1-9][0-9]* active ssho tasks and clear state and caches for `).Match(out) ||

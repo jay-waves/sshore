@@ -93,7 +93,7 @@ Match final all
 `, filepath.Join(fixture, "identity"), filepath.Join(fixture, "known_hosts"), filepath.Join(fixture, "identity"), filepath.Join(fixture, "known_hosts"), filepath.Join(fixture, "identity"), filepath.Join(fixture, "known_hosts"))), 0600); err != nil {
 		t.Fatal(err)
 	}
-	ssh := []string{"--ssh", "-F", config}
+	ssh := []string{"-F", config}
 	command := func(ctx context.Context, args ...string) *exec.Cmd {
 		for i, arg := range args {
 			if arg == "--" {
@@ -328,13 +328,13 @@ Match final all
 		if err := os.WriteFile(knownHosts, append([]byte("[127.0.0.1]:2222 "), wrongKey...), 0600); err != nil {
 			t.Fatal(err)
 		}
-		untrusted := exec.CommandContext(ctx, binary, "sh", host, "-F", config, "--ssh", "-o", "UserKnownHostsFile="+knownHosts,
+		untrusted := exec.CommandContext(ctx, binary, "sh", host, "-F", config, "-o", "UserKnownHostsFile="+knownHosts,
 			"--", "printf", "unexpected")
 		if out, err := untrusted.CombinedOutput(); err == nil || !strings.Contains(string(out), "key mismatch") || strings.Contains(string(out), "unexpected") {
 			t.Fatalf("untrusted host: %s (%v)", out, err)
 		}
 		var warning bytes.Buffer
-		forwarding := exec.CommandContext(ctx, binary, "sh", host, "--ssh", "-L18889:localhost:18890", "-F", config, "--", "printf", "forwarding-check")
+		forwarding := exec.CommandContext(ctx, binary, "sh", host, "-L18889:localhost:18890", "-F", config, "--", "printf", "forwarding-check")
 		forwarding.Stderr = &warning
 		output, err := forwarding.Output()
 		if err != nil || string(output) != "forwarding-check" || strings.Count(warning.String(), "WARNING: Ignoring SSH forwarding rules") != 1 {
@@ -352,7 +352,7 @@ Match final all
 		}
 		identity := key.Type() + " " + cryptossh.FingerprintSHA256(key)
 		var stderr bytes.Buffer
-		cmd := exec.CommandContext(ctx, binary, "sh", host, "--ssh", "-v", "-F", config, "--", "printf", "payload")
+		cmd := exec.CommandContext(ctx, binary, "sh", host, "-v", "-F", config, "--", "printf", "payload")
 		cmd.Stderr = &stderr
 		out, err := cmd.Output()
 		if err != nil || string(out) != "payload" {
@@ -368,7 +368,7 @@ Match final all
 		}
 		stderr.Reset()
 		cmd = exec.CommandContext(ctx, binary, "sh", host, "-v", "-F", config,
-			"--ssh", "-o", "PubkeyAuthentication=no", "--", "printf", "unexpected")
+			"-o", "PubkeyAuthentication=no", "--", "printf", "unexpected")
 		cmd.Stderr = &stderr
 		if out, err := cmd.Output(); err == nil || len(out) != 0 ||
 			!strings.Contains(stderr.String(), "Negotiated kex=") || strings.Contains(stderr.String(), "Authenticated using") {
@@ -629,7 +629,7 @@ exit 23`
 				_ = exec.CommandContext(cleanup, binary, "kill", mountID).Run()
 			}
 		})
-		cmd := exec.CommandContext(ctx, binary, "sh", host, "--name", name, "--no-profile", "--ssh", "-F", filepath.Base(config))
+		cmd := exec.CommandContext(ctx, binary, "sh", host, "--name", name, "--no-profile", "-F", filepath.Base(config))
 		cmd.Dir = dir
 		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 			wait("Connected " + endpoint)
@@ -1012,7 +1012,7 @@ exit 23`
 		}()
 		const name = "retained-reconnect"
 		configFile := proxyConfig(t, proxy)
-		launch := exec.CommandContext(ctx, binary, "sh", host, "--name", name, "--live-on", "--no-profile", "--ssh", "-F", configFile)
+		launch := exec.CommandContext(ctx, binary, "sh", host, "--name", name, "--live-on", "--no-profile", "-F", configFile)
 		var uid string
 		runOpenSSHTerminal(t, ctx, launch, func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":" + name)
@@ -1034,7 +1034,7 @@ exit 23`
 			send("\x02d")
 			wait("Detached from " + host + ":" + name)
 		})
-		attach := exec.CommandContext(ctx, binary, "attach", uid, "--ssh", "-F", configFile)
+		attach := exec.CommandContext(ctx, binary, "attach", uid, "-F", configFile)
 		out, err := runTerminal(t, ctx, attach, func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":" + name)
 			(<-connections).Close()
@@ -1101,7 +1101,7 @@ exit 23`
 		}()
 		const name = "retained-replaced"
 		var replacementID string
-		cmd := exec.CommandContext(ctx, binary, "sh", host, "--name", name, "--live-on", "--no-profile", "--ssh", "-F", proxyConfig(t, proxy))
+		cmd := exec.CommandContext(ctx, binary, "sh", host, "--name", name, "--live-on", "--no-profile", "-F", proxyConfig(t, proxy))
 		out, err := runTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":" + name)
 			(<-first).Close()
@@ -1289,7 +1289,7 @@ exit 23`
 		}
 		attach("export SSHO_FIXTURE=retained\n\x02d", "Detached from")
 		for attempt := range 2 {
-			cancelShutdown := exec.CommandContext(ctx, binary, "kill", "--all", host, "--ssh", "-v", "-F", config)
+			cancelShutdown := exec.CommandContext(ctx, binary, "kill", "--all", host, "-v", "-F", config)
 			cancelShutdown.Stdin = strings.NewReader("n\n")
 			out, err := cancelShutdown.CombinedOutput()
 			if err == nil || !strings.Contains(string(out), "End 1 active ssho tasks on "+host) ||
@@ -1324,7 +1324,7 @@ exit 23`
 			if len(uid) != 8 {
 				t.Fatalf("invalid task ID %q", uid)
 			}
-			runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", host, "--name", "new-default", "--no-profile", "--ssh", "-F", second), func(send func(string), wait terminalWait) {
+			runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", host, "--name", "new-default", "--no-profile", "-F", second), func(send func(string), wait terminalWait) {
 				wait("Connected " + host + ":new-default")
 				send("exit\n")
 			})
@@ -1451,7 +1451,7 @@ exit 23`
 		var recorded string
 		runOpenSSHTerminal(t, ctx, parent, func(send func(string), wait terminalWait) {
 			wait("Connected :dev")
-			send("ssho shell " + host + " --name build --no-profile --no-login --ssh -F " + quote(config) + "\n")
+			send("ssho shell " + host + " --name build --no-profile --no-login -F " + quote(config) + "\n")
 			wait("Connected " + child)
 			send("export SSHO_BUILD=retained; " + report)
 			const marker = "BUILD_state="
@@ -1515,7 +1515,7 @@ exit 23`
 			wait("Connected " + outer)
 			// The key path uses the initiating account’s home. The fixture SSH
 			// server acts as the destination for both independent logins.
-			send("export OUTER_MARK=original; ssho sh 127.0.0.1 --name hosted-inner --no-profile --ssh -p 2222 -i ~/nested-key -o UserKnownHostsFile=" + filepath.Join(fixture, "known_hosts") + "\n")
+			send("export OUTER_MARK=original; ssho sh 127.0.0.1 --name hosted-inner --no-profile -p 2222 -i ~/nested-key -o UserKnownHostsFile=" + filepath.Join(fixture, "known_hosts") + "\n")
 			wait("Connected " + inner)
 			if _, err := os.Stat(filepath.Join(os.Getenv("SSHO_HOME"), "daemon", "daemon.json")); !os.IsNotExist(err) {
 				t.Fatalf("outgoing SSH login started a local daemon: %v", err)
@@ -1536,7 +1536,7 @@ exit 23`
 		parent := exec.CommandContext(ctx, binary, "sh", "--name", "panel-dev", "--no-profile", "--no-login")
 		runOpenSSHTerminal(t, ctx, parent, func(send func(string), wait terminalWait) {
 			wait("Connected :panel-dev")
-			send("ssho sh " + host + " --name nested-build --no-profile --no-login --ssh -F " + quote(config) + "\n")
+			send("ssho sh " + host + " --name nested-build --no-profile --no-login -F " + quote(config) + "\n")
 			wait("Connected " + build)
 			send("ssho sh --name saved-child --no-profile --no-login\n")
 			wait("Connected " + child)
