@@ -47,8 +47,12 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message) {
 		defer releasePeer()
 	}
 	if op.Kind == "tunnel" {
+		if tunnelBackend.connectReverse == nil {
+			fail(errReverseTunUnsupported)
+			return
+		}
 		var err error
-		reverseRoute, err = connectReverseTun(op.WorkerID, op.Protocol)
+		reverseRoute, err = tunnelBackend.connectReverse(op.WorkerID, op.Protocol)
 		if err != nil {
 			fail(err)
 			return

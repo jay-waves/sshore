@@ -84,20 +84,20 @@ type windowsTunWorker struct {
 	sessions   map[string]chan struct{}
 }
 
-func (s *daemonTasks) windowsTunWorker(ctx context.Context) (*windowsTunWorker, error) {
-	s.tunWorkerMu.Lock()
-	defer s.tunWorkerMu.Unlock()
-	if s.tunWorker != nil {
+func (s *windowsTunDaemon) worker(ctx context.Context) (*windowsTunWorker, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.current != nil {
 		select {
-		case <-s.tunWorker.done:
-			s.tunWorker = nil
+		case <-s.current.done:
+			s.current = nil
 		default:
-			return s.tunWorker, nil
+			return s.current, nil
 		}
 	}
 	worker, err := startWindowsTunWorker(ctx)
 	if err == nil {
-		s.tunWorker = worker
+		s.current = worker
 	}
 	return worker, err
 }
@@ -519,14 +519,14 @@ func startWindowsTunnelSession(parent context.Context, network *tun.Network, req
 	return resourceStartup{ResourceRecord: service.record}, session, nil
 }
 
-func (tasks *daemonTasks) runForwardTun(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
+func (s *windowsTunDaemon) runForwardTun(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
 	if peer, err := netip.ParseAddr(config.Tunnel.Host); err == nil && peer.IsLoopback() {
 		return errors.New("tunnel requires a direct SSH connection to a usable IPv4 address")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	commit := awaitResourceCommit(jsontext.NewDecoder(io.LimitReader(client, daemonBodyLimit)), cancel)
-	worker, err := tasks.windowsTunWorker(ctx)
+	worker, err := s.worker(ctx)
 	if err != nil {
 		return err
 	}
@@ -541,7 +541,7 @@ func (tasks *daemonTasks) runForwardTun(ctx context.Context, config resourceConf
 		return errors.New("tunnel stopped during startup")
 	default:
 	}
-	if err := tasks.handoffResource(ctx, client, enc, task, startup.ResourceRecord, nil, commit, func(resourceStopMode) (bool, error) {
+	if err := s.tasks.handoffResource(ctx, client, enc, task, startup.ResourceRecord, nil, commit, func(resourceStopMode) (bool, error) {
 		cancel()
 		return false, worker.stop(config.UID.String())
 	}); err != nil {
@@ -560,22 +560,30 @@ func (tasks *daemonTasks) runForwardTun(ctx context.Context, config resourceConf
 	}
 }
 
-const forwardTunSupported = true
+type windowsTunDaemon struct {
+	tasks   *daemonTasks
+	mu      sync.Mutex
+	current *windowsTunWorker
+}
 
-type tunWorkerState struct {
-	tunWorkerMu sync.Mutex
-	tunWorker   *windowsTunWorker
+func init() {
+	tunnelBackend.runWorker = runTunWorker
+	tunnelBackend.launchForward = launchForwardTun
+	tunnelBackend.newDaemon = func(tasks *daemonTasks) daemonTunnel {
+		state := &windowsTunDaemon{tasks: tasks}
+		return daemonTunnel{runForward: state.runForwardTun, close: state.close}
+	}
 }
 
 func launchForwardTun(config resourceConfig) (ResourceRecord, error) {
 	return launchResourceBackground(context.Background(), config, "")
 }
 
-func (s *daemonTasks) closeNetwork() {
-	s.tunWorkerMu.Lock()
-	worker := s.tunWorker
-	s.tunWorker = nil
-	s.tunWorkerMu.Unlock()
+func (s *windowsTunDaemon) close() {
+	s.mu.Lock()
+	worker := s.current
+	s.current = nil
+	s.mu.Unlock()
 	if worker != nil {
 		_ = worker.close()
 	}

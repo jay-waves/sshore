@@ -439,12 +439,17 @@ func runForwardTunWorker(conn net.Conn, request linuxTunWorkerRequest, network *
 	return 0, nil
 }
 
-const forwardTunSupported = true
-
-type tunWorkerState struct{}
-
-func (*daemonTasks) closeNetwork() {
-	_ = closeLinuxTunWorker()
+func init() {
+	tunnelBackend.runWorker = runTunWorker
+	tunnelBackend.launchForward = launchForwardTun
+	tunnelBackend.startReverse = startReverseTun
+	tunnelBackend.connectReverse = connectReverseTun
+	tunnelBackend.newDaemon = func(tasks *daemonTasks) daemonTunnel {
+		return daemonTunnel{
+			runForward: tasks.runForwardTun,
+			close:      func() { _ = closeLinuxTunWorker() },
+		}
+	}
 }
 
 func launchForwardTun(config resourceConfig) (ResourceRecord, error) {

@@ -24,7 +24,7 @@ type daemonTask interface {
 var errDaemonDraining = errors.New("daemon is shutting down")
 
 type daemonTasks struct {
-	tunWorkerState
+	tunnel    daemonTunnel
 	log       *slog.Logger
 	cgroup    string
 	cgroupErr error

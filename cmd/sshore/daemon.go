@@ -255,7 +255,10 @@ func runDaemon() (result error) {
 	defer log.Close()
 	logger := logutil.New(log)
 	tasks := &daemonTasks{log: logger, cgroup: group, cgroupErr: cgroupErr, accountID: record.UID}
-	defer tasks.closeNetwork()
+	if tunnelBackend.newDaemon != nil {
+		tasks.tunnel = tunnelBackend.newDaemon(tasks)
+		defer tasks.tunnel.close()
+	}
 	activity := &daemonActivity{tasks: tasks, record: record, host: localHostInfo()}
 	if err = writeStateJSON(path, record); err != nil {
 		return err
