@@ -729,7 +729,7 @@ exit 23`
 			t.Fatal("local service did not receive the reverse flow:", ctx.Err())
 		}
 	})
-	scenario("import host mirrors its filesystem root and exports root and home paths", func(t *testing.T, ctx context.Context) {
+	scenario("mount publishes root and home paths and enforces read-only access", func(t *testing.T, ctx context.Context) {
 		const marker = ".ssho-import-home-marker"
 		run(t, ctx, "sh", host, "--", "sh", "-c", "printf imported-home > "+marker)
 		remoteHostname := strings.TrimSpace(run(t, ctx, "sh", host, "--", "hostname"))
@@ -741,7 +741,7 @@ exit 23`
 			t.Fatalf("remote home %q is not absolute", remoteHome)
 		}
 		remoteHomeParts := strings.TrimPrefix(filepath.Clean(remoteHome), string(filepath.Separator))
-		output := run(t, ctx, "mount", host)
+		output := run(t, ctx, "mount", host, "--read-only")
 		lines := strings.Split(strings.TrimSpace(output), "\n")
 		mountpoint := strings.TrimSpace(lines[len(lines)-1])
 		wantSuffix := filepath.Join("n", remoteHostname)
@@ -767,6 +767,9 @@ exit 23`
 		})
 		if got, err := os.ReadFile(filepath.Join(mountpoint, remoteHomeParts, marker)); err != nil || string(got) != "imported-home" {
 			t.Fatalf("read imported home marker %q: %v", got, err)
+		}
+		if err := os.WriteFile(filepath.Join(mountpoint, remoteHomeParts, marker), []byte("changed"), 0600); err == nil {
+			t.Fatal("read-only mount allowed writing the remote marker")
 		}
 		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", ":", "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected :")

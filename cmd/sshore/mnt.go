@@ -16,7 +16,6 @@ import (
 	"github.com/jay-waves/sshore/internal/mnt"
 	"github.com/jay-waves/sshore/internal/mnt/sftp"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
-	"github.com/jay-waves/sshore/internal/sys"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -146,35 +145,6 @@ func mountVisitHistory(account, root string, delta sftp.VisitHistory) sftp.Visit
 	return history
 }
 
-func executeMount(o ftpOptions) (int, error) {
-	if o.LocalSource != "" {
-		source, err := sys.ExpandHome(o.LocalSource)
-		if err != nil {
-			return 1, err
-		}
-		source, err = sys.Abs(source)
-		if err != nil {
-			return 1, err
-		}
-		info, err := os.Stat(source)
-		if err != nil {
-			return 1, err
-		}
-		if !info.IsDir() {
-			return 1, fmt.Errorf("mount source must be a directory")
-		}
-		o.LocalSource = source
-	} else if err := sftp.CheckPlatform(); err != nil {
-		return 1, err
-	}
-	record, err := launchMount(context.Background(), o)
-	if err != nil {
-		return 1, err
-	}
-	reportResourceStartup(record)
-	return 0, nil
-}
-
 func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycle sftp.Lifecycle, destination *sshio.Destination) error {
 	if !validReleaseVersion(version) {
 		return fmt.Errorf("mount requires a full ssho release, got %q", version)
@@ -216,7 +186,7 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 		c.Approval = &sftp.Approval{Session: o.Connection.Session, PID: o.ResumePID, ID: o.ApprovalID, Instance: o.Connection.Instance.String(), Path: o.Remote, ReadOnly: o.ReadOnly}
 		c.Open = func(ctx context.Context) (io.ReadWriteCloser, error) {
 			request := approvedResourceRequest(o.Connection.Session, o.ResumePID, o.ApprovalID, operation{Kind: "mount", Path: o.Remote, ReadOnly: o.ReadOnly})
-			return openIndependentResource(ctx, *o.Connection, request, s.auth, destination, observeHost)
+			return openResourceRoute(ctx, *o.Connection, request, s.auth, destination, observeHost)
 		}
 	} else {
 		connection := sshConnectionOptions(options{host: o.Host, ssh: o.SSH})

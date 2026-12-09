@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
-	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
 	"github.com/jay-waves/sshore/internal/wsl"
 	xterm "golang.org/x/term"
@@ -179,13 +177,14 @@ func runShell(parsed cliArguments) (int, error) {
 	return executeShellCommand(o)
 }
 
-func runTargetCommand(parsed cliArguments) (int, error) {
-	if parsed.command == "kill" {
-		if parsed.has("--all") {
-			return runKillAll(options{host: parsed.task.host, ssh: parsed.ssh}, parsed.has("--reset"))
-		}
-		return runTaskStops(parsed)
+func runKill(parsed cliArguments) (int, error) {
+	if parsed.has("--all") {
+		return runKillAll(options{host: parsed.task.host, ssh: parsed.ssh}, parsed.has("--reset"))
 	}
+	return runTaskStops(parsed)
+}
+
+func runAttach(parsed cliArguments) (int, error) {
 	target, err := selectCLITask(parsed)
 	if err != nil {
 		return 2, err
@@ -369,20 +368,6 @@ func splitEndpoint(value string) (host, suffix string, err error) {
 	return host, value[separator+1:], err
 }
 
-// A colon before the first path separator qualifies a file endpoint.
-func splitMountEndpoint(value string) (string, string, error) {
-	if value == "" {
-		return "", "", usage("empty file operand; use : to select a local path")
-	}
-	colon := strings.IndexByte(value, ':')
-	slash := strings.IndexAny(value, "/\\")
-	drive := colon == 1 && strings.HasPrefix(value[2:], "\\") && ((value[0] >= 'a' && value[0] <= 'z') || (value[0] >= 'A' && value[0] <= 'Z'))
-	if colon < 0 || slash >= 0 && slash < colon || drive {
-		return "", value, nil
-	}
-	return splitEndpoint(value)
-}
-
 // Endpoint syntax requires brackets around IPv6; OpenSSH receives the bare address.
 func endpointHost(host string) (string, error) {
 	if err := validSSHDestination(host); err != nil {
@@ -406,98 +391,12 @@ func endpointHost(host string) (string, error) {
 	return user + address, nil
 }
 
-func remoteMountRequest(parsed cliArguments) (operation, error) {
-	sourceHost, source, err := splitMountEndpoint(parsed.operands[0])
-	if err != nil {
-		return operation{}, err
-	}
-	targetHost, hint, err := splitMountEndpoint(parsed.operands[1])
-	if err != nil {
-		return operation{}, err
-	}
-	if sourceHost != "" || targetHost != originHostKey {
-		return operation{}, usage("use mount :[DIRECTORY] ::[MOUNTPOINT]")
-	}
-	if source == "" {
-		source = "."
-	}
-	if len(parsed.ssh) != 0 {
-		return operation{}, usage("remote mount requests inherit the attached connection")
-	}
-	for name := range parsed.values {
-		if name != "--read-only" && name != "--name" {
-			return operation{}, usage("remote mount requests accept only --read-only and --name")
-		}
-	}
-	return operation{Kind: "mount", Name: parsed.value("--name", ""), Path: source, LocalHint: hint, ReadOnly: parsed.has("--read-only")}, nil
-}
-
 // validSSHDestination applies to SSH aliases as well as user@host addresses.
 func validSSHDestination(host string) error {
 	if host == "" || strings.HasPrefix(host, "-") || strings.IndexFunc(host, func(r rune) bool { return r <= 32 || r == 127 }) >= 0 {
 		return usage("invalid SSH destination")
 	}
 	return nil
-}
-
-func parseFTPOptions(parsed cliArguments) (ftpOptions, error) {
-	host, remote, err := splitMountEndpoint(parsed.operands[0])
-	if err != nil {
-		return ftpOptions{}, err
-	}
-	targetHost, mountpoint, err := splitMountEndpoint(parsed.operands[1])
-	if err != nil {
-		return ftpOptions{}, err
-	}
-	var localSource string
-	switch {
-	case host != "" && host != originHostKey && targetHost == "":
-		remote = cmp.Or(remote, "~")
-	case host == "" && targetHost != "" && targetHost != originHostKey:
-		host, localSource, remote = targetHost, cmp.Or(remote, "."), "/"
-	default:
-		return ftpOptions{}, usage("use mount HOST:SOURCE :[MOUNTPOINT] or mount LOCAL HOST:[MOUNTPOINT]")
-	}
-	o := ftpOptions{
-		Host: host, Remote: remote, Mountpoint: mountpoint, LocalSource: localSource,
-		SSH:      parsed.ssh,
-		ReadOnly: parsed.has("--read-only"), Stats: parsed.has("--stats"), LiveOn: parsed.has("--live-on"),
-		IOTimeoutNanos: parsed.duration("--io-timeout", defaultMountIOTimeout).Nanoseconds(), StartupTimeoutNanos: parsed.duration("--startup-timeout", 0).Nanoseconds(),
-	}
-	if o.LiveOn && o.LocalSource != "" {
-		return ftpOptions{}, usage("--live-on requires a mountpoint on the client")
-	}
-	if strings.ContainsRune(o.Remote, 0) || strings.ContainsRune(o.Mountpoint, 0) || strings.ContainsRune(o.LocalSource, 0) {
-		return o, usage("invalid mount path")
-	}
-	return o, nil
-}
-
-func runMount(parsed cliArguments) (int, error) {
-	if currentShell().Hosted {
-		op, err := remoteMountRequest(parsed)
-		if err != nil {
-			return 2, err
-		}
-		op.Path, err = sys.Abs(op.Path)
-		if err != nil {
-			return 1, err
-		}
-		info, err := os.Stat(op.Path)
-		if err != nil {
-			return 1, err
-		}
-		if !info.IsDir() {
-			return 1, fmt.Errorf("mount source must be a directory")
-		}
-		return requestMountApproval(op)
-	}
-
-	o, err := parseFTPOptions(parsed)
-	if err != nil {
-		return 2, err
-	}
-	return executeMount(o)
 }
 
 func cleanText(s string) string { return termui.CleanText(s) }

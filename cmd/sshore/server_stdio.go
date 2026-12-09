@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	json "encoding/json/v2"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,7 +13,26 @@ import (
 	"github.com/pkg/sftp/v2/localfs"
 )
 
-func serveRemoteRequest(req remoteServiceRequest) error {
+func runRemoteService(args []string) error {
+	if len(args) != 0 {
+		return usage("invalid remote service request")
+	}
+	if err := writeFull(os.Stdout, []byte{remoteServiceHelloV1}); err != nil {
+		return err
+	}
+	if err := writeControlJSON(os.Stdout, remoteServiceHello{
+		Release: version, Host: hostInfo{Hostname: localHostname()},
+	}); err != nil {
+		return err
+	}
+	var req remoteServiceRequest
+	if err := readControlJSON(os.Stdin, &req, json.RejectUnknownMembers(true)); err != nil {
+		return fmt.Errorf("invalid remote service request: %w", err)
+	}
+	if err := checkPeerVersion(req.Release, "client"); err != nil {
+		_ = writeMessage(os.Stdout, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
+		return err
+	}
 	switch req.Operation {
 	case "daemon-endpoint":
 		record, err := existingDaemonRecord()

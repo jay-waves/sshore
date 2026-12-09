@@ -13,7 +13,6 @@ type operation = Operation
 type requestRecord struct {
 	scope      context.Context
 	succeeded  bool
-	transport  *clientTransport
 	Connection recentConnection
 	PID        int
 	ID         string

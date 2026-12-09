@@ -369,6 +369,18 @@ func isBareSSHHost(ref string) bool {
 	return false
 }
 
+func splitHostProtocol(ref string) (string, string) {
+	index := strings.LastIndexByte(ref, ':')
+	if index < 0 {
+		return ref, "tcp"
+	}
+	host, protocol := ref[:index], ref[index+1:]
+	if protocol != "tcp" && protocol != "udp" {
+		return ref, "tcp"
+	}
+	return host, protocol
+}
+
 func validateHostOperand(command, ref string) error {
 	if !isBareSSHHost(ref) || strings.ContainsAny(ref, "/\\") {
 		return usage("%s requires an SSH host", command)
@@ -585,7 +597,7 @@ Skip optional startup files with --no-profile; keep the session with --live-on
 `,
 		},
 		"attach": {
-			run: runTargetCommand, selector: cliAttachSelector, group: groupShell, summary: "Resume a detached session", aliases: []string{"a"},
+			run: runAttach, selector: cliAttachSelector, group: groupShell, summary: "Resume a detached session", aliases: []string{"a"},
 			ssh: true, max: 1, flags: strings.Fields(connectionFlags),
 			hasHelp: true,
 			examples: `Resume the latest eligible local session
@@ -617,7 +629,7 @@ Resume a detached session by ID
 			examples: "Show local and remote shell relationships\n  ssho pstree\n",
 		},
 		"kill": {
-			run: runTargetCommand, selector: cliKillSelector, group: groupTask, summary: "End tasks or shut down the account daemon",
+			run: runKill, selector: cliKillSelector, group: groupTask, summary: "End tasks or shut down the account daemon",
 			ssh: true, max: -1, flags: []string{"--all", "--reset"},
 			hasHelp: true,
 			examples: `Stop a task by ID from ssho pslist
@@ -631,7 +643,7 @@ Reset account state after confirmation; logs and the installed program remain
 `,
 		},
 		"mount": {
-			run: runHostMount, selector: cliNoSelector, group: groupPlan9, summary: "Mount a host directory",
+			run: runMount, selector: cliNoSelector, group: groupPlan9, summary: "Mount a host directory",
 			aliases: []string{"mnt"}, ssh: true, min: 1, max: 1, flags: []string{"--name", "--read-only"},
 			hasHelp: true,
 			examples: `Mount the remote filesystem root under ~/n/HOST

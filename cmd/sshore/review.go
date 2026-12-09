@@ -28,7 +28,7 @@ func newApprovalRequest(o options, shellPID int, offer *message) (requestRecord,
 		return requestRecord{}, err
 	}
 	request := requestRecord{Connection: connection, PID: shellPID, ID: offer.ApprovalID, Directory: cwd,
-		Operations: offer.Operations, transport: o.reusable}
+		Operations: offer.Operations}
 	if connection.Instance == 0 || request.PID <= 0 {
 		return requestRecord{}, fmt.Errorf("invalid source shell identity")
 	}
@@ -51,24 +51,14 @@ func executeLocalApproval(request *requestRecord) error {
 }
 
 func reviewLocalOperations(ctx context.Context, request requestRecord) error {
-	var mount ftpOptions
-	var tunnel tunConfig
 	var started ResourceRecord
 	err := termui.RunLocalConsole(func(*termui.LocalConsole) error {
+		var launch func(context.Context) (ResourceRecord, error)
 		// Release stdin before the SSH broker reads credentials in this console.
 		err := termui.WithLocalInput(ctx, func(input *termui.Input) error {
 			termui.WriteConsoleBody(os.Stdout, approvalDescription(request))
 			var err error
-			switch request.Operations[0].Kind {
-			case "mount":
-				mount, err = selectApprovedMount(input, &request)
-			case "mount-reverse":
-				mount, err = selectApprovedReverseMount(input, &request)
-			case "tunnel":
-				tunnel, err = selectApprovedTunnel(input, &request)
-			default:
-				err = fmt.Errorf("unsupported approval operation")
-			}
+			launch, err = reviewResourceAction(input, &request)
 			decision := "not granted"
 			if err == nil {
 				decision = "granted"
@@ -81,17 +71,40 @@ func reviewLocalOperations(ctx context.Context, request requestRecord) error {
 		if err != nil {
 			return err
 		}
-		if request.Operations[0].Kind == "mount" || request.Operations[0].Kind == "mount-reverse" {
-			started, err = launchMount(ctx, mount)
-		} else {
-			started, err = launchResourceBackground(ctx, resourceConfig{Tunnel: &tunnel}, tunnel.Connection.Directory)
-		}
+		started, err = launch(ctx)
 		return err
 	})
 	if started.UID != 0 {
 		reportResourceStartup(started)
 	}
 	return err
+}
+
+func reviewResourceAction(input *termui.Input, request *requestRecord) (func(context.Context) (ResourceRecord, error), error) {
+	var mount ftpOptions
+	var err error
+	switch request.Operations[0].Kind {
+	case "mount":
+		mount, err = selectApprovedMount(input, request)
+	case "mount-reverse":
+		mount, err = selectApprovedReverseMount(input, request)
+	case "tunnel":
+		tunnel, err := selectApprovedTunnel(input, request)
+		if err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context) (ResourceRecord, error) {
+			return launchResourceBackground(ctx, resourceConfig{Tunnel: &tunnel}, tunnel.Connection.Directory)
+		}, nil
+	default:
+		return nil, fmt.Errorf("unsupported approval operation")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) (ResourceRecord, error) {
+		return launchMount(ctx, mount)
+	}, nil
 }
 
 func approvalDescription(request requestRecord) string {

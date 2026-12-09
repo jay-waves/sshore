@@ -17,6 +17,39 @@
 - Define CLI grammar once. Keep parsing and help free of side effects. Make destructive
   consequences and confirmations explicit.
 
+## Entry points and dispatch
+
+- Public CLI entry is [run](cmd/sshore/cli.go). Define names, aliases, flags, operand counts,
+  help, and the handler in [cliCommands](cmd/sshore/cli_schema.go). Bind each command to its
+  handler there. The handler interprets its operands once, selects the workflow, and passes
+  parsed values to services. Keep argument syntax separate from runtime destination and
+  capability checks. Workers and SSH service entry points are internal protocols.
+- The SSH stdio entry in [server_stdio.go](cmd/sshore/server_stdio.go) owns the greeting,
+  request decoding, and release check. Dispatch once on the service operation and hand the
+  stream to that handler. Keep daemon and hosted shell dispatch at their own wire boundaries.
+- [Review](cmd/sshore/review.go) turns consent into one executable action. Release terminal
+  input before starting it. [Resource routing](cmd/sshore/resource_route.go) opens or relays a
+  connection to the authorized shell. Each hop checks its route grant. The
+  [destination](cmd/sshore/resource_route_host.go) validates the operation, consumes approval,
+  and selects the resource handler once.
+- Daemons own registered work; workers execute it. Keep OS-specific dependencies in their
+  implementations and expose the capabilities that callers use through narrow interfaces.
+  Keep shared routing and policy in shared code. Keep release, identity, ownership, and
+  consent checks at the boundary where each is enforced.
+
+| Command | Responsibility |
+| --- | --- |
+| `help`, `--tldr`, `--version` | Display command information or the release. |
+| `keygen`, `copy-id`, `ping` | Generate keys, authorize a public key on a host, or check SSH reachability. |
+| `shell` | Start a shell or run a command at the selected destination. |
+| `attach`, `detach` | Resume an existing shell, or leave the current shell with retention. |
+| `list` | List known destinations. |
+| `pslist`, `pstree`, `lsof` | Show tasks, shell relationships, or listening sockets. |
+| `kill` | Stop selected tasks or shut down an account daemon; confirm destructive modes. |
+| `mount` | Mount an SSH directory, resolve a WSL path, or request a reverse mount with `::`. |
+| `tunnel` | Start an SSH tunnel, resolve a WSL address, or request a reverse tunnel with `::`. |
+| `daemon` | Run the authenticated account's daemon. |
+
 ## Tests and builds
 
 - Rely primarily on `tests/integration`. Name scenarios for observable behavior and show setup,

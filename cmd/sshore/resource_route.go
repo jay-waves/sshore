@@ -16,23 +16,13 @@ func approvedResourceRequest(session string, pid int, id string, op operation) m
 	return request
 }
 
-func openIndependentResource(ctx context.Context, connection recentConnection, request message, auth *sshAuthEndpoint, destination *sshio.Destination, onHost func(hostInfo)) (net.Conn, error) {
-	return openRoutedResource(ctx, connection, request, nil, auth, destination, onHost)
-}
-
-func openAttachedResource(ctx context.Context, r requestRecord, request message) (net.Conn, error) {
-	return openRoutedResource(ctx, r.Connection, request, r.transport, nil, nil, nil)
-}
-
-func openRoutedResource(ctx context.Context, connection recentConnection, request message, transport *clientTransport, auth *sshAuthEndpoint, destination *sshio.Destination, onHost func(hostInfo)) (net.Conn, error) {
-	o, err := independentResourceRoute(connection, &request)
+func openResourceRoute(ctx context.Context, connection recentConnection, request message, auth *sshAuthEndpoint, destination *sshio.Destination, onHost func(hostInfo)) (net.Conn, error) {
+	o, err := buildResourceRoute(connection, &request)
 	if err != nil {
 		return nil, err
 	}
 	var c net.Conn
-	if transport != nil {
-		c, err = openReusableTransport(ctx, transport, o.instance)
-	} else if o.hosted {
+	if o.hosted {
 		c, err = openClientTransportContext(ctx, &o, nil)
 	} else {
 		o.environment = os.Environ()
@@ -47,7 +37,7 @@ func openRoutedResource(ctx context.Context, connection recentConnection, reques
 	return negotiateResourceEndpoint(ctx, c, request)
 }
 
-func independentResourceRoute(connection recentConnection, request *message) (options, error) {
+func buildResourceRoute(connection recentConnection, request *message) (options, error) {
 	if err := validateRecentConnection(connection); err != nil {
 		return options{}, err
 	}

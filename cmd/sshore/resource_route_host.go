@@ -23,51 +23,63 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message) {
 		fail(fmt.Errorf("resource shell changed or unavailable"))
 		return
 	}
-	if len(request.Operations) != 1 || validateOperations(request.Operations) != nil {
-		fail(fmt.Errorf("invalid resource operation"))
-		return
-	}
-	op := request.Operations[0]
 	if len(request.ResourceRoute) != 0 {
 		if err := s.relayResourceRoute(c, request); err != nil {
 			fail(err)
 		}
 		return
 	}
+	if validateOperations(request.Operations) != nil {
+		fail(fmt.Errorf("invalid resource operation"))
+		return
+	}
+	op := request.Operations[0]
 	if err := s.consumeResourceApproval(request); err != nil {
 		fail(err)
 		return
 	}
-	var reverseRoute net.Conn
-	var releasePeer func()
-	if request.Peer != nil {
-		releasePeer = beginIncomingTask(*request.Peer, func() {
+	switch op.Kind {
+	case "tunnel":
+		if err := serveApprovedTunnel(c, request.Peer, op); err != nil {
+			fail(err)
+		}
+	case "mount", "mount-reverse":
+		serveApprovedMount(c, request, op)
+	default:
+		// validateOperations rejects unknown kinds before consuming approval.
+		fail(fmt.Errorf("invalid resource operation"))
+	}
+}
+
+func serveApprovedTunnel(c net.Conn, peer *peerRecord, op operation) error {
+	backend, ok := tunnelBackend.(reverseTunnelPlatform)
+	if !ok {
+		return errReverseTunUnsupported
+	}
+	worker, err := backend.connectReverse(op.WorkerID, op.Protocol)
+	if err != nil {
+		return err
+	}
+	defer worker.Close()
+	if peer != nil {
+		releasePeer := beginIncomingTask(*peer, func() {
 			_ = c.Close()
-			if reverseRoute != nil {
-				_ = reverseRoute.Close()
-			}
+			_ = worker.Close()
 		})
 		defer releasePeer()
 	}
-	if op.Kind == "tunnel" {
-		backend, ok := tunnelBackend.(reverseTunnelPlatform)
-		if !ok {
-			fail(errReverseTunUnsupported)
-			return
-		}
-		var err error
-		reverseRoute, err = backend.connectReverse(op.WorkerID, op.Protocol)
-		if err != nil {
-			fail(err)
-			return
-		}
-		defer reverseRoute.Close()
+	if writeResourceReady(c) == nil {
+		relayRoute(c, worker)
 	}
-	if writeMessage(c, message{Type: "resource_ready", SoftwareVersion: version}) != nil {
-		return
+	return nil
+}
+
+func serveApprovedMount(c net.Conn, request message, op operation) {
+	if request.Peer != nil {
+		releasePeer := beginIncomingTask(*request.Peer, func() { _ = c.Close() })
+		defer releasePeer()
 	}
-	if op.Kind == "tunnel" {
-		relayRoute(c, reverseRoute)
+	if writeResourceReady(c) != nil {
 		return
 	}
 	approval := sftp.Approval{
@@ -77,6 +89,11 @@ func (s *shellTask) serveRoutedResource(c net.Conn, request message) {
 	account, _ := localMachineIdentity()
 	_ = sftp.Serve(c, account, "", &approval, beginIncomingMountTask)
 }
+
+func writeResourceReady(c net.Conn) error {
+	return writeMessage(c, message{Type: "resource_ready", SoftwareVersion: version})
+}
+
 func (s *shellTask) consumeResourceApproval(request message) error {
 	return s.session.Inspect(func(state tmux.Snapshot) error {
 		if state.State == tmux.StateExited || state.Stopping || state.Attaching || state.Active != nil ||

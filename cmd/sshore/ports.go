@@ -84,10 +84,7 @@ func readLocalListeners(ctx context.Context) (listenerList, error) {
 }
 
 func runPortList(a cliArguments) (int, error) {
-	host, protocol, err := parseImportProtocol(a.operand(0))
-	if err != nil {
-		return 2, err
-	}
+	host, protocol := splitHostProtocol(a.operand(0))
 	if host != "" {
 		if err := validateHostOperand("lsof", host); err != nil {
 			return 2, err

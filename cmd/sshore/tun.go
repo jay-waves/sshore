@@ -48,25 +48,25 @@ type tunConfig struct {
 	ApprovalID string
 }
 
-func startTun(host string, sshArgs []string, name string) (int, error) {
+func startTun(tunnel tunConfig) (int, error) {
 	if tunnelBackend == nil {
 		return 2, usage("tunnel is supported on Linux and Windows amd64")
 	}
-	host, protocol, err := parseImportProtocol(host)
-	if err != nil {
-		return 2, err
-	}
-	if err := validateImportHost(host); err != nil {
-		return 2, err
-	}
-	config := resourceConfig{Tunnel: &tunConfig{Host: host, Name: name, Protocol: protocol, SSH: sshArgs}}
+	config := resourceConfig{Tunnel: &tunnel}
 	record, err := tunnelBackend.launchForward(config)
 	if err != nil {
-		return 1, fmt.Errorf("tunnel %s: %w", host, err)
+		return 1, fmt.Errorf("tunnel %s: %w", tunnel.Host, err)
 	}
 	reportResourceStartup(record)
 	fmt.Fprintln(os.Stdout, record.HostIP)
 	return 0, nil
+}
+
+func validateTunnelHost(host string) error {
+	if host == "." || host == ".." {
+		return usage("tunnel requires an SSH host")
+	}
+	return validateHostOperand("tunnel", host)
 }
 
 func (n tunConfig) validate() error {
@@ -85,7 +85,7 @@ func (n tunConfig) validate() error {
 		}
 		return nil
 	}
-	return validateImportHost(n.Host)
+	return validateTunnelHost(n.Host)
 }
 
 func (n tunConfig) transportProtocol() tun.Protocol {
@@ -146,7 +146,7 @@ func (tasks *daemonTasks) runReverseTun(ctx context.Context, config resourceConf
 	peer := service.peerTask("tunnel")
 	routeRequest.Peer = &peer
 	var destination sshio.Destination
-	carrier, err := openIndependentResource(ctx, *n.Connection, routeRequest, service.auth, &destination, service.observePeer)
+	carrier, err := openResourceRoute(ctx, *n.Connection, routeRequest, service.auth, &destination, service.observePeer)
 	if err != nil {
 		return err
 	}

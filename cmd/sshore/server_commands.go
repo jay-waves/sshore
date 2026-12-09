@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -36,16 +35,16 @@ type remoteServiceHello struct {
 
 type remoteServiceRequest struct {
 	onHost    func(hostInfo)
-	Argv      []string            `json:"argv,omitempty"`
+	Argv      []string          `json:"argv,omitempty"`
 	Mount     *mntExportRequest `json:"mount,omitempty"`
-	Peer      *peerRecord         `json:"peer,omitempty"`
-	Snapshot  *daemonSnapshot     `json:"snapshot,omitempty"`
-	Release   string              `json:"release"`
-	Operation string              `json:"operation"`
-	Mode      string              `json:"mode,omitempty"`
-	Name      string              `json:"name,omitempty"`
-	Directory string              `json:"directory,omitempty"`
-	Instance  TaskID              `json:"instance,omitzero"`
+	Peer      *peerRecord       `json:"peer,omitempty"`
+	Snapshot  *daemonSnapshot   `json:"snapshot,omitempty"`
+	Release   string            `json:"release"`
+	Operation string            `json:"operation"`
+	Mode      string            `json:"mode,omitempty"`
+	Name      string            `json:"name,omitempty"`
+	Directory string            `json:"directory,omitempty"`
+	Instance  TaskID            `json:"instance,omitzero"`
 }
 
 func startHostService(ctx context.Context, route options, req remoteServiceRequest) (*sshio.Process, error) {
@@ -166,29 +165,6 @@ func (d *launchDiagnostics) forward(out io.Writer) {
 	}
 	d.out = out
 	_, _ = d.buf.WriteTo(out)
-}
-
-func runRemoteService(args []string) error {
-	if len(args) != 0 {
-		return usage("invalid remote service request")
-	}
-	if err := writeFull(os.Stdout, []byte{remoteServiceHelloV1}); err != nil {
-		return err
-	}
-	if err := writeControlJSON(os.Stdout, remoteServiceHello{
-		Release: version, Host: hostInfo{Hostname: localHostname()},
-	}); err != nil {
-		return err
-	}
-	var req remoteServiceRequest
-	if err := readControlJSON(os.Stdin, &req, json.RejectUnknownMembers(true)); err != nil {
-		return fmt.Errorf("invalid remote service request: %w", err)
-	}
-	if err := checkPeerVersion(req.Release, "client"); err != nil {
-		_ = writeMessage(os.Stdout, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
-		return err
-	}
-	return serveRemoteRequest(req)
 }
 
 func runShellCommand(o options) (int, error) {
