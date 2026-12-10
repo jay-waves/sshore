@@ -6,19 +6,13 @@ import (
 	"io"
 	"net"
 
-	"github.com/xtaci/smux"
+	"github.com/jay-waves/sshore/internal/wsl"
 )
 
 const wslAgentMode = "wsl-agent"
 
-func wslMuxConfig() *smux.Config {
-	config := smux.DefaultConfig()
-	config.Version = 2
-	return config
-}
-
 func serveWSLAgent(pipe io.ReadWriteCloser) error {
-	mux, err := smux.Server(pipe, wslMuxConfig())
+	mux, err := wsl.NewSession(pipe, false)
 	if err != nil {
 		return err
 	}

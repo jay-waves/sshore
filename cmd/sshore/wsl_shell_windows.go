@@ -9,8 +9,6 @@ import (
 	"net"
 	"os"
 
-	"github.com/xtaci/smux"
-
 	transportio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/wsl"
 )
@@ -41,7 +39,7 @@ func openWSLShellTransport(ctx context.Context, o *options, transports clientTra
 		cancel()
 		return nil, err
 	}
-	context.AfterFunc(lifetime, func() { _ = pipes.mux.Close() })
+	context.AfterFunc(lifetime, func() { _ = pipes.session.Close() })
 	return attachGuestShell(ctx, o, transports, pipes, hostname, nil, lifetime, cancel)
 }
 
@@ -63,9 +61,9 @@ func startWSLService(ctx context.Context, distro string, req remoteServiceReques
 	stop := context.AfterFunc(startup, func() { _ = pipe.Close() })
 	defer stop()
 	if req.Operation == "shell" {
-		carrier.mux, err = smux.Client(pipe, wslMuxConfig())
+		carrier.session, err = wsl.NewSession(pipe, true)
 		if err == nil {
-			carrier.ReadWriter, err = carrier.mux.OpenStream()
+			carrier.ReadWriter, err = carrier.session.OpenStream(startup)
 		}
 		if err != nil {
 			_ = carrier.CloseAndWait()
@@ -91,14 +89,14 @@ func startWSLHostService(ctx context.Context, distro string, req remoteServiceRe
 
 type wslCarrier struct {
 	io.ReadWriter
-	distro string
-	cmd    *wsl.Command
-	mux    *smux.Session
+	distro  string
+	cmd     *wsl.Command
+	session *wsl.Session
 }
 
 func (w *wslCarrier) CloseAndWait() error {
-	if w.mux != nil {
-		_ = w.mux.Close()
+	if w.session != nil {
+		_ = w.session.Close()
 	}
 	return w.cmd.Close()
 }
@@ -112,12 +110,9 @@ func (w *wslCarrier) Destination() transportio.Destination {
 }
 
 func (w *wslCarrier) DialTCP(ctx context.Context, address string) (net.Conn, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	if !validDaemonDataAddress(address) {
 		return nil, fmt.Errorf("invalid WSL daemon endpoint")
 	}
 	// The agent already knows the endpoint from shell setup.
-	return w.mux.OpenStream()
+	return w.session.OpenStream(ctx)
 }
