@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	binaryencoding "encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +24,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/creack/pty"
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	bolt "go.etcd.io/bbolt"
 	cryptossh "golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
@@ -1617,16 +1617,12 @@ exit 23`
 			if err != nil {
 				t.Fatal(err)
 			}
-			var header [4]byte
-			binaryencoding.BigEndian.PutUint32(header[:], uint32(len(input)))
-			if _, err := stream.Write(append(header[:], input...)); err != nil {
+			if err := sshio.WriteControlFrame(stream, input, 1<<20); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := io.ReadFull(stream, header[:]); err != nil {
-				t.Fatal(err)
-			}
-			body := make([]byte, binaryencoding.BigEndian.Uint32(header[:]))
-			if _, err := io.ReadFull(stream, body); err != nil {
+			reader := bufio.NewReader(stream)
+			body, err := sshio.ReadControlFrame(reader, 1<<20)
+			if err != nil {
 				t.Fatal(err)
 			}
 			var problem string
@@ -1640,7 +1636,6 @@ exit 23`
 			if _, err := stream.Write(append(line, '\n')); err != nil {
 				t.Fatal(err)
 			}
-			reader := bufio.NewReader(stream)
 			line, err = reader.ReadBytes('\n')
 			if err != nil {
 				t.Fatal(err)

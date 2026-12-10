@@ -61,11 +61,15 @@ const (
 func writeMessage(w io.Writer, m message) error { return writeControlJSON(w, m) }
 
 func writeControlJSON(w io.Writer, value any) error {
+	return writeControlJSONLimit(w, value, maxControlMessage)
+}
+
+func writeControlJSONLimit(w io.Writer, value any, limit int) error {
 	body, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	return ssh.WriteControlFrame(w, body, maxControlMessage)
+	return ssh.WriteControlFrame(w, body, limit)
 }
 
 func readMessage(r io.Reader) (message, error) {
@@ -81,7 +85,11 @@ func readMessage(r io.Reader) (message, error) {
 }
 
 func readControlJSON(r io.Reader, target any, opts ...json.Options) error {
-	body, err := ssh.ReadControlFrame(r, maxControlMessage)
+	return readControlJSONLimit(r, target, maxControlMessage, opts...)
+}
+
+func readControlJSONLimit(r io.Reader, target any, limit int, opts ...json.Options) error {
+	body, err := ssh.ReadControlFrame(r, limit)
 	if err != nil {
 		return err
 	}

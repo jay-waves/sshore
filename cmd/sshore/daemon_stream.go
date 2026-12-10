@@ -1,19 +1,16 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/subtle"
-	"encoding/binary"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
-	"io"
 	"net"
 	"net/netip"
 	"path/filepath"
 	"time"
-
-	sshio "github.com/jay-waves/sshore/internal/ssh"
 )
 
 func validDaemonDataAddress(address string) bool {
@@ -44,19 +41,20 @@ func openDaemonData(ctx context.Context, raw net.Conn, endpoint daemonEndpoint, 
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
 	defer stop()
+	stream := bufferedConn{raw, bufio.NewReader(raw)}
 	body, err := json.Marshal(input)
 	if err == nil {
-		err = writeDaemonData(raw, daemonDataRequest{endpoint.Token, version, kind, body})
+		err = writeControlJSONLimit(stream, daemonDataRequest{endpoint.Token, version, kind, body}, daemonBodyLimit)
 	}
 	if err == nil {
 		var problem string
-		err = readDaemonData(raw, &problem)
+		err = readControlJSON(stream, &problem)
 		if err == nil && problem != "" {
 			err = errors.New(problem)
 		}
 	}
 	if err == nil && stop() {
-		return raw, nil
+		return stream, nil
 	}
 	_ = raw.Close()
 	if ctx.Err() != nil {
@@ -65,58 +63,27 @@ func openDaemonData(ctx context.Context, raw net.Conn, endpoint daemonEndpoint, 
 	return nil, err
 }
 
-func writeDaemonData(c net.Conn, v any) error {
-	body, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	if len(body) > daemonBodyLimit {
-		return errors.New("daemon data request exceeds size limit")
-	}
-	var header [4]byte
-	binary.BigEndian.PutUint32(header[:], uint32(len(body)))
-	if err := sshio.WriteFull(c, header[:]); err != nil {
-		return err
-	}
-	return sshio.WriteFull(c, body)
-}
-
-func readDaemonData(c net.Conn, v any) error {
-	var header [4]byte
-	if _, err := io.ReadFull(c, header[:]); err != nil {
-		return err
-	}
-	n := binary.BigEndian.Uint32(header[:])
-	if n == 0 || n > daemonBodyLimit {
-		return errors.New("invalid daemon data message size")
-	}
-	body := make([]byte, n)
-	if _, err := io.ReadFull(c, body); err != nil {
-		return err
-	}
-	return json.Unmarshal(body, v)
-}
-
 func serveDaemonData(c net.Conn, record daemonRecord, activity *daemonActivity) {
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	c = bufferedConn{c, bufio.NewReader(c)}
 	var req daemonDataRequest
-	if readDaemonData(c, &req) != nil {
+	if readControlJSONLimit(c, &req, daemonBodyLimit) != nil {
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(req.Token), []byte(record.Token)) != 1 {
-		_ = writeDaemonData(c, "unauthorized")
+		_ = writeControlJSON(c, "unauthorized")
 		return
 	}
 	if err := checkVersionCompatibility(record.Version, req.Version, "daemon client"); err != nil {
-		_ = writeDaemonData(c, err.Error())
+		_ = writeControlJSON(c, err.Error())
 		return
 	}
 	run, err := daemonDataHandler(req, activity)
 	if err != nil {
-		_ = writeDaemonData(c, err.Error())
+		_ = writeControlJSON(c, err.Error())
 		return
 	}
-	if writeDaemonData(c, "") == nil {
+	if writeControlJSON(c, "") == nil {
 		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 		run(c)
 	}
