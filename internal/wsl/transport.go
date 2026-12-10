@@ -1,5 +1,3 @@
-//go:build windows
-
 package wsl
 
 import (
@@ -90,4 +88,14 @@ type processPipe struct {
 func (p *processPipe) Close() error {
 	_ = p.ReadCloser.Close()
 	return p.WriteCloser.Close()
+}
+
+// NewSession multiplexes streams over a WslLaunch pipe.
+func NewSession(pipe io.ReadWriteCloser, initiator bool) (*smux.Session, error) {
+	config := smux.DefaultConfig()
+	config.Version = 2
+	if initiator {
+		return smux.Client(pipe, config)
+	}
+	return smux.Server(pipe, config)
 }
