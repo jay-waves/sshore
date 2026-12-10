@@ -117,3 +117,19 @@ func relayRoute(a, b io.ReadWriteCloser) {
 	<-closed
 	<-copied
 }
+
+func relayTCPStream(local net.Conn, stream interface {
+	io.ReadWriter
+	CloseWrite() error
+}) {
+	defer local.Close()
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(stream, local)
+		_ = stream.CloseWrite()
+		close(done)
+	}()
+	_, _ = io.Copy(local, stream)
+	_ = local.Close()
+	<-done
+}

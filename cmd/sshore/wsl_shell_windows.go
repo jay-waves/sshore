@@ -8,7 +8,8 @@ import (
 	"io"
 	"net"
 	"os"
-	"time"
+
+	"github.com/xtaci/smux"
 
 	transportio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/wsl"
@@ -40,23 +41,44 @@ func openWSLShellTransport(ctx context.Context, o *options, transports clientTra
 		cancel()
 		return nil, err
 	}
+	context.AfterFunc(lifetime, func() { _ = pipes.mux.Close() })
 	return attachGuestShell(ctx, o, transports, pipes, hostname, nil, lifetime, cancel)
 }
 
 func startWSLService(ctx context.Context, distro string, req remoteServiceRequest) (*wslCarrier, string, error) {
 	debugf("launching WSL service: distribution=%s operation=%s", distro, req.Operation)
-	cmd, err := wsl.Start(distro, remoteServiceSSHCommand)
+	command := remoteServiceSSHCommand
+	if req.Operation == "shell" {
+		command += " " + wslAgentMode
+	}
+	cmd, err := wsl.Start(distro, command)
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %w", errRemoteServiceUnavailable, err)
 	}
-	carrier := &wslCarrier{distro: distro, cmd: cmd}
+	pipe := &stdioPipe{ReadCloser: cmd.Stdout, WriteCloser: cmd.Stdin}
+	carrier := &wslCarrier{ReadWriter: pipe, distro: distro, cmd: cmd}
 	go func() { _, _ = io.Copy(os.Stderr, cmd.Stderr) }()
-	stop := context.AfterFunc(ctx, func() { _ = cmd.Kill() })
+	startup, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	stop := context.AfterFunc(startup, func() { _ = pipe.Close() })
 	defer stop()
+	if req.Operation == "shell" {
+		carrier.mux, err = smux.Client(pipe, wslMuxConfig())
+		if err == nil {
+			carrier.ReadWriter, err = carrier.mux.OpenStream()
+		}
+		if err != nil {
+			_ = carrier.CloseAndWait()
+			return nil, "", fmt.Errorf("%w: %w", errRemoteServiceUnavailable, err)
+		}
+	}
 	req.Release = version
 	hello, err := exchangeRemoteService(carrier, req)
-	if err != nil {
-		_ = cmd.Close()
+	if err != nil || !stop() {
+		_ = carrier.CloseAndWait()
+		if err == nil {
+			err = startup.Err()
+		}
 		return nil, "", err
 	}
 	return carrier, hello.Hostname, nil
@@ -68,13 +90,19 @@ func startWSLHostService(ctx context.Context, distro string, req remoteServiceRe
 }
 
 type wslCarrier struct {
+	io.ReadWriter
 	distro string
 	cmd    *wsl.Command
+	mux    *smux.Session
 }
 
-func (w *wslCarrier) Read(p []byte) (int, error)  { return w.cmd.Stdout.Read(p) }
-func (w *wslCarrier) Write(p []byte) (int, error) { return w.cmd.Stdin.Write(p) }
-func (w *wslCarrier) CloseAndWait() error         { return w.cmd.Close() }
+func (w *wslCarrier) CloseAndWait() error {
+	if w.mux != nil {
+		_ = w.mux.Close()
+	}
+	return w.cmd.Close()
+}
+
 func (w *wslCarrier) Wait() error {
 	_, err := w.cmd.Wait()
 	return err
@@ -84,49 +112,12 @@ func (w *wslCarrier) Destination() transportio.Destination {
 }
 
 func (w *wslCarrier) DialTCP(ctx context.Context, address string) (net.Conn, error) {
-	if err := guestDialTarget(address); err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	cmd, err := wsl.Start(w.distro, remoteServiceSSHCommand)
-	if err != nil {
-		return nil, err
+	if !validDaemonDataAddress(address) {
+		return nil, fmt.Errorf("invalid WSL daemon endpoint")
 	}
-	go func() { _, _ = io.Copy(os.Stderr, cmd.Stderr) }()
-	stop := context.AfterFunc(ctx, func() { _ = cmd.Kill() })
-	conn := &wslPipe{cmd: cmd}
-	_, err = exchangeRemoteService(conn, remoteServiceRequest{Release: version, Operation: "tcp-dial", Dial: address})
-	stop()
-	if err != nil || ctx.Err() != nil {
-		_ = cmd.Close()
-		if err == nil {
-			err = ctx.Err()
-		}
-		return nil, err
-	}
-	return conn, nil
+	// The agent already knows the endpoint from shell setup.
+	return w.mux.OpenStream()
 }
-
-type wslPipe struct{ cmd *wsl.Command }
-
-func (p *wslPipe) Read(b []byte) (int, error)  { return p.cmd.Stdout.Read(b) }
-func (p *wslPipe) Write(b []byte) (int, error) { return p.cmd.Stdin.Write(b) }
-func (p *wslPipe) Close() error                { return p.cmd.Close() }
-func (p *wslPipe) LocalAddr() net.Addr         { return wslPipeAddr("wsl") }
-func (p *wslPipe) RemoteAddr() net.Addr        { return wslPipeAddr("127.0.0.1") }
-func (p *wslPipe) SetDeadline(t time.Time) error {
-	return joinPipeErr(p.cmd.Stdout.SetDeadline(t), p.cmd.Stdin.SetDeadline(t))
-}
-func (p *wslPipe) SetReadDeadline(t time.Time) error  { return p.cmd.Stdout.SetDeadline(t) }
-func (p *wslPipe) SetWriteDeadline(t time.Time) error { return p.cmd.Stdin.SetDeadline(t) }
-
-func joinPipeErr(a, b error) error {
-	if a != nil {
-		return a
-	}
-	return b
-}
-
-type wslPipeAddr string
-
-func (a wslPipeAddr) Network() string { return "wsl" }
-func (a wslPipeAddr) String() string  { return string(a) }

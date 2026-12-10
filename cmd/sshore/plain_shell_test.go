@@ -36,11 +36,11 @@ func TestPlainRemoteShellGate(t *testing.T) {
 }
 
 func TestGuestDialStaysOnLoopback(t *testing.T) {
-	if err := guestDialTarget("127.0.0.1:1"); err != nil {
-		t.Fatal(err)
+	if !validDaemonDataAddress("127.0.0.1:1") {
+		t.Fatal("rejected IPv4 loopback")
 	}
 	for _, address := range []string{"", "10.0.0.1:1", "172.22.0.2:22", "[::1]:1", "127.0.0.1"} {
-		if err := guestDialTarget(address); err == nil {
+		if validDaemonDataAddress(address) {
 			t.Fatalf("accepted %q", address)
 		}
 	}

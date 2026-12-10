@@ -5,6 +5,7 @@ import (
 	"context"
 	json "encoding/json/v2"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -67,18 +68,18 @@ func prepareHostedShell(name, mode, instance, directory string) (shellSetup, err
 	return createHostedShell(context.Background(), executable, name, cwd, os.Environ())
 }
 
-func reportHostedShell(setup shellSetup) error {
+func reportHostedShell(out io.Writer, setup shellSetup) error {
 	var serverIP string
 	if fields := strings.Fields(os.Getenv("SSH_CONNECTION")); len(fields) == 4 {
 		if addr, err := netip.ParseAddr(fields[2]); err == nil {
 			serverIP = addr.Unmap().String()
 		}
 	}
-	if err := writeMessage(os.Stdout, message{Type: "setup_ready", Host: &hostAnnouncement{Info: localHostPlatform(), SSHServer: serverIP}, Setup: &setup}); err != nil {
+	if err := writeMessage(out, message{Type: "setup_ready", Host: &hostAnnouncement{Info: localHostPlatform(), SSHServer: serverIP}, Setup: &setup}); err != nil {
 		return err
 	}
 	if rows, err := readHostedShells(); err == nil {
-		_ = json.MarshalWrite(os.Stdout, rows)
+		_ = json.MarshalWrite(out, rows)
 	}
 	return nil
 }
@@ -97,7 +98,7 @@ func retentionHostedShell(m message) error {
 	return requestShellRetention(c, m)
 }
 
-func chooseDetachedHostedShell() (sessionTarget, error) {
+func chooseDetachedHostedShell(stream io.ReadWriter) (sessionTarget, error) {
 	rows, err := queryRegisteredTasks(taskQuery{Kind: "hosted", Detached: true})
 	if err != nil {
 		return sessionTarget{}, err
@@ -112,10 +113,10 @@ func chooseDetachedHostedShell() (sessionTarget, error) {
 	case 1:
 		return targets[0], nil
 	}
-	if err := writeMessage(os.Stdout, message{Type: "session_choice", SoftwareVersion: version, Targets: targets}); err != nil {
+	if err := writeMessage(stream, message{Type: "session_choice", SoftwareVersion: version, Targets: targets}); err != nil {
 		return sessionTarget{}, err
 	}
-	reply, err := readMessage(os.Stdin)
+	reply, err := readMessage(stream)
 	if err != nil {
 		return sessionTarget{}, err
 	}
@@ -129,36 +130,37 @@ func chooseDetachedHostedShell() (sessionTarget, error) {
 	return sessionTarget{}, fmt.Errorf("invalid shell selection")
 }
 
-func serveRemoteShell(mode, name, instance, directory string) (result error) {
+func serveRemoteShell(stream io.ReadWriter, req remoteServiceRequest) (_ shellSetup, result error) {
+	mode, name, instance := req.Mode, req.Name, req.Instance.String()
 	if mode != "new" && mode != "attach" {
-		return fmt.Errorf("invalid remote service")
+		return shellSetup{}, fmt.Errorf("invalid remote service")
 	}
 	if mode == "attach" && name == "" {
 		name = instance
 	}
 	if name != "" {
 		if err := validSession(name); err != nil {
-			return err
+			return shellSetup{}, err
 		}
 	}
 	// Fatal setup replies are framed; no human text ever enters IPC stdout.
 	defer func() {
 		if result != nil {
-			_ = writeMessage(os.Stdout, message{Type: "fatal", SoftwareVersion: version, Error: result.Error()})
+			_ = writeMessage(stream, message{Type: "fatal", SoftwareVersion: version, Error: result.Error()})
 		}
 	}()
 	if mode == "attach" && name == "" {
-		selected, err := chooseDetachedHostedShell()
+		selected, err := chooseDetachedHostedShell(stream)
 		if err != nil {
-			return err
+			return shellSetup{}, err
 		}
 		name = selected.Instance.String()
 	}
-	setup, err := prepareHostedShell(name, mode, instance, directory)
+	setup, err := prepareHostedShell(name, mode, instance, req.Directory)
 	if err != nil {
-		return err
+		return shellSetup{}, err
 	}
-	return reportHostedShell(setup)
+	return setup, reportHostedShell(stream, setup)
 }
 
 func dialHostedTask(ctx context.Context, id TaskID, timeout time.Duration) (net.Conn, error) {

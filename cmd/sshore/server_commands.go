@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -46,7 +45,6 @@ type remoteServiceRequest struct {
 	Mode      string            `json:"mode,omitempty"`
 	Name      string            `json:"name,omitempty"`
 	Directory string            `json:"directory,omitempty"`
-	Dial      string            `json:"dial,omitempty"`
 	Instance  TaskID            `json:"instance,omitzero"`
 }
 
@@ -139,37 +137,6 @@ func exchangeRemoteService(stream io.ReadWriter, req remoteServiceRequest) (host
 		return hostInfo{}, err
 	}
 	return hello.Host, nil
-}
-
-// A guest dial is the stdio substitute for an SSH direct-tcpip channel.
-// It only reaches the daemon's loopback listener.
-func guestDialTarget(address string) error {
-	if !validDaemonDataAddress(address) {
-		return fmt.Errorf("refusing dial outside 127.0.0.1")
-	}
-	return nil
-}
-
-func serveGuestDial(address string) error {
-	if err := guestDialTarget(address); err != nil {
-		return err
-	}
-	conn, err := net.Dial("tcp", address)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	done := make(chan struct{})
-	go func() {
-		_, _ = io.Copy(conn, os.Stdin)
-		if closer, ok := conn.(interface{ CloseWrite() error }); ok {
-			_ = closer.CloseWrite()
-		}
-		close(done)
-	}()
-	_, _ = io.Copy(os.Stdout, conn)
-	<-done
-	return nil
 }
 
 func remoteDaemonEndpoint(ctx context.Context, client *sshio.Client) (daemonRecord, error) {

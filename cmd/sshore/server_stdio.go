@@ -14,23 +14,15 @@ import (
 )
 
 func runRemoteService(args []string) error {
+	if len(args) == 1 && args[0] == wslAgentMode {
+		return serveWSLAgent(agentStdio())
+	}
 	if len(args) != 0 {
 		return usage("invalid remote service request")
 	}
-	if err := writeFull(os.Stdout, []byte{remoteServiceHelloV1}); err != nil {
-		return err
-	}
-	if err := writeControlJSON(os.Stdout, remoteServiceHello{
-		Release: version, Host: hostInfo{Hostname: localHostname()},
-	}); err != nil {
-		return err
-	}
-	var req remoteServiceRequest
-	if err := readControlJSON(os.Stdin, &req, json.RejectUnknownMembers(true)); err != nil {
-		return fmt.Errorf("invalid remote service request: %w", err)
-	}
-	if err := checkPeerVersion(req.Release, "client"); err != nil {
-		_ = writeMessage(os.Stdout, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
+	stream := agentStdio()
+	req, err := readRemoteServiceRequest(stream)
+	if err != nil {
 		return err
 	}
 	switch req.Operation {
@@ -51,7 +43,8 @@ func runRemoteService(args []string) error {
 	case "shell-command":
 		return serveShellCommand(req)
 	case "shell":
-		return serveRemoteShell(req.Mode, req.Name, req.Instance.String(), req.Directory)
+		_, err := serveRemoteShell(stream, req)
+		return err
 	case "mnt-export":
 		return serveMntExport(req.Mount)
 	case "mnt-agent":
@@ -71,10 +64,28 @@ func runRemoteService(args []string) error {
 		return writeControlJSON(os.Stdout, stats)
 	case "tun-agent":
 		return serveTunAgent(agentStdio(), req.Peer)
-	case "tcp-dial":
-		return serveGuestDial(req.Dial)
 	}
 	return usage("unknown remote service operation")
+}
+
+func readRemoteServiceRequest(stream io.ReadWriter) (remoteServiceRequest, error) {
+	var req remoteServiceRequest
+	if err := writeFull(stream, []byte{remoteServiceHelloV1}); err != nil {
+		return req, err
+	}
+	if err := writeControlJSON(stream, remoteServiceHello{
+		Release: version, Host: hostInfo{Hostname: localHostname()},
+	}); err != nil {
+		return req, err
+	}
+	if err := readControlJSON(stream, &req, json.RejectUnknownMembers(true)); err != nil {
+		return req, fmt.Errorf("invalid remote service request: %w", err)
+	}
+	if err := checkPeerVersion(req.Release, "client"); err != nil {
+		_ = writeMessage(stream, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
+		return req, err
+	}
+	return req, nil
 }
 
 type stdioPipe struct {

@@ -71,7 +71,7 @@ func serveTunFlow(stream sshio.Stream) {
 			conn.Close()
 			return
 		}
-		relayTunTCP(conn, stream)
+		relayTCPStream(conn, stream)
 	case 'u':
 		remote, err := net.ResolveUDPAddr("udp4", address)
 		if err != nil {
@@ -89,19 +89,6 @@ func serveTunFlow(stream sshio.Stream) {
 		}
 		relayTunUDP(stream, socket)
 	}
-}
-
-func relayTunTCP(local net.Conn, stream sshio.Stream) {
-	defer local.Close()
-	done := make(chan struct{})
-	go func() {
-		_, _ = io.Copy(stream, local)
-		_ = stream.CloseWrite()
-		close(done)
-	}()
-	_, _ = io.Copy(local, stream)
-	_ = local.Close()
-	<-done
 }
 
 func relayTunUDP(stream sshio.Stream, socket net.Conn) {

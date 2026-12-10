@@ -12,9 +12,9 @@ does not match. The plain session has no task, so detach, mount, and tunnel
 stay unavailable. `attach` and reconnect keep the release check.
 
 A registered WSL distribution uses the same service. `WslLaunch` runs
-`ssho service` inside the distro. Each later daemon connection is another
-launch that dials only `127.0.0.1` and splices the pipes. The bytes stay on
-this machine, so that path adds no encryption. `mount DISTRO` and
+`ssho service wsl-agent` once per managed shell connection. The first smux
+stream carries shell setup. Later streams connect to the account daemon
+endpoint selected during setup. The pipes need no WSL network configuration. `mount DISTRO` and
 `tunnel DISTRO` keep their UNC and NAT-address shortcuts.
 
 | Command | Transport | Startup exchange |

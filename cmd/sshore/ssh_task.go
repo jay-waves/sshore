@@ -57,7 +57,7 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 }
 
 // guestShell is one authenticated exec plus later loopback dials.
-// SSH dials through the connection. WSL dials through another service process.
+// Both SSH and WSL open child streams on the existing connection.
 type guestShell interface {
 	io.ReadWriter
 	DialTCP(context.Context, string) (net.Conn, error)
