@@ -69,14 +69,11 @@ jobs:
       - name: Prepare signed WinDivert runtime
         shell: bash
         run: |
-          mkdir -p dist
-          curl --fail --location https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip -o "$RUNNER_TEMP/windivert.zip"
-          go run ./scripts windivert "$RUNNER_TEMP/windivert.zip" dist
+          go run ./scripts windivert dist
       - name: Prepare WinFsp bundle prerequisite
         shell: bash
         run: |
-          curl --fail --location https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi -o dist/winfsp.msi
-          echo '36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19  dist/winfsp.msi' | sha256sum --check
+          go run ./scripts winfsp dist
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
