@@ -22,28 +22,19 @@ func registeredWSL(host string) bool {
 }
 
 func openWSLShellTransport(ctx context.Context, o *options, transports clientTransports) (net.Conn, error) {
-	mode := "new"
-	name := o.session
-	if o.command == "attach" {
-		mode = "attach"
-		if o.instance != 0 {
-			name = o.instance.String()
-		}
-	}
-	req := remoteServiceRequest{Operation: "shell", Mode: mode, Name: name, Instance: o.instance, Directory: o.startupDirectory}
 	lifetime, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	stopSetup := context.AfterFunc(ctx, cancel)
 	defer stopSetup()
-	pipes, hostname, err := startWSLService(lifetime, o.wslDistribution, req)
+	pipes, hostname, err := startWSLService(lifetime, o.wslDistribution, shellServiceRequest(o))
 	if err != nil {
 		cancel()
 		return nil, err
 	}
 	context.AfterFunc(lifetime, func() { _ = pipes.CloseAndWait() })
-	return attachGuestShell(ctx, o, transports, pipes, hostname, nil, lifetime, cancel)
+	return attachGuestShell(ctx, o, transports, pipes, transportio.Destination{Host: o.wslDistribution}, hostname, nil, lifetime, cancel)
 }
 
-func startWSLService(ctx context.Context, distro string, req remoteServiceRequest) (*wslCarrier, string, error) {
+func startWSLService(ctx context.Context, distro string, req remoteServiceRequest) (*wsl.Transport, string, error) {
 	debugf("launching WSL service: distribution=%s operation=%s", distro, req.Operation)
 	command := remoteServiceSSHCommand
 	multiplex := req.Operation == "shell"
@@ -65,27 +56,10 @@ func startWSLService(ctx context.Context, distro string, req remoteServiceReques
 		}
 		return nil, "", fmt.Errorf("%w: %w", errRemoteServiceUnavailable, err)
 	}
-	return &wslCarrier{Transport: transport, distro: distro}, hello.Hostname, nil
+	return transport, hello.Hostname, nil
 }
 
 func startWSLHostService(ctx context.Context, distro string, req remoteServiceRequest) (hostServiceStream, error) {
 	stream, _, err := startWSLService(ctx, distro, req)
 	return stream, err
-}
-
-type wslCarrier struct {
-	*wsl.Transport
-	distro string
-}
-
-func (w *wslCarrier) Destination() transportio.Destination {
-	return transportio.Destination{Host: w.distro}
-}
-
-func (w *wslCarrier) DialTCP(ctx context.Context, address string) (net.Conn, error) {
-	if !validDaemonDataAddress(address) {
-		return nil, fmt.Errorf("invalid WSL daemon endpoint")
-	}
-	// The agent already knows the endpoint from shell setup.
-	return w.OpenStream(ctx)
 }

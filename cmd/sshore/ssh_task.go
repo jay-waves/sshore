@@ -17,15 +17,7 @@ import (
 
 // The foreground client owns the SSH transport across its same-host switches.
 func openRemoteShellTransport(ctx context.Context, o *options, transports clientTransports, auth *sshAuthEndpoint, observed *transportio.Destination) (net.Conn, error) {
-	mode := "new"
-	name := o.session
-	if o.command == "attach" {
-		mode = "attach"
-		if o.instance != 0 {
-			name = o.instance.String()
-		}
-	}
-	req := remoteServiceRequest{Operation: "shell", Mode: mode, Name: name, Instance: o.instance, Directory: o.startupDirectory}
+	req := shellServiceRequest(o)
 	var hostname string
 	req.onHost = func(info hostInfo) { hostname = info.Hostname }
 	connection := remoteService(sshConnectionOptions(*o), req)
@@ -53,19 +45,10 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	if observed != nil {
 		*observed = pipes.Destination()
 	}
-	return attachGuestShell(ctx, o, transports, pipes, hostname, diagnostics, lifetime, cancel)
+	return attachGuestShell(ctx, o, transports, pipes, pipes.Destination(), hostname, diagnostics, lifetime, cancel)
 }
 
-// guestShell is one authenticated exec plus later loopback dials.
-// Both SSH and WSL open child streams on the existing connection.
-type guestShell interface {
-	io.ReadWriter
-	DialTCP(context.Context, string) (net.Conn, error)
-	CloseAndWait() error
-	Destination() transportio.Destination
-}
-
-func attachGuestShell(ctx context.Context, o *options, transports clientTransports, pipes guestShell, hostname string, diagnostics *shellDiagnostics, lifetime context.Context, cancel context.CancelFunc) (net.Conn, error) {
+func shellServiceRequest(o *options) remoteServiceRequest {
 	mode := "new"
 	name := o.session
 	if o.command == "attach" {
@@ -74,8 +57,20 @@ func attachGuestShell(ctx context.Context, o *options, transports clientTranspor
 			name = o.instance.String()
 		}
 	}
+	return remoteServiceRequest{Operation: "shell", Mode: mode, Name: name, Instance: o.instance, Directory: o.startupDirectory}
+}
+
+// guestShell is one authenticated exec plus later loopback dials.
+// Both SSH and WSL open child streams on the existing connection.
+type guestShell interface {
+	io.ReadWriter
+	DialTCP(context.Context, string) (net.Conn, error)
+	CloseAndWait() error
+}
+
+func attachGuestShell(ctx context.Context, o *options, transports clientTransports, pipes guestShell, destination transportio.Destination, hostname string, diagnostics *shellDiagnostics, lifetime context.Context, cancel context.CancelFunc) (net.Conn, error) {
 	closeGuest := func() { cancel(); _ = pipes.CloseAndWait() }
-	ready, err := negotiateShellSetup(pipes, o.host, mode == "attach" && name == "")
+	ready, err := negotiateShellSetup(pipes, o.host, o.command == "attach" && o.session == "" && o.instance == 0)
 	if err != nil {
 		if errors.Is(err, io.EOF) {
 			if process, ok := pipes.(*transportio.Process); ok {
@@ -95,13 +90,12 @@ func attachGuestShell(ctx context.Context, o *options, transports clientTranspor
 		closeGuest()
 		return nil, err
 	}
-	if mode == "attach" && o.instance != 0 && o.instance != setup.Target.Instance {
+	if o.command == "attach" && o.instance != 0 && o.instance != setup.Target.Instance {
 		closeGuest()
 		return nil, fmt.Errorf("shell instance changed; refresh with ssho pslist")
 	}
 	info := ready.AdvertisedHost()
 	info.Hostname = hostname
-	destination := pipes.Destination()
 	info.User, info.Address, info.Port = destination.User, destination.ObservedAddress(""), destination.Port
 	if ready.Host != nil && ready.Host.SSHServer != "" {
 		info.Address = destination.ObservedAddress(ready.Host.SSHServer)
@@ -125,7 +119,7 @@ func attachGuestShell(ctx context.Context, o *options, transports clientTranspor
 		return openDaemonData(ctx, channel, setup.Daemon, dataTask, uid)
 	}
 	closeTask := closeGuest
-	if mode == "new" {
+	if o.command != "attach" {
 		stop, done, err := claimShellOwner(lifetime, func() (net.Conn, error) { return open(ctx, setup.Target.Instance.String()) }, setup.Target.Instance.String())
 		if err != nil {
 			closeGuest()

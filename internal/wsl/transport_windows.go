@@ -7,13 +7,15 @@ import (
 	"io"
 	"net"
 	"sync"
+
+	"github.com/xtaci/smux"
 )
 
 // Transport owns one WslLaunch process and its optional multiplexed session.
 type Transport struct {
 	io.ReadWriter
 	process *Command
-	session *Session
+	session *smux.Session
 	close   func() error
 }
 
@@ -38,7 +40,7 @@ func StartTransport(ctx context.Context, distro, command string, multiplex bool,
 	if multiplex {
 		t.session, err = NewSession(pipe, true)
 		if err == nil {
-			t.ReadWriter, err = t.session.OpenStream(ctx)
+			t.ReadWriter, err = t.session.OpenStream()
 		}
 	}
 	if err == nil {
@@ -54,11 +56,23 @@ func StartTransport(ctx context.Context, distro, command string, multiplex bool,
 	return t, nil
 }
 
-func (t *Transport) OpenStream(ctx context.Context) (net.Conn, error) {
+// DialTCP opens a stream to the endpoint already selected by the agent.
+func (t *Transport) DialTCP(ctx context.Context, _ string) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if t.session == nil {
 		return nil, io.ErrClosedPipe
 	}
-	return t.session.OpenStream(ctx)
+	stream, err := t.session.OpenStream()
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		_ = stream.Close()
+		return nil, err
+	}
+	return stream, nil
 }
 
 func (t *Transport) CloseAndWait() error { return t.close() }
