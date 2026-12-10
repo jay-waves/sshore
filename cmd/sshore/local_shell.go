@@ -93,7 +93,11 @@ func retentionLocalShell(id TaskID, m message) error {
 
 func runLocalShell(tasks *daemonTasks, req localDaemonRequest, ready func(sessionTarget) error) error {
 	// Register before publishing readiness. Attachments do not own the shell.
-	s, err := tasks.newShellWithWSL(req.Name, req.Directory, req.Env, nil, false, req.WSLDistribution)
+	var parent *shellTask
+	if req.Parent != 0 {
+		parent, _ = tasks.lookupNumber(req.Parent).(*shellTask)
+	}
+	s, err := tasks.newShellWithWSL(req.Name, req.Directory, req.Env, parent, false, req.WSLDistribution)
 	if err != nil {
 		return err
 	}
@@ -172,7 +176,7 @@ func startLocalSessionContext(ctx context.Context, o options) (shellSetup, error
 		env = os.Environ()
 	}
 
-	c, endpoint, err := openLocalDaemonContext(ctx, localDaemonRequest{Name: name, Directory: dir, Env: env, WSLDistribution: o.wslDistribution})
+	c, endpoint, err := openLocalDaemonContext(ctx, localDaemonRequest{Name: name, Directory: dir, Env: env, Parent: shellIDFromEnvironment(), WSLDistribution: o.wslDistribution})
 	if err != nil {
 		return empty, err
 	}

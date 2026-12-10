@@ -123,7 +123,7 @@ func runStats(a cliArguments) (int, error) {
 		hostLabel = s.Hostname
 	}
 	fmt.Fprintf(&out, "%s  %s\n", cleanText(hostLabel), cleanText(sshAddress))
-	fmt.Fprintf(&out, "%s  %s  %s  %s\n", label("OS"), cleanText(s.OS), label("CPU_ARCH"), cleanText(s.Arch))
+	fmt.Fprintf(&out, "%s  %s  %s\n", label("OS"), cleanText(s.OS), cleanText(s.Arch))
 	fmt.Fprintf(&out, "%s  %s\n", label("UP"), formatUptime(s.Uptime))
 	fmt.Fprintf(&out, "%s  %.0f%% · %d cores", label("CPU"), math.Max(0, math.Min(100, s.CPUPercent)), s.Cores)
 	if s.LoadAvailable {

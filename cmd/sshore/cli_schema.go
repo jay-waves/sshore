@@ -778,15 +778,6 @@ SSH options
 HOST may be an alias from ~/.ssh/config. Use a terminal for prompts.
 Specify -p, -J and -F only once.
 `)
-		out.WriteString("\nDisabled OpenSSH options\n")
-		var disabled []string
-		for name := range disabledSSHOptions {
-			disabled = append(disabled, name)
-		}
-		slices.Sort(disabled)
-		for _, name := range disabled {
-			fmt.Fprintf(&out, "  %-4s %s\n", name, disabledSSHOptions[name].reason)
-		}
 		_, err := io.WriteString(w, out.String())
 		return err
 	}

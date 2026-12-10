@@ -474,7 +474,7 @@ exit 23`
 
 	scenario("stats collects a compact overview locally and over SSH", func(t *testing.T, ctx context.Context) {
 		check := func(args []string, output string) {
-			for _, field := range []string{"OS", "CPU_ARCH", "UP", "CPU", "MEM"} {
+			for _, field := range []string{"OS", "UP", "CPU", "MEM"} {
 				if !strings.Contains(output, field) {
 					t.Fatalf("stats %v omitted %s:\n%s", args, field, output)
 				}
