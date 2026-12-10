@@ -1,7 +1,9 @@
 package main
 
 import (
+	"archive/zip"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -45,6 +47,12 @@ func buildBinaryName(target string) string {
 }
 
 func run(args []string) error {
+	if len(args) > 0 && args[0] == "windivert" {
+		if len(args) != 3 {
+			return fmt.Errorf("usage: go run ./scripts windivert <archive> <destination>")
+		}
+		return extractWinDivert(args[1], args[2])
+	}
 	if len(args) > 0 && args[0] == "go" {
 		if len(args) == 1 {
 			return fmt.Errorf("usage: go run ./scripts go <command> [args...]")
@@ -73,6 +81,52 @@ func run(args []string) error {
 		return fmt.Errorf("invalid release version %q", tag)
 	}
 	return buildPackages(version)
+}
+
+func extractWinDivert(archive, destination string) error {
+	z, err := zip.OpenReader(archive)
+	if err != nil {
+		return err
+	}
+	defer z.Close()
+	want := map[string]string{
+		"WinDivert-2.2.2-A/x64/WinDivert.dll":   "WinDivert.dll",
+		"WinDivert-2.2.2-A/x64/WinDivert64.sys": "WinDivert64.sys",
+		"WinDivert-2.2.2-A/LICENSE":             "WinDivert-LICENSE.txt",
+		"WinDivert-2.2.2-A/README":              "WinDivert-README.txt",
+	}
+	if err := os.MkdirAll(destination, 0755); err != nil {
+		return err
+	}
+	for _, entry := range z.File {
+		name, ok := want[entry.Name]
+		if !ok {
+			continue
+		}
+		r, err := entry.Open()
+		if err != nil {
+			return err
+		}
+		out, err := os.Create(filepath.Join(destination, name))
+		if err != nil {
+			r.Close()
+			return err
+		}
+		_, copyErr := io.Copy(out, r)
+		closeErr := out.Close()
+		r.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		delete(want, entry.Name)
+	}
+	if len(want) != 0 {
+		return fmt.Errorf("WinDivert archive is missing required files")
+	}
+	return nil
 }
 
 func buildPackages(version string) error {

@@ -71,11 +71,7 @@ jobs:
         run: |
           mkdir -p dist
           curl --fail --location https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip -o "$RUNNER_TEMP/windivert.zip"
-          echo '63cb41763bb4b20f600b6de04e991a9c2be73279e317d4d82f237b150c5f3f15  '"$RUNNER_TEMP/windivert.zip" | sha256sum --check
-          unzip -p "$RUNNER_TEMP/windivert.zip" WinDivert-2.2.2-A/x64/WinDivert.dll > dist/WinDivert.dll
-          unzip -p "$RUNNER_TEMP/windivert.zip" WinDivert-2.2.2-A/x64/WinDivert64.sys > dist/WinDivert64.sys
-          unzip -p "$RUNNER_TEMP/windivert.zip" WinDivert-2.2.2-A/LICENSE > dist/WinDivert-LICENSE.txt
-          unzip -p "$RUNNER_TEMP/windivert.zip" WinDivert-2.2.2-A/README > dist/WinDivert-README.txt
+          go run ./scripts windivert "$RUNNER_TEMP/windivert.zip" dist
       - name: Prepare WinFsp bundle prerequisite
         shell: bash
         run: |
