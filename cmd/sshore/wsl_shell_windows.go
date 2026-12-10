@@ -39,47 +39,33 @@ func openWSLShellTransport(ctx context.Context, o *options, transports clientTra
 		cancel()
 		return nil, err
 	}
-	context.AfterFunc(lifetime, func() { _ = pipes.session.Close() })
+	context.AfterFunc(lifetime, func() { _ = pipes.CloseAndWait() })
 	return attachGuestShell(ctx, o, transports, pipes, hostname, nil, lifetime, cancel)
 }
 
 func startWSLService(ctx context.Context, distro string, req remoteServiceRequest) (*wslCarrier, string, error) {
 	debugf("launching WSL service: distribution=%s operation=%s", distro, req.Operation)
 	command := remoteServiceSSHCommand
-	if req.Operation == "shell" {
+	multiplex := req.Operation == "shell"
+	if multiplex {
 		command += " " + wslAgentMode
 	}
-	cmd, err := wsl.Start(distro, command)
-	if err != nil {
-		return nil, "", fmt.Errorf("%w: %w", errRemoteServiceUnavailable, err)
-	}
-	pipe := &stdioPipe{ReadCloser: cmd.Stdout, WriteCloser: cmd.Stdin}
-	carrier := &wslCarrier{ReadWriter: pipe, distro: distro, cmd: cmd}
-	go func() { _, _ = io.Copy(os.Stderr, cmd.Stderr) }()
 	startup, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	stop := context.AfterFunc(startup, func() { _ = pipe.Close() })
-	defer stop()
-	if req.Operation == "shell" {
-		carrier.session, err = wsl.NewSession(pipe, true)
-		if err == nil {
-			carrier.ReadWriter, err = carrier.session.OpenStream(startup)
-		}
-		if err != nil {
-			_ = carrier.CloseAndWait()
-			return nil, "", fmt.Errorf("%w: %w", errRemoteServiceUnavailable, err)
-		}
-	}
 	req.Release = version
-	hello, err := exchangeRemoteService(carrier, req)
-	if err != nil || !stop() {
-		_ = carrier.CloseAndWait()
-		if err == nil {
-			err = startup.Err()
+	var hello hostInfo
+	var exchangeErr error
+	transport, err := wsl.StartTransport(startup, distro, command, multiplex, os.Stderr, func(stream io.ReadWriter) error {
+		hello, exchangeErr = exchangeRemoteService(stream, req)
+		return exchangeErr
+	})
+	if err != nil {
+		if exchangeErr != nil && startup.Err() == nil {
+			return nil, "", exchangeErr
 		}
-		return nil, "", err
+		return nil, "", fmt.Errorf("%w: %w", errRemoteServiceUnavailable, err)
 	}
-	return carrier, hello.Hostname, nil
+	return &wslCarrier{Transport: transport, distro: distro}, hello.Hostname, nil
 }
 
 func startWSLHostService(ctx context.Context, distro string, req remoteServiceRequest) (hostServiceStream, error) {
@@ -88,23 +74,10 @@ func startWSLHostService(ctx context.Context, distro string, req remoteServiceRe
 }
 
 type wslCarrier struct {
-	io.ReadWriter
-	distro  string
-	cmd     *wsl.Command
-	session *wsl.Session
+	*wsl.Transport
+	distro string
 }
 
-func (w *wslCarrier) CloseAndWait() error {
-	if w.session != nil {
-		_ = w.session.Close()
-	}
-	return w.cmd.Close()
-}
-
-func (w *wslCarrier) Wait() error {
-	_, err := w.cmd.Wait()
-	return err
-}
 func (w *wslCarrier) Destination() transportio.Destination {
 	return transportio.Destination{Host: w.distro}
 }
@@ -114,5 +87,5 @@ func (w *wslCarrier) DialTCP(ctx context.Context, address string) (net.Conn, err
 		return nil, fmt.Errorf("invalid WSL daemon endpoint")
 	}
 	// The agent already knows the endpoint from shell setup.
-	return w.session.OpenStream(ctx)
+	return w.OpenStream(ctx)
 }
