@@ -586,7 +586,9 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		if t := o.reusable; t != nil && t.owner == o.instance {
 			t.owner = 0
 			delete(transports, t)
-			t.close()
+			if t.close != nil {
+				t.close()
+			}
 		}
 	}
 	requestConsoleInventory := func(name string) error {
@@ -686,6 +688,9 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 				if err := display.resize(cols); err != nil {
 					return 1, err
 				}
+				if console != nil {
+					console.editor.Resize(cols, rows)
+				}
 				if err = streamMessage(control, message{Type: "resize", TerminalDisplay: terminalDisplay{Cols: uint16(c), Rows: uint16(r)}}); err != nil {
 					return 255, err
 				}
@@ -711,7 +716,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						return 255, err
 					}
 				case e.console.Line != nil:
-					command, ok := console.readCommand(*e.console.Line, panel.directory)
+					command, ok := console.readCommand(*e.console.Line)
 					if !ok {
 						break
 					}
@@ -785,11 +790,13 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 							break
 						}
 						host := o.host
+						hostname := o.hostInfo.Hostname
 						if o.local {
 							host = "local"
+							hostname = localHostname()
 						}
 						panel.directory = ""
-						console = openCommandConsole(ctx, emit, host, cols, color, true)
+						console = openCommandConsole(ctx, emit, host, hostname, panel.directory, cols, rows, color, true)
 						if len(openingInput) > 0 && !console.editor.TryInput(openingInput) {
 							keyErr = leaveConsole()
 						}
@@ -921,6 +928,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 								if o.local {
 									panel.localDirectory = panel.directory
 								}
+								console.setDirectory(panel.directory)
 							}
 							console.show("")
 						}

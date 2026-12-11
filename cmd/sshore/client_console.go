@@ -14,7 +14,6 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	logutil "github.com/jay-waves/sshore/internal/log"
-	"github.com/jay-waves/sshore/internal/shell"
 	"github.com/jay-waves/sshore/internal/term"
 	"github.com/jay-waves/sshore/internal/termui"
 	xterm "golang.org/x/term"
@@ -30,6 +29,7 @@ type commandConsole struct {
 	escape   <-chan time.Time
 	output   []byte
 	editor   *termui.Console
+	hostname string
 	targets  []sessionTarget
 	attached bool
 }
@@ -40,21 +40,24 @@ const consoleParentLookup = "attach:parent:"
 
 const consoleHelp = `pslist (ps)       Show task details
 list (ls)         List known destinations
-pwd               Show the current directory
 attach [ID|name]  Resume a session (alias: a)
 shell [--live-on] Open a shell (alias: sh)
 exit              Close the command console`
 
-func openCommandConsole(ctx context.Context, send func(clientEvent), host string, width int, color, attached bool) *commandConsole {
-	c := &commandConsole{attached: attached}
+func openCommandConsole(ctx context.Context, send func(clientEvent), promptHost, hostname, directory string, width, rows int, color, attached bool) *commandConsole {
+	c := &commandConsole{attached: attached, hostname: hostname}
 	const prefix = "ssho on "
 	const suffix = "> "
-	host = ansi.Truncate(cleanText(host), max(1, width-len(prefix)-len(suffix)-4), "…")
-	prompt := termui.FormatPrompt(color, prefix+host+suffix)
-	c.editor = termui.StartConsole(ctx, prompt, width, color, func(e termui.ConsoleEvent) {
+	promptHost = ansi.Truncate(cleanText(promptHost), max(1, width-len(prefix)-len(suffix)-4), "…")
+	prompt := termui.FormatPrompt(color, prefix+promptHost+suffix)
+	c.editor = termui.StartConsole(ctx, prompt, width, rows, color, directory, hostname, func(e termui.ConsoleEvent) {
 		send(clientEvent{consoleSource: c, console: e})
 	})
 	return c
+}
+
+func (c *commandConsole) setDirectory(directory string) {
+	c.editor.SetStatusLine(directory, c.hostname)
 }
 
 func (c *commandConsole) close() {
@@ -114,7 +117,7 @@ type consoleCompleter struct {
 func (completion consoleCompleter) Do(line []rune, pos int) ([][]rune, int) {
 	prefix := string(line[:pos])
 	word := prefix
-	candidates := []string{"attach", "exit", "help", "shell", "pslist", "list", "pwd"}
+	candidates := []string{"attach", "exit", "help", "shell", "pslist", "list"}
 	if completion.attached {
 		candidates = append(candidates, "detach")
 	}
@@ -151,7 +154,7 @@ func (c *commandConsole) show(body string) {
 }
 
 func parseConsoleCommand(line string, attached bool) (cliArguments, error) {
-	args, err := shell.ParseCommand(line)
+	args, err := parseCommandLine(line)
 	if err != nil {
 		return cliArguments{}, err
 	}
@@ -160,7 +163,7 @@ func parseConsoleCommand(line string, attached bool) (cliArguments, error) {
 	}
 	name, operands := canonicalCommand(args[0]), args[1:]
 	switch name {
-	case "help", "pwd", "exit":
+	case "help", "exit":
 		if len(operands) != 0 {
 			return cliArguments{}, usage("%s does not accept arguments in the command console", name)
 		}
@@ -182,7 +185,7 @@ func parseConsoleCommand(line string, attached bool) (cliArguments, error) {
 }
 
 // Consume input and display built-in responses before dispatching work.
-func (c *commandConsole) readCommand(line, directory string) (cliArguments, bool) {
+func (c *commandConsole) readCommand(line string) (cliArguments, bool) {
 	parsed, err := parseConsoleCommand(line, c.attached)
 	switch {
 	case errors.Is(err, errHelp) || parsed.command == "help" && err == nil:
@@ -193,8 +196,6 @@ func (c *commandConsole) readCommand(line, directory string) (cliArguments, bool
 		c.show(help + "\n\n" + strings.TrimRight(inventoryStateHelp, "\n"))
 	case err != nil:
 		c.show(err.Error())
-	case parsed.command == "pwd":
-		c.show(cleanText(directory))
 	case parsed.command == "":
 		c.show("")
 	default:
@@ -336,7 +337,7 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 		}
 	}
 	termui.WriteConsoleBody(terminalOutput, "No shell attached. Use attach or shell, or type exit to leave.")
-	console := openCommandConsole(ctx, emit, "local", cols, color, false)
+	console := openCommandConsole(ctx, emit, "local", localHostname(), panel.localDirectory, cols, rows, color, false)
 	defer console.close()
 	keyCtx, cancelKeyboard := context.WithCancel(ctx)
 	stopKeyboard, err := term.StartKeyboard(keyCtx, func(data []byte, err error) {
@@ -402,7 +403,7 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 					return nil, nil
 				}
 			case event.console.Line != nil:
-				command, ok := console.readCommand(*event.console.Line, panel.localDirectory)
+				command, ok := console.readCommand(*event.console.Line)
 				if !ok {
 					continue
 				}

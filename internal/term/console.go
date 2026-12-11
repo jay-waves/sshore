@@ -56,7 +56,7 @@ func (s *InputState) BeginConsole(out io.Writer) error {
 // output is replayed. Applications on the alternate screen may need a redraw.
 func (s *InputState) EndConsole(out io.Writer) error {
 	var b strings.Builder
-	b.WriteString(finishTerminalOutput)
+	b.WriteString(finishTerminalOutput + "\x1b[r")
 	b.WriteString("\x1b[<1u")
 	if s.modes.alternateScreen == 0 {
 		b.WriteString("\x1b[?1049l")

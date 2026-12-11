@@ -15,10 +15,15 @@ import (
 
 // Console edits commands using bytes supplied by the terminal's input owner.
 type Console struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	input   chan []byte
-	prompts chan consolePrompt
+	ctx      context.Context
+	cancel   context.CancelFunc
+	input    chan []byte
+	prompts  chan consolePrompt
+	width    int
+	rows     int
+	status   struct{ left, right string }
+	statusMu sync.Mutex
+	send     func(ConsoleEvent)
 }
 
 type consolePrompt struct {
@@ -119,9 +124,10 @@ func cleanConsoleLine(line string, color bool) string {
 
 // StartConsole starts a Readline editor. The caller continues to own the
 // terminal modes and serializes emitted output with its other terminal writes.
-func StartConsole(ctx context.Context, prompt string, width int, color bool, send func(ConsoleEvent)) *Console {
+func StartConsole(ctx context.Context, prompt string, width, rows int, color bool, left, right string, send func(ConsoleEvent)) *Console {
 	ctx, cancel := context.WithCancel(ctx)
-	c := &Console{ctx: ctx, cancel: cancel, input: make(chan []byte, 32), prompts: make(chan consolePrompt, 1)}
+	c := &Console{ctx: ctx, cancel: cancel, input: make(chan []byte, 32), prompts: make(chan consolePrompt, 1), width: width, rows: rows, send: send}
+	c.status.left, c.status.right = CleanText(left), CleanText(right)
 	reader, writer := io.Pipe()
 	go func() {
 		defer writer.Close()
@@ -136,21 +142,22 @@ func StartConsole(ctx context.Context, prompt string, width int, color bool, sen
 			}
 		}
 	}()
-	go c.edit(reader, prompt, width, color, send)
+	go c.edit(reader, prompt, color, send)
 	return c
 }
 
-func (c *Console) edit(in *io.PipeReader, prompt string, width int, color bool, send func(ConsoleEvent)) {
+func (c *Console) edit(in *io.PipeReader, prompt string, color bool, send func(ConsoleEvent)) {
 	defer c.Close()
 	defer in.Close()
 	stop := context.AfterFunc(c.ctx, func() { _ = in.Close() })
 	defer stop()
 	out := &consoleWriter{send: func(p []byte) { send(ConsoleEvent{Output: p}) }}
+	send(ConsoleEvent{Output: c.statusScreen()})
 	complete := &consoleCompletion{}
 	editor, err := readline.NewEx(&readline.Config{
 		Prompt: prompt, Stdin: in, Stdout: out, Stderr: out,
 		ForceUseInteractive: true, HistoryLimit: -1, DisableAutoSaveHistory: true,
-		FuncGetWidth: func() int { return max(2, width) },
+		FuncGetWidth: c.getWidth,
 		FuncMakeRaw:  func() error { return nil }, FuncExitRaw: func() error { return nil },
 		FuncOnWidthChanged:  func(func()) {},
 		FuncFilterInputRune: complete.filter,
@@ -179,6 +186,44 @@ func (c *Console) edit(in *io.PipeReader, prompt string, width int, color bool, 
 		}
 		send(ConsoleEvent{Line: &line})
 	}
+}
+
+// SetStatusLine updates the fixed footer of the command console.
+func (c *Console) SetStatusLine(left, right string) {
+	c.statusMu.Lock()
+	c.status.left, c.status.right = CleanText(left), CleanText(right)
+	status := c.statusLineLocked()
+	c.statusMu.Unlock()
+	c.send(ConsoleEvent{Output: status})
+}
+
+func (c *Console) Resize(width, rows int) {
+	c.statusMu.Lock()
+	c.width, c.rows = width, rows
+	status := append([]byte(fmt.Sprintf("\x1b[s\x1b[1;%dr", max(2, rows-1))), c.statusLineLocked()...)
+	status = append(status, "\x1b[u"...)
+	c.statusMu.Unlock()
+	c.send(ConsoleEvent{Output: status})
+}
+
+func (c *Console) getWidth() int {
+	c.statusMu.Lock()
+	defer c.statusMu.Unlock()
+	return max(2, c.width)
+}
+
+func (c *Console) statusScreen() []byte {
+	c.statusMu.Lock()
+	defer c.statusMu.Unlock()
+	return append([]byte(fmt.Sprintf("\x1b[1;%dr", max(2, c.rows-1))), c.statusLineLocked()...)
+}
+
+func (c *Console) statusLineLocked() []byte {
+	width, rows := max(2, c.width), max(2, c.rows)
+	right := ansi.Truncate(c.status.right, width, "…")
+	left := ansi.Truncate(c.status.left, max(0, width-ansi.StringWidth(right)), "…")
+	padding := max(0, width-ansi.StringWidth(left)-ansi.StringWidth(right))
+	return []byte(fmt.Sprintf("\x1b[s\x1b[%d;1H\x1b[2m%s%s%s\x1b[K\x1b[0m\x1b[u", rows, left, strings.Repeat(" ", padding), right))
 }
 
 type consoleCompletion struct {
