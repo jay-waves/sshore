@@ -105,7 +105,7 @@ func TestReplayModifyOtherKeysBeforePartialControl(t *testing.T) {
 	if err := state.EndConsole(&out); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := out.String(), finishTerminalOutput+"\x1b[<1u\x1b[?1049l"+inputModeBaseline+input; got != want {
+	if got, want := out.String(), finishTerminalOutput+"\x1b[r\x1b[<1u\x1b[?1049l"+inputModeBaseline+input; got != want {
 		t.Fatalf("console restore %q, want %q", got, want)
 	}
 }
