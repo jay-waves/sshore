@@ -1,12 +1,9 @@
 # ssho
 
-Open local or remote shells, resume detached sessions, mount remote directories,
-and route network traffic through SSH. Install `ssho` on the client and each SSH
-host; remote commands use the host's installed binary.
-
-Local ssho data lives under `~/.ssho`: state in `state/`, logs in `logs/`, and
-imports in `n/` and `net/`. `SSHO_HOME` overrides this root. `SSHO_ID` identifies
-the current managed shell. On Windows the default root is `%USERPROFILE%\.ssho`.
+Inspired by Plan 9, ssho brings your local and remote work into one connected
+workspace. Move between machines, keep a shell around for later, mount remote
+files, and route traffic over SSH without losing the flow of what you were
+doing. The aim is for working across hosts to feel as direct as working locally.
 
 ## OS and shell support
 

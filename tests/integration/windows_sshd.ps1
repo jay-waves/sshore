@@ -45,5 +45,5 @@ Start-Service sshd
 $hostKey = (Get-Content (Join-Path $state 'ssh_host_ed25519_key.pub')).Split(' ')
 "[127.0.0.1]:$port $($hostKey[0]) $($hostKey[1])" | Set-Content -Encoding ascii $knownHosts
 "[127.0.0.2]:$port $($hostKey[0]) $($hostKey[1])" | Add-Content -Encoding ascii $knownHosts
-"SSHO_TEST_WINDOWS_SSH_KEY=$key" >> $env:GITHUB_ENV
-"SSHO_TEST_WINDOWS_SSH_HOSTS=$knownHosts" >> $env:GITHUB_ENV
+$env:SSHO_TEST_WINDOWS_SSH_KEY = $key
+$env:SSHO_TEST_WINDOWS_SSH_HOSTS = $knownHosts

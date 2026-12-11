@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -20,37 +24,16 @@ jobs:
     name: Build packages
     runs-on: windows-2025
     timeout-minutes: 50
-    permissions:
-      actions: read
-      contents: read
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Wait for CI on the release commit
+      - uses: actions/checkout@v7
+      - name: Validate release tag
         if: github.ref_type == 'tag'
-        timeout-minutes: 30
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           test "${GITHUB_REF_NAME:1}" != 0.0.0
-          branch=main
-          git merge-base --is-ancestor HEAD "origin/$branch"
-          commit=$(git rev-parse HEAD)
-          while true; do
-            result=$(gh api --method GET \
-              "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
-              -f event=push -f branch="$branch" -f head_sha="$commit" -F per_page=1 \
-              --jq '.workflow_runs[0] | if . == null then "missing" elif .status == "completed" then .conclusion else "pending" end')
-            case "$result" in
-              success) break ;;
-              pending) sleep 30 ;;
-              *) echo "CI for $commit on $branch: $result"; exit 1 ;;
-            esac
-          done
-      - uses: actions/setup-go@v5
+          git fetch --no-tags --unshallow origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache-dependency-path: |
@@ -58,39 +41,30 @@ jobs:
             go.sum
             sftp/go.mod
             sftp/go.sum
-      - name: Windows unit tests
-        if: github.ref_type != 'tag'
-        shell: bash
-        run: |
-          go run ./scripts go test ./...
-          go -C sftp test ./...
       - name: Prepare signed WinDivert runtime
-        shell: bash
         run: |
           go run ./scripts windivert dist
       - name: Prepare WinFsp bundle prerequisite
-        shell: bash
         run: |
           go run ./scripts winfsp dist
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 8.0.x
       - name: Install WiX bundle tools
-        shell: bash
         run: |
           dotnet tool install --global wix --version 5.0.2
           export PATH="$HOME/.dotnet/tools:$PATH"
           wix extension add WixToolset.BootstrapperApplications.wixext/5.0.2
           echo "$(cygpath -w "$HOME/.dotnet/tools")" >> "$GITHUB_PATH"
       - name: Build and package
-        shell: bash
         run: |
           version=0.0.1
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             version=$GITHUB_REF_NAME
           fi
           go run ./scripts "$version"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
+        if: github.event_name != 'pull_request'
         with:
           name: ssho-installers
           path: |
@@ -101,35 +75,27 @@ jobs:
           retention-days: 3
           if-no-files-found: error
       - name: Build test executables and collect runtime files
-        if: github.ref_type != 'tag'
+        if: github.event_name != 'pull_request'
         shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $output = Join-Path $env:RUNNER_TEMP 'ssho-windows-tests'
-          New-Item -ItemType Directory -Path $output -Force | Out-Null
-          go run ./scripts go build -ldflags '-X main.version=0.0.0' -o (Join-Path $output 'ssho.exe') ./cmd/sshore
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go run ./scripts go test -c -tags=integration -o (Join-Path $output 'integration.test.exe') ./tests/integration
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item dist/WinDivert.dll, dist/WinDivert64.sys $output
-      - uses: actions/upload-artifact@v4
-        if: github.ref_type != 'tag'
+        run: ./tests/integration/windows_ci_build.ps1
+      - uses: actions/upload-artifact@v6
+        if: github.event_name != 'pull_request'
         with:
           name: ssho-windows-tests
           path: ${{ runner.temp }}/ssho-windows-tests/
           retention-days: 3
           if-no-files-found: error
-  linux-tests:
-    name: Build and test Linux
-    if: github.ref_type != 'tag' && github.event_name != 'pull_request'
-    needs: build
-    runs-on: ubuntu-latest
+  unit-tests:
+    name: Unit tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache-dependency-path: |
@@ -137,11 +103,19 @@ jobs:
             go.sum
             sftp/go.mod
             sftp/go.sum
-      - name: Linux unit tests
+      - name: Run unit tests
         run: |
           go run ./scripts go test ./...
           go -C sftp test ./...
-      - uses: actions/download-artifact@v4
+  linux-tests:
+    name: Build and test Linux
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
         with:
           name: ssho-installers
           path: packages
@@ -162,76 +136,33 @@ jobs:
         run: tests/integration/ssh_docker.sh
   windows-tests:
     name: Windows tests
-    if: github.ref_type != 'tag' && github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
         with:
           name: ssho-windows-tests
           path: ${{ runner.temp }}\ssho-windows-tests
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: ssho-installers
           path: packages
-      - name: Install Windows setup bundle
+      - name: Windows integration tests
         shell: pwsh
-        run: |
-          $bundle = Get-ChildItem packages -Filter 'ssho_*_windows_amd64_setup.exe' | Select-Object -First 1
-          if (-not $bundle) { throw 'Windows setup bundle missing from build artifact' }
-          $log = Join-Path $env:RUNNER_TEMP 'ssho-setup.log'
-          $process = Start-Process $bundle.FullName -ArgumentList '/quiet', '/norestart', '/log', ('"{0}"' -f $log) -Wait -PassThru
-          if ($process.ExitCode -ne 0) {
-            Get-ChildItem "$env:RUNNER_TEMP/ssho-setup*.log" | ForEach-Object { Get-Content $_ -Tail 40 }
-            throw "Setup bundle failed: $($process.ExitCode)"
-          }
-          $ssho = Join-Path $env:ProgramFiles 'ssho\ssho.exe'
-          if (-not (Test-Path $ssho)) { throw 'ssho was not installed by setup bundle' }
-          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-          ssho --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Test-Path (Join-Path $env:ProgramFiles 'ssho\WinDivert64.sys'))) { throw 'WinDivert driver missing after setup' }
-          if (-not (Test-Path "${env:ProgramFiles(x86)}\WinFsp\bin")) { throw 'WinFsp was not installed by setup bundle' }
-      - name: WinDivert batch capture and injection
-        shell: pwsh
-        run: |
-          $env:SSHO_TEST_WINDIVERT = '1'
-          $exe = Join-Path $env:RUNNER_TEMP 'ssho-windows-tests\integration.test.exe'
-          & $exe '-test.run=^TestWinDivertBatchLoopback$' '-test.timeout=20s' '-test.v'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Windows CLI, installer, ConPTY and mount integration
-        shell: pwsh
-        run: |
-          $env:SSHO_TEST_WINDOWS_CLIENT = Join-Path $env:RUNNER_TEMP 'ssho-windows-tests\ssho.exe'
-          $exe = Join-Path $env:RUNNER_TEMP 'ssho-windows-tests\integration.test.exe'
-          & $exe '-test.run=^Test(CLI|WindowsConPTY|WindowsInventoryReadPreservesDatabasePermissions|WindowsBreakaway|WindowsInstallWaitsForExecutable|WindowsMount|WindowsMountFileOperations|MountDirectoryWatch|MountRealPathStat|MountRemovesFilesAndEmptyDirectories|ApprovedReadOnlyMountRejectsServerMutation|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication)$' '-test.count=1' '-test.timeout=90s' '-test.v'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Configure Windows OpenSSH fixture
-        id: windows-sshd
-        shell: pwsh
-        run: ./tests/integration/windows_sshd.ps1
-      - name: Windows OpenSSH integration
-        if: ${{ !cancelled() && steps.windows-sshd.outcome == 'success' }}
-        shell: pwsh
-        run: |
-          $env:SSHO_TEST_WINDOWS_CLIENT = Join-Path $env:RUNNER_TEMP 'ssho-windows-tests\ssho.exe'
-          $exe = Join-Path $env:RUNNER_TEMP 'ssho-windows-tests\integration.test.exe'
-          & $exe '-test.run=^TestWindowsOpenSSH$' '-test.count=1' '-test.timeout=120s' '-test.v'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: ./tests/integration/windows_ci_test.ps1
 
   publish:
     name: Publish installers
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: [build, unit-tests, linux-tests, windows-tests]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: ssho-installers
           path: packages
