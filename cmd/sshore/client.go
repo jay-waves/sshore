@@ -600,10 +600,14 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		if pending.kind == "session_targets" || pending.kind == "console_inventory" {
 			pending.take()
 		}
+		redraw := display.modes.ConsoleNeedsRedraw()
 		if err := closeConsole(); err != nil {
 			return err
 		}
-		return streamMessage(control, message{Type: "redraw"})
+		if redraw {
+			return streamMessage(control, message{Type: "redraw"})
+		}
+		return nil
 	}
 	interrupt := func() error {
 		if err := display.reset(); err != nil {
@@ -789,14 +793,12 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						if keyErr = display.modes.BeginConsole(terminalOutput); keyErr != nil {
 							break
 						}
-						host := o.host
 						hostname := o.hostInfo.Hostname
 						if o.local {
-							host = "local"
 							hostname = localHostname()
 						}
 						panel.directory = ""
-						console = openCommandConsole(ctx, emit, host, hostname, panel.directory, cols, rows, color, true)
+						console = openCommandConsole(ctx, emit, hostname, panel.directory, cols, rows, color, true)
 						if len(openingInput) > 0 && !console.editor.TryInput(openingInput) {
 							keyErr = leaveConsole()
 						}

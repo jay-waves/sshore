@@ -97,12 +97,55 @@ func windowsRun(t *testing.T, cmd *exec.Cmd) []byte {
 }
 
 func TestWindowsConPTY(t *testing.T) {
+	t.Run("client exit follows retention policy", func(t *testing.T) {
+		_, command := windowsClient(t)
+		for _, scenario := range []struct {
+			name string
+			live bool
+		}{{"client-exit", false}, {"client-live", true}} {
+			args := []string{"shell", "--name", scenario.name, "--no-profile"}
+			if scenario.live {
+				args = append(args, "--live-on")
+			}
+			cmd := command(args...)
+			cmd.Env = cmd.Environ()
+			terminal, err := pty.Start(pty.Config{Cmd: cmd, Size: pty.Size{Cols: 100, Rows: 24}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader := bufio.NewReader(terminal)
+			var output strings.Builder
+			for !strings.Contains(output.String(), "Connected :"+scenario.name) {
+				b, err := reader.ReadByte()
+				if err != nil {
+					t.Fatalf("waiting for shell: %v", err)
+				}
+				output.WriteByte(b)
+			}
+			if err := terminal.Stop(); err != nil {
+				t.Fatal(err)
+			}
+			_ = terminal.Close()
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				list := string(windowsRun(t, command("pslist")))
+				present := strings.Contains(list, "("+scenario.name+")")
+				if present == scenario.live {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("shell retention after client exit: %s", list)
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+	})
 	t.Run("colon opens the command console from an unnamed shell", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		out, err := runWindowsTerminal(t, ctx, command("shell", "--no-profile"), func(send func(string), wait terminalWait) {
 			wait("Connected ")
 			send("\x02:")
-			wait("ssho on local>")
+			wait("ssho>")
 			send("exit\r")
 			wait("\x1b[?1049l")
 			send("prompt SSHO_READY$G\r")
@@ -112,7 +155,7 @@ func TestWindowsConPTY(t *testing.T) {
 			wait("SSHO_READY>")
 			send("exit\r")
 			wait("No shell attached.")
-			wait("ssho on local>")
+			wait("ssho>")
 			send("exit\r")
 		})
 		if err != nil {
@@ -132,7 +175,7 @@ func TestWindowsConPTY(t *testing.T) {
 			wait("Connected :panel-target", true)
 			send("\x02d")
 			wait("Detached from :panel-target")
-			wait("ssho on local>", true)
+			wait("ssho>", true)
 			send("exit\r")
 		}); err != nil {
 			t.Fatalf("prepare detached root: %v\n%s", err, out)
@@ -155,13 +198,13 @@ func TestWindowsConPTY(t *testing.T) {
 			send("\x02a")
 			wait("\x1b]0;ssho: :panel-target\a", true)
 			send("\x02s")
-			wait("ssho on local>", true)
+			wait("ssho>", true)
 			// Selecting the parent returns to its live shell. Selecting the detached
 			// root by ID creates a new switch, which ends when that shell exits.
 			send("attach " + parentID + "\r")
 			wait("\x1b]0;ssho: :panel-source\a", true)
 			send("\x02s")
-			wait("ssho on local>", true)
+			wait("ssho>", true)
 			send(id + "\r")
 			wait("unknown command")
 			send("attach " + id + "\r")
@@ -169,7 +212,7 @@ func TestWindowsConPTY(t *testing.T) {
 			send("exit\r")
 			wait("\x1b]0;ssho: :panel-source\a", true)
 			send("exit\r")
-			wait("ssho on local>", true)
+			wait("ssho>", true)
 			send("exit\r")
 		}); err != nil {
 			t.Fatalf("attach and command panels: %v\n%s", err, out)
@@ -217,7 +260,7 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 		send("\x02d")
 		wait("Detached from " + endpoint)
 		wait("No shell attached.")
-		wait("ssho on local>", true)
+		wait("ssho>", true)
 		send("exit\r")
 	})
 	list := string(windowsRun(t, command("pslist")))
@@ -238,7 +281,7 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 		wait("WIN_RESUMED=retained:" + directory)
 		send("exit\r")
 		wait("No shell attached.")
-		wait("ssho on local>", true)
+		wait("ssho>", true)
 		send("exit\r")
 	})
 	if out := string(windowsRun(t, command("pslist"))); strings.Contains(out, "(conpty)") {

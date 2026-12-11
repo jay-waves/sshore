@@ -19,7 +19,7 @@ func checkWindowsImportEnv(t *testing.T, ctx context.Context, command func(...st
 		send("echo import-check=%IMPORT_CHECK%\r")
 		wait("import-check=OK")
 		send("exit\r")
-		wait("ssho on local>", true)
+		wait("ssho>", true)
 		send("exit\r")
 	})
 	if err != nil {

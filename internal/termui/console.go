@@ -151,7 +151,15 @@ func (c *Console) edit(in *io.PipeReader, prompt string, color bool, send func(C
 	defer in.Close()
 	stop := context.AfterFunc(c.ctx, func() { _ = in.Close() })
 	defer stop()
-	out := &consoleWriter{send: func(p []byte) { send(ConsoleEvent{Output: p}) }}
+	out := &consoleWriter{send: func(p []byte) {
+		// Readline erases to the end of the display, including the footer.
+		if bytes.Contains(p, []byte("\x1b[J")) || bytes.Contains(p, []byte("\x1b[2J")) {
+			c.statusMu.Lock()
+			p = append(p, c.statusLineLocked()...)
+			c.statusMu.Unlock()
+		}
+		send(ConsoleEvent{Output: p})
+	}}
 	send(ConsoleEvent{Output: c.statusScreen()})
 	complete := &consoleCompletion{}
 	editor, err := readline.NewEx(&readline.Config{
@@ -200,7 +208,7 @@ func (c *Console) SetStatusLine(left, right string) {
 func (c *Console) Resize(width, rows int) {
 	c.statusMu.Lock()
 	c.width, c.rows = width, rows
-	status := append([]byte(fmt.Sprintf("\x1b[s\x1b[1;%dr", max(2, rows-1))), c.statusLineLocked()...)
+	status := append([]byte(fmt.Sprintf("\x1b[s\x1b[1;%dr", max(1, rows-1))), c.statusCellsLocked()...)
 	status = append(status, "\x1b[u"...)
 	c.statusMu.Unlock()
 	c.send(ConsoleEvent{Output: status})
@@ -215,15 +223,19 @@ func (c *Console) getWidth() int {
 func (c *Console) statusScreen() []byte {
 	c.statusMu.Lock()
 	defer c.statusMu.Unlock()
-	return append([]byte(fmt.Sprintf("\x1b[1;%dr", max(2, c.rows-1))), c.statusLineLocked()...)
+	return append([]byte(fmt.Sprintf("\x1b[1;%dr", max(1, c.rows-1))), c.statusLineLocked()...)
 }
 
 func (c *Console) statusLineLocked() []byte {
-	width, rows := max(2, c.width), max(2, c.rows)
+	return append(append([]byte("\x1b[s"), c.statusCellsLocked()...), "\x1b[u"...)
+}
+
+func (c *Console) statusCellsLocked() []byte {
+	width, rows := max(1, c.width), max(1, c.rows)
 	right := ansi.Truncate(c.status.right, width, "…")
 	left := ansi.Truncate(c.status.left, max(0, width-ansi.StringWidth(right)), "…")
 	padding := max(0, width-ansi.StringWidth(left)-ansi.StringWidth(right))
-	return []byte(fmt.Sprintf("\x1b[s\x1b[%d;1H\x1b[2m%s%s%s\x1b[K\x1b[0m\x1b[u", rows, left, strings.Repeat(" ", padding), right))
+	return []byte(fmt.Sprintf("\x1b[%d;1H\x1b[48;5;236m\x1b[38;5;252m%s%s%s\x1b[0m", rows, left, strings.Repeat(" ", padding), right))
 }
 
 type consoleCompletion struct {

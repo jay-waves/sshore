@@ -260,7 +260,7 @@ func (t *Session) watchParent(parent *treeNode) {
 // caller validates the owner and signals OwnerEnded when its lease ends.
 func (t *Session) ClaimOwner() bool {
 	t.guard.Lock()
-	if t.ownerClaimed || t.node.Parent() != nil || t.exited() || t.stoppingLocked() {
+	if t.ownerClaimed || t.exited() || t.stoppingLocked() {
 		t.guard.Unlock()
 		return false
 	}
@@ -270,7 +270,14 @@ func (t *Session) ClaimOwner() bool {
 }
 
 // OwnerEnded revokes the route and applies the session's retention policy.
-func (t *Session) OwnerEnded() (live, stopping bool) { return t.endScope(nil) }
+func (t *Session) OwnerEnded() (live, stopping bool) {
+	t.guard.Lock()
+	defer t.guard.Unlock()
+	live = !t.exited() && !t.stoppingLocked()
+	t.scopeLost = true
+	t.reapUnretainedLocked()
+	return live, t.stoppingLocked()
+}
 
 func (t *Session) endScope(parent *treeNode) (live, stopping bool) {
 	t.guard.Lock()

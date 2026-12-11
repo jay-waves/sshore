@@ -278,7 +278,13 @@ func openLocalTask(ctx context.Context, o *options, transports clientTransports)
 		}
 		return c, err
 	}
-	return transports.openTaskStream(ctx, o, clientTransport{open: open})
+	stop, _, err := claimShellOwner(context.Background(), func() (net.Conn, error) {
+		return open(ctx, setup.Target.Instance.String())
+	}, setup.Target.Instance.String())
+	if err != nil {
+		return nil, err
+	}
+	return transports.openTaskStream(ctx, o, clientTransport{open: open, close: stop})
 }
 
 type sessionSwitch struct {

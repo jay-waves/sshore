@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/x/ansi"
 	logutil "github.com/jay-waves/sshore/internal/log"
 	"github.com/jay-waves/sshore/internal/term"
 	"github.com/jay-waves/sshore/internal/termui"
@@ -44,12 +43,9 @@ attach [ID|name]  Resume a session (alias: a)
 shell [--live-on] Open a shell (alias: sh)
 exit              Close the command console`
 
-func openCommandConsole(ctx context.Context, send func(clientEvent), promptHost, hostname, directory string, width, rows int, color, attached bool) *commandConsole {
+func openCommandConsole(ctx context.Context, send func(clientEvent), hostname, directory string, width, rows int, color, attached bool) *commandConsole {
 	c := &commandConsole{attached: attached, hostname: hostname}
-	const prefix = "ssho on "
-	const suffix = "> "
-	promptHost = ansi.Truncate(cleanText(promptHost), max(1, width-len(prefix)-len(suffix)-4), "…")
-	prompt := termui.FormatPrompt(color, prefix+promptHost+suffix)
+	prompt := termui.FormatPrompt(color, "ssho> ")
 	c.editor = termui.StartConsole(ctx, prompt, width, rows, color, directory, hostname, func(e termui.ConsoleEvent) {
 		send(clientEvent{consoleSource: c, console: e})
 	})
@@ -336,8 +332,7 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 			log.Info(line)
 		}
 	}
-	console := openCommandConsole(ctx, emit, "local", localHostname(), panel.localDirectory, cols, rows, color, false)
-	console.show("No shell attached. Use attach or shell, or type exit to leave.")
+	console := openCommandConsole(ctx, emit, localHostname(), panel.localDirectory, cols, rows, color, false)
 	defer console.close()
 	keyCtx, cancelKeyboard := context.WithCancel(ctx)
 	stopKeyboard, err := term.StartKeyboard(keyCtx, func(data []byte, err error) {
@@ -370,7 +365,11 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 			}
 		}()
 	}
-	console.show(consoleInventoryBody(cleanText(problem), rows))
+	body := "No shell attached. Use attach or shell, or type exit to leave."
+	if problem != "" {
+		body += "\n" + cleanText(problem)
+	}
+	console.show(consoleInventoryBody(body, rows))
 	for {
 		select {
 		case <-console.escapeDeadline():

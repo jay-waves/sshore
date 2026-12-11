@@ -67,6 +67,11 @@ func (s *InputState) EndConsole(out io.Writer) error {
 	return writeFull(out, s.appendReplay(&b))
 }
 
+// ConsoleNeedsRedraw reports whether the console reused the application's screen.
+func (s *InputState) ConsoleNeedsRedraw() bool {
+	return s.modes.alternateScreen != 0
+}
+
 // SetTitle requests an xterm-compatible window title and returns a restoration
 // function. Terminals without title-stack support may ignore the push and pop.
 func SetTitle(title string) func() {
