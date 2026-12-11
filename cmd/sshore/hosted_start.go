@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/shell"
+	"github.com/jay-waves/sshore/internal/tmux"
 )
 
 // Resolve the target against the same daemon that will accept the connection.
@@ -61,7 +61,7 @@ func prepareHostedShell(name, mode, instance, directory string) (shellSetup, err
 	if err != nil {
 		return shellSetup{}, err
 	}
-	cwd, err = shell.ResolveStartupDirectory(cwd, directory)
+	cwd, err = tmux.ResolveStartupDirectory(cwd, directory)
 	if err != nil {
 		return shellSetup{}, err
 	}

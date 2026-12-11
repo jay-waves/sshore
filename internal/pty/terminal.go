@@ -7,9 +7,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-
-	"github.com/jay-waves/sshore/internal/shell"
+	"strings"
 )
+
+// ConfigureCommand applies platform-specific command-line rules.
+func ConfigureCommand(cmd *exec.Cmd) { configureCommand(cmd) }
 
 // Size is measured in character cells, excluding any client decorations.
 type Size struct{ Cols, Rows uint16 }
@@ -21,41 +23,52 @@ func (s Size) validate() error {
 	return nil
 }
 
-// Config adds terminal settings to the shared process launch description.
+// Config attaches a command to a native pseudo-terminal.
 type Config struct {
-	shell.Process
+	Cmd        *exec.Cmd
 	Size       Size
 	TaskCgroup string // Linux delegated cgroup v2 parent.
 }
 
 func (c Config) getenv(key string) string {
-	if c.Process.Env == nil {
+	if c.Cmd.Env == nil {
 		return os.Getenv(key)
 	}
-	return shell.EnvValue(c.Process.Env, key)
+	return envValue(c.Cmd.Env, key)
 }
 
 // Look up the shell using the launcher's environment and working directory.
 // A bare name must not implicitly execute a file from a relative PATH entry.
 func (c Config) executablePath() (string, error) {
-	switch c.Process.Program {
+	program := c.Cmd.Args[0]
+	switch program {
 	case "", ".", "..":
-		return "", &exec.Error{Name: c.Process.Program, Err: exec.ErrNotFound}
+		return "", &exec.Error{Name: program, Err: exec.ErrNotFound}
 	}
-	if filepath.Base(c.Process.Program) != c.Process.Program {
-		return c.findExecutable(c.Process.Program)
+	if filepath.Base(program) != program {
+		return c.findExecutable(program)
 	}
 	for _, dir := range filepath.SplitList(c.getenv("PATH")) {
 		if runtime.GOOS == "windows" && dir == "" {
 			continue
 		}
-		path, err := c.findExecutable(filepath.Join(dir, c.Process.Program))
+		path, err := c.findExecutable(filepath.Join(dir, program))
 		if err == nil {
 			if !filepath.IsAbs(dir) {
-				return "", &exec.Error{Name: c.Process.Program, Err: exec.ErrDot}
+				return "", &exec.Error{Name: program, Err: exec.ErrDot}
 			}
 			return path, nil
 		}
 	}
-	return "", &exec.Error{Name: c.Process.Program, Err: exec.ErrNotFound}
+	return "", &exec.Error{Name: program, Err: exec.ErrNotFound}
+}
+
+func envValue(env []string, name string) string {
+	for i := len(env) - 1; i >= 0; i-- {
+		key, value, ok := strings.Cut(env[i], "=")
+		if ok && (key == name || runtime.GOOS == "windows" && strings.EqualFold(key, name)) {
+			return value
+		}
+	}
+	return ""
 }

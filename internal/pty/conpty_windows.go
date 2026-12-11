@@ -39,18 +39,22 @@ func (t *Terminal) startProcess(path string, c Config) error {
 	if err != nil {
 		return err
 	}
-	line, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(append([]string{path}, c.Args...)))
+	commandLine := windows.ComposeCommandLine(append([]string{path}, c.Cmd.Args[1:]...))
+	if c.Cmd.SysProcAttr != nil && c.Cmd.SysProcAttr.CmdLine != "" {
+		commandLine = c.Cmd.SysProcAttr.CmdLine
+	}
+	line, err := windows.UTF16PtrFromString(commandLine)
 	if err != nil {
 		return err
 	}
 	var dir *uint16
-	if c.Dir != "" {
-		dir, err = windows.UTF16PtrFromString(c.Dir)
+	if c.Cmd.Dir != "" {
+		dir, err = windows.UTF16PtrFromString(c.Cmd.Dir)
 		if err != nil {
 			return err
 		}
 	}
-	block, err := terminalEnvironment(c.Env)
+	block, err := terminalEnvironment(c.Cmd.Env)
 	if err != nil {
 		return err
 	}

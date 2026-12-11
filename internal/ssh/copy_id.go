@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/shell"
+	"github.com/jay-waves/sshore/internal/tmux"
 	cryptossh "golang.org/x/crypto/ssh"
 )
 
@@ -69,7 +69,7 @@ func (c *connectionConfig) installIdentities() ([]installIdentity, error) {
 // CopyID installs one configured public key on the remote account. Select is
 // called only when several distinct configured keys are available.
 func CopyID(ctx context.Context, options Options, windowsAdmins bool, selectKey func([]string) (int, error), diagnostic io.Writer) error {
-	command := "exec sh -c " + shell.QuotePOSIX(posixCopyIDScript)
+	command := "exec sh -c " + tmux.QuotePOSIX(posixCopyIDScript)
 	options.Command = command
 	cfg, err := resolveDialConfig(ctx, options)
 	if err != nil {
@@ -182,7 +182,7 @@ if ($bytes.Length -ne $size) { throw 'Incomplete copy-id request' }
 		if err != nil {
 			return nil, err
 		}
-		if err := session.Start(shell.PowerShellCommand(command)); err != nil {
+		if err := session.Start(tmux.PowerShellCommand(command)); err != nil {
 			return nil, err
 		}
 		if expected == "" {

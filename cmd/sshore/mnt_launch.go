@@ -9,9 +9,9 @@ import (
 	"strings"
 
 	"github.com/jay-waves/sshore/internal/mnt"
-	"github.com/jay-waves/sshore/internal/shell"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
+	"github.com/jay-waves/sshore/internal/tmux"
 )
 
 var errNoRunningMount = errors.New("path is outside this account's running ssho mounts")
@@ -95,7 +95,7 @@ func applyMountLaunch(o *options) error {
 	if err != nil {
 		return err
 	}
-	if !shell.ValidStartupPath(directory) {
+	if !tmux.ValidStartupPath(directory) {
 		return fmt.Errorf("invalid remote startup directory %q", directory)
 	}
 	info, err := os.Stat(local)

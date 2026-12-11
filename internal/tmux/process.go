@@ -1,21 +1,34 @@
-// Package shell prepares managed shell and command launches for the target OS.
-package shell
+package tmux
 
 import (
 	"context"
 	_ "embed"
+	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
+
+	"github.com/jay-waves/sshore/internal/pty"
 )
 
-// Process is the complete OS launch description shared by pipe and PTY tasks.
 type Process struct {
 	Program   string
 	Args, Env []string
 	Dir       string
+}
+
+func (p Process) ExecCommand(ctx context.Context) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, p.Program, p.Args...)
+	pty.ConfigureCommand(cmd)
+	cmd.Env, cmd.Dir = p.Env, p.Dir
+	return cmd
 }
 
 // Build prepares the same shell invocation for either I/O transport.
@@ -25,14 +38,6 @@ func Build(env []string, fallbackShell, directory string, argv []string, noLogin
 		return Process{}, err
 	}
 	return Process{Program: program, Args: args, Env: StartupEnv(program, env, noProfile), Dir: directory}, nil
-}
-
-// ExecCommand starts a pipe-backed process from the shared launch description.
-func (p Process) ExecCommand(ctx context.Context) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, p.Program, p.Args...)
-	ConfigureCommand(cmd)
-	cmd.Env, cmd.Dir = p.Env, p.Dir
-	return cmd
 }
 
 // ValidStartupPath accepts absolute and explicitly relative paths on either supported OS.
@@ -156,6 +161,33 @@ func startupArgs(platform, path string, noLogin, noProfile bool) ([]string, erro
 //
 //go:embed pwsh_directory.ps1
 var pwshDirectoryReporting string
+
+// FormatCommand shows an argument vector as command text, preserving argument boundaries.
+func FormatCommand(argv []string) string {
+	words := make([]string, len(argv))
+	for i, arg := range argv {
+		words[i] = arg
+		if arg == "" || strings.ContainsAny(arg, "\"'`") || strings.ContainsFunc(arg, func(r rune) bool {
+			return unicode.IsSpace(r) || !unicode.IsPrint(r) || r == utf8.RuneError
+		}) {
+			words[i] = strconv.Quote(arg)
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+// QuotePOSIX quotes one argument for a POSIX shell.
+func QuotePOSIX(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
+
+// PowerShellCommand carries script text through either cmd.exe or PowerShell.
+func PowerShellCommand(script string) string {
+	units := utf16.Encode([]rune(script))
+	buf := make([]byte, len(units)*2)
+	for i, unit := range units {
+		binary.LittleEndian.PutUint16(buf[2*i:], unit)
+	}
+	return "powershell.exe -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand " + base64.StdEncoding.EncodeToString(buf)
+}
 
 // StartupEnv preserves inherited variables except sh's optional startup hook.
 func StartupEnv(path string, env []string, noProfile bool) []string {

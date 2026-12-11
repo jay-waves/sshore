@@ -1,4 +1,4 @@
-package shell
+package tmux
 
 import (
 	"cmp"
@@ -11,8 +11,8 @@ import (
 
 // EnvValue reads the last matching environment entry using the target platform's case rules.
 func EnvValue(env []string, name string) string {
-	for _, e := range slices.Backward(env) {
-		key, value, ok := strings.Cut(e, "=")
+	for _, entry := range slices.Backward(env) {
+		key, value, ok := strings.Cut(entry, "=")
 		if ok && (key == name || runtime.GOOS == "windows" && strings.EqualFold(key, name)) {
 			return value
 		}

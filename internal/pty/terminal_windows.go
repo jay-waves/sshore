@@ -7,10 +7,20 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/windows"
 )
+
+func configureCommand(cmd *exec.Cmd) {
+	if !strings.EqualFold(filepath.Base(strings.ReplaceAll(cmd.Path, "\\", "/")), "cmd.exe") || len(cmd.Args) < 4 {
+		return
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CmdLine: "cmd.exe /D /S /C \"" + strings.Join(cmd.Args[3:], " ") + "\"",
+	}
+}
 
 type Terminal struct {
 	input, output *os.File
@@ -28,7 +38,7 @@ type Terminal struct {
 
 func (c Config) findExecutable(path string) (string, error) {
 	if !filepath.IsAbs(path) {
-		dir, err := filepath.Abs(c.Dir)
+		dir, err := filepath.Abs(c.Cmd.Dir)
 		if err != nil {
 			return "", err
 		}
@@ -79,6 +89,7 @@ func Start(c Config) (*Terminal, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.Cmd.Path = path
 	t := &Terminal{size: c.Size, exited: make(chan struct{})}
 	t.stop = sync.OnceValue(func() error {
 		return stopTerminal(t.exited, func() error {

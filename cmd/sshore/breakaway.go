@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/shell"
 	"github.com/jay-waves/sshore/internal/sys"
+	"github.com/jay-waves/sshore/internal/tmux"
 )
 
 type breakawayRequest struct {
@@ -48,7 +48,7 @@ func runBreakaway(o options) (int, error) {
 	}
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
-		return shell.IsManagedEnvironmentKey(key)
+		return tmux.IsManagedEnvironmentKey(key)
 	})
 	record, err := ensureLocalDaemonContext(ctx)
 	if err != nil {
@@ -92,7 +92,7 @@ func breakawayCommand(ctx context.Context, directory string, argv []string) (*ex
 	if err != nil {
 		return nil, err
 	}
-	cwd, err = shell.ResolveStartupDirectory(cwd, directory)
+	cwd, err = tmux.ResolveStartupDirectory(cwd, directory)
 	if err != nil {
 		return nil, err
 	}

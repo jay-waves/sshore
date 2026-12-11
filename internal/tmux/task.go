@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -16,7 +17,6 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/pty"
-	"github.com/jay-waves/sshore/internal/shell"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/term"
 	"github.com/jay-waves/sshore/internal/wsl"
@@ -96,11 +96,11 @@ func NewProcessConfig(options ProcessOptions) ProcessConfig {
 		ReportDirectory: runtime.GOOS == "windows" && !options.Hosted,
 	}
 	if options.Hosted {
-		config.Environment = shell.HostedEnvironment(source, options.ID, options.Executable, options.Home)
+		config.Environment = HostedEnvironment(source, options.ID, options.Executable, options.Home)
 		config.FallbackShell = "/bin/bash"
 		return config
 	}
-	config.Environment = shell.LocalEnvironment(source, options.ID, options.Home)
+	config.Environment = LocalEnvironment(source, options.ID, options.Home)
 	return config
 }
 
@@ -327,7 +327,7 @@ func (t *Session) startLocked(startup Startup, size pty.Size, term string) error
 		return config.SetupError
 	}
 	env = append(append([]string(nil), env...), "TERM="+term)
-	var process shell.Process
+	var process Process
 	var err error
 	if config.WSLDistribution != "" && runtime.GOOS == "windows" {
 		env = wsl.WithEnvironment(env, config.WSLVariables, config.WSLPathVariables)
@@ -335,23 +335,23 @@ func (t *Session) startLocked(startup Startup, size pty.Size, term string) error
 		if len(startup.Argv) != 0 {
 			var words []string
 			for _, arg := range startup.Argv {
-				words = append(words, shell.QuotePOSIX(arg))
+				words = append(words, QuotePOSIX(arg))
 			}
-			command = "sh -lc " + shell.QuotePOSIX(strings.Join(words, " "))
+			command = "sh -lc " + QuotePOSIX(strings.Join(words, " "))
 		}
 		var executable string
 		executable, err = os.Executable()
 		if err == nil {
-			process = shell.Process{Program: executable, Args: []string{"daemon", "wsl-worker", config.WSLDistribution, command}, Env: env, Dir: config.Directory}
+			process = Process{Program: executable, Args: []string{"daemon", "wsl-worker", config.WSLDistribution, command}, Env: env, Dir: config.Directory}
 		}
 	} else {
-		process, err = shell.Build(env, config.FallbackShell, config.Directory, startup.Argv, startup.NoLogin, startup.NoProfile)
+		process, err = Build(env, config.FallbackShell, config.Directory, startup.Argv, startup.NoLogin, startup.NoProfile)
 	}
 	if err != nil {
 		return err
 	}
 	terminal, err := pty.Start(pty.Config{
-		Process: process, Size: size, TaskCgroup: config.TaskCgroup,
+		Cmd: process.ExecCommand(context.Background()), Size: size, TaskCgroup: config.TaskCgroup,
 	})
 	if err != nil {
 		return err
@@ -365,7 +365,7 @@ func (t *Session) startLocked(startup Startup, size pty.Size, term string) error
 	}
 	t.stopTimer()
 	t.terminal = terminal
-	t.process = ProcessInfo{Shell: name, ProgramLine: shell.FormatCommand(startup.Argv)}
+	t.process = ProcessInfo{Shell: name, ProgramLine: FormatCommand(startup.Argv)}
 	// The child inherits its settings. The live session only needs its process state.
 	t.config = ProcessConfig{Directory: config.Directory}
 	go t.pumpOutput(config.ReportDirectory)

@@ -11,7 +11,6 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/shell"
 	"github.com/jay-waves/sshore/internal/tmux"
 	"golang.org/x/term"
 )
@@ -225,14 +224,14 @@ func (s *shellTask) createRouteShell(req shellSwitchRequest) (*shellTask, error)
 		}
 		return target, nil
 	}
-	directory, err := shell.ResolveStartupDirectory(req.Directory, req.StartupDirectory)
+	directory, err := tmux.ResolveStartupDirectory(req.Directory, req.StartupDirectory)
 	if err != nil {
 		return nil, err
 	}
 	if s.hosted {
 		return s.registry.registerHostedShell(hostedShellRequest{Directory: directory, Name: req.Name, Env: req.Environment, parent: s})
 	}
-	home := shell.EnvValue(s.environment, "SSHO_HOME")
+	home := tmux.EnvValue(s.environment, "SSHO_HOME")
 	if home == "" {
 		var err error
 		home, err = sshoHomePath()

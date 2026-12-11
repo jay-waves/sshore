@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jay-waves/sshore/internal/shell"
 	"github.com/jay-waves/sshore/internal/sshconfig"
+	"github.com/jay-waves/sshore/internal/tmux"
 )
 
 // FormatEndpoint joins an SSH destination and its operand, bracketing IPv6 addresses.
@@ -181,7 +181,7 @@ func (c *connectionConfig) expand(value string) (string, error) {
 	tokens := map[byte]string{
 		'd': home, 'h': c.host, 'n': c.OriginalHost, 'p': c.port, 'r': c.user, 'u': c.LocalUser,
 	}
-	result, err := sshconfig.Expand(value, tokens, func(key string) string { return shell.EnvValue(c.options.Environment, key) })
+	result, err := sshconfig.Expand(value, tokens, func(key string) string { return tmux.EnvValue(c.options.Environment, key) })
 	if err != nil {
 		return "", fmt.Errorf("SSH path: %w", err)
 	}

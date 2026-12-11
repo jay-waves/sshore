@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/pty"
-	"github.com/jay-waves/sshore/internal/shell"
 	"github.com/jay-waves/sshore/internal/sys"
 	bolt "go.etcd.io/bbolt"
 )
@@ -69,9 +68,11 @@ func windowsClient(t *testing.T) (context.Context, func(...string) *exec.Cmd) {
 
 func runWindowsTerminal(t *testing.T, ctx context.Context, cmd *exec.Cmd, run func(func(string), terminalWait)) (string, error) {
 	t.Helper()
+	cmd.Env = cmd.Environ()
+	cmd.Args[0] = cmd.Path
 	terminal, err := pty.Start(pty.Config{
-		Process: shell.Process{Program: cmd.Path, Args: cmd.Args[1:], Env: cmd.Environ(), Dir: cmd.Dir},
-		Size:    pty.Size{Cols: 180, Rows: 24},
+		Cmd:  cmd,
+		Size: pty.Size{Cols: 180, Rows: 24},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -11,9 +11,9 @@ import (
 	"time"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
-	"github.com/jay-waves/sshore/internal/shell"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/term"
+	"github.com/jay-waves/sshore/internal/tmux"
 	"github.com/jay-waves/sshore/internal/wsl"
 	cryptossh "golang.org/x/crypto/ssh"
 	xterm "golang.org/x/term"
@@ -92,7 +92,7 @@ func runPlainRemoteShell(ctx context.Context, o options) (int, error) {
 			cols, rows = 80, 24
 		}
 	}
-	termName := shell.EnvValue(os.Environ(), "TERM")
+	termName := tmux.EnvValue(os.Environ(), "TERM")
 	if termName == "" || termName == "dumb" {
 		termName = "xterm-256color"
 	}
@@ -148,9 +148,9 @@ func plainRemoteCommand(argv []string) string {
 	}
 	words := make([]string, len(argv))
 	for i, arg := range argv {
-		words[i] = shell.QuotePOSIX(arg)
+		words[i] = tmux.QuotePOSIX(arg)
 	}
-	return "sh -lc " + shell.QuotePOSIX(strings.Join(words, " "))
+	return "sh -lc " + tmux.QuotePOSIX(strings.Join(words, " "))
 }
 
 func watchPlainShellSize(ctx context.Context, session *cryptossh.Session, cols, rows int) {

@@ -16,6 +16,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func configureCommand(*exec.Cmd) {}
+
 type Terminal struct {
 	master      *os.File
 	cmd         *exec.Cmd
@@ -56,7 +58,7 @@ func openTerminalPair() (*os.File, *os.File, error) {
 func (c Config) findExecutable(path string) (string, error) {
 	if !filepath.IsAbs(path) {
 		var err error
-		path, err = filepath.Abs(filepath.Join(c.Dir, path))
+		path, err = filepath.Abs(filepath.Join(c.Cmd.Dir, path))
 		if err != nil {
 			return "", err
 		}
@@ -73,9 +75,8 @@ func Start(c Config) (result *Terminal, _ error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(path, c.Args...)
-	cmd.Args[0] = c.Program
-	cmd.Env, cmd.Dir = c.Env, c.Dir
+	cmd := c.Cmd
+	cmd.Path = path
 	master, slave, err := openTerminalPair()
 	if err != nil {
 		return nil, err

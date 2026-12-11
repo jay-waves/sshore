@@ -41,7 +41,7 @@ operations can still run when shell delegation is unavailable. See
 - **Windows.** Managed shells use PowerShell or cmd. Use `--no-profile` to
   skip PowerShell profiles or disable cmd AutoRun.
 
-See the [shell startup rules](../internal/shell/startup.go) for the arguments
+See the [shell startup rules](../internal/tmux/process.go) for the arguments
 used for each executable.
 
 Inside a managed Linux SSH shell with the injected PATH, `sudo ssho lsof` uses the
@@ -81,7 +81,7 @@ clicking links or writing to the clipboard depends on the terminal and its setti
 Screen contents and scrollback remain with the terminal and application. See
 [mode restoration](../internal/term/input.go),
 [keyboard decoding](../internal/term/keys.go) and
-[Windows shell directory reporting](../internal/shell/pwsh_directory.ps1).
+[Windows shell directory reporting](../internal/tmux/pwsh_directory.ps1).
 
 ### Predictive typing on slow connections
 

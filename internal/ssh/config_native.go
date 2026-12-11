@@ -10,15 +10,15 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jay-waves/sshore/internal/shell"
 	"github.com/jay-waves/sshore/internal/sshconfig"
+	"github.com/jay-waves/sshore/internal/tmux"
 	cryptossh "golang.org/x/crypto/ssh"
 	"golang.org/x/sys/cpu"
 )
 
 func homeDirectory(env []string) string {
 	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
-		if sudoUser := shell.EnvValue(env, "SUDO_USER"); sudoUser != "" {
+		if sudoUser := tmux.EnvValue(env, "SUDO_USER"); sudoUser != "" {
 			if account, err := user.Lookup(sudoUser); err == nil {
 				return account.HomeDir
 			}
@@ -28,7 +28,7 @@ func homeDirectory(env []string) string {
 	if runtime.GOOS == "windows" {
 		key = "USERPROFILE"
 	}
-	if home := shell.EnvValue(env, key); home != "" {
+	if home := tmux.EnvValue(env, key); home != "" {
 		return home
 	}
 	home, _ := os.UserHomeDir()
@@ -39,7 +39,7 @@ func systemConfigDirectory(env []string) string {
 	if runtime.GOOS != "windows" {
 		return "/etc/ssh"
 	}
-	dir := shell.EnvValue(env, "ProgramData")
+	dir := tmux.EnvValue(env, "ProgramData")
 	if dir == "" {
 		dir = `C:\ProgramData`
 	}
@@ -49,7 +49,7 @@ func systemConfigDirectory(env []string) string {
 func resolveNativeConfig(ctx context.Context, o Options) (sshconfig.Result, error) {
 	home := homeDirectory(o.Environment)
 	system := systemConfigDirectory(o.Environment)
-	lookup := func(key string) string { return shell.EnvValue(o.Environment, key) }
+	lookup := func(key string) string { return tmux.EnvValue(o.Environment, key) }
 	req := sshconfig.Request{Home: home, LookupEnv: lookup, Command: o.Command}
 	target := o.Host
 	var login string
