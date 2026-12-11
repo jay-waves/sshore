@@ -89,8 +89,8 @@ jobs:
           path: ${{ runner.temp }}/ssho-windows-tests/
           retention-days: 3
           if-no-files-found: error
-  unit-tests:
-    name: Linux unit tests
+  linux-tests:
+    name: Linux unit and integration tests
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -103,18 +103,15 @@ jobs:
             go.sum
             sftp/go.mod
             sftp/go.sum
-      - name: Run unit tests
-        run: |
-          go run ./scripts go test ./...
-          go -C sftp test ./...
-  linux-tests:
-    name: Linux integration tests
+      - name: Build and test Linux
+        run: tests/integration/ssh_docker.sh --ci
+  linux-packages:
+    name: Linux installer checks
     if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v7
         with:
           name: ssho-installers
@@ -132,8 +129,6 @@ jobs:
             ssho --version
             getcap /usr/bin/ssho | tee /dev/stderr | grep -Eq " (cap_net_admin,cap_bpf|cap_bpf,cap_net_admin)=ep$"
           '
-      - name: Alpine OpenSSH and FUSE integration
-        run: tests/integration/ssh_docker.sh
   windows-tests:
     name: Windows integration tests
     if: github.event_name != 'pull_request'
@@ -157,7 +152,7 @@ jobs:
   publish:
     name: Publish installers
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [build, unit-tests, linux-tests, windows-tests]
+    needs: [linux-tests, linux-packages, windows-tests]
     runs-on: ubuntu-latest
     permissions:
       contents: write

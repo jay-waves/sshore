@@ -103,5 +103,7 @@ Start with these scenarios when reviewing a design change:
   `go run ./scripts go test -tags integration -run '^TestWindowsMount$' ./tests/integration`
   to check native mounts against a local SFTP fixture.
 
-The [CI workflow](../.github/workflows/ci.yml) builds artifacts before its Linux
-and Windows test jobs consume them.
+On Linux amd64, run `tests/integration/ssh_docker.sh --ci` to build the client,
+run the Go unit tests, and compile and run the Alpine integration suite in one
+pass. The [CI workflow](../.github/workflows/ci.yml) runs this independently of
+the installer build. Installer checks consume the packaged artifacts.

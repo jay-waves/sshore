@@ -3,12 +3,17 @@
 set -eu
 
 target=fixture
+ci=false
+if [ "${1:-}" = --ci ]; then
+    ci=true
+    shift
+fi
 if [ "${1:-}" = --kvm ]; then
     target=kvm
     shift
 fi
 if [ "$#" -gt 1 ]; then
-    echo 'usage: ssh_docker.sh [--kvm] [GO_TEST_RUN_PATTERN]' >&2
+    echo 'usage: ssh_docker.sh [--ci] [--kvm] [GO_TEST_RUN_PATTERN]' >&2
     exit 2
 fi
 container=${CONTAINER_ENGINE:-docker}
@@ -24,6 +29,10 @@ printf '%s\n' "${1:-^Test(CLI|OpenSSH|ShellCgroup|TmuxSession|TmuxSlowAttach|Mou
 go build -o "$fixture/build" ./scripts
 export GOOS=linux GOARCH=amd64 CGO_ENABLED=0
 "$fixture/build" go build -ldflags '-X main.version=0.0.0' -o "$payload/ssho" ./cmd/sshore
+if "$ci"; then
+    "$fixture/build" go test ./...
+    go -C sftp test ./...
+fi
 "$fixture/build" go test -tags=integration -c -o "$payload/integration.test" ./tests/integration
 
 "$container" build --platform linux/amd64 --target "$target" --iidfile "$fixture/image-id" \
