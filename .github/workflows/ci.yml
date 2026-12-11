@@ -41,6 +41,10 @@ jobs:
             go.sum
             sftp/go.mod
             sftp/go.sum
+      - name: Windows unit tests
+        run: |
+          go run ./scripts go test ./...
+          go -C sftp test ./...
       - name: Prepare signed WinDivert runtime
         run: |
           go run ./scripts windivert dist
@@ -86,12 +90,8 @@ jobs:
           retention-days: 3
           if-no-files-found: error
   unit-tests:
-    name: Unit tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-2025]
+    name: Linux unit tests
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
@@ -108,7 +108,7 @@ jobs:
           go run ./scripts go test ./...
           go -C sftp test ./...
   linux-tests:
-    name: Build and test Linux
+    name: Linux integration tests
     if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
@@ -135,7 +135,7 @@ jobs:
       - name: Alpine OpenSSH and FUSE integration
         run: tests/integration/ssh_docker.sh
   windows-tests:
-    name: Windows tests
+    name: Windows integration tests
     if: github.event_name != 'pull_request'
     needs: build
     runs-on: windows-2025

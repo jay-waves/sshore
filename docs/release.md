@@ -1,14 +1,11 @@
 # Release
 
 1. Push to `main` and wait for [CI](../.github/workflows/ci.yml) to pass on the exact
-   commit. Its build job creates Linux and Windows installers; its test jobs install
-   those artifacts and validate them.
+   commit.
 2. At the intended commit, run `git tag vX.Y.Z` and
-   `git push origin vX.Y.Z`. The tag checks the push CI run for the exact commit
-   on `main` and waits if it is still running. If the run is missing or did not
-   succeed, the tag fails. After a successful run, the tag builds and publishes
-   the Debian, RPM, Windows MSI and setup `.exe` files with the release version.
-   Tests and installer validation run on the branch.
+   `git push origin vX.Y.Z`. The tag workflow verifies that the commit is on
+   `main`, runs unit and platform integration tests, then publishes the Debian,
+   RPM, Windows MSI and setup `.exe` files as the GitHub Latest release.
 3. Verify the published commit/tag and installer assets. Retain published tags and
    assets unchanged.
 
