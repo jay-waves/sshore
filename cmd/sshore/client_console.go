@@ -336,8 +336,8 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 			log.Info(line)
 		}
 	}
-	termui.WriteConsoleBody(terminalOutput, "No shell attached. Use attach or shell, or type exit to leave.")
 	console := openCommandConsole(ctx, emit, "local", localHostname(), panel.localDirectory, cols, rows, color, false)
+	console.show("No shell attached. Use attach or shell, or type exit to leave.")
 	defer console.close()
 	keyCtx, cancelKeyboard := context.WithCancel(ctx)
 	stopKeyboard, err := term.StartKeyboard(keyCtx, func(data []byte, err error) {
