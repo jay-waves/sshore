@@ -21,7 +21,7 @@ func (s *memoryStream) Write(p []byte) (int, error) {
 
 func (*memoryStream) Close() error { return nil }
 
-func TestFilePacketsFlushAndRestartWithinStandardSnappyFraming(t *testing.T) {
+func TestFilePacketsFlushWithinStandardSnappyFraming(t *testing.T) {
 	wire := new(memoryStream)
 	if SFTPStream(wire, false) != wire {
 		t.Fatal("plain SFTP changed the carrier")
@@ -43,7 +43,6 @@ func TestFilePacketsFlushAndRestartWithinStandardSnappyFraming(t *testing.T) {
 		if _, err := io.ReadFull(standard, got); err != nil || !bytes.Equal(got, append(header, payload...)) {
 			t.Fatalf("standard Snappy reader could not read the entire packet at once: %v", err)
 		}
-		stream.written = 1 << 30 // exercise long-running mounts on the next packet
 	}
 	if _, err := stream.Write([]byte("checksum")); err != nil {
 		t.Fatal(err)

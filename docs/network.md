@@ -99,9 +99,9 @@ daemon and unrelated tasks remain unelevated.
 
 ## Transparent compression
 
-Remote mounts negotiate Snappy framing for SFTP by default. S2 encodes
-independent blocks up to 64 KiB and sends incompressible blocks verbatim. Receivers check
-each frame’s CRC.
+Remote mounts negotiate Snappy framing for SFTP by default. The writer emits
+independent blocks up to 64 KiB and sends a block uncompressed when Snappy
+cannot reduce it by at least 12.5%. Receivers check each frame’s CRC.
 Remote PTY output and `go` stdout compress only when the available bytes yield a net saving.
 Prompts go out immediately. Stdin, separate stderr, approvals, ping and
 forwarded TCP/UDP payloads travel uncompressed. See [measurements](benchmark.md).

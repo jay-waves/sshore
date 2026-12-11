@@ -5,12 +5,10 @@ import (
 	"io"
 
 	"github.com/golang/snappy"
-	"github.com/klauspost/compress/s2"
 )
 
 const (
 	SnappyFramed = "snappy-framed"
-	minBlock     = 256
 	fileBlock    = 64 << 10 // maximum uncompressed chunk in Snappy framing
 )
 
@@ -25,9 +23,8 @@ func FileCodec(enabled bool) string {
 type fileStream struct {
 	io.Reader
 	io.Closer
-	encoder *s2.Writer
+	encoder *snappy.Writer
 	out     *bufio.Writer
-	written int64
 }
 
 // SFTPStream keeps the standard 64 KiB Snappy framing and CRC on both file endpoints.
@@ -39,15 +36,7 @@ func SFTPStream(c io.ReadWriteCloser, enabled bool) io.ReadWriteCloser {
 	// Room for a full file block, SFTP header and Snappy framing in one
 	// transport write, including when the block is sent uncompressed.
 	out := bufio.NewWriterSize(c, fileBlock+128)
-	w := s2.NewWriter(out, s2.WriterSnappyCompat(), s2.WriterBlockSize(fileBlock),
-		s2.WriterConcurrency(1), s2.WriterFlushOnWrite(),
-		s2.WriterCustomEncoder(func(_, data []byte) int {
-			if len(data) < minBlock {
-				return 0
-			}
-			return -1
-		}))
-	return &fileStream{Reader: snappy.NewReader(c), Closer: c, encoder: w, out: out}
+	return &fileStream{Reader: snappy.NewReader(c), Closer: c, encoder: snappy.NewBufferedWriter(out), out: out}
 }
 
 func (s *fileStream) Write(p []byte) (int, error) {
@@ -60,12 +49,6 @@ func (s *fileStream) Write(p []byte) (int, error) {
 // Flush once per complete request or reply. A waiting reader may need even a
 // one-packet exchange to make progress. File payloads get independent blocks.
 func (s *fileStream) WriteSFTPPacket(header, payload []byte) error {
-	// S2 records seek offsets even on pipes. Start a new standard Snappy
-	// stream periodically to bound this unused index on long-lived mounts.
-	if s.written >= 1<<30 {
-		s.encoder.Reset(s.out)
-		s.written = 0
-	}
 	if _, err := s.encoder.Write(header); err != nil {
 		return err
 	}
@@ -74,6 +57,8 @@ func (s *fileStream) WriteSFTPPacket(header, payload []byte) error {
 			return err
 		}
 	}
-	s.written += int64(len(header) + len(payload))
+	if err := s.encoder.Flush(); err != nil {
+		return err
+	}
 	return s.out.Flush()
 }

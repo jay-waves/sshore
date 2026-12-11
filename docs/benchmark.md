@@ -69,10 +69,8 @@ See the [mount benchmark](mount.md#benchmarks).
 
 ## Transport choices
 
-- **File encoder.** Across 406 MB of samples on Linux, S2 fast reduced encoder CPU from
-  1.13 to 1.03 s/GiB versus stock Snappy and produced slightly smaller frames. An earlier
-  trial that tracked each open file to skip compression attempts found almost identical
-  capped download rates with and without tracking (2.85 and 2.84 MiB/s).
+- **File encoder.** SFTP uses the standard Snappy framed writer. It emits a block
+  uncompressed when compression would save less than 12.5% of its size.
 - **Stream window.** At 100 Mbit/s with a modeled 20 ms round trip, increasing the window
   from 64 to 512 KiB raised bulk throughput from 2.77 to 10.78 MiB/s. Doubling it again
   reached only 11.02 MiB/s while competing echo p95 rose from 38.1 to 67.1 ms.

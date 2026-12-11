@@ -8,7 +8,6 @@ import (
 	"io"
 
 	"github.com/golang/snappy"
-	"github.com/klauspost/compress/s2"
 )
 
 // OutputCodec carries literal bytes and independently decodable, bounded
@@ -53,12 +52,12 @@ func (w *outputWriter) record(p []byte) []byte {
 		return p
 	}
 	if w.scratch == nil {
-		w.scratch = make([]byte, headerSize+s2.MaxEncodedLen(outputBlock))
+		w.scratch = make([]byte, headerSize+snappy.MaxEncodedLen(outputBlock))
 	}
 	frame := w.scratch
 	frame[0] = outputEscape
 	if len(p) >= minBlock {
-		enc := s2.EncodeSnappy(frame[headerSize:], p)
+		enc := snappy.Encode(frame[headerSize:], p)
 		if headerSize+len(enc)+minSaving <= len(p) {
 			frame[1] = 1
 			binary.BigEndian.PutUint16(frame[2:], uint16(len(enc)))
