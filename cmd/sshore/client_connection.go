@@ -86,7 +86,9 @@ func (ts clientTransports) releaseUnreferenced(keepShells bool) {
 			continue
 		}
 		delete(ts, t)
-		t.close()
+		if t.close != nil {
+			t.close()
+		}
 	}
 }
 
@@ -276,11 +278,7 @@ func openLocalTask(ctx context.Context, o *options, transports clientTransports)
 		}
 		return c, err
 	}
-	stop, _, err := claimShellOwner(context.Background(), func() (net.Conn, error) { return open(ctx, setup.Target.Instance.String()) }, setup.Target.Instance.String())
-	if err != nil {
-		return nil, err
-	}
-	return transports.openTaskStream(ctx, o, clientTransport{open: open, close: stop})
+	return transports.openTaskStream(ctx, o, clientTransport{open: open})
 }
 
 type sessionSwitch struct {

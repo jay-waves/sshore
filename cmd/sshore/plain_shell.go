@@ -35,7 +35,7 @@ func plainShellCause(err error) bool {
 }
 
 func handoffPlainRemoteShell(o options) (bool, error) {
-	if o.redirectedPTY || shellIDFromEnvironment() == 0 {
+	if o.redirectedPTY || o.wslDistribution != "" || shellIDFromEnvironment() == 0 {
 		return false, nil
 	}
 	executable, err := os.Executable()

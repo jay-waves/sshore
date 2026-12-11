@@ -59,9 +59,11 @@ On the SSH host, the current remote shell is shown under the client and server h
 
 ## Detach and reconnect
 
-A root follows its starting connection. A same-host child follows its parent.
-Use `--live-on` at launch to keep a shell or managed program running after a
-disconnect or parent exit. If an interactive SSH connection to a pinned task drops,
+A remote root follows its starting connection. A local root belongs to the
+account daemon and remains available while its process runs. A same-host child
+follows its parent. Use `--live-on` at launch to keep a remote shell or managed
+program running after a disconnect or parent exit. If an interactive SSH
+connection to a pinned task drops,
 the client tries to reattach the original task over the same SSH route. This also applies
 after a manual `ssho attach ID`. The delay doubles from one second
 to a maximum of 16 seconds. Retries continue through temporary network failures.
