@@ -14,11 +14,13 @@ import (
 
 // Serve handles the mount protocol after the enclosing SSH service or shell
 // session has checked release compatibility.
-func Serve(conn io.ReadWriteCloser, account, home string, approval *Approval, observe func(jsontext.Value) func()) error {
-	return serveMount(conn, account, home, approval, observe, &localfs.ServerHandler{ReadOnly: approval != nil && approval.ReadOnly}, true)
+func Serve(conn io.ReadWriteCloser, account, home string, observe func(jsontext.Value) func()) error {
+	return serveMount(conn, account, home, observe, func(readOnly bool) sftp.ServerHandler {
+		return &localfs.ServerHandler{ReadOnly: readOnly}
+	}, true)
 }
 
-func serveMount(conn io.ReadWriteCloser, account, home string, approval *Approval, observe func(jsontext.Value) func(), handler sftp.ServerHandler, nativePaths bool) error {
+func serveMount(conn io.ReadWriteCloser, account, home string, observe func(jsontext.Value) func(), handler func(bool) sftp.ServerHandler, nativePaths bool) error {
 	defer conn.Close()
 	data := newMountStream(conn)
 	request, err := readMessage(data)
@@ -29,8 +31,6 @@ func serveMount(conn io.ReadWriteCloser, account, home string, approval *Approva
 		err = fmt.Errorf("unsupported mount compression %q", request.Compression)
 	} else if request.Type != "mount" {
 		err = fmt.Errorf("invalid mount handshake")
-	} else if (request.Approval == nil) != (approval == nil) || approval != nil && *request.Approval != *approval {
-		err = fmt.Errorf("mount approval identity changed")
 	}
 	if err != nil {
 		_ = writeMessage(data, message{Type: "error", Error: err.Error()})
@@ -46,7 +46,7 @@ func serveMount(conn io.ReadWriteCloser, account, home string, approval *Approva
 		return err
 	}
 	server := sftp.Server{
-		Handler: handler, Debug: io.Discard,
+		Handler: handler(request.ReadOnly), Debug: io.Discard,
 		MaxDataLength: mnt.SFTPDataLength, EnableEndMarkers: true, EnableRealPathStat: true,
 	}
 	if nativePaths {

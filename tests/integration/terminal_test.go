@@ -19,7 +19,7 @@ func requireFile(t *testing.T, path, want string) {
 	}
 }
 
-// Most markers are complete output lines. Approval prompts have no newline.
+// Most markers are complete output lines. Prompts have no newline.
 type terminalWait func(marker string, prompt ...bool) string
 
 func terminalDialogue(t *testing.T, terminal io.ReadWriter, run func(send func(string), wait terminalWait)) string {

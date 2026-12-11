@@ -77,9 +77,10 @@ directly; it takes precedence over an SSH alias with the same name.
 ssho mount pi                 # Mirror remote /
 ssho mount pi:/srv/app        # Mount only /srv/app
 ssho mount pi:~               # Mount only the remote account's home
-ssho mnt ::                   # From a remote shell, request client-home export
+ssho mount pi -R              # Export the client home to the remote host
 ssho tunnel pi                # Route TCP traffic to the SSH peer
 ssho tunnel pi:udp            # Route UDP traffic to the SSH peer
+ssho tunnel pi -R             # Route remote 127.0.0.2 traffic to client services
 ```
 
 Unix mirrors paths under `~/n/<hostname>`. Windows assigns a free drive letter.
@@ -87,7 +88,6 @@ A Windows host's drives appear as `c/`, `d/`, and so on when mounting its root.
 On Windows, `ssho mount <WSL-distro>[:/path]` prints the WSL UNC directory
 directly instead of starting an SFTP mount. Pass that UNC path to `ssho sh` to
 open a WSL shell in the directory.
-`mnt ::` asks for approval and exports the client home to `~/n/<client-hostname>`.
 `tunnel` supports
 Linux and Windows. TCP is the default; `:udp` selects UDP. See [tunnels](docs/network.md).
 
@@ -109,7 +109,7 @@ ssho lsof pi:udp  # List UDP listeners on remote pi
 ## Project documents
 
 [Compatibility](docs/compatibility.md) · [Sessions](docs/sessions.md) ·
-[Local approval](docs/approval.md) · [Mount implementation](docs/mount.md) ·
+[Mount implementation](docs/mount.md) ·
 [Glossary](docs/glossary.md) · [Contributor rules](AGENTS.md)
 
 ## Acknowledgements

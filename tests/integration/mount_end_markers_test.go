@@ -53,7 +53,7 @@ func TestMountEndMarkers(t *testing.T) {
 			if err := os.WriteFile(localFile, []byte(contents), 0600); err != nil {
 				t.Fatal(err)
 			}
-			client, counts := mountAgentTestClient(t, remote, markers, nil)
+			client, counts := mountAgentTestClient(t, remote, markers, false)
 			f, err := client.Open(path.Join(remote, "document.txt"))
 			if err != nil {
 				t.Fatal(err)
@@ -156,7 +156,7 @@ func mountTestRemotePath(local string) string {
 	return remote
 }
 
-func mountAgentTestClient(t *testing.T, remote string, markers bool, approval *sftpbind.Approval) (*sftp.Client, *mountTestRequests) {
+func mountAgentTestClient(t *testing.T, remote string, markers, readOnly bool) (*sftp.Client, *mountTestRequests) {
 	t.Helper()
 	local, peer := net.Pipe()
 	t.Cleanup(func() { _ = local.Close(); _ = peer.Close() })
@@ -164,8 +164,8 @@ func mountAgentTestClient(t *testing.T, remote string, markers bool, approval *s
 	_ = local.SetDeadline(deadline)
 	_ = peer.SetDeadline(deadline)
 
-	go func() { _ = sftpbind.Serve(peer, "fixture", remote, approval, nil) }()
-	data, _, err := sftpbind.OpenData(local, approval, nil, false)
+	go func() { _ = sftpbind.Serve(peer, "fixture", remote, nil) }()
+	data, _, err := sftpbind.OpenData(local, readOnly, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

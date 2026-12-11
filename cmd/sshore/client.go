@@ -1,7 +1,7 @@
 package main
 
 // The frontend owns terminal interaction; daemon-owned tasks outlive its
-// connections. Remote operation requests are approved in the local terminal.
+// connections. Resource operations are initiated by the client.
 
 import (
 	"cmp"
@@ -75,7 +75,6 @@ type clientEvent struct {
 	err              error
 }
 
-// Learn the current shell name before saving approval metadata.
 func acceptSessionName(o *options, name string) error {
 	if o.session != "" && o.command != "attach" {
 		return nil
@@ -89,7 +88,6 @@ func acceptSessionName(o *options, name string) error {
 
 type sessionEnd struct {
 	next                *sessionSwitch
-	approval            *localApproval
 	title, detail       string
 	exit                bool
 	localDaemonShutdown bool
@@ -111,23 +109,16 @@ func attachmentRequest(o options, terminalToken string, cols, rows int) message 
 	if o.command == "sh" {
 		argv = o.argv
 	}
-	canApprove := !o.redirectedPTY && (!o.local || o.hosted) && termName != "dumb"
 	request := message{
 		Type: "attach", SoftwareVersion: version, TreeKey: o.fromTree, Token: terminalToken,
 		SourceHost: localHostname(), MachineID: sourceMachine, Instance: o.instance, Action: action,
-		CanApprove: canApprove, Pinned: o.command == "sh" && o.pin,
+		Pinned:    o.command == "sh" && o.pin,
 		Heartbeat: !o.local && !o.redirectedPTY,
 		NoProfile: o.noProfile && o.command == "sh", NoLogin: o.noLogin && o.command == "sh", Argv: argv,
 		TerminalDisplay: terminalDisplay{Cols: uint16(cols), Rows: uint16(rows), Term: termName},
 	}
 	if o.hold != nil {
 		request.TreeKey = o.hold.treeKey
-		if review := o.hold.review; review != nil && o.recovering && review.Connection.Instance == o.instance {
-			request.ApprovalID = review.ID
-			if !review.succeeded {
-				request.Code = 1
-			}
-		}
 	}
 	return request
 }
@@ -171,15 +162,6 @@ func establishAttachment(control attachmentControl, request message, o *options,
 		return message{}, 1, err
 	}
 	if o.hold != nil {
-		if request.ApprovalID != "" {
-			// ready precedes committing the terminal attachment. Keep the reservation
-			// until the daemon accepts this result or the setup deadline expires.
-			select {
-			case <-o.hold.review.scope.Done():
-			case <-time.After(requestTimeout):
-				return message{}, 255, errors.New("approval return was not confirmed")
-			}
-		}
 		o.hold.close()
 		delete(transports, o.hold)
 		o.hold = nil
@@ -318,8 +300,6 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		}
 		return code, err
 	}
-	shellPID := m.PID
-
 	confirmDetach := func(reply message) {
 		if validOptionalSession(reply.Name) == nil && reply.Name != "" {
 			o.session = reply.Name
@@ -494,7 +474,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			transportio.IsConnectionLoss(resultErr)
 	}()
 	pending := &transition.pending
-	resumeApprovalInput := func() error {
+	resumeTerminalInput := func() error {
 		if err := term.FlushInput(); err != nil {
 			return err
 		}
@@ -517,17 +497,9 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			}
 			d := transition.departure
 			if d.reserveTree() && o.hold == nil {
-				hold, err := holdClientTree(o, m.TreeKey, transports, d.approval)
+				hold, err := holdClientTree(o, m.TreeKey, transports)
 				if err != nil {
-					if d.approval == nil {
-						return err
-					}
-					// The helper can withdraw the offer before our input barrier finishes.
-					transition.departure = nil
-					if err := resumeApprovalInput(); err != nil {
-						return err
-					}
-					return streamMessage(control, message{Type: "approval_rejected", ApprovalID: d.approval.ID})
+					return err
 				}
 				o.hold = hold
 			}
@@ -967,32 +939,12 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 					if next := routedShellSwitch(o, e.m); next != nil && (console != nil || !transition.switchTo(inputQueue, next)) {
 						go next.to.handoffDone(ctx, errors.New("client is switching sessions; try again"))
 					}
-				case "approval_request":
-					if request.CanApprove && transition.idle() && !openingConsole && console == nil && validRequestID(e.m.ApprovalID) {
-						inputQueue.lock()
-						stopKeyboard()
-						keys = term.Keys{Bypass: o.noEscape}
-						armKeyTimeout()
-						review, err := newApprovalRequest(o, shellPID, e.m)
-						if err == nil {
-							transition.queueDetach(inputQueue, nil, &clientDeparture{approval: &review})
-							continue
-						}
-					}
-					if err := streamMessage(control, message{Type: "approval_rejected", ApprovalID: e.m.ApprovalID}); err != nil {
-						return 255, err
-					}
-					if transition.departure == nil && inputQueue.generation.Load()%2 != 0 {
-						if err := resumeApprovalInput(); err != nil {
-							return 1, err
-						}
-					}
 				case "pin_failed":
 					if err := advanceDetach(pinRejected); err != nil {
 						return 255, err
 					}
 					if transition.departure == nil && inputQueue.generation.Load()%2 != 0 {
-						if err := resumeApprovalInput(); err != nil {
+						if err := resumeTerminalInput(); err != nil {
 							return 1, err
 						}
 					}
@@ -1011,8 +963,8 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 				case "detached":
 					confirmDetach(*e.m)
 					_ = streamMessage(control, message{Type: "bye"})
-					end.next, end.approval = transition.detached(o)
-					if end.next != nil || end.approval != nil {
+					end.next = transition.detached(o)
+					if end.next != nil {
 						return 0, nil
 					}
 					releaseOwnedTransport()

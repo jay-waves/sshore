@@ -10,12 +10,6 @@ import (
 )
 
 func runTunnel(parsed cliArguments) (int, error) {
-	if protocol, ok := parseReverseProtocol(parsed.operand(0)); ok {
-		if len(parsed.ssh) != 0 {
-			return 2, usage("tunnel :: does not accept SSH options")
-		}
-		return requestReverseTunnel(protocol, parsed.value("--name", ""))
-	}
 	host, protocol := splitHostProtocol(parsed.operand(0))
 	debugf("tunnel request: target=%s protocol=%s family=%s", host, protocol, map[bool]string{true: "IPv4", false: "default"}[parsed.has("-4")])
 	if parsed.has("-6") {
@@ -23,8 +17,8 @@ func runTunnel(parsed cliArguments) (int, error) {
 	}
 	if runtime.GOOS == "windows" {
 		if distro, _ := wsl.IsRegistered(host); distro {
-			if len(parsed.ssh) != 0 || parsed.has("--name") {
-				return 2, usage("WSL tunnel destinations do not accept SSH options or --name")
+			if len(parsed.ssh) != 0 || parsed.has("--name") || parsed.has("-R") {
+				return 2, usage("WSL tunnel destinations do not accept SSH options, --name or -R")
 			}
 			address, err := wsl.IPv4Address(context.Background(), host)
 			if err != nil {
@@ -37,27 +31,5 @@ func runTunnel(parsed cliArguments) (int, error) {
 	if err := validateTunnelHost(host); err != nil {
 		return 2, err
 	}
-	return startTun(tunConfig{Host: host, Protocol: protocol, SSH: parsed.ssh, Name: parsed.value("--name", "")})
-}
-
-func parseReverseProtocol(ref string) (string, bool) {
-	switch ref {
-	case "::", "::tcp":
-		return "tcp", true
-	case "::udp":
-		return "udp", true
-	default:
-		return "", false
-	}
-}
-
-func requestReverseTunnel(protocol, name string) (int, error) {
-	if !currentShell().Hosted {
-		return 2, usage("tunnel :: is available from an attached remote shell")
-	}
-	backend, ok := tunnelBackend.(reverseTunnelPlatform)
-	if !ok {
-		return 1, errReverseTunUnsupported
-	}
-	return backend.startReverse(protocol, name)
+	return startTun(tunConfig{Host: host, Protocol: protocol, SSH: parsed.ssh, Name: parsed.value("--name", ""), Reverse: parsed.has("-R")})
 }

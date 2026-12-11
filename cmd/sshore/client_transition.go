@@ -53,11 +53,10 @@ type clientDeparture struct {
 	inputOffset   <-chan uint64
 	replyDeadline <-chan time.Time
 	next          *sessionSwitch
-	approval      *requestRecord
 }
 
 func (d *clientDeparture) reserveTree() bool {
-	return !d.byDaemon && (d.next != nil || d.approval != nil)
+	return !d.byDaemon && d.next != nil
 }
 
 func (d *clientDeparture) message() message {
@@ -150,8 +149,6 @@ func (t *clientTransition) advance(event detachEvent) detachAction {
 			return writeDetach
 		}
 		d.byDaemon = true
-		// An external detach returns control to its caller, even during a review handoff.
-		d.approval = nil
 	case inputAcknowledged:
 		if d != nil && d.inputOffset == nil && !d.sent {
 			return writeDetach
@@ -190,14 +187,11 @@ func (t *clientTransition) detachSent() {
 	d.inputOffset = nil
 }
 
-func (t *clientTransition) detached(source options) (*sessionSwitch, *localApproval) {
+func (t *clientTransition) detached(source options) *sessionSwitch {
 	if !t.awaitingDetach() {
-		return nil, nil
+		return nil
 	}
 	d := t.departure
-	if d.approval != nil {
-		return nil, &localApproval{request: d.approval, source: source}
-	}
 	if next := d.next; next != nil {
 		next.from = source
 		if source.hold != nil {
@@ -208,7 +202,7 @@ func (t *clientTransition) detached(source options) (*sessionSwitch, *localAppro
 				next.to.fromTree = source.hold.treeKey
 			}
 		}
-		return next, nil
+		return next
 	}
-	return nil, nil
+	return nil
 }

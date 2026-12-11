@@ -91,6 +91,45 @@ func serveTunFlow(stream sshio.Stream) {
 	}
 }
 
+func relayTCPStream(local net.Conn, stream interface {
+	io.ReadWriter
+	CloseWrite() error
+}) {
+	defer local.Close()
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(stream, local)
+		_ = stream.CloseWrite()
+		close(done)
+	}()
+	_, _ = io.Copy(local, stream)
+	_ = local.Close()
+	<-done
+}
+
+func writeResourceReady(c net.Conn) error {
+	return writeMessage(c, message{Type: "resource_ready", SoftwareVersion: version})
+}
+
+func relayRoute(a, b io.ReadWriteCloser) {
+	copied := make(chan struct{}, 2)
+	copyStream := func(dst, src io.ReadWriteCloser) {
+		_, _ = io.Copy(dst, src)
+		copied <- struct{}{}
+	}
+	go copyStream(a, b)
+	go copyStream(b, a)
+	<-copied
+	closed := make(chan struct{})
+	go func() {
+		_ = b.Close()
+		close(closed)
+	}()
+	_ = a.Close()
+	<-closed
+	<-copied
+}
+
 func relayTunUDP(stream sshio.Stream, socket net.Conn) {
 	datagrams := sshio.NewDatagram(stream)
 	done := make(chan struct{})

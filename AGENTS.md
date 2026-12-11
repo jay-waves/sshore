@@ -5,8 +5,7 @@
 - Support amd64 Linux and Windows 11 / Server 2025 or newer as core clients and hosts.
 - Manage only the authenticated account's daemon and registered tasks. Verify process identity
   before signaling. Never kill by name or adopt unregistered processes. Normal connections
-  require an exact full release match. Follow the [release](docs/release.md) and
-  [approval](docs/approval.md) safeguards.
+  require an exact full release match. Follow the [release](docs/release.md) safeguards.
 - Keep published tags immutable and verify published assets before pruning old releases.
 - Edit and commit locally. Use Git and the configured remote to fetch, sync, and push those
   commits. Never use a connector or API to edit tracked files, create commits, or advance branches.
@@ -27,11 +26,8 @@
 - The SSH stdio entry in [server_stdio.go](cmd/sshore/server_stdio.go) owns the greeting,
   request decoding, and release check. Dispatch once on the service operation and hand the
   stream to that handler. Keep daemon and hosted shell dispatch at their own wire boundaries.
-- [Review](cmd/sshore/review.go) turns consent into one executable action. Release terminal
-  input before starting it. [Resource routing](cmd/sshore/resource_route.go) opens or relays a
-  connection to the authorized shell. Each hop checks its route grant. The
-  [destination](cmd/sshore/resource_route_host.go) validates the operation, consumes approval,
-  and selects the resource handler once.
+- The client initiates mount and tunnel operations over SSH. A reverse operation uses `-R`
+  and remains owned by the client daemon; the host serves only the requested resource.
 - Daemons own registered work; workers execute it. 
 
 | Command | Responsibility |
@@ -43,8 +39,8 @@
 | `list` | List known destinations. |
 | `pslist`, `pstree`, `lsof` | Show tasks, shell relationships, or listening sockets. |
 | `kill` | Stop selected tasks or shut down an account daemon; confirm destructive modes. |
-| `mount` | Mount an SSH directory, resolve a WSL path, or request a reverse mount with `::`. |
-| `tunnel` | Start an SSH tunnel, resolve a WSL address, or request a reverse tunnel with `::`. |
+| `mount` | Mount an SSH directory, resolve a WSL path, or export the client home with `-R`. |
+| `tunnel` | Start an SSH tunnel, resolve a WSL address, or start a reverse tunnel with `-R`. |
 | `daemon` | Run the authenticated account's daemon. |
 
 ## Tests and builds

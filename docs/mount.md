@@ -11,10 +11,8 @@
   whole host sees the same directories under its assigned drive, such as `Z:\c\ProgramData`.
 - The SSH-reported hostname names the namespace. A broader root stops existing child
   mounts; a child root is refused while its parent is mounted. A hostname collision fails.
-- From an attached remote shell, `ssho mount ::` requests approval to export the
-  client's home directory under `~/n/<client-hostname>` on the remote host.
-- From a local WSL shell, `ssho mount ::` explains that Windows drives are
-  already available under `/mnt` (for example, `C:` at `/mnt/c`).
+- `ssho mount HOST -R` exports the client's home directory under
+  `~/n/<client-hostname>` on the remote host.
 - Reverse exports omit `~/n` and `~/.ssho` to avoid exporting ssho mounts and state.
 - The account daemon owns the SFTP task; its worker owns the SSH connection
   and native filesystem. Stop a mount with `ssho kill ID`.
@@ -31,14 +29,12 @@
   (including WSL and Windows-mounted NFS paths) must be accessible to the SSH account.
   Capacity reports, notifications and atomic replacement depend on the provider.
   See [SFTP path handling](sftp.md#paths).
-- Direct and approved imports negotiate [SFTP compression](network.md#transparent-compression)
+- Direct imports negotiate [SFTP compression](network.md#transparent-compression)
   during startup. File operations and change notifications share that stream.
 - The credential broker handles SSH prompts. A worker reports readiness and
   the CLI commits startup with the daemon. Losing the CLI before commit cancels
   startup, including during authentication.
-- An approved directory can outlive the shell that requested it. Remote
-  symlinks resolve with the SSH account's filesystem permissions. See
-  [approved routes](network.md#approved-resources).
+- Remote symlinks resolve with the SSH account's filesystem permissions.
 
 ## Mirror a host filesystem into local shells
 

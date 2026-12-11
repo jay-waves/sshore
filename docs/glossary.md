@@ -14,7 +14,7 @@
 - **Mount export** A local directory served over SSH so it can be mounted on the remote host.
 - **Tunnel** A managed forwarding task that exposes a remote host's loopback services through SSH.
 - **Tunnel agent** The short-lived SSH-side service that opens remote loopback connections and relays TCP streams or UDP datagrams. It runs on the tunnel peer.
-- **Tunnel worker** The local, privileged process shared by tunnel tasks. It captures selected packets with WinDivert on Windows or eBPF on Linux and sends flows through their SSH carriers. The worker owns platform capture resources; the account daemon owns its lifecycle.
+- **Tunnel worker** The capability-enabled or elevated process shared by tunnel tasks. It captures selected packets with WinDivert on Windows or eBPF on Linux and sends flows through their SSH carriers. The worker owns platform capture resources; the account daemon owns its lifecycle.
 - **Source naming** User-facing text spells Mount and Tunnel. Feature files and internal worker/agent names use `mnt` and `tun`; `agent` means the SSH-side service, and `worker` means the shared local process.
 - **Resource** A collective name for mounts and tunnels, which have lifetimes independent of shell
   attachments. It does not introduce another task type.
@@ -25,8 +25,7 @@
   the resource; remote is its SSH destination. The remote account is the authenticated Unix account,
   excluding other users.
 - **Client** The ssho process interacting with the user. Each SSH login has its own client.
-- **Origin** The client side of a connection. In an attached shell, `::`
-  addresses the attached client. For an approved mount, the origin account owns the task.
+- **Origin** The client side of a connection and the account managing a client-started resource.
   On the SSH host, `list` groups these read-only records under `origin`.
   Each record refers to its own connection, so several clients can appear in this group.
 - **Daemon** The background process for an OS account, reached through one authenticated
@@ -51,20 +50,6 @@
 Same-host switches share the current client. An SSH login started in a shell uses that host's
 SSH configuration and signing credentials. See
 [terminal ownership](sessions.md#terminal-ownership).
-
-## Requests and approval
-
-- **Request** An immutable proposed mount presented to the local user. Receiving a
-  request grants no permission.
-- **Approval** The user's explicit acceptance of a request and local endpoints, after source
-  validation. Consent means the same thing; SSH authentication alone is insufficient. Approval is
-  single-use.
-
-An approved mount becomes an independent task with its own UID and name.
-Ending a source shell does not stop its independent resources.
-
-`:` identifies the machine running the command. A remote request's path is an
-editable default in local approval.
 
 ## Identity and state
 

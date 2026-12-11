@@ -164,9 +164,7 @@ func commitResourceStartup(enc *jsontext.Encoder, dec *jsontext.Decoder) error {
 
 func launchMount(ctx context.Context, mount ftpOptions) (ResourceRecord, error) {
 	var directory string
-	if mount.Connection != nil {
-		directory = mount.Connection.Directory
-	} else if mount.SSHDirectory != "" {
+	if mount.SSHDirectory != "" {
 		directory = mount.SSHDirectory
 	}
 	return launchResourceBackground(ctx, resourceConfig{Mount: &mount}, directory)

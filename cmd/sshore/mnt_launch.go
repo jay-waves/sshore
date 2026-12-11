@@ -63,20 +63,15 @@ type registeredMount struct {
 }
 
 func newRegisteredMount(owner context.Context, m ftpOptions, cwd string, ready mountStartup) *registeredMount {
-	host, ssh := m.Host, m.SSH
-	if root := m.Connection; root != nil {
-		// Approval hops are same-host shell routes. A new launch uses the
-		// independently authenticated SSH connection that reached that host.
-		for root.Parent != nil {
-			root = root.Parent
-		}
-		host, ssh, cwd = root.Host, root.SSH, root.Directory
-	}
 	return &registeredMount{
-		route: mountLaunch{Host: host, SSHDirectory: cwd, SSH: sshio.RouteArgs(ssh),
+		route: mountLaunch{Host: m.Host, SSHDirectory: cwd, SSH: sshio.RouteArgs(m.SSH),
 			Destination: ready.Destination, WindowsPaths: ready.WindowsPaths},
 		owner: owner,
 	}
+}
+
+func validMountRoot(path string) bool {
+	return strings.HasPrefix(path, "/") && len(path) <= 4096 && !strings.ContainsAny(path, "\x00\r\n")
 }
 
 func applyMountLaunch(o *options) error {

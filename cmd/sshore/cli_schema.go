@@ -126,7 +126,7 @@ var disabledSSHOptions = map[string]disabledSSHOption{
 	"-O": {value: true, reason: "OpenSSH connection multiplexing; ssho manages sessions"},
 	"-P": {value: true, reason: "OpenSSH configuration tags"},
 	"-Q": {value: true, reason: "querying OpenSSH implementation algorithms"},
-	"-R": {value: true, reason: "OpenSSH port forwarding; use ssho tunnel"},
+	"-R": {value: true, reason: "OpenSSH port forwarding; use ssho tunnel HOST -R"},
 	"-S": {value: true, reason: "OpenSSH connection multiplexing; ssho manages sessions"},
 	"-s": {reason: "SSH subsystem mode; ssho uses its service protocol"},
 	"-V": {reason: "use ssho --version"},
@@ -274,7 +274,7 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 			a.operands = append(a.operands, arg)
 			continue
 		}
-		if spec.ssh {
+		if spec.ssh && !spec.acceptsOption(arg) {
 			if reason, disabled := isDisabledSSHOption(arg); disabled {
 				return a, usage("SSH option %s is disabled: %s", arg[:2], reason)
 			}
@@ -716,7 +716,7 @@ Reset account state after confirmation; logs and the installed program remain
 		},
 		"mount": {
 			run: runMount, selector: cliNoSelector, group: groupPlan9, summary: "Mount a host directory",
-			aliases: []string{"mnt"}, ssh: true, min: 1, max: 1, flags: []string{"--name", "--read-only"},
+			aliases: []string{"mnt"}, ssh: true, min: 1, max: 1, flags: []string{"--name", "--read-only", "-R"},
 			hasHelp: true,
 			examples: `Mount the remote filesystem root under ~/n/HOST
   ssho mount user@192.168.1.42
@@ -728,13 +728,13 @@ Mount the remote home with a short name; use --read-only to block writes
   ssho mount work:~ --name home
   ssho mount work:~/projects --name src --read-only
 
-From an attached remote shell, request approval to mount this client's home
-  ssho mount ::
+Export this client's home to the remote host under ~/n/CLIENT
+  ssho mount work -R
 `,
 		},
 		"tunnel": {
 			run: runTunnel, selector: cliNoSelector, group: groupPlan9, summary: "Route a host network through SSH",
-			aliases: []string{"tun"}, ssh: true, min: 1, max: 1, flags: []string{"--name", "-4", "-6"},
+			aliases: []string{"tun"}, ssh: true, min: 1, max: 1, flags: []string{"--name", "-4", "-6", "-R"},
 			hasHelp: true,
 			examples: `Capture traffic to the SSH peer's IPv4 and send it through SSH (TCP default; IPv6 peers are not yet supported)
   ssho tunnel work
@@ -751,8 +751,8 @@ Capture UDP too; name the task for easy cleanup
   ssho tunnel work:udp --name games
   ssho kill games
 
-From an attached remote shell, reach a local port at 127.0.0.2:PORT
-  ssho tunnel ::
+Reach this client's local TCP service from remote-host processes at 127.0.0.2
+  ssho tunnel work -R
 `,
 		},
 		"lsof": {

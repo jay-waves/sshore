@@ -152,7 +152,7 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 				}
 				client, server := net.Pipe()
 				go func() {
-					_ = sftp.Serve(server, "fixture", "/"+filepath.ToSlash(source), nil, nil)
+					_ = sftp.Serve(server, "fixture", "/"+filepath.ToSlash(source), nil)
 				}()
 				return client, nil
 			},

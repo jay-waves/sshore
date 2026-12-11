@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -13,8 +14,43 @@ import (
 func runMount(parsed cliArguments) (int, error) {
 	endpoint := parsed.operand(0)
 	debugf("mount request: endpoint=%s", endpoint)
-	if endpoint == "::" {
-		return requestReverseMount(parsed)
+	if parsed.has("-R") {
+		host := endpoint
+		if err := validateHostOperand("mount", host); err != nil {
+			return 2, err
+		}
+		if parsed.has("--read-only") {
+			return 2, usage("mount HOST -R does not accept --read-only")
+		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return 1, err
+		}
+		home, err = filepath.Abs(home)
+		if err != nil {
+			return 1, err
+		}
+		hostname := localHostname()
+		if hostname == "" || strings.ContainsAny(hostname, "/\\\x00\r\n") {
+			return 1, fmt.Errorf("cannot determine this client's hostname")
+		}
+		wd, err := os.Getwd()
+		if err != nil {
+			return 1, err
+		}
+		o := ftpOptions{Host: host, SSH: parsed.ssh, SSHDirectory: wd, Remote: "/", Mountpoint: "~/n/" + hostname,
+			LocalSource: home, Name: parsed.value("--name", ""), ExcludeMountTree: true,
+			IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds()}
+		if err := validateMountConfig(o); err != nil {
+			return 2, err
+		}
+		record, err := launchMount(context.Background(), o)
+		if err != nil {
+			return 1, fmt.Errorf("reverse mount %s: %w", host, err)
+		}
+		reportResourceStartup(record)
+		fmt.Fprintln(os.Stdout, record.Mountpoint)
+		return 0, nil
 	}
 	host, remote := "", ""
 	var err error
@@ -68,22 +104,6 @@ func runMount(parsed cliArguments) (int, error) {
 	reportResourceStartup(record)
 	fmt.Fprintln(os.Stdout, record.Mountpoint)
 	return 0, nil
-}
-
-// requestReverseMount lets an attached remote shell ask the local client to export
-// its home directory back to the remote host.
-func requestReverseMount(parsed cliArguments) (int, error) {
-	if !currentShell().Hosted {
-		if distro := strings.TrimSpace(os.Getenv("WSL_DISTRO_NAME")); distro != "" {
-			return 2, usage("mount :: is unnecessary in WSL %s; Windows drives are available under /mnt (for example /mnt/c). Use `ssho mount HOST` to mount an SSH host.", distro)
-		}
-		return 2, usage("mount :: is available from an attached remote shell")
-	}
-	if len(parsed.ssh) != 0 || parsed.has("--read-only") {
-		return 2, usage("mount :: does not accept options")
-	}
-
-	return requestMountApproval(operation{Kind: "mount-reverse", Path: "/", Name: parsed.value("--name", "")})
 }
 
 // A colon before the first path separator qualifies a file endpoint.

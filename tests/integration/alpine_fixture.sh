@@ -6,6 +6,8 @@ fixture=$(mktemp -d)
 chmod 755 "$fixture"
 cp /fixture/ssho "$fixture/"
 install -o root -g root -m 755 /fixture/ssho /usr/local/bin/ssho
+# Match the Linux package's eBPF capabilities for the SSH-side tunnel worker.
+setcap cap_bpf,cap_net_admin+ep /usr/local/bin/ssho
 mkdir -p /run/sshd
 # Docker exposes the FUSE device to the container. Allow the SSH test account
 # to open it for unprivileged mounts through fusermount.
@@ -29,8 +31,7 @@ install -o sshore-fixture -g sshore-fixture -m 600 "$fixture/identity" /home/ssh
 cat > /etc/sudoers.d/sshore-fixture <<'EOF'
 Defaults:sshore-fixture secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 Cmnd_Alias SSHO_PORTS = /usr/local/bin/ssho lsof, /usr/local/bin/ssho lsof *
-Cmnd_Alias SSHO_TUN_WORKER = /usr/bin/setsid /usr/local/bin/ssho daemon tun-worker 00000000000000000000000000000000 /home/sshore-fixture/.ssho
-sshore-fixture ALL=(root) NOPASSWD: SSHO_PORTS, SSHO_TUN_WORKER
+sshore-fixture ALL=(root) NOPASSWD: SSHO_PORTS
 EOF
 chmod 0440 /etc/sudoers.d/sshore-fixture
 # Docker mounts the private cgroup subtree read-only. Change the mount flags

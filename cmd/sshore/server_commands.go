@@ -42,6 +42,7 @@ type remoteServiceRequest struct {
 	Snapshot  *daemonSnapshot   `json:"snapshot,omitempty"`
 	Release   string            `json:"release"`
 	Operation string            `json:"operation"`
+	Protocol  string            `json:"protocol,omitempty"`
 	Mode      string            `json:"mode,omitempty"`
 	Name      string            `json:"name,omitempty"`
 	Directory string            `json:"directory,omitempty"`

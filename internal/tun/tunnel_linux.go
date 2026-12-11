@@ -86,7 +86,7 @@ func (c *linuxTunnel) Start(parent context.Context, addr netip.Addr, sshPort uin
 		if err != nil {
 			c.cancel()
 			c.backend, c.cancel, c.ctx = nil, nil, nil
-			return nil, fmt.Errorf("attach Linux eBPF tunnel (run with sudo or delegate CAP_BPF and CAP_NET_ADMIN): %w", err)
+			return nil, fmt.Errorf("attach Linux eBPF tunnel (ssho requires CAP_BPF and CAP_NET_ADMIN): %w", err)
 		}
 		go c.forward(c.ctx, flows)
 	}

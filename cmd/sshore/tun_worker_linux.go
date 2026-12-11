@@ -42,6 +42,9 @@ func startLinuxTunWorker() (*linuxTunWorker, string, error) {
 	if err := probeLinuxTunWorker(); err == nil {
 		return &linuxTunWorker{}, linuxTunWorkerID, nil
 	}
+	if err := requireLinuxTunCapabilities(); err != nil {
+		return nil, "", err
+	}
 	token := linuxTunWorkerID
 	removeStaleTunWorkerSocket(token)
 	home, err := sshoHomePath()
@@ -63,16 +66,12 @@ func startLinuxTunWorker() (*linuxTunWorker, string, error) {
 	if _, err := prepareStateDir(home, "state"); err != nil {
 		return nil, "", err
 	}
-	if os.Geteuid() != 0 {
-		cmd = exec.Command("sudo", append([]string{launcher}, workerArgs...)...)
-		cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
-	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, "", err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, "", fmt.Errorf("start root tunnel worker: %w", err)
+		return nil, "", fmt.Errorf("start Linux tunnel worker: %w", err)
 	}
 	worker := &linuxTunWorker{cmd: cmd, started: true}
 	ready := make(chan error, 1)
@@ -105,6 +104,29 @@ func startLinuxTunWorker() (*linuxTunWorker, string, error) {
 	return worker, token, nil
 }
 
+func hasLinuxTunCapabilities() bool {
+	status, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(status), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == "CapEff:" {
+			capabilities, err := strconv.ParseUint(fields[1], 16, 64)
+			const required = uint64(1<<12 | 1<<39) // CAP_NET_ADMIN | CAP_BPF
+			return err == nil && capabilities&required == required
+		}
+	}
+	return false
+}
+
+func requireLinuxTunCapabilities() error {
+	if os.Geteuid() == 0 || hasLinuxTunCapabilities() {
+		return nil
+	}
+	return errors.New("Linux tunnel worker requires CAP_BPF and CAP_NET_ADMIN on ssho; the installer normally grants these capabilities")
+}
+
 func (w *linuxTunWorker) stop() {
 	if w == nil || !w.started || w.cmd == nil || w.cmd.Process == nil {
 		return
@@ -124,8 +146,8 @@ func (linuxTunnelPlatform) runWorker(args []string) (int, error) {
 	if len(args) != 2 || !validOpaqueUID(args[0]) || !filepath.IsAbs(args[1]) || filepath.Clean(args[1]) != args[1] {
 		return 2, usage("invalid internal Linux tunnel worker arguments")
 	}
-	if os.Geteuid() != 0 {
-		return 1, errors.New("Linux tunnel worker must be started with sudo")
+	if err := requireLinuxTunCapabilities(); err != nil {
+		return 1, err
 	}
 	if err := os.Setenv("SSHO_HOME", args[1]); err != nil {
 		return 1, err
@@ -449,6 +471,44 @@ func (linuxTunnelPlatform) newDaemon(tasks *daemonTasks) daemonTunnel {
 	return linuxTunDaemon{tasks: tasks}
 }
 
+func (linuxTunnelPlatform) serveReverseAgent(c *stdioPipe, protocol string, peer *peerRecord) error {
+	worker, workerID, err := startLinuxTunWorker()
+	if err != nil {
+		return err
+	}
+	defer worker.stop()
+	carrier, err := sshio.NewStreamMux(c, false)
+	if err != nil {
+		return err
+	}
+	defer carrier.Close()
+	control, err := carrier.AcceptStream()
+	if err != nil {
+		return err
+	}
+	defer control.Close()
+	if err := writeResourceReady(control); err != nil {
+		return err
+	}
+	if peer != nil {
+		release := beginIncomingTask(*peer, func() { _ = carrier.Close() })
+		defer release()
+	}
+	workerConn, err := connectLinuxTunWorker(linuxTunWorkerRequest{WorkerID: workerID, Mode: 'r', Protocol: protocol})
+	if err != nil {
+		return err
+	}
+	defer workerConn.Close()
+	data, err := carrier.OpenStream()
+	if err != nil {
+		return err
+	}
+	defer data.Close()
+	worker.detach()
+	relayRoute(data, workerConn)
+	return nil
+}
+
 func (linuxTunDaemon) close() { _ = closeLinuxTunWorker() }
 
 func (linuxTunnelPlatform) launchForward(config resourceConfig) (ResourceRecord, error) {
@@ -466,10 +526,6 @@ func (linuxTunnelPlatform) launchForward(config resourceConfig) (ResourceRecord,
 	return record, nil
 }
 
-func (linuxTunnelPlatform) connectReverse(workerID, protocol string) (net.Conn, error) {
-	return connectLinuxTunWorker(linuxTunWorkerRequest{WorkerID: workerID, Mode: 'r', Protocol: protocol})
-}
-
 type linuxTunWorkerRequest struct {
 	WorkerID    string
 	Mode        byte
@@ -484,8 +540,8 @@ func (s linuxTunDaemon) runForward(ctx context.Context, config resourceConfig, e
 	if err := n.validate(); err != nil {
 		return err
 	}
-	if !validRequestID(n.WorkerID) {
-		return errors.New("Linux tunnel requires its privileged worker")
+	if !validOpaqueUID(n.WorkerID) {
+		return errors.New("Linux tunnel requires its capability-enabled worker")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -541,42 +597,4 @@ func (s linuxTunDaemon) runForward(ctx context.Context, config resourceConfig, e
 		}
 		return errors.New("Linux tunnel worker stopped unexpectedly")
 	}
-}
-
-func (linuxTunnelPlatform) startReverse(protocol, name string) (int, error) {
-	worker, workerID, err := startLinuxTunWorker()
-	if err != nil {
-		return 1, err
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	resultCh := make(chan struct {
-		message message
-		err     error
-	}, 1)
-	go func() {
-		result, err := requestApprovalResult(ctx, operation{
-			Kind: "tunnel", Name: name, Protocol: protocol, VirtualIP: tun.ReverseAddress, WorkerID: workerID,
-		})
-		resultCh <- struct {
-			message message
-			err     error
-		}{result, err}
-	}()
-	outcome := <-resultCh
-	if outcome.err != nil {
-		worker.stop()
-		return 1, outcome.err
-	}
-	if outcome.message.Code != 0 {
-		worker.stop()
-		return 1, fmt.Errorf("reverse tunnel was not started")
-	}
-	if err := probeLinuxTunWorker(); err != nil {
-		worker.stop()
-		return 1, fmt.Errorf("reverse tunnel worker exited during startup: %w", err)
-	}
-	worker.detach()
-	fmt.Fprintln(os.Stdout, tun.ReverseAddress)
-	return 0, nil
 }

@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/mnt"
 	"github.com/jay-waves/sshore/internal/mnt/sftp"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	bolt "go.etcd.io/bbolt"
@@ -21,11 +20,7 @@ import (
 
 const defaultMountIOTimeout = time.Minute
 
-// Direct and locally approved mounts use the same worker configuration.
 type ftpOptions struct {
-	ApprovalID                          string
-	ResumePID                           int
-	Connection                          *recentConnection
 	IOTimeoutNanos, StartupTimeoutNanos int64
 	Host, Remote, Mountpoint            string
 	LocalSource                         string
@@ -47,25 +42,14 @@ func validateMountConfig(o ftpOptions) error {
 	if o.IOTimeoutNanos < 0 || o.StartupTimeoutNanos < 0 {
 		return fmt.Errorf("invalid mount timeout")
 	}
-	if o.LiveOn && (o.LocalSource != "" || o.Connection != nil) {
+	if o.LiveOn && o.LocalSource != "" {
 		return fmt.Errorf("--live-on requires a direct mount on the client")
-	}
-	if o.Connection != nil || o.ApprovalID != "" || o.ResumePID != 0 {
-		if o.Connection == nil || o.Connection.Instance == 0 || o.ResumePID <= 0 || !validRequestID(o.ApprovalID) || o.Connection.Host != o.Host {
-			return fmt.Errorf("invalid mount approval")
-		}
-		return validateRecentConnection(*o.Connection)
 	}
 	if len(o.SSH) != 0 {
 		err := sshio.ValidateArgs(o.SSH)
 		return err
 	}
 	return nil
-}
-
-func readMountApprovalPath(input reviewPromptReader, hint string) (string, error) {
-	return readReviewPath(input, "Mountpoint (Enter to approve, blank for auto-assign, Ctrl-C to cancel): ", hint, true,
-		func(path string) (string, error) { return mnt.ResolveMountpoint(path, sftp.ValidateMountpoint) })
 }
 
 var mountHistoryKVBucket = []byte("mount-visits-kv")
@@ -182,37 +166,29 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 		}
 	}
 	c.PeerMetadata, _ = json.Marshal(s.peerTask("export " + s.record.Remote))
-	if o.Connection != nil {
-		c.Approval = &sftp.Approval{Session: o.Connection.Session, PID: o.ResumePID, ID: o.ApprovalID, Instance: o.Connection.Instance.String(), Path: o.Remote, ReadOnly: o.ReadOnly}
-		c.Open = func(ctx context.Context) (io.ReadWriteCloser, error) {
-			request := approvedResourceRequest(o.Connection.Session, o.ResumePID, o.ApprovalID, operation{Kind: "mount", Path: o.Remote, ReadOnly: o.ReadOnly})
-			return openResourceRoute(ctx, *o.Connection, request, s.auth, destination, observeHost)
+	connection := sshConnectionOptions(options{host: o.Host, ssh: o.SSH})
+	auth := s.auth
+	connection.Environment = os.Environ()
+	connection.Directory = s.directory
+	connection.Confirm, connection.Secret = auth.callbacks()
+	connection = withSSHDiagnostics(connection, os.Stderr, auth)
+	c.Open = func(ctx context.Context) (io.ReadWriteCloser, error) {
+		req := remoteServiceRequest{Operation: "mnt-agent", onHost: observeHost}
+		route := connection
+		first := destination.Host == ""
+		if !first {
+			req.onHost = nil
+			route.Confirm, route.Secret = nil, nil
+			route.ExpectedDestination = destination
 		}
-	} else {
-		connection := sshConnectionOptions(options{host: o.Host, ssh: o.SSH})
-		auth := s.auth
-		connection.Environment = os.Environ()
-		connection.Directory = s.directory
-		connection.Confirm, connection.Secret = auth.callbacks()
-		connection = withSSHDiagnostics(connection, os.Stderr, auth)
-		c.Open = func(ctx context.Context) (io.ReadWriteCloser, error) {
-			req := remoteServiceRequest{Operation: "mnt-agent", onHost: observeHost}
-			route := connection
-			first := destination.Host == ""
-			if !first {
-				req.onHost = nil
-				route.Confirm, route.Secret = nil, nil
-				route.ExpectedDestination = destination
-			}
-			process, err := sshio.Start(ctx, remoteService(route, req), os.Stderr)
-			if err != nil {
-				return nil, err
-			}
-			if first {
-				*destination = process.Destination()
-			}
-			return mountSSHStream{Process: process}, nil
+		process, err := sshio.Start(ctx, remoteService(route, req), os.Stderr)
+		if err != nil {
+			return nil, err
 		}
+		if first {
+			*destination = process.Destination()
+		}
+		return mountSSHStream{Process: process}, nil
 	}
 	return sftp.Run(ctx, c, lifecycle)
 }

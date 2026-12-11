@@ -14,19 +14,13 @@ require one. Consider named pipes, streams, or character devices.
 Run explicit `bash -c` in the command console on the host and in the directory
 shown by the prompt.
 
-Give users a way to verify a pending local approval from a trusted local action.
-A remote program can draw a fake approval prompt without requesting approval, so
-the remote input lock never starts. Treat suspicious prompts as remote output and
-check from a separate local terminal before proceeding.
-
 Evaluate [eBPF for Windows](https://microsoft.github.io/ebpf-for-windows/) as a future
 alternative to WinDivert for exact SSH peer IP capture. Verify TCP and UDP forwarding,
 required privileges, and deployment on Windows 11 and Server 2025.
 
-Validate Linux eBPF TCP and UDP forwarding, cleanup, and privilege requirements on
-Fedora with the supported kernel versions.
-Evaluate narrower Linux eBPF authorization than a root account daemon, including
-`CAP_BPF`/`CAP_NET_ADMIN` and delegated BPF tokens for the user cgroup.
+Validate Linux eBPF TCP and UDP forwarding, cleanup, and the installed
+`CAP_BPF`/`CAP_NET_ADMIN` grants on Fedora with supported kernel versions.
+Evaluate delegated BPF tokens for the user cgroup.
 
 ## Local VM Native Fast Path
 

@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/signal"
 	"slices"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -71,7 +70,6 @@ func (c *clientStream) Close() error {
 type clientTransports map[*clientTransport]bool
 
 type clientTransport struct {
-	review  *requestRecord
 	treeKey string
 	open    func(context.Context, string) (net.Conn, error)
 	close   func()
@@ -167,7 +165,7 @@ func openTerminalEndpoint(ctx context.Context, o options) (stream net.Conn, toke
 	return stream, reply.Token, nil
 }
 
-func holdClientTree(o options, key string, transports clientTransports, review *requestRecord) (*clientTransport, error) {
+func holdClientTree(o options, key string, transports clientTransports) (*clientTransport, error) {
 	o.command = "attach"
 	ctx, cancel := context.WithCancel(context.Background())
 	timeout := time.AfterFunc(requestTimeout, cancel)
@@ -178,9 +176,6 @@ func holdClientTree(o options, key string, transports clientTransports, review *
 		return nil, err
 	}
 	request := message{Type: "tree_hold", TreeKey: key}
-	if review != nil {
-		request.ApprovalID = review.ID
-	}
 	reply, err := exchangeRouteRequest(c, request)
 	if err != nil || reply.Type != "tree_held" {
 		cancel()
@@ -190,15 +185,7 @@ func holdClientTree(o options, key string, transports clientTransports, review *
 		}
 		return nil, fmt.Errorf("reserve shell tree: %s", reply.Error)
 	}
-	lease := &clientTransport{treeKey: key, review: review, close: func() { c.Close(); cancel() }}
-	if review != nil {
-		scope, ended := context.WithCancelCause(ctx)
-		review.scope = scope
-		go func() {
-			_, _ = readMessage(c)
-			ended(errors.New("approval request ended"))
-		}()
-	}
+	lease := &clientTransport{treeKey: key, close: func() { c.Close(); cancel() }}
 	transports[lease] = false
 	return lease, nil
 }
@@ -370,23 +357,6 @@ func runClient(o options) (int, error) {
 			}
 			o = next.to
 			continue
-		}
-		if approval := ended.approval; approval != nil {
-			err := executeLocalApproval(approval.request)
-			approval.request.succeeded = err == nil
-			if err != nil {
-				for line := range strings.SplitSeq(err.Error(), "\n") {
-					logutil.New(os.Stderr).Warn(cleanText(line))
-				}
-			}
-			returning = true
-			o = approval.source
-			o.command, o.recovering = "attach", true
-			continue
-		}
-		if returning && o.pin && !o.local && o.hold != nil && o.hold.review != nil && transportio.IsConnectionLoss(err) {
-			// A lost review resumes only the pinned shell. Its grant belonged to the old reservation.
-			ended.reconnect = true
 		}
 		if ended.reconnect {
 			o = current

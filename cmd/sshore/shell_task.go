@@ -27,13 +27,11 @@ import (
 
 // shellTask is the daemon endpoint for a terminal session.
 type shellTask struct {
-	shellRoutes      map[string]*shellRoute
-	resourceApproval *resourceApproval
-	mu               sync.Mutex // Protect daemon routes, attachment metadata and approvals.
-	session          *tmux.Session
-	attachment       *tmux.Attachment
-	canApprove       bool
-	sourceHost       string
+	shellRoutes map[string]*shellRoute
+	mu          sync.Mutex // Protect daemon routes and attachment metadata.
+	session     *tmux.Session
+	attachment  *tmux.Attachment
+	sourceHost  string
 
 	registry        *daemonTasks
 	hosted          bool
@@ -105,20 +103,6 @@ func (s *shellTask) serveTask(c net.Conn, m message) error {
 		return s.requestShellRoute(c, m)
 	case "shell_route_confirm":
 		s.confirmShellRoute(c, m)
-		return nil
-	case "route_resource":
-		if !s.hosted {
-			return fmt.Errorf("unexpected local request")
-		}
-		s.serveRoutedResource(c, m)
-		return nil
-	case "approval_request":
-		if !s.hosted {
-			return fmt.Errorf("unexpected local request")
-		}
-		if err := s.requestApproval(c, m); err != nil {
-			return writeMessage(c, message{Type: "error", SoftwareVersion: version, Error: err.Error()})
-		}
 		return nil
 	default:
 		if s.hosted {
@@ -227,19 +211,11 @@ func (s *shellTask) attach(c net.Conn, m message) (result error) {
 	if m.Instance != 0 && m.Instance != s.id() {
 		return s.attachRejected(p, tmux.ErrUnavailable)
 	}
-	canApprove := s.hosted && m.CanApprove
 	sourceHost := ""
 	machine, _ := localMachineIdentity()
 	if validMachineID(m.MachineID) && machine != m.MachineID && len(m.SourceHost) <= 256 {
 		sourceHost = cleanText(m.SourceHost)
 	}
-	defer func() {
-		s.mu.Lock()
-		if grant := s.resourceApproval; grant != nil && grant.source == p && grant.treeKey == "" {
-			s.finishApprovalLocked(false)
-		}
-		s.mu.Unlock()
-	}()
 	if err := validateShellAttach(m); err != nil {
 		return s.attachRejected(p, err)
 	}
@@ -247,7 +223,7 @@ func (s *shellTask) attach(c net.Conn, m message) (result error) {
 	heartbeat := false
 	if err := s.session.Attach(p, opts, func(key string, state tmux.Snapshot) error {
 		s.mu.Lock()
-		s.attachment, s.canApprove, s.sourceHost = p, canApprove, sourceHost
+		s.attachment, s.sourceHost = p, sourceHost
 		s.mu.Unlock()
 		heartbeat = s.hosted && m.Heartbeat && state.Pinned
 		return writeAttachmentMessage(p, message{Type: "ready", SoftwareVersion: version, Owner: state.OwnerID,
@@ -257,7 +233,6 @@ func (s *shellTask) attach(c net.Conn, m message) (result error) {
 		s.clearAttachment(p)
 		return s.attachRejected(p, err)
 	}
-	s.resumeApproval(p, m)
 	defer func() {
 		s.clearAttachment(p)
 		detached, err := p.Disconnect()
@@ -271,7 +246,7 @@ func (s *shellTask) attach(c net.Conn, m message) (result error) {
 func (s *shellTask) clearAttachment(p *tmux.Attachment) {
 	s.mu.Lock()
 	if s.attachment == p {
-		s.attachment, s.canApprove, s.sourceHost = nil, false, ""
+		s.attachment, s.sourceHost = nil, ""
 	}
 	s.mu.Unlock()
 }
@@ -382,13 +357,6 @@ func (s *shellTask) serveAttachment(p *tmux.Attachment, heartbeat bool) error {
 
 func (s *shellTask) attachmentControl(p *tmux.Attachment, request message) error {
 	switch request.Type {
-	case "approval_rejected":
-		s.mu.Lock()
-		if grant := s.resourceApproval; grant != nil && grant.source == p && grant.id == request.ApprovalID {
-			s.finishApprovalLocked(false)
-		}
-		s.mu.Unlock()
-		return nil
 	case "session_targets":
 		return writeAttachmentMessage(p, s.sessionTargets(request))
 	case "console_inventory":
@@ -420,25 +388,8 @@ func (s *shellTask) holdTree(conn net.Conn, m message) error {
 		return writeMessage(conn, message{Type: "error", Error: "current shell attachment changed"})
 	}
 	defer release()
-	var grant *resourceApproval
-	if m.ApprovalID != "" {
-		var err error
-		grant, err = s.reserveApproval(m.ApprovalID, m.TreeKey)
-		if err != nil {
-			return writeMessage(conn, message{Type: "error", Error: err.Error()})
-		}
-		defer s.withdrawApproval(grant)
-	}
 	if err := writeMessage(conn, message{Type: "tree_held"}); err != nil {
 		return err
-	}
-	if grant != nil {
-		// Revoking a review wakes its local UI. The tree remains reserved until
-		// that client returns to the shell or its connection actually closes.
-		stop := context.AfterFunc(grant.scope, func() {
-			_ = streamMessage(conn, message{Type: "approval_ended"})
-		})
-		defer stop()
 	}
 	// EOF releases this reservation, including on client or SSH loss.
 	var b [1]byte

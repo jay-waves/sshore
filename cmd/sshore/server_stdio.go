@@ -49,7 +49,7 @@ func runRemoteService(args []string) error {
 		return serveMntExport(req.Mount)
 	case "mnt-agent":
 		account, _ := localMachineIdentity()
-		return sftp.Serve(agentStdio(), account, remoteFileHome(), nil, beginIncomingMountTask)
+		return sftp.Serve(agentStdio(), account, remoteFileHome(), beginIncomingMountTask)
 	case "listeners":
 		rows, err := readLocalListeners(context.Background())
 		if err != nil {
@@ -64,6 +64,19 @@ func runRemoteService(args []string) error {
 		return writeControlJSON(os.Stdout, stats)
 	case "tun-agent":
 		return serveTunAgent(agentStdio(), req.Peer)
+	case "tun-reverse-agent":
+		if req.Protocol != "tcp" && req.Protocol != "udp" {
+			return usage("invalid reverse tunnel protocol")
+		}
+		if tunnelBackend == nil {
+			return errReverseTunUnsupported
+		}
+		if req.Peer != nil {
+			if err := validateRemoteTask(*req.Peer); err != nil {
+				return err
+			}
+		}
+		return tunnelBackend.serveReverseAgent(agentStdio(), req.Protocol, req.Peer)
 	}
 	return usage("unknown remote service operation")
 }

@@ -76,10 +76,8 @@ func run(args []string) (int, error) {
 		target := parsed.operand(0)
 		if parsed.command == "tunnel" || parsed.command == "lsof" {
 			target, _ = splitHostProtocol(target)
-		} else if parsed.command == "mount" && target != "::" {
-			target, _, _ = splitMountEndpoint(target)
 		} else if parsed.command == "mount" {
-			target = ""
+			target, _, _ = splitMountEndpoint(target)
 		}
 		if target != "" && !registeredWSL(target) {
 			parsed.ssh = append([]string{"-v"}, parsed.ssh...)
@@ -422,15 +420,3 @@ func validSSHDestination(host string) error {
 }
 
 func cleanText(s string) string { return termui.CleanText(s) }
-
-type reviewPromptReader interface {
-	ReadPath(string, termui.PathOptions) (string, error)
-}
-
-func readReviewPath(input reviewPromptReader, prompt, initial string, allowEmpty bool, validate func(string) (string, error)) (string, error) {
-	path, err := input.ReadPath(prompt, termui.PathOptions{Initial: initial, AllowEmpty: allowEmpty, Validate: validate})
-	if err != nil {
-		return "", fmt.Errorf("approval cancelled: %w", err)
-	}
-	return path, nil
-}

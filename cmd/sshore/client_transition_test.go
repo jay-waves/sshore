@@ -43,15 +43,15 @@ func TestDetachWaitsSeparatelyForInputAndForTheDaemon(t *testing.T) {
 	})
 }
 
-func TestApprovalLockDropsQueuedInputButDeliversDetachMarker(t *testing.T) {
+func TestDetachLockDropsQueuedInputButDeliversDetachMarker(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		queue := newClientInputQueue(1)
 		keys := func(text string) []term.KeyEvent { return []term.KeyEvent{{Data: []byte(text)}} }
 		queue.offer(keys("already queued"), nil)
 		queue.lock()
 		var transition clientTransition
-		if !transition.queueDetach(queue, nil, &clientDeparture{approval: &requestRecord{}}) {
-			t.Fatal("a full input queue blocked approval")
+		if !transition.queueDetach(queue, nil, &clientDeparture{}) {
+			t.Fatal("a full input queue blocked detach")
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -117,7 +117,7 @@ func TestSwitchWaitsForConfirmedDetach(t *testing.T) {
 		if !session.switchTo(queue, next) {
 			t.Fatal("could not queue the offered target")
 		}
-		if target, approval := session.detached(source); target != nil || approval != nil {
+		if target := session.detached(source); target != nil {
 			t.Fatal("entered target before sending detach")
 		}
 		(<-queue.batches).written <- 0
@@ -129,32 +129,8 @@ func TestSwitchWaitsForConfirmedDetach(t *testing.T) {
 			t.Fatal("switch did not reserve its source tree")
 		}
 		session.detachSent()
-		if target, approval := session.detached(source); target != next || approval != nil || next.from.session != source.session || next.to.fromTree != source.hold.treeKey {
+		if target := session.detached(source); target != next || next.from.session != source.session || next.to.fromTree != source.hold.treeKey {
 			t.Fatal("confirmed switch lost its source or reservation")
-		}
-	})
-}
-
-func TestApprovalWaitsForAConfirmedDetach(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var session clientTransition
-		queue := newClientInputQueue(1)
-		if !session.queueDetach(queue, nil, &clientDeparture{approval: &requestRecord{ID: "request"}}) {
-			t.Fatal("could not queue the approval")
-		}
-		if target, approval := session.detached(options{}); target != nil || approval != nil {
-			t.Fatal("entered approval before sending detach")
-		}
-		(<-queue.batches).written <- 0
-		session.inputBarrier(<-session.departure.inputOffset)
-		if session.advance(inputAcknowledged) != writeDetach {
-			t.Fatal("approval did not drain the source terminal")
-		}
-		session.detachSent()
-		source := options{instance: 0x12345678}
-		target, approval := session.detached(source)
-		if target != nil || approval == nil || approval.source.instance != source.instance || approval.request.ID != "request" {
-			t.Fatal("confirmed detach did not transfer the approval")
 		}
 	})
 }
@@ -181,8 +157,8 @@ func TestCancelledSwitchReusesThePendingDetachAndReservation(t *testing.T) {
 		t.Fatal("cancelled switch did not finish draining")
 	}
 	session.detachSent()
-	back, approval := session.detached(source)
-	if approval != nil || back == nil || !back.to.recovering || back.to.session != source.session || back.to.hold != source.hold {
+	back := session.detached(source)
+	if back == nil || !back.to.recovering || back.to.session != source.session || back.to.hold != source.hold {
 		t.Fatal("cancellation did not return to the reserved source")
 	}
 }

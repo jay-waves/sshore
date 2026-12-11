@@ -45,7 +45,7 @@ func TestRejectedMountClosesDataStream(t *testing.T) {
 			defer stream.Close()
 			result := make(chan error, 1)
 			go func() {
-				_, _, err := sftp.OpenData(client, nil, nil, tc.compress)
+				_, _, err := sftp.OpenData(client, false, nil, tc.compress)
 				result <- err
 			}()
 			stream.SetDeadline(time.Now().Add(5 * time.Second))

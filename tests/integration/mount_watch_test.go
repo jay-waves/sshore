@@ -40,7 +40,7 @@ func TestMountDirectoryWatch(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
 				if tc.mountAgent {
-					done <- sftpbind.Serve(peer, "fixture", dir, nil, nil)
+					done <- sftpbind.Serve(peer, "fixture", dir, nil)
 					return
 				}
 				server := sftp.Server{Handler: &localfs.ServerHandler{}, Debug: io.Discard, MaxDataLength: mnt.SFTPDataLength}
@@ -61,7 +61,7 @@ func TestMountDirectoryWatch(t *testing.T) {
 			var stream io.ReadWriteCloser = local
 			var err error
 			if tc.mountAgent {
-				stream, _, err = sftpbind.OpenData(local, nil, nil, tc.compress)
+				stream, _, err = sftpbind.OpenData(local, false, nil, tc.compress)
 				if err != nil {
 					t.Fatal(err)
 				}

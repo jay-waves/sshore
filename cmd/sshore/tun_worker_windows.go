@@ -574,6 +574,10 @@ func (windowsTunnelPlatform) newDaemon(tasks *daemonTasks) daemonTunnel {
 	return &windowsTunDaemon{tasks: tasks}
 }
 
+func (windowsTunnelPlatform) serveReverseAgent(*stdioPipe, string, *peerRecord) error {
+	return errReverseTunUnsupported
+}
+
 func (windowsTunnelPlatform) launchForward(config resourceConfig) (ResourceRecord, error) {
 	return launchResourceBackground(context.Background(), config, "")
 }

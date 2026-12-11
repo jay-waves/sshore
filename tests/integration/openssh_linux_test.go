@@ -589,9 +589,7 @@ exit 23`
 			send("exit\r")
 		})
 	})
-	scenario("mount :: exports the client home under its hostname", func(t *testing.T, ctx context.Context) {
-		const name = "import-origin-ci"
-		const endpoint = "fixture-alias:" + name
+	scenario("client mount -R exports its home under its hostname", func(t *testing.T, ctx context.Context) {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			t.Fatal(err)
@@ -627,26 +625,14 @@ exit 23`
 				_ = exec.CommandContext(cleanup, binary, "kill", mountID).Run()
 			}
 		})
-		cmd := exec.CommandContext(ctx, binary, "sh", host, "--name", name, "--no-profile", "-F", filepath.Base(config))
-		cmd.Dir = dir
-		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-			wait("Connected " + endpoint)
-			send("ssho mount ::\n")
-			wait("Export this client's home directory")
-			wait("Export this client's home directory? [y/N]:", true)
-			send("y\n")
-			line := wait("Started mount/")
-			_, task, _ := strings.Cut(line, "Started mount/")
-			mountID, _, _ = strings.Cut(strings.TrimSpace(task), ":")
-			if mountID == "" {
-				t.Fatalf("missing imported resource identity: %s", line)
-			}
-			wait("Connected " + endpoint)
-			send("printf 'mount-status=%s\\n' \"$?\"\n")
-			wait("mount-status=0")
-			send("exit 0\n")
-			wait("Exited " + endpoint)
-		})
+		output := run(t, ctx, "mount", host, "-R")
+		_, started, ok := strings.Cut(output, "Started mount/")
+		if ok {
+			mountID, _, _ = strings.Cut(strings.TrimSpace(started), ":")
+		}
+		if mountID == "" {
+			t.Fatalf("missing exported resource identity: %s", output)
+		}
 		remoteHome := strings.TrimSpace(run(t, ctx, "sh", host, "--", "sh", "-c", "printf '%s' \"$HOME\""))
 		remoteRoot := filepath.Join(remoteHome, "n", hostname)
 		remotePath := filepath.Join(remoteRoot, markerName)
@@ -664,19 +650,22 @@ exit 23`
 		if !foundMarker || foundManaged || !foundCaseVariants {
 			t.Fatalf("exported home entries = %v, want marker and case-sensitive entries, without managed directories", entries)
 		}
-		remoteListing := remoteCLI(t, ctx, "pslist")
-		listed := findResource(t, []byte(remoteListing), "mount/"+mountID).Identity
+		listing := local(t, ctx, "pslist")
+		listed := findResource(t, listing, "mount/"+mountID).Identity
 		if listed == "" {
-			t.Fatalf("remote inventory omitted the unnamed mount task %s:\n%s", mountID, remoteListing)
+			t.Fatalf("client inventory omitted mount task %s:\n%s", mountID, listing)
 		}
 		if listed != mountID {
-			t.Fatalf("unnamed mount identity = %s, want UID %s", listed, mountID)
+			t.Fatalf("mount identity = %s, want UID %s", listed, mountID)
 		}
-		remoteCLI(t, ctx, "kill", listed)
+		stopped := local(t, ctx, "kill", listed)
+		if !strings.Contains(stopped, "Unmounted mount/"+listed+".") {
+			t.Fatalf("kill output omitted mount ID %s:\n%s", listed, stopped)
+		}
 		assertInventory(t, ctx, "mount/"+mountID, false)
 		mountID = ""
 	})
-	scenario("tun :: routes through the authenticated SSH destination to the local virtual IP", func(t *testing.T, ctx context.Context) {
+	scenario("client tunnel -R routes remote virtual IP traffic to local services", func(t *testing.T, ctx context.Context) {
 		listener, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -692,7 +681,6 @@ exit 23`
 			}
 			accepted <- err
 		}()
-		const name = "reverse-origin-ci"
 		var resource string
 		t.Cleanup(func() {
 			if resource != "" {
@@ -701,34 +689,32 @@ exit 23`
 				_ = exec.CommandContext(cleanup, binary, "kill", resource).Run()
 			}
 		})
-		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", name, "--no-profile"), func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":" + name)
-			send("ssho tun :: --name " + name + "\n")
-			wait("Allow remote connections? [y/N]:", true)
-			send("y\r")
-			line := wait("Started tunnel/")
-			_, started, _ := strings.Cut(line, "Started tunnel/")
-			identity, _, ok := strings.Cut(strings.TrimSpace(started), ":")
-			resource = strings.TrimSpace(identity)
-			if !ok || resource == "" {
-				t.Fatalf("missing reverse tunnel task identity: %s", line)
-			}
-			wait("127.0.0.2")
-			send(fmt.Sprintf("printf '' | nc -w 3 127.0.0.2 %d\n", port))
-			wait("reverse-client-marker")
-			listed := findResource(t, []byte(remoteCLI(t, ctx, "pslist")), "tunnel/"+resource).Identity
-			if listed == "" {
-				t.Fatalf("remote inventory omitted the reverse tunnel task %s", resource)
-			}
-			if listed == resource {
-				t.Fatalf("user alias %s replaced the task ID", resource)
-			}
-			remoteCLI(t, ctx, "kill", listed)
-			assertInventory(t, ctx, "tunnel/"+resource, false)
-			resource = ""
-			send("exit\n")
-			wait("Exited " + host + ":" + name)
-		})
+		output := run(t, ctx, "tunnel", host, "-R")
+		_, started, ok := strings.Cut(output, "Started tunnel/")
+		if ok {
+			resource, _, _ = strings.Cut(strings.TrimSpace(started), ":")
+		}
+		if resource == "" {
+			t.Fatalf("missing reverse tunnel task identity: %s", output)
+		}
+		remoteCommand := fmt.Sprintf("printf '' | nc -w 3 127.0.0.2 %d", port)
+		if output := run(t, ctx, "sh", host, "--", "sh", "-c", remoteCommand); !strings.Contains(output, "reverse-client-marker") {
+			t.Fatalf("remote reverse flow returned %q", output)
+		}
+		listing := local(t, ctx, "pslist")
+		listed := findResource(t, listing, "tunnel/"+resource).Identity
+		if listed == "" {
+			t.Fatalf("client inventory omitted reverse tunnel task %s:\n%s", resource, listing)
+		}
+		if listed == resource {
+			t.Fatalf("user alias %s replaced the task ID", resource)
+		}
+		stopped := local(t, ctx, "kill", listed)
+		if !strings.Contains(stopped, "Disconnected tunnel/"+listed+".") {
+			t.Fatalf("kill output omitted tunnel ID %s:\n%s", listed, stopped)
+		}
+		assertInventory(t, ctx, "tunnel/"+resource, false)
+		resource = ""
 		select {
 		case err := <-accepted:
 			if err != nil {

@@ -22,7 +22,7 @@ import (
 // ServeExport exposes one opened directory to a peer over the mount protocol.
 func ServeExport(conn io.ReadWriteCloser, account string, root *os.Root, readOnly, excludeMountTree bool) error {
 	handler := &exportHandler{root: root, readOnly: readOnly, excludeMountTree: excludeMountTree}
-	return serveMount(conn, account, "/", nil, nil, handler, false)
+	return serveMount(conn, account, "/", nil, func(bool) sftp.ServerHandler { return handler }, false)
 }
 
 type exportHandler struct {

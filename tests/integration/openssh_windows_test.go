@@ -331,12 +331,6 @@ func TestWindowsOpenSSH(t *testing.T) {
 			}
 		}
 	})
-	t.Run("origin resource approval", func(t *testing.T) {
-		_, command, run := client(t)
-		testWindowsOriginApproval(t, host, command, func(t *testing.T, endpoint string, steps func(func(string), terminalWait)) {
-			run("shell", endpoint, []string{"--no-profile"}, steps)
-		})
-	})
 	t.Run("kill a detached shell", func(t *testing.T) {
 		ctx, command, run := client(t)
 		const target = host + ":ci-kill"

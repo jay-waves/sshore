@@ -39,7 +39,7 @@ func marshalBoundedStateJSON(path string, value any, maxBytes int) ([]byte, erro
 }
 
 // writeStateFile replaces metadata only after a complete private write. File transfers use
-// no-overwrite publication instead; pending approvals use exclusive creation.
+// no-overwrite publication instead.
 func writeStateFile(path string, data []byte) error {
 	staged, err := sys.StageSiblingFile(path, ".state-*", func(f *os.File) error {
 		if err := sys.EnsurePrivateStatePath(f.Name(), false); err != nil {

@@ -55,13 +55,13 @@ func TestMountRemovesFilesAndEmptyDirectories(t *testing.T) {
 	}
 }
 
-func TestApprovedReadOnlyMountRejectsServerMutation(t *testing.T) {
+func TestReadOnlyMountRejectsServerMutation(t *testing.T) {
 	root := t.TempDir()
 	remote := mountTestRemotePath(root)
 	if err := os.WriteFile(filepath.Join(root, "keep"), []byte("contents"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	client, _ := mountAgentTestClient(t, remote, true, &sftp.Approval{Path: remote, ReadOnly: true})
+	client, _ := mountAgentTestClient(t, remote, true, true)
 	// Issue the operation directly so the native mount's read-only flag cannot mask a writable server.
 	name := path.Join(remote, "keep")
 	if err := client.RemoveFile(name); !errors.Is(err, os.ErrPermission) {

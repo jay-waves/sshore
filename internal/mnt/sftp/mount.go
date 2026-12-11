@@ -16,12 +16,10 @@ import (
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
 
-// Config contains mount settings and endpoint openers. Open provides the
-// data channel for direct SSH or the transport for an approved mount.
+// Config contains mount settings and the endpoint opener.
 type Config struct {
 	History                   func(account, root string, delta VisitHistory) VisitHistory
 	PeerMetadata              jsontext.Value
-	Approval                  *Approval
 	Remote, Mountpoint        string
 	Name                      string
 	MountpointName            func(string, bool) (string, error)
@@ -252,7 +250,7 @@ func openMountSession(ctx context.Context, cancel context.CancelCauseFunc, o Con
 			cleanup()
 		}
 	}()
-	data, ready, err := OpenData(endpoint, o.Approval, o.PeerMetadata, true)
+	data, ready, err := OpenData(endpoint, o.ReadOnly, o.PeerMetadata, true)
 	if err != nil {
 		return nil, fmt.Errorf("mount agent handshake: %w", err)
 	}

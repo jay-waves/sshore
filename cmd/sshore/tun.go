@@ -19,11 +19,7 @@ type tunnelPlatform interface {
 	runWorker([]string) (int, error)
 	launchForward(resourceConfig) (ResourceRecord, error)
 	newDaemon(*daemonTasks) daemonTunnel
-}
-
-type reverseTunnelPlatform interface {
-	startReverse(protocol, name string) (int, error)
-	connectReverse(workerID, protocol string) (net.Conn, error)
+	serveReverseAgent(*stdioPipe, string, *peerRecord) error
 }
 
 type daemonTunnel interface {
@@ -36,19 +32,27 @@ var tunnelBackend tunnelPlatform
 var errReverseTunUnsupported = errors.New("eBPF tunnel worker requires Linux")
 
 type tunConfig struct {
-	Host       string
-	Name       string
-	Protocol   string
-	SSH        []string
-	Reverse    bool
-	VirtualIP  string
-	WorkerID   string
-	Connection *recentConnection
-	ResumePID  int
-	ApprovalID string
+	Host     string
+	Name     string
+	Protocol string
+	SSH      []string
+	Reverse  bool
+	WorkerID string
 }
 
 func startTun(tunnel tunConfig) (int, error) {
+	if tunnel.Reverse {
+		if err := tunnel.validate(); err != nil {
+			return 2, err
+		}
+		record, err := launchResourceBackground(context.Background(), resourceConfig{Tunnel: &tunnel}, "")
+		if err != nil {
+			return 1, fmt.Errorf("reverse tunnel %s: %w", tunnel.Host, err)
+		}
+		reportResourceStartup(record)
+		fmt.Fprintln(os.Stdout, record.HostIP)
+		return 0, nil
+	}
 	if tunnelBackend == nil {
 		return 2, usage("tunnel is supported on Linux and Windows amd64")
 	}
@@ -75,15 +79,6 @@ func (n tunConfig) validate() error {
 	}
 	if n.Protocol != "tcp" && n.Protocol != "udp" {
 		return fmt.Errorf("tunnel protocol must be tcp or udp")
-	}
-	if n.Reverse {
-		if n.VirtualIP != tun.ReverseAddress || !validRequestID(n.WorkerID) || n.Connection == nil || n.Connection.Host != n.Host || n.ResumePID <= 0 || !validRequestID(n.ApprovalID) {
-			return fmt.Errorf("invalid reverse tunnel")
-		}
-		if err := validateRecentConnection(*n.Connection); err != nil {
-			return err
-		}
-		return nil
 	}
 	return validateTunnelHost(n.Host)
 }
@@ -158,17 +153,17 @@ func (tasks *daemonTasks) runReverseTun(ctx context.Context, config resourceConf
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	commit := awaitResourceCommit(jsontext.NewDecoder(io.LimitReader(client, daemonBodyLimit)), cancel)
-	operation := operation{Kind: "tunnel", Name: n.Name, Protocol: n.Protocol, VirtualIP: n.VirtualIP, WorkerID: n.WorkerID}
-	routeRequest := approvedResourceRequest(n.Connection.Session, n.ResumePID, n.ApprovalID, operation)
 	peer := service.peerTask("tunnel")
-	routeRequest.Peer = &peer
-	var destination sshio.Destination
-	carrier, err := openResourceRoute(ctx, *n.Connection, routeRequest, service.auth, &destination, service.observePeer)
+	connection := remoteService(sshConnectionOptions(options{host: n.Host, ssh: n.SSH}), remoteServiceRequest{
+		Operation: "tun-reverse-agent", Protocol: n.Protocol, Peer: &peer, onHost: service.observePeer,
+	})
+	connection.Confirm, connection.Secret = service.auth.callbacks()
+	process, err := sshio.Start(ctx, withSSHDiagnostics(connection, service.logWriter(), service.auth), service.logWriter())
 	if err != nil {
 		return err
 	}
-	defer carrier.Close()
-	mux, err := sshio.NewStreamMux(carrier, true)
+	defer process.CloseAndWait()
+	mux, err := sshio.NewStreamMux(process, true)
 	if err != nil {
 		return err
 	}
@@ -178,33 +173,42 @@ func (tasks *daemonTasks) runReverseTun(ctx context.Context, config resourceConf
 		return err
 	}
 	defer control.Close()
-	remoteDone := make(chan error, 2)
-	go func() {
-		for {
-			stream, err := mux.AcceptStream()
-			if err != nil {
-				remoteDone <- err
-				return
-			}
-			go serveTunFlow(stream)
-		}
-	}()
+	if reply, err := readMessage(control); err != nil {
+		return fmt.Errorf("start reverse tunnel on %s: %w", n.Host, err)
+	} else if err := peerError(reply, "reverse tunnel agent"); err != nil {
+		return err
+	} else if reply.Type != "resource_ready" {
+		return fmt.Errorf("unexpected reverse tunnel response: %s", reply.Type)
+	}
+	data, err := mux.AcceptStream()
+	if err != nil {
+		return fmt.Errorf("open reverse tunnel on %s: %w", n.Host, err)
+	}
+	defer data.Close()
+	inner, err := sshio.NewStreamMux(data, true)
+	if err != nil {
+		return err
+	}
+	defer inner.Close()
+	reverseControl, err := inner.OpenStream()
+	if err != nil {
+		return err
+	}
+	defer reverseControl.Close()
 	var startup resourceStartup
-	if err := readControlJSON(control, &startup); err != nil {
+	if err := readControlJSON(reverseControl, &startup); err != nil {
 		return fmt.Errorf("start reverse tunnel on %s: %w", n.Host, err)
 	}
 	if startup.Error != "" {
 		return fmt.Errorf("start reverse tunnel on %s: %s", n.Host, startup.Error)
 	}
-	go func() {
-		_, err := io.Copy(io.Discard, control)
-		remoteDone <- err
-	}()
-	service.record.HostIP = n.VirtualIP
+	service.record.HostIP = tun.ReverseAddress
+	service.record.Direction = "->"
 	stopRoute := func() error {
-		_ = control.Close()
+		_ = reverseControl.Close()
+		_ = inner.Close()
 		_ = mux.Close()
-		return carrier.Close()
+		return process.Close()
 	}
 	if err := tasks.handoffResource(ctx, client, enc, task, service.record, nil, commit, func(resourceStopMode) (bool, error) {
 		return false, stopRoute()
@@ -216,14 +220,28 @@ func (tasks *daemonTasks) runReverseTun(ctx context.Context, config resourceConf
 		case <-ctx.Done():
 			_ = stopRoute()
 			return ctx.Err()
-		case err := <-remoteDone:
-			if ctx.Err() != nil {
-				return ctx.Err()
+		case result := <-acceptTunnelFlow(inner):
+			if result.err != nil {
+				if ctx.Err() != nil || errors.Is(result.err, net.ErrClosed) || result.err == io.EOF {
+					return nil
+				}
+				return fmt.Errorf("reverse tunnel route closed: %w", result.err)
 			}
-			if err != nil && err != io.EOF && !errors.Is(err, net.ErrClosed) {
-				return fmt.Errorf("reverse tunnel route closed: %w", err)
-			}
-			return nil
+			go serveTunFlow(result.stream)
 		}
 	}
+}
+
+type tunnelFlowResult struct {
+	stream sshio.Stream
+	err    error
+}
+
+func acceptTunnelFlow(mux *sshio.StreamMux) <-chan tunnelFlowResult {
+	result := make(chan tunnelFlowResult, 1)
+	go func() {
+		stream, err := mux.AcceptStream()
+		result <- tunnelFlowResult{stream: stream, err: err}
+	}()
+	return result
 }

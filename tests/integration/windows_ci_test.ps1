@@ -34,7 +34,7 @@ $testNames = @(
     'MountDirectoryWatch'
     'MountRealPathStat'
     'MountRemovesFilesAndEmptyDirectories'
-    'ApprovedReadOnlyMountRejectsServerMutation'
+    'ReadOnlyMountRejectsServerMutation'
     'SSHHostCertificateTrust'
     'SSHFileTrust'
     'SSHPublicKeyAuthentication'

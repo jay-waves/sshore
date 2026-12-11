@@ -90,7 +90,8 @@ func runTaskStops(parsed cliArguments) (int, error) {
 		case target.task.Ref.ID == 0:
 			fmt.Fprintf(os.Stdout, "Ended %s\n", label)
 		case target.task.Kind != "shell":
-			printStoppedResource(target.task.Kind, target.task.Name)
+			resource := resourceMutation{Kind: target.task.Kind, Name: target.task.Name, ID: target.task.Ref.ID}
+			printStoppedResource(target.task.Kind, resource.displayName())
 		case !route.local || target.task.Hosted:
 			fmt.Fprintf(os.Stdout, "Ended shell %s\n", label)
 		}

@@ -82,7 +82,7 @@ own descendants.
 A keyboard or console detach first waits for queued input to reach the PTY. If that wait
 expires, the client warns and sends the detach request. It starts a separate timeout for
 the daemon's reply. If that expires, it reports the shell state as unknown. The client
-switches sessions or opens the local approval prompt only after the daemon confirms detach.
+switches sessions only after the daemon confirms detach.
 
 Use `ssho attach ID` to resume a retained session. A bare host selects its
 most recently detached eligible session when it matches no known task name.
@@ -101,14 +101,13 @@ budget and reports if the output is incomplete. Loss of the connection
 before exit confirmation leaves the remote state unknown.
 
 A nested session returns control to its parent. When the local daemon shuts
-down, attached clients return to the invoking terminal. After approving or
-canceling a local resource request, the client resumes the requesting shell.
+down, attached clients return to the invoking terminal.
 
 ## Logs
 
 Look in `$SSHO_HOME/logs/` on the machine where the command ran. In PowerShell,
-use `$env:SSHO_HOME\logs\`. The client writes command outcomes and approval
-decisions to `client.log`. Each account daemon writes to `daemon.log` under that
+use `$env:SSHO_HOME\logs\`. The client writes command outcomes to `client.log`.
+Each account daemon writes to `daemon.log` under that
 account's logs directory. Each line is a JSON record. The `t` field is UTC in RFC 3339 format,
 for example `2026-12-03T08:15:30Z`. Other keys include `l` (level), `m` (event or message),
 `cmd` (command) and `op` (operation). Daemon task records include the task `id` and name the task type in `m`.

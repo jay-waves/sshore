@@ -11,21 +11,12 @@ import (
 	"github.com/jay-waves/sshore/internal/ssh"
 )
 
-type Approval struct {
-	Instance string `json:",omitempty"`
-	Session  string
-	PID      int
-	ID       string
-	Path     string
-	ReadOnly bool
-}
-
 type message struct {
 	Compression   string         `json:"compression,omitempty"`
 	HomeDirectory string         `json:"home_directory,omitempty"`
 	Account       string         `json:"account,omitempty"`
 	WindowsPaths  bool           `json:"windows_paths,omitempty"`
-	Approval      *Approval      `json:"mount_approval,omitempty"`
+	ReadOnly      bool           `json:"read_only,omitzero"`
 	PeerMetadata  jsontext.Value `json:"peer_metadata,omitempty"`
 
 	Type  string `json:"type"`
@@ -54,7 +45,7 @@ func writeMessage(w io.Writer, m message) error {
 
 // OpenData completes the SFTP-specific handshake. Release compatibility is
 // checked by the enclosing SSH service or shell session.
-func OpenData(stream io.ReadWriteCloser, approval *Approval, peer jsontext.Value, compress bool) (_ io.ReadWriteCloser, _ message, err error) {
+func OpenData(stream io.ReadWriteCloser, readOnly bool, peer jsontext.Value, compress bool) (_ io.ReadWriteCloser, _ message, err error) {
 	defer func() {
 		if err != nil {
 			stream.Close()
@@ -62,7 +53,7 @@ func OpenData(stream io.ReadWriteCloser, approval *Approval, peer jsontext.Value
 	}()
 	data := newMountStream(stream)
 	codec := mnt.FileCodec(compress)
-	if err := writeMessage(data, message{Type: "mount", Compression: codec, Approval: approval, PeerMetadata: peer}); err != nil {
+	if err := writeMessage(data, message{Type: "mount", Compression: codec, ReadOnly: readOnly, PeerMetadata: peer}); err != nil {
 		return nil, message{}, err
 	}
 	ready, err := readMessage(data)

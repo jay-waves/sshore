@@ -23,8 +23,9 @@ endpoint selected during setup. The pipes need no WSL network configuration. `mo
 | `shell HOST -- COMMAND` without a PTY | One SSH exec channel carries stdin, stdout and stderr. | The service runs the command through the account's shell and returns its exit status. |
 | `mount HOST` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The remote service checks release compatibility, then the mount handshake returns account identity and remote home. |
 | `tunnel HOST[:tcp|udp]` | One SSH exec channel runs the remote tunnel agent. TCP is the default; `:udp` selects UDP. | The local tunnel worker captures selected protocols with WinDivert on Windows or selected flows with eBPF on Linux. |
+| `tunnel HOST -R` | The client opens a reverse tunnel service on Linux `HOST`; remote traffic returns over SSH streams. The host worker uses the capabilities granted to the installed `ssho`. | Remote processes connect to `127.0.0.2:PORT` to reach the matching client loopback service. The client daemon owns the task and SSH carrier. |
 | `tunnel WSL_DISTRO` on Windows | No SSH connection. | Requires WSL 2 NAT mode and a usable IPv4 address; prints it directly. |
-| `mount ::` | The client opens an SFTP export of its home directory to the attached remote host. | The client confirms the export; the remote mount appears at `~/n/<client-hostname>`. |
+| `mount HOST -R` | The client opens an SFTP export of its home directory to `HOST`. | The remote mount appears at `~/n/<client-hostname>`. |
 | `lsof HOST[:tcp|udp]` | One SSH exec channel to the selected host. | The host returns listeners for the selected protocol in one reply. |
 | `ping` | The client measures connection setup and SSH protocol round trips. | Probes request a reply on the authenticated connection. |
 | `copy-id` | An SSH exec operation against the selected account. | The command uses SSH authentication to install the selected public key. |
@@ -47,8 +48,9 @@ credentials. The outer session stays attached throughout.
 The daemon supervises mount workers through their control pipes. Each imported
 host keeps its own SSH carrier. Windows starts one UAC-elevated tunnel worker
 on the first import; it owns the carriers and shares one WinDivert capture.
-Linux starts one sudo-elevated worker on the first import; it owns one eBPF
-capture and forwards matching flows to the carrier selected by destination IP.
+Linux starts one worker with `CAP_BPF` and `CAP_NET_ADMIN` on the first import;
+it owns one eBPF capture and forwards matching flows to the carrier selected by
+destination IP.
 The account daemon remains unprivileged on both platforms and controls worker
 lifecycle through a private pipe or socket.
 
@@ -58,7 +60,8 @@ eBPF destination map, both across all imported peers. Neither platform creates
 a TUN adapter, assigns virtual addresses, or adds routes.
 
 Windows requests administrator permission when the first tunnel starts. Linux
-requests sudo when its shared worker is absent; later tunnel tasks reuse it.
+uses the capabilities granted to the installed `ssho`. Later tunnel tasks reuse
+the shared worker.
 Both workers close with the account daemon. UAC must elevate the current Windows
 account; alternate administrator credentials cannot access that account's SSH
 key permissions. Linux attaches TCP and UDP hooks once. The small destination
@@ -68,16 +71,9 @@ Unregistered destinations pass through. UDP passes through by default until
 The eBPF hook excludes the ssho daemon itself so its SSH control connections
 cannot loop into the import. Both platforms also exempt the configured SSH
 TCP port at each peer address.
-A sudo-launched Linux worker uses the invoking user's SSH configuration and
-`~/.ssho` state; the account daemon stays under the current user. Windows
+The Linux worker uses the invoking user's SSH configuration and `~/.ssho`
+state; the account daemon stays under the current user. Windows
 packages include the WinDivert runtime. macOS tunnels are unsupported.
-
-From an attached remote shell, `ssho tunnel ::` asks the local client to approve a
-reverse TCP tunnel. The shared worker prompts for sudo if needed. Remote
-processes connect to `127.0.0.2:PORT`; the worker captures that exact
-destination in the invoking user's cgroup and sends the flow through SSH to the
-local `127.0.0.1:PORT`. Use `::udp` for UDP. The account daemon keeps the task
-identity and closes the worker when it shuts down.
 
 `HOST_IP` is available in later local managed shells while the import is active,
 including WSL managed shells through `WSLENV`.
@@ -103,7 +99,7 @@ Remote mounts negotiate Snappy framing for SFTP by default. The writer emits
 independent blocks up to 64 KiB and sends a block uncompressed when Snappy
 cannot reduce it by at least 12.5%. Receivers check each frame’s CRC.
 Remote PTY output and `go` stdout compress only when the available bytes yield a net saving.
-Prompts go out immediately. Stdin, separate stderr, approvals, ping and
+Prompts go out immediately. Stdin, separate stderr, ping and
 forwarded TCP/UDP payloads travel uncompressed. See [measurements](benchmark.md).
 
 ## Transport boundaries
@@ -158,18 +154,6 @@ With one explicitly configured, unencrypted software key, the client sends its s
 the first public-key request. Key discovery, multiple identities, certificates and keys that
 need a passphrase use the usual public-key offer first when the public key is available.
 
-## Approved resources
-
-When a remote shell requests access to the origin account, the origin daemon
-checks the request and uses the authorized route. An approved mount opens an
-independent SSH connection along that route so the resource can outlive the
-shell. Intermediate hosts relay the resource stream. The approved mount binds its
-data handshake to the authorized request before starting SFTP on that carrier.
-If the launch stream closes before startup commit, the daemon cancels
-the resource launch. After commit, the daemon owns the resource even if
-the initiating client loses the reply.
-See the [SFTP extensions](sftp.md) for mount requests.
-
 ## Task and account commands
 
 `pslist` reads the live task view from the local account daemon and
@@ -184,8 +168,8 @@ resolve known tasks and send their full IDs to the managing daemon in one reques
 shutdown. Add `--reset` to clear the remote account's ssho state while keeping
 the installed program. Omit HOST to clear local state.
 
-See [managed sessions](sessions.md), [approval](approval.md),
-[mount implementation](mount.md) and [build and validation](build.md).
+See [managed sessions](sessions.md), [mount implementation](mount.md) and
+[build and validation](build.md).
 
 The built-in SSH client rejects executable configuration hooks, changed host
 keys, `IdentityAgent`, and `PKCS11Provider`. The value `none` is accepted.

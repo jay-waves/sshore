@@ -22,7 +22,6 @@ const requestTimeout = 10 * time.Second
 type sessionTarget = SessionTarget
 type shellSetup = ShellSetup
 type retainedShell = RetainedShell
-type resourceHop = ResourceHop
 type terminalDisplay = TerminalDisplay
 type hostAnnouncement = HostAnnouncement
 type shellSwitchRequest = ShellSwitchRequest
@@ -97,13 +96,6 @@ func readControlJSONLimit(r io.Reader, target any, limit int, opts ...json.Optio
 }
 
 func writeFull(w io.Writer, b []byte) error { return ssh.WriteFull(w, b) }
-
-func approvalResponseError(m message) error {
-	if m.Error != "" {
-		return fmt.Errorf("%s", m.Error)
-	}
-	return fmt.Errorf("approval cancelled or unexpected response: %s", m.Type)
-}
 
 func streamMessage(s attachmentControl, m message) error {
 	_ = s.SetWriteDeadline(time.Now().Add(5 * time.Second))
@@ -218,17 +210,6 @@ type HostInfo struct {
 	OS, Arch, Hostname  string `json:",omitempty"`
 }
 
-type Operation struct {
-	Kind      string `json:"kind"`
-	Name      string `json:"name,omitempty"`
-	ReadOnly  bool   `json:"read_only,omitempty"`
-	Path      string `json:"path,omitempty"`
-	LocalHint string `json:"local_hint,omitempty"`
-	Protocol  string `json:"protocol,omitempty"`
-	VirtualIP string `json:"virtual_ip,omitempty"`
-	WorkerID  string `json:"worker_id,omitempty"`
-}
-
 type PeerTask struct {
 	AccountID string `json:"account_id"`
 	UID       TaskID `json:"uid"`
@@ -253,11 +234,6 @@ type RetainedShell struct {
 	Host, Name string
 	Instance   TaskID
 	PinUntil   time.Time
-}
-
-type ResourceHop struct {
-	Parent TaskID
-	Token  string
 }
 
 type TerminalDisplay struct {
@@ -286,8 +262,6 @@ type ShellSwitchRequest struct {
 type Message struct {
 	TerminalDisplay  `json:",embed"`
 	Host             *HostAnnouncement   `json:",embed"`
-	ResourceRoute    []ResourceHop       `json:"resource_route,omitempty"`
-	Peer             *PeerTask           `json:"peer,omitempty"`
 	NativeTargets    bool                `json:"native_targets,omitzero"`
 	RetainedShells   []RetainedShell     `json:"retained_shells,omitempty"`
 	Owner            TaskID              `json:"owner,omitzero"`
@@ -310,12 +284,9 @@ type Message struct {
 	Token            string              `json:"token,omitempty"`
 	Compression      string              `json:"compression,omitempty"`
 	HandoffToken     string              `json:"handoff_token,omitempty"`
-	CanApprove       bool                `json:"can_approve,omitzero"`
-	ApprovalID       string              `json:"approval_id,omitempty"`
 	Directory        string              `json:"directory,omitempty"`
 	Targets          []SessionTarget     `json:"targets,omitempty"`
 	SoftwareVersion  string              `json:"software_version,omitempty"`
-	Operations       []Operation         `json:"operations,omitempty"`
 	Action           string              `json:"action,omitempty"`
 	Type             string              `json:"type"`
 	Argv             []string            `json:"argv,omitempty"`
