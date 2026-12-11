@@ -15,9 +15,9 @@
 Run `go run ./scripts` to build development packages using the nearest full
 release tag. A single-binary build reports `dev`.
 
-For the `plan9` prerelease channel, tag a tested commit on `plan9` as `oX.Y.Z`
-and push it. CI checks the push run on `plan9` and publishes the same installer
-formats as a GitHub prerelease.
+The `legacy` branch preserves the previous `sshore` product line. New releases
+come from `main`, use immutable `vX.Y.Z` tags, and publish as the GitHub Latest
+release. Historical `oX.Y.Z` prerelease tags remain unchanged.
 
 ## Client and host versions
 

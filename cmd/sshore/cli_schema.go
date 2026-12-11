@@ -605,7 +605,7 @@ Create a key at a separate path
 			examples: "Show this host's OS, CPU, uptime and memory\n  ssho stats\n\nShow an SSH host or WSL distribution\n  ssho stats work\n",
 		},
 		"shell": {
-			run: runShell, selector: cliStartupSelector, group: groupShell, summary: "Open a managed shell", aliases: []string{"sh"},
+			run: runShell, selector: cliStartupSelector, group: groupShell, summary: "Open a managed shell", aliases: []string{"sh", "go"},
 			ssh: true, acceptsCommand: true, max: 1, flags: strings.Fields(terminalStartupFlags + " -t -tt -T --breakaway"),
 			hasHelp: true,
 			examples: `Open a remote shell from ~/.ssh/config

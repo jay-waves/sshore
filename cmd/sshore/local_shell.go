@@ -176,7 +176,7 @@ func startLocalSessionContext(ctx context.Context, o options) (shellSetup, error
 		env = os.Environ()
 	}
 
-	c, endpoint, err := openLocalDaemonContext(ctx, localDaemonRequest{Name: name, Directory: dir, Env: env, Parent: shellIDFromEnvironment(), WSLDistribution: o.wslDistribution})
+	c, endpoint, err := openLocalDaemonContext(ctx, localDaemonRequest{Name: name, Directory: dir, Env: env, Parent: localParentIDFromEnvironment(), WSLDistribution: o.wslDistribution})
 	if err != nil {
 		return empty, err
 	}

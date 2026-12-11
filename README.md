@@ -1,31 +1,12 @@
 # ssho
 
-[![CI](https://github.com/jay-waves/sshore/actions/workflows/ci.yml/badge.svg)](https://github.com/jay-waves/sshore/actions/workflows/ci.yml)
-[![Linux amd64 and Windows amd64](.github/badges/platforms.svg)](#os-and-shell-support)
+Open local or remote shells, resume detached sessions, mount remote directories,
+and route network traffic through SSH. Install `ssho` on the client and each SSH
+host; remote commands use the host's installed binary.
 
-Experimental `plan9` branch of sshore. This build is named `ssho` and keeps
-its local and remote state separate so it can run beside `sshore`.
-
-## Install on Fedora
-
-```sh
-sudo dnf install https://github.com/jay-waves/sshore/releases/download/oX.Y.Z/ssho_X.Y.Z_linux_amd64.rpm
-```
-
-Replace `X.Y.Z` with the release version.
-
-## Build
-
-```sh
-go run ./scripts go build -o dist/ssho ./cmd/sshore
-```
-
-On Windows, use `-o dist/ssho.exe`. Install `ssho` on each SSH host and make it
-available on that account's `PATH`; remote commands use the same binary as the
-client. Local ssho data lives under `~/.ssho`: state in `state/`, logs in `logs/`,
-and imports in `n/` and `net/`. `SSHO_HOME` overrides this root and is injected
-into managed shells. `SSHO_ID` identifies the current managed shell. On Windows
-the default root is `%USERPROFILE%\.ssho`.
+Local ssho data lives under `~/.ssho`: state in `state/`, logs in `logs/`, and
+imports in `n/` and `net/`. `SSHO_HOME` overrides this root. `SSHO_ID` identifies
+the current managed shell. On Windows the default root is `%USERPROFILE%\.ssho`.
 
 ## OS and shell support
 
@@ -44,7 +25,7 @@ Support shell: sh, bash, zsh, fish, Powhershell, cmd and niubash. See [platform 
 | --- | --- | --- |
 | Open a shell | `ssho sh pi` | Yes |
 | Run a shell command | `ssho sh pi -- make -j4` | No |
-| Use shell syntax | `ssho sh pi -- "printf '%s\\n' one | sort"` | No |
+| Use shell syntax | `ssho sh pi -- "printf '%s\\n' one \| sort"` | No |
 | Run an interactive program | `ssho sh -t pi -- exec vim notes.txt` | Yes |
 | Run a local command outside the current task | `ssho sh --breakaway -- webpty` | No |
 
@@ -58,7 +39,7 @@ Omit `pi` to open a local shell.
 ```sh
 ssho sh            # Open a local shell
 ssho sh pi -J jump # Open a remote shell through a jump host
-ssho sh pi -- exec make -j4
+ssho go pi -- exec make -j4 # Use go as an alias for shell
 ```
 
 ### Detach and reconnect

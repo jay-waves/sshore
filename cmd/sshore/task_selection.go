@@ -13,6 +13,17 @@ func shellIDFromEnvironment() TaskID {
 	return taskNumber(os.Getenv("SSHO_ID"))
 }
 
+// localParentIDFromEnvironment accepts an inherited task ID only from an
+// ssho-managed shell environment. A stale or user-defined SSHO_ID in an
+// ordinary terminal must not make a new local root inherit another task's
+// lifetime.
+func localParentIDFromEnvironment() TaskID {
+	if os.Getenv("SSHO_HOME") == "" {
+		return 0
+	}
+	return shellIDFromEnvironment()
+}
+
 func currentShell() selectedTask {
 	uid := shellIDFromEnvironment()
 	if uid != 0 {

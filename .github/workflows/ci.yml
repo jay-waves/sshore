@@ -2,9 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main, plan9]
-    tags: ['v*', 'o*']
+    branches: [main]
+    tags: ['v*']
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -33,12 +34,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          [[ "$GITHUB_REF_NAME" =~ ^[vo][0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           test "${GITHUB_REF_NAME:1}" != 0.0.0
-          case "$GITHUB_REF_NAME" in
-            o*) branch=plan9 ;;
-            v*) branch=main ;;
-          esac
+          branch=main
           git merge-base --is-ancestor HEAD "origin/$branch"
           commit=$(git rev-parse HEAD)
           while true; do
@@ -241,13 +239,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          case "$GITHUB_REF_NAME" in
-            o*) channel=--prerelease ;;
-            v*) channel=--latest ;;
-          esac
           version=${GITHUB_REF_NAME:1}
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --generate-notes "$channel" \
+            --verify-tag --generate-notes --latest \
             "packages/ssho_${version}_linux_amd64.deb" \
             "packages/ssho_${version}_linux_amd64.rpm" \
             "packages/ssho_${version}_windows_amd64.msi" \
