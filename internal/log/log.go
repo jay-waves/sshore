@@ -13,7 +13,6 @@ import (
 
 	"github.com/jay-waves/sshore/internal/sys"
 	"golang.org/x/term"
-	"gopkg.in/natefinch/lumberjack.v2"
 )
 
 // New writes one readable line per record, with UTC timestamps.
@@ -38,12 +37,12 @@ func NewAtLevel(out io.Writer, minLevel slog.Level) *slog.Logger {
 	return slog.New(&handler{out: out, terminal: file, minLevel: minLevel})
 }
 
-// Open creates a rotating writer. The caller holds the corresponding account lock.
-func Open(path string) (*lumberjack.Logger, error) {
+// Open opens a private log file for appending.
+func Open(path string) (*os.File, error) {
 	if err := sys.EnsurePrivateStatePath(path, false); err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	return &lumberjack.Logger{Filename: path, MaxSize: 1, MaxBackups: 1}, nil
+	return os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 }
 
 // WithID associates a task ID with records from logger.

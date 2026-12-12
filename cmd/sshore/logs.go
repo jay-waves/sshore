@@ -5,10 +5,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sync"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
-	"gopkg.in/natefinch/lumberjack.v2"
 )
 
 func logDirectory() (string, error) {
@@ -19,35 +17,28 @@ func logDirectory() (string, error) {
 	return prepareStateDir(home, "logs")
 }
 
-func openDaemonLog() (*lumberjack.Logger, error) {
+func openDaemonLog() (*os.File, error) {
 	dir, err := logDirectory()
 	if err != nil {
 		return nil, err
 	}
-	name := "daemon.log"
-	return logutil.Open(filepath.Join(dir, name))
+	return logutil.Open(filepath.Join(dir, "daemon.log"))
 }
 
-// Reuse one Lumberjack cleanup worker per client process.
-var clientLog = sync.OnceValues(func() (*lumberjack.Logger, error) {
-	dir, err := logDirectory()
-	if err != nil {
-		return nil, err
-	}
-	return logutil.Open(filepath.Join(dir, "client.log"))
-})
-
-// Close the file before releasing the lock so the next writer rechecks its size.
 func auditClient(level slog.Level, event string, fields map[string]any) {
-	log, err := clientLog()
+	dir, err := logDirectory()
 	if err != nil {
 		return
 	}
-	lock, err := lockStateFile(filepath.Join(filepath.Dir(log.Filename), "client.lock"))
+	lock, err := lockStateFile(filepath.Join(dir, "client.lock"))
 	if err != nil {
 		return
 	}
 	defer lock.Close()
+	log, err := logutil.Open(filepath.Join(dir, "client.log"))
+	if err != nil {
+		return
+	}
 	defer log.Close()
 	logger := logutil.New(log)
 	args := make([]any, 0, len(fields)*2)

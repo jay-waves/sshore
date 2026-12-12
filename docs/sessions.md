@@ -119,8 +119,8 @@ exits before observing an outcome may leave no command record.
 Audit entries stay in the file. The terminal shows short diagnostic messages with
 time and level, along with prompts and progress. Audit records omit command arguments,
 paths, terminal data and credentials.
-Logs are private to the account. Lumberjack rotates logs at 1 MiB and keeps one timestamped
-backup per log. Reset leaves the account log directory in place.
+Each log is private to the account and appends to a single file without a size limit.
+Reset leaves the account log directory in place.
 
 ## Independent local programs
 
