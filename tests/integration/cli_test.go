@@ -102,6 +102,8 @@ func TestCLI(t *testing.T) {
 		{"port list takes a single host", []string{"lsof", "work:", ":"}, 2, "unexpected argument"},
 		{"port list rejects the attached client endpoint", []string{"lsof", "::"}, 2, "SSH host"},
 		{"port list works with redirected output", []string{"lsof"}, 0, "PROCESS"},
+		{"DNS tunnel exposes both transports", []string{"tunnel", "--help"}, 0, "work:192.168.1.10:dns"},
+		{"QUIC profile needs a reverse target", []string{"tunnel", "local:192.168.1.10:quic"}, 2, "explicit remote host"},
 		{"tunnel help shows reverse UDP syntax", []string{"tunnel", "--help"}, 0, "ssho tunnel local:udp work"},
 		{"tunnel accepts native IPv4 family flag", []string{"tunnel", "work", "-4", "-4"}, 2, "may only be specified once"},
 		{"tunnel accepts native IPv6 family flag", []string{"tunnel", "work", "-6", "-6"}, 2, "may only be specified once"},

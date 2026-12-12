@@ -4,15 +4,18 @@ package tests_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 
 	"github.com/jay-waves/sshore/internal/mnt/sftp"
 	"github.com/jay-waves/sshore/internal/ssh"
+	"github.com/jay-waves/sshore/internal/tun"
 )
 
 func streamPair(t *testing.T) (*ssh.StreamMux, *ssh.StreamMux) {
@@ -93,5 +96,108 @@ func TestShortDatagramBufferEndsStream(t *testing.T) {
 	sender.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := sender.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 		t.Fatalf("sender expected EOF, got %v", err)
+	}
+}
+
+func TestTunnelFirstDatagramPrecedesAcknowledgement(t *testing.T) {
+	client, server := streamPair(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	conn, err := (tun.StreamDialer{Mux: client}).DialUDP(ctx, netip.MustParseAddrPort("127.0.0.1:53"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	deadline, _ := ctx.Deadline()
+	conn.SetDeadline(deadline)
+	// The peer has not yet accepted the stream, so an ACK cannot have arrived.
+	if _, err := conn.WriteTo([]byte("query"), nil); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := server.AcceptStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	stream.SetDeadline(deadline)
+	frame := make([]byte, 10)
+	if _, err := io.ReadFull(stream, frame); err != nil || string(frame) != "u\x00\x35\x00\x05query" {
+		t.Fatalf("opening frame %x: %v", frame, err)
+	}
+	if _, err := stream.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := conn.ReadFrom(frame); err == nil {
+		t.Fatal("ignored rejection")
+	}
+}
+
+func TestTunnelDNSAllowsTCPFallbackOnSamePort(t *testing.T) {
+	tcp, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp.Close()
+	target := tcp.Addr().(*net.TCPAddr).AddrPort()
+	udp, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(target))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	tcp.SetDeadline(deadline)
+	udp.SetDeadline(deadline)
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+	client, server := streamPair(t)
+	dialer := tun.StreamDialer{Mux: client}
+	go func() {
+		for {
+			stream, err := server.AcceptStream()
+			if err != nil {
+				return
+			}
+			go tun.ServeFlow(stream, target.Addr(), tun.ProtocolDNS)
+		}
+	}()
+	datagrams, err := dialer.DialUDP(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer datagrams.Close()
+	datagrams.SetDeadline(deadline)
+	if _, err := datagrams.WriteTo([]byte("query"), nil); err != nil {
+		t.Fatal(err)
+	}
+	var buf [32]byte
+	n, peer, err := udp.ReadFromUDP(buf[:])
+	if err != nil || string(buf[:n]) != "query" {
+		t.Fatalf("UDP query %q: %v", buf[:n], err)
+	}
+	if _, err := udp.WriteToUDP([]byte("truncated"), peer); err != nil {
+		t.Fatal(err)
+	}
+	n, _, err = datagrams.ReadFrom(buf[:])
+	if err != nil || string(buf[:n]) != "truncated" {
+		t.Fatalf("UDP response %q: %v", buf[:n], err)
+	}
+	// The application decides to retry over TCP while the UDP flow stays open.
+	stream, err := dialer.DialTCP(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	stream.SetDeadline(deadline)
+	service, err := tcp.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	service.SetDeadline(deadline)
+	if _, err := io.WriteString(service, "answer"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(stream, buf[:6]); err != nil || string(buf[:6]) != "answer" {
+		t.Fatalf("TCP response %q: %v", buf[:6], err)
 	}
 }

@@ -75,7 +75,11 @@ func (c *linuxTunnel) Start(s *Session) error {
 		c.ctx, c.cancel = context.WithCancel(context.Background())
 		c.backend = &linuxebpf.Backend{
 			CgroupPath: cgroup,
-			Address:    "127.0.0.1:0",
+			LowLatency: func(addr netip.Addr) bool {
+				session := c.network.host(addr, ProtocolUDP)
+				return session != nil && session.lowLatency
+			},
+			Address: "127.0.0.1:0",
 		}
 		flows, err := c.backend.Start(c.ctx)
 		if err != nil {

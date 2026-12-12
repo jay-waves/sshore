@@ -1,5 +1,31 @@
 # Transport performance
 
+## UDP profiles
+
+Run the [manual benchmarks](../tests/benchmarks/tunnel_test.go) with
+
+```sh
+go run ./scripts go test ./tests/benchmarks -bench Tunnel -benchtime=30x
+```
+
+The datagram benchmark checks both directions through the production stream mux and a
+loopback UDP socket. It covers 1,200 to 65,507 bytes, including datagrams spanning mux frames.
+The queue benchmark offers bursts of 64 datagrams. With a stalled writer, 48 arrivals
+were dropped and the remaining 16 expired after a 20 ms pause. The next enqueue succeeded.
+
+A separate Windows amd64 experiment used quic-go v0.66.0 with a 1,452-byte initial
+packet and a 1 MiB unidirectional stream. The client silently discarded every Nth
+outgoing datagram before the mux. All nine transfers matched the original bytes.
+
+| Injected loss | Median handshake through receipt (3 runs) |
+| --- | ---: |
+| None | 11.0 ms |
+| Every 50th packet | 31.1 ms |
+| Every 20th packet | 56.7 ms |
+
+These local measurements exclude SSH encryption, OS capture and WAN delay. Loss on
+the outer TCP connection would cause retransmission and head-of-line blocking.
+
 ## Tunnels and port forwarding
 
 The `o0.13.9` code was tested on Fedora with an Alpine OpenSSH fixture on the same

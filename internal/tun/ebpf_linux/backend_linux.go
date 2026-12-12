@@ -53,6 +53,7 @@ type Flow struct {
 
 type Backend struct {
 	CgroupPath       string
+	LowLatency       func(netip.Addr) bool
 	NetworkNamespace string
 	Address          string
 
@@ -159,7 +160,7 @@ func (b *Backend) UpdateDestination(addr netip.Addr, protocol uint8, enabled boo
 	if !addr.Is4() || !netip.MustParsePrefix("127.9.0.0/16").Contains(addr) {
 		return errors.New("Linux eBPF imports require a virtual destination")
 	}
-	if protocol != DestinationTCP && protocol != DestinationUDP {
+	if protocol == 0 || protocol&^(DestinationTCP|DestinationUDP) != 0 {
 		return fmt.Errorf("invalid Linux eBPF destination protocol mask %d", protocol)
 	}
 	b.mu.Lock()

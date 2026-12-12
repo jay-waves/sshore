@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/binary"
 	"time"
+
+	"github.com/jay-waves/sshore/internal/tun/packetqueue"
 )
 
 type udpMapping struct {
-	packets chan []byte
+	packets packetqueue.Queue[[]byte]
 }
 
 func (c *windowsTunnel) queueUDP(s *Session, key divertTuple, address divertAddress, payload []byte) {
@@ -20,15 +22,15 @@ func (c *windowsTunnel) queueUDP(s *Session, key divertTuple, address divertAddr
 		if len(c.udp) >= divertFlowLimit {
 			return
 		}
-		flow = &udpMapping{packets: make(chan []byte, 32)}
+		flow = &udpMapping{packets: packetqueue.New[[]byte](32, s.lowLatency)}
 		c.udp[key] = flow
 		if !s.startWorker(func() { c.relayUDP(s, key, address, flow) }) {
 			delete(c.udp, key)
 			return
 		}
 	}
-	if len(flow.packets) < cap(flow.packets) {
-		flow.packets <- append([]byte(nil), payload...)
+	if len(flow.packets.C) < cap(flow.packets.C) {
+		flow.packets.Offer(append([]byte(nil), payload...))
 	}
 }
 
@@ -55,7 +57,11 @@ func (c *windowsTunnel) relayUDP(s *Session, key divertTuple, address divertAddr
 			select {
 			case <-ctx.Done():
 				return
-			case payload := <-flow.packets:
+			case entry := <-flow.packets.C:
+				if entry.Expired() {
+					continue
+				}
+				payload := entry.Value
 				_ = remote.SetWriteDeadline(time.Now().Add(tcpConnectTimeout))
 				if _, err := remote.WriteTo(payload, nil); err != nil {
 					return

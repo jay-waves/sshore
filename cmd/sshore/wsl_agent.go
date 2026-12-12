@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 
+	"github.com/jay-waves/sshore/internal/tun"
 	"github.com/jay-waves/sshore/internal/wsl"
 )
 
@@ -49,7 +50,7 @@ func serveWSLAgent(pipe io.ReadWriteCloser) error {
 			defer stream.Close()
 			conn, err := net.DialTimeout("tcp4", address, requestTimeout)
 			if err == nil {
-				relayTCPStream(conn, stream)
+				tun.RelayTCPStream(conn, stream)
 			}
 		}()
 	}

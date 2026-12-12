@@ -741,7 +741,7 @@ Export a local directory to an explicit SSH host
 			run: runTunnel, selector: cliNoSelector, group: groupPlan9, summary: "Route a host network through SSH",
 			aliases: []string{"tun"}, ssh: true, min: 1, max: 2, flags: []string{"--name", "-4", "-6"},
 			hasHelp: true,
-			examples: `ssho tunnel SOURCE[:IPv4][:tcp|udp] [TARGET]    TARGET defaults to local
+			examples: `ssho tunnel SOURCE[:IPv4][:tcp|udp|dns|quic] [TARGET]    TARGET defaults to local
 
 Import TCP services on the SSH host (127.0.0.1) and print the assigned virtual IP
   ssho tunnel work
@@ -749,6 +749,8 @@ Import TCP services on the SSH host (127.0.0.1) and print the assigned virtual I
 Import a different IPv4 address reachable from work
   ssho tunnel work:192.168.1.10
   ssho tunnel work:192.168.1.10:udp
+  ssho tunnel work:192.168.1.10:dns    TCP and UDP, all ports
+  ssho tunnel work:192.168.1.10:quic   Low-latency UDP, all ports
 
 Select the SSH address family for a dual-stack host
   ssho tunnel work -4

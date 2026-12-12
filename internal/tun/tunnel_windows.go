@@ -69,7 +69,7 @@ func (c *windowsTunnel) Start(s *Session) error {
 	if s.resource.Reverse {
 		return fmt.Errorf("reverse tunnels require Linux")
 	}
-	if c.listener == nil && s.protocol == ProtocolTCP {
+	if c.listener == nil && s.protocol&ProtocolTCP != 0 {
 		listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 		if err != nil {
 			return err

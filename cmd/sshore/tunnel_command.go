@@ -13,14 +13,17 @@ import (
 )
 
 func splitTunnelSource(value string) (string, netip.Addr, string, error) {
-	source, protocol := splitHostProtocol(value)
+	source, protocol := value, "tcp"
+	if i := strings.LastIndexByte(value, ':'); i >= 0 && tun.ParseProtocol(value[i+1:]) != 0 {
+		source, protocol = value[:i], value[i+1:]
+	}
 	if isBareSSHHost(source) {
 		return source, netip.MustParseAddr("127.0.0.1"), protocol, nil
 	}
 	i := strings.LastIndexByte(source, ':')
 	addr, err := netip.ParseAddr(source[i+1:])
 	if err != nil || !tun.ValidTarget(addr) {
-		return "", netip.Addr{}, "", usage("expected SOURCE[:IPv4][:tcp|udp] with a unicast IPv4 outside 127.9.0.0/16")
+		return "", netip.Addr{}, "", usage("expected SOURCE[:IPv4][:tcp|udp|dns|quic] with a unicast IPv4 outside 127.9.0.0/16")
 	}
 	return source[:i], addr, protocol, nil
 }

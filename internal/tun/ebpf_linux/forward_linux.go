@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"sync"
 
+	"github.com/jay-waves/sshore/internal/tun/packetqueue"
 	"golang.org/x/net/ipv4"
 	"golang.org/x/sys/unix"
 )
@@ -239,7 +240,11 @@ func (b *Backend) readPackets4(ctx context.Context, conn *net.UDPConn) {
 		port := b.sessions[sessionKey]
 		fresh := port == nil
 		if fresh {
-			port = &packetPort{ctx: ctx, backend: b, conn: conn, peer: peer, cookie: cookie, relay: relayIP, sessionKey: sessionKey, in: make(chan Packet, 64), done: make(chan struct{})}
+			lowLatency := b.LowLatency != nil && b.LowLatency(dst.Addr())
+			port = &packetPort{
+				ctx: ctx, backend: b, conn: conn, peer: peer, cookie: cookie, relay: relayIP,
+				sessionKey: sessionKey, in: packetqueue.New[Packet](64, lowLatency), done: make(chan struct{}),
+			}
 			b.sessions[sessionKey] = port
 		}
 		b.mu.Unlock()
@@ -252,13 +257,7 @@ func (b *Backend) readPackets4(ctx context.Context, conn *net.UDPConn) {
 			}
 		}
 		packet := Packet{Dst: dst, Payload: append([]byte(nil), buf[:n]...)}
-		select {
-		case port.in <- packet:
-		case <-ctx.Done():
-			return
-		case <-port.done:
-			continue
-		}
+		port.in.Offer(packet)
 	}
 }
 
@@ -270,21 +269,26 @@ type packetPort struct {
 	cookie     uint64
 	relay      netip.Addr
 	sessionKey udpSessionKey
-	in         chan Packet
+	in         packetqueue.Queue[Packet]
 	done       chan struct{}
 	once       sync.Once
 }
 
 func (p *packetPort) ReadPacket(ctx context.Context) (Packet, error) {
-	select {
-	case v := <-p.in:
-		return v, nil
-	case <-ctx.Done():
-		return Packet{}, ctx.Err()
-	case <-p.ctx.Done():
-		return Packet{}, p.ctx.Err()
-	case <-p.done:
-		return Packet{}, net.ErrClosed
+	for {
+		select {
+		case e := <-p.in.C:
+			if e.Expired() {
+				continue
+			}
+			return e.Value, nil
+		case <-ctx.Done():
+			return Packet{}, ctx.Err()
+		case <-p.ctx.Done():
+			return Packet{}, p.ctx.Err()
+		case <-p.done:
+			return Packet{}, net.ErrClosed
+		}
 	}
 }
 func (p *packetPort) WritePacket(_ context.Context, v Packet) error {

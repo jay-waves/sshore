@@ -99,6 +99,8 @@ Use `ssho pslist` to see running tasks.
 ssho tunnel pi                # Import TCP services on pi's 127.0.0.1
 ssho tunnel pi:192.168.1.10   # Import a different IPv4 address via pi
 ssho tunnel pi:192.168.1.10:udp  # Add UDP on the same virtual IP
+ssho tunnel pi:192.168.1.53:dns  # TCP and UDP on all ports
+ssho tunnel pi:192.168.1.20:quic # Low-latency UDP on all ports
 ssho tunnel local pi          # Access client TCP services from pi
 ssho tunnel local:192.168.1.10:udp pi  # Access UDP on the client's LAN from pi
 ```

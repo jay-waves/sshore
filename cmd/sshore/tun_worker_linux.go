@@ -203,7 +203,7 @@ func (linuxTunnelPlatform) runWorker(args []string) (int, error) {
 		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 		// Keep any bytes Gob reads ahead when a reverse request switches to the mux.
 		reader := bufio.NewReader(conn)
-		if err := gob.NewDecoder(reader).Decode(&request); err != nil || request.WorkerID != args[0] || request.Mode != 'f' && request.Mode != 'r' && request.Mode != 'p' && request.Mode != 'c' || request.Protocol != "tcp" && request.Protocol != "udp" {
+		if err := gob.NewDecoder(reader).Decode(&request); err != nil || request.WorkerID != args[0] || request.Mode != 'f' && request.Mode != 'r' && request.Mode != 'p' && request.Mode != 'c' || tun.ParseProtocol(request.Protocol) == 0 {
 			_ = conn.Close()
 			continue
 		}
@@ -231,10 +231,7 @@ func (linuxTunnelPlatform) runWorker(args []string) (int, error) {
 					_, _ = runForwardTunWorker(conn, request, &network, ctx)
 					return
 				}
-				transport := tun.ProtocolTCP
-				if request.Protocol == "udp" {
-					transport = tun.ProtocolUDP
-				}
+				transport := tun.ParseProtocol(request.Protocol)
 				_ = serveReverseTunnelRoute(conn, transport, request.Resource, &network, ctx)
 			}(bufferedConn{Conn: conn, reader: reader}, request)
 		default:
@@ -315,7 +312,7 @@ func listenLinuxTunWorker(token string) (*net.UnixListener, string, error) {
 }
 
 func connectLinuxTunWorker(request linuxTunWorkerRequest) (net.Conn, error) {
-	if !validOpaqueUID(request.WorkerID) || request.Mode != 'f' && request.Mode != 'r' && request.Mode != 'p' && request.Mode != 'c' || request.Protocol != "tcp" && request.Protocol != "udp" {
+	if !validOpaqueUID(request.WorkerID) || request.Mode != 'f' && request.Mode != 'r' && request.Mode != 'p' && request.Mode != 'c' || tun.ParseProtocol(request.Protocol) == 0 {
 		return nil, errors.New("invalid Linux tunnel worker request")
 	}
 	home, err := sshoHomePath()
@@ -415,7 +412,7 @@ func serveReverseTunnelRoute(c net.Conn, protocol tun.Protocol, resource tun.Res
 		_, _ = io.Copy(io.Discard, control)
 		cancel()
 	}()
-	session, err := network.Start(ctx, resource, protocol, tunDialer{mux: mux})
+	session, err := network.Start(ctx, resource, protocol, tun.StreamDialer{Mux: mux})
 	if err != nil {
 		_ = writeControlJSON(control, resourceStartup{Error: err.Error()})
 		return err

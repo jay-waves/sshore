@@ -64,7 +64,7 @@ func runRemoteService(args []string) error {
 		}
 		return writeControlJSON(os.Stdout, stats)
 	case "tun-agent", "tun-reverse-agent":
-		if !tun.ValidTarget(req.TunnelTarget) || req.Protocol != "tcp" && req.Protocol != "udp" || req.Peer == nil || req.Peer.Kind != "tunnel" {
+		if !tun.ValidTarget(req.TunnelTarget) || tun.ParseProtocol(req.Protocol) == 0 || req.Peer == nil || req.Peer.Kind != "tunnel" {
 			return usage("invalid tunnel request")
 		}
 		if err := validateRemoteTask(*req.Peer); err != nil {

@@ -22,8 +22,8 @@ endpoint selected during setup. The pipes need no WSL network configuration. `mo
 | `shell`, `attach` | The initiating client owns the SSH connection. Each attachment uses separate SSH TCP channels for control and terminal data. | An exec channel selects or creates the remote task. The daemon validates the version and data-channel token in the attach request. |
 | `shell HOST -- COMMAND` without a PTY | One SSH exec channel carries stdin, stdout and stderr. | The service runs the command through the account's shell and returns its exit status. |
 | `mount HOST` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The remote service checks release compatibility, then the mount handshake returns account identity and remote home. |
-| `tunnel HOST[:IPv4][:PROTOCOL] [local]` | One SSH exec channel runs the remote tunnel agent. TCP is the default; `:udp` selects UDP. | The local tunnel worker captures selected protocols with WinDivert on Windows or selected flows with eBPF on Linux. |
-| `tunnel local[:IPv4][:PROTOCOL] HOST` | The client exposes TCP (default) or UDP services on Linux `HOST`; remote traffic returns over SSH streams. The host worker uses the capabilities granted to the installed `ssho`. | Remote processes use the printed virtual IP and original port to reach the selected client-side address. The client daemon owns the task and SSH carrier. |
+| `tunnel HOST[:IPv4][:PROTOCOL] [local]` | One SSH exec channel runs the remote tunnel agent. TCP is the default. See the profiles below. | The local tunnel worker captures selected protocols with WinDivert on Windows or selected flows with eBPF on Linux. |
+| `tunnel local[:IPv4][:PROTOCOL] HOST` | The client exposes selected services on Linux `HOST`; remote traffic returns over SSH streams. The host worker uses the capabilities granted to the installed `ssho`. | Remote processes use the printed virtual IP and original port to reach the selected client-side address. The client daemon owns the task and SSH carrier. |
 | `tunnel WSL_DISTRO` on Windows | No SSH connection. | Requires WSL 2 NAT mode and a usable IPv4 address; prints it directly. |
 | `mount local[:PATH] HOST` | The client exports the selected directory (defaulting to its home) over SFTP to `HOST`. | The remote mount appears at `~/n/<client-hostname>`. |
 | `lsof HOST[:tcp|udp]` | One SSH exec channel to the selected host. | The host returns listeners for the selected protocol in one reply. |
@@ -73,8 +73,12 @@ Both workers close with the account daemon. UAC must elevate the current Windows
 account; alternate administrator credentials cannot access that account's SSH
 key permissions. Linux attaches TCP and UDP hooks once. The small destination
 map has one entry per imported IPv4 address; its bits select TCP, UDP, or both.
-Unregistered destinations pass through. UDP passes through by default until
-`:udp` sets its bit.
+Unregistered destinations pass through.
+
+Profiles apply to every original port in either direction. The default is TCP.
+`:udp` selects UDP. `:dns` reserves both TCP and UDP together for queries and TCP fallback.
+`:quic` selects UDP with a short queue. Overlapping reservations are rejected.
+No profile inspects payloads or restricts access to standard service ports.
 The Windows worker reserves each active virtual IP across login sessions. Linux capture
 is scoped to the user's cgroup. SSH connections to the real host remain independent.
 The Linux worker uses the invoking user's SSH configuration and `~/.ssho`
@@ -128,9 +132,12 @@ per stream, 32 KiB frames, and a 4 MiB receive budget per smux session. The term
 [`internal/tmux`](../internal/tmux/) owns terminal tasks and attachments.
 
 `Datagram` preserves packet boundaries on a child stream using length framing.
-On Windows, the carrier delivers UDP packets reliably and in order, so
-retransmission can delay later packets. Linux's shared eBPF map enables UDP
-capture separately for each `:udp` destination.
+The first UDP write includes the target and first datagram. The reader consumes
+the setup reply independently. TCP still waits for successful connection setup.
+For `:quic`, capture and reply queues hold up to 16 datagrams per flow. Full queues
+drop arrivals. Writers skip packets queued for over 10 ms before starting a write.
+SSH still delivers in order. The limit excludes in-flight writes, kernel buffers,
+and carrier retransmission delays.
 
 The SSH packet reader also reads the identification line, preserving any
 key-exchange bytes that arrived with it. Drained SSH channels reuse their last

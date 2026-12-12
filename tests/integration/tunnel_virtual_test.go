@@ -101,6 +101,20 @@ func checkVirtualAddress(t *testing.T, reverse bool) {
 	}
 	udp.Close()
 	check("tcp4")
+	quic := start(tun.ProtocolQUIC)
+	check("udp4")
+	tcp.Close()
+	if extra, err := network.Start(t.Context(), resource, tun.ProtocolDNS, tunnelEcho{}); err == nil {
+		extra.Close()
+		t.Fatal("DNS took an occupied UDP route")
+	}
+	quic.Close()
+	dns := start(tun.ProtocolDNS)
+	address = netip.AddrPortFrom(dns.Addr(), 12345).String()
+	check("tcp4")
+	check("udp4")
+	dns.Close()
+	tcp = start(tun.ProtocolTCP)
 	resource.Target = netip.MustParseAddr("192.0.2.11")
 	other := start(tun.ProtocolUDP)
 	if other.Addr() == tcp.Addr() {

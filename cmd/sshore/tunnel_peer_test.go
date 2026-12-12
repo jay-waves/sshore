@@ -8,6 +8,8 @@ import (
 func TestTunnelSources(t *testing.T) {
 	for _, test := range []struct{ input, host, ip, protocol string }{
 		{"work", "work", "127.0.0.1", "tcp"},
+		{"work:192.168.1.10:dns", "work", "192.168.1.10", "dns"},
+		{"local:192.168.1.10:quic", "local", "192.168.1.10", "quic"},
 		{"work:udp", "work", "127.0.0.1", "udp"},
 		{"user@work:172.16.0.2", "user@work", "172.16.0.2", "tcp"},
 		{"work:192.168.1.10:tcp", "work", "192.168.1.10", "tcp"},

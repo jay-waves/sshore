@@ -25,6 +25,7 @@ Evaluate delegated BPF tokens for the user cgroup.
 ## Local VM Native Fast Path
 
 - Evaluate VirtioFS for `mnt` across WSL, QEMU and Docker.
+- Evaluate SSH over UDP/QUIC, including authentication, loss recovery and compatibility.
 - Evaluate native tunnel transports: `AF_VSOCK` and `AF_HYPERV` (vsock).
 
 ## Platform gaps

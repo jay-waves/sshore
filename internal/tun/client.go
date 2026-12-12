@@ -5,7 +5,6 @@ package tun
 import (
 	"context"
 	"fmt"
-	"maps"
 	"net"
 	"net/netip"
 	"sync"
@@ -27,13 +26,36 @@ type Tunnel interface {
 	Close()
 }
 
-// Protocol values match the dest4 bit mask in tunless.bpf.c.
+// Protocol selects a forwarding profile. Only its transport bits reach dest4.
 type Protocol uint8
 
 const (
 	ProtocolTCP Protocol = 1 << iota
 	ProtocolUDP
+	ProtocolDNS           = ProtocolTCP | ProtocolUDP
+	ProtocolQUIC Protocol = 4 // Profile only. Never passed to capture drivers.
 )
+
+func ParseProtocol(name string) Protocol {
+	switch name {
+	case "tcp":
+		return ProtocolTCP
+	case "udp":
+		return ProtocolUDP
+	case "dns":
+		return ProtocolDNS
+	case "quic":
+		return ProtocolQUIC
+	}
+	return 0
+}
+
+func (p Protocol) transports() Protocol {
+	if p == ProtocolQUIC {
+		return ProtocolUDP
+	}
+	return p
+}
 
 // Resource identifies one imported address on the machine running the capture.
 type Resource struct {
@@ -73,7 +95,15 @@ type Network struct {
 }
 
 func (n *Network) publishHostsLocked() {
-	hosts := maps.Clone(n.hosts)
+	// Keep one ownership record per task and publish one lookup per transport.
+	hosts := make(map[route]*Session, len(n.hosts))
+	for key, s := range n.hosts {
+		for _, transport := range []Protocol{ProtocolTCP, ProtocolUDP} {
+			if key.protocol&transport != 0 {
+				hosts[route{key.addr, transport}] = s
+			}
+		}
+	}
 	n.hostsSnapshot.Store(&hosts)
 }
 
@@ -92,7 +122,7 @@ func (n *Network) address(resource Resource, protocol Protocol) (netip.Addr, fun
 		if session.resource != resource {
 			continue
 		}
-		if n.hosts[route{key.addr, protocol}] != nil {
+		if n.occupied(key.addr, protocol) {
 			return netip.Addr{}, nil, fmt.Errorf("tunnel already active at %s for this protocol", key.addr)
 		}
 		return key.addr, session.releaseAddr, nil
@@ -123,7 +153,12 @@ func (n *Network) address(resource Resource, protocol Protocol) (netip.Addr, fun
 }
 
 func (n *Network) inUse(addr netip.Addr) bool {
-	return n.hosts[route{addr, ProtocolTCP}] != nil || n.hosts[route{addr, ProtocolUDP}] != nil
+	return n.occupied(addr, ProtocolTCP|ProtocolUDP)
+}
+
+func (n *Network) occupied(addr netip.Addr, mask Protocol) bool {
+	return mask&ProtocolTCP != 0 && n.host(addr, ProtocolTCP) != nil ||
+		mask&ProtocolUDP != 0 && n.host(addr, ProtocolUDP) != nil
 }
 
 func (n *Network) remove(s *Session) {
@@ -144,6 +179,7 @@ type Session struct {
 	cancel      context.CancelFunc
 	host        netip.Addr
 	resource    Resource
+	lowLatency  bool
 	protocol    Protocol
 
 	workerMu sync.Mutex
@@ -164,7 +200,9 @@ func (n *Network) Start(parent context.Context, resource Resource, protocol Prot
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
-	if protocol != ProtocolTCP && protocol != ProtocolUDP || resource.Host == "" || !ValidTarget(resource.Target) {
+	lowLatency := protocol == ProtocolQUIC
+	protocol = protocol.transports()
+	if protocol == 0 || protocol&^(ProtocolTCP|ProtocolUDP) != 0 || resource.Host == "" || !ValidTarget(resource.Target) {
 		return nil, fmt.Errorf("invalid tunnel resource or protocol")
 	}
 	if n.tunnel == nil {
@@ -182,12 +220,14 @@ func (n *Network) Start(parent context.Context, resource Resource, protocol Prot
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(parent)
-	session := &Session{releaseAddr: release, network: n, tunnel: n.tunnel, ctx: ctx, cancel: cancel, resource: resource, host: addr, protocol: protocol, dialer: dialer}
+	session := &Session{
+		releaseAddr: release, network: n, tunnel: n.tunnel, ctx: ctx, cancel: cancel,
+		resource: resource, host: addr, protocol: protocol, lowLatency: lowLatency, dialer: dialer,
+	}
 	if n.hosts == nil {
 		n.hosts = make(map[route]*Session)
 	}
-	key := route{addr, protocol}
-	n.hosts[key] = session
+	n.hosts[route{addr, protocol}] = session
 	n.publishHostsLocked()
 	if err := n.tunnel.Start(session); err != nil {
 		cancel()

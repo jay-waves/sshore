@@ -80,17 +80,14 @@ func (n tunConfig) validate() error {
 	if !tun.ValidTarget(n.Target) {
 		return fmt.Errorf("invalid tunnel target %s", n.Target)
 	}
-	if n.Protocol != "tcp" && n.Protocol != "udp" {
-		return fmt.Errorf("tunnel protocol must be tcp or udp")
+	if tun.ParseProtocol(n.Protocol) == 0 {
+		return fmt.Errorf("tunnel protocol must be tcp, udp, dns or quic")
 	}
 	return validateTunnelHost(n.Host)
 }
 
 func (n tunConfig) transportProtocol() tun.Protocol {
-	if n.Protocol == "udp" {
-		return tun.ProtocolUDP
-	}
-	return tun.ProtocolTCP
+	return tun.ParseProtocol(n.Protocol)
 }
 
 func (tasks *daemonTasks) runTunTask(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
@@ -119,7 +116,7 @@ func openTunDevice(ctx context.Context, network *tun.Network, config tunConfig, 
 		return nil, nil, err
 	}
 	resource := tun.Resource{Host: config.Host, SSHUser: dst.User, SSHAddress: net.JoinHostPort(dst.Host, dst.Port), Target: config.Target}
-	device, err := network.Start(ctx, resource, config.transportProtocol(), tunDialer{mux: connection.mux})
+	device, err := network.Start(ctx, resource, config.transportProtocol(), tun.StreamDialer{Mux: connection.mux})
 	if err != nil {
 		closeConnection()
 		return nil, nil, err
@@ -230,7 +227,7 @@ func (tasks *daemonTasks) runReverseTun(ctx context.Context, config resourceConf
 				}
 				return fmt.Errorf("reverse tunnel route closed: %w", result.err)
 			}
-			go serveTunFlow(result.stream, n.Target, n.Protocol)
+			go tun.ServeFlow(result.stream, n.Target, n.transportProtocol())
 		}
 	}
 }
