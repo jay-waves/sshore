@@ -10,11 +10,10 @@ import (
 
 func checkWindowsImportEnv(t *testing.T, ctx context.Context, command func(...string) *exec.Cmd, key, value string) {
 	t.Helper()
-	out, err := runWindowsTerminal(t, ctx, command("sh", ":", "--no-profile"), func(send func(string), wait terminalWait) {
+	out, err := runWindowsTerminal(t, ctx, command("sh", ":"), func(send func(string), wait terminalWait) {
 		wait("Connected :")
-		send(`if /i "%` + key + `%"=="` + value + `" (set IMPORT_CHECK=OK) else (set IMPORT_CHECK=WRONG)` + "\r")
-		send("echo import-check=%IMPORT_CHECK%\r")
-		wait("import-check=OK")
+		send("check-env " + key + "=" + value + "\r")
+		wait("ENV_OK")
 		send("exit\r")
 		wait("ssho>", true)
 		send("exit\r")

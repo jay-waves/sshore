@@ -109,9 +109,9 @@ Start with these scenarios when reviewing a design change:
   changes, symlink handling, read-only mounts, and unmount.
 - CI uses the Docker fixture. Its `DAC_READ_SEARCH` capability lets the
   AppArmor-confined `fusermount3` traverse the SSH account's private home.
-  To test against the Alpine guest kernel locally on Linux amd64 with QEMU and
-  `/dev/kvm`, use `tests/integration/ssh_docker.sh --kvm`. Either mode accepts a
-  Go test pattern, for example `'^TestOpenSSH$/^mount'`.
+  Pass a Go test pattern to select scenarios, e.g. `tests/integration/ssh_docker.sh '^TestOpenSSH$/^mount'`.
+- `go run ./scripts test-build DIR` builds the native test payload and writes its test pattern.
+  Linux CI adds `--ci` to run unit tests in the same build step.
 - CI builds the Windows client and test executables and packages WinDivert and WinFsp.
   The Windows job checks virtual TCP and UDP forwarding and reinjects a UDP loopback
   packet in `tests/integration` without an SSH fixture.

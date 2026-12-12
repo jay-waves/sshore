@@ -54,6 +54,8 @@ func run(args []string) error {
 		switch args[0] {
 		case "dev":
 			return development(args[1:])
+		case "test-build":
+			return buildIntegration(args[1:])
 		case "test":
 			return integration(args[1:])
 		}

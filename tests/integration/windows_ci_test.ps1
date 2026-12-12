@@ -24,25 +24,8 @@ $env:SSHO_TEST_WINDIVERT = '1'
 & $testExe '-test.run=^TestWinDivert(BatchLoopback|VirtualAddress)$' '-test.timeout=20s' '-test.v'
 $env:SSHO_TEST_WINDIVERT = $null
 
-$testNames = @(
-    'CLI'
-    'ServiceProtocol'
-    'ShellStartupExpiresWithoutAttachment'
-    'WindowsConPTY'
-    'WindowsInventoryReadPreservesDatabasePermissions'
-    'WindowsBreakaway'
-    'WindowsInstallWaitsForExecutable'
-    'WindowsMount'
-    'WindowsMountFileOperations'
-    'MountDirectoryWatch'
-    'MountRealPathStat'
-    'MountRemovesFilesAndEmptyDirectories'
-    'ReadOnlyMountRejectsServerMutation'
-    'SSHHostCertificateTrust'
-    'SSHFileTrust'
-    'SSHPublicKeyAuthentication'
-) -join '|'
-& $testExe "-test.run=^Test($testNames)$" '-test.count=1' '-test.timeout=90s' '-test.v'
+$pattern = Get-Content -LiteralPath (Join-Path $testRoot 'pattern') -Raw
+& $testExe "-test.run=$pattern" '-test.count=1' '-test.timeout=90s' '-test.v'
 
 & (Join-Path $PSScriptRoot 'windows_sshd.ps1')
 & $testExe '-test.run=^TestWindowsOpenSSH$' '-test.count=1' '-test.timeout=120s' '-test.v'

@@ -49,15 +49,12 @@ func integration(args []string) error {
 		cmd.Env = append(cmd.Env, "SSHO_HOME="+filepath.Join(dir, "home"), "SSHO_ID=")
 		if args[0] == "shell" {
 			binary := filepath.Join(dir, buildBinaryName(runtime.GOOS))
-			if err := workspaceGo(workspace, "build", "-o", binary, "./cmd/sshore").Run(); err != nil {
+			if err := buildTestClients(workspace, dir); err != nil {
 				return err
 			}
 			cmd.Env = append(cmd.Env, "SSHO_TEST_CLIENT="+binary)
 			if runtime.GOOS == "windows" {
 				fast := filepath.Join(dir, "fast-daemon.exe")
-				if err := workspaceGo(workspace, "build", "-tags=testclock", "-o", fast, "./cmd/sshore").Run(); err != nil {
-					return err
-				}
 				cmd.Env = append(cmd.Env, "SSHO_TEST_WINDOWS_CLIENT="+binary, "SSHO_TEST_FAST_DAEMON="+fast)
 			}
 		}

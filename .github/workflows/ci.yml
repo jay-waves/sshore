@@ -81,7 +81,7 @@ jobs:
       - name: Build test executables and collect runtime files
         if: github.event_name != 'pull_request'
         shell: pwsh
-        run: ./tests/integration/windows_ci_build.ps1
+        run: go run ./scripts test-build "${{ runner.temp }}/ssho-windows-tests"
       - uses: actions/upload-artifact@v6
         if: github.event_name != 'pull_request'
         with:

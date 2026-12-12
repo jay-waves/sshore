@@ -37,9 +37,7 @@ chmod 0440 /etc/sudoers.d/sshore-fixture
 # Docker mounts the private cgroup subtree read-only. Change the mount flags
 # in this namespace without mounting the cgroup filesystem again.
 cg=/sys/fs/cgroup
-if [ "${1:-}" = --mount-cgroup ]; then
-    mount -o remount,bind,rw "$cg"
-fi
+mount -o remount,bind,rw "$cg"
 [ -f "$cg/cgroup.controllers" ] || { echo 'fixture requires cgroup v2' >&2; exit 1; }
 # Give the SSH test account its own subtree.
 ssh_uid=$(id -u sshore-fixture)

@@ -44,6 +44,14 @@ func runFixtureShell() {
 		switch command {
 		case "exit":
 			return
+		case "check-env":
+			key, want, _ := strings.Cut(arg, "=")
+			if got := os.Getenv(key); strings.EqualFold(got, want) {
+				fmt.Println("ENV_OK")
+			} else {
+				fmt.Printf("unexpected %s=%q\n", key, got)
+				return
+			}
 		case "ping":
 			fmt.Printf("pong %d\n", os.Getpid())
 		case "remember":
