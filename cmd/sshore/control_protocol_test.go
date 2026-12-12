@@ -2,10 +2,10 @@ package main
 
 import (
 	"bytes"
-	json "encoding/json/v2"
 	"slices"
-	"strings"
 	"testing"
+
+	"github.com/jay-waves/sshore/internal/ssh"
 )
 
 func TestSetupReadyNeedsNoMode(t *testing.T) {
@@ -29,7 +29,11 @@ func TestUnnamedSessionTargetUsesIDAsSelector(t *testing.T) {
 
 func TestInlineControlPayloads(t *testing.T) {
 	const frame = `{"type":"attached","cols":80,"host_info":{"Hostname":"node-07"},"ssh_server_ip":"10.0.0.12"}`
-	m, err := readMessage(strings.NewReader(frame + "\n"))
+	var input bytes.Buffer
+	if err := ssh.WriteControlFrame(&input, []byte(frame), maxControlMessage); err != nil {
+		t.Fatal(err)
+	}
+	m, err := readMessage(&input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,18 +45,19 @@ func TestInlineControlPayloads(t *testing.T) {
 		t.Fatal(err)
 	}
 	var fields map[string]any
-	if err := json.Unmarshal(out.Bytes(), &fields); err != nil {
+	if err := readControlJSON(&out, &fields); err != nil {
 		t.Fatal(err)
 	}
 	if len(fields) != 4 || fields["cols"] != float64(80) || fields["ssh_server_ip"] != "10.0.0.12" || fields["host_info"] == nil {
-		t.Fatalf("expected flat control fields, got %s", out.Bytes())
+		t.Fatalf("expected flat control fields, got %v", fields)
 	}
 	out.Reset()
 	if err := writeMessage(&out, message{Type: "bye"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := out.String(); got != "{\"type\":\"bye\"}\n" {
-		t.Fatalf("empty payloads changed the frame: %s", got)
+	var bye map[string]any
+	if err := readControlJSON(&out, &bye); err != nil || len(bye) != 1 || bye["type"] != "bye" {
+		t.Fatalf("unexpected bye payload: %v, %v", bye, err)
 	}
 }
 

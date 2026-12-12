@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"errors"
@@ -22,21 +21,11 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// The reader remains with the lease stream when a handshake switches to raw I/O.
 type clientStream struct {
-	bufferedConn
+	net.Conn
 	closeStream func()
 	stop        func() bool
 }
-
-type bufferedConn struct {
-	net.Conn
-	reader *bufio.Reader
-}
-
-func (s bufferedConn) Read(b []byte) (int, error)           { return s.reader.Read(b) }
-func (s bufferedConn) WriteTo(w io.Writer) (int64, error)   { return s.reader.WriteTo(w) }
-func (s bufferedConn) ReadSlice(delim byte) ([]byte, error) { return s.reader.ReadSlice(delim) }
 
 type decodedTerminal struct {
 	net.Conn
@@ -52,11 +41,7 @@ func ownClientTransport(ctx context.Context, stream net.Conn, cleanup func()) *c
 			cleanup()
 		}
 	})
-	buffered, ok := stream.(bufferedConn)
-	if !ok {
-		buffered = bufferedConn{stream, bufio.NewReader(stream)}
-	}
-	return &clientStream{bufferedConn: buffered, closeStream: closeStream, stop: context.AfterFunc(ctx, closeStream)}
+	return &clientStream{Conn: stream, closeStream: closeStream, stop: context.AfterFunc(ctx, closeStream)}
 }
 
 func (c *clientStream) Close() error {

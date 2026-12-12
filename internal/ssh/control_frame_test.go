@@ -1,32 +1,38 @@
 package ssh
 
 import (
-	"bufio"
+	"bytes"
 	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 func TestControlFrameLeavesBinaryPayloadUnread(t *testing.T) {
+	const body = "a\nb"
 	const payload = "\x00\n\xff"
-	for _, tc := range []struct {
-		name  string
-		frame string
-		wrap  func(io.Reader) io.Reader
-	}{
-		{"buffered", "ready", func(r io.Reader) io.Reader { return bufio.NewReader(r) }},
-		{"fragmented", strings.Repeat("x", 32), func(r io.Reader) io.Reader { return bufio.NewReaderSize(r, 16) }},
-		{"unbuffered", "ready", func(r io.Reader) io.Reader { return struct{ io.Reader }{r} }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			stream := tc.wrap(strings.NewReader(tc.frame + "\n" + payload))
-			frame, err := ReadControlFrame(stream, len(tc.frame))
-			if err != nil || string(frame) != tc.frame {
-				t.Fatalf("frame %q, error %v", frame, err)
-			}
-			if data, err := io.ReadAll(stream); err != nil || string(data) != payload {
-				t.Fatalf("payload %q, error %v", data, err)
-			}
-		})
+	var wire bytes.Buffer
+	if err := WriteControlFrame(&wire, []byte(body), len(body)); err != nil {
+		t.Fatal(err)
+	}
+	if wire.String() != "\x00\x00\x00\x03"+body {
+		t.Fatalf("unexpected frame %x", wire.Bytes())
+	}
+	wire.WriteString(payload)
+	frame, err := ReadControlFrame(iotest.OneByteReader(&wire), len(body))
+	if err != nil || string(frame) != body || wire.String() != payload {
+		t.Fatalf("frame %q, error %v, remaining %q", frame, err, wire.Bytes())
+	}
+}
+
+func TestControlFrameRejectsInvalidLengths(t *testing.T) {
+	for _, input := range []string{"\x00\x00", "\x00\x00\x00\x02", "\x00\x00\x00\x02a"} {
+		if _, err := ReadControlFrame(strings.NewReader(input), 2); err != io.ErrUnexpectedEOF {
+			t.Fatalf("truncated frame %x: %v", input, err)
+		}
+	}
+	stream := strings.NewReader("\xff\xff\xff\xffdata")
+	if _, err := ReadControlFrame(stream, 2); err == nil || stream.Len() != 4 {
+		t.Fatal("oversized frame must be rejected before reading the body")
 	}
 }

@@ -1645,10 +1645,10 @@ exit 23`
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := stream.Write(append(line, '\n')); err != nil {
+			if err := sshio.WriteControlFrame(stream, line, 1<<20); err != nil {
 				t.Fatal(err)
 			}
-			line, err = reader.ReadBytes('\n')
+			line, err = sshio.ReadControlFrame(reader, 1<<20)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -1,7 +1,6 @@
 package ssh
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -352,17 +351,6 @@ func (c *Client) DialTCP(ctx context.Context, address string) (net.Conn, error) 
 }
 
 func (p *Process) Read(b []byte) (int, error) { return p.stdout.Read(b) }
-
-// ReadSlice buffers stdout on the first control record and keeps any read-ahead
-// bytes available to Read when the service switches to a binary protocol.
-func (p *Process) ReadSlice(delim byte) ([]byte, error) {
-	reader, ok := p.stdout.(*bufio.Reader)
-	if !ok {
-		reader = bufio.NewReader(p.stdout)
-		p.stdout = reader
-	}
-	return reader.ReadSlice(delim)
-}
 
 func (p *Process) Write(b []byte) (int, error) { return p.stdin.Write(b) }
 

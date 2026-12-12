@@ -1,66 +1,40 @@
 package ssh
 
 import (
-	"bufio"
+	"encoding/binary"
 	"fmt"
 	"io"
 )
 
-// ReadControlFrame reads a newline-delimited frame. A buffered reader retains
-// any binary bytes after the frame, and the returned frame may alias its buffer.
+// ReadControlFrame consumes exactly one length-prefixed body, leaving any
+// following binary protocol on the same stream.
 func ReadControlFrame(r io.Reader, limit int) ([]byte, error) {
-	var body []byte
-	if buffered, ok := r.(interface{ ReadSlice(byte) ([]byte, error) }); ok {
-		for {
-			part, err := buffered.ReadSlice('\n')
-			if err == nil {
-				part = part[:len(part)-1]
-			}
-			if len(part) > limit-len(body) {
-				return nil, controlFrameLimit(limit)
-			}
-			switch err {
-			case nil:
-				if body == nil {
-					return part, nil
-				}
-				return append(body, part...), nil
-			case bufio.ErrBufferFull:
-				body = append(body, part...)
-			default:
-				if err == io.EOF && len(body)+len(part) != 0 {
-					err = io.ErrUnexpectedEOF
-				}
-				return nil, err
-			}
-		}
+	var header [4]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil {
+		return nil, err
 	}
-	// Raw streams can switch protocols after this frame. Read exactly to LF.
-	var b [1]byte
-	for {
-		if _, err := io.ReadFull(r, b[:]); err != nil {
-			if err == io.EOF && len(body) != 0 {
-				err = io.ErrUnexpectedEOF
-			}
-			return nil, err
-		}
-		if b[0] == '\n' {
-			return body, nil
-		}
-		if len(body) == limit {
-			return nil, controlFrameLimit(limit)
-		}
-		body = append(body, b[0])
+	size := int64(binary.BigEndian.Uint32(header[:]))
+	if size > int64(limit) {
+		return nil, controlFrameLimit(limit)
 	}
+	body := make([]byte, size)
+	if _, err := io.ReadFull(r, body); err != nil {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, err
+	}
+	return body, nil
 }
 
-// WriteControlFrame takes ownership of the encoded body for the duration of
-// the write, including one byte of spare capacity when available.
+// WriteControlFrame sends the length and body together in one write.
 func WriteControlFrame(w io.Writer, body []byte, limit int) error {
 	if len(body) > limit {
 		return controlFrameLimit(limit)
 	}
-	return WriteFull(w, append(body, '\n'))
+	frame := make([]byte, 4, 4+len(body))
+	binary.BigEndian.PutUint32(frame, uint32(len(body)))
+	return WriteFull(w, append(frame, body...))
 }
 
 func controlFrameLimit(limit int) error { return fmt.Errorf("control frame exceeds %d bytes", limit) }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"crypto/subtle"
 	"encoding/json/jsontext"
@@ -36,12 +35,11 @@ type daemonDataRequest struct {
 	Input          jsontext.Value
 }
 
-func openDaemonData(ctx context.Context, raw net.Conn, endpoint daemonEndpoint, kind daemonDataKind, input any) (net.Conn, error) {
+func openDaemonData(ctx context.Context, stream net.Conn, endpoint daemonEndpoint, kind daemonDataKind, input any) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
+	stop := context.AfterFunc(ctx, func() { _ = stream.Close() })
 	defer stop()
-	stream := bufferedConn{raw, bufio.NewReader(raw)}
 	body, err := json.Marshal(input)
 	if err == nil {
 		err = writeControlJSONLimit(stream, daemonDataRequest{endpoint.Token, version, kind, body}, daemonBodyLimit)
@@ -56,7 +54,7 @@ func openDaemonData(ctx context.Context, raw net.Conn, endpoint daemonEndpoint, 
 	if err == nil && stop() {
 		return stream, nil
 	}
-	_ = raw.Close()
+	_ = stream.Close()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -65,7 +63,6 @@ func openDaemonData(ctx context.Context, raw net.Conn, endpoint daemonEndpoint, 
 
 func serveDaemonData(c net.Conn, record daemonRecord, activity *daemonActivity) {
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-	c = bufferedConn{c, bufio.NewReader(c)}
 	var req daemonDataRequest
 	if readControlJSONLimit(c, &req, daemonBodyLimit) != nil {
 		return

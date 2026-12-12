@@ -1,7 +1,6 @@
 package sftp
 
 import (
-	"bufio"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"fmt"
@@ -25,16 +24,6 @@ type message struct {
 
 const maxMountMessage = 64*1024 + 4096
 
-type mountStream struct {
-	io.ReadWriteCloser
-	reader *bufio.Reader
-}
-
-func newMountStream(c io.ReadWriteCloser) *mountStream {
-	return &mountStream{ReadWriteCloser: c, reader: bufio.NewReader(c)}
-}
-
-func (c *mountStream) Read(b []byte) (int, error) { return c.reader.Read(b) }
 func writeMessage(w io.Writer, m message) error {
 	body, err := json.Marshal(m)
 	if err != nil {
@@ -51,12 +40,11 @@ func OpenData(stream io.ReadWriteCloser, readOnly bool, peer jsontext.Value, com
 			stream.Close()
 		}
 	}()
-	data := newMountStream(stream)
 	codec := mnt.FileCodec(compress)
-	if err := writeMessage(data, message{Type: "mount", Compression: codec, ReadOnly: readOnly, PeerMetadata: peer}); err != nil {
+	if err := writeMessage(stream, message{Type: "mount", Compression: codec, ReadOnly: readOnly, PeerMetadata: peer}); err != nil {
 		return nil, message{}, err
 	}
-	ready, err := readMessage(data)
+	ready, err := readMessage(stream)
 	if err != nil {
 		return nil, message{}, err
 	}
@@ -66,11 +54,11 @@ func OpenData(stream io.ReadWriteCloser, readOnly bool, peer jsontext.Value, com
 	if ready.Compression != codec {
 		return nil, message{}, fmt.Errorf("mount agent did not negotiate requested compression %q", codec)
 	}
-	return mnt.SFTPStream(data, compress), ready, nil
+	return mnt.SFTPStream(stream, compress), ready, nil
 }
 
-func readMessage(r *mountStream) (message, error) {
-	body, err := ssh.ReadControlFrame(r.reader, maxMountMessage)
+func readMessage(r io.Reader) (message, error) {
+	body, err := ssh.ReadControlFrame(r, maxMountMessage)
 	if err != nil {
 		return message{}, err
 	}

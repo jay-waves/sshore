@@ -22,8 +22,7 @@ func Serve(conn io.ReadWriteCloser, account, home string, observe func(jsontext.
 
 func serveMount(conn io.ReadWriteCloser, account, home string, observe func(jsontext.Value) func(), handler func(bool) sftp.ServerHandler, nativePaths bool) error {
 	defer conn.Close()
-	data := newMountStream(conn)
-	request, err := readMessage(data)
+	request, err := readMessage(conn)
 	if err != nil {
 		return err
 	}
@@ -33,7 +32,7 @@ func serveMount(conn io.ReadWriteCloser, account, home string, observe func(json
 		err = fmt.Errorf("invalid mount handshake")
 	}
 	if err != nil {
-		_ = writeMessage(data, message{Type: "error", Error: err.Error()})
+		_ = writeMessage(conn, message{Type: "error", Error: err.Error()})
 		return err
 	}
 	if observe != nil && len(request.PeerMetadata) > 0 {
@@ -41,7 +40,7 @@ func serveMount(conn io.ReadWriteCloser, account, home string, observe func(json
 			defer cleanup()
 		}
 	}
-	if err := writeMessage(data, message{Type: "mount_ready", Compression: request.Compression,
+	if err := writeMessage(conn, message{Type: "mount_ready", Compression: request.Compression,
 		Account: account, HomeDirectory: home, WindowsPaths: nativePaths && runtime.GOOS == "windows"}); err != nil {
 		return err
 	}
@@ -55,5 +54,5 @@ func serveMount(conn io.ReadWriteCloser, account, home string, observe func(json
 			server.DirectoryWatcher = directoryWatcher{watcher}
 		}
 	}
-	return server.Serve(mnt.SFTPStream(data, request.Compression != ""))
+	return server.Serve(mnt.SFTPStream(conn, request.Compression != ""))
 }

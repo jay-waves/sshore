@@ -181,13 +181,17 @@ func TestWindowsOpenSSH(t *testing.T) {
 		}
 		var diagnostic strings.Builder
 		probe := fixtureSSH(ctx, "ssho service")
-		probe.Stdin = strings.NewReader(string(request) + "\n")
+		var input bytes.Buffer
+		if err := sshio.WriteControlFrame(&input, request, 4096); err != nil {
+			t.Fatal(err)
+		}
+		probe.Stdin = &input
 		probe.Stderr = &diagnostic
 		out, runErr := probe.Output()
 		if len(out) == 0 || out[0] != 1 {
 			t.Fatalf("remote %s did not acknowledge startup: %v\n%s\n%s", operation, runErr, out, diagnostic.String())
 		}
-		frames := bufio.NewReader(bytes.NewReader(out[1:]))
+		frames := bytes.NewReader(out[1:])
 		greeting, err := sshio.ReadControlFrame(frames, 4096)
 		if err != nil {
 			t.Fatalf("read remote greeting: %v", err)

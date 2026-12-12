@@ -115,8 +115,9 @@ forwarded TCP/UDP payloads travel uncompressed. See [measurements](benchmark.md)
 [`internal/ssh`](../internal/ssh/) owns the authenticated `Client` and its SSH
 channels. A `Process` represents an exec channel and exposes input half-close,
 output and exit status.
-The daemon and mount protocols share bounded control framing before handing
-the same byte stream to their application protocol.
+SSH service, daemon data and mount control messages use a four-byte big-endian
+body length followed by that many JSON bytes. Readers check the length limit
+before allocation and leave subsequent binary data on the same stream.
 
 File channels hand their streams to [SFTP](sftp.md) for paths, handles and file access.
 The [mount worker](mount.md) serves the native filesystem and handles unmount.
