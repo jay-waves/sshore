@@ -11,6 +11,7 @@ doing. The aim is for working across hosts to feel as direct as working locally.
 | --- | --- | --- | --- |
 | Linux | Y | Y | Y |
 | Win11 | Y | Y | Y |
+| WSL for Win11 | Y | Y | Y |
 | macOS (exp) | Y | Y | |
 | FreeBSD (exp) | Y | | |
 
@@ -71,6 +72,10 @@ Host aliases come from `ssh_config` (`~/.ssh/config` by default)
 On Windows, a registered WSL distribution name opens that local distribution
 directly; it takes precedence over an SSH alias with the same name.
 
+## Plan 9
+
+### Mount a remote directory
+
 ## Mount a remote directory or open a network tunnel
 
 ```sh
@@ -79,6 +84,18 @@ ssho mount pi:/srv/app        # Mount only /srv/app
 ssho mount pi:~               # Mount only the remote account's home
 ssho mount local pi           # Export the client home to pi
 ssho mount local:/srv/app pi  # Export only the local /srv/app directory
+```
+
+Unix mirrors paths under `~/n/<hostname>`. Windows assigns a free drive letter.
+A Windows host's drives appear as `c/`, `d/`, and so on when mounting its root.
+On Windows, `ssho mount <WSL-distro>[:/path]` prints the WSL UNC directory
+directly instead of starting an SFTP mount.
+
+Use `ssho pslist` to see running tasks.
+
+### Open a network tunnel (Network Mirror)
+
+```sh
 ssho tunnel pi                # Import TCP services on pi's 127.0.0.1
 ssho tunnel pi:192.168.1.10   # Import a different IPv4 address via pi
 ssho tunnel pi:192.168.1.10:udp  # Add UDP on the same virtual IP
@@ -86,18 +103,13 @@ ssho tunnel local pi          # Access client TCP services from pi
 ssho tunnel local:192.168.1.10:udp pi  # Access UDP on the client's LAN from pi
 ```
 
-Unix mirrors paths under `~/n/<hostname>`. Windows assigns a free drive letter.
-A Windows host's drives appear as `c/`, `d/`, and so on when mounting its root.
-On Windows, `ssho mount <WSL-distro>[:/path]` prints the WSL UNC directory
-directly instead of starting an SFTP mount. Pass that UNC path to `ssho sh` to
-open a WSL shell in the directory.
-
 On Linux and Windows, connect to the printed virtual IP using the original service port.
-For a reverse tunnel, use that IP on the Linux SSH host. See [tunnels](docs/network.md).
+For a reverse tunnel, use that IP on the Linux SSH host. 
 
-Use `ssho pslist` to see running tasks.
+Virtual IP is automatically assigned within the 127.9.0.0 subnet.
 
-## List ports
+
+### List ports
 
 ```sh
 ssho lsof         # List local TCP listeners
