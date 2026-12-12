@@ -110,7 +110,7 @@ func attachmentRequest(o options, terminalToken string, cols, rows int) message 
 		argv = o.argv
 	}
 	request := message{
-		Type: "attach", SoftwareVersion: version, TreeKey: o.fromTree, Token: terminalToken,
+		Type: "attach", ProtocolVersion: protocolVersion, TreeKey: o.fromTree, Token: terminalToken,
 		SourceHost: localHostname(), MachineID: sourceMachine, Instance: o.instance, Action: action,
 		Pinned:    o.command == "sh" && o.pin,
 		Heartbeat: !o.local && !o.redirectedPTY,
@@ -139,7 +139,7 @@ func establishAttachment(control attachmentControl, request message, o *options,
 	}
 	if m.Type == "fatal" {
 		_ = streamMessage(control, message{Type: "bye"})
-		if m.SoftwareVersion == version {
+		if m.ProtocolVersion == protocolVersion {
 			switch m.Reason {
 			case "already_attached":
 				return message{}, 1, errShellAlreadyAttached
@@ -152,7 +152,7 @@ func establishAttachment(control attachmentControl, request message, o *options,
 	if m.Type != "ready" {
 		return message{}, 1, fmt.Errorf("unexpected attach handshake")
 	}
-	if err := checkPeerVersion(m.SoftwareVersion, "shell daemon"); err != nil {
+	if err := checkPeerProtocol(m.ProtocolVersion, "shell daemon"); err != nil {
 		return message{}, 1, err
 	}
 	if m.Instance == 0 || o.instance != 0 && o.instance != m.Instance {
@@ -601,7 +601,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	// A remote frame proves the attachment was seen. Sample it off the terminal I/O path.
 	var heartbeatTicks <-chan time.Time
 	if heartbeat {
-		pulse := time.NewTicker(daemonHeartbeatInterval)
+		pulse := time.NewTicker(heartbeatInterval)
 		defer pulse.Stop()
 		heartbeatTicks = pulse.C
 	}

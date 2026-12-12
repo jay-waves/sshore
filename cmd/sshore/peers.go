@@ -51,7 +51,7 @@ func validateRemoteTask(t peerRecord) error {
 	if !validOpaqueUID(t.AccountID) || len(t.Detail) > 4096 {
 		return fmt.Errorf("invalid peer task metadata")
 	}
-	if err := checkPeerVersion(t.Version, "resource manager"); err != nil {
+	if err := checkPeerProtocol(t.ProtocolVersion, "resource manager"); err != nil {
 		return err
 	}
 	switch t.Kind {

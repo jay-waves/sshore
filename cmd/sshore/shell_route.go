@@ -28,7 +28,7 @@ type shellRouteConfirmation struct {
 }
 
 func (s *shellTask) requestShellRoute(c net.Conn, request message) error {
-	if err := checkPeerVersion(request.SoftwareVersion, "launcher"); err != nil {
+	if err := checkPeerProtocol(request.ProtocolVersion, "launcher"); err != nil {
 		return writeMessage(c, message{Type: "fatal", Error: err.Error()})
 	}
 	parent := s.session.Snapshot().Active
@@ -133,7 +133,7 @@ func (s *shellTask) serveShellRoute(launcher net.Conn, parent *tmux.Attachment, 
 		return fmt.Errorf("shell attachment timed out")
 	}
 	if launcher != nil {
-		if err := writeMessage(launcher, message{Type: "handoff_accepted", SoftwareVersion: version}); err != nil {
+		if err := writeMessage(launcher, message{Type: "handoff_accepted", ProtocolVersion: protocolVersion}); err != nil {
 			return err
 		}
 		_ = launcher.Close()
@@ -190,7 +190,7 @@ func handoffShell(o options) (bool, error) {
 }
 
 func (s *shellTask) confirmShellRoute(c net.Conn, request message) {
-	if checkPeerVersion(request.SoftwareVersion, "client") != nil || request.Instance != s.id() {
+	if checkPeerProtocol(request.ProtocolVersion, "client") != nil || request.Instance != s.id() {
 		_ = writeMessage(c, message{Type: "error", Error: "parent shell instance changed"})
 		return
 	}

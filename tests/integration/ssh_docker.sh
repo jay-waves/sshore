@@ -24,11 +24,11 @@ payload=$fixture/payload
 mkdir -p "$payload/repo/tests/integration"
 chmod 755 "$fixture" "$payload"
 cp tests/integration/alpine_fixture.sh tests/integration/alpine_init.sh "$fixture/"
-printf '%s\n' "${1:-^Test(CLI|OpenSSH|ShellCgroup|TmuxSession|TmuxSlowAttach|MountWorkerShutdown|MountEndMarkers|MountDirectoryWatch|MountRealPathStat|MountRemovesFilesAndEmptyDirectories|ReadOnlyMountRejectsServerMutation|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication|LiveLinuxReverseEBPFRedirect)$}" > "$payload/pattern"
+printf '%s\n' "${1:-^Test(CLI|ServiceProtocol|ShellStartupExpiresWithoutAttachment|OpenSSH|ShellCgroup|TmuxSession|TmuxSlowAttach|MountWorkerShutdown|MountEndMarkers|MountDirectoryWatch|MountRealPathStat|MountRemovesFilesAndEmptyDirectories|ReadOnlyMountRejectsServerMutation|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication|LiveLinuxReverseEBPFRedirect)$}" > "$payload/pattern"
 
 go build -o "$fixture/build" ./scripts
 export GOOS=linux GOARCH=amd64 CGO_ENABLED=0
-"$fixture/build" go build -ldflags '-X main.version=0.0.0' -o "$payload/ssho" ./cmd/sshore
+"$fixture/build" go build -o "$payload/ssho" ./cmd/sshore
 if "$ci"; then
     "$fixture/build" go test ./...
     go -C sftp test ./...

@@ -5,11 +5,11 @@
 Install `ssho` on the client and every SSH host. Remote commands run the
 installed `ssho service` from the account's `PATH`; the client does not upload,
 cache, or upgrade remote binaries. The top-level remote service and shell
-handshakes reject incompatible releases before dispatching feature protocols.
+handshakes require the same control protocol version before dispatch.
 An interactive `shell` without `--name`, `--live-on`, `--no-login`, or
-`--no-profile` still opens a PTY when that service is missing or the release
+`--no-profile` still opens a PTY when that service is missing or the protocol
 does not match. The plain session has no task, so detach, mount, and tunnel
-stay unavailable. `attach` and reconnect keep the release check.
+stay unavailable. `attach` and reconnect keep the protocol check.
 
 A registered WSL distribution uses the same service. `WslLaunch` runs
 `ssho service wsl-agent` once per managed shell connection. The first smux
@@ -19,9 +19,9 @@ endpoint selected during setup. The pipes need no WSL network configuration. `mo
 
 | Command | Transport | Startup exchange |
 | --- | --- | --- |
-| `shell`, `attach` | The initiating client owns the SSH connection. Each attachment uses separate SSH TCP channels for control and terminal data. | An exec channel selects or creates the remote task. The daemon validates the version and data-channel token in the attach request. |
+| `shell`, `attach` | The initiating client owns the SSH connection. Each attachment uses separate SSH TCP channels for control and terminal data. | An exec channel selects or creates the remote task. The daemon validates the protocol version and data-channel token in the attach request. |
 | `shell HOST -- COMMAND` without a PTY | One SSH exec channel carries stdin, stdout and stderr. | The service runs the command through the account's shell and returns its exit status. |
-| `mount HOST` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The remote service checks release compatibility, then the mount handshake returns account identity and remote home. |
+| `mount HOST` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The remote service checks protocol compatibility, then the mount handshake returns account identity and remote home. |
 | `tunnel HOST[:IPv4][:PROTOCOL] [local]` | One SSH exec channel runs the remote tunnel agent. TCP is the default. See the profiles below. | The local tunnel worker captures selected protocols with WinDivert on Windows or selected flows with eBPF on Linux. |
 | `tunnel local[:IPv4][:PROTOCOL] HOST` | The client exposes selected services on Linux `HOST`; remote traffic returns over SSH streams. The host worker uses the capabilities granted to the installed `ssho`. | Remote processes use the printed virtual IP and original port to reach the selected client-side address. The client daemon owns the task and SSH carrier. |
 | `tunnel WSL_DISTRO` on Windows | No SSH connection. | Requires WSL 2 NAT mode and a usable IPv4 address; prints it directly. |

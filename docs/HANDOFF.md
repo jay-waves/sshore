@@ -8,10 +8,10 @@
 - ARPC methods own inventory, task/resource stop, mount lookup/preparation, hosted shell
   creation, and daemon shutdown. The CLI combines the remote daemon snapshot with
   local resources for that host.
-  Each request carries the daemon token and release; the server checks both before dispatch.
-- The top-level remote service and shell setup check release compatibility before feature
+  The server checks the daemon token and protocol version before dispatch.
+- The top-level remote service and shell setup check protocol compatibility before feature
   dispatch. The SFTP handshake carries mount options; it does not repeat
-  release negotiation.
+  protocol negotiation.
 - Each data connection starts with a bounded handshake that selects
   launch, lease, breakaway, shell task, or native shell, then gives the stream to that
   operation. Shell and SFTP bytes do not pass through ARPC.

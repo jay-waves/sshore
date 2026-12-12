@@ -13,7 +13,7 @@ import (
 )
 
 // Serve handles the mount protocol after the enclosing SSH service or shell
-// session has checked release compatibility.
+// session has checked protocol compatibility.
 func Serve(conn io.ReadWriteCloser, account, home string, observe func(jsontext.Value) func()) error {
 	return serveMount(conn, account, home, observe, func(readOnly bool) sftp.ServerHandler {
 		return &localfs.ServerHandler{ReadOnly: readOnly}

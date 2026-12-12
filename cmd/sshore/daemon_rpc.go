@@ -19,16 +19,17 @@ const daemonBodyLimit = 1 << 20
 const daemonRequestTimeout = 40 * time.Second
 
 type daemonRPCRequest[T any] struct {
-	Token, Version string
-	Body           T
+	Token           string
+	ProtocolVersion uint32
+	Body            T
 }
 
-func authorizeDaemonRPC(call *arpc.Context, token, peerVersion string, record daemonRecord) bool {
+func authorizeDaemonRPC(call *arpc.Context, token string, peerVersion uint32, record daemonRecord) bool {
 	if subtle.ConstantTimeCompare([]byte(token), []byte(record.Token)) != 1 {
 		_ = call.Error("unauthorized")
 		return false
 	}
-	if err := checkVersionCompatibility(record.Version, peerVersion, "daemon client"); err != nil {
+	if err := checkPeerProtocol(peerVersion, "daemon client"); err != nil {
 		_ = call.Error(err.Error())
 		return false
 	}
@@ -47,7 +48,7 @@ func registerDaemonRPCThen[Request, Reply any](server *arpc.Server, record daemo
 			_ = call.Error(err.Error())
 			return
 		}
-		if !authorizeDaemonRPC(call, request.Token, request.Version, record) {
+		if !authorizeDaemonRPC(call, request.Token, request.ProtocolVersion, record) {
 			return
 		}
 		reply, err := handle(call, request.Body)
@@ -149,6 +150,9 @@ func newDaemonRPCClient(dial arpc.DialerFunc) (*arpc.Client, error) {
 }
 
 func controlCall[Request, Reply any](ctx context.Context, client *arpc.Client, endpoint daemonEndpoint, method string, request Request, reply *Reply) error {
-	wrapped := daemonRPCRequest[Request]{Token: endpoint.Token, Version: version, Body: request}
+	if err := checkPeerProtocol(endpoint.ProtocolVersion, "daemon"); err != nil {
+		return err
+	}
+	wrapped := daemonRPCRequest[Request]{Token: endpoint.Token, ProtocolVersion: protocolVersion, Body: request}
 	return client.CallContext(ctx, method, wrapped, reply)
 }

@@ -25,14 +25,14 @@ func watchAttachmentHeartbeat(abort func(), emit func(clientEvent)) (func(client
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
-		timeout := time.NewTimer(daemonHeartbeatTimeout)
+		timeout := time.NewTimer(heartbeatTimeout)
 		defer timeout.Stop()
 		for {
 			select {
 			case <-stop:
 				return
 			case <-replies:
-				timeout.Reset(daemonHeartbeatTimeout)
+				timeout.Reset(heartbeatTimeout)
 			case <-timeout.C:
 				// A forwarded channel has no usable deadline and its Close
 				// cannot wake a read when the SSH peer is unreachable.

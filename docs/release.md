@@ -18,18 +18,21 @@ release. Historical `oX.Y.Z` prerelease tags remain unchanged.
 
 ## Client and host versions
 
-Install the same `ssho` program on the client and every SSH host. Remote commands
+Install protocol-compatible builds of `ssho` on the client and SSH hosts. Remote commands
 run `ssho service` from the SSH account's `PATH`; ssho does not download, cache,
 or replace remote executables. Install or upgrade the remote program separately
 with the host's package manager or `ssh`/`scp`.
 Old auto-uploaded copies under `~/.ssho/clients` are ignored. Stop any daemon
 still running from those copies before removing that directory manually.
 
-The daemon checks full release versions during startup. The `backwardCompatible`
-field in `cmd/sshore/main.go` declares whether a release accepts older peers. It
-defaults to `"false"`; set it to `"true"` only when the wire protocol remains
-compatible with older releases. A newer process that rejects an older peer tells
-the user to upgrade the remote `ssho` with `ssh`/`scp`.
+Clients, daemons and SSH services require identical nonzero
+[control protocol versions](../internal/ssh/control_frame.go). Increment the number only
+for incompatible wire changes. Missing versions are rejected. Before moving from a
+release-only handshake, stop old daemons using the old binary and upgrade both endpoints.
+
+`ssho --version` displays the release label or `dev`. To trace a build from a Git checkout,
+run `go version -m PATH_TO_SSHO` and read `vcs.revision` and `vcs.modified`.
+Release tags and package versions still follow the publishing rules above.
 
 Windows MSI and Linux packages own local installation, upgrades and cleanup.
 The `ssho install` self-updater and its scripts are removed. macOS currently has

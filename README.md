@@ -76,8 +76,6 @@ directly; it takes precedence over an SSH alias with the same name.
 
 ### Mount a remote directory
 
-## Mount a remote directory or open a network tunnel
-
 ```sh
 ssho mount pi                 # Mirror remote /
 ssho mount pi:/srv/app        # Mount only /srv/app

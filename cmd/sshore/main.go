@@ -12,9 +12,6 @@ import (
 // Overridden by release builds using -ldflags '-X main.version=...'.
 var version = "dev"
 
-// Set to "true" only when this release can communicate with older versions.
-var backwardCompatible = "false"
-
 func main() {
 	code := 1
 	err := sys.CheckHost()

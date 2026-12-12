@@ -244,7 +244,7 @@ func killRemoteAccount(ctx context.Context, route options, reset bool) error {
 		stop := context.AfterFunc(action, func() { _ = link.ssh.Close() })
 		defer stop()
 		process, err := startRemoteService(action, link.ssh, remoteServiceSSHCommand, remoteServiceRequest{
-			Release: version, Operation: "daemon-reset", Snapshot: &snapshot,
+			Operation: "daemon-reset", Snapshot: &snapshot,
 		}, os.Stderr)
 		if err != nil {
 			return err

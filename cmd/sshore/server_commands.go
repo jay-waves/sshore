@@ -31,24 +31,24 @@ var errRemoteServiceProtocol = errors.New("remote service protocol does not matc
 var errRemoteServiceUnavailable = errors.New("remote ssho service unavailable")
 
 type remoteServiceHello struct {
-	Release string   `json:"release"`
-	Host    hostInfo `json:"host"`
+	ProtocolVersion uint32   `json:"protocol_version"`
+	Host            hostInfo `json:"host"`
 }
 
 type remoteServiceRequest struct {
-	TunnelTarget netip.Addr `json:"tunnel_target,omitzero"`
-	onHost       func(hostInfo)
-	Argv         []string          `json:"argv,omitempty"`
-	Mount        *mntExportRequest `json:"mount,omitempty"`
-	Peer         *peerRecord       `json:"peer,omitempty"`
-	Snapshot     *daemonSnapshot   `json:"snapshot,omitempty"`
-	Release      string            `json:"release"`
-	Operation    string            `json:"operation"`
-	Protocol     string            `json:"protocol,omitempty"`
-	Mode         string            `json:"mode,omitempty"`
-	Name         string            `json:"name,omitempty"`
-	Directory    string            `json:"directory,omitempty"`
-	Instance     TaskID            `json:"instance,omitzero"`
+	TunnelTarget    netip.Addr `json:"tunnel_target,omitzero"`
+	onHost          func(hostInfo)
+	Argv            []string          `json:"argv,omitempty"`
+	Mount           *mntExportRequest `json:"mount,omitempty"`
+	Peer            *peerRecord       `json:"peer,omitempty"`
+	Snapshot        *daemonSnapshot   `json:"snapshot,omitempty"`
+	ProtocolVersion uint32            `json:"protocol_version"`
+	Operation       string            `json:"operation"`
+	Protocol        string            `json:"protocol,omitempty"`
+	Mode            string            `json:"mode,omitempty"`
+	Name            string            `json:"name,omitempty"`
+	Directory       string            `json:"directory,omitempty"`
+	Instance        TaskID            `json:"instance,omitzero"`
 }
 
 func startHostService(ctx context.Context, route options, req remoteServiceRequest) (*sshio.Process, error) {
@@ -76,7 +76,6 @@ func startDestinationService(ctx context.Context, host string, ssh []string, req
 }
 
 func remoteService(connection sshio.Options, req remoteServiceRequest) sshio.Options {
-	req.Release = version
 	connection.OpenCommand = func(ctx context.Context, client *sshio.Client, diagnostic io.Writer) (*sshio.Process, error) {
 		process, err := startRemoteService(ctx, client, remoteServiceSSHCommand, req, diagnostic)
 		if err != nil {
@@ -118,7 +117,7 @@ func startRemoteService(ctx context.Context, client *sshio.Client, command strin
 	return process, nil
 }
 
-// exchangeRemoteService reads the greeting, checks the release, and writes one request.
+// exchangeRemoteService reads the greeting, checks the protocol, and writes one request.
 func exchangeRemoteService(stream io.ReadWriter, req remoteServiceRequest) (hostInfo, error) {
 	var ready [1]byte
 	if _, err := io.ReadFull(stream, ready[:]); err != nil {
@@ -131,10 +130,11 @@ func exchangeRemoteService(stream io.ReadWriter, req remoteServiceRequest) (host
 	if err := readControlJSON(stream, &hello); err != nil {
 		return hostInfo{}, fmt.Errorf("%w: read remote service greeting: %w", errRemoteServiceUnavailable, err)
 	}
-	if err := checkVersionCompatibility(req.Release, hello.Release, "remote service"); err != nil {
+	if err := checkPeerProtocol(hello.ProtocolVersion, "remote service"); err != nil {
 		return hostInfo{}, fmt.Errorf("%w: %v", errRemoteServiceProtocol, err)
 	}
-	debugf("remote service ready: operation=%s release=%s host=%s", req.Operation, hello.Release, hello.Host.Hostname)
+	debugf("remote service ready: operation=%s protocol=%d host=%s", req.Operation, hello.ProtocolVersion, hello.Host.Hostname)
+	req.ProtocolVersion = protocolVersion
 	req.onHost = nil
 	if err := writeControlJSON(stream, req); err != nil {
 		return hostInfo{}, err
@@ -148,7 +148,7 @@ func remoteDaemonEndpoint(ctx context.Context, client *sshio.Client) (daemonReco
 	stop := context.AfterFunc(ctx, func() { client.Close() })
 	defer stop()
 	process, err := startRemoteService(ctx, client, remoteServiceSSHCommand, remoteServiceRequest{
-		Release: version, Operation: "daemon-endpoint",
+		Operation: "daemon-endpoint",
 	}, os.Stderr)
 	if err != nil {
 		return daemonRecord{}, err
@@ -165,8 +165,8 @@ func remoteDaemonEndpoint(ctx context.Context, client *sshio.Client) (daemonReco
 		if !validOpaqueUID(record.UID) || !validDaemonControlAddress(record.ControlAddress) || len(record.Token) != 64 {
 			return daemonRecord{}, errors.New("invalid remote daemon endpoint")
 		}
-		if record.Version != version {
-			return daemonRecord{}, fmt.Errorf("peer control requires release %s; remote daemon is %q", version, record.Version)
+		if err := checkPeerProtocol(record.ProtocolVersion, "remote daemon"); err != nil {
+			return daemonRecord{}, err
 		}
 	}
 	return record, nil

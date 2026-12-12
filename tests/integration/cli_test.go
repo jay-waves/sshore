@@ -11,9 +11,12 @@ import (
 	"testing"
 )
 
-// Exercise command parsing and handler validation without creating tasks.
-func TestCLI(t *testing.T) {
-	binary := os.Getenv("SSHO_TEST_OPENSSH")
+func integrationClient(t *testing.T) string {
+	t.Helper()
+	binary := os.Getenv("SSHO_TEST_CLIENT")
+	if binary == "" {
+		binary = os.Getenv("SSHO_TEST_OPENSSH")
+	}
 	if binary == "" {
 		binary = os.Getenv("SSHO_TEST_WINDOWS_CLIENT")
 	}
@@ -21,6 +24,12 @@ func TestCLI(t *testing.T) {
 		t.Skip("set SSHO_TEST_OPENSSH or SSHO_TEST_WINDOWS_CLIENT to a built executable")
 	}
 
+	return binary
+}
+
+// Exercise command parsing and handler validation without creating tasks.
+func TestCLI(t *testing.T) {
+	binary := integrationClient(t)
 	type scenario struct {
 		name   string
 		args   []string

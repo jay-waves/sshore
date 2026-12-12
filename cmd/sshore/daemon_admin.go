@@ -81,15 +81,16 @@ type daemonTaskInfo struct {
 	Name, Kind string
 }
 type daemonSnapshot struct {
-	Version, Instance string
-	Tasks             []daemonTaskInfo
+	ProtocolVersion uint32
+	Instance        string
+	Tasks           []daemonTaskInfo
 }
 
 func (s *daemonTasks) adminSnapshot(record daemonRecord) daemonSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return daemonSnapshot{
-		Version: record.Version, Instance: record.identity(), Tasks: s.taskInfosLocked(),
+		ProtocolVersion: record.ProtocolVersion, Instance: record.identity(), Tasks: s.taskInfosLocked(),
 	}
 }
 
@@ -181,7 +182,7 @@ func (s *daemonTasks) isShuttingDown() bool {
 }
 
 func (s *daemonTasks) shutdown(record daemonRecord, expected daemonSnapshot) error {
-	if record.Version != expected.Version || record.identity() != expected.Instance {
+	if record.ProtocolVersion != expected.ProtocolVersion || record.identity() != expected.Instance {
 		return errShutdownChanged
 	}
 	return s.stopTasks(&expected)

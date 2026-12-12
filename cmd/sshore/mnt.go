@@ -130,9 +130,6 @@ func mountVisitHistory(account, root string, delta sftp.VisitHistory) sftp.Visit
 }
 
 func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycle sftp.Lifecycle, destination *sshio.Destination) error {
-	if !validReleaseVersion(version) {
-		return fmt.Errorf("mount requires a full ssho release, got %q", version)
-	}
 	var hostname string
 	observeHost := func(info hostInfo) {
 		hostname = info.Hostname

@@ -43,7 +43,6 @@ func startWSLService(ctx context.Context, distro string, req remoteServiceReques
 	}
 	startup, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	req.Release = version
 	var hello hostInfo
 	var exchangeErr error
 	transport, err := wsl.StartTransport(startup, distro, command, multiplex, os.Stderr, func(stream io.ReadWriter) error {

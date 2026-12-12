@@ -135,7 +135,7 @@ func openTerminalEndpoint(ctx context.Context, o options) (stream net.Conn, toke
 	if err != nil {
 		return stream, "", err
 	}
-	if err = checkPeerVersion(reply.SoftwareVersion, "terminal endpoint"); err != nil {
+	if err = checkPeerProtocol(reply.ProtocolVersion, "terminal endpoint"); err != nil {
 		return stream, "", err
 	}
 	if reply.Type != "terminal_ready" || len(reply.Token) < 26 || len(reply.Token) > 128 {
@@ -369,7 +369,7 @@ func runClient(o options) (int, error) {
 			}
 		}
 		if ended.reconnect || retryDelay > 0 && (transportio.IsConnectionLoss(err) || errors.Is(err, errShellAlreadyAttached)) {
-			retryDelay = min(max(time.Second, 2*retryDelay), 16*time.Second)
+			retryDelay = min(max(reconnectDelay, 2*retryDelay), 16*reconnectDelay)
 			continue
 		}
 		if retryDelay > 0 && err != nil {
@@ -593,7 +593,7 @@ func directShellOptions(o options) options {
 }
 
 func exchangeRouteRequest(c io.ReadWriter, request message) (message, error) {
-	request.SoftwareVersion = version
+	request.ProtocolVersion = protocolVersion
 	if err := writeMessage(c, request); err != nil {
 		return message{}, err
 	}

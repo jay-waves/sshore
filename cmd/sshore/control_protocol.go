@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jay-waves/sshore/internal/ssh"
@@ -51,11 +50,7 @@ func sessionTargetNames(targets []sessionTarget) ([]string, error) {
 	return names, nil
 }
 
-const (
-	daemonHeartbeatInterval = HeartbeatInterval
-	daemonHeartbeatTimeout  = HeartbeatTimeout
-	maxControlMessage       = 64*1024 + 4096
-)
+const maxControlMessage = 64*1024 + 4096
 
 func writeMessage(w io.Writer, m message) error { return writeControlJSON(w, m) }
 
@@ -114,80 +109,29 @@ func writeAttachmentMessage(p *tmux.Attachment, m message) error {
 	})
 }
 
-// Check the running process, not just the executable currently on disk.
-func checkPeerVersion(peer, role string) error {
-	return checkVersionCompatibility(version, peer, role)
-}
+const protocolVersion = ssh.ControlProtocolVersion
 
-func checkVersionCompatibility(local, peer, role string) error {
-	if compatibleReleaseVersions(local, peer, backwardCompatible == "true") {
+func checkPeerProtocol(peer uint32, role string) error {
+	if peer == protocolVersion {
 		return nil
 	}
-	if peer == "" {
-		peer = "unknown"
-	}
-	hint := "install or upgrade ssho on the remote host with ssh/scp, then retry"
+	hint := "install compatible ssho builds on both ends"
 	if role == "local daemon" {
-		hint = "stop the local ssho daemon with `ssho kill --all`, then retry"
+		hint = "stop the old daemon with its own ssho binary before upgrading"
 	}
-	return fmt.Errorf("ssho versions are incompatible: this process=%s, %s=%q (this version does not support older versions); %s", local, role, peer, hint)
-}
-
-func compatibleReleaseVersions(local, peer string, backwardCompatible bool) bool {
-	localParts, localOK := releaseVersionParts(local)
-	peerParts, peerOK := releaseVersionParts(peer)
-	if !localOK || !peerOK {
-		return false
-	}
-	for i := range localParts {
-		if len(localParts[i]) < len(peerParts[i]) || len(localParts[i]) == len(peerParts[i]) && localParts[i] < peerParts[i] {
-			return true
-		}
-		if len(localParts[i]) > len(peerParts[i]) || len(localParts[i]) == len(peerParts[i]) && localParts[i] > peerParts[i] {
-			return backwardCompatible
-		}
-	}
-	return true
-}
-
-func validReleaseVersion(version string) bool {
-	_, ok := releaseVersionParts(version)
-	return ok
-}
-
-func releaseVersionParts(version string) ([3]string, bool) {
-	major, rest, ok := strings.Cut(version, ".")
-	if !ok {
-		return [3]string{}, false
-	}
-	minor, patch, ok := strings.Cut(rest, ".")
-	if !ok {
-		return [3]string{}, false
-	}
-	parts := [3]string{major, minor, patch}
-	for _, part := range parts {
-		if part == "" || len(part) > 1 && part[0] == '0' {
-			return [3]string{}, false
-		}
-		for _, c := range part {
-			if c < '0' || c > '9' {
-				return [3]string{}, false
-			}
-		}
-	}
-	return parts, true
+	return fmt.Errorf("incompatible ssho protocol (local %d, %s %d); %s", protocolVersion, role, peer, hint)
 }
 
 func peerError(m message, role string) error {
 	if m.Type == "fatal" || m.Type == "error" {
-		if m.SoftwareVersion != "" {
-			if err := checkPeerVersion(m.SoftwareVersion, role); err != nil {
+		if m.ProtocolVersion != 0 {
+			if err := checkPeerProtocol(m.ProtocolVersion, role); err != nil {
 				return err
 			}
 		}
 		return errors.New(m.Error)
 	}
-	return checkPeerVersion(m.SoftwareVersion, role)
+	return checkPeerProtocol(m.ProtocolVersion, role)
 }
 
 type attachmentControl interface {
@@ -196,13 +140,9 @@ type attachmentControl interface {
 	SetWriteDeadline(time.Time) error
 }
 
-const (
-	HeartbeatInterval = 20 * time.Second
-	HeartbeatTimeout  = 75 * time.Second
-)
-
 type DaemonEndpoint struct {
-	ControlAddress, DataAddress, Token, Version string
+	ControlAddress, DataAddress, Token string
+	ProtocolVersion                    uint32
 }
 
 type HostInfo struct {
@@ -211,12 +151,12 @@ type HostInfo struct {
 }
 
 type PeerTask struct {
-	AccountID string `json:"account_id"`
-	UID       TaskID `json:"uid"`
-	Version   string `json:"version"`
-	Kind      string `json:"kind"`
-	Name      string `json:"name,omitempty"`
-	Detail    string `json:"detail"`
+	AccountID       string `json:"account_id"`
+	UID             TaskID `json:"uid"`
+	ProtocolVersion uint32 `json:"protocol_version"`
+	Kind            string `json:"kind"`
+	Name            string `json:"name,omitempty"`
+	Detail          string `json:"detail"`
 }
 
 type SessionTarget struct {
@@ -286,7 +226,7 @@ type Message struct {
 	HandoffToken     string              `json:"handoff_token,omitempty"`
 	Directory        string              `json:"directory,omitempty"`
 	Targets          []SessionTarget     `json:"targets,omitempty"`
-	SoftwareVersion  string              `json:"software_version,omitempty"`
+	ProtocolVersion  uint32              `json:"protocol_version,omitzero"`
 	Action           string              `json:"action,omitempty"`
 	Type             string              `json:"type"`
 	Argv             []string            `json:"argv,omitempty"`

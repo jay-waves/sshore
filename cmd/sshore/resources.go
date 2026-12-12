@@ -236,5 +236,5 @@ func reportResourceStartup(record ResourceRecord) {
 }
 
 func (s *resourceService) peerTask(detail string) peerRecord {
-	return peerRecord{AccountID: s.accountID, UID: s.record.UID, Version: version, Kind: s.record.Kind, Name: s.record.Name, Detail: cleanText(detail)}
+	return peerRecord{AccountID: s.accountID, UID: s.record.UID, ProtocolVersion: protocolVersion, Kind: s.record.Kind, Name: s.record.Name, Detail: cleanText(detail)}
 }

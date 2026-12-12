@@ -113,7 +113,7 @@ func chooseDetachedHostedShell(stream io.ReadWriter) (sessionTarget, error) {
 	case 1:
 		return targets[0], nil
 	}
-	if err := writeMessage(stream, message{Type: "session_choice", SoftwareVersion: version, Targets: targets}); err != nil {
+	if err := writeMessage(stream, message{Type: "session_choice", ProtocolVersion: protocolVersion, Targets: targets}); err != nil {
 		return sessionTarget{}, err
 	}
 	reply, err := readMessage(stream)
@@ -146,7 +146,7 @@ func serveRemoteShell(stream io.ReadWriter, req remoteServiceRequest) (_ shellSe
 	// Fatal setup replies are framed; no human text ever enters IPC stdout.
 	defer func() {
 		if result != nil {
-			_ = writeMessage(stream, message{Type: "fatal", SoftwareVersion: version, Error: result.Error()})
+			_ = writeMessage(stream, message{Type: "fatal", ProtocolVersion: protocolVersion, Error: result.Error()})
 		}
 	}()
 	if mode == "attach" && name == "" {

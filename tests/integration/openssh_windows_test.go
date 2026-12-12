@@ -167,14 +167,14 @@ func TestWindowsOpenSSH(t *testing.T) {
 		})
 
 	})
-	raw := func(t *testing.T, ctx context.Context, operation, release, mode, name string) (reply struct {
+	raw := func(t *testing.T, ctx context.Context, operation string, protocol uint32, mode, name string) (reply struct {
 		Type            string `json:"type"`
 		Error           string `json:"error"`
-		SoftwareVersion string `json:"software_version"`
+		ProtocolVersion uint32 `json:"protocol_version"`
 	}) {
 		t.Helper()
 		request, err := json.Marshal(map[string]any{
-			"release": release, "operation": operation, "mode": mode, "name": name,
+			"protocol_version": protocol, "operation": operation, "mode": mode, "name": name,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -197,9 +197,9 @@ func TestWindowsOpenSSH(t *testing.T) {
 			t.Fatalf("read remote greeting: %v", err)
 		}
 		var hello struct {
-			Release string `json:"release"`
+			ProtocolVersion uint32 `json:"protocol_version"`
 		}
-		if err := json.Unmarshal(greeting, &hello); err != nil || hello.Release != "0.0.0" {
+		if err := json.Unmarshal(greeting, &hello); err != nil || hello.ProtocolVersion != sshio.ControlProtocolVersion {
 			t.Fatalf("unexpected remote greeting: %q (%v)", greeting, err)
 		}
 		body, err := sshio.ReadControlFrame(frames, 4096)
@@ -256,7 +256,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 			wait("CI_RESUMED=retained")
 			send("exit\r")
 		})
-		if reply := raw(t, ctx, "shell", "0.0.0", "attach", "ci-shell"); !strings.Contains(reply.Error, "does not exist") {
+		if reply := raw(t, ctx, "shell", sshio.ControlProtocolVersion, "attach", "ci-shell"); !strings.Contains(reply.Error, "does not exist") {
 			t.Fatalf("exited shell remained attachable: %q", reply.Error)
 		}
 	}) {
@@ -331,12 +331,12 @@ func TestWindowsOpenSSH(t *testing.T) {
 			t.Fatalf("SSH control unavailable after rejecting the tunnel: %v: %s", err, out)
 		}
 	})
-	t.Run("service rejects invalid release metadata", func(t *testing.T) {
+	t.Run("service rejects an incompatible protocol before dispatch", func(t *testing.T) {
 		ctx, _, _ := client(t)
 		for _, operation := range []string{"shell", "mnt-agent", "tun-agent"} {
-			reply := raw(t, ctx, operation, "not-a-release", "new", "wrong-release")
-			if reply.SoftwareVersion != "0.0.0" || !strings.Contains(reply.Error, "not-a-release") {
-				t.Fatalf("wrong release diagnostic: %+v", reply)
+			reply := raw(t, ctx, operation, sshio.ControlProtocolVersion+1, "new", "wrong-protocol")
+			if reply.ProtocolVersion != sshio.ControlProtocolVersion || !strings.Contains(reply.Error, "incompatible") {
+				t.Fatalf("wrong protocol diagnostic: %+v", reply)
 			}
 		}
 	})
@@ -349,7 +349,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 			wait("Detached from " + target)
 		})
 		windowsRun(t, command(append([]string{"kill", "ci-kill"}, sshOptions...)...))
-		if reply := raw(t, ctx, "shell", "0.0.0", "attach", "ci-kill"); !strings.Contains(reply.Error, "does not exist") {
+		if reply := raw(t, ctx, "shell", sshio.ControlProtocolVersion, "attach", "ci-kill"); !strings.Contains(reply.Error, "does not exist") {
 			t.Fatalf("expected killed task to be absent, got %q", reply.Error)
 		}
 	})
@@ -375,7 +375,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 		reset.Stdin = strings.NewReader("y\n")
 		if out := windowsRun(t, reset); strings.Contains(string(out), name) ||
 			!regexp.MustCompile(`[1-9][0-9]* active ssho tasks and clear state and caches for `).Match(out) ||
-			!strings.Contains(string(out), host) || !strings.Contains(string(out), "0.0.0") {
+			!strings.Contains(string(out), host) || !strings.Contains(string(out), "ssho dev") {
 			t.Fatalf("reset did not display the host and release:\n%s", out)
 		}
 		rawCommand(`powershell.exe -NoProfile -Command "if (Test-Path (` + endpoint + `)) { exit 1 }"`)

@@ -213,14 +213,10 @@ func readSSHSecret(parent context.Context, prompt string) ([]byte, error) {
 
 // Bound loopback connection setup and idle retention. Prompt input stays
 // cancellable without imposing a fixed deadline on the user's decision.
-type sshAuthEndpoint struct {
-	Address string
-	Token   string
-}
+type sshAuthEndpoint daemonEndpoint
 
 func callSSHAuth[Reply any](ctx context.Context, auth *sshAuthEndpoint, method, prompt string, reply *Reply) error {
-	endpoint := daemonEndpoint{ControlAddress: auth.Address, Token: auth.Token}
-	return callDaemon(ctx, endpoint, method, prompt, reply)
+	return callDaemon(ctx, daemonEndpoint(*auth), method, prompt, reply)
 }
 
 func (auth *sshAuthEndpoint) report(ctx context.Context, route, detail string) bool {
@@ -264,7 +260,7 @@ func startSSHAuthBroker() (*sshAuthEndpoint, func(), error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	token := resourceToken()
-	record := daemonRecord{daemonEndpoint: daemonEndpoint{Token: token, Version: version}}
+	record := daemonRecord{daemonEndpoint: daemonEndpoint{ControlAddress: listener.Addr().String(), Token: token, ProtocolVersion: protocolVersion}}
 	prompts := make(chan struct{}, 1)
 	broker := arpc.NewServer()
 	broker.MaxLoad = 64
@@ -307,7 +303,7 @@ func startSSHAuthBroker() (*sshAuthEndpoint, func(), error) {
 				_ = call.Error("invalid SSH broker request")
 				return
 			}
-			if !authorizeDaemonRPC(call, request.Token, request.Version, record) {
+			if !authorizeDaemonRPC(call, request.Token, request.ProtocolVersion, record) {
 				return
 			}
 			switch method {
@@ -353,7 +349,7 @@ func startSSHAuthBroker() (*sshAuthEndpoint, func(), error) {
 		_ = broker.Serve(listener)
 		cancel()
 	}()
-	return &sshAuthEndpoint{Address: listener.Addr().String(), Token: token}, sync.OnceFunc(func() {
+	return (*sshAuthEndpoint)(&record.daemonEndpoint), sync.OnceFunc(func() {
 		cancel()
 		_ = listener.Close()
 		<-done

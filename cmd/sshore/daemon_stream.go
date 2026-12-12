@@ -30,9 +30,10 @@ const (
 )
 
 type daemonDataRequest struct {
-	Token, Version string
-	Kind           daemonDataKind
-	Input          jsontext.Value
+	Token           string
+	ProtocolVersion uint32
+	Kind            daemonDataKind
+	Input           jsontext.Value
 }
 
 func openDaemonData(ctx context.Context, stream net.Conn, endpoint daemonEndpoint, kind daemonDataKind, input any) (net.Conn, error) {
@@ -42,7 +43,7 @@ func openDaemonData(ctx context.Context, stream net.Conn, endpoint daemonEndpoin
 	defer stop()
 	body, err := json.Marshal(input)
 	if err == nil {
-		err = writeControlJSONLimit(stream, daemonDataRequest{endpoint.Token, version, kind, body}, daemonBodyLimit)
+		err = writeControlJSONLimit(stream, daemonDataRequest{endpoint.Token, protocolVersion, kind, body}, daemonBodyLimit)
 	}
 	if err == nil {
 		var problem string
@@ -71,7 +72,7 @@ func serveDaemonData(c net.Conn, record daemonRecord, activity *daemonActivity) 
 		_ = writeControlJSON(c, "unauthorized")
 		return
 	}
-	if err := checkVersionCompatibility(record.Version, req.Version, "daemon client"); err != nil {
+	if err := checkPeerProtocol(req.ProtocolVersion, "daemon client"); err != nil {
 		_ = writeControlJSON(c, err.Error())
 		return
 	}
@@ -112,7 +113,7 @@ func daemonDataHandler(req daemonDataRequest, activity *daemonActivity) (func(ne
 		if err := json.Unmarshal(req.Input, &input); err != nil {
 			return nil, err
 		}
-		return func(c net.Conn) { activity.serve(c, input) }, nil
+		return func(c net.Conn) { activity.serve(c, input, false) }, nil
 	case dataBreakaway:
 		var input breakawayRequest
 		if err := json.Unmarshal(req.Input, &input); err != nil {

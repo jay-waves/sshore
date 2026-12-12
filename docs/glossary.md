@@ -32,8 +32,8 @@
   loopback TCP endpoint. It owns the terminals, activity leases and mount workers. On startup it
   replaces the live task list in bbolt and keeps the account's connection history.
 - **Activity lease** A daemon-owned registration retained by a live authenticated connection or an
-  in-process owner. The shared daemon heartbeat detects lost clients. Releasing a lease ends that
-  participation; persistent shell lifetime remains independent.
+  in-process owner. Local shell and console leases follow connection closure.
+  Hosted shell owners and peer registrations also send heartbeats to detect lost connections.
 - **Attachment** A client's live interactive connection to a shell. Each shell tree grants its
   keyboard to one foreground shell. Its suspended parents are shown as `waiting`. Explicit detach
   retains the shell before releasing the attachment. Loss of the terminal connection follows the

@@ -181,7 +181,7 @@ func ensureLocalDaemonContext(ctx context.Context, executable ...string) (daemon
 	if err != nil {
 		return empty, err
 	}
-	return record, checkPeerVersion(record.Version, "local daemon")
+	return record, checkPeerProtocol(record.ProtocolVersion, "local daemon")
 }
 
 func newDaemonRecord() (daemonRecord, error) {
@@ -189,7 +189,7 @@ func newDaemonRecord() (daemonRecord, error) {
 	if err != nil {
 		return daemonRecord{}, err
 	}
-	return daemonRecord{UID: newOpaqueUID(), daemonEndpoint: daemonEndpoint{Version: version, Token: resourceToken()}, Directory: root}, nil
+	return daemonRecord{UID: newOpaqueUID(), daemonEndpoint: daemonEndpoint{ProtocolVersion: protocolVersion, Token: resourceToken()}, Directory: root}, nil
 }
 
 func runDaemon() (result error) {
@@ -219,7 +219,7 @@ func runDaemon() (result error) {
 			return err
 		}
 	}
-	if !validOpaqueUID(record.UID) || record.Version != version || len(record.Token) != 64 || !filepath.IsAbs(record.Directory) {
+	if !validOpaqueUID(record.UID) || record.ProtocolVersion != protocolVersion || len(record.Token) != 64 || !filepath.IsAbs(record.Directory) {
 		return fmt.Errorf("invalid daemon startup")
 	}
 	group, cgroupErr := sys.DaemonTaskCgroup()
@@ -513,7 +513,7 @@ func launchLocalDaemonContext(ctx context.Context, executable ...string) (daemon
 	if err != nil {
 		return empty, err
 	}
-	if r != reply.Record || r.Token != request.Token || r.Version != version {
+	if r != reply.Record || r.Token != request.Token || r.ProtocolVersion != protocolVersion {
 		return empty, fmt.Errorf("local daemon changed during startup")
 	}
 	if cause := context.Cause(startup); cause != nil {

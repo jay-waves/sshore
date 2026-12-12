@@ -53,6 +53,24 @@ Update the SFTP requirement in `go.mod` to record the upstream revision. Run `go
 for the library and use the OpenSSH fixture below to check mounts and negotiated extensions
 before pushing the subtree update.
 
+## Local development
+
+`go run ./scripts dev` builds the client in `dist/dev/` with the shared patches.
+Pass a command such as `go run ./scripts dev sh` to run it with `SSHO_HOME` set to
+`dist/dev/home`. Direct execution uses the caller's environment. Development and release
+builds perform the same protocol checks. See [build identity](release.md#client-and-host-versions).
+
+| Local command | Coverage |
+| --- | --- |
+| `go run ./scripts test shell` | Service handshake, startup expiry and Windows ConPTY |
+| `go run ./scripts test tunnel` | Datagram setup and DNS fallback over loopback |
+| `go run ./scripts test mount` | SFTP and mount behavior without a filesystem driver |
+
+The Windows fixture runs a Go helper in ConPTY. The sleep regression pairs the normal
+frontend with a separate `testclock` daemon. Its one-second heartbeat timeout lets a
+silent peer expire before the frontend could send a pulse. Local shell state must survive.
+Use `testing/synctest` for in-process timers. Keep real OS and network deadlines independent.
+
 ## Validation
 
 The permanent unit suite covers terminal byte handling, SSH option parsing
@@ -77,7 +95,7 @@ Start with these scenarios when reviewing a design change:
 | Help, argument rejection, and recovery leave task state untouched | [CLI](../tests/integration/cli_test.go) |
 | Detach preserves shell state, attach resumes it, and shutdown ends it | [ConPTY](../tests/integration/client_windows_test.go) |
 | A local command can explicitly break away from its managed task | [Breakaway](../tests/integration/run_lifecycle_windows_test.go) |
-| SSH trust, version compatibility, consent, and resource lifecycle | [Linux OpenSSH](../tests/integration/openssh_linux_test.go), [Windows OpenSSH](../tests/integration/openssh_windows_test.go) |
+| SSH trust, protocol compatibility, consent, and resource lifecycle | [Linux OpenSSH](../tests/integration/openssh_linux_test.go), [Windows OpenSSH](../tests/integration/openssh_windows_test.go) |
 
 - `tests/integration/ssh_docker.sh` runs the Linux client in a disposable
   Alpine container with `/dev/fuse`; the fixture installs the same binary for

@@ -4,8 +4,8 @@
   The publisher handles release failures.
 - Support amd64 Linux and Windows 11 / Server 2025 or newer as core clients and hosts.
 - Manage only the authenticated account's daemon and registered tasks. Verify process identity
-  before signaling. Never kill by name or adopt unregistered processes. Normal connections
-  require an exact full release match. Follow the [release](docs/release.md) safeguards.
+  before signaling. Never kill by name or adopt unregistered processes. Managed connections
+  require matching control protocol versions. Follow the [release](docs/release.md) safeguards.
 - Keep published tags immutable and verify published assets before pruning old releases.
 - Edit and commit locally. Use Git and the configured remote to fetch, sync, and push those
   commits. Never use a connector or API to edit tracked files, create commits, or advance branches.
@@ -24,7 +24,7 @@
   parsed values to services. Keep argument syntax separate from runtime destination and
   capability checks. Workers and SSH service entry points are internal protocols.
 - The SSH stdio entry in [server_stdio.go](cmd/sshore/server_stdio.go) owns the greeting,
-  request decoding, and release check. Dispatch once on the service operation and hand the
+  request decoding, and protocol check. Dispatch once on the service operation and hand the
   stream to that handler. Keep daemon and hosted shell dispatch at their own wire boundaries.
 - The client initiates mount and tunnel operations over SSH. The client daemon owns reverse
   operations (`mount local[:PATH] HOST` and `tunnel local[:IPv4][:PROTOCOL] HOST`). The host serves the requested resource.
@@ -55,6 +55,10 @@
 - Run Go build, test, and vet through `go run ./scripts go ...` for the pinned SSH and WinFsp
   patches. Run unit tests with `go run ./scripts go test ./...`. See [build and validation](docs/build.md)
   and [CI workflows](.github/workflows/).
+- Use `go run ./scripts dev COMMAND` for isolated local runs and `go run ./scripts test`
+  with `shell`, `tunnel`, or `mount` for focused scenarios. Keep `testclock` out of releases.
+- Bump [ControlProtocolVersion](internal/ssh/control_frame.go) only for incompatible wire changes.
+  Release labels and Git revisions identify builds.
 
 ## Documentation
 

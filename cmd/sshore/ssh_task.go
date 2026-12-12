@@ -154,7 +154,7 @@ func claimShellOwner(ctx context.Context, open func() (net.Conn, error), instanc
 	}
 	handshake := time.AfterFunc(5*time.Second, func() { c.Close() })
 	defer handshake.Stop()
-	if err := writeMessage(c, message{Type: "shell_owner", Instance: taskNumber(instance), SoftwareVersion: version}); err != nil {
+	if err := writeMessage(c, message{Type: "shell_owner", Instance: taskNumber(instance), ProtocolVersion: protocolVersion}); err != nil {
 		c.Close()
 		return nil, nil, err
 	}
@@ -172,7 +172,7 @@ func remoteShellSetup(ready message) (*shellSetup, error) {
 	if setup.Target.Instance == 0 || validOptionalSession(setup.Target.Name) != nil {
 		return nil, fmt.Errorf("invalid remote shell target")
 	}
-	return setup, checkPeerVersion(setup.Daemon.Version, "daemon")
+	return setup, checkPeerProtocol(setup.Daemon.ProtocolVersion, "daemon")
 }
 
 func remoteSetupExit(pipes *transportio.Process) error {

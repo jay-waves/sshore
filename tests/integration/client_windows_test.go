@@ -5,8 +5,10 @@ package tests_test
 import (
 	"bufio"
 	"context"
+	json "encoding/json/v2"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/pty"
+	"github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	bolt "go.etcd.io/bbolt"
 )
@@ -23,18 +26,28 @@ import (
 // daemon outside that job so its lifetime can span two frontend processes.
 func windowsClient(t *testing.T) (context.Context, func(...string) *exec.Cmd) {
 	t.Helper()
+	return windowsClientWithDaemon(t, os.Getenv("SSHO_TEST_WINDOWS_CLIENT"))
+}
+
+func windowsClientWithDaemon(t *testing.T, daemonBinary string) (context.Context, func(...string) *exec.Cmd) {
+	t.Helper()
 	binary := os.Getenv("SSHO_TEST_WINDOWS_CLIENT")
 	if binary == "" {
 		t.Skip("set SSHO_TEST_WINDOWS_CLIENT to the built Windows executable on an isolated runner")
 	}
 	t.Setenv("SSHO_HOME", filepath.Join(t.TempDir(), "ssho"))
-	t.Setenv("SHELL", filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe"))
+	helper, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", helper)
+	t.Setenv("SSHO_TEST_GO_SHELL", "1")
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	t.Cleanup(cancel)
 	command := func(args ...string) *exec.Cmd { return exec.CommandContext(ctx, binary, args...) }
 	daemonCtx, stopDaemon := context.WithTimeout(context.Background(), 75*time.Second)
 	t.Cleanup(stopDaemon)
-	daemon := exec.CommandContext(daemonCtx, binary, "daemon")
+	daemon := exec.CommandContext(daemonCtx, daemonBinary, "daemon")
 	stderr, err := daemon.StderrPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -96,14 +109,84 @@ func windowsRun(t *testing.T, cmd *exec.Cmd) []byte {
 	return out
 }
 
+func waitForSilentPeerExpiry(t *testing.T) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(os.Getenv("SSHO_HOME"), "daemon", "daemon.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var daemon struct{ DataAddress, Token string }
+	if err := json.Unmarshal(data, &daemon); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.DialTimeout("tcp4", daemon.DataAddress, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	peer := map[string]any{"account_id": strings.Repeat("a", 32), "uid": 42, "kind": "mount", "protocol_version": ssh.ControlProtocolVersion}
+	request, err := json.Marshal(map[string]any{
+		"Token": daemon.Token, "ProtocolVersion": ssh.ControlProtocolVersion, "Kind": "lease", "Input": map[string]any{"peer": peer},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ssh.WriteControlFrame(conn, request, 4096); err != nil {
+		t.Fatal(err)
+	}
+	if ack, err := ssh.ReadControlFrame(conn, 4096); err != nil || string(ack) != `""` {
+		t.Fatalf("peer registration: %s (%v)", ack, err)
+	}
+	frame, err := ssh.ReadControlFrame(conn, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ready struct {
+		Type      string `json:"type"`
+		Heartbeat bool   `json:"heartbeat"`
+	}
+	if err := json.Unmarshal(frame, &ready); err != nil || ready.Type != "activity_ready" || !ready.Heartbeat {
+		t.Fatalf("heartbeat negotiation: %s (%v)", frame, err)
+	}
+	if _, err := ssh.ReadControlFrame(conn, 4096); err != io.EOF {
+		t.Fatalf("silent peer did not expire: %v", err)
+	}
+}
+
 func TestWindowsConPTY(t *testing.T) {
+	t.Run("local shell survives a heartbeat gap", func(t *testing.T) {
+		fast := os.Getenv("SSHO_TEST_FAST_DAEMON")
+		if fast == "" {
+			t.Skip("run go run ./scripts test shell with the testclock daemon")
+		}
+		ctx, command := windowsClientWithDaemon(t, fast)
+		dir := t.TempDir()
+		out, err := runWindowsTerminal(t, ctx, command("sh"), func(send func(string), wait terminalWait) {
+			wait("Connected ")
+			send("remember " + dir + "\r")
+			wait("WIN_READY=retained")
+			// Wait for the same daemon to expire a silent peer. The local
+			// frontend cannot have sent a regular 20s pulse in this interval.
+			waitForSilentPeerExpiry(t)
+			send("recall\r")
+			wait("WIN_RESUMED=retained:" + dir)
+			send("exit\r")
+			wait("ssho>")
+			send("exit\r")
+		})
+		if err != nil {
+			t.Fatalf("resume: %v\n%s", err, out)
+		}
+	})
+
 	t.Run("client exit follows retention policy", func(t *testing.T) {
 		_, command := windowsClient(t)
 		for _, scenario := range []struct {
 			name string
 			live bool
 		}{{"client-exit", false}, {"client-live", true}} {
-			args := []string{"shell", "--name", scenario.name, "--no-profile"}
+			args := []string{"shell", "--name", scenario.name}
 			if scenario.live {
 				args = append(args, "--live-on")
 			}
@@ -142,17 +225,14 @@ func TestWindowsConPTY(t *testing.T) {
 	})
 	t.Run("colon opens the command console from an unnamed shell", func(t *testing.T) {
 		ctx, command := windowsClient(t)
-		out, err := runWindowsTerminal(t, ctx, command("shell", "--no-profile"), func(send func(string), wait terminalWait) {
+		out, err := runWindowsTerminal(t, ctx, command("shell"), func(send func(string), wait terminalWait) {
 			wait("Connected ")
 			send("\x02:")
 			wait("ssho>")
 			send("exit\r")
 			wait("\x1b[?1049l")
-			send("prompt SSHO_READY$G\r")
-			wait("SSHO_READY>")
-			send("echo CONSOLE_RETURNED\r")
-			wait("CONSOLE_RETURNED")
-			wait("SSHO_READY>")
+			send("ping\r")
+			wait("pong ")
 			send("exit\r")
 			wait("No shell attached.")
 			wait("ssho>")
@@ -169,7 +249,7 @@ func TestWindowsConPTY(t *testing.T) {
 	t.Run("switch to a detached root and return to the parent", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		start := func(name string) *exec.Cmd {
-			return command("shell", "--name", name, "--live-on", "--no-profile")
+			return command("shell", "--name", name, "--live-on")
 		}
 		if out, err := runWindowsTerminal(t, ctx, start("panel-target"), func(send func(string), wait terminalWait) {
 			wait("Connected :panel-target", true)
@@ -221,7 +301,7 @@ func TestWindowsConPTY(t *testing.T) {
 	t.Run("confirmed shutdown", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		const endpoint = ":shutdown"
-		out, err := runWindowsTerminal(t, ctx, command("shell", "--name", "shutdown", "--no-profile"), func(_ func(string), wait terminalWait) {
+		out, err := runWindowsTerminal(t, ctx, command("shell", "--name", "shutdown"), func(_ func(string), wait terminalWait) {
 			wait("Connected " + endpoint)
 			stop := command("kill", "--all")
 			stop.Stdin = strings.NewReader("y\n")
@@ -251,11 +331,9 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 	}
 	directory := t.TempDir()
 	const endpoint = ":conpty"
-	run(command("shell", "--name", "conpty", "--live-on", "--no-profile"), func(send func(string), wait terminalWait) {
+	run(command("shell", "--name", "conpty", "--live-on"), func(send func(string), wait terminalWait) {
 		wait("Connected " + endpoint)
-		send("set \"SSHO_RESUME=retained\"\r")
-		send("cd /d \"" + directory + "\"\r")
-		send("echo WIN_READY=%SSHO_RESUME%\r")
+		send("remember " + directory + "\r")
 		wait("WIN_READY=retained")
 		send("\x02d")
 		wait("Detached from " + endpoint)
@@ -277,7 +355,7 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 	}
 	run(command("a", code), func(send func(string), wait terminalWait) {
 		wait("WIN_READY=retained")
-		send("echo WIN_RESUMED=%SSHO_RESUME%:%CD%\r")
+		send("recall\r")
 		wait("WIN_RESUMED=retained:" + directory)
 		send("exit\r")
 		wait("No shell attached.")

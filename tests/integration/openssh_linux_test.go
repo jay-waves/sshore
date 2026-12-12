@@ -176,7 +176,8 @@ Match final all
 		deadline := time.Now().Add(5 * time.Second)
 		type daemonLocator struct {
 			UID, ControlAddress, DataAddress string
-			Token, Version                   string
+			Token                            string
+			ProtocolVersion                  uint32
 		}
 		var current daemonLocator
 		for time.Now().Before(deadline) {
@@ -204,7 +205,7 @@ Match final all
 		}
 		if current.UID == "" || current.UID == legacy["UID"] ||
 			!validEndpoint(current.ControlAddress) || !validEndpoint(current.DataAddress) ||
-			len(current.Token) != 64 || current.Version == "" {
+			len(current.Token) != 64 || current.ProtocolVersion != sshio.ControlProtocolVersion {
 			t.Fatalf("daemon did not replace legacy locator with current endpoints: %+v", current)
 		}
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
@@ -1596,7 +1597,10 @@ exit 23`
 		if err != nil {
 			t.Fatal(err)
 		}
-		var daemon struct{ UID, DataAddress, Token, Version string }
+		var daemon struct {
+			UID, DataAddress, Token string
+			ProtocolVersion         uint32
+		}
 		if err := json.Unmarshal(data, &daemon); err != nil {
 			t.Fatal(err)
 		}
@@ -1621,11 +1625,13 @@ exit 23`
 			if err := stream.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 				t.Fatal(err)
 			}
-			request["software_version"] = daemon.Version
+			request["protocol_version"] = daemon.ProtocolVersion
 			input, err := json.Marshal(struct {
-				Token, Version, Kind string
-				Input                string
-			}{daemon.Token, daemon.Version, "task", uid})
+				Token           string
+				ProtocolVersion uint32
+				Kind            string
+				Input           string
+			}{daemon.Token, daemon.ProtocolVersion, "task", uid})
 			if err != nil {
 				t.Fatal(err)
 			}

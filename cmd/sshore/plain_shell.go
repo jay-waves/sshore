@@ -20,7 +20,7 @@ import (
 )
 
 // errPlainRemoteShell asks the client to open an ordinary SSH PTY.
-// The managed service was missing or rejected the release.
+// The managed service was missing or rejected the protocol version.
 var errPlainRemoteShell = errors.New("plain remote shell")
 
 func canPlainRemoteShell(o options) bool {

@@ -74,21 +74,21 @@ func (s *shellTask) serveTask(c net.Conn, m message) error {
 	case "tree_hold":
 		return s.holdTree(c, m)
 	case "terminal_open":
-		if err := checkPeerVersion(m.SoftwareVersion, "terminal client"); err != nil {
+		if err := checkPeerProtocol(m.ProtocolVersion, "terminal client"); err != nil {
 			return err
 		}
 		return s.session.OfferTerminal(c, m.Compression, func(token string) error {
-			return writeMessage(c, message{Type: "terminal_ready", SoftwareVersion: version, Token: token, Compression: m.Compression})
+			return writeMessage(c, message{Type: "terminal_ready", ProtocolVersion: protocolVersion, Token: token, Compression: m.Compression})
 		})
 	case "attach":
-		if err := checkPeerVersion(m.SoftwareVersion, "client"); err != nil {
-			return writeMessage(c, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
+		if err := checkPeerProtocol(m.ProtocolVersion, "client"); err != nil {
+			return writeMessage(c, message{Type: "fatal", ProtocolVersion: protocolVersion, Error: err.Error()})
 		}
 		return s.attach(c, m)
 	case "shell_owner":
 		return s.serveOwner(c, m)
 	case "detach":
-		if err := checkPeerVersion(m.SoftwareVersion, "client"); err != nil {
+		if err := checkPeerProtocol(m.ProtocolVersion, "client"); err != nil {
 			return writeMessage(c, message{Type: "error", Error: err.Error()})
 		}
 		active, until, err := s.session.RequestDetach(time.Duration(m.TTLNanos))
@@ -226,7 +226,7 @@ func (s *shellTask) attach(c net.Conn, m message) (result error) {
 		s.attachment, s.sourceHost = p, sourceHost
 		s.mu.Unlock()
 		heartbeat = s.hosted && m.Heartbeat && state.Pinned
-		return writeAttachmentMessage(p, message{Type: "ready", SoftwareVersion: version, Owner: state.OwnerID,
+		return writeAttachmentMessage(p, message{Type: "ready", ProtocolVersion: protocolVersion, Owner: state.OwnerID,
 			TreeKey: key, MachineID: machine, Pinned: state.Pinned, PinUntil: state.PinUntil, Instance: s.id(),
 			PID: state.PID, Name: state.Name, Shell: state.Process.Shell, Program: state.Process.ProgramLine != ""})
 	}); err != nil {
@@ -253,14 +253,14 @@ func (s *shellTask) clearAttachment(p *tmux.Attachment) {
 
 func (s *shellTask) attachRejected(p *tmux.Attachment, err error) error {
 	if errors.Is(err, tmux.ErrTerminalEndpoint) {
-		return writeAttachmentMessage(p, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
+		return writeAttachmentMessage(p, message{Type: "fatal", ProtocolVersion: protocolVersion, Error: err.Error()})
 	}
 	if errors.Is(err, tmux.ErrUnavailable) {
 		err = fmt.Errorf("shell changed or is unavailable; refresh with ssho pslist")
 	}
 	fatal := message{Type: "fatal"}
 	if s.hosted {
-		fatal.SoftwareVersion = version
+		fatal.ProtocolVersion = protocolVersion
 		switch {
 		case errors.Is(err, tmux.ErrEnded):
 			err = fmt.Errorf("shell is exiting; use ssho shell HOST to create a new one")
@@ -314,7 +314,7 @@ func (s *shellTask) detachAttachment(p *tmux.Attachment, request message) (bool,
 func (s *shellTask) serveAttachment(p *tmux.Attachment, heartbeat bool) error {
 	for {
 		if heartbeat {
-			_ = setAttachmentReadDeadline(p, time.Now().Add(HeartbeatTimeout))
+			_ = setAttachmentReadDeadline(p, time.Now().Add(heartbeatTimeout))
 		}
 		request, err := readMessage(p.Control())
 		if err != nil {
@@ -380,7 +380,7 @@ func (s *shellTask) attachmentControl(p *tmux.Attachment, request message) error
 }
 
 func (s *shellTask) holdTree(conn net.Conn, m message) error {
-	if checkPeerVersion(m.SoftwareVersion, "client") != nil {
+	if checkPeerProtocol(m.ProtocolVersion, "client") != nil {
 		return writeMessage(conn, message{Type: "error", Error: "current shell attachment changed"})
 	}
 	release, ok := s.session.Hold(m.TreeKey)
@@ -504,7 +504,7 @@ func (s *daemonTasks) withImportsLocked(source []string) ([]string, []string, []
 }
 
 func requestShellRetention(c io.ReadWriter, request message) error {
-	request.SoftwareVersion = version
+	request.ProtocolVersion = protocolVersion
 	if err := writeMessage(c, request); err != nil {
 		return err
 	}
@@ -524,11 +524,11 @@ func (s *shellTask) serveOwner(c net.Conn, m message) (result error) {
 	if m.Instance != s.id() || m.Owner != 0 || m.Token != "" {
 		return writeMessage(c, message{Type: "error", Error: "shell owner unavailable"})
 	}
-	if err := checkPeerVersion(m.SoftwareVersion, "shell owner"); err != nil {
-		return writeMessage(c, message{Type: "error", SoftwareVersion: version, Error: err.Error()})
+	if err := checkPeerProtocol(m.ProtocolVersion, "shell owner"); err != nil {
+		return writeMessage(c, message{Type: "error", ProtocolVersion: protocolVersion, Error: err.Error()})
 	}
 	if !s.session.ClaimOwner() {
-		return writeMessage(c, message{Type: "error", SoftwareVersion: version, Error: "shell owner unavailable"})
+		return writeMessage(c, message{Type: "error", ProtocolVersion: protocolVersion, Error: "shell owner unavailable"})
 	}
 	defer func() { s.ownerConnectionEnded(result) }()
 	done := make(chan struct{})
@@ -541,7 +541,7 @@ func (s *shellTask) serveOwner(c net.Conn, m message) (result error) {
 		}
 	}()
 	if activity := accountActivity.Load(); activity != nil {
-		return activity.serve(c, leaseRequest{})
+		return activity.serve(c, leaseRequest{}, s.hosted)
 	}
 	return fmt.Errorf("account daemon unavailable")
 }

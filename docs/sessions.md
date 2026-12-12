@@ -60,6 +60,8 @@ On the SSH host, the current remote shell is shown under the client and server h
 ## Detach and reconnect
 
 A shell follows its starting client. A same-host child also follows its parent.
+For local shells, the daemon watches the owner's connection without a heartbeat timeout.
+Sleeping and waking the computer preserves the shell. Closing the client still releases it.
 Use `--live-on` at launch to keep a shell or managed program running after a
 disconnect or parent exit. If an interactive SSH
 connection to a pinned task drops,
@@ -69,7 +71,7 @@ to a maximum of 16 seconds. Retries continue through temporary network failures.
 Ctrl+C cancels the wait or the current connection attempt.
 The client discards keystrokes entered while disconnected and uses existing SSH trust
 and credentials without prompting. It stops if SSH rejects the host or credentials,
-the versions are incompatible, or the original task is gone. The client and daemon exchange
+the protocol versions are incompatible, or the original task is gone. The client and daemon exchange
 heartbeats so each can detect a lost connection even when its socket stays open.
 The daemon releases the old attachment's terminal so the task can accept a new connection.
 If a child still belongs to a live parent, open the parent's command console and

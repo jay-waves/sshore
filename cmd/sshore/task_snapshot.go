@@ -269,7 +269,7 @@ func readLiveInventory(record daemonRecord, prefix string) (inventory, error) {
 	if record.UID == "" {
 		return inv, nil
 	}
-	if err := checkPeerVersion(record.Version, "daemon"); err != nil {
+	if err := checkPeerProtocol(record.ProtocolVersion, "daemon"); err != nil {
 		return inv, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)

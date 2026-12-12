@@ -50,6 +50,14 @@ func buildBinaryName(target string) string {
 }
 
 func run(args []string) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "dev":
+			return development(args[1:])
+		case "test":
+			return integration(args[1:])
+		}
+	}
 	if len(args) > 0 && args[0] == "windivert" {
 		if len(args) != 2 {
 			return fmt.Errorf("usage: go run ./scripts windivert <destination>")

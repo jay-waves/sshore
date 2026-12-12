@@ -24,7 +24,7 @@ func serveTunAgent(c *stdioPipe, peer peerRecord, target netip.Addr, protocol st
 	if err != nil {
 		return err
 	}
-	if err := writeMessage(control, message{Type: "resource_ready", SoftwareVersion: version}); err != nil {
+	if err := writeMessage(control, message{Type: "resource_ready", ProtocolVersion: protocolVersion}); err != nil {
 		return err
 	}
 	go func() {
@@ -44,7 +44,7 @@ func serveTunAgent(c *stdioPipe, peer peerRecord, target netip.Addr, protocol st
 }
 
 func writeResourceReady(c net.Conn) error {
-	return writeMessage(c, message{Type: "resource_ready", SoftwareVersion: version})
+	return writeMessage(c, message{Type: "resource_ready", ProtocolVersion: protocolVersion})
 }
 
 func relayRoute(a, b io.ReadWriteCloser) {

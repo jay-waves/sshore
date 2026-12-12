@@ -25,7 +25,7 @@ func TestPlainRemoteShellGate(t *testing.T) {
 		}
 	}
 	if !plainShellCause(fmt.Errorf("%w: old", errRemoteServiceProtocol)) {
-		t.Fatal("release mismatch should fall back")
+		t.Fatal("protocol mismatch should fall back")
 	}
 	if !plainShellCause(fmt.Errorf("wrapped: %w", errRemoteServiceUnavailable)) {
 		t.Fatal("missing service should fall back")

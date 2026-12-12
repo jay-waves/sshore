@@ -64,7 +64,7 @@ func TestPeerResourceStopUsesAnActiveLeaseAfterTheNewestCloses(t *testing.T) {
 	defer newestClient.Close()
 
 	tasks := daemonTasks{entries: make(map[TaskID]daemonTask)}
-	peer := peerRecord{AccountID: "peer-account", UID: 42, Version: version, Kind: "mount"}
+	peer := peerRecord{AccountID: "peer-account", UID: 42, ProtocolVersion: protocolVersion, Kind: "mount"}
 	task, first, err := tasks.registerPeer(peer, firstServer)
 	if err != nil {
 		t.Fatal(err)

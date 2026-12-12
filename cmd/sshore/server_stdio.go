@@ -87,15 +87,15 @@ func readRemoteServiceRequest(stream io.ReadWriter) (remoteServiceRequest, error
 		return req, err
 	}
 	if err := writeControlJSON(stream, remoteServiceHello{
-		Release: version, Host: hostInfo{Hostname: localHostname()},
+		ProtocolVersion: protocolVersion, Host: hostInfo{Hostname: localHostname()},
 	}); err != nil {
 		return req, err
 	}
 	if err := readControlJSON(stream, &req, json.RejectUnknownMembers(true)); err != nil {
 		return req, fmt.Errorf("invalid remote service request: %w", err)
 	}
-	if err := checkPeerVersion(req.Release, "client"); err != nil {
-		_ = writeMessage(stream, message{Type: "fatal", SoftwareVersion: version, Error: err.Error()})
+	if err := checkPeerProtocol(req.ProtocolVersion, "client"); err != nil {
+		_ = writeMessage(stream, message{Type: "fatal", ProtocolVersion: protocolVersion, Error: err.Error()})
 		return req, err
 	}
 	return req, nil

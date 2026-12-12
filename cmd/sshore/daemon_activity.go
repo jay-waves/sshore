@@ -39,33 +39,36 @@ func openActivity(parent context.Context, r leaseRequest) (net.Conn, error) {
 	}
 	return dialDaemonStream(ctx, record.daemonEndpoint, time.Now().Add(10*time.Second), dataLease, r)
 }
-func (s *daemonActivity) serve(c net.Conn, r leaseRequest) error {
+
+func (s *daemonActivity) serve(c net.Conn, r leaseRequest, hosted bool) error {
+	defer c.Close()
 	if err := validateLeaseRequest(r); err != nil {
 		return err
 	}
-	var task *daemonResourceTask
-	var lease *peerLease
-	var err error
 	if r.Peer != nil {
-		task, lease, err = s.tasks.registerPeer(*r.Peer, c)
+		task, lease, err := s.tasks.registerPeer(*r.Peer, c)
 		if err != nil {
 			return err
 		}
+		defer s.tasks.finishPeerLease(task, lease)
 	}
-	if err := writeMessage(c, message{Type: "activity_ready"}); err != nil {
-		if task != nil {
-			s.tasks.finishPeerLease(task, lease)
-		}
-		_ = c.Close()
+	heartbeat := hosted || r.Peer != nil
+	if err := writeMessage(c, message{Type: "activity_ready", Heartbeat: heartbeat}); err != nil {
 		return err
 	}
 	_ = c.SetDeadline(time.Time{})
-	if task != nil {
-		defer s.tasks.finishPeerLease(task, lease)
+	// A local owner and its daemon sleep together. Elapsed time cannot
+	// distinguish suspension from a dead client. The OS closes the socket
+	// when the owner exits, even if the client cannot send a final message.
+	if !heartbeat {
+		_, err := readMessage(c)
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("unexpected activity message")
 	}
-	defer c.Close()
 	for {
-		timeout := time.AfterFunc(daemonHeartbeatTimeout, func() { _ = c.Close() })
+		timeout := time.AfterFunc(heartbeatTimeout, func() { _ = c.Close() })
 		m, err := readMessage(c)
 		if !timeout.Stop() {
 			return fmt.Errorf("heartbeat timed out")
@@ -117,28 +120,29 @@ func acceptActivityLeaseControl(ctx context.Context, c net.Conn, onStop func()) 
 		defer close(finished)
 		defer closeConnection()
 		defer stop()
-		ticker := time.NewTicker(daemonHeartbeatInterval)
-		defer ticker.Stop()
-		go func() {
-			for {
-				select {
-				case <-finished:
-					return
-				case <-ctx.Done():
-					closeConnection()
-					return
-				case <-ticker.C:
-					if sendLeaseMessage(c, "pulse") != nil {
-						closeConnection()
-						return
-					}
-				}
-			}
-		}()
+		if ready.Heartbeat {
+			go pulseLease(c, finished, closeConnection)
+		}
 		_, _ = readMessage(c)
 		if onStop != nil {
 			onStop()
 		}
 	}()
 	return sync.OnceFunc(func() { closeConnection(); <-finished }), finished, nil
+}
+
+func pulseLease(c net.Conn, finished <-chan struct{}, closeConnection func()) {
+	ticker := time.NewTicker(heartbeatInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-finished:
+			return
+		case <-ticker.C:
+			if sendLeaseMessage(c, "pulse") != nil {
+				closeConnection()
+				return
+			}
+		}
+	}
 }

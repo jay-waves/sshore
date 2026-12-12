@@ -61,24 +61,10 @@ func TestInlineControlPayloads(t *testing.T) {
 	}
 }
 
-func TestReleaseCompatibilityAtControlBoundary(t *testing.T) {
-	for _, tc := range []struct {
-		local, peer string
-		backward    bool
-		want        bool
-	}{
-		{"1.2.3", "1.2.3", false, true},
-		{"1.2.3", "1.2.4", false, true},
-		{"1.2.4", "1.2.3", false, false},
-		{"1.2.4", "1.2.3", true, true},
-		{"1.2.3", "1.10.0", false, true},
-		{"1.10.0", "1.2.3", false, false},
-		{"dev", "1.2.3", true, false},
-	} {
-		t.Run(tc.local+"_accepts_"+tc.peer, func(t *testing.T) {
-			if got := compatibleReleaseVersions(tc.local, tc.peer, tc.backward); got != tc.want {
-				t.Fatalf("compatibleReleaseVersions(%q, %q, %v) = %v, want %v", tc.local, tc.peer, tc.backward, got, tc.want)
-			}
-		})
+func TestProtocolCompatibility(t *testing.T) {
+	for _, peer := range []uint32{0, protocolVersion, protocolVersion + 1} {
+		if err := checkPeerProtocol(peer, "peer"); (err == nil) != (peer == protocolVersion) {
+			t.Errorf("peer %d: %v", peer, err)
+		}
 	}
 }
