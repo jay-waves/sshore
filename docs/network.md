@@ -54,7 +54,7 @@ destination IP.
 The account daemon remains unprivileged on both platforms and controls worker
 lifecycle through a private pipe or socket.
 
-Each capture worker allocates a virtual IPv4 address from `127.64.0.0/16` for each active
+Each capture worker allocates a virtual IPv4 address from `127.9.0.0/16` for each active
 source and target IP. Use the last line printed by `ssho tunnel` or check `ssho pslist`.
 The address can change after the last protocol stops. No route or TUN adapter is added.
 Only registered address and protocol pairs are captured. Other loopback traffic passes through.

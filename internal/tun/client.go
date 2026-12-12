@@ -44,7 +44,7 @@ type Resource struct {
 	Reverse    bool
 }
 
-var virtualPool = netip.MustParsePrefix("127.64.0.0/16")
+var virtualPool = netip.MustParsePrefix("127.9.0.0/16")
 
 func IsVirtual(addr netip.Addr) bool { return virtualPool.Contains(addr) }
 

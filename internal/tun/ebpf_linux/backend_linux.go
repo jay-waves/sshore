@@ -156,7 +156,7 @@ const (
 )
 
 func (b *Backend) UpdateDestination(addr netip.Addr, protocol uint8, enabled bool) error {
-	if !addr.Is4() || !netip.MustParsePrefix("127.64.0.0/16").Contains(addr) {
+	if !addr.Is4() || !netip.MustParsePrefix("127.9.0.0/16").Contains(addr) {
 		return errors.New("Linux eBPF imports require a virtual destination")
 	}
 	if protocol != DestinationTCP && protocol != DestinationUDP {

@@ -94,7 +94,7 @@ static __always_inline int reserve_udp_relay(__u64 cookie, __u32 *relay_ip) {
     // active collision: leaving this socket direct is the safe fallback.
     *relay_ip = __builtin_bswap32(0x7f000000 | ((__u32)cookie & 0x00ffffff));
     // Relay sockets must never send into the virtual destination pool.
-    if ((__builtin_bswap32(*relay_ip) >> 16) == 0x7f40)
+    if ((__builtin_bswap32(*relay_ip) >> 16) == 0x7f09)
         *relay_ip ^= __builtin_bswap32(0x00800000);
     __u64 *existing = bpf_map_lookup_elem(&udp_relay_map, relay_ip);
     if (existing && *existing != cookie)

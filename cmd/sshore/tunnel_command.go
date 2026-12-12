@@ -20,7 +20,7 @@ func splitTunnelSource(value string) (string, netip.Addr, string, error) {
 	i := strings.LastIndexByte(source, ':')
 	addr, err := netip.ParseAddr(source[i+1:])
 	if err != nil || !tun.ValidTarget(addr) {
-		return "", netip.Addr{}, "", usage("expected SOURCE[:IPv4][:tcp|udp] with a unicast IPv4 outside 127.64.0.0/16")
+		return "", netip.Addr{}, "", usage("expected SOURCE[:IPv4][:tcp|udp] with a unicast IPv4 outside 127.9.0.0/16")
 	}
 	return source[:i], addr, protocol, nil
 }
