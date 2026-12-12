@@ -274,6 +274,8 @@ func TestWindowsOpenSSH(t *testing.T) {
 		ctx, command := windowsClient(t)
 		args := append([]string{"mount", host}, sshOptions...)
 		cmd := command(args...)
+		// Request the same directory handoff as the managed pwsh wrapper.
+		cmd.Env = append(os.Environ(), "SSHO_PWSH_MOUNT=1")
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		stdout, err := cmd.Output()
@@ -287,7 +289,10 @@ func TestWindowsOpenSSH(t *testing.T) {
 			t.Fatalf("missing mount task: %s", out)
 		}
 		defer windowsRun(t, command("kill", name))
-		mountpoint := out[strings.LastIndexByte(out, '\n')+1:]
+		mountpoint, tagged := strings.CutPrefix(out[strings.LastIndexByte(out, '\n')+1:], "ssho:cd:")
+		if !tagged {
+			t.Fatalf("missing pwsh directory handoff: %q", out)
+		}
 		if len(mountpoint) != 3 || mountpoint[1:] != `:\` {
 			t.Fatalf("expected a Windows drive root, got %q", mountpoint)
 		}

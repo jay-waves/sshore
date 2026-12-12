@@ -77,11 +77,13 @@ clicking links or writing to the clipboard depends on the terminal and its setti
 - **OSC 9;9 on Windows.** The shell host reads working-directory reports,
   including while detached. The command console and new child shells can start
   in the reported directory. The default `pwsh` startup installs a reporting hook.
+  In that shell, `ssho mount` and `ssho mnt` enter the imported directory after success.
+  An existing `ssho` function takes precedence. Use `ssho.exe` to bypass the wrapper.
 
 Screen contents and scrollback remain with the terminal and application. See
 [mode restoration](../internal/term/input.go),
 [keyboard decoding](../internal/term/keys.go) and
-[Windows shell directory reporting](../internal/tmux/pwsh_directory.ps1).
+[Windows shell directory reporting](../internal/tmux/pwsh_integration.ps1).
 
 ### Predictive typing on slow connections
 

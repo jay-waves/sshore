@@ -13,6 +13,17 @@ import (
 )
 
 func runMount(parsed cliArguments) (int, error) {
+	// Consume the managed PowerShell request before starting any workers.
+	enter := os.Getenv("SSHO_PWSH_MOUNT") == "1"
+	if enter {
+		os.Unsetenv("SSHO_PWSH_MOUNT")
+	}
+	printImport := func(path string) {
+		if enter {
+			fmt.Fprint(os.Stdout, "ssho:cd:")
+		}
+		fmt.Fprintln(os.Stdout, path)
+	}
 	endpoint := parsed.operand(0)
 	debugf("mount request: endpoint=%s", endpoint)
 	host, remote := "", ""
@@ -91,7 +102,7 @@ func runMount(parsed cliArguments) (int, error) {
 			if !info.IsDir() {
 				return 1, fmt.Errorf("WSL mount path %q is not a directory", unc)
 			}
-			fmt.Fprintln(os.Stdout, unc)
+			printImport(unc)
 			return 0, nil
 		}
 	}
@@ -108,7 +119,7 @@ func runMount(parsed cliArguments) (int, error) {
 	}
 	debugf("mount ready: host=%s mountpoint=%s", host, record.Mountpoint)
 	reportResourceStartup(record)
-	fmt.Fprintln(os.Stdout, record.Mountpoint)
+	printImport(record.Mountpoint)
 	return 0, nil
 }
 

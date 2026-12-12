@@ -119,7 +119,7 @@ func startupArgs(platform, path string, noLogin, noProfile bool) ([]string, erro
 		name = strings.ToLower(filepath.Base(strings.ReplaceAll(path, "\\", "/")))
 		if !noProfile {
 			if name == "pwsh" || name == "pwsh.exe" {
-				return []string{"-NoExit", "-Command", pwshDirectoryReporting}, nil
+				return []string{"-NoExit", "-Command", pwshIntegration}, nil
 			}
 			return nil, nil
 		}
@@ -159,8 +159,8 @@ func startupArgs(platform, path string, noLogin, noProfile bool) ([]string, erro
 
 // -Command runs after the user's profiles in the same interactive runspace.
 //
-//go:embed pwsh_directory.ps1
-var pwshDirectoryReporting string
+//go:embed pwsh_integration.ps1
+var pwshIntegration string
 
 // FormatCommand shows an argument vector as command text, preserving argument boundaries.
 func FormatCommand(argv []string) string {
