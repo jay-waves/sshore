@@ -74,14 +74,12 @@ func run(args []string) (int, error) {
 	commandDebug = parsed.has("-v")
 	if commandDebug && spec.ssh && len(parsed.operands) != 0 {
 		target := parsed.operand(0)
-		if parsed.command == "tunnel" || parsed.command == "lsof" {
+		if (parsed.command == "mount" || parsed.command == "tunnel") && len(parsed.operands) == 2 && parsed.operand(1) != "local" {
+			target = parsed.operand(1)
+		} else if parsed.command == "tunnel" || parsed.command == "lsof" {
 			target, _ = splitHostProtocol(target)
-		} else if parsed.command == "mount" {
-			if len(parsed.operands) == 2 && parsed.operand(1) != "local" {
-				target = parsed.operand(1)
-			} else if strings.Contains(target, ":") {
-				target, _, _ = splitMountEndpoint(target)
-			}
+		} else if parsed.command == "mount" && strings.Contains(target, ":") {
+			target, _, _ = splitMountEndpoint(target)
 		}
 		if target != "" && !registeredWSL(target) {
 			parsed.ssh = append([]string{"-v"}, parsed.ssh...)

@@ -680,7 +680,7 @@ exit 23`
 			t.Fatalf("read exported project file: %q", got)
 		}
 	})
-	scenario("client tunnel -R routes remote virtual IP traffic to local services", func(t *testing.T, ctx context.Context) {
+	scenario("tunnel local HOST routes remote virtual IP traffic to local services", func(t *testing.T, ctx context.Context) {
 		listener, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -704,7 +704,7 @@ exit 23`
 				_ = exec.CommandContext(cleanup, binary, "kill", resource).Run()
 			}
 		})
-		output := run(t, ctx, "tunnel", host, "-R")
+		output := run(t, ctx, "tunnel", "local", host, "--name", "reverse-tcp")
 		_, started, ok := strings.Cut(output, "Started tunnel/")
 		if ok {
 			resource, _, _ = strings.Cut(strings.TrimSpace(started), ":")
@@ -902,7 +902,7 @@ exit 23`
 		}()
 		for i := range peers {
 			peer := &peers[i]
-			output := run(t, ctx, "tunnel", peer.host)
+			output := run(t, ctx, "tunnel", peer.host, "local")
 			lines := strings.Split(strings.TrimSpace(output), "\n")
 			if got := strings.TrimSpace(lines[len(lines)-1]); got != peer.address {
 				t.Fatalf("tunnel %s address %q, want %s", peer.host, got, peer.address)

@@ -126,7 +126,7 @@ var disabledSSHOptions = map[string]disabledSSHOption{
 	"-O": {value: true, reason: "OpenSSH connection multiplexing; ssho manages sessions"},
 	"-P": {value: true, reason: "OpenSSH configuration tags"},
 	"-Q": {value: true, reason: "querying OpenSSH implementation algorithms"},
-	"-R": {value: true, reason: "OpenSSH port forwarding; use ssho tunnel HOST -R"},
+	"-R": {value: true, reason: "OpenSSH port forwarding; use ssho tunnel local HOST"},
 	"-S": {value: true, reason: "OpenSSH connection multiplexing; ssho manages sessions"},
 	"-s": {reason: "SSH subsystem mode; ssho uses its service protocol"},
 	"-V": {reason: "use ssho --version"},
@@ -739,9 +739,11 @@ Export a local directory to an explicit SSH host
 		},
 		"tunnel": {
 			run: runTunnel, selector: cliNoSelector, group: groupPlan9, summary: "Route a host network through SSH",
-			aliases: []string{"tun"}, ssh: true, min: 1, max: 1, flags: []string{"--name", "-4", "-6", "-R"},
+			aliases: []string{"tun"}, ssh: true, min: 1, max: 2, flags: []string{"--name", "-4", "-6"},
 			hasHelp: true,
-			examples: `Capture traffic to the SSH peer's IPv4 and send it through SSH (TCP default; IPv6 peers are not yet supported)
+			examples: `ssho tunnel SOURCE[:tcp|udp] [TARGET]    TARGET defaults to local
+
+Reach TCP services on the SSH peer from this client (IPv4 peers only)
   ssho tunnel work
 
 Select the SSH address family for a dual-stack host
@@ -752,12 +754,15 @@ Reach the remote host's loopback service; HOST_IP is set in later local shells
   ssho shell -- 'curl http://$HOST_IP:3000'
   local app → HOST_IP:3000 → SSH → remote 127.0.0.1:3000
 
-Capture UDP too; name the task for easy cleanup
-  ssho tunnel work:udp --name games
+Reach UDP services from this client and name the task for easy cleanup
+  ssho tunnel work:udp local --name games
   ssho kill games
 
 Reach this client's local TCP service from remote-host processes at 127.0.0.2
-  ssho tunnel work -R
+  ssho tunnel local work
+
+Reach this client's UDP services from the remote Linux host
+  ssho tunnel local:udp work
 `,
 		},
 		"lsof": {

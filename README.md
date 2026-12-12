@@ -81,7 +81,8 @@ ssho mount local pi           # Export the client home to pi
 ssho mount local:/srv/app pi  # Export only the local /srv/app directory
 ssho tunnel pi                # Route TCP traffic to the SSH peer
 ssho tunnel pi:udp            # Route UDP traffic to the SSH peer
-ssho tunnel pi -R             # Route remote 127.0.0.2 traffic to client services
+ssho tunnel local pi          # Reach client TCP services from pi at 127.0.0.2
+ssho tunnel local:udp pi      # Reach client UDP services from pi at 127.0.0.2
 ```
 
 Unix mirrors paths under `~/n/<hostname>`. Windows assigns a free drive letter.
