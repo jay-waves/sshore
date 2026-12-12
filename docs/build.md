@@ -66,6 +66,11 @@ builds perform the same protocol checks. See [build identity](release.md#client-
 | `go run ./scripts test tunnel` | Datagram setup and DNS fallback over loopback |
 | `go run ./scripts test mount` | SFTP and mount behavior without a filesystem driver |
 
+On Windows, [TestTunnelWSLLoopback](../tests/integration/tunnel_windows_test.go) exercises
+WinDivert and WSL stdio. Set `SSHO_TEST_WINDOWS_CLIENT` to the client beside WinDivert and
+`SSHO_TEST_WSL_DISTRO` to a registered distribution with compatible `ssho` and `python3`.
+Run `go run ./scripts test tunnel` and approve the test worker's UAC prompt.
+
 The Windows fixture runs a Go helper in ConPTY. The sleep regression pairs the normal
 frontend with a separate `testclock` daemon. Its one-second heartbeat timeout lets a
 silent peer expire before the frontend could send a pulse. Local shell state must survive.

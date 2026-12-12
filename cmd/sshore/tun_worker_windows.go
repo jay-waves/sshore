@@ -507,8 +507,7 @@ func startWindowsTunnelSession(parent context.Context, network *tun.Network, req
 		<-device.Done()
 		device.Close()
 		_ = connection.control.Close()
-		_ = connection.mux.Close()
-		connection.process.CloseAndWait()
+		connection.close()
 	}()
 	go func() {
 		_, _ = io.Copy(io.Discard, connection.control)

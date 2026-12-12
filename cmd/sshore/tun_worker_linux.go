@@ -443,8 +443,7 @@ func runForwardTunWorker(conn net.Conn, request linuxTunWorkerRequest, network *
 		_ = enc.Encode(resourceStartup{Error: err.Error()})
 		return 1, err
 	}
-	defer connection.process.CloseAndWait()
-	defer connection.mux.Close()
+	defer connection.close()
 	defer device.Close()
 	service.record.HostIP = device.Addr().String()
 	if err := enc.Encode(resourceStartup{ResourceRecord: service.record}); err != nil {

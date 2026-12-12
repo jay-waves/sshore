@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -103,6 +104,16 @@ func TestShortDatagramBufferEndsStream(t *testing.T) {
 	}
 }
 
+func tunnelAddress(t *testing.T, output string) string {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	addr, err := netip.ParseAddr(strings.TrimSpace(lines[len(lines)-1]))
+	if err != nil || !netip.MustParsePrefix("127.9.0.0/16").Contains(addr) {
+		t.Fatalf("missing virtual address: %q", output)
+	}
+	return addr.String()
+}
+
 func TestTunnelFirstDatagramPrecedesAcknowledgement(t *testing.T) {
 	client, server := streamPair(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -137,7 +148,8 @@ func TestTunnelFirstDatagramPrecedesAcknowledgement(t *testing.T) {
 }
 
 func TestTunnelDNSAllowsTCPFallbackOnSamePort(t *testing.T) {
-	tcp, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	// A non-default loopback address catches relays that silently dial localhost.
+	tcp, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 2)})
 	if err != nil {
 		t.Fatal(err)
 	}

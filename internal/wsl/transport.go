@@ -73,6 +73,8 @@ func (t *Transport) DialTCP(ctx context.Context, _ string) (net.Conn, error) {
 	return stream, nil
 }
 
+func (t *Transport) Close() error { return t.close() }
+
 func (t *Transport) CloseAndWait() error { return t.close() }
 
 func (t *Transport) Wait() error {

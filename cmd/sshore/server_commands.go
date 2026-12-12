@@ -58,7 +58,7 @@ func startHostService(ctx context.Context, route options, req remoteServiceReque
 }
 
 type hostServiceStream interface {
-	io.ReadWriter
+	io.ReadWriteCloser
 	CloseAndWait() error
 	Wait() error
 }
@@ -104,15 +104,12 @@ func startRemoteService(ctx context.Context, client *sshio.Client, command strin
 			_ = process.CloseAndWait()
 		}
 	}()
-	hello, err := exchangeRemoteService(process, req)
+	_, err = exchangeRemoteService(process, req)
 	if err != nil {
 		if startup.Err() != nil {
 			return nil, fmt.Errorf("%w: remote service startup: %w", errRemoteServiceUnavailable, startup.Err())
 		}
 		return nil, err
-	}
-	if req.onHost != nil {
-		req.onHost(hello)
 	}
 	return process, nil
 }
@@ -135,9 +132,11 @@ func exchangeRemoteService(stream io.ReadWriter, req remoteServiceRequest) (host
 	}
 	debugf("remote service ready: operation=%s protocol=%d host=%s", req.Operation, hello.ProtocolVersion, hello.Host.Hostname)
 	req.ProtocolVersion = protocolVersion
-	req.onHost = nil
 	if err := writeControlJSON(stream, req); err != nil {
 		return hostInfo{}, err
+	}
+	if req.onHost != nil {
+		req.onHost(hello.Host)
 	}
 	return hello.Host, nil
 }

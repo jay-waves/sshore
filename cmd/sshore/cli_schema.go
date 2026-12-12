@@ -738,13 +738,16 @@ Export a local directory to an explicit SSH host
 `,
 		},
 		"tunnel": {
-			run: runTunnel, selector: cliNoSelector, group: groupPlan9, summary: "Route a host network through SSH",
+			run: runTunnel, selector: cliNoSelector, group: groupPlan9, summary: "Route services through SSH or WSL",
 			aliases: []string{"tun"}, ssh: true, min: 1, max: 2, flags: []string{"--name", "-4", "-6"},
 			hasHelp: true,
 			examples: `ssho tunnel SOURCE[:IPv4][:tcp|udp|dns|quic] [TARGET]    TARGET defaults to local
 
 Import TCP services on the SSH host (127.0.0.1) and print the assigned virtual IP
   ssho tunnel work
+
+Import UDP services from a WSL distribution on Windows
+  ssho tunnel Fedora7104:127.0.0.2:udp
 
 Import a different IPv4 address reachable from work
   ssho tunnel work:192.168.1.10

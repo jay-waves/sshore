@@ -1,5 +1,9 @@
 # TODO
 
+Optimize WSL stdio tunnel performance. Compare throughput, UDP packet rate, loss, p99 latency
+and CPU cost against direct WSL NAT and port forwarding. Profile pipe I/O, buffer copies and
+multiplexing under concurrent flows before changing batching or queue limits.
+
 Parse selected SSH connection options directly in the CLI for SSH-capable commands.
 Before implementation, review the SSH options and features and explicitly decide which
 to support and which to reject. Pay particular attention to options that change PTY

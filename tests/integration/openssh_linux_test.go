@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,16 +29,6 @@ import (
 	cryptossh "golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
 )
-
-func tunnelAddress(t *testing.T, output string) string {
-	t.Helper()
-	lines := strings.Split(strings.TrimSpace(output), "\n")
-	addr, err := netip.ParseAddr(strings.TrimSpace(lines[len(lines)-1]))
-	if err != nil || !netip.MustParsePrefix("127.9.0.0/16").Contains(addr) {
-		t.Fatalf("missing virtual address: %q", output)
-	}
-	return addr.String()
-}
 
 func TestOpenSSH(t *testing.T) {
 	binary := os.Getenv("SSHO_TEST_OPENSSH")

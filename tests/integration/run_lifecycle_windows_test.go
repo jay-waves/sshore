@@ -15,7 +15,7 @@ func TestMain(m *testing.M) {
 		fmt.Println("BREAKAWAY_OK")
 		return
 	}
-	if os.Getenv("SSHO_TEST_GO_SHELL") == "1" && len(os.Args) == 1 {
+	if os.Getenv("SSHO_TEST_GO_SHELL") == "1" {
 		runFixtureShell()
 		return
 	}

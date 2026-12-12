@@ -103,6 +103,11 @@ ssho tunnel local pi          # Access client TCP services from pi
 ssho tunnel local:192.168.1.10:udp pi  # Access UDP on the client's LAN from pi
 ```
 
+On Windows, a registered WSL distribution works as a tunnel source with `ssho` on its PATH.
+For example, `ssho tunnel Fedora7104:127.0.0.2:udp` reaches UDP services inside Fedora7104.
+WSL tunnels use stdio in any networking mode. For performance-sensitive workloads,
+consider direct WSL NAT access or [port forwarding](docs/network.md#ssh-commands).
+
 On Linux and Windows, connect to the printed virtual IP using the original service port.
 For a reverse tunnel, use that IP on the Linux SSH host. 
 

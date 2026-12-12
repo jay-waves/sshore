@@ -67,31 +67,58 @@ func relayRoute(a, b io.ReadWriteCloser) {
 }
 
 type tunAgent struct {
-	process *sshio.Process
-	mux     *sshio.StreamMux
-	control sshio.Stream
+	process  hostServiceStream
+	resource tun.Resource
+	mux      *sshio.StreamMux
+	control  sshio.Stream
+}
+
+func (a *tunAgent) close() {
+	_ = a.mux.Close()
+	_ = a.process.CloseAndWait()
 }
 
 func openTunAgent(ctx context.Context, config tunConfig, service *resourceService, env []string) (*tunAgent, error) {
-	auth := service.auth
 	peer := service.peerTask("tunnel")
+	resource := tun.Resource{Host: config.Host, Target: config.Target}
+	req := remoteServiceRequest{Operation: "tun-agent", TunnelTarget: config.Target, Protocol: config.Protocol, Peer: &peer, onHost: service.observePeer}
+	if config.WSL {
+		process, err := startWSLHostService(ctx, config.Host, req)
+		if err != nil {
+			return nil, err
+		}
+		context.AfterFunc(ctx, func() { _ = process.CloseAndWait() })
+		return connectTunAgent(process, resource)
+	}
+	auth := service.auth
 	connection := remoteService(sshio.Options{
 		Host: config.Host, Args: config.SSH, Environment: env, Directory: service.directory,
-	}, remoteServiceRequest{Operation: "tun-agent", TunnelTarget: config.Target, Protocol: config.Protocol, Peer: &peer, onHost: service.observePeer})
+	}, req)
 	connection.Confirm, connection.Secret = auth.callbacks()
 	process, err := sshio.Start(ctx, withSSHDiagnostics(connection, service.logWriter(), auth), service.logWriter())
 	if err != nil {
 		return nil, err
 	}
+	dst := process.Destination()
+	if _, err := tunnelPeerAddress(dst.PeerIP); err != nil {
+		process.CloseAndWait()
+		return nil, err
+	}
+	resource.SSHUser = dst.User
+	resource.SSHAddress = net.JoinHostPort(dst.Host, dst.Port)
+	return connectTunAgent(process, resource)
+}
+
+func connectTunAgent(process hostServiceStream, resource tun.Resource) (*tunAgent, error) {
 	mux, err := sshio.NewStreamMux(process, true)
 	if err != nil {
 		process.CloseAndWait()
 		return nil, err
 	}
+	agent := &tunAgent{resource: resource, process: process, mux: mux}
 	control, err := mux.OpenStream()
 	if err != nil {
-		mux.Close()
-		process.CloseAndWait()
+		agent.close()
 		return nil, err
 	}
 	reply, err := readMessage(control)
@@ -102,9 +129,9 @@ func openTunAgent(ctx context.Context, config tunConfig, service *resourceServic
 		err = fmt.Errorf("unexpected network setup response: %s", reply.Type)
 	}
 	if err != nil {
-		mux.Close()
-		process.CloseAndWait()
+		agent.close()
 		return nil, err
 	}
-	return &tunAgent{process: process, mux: mux, control: control}, nil
+	agent.control = control
+	return agent, nil
 }

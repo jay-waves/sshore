@@ -37,6 +37,7 @@ type tunConfig struct {
 	Protocol string
 	SSH      []string
 	Reverse  bool
+	WSL      bool `json:"WSL,omitzero"`
 	WorkerID string
 }
 
@@ -74,6 +75,9 @@ func validateTunnelHost(host string) error {
 }
 
 func (n tunConfig) validate() error {
+	if n.WSL && (n.Reverse || len(n.SSH) != 0) {
+		return fmt.Errorf("WSL tunnels require a forward connection without SSH options")
+	}
 	if err := validOptionalAlias(n.Name); err != nil {
 		return err
 	}
@@ -105,23 +109,12 @@ func openTunDevice(ctx context.Context, network *tun.Network, config tunConfig, 
 	if err != nil {
 		return nil, nil, err
 	}
-	closeConnection := func() {
-		_ = connection.mux.Close()
-		connection.process.CloseAndWait()
-	}
-	dst := connection.process.Destination()
-	peer, err := tunnelPeerAddress(dst.PeerIP)
+	device, err := network.Start(ctx, connection.resource, config.transportProtocol(), tun.StreamDialer{Mux: connection.mux})
 	if err != nil {
-		closeConnection()
+		connection.close()
 		return nil, nil, err
 	}
-	resource := tun.Resource{Host: config.Host, SSHUser: dst.User, SSHAddress: net.JoinHostPort(dst.Host, dst.Port), Target: config.Target}
-	device, err := network.Start(ctx, resource, config.transportProtocol(), tun.StreamDialer{Mux: connection.mux})
-	if err != nil {
-		closeConnection()
-		return nil, nil, err
-	}
-	debugf("tunnel established: peer=%s target=%s address=%s", peer, config.Target, device.Addr())
+	debugf("tunnel established: host=%s target=%s address=%s", config.Host, config.Target, device.Addr())
 	return connection, device, nil
 }
 

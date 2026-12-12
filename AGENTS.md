@@ -2,6 +2,8 @@
 
 - Keep implementations and workflows simple. Avoid speculative fallbacks and redundant checks.
   The publisher handles release failures.
+- Directly launching registered WSL distributions with `wsl.exe` is allowed for development
+  and validation. Keep Windows project commands in Niubash.
 - Support amd64 Linux and Windows 11 / Server 2025 or newer as core clients and hosts.
 - Manage only the authenticated account's daemon and registered tasks. Verify process identity
   before signaling. Never kill by name or adopt unregistered processes. Managed connections
@@ -26,8 +28,9 @@
 - The SSH stdio entry in [server_stdio.go](cmd/sshore/server_stdio.go) owns the greeting,
   request decoding, and protocol check. Dispatch once on the service operation and hand the
   stream to that handler. Keep daemon and hosted shell dispatch at their own wire boundaries.
-- The client initiates mount and tunnel operations over SSH. The client daemon owns reverse
-  operations (`mount local[:PATH] HOST` and `tunnel local[:IPv4][:PROTOCOL] HOST`). The host serves the requested resource.
+- The client initiates SSH mounts and tunnels, and Windows can start tunnels over WSL stdio.
+  The client daemon owns reverse operations (`mount local[:PATH] HOST` and `tunnel local[:IPv4][:PROTOCOL] HOST`).
+  The host serves the requested resource.
 - Daemons own registered work; workers execute it. 
 
 | Command | Responsibility |
@@ -40,7 +43,7 @@
 | `pslist`, `pstree`, `lsof` | Show tasks, shell relationships, or listening sockets. |
 | `kill` | Stop selected tasks or shut down an account daemon; confirm destructive modes. |
 | `mount` | Mount an SSH directory, resolve a WSL path, or export a local directory to an explicit host. |
-| `tunnel` | Start an SSH tunnel, resolve a WSL address, or expose client services to an explicit host. |
+| `tunnel` | Start an SSH or WSL stdio tunnel, or expose client services to an explicit host. |
 | `daemon` | Run the authenticated account's daemon. |
 
 ## Tests and builds

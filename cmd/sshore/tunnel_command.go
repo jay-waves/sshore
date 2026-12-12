@@ -1,15 +1,10 @@
 package main
 
 import (
-	"context"
-	"fmt"
 	"net/netip"
-	"os"
-	"runtime"
 	"strings"
 
 	"github.com/jay-waves/sshore/internal/tun"
-	"github.com/jay-waves/sshore/internal/wsl"
 )
 
 func splitTunnelSource(value string) (string, netip.Addr, string, error) {
@@ -48,27 +43,20 @@ func runTunnel(parsed cliArguments) (int, error) {
 	if parsed.has("-6") {
 		debugf("tunnel request forces IPv6 SSH")
 	}
-	if runtime.GOOS == "windows" {
-		if distro, _ := wsl.IsRegistered(host); distro {
-			if reverse {
-				return 2, usage("a WSL distribution cannot be a reverse tunnel target")
-			}
-			if source != strings.TrimSuffix(parsed.operand(0), ":"+protocol) || len(parsed.ssh) != 0 || parsed.has("--name") {
-				return 2, usage("WSL tunnel destinations do not accept a target IP, SSH options or --name")
-			}
-			address, err := wsl.IPv4Address(context.Background(), host)
-			if err != nil {
-				return 1, fmt.Errorf("WSL address unavailable: %w\n\nssho tun requires a WSL 2 distribution using NAT networking with an assigned IPv4 address. In %%USERPROFILE%%\\.wslconfig, set:\n\n[wsl2]\nnetworkingMode=nat\n\nThen run `wsl --shutdown`, start %s again, and verify inside it with `ip -4 -o addr show scope global`. Run `ssho tun %s` again to print its address.", err, host, host)
-			}
-			fmt.Fprintln(os.Stdout, address)
-			return 0, nil
+	distro := registeredWSL(host)
+	if distro {
+		if reverse {
+			return 2, usage("a WSL distribution cannot be a reverse tunnel target")
+		}
+		if len(parsed.ssh) != 0 {
+			return 2, usage("WSL distributions do not accept SSH options")
 		}
 	}
 	if err := validateTunnelHost(host); err != nil {
 		return 2, err
 	}
-	if commandDebug {
+	if commandDebug && !distro {
 		parsed.ssh = append([]string{"-v"}, parsed.ssh...)
 	}
-	return startTun(tunConfig{Host: host, Target: ip, Protocol: protocol, SSH: parsed.ssh, Name: parsed.value("--name", ""), Reverse: reverse})
+	return startTun(tunConfig{Host: host, WSL: distro, Target: ip, Protocol: protocol, SSH: parsed.ssh, Name: parsed.value("--name", ""), Reverse: reverse})
 }
