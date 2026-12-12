@@ -40,14 +40,14 @@ func (h *exportHandler) path(name string) (string, error) {
 	}
 	if h.excludeMountTree {
 		first, _, _ := strings.Cut(filepath.ToSlash(name), "/")
-		if isMountManagementName(first) {
+		if IsMountManagementName(first) {
 			return "", os.ErrPermission
 		}
 	}
 	return name, nil
 }
 
-func isMountManagementName(name string) bool {
+func IsMountManagementName(name string) bool {
 	if runtime.GOOS == "windows" {
 		return strings.EqualFold(name, "n") || strings.EqualFold(name, ".ssho")
 	}
@@ -170,7 +170,7 @@ func (d *exportDir) ReadDir(maxDataLen uint32) ([]*sshfx.NameEntry, error) {
 		}
 		filtered := entries[:0]
 		for _, entry := range entries {
-			if isMountManagementName(entry.Filename) {
+			if IsMountManagementName(entry.Filename) {
 				continue
 			}
 			filtered = append(filtered, entry)

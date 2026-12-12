@@ -589,7 +589,7 @@ exit 23`
 			send("exit\r")
 		})
 	})
-	scenario("client mount -R exports its home under its hostname", func(t *testing.T, ctx context.Context) {
+	scenario("client mount local exports its home under its hostname", func(t *testing.T, ctx context.Context) {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			t.Fatal(err)
@@ -625,7 +625,7 @@ exit 23`
 				_ = exec.CommandContext(cleanup, binary, "kill", mountID).Run()
 			}
 		})
-		output := run(t, ctx, "mount", host, "-R")
+		output := run(t, ctx, "mount", "local", host)
 		_, started, ok := strings.Cut(output, "Started mount/")
 		if ok {
 			mountID, _, _ = strings.Cut(strings.TrimSpace(started), ":")
@@ -658,12 +658,27 @@ exit 23`
 		if listed != mountID {
 			t.Fatalf("mount identity = %s, want UID %s", listed, mountID)
 		}
-		stopped := local(t, ctx, "kill", listed)
+		stopped := string(local(t, ctx, "kill", listed))
 		if !strings.Contains(stopped, "Unmounted mount/"+listed+".") {
 			t.Fatalf("kill output omitted mount ID %s:\n%s", listed, stopped)
 		}
 		assertInventory(t, ctx, "mount/"+mountID, false)
 		mountID = ""
+
+		// A project directory named n is ordinary data outside the home export.
+		project := t.TempDir()
+		if err := os.WriteFile(filepath.Join(project, "n"), []byte("project"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		output = run(t, ctx, "mount", "local:"+project, host)
+		_, started, _ = strings.Cut(output, "Started mount/")
+		mountID, _, _ = strings.Cut(strings.TrimSpace(started), ":")
+		if mountID == "" {
+			t.Fatalf("missing project mount identity: %s", output)
+		}
+		if got := run(t, ctx, "sh", host, "--", "cat", filepath.Join(remoteRoot, "n")); got != "project" {
+			t.Fatalf("read exported project file: %q", got)
+		}
 	})
 	scenario("client tunnel -R routes remote virtual IP traffic to local services", func(t *testing.T, ctx context.Context) {
 		listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -709,7 +724,7 @@ exit 23`
 		if listed == resource {
 			t.Fatalf("user alias %s replaced the task ID", resource)
 		}
-		stopped := local(t, ctx, "kill", listed)
+		stopped := string(local(t, ctx, "kill", listed))
 		if !strings.Contains(stopped, "Disconnected tunnel/"+listed+".") {
 			t.Fatalf("kill output omitted tunnel ID %s:\n%s", listed, stopped)
 		}
@@ -736,7 +751,7 @@ exit 23`
 			t.Fatalf("remote home %q is not absolute", remoteHome)
 		}
 		remoteHomeParts := strings.TrimPrefix(filepath.Clean(remoteHome), string(filepath.Separator))
-		output := run(t, ctx, "mount", host, "--read-only")
+		output := run(t, ctx, "mount", host, "local", "--read-only")
 		lines := strings.Split(strings.TrimSpace(output), "\n")
 		mountpoint := strings.TrimSpace(lines[len(lines)-1])
 		wantSuffix := filepath.Join("n", remoteHostname)

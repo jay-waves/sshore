@@ -8,25 +8,38 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/jay-waves/sshore/internal/mnt/sftp"
 	"github.com/jay-waves/sshore/internal/wsl"
 )
 
 func runMount(parsed cliArguments) (int, error) {
 	endpoint := parsed.operand(0)
 	debugf("mount request: endpoint=%s", endpoint)
-	if parsed.has("-R") {
-		host := endpoint
-		if err := validateHostOperand("mount", host); err != nil {
+	host, remote := "", ""
+	var err error
+	if !strings.ContainsAny(endpoint, ":/\\") {
+		host = endpoint
+	} else {
+		host, remote, err = splitMountEndpoint(endpoint)
+	}
+	if err != nil {
+		return 2, err
+	}
+	target := parsed.operand(1)
+	if host == "local" {
+		if target == "" || target == "local" {
+			return 2, usage("a local mount source requires an explicit remote host")
+		}
+		if err := validateHostOperand("mount", target); err != nil {
 			return 2, err
 		}
 		if parsed.has("--read-only") {
-			return 2, usage("mount HOST -R does not accept --read-only")
+			return 2, usage("mount local HOST does not accept --read-only")
 		}
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return 1, err
+		if endpoint != "local" && !filepath.IsAbs(remote) {
+			return 2, usage("local: requires an absolute directory path")
 		}
-		home, err = filepath.Abs(home)
+		source, isHome, err := localMountSource(remote)
 		if err != nil {
 			return 1, err
 		}
@@ -38,29 +51,22 @@ func runMount(parsed cliArguments) (int, error) {
 		if err != nil {
 			return 1, err
 		}
-		o := ftpOptions{Host: host, SSH: parsed.ssh, SSHDirectory: wd, Remote: "/", Mountpoint: "~/n/" + hostname,
-			LocalSource: home, Name: parsed.value("--name", ""), ExcludeMountTree: true,
+		o := ftpOptions{Host: target, SSH: parsed.ssh, SSHDirectory: wd, Remote: "/", Mountpoint: "~/n/" + hostname,
+			LocalSource: source, Name: parsed.value("--name", ""), ExcludeMountTree: isHome,
 			IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds()}
 		if err := validateMountConfig(o); err != nil {
 			return 2, err
 		}
 		record, err := launchMount(context.Background(), o)
 		if err != nil {
-			return 1, fmt.Errorf("reverse mount %s: %w", host, err)
+			return 1, fmt.Errorf("reverse mount %s: %w", target, err)
 		}
 		reportResourceStartup(record)
 		fmt.Fprintln(os.Stdout, record.Mountpoint)
 		return 0, nil
 	}
-	host, remote := "", ""
-	var err error
-	if !strings.ContainsAny(endpoint, ":/\\") {
-		host, remote = endpoint, "/"
-	} else {
-		host, remote, err = splitMountEndpoint(endpoint)
-	}
-	if err != nil {
-		return 2, err
+	if len(parsed.operands) > 1 && target != "local" {
+		return 2, usage("a remote mount source requires a local target")
 	}
 	if remote == "" {
 		remote = "/"
@@ -104,6 +110,38 @@ func runMount(parsed cliArguments) (int, error) {
 	reportResourceStartup(record)
 	fmt.Fprintln(os.Stdout, record.Mountpoint)
 	return 0, nil
+}
+
+func localMountSource(path string) (string, bool, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", false, err
+	}
+	home, err = filepath.EvalSymlinks(home)
+	if err != nil {
+		return "", false, err
+	}
+	if path == "" {
+		return home, true, nil
+	}
+	source, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", false, err
+	}
+	// The SFTP home export hides managed directories only at its root.
+	if rel, err := filepath.Rel(home, source); err == nil {
+		if rel == "." {
+			return home, true, nil
+		}
+		first, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
+		if sftp.IsMountManagementName(first) {
+			return "", false, fmt.Errorf("cannot export an ssho management directory")
+		}
+	}
+	if rel, err := filepath.Rel(source, home); err == nil && filepath.IsLocal(rel) {
+		return "", false, fmt.Errorf("cannot export an ancestor of the home directory")
+	}
+	return source, false, nil
 }
 
 // A colon before the first path separator qualifies a file endpoint.

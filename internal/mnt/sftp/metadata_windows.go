@@ -24,11 +24,7 @@ func (f *ftpWindowsFS) OpenFileEx(name string, flags int, mode os.FileMode, opts
 	if f.backend.live != nil || !ftpWindowsMetadataOpen(opts, access) {
 		return f.OpenFile(name, flags, mode)
 	}
-	name, err := ftpWindowsPath(name)
-	if err != nil {
-		return nil, err
-	}
-	return f.pool.acquire(name)
+	return f.openFile(name, flags, mode, true)
 }
 
 var _ gofs.FileSystemOpenFileEx = (*ftpWindowsFS)(nil)

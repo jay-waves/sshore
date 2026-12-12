@@ -17,8 +17,8 @@ func TestMountManagementNamesFollowFilesystemCase(t *testing.T) {
 		{name: ".SSHO", want: runtime.GOOS == "windows"},
 		{name: "other", want: false},
 	} {
-		if got := isMountManagementName(test.name); got != test.want {
-			t.Errorf("isMountManagementName(%q) = %t, want %t", test.name, got, test.want)
+		if got := IsMountManagementName(test.name); got != test.want {
+			t.Errorf("IsMountManagementName(%q) = %t, want %t", test.name, got, test.want)
 		}
 	}
 }

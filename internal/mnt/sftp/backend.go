@@ -33,6 +33,7 @@ type backendFS struct {
 	client        *sftp.Client
 	root          string
 	volumeLabel   string
+	mirrorPrefix  string
 	windowsPaths  bool
 	readOnly      bool
 	cache         ftpMetadataCache

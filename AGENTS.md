@@ -26,8 +26,8 @@
 - The SSH stdio entry in [server_stdio.go](cmd/sshore/server_stdio.go) owns the greeting,
   request decoding, and release check. Dispatch once on the service operation and hand the
   stream to that handler. Keep daemon and hosted shell dispatch at their own wire boundaries.
-- The client initiates mount and tunnel operations over SSH. A reverse operation uses `-R`
-  and remains owned by the client daemon; the host serves only the requested resource.
+- The client initiates mount and tunnel operations over SSH. The client daemon owns reverse
+  operations (`mount local[:PATH] HOST` and `tunnel HOST -R`). The host serves the requested resource.
 - Daemons own registered work; workers execute it. 
 
 | Command | Responsibility |
@@ -39,7 +39,7 @@
 | `list` | List known destinations. |
 | `pslist`, `pstree`, `lsof` | Show tasks, shell relationships, or listening sockets. |
 | `kill` | Stop selected tasks or shut down an account daemon; confirm destructive modes. |
-| `mount` | Mount an SSH directory, resolve a WSL path, or export the client home with `-R`. |
+| `mount` | Mount an SSH directory, resolve a WSL path, or export a local directory to an explicit host. |
 | `tunnel` | Start an SSH tunnel, resolve a WSL address, or start a reverse tunnel with `-R`. |
 | `daemon` | Run the authenticated account's daemon. |
 

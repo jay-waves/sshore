@@ -69,6 +69,7 @@ func TestCLI(t *testing.T) {
 		{"shell help shows concise WSL example", []string{"shell", "--help"}, 0, "ssho shell Ubuntu22"},
 		{"shell tldr shows same WSL example", []string{"shell", "--tldr"}, 0, "ssho shell Ubuntu22"},
 		{"copy-id help explains Windows administrator option", []string{"copy-id", "--help"}, 0, "--windows-admins"},
+		{"mount rejects the old reverse flag", []string{"mount", "work", "-R"}, 2, ""},
 		{"mounted directory help needs no live mount", []string{"sh", "./not-mounted:", "--help"}, 0, ""},
 		{"ls lists known destinations", []string{"ls"}, 0, "DESTINATION"},
 		{"unknown command fails before reading state", []string{"unknown-command"}, 2, "unknown command: unknown-command"},
@@ -119,6 +120,10 @@ func TestCLI(t *testing.T) {
 	// These commands reach the handler, which can record the failure in the client log.
 	for _, tc := range []scenario{
 		{"remote startup directory may end in a literal colon", []string{"sh", "work:/srv/build:"}, 1, "an interactive terminal is required"},
+		{"home export needs a host", []string{"mount", "local"}, 2, ""},
+		{"directory export needs a host", []string{"mount", "local:/srv"}, 2, ""},
+		{"mount rejects two local endpoints", []string{"mount", "local", "local"}, 2, ""},
+		{"mount rejects two remote endpoints", []string{"mount", "work", "other"}, 2, ""},
 		{"mount rejects a remote path without a host", []string{"mount", ":~/file"}, 2, "invalid SSH destination"},
 		{"bracketed IPv6 accepts a startup path", []string{"sh", "[::1]:/tmp"}, 1, "an interactive terminal is required"},
 	} {

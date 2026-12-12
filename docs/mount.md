@@ -2,7 +2,10 @@
 
 ## Import paths and startup
 
-- `ssho mount HOST[:REMOTE-PATH]` mirrors a remote directory below `~/n/<hostname>`
+Use `ssho mount SOURCE [TARGET]`. Exactly one endpoint must be `local`. Omitting the
+target selects `local`, so exporting a local source always requires an explicit SSH host.
+
+- `ssho mount HOST[:REMOTE-PATH] [local]` mirrors a remote directory below `~/n/<hostname>`
   on Unix. Windows assigns one free drive letter per mounted hostname and uses
   the SSH-reported hostname as the volume label.
 - The namespace uses the SSH-reported hostname, not the SSH config alias. For example,
@@ -11,9 +14,11 @@
   whole host sees the same directories under its assigned drive, such as `Z:\c\ProgramData`.
 - The SSH-reported hostname names the namespace. A broader root stops existing child
   mounts; a child root is refused while its parent is mounted. A hostname collision fails.
-- `ssho mount HOST -R` exports the client's home directory under
-  `~/n/<client-hostname>` on the remote host.
-- Reverse exports omit `~/n` and `~/.ssho` to avoid exporting ssho mounts and state.
+- `ssho mount local HOST` exports the client's home under `~/n/<client-hostname>` on the host.
+  Use `ssho mount local:/srv/app HOST` or `ssho mount local:C:/src HOST` to export an absolute
+  directory instead. The selected directory becomes the root of the writable export.
+- Home exports omit `~/n` and `~/.ssho`. Exports cannot start inside either directory or
+  above the home directory.
 - The account daemon owns the SFTP task; its worker owns the SSH connection
   and native filesystem. Stop a mount with `ssho kill ID`.
 - Local SFTP imports use FUSE on Linux, WinFsp on Windows, or macFUSE on
@@ -44,7 +49,8 @@ shells receive `HOST` for the mirror root and `HOST_HOME` for the remote account
 The mount stays active until stopped with `ssho kill`.
 
 `REMOTE-PATH` defaults to `/`. For example, `ssho mount pi:/srv/app` appears at
-`~/n/<hostname>/srv/app` on Unix and at the assigned drive root on Windows.
+`~/n/<hostname>/srv/app` on Unix and at `Z:\srv\app` if Windows assigns drive Z.
+Only the selected subtree is mounted. Its ancestors provide navigation to that subtree.
 `ssho mount pi:~` mounts only the remote account's home.
 Remote access follows that SSH account's ordinary filesystem permissions.
 

@@ -77,7 +77,11 @@ func run(args []string) (int, error) {
 		if parsed.command == "tunnel" || parsed.command == "lsof" {
 			target, _ = splitHostProtocol(target)
 		} else if parsed.command == "mount" {
-			target, _, _ = splitMountEndpoint(target)
+			if len(parsed.operands) == 2 && parsed.operand(1) != "local" {
+				target = parsed.operand(1)
+			} else if strings.Contains(target, ":") {
+				target, _, _ = splitMountEndpoint(target)
+			}
 		}
 		if target != "" && !registeredWSL(target) {
 			parsed.ssh = append([]string{"-v"}, parsed.ssh...)

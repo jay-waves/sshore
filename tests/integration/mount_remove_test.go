@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/jay-waves/sshore/internal/mnt/sftp"
 )
 
 func TestMountRemovesFilesAndEmptyDirectories(t *testing.T) {
@@ -26,7 +24,7 @@ func TestMountRemovesFilesAndEmptyDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 	remote := mountTestRemotePath(root)
-	client, _ := mountAgentTestClient(t, remote, true, nil)
+	client, _ := mountAgentTestClient(t, remote, true, false)
 	remoteFile, remoteDir := path.Join(remote, "file.txt"), path.Join(remote, "empty")
 
 	if err := client.RemoveFile(remoteDir); err == nil {

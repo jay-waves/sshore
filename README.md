@@ -77,7 +77,8 @@ directly; it takes precedence over an SSH alias with the same name.
 ssho mount pi                 # Mirror remote /
 ssho mount pi:/srv/app        # Mount only /srv/app
 ssho mount pi:~               # Mount only the remote account's home
-ssho mount pi -R              # Export the client home to the remote host
+ssho mount local pi           # Export the client home to pi
+ssho mount local:/srv/app pi  # Export only the local /srv/app directory
 ssho tunnel pi                # Route TCP traffic to the SSH peer
 ssho tunnel pi:udp            # Route UDP traffic to the SSH peer
 ssho tunnel pi -R             # Route remote 127.0.0.2 traffic to client services

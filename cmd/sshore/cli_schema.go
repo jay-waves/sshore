@@ -716,9 +716,11 @@ Reset account state after confirmation; logs and the installed program remain
 		},
 		"mount": {
 			run: runMount, selector: cliNoSelector, group: groupPlan9, summary: "Mount a host directory",
-			aliases: []string{"mnt"}, ssh: true, min: 1, max: 1, flags: []string{"--name", "--read-only", "-R"},
+			aliases: []string{"mnt"}, ssh: true, min: 1, max: 2, flags: []string{"--name", "--read-only"},
 			hasHelp: true,
-			examples: `Mount the remote filesystem root under ~/n/HOST
+			examples: `ssho mount SOURCE [TARGET]    TARGET defaults to local
+
+Mount the remote filesystem root under ~/n/HOST
   ssho mount user@192.168.1.42
   ~/n/192.168.1.42/
   ├── c/  (remote C:)
@@ -729,7 +731,10 @@ Mount the remote home with a short name; use --read-only to block writes
   ssho mount work:~/projects --name src --read-only
 
 Export this client's home to the remote host under ~/n/CLIENT
-  ssho mount work -R
+  ssho mount local work
+
+Export a local directory to an explicit SSH host
+  ssho mount local:/srv/app work
 `,
 		},
 		"tunnel": {

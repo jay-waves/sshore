@@ -28,7 +28,7 @@ func TestWindowsMountFileOperations(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	client, _ := mountAgentTestClient(t, mountTestRemotePath(root), true, nil)
+	client, _ := mountAgentTestClient(t, mountTestRemotePath(root), true, false)
 	remote, info, err := client.RealPathWithStat(root)
 	if err != nil || remote != mountTestRemotePath(root) || !info.IsDir() {
 		t.Fatalf("resolve native directory: %q, %v, %v", remote, info, err)
@@ -92,6 +92,44 @@ func TestWindowsMount(t *testing.T) {
 		next := startWindowsMount(t, source, "/", "", true, nil)
 		if got := next.point(t) + `\`; got != point {
 			t.Fatalf("released drive %q was not reused, got %q", point, got)
+		}
+	})
+
+	t.Run("subtree mounts keep the drive path and hide siblings", func(t *testing.T) {
+		source := t.TempDir()
+		root := filepath.Join(source, "project")
+		if err := os.Mkdir(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range []string{filepath.Join(root, "inside"), filepath.Join(source, "outside")} {
+			if err := os.WriteFile(file, []byte("data"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mount := startWindowsMount(t, source, mountTestRemotePath(root), "", false, nil)
+		point := mount.point(t)
+		root, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		volume := filepath.VolumeName(root)
+		want := filepath.Join(filepath.VolumeName(point)+"/", strings.ToLower(strings.TrimSuffix(volume, ":")), strings.TrimPrefix(root, volume))
+		if !strings.EqualFold(point, want) {
+			t.Fatalf("mounted at %q, want %q", point, want)
+		}
+		if got, err := os.ReadFile(filepath.Join(point, "inside")); err != nil || string(got) != "data" {
+			t.Fatalf("read selected directory: %q, %v", got, err)
+		}
+		parent := filepath.Dir(point)
+		entries, err := os.ReadDir(parent)
+		if err != nil || len(entries) != 1 || entries[0].Name() != "project" {
+			t.Fatalf("parent entries: %v, %v", entries, err)
+		}
+		if _, err := os.Stat(filepath.Join(parent, "outside")); !os.IsNotExist(err) {
+			t.Fatalf("sibling lookup: %v", err)
+		}
+		if err := os.Mkdir(filepath.Join(parent, "new"), 0700); err == nil {
+			t.Fatal("created a sibling")
 		}
 	})
 

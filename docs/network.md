@@ -25,7 +25,7 @@ endpoint selected during setup. The pipes need no WSL network configuration. `mo
 | `tunnel HOST[:tcp|udp]` | One SSH exec channel runs the remote tunnel agent. TCP is the default; `:udp` selects UDP. | The local tunnel worker captures selected protocols with WinDivert on Windows or selected flows with eBPF on Linux. |
 | `tunnel HOST -R` | The client opens a reverse tunnel service on Linux `HOST`; remote traffic returns over SSH streams. The host worker uses the capabilities granted to the installed `ssho`. | Remote processes connect to `127.0.0.2:PORT` to reach the matching client loopback service. The client daemon owns the task and SSH carrier. |
 | `tunnel WSL_DISTRO` on Windows | No SSH connection. | Requires WSL 2 NAT mode and a usable IPv4 address; prints it directly. |
-| `mount HOST -R` | The client opens an SFTP export of its home directory to `HOST`. | The remote mount appears at `~/n/<client-hostname>`. |
+| `mount local[:PATH] HOST` | The client exports the selected directory (defaulting to its home) over SFTP to `HOST`. | The remote mount appears at `~/n/<client-hostname>`. |
 | `lsof HOST[:tcp|udp]` | One SSH exec channel to the selected host. | The host returns listeners for the selected protocol in one reply. |
 | `ping` | The client measures connection setup and SSH protocol round trips. | Probes request a reply on the authenticated connection. |
 | `copy-id` | An SSH exec operation against the selected account. | The command uses SSH authentication to install the selected public key. |

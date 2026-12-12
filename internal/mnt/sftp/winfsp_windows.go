@@ -137,9 +137,22 @@ func ftpWindowsError(e error) error {
 }
 
 func (f *ftpWindowsFS) OpenFile(p string, flags int, perm os.FileMode) (gofs.File, error) {
-	p, e := ftpWindowsPath(p)
+	return f.openFile(p, flags, perm, false)
+}
+
+func (f *ftpWindowsFS) openFile(p string, flags int, perm os.FileMode, metadata bool) (gofs.File, error) {
+	p, dir, e := f.backend.volumePath(p)
 	if e != nil {
 		return nil, e
+	}
+	if dir != nil {
+		if flags&(os.O_CREATE|os.O_TRUNC|os.O_APPEND|os.O_WRONLY|os.O_RDWR) != 0 {
+			return nil, windows.STATUS_ACCESS_DENIED
+		}
+		return dir, nil
+	}
+	if metadata {
+		return f.pool.acquire(p)
 	}
 	h, e := f.backend.openWithMetadata(p, flags, perm, true)
 	if e != nil {
@@ -148,33 +161,36 @@ func (f *ftpWindowsFS) OpenFile(p string, flags int, perm os.FileMode) (gofs.Fil
 	return &ftpWindowsFile{fileHandle: h}, nil
 }
 func (f *ftpWindowsFS) Stat(p string) (os.FileInfo, error) {
-	p, e := ftpWindowsPath(p)
+	p, dir, e := f.backend.volumePath(p)
 	if e != nil {
 		return nil, e
+	}
+	if dir != nil {
+		return dir.Stat()
 	}
 	i, e := f.backend.stat(p)
 	return i, ftpWindowsError(e)
 }
 func (f *ftpWindowsFS) Mkdir(p string, perm os.FileMode) error {
-	p, e := ftpWindowsPath(p)
+	p, e := f.backend.mutablePath(p)
 	if e != nil {
 		return e
 	}
 	return ftpWindowsError(f.backend.mkdir(p, perm))
 }
 func (f *ftpWindowsFS) Remove(p string) error {
-	p, e := ftpWindowsPath(p)
+	p, e := f.backend.mutablePath(p)
 	if e != nil {
 		return e
 	}
 	return ftpWindowsError(f.backend.remove(p, removeByType))
 }
 func (f *ftpWindowsFS) Rename(a, b string) error {
-	a, e := ftpWindowsPath(a)
+	a, e := f.backend.mutablePath(a)
 	if e != nil {
 		return e
 	}
-	b, e = ftpWindowsPath(b)
+	b, e = f.backend.mutablePath(b)
 	if e != nil {
 		return e
 	}
@@ -321,7 +337,7 @@ func (f *ftpWindowsFile) SetBasicInfo(name string, flags winfsp.SetBasicInfoFlag
 	}
 	p := f.path
 	if name != "" {
-		local, err := ftpWindowsPath(name)
+		local, err := f.fs.mutablePath(name)
 		if err != nil {
 			return nil, err
 		}
