@@ -181,51 +181,6 @@ func (b *Backend) accept(ctx context.Context, ln net.Listener) {
 	}
 }
 
-func (b *Backend) readPackets(ctx context.Context, conn *net.UDPConn) {
-	defer b.wg.Done()
-	buf := make([]byte, 65535)
-	for {
-		n, peer, err := conn.ReadFromUDPAddrPort(buf)
-		if err != nil {
-			b.closeResources()
-			return
-		}
-		cookie, value, err := b.lookup(peer, 17)
-		if err != nil {
-			continue
-		}
-		dst, _, _, err := decodeOriginalRecord(value)
-		if err != nil {
-			continue
-		}
-		sessionKey := makeUDPSessionKey("udp6", peer, cookie)
-		b.mu.Lock()
-		port := b.sessions[sessionKey]
-		fresh := port == nil
-		if fresh {
-			port = &packetPort{ctx: ctx, backend: b, conn: conn, peer: peer, cookie: cookie, sessionKey: sessionKey, in: make(chan Packet, 64), done: make(chan struct{})}
-			b.sessions[sessionKey] = port
-		}
-		b.mu.Unlock()
-		if fresh {
-			flow := Flow{Proto: DestinationUDP, OrigDst: dst, Packets: port}
-			select {
-			case b.flows <- flow:
-			case <-ctx.Done():
-				return
-			}
-		}
-		packet := Packet{Dst: dst, Payload: append([]byte(nil), buf[:n]...)}
-		select {
-		case port.in <- packet:
-		case <-ctx.Done():
-			return
-		case <-port.done:
-			continue
-		}
-	}
-}
-
 func (b *Backend) readPackets4(ctx context.Context, conn *net.UDPConn) {
 	defer b.wg.Done()
 	raw, err := conn.SyscallConn()

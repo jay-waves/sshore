@@ -20,7 +20,7 @@ $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 ssho --version
 
 $env:SSHO_TEST_WINDIVERT = '1'
-& $testExe '-test.run=^TestWinDivertBatchLoopback$' '-test.timeout=20s' '-test.v'
+& $testExe '-test.run=^TestWinDivert(BatchLoopback|VirtualAddress)$' '-test.timeout=20s' '-test.v'
 $env:SSHO_TEST_WINDIVERT = $null
 
 $testNames = @(

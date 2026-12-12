@@ -574,7 +574,7 @@ func (windowsTunnelPlatform) newDaemon(tasks *daemonTasks) daemonTunnel {
 	return &windowsTunDaemon{tasks: tasks}
 }
 
-func (windowsTunnelPlatform) serveReverseAgent(*stdioPipe, string, *peerRecord) error {
+func (windowsTunnelPlatform) serveReverseAgent(*stdioPipe, string, peerRecord, netip.Addr) error {
 	return errReverseTunUnsupported
 }
 

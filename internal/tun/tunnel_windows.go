@@ -3,7 +3,6 @@
 package tun
 
 import (
-	"context"
 	"encoding/binary"
 	"fmt"
 	"log"
@@ -13,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 const divertOutbound uint32 = 1 << 17
@@ -38,57 +39,63 @@ type windowsTunnel struct {
 	next             uint16
 }
 
+// WinDivert has no account scope. Hold a named object until the last
+// protocol releases this address, including across Windows login sessions.
+func reserveWindowsAddress(addr netip.Addr) (func(), error) {
+	name, err := windows.UTF16PtrFromString("Global\\ssho-tunnel-" + addr.String())
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateMutex(nil, false, name)
+	switch err {
+	case windows.ERROR_ALREADY_EXISTS:
+		windows.CloseHandle(h)
+		return nil, nil
+	case windows.ERROR_ACCESS_DENIED:
+		return nil, nil
+	case nil:
+		return func() { windows.CloseHandle(h) }, nil
+	default:
+		return nil, err
+	}
+}
+
 func newTunnel(n *Network) (Tunnel, bool, error) {
+	n.reserve = reserveWindowsAddress
 	return &windowsTunnel{network: n, forward: make(map[divertTuple]*tcpMapping), reverse: make(map[divertTuple]*tcpMapping), udp: make(map[divertTuple]*udpMapping), next: 49152}, true, nil
 }
 
-func (c *windowsTunnel) Start(parent context.Context, addr netip.Addr, sshPort uint16, protocol Protocol, dialer Dialer, reverse bool) (*Session, error) {
-	if reverse {
-		return nil, fmt.Errorf("reverse tunnels are currently supported on Linux only")
+func (c *windowsTunnel) Start(s *Session) error {
+	if s.resource.Reverse {
+		return fmt.Errorf("reverse tunnels require Linux")
 	}
-	if err := parent.Err(); err != nil {
-		return nil, err
-	}
-	if c.listener == nil && protocol&ProtocolTCP != 0 {
-		listener, err := net.ListenTCP("tcp4", &net.TCPAddr{})
+	if c.listener == nil && s.protocol == ProtocolTCP {
+		listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 		if err != nil {
-			return nil, err
+			return err
 		}
 		c.listener = listener
 		c.relay = listener.Addr().(*net.TCPAddr).AddrPort().Port()
 		go c.accept(listener)
 	}
-	ctx, cancel := context.WithCancel(parent)
-	session := &Session{network: c.network, tunnel: c, dialer: dialer, ctx: ctx, cancel: cancel, host: addr, sshPort: sshPort, protocol: protocol, reverse: reverse}
-	c.network.addHost(session)
-	if err := c.configure(nil); err != nil {
-		cancel()
-		c.network.removeHost(addr)
-		return nil, err
-	}
-	return session, nil
+	return c.configure(nil)
 }
 
 func (c *windowsTunnel) configure(exclude *Session) error {
 	var terms []string
-	c.network.hostsMu.RLock()
 	for _, s := range c.network.hosts {
 		if s == exclude {
 			continue
 		}
 		if s.protocol&ProtocolTCP != 0 {
-			terms = append(terms, fmt.Sprintf("(tcp and !loopback and ip.DstAddr == %s and tcp.DstPort != %d)", s.host, s.sshPort))
+			terms = append(terms, fmt.Sprintf("(tcp and ip.DstAddr == %s)", s.host))
 		}
 		if s.protocol&ProtocolUDP != 0 {
 			terms = append(terms, fmt.Sprintf("(udp and ip.DstAddr == %s)", s.host))
 		}
 	}
-	c.network.hostsMu.RUnlock()
 	var next *divertDriver
 	if len(terms) != 0 {
-		if c.relay != 0 {
-			terms = append(terms, fmt.Sprintf("(tcp and tcp.SrcPort == %d and !loopback)", c.relay))
-		}
 		sort.Strings(terms)
 		priority := int16(1)
 		c.mu.Lock()
@@ -97,7 +104,7 @@ func (c *windowsTunnel) configure(exclude *Session) error {
 		}
 		c.mu.Unlock()
 		var err error
-		next, err = openDivert("outbound and ip and !impostor and ("+strings.Join(terms, " or ")+")", priority)
+		next, err = openDivert("outbound and loopback and ip and !impostor and ("+strings.Join(terms, " or ")+")", priority)
 		if err != nil {
 			return err
 		}
@@ -118,6 +125,13 @@ func (c *windowsTunnel) configure(exclude *Session) error {
 func (c *windowsTunnel) Release(s *Session) {
 	if err := c.configure(s); err != nil {
 		log.Printf("update WinDivert filter: %v", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, m := range c.forward {
+		if m.session == s {
+			c.deleteTCP(m)
+		}
 	}
 }
 
@@ -162,11 +176,9 @@ func (c *windowsTunnel) tunnelFailed(d *divertDriver, err error) {
 	}
 	log.Printf("WinDivert capture failed: %v", err)
 	c.network.failed = true
-	c.network.hostsMu.RLock()
 	for _, s := range c.network.hosts {
 		s.cancel()
 	}
-	c.network.hostsMu.RUnlock()
 }
 
 func (c *windowsTunnel) processBatch(d *divertDriver, data []byte, addresses []divertAddress) error {
@@ -228,8 +240,8 @@ func (c *windowsTunnel) process(p []byte, addr *divertAddress) (keep, modified b
 }
 
 func (c *windowsTunnel) session(ip netip.Addr, protocol Protocol) *Session {
-	s := c.network.host(ip)
-	if s == nil || s.protocol&protocol == 0 || s.ctx.Err() != nil {
+	s := c.network.host(ip, protocol)
+	if s == nil || s.ctx.Err() != nil {
 		return nil
 	}
 	return s
@@ -240,11 +252,11 @@ func (c *windowsTunnel) translateTCP(p []byte, off int, t divertTuple, addr *div
 	defer c.mu.Unlock()
 	if m := c.reverse[t]; m != nil {
 		rewriteIPv4(p, off, m.original.dst, m.original.src)
-		addr.Flags &^= divertOutbound
+		addr.Flags |= divertOutbound
 		return true, true
 	}
 	s := c.session(t.dst.Addr(), ProtocolTCP)
-	if s == nil || t.dst.Port() == s.sshPort || t.src.Port() == c.relay {
+	if s == nil {
 		return true, false
 	}
 	syn := p[off+13]&0x12 == 0x02
@@ -282,7 +294,7 @@ func (c *windowsTunnel) translateTCP(p []byte, off int, t divertTuple, addr *div
 			if port == c.relay {
 				continue
 			}
-			translated := divertTuple{netip.AddrPortFrom(t.dst.Addr(), port), netip.AddrPortFrom(t.src.Addr(), c.relay)}
+			translated := divertTuple{netip.AddrPortFrom(t.dst.Addr(), port), netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), c.relay)}
 			reverse := divertTuple{translated.dst, translated.src}
 			if c.reverse[reverse] != nil {
 				continue
@@ -296,7 +308,7 @@ func (c *windowsTunnel) translateTCP(p []byte, off int, t divertTuple, addr *div
 		return false, false
 	}
 	rewriteIPv4(p, off, m.reflected.src, m.reflected.dst)
-	addr.Flags &^= divertOutbound
+	addr.Flags |= divertOutbound
 	return true, true
 }
 

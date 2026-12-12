@@ -108,7 +108,6 @@ func (d *divertDriver) receiveBatch(packets []byte, addresses []divertAddress) (
 
 func (d *divertDriver) inject(b []byte, addr *divertAddress, modified bool) error {
 	if modified {
-		addr.Flags &^= divertOutbound
 		if err := d.calculateChecksums(b, addr); err != nil {
 			return err
 		}

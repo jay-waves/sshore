@@ -55,6 +55,8 @@ func (c resourceConfig) record() ResourceRecord {
 	case "tunnel":
 		n := c.Tunnel
 		record.Name, record.Host, record.Direction = n.Name, n.Host, "<-"
+		record.Remote = n.Target.String()
+		record.Detail = n.Target.String() + ":" + n.Protocol
 		if n.Reverse {
 			record.Direction = "->"
 		}
@@ -223,8 +225,12 @@ func reportResourceStartup(record ResourceRecord) {
 		} else {
 			detail = fmt.Sprintf("%s:%s -> %s · %s", record.Host, record.Remote, record.Mountpoint, mode)
 		}
-	} else if record.Kind == "tunnel" && record.Direction == "->" {
-		detail = fmt.Sprintf("%s -> local services at %s", record.Host, record.HostIP)
+	} else if record.Kind == "tunnel" {
+		if record.Direction == "->" {
+			detail = fmt.Sprintf("local:%s -> %s", record.Detail, record.Host)
+		} else {
+			detail = record.Host + ":" + record.Detail
+		}
 	}
 	logutil.New(os.Stdout).Info(fmt.Sprintf("Started %s/%s: %s", record.Kind, name, cleanText(detail)))
 }

@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/jay-waves/sshore/internal/mnt/sftp"
+	"github.com/jay-waves/sshore/internal/tun"
 	"github.com/pkg/sftp/v2/localfs"
 )
 
@@ -62,21 +63,20 @@ func runRemoteService(args []string) error {
 			return err
 		}
 		return writeControlJSON(os.Stdout, stats)
-	case "tun-agent":
-		return serveTunAgent(agentStdio(), req.Peer)
-	case "tun-reverse-agent":
-		if req.Protocol != "tcp" && req.Protocol != "udp" {
-			return usage("invalid reverse tunnel protocol")
+	case "tun-agent", "tun-reverse-agent":
+		if !tun.ValidTarget(req.TunnelTarget) || req.Protocol != "tcp" && req.Protocol != "udp" || req.Peer == nil || req.Peer.Kind != "tunnel" {
+			return usage("invalid tunnel request")
+		}
+		if err := validateRemoteTask(*req.Peer); err != nil {
+			return err
+		}
+		if req.Operation == "tun-agent" {
+			return serveTunAgent(agentStdio(), *req.Peer, req.TunnelTarget, req.Protocol)
 		}
 		if tunnelBackend == nil {
 			return errReverseTunUnsupported
 		}
-		if req.Peer != nil {
-			if err := validateRemoteTask(*req.Peer); err != nil {
-				return err
-			}
-		}
-		return tunnelBackend.serveReverseAgent(agentStdio(), req.Protocol, req.Peer)
+		return tunnelBackend.serveReverseAgent(agentStdio(), req.Protocol, *req.Peer, req.TunnelTarget)
 	}
 	return usage("unknown remote service operation")
 }

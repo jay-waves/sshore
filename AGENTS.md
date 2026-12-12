@@ -27,7 +27,7 @@
   request decoding, and release check. Dispatch once on the service operation and hand the
   stream to that handler. Keep daemon and hosted shell dispatch at their own wire boundaries.
 - The client initiates mount and tunnel operations over SSH. The client daemon owns reverse
-  operations (`mount local[:PATH] HOST` and `tunnel local[:PROTOCOL] HOST`). The host serves the requested resource.
+  operations (`mount local[:PATH] HOST` and `tunnel local[:IPv4][:PROTOCOL] HOST`). The host serves the requested resource.
 - Daemons own registered work; workers execute it. 
 
 | Command | Responsibility |

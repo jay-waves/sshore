@@ -22,8 +22,8 @@ endpoint selected during setup. The pipes need no WSL network configuration. `mo
 | `shell`, `attach` | The initiating client owns the SSH connection. Each attachment uses separate SSH TCP channels for control and terminal data. | An exec channel selects or creates the remote task. The daemon validates the version and data-channel token in the attach request. |
 | `shell HOST -- COMMAND` without a PTY | One SSH exec channel carries stdin, stdout and stderr. | The service runs the command through the account's shell and returns its exit status. |
 | `mount HOST` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The remote service checks release compatibility, then the mount handshake returns account identity and remote home. |
-| `tunnel HOST[:PROTOCOL] [local]` | One SSH exec channel runs the remote tunnel agent. TCP is the default; `:udp` selects UDP. | The local tunnel worker captures selected protocols with WinDivert on Windows or selected flows with eBPF on Linux. |
-| `tunnel local[:PROTOCOL] HOST` | The client exposes TCP (default) or UDP services on Linux `HOST`; remote traffic returns over SSH streams. The host worker uses the capabilities granted to the installed `ssho`. | Remote processes connect to `127.0.0.2:PORT` to reach the matching client loopback service. The client daemon owns the task and SSH carrier. |
+| `tunnel HOST[:IPv4][:PROTOCOL] [local]` | One SSH exec channel runs the remote tunnel agent. TCP is the default; `:udp` selects UDP. | The local tunnel worker captures selected protocols with WinDivert on Windows or selected flows with eBPF on Linux. |
+| `tunnel local[:IPv4][:PROTOCOL] HOST` | The client exposes TCP (default) or UDP services on Linux `HOST`; remote traffic returns over SSH streams. The host worker uses the capabilities granted to the installed `ssho`. | Remote processes use the printed virtual IP and original port to reach the selected client-side address. The client daemon owns the task and SSH carrier. |
 | `tunnel WSL_DISTRO` on Windows | No SSH connection. | Requires WSL 2 NAT mode and a usable IPv4 address; prints it directly. |
 | `mount local[:PATH] HOST` | The client exports the selected directory (defaulting to its home) over SFTP to `HOST`. | The remote mount appears at `~/n/<client-hostname>`. |
 | `lsof HOST[:tcp|udp]` | One SSH exec channel to the selected host. | The host returns listeners for the selected protocol in one reply. |
@@ -54,10 +54,17 @@ destination IP.
 The account daemon remains unprivileged on both platforms and controls worker
 lifecycle through a private pipe or socket.
 
-The daemon resolves each SSH connection's IPv4 peer and captures traffic to
-that exact address. Windows shares one WinDivert capture and Linux uses one
-eBPF destination map, both across all imported peers. Neither platform creates
-a TUN adapter, assigns virtual addresses, or adds routes.
+Each capture worker allocates a virtual IPv4 address from `127.64.0.0/16` for each active
+source and target IP. Use the last line printed by `ssho tunnel` or check `ssho pslist`.
+The address can change after the last protocol stops. No route or TUN adapter is added.
+Only registered address and protocol pairs are captured. Other loopback traffic passes through.
+
+For example, `ssho tunnel work:192.168.1.10` and `ssho tunnel work:192.168.1.10:udp` share
+an address. Another SSH host can expose the same private IP at a different virtual address.
+The source side connects to the requested IPv4 address (default `127.0.0.1`) on the original
+port. One task exposes all ports of its protocol on that address. Choose a trusted peer.
+The IP is fixed at startup. A reverse peer cannot select a different client-side IP per flow.
+The virtual pool, unspecified addresses, multicast, link-local and broadcast are excluded.
 
 Windows requests administrator permission when the first tunnel starts. Linux
 uses the capabilities granted to the installed `ssho`. Later tunnel tasks reuse
@@ -68,16 +75,17 @@ key permissions. Linux attaches TCP and UDP hooks once. The small destination
 map has one entry per imported IPv4 address; its bits select TCP, UDP, or both.
 Unregistered destinations pass through. UDP passes through by default until
 `:udp` sets its bit.
-The eBPF hook excludes the ssho daemon itself so its SSH control connections
-cannot loop into the import. Both platforms also exempt the configured SSH
-TCP port at each peer address.
+The Windows worker reserves each active virtual IP across login sessions. Linux capture
+is scoped to the user's cgroup. SSH connections to the real host remain independent.
 The Linux worker uses the invoking user's SSH configuration and `~/.ssho`
 state; the account daemon stays under the current user. Windows
 packages include the WinDivert runtime. macOS tunnels are unsupported.
 
 `HOST_IP` is available in later local managed shells while the import is active,
-including WSL managed shells through `WSLENV`.
-`ssho kill ID` ends that host's forwarding. Windows tunnel shutdown closes that
+including WSL managed shells through `WSLENV`. Named IP imports use a suffix, for example
+`WORK_192_168_1_10_IP`. Reverse mappings belong to the remote namespace and are not
+injected into local shells.
+`ssho kill ID` ends the selected protocol task. Windows tunnel shutdown closes that
 host's SSH carrier; account-daemon shutdown closes the worker pipe and shared
 WinDivert capture. Linux shutdown detaches the eBPF links.
 `ssho kill --all --reset` clears account state. Stop the daemon and its tasks

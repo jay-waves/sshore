@@ -58,8 +58,8 @@ mkdir -p "$test_group"
         -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=no \
         -o LogLevel=VERBOSE -o AllowUsers=sshore-fixture -o 'Subsystem=sftp internal-sftp'
 )
-# A second SSH endpoint in its own network namespace lets the integration
-# test verify that eBPF redirects real-IP traffic before ordinary routing.
+# The peer namespace serves both loopback and LAN targets. Port 2224
+# listens only on the LAN address so a hard-coded loopback dial fails.
 ip netns add sshore-peer
 ip link add sshore-host type veth peer name sshore-peer0
 ip link set sshore-peer0 netns sshore-peer

@@ -15,7 +15,7 @@ Run explicit `bash -c` in the command console on the host and in the directory
 shown by the prompt.
 
 Evaluate [eBPF for Windows](https://microsoft.github.io/ebpf-for-windows/) as a future
-alternative to WinDivert for exact SSH peer IP capture. Verify TCP and UDP forwarding,
+alternative to WinDivert for exact virtual IP capture. Verify TCP and UDP forwarding,
 required privileges, and deployment on Windows 11 and Server 2025.
 
 Validate Linux eBPF TCP and UDP forwarding, cleanup, and the installed

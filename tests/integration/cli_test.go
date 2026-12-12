@@ -121,6 +121,10 @@ func TestCLI(t *testing.T) {
 	// These commands reach the handler, which can record the failure in the client log.
 	for _, tc := range []scenario{
 		{"remote startup directory may end in a literal colon", []string{"sh", "work:/srv/build:"}, 1, "an interactive terminal is required"},
+		{"virtual destinations cannot recurse", []string{"tunnel", "work:127.64.0.12:udp"}, 2, "IPv4"},
+		{"subnets cannot become tunnel targets", []string{"tunnel", "work:192.168.1.0/24"}, 2, "IPv4"},
+		{"tunnels reject a wildcard address", []string{"tunnel", "local:0.0.0.0", "work"}, 2, "IPv4"},
+		{"local IP needs an explicit host", []string{"tunnel", "local:192.168.1.10:udp"}, 2, "explicit remote host"},
 		{"local tunnel requires a remote host", []string{"tunnel", "local"}, 2, ""},
 		{"local UDP tunnel requires a remote host", []string{"tun", "local:udp"}, 2, ""},
 		{"tunnel rejects two local endpoints", []string{"tunnel", "local:tcp", "local"}, 2, ""},

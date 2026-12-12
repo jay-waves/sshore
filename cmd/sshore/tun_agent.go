@@ -14,16 +14,14 @@ import (
 	"github.com/jay-waves/sshore/internal/tun"
 )
 
-func serveTunAgent(c *stdioPipe, peer *peerRecord) error {
+func serveTunAgent(c *stdioPipe, peer peerRecord, target netip.Addr, protocol string) error {
 	mux, err := sshio.NewStreamMux(c, false)
 	if err != nil {
 		return err
 	}
 	defer mux.Close()
-	if peer != nil {
-		release := beginIncomingTask(*peer, func() { _ = mux.Close() })
-		defer release()
-	}
+	release := beginIncomingTask(peer, func() { _ = mux.Close() })
+	defer release()
 	control, err := mux.AcceptStream()
 	if err != nil {
 		return err
@@ -42,27 +40,27 @@ func serveTunAgent(c *stdioPipe, peer *peerRecord) error {
 			workers.Wait()
 			return nil
 		}
-		workers.Go(func() { serveTunFlow(stream) })
+		workers.Go(func() { serveTunFlow(stream, target, protocol) })
 	}
 }
 
-func serveTunFlow(stream sshio.Stream) {
+func serveTunFlow(stream sshio.Stream, target netip.Addr, protocol string) {
 	defer stream.Close()
 	var request [3]byte
 	if _, err := io.ReadFull(stream, request[:]); err != nil {
 		return
 	}
 	port := binary.BigEndian.Uint16(request[1:])
-	if port == 0 || request[0] != 't' && request[0] != 'u' {
+	if port == 0 || request[0] != protocol[0] {
 		_, _ = stream.Write([]byte{1})
 		return
 	}
-	address := net.JoinHostPort("127.0.0.1", fmt.Sprint(port))
+	address := netip.AddrPortFrom(target, port)
 	switch request[0] {
 	case 't':
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp4", address)
+		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp4", address.String())
 		if err != nil {
 			_, _ = stream.Write([]byte{1})
 			return
@@ -73,12 +71,7 @@ func serveTunFlow(stream sshio.Stream) {
 		}
 		relayTCPStream(conn, stream)
 	case 'u':
-		remote, err := net.ResolveUDPAddr("udp4", address)
-		if err != nil {
-			_, _ = stream.Write([]byte{1})
-			return
-		}
-		socket, err := net.DialUDP("udp4", nil, remote)
+		socket, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(address))
 		if err != nil {
 			_, _ = stream.Write([]byte{1})
 			return
@@ -173,7 +166,7 @@ func openTunAgent(ctx context.Context, config tunConfig, service *resourceServic
 	peer := service.peerTask("tunnel")
 	connection := remoteService(sshio.Options{
 		Host: config.Host, Args: config.SSH, Environment: env, Directory: service.directory,
-	}, remoteServiceRequest{Operation: "tun-agent", Peer: &peer, onHost: service.observePeer})
+	}, remoteServiceRequest{Operation: "tun-agent", TunnelTarget: config.Target, Protocol: config.Protocol, Peer: &peer, onHost: service.observePeer})
 	connection.Confirm, connection.Secret = auth.callbacks()
 	process, err := sshio.Start(ctx, withSSHDiagnostics(connection, service.logWriter(), auth), service.logWriter())
 	if err != nil {

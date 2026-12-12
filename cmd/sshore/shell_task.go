@@ -454,7 +454,16 @@ func (s *daemonTasks) withImportsLocked(source []string) ([]string, []string, []
 			name = "_" + name
 		}
 		if record.Kind == "tunnel" && record.HostIP != "" {
+			if record.Direction == "->" {
+				continue
+			}
+			if record.Remote != "" && record.Remote != "127.0.0.1" {
+				name += "_" + strings.ReplaceAll(record.Remote, ".", "_")
+			}
 			key := name + "_IP"
+			if slices.Contains(names, key) {
+				continue
+			}
 			names = append(names, key)
 			additions = append(additions, key+"="+record.HostIP)
 			wslVariables = append(wslVariables, key)

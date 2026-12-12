@@ -79,10 +79,11 @@ ssho mount pi:/srv/app        # Mount only /srv/app
 ssho mount pi:~               # Mount only the remote account's home
 ssho mount local pi           # Export the client home to pi
 ssho mount local:/srv/app pi  # Export only the local /srv/app directory
-ssho tunnel pi                # Route TCP traffic to the SSH peer
-ssho tunnel pi:udp            # Route UDP traffic to the SSH peer
-ssho tunnel local pi          # Reach client TCP services from pi at 127.0.0.2
-ssho tunnel local:udp pi      # Reach client UDP services from pi at 127.0.0.2
+ssho tunnel pi                # Import TCP services on pi's 127.0.0.1
+ssho tunnel pi:192.168.1.10   # Import a different IPv4 address via pi
+ssho tunnel pi:192.168.1.10:udp  # Add UDP on the same virtual IP
+ssho tunnel local pi          # Access client TCP services from pi
+ssho tunnel local:192.168.1.10:udp pi  # Access UDP on the client's LAN from pi
 ```
 
 Unix mirrors paths under `~/n/<hostname>`. Windows assigns a free drive letter.
@@ -90,8 +91,9 @@ A Windows host's drives appear as `c/`, `d/`, and so on when mounting its root.
 On Windows, `ssho mount <WSL-distro>[:/path]` prints the WSL UNC directory
 directly instead of starting an SFTP mount. Pass that UNC path to `ssho sh` to
 open a WSL shell in the directory.
-`tunnel` supports
-Linux and Windows. TCP is the default; `:udp` selects UDP. See [tunnels](docs/network.md).
+
+On Linux and Windows, connect to the printed virtual IP using the original service port.
+For a reverse tunnel, use that IP on the Linux SSH host. See [tunnels](docs/network.md).
 
 Use `ssho pslist` to see running tasks.
 

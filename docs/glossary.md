@@ -12,8 +12,8 @@
 - **Mount** A remote directory exposed to local applications through SFTP and FUSE/WinFsp.
 - **Mount agent** The SSH-side SFTP service that supplies files to a direct mount.
 - **Mount export** A local directory served over SSH so it can be mounted on the remote host.
-- **Tunnel** A managed forwarding task that exposes a remote host's loopback services through SSH.
-- **Tunnel agent** The short-lived SSH-side service that opens remote loopback connections and relays TCP streams or UDP datagrams. It runs on the tunnel peer.
+- **Tunnel** A managed forwarding task that exposes an IPv4 destination through SSH at a virtual loopback IP.
+- **Tunnel agent** The short-lived SSH-side service that opens connections to the selected IPv4 address and relays TCP streams or UDP datagrams. It runs on the tunnel peer.
 - **Tunnel worker** The capability-enabled or elevated process shared by tunnel tasks. It captures selected packets with WinDivert on Windows or eBPF on Linux and sends flows through their SSH carriers. The worker owns platform capture resources; the account daemon owns its lifecycle.
 - **Source naming** User-facing text spells Mount and Tunnel. Feature files and internal worker/agent names use `mnt` and `tun`; `agent` means the SSH-side service, and `worker` means the shared local process.
 - **Resource** A collective name for mounts and tunnels, which have lifetimes independent of shell

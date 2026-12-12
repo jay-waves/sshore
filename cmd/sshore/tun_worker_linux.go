@@ -227,7 +227,7 @@ func (linuxTunnelPlatform) runWorker(args []string) (int, error) {
 				if request.Protocol == "udp" {
 					transport = tun.ProtocolUDP
 				}
-				_ = serveReverseTunnelRoute(conn, transport, &network, ctx)
+				_ = serveReverseTunnelRoute(conn, transport, request.Resource, &network, ctx)
 			}(bufferedConn{Conn: conn, reader: reader}, request)
 		default:
 			_ = conn.Close()
@@ -390,7 +390,7 @@ func removeStaleTunWorkerSocket(workerID string) {
 	}
 }
 
-func serveReverseTunnelRoute(c net.Conn, protocol tun.Protocol, network *tun.Network, parent context.Context) error {
+func serveReverseTunnelRoute(c net.Conn, protocol tun.Protocol, resource tun.Resource, network *tun.Network, parent context.Context) error {
 	mux, err := sshio.NewStreamMux(c, false)
 	if err != nil {
 		return err
@@ -407,17 +407,13 @@ func serveReverseTunnelRoute(c net.Conn, protocol tun.Protocol, network *tun.Net
 		_, _ = io.Copy(io.Discard, control)
 		cancel()
 	}()
-	session, err := network.StartReverse(ctx, protocol, tunDialer{mux: mux})
+	session, err := network.Start(ctx, resource, protocol, tunDialer{mux: mux})
 	if err != nil {
 		_ = writeControlJSON(control, resourceStartup{Error: err.Error()})
 		return err
 	}
 	defer session.Close()
-	if session.Addr() != netip.MustParseAddr(tun.ReverseAddress) {
-		_ = writeControlJSON(control, resourceStartup{Error: "reverse tunnel address mismatch"})
-		return errors.New("reverse tunnel address mismatch")
-	}
-	if err := writeControlJSON(control, resourceStartup{ResourceRecord: ResourceRecord{HostIP: tun.ReverseAddress}}); err != nil {
+	if err := writeControlJSON(control, resourceStartup{ResourceRecord: ResourceRecord{HostIP: session.Addr().String()}}); err != nil {
 		return err
 	}
 	<-ctx.Done()
@@ -471,7 +467,7 @@ func (linuxTunnelPlatform) newDaemon(tasks *daemonTasks) daemonTunnel {
 	return linuxTunDaemon{tasks: tasks}
 }
 
-func (linuxTunnelPlatform) serveReverseAgent(c *stdioPipe, protocol string, peer *peerRecord) error {
+func (linuxTunnelPlatform) serveReverseAgent(c *stdioPipe, protocol string, peer peerRecord, target netip.Addr) error {
 	worker, workerID, err := startLinuxTunWorker()
 	if err != nil {
 		return err
@@ -490,11 +486,9 @@ func (linuxTunnelPlatform) serveReverseAgent(c *stdioPipe, protocol string, peer
 	if err := writeResourceReady(control); err != nil {
 		return err
 	}
-	if peer != nil {
-		release := beginIncomingTask(*peer, func() { _ = carrier.Close() })
-		defer release()
-	}
-	workerConn, err := connectLinuxTunWorker(linuxTunWorkerRequest{WorkerID: workerID, Mode: 'r', Protocol: protocol})
+	release := beginIncomingTask(peer, func() { _ = carrier.Close() })
+	defer release()
+	workerConn, err := connectLinuxTunWorker(linuxTunWorkerRequest{WorkerID: workerID, Mode: 'r', Protocol: protocol, Resource: tun.Resource{Host: peer.AccountID, Target: target, Reverse: true}})
 	if err != nil {
 		return err
 	}
@@ -527,6 +521,7 @@ func (linuxTunnelPlatform) launchForward(config resourceConfig) (ResourceRecord,
 }
 
 type linuxTunWorkerRequest struct {
+	Resource    tun.Resource
 	WorkerID    string
 	Mode        byte
 	Protocol    string

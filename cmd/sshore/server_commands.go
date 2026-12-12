@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -35,18 +36,19 @@ type remoteServiceHello struct {
 }
 
 type remoteServiceRequest struct {
-	onHost    func(hostInfo)
-	Argv      []string          `json:"argv,omitempty"`
-	Mount     *mntExportRequest `json:"mount,omitempty"`
-	Peer      *peerRecord       `json:"peer,omitempty"`
-	Snapshot  *daemonSnapshot   `json:"snapshot,omitempty"`
-	Release   string            `json:"release"`
-	Operation string            `json:"operation"`
-	Protocol  string            `json:"protocol,omitempty"`
-	Mode      string            `json:"mode,omitempty"`
-	Name      string            `json:"name,omitempty"`
-	Directory string            `json:"directory,omitempty"`
-	Instance  TaskID            `json:"instance,omitzero"`
+	TunnelTarget netip.Addr `json:"tunnel_target,omitzero"`
+	onHost       func(hostInfo)
+	Argv         []string          `json:"argv,omitempty"`
+	Mount        *mntExportRequest `json:"mount,omitempty"`
+	Peer         *peerRecord       `json:"peer,omitempty"`
+	Snapshot     *daemonSnapshot   `json:"snapshot,omitempty"`
+	Release      string            `json:"release"`
+	Operation    string            `json:"operation"`
+	Protocol     string            `json:"protocol,omitempty"`
+	Mode         string            `json:"mode,omitempty"`
+	Name         string            `json:"name,omitempty"`
+	Directory    string            `json:"directory,omitempty"`
+	Instance     TaskID            `json:"instance,omitzero"`
 }
 
 func startHostService(ctx context.Context, route options, req remoteServiceRequest) (*sshio.Process, error) {

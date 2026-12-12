@@ -64,16 +64,13 @@ func newTunnel(n *Network) (Tunnel, bool, error) {
 	return &linuxTunnel{network: n}, true, nil
 }
 
-// Start attaches one cgroup eBPF backend and adds the SSH peer to its exact
+// Start attaches one cgroup eBPF backend and adds the virtual address to its exact
 // destination map without detaching the hook or interrupting existing flows.
-func (c *linuxTunnel) Start(parent context.Context, addr netip.Addr, sshPort uint16, protocol Protocol, dialer Dialer, reverse bool) (*Session, error) {
-	if err := parent.Err(); err != nil {
-		return nil, err
-	}
+func (c *linuxTunnel) Start(s *Session) error {
 	if c.backend == nil {
 		cgroup, err := userCgroupPath()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		c.ctx, c.cancel = context.WithCancel(context.Background())
 		c.backend = &linuxebpf.Backend{
@@ -84,59 +81,21 @@ func (c *linuxTunnel) Start(parent context.Context, addr netip.Addr, sshPort uin
 		if err != nil {
 			c.cancel()
 			c.backend, c.cancel, c.ctx = nil, nil, nil
-			return nil, fmt.Errorf("attach Linux eBPF tunnel (ssho requires CAP_BPF and CAP_NET_ADMIN): %w", err)
+			return fmt.Errorf("attach Linux eBPF tunnel (ssho requires CAP_BPF and CAP_NET_ADMIN): %w", err)
 		}
 		go c.forward(c.ctx, flows)
 	}
-	ctx, cancel := context.WithCancel(parent)
-	session := &Session{
-		network: c.network, tunnel: c, dialer: dialer,
-		ctx: ctx, cancel: cancel, host: addr, sshPort: sshPort, protocol: protocol, reverse: reverse,
+	if err := s.ctx.Err(); err != nil {
+		return err
 	}
-	c.network.addHost(session)
-	rollback := func() {
-		cancel()
-		c.network.removeHost(addr)
-		if protocol&ProtocolTCP != 0 {
-			if !reverse {
-				_ = c.backend.UpdateSSHPort(addr, sshPort, false)
-			}
-			_ = c.backend.UpdateDestination(addr, linuxebpf.DestinationTCP, false)
-		}
-		if protocol&ProtocolUDP != 0 {
-			_ = c.backend.UpdateDestination(addr, linuxebpf.DestinationUDP, false)
-		}
-	}
-	if protocol&ProtocolTCP != 0 {
-		if !reverse {
-			if err := c.backend.UpdateSSHPort(addr, sshPort, true); err != nil {
-				rollback()
-				return nil, fmt.Errorf("exempt SSH control port %d: %w", sshPort, err)
-			}
-		}
-		if err := c.backend.UpdateDestination(addr, linuxebpf.DestinationTCP, true); err != nil {
-			rollback()
-			return nil, err
-		}
-	}
-	if protocol&ProtocolUDP != 0 {
-		if err := c.backend.UpdateDestination(addr, linuxebpf.DestinationUDP, true); err != nil {
-			rollback()
-			return nil, fmt.Errorf("enable UDP destination %s: %w", addr, err)
-		}
-	}
-	if err := parent.Err(); err != nil {
-		rollback()
-		return nil, err
-	}
-	return session, nil
+	return c.backend.UpdateDestination(s.host, uint8(s.protocol), true)
 }
 
 func (c *linuxTunnel) forward(runCtx context.Context, flows <-chan linuxebpf.Flow) {
 	for flow := range flows {
 		if flow.Proto == linuxebpf.DestinationUDP && flow.Packets != nil {
-			session := c.network.host(flow.OrigDst.Addr())
-			if session == nil || session.protocol&ProtocolUDP == 0 || !session.startWorker(func() { session.relayUDP(packetConn{flow.Packets, flow.OrigDst}, flow.OrigDst) }) {
+			session := c.network.host(flow.OrigDst.Addr(), ProtocolUDP)
+			if session == nil || !session.startWorker(func() { session.relayUDP(packetConn{flow.Packets, flow.OrigDst}, flow.OrigDst) }) {
 				_ = flow.Packets.Close()
 			}
 			continue
@@ -150,8 +109,8 @@ func (c *linuxTunnel) forward(runCtx context.Context, flows <-chan linuxebpf.Flo
 			}
 			continue
 		}
-		session := c.network.host(flow.OrigDst.Addr())
-		if session == nil || session.protocol&ProtocolTCP == 0 || !session.startWorker(func() { session.relayTCP(flow.Conn, flow.OrigDst) }) {
+		session := c.network.host(flow.OrigDst.Addr(), ProtocolTCP)
+		if session == nil || !session.startWorker(func() { session.relayTCP(flow.Conn, flow.OrigDst) }) {
 			_ = flow.Conn.Close()
 		}
 	}
@@ -159,31 +118,17 @@ func (c *linuxTunnel) forward(runCtx context.Context, flows <-chan linuxebpf.Flo
 		log.Print("Linux eBPF flow stream stopped unexpectedly")
 		c.network.mu.Lock()
 		c.network.failed = true
-		c.network.hostsMu.RLock()
 		for _, session := range c.network.hosts {
 			session.cancel()
 		}
-		c.network.hostsMu.RUnlock()
 		c.network.mu.Unlock()
 	}
 }
 
 // Release removes this host's exact protocol destinations from the shared maps.
 func (c *linuxTunnel) Release(session *Session) {
-	if session.protocol&ProtocolTCP != 0 && c.backend != nil {
-		if !session.reverse {
-			if err := c.backend.UpdateSSHPort(session.host, session.sshPort, false); err != nil {
-				log.Printf("remove Linux eBPF SSH port exemption %s:%d: %v", session.host, session.sshPort, err)
-			}
-		}
-		if err := c.backend.UpdateDestination(session.host, linuxebpf.DestinationTCP, false); err != nil {
-			log.Printf("remove Linux eBPF TCP destination %s: %v", session.host, err)
-		}
-	}
-	if session.protocol&ProtocolUDP != 0 && c.backend != nil {
-		if err := c.backend.UpdateDestination(session.host, linuxebpf.DestinationUDP, false); err != nil {
-			log.Printf("remove Linux eBPF UDP destination %s: %v", session.host, err)
-		}
+	if err := c.backend.UpdateDestination(session.host, uint8(session.protocol), false); err != nil {
+		log.Printf("remove Linux eBPF destination %s: %v", session.host, err)
 	}
 }
 

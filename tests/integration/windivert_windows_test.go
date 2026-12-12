@@ -54,3 +54,10 @@ func TestWinDivertBatchLoopback(t *testing.T) {
 		t.Fatalf("reinjected UDP payload %q: %v", reply[:n], err)
 	}
 }
+
+func TestWinDivertVirtualAddress(t *testing.T) {
+	if os.Getenv("SSHO_TEST_WINDIVERT") != "1" {
+		t.Skip("requires elevated WinDivert fixture")
+	}
+	checkVirtualAddress(t, false)
+}

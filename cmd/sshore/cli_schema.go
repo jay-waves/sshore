@@ -741,10 +741,14 @@ Export a local directory to an explicit SSH host
 			run: runTunnel, selector: cliNoSelector, group: groupPlan9, summary: "Route a host network through SSH",
 			aliases: []string{"tun"}, ssh: true, min: 1, max: 2, flags: []string{"--name", "-4", "-6"},
 			hasHelp: true,
-			examples: `ssho tunnel SOURCE[:tcp|udp] [TARGET]    TARGET defaults to local
+			examples: `ssho tunnel SOURCE[:IPv4][:tcp|udp] [TARGET]    TARGET defaults to local
 
-Reach TCP services on the SSH peer from this client (IPv4 peers only)
+Import TCP services on the SSH host (127.0.0.1) and print the assigned virtual IP
   ssho tunnel work
+
+Import a different IPv4 address reachable from work
+  ssho tunnel work:192.168.1.10
+  ssho tunnel work:192.168.1.10:udp
 
 Select the SSH address family for a dual-stack host
   ssho tunnel work -4
@@ -758,11 +762,12 @@ Reach UDP services from this client and name the task for easy cleanup
   ssho tunnel work:udp local --name games
   ssho kill games
 
-Reach this client's local TCP service from remote-host processes at 127.0.0.2
+Use the printed virtual IP on the remote Linux host to reach client TCP services
   ssho tunnel local work
 
 Reach this client's UDP services from the remote Linux host
   ssho tunnel local:udp work
+  ssho tunnel local:192.168.1.10:udp work
 `,
 		},
 		"lsof": {

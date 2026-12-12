@@ -5,6 +5,21 @@ import (
 	"testing"
 )
 
+func TestTunnelSources(t *testing.T) {
+	for _, test := range []struct{ input, host, ip, protocol string }{
+		{"work", "work", "127.0.0.1", "tcp"},
+		{"work:udp", "work", "127.0.0.1", "udp"},
+		{"user@work:172.16.0.2", "user@work", "172.16.0.2", "tcp"},
+		{"work:192.168.1.10:tcp", "work", "192.168.1.10", "tcp"},
+		{"local:192.168.1.10:udp", "local", "192.168.1.10", "udp"},
+	} {
+		host, ip, protocol, err := splitTunnelSource(test.input)
+		if err != nil || host != test.host || ip.String() != test.ip || protocol != test.protocol {
+			t.Errorf("%s: %q %s %s, %v", test.input, host, ip, protocol, err)
+		}
+	}
+}
+
 func TestTunnelPeerAddress(t *testing.T) {
 	for _, test := range []struct {
 		name, input, want, wantError string

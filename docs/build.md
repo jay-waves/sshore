@@ -11,7 +11,7 @@ needed at runtime. Regenerate it after editing the C source with Clang and
 Linux UAPI headers:
 
 ```sh
-clang -O2 -g -target bpf -c internal/tun/ebpf_linux/bpf/tunless.bpf.c \
+clang -O2 -g -target bpf -fdebug-compilation-dir=. -c internal/tun/ebpf_linux/bpf/tunless.bpf.c \
   -o internal/tun/ebpf_linux/bpf/tunless_bpf.o
 ```
 
@@ -90,7 +90,7 @@ Start with these scenarios when reviewing a design change:
   `/dev/kvm`, use `tests/integration/ssh_docker.sh --kvm`. Either mode accepts a
   Go test pattern, for example `'^TestOpenSSH$/^mount'`.
 - CI builds the Windows client and test executables and packages WinDivert and WinFsp.
-  The Windows job checks WinDivert by capturing and reinjecting one UDP loopback
+  The Windows job checks virtual TCP and UDP forwarding and reinjects a UDP loopback
   packet in `tests/integration` without an SSH fixture.
   Test jobs install the setup bundle and run the artifacts from the same workflow.
 - The Windows Server 2025 job checks local ConPTY and remote shell creation,

@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"strconv"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/tun"
@@ -19,7 +18,7 @@ type tunnelPlatform interface {
 	runWorker([]string) (int, error)
 	launchForward(resourceConfig) (ResourceRecord, error)
 	newDaemon(*daemonTasks) daemonTunnel
-	serveReverseAgent(*stdioPipe, string, *peerRecord) error
+	serveReverseAgent(*stdioPipe, string, peerRecord, netip.Addr) error
 }
 
 type daemonTunnel interface {
@@ -33,6 +32,7 @@ var errReverseTunUnsupported = errors.New("eBPF tunnel worker requires Linux")
 
 type tunConfig struct {
 	Host     string
+	Target   netip.Addr
 	Name     string
 	Protocol string
 	SSH      []string
@@ -77,6 +77,9 @@ func (n tunConfig) validate() error {
 	if err := validOptionalAlias(n.Name); err != nil {
 		return err
 	}
+	if !tun.ValidTarget(n.Target) {
+		return fmt.Errorf("invalid tunnel target %s", n.Target)
+	}
 	if n.Protocol != "tcp" && n.Protocol != "udp" {
 		return fmt.Errorf("tunnel protocol must be tcp or udp")
 	}
@@ -109,23 +112,19 @@ func openTunDevice(ctx context.Context, network *tun.Network, config tunConfig, 
 		_ = connection.mux.Close()
 		connection.process.CloseAndWait()
 	}
-	peer, err := tunnelPeerAddress(connection.process.Destination().PeerIP)
+	dst := connection.process.Destination()
+	peer, err := tunnelPeerAddress(dst.PeerIP)
 	if err != nil {
 		closeConnection()
 		return nil, nil, err
 	}
-	debugf("starting %s tunnel to SSH peer %s", config.Protocol, peer)
-	port, err := strconv.ParseUint(connection.process.Destination().Port, 10, 16)
-	if err != nil || port == 0 {
-		closeConnection()
-		return nil, nil, fmt.Errorf("invalid SSH peer port %q", connection.process.Destination().Port)
-	}
-	device, err := network.Start(ctx, peer, uint16(port), config.transportProtocol(), tunDialer{mux: connection.mux})
+	resource := tun.Resource{Host: config.Host, SSHUser: dst.User, SSHAddress: net.JoinHostPort(dst.Host, dst.Port), Target: config.Target}
+	device, err := network.Start(ctx, resource, config.transportProtocol(), tunDialer{mux: connection.mux})
 	if err != nil {
 		closeConnection()
 		return nil, nil, err
 	}
-	debugf("tunnel established: peer=%s:%d address=%s", peer, port, device.Addr())
+	debugf("tunnel established: peer=%s target=%s address=%s", peer, config.Target, device.Addr())
 	return connection, device, nil
 }
 
@@ -155,7 +154,7 @@ func (tasks *daemonTasks) runReverseTun(ctx context.Context, config resourceConf
 	commit := awaitResourceCommit(jsontext.NewDecoder(io.LimitReader(client, daemonBodyLimit)), cancel)
 	peer := service.peerTask("tunnel")
 	connection := remoteService(sshConnectionOptions(options{host: n.Host, ssh: n.SSH}), remoteServiceRequest{
-		Operation: "tun-reverse-agent", Protocol: n.Protocol, Peer: &peer, onHost: service.observePeer,
+		Operation: "tun-reverse-agent", TunnelTarget: n.Target, Protocol: n.Protocol, Peer: &peer, onHost: service.observePeer,
 	})
 	connection.Confirm, connection.Secret = service.auth.callbacks()
 	process, err := sshio.Start(ctx, withSSHDiagnostics(connection, service.logWriter(), service.auth), service.logWriter())
@@ -202,7 +201,11 @@ func (tasks *daemonTasks) runReverseTun(ctx context.Context, config resourceConf
 	if startup.Error != "" {
 		return fmt.Errorf("start reverse tunnel on %s: %s", n.Host, startup.Error)
 	}
-	service.record.HostIP = tun.ReverseAddress
+	addr, err := netip.ParseAddr(startup.HostIP)
+	if err != nil || !tun.IsVirtual(addr) {
+		return fmt.Errorf("invalid reverse tunnel address %q", startup.HostIP)
+	}
+	service.record.HostIP = startup.HostIP
 	service.record.Direction = "->"
 	stopRoute := func() error {
 		_ = reverseControl.Close()
@@ -227,7 +230,7 @@ func (tasks *daemonTasks) runReverseTun(ctx context.Context, config resourceConf
 				}
 				return fmt.Errorf("reverse tunnel route closed: %w", result.err)
 			}
-			go serveTunFlow(result.stream)
+			go serveTunFlow(result.stream, n.Target, n.Protocol)
 		}
 	}
 }

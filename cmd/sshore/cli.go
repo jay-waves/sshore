@@ -72,11 +72,11 @@ func run(args []string) (int, error) {
 		return 2, err
 	}
 	commandDebug = parsed.has("-v")
-	if commandDebug && spec.ssh && len(parsed.operands) != 0 {
+	if commandDebug && spec.ssh && parsed.command != "tunnel" && len(parsed.operands) != 0 {
 		target := parsed.operand(0)
-		if (parsed.command == "mount" || parsed.command == "tunnel") && len(parsed.operands) == 2 && parsed.operand(1) != "local" {
+		if parsed.command == "mount" && len(parsed.operands) == 2 && parsed.operand(1) != "local" {
 			target = parsed.operand(1)
-		} else if parsed.command == "tunnel" || parsed.command == "lsof" {
+		} else if parsed.command == "lsof" {
 			target, _ = splitHostProtocol(target)
 		} else if parsed.command == "mount" && strings.Contains(target, ":") {
 			target, _, _ = splitMountEndpoint(target)

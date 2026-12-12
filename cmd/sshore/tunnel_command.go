@@ -3,14 +3,33 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"os"
 	"runtime"
+	"strings"
 
+	"github.com/jay-waves/sshore/internal/tun"
 	"github.com/jay-waves/sshore/internal/wsl"
 )
 
+func splitTunnelSource(value string) (string, netip.Addr, string, error) {
+	source, protocol := splitHostProtocol(value)
+	if isBareSSHHost(source) {
+		return source, netip.MustParseAddr("127.0.0.1"), protocol, nil
+	}
+	i := strings.LastIndexByte(source, ':')
+	addr, err := netip.ParseAddr(source[i+1:])
+	if err != nil || !tun.ValidTarget(addr) {
+		return "", netip.Addr{}, "", usage("expected SOURCE[:IPv4][:tcp|udp] with a unicast IPv4 outside 127.64.0.0/16")
+	}
+	return source[:i], addr, protocol, nil
+}
+
 func runTunnel(parsed cliArguments) (int, error) {
-	source, protocol := splitHostProtocol(parsed.operand(0))
+	source, ip, protocol, err := splitTunnelSource(parsed.operand(0))
+	if err != nil {
+		return 2, err
+	}
 	target := parsed.operand(1)
 	reverse := source == "local"
 	host := source
@@ -31,8 +50,8 @@ func runTunnel(parsed cliArguments) (int, error) {
 			if reverse {
 				return 2, usage("a WSL distribution cannot be a reverse tunnel target")
 			}
-			if len(parsed.ssh) != 0 || parsed.has("--name") {
-				return 2, usage("WSL tunnel destinations do not accept SSH options or --name")
+			if source != strings.TrimSuffix(parsed.operand(0), ":"+protocol) || len(parsed.ssh) != 0 || parsed.has("--name") {
+				return 2, usage("WSL tunnel destinations do not accept a target IP, SSH options or --name")
 			}
 			address, err := wsl.IPv4Address(context.Background(), host)
 			if err != nil {
@@ -45,5 +64,8 @@ func runTunnel(parsed cliArguments) (int, error) {
 	if err := validateTunnelHost(host); err != nil {
 		return 2, err
 	}
-	return startTun(tunConfig{Host: host, Protocol: protocol, SSH: parsed.ssh, Name: parsed.value("--name", ""), Reverse: reverse})
+	if commandDebug {
+		parsed.ssh = append([]string{"-v"}, parsed.ssh...)
+	}
+	return startTun(tunConfig{Host: host, Target: ip, Protocol: protocol, SSH: parsed.ssh, Name: parsed.value("--name", ""), Reverse: reverse})
 }
