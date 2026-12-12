@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/bojieli/tunless"
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
 	"github.com/cilium/ebpf/btf"
@@ -29,11 +28,28 @@ import (
 //go:embed bpf/tunless_bpf.o
 var program []byte
 
+type Packet struct {
+	Dst     netip.AddrPort
+	Payload []byte
+}
+
+type PacketPort interface {
+	ReadPacket(context.Context) (Packet, error)
+	WritePacket(context.Context, Packet) error
+	Close() error
+}
+
+type Flow struct {
+	Proto   uint8
+	OrigDst netip.AddrPort
+	Conn    net.Conn
+	Packets PacketPort
+}
+
 type Backend struct {
 	CgroupPath       string
 	NetworkNamespace string
 	Address          string
-	Filter           tunless.Filter
 
 	mu         sync.Mutex
 	cancel     context.CancelFunc
@@ -41,63 +57,12 @@ type Backend struct {
 	udp        []*net.UDPConn
 	links      []link.Link
 	collection *ebpf.Collection
-	flows      chan tunless.Flow
+	flows      chan Flow
 	wg         sync.WaitGroup
 	sessions   map[udpSessionKey]*packetPort
 }
 
-func (b *Backend) Diagnostics() tunless.BackendDiagnostics {
-	b.mu.Lock()
-	diagnostics := tunless.BackendDiagnostics{
-		Name:         "linux",
-		Started:      b.collection != nil,
-		Listeners:    len(b.listeners),
-		UDPSockets:   len(b.udp),
-		Links:        len(b.links),
-		Associations: len(b.sessions),
-	}
-	if b.collection == nil {
-		b.mu.Unlock()
-		return diagnostics
-	}
-	diagnostics.Maps = make(map[string]tunless.MapDiagnostics, len(b.collection.Maps))
-	clones := make(map[string]*ebpf.Map, len(b.collection.Maps))
-	for name, m := range b.collection.Maps {
-		clone, err := m.Clone()
-		if err != nil {
-			diagnostics.Maps[name] = tunless.MapDiagnostics{Error: err.Error()}
-			continue
-		}
-		clones[name] = clone
-	}
-	b.mu.Unlock()
-	for name, m := range clones {
-		item := tunless.MapDiagnostics{}
-		info, err := m.Info()
-		if err != nil {
-			item.Error = err.Error()
-			diagnostics.Maps[name] = item
-			_ = m.Close()
-			continue
-		}
-		item.MaxEntries = info.MaxEntries
-		item.Memlock, _ = info.Memlock()
-		key := make([]byte, info.KeySize)
-		value := make([]byte, info.ValueSize)
-		iterator := m.Iterate()
-		for iterator.Next(&key, &value) {
-			item.Entries++
-		}
-		if err = iterator.Err(); err != nil {
-			item.Error = err.Error()
-		}
-		diagnostics.Maps[name] = item
-		_ = m.Close()
-	}
-	return diagnostics
-}
-
-func (b *Backend) Start(ctx context.Context) (<-chan tunless.Flow, error) {
+func (b *Backend) Start(ctx context.Context) (<-chan Flow, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.cancel != nil {
@@ -105,9 +70,6 @@ func (b *Backend) Start(ctx context.Context) (<-chan tunless.Flow, error) {
 	}
 	if b.CgroupPath == "" {
 		return nil, errors.New("linux backend requires a cgroup v2 path")
-	}
-	if err := b.Filter.Validate(); err != nil {
-		return nil, err
 	}
 	if err := rlimit.RemoveMemlock(); err != nil && !errors.Is(err, os.ErrPermission) {
 		return nil, fmt.Errorf("memlock: %w", err)
@@ -168,20 +130,7 @@ func (b *Backend) Start(ctx context.Context) (<-chan tunless.Flow, error) {
 		cleanup()
 		return nil, fmt.Errorf("configure eBPF: %w", err)
 	}
-	if err = loadPrefixes(collection, "include", withMappedForms(b.Filter.IncludeDestinations)); err != nil {
-		collection.Close()
-		cleanup()
-		return nil, err
-	}
-	// The floor goes in before the operator's exclusions and is not reachable
-	// from the configuration: the program consults the exclusion maps before
-	// the inclusion maps, so nothing a filter says can put these back.
 	if err = loadPrefixes(collection, "exclude", withMappedForms(reservedCapturePrefixes())); err != nil {
-		collection.Close()
-		cleanup()
-		return nil, err
-	}
-	if err = loadPrefixes(collection, "exclude", withMappedForms(b.Filter.ExcludeDestinations)); err != nil {
 		collection.Close()
 		cleanup()
 		return nil, err
@@ -220,7 +169,7 @@ func (b *Backend) Start(ctx context.Context) (<-chan tunless.Flow, error) {
 	b.udp = udp
 	b.links = links
 	b.collection = collection
-	b.flows = make(chan tunless.Flow)
+	b.flows = make(chan Flow)
 	b.sessions = make(map[udpSessionKey]*packetPort)
 	for _, ln := range listeners {
 		b.wg.Add(1)

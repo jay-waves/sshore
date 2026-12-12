@@ -9,12 +9,9 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"runtime"
 	"sync"
 
-	"github.com/bojieli/tunless"
-	"github.com/bojieli/tunless/workload"
 	"golang.org/x/net/ipv4"
 	"golang.org/x/sys/unix"
 )
@@ -122,23 +119,6 @@ func tupleKey(ap netip.AddrPort, proto byte) []byte {
 	return key
 }
 
-func decodeOriginal(value []byte) (netip.AddrPort, tunless.ProcessInfo, error) {
-	dst, pid, cgroupID, err := decodeOriginalRecord(value)
-	if err != nil {
-		return netip.AddrPort{}, tunless.ProcessInfo{}, err
-	}
-	path, _ := os.Readlink(filepath.Join("/proc", fmt.Sprint(pid), "exe"))
-	// The cgroup is read here rather than resolved from cgroupID because the
-	// BPF hook reports an inode and mapping it back to a path means scanning
-	// the hierarchy, while /proc has the path already. A process that exited
-	// between capture and lookup yields an empty identity, which is the honest
-	// answer and still leaves the flow worth carrying.
-	return dst, tunless.ProcessInfo{
-		PID: pid, Path: path, CgroupID: cgroupID,
-		Workload: workload.FromPID(pid),
-	}, nil
-}
-
 func (b *Backend) lookup(ap netip.AddrPort, proto byte) (uint64, []byte, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -180,7 +160,7 @@ func (b *Backend) accept(ctx context.Context, ln net.Listener) {
 			_ = conn.Close()
 			continue
 		}
-		dst, process, err := decodeOriginal(value)
+		dst, _, _, err := decodeOriginalRecord(value)
 		if err != nil {
 			_ = conn.Close()
 			continue
@@ -191,7 +171,7 @@ func (b *Backend) accept(ctx context.Context, ln net.Listener) {
 			_ = b.collection.Maps["original_map"].Delete(cookie)
 		}
 		b.mu.Unlock()
-		flow := tunless.Flow{Proto: tunless.TCP, OrigDst: dst, Process: process, Conn: conn}
+		flow := Flow{Proto: DestinationTCP, OrigDst: dst, Conn: conn}
 		select {
 		case b.flows <- flow:
 		case <-ctx.Done():
@@ -214,7 +194,7 @@ func (b *Backend) readPackets(ctx context.Context, conn *net.UDPConn) {
 		if err != nil {
 			continue
 		}
-		dst, process, err := decodeOriginal(value)
+		dst, _, _, err := decodeOriginalRecord(value)
 		if err != nil {
 			continue
 		}
@@ -223,19 +203,19 @@ func (b *Backend) readPackets(ctx context.Context, conn *net.UDPConn) {
 		port := b.sessions[sessionKey]
 		fresh := port == nil
 		if fresh {
-			port = &packetPort{ctx: ctx, backend: b, conn: conn, peer: peer, cookie: cookie, sessionKey: sessionKey, in: make(chan tunless.Packet, 64), done: make(chan struct{})}
+			port = &packetPort{ctx: ctx, backend: b, conn: conn, peer: peer, cookie: cookie, sessionKey: sessionKey, in: make(chan Packet, 64), done: make(chan struct{})}
 			b.sessions[sessionKey] = port
 		}
 		b.mu.Unlock()
 		if fresh {
-			flow := tunless.Flow{Proto: tunless.UDP, OrigDst: dst, Process: process, Packets: port}
+			flow := Flow{Proto: DestinationUDP, OrigDst: dst, Packets: port}
 			select {
 			case b.flows <- flow:
 			case <-ctx.Done():
 				return
 			}
 		}
-		packet := tunless.Packet{Dst: dst, Payload: append([]byte(nil), buf[:n]...)}
+		packet := Packet{Dst: dst, Payload: append([]byte(nil), buf[:n]...)}
 		select {
 		case port.in <- packet:
 		case <-ctx.Done():
@@ -295,7 +275,7 @@ func (b *Backend) readPackets4(ctx context.Context, conn *net.UDPConn) {
 		if err != nil {
 			continue
 		}
-		dst, process, err := decodeOriginal(value)
+		dst, _, _, err := decodeOriginalRecord(value)
 		if err != nil {
 			continue
 		}
@@ -304,19 +284,19 @@ func (b *Backend) readPackets4(ctx context.Context, conn *net.UDPConn) {
 		port := b.sessions[sessionKey]
 		fresh := port == nil
 		if fresh {
-			port = &packetPort{ctx: ctx, backend: b, conn: conn, peer: peer, cookie: cookie, relay: relayIP, sessionKey: sessionKey, in: make(chan tunless.Packet, 64), done: make(chan struct{})}
+			port = &packetPort{ctx: ctx, backend: b, conn: conn, peer: peer, cookie: cookie, relay: relayIP, sessionKey: sessionKey, in: make(chan Packet, 64), done: make(chan struct{})}
 			b.sessions[sessionKey] = port
 		}
 		b.mu.Unlock()
 		if fresh {
-			flow := tunless.Flow{Proto: tunless.UDP, OrigDst: dst, Process: process, Packets: port}
+			flow := Flow{Proto: DestinationUDP, OrigDst: dst, Packets: port}
 			select {
 			case b.flows <- flow:
 			case <-ctx.Done():
 				return
 			}
 		}
-		packet := tunless.Packet{Dst: dst, Payload: append([]byte(nil), buf[:n]...)}
+		packet := Packet{Dst: dst, Payload: append([]byte(nil), buf[:n]...)}
 		select {
 		case port.in <- packet:
 		case <-ctx.Done():
@@ -335,24 +315,24 @@ type packetPort struct {
 	cookie     uint64
 	relay      netip.Addr
 	sessionKey udpSessionKey
-	in         chan tunless.Packet
+	in         chan Packet
 	done       chan struct{}
 	once       sync.Once
 }
 
-func (p *packetPort) ReadPacket(ctx context.Context) (tunless.Packet, error) {
+func (p *packetPort) ReadPacket(ctx context.Context) (Packet, error) {
 	select {
 	case v := <-p.in:
 		return v, nil
 	case <-ctx.Done():
-		return tunless.Packet{}, ctx.Err()
+		return Packet{}, ctx.Err()
 	case <-p.ctx.Done():
-		return tunless.Packet{}, p.ctx.Err()
+		return Packet{}, p.ctx.Err()
 	case <-p.done:
-		return tunless.Packet{}, net.ErrClosed
+		return Packet{}, net.ErrClosed
 	}
 }
-func (p *packetPort) WritePacket(_ context.Context, v tunless.Packet) error {
+func (p *packetPort) WritePacket(_ context.Context, v Packet) error {
 	if err := v.Validate(); err != nil {
 		return err
 	}

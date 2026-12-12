@@ -3,7 +3,6 @@ module github.com/jay-waves/sshore
 go 1.27.4
 
 require (
-	github.com/bojieli/tunless v0.5.0
 	github.com/charmbracelet/x/ansi v0.11.9
 	github.com/chzyer/readline v1.5.1
 	github.com/cilium/ebpf v0.22.0

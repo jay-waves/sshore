@@ -7,8 +7,6 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
-
-	"github.com/bojieli/tunless"
 )
 
 const (
@@ -28,22 +26,20 @@ type udpSessionKey struct {
 	cookie  uint64
 }
 
-// reservedCapturePrefixes are the destinations Linux capture refuses to claim
-// whatever the filters say, matching the floor the macOS provider applies.
-//
-// Loopback and the unspecified address mean nothing on the far side of a proxy.
-// Link-local carries DHCP fallback, router discovery, and — on a cloud
-// instance — the metadata service at 169.254.169.254, which answers about the
-// machine asking and cannot answer for a proxy somewhere else. Multicast and
-// broadcast are not routable through SOCKS5 at all. Sending any of them to an
-// upstream does not reroute them, it loses them.
-//
-// These are loaded into the exclusion maps rather than left to the operator,
-// because a filter wide enough to want — `--include-destination 0.0.0.0/0` is
-// in this project's own README — is wide enough to swallow all of them, and
-// the failure is discovered as a machine that stopped finding printers, or an
-// instance that stopped knowing its own identity.
-func reservedCapturePrefixes() []netip.Prefix { return tunless.ReservedCapturePrefixes() }
+// Keep loopback, unspecified, link-local, multicast and broadcast traffic local.
+func reservedCapturePrefixes() []netip.Prefix {
+	return []netip.Prefix{
+		netip.MustParsePrefix("127.0.0.0/8"),
+		netip.MustParsePrefix("0.0.0.0/32"),
+		netip.MustParsePrefix("169.254.0.0/16"),
+		netip.MustParsePrefix("224.0.0.0/4"),
+		netip.MustParsePrefix("255.255.255.255/32"),
+		netip.MustParsePrefix("::1/128"),
+		netip.MustParsePrefix("::/128"),
+		netip.MustParsePrefix("fe80::/10"),
+		netip.MustParsePrefix("ff00::/8"),
+	}
+}
 
 // withMappedForms returns prefixes plus the IPv4-mapped IPv6 form of every
 // IPv4 one among them.
@@ -165,8 +161,8 @@ func validateUDPResponseRecord(value []byte, destination netip.AddrPort) error {
 	}
 	destination = netip.AddrPortFrom(destination.Addr().Unmap(), destination.Port())
 	if original != destination {
-		return fmt.Errorf("%w: UDP response source %s does not match original destination %s",
-			tunless.ErrDatagramRejected, destination, original)
+		return fmt.Errorf("UDP response source %s does not match original destination %s",
+			destination, original)
 	}
 	return nil
 }

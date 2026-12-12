@@ -1,5 +1,3 @@
-github.com/bojieli/tunless v0.5.0 h1:hnRvP+wntY3IMZ6SUajxIPdrB3sfFnnC5CB0uinKhsk=
-github.com/bojieli/tunless v0.5.0/go.mod h1:oSN7yAn17Smq8C7doSyVI92uHqY7V3z6STgSFH73x88=
 github.com/charmbracelet/x/ansi v0.11.9 h1:kIrqLBxtTVbLyyHO2Evoi93EjQo1mylWmpNEsfPxXAM=
 github.com/charmbracelet/x/ansi v0.11.9/go.mod h1:DG/hpOnaI2QJ/KMMqLL2h0KVhluuJLazf8973P+Vy5w=
 github.com/chzyer/logex v1.2.1 h1:XHDu3E6q+gdHgsdTPH6ImJMIp436vR6MPtH8gP05QzM=

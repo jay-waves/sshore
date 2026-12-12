@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/bojieli/tunless"
 	linuxebpf "github.com/jay-waves/sshore/internal/tun/ebpf_linux"
 )
 
@@ -25,7 +24,7 @@ type linuxTunnel struct {
 }
 
 type packetConn struct {
-	port               tunless.PacketPort
+	port               linuxebpf.PacketPort
 	defaultDestination netip.AddrPort
 }
 
@@ -49,7 +48,7 @@ func (p packetConn) WriteTo(buf []byte, addr net.Addr) (int, error) {
 		}
 		destination = netip.AddrPortFrom(dst, uint16(udp.Port))
 	}
-	packet := tunless.Packet{Dst: destination, Payload: append([]byte(nil), buf...)}
+	packet := linuxebpf.Packet{Dst: destination, Payload: append([]byte(nil), buf...)}
 	if err := p.port.WritePacket(context.Background(), packet); err != nil {
 		return 0, err
 	}
@@ -80,7 +79,6 @@ func (c *linuxTunnel) Start(parent context.Context, addr netip.Addr, sshPort uin
 		c.backend = &linuxebpf.Backend{
 			CgroupPath: cgroup,
 			Address:    "127.0.0.1:0",
-			Filter:     tunless.Filter{},
 		}
 		flows, err := c.backend.Start(c.ctx)
 		if err != nil {
@@ -134,16 +132,16 @@ func (c *linuxTunnel) Start(parent context.Context, addr netip.Addr, sshPort uin
 	return session, nil
 }
 
-func (c *linuxTunnel) forward(runCtx context.Context, flows <-chan tunless.Flow) {
+func (c *linuxTunnel) forward(runCtx context.Context, flows <-chan linuxebpf.Flow) {
 	for flow := range flows {
-		if flow.Proto == tunless.UDP && flow.Packets != nil {
+		if flow.Proto == linuxebpf.DestinationUDP && flow.Packets != nil {
 			session := c.network.host(flow.OrigDst.Addr())
 			if session == nil || session.protocol&ProtocolUDP == 0 || !session.startWorker(func() { session.relayUDP(packetConn{flow.Packets, flow.OrigDst}, flow.OrigDst) }) {
 				_ = flow.Packets.Close()
 			}
 			continue
 		}
-		if flow.Proto != tunless.TCP || flow.Conn == nil {
+		if flow.Proto != linuxebpf.DestinationTCP || flow.Conn == nil {
 			if flow.Conn != nil {
 				_ = flow.Conn.Close()
 			}
