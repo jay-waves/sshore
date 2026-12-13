@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"encoding/binary"
 	json "encoding/json/v2"
 	"errors"
@@ -159,7 +158,6 @@ func accountHistoryRows[T any](name []byte, validate func(T) error) (rows []T, e
 
 var (
 	connectionBucket = []byte("recent-connections-v2")
-	attachmentBucket = []byte("remote-detach-order-v3")
 )
 
 const recentHistoryLimit = 32
@@ -203,36 +201,15 @@ func promoteRecent[T any](tx *bolt.Tx, name []byte, row T, same func(T) bool) er
 	return bucket.Put(binary.BigEndian.AppendUint64(nil, seq), data)
 }
 
-func removeRecentDetach(tx *bolt.Tx, ref TaskRef) error {
-	return pruneRecent(tx.Bucket(attachmentBucket), recentHistoryLimit, func(row recentAttachment) bool {
-		return row == ref
-	})
-}
-
 func rememberShellExit(o options) error {
 	if o.local || o.instance == 0 {
 		return nil
 	}
 	return updateHistory(func(tx *bolt.Tx) error {
-		if err := removeRecentDetach(tx, TaskRef{Host: o.host, ID: o.instance}); err != nil {
-			return err
-		}
 		if bucket := tx.Bucket(observedShellBucket); bucket != nil {
 			return bucket.Delete(observedShellKey(observedShell{Host: o.host, Instance: o.instance}))
 		}
 		return nil
-	})
-}
-
-func rememberRecentDetach(o options) error {
-	if o.local || o.instance == 0 {
-		return nil
-	}
-	return updateHistory(func(tx *bolt.Tx) error {
-		ref := TaskRef{Host: o.host, ID: o.instance}
-		return promoteRecent(tx, attachmentBucket, ref, func(previous recentAttachment) bool {
-			return previous == ref
-		})
 	})
 }
 
@@ -285,32 +262,4 @@ func validateShellHistoryConnection(record recentConnection) error {
 		return fmt.Errorf("shell history must use a direct SSH connection")
 	}
 	return validateRecentConnection(record)
-}
-
-type recentAttachment = TaskRef
-
-func validateRecentAttachment(row recentAttachment) error {
-	if row.ID == 0 || validSSHDestination(row.Host) != nil {
-		return fmt.Errorf("invalid detached attachment")
-	}
-	return nil
-}
-
-// The SSH peer supplies eligible roots. Local history only ranks those identities.
-func recentRemoteChoice(host string, targets []sessionTarget) (string, error) {
-	rows, err := accountHistoryRows(attachmentBucket, validateRecentAttachment)
-	if err != nil {
-		return "", err
-	}
-	for _, row := range rows {
-		if row.Host != host {
-			continue
-		}
-		for _, target := range targets {
-			if target.Instance == row.ID {
-				return cmp.Or(target.Name, target.Instance.String()), nil
-			}
-		}
-	}
-	return "", nil
 }

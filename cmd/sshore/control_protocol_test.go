@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"slices"
 	"testing"
 
 	"github.com/jay-waves/sshore/internal/ssh"
@@ -13,17 +12,9 @@ func TestSetupReadyNeedsNoMode(t *testing.T) {
 	if err := writeMessage(&wire, message{Type: "setup_ready", Setup: &shellSetup{}}); err != nil {
 		t.Fatal(err)
 	}
-	reply, err := negotiateSetup(&wire, nil)
+	reply, err := negotiateSetup(&wire)
 	if err != nil || reply.Setup == nil {
 		t.Fatalf("setup reply = %+v, %v", reply, err)
-	}
-}
-
-func TestUnnamedSessionTargetUsesIDAsSelector(t *testing.T) {
-	target := sessionTarget{Instance: 0x1234}
-	names, err := sessionTargetNames([]sessionTarget{target})
-	if err != nil || !slices.Equal(names, []string{"00001234"}) {
-		t.Fatalf("sessionTargetNames() = %q, %v", names, err)
 	}
 }
 

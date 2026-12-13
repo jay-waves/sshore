@@ -60,6 +60,9 @@ func auditCommand(parsed cliArguments, run func() (int, error)) (int, error) {
 		success = "mount_established"
 	case "detach":
 		success = "shell_detach_accepted"
+		if parsed.has("--persist") {
+			success = "shell_persist_accepted"
+		}
 	case "copy-id":
 		success = "public_key_authorized"
 	case "kill":

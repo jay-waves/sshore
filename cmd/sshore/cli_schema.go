@@ -86,6 +86,7 @@ const (
 var cliValueOptions = map[string]cliValue{
 	"--name": cliText, "-p": cliPort, "-J": cliText, "-i": cliText, "-F": cliText,
 	"--io-timeout": cliDuration, "--startup-timeout": cliDuration,
+	"--ttl":   cliDuration,
 	"--count": cliPingCount,
 }
 
@@ -186,8 +187,8 @@ const (
 )
 
 type taskSelector struct {
-	scope           taskScope
-	host, ref, name string
+	scope     taskScope
+	host, ref string
 }
 
 func (a cliArguments) has(name string) bool { _, ok := a.values[name]; return ok }
@@ -357,12 +358,8 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 		if a.terminalMode == "-T" && len(a.argv) == 0 {
 			return a, usage("-T requires -- COMMAND")
 		}
-		if len(a.argv) != 0 && a.terminalMode != "-t" && a.terminalMode != "-tt" {
-			for _, flag := range []string{"--live-on", "--name", "--no-escape"} {
-				if a.has(flag) {
-					return a, usage("%s requires -t or -tt with -- PROGRAM", flag)
-				}
-			}
+		if len(a.argv) != 0 && a.terminalMode != "-t" && a.terminalMode != "-tt" && a.has("--no-escape") {
+			return a, usage("--no-escape requires -t or -tt with -- PROGRAM")
 		}
 	} else {
 		if slices.Contains(literalArgs, "") {
@@ -478,7 +475,7 @@ func parseStartupDestination(ref string) (taskSelector, string, error) {
 		return taskSelector{}, "", usage("select : or an SSH host")
 	}
 	if path != "" && !tmux.ValidStartupPath(path) {
-		return taskSelector{}, "", usage("invalid startup path %q; use an absolute path, ./ or ../; use --name for a task name", path)
+		return taskSelector{}, "", usage("invalid startup path %q; use an absolute path, ./ or ../", path)
 	}
 	if host == "" {
 		return taskSelector{}, path, nil
@@ -526,10 +523,7 @@ func parseAttachTarget(ref string) (taskSelector, error) {
 	}
 	target, err := parseTaskAccount(ref)
 	if err != nil {
-		return taskSelector{}, usage("attach expects a task ID, name or host: %s", err)
-	}
-	if target.scope == taskSSH && validAlias(ref) == nil {
-		target.name = ref
+		return taskSelector{}, usage("attach expects a task ID or host: %s", err)
 	}
 	return target, nil
 }
@@ -547,17 +541,14 @@ func parseKillTargets(a *cliArguments) error {
 		return usage("--reset requires --all")
 	}
 	if len(a.operands) == 0 {
-		return usage("kill requires a task ID or name; use kill HOST --all for a remote account")
+		return usage("kill requires a task ID; use kill HOST --all for a remote account")
 	}
 	for _, ref := range a.operands {
-		switch id := taskIDOperand(ref); {
-		case id != "":
-			a.killTargets = append(a.killTargets, taskSelector{scope: taskKnown, ref: id})
-		case validAlias(ref) == nil:
-			a.killTargets = append(a.killTargets, taskSelector{scope: taskKnown, name: ref})
-		default:
-			return usage("kill requires a task ID or name; use kill HOST --all for a remote account")
+		id := taskIDOperand(ref)
+		if id == "" {
+			return usage("kill requires a task ID; use kill HOST --all for a remote account")
 		}
+		a.killTargets = append(a.killTargets, taskSelector{scope: taskKnown, ref: id})
 	}
 	a.task = a.killTargets[0]
 	return nil
@@ -599,7 +590,7 @@ In a shell, Ctrl+B s opens the command console and Ctrl+B d detaches.
 `
 
 const connectionFlags = "--no-escape"
-const terminalStartupFlags = connectionFlags + " --name --live-on --no-login --no-profile"
+const terminalStartupFlags = connectionFlags + " --no-login --no-profile"
 
 var cliCommands map[string]cliSpec
 
@@ -655,8 +646,8 @@ Create a key at a separate path
 			examples: `Open a remote shell from ~/.ssh/config
   ssho shell work
 
-Keep a named shell running after disconnect
-  ssho shell work --name build --live-on
+Protect a running shell from disconnects (run inside the shell)
+  ssho detach --persist
 
 Open WSL directly from Windows
   ssho shell Ubuntu22
@@ -664,8 +655,8 @@ Open WSL directly from Windows
 Run a command in WSL; Windows C: is at /mnt/c
   ssho shell Ubuntu22 -- 'ls /mnt/c/Users'
 
-Skip optional startup files with --no-profile; keep the session with --live-on
-  ssho shell work --no-profile --live-on
+Skip optional startup files with --no-profile
+  ssho shell work --no-profile
 `,
 		},
 		"attach": {
@@ -675,15 +666,18 @@ Skip optional startup files with --no-profile; keep the session with --live-on
 			examples: `Resume the latest eligible local session
   ssho attach
 
-Resume a detached session by ID
+Resume the latest detached session on a host
+  ssho attach work
+
+Resume a detached session by unique ID prefix (2–8 hex digits)
   ssho attach 7afe22
 `,
 		},
 		"detach": {
-			run: runDetach, group: groupShell, summary: "Pin and leave the current shell", aliases: []string{"d"},
-			max:      1,
+			run: runDetach, group: groupShell, summary: "Detach or protect the current shell", aliases: []string{"d"},
+			flags:    []string{"--persist", "--ttl"},
 			hasHelp:  true,
-			examples: "Detach and keep the shell for two hours\n  ssho detach 2h\n",
+			examples: "Protect the current shell and stay attached\n  ssho detach --persist\n\nDetach and keep the shell for two hours\n  ssho detach --ttl 2h\n",
 		},
 		"pslist": {
 			run: runPSList, group: groupTask, summary: "Show task details", aliases: []string{"ps"},

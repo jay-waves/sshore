@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -39,8 +38,8 @@ const consoleParentLookup = "attach:parent:"
 
 const consoleHelp = `pslist (ps)       Show task details
 list (ls)         List known destinations
-attach [ID|name]  Resume a session (alias: a)
-shell [--live-on] Open a shell (alias: sh)
+attach [ID]  Resume a session (alias: a)
+shell Open a temporary shell (alias: sh)
 exit              Close the command console`
 
 func openCommandConsole(ctx context.Context, send func(clientEvent), hostname, directory string, width, rows int, color, attached bool) *commandConsole {
@@ -127,9 +126,6 @@ func (completion consoleCompleter) Do(line []rune, pos int) ([][]rune, int) {
 		word, candidates = rest, nil
 		for _, target := range completion.targets {
 			candidates = append(candidates, target.Instance.String())
-			if target.Name != "" {
-				candidates = append(candidates, target.Name)
-			}
 		}
 	}
 
@@ -174,8 +170,8 @@ func parseConsoleCommand(line string, attached bool) (cliArguments, error) {
 	}
 	parsed, err := cliCommands[name].parse(operands, name)
 	if err == nil && name == "attach" && (len(parsed.ssh) != 0 || len(parsed.values) != 0 ||
-		parsed.operand(0) != "" && parsed.task.ref == "" && parsed.task.name == "") {
-		return cliArguments{}, usage("use attach [ID|name] in the command console")
+		parsed.operand(0) != "" && parsed.task.ref == "") {
+		return cliArguments{}, usage("use attach [ID] in the command console")
 	}
 	return parsed, err
 }
@@ -187,7 +183,7 @@ func (c *commandConsole) readCommand(line string) (cliArguments, bool) {
 	case errors.Is(err, errHelp) || parsed.command == "help" && err == nil:
 		help := consoleHelp
 		if c.attached {
-			help += "\ndetach [DURATION] Pin and detach the current shell"
+			help += "\ndetach [--ttl DURATION] Keep the shell and leave\ndetach --persist Keep the shell and stay attached"
 		}
 		c.show(help + "\n\n" + strings.TrimRight(inventoryStateHelp, "\n"))
 	case err != nil:
@@ -246,7 +242,7 @@ func consoleInventoryBody(body string, rows int) string {
 func rootConsoleOptions(current options, command cliArguments) (*options, error) {
 	if command.command == "attach" {
 		next := &options{command: "attach", local: true, environment: current.environment,
-			noEscape: current.noEscape, session: cmp.Or(command.task.ref, command.operand(0))}
+			noEscape: current.noEscape, session: command.task.ref}
 		return next, resolveDetachedAttach(next, 0)
 	}
 	next, err := shellOptions(command, selectedTask{})
@@ -254,7 +250,7 @@ func rootConsoleOptions(current options, command cliArguments) (*options, error)
 		return nil, err
 	}
 	if !next.local {
-		return nil, usage("use shell [:PATH] [--name NAME] to open a shell on this host")
+		return nil, usage("use shell [:PATH] to open a shell on this host")
 	}
 	next.environment, next.noEscape = current.environment, current.noEscape
 	return &next, nil
@@ -285,8 +281,7 @@ func formatSessionEnd(ended sessionEnd, current options, destination string) str
 		if host == "" && !current.local {
 			host = current.host
 		}
-		name := taskDisplayID(child.Instance.String(), child.Name, false)
-		endpoint := formatCLIEndpoint(host, name)
+		endpoint := formatCLIEndpoint(host, child.Instance.String())
 		pin := "pinned indefinitely"
 		if !child.PinUntil.IsZero() {
 			pin = "pinned until " + child.PinUntil.Local().Format(time.DateTime)

@@ -7,7 +7,7 @@
   shell are its processes, not another ssho task type.
 - **Shell / session** A daemon-owned shell or program with one terminal. See
   [platform compatibility](compatibility.md#platforms).
-- **Pin** Retention on a shell. `sh --live-on` retains it until exit. `detach [DURATION]` retains the
+- **Pin** Retention on a shell. `detach --persist` retains it until exit. `detach --ttl DURATION` retains the
   running shell as it releases its terminal.
 - **Mount** A remote directory exposed to local applications through SFTP and FUSE/WinFsp.
 - **Mount agent** The SSH-side SFTP service that supplies files to a direct mount.
@@ -65,9 +65,8 @@ SSH configuration and signing credentials. See
 ### Task ID
 
 The displayed ID is the complete UID. A shorter prefix can select a task when unique.
-Shells, mounts and tunnels share the managing computer's name namespace.
-The daemon claims the name when it registers the task. It rejects a requested name
-already in use. An unnamed task uses its full eight-character ID as its name.
+Shells use IDs only. Mounts and tunnels may have display names, unique within the account.
+Use the ID to stop any task.
 
 The selected host resolves task IDs in its live registry. Saved connections
 supply SSH settings and routes for reconnecting. Missing observations leave task state unknown.

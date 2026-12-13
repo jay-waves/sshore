@@ -23,7 +23,6 @@ import (
 
 func TestWindowsOpenSSH(t *testing.T) {
 	const host = "127.0.0.1"
-	const endpoint = host + ":ci-shell"
 	key, hosts := os.Getenv("SSHO_TEST_WINDOWS_SSH_KEY"), os.Getenv("SSHO_TEST_WINDOWS_SSH_HOSTS")
 	if key == "" || hosts == "" {
 		if os.Getenv("GITHUB_ACTIONS") == "true" {
@@ -223,13 +222,6 @@ func TestWindowsOpenSSH(t *testing.T) {
 		ctx, command := windowsClient(t)
 		run := func(verb, target string, args []string, steps func(func(string), terminalWait)) {
 			t.Helper()
-			if verb == "shell" {
-				hostName, name, _ := strings.Cut(target, ":")
-				target = hostName
-				if name != "" {
-					args = append(args, "--name", name)
-				}
-			}
 			args = append([]string{verb, target}, args...)
 			args = append(args, sshOptions...)
 			if out, err := runWindowsTerminal(t, ctx, command(args...), steps); err != nil {
@@ -240,15 +232,16 @@ func TestWindowsOpenSSH(t *testing.T) {
 	}
 	if !t.Run("cold start detach and reattach", func(t *testing.T) {
 		ctx, _, run := client(t)
-		run("shell", endpoint, []string{"--no-profile"}, func(send func(string), wait terminalWait) {
-			wait("Connected " + endpoint)
+		var id string
+		run("shell", host, []string{"--no-profile"}, func(send func(string), wait terminalWait) {
+			id = connectedID(t, wait, host)
 			send("echo CI_ACCOUNT=%USERNAME%\r")
 			wait("CI_ACCOUNT=sshore-fixture")
 			send("set SSHO_REMOTE_STATE=retained\r")
 			send("echo CI_READY=%SSHO_REMOTE_STATE%\r")
 			wait("CI_READY=retained")
 			send("\x02d")
-			wait("Detached from " + endpoint)
+			wait("Detached from " + host + ":" + id)
 		})
 		run("attach", host, nil, func(send func(string), wait terminalWait) {
 			wait("CI_READY=retained")
@@ -256,7 +249,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 			wait("CI_RESUMED=retained")
 			send("exit\r")
 		})
-		if reply := raw(t, ctx, "shell", sshio.ControlProtocolVersion, "attach", "ci-shell"); !strings.Contains(reply.Error, "does not exist") {
+		if reply := raw(t, ctx, "shell", sshio.ControlProtocolVersion, "attach", id); !strings.Contains(reply.Error, "does not exist") {
 			t.Fatalf("exited shell remained attachable: %q", reply.Error)
 		}
 	}) {
@@ -342,24 +335,24 @@ func TestWindowsOpenSSH(t *testing.T) {
 	})
 	t.Run("kill a detached shell", func(t *testing.T) {
 		ctx, command, run := client(t)
-		const target = host + ":ci-kill"
-		run("shell", target, []string{"--no-profile"}, func(send func(string), wait terminalWait) {
-			wait("Connected " + target)
+		var id string
+		run("shell", host, []string{"--no-profile"}, func(send func(string), wait terminalWait) {
+			id = connectedID(t, wait, host)
 			send("\x02d")
-			wait("Detached from " + target)
+			wait("Detached from " + host + ":" + id)
 		})
-		windowsRun(t, command(append([]string{"kill", "ci-kill"}, sshOptions...)...))
-		if reply := raw(t, ctx, "shell", sshio.ControlProtocolVersion, "attach", "ci-kill"); !strings.Contains(reply.Error, "does not exist") {
+		windowsRun(t, command(append([]string{"kill", id}, sshOptions...)...))
+		if reply := raw(t, ctx, "shell", sshio.ControlProtocolVersion, "attach", id); !strings.Contains(reply.Error, "does not exist") {
 			t.Fatalf("expected killed task to be absent, got %q", reply.Error)
 		}
 	})
 	t.Run("remote reset clears the installed server state", func(t *testing.T) {
 		ctx, command, run := client(t)
-		const name = "ci-reset"
-		run("shell", host+":"+name, []string{"--no-profile"}, func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":" + name)
+		var id string
+		run("shell", host, []string{"--no-profile"}, func(send func(string), wait terminalWait) {
+			id = connectedID(t, wait, host)
 			send("\x02d")
-			wait("Detached from " + host + ":" + name)
+			wait("Detached from " + host + ":" + id)
 		})
 		// The same installed binary serves the remote daemon and clears its own state.
 		rawCommand := func(remote string) {
@@ -373,7 +366,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 		rawCommand(`powershell.exe -NoProfile -Command "New-Item -ItemType Directory -Force (` + legacy + `) | Out-Null"`)
 		reset := command(append([]string{"kill", host, "--all", "--reset"}, sshOptions...)...)
 		reset.Stdin = strings.NewReader("y\n")
-		if out := windowsRun(t, reset); strings.Contains(string(out), name) ||
+		if out := windowsRun(t, reset); strings.Contains(string(out), id) ||
 			!regexp.MustCompile(`[1-9][0-9]* active ssho tasks and clear state and caches for `).Match(out) ||
 			!strings.Contains(string(out), host) || !strings.Contains(string(out), "ssho dev") {
 			t.Fatalf("reset did not display the host and release:\n%s", out)
@@ -382,8 +375,8 @@ func TestWindowsOpenSSH(t *testing.T) {
 		// Logs stay available after the state reset.
 		rawCommand(`powershell.exe -NoProfile -Command "if (-not (Test-Path (` + log + `))) { exit 1 }"`)
 		rawCommand(`powershell.exe -NoProfile -Command "if (Test-Path (` + legacy + `)) { exit 1 }"`)
-		run("shell", host+":ci-after-reset", []string{"--no-profile"}, func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":ci-after-reset")
+		run("shell", host, []string{"--no-profile"}, func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":")
 			send("exit\r")
 		})
 	})

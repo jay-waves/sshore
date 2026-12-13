@@ -6,7 +6,7 @@ Install `ssho` on the client and every SSH host. Remote commands run the
 installed `ssho service` from the account's `PATH`; the client does not upload,
 cache, or upgrade remote binaries. The top-level remote service and shell
 handshakes require the same control protocol version before dispatch.
-An interactive `shell` without `--name`, `--live-on`, `--no-login`, or
+An interactive `shell` without `--no-login` or
 `--no-profile` still opens a PTY when that service is missing or the protocol
 does not match. The plain session has no task, so detach, mount, and tunnel
 stay unavailable. `attach` and reconnect keep the protocol check.
@@ -182,8 +182,8 @@ replaces the saved snapshot for that destination. Live task updates run
 in memory, so a slow or unavailable history database cannot delay publication.
 Listing never starts a daemon or opens an SSH connection. If either source is
 unavailable, listing shows the rows it could read and reports the failure.
-`detach` updates the active task through its managing daemon. `kill ID` and `kill NAME`
-resolve known tasks and send their full IDs to the managing daemon in one request.
+`detach` updates the active task through its managing daemon. `kill ID...`
+resolves known tasks and sends their full IDs to the managing daemon in one request.
 `kill HOST --all` uses an administrative SSH exchange to preview and confirm
 shutdown. Add `--reset` to clear the remote account's ssho state while keeping
 the installed program. Omit HOST to clear local state.

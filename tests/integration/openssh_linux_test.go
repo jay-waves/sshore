@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -269,14 +270,14 @@ Match final all
 		}
 		t.Run("local", func(t *testing.T) {
 			home := filepath.Clean(os.Getenv("SSHO_HOME"))
-			cmd := exec.CommandContext(ctx, binary, "sh", "--name", "environment-local", "--no-profile", "--no-login")
+			cmd := exec.CommandContext(ctx, binary, "sh", "--no-profile", "--no-login")
 			cmd.Env = append(cmd.Environ(), "SSHO_ID=bbbbbbbb", "SSHO=cccccccc",
 				"SSHO_HOME="+home+"/.", "SSHO_STATE_DIR=stale", "SSHO_ENV_TEST=retained")
-			check(t, cmd, ":environment-local", home)
+			check(t, cmd, ":", home)
 		})
 		t.Run("hosted", func(t *testing.T) {
-			cmd := command(ctx, "sh", host, "--name", "environment-hosted", "--no-profile", "--no-login")
-			check(t, cmd, host+":environment-hosted", "/home/sshore-fixture/.ssho")
+			cmd := command(ctx, "sh", host, "--no-profile", "--no-login")
+			check(t, cmd, host+":", "/home/sshore-fixture/.ssho")
 		})
 	})
 	scenario("keygen writes a matching pair and preserves it on retry", func(t *testing.T, ctx context.Context) {
@@ -538,8 +539,8 @@ exit 23`
 		}
 	})
 	scenario("lsof inside an attached shell can be piped on the remote host", func(t *testing.T, ctx context.Context) {
-		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "port-list", "--no-profile"), func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":port-list")
+		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--no-profile"), func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":")
 			send("ssho lsof | awk '$1 == \"TCP\" && $2 == 2222 {print \"REMOTE_PORT=\" $2}'\n")
 			wait("REMOTE_PORT=2222")
 			send("exit\n")
@@ -553,8 +554,8 @@ exit 23`
 		defer udp.Close()
 		port := udp.LocalAddr().(*net.UDPAddr).Port
 		owner := fmt.Sprintf(" | awk '$1 == \"UDP\" && $2 == %d {print \"PORT_\" \"OWNER=\" $4}'\n", port)
-		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "sudo-port-list", "--no-profile"), func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":sudo-port-list")
+		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--no-profile"), func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":")
 			send("sudo ssho lsof | awk '$1 == \"TCP\" && $2 == 2222 {print \"TCP_\" \"PORT=\" $2}'\n")
 			wait("TCP_PORT=2222")
 			// The SSH account shares this loopback but cannot inspect the test process.
@@ -574,9 +575,9 @@ exit 23`
 		if err := os.Mkdir(folder, 0700); err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.CommandContext(ctx, binary, "sh", "--name", "picker-local", "--no-profile", "--no-login")
+		cmd := exec.CommandContext(ctx, binary, "sh", "--no-profile", "--no-login")
 		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-			wait("Connected :picker-local")
+			wait("Connected :")
 			send("exit\n")
 			wait("No shell attached.")
 			wait("ssho>", true)
@@ -936,7 +937,7 @@ exit 23`
 		if got := tunnelAddress(t, udp); got != peers[1].address {
 			t.Fatalf("UDP address %s differs from TCP %s", got, peers[1].address)
 		}
-		local(t, ctx, "kill", "shared-udp")
+		local(t, ctx, "kill", findResource(t, local(t, ctx, "pslist"), "tunnel/shared-udp").Identity)
 		local(t, ctx, "kill", peers[0].taskID)
 		active[peers[0].host] = false
 		assertBanner(peers[1])
@@ -964,7 +965,7 @@ exit 23`
 		}
 		return configFile
 	}
-	scenario("live-on reconnects after launch and manual attach without replaying input", func(t *testing.T, ctx context.Context) {
+	scenario("persistent shell reconnects after disconnect and manual attach without replaying input", func(t *testing.T, ctx context.Context) {
 		proxy, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -1010,12 +1011,13 @@ exit 23`
 			default:
 			}
 		}()
-		const name = "retained-reconnect"
 		configFile := proxyConfig(t, proxy)
-		launch := exec.CommandContext(ctx, binary, "sh", host, "--name", name, "--live-on", "--no-profile", "-F", configFile)
+		launch := exec.CommandContext(ctx, binary, "sh", host, "--no-profile", "-F", configFile)
 		var uid string
 		runOpenSSHTerminal(t, ctx, launch, func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":" + name)
+			wait("Connected " + host + ":")
+			send("ssho detach --persist\n")
+			wait("will survive disconnects")
 			send("state=original; printf 'READY_%s=%s\\n' id \"$SSHO_ID\"\n")
 			_, uid, _ = strings.Cut(strings.TrimSpace(ansi.Strip(wait("READY_id="))), "READY_id=")
 			if len(uid) != 8 {
@@ -1027,19 +1029,19 @@ exit 23`
 			(<-connections).Close()
 			wait("Reconnecting")
 			send("state=replayed\n")
-			wait("Connected " + host + ":" + name)
+			wait("Connected " + host + ":" + uid)
 			send("printf 'STATE_%s\\n' \"$state\"\n")
 			wait("STATE_original")
 			<-connections
 			send("\x02d")
-			wait("Detached from " + host + ":" + name)
+			wait("Detached from " + host + ":" + uid)
 		})
 		attach := exec.CommandContext(ctx, binary, "attach", uid, "-F", configFile)
 		out, err := runTerminal(t, ctx, attach, func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":" + name)
+			wait("Connected " + host + ":" + uid)
 			(<-connections).Close()
 			wait("Reconnecting")
-			wait("Connected " + host + ":" + name)
+			wait("Connected " + host + ":" + uid)
 			send("printf 'ATTACH_%s\\n' \"$state\"\n")
 			wait("ATTACH_original")
 			(<-connections).Close()
@@ -1056,14 +1058,14 @@ exit 23`
 			t.Fatalf("cancel reconnect: %v\n%s", err, out)
 		}
 		runOpenSSHTerminal(t, ctx, command(ctx, "attach", uid), func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":" + name)
+			wait("Connected " + host + ":" + uid)
 			send("printf 'AFTER_CANCEL_%s\\n' \"$state\"\n")
 			wait("AFTER_CANCEL_original")
 			send("exit\n")
 			wait("Exited ")
 		})
 	})
-	scenario("live-on stops when a different task takes the old name", func(t *testing.T, ctx context.Context) {
+	scenario("reconnect never switches to another detached shell", func(t *testing.T, ctx context.Context) {
 		proxy, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -1099,33 +1101,34 @@ exit 23`
 				}()
 			}
 		}()
-		const name = "retained-replaced"
+		var originalID string
 		var replacementID string
-		cmd := exec.CommandContext(ctx, binary, "sh", host, "--name", name, "--live-on", "--no-profile", "-F", proxyConfig(t, proxy))
+		cmd := exec.CommandContext(ctx, binary, "sh", host, "--no-profile", "-F", proxyConfig(t, proxy))
 		out, err := runTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":" + name)
+			originalID = connectedID(t, wait, host)
+			send("ssho detach --persist\n")
+			wait("will survive disconnects")
 			(<-first).Close()
 			wait("Reconnecting")
-			remoteCLI(t, ctx, "kill", name)
-			runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", name, "--live-on", "--no-profile"), func(send func(string), wait terminalWait) {
-				wait("Connected " + host + ":" + name)
+			remoteCLI(t, ctx, "kill", originalID)
+			runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--no-profile"), func(send func(string), wait terminalWait) {
+				replacementID = connectedID(t, wait, host)
 				send("state=replacement; printf 'STATE_%s\\n' \"$state\"\n")
 				wait("STATE_replacement")
 				send("\x02d")
-				wait("Detached from " + host + ":" + name)
+				wait("Detached from " + host + ":" + replacementID)
 			})
-			replacementID = findResource(t, []byte(remoteCLI(t, ctx, "pslist")), "shell/"+name).ShortID
 			if replacementID == "" {
 				t.Fatal("replacement task is missing from the host's inventory")
 			}
 			close(replaced)
 			wait("Reconnect stopped")
 		})
-		if err == nil || !strings.Contains(out, "does not exist") || strings.Count(ansi.Strip(out), "Connected "+host+":"+name) != 1 {
+		if err == nil || !strings.Contains(out, "does not exist") || strings.Count(ansi.Strip(out), "Connected "+host+":"+originalID) != 1 {
 			t.Fatalf("reconnect to missing task: %v\n%s", err, out)
 		}
 		runOpenSSHTerminal(t, ctx, command(ctx, "attach", replacementID), func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":" + name)
+			wait("Connected " + host + ":" + replacementID)
 			send("printf 'AFTER_STOP_%s\\n' \"$state\"\n")
 			wait("AFTER_STOP_replacement")
 			send("exit\n")
@@ -1157,22 +1160,22 @@ exit 23`
 		})
 	}
 	scenario("kill stops one or more shells through their saved account route", func(t *testing.T, ctx context.Context) {
-		names := []string{"kill-batch-first", "kill-batch-second", "kill-single"}
-		for _, name := range names {
-			cleanRemote(t, host+":"+name)
-			runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", name, "--no-profile"), func(send func(string), wait terminalWait) {
-				wait("Connected " + host + ":" + name)
+		var ids [3]string
+		for i := range ids {
+			runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--no-profile"), func(send func(string), wait terminalWait) {
+				ids[i] = connectedID(t, wait, host)
+				cleanRemote(t, host+":"+ids[i])
 				send("\x02d")
-				wait("Detached from " + host + ":" + name)
+				wait("Detached from " + host + ":" + ids[i])
 			})
 		}
-		out := local(t, ctx, "kill", names[0], names[1])
-		for _, name := range names[:2] {
-			if !strings.Contains(string(out), "Ended shell "+name) {
-				t.Fatalf("missing result for %s:\n%s", name, out)
+		out := local(t, ctx, "kill", ids[0], ids[1])
+		for _, id := range ids[:2] {
+			if !strings.Contains(string(out), "Ended shell "+id) {
+				t.Fatalf("missing result for %s:\n%s", id, out)
 			}
 		}
-		if out := local(t, ctx, "kill", names[2]); !strings.Contains(string(out), "Ended shell "+names[2]) {
+		if out := local(t, ctx, "kill", ids[2]); !strings.Contains(string(out), "Ended shell "+ids[2]) {
 			t.Fatalf("missing result for single task:\n%s", out)
 		}
 	})
@@ -1181,16 +1184,16 @@ exit 23`
 	// cannot read the launching account's local task registry.
 
 	scenario("remote program exit and cached inventory", func(t *testing.T, ctx context.Context) {
-		const name = "program-inventory"
+		var id string
 		const argument = "private fixture argument"
 		// The host title can show an address only when the alias names a single
 		// endpoint. Other scenarios deliberately route fixture-alias through a proxy.
 		const inventoryHost = "inventory-host"
-		cleanRemote(t, inventoryHost+":"+name)
-		cmd := command(ctx, "sh", "-t", inventoryHost, "--name", name, "--", "/bin/sh", "-c",
+		cmd := command(ctx, "sh", "-t", inventoryHost, "--", "/bin/sh", "-c",
 			"read -r start; printf 'ARG=%s\\n' \"$1\"; read -r reply; exit 23", "fixture", argument)
 		out, err := runTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-			wait("Connected ")
+			id = connectedID(t, wait, inventoryHost)
+			cleanRemote(t, inventoryHost+":"+id)
 			send("\n")
 			wait("ARG=" + argument)
 			if home := os.Getenv("SSHO_HOME"); home != "" {
@@ -1201,7 +1204,9 @@ exit 23`
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !strings.Contains(string(data), name) || strings.Contains(string(data), argument) {
+				uid, _ := strconv.ParseUint(id, 16, 32)
+				key := binary.BigEndian.AppendUint32([]byte(inventoryHost+"\x00"), uint32(uid))
+				if !bytes.Contains(data, key) || strings.Contains(string(data), argument) {
 					t.Fatal("unexpected program details in participation state")
 				}
 			}
@@ -1211,7 +1216,7 @@ exit 23`
 			}
 			localList := string(local(t, ctx, "pslist"))
 			if !strings.Contains(localList, "HOST  "+inventoryHost+"  sshore-fixture@127.0.0.1:2222 (") ||
-				!strings.Contains(localList, name) || !strings.Contains(localList, "seen ") ||
+				!strings.Contains(localList, id) || !strings.Contains(localList, "seen ") ||
 				strings.Contains(localList, "on "+inventoryHost) || strings.Contains(localList, argument) {
 				t.Fatalf("unexpected cached program details:\n%s", localList)
 			}
@@ -1222,56 +1227,56 @@ exit 23`
 		if !errors.As(err, &exit) || exit.ExitCode() != 23 {
 			t.Fatalf("expected program exit status 23: %v\n%s", err, out)
 		}
-		assertInventory(t, ctx, "run/"+name, false)
-		if out, err := command(ctx, "kill", name).CombinedOutput(); err == nil || !strings.Contains(string(out), "unknown task "+name) {
-			t.Fatalf("exited program remained selectable by name: %v\n%s", err, out)
+		assertInventory(t, ctx, "run/"+id, false)
+		if out, err := command(ctx, "kill", id).CombinedOutput(); err == nil || !strings.Contains(string(out), "unknown task "+id) {
+			t.Fatalf("exited program remained selectable by ID: %v\n%s", err, out)
 		}
 	})
 	scenario("remote refresh removes a vanished detached task from selection", func(t *testing.T, ctx context.Context) {
-		const name = "vanished-root"
-		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", name, "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":" + name)
+		var id string
+		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
+			id = connectedID(t, wait, host)
 			send("\x02d")
 			wait("Detached from ")
 		})
-		assertInventory(t, ctx, "shell/"+name, true)
-		remoteCLI(t, ctx, "kill", name)
+		assertInventory(t, ctx, "shell/"+id, true)
+		remoteCLI(t, ctx, "kill", id)
 		// The origin still has the cached task until it reconnects.
-		assertInventory(t, ctx, "shell/"+name, true)
+		assertInventory(t, ctx, "shell/"+id, true)
 		// A fresh connection receives the remote daemon's current hosted shells.
-		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "refresh-root", "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":refresh-root")
-			assertInventory(t, ctx, "shell/"+name, false)
-			if out, err := command(ctx, "kill", name).CombinedOutput(); err == nil || !strings.Contains(string(out), "unknown task "+name) {
+		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":")
+			assertInventory(t, ctx, "shell/"+id, false)
+			if out, err := command(ctx, "kill", id).CombinedOutput(); err == nil || !strings.Contains(string(out), "unknown task "+id) {
 				t.Fatalf("detached history supplied a vanished task: %v\n%s", err, out)
 			}
 			send("exit\n")
 		})
 	})
 	scenario("detach reports unconfirmed input and the shell can be reattached", func(t *testing.T, ctx context.Context) {
-		const name = "blocked-input"
-		cleanRemote(t, host+":"+name)
-		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", name, "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":" + name)
+		var id string
+		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
+			id = connectedID(t, wait, host)
+			cleanRemote(t, host+":"+id)
 			// Fill the PTY while the program holds it open without reading.
 			// The control connection must still be able to confirm detach.
 			send("stty -icanon -echo; printf 'INPUT_%s\\n' ready; exec sleep 60\n")
 			wait("INPUT_ready")
 			send(strings.Repeat("x", 32<<10) + "\x02d")
 			wait("Input delivery unconfirmed")
-			wait("Detached from " + host + ":" + name)
+			wait("Detached from " + host + ":" + id)
 		})
-		runOpenSSHTerminal(t, ctx, command(ctx, "attach", name), func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":" + name)
+		runOpenSSHTerminal(t, ctx, command(ctx, "attach", id), func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":" + id)
 			send("\x02d")
-			wait("Detached from " + host + ":" + name)
+			wait("Detached from " + host + ":" + id)
 		})
 	})
 
 	scenario("declining shutdown preserves the detached root", func(t *testing.T, ctx context.Context) {
-		endpoint := host + ":resume"
-		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", strings.TrimPrefix(endpoint, host+":"), "--live-on", "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
-			wait("Connected " + endpoint)
+		var endpoint string
+		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
+			endpoint = host + ":" + connectedID(t, wait, host)
 			send("\x02d")
 			wait("Detached from ")
 		})
@@ -1307,7 +1312,6 @@ exit 23`
 	})
 
 	scenario("task ID keeps its SSH route when the host default changes", func(t *testing.T, ctx context.Context) {
-		const name = "original-route"
 		data, err := os.ReadFile(config)
 		if err != nil {
 			t.Fatal(err)
@@ -1316,16 +1320,15 @@ exit 23`
 		if err := os.WriteFile(second, data, 0600); err != nil {
 			t.Fatal(err)
 		}
-		cleanRemote(t, host+":"+name)
-		_, err = runTerminal(t, ctx, command(ctx, "sh", host, "--name", name, "--no-profile"), func(send func(string), wait terminalWait) {
-			wait("Connected " + host + ":" + name)
+		_, err = runTerminal(t, ctx, command(ctx, "sh", host, "--no-profile"), func(send func(string), wait terminalWait) {
+			wait("Connected " + host + ":")
 			send("printf 'ROUTE_%s=%.8s\\n' id \"$SSHO_ID\"\n")
 			_, uid, _ := strings.Cut(strings.TrimSpace(ansi.Strip(wait("ROUTE_id="))), "ROUTE_id=")
 			if len(uid) != 8 {
 				t.Fatalf("invalid task ID %q", uid)
 			}
-			runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", host, "--name", "new-default", "--no-profile", "-F", second), func(send func(string), wait terminalWait) {
-				wait("Connected " + host + ":new-default")
+			runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", host, "--no-profile", "-F", second), func(send func(string), wait terminalWait) {
+				wait("Connected " + host + ":")
 				send("exit\n")
 			})
 			// Only the original route still works. The active task has no detach history.
@@ -1341,13 +1344,13 @@ exit 23`
 		}
 	})
 	scenario("remote IDs resume and missing IDs fail", func(t *testing.T, ctx context.Context) {
-		root := host + ":resume-root"
-		cleanRemote(t, root)
+		var root string
 		const marker = "RESUME_ID="
 		const report = "printf 'RESUME_%s=%.8s\\n' ID \"$SSHO_ID\"\n"
 		var id string
-		runOpenSSHTerminal(t, ctx, command(ctx, "shell", host, "--name", strings.TrimPrefix(root, host+":"), "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
-			wait("Connected " + root)
+		runOpenSSHTerminal(t, ctx, command(ctx, "shell", host, "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
+			root = host + ":" + connectedID(t, wait, host)
+			cleanRemote(t, root)
 			send(report)
 			_, id, _ = strings.Cut(strings.TrimSpace(ansi.Strip(wait(marker))), marker)
 			if len(id) != 8 {
@@ -1357,7 +1360,7 @@ exit 23`
 			send("\x02d")
 			wait("Detached from " + root)
 		})
-		if findResource(t, local(t, ctx, "pslist"), "shell/resume-root").Identity == "" {
+		if findResource(t, local(t, ctx, "pslist"), "shell/"+id).Identity == "" {
 			t.Fatal("detached shell is missing from list")
 		}
 		const missing = "ffffffff"
@@ -1374,26 +1377,26 @@ exit 23`
 		})
 	})
 	scenario("a local child inherits its launch context and returns the terminal to its parent", func(t *testing.T, ctx context.Context) {
-		parent := exec.CommandContext(ctx, binary, "shell", "--name", "local-parent", "--no-profile")
+		parent := exec.CommandContext(ctx, binary, "shell", "--no-profile")
 		parent.Dir = t.TempDir()
 		runOpenSSHTerminal(t, ctx, parent, func(send func(string), wait terminalWait) {
-			wait("Connected :local-parent")
-			send("mkdir child-dir; export CHILD_MARK=from-parent; ssho sh :./child-dir --name local-child --no-profile; launch_status=$?\n")
-			wait("Connected :local-child")
+			parentID := connectedID(t, wait, "")
+			send("mkdir child-dir; export CHILD_MARK=from-parent; ssho sh :./child-dir --no-profile; launch_status=$?\n")
+			wait("Connected :")
 			send("printf 'CHILD_%s=%s:%s\\n' context \"$CHILD_MARK\" \"${PWD##*/}\"\n")
 			wait("CHILD_context=from-parent:child-dir")
 			// A live ancestor cannot become this child's target. The invoking
 			// command receives failure once this terminal is back in the child.
-			send("ssho attach local-parent; printf 'SWITCH_%s=%s\\n' status \"$?\"\n")
+			send("ssho attach " + parentID + "; printf 'SWITCH_%s=%s\\n' status \"$?\"\n")
 			wait("SWITCH_status=1")
 			send("exit\n")
-			wait("Connected :local-parent")
+			wait("Connected :" + parentID)
 			send("printf 'LAUNCH_%s=%s\\n' status \"$launch_status\"\n")
 			wait("LAUNCH_status=0")
 			// A program that exits immediately still completed its terminal handoff.
-			send("ssho sh -t --name quick-child -- printf 'ARG_%s=[%s]\\n' value 'two words'; quick_status=$?\n")
+			send("ssho sh -t -- printf 'ARG_%s=[%s]\\n' value 'two words'; quick_status=$?\n")
 			wait("ARG_value=[two words]")
-			wait("Connected :local-parent")
+			wait("Connected :" + parentID)
 			send("printf 'QUICK_%s=%s\\n' status \"$quick_status\"\n")
 			wait("QUICK_status=0")
 			send("exit\n")
@@ -1402,21 +1405,22 @@ exit 23`
 		})
 	})
 	scenario("retained child sessions resume under their parent without losing state", func(t *testing.T, ctx context.Context) {
-		root := host + ":scoped-root"
-		cleanRemote(t, root)
-		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", strings.TrimPrefix(root, host+":"), "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
-			wait("Connected " + root)
+		var root string
+		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--no-profile", "--no-login"), func(send func(string), wait terminalWait) {
+			rootID := connectedID(t, wait, host)
+			root = host + ":" + rootID
+			cleanRemote(t, root)
 			// Separate fixture accounts have distinct identities and share the system hostname.
-			send("ssho sh --name scoped-child --no-profile\n")
-			wait("Connected " + host + ":scoped-child")
+			send("ssho sh --no-profile\n")
+			child := host + ":" + connectedID(t, wait, host)
 			// A grandchild on this daemon uses the original client's SSH connection.
-			send("ssho sh --name scoped-grandchild --no-profile\n")
-			wait("Connected " + host + ":scoped-grandchild")
+			send("ssho sh --no-profile\n")
+			wait("Connected " + host + ":")
 			// An ancestor already owns this tree. Failed entry must return input to the grandchild.
-			send("ssho attach scoped-root; printf 'HANDOFF_%s=%s\\n' status \"$?\"\n")
+			send("ssho attach " + rootID + "; printf 'HANDOFF_%s=%s\\n' status \"$?\"\n")
 			wait("HANDOFF_status=1")
 			send("exit\n")
-			wait("Connected " + host + ":scoped-child")
+			wait("Connected " + child)
 			send("printf 'CHILD_%s=%s\\n' id \"$SSHO_ID\"\n")
 			_, uid, _ := strings.Cut(strings.TrimSpace(ansi.Strip(wait("CHILD_id="))), "CHILD_id=")
 			if len(uid) != 8 {
@@ -1424,7 +1428,7 @@ exit 23`
 			}
 			send("export SSHO_SCOPE_TEST=retained; printf 'SCOPE_%s=%s\\n' state \"$SSHO_SCOPE_TEST\"\n")
 			wait("SCOPE_state=retained")
-			send("ssho d 3m\n")
+			send("ssho d --ttl 3m\n")
 			wait("Connected " + root)
 			// Knowing the full task ID on the same account does not grant
 			// the parent's reserved terminal.
@@ -1432,8 +1436,8 @@ exit 23`
 			if err == nil || !strings.Contains(string(out), "from its parent") {
 				t.Fatalf("independent client could enter the child: %v\n%s", err, out)
 			}
-			send("ssho a scoped-child\n")
-			wait("Connected " + host + ":scoped-child")
+			send("ssho a " + uid + "\n")
+			wait("Connected " + child)
 			send("printf 'SCOPE_%s=%s\\n' resumed \"$SSHO_SCOPE_TEST\"\n")
 			wait("SCOPE_resumed=retained")
 			send("exit\n")
@@ -1443,16 +1447,16 @@ exit 23`
 		})
 	})
 	scenario("a nested SSH client detaches and resumes an independent remote session", func(t *testing.T, ctx context.Context) {
-		child := host + ":build"
-		cleanRemote(t, child)
+		var child string
 		quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'" }
-		parent := exec.CommandContext(ctx, binary, "shell", "--name", "dev", "--no-profile", "--no-login")
+		parent := exec.CommandContext(ctx, binary, "shell", "--no-profile", "--no-login")
 		const report = "printf 'BUILD_%s=%s:%s:%.8s\\n' state \"$$\" \"$SSHO_BUILD\" \"$SSHO_ID\"\n"
 		var recorded string
 		runOpenSSHTerminal(t, ctx, parent, func(send func(string), wait terminalWait) {
-			wait("Connected :dev")
-			send("ssho shell " + host + " --name build --no-profile --no-login -F " + quote(config) + "\n")
-			wait("Connected " + child)
+			parentID := connectedID(t, wait, "")
+			send("ssho shell " + host + " --no-profile --no-login -F " + quote(config) + "\n")
+			child = host + ":" + connectedID(t, wait, host)
+			cleanRemote(t, child)
 			send("export SSHO_BUILD=retained; " + report)
 			const marker = "BUILD_state="
 			line := ansi.Strip(wait(marker))
@@ -1490,7 +1494,7 @@ exit 23`
 			send("\x02\x02d")
 			wait("Detached from " + child)
 			send("exit\n")
-			wait("Exited :dev")
+			wait("Exited :" + parentID)
 			wait("No shell attached.")
 			send("exit\r")
 		})
@@ -1509,14 +1513,12 @@ exit 23`
 		if out, err := stop.CombinedOutput(); err != nil {
 			t.Fatalf("stop previous fixture daemon: %v\n%s", err, out)
 		}
-		outer := host + ":hosted-outer"
-		inner := "127.0.0.1:hosted-inner"
-		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--name", "hosted-outer", "--no-profile"), func(send func(string), wait terminalWait) {
-			wait("Connected " + outer)
+		runOpenSSHTerminal(t, ctx, command(ctx, "sh", host, "--no-profile"), func(send func(string), wait terminalWait) {
+			outer := host + ":" + connectedID(t, wait, host)
 			// The key path uses the initiating account’s home. The fixture SSH
 			// server acts as the destination for both independent logins.
-			send("export OUTER_MARK=original; ssho sh 127.0.0.1 --name hosted-inner --no-profile -p 2222 -i ~/nested-key -o UserKnownHostsFile=" + filepath.Join(fixture, "known_hosts") + "\n")
-			wait("Connected " + inner)
+			send("export OUTER_MARK=original; ssho sh 127.0.0.1 --no-profile -p 2222 -i ~/nested-key -o UserKnownHostsFile=" + filepath.Join(fixture, "known_hosts") + "\n")
+			inner := "127.0.0.1:" + connectedID(t, wait, "127.0.0.1")
 			if _, err := os.Stat(filepath.Join(os.Getenv("SSHO_HOME"), "daemon", "daemon.json")); !os.IsNotExist(err) {
 				t.Fatalf("outgoing SSH login started a local daemon: %v", err)
 			}
@@ -1529,24 +1531,24 @@ exit 23`
 		})
 	})
 	scenario("nested exit explains retained roots", func(t *testing.T, ctx context.Context) {
-		build, child := host+":nested-build", host+":saved-child"
-		cleanRemote(t, child)
-		cleanRemote(t, build)
+		var child string
 		quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'" }
-		parent := exec.CommandContext(ctx, binary, "sh", "--name", "panel-dev", "--no-profile", "--no-login")
+		parent := exec.CommandContext(ctx, binary, "sh", "--no-profile", "--no-login")
 		runOpenSSHTerminal(t, ctx, parent, func(send func(string), wait terminalWait) {
-			wait("Connected :panel-dev")
-			send("ssho sh " + host + " --name nested-build --no-profile --no-login -F " + quote(config) + "\n")
-			wait("Connected " + build)
-			send("ssho sh --name saved-child --no-profile --no-login\n")
-			wait("Connected " + child)
+			wait("Connected :")
+			send("ssho sh " + host + " --no-profile --no-login -F " + quote(config) + "\n")
+			build := host + ":" + connectedID(t, wait, host)
+			cleanRemote(t, build)
+			send("ssho sh --no-profile --no-login\n")
+			child = host + ":" + connectedID(t, wait, host)
+			cleanRemote(t, child)
 			send("export SSHO_PANEL_CHECK=kept; ssho detach\n")
 			wait("Connected " + build)
 			send("exit\n")
 			wait("Exited " + build + " (code 0)")
 			wait("Now in: calling terminal")
 			wait("Pinned shells become independent roots")
-			wait("(saved-child) · pinned indefinitely")
+			wait(child + " · pinned indefinitely")
 			send("exit\n")
 			wait("Now in: local console")
 			wait("No shell attached.")
@@ -1564,9 +1566,9 @@ exit 23`
 
 	scenario("terminal streams are single use and close with their session", func(t *testing.T, ctx context.Context) {
 		var uid string
-		cmd := exec.CommandContext(ctx, binary, "sh", "--name", "stream-owner", "--live-on", "--no-profile")
+		cmd := exec.CommandContext(ctx, binary, "sh", "--no-profile")
 		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-			wait("Connected :stream-owner")
+			wait("Connected :")
 			send("printf 'STREAM_%s=%s\\n' id \"$SSHO_ID\"\n")
 			_, identity, _ := strings.Cut(ansi.Strip(wait("STREAM_id=")), "STREAM_id=")
 			uid = strings.TrimPrefix(strings.TrimSpace(identity), "task:")
@@ -1700,11 +1702,11 @@ exit 23`
 		}
 	})
 
-	detachLocalShell := func(t *testing.T, ctx context.Context, name string) string {
+	detachLocalShell := func(t *testing.T, ctx context.Context) string {
 		t.Helper()
 		var id string
-		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", "--name", name, "--live-on", "--no-profile"), func(send func(string), wait terminalWait) {
-			wait("Connected :" + name)
+		runOpenSSHTerminal(t, ctx, exec.CommandContext(ctx, binary, "sh", "--no-profile"), func(send func(string), wait terminalWait) {
+			wait("Connected :")
 			send("printf 'LOCAL_%s=%s\\n' session \"$SSHO_ID\"\r")
 			line := strings.TrimSpace(ansi.Strip(wait("LOCAL_session=")))
 			_, id, _ = strings.Cut(line, "LOCAL_session=")
@@ -1718,8 +1720,7 @@ exit 23`
 		return id
 	}
 	scenario("live tasks remain visible when the history database is locked", func(t *testing.T, ctx context.Context) {
-		const name = "listed-without-history"
-		id := detachLocalShell(t, ctx, name)
+		id := detachLocalShell(t, ctx)
 		t.Cleanup(func() {
 			cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -1745,20 +1746,18 @@ exit 23`
 		out, err := exec.CommandContext(ctx, binary, "pslist").CombinedOutput()
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) || exit.ExitCode() != 1 ||
-			!strings.Contains(string(out), name) || !strings.Contains(string(out), "inventory incomplete") {
+			!strings.Contains(string(out), id) || !strings.Contains(string(out), "inventory incomplete") {
 			t.Fatalf("expected live task and a history error, got %v\n%s", err, out)
 		}
 	})
 	scenario("shutdown confirmation rejects a replacement task", func(t *testing.T, ctx context.Context) {
-		// Confirmation applies to the tasks in the preview. Reusing a name
-		// between preview and confirmation must leave the replacement alive.
-		const name = "replaceable"
-		first := detachLocalShell(t, ctx, name)
+		// Confirmation only covers the IDs in the preview.
+		first := detachLocalShell(t, ctx)
 		var replacement string
 		out, err := runTerminal(t, ctx, exec.CommandContext(ctx, binary, "kill", "--all"), func(send func(string), wait terminalWait) {
 			wait("End 1 active ssho tasks on local and stop the daemon? [y/N]", true)
 			local(t, ctx, "kill", first)
-			replacement = detachLocalShell(t, ctx, name)
+			replacement = detachLocalShell(t, ctx)
 			send("y\n")
 			wait("tasks changed; review again")
 		})
@@ -1781,10 +1780,10 @@ exit 23`
 		pidFile := filepath.Join(t.TempDir(), "shell-pid")
 		out, err := runTerminal(t, ctx, daemon, func(_ func(string), wait terminalWait) {
 			wait("Daemon running.")
-			shell := exec.CommandContext(ctx, binary, "sh", "--name", "signal-test", "--live-on", "--no-profile")
+			shell := exec.CommandContext(ctx, binary, "sh", "--no-profile")
 			shell.Env = append(shell.Environ(), "SSHO_SIGNAL_TEST_PIDFILE="+pidFile)
 			runOpenSSHTerminal(t, ctx, shell, func(send func(string), wait terminalWait) {
-				wait("Connected :signal-test")
+				wait("Connected :")
 				send("printf '%s' \"$$\" > \"$SSHO_SIGNAL_TEST_PIDFILE\"; printf 'shell-%s\\n' ready\r")
 				wait("shell-ready")
 				send("\x02d")
@@ -1814,19 +1813,18 @@ exit 23`
 			t.Fatalf("daemon did not release its account endpoint:\n%s", out)
 		}
 	})
-	scenario("a daemon crash retires old session IDs before a name can be reused", func(t *testing.T, ctx context.Context) {
+	scenario("a daemon crash retires old session IDs", func(t *testing.T, ctx context.Context) {
 		stop := exec.CommandContext(ctx, binary, "kill", "--all")
 		stop.Stdin = strings.NewReader("yes\n")
 		if out, err := stop.CombinedOutput(); err != nil {
 			t.Fatalf("stop previous fixture daemon: %v\n%s", err, out)
 		}
-		const name = "crash-restart"
 
 		daemon := exec.CommandContext(ctx, binary, "daemon")
 		var old string
 		_, err := runTerminal(t, ctx, daemon, func(_ func(string), wait terminalWait) {
 			wait("Daemon running.")
-			old = detachLocalShell(t, ctx, name)
+			old = detachLocalShell(t, ctx)
 			if err := daemon.Process.Kill(); err != nil {
 				t.Fatal(err)
 			}
@@ -1835,10 +1833,10 @@ exit 23`
 		if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
 			t.Fatalf("fixture daemon exit: %v", err)
 		}
-		if out := local(t, ctx, "pslist"); strings.Contains(string(out), name) {
+		if out := local(t, ctx, "pslist"); strings.Contains(string(out), old) {
 			t.Fatalf("listed a session from the crashed daemon:\n%s", out)
 		}
-		replacement := detachLocalShell(t, ctx, name)
+		replacement := detachLocalShell(t, ctx)
 		if replacement == old {
 			t.Fatal("replacement reused the old session ID")
 		}

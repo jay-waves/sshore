@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -21,6 +22,20 @@ func requireFile(t *testing.T, path, want string) {
 
 // Most markers are complete output lines. Prompts have no newline.
 type terminalWait func(marker string, prompt ...bool) string
+
+func connectedID(t *testing.T, wait terminalWait, host string) string {
+	t.Helper()
+	line := ansi.Strip(wait(" (sh)"))
+	_, tail, found := strings.Cut(line, "Connected "+host+":")
+	fields := strings.Fields(tail)
+	if !found || len(fields) == 0 || len(fields[0]) != 8 {
+		t.Fatalf("missing shell ID in %q", line)
+	}
+	if _, err := strconv.ParseUint(fields[0], 16, 32); err != nil {
+		t.Fatal(err)
+	}
+	return fields[0]
+}
 
 func terminalDialogue(t *testing.T, terminal io.ReadWriter, run func(send func(string), wait terminalWait)) string {
 	t.Helper()

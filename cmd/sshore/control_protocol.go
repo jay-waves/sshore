@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -37,17 +36,6 @@ func validateSessionTargets(targets []sessionTarget) error {
 		}
 	}
 	return nil
-}
-
-func sessionTargetNames(targets []sessionTarget) ([]string, error) {
-	if err := validateSessionTargets(targets); err != nil {
-		return nil, err
-	}
-	names := make([]string, 0, len(targets))
-	for _, target := range targets {
-		names = append(names, cmp.Or(target.Name, target.Instance.String()))
-	}
-	return names, nil
 }
 
 const maxControlMessage = 64*1024 + 4096

@@ -182,28 +182,36 @@ func TestWindowsConPTY(t *testing.T) {
 
 	t.Run("client exit follows retention policy", func(t *testing.T) {
 		_, command := windowsClient(t)
-		for _, scenario := range []struct {
-			name string
-			live bool
-		}{{"client-exit", false}, {"client-live", true}} {
-			args := []string{"shell", "--name", scenario.name}
-			if scenario.live {
-				args = append(args, "--live-on")
-			}
-			cmd := command(args...)
+		for _, persist := range []bool{false, true} {
+			cmd := command("shell")
 			cmd.Env = cmd.Environ()
 			terminal, err := pty.Start(pty.Config{Cmd: cmd, Size: pty.Size{Cols: 100, Rows: 24}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			reader := bufio.NewReader(terminal)
-			var output strings.Builder
-			for !strings.Contains(output.String(), "Connected :"+scenario.name) {
-				b, err := reader.ReadByte()
-				if err != nil {
-					t.Fatalf("waiting for shell: %v", err)
+			wait := func(marker string, _ ...bool) string {
+				t.Helper()
+				var output strings.Builder
+				for !strings.Contains(output.String(), marker) {
+					b, err := reader.ReadByte()
+					if err != nil {
+						t.Fatalf("waiting for %s: %v", marker, err)
+					}
+					output.WriteByte(b)
 				}
-				output.WriteByte(b)
+				return output.String()
+			}
+			id := connectedID(t, wait, "")
+			if persist {
+				if _, err := io.WriteString(terminal, "\x02s"); err != nil {
+					t.Fatal(err)
+				}
+				wait("ssho>")
+				if _, err := io.WriteString(terminal, "detach --persist\r"); err != nil {
+					t.Fatal(err)
+				}
+				wait("will survive disconnects")
 			}
 			if err := terminal.Stop(); err != nil {
 				t.Fatal(err)
@@ -212,8 +220,8 @@ func TestWindowsConPTY(t *testing.T) {
 			deadline := time.Now().Add(10 * time.Second)
 			for {
 				list := string(windowsRun(t, command("pslist")))
-				present := strings.Contains(list, "("+scenario.name+")")
-				if present == scenario.live {
+				present := strings.Contains(list, id)
+				if present == persist {
 					break
 				}
 				if time.Now().After(deadline) {
@@ -248,49 +256,34 @@ func TestWindowsConPTY(t *testing.T) {
 	})
 	t.Run("switch to a detached root and return to the parent", func(t *testing.T) {
 		ctx, command := windowsClient(t)
-		start := func(name string) *exec.Cmd {
-			return command("shell", "--name", name, "--live-on")
-		}
-		if out, err := runWindowsTerminal(t, ctx, start("panel-target"), func(send func(string), wait terminalWait) {
-			wait("Connected :panel-target", true)
+		var id string
+		if out, err := runWindowsTerminal(t, ctx, command("shell"), func(send func(string), wait terminalWait) {
+			id = connectedID(t, wait, "")
 			send("\x02d")
-			wait("Detached from :panel-target")
+			wait("Detached from :" + id)
 			wait("ssho>", true)
 			send("exit\r")
 		}); err != nil {
 			t.Fatalf("prepare detached root: %v\n%s", err, out)
 		}
-		taskID := func(name string) string {
-			list := string(windowsRun(t, command("pslist")))
-			for _, line := range strings.Split(list, "\n") {
-				fields := strings.Fields(line)
-				if len(fields) > 1 && strings.Contains(line, "("+name+")") && len(fields[0]) == 8 {
-					return fields[0]
-				}
-			}
-			t.Fatalf("shell %q missing:\n%s", name, list)
-			return ""
-		}
-		id := taskID("panel-target")
-		if out, err := runWindowsTerminal(t, ctx, start("panel-source"), func(send func(string), wait terminalWait) {
-			wait("Connected :panel-source", true)
-			parentID := taskID("panel-source")
+		if out, err := runWindowsTerminal(t, ctx, command("shell"), func(send func(string), wait terminalWait) {
+			parentID := connectedID(t, wait, "")
 			send("\x02a")
-			wait("\x1b]0;ssho: :panel-target\a", true)
+			wait("\x1b]0;ssho: :"+id+"\a", true)
 			send("\x02s")
 			wait("ssho>", true)
 			// Selecting the parent returns to its live shell. Selecting the detached
 			// root by ID creates a new switch, which ends when that shell exits.
 			send("attach " + parentID + "\r")
-			wait("\x1b]0;ssho: :panel-source\a", true)
+			wait("\x1b]0;ssho: :"+parentID+"\a", true)
 			send("\x02s")
 			wait("ssho>", true)
 			send(id + "\r")
 			wait("unknown command")
 			send("attach " + id + "\r")
-			wait("\x1b]0;ssho: :panel-target\a", true)
+			wait("\x1b]0;ssho: :"+id+"\a", true)
 			send("exit\r")
-			wait("\x1b]0;ssho: :panel-source\a", true)
+			wait("\x1b]0;ssho: :"+parentID+"\a", true)
 			send("exit\r")
 			wait("ssho>", true)
 			send("exit\r")
@@ -300,9 +293,8 @@ func TestWindowsConPTY(t *testing.T) {
 	})
 	t.Run("confirmed shutdown", func(t *testing.T) {
 		ctx, command := windowsClient(t)
-		const endpoint = ":shutdown"
-		out, err := runWindowsTerminal(t, ctx, command("shell", "--name", "shutdown"), func(_ func(string), wait terminalWait) {
-			wait("Connected " + endpoint)
+		out, err := runWindowsTerminal(t, ctx, command("shell"), func(_ func(string), wait terminalWait) {
+			wait("Connected :")
 			stop := command("kill", "--all")
 			stop.Stdin = strings.NewReader("y\n")
 			windowsRun(t, stop)
@@ -330,27 +322,19 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 		}
 	}
 	directory := t.TempDir()
-	const endpoint = ":conpty"
-	run(command("shell", "--name", "conpty", "--live-on"), func(send func(string), wait terminalWait) {
-		wait("Connected " + endpoint)
+	var code string
+	run(command("shell"), func(send func(string), wait terminalWait) {
+		code = connectedID(t, wait, "")
 		send("remember " + directory + "\r")
 		wait("WIN_READY=retained")
 		send("\x02d")
-		wait("Detached from " + endpoint)
+		wait("Detached from :" + code)
 		wait("No shell attached.")
 		wait("ssho>", true)
 		send("exit\r")
 	})
 	list := string(windowsRun(t, command("pslist")))
-	var code string
-	for _, line := range strings.Split(list, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) > 1 && strings.Contains(line, "(conpty)") && len(fields[0]) == 8 {
-			code = fields[0]
-			break
-		}
-	}
-	if code == "" {
+	if !strings.Contains(list, code) {
 		t.Fatalf("detached shell is missing from the local list:\n%s", list)
 	}
 	run(command("a", code), func(send func(string), wait terminalWait) {

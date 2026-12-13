@@ -8,7 +8,6 @@ import (
 	"os"
 	"runtime"
 	"strings"
-	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/termui"
@@ -120,10 +119,16 @@ func runDaemonCommand(parsed cliArguments) (int, error) {
 
 func detachMessage(parsed cliArguments) (message, error) {
 	m := message{Type: "detach"}
-	if v := parsed.operand(0); v != "" {
-		ttl, parseErr := time.ParseDuration(v)
-		if parseErr != nil || ttl <= 0 {
-			return m, usage("invalid duration %q; use a positive duration such as 30s, 60m or 2h", v)
+	if parsed.has("--persist") && parsed.has("--ttl") {
+		return m, usage("--persist and --ttl are mutually exclusive")
+	}
+	if parsed.has("--persist") {
+		m.Type = "persist"
+	}
+	if parsed.has("--ttl") {
+		ttl := parsed.duration("--ttl", 0)
+		if ttl <= 0 {
+			return m, usage("--ttl requires a positive duration such as 30s, 60m or 2h")
 		}
 		m.TTLNanos = ttl.Nanoseconds()
 	}
@@ -169,7 +174,7 @@ func runShell(parsed cliArguments) (int, error) {
 	if len(o.argv) != 0 {
 		stdinTTY := xterm.IsTerminal(int(os.Stdin.Fd()))
 		wantPTY = parsed.terminalMode == "-tt" || parsed.terminalMode == "-t" && stdinTTY
-		if !wantPTY && (o.pin || o.session != "" || o.noEscape) {
+		if !wantPTY && o.noEscape {
 			return 2, usage("terminal options require a PTY; use -tt with redirected input")
 		}
 		o.redirectedPTY = wantPTY && (!stdinTTY || !xterm.IsTerminal(int(os.Stdout.Fd())))
@@ -234,12 +239,11 @@ func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
 	o.portOverrideOnly = parsed.has("-p") && len(sshio.RouteArgs(parsed.ssh)) == 2
 	o.noEscape = parsed.has("--no-escape")
 	o.argv = parsed.argv
-	o.pin = parsed.has("--live-on")
 	o.noLogin = parsed.has("--no-login")
 	o.noProfile = parsed.has("--no-profile")
 	o.host, o.session = parsed.task.host, parsed.task.ref
 	if creating {
-		o.startupDirectory, o.session = parsed.startupDirectory, parsed.value("--name", "")
+		o.startupDirectory = parsed.startupDirectory
 	}
 	if o.local {
 		o.host = "local"

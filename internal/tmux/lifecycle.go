@@ -181,11 +181,11 @@ func (t *Session) pinStateLocked() (bool, time.Time) {
 	return true, *t.pinUntil
 }
 
-// RequestDetach pins the active session before asking its frontend to detach.
-func (t *Session) RequestDetach(ttl time.Duration) (*Attachment, time.Time, error) {
+// PinActive records retention without releasing the terminal.
+func (t *Session) PinActive(expected *Attachment, ttl time.Duration) (*Attachment, time.Time, error) {
 	t.guard.Lock()
 	active := t.active
-	if active == nil {
+	if active == nil || expected != nil && active != expected {
 		t.guard.Unlock()
 		return nil, time.Time{}, errors.New("shell has no active attachment")
 	}

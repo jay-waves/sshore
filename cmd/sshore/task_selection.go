@@ -71,43 +71,31 @@ func (r resourceView) localCandidate() selectedTask {
 	return selectedTask{Kind: r.Kind, Name: r.Name, Ref: TaskRef{Host: localInventoryHost, ID: r.UID}}
 }
 
-// IDs take precedence over aliases, including aliases that look like short hex
-// prefixes. A live registration takes precedence over saved routes to that UID.
 func matchTask(ref string, candidates []selectedTask) (selectedTask, error) {
-	var idMatch, alias selectedTask
+	var idMatch selectedTask
+	var ambiguousRoute bool
 	prefix := strings.ToLower(ref)
-	byID := isTaskIDPrefix(prefix)
-	var ambiguousRoute, ambiguousAlias bool
 	for _, target := range candidates {
-		switch {
-		case byID && target.Ref.ID != 0 && strings.HasPrefix(target.Ref.ID.String(), prefix):
-			if idMatch.Ref.ID != 0 && idMatch.Ref.ID != target.Ref.ID {
-				return selectedTask{}, usage("ambiguous task ID %s; use a longer prefix", ref)
-			}
-			if idMatch.Ref.ID != 0 && idMatch.Ref != target.Ref {
-				return selectedTask{}, usage("task ID %s matches multiple accounts", ref)
-			}
-			if saved, route := idMatch.Connection, target.Connection; idMatch.Ref == target.Ref && saved != nil && route != nil {
-				ambiguousRoute = ambiguousRoute || saved.Host != route.Host ||
-					saved.Directory != route.Directory || !slices.Equal(saved.SSH, route.SSH)
-				continue
-			}
-			idMatch = target
-		case target.Name != "" && target.Name == ref:
-			ambiguousAlias = ambiguousAlias || alias.Ref.ID != 0 && alias.Ref != target.Ref
-			alias = target
+		if target.Ref.ID == 0 || !strings.HasPrefix(target.Ref.ID.String(), prefix) {
+			continue
 		}
+		if idMatch.Ref.ID != 0 && idMatch.Ref.ID != target.Ref.ID {
+			return selectedTask{}, usage("ambiguous task ID %s; use a longer prefix", ref)
+		}
+		if idMatch.Ref.ID != 0 && idMatch.Ref != target.Ref {
+			return selectedTask{}, usage("task ID %s matches multiple accounts", ref)
+		}
+		if saved, route := idMatch.Connection, target.Connection; idMatch.Ref == target.Ref && saved != nil && route != nil {
+			ambiguousRoute = ambiguousRoute || saved.Host != route.Host ||
+				saved.Directory != route.Directory || !slices.Equal(saved.SSH, route.SSH)
+			continue
+		}
+		idMatch = target
 	}
 	if ambiguousRoute {
 		return selectedTask{}, usage("multiple saved connections for task %s", idMatch.Ref.ID)
 	}
-	if idMatch.Ref.ID != 0 {
-		return idMatch, nil
-	}
-	if ambiguousAlias {
-		return selectedTask{}, usage("ambiguous task name %s; use a task ID", cleanText(ref))
-	}
-	return alias, nil
+	return idMatch, nil
 }
 
 // Resolve live selectors against the daemon's current inventory. The daemon
@@ -160,8 +148,7 @@ func (q taskQuery) selectLive(inv inventory) ([]selectedTask, error) {
 		}
 	}
 
-	// Resolve the selector before checking availability. A busy session never
-	// turns a reference to its ID into a different session's name.
+	// Resolve prefixes before filtering busy sessions so ambiguity is stable.
 	if !q.Recent && (q.UID != 0 || q.Ref != "") {
 		var row selectedTask
 		if q.UID != 0 {
@@ -186,7 +173,7 @@ func (q taskQuery) selectLive(inv inventory) ([]selectedTask, error) {
 	if q.Detached || q.Recent {
 		rows = slices.DeleteFunc(rows, func(row selectedTask) bool { return !row.attachable })
 		slices.SortFunc(rows, func(a, b selectedTask) int {
-			return cmp.Or(b.detachedAt.Compare(a.detachedAt), strings.Compare(a.Name, b.Name), cmp.Compare(a.Ref.ID, b.Ref.ID), cmp.Compare(a.Ref.Host, b.Ref.Host))
+			return cmp.Or(b.detachedAt.Compare(a.detachedAt), cmp.Compare(a.Ref.ID, b.Ref.ID), cmp.Compare(a.Ref.Host, b.Ref.Host))
 		})
 		if q.Recent && len(rows) > 1 {
 			rows = rows[:1]
@@ -199,10 +186,6 @@ func (q taskQuery) selectLive(inv inventory) ([]selectedTask, error) {
 // is a separate authenticated operation against its manager.
 func selectCLITask(parsed cliArguments) (selectedTask, error) {
 	ref := parsed.task.ref
-	byID := ref != ""
-	if !byID {
-		ref = parsed.task.name
-	}
 	if ref == "" {
 		return selectedTask{}, nil
 	}
@@ -216,13 +199,6 @@ func selectCLITask(parsed cliArguments) (selectedTask, error) {
 	if err != nil {
 		return selectedTask{}, err
 	}
-	// A name and an ID must resolve to the same unambiguous route.
-	if !byID && target.Ref.ID != 0 {
-		target, err = matchTask(target.Ref.ID.String(), candidates)
-		if err != nil {
-			return selectedTask{}, err
-		}
-	}
 	if target.Connection != nil {
 		if err := validateShellHistoryConnection(*target.Connection); err != nil {
 			return selectedTask{}, err
@@ -232,15 +208,10 @@ func selectCLITask(parsed cliArguments) (selectedTask, error) {
 		return selectedTask{}, usage("task %s is managed on %s; use an authenticated connection to that account", ref, cleanText(target.RemoteHost))
 	}
 	if target.Ref.ID == 0 {
-		if byID && attach {
+		if attach {
 			return selectedTask{}, usage("unknown shell ID %s; refresh with ssho pslist", ref)
 		}
-		if byID {
-			return selectedTask{}, usage("unknown task %s; refresh with ssho pslist", ref)
-		}
-		if !attach {
-			return selectedTask{}, usage("unknown task %s; use kill HOST --all for a remote account", cleanText(ref))
-		}
+		return selectedTask{}, usage("unknown task %s; refresh with ssho pslist", ref)
 	}
 	return target, nil
 }
@@ -306,7 +277,7 @@ func publishedCandidates(id string, attach, hostedOnly bool) ([]selectedTask, er
 
 func attachmentChoices(candidates []selectedTask) ([]sessionTarget, error) {
 	if len(candidates) > 128 {
-		return nil, fmt.Errorf("too many shells to list; specify a name or ID")
+		return nil, fmt.Errorf("too many shells to list; specify an ID")
 	}
 	targets := make([]sessionTarget, 0, len(candidates))
 	for _, t := range candidates {

@@ -21,14 +21,17 @@ func resolveHostedShell(name, instance string) (shellSetup, error) {
 		if err := validSession(name); err != nil {
 			return shellSetup{}, err
 		}
-	} else if instance == "" {
-		return shellSetup{}, fmt.Errorf("missing shell ID")
 	}
 	_, record, err := accountState(time.Second)
 	if err != nil {
 		return shellSetup{}, err
 	}
-	rows, err := (taskQuery{Kind: "hosted", Ref: name, UID: taskNumber(instance)}).readLive(record)
+	query := taskQuery{Kind: "hosted", Ref: name, UID: taskNumber(instance)}
+	query.Recent = name == "" && instance == ""
+	rows, err := query.readLive(record)
+	if err == nil && query.Recent && len(rows) == 0 {
+		return shellSetup{}, fmt.Errorf("no detached shells; use ssho shell HOST to create one")
+	}
 	if err != nil || len(rows) == 0 {
 		return shellSetup{}, err
 	}
@@ -98,38 +101,6 @@ func retentionHostedShell(m message) error {
 	return requestShellRetention(c, m)
 }
 
-func chooseDetachedHostedShell(stream io.ReadWriter) (sessionTarget, error) {
-	rows, err := queryRegisteredTasks(taskQuery{Kind: "hosted", Detached: true})
-	if err != nil {
-		return sessionTarget{}, err
-	}
-	targets, err := attachmentChoices(rows)
-	if err != nil {
-		return sessionTarget{}, err
-	}
-	switch len(targets) {
-	case 0:
-		return sessionTarget{}, fmt.Errorf("no detached shells; use ssho shell HOST to create one")
-	case 1:
-		return targets[0], nil
-	}
-	if err := writeMessage(stream, message{Type: "session_choice", ProtocolVersion: protocolVersion, Targets: targets}); err != nil {
-		return sessionTarget{}, err
-	}
-	reply, err := readMessage(stream)
-	if err != nil {
-		return sessionTarget{}, err
-	}
-	if reply.Type == "session_select" {
-		for _, shell := range targets {
-			if reply.Name == cmp.Or(shell.Name, shell.Instance.String()) {
-				return shell, nil
-			}
-		}
-	}
-	return sessionTarget{}, fmt.Errorf("invalid shell selection")
-}
-
 func serveRemoteShell(stream io.ReadWriter, req remoteServiceRequest) (_ shellSetup, result error) {
 	mode, name, instance := req.Mode, req.Name, req.Instance.String()
 	if mode != "new" && mode != "attach" {
@@ -149,13 +120,6 @@ func serveRemoteShell(stream io.ReadWriter, req remoteServiceRequest) (_ shellSe
 			_ = writeMessage(stream, message{Type: "fatal", ProtocolVersion: protocolVersion, Error: result.Error()})
 		}
 	}()
-	if mode == "attach" && name == "" {
-		selected, err := chooseDetachedHostedShell(stream)
-		if err != nil {
-			return shellSetup{}, err
-		}
-		name = selected.Instance.String()
-	}
 	setup, err := prepareHostedShell(name, mode, instance, req.Directory)
 	if err != nil {
 		return shellSetup{}, err

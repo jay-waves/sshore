@@ -300,16 +300,6 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		}
 		return code, err
 	}
-	confirmDetach := func(reply message) {
-		if validOptionalSession(reply.Name) == nil && reply.Name != "" {
-			o.session = reply.Name
-		}
-		if !o.local {
-			if err := rememberRecentDetach(o); err != nil {
-				logutil.New(os.Stderr).Warn(fmt.Sprintf("Could not save detach order: %s", cleanText(err.Error())))
-			}
-		}
-	}
 	restore, err := term.RawConsole()
 	if err != nil {
 		return 1, err
@@ -354,9 +344,9 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		}
 	}
 	emitAttachment := emit
-	if heartbeat {
+	if request.Heartbeat {
 		var stopHeartbeat func()
-		emitAttachment, stopHeartbeat = watchAttachmentHeartbeat(o.reusable.abort, emit)
+		emitAttachment, stopHeartbeat = watchAttachmentHeartbeat(o.reusable.abort, emit, heartbeat)
 		defer stopHeartbeat()
 	}
 	readAttachmentEvents(ctx, control, terminalStream, emitAttachment)
@@ -539,15 +529,18 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		return errors.New("terminal input stalled; closing connection; reconnect to check the shell")
 	}
 	detachFromConsole := func(request message) error {
+		if request.Type == "persist" {
+			return streamMessage(control, request)
+		}
 		if !transition.queueDetach(inputQueue, nil, &clientDeparture{ttlNanos: request.TTLNanos}) {
 			console.show("Terminal input queue is busy. Try again.")
 			return nil
 		}
 		return closeConsole()
 	}
-	startChild := func(pin bool) error {
+	startChild := func() error {
 		pending.await("sh_child", "", 30*time.Second)
-		return streamMessage(control, message{Type: "sh_child", Pinned: pin})
+		return streamMessage(control, message{Type: "sh_child"})
 	}
 	requestSessionTargets := func(purpose, ref string) error {
 		consoleRequest++
@@ -600,10 +593,13 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	}
 	// A remote frame proves the attachment was seen. Sample it off the terminal I/O path.
 	var heartbeatTicks <-chan time.Time
-	if heartbeat {
+	enableHeartbeat := func() {
 		pulse := time.NewTicker(heartbeatInterval)
-		defer pulse.Stop()
+		context.AfterFunc(ctx, pulse.Stop)
 		heartbeatTicks = pulse.C
+	}
+	if heartbeat {
+		enableHeartbeat()
 	}
 	for {
 		var inputOffset <-chan uint64
@@ -715,18 +711,18 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 							return 255, err
 						}
 					case "shell":
-						if command.task.scope != taskLocal || command.startupDirectory != "" || len(command.values) > 1 || len(command.values) == 1 && !command.has("--live-on") {
-							console.show("Usage: shell [--live-on]")
+						if command.task.scope != taskLocal || command.startupDirectory != "" || len(command.values) != 0 {
+							console.show("Usage: shell")
 							break
 						}
 						if err := closeConsole(); err != nil {
 							return 1, err
 						}
-						if err := startChild(command.has("--live-on")); err != nil {
+						if err := startChild(); err != nil {
 							return 255, err
 						}
 					case "attach":
-						ref := cmp.Or(command.task.ref, command.operand(0))
+						ref := command.task.ref
 						if ref != "" && ref == parentID {
 							if err := detachFromConsole(message{Type: "detach"}); err != nil {
 								return 255, err
@@ -750,7 +746,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 					switch e.keyAction {
 					case term.KeyNew:
 						if transition.departure == nil && pending.kind == "sh_child" {
-							keyErr = startChild(false)
+							keyErr = startChild()
 						}
 					case term.KeyAttach:
 						if transition.idle() {
@@ -953,6 +949,15 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 					} else {
 						notice(termui.Warning, "\r\n[ssho] %s\r\n", cleanText(e.m.Error))
 					}
+				case "persisted":
+					if request.Heartbeat && !heartbeat {
+						heartbeat = true
+						enableHeartbeat()
+					}
+					if err := leaveConsole(); err != nil {
+						return 1, err
+					}
+					notice(termui.Info, "\r\n[ssho] Shell %s will survive disconnects.\r\n", o.instance.String())
 				case "detach_requested":
 					if err := closeConsole(); err != nil {
 						return 1, err
@@ -961,7 +966,6 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						return 255, err
 					}
 				case "detached":
-					confirmDetach(*e.m)
 					_ = streamMessage(control, message{Type: "bye"})
 					end.next = transition.detached(o)
 					if end.next != nil {
@@ -1054,7 +1058,7 @@ func sessionNotice(level termui.Color, title, detail string) {
 // Retain transport options in the reconnect hint, including custom ports and keys.
 // Use POSIX shell quoting on Linux and PowerShell quoting on Windows.
 func shellDisplayEndpoint(o options) string {
-	selector := cmp.Or(o.session, o.instance.String(), o.selectedID.String())
+	selector := cmp.Or(o.instance.String(), o.selectedID.String(), o.session)
 	if o.local {
 		return localEndpointPrefix + selector
 	}

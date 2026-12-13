@@ -565,9 +565,6 @@ func rememberRemoteAttachment(o options, m message) error {
 		return err
 	}
 	return updateHistory(func(tx *bolt.Tx) error {
-		if err := removeRecentDetach(tx, TaskRef{Host: o.host, ID: o.instance}); err != nil {
-			return err
-		}
 		if err := promoteRecent(tx, connectionBucket, record, func(previous recentConnection) bool {
 			return previous.Host == record.Host
 		}); err != nil {

@@ -22,13 +22,13 @@ func TestShellCgroup(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	start := func(name string) (string, string) {
+	start := func() (string, string) {
 		t.Helper()
 		marker := filepath.Join(t.TempDir(), "group")
-		endpoint := ":" + name
-		cmd := exec.CommandContext(ctx, binary, "sh", "--name", name, "--live-on", "--no-profile", "--no-login")
+		var id string
+		cmd := exec.CommandContext(ctx, binary, "sh", "--no-profile", "--no-login")
 		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
-			wait("Connected " + endpoint)
+			id = connectedID(t, wait, "")
 			send(fmt.Sprintf("setsid sh -c 'cat /proc/self/cgroup > %q; exec sleep 60' </dev/null >/dev/null 2>&1 &\n", marker))
 			send(fmt.Sprintf("while [ ! -s %q ]; do sleep 0.05; done; printf 'group_%%s\\n' ready\n", marker))
 			wait("group_ready")
@@ -36,7 +36,7 @@ func TestShellCgroup(t *testing.T) {
 			wait("No shell attached.")
 			send("exit\r")
 		})
-		t.Cleanup(func() { _ = exec.Command(binary, "kill", name).Run() })
+		t.Cleanup(func() { _ = exec.Command(binary, "kill", id).Run() })
 		data, err := os.ReadFile(marker)
 		if err != nil {
 			t.Fatal(err)
@@ -45,10 +45,10 @@ func TestShellCgroup(t *testing.T) {
 		if !ok || path == "" {
 			t.Fatalf("no task cgroup in %q", data)
 		}
-		return name, filepath.Join("/sys/fs/cgroup", path)
+		return id, filepath.Join("/sys/fs/cgroup", path)
 	}
-	target, first := start("cg-first")
-	_, second := start("cg-second")
+	target, first := start()
+	_, second := start()
 	if first == second {
 		t.Fatal("different tasks share a cgroup")
 	}

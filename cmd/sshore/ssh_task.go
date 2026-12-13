@@ -70,7 +70,7 @@ type guestShell interface {
 
 func attachGuestShell(ctx context.Context, o *options, transports clientTransports, pipes guestShell, destination transportio.Destination, hostname string, diagnostics *shellDiagnostics, lifetime context.Context, cancel context.CancelFunc) (net.Conn, error) {
 	closeGuest := func() { cancel(); _ = pipes.CloseAndWait() }
-	ready, err := negotiateShellSetup(pipes, o.host, o.command == "attach" && o.session == "" && o.instance == 0)
+	ready, err := negotiateSetup(pipes)
 	if err != nil {
 		if errors.Is(err, io.EOF) {
 			if process, ok := pipes.(*transportio.Process); ok {

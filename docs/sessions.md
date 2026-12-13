@@ -29,7 +29,7 @@ to return to the outer shell and use its shortcuts again.
 In an attached shell, press `Ctrl+B`, then `s` or `:` to open the local `ssho>` prompt.
 The client buffers remote output while the console owns the terminal and restores the
 application screen and input modes when you leave. Console commands follow the same session
-ownership rules. Use `attach ID` or `attach NAME` to select a session.
+ownership rules. Use `attach ID` to select a session.
 Use `ls` to list known destinations or `ps` to list tasks on the console's host.
 
 - `Ctrl+B d` detaches and keeps the task running.
@@ -62,8 +62,8 @@ On the SSH host, the current remote shell is shown under the client and server h
 A shell follows its starting client. A same-host child also follows its parent.
 For local shells, the daemon watches the owner's connection without a heartbeat timeout.
 Sleeping and waking the computer preserves the shell. Closing the client still releases it.
-Use `--live-on` at launch to keep a shell or managed program running after a
-disconnect or parent exit. If an interactive SSH
+Use `ssho detach --persist` to protect the current shell from disconnects while
+remaining attached. If an interactive SSH
 connection to a pinned task drops,
 the client tries to reattach the original task over the same SSH route. This also applies
 after a manual `ssho attach ID`. The delay doubles from one second
@@ -86,10 +86,10 @@ expires, the client warns and sends the detach request. It starts a separate tim
 the daemon's reply. If that expires, it reports the shell state as unknown. The client
 switches sessions only after the daemon confirms detach.
 
-Use `ssho attach ID` to resume a retained session. A bare host selects its
-most recently detached eligible session when it matches no known task name.
-The client uses the saved SSH route for a remote attachment. Use an ID when a
-name is ambiguous.
+Use `ssho attach ID` to resume a retained session. `ssho attach HOST` resumes the most recently
+detached eligible root on that host. With no argument, `ssho attach` selects locally.
+A 2–8 digit hexadecimal operand always selects an ID. For a host with such a name,
+use an SSH alias outside that range. Remote IDs use the saved SSH route.
 
 The terminal and application keep the live interactive state. ssho restores
 tracked input and screen modes when you reattach. See

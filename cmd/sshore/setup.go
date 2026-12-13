@@ -1,74 +1,20 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io"
-
-	"github.com/jay-waves/sshore/internal/termui"
 )
 
-func negotiateShellSetup(stream io.ReadWriter, host string, chooseShell bool) (message, error) {
-	var choose func([]sessionTarget) (string, error)
-	if chooseShell {
-		choose = func(targets []sessionTarget) (string, error) {
-			return selectSetupShell(host, targets)
-		}
-	}
-	return negotiateSetup(stream, choose)
-}
-
-func negotiateSetup(stream io.ReadWriter, choose func([]sessionTarget) (string, error)) (message, error) {
-	for {
-		m, err := readMessage(stream)
-		if err != nil {
-			return message{}, fmt.Errorf("remote setup failed: %w", err)
-		}
-		if m.Type != "setup_ready" {
-			if err := peerError(m, "remote"); err != nil {
-				return message{}, err
-			}
-		}
-		switch m.Type {
-		case "setup_ready":
-			return m, nil
-		case "session_choice":
-			if choose == nil || len(m.Targets) < 2 {
-				return message{}, fmt.Errorf("unexpected shell selection")
-			}
-			selected, err := choose(m.Targets)
-			if err != nil {
-				return message{}, err
-			}
-			if err := writeMessage(stream, message{Type: "session_select", Name: selected}); err != nil {
-				return message{}, err
-			}
-			choose = nil
-		default:
-			return message{}, fmt.Errorf("unexpected setup response: %s", m.Type)
-		}
-	}
-}
-
-func selectSetupShell(host string, targets []sessionTarget) (string, error) {
-	names, err := sessionTargetNames(targets)
+func negotiateSetup(stream io.Reader) (message, error) {
+	m, err := readMessage(stream)
 	if err != nil {
-		return "", err
+		return message{}, fmt.Errorf("remote setup failed: %w", err)
 	}
-	recent, err := recentRemoteChoice(host, targets)
-	if err != nil {
-		return "", err
+	if m.Type == "setup_ready" {
+		return m, nil
 	}
-	if recent != "" {
-		return recent, nil
+	if err := peerError(m, "remote"); err != nil {
+		return message{}, err
 	}
-	input, err := termui.NewInput()
-	if err != nil {
-		return "", err
-	}
-	i, selectErr := termui.ChooseItem(input, names, names, "Shell (#number/name, /filter; Enter cancels): ", "shell")
-	if err := errors.Join(selectErr, input.Close()); err != nil {
-		return "", err
-	}
-	return names[i], nil
+	return message{}, fmt.Errorf("unexpected setup response: %s", m.Type)
 }

@@ -42,15 +42,15 @@ ssho go pi -- exec make -j4 # Use go as an alias for shell
 
 ### Detach and reconnect
 
-To resume a terminal later, detach before leaving or add `--live-on` at launch
-to survive an unexpected disconnect. Reconnect with `ssho attach ID`.
+To resume a terminal later, detach before leaving. Reconnect with `ssho attach ID`.
 
 ```sh
 ssho detach           # From the managed terminal you want to leave
 ssho pslist           # Find the task ID
-ssho attach 7b3a91    # Resume that task
+ssho attach 7b3a91    # Resume by unique ID prefix
+ssho attach pi        # Resume the latest detached root on pi
 
-ssho sh pi --live-on   # Keep the remote shell after disconnect
+ssho detach --persist  # Protect the current shell while staying attached
 ```
 
 `Ctrl+B d` also detaches and keeps the task running. While a parent shell is
