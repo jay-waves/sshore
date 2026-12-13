@@ -63,6 +63,16 @@ sample, marked `seen`. Sampling reads no command arguments and starts no polling
 `ssho pstree` groups shells by host and shows their parent relationships.
 On the SSH host, the current remote shell is shown under the client and server hostnames.
 
+## SSH keepalives
+
+Each SSH hop sends a probe after `ServerAliveInterval` seconds without a validated inbound
+packet (default 15, zero disables probes). Outgoing traffic alone cannot establish that the
+peer is reachable. Once a probe is outstanding, it still requires a reply.
+
+SSH checks the transport. A pinned remote shell also checks that its attachment can respond.
+Owner and peer leases expire independently so a stalled owner cannot hold a task indefinitely.
+Local shell owners rely on socket closure and survive machine sleep.
+
 ## Detach and reconnect
 
 A shell follows its starting client. A same-host child also follows its parent.

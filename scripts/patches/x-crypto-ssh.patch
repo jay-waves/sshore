@@ -101,11 +101,12 @@
  }
 --- a/ssh/client.go
 +++ b/ssh/client.go
-@@ -122,14 +122,15 @@
+@@ -122,14 +122,16 @@
  	} else {
  		c.clientVersion = []byte(packageVersion)
  	}
 +	tr := newTransport(c.sshConn.conn, config.Rand, true /* is client */)
++	tr.onPacketRead = config.OnPacketRead
  	var err error
 -	c.serverVersion, err = exchangeVersions(c.sshConn.conn, c.clientVersion)
 +	c.serverVersion, err = exchangeVersions(versionExchangeIO{tr.bufReader, c.sshConn.conn}, c.clientVersion)
@@ -119,6 +120,17 @@
  		c.clientVersion, c.serverVersion, config, dialAddress, c.sshConn.RemoteAddr())
  	if err := c.transport.waitSession(); err != nil {
  		return err
+@@ -283,6 +285,10 @@
+ type ClientConfig struct {
+ 	// Config contains configuration that is shared between clients and
+ 	// servers.
+ 	Config
+ 
++	// OnPacketRead runs on the reader after a complete packet has passed
++	// transport validation. It must not block.
++	OnPacketRead func()
++
+ 	// User contains the username to authenticate as.
 --- a/ssh/server.go
 +++ b/ssh/server.go
 @@ -398,13 +398,13 @@
@@ -139,7 +151,25 @@
  	if err := s.transport.waitSession(); err != nil {
 --- a/ssh/transport.go
 +++ b/ssh/transport.go
-@@ -304,6 +304,13 @@
+@@ -37,6 +37,7 @@
+ type transport struct {
++	onPacketRead func()
+ 	reader connectionState
+ 	writer connectionState
+ 
+ 	bufReader *bufio.Reader
+ 	bufWriter *bufio.Writer
+@@ -125,6 +126,9 @@
+ 		if err != nil {
+ 			break
+ 		}
++		if t.onPacketRead != nil {
++			t.onPacketRead()
++		}
+ 		// in strict mode we pass through DEBUG and IGNORE packets only during the initial KEX
+ 		if len(p) == 0 || (t.strictMode && !t.initialKEXDone) || (p[0] != msgIgnore && p[0] != msgDebug) {
+ 			break
+@@ -304,6 +308,13 @@
  
  const packageVersion = "SSH-2.0-Go"
  
@@ -153,7 +183,7 @@
  // Sends and receives a version line.  The versionLine string should
  // be US ASCII, start with "SSH-2.0-", and should not include a
  // newline. exchangeVersions returns the other side's version line.
-@@ -343,9 +350,15 @@
+@@ -343,9 +354,15 @@
  	versionString := make([]byte, 0, 64)
  	var ok bool
  	var buf [1]byte

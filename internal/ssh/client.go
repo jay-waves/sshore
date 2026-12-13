@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -85,13 +86,19 @@ func (cfg *connectionConfig) dial(ctx context.Context, depth int, budgets *authe
 			cfg.debugf(ctx, "SSH config %s from %q", key, source)
 		}
 	}
-	client, err := cfg.handshake(ctx, depth, budgets)
+	interval, _ := strconv.Atoi(cfg.get("serveraliveinterval"))
+	var activity packetActivity
+	var received func()
+	if interval > 0 {
+		activity.start = time.Now()
+		received = activity.received
+	}
+	client, err := cfg.handshake(ctx, depth, budgets, received)
 	if err != nil {
 		return nil, err
 	}
-	interval, _ := strconv.Atoi(cfg.get("serveraliveinterval"))
 	count, _ := strconv.Atoi(cfg.get("serveralivecountmax"))
-	client.keepalive(time.Duration(interval)*time.Second, count)
+	client.keepalive(time.Duration(interval)*time.Second, count, &activity)
 	return client, nil
 }
 
@@ -107,12 +114,12 @@ func (cfg *connectionConfig) warnIgnoredForwarding(ctx context.Context) {
 	}
 }
 
-func (cfg *connectionConfig) handshake(ctx context.Context, depth int, budgets *authenticationBudgets) (client *Client, resultErr error) {
+func (cfg *connectionConfig) handshake(ctx context.Context, depth int, budgets *authenticationBudgets, received func()) (client *Client, resultErr error) {
 	connecting, cancel := context.WithCancel(ctx)
 	defer cancel()
 	seconds, _ := strconv.Atoi(cfg.get("connecttimeout"))
 	releaseBudget := budgets.add(time.Duration(seconds)*time.Second, cancel)
-	cc := &cryptossh.ClientConfig{User: cfg.user}
+	cc := &cryptossh.ClientConfig{User: cfg.user, OnPacketRead: received}
 	authenticatedWith := "none"
 	if err := cfg.configureAuthentication(connecting, cc, budgets, &authenticatedWith); err != nil {
 		releaseBudget()
@@ -280,7 +287,16 @@ func (c *Client) Ping() error {
 	return err
 }
 
-func (c *Client) keepalive(interval time.Duration, count int) {
+// Only validated inbound packets demonstrate peer activity. Record monotonic
+// time without resetting a timer on every packet of a busy transfer.
+type packetActivity struct {
+	start time.Time
+	last  atomic.Int64
+}
+
+func (a *packetActivity) received() { a.last.Store(int64(time.Since(a.start))) }
+
+func (c *Client) keepalive(interval time.Duration, count int, activity *packetActivity) {
 	if interval == 0 {
 		return
 	}
@@ -289,19 +305,25 @@ func (c *Client) keepalive(interval time.Duration, count int) {
 	}
 	deadline := min(time.Duration(count), math.MaxInt64/interval) * interval
 	go func() {
-		timer := time.NewTicker(interval)
+		timer := time.NewTimer(interval)
 		defer timer.Stop()
 		for {
 			select {
 			case <-c.done:
 				return
 			case <-timer.C:
+				idle := time.Since(activity.start) - time.Duration(activity.last.Load())
+				if idle < interval {
+					timer.Reset(interval - idle)
+					continue
+				}
 				timeout := time.AfterFunc(deadline, func() { c.Close() })
 				err := c.Ping()
 				if !timeout.Stop() || err != nil {
 					c.Close()
 					return
 				}
+				timer.Reset(interval)
 			}
 		}
 	}()

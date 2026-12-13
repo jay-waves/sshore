@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strconv"
 	"strings"
-	"time"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
@@ -100,6 +100,8 @@ func runPlainRemoteShell(ctx context.Context, o options) (int, error) {
 	if err := session.RequestPty(termName, rows, cols, modes); err != nil {
 		return 1, fmt.Errorf("request remote PTY: %w", err)
 	}
+	session.Stdin = os.Stdin
+	var resize chan term.ResizeEvent
 	interactive := xterm.IsTerminal(int(os.Stdin.Fd())) && xterm.IsTerminal(int(os.Stdout.Fd()))
 	if interactive && !o.redirectedPTY {
 		restore, err := term.RawConsole()
@@ -109,11 +111,23 @@ func runPlainRemoteShell(ctx context.Context, o options) (int, error) {
 		defer func() { restore(); _ = term.FlushInput() }()
 		restoreTitle := term.SetTitle("ssho: " + shellDisplayEndpoint(o))
 		defer restoreTitle()
+		resize = make(chan term.ResizeEvent, 1)
+		input, writer := io.Pipe()
+		session.Stdin = input
+		stop, err := term.StartShellKeyboard(ctx, func(data []byte, err error) {
+			if err != nil {
+				writer.CloseWithError(err)
+				return
+			}
+			_, _ = writer.Write(data)
+		}, resize)
+		if err != nil {
+			return 1, err
+		}
+		defer func() { input.Close(); stop() }()
 	}
 	session.Stdout = os.Stdout
 	session.Stderr = os.Stderr
-	session.Stdin = os.Stdin
-	go watchPlainShellSize(ctx, session, cols, rows)
 	command := plainRemoteCommand(o.argv)
 	if command == "" {
 		err = session.Shell()
@@ -122,6 +136,9 @@ func runPlainRemoteShell(ctx context.Context, o options) (int, error) {
 	}
 	if err != nil {
 		return 1, err
+	}
+	if resize != nil {
+		go watchPlainShellSize(ctx, session, cols, rows, resize)
 	}
 	waitDone := make(chan error, 1)
 	go func() { waitDone <- session.Wait() }()
@@ -153,20 +170,20 @@ func plainRemoteCommand(argv []string) string {
 	return "sh -lc " + tmux.QuotePOSIX(strings.Join(words, " "))
 }
 
-func watchPlainShellSize(ctx context.Context, session *cryptossh.Session, cols, rows int) {
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
+func watchPlainShellSize(ctx context.Context, session *cryptossh.Session, cols, rows int, resize <-chan term.ResizeEvent) {
 	for {
+		// Check once after the SSH handshake in case the terminal changed during setup.
+		c, r, err := xterm.GetSize(int(os.Stdout.Fd()))
+		if err == nil && c > 0 && r > 0 && (c != cols || r != rows) {
+			if session.WindowChange(r, c) != nil {
+				return
+			}
+			cols, rows = c, r
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			nextCols, nextRows, err := xterm.GetSize(int(os.Stdout.Fd()))
-			if err != nil || nextCols == cols && nextRows == rows || nextCols <= 0 || nextRows <= 0 {
-				continue
-			}
-			cols, rows = nextCols, nextRows
-			_ = session.WindowChange(rows, cols)
+		case <-resize:
 		}
 	}
 }

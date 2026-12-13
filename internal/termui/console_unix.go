@@ -4,8 +4,6 @@ package termui
 
 import (
 	"os"
-	"os/signal"
-	"syscall"
 
 	"github.com/chzyer/readline"
 	"golang.org/x/term"
@@ -38,9 +36,3 @@ func configureInputTerminal(config *readline.Config) (func() error, bool) {
 }
 
 func supportsANSI(f *os.File) bool { return true }
-
-func screenResizeEvents() (<-chan os.Signal, func()) {
-	resized := make(chan os.Signal, 1)
-	signal.Notify(resized, syscall.SIGWINCH)
-	return resized, func() { signal.Stop(resized) }
-}

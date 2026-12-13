@@ -1,7 +1,6 @@
 package termui
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"os"
@@ -19,32 +18,6 @@ func terminalSize() screenSize {
 		return screenSize{80, 24}
 	}
 	return screenSize{w, h}
-}
-
-func watchScreenSize(ctx context.Context) (screenSize, <-chan screenSize) {
-	events, stop := screenResizeEvents()
-	initial := terminalSize()
-	changes := make(chan screenSize)
-	go func() {
-		defer stop()
-		size := initial
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-events:
-			}
-			if next := terminalSize(); next != size {
-				select {
-				case changes <- next:
-					size = next
-				case <-ctx.Done():
-					return
-				}
-			}
-		}
-	}()
-	return initial, changes
 }
 
 var highlight = ansi.NewStyle().Reverse(true)

@@ -20,6 +20,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sshconfig"
@@ -291,7 +292,58 @@ func (c sshReplyCounter) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
+func TestSSHKeepaliveWaitsForInboundSilence(t *testing.T) {
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	opts := sshFixture(t, &ssh.ServerConfig{NoClientAuth: true}, signer, "", signer.PublicKey(), nil, func(conn *ssh.ServerConn, requests <-chan *ssh.Request) {
+		// Keep the inbound path active across the first one-second probe interval.
+		for range 7 {
+			select {
+			case req := <-requests:
+				result <- fmt.Errorf("unexpected request during inbound traffic: %v", req)
+				return
+			case <-time.After(200 * time.Millisecond):
+			}
+			if _, _, err := conn.SendRequest("activity@test", false, nil); err != nil {
+				result <- err
+				return
+			}
+		}
+		select {
+		case req := <-requests:
+			if req == nil || req.Type != "keepalive@openssh.com" || !req.WantReply {
+				result <- fmt.Errorf("unexpected idle request: %v", req)
+				return
+			}
+			result <- req.Reply(false, nil)
+		case <-time.After(3 * time.Second):
+			result <- fmt.Errorf("idle connection received no probe")
+		}
+	})
+	opts.Args = append(opts.Args, "-o", "ServerAliveInterval=1")
+	client, err := sshio.Dial(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func trustFixture(t *testing.T, config *ssh.ServerConfig, host ssh.Signer, marker string, trusted ssh.PublicKey, writes *atomic.Uint32) sshio.Options {
+	t.Helper()
+	return sshFixture(t, config, host, marker, trusted, writes, nil)
+}
+
+func sshFixture(t *testing.T, config *ssh.ServerConfig, host ssh.Signer, marker string, trusted ssh.PublicKey, writes *atomic.Uint32, serve func(*ssh.ServerConn, <-chan *ssh.Request)) sshio.Options {
 	t.Helper()
 	config.AddHostKey(host)
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -306,7 +358,10 @@ func trustFixture(t *testing.T, config *ssh.ServerConfig, host ssh.Signer, marke
 			if writes != nil {
 				raw = sshReplyCounter{raw, writes}
 			}
-			if conn, _, _, err := ssh.NewServerConn(raw, config); err == nil {
+			if conn, _, requests, err := ssh.NewServerConn(raw, config); err == nil {
+				if serve != nil {
+					serve(conn, requests)
+				}
 				conn.Close()
 			}
 		}

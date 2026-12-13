@@ -255,7 +255,7 @@ func runDaemon() (result error) {
 	}
 	defer log.Close()
 	logger := logutil.New(log)
-	tasks := &daemonTasks{log: logger, cgroup: group, cgroupErr: cgroupErr, accountID: record.UID}
+	tasks := &daemonTasks{idle: make(chan struct{}, 1), log: logger, cgroup: group, cgroupErr: cgroupErr, accountID: record.UID}
 	if tunnelBackend != nil {
 		tasks.tunnel = tunnelBackend.newDaemon(tasks)
 		defer tasks.tunnel.close()
@@ -297,6 +297,7 @@ func runDaemon() (result error) {
 func serveDaemon(data, control net.Listener, record daemonRecord, activity *daemonActivity, signals <-chan os.Signal) error {
 	// The mutex protects bookkeeping only, never terminal I/O or worker startup.
 	var mu sync.Mutex
+	const idleTimeout = 30 * time.Second
 	last := time.Now()
 	stopping := false
 	stopped := make(chan struct{})
@@ -304,7 +305,7 @@ func serveDaemon(data, control net.Listener, record daemonRecord, activity *daem
 	var workers sync.WaitGroup
 	stop := func(onlyIfIdle bool) bool {
 		mu.Lock()
-		if stopping || (onlyIfIdle && (len(streams) != 0 || activity.tasks.Busy() || time.Since(last) <= 30*time.Second)) {
+		if stopping || (onlyIfIdle && (len(streams) != 0 || activity.tasks.Busy() || time.Since(last) < idleTimeout)) {
 			mu.Unlock()
 			return false
 		}
@@ -331,8 +332,9 @@ func serveDaemon(data, control net.Listener, record daemonRecord, activity *daem
 	defer func() { close(done); <-monitorDone }()
 	go func() {
 		defer close(monitorDone)
-		tick := time.NewTicker(time.Second)
-		defer tick.Stop()
+		// Once busy, wait for the last stream or task to leave. Task completion
+		// must not extend the grace period measured from the last stream.
+		timeout := time.After(idleTimeout)
 		for {
 			select {
 			case <-done:
@@ -344,7 +346,14 @@ func serveDaemon(data, control net.Listener, record daemonRecord, activity *daem
 				}
 				stop(false)
 				return
-			case <-tick.C:
+			case <-activity.tasks.idle:
+				mu.Lock()
+				if len(streams) == 0 && !activity.tasks.Busy() {
+					timeout = time.After(time.Until(last.Add(idleTimeout)))
+				}
+				mu.Unlock()
+			case <-timeout:
+				timeout = nil
 				if stop(true) {
 					return
 				}
@@ -375,7 +384,10 @@ func serveDaemon(data, control net.Listener, record daemonRecord, activity *daem
 					c.Close()
 					mu.Lock()
 					delete(streams, c)
-					last = time.Now()
+					if len(streams) == 0 {
+						last = time.Now()
+						activity.tasks.notifyIdle()
+					}
 					mu.Unlock()
 				}()
 				serveDaemonData(c, record, activity)

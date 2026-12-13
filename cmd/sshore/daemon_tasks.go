@@ -31,6 +31,7 @@ type daemonTasks struct {
 	sessions  tmux.Manager
 	draining  bool
 	mu        sync.Mutex
+	idle      chan struct{}
 	entries   map[TaskID]daemonTask
 	accountID string
 }
@@ -70,7 +71,7 @@ func (s *daemonTasks) newShellWithWSL(name, directory string, env []string, pare
 			Exit: task.reportTerminalExit,
 			Closed: func() {
 				s.mu.Lock()
-				delete(s.entries, id)
+				s.removeLocked(id)
 				s.mu.Unlock()
 			},
 		},
@@ -226,6 +227,21 @@ func (s *daemonTasks) prepareHostMountLocked(id TaskID, hostname, address, root 
 	current.record.WindowsPaths = windowsPaths
 	current.mu.Unlock()
 	return descendants, nil
+}
+
+func (s *daemonTasks) removeLocked(id TaskID) {
+	delete(s.entries, id)
+	if len(s.entries) == 0 {
+		s.notifyIdle()
+	}
+}
+
+// The monitor rechecks both streams and tasks, so one pending notification suffices.
+func (s *daemonTasks) notifyIdle() {
+	select {
+	case s.idle <- struct{}{}:
+	default:
+	}
 }
 
 func (s *daemonTasks) Busy() bool {
@@ -392,7 +408,7 @@ func (s *daemonTasks) finishResource(t *daemonResourceTask) {
 // The registry lock serializes each task's single completion for workers and peers.
 func (s *daemonTasks) finishResourceLocked(t *daemonResourceTask) {
 	if s.entries[t.record.UID] == t {
-		delete(s.entries, t.record.UID)
+		s.removeLocked(t.record.UID)
 	}
 	close(t.done)
 }
