@@ -81,6 +81,11 @@ func windowsClientWithDaemon(t *testing.T, daemonBinary string) (context.Context
 
 func runWindowsTerminal(t *testing.T, ctx context.Context, cmd *exec.Cmd, run func(func(string), terminalWait)) (string, error) {
 	t.Helper()
+	return windowsTerminalSession(t, ctx, cmd, func(_ *pty.Terminal, send func(string), wait terminalWait) { run(send, wait) })
+}
+
+func windowsTerminalSession(t *testing.T, ctx context.Context, cmd *exec.Cmd, run func(*pty.Terminal, func(string), terminalWait)) (string, error) {
+	t.Helper()
 	cmd.Env = cmd.Environ()
 	cmd.Args[0] = cmd.Path
 	terminal, err := pty.Start(pty.Config{
@@ -95,7 +100,7 @@ func runWindowsTerminal(t *testing.T, ctx context.Context, cmd *exec.Cmd, run fu
 	defer stop()
 	transcript := terminalDialogue(t, terminal, func(send func(string), wait terminalWait) {
 		// ConPTY paints text with cursor movement and can omit the final newline.
-		run(send, func(marker string, _ ...bool) string { return wait(marker, true) })
+		run(terminal, send, func(marker string, _ ...bool) string { return wait(marker, true) })
 	})
 	return transcript, terminal.Wait()
 }
@@ -155,6 +160,27 @@ func waitForSilentPeerExpiry(t *testing.T) {
 }
 
 func TestWindowsConPTY(t *testing.T) {
+	t.Run("idle shell follows window changes without a keypress", func(t *testing.T) {
+		ctx, command := windowsClient(t)
+		out, err := windowsTerminalSession(t, ctx, command("sh"), func(terminal *pty.Terminal, send func(string), wait terminalWait) {
+			wait("Connected ")
+			send("watch-size 143x31\r")
+			wait("SIZE_READY")
+			if err := terminal.Resize(pty.Size{Cols: 143, Rows: 31}); err != nil {
+				t.Fatal(err)
+			}
+			wait("SIZE_MATCH")
+			send("ping\r")
+			wait("pong ")
+			send("exit\r")
+			wait("ssho>")
+			send("exit\r")
+		})
+		if err != nil {
+			t.Fatalf("resize: %v\n%s", err, out)
+		}
+	})
+
 	t.Run("local shell survives a heartbeat gap", func(t *testing.T) {
 		fast := os.Getenv("SSHO_TEST_FAST_DAEMON")
 		if fast == "" {

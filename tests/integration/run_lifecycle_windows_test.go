@@ -9,6 +9,9 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/term"
 )
 
 func TestMain(m *testing.M) {
@@ -52,6 +55,20 @@ func runFixtureShell() {
 			} else {
 				fmt.Printf("unexpected %s=%q\n", key, got)
 				return
+			}
+		case "watch-size":
+			fmt.Println("SIZE_READY")
+			for {
+				cols, rows, err := term.GetSize(int(os.Stdout.Fd()))
+				if err != nil {
+					fmt.Println(err)
+					return
+				}
+				if fmt.Sprintf("%dx%d", cols, rows) == arg {
+					fmt.Println("SIZE_MATCH")
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
 			}
 		case "ping":
 			fmt.Printf("pong %d\n", os.Getpid())

@@ -6,11 +6,24 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/signal"
 	"sync"
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
+
+type ResizeEvent = os.Signal
+
+func StartShellKeyboard(ctx context.Context, emit func([]byte, error), resize chan<- ResizeEvent) (func(), error) {
+	signal.Notify(resize, unix.SIGWINCH)
+	stop, err := StartKeyboard(ctx, emit)
+	if err != nil {
+		signal.Stop(resize)
+		return nil, err
+	}
+	return func() { signal.Stop(resize); stop() }, nil
+}
 
 // stop joins the reader without closing stdin. emit must not block after ctx is
 // cancelled; each data slice belongs to the receiver.

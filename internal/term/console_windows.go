@@ -8,11 +8,12 @@ import (
 	"runtime"
 	"sync"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-// Windows input uses ReadConsole directly; consoleInput decodes segmented UTF-16
+// Windows input uses UTF-16 console APIs; consoleInput decodes segmented UTF-16
 // and preserves control keys such as Ctrl-Z. Manual CI runs exercise it with
 // native Windows race tests,
 // but full interactive Windows Terminal behavior still needs manual testing;
@@ -108,9 +109,91 @@ func FlushInput() error {
 
 var cancelSynchronousIO = windows.NewLazySystemDLL("kernel32.dll").NewProc("CancelSynchronousIo")
 
+type ResizeEvent struct{}
+
+var readConsoleInput = windows.NewLazySystemDLL("kernel32.dll").NewProc("ReadConsoleInputW")
+
+// INPUT_RECORD with the union laid out as KEY_EVENT_RECORD. VT input mode
+// translates special keys to character sequences before they reach this queue.
+type consoleRecord struct {
+	kind                    uint16
+	_                       uint16
+	down                    int32
+	repeat, key, scan, char uint16
+	state                   uint32
+}
+
+func (r consoleRecord) hasText() bool {
+	const (
+		alt  = 0x12
+		ctrl = 0xc
+	)
+	// Alt+numpad commits its character on Alt release. Ctrl+Space and Ctrl+2
+	// produce a literal NUL, unlike a modifier with no associated character.
+	if r.down == 0 {
+		return r.key == alt && r.char != 0
+	}
+	return r.char != 0 || r.state&ctrl != 0 && (r.key == '2' || r.key == ' ')
+}
+
+// ReadConsole discards window events. Consume them alongside the keyboard
+// records so that two readers never compete for the same console input.
+func shellInputReader(handle windows.Handle, resize chan<- ResizeEvent) io.Reader {
+	var records [128]consoleRecord
+	var pending []consoleRecord
+	return &consoleInput{readUnits: func(buf []uint16) (int, error) {
+		const (
+			keyEvent    = 1
+			windowEvent = 4
+		)
+		n := 0
+		for n == 0 {
+			if len(pending) == 0 {
+				var count uint32
+				ok, _, err := readConsoleInput.Call(uintptr(handle), uintptr(unsafe.Pointer(&records[0])), uintptr(len(records)), uintptr(unsafe.Pointer(&count)))
+				if ok == 0 {
+					return 0, err
+				}
+				pending = records[:count]
+			}
+			for len(pending) > 0 && n < len(buf) {
+				r := &pending[0]
+				switch r.kind {
+				case windowEvent:
+					select {
+					case resize <- ResizeEvent{}:
+					default:
+					}
+				case keyEvent:
+					if r.hasText() {
+						for r.repeat > 0 && n < len(buf) {
+							buf[n] = r.char
+							n++
+							r.repeat--
+						}
+						if r.repeat > 0 {
+							return n, nil
+						}
+					}
+				}
+				pending = pending[1:]
+			}
+		}
+		return n, nil
+	}}
+}
+
+func StartShellKeyboard(parent context.Context, emit func([]byte, error), resize chan<- ResizeEvent) (func(), error) {
+	return startKeyboard(parent, emit, resize)
+}
+
 // stop joins the pinned console reader before another session or SSH prompt can
 // consume input. emit must not block after ctx is cancelled.
 func StartKeyboard(parent context.Context, emit func([]byte, error)) (func(), error) {
+	return startKeyboard(parent, emit, nil)
+}
+
+func startKeyboard(parent context.Context, emit func([]byte, error), resize chan<- ResizeEvent) (func(), error) {
 	// Give each reader its own console input handle. Reusing stdin after a
 	// canceled ReadConsole can consume the next owner's first key on ConPTY.
 	name, err := windows.UTF16PtrFromString("CONIN$")
@@ -121,7 +204,21 @@ func StartKeyboard(parent context.Context, emit func([]byte, error)) (func(), er
 	if err != nil {
 		return nil, err
 	}
-	stop, err := startTerminalKeyboardReader(parent, emit, terminalInputReader(handle))
+	var reader io.Reader
+	if resize != nil {
+		var mode uint32
+		if err = windows.GetConsoleMode(handle, &mode); err == nil {
+			err = windows.SetConsoleMode(handle, mode|windows.ENABLE_WINDOW_INPUT)
+		}
+		if err != nil {
+			windows.CloseHandle(handle)
+			return nil, err
+		}
+		reader = shellInputReader(handle, resize)
+	} else {
+		reader = terminalInputReader(handle)
+	}
+	stop, err := startTerminalKeyboardReader(parent, emit, reader)
 	if err != nil {
 		windows.CloseHandle(handle)
 		return nil, err

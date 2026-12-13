@@ -88,11 +88,20 @@ func TestPlainPromptLearnsAcrossRoundTripsAndPreviewsDuringALagSpike(t *testing.
 	if got := p.Input([]byte("d"), now); len(got) != 0 {
 		t.Fatalf("fast echo produced a preview: %q", got)
 	}
-	if got := p.Tick(now.Add(slowEcho)); !bytes.Contains(got, []byte("d")) {
+	if !p.Deadline().Equal(now.Add(slowEcho)) {
+		t.Fatalf("unexpected slowEcho deadline: %v", p.Deadline())
+	}
+	if got := p.Tick(p.Deadline()); !bytes.Contains(got, []byte("d")) {
 		t.Fatalf("verified key stayed invisible during a stall: %q", got)
 	}
-	if got := p.Tick(now.Add(echoTimeout)); len(got) == 0 {
+	if !p.Deadline().Equal(now.Add(echoTimeout)) {
+		t.Fatalf("unexpected echoTimeout deadline: %v", p.Deadline())
+	}
+	if got := p.Tick(p.Deadline()); len(got) == 0 {
 		t.Fatal("stalled preview remained on screen")
+	}
+	if !p.Deadline().IsZero() {
+		t.Fatal("idle prediction still has a deadline")
 	}
 }
 

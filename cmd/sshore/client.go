@@ -356,6 +356,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		}
 	}
 	inputQueue := newClientInputQueue(16)
+	resize := make(chan term.ResizeEvent, 1)
 	startKeyboard := func() (func(), error) {
 		readerCtx, stopReader := context.WithCancel(ctx)
 		generation := inputQueue.generation.Load() + 1 // Zero marks non-keyboard events.
@@ -366,17 +367,23 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			case <-readerCtx.Done():
 			}
 		}
-		stop, err := term.StartKeyboard(readerCtx, func(data []byte, err error) {
+		stop, err := term.StartShellKeyboard(readerCtx, func(data []byte, err error) {
 			if len(data) > 0 {
 				emitKeyboard(clientEvent{input: data})
 			}
 			if err != nil {
 				emitKeyboard(clientEvent{err: err})
 			}
-		})
+		}, resize)
 		if err != nil {
 			stopReader()
 			return nil, err
+		}
+		var initialSize term.ResizeEvent
+		// Catch changes during setup or while the keyboard was suspended.
+		select {
+		case resize <- initialSize:
+		default:
 		}
 		return func() { stopReader(); stop() }, nil
 	}
@@ -428,16 +435,8 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		_ = display.reset()
 		fmt.Fprint(os.Stdout, termui.Format(color, level, format, args...))
 	}
-	resizeInterval := 100 * time.Millisecond
-	if runtime.GOOS == "windows" {
-		// Keep the nested ConPTY close to the display size while dragging.
-		resizeInterval = 50 * time.Millisecond
-	}
-	const idleInterval = 250 * time.Millisecond
-	var resizingUntil time.Time
-	interval := idleInterval
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	var echoDeadline time.Time
+	var echoWake <-chan time.Time
 	keys := term.Keys{Bypass: o.noEscape}
 	var keyTimer *time.Timer
 	defer func() {
@@ -605,14 +604,12 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		enableHeartbeat()
 	}
 	for {
-		// Poll quickly only while dragging or waiting for predicted input to echo.
-		next := idleInterval
-		if display.echo.Pending() || time.Now().Before(resizingUntil) {
-			next = resizeInterval
-		}
-		if next != interval {
-			ticker.Reset(next)
-			interval = next
+		if next := display.echo.Deadline(); next != echoDeadline {
+			echoDeadline = next
+			echoWake = nil
+			if !next.IsZero() {
+				echoWake = time.After(time.Until(next))
+			}
 		}
 		var inputOffset <-chan uint64
 		var detachDeadline <-chan time.Time
@@ -665,10 +662,9 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			if err := advanceDetach(detachDeadlineExpired); err != nil {
 				return 255, err
 			}
-		case now := <-ticker.C:
+		case <-resize:
 			c, r, e := xterm.GetSize(int(os.Stdout.Fd()))
 			if e == nil && (c != cols || r != rows) {
-				resizingUntil = now.Add(time.Second)
 				cols, rows = c, r
 				if err := display.resize(cols); err != nil {
 					return 1, err
@@ -680,6 +676,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 					return 255, err
 				}
 			}
+		case now := <-echoWake:
 			if err := display.tick(now); err != nil {
 				return 1, err
 			}
