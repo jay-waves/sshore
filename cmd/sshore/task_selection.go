@@ -45,7 +45,7 @@ type taskQuery struct {
 type selectedTask struct {
 	detachedAt time.Time
 	attachable bool
-	Kind, Name string
+	Kind       string
 	Ref        TaskRef
 	Hosted     bool
 	PID        int
@@ -62,13 +62,13 @@ func (t selectedTask) instance() TaskID {
 
 func (s shellView) localCandidate() selectedTask {
 	return selectedTask{
-		Kind: "shell", Name: s.Name, Ref: TaskRef{Host: localInventoryHost, ID: s.Instance},
+		Kind: "shell", Ref: TaskRef{Host: localInventoryHost, ID: s.Instance},
 		Hosted: s.Hosted,
 	}
 }
 
 func (r resourceView) localCandidate() selectedTask {
-	return selectedTask{Kind: r.Kind, Name: r.Name, Ref: TaskRef{Host: localInventoryHost, ID: r.UID}}
+	return selectedTask{Kind: r.Kind, Ref: TaskRef{Host: localInventoryHost, ID: r.UID}}
 }
 
 func matchTask(ref string, candidates []selectedTask) (selectedTask, error) {
@@ -261,8 +261,8 @@ func publishedCandidates(id string, attach, hostedOnly bool) ([]selectedTask, er
 			continue
 		}
 		appendCandidate(selectedTask{
-			Kind: "shell", Name: s.Name, Ref: ref,
-			Connection: &recentConnection{Host: s.Host, Instance: s.Instance, Session: s.Name, Directory: s.Route.Directory, SSH: s.Route.SSH},
+			Kind: "shell", Ref: ref,
+			Connection: &recentConnection{Host: s.Host, Instance: s.Instance, Directory: s.Route.Directory, SSH: s.Route.SSH},
 		})
 	}
 	for _, s := range observed {
@@ -270,7 +270,7 @@ func publishedCandidates(id string, attach, hostedOnly bool) ([]selectedTask, er
 		if known[ref] {
 			continue
 		}
-		appendCandidate(selectedTask{Kind: "shell", Name: s.Name, Ref: ref, RemoteHost: s.Host})
+		appendCandidate(selectedTask{Kind: "shell", Ref: ref, RemoteHost: s.Host})
 	}
 	return candidates, nil
 }
@@ -281,19 +281,19 @@ func attachmentChoices(candidates []selectedTask) ([]sessionTarget, error) {
 	}
 	targets := make([]sessionTarget, 0, len(candidates))
 	for _, t := range candidates {
-		targets = append(targets, sessionTarget{Name: t.Name, Instance: t.Ref.ID, Hosted: t.Hosted})
+		targets = append(targets, sessionTarget{Instance: t.Ref.ID, Hosted: t.Hosted})
 	}
 	return targets, nil
 }
 
 func (s *shellTask) sessionTargets(request message) message {
-	reply := message{Type: "session_targets", Action: request.Action, Name: s.taskName()}
+	reply := message{Type: "session_targets", Action: request.Action}
 	list := strings.HasPrefix(request.Action, consoleTargetLookup)
 	parentLookup := strings.HasPrefix(request.Action, consoleParentLookup)
 	if list {
 		reply.Directory = s.session.WorkingDirectory()
 	}
-	query := taskQuery{Kind: "shell", Parent: s.id(), Ref: request.Name, Detached: !parentLookup}
+	query := taskQuery{Kind: "shell", Parent: s.id(), Ref: request.Ref, Detached: !parentLookup}
 	if s.hosted && !request.NativeTargets {
 		query.Kind = "hosted"
 	}

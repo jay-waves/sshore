@@ -100,7 +100,7 @@ func daemonControlServer(record daemonRecord, activity *daemonActivity, stop fun
 		}
 		return struct{}{}, activity.tasks.prepareHostMount(request.ID, request.Hostname, request.Address, request.Root, request.WindowsPaths)
 	})
-	registerDaemonRPC(server, record, "Shell.Create", func(_ context.Context, request hostedShellRequest) (sessionTarget, error) {
+	registerDaemonRPC(server, record, "Shell.Create", func(_ context.Context, request shellCreateRequest) (sessionTarget, error) {
 		if !filepath.IsAbs(request.Directory) {
 			return sessionTarget{}, fmt.Errorf("invalid shell creation")
 		}

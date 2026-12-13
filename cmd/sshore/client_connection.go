@@ -242,7 +242,7 @@ func openLocalTask(ctx context.Context, o *options, transports clientTransports)
 	if err != nil {
 		return nil, err
 	}
-	o.selectedID, o.session, o.instance = setup.Target.Instance, setup.Target.Name, setup.Target.Instance
+	o.selectedID, o.session, o.instance = setup.Target.Instance, setup.Target.Instance.String(), setup.Target.Instance
 	open := func(ctx context.Context, uid string) (net.Conn, error) {
 		c, err := dialLocalSessionContext(ctx, setup.Daemon, uid, time.Now().Add(5*time.Second))
 		if err == nil {
@@ -572,8 +572,8 @@ func rememberRemoteAttachment(o options, m message) error {
 		}
 		return saveObservedShell(tx, observedShell{
 			Route:    &directSSHRoute{Directory: record.Directory, SSH: record.SSH},
-			HostInfo: o.hostInfo, Host: o.host, Name: o.session, Instance: o.instance,
-			Owner: m.Owner, Shell: m.Shell, Program: m.Program, State: taskActive,
+			HostInfo: o.hostInfo, Host: o.host, Instance: o.instance,
+			Owner: m.Owner, Shell: m.Shell, State: taskActive,
 			Pinned: m.Pinned, PinUntil: m.PinUntil, SeenAt: time.Now(),
 		})
 	})
@@ -599,7 +599,7 @@ func exchangeRouteRequest(c io.ReadWriter, request message) (message, error) {
 
 func selectedShellSwitch(o options, selected sessionTarget) *sessionSwitch {
 	target := directShellOptions(o)
-	target.command, target.session = "attach", selected.Name
+	target.command, target.session = "attach", selected.Instance.String()
 	target.instance, target.selectedID = selected.Instance, selected.Instance
 	target.hosted = o.local && selected.Hosted
 	target.argv = nil
@@ -607,7 +607,7 @@ func selectedShellSwitch(o options, selected sessionTarget) *sessionSwitch {
 }
 
 func routedShellSwitch(parent options, offer *message) *sessionSwitch {
-	if validOptionalSession(offer.Name) != nil || offer.Instance == 0 || len(offer.Token) != 64 || len(offer.HandoffToken) != 64 {
+	if offer.Instance == 0 || len(offer.Token) != 64 || len(offer.HandoffToken) != 64 {
 		return nil
 	}
 	if offer.Action != "sh" && offer.Action != "attach" {
@@ -615,7 +615,7 @@ func routedShellSwitch(parent options, offer *message) *sessionSwitch {
 	}
 	token, handoff := offer.Token, offer.HandoffToken
 	target := options{
-		command: offer.Action, host: parent.host, hostInfo: parent.hostInfo, session: offer.Name, instance: offer.Instance,
+		command: offer.Action, host: parent.host, hostInfo: parent.hostInfo, session: offer.Instance.String(), instance: offer.Instance,
 		local: parent.local, hosted: parent.hosted, reusable: parent.reusable,
 		argv: offer.Argv, pin: offer.Pinned, noLogin: offer.NoLogin, noProfile: offer.NoProfile, noEscape: offer.NoEscape,
 		handoffDone: func(ctx context.Context, result error) error {
@@ -672,6 +672,6 @@ func resolveDetachedAttach(o *options, parent TaskID) error {
 		return missingAttachTarget(query.Ref)
 	}
 	target := rows[0]
-	o.session, o.selectedID, o.instance, o.hosted = target.Name, target.Ref.ID, target.instance(), target.Hosted
+	o.session, o.selectedID, o.instance, o.hosted = target.Ref.ID.String(), target.Ref.ID, target.instance(), target.Hosted
 	return nil
 }

@@ -14,12 +14,10 @@ type observedShell struct {
 	Route      *directSSHRoute `json:",omitempty"`
 	HostInfo   hostInfo        `json:"host_info,omitzero"`
 	Host       string          `json:"host"`
-	Name       string          `json:"name"`
 	Instance   TaskID          `json:"instance,omitzero"`
 	Owner      TaskID          `json:"owner,omitzero"`
 	Foreground string          `json:"foreground,omitempty"`
 	Shell      string          `json:"shell,omitempty"`
-	Program    bool            `json:"program,omitempty"`
 	State      string          `json:"state"`
 	Pinned     bool            `json:"pinned,omitempty"`
 	PinUntil   time.Time       `json:"pin_until,omitzero"`
@@ -62,8 +60,8 @@ func (row observedShell) view() shellView {
 	return shellView{
 		HostInfo: row.HostInfo, Host: row.Host,
 		Owner: row.Owner, Pinned: row.Pinned, PinUntil: row.PinUntil,
-		Instance: row.Instance, Name: row.Name, State: row.State, Observed: true,
-		SeenAt: row.SeenAt, Shell: row.Shell, Foreground: row.Foreground, Program: row.Program,
+		Instance: row.Instance, State: row.State, Observed: true,
+		SeenAt: row.SeenAt, Shell: row.Shell, Foreground: row.Foreground,
 	}
 }
 
@@ -100,9 +98,9 @@ func syncObservedShells(host string, peer hostInfo, shells []shellView) error {
 			}
 			row := observedShell{
 				Route:    routes[view.Instance],
-				HostInfo: peer, Host: host, Name: view.Name, Instance: view.Instance,
+				HostInfo: peer, Host: host, Instance: view.Instance,
 				Owner: view.Owner, Shell: view.Shell, Foreground: view.Foreground,
-				Program: view.Program, State: view.State,
+				State:  view.State,
 				Pinned: view.Pinned, PinUntil: view.PinUntil, SeenAt: now,
 			}
 			if err := saveObservedShell(tx, row); err != nil {

@@ -34,12 +34,12 @@ func TestMountWorkerShutdown(t *testing.T) {
 			var config struct {
 				UID   uint32
 				Mount struct {
-					Host, Name, Mountpoint, Remote string
-					SSH                            []string
+					Host, Mountpoint, Remote string
+					SSH                      []string
 				}
 			}
 			config.UID = 0xab123456
-			config.Mount.Host, config.Mount.Name = "127.0.0.1", "test-worker"
+			config.Mount.Host = "127.0.0.1"
 			config.Mount.Mountpoint, config.Mount.Remote = t.TempDir(), "/"
 			config.Mount.SSH = []string{"-F", "none", "-p", strconv.Itoa(peer.Addr().(*net.TCPAddr).Port)}
 			cmd := exec.CommandContext(ctx, binary, "daemon", "mount")

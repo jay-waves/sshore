@@ -29,7 +29,6 @@ type ftpOptions struct {
 	ReadOnly, Stats, LiveOn             bool
 	ExcludeMountTree                    bool `json:",omitempty"`
 	ExposeMountPaths                    bool `json:",omitempty"`
-	Name                                string
 }
 
 func validateMountConfig(o ftpOptions) error {
@@ -136,8 +135,8 @@ func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycl
 		s.observePeer(info)
 	}
 	c := sftp.Config{
-		Remote: o.Remote, Mountpoint: o.Mountpoint, Name: o.Name,
-		MountpointName: func(root string, windows bool) (string, error) {
+		Remote: o.Remote, Mountpoint: o.Mountpoint,
+		RemoteHostname: func(root string, windows bool) (string, error) {
 			if hostname == "" {
 				return "", fmt.Errorf("remote host did not report its hostname")
 			}
@@ -196,9 +195,6 @@ func (s mountSSHStream) Close() error { return s.CloseAndWait() }
 
 func runMountWorker(parent context.Context, config resourceConfig, read func(any) error, enc *gob.Encoder, publish func(resourceStartup) error) error {
 	o := *config.Mount
-	if err := validOptionalAlias(o.Name); err != nil {
-		return err
-	}
 	if err := validateMountConfig(o); err != nil {
 		return err
 	}

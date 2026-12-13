@@ -50,8 +50,10 @@ list UDP listeners.
 The system `sudo` handles authentication and permissions.
 
 `ssho sh HOST -- COMMAND...` runs the command through the destination's shell,
-like SSH. `-t` requests a PTY when stdin is a terminal, `-tt` forces one with
-redirected input, and `-T` disables it. Use the shell's `exec` when the command
+like SSH. A bare shell defaults to a PTY and a command defaults to streams.
+With or without a command, `-t` requests a PTY when stdin is a terminal, `-tt` forces one with
+redirected input, and `-T` disables it. A bare shell without a PTY reads commands
+from stdin. Use the shell's `exec` when the command
 should replace that shell.
 
 ```sh

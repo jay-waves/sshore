@@ -53,20 +53,18 @@ SSH configuration and signing credentials. See
 
 ## Identity and state
 
-- **ID / NAME** A task has one immutable UID drawn from 32 random bits and shown as eight lowercase
+- **Task ID** A task has one immutable UID drawn from 32 random bits and shown as eight lowercase
   hexadecimal characters. The daemon checks the ID against its live tasks at registration.
-  A stopped task’s ID can be issued again. An optional NAME is a readable label set at creation; it identifies the
-  same task. References are scoped to the managing account. An ID selector accepts 2–8 hexadecimal
-  characters and must identify one task; collisions require a longer prefix, the full UID or an
-  explicit scope.
+  A stopped task’s ID can be issued again. References are scoped to the managing account. An ID
+  selector accepts 2–8 hexadecimal characters and must identify one task; collisions require a
+  longer prefix, the full UID or an explicit scope.
 - **Account identity** A private identifier used to group account display records. It is not SSH
   authentication; copying its state can duplicate it. `kill --all --reset` replaces it.
 
 ### Task ID
 
 The displayed ID is the complete UID. A shorter prefix can select a task when unique.
-Shells use IDs only. Mounts and tunnels may have display names, unique within the account.
-Use the ID to stop any task.
+Use the ID to attach to or stop any task.
 
 The selected host resolves task IDs in its live registry. Saved connections
 supply SSH settings and routes for reconnecting. Missing observations leave task state unknown.

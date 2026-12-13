@@ -27,8 +27,8 @@ func runPSList(_ cliArguments) (int, error) {
 }
 
 type taskTableRow struct {
-	uid, alias, kind, owner, state, parent, detail string
-	current                                        bool
+	uid, kind, owner, state, parent, detail string
+	current                                 bool
 }
 
 func writeList(out io.Writer, inv inventory, current TaskID, color bool) {
@@ -70,7 +70,7 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 		}
 		detail = shellListDetail(detail, s.SourceHost)
 		detail = pinDetail(detail, s.Pinned, s.PinUntil)
-		rows = append(rows, taskTableRow{s.Instance.String(), s.Name, terminalTaskKind(s.Program), host, s.State, s.Owner.String(), detail, selected})
+		rows = append(rows, taskTableRow{s.Instance.String(), s.Instance.Kind().String(), host, s.State, s.Owner.String(), detail, selected})
 	}
 	for _, r := range inv.Resources {
 		detail := resourceListDetail(r, home)
@@ -82,7 +82,7 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 			host = originHostKey
 			detail = readOnlyDetail(r.Detail)
 		}
-		rows = append(rows, taskTableRow{r.UID.String(), r.Name, r.Kind, host, taskActive, "", detail, false})
+		rows = append(rows, taskTableRow{r.UID.String(), r.Kind, host, taskActive, "", detail, false})
 	}
 	rows = slices.DeleteFunc(rows, func(row taskTableRow) bool {
 		return taskHiddenFromInventory(row.state)
@@ -128,7 +128,7 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 		for _, r := range rows[start:end] {
 			parent := cmp.Or(r.parent, "-")
 			cells := []termui.TableCell{
-				{Text: taskTableID(r, screenWidth)}, {Text: r.kind}, taskStateCell(r.state),
+				{Text: taskDisplayID(r.uid, r.current)}, {Text: r.kind}, taskStateCell(r.state),
 				{Text: parent}, {Text: compactTaskDetail(r.detail, -1)},
 			}
 			if r.current {
@@ -222,20 +222,6 @@ func compactTaskDetail(detail string, limit int) string {
 		return detail
 	}
 	return ansi.Truncate(detail, limit, "…")
-}
-
-func taskTableID(row taskTableRow, screenWidth int) string {
-	code := row.uid
-	alias := row.alias
-	if screenWidth > 0 && alias != "" && alias != code {
-		limit := min(32, max(0, screenWidth/4-9))
-		if limit == 0 {
-			alias = ""
-		} else {
-			alias = compactTaskDetail(alias, limit)
-		}
-	}
-	return taskDisplayID(code, alias, row.current)
 }
 
 func taskStateCell(state string) termui.TableCell {

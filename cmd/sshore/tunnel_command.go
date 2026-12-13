@@ -58,5 +58,5 @@ func runTunnel(parsed cliArguments) (int, error) {
 	if commandDebug && !distro {
 		parsed.ssh = append([]string{"-v"}, parsed.ssh...)
 	}
-	return startTun(tunConfig{Host: host, WSL: distro, Target: ip, Protocol: protocol, SSH: parsed.ssh, Name: parsed.value("--name", ""), Reverse: reverse})
+	return startTun(tunConfig{Host: host, WSL: distro, Target: ip, Protocol: protocol, SSH: parsed.ssh, Reverse: reverse})
 }

@@ -2,7 +2,8 @@
 
 ## Terminal ownership
 
-A managed shell or program owns one PTY. Each shell tree admits one foreground
+A managed shell owns one PTY. Starting it with a command also creates a single
+`shell` task. Each shell tree admits one foreground
 attachment. A parent waits while its child has the terminal, and only that
 parent can reattach the child while the parent is alive. An idle root can be
 entered from outside the tree or adopted by another shell on the same daemon.
@@ -57,8 +58,8 @@ and verifies the registered task and process identity before stopping it. See
 For interactive shells, `pslist` samples the foreground program when listing tasks.
 Linux reports the terminal process group leader. Windows shows the only other process in
 the shell's job when there is exactly one, which can include a background program.
-If the lookup fails, the shell name remains visible. Remote observations show the last
-sample, marked `seen`. Sampling reads no command arguments and starts no polling loop.
+If the foreground process lookup fails, the task ID remains visible. Remote observations show the
+last sample, marked `seen`. Sampling reads no command arguments and starts no polling loop.
 
 `ssho pstree` groups shells by host and shows their parent relationships.
 On the SSH host, the current remote shell is shown under the client and server hostnames.

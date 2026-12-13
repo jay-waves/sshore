@@ -6,9 +6,9 @@ import (
 )
 
 type RetainedChild struct {
-	Key, Name string
-	ID        TaskID
-	PinUntil  time.Time
+	Key      string
+	ID       TaskID
+	PinUntil time.Time
 }
 
 // Events connects terminal transitions to the application. These callbacks are
@@ -163,7 +163,7 @@ func (t *Session) RetainedChildren() []RetainedChild {
 	for _, child := range t.manager.forest.children(t.node) {
 		child.guard.Lock()
 		if child.node.Parent() == t.node && !child.exited() && !child.stoppingLocked() && child.pinnedAt(now) {
-			retained = append(retained, RetainedChild{Key: child.node.id, ID: child.id, Name: child.name, PinUntil: *child.pinUntil})
+			retained = append(retained, RetainedChild{Key: child.node.id, ID: child.id, PinUntil: *child.pinUntil})
 		}
 		child.guard.Unlock()
 	}

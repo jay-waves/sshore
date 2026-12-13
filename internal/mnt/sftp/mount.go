@@ -23,8 +23,7 @@ type Config struct {
 	History                   func(account, root string, delta VisitHistory) VisitHistory
 	PeerMetadata              jsontext.Value
 	Remote, Mountpoint        string
-	Name                      string
-	MountpointName            func(string, bool) (string, error)
+	RemoteHostname            func(string, bool) (string, error)
 	ReadOnly, LiveOn          bool
 	StartupTimeout, IOTimeout time.Duration
 	Open                      func(context.Context) (io.ReadWriteCloser, error)
@@ -111,14 +110,14 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 	}
 	defer session.close()
 	backend := session.backend
-	name := o.Name
-	if o.MountpointName != nil {
-		resolved, err := o.MountpointName(session.root, session.windowsPaths)
+	hostname := ""
+	if o.RemoteHostname != nil {
+		resolved, err := o.RemoteHostname(session.root, session.windowsPaths)
 		if err != nil {
 			return err
 		}
 		if resolved != "" {
-			name = resolved
+			hostname = resolved
 			backend.volumeLabel = resolved
 		}
 	}
@@ -132,7 +131,7 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 			session.root = root
 			session.backend.root = root
 		}
-		point, release, err := mnt.DefaultMountpoint(name, root, session.windowsPaths, ValidateMountpoint)
+		point, release, err := mnt.DefaultMountpoint(hostname, root, session.windowsPaths, ValidateMountpoint)
 		if err != nil {
 			return err
 		}
@@ -143,7 +142,7 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 	if o.LiveOn {
 		live = &liveMount{worker: worker, config: o, session: session, sessionContext: ctx, root: session.root, windowsPaths: session.windowsPaths}
 		defer live.close()
-		backend = &backendFS{root: session.root, volumeLabel: name, windowsPaths: session.windowsPaths, readOnly: o.ReadOnly, live: live}
+		backend = &backendFS{root: session.root, volumeLabel: hostname, windowsPaths: session.windowsPaths, readOnly: o.ReadOnly, live: live}
 	}
 	disconnect := func(reason error) {
 		cancel(reason)

@@ -16,18 +16,16 @@ import (
 )
 
 // Resolve the target against the same daemon that will accept the connection.
-func resolveHostedShell(name, instance string) (shellSetup, error) {
-	if name != "" {
-		if err := validSession(name); err != nil {
-			return shellSetup{}, err
-		}
+func resolveHostedShell(ref, instance string) (shellSetup, error) {
+	if ref != "" && taskIDOperand(ref) == "" {
+		return shellSetup{}, usage("attach expects a task ID")
 	}
 	_, record, err := accountState(time.Second)
 	if err != nil {
 		return shellSetup{}, err
 	}
-	query := taskQuery{Kind: "hosted", Ref: name, UID: taskNumber(instance)}
-	query.Recent = name == "" && instance == ""
+	query := taskQuery{Kind: "hosted", Ref: ref, UID: taskNumber(instance)}
+	query.Recent = ref == "" && instance == ""
 	rows, err := query.readLive(record)
 	if err == nil && query.Recent && len(rows) == 0 {
 		return shellSetup{}, fmt.Errorf("no detached shells; use ssho shell HOST to create one")
@@ -38,23 +36,23 @@ func resolveHostedShell(name, instance string) (shellSetup, error) {
 	row := rows[0]
 	return shellSetup{
 		Daemon: record.daemonEndpoint,
-		Target: sessionTarget{Instance: row.Ref.ID, Name: row.Name, Hosted: true},
+		Target: sessionTarget{Instance: row.Ref.ID, Hosted: true},
 	}, nil
 }
 
-func prepareHostedShell(name, mode, instance, directory string) (shellSetup, error) {
+func prepareHostedShell(ref, mode, instance, directory string) (shellSetup, error) {
 	if mode == "attach" {
-		setup, err := resolveHostedShell(name, instance)
+		setup, err := resolveHostedShell(ref, instance)
 		if err != nil {
 			return shellSetup{}, err
 		}
 		if setup.Target.Instance == 0 {
-			return shellSetup{}, fmt.Errorf("shell %s does not exist; check known IDs with ssho pslist", cmp.Or(name, instance))
+			return shellSetup{}, fmt.Errorf("shell %s does not exist; check known IDs with ssho pslist", cmp.Or(ref, instance))
 		}
 		return setup, nil
 	}
-	if isShortTaskID(name) {
-		name = ""
+	if ref != "" {
+		return shellSetup{}, usage("new shells do not accept a task reference")
 	}
 	executable, err := os.Executable()
 	if err != nil {
@@ -68,7 +66,7 @@ func prepareHostedShell(name, mode, instance, directory string) (shellSetup, err
 	if err != nil {
 		return shellSetup{}, err
 	}
-	return createHostedShell(context.Background(), executable, name, cwd, os.Environ())
+	return createHostedShell(context.Background(), executable, cwd)
 }
 
 func reportHostedShell(out io.Writer, setup shellSetup) error {
@@ -102,17 +100,15 @@ func retentionHostedShell(m message) error {
 }
 
 func serveRemoteShell(stream io.ReadWriter, req remoteServiceRequest) (_ shellSetup, result error) {
-	mode, name, instance := req.Mode, req.Name, req.Instance.String()
+	mode, ref, instance := req.Mode, req.Ref, req.Instance.String()
 	if mode != "new" && mode != "attach" {
 		return shellSetup{}, fmt.Errorf("invalid remote service")
 	}
-	if mode == "attach" && name == "" {
-		name = instance
+	if mode == "attach" && ref == "" {
+		ref = instance
 	}
-	if name != "" {
-		if err := validSession(name); err != nil {
-			return shellSetup{}, err
-		}
+	if mode == "new" && ref != "" {
+		return shellSetup{}, usage("new shells do not accept a task reference")
 	}
 	// Fatal setup replies are framed; no human text ever enters IPC stdout.
 	defer func() {
@@ -120,7 +116,7 @@ func serveRemoteShell(stream io.ReadWriter, req remoteServiceRequest) (_ shellSe
 			_ = writeMessage(stream, message{Type: "fatal", ProtocolVersion: protocolVersion, Error: result.Error()})
 		}
 	}()
-	setup, err := prepareHostedShell(name, mode, instance, req.Directory)
+	setup, err := prepareHostedShell(ref, mode, instance, req.Directory)
 	if err != nil {
 		return shellSetup{}, err
 	}

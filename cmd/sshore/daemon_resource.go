@@ -47,16 +47,6 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 	request.Resource = &config
 	defer tasks.finishResource(task)
 	defer func() { _ = c.SetReadDeadline(time.Now()) }()
-	switch {
-	case config.Mount != nil:
-		mount := *config.Mount
-		mount.Name = task.taskName()
-		config.Mount = &mount
-	case config.Tunnel != nil:
-		tunnel := *config.Tunnel
-		tunnel.Name = task.taskName()
-		config.Tunnel = &tunnel
-	}
 	log := newDiagnosticWriter(logutil.WithID(tasks.log, config.UID.String()), config.kind())
 	defer log.Flush()
 	if config.Tunnel != nil {

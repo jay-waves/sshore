@@ -116,22 +116,19 @@ func TestPeerResourceStopUsesAnActiveLeaseAfterTheNewestCloses(t *testing.T) {
 	}
 }
 
-func TestUnnamedResourceKeepsUIDSeparateFromName(t *testing.T) {
-	const id TaskID = 0x12345678
+func TestResourceSelectionUsesUID(t *testing.T) {
+	const id TaskID = 0x12345673
 	tasks := daemonTasks{entries: make(map[TaskID]daemonTask)}
 	task, err := tasks.registerResource(ResourceRecord{UID: id, Kind: "mount"}, func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
 	view := viewRecord(task.record)
-	if view.UID != id || view.Kind != "mount" || view.Name != "" {
-		t.Fatalf("unnamed resource identity = (%s, %q, %q)", view.UID, view.Kind, view.Name)
+	if view.UID != id || view.Kind != "mount" {
+		t.Fatalf("resource identity = (%s, %q)", view.UID, view.Kind)
 	}
-	if task.taskName() != "" {
-		t.Fatalf("unnamed resource has task name %q", task.taskName())
-	}
-	selected, err := tasks.confirmedResourceStops([]resourceMutation{{Kind: view.Kind, Name: view.Name, ID: view.UID}})
+	selected, err := tasks.confirmedResourceStops([]resourceMutation{{Kind: view.Kind, ID: view.UID}})
 	if err != nil || len(selected) != 1 || selected[0] != task {
-		t.Fatalf("unnamed resource could not be selected by UID: %v", err)
+		t.Fatalf("resource could not be selected by UID: %v", err)
 	}
 }

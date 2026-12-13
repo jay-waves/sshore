@@ -42,16 +42,14 @@ type shellTask struct {
 func (s *shellTask) id() TaskID { return s.session.ID() }
 
 func (s *shellTask) target() sessionTarget {
-	return sessionTarget{Name: s.session.Name(), Instance: s.id(), Hosted: s.hosted}
+	return sessionTarget{Instance: s.id(), Hosted: s.hosted}
 }
-
-func (s *shellTask) taskName() string { return s.session.Name() }
 
 func (s *shellTask) snapshot() shellView {
 	state := s.session.Snapshot()
 	view := shellView{Owner: state.OwnerID, Pinned: state.Pinned, PinUntil: state.PinUntil,
-		Instance: s.id(), Name: state.Name, Hosted: s.hosted, PID: state.PID, Shell: state.Process.Shell,
-		Program: state.Process.ProgramLine != "", ProgramLine: state.Process.ProgramLine, State: state.State,
+		Instance: s.id(), Hosted: s.hosted, PID: state.PID, Shell: state.Process.Shell,
+		ProgramLine: state.Process.ProgramLine, State: state.State,
 		DetachedAt: state.DetachedAt, Stopping: state.Stopping,
 		Directory: state.Directory}
 	if state.Active != nil {
@@ -232,7 +230,7 @@ func (s *shellTask) attach(c net.Conn, m message) (result error) {
 		heartbeat = s.hosted && m.Heartbeat && state.Pinned
 		return writeAttachmentMessage(p, message{Type: "ready", ProtocolVersion: protocolVersion, Owner: state.OwnerID,
 			TreeKey: key, MachineID: machine, Pinned: state.Pinned, PinUntil: state.PinUntil, Instance: s.id(),
-			PID: state.PID, Name: state.Name, Shell: state.Process.Shell, Program: state.Process.ProgramLine != ""})
+			PID: state.PID, Shell: state.Process.Shell, Program: state.Process.ProgramLine != ""})
 	}); err != nil {
 		s.clearAttachment(p)
 		return s.attachRejected(p, err)
@@ -309,7 +307,7 @@ func (s *shellTask) detachAttachment(p *tmux.Attachment, request message) (bool,
 		s.reportAttachmentLoss(nil, err)
 	} else if detached.Released {
 		logutil.WithID(s.registry.log, s.id().String()).Info("shell detached")
-		err = s.finishDetach(p, message{Type: "detached", Name: s.session.Name(), Pinned: detached.Pinned, PinUntil: detached.PinUntil})
+		err = s.finishDetach(p, message{Type: "detached", Pinned: detached.Pinned, PinUntil: detached.PinUntil})
 	}
 	return true, err
 }
@@ -587,11 +585,11 @@ func (s *shellTask) reportScopeEnd(level slog.Level, reason string, stopping boo
 func (s *shellTask) retainedChildren() []retainedShell {
 	var retained []retainedShell
 	for _, child := range s.session.RetainedChildren() {
-		retained = append(retained, retainedShell{Instance: child.ID, Name: child.Name, PinUntil: child.PinUntil})
+		retained = append(retained, retainedShell{Instance: child.ID, PinUntil: child.PinUntil})
 	}
 
 	slices.SortFunc(retained, func(a, b retainedShell) int {
-		return cmp.Or(cmp.Compare(a.Host, b.Host), cmp.Compare(a.Name, b.Name), cmp.Compare(a.Instance, b.Instance))
+		return cmp.Or(cmp.Compare(a.Host, b.Host), cmp.Compare(a.Instance, b.Instance))
 	})
 	return retained[:min(len(retained), 64)]
 }

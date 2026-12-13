@@ -170,29 +170,31 @@ func runShell(parsed cliArguments) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	var wantPTY bool
-	if len(o.argv) != 0 {
-		stdinTTY := xterm.IsTerminal(int(os.Stdin.Fd()))
-		wantPTY = parsed.terminalMode == "-tt" || parsed.terminalMode == "-t" && stdinTTY
-		if !wantPTY && o.noEscape {
-			return 2, usage("terminal options require a PTY; use -tt with redirected input")
+	stdinTTY := xterm.IsTerminal(int(os.Stdin.Fd()))
+	wantPTY := len(o.argv) == 0
+	switch parsed.terminalMode {
+	case "-t":
+		wantPTY = stdinTTY
+		if !wantPTY {
+			if o.noEscape || o.noLogin || o.noProfile {
+				return 2, usage("terminal options require a PTY; use -tt with redirected input")
+			}
+			fmt.Fprintln(os.Stderr, "Pseudo-terminal will not be allocated because stdin is not a terminal.")
 		}
-		o.redirectedPTY = wantPTY && (!stdinTTY || !xterm.IsTerminal(int(os.Stdout.Fd())))
+	case "-tt":
+		wantPTY = true
+	case "-T":
+		wantPTY = false
 	}
+	o.redirectedPTY = wantPTY && parsed.terminalMode != "" && (!stdinTTY || !xterm.IsTerminal(int(os.Stdout.Fd())))
 	if parsed.task.scope == taskMount {
 		if err := applyMountLaunch(&o); err != nil {
 			return 1, err
 		}
 	}
 	o.wslDistribution = parsed.wslDistribution
-	if len(o.argv) != 0 && !wantPTY {
-		if parsed.terminalMode == "-t" {
-			fmt.Fprintln(os.Stderr, "Pseudo-terminal will not be allocated because stdin is not a terminal.")
-		}
-		if parsed.has("--breakaway") {
-			if o.wslDistribution != "" {
-				return runShellCommand(o)
-			}
+	if !wantPTY {
+		if parsed.has("--breakaway") && o.wslDistribution == "" {
 			return runBreakaway(o)
 		}
 		code, err := runShellCommand(o)
@@ -258,7 +260,7 @@ func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
 		case target.RemoteHost != "":
 			o.host, o.session, o.local = target.RemoteHost, target.Ref.ID.String(), false
 		default:
-			o.host, o.session, o.local = "local", target.Name, true
+			o.host, o.session, o.local = "local", target.Ref.ID.String(), true
 		}
 	}
 	if o.local && (len(o.ssh) > 0) {
@@ -273,7 +275,10 @@ func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
 	if o.session == "" {
 		return o, nil
 	}
-	return o, validSession(o.session)
+	if !isTaskIDPrefix(o.session) {
+		return o, usage("attach expects a task ID")
+	}
+	return o, nil
 }
 
 type options struct {

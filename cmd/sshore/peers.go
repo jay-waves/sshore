@@ -59,9 +59,6 @@ func validateRemoteTask(t peerRecord) error {
 	default:
 		return fmt.Errorf("unsupported peer resource")
 	}
-	if t.Name != "" && validAlias(t.Name) != nil {
-		return fmt.Errorf("invalid peer resource name")
-	}
 	if strings.ContainsAny(t.Detail, "\x00\r\n\x1b") {
 		return fmt.Errorf("invalid peer display text")
 	}

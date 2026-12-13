@@ -45,10 +45,10 @@ func TestTmuxSession(t *testing.T) {
 		Environment: []string{"HOME=" + home, "SHELL=/bin/sh", "PATH=/usr/bin:/bin"},
 	}
 	var id tmux.TaskID
-	create := func(name string, parent *tmux.Session) *tmux.Session {
+	create := func(parent *tmux.Session) *tmux.Session {
 		t.Helper()
 		id++
-		session, err := manager.Create(tmux.SessionConfig{ID: id, Name: name, Process: config, Parent: parent})
+		session, err := manager.Create(tmux.SessionConfig{ID: id, Process: config, Parent: parent})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -100,7 +100,7 @@ func TestTmuxSession(t *testing.T) {
 		}
 	}
 
-	parent := create("parent", nil)
+	parent := create(nil)
 	root := attach(parent, "", tmux.Startup{NoProfile: true}, false)
 	const report = `printf '\nSESSION_STATE=%s:%s\n' "$$" "$value"`
 	expectState(root, "cd work; value=parent; "+report, "parent", root.state.PID)
@@ -112,7 +112,7 @@ func TestTmuxSession(t *testing.T) {
 	}
 	defer release()
 	disconnect(root)
-	child := create("child", parent)
+	child := create(parent)
 	program := `value=child; while IFS= read -r request; do ` + report + `; done`
 	first := attach(child, root.key, tmux.Startup{Argv: []string{"/bin/sh", "-c", program}}, false)
 	expectState(first, "report", "child", first.state.PID)
@@ -124,7 +124,7 @@ func TestTmuxSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	disconnect(first)
-	want := tmux.RetainedChild{Key: child.Key(), ID: child.ID(), Name: "child", PinUntil: until}
+	want := tmux.RetainedChild{Key: child.Key(), ID: child.ID(), PinUntil: until}
 	if got := parent.RetainedChildren(); len(got) != 1 || got[0] != want {
 		t.Fatalf("retained children after timed detach = %v, want [%v]", got, want)
 	}
@@ -172,7 +172,7 @@ func TestTmuxSlowAttach(t *testing.T) {
 	for _, phase := range []string{"ready", "replay"} {
 		t.Run(phase, func(t *testing.T) {
 			var manager tmux.Manager
-			session, err := manager.Create(tmux.SessionConfig{Name: phase, Process: tmux.ProcessConfig{
+			session, err := manager.Create(tmux.SessionConfig{Process: tmux.ProcessConfig{
 				Directory: t.TempDir(), TaskCgroup: cgroup,
 			}})
 			if err != nil {

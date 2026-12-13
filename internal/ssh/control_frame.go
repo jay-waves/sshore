@@ -8,7 +8,7 @@ import (
 
 // ControlProtocolVersion is shared by ssho services, daemons and clients.
 // Increment only for incompatible wire changes. Zero means no version was sent.
-const ControlProtocolVersion uint32 = 2
+const ControlProtocolVersion uint32 = 3
 
 // ReadControlFrame consumes exactly one length-prefixed body, leaving any
 // following binary protocol on the same stream.

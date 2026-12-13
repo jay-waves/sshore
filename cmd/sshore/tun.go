@@ -33,7 +33,6 @@ var errReverseTunUnsupported = errors.New("eBPF tunnel worker requires Linux")
 type tunConfig struct {
 	Host     string
 	Target   netip.Addr
-	Name     string
 	Protocol string
 	SSH      []string
 	Reverse  bool
@@ -77,9 +76,6 @@ func validateTunnelHost(host string) error {
 func (n tunConfig) validate() error {
 	if n.WSL && (n.Reverse || len(n.SSH) != 0) {
 		return fmt.Errorf("WSL tunnels require a forward connection without SSH options")
-	}
-	if err := validOptionalAlias(n.Name); err != nil {
-		return err
 	}
 	if !tun.ValidTarget(n.Target) {
 		return fmt.Errorf("invalid tunnel target %s", n.Target)

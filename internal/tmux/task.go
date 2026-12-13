@@ -25,6 +25,31 @@ import (
 // TaskID identifies a task within its owning account daemon.
 type TaskID uint32
 
+type TaskKind uint8
+
+const (
+	TaskInvalid TaskKind = iota
+	TaskShell
+	_ // Reserved for former run IDs.
+	TaskMount
+	TaskTunnel
+)
+
+func (id TaskID) Kind() TaskKind { return TaskKind(id & 0xf) }
+
+func (kind TaskKind) String() string {
+	switch kind {
+	case TaskShell:
+		return "shell"
+	case TaskMount:
+		return "mount"
+	case TaskTunnel:
+		return "tunnel"
+	default:
+		return "invalid"
+	}
+}
+
 func (id TaskID) String() string {
 	if id == 0 {
 		return ""
@@ -53,7 +78,6 @@ type Manager struct {
 
 type SessionConfig struct {
 	ID           TaskID
-	Name         string
 	Parent       *Session
 	Process      ProcessConfig
 	Logger       *slog.Logger
@@ -120,7 +144,7 @@ func (m *Manager) Create(config SessionConfig) (*Session, error) {
 	}
 	config.Process.Environment = slices.Clone(config.Process.Environment)
 	node := &treeNode{id: rand.Text(), done: make(chan struct{})}
-	session := &Session{events: config.Events, manager: m, id: config.ID, name: config.Name, logger: config.Logger,
+	session := &Session{events: config.Events, manager: m, id: config.ID, logger: config.Logger,
 		config: config.Process, retryStart: config.RetryStart, node: node}
 	node.session = session
 	if parent := config.Parent; parent != nil {
@@ -143,7 +167,6 @@ type Session struct {
 	events       Events
 	manager      *Manager
 	id           TaskID
-	name         string
 	logger       *slog.Logger
 	node         *treeNode
 	endpoints    map[string]*terminalEndpoint
@@ -163,10 +186,9 @@ type Session struct {
 	ownerClaimed bool
 }
 
-// Key and Name are immutable after registration.
-func (t *Session) Key() string  { return t.node.id }
-func (t *Session) ID() TaskID   { return t.id }
-func (t *Session) Name() string { return t.name }
+// Key is immutable after registration.
+func (t *Session) Key() string { return t.node.id }
+func (t *Session) ID() TaskID  { return t.id }
 
 func (t *Session) ownerIDLocked() TaskID {
 	if parent := t.node.Parent(); parent != nil && !parent.Ended() {
@@ -221,7 +243,7 @@ func (t *Session) stateLocked() string {
 }
 
 type Snapshot struct {
-	Key, Name            string
+	Key                  string
 	ID, OwnerID          TaskID
 	State, Directory     string
 	PID                  int
@@ -241,7 +263,7 @@ func (t *Session) Snapshot() Snapshot {
 
 func (t *Session) snapshotLocked() Snapshot {
 	pinned, until := t.pinStateLocked()
-	return Snapshot{Key: t.node.id, ID: t.id, Name: t.name, OwnerID: t.ownerIDLocked(), State: t.stateLocked(), Directory: cmp.Or(t.directory, t.config.Directory),
+	return Snapshot{Key: t.node.id, ID: t.id, OwnerID: t.ownerIDLocked(), State: t.stateLocked(), Directory: cmp.Or(t.directory, t.config.Directory),
 		PID: t.pidLocked(), Process: t.process, Active: t.active, Pinned: pinned, PinUntil: until,
 		DetachedAt: t.detached, Attaching: t.pending != nil, Stopping: t.stoppingLocked()}
 }

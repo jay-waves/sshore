@@ -706,7 +706,7 @@ exit 23`
 				_ = exec.CommandContext(cleanup, binary, "kill", resource).Run()
 			}
 		})
-		output := run(t, ctx, "tunnel", "local:127.0.0.3", host, "--name", "reverse-tcp")
+		output := run(t, ctx, "tunnel", "local:127.0.0.3", host)
 		_, started, ok := strings.Cut(output, "Started tunnel/")
 		if ok {
 			resource, _, _ = strings.Cut(strings.TrimSpace(started), ":")
@@ -933,7 +933,7 @@ exit 23`
 		for _, peer := range peers {
 			assertBanner(peer)
 		}
-		udp := run(t, ctx, "tunnel", peers[1].host+":udp", "--name", "shared-udp")
+		udp := run(t, ctx, "tunnel", peers[1].host+":udp")
 		if got := tunnelAddress(t, udp); got != peers[1].address {
 			t.Fatalf("UDP address %s differs from TCP %s", got, peers[1].address)
 		}
@@ -1227,7 +1227,7 @@ exit 23`
 		if !errors.As(err, &exit) || exit.ExitCode() != 23 {
 			t.Fatalf("expected program exit status 23: %v\n%s", err, out)
 		}
-		assertInventory(t, ctx, "run/"+id, false)
+		assertInventory(t, ctx, "shell/"+id, false)
 		if out, err := command(ctx, "kill", id).CombinedOutput(); err == nil || !strings.Contains(string(out), "unknown task "+id) {
 			t.Fatalf("exited program remained selectable by ID: %v\n%s", err, out)
 		}

@@ -30,7 +30,7 @@ func validateSessionTargets(targets []sessionTarget) error {
 		return fmt.Errorf("too many session targets")
 	}
 	for i, target := range targets {
-		if validOptionalSession(target.Name) != nil || target.Instance == 0 ||
+		if target.Instance == 0 ||
 			slices.ContainsFunc(targets[:i], func(other sessionTarget) bool { return other.Instance == target.Instance }) {
 			return fmt.Errorf("invalid session target")
 		}
@@ -143,12 +143,10 @@ type PeerTask struct {
 	UID             TaskID `json:"uid"`
 	ProtocolVersion uint32 `json:"protocol_version"`
 	Kind            string `json:"kind"`
-	Name            string `json:"name,omitempty"`
 	Detail          string `json:"detail"`
 }
 
 type SessionTarget struct {
-	Name     string `json:"name,omitempty"`
 	Instance TaskID `json:"instance"`
 	Hosted   bool   `json:"hosted,omitzero"`
 }
@@ -159,9 +157,9 @@ type ShellSetup struct {
 }
 
 type RetainedShell struct {
-	Host, Name string
-	Instance   TaskID
-	PinUntil   time.Time
+	Host     string
+	Instance TaskID
+	PinUntil time.Time
 }
 
 type TerminalDisplay struct {
@@ -179,7 +177,7 @@ type HostAnnouncement struct {
 type ShellSwitchRequest struct {
 	Directory                         string
 	Environment                       []string
-	Command, Name, StartupDirectory   string
+	Command, StartupDirectory         string
 	WSLDistribution                   string `json:",omitempty"`
 	Instance                          TaskID
 	Argv                              []string
@@ -222,6 +220,7 @@ type Message struct {
 	NoLogin          bool                `json:"no_login,omitzero"`
 	PID              int                 `json:"pid,omitzero"`
 	Name             string              `json:"name,omitempty"`
+	Ref              string              `json:"ref,omitempty"`
 	Shell            string              `json:"shell,omitempty"`
 	Program          bool                `json:"program,omitzero"`
 	Output           string              `json:"output,omitempty"`

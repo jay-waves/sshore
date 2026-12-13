@@ -36,7 +36,7 @@ func writePstree(out io.Writer, inv inventory, current TaskID, color bool) {
 		if shell.Instance == 0 || taskHiddenFromInventory(shell.State) || nodes[ref] != nil {
 			continue
 		}
-		label := terminalTaskKind(shell.Program) + "/" + taskDisplayID(ref.ID.String(), shell.Name, ref.Host == localInventoryHost && ref.ID == current)
+		label := ref.ID.Kind().String() + "/" + taskDisplayID(ref.ID.String(), ref.Host == localInventoryHost && ref.ID == current)
 		if state := taskStateCode(shell.State); state != "" {
 			label += "  " + cleanText(state)
 		}

@@ -75,17 +75,6 @@ type clientEvent struct {
 	err              error
 }
 
-func acceptSessionName(o *options, name string) error {
-	if o.session != "" && o.command != "attach" {
-		return nil
-	}
-	if err := validOptionalSession(name); err != nil {
-		return fmt.Errorf("server returned an invalid shell name: %w", err)
-	}
-	o.session = name
-	return nil
-}
-
 type sessionEnd struct {
 	next                *sessionSwitch
 	title, detail       string
@@ -157,9 +146,6 @@ func establishAttachment(control attachmentControl, request message, o *options,
 	}
 	if m.Instance == 0 || o.instance != 0 && o.instance != m.Instance {
 		return message{}, 1, fmt.Errorf("shell instance changed; refresh with ssho pslist")
-	}
-	if err := acceptSessionName(o, m.Name); err != nil {
-		return message{}, 1, err
 	}
 	if o.hold != nil {
 		o.hold.close()
@@ -547,7 +533,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	requestSessionTargets := func(purpose, ref string) error {
 		consoleRequest++
 		pending.await("session_targets", fmt.Sprintf("%s%d", purpose, consoleRequest), 5*time.Second)
-		return streamMessage(control, message{Type: "session_targets", Action: pending.id, Name: ref, NativeTargets: o.local && o.routeParent == nil})
+		return streamMessage(control, message{Type: "session_targets", Action: pending.id, Ref: ref, NativeTargets: o.local && o.routeParent == nil})
 	}
 	releaseOwnedTransport := func() {
 		if t := o.reusable; t != nil && t.owner == o.instance {
@@ -893,13 +879,10 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						}
 						continue
 					}
-					if err := validOptionalSession(e.m.Name); err != nil {
-						return 255, fmt.Errorf("invalid current session: %w", err)
-					}
 					if err := validateSessionTargets(e.m.Targets); err != nil {
 						return 255, err
 					}
-					o.session = e.m.Name
+					o.session = o.instance.String()
 					if strings.HasPrefix(e.m.Action, consoleTargetLookup) {
 						if console != nil {
 							console.targets = e.m.Targets

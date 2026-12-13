@@ -84,7 +84,7 @@ const (
 
 // Options listed by a command are switches unless they take a value here.
 var cliValueOptions = map[string]cliValue{
-	"--name": cliText, "-p": cliPort, "-J": cliText, "-i": cliText, "-F": cliText,
+	"-p": cliPort, "-J": cliText, "-i": cliText, "-F": cliText,
 	"--io-timeout": cliDuration, "--startup-timeout": cliDuration,
 	"--ttl":   cliDuration,
 	"--count": cliPingCount,
@@ -234,9 +234,6 @@ func validateCLIValue(name, value string, kind cliValue) error {
 			return usage("%s requires a count from 1 to 1000", name)
 		}
 	}
-	if name == "--name" {
-		return validAlias(value)
-	}
 	return nil
 }
 
@@ -355,10 +352,10 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 				a.terminalMode = flag
 			}
 		}
-		if a.terminalMode == "-T" && len(a.argv) == 0 {
-			return a, usage("-T requires -- COMMAND")
+		if a.terminalMode == "-T" && (a.has("--no-login") || a.has("--no-profile") || a.has("--no-escape")) {
+			return a, usage("terminal options require a PTY")
 		}
-		if len(a.argv) != 0 && a.terminalMode != "-t" && a.terminalMode != "-tt" && a.has("--no-escape") {
+		if len(a.argv) != 0 && a.terminalMode == "" && a.has("--no-escape") {
 			return a, usage("--no-escape requires -t or -tt with -- PROGRAM")
 		}
 	} else {
@@ -646,6 +643,9 @@ Create a key at a separate path
 			examples: `Open a remote shell from ~/.ssh/config
   ssho shell work
 
+Read commands from stdin without a PTY
+  ssho shell -T work < script.sh
+
 Protect a running shell from disconnects (run inside the shell)
   ssho detach --persist
 
@@ -710,7 +710,7 @@ Reset account state after confirmation; logs and the installed program remain
 		},
 		"mount": {
 			run: runMount, selector: cliNoSelector, group: groupPlan9, summary: "Mount a host directory",
-			aliases: []string{"mnt"}, ssh: true, min: 1, max: 2, flags: []string{"--name", "--read-only"},
+			aliases: []string{"mnt"}, ssh: true, min: 1, max: 2, flags: []string{"--read-only"},
 			hasHelp: true,
 			examples: `ssho mount SOURCE [TARGET]    TARGET defaults to local
 
@@ -720,9 +720,9 @@ Mount the remote filesystem root under ~/n/HOST
   ├── c/  (remote C:)
   └── d/  (remote D:)
 
-Mount the remote home with a short name; use --read-only to block writes
-  ssho mount work:~ --name home
-  ssho mount work:~/projects --name src --read-only
+Mount the remote home; use --read-only to block writes
+  ssho mount work:~
+  ssho mount work:~/projects --read-only
 
 Export this client's home to the remote host under ~/n/CLIENT
   ssho mount local work
@@ -733,7 +733,7 @@ Export a local directory to an explicit SSH host
 		},
 		"tunnel": {
 			run: runTunnel, selector: cliNoSelector, group: groupPlan9, summary: "Route services through SSH or WSL",
-			aliases: []string{"tun"}, ssh: true, min: 1, max: 2, flags: []string{"--name", "-4", "-6"},
+			aliases: []string{"tun"}, ssh: true, min: 1, max: 2, flags: []string{"-4", "-6"},
 			hasHelp: true,
 			examples: `ssho tunnel SOURCE[:IPv4][:tcp|udp|dns|quic] [TARGET]    TARGET defaults to local
 
@@ -757,9 +757,8 @@ Reach the remote host's loopback service; HOST_IP is set in later local shells
   ssho shell -- 'curl http://$HOST_IP:3000'
   local app → HOST_IP:3000 → SSH → remote 127.0.0.1:3000
 
-Reach UDP services from this client and name the task for easy cleanup
-  ssho tunnel work:udp local --name games
-  ssho kill games
+Reach UDP services from this client
+  ssho tunnel work:udp local
 
 Use the printed virtual IP on the remote Linux host to reach client TCP services
   ssho tunnel local work
@@ -868,40 +867,4 @@ func showTLDR(command string, w io.Writer) error {
 		}
 	}
 	return nil
-}
-
-func validSession(name string) error {
-	if len(name) < 1 || len(name) > 48 {
-		return usage("name must contain 1–48 ASCII characters")
-	}
-	for i, c := range []byte(name) {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || i > 0 && (c == '_' || c == '-')) {
-			return usage("invalid name: use letters, digits, _ and -")
-		}
-	}
-	return nil
-}
-
-func validOptionalSession(name string) error {
-	if name == "" {
-		return nil
-	}
-	return validSession(name)
-}
-
-func validAlias(name string) error {
-	if err := validSession(name); err != nil {
-		return err
-	}
-	if isTaskIDPrefix(name) {
-		return usage("2–8 hexadecimal characters are reserved for task IDs; choose another name")
-	}
-	return nil
-}
-
-func validOptionalAlias(name string) error {
-	if name == "" {
-		return nil
-	}
-	return validAlias(name)
 }

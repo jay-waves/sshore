@@ -46,7 +46,7 @@ type remoteServiceRequest struct {
 	Operation       string            `json:"operation"`
 	Protocol        string            `json:"protocol,omitempty"`
 	Mode            string            `json:"mode,omitempty"`
-	Name            string            `json:"name,omitempty"`
+	Ref             string            `json:"ref,omitempty"`
 	Directory       string            `json:"directory,omitempty"`
 	Instance        TaskID            `json:"instance,omitzero"`
 }
@@ -207,7 +207,10 @@ func runShellCommand(o options) (int, error) {
 			for _, arg := range o.argv {
 				words = append(words, tmux.QuotePOSIX(arg))
 			}
-			command := "sh -lc " + tmux.QuotePOSIX(strings.Join(words, " "))
+			command := "exec \"${SHELL:-/bin/sh}\""
+			if len(words) != 0 {
+				command = "sh -lc " + tmux.QuotePOSIX(strings.Join(words, " "))
+			}
 			code, err := wsl.Run(ctx, o.wslDistribution, command, os.Stdin, os.Stdout, os.Stderr)
 			return int(code), err
 		}
@@ -244,7 +247,7 @@ func runRemoteShellCommand(ctx context.Context, o options, req remoteServiceRequ
 }
 
 func shellCommand(ctx context.Context, directory string, argv []string) (*exec.Cmd, error) {
-	if len(argv) == 0 || argv[0] == "" {
+	if len(argv) != 0 && argv[0] == "" {
 		return nil, usage("expected a command")
 	}
 	cwd, err := os.Getwd()
@@ -256,9 +259,15 @@ func shellCommand(ctx context.Context, directory string, argv []string) (*exec.C
 		return nil, err
 	}
 	env := os.Environ()
-	process, err := tmux.Build(env, "", cwd, argv, false, false)
-	if err != nil {
-		return nil, err
+	// Without a command the shell reads stdin without interactive startup flags.
+	var process tmux.Process
+	if len(argv) == 0 {
+		process = tmux.Process{Program: tmux.DefaultPath(env, ""), Env: env, Dir: cwd}
+	} else {
+		process, err = tmux.Build(env, "", cwd, argv, false, false)
+		if err != nil {
+			return nil, err
+		}
 	}
 	cmd := process.ExecCommand(ctx)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr

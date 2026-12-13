@@ -63,7 +63,7 @@ func runMount(parsed cliArguments) (int, error) {
 			return 1, err
 		}
 		o := ftpOptions{Host: target, SSH: parsed.ssh, SSHDirectory: wd, Remote: "/", Mountpoint: "~/n/" + hostname,
-			LocalSource: source, Name: parsed.value("--name", ""), ExcludeMountTree: isHome,
+			LocalSource: source, ExcludeMountTree: isHome,
 			IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds()}
 		if err := validateMountConfig(o); err != nil {
 			return 2, err
@@ -88,8 +88,8 @@ func runMount(parsed cliArguments) (int, error) {
 	if runtime.GOOS == "windows" {
 		registered, _ := wsl.IsRegistered(host)
 		if registered {
-			if len(parsed.ssh) != 0 || parsed.has("--name") || parsed.has("--read-only") {
-				return 2, usage("WSL UNC paths do not support SSH, --name or --read-only mount options")
+			if len(parsed.ssh) != 0 || parsed.has("--read-only") {
+				return 2, usage("WSL UNC paths do not support SSH or --read-only mount options")
 			}
 			unc, err := wsl.UNCPath(context.Background(), host, remote)
 			if err != nil {
@@ -106,7 +106,7 @@ func runMount(parsed cliArguments) (int, error) {
 			return 0, nil
 		}
 	}
-	o := ftpOptions{Host: host, Remote: remote, Name: parsed.value("--name", ""), SSH: parsed.ssh,
+	o := ftpOptions{Host: host, Remote: remote, SSH: parsed.ssh,
 		ReadOnly:       parsed.has("--read-only"),
 		IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds(), ExposeMountPaths: remote == "/" || remote == "~"}
 	if err := validateMountConfig(o); err != nil {

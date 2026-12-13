@@ -11,6 +11,25 @@ import (
 )
 
 type TaskID = tmux.TaskID
+type TaskKind = tmux.TaskKind
+
+const (
+	TaskInvalid = tmux.TaskInvalid
+	TaskShell   = tmux.TaskShell
+	TaskMount   = tmux.TaskMount
+	TaskTunnel  = tmux.TaskTunnel
+)
+
+func resourceTaskKind(kind string) TaskKind {
+	switch kind {
+	case "mount":
+		return TaskMount
+	case "tunnel":
+		return TaskTunnel
+	default:
+		return TaskInvalid
+	}
+}
 
 // TaskRef identifies a task in an inventory that can contain multiple hosts.
 type TaskRef struct {
@@ -30,15 +49,10 @@ func taskNumber(uid string) TaskID {
 	return TaskID(n)
 }
 
-func newTaskNumber() TaskID {
-	for {
-		var random [4]byte
-		rand.Read(random[:])
-		id := binary.BigEndian.Uint32(random[:])
-		if id >= 0x10000000 {
-			return TaskID(id)
-		}
-	}
+func newTaskNumber(kind TaskKind) TaskID {
+	var random [4]byte
+	rand.Read(random[:])
+	return TaskID(binary.BigEndian.Uint32(random[:])&^0xf) | TaskID(kind)
 }
 
 func validOpaqueUID(uid string) bool {

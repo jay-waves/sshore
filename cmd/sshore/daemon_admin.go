@@ -77,8 +77,8 @@ func shutdownDaemonEndpoint(ctx context.Context, dir string, record daemonRecord
 }
 
 type daemonTaskInfo struct {
-	ID         TaskID
-	Name, Kind string
+	ID   TaskID
+	Kind string
 }
 type daemonSnapshot struct {
 	ProtocolVersion uint32
@@ -102,10 +102,10 @@ type reviewedTask struct {
 func (s *daemonTasks) reviewedTasksLocked() []reviewedTask {
 	var rows []reviewedTask
 	for id, task := range s.entries {
-		info := daemonTaskInfo{ID: id, Name: task.taskName()}
+		info := daemonTaskInfo{ID: id}
 		switch task := task.(type) {
 		case *shellTask:
-			info.Kind = terminalTaskKind(task.session.Snapshot().Process.ProgramLine != "")
+			info.Kind = id.Kind().String()
 		case *daemonResourceTask:
 			info.Kind = task.record.Kind
 		}
@@ -205,7 +205,7 @@ func (s *daemonTasks) stopTasks(review *daemonSnapshot) error {
 		for i, task := range stops {
 			workers.Go(func() {
 				if err := task.stopTask(); err != nil {
-					failures[i] = fmt.Errorf("%s: %w", cleanText(task.taskName()), err)
+					failures[i] = fmt.Errorf("task stop failed: %w", err)
 				}
 			})
 		}

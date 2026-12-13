@@ -109,7 +109,7 @@ func (s *shellTask) serveShellRoute(launcher net.Conn, parent *tmux.Attachment, 
 		}
 	}()
 	offer := message{Type: "shell_route", Action: config.Command, Token: token, HandoffToken: confirmed.token,
-		Instance: target.id(), Name: target.taskName(), Hosted: target.hosted,
+		Instance: target.id(), Hosted: target.hosted,
 		NoEscape: config.NoEscape, NoLogin: config.NoLogin, NoProfile: config.NoProfile, Pinned: config.Pin, Argv: config.Argv}
 	if err := writeAttachmentMessage(parent, offer); err != nil {
 		return err
@@ -174,7 +174,7 @@ func handoffShell(o options) (bool, error) {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(2 * time.Minute))
 	req := &shellSwitchRequest{Directory: cwd, Environment: os.Environ(), Command: o.command, Instance: cmp.Or(o.instance, o.selectedID),
-		Name: o.session, StartupDirectory: o.startupDirectory, WSLDistribution: o.wslDistribution, Argv: o.argv,
+		StartupDirectory: o.startupDirectory, WSLDistribution: o.wslDistribution, Argv: o.argv,
 		Pin: o.pin, NoLogin: o.noLogin, NoProfile: o.noProfile, NoEscape: o.noEscape}
 	reply, err := exchangeRouteRequest(c, message{Type: "shell_route_request", Switch: req})
 	if err != nil {
@@ -228,8 +228,9 @@ func (s *shellTask) createRouteShell(req shellSwitchRequest) (*shellTask, error)
 	if err != nil {
 		return nil, err
 	}
+	create := shellCreateRequest{Directory: directory, Env: req.Environment, parent: s}
 	if s.hosted {
-		return s.registry.registerHostedShell(hostedShellRequest{Directory: directory, Name: req.Name, Env: req.Environment, parent: s})
+		return s.registry.registerHostedShell(create)
 	}
 	home := tmux.EnvValue(s.environment, "SSHO_HOME")
 	if home == "" {
@@ -239,6 +240,6 @@ func (s *shellTask) createRouteShell(req shellSwitchRequest) (*shellTask, error)
 			return nil, err
 		}
 	}
-	env := daemonChildEnvironment(req.Environment, home)
-	return s.registry.newShellWithWSL(req.Name, directory, env, s, false, req.WSLDistribution)
+	create.Env = daemonChildEnvironment(req.Environment, home)
+	return s.registry.newShell(create, false, req.WSLDistribution)
 }

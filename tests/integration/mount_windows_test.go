@@ -180,7 +180,7 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 	go func() {
 		defer close(done)
 		mount.err = sftp.Run(worker, sftp.Config{
-			Mountpoint: point, Remote: remote, Name: "windows-mount",
+			Mountpoint: point, Remote: remote,
 			ReadOnly: readOnly, StartupTimeout: 10 * time.Second, IOTimeout: 5 * time.Second,
 			Open: func(ctx context.Context) (io.ReadWriteCloser, error) {
 				if barrier != nil {

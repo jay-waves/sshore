@@ -33,13 +33,6 @@ func taskHiddenFromInventory(state string) bool {
 	return state == taskStarting || state == taskExited
 }
 
-func terminalTaskKind(program bool) string {
-	if program {
-		return "run"
-	}
-	return "shell"
-}
-
 func taskStateCode(state string) string {
 	switch state {
 	case taskActive:
@@ -55,19 +48,15 @@ func taskStateCode(state string) string {
 	}
 }
 
-func taskDisplayID(code, alias string, current bool) string {
+func taskDisplayID(code string, current bool) string {
 	code = cleanText(code)
 	if code == "" {
 		code = "-"
 	}
-	suffix := ""
-	if alias != "" && alias != code {
-		suffix = " (" + cleanText(alias) + ")"
-	}
 	if current {
 		code += "*"
 	}
-	return code + suffix
+	return code
 }
 
 func hostDisplayLabel(host string) string {
@@ -106,7 +95,6 @@ type resourceView struct {
 	Peer         bool   `json:"peer,omitempty"`
 	UID          TaskID `json:"uid"`
 	Kind         string `json:"kind"`
-	Name         string `json:"name,omitempty"`
 	Host         string `json:"host"`
 	Detail       string `json:"detail"`
 	Mountpoint   string `json:"mountpoint,omitempty"`
@@ -126,13 +114,11 @@ type shellView struct {
 
 	Instance    TaskID    `json:"instance,omitzero"`
 	Host        string    `json:"host,omitempty"`
-	Name        string    `json:"name,omitempty"`
 	State       string    `json:"state"`
 	Observed    bool      `json:"observed,omitempty"`
 	SeenAt      time.Time `json:"seen_at,omitzero"`
 	PID         int       `json:"pid"`
 	Shell       string    `json:"shell,omitempty"`
-	Program     bool      `json:"program,omitempty"`
 	Foreground  string    `json:"foreground,omitempty"`
 	ProgramLine string    `json:"program_line,omitempty"`
 	Directory   string    `json:"directory"`
@@ -170,7 +156,7 @@ func emptyInventory() inventory {
 	return inventory{Resources: []resourceView{}, Shells: []shellView{}, Errors: []string{}}
 }
 func viewRecord(r ResourceRecord) resourceView {
-	v := resourceView{UID: r.UID, Kind: r.Kind, Name: r.Name, Host: r.Host, PeerHostname: r.PeerHostname, Detail: r.Detail}
+	v := resourceView{UID: r.UID, Kind: r.Kind, Host: r.Host, PeerHostname: r.PeerHostname, Detail: r.Detail}
 	if r.Kind == "mount" {
 		v.ReadOnly = r.ReadOnly
 		if r.Direction != "->" {
@@ -240,7 +226,7 @@ func (s *daemonTasks) appendLiveTasks(inv *inventory, prefix string, activity bo
 		case *shellTask:
 			view := task.snapshot()
 			if view.State != taskExited && strings.HasPrefix(view.Instance.String(), prefix) {
-				if activity && !view.Program {
+				if activity && view.ProgramLine == "" {
 					view.Foreground = cleanText(task.session.ForegroundName())
 				}
 				inv.Shells = append(inv.Shells, view)

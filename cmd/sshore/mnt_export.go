@@ -20,7 +20,7 @@ import (
 
 type mntExportRequest struct {
 	Peer                                peerRecord
-	Name, Mountpoint                    string
+	Mountpoint                          string
 	ReadOnly, Stats, ExcludeMountTree   bool
 	IOTimeoutNanos, StartupTimeoutNanos int64
 }
@@ -40,10 +40,9 @@ func runMntExport(parent context.Context, o ftpOptions, service *resourceService
 		return err
 	}
 	defer root.Close()
-	name := o.Name
 	mount := &mntExportRequest{
-		Name: name, Mountpoint: o.Mountpoint, ReadOnly: o.ReadOnly, Stats: o.Stats, ExcludeMountTree: o.ExcludeMountTree,
-		Peer:           service.peerTask("mount " + name),
+		Mountpoint: o.Mountpoint, ReadOnly: o.ReadOnly, Stats: o.Stats, ExcludeMountTree: o.ExcludeMountTree,
+		Peer:           service.peerTask("mount"),
 		IOTimeoutNanos: o.IOTimeoutNanos, StartupTimeoutNanos: o.StartupTimeoutNanos,
 	}
 	connection := sshConnectionOptions(options{host: o.Host, ssh: o.SSH})
@@ -127,7 +126,7 @@ func runMntExport(parent context.Context, o ftpOptions, service *resourceService
 }
 
 func serveMntExport(request *mntExportRequest) error {
-	if request == nil || validOptionalAlias(request.Name) != nil || request.IOTimeoutNanos < 0 || request.StartupTimeoutNanos < 0 {
+	if request == nil || request.IOTimeoutNanos < 0 || request.StartupTimeoutNanos < 0 {
 		return fmt.Errorf("invalid mount export request")
 	}
 	if err := validateRemoteTask(request.Peer); err != nil {
@@ -192,7 +191,7 @@ func serveMntExport(request *mntExportRequest) error {
 		defer os.Remove(mountpoint)
 	}
 	config := sftp.Config{
-		Remote: "/", Mountpoint: mountpoint, Name: request.Name, ReadOnly: request.ReadOnly,
+		Remote: "/", Mountpoint: mountpoint, ReadOnly: request.ReadOnly,
 		StartupTimeout: time.Duration(request.StartupTimeoutNanos), IOTimeout: time.Duration(request.IOTimeoutNanos),
 		Open: func(context.Context) (io.ReadWriteCloser, error) { return data, nil },
 	}

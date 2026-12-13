@@ -17,15 +17,15 @@ import (
 // ResourceRecord holds the identity owned by the account daemon. It is
 // exported so Gob includes it when sending an embedded startup record.
 type ResourceRecord struct {
-	UID                                          TaskID `json:",omitzero"`
-	Kind, Detail, Name, Host, Remote, Mountpoint string
-	HostIP                                       string `json:"host_ip,omitempty"`
-	PeerHostname                                 string `json:",omitempty"`
-	RemoteHome                                   string `json:"remote_home,omitempty"`
-	WindowsPaths                                 bool   `json:"windows_paths,omitempty"`
-	ReadOnly                                     bool
-	ExposeMountPaths                             bool   `json:",omitempty"`
-	Direction                                    string `json:",omitempty"`
+	UID                                    TaskID `json:",omitzero"`
+	Kind, Detail, Host, Remote, Mountpoint string
+	HostIP                                 string `json:"host_ip,omitempty"`
+	PeerHostname                           string `json:",omitempty"`
+	RemoteHome                             string `json:"remote_home,omitempty"`
+	WindowsPaths                           bool   `json:"windows_paths,omitempty"`
+	ReadOnly                               bool
+	ExposeMountPaths                       bool   `json:",omitempty"`
+	Direction                              string `json:",omitempty"`
 }
 
 type resourceStartup struct {
@@ -47,14 +47,14 @@ func (c resourceConfig) record() ResourceRecord {
 	switch record.Kind {
 	case "mount":
 		m := c.Mount
-		record.Name, record.Host, record.ReadOnly, record.Direction = m.Name, m.Host, m.ReadOnly, "<-"
+		record.Host, record.ReadOnly, record.Direction = m.Host, m.ReadOnly, "<-"
 		record.ExposeMountPaths = m.ExposeMountPaths
 		if m.LocalSource != "" {
 			record.Direction = "->"
 		}
 	case "tunnel":
 		n := c.Tunnel
-		record.Name, record.Host, record.Direction = n.Name, n.Host, "<-"
+		record.Host, record.Direction = n.Host, "<-"
 		record.Remote = n.Target.String()
 		record.Detail = n.Target.String() + ":" + n.Protocol
 		if n.Reverse {
@@ -114,7 +114,7 @@ func stopConfirmedResources(ctx context.Context, views []resourceView) error {
 	}
 	changes := make([]resourceMutation, len(views))
 	for i, view := range views {
-		changes[i] = resourceMutation{Kind: view.Kind, Name: view.Name, ID: view.UID}
+		changes[i] = resourceMutation{Kind: view.Kind, ID: view.UID}
 	}
 	var reply resourceReply
 	record, err := existingDaemonRecord()
@@ -131,11 +131,11 @@ func stopConfirmedResources(ctx context.Context, views []resourceView) error {
 	for i, result := range reply.Results {
 		change := changes[i]
 		if result.Error != "" {
-			failures = append(failures, fmt.Errorf("%s/%s: %s", change.Kind, change.displayName(), result.Error))
+			failures = append(failures, fmt.Errorf("%s/%s: %s", change.Kind, change.ID, result.Error))
 		} else if result.Retained {
-			fmt.Fprintf(os.Stdout, "Disconnected %s/%s. Mountpoint retained.\n", change.Kind, change.displayName())
+			fmt.Fprintf(os.Stdout, "Disconnected %s/%s. Mountpoint retained.\n", change.Kind, change.ID)
 		} else {
-			printStoppedResource(change.Kind, change.displayName())
+			printStoppedResource(change.Kind, change.ID.String())
 		}
 	}
 	return errors.Join(failures...)
@@ -210,10 +210,6 @@ func launchResourceBackground(ctx context.Context, config resourceConfig, direct
 }
 
 func reportResourceStartup(record ResourceRecord) {
-	name := record.Name
-	if name == "" {
-		name = record.UID.String()
-	}
 	detail := record.Detail
 	if record.Kind == "mount" {
 		mode := "read-write"
@@ -232,9 +228,9 @@ func reportResourceStartup(record ResourceRecord) {
 			detail = record.Host + ":" + record.Detail
 		}
 	}
-	logutil.New(os.Stdout).Info(fmt.Sprintf("Started %s/%s: %s", record.Kind, name, cleanText(detail)))
+	logutil.New(os.Stdout).Info(fmt.Sprintf("Started %s/%s: %s", record.Kind, record.UID, cleanText(detail)))
 }
 
 func (s *resourceService) peerTask(detail string) peerRecord {
-	return peerRecord{AccountID: s.accountID, UID: s.record.UID, ProtocolVersion: protocolVersion, Kind: s.record.Kind, Name: s.record.Name, Detail: cleanText(detail)}
+	return peerRecord{AccountID: s.accountID, UID: s.record.UID, ProtocolVersion: protocolVersion, Kind: s.record.Kind, Detail: cleanText(detail)}
 }

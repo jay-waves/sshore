@@ -50,14 +50,14 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 
 func shellServiceRequest(o *options) remoteServiceRequest {
 	mode := "new"
-	name := o.session
+	ref := o.session
 	if o.command == "attach" {
 		mode = "attach"
 		if o.instance != 0 {
-			name = o.instance.String()
+			ref = o.instance.String()
 		}
 	}
-	return remoteServiceRequest{Operation: "shell", Mode: mode, Name: name, Instance: o.instance, Directory: o.startupDirectory}
+	return remoteServiceRequest{Operation: "shell", Mode: mode, Ref: ref, Instance: o.instance, Directory: o.startupDirectory}
 }
 
 // guestShell is one authenticated exec plus later loopback dials.
@@ -169,7 +169,7 @@ func remoteShellSetup(ready message) (*shellSetup, error) {
 	if !validDaemonDataAddress(setup.Daemon.DataAddress) || len(setup.Daemon.Token) != 64 {
 		return nil, fmt.Errorf("invalid daemon endpoint")
 	}
-	if setup.Target.Instance == 0 || validOptionalSession(setup.Target.Name) != nil {
+	if setup.Target.Instance == 0 {
 		return nil, fmt.Errorf("invalid remote shell target")
 	}
 	return setup, checkPeerProtocol(setup.Daemon.ProtocolVersion, "daemon")

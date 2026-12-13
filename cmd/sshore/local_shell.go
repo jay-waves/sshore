@@ -97,7 +97,7 @@ func runLocalShell(tasks *daemonTasks, req localDaemonRequest, ready func(sessio
 	if req.Parent != 0 {
 		parent, _ = tasks.lookupNumber(req.Parent).(*shellTask)
 	}
-	s, err := tasks.newShellWithWSL(req.Name, req.Directory, req.Env, parent, false, req.WSLDistribution)
+	s, err := tasks.newShell(shellCreateRequest{Directory: req.Directory, Env: req.Env, parent: parent}, false, req.WSLDistribution)
 	if err != nil {
 		return err
 	}
@@ -129,20 +129,20 @@ type shellStartup struct {
 	Error  string
 }
 
-type hostedShellRequest struct {
-	Directory, Name string
-	Env             []string
-	parent          *shellTask
+type shellCreateRequest struct {
+	Directory string
+	Env       []string
+	parent    *shellTask
 }
 
-func createHostedShell(ctx context.Context, executable, name, cwd string, env []string) (shellSetup, error) {
+func createHostedShell(ctx context.Context, executable, cwd string) (shellSetup, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	record, err := ensureLocalDaemonContext(ctx, executable)
 	if err != nil {
 		return shellSetup{}, err
 	}
-	req := hostedShellRequest{Directory: cwd, Name: name, Env: env}
+	req := shellCreateRequest{Directory: cwd, Env: os.Environ()}
 	var target sessionTarget
 	if err := callDaemon(ctx, record.daemonEndpoint, "Shell.Create", req, &target); err != nil {
 		return shellSetup{}, err
@@ -154,11 +154,7 @@ func startLocalSessionContext(ctx context.Context, o options) (shellSetup, error
 	if err := ctx.Err(); err != nil {
 		return shellSetup{}, err
 	}
-	name := o.session
 	var empty shellSetup
-	if isShortTaskID(name) {
-		name = ""
-	}
 	var err error
 	dir := o.sshDirectory
 	if dir == "" {
@@ -176,7 +172,7 @@ func startLocalSessionContext(ctx context.Context, o options) (shellSetup, error
 		env = os.Environ()
 	}
 
-	c, endpoint, err := openLocalDaemonContext(ctx, localDaemonRequest{Name: name, Directory: dir, Env: env, Parent: localParentIDFromEnvironment(), WSLDistribution: o.wslDistribution})
+	c, endpoint, err := openLocalDaemonContext(ctx, localDaemonRequest{Directory: dir, Env: env, Parent: localParentIDFromEnvironment(), WSLDistribution: o.wslDistribution})
 	if err != nil {
 		return empty, err
 	}
@@ -191,7 +187,7 @@ func startLocalSessionContext(ctx context.Context, o options) (shellSetup, error
 	if reply.Error != "" {
 		return empty, fmt.Errorf("start local shell: %s", reply.Error)
 	}
-	if reply.Target.Instance == 0 || validOptionalSession(reply.Target.Name) != nil {
+	if reply.Target.Instance == 0 {
 		return empty, fmt.Errorf("invalid local shell startup response")
 	}
 	if err = writeControlJSON(c, "ready"); err != nil {

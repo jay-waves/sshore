@@ -77,9 +77,6 @@ func runTaskStops(parsed cliArguments) (int, error) {
 	for i, result := range reply.Results {
 		target := targets[i]
 		label := target.task.Ref.ID.String()
-		if target.task.Name != "" {
-			label = fmt.Sprintf("%s (%s)", cleanText(target.task.Name), label)
-		}
 		if result.Error != "" {
 			failures = append(failures, fmt.Errorf("%s: %s", label, result.Error))
 			continue
@@ -90,8 +87,7 @@ func runTaskStops(parsed cliArguments) (int, error) {
 		case target.task.Ref.ID == 0:
 			fmt.Fprintf(os.Stdout, "Ended %s\n", label)
 		case target.task.Kind != "shell":
-			resource := resourceMutation{Kind: target.task.Kind, Name: target.task.Name, ID: target.task.Ref.ID}
-			printStoppedResource(target.task.Kind, resource.displayName())
+			printStoppedResource(target.task.Kind, target.task.Ref.ID.String())
 		case !route.local || target.task.Hosted:
 			fmt.Fprintf(os.Stdout, "Ended shell %s\n", label)
 		}
