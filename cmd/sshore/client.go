@@ -433,7 +433,10 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		// Keep the nested ConPTY close to the display size while dragging.
 		resizeInterval = 50 * time.Millisecond
 	}
-	ticker := time.NewTicker(resizeInterval)
+	const idleInterval = 250 * time.Millisecond
+	var resizingUntil time.Time
+	interval := idleInterval
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	keys := term.Keys{Bypass: o.noEscape}
 	var keyTimer *time.Timer
@@ -602,6 +605,15 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		enableHeartbeat()
 	}
 	for {
+		// Poll quickly only while dragging or waiting for predicted input to echo.
+		next := idleInterval
+		if display.echo.Pending() || time.Now().Before(resizingUntil) {
+			next = resizeInterval
+		}
+		if next != interval {
+			ticker.Reset(next)
+			interval = next
+		}
 		var inputOffset <-chan uint64
 		var detachDeadline <-chan time.Time
 		if departure := transition.departure; departure != nil {
@@ -656,6 +668,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		case now := <-ticker.C:
 			c, r, e := xterm.GetSize(int(os.Stdout.Fd()))
 			if e == nil && (c != cols || r != rows) {
+				resizingUntil = now.Add(time.Second)
 				cols, rows = c, r
 				if err := display.resize(cols); err != nil {
 					return 1, err

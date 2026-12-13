@@ -236,10 +236,15 @@ func (e *LinePrediction) Resize(columns int) []byte {
 	return e.Reset()
 }
 
+// Pending reports whether a prediction still needs timer updates.
+func (e *LinePrediction) Pending() bool {
+	return e != nil && len(e.pending) != 0
+}
+
 // Tick can reveal a proven prediction during a new lag spike, or withdraw it
 // when the oldest outstanding key has stopped receiving timely feedback.
 func (e *LinePrediction) Tick(now time.Time) []byte {
-	if e == nil || len(e.pending) == 0 {
+	if !e.Pending() {
 		return nil
 	}
 	if e.expired(now) {
