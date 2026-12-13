@@ -173,7 +173,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 	}) {
 		t.Helper()
 		request, err := json.Marshal(map[string]any{
-			"protocol_version": protocol, "operation": operation, "mode": mode, "name": name,
+			"protocol_version": protocol, "operation": operation, "mode": mode, "ref": name,
 		})
 		if err != nil {
 			t.Fatal(err)

@@ -723,10 +723,10 @@ exit 23`
 		if listed == "" {
 			t.Fatalf("client inventory omitted reverse tunnel task %s:\n%s", resource, listing)
 		}
-		if listed == resource {
-			t.Fatalf("user alias %s replaced the task ID", resource)
+		if listed != resource {
+			t.Fatalf("listed tunnel ID %s differs from started ID %s", listed, resource)
 		}
-		local(t, ctx, "kill", listed)
+		local(t, ctx, "kill", resource)
 		assertInventory(t, ctx, "tunnel/"+resource, false)
 		resource = ""
 		select {
@@ -937,7 +937,12 @@ exit 23`
 		if got := tunnelAddress(t, udp); got != peers[1].address {
 			t.Fatalf("UDP address %s differs from TCP %s", got, peers[1].address)
 		}
-		local(t, ctx, "kill", findResource(t, local(t, ctx, "pslist"), "tunnel/shared-udp").Identity)
+		_, started, _ := strings.Cut(udp, "Started tunnel/")
+		udpID, _, _ := strings.Cut(strings.TrimSpace(started), ":")
+		if udpID == "" {
+			t.Fatalf("missing UDP tunnel task ID: %s", udp)
+		}
+		local(t, ctx, "kill", udpID)
 		local(t, ctx, "kill", peers[0].taskID)
 		active[peers[0].host] = false
 		assertBanner(peers[1])
