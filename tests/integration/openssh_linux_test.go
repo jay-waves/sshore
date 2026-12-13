@@ -7,7 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/binary"
+	byteorder "encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1205,7 +1205,7 @@ exit 23`
 					t.Fatal(err)
 				}
 				uid, _ := strconv.ParseUint(id, 16, 32)
-				key := binary.BigEndian.AppendUint32([]byte(inventoryHost+"\x00"), uint32(uid))
+				key := byteorder.BigEndian.AppendUint32([]byte(inventoryHost+"\x00"), uint32(uid))
 				if !bytes.Contains(data, key) || strings.Contains(string(data), argument) {
 					t.Fatal("unexpected program details in participation state")
 				}

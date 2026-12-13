@@ -119,7 +119,7 @@ func TestTmuxSession(t *testing.T) {
 	if retained := parent.RetainedChildren(); len(retained) != 0 {
 		t.Fatalf("unpinned child listed for retention: %v", retained)
 	}
-	_, until, err := child.RequestDetach(time.Hour)
+	_, until, err := child.PinActive(nil, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
