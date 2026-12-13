@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -190,4 +191,41 @@ func consolePipe(daemonReads bool) (windows.Handle, *os.File, error) {
 		return 0, nil, fmt.Errorf("enable ConPTY pipe deadlines: %w", err)
 	}
 	return console, pollable, nil
+}
+
+// ConPTY has no foreground process group. Only suggest a process when
+// the shell has a single companion in its private job. It may be backgrounded.
+func (t *Terminal) ForegroundName() string {
+	var list struct {
+		Assigned, Count uint32
+		IDs             [2]uintptr
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.job == 0 {
+		return ""
+	}
+	err := windows.QueryInformationJobObject(t.job, windows.JobObjectBasicProcessIdList,
+		uintptr(unsafe.Pointer(&list)), uint32(unsafe.Sizeof(list)), nil)
+	if err != nil || list.Assigned != 2 || list.Count != 2 {
+		return ""
+	}
+	a, b := list.IDs[0], list.IDs[1]
+	if b == uintptr(t.pid) {
+		a, b = b, a
+	}
+	if a != uintptr(t.pid) {
+		return ""
+	}
+	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(b))
+	if err != nil {
+		return ""
+	}
+	defer windows.CloseHandle(process)
+	var path [1024]uint16
+	size := uint32(len(path))
+	if windows.QueryFullProcessImageName(process, 0, &path[0], &size) != nil {
+		return ""
+	}
+	return filepath.Base(windows.UTF16ToString(path[:size]))
 }

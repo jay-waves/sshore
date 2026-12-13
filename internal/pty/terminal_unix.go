@@ -8,6 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -140,6 +143,23 @@ func (t *Terminal) control(fn func(int) error) error {
 	}
 	return opErr
 }
+
+// ForegroundName samples only the group leader. Pipelines may outlive it.
+func (t *Terminal) ForegroundName() string {
+	if runtime.GOOS != "linux" {
+		return ""
+	}
+	group, err := t.ForegroundGroup()
+	if err != nil || group <= 0 || group == t.PID() {
+		return ""
+	}
+	comm, err := os.ReadFile("/proc/" + strconv.Itoa(group) + "/comm")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(comm))
+}
+
 func (t *Terminal) ForegroundGroup() (int, error) {
 	var group int
 	err := t.control(func(fd int) error { var e error; group, e = unix.IoctlGetInt(fd, unix.TIOCGPGRP); return e })

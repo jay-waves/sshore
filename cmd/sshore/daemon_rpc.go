@@ -70,7 +70,10 @@ func daemonControlServer(record daemonRecord, activity *daemonActivity, stop fun
 	server.MaxLoad = 64
 	server.Handler.SetMaxBodyLen(daemonBodyLimit)
 	registerDaemonRPC(server, record, "Task.Inventory", func(_ context.Context, prefix string) (inventory, error) {
-		return activity.liveInventory(prefix), nil
+		return activity.liveInventory(prefix, false), nil
+	})
+	registerDaemonRPC(server, record, "Task.Activity", func(_ context.Context, prefix string) (inventory, error) {
+		return activity.liveInventory(prefix, true), nil
 	})
 	registerDaemonRPC(server, record, "Resource.ForHost", func(_ context.Context, host string) ([]resourceView, error) {
 		return activity.tasks.resourcesForHost(host), nil

@@ -207,7 +207,7 @@ func consoleInventory(request message, current TaskID) message {
 		err = writeDestinations(&body, int(request.Cols), request.Color)
 	case "pslist":
 		var inv inventory
-		inv, err = collectInventory()
+		inv, err = collectInventory(true)
 		writeListWidth(&body, inv, current, request.Color, int(request.Cols))
 	default:
 		reply.Output = "Unknown inventory command."

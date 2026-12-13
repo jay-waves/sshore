@@ -269,6 +269,17 @@ func (t *Session) WorkingDirectory() string {
 	return t.config.Directory
 }
 
+// ForegroundName keeps OS queries outside the session lock.
+func (t *Session) ForegroundName() string {
+	t.guard.Lock()
+	terminal := t.terminal
+	t.guard.Unlock()
+	if terminal == nil {
+		return ""
+	}
+	return terminal.ForegroundName()
+}
+
 func (t *Session) Done() <-chan struct{} { return t.node.done }
 
 func (t *Session) pumpOutput(reportDirectory bool) {

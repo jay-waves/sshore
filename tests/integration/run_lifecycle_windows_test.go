@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -54,6 +55,18 @@ func runFixtureShell() {
 			}
 		case "ping":
 			fmt.Printf("pong %d\n", os.Getpid())
+		case "filter":
+			child := exec.Command("findstr.exe", "/x", "private-marker")
+			input, err := child.StdinPipe()
+			if err != nil || child.Start() != nil {
+				fmt.Println("filter failed")
+				return
+			}
+			fmt.Println("FILTER_READY")
+			in.Scan()
+			input.Close()
+			child.Wait()
+			fmt.Println("FILTER_DONE")
 		case "remember":
 			if err := os.Chdir(arg); err != nil {
 				fmt.Println(err)

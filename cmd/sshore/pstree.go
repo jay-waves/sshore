@@ -11,7 +11,7 @@ import (
 )
 
 func runPstree(_ cliArguments) (int, error) {
-	inv, err := collectInventory()
+	inv, err := collectInventory(false)
 	writePstree(os.Stdout, inv, shellIDFromEnvironment(), termui.ColorEnabled(os.Stdout))
 	if err != nil {
 		return 1, err

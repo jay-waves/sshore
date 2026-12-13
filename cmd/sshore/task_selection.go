@@ -109,7 +109,7 @@ func queryRegisteredTasks(q taskQuery) ([]selectedTask, error) {
 }
 
 func (q taskQuery) readLive(record daemonRecord) ([]selectedTask, error) {
-	inv, err := readLiveInventory(record, q.UID.String())
+	inv, err := readLiveInventory(record, q.UID.String(), false)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +221,7 @@ func publishedCandidates(id string, attach, hostedOnly bool) ([]selectedTask, er
 	if err != nil {
 		return nil, err
 	}
-	inv, err := readLiveInventory(record, id)
+	inv, err := readLiveInventory(record, id, false)
 	if err != nil {
 		return nil, err
 	}

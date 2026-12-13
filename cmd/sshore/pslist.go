@@ -18,7 +18,7 @@ import (
 )
 
 func runPSList(_ cliArguments) (int, error) {
-	inv, err := collectInventory()
+	inv, err := collectInventory(true)
 	writeList(os.Stdout, inv, shellIDFromEnvironment(), termui.ColorEnabled(os.Stdout))
 	if err != nil {
 		return 1, err
@@ -59,7 +59,12 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 		if host == localInventoryHost && !s.Hosted {
 			directory = displayHomePath(home, directory)
 		}
-		detail := joinTaskDetails(cmp.Or(s.ProgramLine, s.Shell), directory)
+		foreground := s.Foreground
+		if selected && (foreground == "ssho" || strings.EqualFold(foreground, "ssho.exe")) {
+			// Hide the listing command itself, but keep the app behind the command console.
+			foreground = ""
+		}
+		detail := joinTaskDetails(cmp.Or(s.ProgramLine, foreground, s.Shell), directory)
 		if s.Observed && !s.SeenAt.IsZero() {
 			detail = joinTaskDetails(detail, "seen "+observationAge(s.SeenAt, now))
 		}

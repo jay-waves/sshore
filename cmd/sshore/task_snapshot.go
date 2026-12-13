@@ -133,6 +133,7 @@ type shellView struct {
 	PID         int       `json:"pid"`
 	Shell       string    `json:"shell,omitempty"`
 	Program     bool      `json:"program,omitempty"`
+	Foreground  string    `json:"foreground,omitempty"`
 	ProgramLine string    `json:"program_line,omitempty"`
 	Directory   string    `json:"directory"`
 }
@@ -209,12 +210,12 @@ func mergeInventory(inv inventory, observed []observedShell) inventory {
 	return inv
 }
 
-func collectInventory() (inventory, error) {
+func collectInventory(activity bool) (inventory, error) {
 	inv := emptyInventory()
 	root, record, err := accountState(0)
 	if err == nil {
 		var liveErr, historyErr error
-		inv, liveErr = readLiveInventory(record, "")
+		inv, liveErr = readLiveInventory(record, "", activity)
 		inv, historyErr = loadInventory(root, inv)
 		err = errors.Join(liveErr, historyErr)
 	}
@@ -227,7 +228,7 @@ func collectInventory() (inventory, error) {
 	return inv, nil
 }
 
-func (s *daemonTasks) appendLiveTasks(inv *inventory, prefix string) {
+func (s *daemonTasks) appendLiveTasks(inv *inventory, prefix string, activity bool) {
 	s.mu.Lock()
 	entries := make([]daemonTask, 0, len(s.entries))
 	for _, task := range s.entries {
@@ -239,6 +240,9 @@ func (s *daemonTasks) appendLiveTasks(inv *inventory, prefix string) {
 		case *shellTask:
 			view := task.snapshot()
 			if view.State != taskExited && strings.HasPrefix(view.Instance.String(), prefix) {
+				if activity && !view.Program {
+					view.Foreground = cleanText(task.session.ForegroundName())
+				}
 				inv.Shells = append(inv.Shells, view)
 			}
 		case *daemonResourceTask:
@@ -253,17 +257,17 @@ func (s *daemonTasks) appendLiveTasks(inv *inventory, prefix string) {
 	}
 }
 
-func (a *daemonActivity) liveInventory(prefix string) inventory {
+func (a *daemonActivity) liveInventory(prefix string, activity bool) inventory {
 	inv := emptyInventory()
 	inv.LocalHost = &a.host
-	a.tasks.appendLiveTasks(&inv, prefix)
+	a.tasks.appendLiveTasks(&inv, prefix, activity)
 	return inv
 }
 
 // Live rows exist only in the owning daemon. Never start a daemon for a read.
-func readLiveInventory(record daemonRecord, prefix string) (inventory, error) {
+func readLiveInventory(record daemonRecord, prefix string, activity bool) (inventory, error) {
 	if a := accountActivity.Load(); a != nil && a.record.UID == record.UID {
-		return a.liveInventory(prefix), nil
+		return a.liveInventory(prefix, activity), nil
 	}
 	inv := emptyInventory()
 	if record.UID == "" {
@@ -274,7 +278,11 @@ func readLiveInventory(record daemonRecord, prefix string) (inventory, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	err := callDaemon(ctx, record.daemonEndpoint, "Task.Inventory", prefix, &inv)
+	method := "Task.Inventory"
+	if activity {
+		method = "Task.Activity"
+	}
+	err := callDaemon(ctx, record.daemonEndpoint, method, prefix, &inv)
 	return inv, err
 }
 
@@ -284,7 +292,7 @@ func readHostedShells() ([]shellView, error) {
 	if err != nil {
 		return nil, err
 	}
-	inv, err := readLiveInventory(record, "")
+	inv, err := readLiveInventory(record, "", true)
 	return slices.DeleteFunc(inv.Shells, func(shell shellView) bool { return !shell.Hosted }), err
 }
 

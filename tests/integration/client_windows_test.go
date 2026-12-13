@@ -231,6 +231,29 @@ func TestWindowsConPTY(t *testing.T) {
 			}
 		}
 	})
+	t.Run("pslist samples the shell job without showing arguments", func(t *testing.T) {
+		ctx, command := windowsClient(t)
+		out, err := runWindowsTerminal(t, ctx, command("shell"), func(send func(string), wait terminalWait) {
+			wait("Connected ")
+			send("filter\r")
+			wait("FILTER_READY")
+			list := strings.ToLower(string(windowsRun(t, command("pslist"))))
+			if !strings.Contains(list, "findstr.exe") || strings.Contains(list, "private-marker") {
+				t.Fatalf("unexpected activity: %s", list)
+			}
+			send("done\r")
+			wait("FILTER_DONE")
+			if list := strings.ToLower(string(windowsRun(t, command("pslist")))); strings.Contains(list, "findstr.exe") {
+				t.Fatalf("stale activity: %s", list)
+			}
+			send("exit\r")
+			wait("ssho>")
+			send("exit\r")
+		})
+		if err != nil {
+			t.Fatalf("foreground program: %v\n%s", err, out)
+		}
+	})
 	t.Run("colon opens the command console from an unnamed shell", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		out, err := runWindowsTerminal(t, ctx, command("shell"), func(send func(string), wait terminalWait) {
