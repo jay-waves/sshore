@@ -1,6 +1,8 @@
 package sftp
 
 import (
+	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -51,4 +53,32 @@ func TestListingSharesOnlyKnownNonLinkAttributes(t *testing.T) {
 			t.Fatalf("%s: LSTAT reused the target attributes", name)
 		}
 	}
+}
+
+func TestMissingPathCache(t *testing.T) {
+	var cache ftpMetadataCache
+	const name = "/work/.git"
+	calls := 0
+	var result error = &os.PathError{Op: "stat", Path: name, Err: sshfx.StatusNoSuchFile}
+	fetch := func(_ context.Context, key ftpCacheKey) (ftpCacheValue, error) {
+		calls++
+		return statCacheValue(key.name, nil), result
+	}
+	check := func(kind ftpCacheKind, want error, count int) {
+		t.Helper()
+		_, err := cache.loadMode(t.Context(), ftpCacheKey{kind: kind, name: name}, false, fetch)
+		if !errors.Is(err, want) || calls != count {
+			t.Fatalf("got %v after %d requests, want %v after %d", err, calls, want, count)
+		}
+	}
+	check(ftpStatKey, os.ErrNotExist, 1)
+	check(ftpStatKey, os.ErrNotExist, 1)
+	check(ftpLstatKey, os.ErrNotExist, 2)
+	check(ftpLstatKey, os.ErrNotExist, 2)
+	cache.beginMutation(name)()
+	result = os.ErrPermission
+	check(ftpStatKey, os.ErrPermission, 3)
+	result = nil
+	check(ftpStatKey, nil, 4)
+	check(ftpLstatKey, nil, 5)
 }

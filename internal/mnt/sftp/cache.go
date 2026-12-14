@@ -3,6 +3,7 @@ package sftp
 import (
 	"container/list"
 	"context"
+	"errors"
 	"os"
 	"path"
 	"strings"
@@ -66,6 +67,7 @@ type ftpCacheValue struct {
 	info        os.FileInfo
 	capacity    *openssh.StatVFSExtendedReplyPacket
 	capacityErr error
+	missingErr  error
 	entries     []os.FileInfo
 	expires     time.Time
 	bytes       int
@@ -232,7 +234,7 @@ func (c *ftpMetadataCache) loadMode(ctx context.Context, key ftpCacheKey, specul
 			}
 			c.counters.Hits++
 			c.mu.Unlock()
-			return v, nil
+			return v, v.missingErr
 		}
 		c.removeLocked(e)
 	}
@@ -263,7 +265,11 @@ func (c *ftpMetadataCache) loadMode(ctx context.Context, key ftpCacheKey, specul
 	v.prefetched = flight.speculative
 	if c.flights[key] == flight {
 		delete(c.flights, key)
-		if err == nil {
+		// Keep STAT and LSTAT misses separate: a dangling link still exists.
+		if (key.kind == ftpStatKey || key.kind == ftpLstatKey) && errors.Is(err, os.ErrNotExist) {
+			v.missingErr = err
+		}
+		if err == nil || v.missingErr != nil {
 			c.storeLocked(v)
 			if speculative && !v.prefetched {
 				c.counters.PrefetchHits++

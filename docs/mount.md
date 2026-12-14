@@ -89,6 +89,8 @@ so it does not force `FOPEN_DIRECT_IO` on every handle. See the
   file metadata and two seconds for capacity results. The cache has entry and
   byte budgets. Wire limits on directory replies apply independently of cache
   admission. An oversized reply fails rather than returning a partial listing.
+- Repeated STAT and LSTAT queries cache missing paths separately for up to one second.
+  Mount writes and directory change notifications invalidate affected misses.
 - FUSE lookup and WinFsp path queries reuse the same short-lived attributes from a directory
   listing for regular files and directories. Symlinks and incomplete entries use the appropriate
   remote query for the link or its target. Open-file attributes keep their handle identity.
