@@ -59,7 +59,8 @@ func mountFTP(f *backendFS, p string) (nativeMount, error) {
 		AttrTimeout: &timeout, EntryTimeout: &timeout,
 		MountOptions: fuse.MountOptions{
 			FsName: "ssho", Name: "ssho", DisableXAttrs: true,
-			MaxReadAhead: mnt.MountReadAhead,
+			MaxReadAhead: mnt.MountReadAhead, MaxWrite: mnt.MountReadAhead,
+			MaxBackground: mnt.MountDataRequests,
 		},
 	}
 	if f.readOnly {
@@ -145,7 +146,7 @@ func (n *fuseNode) getattrAt(p string, f *ftpFuseFile, out *fuse.AttrOut) syscal
 	var i os.FileInfo
 	var e error
 	if f != nil {
-		i, e = f.file.Stat()
+		i, e = f.file.cachedStat()
 	} else {
 		i, e = n.backend.lstat(p)
 	}

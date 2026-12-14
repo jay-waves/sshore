@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/mnt"
 	"github.com/winfsp/go-winfsp/gofs"
 	"golang.org/x/sys/windows"
 )
@@ -162,9 +163,7 @@ func (p *ftpWindowsMetadataPool) expire() {
 		p.timer.Reset(time.Until(next))
 	}
 	p.mu.Unlock()
-	for _, file := range files {
-		p.closeFile(file)
-	}
+	p.closeBatch(files)
 }
 
 func (p *ftpWindowsMetadataPool) takeFileLocked(e *ftpWindowsMetadataEntry) *fileHandle {
@@ -208,11 +207,23 @@ func (p *ftpWindowsMetadataPool) close() {
 	}
 	clear(p.entries)
 	p.mu.Unlock()
-	for _, file := range files {
-		p.closeFile(file)
-	}
+	p.closeBatch(files)
 	p.io.Wait()
 }
+
+// Retired leases already own an io reference. Pipeline their CLOSEs without
+// occupying the entire metadata window or delaying unmount by one RTT per file.
+func (p *ftpWindowsMetadataPool) closeBatch(files []*fileHandle) {
+	const workers = mnt.MountMetadataRequests / 2
+	for i := range min(workers, len(files)) {
+		go func() {
+			for j := i; j < len(files); j += workers {
+				p.closeFile(files[j])
+			}
+		}()
+	}
+}
+
 func (p *ftpWindowsMetadataPool) closeFile(file *fileHandle) { defer p.io.Done(); _ = file.Close() }
 
 type ftpWindowsMetadataLease struct {

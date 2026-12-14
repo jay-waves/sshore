@@ -12,10 +12,10 @@ import (
 )
 
 func TestMountRequestSchedulerReservesMetadataCapacity(t *testing.T) {
-	s := &mountRequestScheduler{ctx: t.Context(), timeout: 20 * time.Millisecond}
+	s := &mountRequestScheduler{ctx: t.Context(), timeout: 20 * time.Millisecond, dataWindow: mnt.MountDataRequests}
 	largeRead := &sshfx.ReadPacket{Length: mnt.SFTPDataLength}
 	var releases []func()
-	for range mountRequestWindows[mountData] {
+	for range mnt.MountDataRequests {
 		sent, release, err := s.admit(nil, nil, largeRead)
 		if err != nil {
 			t.Fatal(err)
@@ -69,5 +69,30 @@ func TestMountRequestSchedulerAlternatesEligibleQueues(t *testing.T) {
 			default:
 			}
 		}
+	}
+}
+
+func TestBulkWindowGrowsBetweenInteractiveRequests(t *testing.T) {
+	s := &mountRequestScheduler{ctx: t.Context()}
+	complete := func(packet sshfx.PacketMarshaller) {
+		t.Helper()
+		sent, release, err := s.admit(nil, nil, packet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent()
+		release()
+	}
+	// One reader queues one block at a time. There need not be a waiting
+	// goroutine at the instant a reply frees its slot.
+	for range 2 * mnt.MountDataRequests {
+		complete(&sshfx.ReadPacket{Length: mnt.SFTPDataLength})
+	}
+	if s.dataWindow != mnt.MountDataRequests {
+		t.Fatalf("sustained read window = %d", s.dataWindow)
+	}
+	complete(&sshfx.StatPacket{})
+	if s.dataWindow != initialDataWindow {
+		t.Fatalf("interactive read window = %d", s.dataWindow)
 	}
 }

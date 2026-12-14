@@ -75,14 +75,14 @@ func (c *clientConn) directoryChanged(p *sshfx.RawPacket) error {
 // Closing the carrier interrupts an event write before we join the watcher.
 func (srv *Server) responseWriter(conn io.ReadWriteCloser) (func([]byte, []byte) error, func()) {
 	write := func(header, payload []byte) error { return sshfx.WritePacketParts(conn, header, payload) }
-	if !srv.watchEnabled {
-		return write, func() { conn.Close() }
-	}
 	var mu sync.Mutex
 	send := func(header, payload []byte) error {
 		mu.Lock()
 		defer mu.Unlock()
 		return write(header, payload)
+	}
+	if !srv.watchEnabled {
+		return send, func() { conn.Close() }
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

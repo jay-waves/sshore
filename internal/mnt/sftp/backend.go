@@ -361,9 +361,9 @@ func (f *backendFS) openWithMetadata(name string, flags int, mode os.FileMode, c
 		defer f.cache.beginMutation(p)()
 	}
 	var info os.FileInfo
-	// WinFsp queries path attributes before opening. Reuse that short-lived
-	// result for classification, but always obtain a new remote file handle.
-	if cached && !mutates {
+	// Reuse path metadata for read-only opens and WinFsp's preceding
+	// attribute query. A data open always obtains its own remote handle.
+	if !writing || (cached && !mutates) {
 		info, e = f.statPath(p)
 	} else {
 		info, e = f.client.Stat(p)
@@ -379,11 +379,37 @@ func (f *backendFS) openWithMetadata(name string, flags int, mode os.FileMode, c
 			return nil, err
 		}
 	}
+	if !writing {
+		return f.openReadOnly(p)
+	}
 	file, e := f.openRegular(p, flags, mode, e == nil)
 	if e != nil {
 		return nil, e
 	}
 	return &fileHandle{handle: file, fs: f, path: p}, nil
+}
+
+// Open and seed attributes from the same handle. A rename or notification
+// during the round trip must not repopulate invalidated metadata.
+func (f *backendFS) openReadOnly(p string) (*fileHandle, error) {
+	started, epoch := time.Now(), f.cache.handleEpoch.Load()
+	file, info, err := f.client.OpenWithStat(p)
+	if err != nil {
+		return nil, err
+	}
+	if err := mountedRegularFile(info); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	h := &fileHandle{handle: file, fs: f, path: p}
+	v := statCacheValue(p, info)
+	v.key, v.expires = h.statCacheKey(), started.Add(ftpMetadataTTL)
+	f.cache.mu.Lock()
+	if epoch == f.cache.handleEpoch.Load() {
+		f.cache.storeLocked(v)
+	}
+	f.cache.mu.Unlock()
+	return h, nil
 }
 
 func mountedRegularFile(info os.FileInfo) error {

@@ -16,6 +16,11 @@ See the [host path resolver](../sftp/localfs/path.go) and
 Mount startup obtains the canonical root and its attributes together. Other servers receive
 `REALPATH` followed by `STAT`. See [RealPathWithStat](../sftp/realpath_stat.go).
 
+Read-only file opens use [OpenWithStat](../sftp/open_stat.go) to get a fresh handle and
+its attributes in one reply. A server without the extension receives OPEN then FSTAT.
+The mount caches the result by handle so replacing a pathname cannot change its identity.
+See the [parallel read example](../tests/integration/mount_pipeline_test.go).
+
 ## Directory watches
 
 When both peers offer `directory-watch@jay-waves.github.io` version 1, a mount can subscribe

@@ -46,7 +46,8 @@ func serveMount(conn io.ReadWriteCloser, account, home string, observe func(json
 	}
 	server := sftp.Server{
 		Handler: handler(request.ReadOnly), Debug: io.Discard,
-		MaxDataLength: mnt.SFTPDataLength, EnableEndMarkers: true, EnableRealPathStat: true,
+		MaxDataLength: mnt.SFTPDataLength, EnableEndMarkers: true, EnableRealPathStat: true, EnableOpenStat: true,
+		ParallelReads: true,
 	}
 	if nativePaths {
 		if watcher, err := fsnotify.NewWatcher(); err == nil {

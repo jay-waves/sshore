@@ -10,11 +10,11 @@ import (
 const (
 	SFTPDataLength = 64 << 10
 
-	MountReadAhead     = 128 << 10 // Maximum kernel read-ahead on FUSE.
-	MountSmallReadSize = 4 << 10   // Small reads share the metadata window.
+	MountReadAhead     = 1 << 20 // Maximum kernel read-ahead on FUSE.
+	MountSmallReadSize = 4 << 10 // Small reads share the metadata window.
 	// Keep room for metadata within the SFTP client's 64 pending requests.
-	MountMetadataRequests = 8
-	MountDataRequests     = 16
+	MountMetadataRequests = 16
+	MountDataRequests     = 48
 )
 
 // NewSFTPWire applies the SFTP resource limits used by mounts.

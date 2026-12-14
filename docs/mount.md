@@ -74,7 +74,8 @@ See [mount startup and path selection](../cmd/sshore/mnt.go),
 
 ## File data caching
 
-Linux FUSE opens use the kernel page cache and read-ahead by default. Reopening a file
+Linux FUSE requests up to 1 MiB per I/O and for read-ahead, subject to kernel limits.
+Opens use the kernel page cache and read-ahead by default. Reopening a file
 invalidates cached data. An application reading a file that changes remotely can request
 `O_DIRECT` on that open to bypass the page cache. The mount returns zero FUSE open flags,
 so it does not force `FOPEN_DIRECT_IO` on every handle. See the
@@ -122,7 +123,10 @@ between them. Requests in each queue are sent in arrival order. A bulk transfer
 may occupy its entire window while directory and attribute queries still have
 room to send. Sustained browsing also leaves send opportunities for bulk I/O.
 
-The scheduler bounds how many bulk requests can get ahead on the data stream.
+Bulk I/O starts with eight slots. Each window of completed requests doubles the limit
+up to 48 while no foreground requests are active. Metadata or a small read resets the
+limit to eight without cancelling work. The mount reserves 16 slots for this foreground traffic.
+The server can read four blocks concurrently. Writes and closes wait for earlier reads.
 Already-sent packets can still delay a response. A large directory listing,
 network stalls, and slow remote storage can also affect response times. The small-read
 cutoff applies to the SFTP read request size. A filesystem may request more bytes
@@ -131,7 +135,7 @@ than the application reads.
 By default, a request waiting for a send slot can time out after 60 seconds. A
 request that times out in this queue is removed before dispatch. Once dispatch
 reaches the SFTP transport, the request has its own timeout. A transport timeout
-closes the mount connection, and writes are never replayed. See
+closes the mount connection, and writes are never replayed.
 
 ## Benchmarks
 

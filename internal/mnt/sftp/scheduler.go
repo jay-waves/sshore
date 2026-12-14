@@ -19,10 +19,7 @@ const (
 	mountData
 )
 
-var mountRequestWindows = [...]int{
-	mountMetadata: mnt.MountMetadataRequests,
-	mountData:     mnt.MountDataRequests,
-}
+const initialDataWindow = 8
 
 var errMountRequestQueueTimeout = errors.New("SFTP request timed out waiting for a send slot")
 
@@ -43,11 +40,12 @@ type mountRequestScheduler struct {
 	ctx     context.Context
 	timeout time.Duration
 
-	mu      sync.Mutex
-	queues  [2]list.List
-	active  [2]int
-	next    int
-	sending bool
+	mu                    sync.Mutex
+	queues                [2]list.List
+	active                [2]int
+	next                  int
+	sending               bool
+	dataWindow, completed int
 }
 
 func (s *mountRequestScheduler) admit(disconnected, cancelled <-chan struct{}, packet sshfx.PacketMarshaller) (sent, release func(), err error) {
@@ -62,6 +60,11 @@ func (s *mountRequestScheduler) admit(disconnected, cancelled <-chan struct{}, p
 	}
 	ready := make(chan struct{})
 	s.mu.Lock()
+	if class == mountMetadata {
+		// Already dispatched replies cannot be overtaken on the SSH stream.
+		// Drain excess work without cancelling or replaying it.
+		s.dataWindow, s.completed = initialDataWindow, 0
+	}
 	entry := s.queues[class].PushBack(ready)
 	s.grant()
 	s.mu.Unlock()
@@ -90,6 +93,15 @@ func (s *mountRequestScheduler) admit(disconnected, cancelled <-chan struct{}, p
 			}, func() {
 				s.mu.Lock()
 				defer s.mu.Unlock()
+				if class == mountData && s.active[mountMetadata] == 0 && s.dataWindow < mnt.MountDataRequests {
+					// Count replies, not queued callers. A single large ReadAt
+					// can dispatch its next block only after a slot opens.
+					s.completed++
+					if s.completed >= s.dataWindow {
+						s.dataWindow = min(2*s.dataWindow, mnt.MountDataRequests)
+						s.completed = 0
+					}
+				}
 				s.active[class]--
 				s.grant()
 			}, nil
@@ -117,7 +129,17 @@ func (s *mountRequestScheduler) grant() {
 	}
 	for _, class := range [2]int{s.next, 1 - s.next} {
 		queue := &s.queues[class]
-		if queue.Len() == 0 || s.active[class] == mountRequestWindows[class] {
+		if queue.Len() == 0 {
+			continue
+		}
+		limit := mnt.MountMetadataRequests
+		if class == mountData {
+			if s.dataWindow == 0 {
+				s.dataWindow = initialDataWindow
+			}
+			limit = s.dataWindow
+		}
+		if s.active[class] >= limit {
 			continue
 		}
 		s.active[class]++

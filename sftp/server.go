@@ -231,6 +231,10 @@ type Server struct {
 	// EnableOpenStat allows clients to open a file for reading and stat its handle in one request.
 	EnableOpenStat bool
 
+	// ParallelReads allows concurrent ReadAt calls on the same file.
+	// Other requests, including writes and closes, remain ordered.
+	ParallelReads bool
+
 	// EnableRealPathStat allows the client to resolve and stat a path in one request.
 	EnableRealPathStat bool
 
@@ -453,7 +457,7 @@ func (srv *Server) safeMarshalPacket(reqID uint32, resp sshfx.Packet, outHint []
 // conn will be closed when this method returns.
 // Serve will return a non-nil error unless GracefulStop is called,
 // or an EOF is encountered at the end of a complete packet.
-func (srv *Server) Serve(conn io.ReadWriteCloser) error {
+func (srv *Server) Serve(conn io.ReadWriteCloser) (serveErr error) {
 	if srv.Handler == nil {
 		conn.Close()
 		return fmt.Errorf("sftp: server has no handler")
@@ -526,6 +530,41 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
 
 	srv.dataPktPool = sync.NewPool[sshfx.DataPacket](64)
 
+	// Each worker owns its payload until the whole reply has been written.
+	// READ decodes its handle into a string and retains no input scratch.
+	var reads sync.WaitGroup
+	var failed sync.Once
+	var readErr error
+	var buffers chan []byte
+	if srv.ParallelReads {
+		buffers = make(chan []byte, 4)
+		for range cap(buffers) {
+			buffers <- nil
+		}
+		defer func() {
+			reads.Wait()
+			if readErr != nil {
+				serveErr = readErr
+			}
+		}()
+	}
+	reply := func(id uint32, resp sshfx.Packet, err error, out []byte) error {
+		if resp == nil {
+			resp = errorToStatus(err)
+		}
+		if data, ok := resp.(*sshfx.DataPacket); ok {
+			defer srv.dataPktPool.Put(data)
+		}
+		hdr, payload, err := srv.safeMarshalPacket(id, resp, out)
+		if err != nil {
+			return err
+		}
+		if err := writeResponse(hdr, payload); err != nil {
+			return fmt.Errorf("sftp: write response: %w", err)
+		}
+		return nil
+	}
+
 	for {
 		select {
 		case <-srv.shutdown:
@@ -556,26 +595,32 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
 				return fmt.Errorf("sftp: read request packet: %w", err)
 			}
 
+		} else if read, ok := reqPkt.Request.(*sshfx.ReadPacket); ok && buffers != nil {
+			id, buf := reqPkt.RequestID, <-buffers
+			reads.Go(func() {
+				if buf == nil {
+					buf = make([]byte, maxDataLen)
+				}
+				resp, err := srv.handle(read, buf, maxDataLen)
+				if err := reply(id, resp, err, nil); err != nil {
+					failed.Do(func() {
+						readErr = err
+						conn.Close()
+					})
+				}
+				buffers <- buf
+			})
+			continue
 		} else {
+			// A later mutation or CLOSE must never overtake an earlier read.
+			reads.Wait()
+			if readErr != nil {
+				return readErr
+			}
 			resp, err = srv.handle(reqPkt.Request, dataHint, maxDataLen)
 		}
-
-		if resp == nil {
-			resp = errorToStatus(err)
-		}
-
-		hdr, payload, err := srv.safeMarshalPacket(reqPkt.RequestID, resp, outHint)
-		if err != nil {
+		if err := reply(reqPkt.RequestID, resp, err, outHint); err != nil {
 			return err
-		}
-
-		if err := writeResponse(hdr, payload); err != nil {
-			return fmt.Errorf("sftp: write response: %w", err)
-		}
-
-		switch resp := resp.(type) {
-		case *sshfx.DataPacket:
-			srv.dataPktPool.Put(resp)
 		}
 	}
 }
