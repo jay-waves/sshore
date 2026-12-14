@@ -28,7 +28,7 @@ func streamPair(t *testing.T) (*ssh.StreamMux, *ssh.StreamMux) {
 	a, b := net.Pipe()
 	open := func(conn net.Conn, initiator bool) *ssh.StreamMux {
 		t.Cleanup(func() { conn.Close() })
-		mux, err := ssh.NewStreamMux(conn, initiator)
+		mux, err := ssh.NewTunnelMux(conn, initiator)
 		if err != nil {
 			t.Fatal(err)
 		}

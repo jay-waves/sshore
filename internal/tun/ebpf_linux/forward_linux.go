@@ -182,82 +182,102 @@ func (b *Backend) accept(ctx context.Context, ln net.Listener) {
 	}
 }
 
+// Read only datagrams already available. Increase the batch on bursts without
+// making an isolated packet wait for more traffic or allocating 4 MiB at startup.
+func receiveUDP4(conn *net.UDPConn, deliver func(netip.AddrPort, netip.Addr, []byte)) error {
+	// SO_RCVBUF is capped by the host. This is a ceiling, not a reservation.
+	_ = conn.SetReadBuffer(4 << 20)
+	socket := ipv4.NewPacketConn(conn)
+	if err := socket.SetControlMessage(ipv4.FlagDst, true); err != nil {
+		return err
+	}
+	buffers := make([]ipv4.Message, 0, 64)
+	size := 4
+	for {
+		for len(buffers) < size {
+			buffers = append(buffers, ipv4.Message{
+				Buffers: [][]byte{make([]byte, 65535)},
+				OOB:     ipv4.NewControlMessage(ipv4.FlagDst),
+			})
+		}
+		n, err := socket.ReadBatch(buffers[:size], 0)
+		if err != nil {
+			return err
+		}
+		for _, msg := range buffers[:n] {
+			if msg.Flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 {
+				continue
+			}
+			// The wildcard socket also receives external traffic. Check the
+			// destination of every message independently before map lookup.
+			var cm ipv4.ControlMessage
+			if cm.Parse(msg.OOB[:msg.NN]) != nil {
+				continue
+			}
+			relay, ok := netip.AddrFromSlice(cm.Dst)
+			if !ok || !relay.IsLoopback() {
+				continue
+			}
+			peer := msg.Addr.(*net.UDPAddr).AddrPort()
+			deliver(peer, relay.Unmap(), msg.Buffers[0][:msg.N])
+		}
+		if n == size {
+			size = min(size*2, cap(buffers))
+		} else if n <= size/4 {
+			size = max(size/2, 4)
+		}
+	}
+}
+
 func (b *Backend) readPackets4(ctx context.Context, conn *net.UDPConn) {
 	defer b.wg.Done()
-	raw, err := conn.SyscallConn()
-	if err != nil {
-		b.closeResources()
-		return
-	}
-	var optionErr error
-	if err = raw.Control(func(fd uintptr) { optionErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_PKTINFO, 1) }); err != nil || optionErr != nil {
-		b.closeResources()
-		return
-	}
-	buf, oob := make([]byte, 65535), make([]byte, 128)
-	for {
-		n, oobn, _, peer, err := conn.ReadMsgUDPAddrPort(buf, oob)
-		if err != nil {
-			b.closeResources()
-			return
-		}
-		var relayKey uint32
-		var relayIP netip.Addr
-		messages, _ := unix.ParseSocketControlMessage(oob[:oobn])
-		for _, message := range messages {
-			if message.Header.Level == unix.IPPROTO_IP && message.Header.Type == unix.IP_PKTINFO && len(message.Data) >= 12 {
-				relayKey = binary.LittleEndian.Uint32(message.Data[8:12])
-				relayIP, _ = netip.AddrFromSlice(message.Data[8:12])
-			}
-		}
-		// See the wildcard bind in listenSocketsCurrentNamespace: this socket
-		// can be reached from off the machine, and a redirected datagram is
-		// always delivered to the 127.x relay address BPF chose for its flow.
-		if relayKey == 0 || !relayIP.IsLoopback() {
-			continue
-		}
+	_ = receiveUDP4(conn, func(peer netip.AddrPort, relay netip.Addr, payload []byte) {
+		raw := relay.As4()
+		key := binary.LittleEndian.Uint32(raw[:])
 		var cookie uint64
-		value := make([]byte, 32)
+		var value [32]byte
 		b.mu.Lock()
 		if b.collection == nil {
 			b.mu.Unlock()
 			return
 		}
-		err = b.collection.Maps["udp_relay_map"].Lookup(relayKey, &cookie)
+		err := b.collection.Maps["udp_relay_map"].Lookup(key, &cookie)
 		if err == nil {
 			err = b.collection.Maps["original_map"].Lookup(cookie, &value)
 		}
 		b.mu.Unlock()
-		if err != nil {
-			continue
+		if err == nil {
+			b.deliverUDP(ctx, conn, makeUDPSessionKey("udp4", peer, cookie), relay, value[:], payload)
 		}
-		dst, _, _, err := decodeOriginalRecord(value)
-		if err != nil {
-			continue
+	})
+	b.closeResources()
+}
+
+func (b *Backend) deliverUDP(ctx context.Context, conn *net.UDPConn, key udpSessionKey, relay netip.Addr, value, payload []byte) {
+	dst, _, _, err := decodeOriginalRecord(value)
+	if err != nil {
+		return
+	}
+	b.mu.Lock()
+	port := b.sessions[key]
+	fresh := port == nil
+	if fresh {
+		lowLatency := b.LowLatency != nil && b.LowLatency(dst.Addr())
+		port = &packetPort{ctx: ctx, backend: b, conn: conn, peer: key.peer, cookie: key.cookie,
+			relay: relay, sessionKey: key, in: packetqueue.New[Packet](128, lowLatency), done: make(chan struct{})}
+		b.sessions[key] = port
+	}
+	b.mu.Unlock()
+	if fresh {
+		flow := Flow{Proto: DestinationUDP, OrigDst: dst, Packets: port}
+		select {
+		case b.flows <- flow:
+		case <-ctx.Done():
+			return
 		}
-		sessionKey := makeUDPSessionKey("udp4", peer, cookie)
-		b.mu.Lock()
-		port := b.sessions[sessionKey]
-		fresh := port == nil
-		if fresh {
-			lowLatency := b.LowLatency != nil && b.LowLatency(dst.Addr())
-			port = &packetPort{
-				ctx: ctx, backend: b, conn: conn, peer: peer, cookie: cookie, relay: relayIP,
-				sessionKey: sessionKey, in: packetqueue.New[Packet](64, lowLatency), done: make(chan struct{}),
-			}
-			b.sessions[sessionKey] = port
-		}
-		b.mu.Unlock()
-		if fresh {
-			flow := Flow{Proto: DestinationUDP, OrigDst: dst, Packets: port}
-			select {
-			case b.flows <- flow:
-			case <-ctx.Done():
-				return
-			}
-		}
-		packet := Packet{Dst: dst, Payload: append([]byte(nil), buf[:n]...)}
-		port.in.Offer(packet)
+	}
+	if len(port.in.C) < cap(port.in.C) {
+		port.in.Offer(Packet{Dst: dst, Payload: append([]byte(nil), payload...)})
 	}
 }
 

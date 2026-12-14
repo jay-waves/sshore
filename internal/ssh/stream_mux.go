@@ -20,11 +20,20 @@ type Stream interface {
 type StreamMux struct{ session *smux.Session }
 
 func NewStreamMux(transport io.ReadWriteCloser, initiator bool) (*StreamMux, error) {
+	return newStreamMux(transport, initiator, 512<<10, 4<<20)
+}
+
+// NewTunnelMux gives busy TCP and UDP flows more room to cover a network
+// round trip. smux charges received bytes on demand, not per open stream.
+func NewTunnelMux(transport io.ReadWriteCloser, initiator bool) (*StreamMux, error) {
+	return newStreamMux(transport, initiator, 2<<20, 32<<20)
+}
+
+func newStreamMux(transport io.ReadWriteCloser, initiator bool, window, budget int) (*StreamMux, error) {
 	config := smux.DefaultConfig()
 	config.Version = 2
-	// Keep several frames in flight across a WAN while bounding how far
-	// one bulk stream can get ahead of another. The session cap stays 4 MiB.
-	config.MaxStreamBuffer = 512 << 10
+	config.MaxStreamBuffer = window
+	config.MaxReceiveBuffer = budget
 	open := smux.Server
 	if initiator {
 		open = smux.Client

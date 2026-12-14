@@ -148,7 +148,7 @@ func (tasks *daemonTasks) runReverseTun(ctx context.Context, config resourceConf
 		return err
 	}
 	defer process.CloseAndWait()
-	mux, err := sshio.NewStreamMux(process, true)
+	mux, err := sshio.NewTunnelMux(process, true)
 	if err != nil {
 		return err
 	}
@@ -170,7 +170,7 @@ func (tasks *daemonTasks) runReverseTun(ctx context.Context, config resourceConf
 		return fmt.Errorf("open reverse tunnel on %s: %w", n.Host, err)
 	}
 	defer data.Close()
-	inner, err := sshio.NewStreamMux(data, true)
+	inner, err := sshio.NewTunnelMux(data, true)
 	if err != nil {
 		return err
 	}

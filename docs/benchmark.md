@@ -100,7 +100,9 @@ See the [mount benchmark](mount.md#benchmarks).
 - **Stream window.** At 100 Mbit/s with a modeled 20 ms round trip, increasing the window
   from 64 to 512 KiB raised bulk throughput from 2.77 to 10.78 MiB/s. Doubling it again
   reached only 11.02 MiB/s while competing echo p95 rose from 38.1 to 67.1 ms.
-  This tradeoff motivated the 512 KiB window.
+  This tradeoff motivated the original 512 KiB window. [Tunnels](network.md#transport-boundaries)
+  now allow more data in flight for higher-bandwidth paths. Monitor interactive latency
+  on saturated links when comparing these settings.
 - **SSH cipher.** Paired Linux and Windows tests favored AES-GCM with hardware acceleration.
   With AES acceleration disabled on Linux, ChaCha20-Poly1305 reached 418 MiB/s versus
   68 MiB/s for AES-128-GCM. The amd64 default follows hardware support.

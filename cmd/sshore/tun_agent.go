@@ -13,7 +13,7 @@ import (
 )
 
 func serveTunAgent(c *stdioPipe, peer peerRecord, target netip.Addr, protocol string) error {
-	mux, err := sshio.NewStreamMux(c, false)
+	mux, err := sshio.NewTunnelMux(c, false)
 	if err != nil {
 		return err
 	}
@@ -110,7 +110,7 @@ func openTunAgent(ctx context.Context, config tunConfig, service *resourceServic
 }
 
 func connectTunAgent(process hostServiceStream, resource tun.Resource) (*tunAgent, error) {
-	mux, err := sshio.NewStreamMux(process, true)
+	mux, err := sshio.NewTunnelMux(process, true)
 	if err != nil {
 		process.CloseAndWait()
 		return nil, err

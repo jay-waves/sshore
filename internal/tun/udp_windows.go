@@ -22,7 +22,7 @@ func (c *windowsTunnel) queueUDP(s *Session, key divertTuple, address divertAddr
 		if len(c.udp) >= divertFlowLimit {
 			return
 		}
-		flow = &udpMapping{packets: packetqueue.New[[]byte](32, s.lowLatency)}
+		flow = &udpMapping{packets: packetqueue.New[[]byte](128, s.lowLatency)}
 		c.udp[key] = flow
 		if !s.startWorker(func() { c.relayUDP(s, key, address, flow) }) {
 			delete(c.udp, key)

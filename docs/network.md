@@ -130,18 +130,17 @@ before allocation and leave subsequent binary data on the same stream.
 File channels hand their streams to [SFTP](sftp.md) for paths, handles and file access.
 The [mount worker](mount.md) serves the native filesystem and handles unmount.
 
-[`StreamMux`](../internal/ssh/stream_mux.go) opens and accepts reliable child
-streams over one existing carrier. Tunnels use a 512 KiB flow-control window
-per stream, 32 KiB frames, and a 4 MiB receive budget per smux session. The terminal task manager in
-[`internal/tmux`](../internal/tmux/) owns terminal tasks and attachments.
+[`StreamMux`](../internal/ssh/stream_mux.go) shares a carrier across ordered streams.
+Tunnels use 32 KiB frames, 2 MiB per stream and 32 MiB per session on demand.
+Reverse mounts use 512 KiB and 4 MiB. [tmux](../internal/tmux/) manages terminal attachments.
 
-`Datagram` preserves packet boundaries on a child stream using length framing.
-The first UDP write includes the target and first datagram. The reader consumes
-the setup reply independently. TCP still waits for successful connection setup.
-For `:quic`, capture and reply queues hold up to 16 datagrams per flow. Full queues
-drop arrivals. Writers skip packets queued for over 10 ms before starting a write.
-SSH still delivers in order. The limit excludes in-flight writes, kernel buffers,
-and carrier retransmission delays.
+`Datagram` uses length framing. UDP sends the target with the first packet and reads the
+setup reply separately. TCP waits for setup. Full queues drop arrivals for that flow.
+Ordinary UDP capture queues hold 128 packets. For `:quic`, capture and reply queues hold
+16 packets and writers discard packets waiting over 10 ms. This excludes writes in flight,
+kernel buffering and SSH retransmissions. SSH delivers data in order.
+Linux reads up to 64 available IPv4 datagrams without waiting to fill a batch, checking each
+loopback relay and socket cookie. See the [examples](../internal/tun/ebpf_linux/forward_linux_test.go).
 
 The SSH packet reader also reads the identification line, preserving any
 key-exchange bytes that arrived with it. Drained SSH channels reuse their last

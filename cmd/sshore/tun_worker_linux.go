@@ -396,7 +396,7 @@ func removeStaleTunWorkerSocket(workerID string) {
 }
 
 func serveReverseTunnelRoute(c net.Conn, protocol tun.Protocol, resource tun.Resource, network *tun.Network, parent context.Context) error {
-	mux, err := sshio.NewStreamMux(c, false)
+	mux, err := sshio.NewTunnelMux(c, false)
 	if err != nil {
 		return err
 	}
@@ -477,7 +477,7 @@ func (linuxTunnelPlatform) serveReverseAgent(c *stdioPipe, protocol string, peer
 		return err
 	}
 	defer worker.stop()
-	carrier, err := sshio.NewStreamMux(c, false)
+	carrier, err := sshio.NewTunnelMux(c, false)
 	if err != nil {
 		return err
 	}
