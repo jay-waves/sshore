@@ -537,7 +537,7 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) (serveErr error) {
 	var readErr error
 	var buffers chan []byte
 	if srv.ParallelReads {
-		buffers = make(chan []byte, 4)
+		buffers = make(chan []byte, 8)
 		for range cap(buffers) {
 			buffers <- nil
 		}

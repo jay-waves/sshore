@@ -124,9 +124,10 @@ may occupy its entire window while directory and attribute queries still have
 room to send. Sustained browsing also leaves send opportunities for bulk I/O.
 
 Bulk I/O starts with eight slots. Each window of completed requests doubles the limit
-up to 48 while no foreground requests are active. Metadata or a small read resets the
-limit to eight without cancelling work. The mount reserves 16 slots for this foreground traffic.
-The server can read four blocks concurrently. Writes and closes wait for earlier reads.
+up to 256 (16 MiB of full blocks) while no foreground requests are active.
+Metadata or a small read resets the limit to eight without cancelling work.
+The mount reserves 32 slots for this foreground traffic.
+The server can read eight blocks concurrently. Writes and closes wait for earlier reads.
 Already-sent packets can still delay a response. A large directory listing,
 network stalls, and slow remote storage can also affect response times. The small-read
 cutoff applies to the SFTP read request size. A filesystem may request more bytes

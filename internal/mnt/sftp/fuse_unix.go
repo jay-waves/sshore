@@ -60,7 +60,7 @@ func mountFTP(f *backendFS, p string) (nativeMount, error) {
 		MountOptions: fuse.MountOptions{
 			FsName: "ssho", Name: "ssho", DisableXAttrs: true,
 			MaxReadAhead: mnt.MountReadAhead, MaxWrite: mnt.MountReadAhead,
-			MaxBackground: mnt.MountDataRequests,
+			MaxBackground: 48, // Kernel requests can each span many SFTP blocks.
 		},
 	}
 	if f.readOnly {

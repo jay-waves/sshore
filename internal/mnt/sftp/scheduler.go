@@ -31,6 +31,7 @@ func OpenClient(ctx context.Context, stream io.ReadWriteCloser, queueTimeout tim
 func openMountClient(ctx context.Context, wire io.ReadWriteCloser, timeout time.Duration, opts ...sftp.ClientOption) (*sftp.Client, error) {
 	scheduler := &mountRequestScheduler{ctx: ctx, timeout: timeout}
 	opts = append(opts, sftp.WithMaxDataLength(mnt.SFTPDataLength),
+		sftp.WithMaxInflight(mnt.MountMetadataRequests+mnt.MountDataRequests),
 		sftp.WithEndMarkers(),
 		sftp.WithDispatchAdmission(scheduler.admit))
 	return sftp.NewClientPipe(ctx, wire, wire, opts...)

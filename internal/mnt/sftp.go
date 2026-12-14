@@ -12,9 +12,9 @@ const (
 
 	MountReadAhead     = 1 << 20 // Maximum kernel read-ahead on FUSE.
 	MountSmallReadSize = 4 << 10 // Small reads share the metadata window.
-	// Keep room for metadata within the SFTP client's 64 pending requests.
-	MountMetadataRequests = 16
-	MountDataRequests     = 48
+	// Reserve independent reply slots for foreground work and up to 16 MiB of bulk data.
+	MountMetadataRequests = 32
+	MountDataRequests     = 256
 )
 
 // NewSFTPWire applies the SFTP resource limits used by mounts.
