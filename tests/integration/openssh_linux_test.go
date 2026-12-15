@@ -34,7 +34,7 @@ import (
 func TestOpenSSH(t *testing.T) {
 	binary := os.Getenv("SSHO_TEST_OPENSSH")
 	if binary == "" {
-		t.Skip("run in the disposable Alpine OpenSSH fixture")
+		t.Skip("run in the disposable Fedora OpenSSH fixture")
 	}
 	fixture := filepath.Dir(binary)
 	startup, cancelStartup := context.WithTimeout(t.Context(), 60*time.Second)

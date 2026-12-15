@@ -26,6 +26,10 @@ Validate Linux eBPF TCP and UDP forwarding, cleanup, and the installed
 `CAP_BPF`/`CAP_NET_ADMIN` grants on Fedora with supported kernel versions.
 Evaluate delegated BPF tokens for the user cgroup.
 
+Restore Linux integration coverage in a musl environment. Keep the default OpenSSH/FUSE
+fixture on Fedora and add musl as a separate compatibility job only when its loader and
+native-library requirements can be tested without gcompat workarounds.
+
 ## Local VM Native Fast Path
 
 - Evaluate VirtioFS for `mnt` across WSL, QEMU and Docker.

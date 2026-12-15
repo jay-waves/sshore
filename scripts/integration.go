@@ -53,13 +53,6 @@ func buildIntegration(args []string) error {
 				return err
 			}
 		}
-		// gcompat re-execs the musl loader, changing /proc/self/exe and
-		// breaking daemon re-exec and executable-relative native libraries.
-		if runtime.GOOS == "linux" && os.Getenv("SSHO_TEST_ALPINE") == "1" {
-			if err := os.Setenv("GOFLAGS", os.Getenv("GOFLAGS")+" -ldflags=-I=/lib/ld-musl-x86_64.so.1"); err != nil {
-				return err
-			}
-		}
 		if err := buildTestClients(workspace, dir); err != nil {
 			return err
 		}

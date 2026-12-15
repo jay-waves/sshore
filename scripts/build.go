@@ -52,7 +52,7 @@ func buildLinuxNative(dir string) error {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	cmd := exec.Command("c++", "-std=c++20", "-pthread", "-O2", "-shared", "-fPIC", "-Wl,-z,defs", "native/ebpf.cpp", "-l:libbpf.so.1", "-o", filepath.Join(dir, "ssho-native.so"))
+	cmd := exec.Command("c++", "-std=c++20", "-pthread", "-O2", "-shared", "-fPIC", "-Wl,-z,defs", "native/ebpf_linux.cpp", "-l:libbpf.so.1", "-o", filepath.Join(dir, "ssho-native.so"))
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
 }

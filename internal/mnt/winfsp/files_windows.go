@@ -13,7 +13,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Operation and request mirror the synchronous ABI in native/mount.cpp.
+// Operation and request mirror the synchronous ABI in native/mount_windows.cpp.
 type Operation uint32
 
 const (

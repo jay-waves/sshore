@@ -89,7 +89,8 @@ ip netns exec sshore-peer ip link set sshore-peer0 up
 ) &
 
 export PATH="$fixture:$PATH"
-export SSHO_TEST_OPENSSH="$fixture/ssho" SSHO_HOME="$fixture/.ssho" TERM=xterm NO_COLOR=1
+export SSHO_TEST_OPENSSH="$fixture/ssho" SSHO_TEST_CGROUP="$fixture/ssho"
+export SSHO_HOME="$fixture/.ssho" TERM=xterm NO_COLOR=1
 cd /fixture/repo/tests/integration
 /bin/sh -c 'echo $$ > "$1"; shift; exec "$@"' \
     set-cgroup "$test_group/cgroup.procs" /fixture/integration.test \

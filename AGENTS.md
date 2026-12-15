@@ -7,7 +7,7 @@
 - Support amd64 Linux and Windows 11 / Server 2025 or newer as core clients and hosts.
 - Manage only the authenticated account's daemon and registered tasks. Verify process identity
   before signaling. Never kill by name or adopt unregistered processes. Managed connections
-  require matching control protocol versions. Follow the [release](docs/release.md) safeguards.
+  require matching control protocol versions. Follow the [release](BUILD.md#release) safeguards.
 - Keep published tags immutable and verify published assets before pruning old releases.
 - Edit and commit locally. Use Git and the configured remote to fetch, sync, and push those
   commits. Never use a connector or API to edit tracked files, create commits, or advance branches.
@@ -56,7 +56,7 @@
   definitions, and assertions. Add examples for new lasting contracts. Use disposable checks
   for ordinary changes. Avoid duplicate cases and incidental wording assertions.
 - Run Go build, test, and vet through `go run ./scripts go ...` for the pinned SSH and WinFsp
-  patches. Run unit tests with `go run ./scripts go test ./...`. See [build and validation](docs/build.md)
+  patches. Run unit tests with `go run ./scripts go test ./...`. See [build and validation](BUILD.md)
   and [CI workflows](.github/workflows/).
 - Use `go run ./scripts dev COMMAND` for isolated local runs and `go run ./scripts test`
   with `shell`, `tunnel`, or `mount` for focused scenarios. Keep `testclock` out of releases.

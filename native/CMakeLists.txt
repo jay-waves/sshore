@@ -1,15 +1,12 @@
 cmake_minimum_required(VERSION 3.24)
 project(ssho_native LANGUAGES C CXX RC)
-if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR CMAKE_SYSTEM_PROCESSOR MATCHES "ARM")
-    message(FATAL_ERROR "Use MSVC targeting Windows x64")
+if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR CMAKE_SYSTEM_PROCESSOR MATCHES "ARM")
+    message(FATAL_ERROR "The native CMake project requires Windows x64 and MSVC")
 endif()
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-if(MSVC_VERSION GREATER_EQUAL 1952)
-    set(CMAKE_CXX23_STANDARD_COMPILE_OPTION "/std:c++23")
-endif()
 
 include(FetchContent)
 FetchContent_Declare(winfsp
@@ -66,7 +63,9 @@ string(SUBSTRING "${source}" 0 ${begin} prefix)
 string(SUBSTRING "${source}" ${end} -1 suffix)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/divert.c" "${prefix}${suffix}")
 
-add_library(ssho-native SHARED entry.cpp divert.cpp mount.cpp version.rc ${CMAKE_CURRENT_BINARY_DIR}/divert.c)
+add_library(ssho-native SHARED
+    entry_windows.cpp divert_windows.cpp mount_windows.cpp version.rc
+    ${CMAKE_CURRENT_BINARY_DIR}/divert.c)
 target_include_directories(ssho-native PRIVATE ${private_inc} ${winfsp_SOURCE_DIR}/inc ${wd} ${windivert_SOURCE_DIR}/include)
 target_link_libraries(ssho-native PRIVATE fsp_objects advapi32 credui netapi32
     ntdll rpcrt4 secur32 shlwapi version wldap32)
@@ -77,7 +76,7 @@ add_custom_command(TARGET ssho-native POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/ssho.sxs" "$<TARGET_FILE_DIR:ssho-native>")
 install(TARGETS ssho-native RUNTIME DESTINATION .)
-add_executable(ssho-setup setup.cpp)
+add_executable(ssho-setup setup_windows.cpp)
 target_link_libraries(ssho-setup PRIVATE advapi32)
 install(TARGETS ssho-setup RUNTIME DESTINATION .)
 install(FILES ssho.sxs DESTINATION .)
@@ -86,9 +85,9 @@ install(SCRIPT drivers.cmake)
 
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(divert-batch-test divert_batch_test.cpp)
+    add_executable(divert-batch-test divert_batch_test_windows.cpp)
     add_test(NAME divert-batch COMMAND divert-batch-test)
-    add_executable(load-test load_test.cpp)
+    add_executable(load-test load_test_windows.cpp)
     add_dependencies(load-test ssho-native)
     add_test(NAME load-native COMMAND load-test "$<TARGET_FILE:ssho-native>")
 endif()

@@ -18,14 +18,14 @@ trap 'rm -rf "$fixture"' EXIT
 payload=$fixture/payload
 mkdir -p "$payload/repo/tests/integration"
 chmod 755 "$fixture" "$payload"
-cp tests/integration/alpine_fixture.sh "$fixture/"
-SSHO_TEST_ALPINE=1 CGO_ENABLED=0 go run ./scripts test-build "$payload" $ci
+cp tests/integration/fedora_fixture.sh "$fixture/"
+CGO_ENABLED=0 go run ./scripts test-build "$payload" $ci
 if [ -n "$pattern" ]; then
     printf '%s\n' "$pattern" > "$payload/pattern"
 fi
 
 "$container" build --platform linux/amd64 --iidfile "$fixture/image-id" \
-    -f tests/integration/alpine.Dockerfile "$fixture"
+    -f tests/integration/fedora.Dockerfile "$fixture"
 image=$(cat "$fixture/image-id")
 # AppArmor permits fusermount3 to search private SSH home directories
 # with DAC_READ_SEARCH, which Docker's default capability set omits.

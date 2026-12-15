@@ -82,10 +82,10 @@ jobs:
           arch: x64
       - name: Build Windows runtime and extract signed drivers
         run: |
-          cmake -S native -B dist/native-ninja -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build dist/native-ninja
-          ctest --test-dir dist/native-ninja --output-on-failure
-          cmake --install dist/native-ninja --prefix dist
+          cmake --preset windows-x64
+          cmake --build --preset windows-x64
+          ctest --preset windows-x64
+          cmake --install dist/native-windows-x64 --prefix dist
       - run: go run ./scripts "$PACKAGE_VERSION"
       - name: Windows integration tests
         if: github.event_name != 'pull_request'

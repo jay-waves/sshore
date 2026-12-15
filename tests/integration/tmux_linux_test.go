@@ -23,7 +23,7 @@ import (
 func tmuxTestCgroup(t *testing.T) string {
 	t.Helper()
 	if os.Getenv("SSHO_TEST_CGROUP") == "" {
-		t.Skip("run in the disposable Alpine fixture with a delegated cgroup")
+		t.Skip("run in the disposable Fedora fixture with a delegated cgroup")
 	}
 	cgroup, err := sys.DaemonTaskCgroup()
 	if err != nil {

@@ -1,0 +1,64 @@
+# Build, validation, and release
+
+## Build
+
+Use the Go version in [go.mod](go.mod). Build through the repository wrapper so its pinned
+SSH patch is applied:
+
+```sh
+go run ./scripts go build -o dist/ssho ./cmd/sshore
+go run ./scripts go test ./...
+```
+
+On Linux amd64, `go run ./scripts linux-native` builds the C++20 `ebpf_linux` adapter and
+requires `libbpf.so.1`. The runtime library belongs beside `ssho`; development commands
+stage it automatically. Regenerate the embedded BPF object with Clang after editing
+[`native/bpf/tunless.bpf.c`](native/bpf/tunless.bpf.c).
+
+On Windows, the native DLL and drivers are built with CMake 3.24+, Ninja, x64 MSVC,
+Windows SDK, and 7-Zip. Configure from the `native` directory in an x64 MSVC environment:
+
+```sh
+cmake --preset windows-x64
+cmake --build --preset windows-x64
+ctest --preset windows-x64
+cmake --install dist/native-windows-x64 --prefix dist
+```
+
+The configure step fetches hash-pinned WinFsp and WinDivert sources. Install extracts their
+signed drivers without running the WinFsp installer. Stage the DLL and `ssho.sxs` beside
+the Windows executable. The MSI is built by `go run ./scripts` after staging runtime files.
+
+To cross-build macOS arm64 from Linux, build the wrapper on Linux first:
+
+```sh
+go build -o dist/ssho-build ./scripts
+GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 dist/ssho-build go build -o dist/darwin_arm64/ssho ./cmd/sshore
+```
+
+## Development and tests
+
+`go run ./scripts dev` builds and runs from `dist/dev/`. Focused scenarios are available
+through `go run ./scripts test shell|tunnel|mount`. Unit tests use `go run ./scripts go test ./...`.
+Product integration tests live in `tests/integration`; the Linux OpenSSH fixture is
+`tests/integration/ssh_docker.sh --ci` runs them in the Fedora OpenSSH/FUSE fixture.
+Windows fixture setup and focused test commands are
+documented in the integration tests and CI workflow.
+
+## Release
+
+Push the intended commit to `main` and wait for [CI](.github/workflows/ci.yml) to pass.
+Create and push an immutable `vX.Y.Z` tag at that commit. The tag workflow verifies the commit,
+runs platform validation, and publishes Debian, RPM, and Windows MSI assets. Verify the
+published tag, commit, and assets; never replace published tags or assets.
+
+`go run ./scripts` builds packages using the nearest full release tag; single binary builds
+report `dev`. The legacy branch preserves the former product line; new releases come from
+`main` with `vX.Y.Z` tags.
+
+Install protocol-compatible `ssho` binaries on clients and SSH hosts. Remote commands run
+`ssho service` from the SSH account's `PATH`; clients do not upload or replace host binaries.
+Clients, daemons, and SSH services require matching nonzero control protocol versions.
+Increment [ControlProtocolVersion](internal/ssh/control_frame.go) only for incompatible wire
+changes. `ssho --version` shows the release label; `go version -m PATH_TO_SSHO` reports the
+source revision and dirty state.
