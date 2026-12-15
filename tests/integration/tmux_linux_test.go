@@ -57,7 +57,7 @@ func TestTmuxSession(t *testing.T) {
 	}
 	type frontend struct {
 		conn   net.Conn
-		lines  *bufio.Scanner
+		lines  <-chan string
 		stream *tmux.Attachment
 		state  tmux.Snapshot
 		key    string
@@ -66,7 +66,14 @@ func TestTmuxSession(t *testing.T) {
 		t.Helper()
 		client, terminal := net.Pipe()
 		t.Cleanup(func() { _ = client.Close() })
-		p := frontend{conn: client, lines: bufio.NewScanner(client), stream: tmux.NewAttachment(terminal)}
+		lines := make(chan string, 256)
+		go func() {
+			defer close(lines)
+			for scanner := bufio.NewScanner(client); scanner.Scan(); {
+				lines <- scanner.Text()
+			}
+		}()
+		p := frontend{conn: client, lines: lines, stream: tmux.NewAttachment(terminal)}
 		t.Cleanup(func() { _, _ = p.stream.Disconnect() })
 		err := session.Attach(p.stream, tmux.AttachOptions{
 			TreeKey: key, Size: pty.Size{Cols: 80, Rows: 24}, Term: "xterm", Startup: startup, Existing: existing,
@@ -86,12 +93,21 @@ func TestTmuxSession(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := "SESSION_STATE=" + strconv.Itoa(pid) + ":" + value
-		for p.lines.Scan() {
-			if strings.TrimSpace(p.lines.Text()) == want {
-				return
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case line, ok := <-p.lines:
+				if !ok {
+					t.Fatal("terminal output closed before reporting process state")
+				}
+				if strings.TrimSpace(line) == want {
+					return
+				}
+			case <-timer.C:
+				t.Fatalf("process did not report %q before timeout", want)
 			}
 		}
-		t.Fatalf("process did not report %q: %v", want, p.lines.Err())
 	}
 	disconnect := func(p frontend) {
 		t.Helper()
