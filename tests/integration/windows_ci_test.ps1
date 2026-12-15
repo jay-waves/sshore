@@ -12,7 +12,7 @@ $msi = Get-ChildItem -LiteralPath (Join-Path $root 'packages') -Filter 'ssho_*_w
     Select-Object -First 1
 function Invoke-SshoMsi([string]$operation) {
     $log = Join-Path $env:RUNNER_TEMP "ssho-msi-$operation.log"
-    $arguments = @("/$operation", ('"{0}"' -f $msi.FullName), '/quiet', '/norestart', '/log', ('"{0}"' -f $log))
+    $arguments = @("/$operation", ('"{0}"' -f $msi.FullName), '/quiet', '/norestart', '/l*v', ('"{0}"' -f $log))
     $process = Start-Process msiexec.exe -WindowStyle Hidden -ArgumentList $arguments -Wait -PassThru
     if ($process.ExitCode -ne 0) {
         Get-Content -LiteralPath $log -Tail 40 -ErrorAction SilentlyContinue
@@ -51,18 +51,16 @@ $pattern = Get-Content -LiteralPath (Join-Path $testRoot 'pattern') -Raw
 & (Join-Path $PSScriptRoot 'windows_sshd.ps1')
 & $testExe '-test.run=^TestWindowsOpenSSH$' '-test.count=1' '-test.timeout=120s' '-test.v'
 
+$env:SSHO_TEST_MSI = 'installed'
+& $testExe '-test.run=^TestWindowsMSIDriver$' '-test.v'
 Invoke-SshoMsi x
-$service = 'WinFsp+ssho'
-$deadline = [DateTime]::UtcNow.AddSeconds(10)
-do {
-    & sc.exe query $service *> $null
-    $queryExitCode = $LASTEXITCODE
-    if ($queryExitCode -in 1060, 1072) { break }
-    Start-Sleep -Milliseconds 200
-} while ([DateTime]::UtcNow -lt $deadline)
-if ($queryExitCode -notin 1060, 1072) {
-    $driver = Get-ItemProperty -LiteralPath $driverKey
-    throw "Uninstall left the ssho WinFsp service active at $($driver.ImagePath)"
+$env:SSHO_TEST_MSI = 'removed'
+try {
+    & $testExe '-test.run=^TestWindowsMSIDriver$' '-test.v'
+} catch {
+    Select-String -LiteralPath (Join-Path $env:RUNNER_TEMP 'ssho-msi-x.log') -Pattern 'NfpmPreRemove' |
+        Select-Object -ExpandProperty Line
+    throw
 }
 $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 if (@($machinePath -split ';' | Where-Object { $_.TrimEnd('\') -ieq $installDir.TrimEnd('\') }).Count) {
