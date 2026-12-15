@@ -130,14 +130,16 @@ void remove_service(const std::wstring& image) {
     if (config->dwServiceType != SERVICE_FILE_SYSTEM_DRIVER || !equal_path(config->lpBinaryPathName, image))
         fail(L"Refusing to remove a service owned by another driver", ERROR_ACCESS_DENIED);
     SERVICE_STATUS status{};
-    if (ControlService(service, SERVICE_CONTROL_STOP, &status)) {
-        for (unsigned i = 0; i < 150; ++i) {
-            if (!QueryServiceStatus(service, &status)) fail(L"QueryServiceStatus");
-            if (status.dwCurrentState == SERVICE_STOPPED) break;
-            Sleep(100);
-        }
-        if (status.dwCurrentState != SERVICE_STOPPED) fail(L"Driver stop timed out", ERROR_SERVICE_REQUEST_TIMEOUT);
-    } else if (GetLastError() != ERROR_SERVICE_NOT_ACTIVE) fail(L"ControlService");
+    if (!QueryServiceStatus(service, &status)) fail(L"QueryServiceStatus");
+    if (status.dwCurrentState != SERVICE_STOPPED && status.dwCurrentState != SERVICE_STOP_PENDING &&
+        !ControlService(service, SERVICE_CONTROL_STOP, &status)) {
+        const DWORD error = GetLastError();
+        if (error != ERROR_SERVICE_NOT_ACTIVE && error != ERROR_SERVICE_CANNOT_ACCEPT_CTRL)
+            fail(L"ControlService", error);
+    }
+    // Deletion is deferred by the SCM until the driver is stopped and all
+    // service handles are closed. Do not fail MSI removal while an in-use
+    // filesystem driver is still completing its stop request.
     if (!DeleteService(service)) fail(L"DeleteService");
     CloseServiceHandle(service);
     CloseServiceHandle(scm);
