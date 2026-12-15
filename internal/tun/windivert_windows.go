@@ -4,11 +4,11 @@ package tun
 
 import (
 	"fmt"
-	"path/filepath"
 	"runtime"
 	"sync"
 	"unsafe"
 
+	"github.com/jay-waves/sshore/internal/native"
 	"golang.org/x/sys/windows"
 )
 
@@ -40,17 +40,10 @@ func openDivert(filter string, priority int16) (*divertDriver, error) {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return nil, fmt.Errorf("WinDivert requires administrator rights; run the account daemon elevated")
 	}
-	path := make([]uint16, 32768)
-	n, err := windows.GetModuleFileName(0, &path[0], uint32(len(path)))
+	dll, err := native.Load()
 	if err != nil {
-		return nil, fmt.Errorf("locate WinDivert runtime: %w", err)
+		return nil, err
 	}
-	dir := filepath.Dir(windows.UTF16ToString(path[:n]))
-	h, err := windows.LoadLibraryEx(filepath.Join(dir, "WinDivert.dll"), 0, windows.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
-	if err != nil {
-		return nil, fmt.Errorf("load WinDivert.dll beside ssho: %w", err)
-	}
-	dll := &windows.DLL{Name: "WinDivert.dll", Handle: h}
 	d := &divertDriver{dll: dll, priority: priority, done: make(chan struct{})}
 	for name, slot := range map[string]**windows.Proc{
 		"WinDivertRecvEx": &d.recvEx, "WinDivertSendEx": &d.sendEx, "WinDivertSend": &d.send,

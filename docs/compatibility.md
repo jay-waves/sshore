@@ -10,8 +10,8 @@
 
 - **Linux.** Managed shells need delegated cgroup v2 with `cgroup.kill` and
   `CLONE_INTO_CGROUP`. Local mounts need FUSE.
-- **Windows.** Managed shells use ConPTY. Local mounts need WinFsp. The MSI installs
-  ssho and WinDivert; the setup `.exe` also installs WinFsp. Remote mounts
+- **Windows.** Managed shells use ConPTY. The MSI includes the native DLL and signed
+  WinFsp and WinDivert drivers. WinFsp uses a separate `WinFsp+ssho` service. Remote mounts
   can use local drives and [shared paths](mount.md#path-selection-and-startup)
   that the Windows SSH session can open.
 - **macOS.** Place the Apple Silicon binary on `PATH`. Enable Remote Login for the account

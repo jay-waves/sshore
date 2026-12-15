@@ -1,20 +1,25 @@
 # Build and validate
 
-## Experimental Windows DLL
+## Windows runtime
 
 The [native project](../native/CMakeLists.txt) builds the user-mode parts of WinFsp and
 WinDivert together. Use an x64 MSVC environment with `/std:c++23` support,
-the Windows 11 SDK, Ninja and CMake 3.24 or newer.
+the Windows 11 SDK, Ninja, CMake 3.24 or newer and 7-Zip on PATH.
 The first configure downloads hash-pinned source archives. No vcpkg packages are needed.
 
 ```sh
 cmake -S native -B dist/native-ninja -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build dist/native-ninja
 ctest --test-dir dist/native-ninja --output-on-failure
+cmake --install dist/native-ninja --prefix dist
 ```
 
-The load test checks DLL exports and the WinFsp version without opening either driver.
-This target is separate from the Go build and installer. It does not install drivers.
+The load test checks exports, the WinFsp version and side-by-side service identifier.
+The install step stages files in `dist/`. It verifies both downloads against pinned SHA-256
+hashes and extracts the signed drivers without executing the WinFsp MSI. Keep
+`ssho-native.dll` and `ssho.sxs` beside the Windows executable. For `go run ./scripts dev`,
+stage the runtime with `--prefix dist/dev` as well. Mounts require the MSI-installed
+`WinFsp+ssho` driver service. WinDivert loads its adjacent driver on first use.
 
 ## Go binaries
 
@@ -33,20 +38,10 @@ clang -O2 -g -target bpf -fdebug-compilation-dir=. -c internal/tun/ebpf_linux/bp
   -o internal/tun/ebpf_linux/bpf/tunless_bpf.o
 ```
 
-Windows packages include the official WinDivert 2.2.2-A x64 DLL and signed driver,
-plus its license and README. CI downloads the upstream ZIP, verifies its SHA-256,
-and extracts those files into `dist/`. To build installers locally, place
-`WinDivert.dll`, `WinDivert64.sys`, `WinDivert-LICENSE.txt`,
-`WinDivert-README.txt` and `winfsp.msi` there. Use Windows with WiX 5.0.2 and
-run `wix extension add WixToolset.BootstrapperApplications.wixext/5.0.2`
-from the repository root before running `go run ./scripts`.
-
-Package builds create Debian `.deb`, Fedora-compatible `.rpm`, Windows
-`.msi`, and a Burn setup `.exe` with nFPM and WiX. Linux package installation grants
-`CAP_BPF` and `CAP_NET_ADMIN` to `/usr/bin/ssho`; removal clears the capability
-attribute. The setup `.exe` bundles the ssho MSI and the unmodified WinFsp MSI.
-WinFsp's required copyright notice is in the [third-party notices](THIRD_PARTY_LICENSES.txt)
-and the Windows installer license screen.
+After staging the Windows runtime, run `go run ./scripts` to build Debian, RPM and
+Windows MSI packages with nFPM. Linux installation grants `CAP_BPF` and `CAP_NET_ADMIN` to
+`/usr/bin/ssho`. Removal clears the capability attribute. The Windows MSI registers a
+demand-start WinFsp driver independently of system WinFsp installations.
 
 To cross-build the macOS arm64 binary from Linux, build the wrapper for Linux
 first so it can prepare the workspace on the build machine.
@@ -85,7 +80,7 @@ builds perform the same protocol checks. See [build identity](release.md#client-
 | `go run ./scripts test mount` | SFTP and mount behavior without a filesystem driver |
 
 On Windows, [TestTunnelWSLLoopback](../tests/integration/tunnel_windows_test.go) exercises
-WinDivert and WSL stdio. Set `SSHO_TEST_WINDOWS_CLIENT` to the client beside WinDivert and
+WinDivert and WSL stdio. Set `SSHO_TEST_WINDOWS_CLIENT` to the client beside the native DLL and driver and
 `SSHO_TEST_WSL_DISTRO` to a registered distribution with compatible `ssho` and `python3`.
 Run `go run ./scripts test tunnel` and approve the test worker's UAC prompt.
 
@@ -133,16 +128,15 @@ Start with these scenarios when reviewing a design change:
 - CI builds the Windows client and test executables and packages WinDivert and WinFsp.
   The Windows job checks virtual TCP and UDP forwarding and reinjects a UDP loopback
   packet in `tests/integration` without an SSH fixture.
-  Test jobs install the setup bundle and run the artifacts from the same workflow.
+  Windows tests install the MSI and run the artifacts from the same workflow.
 - The Windows Server 2025 job checks local ConPTY and remote shell creation,
   detach, reattach, exit, and
   kill through Windows OpenSSH under a separate account.
   A native client also checks shell creation, detach, attach and shutdown.
 - The Windows job uses bundled WinFsp and exercises automatic drive mounts and
-  explicit directory mounts. To repeat this on a
-  Windows machine with WinFsp installed, run
-  `go run ./scripts go test -tags integration -run '^TestWindowsMount$' ./tests/integration`
-  to check native mounts against a local SFTP fixture.
+  explicit directory mounts. With the ssho MSI installed and runtime staged, run
+  `go run ./scripts test-build dist/windows-tests` and then
+  `dist/windows-tests/integration.test.exe -test.run '^TestWindowsMount$'`.
 
 On Linux amd64, run `tests/integration/ssh_docker.sh --ci` to build the client,
 run the Go unit tests, and compile and run the Alpine integration suite in one

@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <cstdio>
+#include <cwchar>
 
 int wmain(int argc, wchar_t **argv)
 {
@@ -10,12 +11,15 @@ int wmain(int argc, wchar_t **argv)
     }
     using Version = LONG (*)(UINT32 *);
     auto version = reinterpret_cast<Version>(GetProcAddress(dll, "FspVersion"));
+    using Ident = const wchar_t *(*)();
+    auto ident = reinterpret_cast<Ident>(GetProcAddress(dll, "FspSxsIdent"));
     UINT32 value = 0;
-    bool ok = version && version(&value) == 0 && value == 0x00020002 &&
+    bool ok = ident && std::wcscmp(ident(), L"ssho") == 0 &&
+              version && version(&value) == 0 && value == 0x00020002 &&
               GetProcAddress(dll, "FspFileSystemCreate") &&
               GetProcAddress(dll, "WinDivertOpen") &&
               GetProcAddress(dll, "WinDivertHelperCalcChecksums");
     if (!ok)
-        std::fprintf(stderr, "Missing DLL export or unexpected WinFsp version (0x%x)\n", value);
+        std::fprintf(stderr, "Unexpected DLL exports, service identifier or WinFsp version (0x%x)\n", value);
     return FreeLibrary(dll) && ok ? 0 : 1;
 }

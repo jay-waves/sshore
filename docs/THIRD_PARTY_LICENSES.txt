@@ -34,7 +34,8 @@ SOFTWARE.
 WinDivert (Windows packages)
 ========================================================================
 
-Windows packages contain the unmodified official WinDivert 2.2.2-A x64 DLL and driver.
+Windows packages include WinDivert 2.2.2 user-mode code in ssho-native.dll and the
+unmodified official WinDivert 2.2.2-A x64 driver.
 The package includes the upstream WinDivert-LICENSE.txt and WinDivert-README.txt.
 WinDivert is distributed under its LGPLv3 option; corresponding source and build files are
 available at https://github.com/basil00/WinDivert/tree/v2.2.2 and
@@ -42,10 +43,11 @@ https://github.com/basil00/WinDivert/archive/refs/tags/v2.2.2.tar.gz.
 
 
 ========================================================================
-WinFsp (Windows setup bundle)
+WinFsp (Windows MSI)
 ========================================================================
 
-The setup bundle includes the unmodified official WinFsp MSI installer.
+ssho-native.dll includes WinFsp v2.2 user-mode code. The package includes the signed
+x64 driver and WinFsp-LICENSE.txt. Source: https://github.com/winfsp/winfsp/tree/v2.2
 WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos
 https://github.com/winfsp/winfsp
 
@@ -55,7 +57,7 @@ app-divert (WinDivert wrapper reference)
 ========================================================================
 
 The WinDivert DLL loading and packet send/receive wrapper in
-internal/tun/tunnel_windows.go is adapted from bnkrr/app-divert.
+internal/tun/windivert_windows.go is adapted from bnkrr/app-divert.
 
 MIT License
 

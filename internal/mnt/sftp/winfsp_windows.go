@@ -14,6 +14,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/jay-waves/sshore/internal/mnt"
+	"github.com/jay-waves/sshore/internal/native"
 	"github.com/winfsp/go-winfsp"
 	"github.com/winfsp/go-winfsp/gofs"
 	"golang.org/x/sys/windows"
@@ -240,27 +241,16 @@ func (f *ftpWindowsFile) Truncate(n int64) error {
 func (f *ftpWindowsFile) Sync() error  { return ftpWindowsError(f.fileHandle.Sync()) }
 func (f *ftpWindowsFile) Close() error { return ftpWindowsError(f.fileHandle.Close()) }
 
-const winFspInstallURL = "https://winfsp.dev/"
-
 var checkMountPlatform = sync.OnceValue(func() error {
-	return winFspLoadError(winfsp.LoadWinFSP(), winfsp.BinPath)
+	dll, err := native.Load()
+	if err != nil {
+		return err
+	}
+	// go-winfsp caches function addresses for the lifetime of the process.
+	return winfsp.LoadWinFSPWithDLL(&syscall.DLL{Name: dll.Name, Handle: syscall.Handle(dll.Handle)})
 })
 
 func CheckPlatform() error { return checkMountPlatform() }
-func winFspLoadError(loadErr error, find func() (string, error)) error {
-	if loadErr == nil {
-		return nil
-	}
-	// The loader already looked up the installation. Only repeat the lookup
-	// on failure to distinguish a missing installation from a broken DLL.
-	if _, e := find(); e != nil {
-		if errors.Is(e, windows.ERROR_FILE_NOT_FOUND) || errors.Is(e, windows.ERROR_PATH_NOT_FOUND) {
-			return fmt.Errorf("WinFsp was not found. Download and install it from %s, then retry: %w", winFspInstallURL, e)
-		}
-		return fmt.Errorf("cannot inspect the WinFsp installation: %w", e)
-	}
-	return fmt.Errorf("WinFsp is installed but could not be loaded; repair the installation from %s, then retry: %w", winFspInstallURL, loadErr)
-}
 
 // gofs owns native handles and directory locks. The adapter records callback
 // timings and reports the backing filesystem's capacity.

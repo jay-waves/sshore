@@ -14,7 +14,7 @@ import (
 
 func TestWinDivertBatchLoopback(t *testing.T) {
 	if os.Getenv("SSHO_TEST_WINDIVERT") != "1" {
-		t.Skip("requires an elevated test executable beside the signed WinDivert runtime")
+		t.Skip("requires an elevated test executable beside the native DLL and signed driver")
 	}
 	listener, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {

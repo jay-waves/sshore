@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/mnt/sftp"
+	"github.com/jay-waves/sshore/internal/native"
 )
 
 func TestWindowsMountFileOperations(t *testing.T) {
@@ -53,9 +54,24 @@ func TestWindowsMountFileOperations(t *testing.T) {
 	}
 }
 
+// Resolve both libraries in one process before any driver or mount is opened.
+func TestWindowsNativeRuntime(t *testing.T) {
+	if err := sftp.CheckPlatform(); err != nil {
+		t.Fatal(err)
+	}
+	dll, err := native.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dll.Release()
+	if _, err := dll.FindProc("WinDivertOpen"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestWindowsMount(t *testing.T) {
 	if err := sftp.CheckPlatform(); err != nil {
-		t.Fatalf("requires WinFsp: %v", err)
+		t.Fatalf("load bundled WinFsp: %v", err)
 	}
 
 	t.Run("automatic drives expose the remote root and are released on unmount", func(t *testing.T) {

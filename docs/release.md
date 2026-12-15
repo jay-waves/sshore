@@ -5,7 +5,7 @@
 2. At the intended commit, run `git tag vX.Y.Z` and
    `git push origin vX.Y.Z`. The tag workflow verifies that the commit is on
    `main`, runs unit and platform integration tests, then publishes the Debian,
-   RPM, Windows MSI and setup `.exe` files as the GitHub Latest release.
+   RPM and Windows MSI files as the GitHub Latest release.
 3. Verify the published commit/tag and installer assets. Retain published tags and
    assets unchanged.
 

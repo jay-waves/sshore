@@ -45,21 +45,15 @@ jobs:
         run: |
           go run ./scripts go test ./...
           go -C sftp test ./...
-      - name: Prepare signed WinDivert runtime
-        run: |
-          go run ./scripts windivert dist
-      - name: Prepare WinFsp bundle prerequisite
-        run: |
-          go run ./scripts winfsp dist
-      - uses: actions/setup-dotnet@v6
+      - uses: ilammy/msvc-dev-cmd@v1
         with:
-          dotnet-version: 8.0.x
-      - name: Install WiX bundle tools
+          arch: x64
+      - name: Build Windows runtime and extract signed drivers
         run: |
-          dotnet tool install --global wix --version 5.0.2
-          export PATH="$HOME/.dotnet/tools:$PATH"
-          wix extension add WixToolset.BootstrapperApplications.wixext/5.0.2
-          echo "$(cygpath -w "$HOME/.dotnet/tools")" >> "$GITHUB_PATH"
+          cmake -S native -B dist/native-ninja -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build dist/native-ninja
+          ctest --test-dir dist/native-ninja --output-on-failure
+          cmake --install dist/native-ninja --prefix dist
       - name: Build and package
         run: |
           version=0.0.1
@@ -75,7 +69,6 @@ jobs:
             packages/*.deb
             packages/*.rpm
             packages/*.msi
-            packages/*_setup.exe
           retention-days: 3
           if-no-files-found: error
       - name: Build test executables and collect runtime files
@@ -170,5 +163,4 @@ jobs:
             --verify-tag --generate-notes --latest \
             "packages/ssho_${version}_linux_amd64.deb" \
             "packages/ssho_${version}_linux_amd64.rpm" \
-            "packages/ssho_${version}_windows_amd64.msi" \
-            "packages/ssho_${version}_windows_amd64_setup.exe"
+            "packages/ssho_${version}_windows_amd64.msi"

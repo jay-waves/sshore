@@ -105,7 +105,7 @@ Windows uses the official WinDivert network layer driver to capture outbound
 TCP and UDP packets for imported addresses. TCP is redirected to a local
 listener and handled by the Windows TCP stack. UDP payloads travel over SSH or WSL stdio
 as datagrams, and WinDivert injects their replies on the originating interface.
-The daemon package includes the signed driver, DLL, upstream license, and
+The MSI includes the signed driver, shared native DLL, upstream license, and
 README. The tunnel worker loads the driver after UAC elevation; the account
 daemon and unrelated tasks remain unelevated.
 

@@ -3,7 +3,13 @@ project(ssho_native LANGUAGES C CXX RC)
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR CMAKE_SYSTEM_PROCESSOR MATCHES "ARM")
     message(FATAL_ERROR "Use MSVC targeting Windows x64")
 endif()
-add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/std:c++23>")
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+if(MSVC_VERSION GREATER_EQUAL 1952)
+    set(CMAKE_CXX23_STANDARD_COMPILE_OPTION "/std:c++23")
+endif()
 
 include(FetchContent)
 FetchContent_Declare(winfsp
@@ -52,6 +58,16 @@ target_compile_definitions(ssho-native PRIVATE
 target_include_directories(ssho-native PRIVATE ${wd} ${windivert_SOURCE_DIR}/include)
 target_link_libraries(ssho-native PRIVATE fsp_objects advapi32 credui netapi32
     ntdll rpcrt4 secur32 shlwapi version wldap32)
+
+# WinFsp strips the final architecture suffix from the DLL basename before
+# reading its side-by-side service identifier (ssho-native.dll -> ssho.sxs).
+add_custom_command(TARGET ssho-native POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/ssho.sxs" "$<TARGET_FILE_DIR:ssho-native>")
+install(TARGETS ssho-native RUNTIME DESTINATION .)
+install(FILES ssho.sxs DESTINATION .)
+install(FILES "${winfsp_SOURCE_DIR}/License.txt" DESTINATION . RENAME WinFsp-LICENSE.txt)
+install(SCRIPT drivers.cmake)
 
 include(CTest)
 if(BUILD_TESTING)

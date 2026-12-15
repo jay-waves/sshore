@@ -8,13 +8,24 @@ $env:SSHO_TEST_WINDOWS_CLIENT = Join-Path $testRoot 'ssho.exe'
 $env:SSHO_TEST_FAST_DAEMON = Join-Path $testRoot 'fast-daemon.exe'
 Set-Location $root
 
-$bundle = Get-ChildItem -LiteralPath (Join-Path $root 'packages') -Filter 'ssho_*_windows_amd64_setup.exe' |
+$msi = Get-ChildItem -LiteralPath (Join-Path $root 'packages') -Filter 'ssho_*_windows_amd64.msi' |
     Select-Object -First 1
-$log = Join-Path $env:RUNNER_TEMP 'ssho-setup.log'
-$process = Start-Process $bundle.FullName -ArgumentList '/quiet', '/norestart', '/log', ('"{0}"' -f $log) -Wait -PassThru
-if ($process.ExitCode -ne 0) {
-    Get-Content -LiteralPath $log -Tail 40 -ErrorAction SilentlyContinue
-    throw "Setup bundle failed: $($process.ExitCode)"
+function Invoke-SshoMsi([string]$operation) {
+    $log = Join-Path $env:RUNNER_TEMP "ssho-msi-$operation.log"
+    $arguments = @("/$operation", ('"{0}"' -f $msi.FullName), '/quiet', '/norestart', '/log', ('"{0}"' -f $log))
+    $process = Start-Process msiexec.exe -WindowStyle Hidden -ArgumentList $arguments -Wait -PassThru
+    if ($process.ExitCode -ne 0) {
+        Get-Content -LiteralPath $log -Tail 40 -ErrorAction SilentlyContinue
+        throw "MSI /$operation failed ($($process.ExitCode))"
+    }
+}
+
+Invoke-SshoMsi i
+$driverKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\WinFsp+ssho'
+if (-not (Test-Path -LiteralPath $driverKey)) { throw 'Missing ssho WinFsp service' }
+# Exercise the installed runtime with the test executable as well as the client.
+foreach ($name in 'ssho-native.dll', 'ssho.sxs', 'WinDivert64.sys') {
+    Copy-Item -LiteralPath (Join-Path $env:ProgramFiles "ssho\$name") -Destination $testRoot -Force
 }
 
 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
@@ -29,3 +40,6 @@ $pattern = Get-Content -LiteralPath (Join-Path $testRoot 'pattern') -Raw
 
 & (Join-Path $PSScriptRoot 'windows_sshd.ps1')
 & $testExe '-test.run=^TestWindowsOpenSSH$' '-test.count=1' '-test.timeout=120s' '-test.v'
+
+Invoke-SshoMsi x
+if (Test-Path -LiteralPath $driverKey) { throw 'Uninstall left the ssho WinFsp service registered' }

@@ -6,7 +6,7 @@ release: 1
 maintainer: sshore maintainers
 description: Managed SSH shells, remote mounts and tunnels
 homepage: https://github.com/jay-waves/sshore
-license: MIT
+license: GPL-3.0-only
 contents:
   - src: LICENSE.txt
     dst: /usr/share/doc/ssho/copyright
@@ -43,8 +43,17 @@ contents:
   - src: dist/ssho.exe
     dst: /Program Files/ssho/ssho.exe
     packager: msi
-  - src: dist/WinDivert.dll
-    dst: /Program Files/ssho/WinDivert.dll
+  - src: dist/ssho-native.dll
+    dst: /Program Files/ssho/ssho-native.dll
+    packager: msi
+  - src: dist/ssho.sxs
+    dst: /Program Files/ssho/ssho.sxs
+    packager: msi
+  - src: dist/winfsp_x64.sys
+    dst: /Program Files/ssho/winfsp_x64.sys
+    packager: msi
+  - src: dist/WinFsp-LICENSE.txt
+    dst: /Program Files/ssho/WinFsp-LICENSE.txt
     packager: msi
   - src: dist/WinDivert64.sys
     dst: /Program Files/ssho/WinDivert64.sys
@@ -75,8 +84,9 @@ msi:
   install_dir: ssho
   file_versions:
     "/Program Files/ssho/ssho.exe": ""
-    "/Program Files/ssho/WinDivert.dll": ""
+    "/Program Files/ssho/ssho-native.dll": ""
     "/Program Files/ssho/WinDivert64.sys": ""
+    "/Program Files/ssho/winfsp_x64.sys": ""
   minimal_ui: true
   upgrade:
     downgrade_error_message: A newer ssho version is already installed.

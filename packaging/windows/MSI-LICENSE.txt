@@ -4,5 +4,5 @@ LICENSE.txt.
 WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos
 https://github.com/winfsp/winfsp
 
-The optional setup bundle includes the unmodified official WinFsp installer.
+The WinFsp license is installed as WinFsp-LICENSE.txt.
 Third-party license notices are installed as THIRD_PARTY_LICENSES.txt.
