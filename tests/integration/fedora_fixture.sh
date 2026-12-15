@@ -55,7 +55,8 @@ mkdir -p "$test_group"
         -o ListenAddress=127.0.0.1 -o AuthorizedKeysFile=authorized_keys \
         -o 'SetEnv=SSHO_ID=bbbbbbbb SSHO=cccccccc SSHO_STATE_DIR=stale SSHO_ENV_TEST=retained' \
         -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=no \
-        -o LogLevel=VERBOSE -o AllowUsers=sshore-fixture -o 'Subsystem=sftp internal-sftp'
+        -o PerSourcePenalties=no -o LogLevel=VERBOSE -o AllowUsers=sshore-fixture \
+        -o 'Subsystem=sftp internal-sftp'
 )
 # The peer namespace serves both loopback and LAN targets. Port 2224
 # listens only on the LAN address so a hard-coded loopback dial fails.
@@ -75,7 +76,8 @@ ip netns exec sshore-peer ip link set sshore-peer0 up
         -f /dev/null -p 2223 -h "$fixture/host" \
         -o ListenAddress=198.18.0.2 -o ListenAddress=127.0.0.1 \
         -o AuthorizedKeysFile=authorized_keys -o PasswordAuthentication=no \
-        -o KbdInteractiveAuthentication=no -o PermitRootLogin=no -o LogLevel=VERBOSE \
+        -o KbdInteractiveAuthentication=no -o PermitRootLogin=no \
+        -o PerSourcePenalties=no -o LogLevel=VERBOSE \
         -o AllowUsers=sshore-fixture -o 'Subsystem=sftp internal-sftp'
 ) &
 (
@@ -84,7 +86,8 @@ ip netns exec sshore-peer ip link set sshore-peer0 up
         -f /dev/null -p 2224 -h "$fixture/host" \
         -o ListenAddress=198.18.0.6 \
         -o AuthorizedKeysFile=authorized_keys -o PasswordAuthentication=no \
-        -o KbdInteractiveAuthentication=no -o PermitRootLogin=no -o LogLevel=VERBOSE \
+        -o KbdInteractiveAuthentication=no -o PermitRootLogin=no \
+        -o PerSourcePenalties=no -o LogLevel=VERBOSE \
         -o AllowUsers=sshore-fixture -o 'Subsystem=sftp internal-sftp'
 ) &
 
