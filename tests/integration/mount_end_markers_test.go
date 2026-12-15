@@ -25,6 +25,49 @@ import (
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
 
+func TestMountCombinedAttributes(t *testing.T) {
+	root := t.TempDir()
+	local := filepath.Join(root, "data")
+	if err := os.WriteFile(local, []byte("abcdef"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	remote := mountTestRemotePath(root)
+	client, counts := mountAgentTestClient(t, remote, true, false)
+	name := remote + "/data"
+	var attrs sshfx.Attributes
+	attrs.SetSize(4)
+	const stamp = 1700000000
+	attrs.SetACModTime(stamp, stamp)
+	if err := client.SetStat(t.Context(), name, &attrs); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != 4 || info.ModTime().Unix() != stamp || counts.byType[sshfx.PacketTypeSetStat].Load() != 1 {
+		t.Fatalf("combined path update: %v", info)
+	}
+	f, err := client.OpenFile(name, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var change sshfx.Attributes
+	change.SetSize(2)
+	change.SetPermissions(sshfx.FromGoFileMode(0600))
+	if err := f.SetStat(t.Context(), &change); err != nil {
+		t.Fatal(err)
+	}
+	info, err = f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != 2 || counts.byType[sshfx.PacketTypeFSetStat].Load() != 1 {
+		t.Fatalf("combined handle update: %v", info)
+	}
+}
+
 func TestMountEndMarkers(t *testing.T) {
 	root := t.TempDir()
 	listing := filepath.Join(root, "listing")

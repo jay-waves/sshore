@@ -29,6 +29,8 @@ target selects `local`, so exporting a local source always requires an explicit 
   the volume and handles WinFsp callbacks. The [Go adapter](../internal/mnt/winfsp/files_windows.go)
   tracks open files across renames and forwards requests to the SFTP backend. Unmount stops
   the dispatcher before releasing callbacks and cached handles.
+- The [shared backend](../internal/mnt/sftp/attributes.go) combines compatible SFTP updates.
+  It sends handle timestamps separately because exports may reject them but allow truncation.
 - On Windows, `ssho mount DISTRO[:PATH]` for a registered WSL distribution prints
   its `\\wsl.localhost\DISTRO\...` path directly. It validates that the path is
   a directory and creates no ssho mount task; `~` resolves through the distro's

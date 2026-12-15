@@ -1037,7 +1037,8 @@ func (cl *Client) RemoveAll(pathname string) error {
 	return nil
 }
 
-func (cl *Client) setstat(ctx context.Context, name string, attrs *sshfx.Attributes) error {
+// SetStat applies the supplied attributes in one SSH_FXP_SETSTAT request.
+func (cl *Client) SetStat(ctx context.Context, name string, attrs *sshfx.Attributes) error {
 	return wrapPathError("setstat", name,
 		cl.sendPacket(ctx, nil, &sshfx.SetStatPacket{
 			Path:  name,
@@ -1052,7 +1053,7 @@ func (cl *Client) Truncate(name string, size int64) error {
 	attrs := new(sshfx.Attributes)
 	attrs.SetSize(uint64(size))
 
-	return cl.setstat(context.Background(), name, attrs)
+	return cl.SetStat(context.Background(), name, attrs)
 }
 
 // Chmod changes the mode of the named file to mode.
@@ -1065,7 +1066,7 @@ func (cl *Client) Chmod(name string, mode fs.FileMode) error {
 	attrs := new(sshfx.Attributes)
 	attrs.SetPermissions(sshfx.FromGoFileMode(mode))
 
-	return cl.setstat(context.Background(), name, attrs)
+	return cl.SetStat(context.Background(), name, attrs)
 }
 
 // Chown changes the numeric uid and gid of the named file.
@@ -1078,7 +1079,7 @@ func (cl *Client) Chown(name string, uid, gid int) error {
 	attrs := new(sshfx.Attributes)
 	attrs.SetUserGroup(uint32(uid), uint32(gid))
 
-	return cl.setstat(context.Background(), name, attrs)
+	return cl.SetStat(context.Background(), name, attrs)
 }
 
 // Chtimes changes the access and modification times of the named file,
@@ -1096,7 +1097,7 @@ func (cl *Client) Chtimes(name string, atime, mtime time.Time) error {
 	attrs := new(sshfx.Attributes)
 	attrs.SetACModTime(uint32(atime.Unix()), uint32(mtime.Unix()))
 
-	return cl.setstat(context.Background(), name, attrs)
+	return cl.SetStat(context.Background(), name, attrs)
 }
 
 func (cl *Client) lsetstat(ctx context.Context, name string, attrs *sshfx.Attributes) error {
@@ -1788,7 +1789,8 @@ func (f *File) Name() string {
 	return f.name
 }
 
-func (f *File) setstat(ctx context.Context, attrs *sshfx.Attributes) error {
+// SetStat applies the supplied attributes to the open handle in one SSH_FXP_FSETSTAT request.
+func (f *File) SetStat(ctx context.Context, attrs *sshfx.Attributes) error {
 	if f == nil {
 		return fs.ErrInvalid
 	}
@@ -1812,7 +1814,7 @@ func (f *File) Truncate(size int64) error {
 	attrs := new(sshfx.Attributes)
 	attrs.SetSize(uint64(size))
 
-	return f.setstat(context.Background(), attrs)
+	return f.SetStat(context.Background(), attrs)
 }
 
 // Chmod changes the mode of the file to mode.
@@ -1824,7 +1826,7 @@ func (f *File) Chmod(mode fs.FileMode) error {
 	attrs := new(sshfx.Attributes)
 	attrs.SetPermissions(sshfx.FromGoFileMode(mode))
 
-	return f.setstat(context.Background(), attrs)
+	return f.SetStat(context.Background(), attrs)
 }
 
 // Chown changes the numeric uid and gid of the named file.
@@ -1833,7 +1835,7 @@ func (f *File) Chown(uid, gid int) error {
 	attrs := new(sshfx.Attributes)
 	attrs.SetUserGroup(uint32(uid), uint32(gid))
 
-	return f.setstat(context.Background(), attrs)
+	return f.SetStat(context.Background(), attrs)
 }
 
 // Chtimes sends a request to change the access and modification times of the file.
@@ -1844,7 +1846,7 @@ func (f *File) Chtimes(atime, mtime time.Time) error {
 	attrs := new(sshfx.Attributes)
 	attrs.SetACModTime(uint32(atime.Unix()), uint32(mtime.Unix()))
 
-	return f.setstat(context.Background(), attrs)
+	return f.SetStat(context.Background(), attrs)
 }
 
 // Stat returns the FileInfo structure describing file.

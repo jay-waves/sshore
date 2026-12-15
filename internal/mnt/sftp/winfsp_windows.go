@@ -258,10 +258,8 @@ func (f *ftpWindowsFile) SetBasicInfo(name string, attrs uint32, access, write u
 		mt := ftpWindowsTime(write)
 		update.mtime = &mt
 	}
-	if update != (ftpAttributeUpdate{}) {
-		if err := f.fs.setAttributes(p, f.fileHandle, update); err != nil {
-			return nil, ftpWindowsError(err)
-		}
+	if err := f.fs.setAttributes(p, f.fileHandle, update); err != nil {
+		return nil, ftpWindowsError(err)
 	}
 	if f.handle == nil {
 		info, err := f.fs.statPath(p)
