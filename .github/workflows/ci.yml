@@ -81,11 +81,12 @@ jobs:
         with:
           arch: x64
       - name: Build Windows runtime and extract signed drivers
+        working-directory: native
         run: |
           cmake --preset windows-x64
           cmake --build --preset windows-x64
           ctest --preset windows-x64
-          cmake --install dist/native-windows-x64 --prefix dist
+          cmake --install ../dist/native-windows-x64 --prefix ../dist
       - run: go run ./scripts "$PACKAGE_VERSION"
       - name: Windows integration tests
         if: github.event_name != 'pull_request'

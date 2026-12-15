@@ -22,7 +22,7 @@ Windows SDK, and 7-Zip. Configure from the `native` directory in an x64 MSVC env
 cmake --preset windows-x64
 cmake --build --preset windows-x64
 ctest --preset windows-x64
-cmake --install dist/native-windows-x64 --prefix dist
+cmake --install ../dist/native-windows-x64 --prefix ../dist
 ```
 
 The configure step fetches hash-pinned WinFsp and WinDivert sources. Install extracts their
