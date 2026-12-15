@@ -11,31 +11,26 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
+	"syscall"
 
+	"github.com/jay-waves/sshore/internal/tun/packetqueue"
 	"golang.org/x/sys/windows"
 )
 
 const divertFlowLimit = 4096
 
 type divertTuple struct{ src, dst netip.AddrPort }
-type tcpMapping struct {
-	original, reflected divertTuple
-	session             *Session
-	sequence            uint32
-	expires             time.Time
-	claimed             bool
-}
-
 type windowsTunnel struct {
-	network          *Network
-	mu               sync.Mutex
-	driver           *divertDriver
-	listener         *net.TCPListener
-	relay            uint16
-	forward, reverse map[divertTuple]*tcpMapping
-	udp              map[divertTuple]*udpMapping
-	next             uint16
+	network    *Network
+	mu         sync.RWMutex
+	driver     *divertDriver
+	listener   *net.TCPListener
+	api        *divertAPI
+	routes     uintptr
+	relay      uint16
+	udp        map[divertTuple]*udpMapping
+	batch      packetqueue.Batch[udpReply]
+	sendBuffer []byte
 }
 
 // WinDivert has no account scope. Hold a named object until the last
@@ -61,7 +56,15 @@ func reserveWindowsAddress(addr netip.Addr) (func(), error) {
 
 func newTunnel(n *Network) (Tunnel, bool, error) {
 	n.reserve = reserveWindowsAddress
-	return &windowsTunnel{network: n, forward: make(map[divertTuple]*tcpMapping), reverse: make(map[divertTuple]*tcpMapping), udp: make(map[divertTuple]*udpMapping), next: 49152}, true, nil
+	api, err := loadDivert()
+	if err != nil {
+		return nil, false, err
+	}
+	routes, _, _ := syscall.SyscallN(api.create)
+	if routes == 0 {
+		return nil, false, windows.ERROR_NOT_ENOUGH_MEMORY
+	}
+	return &windowsTunnel{network: n, api: api, routes: routes, udp: make(map[divertTuple]*udpMapping)}, true, nil
 }
 
 func (c *windowsTunnel) Start(s *Session) error {
@@ -77,7 +80,16 @@ func (c *windowsTunnel) Start(s *Session) error {
 		c.relay = listener.Addr().(*net.TCPAddr).AddrPort().Port()
 		go c.accept(listener)
 	}
-	return c.configure(nil)
+	if s.protocol&ProtocolTCP != 0 {
+		c.host(s.host, c.relay)
+	}
+	if err := c.configure(nil); err != nil {
+		if s.protocol&ProtocolTCP != 0 {
+			c.host(s.host, 0)
+		}
+		return err
+	}
+	return nil
 }
 
 func (c *windowsTunnel) configure(exclude *Session) error {
@@ -125,13 +137,17 @@ func (c *windowsTunnel) Release(s *Session) {
 	if err := c.configure(s); err != nil {
 		log.Printf("update WinDivert filter: %v", err)
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, m := range c.forward {
-		if m.session == s {
-			c.deleteTCP(m)
-		}
+	if s.protocol&ProtocolTCP != 0 {
+		c.host(s.host, 0)
 	}
+}
+
+func ipWord(ip netip.Addr) uintptr {
+	a := ip.As4()
+	return uintptr(binary.LittleEndian.Uint32(a[:]))
+}
+func (c *windowsTunnel) host(ip netip.Addr, relay uint16) {
+	syscall.SyscallN(c.api.host, c.routes, ipWord(ip), uintptr(relay))
 }
 
 func (c *windowsTunnel) Close() {
@@ -145,16 +161,23 @@ func (c *windowsTunnel) Close() {
 	if d != nil {
 		d.dispose()
 	}
+	c.mu.Lock()
+	syscall.SyscallN(c.api.destroy, c.routes)
+	c.routes = 0
+	c.mu.Unlock()
 }
 
 func (c *windowsTunnel) read(d *divertDriver) {
 	defer close(d.done)
 	buf := make([]byte, divertBatchSize*divertMaxPacketSize)
-	addresses := make([]divertPacket, divertBatchSize)
+	var packets [divertBatchSize]divertDatagram
 	for {
-		bytes, count, err := d.receive(buf, addresses)
-		if err == nil {
-			err = c.processBatch(d, buf[:bytes], addresses[:count])
+		n, err := d.pump(c.routes, buf, &packets)
+		for _, m := range packets[:n] {
+			key := divertTuple{netip.AddrPortFrom(netip.AddrFrom4(m.src), m.sport), netip.AddrPortFrom(netip.AddrFrom4(m.dst), m.dport)}
+			if s := c.network.host(key.dst.Addr(), ProtocolUDP); s != nil && s.ctx.Err() == nil {
+				c.queueUDP(s, key, m, buf[m.offset:m.offset+m.size])
+			}
 		}
 		if err != nil {
 			// Shutdown wakes the old reader after its queued packets drain.
@@ -180,173 +203,26 @@ func (c *windowsTunnel) tunnelFailed(d *divertDriver, err error) {
 	}
 }
 
-func (c *windowsTunnel) processBatch(d *divertDriver, data []byte, addresses []divertPacket) error {
-	out := data[:0]
-	send := addresses[:0]
-	for _, addr := range addresses {
-		packet := data[:addr.length]
-		data = data[addr.length:]
-		keep, modified := c.process(packet, &addr)
-		if !keep {
-			continue
-		}
-		if modified {
-			addr.rewrite = 1
-		}
-		out = append(out, packet...)
-		send = append(send, addr)
-	}
-	if len(send) == 0 {
-		return nil
-	}
-	return d.send(out, send)
-}
-
-func (c *windowsTunnel) process(p []byte, addr *divertPacket) (keep, modified bool) {
-	off := int(p[0]&15) * 4
-	if p[0]>>4 != 4 || len(p) < off+8 || binary.BigEndian.Uint16(p[6:8])&0x3fff != 0 {
-		return true, false
-	}
-	t := divertTuple{
-		netip.AddrPortFrom(netip.AddrFrom4([4]byte(p[12:16])), binary.BigEndian.Uint16(p[off:])),
-		netip.AddrPortFrom(netip.AddrFrom4([4]byte(p[16:20])), binary.BigEndian.Uint16(p[off+2:])),
-	}
-	switch p[9] {
-	case 6:
-		if len(p) < off+20 {
-			return true, false
-		}
-		return c.translateTCP(p, off, t)
-	case 17:
-		length := int(binary.BigEndian.Uint16(p[off+4:]))
-		if length < 8 || off+length > len(p) {
-			return true, false
-		}
-		s := c.session(t.dst.Addr(), ProtocolUDP)
-		if s == nil {
-			return true, false
-		}
-		c.queueUDP(s, t, *addr, p[off+8:off+length])
-		return false, false
-	}
-	return true, false
-}
-
-func (c *windowsTunnel) session(ip netip.Addr, protocol Protocol) *Session {
-	s := c.network.host(ip, protocol)
-	if s == nil || s.ctx.Err() != nil {
-		return nil
-	}
-	return s
-}
-
-func (c *windowsTunnel) translateTCP(p []byte, off int, t divertTuple) (bool, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if m := c.reverse[t]; m != nil {
-		rewriteIPv4(p, off, m.original.dst, m.original.src)
-		return true, true
-	}
-	s := c.session(t.dst.Addr(), ProtocolTCP)
-	if s == nil {
-		return true, false
-	}
-	syn := p[off+13]&0x12 == 0x02
-	seq := binary.BigEndian.Uint32(p[off+4:])
-	now := time.Time{}
-	m := c.forward[t]
-	if m != nil && !m.expires.IsZero() {
-		now = time.Now()
-		if !now.Before(m.expires) {
-			c.deleteTCP(m)
-			m = nil
-		}
-	}
-	if m == nil {
-		if !syn {
-			return false, false
-		}
-		if now.IsZero() {
-			now = time.Now()
-		}
-		for _, f := range c.forward {
-			if !f.expires.IsZero() && !now.Before(f.expires) {
-				c.deleteTCP(f)
-			}
-		}
-		if len(c.forward) >= divertFlowLimit {
-			return false, false
-		}
-		for i := 0; i < 16384; i++ {
-			port := c.next
-			c.next++
-			if c.next == 0 {
-				c.next = 49152
-			}
-			if port == c.relay {
-				continue
-			}
-			translated := divertTuple{netip.AddrPortFrom(t.dst.Addr(), port), netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), c.relay)}
-			reverse := divertTuple{translated.dst, translated.src}
-			if c.reverse[reverse] != nil {
-				continue
-			}
-			m = &tcpMapping{original: t, reflected: translated, session: s, sequence: seq, expires: now.Add(2 * time.Minute)}
-			c.forward[t], c.reverse[reverse] = m, m
-			break
-		}
-	}
-	if m == nil || m.session != s || syn && m.sequence != seq {
-		return false, false
-	}
-	rewriteIPv4(p, off, m.reflected.src, m.reflected.dst)
-	return true, true
-}
-
-func (c *windowsTunnel) deleteTCP(m *tcpMapping) {
-	delete(c.forward, m.original)
-	delete(c.reverse, divertTuple{m.reflected.dst, m.reflected.src})
-}
-
-func rewriteIPv4(p []byte, off int, src, dst netip.AddrPort) {
-	a, b := src.Addr().As4(), dst.Addr().As4()
-	copy(p[12:16], a[:])
-	copy(p[16:20], b[:])
-	binary.BigEndian.PutUint16(p[off:], src.Port())
-	binary.BigEndian.PutUint16(p[off+2:], dst.Port())
-}
-
 func (c *windowsTunnel) accept(listener *net.TCPListener) {
 	for {
 		conn, err := listener.AcceptTCP()
 		if err != nil {
 			return
 		}
-		key := divertTuple{conn.LocalAddr().(*net.TCPAddr).AddrPort(), conn.RemoteAddr().(*net.TCPAddr).AddrPort()}
-		c.mu.Lock()
-		m := c.reverse[key]
-		claimed := m != nil && !m.claimed && m.session.ctx.Err() == nil && time.Now().Before(m.expires)
-		if claimed {
-			m.claimed = true
-			m.expires = time.Time{}
+		peer := conn.RemoteAddr().(*net.TCPAddr).AddrPort()
+		c.mu.RLock()
+		s := c.network.host(peer.Addr(), ProtocolTCP)
+		var port uintptr
+		if c.routes != 0 && s != nil && s.ctx.Err() == nil {
+			port, _, _ = syscall.SyscallN(c.api.claim, c.routes, ipWord(peer.Addr()), uintptr(peer.Port()), 0)
 		}
-		c.mu.Unlock()
-		if !claimed {
-			_ = conn.Close()
-			continue
-		}
-		if !m.session.startWorker(func() {
-			defer c.finishTCP(m)
-			m.session.relayTCP(conn, m.original.dst)
+		c.mu.RUnlock()
+		if port == 0 || !s.startWorker(func() {
+			// Release waits for workers before retiring this host's native routes.
+			defer syscall.SyscallN(c.api.claim, c.routes, ipWord(peer.Addr()), uintptr(peer.Port()), 1)
+			s.relayTCP(conn, netip.AddrPortFrom(peer.Addr(), uint16(port)))
 		}) {
 			_ = conn.Close()
-			c.finishTCP(m)
 		}
 	}
-}
-
-func (c *windowsTunnel) finishTCP(m *tcpMapping) {
-	c.mu.Lock()
-	m.expires = time.Now().Add(2 * time.Minute)
-	c.mu.Unlock()
 }

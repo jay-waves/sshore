@@ -14,6 +14,11 @@ struct original_value {
     __u64 cgroup_id;
 };
 
+struct udp_route {
+    __u64 cookie;
+    struct original_value original;
+};
+
 struct tuple_key {
     __u8 addr[16];
     __u16 port;

@@ -104,55 +104,70 @@ struct route {
     uint16_t port;
 };
 
-static int original(struct redirect *r, uint64_t cookie, int proto, struct original_value *v)
+static int valid(const struct original_value *v, int proto)
 {
-    if (bpf_map_lookup_elem(r->originals, &cookie, v))
-        return errno;
-    if (v->family != AF_INET || !v->port || !v->pid || v->pid > INT32_MAX ||
-        (v->protocol != proto && !(proto == IPPROTO_UDP && v->protocol == (IPPROTO_UDP | 0x80))))
-        return EPROTO;
-    return 0;
+    return v->family == AF_INET && v->port && v->pid && v->pid <= INT32_MAX &&
+           (v->protocol == proto || (proto == IPPROTO_UDP && v->protocol == (IPPROTO_UDP | 0x80)));
 }
 
-// A TCP peer is consumed once. UDP uses the per-socket loopback relay.
 int SshoBpfResolve(struct redirect *r, const uint8_t *ip, uint16_t peer_port, struct route *out)
 {
     struct tuple_key key = {.family = AF_INET, .protocol = IPPROTO_TCP, .port = htons(peer_port)};
-    if (peer_port) {
-        memcpy(key.addr, ip, 4);
-        if (bpf_map_lookup_elem(r->tuples, &key, &out->cookie))
-            return errno;
-    } else if (bpf_map_lookup_elem(r->relays, ip, &out->cookie))
-        return errno;
-
+    memcpy(key.addr, ip, 4);
     struct original_value v;
-    int err = original(r, out->cookie, peer_port ? IPPROTO_TCP : IPPROTO_UDP, &v);
-    if (err)
-        return err;
+    if (bpf_map_lookup_elem(r->tuples, &key, &out->cookie) ||
+        bpf_map_lookup_elem(r->originals, &out->cookie, &v))
+        return errno;
+    if (!valid(&v, IPPROTO_TCP))
+        return EPROTO;
     memcpy(out->ip, v.addr, 4);
     out->port = ntohs(v.port);
-    if (peer_port) {
-        bpf_map_delete_elem(r->tuples, &key);
-        bpf_map_delete_elem(r->originals, &out->cookie);
-    }
+    bpf_map_delete_elem(r->tuples, &key);
+    bpf_map_delete_elem(r->originals, &out->cookie);
     return 0;
 }
 
-int SshoBpfReply(struct redirect *r, uint64_t cookie, const uint8_t *ip, uint16_t port)
+// Each slot starts with its relay in ip. A zero cookie marks a rejected slot.
+void SshoBpfResolveBatch(struct redirect *r, struct route *slots, size_t count)
 {
-    struct original_value v;
-    int err = original(r, cookie, IPPROTO_UDP, &v);
-    if (err)
-        return err;
-    return v.port == htons(port) && !memcmp(v.addr, ip, 4) ? 0 : EADDRNOTAVAIL;
+    for (size_t i = 0; i < count; ++i) {
+        struct udp_route v;
+        struct route *out = &slots[i];
+        out->cookie = 0;
+        if (!bpf_map_lookup_elem(r->relays, out->ip, &v) && valid(&v.original, IPPROTO_UDP)) {
+            out->cookie = v.cookie;
+            memcpy(out->ip, v.original.addr, 4);
+            out->port = ntohs(v.original.port);
+        }
+    }
+}
+
+struct reply {
+    struct route expected;
+    uint8_t relay[4];
+    int32_t error;
+};
+_Static_assert(sizeof(struct route) == 16 && sizeof(struct reply) == 24, "Go route ABI");
+
+void SshoBpfCheckReplies(struct redirect *r, struct reply *replies, size_t count)
+{
+    for (size_t i = 0; i < count; ++i) {
+        struct reply *p = &replies[i];
+        struct udp_route v;
+        if (bpf_map_lookup_elem(r->relays, p->relay, &v)) {
+            p->error = errno;
+            continue;
+        }
+        p->error = v.cookie == p->expected.cookie && valid(&v.original, IPPROTO_UDP) &&
+                   v.original.port == htons(p->expected.port) && !memcmp(v.original.addr, p->expected.ip, 4)
+                   ? 0 : EADDRNOTAVAIL;
+    }
 }
 
 void SshoBpfRelease(struct redirect *r, uint64_t cookie, const uint8_t *relay)
 {
-    // Connected sockets need their connect-hook state for the next association.
-    struct original_value v;
-    if (!original(r, cookie, IPPROTO_UDP, &v) && v.protocol == IPPROTO_UDP) {
+    struct udp_route v;
+    if (!bpf_map_lookup_elem(r->relays, relay, &v) && v.cookie == cookie &&
+        v.original.protocol == IPPROTO_UDP)
         bpf_map_delete_elem(r->relays, relay);
-        bpf_map_delete_elem(r->originals, &cookie);
-    }
 }

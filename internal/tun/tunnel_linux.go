@@ -6,12 +6,10 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
-	"time"
 
 	linuxebpf "github.com/jay-waves/sshore/internal/tun/ebpf_linux"
 )
@@ -22,43 +20,6 @@ type linuxTunnel struct {
 	cancel  context.CancelFunc
 	backend *linuxebpf.Backend
 }
-
-type packetConn struct {
-	port               linuxebpf.PacketPort
-	defaultDestination netip.AddrPort
-}
-
-func (p packetConn) ReadFrom(buf []byte) (int, net.Addr, error) {
-	packet, err := p.port.ReadPacket(context.Background())
-	if err != nil {
-		return 0, nil, err
-	}
-	return copy(buf, packet.Payload), net.UDPAddrFromAddrPort(packet.Dst), nil
-}
-func (p packetConn) WriteTo(buf []byte, addr net.Addr) (int, error) {
-	destination := p.defaultDestination
-	if addr != nil {
-		udp, ok := addr.(*net.UDPAddr)
-		if !ok {
-			return 0, fmt.Errorf("invalid UDP destination %T", addr)
-		}
-		dst, ok := netip.AddrFromSlice(udp.IP)
-		if !ok {
-			return 0, fmt.Errorf("invalid UDP destination %v", addr)
-		}
-		destination = netip.AddrPortFrom(dst, uint16(udp.Port))
-	}
-	packet := linuxebpf.Packet{Dst: destination, Payload: append([]byte(nil), buf...)}
-	if err := p.port.WritePacket(context.Background(), packet); err != nil {
-		return 0, err
-	}
-	return len(buf), nil
-}
-func (p packetConn) Close() error                   { return p.port.Close() }
-func (packetConn) LocalAddr() net.Addr              { return &net.UDPAddr{} }
-func (packetConn) SetDeadline(time.Time) error      { return nil }
-func (packetConn) SetReadDeadline(time.Time) error  { return nil }
-func (packetConn) SetWriteDeadline(time.Time) error { return nil }
 
 func newTunnel(n *Network) (Tunnel, bool, error) {
 	return &linuxTunnel{network: n}, true, nil
@@ -99,7 +60,10 @@ func (c *linuxTunnel) forward(runCtx context.Context, flows <-chan linuxebpf.Flo
 	for flow := range flows {
 		if flow.Proto == linuxebpf.DestinationUDP && flow.Packets != nil {
 			session := c.network.host(flow.OrigDst.Addr(), ProtocolUDP)
-			if session == nil || !session.startWorker(func() { session.relayUDP(packetConn{flow.Packets, flow.OrigDst}, flow.OrigDst) }) {
+			if session == nil || !session.startWorker(func() {
+				defer flow.Packets.Close()
+				session.relayUDP(flow.OrigDst, flow.Packets.Input(), flow.Packets.Reply)
+			}) {
 				_ = flow.Packets.Close()
 			}
 			continue

@@ -112,7 +112,7 @@ func relayTunUDP(stream sshio.Stream, socket net.Conn, lowLatency bool) {
 // Drain the UDP socket even while the SSH stream is blocked. Only complete
 // datagrams waiting to start a write may be dropped.
 func relayQueuedReplies(socket net.Conn, out *sshio.Datagram) {
-	q := packetqueue.New[[]byte](16, true)
+	q := packetqueue.New[*packetqueue.Frame](16, true)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -123,18 +123,17 @@ func relayQueuedReplies(socket net.Conn, out *sshio.Datagram) {
 			if err != nil {
 				return
 			}
-			if len(q.C) < cap(q.C) {
-				q.Offer(append([]byte(nil), buf[:n]...))
-			}
+			packetqueue.Enqueue(q, buf[:n])
 		}
 	}()
-	packet := sshio.NewDatagramPacket(maxUDPPacket)
 	for e := range q.C {
-		if e.Expired() {
-			continue
+		f := e.Value
+		var err error
+		if !e.Expired() {
+			err = out.WritePacket(f.Packet, f.Size)
 		}
-		copy(packet.Payload(), e.Value)
-		if err := out.WritePacket(packet, len(e.Value)); err != nil {
+		f.Release()
+		if err != nil {
 			break
 		}
 	}
@@ -240,6 +239,10 @@ func (c *sshUDPConn) ReadFrom(p []byte) (int, net.Addr, error) {
 }
 
 func (c *sshUDPConn) WriteTo(p []byte, _ net.Addr) (int, error) {
+	return c.write(p, nil)
+}
+
+func (c *sshUDPConn) write(p []byte, owned *sshio.DatagramPacket) (int, error) {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	// Pipeline the target and first framed datagram in one mux write.
@@ -259,6 +262,12 @@ func (c *sshUDPConn) WriteTo(p []byte, _ net.Addr) (int, error) {
 			return 0, io.ErrShortWrite
 		}
 		c.started = true
+		return len(p), nil
+	}
+	if owned != nil {
+		if err := c.datagram.WritePacket(owned, len(p)); err != nil {
+			return 0, err
+		}
 		return len(p), nil
 	}
 	if c.writeFrame == nil || len(c.writeFrame.Payload()) < len(p) {

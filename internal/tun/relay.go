@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"sync"
 	"time"
+
+	"github.com/jay-waves/sshore/internal/tun/packetqueue"
 )
 
 const (
@@ -81,60 +83,61 @@ func pipeTCP(ctx context.Context, origin, remote net.Conn) {
 	<-done
 }
 
-func (s *Session) relayUDP(origin net.PacketConn, target netip.AddrPort) {
+// Each direction owns one writer. No per-datagram address conversions or
+// intermediate relay buffer are needed for a connected tunnel association.
+func (s *Session) relayUDP(target netip.AddrPort, in <-chan packetqueue.Entry[*packetqueue.Frame], reply func([]byte) error) {
 	ctx, cancel := context.WithTimeout(s.ctx, tcpConnectTimeout)
 	remote, err := s.dialer.DialUDP(ctx, target)
 	cancel()
 	if err != nil {
-		_ = origin.Close()
 		return
 	}
-	defer remote.Close()
-	defer origin.Close()
-	pipeUDP(s.ctx, origin, remote, net.UDPAddrFromAddrPort(target))
-}
-
-func pipeUDP(ctx context.Context, origin, remote net.PacketConn, target net.Addr) {
-	var closeOnce sync.Once
-	closeBoth := func() {
-		closeOnce.Do(func() {
-			go remote.Close()
-			_ = origin.Close()
-		})
-	}
-	stop := context.AfterFunc(ctx, closeBoth)
+	ctx, stop := context.WithCancel(s.ctx)
 	defer stop()
-	defer closeBoth()
-
-	idle := time.AfterFunc(udpIdleLimit, closeBoth)
+	defer remote.Close()
+	wake := context.AfterFunc(ctx, func() { _ = remote.Close() })
+	defer wake()
+	idle := time.AfterFunc(udpIdleLimit, stop)
 	defer idle.Stop()
-	resetIdle := func() { idle.Reset(udpIdleLimit) }
-
-	copyPackets := func(dst, src net.PacketConn, to net.Addr) {
-		buffer := udpRelayBuffers.Get().([]byte)
-		defer udpRelayBuffers.Put(buffer)
-		for {
-			n, _, err := src.ReadFrom(buffer)
-			if err != nil {
-				closeBoth()
-				return
-			}
-			resetIdle()
-			_ = dst.SetWriteDeadline(time.Now().Add(udpIdleLimit))
-			if _, err := dst.WriteTo(buffer[:n], to); err != nil {
-				closeBoth()
-				return
-			}
-		}
-	}
-
 	done := make(chan struct{})
 	go func() {
-		copyPackets(remote, origin, target)
-		close(done)
+		defer close(done)
+		defer stop()
+		addr := net.UDPAddrFromAddrPort(target)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case e := <-in:
+				f := e.Value
+				if e.Expired() {
+					f.Release()
+					continue
+				}
+				_ = remote.SetWriteDeadline(time.Now().Add(tcpConnectTimeout))
+				var err error
+				data := f.Packet.Payload()[:f.Size]
+				if ssh, ok := remote.(*sshUDPConn); ok {
+					_, err = ssh.write(data, f.Packet)
+				} else {
+					_, err = remote.WriteTo(data, addr)
+				}
+				f.Release()
+				if err != nil {
+					return
+				}
+				idle.Reset(udpIdleLimit)
+			}
+		}
 	}()
-	// The TUN endpoint is connected to the original client. The address
-	// returned by the SSH side identifies the imported host.
-	copyPackets(origin, remote, nil)
-	<-done
+	defer func() { stop(); <-done }()
+	buf := udpRelayBuffers.Get().([]byte)
+	defer udpRelayBuffers.Put(buf)
+	for {
+		n, _, err := remote.ReadFrom(buf)
+		if err != nil || reply(buf[:n]) != nil {
+			return
+		}
+		idle.Reset(udpIdleLimit)
+	}
 }

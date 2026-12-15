@@ -99,7 +99,26 @@ func checkVirtualAddress(t *testing.T, reverse bool) {
 	if tcp.Addr() != udp.Addr() {
 		t.Fatal("lost shared address after restarting TCP")
 	}
-	udp.Close()
+	// Replacing the capture filter must preserve established TCP translations.
+	held, err := net.DialTimeout("tcp4", address, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	_ = held.SetDeadline(time.Now().Add(3 * time.Second))
+	for _, want := range []string{"before", "after"} {
+		if want == "after" {
+			udp.Close()
+		}
+		if _, err := io.WriteString(held, want); err != nil {
+			t.Fatal(err)
+		}
+		got := make([]byte, len(want))
+		if _, err := io.ReadFull(held, got); err != nil || string(got) != want {
+			t.Fatalf("TCP %s UDP removal: %q, %v", want, got, err)
+		}
+	}
+	held.Close()
 	check("tcp4")
 	quic := start(tun.ProtocolQUIC)
 	check("udp4")

@@ -45,13 +45,16 @@ func TestUDPBatchPreservesRelayAndDatagramBoundaries(t *testing.T) {
 	}
 	receiver.SetReadDeadline(time.Now().Add(3 * time.Second))
 	received := 0
-	err = receiveUDP4(receiver, func(from netip.AddrPort, dst netip.Addr, data []byte) {
-		if from != peer || dst != relay(received) || !bytes.Equal(data, payloads[received]) {
-			t.Fatalf("packet %d from %s to %s, length %d", received, from, dst, len(data))
-		}
-		received++
-		if received == len(payloads) {
-			receiver.Close()
+	err = receiveUDP4(receiver, func(batch []receivedUDP) {
+		for _, m := range batch {
+			from, dst, data := m.peer, m.relay, m.payload
+			if from != peer || dst != relay(received) || !bytes.Equal(data, payloads[received]) {
+				t.Fatalf("packet %d from %s to %s, length %d", received, from, dst, len(data))
+			}
+			received++
+			if received == len(payloads) {
+				receiver.Close()
+			}
 		}
 	})
 	if !errors.Is(err, net.ErrClosed) || received != len(payloads) {
@@ -64,9 +67,12 @@ func TestFullUDPAssociationDoesNotBlockAnotherSocket(t *testing.T) {
 	first := makeUDPSessionKey("udp4", peer, 1)
 	second := makeUDPSessionKey("udp4", peer, 2)
 	b := Backend{sessions: map[udpSessionKey]*packetPort{
-		first: {in: packetqueue.New[Packet](1, false)}, second: {in: packetqueue.New[Packet](1, false)},
+		first: {in: packetqueue.New[*packetqueue.Frame](1, false)}, second: {in: packetqueue.New[*packetqueue.Frame](1, false)},
 	}}
 	dst := netip.MustParseAddrPort("10.0.0.0:53")
+	for _, port := range b.sessions {
+		port.expected = route{ip: dst.Addr().As4(), port: dst.Port()}
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -84,8 +90,8 @@ func TestFullUDPAssociationDoesNotBlockAnotherSocket(t *testing.T) {
 	for key, want := range map[udpSessionKey]byte{first: 0, second: 2} {
 		select {
 		case p := <-b.sessions[key].in.C:
-			if !bytes.Equal(p.Value.Payload, []byte{want}) {
-				t.Fatalf("cookie %d: payload %v", key.cookie, p.Value.Payload)
+			if !bytes.Equal(p.Value.Packet.Payload()[:p.Value.Size], []byte{want}) {
+				t.Fatalf("cookie %d: payload %v", key.cookie, p.Value.Packet.Payload()[:p.Value.Size])
 			}
 		default:
 			t.Fatalf("cookie %d lost its first packet", key.cookie)
@@ -110,7 +116,7 @@ func TestIdleUDPBatchReaderStopsOnClose(t *testing.T) {
 	got := make(chan struct{}, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- receiveUDP4(conn, func(netip.AddrPort, netip.Addr, []byte) { got <- struct{}{} })
+		done <- receiveUDP4(conn, func([]receivedUDP) { got <- struct{}{} })
 	}()
 	select {
 	case <-got:

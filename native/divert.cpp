@@ -1,3 +1,12 @@
+#define NOMINMAX
+#include <array>
+#include <bitset>
+#include <chrono>
+#include <compare>
+#include <map>
+#include <mutex>
+#include <span>
+#include <vector>
 #define WINDIVERTEXPORT extern
 #include <windivert.h>
 #include <cstdint>
@@ -115,4 +124,249 @@ API BOOL SshoDivertShutdown(HANDLE handle)
 API BOOL SshoDivertClose(HANDLE handle)
 {
     return WinDivertClose(handle);
+}
+
+// The table belongs to the tunnel, not the filter handle. During filter
+// replacement the draining and replacement readers share the same mappings.
+namespace {
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+constexpr unsigned firstPort = 49152;
+constexpr unsigned flowLimit = 4096;
+constexpr uint32_t loopback = 0x0100007f; // IPv4 bytes in memory on amd64
+
+struct Tuple {
+    uint32_t src, dst;
+    uint16_t sport, dport;
+    auto operator<=>(const Tuple &) const = default;
+};
+
+uint16_t port(const uint8_t *p) { return uint16_t(p[0] << 8 | p[1]); }
+void put(uint8_t *p, uint16_t value) { p[0] = uint8_t(value >> 8); p[1] = uint8_t(value); }
+
+Tuple endpoints(const uint8_t *ip, unsigned off)
+{
+    Tuple t{};
+    std::memcpy(&t.src, ip + 12, 4);
+    std::memcpy(&t.dst, ip + 16, 4);
+    t.sport = port(ip + off);
+    t.dport = port(ip + off + 2);
+    return t;
+}
+
+void rewrite(uint8_t *ip, unsigned off, const Tuple &t)
+{
+    std::memcpy(ip + 12, &t.src, 4);
+    std::memcpy(ip + 16, &t.dst, 4);
+    put(ip + off, t.sport);
+    put(ip + off + 2, t.dport);
+}
+
+struct Flow {
+    Tuple original;
+    uint32_t sequence;
+    Clock::time_point expires;
+    bool claimed;
+};
+
+struct Routes {
+    std::mutex mu;
+    std::bitset<65536> active;
+    std::map<Tuple, uint16_t> forward;
+    // A reflected port is unique across the tunnel. Direct lookup avoids a
+    // second tree traversal on replies and on listener accept.
+    std::array<Flow, 65536 - firstPort> slots{};
+    Clock::time_point nextSweep{};
+    unsigned cursor = 0;
+    uint16_t relay = 0;
+
+    Flow *find(uint32_t ip, uint16_t p)
+    {
+        if (p < firstPort)
+            return nullptr;
+        auto &f = slots[p - firstPort];
+        return f.original.dst == ip && ip ? &f : nullptr;
+    }
+
+    void remove(Flow &f)
+    {
+        forward.erase(f.original);
+        f = {};
+    }
+
+    bool translate(uint8_t *p, unsigned off, Clock::time_point now)
+    {
+        const auto t = endpoints(p, off);
+        if (t.src == loopback && t.sport == relay) {
+            if (auto f = find(t.dst, t.dport); f && f->expires > now) {
+                const auto &a = f->original;
+                rewrite(p, off, {a.dst, a.src, a.dport, a.sport});
+                return true;
+            }
+        }
+        if (!active[t.dst >> 16])
+            return false;
+        const bool syn = (p[off + 13] & 0x12) == 2;
+        uint32_t seq;
+        std::memcpy(&seq, p + off + 4, 4);
+        auto it = forward.find(t);
+        if (it != forward.end() && slots[it->second - firstPort].expires <= now) {
+            remove(slots[it->second - firstPort]);
+            it = forward.end();
+        }
+        uint16_t reflected;
+        if (it != forward.end()) {
+            reflected = it->second;
+            if (syn && slots[reflected - firstPort].sequence != seq)
+                return false;
+        } else {
+            if (!syn)
+                return false;
+            if (forward.size() >= flowLimit) {
+                if (now < nextSweep)
+                    return false;
+                nextSweep = now + 1s;
+                for (auto &f : slots)
+                    if (f.original.dst && f.expires <= now)
+                        remove(f);
+                if (forward.size() >= flowLimit)
+                    return false;
+            }
+            do {
+                reflected = uint16_t(firstPort + cursor);
+                cursor = (cursor + 1) % slots.size();
+            } while (reflected == relay || slots[reflected - firstPort].original.dst);
+            forward.emplace(t, reflected);
+            slots[reflected - firstPort] = {t, seq, now + 2min, false};
+        }
+        rewrite(p, off, {t.dst, loopback, reflected, relay});
+        return true;
+    }
+};
+
+struct Datagram {
+    Packet context;
+    Tuple tuple;
+    uint32_t offset, size;
+};
+static_assert(sizeof(Datagram) == 112);
+} // namespace
+
+API Routes *SshoRoutesCreate() { return new (std::nothrow) Routes{}; }
+API void SshoRoutesDestroy(Routes *r) { delete r; }
+
+API void SshoRoutesHost(Routes *r, uint32_t ip, uint16_t relay)
+{
+    std::lock_guard lock(r->mu);
+    r->active[ip >> 16] = relay != 0;
+    if (relay)
+        r->relay = relay;
+    else
+        for (auto &f : r->slots)
+            if (f.original.dst == ip)
+                r->remove(f);
+}
+
+API unsigned SshoRoutesClaim(Routes *r, uint32_t ip, uint16_t p, BOOL finish)
+{
+    std::lock_guard lock(r->mu);
+    auto f = r->find(ip, p);
+    if (!f)
+        return 0;
+    const auto now = Clock::now();
+    if (finish) {
+        f->expires = now + 2min;
+        return 0;
+    }
+    if (f->claimed || f->expires <= now)
+        return 0;
+    f->claimed = true;
+    f->expires = Clock::time_point::max();
+    return f->original.dport;
+}
+
+// Stay in native code across TCP-only batches. The caller borrows UDP slices
+// until the next pump. Mixed batches need scratch space only after a UDP gap.
+API DWORD SshoDivertPump(HANDLE handle, Routes *r, uint8_t *data, size_t capacity,
+                         Datagram *udp, UINT *received) try
+{
+    Packet packets[batchLimit];
+    std::vector<uint8_t> scratch;
+    for (;;) {
+        UINT bytes, count;
+        DWORD err = SshoDivertReceiveBatch(handle, data, capacity, packets, batchLimit, &bytes, &count);
+        if (err)
+            return err;
+        UINT offset = 0, kept = 0, total = 0, n = 0;
+        scratch.clear();
+        {
+            std::lock_guard lock(r->mu);
+            const auto now = Clock::now();
+            for (auto &pkt : std::span(packets, count)) {
+                const UINT start = offset;
+                auto p = data + start;
+                offset += pkt.length;
+                const unsigned off = (p[0] & 15) * 4;
+                if (p[0] >> 4 == 4 && !(port(p + 6) & 0x3fff)) {
+                    if (p[9] == 6 && pkt.length >= off + 20) {
+                        if (!r->translate(p, off, now))
+                            continue;
+                        pkt.rewrite = 1;
+                    } else if (p[9] == 17 && pkt.length >= off + 8) {
+                        const UINT length = port(p + off + 4);
+                        if (length >= 8 && length <= pkt.length - off) {
+                            udp[n++] = {pkt, endpoints(p, off), start + off + 8, length - 8};
+                            continue;
+                        }
+                    }
+                }
+                if (total != start) {
+                    if (scratch.empty() && total)
+                        scratch.assign(data, data + total);
+                    scratch.insert(scratch.end(), p, p + pkt.length);
+                }
+                total += pkt.length;
+                packets[kept++] = pkt;
+            }
+        }
+        if (kept) {
+            err = SshoDivertSend(handle, scratch.empty() ? data : scratch.data(), total, packets, kept);
+            if (err)
+                return err;
+        }
+        if (n) {
+            *received = n;
+            return ERROR_SUCCESS;
+        }
+    }
+} catch (const std::bad_alloc &) {
+    return ERROR_NOT_ENOUGH_MEMORY;
+}
+
+API DWORD SshoDivertReplies(HANDLE handle, uint8_t *data, size_t bytes,
+                            const Datagram *udp, size_t count)
+{
+    if (!count || count > batchLimit)
+        return ERROR_INVALID_PARAMETER;
+    Packet packets[batchLimit];
+    size_t offset = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const auto &d = udp[i];
+        if (d.size > 65507 || d.size + 28 > bytes - offset)
+            return ERROR_INVALID_DATA;
+        auto p = data + offset;
+        std::memset(p, 0, 28);
+        p[0] = 0x45;
+        p[8] = 64;
+        p[9] = 17;
+        put(p + 2, uint16_t(d.size + 28));
+        put(p + 24, uint16_t(d.size + 8));
+        const auto &t = d.tuple;
+        rewrite(p, 20, {t.dst, t.src, t.dport, t.sport});
+        packets[i] = d.context;
+        packets[i].length = d.size + 28;
+        packets[i].rewrite = 1;
+        offset += d.size + 28;
+    }
+    return SshoDivertSend(handle, data, bytes, packets, count);
 }

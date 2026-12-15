@@ -12,33 +12,11 @@ import (
 	"syscall"
 )
 
-type Packet struct {
-	Dst     netip.AddrPort
-	Payload []byte
-}
-
-func (p Packet) Validate() error {
-	if !p.Dst.IsValid() || p.Dst.Port() == 0 || p.Dst.Addr().Zone() != "" {
-		return errors.New("invalid UDP destination")
-	}
-	// The 16-bit datagram length includes the eight-byte UDP header.
-	if len(p.Payload) > 65535-8 {
-		return errors.New("UDP payload too large")
-	}
-	return nil
-}
-
-type PacketPort interface {
-	ReadPacket(context.Context) (Packet, error)
-	WritePacket(context.Context, Packet) error
-	Close() error
-}
-
 type Flow struct {
 	Proto   uint8
 	OrigDst netip.AddrPort
 	Conn    net.Conn
-	Packets PacketPort
+	Packets *packetPort
 }
 
 type Backend struct {

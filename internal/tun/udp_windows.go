@@ -3,95 +3,63 @@
 package tun
 
 import (
-	"context"
-	"encoding/binary"
-	"time"
+	"net"
 
 	"github.com/jay-waves/sshore/internal/tun/packetqueue"
 )
 
 type udpMapping struct {
-	packets packetqueue.Queue[[]byte]
+	packets packetqueue.Queue[*packetqueue.Frame]
 }
 
-func (c *windowsTunnel) queueUDP(s *Session, key divertTuple, address divertPacket, payload []byte) {
+type udpReply struct {
+	meta divertDatagram
+	data []byte
+}
+
+func (c *windowsTunnel) queueUDP(s *Session, key divertTuple, m divertDatagram, payload []byte) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	flow := c.udp[key]
 	if flow == nil {
 		if len(c.udp) >= divertFlowLimit {
+			c.mu.Unlock()
 			return
 		}
-		flow = &udpMapping{packets: packetqueue.New[[]byte](128, s.lowLatency)}
+		flow = &udpMapping{packets: packetqueue.New[*packetqueue.Frame](128, s.lowLatency)}
+		if !s.startWorker(func() {
+			defer func() { c.mu.Lock(); delete(c.udp, key); c.mu.Unlock() }()
+			req := packetqueue.Request[udpReply]{Value: udpReply{meta: m}}
+			s.relayUDP(key.dst, flow.packets.C, func(data []byte) error {
+				req.Value.data = data
+				req.Value.meta.size = uint32(len(data))
+				return c.batch.Write(&req, c.sendReplies)
+			})
+		}) {
+			c.mu.Unlock()
+			return
+		}
 		c.udp[key] = flow
-		if !s.startWorker(func() { c.relayUDP(s, key, address, flow) }) {
-			delete(c.udp, key)
-			return
-		}
 	}
-	if len(flow.packets.C) < cap(flow.packets.C) {
-		flow.packets.Offer(append([]byte(nil), payload...))
-	}
+	c.mu.Unlock()
+	packetqueue.Enqueue(flow.packets, payload)
 }
 
-func (c *windowsTunnel) relayUDP(s *Session, key divertTuple, address divertPacket, flow *udpMapping) {
-	defer func() { c.mu.Lock(); delete(c.udp, key); c.mu.Unlock() }()
-	dial, cancel := context.WithTimeout(s.ctx, tcpConnectTimeout)
-	remote, err := s.dialer.DialUDP(dial, key.dst)
-	cancel()
-	if err != nil {
-		return
+func (c *windowsTunnel) sendReplies(reqs []*packetqueue.Request[udpReply]) {
+	var meta [divertBatchSize]divertDatagram
+	data := c.sendBuffer[:0]
+	for i, r := range reqs {
+		meta[i] = r.Value.meta
+		data = append(data, make([]byte, 28)...)
+		data = append(data, r.Value.data...)
 	}
-	ctx, stop := context.WithCancel(s.ctx)
-	defer stop()
-	wake := context.AfterFunc(ctx, func() { _ = remote.SetDeadline(time.Now()) })
-	defer wake()
-	defer remote.Close()
-	touch := func() { _ = remote.SetReadDeadline(time.Now().Add(udpIdleLimit)) }
-	touch()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		defer stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case entry := <-flow.packets.C:
-				if entry.Expired() {
-					continue
-				}
-				payload := entry.Value
-				_ = remote.SetWriteDeadline(time.Now().Add(tcpConnectTimeout))
-				if _, err := remote.WriteTo(payload, nil); err != nil {
-					return
-				}
-				touch()
-			}
-		}
-	}()
-	defer func() { stop(); <-done }()
-	packet := make([]byte, 28+maxUDPPacket)
-	packet[0], packet[8], packet[9] = 0x45, 64, 17
-	rewriteIPv4(packet, 20, key.dst, key.src)
-	address.rewrite = 1
-	for {
-		size, _, err := remote.ReadFrom(packet[28:])
-		if err != nil {
-			return
-		}
-		touch()
-		binary.BigEndian.PutUint16(packet[2:], uint16(28+size))
-		binary.BigEndian.PutUint16(packet[24:], uint16(8+size))
-		c.mu.Lock()
-		d := c.driver
-		if d != nil {
-			address.length = uint32(28 + size)
-			err = d.send(packet[:28+size], []divertPacket{address})
-		}
-		c.mu.Unlock()
-		if err != nil || d == nil {
-			return
-		}
+	c.sendBuffer = data
+	c.mu.RLock()
+	var err error = net.ErrClosed
+	if c.driver != nil {
+		err = c.driver.replies(data, meta[:len(reqs)])
+	}
+	c.mu.RUnlock()
+	for _, r := range reqs {
+		r.Err = err
 	}
 }

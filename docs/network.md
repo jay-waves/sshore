@@ -105,10 +105,12 @@ Windows uses the official WinDivert network layer driver to capture outbound
 TCP and UDP packets for imported addresses. TCP is redirected to a local
 listener and handled by the Windows TCP stack. UDP payloads travel over SSH or WSL stdio
 as datagrams, and WinDivert injects their replies on the originating interface.
-The [native wrapper](../native/divert.cpp) validates packet boundaries and passes each batch
-with opaque routing metadata to [Go](../internal/tun/windivert_windows.go). Go selects flows
-and rewrites packets. The wrapper recalculates
-checksums for changed packets and reinjects the batch in one call.
+The [native forwarding loop](../native/divert.cpp) keeps TCP translations across filter
+changes, rewrites packets and reinjects checked batches. Only UDP data and routing metadata
+return to Go. On Linux, the [eBPF hooks](../native/bpf/tunless.bpf.c) store each UDP relay's
+full socket cookie and destination together. The [native adapter](../native/ebpf.c) resolves
+batches and rechecks replies against the current association before sending.
+Both platforms combine concurrent replies without waiting to fill a batch.
 The MSI includes the signed driver, shared native DLL, upstream license, and
 README. The tunnel worker loads the driver after UAC elevation; the account
 daemon and unrelated tasks remain unelevated.

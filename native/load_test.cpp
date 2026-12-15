@@ -15,6 +15,12 @@ int wmain(int argc, wchar_t **argv)
               GetProcAddress(dll, "SshoFspAddEntry") &&
               GetProcAddress(dll, "SshoFspMount") &&
               GetProcAddress(dll, "SshoFspUnmount") &&
+              GetProcAddress(dll, "SshoRoutesCreate") &&
+              GetProcAddress(dll, "SshoRoutesDestroy") &&
+              GetProcAddress(dll, "SshoRoutesHost") &&
+              GetProcAddress(dll, "SshoRoutesClaim") &&
+              GetProcAddress(dll, "SshoDivertPump") &&
+              GetProcAddress(dll, "SshoDivertReplies") &&
               GetProcAddress(dll, "SshoDivertOpen") &&
               GetProcAddress(dll, "SshoDivertReceiveBatch") &&
               GetProcAddress(dll, "SshoDivertSend") &&

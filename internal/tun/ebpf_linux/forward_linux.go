@@ -129,7 +129,14 @@ func (b *Backend) accept(ctx context.Context, ln net.Listener) {
 
 // Read only datagrams already available. Increase the batch on bursts without
 // making an isolated packet wait for more traffic or allocating 4 MiB at startup.
-func receiveUDP4(conn *net.UDPConn, deliver func(netip.AddrPort, netip.Addr, []byte)) error {
+type receivedUDP struct {
+	peer    netip.AddrPort
+	relay   netip.Addr
+	payload []byte
+}
+
+func receiveUDP4(conn *net.UDPConn, deliver func([]receivedUDP)) error {
+	var packets [64]receivedUDP
 	// SO_RCVBUF is capped by the host. This is a ceiling, not a reservation.
 	_ = conn.SetReadBuffer(4 << 20)
 	socket := ipv4.NewPacketConn(conn)
@@ -149,6 +156,7 @@ func receiveUDP4(conn *net.UDPConn, deliver func(netip.AddrPort, netip.Addr, []b
 		if err != nil {
 			return err
 		}
+		batch := packets[:0]
 		for _, msg := range buffers[:n] {
 			if msg.Flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 {
 				continue
@@ -164,7 +172,10 @@ func receiveUDP4(conn *net.UDPConn, deliver func(netip.AddrPort, netip.Addr, []b
 				continue
 			}
 			peer := msg.Addr.(*net.UDPAddr).AddrPort()
-			deliver(peer, relay.Unmap(), msg.Buffers[0][:msg.N])
+			batch = append(batch, receivedUDP{peer, relay.Unmap(), msg.Buffers[0][:msg.N]})
+		}
+		if len(batch) > 0 {
+			deliver(batch)
 		}
 		if n == size {
 			size = min(size*2, cap(buffers))
@@ -176,23 +187,43 @@ func receiveUDP4(conn *net.UDPConn, deliver func(netip.AddrPort, netip.Addr, []b
 
 func (b *Backend) readPackets4(ctx context.Context, conn *net.UDPConn) {
 	defer b.wg.Done()
-	_ = receiveUDP4(conn, func(peer netip.AddrPort, relay netip.Addr, payload []byte) {
-		dst, cookie, err := b.resolve(relay, 0)
-		if err == nil {
-			b.deliverUDP(ctx, conn, makeUDPSessionKey("udp4", peer, cookie), relay, dst, payload)
+	sender := &udpSender{backend: b, socket: ipv4.NewPacketConn(conn)}
+	var routes [64]route
+	_ = receiveUDP4(conn, func(batch []receivedUDP) {
+		for i, m := range batch {
+			routes[i].ip = m.relay.As4()
+		}
+		b.mu.Lock()
+		if b.handle == 0 {
+			b.mu.Unlock()
+			return
+		}
+		native.batch(b.handle, &routes[0], uintptr(len(batch)))
+		b.mu.Unlock()
+		for i, m := range batch {
+			r := routes[i]
+			if r.cookie == 0 {
+				continue
+			}
+			dst := netip.AddrPortFrom(netip.AddrFrom4(r.ip), r.port)
+			b.deliverUDP(ctx, sender, makeUDPSessionKey("udp4", m.peer, r.cookie), m.relay, dst, m.payload)
 		}
 	})
 	b.closeResources()
 }
 
-func (b *Backend) deliverUDP(ctx context.Context, conn *net.UDPConn, key udpSessionKey, relay netip.Addr, dst netip.AddrPort, payload []byte) {
+func (b *Backend) deliverUDP(ctx context.Context, sender *udpSender, key udpSessionKey, relay netip.Addr, dst netip.AddrPort, payload []byte) {
 	b.mu.Lock()
 	port := b.sessions[key]
 	fresh := port == nil
 	if fresh {
 		lowLatency := b.LowLatency != nil && b.LowLatency(dst.Addr())
-		port = &packetPort{ctx: ctx, backend: b, conn: conn, peer: key.peer, cookie: key.cookie,
-			relay: relay, sessionKey: key, in: packetqueue.New[Packet](128, lowLatency), done: make(chan struct{})}
+		port = &packetPort{backend: b, sender: sender, sessionKey: key, relay: relay.As4(),
+			expected: route{cookie: key.cookie, ip: dst.Addr().As4(), port: dst.Port()},
+			in:       packetqueue.New[*packetqueue.Frame](128, lowLatency)}
+		port.req.Value = port
+		port.msg = ipv4.Message{Addr: net.UDPAddrFromAddrPort(key.peer),
+			OOB: (&ipv4.ControlMessage{Src: net.IP(relay.AsSlice())}).Marshal(), Buffers: make([][]byte, 1)}
 		b.sessions[key] = port
 	}
 	b.mu.Unlock()
@@ -204,71 +235,89 @@ func (b *Backend) deliverUDP(ctx context.Context, conn *net.UDPConn, key udpSess
 			return
 		}
 	}
-	if len(port.in.C) < cap(port.in.C) {
-		port.in.Offer(Packet{Dst: dst, Payload: append([]byte(nil), payload...)})
+	if port.expected.ip == dst.Addr().As4() && port.expected.port == dst.Port() {
+		packetqueue.Enqueue(port.in, payload)
+	}
+}
+
+type udpSender struct {
+	backend  *Backend
+	socket   *ipv4.PacketConn
+	batch    packetqueue.Batch[*packetPort]
+	messages [64]ipv4.Message
+	checks   [64]reply
+}
+
+// Validate at the point of sending. A queued reply from an evicted socket
+// must never be injected for a new occupant of the same relay address.
+func (s *udpSender) send(reqs []*packetqueue.Request[*packetPort]) {
+	for i, r := range reqs {
+		s.checks[i] = reply{expected: r.Value.expected, relay: r.Value.relay}
+	}
+	b := s.backend
+	b.mu.Lock()
+	if b.handle == 0 {
+		b.mu.Unlock()
+		for _, r := range reqs {
+			r.Err = net.ErrClosed
+		}
+		return
+	}
+	native.reply(b.handle, &s.checks[0], uintptr(len(reqs)))
+	b.mu.Unlock()
+	var accepted [64]*packetqueue.Request[*packetPort]
+	msgs := s.messages[:0]
+	for i, r := range reqs {
+		if code := s.checks[i].code; code != 0 {
+			r.Err = syscall.Errno(code)
+			continue
+		}
+		accepted[len(msgs)] = r
+		msgs = append(msgs, r.Value.msg)
+	}
+	defer clear(msgs)
+	reqs = accepted[:len(msgs)]
+	for len(msgs) > 0 {
+		n, err := s.socket.WriteBatch(msgs, 0)
+		if n > 0 {
+			msgs = msgs[n:]
+			reqs = reqs[n:]
+			continue
+		}
+		if err == nil {
+			err = syscall.EIO
+		}
+		reqs[0].Err = err
+		msgs = msgs[1:]
+		reqs = reqs[1:]
 	}
 }
 
 type packetPort struct {
-	ctx        context.Context
 	backend    *Backend
-	conn       *net.UDPConn
-	peer       netip.AddrPort
-	cookie     uint64
-	relay      netip.Addr
+	sender     *udpSender
 	sessionKey udpSessionKey
-	in         packetqueue.Queue[Packet]
-	done       chan struct{}
+	relay      [4]byte
+	expected   route
+	req        packetqueue.Request[*packetPort]
+	msg        ipv4.Message
+	in         packetqueue.Queue[*packetqueue.Frame]
 	once       sync.Once
 }
 
-func (p *packetPort) ReadPacket(ctx context.Context) (Packet, error) {
-	for {
-		select {
-		case e := <-p.in.C:
-			if e.Expired() {
-				continue
-			}
-			return e.Value, nil
-		case <-ctx.Done():
-			return Packet{}, ctx.Err()
-		case <-p.ctx.Done():
-			return Packet{}, p.ctx.Err()
-		case <-p.done:
-			return Packet{}, net.ErrClosed
-		}
-	}
-}
-func (p *packetPort) WritePacket(_ context.Context, v Packet) error {
-	if err := v.Validate(); err != nil {
-		return err
-	}
-	addr := v.Dst.Addr().Unmap()
-	if !addr.Is4() {
-		return syscall.EAFNOSUPPORT
-	}
-	p.backend.mu.Lock()
-	if p.backend.handle == 0 {
-		p.backend.mu.Unlock()
-		return net.ErrClosed
-	}
-	ip := addr.As4()
-	code := native.reply(p.backend.handle, p.cookie, &ip, v.Dst.Port())
-	p.backend.mu.Unlock()
-	if code != 0 {
-		return syscall.Errno(code)
-	}
-	_, err := ipv4.NewPacketConn(p.conn).WriteTo(v.Payload, &ipv4.ControlMessage{Src: net.IP(p.relay.AsSlice())}, net.UDPAddrFromAddrPort(p.peer))
+func (p *packetPort) Input() <-chan packetqueue.Entry[*packetqueue.Frame] { return p.in.C }
+func (p *packetPort) Reply(payload []byte) error {
+	p.msg.Buffers[0] = payload
+	err := p.sender.batch.Write(&p.req, p.sender.send)
+	p.msg.Buffers[0] = nil
 	return err
 }
 func (p *packetPort) Close() error {
 	p.once.Do(func() {
-		close(p.done)
 		p.backend.mu.Lock()
 		delete(p.backend.sessions, p.sessionKey)
 		if p.backend.handle != 0 {
-			relay := p.relay.As4()
-			native.release(p.backend.handle, p.cookie, &relay)
+			native.release(p.backend.handle, p.sessionKey.cookie, &p.relay)
 		}
 		p.backend.mu.Unlock()
 	})

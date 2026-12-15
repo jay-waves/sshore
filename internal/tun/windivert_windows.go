@@ -27,7 +27,8 @@ type divertPacket struct {
 var _ [88]byte = [unsafe.Sizeof(divertPacket{})]byte{}
 
 type divertAPI struct {
-	open, receive, send, shutdown, close uintptr
+	open, receive, send, shutdown, close        uintptr
+	create, destroy, host, claim, pump, replies uintptr
 }
 
 // Filter replacements reuse the same DLL for the lifetime of the process.
@@ -44,6 +45,12 @@ var loadDivert = sync.OnceValues(func() (*divertAPI, error) {
 	dll := windows.DLL{Name: path, Handle: h}
 	api := new(divertAPI)
 	for name, slot := range map[string]*uintptr{
+		"SshoRoutesCreate":       &api.create,
+		"SshoRoutesDestroy":      &api.destroy,
+		"SshoRoutesHost":         &api.host,
+		"SshoRoutesClaim":        &api.claim,
+		"SshoDivertPump":         &api.pump,
+		"SshoDivertReplies":      &api.replies,
 		"SshoDivertOpen":         &api.open,
 		"SshoDivertReceiveBatch": &api.receive,
 		"SshoDivertSend":         &api.send,
@@ -121,4 +128,31 @@ func (d *divertDriver) dispose() {
 			<-d.done
 		}
 	})
+}
+
+// Mirrors native Datagram. The receive buffer is borrowed for one iteration.
+type divertDatagram struct {
+	context      divertPacket
+	src, dst     [4]byte
+	sport, dport uint16
+	offset, size uint32
+}
+
+var _ [112]byte = [unsafe.Sizeof(divertDatagram{})]byte{}
+
+func (d *divertDriver) pump(routes uintptr, data []byte, udp *[divertBatchSize]divertDatagram) (uint32, error) {
+	var n uint32
+	code, _, _ := syscall.SyscallN(d.api.pump, d.handle, routes, uintptr(unsafe.Pointer(unsafe.SliceData(data))), uintptr(len(data)), uintptr(unsafe.Pointer(udp)), uintptr(unsafe.Pointer(&n)))
+	if code != 0 {
+		return 0, fmt.Errorf("forward WinDivert batch: %w", syscall.Errno(code))
+	}
+	return n, nil
+}
+
+func (d *divertDriver) replies(data []byte, udp []divertDatagram) error {
+	code, _, _ := syscall.SyscallN(d.api.replies, d.handle, uintptr(unsafe.Pointer(unsafe.SliceData(data))), uintptr(len(data)), uintptr(unsafe.Pointer(unsafe.SliceData(udp))), uintptr(len(udp)))
+	if code != 0 {
+		return fmt.Errorf("send WinDivert replies: %w", syscall.Errno(code))
+	}
+	return nil
 }
