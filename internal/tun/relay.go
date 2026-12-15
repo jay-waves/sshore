@@ -16,10 +16,10 @@ const (
 	tcpHalfCloseLimit = 60 * time.Second
 	udpIdleLimit      = time.Minute
 	maxUDPPacket      = 65507
+	udpHeadroom       = 28 // IPv4 and UDP headers for in-place reinjection
 )
 
-var tcpRelayBuffers = sync.Pool{New: func() any { return make([]byte, 32<<10) }}
-var udpRelayBuffers = sync.Pool{New: func() any { return make([]byte, maxUDPPacket) }}
+var udpRelayBuffers = sync.Pool{New: func() any { return make([]byte, maxUDPPacket+udpHeadroom) }}
 
 func (s *Session) relayTCP(origin net.Conn, target netip.AddrPort) {
 	ctx, cancel := context.WithTimeout(s.ctx, tcpConnectTimeout)
@@ -52,9 +52,9 @@ func pipeTCP(ctx context.Context, origin, remote net.Conn) {
 	defer closeBoth()
 
 	copyTo := func(dst, src net.Conn) {
-		buffer := tcpRelayBuffers.Get().([]byte)
-		_, err := io.CopyBuffer(dst, src, buffer)
-		tcpRelayBuffers.Put(buffer)
+		// Both TCP and mux streams implement WriterTo. CopyBuffer would
+		// borrow an extra buffer that io.Copy never uses on these paths.
+		_, err := io.Copy(dst, src)
 		if err != nil {
 			closeBoth()
 			return
@@ -85,7 +85,7 @@ func pipeTCP(ctx context.Context, origin, remote net.Conn) {
 
 // Each direction owns one writer. No per-datagram address conversions or
 // intermediate relay buffer are needed for a connected tunnel association.
-func (s *Session) relayUDP(target netip.AddrPort, in <-chan packetqueue.Entry[*packetqueue.Frame], reply func([]byte) error) {
+func (s *Session) relayUDP(target netip.AddrPort, in <-chan packetqueue.Entry[*packetqueue.Frame], headroom int, reply func([]byte) error) {
 	ctx, cancel := context.WithTimeout(s.ctx, tcpConnectTimeout)
 	remote, err := s.dialer.DialUDP(ctx, target)
 	cancel()
@@ -134,8 +134,8 @@ func (s *Session) relayUDP(target netip.AddrPort, in <-chan packetqueue.Entry[*p
 	buf := udpRelayBuffers.Get().([]byte)
 	defer udpRelayBuffers.Put(buf)
 	for {
-		n, _, err := remote.ReadFrom(buf)
-		if err != nil || reply(buf[:n]) != nil {
+		n, _, err := remote.ReadFrom(buf[headroom : headroom+maxUDPPacket])
+		if err != nil || reply(buf[:headroom+n]) != nil {
 			return
 		}
 		idle.Reset(udpIdleLimit)

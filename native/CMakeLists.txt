@@ -86,6 +86,8 @@ install(SCRIPT drivers.cmake)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(divert-batch-test divert_batch_test.cpp)
+    add_test(NAME divert-batch COMMAND divert-batch-test)
     add_executable(load-test load_test.cpp)
     add_dependencies(load-test ssho-native)
     add_test(NAME load-native COMMAND load-test "$<TARGET_FILE:ssho-native>")

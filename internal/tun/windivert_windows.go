@@ -49,7 +49,7 @@ var loadDivert = sync.OnceValues(func() (*divertAPI, error) {
 		"SshoRoutesDestroy":      &api.destroy,
 		"SshoRoutesHost":         &api.host,
 		"SshoRoutesClaim":        &api.claim,
-		"SshoDivertPump":         &api.pump,
+		"SshoDivertPumpFlows":    &api.pump,
 		"SshoDivertReplies":      &api.replies,
 		"SshoDivertOpen":         &api.open,
 		"SshoDivertReceiveBatch": &api.receive,
@@ -141,7 +141,7 @@ type divertTuple struct {
 type divertDatagram struct {
 	context divertPacket
 	divertTuple
-	offset, size uint32
+	offset, size, run uint32
 }
 
 var _ [112]byte = [unsafe.Sizeof(divertDatagram{})]byte{}

@@ -250,33 +250,29 @@ func (c *sshUDPConn) write(p []byte, owned *sshio.DatagramPacket) (int, error) {
 	if len(p) > maxUDPPacket {
 		return 0, io.ErrShortBuffer
 	}
+	if owned == nil {
+		if c.writeFrame == nil || len(c.writeFrame.Payload()) < len(p) {
+			c.writeFrame = sshio.NewDatagramPacket(max(len(p), 2048))
+		}
+		owned = c.writeFrame
+		copy(owned.Payload(), p)
+	}
 	if !c.started {
-		frame := make([]byte, 5+len(p))
-		frame[0] = 'u'
-		binary.BigEndian.PutUint16(frame[1:], c.target.Port())
-		binary.BigEndian.PutUint16(frame[3:], uint16(len(p)))
-		copy(frame[5:], p)
-		if n, err := c.stream.Write(frame); err != nil {
+		var request [3]byte
+		request[0] = 'u'
+		binary.BigEndian.PutUint16(request[1:], c.target.Port())
+		frame := owned.OpeningFrame(request, len(p))
+		n, err := c.stream.Write(frame)
+		if err == nil && n != len(frame) {
+			err = io.ErrShortWrite
+		}
+		if err != nil {
+			c.writeFrame = nil
 			return 0, err
-		} else if n != len(frame) {
-			return 0, io.ErrShortWrite
 		}
 		c.started = true
-		return len(p), nil
-	}
-	if owned != nil {
-		if err := c.datagram.WritePacket(owned, len(p)); err != nil {
-			return 0, err
-		}
-		return len(p), nil
-	}
-	if c.writeFrame == nil || len(c.writeFrame.Payload()) < len(p) {
-		size := max(len(p), 2048)
-		c.writeFrame = sshio.NewDatagramPacket(size)
-	}
-	packet := c.writeFrame
-	copy(packet.Payload(), p)
-	if err := c.datagram.WritePacket(packet, len(p)); err != nil {
+	} else if err := c.datagram.WritePacket(owned, len(p)); err != nil {
+		c.writeFrame = nil
 		return 0, err
 	}
 	return len(p), nil

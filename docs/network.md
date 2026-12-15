@@ -101,20 +101,15 @@ before upgrading the installed program. SSH tunnels require direct IPv4 peers.
 IPv6 peers and SSH proxy hops are unsupported.
 
 A mount follows its [unmount rules](mount.md).
-Windows uses the official WinDivert network layer driver to capture outbound
-TCP and UDP packets for imported addresses. TCP is redirected to a local
-listener and handled by the Windows TCP stack. UDP payloads travel over SSH or WSL stdio
-as datagrams, and WinDivert injects their replies on the originating interface.
-The [native forwarding loop](../native/divert.cpp) keeps TCP translations across filter
-changes, rewrites packets and reinjects checked batches. Only UDP data and routing metadata
-return to Go. On Linux, the [eBPF hooks](../native/bpf/tunless.bpf.c) store each UDP relay's
-full socket cookie and destination together. The [native adapter](../native/ebpf.c) resolves
-batches and rechecks the socket cookie and target before sending replies or releasing
-a relay. Reconnecting a UDP socket to a new target starts a separate stream.
-Both platforms combine concurrent replies without waiting to fill a batch.
-The MSI includes the signed driver, shared native DLL, upstream license, and
-README. The tunnel worker loads the driver after UAC elevation; the account
-daemon and unrelated tasks remain unelevated.
+The elevated Windows worker loads WinDivert for imported IPs. The daemon stays unelevated.
+The MSI bundles the signed driver, native DLL, license and README. Rebuild the EXE and DLL
+together for `SshoDivertPumpFlows`. The [native loop](../native/divert.cpp) redirects TCP
+to a local listener, retains translations across filter changes and reinjects checked batches.
+It groups UDP by flow for SSH and WSL. Go queues payload copies before reusing capture memory.
+Single replies reuse read buffers for IP and UDP headers and return via the original interface.
+Linux [eBPF](../native/bpf/tunless.bpf.c) records the full socket cookie and target per relay.
+The [adapter](../native/ebpf.c) resolves batches and rechecks both before reply or release.
+Reconnecting to another target opens a new stream. Both platforms batch replies without waiting.
 
 ## Transparent compression
 

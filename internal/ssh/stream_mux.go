@@ -90,16 +90,25 @@ func (d *Datagram) ReadPacket(payload []byte) (int, error) {
 type DatagramPacket struct{ frame []byte }
 
 func NewDatagramPacket(size int) *DatagramPacket {
-	return &DatagramPacket{frame: make([]byte, size+2)}
+	return &DatagramPacket{frame: make([]byte, size+5)}
 }
 
-func (p *DatagramPacket) Payload() []byte { return p.frame[2:] }
+func (p *DatagramPacket) Payload() []byte { return p.frame[5:] }
+
+// OpeningFrame prepends the three-byte tunnel request and datagram length
+// without moving the payload. The caller owns the packet through Write.
+func (p *DatagramPacket) OpeningFrame(request [3]byte, size int) []byte {
+	frame := p.frame[:5+size]
+	copy(frame, request[:])
+	binary.BigEndian.PutUint16(frame[3:], uint16(size))
+	return frame
+}
 
 func (d *Datagram) WritePacket(packet *DatagramPacket, size int) error {
 	if size < 0 || size > len(packet.Payload()) || size > 65535 {
 		return io.ErrShortBuffer
 	}
-	frame := packet.frame[:size+2]
+	frame := packet.frame[3 : 5+size]
 	binary.BigEndian.PutUint16(frame, uint16(size))
 	n, err := d.stream.Write(frame)
 	if err == nil && n != len(frame) {

@@ -30,6 +30,7 @@ type windowsTunnel struct {
 	udp        map[divertTuple]packetqueue.Queue[*packetqueue.Frame]
 	batch      packetqueue.Batch[udpReply]
 	sendBuffer []byte
+	sendMeta   [divertBatchSize]divertDatagram
 }
 
 // WinDivert has no account scope. Hold a named object until the last
@@ -172,8 +173,10 @@ func (c *windowsTunnel) read(d *divertDriver) {
 	var packets [divertBatchSize]divertDatagram
 	for {
 		n, err := d.pump(c.routes, buf, &packets)
-		for _, m := range packets[:n] {
-			c.queueUDP(m, buf[m.offset:m.offset+m.size])
+		for pending := packets[:n]; len(pending) > 0; {
+			count := pending[0].run
+			c.queueUDP(pending[:count], buf)
+			pending = pending[count:]
 		}
 		if err != nil {
 			// Shutdown wakes the old reader after its queued packets drain.

@@ -80,7 +80,7 @@ func TestFullUDPAssociationDoesNotBlockAnotherSocket(t *testing.T) {
 		buf := []byte{0}
 		for i, key := range []udpSessionKey{first, first, second, reconnected} {
 			buf[0] = byte(i)
-			b.deliverUDP(t.Context(), nil, key, buf)
+			b.deliverUDP(t.Context(), nil, key, []receivedUDP{{payload: buf}})
 		}
 	}()
 	select {

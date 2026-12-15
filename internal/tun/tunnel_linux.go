@@ -62,7 +62,7 @@ func (c *linuxTunnel) forward(runCtx context.Context, flows <-chan linuxebpf.Flo
 			session := c.network.host(flow.OrigDst.Addr(), ProtocolUDP)
 			if session == nil || !session.startWorker(func() {
 				defer flow.Packets.Close()
-				session.relayUDP(flow.OrigDst, flow.Packets.Input(), flow.Packets.Reply)
+				session.relayUDP(flow.OrigDst, flow.Packets.Input(), 0, flow.Packets.Reply)
 			}) {
 				_ = flow.Packets.Close()
 			}

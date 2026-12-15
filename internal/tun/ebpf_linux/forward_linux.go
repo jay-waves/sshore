@@ -206,22 +206,28 @@ func (b *Backend) readPackets4(ctx context.Context, conn *net.UDPConn) {
 		}
 		native.bindUDP(b.handle, &routes[0], uintptr(len(batch)))
 		b.mu.Unlock()
-		for i, m := range batch {
-			r := routes[i]
-			if r.cookie == 0 {
-				continue
+		// Group only after native validation. A reconnect can change the
+		// socket cookie or destination even when the peer is unchanged.
+		for i := 0; i < len(batch); {
+			key := udpSessionKey{batch[i].peer, routes[i]}
+			end := i + 1
+			for end < len(batch) && batch[end].peer == key.peer && routes[end] == routes[i] {
+				end++
 			}
-			b.deliverUDP(ctx, sender, udpSessionKey{m.peer, r}, m.payload)
+			if key.cookie != 0 {
+				b.deliverUDP(ctx, sender, key, batch[i:end])
+			}
+			i = end
 		}
 	})
 	b.closeResources()
 }
 
-func (b *Backend) deliverUDP(ctx context.Context, sender *udpSender, key udpSessionKey, payload []byte) {
+func (b *Backend) deliverUDP(ctx context.Context, sender *udpSender, key udpSessionKey, run []receivedUDP) {
 	b.mu.Lock()
 	if port := b.sessions[key]; port != nil {
 		b.mu.Unlock()
-		packetqueue.Enqueue(port.in, payload)
+		port.enqueue(run)
 		return
 	}
 	dst := netip.AddrPortFrom(netip.AddrFrom4(key.ip), key.port)
@@ -232,11 +238,17 @@ func (b *Backend) deliverUDP(ctx context.Context, sender *udpSender, key udpSess
 		OOB: (&ipv4.ControlMessage{Src: net.IP(key.relay[:])}).Marshal(), Buffers: make([][]byte, 1)}
 	b.sessions[key] = port
 	b.mu.Unlock()
-	packetqueue.Enqueue(port.in, payload)
+	port.enqueue(run)
 	select {
 	case b.flows <- Flow{Proto: DestinationUDP, OrigDst: dst, Packets: port}:
 	case <-ctx.Done():
 		port.Close()
+	}
+}
+
+func (p *packetPort) enqueue(run []receivedUDP) {
+	for _, m := range run {
+		packetqueue.Enqueue(p.in, m.payload)
 	}
 }
 

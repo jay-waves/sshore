@@ -139,6 +139,16 @@ func TestTunnelFirstDatagramPrecedesAcknowledgement(t *testing.T) {
 	if _, err := io.ReadFull(stream, frame); err != nil || string(frame) != "u\x00\x35\x00\x05query" {
 		t.Fatalf("opening frame %x: %v", frame, err)
 	}
+	// Reusing the opening packet must not resend the target or stale bytes.
+	for _, payload := range []string{"", "next"} {
+		if _, err := conn.WriteTo([]byte(payload), nil); err != nil {
+			t.Fatal(err)
+		}
+		n, err := ssh.NewDatagram(stream).ReadPacket(frame)
+		if err != nil || string(frame[:n]) != payload {
+			t.Fatalf("following datagram %q: %v", frame[:n], err)
+		}
+	}
 	if _, err := stream.Write([]byte{1}); err != nil {
 		t.Fatal(err)
 	}

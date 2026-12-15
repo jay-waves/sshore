@@ -2,23 +2,15 @@
 #include <array>
 #include <bitset>
 #include <chrono>
-#include <compare>
 #include <map>
 #include <mutex>
 #include <span>
-#include <vector>
 #define WINDIVERTEXPORT extern
 #include <windivert.h>
 #include <cstdint>
 #include <cstring>
 
-// Matches tun.divertPacket. Go copies the routing context for delayed UDP
-// replies but never interprets the driver's bitfields or stores native pointers.
-struct Packet {
-    uint64_t address[10];
-    uint32_t length;
-    uint32_t rewrite;
-};
+#include "divert_batch.h"
 static_assert(sizeof(Packet) == 88 && sizeof(WINDIVERT_ADDRESS) == sizeof(Packet::address));
 constexpr UINT batchLimit = 64;
 static_assert(batchLimit <= WINDIVERT_BATCH_MAX);
@@ -135,12 +127,6 @@ constexpr unsigned firstPort = 49152;
 constexpr unsigned flowLimit = 4096;
 constexpr uint32_t loopback = 0x0100007f; // IPv4 bytes in memory on amd64
 
-struct Tuple {
-    uint32_t src, dst;
-    uint16_t sport, dport;
-    auto operator<=>(const Tuple &) const = default;
-};
-
 uint16_t port(const uint8_t *p) { return uint16_t(p[0] << 8 | p[1]); }
 void put(uint8_t *p, uint16_t value) { p[0] = uint8_t(value >> 8); p[1] = uint8_t(value); }
 
@@ -244,12 +230,6 @@ struct Routes {
     }
 };
 
-struct Datagram {
-    Packet context;
-    Tuple tuple;
-    uint32_t offset, size;
-};
-static_assert(sizeof(Datagram) == 112);
 } // namespace
 
 API Routes *SshoRoutesCreate() { return new (std::nothrow) Routes{}; }
@@ -287,18 +267,18 @@ API unsigned SshoRoutesClaim(Routes *r, uint32_t ip, uint16_t p, BOOL finish)
 
 // Stay in native code across TCP-only batches. The caller borrows UDP slices
 // until the next pump. Mixed batches need scratch space only after a UDP gap.
-API DWORD SshoDivertPump(HANDLE handle, Routes *r, uint8_t *data, size_t capacity,
+API DWORD SshoDivertPumpFlows(HANDLE handle, Routes *r, uint8_t *data, size_t capacity,
                          Datagram *udp, UINT *received) try
 {
     Packet packets[batchLimit];
-    std::vector<uint8_t> scratch;
+    std::array<UINT, batchLimit> starts;
     for (;;) {
         UINT bytes, count;
         DWORD err = SshoDivertReceiveBatch(handle, data, capacity, packets, batchLimit, &bytes, &count);
         if (err)
             return err;
         UINT offset = 0, kept = 0, total = 0, n = 0;
-        scratch.clear();
+
         {
             std::lock_guard lock(r->mu);
             const auto now = Clock::now();
@@ -315,26 +295,26 @@ API DWORD SshoDivertPump(HANDLE handle, Routes *r, uint8_t *data, size_t capacit
                     } else if (p[9] == 17 && pkt.length >= off + 8) {
                         const UINT length = port(p + off + 4);
                         if (length >= 8 && length <= pkt.length - off) {
-                            udp[n++] = {pkt, endpoints(p, off), start + off + 8, length - 8};
+                            udp[n++] = {pkt, endpoints(p, off), start + off + 8, length - 8, 0};
                             continue;
                         }
                     }
                 }
-                if (total != start) {
-                    if (scratch.empty() && total)
-                        scratch.assign(data, data + total);
-                    scratch.insert(scratch.end(), p, p + pkt.length);
-                }
+                starts[kept] = start;
                 total += pkt.length;
                 packets[kept++] = pkt;
             }
         }
         if (kept) {
-            err = SshoDivertSend(handle, scratch.empty() ? data : scratch.data(), total, packets, kept);
+            // Compact disjoint runs after releasing the route lock.
+            auto batch = packDivertBatch(data, std::span(starts).first(kept),
+                                         packets, total, n != 0);
+            err = SshoDivertSend(handle, batch.data, total, packets, kept);
             if (err)
                 return err;
         }
         if (n) {
+            groupDatagrams(std::span(udp, n));
             *received = n;
             return ERROR_SUCCESS;
         }
