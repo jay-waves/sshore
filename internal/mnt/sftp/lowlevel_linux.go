@@ -3,6 +3,7 @@
 package sftp
 
 /*
+#cgo CXXFLAGS: -std=c++17
 #cgo pkg-config: fuse3
 #include "lowlevel.h"
 */
@@ -17,7 +18,6 @@ import (
 	"os/exec"
 	"path"
 	"runtime/cgo"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -50,18 +50,12 @@ type fuseMount struct {
 	namespace sync.RWMutex
 	mu        sync.Mutex
 	next      uint64
-	paths     map[string]uint64
-	nodes     map[uint64]*lookupNode
-	handles   map[uint64]any
-}
-type lookupNode struct {
-	name string
-	refs uint64
+	state     *C.mount_state
+	handles   map[uint64]*fileHandle
 }
 
 func mountFTP(f *backendFS, point *string) (nativeMount, error) {
-	m := &fuseMount{fs: f, point: *point, done: make(chan struct{}), next: 1,
-		paths: map[string]uint64{"": 1}, nodes: map[uint64]*lookupNode{1: {refs: 1}}, handles: make(map[uint64]any)}
+	m := &fuseMount{fs: f, point: *point, done: make(chan struct{}), handles: make(map[uint64]*fileHandle)}
 	if f.live == nil {
 		m.ttl = 1
 	}
@@ -72,8 +66,10 @@ func mountFTP(f *backendFS, point *string) (nativeMount, error) {
 	if f.readOnly {
 		ro = 1
 	}
-	s := C.start_session(C.uintptr_t(id), p, ro)
+	m.state = C.new_state(C.uintptr_t(id))
+	s := C.start_session(m.state, p, ro)
 	if s == nil {
+		C.delete_state(m.state)
 		id.Delete()
 		return nil, fmt.Errorf("libfuse mount %s failed", *point)
 	}
@@ -82,11 +78,10 @@ func mountFTP(f *backendFS, point *string) (nativeMount, error) {
 		m.pending.Wait()
 		C.fuse_session_unmount(s)
 		C.fuse_session_destroy(s)
+		C.delete_state(m.state)
 		id.Delete()
-		for _, h := range m.handles {
-			if file, ok := h.(*fileHandle); ok {
-				file.Close()
-			}
+		for _, f := range m.handles {
+			f.Close()
 		}
 		close(m.done)
 	}()
@@ -99,60 +94,28 @@ func (m *fuseMount) Unmount() error {
 	return exec.Command("fusermount3", "-u", "--", m.point).Run()
 }
 
-func (m *fuseMount) forget(id, count uint64) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if n := m.nodes[id]; id != 1 && n != nil {
-		if count < n.refs {
-			n.refs -= count
-			return
-		}
-		if m.paths[n.name] == id {
-			delete(m.paths, n.name)
-		}
-		delete(m.nodes, id)
+func (m *fuseMount) nodePath(ino C.fuse_ino_t) (string, error) {
+	if ino == C.FUSE_ROOT_ID {
+		return "", nil
 	}
+	p := C.node_path(m.state, ino)
+	if p == nil {
+		return "", syscall.ESTALE
+	}
+	defer C.free(unsafe.Pointer(p))
+	return C.GoString(p), nil
 }
 
-func (m *fuseMount) move(old, new string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if old == new {
-		return
-	}
-	for name, id := range m.paths {
-		if new != "" && (name == new || strings.HasPrefix(name, new+"/")) {
-			delete(m.paths, name)
-			m.nodes[id].name = ""
-		}
-	}
-	for name, id := range m.paths {
-		if name == old || strings.HasPrefix(name, old+"/") {
-			delete(m.paths, name)
-			if new == "" {
-				m.nodes[id].name = ""
-				continue
-			}
-			dest := new + strings.TrimPrefix(name, old)
-			m.paths[dest] = id
-			m.nodes[id].name = dest
-		}
-	}
-}
+func nameData(name string) *C.char { return (*C.char)(unsafe.Pointer(unsafe.StringData(name))) }
 
 //export dispatchFuse
 func dispatchFuse(id C.uintptr_t, r C.request) {
 	m := cgo.Handle(id).Value().(*fuseMount)
-	if r.op == C.FORGET {
-		m.forget(uint64(r.ino), uint64(r.count))
-		C.fuse_reply_none(r.req)
-		return
-	}
 	// Only the request token survives the callback. Copy borrowed arguments now.
 	name, other := C.GoString(r.name), C.GoString(r.other)
 	var pool *sync.Pool
 	var buf *[]byte
-	if r.op == C.READ || r.op == C.WRITE || r.op == C.READDIR {
+	if r.op == C.READ || r.op == C.WRITE {
 		pool, buf = transferBuffer(int(r.size))
 	}
 	if r.op == C.WRITE {
@@ -191,39 +154,31 @@ func attr(id uint64, i os.FileInfo) C.struct_stat {
 	return a
 }
 
-func (m *fuseMount) entry(name string, i os.FileInfo) *C.struct_fuse_entry_param {
-	m.mu.Lock()
-	id := m.paths[name]
+func (m *fuseMount) entry(parent C.fuse_ino_t, child string, i os.FileInfo) *C.struct_fuse_entry_param {
+	id := C.remember(m.state, parent, nameData(child), C.size_t(len(child)))
 	if id == 0 {
-		m.next++
-		id = m.next
-		m.paths[name] = id
-		m.nodes[id] = &lookupNode{name: name}
+		return nil
 	}
-	m.nodes[id].refs++
-	m.mu.Unlock()
-	return &C.struct_fuse_entry_param{ino: C.fuse_ino_t(id), attr: attr(id, i), attr_timeout: m.ttl, entry_timeout: m.ttl}
+	return &C.struct_fuse_entry_param{ino: id, attr: attr(uint64(id), i), attr_timeout: m.ttl, entry_timeout: m.ttl}
 }
 
-func (m *fuseMount) opened(r C.request, h any, e *C.struct_fuse_entry_param) {
+func (m *fuseMount) opened(r C.request, h *fileHandle, e *C.struct_fuse_entry_param) {
 	m.mu.Lock()
 	m.next++
 	id := m.next
 	m.handles[id] = h
 	m.mu.Unlock()
 	var direct C.int
-	if m.fs.live != nil && r.op != C.OPENDIR {
+	if m.fs.live != nil {
 		direct = 1
 	}
 	if C.opened(r.req, C.uint64_t(id), direct, e) != 0 {
 		m.mu.Lock()
 		delete(m.handles, id)
 		m.mu.Unlock()
-		if f, ok := h.(*fileHandle); ok {
-			f.Close()
-		}
+		h.Close()
 		if e != nil {
-			m.forget(uint64(e.ino), 1)
+			C.drop_lookup(m.state, e.ino, 1)
 		}
 	}
 }
@@ -232,27 +187,12 @@ func (m *fuseMount) serve(r C.request, child, other string, data []byte) error {
 	q := r.req
 	if r.fh != 0 {
 		m.mu.Lock()
-		h := m.handles[uint64(r.fh)]
-		if r.op == C.RELEASE || r.op == C.RELEASEDIR {
+		f := m.handles[uint64(r.fh)]
+		if r.op == C.RELEASE {
 			delete(m.handles, uint64(r.fh))
 		}
 		m.mu.Unlock()
-		if h == nil {
-			return syscall.EBADF
-		}
-		if r.op == C.RELEASEDIR {
-			C.fuse_reply_err(q, 0)
-			return nil
-		}
-		if r.op == C.READDIR {
-			return h.(*directorySnapshot).reply(r, data)
-		}
-		f, ok := h.(*fileHandle)
-		if !ok && (r.op == C.ATTR || r.op == C.SETATTR) {
-			r.fh = 0
-			return m.serve(r, child, other, data)
-		}
-		if !ok {
+		if f == nil {
 			return syscall.EBADF
 		}
 		switch r.op {
@@ -288,14 +228,10 @@ func (m *fuseMount) serve(r C.request, child, other string, data []byte) error {
 		m.namespace.RLock()
 		defer m.namespace.RUnlock()
 	}
-	m.mu.Lock()
-	n := m.nodes[uint64(r.ino)]
-	dest := m.nodes[uint64(r.dest)]
-	m.mu.Unlock()
-	if n == nil || n.name == "" && r.ino != 1 {
-		return syscall.ESTALE
+	name, err := m.nodePath(r.ino)
+	if err != nil {
+		return err
 	}
-	name := n.name
 	if child != "" {
 		name = path.Join(name, child)
 	}
@@ -316,16 +252,19 @@ func (m *fuseMount) serve(r C.request, child, other string, data []byte) error {
 		if err != nil {
 			return err
 		}
-		e := m.entry(name, i)
+		e := m.entry(r.ino, child, i)
+		if e == nil {
+			return syscall.ESTALE
+		}
 		if C.fuse_reply_entry(q, e) != 0 {
-			m.forget(uint64(e.ino), 1)
+			C.drop_lookup(m.state, e.ino, 1)
 		}
 	case C.OPENDIR:
 		d, err := m.fs.openDirectory(p)
 		if err != nil {
 			return err
 		}
-		m.opened(r, snapshotDirectory(d.entries), nil)
+		openDirectory(q, d.entries)
 	case C.OPEN, C.CREATE:
 		flags := int(r.flags) &^ syscall.O_NOFOLLOW
 		if r.op == C.CREATE {
@@ -342,21 +281,26 @@ func (m *fuseMount) serve(r C.request, child, other string, data []byte) error {
 				f.Close()
 				return err
 			}
-			e = m.entry(name, i)
+			e = m.entry(r.ino, child, i)
+			if e == nil {
+				f.Close()
+				return syscall.ESTALE
+			}
 		}
 		m.opened(r, f, e)
 	case C.RENAME:
 		if r.flags != 0 {
 			return syscall.ENOTSUP
 		}
-		if dest == nil || dest.name == "" && r.dest != 1 {
-			return syscall.ESTALE
+		dest, err := m.nodePath(r.dest)
+		if err != nil {
+			return err
 		}
-		to := path.Join(dest.name, other)
+		to := path.Join(dest, other)
 		if err := m.fs.rename(name, to); err != nil {
 			return err
 		}
-		m.move(name, to)
+		C.move_node(m.state, r.ino, nameData(child), C.size_t(len(child)), r.dest, nameData(other), C.size_t(len(other)))
 		C.fuse_reply_err(q, 0)
 		return nil
 	case C.UNLINK, C.RMDIR:
@@ -368,7 +312,7 @@ func (m *fuseMount) serve(r C.request, child, other string, data []byte) error {
 		if err != nil {
 			return err
 		}
-		m.move(name, "")
+		C.move_node(m.state, r.ino, nameData(child), C.size_t(len(child)), 0, nil, 0)
 		C.fuse_reply_err(q, 0)
 		return nil
 	case C.LINK_TARGET:
@@ -453,31 +397,17 @@ func (m *fuseMount) attributes(r C.request, p string, f *fileHandle) error {
 }
 
 // Offsets keep the snapshot pointer-free across the cgo boundary.
-type directorySnapshot struct {
-	entries []C.directory_entry
-	names   []byte
-}
-
-func snapshotDirectory(files []os.FileInfo) *directorySnapshot {
-	d := &directorySnapshot{entries: make([]C.directory_entry, len(files))}
+func openDirectory(q C.fuse_req_t, files []os.FileInfo) {
+	entries := make([]C.directory_entry, len(files))
 	total := 0
 	for _, f := range files {
 		total += len(f.Name()) + 1
 	}
-	d.names = make([]byte, 0, total)
+	names := make([]byte, 0, total)
 	for j, f := range files {
-		d.entries[j] = C.directory_entry{name_offset: C.size_t(len(d.names)), mode: C.mode_t(ftpMode(f))}
-		d.names = append(d.names, f.Name()...)
-		d.names = append(d.names, 0)
+		entries[j] = C.directory_entry{name_offset: C.size_t(len(names)), mode: C.mode_t(ftpMode(f))}
+		names = append(names, f.Name()...)
+		names = append(names, 0)
 	}
-	return d
-}
-
-func (d *directorySnapshot) reply(r C.request, b []byte) error {
-	if r.off < 0 || int(r.off) > len(d.entries) {
-		return syscall.EINVAL
-	}
-	C.reply_directory(r.req, (*C.char)(unsafe.Pointer(unsafe.SliceData(b))), r.size, C.size_t(r.off),
-		unsafe.SliceData(d.entries), C.size_t(len(d.entries)), (*C.char)(unsafe.Pointer(unsafe.SliceData(d.names))))
-	return nil
+	C.open_directory(q, unsafe.SliceData(entries), C.size_t(len(entries)), (*C.char)(unsafe.Pointer(unsafe.SliceData(names))), C.size_t(len(names)))
 }
