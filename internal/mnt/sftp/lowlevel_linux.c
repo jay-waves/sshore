@@ -2,6 +2,21 @@
 
 #include "_cgo_export.h"
 
+void reply_directory(fuse_req_t req, char *buf, size_t size, size_t start,
+                     const directory_entry *entries, size_t count, const char *names) {
+    size_t used = 0;
+    struct stat attr = {0};
+    for (size_t i = start; i < count && used < size; i++) {
+        attr.st_mode = entries[i].mode;
+        size_t n = fuse_add_direntry(req, buf + used, size - used,
+                                     names + entries[i].name_offset, &attr, i + 1);
+        if (n > size - used)
+            break;
+        used += n;
+    }
+    fuse_reply_buf(req, buf, used);
+}
+
 #define BASE fuse_req_t r, fuse_ino_t i
 #define FI struct fuse_file_info *f
 #define NAME const char *n

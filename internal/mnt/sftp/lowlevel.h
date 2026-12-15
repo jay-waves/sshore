@@ -22,3 +22,11 @@ typedef struct {
 
 struct fuse_session *start_session(uintptr_t id, char *point, int ro);
 int opened(fuse_req_t req, uint64_t fh, int direct, struct fuse_entry_param *entry);
+
+typedef struct {
+    size_t name_offset;
+    mode_t mode;
+} directory_entry;
+
+void reply_directory(fuse_req_t req, char *buf, size_t size, size_t start,
+                     const directory_entry *entries, size_t count, const char *names);

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/bits"
 	"os"
 	"os/exec"
 	"path"
@@ -22,6 +23,21 @@ import (
 	"time"
 	"unsafe"
 )
+
+// Keep small requests from retaining large transfer buffers. A request owns
+// its slice until the synchronous fuse_reply_* call has returned.
+var transferPools [32]sync.Pool
+
+func transferBuffer(size int) (*sync.Pool, *[]byte) {
+	class := bits.Len(uint(max(size, 4096) - 1))
+	pool := &transferPools[class]
+	if b, ok := pool.Get().(*[]byte); ok {
+		*b = (*b)[:size]
+		return pool, b
+	}
+	b := make([]byte, size, 1<<class)
+	return pool, &b
+}
 
 type fuseMount struct {
 	fs      *backendFS
@@ -134,14 +150,23 @@ func dispatchFuse(id C.uintptr_t, r C.request) {
 	}
 	// Only the request token survives the callback. Copy borrowed arguments now.
 	name, other := C.GoString(r.name), C.GoString(r.other)
-	var data []byte
+	var pool *sync.Pool
+	var buf *[]byte
+	if r.op == C.READ || r.op == C.WRITE || r.op == C.READDIR {
+		pool, buf = transferBuffer(int(r.size))
+	}
 	if r.op == C.WRITE {
-		data = C.GoBytes(unsafe.Pointer(r.data), C.int(r.size))
+		copy(*buf, unsafe.Slice((*byte)(unsafe.Pointer(r.data)), int(r.size)))
 	}
 	r.name, r.other, r.data = nil, nil, nil
 	m.pending.Add(1)
 	go func() {
 		defer m.pending.Done()
+		var data []byte
+		if buf != nil {
+			defer pool.Put(buf)
+			data = *buf
+		}
 		if err := m.serve(r, name, other, data); err != nil {
 			C.fuse_reply_err(r.req, C.int(ftpErrno(err)))
 		}
@@ -220,7 +245,7 @@ func (m *fuseMount) serve(r C.request, child, other string, data []byte) error {
 			return nil
 		}
 		if r.op == C.READDIR {
-			return replyDir(r, h.([]os.FileInfo))
+			return h.(*directorySnapshot).reply(r, data)
 		}
 		f, ok := h.(*fileHandle)
 		if !ok && (r.op == C.ATTR || r.op == C.SETATTR) {
@@ -232,7 +257,7 @@ func (m *fuseMount) serve(r C.request, child, other string, data []byte) error {
 		}
 		switch r.op {
 		case C.READ:
-			b := make([]byte, int(r.size))
+			b := data
 			n, err := f.ReadAt(b, int64(r.off))
 			if err != nil && !errors.Is(err, io.EOF) {
 				return err
@@ -300,7 +325,7 @@ func (m *fuseMount) serve(r C.request, child, other string, data []byte) error {
 		if err != nil {
 			return err
 		}
-		m.opened(r, d.entries, nil)
+		m.opened(r, snapshotDirectory(d.entries), nil)
 	case C.OPEN, C.CREATE:
 		flags := int(r.flags) &^ syscall.O_NOFOLLOW
 		if r.op == C.CREATE {
@@ -427,23 +452,32 @@ func (m *fuseMount) attributes(r C.request, p string, f *fileHandle) error {
 	return nil
 }
 
-func replyDir(r C.request, entries []os.FileInfo) error {
-	if r.off < 0 || int(r.off) > len(entries) {
+// Offsets keep the snapshot pointer-free across the cgo boundary.
+type directorySnapshot struct {
+	entries []C.directory_entry
+	names   []byte
+}
+
+func snapshotDirectory(files []os.FileInfo) *directorySnapshot {
+	d := &directorySnapshot{entries: make([]C.directory_entry, len(files))}
+	total := 0
+	for _, f := range files {
+		total += len(f.Name()) + 1
+	}
+	d.names = make([]byte, 0, total)
+	for j, f := range files {
+		d.entries[j] = C.directory_entry{name_offset: C.size_t(len(d.names)), mode: C.mode_t(ftpMode(f))}
+		d.names = append(d.names, f.Name()...)
+		d.names = append(d.names, 0)
+	}
+	return d
+}
+
+func (d *directorySnapshot) reply(r C.request, b []byte) error {
+	if r.off < 0 || int(r.off) > len(d.entries) {
 		return syscall.EINVAL
 	}
-	b := make([]byte, int(r.size))
-	used := 0
-	for j := int(r.off); j < len(entries) && used < len(b); j++ {
-		i := entries[j]
-		a := C.struct_stat{st_mode: C.mode_t(ftpMode(i))}
-		name := C.CString(i.Name())
-		size := int(C.fuse_add_direntry(r.req, (*C.char)(unsafe.Pointer(&b[used])), C.size_t(len(b)-used), name, &a, C.off_t(j+1)))
-		C.free(unsafe.Pointer(name))
-		if size > len(b)-used {
-			break
-		}
-		used += size
-	}
-	C.fuse_reply_buf(r.req, (*C.char)(unsafe.Pointer(unsafe.SliceData(b))), C.size_t(used))
+	C.reply_directory(r.req, (*C.char)(unsafe.Pointer(unsafe.SliceData(b))), r.size, C.size_t(r.off),
+		unsafe.SliceData(d.entries), C.size_t(len(d.entries)), (*C.char)(unsafe.Pointer(unsafe.SliceData(d.names))))
 	return nil
 }
