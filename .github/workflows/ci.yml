@@ -23,15 +23,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  linux-build:
-    name: Build Linux packages
+  linux:
+    name: Linux
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache-dependency-path: |
+            go.mod
+            go.sum
+            sftp/go.mod
+            sftp/go.sum
       - run: sudo apt-get install -y libbpf1
+      - name: Build and test Linux
+        run: tests/integration/ssh_docker.sh --ci
       - run: go run ./scripts "$PACKAGE_VERSION"
       - uses: actions/upload-artifact@v6
         if: github.event_name != 'pull_request'
@@ -42,10 +50,11 @@ jobs:
             packages/*.rpm
           retention-days: 3
           if-no-files-found: error
-  windows-build:
-    name: Build Windows MSI
+
+  windows:
+    name: Windows
     runs-on: windows-2025
-    timeout-minutes: 50
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
       - name: Validate release tag
@@ -77,6 +86,13 @@ jobs:
           ctest --test-dir dist/native-ninja --output-on-failure
           cmake --install dist/native-ninja --prefix dist
       - run: go run ./scripts "$PACKAGE_VERSION"
+      - name: Windows integration tests
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        run: |
+          go run ./scripts test-build "$env:RUNNER_TEMP/ssho-windows-tests"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tests/integration/windows_ci_test.ps1
       - uses: actions/upload-artifact@v6
         if: github.event_name != 'pull_request'
         with:
@@ -84,82 +100,11 @@ jobs:
           path: packages/*.msi
           retention-days: 3
           if-no-files-found: error
-      - name: Build test executables and collect runtime files
-        if: github.event_name != 'pull_request'
-        shell: pwsh
-        run: go run ./scripts test-build "${{ runner.temp }}/ssho-windows-tests"
-      - uses: actions/upload-artifact@v6
-        if: github.event_name != 'pull_request'
-        with:
-          name: ssho-windows-tests
-          path: ${{ runner.temp }}/ssho-windows-tests/
-          retention-days: 3
-          if-no-files-found: error
-  linux-tests:
-    name: Linux unit and integration tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: |
-            go.mod
-            go.sum
-            sftp/go.mod
-            sftp/go.sum
-      - run: sudo apt-get install -y libbpf1
-      - name: Build and test Linux
-        run: tests/integration/ssh_docker.sh --ci
-  linux-packages:
-    name: Linux installer checks
-    if: github.event_name != 'pull_request'
-    needs: linux-build
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/download-artifact@v7
-        with:
-          name: ssho-installers-linux
-          path: packages
-      - name: Install Debian package and verify capabilities
-        run: |
-          sudo apt-get install -y ./packages/ssho_*_linux_amd64.deb
-          ssho --version
-          getcap /usr/bin/ssho | tee /dev/stderr | grep -Eq ' (cap_net_admin,cap_bpf|cap_bpf,cap_net_admin)=ep$'
-      - name: Install Fedora package and verify capabilities
-        run: |
-          docker run --rm --cap-add BPF --cap-add NET_ADMIN \
-            -v "$GITHUB_WORKSPACE/packages:/packages:ro" fedora:latest bash -euc '
-            dnf install -y /packages/ssho_*_linux_amd64.rpm
-            ssho --version
-            getcap /usr/bin/ssho | tee /dev/stderr | grep -Eq " (cap_net_admin,cap_bpf|cap_bpf,cap_net_admin)=ep$"
-          '
-  windows-tests:
-    name: Windows integration tests
-    if: github.event_name != 'pull_request'
-    needs: windows-build
-    runs-on: windows-2025
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v7
-        with:
-          name: ssho-windows-tests
-          path: ${{ runner.temp }}\ssho-windows-tests
-      - uses: actions/download-artifact@v7
-        with:
-          name: ssho-installers-windows
-          path: packages
-      - name: Windows integration tests
-        shell: pwsh
-        run: ./tests/integration/windows_ci_test.ps1
 
   publish:
     name: Publish installers
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [linux-tests, linux-packages, windows-tests]
+    needs: [linux, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -33,8 +33,8 @@ to a temporary copy of the pinned module and builds in a temporary Go workspace.
 Use the same entry point for tests and vet.
 On Linux amd64, run `go run ./scripts linux-native` with cc and libbpf.so.1 installed.
 Keep `dist/ssho-native.so` beside the development binary. The dev and test-build commands
-build it automatically. Packages install it in `/usr/lib/ssho`. Windows packaging takes
-the staged Linux library from dist. Go uses purego with CGO disabled.
+build it automatically. Packages install it in `/usr/lib/ssho`.
+Go uses purego with CGO disabled.
 The [native adapter](../native/ebpf.c) embeds `native/bpf/tunless_bpf.o`; no compiler is
 needed at runtime. Regenerate it after editing the C source with Clang and
 Linux UAPI headers:
@@ -150,5 +150,5 @@ Start with these scenarios when reviewing a design change:
 
 On Linux amd64, run `tests/integration/ssh_docker.sh --ci` to build the client,
 run the Go unit tests, and compile and run the Alpine integration suite in one
-pass. The [CI workflow](../.github/workflows/ci.yml) runs this independently of
-the installer build. Installer checks consume the packaged artifacts.
+pass. The [CI workflow](../.github/workflows/ci.yml) runs Linux and Windows in parallel.
+Each job builds and tests locally. Tag pushes publish both sets of installers together.
