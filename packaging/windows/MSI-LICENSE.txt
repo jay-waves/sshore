@@ -1,4 +1,4 @@
-ssho is distributed under the MIT License. The complete license is installed as
+ssho is distributed under the GNU GPL version 3 only. The complete license is installed as
 LICENSE.txt.
 
 WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos

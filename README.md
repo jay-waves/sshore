@@ -144,4 +144,4 @@ and [lsoff](https://github.com/yutat23/lsoff). Thanks to
 references. [sshuttle](https://github.com/sshuttle/sshuttle) inspired the transparent SSH
 networking design.
 
-[MIT license](LICENSE.txt) · [Third-party notices](docs/THIRD_PARTY_LICENSES.txt)
+[GNU GPL v3.0 only](LICENSE.txt) · [Third-party notices](docs/THIRD_PARTY_LICENSES.txt)
