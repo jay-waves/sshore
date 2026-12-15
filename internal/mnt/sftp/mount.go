@@ -147,7 +147,6 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 	disconnect := func(reason error) {
 		cancel(reason)
 	}
-	readyPoint := o.Mountpoint
 	if automaticMountpoint && runtime.GOOS == "windows" && session.root != "/" {
 		// WinFsp mounts the volume at its drive letter. Report the selected
 		// subtree so shell launches resolve paths relative to the SFTP root.
@@ -157,11 +156,14 @@ func Run(worker context.Context, o Config, service Lifecycle) (resultErr error) 
 				return fmt.Errorf("mirror remote path: %w", err)
 			}
 		}
-		readyPoint = filepath.Join(o.Mountpoint+string(filepath.Separator), filepath.FromSlash(backend.mirrorPrefix))
 	}
-	mount, err := mountFTP(backend, o.Mountpoint)
+	mount, err := mountFTP(backend, &o.Mountpoint)
 	if err != nil {
 		return err
+	}
+	readyPoint := o.Mountpoint
+	if backend.mirrorPrefix != "" {
+		readyPoint = filepath.Join(o.Mountpoint+string(filepath.Separator), filepath.FromSlash(backend.mirrorPrefix))
 	}
 	finishSetup()
 	if ctx.Err() == nil && worker.Err() == nil {

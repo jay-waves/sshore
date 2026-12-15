@@ -18,6 +18,9 @@ import (
 )
 
 func ValidateMountpoint(p string) error {
+	if p == "*:" {
+		return fmt.Errorf("omit the mountpoint for automatic drive selection")
+	}
 	if isDriveLetter(p) {
 		drives, err := windows.GetLogicalDrives()
 		if err != nil {
@@ -52,13 +55,13 @@ func (m *ftpWindowsMount) Unmount() error {
 	m.once.Do(func() { m.unmount(); m.cleanup(); close(m.done) })
 	return nil
 }
-func mountFTP(f *backendFS, p string) (nativeMount, error) {
+func mountFTP(f *backendFS, p *string) (nativeMount, error) {
 	pool := &ftpWindowsMetadataPool{backend: f, entries: make(map[string]*ftpWindowsMetadataEntry)}
 	adapter := &ftpWindowsFS{backend: f, pool: pool}
 	unmount, err := winfsp.Mount(p, f.readOnly, adapter)
 	if err != nil {
 		pool.close()
-		return nil, fmt.Errorf("WinFsp mount %s: %w", p, err)
+		return nil, fmt.Errorf("WinFsp mount %q: %w", *p, err)
 	}
 	return &ftpWindowsMount{unmount: unmount, done: make(chan struct{}), cleanup: pool.close}, nil
 }

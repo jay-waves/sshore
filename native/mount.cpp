@@ -274,11 +274,14 @@ API NTSTATUS SshoFspAddEntry(PVOID *dir, PCWSTR name, size_t length, const Metad
     return status;
 }
 
+extern "C" BOOL SshoSelectDriver(void);
+
 API BOOL SshoFspCheck(size_t requestSize)
 {
     UINT32 version = 0;
+    static const BOOL driver = SshoSelectDriver();
     return requestSize == sizeof(Request) && NT_SUCCESS(FspVersion(&version)) &&
-           version == 0x00020002 && std::wcscmp(FspSxsIdent(), L"ssho") == 0;
+           version == 0x00020002 && driver;
 }
 
 API NTSTATUS SshoFspMount(PWSTR path, BOOL readOnly, PSECURITY_DESCRIPTOR sd,
@@ -323,6 +326,8 @@ API NTSTATUS SshoFspMount(PWSTR path, BOOL readOnly, PSECURITY_DESCRIPTOR sd,
     status = FspFileSystemStartDispatcher(mount->fs, 0);
     if (!NT_SUCCESS(status))
         return status;
+    if (std::wcscmp(path, L"*:") == 0)
+        path[0] = FspFileSystemMountPoint(mount->fs)[0];
     *result = mount.release();
     return STATUS_SUCCESS;
 }

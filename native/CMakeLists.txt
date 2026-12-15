@@ -33,7 +33,8 @@ string(REPLACE "fsp_fuse_finalize(Dynamic);" "" library "${library}")
 string(REPLACE "fsp_fuse_finalize_thread();" "" library "${library}")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/library.c" "${library}")
 file(GLOB fsp_sources "${fsp}/dll/*.c")
-list(REMOVE_ITEM fsp_sources "${fsp}/dll/library.c")
+list(REMOVE_ITEM fsp_sources "${fsp}/dll/library.c" "${fsp}/dll/sxs.c")
+list(APPEND fsp_sources driver.c)
 list(APPEND fsp_sources "${CMAKE_CURRENT_BINARY_DIR}/library.c")
 add_library(fsp_objects OBJECT ${fsp_sources}
     ${fsp}/shared/ku/mountmgr.c ${fsp}/shared/ku/posix.c

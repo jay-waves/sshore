@@ -6,8 +6,8 @@ Use `ssho mount SOURCE [TARGET]`. Exactly one endpoint must be `local`. Omitting
 target selects `local`, so exporting a local source always requires an explicit SSH host.
 
 - `ssho mount HOST[:REMOTE-PATH] [local]` mirrors a remote directory below `~/n/<hostname>`
-  on Unix. Windows assigns one free drive letter per mounted hostname and uses
-  the SSH-reported hostname as the volume label.
+  on Unix. Windows tries free drive letters from Z down to D and uses the SSH-reported
+  hostname as the volume label.
 - In a managed interactive `pwsh` session, successful imports and WSL path lookups
   change the current directory. Exports leave it unchanged. Use `ssho.exe mount` to
   stay in the current directory, or start the shell with `--no-profile` to skip integration.

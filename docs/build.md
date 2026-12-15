@@ -20,8 +20,8 @@ It sends synchronous file requests to [Go](../internal/mnt/winfsp/files_windows.
 The install step stages files in `dist/`. It verifies both downloads against pinned SHA-256
 hashes and extracts the signed drivers without executing the WinFsp MSI. Keep
 `ssho-native.dll` and `ssho.sxs` beside the Windows executable. For `go run ./scripts dev`,
-stage the runtime with `--prefix dist/dev` as well. Mounts require the MSI-installed
-`WinFsp+ssho` driver service. WinDivert loads its adjacent driver on first use.
+stage the runtime with `--prefix dist/dev` as well. Mounts use the running WinFsp driver or start the
+MSI-installed `WinFsp+ssho` service. WinDivert loads its adjacent driver on first use.
 
 ## Go binaries
 

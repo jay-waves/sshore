@@ -108,6 +108,10 @@ func TestWindowsMount(t *testing.T) {
 		if got, err := os.ReadFile(mountedFile); err != nil || string(got) != original {
 			t.Fatalf("read mounted file: %q (%v)", got, err)
 		}
+		second := startWindowsMount(t, source, "/", "", true, nil)
+		if got := second.point(t); len(got) != 2 || got[0] >= point[0] || got[1] != ':' {
+			t.Fatalf("expected another free drive below %s, got %q", point, got)
+		}
 		first.stop()
 		next := startWindowsMount(t, source, "/", "", true, nil)
 		if got := next.point(t) + `\`; got != point {

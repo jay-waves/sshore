@@ -50,7 +50,8 @@ func ValidateMountpoint(p string) error {
 	}
 	return nil
 }
-func mountFTP(f *backendFS, p string) (nativeMount, error) {
+func mountFTP(f *backendFS, point *string) (nativeMount, error) {
+	p := *point
 	timeout := time.Second
 	if f.live != nil {
 		timeout = 0

@@ -68,12 +68,12 @@ var (
 
 // Mount registers one backend until all native dispatcher threads and Close
 // callbacks have returned. Native storage never retains Go pointers.
-func Mount(path string, readOnly bool, fs FileSystem) (func(), error) {
+func Mount(path *string, readOnly bool, fs FileSystem) (func(), error) {
 	api, err := loadMount()
 	if err != nil {
 		return nil, err
 	}
-	point, err := windows.UTF16PtrFromString(path)
+	point, err := windows.UTF16PtrFromString(*path)
 	if err != nil {
 		return nil, err
 	}
@@ -103,6 +103,10 @@ func Mount(path string, readOnly bool, fs FileSystem) (func(), error) {
 	if code != 0 {
 		volumes.Delete(id)
 		return nil, windows.NTStatus(code)
+	}
+	if *path == "*:" {
+		// SshoFspMount writes the assigned letter back into the UTF-16 buffer.
+		*path = windows.UTF16PtrToString(point)
 	}
 	return func() {
 		syscall.SyscallN(api.unmount, h)
