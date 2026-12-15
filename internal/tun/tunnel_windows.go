@@ -16,7 +16,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const divertOutbound uint32 = 1 << 17
 const divertFlowLimit = 4096
 
 type divertTuple struct{ src, dst netip.AddrPort }
@@ -151,14 +150,14 @@ func (c *windowsTunnel) Close() {
 func (c *windowsTunnel) read(d *divertDriver) {
 	defer close(d.done)
 	buf := make([]byte, divertBatchSize*divertMaxPacketSize)
-	addresses := make([]divertAddress, divertBatchSize)
+	addresses := make([]divertPacket, divertBatchSize)
 	for {
-		bytes, count, err := d.receiveBatch(buf, addresses)
+		bytes, count, err := d.Receive(buf, addresses)
 		if err == nil {
 			err = c.processBatch(d, buf[:bytes], addresses[:count])
 		}
 		if err != nil {
-			// Shutdown and filter replacement close the old handle to wake RecvEx.
+			// Shutdown wakes the old reader after its queued packets drain.
 			go c.tunnelFailed(d, err)
 			return
 		}
@@ -181,7 +180,7 @@ func (c *windowsTunnel) tunnelFailed(d *divertDriver, err error) {
 	}
 }
 
-func (c *windowsTunnel) processBatch(d *divertDriver, data []byte, addresses []divertAddress) error {
+func (c *windowsTunnel) processBatch(d *divertDriver, data []byte, addresses []divertPacket) error {
 	out := data[:0]
 	send := addresses[:0]
 	for i := range addresses {
@@ -195,10 +194,9 @@ func (c *windowsTunnel) processBatch(d *divertDriver, data []byte, addresses []d
 		if !keep {
 			continue
 		}
+		addr.Length = uint32(size)
 		if modified {
-			if err := d.calculateChecksums(packet, &addr); err != nil {
-				return err
-			}
+			addr.Rewrite = 1
 		}
 		out = append(out, packet...)
 		send = append(send, addr)
@@ -206,10 +204,13 @@ func (c *windowsTunnel) processBatch(d *divertDriver, data []byte, addresses []d
 	if len(data) != 0 {
 		return fmt.Errorf("unexpected bytes in WinDivert batch")
 	}
-	return d.injectBatch(out, send)
+	if len(send) == 0 {
+		return nil
+	}
+	return d.Send(out, send)
 }
 
-func (c *windowsTunnel) process(p []byte, addr *divertAddress) (keep, modified bool) {
+func (c *windowsTunnel) process(p []byte, addr *divertPacket) (keep, modified bool) {
 	off := int(p[0]&15) * 4
 	if p[0]>>4 != 4 || len(p) < off+8 || binary.BigEndian.Uint16(p[6:8])&0x3fff != 0 {
 		return true, false
@@ -223,7 +224,7 @@ func (c *windowsTunnel) process(p []byte, addr *divertAddress) (keep, modified b
 		if len(p) < off+20 {
 			return true, false
 		}
-		return c.translateTCP(p, off, t, addr)
+		return c.translateTCP(p, off, t)
 	case 17:
 		length := int(binary.BigEndian.Uint16(p[off+4:]))
 		if length < 8 || off+length > len(p) {
@@ -247,12 +248,11 @@ func (c *windowsTunnel) session(ip netip.Addr, protocol Protocol) *Session {
 	return s
 }
 
-func (c *windowsTunnel) translateTCP(p []byte, off int, t divertTuple, addr *divertAddress) (bool, bool) {
+func (c *windowsTunnel) translateTCP(p []byte, off int, t divertTuple) (bool, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if m := c.reverse[t]; m != nil {
 		rewriteIPv4(p, off, m.original.dst, m.original.src)
-		addr.Flags |= divertOutbound
 		return true, true
 	}
 	s := c.session(t.dst.Addr(), ProtocolTCP)
@@ -308,7 +308,6 @@ func (c *windowsTunnel) translateTCP(p []byte, off int, t divertTuple, addr *div
 		return false, false
 	}
 	rewriteIPv4(p, off, m.reflected.src, m.reflected.dst)
-	addr.Flags |= divertOutbound
 	return true, true
 }
 

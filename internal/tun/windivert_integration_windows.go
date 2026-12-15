@@ -14,13 +14,14 @@ func ReinjectionProbe(filter string) (<-chan error, func(), error) {
 	go func() {
 		defer close(driver.done)
 		var packets [divertMaxPacketSize]byte
-		var addresses [2]divertAddress
-		size, count, err := driver.receiveBatch(packets[:], addresses[:])
+		var addresses [2]divertPacket
+		size, count, err := driver.Receive(packets[:], addresses[:])
 		if err == nil && count != 1 {
 			err = fmt.Errorf("captured %d packets, want 1", count)
 		}
 		if err == nil {
-			err = driver.injectBatch(packets[:size], addresses[:count])
+			addresses[0].Length = uint32(size)
+			err = driver.Send(packets[:size], addresses[:count])
 		}
 		result <- err
 	}()

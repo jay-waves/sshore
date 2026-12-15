@@ -14,7 +14,7 @@ type udpMapping struct {
 	packets packetqueue.Queue[[]byte]
 }
 
-func (c *windowsTunnel) queueUDP(s *Session, key divertTuple, address divertAddress, payload []byte) {
+func (c *windowsTunnel) queueUDP(s *Session, key divertTuple, address divertPacket, payload []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	flow := c.udp[key]
@@ -34,7 +34,7 @@ func (c *windowsTunnel) queueUDP(s *Session, key divertTuple, address divertAddr
 	}
 }
 
-func (c *windowsTunnel) relayUDP(s *Session, key divertTuple, address divertAddress, flow *udpMapping) {
+func (c *windowsTunnel) relayUDP(s *Session, key divertTuple, address divertPacket, flow *udpMapping) {
 	defer func() { c.mu.Lock(); delete(c.udp, key); c.mu.Unlock() }()
 	dial, cancel := context.WithTimeout(s.ctx, tcpConnectTimeout)
 	remote, err := s.dialer.DialUDP(dial, key.dst)
@@ -74,7 +74,7 @@ func (c *windowsTunnel) relayUDP(s *Session, key divertTuple, address divertAddr
 	packet := make([]byte, 28+maxUDPPacket)
 	packet[0], packet[8], packet[9] = 0x45, 64, 17
 	rewriteIPv4(packet, 20, key.dst, key.src)
-	address.Flags |= divertOutbound
+	address.Rewrite = 1
 	for {
 		size, _, err := remote.ReadFrom(packet[28:])
 		if err != nil {
@@ -86,7 +86,8 @@ func (c *windowsTunnel) relayUDP(s *Session, key divertTuple, address divertAddr
 		c.mu.Lock()
 		d := c.driver
 		if d != nil {
-			err = d.inject(packet[:28+size], &address, true)
+			address.Length = uint32(28 + size)
+			err = d.Send(packet[:28+size], []divertPacket{address})
 		}
 		c.mu.Unlock()
 		if err != nil || d == nil {

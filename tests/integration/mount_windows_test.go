@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/mnt/sftp"
-	"github.com/jay-waves/sshore/internal/native"
 )
 
 func TestWindowsMountFileOperations(t *testing.T) {
@@ -51,21 +50,6 @@ func TestWindowsMountFileOperations(t *testing.T) {
 	}
 	if data, err := client.ReadFile(document); err != nil || string(data) != newData {
 		t.Fatalf("replaced document: %q, %v", data, err)
-	}
-}
-
-// Resolve both libraries in one process before any driver or mount is opened.
-func TestWindowsNativeRuntime(t *testing.T) {
-	if err := sftp.CheckPlatform(); err != nil {
-		t.Fatal(err)
-	}
-	dll, err := native.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dll.Release()
-	if _, err := dll.FindProc("WinDivertOpen"); err != nil {
-		t.Fatal(err)
 	}
 }
 

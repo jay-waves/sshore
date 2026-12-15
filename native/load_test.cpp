@@ -17,8 +17,12 @@ int wmain(int argc, wchar_t **argv)
     bool ok = ident && std::wcscmp(ident(), L"ssho") == 0 &&
               version && version(&value) == 0 && value == 0x00020002 &&
               GetProcAddress(dll, "FspFileSystemCreate") &&
-              GetProcAddress(dll, "WinDivertOpen") &&
-              GetProcAddress(dll, "WinDivertHelperCalcChecksums");
+              GetProcAddress(dll, "SshoDivertOpen") &&
+              GetProcAddress(dll, "SshoDivertReceive") &&
+              GetProcAddress(dll, "SshoDivertSend") &&
+              GetProcAddress(dll, "SshoDivertShutdown") &&
+              GetProcAddress(dll, "SshoDivertClose") &&
+              !GetProcAddress(dll, "WinDivertOpen");
     if (!ok)
         std::fprintf(stderr, "Unexpected DLL exports, service identifier or WinFsp version (0x%x)\n", value);
     return FreeLibrary(dll) && ok ? 0 : 1;
