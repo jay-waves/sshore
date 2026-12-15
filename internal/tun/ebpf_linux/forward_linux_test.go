@@ -34,7 +34,7 @@ func TestUDPBatchPreservesRelayAndDatagramBoundaries(t *testing.T) {
 		return netip.AddrFrom4([4]byte{127, 0, 0, byte(2 + i%2)})
 	}
 	// Queue both destinations before reading so one batch contains multiple relays.
-	payloads := [][]byte{nil, bytes.Repeat([]byte{0x5a}, 65507)}
+	payloads := [][]byte{nil, bytes.Repeat([]byte{0x5a}, 65507), bytes.Repeat([]byte{1}, 2048), bytes.Repeat([]byte{2}, 2049)}
 	for i := range 32 {
 		payloads = append(payloads, []byte{byte(i)})
 	}
@@ -44,12 +44,14 @@ func TestUDPBatchPreservesRelayAndDatagramBoundaries(t *testing.T) {
 		}
 	}
 	receiver.SetReadDeadline(time.Now().Add(3 * time.Second))
+	portQueue := packetPort{in: packetqueue.New[*packetqueue.Frame](64, false)}
 	received := 0
 	err = receiveUDP4(receiver, func(batch []receivedUDP) {
+		portQueue.enqueue(batch)
 		for _, m := range batch {
-			from, dst, data := m.peer, m.relay, m.payload
-			if from != peer || dst != relay(received) || !bytes.Equal(data, payloads[received]) {
-				t.Fatalf("packet %d from %s to %s, length %d", received, from, dst, len(data))
+			from, dst := m.source(), netip.AddrFrom4(m.relay)
+			if from != peer || dst != relay(received) {
+				t.Fatalf("packet %d from %s to %s, length %d", received, from, dst, m.size)
 			}
 			received++
 			if received == len(payloads) {
@@ -59,6 +61,17 @@ func TestUDPBatchPreservesRelayAndDatagramBoundaries(t *testing.T) {
 	})
 	if !errors.Is(err, net.ErrClosed) || received != len(payloads) {
 		t.Fatalf("received %d packets before exit: %v", received, err)
+	}
+	// Keep frames queued across multiple reads to detect premature slot reuse.
+	for i, want := range payloads {
+		if len(portQueue.in.C) == 0 {
+			t.Fatalf("missing packet %d", i)
+		}
+		f := (<-portQueue.in.C).Value
+		if !bytes.Equal(f.Packet.Payload()[:f.Size], want) {
+			t.Fatalf("packet %d corrupted, length %d", i, f.Size)
+		}
+		f.Release()
 	}
 }
 
@@ -77,10 +90,11 @@ func TestFullUDPAssociationDoesNotBlockAnotherSocket(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		buf := []byte{0}
+
 		for i, key := range []udpSessionKey{first, first, second, reconnected} {
-			buf[0] = byte(i)
-			b.deliverUDP(t.Context(), nil, key, []receivedUDP{{payload: buf}})
+			slot := packetqueue.Acquire(1)
+			slot.Packet.Payload()[0] = byte(i)
+			b.deliverUDP(t.Context(), nil, key, []receivedUDP{{frame: slot, udpInput: &udpInput{size: 1}}})
 		}
 	}()
 	select {

@@ -30,6 +30,7 @@ var native struct {
 	close      func(uintptr)
 	update     func(uintptr, *[4]byte, uint8, bool) int32
 	resolve    func(uintptr, *[4]byte, uint16, *route) int32
+	receiveUDP func(uintptr, *udpInput, uintptr, uintptr) int32
 	bindUDP    func(uintptr, *udpBinding, uintptr)
 	checkUDP   func(uintptr, *udpBinding, uintptr, *int32)
 	releaseUDP func(uintptr, *udpBinding)
@@ -48,6 +49,12 @@ var loadNative = sync.OnceValue(func() error {
 	if err != nil {
 		return err
 	}
+	receive, err := purego.Dlsym(lib, "SshoReceiveUDP")
+	if err != nil {
+		purego.Dlclose(lib)
+		return err
+	}
+	purego.RegisterFunc(&native.receiveUDP, receive)
 	purego.RegisterLibFunc(&native.open, lib, "SshoBpfOpen")
 	purego.RegisterLibFunc(&native.close, lib, "SshoBpfClose")
 	purego.RegisterLibFunc(&native.update, lib, "SshoBpfUpdate")

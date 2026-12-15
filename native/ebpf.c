@@ -1,4 +1,6 @@
+#define _GNU_SOURCE
 #include <stdint.h>
+#include <sys/socket.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -129,6 +131,62 @@ int SshoBpfResolve(struct redirect *r, const uint8_t *ip, uint16_t peer_port, st
 
 // This value is also the association identity held by the stream worker.
 // A connected socket can change its destination without changing its cookie.
+// The caller owns both buffers. Only the first 2 KiB travel with a queued
+// small packet. The overflow area stays attached to its receive slot.
+struct udp_input {
+    uint8_t *head, *tail;
+    uint8_t peer[4], relay[4];
+    uint16_t port, size;
+};
+_Static_assert(sizeof(struct udp_input) == 32, "Go UDP receive ABI");
+
+int SshoReceiveUDP(int fd, struct udp_input *slots, size_t count, size_t head)
+{
+    enum { limit = 64 };
+    struct mmsghdr messages[limit];
+    struct sockaddr_in peers[limit];
+    struct iovec buffers[limit][2];
+    union {
+        struct cmsghdr align;
+        char data[CMSG_SPACE(sizeof(struct in_pktinfo))];
+    } control[limit];
+    if (!count || count > limit || head > 65507)
+        return -EINVAL;
+    for (size_t i = 0; i < count; ++i) {
+        buffers[i][0] = (struct iovec){slots[i].head, head};
+        buffers[i][1] = (struct iovec){slots[i].tail, 65507 - head};
+        messages[i].msg_hdr = (struct msghdr){
+            .msg_name = &peers[i], .msg_namelen = sizeof peers[i],
+            .msg_iov = buffers[i], .msg_iovlen = 2,
+            .msg_control = control[i].data, .msg_controllen = sizeof control[i].data,
+        };
+    }
+    int n;
+    do {
+        n = recvmmsg(fd, messages, count, MSG_DONTWAIT, NULL);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0)
+        return -errno;
+    for (int i = 0; i < n; ++i) {
+        struct msghdr *msg = &messages[i].msg_hdr;
+        struct udp_input *out = &slots[i];
+        memset(out->relay, 0, sizeof out->relay);
+        if (msg->msg_flags & (MSG_TRUNC | MSG_CTRUNC) || peers[i].sin_family != AF_INET)
+            continue;
+        // Only IP_PKTINFO is enabled on this wildcard socket.
+        struct cmsghdr *c = CMSG_FIRSTHDR(msg);
+        if (!c || c->cmsg_level != IPPROTO_IP || c->cmsg_type != IP_PKTINFO ||
+            c->cmsg_len != CMSG_LEN(sizeof(struct in_pktinfo)))
+            continue;
+        const struct in_pktinfo *info = (const struct in_pktinfo *)CMSG_DATA(c);
+        memcpy(out->relay, &info->ipi_addr, 4);
+        memcpy(out->peer, &peers[i].sin_addr, 4);
+        out->port = ntohs(peers[i].sin_port);
+        out->size = messages[i].msg_len;
+    }
+    return n;
+}
+
 struct udp_binding {
     uint64_t cookie;
     uint8_t ip[4], relay[4];
@@ -156,6 +214,9 @@ void SshoBpfBindUDP(struct redirect *r, struct udp_binding *slots, size_t count)
         struct udp_route v;
         struct udp_binding *out = &slots[i];
         out->cookie = 0;
+        // The wildcard socket can receive external traffic and truncated packets.
+        if (out->relay[0] != 127)
+            continue;
         if (!bpf_map_lookup_elem(r->relays, out->relay, &v) && valid(&v.original, IPPROTO_UDP)) {
             out->cookie = v.cookie;
             memcpy(out->ip, v.original.addr, 4);

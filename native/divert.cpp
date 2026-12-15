@@ -2,7 +2,7 @@
 #include <array>
 #include <bitset>
 #include <chrono>
-#include <map>
+#include <unordered_map>
 #include <mutex>
 #include <span>
 #define WINDIVERTEXPORT extern
@@ -155,10 +155,25 @@ struct Flow {
     bool claimed;
 };
 
+struct TupleHash {
+    size_t operator()(const Tuple &t) const noexcept
+    {
+        // MSVC indexes buckets with the low bits. IPv4 addresses here are
+        // network bytes, so neighboring hosts can differ in the high byte.
+        uint64_t v = (uint64_t(t.src) << 32) | t.dst;
+        v ^= ((uint64_t(t.sport) << 16) | t.dport) * 0x9e3779b97f4a7c15ULL;
+        v = (v ^ (v >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        v = (v ^ (v >> 27)) * 0x94d049bb133111ebULL;
+        return v ^ (v >> 31);
+    }
+};
+
 struct Routes {
+    Routes() { forward.reserve(flowLimit); }
+
     std::mutex mu;
     std::bitset<65536> active;
-    std::map<Tuple, uint16_t> forward;
+    std::unordered_map<Tuple, uint16_t, TupleHash> forward;
     // A reflected port is unique across the tunnel. Direct lookup avoids a
     // second tree traversal on replies and on listener accept.
     std::array<Flow, 65536 - firstPort> slots{};
@@ -232,7 +247,13 @@ struct Routes {
 
 } // namespace
 
-API Routes *SshoRoutesCreate() { return new (std::nothrow) Routes{}; }
+API Routes *SshoRoutesCreate() try
+{
+    return new Routes{};
+} catch (const std::bad_alloc &) {
+    return nullptr;
+}
+
 API void SshoRoutesDestroy(Routes *r) { delete r; }
 
 API void SshoRoutesHost(Routes *r, uint32_t ip, uint16_t relay)
@@ -280,8 +301,9 @@ API DWORD SshoDivertPumpFlows(HANDLE handle, Routes *r, uint8_t *data, size_t ca
         UINT offset = 0, kept = 0, total = 0, n = 0;
 
         {
-            std::lock_guard lock(r->mu);
-            const auto now = Clock::now();
+            // UDP-only batches do not touch the TCP table or block accepts.
+            std::unique_lock lock(r->mu, std::defer_lock);
+            Clock::time_point now{};
             for (auto &pkt : std::span(packets, count)) {
                 const UINT start = offset;
                 auto p = data + start;
@@ -289,6 +311,10 @@ API DWORD SshoDivertPumpFlows(HANDLE handle, Routes *r, uint8_t *data, size_t ca
                 const unsigned off = (p[0] & 15) * 4;
                 if (p[0] >> 4 == 4 && !(port(p + 6) & 0x3fff)) {
                     if (p[9] == 6 && pkt.length >= off + 20) {
+                        if (!lock.owns_lock()) {
+                            lock.lock();
+                            now = Clock::now();
+                        }
                         if (!r->translate(p, off, now))
                             continue;
                         pkt.rewrite = 1;

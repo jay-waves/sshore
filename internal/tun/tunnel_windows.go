@@ -13,7 +13,6 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/jay-waves/sshore/internal/tun/packetqueue"
 	"golang.org/x/sys/windows"
 )
 
@@ -27,10 +26,10 @@ type windowsTunnel struct {
 	api        *divertAPI
 	routes     uintptr
 	relay      uint16
-	udp        map[divertTuple]packetqueue.Queue[*packetqueue.Frame]
-	batch      packetqueue.Batch[udpReply]
-	sendBuffer []byte
-	sendMeta   [divertBatchSize]divertDatagram
+	udpMu      sync.Mutex
+	udp        map[divertTuple]udpQueue
+	nextSender uint32
+	senders    [4]udpReplySender
 }
 
 // WinDivert has no account scope. Hold a named object until the last
@@ -64,7 +63,7 @@ func newTunnel(n *Network) (Tunnel, bool, error) {
 	if routes == 0 {
 		return nil, false, windows.ERROR_NOT_ENOUGH_MEMORY
 	}
-	return &windowsTunnel{network: n, api: api, routes: routes, udp: make(map[divertTuple]packetqueue.Queue[*packetqueue.Frame])}, true, nil
+	return &windowsTunnel{network: n, api: api, routes: routes, udp: make(map[divertTuple]udpQueue)}, true, nil
 }
 
 func (c *windowsTunnel) Start(s *Session) error {

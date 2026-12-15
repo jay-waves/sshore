@@ -12,24 +12,30 @@ type Frame struct {
 	Size   int
 }
 
-var small = sync.Pool{New: func() any { return &Frame{Packet: ssh.NewDatagramPacket(2048)} }}
+const SmallSize = 2048
+
+var small = sync.Pool{New: func() any { return &Frame{Packet: ssh.NewDatagramPacket(SmallSize)} }}
 
 func (f *Frame) Release() {
-	if len(f.Packet.Payload()) == 2048 {
+	if len(f.Packet.Payload()) == SmallSize {
 		small.Put(f)
 	}
+}
+
+// Acquire returns a frame with room for at least size bytes. The producer
+// sets Size before handing ownership to the queue.
+func Acquire(size int) *Frame {
+	if size <= SmallSize {
+		return small.Get().(*Frame)
+	}
+	return &Frame{Packet: ssh.NewDatagramPacket(size)}
 }
 
 func Enqueue(q Queue[*Frame], payload []byte) {
 	if len(q.C) == cap(q.C) {
 		return
 	}
-	var f *Frame
-	if len(payload) <= 2048 {
-		f = small.Get().(*Frame)
-	} else {
-		f = &Frame{Packet: ssh.NewDatagramPacket(len(payload))}
-	}
+	f := Acquire(len(payload))
 	f.Size = copy(f.Packet.Payload(), payload)
 	if !q.Offer(f) {
 		f.Release()

@@ -133,71 +133,13 @@ type udpSessionKey struct {
 	udpBinding
 }
 
-type receivedUDP struct {
-	peer    netip.AddrPort
-	relay   netip.Addr
-	payload []byte
-}
-
-// Read only datagrams already available. Increase the batch on bursts without
-// making an isolated packet wait for more traffic or allocating 4 MiB at startup.
-func receiveUDP4(conn *net.UDPConn, deliver func([]receivedUDP)) error {
-	var packets [64]receivedUDP
-	// SO_RCVBUF is capped by the host. This is a ceiling, not a reservation.
-	_ = conn.SetReadBuffer(4 << 20)
-	socket := ipv4.NewPacketConn(conn)
-	if err := socket.SetControlMessage(ipv4.FlagDst, true); err != nil {
-		return err
-	}
-	buffers := make([]ipv4.Message, 0, 64)
-	size := 4
-	for {
-		for len(buffers) < size {
-			buffers = append(buffers, ipv4.Message{
-				Buffers: [][]byte{make([]byte, 65535)},
-				OOB:     ipv4.NewControlMessage(ipv4.FlagDst),
-			})
-		}
-		n, err := socket.ReadBatch(buffers[:size], 0)
-		if err != nil {
-			return err
-		}
-		batch := packets[:0]
-		for _, msg := range buffers[:n] {
-			if msg.Flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 {
-				continue
-			}
-			// The wildcard socket also receives external traffic. Check the
-			// destination of every message independently before map lookup.
-			var cm ipv4.ControlMessage
-			if cm.Parse(msg.OOB[:msg.NN]) != nil {
-				continue
-			}
-			relay, ok := netip.AddrFromSlice(cm.Dst)
-			if !ok || !relay.IsLoopback() {
-				continue
-			}
-			peer := msg.Addr.(*net.UDPAddr).AddrPort()
-			batch = append(batch, receivedUDP{peer, relay.Unmap(), msg.Buffers[0][:msg.N]})
-		}
-		if len(batch) > 0 {
-			deliver(batch)
-		}
-		if n == size {
-			size = min(size*2, cap(buffers))
-		} else if n <= size/4 {
-			size = max(size/2, 4)
-		}
-	}
-}
-
 func (b *Backend) readPackets4(ctx context.Context, conn *net.UDPConn) {
 	defer b.wg.Done()
 	sender := &udpSender{backend: b, socket: ipv4.NewPacketConn(conn)}
 	var routes [64]udpBinding
 	_ = receiveUDP4(conn, func(batch []receivedUDP) {
 		for i, m := range batch {
-			routes[i].relay = m.relay.As4()
+			routes[i].relay = m.relay
 		}
 		b.mu.Lock()
 		if b.handle == 0 {
@@ -209,9 +151,9 @@ func (b *Backend) readPackets4(ctx context.Context, conn *net.UDPConn) {
 		// Group only after native validation. A reconnect can change the
 		// socket cookie or destination even when the peer is unchanged.
 		for i := 0; i < len(batch); {
-			key := udpSessionKey{batch[i].peer, routes[i]}
+			key := udpSessionKey{batch[i].source(), routes[i]}
 			end := i + 1
-			for end < len(batch) && batch[end].peer == key.peer && routes[end] == routes[i] {
+			for end < len(batch) && batch[end].source() == key.peer && routes[end] == routes[i] {
 				end++
 			}
 			if key.cookie != 0 {
@@ -243,12 +185,6 @@ func (b *Backend) deliverUDP(ctx context.Context, sender *udpSender, key udpSess
 	case b.flows <- Flow{Proto: DestinationUDP, OrigDst: dst, Packets: port}:
 	case <-ctx.Done():
 		port.Close()
-	}
-}
-
-func (p *packetPort) enqueue(run []receivedUDP) {
-	for _, m := range run {
-		packetqueue.Enqueue(p.in, m.payload)
 	}
 }
 

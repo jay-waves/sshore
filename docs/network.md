@@ -105,8 +105,8 @@ The elevated Windows worker loads WinDivert for imported IPs. The daemon stays u
 The MSI bundles the signed driver, native DLL, license and README. Rebuild the EXE and DLL
 together for `SshoDivertPumpFlows`. The [native loop](../native/divert.cpp) redirects TCP
 to a local listener, retains translations across filter changes and reinjects checked batches.
-It groups UDP by flow for SSH and WSL. Go queues payload copies before reusing capture memory.
-Single replies reuse read buffers for IP and UDP headers and return via the original interface.
+UDP skips the TCP lock. Each flow uses one of four senders to preserve order on its interface.
+Linux [recvmmsg](../native/ebpf.c) receives packets up to 2 KiB directly into queue buffers.
 Linux [eBPF](../native/bpf/tunless.bpf.c) records the full socket cookie and target per relay.
 The [adapter](../native/ebpf.c) resolves batches and rechecks both before reply or release.
 Reconnecting to another target opens a new stream. Both platforms batch replies without waiting.
