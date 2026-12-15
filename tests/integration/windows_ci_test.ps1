@@ -42,11 +42,15 @@ $pattern = Get-Content -LiteralPath (Join-Path $testRoot 'pattern') -Raw
 & $testExe '-test.run=^TestWindowsOpenSSH$' '-test.count=1' '-test.timeout=120s' '-test.v'
 
 Invoke-SshoMsi x
+$service = 'WinFsp+ssho'
 $deadline = [DateTime]::UtcNow.AddSeconds(10)
-while ((Test-Path -LiteralPath $driverKey) -and [DateTime]::UtcNow -lt $deadline) {
+do {
+    & sc.exe query $service *> $null
+    $queryExitCode = $LASTEXITCODE
+    if ($queryExitCode -in 1060, 1072) { break }
     Start-Sleep -Milliseconds 200
-}
-if (Test-Path -LiteralPath $driverKey) {
+} while ([DateTime]::UtcNow -lt $deadline)
+if ($queryExitCode -notin 1060, 1072) {
     $driver = Get-ItemProperty -LiteralPath $driverKey
-    throw "Uninstall left the ssho WinFsp service registered at $($driver.ImagePath)"
+    throw "Uninstall left the ssho WinFsp service active at $($driver.ImagePath)"
 }
