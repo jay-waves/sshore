@@ -106,17 +106,18 @@ func buildPackages(version string) error {
 			return err
 		}
 	}
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		return fmt.Errorf("unsupported installer platform %s", runtime.GOOS)
+	}
+	if err := buildLinuxNative("dist"); err != nil {
+		return err
+	}
 	if err := withPatchedModules(func(workspace string) error {
-		for _, target := range []string{"linux", "windows"} {
-			binary := filepath.Join("dist", buildBinaryName(target))
-			ldflags := "-s -w -X main.version=" + version
-			cmd := workspaceGo(workspace, "build", "-trimpath", "-ldflags", ldflags, "-o", binary, "./cmd/sshore")
-			cmd.Env = append(cmd.Env, "CGO_ENABLED=0", "GOARCH=amd64", "GOOS="+target)
-			if err := cmd.Run(); err != nil {
-				return err
-			}
-		}
-		return nil
+		binary := filepath.Join("dist", buildBinaryName(runtime.GOOS))
+		ldflags := "-s -w -X main.version=" + version
+		cmd := workspaceGo(workspace, "build", "-trimpath", "-ldflags", ldflags, "-o", binary, "./cmd/sshore")
+		cmd.Env = append(cmd.Env, "CGO_ENABLED=0", "GOARCH=amd64", "GOOS="+runtime.GOOS)
+		return cmd.Run()
 	}); err != nil {
 		return err
 	}

@@ -1,0 +1,59 @@
+schema: msi-builder/v1
+product:
+  name: ssho
+  manufacturer: sshore maintainers
+  version: '{{ .VERSION }}'
+  upgradeCode: 8F13B48F-8A13-4D78-9FD8-E9B541AE1981
+package:
+  platform: x64
+upgrade:
+  allowSameVersion: false
+ui:
+  enabled: true
+  license: MSI-LICENSE.txt
+components:
+  - files:
+      - source: ../../LICENSE.txt
+  - files:
+      - source: MSI-LICENSE.txt
+  - files:
+      - source: ../../docs/THIRD_PARTY_LICENSES.txt
+  - files:
+      - source: ../../dist/ssho.exe
+        version: '{{ .VERSION }}.0'
+  - files:
+      - source: ../../dist/ssho-native.dll
+        version: '{{ .VERSION }}.0'
+  - files:
+      - source: ../../dist/ssho-setup.exe
+        version: '{{ .VERSION }}.0'
+  - files:
+      - source: ../../dist/ssho.sxs
+  - files:
+      - source: ../../dist/winfsp_x64.sys
+        version: '{{ .VERSION }}.0'
+  - files:
+      - source: ../../dist/WinFsp-LICENSE.txt
+  - files:
+      - source: ../../dist/WinDivert64.sys
+        version: '{{ .VERSION }}.0'
+  - files:
+      - source: ../../dist/WinDivert-LICENSE.txt
+  - files:
+      - source: ../../dist/WinDivert-README.txt
+
+customActions:
+  - id: InstallSsho
+    run: { command: '"[INSTALLDIR]ssho-setup.exe" install' }
+    execute: deferred
+    impersonate: false
+    return: check
+    schedule:
+      - { sequence: execute, after: InstallFiles, condition: NOT Installed }
+  - id: RemoveSsho
+    run: { command: '"[INSTALLDIR]ssho-setup.exe" remove' }
+    execute: deferred
+    impersonate: false
+    return: check
+    schedule:
+      - { sequence: execute, before: RemoveFiles, when: uninstall }

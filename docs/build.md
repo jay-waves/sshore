@@ -44,8 +44,11 @@ clang -O2 -g -target bpf -fdebug-compilation-dir=. -c native/bpf/tunless.bpf.c \
   -o native/bpf/tunless_bpf.o
 ```
 
-After staging the Windows runtime, run `go run ./scripts` to build Debian, RPM and
-Windows MSI packages with nFPM. Linux installation grants `CAP_BPF` and `CAP_NET_ADMIN` to
+Run `go run ./scripts [version]` on each target platform. Linux builds the native library
+and packages Debian and RPM with nFPM. On Windows, stage the runtime first, then the same
+command builds the MSI with [msi-builder](../packaging/windows/msi.yaml). The MSI invokes
+`ssho-setup.exe install` on install and upgrade, and `remove` only on full uninstall.
+Linux installation grants `CAP_BPF` and `CAP_NET_ADMIN` to
 `/usr/bin/ssho`. Removal clears the capability attribute. The Windows MSI registers a
 demand-start WinFsp driver independently of system WinFsp installations.
 

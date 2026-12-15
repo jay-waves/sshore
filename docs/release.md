@@ -9,8 +9,8 @@
 3. Verify the published commit/tag and installer assets. Retain published tags and
    assets unchanged.
 
-Run `go run ./scripts` to build development packages using the nearest full
-release tag. A single-binary build reports `dev`.
+Run `go run ./scripts` on each platform to build its packages using the nearest
+full release tag. A single-binary build reports `dev`.
 
 The `legacy` branch preserves the previous `sshore` product line. New releases
 come from `main`, use immutable `vX.Y.Z` tags, and publish as the GitHub Latest

@@ -11,6 +11,9 @@ on:
 permissions:
   contents: read
 
+env:
+  PACKAGE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.0.1' }}
+
 defaults:
   run:
     shell: bash
@@ -20,7 +23,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  linux-native:
+  linux-build:
+    name: Build Linux packages
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -28,14 +32,18 @@ jobs:
         with:
           go-version-file: go.mod
       - run: sudo apt-get install -y libbpf1
-      - run: go run ./scripts linux-native
+      - run: go run ./scripts "$PACKAGE_VERSION"
       - uses: actions/upload-artifact@v6
+        if: github.event_name != 'pull_request'
         with:
-          name: linux-native
-          path: dist/ssho-native.so
-  build:
-    needs: linux-native
-    name: Build packages
+          name: ssho-installers-linux
+          path: |
+            packages/*.deb
+            packages/*.rpm
+          retention-days: 3
+          if-no-files-found: error
+  windows-build:
+    name: Build Windows MSI
     runs-on: windows-2025
     timeout-minutes: 50
     steps:
@@ -68,25 +76,12 @@ jobs:
           cmake --build dist/native-ninja
           ctest --test-dir dist/native-ninja --output-on-failure
           cmake --install dist/native-ninja --prefix dist
-      - uses: actions/download-artifact@v7
-        with:
-          name: linux-native
-          path: dist
-      - name: Build and package
-        run: |
-          version=0.0.1
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            version=$GITHUB_REF_NAME
-          fi
-          go run ./scripts "$version"
+      - run: go run ./scripts "$PACKAGE_VERSION"
       - uses: actions/upload-artifact@v6
         if: github.event_name != 'pull_request'
         with:
-          name: ssho-installers
-          path: |
-            packages/*.deb
-            packages/*.rpm
-            packages/*.msi
+          name: ssho-installers-windows
+          path: packages/*.msi
           retention-days: 3
           if-no-files-found: error
       - name: Build test executables and collect runtime files
@@ -120,13 +115,13 @@ jobs:
   linux-packages:
     name: Linux installer checks
     if: github.event_name != 'pull_request'
-    needs: build
+    needs: linux-build
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/download-artifact@v7
         with:
-          name: ssho-installers
+          name: ssho-installers-linux
           path: packages
       - name: Install Debian package and verify capabilities
         run: |
@@ -144,7 +139,7 @@ jobs:
   windows-tests:
     name: Windows integration tests
     if: github.event_name != 'pull_request'
-    needs: build
+    needs: windows-build
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
@@ -155,7 +150,7 @@ jobs:
           path: ${{ runner.temp }}\ssho-windows-tests
       - uses: actions/download-artifact@v7
         with:
-          name: ssho-installers
+          name: ssho-installers-windows
           path: packages
       - name: Windows integration tests
         shell: pwsh
@@ -171,7 +166,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v7
         with:
-          name: ssho-installers
+          pattern: ssho-installers-*
+          merge-multiple: true
           path: packages
       - name: Publish release installers
         env:

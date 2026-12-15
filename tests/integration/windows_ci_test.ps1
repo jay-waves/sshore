@@ -21,6 +21,10 @@ function Invoke-SshoMsi([string]$operation) {
 }
 
 Invoke-SshoMsi i
+$driverKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\WinFsp+ssho'
+if ((Get-ItemPropertyValue -LiteralPath $driverKey -Name Type) -ne 2) {
+    throw 'MSI did not register the WinFsp filesystem driver'
+}
 $installDir = Join-Path $env:ProgramFiles 'ssho'
 $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 if (@($machinePath -split ';' | Where-Object { $_.TrimEnd('\') -ieq $installDir.TrimEnd('\') }).Count -ne 1) {

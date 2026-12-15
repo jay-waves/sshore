@@ -1,38 +1,30 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 )
 
 func packageInstallers(version string) error {
-	for _, packager := range []string{"deb", "rpm", "msi"} {
-		target := filepath.Join("packages", fmt.Sprintf("ssho_%s_%s", version, installerSuffix(packager)))
-		if err := packageNative(version, packager, target); err != nil {
+	base := filepath.Join("packages", "ssho_"+version+"_"+runtime.GOOS+"_amd64.")
+	if runtime.GOOS == "windows" {
+		return runPackager(version, "github.com/jkroepke/msi-builder/cmd/msi-builder@v1.2.0",
+			"build", "--var", "VERSION="+version, "-o", base+"msi", "packaging/windows/msi.yaml")
+	}
+	for _, format := range []string{"deb", "rpm"} {
+		if err := runPackager(version, "github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0",
+			"pkg", "--config", "packaging/linux/nfpm.yaml",
+			"--packager", format, "--target", base+format); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func installerSuffix(packager string) string {
-	switch packager {
-	case "deb":
-		return "linux_amd64.deb"
-	case "rpm":
-		return "linux_amd64.rpm"
-	case "msi":
-		return "windows_amd64.msi"
-	default:
-		panic("unknown installer packager")
-	}
-}
-
-func packageNative(version, packager, target string) error {
-	cmd := exec.Command("go", "run", "github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0", "pkg",
-		"--config", "packaging/linux/nfpm.yaml", "--packager", packager, "--target", target)
+func runPackager(version string, args ...string) error {
+	cmd := exec.Command("go", append([]string{"run"}, args...)...)
 	cmd.Env = append(os.Environ(), "VERSION="+version)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()

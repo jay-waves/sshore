@@ -10,10 +10,6 @@ license: GPL-3.0-only
 contents:
   - src: dist/ssho-native.so
     dst: /usr/lib/ssho/ssho-native.so
-    packager: deb
-  - src: dist/ssho-native.so
-    dst: /usr/lib/ssho/ssho-native.so
-    packager: rpm
   - src: LICENSE.txt
     dst: /usr/share/doc/ssho/copyright
     packager: deb
@@ -22,12 +18,6 @@ contents:
     packager: rpm
   - src: dist/ssho
     dst: /usr/bin/ssho
-    packager: rpm
-    file_info:
-      mode: 0755
-  - src: dist/ssho
-    dst: /usr/bin/ssho
-    packager: deb
     file_info:
       mode: 0755
   - src: docs/THIRD_PARTY_LICENSES.txt
@@ -36,43 +26,6 @@ contents:
   - src: docs/THIRD_PARTY_LICENSES.txt
     dst: /usr/share/licenses/ssho/THIRD_PARTY_LICENSES.txt
     packager: rpm
-  - src: LICENSE.txt
-    dst: /Program Files/ssho/LICENSE.txt
-    packager: msi
-  - src: packaging/windows/MSI-LICENSE.txt
-    dst: /Program Files/ssho/MSI-LICENSE.txt
-    type: license
-    packager: msi
-  - src: docs/THIRD_PARTY_LICENSES.txt
-    dst: /Program Files/ssho/THIRD_PARTY_LICENSES.txt
-    packager: msi
-  - src: dist/ssho.exe
-    dst: /Program Files/ssho/ssho.exe
-    packager: msi
-  - src: dist/ssho-native.dll
-    dst: /Program Files/ssho/ssho-native.dll
-    packager: msi
-  - src: dist/ssho-setup.exe
-    dst: /Program Files/ssho/ssho-setup.exe
-    packager: msi
-  - src: dist/ssho.sxs
-    dst: /Program Files/ssho/ssho.sxs
-    packager: msi
-  - src: dist/winfsp_x64.sys
-    dst: /Program Files/ssho/winfsp_x64.sys
-    packager: msi
-  - src: dist/WinFsp-LICENSE.txt
-    dst: /Program Files/ssho/WinFsp-LICENSE.txt
-    packager: msi
-  - src: dist/WinDivert64.sys
-    dst: /Program Files/ssho/WinDivert64.sys
-    packager: msi
-  - src: dist/WinDivert-LICENSE.txt
-    dst: /Program Files/ssho/WinDivert-LICENSE.txt
-    packager: msi
-  - src: dist/WinDivert-README.txt
-    dst: /Program Files/ssho/WinDivert-README.txt
-    packager: msi
 scripts:
   postinstall: packaging/linux/postinstall.sh
 overrides:
@@ -84,21 +37,3 @@ overrides:
     depends:
       - libcap
       - libbpf
-  msi:
-    scripts:
-      postinstall: packaging/windows/postinstall.ps1
-      preremove: packaging/windows/preremove.ps1
-msi:
-  arch: x64
-  per_user: false
-  upgrade_code: "{8F13B48F-8A13-4D78-9FD8-E9B541AE1981}"
-  install_dir: ssho
-  file_versions:
-    "/Program Files/ssho/ssho.exe": ""
-    "/Program Files/ssho/ssho-native.dll": ""
-    "/Program Files/ssho/ssho-setup.exe": ""
-    "/Program Files/ssho/WinDivert64.sys": ""
-    "/Program Files/ssho/winfsp_x64.sys": ""
-  minimal_ui: true
-  upgrade:
-    downgrade_error_message: A newer ssho version is already installed.
