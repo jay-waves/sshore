@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <cstring>
 
-// Matches native.DivertPacket. Go copies the routing context for delayed UDP
+// Matches tun.divertPacket. Go copies the routing context for delayed UDP
 // replies but never interprets the driver's bitfields or stores native pointers.
 struct Packet {
     uint64_t address[10];
@@ -21,9 +21,36 @@ API HANDLE SshoDivertOpen(const char *filter, int16_t priority)
     return WinDivertOpen(filter, WINDIVERT_LAYER_NETWORK, priority, 0);
 }
 
+// WinDivert returns concatenated IP packets and one address per packet.
+static constexpr UINT packetLength(const uint8_t *p, UINT remaining)
+{
+    if (remaining < 20)
+        return 0;
+    UINT length;
+    if (p[0] >> 4 == 4) {
+        const UINT header = (p[0] & 15) * 4;
+        length = (p[2] << 8) | p[3];
+        if (header < 20 || length < header)
+            return 0;
+    } else if (p[0] >> 4 == 6) {
+        length = 40 + (p[4] << 8) + p[5];
+    } else {
+        return 0;
+    }
+    return length <= remaining ? length : 0;
+}
+
+static_assert([] {
+    constexpr uint8_t v4[36] = {0x46, 0, 0, 36};
+    constexpr uint8_t v6[56] = {0x60, 0, 0, 0, 0, 16};
+    constexpr uint8_t invalid[20] = {0x44, 0, 0, 20};
+    return packetLength(v4, 36) == 36 && !packetLength(v4, 35) &&
+           packetLength(v6, 56) == 56 && !packetLength(v6, 55) && !packetLength(invalid, 20);
+}());
+
 // All calls are synchronous. Sizes at the ABI boundary count bytes and packets,
 // while WinDivert uses bytes for both buffers.
-API DWORD SshoDivertReceive(HANDLE handle, void *data, size_t capacity,
+API DWORD SshoDivertReceiveBatch(HANDLE handle, uint8_t *data, size_t capacity,
                             Packet *packets, size_t slots, UINT *bytes, UINT *count)
 {
     if (!capacity || capacity > UINT32_MAX || !slots || slots > batchLimit)
@@ -38,11 +65,17 @@ API DWORD SshoDivertReceive(HANDLE handle, void *data, size_t capacity,
         return ERROR_INVALID_DATA;
 
     *count = static_cast<UINT>(size / sizeof(WINDIVERT_ADDRESS));
+    UINT offset = 0;
     for (UINT i = 0; i < *count; ++i) {
+        const UINT length = packetLength(data + offset, *bytes - offset);
+        if (!length)
+            return ERROR_INVALID_DATA;
+        offset += length;
         std::memcpy(packets[i].address, &addresses[i], sizeof addresses[i]);
-        packets[i].length = packets[i].rewrite = 0;
+        packets[i].length = length;
+        packets[i].rewrite = 0;
     }
-    return ERROR_SUCCESS;
+    return offset == *bytes ? ERROR_SUCCESS : ERROR_INVALID_DATA;
 }
 
 API DWORD SshoDivertSend(HANDLE handle, uint8_t *data, size_t bytes,

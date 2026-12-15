@@ -1,4 +1,4 @@
-package native
+package winfsp
 
 import (
 	"errors"
@@ -232,12 +232,6 @@ func (v *volume) open(r *request) error {
 	name := windows.UTF16PtrToString(r.name)
 	dir := r.options&windows.FILE_DIRECTORY_FILE != 0
 	regular := r.options&windows.FILE_NON_DIRECTORY_FILE != 0
-	const unsupported = windows.FILE_CREATE_TREE_CONNECTION | windows.FILE_NO_EA_KNOWLEDGE |
-		windows.FILE_OPEN_BY_FILE_ID | windows.FILE_RESERVE_OPFILTER | windows.FILE_OPEN_REQUIRING_OPLOCK |
-		windows.FILE_COMPLETE_IF_OPLOCKED | windows.FILE_WRITE_THROUGH
-	if dir && regular || r.options&unsupported != 0 {
-		return windows.STATUS_INVALID_PARAMETER
-	}
 	flags := os.O_RDONLY
 	write := r.access & (windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA)
 	if !dir && write != 0 {

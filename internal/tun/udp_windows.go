@@ -74,7 +74,7 @@ func (c *windowsTunnel) relayUDP(s *Session, key divertTuple, address divertPack
 	packet := make([]byte, 28+maxUDPPacket)
 	packet[0], packet[8], packet[9] = 0x45, 64, 17
 	rewriteIPv4(packet, 20, key.dst, key.src)
-	address.Rewrite = 1
+	address.rewrite = 1
 	for {
 		size, _, err := remote.ReadFrom(packet[28:])
 		if err != nil {
@@ -86,8 +86,8 @@ func (c *windowsTunnel) relayUDP(s *Session, key divertTuple, address divertPack
 		c.mu.Lock()
 		d := c.driver
 		if d != nil {
-			address.Length = uint32(28 + size)
-			err = d.Send(packet[:28+size], []divertPacket{address})
+			address.length = uint32(28 + size)
+			err = d.send(packet[:28+size], []divertPacket{address})
 		}
 		c.mu.Unlock()
 		if err != nil || d == nil {

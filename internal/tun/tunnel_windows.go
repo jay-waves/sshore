@@ -152,7 +152,7 @@ func (c *windowsTunnel) read(d *divertDriver) {
 	buf := make([]byte, divertBatchSize*divertMaxPacketSize)
 	addresses := make([]divertPacket, divertBatchSize)
 	for {
-		bytes, count, err := d.Receive(buf, addresses)
+		bytes, count, err := d.receive(buf, addresses)
 		if err == nil {
 			err = c.processBatch(d, buf[:bytes], addresses[:count])
 		}
@@ -183,31 +183,23 @@ func (c *windowsTunnel) tunnelFailed(d *divertDriver, err error) {
 func (c *windowsTunnel) processBatch(d *divertDriver, data []byte, addresses []divertPacket) error {
 	out := data[:0]
 	send := addresses[:0]
-	for i := range addresses {
-		size, ok := divertPacketLength(data)
-		if !ok {
-			return fmt.Errorf("invalid WinDivert packet boundary")
-		}
-		packet, addr := data[:size], addresses[i]
-		data = data[size:]
+	for _, addr := range addresses {
+		packet := data[:addr.length]
+		data = data[addr.length:]
 		keep, modified := c.process(packet, &addr)
 		if !keep {
 			continue
 		}
-		addr.Length = uint32(size)
 		if modified {
-			addr.Rewrite = 1
+			addr.rewrite = 1
 		}
 		out = append(out, packet...)
 		send = append(send, addr)
 	}
-	if len(data) != 0 {
-		return fmt.Errorf("unexpected bytes in WinDivert batch")
-	}
 	if len(send) == 0 {
 		return nil
 	}
-	return d.Send(out, send)
+	return d.send(out, send)
 }
 
 func (c *windowsTunnel) process(p []byte, addr *divertPacket) (keep, modified bool) {
@@ -357,33 +349,4 @@ func (c *windowsTunnel) finishTCP(m *tcpMapping) {
 	c.mu.Lock()
 	m.expires = time.Now().Add(2 * time.Minute)
 	c.mu.Unlock()
-}
-
-func divertPacketLength(packet []byte) (int, bool) {
-	if len(packet) == 0 {
-		return 0, false
-	}
-	switch packet[0] >> 4 {
-	case 4:
-		if len(packet) < 20 {
-			return 0, false
-		}
-		headerLength := int(packet[0]&15) * 4
-		length := int(binary.BigEndian.Uint16(packet[2:4]))
-		if headerLength < 20 || length < headerLength || length > len(packet) {
-			return 0, false
-		}
-		return length, true
-	case 6:
-		if len(packet) < 40 {
-			return 0, false
-		}
-		length := 40 + int(binary.BigEndian.Uint16(packet[4:6]))
-		if length > len(packet) {
-			return 0, false
-		}
-		return length, true
-	default:
-		return 0, false
-	}
 }

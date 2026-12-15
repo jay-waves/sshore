@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/mnt"
-	"github.com/jay-waves/sshore/internal/native"
+	"github.com/jay-waves/sshore/internal/mnt/winfsp"
 	"golang.org/x/sys/windows"
 )
 
@@ -55,7 +55,7 @@ func (m *ftpWindowsMount) Unmount() error {
 func mountFTP(f *backendFS, p string) (nativeMount, error) {
 	pool := &ftpWindowsMetadataPool{backend: f, entries: make(map[string]*ftpWindowsMetadataEntry)}
 	adapter := &ftpWindowsFS{backend: f, pool: pool}
-	unmount, err := native.Mount(p, f.readOnly, adapter)
+	unmount, err := winfsp.Mount(p, f.readOnly, adapter)
 	if err != nil {
 		pool.close()
 		return nil, fmt.Errorf("WinFsp mount %s: %w", p, err)
@@ -112,7 +112,7 @@ func ftpWindowsError(e error) error {
 }
 
 // Metadata leases pin the SFTP file identity across cache expiry and rename.
-func (f *ftpWindowsFS) OpenFile(p string, flags int, perm os.FileMode, metadata bool) (native.File, error) {
+func (f *ftpWindowsFS) OpenFile(p string, flags int, perm os.FileMode, metadata bool) (winfsp.File, error) {
 	p, dir, e := f.backend.volumePath(p)
 	if e != nil {
 		return nil, e
@@ -216,7 +216,7 @@ func (f *ftpWindowsFile) Truncate(n int64) error {
 func (f *ftpWindowsFile) Sync() error  { return ftpWindowsError(f.fileHandle.Sync()) }
 func (f *ftpWindowsFile) Close() error { return ftpWindowsError(f.fileHandle.Close()) }
 
-func CheckPlatform() error { return native.CheckMount() }
+func CheckPlatform() error { return winfsp.CheckMount() }
 
 func ftpWindowsTime(v uint64) time.Time {
 	t := windows.Filetime{LowDateTime: uint32(v), HighDateTime: uint32(v >> 32)}
@@ -275,25 +275,25 @@ func (f *ftpWindowsFS) Volume() (uint64, uint64, string, error) {
 	return s.Blocks * s.FragmentSize, s.BlocksAvail * s.FragmentSize, f.backend.volumeLabel, nil
 }
 
-func (f *ftpWindowsFS) Observe(op native.Operation) func() {
+func (f *ftpWindowsFS) Observe(op winfsp.Operation) func() {
 	if f.backend.metrics == nil {
 		return nil
 	}
 	var event ftpCallback
 	switch op {
-	case native.Open:
+	case winfsp.Open:
 		event = ftpCallbackOpen
-	case native.Create:
+	case winfsp.Create:
 		event = ftpCallbackCreate
-	case native.Close:
+	case winfsp.Close:
 		event = ftpCallbackClose
-	case native.Rename:
+	case winfsp.Rename:
 		event = ftpCallbackRename
-	case native.SetBasic:
+	case winfsp.SetBasic:
 		event = ftpCallbackSetBasicInfo
-	case native.List:
+	case winfsp.List:
 		event = ftpCallbackReadDirectory
-	case native.GetInfo:
+	case winfsp.GetInfo:
 		event = ftpCallbackGetFileInfo
 	default:
 		return nil

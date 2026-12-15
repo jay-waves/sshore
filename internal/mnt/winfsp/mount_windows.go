@@ -1,7 +1,9 @@
-package native
+package winfsp
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -15,10 +17,16 @@ type mountAPI struct {
 }
 
 var loadMount = sync.OnceValues(func() (*mountAPI, error) {
-	dll, err := Load()
+	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
+	path := filepath.Join(filepath.Dir(exe), "ssho-native.dll")
+	h, err := windows.LoadLibraryEx(path, 0, windows.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
+	if err != nil {
+		return nil, fmt.Errorf("load %s: %w", path, err)
+	}
+	dll := windows.DLL{Name: path, Handle: h}
 	var api mountAPI
 	var check uintptr
 	for name, slot := range map[string]*uintptr{

@@ -15,13 +15,12 @@ func ReinjectionProbe(filter string) (<-chan error, func(), error) {
 		defer close(driver.done)
 		var packets [divertMaxPacketSize]byte
 		var addresses [2]divertPacket
-		size, count, err := driver.Receive(packets[:], addresses[:])
+		size, count, err := driver.receive(packets[:], addresses[:])
 		if err == nil && count != 1 {
 			err = fmt.Errorf("captured %d packets, want 1", count)
 		}
 		if err == nil {
-			addresses[0].Length = uint32(size)
-			err = driver.Send(packets[:size], addresses[:count])
+			err = driver.send(packets[:size], addresses[:count])
 		}
 		result <- err
 	}()

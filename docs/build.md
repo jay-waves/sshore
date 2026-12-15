@@ -16,7 +16,7 @@ cmake --install dist/native-ninja --prefix dist
 
 The load test checks exports, the WinFsp version and side-by-side service identifier.
 The [native mount adapter](../native/mount.cpp) owns the WinFsp callback table.
-It sends synchronous file requests to [Go](../internal/native/files_windows.go).
+It sends synchronous file requests to [Go](../internal/mnt/winfsp/files_windows.go).
 The install step stages files in `dist/`. It verifies both downloads against pinned SHA-256
 hashes and extracts the signed drivers without executing the WinFsp MSI. Keep
 `ssho-native.dll` and `ssho.sxs` beside the Windows executable. For `go run ./scripts dev`,

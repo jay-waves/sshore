@@ -16,7 +16,7 @@ int wmain(int argc, wchar_t **argv)
               GetProcAddress(dll, "SshoFspMount") &&
               GetProcAddress(dll, "SshoFspUnmount") &&
               GetProcAddress(dll, "SshoDivertOpen") &&
-              GetProcAddress(dll, "SshoDivertReceive") &&
+              GetProcAddress(dll, "SshoDivertReceiveBatch") &&
               GetProcAddress(dll, "SshoDivertSend") &&
               GetProcAddress(dll, "SshoDivertShutdown") &&
               GetProcAddress(dll, "SshoDivertClose") &&

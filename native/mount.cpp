@@ -1,5 +1,6 @@
 #define WINFSP_DLL_INTERNAL
 #include <winfsp/winfsp.h>
+#include <winternl.h>
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
@@ -13,7 +14,7 @@ using FS = FSP_FILE_SYSTEM;
 using Info = FSP_FSCTL_FILE_INFO;
 using Volume = FSP_FSCTL_VOLUME_INFO;
 
-// Synchronous ABI shared with internal/native/files_windows.go. All pointers
+// Synchronous ABI shared with internal/mnt/winfsp/files_windows.go. All pointers
 // in a request are borrowed for the duration of one callback.
 enum class Op : UINT32 {
     Volume, Stat, Open, Create, Close, Read, Write, Flush, GetInfo,
@@ -143,6 +144,13 @@ NTSTATUS lookup(FS *fs, PWSTR name, PUINT32 attributes, PSECURITY_DESCRIPTOR out
 NTSTATUS openFile(FS *fs, Op op, PWSTR name, UINT32 options, UINT32 access,
                   UINT32 attrs, PVOID *context, Info *info)
 {
+    constexpr UINT32 unsupported = FILE_CREATE_TREE_CONNECTION | FILE_NO_EA_KNOWLEDGE |
+        FILE_OPEN_BY_FILE_ID | FILE_RESERVE_OPFILTER | FILE_OPEN_REQUIRING_OPLOCK |
+        FILE_COMPLETE_IF_OPLOCKED | FILE_WRITE_THROUGH;
+    if ((options & unsupported) ||
+        ((options & FILE_DIRECTORY_FILE) && (options & FILE_NON_DIRECTORY_FILE)))
+        return STATUS_INVALID_PARAMETER;
+
     auto file = new (std::nothrow) File{};
     if (!file)
         return STATUS_INSUFFICIENT_RESOURCES;

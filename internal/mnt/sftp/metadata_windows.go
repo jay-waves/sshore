@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/mnt"
-	"github.com/jay-waves/sshore/internal/native"
+	"github.com/jay-waves/sshore/internal/mnt/winfsp"
 	"golang.org/x/sys/windows"
 )
 
@@ -39,7 +39,7 @@ type ftpWindowsMetadataPool struct {
 	stopped bool
 }
 
-func (p *ftpWindowsMetadataPool) acquire(name string) (native.File, error) {
+func (p *ftpWindowsMetadataPool) acquire(name string) (winfsp.File, error) {
 	p.mu.Lock()
 	if p.stopped {
 		p.mu.Unlock()
