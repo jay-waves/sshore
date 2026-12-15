@@ -130,11 +130,17 @@ func (d *divertDriver) dispose() {
 	})
 }
 
-// Mirrors native Datagram. The receive buffer is borrowed for one iteration.
-type divertDatagram struct {
-	context      divertPacket
+// Native Tuple is the UDP association key. Convert its destination to
+// netip only when opening a new stream.
+type divertTuple struct {
 	src, dst     [4]byte
 	sport, dport uint16
+}
+
+// Mirrors native Datagram. The receive buffer is borrowed for one iteration.
+type divertDatagram struct {
+	context divertPacket
+	divertTuple
 	offset, size uint32
 }
 

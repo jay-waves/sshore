@@ -17,20 +17,22 @@ type route struct {
 	port   uint16
 }
 
-type reply struct {
-	expected route
-	relay    [4]byte
-	code     int32
+// Matches udp_binding in native/ebpf.c. Keep the complete native identity
+// through enqueue, reply validation and teardown.
+type udpBinding struct {
+	cookie    uint64
+	ip, relay [4]byte
+	port      uint16
 }
 
 var native struct {
-	open    func(string, uint16, *uintptr) int32
-	close   func(uintptr)
-	update  func(uintptr, *[4]byte, uint8, bool) int32
-	resolve func(uintptr, *[4]byte, uint16, *route) int32
-	batch   func(uintptr, *route, uintptr)
-	reply   func(uintptr, *reply, uintptr)
-	release func(uintptr, uint64, *[4]byte)
+	open       func(string, uint16, *uintptr) int32
+	close      func(uintptr)
+	update     func(uintptr, *[4]byte, uint8, bool) int32
+	resolve    func(uintptr, *[4]byte, uint16, *route) int32
+	bindUDP    func(uintptr, *udpBinding, uintptr)
+	checkUDP   func(uintptr, *udpBinding, uintptr, *int32)
+	releaseUDP func(uintptr, *udpBinding)
 }
 
 var loadNative = sync.OnceValue(func() error {
@@ -50,9 +52,9 @@ var loadNative = sync.OnceValue(func() error {
 	purego.RegisterLibFunc(&native.close, lib, "SshoBpfClose")
 	purego.RegisterLibFunc(&native.update, lib, "SshoBpfUpdate")
 	purego.RegisterLibFunc(&native.resolve, lib, "SshoBpfResolve")
-	purego.RegisterLibFunc(&native.batch, lib, "SshoBpfResolveBatch")
-	purego.RegisterLibFunc(&native.reply, lib, "SshoBpfCheckReplies")
-	purego.RegisterLibFunc(&native.release, lib, "SshoBpfRelease")
+	purego.RegisterLibFunc(&native.bindUDP, lib, "SshoBpfBindUDP")
+	purego.RegisterLibFunc(&native.checkUDP, lib, "SshoBpfCheckUDP")
+	purego.RegisterLibFunc(&native.releaseUDP, lib, "SshoBpfReleaseUDP")
 	return nil
 })
 

@@ -19,7 +19,6 @@ import (
 
 const divertFlowLimit = 4096
 
-type divertTuple struct{ src, dst netip.AddrPort }
 type windowsTunnel struct {
 	network    *Network
 	mu         sync.RWMutex
@@ -28,7 +27,7 @@ type windowsTunnel struct {
 	api        *divertAPI
 	routes     uintptr
 	relay      uint16
-	udp        map[divertTuple]*udpMapping
+	udp        map[divertTuple]packetqueue.Queue[*packetqueue.Frame]
 	batch      packetqueue.Batch[udpReply]
 	sendBuffer []byte
 }
@@ -64,7 +63,7 @@ func newTunnel(n *Network) (Tunnel, bool, error) {
 	if routes == 0 {
 		return nil, false, windows.ERROR_NOT_ENOUGH_MEMORY
 	}
-	return &windowsTunnel{network: n, api: api, routes: routes, udp: make(map[divertTuple]*udpMapping)}, true, nil
+	return &windowsTunnel{network: n, api: api, routes: routes, udp: make(map[divertTuple]packetqueue.Queue[*packetqueue.Frame])}, true, nil
 }
 
 func (c *windowsTunnel) Start(s *Session) error {
@@ -174,10 +173,7 @@ func (c *windowsTunnel) read(d *divertDriver) {
 	for {
 		n, err := d.pump(c.routes, buf, &packets)
 		for _, m := range packets[:n] {
-			key := divertTuple{netip.AddrPortFrom(netip.AddrFrom4(m.src), m.sport), netip.AddrPortFrom(netip.AddrFrom4(m.dst), m.dport)}
-			if s := c.network.host(key.dst.Addr(), ProtocolUDP); s != nil && s.ctx.Err() == nil {
-				c.queueUDP(s, key, m, buf[m.offset:m.offset+m.size])
-			}
+			c.queueUDP(m, buf[m.offset:m.offset+m.size])
 		}
 		if err != nil {
 			// Shutdown wakes the old reader after its queued packets drain.

@@ -127,14 +127,36 @@ int SshoBpfResolve(struct redirect *r, const uint8_t *ip, uint16_t peer_port, st
     return 0;
 }
 
-// Each slot starts with its relay in ip. A zero cookie marks a rejected slot.
-void SshoBpfResolveBatch(struct redirect *r, struct route *slots, size_t count)
+// This value is also the association identity held by the stream worker.
+// A connected socket can change its destination without changing its cookie.
+struct udp_binding {
+    uint64_t cookie;
+    uint8_t ip[4], relay[4];
+    uint16_t port;
+};
+
+_Static_assert(sizeof(struct udp_binding) == 24, "Go UDP binding ABI");
+
+static int lookup_udp(struct redirect *r, const struct udp_binding *binding, struct udp_route *v)
+{
+    if (bpf_map_lookup_elem(r->relays, binding->relay, v))
+        return errno;
+    if (!valid(&v->original, IPPROTO_UDP))
+        return EPROTO;
+    if (!binding->cookie || binding->cookie != v->cookie ||
+        binding->port != ntohs(v->original.port) || memcmp(binding->ip, v->original.addr, 4))
+        return EADDRNOTAVAIL;
+    return 0;
+}
+
+// Input contains the relay address. A zero output cookie rejects the packet.
+void SshoBpfBindUDP(struct redirect *r, struct udp_binding *slots, size_t count)
 {
     for (size_t i = 0; i < count; ++i) {
         struct udp_route v;
-        struct route *out = &slots[i];
+        struct udp_binding *out = &slots[i];
         out->cookie = 0;
-        if (!bpf_map_lookup_elem(r->relays, out->ip, &v) && valid(&v.original, IPPROTO_UDP)) {
+        if (!bpf_map_lookup_elem(r->relays, out->relay, &v) && valid(&v.original, IPPROTO_UDP)) {
             out->cookie = v.cookie;
             memcpy(out->ip, v.original.addr, 4);
             out->port = ntohs(v.original.port);
@@ -142,32 +164,16 @@ void SshoBpfResolveBatch(struct redirect *r, struct route *slots, size_t count)
     }
 }
 
-struct reply {
-    struct route expected;
-    uint8_t relay[4];
-    int32_t error;
-};
-_Static_assert(sizeof(struct route) == 16 && sizeof(struct reply) == 24, "Go route ABI");
-
-void SshoBpfCheckReplies(struct redirect *r, struct reply *replies, size_t count)
-{
-    for (size_t i = 0; i < count; ++i) {
-        struct reply *p = &replies[i];
-        struct udp_route v;
-        if (bpf_map_lookup_elem(r->relays, p->relay, &v)) {
-            p->error = errno;
-            continue;
-        }
-        p->error = v.cookie == p->expected.cookie && valid(&v.original, IPPROTO_UDP) &&
-                   v.original.port == htons(p->expected.port) && !memcmp(v.original.addr, p->expected.ip, 4)
-                   ? 0 : EADDRNOTAVAIL;
-    }
-}
-
-void SshoBpfRelease(struct redirect *r, uint64_t cookie, const uint8_t *relay)
+void SshoBpfCheckUDP(struct redirect *r, const struct udp_binding *slots, size_t count, int32_t *errors)
 {
     struct udp_route v;
-    if (!bpf_map_lookup_elem(r->relays, relay, &v) && v.cookie == cookie &&
-        v.original.protocol == IPPROTO_UDP)
-        bpf_map_delete_elem(r->relays, relay);
+    for (size_t i = 0; i < count; ++i)
+        errors[i] = lookup_udp(r, &slots[i], &v);
+}
+
+void SshoBpfReleaseUDP(struct redirect *r, const struct udp_binding *binding)
+{
+    struct udp_route v;
+    if (!lookup_udp(r, binding, &v) && v.original.protocol == IPPROTO_UDP)
+        bpf_map_delete_elem(r->relays, binding->relay);
 }

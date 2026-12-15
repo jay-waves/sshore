@@ -64,22 +64,23 @@ func TestUDPBatchPreservesRelayAndDatagramBoundaries(t *testing.T) {
 
 func TestFullUDPAssociationDoesNotBlockAnotherSocket(t *testing.T) {
 	peer := netip.MustParseAddrPort("127.0.0.1:1234")
-	first := makeUDPSessionKey("udp4", peer, 1)
-	second := makeUDPSessionKey("udp4", peer, 2)
+	first := udpSessionKey{peer, udpBinding{cookie: 1, port: 53}}
+	second := udpSessionKey{peer, udpBinding{cookie: 2, port: 53}}
+	// Reconnecting the same socket changes its target while the old stream drains.
+	reconnected := first
+	reconnected.port = 5353
 	b := Backend{sessions: map[udpSessionKey]*packetPort{
-		first: {in: packetqueue.New[*packetqueue.Frame](1, false)}, second: {in: packetqueue.New[*packetqueue.Frame](1, false)},
+		first:       {in: packetqueue.New[*packetqueue.Frame](1, false)},
+		second:      {in: packetqueue.New[*packetqueue.Frame](1, false)},
+		reconnected: {in: packetqueue.New[*packetqueue.Frame](1, false)},
 	}}
-	dst := netip.MustParseAddrPort("10.0.0.0:53")
-	for _, port := range b.sessions {
-		port.expected = route{ip: dst.Addr().As4(), port: dst.Port()}
-	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		buf := []byte{0}
-		for i, key := range []udpSessionKey{first, first, second} {
+		for i, key := range []udpSessionKey{first, first, second, reconnected} {
 			buf[0] = byte(i)
-			b.deliverUDP(t.Context(), nil, key, netip.Addr{}, dst, buf)
+			b.deliverUDP(t.Context(), nil, key, buf)
 		}
 	}()
 	select {
@@ -87,7 +88,7 @@ func TestFullUDPAssociationDoesNotBlockAnotherSocket(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("stalled UDP socket blocked its peer")
 	}
-	for key, want := range map[udpSessionKey]byte{first: 0, second: 2} {
+	for key, want := range map[udpSessionKey]byte{first: 0, second: 2, reconnected: 3} {
 		select {
 		case p := <-b.sessions[key].in.C:
 			if !bytes.Equal(p.Value.Packet.Payload()[:p.Value.Size], []byte{want}) {

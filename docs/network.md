@@ -109,7 +109,8 @@ The [native forwarding loop](../native/divert.cpp) keeps TCP translations across
 changes, rewrites packets and reinjects checked batches. Only UDP data and routing metadata
 return to Go. On Linux, the [eBPF hooks](../native/bpf/tunless.bpf.c) store each UDP relay's
 full socket cookie and destination together. The [native adapter](../native/ebpf.c) resolves
-batches and rechecks replies against the current association before sending.
+batches and rechecks the socket cookie and target before sending replies or releasing
+a relay. Reconnecting a UDP socket to a new target starts a separate stream.
 Both platforms combine concurrent replies without waiting to fill a batch.
 The MSI includes the signed driver, shared native DLL, upstream license, and
 README. The tunnel worker loads the driver after UAC elevation; the account
