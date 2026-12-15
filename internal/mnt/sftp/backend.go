@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 
 	"math"
 	"os"
@@ -349,7 +348,6 @@ type fileHandle struct {
 	fs     *backendFS
 	path   string
 	mu     sync.Mutex
-	dir    *ftpDirectory
 	closed bool
 }
 
@@ -365,7 +363,6 @@ func (f *fileHandle) Close() error {
 		f.fs.cache.removeLocked(e)
 	}
 	f.fs.cache.mu.Unlock()
-	f.dir = nil
 	if f.handle == nil {
 		return nil
 	}
@@ -398,48 +395,11 @@ func (f *fileHandle) cachedStat() (os.FileInfo, error) {
 	return v.info, err
 }
 
-func (f *fileHandle) Readdir(n int) ([]os.FileInfo, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.closed {
-		return nil, os.ErrClosed
-	}
-	if f.handle != nil {
-		return nil, syscall.ENOTDIR
-	}
-	if f.dir == nil {
-		dir, e := f.fs.openDirectory(f.path)
-		if e != nil {
-			return nil, e
-		}
-		f.dir = &dir
-	}
-	if n > 0 && !f.dir.hasNext() {
-		return nil, io.EOF
-	}
-	return f.dir.take(n), nil
-}
-func (f *fileHandle) Read(b []byte) (int, error) {
-	if f.handle == nil {
-		return 0, syscall.EISDIR
-	}
-	return f.handle.Read(b)
-}
 func (f *fileHandle) ReadAt(b []byte, o int64) (int, error) {
 	if f.handle == nil {
 		return 0, syscall.EISDIR
 	}
 	return f.handle.ReadAt(b, o)
-}
-func (f *fileHandle) Write(b []byte) (int, error) {
-	if e := f.fs.writable(); e != nil {
-		return 0, e
-	}
-	if f.handle == nil {
-		return 0, syscall.EISDIR
-	}
-	defer f.fs.cache.beginMutation(f.path)()
-	return f.handle.Write(b)
 }
 func (f *fileHandle) WriteAt(b []byte, o int64) (int, error) {
 	if e := f.fs.writable(); e != nil {
@@ -450,12 +410,6 @@ func (f *fileHandle) WriteAt(b []byte, o int64) (int, error) {
 	}
 	defer f.fs.cache.beginMutation(f.path)()
 	return f.handle.WriteAt(b, o)
-}
-func (f *fileHandle) Seek(o int64, w int) (int64, error) {
-	if f.handle == nil {
-		return 0, syscall.EISDIR
-	}
-	return f.handle.Seek(o, w)
 }
 func (f *fileHandle) Truncate(n int64) error {
 	if e := f.fs.writable(); e != nil {

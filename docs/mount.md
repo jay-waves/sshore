@@ -26,9 +26,9 @@ target selects `local`, so exporting a local source always requires an explicit 
   and native filesystem. Stop a mount with `ssho kill ID`.
 - Local SFTP imports use FUSE on Linux, WinFsp on Windows, or macFUSE on
   experimental macOS builds. On Windows, the [native DLL](../native/mount_windows.cpp) creates
-  the volume and handles WinFsp callbacks. The [Go adapter](../internal/mnt/winfsp/files_windows.go)
-  tracks open files across renames and forwards requests to the SFTP backend. Unmount stops
-  the dispatcher before releasing callbacks and cached handles.
+  the volume, tracks file identities across renames and permits concurrent reads per handle.
+  The [Go dispatcher](../internal/mnt/sftp/dispatch_windows.go) calls SFTP and batches directory
+  entries for WinFsp. Unmount stops dispatch before releasing callbacks and cached handles.
 - The [shared backend](../internal/mnt/sftp/attributes.go) combines compatible SFTP updates.
   It sends handle timestamps separately because exports may reject them but allow truncation.
 - On Windows, `ssho mount DISTRO[:PATH]` for a registered WSL distribution prints

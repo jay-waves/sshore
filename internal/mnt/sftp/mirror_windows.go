@@ -49,15 +49,3 @@ func (mirrorInfo) Sys() any           { return nil }
 type mirrorDirectory struct {
 	self, child mirrorInfo
 }
-
-func (d *mirrorDirectory) Stat() (os.FileInfo, error) { return d.self, nil }
-
-// WinFsp requests the full directory on each enumeration.
-func (d *mirrorDirectory) Readdir(int) ([]os.FileInfo, error) { return []os.FileInfo{d.child}, nil }
-func (*mirrorDirectory) Close() error                         { return nil }
-func (*mirrorDirectory) Sync() error                          { return nil }
-func (*mirrorDirectory) ReadAt([]byte, int64) (int, error) {
-	return 0, windows.STATUS_FILE_IS_A_DIRECTORY
-}
-func (*mirrorDirectory) WriteAt([]byte, int64) (int, error) { return 0, windows.STATUS_ACCESS_DENIED }
-func (*mirrorDirectory) Truncate(int64) error               { return windows.STATUS_ACCESS_DENIED }

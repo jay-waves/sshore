@@ -10,9 +10,9 @@ int wmain(int argc, wchar_t **argv)
     }
     using Check = BOOL (*)(size_t);
     auto check = reinterpret_cast<Check>(GetProcAddress(dll, "SshoFspCheck"));
-    bool ok = check && check(96) && !check(0) &&
+    bool ok = check && check(88) && !check(96) && !check(0) &&
               !GetProcAddress(dll, "FspFileSystemCreate") &&
-              GetProcAddress(dll, "SshoFspAddEntry") &&
+              GetProcAddress(dll, "SshoFspAddEntries") &&
               GetProcAddress(dll, "SshoFspMount") &&
               GetProcAddress(dll, "SshoFspUnmount") &&
               GetProcAddress(dll, "SshoRoutesCreate") &&

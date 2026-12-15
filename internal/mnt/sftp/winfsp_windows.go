@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/mnt"
-	"github.com/jay-waves/sshore/internal/mnt/winfsp"
 	"golang.org/x/sys/windows"
 )
 
@@ -57,18 +56,13 @@ func (m *ftpWindowsMount) Unmount() error {
 }
 func mountFTP(f *backendFS, p *string) (nativeMount, error) {
 	pool := &ftpWindowsMetadataPool{backend: f, entries: make(map[string]*ftpWindowsMetadataEntry)}
-	adapter := &ftpWindowsFS{backend: f, pool: pool}
-	unmount, err := winfsp.Mount(p, f.readOnly, adapter)
+	v := &volume{backend: f, pool: pool}
+	unmount, err := mountWinFSP(p, f.readOnly, v)
 	if err != nil {
 		pool.close()
 		return nil, fmt.Errorf("WinFsp mount %q: %w", *p, err)
 	}
 	return &ftpWindowsMount{unmount: unmount, done: make(chan struct{}), cleanup: pool.close}, nil
-}
-
-type ftpWindowsFS struct {
-	backend *backendFS
-	pool    *ftpWindowsMetadataPool
 }
 
 func ftpWindowsPath(p string) (string, error) {
@@ -83,12 +77,18 @@ func ftpWindowsPath(p string) (string, error) {
 	}
 	return p, nil
 }
-func ftpWindowsError(e error) error {
+func ftpWindowsError(e error) windows.NTStatus {
 	if e == nil {
-		return nil
+		return 0
+	}
+	if code, ok := e.(windows.NTStatus); ok {
+		return code
+	}
+	if e == windows.ERROR_INVALID_NAME {
+		return windows.STATUS_OBJECT_NAME_INVALID
 	}
 	if errors.Is(e, io.EOF) {
-		return io.EOF
+		return windows.STATUS_END_OF_FILE
 	}
 	switch ftpErrno(e) {
 	case syscall.ENOENT:
@@ -115,7 +115,7 @@ func ftpWindowsError(e error) error {
 }
 
 // Metadata leases pin the SFTP file identity across cache expiry and rename.
-func (f *ftpWindowsFS) OpenFile(p string, flags int, perm os.FileMode, metadata bool) (winfsp.File, error) {
+func (f *volume) OpenFile(p string, flags int, perm os.FileMode, metadata bool) (*ftpWindowsFile, error) {
 	p, dir, e := f.backend.volumePath(p)
 	if e != nil {
 		return nil, e
@@ -124,43 +124,42 @@ func (f *ftpWindowsFS) OpenFile(p string, flags int, perm os.FileMode, metadata 
 		if flags&(os.O_CREATE|os.O_TRUNC|os.O_APPEND|os.O_WRONLY|os.O_RDWR) != 0 {
 			return nil, windows.STATUS_ACCESS_DENIED
 		}
-		return dir, nil
+		return &ftpWindowsFile{mirror: dir}, nil
 	}
 	if metadata && f.backend.live == nil {
 		return f.pool.acquire(p)
 	}
 	h, e := f.backend.openWithMetadata(p, flags, perm, true)
 	if e != nil {
-		return nil, ftpWindowsError(e)
+		return nil, e
 	}
 	return &ftpWindowsFile{fileHandle: h}, nil
 }
-func (f *ftpWindowsFS) Stat(p string) (os.FileInfo, error) {
+func (f *volume) Stat(p string) (os.FileInfo, error) {
 	p, dir, e := f.backend.volumePath(p)
 	if e != nil {
 		return nil, e
 	}
 	if dir != nil {
-		return dir.Stat()
+		return dir.self, nil
 	}
-	i, e := f.backend.stat(p)
-	return i, ftpWindowsError(e)
+	return f.backend.stat(p)
 }
-func (f *ftpWindowsFS) Mkdir(p string, perm os.FileMode) error {
+func (f *volume) Mkdir(p string, perm os.FileMode) error {
 	p, e := f.backend.mutablePath(p)
 	if e != nil {
 		return e
 	}
-	return ftpWindowsError(f.backend.mkdir(p, perm))
+	return f.backend.mkdir(p, perm)
 }
-func (f *ftpWindowsFS) Remove(p string) error {
+func (f *volume) Remove(p string) error {
 	p, e := f.backend.mutablePath(p)
 	if e != nil {
 		return e
 	}
-	return ftpWindowsError(f.backend.remove(p, removeByType))
+	return f.backend.remove(p, removeByType)
 }
-func (f *ftpWindowsFS) Rename(a, b string) error {
+func (f *volume) Rename(a, b string) error {
 	a, e := f.backend.mutablePath(a)
 	if e != nil {
 		return e
@@ -169,57 +168,38 @@ func (f *ftpWindowsFS) Rename(a, b string) error {
 	if e != nil {
 		return e
 	}
-	return ftpWindowsError(f.backend.rename(a, b))
+	return f.backend.rename(a, b)
 }
 
+// Only data opens own their SFTP handle. Leases pin the original file across
+// replacement, and synthetic mirror directories never reach the remote server.
 type ftpWindowsFile struct {
 	*fileHandle
+	lease      *ftpWindowsMetadataEntry
+	mirror     *mirrorDirectory
+	appendOnly bool
+	directory  bool
 }
 
-// Retain the open SFTP handle. Future cache invalidations and path-based
-// directory queries must use its new location.
-func (f *ftpWindowsFile) Renamed(name string) {
-	local, err := f.fs.mutablePath(name)
-	if err != nil {
-		return
+func (f *ftpWindowsFile) stat() (os.FileInfo, error) {
+	if f.mirror != nil {
+		return f.mirror.self, nil
 	}
-	if p, err := f.fs.remotePath(local); err == nil {
-		f.path = p
-	}
+	return f.cachedStat()
 }
 
-func (f *ftpWindowsFile) Readdir(n int) ([]os.FileInfo, error) {
-	list, e := f.fileHandle.Readdir(n)
-	if e != nil {
-		return nil, ftpWindowsError(e)
+func (v *volume) closeFile(f *ftpWindowsFile) error {
+	if f.lease != nil {
+		v.pool.release(f.lease)
+		return nil
 	}
-	for _, i := range list {
-		if e := mnt.ValidateName(i.Name()); e != nil {
-			return nil, windows.ERROR_INVALID_NAME
-		}
+	if f.mirror != nil {
+		return nil
 	}
-	return list, nil
+	return f.Close()
 }
 
-func (f *ftpWindowsFile) Stat() (os.FileInfo, error) {
-	i, e := f.fileHandle.cachedStat()
-	return i, ftpWindowsError(e)
-}
-func (f *ftpWindowsFile) ReadAt(b []byte, o int64) (int, error) {
-	n, e := f.fileHandle.ReadAt(b, o)
-	return n, ftpWindowsError(e)
-}
-func (f *ftpWindowsFile) WriteAt(b []byte, o int64) (int, error) {
-	n, e := f.fileHandle.WriteAt(b, o)
-	return n, ftpWindowsError(e)
-}
-func (f *ftpWindowsFile) Truncate(n int64) error {
-	return ftpWindowsError(f.fileHandle.Truncate(n))
-}
-func (f *ftpWindowsFile) Sync() error  { return ftpWindowsError(f.fileHandle.Sync()) }
-func (f *ftpWindowsFile) Close() error { return ftpWindowsError(f.fileHandle.Close()) }
-
-func CheckPlatform() error { return winfsp.CheckMount() }
+func CheckPlatform() error { return checkWinFSP() }
 
 func ftpWindowsTime(v uint64) time.Time {
 	t := windows.Filetime{LowDateTime: uint32(v), HighDateTime: uint32(v >> 32)}
@@ -228,22 +208,9 @@ func ftpWindowsTime(v uint64) time.Time {
 
 // The adapter supplies the current path under its rename lock. Regular files
 // retain their SFTP handle even when another process replaces that path.
-func (f *ftpWindowsFile) SetBasicInfo(name string, attrs uint32, access, write uint64) (os.FileInfo, error) {
+func (f *ftpWindowsFile) setBasicInfo(attrs uint32, access, write uint64) (os.FileInfo, error) {
 	if err := f.fs.writable(); err != nil {
-		return nil, ftpWindowsError(err)
-	}
-	p := f.path
-	if name != "" {
-		local, err := f.fs.mutablePath(name)
-		if err != nil {
-			return nil, err
-		}
-		p, err = f.fs.remotePath(local)
-		if err != nil {
-			return nil, ftpWindowsError(err)
-		}
-	} else if f.handle == nil {
-		return nil, windows.STATUS_INVALID_HANDLE
+		return nil, err
 	}
 	var update ftpAttributeUpdate
 	if attrs != windows.INVALID_FILE_ATTRIBUTES {
@@ -258,43 +225,42 @@ func (f *ftpWindowsFile) SetBasicInfo(name string, attrs uint32, access, write u
 		mt := ftpWindowsTime(write)
 		update.mtime = &mt
 	}
-	if err := f.fs.setAttributes(p, f.fileHandle, update); err != nil {
-		return nil, ftpWindowsError(err)
+	if err := f.fs.setAttributes(f.path, f.fileHandle, update); err != nil {
+		return nil, err
 	}
 	if f.handle == nil {
-		info, err := f.fs.statPath(p)
-		return info, ftpWindowsError(err)
+		return f.fs.statPath(f.path)
 	}
-	return f.Stat()
+	return f.cachedStat()
 }
 
-func (f *ftpWindowsFS) Volume() (uint64, uint64, string, error) {
+func (f *volume) Volume() (uint64, uint64, string, error) {
 	s, err := f.backend.cachedCapacity(f.backend.root)
 	if err != nil {
-		return 0, 0, "", ftpWindowsError(err)
+		return 0, 0, "", err
 	}
 	return s.Blocks * s.FragmentSize, s.BlocksAvail * s.FragmentSize, f.backend.volumeLabel, nil
 }
 
-func (f *ftpWindowsFS) Observe(op winfsp.Operation) func() {
+func (f *volume) Observe(op fspOperation) func() {
 	if f.backend.metrics == nil {
 		return nil
 	}
 	var event ftpCallback
 	switch op {
-	case winfsp.Open:
+	case opOpen:
 		event = ftpCallbackOpen
-	case winfsp.Create:
+	case opCreate:
 		event = ftpCallbackCreate
-	case winfsp.Close:
+	case opClose:
 		event = ftpCallbackClose
-	case winfsp.Rename:
+	case opRename:
 		event = ftpCallbackRename
-	case winfsp.SetBasic:
+	case opSetBasic:
 		event = ftpCallbackSetBasicInfo
-	case winfsp.List:
+	case opList:
 		event = ftpCallbackReadDirectory
-	case winfsp.GetInfo:
+	case opGetInfo:
 		event = ftpCallbackGetFileInfo
 	default:
 		return nil

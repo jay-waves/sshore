@@ -3,7 +3,9 @@
 package tests_test
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -184,6 +186,93 @@ func TestWindowsMount(t *testing.T) {
 		if entries, err := os.ReadDir(source); err != nil || len(entries) != 0 {
 			t.Fatalf("remote entries after delete: %v, %v", entries, err)
 		}
+	})
+
+	t.Run("a shared handle follows a rename and keeps its file identity", func(t *testing.T) {
+		source := t.TempDir()
+		if err := os.WriteFile(filepath.Join(source, "before"), []byte("old"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		point := startWindowsMount(t, source, "~", "", false, nil).point(t)
+		before, after := filepath.Join(point, "before"), filepath.Join(point, "after")
+		name, err := windows.UTF16PtrFromString(before)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const share = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
+		h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, share,
+			nil, windows.OPEN_EXISTING, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := os.NewFile(uintptr(h), before)
+		defer f.Close()
+		if err := os.Rename(before, after); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(before, []byte("other"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteAt([]byte("new"), 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Sync(); err != nil {
+			t.Fatal(err)
+		}
+		for file, want := range map[string]string{"before": "other", "after": "new"} {
+			if got, err := os.ReadFile(filepath.Join(source, file)); err != nil || string(got) != want {
+				t.Fatalf("%s contains %q, want %q: %v", file, got, want, err)
+			}
+		}
+	})
+
+	t.Run("large listings preserve Unicode names across batches", func(t *testing.T) {
+		source := t.TempDir()
+		want := make([]string, 513)
+		for i := range want {
+			want[i] = fmt.Sprintf("文档-%04d-🗂.txt", i)
+			if err := os.WriteFile(filepath.Join(source, want[i]), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		point := startWindowsMount(t, source, "~", "", true, nil).point(t)
+		entries, err := os.ReadDir(point)
+		if err != nil || len(entries) != len(want) {
+			t.Fatalf("listing returned %d entries, %v", len(entries), err)
+		}
+		for i, entry := range entries {
+			if entry.Name() != want[i] {
+				t.Fatalf("entry %d is %q, want %q", i, entry.Name(), want[i])
+			}
+		}
+	})
+
+	t.Run("concurrent reads from one handle preserve independent offsets", func(t *testing.T) {
+		source := t.TempDir()
+		const block = 128 << 10
+		data := make([]byte, 8*block)
+		for i := range data {
+			data[i] = byte(i/block + 1)
+		}
+		if err := os.WriteFile(filepath.Join(source, "data"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		point := startWindowsMount(t, source, "~", "", true, nil).point(t)
+		f, err := os.Open(filepath.Join(point, "data"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		var readers sync.WaitGroup
+		for i := range 8 {
+			readers.Go(func() {
+				buf := make([]byte, block)
+				if _, err := f.ReadAt(buf, int64(i*block)); err != nil || !bytes.Equal(buf, data[i*block:(i+1)*block]) {
+					t.Errorf("read block %d: %v", i, err)
+				}
+			})
+		}
+		readers.Wait()
 	})
 
 	t.Run("directory mounts can be read and remove their junction on unmount", func(t *testing.T) {

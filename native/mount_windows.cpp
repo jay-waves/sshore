@@ -6,6 +6,10 @@
 #include <cwchar>
 #include <memory>
 #include <new>
+#include <map>
+#include <mutex>
+#include <shared_mutex>
+#include <string>
 
 #define API extern "C" __declspec(dllexport)
 
@@ -14,7 +18,7 @@ using FS = FSP_FILE_SYSTEM;
 using Info = FSP_FSCTL_FILE_INFO;
 using Volume = FSP_FSCTL_VOLUME_INFO;
 
-// Synchronous ABI shared with internal/mnt/winfsp/files_windows.go. All pointers
+// Synchronous ABI shared with internal/mnt/sftp/dispatch_windows.go. All pointers
 // in a request are borrowed for the duration of one callback.
 enum class Op : UINT32 {
     Volume, Stat, Open, Create, Close, Read, Write, Flush, GetInfo,
@@ -22,7 +26,7 @@ enum class Op : UINT32 {
 };
 
 struct Metadata {
-    UINT64 size, modified, index;
+    UINT64 size, modified;
     UINT32 attributes;
 };
 
@@ -36,10 +40,20 @@ struct Request {
     UINT32 length, transferred;
     Metadata info;
 };
-static_assert(sizeof(Request) == 96);
+static_assert(sizeof(Request) == 88);
 using Callback = NTSTATUS (*)(ULONG_PTR, Request *);
 
+struct Node {
+    std::wstring name;
+    UINT64 index, generation = 0;
+    size_t refs = 0;
+    std::mutex update;
+};
+
 struct File {
+    std::shared_ptr<Node> node;
+    std::shared_mutex io;
+    UINT64 generation = 0;
     File *next, **link;
     PVOID directory;
     ~File() { FspFileSystemDeleteDirectoryBuffer(&directory); }
@@ -50,18 +64,78 @@ struct Mount {
     Callback callback;
     FS *fs = nullptr;
     std::unique_ptr<BYTE[]> security;
-    SRWLOCK lock = SRWLOCK_INIT;
+    // Rename and deletion exclude path users. The registry lock never spans SFTP.
+    std::shared_mutex names;
+    std::mutex registry;
+    std::map<std::wstring, std::shared_ptr<Node>> nodes;
+    UINT64 nextIndex = 0;
     File *files = nullptr;
+
+    void attach(File *file, PCWSTR name, Info *info)
+    {
+        std::lock_guard guard(registry);
+        auto &node = nodes[name];
+        if (!node) {
+            node = std::make_shared<Node>();
+            node->name = name;
+            node->index = ++nextIndex;
+        }
+        ++node->refs;
+        file->node = node;
+        file->generation = node->generation;
+        info->IndexNumber = node->index;
+        file->link = &files;
+        file->next = files;
+        if (files)
+            files->link = &file->next;
+        files = file;
+    }
+
+    void detach(Node &node)
+    {
+        nodes.erase(node.name);
+        node.name.clear();
+    }
+
+    // The old destination stays alive through its open files, without a path.
+    void rename(Node &node, const std::wstring &target)
+    {
+        if (node.name == target)
+            return;
+        if (auto old = nodes.find(target); old != nodes.end())
+            detach(*old->second);
+        auto source = node.name;
+        auto move = [&](auto it) {
+            auto item = nodes.extract(it);
+            item.key().replace(0, source.size(), target);
+            item.mapped()->name = item.key();
+            ++item.mapped()->generation;
+            nodes.insert(std::move(item));
+        };
+        move(nodes.find(source));
+        auto prefix = source + L"\\";
+        auto it = nodes.lower_bound(prefix);
+        while (it != nodes.end() && it->first.starts_with(prefix))
+            move(it++);
+    }
 
     void close(File *file)
     {
-        AcquireSRWLockExclusive(&lock);
-        *file->link = file->next;
-        if (file->next)
-            file->next->link = file->link;
-        ReleaseSRWLockExclusive(&lock);
-        Request r{.op = Op::Close, .handle = file};
-        callback(id, &r);
+        std::shared_lock path(names);
+        {
+            std::lock_guard guard(registry);
+            *file->link = file->next;
+            if (file->next)
+                file->next->link = file->link;
+            auto &node = *file->node;
+            if (!--node.refs && !node.name.empty())
+                nodes.erase(node.name);
+        }
+        {
+            std::unique_lock guard(file->io);
+            Request r{.op = Op::Close, .handle = file};
+            callback(id, &r);
+        }
         delete file;
     }
 
@@ -86,15 +160,51 @@ void describe(const Metadata &m, Info &info)
     info.FileSize = m.size;
     info.AllocationSize = (m.size + 4095) & ~UINT64(4095);
     info.CreationTime = info.LastAccessTime = info.LastWriteTime = info.ChangeTime = m.modified;
-    info.IndexNumber = m.index;
 }
 
 NTSTATUS call(FS *fs, Request &r, Info *info = nullptr)
 {
     auto &m = owner(fs);
-    NTSTATUS status = m.callback(m.id, &r);
-    if (NT_SUCCESS(status) && info)
+    if (!r.handle) {
+        std::shared_lock path(m.names);
+        return m.callback(m.id, &r);
+    }
+    auto &file = *static_cast<File *>(r.handle);
+    auto &node = *file.node;
+    if (r.op == Op::Rename || r.op == Op::Remove) {
+        std::unique_lock path(m.names);
+        if (node.name.empty())
+            return r.op == Op::Remove ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
+        r.buffer = node.name.data();
+        auto status = m.callback(m.id, &r);
+        if (NT_SUCCESS(status)) {
+            if (r.op == Op::Rename)
+                m.rename(node, r.name);
+            else
+                m.detach(node);
+        }
+        return status;
+    }
+    std::shared_lock path(m.names);
+    if (r.op == Op::Read) {
+        std::shared_lock guard(file.io);
+        return m.callback(m.id, &r);
+    }
+    std::unique_lock guard(file.io);
+    if (r.op == Op::List || r.op == Op::CanDelete) {
+        r.name = node.name.data();
+        return m.callback(m.id, &r);
+    }
+    // Only send paths when a handle needs to refresh its SFTP cache key.
+    if (r.op == Op::SetBasic || file.generation != node.generation)
+        r.name = node.name.data();
+    std::lock_guard update(node.update);
+    auto status = m.callback(m.id, &r);
+    if (NT_SUCCESS(status) && info) {
+        file.generation = node.generation;
         describe(r.info, *info);
+        info->IndexNumber = node.index;
+    }
     return status;
 }
 
@@ -155,19 +265,15 @@ NTSTATUS openFile(FS *fs, Op op, PWSTR name, UINT32 options, UINT32 access,
     if (!file)
         return STATUS_INSUFFICIENT_RESOURCES;
     Request r{op, options, access, attrs, file, name};
-    auto status = call(fs, r, info);
+    auto &m = owner(fs);
+    std::shared_lock path(m.names);
+    auto status = m.callback(m.id, &r);
     if (!NT_SUCCESS(status)) {
         delete file;
         return status;
     }
-    auto &m = owner(fs);
-    AcquireSRWLockExclusive(&m.lock);
-    file->link = &m.files;
-    file->next = m.files;
-    if (m.files)
-        m.files->link = &file->next;
-    m.files = file;
-    ReleaseSRWLockExclusive(&m.lock);
+    describe(r.info, *info);
+    m.attach(file, name, info);
     *context = file;
     return STATUS_SUCCESS;
 }
@@ -260,18 +366,32 @@ const FSP_FILE_SYSTEM_INTERFACE operations = [] {
 }();
 } // namespace
 
-API NTSTATUS SshoFspAddEntry(PVOID *dir, PCWSTR name, size_t length, const Metadata *info)
+struct DirectoryEntry {
+    Metadata info;
+    UINT32 offset, length;
+};
+static_assert(sizeof(DirectoryEntry) == 32);
+
+API NTSTATUS SshoFspAddEntries(PVOID *dir, const DirectoryEntry *items, size_t count,
+                              PCWSTR names, size_t units)
 {
-    if (length > 255)
-        return STATUS_NAME_TOO_LONG;
     alignas(FSP_FSCTL_DIR_INFO) BYTE storage[sizeof(FSP_FSCTL_DIR_INFO) + 255 * sizeof(WCHAR)]{};
     auto entry = reinterpret_cast<FSP_FSCTL_DIR_INFO *>(storage);
-    entry->Size = static_cast<UINT16>(sizeof *entry + length * sizeof(WCHAR));
-    describe(*info, entry->FileInfo);
-    std::memcpy(entry->FileNameBuf, name, length * sizeof(WCHAR));
-    NTSTATUS status = STATUS_SUCCESS;
-    FspFileSystemFillDirectoryBuffer(dir, entry, &status);
-    return status;
+    for (size_t i = 0; i < count; ++i) {
+        const auto &item = items[i];
+        if (item.length > 255)
+            return STATUS_NAME_TOO_LONG;
+        if (item.offset > units || item.length > units - item.offset)
+            return STATUS_INVALID_PARAMETER;
+        auto bytes = item.length * sizeof(WCHAR);
+        entry->Size = static_cast<UINT16>(sizeof *entry + bytes);
+        describe(item.info, entry->FileInfo);
+        std::memcpy(entry->FileNameBuf, names + item.offset, bytes);
+        NTSTATUS status = STATUS_SUCCESS;
+        if (!FspFileSystemFillDirectoryBuffer(dir, entry, &status))
+            return status;
+    }
+    return STATUS_SUCCESS;
 }
 
 extern "C" BOOL SshoSelectDriver(void);

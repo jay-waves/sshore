@@ -1,4 +1,4 @@
-package winfsp
+package sftp
 
 import (
 	"fmt"
@@ -13,7 +13,7 @@ import (
 )
 
 type mountAPI struct {
-	mount, unmount, addEntry uintptr
+	mount, unmount, addEntries uintptr
 }
 
 var loadMount = sync.OnceValues(func() (*mountAPI, error) {
@@ -30,10 +30,10 @@ var loadMount = sync.OnceValues(func() (*mountAPI, error) {
 	var api mountAPI
 	var check uintptr
 	for name, slot := range map[string]*uintptr{
-		"SshoFspMount":    &api.mount,
-		"SshoFspUnmount":  &api.unmount,
-		"SshoFspAddEntry": &api.addEntry,
-		"SshoFspCheck":    &check,
+		"SshoFspMount":      &api.mount,
+		"SshoFspUnmount":    &api.unmount,
+		"SshoFspAddEntries": &api.addEntries,
+		"SshoFspCheck":      &check,
 	} {
 		proc, err := dll.FindProc(name)
 		if err != nil {
@@ -49,7 +49,7 @@ var loadMount = sync.OnceValues(func() (*mountAPI, error) {
 	return &api, nil
 })
 
-func CheckMount() error {
+func checkWinFSP() error {
 	_, err := loadMount()
 	return err
 }
@@ -62,13 +62,13 @@ var (
 		if !ok {
 			return uintptr(windows.STATUS_DEVICE_OFF_LINE)
 		}
-		return uintptr(status(v.(*volume).serve(r)))
+		return uintptr(ftpWindowsError(v.(*volume).serve(r)))
 	})
 )
 
-// Mount registers one backend until all native dispatcher threads and Close
+// mountWinFSP registers one backend until all native dispatcher threads and Close
 // callbacks have returned. Native storage never retains Go pointers.
-func Mount(path *string, readOnly bool, fs FileSystem) (func(), error) {
+func mountWinFSP(path *string, readOnly bool, v *volume) (func(), error) {
 	api, err := loadMount()
 	if err != nil {
 		return nil, err
@@ -96,7 +96,8 @@ func Mount(path *string, readOnly bool, fs FileSystem) (func(), error) {
 		ro = 1
 	}
 	id := nextVolume.Add(1)
-	volumes.Store(id, &volume{fs: fs, api: api, nodes: make(map[string]*node), handles: make(map[uintptr]*handle)})
+	v.api = api
+	volumes.Store(id, v)
 	var h uintptr
 	code, _, _ := syscall.SyscallN(api.mount, uintptr(unsafe.Pointer(point)), ro,
 		uintptr(unsafe.Pointer(security)), id, dispatch, uintptr(unsafe.Pointer(&h)))

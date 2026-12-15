@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/mnt"
-	"github.com/jay-waves/sshore/internal/mnt/winfsp"
 	"golang.org/x/sys/windows"
 )
 
@@ -39,7 +38,7 @@ type ftpWindowsMetadataPool struct {
 	stopped bool
 }
 
-func (p *ftpWindowsMetadataPool) acquire(name string) (winfsp.File, error) {
+func (p *ftpWindowsMetadataPool) acquire(name string) (*ftpWindowsFile, error) {
 	p.mu.Lock()
 	if p.stopped {
 		p.mu.Unlock()
@@ -90,9 +89,9 @@ func (p *ftpWindowsMetadataPool) acquire(name string) (winfsp.File, error) {
 	p.mu.Unlock()
 	if err != nil {
 		p.release(e)
-		return nil, ftpWindowsError(err)
+		return nil, err
 	}
-	return &ftpWindowsMetadataLease{pool: p, entry: e}, nil
+	return &ftpWindowsFile{fileHandle: e.file, lease: e}, nil
 }
 
 func (p *ftpWindowsMetadataPool) open(e *ftpWindowsMetadataEntry) {
@@ -210,32 +209,3 @@ func (p *ftpWindowsMetadataPool) closeBatch(files []*fileHandle) {
 }
 
 func (p *ftpWindowsMetadataPool) closeFile(file *fileHandle) { defer p.io.Done(); _ = file.Close() }
-
-type ftpWindowsMetadataLease struct {
-	pool  *ftpWindowsMetadataPool
-	entry *ftpWindowsMetadataEntry
-	once  sync.Once
-}
-
-func (f *ftpWindowsMetadataLease) Close() error {
-	f.once.Do(func() { f.pool.release(f.entry) })
-	return nil
-}
-func (f *ftpWindowsMetadataLease) Sync() error { return nil }
-
-func (f *ftpWindowsMetadataLease) Stat() (os.FileInfo, error) {
-	info, err := f.entry.file.cachedStat()
-	return info, ftpWindowsError(err)
-}
-
-// These leases are never data handles, even if a caller bypasses native access checks.
-func (f *ftpWindowsMetadataLease) ReadAt([]byte, int64) (int, error) {
-	return 0, windows.STATUS_ACCESS_DENIED
-}
-func (f *ftpWindowsMetadataLease) WriteAt([]byte, int64) (int, error) {
-	return 0, windows.STATUS_ACCESS_DENIED
-}
-func (f *ftpWindowsMetadataLease) Truncate(int64) error { return windows.STATUS_ACCESS_DENIED }
-func (f *ftpWindowsMetadataLease) Readdir(int) ([]os.FileInfo, error) {
-	return nil, windows.STATUS_ACCESS_DENIED
-}
