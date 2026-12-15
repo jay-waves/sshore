@@ -88,6 +88,7 @@ msi:
   file_versions:
     "/Program Files/ssho/ssho.exe": ""
     "/Program Files/ssho/ssho-native.dll": ""
+    "/Program Files/ssho/ssho-setup.exe": ""
     "/Program Files/ssho/WinDivert64.sys": ""
     "/Program Files/ssho/winfsp_x64.sys": ""
   minimal_ui: true
