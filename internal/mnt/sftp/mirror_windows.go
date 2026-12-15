@@ -1,7 +1,6 @@
 package sftp
 
 import (
-	"io"
 	"os"
 	"strings"
 	"time"
@@ -57,16 +56,8 @@ func (d *mirrorDirectory) Stat() (os.FileInfo, error) { return d.self, nil }
 func (d *mirrorDirectory) Readdir(int) ([]os.FileInfo, error) { return []os.FileInfo{d.child}, nil }
 func (*mirrorDirectory) Close() error                         { return nil }
 func (*mirrorDirectory) Sync() error                          { return nil }
-func (*mirrorDirectory) Seek(offset int64, whence int) (int64, error) {
-	if offset == 0 && (whence == io.SeekStart || whence == io.SeekCurrent) {
-		return 0, nil
-	}
-	return 0, windows.STATUS_INVALID_PARAMETER
-}
-func (*mirrorDirectory) Read([]byte) (int, error) { return 0, windows.STATUS_FILE_IS_A_DIRECTORY }
 func (*mirrorDirectory) ReadAt([]byte, int64) (int, error) {
 	return 0, windows.STATUS_FILE_IS_A_DIRECTORY
 }
-func (*mirrorDirectory) Write([]byte) (int, error)          { return 0, windows.STATUS_ACCESS_DENIED }
 func (*mirrorDirectory) WriteAt([]byte, int64) (int, error) { return 0, windows.STATUS_ACCESS_DENIED }
 func (*mirrorDirectory) Truncate(int64) error               { return windows.STATUS_ACCESS_DENIED }

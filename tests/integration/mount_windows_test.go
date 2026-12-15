@@ -154,6 +154,34 @@ func TestWindowsMount(t *testing.T) {
 		}
 	})
 
+	t.Run("edits on a writable drive reach the selected remote subtree", func(t *testing.T) {
+		source := t.TempDir()
+		mount := startWindowsMount(t, source, "~", "", false, nil)
+		point := mount.point(t)
+		draft := filepath.Join(point, "draft")
+		if err := os.WriteFile(draft, []byte("version 1"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(draft, 7); err != nil {
+			t.Fatal(err)
+		}
+		final := filepath.Join(point, "文档.txt")
+		if err := os.Rename(draft, final); err != nil {
+			t.Fatal(err)
+		}
+		remote := filepath.Join(source, "文档.txt")
+		if data, err := os.ReadFile(remote); err != nil || string(data) != "version" {
+			t.Fatalf("remote content %q: %v", data, err)
+		}
+		if err := os.Remove(final); err != nil {
+			t.Fatal(err)
+		}
+		mount.stop()
+		if entries, err := os.ReadDir(source); err != nil || len(entries) != 0 {
+			t.Fatalf("remote entries after delete: %v, %v", entries, err)
+		}
+	})
+
 	t.Run("directory mounts can be read and remove their junction on unmount", func(t *testing.T) {
 		source := t.TempDir()
 		const name = "source.txt"

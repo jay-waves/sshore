@@ -15,8 +15,8 @@ cmake --install dist/native-ninja --prefix dist
 ```
 
 The load test checks exports, the WinFsp version and side-by-side service identifier.
-The [Go binding patch](../scripts/patches/go-winfsp.patch) exposes the WinFsp callback
-table. The DLL copies it and keeps a numeric registration ID until the dispatcher stops.
+The [native mount adapter](../native/mount.cpp) owns the WinFsp callback table.
+It sends synchronous file requests to [Go](../internal/native/files_windows.go).
 The install step stages files in `dist/`. It verifies both downloads against pinned SHA-256
 hashes and extracts the signed drivers without executing the WinFsp MSI. Keep
 `ssho-native.dll` and `ssho.sxs` beside the Windows executable. For `go run ./scripts dev`,
@@ -28,9 +28,9 @@ stage the runtime with `--prefix dist/dev` as well. Mounts require the MSI-insta
 Use Go and Git from the shared PATH and check the Go version against
 [go.mod](../go.mod). From the repository root, run
 `go run ./scripts go build -o dist/ssho ./cmd/sshore` on Linux or target
-`dist/ssho.exe` on Windows. The script applies the [SSH](../scripts/patches/x-crypto-ssh.patch)
-and [WinFsp](../scripts/patches/go-winfsp.patch) patches to temporary copies of the pinned modules
-and builds in a temporary Go workspace. Use the same entry point for tests and vet.
+`dist/ssho.exe` on Windows. The script applies the [SSH patch](../scripts/patches/x-crypto-ssh.patch)
+to a temporary copy of the pinned module and builds in a temporary Go workspace.
+Use the same entry point for tests and vet.
 Linux embeds `internal/tun/ebpf_linux/bpf/tunless_bpf.o`; no compiler is
 needed at runtime. Regenerate it after editing the C source with Clang and
 Linux UAPI headers:

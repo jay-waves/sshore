@@ -292,7 +292,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 
 
 ========================================================================
-github.com/winfsp/go-winfsp v1.0.6
+github.com/winfsp/go-winfsp v1.0.6 (Windows adapter reference)
 ========================================================================
 
 MIT License

@@ -1,40 +1,292 @@
 #define WINFSP_DLL_INTERNAL
 #include <winfsp/winfsp.h>
+#include <cstdint>
+#include <cstring>
 #include <cwchar>
 #include <memory>
 #include <new>
 
-// WinFsp retains the interface until deletion. Only the callback entry points
-// and an integer registration ID cross into native storage.
+#define API extern "C" __declspec(dllexport)
+
+namespace {
+using FS = FSP_FILE_SYSTEM;
+using Info = FSP_FSCTL_FILE_INFO;
+using Volume = FSP_FSCTL_VOLUME_INFO;
+
+// Synchronous ABI shared with internal/native/files_windows.go. All pointers
+// in a request are borrowed for the duration of one callback.
+enum class Op : UINT32 {
+    Volume, Stat, Open, Create, Close, Read, Write, Flush, GetInfo,
+    SetBasic, SetSize, CanDelete, Remove, Rename, List,
+};
+
+struct Metadata {
+    UINT64 size, modified, index;
+    UINT32 attributes;
+};
+
+struct Request {
+    Op op;
+    UINT32 options, access, attributes;
+    PVOID handle;
+    PWSTR name;
+    PVOID buffer;
+    UINT64 offset, writeTime;
+    UINT32 length, transferred;
+    Metadata info;
+};
+static_assert(sizeof(Request) == 96);
+using Callback = NTSTATUS (*)(ULONG_PTR, Request *);
+
+struct File {
+    File *next, **link;
+    PVOID directory;
+    ~File() { FspFileSystemDeleteDirectoryBuffer(&directory); }
+};
+
 struct Mount {
-    FSP_FILE_SYSTEM_INTERFACE callbacks;
-    FSP_FILE_SYSTEM *fs = nullptr;
+    ULONG_PTR id;
+    Callback callback;
+    FS *fs = nullptr;
+    std::unique_ptr<BYTE[]> security;
+    SRWLOCK lock = SRWLOCK_INIT;
+    File *files = nullptr;
+
+    void close(File *file)
+    {
+        AcquireSRWLockExclusive(&lock);
+        *file->link = file->next;
+        if (file->next)
+            file->next->link = file->link;
+        ReleaseSRWLockExclusive(&lock);
+        Request r{.op = Op::Close, .handle = file};
+        callback(id, &r);
+        delete file;
+    }
 
     ~Mount()
     {
-        if (fs) {
-            FspFileSystemStopDispatcher(fs);
-            FspFileSystemDelete(fs);
-        }
+        if (!fs)
+            return;
+        FspFileSystemStopDispatcher(fs);
+        // Forced unmount may leave files without a final Close notification.
+        while (files)
+            close(files);
+        FspFileSystemDelete(fs);
     }
 };
 
-extern "C" __declspec(dllexport) NTSTATUS SshoFspMount(
-    PWSTR path, BOOL readOnly, const FSP_FILE_SYSTEM_INTERFACE *callbacks,
-    size_t callbackBytes, ULONG_PTR id, Mount **result)
+Mount &owner(FS *fs) { return *static_cast<Mount *>(fs->UserContext); }
+
+void describe(const Metadata &m, Info &info)
+{
+    info = {};
+    info.FileAttributes = m.attributes;
+    info.FileSize = m.size;
+    info.AllocationSize = (m.size + 4095) & ~UINT64(4095);
+    info.CreationTime = info.LastAccessTime = info.LastWriteTime = info.ChangeTime = m.modified;
+    info.IndexNumber = m.index;
+}
+
+NTSTATUS call(FS *fs, Request &r, Info *info = nullptr)
+{
+    auto &m = owner(fs);
+    NTSTATUS status = m.callback(m.id, &r);
+    if (NT_SUCCESS(status) && info)
+        describe(r.info, *info);
+    return status;
+}
+
+NTSTATUS volume(FS *fs, Volume *info)
+{
+    *info = {};
+    struct {
+        UINT64 total, free;
+        WCHAR label[32];
+    } reply{};
+    Request r{.op = Op::Volume, .buffer = &reply};
+    auto status = call(fs, r);
+    info->TotalSize = reply.total;
+    info->FreeSize = reply.free;
+    static_assert(sizeof info->VolumeLabel == sizeof reply.label);
+    info->VolumeLabelLength = static_cast<UINT16>(r.transferred * sizeof(WCHAR));
+    std::memcpy(info->VolumeLabel, reply.label, sizeof reply.label);
+    return status;
+}
+
+NTSTATUS security(FS *fs, PVOID, PSECURITY_DESCRIPTOR out, SIZE_T *size)
+{
+    if (!size)
+        return STATUS_SUCCESS;
+    auto sd = owner(fs).security.get();
+    DWORD length = GetSecurityDescriptorLength(sd);
+    SIZE_T capacity = *size;
+    *size = length;
+    if (length > capacity)
+        return STATUS_BUFFER_OVERFLOW;
+    if (out)
+        std::memcpy(out, sd, length);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS lookup(FS *fs, PWSTR name, PUINT32 attributes, PSECURITY_DESCRIPTOR out, SIZE_T *size)
+{
+    Request r{.op = Op::Stat, .name = name};
+    auto status = call(fs, r);
+    if (!NT_SUCCESS(status))
+        return status;
+    if (attributes)
+        *attributes = r.info.attributes;
+    return security(fs, nullptr, out, size);
+}
+
+NTSTATUS openFile(FS *fs, Op op, PWSTR name, UINT32 options, UINT32 access,
+                  UINT32 attrs, PVOID *context, Info *info)
+{
+    auto file = new (std::nothrow) File{};
+    if (!file)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    Request r{op, options, access, attrs, file, name};
+    auto status = call(fs, r, info);
+    if (!NT_SUCCESS(status)) {
+        delete file;
+        return status;
+    }
+    auto &m = owner(fs);
+    AcquireSRWLockExclusive(&m.lock);
+    file->link = &m.files;
+    file->next = m.files;
+    if (m.files)
+        m.files->link = &file->next;
+    m.files = file;
+    ReleaseSRWLockExclusive(&m.lock);
+    *context = file;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS resize(FS *fs, PVOID h, UINT64 size, BOOLEAN allocation, Info *info)
+{
+    Request r{.op = Op::SetSize, .options = allocation, .handle = h, .offset = size};
+    return call(fs, r, info);
+}
+
+NTSTATUS list(FS *fs, PVOID h, PWSTR, PWSTR marker, PVOID data, ULONG length, PULONG bytes)
+{
+    *bytes = 0;
+    auto dir = &static_cast<File *>(h)->directory;
+    NTSTATUS status = STATUS_SUCCESS;
+    if (FspFileSystemAcquireDirectoryBuffer(dir, marker == nullptr, &status)) {
+        Request r{.op = Op::List, .handle = h, .buffer = dir};
+        status = call(fs, r);
+        FspFileSystemReleaseDirectoryBuffer(dir);
+    }
+    if (NT_SUCCESS(status))
+        FspFileSystemReadDirectoryBuffer(dir, marker, data, length, bytes);
+    return status;
+}
+
+const FSP_FILE_SYSTEM_INTERFACE operations = [] {
+    FSP_FILE_SYSTEM_INTERFACE ops{};
+    ops.GetVolumeInfo = volume;
+    ops.SetVolumeLabel = [](FS *fs, PWSTR, Volume *info) { return volume(fs, info); };
+    ops.GetSecurityByName = lookup;
+    ops.GetSecurity = security;
+    ops.Open = [](FS *fs, PWSTR name, UINT32 opts, UINT32 access, PVOID *h, Info *info) {
+        return openFile(fs, Op::Open, name, opts, access, 0, h, info);
+    };
+    ops.Create = [](FS *fs, PWSTR name, UINT32 opts, UINT32 access, UINT32 attrs,
+                    PSECURITY_DESCRIPTOR, UINT64, PVOID *h, Info *info) {
+        return openFile(fs, Op::Create, name, opts, access, attrs, h, info);
+    };
+    ops.Close = [](FS *fs, PVOID h) { owner(fs).close(static_cast<File *>(h)); };
+    ops.Overwrite = [](FS *fs, PVOID h, UINT32, BOOLEAN, UINT64, Info *info) {
+        return resize(fs, h, 0, FALSE, info);
+    };
+    ops.SetFileSize = resize;
+    ops.GetFileInfo = [](FS *fs, PVOID h, Info *info) {
+        Request r{.op = Op::GetInfo, .handle = h};
+        return call(fs, r, info);
+    };
+    ops.SetBasicInfo = [](FS *fs, PVOID h, UINT32 attrs, UINT64, UINT64 access,
+                          UINT64 write, UINT64, Info *info) {
+        Request r{.op = Op::SetBasic, .attributes = attrs, .handle = h,
+                  .offset = access, .writeTime = write};
+        return call(fs, r, info);
+    };
+    ops.Read = [](FS *fs, PVOID h, PVOID buf, UINT64 off, ULONG len, PULONG bytes) {
+        Request r{.op = Op::Read, .handle = h, .buffer = buf, .offset = off, .length = len};
+        auto status = call(fs, r);
+        *bytes = r.transferred;
+        return status;
+    };
+    ops.Write = [](FS *fs, PVOID h, PVOID buf, UINT64 off, ULONG len, BOOLEAN append,
+                   BOOLEAN constrained, PULONG bytes, Info *info) {
+        Request r{.op = Op::Write, .options = UINT32(append | constrained << 1),
+                  .handle = h, .buffer = buf, .offset = off, .length = len};
+        auto status = call(fs, r, info);
+        *bytes = r.transferred;
+        return status;
+    };
+    ops.Flush = [](FS *fs, PVOID h, Info *info) -> NTSTATUS {
+        if (!h)
+            return STATUS_SUCCESS;
+        Request r{.op = Op::Flush, .handle = h};
+        return call(fs, r, info);
+    };
+    ops.CanDelete = [](FS *fs, PVOID h, PWSTR) {
+        Request r{.op = Op::CanDelete, .handle = h};
+        return call(fs, r);
+    };
+    ops.Cleanup = [](FS *fs, PVOID h, PWSTR, ULONG flags) {
+        if (flags & FspCleanupDelete) {
+            Request r{.op = Op::Remove, .handle = h};
+            call(fs, r);
+        }
+    };
+    ops.Rename = [](FS *fs, PVOID h, PWSTR, PWSTR target, BOOLEAN replace) {
+        Request r{.op = Op::Rename, .options = replace, .handle = h, .name = target};
+        return call(fs, r);
+    };
+    ops.ReadDirectory = list;
+    return ops;
+}();
+} // namespace
+
+API NTSTATUS SshoFspAddEntry(PVOID *dir, PCWSTR name, size_t length, const Metadata *info)
+{
+    if (length > 255)
+        return STATUS_NAME_TOO_LONG;
+    alignas(FSP_FSCTL_DIR_INFO) BYTE storage[sizeof(FSP_FSCTL_DIR_INFO) + 255 * sizeof(WCHAR)]{};
+    auto entry = reinterpret_cast<FSP_FSCTL_DIR_INFO *>(storage);
+    entry->Size = static_cast<UINT16>(sizeof *entry + length * sizeof(WCHAR));
+    describe(*info, entry->FileInfo);
+    std::memcpy(entry->FileNameBuf, name, length * sizeof(WCHAR));
+    NTSTATUS status = STATUS_SUCCESS;
+    FspFileSystemFillDirectoryBuffer(dir, entry, &status);
+    return status;
+}
+
+API BOOL SshoFspCheck(size_t requestSize)
+{
+    UINT32 version = 0;
+    return requestSize == sizeof(Request) && NT_SUCCESS(FspVersion(&version)) &&
+           version == 0x00020002 && std::wcscmp(FspSxsIdent(), L"ssho") == 0;
+}
+
+API NTSTATUS SshoFspMount(PWSTR path, BOOL readOnly, PSECURITY_DESCRIPTOR sd,
+                          ULONG_PTR id, Callback callback, Mount **result)
 {
     *result = nullptr;
-    if (callbackBytes != sizeof(FSP_FILE_SYSTEM_INTERFACE))
-        return STATUS_REVISION_MISMATCH;
-    if (!path || !*path || !callbacks || !id)
+    if (!path || !*path || !id || !callback || !sd)
         return STATUS_INVALID_PARAMETER;
-    // Never fall back to a system WinFsp instance if the sidecar is missing.
-    if (std::wcscmp(FspSxsIdent(), L"ssho") != 0)
-        return STATUS_NO_SUCH_DEVICE;
-
-    std::unique_ptr<Mount> mount(new (std::nothrow) Mount{*callbacks});
+    std::unique_ptr<Mount> mount(new (std::nothrow) Mount{id, callback});
     if (!mount)
         return STATUS_INSUFFICIENT_RESOURCES;
+    DWORD length = GetSecurityDescriptorLength(sd);
+    mount->security.reset(new (std::nothrow) BYTE[length]);
+    if (!mount->security)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    std::memcpy(mount->security.get(), sd, length);
 
     FSP_FSCTL_VOLUME_PARAMS params{};
     params.Version = sizeof params;
@@ -53,10 +305,10 @@ extern "C" __declspec(dllexport) NTSTATUS SshoFspMount(
     wcscpy_s(params.FileSystemName, L"ssho");
 
     WCHAR device[] = L"" FSP_FSCTL_DISK_DEVICE_NAME;
-    NTSTATUS status = FspFileSystemCreate(device, &params, &mount->callbacks, &mount->fs);
+    NTSTATUS status = FspFileSystemCreate(device, &params, &operations, &mount->fs);
     if (!NT_SUCCESS(status))
         return status;
-    mount->fs->UserContext = reinterpret_cast<PVOID>(id);
+    mount->fs->UserContext = mount.get();
     status = FspFileSystemSetMountPoint(mount->fs, path);
     if (!NT_SUCCESS(status))
         return status;
@@ -67,7 +319,7 @@ extern "C" __declspec(dllexport) NTSTATUS SshoFspMount(
     return STATUS_SUCCESS;
 }
 
-extern "C" __declspec(dllexport) void SshoFspUnmount(Mount *mount)
+API void SshoFspUnmount(Mount *mount)
 {
     delete mount;
 }

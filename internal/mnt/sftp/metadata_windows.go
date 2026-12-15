@@ -8,28 +8,13 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/mnt"
-	"github.com/winfsp/go-winfsp/gofs"
+	"github.com/jay-waves/sshore/internal/native"
 	"golang.org/x/sys/windows"
 )
 
 // Attribute-only opens share short-lived, real SFTP handles. Each lease pins
 // its file identity even after expiry, rename or replacement. Data/mutation
 // access always goes through the ordinary adapter and opens a fresh handle.
-func ftpWindowsMetadataOpen(opts, access uint32) bool {
-	const allowed = windows.FILE_READ_ATTRIBUTES | windows.SYNCHRONIZE
-	const options = windows.FILE_OPEN_REPARSE_POINT | windows.FILE_SYNCHRONOUS_IO_NONALERT | windows.FILE_SYNCHRONOUS_IO_ALERT | windows.FILE_DIRECTORY_FILE | windows.FILE_NON_DIRECTORY_FILE
-	return opts>>24 == windows.FILE_OPEN && opts&0xffffff & ^uint32(options) == 0 && access&windows.FILE_READ_ATTRIBUTES != 0 && access & ^uint32(allowed) == 0
-}
-
-func (f *ftpWindowsFS) OpenFileEx(name string, flags int, mode os.FileMode, opts, access uint32) (gofs.File, error) {
-	if f.backend.live != nil || !ftpWindowsMetadataOpen(opts, access) {
-		return f.OpenFile(name, flags, mode)
-	}
-	return f.openFile(name, flags, mode, true)
-}
-
-var _ gofs.FileSystemOpenFileEx = (*ftpWindowsFS)(nil)
-
 const ftpWindowsMetadataHandles = 64
 
 // Handle reuse has its own bounded lifetime; attribute freshness is independent.
@@ -54,7 +39,7 @@ type ftpWindowsMetadataPool struct {
 	stopped bool
 }
 
-func (p *ftpWindowsMetadataPool) acquire(name string) (gofs.File, error) {
+func (p *ftpWindowsMetadataPool) acquire(name string) (native.File, error) {
 	p.mu.Lock()
 	if p.stopped {
 		p.mu.Unlock()
@@ -244,14 +229,9 @@ func (f *ftpWindowsMetadataLease) Stat() (os.FileInfo, error) {
 }
 
 // These leases are never data handles, even if a caller bypasses native access checks.
-func (f *ftpWindowsMetadataLease) Seek(int64, int) (int64, error) {
-	return 0, windows.STATUS_ACCESS_DENIED
-}
-func (f *ftpWindowsMetadataLease) Read([]byte) (int, error) { return 0, windows.STATUS_ACCESS_DENIED }
 func (f *ftpWindowsMetadataLease) ReadAt([]byte, int64) (int, error) {
 	return 0, windows.STATUS_ACCESS_DENIED
 }
-func (f *ftpWindowsMetadataLease) Write([]byte) (int, error) { return 0, windows.STATUS_ACCESS_DENIED }
 func (f *ftpWindowsMetadataLease) WriteAt([]byte, int64) (int, error) {
 	return 0, windows.STATUS_ACCESS_DENIED
 }

@@ -24,13 +24,8 @@ func withPatchedModules(run func(workspace string) error) error {
 	if err := init.Run(); err != nil {
 		return err
 	}
-	for _, patch := range []struct{ module, name string }{
-		{"github.com/winfsp/go-winfsp", "go-winfsp"},
-		{"golang.org/x/crypto", "x-crypto-ssh"},
-	} {
-		if err := patchModule(root, workspace, patch.module, patch.name); err != nil {
-			return err
-		}
+	if err := patchModule(root, workspace, "golang.org/x/crypto", "x-crypto-ssh"); err != nil {
+		return err
 	}
 	return run(workspace)
 }

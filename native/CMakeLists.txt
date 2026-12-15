@@ -22,11 +22,24 @@ FetchContent_MakeAvailable(winfsp windivert)
 
 set(fsp ${winfsp_SOURCE_DIR}/src)
 set(wd ${windivert_SOURCE_DIR}/dll)
-file(GLOB fsp_sources "${fsp}/dll/*.c" "${fsp}/dll/fuse/*.c" "${fsp}/dll/fuse3/*.c")
+# Only the ssho ABI is public. Compile the WinFsp disk API privately and
+# omit the FUSE compatibility libraries and their thread cleanup hooks.
+set(private_inc "${CMAKE_CURRENT_BINARY_DIR}/include")
+file(READ "${winfsp_SOURCE_DIR}/inc/winfsp/winfsp.h" header)
+string(REPLACE "__declspec(dllexport)" "" header "${header}")
+file(WRITE "${private_inc}/winfsp/winfsp.h" "${header}")
+file(READ "${fsp}/dll/library.c" library)
+string(REPLACE "fsp_fuse_finalize(Dynamic);" "" library "${library}")
+string(REPLACE "fsp_fuse_finalize_thread();" "" library "${library}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/library.c" "${library}")
+file(GLOB fsp_sources "${fsp}/dll/*.c")
+list(REMOVE_ITEM fsp_sources "${fsp}/dll/library.c")
+list(APPEND fsp_sources "${CMAKE_CURRENT_BINARY_DIR}/library.c")
 add_library(fsp_objects OBJECT ${fsp_sources}
     ${fsp}/shared/ku/mountmgr.c ${fsp}/shared/ku/posix.c
     ${fsp}/dll/eventlog/eventlog.rc)
 target_include_directories(fsp_objects PRIVATE
+    ${private_inc}
     ${fsp} ${winfsp_SOURCE_DIR}/inc ${fsp}/dll/eventlog)
 target_compile_definitions(fsp_objects PRIVATE
     UNICODE _UNICODE WINFSPDLL_EXPORTS _WIN32_WINNT=0x0601 NTDDI_VERSION=0x06010000
@@ -41,7 +54,7 @@ foreach(key MyFspFsctlDeviceClassGuid MyFspFsvrtDeviceClassGuid)
 endforeach()
 
 # The combined DLL uses the MSVC CRT startup and forwards loader notifications.
-set_source_files_properties(${fsp}/dll/library.c PROPERTIES COMPILE_DEFINITIONS
+set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/library.c PROPERTIES COMPILE_DEFINITIONS
     "DllMain=FspDllMain;_DllMainCRTStartup=FspUnusedStartup")
 
 # Omit WinDivert's standalone CRT replacements from the build copy.
@@ -53,7 +66,7 @@ string(SUBSTRING "${source}" ${end} -1 suffix)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/divert.c" "${prefix}${suffix}")
 
 add_library(ssho-native SHARED entry.cpp divert.cpp mount.cpp version.rc ${CMAKE_CURRENT_BINARY_DIR}/divert.c)
-target_include_directories(ssho-native PRIVATE ${winfsp_SOURCE_DIR}/inc ${wd} ${windivert_SOURCE_DIR}/include)
+target_include_directories(ssho-native PRIVATE ${private_inc} ${winfsp_SOURCE_DIR}/inc ${wd} ${windivert_SOURCE_DIR}/include)
 target_link_libraries(ssho-native PRIVATE fsp_objects advapi32 credui netapi32
     ntdll rpcrt4 secur32 shlwapi version wldap32)
 
