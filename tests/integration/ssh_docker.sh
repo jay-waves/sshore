@@ -19,7 +19,7 @@ payload=$fixture/payload
 mkdir -p "$payload/repo/tests/integration"
 chmod 755 "$fixture" "$payload"
 cp tests/integration/alpine_fixture.sh "$fixture/"
-CGO_ENABLED=0 go run ./scripts test-build "$payload" $ci
+SSHO_TEST_ALPINE=1 CGO_ENABLED=0 go run ./scripts test-build "$payload" $ci
 if [ -n "$pattern" ]; then
     printf '%s\n' "$pattern" > "$payload/pattern"
 fi
