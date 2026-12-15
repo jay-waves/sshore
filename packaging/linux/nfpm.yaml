@@ -33,7 +33,9 @@ overrides:
     depends:
       - libcap2-bin
       - libbpf1
+      - libstdc++6
   rpm:
     depends:
       - libcap
       - libbpf
+      - libstdc++

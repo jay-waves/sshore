@@ -25,14 +25,14 @@ type Backend struct {
 	NetworkNamespace string
 	Address          string
 
-	mu        sync.Mutex
-	cancel    context.CancelFunc
-	listeners []net.Listener
-	udp       []*net.UDPConn
-	handle    uintptr
-	flows     chan Flow
-	wg        sync.WaitGroup
-	sessions  map[udpSessionKey]*packetPort
+	mu       sync.Mutex
+	cancel   context.CancelFunc
+	listener net.Listener
+	udp      *net.UDPConn
+	handle   uintptr
+	flows    chan Flow
+	wg       sync.WaitGroup
+	sessions map[udpSessionKey]*packetPort
 }
 
 func (b *Backend) Start(ctx context.Context) (<-chan Flow, error) {
@@ -44,33 +44,24 @@ func (b *Backend) Start(ctx context.Context) (<-chan Flow, error) {
 	if b.CgroupPath == "" {
 		return nil, errors.New("linux backend requires a cgroup v2 path")
 	}
-	if err := loadNative(); err != nil {
-		return nil, err
-	}
-	port, listeners, udp, err := listenSockets(b.Address, b.NetworkNamespace)
+	listener, udp, err := listenSockets(b.Address, b.NetworkNamespace)
 	if err != nil {
 		return nil, err
 	}
+	port := udp.LocalAddr().(*net.UDPAddr).AddrPort().Port()
 	if code := native.open(b.CgroupPath, port, &b.handle); code != 0 {
-		for _, ln := range listeners {
-			_ = ln.Close()
-		}
-		for _, c := range udp {
-			_ = c.Close()
-		}
+		listener.Close()
+		udp.Close()
 		return nil, syscall.Errno(code)
 	}
 	ctx, b.cancel = context.WithCancel(ctx)
-	b.listeners = listeners
+	b.listener = listener
 	b.udp = udp
 	b.flows = make(chan Flow)
 	b.sessions = make(map[udpSessionKey]*packetPort)
-	for _, ln := range listeners {
-		b.wg.Add(1)
-		go b.accept(ctx, ln)
-	}
-	b.wg.Add(1)
-	go b.readPackets4(ctx, udp[0])
+	b.wg.Add(2)
+	go b.accept(ctx, listener)
+	go b.readPackets4(ctx, udp)
 	flows := b.flows
 	go func() {
 		b.wg.Wait()
@@ -111,7 +102,6 @@ func (b *Backend) Close() error {
 }
 func (b *Backend) closeResources() {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.cancel != nil {
 		b.cancel()
 	}
@@ -122,12 +112,13 @@ func (b *Backend) closeResources() {
 		native.close(b.handle)
 		b.handle = 0
 	}
-	for _, ln := range b.listeners {
-		_ = ln.Close()
+	// RawConn.Write holds an fd reference while checking the map under mu.
+	// Release mu before Close waits for that reference.
+	listener, udp := b.listener, b.udp
+	b.listener, b.udp = nil, nil
+	b.mu.Unlock()
+	if listener != nil {
+		listener.Close()
+		udp.Close()
 	}
-	b.listeners = nil
-	for _, c := range b.udp {
-		_ = c.Close()
-	}
-	b.udp = nil
 }

@@ -11,17 +11,17 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/tun/packetqueue"
-	"golang.org/x/net/ipv4"
 )
 
 func TestUDPBatchPreservesRelayAndDatagramBoundaries(t *testing.T) {
-	receiver, err := net.ListenUDP("udp4", nil)
+	listener, receiver, err := listenSockets("", "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer listener.Close()
 	defer receiver.Close()
-	if err := ipv4.NewPacketConn(receiver).SetControlMessage(ipv4.FlagDst, true); err != nil {
-		t.Fatal(err)
+	if listener.Addr().(*net.TCPAddr).Port != receiver.LocalAddr().(*net.UDPAddr).Port {
+		t.Fatal("TCP and UDP ports differ")
 	}
 	sender, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -46,10 +46,10 @@ func TestUDPBatchPreservesRelayAndDatagramBoundaries(t *testing.T) {
 	receiver.SetReadDeadline(time.Now().Add(3 * time.Second))
 	portQueue := packetPort{in: packetqueue.New[*packetqueue.Frame](64, false)}
 	received := 0
-	err = receiveUDP4(receiver, func(batch []receivedUDP) {
+	err = new(udpSocket).receive(receiver, func(batch []receivedUDP) {
 		portQueue.enqueue(batch)
 		for _, m := range batch {
-			from, dst := m.source(), netip.AddrFrom4(m.relay)
+			from, dst := netip.AddrPortFrom(netip.AddrFrom4(m.peer), m.sport), netip.AddrFrom4(m.relay)
 			if from != peer || dst != relay(received) {
 				t.Fatalf("packet %d from %s to %s, length %d", received, from, dst, m.size)
 			}
@@ -77,8 +77,8 @@ func TestUDPBatchPreservesRelayAndDatagramBoundaries(t *testing.T) {
 
 func TestFullUDPAssociationDoesNotBlockAnotherSocket(t *testing.T) {
 	peer := netip.MustParseAddrPort("127.0.0.1:1234")
-	first := udpSessionKey{peer, udpBinding{cookie: 1, port: 53}}
-	second := udpSessionKey{peer, udpBinding{cookie: 2, port: 53}}
+	first := udpSessionKey{udpBinding{cookie: 1, port: 53}, peer.Addr().As4(), peer.Port()}
+	second := udpSessionKey{udpBinding{cookie: 2, port: 53}, peer.Addr().As4(), peer.Port()}
 	// Reconnecting the same socket changes its target while the old stream drains.
 	reconnected := first
 	reconnected.port = 5353
@@ -115,12 +115,13 @@ func TestFullUDPAssociationDoesNotBlockAnotherSocket(t *testing.T) {
 }
 
 func TestIdleUDPBatchReaderStopsOnClose(t *testing.T) {
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	listener, conn, err := listenSockets("", "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer listener.Close()
 	defer conn.Close()
-	sender, err := net.DialUDP("udp4", nil, conn.LocalAddr().(*net.UDPAddr))
+	sender, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: conn.LocalAddr().(*net.UDPAddr).Port})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +132,7 @@ func TestIdleUDPBatchReaderStopsOnClose(t *testing.T) {
 	got := make(chan struct{}, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- receiveUDP4(conn, func([]receivedUDP) { got <- struct{}{} })
+		done <- new(udpSocket).receive(conn, func([]receivedUDP) { got <- struct{}{} })
 	}()
 	select {
 	case <-got:

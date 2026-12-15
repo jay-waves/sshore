@@ -31,16 +31,12 @@ Use Go and Git from the shared PATH and check the Go version against
 `dist/ssho.exe` on Windows. The script applies the [SSH patch](../scripts/patches/x-crypto-ssh.patch)
 to a temporary copy of the pinned module and builds in a temporary Go workspace.
 Use the same entry point for tests and vet.
-On Linux amd64, run `go run ./scripts linux-native` with cc and libbpf.so.1 installed.
+On Linux amd64, run `go run ./scripts linux-native` with a C++20 compiler (`c++`) and
+`libbpf.so.1`. The runtime requires libstdc++ and libbpf.
 Keep `dist/ssho-native.so` beside the development binary. The dev and test-build commands
 build it automatically. Packages install it in `/usr/lib/ssho`.
-Go uses purego with CGO disabled. Build the Linux receive tests beside the matching library.
-
-```sh
-go run ./scripts go test -tags integration -c -o dist/udp.test ./internal/tun/ebpf_linux
-dist/udp.test
-```
-The [native adapter](../native/ebpf.c) embeds `native/bpf/tunless_bpf.o`; no compiler is
+Go uses purego with CGO disabled. The tunnel suite stages its matching Linux library.
+The [native adapter](../native/ebpf.cpp) embeds `native/bpf/tunless_bpf.o`; no compiler is
 needed at runtime. Regenerate it after editing the C source with Clang and
 Linux UAPI headers:
 

@@ -8,99 +8,39 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"runtime"
 	"sync"
 	"syscall"
 
 	"github.com/jay-waves/sshore/internal/tun/packetqueue"
-	"golang.org/x/net/ipv4"
-	"golang.org/x/sys/unix"
 )
 
-func listenSockets(address, networkNamespace string) (uint16, []net.Listener, []*net.UDPConn, error) {
-	if networkNamespace == "" {
-		return listenSocketsCurrentNamespace(address)
-	}
-	type result struct {
-		port      uint16
-		listeners []net.Listener
-		udp       []*net.UDPConn
-		err       error
-	}
-	completed := make(chan result, 1)
-	go func() {
-		runtime.LockOSThread()
-		unlock := true
-		defer func() {
-			if unlock {
-				runtime.UnlockOSThread()
-			}
-		}()
-		current, err := os.Open("/proc/self/ns/net")
-		if err != nil {
-			completed <- result{err: fmt.Errorf("open current network namespace: %w", err)}
-			return
-		}
-		defer current.Close()
-		target, err := os.Open(networkNamespace)
-		if err != nil {
-			completed <- result{err: fmt.Errorf("open target network namespace: %w", err)}
-			return
-		}
-		defer target.Close()
-		if err = unix.Setns(int(target.Fd()), unix.CLONE_NEWNET); err != nil {
-			completed <- result{err: fmt.Errorf("enter target network namespace: %w", err)}
-			return
-		}
-		port, listeners, udp, listenErr := listenSocketsCurrentNamespace(address)
-		if restoreErr := unix.Setns(int(current.Fd()), unix.CLONE_NEWNET); restoreErr != nil {
-			for _, listener := range listeners {
-				_ = listener.Close()
-			}
-			for _, socket := range udp {
-				_ = socket.Close()
-			}
-			// Returning from a goroutine that remains locked terminates this OS
-			// thread. Never release a thread whose network namespace could not be
-			// restored back into the Go scheduler's shared pool.
-			unlock = false
-			completed <- result{err: fmt.Errorf("restore host network namespace: %w", restoreErr)}
-			return
-		}
-		completed <- result{port: port, listeners: listeners, udp: udp, err: listenErr}
-	}()
-	created := <-completed
-	return created.port, created.listeners, created.udp, created.err
-}
-
-func listenSocketsCurrentNamespace(address string) (uint16, []net.Listener, []*net.UDPConn, error) {
+func listenSockets(address, namespace string) (net.Listener, *net.UDPConn, error) {
 	port, err := parseRedirectListenPort(address)
 	if err != nil {
-		return 0, nil, nil, err
+		return nil, nil, err
 	}
-	v4, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", fmt.Sprint(port)))
+	if err := loadNative(); err != nil {
+		return nil, nil, err
+	}
+	var fds [2]int32
+	if code := native.listenPair(namespace, port, &fds); code != 0 {
+		return nil, nil, fmt.Errorf("open Linux tunnel listeners: %w", syscall.Errno(code))
+	}
+	// net.FileListener and net.FilePacketConn duplicate the descriptors.
+	tcp := os.NewFile(uintptr(fds[0]), "tunnel-tcp")
+	udp := os.NewFile(uintptr(fds[1]), "tunnel-udp")
+	defer tcp.Close()
+	defer udp.Close()
+	ln, err := net.FileListener(tcp)
 	if err != nil {
-		return 0, nil, nil, err
+		return nil, nil, err
 	}
-	actual := v4.Addr().(*net.TCPAddr).AddrPort().Port()
-	// The IPv4 redirect socket is the one thing here that cannot be pinned to a
-	// single address. Each captured UDP association is redirected to its own
-	// 127.x.y.z relay address, derived from the socket cookie, and that address
-	// is how a datagram is correlated back to the flow that sent it. Receiving
-	// across all of 127.0.0.0/8 means binding the wildcard; a socket bound to
-	// one address only ever sees datagrams addressed to that one.
-	//
-	// What that opens is a port reachable from the network, so the receive path
-	// checks that a datagram was delivered to a loopback address before doing
-	// anything with it. Correlation would refuse a foreign one anyway — every
-	// key in the relay map is a 127.x address — but an invariant this load
-	// bearing is worth stating where it is relied on.
-	u4, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: int(actual)})
+	socket, err := net.FilePacketConn(udp)
 	if err != nil {
-		_ = v4.Close()
-		return 0, nil, nil, err
+		ln.Close()
+		return nil, nil, err
 	}
-	return actual, []net.Listener{v4}, []*net.UDPConn{u4}, nil
+	return ln, socket.(*net.UDPConn), nil
 }
 
 func (b *Backend) accept(ctx context.Context, ln net.Listener) {
@@ -127,45 +67,29 @@ func (b *Backend) accept(ctx context.Context, ln net.Listener) {
 	}
 }
 
-// SO_REUSEPORT permits several sockets to share the same peer address.
-type udpSessionKey struct {
-	peer netip.AddrPort
-	udpBinding
-}
-
 func (b *Backend) readPackets4(ctx context.Context, conn *net.UDPConn) {
 	defer b.wg.Done()
-	sender := &udpSender{backend: b, socket: ipv4.NewPacketConn(conn)}
-	var routes [64]udpBinding
-	_ = receiveUDP4(conn, func(batch []receivedUDP) {
-		for i, m := range batch {
-			routes[i].relay = m.relay
-		}
+	socket := &udpSocket{backend: b}
+	_ = socket.receive(conn, func(batch []receivedUDP) {
 		b.mu.Lock()
 		if b.handle == 0 {
 			b.mu.Unlock()
 			return
 		}
-		native.bindUDP(b.handle, &routes[0], uintptr(len(batch)))
+		native.routeUDP(b.handle, batch[0].udpInput, uintptr(len(batch)))
 		b.mu.Unlock()
-		// Group only after native validation. A reconnect can change the
-		// socket cookie or destination even when the peer is unchanged.
-		for i := 0; i < len(batch); {
-			key := udpSessionKey{batch[i].source(), routes[i]}
-			end := i + 1
-			for end < len(batch) && batch[end].source() == key.peer && routes[end] == routes[i] {
-				end++
+		for len(batch) > 0 {
+			first := batch[0]
+			if first.cookie != 0 {
+				b.deliverUDP(ctx, socket, first.udpSessionKey, batch[:first.run])
 			}
-			if key.cookie != 0 {
-				b.deliverUDP(ctx, sender, key, batch[i:end])
-			}
-			i = end
+			batch = batch[first.run:]
 		}
 	})
 	b.closeResources()
 }
 
-func (b *Backend) deliverUDP(ctx context.Context, sender *udpSender, key udpSessionKey, run []receivedUDP) {
+func (b *Backend) deliverUDP(ctx context.Context, sender *udpSocket, key udpSessionKey, run []receivedUDP) {
 	b.mu.Lock()
 	if port := b.sessions[key]; port != nil {
 		b.mu.Unlock()
@@ -174,10 +98,7 @@ func (b *Backend) deliverUDP(ctx context.Context, sender *udpSender, key udpSess
 	}
 	dst := netip.AddrPortFrom(netip.AddrFrom4(key.ip), key.port)
 	lowLatency := b.LowLatency != nil && b.LowLatency(dst.Addr())
-	port := &packetPort{sender: sender, key: key, in: packetqueue.New[*packetqueue.Frame](128, lowLatency)}
-	port.req.Value = port
-	port.msg = ipv4.Message{Addr: net.UDPAddrFromAddrPort(key.peer),
-		OOB: (&ipv4.ControlMessage{Src: net.IP(key.relay[:])}).Marshal(), Buffers: make([][]byte, 1)}
+	port := &packetPort{sender: sender, req: udpReply{Route: key}, in: packetqueue.New[*packetqueue.Frame](128, lowLatency)}
 	b.sessions[key] = port
 	b.mu.Unlock()
 	port.enqueue(run)
@@ -188,84 +109,46 @@ func (b *Backend) deliverUDP(ctx context.Context, sender *udpSender, key udpSess
 	}
 }
 
-type udpSender struct {
-	backend  *Backend
-	socket   *ipv4.PacketConn
-	batch    packetqueue.Batch[*packetPort]
-	messages [64]ipv4.Message
-	checks   [64]udpBinding
-	codes    [64]int32
+type udpSocket struct {
+	backend *Backend
+	raw     syscall.RawConn
+	batch   packetqueue.Batch[udpSessionKey]
 }
 
-// Validate at the point of sending. A queued reply from an evicted socket
-// must never be injected for a new occupant of the same relay address.
-func (s *udpSender) send(reqs []*packetqueue.Request[*packetPort]) {
-	for i, r := range reqs {
-		s.checks[i] = r.Value.key.udpBinding
-	}
+func (s *udpSocket) send(batch []*udpReply) error {
 	b := s.backend
-	b.mu.Lock()
-	if b.handle == 0 {
-		b.mu.Unlock()
-		for _, r := range reqs {
-			r.Err = net.ErrClosed
+	return s.raw.Write(func(fd uintptr) bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.handle == 0 {
+			// The fd is closing. Let the poller report the close.
+			return false
 		}
-		return
-	}
-	native.checkUDP(b.handle, &s.checks[0], uintptr(len(reqs)), &s.codes[0])
-	b.mu.Unlock()
-	var accepted [64]*packetqueue.Request[*packetPort]
-	msgs := s.messages[:0]
-	for i, r := range reqs {
-		if code := s.codes[i]; code != 0 {
-			r.Err = syscall.Errno(code)
-			continue
-		}
-		accepted[len(msgs)] = r
-		msgs = append(msgs, r.Value.msg)
-	}
-	defer clear(msgs)
-	reqs = accepted[:len(msgs)]
-	for len(msgs) > 0 {
-		n, err := s.socket.WriteBatch(msgs, 0)
-		if n > 0 {
-			msgs = msgs[n:]
-			reqs = reqs[n:]
-			continue
-		}
-		if err == nil {
-			err = syscall.EIO
-		}
-		reqs[0].Err = err
-		msgs = msgs[1:]
-		reqs = reqs[1:]
-	}
+		n := native.sendUDP(b.handle, fd, &batch[0], uintptr(len(batch)))
+		batch = batch[n:]
+		return len(batch) == 0
+	})
 }
 
 type packetPort struct {
-	sender *udpSender
-	key    udpSessionKey
-	req    packetqueue.Request[*packetPort]
-	msg    ipv4.Message
+	sender *udpSocket
+	req    udpReply
 	in     packetqueue.Queue[*packetqueue.Frame]
 	once   sync.Once
 }
 
 func (p *packetPort) Input() <-chan packetqueue.Entry[*packetqueue.Frame] { return p.in.C }
 func (p *packetPort) Reply(payload []byte) error {
-	p.msg.Buffers[0] = payload
-	err := p.sender.batch.Write(&p.req, p.sender.send)
-	p.msg.Buffers[0] = nil
-	return err
+	return p.sender.batch.Write(&p.req, payload, p.sender.send)
 }
 func (p *packetPort) Close() error {
 	p.once.Do(func() {
 		b := p.sender.backend
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		delete(b.sessions, p.key)
+		delete(b.sessions, p.req.Route)
 		if b.handle != 0 {
-			native.releaseUDP(b.handle, &p.key.udpBinding)
+			native.releaseUDP(b.handle, &p.req.Route.udpBinding)
 		}
 	})
 	return nil

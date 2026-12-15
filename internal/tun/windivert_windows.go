@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/jay-waves/sshore/internal/tun/packetqueue"
 	"golang.org/x/sys/windows"
 )
 
@@ -50,7 +51,7 @@ var loadDivert = sync.OnceValues(func() (*divertAPI, error) {
 		"SshoRoutesHost":         &api.host,
 		"SshoRoutesClaim":        &api.claim,
 		"SshoDivertPumpFlows":    &api.pump,
-		"SshoDivertReplies":      &api.replies,
+		"SshoDivertSendUDP":      &api.replies,
 		"SshoDivertOpen":         &api.open,
 		"SshoDivertReceiveBatch": &api.receive,
 		"SshoDivertSend":         &api.send,
@@ -155,8 +156,8 @@ func (d *divertDriver) pump(routes uintptr, data []byte, udp *[divertBatchSize]d
 	return n, nil
 }
 
-func (d *divertDriver) replies(data []byte, udp []divertDatagram) error {
-	code, _, _ := syscall.SyscallN(d.api.replies, d.handle, uintptr(unsafe.Pointer(unsafe.SliceData(data))), uintptr(len(data)), uintptr(unsafe.Pointer(unsafe.SliceData(udp))), uintptr(len(udp)))
+func (d *divertDriver) replies(routes uintptr, lane uint32, batch []*packetqueue.Request[divertDatagram]) error {
+	code, _, _ := syscall.SyscallN(d.api.replies, d.handle, routes, uintptr(lane), uintptr(unsafe.Pointer(&batch[0])), uintptr(len(batch)))
 	if code != 0 {
 		return fmt.Errorf("send WinDivert replies: %w", syscall.Errno(code))
 	}

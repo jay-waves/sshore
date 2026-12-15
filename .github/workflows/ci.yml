@@ -37,7 +37,8 @@ jobs:
             go.sum
             sftp/go.mod
             sftp/go.sum
-      - run: sudo apt-get install -y libbpf1
+      - run: sudo apt-get install -y g++ libbpf1
+      - run: go run ./scripts test tunnel
       - name: Build and test Linux
         run: tests/integration/ssh_docker.sh --ci
       - run: go run ./scripts "$PACKAGE_VERSION"

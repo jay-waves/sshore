@@ -3,6 +3,7 @@
 #include <bitset>
 #include <chrono>
 #include <unordered_map>
+#include <vector>
 #include <mutex>
 #include <span>
 #define WINDIVERTEXPORT extern
@@ -12,7 +13,7 @@
 
 #include "divert_batch.h"
 static_assert(sizeof(Packet) == 88 && sizeof(WINDIVERT_ADDRESS) == sizeof(Packet::address));
-constexpr UINT batchLimit = 64;
+constexpr UINT batchLimit = udpBatchLimit;
 static_assert(batchLimit <= WINDIVERT_BATCH_MAX);
 
 #define API extern "C" __declspec(dllexport)
@@ -128,8 +129,6 @@ constexpr unsigned flowLimit = 4096;
 constexpr uint32_t loopback = 0x0100007f; // IPv4 bytes in memory on amd64
 
 uint16_t port(const uint8_t *p) { return uint16_t(p[0] << 8 | p[1]); }
-void put(uint8_t *p, uint16_t value) { p[0] = uint8_t(value >> 8); p[1] = uint8_t(value); }
-
 Tuple endpoints(const uint8_t *ip, unsigned off)
 {
     Tuple t{};
@@ -138,14 +137,6 @@ Tuple endpoints(const uint8_t *ip, unsigned off)
     t.sport = port(ip + off);
     t.dport = port(ip + off + 2);
     return t;
-}
-
-void rewrite(uint8_t *ip, unsigned off, const Tuple &t)
-{
-    std::memcpy(ip + 12, &t.src, 4);
-    std::memcpy(ip + 16, &t.dst, 4);
-    put(ip + off, t.sport);
-    put(ip + off + 2, t.dport);
 }
 
 struct Flow {
@@ -172,6 +163,8 @@ struct Routes {
     Routes() { forward.reserve(flowLimit); }
 
     std::mutex mu;
+    // One serialized writer per lane. The TCP lock is independent.
+    std::array<std::vector<uint8_t>, 4> replies;
     std::bitset<65536> active;
     std::unordered_map<Tuple, uint16_t, TupleHash> forward;
     // A reflected port is unique across the tunnel. Direct lookup avoids a
@@ -349,30 +342,16 @@ API DWORD SshoDivertPumpFlows(HANDLE handle, Routes *r, uint8_t *data, size_t ca
     return ERROR_NOT_ENOUGH_MEMORY;
 }
 
-API DWORD SshoDivertReplies(HANDLE handle, uint8_t *data, size_t bytes,
-                            const Datagram *udp, size_t count)
+API DWORD SshoDivertSendUDP(HANDLE handle, Routes *routes, size_t lane,
+                            DivertReply *const *items, size_t count) try
 {
-    if (!count || count > batchLimit)
+    if (!count || count > batchLimit || lane >= routes->replies.size())
         return ERROR_INVALID_PARAMETER;
     Packet packets[batchLimit];
-    size_t offset = 0;
-    for (size_t i = 0; i < count; ++i) {
-        const auto &d = udp[i];
-        if (d.size > 65507 || d.size + 28 > bytes - offset)
-            return ERROR_INVALID_DATA;
-        auto p = data + offset;
-        std::memset(p, 0, 28);
-        p[0] = 0x45;
-        p[8] = 64;
-        p[9] = 17;
-        put(p + 2, uint16_t(d.size + 28));
-        put(p + 24, uint16_t(d.size + 8));
-        const auto &t = d.tuple;
-        rewrite(p, 20, {t.dst, t.src, t.dport, t.sport});
-        packets[i] = d.context;
-        packets[i].length = d.size + 28;
-        packets[i].rewrite = 1;
-        offset += d.size + 28;
-    }
-    return SshoDivertSend(handle, data, bytes, packets, count);
+    auto data = packDivertReplies(std::span(items, count), routes->replies[lane], packets);
+    if (data.empty())
+        return ERROR_INVALID_DATA;
+    return SshoDivertSend(handle, data.data(), data.size(), packets, count);
+} catch (const std::bad_alloc &) {
+    return ERROR_NOT_ENOUGH_MEMORY;
 }

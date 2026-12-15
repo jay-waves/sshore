@@ -6,6 +6,8 @@
 #include <memory>
 #include <ranges>
 #include <span>
+#include <vector>
+#include "datagram.h"
 
 // Matches tun.divertPacket. Go copies the routing context for delayed UDP
 // replies but never interprets the driver's bitfields or stores native pointers.
@@ -63,4 +65,56 @@ inline void groupDatagrams(std::span<Datagram> packets)
     };
     for (auto run : packets | std::views::chunk_by(sameFlow))
         run.front().run = static_cast<uint32_t>(run.size());
+}
+
+using DivertReply = Reply<Datagram>;
+static_assert(sizeof(DivertReply) == 128);
+
+inline void put(uint8_t *p, uint16_t value) { p[0] = uint8_t(value >> 8); p[1] = uint8_t(value); }
+
+inline void rewrite(uint8_t *ip, unsigned off, const Tuple &t)
+{
+    std::memcpy(ip + 12, &t.src, 4);
+    std::memcpy(ip + 16, &t.dst, 4);
+    put(ip + off, t.sport);
+    put(ip + off + 2, t.dport);
+}
+
+inline std::span<uint8_t> packDivertReplies(std::span<DivertReply *const> requests,
+                                            std::vector<uint8_t> &scratch, Packet *packets)
+{
+    constexpr unsigned header = 28;
+    size_t bytes = 0;
+    for (auto r : requests) {
+        if (r->size < header || r->size > udpPayloadLimit + header)
+            return {};
+        bytes += r->size;
+    }
+    // WinDivert requires contiguous packets. A single reply already has
+    // room for its headers in the caller's buffer.
+    auto data = requests.front()->data;
+    if (requests.size() > 1) {
+        if (scratch.size() < bytes)
+            scratch.resize(bytes);
+        data = scratch.data();
+    }
+    auto p = data;
+    size_t i = 0;
+    for (auto r : requests) {
+        if (requests.size() > 1)
+            std::memcpy(p + header, r->data + header, r->size - header);
+        std::memset(p, 0, header);
+        p[0] = 0x45;
+        p[8] = 64;
+        p[9] = 17;
+        put(p + 2, uint16_t(r->size));
+        put(p + 24, uint16_t(r->size - 20));
+        const auto &t = r->route.tuple;
+        rewrite(p, 20, {t.dst, t.src, t.dport, t.sport});
+        packets[i] = r->route.context;
+        packets[i].length = r->size;
+        packets[i++].rewrite = 1;
+        p += r->size;
+    }
+    return {data, bytes};
 }

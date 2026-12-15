@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/ebitengine/purego"
+	"github.com/jay-waves/sshore/internal/tun/packetqueue"
 )
 
 type route struct {
@@ -17,7 +18,7 @@ type route struct {
 	port   uint16
 }
 
-// Matches udp_binding in native/ebpf.c. Keep the complete native identity
+// Matches Binding in native/ebpf.cpp. Keep the complete native identity
 // through enqueue, reply validation and teardown.
 type udpBinding struct {
 	cookie    uint64
@@ -25,14 +26,23 @@ type udpBinding struct {
 	port      uint16
 }
 
+type udpSessionKey struct {
+	udpBinding
+	peer  [4]byte
+	sport uint16
+}
+
+type udpReply = packetqueue.Request[udpSessionKey]
+
 var native struct {
+	listenPair func(string, uint16, *[2]int32) int32
 	open       func(string, uint16, *uintptr) int32
 	close      func(uintptr)
 	update     func(uintptr, *[4]byte, uint8, bool) int32
 	resolve    func(uintptr, *[4]byte, uint16, *route) int32
 	receiveUDP func(uintptr, *udpInput, uintptr, uintptr) int32
-	bindUDP    func(uintptr, *udpBinding, uintptr)
-	checkUDP   func(uintptr, *udpBinding, uintptr, *int32)
+	routeUDP   func(uintptr, *udpInput, uintptr)
+	sendUDP    func(uintptr, uintptr, **udpReply, uintptr) uintptr
 	releaseUDP func(uintptr, *udpBinding)
 }
 
@@ -49,18 +59,19 @@ var loadNative = sync.OnceValue(func() error {
 	if err != nil {
 		return err
 	}
-	receive, err := purego.Dlsym(lib, "SshoReceiveUDP")
+	receive, err := purego.Dlsym(lib, "SshoReceiveBatch")
 	if err != nil {
 		purego.Dlclose(lib)
 		return err
 	}
 	purego.RegisterFunc(&native.receiveUDP, receive)
+	purego.RegisterLibFunc(&native.listenPair, lib, "SshoListenPair")
 	purego.RegisterLibFunc(&native.open, lib, "SshoBpfOpen")
 	purego.RegisterLibFunc(&native.close, lib, "SshoBpfClose")
 	purego.RegisterLibFunc(&native.update, lib, "SshoBpfUpdate")
 	purego.RegisterLibFunc(&native.resolve, lib, "SshoBpfResolve")
-	purego.RegisterLibFunc(&native.bindUDP, lib, "SshoBpfBindUDP")
-	purego.RegisterLibFunc(&native.checkUDP, lib, "SshoBpfCheckUDP")
+	purego.RegisterLibFunc(&native.routeUDP, lib, "SshoBpfRouteUDP")
+	purego.RegisterLibFunc(&native.sendUDP, lib, "SshoBpfSendUDP")
 	purego.RegisterLibFunc(&native.releaseUDP, lib, "SshoBpfReleaseUDP")
 	return nil
 })

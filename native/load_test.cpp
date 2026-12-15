@@ -20,7 +20,7 @@ int wmain(int argc, wchar_t **argv)
               GetProcAddress(dll, "SshoRoutesHost") &&
               GetProcAddress(dll, "SshoRoutesClaim") &&
               GetProcAddress(dll, "SshoDivertPumpFlows") &&
-              GetProcAddress(dll, "SshoDivertReplies") &&
+              GetProcAddress(dll, "SshoDivertSendUDP") &&
               GetProcAddress(dll, "SshoDivertOpen") &&
               GetProcAddress(dll, "SshoDivertReceiveBatch") &&
               GetProcAddress(dll, "SshoDivertSend") &&

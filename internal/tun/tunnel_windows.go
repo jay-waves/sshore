@@ -13,6 +13,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/jay-waves/sshore/internal/tun/packetqueue"
 	"golang.org/x/sys/windows"
 )
 
@@ -29,7 +30,7 @@ type windowsTunnel struct {
 	udpMu      sync.Mutex
 	udp        map[divertTuple]udpQueue
 	nextSender uint32
-	senders    [4]udpReplySender
+	senders    [4]packetqueue.Batch[divertDatagram]
 }
 
 // WinDivert has no account scope. Hold a named object until the last

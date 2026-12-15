@@ -2,29 +2,23 @@ package linux
 
 import (
 	"net"
-	"net/netip"
 	"syscall"
 
 	"github.com/jay-waves/sshore/internal/tun/packetqueue"
-	"golang.org/x/net/ipv4"
 )
 
-// Mirrors udp_input in native/ebpf.c. The native call borrows the buffers
+// Mirrors Input in native/ebpf.cpp. The native call borrows the buffers
 // only until recvmmsg returns. A zero relay marks a rejected message.
 type udpInput struct {
-	head        *byte
-	tail        *[65507 - packetqueue.SmallSize]byte
-	peer, relay [4]byte
-	port, size  uint16
+	head *byte
+	tail *[65507 - packetqueue.SmallSize]byte
+	udpSessionKey
+	size, run uint32
 }
 
 type receivedUDP struct {
 	*udpInput
 	frame *packetqueue.Frame
-}
-
-func (m receivedUDP) source() netip.AddrPort {
-	return netip.AddrPortFrom(netip.AddrFrom4(m.peer), m.port)
 }
 
 func (p *packetPort) enqueue(run []receivedUDP) {
@@ -50,18 +44,13 @@ func (p *packetPort) enqueue(run []receivedUDP) {
 	}
 }
 
-func receiveUDP4(conn *net.UDPConn, deliver func([]receivedUDP)) error {
+func (s *udpSocket) receive(conn *net.UDPConn, deliver func([]receivedUDP)) error {
 	_ = conn.SetReadBuffer(4 << 20)
-	if err := ipv4.NewPacketConn(conn).SetControlMessage(ipv4.FlagDst, true); err != nil {
-		return err
-	}
 	raw, err := conn.SyscallConn()
 	if err != nil {
 		return err
 	}
-	if err := loadNative(); err != nil {
-		return err
-	}
+	s.raw = raw
 	var inputs [64]udpInput
 	var packets [64]receivedUDP
 	for i := range packets {

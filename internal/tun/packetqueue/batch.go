@@ -1,6 +1,10 @@
 package packetqueue
 
-import "sync"
+import (
+	"sync"
+	"syscall"
+	"unsafe"
+)
 
 // Batch combines concurrent synchronous writes without a timer or a worker.
 // Each flow submits one borrowed buffer and waits until its write completes.
@@ -13,14 +17,17 @@ type Batch[T any] struct {
 }
 
 type Request[T any] struct {
-	Value T
-	Err   error
-	done  bool
+	// The leading fields match Reply<T> in native/datagram.h.
+	Route      T
+	data       *byte
+	size, code uint32
+	err        error
+	done       bool
 }
 
-func (b *Batch[T]) Write(r *Request[T], send func([]*Request[T])) error {
+func (b *Batch[T]) Write(r *Request[T], data []byte, send func([]*Request[T]) error) error {
+	r.data, r.size, r.code = unsafe.SliceData(data), uint32(len(data)), 0
 	r.done = false
-	r.Err = nil
 	b.mu.Lock()
 	b.pending = append(b.pending, r)
 	b.mu.Unlock()
@@ -33,13 +40,18 @@ func (b *Batch[T]) Write(r *Request[T], send func([]*Request[T])) error {
 		b.mu.Unlock()
 		for i := 0; i < len(list); i += 64 {
 			group := list[i:min(i+64, len(list))]
-			send(group)
+			err := send(group)
 			for _, req := range group {
+				req.err = err
+				if req.code != 0 {
+					req.err = syscall.Errno(req.code)
+				}
+				req.data = nil
 				req.done = true
 			}
 		}
 		clear(list)
 		b.spare = list[:0]
 	}
-	return r.Err
+	return r.err
 }
