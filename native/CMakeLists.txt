@@ -76,6 +76,9 @@ add_custom_command(TARGET ssho-native POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/ssho.sxs" "$<TARGET_FILE_DIR:ssho-native>")
 install(TARGETS ssho-native RUNTIME DESTINATION .)
+add_executable(ssho-setup setup.cpp)
+target_link_libraries(ssho-setup PRIVATE advapi32)
+install(TARGETS ssho-setup RUNTIME DESTINATION .)
 install(FILES ssho.sxs DESTINATION .)
 install(FILES "${winfsp_SOURCE_DIR}/License.txt" DESTINATION . RENAME WinFsp-LICENSE.txt)
 install(SCRIPT drivers.cmake)

@@ -23,6 +23,16 @@ function Invoke-SshoMsi([string]$operation) {
 Invoke-SshoMsi i
 $driverKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\WinFsp+ssho'
 if (-not (Test-Path -LiteralPath $driverKey)) { throw 'Missing ssho WinFsp service' }
+$driver = Get-ItemProperty -LiteralPath $driverKey
+$expectedImage = '\??\' + (Join-Path $env:ProgramFiles 'ssho\winfsp_x64.sys')
+if ($driver.Type -ne 2 -or $driver.ImagePath -ine $expectedImage) {
+    throw "Unexpected ssho WinFsp service configuration: type=$($driver.Type), image=$($driver.ImagePath)"
+}
+$installDir = Join-Path $env:ProgramFiles 'ssho'
+$machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+if (@($machinePath -split ';' | Where-Object { $_.TrimEnd('\') -ieq $installDir.TrimEnd('\') }).Count -ne 1) {
+    throw 'MSI did not add the ssho directory exactly once to the machine PATH'
+}
 # Exercise the installed runtime with the test executable as well as the client.
 foreach ($name in 'ssho-native.dll', 'ssho.sxs', 'WinDivert64.sys') {
     Copy-Item -LiteralPath (Join-Path $env:ProgramFiles "ssho\$name") -Destination $testRoot -Force
@@ -53,4 +63,8 @@ do {
 if ($queryExitCode -notin 1060, 1072) {
     $driver = Get-ItemProperty -LiteralPath $driverKey
     throw "Uninstall left the ssho WinFsp service active at $($driver.ImagePath)"
+}
+$machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+if (@($machinePath -split ';' | Where-Object { $_.TrimEnd('\') -ieq $installDir.TrimEnd('\') }).Count) {
+    throw 'Uninstall left the ssho directory in the machine PATH'
 }

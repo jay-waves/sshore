@@ -46,6 +46,9 @@ contents:
   - src: dist/ssho-native.dll
     dst: /Program Files/ssho/ssho-native.dll
     packager: msi
+  - src: dist/ssho-setup.exe
+    dst: /Program Files/ssho/ssho-setup.exe
+    packager: msi
   - src: dist/ssho.sxs
     dst: /Program Files/ssho/ssho.sxs
     packager: msi
@@ -76,7 +79,7 @@ overrides:
   msi:
     scripts:
       postinstall: packaging/windows/postinstall.ps1
-      postremove: packaging/windows/postremove.ps1
+      preremove: packaging/windows/preremove.ps1
 msi:
   arch: x64
   per_user: false
