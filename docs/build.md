@@ -1,5 +1,22 @@
 # Build and validate
 
+## Experimental Windows DLL
+
+The [native project](../native/CMakeLists.txt) builds the user-mode parts of WinFsp and
+WinDivert together. Use MSVC x64, the Windows 11 SDK and CMake 3.24 or newer.
+The first configure downloads hash-pinned source archives. No vcpkg packages are needed.
+
+```sh
+cmake -S native -B dist/native -A x64
+cmake --build dist/native --config Release
+ctest --test-dir dist/native -C Release --output-on-failure
+```
+
+The load test checks DLL exports and the WinFsp version without opening either driver.
+This target is separate from the Go build and installer. It does not install drivers.
+
+## Go binaries
+
 Use Go and Git from the shared PATH and check the Go version against
 [go.mod](../go.mod). From the repository root, run
 `go run ./scripts go build -o dist/ssho ./cmd/sshore` on Linux or target
