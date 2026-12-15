@@ -39,8 +39,10 @@ jobs:
             sftp/go.sum
       - run: sudo apt-get install -y g++ libbpf1
       - run: go run ./scripts test tunnel
-      - name: Build and test Linux
-        run: tests/integration/ssh_docker.sh --ci
+      - name: Build Linux integration fixture
+        run: tests/integration/ssh_docker.sh build --ci
+      - name: Run Linux integration tests
+        run: tests/integration/ssh_docker.sh test
       - run: go run ./scripts "$PACKAGE_VERSION"
       - uses: actions/upload-artifact@v6
         if: github.event_name != 'pull_request'
