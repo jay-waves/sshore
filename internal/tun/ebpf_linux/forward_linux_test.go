@@ -66,15 +66,14 @@ func TestFullUDPAssociationDoesNotBlockAnotherSocket(t *testing.T) {
 	b := Backend{sessions: map[udpSessionKey]*packetPort{
 		first: {in: packetqueue.New[Packet](1, false)}, second: {in: packetqueue.New[Packet](1, false)},
 	}}
-	record := make([]byte, 32)
-	record[0], record[17], record[18], record[19], record[20] = 10, 53, 2, originalProtocolUDP, 1
+	dst := netip.MustParseAddrPort("10.0.0.0:53")
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		buf := []byte{0}
 		for i, key := range []udpSessionKey{first, first, second} {
 			buf[0] = byte(i)
-			b.deliverUDP(t.Context(), nil, key, netip.Addr{}, record, buf)
+			b.deliverUDP(t.Context(), nil, key, netip.Addr{}, dst, buf)
 		}
 	}()
 	select {

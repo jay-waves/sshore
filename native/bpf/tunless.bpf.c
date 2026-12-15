@@ -16,27 +16,7 @@ static __u64 (*bpf_get_socket_cookie)(void *ctx) = (void *)BPF_FUNC_get_socket_c
 static __u64 (*bpf_get_current_pid_tgid)(void) = (void *)BPF_FUNC_get_current_pid_tgid;
 static __u64 (*bpf_get_current_cgroup_id)(void) = (void *)BPF_FUNC_get_current_cgroup_id;
 
-struct config_value {
-    __u32 listen_ip4;
-    __u16 listen_port;
-};
-
-struct original_value {
-    __u8 addr[16];
-    __u16 port;
-    __u8 family;
-    __u8 protocol;
-    __u32 pid;
-    __u64 cgroup_id;
-};
-
-struct tuple_key {
-    __u8 addr[16];
-    __u16 port;
-    __u8 family;
-    __u8 protocol;
-    __u8 pad[4];
-};
+#include "../redirect.h"
 
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);

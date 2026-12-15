@@ -1,19 +1,11 @@
 package linux
 
 import (
-	"encoding/binary"
 	"errors"
-	"fmt"
+
 	"net"
 	"net/netip"
 	"strconv"
-)
-
-const (
-	originalProtocolConnected byte = 0x80
-	originalProtocolMask      byte = 0x7f
-	originalProtocolTCP       byte = 6
-	originalProtocolUDP       byte = 17
 )
 
 // udpSessionKey includes the kernel socket cookie, not just the source
@@ -51,79 +43,4 @@ func makeUDPSessionKey(network string, peer netip.AddrPort, cookie uint64) udpSe
 		peer:    netip.AddrPortFrom(peer.Addr().Unmap(), peer.Port()),
 		cookie:  cookie,
 	}
-}
-
-// decodeOriginalRecord parses the fixed userspace ABI shared with the eBPF
-// original_map. Keep the bounds and range checks outside the Linux-only file so
-// malformed-record regressions run on every development platform.
-func decodeOriginalRecord(value []byte) (netip.AddrPort, int32, uint64, error) {
-	if len(value) < 32 {
-		return netip.AddrPort{}, 0, 0, errors.New("original-destination record is truncated")
-	}
-	var addr netip.Addr
-	switch value[18] {
-	case 2:
-		var raw [4]byte
-		copy(raw[:], value[:4])
-		addr = netip.AddrFrom4(raw)
-	case 10:
-		var raw [16]byte
-		copy(raw[:], value[:16])
-		addr = netip.AddrFrom16(raw)
-	default:
-		return netip.AddrPort{}, 0, 0, fmt.Errorf("unknown address family %d", value[18])
-	}
-	protocol, connected, err := decodeOriginalProtocol(value)
-	if err != nil {
-		return netip.AddrPort{}, 0, 0, err
-	}
-	if connected && protocol != originalProtocolUDP {
-		return netip.AddrPort{}, 0, 0, errors.New("connected marker is valid only for UDP records")
-	}
-	port := binary.BigEndian.Uint16(value[16:18])
-	if port == 0 {
-		return netip.AddrPort{}, 0, 0, errors.New("original destination has port zero")
-	}
-	pid := binary.LittleEndian.Uint32(value[20:24])
-	if pid == 0 || pid > ^uint32(0)>>1 {
-		return netip.AddrPort{}, 0, 0, errors.New("original-destination record has an invalid PID")
-	}
-	// A record written by the IPv6 hooks says AF_INET6 because the socket was,
-	// not because the destination is. A program that opens one socket for both
-	// families reaches 10.0.0.1 as ::ffff:10.0.0.1, and everything downstream —
-	// the address a reply is checked against, the destination a filter matches,
-	// the line an operator reads in the log — means the IPv4 address it is.
-	return netip.AddrPortFrom(addr.Unmap(), port), int32(pid), binary.LittleEndian.Uint64(value[24:32]), nil // #nosec G115 -- PID range is checked above
-}
-
-func decodeOriginalProtocol(value []byte) (protocol byte, connected bool, err error) {
-	if len(value) < 20 {
-		return 0, false, errors.New("original-destination record is truncated")
-	}
-	raw := value[19]
-	protocol = raw & originalProtocolMask
-	if protocol != originalProtocolTCP && protocol != originalProtocolUDP {
-		return 0, false, fmt.Errorf("unknown transport protocol %d", raw)
-	}
-	return protocol, raw&originalProtocolConnected != 0, nil
-}
-
-func validateUDPResponseRecord(value []byte, destination netip.AddrPort) error {
-	original, _, _, err := decodeOriginalRecord(value)
-	if err != nil {
-		return err
-	}
-	protocol, _, err := decodeOriginalProtocol(value)
-	if err != nil {
-		return err
-	}
-	if protocol != originalProtocolUDP {
-		return errors.New("original-destination record is not UDP")
-	}
-	destination = netip.AddrPortFrom(destination.Addr().Unmap(), destination.Port())
-	if original != destination {
-		return fmt.Errorf("UDP response source %s does not match original destination %s",
-			destination, original)
-	}
-	return nil
 }

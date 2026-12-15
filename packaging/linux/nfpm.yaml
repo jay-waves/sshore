@@ -8,6 +8,12 @@ description: Managed SSH shells, remote mounts and tunnels
 homepage: https://github.com/jay-waves/sshore
 license: GPL-3.0-only
 contents:
+  - src: dist/ssho-native.so
+    dst: /usr/lib/ssho/ssho-native.so
+    packager: deb
+  - src: dist/ssho-native.so
+    dst: /usr/lib/ssho/ssho-native.so
+    packager: rpm
   - src: LICENSE.txt
     dst: /usr/share/doc/ssho/copyright
     packager: deb
@@ -73,9 +79,11 @@ overrides:
   deb:
     depends:
       - libcap2-bin
+      - libbpf1
   rpm:
     depends:
       - libcap
+      - libbpf
   msi:
     scripts:
       postinstall: packaging/windows/postinstall.ps1

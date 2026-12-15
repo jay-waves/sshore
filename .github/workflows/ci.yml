@@ -20,7 +20,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  linux-native:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: sudo apt-get install -y libbpf1
+      - run: go run ./scripts linux-native
+      - uses: actions/upload-artifact@v6
+        with:
+          name: linux-native
+          path: dist/ssho-native.so
   build:
+    needs: linux-native
     name: Build packages
     runs-on: windows-2025
     timeout-minutes: 50
@@ -54,6 +68,10 @@ jobs:
           cmake --build dist/native-ninja
           ctest --test-dir dist/native-ninja --output-on-failure
           cmake --install dist/native-ninja --prefix dist
+      - uses: actions/download-artifact@v7
+        with:
+          name: linux-native
+          path: dist
       - name: Build and package
         run: |
           version=0.0.1
@@ -96,6 +114,7 @@ jobs:
             go.sum
             sftp/go.mod
             sftp/go.sum
+      - run: sudo apt-get install -y libbpf1
       - name: Build and test Linux
         run: tests/integration/ssh_docker.sh --ci
   linux-packages:

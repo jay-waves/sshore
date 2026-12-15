@@ -31,13 +31,17 @@ Use Go and Git from the shared PATH and check the Go version against
 `dist/ssho.exe` on Windows. The script applies the [SSH patch](../scripts/patches/x-crypto-ssh.patch)
 to a temporary copy of the pinned module and builds in a temporary Go workspace.
 Use the same entry point for tests and vet.
-Linux embeds `internal/tun/ebpf_linux/bpf/tunless_bpf.o`; no compiler is
+On Linux amd64, run `go run ./scripts linux-native` with cc and libbpf.so.1 installed.
+Keep `dist/ssho-native.so` beside the development binary. The dev and test-build commands
+build it automatically. Packages install it in `/usr/lib/ssho`. Windows packaging takes
+the staged Linux library from dist. Go uses purego with CGO disabled.
+The [native adapter](../native/ebpf.c) embeds `native/bpf/tunless_bpf.o`; no compiler is
 needed at runtime. Regenerate it after editing the C source with Clang and
 Linux UAPI headers:
 
 ```sh
-clang -O2 -g -target bpf -fdebug-compilation-dir=. -c internal/tun/ebpf_linux/bpf/tunless.bpf.c \
-  -o internal/tun/ebpf_linux/bpf/tunless_bpf.o
+clang -O2 -g -target bpf -fdebug-compilation-dir=. -c native/bpf/tunless.bpf.c \
+  -o native/bpf/tunless_bpf.o
 ```
 
 After staging the Windows runtime, run `go run ./scripts` to build Debian, RPM and

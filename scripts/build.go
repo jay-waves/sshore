@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -44,9 +45,23 @@ func buildBinaryName(target string) string {
 	return "ssho"
 }
 
+func buildLinuxNative(dir string) error {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	cmd := exec.Command("cc", "-O2", "-shared", "-fPIC", "-Wl,-z,defs", "native/ebpf.c", "-l:libbpf.so.1", "-o", filepath.Join(dir, "ssho-native.so"))
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
+
 func run(args []string) error {
 	if len(args) > 0 {
 		switch args[0] {
+		case "linux-native":
+			return buildLinuxNative("dist")
 		case "dev":
 			return development(args[1:])
 		case "test-build":

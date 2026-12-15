@@ -3,24 +3,14 @@
 package linux
 
 import (
-	"bytes"
 	"context"
-	_ "embed"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
 	"net/netip"
-	"os"
 	"sync"
-
-	"github.com/cilium/ebpf"
-	"github.com/cilium/ebpf/link"
-	"github.com/cilium/ebpf/rlimit"
+	"syscall"
 )
-
-//go:embed bpf/tunless_bpf.o
-var program []byte
 
 type Packet struct {
 	Dst     netip.AddrPort
@@ -57,15 +47,14 @@ type Backend struct {
 	NetworkNamespace string
 	Address          string
 
-	mu         sync.Mutex
-	cancel     context.CancelFunc
-	listeners  []net.Listener
-	udp        []*net.UDPConn
-	links      []link.Link
-	collection *ebpf.Collection
-	flows      chan Flow
-	wg         sync.WaitGroup
-	sessions   map[udpSessionKey]*packetPort
+	mu        sync.Mutex
+	cancel    context.CancelFunc
+	listeners []net.Listener
+	udp       []*net.UDPConn
+	handle    uintptr
+	flows     chan Flow
+	wg        sync.WaitGroup
+	sessions  map[udpSessionKey]*packetPort
 }
 
 func (b *Backend) Start(ctx context.Context) (<-chan Flow, error) {
@@ -77,63 +66,25 @@ func (b *Backend) Start(ctx context.Context) (<-chan Flow, error) {
 	if b.CgroupPath == "" {
 		return nil, errors.New("linux backend requires a cgroup v2 path")
 	}
-	if err := rlimit.RemoveMemlock(); err != nil && !errors.Is(err, os.ErrPermission) {
-		return nil, fmt.Errorf("memlock: %w", err)
+	if err := loadNative(); err != nil {
+		return nil, err
 	}
 	port, listeners, udp, err := listenSockets(b.Address, b.NetworkNamespace)
 	if err != nil {
 		return nil, err
 	}
-	cleanup := func() {
+	if code := native.open(b.CgroupPath, port, &b.handle); code != 0 {
 		for _, ln := range listeners {
 			_ = ln.Close()
 		}
 		for _, c := range udp {
 			_ = c.Close()
 		}
-	}
-	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(program))
-	if err != nil {
-		cleanup()
-		return nil, fmt.Errorf("read eBPF object: %w", err)
-	}
-	collection, err := ebpf.NewCollection(spec)
-	if err != nil {
-		cleanup()
-		return nil, fmt.Errorf("load eBPF programs: %w", err)
-	}
-	config := [8]byte{127, 0, 0, 1}
-	binary.BigEndian.PutUint16(config[4:6], port)
-	if err = collection.Maps["config_map"].Put(uint32(0), config[:]); err != nil {
-		collection.Close()
-		cleanup()
-		return nil, fmt.Errorf("configure eBPF: %w", err)
-	}
-	attachments := []struct {
-		name   string
-		attach ebpf.AttachType
-	}{
-		{"connect4", ebpf.AttachCGroupInet4Connect}, {"established", ebpf.AttachCGroupSockOps},
-		{"udp_sendmsg4", ebpf.AttachCGroupUDP4Sendmsg}, {"udp_recvmsg4", ebpf.AttachCGroupUDP4Recvmsg},
-	}
-	var links []link.Link
-	for _, item := range attachments {
-		lnk, e := link.AttachCgroup(link.CgroupOptions{Path: b.CgroupPath, Attach: item.attach, Program: collection.Programs[item.name]})
-		if e != nil {
-			for _, old := range links {
-				_ = old.Close()
-			}
-			collection.Close()
-			cleanup()
-			return nil, fmt.Errorf("attach %s: %w", item.name, e)
-		}
-		links = append(links, lnk)
+		return nil, syscall.Errno(code)
 	}
 	ctx, b.cancel = context.WithCancel(ctx)
 	b.listeners = listeners
 	b.udp = udp
-	b.links = links
-	b.collection = collection
 	b.flows = make(chan Flow)
 	b.sessions = make(map[udpSessionKey]*packetPort)
 	for _, ln := range listeners {
@@ -165,28 +116,14 @@ func (b *Backend) UpdateDestination(addr netip.Addr, protocol uint8, enabled boo
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.collection == nil {
+	if b.handle == 0 {
 		return net.ErrClosed
 	}
-	a := addr.As4()
-	key := a[:]
-	destinations := b.collection.Maps["dest4"]
-	var mask uint8
-	if err := destinations.Lookup(key, &mask); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
-		return err
+	ip := addr.As4()
+	if code := native.update(b.handle, &ip, protocol, enabled); code != 0 {
+		return syscall.Errno(code)
 	}
-	if enabled {
-		mask |= protocol
-	} else {
-		mask &^= protocol
-	}
-	if mask == 0 {
-		if err := destinations.Delete(key); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
-			return err
-		}
-		return nil
-	}
-	return destinations.Put(key, mask)
+	return nil
 }
 
 func (b *Backend) Close() error {
@@ -203,10 +140,10 @@ func (b *Backend) closeResources() {
 	// Stop new kernel redirection before closing its userspace endpoints. This
 	// avoids a teardown window in which fresh connections are sent to dead
 	// listeners.
-	for _, lnk := range b.links {
-		_ = lnk.Close()
+	if b.handle != 0 {
+		native.close(b.handle)
+		b.handle = 0
 	}
-	b.links = nil
 	for _, ln := range b.listeners {
 		_ = ln.Close()
 	}
@@ -215,8 +152,4 @@ func (b *Backend) closeResources() {
 		_ = c.Close()
 	}
 	b.udp = nil
-	if b.collection != nil {
-		b.collection.Close()
-		b.collection = nil
-	}
 }

@@ -4,13 +4,13 @@ package linux
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
 	"net"
 	"net/netip"
 	"os"
 	"runtime"
 	"sync"
+	"syscall"
 
 	"github.com/jay-waves/sshore/internal/tun/packetqueue"
 	"golang.org/x/net/ipv4"
@@ -103,50 +103,6 @@ func listenSocketsCurrentNamespace(address string) (uint16, []net.Listener, []*n
 	return actual, []net.Listener{v4}, []*net.UDPConn{u4}, nil
 }
 
-func tupleKey(ap netip.AddrPort, proto byte) []byte {
-	key := make([]byte, 24)
-	addr := ap.Addr().Unmap()
-	if addr.Is4() {
-		v := addr.As4()
-		copy(key, v[:])
-		key[18] = 2
-	} else {
-		v := addr.As16()
-		copy(key, v[:])
-		key[18] = 10
-	}
-	binary.BigEndian.PutUint16(key[16:18], ap.Port())
-	key[19] = proto
-	return key
-}
-
-func (b *Backend) lookup(ap netip.AddrPort, proto byte) (uint64, []byte, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.collection == nil {
-		return 0, nil, net.ErrClosed
-	}
-	var cookie uint64
-	key := tupleKey(ap, proto)
-	if err := b.collection.Maps["tuple_map"].Lookup(key, &cookie); err != nil {
-		if proto != 17 || !ap.Addr().Is6() {
-			return 0, nil, err
-		}
-		// At the UDP6 sendmsg hook an unbound socket has its source port but
-		// not yet its selected source address. The listener sees ::1 after
-		// redirection, so retry the correlation key with an unspecified IP.
-		key = tupleKey(netip.AddrPortFrom(netip.IPv6Unspecified(), ap.Port()), proto)
-		if err = b.collection.Maps["tuple_map"].Lookup(key, &cookie); err != nil {
-			return 0, nil, err
-		}
-	}
-	value := make([]byte, 32)
-	if err := b.collection.Maps["original_map"].Lookup(cookie, &value); err != nil {
-		return 0, nil, err
-	}
-	return cookie, value, nil
-}
-
 func (b *Backend) accept(ctx context.Context, ln net.Listener) {
 	defer b.wg.Done()
 	for {
@@ -156,22 +112,11 @@ func (b *Backend) accept(ctx context.Context, ln net.Listener) {
 			return
 		}
 		peer := conn.RemoteAddr().(*net.TCPAddr).AddrPort()
-		cookie, value, err := b.lookup(peer, 6)
+		dst, _, err := b.resolve(peer.Addr(), peer.Port())
 		if err != nil {
-			_ = conn.Close()
+			conn.Close()
 			continue
 		}
-		dst, _, _, err := decodeOriginalRecord(value)
-		if err != nil {
-			_ = conn.Close()
-			continue
-		}
-		b.mu.Lock()
-		if b.collection != nil {
-			_ = b.collection.Maps["tuple_map"].Delete(tupleKey(peer, 6))
-			_ = b.collection.Maps["original_map"].Delete(cookie)
-		}
-		b.mu.Unlock()
 		flow := Flow{Proto: DestinationTCP, OrigDst: dst, Conn: conn}
 		select {
 		case b.flows <- flow:
@@ -232,32 +177,15 @@ func receiveUDP4(conn *net.UDPConn, deliver func(netip.AddrPort, netip.Addr, []b
 func (b *Backend) readPackets4(ctx context.Context, conn *net.UDPConn) {
 	defer b.wg.Done()
 	_ = receiveUDP4(conn, func(peer netip.AddrPort, relay netip.Addr, payload []byte) {
-		raw := relay.As4()
-		key := binary.LittleEndian.Uint32(raw[:])
-		var cookie uint64
-		var value [32]byte
-		b.mu.Lock()
-		if b.collection == nil {
-			b.mu.Unlock()
-			return
-		}
-		err := b.collection.Maps["udp_relay_map"].Lookup(key, &cookie)
+		dst, cookie, err := b.resolve(relay, 0)
 		if err == nil {
-			err = b.collection.Maps["original_map"].Lookup(cookie, &value)
-		}
-		b.mu.Unlock()
-		if err == nil {
-			b.deliverUDP(ctx, conn, makeUDPSessionKey("udp4", peer, cookie), relay, value[:], payload)
+			b.deliverUDP(ctx, conn, makeUDPSessionKey("udp4", peer, cookie), relay, dst, payload)
 		}
 	})
 	b.closeResources()
 }
 
-func (b *Backend) deliverUDP(ctx context.Context, conn *net.UDPConn, key udpSessionKey, relay netip.Addr, value, payload []byte) {
-	dst, _, _, err := decodeOriginalRecord(value)
-	if err != nil {
-		return
-	}
+func (b *Backend) deliverUDP(ctx context.Context, conn *net.UDPConn, key udpSessionKey, relay netip.Addr, dst netip.AddrPort, payload []byte) {
 	b.mu.Lock()
 	port := b.sessions[key]
 	fresh := port == nil
@@ -315,27 +243,22 @@ func (p *packetPort) WritePacket(_ context.Context, v Packet) error {
 	if err := v.Validate(); err != nil {
 		return err
 	}
+	addr := v.Dst.Addr().Unmap()
+	if !addr.Is4() {
+		return syscall.EAFNOSUPPORT
+	}
 	p.backend.mu.Lock()
-	collection := p.backend.collection
-	if collection == nil {
+	if p.backend.handle == 0 {
 		p.backend.mu.Unlock()
 		return net.ErrClosed
 	}
-	value := make([]byte, 32)
-	if err := collection.Maps["original_map"].Lookup(p.cookie, &value); err != nil {
-		p.backend.mu.Unlock()
-		return err
-	}
-	err := validateUDPResponseRecord(value, v.Dst)
+	ip := addr.As4()
+	code := native.reply(p.backend.handle, p.cookie, &ip, v.Dst.Port())
 	p.backend.mu.Unlock()
-	if err != nil {
-		return err
+	if code != 0 {
+		return syscall.Errno(code)
 	}
-	if p.relay.Is4() {
-		_, err := ipv4.NewPacketConn(p.conn).WriteTo(v.Payload, &ipv4.ControlMessage{Src: net.IP(p.relay.AsSlice())}, net.UDPAddrFromAddrPort(p.peer))
-		return err
-	}
-	_, err = p.conn.WriteToUDPAddrPort(v.Payload, p.peer)
+	_, err := ipv4.NewPacketConn(p.conn).WriteTo(v.Payload, &ipv4.ControlMessage{Src: net.IP(p.relay.AsSlice())}, net.UDPAddrFromAddrPort(p.peer))
 	return err
 }
 func (p *packetPort) Close() error {
@@ -343,31 +266,10 @@ func (p *packetPort) Close() error {
 		close(p.done)
 		p.backend.mu.Lock()
 		delete(p.backend.sessions, p.sessionKey)
-		collection := p.backend.collection
-		if collection != nil {
-			value := make([]byte, 32)
-			if err := collection.Maps["original_map"].Lookup(p.cookie, &value); err == nil {
-				protocol, connected, decodeErr := decodeOriginalProtocol(value)
-				if decodeErr == nil && protocol == originalProtocolUDP && !connected {
-					// An unconnected socket may select a new destination only after its
-					// userspace association has ended. Remove every correlation key before
-					// the original record so a concurrent send can at worst be dropped,
-					// never attached to the association that is closing.
-					if p.relay.Is4() {
-						relay := p.relay.As4()
-						_ = collection.Maps["udp_relay_map"].Delete(binary.LittleEndian.Uint32(relay[:]))
-					} else {
-						_ = collection.Maps["tuple_map"].Delete(tupleKey(p.peer, originalProtocolUDP))
-						unspecified := netip.AddrPortFrom(netip.IPv6Unspecified(), p.peer.Port())
-						_ = collection.Maps["tuple_map"].Delete(tupleKey(unspecified, originalProtocolUDP))
-					}
-					_ = collection.Maps["original_map"].Delete(p.cookie)
-				}
-			}
+		if p.backend.handle != 0 {
+			relay := p.relay.As4()
+			native.release(p.backend.handle, p.cookie, &relay)
 		}
-		// Connected UDP sockets cannot recreate their connect-hook state after a
-		// transient SOCKS failure, so their marked records remain until LRU
-		// reclamation and allow the next datagram to open a fresh association.
 		p.backend.mu.Unlock()
 	})
 	return nil

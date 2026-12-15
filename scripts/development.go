@@ -13,6 +13,9 @@ func development(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := buildLinuxNative(dir); err != nil {
+		return err
+	}
 	binary := filepath.Join(dir, buildBinaryName(runtime.GOOS))
 	if err := withPatchedModules(func(workspace string) error {
 		return workspaceGo(workspace, "build", "-o", binary, "./cmd/sshore").Run()

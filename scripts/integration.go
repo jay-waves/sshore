@@ -65,6 +65,9 @@ func buildIntegration(args []string) error {
 }
 
 func buildTestClients(workspace, dir string) error {
+	if err := buildLinuxNative(dir); err != nil {
+		return err
+	}
 	binary := filepath.Join(dir, buildBinaryName(runtime.GOOS))
 	if err := workspaceGo(workspace, "build", "-o", binary, "./cmd/sshore").Run(); err != nil {
 		return err
