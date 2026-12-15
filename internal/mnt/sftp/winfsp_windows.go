@@ -20,7 +20,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// WinFsp uses its native Go binding, without CGO. gofs manages Windows handle
+// The native DLL owns the WinFsp dispatcher. gofs manages Windows handle
 // sharing and rename bookkeeping; the adapter translates remote errors and
 // rejects names that Windows cannot represent rather than aliasing them.
 
@@ -48,7 +48,7 @@ func isDriveLetter(p string) bool {
 func driveBit(p string) uint32 { return 1 << ((p[0] &^ 0x20) - 'A') }
 
 type ftpWindowsMount struct {
-	fs      *winfsp.FileSystem
+	unmount func()
 	done    chan struct{}
 	once    sync.Once
 	cleanup func()
@@ -56,11 +56,10 @@ type ftpWindowsMount struct {
 
 func (m *ftpWindowsMount) Wait() { <-m.done }
 func (m *ftpWindowsMount) Unmount() error {
-	m.once.Do(func() { m.fs.Unmount(); m.cleanup(); close(m.done) })
+	m.once.Do(func() { m.unmount(); m.cleanup(); close(m.done) })
 	return nil
 }
 func mountFTP(f *backendFS, p string) (nativeMount, error) {
-	opts := []winfsp.Option{winfsp.FileSystemName("ssho")}
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return nil, fmt.Errorf("identify Windows mount owner: %w", err)
@@ -75,18 +74,15 @@ func mountFTP(f *backendFS, p string) (nativeMount, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create Windows mount permissions: %w", err)
 	}
-	if f.readOnly {
-		opts = append(opts, winfsp.Attributes(winfsp.FspFSAttributeReadOnlyVolume))
-	}
 	pool := &ftpWindowsMetadataPool{backend: f, entries: make(map[string]*ftpWindowsMetadataEntry)}
 	behaviour := gofs.New(&ftpWindowsFS{backend: f, pool: pool}).(ftpWindowsBehaviour)
 	adapter := &ftpWindowsAttributes{ftpWindowsBehaviour: behaviour, backend: f, security: security}
-	host, err := winfsp.Mount(adapter, p, opts...)
+	unmount, err := native.Mount(p, f.readOnly, adapter)
 	if err != nil {
 		pool.close()
 		return nil, fmt.Errorf("WinFsp mount %s: %w", p, err)
 	}
-	return &ftpWindowsMount{fs: host, done: make(chan struct{}), cleanup: pool.close}, nil
+	return &ftpWindowsMount{unmount: unmount, done: make(chan struct{}), cleanup: pool.close}, nil
 }
 
 type ftpWindowsFS struct {
@@ -241,16 +237,7 @@ func (f *ftpWindowsFile) Truncate(n int64) error {
 func (f *ftpWindowsFile) Sync() error  { return ftpWindowsError(f.fileHandle.Sync()) }
 func (f *ftpWindowsFile) Close() error { return ftpWindowsError(f.fileHandle.Close()) }
 
-var checkMountPlatform = sync.OnceValue(func() error {
-	dll, err := native.Load()
-	if err != nil {
-		return err
-	}
-	// go-winfsp caches function addresses for the lifetime of the process.
-	return winfsp.LoadWinFSPWithDLL(&syscall.DLL{Name: dll.Name, Handle: syscall.Handle(dll.Handle)})
-})
-
-func CheckPlatform() error { return checkMountPlatform() }
+func CheckPlatform() error { return native.CheckMount() }
 
 // gofs owns native handles and directory locks. The adapter records callback
 // timings and reports the backing filesystem's capacity.
@@ -272,7 +259,6 @@ type ftpWindowsBehaviour interface {
 	winfsp.BehaviourCanDelete
 	winfsp.BehaviourCleanup
 	winfsp.BehaviourRename
-	winfsp.BehaviourDefaultOptions
 }
 
 type ftpWindowsAttributes struct {

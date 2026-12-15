@@ -52,8 +52,8 @@ string(SUBSTRING "${source}" 0 ${begin} prefix)
 string(SUBSTRING "${source}" ${end} -1 suffix)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/divert.c" "${prefix}${suffix}")
 
-add_library(ssho-native SHARED entry.cpp divert.cpp version.rc ${CMAKE_CURRENT_BINARY_DIR}/divert.c)
-target_include_directories(ssho-native PRIVATE ${wd} ${windivert_SOURCE_DIR}/include)
+add_library(ssho-native SHARED entry.cpp divert.cpp mount.cpp version.rc ${CMAKE_CURRENT_BINARY_DIR}/divert.c)
+target_include_directories(ssho-native PRIVATE ${winfsp_SOURCE_DIR}/inc ${wd} ${windivert_SOURCE_DIR}/include)
 target_link_libraries(ssho-native PRIVATE fsp_objects advapi32 credui netapi32
     ntdll rpcrt4 secur32 shlwapi version wldap32)
 

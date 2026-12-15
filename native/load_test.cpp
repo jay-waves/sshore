@@ -16,7 +16,8 @@ int wmain(int argc, wchar_t **argv)
     UINT32 value = 0;
     bool ok = ident && std::wcscmp(ident(), L"ssho") == 0 &&
               version && version(&value) == 0 && value == 0x00020002 &&
-              GetProcAddress(dll, "FspFileSystemCreate") &&
+              GetProcAddress(dll, "SshoFspMount") &&
+              GetProcAddress(dll, "SshoFspUnmount") &&
               GetProcAddress(dll, "SshoDivertOpen") &&
               GetProcAddress(dll, "SshoDivertReceive") &&
               GetProcAddress(dll, "SshoDivertSend") &&

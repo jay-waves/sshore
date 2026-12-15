@@ -15,6 +15,8 @@ cmake --install dist/native-ninja --prefix dist
 ```
 
 The load test checks exports, the WinFsp version and side-by-side service identifier.
+The [Go binding patch](../scripts/patches/go-winfsp.patch) exposes the WinFsp callback
+table. The DLL copies it and keeps a numeric registration ID until the dispatcher stops.
 The install step stages files in `dist/`. It verifies both downloads against pinned SHA-256
 hashes and extracts the signed drivers without executing the WinFsp MSI. Keep
 `ssho-native.dll` and `ssho.sxs` beside the Windows executable. For `go run ./scripts dev`,

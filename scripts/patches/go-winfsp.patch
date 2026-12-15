@@ -66,16 +66,13 @@
  		return err
 --- a/filesystem_windows.go
 +++ b/filesystem_windows.go
-@@ -7,6 +7,7 @@
- 	"reflect"
+@@ -8,4 +8,5 @@
  	"runtime"
  	"sync"
 +	"sync/atomic"
  	"syscall"
  	"time"
- 	"unsafe"
-@@ -795,6 +796,9 @@
- 
+@@ -796,4 +797,7 @@
  // Delete the directory buffer.
  func (buf *DirBuffer) Delete() {
 +	if atomic.LoadUintptr(&buf.ptr) == 0 {
@@ -83,27 +80,129 @@
 +	}
  	_, _ = deleteDirectoryBuffer.Call(
  		uintptr(unsafe.Pointer(&buf.ptr)))
- }
-@@ -1508,6 +1512,9 @@
- 	registerProc("FspFileSystemSetDebugLogF", &setDebugLogF)
+@@ -1509,56 +1513,17 @@
  }
  
-+// ErrVolumePrefixInUse reports a collision while registering a UNC prefix.
-+var ErrVolumePrefixInUse = errors.New("volume prefix is already in use")
+-// Mount attempts to mount a file system to specified mount
+-// point, returning the handle to the real filesystem.
+-func Mount(
+-	fs BehaviourBase, mountpoint string, opts ...Option,
+-) (*FileSystem, error) {
+-	if fs == nil {
+-		return nil, errors.New("invalid nil fs parameter")
+-	}
+-	if err := tryLoadWinFSP(); err != nil {
+-		return nil, err
+-	}
+-	option := newOption()
+-	if inner, ok := fs.(BehaviourDefaultOptions); ok {
+-		Options(inner.DefaultOptions()...)(option)
+-	}
+-	Options(opts...)(option)
+-	created := false
+-
+-	// Place the reference map right now.
+-	result := &FileSystem{}
+-	fileSystemRef := &result.FileSystemRef
+-	fileSystemAddr := uintptr(unsafe.Pointer(fileSystemRef))
+-	_, loaded := refMap.LoadOrStore(fileSystemAddr, fileSystemRef)
+-	if loaded {
+-		return nil, errors.New("out of memory")
+-	}
+-	defer func() {
+-		if !created {
+-			refMap.Delete(fileSystemAddr)
+-		}
+-	}()
+-	attributes := option.attributes
+-	if option.caseSensitive {
+-		attributes |= FspFSAttributeCaseSensitive
+-	}
+-	if option.casePreserveNames {
+-		attributes |= FspFSAttributeCasePreservedNames
+-	}
+-	attributes |= FspFSAttributeUnicodeOnDisk
+-	attributes |= FspFSAttributePersistentAcls
+-	attributes |= FspFSAttributeFlushAndPurgeOnCleanup
+-	if option.passPattern {
+-		attributes |= FspFSAttributePassQueryDirectoryPattern
+-	}
+-	attributes |= FspFSAttributeUmFileContextIsUserContext2
+-
+-	// Intepret the behaviours to convert interface.
+-	//
+-	// XXX: we will also need to store the fileSystemOps into
+-	// the fileSystemRef, since the FspFileSystemCreate will
+-	// create reference to this object, which might be GC-ed
+-	// and reused by the golang's runtime.
++var callbackID atomic.Uintptr
 +
- // Mount attempts to mount a file system to specified mount
- // point, returning the handle to the real filesystem.
- func Mount(
-@@ -1728,6 +1735,12 @@
- 	runtime.KeepAlive(volumeParams)
- 	runtime.KeepAlive(fileSystemOps)
- 	if err != nil {
-+		// WinFsp also reports a claimed prefix as HRESULT_FROM_WIN32(ERROR_FILE_EXISTS).
-+		const prefixExists = windows.NTStatus(0x80070000 | windows.ERROR_FILE_EXISTS)
-+		if option.volumePrefix != "" &&
-+			(errors.Is(err, windows.STATUS_OBJECT_NAME_COLLISION) || errors.Is(err, prefixExists)) {
-+			return nil, ErrVolumePrefixInUse
-+		}
- 		return nil, errors.Wrap(err, "create file system")
++// RegisterCallbacks exposes Go delegates to a native dispatcher. Release the
++// registration only after all dispatcher threads have stopped.
++func RegisterCallbacks(fs BehaviourBase) (*FSP_FILE_SYSTEM_INTERFACE, uintptr, func()) {
++	ref := new(FileSystemRef)
++	ops, _ := ref.bindCallbacks(fs, 0)
++	id := callbackID.Add(1)
++	refMap.Store(id, ref)
++	return ops, id, func() { refMap.Delete(id) }
++}
++
++func (fileSystemRef *FileSystemRef) bindCallbacks(fs BehaviourBase, attributes uint32) (*FSP_FILE_SYSTEM_INTERFACE, uint32) {
+ 	fileSystemOps := &FSP_FILE_SYSTEM_INTERFACE{}
+ 	fileSystemRef.base = fs
+@@ -1678,4 +1643,55 @@
  	}
- 	defer func() {
+ 
++	return fileSystemOps, attributes
++}
++
++// Mount attempts to mount a file system to specified mount
++// point, returning the handle to the real filesystem.
++func Mount(
++	fs BehaviourBase, mountpoint string, opts ...Option,
++) (*FileSystem, error) {
++	if fs == nil {
++		return nil, errors.New("invalid nil fs parameter")
++	}
++	if err := tryLoadWinFSP(); err != nil {
++		return nil, err
++	}
++	option := newOption()
++	if inner, ok := fs.(BehaviourDefaultOptions); ok {
++		Options(inner.DefaultOptions()...)(option)
++	}
++	Options(opts...)(option)
++	created := false
++
++	// Place the reference map right now.
++	result := &FileSystem{}
++	fileSystemRef := &result.FileSystemRef
++	fileSystemAddr := uintptr(unsafe.Pointer(fileSystemRef))
++	_, loaded := refMap.LoadOrStore(fileSystemAddr, fileSystemRef)
++	if loaded {
++		return nil, errors.New("out of memory")
++	}
++	defer func() {
++		if !created {
++			refMap.Delete(fileSystemAddr)
++		}
++	}()
++	attributes := option.attributes
++	if option.caseSensitive {
++		attributes |= FspFSAttributeCaseSensitive
++	}
++	if option.casePreserveNames {
++		attributes |= FspFSAttributeCasePreservedNames
++	}
++	attributes |= FspFSAttributeUnicodeOnDisk
++	attributes |= FspFSAttributePersistentAcls
++	attributes |= FspFSAttributeFlushAndPurgeOnCleanup
++	if option.passPattern {
++		attributes |= FspFSAttributePassQueryDirectoryPattern
++	}
++	attributes |= FspFSAttributeUmFileContextIsUserContext2
++
++	fileSystemOps, attributes := fileSystemRef.bindCallbacks(fs, attributes)
++
+ 	// Convert the file system names into their wchar types.
+ 	convertError := func(err error, content string) error {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/mnt/sftp"
+	"golang.org/x/sys/windows"
 )
 
 func TestWindowsMountFileOperations(t *testing.T) {
@@ -53,6 +54,24 @@ func TestWindowsMountFileOperations(t *testing.T) {
 	}
 }
 
+// Check what Windows reports, independently of SFTP write enforcement.
+func checkVolumeFlags(t *testing.T, point string, readOnly bool) {
+	t.Helper()
+	root, err := windows.UTF16PtrFromString(filepath.VolumeName(point) + `\`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var flags uint32
+	if err := windows.GetVolumeInformation(root, nil, 0, nil, nil, &flags, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	const required = windows.FILE_CASE_SENSITIVE_SEARCH | windows.FILE_CASE_PRESERVED_NAMES |
+		windows.FILE_UNICODE_ON_DISK | windows.FILE_PERSISTENT_ACLS
+	if flags&required != required || (flags&windows.FILE_READ_ONLY_VOLUME != 0) != readOnly {
+		t.Fatalf("volume %s flags %#x, read-only requested %t", point, flags, readOnly)
+	}
+}
+
 func TestWindowsMount(t *testing.T) {
 	if err := sftp.CheckPlatform(); err != nil {
 		t.Fatalf("load bundled WinFsp: %v", err)
@@ -72,6 +91,7 @@ func TestWindowsMount(t *testing.T) {
 		}
 		first := startWindowsMount(t, source, "/", "", true, nil)
 		point := first.point(t)
+		checkVolumeFlags(t, point, true)
 		if len(point) != 2 || point[1] != ':' {
 			t.Fatalf("expected a Windows drive letter, got %q", point)
 		}
@@ -108,6 +128,7 @@ func TestWindowsMount(t *testing.T) {
 		}
 		mount := startWindowsMount(t, source, mountTestRemotePath(root), "", false, nil)
 		point := mount.point(t)
+		checkVolumeFlags(t, point, false)
 		root, err := filepath.EvalSymlinks(root)
 		if err != nil {
 			t.Fatal(err)
