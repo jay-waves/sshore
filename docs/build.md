@@ -3,13 +3,14 @@
 ## Experimental Windows DLL
 
 The [native project](../native/CMakeLists.txt) builds the user-mode parts of WinFsp and
-WinDivert together. Use MSVC x64, the Windows 11 SDK and CMake 3.24 or newer.
+WinDivert together. Use an x64 MSVC environment with `/std:c++23` support,
+the Windows 11 SDK, Ninja and CMake 3.24 or newer.
 The first configure downloads hash-pinned source archives. No vcpkg packages are needed.
 
 ```sh
-cmake -S native -B dist/native -A x64
-cmake --build dist/native --config Release
-ctest --test-dir dist/native -C Release --output-on-failure
+cmake -S native -B dist/native-ninja -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build dist/native-ninja
+ctest --test-dir dist/native-ninja --output-on-failure
 ```
 
 The load test checks DLL exports and the WinFsp version without opening either driver.

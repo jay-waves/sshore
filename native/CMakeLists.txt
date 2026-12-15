@@ -3,6 +3,7 @@ project(ssho_native LANGUAGES C CXX RC)
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR CMAKE_SYSTEM_PROCESSOR MATCHES "ARM")
     message(FATAL_ERROR "Use MSVC targeting Windows x64")
 endif()
+add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/std:c++23>")
 
 include(FetchContent)
 FetchContent_Declare(winfsp
@@ -45,13 +46,9 @@ string(SUBSTRING "${source}" 0 ${begin} prefix)
 string(SUBSTRING "${source}" ${end} -1 suffix)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/divert.c" "${prefix}${suffix}")
 
-file(READ "${fsp}/dll/library.def" exports)
-file(READ "${wd}/windivert.def" divert_exports)
-string(REGEX REPLACE "^LIBRARY WinDivert[ \r\n]+EXPORTS" "" divert_exports "${divert_exports}")
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/native.def" "${exports}\n${divert_exports}")
-
-add_library(ssho-native SHARED entry.cpp version.rc
-    ${CMAKE_CURRENT_BINARY_DIR}/divert.c ${CMAKE_CURRENT_BINARY_DIR}/native.def)
+add_library(ssho-native SHARED entry.cpp version.rc ${CMAKE_CURRENT_BINARY_DIR}/divert.c)
+target_compile_definitions(ssho-native PRIVATE
+    "$<$<COMPILE_LANGUAGE:C>:WINDIVERTEXPORT=extern __declspec(dllexport)>")
 target_include_directories(ssho-native PRIVATE ${wd} ${windivert_SOURCE_DIR}/include)
 target_link_libraries(ssho-native PRIVATE fsp_objects advapi32 credui netapi32
     ntdll rpcrt4 secur32 shlwapi version wldap32)
