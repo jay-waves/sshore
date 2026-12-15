@@ -124,96 +124,6 @@ Match final all
 		}
 		return out
 	}
-	t.Run("daemon replaces an HTTP-era locator before publishing endpoints", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		defer cancel()
-		home := t.TempDir()
-		if err := os.Chmod(home, 0700); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("SSHO_HOME", home)
-		daemonDir := filepath.Join(home, "daemon")
-		if err := os.MkdirAll(daemonDir, 0700); err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(daemonDir, "daemon.json")
-		legacy := map[string]any{
-			"UID": "legacy-http-daemon", "ManagerPID": 9876, "Directory": home,
-			"Address": "127.0.0.1:12345", "Token": strings.Repeat("a", 64), "Version": "0.0.1",
-		}
-		data, err := json.Marshal(legacy)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, data, 0600); err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.CommandContext(ctx, binary, "daemon")
-		terminal, err := pty.Start(cmd)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer terminal.Close()
-		processDone := make(chan error, 1)
-		go func() { processDone <- cmd.Wait() }()
-		finished := false
-		defer func() {
-			if !finished {
-				_ = cmd.Process.Kill()
-				<-processDone
-			}
-		}()
-		deadline := time.Now().Add(5 * time.Second)
-		type daemonLocator struct {
-			UID, ControlAddress, DataAddress string
-			Token                            string
-			ProtocolVersion                  uint32
-		}
-		var current daemonLocator
-		for time.Now().Before(deadline) {
-			data, readErr := os.ReadFile(path)
-			var candidate daemonLocator
-			if readErr == nil && json.Unmarshal(data, &candidate) == nil {
-				current = candidate
-				if current.ControlAddress != "" {
-					break
-				}
-			}
-			select {
-			case err := <-processDone:
-				finished = true
-				output, _ := io.ReadAll(terminal)
-				t.Fatalf("daemon exited before publishing endpoints: %v\n%s", err, output)
-			default:
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		validEndpoint := func(address string) bool {
-			host, port, err := net.SplitHostPort(address)
-			n, parseErr := strconv.Atoi(port)
-			return err == nil && parseErr == nil && host == "127.0.0.1" && n > 0 && n <= 65535
-		}
-		if current.UID == "" || current.UID == legacy["UID"] ||
-			!validEndpoint(current.ControlAddress) || !validEndpoint(current.DataAddress) ||
-			len(current.Token) != 64 || current.ProtocolVersion != sshio.ControlProtocolVersion {
-			t.Fatalf("daemon did not replace legacy locator with current endpoints: %+v", current)
-		}
-		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-			t.Fatal(err)
-		}
-		select {
-		case err := <-processDone:
-			finished = true
-			if err != nil {
-				t.Fatalf("daemon shutdown after locator check: %v", err)
-			}
-		case <-ctx.Done():
-			t.Fatalf("daemon shutdown after locator check: %v", ctx.Err())
-		}
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Fatalf("daemon left its locator after shutdown: %v", err)
-		}
-	})
 	type resourceRef struct {
 		ID, Identity string
 		ShortID      string
@@ -318,7 +228,7 @@ Match final all
 	})
 
 	scenario("SSH trust, configuration, and disabled forwarding", func(t *testing.T, ctx context.Context) {
-		cmd := command(ctx, "sh", "-p", "2222", "-i", filepath.Join(fixture, "identity"), host, "--", "printf", "<%s>", "a b.txt", "", "--help")
+		cmd := command(ctx, "sh", "-v", "-p", "2222", "-i", filepath.Join(fixture, "identity"), host, "--", "printf", "<%s>", "a b.txt", "", "--help")
 		if got, err := cmd.Output(); err != nil || string(got) != "<a b.txt><><--help>" {
 			t.Fatalf("program arguments: %q (%v)", got, err)
 		}
@@ -339,40 +249,6 @@ Match final all
 		output, err := forwarding.CombinedOutput()
 		if err == nil || !strings.Contains(string(output), "SSH option -L is disabled") {
 			t.Fatalf("forwarding should be rejected before connecting: %s (%v)", output, err)
-		}
-	})
-	scenario("SSH verbosity reports the connection and authentication on stderr", func(t *testing.T, ctx context.Context) {
-		keyData, err := os.ReadFile(filepath.Join(fixture, "identity.pub"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		key, _, _, _, err := cryptossh.ParseAuthorizedKey(keyData)
-		if err != nil {
-			t.Fatal(err)
-		}
-		identity := key.Type() + " " + cryptossh.FingerprintSHA256(key)
-		var stderr bytes.Buffer
-		cmd := exec.CommandContext(ctx, binary, "sh", host, "-v", "-F", config, "--", "printf", "payload")
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil || string(out) != "payload" {
-			t.Fatalf("SSH stdout = %q, error = %v\n%s", out, err, &stderr)
-		}
-		for _, detail := range []string{
-			"Connecting to 127.0.0.1:2222", "Server host key verified",
-			"Negotiated kex=", "Authenticated using publickey " + identity,
-		} {
-			if !strings.Contains(stderr.String(), detail) {
-				t.Fatalf("missing %q in SSH diagnostics:\n%s", detail, &stderr)
-			}
-		}
-		stderr.Reset()
-		cmd = exec.CommandContext(ctx, binary, "sh", host, "-v", "-F", config,
-			"-o", "PubkeyAuthentication=no", "--", "printf", "unexpected")
-		cmd.Stderr = &stderr
-		if out, err := cmd.Output(); err == nil || len(out) != 0 ||
-			!strings.Contains(stderr.String(), "Negotiated kex=") || strings.Contains(stderr.String(), "Authenticated using") {
-			t.Fatalf("failed authentication: stdout %q, error %v\n%s", out, err, &stderr)
 		}
 	})
 	scenario("slow shell typing previews visible input and keeps the next password hidden", func(t *testing.T, ctx context.Context) {

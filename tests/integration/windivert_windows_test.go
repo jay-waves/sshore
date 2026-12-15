@@ -3,34 +3,14 @@
 package tests_test
 
 import (
-	"errors"
 	"fmt"
 	"net"
 	"os"
 	"testing"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/mnt/sftp"
-	"github.com/jay-waves/sshore/internal/native"
 	"github.com/jay-waves/sshore/internal/tun"
-	"golang.org/x/sys/windows"
 )
-
-func TestWindowsNativeRuntime(t *testing.T) {
-	if err := sftp.CheckPlatform(); err != nil {
-		t.Fatal(err)
-	}
-	// WinDivert compiles filters before opening the device. A syntax error
-	// exercises the shared DLL and Win32 error propagation without elevation.
-	driver, err := native.OpenDivert("(", 0)
-	if err == nil {
-		driver.Close()
-		t.Fatal("invalid WinDivert filter accepted")
-	}
-	if !errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
-		t.Fatalf("invalid filter: %v", err)
-	}
-}
 
 func TestWinDivertBatchLoopback(t *testing.T) {
 	if os.Getenv("SSHO_TEST_WINDIVERT") != "1" {

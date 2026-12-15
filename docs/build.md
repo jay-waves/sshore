@@ -112,7 +112,7 @@ Start with these scenarios when reviewing a design change:
 
 | Contract | Integration examples |
 | --- | --- |
-| Help, argument rejection, and recovery leave task state untouched | [CLI](../tests/integration/cli_test.go) |
+| Help and rejected commands leave task state untouched | [CLI](../tests/integration/cli_test.go) |
 | Detach preserves shell state, attach resumes it, and shutdown ends it | [ConPTY](../tests/integration/client_windows_test.go) |
 | A local command can explicitly break away from its managed task | [Breakaway](../tests/integration/run_lifecycle_windows_test.go) |
 | SSH trust, protocol compatibility, consent, and resource lifecycle | [Linux OpenSSH](../tests/integration/openssh_linux_test.go), [Windows OpenSSH](../tests/integration/openssh_windows_test.go) |
@@ -130,7 +130,8 @@ Start with these scenarios when reviewing a design change:
 - CI builds the Windows client and test executables and packages WinDivert and WinFsp.
   The Windows job checks virtual TCP and UDP forwarding and reinjects a UDP loopback
   packet in `tests/integration` without an SSH fixture.
-  Windows tests install the MSI and run the artifacts from the same workflow.
+  Windows tests install the MSI, exercise the installed runtime, and verify that
+  uninstall removes the client and its machine PATH entry.
 - The Windows Server 2025 job checks local ConPTY and remote shell creation,
   detach, reattach, exit, and
   kill through Windows OpenSSH under a separate account.

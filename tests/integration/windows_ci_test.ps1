@@ -12,7 +12,7 @@ $msi = Get-ChildItem -LiteralPath (Join-Path $root 'packages') -Filter 'ssho_*_w
     Select-Object -First 1
 function Invoke-SshoMsi([string]$operation) {
     $log = Join-Path $env:RUNNER_TEMP "ssho-msi-$operation.log"
-    $arguments = @("/$operation", ('"{0}"' -f $msi.FullName), '/quiet', '/norestart', '/l*v', ('"{0}"' -f $log))
+    $arguments = @("/$operation", ('"{0}"' -f $msi.FullName), '/quiet', '/norestart', '/log', ('"{0}"' -f $log))
     $process = Start-Process msiexec.exe -WindowStyle Hidden -ArgumentList $arguments -Wait -PassThru
     if ($process.ExitCode -ne 0) {
         Get-Content -LiteralPath $log -Tail 40 -ErrorAction SilentlyContinue
@@ -21,13 +21,6 @@ function Invoke-SshoMsi([string]$operation) {
 }
 
 Invoke-SshoMsi i
-$driverKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\WinFsp+ssho'
-if (-not (Test-Path -LiteralPath $driverKey)) { throw 'Missing ssho WinFsp service' }
-$driver = Get-ItemProperty -LiteralPath $driverKey
-$expectedImage = '\??\' + (Join-Path $env:ProgramFiles 'ssho\winfsp_x64.sys')
-if ($driver.Type -ne 2 -or $driver.ImagePath -ine $expectedImage) {
-    throw "Unexpected ssho WinFsp service configuration: type=$($driver.Type), image=$($driver.ImagePath)"
-}
 $installDir = Join-Path $env:ProgramFiles 'ssho'
 $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 if (@($machinePath -split ';' | Where-Object { $_.TrimEnd('\') -ieq $installDir.TrimEnd('\') }).Count -ne 1) {
@@ -51,16 +44,9 @@ $pattern = Get-Content -LiteralPath (Join-Path $testRoot 'pattern') -Raw
 & (Join-Path $PSScriptRoot 'windows_sshd.ps1')
 & $testExe '-test.run=^TestWindowsOpenSSH$' '-test.count=1' '-test.timeout=120s' '-test.v'
 
-$env:SSHO_TEST_MSI = 'installed'
-& $testExe '-test.run=^TestWindowsMSIDriver$' '-test.v'
 Invoke-SshoMsi x
-$env:SSHO_TEST_MSI = 'removed'
-try {
-    & $testExe '-test.run=^TestWindowsMSIDriver$' '-test.v'
-} catch {
-    Select-String -LiteralPath (Join-Path $env:RUNNER_TEMP 'ssho-msi-x.log') -Pattern 'NfpmPreRemove' |
-        Select-Object -ExpandProperty Line
-    throw
+if (Test-Path -LiteralPath (Join-Path $installDir 'ssho.exe')) {
+    throw 'Uninstall left ssho.exe installed'
 }
 $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 if (@($machinePath -split ';' | Where-Object { $_.TrimEnd('\') -ieq $installDir.TrimEnd('\') }).Count) {

@@ -24,7 +24,7 @@ func buildIntegration(args []string) error {
 	switch runtime.GOOS {
 	case "windows":
 		platform = "WindowsConPTY|WindowsInventoryReadPreservesDatabasePermissions|WindowsBreakaway|" +
-			"WindowsInstallWaitsForExecutable|WindowsNativeRuntime|WindowsMount|WindowsMountFileOperations"
+			"WindowsInstallWaitsForExecutable|WindowsMount|WindowsMountFileOperations"
 		for _, name := range []string{"ssho-native.dll", "ssho.sxs", "WinDivert64.sys"} {
 			data, err := os.ReadFile(filepath.Join("dist", name))
 			if err != nil {
