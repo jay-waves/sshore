@@ -61,6 +61,39 @@ func ResolveDestination(ctx context.Context, options Options) (Destination, erro
 	return Destination{User: first("user"), Host: first("hostname"), Port: first("port")}, nil
 }
 
+// ResolveDirectDestination validates an SSH route for a worker that dials directly.
+func ResolveDirectDestination(ctx context.Context, options Options) (Destination, error) {
+	c, err := resolveConfig(ctx, options)
+	if err != nil {
+		return Destination{}, err
+	}
+	if jump := c.get("proxyjump"); jump != "" && jump != "none" {
+		return Destination{}, fmt.Errorf("native tunnel requires a direct SSH destination")
+	}
+	if proxy := c.get("proxycommand"); proxy != "" && proxy != "none" {
+		return Destination{}, fmt.Errorf("native tunnel does not support ProxyCommand")
+	}
+	if bind := c.get("bindaddress"); bind != "" && bind != "*" {
+		return Destination{}, fmt.Errorf("native tunnel does not support BindAddress")
+	}
+	knownHosts, _, err := c.knownHostsPaths()
+	if err != nil {
+		return Destination{}, err
+	}
+	identities := make([]string, 0, len(c.Values["identityfile"]))
+	for _, value := range c.Values["identityfile"] {
+		path, err := c.expand(value)
+		if err != nil {
+			return Destination{}, err
+		}
+		identities = append(identities, path)
+	}
+	return Destination{
+		Host: c.host, User: c.user, Port: c.port, IdentityFiles: identities,
+		KnownHosts: knownHosts, HostKeyAlias: c.get("hostkeyalias"),
+	}, nil
+}
+
 type connectionConfig struct {
 	options Options
 	sshconfig.Result

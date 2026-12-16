@@ -17,6 +17,9 @@ import (
 
 func run(args []string) (int, error) {
 	commandDebug = false
+	if len(args) >= 2 && args[0] == "daemon" && args[1] == "native-tun-worker" {
+		return runNativeTunnel(context.Background(), args[2:])
+	}
 	if len(args) >= 2 && args[0] == "daemon" && args[1] == "plain-shell-worker" {
 		return runPlainShellWorker(args[2:])
 	}

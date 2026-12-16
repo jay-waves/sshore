@@ -6,8 +6,22 @@
 #define DIRECTORY_HANDLE (1ULL << 63)
 
 enum operation {
-    LOOKUP, ATTR, SETATTR, LINK_TARGET, OPEN, CREATE, READ, WRITE,
-    SYNC, RELEASE, OPENDIR, MKDIR, UNLINK, RMDIR, RENAME, SPACE
+    LOOKUP,
+    ATTR,
+    SETATTR,
+    LINK_TARGET,
+    OPEN,
+    CREATE,
+    READ,
+    WRITE,
+    SYNC,
+    RELEASE,
+    OPENDIR,
+    MKDIR,
+    UNLINK,
+    RMDIR,
+    RENAME,
+    SPACE
 };
 
 typedef struct {
@@ -45,9 +59,10 @@ typedef struct {
     mode_t mode;
 } directory_entry;
 
-void open_directory(fuse_req_t req, const directory_entry *entries, size_t count,
-                    const char *names, size_t length);
-void read_directory(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off, struct fuse_file_info *fi);
+void open_directory(fuse_req_t req, const directory_entry *entries, size_t count, const char *names,
+                    size_t length);
+void read_directory(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off,
+                    struct fuse_file_info *fi);
 void release_directory(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi);
 #ifdef __cplusplus
 }

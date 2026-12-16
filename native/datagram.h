@@ -2,11 +2,10 @@
 
 #include <cstdint>
 
-// Matches the prefix of packetqueue.Request. Pointers are borrowed only for
+// Matches the prefix of packetqueue.request. Pointers are borrowed only for
 // the synchronous call. No native operation can outlive the stream's buffer.
-template<class Route>
-struct Reply {
-    Route route;
+template <class route> struct reply {
+    route route;
     uint8_t *data;
     uint32_t size;
     uint32_t error;

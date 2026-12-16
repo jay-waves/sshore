@@ -1,4 +1,4 @@
-//go:build libfuse && cgo
+// go:build libfuse && cgo
 
 #include "lowlevel.h"
 
@@ -67,8 +67,12 @@ mount_state *new_state(uintptr_t id) {
     return s;
 }
 
-void delete_state(mount_state *s) { delete s; }
-uintptr_t go_mount(fuse_req_t req) { return state_of(req)->id; }
+void delete_state(mount_state *s) {
+    delete s;
+}
+uintptr_t go_mount(fuse_req_t req) {
+    return state_of(req)->id;
+}
 
 char *node_path(mount_state *s, fuse_ino_t ino) {
     std::lock_guard guard(s->lock);
@@ -125,8 +129,8 @@ void forget_many(fuse_req_t req, size_t count, fuse_forget_data *items) {
 
 // Go serializes remote namespace mutations. Detach a replaced inode so a
 // later FORGET for it cannot remove the replacement from the parent.
-void move_node(mount_state *s, fuse_ino_t parent, const char *name, size_t size,
-               fuse_ino_t dest, const char *other, size_t length) {
+void move_node(mount_state *s, fuse_ino_t parent, const char *name, size_t size, fuse_ino_t dest,
+               const char *other, size_t length) {
     std::lock_guard guard(s->lock);
     std::string from(name, size);
     std::string to = dest ? std::string(other, length) : "";
@@ -156,8 +160,8 @@ void move_node(mount_state *s, fuse_ino_t parent, const char *name, size_t size,
     s->prune(parent);
 }
 
-void open_directory(fuse_req_t req, const directory_entry *entries, size_t count,
-                    const char *names, size_t length) {
+void open_directory(fuse_req_t req, const directory_entry *entries, size_t count, const char *names,
+                    size_t length) {
     auto d = std::make_shared<directory>();
     d->offsets.reserve(count + 1);
     d->offsets.push_back(0);

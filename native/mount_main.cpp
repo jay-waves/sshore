@@ -1,0 +1,68 @@
+#include "ssh_client.hpp"
+#include "mount_sftp.hpp"
+
+namespace {
+int run(int argc, char **argv) {
+    cxxopts::Options options("ssho-mount", "Read-only SFTP mount");
+    options.add_options()("h,help", "Show help")
+        ("mount-point", "Local mount point", cxxopts::value<std::string>())
+        ("remote-root", "Absolute SFTP directory", cxxopts::value<std::string>());
+    add_ssh_options(options);
+    auto args = options.parse(argc, argv);
+    if (args.count("help")) {
+        std::cout << options.help() << '\n';
+        return 0;
+    }
+    if (!args.unmatched().empty())
+        throw std::invalid_argument("Unexpected argument");
+    for (const auto &arg : args.arguments()) {
+        if (args.count(arg.key()) > 1 && arg.key() != "known-hosts" && arg.key() != "identity-file")
+            throw std::invalid_argument("Duplicate --" + arg.key());
+    }
+    auto required = [&](const std::string &name) {
+        if (!args.count(name) || args[name].as<std::string>().empty())
+            throw std::invalid_argument("Missing --" + name);
+        return args[name].as<std::string>();
+    };
+    auto port = [&](const std::string &name, bool allow_zero = false) {
+        uint16_t number;
+        const auto text = required(name);
+        if (allow_zero && text == "0")
+            return uint16_t{0};
+        if (!parse_port(text, &number))
+            throw std::invalid_argument("Invalid --" + name);
+        return number;
+    };
+    ssh_options client;
+    parse_ssh(client, args, required, port);
+    auto point = required("mount-point");
+    auto root = required("remote-root");
+    if (root.front() != '/' || point.front() == '-')
+        throw std::invalid_argument("Invalid root or mount point");
+    winsock network;
+#ifdef _WIN32
+    if (!network.ok)
+        throw std::runtime_error("winsock initialization failed");
+#endif
+    return with_ssh(client, [&](auto &, auto &, LIBSSH2_SESSION *session) {
+        libssh2_session_set_timeout(session, 30000);
+        ssho::sftp_mount remote(session, root);
+        return ssho::serve_mount(remote, point);
+    });
+}
+} // namespace
+
+int main(int argc, char **argv) {
+    spdlog::set_default_logger(spdlog::stderr_color_mt("mount"));
+    try {
+        return run(argc, argv);
+    } catch (const cxxopts::exceptions::exception &error) {
+        spdlog::error("{}", error.what());
+    } catch (const std::invalid_argument &error) {
+        spdlog::error("{}", error.what());
+    } catch (const std::exception &error) {
+        spdlog::error("{}", error.what());
+        return 1;
+    }
+    return 2;
+}

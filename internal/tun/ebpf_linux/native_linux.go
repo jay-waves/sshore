@@ -59,20 +59,20 @@ var loadNative = sync.OnceValue(func() error {
 	if err != nil {
 		return err
 	}
-	receive, err := purego.Dlsym(lib, "SshoReceiveBatch")
+	receive, err := purego.Dlsym(lib, "ssho_receive_batch")
 	if err != nil {
 		purego.Dlclose(lib)
 		return err
 	}
 	purego.RegisterFunc(&native.receiveUDP, receive)
-	purego.RegisterLibFunc(&native.listenPair, lib, "SshoListenPair")
-	purego.RegisterLibFunc(&native.open, lib, "SshoBpfOpen")
-	purego.RegisterLibFunc(&native.close, lib, "SshoBpfClose")
-	purego.RegisterLibFunc(&native.update, lib, "SshoBpfUpdate")
-	purego.RegisterLibFunc(&native.resolve, lib, "SshoBpfResolve")
-	purego.RegisterLibFunc(&native.routeUDP, lib, "SshoBpfRouteUDP")
-	purego.RegisterLibFunc(&native.sendUDP, lib, "SshoBpfSendUDP")
-	purego.RegisterLibFunc(&native.releaseUDP, lib, "SshoBpfReleaseUDP")
+	purego.RegisterLibFunc(&native.listenPair, lib, "ssho_listen_pair")
+	purego.RegisterLibFunc(&native.open, lib, "ssho_bpf_open")
+	purego.RegisterLibFunc(&native.close, lib, "ssho_bpf_close")
+	purego.RegisterLibFunc(&native.update, lib, "ssho_bpf_update")
+	purego.RegisterLibFunc(&native.resolve, lib, "ssho_bpf_resolve")
+	purego.RegisterLibFunc(&native.routeUDP, lib, "ssho_bpf_route_udp")
+	purego.RegisterLibFunc(&native.sendUDP, lib, "ssho_bpf_send_udp")
+	purego.RegisterLibFunc(&native.releaseUDP, lib, "ssho_bpf_release_udp")
 	return nil
 })
 

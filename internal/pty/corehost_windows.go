@@ -39,9 +39,9 @@ func loadCoreHostAPI() (*coreHostAPI, error) {
 	}
 	api := &coreHostAPI{dll: windows.DLL{Name: path, Handle: h}}
 	for name, target := range map[string]*uintptr{
-		"CorePtyOpen":   &api.openProc,
-		"CorePtyResize": &api.resizeProc,
-		"CorePtyClose":  &api.closeProc,
+		"core_pty_open":   &api.openProc,
+		"core_pty_resize": &api.resizeProc,
+		"core_pty_close":  &api.closeProc,
 	} {
 		proc, findErr := api.dll.FindProc(name)
 		if findErr != nil {

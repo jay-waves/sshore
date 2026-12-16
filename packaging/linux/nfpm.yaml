@@ -10,6 +10,10 @@ license: GPL-3.0-only
 contents:
   - src: dist/ssho-native.so
     dst: /usr/lib/ssho/ssho-native.so
+  - src: dist/ssho-tunnel
+    dst: /usr/lib/ssho/ssho-tunnel
+    file_info:
+      mode: 0755
   - src: LICENSE.txt
     dst: /usr/share/doc/ssho/copyright
     packager: deb
@@ -34,8 +38,10 @@ overrides:
       - libcap2-bin
       - libbpf1
       - libstdc++6
+      - libssl3
   rpm:
     depends:
       - libcap
       - libbpf
       - libstdc++
+      - openssl-libs

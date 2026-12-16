@@ -30,10 +30,10 @@ var loadMount = sync.OnceValues(func() (*mountAPI, error) {
 	var api mountAPI
 	var check uintptr
 	for name, slot := range map[string]*uintptr{
-		"SshoFspMount":      &api.mount,
-		"SshoFspUnmount":    &api.unmount,
-		"SshoFspAddEntries": &api.addEntries,
-		"SshoFspCheck":      &check,
+		"ssho_fsp_mount":      &api.mount,
+		"ssho_fsp_unmount":    &api.unmount,
+		"ssho_fsp_add_entries": &api.addEntries,
+		"ssho_fsp_check":      &check,
 	} {
 		proc, err := dll.FindProc(name)
 		if err != nil {
@@ -106,7 +106,7 @@ func mountWinFSP(path *string, readOnly bool, v *volume) (func(), error) {
 		return nil, windows.NTStatus(code)
 	}
 	if *path == "*:" {
-		// SshoFspMount writes the assigned letter back into the UTF-16 buffer.
+		// ssho_fsp_mount writes the assigned letter back into the UTF-16 buffer.
 		*path = windows.UTF16PtrToString(point)
 	}
 	return func() {

@@ -11,7 +11,8 @@
 #define TUNLESS_PROTOCOL_MASK 0x7f
 
 static void *(*bpf_map_lookup_elem)(void *map, const void *key) = (void *)BPF_FUNC_map_lookup_elem;
-static long (*bpf_map_update_elem)(void *map, const void *key, const void *value, __u64 flags) = (void *)BPF_FUNC_map_update_elem;
+static long (*bpf_map_update_elem)(void *map, const void *key, const void *value,
+                                   __u64 flags) = (void *)BPF_FUNC_map_update_elem;
 static __u64 (*bpf_get_socket_cookie)(void *ctx) = (void *)BPF_FUNC_get_socket_cookie;
 static __u64 (*bpf_get_current_pid_tgid)(void) = (void *)BPF_FUNC_get_current_pid_tgid;
 static __u64 (*bpf_get_current_cgroup_id)(void) = (void *)BPF_FUNC_get_current_cgroup_id;
@@ -58,9 +59,12 @@ struct {
 
 static __always_inline int imported(__u32 addr, __u32 protocol) {
     __u8 *mask = bpf_map_lookup_elem(&dest4, &addr);
-    if (!mask) return 0;
-    if (protocol == IPPROTO_TCP) return *mask & 1;
-    if (protocol == IPPROTO_UDP) return *mask & 2;
+    if (!mask)
+        return 0;
+    if (protocol == IPPROTO_TCP)
+        return *mask & 1;
+    if (protocol == IPPROTO_UDP)
+        return *mask & 2;
     return 0;
 }
 
@@ -80,7 +84,7 @@ static __always_inline __u32 relay_address(__u64 cookie) {
 // A single LRU entry binds the full cookie to its destination. Never replace
 // another socket that happens to share the relay's 24 address bits.
 static __always_inline int udp_route(struct bpf_sock_addr *ctx, __u64 cookie,
-                                    struct config_value *cfg, int connected) {
+                                     struct config_value *cfg, int connected) {
     __u32 relay = relay_address(cookie);
     struct udp_route *old = bpf_map_lookup_elem(&udp_relay_map, &relay);
     if (old && old->cookie != cookie)
@@ -88,8 +92,7 @@ static __always_inline int udp_route(struct bpf_sock_addr *ctx, __u64 cookie,
     if (old && !connected) {
         if (old->original.protocol & TUNLESS_PROTOCOL_CONNECTED)
             return 1;
-        if (old->original.port != ctx->user_port ||
-            *(__u32 *)old->original.addr != ctx->user_ip4)
+        if (old->original.port != ctx->user_port || *(__u32 *)old->original.addr != ctx->user_ip4)
             return 0;
     } else {
         struct udp_route route = {.cookie = cookie};
@@ -166,7 +169,9 @@ static __always_inline int sendmsg4(struct bpf_sock_addr *ctx) {
 }
 
 SEC("cgroup/sendmsg4")
-int udp_sendmsg4(struct bpf_sock_addr *ctx) { return sendmsg4(ctx); }
+int udp_sendmsg4(struct bpf_sock_addr *ctx) {
+    return sendmsg4(ctx);
+}
 
 SEC("cgroup/recvmsg4")
 int udp_recvmsg4(struct bpf_sock_addr *ctx) {

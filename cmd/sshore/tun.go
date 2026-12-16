@@ -53,6 +53,9 @@ func startTun(tunnel tunConfig) (int, error) {
 		fmt.Fprintln(os.Stdout, record.HostIP)
 		return 0, nil
 	}
+	if !tunnel.WSL {
+		return runNativeTunnelConfig(context.Background(), tunnel)
+	}
 	if tunnelBackend == nil {
 		return 2, usage("tunnel is supported on Linux and Windows amd64")
 	}

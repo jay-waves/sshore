@@ -1,0 +1,404 @@
+#include "tunnel_client.hpp"
+
+#include "ssh_channel_stream.hpp"
+#ifdef _WIN32
+#include "divert_tcp_windows.hpp"
+#else
+#include "ebpf_tunnel_linux.hpp"
+#endif
+#include "tunnel_relay.hpp"
+#include "yamux_stream.hpp"
+
+#include <boost/capy/ex/async_waker.hpp>
+#include <boost/capy/ex/run_async.hpp>
+#include <boost/capy/ex/this_coro.hpp>
+#include <boost/capy/io/read.hpp>
+#include <boost/capy/io/write.hpp>
+#include <boost/capy/when_any.hpp>
+#include <boost/corosio/endpoint.hpp>
+#include <boost/corosio/ipv4_address.hpp>
+#include <boost/corosio/tcp_acceptor.hpp>
+#include <boost/corosio/tcp_socket.hpp>
+#include <spdlog/spdlog.h>
+
+#include <array>
+#include <cstdint>
+#include <deque>
+#include <exception>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <type_traits>
+#include <utility>
+#ifndef _WIN32
+#include <netinet/in.h>
+#include <unistd.h>
+#endif
+
+namespace ssho {
+namespace {
+
+using ssh_multiplexer = yamux::multiplexer<ssh_channel_stream>;
+
+#ifdef _WIN32
+using capture = divert_tcp;
+using flow_key = tuple;
+using udp_route = datagram;
+using udp_packet = divert_tcp::udp_packet;
+
+uint16_t udp_port(const flow_key &key) {
+    return key.dport;
+}
+flow_key udp_key(const udp_packet &packet) {
+    return packet.route.tuple;
+}
+udp_route udp_route_for(const udp_packet &packet) {
+    return packet.route;
+}
+#else
+using capture = ebpf_tunnel;
+using flow_key = ssho_udp_key;
+using udp_route = ssho_udp_key;
+using udp_packet = ebpf_udp_datagram;
+
+uint16_t udp_port(const flow_key &key) {
+    return key.binding.port;
+}
+flow_key udp_key(const udp_packet &packet) {
+    return packet.route;
+}
+udp_route udp_route_for(const udp_packet &packet) {
+    return packet.route;
+}
+#endif
+
+struct udp_association final {
+    udp_route route{};
+    std::mutex mutex;
+    std::deque<vec<uint8_t>> pending;
+    capy::async_waker readable;
+    bool closed = false;
+
+    bool push(vec<uint8_t> packet) {
+        std::lock_guard lock(mutex);
+        if (closed || pending.size() >= 128)
+            return false;
+        pending.push_back(std::move(packet));
+        readable.wake();
+        return true;
+    }
+};
+
+struct udp_flows final {
+    std::mutex mutex;
+    std::map<flow_key, std::shared_ptr<udp_association>> entries;
+};
+
+struct udp_flow_lease final {
+    std::shared_ptr<udp_flows> flows;
+    std::shared_ptr<capture> capture;
+    flow_key key;
+    std::shared_ptr<udp_association> association;
+
+    ~udp_flow_lease() {
+        {
+            std::lock_guard lock(association->mutex);
+            association->closed = true;
+        }
+        association->readable.wake();
+        std::lock_guard lock(flows->mutex);
+        auto it = flows->entries.find(key);
+        if (it != flows->entries.end() && it->second == association)
+            flows->entries.erase(it);
+#ifndef _WIN32
+        capture->release_udp(association->route);
+#endif
+    }
+};
+
+task<results<>> write_udp_packets(ssh_multiplexer::stream &stream,
+                                  const std::shared_ptr<udp_association> &association) {
+    for (;;) {
+        vec<uint8_t> packet;
+        bool found = false;
+        {
+            std::lock_guard lock(association->mutex);
+            if (!association->pending.empty()) {
+                packet = std::move(association->pending.front());
+                association->pending.pop_front();
+                found = true;
+            } else if (association->closed) {
+                co_return {std::make_error_code(std::errc::operation_canceled)};
+            }
+        }
+        if (!found) {
+            auto [error] = co_await association->readable.wait();
+            if (error)
+                co_return {error};
+            continue;
+        }
+        const size_t size = packet.size();
+        const arr<uint8_t, 2> header = {static_cast<uint8_t>(size >> 8),
+                                        static_cast<uint8_t>(size)};
+        auto [header_error, header_size] =
+            co_await capy::write(stream, capy::const_buffer(header.data(), header.size()));
+        if (header_error || header_size != header.size())
+            co_return {header_error ? header_error : std::make_error_code(std::errc::io_error)};
+        auto [payload_error, payload_size] =
+            co_await capy::write(stream, capy::const_buffer(packet.data(), size));
+        if (payload_error || payload_size != size)
+            co_return {payload_error ? payload_error : std::make_error_code(std::errc::io_error)};
+    }
+}
+
+task<results<>> read_udp_replies(ssh_multiplexer::stream &stream,
+                                 const std::shared_ptr<capture> &capture,
+                                 const std::shared_ptr<udp_association> &association) {
+    arr<uint8_t, 2> header{};
+    vec<uint8_t> packet(65507);
+    for (;;) {
+        auto [header_error, header_size] =
+            co_await capy::read(stream, capy::mutable_buffer(header.data(), header.size()));
+        if (header_error || header_size != header.size())
+            co_return {header_error ? header_error
+                                    : std::make_error_code(std::errc::protocol_error)};
+        const size_t size = static_cast<size_t>((header[0] << 8) | header[1]);
+        auto [read_error, read_size] =
+            co_await capy::read(stream, capy::mutable_buffer(packet.data(), size));
+        if (read_error || read_size != size)
+            co_return {read_error ? read_error : std::make_error_code(std::errc::protocol_error)};
+#ifdef _WIN32
+        udp_packet route{association->route, {}};
+        const DWORD error = capture->send_udp(association->route.tuple.dport % 4, route,
+                                              std::span<const uint8_t>(packet.data(), size));
+        if (error != ERROR_SUCCESS)
+            co_return {error_code(static_cast<int>(error), std::system_category())};
+#else
+        auto error =
+            capture->send_udp(association->route, std::span<const uint8_t>(packet.data(), size));
+        if (error)
+            co_return {error};
+#endif
+    }
+}
+
+task<results<>> run_udp_association(std::shared_ptr<ssh_multiplexer> multiplexer,
+                                    std::shared_ptr<capture> capture,
+                                    std::shared_ptr<udp_flows> flows, flow_key key,
+                                    std::shared_ptr<udp_association> association) {
+    udp_flow_lease lease{flows, capture, key, association};
+    auto stream = multiplexer->open_stream();
+    if (stream.id() == 0)
+        co_return {std::make_error_code(std::errc::connection_aborted)};
+    const uint16_t port = udp_port(key);
+    const arr<uint8_t, 3> request = {'u', static_cast<uint8_t>(port >> 8),
+                                     static_cast<uint8_t>(port)};
+    auto [request_error, request_size] =
+        co_await capy::write(stream, capy::const_buffer(request.data(), request.size()));
+    if (request_error || request_size != request.size()) {
+        stream.reset();
+        co_return {request_error ? request_error : std::make_error_code(std::errc::io_error)};
+    }
+    uint8_t status = 1;
+    auto [status_error, status_size] =
+        co_await capy::read(stream, capy::mutable_buffer(&status, sizeof(status)));
+    if (status_error || status_size != 1 || status != 0) {
+        stream.reset();
+        co_return {status_error ? status_error
+                                : std::make_error_code(std::errc::connection_refused)};
+    }
+    auto outcome = co_await capy::when_any(write_udp_packets(stream, association),
+                                           read_udp_replies(stream, capture, association));
+    (void)outcome;
+    stream.reset();
+    co_return {error_code{}};
+}
+
+task<results<>> relay_local_socket(std::shared_ptr<ssh_multiplexer> multiplexer,
+                                   csio::tcp_socket local, uint16_t target_port,
+                                   std::shared_ptr<capture> divert = {},
+                                   uint16_t reflected_port = 0) {
+    auto stream = multiplexer->open_stream();
+    if (stream.id() == 0) {
+        local.close();
+        co_return {std::make_error_code(std::errc::connection_aborted)};
+    }
+    const arr<uint8_t, 3> destination = {'t', static_cast<uint8_t>(target_port >> 8),
+                                         static_cast<uint8_t>(target_port)};
+    auto [prefix_error, prefix_size] =
+        co_await capy::write(stream, capy::const_buffer(destination.data(), destination.size()));
+    if (prefix_error || prefix_size != destination.size()) {
+        stream.reset();
+        local.close();
+        co_return {prefix_error ? prefix_error : std::make_error_code(std::errc::io_error)};
+    }
+    uint8_t status = 1;
+    auto [status_error, status_size] =
+        co_await capy::read(stream, capy::mutable_buffer(&status, sizeof(status)));
+    if (status_error || status_size != 1 || status != 0) {
+        stream.reset();
+        local.close();
+        co_return {status_error ? status_error
+                                : std::make_error_code(std::errc::connection_refused)};
+    }
+    auto [error] = co_await relay(local, stream);
+#ifdef _WIN32
+    if (divert && reflected_port != 0)
+        divert->finish(reflected_port);
+#endif
+    local.close();
+    co_return {error};
+}
+
+task<results<>> accept_local_sockets(csio::io_context &context,
+                                     std::shared_ptr<ssh_multiplexer> multiplexer,
+                                     const tunnel_client_config &config) {
+    csio::tcp_acceptor acceptor(context);
+    std::shared_ptr<capture> capture;
+#ifdef _WIN32
+    if (auto error = acceptor.open(); error)
+        co_return {error};
+    if (auto error = acceptor.bind({csio::ipv4_address::loopback(), config.listener_port}); error)
+        co_return {error};
+    if (auto error = acceptor.listen(); error)
+        co_return {error};
+    if (config.divert_ip != 0) {
+        capture = std::make_shared<capture>(config.divert_ip, acceptor.local_endpoint().port());
+    }
+#else
+    if (!config.cgroup_path.empty()) {
+        capture = std::make_shared<capture>(config.cgroup_path, config.listener_port);
+        if (auto error = capture->update_destination(config.virtual_ip, config.protocol_mask, true);
+            error)
+            co_return {error};
+        const int listener = capture->release_tcp_listener();
+        if (auto error = acceptor.assign(listener); error) {
+            close(listener);
+            co_return {error};
+        }
+    } else {
+        if (auto error = acceptor.open(); error)
+            co_return {error};
+        if (auto error = acceptor.bind({csio::ipv4_address::loopback(), config.listener_port});
+            error)
+            co_return {error};
+        if (auto error = acceptor.listen(); error)
+            co_return {error};
+    }
+#endif
+    auto executor = co_await capy::this_coro::executor;
+    auto udp_flows = std::make_shared<udp_flows>();
+    std::thread udp_reader;
+    if (capture && (config.protocol_mask & 2)) {
+        udp_reader = std::thread([capture, multiplexer, udp_flows, executor] {
+            auto deliver = [&](udp_packet packet) {
+                const flow_key key = udp_key(packet);
+                std::shared_ptr<udp_association> association;
+                bool start = false;
+                {
+                    std::lock_guard lock(udp_flows->mutex);
+                    auto it = udp_flows->entries.find(key);
+                    if (it != udp_flows->entries.end()) {
+                        association = it->second;
+                    } else if (udp_flows->entries.size() < 4096) {
+                        association = std::make_shared<udp_association>();
+                        association->route = udp_route_for(packet);
+                        udp_flows->entries.emplace(key, association);
+                        start = true;
+                    }
+                }
+                if (!association)
+                    return;
+                if (!association->push(std::move(packet.payload)))
+                    return;
+                if (start) {
+                    capy::run_async(executor, [](auto result) noexcept {
+                        using result = std::decay_t<decltype(result)>;
+                        if constexpr (std::is_same_v<result, std::exception_ptr>) {
+                            if (result)
+                                spdlog::error("UDP tunnel association raised an exception");
+                        } else if (std::get<0>(result)) {
+                            spdlog::debug("UDP tunnel association ended: {}",
+                                          std::get<0>(result).message());
+                        }
+                    })(run_udp_association(multiplexer, capture, udp_flows, key, association));
+                }
+            };
+#ifdef _WIN32
+            udp_packet packet;
+            while (capture->receive_udp(&packet))
+                deliver(std::move(packet));
+#else
+            vec<udp_packet> packets;
+            for (;;) {
+                if (auto error = capture->receive_udp_batch(&packets); error) {
+                    spdlog::error("eBPF UDP packet pump failed: {}", error.message());
+                    return;
+                }
+                for (auto &packet : packets)
+                    deliver(std::move(packet));
+            }
+#endif
+        });
+    }
+    if (config.report_ready) {
+        std::cout << "READY\n";
+        std::cout.flush();
+    }
+    spdlog::info("Yamux tunnel listening on 127.0.0.1:{}", acceptor.local_endpoint().port());
+    for (;;) {
+        auto [error, local] = co_await acceptor.accept();
+        if (error) {
+            if (error != capy::cond::canceled)
+                multiplexer->shutdown(error);
+#ifdef _WIN32
+            if (capture)
+                capture->stop();
+#endif
+            if (udp_reader.joinable())
+                udp_reader.join();
+            co_return {error};
+        }
+        u16 destination_port = config.target_port;
+        uint16_t reflected_port = 0;
+        if (capture) {
+            reflected_port = local.remote_endpoint().port();
+            destination_port = capture->claim(reflected_port);
+            if (destination_port == 0) {
+                local.close();
+                continue;
+            }
+        }
+        capy::run_async(
+            executor,
+            [](auto result) noexcept {
+                using result = std::decay_t<decltype(result)>;
+                if constexpr (std::is_same_v<result, std::exception_ptr>) {
+                    if (result)
+                        spdlog::error("local tunnel flow raised an exception");
+                } else if (std::get<0>(result) && std::get<0>(result) != capy::error::canceled) {
+                    spdlog::debug("local tunnel flow ended: {}", std::get<0>(result).message());
+                }
+            })(relay_local_socket(multiplexer, std::move(local), destination_port, capture,
+                                  reflected_port));
+    }
+}
+
+} // namespace
+
+task<results<>> run_tunnel_client(csio::io_context &context, ssh_channel_stream &transport,
+                                  tunnel_client_config config) {
+    auto multiplexer = std::make_shared<ssh_multiplexer>(transport, yamux::role::client);
+    auto outcome = co_await capy::when_any(multiplexer->run(),
+                                           accept_local_sockets(context, multiplexer, config));
+    (void)outcome;
+    auto error = multiplexer->failure();
+    if (error == capy::error::eof)
+        error.clear();
+    multiplexer->shutdown();
+    co_return {error};
+}
+
+} // namespace ssho

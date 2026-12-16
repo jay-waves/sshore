@@ -46,17 +46,17 @@ var loadDivert = sync.OnceValues(func() (*divertAPI, error) {
 	dll := windows.DLL{Name: path, Handle: h}
 	api := new(divertAPI)
 	for name, slot := range map[string]*uintptr{
-		"SshoRoutesCreate":       &api.create,
-		"SshoRoutesDestroy":      &api.destroy,
-		"SshoRoutesHost":         &api.host,
-		"SshoRoutesClaim":        &api.claim,
-		"SshoDivertPumpFlows":    &api.pump,
-		"SshoDivertSendUDP":      &api.replies,
-		"SshoDivertOpen":         &api.open,
-		"SshoDivertReceiveBatch": &api.receive,
-		"SshoDivertSend":         &api.send,
-		"SshoDivertShutdown":     &api.shutdown,
-		"SshoDivertClose":        &api.close,
+		"ssho_routes_create":       &api.create,
+		"ssho_routes_destroy":      &api.destroy,
+		"ssho_routes_host":         &api.host,
+		"ssho_routes_claim":        &api.claim,
+		"ssho_divert_pump_flows":    &api.pump,
+		"ssho_divert_send_udp":      &api.replies,
+		"ssho_divert_open":         &api.open,
+		"ssho_divert_receive_batch": &api.receive,
+		"ssho_divert_send":         &api.send,
+		"ssho_divert_shutdown":     &api.shutdown,
+		"ssho_divert_close":        &api.close,
 	} {
 		proc, err := dll.FindProc(name)
 		if err != nil {

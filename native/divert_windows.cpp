@@ -2,30 +2,28 @@
 #include <array>
 #include <bitset>
 #include <chrono>
-#include <unordered_map>
-#include <vector>
 #include <mutex>
 #include <span>
+#include <unordered_map>
+#include <vector>
 #define WINDIVERTEXPORT extern
-#include <windivert.h>
 #include <cstdint>
 #include <cstring>
+#include <windivert.h>
 
 #include "divert_batch.h"
-static_assert(sizeof(Packet) == 88 && sizeof(WINDIVERT_ADDRESS) == sizeof(Packet::address));
+static_assert(sizeof(packet) == 88 && sizeof(WINDIVERT_ADDRESS) == sizeof(packet::address));
 constexpr UINT batchLimit = udpBatchLimit;
 static_assert(batchLimit <= WINDIVERT_BATCH_MAX);
 
 #define API extern "C" __declspec(dllexport)
 
-API HANDLE SshoDivertOpen(const char *filter, int16_t priority)
-{
+API HANDLE ssho_divert_open(const char *filter, int16_t priority) {
     return WinDivertOpen(filter, WINDIVERT_LAYER_NETWORK, priority, 0);
 }
 
 // WinDivert returns concatenated IP packets and one address per packet.
-static constexpr UINT packetLength(const uint8_t *p, UINT remaining)
-{
+static constexpr UINT packet_length(const uint8_t *p, UINT remaining) {
     if (remaining < 20)
         return 0;
     UINT length;
@@ -46,21 +44,20 @@ static_assert([] {
     constexpr uint8_t v4[36] = {0x46, 0, 0, 36};
     constexpr uint8_t v6[56] = {0x60, 0, 0, 0, 0, 16};
     constexpr uint8_t invalid[20] = {0x44, 0, 0, 20};
-    return packetLength(v4, 36) == 36 && !packetLength(v4, 35) &&
-           packetLength(v6, 56) == 56 && !packetLength(v6, 55) && !packetLength(invalid, 20);
+    return packet_length(v4, 36) == 36 && !packet_length(v4, 35) && packet_length(v6, 56) == 56 &&
+           !packet_length(v6, 55) && !packet_length(invalid, 20);
 }());
 
 // All calls are synchronous. Sizes at the ABI boundary count bytes and packets,
 // while WinDivert uses bytes for both buffers.
-API DWORD SshoDivertReceiveBatch(HANDLE handle, uint8_t *data, size_t capacity,
-                            Packet *packets, size_t slots, UINT *bytes, UINT *count)
-{
+API DWORD ssho_divert_receive_batch(HANDLE handle, uint8_t *data, size_t capacity, packet *packets,
+                                    size_t slots, UINT *bytes, UINT *count) {
     if (!capacity || capacity > UINT32_MAX || !slots || slots > batchLimit)
         return ERROR_INVALID_PARAMETER;
     WINDIVERT_ADDRESS addresses[batchLimit];
     UINT size = static_cast<UINT>(slots * sizeof(WINDIVERT_ADDRESS));
-    if (!WinDivertRecvEx(handle, data, static_cast<UINT>(capacity), bytes, 0,
-                         addresses, &size, nullptr))
+    if (!WinDivertRecvEx(handle, data, static_cast<UINT>(capacity), bytes, 0, addresses, &size,
+                         nullptr))
         return GetLastError();
     if (!*bytes || *bytes > capacity || !size || size % sizeof(WINDIVERT_ADDRESS) ||
         size > slots * sizeof(WINDIVERT_ADDRESS))
@@ -69,7 +66,7 @@ API DWORD SshoDivertReceiveBatch(HANDLE handle, uint8_t *data, size_t capacity,
     *count = static_cast<UINT>(size / sizeof(WINDIVERT_ADDRESS));
     UINT offset = 0;
     for (UINT i = 0; i < *count; ++i) {
-        const UINT length = packetLength(data + offset, *bytes - offset);
+        const UINT length = packet_length(data + offset, *bytes - offset);
         if (!length)
             return ERROR_INVALID_DATA;
         offset += length;
@@ -80,9 +77,8 @@ API DWORD SshoDivertReceiveBatch(HANDLE handle, uint8_t *data, size_t capacity,
     return offset == *bytes ? ERROR_SUCCESS : ERROR_INVALID_DATA;
 }
 
-API DWORD SshoDivertSend(HANDLE handle, uint8_t *data, size_t bytes,
-                         const Packet *packets, size_t count)
-{
+API DWORD ssho_divert_send(HANDLE handle, uint8_t *data, size_t bytes, const packet *packets,
+                           size_t count) {
     if (!bytes || bytes > UINT32_MAX || !count || count > batchLimit)
         return ERROR_INVALID_PARAMETER;
     WINDIVERT_ADDRESS addresses[batchLimit];
@@ -109,29 +105,28 @@ API DWORD SshoDivertSend(HANDLE handle, uint8_t *data, size_t bytes,
     return sent == bytes ? ERROR_SUCCESS : ERROR_WRITE_FAULT;
 }
 
-API BOOL SshoDivertShutdown(HANDLE handle)
-{
+API BOOL ssho_divert_shutdown(HANDLE handle) {
     return WinDivertShutdown(handle, WINDIVERT_SHUTDOWN_RECV);
 }
 
-API BOOL SshoDivertClose(HANDLE handle)
-{
+API BOOL ssho_divert_close(HANDLE handle) {
     return WinDivertClose(handle);
 }
 
 // The table belongs to the tunnel, not the filter handle. During filter
 // replacement the draining and replacement readers share the same mappings.
 namespace {
-using Clock = std::chrono::steady_clock;
+using clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 constexpr unsigned firstPort = 49152;
 constexpr unsigned flowLimit = 4096;
 constexpr uint32_t loopback = 0x0100007f; // IPv4 bytes in memory on amd64
 
-uint16_t port(const uint8_t *p) { return uint16_t(p[0] << 8 | p[1]); }
-Tuple endpoints(const uint8_t *ip, unsigned off)
-{
-    Tuple t{};
+uint16_t port(const uint8_t *p) {
+    return uint16_t(p[0] << 8 | p[1]);
+}
+tuple endpoints(const uint8_t *ip, unsigned off) {
+    tuple t{};
     std::memcpy(&t.src, ip + 12, 4);
     std::memcpy(&t.dst, ip + 16, 4);
     t.sport = port(ip + off);
@@ -139,16 +134,15 @@ Tuple endpoints(const uint8_t *ip, unsigned off)
     return t;
 }
 
-struct Flow {
-    Tuple original;
+struct flow {
+    tuple original;
     uint32_t sequence;
-    Clock::time_point expires;
+    clock::time_point expires;
     bool claimed;
 };
 
-struct TupleHash {
-    size_t operator()(const Tuple &t) const noexcept
-    {
+struct tuple_hash {
+    size_t operator()(const tuple &t) const noexcept {
         // MSVC indexes buckets with the low bits. IPv4 addresses here are
         // network bytes, so neighboring hosts can differ in the high byte.
         uint64_t v = (uint64_t(t.src) << 32) | t.dst;
@@ -159,37 +153,36 @@ struct TupleHash {
     }
 };
 
-struct Routes {
-    Routes() { forward.reserve(flowLimit); }
+struct routes {
+    routes() {
+        forward.reserve(flowLimit);
+    }
 
     std::mutex mu;
     // One serialized writer per lane. The TCP lock is independent.
     std::array<std::vector<uint8_t>, 4> replies;
     std::bitset<65536> active;
-    std::unordered_map<Tuple, uint16_t, TupleHash> forward;
+    std::unordered_map<tuple, uint16_t, tuple_hash> forward;
     // A reflected port is unique across the tunnel. Direct lookup avoids a
     // second tree traversal on replies and on listener accept.
-    std::array<Flow, 65536 - firstPort> slots{};
-    Clock::time_point nextSweep{};
+    std::array<flow, 65536 - firstPort> slots{};
+    clock::time_point nextSweep{};
     unsigned cursor = 0;
     uint16_t relay = 0;
 
-    Flow *find(uint32_t ip, uint16_t p)
-    {
+    flow *find(uint32_t ip, uint16_t p) {
         if (p < firstPort)
             return nullptr;
         auto &f = slots[p - firstPort];
         return f.original.dst == ip && ip ? &f : nullptr;
     }
 
-    void remove(Flow &f)
-    {
+    void remove(flow &f) {
         forward.erase(f.original);
         f = {};
     }
 
-    bool translate(uint8_t *p, unsigned off, Clock::time_point now)
-    {
+    bool translate(uint8_t *p, unsigned off, clock::time_point now) {
         const auto t = endpoints(p, off);
         if (t.src == loopback && t.sport == relay) {
             if (auto f = find(t.dst, t.dport); f && f->expires > now) {
@@ -240,17 +233,15 @@ struct Routes {
 
 } // namespace
 
-API Routes *SshoRoutesCreate() try
-{
-    return new Routes{};
-} catch (const std::bad_alloc &) {
+API routes *ssho_routes_create() try { return new routes{}; } catch (const std::bad_alloc &) {
     return nullptr;
 }
 
-API void SshoRoutesDestroy(Routes *r) { delete r; }
+API void ssho_routes_destroy(routes *r) {
+    delete r;
+}
 
-API void SshoRoutesHost(Routes *r, uint32_t ip, uint16_t relay)
-{
+API void ssho_routes_host(routes *r, uint32_t ip, uint16_t relay) {
     std::lock_guard lock(r->mu);
     r->active[ip >> 16] = relay != 0;
     if (relay)
@@ -261,13 +252,12 @@ API void SshoRoutesHost(Routes *r, uint32_t ip, uint16_t relay)
                 r->remove(f);
 }
 
-API unsigned SshoRoutesClaim(Routes *r, uint32_t ip, uint16_t p, BOOL finish)
-{
+API unsigned ssho_routes_claim(routes *r, uint32_t ip, uint16_t p, BOOL finish) {
     std::lock_guard lock(r->mu);
     auto f = r->find(ip, p);
     if (!f)
         return 0;
-    const auto now = Clock::now();
+    const auto now = clock::now();
     if (finish) {
         f->expires = now + 2min;
         return 0;
@@ -275,20 +265,20 @@ API unsigned SshoRoutesClaim(Routes *r, uint32_t ip, uint16_t p, BOOL finish)
     if (f->claimed || f->expires <= now)
         return 0;
     f->claimed = true;
-    f->expires = Clock::time_point::max();
+    f->expires = clock::time_point::max();
     return f->original.dport;
 }
 
 // Stay in native code across TCP-only batches. The caller borrows UDP slices
 // until the next pump. Mixed batches need scratch space only after a UDP gap.
-API DWORD SshoDivertPumpFlows(HANDLE handle, Routes *r, uint8_t *data, size_t capacity,
-                         Datagram *udp, UINT *received) try
-{
-    Packet packets[batchLimit];
+API DWORD ssho_divert_pump_flows(HANDLE handle, routes *r, uint8_t *data, size_t capacity,
+                                 datagram *udp, UINT *received) try {
+    packet packets[batchLimit];
     std::array<UINT, batchLimit> starts;
     for (;;) {
         UINT bytes, count;
-        DWORD err = SshoDivertReceiveBatch(handle, data, capacity, packets, batchLimit, &bytes, &count);
+        DWORD err =
+            ssho_divert_receive_batch(handle, data, capacity, packets, batchLimit, &bytes, &count);
         if (err)
             return err;
         UINT offset = 0, kept = 0, total = 0, n = 0;
@@ -296,7 +286,7 @@ API DWORD SshoDivertPumpFlows(HANDLE handle, Routes *r, uint8_t *data, size_t ca
         {
             // UDP-only batches do not touch the TCP table or block accepts.
             std::unique_lock lock(r->mu, std::defer_lock);
-            Clock::time_point now{};
+            clock::time_point now{};
             for (auto &pkt : std::span(packets, count)) {
                 const UINT start = offset;
                 auto p = data + start;
@@ -306,7 +296,7 @@ API DWORD SshoDivertPumpFlows(HANDLE handle, Routes *r, uint8_t *data, size_t ca
                     if (p[9] == 6 && pkt.length >= off + 20) {
                         if (!lock.owns_lock()) {
                             lock.lock();
-                            now = Clock::now();
+                            now = clock::now();
                         }
                         if (!r->translate(p, off, now))
                             continue;
@@ -326,14 +316,14 @@ API DWORD SshoDivertPumpFlows(HANDLE handle, Routes *r, uint8_t *data, size_t ca
         }
         if (kept) {
             // Compact disjoint runs after releasing the route lock.
-            auto batch = packDivertBatch(data, std::span(starts).first(kept),
-                                         packets, total, n != 0);
-            err = SshoDivertSend(handle, batch.data, total, packets, kept);
+            auto batch =
+                pack_divert_batch(data, std::span(starts).first(kept), packets, total, n != 0);
+            err = ssho_divert_send(handle, batch.data, total, packets, kept);
             if (err)
                 return err;
         }
         if (n) {
-            groupDatagrams(std::span(udp, n));
+            group_datagrams(std::span(udp, n));
             *received = n;
             return ERROR_SUCCESS;
         }
@@ -342,16 +332,15 @@ API DWORD SshoDivertPumpFlows(HANDLE handle, Routes *r, uint8_t *data, size_t ca
     return ERROR_NOT_ENOUGH_MEMORY;
 }
 
-API DWORD SshoDivertSendUDP(HANDLE handle, Routes *routes, size_t lane,
-                            DivertReply *const *items, size_t count) try
-{
+API DWORD ssho_divert_send_udp(HANDLE handle, routes *routes, size_t lane,
+                               divert_reply *const *items, size_t count) try {
     if (!count || count > batchLimit || lane >= routes->replies.size())
         return ERROR_INVALID_PARAMETER;
-    Packet packets[batchLimit];
-    auto data = packDivertReplies(std::span(items, count), routes->replies[lane], packets);
+    packet packets[batchLimit];
+    auto data = pack_divert_replies(std::span(items, count), routes->replies[lane], packets);
     if (data.empty())
         return ERROR_INVALID_DATA;
-    return SshoDivertSend(handle, data.data(), data.size(), packets, count);
+    return ssho_divert_send(handle, data.data(), data.size(), packets, count);
 } catch (const std::bad_alloc &) {
     return ERROR_NOT_ENOUGH_MEMORY;
 }

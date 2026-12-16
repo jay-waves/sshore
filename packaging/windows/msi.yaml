@@ -22,6 +22,9 @@ components:
       - source: ../../dist/ssho.exe
         version: '{{ .VERSION }}.0'
   - files:
+      - source: ../../dist/ssho-tunnel.exe
+        version: '{{ .VERSION }}.0'
+  - files:
       - source: ../../dist/ssho-native.dll
         version: '{{ .VERSION }}.0'
   - files:

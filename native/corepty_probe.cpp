@@ -1,11 +1,17 @@
-#include <Windows.h>
 #include "corepty.h"
+#include <Windows.h>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <vector>
 
-#define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s failed, error %lu\n", #x, GetLastError()); std::exit(1); } } while (0)
+#define CHECK(x)                                                                                   \
+    do {                                                                                           \
+        if (!(x)) {                                                                                \
+            fprintf(stderr, "%s failed, error %lu\n", #x, GetLastError());                         \
+            std::exit(1);                                                                          \
+        }                                                                                          \
+    } while (0)
 
 static int client() {
     HANDLE in = GetStdHandle(STD_INPUT_HANDLE), out = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -14,9 +20,11 @@ static int client() {
         DWORD n;
         INPUT_RECORD record{};
         CHECK(ReadConsoleInputW(in, &record, 1, &n) && n);
-        if (record.EventType != KEY_EVENT || !record.Event.KeyEvent.bKeyDown) continue;
+        if (record.EventType != KEY_EVENT || !record.Event.KeyEvent.bKeyDown)
+            continue;
         wchar_t key = record.Event.KeyEvent.uChar.UnicodeChar;
-        if (key == 'q') return 0;
+        if (key == 'q')
+            return 0;
         CONSOLE_SCREEN_BUFFER_INFO info{};
         CHECK(GetConsoleScreenBufferInfo(out, &info));
         char line[64];
@@ -25,7 +33,7 @@ static int client() {
     }
 }
 
-struct Pty {
+struct pty {
     HPCON token{};
     HANDLE input{}, output{}, child{};
     std::string log;
@@ -33,28 +41,30 @@ struct Pty {
     void start(COORD size, const wchar_t *shell) {
         HANDLE r, w;
         CHECK(CreatePipe(&r, &input, nullptr, 0) && CreatePipe(&output, &w, nullptr, 0));
-        HRESULT hr = CorePtyOpen(size, r, w, &token);
-        if (FAILED(hr)) fprintf(stderr, "open %lx\n", hr);
+        HRESULT hr = core_pty_open(size, r, w, &token);
+        if (FAILED(hr))
+            fprintf(stderr, "open %lx\n", hr);
         CHECK(SUCCEEDED(hr));
         CloseHandle(r);
         CloseHandle(w);
         STARTUPINFOEXW si{};
         si.StartupInfo.cb = sizeof(si);
         si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        si.StartupInfo.hStdInput = si.StartupInfo.hStdOutput = si.StartupInfo.hStdError = INVALID_HANDLE_VALUE;
+        si.StartupInfo.hStdInput = si.StartupInfo.hStdOutput = si.StartupInfo.hStdError =
+            INVALID_HANDLE_VALUE;
         SIZE_T bytes = 0;
         InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
         std::vector<BYTE> data(bytes);
         si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(data.data());
         CHECK(InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &bytes));
         CHECK(UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-              token, sizeof(token), nullptr, nullptr));
+                                        token, sizeof(token), nullptr, nullptr));
         PROCESS_INFORMATION pi{};
         wchar_t path[MAX_PATH], args[] = L"probe client";
         wchar_t script[] = L"niu --norc -i";
         CHECK(GetModuleFileNameW(nullptr, path, MAX_PATH));
-        CHECK(CreateProcessW(shell ? shell : path, shell ? script : args, nullptr, nullptr, FALSE, EXTENDED_STARTUPINFO_PRESENT,
-                             nullptr, nullptr, &si.StartupInfo, &pi));
+        CHECK(CreateProcessW(shell ? shell : path, shell ? script : args, nullptr, nullptr, FALSE,
+                             EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, &si.StartupInfo, &pi));
         DeleteProcThreadAttributeList(si.lpAttributeList);
         CloseHandle(pi.hThread);
         child = pi.hProcess;
@@ -63,7 +73,8 @@ struct Pty {
 
     void send(char key, bool shell) {
         std::string data(1, key);
-        if (shell) data = key == 'q' ? "exit 0\r" : "echo reply-'" + data + "X'\r";
+        if (shell)
+            data = key == 'q' ? "exit 0\r" : "echo reply-'" + data + "X'\r";
         DWORD n;
         CHECK(WriteFile(input, data.data(), DWORD(data.size()), &n, nullptr) && n == data.size());
     }
@@ -73,12 +84,16 @@ struct Pty {
         while (log.find(text) == std::string::npos && GetTickCount64() < end) {
             DWORD n;
             CHECK(PeekNamedPipe(output, nullptr, 0, nullptr, &n, nullptr));
-            if (!n) { Sleep(10); continue; }
+            if (!n) {
+                Sleep(10);
+                continue;
+            }
             char buf[1024];
             CHECK(ReadFile(output, buf, sizeof(buf), &n, nullptr));
             log.append(buf, n);
         }
-        if (log.find(text) == std::string::npos) fprintf(stderr, "wanted %s got %s\n", text, log.c_str());
+        if (log.find(text) == std::string::npos)
+            fprintf(stderr, "wanted %s got %s\n", text, log.c_str());
         CHECK(log.find(text) != std::string::npos);
         puts(text);
     }
@@ -90,25 +105,27 @@ struct Pty {
         CHECK(GetExitCodeProcess(child, &code) && code == 0);
         CloseHandle(child);
         CloseHandle(input);
-        CHECK(SUCCEEDED(CorePtyClose(token)));
+        CHECK(SUCCEEDED(core_pty_close(token)));
         CloseHandle(output);
     }
 };
 
 int wmain(int argc, wchar_t **argv) {
-    if (argc == 2 && !wcscmp(argv[1], L"client")) return client();
+    if (argc == 2 && !wcscmp(argv[1], L"client"))
+        return client();
     const wchar_t *shell = argc == 2 ? argv[1] : nullptr;
     setvbuf(stdout, nullptr, _IONBF, 0);
     printf("host %lu\n", GetCurrentProcessId());
-    Pty a, b;
+    pty a, b;
     a.start({80, 24}, shell);
     b.start({100, 30}, shell);
-    if (shell) Sleep(500);
+    if (shell)
+        Sleep(500);
     a.send('a', shell);
     b.send('b', shell);
     a.expect(shell ? "reply-aX" : "reply-a-80x24!");
     b.expect(shell ? "reply-bX" : "reply-b-100x30!");
-    CHECK(SUCCEEDED(CorePtyResize(a.token, {90, 28})));
+    CHECK(SUCCEEDED(core_pty_resize(a.token, {90, 28})));
     Sleep(200);
     a.send('c', shell);
     a.expect(shell ? "reply-cX" : "reply-c-90x28!");

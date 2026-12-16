@@ -1,82 +1,60 @@
 #define WINFSP_DLL_INTERNAL
-#include <winfsp/winfsp.h>
-#include <winternl.h>
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
-#include <memory>
-#include <new>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <shared_mutex>
 #include <string>
+#include <winfsp/winfsp.h>
+#include <winternl.h>
+
+#include "mount_abi_windows.hpp"
 
 #define API extern "C" __declspec(dllexport)
 
 namespace {
-using FS = FSP_FILE_SYSTEM;
-using Info = FSP_FSCTL_FILE_INFO;
-using Volume = FSP_FSCTL_VOLUME_INFO;
+using fs = FSP_FILE_SYSTEM;
+using info = FSP_FSCTL_FILE_INFO;
+using volume_info = FSP_FSCTL_VOLUME_INFO;
 
-// Synchronous ABI shared with internal/mnt/sftp/dispatch_windows.go. All pointers
-// in a request are borrowed for the duration of one callback.
-enum class Op : UINT32 {
-    Volume, Stat, Open, Create, Close, Read, Write, Flush, GetInfo,
-    SetBasic, SetSize, CanDelete, Remove, Rename, List,
-};
-
-struct Metadata {
-    UINT64 size, modified;
-    UINT32 attributes;
-};
-
-struct Request {
-    Op op;
-    UINT32 options, access, attributes;
-    PVOID handle;
-    PWSTR name;
-    PVOID buffer;
-    UINT64 offset, writeTime;
-    UINT32 length, transferred;
-    Metadata info;
-};
-static_assert(sizeof(Request) == 88);
-using Callback = NTSTATUS (*)(ULONG_PTR, Request *);
-
-struct Node {
+struct node {
     std::wstring name;
     UINT64 index, generation = 0;
     size_t refs = 0;
     std::mutex update;
 };
 
-struct File {
-    std::shared_ptr<Node> node;
+struct file {
+    std::shared_ptr<node> node;
     std::shared_mutex io;
     UINT64 generation = 0;
-    File *next, **link;
+    file *next, **link;
     PVOID directory;
-    ~File() { FspFileSystemDeleteDirectoryBuffer(&directory); }
+    ~file() {
+        FspFileSystemDeleteDirectoryBuffer(&directory);
+    }
 };
 
-struct Mount {
+struct mount {
     ULONG_PTR id;
-    Callback callback;
-    FS *fs = nullptr;
+    callback callback;
+    fs *fs = nullptr;
     std::unique_ptr<BYTE[]> security;
     // Rename and deletion exclude path users. The registry lock never spans SFTP.
     std::shared_mutex names;
     std::mutex registry;
-    std::map<std::wstring, std::shared_ptr<Node>> nodes;
+    std::map<std::wstring, std::shared_ptr<node>> nodes;
     UINT64 nextIndex = 0;
-    File *files = nullptr;
+    file *files = nullptr;
 
-    void attach(File *file, PCWSTR name, Info *info)
-    {
+    void attach(file *file, PCWSTR name, info *info) {
         std::lock_guard guard(registry);
         auto &node = nodes[name];
         if (!node) {
-            node = std::make_shared<Node>();
+            node = std::make_shared<struct node>();
             node->name = name;
             node->index = ++nextIndex;
         }
@@ -91,15 +69,13 @@ struct Mount {
         files = file;
     }
 
-    void detach(Node &node)
-    {
+    void detach(node &node) {
         nodes.erase(node.name);
         node.name.clear();
     }
 
     // The old destination stays alive through its open files, without a path.
-    void rename(Node &node, const std::wstring &target)
-    {
+    void rename(node &node, const std::wstring &target) {
         if (node.name == target)
             return;
         if (auto old = nodes.find(target); old != nodes.end())
@@ -119,8 +95,7 @@ struct Mount {
             move(it++);
     }
 
-    void close(File *file)
-    {
+    void close(file *file) {
         std::shared_lock path(names);
         {
             std::lock_guard guard(registry);
@@ -133,14 +108,13 @@ struct Mount {
         }
         {
             std::unique_lock guard(file->io);
-            Request r{.op = Op::Close, .handle = file};
+            request r{.op = op::Close, .handle = file};
             callback(id, &r);
         }
         delete file;
     }
 
-    ~Mount()
-    {
+    ~mount() {
         if (!fs)
             return;
         FspFileSystemStopDispatcher(fs);
@@ -151,10 +125,11 @@ struct Mount {
     }
 };
 
-Mount &owner(FS *fs) { return *static_cast<Mount *>(fs->UserContext); }
+mount &owner(fs *fs) {
+    return *static_cast<mount *>(fs->UserContext);
+}
 
-void describe(const Metadata &m, Info &info)
-{
+void describe(const metadata &m, info &info) {
     info = {};
     info.FileAttributes = m.attributes;
     info.FileSize = m.size;
@@ -162,23 +137,22 @@ void describe(const Metadata &m, Info &info)
     info.CreationTime = info.LastAccessTime = info.LastWriteTime = info.ChangeTime = m.modified;
 }
 
-NTSTATUS call(FS *fs, Request &r, Info *info = nullptr)
-{
+NTSTATUS call(fs *fs, request &r, info *info = nullptr) {
     auto &m = owner(fs);
     if (!r.handle) {
         std::shared_lock path(m.names);
         return m.callback(m.id, &r);
     }
-    auto &file = *static_cast<File *>(r.handle);
+    auto &file = *static_cast<struct file *>(r.handle);
     auto &node = *file.node;
-    if (r.op == Op::Rename || r.op == Op::Remove) {
+    if (r.op == op::Rename || r.op == op::Remove) {
         std::unique_lock path(m.names);
         if (node.name.empty())
-            return r.op == Op::Remove ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
+            return r.op == op::Remove ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
         r.buffer = node.name.data();
         auto status = m.callback(m.id, &r);
         if (NT_SUCCESS(status)) {
-            if (r.op == Op::Rename)
+            if (r.op == op::Rename)
                 m.rename(node, r.name);
             else
                 m.detach(node);
@@ -186,17 +160,17 @@ NTSTATUS call(FS *fs, Request &r, Info *info = nullptr)
         return status;
     }
     std::shared_lock path(m.names);
-    if (r.op == Op::Read) {
+    if (r.op == op::read) {
         std::shared_lock guard(file.io);
         return m.callback(m.id, &r);
     }
     std::unique_lock guard(file.io);
-    if (r.op == Op::List || r.op == Op::CanDelete) {
+    if (r.op == op::List || r.op == op::CanDelete) {
         r.name = node.name.data();
         return m.callback(m.id, &r);
     }
     // Only send paths when a handle needs to refresh its SFTP cache key.
-    if (r.op == Op::SetBasic || file.generation != node.generation)
+    if (r.op == op::SetBasic || file.generation != node.generation)
         r.name = node.name.data();
     std::lock_guard update(node.update);
     auto status = m.callback(m.id, &r);
@@ -208,14 +182,13 @@ NTSTATUS call(FS *fs, Request &r, Info *info = nullptr)
     return status;
 }
 
-NTSTATUS volume(FS *fs, Volume *info)
-{
+NTSTATUS volume(fs *fs, volume_info *info) {
     *info = {};
     struct {
         UINT64 total, free;
         WCHAR label[32];
     } reply{};
-    Request r{.op = Op::Volume, .buffer = &reply};
+    request r{.op = op::volume, .buffer = &reply};
     auto status = call(fs, r);
     info->TotalSize = reply.total;
     info->FreeSize = reply.free;
@@ -225,8 +198,7 @@ NTSTATUS volume(FS *fs, Volume *info)
     return status;
 }
 
-NTSTATUS security(FS *fs, PVOID, PSECURITY_DESCRIPTOR out, SIZE_T *size)
-{
+NTSTATUS security(fs *fs, PVOID, PSECURITY_DESCRIPTOR out, SIZE_T *size) {
     if (!size)
         return STATUS_SUCCESS;
     auto sd = owner(fs).security.get();
@@ -240,9 +212,8 @@ NTSTATUS security(FS *fs, PVOID, PSECURITY_DESCRIPTOR out, SIZE_T *size)
     return STATUS_SUCCESS;
 }
 
-NTSTATUS lookup(FS *fs, PWSTR name, PUINT32 attributes, PSECURITY_DESCRIPTOR out, SIZE_T *size)
-{
-    Request r{.op = Op::Stat, .name = name};
+NTSTATUS lookup(fs *fs, PWSTR name, PUINT32 attributes, PSECURITY_DESCRIPTOR out, SIZE_T *size) {
+    request r{.op = op::Stat, .name = name};
     auto status = call(fs, r);
     if (!NT_SUCCESS(status))
         return status;
@@ -251,20 +222,20 @@ NTSTATUS lookup(FS *fs, PWSTR name, PUINT32 attributes, PSECURITY_DESCRIPTOR out
     return security(fs, nullptr, out, size);
 }
 
-NTSTATUS openFile(FS *fs, Op op, PWSTR name, UINT32 options, UINT32 access,
-                  UINT32 attrs, PVOID *context, Info *info)
-{
+NTSTATUS open_file(fs *fs, op op, PWSTR name, UINT32 options, UINT32 access, UINT32 attrs,
+                   PVOID *context, info *info) {
     constexpr UINT32 unsupported = FILE_CREATE_TREE_CONNECTION | FILE_NO_EA_KNOWLEDGE |
-        FILE_OPEN_BY_FILE_ID | FILE_RESERVE_OPFILTER | FILE_OPEN_REQUIRING_OPLOCK |
-        FILE_COMPLETE_IF_OPLOCKED | FILE_WRITE_THROUGH;
+                                   FILE_OPEN_BY_FILE_ID | FILE_RESERVE_OPFILTER |
+                                   FILE_OPEN_REQUIRING_OPLOCK | FILE_COMPLETE_IF_OPLOCKED |
+                                   FILE_WRITE_THROUGH;
     if ((options & unsupported) ||
         ((options & FILE_DIRECTORY_FILE) && (options & FILE_NON_DIRECTORY_FILE)))
         return STATUS_INVALID_PARAMETER;
 
-    auto file = new (std::nothrow) File{};
+    auto file = new (std::nothrow) struct file();
     if (!file)
         return STATUS_INSUFFICIENT_RESOURCES;
-    Request r{op, options, access, attrs, file, name};
+    request r{op, options, access, attrs, file, name};
     auto &m = owner(fs);
     std::shared_lock path(m.names);
     auto status = m.callback(m.id, &r);
@@ -278,19 +249,17 @@ NTSTATUS openFile(FS *fs, Op op, PWSTR name, UINT32 options, UINT32 access,
     return STATUS_SUCCESS;
 }
 
-NTSTATUS resize(FS *fs, PVOID h, UINT64 size, BOOLEAN allocation, Info *info)
-{
-    Request r{.op = Op::SetSize, .options = allocation, .handle = h, .offset = size};
+NTSTATUS resize(fs *fs, PVOID h, UINT64 size, BOOLEAN allocation, info *info) {
+    request r{.op = op::SetSize, .options = allocation, .handle = h, .offset = size};
     return call(fs, r, info);
 }
 
-NTSTATUS list(FS *fs, PVOID h, PWSTR, PWSTR marker, PVOID data, ULONG length, PULONG bytes)
-{
+NTSTATUS list(fs *fs, PVOID h, PWSTR, PWSTR marker, PVOID data, ULONG length, PULONG bytes) {
     *bytes = 0;
-    auto dir = &static_cast<File *>(h)->directory;
+    auto dir = &static_cast<struct file *>(h)->directory;
     NTSTATUS status = STATUS_SUCCESS;
     if (FspFileSystemAcquireDirectoryBuffer(dir, marker == nullptr, &status)) {
-        Request r{.op = Op::List, .handle = h, .buffer = dir};
+        request r{.op = op::List, .handle = h, .buffer = dir};
         status = call(fs, r);
         FspFileSystemReleaseDirectoryBuffer(dir);
     }
@@ -302,63 +271,70 @@ NTSTATUS list(FS *fs, PVOID h, PWSTR, PWSTR marker, PVOID data, ULONG length, PU
 const FSP_FILE_SYSTEM_INTERFACE operations = [] {
     FSP_FILE_SYSTEM_INTERFACE ops{};
     ops.GetVolumeInfo = volume;
-    ops.SetVolumeLabel = [](FS *fs, PWSTR, Volume *info) { return volume(fs, info); };
+    ops.SetVolumeLabel = [](fs *fs, PWSTR, volume_info *info) { return volume(fs, info); };
     ops.GetSecurityByName = lookup;
     ops.GetSecurity = security;
-    ops.Open = [](FS *fs, PWSTR name, UINT32 opts, UINT32 access, PVOID *h, Info *info) {
-        return openFile(fs, Op::Open, name, opts, access, 0, h, info);
+    ops.Open = [](fs *fs, PWSTR name, UINT32 opts, UINT32 access, PVOID *h, info *info) {
+        return open_file(fs, op::Open, name, opts, access, 0, h, info);
     };
-    ops.Create = [](FS *fs, PWSTR name, UINT32 opts, UINT32 access, UINT32 attrs,
-                    PSECURITY_DESCRIPTOR, UINT64, PVOID *h, Info *info) {
-        return openFile(fs, Op::Create, name, opts, access, attrs, h, info);
+    ops.Create = [](fs *fs, PWSTR name, UINT32 opts, UINT32 access, UINT32 attrs,
+                    PSECURITY_DESCRIPTOR, UINT64, PVOID *h, info *info) {
+        return open_file(fs, op::Create, name, opts, access, attrs, h, info);
     };
-    ops.Close = [](FS *fs, PVOID h) { owner(fs).close(static_cast<File *>(h)); };
-    ops.Overwrite = [](FS *fs, PVOID h, UINT32, BOOLEAN, UINT64, Info *info) {
+    ops.Close = [](fs *fs, PVOID h) { owner(fs).close(static_cast<struct file *>(h)); };
+    ops.Overwrite = [](fs *fs, PVOID h, UINT32, BOOLEAN, UINT64, info *info) {
         return resize(fs, h, 0, FALSE, info);
     };
     ops.SetFileSize = resize;
-    ops.GetFileInfo = [](FS *fs, PVOID h, Info *info) {
-        Request r{.op = Op::GetInfo, .handle = h};
+    ops.GetFileInfo = [](fs *fs, PVOID h, info *info) {
+        request r{.op = op::GetInfo, .handle = h};
         return call(fs, r, info);
     };
-    ops.SetBasicInfo = [](FS *fs, PVOID h, UINT32 attrs, UINT64, UINT64 access,
-                          UINT64 write, UINT64, Info *info) {
-        Request r{.op = Op::SetBasic, .attributes = attrs, .handle = h,
-                  .offset = access, .writeTime = write};
+    ops.SetBasicInfo = [](fs *fs, PVOID h, UINT32 attrs, UINT64, UINT64 access, UINT64 write,
+                          UINT64, info *info) {
+        request r{.op = op::SetBasic,
+                  .attributes = attrs,
+                  .handle = h,
+                  .offset = access,
+                  .writeTime = write};
         return call(fs, r, info);
     };
-    ops.Read = [](FS *fs, PVOID h, PVOID buf, UINT64 off, ULONG len, PULONG bytes) {
-        Request r{.op = Op::Read, .handle = h, .buffer = buf, .offset = off, .length = len};
+    ops.Read = [](fs *fs, PVOID h, PVOID buf, UINT64 off, ULONG len, PULONG bytes) {
+        request r{.op = op::read, .handle = h, .buffer = buf, .offset = off, .length = len};
         auto status = call(fs, r);
         *bytes = r.transferred;
         return status;
     };
-    ops.Write = [](FS *fs, PVOID h, PVOID buf, UINT64 off, ULONG len, BOOLEAN append,
-                   BOOLEAN constrained, PULONG bytes, Info *info) {
-        Request r{.op = Op::Write, .options = UINT32(append | constrained << 1),
-                  .handle = h, .buffer = buf, .offset = off, .length = len};
+    ops.Write = [](fs *fs, PVOID h, PVOID buf, UINT64 off, ULONG len, BOOLEAN append,
+                   BOOLEAN constrained, PULONG bytes, info *info) {
+        request r{.op = op::write,
+                  .options = UINT32(append | constrained << 1),
+                  .handle = h,
+                  .buffer = buf,
+                  .offset = off,
+                  .length = len};
         auto status = call(fs, r, info);
         *bytes = r.transferred;
         return status;
     };
-    ops.Flush = [](FS *fs, PVOID h, Info *info) -> NTSTATUS {
+    ops.Flush = [](fs *fs, PVOID h, info *info) -> NTSTATUS {
         if (!h)
             return STATUS_SUCCESS;
-        Request r{.op = Op::Flush, .handle = h};
+        request r{.op = op::Flush, .handle = h};
         return call(fs, r, info);
     };
-    ops.CanDelete = [](FS *fs, PVOID h, PWSTR) {
-        Request r{.op = Op::CanDelete, .handle = h};
+    ops.CanDelete = [](fs *fs, PVOID h, PWSTR) {
+        request r{.op = op::CanDelete, .handle = h};
         return call(fs, r);
     };
-    ops.Cleanup = [](FS *fs, PVOID h, PWSTR, ULONG flags) {
+    ops.Cleanup = [](fs *fs, PVOID h, PWSTR, ULONG flags) {
         if (flags & FspCleanupDelete) {
-            Request r{.op = Op::Remove, .handle = h};
+            request r{.op = op::Remove, .handle = h};
             call(fs, r);
         }
     };
-    ops.Rename = [](FS *fs, PVOID h, PWSTR, PWSTR target, BOOLEAN replace) {
-        Request r{.op = Op::Rename, .options = replace, .handle = h, .name = target};
+    ops.Rename = [](fs *fs, PVOID h, PWSTR, PWSTR target, BOOLEAN replace) {
+        request r{.op = op::Rename, .options = replace, .handle = h, .name = target};
         return call(fs, r);
     };
     ops.ReadDirectory = list;
@@ -366,15 +342,8 @@ const FSP_FILE_SYSTEM_INTERFACE operations = [] {
 }();
 } // namespace
 
-struct DirectoryEntry {
-    Metadata info;
-    UINT32 offset, length;
-};
-static_assert(sizeof(DirectoryEntry) == 32);
-
-API NTSTATUS SshoFspAddEntries(PVOID *dir, const DirectoryEntry *items, size_t count,
-                              PCWSTR names, size_t units)
-{
+API NTSTATUS ssho_fsp_add_entries(PVOID *dir, const directory_entry *items, size_t count,
+                                  PCWSTR names, size_t units) {
     alignas(FSP_FSCTL_DIR_INFO) BYTE storage[sizeof(FSP_FSCTL_DIR_INFO) + 255 * sizeof(WCHAR)]{};
     auto entry = reinterpret_cast<FSP_FSCTL_DIR_INFO *>(storage);
     for (size_t i = 0; i < count; ++i) {
@@ -394,30 +363,28 @@ API NTSTATUS SshoFspAddEntries(PVOID *dir, const DirectoryEntry *items, size_t c
     return STATUS_SUCCESS;
 }
 
-extern "C" BOOL SshoSelectDriver(void);
+extern "C" BOOL ssho_select_driver(void);
 
-API BOOL SshoFspCheck(size_t requestSize)
-{
+API BOOL ssho_fsp_check(size_t requestSize) {
     UINT32 version = 0;
-    static const BOOL driver = SshoSelectDriver();
-    return requestSize == sizeof(Request) && NT_SUCCESS(FspVersion(&version)) &&
+    static const BOOL driver = ssho_select_driver();
+    return requestSize == sizeof(request) && NT_SUCCESS(FspVersion(&version)) &&
            version == 0x00020002 && driver;
 }
 
-API NTSTATUS SshoFspMount(PWSTR path, BOOL readOnly, PSECURITY_DESCRIPTOR sd,
-                          ULONG_PTR id, Callback callback, Mount **result)
-{
+API NTSTATUS ssho_fsp_mount(PWSTR path, BOOL readOnly, PSECURITY_DESCRIPTOR sd, ULONG_PTR id,
+                            callback callback, mount **result) {
     *result = nullptr;
     if (!path || !*path || !id || !callback || !sd)
         return STATUS_INVALID_PARAMETER;
-    std::unique_ptr<Mount> mount(new (std::nothrow) Mount{id, callback});
-    if (!mount)
+    std::unique_ptr<mount> instance(new (std::nothrow) mount{id, callback});
+    if (!instance)
         return STATUS_INSUFFICIENT_RESOURCES;
     DWORD length = GetSecurityDescriptorLength(sd);
-    mount->security.reset(new (std::nothrow) BYTE[length]);
-    if (!mount->security)
+    instance->security.reset(new (std::nothrow) BYTE[length]);
+    if (!instance->security)
         return STATUS_INSUFFICIENT_RESOURCES;
-    std::memcpy(mount->security.get(), sd, length);
+    std::memcpy(instance->security.get(), sd, length);
 
     FSP_FSCTL_VOLUME_PARAMS params{};
     params.Version = sizeof params;
@@ -436,23 +403,22 @@ API NTSTATUS SshoFspMount(PWSTR path, BOOL readOnly, PSECURITY_DESCRIPTOR sd,
     wcscpy_s(params.FileSystemName, L"ssho");
 
     WCHAR device[] = L"" FSP_FSCTL_DISK_DEVICE_NAME;
-    NTSTATUS status = FspFileSystemCreate(device, &params, &operations, &mount->fs);
+    NTSTATUS status = FspFileSystemCreate(device, &params, &operations, &instance->fs);
     if (!NT_SUCCESS(status))
         return status;
-    mount->fs->UserContext = mount.get();
-    status = FspFileSystemSetMountPoint(mount->fs, path);
+    instance->fs->UserContext = instance.get();
+    status = FspFileSystemSetMountPoint(instance->fs, path);
     if (!NT_SUCCESS(status))
         return status;
-    status = FspFileSystemStartDispatcher(mount->fs, 0);
+    status = FspFileSystemStartDispatcher(instance->fs, 0);
     if (!NT_SUCCESS(status))
         return status;
     if (std::wcscmp(path, L"*:") == 0)
-        path[0] = FspFileSystemMountPoint(mount->fs)[0];
-    *result = mount.release();
+        path[0] = FspFileSystemMountPoint(instance->fs)[0];
+    *result = instance.release();
     return STATUS_SUCCESS;
 }
 
-API void SshoFspUnmount(Mount *mount)
-{
+API void ssho_fsp_unmount(mount *mount) {
     delete mount;
 }

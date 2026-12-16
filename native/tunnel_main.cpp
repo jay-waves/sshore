@@ -1,0 +1,182 @@
+#include "ssh_client.hpp"
+#include "ssh_channel_stream.hpp"
+#include "stdio_stream.hpp"
+#include "tunnel_client.hpp"
+#include "tunnel_server.hpp"
+
+namespace {
+struct client : ssh_options {
+    ssho::str worker, cgroup;
+    ssho::u16 local_port = 0, target_port = 0;
+    ssho::u32 divert_ip = 0;
+    ssho::arr<ssho::u8, 4> virtual_ip{};
+    ssho::u8 protocol_mask = 3;
+};
+
+int run_client(const client &client, const std::string &destination) {
+    return with_ssh(client, [&](auto &context, auto &socket, LIBSSH2_SESSION *session) {
+        std::unique_ptr<LIBSSH2_CHANNEL, decltype(&libssh2_channel_free)> channel(
+            libssh2_channel_open_session(session), libssh2_channel_free);
+        const auto command = client.worker + " --mode server --stdio " + destination;
+        if (!channel || libssh2_channel_exec(channel.get(), command.c_str()))
+            throw std::runtime_error("Cannot start remote ssho-tunnel");
+        libssh2_session_set_blocking(session, 0);
+        ssho::ssh_channel_stream transport(socket, session, channel.get());
+        ssho::tunnel_client_config tunnel_config;
+        tunnel_config.listener_port = client.local_port;
+        tunnel_config.target_port = client.target_port;
+        tunnel_config.divert_ip = client.divert_ip;
+        tunnel_config.cgroup_path = client.cgroup;
+        tunnel_config.virtual_ip = client.virtual_ip;
+        tunnel_config.protocol_mask = client.protocol_mask;
+        tunnel_config.report_ready = true;
+        int status =
+            execute(context, ssho::run_tunnel_client(context, transport, std::move(tunnel_config)));
+        libssh2_session_set_blocking(session, 1);
+        libssh2_session_set_timeout(session, 5000);
+        libssh2_channel_send_eof(channel.get());
+        libssh2_channel_close(channel.get());
+        if (libssh2_channel_get_exit_status(channel.get()))
+            status = 1;
+        channel.reset();
+        libssh2_session_disconnect(session, "Tunnel closed");
+        return status;
+    });
+}
+
+int run(int argc, char **argv) {
+    cxxopts::Options options("ssho-tunnel", "run one fixed TCP tunnel");
+    options.add_options()("h,help", "Show help")("mode", "client or server",
+                                                 cxxopts::value<std::string>())(
+        "target-host", "Destination IPv4", cxxopts::value<std::string>())(
+        "target-port", "Destination TCP port",
+        cxxopts::value<std::string>())("stdio", "Server: Yamux over stdin/stdout");
+    add_ssh_options(options);
+    options.add_options("client")("local-port", "Loopback TCP port",
+                                                                cxxopts::value<std::string>())(
+        "divert-ip", "Virtual IPv4 address captured by WinDivert", cxxopts::value<std::string>())(
+        "virtual-ip", "Virtual IPv4 address imported by Linux eBPF", cxxopts::value<std::string>())(
+        "cgroup-path", "Linux cgroup v2 path for eBPF hooks",
+        cxxopts::value<std::string>())("protocol", "Captured transport: tcp, udp, dns or quic",
+                                       cxxopts::value<std::string>()->default_value("dns"))(
+        "remote-worker", "Remote executable",
+        cxxopts::value<std::string>()->default_value("ssho-tunnel"));
+    auto args = options.parse(argc, argv);
+    if (args.count("help")) {
+        std::cout << options.help() << '\n';
+        return 0;
+    }
+    if (!args.unmatched().empty())
+        throw std::invalid_argument("Unexpected argument");
+    for (const auto &arg : args.arguments()) {
+        if (args.count(arg.key()) > 1 && arg.key() != "known-hosts" && arg.key() != "identity-file")
+            throw std::invalid_argument("Duplicate --" + arg.key());
+    }
+    auto required = [&](const std::string &name) {
+        if (!args.count(name) || args[name].as<std::string>().empty())
+            throw std::invalid_argument("Missing --" + name);
+        return args[name].as<std::string>();
+    };
+    auto port = [&](const std::string &name, bool allow_zero = false) {
+        uint16_t number;
+        const auto text = required(name);
+        if (allow_zero && text == "0")
+            return uint16_t{0};
+        if (!parse_port(text, &number))
+            throw std::invalid_argument("Invalid --" + name);
+        return number;
+    };
+    auto mode = required("mode");
+    client client{};
+    auto target = required("target-host");
+    const auto target_port = args.count("target-port") ? port("target-port") : 0;
+    in_addr address{};
+    if (inet_pton(AF_INET, target.c_str(), &address) != 1)
+        throw std::invalid_argument("Expected IPv4 for --target-host");
+    if (mode == "server") {
+        for (const auto &arg : args.arguments()) {
+            auto key = arg.key();
+            if (key != "mode" && key != "stdio" && key != "target-host" && key != "target-port")
+                throw std::invalid_argument("Invalid server option --" + key);
+        }
+        if (!args["stdio"].as<bool>())
+            throw std::invalid_argument("Missing --stdio");
+    } else if (mode == "client") {
+        if (args.count("stdio"))
+            throw std::invalid_argument("client forbids --stdio");
+        parse_ssh(client, args, required, port);
+        client.local_port = port("local-port", true);
+        client.target_port = target_port;
+        if (args.count("divert-ip")) {
+#ifdef _WIN32
+            in_addr virtual_address{};
+            const auto value = args["divert-ip"].as<std::string>();
+            if (inet_pton(AF_INET, value.c_str(), &virtual_address) != 1)
+                throw std::invalid_argument("Expected IPv4 for --divert-ip");
+            std::memcpy(&client.divert_ip, &virtual_address, sizeof(client.divert_ip));
+#else
+            throw std::invalid_argument("--divert-ip is supported only on Windows");
+#endif
+        }
+        if (args.count("virtual-ip")) {
+#ifdef _WIN32
+            throw std::invalid_argument("--virtual-ip is supported only on Linux");
+#else
+            in_addr virtual_address{};
+            const auto value = args["virtual-ip"].as<std::string>();
+            if (inet_pton(AF_INET, value.c_str(), &virtual_address) != 1)
+                throw std::invalid_argument("Expected IPv4 for --virtual-ip");
+            std::memcpy(client.virtual_ip.data(), &virtual_address, sizeof(virtual_address));
+            client.cgroup = required("cgroup-path");
+#endif
+        } else if (args.count("cgroup-path")) {
+            throw std::invalid_argument("--cgroup-path requires --virtual-ip");
+        }
+        const auto protocol = args["protocol"].as<std::string>();
+        if (protocol == "tcp")
+            client.protocol_mask = 1;
+        else if (protocol == "udp" || protocol == "quic")
+            client.protocol_mask = 2;
+        else if (protocol == "dns")
+            client.protocol_mask = 3;
+        else
+            throw std::invalid_argument("Invalid --protocol");
+        client.worker = args["remote-worker"].as<std::string>();
+        if (client.worker.empty() ||
+            client.worker.find_first_not_of(
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:-\\") !=
+                std::string::npos)
+            throw std::invalid_argument("Invalid --remote-worker");
+    } else {
+        throw std::invalid_argument("Expected --mode client or server");
+    }
+
+    winsock winsock;
+#ifdef _WIN32
+    if (!winsock.ok)
+        throw std::runtime_error("winsock initialization failed");
+#endif
+    if (mode == "client")
+        return run_client(client, "--target-host " + target);
+    if (!ssho::configure_binary_stdio())
+        throw std::runtime_error("Cannot configure binary stdio");
+    csio::io_context context{1};
+    return execute(context, ssho::run_tunnel_server(context, target, target_port));
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    spdlog::set_default_logger(spdlog::stderr_color_mt("tunnel"));
+    try {
+        return run(argc, argv);
+    } catch (const cxxopts::exceptions::exception &error) {
+        spdlog::error("{}", error.what());
+    } catch (const std::invalid_argument &error) {
+        spdlog::error("{}", error.what());
+    } catch (const std::exception &error) {
+        spdlog::error("{}", error.what());
+        return 1;
+    }
+    return 2;
+}

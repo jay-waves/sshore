@@ -2,8 +2,7 @@
 
 // WinFsp drivers share the unsuffixed control device links. Only one can
 // run at a time. Keep the bundled identifier when no driver is active.
-static VOID selectRunningDriver(PVOID context, PWSTR name, BOOLEAN running)
-{
+static VOID select_running_driver(PVOID context, PWSTR name, BOOLEAN running) {
     if (!running)
         return;
     PWSTR suffix = wcschr(name, L'+');
@@ -14,10 +13,9 @@ static VOID selectRunningDriver(PVOID context, PWSTR name, BOOLEAN running)
 }
 
 // Called once before the first filesystem is created.
-BOOL SshoSelectDriver(void)
-{
+BOOL ssho_select_driver(void) {
     if (wcscmp(FspSxsIdent(), L"ssho") != 0)
         return FALSE;
-    FspFsctlEnumServices(selectRunningDriver, 0);
+    FspFsctlEnumServices(select_running_driver, 0);
     return TRUE;
 }

@@ -45,16 +45,28 @@ func buildBinaryName(target string) string {
 	return "ssho"
 }
 
-func buildLinuxNative(dir string) error {
+func buildLinuxNative(outputDir string) error {
 	if runtime.GOOS != "linux" {
 		return nil
 	}
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(outputDir, 0755); err != nil {
 		return err
 	}
-	cmd := exec.Command("c++", "-std=c++20", "-pthread", "-O2", "-shared", "-fPIC", "-Wl,-z,defs", "native/ebpf_linux.cpp", "-l:libbpf.so.1", "-o", filepath.Join(dir, "ssho-native.so"))
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	outputDir, err := filepath.Abs(outputDir)
+	if err != nil {
+		return err
+	}
+	configure := exec.Command("cmake", "--preset", "linux-x64",
+		"-DSSHO_NATIVE_OUTPUT_DIR="+outputDir)
+	configure.Dir = "native"
+	configure.Stderr = os.Stderr
+	if err := configure.Run(); err != nil {
+		return err
+	}
+	build := exec.Command("cmake", "--build", "--preset", "linux-x64")
+	build.Dir = "native"
+	build.Stderr = os.Stderr
+	return build.Run()
 }
 
 func run(args []string) error {

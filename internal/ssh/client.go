@@ -343,6 +343,9 @@ type Process struct {
 type Destination struct {
 	User, Host, Port, PeerIP string
 	Jump                     bool
+	IdentityFiles            []string
+	KnownHosts               []string
+	HostKeyAlias             string
 }
 
 func (d Destination) ObservedAddress(serverIP string) string {

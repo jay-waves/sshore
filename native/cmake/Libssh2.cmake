@@ -1,0 +1,18 @@
+include(FetchContent)
+block()
+    set(BUILD_SHARED_LIBS OFF)
+    set(BUILD_STATIC_LIBS ON)
+    set(BUILD_EXAMPLES OFF)
+    set(BUILD_TESTING OFF)
+    set(LIBSSH2_BUILD_DOCS OFF)
+    set(LIBSSH2_DISABLE_INSTALL ON)
+    if(WIN32)
+        set(CRYPTO_BACKEND WinCNG)
+    else()
+        set(CRYPTO_BACKEND OpenSSL)
+    endif()
+    FetchContent_Declare(libssh2_latest
+        URL https://github.com/libssh2/libssh2/archive/refs/heads/master.zip
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(libssh2_latest)
+endblock()

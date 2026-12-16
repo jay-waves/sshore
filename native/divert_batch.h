@@ -1,5 +1,6 @@
 #pragma once
 
+#include "datagram.h"
 #include <compare>
 #include <cstdint>
 #include <cstring>
@@ -7,40 +8,38 @@
 #include <ranges>
 #include <span>
 #include <vector>
-#include "datagram.h"
 
 // Matches tun.divertPacket. Go copies the routing context for delayed UDP
 // replies but never interprets the driver's bitfields or stores native pointers.
-struct Packet {
+struct packet {
     uint64_t address[10];
     uint32_t length;
     uint32_t rewrite;
 };
 
-struct Tuple {
+struct tuple {
     uint32_t src, dst;
     uint16_t sport, dport;
-    auto operator<=>(const Tuple &) const = default;
+    auto operator<=>(const tuple &) const = default;
 };
 
-struct Datagram {
-    Packet context;
-    Tuple tuple;
+struct datagram {
+    packet context;
+    tuple tuple;
     uint32_t offset, size, run;
 };
-static_assert(sizeof(Datagram) == 112);
+static_assert(sizeof(datagram) == 112);
 
 // The send call borrows data until completion. Preserve the receive buffer
 // whenever UDP payloads are still needed by the caller.
-struct DivertBatch {
+struct divert_batch {
     uint8_t *data;
     std::unique_ptr<uint8_t[]> storage;
 };
 
-inline DivertBatch packDivertBatch(uint8_t *data, std::span<const uint32_t> starts,
-                                   const Packet *packets, uint32_t total, bool preserve)
-{
-    DivertBatch batch{data + starts.front(), nullptr};
+inline divert_batch pack_divert_batch(uint8_t *data, std::span<const uint32_t> starts,
+                                      const packet *packets, uint32_t total, bool preserve) {
+    divert_batch batch{data + starts.front(), nullptr};
     if (starts.back() + packets[starts.size() - 1].length - starts.front() == total)
         return batch;
     if (preserve) {
@@ -58,31 +57,29 @@ inline DivertBatch packDivertBatch(uint8_t *data, std::span<const uint32_t> star
 }
 
 // Keep receive order. Only the first descriptor of each run carries its length.
-inline void groupDatagrams(std::span<Datagram> packets)
-{
-    auto sameFlow = [](const Datagram &a, const Datagram &b) {
-        return a.tuple == b.tuple;
-    };
+inline void group_datagrams(std::span<datagram> packets) {
+    auto sameFlow = [](const datagram &a, const datagram &b) { return a.tuple == b.tuple; };
     for (auto run : packets | std::views::chunk_by(sameFlow))
         run.front().run = static_cast<uint32_t>(run.size());
 }
 
-using DivertReply = Reply<Datagram>;
-static_assert(sizeof(DivertReply) == 128);
+using divert_reply = reply<datagram>;
+static_assert(sizeof(divert_reply) == 128);
 
-inline void put(uint8_t *p, uint16_t value) { p[0] = uint8_t(value >> 8); p[1] = uint8_t(value); }
+inline void put(uint8_t *p, uint16_t value) {
+    p[0] = uint8_t(value >> 8);
+    p[1] = uint8_t(value);
+}
 
-inline void rewrite(uint8_t *ip, unsigned off, const Tuple &t)
-{
+inline void rewrite(uint8_t *ip, unsigned off, const tuple &t) {
     std::memcpy(ip + 12, &t.src, 4);
     std::memcpy(ip + 16, &t.dst, 4);
     put(ip + off, t.sport);
     put(ip + off + 2, t.dport);
 }
 
-inline std::span<uint8_t> packDivertReplies(std::span<DivertReply *const> requests,
-                                            std::vector<uint8_t> &scratch, Packet *packets)
-{
+inline std::span<uint8_t> pack_divert_replies(std::span<divert_reply *const> requests,
+                                              std::vector<uint8_t> &scratch, packet *packets) {
     constexpr unsigned header = 28;
     size_t bytes = 0;
     for (auto r : requests) {
