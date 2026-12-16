@@ -1,12 +1,9 @@
 #include <Windows.h>
+#include "corepty.h"
 #include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <vector>
-
-extern "C" HRESULT CorePtyOpen(COORD, HANDLE, HANDLE, HPCON *);
-extern "C" HRESULT CorePtyResize(HPCON, COORD);
-extern "C" HRESULT CorePtyClose(HPCON);
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s failed, error %lu\n", #x, GetLastError()); std::exit(1); } } while (0)
 

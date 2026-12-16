@@ -33,14 +33,8 @@ components:
       - source: ../../dist/winfsp_x64.sys
         version: '{{ .VERSION }}.0'
   - files:
-      - source: ../../dist/WinFsp-LICENSE.txt
-  - files:
       - source: ../../dist/WinDivert64.sys
         version: '{{ .VERSION }}.0'
-  - files:
-      - source: ../../dist/WinDivert-LICENSE.txt
-  - files:
-      - source: ../../dist/WinDivert-README.txt
 
 customActions:
   - id: InstallSsho

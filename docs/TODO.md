@@ -1,19 +1,13 @@
 # TODO
 
-Optimize WSL stdio tunnel performance. Compare throughput, UDP packet rate, loss, p99 latency
-and CPU cost against direct WSL NAT and port forwarding. Profile pipe I/O, buffer copies and
-multiplexing under concurrent flows before changing batching or queue limits.
-
-Parse selected SSH connection options directly in the CLI for SSH-capable commands.
-Before implementation, review the SSH options and features and explicitly decide which
-to support and which to reject. Pay particular attention to options that change PTY
-allocation, session lifetime, or routing, and to conflicts with ssho options.
-
-Directory synchronization (`pull` / `push`) remains a proposal. Revisit deletion
-opt-in, conflict handling and optional watching before implementing it.
-
 Explore a `pipe` command that exposes command I/O through a path for programs that
 require one. Consider named pipes, streams, or character devices.
+
+**RDMA??**
+
+Optiomize WSL stdio tunnel performance. UDP packet rate, loss, p99 latency. 
+
+WSL Consomme/ Network Mode (用户态 Socket 转发), VPN compatibility.
 
 Run explicit `bash -c` in the command console on the host and in the directory
 shown by the prompt.
@@ -22,13 +16,7 @@ Evaluate [eBPF for Windows](https://microsoft.github.io/ebpf-for-windows/) as a 
 alternative to WinDivert for exact virtual IP capture. Verify TCP and UDP forwarding,
 required privileges, and deployment on Windows 11 and Server 2025.
 
-Validate Linux eBPF TCP and UDP forwarding, cleanup, and the installed
-`CAP_BPF`/`CAP_NET_ADMIN` grants on Fedora with supported kernel versions.
-Evaluate delegated BPF tokens for the user cgroup.
-
-Restore Linux integration coverage in a musl environment. Keep the default OpenSSH/FUSE
-fixture on Fedora and add musl as a separate compatibility job only when its loader and
-native-library requirements can be tested without gcompat workarounds.
+Linux version in a musl environment (C/C++ compatibility, native loader and lib). 
 
 ## Local VM Native Fast Path
 

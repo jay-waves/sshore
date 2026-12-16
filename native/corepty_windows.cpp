@@ -1,4 +1,6 @@
 #include <Windows.h>
+#define SSHO_COREPTY_BUILD
+#include "corepty.h"
 #include "libcorepty/conpty.hpp"
 #include "libconpty/winconpty.h"
 #include <thread>
@@ -19,7 +21,7 @@ struct Session : PseudoConsole {
 
 // Borrow synchronous pipe ends. Use the returned token only as the process
 // creation attribute and with the three entry points in this DLL.
-extern "C" __declspec(dllexport) HRESULT CorePtyOpen(COORD size, HANDLE in, HANDLE out, HPCON *token) try {
+extern "C" __declspec(dllexport) HRESULT WINAPI CorePtyOpen(COORD size, HANDLE in, HANDLE out, HPCON *token) try {
     if (!token || size.X <= 0 || size.Y <= 0) return E_INVALIDARG;
     *token = nullptr;
     auto p = std::make_unique<Session>();
@@ -49,7 +51,7 @@ extern "C" __declspec(dllexport) HRESULT CorePtyOpen(COORD size, HANDLE in, HAND
 } catch (win32::error e) { return HRESULT_FROM_WIN32(static_cast<DWORD>(e)); }
 catch (...) { return E_FAIL; }
 
-extern "C" __declspec(dllexport) HRESULT CorePtyResize(HPCON token, COORD size) {
+extern "C" __declspec(dllexport) HRESULT WINAPI CorePtyResize(HPCON token, COORD size) {
     if (!token || size.X <= 0 || size.Y <= 0) return E_INVALIDARG;
     auto p = static_cast<PseudoConsole *>(token);
     const USHORT msg[] = {PTY_SIGNAL_RESIZE_WINDOW, USHORT(size.X), USHORT(size.Y)};
@@ -57,7 +59,7 @@ extern "C" __declspec(dllexport) HRESULT CorePtyResize(HPCON token, COORD size) 
 }
 
 // Close once, after the client exits. Keep draining output until EOF.
-extern "C" __declspec(dllexport) HRESULT CorePtyClose(HPCON token) {
+extern "C" __declspec(dllexport) HRESULT WINAPI CorePtyClose(HPCON token) {
     if (!token) return E_INVALIDARG;
     std::unique_ptr<Session> p(static_cast<Session *>(static_cast<PseudoConsole *>(token)));
     p->reference.clear();

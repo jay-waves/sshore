@@ -32,7 +32,14 @@ func (t *Terminal) openConsole() error {
 	}
 	t.output = output
 	defer windows.CloseHandle(consoleOutput)
-	return windows.CreatePseudoConsole(windows.Coord{X: int16(t.size.Cols), Y: int16(t.size.Rows)}, consoleInput, consoleOutput, 0, &t.console)
+	coord := windows.Coord{X: int16(t.size.Cols), Y: int16(t.size.Rows)}
+	if t.coreHost, err = loadCoreHostAPI(); err != nil {
+		return err
+	}
+	if t.coreHost != nil {
+		return t.coreHost.openSession(coord, consoleInput, consoleOutput, &t.console)
+	}
+	return windows.CreatePseudoConsole(coord, consoleInput, consoleOutput, 0, &t.console)
 }
 
 func (t *Terminal) startProcess(path string, c Config) error {

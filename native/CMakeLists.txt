@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.24)
+cmake_minimum_required(VERSION 4.3)
 project(ssho_native LANGUAGES C CXX RC)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR CMAKE_SYSTEM_PROCESSOR MATCHES "ARM")
     message(FATAL_ERROR "The native CMake project requires Windows x64 and MSVC")
@@ -8,9 +8,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-option(SSHO_COREPTY_ONLY "Build the experimental CoreHost PTY DLL and probe only" OFF)
+option(SSHO_COREPTY_ONLY "Build the CoreHost PTY DLL and probe only" OFF)
 if(SSHO_COREPTY_ONLY)
-    cmake_minimum_required(VERSION 4.3)
     include(ExternalProject)
     ExternalProject_Add(corepty
         GIT_REPOSITORY https://github.com/yexuanxiao/corehost.git
@@ -18,13 +17,28 @@ if(SSHO_COREPTY_ONLY)
         GIT_SUBMODULES_RECURSE OFF
         BUILD_ALWAYS ON
         CMAKE_ARGS -DBUILD_TESTS=OFF
-            "-DCMAKE_PROGRAM_PATH=${CMAKE_PROGRAM_PATH}"
+            -DSSHO_BUILD_PROBE=ON
             "-DCMAKE_PROJECT_CoreHost_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/corepty.cmake"
             "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
         BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config $<CONFIG> --target corepty_probe
         INSTALL_COMMAND "")
     return()
 endif()
+
+include(ExternalProject)
+ExternalProject_Add(corehost_pty
+    GIT_REPOSITORY https://github.com/yexuanxiao/corehost.git
+    GIT_TAG 9a621ed6b5fb55a1be2e5ed41221c54e24f5e5eb
+    GIT_SUBMODULES_RECURSE OFF
+    BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/corehost-pty-vs-build"
+    CMAKE_GENERATOR "Visual Studio 18 2026"
+    CMAKE_GENERATOR_PLATFORM x64
+    BUILD_ALWAYS ON
+    CMAKE_ARGS -DBUILD_TESTS=OFF
+        "-DCMAKE_PROJECT_CoreHost_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/corepty.cmake"
+        "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
+    BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config $<CONFIG> --target ssho_corepty
+    INSTALL_COMMAND "")
 
 include(FetchContent)
 FetchContent_Declare(winfsp
@@ -87,6 +101,8 @@ add_library(ssho-native SHARED
 target_include_directories(ssho-native PRIVATE ${private_inc} ${winfsp_SOURCE_DIR}/inc ${wd} ${windivert_SOURCE_DIR}/include)
 target_link_libraries(ssho-native PRIVATE fsp_objects advapi32 credui netapi32
     ntdll rpcrt4 secur32 shlwapi version wldap32)
+add_dependencies(ssho-native corehost_pty)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/corehost-pty-vs-build/$<CONFIG>/ssho_corepty.dll" DESTINATION .)
 
 # WinFsp strips the final architecture suffix from the DLL basename before
 # reading its side-by-side service identifier (ssho-native.dll -> ssho.sxs).
@@ -98,7 +114,6 @@ add_executable(ssho-setup setup_windows.cpp)
 target_link_libraries(ssho-setup PRIVATE advapi32)
 install(TARGETS ssho-setup RUNTIME DESTINATION .)
 install(FILES ssho.sxs DESTINATION .)
-install(FILES "${winfsp_SOURCE_DIR}/License.txt" DESTINATION . RENAME WinFsp-LICENSE.txt)
 install(SCRIPT drivers.cmake)
 
 include(CTest)

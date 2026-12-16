@@ -16,9 +16,5 @@ file(DOWNLOAD
     EXPECTED_HASH SHA256=63cb41763bb4b20f600b6de04e991a9c2be73279e317d4d82f237b150c5f3f15)
 set(root WinDivert-2.2.2-A)
 file(ARCHIVE_EXTRACT INPUT "${cache}/windivert.zip" DESTINATION "${cache}"
-    PATTERNS "${root}/x64/WinDivert64.sys" "${root}/LICENSE" "${root}/README")
+    PATTERNS "${root}/x64/WinDivert64.sys")
 file(INSTALL "${cache}/${root}/x64/WinDivert64.sys" DESTINATION "${CMAKE_INSTALL_PREFIX}")
-foreach(doc LICENSE README)
-    file(INSTALL "${cache}/${root}/${doc}" DESTINATION "${CMAKE_INSTALL_PREFIX}"
-        RENAME "WinDivert-${doc}.txt")
-endforeach()
