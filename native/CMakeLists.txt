@@ -37,7 +37,7 @@ ExternalProject_Add(corehost_pty
     CMAKE_ARGS -DBUILD_TESTS=OFF
         "-DCMAKE_PROJECT_CoreHost_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/corepty.cmake"
         "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
-    BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config $<CONFIG> --target ssho_corepty
+        BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config $<CONFIG> --target ssho_corepty_bundle
     INSTALL_COMMAND "")
 
 include(FetchContent)
@@ -96,13 +96,15 @@ string(SUBSTRING "${source}" ${end} -1 suffix)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/divert.c" "${prefix}${suffix}")
 
 add_library(ssho-native SHARED
-    entry_windows.cpp divert_windows.cpp mount_windows.cpp version.rc
+    entry_windows.cpp divert_windows.cpp mount_windows.cpp corepty_anchor.cpp version.rc
     ${CMAKE_CURRENT_BINARY_DIR}/divert.c)
-target_include_directories(ssho-native PRIVATE ${private_inc} ${winfsp_SOURCE_DIR}/inc ${wd} ${windivert_SOURCE_DIR}/include)
+target_include_directories(ssho-native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${private_inc} ${winfsp_SOURCE_DIR}/inc ${wd} ${windivert_SOURCE_DIR}/include)
 target_link_libraries(ssho-native PRIVATE fsp_objects advapi32 credui netapi32
     ntdll rpcrt4 secur32 shlwapi version wldap32)
 add_dependencies(ssho-native corehost_pty)
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/corehost-pty-vs-build/$<CONFIG>/ssho_corepty.dll" DESTINATION .)
+target_link_libraries(ssho-native PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}/corehost-pty-vs-build/ssho_corepty_merged.lib"
+    ntdll ole32 psapi runtimeobject user32 shell32)
 
 # WinFsp strips the final architecture suffix from the DLL basename before
 # reading its side-by-side service identifier (ssho-native.dll -> ssho.sxs).

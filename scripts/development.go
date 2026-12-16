@@ -66,6 +66,22 @@ func integration(args []string) error {
 		cmd.Env = append(cmd.Env, "SSHO_HOME="+filepath.Join(dir, "home"), "SSHO_ID=")
 		if args[0] == "shell" {
 			binary := filepath.Join(dir, buildBinaryName(runtime.GOOS))
+			if runtime.GOOS == "windows" {
+				for _, name := range []string{"ssho-native.dll", "ssho.sxs"} {
+					data, err := os.ReadFile(filepath.Join("dist", name))
+					if err != nil {
+						return err
+					}
+					if err := os.WriteFile(filepath.Join(dir, name), data, 0644); err != nil {
+						return err
+					}
+				}
+				nativeDLL, err := filepath.Abs(filepath.Join("dist", "ssho-native.dll"))
+				if err != nil {
+					return err
+				}
+				cmd.Env = append(cmd.Env, "SSHO_NATIVE_DLL="+nativeDLL)
+			}
 			if err := buildTestClients(workspace, dir); err != nil {
 				return err
 			}
