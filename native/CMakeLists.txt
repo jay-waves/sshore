@@ -8,6 +8,24 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+option(SSHO_COREPTY_ONLY "Build the experimental CoreHost PTY DLL and probe only" OFF)
+if(SSHO_COREPTY_ONLY)
+    cmake_minimum_required(VERSION 4.3)
+    include(ExternalProject)
+    ExternalProject_Add(corepty
+        GIT_REPOSITORY https://github.com/yexuanxiao/corehost.git
+        GIT_TAG 9a621ed6b5fb55a1be2e5ed41221c54e24f5e5eb
+        GIT_SUBMODULES_RECURSE OFF
+        BUILD_ALWAYS ON
+        CMAKE_ARGS -DBUILD_TESTS=OFF
+            "-DCMAKE_PROGRAM_PATH=${CMAKE_PROGRAM_PATH}"
+            "-DCMAKE_PROJECT_CoreHost_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/corepty.cmake"
+            "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
+        BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config $<CONFIG> --target corepty_probe
+        INSTALL_COMMAND "")
+    return()
+endif()
+
 include(FetchContent)
 FetchContent_Declare(winfsp
     URL https://codeload.github.com/winfsp/winfsp/zip/refs/tags/v2.2
