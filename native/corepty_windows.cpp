@@ -8,7 +8,7 @@
 
 // Internal helper from the pinned conpty_static target.
 namespace console {
-DWORD open_con_drv_handles(win32::handle &, win32::handle &) noexcept;
+DWORD OpenConDrvHandles(win32::handle &, win32::handle &) noexcept;
 }
 
 namespace {
@@ -28,7 +28,7 @@ extern "C" __declspec(dllexport) HRESULT WINAPI core_pty_open(COORD size, HANDLE
     *token = nullptr;
     auto p = std::make_unique<session>();
     win32::handle server, reader;
-    if (auto e = console::open_con_drv_handles(server, p->reference))
+    if (auto e = console::OpenConDrvHandles(server, p->reference))
         return HRESULT_FROM_WIN32(e);
     if (!SetHandleInformation(server.get(), HANDLE_FLAG_INHERIT, 0) ||
         !CreatePipe(reader.put(), p->signal.put(), nullptr, 0))

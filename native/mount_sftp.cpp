@@ -1,74 +1,207 @@
 #include "mount_sftp.hpp"
+
+#include <boost/capy/ex/run_async.hpp>
+#include <boost/capy/when_any.hpp>
+#include <boost/corosio/delay.hpp>
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <fcntl.h>
 #include <stdexcept>
 #ifdef SSHO_SNAPPY
 #include <snappy.h>
 #endif
 
 namespace ssho {
-sftp_mount::sftp_mount(LIBSSH2_SESSION *session, std::string path)
-    : sftp(libssh2_sftp_init(session), libssh2_sftp_shutdown), root(std::move(path)) {
-    if (!sftp)
-        throw std::runtime_error("Cannot start SSH SFTP subsystem");
+namespace {
+using namespace std::chrono_literals;
+using attributes = std::unique_ptr<sftp_attributes_struct, decltype(&sftp_attributes_free)>;
+
+std::optional<attrs> describe(sftp_attributes a) {
+    if (a->type != SSH_FILEXFER_TYPE_DIRECTORY && a->type != SSH_FILEXFER_TYPE_REGULAR)
+        return {};
+    return attrs{a->size, a->mtime, a->type == SSH_FILEXFER_TYPE_DIRECTORY};
+}
+
+task<results<>> readable(csio::tcp_socket &socket) {
+    auto [ec] = co_await socket.wait(csio::wait_type::read);
+    co_return {ec};
+}
+
+task<results<>> deadline() {
+    auto [ec] = co_await csio::delay(30s);
+    co_return {ec};
+}
+} // namespace
+
+sftp_mount::sftp_mount(csio::io_context &ctx, csio::tcp_socket &sock, ssh_session session,
+                       std::string path)
+    : context(ctx), socket(sock), sftp(sftp_new(session), sftp_free), root(std::move(path)) {
+    if (!sftp || sftp_init(sftp.get()) != SSH_OK)
+        throw std::runtime_error("Cannot start SFTP subsystem");
     while (!root.empty() && root.back() == '/')
         root.pop_back();
     attrs info{};
-    if (stat("/", info) || !LIBSSH2_SFTP_S_ISDIR(info.permissions))
+    if (stat("/", info) || !info.directory)
         throw std::runtime_error("Cannot access SFTP root directory");
 }
 
+// A session has a single owner. Let queued metadata and small reads go first
+// between batches without touching a libssh session from multiple threads.
+std::unique_lock<std::mutex> sftp_mount::acquire(bool bulk) {
+    if (!bulk) {
+        ++foreground;
+        std::unique_lock guard(lock);
+        if (--foreground == 0)
+            foreground.notify_all();
+        return guard;
+    }
+    for (;;) {
+        std::unique_lock guard(lock);
+        const auto queued = foreground.load();
+        if (!queued)
+            return guard;
+        guard.unlock();
+        foreground.wait(queued);
+    }
+}
+
 int sftp_mount::error() const {
-    switch (libssh2_sftp_last_error(sftp.get())) {
-    case LIBSSH2_FX_NO_SUCH_FILE: return -ENOENT;
-    case LIBSSH2_FX_PERMISSION_DENIED: return -EACCES;
+    switch (sftp_get_error(sftp.get())) {
+    case SSH_FX_NO_SUCH_FILE:
+    case SSH_FX_NO_SUCH_PATH: return -ENOENT;
+    case SSH_FX_PERMISSION_DENIED: return -EACCES;
     default: return -EIO;
     }
 }
 
+void sftp_mount::remember(const std::string &path, std::optional<attrs> info) {
+    if (path.size() > 4096)
+        return;
+    if (cache.size() >= 1024)
+        cache.clear();
+    cache.insert_or_assign(path, metadata{info, clock::now() + 1s});
+}
+
 int sftp_mount::stat(const std::string &path, attrs &info) {
-    std::lock_guard guard(lock);
-    auto name = root + path;
-    if (libssh2_sftp_lstat(sftp.get(), name.c_str(), &info))
-        return error();
-    return LIBSSH2_SFTP_S_ISDIR(info.permissions) || LIBSSH2_SFTP_S_ISREG(info.permissions)
-               ? 0 : -ENOENT;
+    auto guard = acquire();
+    if (auto it = cache.find(path); it != cache.end() && it->second.expires > clock::now()) {
+        if (!it->second.info)
+            return -ENOENT;
+        info = *it->second.info;
+        return 0;
+    }
+    attributes a(sftp_lstat(sftp.get(), (root + path).c_str()), sftp_attributes_free);
+    if (!a) {
+        const int rc = error();
+        if (rc == -ENOENT)
+            remember(path, {});
+        return rc;
+    }
+    auto value = describe(a.get());
+    if (!value)
+        return -ENOENT;
+    info = *value;
+    remember(path, info);
+    return 0;
 }
 
 int sftp_mount::list(const std::string &path, std::vector<entry> &items) {
-    std::lock_guard guard(lock);
-    auto name = root + path;
-    std::unique_ptr<LIBSSH2_SFTP_HANDLE, decltype(&libssh2_sftp_close_handle)> dir(
-        libssh2_sftp_opendir(sftp.get(), name.c_str()), libssh2_sftp_close_handle);
+    auto guard = acquire();
+    std::unique_ptr<sftp_dir_struct, decltype(&sftp_closedir)> dir(
+        sftp_opendir(sftp.get(), (root + path).c_str()), sftp_closedir);
     if (!dir)
         return error();
+    const auto prefix = path.ends_with('/') ? path : path + '/';
     for (;;) {
-        char buf[4096];
-        attrs info{};
-        int n = libssh2_sftp_readdir(dir.get(), buf, sizeof buf, &info);
-        if (n <= 0)
-            return n ? error() : 0;
-        std::string child(buf, n);
-        if (child == "." || child == ".." || child.find('/') != std::string::npos ||
-            child.find('\0') != std::string::npos)
+        attributes a(sftp_readdir(sftp.get(), dir.get()), sftp_attributes_free);
+        if (!a)
+            return sftp_dir_eof(dir.get()) ? 0 : error();
+        std::string child(a->name);
+        if (child.empty() || child == "." || child == ".." || child.contains('/'))
             continue;
-        if (LIBSSH2_SFTP_S_ISDIR(info.permissions) || LIBSSH2_SFTP_S_ISREG(info.permissions))
-            items.push_back({std::move(child), info});
+        if (auto info = describe(a.get())) {
+            remember(prefix + child, info);
+            items.push_back({std::move(child), *info});
+        }
     }
 }
 
-int sftp_mount::open(const std::string &path, LIBSSH2_SFTP_HANDLE *&handle) {
-    std::lock_guard guard(lock);
-    auto name = root + path;
-    handle = libssh2_sftp_open(sftp.get(), name.c_str(), LIBSSH2_FXF_READ, 0);
-    return handle ? 0 : error();
+int sftp_mount::open(const std::string &path, sftp_file &handle) {
+    auto guard = acquire();
+    handle = sftp_open(sftp.get(), (root + path).c_str(), O_RDONLY, 0);
+    if (!handle)
+        return error();
+    sftp_file_set_nonblocking(handle);
+    return 0;
 }
 
-int sftp_mount::read(LIBSSH2_SFTP_HANDLE *handle, uint64_t offset, char *out, size_t size) {
-    std::lock_guard guard(lock);
+// Submit a bounded batch before waiting. libssh owns response matching and may
+// cap each request below our block size according to the server's limits.
+task<read_result> read_window(csio::tcp_socket &socket, sftp_file file, uint64_t offset,
+                              std::span<char> data) {
+    struct request {
+        sftp_aio aio{};
+        size_t length{};
+        ~request() {
+            if (aio)
+                sftp_aio_free(aio);
+        }
+    };
+    if (data.empty())
+        co_return read_result{};
+    std::array<request, 8> batch{};
+    if (sftp_seek64(file, offset) != SSH_OK)
+        co_return read_result{-EIO, false};
+    size_t sent = 0;
+    for (auto &req : batch) {
+        if (sent == data.size())
+            break;
+        const auto count = std::min<size_t>(65536, data.size() - sent);
+        auto n = sftp_aio_begin_read(file, count, &req.aio);
+        if (n <= 0)
+            break;
+        req.length = static_cast<size_t>(n);
+        sent += req.length;
+    }
+    if (!sent)
+        co_return read_result{-EIO, false};
+
+    size_t pos = 0;
+    int valid = 0;
+    bool gap = false, eof = false;
+    for (auto &req : batch) {
+        if (!req.aio)
+            break;
+        auto n = sftp_aio_wait_read(&req.aio, data.data() + pos, req.length);
+        while (n == SSH_AGAIN) {
+            // when_any returns index 1 for the first successful awaitable.
+            auto ready = co_await capy::when_any(readable(socket), deadline());
+            if (ready.index() != 1) {
+                // Abandoned IDs must never accumulate on a reused connection.
+                (void)socket.shutdown(csio::shutdown_both);
+                co_return read_result{-EIO, false};
+            }
+            n = sftp_aio_wait_read(&req.aio, data.data() + pos, req.length);
+        }
+        // Drain speculative replies after a short read. Only expose a contiguous
+        // prefix and seek explicitly when retrying the missing suffix.
+        if (!gap) {
+            if (n < 0 && valid == 0)
+                valid = -EIO;
+            if (n > 0)
+                valid += static_cast<int>(n);
+            eof = n == 0;
+            gap = n < 0 || static_cast<size_t>(n) != req.length;
+        }
+        pos += req.length;
+    }
+    co_return read_result{valid, eof};
+}
+
+int sftp_mount::read(sftp_file handle, uint64_t offset, char *out, size_t size) {
+    auto guard = acquire(size > 4096);
 #ifdef SSHO_SNAPPY
-    // A single bounded window for repeated small reads. Never alter the SFTP wire format.
     if (owner == handle && offset >= start) {
         std::string data;
         auto delta = offset - start;
@@ -79,16 +212,28 @@ int sftp_mount::read(LIBSSH2_SFTP_HANDLE *handle, uint64_t offset, char *out, si
         }
     }
 #endif
-    libssh2_sftp_seek64(handle, offset);
     int done = 0;
     while (size) {
-        auto n = libssh2_sftp_read(handle, out + done, size);
+        read_result batch{-EIO, false};
+        capy::run_async(context.get_executor(), [&batch](auto result) noexcept {
+            if constexpr (std::is_same_v<decltype(result), read_result>)
+                batch = result;
+        })(read_window(socket, handle, offset + done, {out + done, size}));
+        context.run();
+        context.restart();
+        const int n = batch.count;
         if (n < 0)
-            return done ? done : -EIO;
+            return done ? done : n;
         if (!n)
             break;
-        done += static_cast<int>(n);
+        done += n;
         size -= n;
+        if (batch.eof)
+            break;
+        if (size) {
+            guard.unlock();
+            guard = acquire(size > 4096);
+        }
     }
 #ifdef SSHO_SNAPPY
     if (done >= 4096 && done <= 131072) {
@@ -100,10 +245,10 @@ int sftp_mount::read(LIBSSH2_SFTP_HANDLE *handle, uint64_t offset, char *out, si
     return done;
 }
 
-void sftp_mount::close(LIBSSH2_SFTP_HANDLE *handle) {
-    std::lock_guard guard(lock);
+void sftp_mount::close(sftp_file handle) {
+    auto guard = acquire();
     if (owner == handle)
         owner = nullptr;
-    libssh2_sftp_close_handle(handle);
+    sftp_close(handle);
 }
 } // namespace ssho

@@ -18,7 +18,7 @@
 
 namespace ssho::yamux {
 
-template <typename stream> task<results<frame>> read_frame(stream &stream) {
+template <typename Stream> task<results<frame>> read_frame(Stream &stream) {
     arr<std::byte, header_size> bytes{};
     auto [header_error, header_size] =
         co_await capy::read(stream, capy::mutable_buffer(bytes.data(), bytes.size()));
@@ -44,8 +44,8 @@ template <typename stream> task<results<frame>> read_frame(stream &stream) {
     co_return {error_code{}, std::move(frame)};
 }
 
-template <typename stream>
-task<results<std::size_t>> write_frame(stream &stream, const frame &frame) {
+template <typename Stream>
+task<results<std::size_t>> write_frame(Stream &stream, const frame &frame) {
     if (frame.payload.size() != (frame.header.type == frame_type::data ? frame.header.length : 0) ||
         frame.payload.size() > max_frame_size) {
         co_return {std::make_error_code(std::errc::invalid_argument), 0};

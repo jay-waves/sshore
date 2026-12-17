@@ -13,13 +13,13 @@
 #include <boost/corosio/tcp_socket.hpp>
 #include <boost/corosio/wait_type.hpp>
 #include <chrono>
-#include <libssh2.h>
+#include <libssh/libssh.h>
 
 namespace ssho {
 
 class ssh_channel_stream final {
 public:
-    ssh_channel_stream(csio::tcp_socket &socket, LIBSSH2_SESSION *session, LIBSSH2_CHANNEL *channel)
+    ssh_channel_stream(csio::tcp_socket &socket, ssh_session session, ssh_channel channel)
         : socket_(socket), session_(session), channel_(channel) {}
 
     template <class Buffers> task<results<std::size_t>> read_some(const Buffers &buffers) {
@@ -32,13 +32,13 @@ public:
             co_return {error_code{}, 0};
         Buffer buffer(*it);
         for (;;) {
-            auto count = libssh2_channel_read_ex(channel_, 0, static_cast<char *>(buffer.data()),
-                                                 buffer.size());
+            auto count = ssh_channel_read_nonblocking(channel_, buffer.data(),
+                                                      static_cast<uint32_t>(buffer.size()), 0);
             if (count > 0)
                 co_return {error_code{}, static_cast<std::size_t>(count)};
-            if (count == 0 && libssh2_channel_eof(channel_))
+            if (count == SSH_EOF || ssh_channel_is_eof(channel_))
                 co_return {capy::error::eof, 0};
-            if (count < 0 && count != LIBSSH2_ERROR_EAGAIN)
+            if (count < 0 && count != SSH_AGAIN)
                 co_return {std::make_error_code(std::errc::io_error), 0};
             auto [error] = co_await wait(true);
             if (error)
@@ -56,13 +56,12 @@ public:
             co_return {error_code{}, 0};
         Buffer buffer(*it);
         for (;;) {
-            auto count = libssh2_channel_write_ex(
-                channel_, 0, static_cast<const char *>(buffer.data()), buffer.size());
+            auto count = ssh_channel_write(channel_, buffer.data(), static_cast<uint32_t>(buffer.size()));
             if (count > 0)
                 co_return {error_code{}, static_cast<std::size_t>(count)};
-            if (count == 0 && libssh2_channel_eof(channel_))
+            if (count == SSH_EOF || ssh_channel_is_eof(channel_))
                 co_return {capy::error::eof, 0};
-            if (count < 0 && count != LIBSSH2_ERROR_EAGAIN)
+            if (count < 0 && count != SSH_AGAIN)
                 co_return {std::make_error_code(std::errc::io_error), 0};
             auto [error] = co_await wait(false);
             if (error)
@@ -76,10 +75,10 @@ public:
 
 private:
     // Corosio has a single wait operation per Windows socket. Only the
-    // reader may own it, even when libssh2 asks both paths to wait for input.
+    // reader may own it, even when libssh asks both paths to wait for input.
     task<results<>> wait(bool reader) {
-        const int flags = libssh2_session_block_directions(session_);
-        if (reader && !(flags & LIBSSH2_SESSION_BLOCK_OUTBOUND)) {
+        const int flags = ssh_get_poll_flags(session_);
+        if (reader && !(flags & SSH_WRITE_PENDING)) {
             auto [error] = co_await socket_.wait(csio::wait_type::read);
             co_return {error};
         }
@@ -88,8 +87,8 @@ private:
     }
 
     csio::tcp_socket &socket_;
-    LIBSSH2_SESSION *session_;
-    LIBSSH2_CHANNEL *channel_;
+    ssh_session session_;
+    ssh_channel channel_;
 };
 
 } // namespace ssho

@@ -44,9 +44,8 @@ int run(int argc, char **argv) {
     if (!network.ok)
         throw std::runtime_error("winsock initialization failed");
 #endif
-    return with_ssh(client, [&](auto &, auto &, LIBSSH2_SESSION *session) {
-        libssh2_session_set_timeout(session, 30000);
-        ssho::sftp_mount remote(session, root);
+    return with_ssh(client, [&](auto &context, auto &socket, ssh_session session) {
+        ssho::sftp_mount remote(context, socket, session, root);
         return ssho::serve_mount(remote, point);
     });
 }

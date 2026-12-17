@@ -43,7 +43,7 @@ std::string path_of(PCWSTR name) {
 }
 
 metadata describe(const attrs &a) {
-    bool dir = LIBSSH2_SFTP_S_ISDIR(a.permissions);
+    bool dir = a.directory;
     return {dir ? 0 : a.filesize, (a.mtime + 11644473600ULL) * 10000000ULL,
             DWORD(dir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_READONLY)};
 }
@@ -61,48 +61,56 @@ struct context {
     std::mutex lock;
     struct opened {
         std::string path;
-        LIBSSH2_SFTP_HANDLE *handle = nullptr;
+        std::shared_ptr<sftp_file_struct> handle;
     };
     std::map<void *, opened> files;
 
     NTSTATUS serve(request &r) {
-        std::lock_guard guard(lock);
+        std::unique_lock guard(lock);
         if (r.op == op::volume)
             return STATUS_SUCCESS;
         if (r.op == op::Stat || r.op == op::Open || r.op == op::GetInfo || r.op == op::Flush) {
             auto path = r.name ? path_of(r.name) : files.at(r.handle).path;
+            guard.unlock();
             attrs info{};
             if (int rc = remote.stat(path, info))
                 return status(rc);
             r.info = describe(info);
             if (r.op == op::Open) {
-                bool dir = LIBSSH2_SFTP_S_ISDIR(info.permissions);
+                bool dir = info.directory;
                 if (dir && (r.options & FILE_NON_DIRECTORY_FILE))
                     return STATUS_FILE_IS_A_DIRECTORY;
                 if (!dir && (r.options & FILE_DIRECTORY_FILE))
                     return STATUS_NOT_A_DIRECTORY;
-                files.emplace(r.handle, opened{std::move(path)});
+                guard.lock();
+                files.emplace(r.handle, opened{std::move(path), {}});
             }
             return STATUS_SUCCESS;
         }
         if (r.op == op::Close) {
             auto item = files.extract(r.handle);
-            if (item && item.mapped().handle)
-                remote.close(item.mapped().handle);
+            guard.unlock();
             return STATUS_SUCCESS;
         }
         if (r.op == op::read) {
             auto &file = files.at(r.handle);
-            if (!file.handle)
-                if (int rc = remote.open(file.path, file.handle))
+            if (!file.handle) {
+                sftp_file raw{};
+                if (int rc = remote.open(file.path, raw))
                     return status(rc);
-            int n = remote.read(file.handle, r.offset, static_cast<char *>(r.buffer), r.length);
+                file.handle.reset(raw, [this](sftp_file f) { remote.close(f); });
+            }
+            // A concurrent close may erase the map entry while this read is queued.
+            auto handle = file.handle;
+            guard.unlock();
+            int n = remote.read(handle.get(), r.offset, static_cast<char *>(r.buffer), r.length);
             if (n < 0)
                 return status(n);
             r.transferred = n;
             return !n && r.length ? STATUS_END_OF_FILE : STATUS_SUCCESS;
         }
         if (r.op == op::List) {
+            guard.unlock();
             std::vector<entry> items;
             if (int rc = remote.list(path_of(r.name), items))
                 return status(rc);

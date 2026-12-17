@@ -10,12 +10,12 @@ go run ./scripts go build -o dist/ssho ./cmd/sshore
 go run ./scripts go test ./...
 ```
 
-On Linux amd64, `go run ./scripts linux-native` builds the C++20 `ebpf_linux` adapter and
-requires `libbpf.so.1`. The runtime library belongs beside `ssho`; development commands
+On Linux amd64, `go run ./scripts linux-native` builds the C++23 native tunnel and eBPF adapter.
+It requires CMake 4.3+, Ninja, OpenSSL development files and `libbpf.so.1`. The runtime library belongs beside `ssho`; development commands
 stage it automatically. Regenerate the embedded BPF object with Clang after editing
 [`native/bpf/tunless.bpf.c`](native/bpf/tunless.bpf.c).
 
-On Windows, the native DLL and drivers are built with CMake 3.24+, Ninja, x64 MSVC,
+On Windows, the native DLL and drivers are built with CMake 4.3+, Ninja, x64 MSVC,
 Windows SDK, and 7-Zip. Configure from the `native` directory in an x64 MSVC environment:
 
 ```sh
@@ -24,6 +24,9 @@ cmake --build --preset windows-x64
 ctest --preset windows-x64
 cmake --install ../dist/native-windows-x64 --prefix ../dist
 ```
+
+The workers use [libssh](native/cmake/Libssh.cmake) with Mbed TLS on Windows.
+See [native mount](docs/native-mount.md) for the optional mount worker and pipeline probe.
 
 The configure step fetches hash-pinned WinFsp and WinDivert sources. Install extracts their
 signed drivers without running the WinFsp installer. Stage the DLL and `ssho.sxs` beside

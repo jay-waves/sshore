@@ -40,3 +40,5 @@ require (
 )
 
 replace github.com/pkg/sftp/v2 => ./sftp
+
+ignore ./dist

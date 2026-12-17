@@ -17,8 +17,8 @@
 
 namespace ssho {
 
-template <typename socket, typename stream>
-task<results<>> copy_socket_to_stream(socket &socket, stream &stream) {
+template <typename Socket, typename Stream>
+task<results<>> copy_socket_to_stream(Socket &socket, Stream &stream) {
     arr<std::byte, 64 * 1024> buffer{};
     for (;;) {
         auto [read_error, count] =
@@ -42,8 +42,8 @@ task<results<>> copy_socket_to_stream(socket &socket, stream &stream) {
     }
 }
 
-template <typename socket, typename stream>
-task<results<>> copy_stream_to_socket(socket &socket, stream &stream) {
+template <typename Socket, typename Stream>
+task<results<>> copy_stream_to_socket(Socket &socket, Stream &stream) {
     arr<std::byte, 64 * 1024> buffer{};
     for (;;) {
         auto [read_error, count] =
@@ -67,7 +67,7 @@ task<results<>> copy_stream_to_socket(socket &socket, stream &stream) {
     }
 }
 
-template <typename socket, typename stream> task<results<>> relay(socket &socket, stream &stream) {
+template <typename Socket, typename Stream> task<results<>> relay(Socket &socket, Stream &stream) {
     auto [error, incoming, outgoing] = co_await capy::when_all(
         copy_socket_to_stream(socket, stream), copy_stream_to_socket(socket, stream));
     (void)incoming;

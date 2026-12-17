@@ -1,0 +1,57 @@
+include(FetchContent)
+block()
+    set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+    set(BUILD_SHARED_LIBS OFF)
+    set(WITH_EXAMPLES OFF)
+    set(WITH_SERVER OFF)
+    set(WITH_GSSAPI OFF)
+    set(WITH_ZLIB OFF)
+    set(WITH_NACL OFF)
+    set(WITH_PCAP OFF)
+    set(WITH_SYMBOL_VERSIONING OFF)
+    if(WIN32)
+        # Windows does not ship OpenSSL development libraries.
+        set(ENABLE_PROGRAMS OFF)
+        set(ENABLE_TESTING OFF)
+        set(MBEDTLS_FATAL_WARNINGS OFF)
+        FetchContent_Declare(mbedtls
+            URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2
+            URL_HASH SHA256=bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b
+            EXCLUDE_FROM_ALL)
+        FetchContent_MakeAvailable(mbedtls)
+        target_compile_definitions(mbedcrypto PUBLIC MBEDTLS_THREADING_C MBEDTLS_THREADING_ALT)
+        target_include_directories(mbedcrypto PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/mbedtls")
+        set(WITH_MBEDTLS ON)
+        set(MBEDTLS_INCLUDE_DIR "${mbedtls_SOURCE_DIR}/include")
+        set(MBEDTLS_CRYPTO_LIBRARY MbedTLS::mbedcrypto)
+        set(MBEDTLS_SSL_LIBRARY MbedTLS::mbedtls)
+        set(MBEDTLS_X509_LIBRARY MbedTLS::mbedx509)
+    endif()
+    FetchContent_Declare(libssh
+        URL https://www.libssh.org/files/0.12/libssh-0.12.2.tar.xz
+        URL_HASH SHA256=49560f677d96e3706a904ac2de1116e25f3680937d51e5c92198fcba4a1c1e9f
+        EXCLUDE_FROM_ALL)
+    if(WIN32)
+        # libssh interpolates PROGRAMDATA directly into a C string in config.h.
+        set(program_data "$ENV{PROGRAMDATA}")
+        cmake_path(CONVERT "${program_data}" TO_CMAKE_PATH_LIST config_root)
+        set(ENV{PROGRAMDATA} "${config_root}")
+    endif()
+    FetchContent_MakeAvailable(libssh)
+    if(WIN32)
+        set(ENV{PROGRAMDATA} "${program_data}")
+        # libssh 0.12.2 forwards incompatible mutex callbacks to Mbed TLS.
+        set_source_files_properties("${libssh_SOURCE_DIR}/src/threads/mbedtls.c"
+            TARGET_DIRECTORY ssh PROPERTIES HEADER_FILE_ONLY ON)
+        target_sources(ssh PRIVATE mbedtls/threads_windows.c)
+        # Both static dependencies are private to the worker build.
+        get_target_property(dependencies ssh INTERFACE_LINK_LIBRARIES)
+        set_property(TARGET ssh PROPERTY INTERFACE_LINK_LIBRARIES
+            "$<BUILD_LOCAL_INTERFACE:${dependencies}>")
+    endif()
+endblock()
+
+add_library(ssho-ssh INTERFACE)
+add_library(ssho::ssh ALIAS ssho-ssh)
+target_compile_features(ssho-ssh INTERFACE cxx_std_23)
+target_link_libraries(ssho-ssh INTERFACE ssh::ssh Boost::corosio cxxopts::cxxopts spdlog::spdlog)

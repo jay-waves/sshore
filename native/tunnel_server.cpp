@@ -160,8 +160,8 @@ task<results<>> accept_streams(csio::io_context &context,
         if (error)
             co_return {error};
         capy::run_async(executor, [](auto result) noexcept {
-            using result = std::decay_t<decltype(result)>;
-            if constexpr (std::is_same_v<result, std::exception_ptr>) {
+            using Result = std::decay_t<decltype(result)>;
+            if constexpr (std::is_same_v<Result, std::exception_ptr>) {
                 if (result)
                     spdlog::error("Yamux stream raised an exception");
             } else if (std::get<0>(result)) {

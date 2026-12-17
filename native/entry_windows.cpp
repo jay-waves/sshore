@@ -1,11 +1,11 @@
 #include <windows.h>
 
 extern "C" {
-HINSTANCE dll_instance = nullptr;
+HINSTANCE DllInstance = nullptr;
 }
 
 BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH)
-        dll_instance = module;
+        DllInstance = module;
     return TRUE;
 }

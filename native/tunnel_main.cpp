@@ -14,13 +14,14 @@ struct client : ssh_options {
 };
 
 int run_client(const client &client, const std::string &destination) {
-    return with_ssh(client, [&](auto &context, auto &socket, LIBSSH2_SESSION *session) {
-        std::unique_ptr<LIBSSH2_CHANNEL, decltype(&libssh2_channel_free)> channel(
-            libssh2_channel_open_session(session), libssh2_channel_free);
+    return with_ssh(client, [&](auto &context, auto &socket, ssh_session session) {
+        std::unique_ptr<ssh_channel_struct, decltype(&ssh_channel_free)> channel(
+            ssh_channel_new(session), ssh_channel_free);
         const auto command = client.worker + " --mode server --stdio " + destination;
-        if (!channel || libssh2_channel_exec(channel.get(), command.c_str()))
+        if (!channel || ssh_channel_open_session(channel.get()) ||
+            ssh_channel_request_exec(channel.get(), command.c_str()))
             throw std::runtime_error("Cannot start remote ssho-tunnel");
-        libssh2_session_set_blocking(session, 0);
+        ssh_set_blocking(session, 0);
         ssho::ssh_channel_stream transport(socket, session, channel.get());
         ssho::tunnel_client_config tunnel_config;
         tunnel_config.listener_port = client.local_port;
@@ -32,14 +33,14 @@ int run_client(const client &client, const std::string &destination) {
         tunnel_config.report_ready = true;
         int status =
             execute(context, ssho::run_tunnel_client(context, transport, std::move(tunnel_config)));
-        libssh2_session_set_blocking(session, 1);
-        libssh2_session_set_timeout(session, 5000);
-        libssh2_channel_send_eof(channel.get());
-        libssh2_channel_close(channel.get());
-        if (libssh2_channel_get_exit_status(channel.get()))
+        ssh_set_blocking(session, 1);
+        constexpr long timeout = 5;
+        set_option(session, SSH_OPTIONS_TIMEOUT, &timeout);
+        ssh_channel_send_eof(channel.get());
+        ssh_channel_close(channel.get());
+        uint32_t code{};
+        if (ssh_channel_get_exit_state(channel.get(), &code, nullptr, nullptr) != SSH_OK || code)
             status = 1;
-        channel.reset();
-        libssh2_session_disconnect(session, "Tunnel closed");
         return status;
     });
 }

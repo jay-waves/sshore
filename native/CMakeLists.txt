@@ -1,15 +1,16 @@
 cmake_minimum_required(VERSION 4.3)
 project(ssho_native LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR CMAKE_SYSTEM_PROCESSOR MATCHES "ARM")
         message(FATAL_ERROR "The Linux native driver requires amd64")
     endif()
-    set(CMAKE_CXX_STANDARD 23)
-    set(CMAKE_CXX_STANDARD_REQUIRED ON)
-    set(CMAKE_CXX_EXTENSIONS OFF)
     find_package(Threads REQUIRED)
     find_library(LIBBPF_LIBRARY NAMES bpf libbpf.so.1 REQUIRED)
-    include(cmake/Libssh2.cmake)
+    include(cmake/Libssh.cmake)
     include(cmake/CppDependencies.cmake)
     set(SSHO_NATIVE_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../dist" CACHE PATH
         "Directory for Linux native tunnel binaries")
@@ -24,8 +25,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     install(TARGETS ssho-native LIBRARY DESTINATION .)
     add_executable(ssho-tunnel
         tunnel_main.cpp yamux.cpp tunnel_server.cpp tunnel_client.cpp)
-    target_link_libraries(ssho-tunnel PRIVATE
-        libssh2_static Boost::corosio cxxopts::cxxopts spdlog::spdlog ssho-native)
+    target_link_libraries(ssho-tunnel PRIVATE ssho::ssh ssho-native)
     set_target_properties(ssho-tunnel PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${SSHO_NATIVE_OUTPUT_DIR}"
         BUILD_RPATH "$ORIGIN")
@@ -38,9 +38,6 @@ if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR CMAKE_SYSTEM_PROC
     message(FATAL_ERROR "The native CMake project requires Windows x64/MSVC or Linux amd64")
 endif()
 enable_language(RC)
-set(CMAKE_CXX_STANDARD 23)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 option(SSHO_COREPTY_ONLY "Build the CoreHost PTY DLL and probe only" OFF)
@@ -73,10 +70,11 @@ ExternalProject_Add(corehost_pty
         "-DCMAKE_PROJECT_CoreHost_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/corepty.cmake"
         "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
         BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config $<CONFIG> --target ssho_corepty_bundle
+    BUILD_BYPRODUCTS "<BINARY_DIR>/ssho_corepty_merged.lib"
     INSTALL_COMMAND "")
 
 include(CTest)
-include(cmake/Libssh2.cmake)
+include(cmake/Libssh.cmake)
 include(cmake/CppDependencies.cmake)
 include(cmake/WinDivert.cmake)
 include(cmake/WinFsp.cmake)

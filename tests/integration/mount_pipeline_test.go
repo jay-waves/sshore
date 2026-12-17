@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -70,10 +71,11 @@ func (h *overlapHandler) Open(ctx context.Context, req *sshfx.OpenPacket) (sftp.
 	if err != nil {
 		return nil, err
 	}
-	return &overlapFile{file, h.later}, nil
+	return &overlapFile{FileHandler: file, later: h.later}, nil
 }
 
 type overlapFile struct {
+	once sync.Once
 	sftp.FileHandler
 	later chan struct{}
 }
@@ -87,7 +89,7 @@ func (f *overlapFile) ReadAt(b []byte, off int64) (int, error) {
 			return 0, os.ErrDeadlineExceeded
 		}
 	} else {
-		close(f.later)
+		f.once.Do(func() { close(f.later) })
 	}
 	return f.FileHandler.ReadAt(b, off)
 }

@@ -9,7 +9,7 @@
 #include <unistd.h>
 #endif
 
-#include <libssh2.h>
+#include <libssh/libssh.h>
 #include <boost/corosio/tcp_socket.hpp>
 #include <algorithm>
 #include <boost/corosio/connect.hpp>
@@ -143,93 +143,108 @@ void clear_secret(std::string &secret) noexcept {
         data[i] = 0;
 }
 
-void verify_host_key(LIBSSH2_SESSION *session, const ssh_options &client) {
+void set_option(ssh_session session, ssh_options_e option, const void *value) {
+    if (ssh_options_set(session, option, value) != SSH_OK)
+        throw std::runtime_error(ssh_get_error(session));
+}
+
+using key_ptr = std::unique_ptr<ssh_key_struct, decltype(&ssh_key_free)>;
+
+void verify_host_key(ssh_session session, const ssh_options &client) {
     if (!client.pin.empty()) {
-        const auto *hash = libssh2_hostkey_hash(session, LIBSSH2_HOSTKEY_HASH_SHA256);
-        if (!hash)
+        ssh_key raw{};
+        if (ssh_get_server_publickey(session, &raw) != SSH_OK)
             throw std::runtime_error("SSH host key unavailable");
+        key_ptr key(raw, ssh_key_free);
+        unsigned char *hash{};
+        size_t length{};
+        if (ssh_get_publickey_hash(key.get(), SSH_PUBLICKEY_HASH_SHA256, &hash, &length) != SSH_OK)
+            throw std::runtime_error("Cannot hash SSH host key");
+        const auto cleanup = [](unsigned char *p) { ssh_clean_pubkey_hash(&p); };
+        std::unique_ptr<unsigned char, decltype(cleanup)> digest(hash);
         constexpr std::string_view hex = "0123456789abcdef";
-        if (client.pin.size() != 64 || client.pin.find_first_not_of(hex) != std::string::npos)
-            throw std::runtime_error("Invalid --host-key-sha256");
-        for (size_t i = 0; i < 32; ++i) {
-            const auto byte = static_cast<unsigned char>(hash[i]);
-            if (client.pin[2 * i] != hex[byte >> 4] || client.pin[2 * i + 1] != hex[byte & 15])
+        if (length != 32 || client.pin.size() != 64)
+            throw std::runtime_error("Invalid SHA256 fingerprint");
+        for (size_t i = 0; i < length; ++i) {
+            if (client.pin[2 * i] != hex[hash[i] >> 4] || client.pin[2 * i + 1] != hex[hash[i] & 15])
                 throw std::runtime_error("SSH host key mismatch");
         }
         return;
     }
 
-    size_t key_size = 0;
-    int key_type = 0;
-    const char *key = libssh2_session_hostkey(session, &key_size, &key_type);
-    (void)key_type;
-    if (!key)
-        throw std::runtime_error("SSH host key unavailable");
-    std::unique_ptr<LIBSSH2_KNOWNHOSTS, decltype(&libssh2_knownhost_free)> hosts(
-        libssh2_knownhost_init(session), libssh2_knownhost_free);
-    if (!hosts)
-        throw std::runtime_error("Cannot initialize SSH known hosts");
-    bool loaded = false;
     for (const auto &path : client.known_hosts) {
         if (!std::filesystem::exists(path))
             continue;
-        if (libssh2_knownhost_readfile(hosts.get(), path.c_str(), LIBSSH2_KNOWNHOST_FILE_OPENSSH) <
-            0)
-            throw std::runtime_error("Cannot read SSH known hosts file " + path);
-        loaded = true;
+        // Never trust an implicit system file outside the caller's list.
+        set_option(session, SSH_OPTIONS_KNOWNHOSTS, path.c_str());
+        set_option(session, SSH_OPTIONS_GLOBAL_KNOWNHOSTS, path.c_str());
+        switch (ssh_session_is_known_server(session)) {
+        case SSH_KNOWN_HOSTS_OK: return;
+        case SSH_KNOWN_HOSTS_CHANGED: throw std::runtime_error("SSH host key mismatch");
+        case SSH_KNOWN_HOSTS_ERROR: throw std::runtime_error("Cannot read " + path);
+        default: break;
+        }
     }
-    if (!loaded)
-        throw std::runtime_error("No readable SSH known hosts file");
-    const auto &host = client.host_key_alias.empty() ? client.host : client.host_key_alias;
-    const int result = libssh2_knownhost_checkp(
-        hosts.get(), host.c_str(), std::stoi(client.port), key, key_size,
-        LIBSSH2_KNOWNHOST_TYPE_PLAIN | LIBSSH2_KNOWNHOST_KEYENC_RAW, nullptr);
-    if (result == LIBSSH2_KNOWNHOST_CHECK_MISMATCH)
-        throw std::runtime_error("SSH host key mismatch");
-    if (result != LIBSSH2_KNOWNHOST_CHECK_MATCH)
-        throw std::runtime_error("SSH host key is not trusted by known_hosts");
+    throw std::runtime_error("SSH host key is not trusted by known_hosts");
 }
 
 template<class Handler>
 int with_ssh(const ssh_options &client, Handler handler) {
-    if (libssh2_init(0))
-        throw std::runtime_error("libssh2 initialization failed");
+    if (ssh_init() != SSH_OK)
+        throw std::runtime_error("libssh initialization failed");
     struct library {
-        ~library() {
-            libssh2_exit();
-        }
+        ~library() { ssh_finalize(); }
     } library;
     csio::io_context context{1};
     csio::tcp_socket socket(context);
     if (execute(context, dial(context, socket, client.host, client.port)))
         return 1;
 
-    std::unique_ptr<LIBSSH2_SESSION, decltype(&libssh2_session_free)> session(
-        libssh2_session_init(), libssh2_session_free);
-    if (!session || libssh2_session_handshake(
-                        session.get(), static_cast<libssh2_socket_t>(socket.native_handle())))
-        throw std::runtime_error("SSH handshake failed");
-    verify_host_key(session.get(), client);
+    // Disconnect before freeing on every exit, including host key rejection.
+    // The descriptor passed via SSH_OPTIONS_FD belongs to Corosio.
+    auto disconnect = [](ssh_session session) {
+        ssh_disconnect(session);
+        ssh_free(session);
+    };
+    std::unique_ptr<ssh_session_struct, decltype(disconnect)> owner(ssh_new());
+    const auto session = owner.get();
+    if (!session)
+        throw std::bad_alloc();
+    const auto &host = client.host_key_alias.empty() ? client.host : client.host_key_alias;
+    const auto fd = static_cast<socket_t>(socket.native_handle());
+    constexpr bool config = false;
+    constexpr long timeout = 30;
+    set_option(session, SSH_OPTIONS_PROCESS_CONFIG, &config);
+    set_option(session, SSH_OPTIONS_HOST, host.c_str());
+    set_option(session, SSH_OPTIONS_PORT_STR, client.port.c_str());
+    set_option(session, SSH_OPTIONS_USER, client.user.c_str());
+    set_option(session, SSH_OPTIONS_TIMEOUT, &timeout);
+    set_option(session, SSH_OPTIONS_FD, &fd);
+    if (ssh_connect(session) != SSH_OK)
+        throw std::runtime_error(ssh_get_error(session));
+    verify_host_key(session, client);
 
     std::string secret;
     if (!std::getline(std::cin, secret))
         throw std::runtime_error("Missing password or passphrase on stdin");
-    int auth = LIBSSH2_ERROR_AUTHENTICATION_FAILED;
-    if (!client.identities.empty()) {
+    int auth = SSH_AUTH_DENIED;
+    if (client.identities.empty()) {
+        auth = ssh_userauth_password(session, nullptr, secret.c_str());
+    } else {
         for (const auto &identity : client.identities) {
-            auth = libssh2_userauth_publickey_fromfile_ex(
-                session.get(), client.user.c_str(), static_cast<unsigned>(client.user.size()),
-                nullptr, identity.c_str(), secret.c_str());
-            if (auth == 0)
+            ssh_key raw{};
+            if (ssh_pki_import_privkey_file(identity.c_str(), secret.c_str(), nullptr, nullptr,
+                                            &raw) != SSH_OK)
+                continue;
+            key_ptr key(raw, ssh_key_free);
+            auth = ssh_userauth_publickey(session, nullptr, key.get());
+            if (auth == SSH_AUTH_SUCCESS)
                 break;
         }
-    } else {
-        auth = libssh2_userauth_password(session.get(), client.user.c_str(), secret.c_str());
     }
     clear_secret(secret);
-    if (auth)
+    if (auth != SSH_AUTH_SUCCESS)
         throw std::runtime_error("SSH authentication failed");
-
-    return handler(context, socket, session.get());
+    return handler(context, socket, session);
 }
 } // namespace

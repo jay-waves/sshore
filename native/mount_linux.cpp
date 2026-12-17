@@ -16,7 +16,7 @@ int serve_mount(sftp_mount &mount, std::string point) {
         if (int rc = remote().stat(path, info))
             return rc;
         *st = {};
-        st->st_mode = LIBSSH2_SFTP_S_ISDIR(info.permissions) ? S_IFDIR | 0555 : S_IFREG | 0444;
+        st->st_mode = info.directory ? S_IFDIR | 0555 : S_IFREG | 0444;
         st->st_uid = getuid();
         st->st_gid = getgid();
         st->st_nlink = 1;
@@ -39,20 +39,20 @@ int serve_mount(sftp_mount &mount, std::string point) {
     ops.open = [](const char *path, fuse_file_info *fi) {
         if ((fi->flags & O_ACCMODE) != O_RDONLY)
             return -EROFS;
-        LIBSSH2_SFTP_HANDLE *handle{};
+        sftp_file handle{};
         int rc = remote().open(path, handle);
         fi->fh = reinterpret_cast<uintptr_t>(handle);
         return rc;
     };
     ops.read = [](const char *, char *out, size_t size, off_t offset, fuse_file_info *fi) {
-        return remote().read(reinterpret_cast<LIBSSH2_SFTP_HANDLE *>(fi->fh), offset, out, size);
+        return remote().read(reinterpret_cast<sftp_file>(fi->fh), offset, out, size);
     };
     ops.release = [](const char *, fuse_file_info *fi) {
-        remote().close(reinterpret_cast<LIBSSH2_SFTP_HANDLE *>(fi->fh));
+        remote().close(reinterpret_cast<sftp_file>(fi->fh));
         return 0;
     };
-    char name[] = "ssho-mount", foreground[] = "-f", single[] = "-s", ro[] = "-oro";
-    char *args[] = {name, foreground, single, ro, point.data(), nullptr};
-    return fuse_main(5, args, &ops, &mount);
+    char name[] = "ssho-mount", foreground[] = "-f", ro[] = "-oro";
+    char *args[] = {name, foreground, ro, point.data(), nullptr};
+    return fuse_main(4, args, &ops, &mount);
 }
 } // namespace ssho

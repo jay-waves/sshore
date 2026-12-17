@@ -43,7 +43,7 @@ namespace {
 using ssh_multiplexer = yamux::multiplexer<ssh_channel_stream>;
 
 #ifdef _WIN32
-using capture = divert_tcp;
+using capture_type = divert_tcp;
 using flow_key = tuple;
 using udp_route = datagram;
 using udp_packet = divert_tcp::udp_packet;
@@ -58,7 +58,7 @@ udp_route udp_route_for(const udp_packet &packet) {
     return packet.route;
 }
 #else
-using capture = ebpf_tunnel;
+using capture_type = ebpf_tunnel;
 using flow_key = ssho_udp_key;
 using udp_route = ssho_udp_key;
 using udp_packet = ebpf_udp_datagram;
@@ -91,14 +91,14 @@ struct udp_association final {
     }
 };
 
-struct udp_flows final {
+struct udp_flow_table final {
     std::mutex mutex;
     std::map<flow_key, std::shared_ptr<udp_association>> entries;
 };
 
 struct udp_flow_lease final {
-    std::shared_ptr<udp_flows> flows;
-    std::shared_ptr<capture> capture;
+    std::shared_ptr<udp_flow_table> flows;
+    std::shared_ptr<capture_type> capture;
     flow_key key;
     std::shared_ptr<udp_association> association;
 
@@ -154,7 +154,7 @@ task<results<>> write_udp_packets(ssh_multiplexer::stream &stream,
 }
 
 task<results<>> read_udp_replies(ssh_multiplexer::stream &stream,
-                                 const std::shared_ptr<capture> &capture,
+                                 const std::shared_ptr<capture_type> &capture,
                                  const std::shared_ptr<udp_association> &association) {
     arr<uint8_t, 2> header{};
     vec<uint8_t> packet(65507);
@@ -185,8 +185,8 @@ task<results<>> read_udp_replies(ssh_multiplexer::stream &stream,
 }
 
 task<results<>> run_udp_association(std::shared_ptr<ssh_multiplexer> multiplexer,
-                                    std::shared_ptr<capture> capture,
-                                    std::shared_ptr<udp_flows> flows, flow_key key,
+                                    std::shared_ptr<capture_type> capture,
+                                    std::shared_ptr<udp_flow_table> flows, flow_key key,
                                     std::shared_ptr<udp_association> association) {
     udp_flow_lease lease{flows, capture, key, association};
     auto stream = multiplexer->open_stream();
@@ -218,7 +218,7 @@ task<results<>> run_udp_association(std::shared_ptr<ssh_multiplexer> multiplexer
 
 task<results<>> relay_local_socket(std::shared_ptr<ssh_multiplexer> multiplexer,
                                    csio::tcp_socket local, uint16_t target_port,
-                                   std::shared_ptr<capture> divert = {},
+                                   std::shared_ptr<capture_type> divert = {},
                                    uint16_t reflected_port = 0) {
     auto stream = multiplexer->open_stream();
     if (stream.id() == 0) {
@@ -256,7 +256,7 @@ task<results<>> accept_local_sockets(csio::io_context &context,
                                      std::shared_ptr<ssh_multiplexer> multiplexer,
                                      const tunnel_client_config &config) {
     csio::tcp_acceptor acceptor(context);
-    std::shared_ptr<capture> capture;
+    std::shared_ptr<capture_type> capture;
 #ifdef _WIN32
     if (auto error = acceptor.open(); error)
         co_return {error};
@@ -265,11 +265,11 @@ task<results<>> accept_local_sockets(csio::io_context &context,
     if (auto error = acceptor.listen(); error)
         co_return {error};
     if (config.divert_ip != 0) {
-        capture = std::make_shared<capture>(config.divert_ip, acceptor.local_endpoint().port());
+        capture = std::make_shared<capture_type>(config.divert_ip, acceptor.local_endpoint().port());
     }
 #else
     if (!config.cgroup_path.empty()) {
-        capture = std::make_shared<capture>(config.cgroup_path, config.listener_port);
+        capture = std::make_shared<capture_type>(config.cgroup_path, config.listener_port);
         if (auto error = capture->update_destination(config.virtual_ip, config.protocol_mask, true);
             error)
             co_return {error};
@@ -289,7 +289,7 @@ task<results<>> accept_local_sockets(csio::io_context &context,
     }
 #endif
     auto executor = co_await capy::this_coro::executor;
-    auto udp_flows = std::make_shared<udp_flows>();
+    auto udp_flows = std::make_shared<udp_flow_table>();
     std::thread udp_reader;
     if (capture && (config.protocol_mask & 2)) {
         udp_reader = std::thread([capture, multiplexer, udp_flows, executor] {
@@ -315,8 +315,8 @@ task<results<>> accept_local_sockets(csio::io_context &context,
                     return;
                 if (start) {
                     capy::run_async(executor, [](auto result) noexcept {
-                        using result = std::decay_t<decltype(result)>;
-                        if constexpr (std::is_same_v<result, std::exception_ptr>) {
+                        using Result = std::decay_t<decltype(result)>;
+                        if constexpr (std::is_same_v<Result, std::exception_ptr>) {
                             if (result)
                                 spdlog::error("UDP tunnel association raised an exception");
                         } else if (std::get<0>(result)) {
@@ -374,8 +374,8 @@ task<results<>> accept_local_sockets(csio::io_context &context,
         capy::run_async(
             executor,
             [](auto result) noexcept {
-                using result = std::decay_t<decltype(result)>;
-                if constexpr (std::is_same_v<result, std::exception_ptr>) {
+                using Result = std::decay_t<decltype(result)>;
+                if constexpr (std::is_same_v<Result, std::exception_ptr>) {
                     if (result)
                         spdlog::error("local tunnel flow raised an exception");
                 } else if (std::get<0>(result) && std::get<0>(result) != capy::error::canceled) {
