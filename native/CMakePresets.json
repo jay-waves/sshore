@@ -7,23 +7,15 @@
   },
   "configurePresets": [
     {
-      "name": "windows-x64",
-      "displayName": "Windows x64 (Ninja, MSVC)",
+      "name": "base",
+      "hidden": true,
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/../dist/native-windows-x64",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release"
-      }
+      "binaryDir": "${sourceDir}/../target/${presetName}",
+      "installDir": "${sourceDir}/../dist",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     },
-    {
-      "name": "linux-x64",
-      "displayName": "Linux x64 (Ninja)",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/../dist/native-linux-x64",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release"
-      }
-    }
+    { "name": "windows-x64", "inherits": "base", "displayName": "Windows x64 (Ninja, MSVC)" },
+    { "name": "linux-x64", "inherits": "base", "displayName": "Linux x64 (Ninja)" }
   ],
   "buildPresets": [
     { "name": "windows-x64", "configurePreset": "windows-x64" },

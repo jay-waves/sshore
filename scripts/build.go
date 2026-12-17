@@ -49,15 +49,7 @@ func buildLinuxNative(outputDir string) error {
 	if runtime.GOOS != "linux" {
 		return nil
 	}
-	if err := os.MkdirAll(outputDir, 0755); err != nil {
-		return err
-	}
-	outputDir, err := filepath.Abs(outputDir)
-	if err != nil {
-		return err
-	}
-	configure := exec.Command("cmake", "--preset", "linux-x64",
-		"-DSSHO_NATIVE_OUTPUT_DIR="+outputDir)
+	configure := exec.Command("cmake", "--preset", "linux-x64")
 	configure.Dir = "native"
 	configure.Stderr = os.Stderr
 	if err := configure.Run(); err != nil {
@@ -66,7 +58,12 @@ func buildLinuxNative(outputDir string) error {
 	build := exec.Command("cmake", "--build", "--preset", "linux-x64")
 	build.Dir = "native"
 	build.Stderr = os.Stderr
-	return build.Run()
+	if err := build.Run(); err != nil {
+		return err
+	}
+	install := exec.Command("cmake", "--install", "target/linux-x64", "--component", "ssho", "--prefix", outputDir)
+	install.Stderr = os.Stderr
+	return install.Run()
 }
 
 func run(args []string) error {

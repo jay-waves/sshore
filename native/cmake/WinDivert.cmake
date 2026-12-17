@@ -19,6 +19,6 @@ function(ssho_copy_windivert target)
 endfunction()
 
 install(FILES "${windivert_runtime_SOURCE_DIR}/x64/WinDivert.dll"
-    DESTINATION .)
+    DESTINATION . COMPONENT ssho)
 install(FILES "${windivert_runtime_SOURCE_DIR}/x64/WinDivert64.sys"
-    DESTINATION .)
+    DESTINATION . COMPONENT ssho)

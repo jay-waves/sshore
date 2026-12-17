@@ -2,6 +2,9 @@
 
 ## Build
 
+CMake keeps each preset under `target/<preset>/`. Dependencies go in `deps/`, runtime
+files in `bin/` and archives in `lib/`. Installation stages the runtime in `dist/`.
+
 Use the Go version in [go.mod](go.mod). Build through the repository wrapper so its pinned
 SSH patch is applied:
 
@@ -22,7 +25,7 @@ Windows SDK, and 7-Zip. Configure from the `native` directory in an x64 MSVC env
 cmake --preset windows-x64
 cmake --build --preset windows-x64
 ctest --preset windows-x64
-cmake --install ../dist/native-windows-x64 --prefix ../dist
+cmake --install ../target/windows-x64 --component ssho
 ```
 
 The workers use [libssh](native/cmake/Libssh.cmake) with Mbed TLS on Windows.

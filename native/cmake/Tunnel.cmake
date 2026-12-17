@@ -10,4 +10,4 @@ target_link_libraries(ssho-tunnel PRIVATE
     ssho::ssh
     WinDivert ws2_32)
 ssho_copy_windivert(ssho-tunnel)
-install(TARGETS ssho-tunnel RUNTIME DESTINATION .)
+install(TARGETS ssho-tunnel RUNTIME DESTINATION . COMPONENT ssho)

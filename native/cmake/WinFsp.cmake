@@ -13,7 +13,7 @@ FetchContent_Declare(winfsp_runtime
 FetchContent_MakeAvailable(winfsp_runtime)
 
 find_program(SEVEN_ZIP 7z REQUIRED)
-set(winfsp_sdk "${CMAKE_CURRENT_BINARY_DIR}/winfsp-sdk")
+set(winfsp_sdk "${FETCHCONTENT_BASE_DIR}/winfsp-sdk")
 file(MAKE_DIRECTORY "${winfsp_sdk}")
 execute_process(COMMAND "${SEVEN_ZIP}" x
     "${winfsp_runtime_SOURCE_DIR}/winfsp-2.2.26323.msi"
@@ -21,7 +21,8 @@ execute_process(COMMAND "${SEVEN_ZIP}" x
     COMMAND_ERROR_IS_FATAL ANY)
 set(winfsp_library "${winfsp_sdk}/winfsp_x64.lib")
 set(winfsp_runtime "${winfsp_sdk}/FILE.winfsp_x64.dll.x64")
-set(winfsp_runtime_dll "${CMAKE_CURRENT_BINARY_DIR}/winfsp-x64.dll")
+file(MAKE_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+set(winfsp_runtime_dll "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/winfsp-x64.dll")
 file(COPY_FILE "${winfsp_runtime}" "${winfsp_runtime_dll}" ONLY_IF_DIFFERENT)
 
 add_library(WinFsp SHARED IMPORTED GLOBAL)
@@ -29,5 +30,5 @@ set_target_properties(WinFsp PROPERTIES
     IMPORTED_IMPLIB "${winfsp_library}"
     IMPORTED_LOCATION "${winfsp_runtime_dll}"
     INTERFACE_INCLUDE_DIRECTORIES "${winfsp_headers_SOURCE_DIR}/inc")
-install(FILES "${winfsp_runtime_dll}" DESTINATION .)
-install(FILES "${winfsp_sdk}/winfsp_x64.sys" DESTINATION .)
+install(FILES "${winfsp_runtime_dll}" DESTINATION . COMPONENT ssho)
+install(FILES "${winfsp_sdk}/winfsp_x64.sys" DESTINATION . COMPONENT ssho)

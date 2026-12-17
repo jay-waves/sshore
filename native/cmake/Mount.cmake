@@ -10,7 +10,7 @@ target_link_libraries(ssho-sftp-probe PRIVATE ssho-sftp)
 
 add_executable(ssho-mount)
 target_link_libraries(ssho-mount PRIVATE ssho-sftp)
-install(TARGETS ssho-mount ssho-fs-server RUNTIME DESTINATION .)
+install(TARGETS ssho-mount ssho-fs-server RUNTIME DESTINATION . COMPONENT ssho)
 if(WIN32)
     target_sources(ssho-mount PRIVATE mount_client_windows.cpp)
     target_link_libraries(ssho-mount PRIVATE ssho-native WinFsp advapi32 ws2_32)

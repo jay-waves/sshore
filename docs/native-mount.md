@@ -72,8 +72,8 @@ and Snappy interoperability with Go in both directions. A second scenario checks
 multi-request writes, overwrite visibility, sync, truncation, rename and directory cleanup.
 
 ```sh
-cmake --build dist/native-linux-x64 --target ssho-sftp-probe
-SSHO_SFTP_PROBE="$PWD/dist/native-linux-x64/ssho-sftp-probe" \
+cmake --build target/linux-x64 --target ssho-sftp-probe
+SSHO_SFTP_PROBE="$PWD/target/linux-x64/bin/ssho-sftp-probe" \
   go run ./scripts go test -tags integration ./tests/integration -run '^TestNativeMount'
 ```
 
@@ -108,7 +108,7 @@ truncates the same handle. These two steps are visible to other processes.
 Run the [Go client scenarios](../tests/integration/mount_server_test.go) from the repository root.
 
 ```sh
-SSHO_FS_SERVER="$PWD/dist/native-linux-x64/ssho-fs-server" \
+SSHO_FS_SERVER="$PWD/target/linux-x64/bin/ssho-fs-server" \
   go run ./scripts go test -tags integration ./tests/integration -run '^TestNativeFileServer'
 ```
 
