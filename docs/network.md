@@ -145,7 +145,7 @@ Ordinary UDP capture queues hold 128 packets. For `:quic`, capture and reply que
 16 packets and writers discard packets waiting over 10 ms. This excludes writes in flight,
 kernel buffering and SSH retransmissions. SSH delivers data in order.
 Linux reads up to 64 available IPv4 datagrams without waiting to fill a batch, checking each
-loopback relay and socket cookie. See the [examples](../internal/tun/ebpf_linux/forward_linux_test.go).
+loopback relay and socket cookie. See the [native capture implementation](../tunnel/ebpf_tunnel_linux.cpp).
 
 The SSH packet reader also reads the identification line, preserving any
 key-exchange bytes that arrived with it. Drained SSH channels reuse their last

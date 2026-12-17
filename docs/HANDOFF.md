@@ -141,16 +141,21 @@ SSHO_SFTP_PROBE="$PWD/target/windows-x64/bin/ssho-sftp-probe.exe" \
   比较旧基线与原生的顺序读写、随机 4 KiB 读、目录遍历、小文件打开、大读并发 STAT。
   分别记录冷热缓存、RTT、吞吐、p50/p95/p99、包数、CPU 和峰值内存。尚无性能等价结论。
 
-## Tunnel · Go 清理边界（基线 7bc2772）
+## Tunnel · 原生重写（旧 Go 源码基线 7bc2772）
 
-- [x] 正向 SSH、WSL 走 [原生启动器](../cmd/sshore/tun_native.go)。删除无人填写的
-  Resource.SSHUser、SSHAddress。Windows Go 抓包仅供 integration 构建。
-- [ ] [反向入口](../cmd/sshore/tun.go) 仍由客户端 daemon 持有，ServeFlow 连接本地目标。
-  [Linux worker](../cmd/sshore/tun_worker_linux.go) 通过 Network.Start 和 StreamDialer
-  接入 eBPF。迁移时保留账户校验、已注册 worker 身份、控制流 ready、取消与双方回收。
-  Gob 切换到 mux 时保留预读字节。WSL agent 仍调用 RelayTCPStream。
-- [ ] 删除 internal/tun 前迁移 CLI 协议和目标检查、tunnel_virtual、windivert_windows、
-  stream、tunnel 基准及 scripts/development.go 的 eBPF 测试入口。保留第三方声明。
+- [x] 删除整个 `internal/tun`，包括 Go eBPF、WinDivert、流转发、包队列和旧包内测试。
+  旧实现可用 `git show 7bc2772:internal/tun/client.go` 查阅。保留第三方声明。
+- [x] 正向 SSH、WSL 走 [ssho-tunnel](../cmd/sshore/tun_native.go)。Linux 已有
+  [C++ eBPF](../tunnel/ebpf_tunnel_linux.cpp)，由 [客户端](../tunnel/tunnel_client.cpp)
+  按 --virtual-ip 和 --cgroup-path 创建捕获实例。
+- [ ] 重接 [反向入口](../cmd/sshore/tun.go) 和 [旧 worker](../cmd/sshore/tun_worker_linux.go)。
+  复用原生捕获和转发，客户端 daemon 持有任务，主机捕获流量，客户端连接本地目标。
+  保留账户校验、已注册 worker 身份、控制流 ready、取消与双方回收。若保留 Gob 到 mux
+  的切换，须保留预读字节。
+- [ ] 清理失效引用。tunnel_command.go、server_stdio.go、tun.go 的协议和目标检查要保留，
+  仅接受非虚拟池内的 IPv4 全局单播或回环目标。替换 wsl_agent.go 的 RelayTCPStream。
+  迁移 tunnel_virtual、windivert_windows、stream、tunnel 基准和 scripts/development.go
+  的 eBPF 测试入口。重写期间不恢复旧 Go 包。
 - [ ] 对照旧优化。127.9.0.0/16 轮转分配，同一资源按传输共享地址，最后一个协议退出才释放。
   DNS 占 TCP 和 UDP，QUIC 占 UDP。捕获线程读不可变路由快照，Linux 按精确目的地更新共享
   cgroup 挂钩，Windows 跨账户保留地址。WinDivert 每批 64 包，流上限 4096。
