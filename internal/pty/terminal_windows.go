@@ -101,13 +101,13 @@ func Start(c Config) (*Terminal, error) {
 	})
 	if err := t.openConsole(); err != nil {
 		_ = t.Close()
-		return nil, fmt.Errorf("open ConPTY: %w", err)
+		return nil, fmt.Errorf("open CoreHost: %w", err)
 	}
 	if err := t.startProcess(path, c); err != nil {
 		_ = t.Close()
 		return nil, fmt.Errorf("start terminal process: %w", err)
 	}
-	// ConPTY keeps its output pipe open after the child exits.
+	// CoreHost keeps its output pipe open after the child exits.
 	go t.Wait()
 	return t, nil
 }
@@ -131,14 +131,8 @@ func (t *Terminal) Resize(s Size) error {
 		return nil
 	}
 	coord := windows.Coord{X: int16(s.Cols), Y: int16(s.Rows)}
-	if t.coreHost != nil {
-		if err := t.coreHost.resize(t.console, coord); err != nil {
-			return err
-		}
-	} else {
-		if err := windows.ResizePseudoConsole(t.console, coord); err != nil {
-			return err
-		}
+	if err := t.coreHost.resize(t.console, coord); err != nil {
+		return err
 	}
 	t.size = s
 	return nil
@@ -183,7 +177,7 @@ func (t *Terminal) closeIO() {
 		if t.input != nil {
 			_ = t.input.Close()
 		}
-		// Close output before ConPTY so shutdown never depends on a reader.
+		// Close output before CoreHost so shutdown never depends on a reader.
 		if t.output != nil {
 			_ = t.output.Close()
 		}
@@ -215,16 +209,12 @@ func (t *Terminal) closePseudoConsole() {
 		t.console = 0
 		t.mu.Unlock()
 		if h != 0 {
-			if t.coreHost != nil {
-				_ = t.coreHost.close(h)
-			} else {
-				windows.ClosePseudoConsole(h)
-			}
+			_ = t.coreHost.close(h)
 		}
 	})
 }
 
-// ConPTY repaints its screen when asked to resize to its current dimensions.
+// CoreHost repaints its screen when asked to resize to its current dimensions.
 // Changing columns here makes it emit rows wrapped for a different display.
 func RequestRedraw(t *Terminal) {
 	t.mu.Lock()
@@ -233,9 +223,5 @@ func RequestRedraw(t *Terminal) {
 		return
 	}
 	coord := windows.Coord{X: int16(t.size.Cols), Y: int16(t.size.Rows)}
-	if t.coreHost != nil {
-		_ = t.coreHost.resize(t.console, coord)
-	} else {
-		_ = windows.ResizePseudoConsole(t.console, coord)
-	}
+	_ = t.coreHost.resize(t.console, coord)
 }

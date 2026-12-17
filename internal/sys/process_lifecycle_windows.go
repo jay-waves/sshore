@@ -14,7 +14,7 @@ import (
 func ProtectDaemonHangups() func() { return func() {} }
 
 func DetachWorker(cmd *exec.Cmd) {
-	// The worker only uses pipes and sockets; the shell gets its own ConPTY.
+	// The worker only uses pipes and sockets; the shell gets its own CoreHost PTY.
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 }
 

@@ -2,25 +2,20 @@ package pty
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
+		"path/filepath"
 	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-// CoreHost is the default backend. SSHO_USE_CONHOST=1 selects the inbox
-// Windows ConPTY backend. SSHO_NATIVE_DLL can override the bundled DLL path.
+// CoreHost is the Windows terminal backend. SSHO_NATIVE_DLL can override its bundled DLL path.
 type coreHostAPI struct {
 	dll                              windows.DLL
 	openProc, resizeProc, closeProc uintptr
 }
 
 func loadCoreHostAPI() (*coreHostAPI, error) {
-	if os.Getenv("SSHO_USE_CONHOST") == "1" {
-		return nil, nil
-	}
 	path := os.Getenv("SSHO_NATIVE_DLL")
 	if path == "" {
 		executable, err := os.Executable()

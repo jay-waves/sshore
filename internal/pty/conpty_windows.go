@@ -17,8 +17,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// openConsole keeps the pollable ends for the daemon. ConPTY duplicates the
-// other two handles during creation, so they can be closed before spawning.
+// openConsole keeps the pollable pipe ends for the daemon. CoreHost duplicates
+// the other two handles during creation, so they can close before spawning.
 func (t *Terminal) openConsole() error {
 	consoleInput, input, err := consolePipe(false)
 	if err != nil {
@@ -36,10 +36,7 @@ func (t *Terminal) openConsole() error {
 	if t.coreHost, err = loadCoreHostAPI(); err != nil {
 		return err
 	}
-	if t.coreHost != nil {
-		return t.coreHost.openSession(coord, consoleInput, consoleOutput, &t.console)
-	}
-	return windows.CreatePseudoConsole(coord, consoleInput, consoleOutput, 0, &t.console)
+	return t.coreHost.openSession(coord, consoleInput, consoleOutput, &t.console)
 }
 
 func (t *Terminal) startProcess(path string, c Config) error {
@@ -99,7 +96,7 @@ func (t *Terminal) startProcess(path string, c Config) error {
 	si := windows.StartupInfoEx{}
 	si.Cb = uint32(unsafe.Sizeof(si))
 	// Do not inherit the worker's redirected (possibly already closed) startup
-	// pipes. ConPTY must supply the child's console standard handles.
+	// pipes. CoreHost supplies the child console handles.
 	si.Flags = windows.STARTF_USESTDHANDLES
 	si.StdInput = windows.InvalidHandle
 	si.StdOutput = windows.InvalidHandle
@@ -150,7 +147,7 @@ func terminalEnvironment(env []string) ([]uint16, error) {
 	return append(block, 0), nil
 }
 
-// Return the synchronous ConPTY handle and the daemon's pollable end.
+// Return the CoreHost handle and the daemon's pollable pipe end.
 func consolePipe(daemonReads bool) (windows.Handle, *os.File, error) {
 	name, err := windows.UTF16PtrFromString(`\\.\pipe\ssho-conpty-` + rand.Text())
 	if err != nil {
@@ -200,7 +197,7 @@ func consolePipe(daemonReads bool) (windows.Handle, *os.File, error) {
 	return console, pollable, nil
 }
 
-// ConPTY has no foreground process group. Only suggest a process when
+// CoreHost has no foreground process group. Only suggest a process when
 // the shell has a single companion in its private job. It may be backgrounded.
 func (t *Terminal) ForegroundName() string {
 	var list struct {

@@ -48,20 +48,6 @@ func integration(args []string) error {
 	}
 	defer os.RemoveAll(dir)
 	return withPatchedModules(func(workspace string) error {
-		if args[0] == "tunnel" && runtime.GOOS == "linux" {
-			if err := buildLinuxNative(dir); err != nil {
-				return err
-			}
-			test := filepath.Join(dir, "udp.test")
-			if err := workspaceGo(workspace, "test", "-tags=integration", "-c", "-o", test, "./internal/tun/ebpf_linux").Run(); err != nil {
-				return err
-			}
-			udp := exec.Command(test)
-			udp.Stdout, udp.Stderr = os.Stdout, os.Stderr
-			if err := udp.Run(); err != nil {
-				return err
-			}
-		}
 		cmd := workspaceGo(workspace, "test", "-count=1", "-tags=integration", "-run", suites[args[0]], "./tests/integration")
 		cmd.Env = append(cmd.Env, "SSHO_HOME="+filepath.Join(dir, "home"), "SSHO_ID=")
 		if args[0] == "shell" {

@@ -38,10 +38,6 @@ foreach ($name in 'ssho-native.dll', 'ssho.sxs', 'WinDivert64.sys') {
 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 ssho --version
 
-$env:SSHO_TEST_WINDIVERT = '1'
-& $testExe '-test.run=^TestWinDivert(BatchLoopback|VirtualAddress)$' '-test.timeout=20s' '-test.v'
-$env:SSHO_TEST_WINDIVERT = $null
-
 $pattern = Get-Content -LiteralPath (Join-Path $testRoot 'pattern') -Raw
 & $testExe "-test.run=$pattern" '-test.count=1' '-test.timeout=90s' '-test.v'
 

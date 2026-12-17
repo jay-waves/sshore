@@ -14,10 +14,14 @@
   核对 stderr 就绪通知、双端任务登记、空目录回收、Windows 盘符、Linux 重复挂载。
 - 已移除 mnt-agent 和未使用的原生挂载握手。旧协议、Snappy、监听仅供测试夹具参考。
   迁移依赖 OpenClient、Run、CheckPlatform 的旧场景与基准后删除 tests/internal/mountfixture。
+- Windows shell 固定使用 ssho-native.dll 的 CoreHost PTY，移除系统 ConPTY 回退。
+  保留匿名管道供 daemon 非阻塞读写，CoreHost 在 CreateProcess 前复制控制端句柄；
+  job object 通过进程线程属性列表原子绑定，关闭 job 负责整棵子进程回收。
 - 隧道按 ssho-capture 和 ssho-forward 分工。核对 SSH、WSL 和安装路径、协议掩码、
-  远端就绪、取消和重连。反向 daemon 已接 ssho-forward，旧 Go 捕获进程已删除。
+  远端就绪、取消和重连。反向 daemon 已接 ssho-forward。旧 Go 捕获实现、数据面测试、
+  基准和 scripts/development.go 对已删除 internal/tun 的编译入口已清理。
   补远端任务登记、跨账户冲突检测。当前地址由含协议的哈希派生，缺少同资源共享、轮转和释放。
-  更新仍引用 internal/tun 的集成场景和 scripts/development.go，核对 Linux 安装路径和捕获权限。
+  复核 Linux 安装路径和捕获权限。
 
 ## 必须保留的语义
 
