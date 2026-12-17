@@ -1,6 +1,6 @@
 # Native SFTP mount worker
 
-Configure the native CMake preset with `-DSSHO_MOUNT=ON` and build target `ssho-mount`.
+The native presets build and install `ssho-mount` and `ssho-fs-server` together.
 Linux requires fuse3 development files and fusermount3. With READDIRPLUS, the worker returns
 attributes from the SFTP directory listing directly to FUSE.
 On Windows, rebuild ssho-native alongside the worker. The worker uses the DLL's
@@ -45,7 +45,8 @@ Both workers use [libssh](../native/cmake/Libssh.cmake). Windows uses Mbed TLS w
 The [read coroutine](../native/mount_sftp.cpp) submits up to eight 64 KiB blocks per batch.
 It respects smaller server limits, drains speculative replies after short reads and waits
 for socket readiness on SSH_AGAIN. A session serves one batch at a time. Queued metadata
-operations and reads up to 4 KiB take priority between batches. Metadata calls are synchronous.
+operations and reads up to 4 KiB take priority between batches. Writes yield after each acknowledgement.
+Metadata calls are synchronous.
 
 Directory entries populate the [attribute cache](../native/mount_cache.hpp). A dense hash
 table indexes paths and a list tracks usage. At capacity, each new path evicts the least
@@ -75,9 +76,7 @@ On Windows use the windows-x64 build directory and the .exe suffix.
 
 ## Experimental LLFIO v2 file server
 
-Configure with `-DSSHO_FS_SERVER=ON` and build target `ssho-fs-server`.
-[Dependencies](../native/cmake/Llfio.cmake) are pinned. The executable is excluded from
-normal builds and installation. The Go daemon and public CLI still use the Go server.
+[Dependencies](../native/cmake/Llfio.cmake) are pinned. The Go daemon and public CLI still use the Go server.
 
 `ssho-fs-server TRUSTED_ROOT [--read-only]` accepts one SFTP v3 session over binary stdio.
 The caller supplies authentication and transport. Run it only on a trusted test tree.
@@ -85,7 +84,7 @@ Paths are relative to a directory handle. A leading slash refers to that directo
 Parent components are rejected, but symlinks and reparse points can lead outside the tree.
 The server allows writes by default. New files use account defaults with umask 0077 on Linux.
 The server does not implement arbitrary creation permissions, append, path-based stat,
-rename or removal. It cannot yet serve a whole mount.
+or rename. REMOVE and RMDIR dispatch directly to the OS. It cannot yet serve a whole mount.
 
 OPENDIR creates an independent OS cursor. READDIR returns batches with attributes from
 Windows directory records or Linux `fstatat` relative to the open directory. Enumeration
@@ -106,3 +105,27 @@ Run the [Go client scenarios](../tests/integration/mount_server_test.go) from th
 SSHO_FS_SERVER="$PWD/dist/native-linux-x64/ssho-fs-server" \
   go run ./scripts go test -tags integration ./tests/integration -run '^TestNativeFileServer'
 ```
+
+## Porting the pkg/sftp changes
+
+The import at 72d8b01 matches upstream fe15ddfa6558 for the module files.
+The [temporary patch](../scripts/patches/sftp.patch) contains the delta for legacy consumers.
+
+| Commits | Native disposition |
+| --- | --- |
+| 5c53bc9 | Keep handle metadata and disconnect cleanup through LLFIO and RAII. |
+| 40f34f1, 4d4e659 | Session admission exists. Packet metrics and working directory mapping remain open. |
+| 3508b2f, c3fc8f8 | REMOVE and RMDIR use typed OS calls on the server. |
+| 43a2e5f | Defer negotiated EOF and directory end markers until both endpoints support them. |
+| 321fb76 | Defer canonical path plus stat. The client currently probes the root with LSTAT. |
+| 5d3f046 | LLFIO replaces localfs. Path operations remain incomplete. |
+| 6ad729e | Go extension organization requires no port. |
+| 5555227 | WRITE borrows a view into the request packet until the write completes. |
+| a0fac57 | READDIR emits attributes directly. |
+| 8a503e9 | Server supports open-stat. The libssh client still needs combined open support. |
+| b17ece4 | Keep stdio framing. libssh owns subsystem packet boundaries. |
+| bc08a41 | Defer directory subscriptions and unsolicited cache invalidations. |
+| de176f4 | Defer checksum comparison until recursive copy uses the native transport. |
+| 4938b9f | Preserve drive and UNC mapping when adding host-root mirroring. |
+| 3016a06, 9e3c26c | Keep read pipelining and foreground priority. Adaptive depth remains open. |
+| 0ff5162 | Defer combined attribute updates beyond handle truncation. |

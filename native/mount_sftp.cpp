@@ -224,13 +224,13 @@ int sftp_mount::fstat(sftp_file handle, attrs &info) {
 int sftp_mount::write(sftp_file handle, uint64_t offset, const char *data, size_t size) {
     if (!writable)
         return -EROFS;
-    auto guard = acquire(true);
-    if (sftp_seek64(handle, offset) != SSH_OK)
-        return -EIO;
-    // libssh caps each request to the negotiated server limit and advances the offset.
     size_t done = 0;
     while (done < size) {
-        auto n = sftp_write(handle, data + done, size - done);
+        // Yield between acknowledgements. Another request can move this handle's offset.
+        auto guard = acquire(size - done > 4096);
+        if (sftp_seek64(handle, offset + done) != SSH_OK)
+            return done ? int(done) : -EIO;
+        auto n = sftp_write(handle, data + done, std::min<size_t>(65536, size - done));
         if (n <= 0)
             return done ? int(done) : (n ? error() : -EIO);
         done += n;

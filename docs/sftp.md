@@ -1,6 +1,6 @@
 # SFTP mount transport
 
-SSHore uses the vendored [pkg/sftp v2](../sftp/) for remote filesystem mounts.
+The legacy Go worker uses patched [pkg/sftp v2](../scripts/patches/sftp.patch) for remote filesystem mounts.
 Peers negotiate protocol extensions during the SFTP v3 handshake.
 
 ## Mount control frame
@@ -18,15 +18,15 @@ service protocol version rejects incompatible peers before dispatch.
 The SFTP agent resolves relative names against its working directory. On Windows,
 `C:\work` travels as `/C:/work` and `\\nas\share\work` as `/unc/nas/share/work`.
 The explicit UNC prefix preserves the server and share when slash paths are cleaned.
-See the [host path resolver](../sftp/localfs/path.go) and
-[Windows mapping](../sftp/localfs/path_windows.go).
+See the [host path resolver](../scripts/patches/sftp.patch) and
+[Windows mapping](../scripts/patches/sftp.patch).
 
 ## Mount metadata
 
 Mount startup obtains the canonical root and its attributes together. Other servers receive
-`REALPATH` followed by `STAT`. See [RealPathWithStat](../sftp/realpath_stat.go).
+`REALPATH` followed by `STAT`. See [RealPathWithStat](../scripts/patches/sftp.patch).
 
-Read-only file opens use [OpenWithStat](../sftp/open_stat.go) to get a fresh handle and
+Read-only file opens use [OpenWithStat](../scripts/patches/sftp.patch) to get a fresh handle and
 its attributes in one reply. A server without the extension receives OPEN then FSTAT.
 The mount caches the result by handle so replacing a pathname cannot change its identity.
 See the [parallel read example](../tests/integration/mount_pipeline_test.go).
@@ -39,13 +39,13 @@ The server replies with ordinary SFTP status. After a change, it sends a private
 packet with a zero ID and one path string. An empty path invalidates all cached metadata.
 Events share the file stream's framing and compression. They do not complete requests or
 occupy a request slot while the directory is idle. See the
-[extension](../sftp/directory_watch.go) and [mount cache behavior](mount.md#change-notification-and-teardown).
+[extension](../scripts/patches/sftp.patch) and [mount cache behavior](mount.md#change-notification-and-teardown).
 
 ## Request scheduling
 
 The library lets a client admit requests before they take a reply slot or the send lock.
 The mount uses this hook to reserve slots for metadata and small reads while bulk I/O is
-in flight. See the [admission hook](../sftp/request_admission.go) and
+in flight. See the [admission hook](../scripts/patches/sftp.patch) and
 [mount scheduling policy](mount.md#request-scheduling-during-bulk-transfers).
 
 ## End markers

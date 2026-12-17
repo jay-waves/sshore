@@ -266,6 +266,28 @@ struct session {
     }
 
     reply serve(input in, uint8_t op, uint32_t id) {
+        if (op == SSH_FXP_REMOVE || op == SSH_FXP_RMDIR) {
+            auto path = relative_path(in.string());
+            in.finish();
+            if (read_only || path.filename().empty() || path.filename() == ".")
+                throw failure{SSH_FX_PERMISSION_DENIED};
+            // Let the OS enforce the requested type without a preliminary stat.
+            const bool dir = op == SSH_FXP_RMDIR;
+#ifdef _WIN32
+            std::wstring base(32768, L'\0');
+            auto n = GetFinalPathNameByHandleW(root.native_handle().h, base.data(), DWORD(base.size()), 0);
+            if (!n || n >= base.size())
+                throw failure{SSH_FX_FAILURE};
+            base.resize(n);
+            auto target = std::filesystem::path(std::move(base)) / path.make_preferred();
+            if (!(dir ? RemoveDirectoryW(target.c_str()) : DeleteFileW(target.c_str())))
+                throw std::system_error(GetLastError(), std::system_category());
+#else
+            if (unlinkat(root.native_handle().fd, path.c_str(), dir ? AT_REMOVEDIR : 0))
+                throw std::system_error(errno, std::generic_category());
+#endif
+            return status(id);
+        }
         if (op == SSH_FXP_OPEN)
             return open(in, id, false, root);
         if (op == SSH_FXP_OPENDIR) {

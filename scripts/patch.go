@@ -27,6 +27,9 @@ func withPatchedModules(run func(workspace string) error) error {
 	if err := patchModule(root, workspace, "golang.org/x/crypto", "x-crypto-ssh"); err != nil {
 		return err
 	}
+	if err := patchModule(root, workspace, "github.com/pkg/sftp/v2", "sftp"); err != nil {
+		return err
+	}
 	return run(workspace)
 }
 

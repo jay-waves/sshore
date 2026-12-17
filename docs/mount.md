@@ -107,7 +107,7 @@ so it does not force `FOPEN_DIRECT_IO` on every handle. See the
 
 See [cache keys and budgets](../internal/mnt/sftp/cache.go),
 [directory prefetch](../internal/mnt/sftp/prefetch.go) and
-[SFTP response limits](../sftp/packetstream/stream.go).
+[SFTP response limits](../scripts/patches/sftp.patch).
 
 ## File and directory deletion
 

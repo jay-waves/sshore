@@ -111,11 +111,40 @@ func TestNativeFileServerHandlesSurvivePathReplacement(t *testing.T) {
 	}
 }
 
+func TestNativeFileServerTypedRemoval(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sub", "file"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	client, _ := nativeFileServer(t, root)
+	if client.RemoveDirectory("sub") == nil || client.RemoveDirectory("sub/file") == nil {
+		t.Fatal("RMDIR accepted a nonempty directory or a file")
+	}
+	if err := client.RemoveFile("/sub/file"); err != nil {
+		t.Fatal(err)
+	}
+	if client.RemoveFile("sub") == nil {
+		t.Fatal("REMOVE accepted an empty directory")
+	}
+	if err := client.RemoveDirectory("sub"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "sub")); !os.IsNotExist(err) {
+		t.Fatalf("directory still present or inaccessible: %v", err)
+	}
+}
+
 func TestNativeFileServerReadOnly(t *testing.T) {
 	root := t.TempDir()
 	client, _ := nativeFileServer(t, root, "--read-only")
 	if err := os.WriteFile(filepath.Join(root, "file"), []byte("data"), 0600); err != nil {
 		t.Fatal(err)
+	}
+	if client.RemoveFile("file") == nil {
+		t.Fatal("read-only server removed file")
 	}
 	if _, err := client.OpenFile("file", os.O_WRONLY|os.O_TRUNC, 0); err == nil {
 		t.Fatal("read-only server opened writer")

@@ -35,9 +35,7 @@ jobs:
           cache-dependency-path: |
             go.mod
             go.sum
-            sftp/go.mod
-            sftp/go.sum
-      - run: sudo apt-get install -y g++ libbpf1 libssl-dev
+      - run: sudo apt-get install -y g++ libbpf1 libssl-dev libfuse3-dev pkg-config
       - run: go run ./scripts test tunnel
       - name: Build Linux integration fixture
         run: tests/integration/ssh_docker.sh build --ci
@@ -73,19 +71,16 @@ jobs:
           cache-dependency-path: |
             go.mod
             go.sum
-            sftp/go.mod
-            sftp/go.sum
       - name: Windows unit tests
         run: |
           go run ./scripts go test ./...
-          go -C sftp test ./...
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
       - name: Build Windows runtime and extract signed drivers
         working-directory: native
         run: |
-          cmake --preset windows-x64 -DSSHO_FS_SERVER=ON
+          cmake --preset windows-x64
           cmake --build --preset windows-x64
           ctest --preset windows-x64
           cmake --install ../dist/native-windows-x64 --prefix ../dist

@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 )
@@ -45,11 +44,6 @@ func buildIntegration(args []string) error {
 	return withPatchedModules(func(workspace string) error {
 		if len(args) == 2 {
 			if err := workspaceGo(workspace, "test", "./...").Run(); err != nil {
-				return err
-			}
-			cmd := exec.Command("go", "-C", "sftp", "test", "./...")
-			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-			if err := cmd.Run(); err != nil {
 				return err
 			}
 		}

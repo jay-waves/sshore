@@ -278,7 +278,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 ========================================================================
-github.com/pkg/sftp/v2 v2.0.0-alpha2.0.20261019091321-39fa4458b3a8
+github.com/pkg/sftp/v2 v2.0.0-alpha2.0.20261124141117-fe15ddfa6558
 ========================================================================
 
 Copyright (c) 2013, Dave Cheney
