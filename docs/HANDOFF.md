@@ -140,3 +140,20 @@ SSHO_SFTP_PROBE="$PWD/target/windows-x64/bin/ssho-sftp-probe.exe" \
 - [ ] 迁移 [旧基准](../tests/benchmarks/mount_test.go)。固定同一主机、数据集、网络和挂载模式，
   比较旧基线与原生的顺序读写、随机 4 KiB 读、目录遍历、小文件打开、大读并发 STAT。
   分别记录冷热缓存、RTT、吞吐、p50/p95/p99、包数、CPU 和峰值内存。尚无性能等价结论。
+
+## Tunnel · Go 清理边界（基线 7bc2772）
+
+- [x] 正向 SSH、WSL 走 [原生启动器](../cmd/sshore/tun_native.go)。删除无人填写的
+  Resource.SSHUser、SSHAddress。Windows Go 抓包仅供 integration 构建。
+- [ ] [反向入口](../cmd/sshore/tun.go) 仍由客户端 daemon 持有，ServeFlow 连接本地目标。
+  [Linux worker](../cmd/sshore/tun_worker_linux.go) 通过 Network.Start 和 StreamDialer
+  接入 eBPF。迁移时保留账户校验、已注册 worker 身份、控制流 ready、取消与双方回收。
+  Gob 切换到 mux 时保留预读字节。WSL agent 仍调用 RelayTCPStream。
+- [ ] 删除 internal/tun 前迁移 CLI 协议和目标检查、tunnel_virtual、windivert_windows、
+  stream、tunnel 基准及 scripts/development.go 的 eBPF 测试入口。保留第三方声明。
+- [ ] 对照旧优化。127.9.0.0/16 轮转分配，同一资源按传输共享地址，最后一个协议退出才释放。
+  DNS 占 TCP 和 UDP，QUIC 占 UDP。捕获线程读不可变路由快照，Linux 按精确目的地更新共享
+  cgroup 挂钩，Windows 跨账户保留地址。WinDivert 每批 64 包，流上限 4096。
+- [ ] UDP 单流队列满时丢新包，保留握手，不能阻塞共享捕获。QUIC 本地排队上限 10 ms，
+  已部分写出的帧必须写完。复用 2048 字节小包，IPv4 回注预留 28 字节，UDP 载荷上限 65507。
+  回归批量收发边界、拥塞流隔离和空闲关闭。旧连接超时 5 秒，TCP 半关闭和 UDP 空闲均 60 秒。

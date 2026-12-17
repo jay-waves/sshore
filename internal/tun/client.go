@@ -1,5 +1,4 @@
-// Package tun forwards traffic addressed to imported SSH hosts through their
-// SSH stream multiplexers using the platform's tunnel backend.
+// Package tun handles reverse tunnel forwarding and shared tunnel validation.
 package tun
 
 import (
@@ -59,11 +58,9 @@ func (p Protocol) transports() Protocol {
 
 // Resource identifies one imported address on the machine running the capture.
 type Resource struct {
-	Host       string
-	SSHUser    string
-	SSHAddress string
-	Target     netip.Addr
-	Reverse    bool
+	Host    string
+	Target  netip.Addr
+	Reverse bool
 }
 
 var virtualPool = netip.MustParsePrefix("127.9.0.0/16")
