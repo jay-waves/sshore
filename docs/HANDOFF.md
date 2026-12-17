@@ -148,10 +148,16 @@ SSHO_SFTP_PROBE="$PWD/target/windows-x64/bin/ssho-sftp-probe.exe" \
 - [x] 正向 SSH、WSL 走 [ssho-tunnel](../cmd/sshore/tun_native.go)。Linux 已有
   [C++ eBPF](../tunnel/ebpf_tunnel_linux.cpp)，由 [客户端](../tunnel/tunnel_client.cpp)
   按 --virtual-ip 和 --cgroup-path 创建捕获实例。
-- [ ] 重接 [反向入口](../cmd/sshore/tun.go) 和 [旧 worker](../cmd/sshore/tun_worker_linux.go)。
-  复用原生捕获和转发，客户端 daemon 持有任务，主机捕获流量，客户端连接本地目标。
-  保留账户校验、已注册 worker 身份、控制流 ready、取消与双方回收。若保留 Gob 到 mux
-  的切换，须保留预读字节。
+- [x] [反向 worker](../tunnel/tunnel_main.cpp) 使用 --mode reverse、--virtual-ip、
+  --target-host 和 --protocol 加现有 SSH 参数。单条 SSH exec 启动 Linux capture-v1，
+  主机按登录 UID 选择 cgroup，捕获就绪后写 R。客户端读到 R 才向父进程写 READY。
+  复用同一条通道跑 Yamux。主机开流，客户端校验协议，目标 IP 只在本地配置。
+- [x] 共享 TCP/UDP 握手，30 秒等待建流，目标连接限 5 秒。WinDivert 拒绝或超时释放端口。
+- [ ] [客户端 daemon](../cmd/sshore/tun.go) 仍须启动并监管 reverse worker。移除
+  [旧 Linux 中转](../cmd/sshore/tun_worker_linux.go) 和 Gob 握手。保留账户注册、身份校验、
+  地址冲突检查、启动取消、断线回收和双端任务可见性。无需另设逐流 RPC。
+- [ ] Linux 安装脚本只给 ssho 授权，原生捕获需解决 eBPF 权限交接。限制在已认证账户的
+  cgroup，避免向可指定任意 cgroup 的通用 SSH 程序授予权限。未编译或端到端验证。
 - [ ] 清理失效引用。tunnel_command.go、server_stdio.go、tun.go 的协议和目标检查要保留，
   仅接受非虚拟池内的 IPv4 全局单播或回环目标。替换 wsl_agent.go 的 RelayTCPStream。
   迁移 tunnel_virtual、windivert_windows、stream、tunnel 基准和 scripts/development.go
@@ -159,6 +165,7 @@ SSHO_SFTP_PROBE="$PWD/target/windows-x64/bin/ssho-sftp-probe.exe" \
 - [ ] 对照旧优化。127.9.0.0/16 轮转分配，同一资源按传输共享地址，最后一个协议退出才释放。
   DNS 占 TCP 和 UDP，QUIC 占 UDP。捕获线程读不可变路由快照，Linux 按精确目的地更新共享
   cgroup 挂钩，Windows 跨账户保留地址。WinDivert 每批 64 包，流上限 4096。
-- [ ] UDP 单流队列满时丢新包，保留握手，不能阻塞共享捕获。QUIC 本地排队上限 10 ms，
-  已部分写出的帧必须写完。复用 2048 字节小包，IPv4 回注预留 28 字节，UDP 载荷上限 65507。
-  回归批量收发边界、拥塞流隔离和空闲关闭。旧连接超时 5 秒，TCP 半关闭和 UDP 空闲均 60 秒。
+- [x] UDP 每流最多排队 128 包，QUIC 16 包，满时丢新包。QUIC 入队和写帧前清理
+  等待超过 10 ms 的包，已开始写的帧不丢。UDP 空闲 60 秒释放。
+- [ ] 对照旧版回复队列、2048 字节小包复用、IPv4 回注预留 28 字节和 TCP 半关闭 60 秒。
+  回归批量收发边界、拥塞流隔离和空闲关闭。

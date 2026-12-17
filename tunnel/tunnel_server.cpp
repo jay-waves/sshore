@@ -2,6 +2,7 @@
 #include "byte_order.hpp"
 
 #include "stdio_stream.hpp"
+#include "ssh_channel_stream.hpp"
 #include "tunnel_relay.hpp"
 #include "yamux_stream.hpp"
 
@@ -13,6 +14,8 @@
 #include <boost/corosio/connect.hpp>
 #include <boost/corosio/resolver.hpp>
 #include <boost/corosio/tcp_socket.hpp>
+#include <boost/corosio/timeout.hpp>
+#include <chrono>
 #include <boost/corosio/udp_socket.hpp>
 #include <spdlog/spdlog.h>
 
@@ -24,8 +27,6 @@
 
 namespace ssho {
 namespace {
-
-using stdio_multiplexer = yamux::multiplexer<stdio_stream>;
 
 task<results<>> connect_udp(csio::io_context &context, csio::udp_socket &socket, const str &host,
                             uint16_t port) {
@@ -42,7 +43,7 @@ task<results<>> connect_udp(csio::io_context &context, csio::udp_socket &socket,
     co_return {std::make_error_code(std::errc::address_not_available)};
 }
 
-task<results<>> copy_stream_to_udp(csio::udp_socket &socket, stdio_multiplexer::stream &stream) {
+task<results<>> copy_stream_to_udp(csio::udp_socket &socket, auto &stream) {
     arr<uint8_t, 2> header{};
     arr<uint8_t, 65507> packet{};
     for (;;) {
@@ -65,7 +66,7 @@ task<results<>> copy_stream_to_udp(csio::udp_socket &socket, stdio_multiplexer::
     }
 }
 
-task<results<>> copy_udp_to_stream(csio::udp_socket &socket, stdio_multiplexer::stream &stream) {
+task<results<>> copy_udp_to_stream(csio::udp_socket &socket, auto &stream) {
     arr<uint8_t, 65507> packet{};
     for (;;) {
         auto [receive_error, size] =
@@ -86,7 +87,7 @@ task<results<>> copy_udp_to_stream(csio::udp_socket &socket, stdio_multiplexer::
 }
 
 task<results<>> relay_udp(csio::io_context &context, csio::udp_socket &socket,
-                          stdio_multiplexer::stream &stream) {
+                          auto &stream) {
     auto outcome = co_await capy::when_any(udp_pump(copy_stream_to_udp(socket, stream)),
                                            udp_pump(copy_udp_to_stream(socket, stream)));
     socket.close();
@@ -106,17 +107,20 @@ task<results<>> connect_target(csio::io_context &context, csio::tcp_socket &sock
     co_return {connect_error};
 }
 
-task<results<>> serve_stream(csio::io_context &context, stdio_multiplexer::stream stream,
-                             str target_host, uint16_t target_port) {
+task<results<>> serve_stream(csio::io_context &context, auto stream, tunnel_target destination) {
     arr<uint8_t, 3> request{};
     auto [prefix_error, prefix_size] =
-        co_await capy::read(stream, capy::mutable_buffer(request.data(), request.size()));
+        co_await csio::timeout(capy::read(stream, capy::mutable_buffer(request.data(), request.size())),
+                              std::chrono::seconds(30));
     if (prefix_error || prefix_size != request.size()) {
         stream.reset();
         co_return {prefix_error ? prefix_error : std::make_error_code(std::errc::protocol_error)};
     }
     const uint16_t destination_port = load_uint<uint16_t>(request.data() + 1);
-    if ((request[0] != 't' && request[0] != 'u') || destination_port == 0) {
+    // A remote capture peer only chooses the port within the local grant.
+    const auto protocol = request[0] == 't' ? 1 : request[0] == 'u' ? 2 : 0;
+    if (!(destination.protocols & protocol) || !destination_port ||
+        (destination.port && destination.port != destination_port)) {
         const uint8_t status = 1;
         (void)co_await capy::write(stream, capy::const_buffer(&status, sizeof(status)));
         stream.reset();
@@ -124,7 +128,8 @@ task<results<>> serve_stream(csio::io_context &context, stdio_multiplexer::strea
     }
     if (request[0] == 'u') {
         csio::udp_socket target(context);
-        auto [error] = co_await connect_udp(context, target, target_host, destination_port);
+        auto [error] = co_await csio::timeout(
+            connect_udp(context, target, destination.host, destination_port), std::chrono::seconds(5));
         const uint8_t status = error ? 1 : 0;
         auto [write_error, write_size] =
             co_await capy::write(stream, capy::const_buffer(&status, sizeof(status)));
@@ -136,7 +141,8 @@ task<results<>> serve_stream(csio::io_context &context, stdio_multiplexer::strea
         co_return co_await relay_udp(context, target, stream);
     }
     csio::tcp_socket target(context);
-    auto [error] = co_await connect_target(context, target, target_host, destination_port);
+    auto [error] = co_await csio::timeout(
+        connect_target(context, target, destination.host, destination_port), std::chrono::seconds(5));
     if (error) {
         const uint8_t status = 1;
         (void)co_await capy::write(stream, capy::const_buffer(&status, sizeof(status)));
@@ -155,9 +161,7 @@ task<results<>> serve_stream(csio::io_context &context, stdio_multiplexer::strea
 }
 
 task<results<>> accept_streams(csio::io_context &context,
-                               std::shared_ptr<stdio_multiplexer> multiplexer, str target_host,
-                               uint16_t target_port) {
-    (void)target_port;
+                               auto multiplexer, tunnel_target target) {
     auto executor = co_await capy::this_coro::executor;
     for (;;) {
         auto [error, stream] = co_await multiplexer->accept_stream();
@@ -171,24 +175,24 @@ task<results<>> accept_streams(csio::io_context &context,
             } else if (std::get<0>(result)) {
                 spdlog::error("Yamux stream failed: {}", std::get<0>(result).message());
             }
-        })(serve_stream(context, std::move(stream), target_host, target_port));
+        })(serve_stream(context, std::move(stream), target));
     }
 }
 
 } // namespace
 
-task<results<>> run_tunnel_server(csio::io_context &context, str target_host,
-                                  uint16_t target_port) {
-    stdio_stream transport;
-    auto multiplexer = std::make_shared<stdio_multiplexer>(transport, yamux::role::server);
-    const auto outcome = co_await capy::when_any(
-        multiplexer->run(),
-        accept_streams(context, multiplexer, std::move(target_host), target_port));
-    error_code error;
-    if (outcome.index() == 0)
-        error = std::get<0>(outcome);
-    multiplexer->shutdown();
+template<class Transport>
+task<results<>> run_tunnel_server(csio::io_context &context, Transport &transport, tunnel_target target) {
+    auto mux = std::make_shared<yamux::multiplexer<Transport>>(transport, yamux::role::server);
+    (void)co_await capy::when_any(mux->run(), accept_streams(context, mux, std::move(target)));
+    auto error = mux->failure();
+    mux->shutdown();
+    if (error == capy::error::eof)
+        error.clear();
     co_return {error};
 }
+
+template task<results<>> run_tunnel_server(csio::io_context &, stdio_stream &, tunnel_target);
+template task<results<>> run_tunnel_server(csio::io_context &, ssh_channel_stream &, tunnel_target);
 
 } // namespace ssho

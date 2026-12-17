@@ -20,7 +20,7 @@ Run it in an elevated terminal. The native Windows client uses `WslLaunch` to ru
 `/usr/lib/ssho/ssho-tunnel --mode server --stdio --ready --target-host 127.0.0.1`.
 The server emits one readiness byte, then carries Yamux over the same pipes.
 The client stays in the foreground until Ctrl+C. No daemon, NAT or SSH server is required.
-Native UDP flows expire after two minutes without traffic in either direction.
+Native UDP flows expire after one minute without traffic in either direction.
 Pipe buffering and copying may increase latency or reduce throughput. Consider direct WSL
 NAT access for services bound to that interface, or port forwarding with protocol support.
 
@@ -30,7 +30,7 @@ NAT access for services bound to that interface, or port forwarding with protoco
 | `shell HOST -- COMMAND` without a PTY | One SSH exec channel carries stdin, stdout and stderr. | The service runs the command through the account's shell and returns its exit status. |
 | `mount HOST` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The remote service checks protocol compatibility, then the mount handshake returns account identity and remote home. |
 | `tunnel HOST[:IPv4][:PROTOCOL] [local]` | One SSH exec channel runs the remote tunnel agent. TCP is the default. See the profiles below. | The local tunnel worker captures selected protocols with WinDivert on Windows or selected flows with eBPF on Linux. |
-| `tunnel local[:IPv4][:PROTOCOL] HOST` | The client exposes selected services on Linux `HOST`; remote traffic returns over SSH streams. The host worker uses the capabilities granted to the installed `ssho`. | Remote processes use the printed virtual IP and original port to reach the selected client-side address. The client daemon owns the task and SSH carrier. |
+| `tunnel local[:IPv4][:PROTOCOL] HOST` | The native reverse worker opens one SSH exec channel to a Linux capture worker. | The host opens Yamux streams. The client enforces the selected protocol and connects to the fixed local target. Daemon integration is pending. |
 | `tunnel DISTRO[:IPv4][:PROTOCOL]` on Windows | WSL stdio | WinDivert routes the virtual IP to the distribution’s tunnel agent. |
 | `mount local[:PATH] HOST` | The client exports the selected directory (defaulting to its home) over SFTP to `HOST`. | The remote mount appears at `~/n/<client-hostname>`. |
 | `lsof HOST[:tcp|udp]` | One SSH exec channel to the selected host. | The host returns listeners for the selected protocol in one reply. |
@@ -135,15 +135,17 @@ before allocation and leave subsequent binary data on the same stream.
 File channels hand their streams to [SFTP](sftp.md) for paths, handles and file access.
 The [mount worker](mount.md) serves the native filesystem and handles unmount.
 
-[`StreamMux`](../internal/ssh/stream_mux.go) shares a carrier across ordered streams.
-Tunnels use 32 KiB frames, 2 MiB per stream and 32 MiB per session on demand.
-Reverse mounts use 512 KiB and 4 MiB. [tmux](../internal/tmux/) manages terminal attachments.
+The [native tunnel](../tunnel/tunnel_main.cpp) carries Yamux over SSH or WSL pipes.
+For reverse SSH the client starts the versioned capture endpoint on the host. The host
+writes a single `R` after installing capture for its login account. The client consumes
+that byte before processing Yamux frames. The target IP stays on the client.
+Linux deployment still needs a way to grant capture privileges within the account scope.
 
-`Datagram` uses length framing. UDP sends the target with the first packet and reads the
-setup reply separately. TCP waits for setup. Full queues drop arrivals for that flow.
-Ordinary UDP capture queues hold 128 packets. For `:quic`, capture and reply queues hold
-16 packets and writers discard packets waiting over 10 ms. This excludes writes in flight,
-kernel buffering and SSH retransmissions. SSH delivers data in order.
+Each stream starts with a transport byte and a two-byte port. The destination returns
+a one-byte status before data flows. UDP packets carry a two-byte length prefix.
+Each capture queue holds 128 packets for UDP or 16 for QUIC. A full queue drops arrivals.
+QUIC packets expire after 10 ms in the capture queue. A frame already being written
+must finish to preserve the stream boundary.
 Linux reads up to 64 available IPv4 datagrams without waiting to fill a batch, checking each
 loopback relay and socket cookie. See the [native capture implementation](../tunnel/ebpf_tunnel_linux.cpp).
 

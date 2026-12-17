@@ -11,6 +11,13 @@
 
 namespace ssho {
 
-task<results<>> run_tunnel_server(csio::io_context &context, str target_host, uint16_t target_port);
+struct tunnel_target {
+    str host;
+    uint16_t port;
+    uint8_t protocols;
+};
+
+template<class Transport>
+task<results<>> run_tunnel_server(csio::io_context &, Transport &, tunnel_target);
 
 } // namespace ssho

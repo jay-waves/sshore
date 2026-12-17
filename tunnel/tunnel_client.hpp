@@ -20,7 +20,8 @@ struct tunnel_client_config {
     std::string cgroup_path;
     std::array<u8, 4> virtual_ip{};
     u8 protocol_mask = 3;
-    bool report_ready = false;
+    std::string ready;
+    bool low_latency = false;
 };
 
 template <class Transport>
