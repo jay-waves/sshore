@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang/snappy"
 	"github.com/jay-waves/sshore/internal/mnt"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
@@ -29,6 +30,25 @@ type nativeReadHandler struct {
 	overlapHandler
 	missing  atomic.Int32
 	document atomic.Int32
+}
+
+// The probe reads this subrange immediately after filling the local read window.
+// A cache hit needs no second request, even when the server cannot satisfy it.
+type nativeCacheFile struct{ sftp.FileHandler }
+
+func (f nativeCacheFile) ReadAt(data []byte, offset int64) (int, error) {
+	if offset == mnt.SFTPDataLength+3 && len(data) == 2 {
+		return 0, fmt.Errorf("unexpected read of cached subrange")
+	}
+	return f.FileHandler.ReadAt(data, offset)
+}
+
+func (h *nativeReadHandler) Open(ctx context.Context, req *sshfx.OpenPacket) (sftp.FileHandler, error) {
+	file, err := h.overlapHandler.Open(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return nativeCacheFile{file}, nil
 }
 
 func (h *nativeReadHandler) LStat(ctx context.Context, req *sshfx.LStatPacket) (*sshfx.Attributes, error) {
@@ -47,6 +67,21 @@ func TestNativeMountPipeline(t *testing.T) {
 		t.Skip("set SSHO_SFTP_PROBE to the ssho-sftp-probe executable")
 	}
 	root := t.TempDir()
+	// Exercise compressed, raw and partial chunks across the language boundary.
+	payload := make([]byte, 2*mnt.SFTPDataLength+23)
+	rand.Read(payload[mnt.SFTPDataLength : 2*mnt.SFTPDataLength])
+	var framed bytes.Buffer
+	writer := snappy.NewBufferedWriter(&framed)
+	if _, err := writer.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	fixture := filepath.Join(t.TempDir(), "go.snappy")
+	if err := os.WriteFile(fixture, framed.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
 	data := make([]byte, 10*mnt.SFTPDataLength+23)
 	for i := range data {
 		data[i] = byte(i / mnt.SFTPDataLength)
@@ -81,13 +116,19 @@ func TestNativeMountPipeline(t *testing.T) {
 	pin := fmt.Sprintf("%x", sha256.Sum256(host.PublicKey().Marshal()))
 	cmd := exec.CommandContext(ctx, probe, "--ssh-host", "127.0.0.1", "--ssh-port", fmt.Sprint(listener.Addr().(*net.TCPAddr).Port),
 		"--user", "test", "--auth", "password", "--secret-stdin", "--host-key-sha256", pin,
-		"--remote-root", mountTestRemotePath(root), "--mount-point", "probe")
+		"--remote-root", mountTestRemotePath(root), "--mount-point", fixture)
 	cmd.Stdin = strings.NewReader("test\n")
-	output, err := cmd.CombinedOutput()
+	var log bytes.Buffer
+	cmd.Stderr = &log
+	output, err := cmd.Output()
 	listener.Close()
 	serverErr := <-done
 	if err != nil || (serverErr != nil && serverErr != io.EOF) {
-		t.Fatalf("probe: %v, server: %v, output: %s", err, serverErr, output)
+		t.Fatalf("probe: %v, server: %v, output: %s", err, serverErr, log.String())
+	}
+	decoded, err := io.ReadAll(snappy.NewReader(bytes.NewReader(output)))
+	if err != nil || !bytes.Equal(decoded, payload) {
+		t.Fatalf("C++ Snappy stream returned %d bytes: %v", len(decoded), err)
 	}
 	if handler.document.Load() != 0 || handler.missing.Load() != 1 {
 		t.Fatalf("unexpected LSTAT requests after READDIR: document=%d, missing=%d",

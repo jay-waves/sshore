@@ -1,6 +1,7 @@
 #pragma once
 
 #include "coroutines.hpp"
+#include "mount_cache.hpp"
 #include <boost/corosio/tcp_socket.hpp>
 #include <libssh/sftp.h>
 #include <array>
@@ -8,18 +9,11 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <span>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace ssho {
-struct attrs {
-    uint64_t filesize;
-    uint32_t mtime;
-    bool directory;
-};
 struct entry {
     std::string name;
     attrs info;
@@ -40,18 +34,12 @@ class sftp_mount {
     std::mutex lock;
     std::atomic_uint foreground{};
     std::unique_lock<std::mutex> acquire(bool bulk = false);
-    using clock = std::chrono::steady_clock;
-    struct metadata {
-        std::optional<attrs> info;
-        clock::time_point expires;
-    };
-    std::unordered_map<std::string, metadata> cache;
-    void remember(const std::string &, std::optional<attrs>);
+    metadata_cache cache;
+    size_t cached_size{};
     std::string cached;
     sftp_file owner{};
     uint64_t start{};
     int error() const;
-
 
   public:
     sftp_mount(csio::io_context &, csio::tcp_socket &, ssh_session, std::string);

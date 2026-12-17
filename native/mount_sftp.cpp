@@ -1,4 +1,5 @@
 #include "mount_sftp.hpp"
+#include "snappy_frame.hpp"
 
 #include <boost/capy/ex/run_async.hpp>
 #include <boost/capy/when_any.hpp>
@@ -8,9 +9,6 @@
 #include <cstring>
 #include <fcntl.h>
 #include <stdexcept>
-#ifdef SSHO_SNAPPY
-#include <snappy.h>
-#endif
 
 namespace ssho {
 namespace {
@@ -75,34 +73,26 @@ int sftp_mount::error() const {
     }
 }
 
-void sftp_mount::remember(const std::string &path, std::optional<attrs> info) {
-    if (path.size() > 4096)
-        return;
-    if (cache.size() >= 1024)
-        cache.clear();
-    cache.insert_or_assign(path, metadata{info, clock::now() + 1s});
-}
-
 int sftp_mount::stat(const std::string &path, attrs &info) {
     auto guard = acquire();
-    if (auto it = cache.find(path); it != cache.end() && it->second.expires > clock::now()) {
-        if (!it->second.info)
+    if (auto hit = cache.find(path)) {
+        if (!*hit)
             return -ENOENT;
-        info = *it->second.info;
+        info = **hit;
         return 0;
     }
     attributes a(sftp_lstat(sftp.get(), (root + path).c_str()), sftp_attributes_free);
     if (!a) {
         const int rc = error();
         if (rc == -ENOENT)
-            remember(path, {});
+            cache.remember(path, {});
         return rc;
     }
     auto value = describe(a.get());
     if (!value)
         return -ENOENT;
     info = *value;
-    remember(path, info);
+    cache.remember(path, info);
     return 0;
 }
 
@@ -121,7 +111,7 @@ int sftp_mount::list(const std::string &path, std::vector<entry> &items) {
         if (child.empty() || child == "." || child == ".." || child.contains('/'))
             continue;
         if (auto info = describe(a.get())) {
-            remember(prefix + child, info);
+            cache.remember(prefix + child, info);
             items.push_back({std::move(child), *info});
         }
     }
@@ -201,17 +191,17 @@ task<read_result> read_window(csio::tcp_socket &socket, sftp_file file, uint64_t
 
 int sftp_mount::read(sftp_file handle, uint64_t offset, char *out, size_t size) {
     auto guard = acquire(size > 4096);
-#ifdef SSHO_SNAPPY
     if (owner == handle && offset >= start) {
-        std::string data;
-        auto delta = offset - start;
-        if (snappy::Uncompress(cached.data(), cached.size(), &data) && delta <= data.size() &&
-            size <= data.size() - delta) {
-            std::memcpy(out, data.data() + delta, size);
-            return static_cast<int>(size);
+        const auto delta = offset - start;
+        if (delta <= cached_size && size <= cached_size - delta) {
+            std::string data(cached_size, '\0');
+            if (decode_snappy(cached, data)) {
+                std::memcpy(out, data.data() + delta, size);
+                return static_cast<int>(size);
+            }
+            owner = nullptr;
         }
     }
-#endif
     int done = 0;
     while (size) {
         read_result batch{-EIO, false};
@@ -235,13 +225,12 @@ int sftp_mount::read(sftp_file handle, uint64_t offset, char *out, size_t size) 
             guard = acquire(size > 4096);
         }
     }
-#ifdef SSHO_SNAPPY
     if (done >= 4096 && done <= 131072) {
-        snappy::Compress(out, done, &cached);
+        cached = encode_snappy({out, static_cast<size_t>(done)});
+        cached_size = done;
         owner = handle;
         start = offset;
     }
-#endif
     return done;
 }
 

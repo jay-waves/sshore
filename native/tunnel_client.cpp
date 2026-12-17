@@ -1,4 +1,5 @@
 #include "tunnel_client.hpp"
+#include "byte_order.hpp"
 
 #include "ssh_channel_stream.hpp"
 #ifdef _WIN32
@@ -140,8 +141,8 @@ task<results<>> write_udp_packets(ssh_multiplexer::stream &stream,
             continue;
         }
         const size_t size = packet.size();
-        const arr<uint8_t, 2> header = {static_cast<uint8_t>(size >> 8),
-                                        static_cast<uint8_t>(size)};
+        arr<uint8_t, 2> header{};
+        store_uint(header.data(), static_cast<uint16_t>(size));
         auto [header_error, header_size] =
             co_await capy::write(stream, capy::const_buffer(header.data(), header.size()));
         if (header_error || header_size != header.size())
@@ -164,7 +165,7 @@ task<results<>> read_udp_replies(ssh_multiplexer::stream &stream,
         if (header_error || header_size != header.size())
             co_return {header_error ? header_error
                                     : std::make_error_code(std::errc::protocol_error)};
-        const size_t size = static_cast<size_t>((header[0] << 8) | header[1]);
+        const size_t size = load_uint<uint16_t>(header.data());
         auto [read_error, read_size] =
             co_await capy::read(stream, capy::mutable_buffer(packet.data(), size));
         if (read_error || read_size != size)
@@ -193,8 +194,8 @@ task<results<>> run_udp_association(std::shared_ptr<ssh_multiplexer> multiplexer
     if (stream.id() == 0)
         co_return {std::make_error_code(std::errc::connection_aborted)};
     const uint16_t port = udp_port(key);
-    const arr<uint8_t, 3> request = {'u', static_cast<uint8_t>(port >> 8),
-                                     static_cast<uint8_t>(port)};
+    arr<uint8_t, 3> request{'u'};
+    store_uint(request.data() + 1, port);
     auto [request_error, request_size] =
         co_await capy::write(stream, capy::const_buffer(request.data(), request.size()));
     if (request_error || request_size != request.size()) {
@@ -225,8 +226,8 @@ task<results<>> relay_local_socket(std::shared_ptr<ssh_multiplexer> multiplexer,
         local.close();
         co_return {std::make_error_code(std::errc::connection_aborted)};
     }
-    const arr<uint8_t, 3> destination = {'t', static_cast<uint8_t>(target_port >> 8),
-                                         static_cast<uint8_t>(target_port)};
+    arr<uint8_t, 3> destination{'t'};
+    store_uint(destination.data() + 1, target_port);
     auto [prefix_error, prefix_size] =
         co_await capy::write(stream, capy::const_buffer(destination.data(), destination.size()));
     if (prefix_error || prefix_size != destination.size()) {

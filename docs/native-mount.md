@@ -2,7 +2,7 @@
 
 Configure the native CMake preset with `-DSSHO_MOUNT=ON` and build target `ssho-mount`.
 Linux requires fuse3 development files and fusermount3. Windows uses ssho-native and WinFsp.
-CMake enables the single-window read cache when it finds Snappy::snappy.
+CMake fetches [pinned dependencies](../native/cmake/MountDependencies.cmake) for caching.
 
 Run the worker directly. The public mount command still uses Go.
 
@@ -29,16 +29,22 @@ It respects smaller server limits, drains speculative replies after short reads 
 for socket readiness on SSH_AGAIN. A session serves one batch at a time. Queued metadata
 operations and reads up to 4 KiB take priority between batches. Metadata calls are synchronous.
 
-Directory entries populate the attribute cache. Positive and missing paths expire after one
-second. The cache holds at most 1,024 paths of up to 4,096 bytes each. The optional Snappy
-window stores uncompressed wire data locally in compressed form. The Go worker's negotiated
-extensions, wire compression, directory notifications and adaptive window remain Go-only.
+Directory entries populate the [attribute cache](../native/mount_cache.hpp). A dense hash
+table indexes paths and a list tracks usage. At capacity, each new path evicts the least
+recently used entry. The cache holds 1,024 paths of up to 4,096 bytes each. Both positive
+and missing entries expire one second after insertion or refresh. Hits preserve the deadline.
+
+The mount caches one 4–128 KiB read per session, scoped to its open handle. It encodes
+[Snappy frames](../native/snappy_frame.cpp) with 64 KiB chunks and masked CRC32C.
+A failed checksum discards the window and triggers a fresh read. The standard SFTP subsystem
+carries ordinary SFTP packets. Wire compression still requires the Go worker's negotiation.
 
 ## Test without mounting
 
 Build the probe from a configured tree, then run the [integration scenario](../tests/integration/mount_native_test.go)
 from the repository root. The probe uses the worker's SSH and SFTP code with a local Go server.
-It checks overlapping reads, EOF, seeking and the number of metadata requests.
+It checks overlapping reads, EOF, seeking, metadata request counts, LRU eviction, expiry
+and Snappy interoperability with Go in both directions.
 
 ```sh
 cmake --build dist/native-linux-x64 --target ssho-sftp-probe

@@ -1,4 +1,5 @@
 #include "tunnel_server.hpp"
+#include "byte_order.hpp"
 
 #include "stdio_stream.hpp"
 #include "tunnel_relay.hpp"
@@ -50,7 +51,7 @@ task<results<>> copy_stream_to_udp(csio::udp_socket &socket, stdio_multiplexer::
         if (header_error || header_size != header.size())
             co_return {header_error ? header_error
                                     : std::make_error_code(std::errc::protocol_error)};
-        const size_t size = static_cast<size_t>((header[0] << 8) | header[1]);
+        const size_t size = load_uint<uint16_t>(header.data());
         auto [read_error, read_size] =
             co_await capy::read(stream, capy::mutable_buffer(packet.data(), size));
         if (read_error || read_size != size)
@@ -69,7 +70,8 @@ task<results<>> copy_udp_to_stream(csio::udp_socket &socket, stdio_multiplexer::
             co_await socket.recv(capy::mutable_buffer(packet.data(), packet.size()));
         if (receive_error)
             co_return {receive_error};
-        arr<uint8_t, 2> header = {static_cast<uint8_t>(size >> 8), static_cast<uint8_t>(size)};
+        arr<uint8_t, 2> header{};
+        store_uint(header.data(), static_cast<uint16_t>(size));
         auto [header_error, header_size] =
             co_await capy::write(stream, capy::const_buffer(header.data(), header.size()));
         if (header_error || header_size != header.size())
@@ -111,7 +113,7 @@ task<results<>> serve_stream(csio::io_context &context, stdio_multiplexer::strea
         stream.reset();
         co_return {prefix_error ? prefix_error : std::make_error_code(std::errc::protocol_error)};
     }
-    const uint16_t destination_port = static_cast<uint16_t>((request[1] << 8) | request[2]);
+    const uint16_t destination_port = load_uint<uint16_t>(request.data() + 1);
     if ((request[0] != 't' && request[0] != 'u') || destination_port == 0) {
         const uint8_t status = 1;
         (void)co_await capy::write(stream, capy::const_buffer(&status, sizeof(status)));

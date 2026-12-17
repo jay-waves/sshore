@@ -1,41 +1,17 @@
 #include "yamux.hpp"
+#include "byte_order.hpp"
 
 #include <algorithm>
 #include <limits>
 
 namespace ssho::yamux {
-namespace {
-
-void write_u16(std::byte *out, uint16_t value) {
-    out[0] = static_cast<std::byte>(value >> 8);
-    out[1] = static_cast<std::byte>(value);
-}
-
-void write_u32(std::byte *out, uint32_t value) {
-    out[0] = static_cast<std::byte>(value >> 24);
-    out[1] = static_cast<std::byte>(value >> 16);
-    out[2] = static_cast<std::byte>(value >> 8);
-    out[3] = static_cast<std::byte>(value);
-}
-
-uint16_t read_u16(const std::byte *in) {
-    return (std::to_integer<uint16_t>(in[0]) << 8) | std::to_integer<uint16_t>(in[1]);
-}
-
-uint32_t read_u32(const std::byte *in) {
-    return (std::to_integer<uint32_t>(in[0]) << 24) | (std::to_integer<uint32_t>(in[1]) << 16) |
-           (std::to_integer<uint32_t>(in[2]) << 8) | std::to_integer<uint32_t>(in[3]);
-}
-
-} // namespace
-
 arr<std::byte, header_size> encode_header(const frame_header &header) {
     arr<std::byte, header_size> bytes{};
     bytes[0] = std::byte{0};
     bytes[1] = static_cast<std::byte>(header.type);
-    write_u16(bytes.data() + 2, header.flags);
-    write_u32(bytes.data() + 4, header.stream_id);
-    write_u32(bytes.data() + 8, header.length);
+    store_uint(bytes.data() + 2, header.flags);
+    store_uint(bytes.data() + 4, header.stream_id);
+    store_uint(bytes.data() + 8, header.length);
     return bytes;
 }
 
@@ -46,8 +22,8 @@ bool decode_header(std::span<const std::byte, header_size> bytes, frame_header *
     if (type_value > static_cast<uint8_t>(frame_type::go_away))
         return false;
 
-    frame_header decoded{static_cast<frame_type>(type_value), read_u16(bytes.data() + 2),
-                         read_u32(bytes.data() + 4), read_u32(bytes.data() + 8)};
+    frame_header decoded{static_cast<frame_type>(type_value), load_uint<uint16_t>(bytes.data() + 2),
+                         load_uint<uint32_t>(bytes.data() + 4), load_uint<uint32_t>(bytes.data() + 8)};
     constexpr uint16_t all_flags = syn | ack | fin | rst;
     if ((decoded.flags & ~all_flags) != 0)
         return false;

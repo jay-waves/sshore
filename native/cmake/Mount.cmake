@@ -1,14 +1,12 @@
 option(SSHO_MOUNT "Enable experimental read-only SFTP worker" OFF)
-add_library(ssho-sftp OBJECT EXCLUDE_FROM_ALL mount_main.cpp mount_sftp.cpp)
+include(cmake/MountDependencies.cmake)
+add_library(ssho-sftp OBJECT EXCLUDE_FROM_ALL mount_main.cpp mount_sftp.cpp snappy_frame.cpp)
 target_include_directories(ssho-sftp PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(ssho-sftp PUBLIC ssho::ssh)
+target_link_libraries(ssho-sftp
+    PUBLIC ssho::ssh unordered_dense::unordered_dense
+    PRIVATE snappy crc32c)
 add_executable(ssho-sftp-probe EXCLUDE_FROM_ALL ../tests/integration/native/mount_probe.cpp)
 target_link_libraries(ssho-sftp-probe PRIVATE ssho-sftp)
-find_package(Snappy CONFIG QUIET)
-if(TARGET Snappy::snappy)
-    target_compile_definitions(ssho-sftp PRIVATE SSHO_SNAPPY)
-    target_link_libraries(ssho-sftp PUBLIC Snappy::snappy)
-endif()
 
 if(NOT SSHO_MOUNT)
     return()
