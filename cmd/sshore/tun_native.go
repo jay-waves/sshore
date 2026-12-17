@@ -38,43 +38,12 @@ func runNativeTunnelConfig(ctx context.Context, tunnel tunConfig) (int, error) {
 		return 2, err
 	}
 	virtualIP := nativeTunnelAddress(destination, tunnel)
-	identities := make([]string, 0, len(destination.IdentityFiles))
-	for _, path := range destination.IdentityFiles {
-		info, statErr := os.Stat(path)
-		if statErr == nil && info.Mode().IsRegular() {
-			identities = append(identities, path)
-		}
-	}
-	auth := "password"
-	var secret []byte
-	if len(identities) != 0 {
-		auth = "publickey"
-		secret, err = promptSSHSecret(ctx, identities[0])
-	} else {
-		secret, err = promptSSHSecret(ctx, "\x00password:"+destination.User+"@"+destination.Host)
-	}
+	args, secret, err := nativeSSHArgs(ctx, destination, promptSSHSecret)
 	if err != nil {
 		return 1, err
 	}
 	defer clear(secret)
-
-	args := []string{
-		"--mode", "client", "--ssh-host", destination.Host,
-		"--ssh-port", destination.Port, "--user", destination.User,
-		"--local-port", "0", "--target-host", tunnel.Target.String(),
-		"--protocol", tunnel.Protocol, "--auth", auth, "--secret-stdin",
-	}
-	if destination.HostKeyAlias != "" && destination.HostKeyAlias != "none" {
-		args = append(args, "--host-key-alias", destination.HostKeyAlias)
-	}
-	for _, path := range destination.KnownHosts {
-		args = append(args, "--known-hosts", path)
-	}
-	if auth == "publickey" {
-		for _, path := range identities {
-			args = append(args, "--identity-file", path)
-		}
-	}
+	args = append(args, "--mode", "client", "--local-port", "0", "--target-host", tunnel.Target.String(), "--protocol", tunnel.Protocol)
 	if runtime.GOOS == "windows" {
 		args = append(args, "--divert-ip", virtualIP.String())
 	} else {
@@ -161,4 +130,44 @@ func nativeTunnelCgroupPath() (string, error) {
 		return "", fmt.Errorf("cannot find the cgroup v2 user scope %s", path)
 	}
 	return path, nil
+}
+
+func nativeSSHArgs(ctx context.Context, destination sshio.Destination, prompt func(context.Context, string) ([]byte, error)) ([]string, []byte, error) {
+	identities := make([]string, 0, len(destination.IdentityFiles))
+	for _, path := range destination.IdentityFiles {
+		info, statErr := os.Stat(path)
+		if statErr == nil && info.Mode().IsRegular() {
+			identities = append(identities, path)
+		}
+	}
+	auth := "password"
+	var secret []byte
+	var err error
+	if len(identities) != 0 {
+		auth = "publickey"
+		secret, err = prompt(ctx, identities[0])
+	} else {
+		secret, err = prompt(ctx, "\x00password:"+destination.User+"@"+destination.Host)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+
+	args := []string{
+		"--ssh-host", destination.Host,
+		"--ssh-port", destination.Port, "--user", destination.User,
+		"--auth", auth, "--secret-stdin",
+	}
+	if destination.HostKeyAlias != "" && destination.HostKeyAlias != "none" {
+		args = append(args, "--host-key-alias", destination.HostKeyAlias)
+	}
+	for _, path := range destination.KnownHosts {
+		args = append(args, "--known-hosts", path)
+	}
+	if auth == "publickey" {
+		for _, path := range identities {
+			args = append(args, "--identity-file", path)
+		}
+	}
+	return args, secret, nil
 }

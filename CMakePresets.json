@@ -10,8 +10,8 @@
       "name": "base",
       "hidden": true,
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/../target/${presetName}",
-      "installDir": "${sourceDir}/../dist",
+      "binaryDir": "${sourceDir}/target/${presetName}",
+      "installDir": "${sourceDir}/dist",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     },
     { "name": "windows-x64", "inherits": "base", "displayName": "Windows x64 (Ninja, MSVC)" },

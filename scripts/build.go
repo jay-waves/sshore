@@ -50,13 +50,11 @@ func buildLinuxNative(outputDir string) error {
 		return nil
 	}
 	configure := exec.Command("cmake", "--preset", "linux-x64")
-	configure.Dir = "native"
 	configure.Stderr = os.Stderr
 	if err := configure.Run(); err != nil {
 		return err
 	}
 	build := exec.Command("cmake", "--build", "--preset", "linux-x64")
-	build.Dir = "native"
 	build.Stderr = os.Stderr
 	if err := build.Run(); err != nil {
 		return err

@@ -17,7 +17,7 @@ import (
 const divertBatchSize = 64
 const divertMaxPacketSize = 40 + 0xffff
 
-// divertPacket mirrors Packet in native/divert_windows.cpp. The address is an opaque
+// divertPacket mirrors Packet in tunnel/divert_windows.cpp. The address is an opaque
 // value, safe to copy for a reply even after the receive buffer is reused.
 type divertPacket struct {
 	address [10]uint64

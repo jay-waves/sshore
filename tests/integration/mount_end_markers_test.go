@@ -12,7 +12,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -189,14 +188,6 @@ func (c *mountTestRequests) Write(p []byte) (int, error) {
 	n, err := c.ReadWriteCloser.Write(p)
 	c.remaining -= n
 	return n, err
-}
-
-func mountTestRemotePath(local string) string {
-	remote := filepath.ToSlash(local)
-	if runtime.GOOS == "windows" {
-		return "/" + remote
-	}
-	return remote
 }
 
 func mountAgentTestClient(t *testing.T, remote string, markers, readOnly bool) (*sftp.Client, *mountTestRequests) {

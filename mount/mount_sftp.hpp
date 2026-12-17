@@ -1,0 +1,63 @@
+#pragma once
+
+#include "coroutines.hpp"
+#include "mount_cache.hpp"
+#include "mount_scheduler.hpp"
+#include <boost/corosio/tcp_socket.hpp>
+#include <libssh/sftp.h>
+#include <memory>
+#include <type_traits>
+
+#ifdef _WIN32
+#include "mount_mirror_windows.hpp"
+#endif
+
+namespace ssho {
+namespace detail {
+template<auto Release>
+struct ssh_deleter {
+    void operator()(auto *p) const noexcept { Release(p); }
+};
+
+template<class Pointer, auto Release>
+using ssh_ptr = std::unique_ptr<std::remove_pointer_t<Pointer>, ssh_deleter<Release>>;
+} // namespace detail
+
+class sftp_mount {
+    csio::io_context &context;
+    csio::tcp_socket &socket;
+    detail::ssh_ptr<sftp_session, sftp_free> sftp;
+    str root;
+    const bool writable;
+    session_queue queue;
+    metadata_cache cache;
+    directory_cache listings;
+    read_cache<sftp_file> reads;
+    struct {
+        u64 stat_hits{}, list_hits{}, read_hits{}, read_bytes{}, write_bytes{}, batches{};
+    } stats;
+    int error() const;
+
+  public:
+    const auto &metrics() const { return stats; }
+#ifdef _WIN32
+    volume_mirror mirror{"/", false, false};
+#endif
+    sftp_mount(csio::io_context &, csio::tcp_socket &, ssh_session, str, bool = false);
+    bool read_write() const { return writable; }
+    int stat(const str &, attrs &);
+    int list(const str &, listing &);
+    int open(const str &, sftp_file &, int flags = 0, unsigned mode = 0);
+    int space(sftp_statvfs_struct &);
+    int fstat(sftp_file, attrs &);
+    int write(sftp_file, u64, const char *, size_t);
+    int sync(sftp_file);
+    int mkdir(const char *, unsigned);
+    int remove(const char *, bool directory);
+    int rename(const char *, const char *, bool replace);
+    int truncate(const char *, u64, sftp_file = nullptr);
+    int read(sftp_file, u64, char *, size_t);
+    void close(sftp_file);
+};
+int serve_mount(sftp_mount &, str);
+} // namespace ssho

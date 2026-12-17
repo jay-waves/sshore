@@ -1,0 +1,59 @@
+--- a/src/sftp.c
++++ b/src/sftp.c
+@@ -1963,7 +1963,7 @@
+
+ /* Code written by Nick */
+ /* Set file attributes on a file, directory or symbolic link. */
+-int sftp_setstat(sftp_session sftp, const char *file, sftp_attributes attr)
++static int set_attributes(sftp_session sftp, const char *path, ssh_string handle, sftp_attributes attr)
+ {
+     uint32_t id;
+     ssh_buffer buffer;
+@@ -1971,7 +1971,7 @@
+     sftp_status_message status = NULL;
+     int rc;
+
+-    if (sftp == NULL || file == NULL || attr == NULL) {
++    if (sftp == NULL || (path == NULL && handle == NULL) || attr == NULL) {
+         return -1;
+     }
+
+@@ -1987,10 +1987,8 @@
+         return -1;
+     }
+
+-    rc = ssh_buffer_pack(buffer,
+-                         "ds",
+-                         id,
+-                         file);
++    rc = handle ? ssh_buffer_pack(buffer, "dS", id, handle)
++                : ssh_buffer_pack(buffer, "ds", id, path);
+     if (rc != SSH_OK) {
+         ssh_set_error_oom(sftp->session);
+         SSH_BUFFER_FREE(buffer);
+@@ -2006,7 +2004,7 @@
+         return -1;
+     }
+
+-    rc = sftp_packet_write(sftp, SSH_FXP_SETSTAT, buffer);
++    rc = sftp_packet_write(sftp, handle ? SSH_FXP_FSETSTAT : SSH_FXP_SETSTAT, buffer);
+     SSH_BUFFER_FREE(buffer);
+     if (rc < 0) {
+         return -1;
+@@ -2048,6 +2046,16 @@
+     }
+
+     return -1;
++}
++
++int sftp_setstat(sftp_session sftp, const char *file, sftp_attributes attr)
++{
++    return set_attributes(sftp, file, NULL, attr);
++}
++
++int ssho_fsetstat(sftp_file file, sftp_attributes attr)
++{
++    return set_attributes(file->sftp, NULL, file->handle, attr);
+ }
+
+ int

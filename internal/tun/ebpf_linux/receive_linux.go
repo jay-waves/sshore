@@ -7,7 +7,7 @@ import (
 	"github.com/jay-waves/sshore/internal/tun/packetqueue"
 )
 
-// Mirrors Input in native/ebpf_linux.cpp. The native call borrows the buffers
+// Mirrors Input in tunnel/ebpf_linux.cpp. The native call borrows the buffers
 // only until recvmmsg returns. A zero relay marks a rejected message.
 type udpInput struct {
 	head *byte

@@ -18,7 +18,7 @@ type route struct {
 	port   uint16
 }
 
-// Matches Binding in native/ebpf_linux.cpp. Keep the complete native identity
+// Matches Binding in tunnel/ebpf_linux.cpp. Keep the complete native identity
 // through enqueue, reply validation and teardown.
 type udpBinding struct {
 	cookie    uint64

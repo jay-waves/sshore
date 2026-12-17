@@ -3,6 +3,7 @@
 #include "mount_sftp.hpp"
 #include <cerrno>
 #include <fcntl.h>
+#include <iostream>
 #include <linux/fs.h>
 #include <unistd.h>
 
@@ -49,8 +50,7 @@ static void enable_writes(fuse_operations &ops) {
         return remote().sync(handle(fi));
     };
     ops.truncate = [](const char *path, off_t size, fuse_file_info *fi) {
-        // libssh exposes SETSTAT by path only. A name can be reused after open.
-        return fi ? -EOPNOTSUPP : remote().truncate(path, size);
+        return size < 0 ? -EINVAL : remote().truncate(path, size, fi ? handle(fi) : nullptr);
     };
     ops.mkdir = [](const char *path, mode_t mode) {
         return remote().mkdir(path, mode & 0777);
@@ -64,8 +64,12 @@ static void enable_writes(fuse_operations &ops) {
     };
 }
 
-int serve_mount(sftp_mount &mount, std::string point) {
+int serve_mount(sftp_mount &mount, str point) {
     fuse_operations ops{};
+    ops.init = [](fuse_conn_info *, fuse_config *) -> void * {
+        std::cout << "ready" << std::endl;
+        return fuse_get_context()->private_data;
+    };
     ops.statfs = [](const char *, struct statvfs *st) {
         sftp_statvfs_struct v{};
         if (int rc = remote().space(v))
@@ -90,19 +94,35 @@ int serve_mount(sftp_mount &mount, std::string point) {
         *st = describe(info);
         return 0;
     };
-    ops.readdir = [](const char *path, void *buf, fuse_fill_dir_t fill, off_t,
-                     fuse_file_info *, fuse_readdir_flags flags) {
-        std::vector<entry> items;
-        if (int rc = remote().list(path, items))
+    ops.opendir = [](const char *path, fuse_file_info *fi) {
+        auto items = std::make_unique<listing>();
+        if (int rc = remote().list(path, *items))
             return rc;
-        fill(buf, ".", nullptr, 0, {});
-        fill(buf, "..", nullptr, 0, {});
+        fi->fh = reinterpret_cast<uintptr_t>(items.release());
+        return 0;
+    };
+    ops.readdir = [](const char *, void *buf, fuse_fill_dir_t fill, off_t offset,
+                     fuse_file_info *fi, fuse_readdir_flags flags) {
+        if (offset < 0)
+            return -EINVAL;
+        const auto &items = *reinterpret_cast<const listing *>(fi->fh);
         const auto mode = flags & FUSE_READDIR_PLUS ? FUSE_FILL_DIR_PLUS : fuse_fill_dir_flags{};
-        for (const auto &item : items) {
+        // Each cookie resumes at the next entry in this open directory's snapshot.
+        for (size_t i = offset; i < items.size() + 2; ++i) {
+            if (i < 2) {
+                if (fill(buf, i ? ".." : ".", nullptr, i + 1, {}))
+                    break;
+                continue;
+            }
+            const auto &item = items[i - 2];
             auto st = describe(item.info);
-            if (fill(buf, item.name.c_str(), &st, 0, mode))
+            if (fill(buf, item.name.c_str(), &st, i + 1, mode))
                 break;
         }
+        return 0;
+    };
+    ops.releasedir = [](const char *, fuse_file_info *fi) {
+        delete reinterpret_cast<listing *>(fi->fh);
         return 0;
     };
     ops.open = [](const char *path, fuse_file_info *fi) {

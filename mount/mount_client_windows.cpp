@@ -25,15 +25,15 @@ __declspec(dllimport) NTSTATUS ssho_fsp_add_entries(PVOID *, const directory_ent
 
 namespace ssho {
 namespace {
-std::string path_of(PCWSTR name) {
+str path_of(PCWSTR name) {
     int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name, -1, nullptr, 0, nullptr, nullptr);
     if (!n)
         throw std::invalid_argument("Invalid file name");
-    std::string path(n, 0);
+    str path(n, 0);
     WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name, -1, path.data(), n, nullptr, nullptr);
     path.pop_back();
     std::replace(path.begin(), path.end(), '\\', '/');
-    if (!path.starts_with('/') || (path + "/").find("/../") != std::string::npos)
+    if (!path.starts_with('/') || (path + "/").find("/../") != str::npos)
         throw std::invalid_argument("Invalid path");
     return path;
 }
@@ -70,7 +70,7 @@ struct context {
         return 0;
     }
     struct opened {
-        std::string path;
+        str path;
         std::mutex init;
         sftp_file handle{};
         bool directory{}, writable{}, append_only{}, synthetic{};
@@ -133,7 +133,7 @@ struct context {
         }
         if (r.op == op::SetSize) {
             if (!r.options || r.offset < info.filesize) {
-                if (int rc = remote.truncate(file.path.c_str(), r.offset))
+                if (int rc = remote.truncate(nullptr, r.offset, file.handle))
                     return status(rc);
             }
         } else {
@@ -205,7 +205,7 @@ struct context {
                 return STATUS_MEDIA_WRITE_PROTECTED;
             if (!file->directory)
                 return STATUS_SUCCESS;
-            std::vector<entry> children;
+            listing children;
             if (int rc = remote.list(mirror.resolve(path_of(r.name), true).path, children))
                 return status(rc);
             return children.empty() ? STATUS_SUCCESS : STATUS_DIRECTORY_NOT_EMPTY;
@@ -246,7 +246,7 @@ struct context {
             return !n && r.length ? STATUS_END_OF_FILE : STATUS_SUCCESS;
         }
         if (r.op == op::List) {
-            std::vector<entry> items;
+            listing items;
             auto location = mirror.resolve(path_of(r.name));
             if (!location.child.empty())
                 items.push_back({location.child, ancestor});
@@ -288,7 +288,7 @@ NTSTATUS dispatch(ULONG_PTR id, request *r) noexcept {
 }
 } // namespace
 
-int serve_mount(sftp_mount &remote, std::string point) {
+int serve_mount(sftp_mount &remote, str point) {
     if (!ssho_fsp_check(sizeof(request)))
         throw std::runtime_error("WinFsp driver unavailable");
     alignas(TOKEN_USER) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];

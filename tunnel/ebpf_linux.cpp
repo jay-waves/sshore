@@ -33,7 +33,7 @@ int bpf_map_update_elem(int, const void *, const void *, __u64);
 int bpf_map_delete_elem(int, const void *);
 
 #ifndef SSHO_BPF_OBJECT_PATH
-#define SSHO_BPF_OBJECT_PATH "native/bpf/tunless_bpf.o"
+#define SSHO_BPF_OBJECT_PATH "tunnel/bpf/tunless_bpf.o"
 #endif
 
 asm(".pushsection .rodata\n"

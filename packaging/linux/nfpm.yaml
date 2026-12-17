@@ -14,6 +14,14 @@ contents:
     dst: /usr/lib/ssho/ssho-tunnel
     file_info:
       mode: 0755
+  - src: dist/ssho-mount
+    dst: /usr/lib/ssho/ssho-mount
+    file_info:
+      mode: 0755
+  - src: dist/ssho-fs-server
+    dst: /usr/lib/ssho/ssho-fs-server
+    file_info:
+      mode: 0755
   - src: LICENSE.txt
     dst: /usr/share/doc/ssho/copyright
     packager: deb

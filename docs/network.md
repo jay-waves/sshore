@@ -106,11 +106,11 @@ IPv6 peers and SSH proxy hops are unsupported.
 A mount follows its [unmount rules](mount.md).
 The elevated Windows worker loads WinDivert for imported IPs. The daemon stays unelevated.
 The MSI bundles the signed driver, native DLL, license and README. Rebuild the EXE and DLL
-together for `SshoDivertSendUDP`. The [native loop](../native/divert_windows.cpp) redirects TCP
+together for `SshoDivertSendUDP`. The [native loop](../tunnel/divert_windows.cpp) redirects TCP
 to a local listener, retains translations across filter changes and reinjects checked batches.
 UDP skips the TCP lock. Each flow uses one of four senders to preserve order on its interface.
-Linux [recvmmsg](../native/ebpf_linux.cpp) receives packets up to 2 KiB directly into queue buffers.
-Linux [eBPF](../native/bpf/tunless.bpf.c) records the full socket cookie and target per relay.
+Linux [recvmmsg](../tunnel/ebpf_linux.cpp) receives packets up to 2 KiB directly into queue buffers.
+Linux [eBPF](../tunnel/bpf/tunless.bpf.c) records the full socket cookie and target per relay.
 The C++ adapter resolves batches and rechecks both before `sendmmsg` or release.
 Reconnecting to another target opens a new stream. Both platforms batch replies without waiting.
 

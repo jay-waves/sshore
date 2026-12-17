@@ -18,14 +18,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_library(LIBBPF_LIBRARY NAMES bpf libbpf.so.1 REQUIRED)
     include(cmake/Libssh.cmake)
     include(cmake/CppDependencies.cmake)
-    add_library(ssho-native SHARED ebpf_linux.cpp ebpf_tunnel_linux.cpp)
+    add_library(ssho-native SHARED tunnel/ebpf_linux.cpp tunnel/ebpf_tunnel_linux.cpp)
+    target_include_directories(ssho-native PRIVATE common)
     set_target_properties(ssho-native PROPERTIES PREFIX "")
     target_compile_definitions(ssho-native PRIVATE
-        SSHO_BPF_OBJECT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/bpf/tunless_bpf.o")
+        SSHO_BPF_OBJECT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tunnel/bpf/tunless_bpf.o")
     target_link_libraries(ssho-native PRIVATE Threads::Threads "${LIBBPF_LIBRARY}")
     install(TARGETS ssho-native LIBRARY DESTINATION . COMPONENT ssho)
     add_executable(ssho-tunnel
-        tunnel_main.cpp yamux.cpp tunnel_server.cpp tunnel_client.cpp)
+        tunnel/tunnel_main.cpp tunnel/yamux.cpp
+        tunnel/tunnel_server.cpp tunnel/tunnel_client.cpp)
+    target_include_directories(ssho-tunnel PRIVATE common)
     target_link_libraries(ssho-tunnel PRIVATE ssho::ssh ssho-native)
     set_target_properties(ssho-tunnel PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
     include(cmake/Mount.cmake)
@@ -49,7 +52,7 @@ if(SSHO_COREPTY_ONLY)
         BUILD_ALWAYS ON
         CMAKE_ARGS -DBUILD_TESTS=OFF
             -DSSHO_BUILD_PROBE=ON
-            "-DCMAKE_PROJECT_CoreHost_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/corepty.cmake"
+            "-DCMAKE_PROJECT_CoreHost_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/corepty/corepty.cmake"
             "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
         BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config $<CONFIG> --target corepty_probe
         INSTALL_COMMAND "")
@@ -65,7 +68,7 @@ ExternalProject_Add(corehost_pty
     CMAKE_GENERATOR_PLATFORM x64
     BUILD_ALWAYS ON
     CMAKE_ARGS -DBUILD_TESTS=OFF
-        "-DCMAKE_PROJECT_CoreHost_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/corepty.cmake"
+        "-DCMAKE_PROJECT_CoreHost_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/corepty/corepty.cmake"
         "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
         BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config $<CONFIG> --target ssho_corepty_bundle
     BUILD_BYPRODUCTS "<BINARY_DIR>/ssho_corepty_merged.lib"
@@ -78,9 +81,10 @@ include(cmake/WinDivert.cmake)
 include(cmake/WinFsp.cmake)
 
 add_library(ssho-native SHARED
-    entry_windows.cpp driver.c divert_windows.cpp mount_windows.cpp corepty_anchor.cpp version.rc)
+    common/windows/entry_windows.cpp common/windows/driver.c tunnel/divert_windows.cpp
+    mount/mount_windows.cpp corepty/corepty_anchor.cpp common/windows/version.rc)
 target_include_directories(ssho-native PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}
+    common
     ${winfsp_headers_SOURCE_DIR}/src)
 target_link_libraries(ssho-native PRIVATE advapi32 credui netapi32
     ntdll rpcrt4 secur32 shlwapi version wldap32 WinDivert)
@@ -94,9 +98,9 @@ target_link_libraries(ssho-native PRIVATE
 # reading its side-by-side service identifier (ssho-native.dll -> ssho.sxs).
 add_custom_command(TARGET ssho-native POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/ssho.sxs" "$<TARGET_FILE_DIR:ssho-native>")
+        "${CMAKE_CURRENT_SOURCE_DIR}/common/windows/ssho.sxs" "$<TARGET_FILE_DIR:ssho-native>")
 install(TARGETS ssho-native RUNTIME DESTINATION . COMPONENT ssho)
-add_executable(ssho-setup setup_windows.cpp)
+add_executable(ssho-setup common/windows/setup_windows.cpp)
 target_link_libraries(ssho-setup PRIVATE advapi32)
 install(TARGETS ssho-setup RUNTIME DESTINATION . COMPONENT ssho)
 
@@ -104,15 +108,15 @@ include(cmake/Tunnel.cmake)
 include(cmake/Mount.cmake)
 target_link_libraries(ssho-native PRIVATE WinFsp)
 ssho_copy_windivert(ssho-native)
-install(FILES ssho.sxs DESTINATION . COMPONENT ssho)
+install(FILES common/windows/ssho.sxs DESTINATION . COMPONENT ssho)
 
 if(BUILD_TESTING)
-    add_executable(mount-mirror-test ../tests/integration/native/mount_mirror_windows.cpp)
-    target_include_directories(mount-mirror-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_executable(mount-mirror-test tests/integration/native/mount_mirror_windows.cpp)
+    target_include_directories(mount-mirror-test PRIVATE mount)
     add_test(NAME mount-mirror COMMAND mount-mirror-test)
-    add_executable(divert-batch-test divert_batch_test_windows.cpp)
+    add_executable(divert-batch-test tunnel/divert_batch_test_windows.cpp)
     add_test(NAME divert-batch COMMAND divert-batch-test)
-    add_executable(load-test load_test_windows.cpp)
+    add_executable(load-test common/windows/load_test_windows.cpp)
     add_dependencies(load-test ssho-native)
     add_test(NAME load-native COMMAND load-test "$<TARGET_FILE:ssho-native>")
 endif()

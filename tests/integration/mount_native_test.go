@@ -8,13 +8,17 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json/v2"
 	"fmt"
+	"github.com/pkg/sftp/v2/localfs"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,6 +48,9 @@ func (f nativeCacheFile) ReadAt(data []byte, offset int64) (int, error) {
 }
 
 func (h *nativeReadHandler) Open(ctx context.Context, req *sshfx.OpenPacket) (sftp.FileHandler, error) {
+	if h.later == nil {
+		return h.ServerHandler.Open(ctx, req)
+	}
 	file, err := h.overlapHandler.Open(ctx, req)
 	if err != nil {
 		return nil, err
@@ -137,14 +144,17 @@ func runNativeProbe(t *testing.T, probe, root, fixture string, readOnly bool) ([
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := &nativeReadHandler{overlapHandler: overlapHandler{later: make(chan struct{})}}
+	handler := &nativeReadHandler{}
+	if readOnly {
+		handler.later = make(chan struct{})
+	}
 	done := make(chan error, 1)
 	go func() { done <- serveNativeProbe(listener, config, handler) }()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	pin := fmt.Sprintf("%x", sha256.Sum256(host.PublicKey().Marshal()))
 	cmd := exec.CommandContext(ctx, probe, "--ssh-host", "127.0.0.1", "--ssh-port", fmt.Sprint(listener.Addr().(*net.TCPAddr).Port),
-		"--user", "test", "--auth", "password", "--secret-stdin", "--host-key-sha256", pin,
+		"--stats", "--user", "test", "--auth", "password", "--secret-stdin", "--host-key-sha256", pin,
 		"--remote-root", mountTestRemotePath(root), "--mount-point", fixture)
 	if readOnly {
 		cmd.Args = append(cmd.Args, "--read-only")
@@ -157,6 +167,16 @@ func runNativeProbe(t *testing.T, probe, root, fixture string, readOnly bool) ([
 	serverErr := <-done
 	if err != nil || (serverErr != nil && serverErr != io.EOF) {
 		t.Fatalf("probe: %v, server: %v, output: %s", err, serverErr, log.String())
+	}
+	var metrics map[string]any
+	if err := json.Unmarshal(log.Bytes(), &metrics); err != nil {
+		t.Fatal(err, log.String())
+	}
+	if readOnly && (metrics["read_hits"] != float64(1) || metrics["stat_hits"] != float64(2)) {
+		t.Fatalf("unexpected worker cache counters: %v", metrics)
+	}
+	if !readOnly && metrics["write_bytes"] != float64(96*1024+3) {
+		t.Fatalf("unexpected worker write counters: %v", metrics)
 	}
 	return output, handler
 }
@@ -196,4 +216,45 @@ func serveNativeProbe(listener net.Listener, config *ssh.ServerConfig, handler *
 		MaxDataLength: mnt.SFTPDataLength,
 	}
 	return server.Serve(stream)
+}
+
+type overlapHandler struct {
+	localfs.ServerHandler
+	later chan struct{}
+}
+
+func (h *overlapHandler) Open(ctx context.Context, req *sshfx.OpenPacket) (sftp.FileHandler, error) {
+	file, err := h.ServerHandler.Open(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return &overlapFile{FileHandler: file, later: h.later}, nil
+}
+
+type overlapFile struct {
+	once sync.Once
+	sftp.FileHandler
+	later chan struct{}
+}
+
+func (f *overlapFile) ReadAt(b []byte, off int64) (int, error) {
+	// Release the first read only when the second has reached the filesystem.
+	if off == 0 {
+		select {
+		case <-f.later:
+		case <-time.After(2 * time.Second):
+			return 0, os.ErrDeadlineExceeded
+		}
+	} else {
+		f.once.Do(func() { close(f.later) })
+	}
+	return f.FileHandler.ReadAt(b, off)
+}
+
+func mountTestRemotePath(local string) string {
+	remote := filepath.ToSlash(local)
+	if runtime.GOOS == "windows" {
+		return "/" + remote
+	}
+	return remote
 }

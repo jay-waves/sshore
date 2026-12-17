@@ -5,9 +5,10 @@ Linux requires fuse3 development files and fusermount3. With READDIRPLUS, the wo
 attributes from the SFTP directory listing directly to FUSE.
 On Windows, rebuild ssho-native alongside the worker. The worker uses the DLL's
 `ssho_fsp_client_slot` export to keep SFTP state in each WinFsp file context.
-CMake fetches [pinned dependencies](../native/cmake/MountDependencies.cmake) for caching.
+CMake fetches [pinned dependencies](../cmake/MountDependencies.cmake) for caching.
 
-Run the worker directly. The public mount command still uses Go.
+The [Go launcher](../cmd/sshore/mnt.go) starts one worker per direct SSH import.
+Run the worker directly while the Go export path is being migrated.
 The native worker **allows writes, replacement and deletion by default** on both platforms.
 Pass `--read-only` to disable changes and enable the read and attribute caches.
 
@@ -31,37 +32,38 @@ Only regular files and directories are supported. Use stable data for cache test
 
 ## Filesystem callbacks
 
-The [FUSE adapter](../native/mount_linux.cpp) uses direct I/O for writable mounts. Both
-adapters bypass the worker caches in this mode. The [WinFsp adapter](../native/mount_client_windows.cpp)
+The [FUSE adapter](../mount/mount_linux.cpp) uses direct I/O for writable mounts. Both
+adapters bypass the worker caches in this mode. The [WinFsp adapter](../mount/mount_client_windows.cpp)
 uses open handles for data and size queries, including after a rename.
 Space queries use the server's statvfs extension. Sync requires fsync@openssh.com.
 
 libssh selects POSIX replacement when the server offers posix-rename@openssh.com.
 A conflicting rename mode returns unsupported. The worker never deletes the destination
-as a separate step. Truncation uses a path because libssh lacks handle-based SETSTAT.
-Linux rejects handle-only truncation. On Windows, avoid concurrent external path replacement
-during resize. Timestamp and permission changes are still unsupported.
+as a separate step. The [libssh patch](../cmake/libssh-fsetstat.patch) shares
+the SETSTAT encoder with FSETSTAT. Both adapters resize open files by binary handle.
+Timestamp and permission changes are still unsupported.
 
 ## Native SFTP requests
 
-Both workers use [libssh](../native/cmake/Libssh.cmake). Windows uses Mbed TLS with an
-[SRW lock adapter](../native/mbedtls/threads_windows.c). Linux uses OpenSSL.
+Both workers use [libssh](../cmake/Libssh.cmake). Windows uses Mbed TLS with an
+[SRW lock adapter](../common/mbedtls/threads_windows.c). Linux uses OpenSSL.
 
-The [read coroutine](../native/mount_sftp.cpp) submits up to eight 64 KiB blocks per batch.
+The [read coroutine](../mount/mount_sftp.cpp) submits up to eight 64 KiB blocks per batch.
 It respects smaller server limits, drains speculative replies after short reads and waits
-for socket readiness on SSH_AGAIN. A session serves one batch at a time. Queued metadata
-operations and reads up to 4 KiB take priority between batches. Writes yield after each acknowledgement.
-Metadata calls are synchronous.
+for socket readiness on SSH_AGAIN. A session serves one batch at a time. The [scheduler](../mount/mount_scheduler.hpp)
+alternates FIFO queues for bulk and interactive work. Waiting interactive requests stop
+further submissions in the current batch. Writes yield after each acknowledgement.
+Large listings yield to queued interactive requests between entries.
 
-Directory entries populate the [attribute cache](../native/mount_cache.hpp). A dense hash
+Directory entries populate the [attribute cache](../mount/mount_cache.hpp). A dense hash
 table indexes paths and a list tracks usage. At capacity, each new path evicts the least
 recently used entry. The cache holds 1,024 paths of up to 4,096 bytes each. Both positive
 and missing entries expire one second after insertion or refresh. Hits preserve the deadline.
 
-The mount caches one 4–128 KiB read per session, scoped to its open handle. It encodes
-[Snappy frames](../native/snappy_frame.cpp) with 64 KiB chunks and masked CRC32C.
-A failed checksum discards the window and triggers a fresh read. The standard SFTP subsystem
-carries ordinary SFTP packets. Wire compression still requires the Go worker's negotiation.
+The read-only worker also retains 16 complete listings for one second each, admitting
+up to 1,024 entries and 64 KiB of names per listing. Eight uncompressed 4–128 KiB windows
+serve subranges directly from memory. Closing the owning handle invalidates its windows.
+Use --stats for shutdown counters on stderr. Read and write bytes count SFTP payload data.
 
 ## Test without mounting
 
@@ -74,14 +76,14 @@ multi-request writes, overwrite visibility, sync, truncation, rename and directo
 ```sh
 cmake --build target/linux-x64 --target ssho-sftp-probe
 SSHO_SFTP_PROBE="$PWD/target/linux-x64/bin/ssho-sftp-probe" \
-  go run ./scripts go test -tags integration ./tests/integration -run '^TestNativeMount'
+  go run ./scripts go test -tags integration tests/integration/mount_native_test.go
 ```
 
 On Windows use the windows-x64 build directory and the .exe suffix.
 
 ## Experimental LLFIO v2 file server
 
-[Dependencies](../native/cmake/Llfio.cmake) are pinned. The Go daemon and public CLI still use the Go server.
+[Dependencies](../cmake/Llfio.cmake) are pinned. The Go daemon and public CLI still use the Go server.
 
 `ssho-fs-server TRUSTED_ROOT [--read-only]` accepts one SFTP v3 session over binary stdio.
 The caller supplies authentication and transport. Run it only on a trusted test tree.
@@ -99,7 +101,7 @@ The optional `open-at@jay-waves.github.io` version 1 extension takes two SFTP st
 the directory handle and a child path. It opens for reading and returns the same handle
 and attributes as open-stat. A rename of the parent does not redirect the lookup.
 
-The [server](../native/mount_server.cpp) owns one table of at most 1,024 open files per
+The [server](../mount/mount_server.cpp) owns one table of at most 1,024 open files per
 session. Requests execute in order. The existing open-stat extension returns attributes
 from the opened handle in one reply. Subsequent reads, writes, FSTAT, size changes and
 sync use that handle even when the path is replaced. Create with truncation opens and then
@@ -113,6 +115,8 @@ SSHO_FS_SERVER="$PWD/target/linux-x64/bin/ssho-fs-server" \
 ```
 
 ## Remaining pkg/sftp work
+
+See [HANDOFF.md](HANDOFF.md) for the migration checklist, old Go budgets and validation steps.
 
 The import at 72d8b01 matches upstream fe15ddfa6558 for the module files.
 The [temporary patch](../scripts/patches/sftp.patch) contains the delta for legacy consumers.

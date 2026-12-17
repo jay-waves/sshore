@@ -1,21 +1,19 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
 	"encoding/gob"
-	"encoding/json/jsontext"
-	json "encoding/json/v2"
 	"fmt"
-	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/mnt/sftp"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
-	bolt "go.etcd.io/bbolt"
 )
 
 const defaultMountIOTimeout = time.Minute
@@ -51,148 +49,6 @@ func validateMountConfig(o ftpOptions) error {
 	return nil
 }
 
-var mountHistoryKVBucket = []byte("mount-visits-kv")
-
-// Mount workers read history once and persist changed directory keys on unmount.
-func mountVisitHistory(account, root string, delta sftp.VisitHistory) sftp.VisitHistory {
-	if !validMachineID(account) {
-		return nil
-	}
-	state, err := statePath("")
-	if err != nil {
-		return nil
-	}
-	rootKey := sha256.Sum256([]byte(root))
-	history := sftp.VisitHistory{}
-	write := len(delta) > 0
-	err = historyTransaction(state, write, func(tx *bolt.Tx) error {
-		bucket := tx.Bucket(mountHistoryKVBucket)
-		if write {
-			var err error
-			bucket, err = tx.CreateBucketIfNotExists(mountHistoryKVBucket)
-			if err != nil {
-				return err
-			}
-		}
-		for _, key := range [][]byte{[]byte(account), rootKey[:]} {
-			if write {
-				var err error
-				bucket, err = bucket.CreateBucketIfNotExists(key)
-				if err != nil {
-					return err
-				}
-			} else if bucket != nil {
-				bucket = bucket.Bucket(key)
-			}
-		}
-		if bucket == nil {
-			return nil
-		}
-		now := time.Now()
-		var expired []string
-		if err := bucket.ForEach(func(key, value []byte) error {
-			if len(value) == 8 {
-				stamp := int64(binary.BigEndian.Uint64(value))
-				if sftp.RecentVisit(stamp, now) {
-					history[string(key)] = stamp
-					return nil
-				}
-			}
-			if write {
-				expired = append(expired, string(key))
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		for _, path := range expired {
-			if err := bucket.Delete([]byte(path)); err != nil {
-				return err
-			}
-		}
-		for path, stamp := range delta {
-			if len(path) == 0 || len(path) > 4096 || stamp <= history[path] || !sftp.RecentVisit(stamp, now) {
-				continue
-			}
-			value := binary.BigEndian.AppendUint64(nil, uint64(stamp))
-			if err := bucket.Put([]byte(path), value); err != nil {
-				return err
-			}
-			history[path] = stamp
-		}
-		return nil
-	})
-	if err != nil {
-		return nil
-	}
-	return history
-}
-
-func runFTPMount(ctx context.Context, o ftpOptions, s *resourceService, lifecycle sftp.Lifecycle, destination *sshio.Destination) error {
-	var hostname string
-	observeHost := func(info hostInfo) {
-		hostname = info.Hostname
-		s.observePeer(info)
-	}
-	c := sftp.Config{
-		Remote: o.Remote, Mountpoint: o.Mountpoint,
-		RemoteHostname: func(root string, windows bool) (string, error) {
-			if hostname == "" {
-				return "", fmt.Errorf("remote host did not report its hostname")
-			}
-			address := destination.ObservedAddress("")
-			s.record.HostIP = address
-			if err := prepareHostMount(ctx, s.record.UID, hostname, address, root, windows); err != nil {
-				return "", err
-			}
-			return hostname, nil
-		},
-		ReadOnly: o.ReadOnly, LiveOn: o.LiveOn, StartupTimeout: time.Duration(o.StartupTimeoutNanos), IOTimeout: time.Duration(o.IOTimeoutNanos),
-		History: mountVisitHistory,
-		NotificationsUnavailable: func() {
-			fmt.Fprintln(os.Stderr, "File notifications unavailable; using short-lived metadata caches.")
-		},
-	}
-	if o.Stats {
-		c.ReportStats = func(stats sftp.Stats) {
-			_ = json.MarshalEncode(jsontext.NewEncoder(os.Stderr), struct {
-				Type string
-				sftp.Stats
-			}{Type: "mount_stats", Stats: stats})
-		}
-	}
-	c.PeerMetadata, _ = json.Marshal(s.peerTask("export " + s.record.Remote))
-	connection := sshConnectionOptions(options{host: o.Host, ssh: o.SSH})
-	auth := s.auth
-	connection.Environment = os.Environ()
-	connection.Directory = s.directory
-	connection.Confirm, connection.Secret = auth.callbacks()
-	connection = withSSHDiagnostics(connection, os.Stderr, auth)
-	c.Open = func(ctx context.Context) (io.ReadWriteCloser, error) {
-		req := remoteServiceRequest{Operation: "mnt-agent", onHost: observeHost}
-		route := connection
-		first := destination.Host == ""
-		if !first {
-			req.onHost = nil
-			route.Confirm, route.Secret = nil, nil
-			route.ExpectedDestination = destination
-		}
-		process, err := sshio.Start(ctx, remoteService(route, req), os.Stderr)
-		if err != nil {
-			return nil, err
-		}
-		if first {
-			*destination = process.Destination()
-		}
-		return mountSSHStream{Process: process}, nil
-	}
-	return sftp.Run(ctx, c, lifecycle)
-}
-
-type mountSSHStream struct{ *sshio.Process }
-
-func (s mountSSHStream) Close() error { return s.CloseAndWait() }
-
 func runMountWorker(parent context.Context, config resourceConfig, read func(any) error, enc *gob.Encoder, publish func(resourceStartup) error) error {
 	o := *config.Mount
 	if err := validateMountConfig(o); err != nil {
@@ -201,48 +57,134 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 	s := &resourceService{record: config.record(), accountID: config.AccountID, auth: config.Auth}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	unmount, suspend := make(chan func(error)), make(chan func(error))
+	unmount := make(chan func(error))
 	go func() {
-		defer cancel()
-		for {
-			var action string
-			if err := read(&action); err != nil {
-				return
+		var action string
+		if read(&action) != nil || action != "kill" {
+			cancel()
+			return
+		}
+		select {
+		case unmount <- func(err error) {
+			var reply resourceReply
+			if err != nil {
+				reply.Error = err.Error()
 			}
-			var requests chan func(error)
-			switch {
-			case action == "kill":
-				requests = unmount
-			case action == "suspend" && o.LiveOn:
-				requests = suspend
-			default:
-				return
-			}
-			select {
-			case requests <- func(err error) {
-				var reply resourceReply
-				if err != nil {
-					reply.Error = err.Error()
-				}
-				_ = enc.Encode(reply)
-			}:
-			case <-ctx.Done():
-				return
-			}
+			_ = enc.Encode(reply)
+		}:
+		case <-ctx.Done():
 		}
 	}()
-	var destination sshio.Destination
-	ready := func(info sftp.MountInfo) error {
-		s.record.Remote, s.record.Mountpoint = info.Root, mountPath(info.Mountpoint)
-		s.record.RemoteHome = info.HomeDirectory
-		s.record.WindowsPaths = info.WindowsPaths
-		return publish(resourceStartup{ResourceRecord: s.record, Mount: &mountStartup{
-			WindowsPaths: info.WindowsPaths, Destination: destination,
-		}})
-	}
-	lifecycle := sftp.Lifecycle{Ready: ready, Stop: unmount, Suspend: suspend}
 	if o.LocalSource != "" {
 		return runMntExport(ctx, o, s, unmount, publish)
 	}
-	return runFTPMount(ctx, o, s, lifecycle, &destination)
+	if o.LiveOn {
+		return fmt.Errorf("native mount does not support suspension")
+	}
+	dest, err := sshio.ResolveDirectDestination(ctx, sshio.Options{Host: o.Host, Args: o.SSH, Directory: o.SSHDirectory})
+	if err != nil {
+		return err
+	}
+	_, prompt := config.Auth.callbacks()
+	if prompt == nil {
+		prompt = promptSSHSecret
+	}
+	args, secret, err := nativeSSHArgs(ctx, dest, prompt)
+	if err != nil {
+		return err
+	}
+	defer clear(secret)
+	if bytes.ContainsAny(secret, "\r\n") {
+		return fmt.Errorf("invalid multiline SSH secret")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	worker := filepath.Join(filepath.Dir(exe), "ssho-mount")
+	point := o.Mountpoint
+	if runtime.GOOS == "windows" {
+		worker += ".exe"
+		if point == "" {
+			for drive := 'Z'; drive >= 'D'; drive-- {
+				if _, err := os.Stat(string(drive) + ":\\"); os.IsNotExist(err) {
+					point = string(drive) + ":"
+					break
+				}
+			}
+			if point == "" {
+				return fmt.Errorf("no free drive letter")
+			}
+		}
+		args = append(args, "--mirror")
+	} else {
+		if worker == "/usr/bin/ssho-mount" {
+			worker = "/usr/lib/ssho/ssho-mount"
+		}
+		if point == "" {
+			point, err = os.MkdirTemp("", "ssho-mount-")
+			if err != nil {
+				return err
+			}
+			defer os.Remove(point)
+		}
+	}
+	args = append(args, "--remote-root", o.Remote, "--mount-point", point)
+	if o.ReadOnly {
+		args = append(args, "--read-only")
+	}
+	if o.Stats {
+		args = append(args, "--stats")
+	}
+	cmd := exec.CommandContext(ctx, worker, args...)
+	cmd.Stderr = os.Stderr
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			cancel()
+			cmd.Wait()
+		}
+	}()
+	if _, err := input.Write(secret); err != nil {
+		return err
+	}
+	clear(secret)
+	if _, err := input.Write([]byte{'\n'}); err != nil {
+		return err
+	}
+	line, err := bufio.NewReader(output).ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != "ready" {
+		return fmt.Errorf("native mount did not become ready")
+	}
+	s.record.Remote, s.record.Mountpoint = o.Remote, mountPath(point)
+	if err := publish(resourceStartup{ResourceRecord: s.record, Mount: &mountStartup{Destination: dest}}); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		return err
+	case reply := <-unmount:
+		if runtime.GOOS == "windows" {
+			input.Close()
+		} else if err := exec.CommandContext(ctx, "fusermount3", "-u", "--", point).Run(); err != nil {
+			reply(err)
+			return err
+		}
+		err := <-done
+		reply(err)
+		return err
+	}
 }

@@ -57,7 +57,8 @@ static void check_writes(sftp_mount &remote) {
               remote.read(file, 1, window.data(), window.size()) == int(window.size()) &&
               remote.write(file, 1, "XY", 2) == 2 &&
               remote.read(file, 1, window.data(), 2) == 2 && window.starts_with("XY") &&
-              !remote.sync(file);
+              !remote.truncate(nullptr, 4, file) &&
+              !remote.fstat(file, info) && info.filesize == 4 && !remote.sync(file);
     remote.close(file);
     if (!ok || remote.truncate("/result", 3) ||
         remote.rename("/result", "/scratch/data", true) ||

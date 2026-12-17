@@ -23,7 +23,7 @@ ssho_llfio_headers(ntkernel-error-category bb4cc52da2a2f9db176de188a9d44ec254b7d
 
 # LLFIO includes wg14_signals by relative path.
 file(COPY "${wg14_signals_SOURCE_DIR}/include" DESTINATION "${llfio_SOURCE_DIR}/include/llfio/wg14_signals")
-add_executable(ssho-fs-server mount_server.cpp)
+add_executable(ssho-fs-server mount/mount_server.cpp)
 target_include_directories(ssho-fs-server SYSTEM PRIVATE
     "${llfio_SOURCE_DIR}/include" "${quickcpplib_SOURCE_DIR}/include" "${outcome_SOURCE_DIR}/include")
 if(WIN32)

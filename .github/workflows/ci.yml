@@ -78,12 +78,11 @@ jobs:
         with:
           arch: x64
       - name: Build Windows runtime and extract signed drivers
-        working-directory: native
         run: |
           cmake --preset windows-x64
           cmake --build --preset windows-x64
           ctest --preset windows-x64
-          cmake --install ../target/windows-x64 --component ssho
+          cmake --install target/windows-x64 --component ssho
       - name: Native SFTP pipeline
         shell: pwsh
         run: |

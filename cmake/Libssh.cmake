@@ -20,14 +20,17 @@ block()
             EXCLUDE_FROM_ALL)
         FetchContent_MakeAvailable(mbedtls)
         target_compile_definitions(mbedcrypto PUBLIC MBEDTLS_THREADING_C MBEDTLS_THREADING_ALT)
-        target_include_directories(mbedcrypto PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/mbedtls")
+        target_include_directories(mbedcrypto PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/common/mbedtls")
         set(WITH_MBEDTLS ON)
         set(MBEDTLS_INCLUDE_DIR "${mbedtls_SOURCE_DIR}/include")
         set(MBEDTLS_CRYPTO_LIBRARY MbedTLS::mbedcrypto)
         set(MBEDTLS_SSL_LIBRARY MbedTLS::mbedtls)
         set(MBEDTLS_X509_LIBRARY MbedTLS::mbedx509)
     endif()
+    find_package(Git REQUIRED)
     FetchContent_Declare(libssh
+        PATCH_COMMAND "${GIT_EXECUTABLE}" apply --no-index
+                      "${CMAKE_CURRENT_LIST_DIR}/libssh-fsetstat.patch"
         URL https://www.libssh.org/files/0.12/libssh-0.12.2.tar.xz
         URL_HASH SHA256=49560f677d96e3706a904ac2de1116e25f3680937d51e5c92198fcba4a1c1e9f
         EXCLUDE_FROM_ALL)
@@ -43,7 +46,7 @@ block()
         # libssh 0.12.2 forwards incompatible mutex callbacks to Mbed TLS.
         set_source_files_properties("${libssh_SOURCE_DIR}/src/threads/mbedtls.c"
             TARGET_DIRECTORY ssh PROPERTIES HEADER_FILE_ONLY ON)
-        target_sources(ssh PRIVATE mbedtls/threads_windows.c)
+        target_sources(ssh PRIVATE common/mbedtls/threads_windows.c)
         # Both static dependencies are private to the worker build.
         get_target_property(dependencies ssh INTERFACE_LINK_LIBRARIES)
         set_property(TARGET ssh PROPERTY INTERFACE_LINK_LIBRARIES

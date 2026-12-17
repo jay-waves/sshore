@@ -12,6 +12,7 @@ int run(int argc, char **argv) {
     options.add_options()("mirror", "Expose the remote subtree under its full path")
                          ("windows-paths", "Map Windows drive letters and match mirror names without case");
 #endif
+    options.add_options()("stats", "Write mount counters to stderr at shutdown");
     add_ssh_options(options);
     auto args = options.parse(argc, argv);
     if (args.count("help")) {
@@ -55,7 +56,15 @@ int run(int argc, char **argv) {
 #ifdef _WIN32
         remote.mirror = {root, args["mirror"].as<bool>(), args["windows-paths"].as<bool>()};
 #endif
-        return ssho::serve_mount(remote, point);
+        int rc = ssho::serve_mount(remote, point);
+        if (args["stats"].as<bool>()) {
+            const auto &m = remote.metrics();
+            std::cerr << R"({"type":"mount_stats","stat_hits":)" << m.stat_hits
+                      << R"(,"list_hits":)" << m.list_hits << R"(,"read_hits":)" << m.read_hits
+                      << R"(,"read_bytes":)" << m.read_bytes << R"(,"write_bytes":)" << m.write_bytes
+                      << R"(,"batches":)" << m.batches << "}" << std::endl;
+        }
+        return rc;
     });
 }
 } // namespace

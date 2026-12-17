@@ -11,7 +11,6 @@ require (
 	github.com/godbus/dbus/v5 v5.2.2
 	github.com/gofrs/flock v0.13.1
 	github.com/golang/snappy v1.0.0
-	github.com/hanwen/go-fuse/v2 v2.12.1
 	github.com/lesismal/arpc v1.2.18
 	github.com/pkg/sftp/v2 v2.0.0-alpha2.0.20261124141117-fe15ddfa6558
 	github.com/shirou/gopsutil/v4 v4.26.10

@@ -17,7 +17,7 @@ type Batch[T any] struct {
 }
 
 type Request[T any] struct {
-	// The leading fields match Reply<T> in native/datagram.h.
+	// The leading fields match Reply<T> in tunnel/datagram.h.
 	Route      T
 	data       *byte
 	size, code uint32

@@ -4,17 +4,13 @@ package tests_test
 
 import (
 	"bytes"
-	"context"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/jay-waves/sshore/internal/mnt"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
-	"github.com/pkg/sftp/v2/localfs"
 )
 
 func TestMountReadPipeline(t *testing.T) {
@@ -59,37 +55,4 @@ func TestMountReadPipeline(t *testing.T) {
 			t.Fatalf("overlapping reads: %v", err)
 		}
 	})
-}
-
-type overlapHandler struct {
-	localfs.ServerHandler
-	later chan struct{}
-}
-
-func (h *overlapHandler) Open(ctx context.Context, req *sshfx.OpenPacket) (sftp.FileHandler, error) {
-	file, err := h.ServerHandler.Open(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return &overlapFile{FileHandler: file, later: h.later}, nil
-}
-
-type overlapFile struct {
-	once sync.Once
-	sftp.FileHandler
-	later chan struct{}
-}
-
-func (f *overlapFile) ReadAt(b []byte, off int64) (int, error) {
-	// Release the first read only when the second has reached the filesystem.
-	if off == 0 {
-		select {
-		case <-f.later:
-		case <-time.After(2 * time.Second):
-			return 0, os.ErrDeadlineExceeded
-		}
-	} else {
-		f.once.Do(func() { close(f.later) })
-	}
-	return f.FileHandler.ReadAt(b, off)
 }
