@@ -21,6 +21,7 @@ struct tunnel_client_config {
     std::array<u8, 4> virtual_ip{};
     u8 protocol_mask = 3;
     std::string ready;
+    bool *announced = nullptr;
     bool low_latency = false;
 };
 

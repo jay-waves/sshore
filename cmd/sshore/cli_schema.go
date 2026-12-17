@@ -710,15 +710,15 @@ Reset account state after confirmation; logs and the installed program remain
 		},
 		"mount": {
 			run: runMount, selector: cliNoSelector, group: groupPlan9, summary: "Mount a host directory",
-			aliases: []string{"mnt"}, ssh: true, min: 1, max: 2, flags: []string{"--read-only"},
+			aliases: []string{"mnt"}, ssh: true, min: 1, max: 2, flags: []string{"--read-only", "--no-reconnect"},
 			hasHelp: true,
 			examples: `ssho mount SOURCE [TARGET]    TARGET defaults to local
 
-Mount the remote filesystem root under ~/n/HOST
+Direct SSH mounts reconnect automatically. Reopen files after a disconnect.
+Use --no-reconnect to exit on disconnect. kill always unmounts.
+
+Mount the remote filesystem root at the printed path
   ssho mount user@192.168.1.42
-  ~/n/192.168.1.42/
-  ├── c/  (remote C:)
-  └── d/  (remote D:)
 
 Mount the remote home; use --read-only to block writes
   ssho mount work:~
@@ -733,9 +733,12 @@ Export a local directory to an explicit SSH host
 		},
 		"tunnel": {
 			run: runTunnel, selector: cliNoSelector, group: groupPlan9, summary: "Route services through SSH or WSL",
-			aliases: []string{"tun"}, ssh: true, min: 1, max: 2, flags: []string{"-4", "-6"},
+			aliases: []string{"tun"}, ssh: true, min: 1, max: 2, flags: []string{"-4", "-6", "--no-reconnect"},
 			hasHelp: true,
 			examples: `ssho tunnel SOURCE[:IPv4][:tcp|udp|dns|quic] [TARGET]    TARGET defaults to local
+
+Direct SSH tunnels reconnect automatically. Existing connections close.
+Use --no-reconnect to exit on disconnect. Ctrl+C stops the tunnel.
 
 Import TCP services on the SSH host (127.0.0.1) and print the assigned virtual IP
   ssho tunnel work
@@ -781,7 +784,6 @@ List UDP listeners on an SSH host
 		},
 		"daemon": {
 			run: runDaemonCommand, group: groupAccount, summary: "Run the account daemon",
-			max:      1,
 			hasHelp:  true,
 			examples: "Run the account daemon in the foreground\n  ssho daemon\n",
 		},

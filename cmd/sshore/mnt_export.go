@@ -1,31 +1,30 @@
 package main
 
 import (
+	"bufio"
 	"context"
-	"encoding/json/jsontext"
-	json "encoding/json/v2"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
-	"path/filepath"
-	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/mnt/sftp"
+	"github.com/jay-waves/sshore/internal/mnt"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 )
 
 type mntExportRequest struct {
-	Peer                                peerRecord
-	Mountpoint                          string
-	ReadOnly, Stats, ExcludeMountTree   bool
-	IOTimeoutNanos, StartupTimeoutNanos int64
+	Peer     peerRecord
+	Hostname string
+	ReadOnly bool
+	Stats    bool
 }
 
-func runMntExport(parent context.Context, o ftpOptions, service *resourceService, stop <-chan func(error), publish func(resourceStartup) error) error {
+func runMntExport(parent context.Context, o ftpOptions, service *resourceService, handoff mountHandoff) error {
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
 	var deadline *time.Timer
@@ -41,12 +40,12 @@ func runMntExport(parent context.Context, o ftpOptions, service *resourceService
 	}
 	defer root.Close()
 	mount := &mntExportRequest{
-		Mountpoint: o.Mountpoint, ReadOnly: o.ReadOnly, Stats: o.Stats, ExcludeMountTree: o.ExcludeMountTree,
-		Peer:           service.peerTask("mount"),
-		IOTimeoutNanos: o.IOTimeoutNanos, StartupTimeoutNanos: o.StartupTimeoutNanos,
+		Peer: service.peerTask("mount"), Hostname: o.ExportHost,
+		ReadOnly: o.ReadOnly, Stats: o.Stats,
 	}
 	connection := sshConnectionOptions(options{host: o.Host, ssh: o.SSH})
 	connection.Environment = os.Environ()
+	connection.Directory = o.SSHDirectory
 	connection.Confirm, connection.Secret = service.auth.callbacks()
 	req := remoteServiceRequest{Operation: "mnt-export", Mount: mount, onHost: service.observePeer}
 	process, err := sshio.Start(ctx, withSSHDiagnostics(remoteService(connection, req), os.Stderr, service.auth), os.Stderr)
@@ -68,12 +67,11 @@ func runMntExport(parent context.Context, o ftpOptions, service *resourceService
 	if err != nil {
 		return err
 	}
-	defer data.Close()
-	account, _ := localMachineIdentity()
 	exported := make(chan struct{})
 	go func() {
 		defer close(exported)
-		_ = sftp.ServeExport(data, account, root, o.ReadOnly, o.ExcludeMountTree)
+		defer data.Close()
+		_ = mnt.ServeExport(data, root, o.ReadOnly, o.ExcludeMountTree)
 	}()
 	defer func() {
 		_ = data.Close()
@@ -94,42 +92,33 @@ func runMntExport(parent context.Context, o ftpOptions, service *resourceService
 		return context.Cause(ctx)
 	}
 	service.record.Remote, service.record.Mountpoint = o.LocalSource, startup.Mountpoint
-	if err := publish(resourceStartup{ResourceRecord: service.record}); err != nil {
+	stop := func() error {
+		if err := writeControlJSON(control, "kill"); err != nil {
+			return err
+		}
+		var result resourceReply
+		if err := readControlJSON(control, &result); err != nil {
+			return err
+		}
+		if result.Error != "" {
+			return fmt.Errorf("%s", result.Error)
+		}
+		return nil
+	}
+	if err := handoff(service.record, nil, stop); err != nil {
 		return err
 	}
-	remoteDone := make(chan struct{})
-	go func() {
-		_ = process.Wait()
-		close(remoteDone)
-	}()
-	for {
-		select {
-		case reply := <-stop:
-			err := writeControlJSON(control, "kill")
-			if err == nil {
-				var result resourceReply
-				err = readControlJSON(control, &result)
-				if err == nil && result.Error != "" {
-					err = fmt.Errorf("%s", result.Error)
-				}
-			}
-			reply(err)
-			if err == nil {
-				return nil
-			}
-		case <-remoteDone:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
+	return process.Wait()
 }
 
 func serveMntExport(request *mntExportRequest) error {
-	if request == nil || request.IOTimeoutNanos < 0 || request.StartupTimeoutNanos < 0 {
+	if request == nil || request.Peer.Kind != "mount" {
 		return fmt.Errorf("invalid mount export request")
 	}
 	if err := validateRemoteTask(request.Peer); err != nil {
+		return err
+	}
+	if err := mnt.ValidateName(request.Hostname); err != nil {
 		return err
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM)
@@ -149,82 +138,91 @@ func serveMntExport(request *mntExportRequest) error {
 		return err
 	}
 	defer data.Close()
-	unmount := make(chan func(error))
-	go func() {
-		defer cancel()
-		for {
-			var action string
-			if readControlJSON(control, &action) != nil || action != "kill" {
-				return
-			}
-			select {
-			case unmount <- func(err error) {
-				var reply resourceReply
-				if err != nil {
-					reply.Error = err.Error()
-				}
-				_ = writeControlJSON(control, reply)
-			}:
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-	mountpoint, err := sys.ExpandHome(request.Mountpoint)
+
+	started := false
+	err = mountExportStream(ctx, request, control, data, &started)
+	if err != nil && !started {
+		_ = writeControlJSON(control, resourceStartup{Error: err.Error()})
+	}
+	return err
+}
+
+// The child owns the mount and its directory. Closing its input requests
+// unmount even while it is blocked waiting for a remote file operation.
+func mountExportStream(ctx context.Context, request *mntExportRequest, control, data sshio.Stream, started *bool) error {
+	worker, err := nativeWorkerPath("ssho-mount")
 	if err != nil {
-		_ = writeControlJSON(control, resourceStartup{Error: err.Error()})
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(mountpoint), 0700); err != nil {
-		_ = writeControlJSON(control, resourceStartup{Error: err.Error()})
-		return err
-	}
-	created := false
-	if runtime.GOOS != "windows" {
-		if err := os.Mkdir(mountpoint, 0700); err != nil {
-			_ = writeControlJSON(control, resourceStartup{Error: fmt.Sprintf("remote mountpoint %s is unavailable: %v", mountpoint, err)})
-			return err
-		}
-		created = true
-	}
-	if created {
-		defer os.Remove(mountpoint)
-	}
-	config := sftp.Config{
-		Remote: "/", Mountpoint: mountpoint, ReadOnly: request.ReadOnly,
-		StartupTimeout: time.Duration(request.StartupTimeoutNanos), IOTimeout: time.Duration(request.IOTimeoutNanos),
-		Open: func(context.Context) (io.ReadWriteCloser, error) { return data, nil },
+	args := []string{"--stdio", request.Hostname}
+	if request.ReadOnly {
+		args = append(args, "--read-only")
 	}
 	if request.Stats {
-		config.ReportStats = func(stats sftp.Stats) {
-			_ = json.MarshalEncode(jsontext.NewEncoder(os.Stderr), struct {
-				Type string
-				sftp.Stats
-			}{Type: "mount_stats", Stats: stats})
-		}
+		args = append(args, "--stats")
 	}
-	ready := false
-	var releasePeer func()
-	defer func() {
-		if releasePeer != nil {
-			releasePeer()
+	cmd := exec.Command(worker, args...)
+	sys.DetachWorker(cmd)
+	cmd.Stdout = data
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	diagnostics, err := cmd.StderrPipe()
+	if err != nil {
+		return err
+	}
+	defer diagnostics.Close()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	stop := func() { _ = input.Close() }
+	defer context.AfterFunc(ctx, stop)()
+	go func() {
+		defer stop()
+		_, _ = io.Copy(input, data)
+	}()
+	kill := make(chan struct{})
+	go func() {
+		defer stop()
+		var action string
+		if readControlJSON(control, &action) == nil && action == "kill" {
+			close(kill)
 		}
 	}()
-	err = sftp.Run(ctx, config, sftp.Lifecycle{
-		Ready: func(info sftp.MountInfo) error {
-			releasePeer = beginIncomingTask(request.Peer, func() {
-				select {
-				case unmount <- func(error) {}:
-				case <-ctx.Done():
-				}
-			})
-			ready = true
-			return writeControlJSON(control, resourceStartup{ResourceRecord: ResourceRecord{Mountpoint: info.Mountpoint}})
-		},
-		Stop: unmount,
-	})
-	if err != nil && !ready {
-		_ = writeControlJSON(control, resourceStartup{Error: err.Error()})
+
+	reader := bufio.NewReader(diagnostics)
+	line, _ := reader.ReadString('\n')
+	point, ready := strings.CutPrefix(strings.TrimRight(line, "\r\n"), "ready ")
+	if !ready || point == "" {
+		stop()
+		_, _ = io.Copy(os.Stderr, reader)
+		_ = cmd.Wait()
+		return fmt.Errorf("native mount failed before readiness: %s", strings.TrimSpace(line))
+	}
+	release := beginIncomingTask(request.Peer, stop)
+	defer release()
+	*started = true
+	startup := resourceStartup{ResourceRecord: ResourceRecord{Mountpoint: point}}
+	if err := writeControlJSON(control, startup); err != nil {
+		stop()
+		_, _ = io.Copy(os.Stderr, reader)
+		_ = cmd.Wait()
+		return err
+	}
+	_, _ = io.Copy(os.Stderr, reader)
+	err = cmd.Wait()
+	select {
+	case <-kill:
+		var reply resourceReply
+		if err != nil {
+			reply.Error = err.Error()
+		}
+		if sendErr := writeControlJSON(control, reply); sendErr != nil {
+			return sendErr
+		}
+	default:
 	}
 	return err
 }

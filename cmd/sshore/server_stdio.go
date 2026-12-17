@@ -6,12 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sync"
 
-	"github.com/jay-waves/sshore/internal/mnt/sftp"
-	"github.com/jay-waves/sshore/internal/tun"
-	"github.com/pkg/sftp/v2/localfs"
 )
 
 func runRemoteService(args []string) error {
@@ -48,9 +44,6 @@ func runRemoteService(args []string) error {
 		return err
 	case "mnt-export":
 		return serveMntExport(req.Mount)
-	case "mnt-agent":
-		account, _ := localMachineIdentity()
-		return sftp.Serve(agentStdio(), account, remoteFileHome(), beginIncomingMountTask)
 	case "listeners":
 		rows, err := readLocalListeners(context.Background())
 		if err != nil {
@@ -63,14 +56,6 @@ func runRemoteService(args []string) error {
 			return err
 		}
 		return writeControlJSON(os.Stdout, stats)
-	case "tun-reverse-agent":
-		if !tun.ValidTarget(req.TunnelTarget) || tun.ParseProtocol(req.Protocol) == 0 || req.Peer == nil || req.Peer.Kind != "tunnel" {
-			return usage("invalid tunnel request")
-		}
-		if err := validateRemoteTask(*req.Peer); err != nil {
-			return err
-		}
-		return serveReverseAgent(agentStdio(), req.Protocol, *req.Peer, req.TunnelTarget)
 	}
 	return usage("unknown remote service operation")
 }
@@ -111,13 +96,4 @@ func (p *stdioPipe) Close() error {
 
 func agentStdio() *stdioPipe {
 	return &stdioPipe{ReadCloser: os.Stdin, WriteCloser: os.Stdout}
-}
-
-func remoteFileHome() string {
-	home, err := os.UserHomeDir()
-	if err != nil || !filepath.IsAbs(home) {
-		return ""
-	}
-	wire, _ := localfs.EncodePath(home)
-	return wire
 }

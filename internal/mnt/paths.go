@@ -1,9 +1,8 @@
-// Package mnt defines path rules and SFTP transport settings for mounts.
+// Package mnt defines path rules and restricted SFTP exports for mounts.
 package mnt
 
 import (
 	"fmt"
-	"path"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -28,18 +27,4 @@ func ValidateName(name string) error {
 		return fmt.Errorf("reserved filename %q", name)
 	}
 	return nil
-}
-
-// ExpandRemoteHome interprets a home prefix using the SSH peer's SFTP path.
-func ExpandRemoteHome(name, home string) (string, error) {
-	if name != "~" && !strings.HasPrefix(name, "~/") {
-		return name, nil
-	}
-	if !path.IsAbs(home) || strings.ContainsRune(home, 0) {
-		return "", fmt.Errorf("remote home directory is unavailable")
-	}
-	if name == "~" {
-		return home, nil
-	}
-	return strings.TrimRight(home, "/") + name[1:], nil
 }

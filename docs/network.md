@@ -17,7 +17,7 @@ smux stream carries setup. Later streams connect to the selected account daemon 
 
 `ssho tunnel DISTRO` returns a virtual IP for TCP on the distribution's `127.0.0.1`.
 Run it in an elevated terminal. The native Windows client uses `WslLaunch` to run
-`/usr/lib/ssho/ssho-tunnel --mode server --stdio --ready --target-host 127.0.0.1`.
+`/usr/lib/ssho/ssho-forward --stdio --ready --target-host 127.0.0.1`.
 The server emits one readiness byte, then carries Yamux over the same pipes.
 The client stays in the foreground until Ctrl+C. No daemon, NAT or SSH server is required.
 Native UDP flows expire after one minute without traffic in either direction.
@@ -28,9 +28,9 @@ NAT access for services bound to that interface, or port forwarding with protoco
 | --- | --- | --- |
 | `shell`, `attach` | The initiating client owns the SSH connection. Each attachment uses separate SSH TCP channels for control and terminal data. | An exec channel selects or creates the remote task. The daemon validates the protocol version and data-channel token in the attach request. |
 | `shell HOST -- COMMAND` without a PTY | One SSH exec channel carries stdin, stdout and stderr. | The service runs the command through the account's shell and returns its exit status. |
-| `mount HOST` | One SSH exec channel carries SFTP requests, replies and negotiated directory changes. | The remote service checks protocol compatibility, then the mount handshake returns account identity and remote home. |
+| `mount HOST` | The native client opens the SSH SFTP subsystem. | The daemon checks the resolved host and root before mounting. |
 | `tunnel HOST[:IPv4][:PROTOCOL] [local]` | One SSH exec channel runs the remote tunnel agent. TCP is the default. See the profiles below. | The local tunnel worker captures selected protocols with WinDivert on Windows or selected flows with eBPF on Linux. |
-| `tunnel local[:IPv4][:PROTOCOL] HOST` | The native reverse worker opens one SSH exec channel to a Linux capture worker. | The host opens Yamux streams. The client enforces the selected protocol and connects to the fixed local target. Daemon integration is pending. |
+| `tunnel local[:IPv4][:PROTOCOL] HOST` | The native reverse worker opens one SSH exec channel to a Linux capture worker. | The host opens Yamux streams. The client enforces the selected protocol and connects to the fixed local target. Remote task registration is pending. |
 | `tunnel DISTRO[:IPv4][:PROTOCOL]` on Windows | WSL stdio | WinDivert routes the virtual IP to the distribution’s tunnel agent. |
 | `mount local[:PATH] HOST` | The client exports the selected directory (defaulting to its home) over SFTP to `HOST`. | The remote mount appears at `~/n/<client-hostname>`. |
 | `lsof HOST[:tcp|udp]` | One SSH exec channel to the selected host. | The host returns listeners for the selected protocol in one reply. |

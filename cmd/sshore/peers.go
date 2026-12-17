@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"fmt"
 	"os"
@@ -78,12 +77,4 @@ func beginIncomingTask(t peerRecord, onStop func()) func() {
 		return func() {}
 	}
 	return stop
-}
-
-func beginIncomingMountTask(data jsontext.Value) func() {
-	var task peerRecord
-	if len(data) > maxRemoteTaskSize || json.Unmarshal(data, &task) != nil || task.Kind != "mount" {
-		return func() {}
-	}
-	return beginIncomingTask(task, nil)
 }

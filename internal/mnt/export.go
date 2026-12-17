@@ -1,4 +1,4 @@
-package sftp
+package mnt
 
 import (
 	"context"
@@ -12,17 +12,20 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/mnt"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 	"github.com/pkg/sftp/v2/encoding/ssh/filexfer/openssh"
 	"github.com/pkg/sftp/v2/localfs"
 )
 
-// ServeExport exposes one opened directory to a peer over the mount protocol.
-func ServeExport(conn io.ReadWriteCloser, account string, root *os.Root, readOnly, excludeMountTree bool) error {
+// ServeExport exposes one opened directory to a peer over the authenticated SFTP data stream.
+func ServeExport(conn io.ReadWriteCloser, root *os.Root, readOnly, excludeMountTree bool) error {
 	handler := &exportHandler{root: root, readOnly: readOnly, excludeMountTree: excludeMountTree}
-	return serveMount(conn, account, "/", nil, func(bool) sftp.ServerHandler { return handler }, false)
+	server := sftp.Server{
+		Handler: handler, Debug: io.Discard, MaxDataLength: 64 << 10,
+		ParallelReads: true,
+	}
+	return server.Serve(conn)
 }
 
 type exportHandler struct {
@@ -61,7 +64,7 @@ func exportPath(name string) string {
 		return "."
 	}
 	for part := range strings.SplitSeq(name, "/") {
-		if mnt.ValidateName(part) != nil {
+		if ValidateName(part) != nil {
 			return ""
 		}
 	}

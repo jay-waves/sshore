@@ -8,7 +8,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/jay-waves/sshore/internal/mnt/sftp"
+	"github.com/jay-waves/sshore/internal/mnt"
 	"github.com/jay-waves/sshore/internal/wsl"
 )
 
@@ -38,6 +38,9 @@ func runMount(parsed cliArguments) (int, error) {
 	}
 	target := parsed.operand(1)
 	if host == "local" {
+		if parsed.has("--no-reconnect") {
+			return 2, usage("--no-reconnect requires a direct SSH mount")
+		}
 		if target == "" || target == "local" {
 			return 2, usage("a local mount source requires an explicit remote host")
 		}
@@ -62,7 +65,7 @@ func runMount(parsed cliArguments) (int, error) {
 		if err != nil {
 			return 1, err
 		}
-		o := ftpOptions{Host: target, SSH: parsed.ssh, SSHDirectory: wd, Remote: "/", Mountpoint: "~/n/" + hostname,
+		o := ftpOptions{Host: target, SSH: parsed.ssh, SSHDirectory: wd, Remote: "/", ExportHost: hostname,
 			LocalSource: source, ExcludeMountTree: isHome,
 			IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds()}
 		if err := validateMountConfig(o); err != nil {
@@ -88,6 +91,9 @@ func runMount(parsed cliArguments) (int, error) {
 	if runtime.GOOS == "windows" {
 		registered, _ := wsl.IsRegistered(host)
 		if registered {
+			if parsed.has("--no-reconnect") {
+				return 2, usage("--no-reconnect requires a direct SSH mount")
+			}
 			if len(parsed.ssh) != 0 || parsed.has("--read-only") {
 				return 2, usage("WSL UNC paths do not support SSH or --read-only mount options")
 			}
@@ -106,7 +112,7 @@ func runMount(parsed cliArguments) (int, error) {
 			return 0, nil
 		}
 	}
-	o := ftpOptions{Host: host, Remote: remote, SSH: parsed.ssh,
+	o := ftpOptions{Host: host, Remote: remote, SSH: parsed.ssh, NoReconnect: parsed.has("--no-reconnect"),
 		ReadOnly:       parsed.has("--read-only"),
 		IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds(), ExposeMountPaths: remote == "/" || remote == "~"}
 	if err := validateMountConfig(o); err != nil {
@@ -145,7 +151,7 @@ func localMountSource(path string) (string, bool, error) {
 			return home, true, nil
 		}
 		first, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
-		if sftp.IsMountManagementName(first) {
+		if mnt.IsMountManagementName(first) {
 			return "", false, fmt.Errorf("cannot export an ssho management directory")
 		}
 	}

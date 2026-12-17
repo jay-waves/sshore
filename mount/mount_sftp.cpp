@@ -1,4 +1,5 @@
 #include "mount_sftp.hpp"
+#include <libssh/sftp.h>
 
 #include <boost/capy/ex/run_async.hpp>
 #include <boost/capy/when_any.hpp>
@@ -6,6 +7,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <concepts>
+#include <cstdio>
 #include <span>
 #include <fcntl.h>
 #include <stdexcept>
@@ -16,11 +18,9 @@ extern "C" int ssho_fsetstat(sftp_file, sftp_attributes);
 namespace ssho {
 namespace {
 using namespace std::chrono_literals;
-using detail::ssh_ptr;
 using std::span;
-using attributes = ssh_ptr<sftp_attributes, sftp_attributes_free>;
-using directory = ssh_ptr<sftp_dir, sftp_closedir>;
-using filesystem_stats = ssh_ptr<sftp_statvfs_t, sftp_statvfs_free>;
+using attributes = std::unique_ptr<sftp_attributes_struct, decltype([](sftp_attributes a) { sftp_attributes_free(a); })>;
+using ssh_string_ptr = std::unique_ptr<char, decltype([](char *s) { ssh_string_free_char(s); })>;
 
 // Caller owns the session exclusively until the batch has drained.
 struct read_result {
@@ -54,8 +54,30 @@ task<results<>> deadline() {
 
 sftp_mount::sftp_mount(csio::io_context &ctx, csio::tcp_socket &sock, ssh_session session,
                        str path, bool rw, bool managed, bool windows)
-    : context(ctx), socket(sock), sftp(sftp_new(session)), root(std::move(path)), windows_paths(windows),
+    : context(ctx), socket(&sock), sftp(sftp_new(session), sftp_free), root(std::move(path)), windows_paths(windows),
       writable(rw) {
+    initialize(managed);
+}
+
+// The SSH service already authenticated this stream. libssh owns only the
+// SFTP codec and request table here. The caller owns the session for errors.
+sftp_mount::sftp_mount(csio::io_context &ctx, ssh_session session, bool rw)
+    : context(ctx), socket(nullptr), sftp(sftp_new_channel(session, nullptr), sftp_free), root("/"), writable(rw) {
+    if (!sftp)
+        throw std::bad_alloc{};
+    sftp->stream_read = [](void *data, uint32_t size) -> int {
+        auto n = std::fread(data, 1, size, stdin);
+        return n || !std::ferror(stdin) ? static_cast<int>(n) : SSH_ERROR;
+    };
+    sftp->stream_write = [](const void *data, uint32_t size) -> int {
+        if (std::fwrite(data, 1, size, stdout) != size || std::fflush(stdout))
+            return SSH_ERROR;
+        return static_cast<int>(size);
+    };
+    initialize(false);
+}
+
+void sftp_mount::initialize(bool managed) {
     if (!sftp || sftp_init(sftp.get()) != SSH_OK)
         throw std::runtime_error("Cannot start SFTP subsystem");
     auto drive = [](const str &value) {
@@ -73,7 +95,7 @@ sftp_mount::sftp_mount(csio::io_context &ctx, csio::tcp_socket &sock, ssh_sessio
         return value;
     };
     auto resolve = [&](const char *name) {
-        ssh_ptr<char *, ssh_string_free_char> resolved(sftp_canonicalize_path(sftp.get(), name));
+        ssh_string_ptr resolved(sftp_canonicalize_path(sftp.get(), name));
         if (!resolved)
             throw std::runtime_error("Cannot resolve SFTP directory");
         return str(resolved.get());
@@ -104,6 +126,21 @@ sftp_mount::sftp_mount(csio::io_context &ctx, csio::tcp_socket &sock, ssh_sessio
     attrs info{};
     if (stat("/", info) || !info.directory)
         throw std::runtime_error("Cannot access SFTP root directory");
+}
+
+bool sftp_mount::connected() {
+    auto guard = queue.acquire();
+    if (!socket)
+        return !std::feof(stdin) && !std::ferror(stdin) && !std::ferror(stdout);
+    const auto session = sftp->session;
+    if (!ssh_is_connected(session) || (ssh_get_status(session) & (SSH_CLOSED | SSH_CLOSED_ERROR)))
+        return false;
+    // Drive libssh even when the filesystem is idle. An SFTP permission
+    // failure is a valid response, not evidence of a lost transport.
+    ssh_string_ptr home(sftp_canonicalize_path(sftp.get(), "."));
+    return home || (ssh_is_connected(session) &&
+                    !(ssh_get_status(session) & (SSH_CLOSED | SSH_CLOSED_ERROR)) &&
+                    !ssh_channel_is_eof(sftp->channel));
 }
 
 int sftp_mount::error() const {
@@ -147,7 +184,7 @@ int sftp_mount::readlink(const char *path, char *out, size_t capacity) {
     if (!capacity)
         return -EINVAL;
     auto guard = queue.acquire();
-    ssh_ptr<char *, ssh_string_free_char> target(sftp_readlink(sftp.get(), (root + path).c_str()));
+    ssh_string_ptr target(sftp_readlink(sftp.get(), (root + path).c_str()));
     if (!target)
         return error();
     std::string_view value(target.get());
@@ -156,43 +193,45 @@ int sftp_mount::readlink(const char *path, char *out, size_t capacity) {
     return 0;
 }
 
-int sftp_mount::list(const str &path, listing &items) {
+sftp_mount::list_result sftp_mount::list(const str &path) {
     auto guard = queue.acquire();
-    items.clear();
+    auto load = [&]() -> list_result {
+        auto items = std::make_shared<listing>();
+        if (int rc = read_directory(path, items.get(), guard))
+            return std::unexpected(rc);
+        if (!writable)
+            cache.remember_list(path, items);
+        return items;
+    };
     if (writable)
-        return read_directory(path, items, guard);
+        return load();
     if (auto hit = cache.list(path)) {
         ++stats.list_hits;
-        guard.unlock();
-        items = *hit;
-        return 0;
+        return hit;
     }
-    // READDIR yields between packets. A follower must release the session
-    // before waiting for the original reader to resume.
+    // READDIR yields the session between entries. Never wait while holding it.
     if (auto it = pending_lists.find(path); it != pending_lists.end()) {
         auto pending = it->second;
         guard.unlock();
-        const auto &result = pending.get();
-        if (!result.status)
-            items = *result.items;
-        return result.status;
+        return pending.get();
     }
-    std::promise<list_result> result;
-    pending_lists.emplace(path, result.get_future().share());
-    auto snapshot = std::make_shared<listing>();
-    const int status = read_directory(path, *snapshot, guard);
+    // Store exceptions in the shared result so the path is retired before rethrow.
+    std::packaged_task<list_result()> read(load);
+    auto result = read.get_future().share();
+    pending_lists.emplace(path, result);
+    read();
     pending_lists.erase(path);
-    if (!status)
-        cache.remember_list(path, snapshot);
-    result.set_value({status, snapshot});
-    guard.unlock();
-    if (!status)
-        items = *snapshot;
-    return status;
+    return result.get();
 }
 
-int sftp_mount::read_directory(const str &path, listing &items, session_queue::lease &guard) {
-    directory dir(sftp_opendir(sftp.get(), (root + path).c_str()));
+int sftp_mount::check_empty(const str &path) {
+    auto guard = queue.acquire();
+    return read_directory(path, nullptr, guard);
+}
+
+int sftp_mount::read_directory(const str &path, listing *items, session_queue::lease &guard) {
+    std::unique_ptr<sftp_dir_struct, decltype(&sftp_closedir)> dir(
+        sftp_opendir(sftp.get(), (root + path).c_str()), sftp_closedir);
     if (!dir)
         return error();
     const auto prefix = path.ends_with('/') ? path : path + '/';
@@ -208,10 +247,12 @@ int sftp_mount::read_directory(const str &path, listing &items, session_queue::l
         str child(a->name);
         if (child.empty() || child == "." || child == ".." || child.contains('/'))
             continue;
+        if (!items)
+            return -ENOTEMPTY;
         if (auto info = describe(a.get())) {
             if (!writable)
                 cache.remember(prefix + child, info);
-            items.push_back({std::move(child), *info});
+            items->push_back({std::move(child), *info});
         }
     }
 }
@@ -223,16 +264,17 @@ int sftp_mount::open(const str &path, sftp_file &handle, int flags, unsigned mod
     handle = sftp_open(sftp.get(), (root + path).c_str(), flags, mode);
     if (!handle)
         return error();
-    sftp_file_set_nonblocking(handle);
+    if (socket)
+        sftp_file_set_nonblocking(handle);
     return 0;
 }
 
 // Submit a bounded batch before waiting. libssh owns response matching and may
 // cap each request below our block size according to the server's limits.
-static task<read_result> read_window(csio::tcp_socket &socket, sftp_file file, u64 offset,
+static task<read_result> read_window(csio::tcp_socket *socket, sftp_file file, u64 offset,
                                      span<char> data, const session_queue &queue) {
     struct request {
-        ssh_ptr<sftp_aio, sftp_aio_free> aio;
+        std::unique_ptr<sftp_aio_struct, decltype(&sftp_aio_free)> aio{nullptr, sftp_aio_free};
         size_t length{};
 
         auto receive(char *out) {
@@ -266,11 +308,13 @@ static task<read_result> read_window(csio::tcp_socket &socket, sftp_file file, u
             break;
         auto n = req.receive(data.data() + pos);
         while (n == SSH_AGAIN) {
+            if (!socket)
+                co_return read_result{-EIO, false};
             // when_any returns index 1 for the first successful awaitable.
-            auto ready = co_await capy::when_any(readable(socket), deadline());
+            auto ready = co_await capy::when_any(readable(*socket), deadline());
             if (ready.index() != 1) {
                 // Abandoned IDs must never accumulate on a reused connection.
-                (void)socket.shutdown(csio::shutdown_both);
+                (void)socket->shutdown(csio::shutdown_both);
                 co_return read_result{-EIO, false};
             }
             n = req.receive(data.data() + pos);
@@ -290,7 +334,7 @@ static task<read_result> read_window(csio::tcp_socket &socket, sftp_file file, u
     co_return read_result{valid, eof};
 }
 
-int sftp_mount::space(sftp_statvfs_struct &out) {
+int sftp_mount::space(filesystem_space &out) {
     auto guard = queue.acquire();
     if (!writable && std::chrono::steady_clock::now() < volume_expires) {
         out = volume;
@@ -298,10 +342,12 @@ int sftp_mount::space(sftp_statvfs_struct &out) {
     }
     if (!sftp_extension_supported(sftp.get(), "statvfs@openssh.com", "2"))
         return -EOPNOTSUPP;
-    filesystem_stats space(sftp_statvfs(sftp.get(), root.empty() ? "/" : root.c_str()));
+    std::unique_ptr<sftp_statvfs_struct, decltype(&sftp_statvfs_free)> space(
+        sftp_statvfs(sftp.get(), root.empty() ? "/" : root.c_str()), sftp_statvfs_free);
     if (!space)
         return error();
-    out = *space;
+    out = {space->f_bsize, space->f_frsize, space->f_blocks, space->f_bfree, space->f_bavail,
+           space->f_files, space->f_ffree, space->f_favail, space->f_namemax};
     if (!writable) {
         volume = out;
         volume_expires = std::chrono::steady_clock::now() + 2s;

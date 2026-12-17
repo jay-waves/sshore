@@ -1,13 +1,20 @@
-add_executable(ssho-tunnel
-    tunnel/tunnel_main.cpp
-    tunnel/yamux.cpp
-    tunnel/tunnel_server.cpp
-    tunnel/tunnel_client.cpp
-    tunnel/divert_windows.cpp
-    tunnel/divert_tcp_windows.cpp)
-target_include_directories(ssho-tunnel PRIVATE common)
-target_link_libraries(ssho-tunnel PRIVATE
-    ssho::ssh
-    WinDivert ws2_32)
-ssho_copy_windivert(ssho-tunnel)
-install(TARGETS ssho-tunnel RUNTIME DESTINATION . COMPONENT ssho)
+add_library(ssho-transport STATIC common/ssh_client.cpp common/ssh_channel_stream.cpp)
+target_include_directories(ssho-transport PUBLIC common)
+target_link_libraries(ssho-transport PUBLIC ssho::ssh)
+
+add_library(ssho-yamux OBJECT tunnel/yamux.cpp tunnel/tunnel_main.cpp)
+target_link_libraries(ssho-yamux PUBLIC ssho-transport)
+add_executable(ssho-capture tunnel/capture_main.cpp tunnel/tunnel_client.cpp)
+add_executable(ssho-forward tunnel/forward_main.cpp tunnel/tunnel_server.cpp)
+target_link_libraries(ssho-capture PRIVATE ssho-yamux)
+target_link_libraries(ssho-forward PRIVATE ssho-yamux)
+if(WIN32)
+    target_sources(ssho-capture PRIVATE tunnel/divert_windows.cpp tunnel/divert_tcp_windows.cpp)
+    target_link_libraries(ssho-capture PRIVATE WinDivert ws2_32)
+    target_link_libraries(ssho-forward PRIVATE ws2_32)
+    ssho_copy_windivert(ssho-capture)
+else()
+    target_link_libraries(ssho-capture PRIVATE ssho-native)
+    set_target_properties(ssho-capture PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
+endif()
+install(TARGETS ssho-capture ssho-forward RUNTIME DESTINATION . COMPONENT ssho)

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/gob"
 	"fmt"
 	"io"
 	"net"
@@ -12,23 +11,22 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/mnt"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
+	"github.com/jay-waves/sshore/internal/sys"
 )
 
 const defaultMountIOTimeout = time.Minute
 
 type ftpOptions struct {
 	IOTimeoutNanos, StartupTimeoutNanos int64
-	Host, Remote, Mountpoint            string
+	Host, Remote, ExportHost            string
 	LocalSource                         string
 	SSH                                 []string
 	SSHDirectory                        string
-	ReadOnly, Stats, LiveOn             bool
+	ReadOnly, Stats, NoReconnect        bool
 	ExcludeMountTree                    bool `json:",omitempty"`
 	ExposeMountPaths                    bool `json:",omitempty"`
 }
@@ -37,15 +35,13 @@ func validateMountConfig(o ftpOptions) error {
 	if err := validSSHDestination(o.Host); err != nil {
 		return err
 	}
-	if o.Remote == "" || strings.ContainsRune(o.Remote, 0) || strings.ContainsRune(o.Mountpoint, 0) {
+	if o.Remote == "" || strings.ContainsRune(o.Remote, 0) || strings.ContainsRune(o.ExportHost, 0) {
 		return fmt.Errorf("invalid mount endpoints")
 	}
 	if o.IOTimeoutNanos < 0 || o.StartupTimeoutNanos < 0 {
 		return fmt.Errorf("invalid mount timeout")
 	}
-	if o.LiveOn && o.LocalSource != "" {
-		return fmt.Errorf("--live-on requires a direct mount on the client")
-	}
+
 	if len(o.SSH) != 0 {
 		err := sshio.ValidateArgs(o.SSH)
 		return err
@@ -53,41 +49,17 @@ func validateMountConfig(o ftpOptions) error {
 	return nil
 }
 
-func runMountWorker(parent context.Context, config resourceConfig, read func(any) error, enc *gob.Encoder, publish func(resourceStartup) error) (result error) {
+type mountHandoff func(ResourceRecord, *registeredMount, resourceStop) error
+
+func (tasks *daemonTasks) runNativeMount(parent context.Context, request localDaemonRequest, log io.Writer, handoff mountHandoff) (result error) {
+	config := request.Resource
 	o := *config.Mount
 	if err := validateMountConfig(o); err != nil {
 		return err
 	}
-	s := &resourceService{record: config.record(), accountID: config.AccountID, auth: config.Auth}
+	record := config.record()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	unmount := make(chan func(error))
-	go func() {
-		defer cancel()
-		for {
-			var action string
-			if read(&action) != nil || action != "kill" {
-				return
-			}
-			select {
-			case unmount <- func(err error) {
-				var reply resourceReply
-				if err != nil {
-					reply.Error = err.Error()
-				}
-				_ = enc.Encode(reply)
-			}:
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-	if o.LocalSource != "" {
-		return runMntExport(ctx, o, s, unmount, publish)
-	}
-	if o.LiveOn {
-		return fmt.Errorf("native mount does not support suspension")
-	}
 	timeout := time.Duration(o.StartupTimeoutNanos)
 	if timeout == 0 {
 		timeout = defaultMountIOTimeout
@@ -121,47 +93,23 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 	if bytes.ContainsAny(secret, "\r\n") {
 		return fmt.Errorf("invalid multiline SSH secret")
 	}
-	exe, err := os.Executable()
+	worker, err := nativeWorkerPath("ssho-mount")
 	if err != nil {
 		return err
 	}
-	worker := filepath.Join(filepath.Dir(exe), "ssho-mount")
-	point := o.Mountpoint
-	if runtime.GOOS == "windows" {
-		worker += ".exe"
-		if point == "" {
-			for drive := 'Z'; drive >= 'D'; drive-- {
-				if _, err := os.Stat(string(drive) + ":\\"); os.IsNotExist(err) {
-					point = string(drive) + ":"
-					break
-				}
-			}
-			if point == "" {
-				return fmt.Errorf("no free drive letter")
-			}
-		}
-		args = append(args, "--mirror")
-	} else {
-		if worker == "/usr/bin/ssho-mount" {
-			worker = "/usr/lib/ssho/ssho-mount"
-		}
-		if point == "" {
-			point, err = os.MkdirTemp("", "ssho-mount-")
-			if err != nil {
-				return err
-			}
-			defer os.Remove(point)
-		}
-	}
-	args = append(args, "--managed", "--remote-root", o.Remote, "--mount-point", point)
+	args = append(args, "--managed", "--remote-root", o.Remote)
 	if o.ReadOnly {
 		args = append(args, "--read-only")
+	}
+	if o.NoReconnect {
+		args = append(args, "--no-reconnect")
 	}
 	if o.Stats {
 		args = append(args, "--stats")
 	}
 	cmd := exec.CommandContext(ctx, worker, args...)
-	cmd.Stderr = os.Stderr
+	sys.DetachWorker(cmd)
+	cmd.Dir, cmd.Env, cmd.Stderr = request.Directory, request.Env, log
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -201,18 +149,18 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 	if !scanner.Scan() || !validMountRoot(scanner.Text()) {
 		return fmt.Errorf("invalid remote home")
 	}
-	s.record.RemoteHome = path.Clean(scanner.Text())
+	record.RemoteHome = path.Clean(scanner.Text())
 	if !scanner.Scan() || !validMountRoot(scanner.Text()) {
 		return fmt.Errorf("invalid remote root")
 	}
 	root := path.Clean(scanner.Text())
-	if err := prepareHostMount(ctx, s.record.UID, hostname, address, root, windows); err != nil {
+	if err := tasks.prepareHostMount(record.UID, hostname, address, root, windows); err != nil {
 		return err
 	}
 	if _, err := io.WriteString(input, "mount\n"); err != nil {
 		return err
 	}
-	if !scanner.Scan() || scanner.Text() != "ready" {
+	if !scanner.Scan() || !strings.HasPrefix(scanner.Text(), "ready ") {
 		return fmt.Errorf("native mount did not become ready")
 	}
 	if !deadline.Stop() {
@@ -220,34 +168,16 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 		return context.DeadlineExceeded
 	}
 	dest.PeerIP = address
-	s.record.PeerHostname, s.record.HostIP = hostname, address
-	s.record.Remote, s.record.WindowsPaths = root, windows
-	s.record.Mountpoint = mountPath(point)
-	if runtime.GOOS == "windows" {
-		// The volume exposes synthetic ancestors. Only the subtree is a shell destination.
-		relative := strings.TrimPrefix(mnt.MirrorPath(root, windows), "/")
-		s.record.Mountpoint = filepath.Join(s.record.Mountpoint, filepath.FromSlash(relative))
+	record.PeerHostname, record.HostIP = hostname, address
+	record.Remote, record.WindowsPaths = root, windows
+	record.Mountpoint = mountPath(strings.TrimPrefix(scanner.Text(), "ready "))
+	if !filepath.IsAbs(record.Mountpoint) {
+		return fmt.Errorf("invalid native mount point")
 	}
-	ready := mountStartup{Destination: dest, WindowsPaths: windows}
-	if err := publish(resourceStartup{ResourceRecord: s.record, Mount: &ready}); err != nil {
+	mount := newRegisteredMount(ctx, o, request.Directory, mountStartup{Destination: dest, WindowsPaths: windows})
+	// Closing the command pipe also stops a worker in reconnect backoff.
+	if err := handoff(record, mount, input.Close); err != nil {
 		return err
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	for {
-		select {
-		case err := <-done:
-			return err
-		case reply := <-unmount:
-			if runtime.GOOS == "windows" {
-				input.Close()
-			} else if out, err := exec.CommandContext(ctx, "fusermount3", "-u", "--", point).CombinedOutput(); err != nil {
-				reply(fmt.Errorf("unmount %s: %w: %s", point, err, bytes.TrimSpace(out)))
-				continue
-			}
-			err := <-done
-			reply(err)
-			return err
-		}
-	}
+	return cmd.Wait()
 }

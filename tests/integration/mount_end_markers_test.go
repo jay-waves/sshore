@@ -18,8 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/mnt"
-	sftpbind "github.com/jay-waves/sshore/internal/mnt/sftp"
+	"github.com/jay-waves/sshore/tests/internal/mountfixture"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
@@ -198,8 +197,8 @@ func mountAgentTestClient(t *testing.T, remote string, markers, readOnly bool) (
 	_ = local.SetDeadline(deadline)
 	_ = peer.SetDeadline(deadline)
 
-	go func() { _ = sftpbind.Serve(peer, "fixture", remote, nil) }()
-	data, _, err := sftpbind.OpenData(local, readOnly, nil, false)
+	go func() { _ = mnt.Serve(peer, "fixture", remote, nil) }()
+	data, _, err := mnt.OpenData(local, readOnly, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +213,7 @@ func openMountTestSFTP(t *testing.T, data io.ReadWriteCloser, deadline time.Time
 	var client *sftp.Client
 	var err error
 	if markers {
-		client, err = sftpbind.OpenClient(ctx, counts, 5*time.Second)
+		client, err = mnt.OpenClient(ctx, counts, 5*time.Second)
 	} else {
 		wire := mnt.NewSFTPWire(counts, false)
 		client, err = sftp.NewClientPipe(ctx, wire, wire, sftp.WithMaxDataLength(mnt.SFTPDataLength))

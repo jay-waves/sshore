@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -36,15 +35,12 @@ type remoteServiceHello struct {
 }
 
 type remoteServiceRequest struct {
-	TunnelTarget    netip.Addr `json:"tunnel_target,omitzero"`
 	onHost          func(hostInfo)
 	Argv            []string          `json:"argv,omitempty"`
 	Mount           *mntExportRequest `json:"mount,omitempty"`
-	Peer            *peerRecord       `json:"peer,omitempty"`
 	Snapshot        *daemonSnapshot   `json:"snapshot,omitempty"`
 	ProtocolVersion uint32            `json:"protocol_version"`
 	Operation       string            `json:"operation"`
-	Protocol        string            `json:"protocol,omitempty"`
 	Mode            string            `json:"mode,omitempty"`
 	Ref             string            `json:"ref,omitempty"`
 	Directory       string            `json:"directory,omitempty"`

@@ -2,14 +2,13 @@
 
 ## Path selection and startup
 
-The [launcher](../cmd/sshore/mnt.go) resolves a direct SSH destination and starts one
-[ssho-mount](native-mount.md) process. The worker authenticates with libssh and opens
-the SFTP subsystem. Pass an absolute remote path. The secret travels over stdin.
-The launcher publishes the mount after the filesystem adapter reports readiness.
+The account daemon directly launches [ssho-mount](native-mount.md) once per import.
+The native process resolves the remote home and root, reports the host identity for
+conflict checks, and publishes the local path when the filesystem is ready.
 
-Windows tries drive letters from Z down to D and uses the worker's mirror option.
-Linux creates a private temporary directory when no mount point is supplied.
-The selected remote directory becomes the Linux filesystem root.
+Linux mounts the selected subtree at `~/n/<hostname>/<remote path>`. A broader mount
+replaces an existing child after it exits. Existing parents reject child mounts.
+Windows selects a drive from Z down to D and mirrors the selected subtree.
 
 The default allows writes and deletion. Use --read-only to disable mutations.
 The remote tree must be trusted. A path prefix does not confine an untrusted server.
@@ -25,15 +24,10 @@ and drains submitted replies before yielding. The [Linux adapter](libfuse.md) an
 
 Use the [native probe](native-mount.md#test-without-mounting) to check the request pipeline.
 Run the worker with --stats to collect cache hits, read batches and SFTP payload bytes.
-The old Go mount benchmark does not measure this worker.
 
 ## Change notification and teardown
 
-Read-only directory and attribute caches expire after one second. Writable mounts bypass
-these caches. Windows unmounts when the launcher closes stdin. Linux uses fusermount3.
-
-## Migration limits
-
-The Go reverse export consumer still needs a replacement. Direct imports currently lack
-automatic reconnect, remote invalidation, visit-based prefetch and hostname discovery.
-The SSH-side [export handler](../internal/mnt/sftp/export.go) remains in Go.
+Read-only attributes expire after one second and directory listings after five seconds.
+Writable mounts bypass these caches. Closing stdin requests shutdown. The native process
+rebuilds the session after a transport failure. Remote invalidation and visit-based
+prefetch remain [performance targets](HANDOFF.md).

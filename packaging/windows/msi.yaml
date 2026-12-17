@@ -22,13 +22,16 @@ components:
       - source: ../../dist/ssho.exe
         version: '{{ .VERSION }}.0'
   - files:
-      - source: ../../dist/ssho-tunnel.exe
+      - source: ../../dist/ssho-capture.exe
+        version: '{{ .VERSION }}.0'
+  - files:
+      - source: ../../dist/ssho-forward.exe
         version: '{{ .VERSION }}.0'
   - files:
       - source: ../../dist/ssho-mount.exe
         version: '{{ .VERSION }}.0'
   - files:
-      - source: ../../dist/ssho-fs-server.exe
+      - source: ../../dist/ssho-export.exe
         version: '{{ .VERSION }}.0'
   - files:
       - source: ../../dist/ssho-native.dll

@@ -142,12 +142,6 @@ func (s *daemonTasks) resourceTasks() []*daemonResourceTask {
 	return result
 }
 
-type hostMountRequest struct {
-	ID                      TaskID
-	Hostname, Address, Root string
-	WindowsPaths            bool
-}
-
 func (s *daemonTasks) prepareHostMount(id TaskID, hostname, address, root string, windowsPaths bool) error {
 	s.mu.Lock()
 	descendants, err := s.prepareHostMountLocked(id, hostname, address, root, windowsPaths)
@@ -159,7 +153,7 @@ func (s *daemonTasks) prepareHostMount(id TaskID, hostname, address, root string
 		task.mu.Lock()
 		remote := task.record.Remote
 		task.mu.Unlock()
-		if _, err := task.stopSession(); err != nil {
+		if err := task.stopTask(); err != nil {
 			return fmt.Errorf("cannot replace nested mount %s: %w", remote, err)
 		}
 	}
@@ -252,18 +246,10 @@ type resourceReply struct {
 }
 
 type resourceResult struct {
-	Error    string `json:"error,omitempty"`
-	Retained bool   `json:"retained,omitzero"`
+	Error string `json:"error,omitempty"`
 }
 
-type resourceStopMode uint8
-
-const (
-	resourceKill resourceStopMode = iota
-	resourceSuspend
-)
-
-type resourceStop func(resourceStopMode) (retained bool, err error)
+type resourceStop func() error
 
 // Mounts and tunnels share the account task table and bounded stop operation.
 type daemonResourceTask struct {
@@ -294,9 +280,9 @@ func (s *daemonTasks) registerResource(record ResourceRecord, cancel context.Can
 		s.mu.Unlock()
 		return nil, err
 	}
-	task := &daemonResourceTask{record: record, done: make(chan struct{}), stop: func(resourceStopMode) (bool, error) {
+	task := &daemonResourceTask{record: record, done: make(chan struct{}), stop: func() error {
 		cancel()
-		return false, nil
+		return nil
 	}}
 	s.insertLocked(record.UID, task)
 	s.mu.Unlock()
@@ -332,27 +318,11 @@ func (t *daemonResourceTask) requestStop() error {
 	if t.stop == nil || t.expired() {
 		return nil
 	}
-	if _, err := t.stop(resourceKill); err != nil {
+	if err := t.stop(); err != nil {
 		return err
 	}
 	t.stop = nil
 	return nil
-}
-
-func (t *daemonResourceTask) stopSession() (bool, error) {
-	t.stopMu.Lock()
-	if t.stop == nil || t.expired() {
-		t.stopMu.Unlock()
-		return false, nil
-	}
-	retained, err := t.stop(resourceSuspend)
-	if err != nil || retained {
-		t.stopMu.Unlock()
-		return retained, err
-	}
-	t.stop = nil
-	t.stopMu.Unlock()
-	return false, t.waitForStop()
 }
 
 func (t *daemonResourceTask) stopTask() error {
@@ -425,12 +395,12 @@ func (s *daemonTasks) registerPeer(peer peerRecord, conn net.Conn) (*daemonResou
 		peerAccountID: peer.AccountID, peerUID: peer.UID,
 		peerLeases: []*peerLease{lease}, done: make(chan struct{}),
 	}
-	task.stop = func(resourceStopMode) (bool, error) {
+	task.stop = func() error {
 		s.mu.Lock()
 		leases := append([]*peerLease(nil), task.peerLeases...)
 		s.mu.Unlock()
 		if len(leases) == 0 {
-			return false, fmt.Errorf("task %s changed; refresh with ssho pslist", id.String())
+			return fmt.Errorf("task %s changed; refresh with ssho pslist", id.String())
 		}
 		var failures []error
 		for _, lease := range leases {
@@ -439,9 +409,9 @@ func (s *daemonTasks) registerPeer(peer peerRecord, conn net.Conn) (*daemonResou
 			}
 		}
 		if len(failures) == len(leases) {
-			return false, fmt.Errorf("task %s changed; refresh with ssho pslist: %w", id.String(), errors.Join(failures...))
+			return fmt.Errorf("task %s changed; refresh with ssho pslist: %w", id.String(), errors.Join(failures...))
 		}
-		return false, nil
+		return nil
 	}
 	s.insertLocked(id, task)
 	s.mu.Unlock()
@@ -480,12 +450,7 @@ func (s *daemonTasks) stopTaskBatch(ids []TaskID) resourceReply {
 			continue
 		}
 		seen[id] = true
-		var err error
-		if resource, ok := task.(*daemonResourceTask); ok {
-			results[i].Retained, err = resource.stopSession()
-		} else {
-			err = task.stopTask()
-		}
+		err := task.stopTask()
 		if err != nil && s.lookupNumber(id) == task {
 			results[i].Error = err.Error()
 		}
@@ -534,8 +499,7 @@ func (s *daemonTasks) stopConfirmedResources(ctx context.Context, changes []reso
 	finished := make(chan struct{}, len(stops))
 	for i, task := range stops {
 		go func() {
-			kept, err := task.stopSession()
-			results[i].Retained = kept
+			err := task.stopTask()
 			if err != nil {
 				results[i].Error = err.Error()
 			}

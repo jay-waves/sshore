@@ -3,13 +3,11 @@ package main
 import (
 	"net/netip"
 	"strings"
-
-	"github.com/jay-waves/sshore/internal/tun"
 )
 
 func splitTunnelSource(value string) (string, netip.Addr, string, error) {
 	source, protocol := value, "tcp"
-	if i := strings.LastIndexByte(value, ':'); i >= 0 && tun.ParseProtocol(value[i+1:]) != 0 {
+	if i := strings.LastIndexByte(value, ':'); i >= 0 && validTunnelProtocol(value[i+1:]) {
 		source, protocol = value[:i], value[i+1:]
 	}
 	if isBareSSHHost(source) {
@@ -17,7 +15,7 @@ func splitTunnelSource(value string) (string, netip.Addr, string, error) {
 	}
 	i := strings.LastIndexByte(source, ':')
 	addr, err := netip.ParseAddr(source[i+1:])
-	if err != nil || !tun.ValidTarget(addr) {
+	if err != nil || !validTunnelTarget(addr) {
 		return "", netip.Addr{}, "", usage("expected SOURCE[:IPv4][:tcp|udp|dns|quic] with a unicast IPv4 outside 127.9.0.0/16")
 	}
 	return source[:i], addr, protocol, nil
@@ -44,6 +42,9 @@ func runTunnel(parsed cliArguments) (int, error) {
 		debugf("tunnel request forces IPv6 SSH")
 	}
 	distro := registeredWSL(host)
+	if (distro || reverse) && parsed.has("--no-reconnect") {
+		return 2, usage("--no-reconnect requires a direct SSH tunnel")
+	}
 	if distro {
 		if reverse {
 			return 2, usage("a WSL distribution cannot be a reverse tunnel target")
@@ -58,5 +59,5 @@ func runTunnel(parsed cliArguments) (int, error) {
 	if commandDebug && !distro {
 		parsed.ssh = append([]string{"-v"}, parsed.ssh...)
 	}
-	return startTun(tunConfig{Host: host, WSL: distro, Target: ip, Protocol: protocol, SSH: parsed.ssh, Reverse: reverse})
+	return startTun(tunConfig{Host: host, NoReconnect: parsed.has("--no-reconnect"), WSL: distro, Target: ip, Protocol: protocol, SSH: parsed.ssh, Reverse: reverse})
 }

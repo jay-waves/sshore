@@ -26,6 +26,7 @@ struct entry {
 };
 
 using listing = vec<entry>;
+using directory_snapshot = std::shared_ptr<const listing>;
 
 template<class Handle>
 class read_cache {
@@ -75,7 +76,7 @@ class metadata_cache {
         str path;
         const void *handle;
         std::optional<attrs> info;
-        std::shared_ptr<const listing> entries;
+        directory_snapshot entries;
         clock::time_point expires;
         size_t bytes;
     };
@@ -111,7 +112,7 @@ class metadata_cache {
     }
 
     void insert(std::string_view path, const void *handle, std::optional<attrs> info,
-                std::shared_ptr<const listing> entries, clock::time_point now) {
+                directory_snapshot entries, clock::time_point now) {
         if (path.size() > 4096)
             return;
         const auto expiry = now + std::chrono::seconds(entries ? 5 : 1);
@@ -162,12 +163,12 @@ class metadata_cache {
         insert(path, nullptr, info, {}, now);
     }
 
-    std::shared_ptr<const listing> list(std::string_view path, clock::time_point now = clock::now()) {
+    directory_snapshot list(std::string_view path, clock::time_point now = clock::now()) {
         auto item = lookup(directories, path, now);
         return item ? item->entries : nullptr;
     }
 
-    void remember_list(std::string_view path, std::shared_ptr<const listing> items,
+    void remember_list(std::string_view path, directory_snapshot items,
                        clock::time_point now = clock::now()) {
         insert(path, nullptr, {}, std::move(items), now);
     }

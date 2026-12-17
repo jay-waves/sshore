@@ -31,8 +31,8 @@ func TestTunnelWSLLoopback(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	const ip = "127.9.42.17"
-	worker := exec.CommandContext(ctx, filepath.Join(filepath.Dir(binary), "ssho-tunnel.exe"),
-		"--mode", "client", "--wsl", distro, "--local-port", "0",
+	worker := exec.CommandContext(ctx, filepath.Join(filepath.Dir(binary), "ssho-capture.exe"),
+		"--wsl", distro, "--local-port", "0",
 		"--target-host", "127.0.0.2", "--protocol", "udp", "--divert-ip", ip)
 	worker.Stderr = os.Stderr
 	ready, err := worker.StdoutPipe()

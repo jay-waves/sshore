@@ -2,6 +2,8 @@
 #include <llfio/llfio.hpp>
 #include <libssh/sftp.h>
 #include <algorithm>
+#include <array>
+#include <stdexcept>
 #include <bit>
 #include <chrono>
 #include <filesystem>
@@ -135,6 +137,7 @@ struct attribute_change {
 };
 
 struct reply {
+    bool error{};
     std::string data;
     reply(uint8_t type, uint32_t id) : data(1, char(type)) { number(id); }
     void number(uint32_t n) {
@@ -183,6 +186,7 @@ struct reply {
 
 reply status(uint32_t id, uint32_t code = SSH_FX_OK) {
     reply out(SSH_FXP_STATUS, id);
+    out.error = code != SSH_FX_OK && code != SSH_FX_EOF;
     out.number(code);
     out.string({});
     out.string({});
@@ -295,6 +299,16 @@ struct directory {
 struct session {
     io::path_handle root;
     bool read_only;
+    std::filesystem::path cwd;
+    bool stats;
+
+    std::filesystem::path resolve_path(std::string_view name) const {
+        auto path = relative_path(name);
+        if (cwd.empty() || name.starts_with('/'))
+            return path;
+        return path == "." ? cwd : cwd / path;
+    }
+
     struct entry {
         file f;
         uint32_t access;
@@ -309,7 +323,7 @@ struct session {
             throw failure{SSH_FX_FAILURE};
     }
 
-    reply open(input in, uint32_t id, bool combined, const io::path_handle &base) {
+    reply open(input in, uint32_t id, bool combined, const io::path_handle *parent = nullptr) {
         auto name = in.string();
         uint32_t flags = SSH_FXF_READ;
         if (!combined) {
@@ -321,7 +335,7 @@ struct session {
                 throw failure{SSH_FX_OP_UNSUPPORTED};
         }
         in.finish();
-        auto path = relative_path(name);
+        auto path = parent ? relative_path(name) : resolve_path(name);
         using creation = file::creation;
         bool write = flags & SSH_FXF_WRITE;
         if ((write && read_only) || (!write && (flags & SSH_FXF_APPEND)))
@@ -342,7 +356,7 @@ struct session {
         if (!write && create != creation::open_existing)
             throw failure{SSH_FX_PERMISSION_DENIED};
         check_capacity();
-        auto f = io::file(base, path, write ? file::mode::write : file::mode::read, create).value();
+        auto f = io::file(parent ? *parent : root, path, write ? file::mode::write : file::mode::read, create).value();
         // LLFIO always_new replaces the inode. Truncate the opened object instead,
         // preserving other handles and hard links without a second path lookup.
         if (create == creation::if_needed && (flags & SSH_FXF_TRUNC))
@@ -375,7 +389,7 @@ struct session {
     }
 
     reply space(input in, uint32_t id) {
-        auto path = relative_path(in.string());
+        auto path = resolve_path(in.string());
         in.finish();
         auto target = base_path();
         if (path != ".")
@@ -420,7 +434,7 @@ struct session {
     }
 
     reply lookup(input in, uint32_t id, bool resolve, bool follow) {
-        auto path = relative_path(in.string()).lexically_normal();
+        auto path = resolve_path(in.string()).lexically_normal();
         in.finish();
         reply out(resolve ? SSH_FXP_NAME : SSH_FXP_ATTRS, id);
         if (resolve) {
@@ -464,7 +478,7 @@ struct session {
         if (read_only)
             throw failure{SSH_FX_PERMISSION_DENIED};
         auto operand = [&] {
-            auto path = relative_path(in.string());
+            auto path = resolve_path(in.string());
             if (path.filename().empty() || path.filename() == ".")
                 throw failure{SSH_FX_PERMISSION_DENIED};
             return path.make_preferred();
@@ -534,7 +548,7 @@ struct session {
     reply serve(input in, uint8_t op, uint32_t id) {
 #ifndef _WIN32
         if (op == SSH_FXP_READLINK) {
-            auto path = relative_path(in.string());
+            auto path = resolve_path(in.string());
             in.finish();
             std::string target(4096, 0);
             auto n = readlinkat(root.native_handle().fd, path.c_str(), target.data(), target.size());
@@ -557,9 +571,9 @@ struct session {
             op == SSH_FXP_RENAME || op == SSH_FXP_SETSTAT)
             return mutate(in, op, id);
         if (op == SSH_FXP_OPEN)
-            return open(in, id, false, root);
+            return open(in, id, false);
         if (op == SSH_FXP_OPENDIR) {
-            auto path = relative_path(in.string());
+            auto path = resolve_path(in.string());
             in.finish();
             check_capacity();
 #ifdef _WIN32
@@ -583,12 +597,12 @@ struct session {
             if (ext == posix_rename)
                 return mutate(in, SSH_FXP_RENAME, id, true);
             if (ext == open_stat)
-                return open(in, id, true, root);
+                return open(in, id, true);
             if (ext == open_at) {
                 auto dir = directories.find(std::string(in.string()));
                 if (dir == directories.end())
                     throw failure{SSH_FX_FAILURE};
-                return open(in, id, true, dir->second.handle);
+                return open(in, id, true, &dir->second.handle);
             }
             if (ext != fsync_ext)
                 throw failure{SSH_FX_OP_UNSUPPORTED};
@@ -673,7 +687,22 @@ struct session {
         return status(id);
     }
 
+    reply dispatch(input in, uint8_t op, uint32_t id) try {
+        return serve(in, op, id);
+    } catch (failure e) {
+        return status(id, e.code);
+    } catch (const std::system_error &e) {
+        auto code = e.code();
+        return status(id, code == std::errc::no_such_file_or_directory ? SSH_FX_NO_SUCH_FILE :
+                          code == std::errc::file_exists ? SSH_FX_FILE_ALREADY_EXISTS :
+                          code == std::errc::permission_denied ? SSH_FX_PERMISSION_DENIED : SSH_FX_FAILURE);
+    }
+
     int run() {
+        struct counters {
+            uint64_t requests{}, received{}, sent{}, errors{};
+        };
+        std::array<counters, 256> totals{};
         bool ready = false;
         std::string packet;
         uint32_t size;
@@ -701,15 +730,23 @@ struct session {
                 ready = true;
                 continue;
             }
-            try {
-                serve(in, op, id).send();
-            } catch (failure e) {
-                status(id, e.code).send();
-            } catch (const std::system_error &e) {
-                auto code = e.code();
-                status(id, code == std::errc::no_such_file_or_directory ? SSH_FX_NO_SUCH_FILE :
-                           code == std::errc::file_exists ? SSH_FX_FILE_ALREADY_EXISTS :
-                           code == std::errc::permission_denied ? SSH_FX_PERMISSION_DENIED : SSH_FX_FAILURE).send();
+            auto out = dispatch(in, op, id);
+            out.send();
+            if (stats) {
+                auto &count = totals[op];
+                ++count.requests;
+                count.received += size + 4;
+                count.sent += out.data.size() + 4;
+                count.errors += out.error;
+            }
+        }
+        if (stats) {
+            for (size_t op = 0; op < totals.size(); ++op) {
+                const auto &c = totals[op];
+                if (c.requests)
+                    std::clog << "sftp op=" << op << " requests=" << c.requests
+                              << " received=" << c.received << " sent=" << c.sent
+                              << " errors=" << c.errors << '\n';
             }
         }
         return std::cin.eof() && !std::cin.gcount() ? 0 : 1;
@@ -722,10 +759,35 @@ int wmain(int argc, wchar_t **argv) try {
 #else
 int main(int argc, char **argv) try {
 #endif
-    if ((argc != 2 && argc != 3) || (argc == 3 && std::filesystem::path(argv[2]) != "--read-only")) {
-        std::cerr << "Usage: ssho-fs-server TRUSTED_ROOT [--read-only]\n";
+    bool read_only = false, stats = false;
+    std::filesystem::path cwd;
+    for (int i = 2; i < argc; ++i) {
+        std::filesystem::path option(argv[i]);
+        if (option == "--read-only")
+            read_only = true;
+        else if (option == "--stats")
+            stats = true;
+        else if (option == "--cwd" && i + 1 < argc) {
+            auto name = std::filesystem::path(argv[++i]).generic_u8string();
+            try {
+                cwd = relative_path({reinterpret_cast<const char *>(name.data()), name.size()}).lexically_normal();
+            } catch (failure) {
+                std::cerr << "Invalid working directory\n";
+                return 2;
+            }
+        } else {
+            std::cerr << "Invalid server option\n";
+            return 2;
+        }
+    }
+    if (argc < 2) {
+        std::cerr << "Usage: ssho-export TRUSTED_ROOT [--read-only] [--cwd PATH] [--stats]\n";
         return 2;
     }
+    if (cwd == ".")
+        cwd.clear();
+    if (!cwd.empty() && !std::filesystem::is_directory(std::filesystem::path(argv[1]) / cwd))
+        throw std::runtime_error("Working directory is not a directory");
 #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
@@ -735,7 +797,7 @@ int main(int argc, char **argv) try {
     std::ios::sync_with_stdio(false);
     std::cin.tie(nullptr);
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
-    return session{io::path_handle::path(argv[1]).value(), argc == 3}.run();
+    return session{io::path_handle::path(argv[1]).value(), read_only, std::move(cwd), stats}.run();
 } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';
     return 1;

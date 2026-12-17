@@ -1,14 +1,13 @@
 # Native SFTP mount worker
 
-The native presets build and install `ssho-mount` and `ssho-fs-server` together.
+The native presets build and install `ssho-mount` and `ssho-export` together.
 Linux requires fuse3 development files and fusermount3. With READDIRPLUS, the worker returns
 attributes from the SFTP directory listing directly to FUSE.
 On Windows, rebuild ssho-native alongside the worker. The worker uses the DLL's
 `ssho_fsp_client_slot` export to keep SFTP state in each WinFsp file context.
 CMake fetches [pinned dependencies](../cmake/MountDependencies.cmake) for caching.
 
-The [Go launcher](../cmd/sshore/mnt.go) starts one worker per direct SSH import.
-Run the worker directly while the Go export path is being migrated.
+The [account daemon](../cmd/sshore/mnt.go) starts the native process directly.
 The native worker **allows writes, replacement and deletion by default** on both platforms.
 Pass `--read-only` to disable changes and enable the read and attribute caches.
 
@@ -41,7 +40,7 @@ libssh selects POSIX replacement when the server offers posix-rename@openssh.com
 A conflicting rename mode returns unsupported. The worker never deletes the destination
 as a separate step. The [libssh patch](../cmake/libssh-fsetstat.patch) shares
 the SETSTAT encoder with FSETSTAT. Both adapters resize open files by binary handle.
-Timestamp and permission changes are still unsupported.
+The client combines timestamp and permission updates where possible.
 
 ## Native SFTP requests
 
@@ -55,15 +54,13 @@ alternates FIFO queues for bulk and interactive work. Waiting interactive reques
 further submissions in the current batch. Writes yield after each acknowledgement.
 Large listings yield to queued interactive requests between entries.
 
-Directory entries populate the [attribute cache](../mount/mount_cache.hpp). A dense hash
-table indexes paths and a list tracks usage. At capacity, each new path evicts the least
-recently used entry. The cache holds 1,024 paths of up to 4,096 bytes each. Both positive
-and missing entries expire one second after insertion or refresh. Hits preserve the deadline.
-
-The read-only worker also retains 16 complete listings for one second each, admitting
-up to 1,024 entries and 64 KiB of names per listing. Eight uncompressed 4–128 KiB windows
-serve subranges directly from memory. Closing the owning handle invalidates its windows.
-Use --stats for shutdown counters on stderr. Read and write bytes count SFTP payload data.
+The [read-only cache](../mount/mount_cache.hpp) reuses directory attributes and negative
+lookups. Attribute entries expire after one second and listings after five seconds.
+Concurrent read-only listings share one result, including errors. FUSE and WinFsp consume
+immutable snapshots directly, even when the listing exceeds the cache budget.
+WinFsp checks directory emptiness only until the first child.
+Read windows belong to the open handle and expire on close.
+See [cache budgets and performance targets](HANDOFF.md).
 
 ## Test without mounting
 
@@ -85,14 +82,19 @@ On Windows use the windows-x64 build directory and the .exe suffix.
 
 [Dependencies](../cmake/Llfio.cmake) are pinned. The Go daemon and public CLI still use the Go server.
 
-`ssho-fs-server TRUSTED_ROOT [--read-only]` accepts one SFTP v3 session over binary stdio.
+`ssho-export TRUSTED_ROOT [--read-only] [--cwd PATH] [--stats]` serves SFTP v3 over stdio.
+Relative paths start at the selected directory inside the export, defaulting to its root.
+Absolute paths start at the export root. The open-at extension always uses its directory handle.
+At input EOF, --stats reports request counts, framed SFTP bytes in each direction and errors
+by request type on stderr. It excludes negotiation and treats SSH_FX_EOF as normal completion.
 The caller supplies authentication and transport. Run it only on a trusted test tree.
-Paths are relative to a directory handle. A leading slash refers to that directory.
 Parent components are rejected, but symlinks and reparse points can lead outside the tree.
 The server allows writes by default. New files use account defaults with umask 0077 on Linux.
-The server supports STAT, LSTAT, REALPATH, MKDIR, size-only SETSTAT, REMOVE and RMDIR.
+The server supports STAT, LSTAT, REALPATH, MKDIR, SETSTAT and FSETSTAT (size, mode and timestamps),
+statvfs, REMOVE and RMDIR.
 Standard RENAME requires an absent destination. The posix-rename extension allows replacement
-subject to OS constraints. Arbitrary creation permissions and append remain unsupported.
+subject to OS constraints. Append uses the opened handle’s append mode.
+Creation permissions use account defaults.
 
 OPENDIR creates an independent OS cursor. READDIR returns batches with attributes from
 Windows directory records or Linux `fstatat` relative to the open directory. Enumeration
@@ -110,24 +112,8 @@ truncates the same handle. These two steps are visible to other processes.
 Run the [Go client scenarios](../tests/integration/mount_server_test.go) from the repository root.
 
 ```sh
-SSHO_FS_SERVER="$PWD/target/linux-x64/bin/ssho-fs-server" \
+SSHO_FS_SERVER="$PWD/target/linux-x64/bin/ssho-export" \
   go run ./scripts go test -tags integration ./tests/integration -run '^TestNativeFileServer'
 ```
 
-## Remaining pkg/sftp work
-
-See [HANDOFF.md](HANDOFF.md) for the migration checklist, old Go budgets and validation steps.
-
-The import at 72d8b01 matches upstream fe15ddfa6558 for the module files.
-The [temporary patch](../scripts/patches/sftp.patch) contains the delta for legacy consumers.
-
-| Commits | Native disposition |
-| --- | --- |
-| 40f34f1, 4d4e659 | Session admission exists. Packet metrics and working directory mapping remain open. |
-| 43a2e5f | Defer negotiated EOF and directory end markers until both endpoints support them. |
-| 321fb76 | Server supports realpath-stat. The libssh client probes the root with LSTAT. |
-| 8a503e9 | Server supports open-stat. The libssh client still needs combined open support. |
-| bc08a41 | Defer directory subscriptions and unsolicited cache invalidations. |
-| de176f4 | Defer checksum comparison until recursive copy uses the native transport. |
-| 3016a06, 9e3c26c | Stop submitting reads when foreground work queues. Keep the eight-block cap. |
-| 0ff5162 | Path and handle truncation work. Combined time and mode updates remain open. |
+See [native behavior and performance targets](HANDOFF.md).

@@ -20,7 +20,7 @@ func nativeFileServer(t *testing.T, root string, options ...string) (*sftp.Clien
 	t.Helper()
 	server := os.Getenv("SSHO_FS_SERVER")
 	if server == "" {
-		t.Skip("set SSHO_FS_SERVER to the ssho-fs-server executable")
+		t.Skip("set SSHO_FS_SERVER to the ssho-export executable")
 	}
 	// Keep the process alive until the client closes stdin during cleanup.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

@@ -82,8 +82,6 @@ func runTaskStops(parsed cliArguments) (int, error) {
 			continue
 		}
 		switch {
-		case result.Retained:
-			fmt.Fprintf(os.Stdout, "Disconnected %s. Mountpoint retained.\n", label)
 		case target.task.Ref.ID == 0:
 			fmt.Fprintf(os.Stdout, "Ended %s\n", label)
 		case target.task.Kind != "shell":

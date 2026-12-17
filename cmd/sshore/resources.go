@@ -30,8 +30,7 @@ type ResourceRecord struct {
 
 type resourceStartup struct {
 	ResourceRecord
-	Mount *mountStartup `json:",omitempty"`
-	Error string        `json:"error,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 type resourceConfig struct {
@@ -132,8 +131,6 @@ func stopConfirmedResources(ctx context.Context, views []resourceView) error {
 		change := changes[i]
 		if result.Error != "" {
 			failures = append(failures, fmt.Errorf("%s/%s: %s", change.Kind, change.ID, result.Error))
-		} else if result.Retained {
-			fmt.Fprintf(os.Stdout, "Disconnected %s/%s. Mountpoint retained.\n", change.Kind, change.ID)
 		} else {
 			printStoppedResource(change.Kind, change.ID.String())
 		}

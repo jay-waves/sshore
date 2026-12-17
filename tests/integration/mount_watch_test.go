@@ -12,8 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/mnt"
-	sftpbind "github.com/jay-waves/sshore/internal/mnt/sftp"
+	"github.com/jay-waves/sshore/tests/internal/mountfixture"
 	sftp "github.com/pkg/sftp/v2"
 	"github.com/pkg/sftp/v2/localfs"
 )
@@ -40,7 +39,7 @@ func TestMountDirectoryWatch(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
 				if tc.mountAgent {
-					done <- sftpbind.Serve(peer, "fixture", dir, nil)
+					done <- mnt.Serve(peer, "fixture", dir, nil)
 					return
 				}
 				server := sftp.Server{Handler: &localfs.ServerHandler{}, Debug: io.Discard, MaxDataLength: mnt.SFTPDataLength}
@@ -61,7 +60,7 @@ func TestMountDirectoryWatch(t *testing.T) {
 			var stream io.ReadWriteCloser = local
 			var err error
 			if tc.mountAgent {
-				stream, _, err = sftpbind.OpenData(local, false, nil, tc.compress)
+				stream, _, err = mnt.OpenData(local, false, nil, tc.compress)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -76,7 +75,7 @@ func TestMountDirectoryWatch(t *testing.T) {
 					}
 				}))
 			}
-			client, err := sftpbind.OpenClient(ctx, stream, 3*time.Second, opts...)
+			client, err := mnt.OpenClient(ctx, stream, 3*time.Second, opts...)
 			if err != nil {
 				t.Fatal(err)
 			}

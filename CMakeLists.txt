@@ -25,14 +25,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         SSHO_BPF_OBJECT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tunnel/bpf/tunless_bpf.o")
     target_link_libraries(ssho-native PRIVATE Threads::Threads "${LIBBPF_LIBRARY}")
     install(TARGETS ssho-native LIBRARY DESTINATION . COMPONENT ssho)
-    add_executable(ssho-tunnel
-        tunnel/tunnel_main.cpp tunnel/yamux.cpp
-        tunnel/tunnel_server.cpp tunnel/tunnel_client.cpp)
-    target_include_directories(ssho-tunnel PRIVATE common)
-    target_link_libraries(ssho-tunnel PRIVATE ssho::ssh ssho-native)
-    set_target_properties(ssho-tunnel PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
+    include(cmake/Tunnel.cmake)
     include(cmake/Mount.cmake)
-    install(TARGETS ssho-tunnel RUNTIME DESTINATION . COMPONENT ssho)
     return()
 endif()
 

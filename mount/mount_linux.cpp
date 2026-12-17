@@ -1,16 +1,27 @@
 #define FUSE_USE_VERSION 35
 #include <fuse3/fuse.h>
 #include "mount_sftp.hpp"
+#include "mount_point_linux.hpp"
 #include <cerrno>
 #include <ctime>
+#include <csignal>
+#include <pthread.h>
+#include <thread>
 #include <fcntl.h>
 #include <iostream>
 #include <linux/fs.h>
 #include <unistd.h>
 
 namespace ssho {
+struct fuse_mount_state {
+    sftp_mount &remote;
+    mount_lifetime &lifetime;
+    pthread_t owner = pthread_self();
+    std::jthread monitor;
+};
+
 static sftp_mount &remote() {
-    return *static_cast<sftp_mount *>(fuse_get_context()->private_data);
+    return static_cast<fuse_mount_state *>(fuse_get_context()->private_data)->remote;
 }
 
 static struct stat describe(const attrs &info) {
@@ -84,14 +95,29 @@ static void enable_writes(fuse_operations &ops) {
     };
 }
 
-int serve_mount(sftp_mount &mount, str point) {
+int serve_mount(sftp_mount &mount, str point, mount_lifetime &lifetime) {
+    mount_directory directory;
+    if (point.empty()) {
+        point = directory.prepare(lifetime.hostname, mount.remote_root(), mount.uses_windows_paths());
+        lifetime.destination = point;
+    }
     fuse_operations ops{};
     ops.init = [](fuse_conn_info *, fuse_config *) -> void * {
-        std::cout << "ready" << std::endl;
-        return fuse_get_context()->private_data;
+        auto state = static_cast<fuse_mount_state *>(fuse_get_context()->private_data);
+        state->lifetime.announce();
+        state->monitor = std::jthread([state](std::stop_token stop) {
+            state->lifetime.wait(state->remote, stop);
+            // fuse_main installs its termination handler before calling init.
+            if (!stop.stop_requested())
+                pthread_kill(state->owner, SIGTERM);
+        });
+        return state;
+    };
+    ops.destroy = [](void *data) {
+        static_cast<fuse_mount_state *>(data)->monitor.request_stop();
     };
     ops.statfs = [](const char *, struct statvfs *st) {
-        sftp_statvfs_struct v{};
+        filesystem_space v{};
         if (int rc = remote().space(v))
             return rc;
         *st = {};
@@ -118,17 +144,17 @@ int serve_mount(sftp_mount &mount, str point) {
         return 0;
     };
     ops.opendir = [](const char *path, fuse_file_info *fi) {
-        auto items = std::make_unique<listing>();
-        if (int rc = remote().list(path, *items))
-            return rc;
-        fi->fh = reinterpret_cast<uintptr_t>(items.release());
+        auto items = remote().list(path);
+        if (!items)
+            return items.error();
+        fi->fh = reinterpret_cast<uintptr_t>(new directory_snapshot(std::move(*items)));
         return 0;
     };
     ops.readdir = [](const char *, void *buf, fuse_fill_dir_t fill, off_t offset,
                      fuse_file_info *fi, fuse_readdir_flags flags) {
         if (offset < 0)
             return -EINVAL;
-        const auto &items = *reinterpret_cast<const listing *>(fi->fh);
+        const auto &items = **reinterpret_cast<const directory_snapshot *>(fi->fh);
         const auto mode = flags & FUSE_READDIR_PLUS ? FUSE_FILL_DIR_PLUS : fuse_fill_dir_flags{};
         // Each cookie resumes at the next entry in this open directory's snapshot.
         for (size_t i = offset; i < items.size() + 2; ++i) {
@@ -145,7 +171,7 @@ int serve_mount(sftp_mount &mount, str point) {
         return 0;
     };
     ops.releasedir = [](const char *, fuse_file_info *fi) {
-        delete reinterpret_cast<listing *>(fi->fh);
+        delete reinterpret_cast<directory_snapshot *>(fi->fh);
         return 0;
     };
     ops.open = [](const char *path, fuse_file_info *fi) {
@@ -164,6 +190,7 @@ int serve_mount(sftp_mount &mount, str point) {
     if (mount.read_write())
         enable_writes(ops);
     char *args[] = {name, foreground, mount.read_write() ? rw : ro, point.data(), nullptr};
-    return fuse_main(4, args, &ops, &mount);
+    fuse_mount_state state{mount, lifetime};
+    return fuse_main(4, args, &ops, &state);
 }
 } // namespace ssho

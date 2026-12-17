@@ -10,16 +10,20 @@ license: GPL-3.0-only
 contents:
   - src: dist/ssho-native.so
     dst: /usr/lib/ssho/ssho-native.so
-  - src: dist/ssho-tunnel
-    dst: /usr/lib/ssho/ssho-tunnel
+  - src: dist/ssho-capture
+    dst: /usr/lib/ssho/ssho-capture
+    file_info:
+      mode: 0755
+  - src: dist/ssho-forward
+    dst: /usr/lib/ssho/ssho-forward
     file_info:
       mode: 0755
   - src: dist/ssho-mount
     dst: /usr/lib/ssho/ssho-mount
     file_info:
       mode: 0755
-  - src: dist/ssho-fs-server
-    dst: /usr/lib/ssho/ssho-fs-server
+  - src: dist/ssho-export
+    dst: /usr/lib/ssho/ssho-export
     file_info:
       mode: 0755
   - src: LICENSE.txt

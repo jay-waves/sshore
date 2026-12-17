@@ -94,12 +94,6 @@ func daemonControlServer(record daemonRecord, activity *daemonActivity, stop fun
 		}
 		return launch, err
 	})
-	registerDaemonRPC(server, record, "Mount.Prepare", func(_ context.Context, request hostMountRequest) (struct{}, error) {
-		if request.ID == 0 || request.Hostname == "" || !validMountRoot(request.Root) {
-			return struct{}{}, fmt.Errorf("invalid host mount identity")
-		}
-		return struct{}{}, activity.tasks.prepareHostMount(request.ID, request.Hostname, request.Address, request.Root, request.WindowsPaths)
-	})
 	registerDaemonRPC(server, record, "Shell.Create", func(_ context.Context, request shellCreateRequest) (sessionTarget, error) {
 		if !filepath.IsAbs(request.Directory) {
 			return sessionTarget{}, fmt.Errorf("invalid shell creation")

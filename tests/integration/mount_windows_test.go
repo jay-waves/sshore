@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/mnt/sftp"
+	sftp "github.com/jay-waves/sshore/tests/internal/mountfixture"
 	"golang.org/x/sys/windows"
 )
 

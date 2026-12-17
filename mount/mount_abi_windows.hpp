@@ -1,7 +1,7 @@
 #pragma once
 
 namespace {
-// Synchronous ABI shared with internal/mnt/sftp/dispatch_windows.go. All pointers
+// Synchronous ABI shared with mount_client_windows.cpp. All pointers
 // in a request are borrowed for the duration of one callback.
 enum class op : UINT32 {
     volume,

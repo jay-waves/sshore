@@ -1,4 +1,4 @@
-package sftp
+package mnt
 
 import (
 	"context"

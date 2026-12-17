@@ -17,7 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/mnt/sftp"
+	sftp "github.com/jay-waves/sshore/tests/internal/mountfixture"
 	"github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/tmux"
 	"github.com/jay-waves/sshore/internal/tun"

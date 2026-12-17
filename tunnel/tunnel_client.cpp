@@ -391,8 +391,12 @@ task<results<>> accept_local_sockets(csio::io_context &context,
 #endif
         });
     }
-    if (!config.ready.empty() && !(std::cout << config.ready << std::flush))
-        co_return {std::make_error_code(std::errc::broken_pipe)};
+    if (!config.ready.empty() && (!config.announced || !*config.announced)) {
+        if (!(std::cout << config.ready << std::flush))
+            co_return {std::make_error_code(std::errc::broken_pipe)};
+        if (config.announced)
+            *config.announced = true;
+    }
     spdlog::info("Yamux tunnel listening on 127.0.0.1:{}", acceptor.local_endpoint().port());
     for (;;) {
         auto [error, local] = co_await acceptor.accept();

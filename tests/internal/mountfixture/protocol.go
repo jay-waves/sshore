@@ -1,4 +1,4 @@
-package sftp
+package mnt
 
 import (
 	"encoding/binary"
@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/jay-waves/sshore/internal/mnt"
 	"github.com/jay-waves/sshore/internal/ssh"
 )
 
@@ -60,7 +59,7 @@ func encodeMessage(m message) ([]byte, error) {
 	switch m.Compression {
 	case "":
 		codec = mountCodecNone
-	case mnt.SnappyFramed:
+	case SnappyFramed:
 		codec = mountCodecSnappy
 	default:
 		return nil, fmt.Errorf("unsupported mount compression %q", m.Compression)
@@ -105,7 +104,7 @@ func decodeMessage(body []byte) (message, error) {
 		return message{}, fmt.Errorf("invalid mount control type %d", body[1])
 	}
 	if body[4] == mountCodecSnappy {
-		m.Compression = mnt.SnappyFramed
+		m.Compression = SnappyFramed
 	}
 	var fields [4][]byte
 	at := 5
@@ -136,7 +135,7 @@ func OpenData(stream io.ReadWriteCloser, readOnly bool, peer jsontext.Value, com
 			stream.Close()
 		}
 	}()
-	codec := mnt.FileCodec(compress)
+	codec := FileCodec(compress)
 	if err := writeMessage(stream, message{Type: "mount", Compression: codec, ReadOnly: readOnly, PeerMetadata: peer}); err != nil {
 		return nil, message{}, err
 	}
@@ -150,7 +149,7 @@ func OpenData(stream io.ReadWriteCloser, readOnly bool, peer jsontext.Value, com
 	if ready.Compression != codec {
 		return nil, message{}, fmt.Errorf("mount agent did not negotiate requested compression %q", codec)
 	}
-	return mnt.SFTPStream(stream, compress), ready, nil
+	return SFTPStream(stream, compress), ready, nil
 }
 
 func readMessage(r io.Reader) (message, error) {

@@ -113,7 +113,19 @@ static void check_writes(sftp_mount &remote) {
         throw std::runtime_error("write, truncate or directory cleanup failed");
 }
 
-int serve_mount(sftp_mount &remote, std::string fixture) {
+int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetime) {
+    if (fixture == "reconnect-probe") {
+        const bool first = !lifetime.ready;
+        lifetime.announce();
+        attrs info{};
+        if (first) {
+            if (!remote.stat("/disconnect", info) || remote.connected())
+                throw std::runtime_error("expected transport loss");
+            lifetime.disconnected = true;
+        } else if (remote.stat("/after", info) || info.filesize != 5)
+            throw std::runtime_error("rebuilt session failed");
+        return 0;
+    }
     if (fixture == "write-probe" && remote.read_write()) {
         check_writes(remote);
         return 0;
@@ -122,9 +134,8 @@ int serve_mount(sftp_mount &remote, std::string fixture) {
         remote.remove("/document", false) != -EROFS)
         throw std::runtime_error("read-only mode accepted mutation");
     check_lru();
-    std::vector<entry> items;
     attrs info{};
-    if (remote.list("/", items) || remote.list("/", items) || remote.stat("/document", info) ||
+    if (!remote.list("/") || !remote.list("/") || remote.stat("/document", info) ||
         remote.stat("/missing", info) != -ENOENT || remote.stat("/missing", info) != -ENOENT)
         throw std::runtime_error("directory lookup failed");
     sftp_file file{};

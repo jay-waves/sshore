@@ -1,4 +1,4 @@
-package sftp
+package mnt
 
 import (
 	"encoding/json/jsontext"
@@ -7,7 +7,6 @@ import (
 	"runtime"
 
 	"github.com/fsnotify/fsnotify"
-	"github.com/jay-waves/sshore/internal/mnt"
 	sftp "github.com/pkg/sftp/v2"
 	"github.com/pkg/sftp/v2/localfs"
 )
@@ -26,7 +25,7 @@ func serveMount(conn io.ReadWriteCloser, account, home string, observe func(json
 	if err != nil {
 		return err
 	}
-	if request.Compression != "" && request.Compression != mnt.SnappyFramed {
+	if request.Compression != "" && request.Compression != SnappyFramed {
 		err = fmt.Errorf("unsupported mount compression %q", request.Compression)
 	} else if request.Type != "mount" {
 		err = fmt.Errorf("invalid mount handshake")
@@ -46,7 +45,7 @@ func serveMount(conn io.ReadWriteCloser, account, home string, observe func(json
 	}
 	server := sftp.Server{
 		Handler: handler(request.ReadOnly), Debug: io.Discard,
-		MaxDataLength: mnt.SFTPDataLength, EnableEndMarkers: true, EnableRealPathStat: true, EnableOpenStat: true,
+		MaxDataLength: SFTPDataLength, EnableEndMarkers: true, EnableRealPathStat: true, EnableOpenStat: true,
 		ParallelReads: true,
 	}
 	if nativePaths {
@@ -55,5 +54,5 @@ func serveMount(conn io.ReadWriteCloser, account, home string, observe func(json
 			server.DirectoryWatcher = directoryWatcher{watcher}
 		}
 	}
-	return server.Serve(mnt.SFTPStream(conn, request.Compression != ""))
+	return server.Serve(SFTPStream(conn, request.Compression != ""))
 }

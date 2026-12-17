@@ -20,9 +20,6 @@ func run(args []string) (int, error) {
 	if len(args) >= 2 && args[0] == "daemon" && args[1] == "plain-shell-worker" {
 		return runPlainShellWorker(args[2:])
 	}
-	if len(args) >= 2 && args[0] == "daemon" && args[1] == "tun-worker" {
-		return runTunWorker(args[2:])
-	}
 	if len(args) >= 2 && args[0] == "daemon" && args[1] == "wsl-worker" {
 		return runWSLWorker(args[2:])
 	}
@@ -103,15 +100,8 @@ func usage(format string, args ...any) error { return &usageError{fmt.Sprintf(fo
 
 var errHelp = errors.New("help requested")
 
-func runDaemonCommand(parsed cliArguments) (int, error) {
-	switch parsed.operand(0) {
-	case "":
-		return 0, runDaemon()
-	case "mount":
-		return runMountWorkerCommand()
-	default:
-		return 2, usage("usage: ssho daemon [mount]")
-	}
+func runDaemonCommand(cliArguments) (int, error) {
+	return 0, runDaemon()
 }
 
 func detachMessage(parsed cliArguments) (message, error) {

@@ -5,6 +5,7 @@
 #include <sddl.h>
 #include "mount_abi_windows.hpp"
 #include "mount_sftp.hpp"
+#include "mount_mirror_windows.hpp"
 #include <algorithm>
 #include <fcntl.h>
 #include <iostream>
@@ -51,6 +52,8 @@ NTSTATUS status(int rc) {
         return STATUS_OBJECT_NAME_NOT_FOUND;
     if (rc == -EACCES)
         return STATUS_ACCESS_DENIED;
+    if (rc == -ENOTEMPTY)
+        return STATUS_DIRECTORY_NOT_EMPTY;
     if (rc == -EEXIST)
         return STATUS_OBJECT_NAME_COLLISION;
     if (rc == -EOPNOTSUPP)
@@ -179,7 +182,7 @@ struct context {
         auto slot = r.handle ? ssho_fsp_client_slot(r.handle) : nullptr;
         auto file = slot ? static_cast<opened *>(*slot) : nullptr;
         if (r.op == op::volume) {
-            sftp_statvfs_struct stats{};
+            filesystem_space stats{};
             int rc = remote.space(stats);
             if (rc == -EOPNOTSUPP)
                 return STATUS_SUCCESS;
@@ -212,10 +215,7 @@ struct context {
                 return STATUS_MEDIA_WRITE_PROTECTED;
             if (!file->directory)
                 return STATUS_SUCCESS;
-            listing children;
-            if (int rc = remote.list(mirror.resolve(path_of(r.name), true).path, children))
-                return status(rc);
-            return children.empty() ? STATUS_SUCCESS : STATUS_DIRECTORY_NOT_EMPTY;
+            return status(remote.check_empty(mirror.resolve(path_of(r.name), true).path));
         }
         if (r.op == op::SetBasic && r.name && !*r.name) {
             if (!file->handle)
@@ -281,21 +281,28 @@ struct context {
             return !n && r.length ? STATUS_END_OF_FILE : STATUS_SUCCESS;
         }
         if (r.op == op::List) {
-            listing items;
             auto location = mirror.resolve(path_of(r.name));
+            directory_snapshot items;
             if (!location.child.empty())
-                items.push_back({location.child, ancestor});
-            else if (int rc = remote.list(location.path, items))
-                return status(rc);
+                items = std::make_shared<const listing>(listing{{location.child, ancestor}});
+            else {
+                auto result = remote.list(location.path);
+                if (!result)
+                    return status(result.error());
+                items = std::move(*result);
+            }
             auto dir = static_cast<PVOID *>(r.buffer);
-            // Match the WinFsp bridge's component limit. Conversion fails on overflow.
             wchar_t buffer[255];
-            for (auto &item : items) {
+            for (const auto &item : *items) {
+                int n;
                 if (mirror.drives && location.path == "/" && item.name.size() == 2 &&
-                    item.name[1] == ':' && volume_mirror::letter(item.name[0]))
-                    item.name.assign(1, char(item.name[0] | 32));
-                int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, item.name.data(),
+                    item.name[1] == ':' && volume_mirror::letter(item.name[0])) {
+                    buffer[0] = wchar_t(item.name[0] | 32);
+                    n = 1;
+                } else {
+                    n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, item.name.data(),
                                             int(item.name.size()), buffer, 255);
+                }
                 std::wstring_view name(buffer, n);
                 if (!valid_component(name))
                     continue;
@@ -323,30 +330,51 @@ NTSTATUS dispatch(ULONG_PTR id, request *r) noexcept {
 }
 } // namespace
 
-int serve_mount(sftp_mount &remote, str point) {
+int serve_mount(sftp_mount &remote, str point, mount_lifetime &lifetime) {
     if (!ssho_fsp_check(sizeof(request)))
         throw std::runtime_error("WinFsp driver unavailable");
     alignas(TOKEN_USER) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
     DWORD length;
-    PWSTR sid;
+    std::unique_ptr<wchar_t, decltype(&LocalFree)> sid(nullptr, LocalFree);
     if (!GetTokenInformation(GetCurrentProcessToken(), TokenUser, buffer, sizeof buffer, &length) ||
-        !ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER *>(buffer)->User.Sid, &sid))
+        !ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER *>(buffer)->User.Sid, std::out_ptr(sid)))
         throw std::runtime_error("Cannot resolve account SID");
-    std::wstring sddl = std::wstring(L"O:") + sid + L"G:" + sid + L"D:P(A;;FA;;;" + sid + L")(A;;FA;;;SY)";
-    LocalFree(sid);
-    PSECURITY_DESCRIPTOR sd;
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &sd, nullptr))
+    std::wstring sddl = std::wstring(L"O:") + sid.get() + L"G:" + sid.get() + L"D:P(A;;FA;;;" + sid.get() + L")(A;;FA;;;SY)";
+    std::unique_ptr<void, decltype(&LocalFree)> sd(nullptr, LocalFree);
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, std::out_ptr(sd), nullptr))
         throw std::runtime_error("Cannot create mount security descriptor");
-    context state{remote, remote.mirror};
+    volume_mirror mirror{remote.remote_root(), lifetime.mirror, remote.uses_windows_paths()};
+    if (point.empty()) {
+        const DWORD drives = GetLogicalDrives();
+        if (!drives)
+            throw std::runtime_error("Cannot enumerate drive letters");
+        for (char drive = 'Z'; drive >= 'D'; --drive) {
+            if (!(drives & (1u << (drive - 'A')))) {
+                point = str{drive, ':'};
+                break;
+            }
+        }
+        if (point.empty())
+            throw std::runtime_error("No free drive letter");
+        lifetime.destination = point + "\\";
+        for (const auto &part : mirror.parts) {
+            if (lifetime.destination.back() != '\\')
+                lifetime.destination += '\\';
+            lifetime.destination += part;
+        }
+    }
+    context state{remote, mirror};
     auto path = volume_mirror::utf16(point);
-    void *mount = nullptr;
-    auto rc = ssho_fsp_mount(path.data(), !remote.read_write(), sd, reinterpret_cast<ULONG_PTR>(&state), dispatch, &mount);
-    LocalFree(sd);
+    std::unique_ptr<void, decltype(&ssho_fsp_unmount)> mount(nullptr, ssho_fsp_unmount);
+    auto rc = ssho_fsp_mount(path.data(), !remote.read_write(), sd.get(),
+                             reinterpret_cast<ULONG_PTR>(&state), dispatch, std::out_ptr(mount));
     if (!NT_SUCCESS(rc))
         throw std::runtime_error("WinFsp mount failed");
-    std::cout << "ready" << std::endl;
-    std::cin.get();
-    ssho_fsp_unmount(mount);
+    lifetime.announce();
+    if (lifetime.managed)
+        lifetime.wait(remote);
+    else
+        std::cin.get();
     return 0;
 }
 } // namespace ssho

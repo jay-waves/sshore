@@ -23,7 +23,7 @@ import (
 	"time"
 
 	"github.com/golang/snappy"
-	"github.com/jay-waves/sshore/internal/mnt"
+	"github.com/jay-waves/sshore/tests/internal/mountfixture"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 	"github.com/pkg/sftp/v2/localfs"
@@ -32,9 +32,10 @@ import (
 
 type nativeReadHandler struct {
 	overlapHandler
-	home     string
-	missing  atomic.Int32
-	document atomic.Int32
+	home       string
+	disconnect func() error
+	missing    atomic.Int32
+	document   atomic.Int32
 }
 
 // The probe reads this subrange immediately after filling the local read window.
@@ -68,6 +69,11 @@ func (h *nativeReadHandler) Open(ctx context.Context, req *sshfx.OpenPacket) (sf
 
 func (h *nativeReadHandler) LStat(ctx context.Context, req *sshfx.LStatPacket) (*sshfx.Attributes, error) {
 	switch filepath.Base(req.Path) {
+	case "disconnect":
+		if h.disconnect != nil {
+			_ = h.disconnect()
+			return nil, io.EOF
+		}
 	case "missing":
 		h.missing.Add(1)
 	case "document":
@@ -131,6 +137,21 @@ func TestNativeMountWritesByDefault(t *testing.T) {
 	}
 }
 
+func TestNativeMountRebuildsAfterDisconnect(t *testing.T) {
+	probe := os.Getenv("SSHO_SFTP_PROBE")
+	if probe == "" {
+		t.Skip("set SSHO_SFTP_PROBE to the ssho-sftp-probe executable")
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "after"), []byte("again"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	output, _ := runNativeProbe(t, probe, root, "reconnect-probe", true)
+	if strings.ReplaceAll(string(output), "\r\n", "\n") != "ready\n" {
+		t.Fatalf("expected one ready across two sessions, got %q", output)
+	}
+}
+
 func runNativeProbe(t *testing.T, probe, root, fixture string, readOnly bool) ([]byte, *nativeReadHandler) {
 	t.Helper()
 	_, key, err := ed25519.GenerateKey(rand.Reader)
@@ -157,7 +178,14 @@ func runNativeProbe(t *testing.T, probe, root, fixture string, readOnly bool) ([
 		handler.later = make(chan struct{})
 	}
 	done := make(chan error, 1)
-	go func() { done <- serveNativeProbe(listener, config, handler) }()
+	go func() {
+		err := serveNativeProbe(listener, config, handler)
+		if fixture == "reconnect-probe" {
+			// The first connection is deliberately cut mid-LSTAT.
+			err = serveNativeProbe(listener, config, &nativeReadHandler{home: handler.home})
+		}
+		done <- err
+	}()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	pin := fmt.Sprintf("%x", sha256.Sum256(host.PublicKey().Marshal()))
@@ -167,7 +195,17 @@ func runNativeProbe(t *testing.T, probe, root, fixture string, readOnly bool) ([
 	if readOnly {
 		cmd.Args = append(cmd.Args, "--read-only")
 	}
-	cmd.Stdin = strings.NewReader("test\nmount\n")
+	input, control, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	defer control.Close()
+	// Leave the control pipe open, but never supply credentials a second time.
+	if _, err := io.WriteString(control, "test\nmount\n"); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stdin = input
 	var log bytes.Buffer
 	cmd.Stderr = &log
 	output, err := cmd.Output()
@@ -186,6 +224,9 @@ func runNativeProbe(t *testing.T, probe, root, fixture string, readOnly bool) ([
 			t.Fatalf("unexpected mount preparation %q, want %q", line, want)
 		}
 		output = rest
+	}
+	if fixture == "reconnect-probe" {
+		return output, handler
 	}
 	var metrics map[string]any
 	if err := json.Unmarshal(log.Bytes(), &metrics); err != nil {
@@ -206,6 +247,7 @@ func serveNativeProbe(listener net.Listener, config *ssh.ServerConfig, handler *
 		return err
 	}
 	defer raw.Close()
+	handler.disconnect = raw.Close
 	raw.SetDeadline(time.Now().Add(15 * time.Second))
 	conn, channels, requests, err := ssh.NewServerConn(raw, config)
 	if err != nil {

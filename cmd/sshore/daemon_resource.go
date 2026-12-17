@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/gob"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
@@ -10,16 +9,11 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"os"
-	"os/exec"
-	"os/signal"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
-	"github.com/jay-waves/sshore/internal/sys"
 )
 
 func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTasks) (result error) {
@@ -52,10 +46,18 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 	defer func() { _ = c.SetReadDeadline(time.Now()) }()
 	log := newDiagnosticWriter(logutil.WithID(tasks.log, config.UID.String()), config.kind())
 	defer log.Flush()
-	if config.Tunnel != nil {
-		return tasks.runReverseTun(ctx, config, enc, c, log, request, task)
+	commit := awaitResourceCommit(jsontext.NewDecoder(c), cancel)
+	handoff := func(record ResourceRecord, mount *registeredMount, stop resourceStop) error {
+		return tasks.handoffResource(ctx, c, enc, task, record, mount, commit, stop)
 	}
-	return tasks.superviseResourceWorker(ctx, config, enc, c, log, request, task)
+	if config.Tunnel != nil {
+		return runReverseTun(ctx, request, log, handoff)
+	}
+	if config.Mount.LocalSource != "" {
+		service := &resourceService{record: config.record(), accountID: config.AccountID, auth: config.Auth, log: log, directory: request.Directory}
+		return runMntExport(ctx, *config.Mount, service, handoff)
+	}
+	return tasks.runNativeMount(ctx, request, log, handoff)
 }
 
 func awaitResourceCommit(dec *jsontext.Decoder, abandon func()) <-chan error {
@@ -116,125 +118,6 @@ func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, enc *json
 	return nil
 }
 
-const resourceWorkerExitGrace = 15 * time.Second
-
-func (tasks *daemonTasks) superviseResourceWorker(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, c net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	cmd := exec.Command(exe, "daemon", config.kind())
-	sys.DetachWorker(cmd)
-	cmd.Dir = request.Directory
-	cmd.Env = request.Env
-	cmd.Stderr = log
-	input, err := cmd.StdinPipe()
-	if err != nil {
-		return err
-	}
-	defer input.Close()
-	// Keep the read end independent of Cmd.Wait so a control request can
-	// consume the worker's final reply after it exits.
-	output, childOutput, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	defer output.Close()
-	defer childOutput.Close()
-	cmd.Stdout = childOutput
-	childInput := gob.NewEncoder(input)
-	child := gob.NewDecoder(output)
-	owner, releaseWorker := context.WithCancel(ctx)
-	defer releaseWorker()
-	if err = cmd.Start(); err != nil {
-		return err
-	}
-	childOutput.Close()
-	exited := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(exited)
-		releaseWorker()
-	}()
-	killWorker := func() {
-		_ = cmd.Process.Kill()
-		_ = input.Close()
-		_ = output.Close()
-	}
-	context.AfterFunc(owner, func() {
-		input.Close()
-		timer := time.NewTimer(resourceWorkerExitGrace)
-		defer timer.Stop()
-		select {
-		case <-exited:
-		case <-timer.C:
-			killWorker()
-		}
-	})
-	var control sync.Mutex
-	defer func() {
-		releaseWorker()
-		<-exited
-		// The worker has exited. Let any control call consume its final reply
-		// before closing the read end.
-		control.Lock()
-		output.Close()
-		control.Unlock()
-	}()
-	// Watch the initiator before writing to the worker, so cancellation also
-	// interrupts a blocked configuration write.
-	dec := jsontext.NewDecoder(io.LimitReader(c, daemonBodyLimit))
-	commit := awaitResourceCommit(dec, releaseWorker)
-	if err = childInput.Encode(config); err != nil {
-		return err
-	}
-	var startup resourceStartup
-	if err := child.Decode(&startup); err != nil {
-		return err
-	}
-	if startup.Error != "" {
-		return json.MarshalEncode(enc, startup)
-	}
-	if startup.UID != config.UID {
-		return errors.New("invalid worker readiness reply")
-	}
-	ready := startup.ResourceRecord
-	var mount *registeredMount
-	if config.Mount != nil && startup.Mount != nil {
-		mount = newRegisteredMount(owner, *config.Mount, request.Directory, *startup.Mount)
-	}
-	stop := func(mode resourceStopMode) (bool, error) {
-		action := "kill"
-		if mode == resourceSuspend && config.Mount != nil && config.Mount.LiveOn {
-			action = "suspend"
-		}
-		control.Lock()
-		defer control.Unlock()
-		// A hung worker cannot keep daemon task control blocked on its pipe.
-		timer := time.AfterFunc(resourceStopTimeout, killWorker)
-		defer timer.Stop()
-		if err := childInput.Encode(action); err != nil {
-			return false, err
-		}
-		var reply resourceReply
-		if err := child.Decode(&reply); err != nil {
-			return false, fmt.Errorf("resource worker stopped without a stop result: %w", err)
-		}
-		if reply.Error != "" {
-			return false, errors.New(reply.Error)
-		}
-		if action == "kill" {
-			releaseWorker()
-		}
-		return action == "suspend", nil
-	}
-	if err = tasks.handoffResource(owner, c, enc, task, ready, mount, commit, stop); err != nil {
-		return err
-	}
-	<-exited
-	return nil
-}
-
 // diagnosticWriter turns diagnostic output into individually identifiable log lines.
 type diagnosticWriter struct {
 	mu      sync.Mutex
@@ -269,43 +152,4 @@ func (s *diagnosticWriter) Flush() {
 		s.log.Warn(fmt.Sprintf("%s: %s", s.kind, cleanText(s.pending)))
 		s.pending = ""
 	}
-}
-
-func resourceWorkerReader(r io.Reader) func(any) error {
-	decoder := gob.NewDecoder(r)
-	return decoder.Decode
-}
-
-func runMountWorkerCommand() (code int, resultErr error) {
-	read := resourceWorkerReader(os.Stdin)
-	enc := gob.NewEncoder(os.Stdout)
-	ready := false
-	defer func() {
-		if !ready && resultErr != nil {
-			_ = enc.Encode(resourceStartup{Error: cleanText(resultErr.Error())})
-		}
-	}()
-	var config resourceConfig
-	if err := read(&config); err != nil {
-		return 1, err
-	}
-	if config.kind() != "mount" || config.UID == 0 {
-		return 1, errors.New("mount worker requires a registered mount configuration")
-	}
-	publish := func(startup resourceStartup) error {
-		err := enc.Encode(startup)
-		ready = err == nil
-		return err
-	}
-	// After configuration, turn TERM into worker cancellation.
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
-	defer stop()
-	resultErr = runMountWorker(ctx, config, read, enc, publish)
-	if !ready && resultErr == nil {
-		resultErr = errors.New("resource worker stopped before readiness")
-	}
-	if resultErr != nil {
-		return 1, resultErr
-	}
-	return 0, nil
 }
