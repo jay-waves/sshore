@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"time"
 
+	termui "github.com/jay-waves/sshore/internal/term"
 	"github.com/jay-waves/sshore/internal/tmux"
 	"golang.org/x/term"
 )
@@ -150,7 +151,7 @@ func (s *shellTask) serveShellRoute(launcher net.Conn, parent *tmux.Attachment, 
 
 func handoffShell(o options) (bool, error) {
 	current := currentShell()
-	if current.Ref.ID == 0 || current.Hosted && runtime.GOOS == "windows" || !tmux.SameTerminal(current.PID) ||
+	if current.Ref.ID == 0 || current.Hosted && runtime.GOOS == "windows" || !termui.SameTerminal(current.PID) ||
 		!term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return false, nil
 	}

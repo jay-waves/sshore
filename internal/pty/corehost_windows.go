@@ -2,20 +2,22 @@ package pty
 
 import (
 	"fmt"
-		"path/filepath"
+	"os"
+	"path/filepath"
 	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-// CoreHost is the Windows terminal backend. SSHO_NATIVE_DLL can override its bundled DLL path.
-type coreHostAPI struct {
-	dll                              windows.DLL
-	openProc, resizeProc, closeProc uintptr
+// coreHostSession owns the DLL reference and opaque PTY token.
+type coreHostSession struct {
+	dll                    windows.DLL
+	resizeProc, closeProc  uintptr
+	token                  windows.Handle
 }
 
-func loadCoreHostAPI() (*coreHostAPI, error) {
+func openCoreHostSession(size windows.Coord, input, output windows.Handle) (*coreHostSession, error) {
 	path := os.Getenv("SSHO_NATIVE_DLL")
 	if path == "" {
 		executable, err := os.Executable()
@@ -32,20 +34,31 @@ func loadCoreHostAPI() (*coreHostAPI, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load %s: %w", path, err)
 	}
-	api := &coreHostAPI{dll: windows.DLL{Name: path, Handle: h}}
-	for name, target := range map[string]*uintptr{
-		"core_pty_open":   &api.openProc,
-		"core_pty_resize": &api.resizeProc,
-		"core_pty_close":  &api.closeProc,
-	} {
-		proc, findErr := api.dll.FindProc(name)
-		if findErr != nil {
-			api.dll.Release()
-			return nil, findErr
-		}
-		*target = proc.Addr()
+	s := &coreHostSession{dll: windows.DLL{Name: path, Handle: h}}
+	open, err := s.dll.FindProc("core_pty_open")
+	if err != nil {
+		s.dll.Release()
+		return nil, err
 	}
-	return api, nil
+	resize, err := s.dll.FindProc("core_pty_resize")
+	if err != nil {
+		s.dll.Release()
+		return nil, err
+	}
+	close, err := s.dll.FindProc("core_pty_close")
+	if err != nil {
+		s.dll.Release()
+		return nil, err
+	}
+	s.resizeProc, s.closeProc = resize.Addr(), close.Addr()
+	result, _, _ := syscall.SyscallN(open.Addr(),
+		uintptr(uint32(uint16(size.X))|uint32(uint16(size.Y))<<16), uintptr(input), uintptr(output),
+		uintptr(unsafe.Pointer(&s.token)))
+	if err := coreHostResult(result); err != nil {
+		s.dll.Release()
+		return nil, err
+	}
+	return s, nil
 }
 
 func coreHostResult(result uintptr) error {
@@ -60,20 +73,24 @@ func coreHostResult(result uintptr) error {
 	return syscall.Errno(code)
 }
 
-func (api *coreHostAPI) openSession(size windows.Coord, input, output windows.Handle, token *windows.Handle) error {
-	result, _, _ := syscall.SyscallN(api.openProc,
-		uintptr(uint32(uint16(size.X))|uint32(uint16(size.Y))<<16),
-		uintptr(input), uintptr(output), uintptr(unsafe.Pointer(token)))
-	return coreHostResult(result)
-}
+func (s *coreHostSession) nativeHandle() windows.Handle { return s.token }
 
-func (api *coreHostAPI) resize(token windows.Handle, size windows.Coord) error {
-	result, _, _ := syscall.SyscallN(api.resizeProc, uintptr(token),
+func (s *coreHostSession) resize(size windows.Coord) error {
+	if s.token == 0 {
+		return os.ErrClosed
+	}
+	result, _, _ := syscall.SyscallN(s.resizeProc, uintptr(s.token),
 		uintptr(uint32(uint16(size.X))|uint32(uint16(size.Y))<<16))
 	return coreHostResult(result)
 }
 
-func (api *coreHostAPI) close(token windows.Handle) error {
-	result, _, _ := syscall.SyscallN(api.closeProc, uintptr(token))
+func (s *coreHostSession) close() error {
+	if s.token == 0 {
+		return nil
+	}
+	token := s.token
+	s.token = 0
+	result, _, _ := syscall.SyscallN(s.closeProc, uintptr(token))
+	s.dll.Release()
 	return coreHostResult(result)
 }

@@ -6,6 +6,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func SameTerminal(int) bool { return false }
+
 func FlushInput() error {
 	// TIOCFLUSH takes a pointer to the XNU FREAD bit.
 	const fRead = 1

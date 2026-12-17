@@ -33,10 +33,8 @@ func (t *Terminal) openConsole() error {
 	t.output = output
 	defer windows.CloseHandle(consoleOutput)
 	coord := windows.Coord{X: int16(t.size.Cols), Y: int16(t.size.Rows)}
-	if t.coreHost, err = loadCoreHostAPI(); err != nil {
-		return err
-	}
-	return t.coreHost.openSession(coord, consoleInput, consoleOutput, &t.console)
+	t.coreHost, err = openCoreHostSession(coord, consoleInput, consoleOutput)
+	return err
 }
 
 func (t *Terminal) startProcess(path string, c Config) error {
@@ -83,8 +81,9 @@ func (t *Terminal) startProcess(path string, c Config) error {
 	defer attrs.Delete()
 	// The attribute takes the opaque HPCON value, not the address of its slot.
 	// Reinterpret the native handle without a uintptr-to-Go-pointer conversion.
-	consolePointer := *(*unsafe.Pointer)(unsafe.Pointer(&t.console))
-	if err = attrs.Update(windows.PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, consolePointer, unsafe.Sizeof(t.console)); err != nil {
+	console := t.coreHost.nativeHandle()
+	consolePointer := *(*unsafe.Pointer)(unsafe.Pointer(&console))
+	if err = attrs.Update(windows.PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, consolePointer, unsafe.Sizeof(console)); err != nil {
 		return err
 	}
 	// Assign the terminal's job before any child code runs. Each managed shell

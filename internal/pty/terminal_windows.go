@@ -24,8 +24,7 @@ func configureCommand(cmd *exec.Cmd) {
 
 type Terminal struct {
 	input, output *os.File
-	console       windows.Handle
-	coreHost      *coreHostAPI
+	coreHost      *coreHostSession
 	job           windows.Handle
 	pid           int
 	closePipes    sync.Once
@@ -124,14 +123,14 @@ func (t *Terminal) Resize(s Size) error {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.console == 0 {
+	if t.coreHost == nil {
 		return os.ErrClosed
 	}
 	if t.size == s {
 		return nil
 	}
 	coord := windows.Coord{X: int16(s.Cols), Y: int16(s.Rows)}
-	if err := t.coreHost.resize(t.console, coord); err != nil {
+	if err := t.coreHost.resize(coord); err != nil {
 		return err
 	}
 	t.size = s
@@ -205,11 +204,11 @@ func (t *Terminal) closeJob() error {
 func (t *Terminal) closePseudoConsole() {
 	t.closeHandles.Do(func() {
 		t.mu.Lock()
-		h := t.console
-		t.console = 0
+		console := t.coreHost
+		t.coreHost = nil
 		t.mu.Unlock()
-		if h != 0 {
-			_ = t.coreHost.close(h)
+		if console != nil {
+			_ = console.close()
 		}
 	})
 }
@@ -219,9 +218,9 @@ func (t *Terminal) closePseudoConsole() {
 func RequestRedraw(t *Terminal) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.console == 0 {
+	if t.coreHost == nil {
 		return
 	}
 	coord := windows.Coord{X: int16(t.size.Cols), Y: int16(t.size.Rows)}
-	_ = t.coreHost.resize(t.console, coord)
+	_ = t.coreHost.resize(coord)
 }
