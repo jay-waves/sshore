@@ -8,6 +8,10 @@ int run(int argc, char **argv) {
         ("mount-point", "Local mount point", cxxopts::value<std::string>())
         ("remote-root", "Absolute SFTP directory", cxxopts::value<std::string>());
     options.add_options()("read-only", "Disable remote changes (default allows writes and deletion)");
+#ifdef _WIN32
+    options.add_options()("mirror", "Expose the remote subtree under its full path")
+                         ("windows-paths", "Map Windows drive letters and match mirror names without case");
+#endif
     add_ssh_options(options);
     auto args = options.parse(argc, argv);
     if (args.count("help")) {
@@ -48,6 +52,9 @@ int run(int argc, char **argv) {
 #endif
     return with_ssh(client, [&](auto &context, auto &socket, ssh_session session) {
         ssho::sftp_mount remote(context, socket, session, root, writable);
+#ifdef _WIN32
+        remote.mirror = {root, args["mirror"].as<bool>(), args["windows-paths"].as<bool>()};
+#endif
         return ssho::serve_mount(remote, point);
     });
 }

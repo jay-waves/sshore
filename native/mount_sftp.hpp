@@ -13,6 +13,10 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#include "mount_mirror_windows.hpp"
+#endif
+
 namespace ssho {
 struct entry {
     std::string name;
@@ -42,6 +46,9 @@ class sftp_mount {
     int error() const;
 
   public:
+#ifdef _WIN32
+    volume_mirror mirror{"/", false, false};
+#endif
     sftp_mount(csio::io_context &, csio::tcp_socket &, ssh_session, std::string, bool = false);
     bool read_write() const { return writable; }
     int stat(const std::string &, attrs &);
