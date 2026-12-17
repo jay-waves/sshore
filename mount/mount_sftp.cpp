@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <stdexcept>
 
+extern "C" int ssho_rename(sftp_session, const char *, const char *, int);
 extern "C" int ssho_fsetstat(sftp_file, sftp_attributes);
 
 namespace ssho {
@@ -28,9 +29,16 @@ struct read_result {
 };
 
 std::optional<attrs> describe(sftp_attributes a) {
-    if (a->type != SSH_FILEXFER_TYPE_DIRECTORY && a->type != SSH_FILEXFER_TYPE_REGULAR)
+    const bool link = a->type == SSH_FILEXFER_TYPE_SYMLINK;
+    if (!link && a->type != SSH_FILEXFER_TYPE_DIRECTORY && a->type != SSH_FILEXFER_TYPE_REGULAR)
         return {};
-    return attrs{a->size, a->mtime, a->type == SSH_FILEXFER_TYPE_DIRECTORY};
+#ifdef _WIN32
+    // WinFsp must not present a link as a regular file and silently follow it on open.
+    if (link)
+        return {};
+#endif
+    return attrs{a->size, a->mtime, a->type == SSH_FILEXFER_TYPE_DIRECTORY,
+                 a->atime, a->permissions & 07777, link};
 }
 
 task<results<>> readable(csio::tcp_socket &socket) {
@@ -50,6 +58,16 @@ sftp_mount::sftp_mount(csio::io_context &ctx, csio::tcp_socket &sock, ssh_sessio
       writable(rw) {
     if (!sftp || sftp_init(sftp.get()) != SSH_OK)
         throw std::runtime_error("Cannot start SFTP subsystem");
+    // SFTP v3 resolves relative paths from the login directory. Expand only a
+    // standalone tilde component, never a shell expression or another user's home.
+    if (root == "~" || root.starts_with("~/"))
+        root.front() = '.';
+    if (!root.starts_with('/')) {
+        ssh_ptr<char *, ssh_string_free_char> resolved(sftp_canonicalize_path(sftp.get(), root.c_str()));
+        if (!resolved || *resolved != '/')
+            throw std::runtime_error("Cannot resolve SFTP root directory");
+        root = resolved.get();
+    }
     while (!root.empty() && root.back() == '/')
         root.pop_back();
     attrs info{};
@@ -87,10 +105,23 @@ int sftp_mount::stat(const str &path, attrs &info) {
     }
     auto value = describe(a.get());
     if (!value)
-        return -ENOENT;
+        return -EOPNOTSUPP;
     info = *value;
     if (!writable)
         cache.remember(path, info);
+    return 0;
+}
+
+int sftp_mount::readlink(const char *path, char *out, size_t capacity) {
+    if (!capacity)
+        return -EINVAL;
+    auto guard = queue.acquire();
+    ssh_ptr<char *, ssh_string_free_char> target(sftp_readlink(sftp.get(), (root + path).c_str()));
+    if (!target)
+        return error();
+    std::string_view value(target.get());
+    auto n = value.copy(out, capacity - 1);
+    out[n] = 0;
     return 0;
 }
 
@@ -272,22 +303,68 @@ int sftp_mount::rename(const char *from, const char *to, bool replace) {
         return -EROFS;
     auto guard = queue.acquire();
     // Never emulate atomic replacement with unlink followed by rename.
-    if (replace != bool(sftp_extension_supported(sftp.get(), "posix-rename@openssh.com", "1")))
+    if (replace && !sftp_extension_supported(sftp.get(), "posix-rename@openssh.com", "1"))
         return -EOPNOTSUPP;
-    return sftp_rename(sftp.get(), (root + from).c_str(), (root + to).c_str()) == SSH_OK
+    return ssho_rename(sftp.get(), (root + from).c_str(), (root + to).c_str(), replace) == SSH_OK
                ? 0 : error();
 }
 
 int sftp_mount::truncate(const char *path, u64 size, sftp_file file) {
+    attribute_update change{};
+    change.size = size;
+    return setattr(path, file, change);
+}
+
+int sftp_mount::setattr(const char *path, sftp_file file, attribute_update change) {
     if (!writable)
         return -EROFS;
+    // Keep the whole read/modify/write on one session. Writable mounts bypass all caches.
     auto guard = queue.acquire();
-    sftp_attributes_struct attr{};
-    attr.flags = SSH_FILEXFER_ATTR_SIZE;
-    attr.size = size;
-    int rc = file ? ssho_fsetstat(file, &attr)
-                  : sftp_setstat(sftp.get(), (root + path).c_str(), &attr);
-    return rc == SSH_OK ? 0 : error();
+    const str name = file ? str{} : root + path;
+    auto apply = [&](sftp_attributes_struct &a) {
+        int rc = file ? ssho_fsetstat(file, &a) : sftp_setstat(sftp.get(), name.c_str(), &a);
+        return rc == SSH_OK ? 0 : error();
+    };
+    sftp_attributes_struct a{};
+    if (change.size) {
+        a.flags = SSH_FILEXFER_ATTR_SIZE;
+        a.size = *change.size;
+        // A truncate can advance mtime. Only sample the missing mtime afterwards.
+        if (change.atime && !change.mtime) {
+            if (int rc = apply(a))
+                return rc;
+            a = {};
+        }
+    }
+    if (change.read_only || change.atime.has_value() != change.mtime.has_value()) {
+        attributes old(file ? sftp_fstat(file) : sftp_stat(sftp.get(), name.c_str()));
+        if (!old)
+            return error();
+        if (change.read_only && old->type != SSH_FILEXFER_TYPE_DIRECTORY) {
+            if (!(old->flags & SSH_FILEXFER_ATTR_PERMISSIONS))
+                return -EOPNOTSUPP;
+            u32 mode = old->permissions & 07777;
+            u32 next = *change.read_only ? mode & ~0222u : mode | 0200u;
+            if (mode != next)
+                change.mode = next;
+        }
+        if (change.atime.has_value() != change.mtime.has_value()) {
+            if (!(old->flags & SSH_FILEXFER_ATTR_ACMODTIME))
+                return -EOPNOTSUPP;
+            change.atime = change.atime.value_or(old->atime);
+            change.mtime = change.mtime.value_or(old->mtime);
+        }
+    }
+    if (change.mode) {
+        a.flags |= SSH_FILEXFER_ATTR_PERMISSIONS;
+        a.permissions = *change.mode & 07777;
+    }
+    if (change.atime) {
+        a.flags |= SSH_FILEXFER_ATTR_ACMODTIME;
+        a.atime = *change.atime;
+        a.mtime = *change.mtime;
+    }
+    return a.flags ? apply(a) : 0;
 }
 
 // FUSE and WinFsp require a synchronous result. Only the session owner drives the context.

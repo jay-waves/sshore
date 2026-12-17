@@ -15,6 +15,8 @@ struct attrs {
     u64 filesize;
     u32 mtime;
     bool directory;
+    u32 atime{}, permissions{};
+    bool symlink{};
 };
 
 struct entry {

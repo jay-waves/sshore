@@ -1,5 +1,29 @@
 --- a/src/sftp.c
 +++ b/src/sftp.c
+@@ -1849,7 +1849,14 @@
+ }
+
+ /* code written by nick */
++int ssho_rename(sftp_session, const char *, const char *, int);
++
+ int sftp_rename(sftp_session sftp, const char *original, const char *newname)
++{
++    return ssho_rename(sftp, original, newname, 1);
++}
++
++int ssho_rename(sftp_session sftp, const char *original, const char *newname, int replace)
+ {
+     sftp_status_message status = NULL;
+     sftp_message msg = NULL;
+@@ -1875,7 +1882,7 @@
+      * posix-rename@openssh.com extension will be used
+      * if it is supported by sftp
+      */
+-    if (sftp_extension_supported(sftp,
++    if (replace && sftp_extension_supported(sftp,
+                                  extension_name,
+                                  "1")) {
+         rc = ssh_buffer_pack(buffer,
 @@ -1963,7 +1963,7 @@
 
  /* Code written by Nick */

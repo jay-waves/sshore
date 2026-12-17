@@ -23,7 +23,7 @@ enum class op : UINT32 {
 
 struct metadata {
     UINT64 size, modified;
-    UINT32 attributes;
+    UINT32 attributes, accessSeconds;
 };
 
 struct request {

@@ -41,7 +41,9 @@ str path_of(PCWSTR name) {
 metadata describe(const attrs &a, bool writable) {
     bool dir = a.directory;
     return {dir ? 0 : a.filesize, (a.mtime + 11644473600ULL) * 10000000ULL,
-            DWORD(dir ? FILE_ATTRIBUTE_DIRECTORY : writable ? FILE_ATTRIBUTE_NORMAL : FILE_ATTRIBUTE_READONLY)};
+            DWORD(dir ? FILE_ATTRIBUTE_DIRECTORY :
+                  writable && (a.permissions & 0222) ? FILE_ATTRIBUTE_NORMAL : FILE_ATTRIBUTE_READONLY),
+            a.atime};
 }
 
 NTSTATUS status(int rc) {
@@ -105,8 +107,11 @@ struct context {
         file->writable = write && !info.directory;
         file->append_only = write == FILE_APPEND_DATA;
         // Bind data handles at open so a rename cannot redirect the first read.
-        if (!info.directory && (create || write || (remote.read_write() && (r.access & FILE_READ_DATA)))) {
+        if (!info.directory && (create || write || (remote.read_write() &&
+            (r.access & (FILE_READ_DATA | FILE_WRITE_ATTRIBUTES))))) {
             int flags = write ? (r.access & FILE_READ_DATA ? O_RDWR : O_WRONLY) : O_RDONLY;
+            if (file->append_only)
+                flags |= O_APPEND;
             if (create)
                 flags |= O_CREAT | O_EXCL;
             if (int rc = remote.open(file->path, file->handle, flags, 0666))
@@ -127,17 +132,19 @@ struct context {
         if (!file.writable || !file.handle)
             return STATUS_ACCESS_DENIED;
         attrs info{};
-        if (r.options) {
+        if (r.options && !file.append_only) {
             if (int rc = remote.fstat(file.handle, info))
                 return status(rc);
         }
         if (r.op == op::SetSize) {
+            if (file.append_only)
+                return STATUS_ACCESS_DENIED;
             if (!r.options || r.offset < info.filesize) {
                 if (int rc = remote.truncate(nullptr, r.offset, file.handle))
                     return status(rc);
             }
         } else {
-            if (file.append_only && !(r.options & 1))
+            if (file.append_only && r.options != 1)
                 return STATUS_ACCESS_DENIED;
             if (r.options & 1)
                 r.offset = info.filesize;
@@ -210,8 +217,36 @@ struct context {
                 return status(rc);
             return children.empty() ? STATUS_SUCCESS : STATUS_DIRECTORY_NOT_EMPTY;
         }
+        if (r.op == op::SetBasic && r.name && !*r.name) {
+            if (!file->handle)
+                return STATUS_FILE_DELETED;
+            r.name = nullptr;
+        }
         if (r.name && r.op != op::List)
             file->path = mirror.resolve(path_of(r.name)).path;
+        if (r.op == op::SetBasic) {
+            if (!remote.read_write())
+                return STATUS_MEDIA_WRITE_PROTECTED;
+            if (file->synthetic || (!file->directory && !file->handle))
+                return STATUS_ACCESS_DENIED;
+            attribute_update change{};
+            if (!file->directory && r.attributes != INVALID_FILE_ATTRIBUTES)
+                change.read_only = (r.attributes & FILE_ATTRIBUTE_READONLY) != 0;
+            auto convert = [](UINT64 ticks, std::optional<u32> &out) {
+                if (!ticks)
+                    return true;
+                const auto seconds = ticks / 10000000ULL - 11644473600ULL;
+                if (seconds > UINT32_MAX)
+                    return false;
+                out = u32(seconds);
+                return true;
+            };
+            if (!convert(r.offset, change.atime) || !convert(r.writeTime, change.mtime))
+                return STATUS_INVALID_PARAMETER;
+            if (int rc = remote.setattr(file->path.c_str(), file->handle, change))
+                return status(rc);
+            return refresh(r, *file);
+        }
         if (r.op == op::write || r.op == op::SetSize)
             return update(r, *file);
         if (r.op == op::GetInfo || r.op == op::Flush) {

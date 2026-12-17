@@ -57,12 +57,40 @@ static void check_writes(sftp_mount &remote) {
               remote.read(file, 1, window.data(), window.size()) == int(window.size()) &&
               remote.write(file, 1, "XY", 2) == 2 &&
               remote.read(file, 1, window.data(), 2) == 2 && window.starts_with("XY") &&
-              !remote.truncate(nullptr, 4, file) &&
-              !remote.fstat(file, info) && info.filesize == 4 && !remote.sync(file);
+              !remote.truncate(nullptr, 5, file) &&
+              !remote.fstat(file, info) && info.filesize == 5 && !remote.sync(file);
+    // Replace the original name. FSETSTAT and its missing-time lookup must follow the handle.
+    sftp_file replacement{};
+    if (!ok || remote.rename("/result", "/scratch/data", true) ||
+        remote.open("/result", replacement, O_CREAT | O_EXCL | O_RDWR, 0600))
+        throw std::runtime_error("cannot replace open file");
+    remote.close(replacement);
+    if (!remote.rename("/scratch/data", "/result", false))
+        throw std::runtime_error("non-replacing rename replaced its target");
+    attribute_update change{};
+    change.size = 4;
+    change.atime = 1700000000;
+    change.mtime = 1700000100;
+    if (remote.setattr("/result", file, change) || remote.fstat(file, info) ||
+        info.filesize != 4 || info.mtime != *change.mtime ||
+        remote.stat("/result", info) || info.filesize != 0)
+        throw std::runtime_error("combined update lost handle identity");
+    change.mtime.reset();
+    change.size.reset();
+    if (remote.setattr("/result", file, change) || remote.fstat(file, info) ||
+        info.mtime != 1700000100)
+        throw std::runtime_error("access update changed modification time");
+    change.size = 3;
+    if (remote.setattr(nullptr, file, change) || remote.fstat(file, info) ||
+        info.filesize != 3 || info.mtime == 1700000100)
+        throw std::runtime_error("truncate did not preserve its new mtime");
     remote.close(file);
-    if (!ok || remote.truncate("/result", 3) ||
-        remote.rename("/result", "/scratch/data", true) ||
-        remote.rename("/scratch/data", "/result", true) || remote.remove("/scratch", true))
+    change.size.reset();
+    change.mtime = 1700000200;
+    if (remote.setattr("/scratch", nullptr, change) || remote.stat("/scratch", info) ||
+        info.mtime != *change.mtime || remote.truncate("/scratch/data", 3) ||
+        remote.remove("/result", false) ||
+        remote.rename("/scratch/data", "/result", false) || remote.remove("/scratch", true))
         throw std::runtime_error("write, truncate or directory cleanup failed");
 }
 
@@ -71,8 +99,9 @@ int serve_mount(sftp_mount &remote, std::string fixture) {
         check_writes(remote);
         return 0;
     }
-    if (remote.read_write() || remote.remove("/document", false) != -EROFS)
-        throw std::runtime_error("read-only mode accepted removal");
+    if (remote.read_write() || remote.truncate("/document", 0) != -EROFS ||
+        remote.remove("/document", false) != -EROFS)
+        throw std::runtime_error("read-only mode accepted mutation");
     check_lru();
     std::vector<entry> items;
     attrs info{};

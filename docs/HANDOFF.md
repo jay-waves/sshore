@@ -54,24 +54,37 @@ Linux 与 Windows 均已调用。升级 libssh 时验证补丁、符号和重命
 
 ## P0 · 补齐启动、退出和文件语义
 
-- [ ] 逐一清点 `internal/mnt/sftp` 的剩余消费者。保留 agent.go、export.go、protocol.go、
-  watch_host.go 等服务端职责直到对应功能迁完。当前 [反向挂载](../cmd/sshore/mnt_export.go)
-  仍引用已删除的 Config、Run、Lifecycle 等。迁移 `mount local[:PATH] HOST`，验证客户端
+- [x] 清点 8 处 Go 消费者。server_stdio.go、mount_command.go、stream_test.go 仍用服务端、
+  管理名或数据握手。mnt_export.go 仍用 ServeExport。保留 agent、export、protocol、watch_host。
+- [ ] mount_watch、mount_end_markers 和 benchmarks/mount 测试仍调用已删除的 OpenClient。
+  mount_windows 测试仍用 CheckPlatform、Run 等旧入口，随对应场景迁移。
+- [ ] [反向挂载](../cmd/sshore/mnt_export.go) 仍引用已删除的 Config、Run、Lifecycle 等。
+  迁移 `mount local[:PATH] HOST`，验证客户端
   daemon 持有任务、对端挂载、根目录限制、只读、排除挂载树、断开和双方清理。
 - [ ] 端到端跑 CLI → 账户 daemon → worker → SSH。核对已知主机、身份文件、密钥口令、
   密码失败、启动超时、ready 前取消、异常退出、正常卸载和残留目录。凭据不得进入 argv 或日志。
   仅管理已注册且身份匹配的进程。验证 Windows stdin 生命周期、Linux fusermount3 失败处理。
-- [ ] 补回主机名发现、地址和根目录登记、路径冲突检查、远端 home、相对路径、~、盘符、
-  UNC、镜像目录和 shell 工作目录映射。当前要求绝对路径，Linux 默认临时目录，
+- [x] worker 用 SFTP REALPATH 解析相对路径、~ 和 ~/，镜像使用解析后的根目录。
+  Windows 客户端启用 --windows-paths 时转换绝对盘符路径。
+- [ ] 补回主机名发现、地址和根目录登记、路径冲突检查、UNC 和 shell 工作目录映射。
+  端到端验证 home、盘符与镜像。Linux 默认临时目录，
   Windows 尝试 Z 至 D。核对 [路径处理](../cmd/sshore/mnt_launch.go) 与旧 mount.go。
 - [ ] 将旧 live.go 的 LiveOn、暂停、重新连接和停止语义移入原生生命周期。
   当前启动器拒绝 LiveOn。重连校验目的地，旧句柄和缓存不可跨会话复用，不能重放不确定的写。
-- [ ] 迁移 attributes.go 的组合 SETSTAT/FSETSTAT。SFTP v3 成对更新时间，缺值才查询；
+- [x] 原生客户端组合 SETSTAT/FSETSTAT。SFTP v3 成对更新时间，缺值才查询；
   同时截断且仅设置 atime 时保留截断后的 mtime。处理 Windows 只读位和 Unix 权限。
-  覆盖打开后改名、原路径被替换、目录、只读拒绝、失败后的缓存一致性。
-- [ ] 对齐 STAT/LSTAT、符号链接和 READLINK、文件类型、容量查询、fsync、追加写、
-  排他创建、覆盖与禁止覆盖的 rename、文件与目录分类删除。检查 LLFIO 端 statvfs 支持；
-  不支持的语义明确报错，不能先删除目标来模拟替换。当前根路径前缀不能充当安全隔离。
+- [x] 原生探针覆盖打开后改名、原路径被替换、目录时间和只读拒绝。
+- [ ] 验证真实 WinFsp 只读位和 FUSE chmod、utimens，补失败后的缓存一致性。
+- [x] LLFIO 服务端先完整解码 SETSTAT/FSETSTAT，再设置长度、权限和时间。
+- [x] Linux FUSE 与 LLFIO 保留 LSTAT/READDIR 的链接类型，READLINK 返回原始目标。
+  WinFsp 对链接显式拒绝，避免按普通文件打开。
+- [x] LLFIO 协商 statvfs@openssh.com v2，区分卷剩余空间与当前账户可用空间。
+- [x] LLFIO 用 set_append_only 追加，接受 CREAT|EXCL|TRUNC。WinFsp 仅追加句柄传 O_APPEND。
+- [x] 禁止覆盖时强制使用 v3 RENAME，覆盖时要求 posix-rename，不删除目标。
+- [x] Windows 直接发包验证 LLFIO 根目录容量、排他新建、追加、组合 FSETSTAT 和内容。
+  探针验证 v3 RENAME 遇已有目标拒绝、空闲目标成功。
+- [ ] 验证 Linux 链接与容量、fsync、并发追加、排他冲突和分类删除。补 Windows 链接、
+  特殊文件和错误映射。当前根路径前缀不能充当安全隔离。
 - [ ] 将 [服务端](../tests/integration/mount_server_test.go)、[删除](../tests/integration/mount_remove_test.go)
   和 [Windows](../tests/integration/mount_windows_test.go) 场景接到原生进程，验证真实挂载和卸载。
 

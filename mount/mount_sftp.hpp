@@ -23,6 +23,12 @@ template<class Pointer, auto Release>
 using ssh_ptr = std::unique_ptr<std::remove_pointer_t<Pointer>, ssh_deleter<Release>>;
 } // namespace detail
 
+struct attribute_update {
+    std::optional<u64> size;
+    std::optional<u32> mode, atime, mtime;
+    std::optional<bool> read_only;
+};
+
 class sftp_mount {
     csio::io_context &context;
     csio::tcp_socket &socket;
@@ -44,8 +50,10 @@ class sftp_mount {
     volume_mirror mirror{"/", false, false};
 #endif
     sftp_mount(csio::io_context &, csio::tcp_socket &, ssh_session, str, bool = false);
+    str remote_root() const { return root.empty() ? "/" : root; }
     bool read_write() const { return writable; }
     int stat(const str &, attrs &);
+    int readlink(const char *, char *, size_t);
     int list(const str &, listing &);
     int open(const str &, sftp_file &, int flags = 0, unsigned mode = 0);
     int space(sftp_statvfs_struct &);
@@ -55,6 +63,7 @@ class sftp_mount {
     int mkdir(const char *, unsigned);
     int remove(const char *, bool directory);
     int rename(const char *, const char *, bool replace);
+    int setattr(const char *, sftp_file, attribute_update);
     int truncate(const char *, u64, sftp_file = nullptr);
     int read(sftp_file, u64, char *, size_t);
     void close(sftp_file);

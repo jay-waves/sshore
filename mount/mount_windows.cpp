@@ -135,7 +135,8 @@ void describe(const metadata &m, info &info) {
     info.FileAttributes = m.attributes;
     info.FileSize = m.size;
     info.AllocationSize = (m.size + 4095) & ~UINT64(4095);
-    info.CreationTime = info.LastAccessTime = info.LastWriteTime = info.ChangeTime = m.modified;
+    info.CreationTime = info.LastWriteTime = info.ChangeTime = m.modified;
+    info.LastAccessTime = (m.accessSeconds + 11644473600ULL) * 10000000ULL;
 }
 
 NTSTATUS call(fs *fs, request &r, info *info = nullptr) {
@@ -170,10 +171,10 @@ NTSTATUS call(fs *fs, request &r, info *info = nullptr) {
         r.name = node.name.data();
         return m.callback(m.id, &r);
     }
-    if (file.client && node.name.empty() && r.op == op::SetSize)
-        return STATUS_FILE_DELETED;
+    if (node.name.empty() && r.op == op::SetBasic)
+        r.name = node.name.data(); // A detached directory no longer has a safe SETSTAT path.
     // Only send paths when a handle needs to refresh its SFTP cache key.
-    if (r.op == op::SetBasic || file.generation != node.generation)
+    if (!node.name.empty() && file.generation != node.generation)
         r.name = node.name.data();
     std::lock_guard update(node.update);
     auto status = m.callback(m.id, &r);

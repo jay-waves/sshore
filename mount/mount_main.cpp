@@ -6,7 +6,7 @@ int run(int argc, char **argv) {
     cxxopts::Options options("ssho-mount", "SFTP mount");
     options.add_options()("h,help", "Show help")
         ("mount-point", "Local mount point", cxxopts::value<std::string>())
-        ("remote-root", "Absolute SFTP directory", cxxopts::value<std::string>());
+        ("remote-root", "SFTP directory (relative paths and ~ start at login home)", cxxopts::value<std::string>());
     options.add_options()("read-only", "Disable remote changes (default allows writes and deletion)");
 #ifdef _WIN32
     options.add_options()("mirror", "Expose the remote subtree under its full path")
@@ -44,8 +44,18 @@ int run(int argc, char **argv) {
     auto point = required("mount-point");
     const bool writable = !args["read-only"].as<bool>();
     auto root = required("remote-root");
-    if (root.front() != '/' || point.front() == '-')
-        throw std::invalid_argument("Invalid root or mount point");
+    if (point.front() == '-')
+        throw std::invalid_argument("Invalid mount point");
+#ifdef _WIN32
+    if (args["windows-paths"].as<bool>()) {
+        std::replace(root.begin(), root.end(), '\\', '/');
+        if (root.size() >= 2 && ssho::volume_mirror::letter(root[0]) && root[1] == ':') {
+            if (root.size() < 3 || root[2] != '/')
+                throw std::invalid_argument("Expected an absolute drive path");
+            root.insert(0, "/");
+        }
+    }
+#endif
     winsock network;
 #ifdef _WIN32
     if (!network.ok)
@@ -54,7 +64,7 @@ int run(int argc, char **argv) {
     return with_ssh(client, [&](auto &context, auto &socket, ssh_session session) {
         ssho::sftp_mount remote(context, socket, session, root, writable);
 #ifdef _WIN32
-        remote.mirror = {root, args["mirror"].as<bool>(), args["windows-paths"].as<bool>()};
+        remote.mirror = {remote.remote_root(), args["mirror"].as<bool>(), args["windows-paths"].as<bool>()};
 #endif
         int rc = ssho::serve_mount(remote, point);
         if (args["stats"].as<bool>()) {

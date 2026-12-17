@@ -2,6 +2,7 @@
 #include <fuse3/fuse.h>
 #include "mount_sftp.hpp"
 #include <cerrno>
+#include <ctime>
 #include <fcntl.h>
 #include <iostream>
 #include <linux/fs.h>
@@ -16,9 +17,10 @@ static struct stat describe(const attrs &info) {
     static const auto uid = getuid();
     static const auto gid = getgid();
     struct stat st{};
-    st.st_mode = info.directory ? S_IFDIR | 0555 : S_IFREG | 0444;
-    if (remote().read_write())
-        st.st_mode |= 0200;
+    st.st_mode = (info.directory ? S_IFDIR : info.symlink ? S_IFLNK : S_IFREG) | info.permissions;
+    if (!remote().read_write())
+        st.st_mode &= ~0222;
+    st.st_atime = info.atime;
     st.st_uid = uid;
     st.st_gid = gid;
     st.st_nlink = 1;
@@ -51,6 +53,24 @@ static void enable_writes(fuse_operations &ops) {
     };
     ops.truncate = [](const char *path, off_t size, fuse_file_info *fi) {
         return size < 0 ? -EINVAL : remote().truncate(path, size, fi ? handle(fi) : nullptr);
+    };
+    ops.chmod = [](const char *path, mode_t mode, fuse_file_info *fi) {
+        attribute_update change{};
+        change.mode = mode;
+        return remote().setattr(path, fi ? handle(fi) : nullptr, change);
+    };
+    ops.utimens = [](const char *path, const timespec times[2], fuse_file_info *fi) {
+        attribute_update change{};
+        const auto now = time(nullptr);
+        for (int i = 0; i < 2; ++i) {
+            if (times[i].tv_nsec == UTIME_OMIT)
+                continue;
+            auto seconds = times[i].tv_nsec == UTIME_NOW ? now : times[i].tv_sec;
+            if (seconds < 0 || seconds > UINT32_MAX)
+                return -EOVERFLOW;
+            (i ? change.mtime : change.atime) = u32(seconds);
+        }
+        return remote().setattr(path, fi ? handle(fi) : nullptr, change);
     };
     ops.mkdir = [](const char *path, mode_t mode) {
         return remote().mkdir(path, mode & 0777);
@@ -85,6 +105,9 @@ int serve_mount(sftp_mount &mount, str point) {
         st->f_favail = v.f_favail;
         st->f_namemax = v.f_namemax;
         return 0;
+    };
+    ops.readlink = [](const char *path, char *out, size_t size) {
+        return remote().readlink(path, out, size);
     };
     ops.getattr = [](const char *path, struct stat *st, fuse_file_info *fi) {
         attrs info{};
