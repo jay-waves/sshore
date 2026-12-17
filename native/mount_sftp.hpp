@@ -24,7 +24,6 @@ struct read_result {
     int count;
     bool eof;
 };
-task<read_result> read_window(csio::tcp_socket &, sftp_file, uint64_t, std::span<char>);
 
 class sftp_mount {
     csio::io_context &context;

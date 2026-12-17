@@ -136,8 +136,8 @@ int sftp_mount::open(const std::string &path, sftp_file &handle, int flags, unsi
 
 // Submit a bounded batch before waiting. libssh owns response matching and may
 // cap each request below our block size according to the server's limits.
-task<read_result> read_window(csio::tcp_socket &socket, sftp_file file, uint64_t offset,
-                              std::span<char> data) {
+static task<read_result> read_window(csio::tcp_socket &socket, sftp_file file, uint64_t offset,
+                                     std::span<char> data, const std::atomic_uint &foreground) {
     struct request {
         sftp_aio aio{};
         size_t length{};
@@ -153,7 +153,7 @@ task<read_result> read_window(csio::tcp_socket &socket, sftp_file file, uint64_t
         co_return read_result{-EIO, false};
     size_t sent = 0;
     for (auto &req : batch) {
-        if (sent == data.size())
+        if (sent == data.size() || (sent && foreground.load()))
             break;
         const auto count = std::min<size_t>(65536, data.size() - sent);
         auto n = sftp_aio_begin_read(file, count, &req.aio);
@@ -300,7 +300,7 @@ int sftp_mount::read(sftp_file handle, uint64_t offset, char *out, size_t size) 
         capy::run_async(context.get_executor(), [&batch](auto result) noexcept {
             if constexpr (std::is_same_v<decltype(result), read_result>)
                 batch = result;
-        })(read_window(socket, handle, offset + done, {out + done, size}));
+        })(read_window(socket, handle, offset + done, {out + done, size}, foreground));
         context.run();
         context.restart();
         const int n = batch.count;

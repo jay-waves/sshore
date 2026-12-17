@@ -22,6 +22,8 @@
 namespace {
 namespace io = LLFIO_V2_NAMESPACE;
 using file = io::file_handle;
+constexpr std::string_view realpath_stat = "realpath-stat@jay-waves.github.io";
+constexpr std::string_view posix_rename = "posix-rename@openssh.com";
 constexpr std::string_view open_at = "open-at@jay-waves.github.io";
 constexpr std::string_view open_stat = "open-stat@jay-waves.github.io";
 constexpr std::string_view fsync_ext = "fsync@openssh.com";
@@ -265,29 +267,126 @@ struct session {
         return out;
     }
 
-    reply serve(input in, uint8_t op, uint32_t id) {
-        if (op == SSH_FXP_REMOVE || op == SSH_FXP_RMDIR) {
-            auto path = relative_path(in.string());
-            in.finish();
-            if (read_only || path.filename().empty() || path.filename() == ".")
-                throw failure{SSH_FX_PERMISSION_DENIED};
-            // Let the OS enforce the requested type without a preliminary stat.
-            const bool dir = op == SSH_FXP_RMDIR;
+    std::filesystem::path base_path() const {
 #ifdef _WIN32
-            std::wstring base(32768, L'\0');
-            auto n = GetFinalPathNameByHandleW(root.native_handle().h, base.data(), DWORD(base.size()), 0);
-            if (!n || n >= base.size())
-                throw failure{SSH_FX_FAILURE};
-            base.resize(n);
-            auto target = std::filesystem::path(std::move(base)) / path.make_preferred();
-            if (!(dir ? RemoveDirectoryW(target.c_str()) : DeleteFileW(target.c_str())))
-                throw std::system_error(GetLastError(), std::system_category());
+        std::wstring base(32768, L'\0');
+        auto n = GetFinalPathNameByHandleW(root.native_handle().h, base.data(), DWORD(base.size()), 0);
+        if (!n || n >= base.size())
+            throw failure{SSH_FX_FAILURE};
+        base.resize(n);
+        return std::filesystem::path(std::move(base));
 #else
-            if (unlinkat(root.native_handle().fd, path.c_str(), dir ? AT_REMOVEDIR : 0))
-                throw std::system_error(errno, std::generic_category());
+        auto path = root.current_path().value();
+        if (path.empty())
+            throw failure{SSH_FX_FAILURE};
+        return path;
 #endif
+    }
+
+    reply lookup(input in, uint32_t id, bool resolve, bool follow) {
+        auto path = relative_path(in.string()).lexically_normal();
+        in.finish();
+        reply out(resolve ? SSH_FXP_NAME : SSH_FXP_ATTRS, id);
+        if (resolve) {
+            auto base = std::filesystem::canonical(base_path());
+            path = std::filesystem::canonical(base / path).lexically_relative(base);
+            if (path.empty() || *path.begin() == "..")
+                throw failure{SSH_FX_PERMISSION_DENIED};
+            auto name = path == "." ? u8"/" : u8"/" + path.generic_u8string();
+            out.number(1);
+            out.string({reinterpret_cast<const char *>(name.data()), name.size()});
+            out.string({});
+        }
+#ifdef _WIN32
+        auto target = base_path();
+        if (path != ".")
+            target /= path.make_preferred();
+        WIN32_FILE_ATTRIBUTE_DATA st{};
+        if (!GetFileAttributesExW(target.c_str(), GetFileExInfoStandard, &st))
+            throw std::system_error(GetLastError(), std::system_category());
+        if (st.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+            throw failure{SSH_FX_OP_UNSUPPORTED};
+        auto seconds = [](FILETIME t) {
+            auto ticks = (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+            return uint32_t(ticks / 10000000 - 11644473600LL);
+        };
+        out.attributes((uint64_t(st.nFileSizeHigh) << 32) | st.nFileSizeLow,
+                       st.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ? 0040777 : 0100666,
+                       seconds(st.ftLastAccessTime), seconds(st.ftLastWriteTime));
+#else
+        struct stat st{};
+        if (fstatat(root.native_handle().fd, path.c_str(), &st, follow ? 0 : AT_SYMLINK_NOFOLLOW))
+            throw std::system_error(errno, std::generic_category());
+        if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))
+            throw failure{SSH_FX_OP_UNSUPPORTED};
+        out.attributes(st.st_size, st.st_mode, uint32_t(st.st_atim.tv_sec), uint32_t(st.st_mtim.tv_sec));
+#endif
+        return out;
+    }
+
+    reply mutate(input in, uint8_t op, uint32_t id, bool replace = false) {
+        if (read_only)
+            throw failure{SSH_FX_PERMISSION_DENIED};
+        auto operand = [&] {
+            auto path = relative_path(in.string());
+            if (path.filename().empty() || path.filename() == ".")
+                throw failure{SSH_FX_PERMISSION_DENIED};
+            return path.make_preferred();
+        };
+        auto path = operand();
+        if (op == SSH_FXP_SETSTAT) {
+            if (in.number() != SSH_FILEXFER_ATTR_SIZE)
+                throw failure{SSH_FX_OP_UNSUPPORTED};
+            auto size = in.number<uint64_t>();
+            in.finish();
+            auto f = io::file(root, path, file::mode::write, file::creation::open_existing).value();
+            f.truncate(size).value();
             return status(id);
         }
+        std::filesystem::path dest;
+        if (op == SSH_FXP_RENAME)
+            dest = operand();
+        if (op == SSH_FXP_MKDIR) {
+            auto flags = in.number();
+            if (flags == SSH_FILEXFER_ATTR_PERMISSIONS)
+                in.number();
+            else if (flags)
+                throw failure{SSH_FX_OP_UNSUPPORTED};
+        }
+        in.finish();
+#ifdef _WIN32
+        auto base = base_path();
+        auto target = base / path;
+        BOOL ok;
+        if (op == SSH_FXP_RENAME)
+            ok = MoveFileExW(target.c_str(), (base / dest).c_str(), replace ? MOVEFILE_REPLACE_EXISTING : 0);
+        else if (op == SSH_FXP_MKDIR)
+            ok = CreateDirectoryW(target.c_str(), nullptr);
+        else
+            ok = op == SSH_FXP_RMDIR ? RemoveDirectoryW(target.c_str()) : DeleteFileW(target.c_str());
+        if (!ok)
+            throw std::system_error(GetLastError(), std::system_category());
+#else
+        const int fd = root.native_handle().fd;
+        int rc;
+        if (op == SSH_FXP_RENAME)
+            rc = renameat2(fd, path.c_str(), fd, dest.c_str(), replace ? 0 : RENAME_NOREPLACE);
+        else if (op == SSH_FXP_MKDIR)
+            rc = mkdirat(fd, path.c_str(), 0700);
+        else
+            rc = unlinkat(fd, path.c_str(), op == SSH_FXP_RMDIR ? AT_REMOVEDIR : 0);
+        if (rc)
+            throw std::system_error(errno, std::generic_category());
+#endif
+        return status(id);
+    }
+
+    reply serve(input in, uint8_t op, uint32_t id) {
+        if (op == SSH_FXP_STAT || op == SSH_FXP_LSTAT || op == SSH_FXP_REALPATH)
+            return lookup(in, id, op == SSH_FXP_REALPATH, op != SSH_FXP_LSTAT);
+        if (op == SSH_FXP_REMOVE || op == SSH_FXP_RMDIR || op == SSH_FXP_MKDIR ||
+            op == SSH_FXP_RENAME || op == SSH_FXP_SETSTAT)
+            return mutate(in, op, id);
         if (op == SSH_FXP_OPEN)
             return open(in, id, false, root);
         if (op == SSH_FXP_OPENDIR) {
@@ -308,6 +407,10 @@ struct session {
         }
         if (op == SSH_FXP_EXTENDED) {
             auto ext = in.string();
+            if (ext == realpath_stat)
+                return lookup(in, id, true, true);
+            if (ext == posix_rename)
+                return mutate(in, SSH_FXP_RENAME, id, true);
             if (ext == open_stat)
                 return open(in, id, true, root);
             if (ext == open_at) {
@@ -414,7 +517,7 @@ struct session {
                 if (op != SSH_FXP_INIT || id < 3)
                     return 1;
                 reply version(SSH_FXP_VERSION, 3);
-                for (auto ext : {open_stat, open_at, fsync_ext}) {
+                for (auto ext : {open_stat, open_at, fsync_ext, realpath_stat, posix_rename}) {
                     version.string(ext);
                     version.string("1");
                 }

@@ -83,8 +83,9 @@ The caller supplies authentication and transport. Run it only on a trusted test 
 Paths are relative to a directory handle. A leading slash refers to that directory.
 Parent components are rejected, but symlinks and reparse points can lead outside the tree.
 The server allows writes by default. New files use account defaults with umask 0077 on Linux.
-The server does not implement arbitrary creation permissions, append, path-based stat,
-or rename. REMOVE and RMDIR dispatch directly to the OS. It cannot yet serve a whole mount.
+The server supports STAT, LSTAT, REALPATH, MKDIR, size-only SETSTAT, REMOVE and RMDIR.
+Standard RENAME requires an absent destination. The posix-rename extension allows replacement
+subject to OS constraints. Arbitrary creation permissions and append remain unsupported.
 
 OPENDIR creates an independent OS cursor. READDIR returns batches with attributes from
 Windows directory records or Linux `fstatat` relative to the open directory. Enumeration
@@ -117,8 +118,8 @@ The [temporary patch](../scripts/patches/sftp.patch) contains the delta for lega
 | 40f34f1, 4d4e659 | Session admission exists. Packet metrics and working directory mapping remain open. |
 | 3508b2f, c3fc8f8 | REMOVE and RMDIR use typed OS calls on the server. |
 | 43a2e5f | Defer negotiated EOF and directory end markers until both endpoints support them. |
-| 321fb76 | Defer canonical path plus stat. The client currently probes the root with LSTAT. |
-| 5d3f046 | LLFIO replaces localfs. Path operations remain incomplete. |
+| 321fb76 | Server supports realpath-stat. The libssh client probes the root with LSTAT. |
+| 5d3f046 | LLFIO and OS path operations replace localfs. |
 | 6ad729e | Go extension organization requires no port. |
 | 5555227 | WRITE borrows a view into the request packet until the write completes. |
 | a0fac57 | READDIR emits attributes directly. |
@@ -127,5 +128,5 @@ The [temporary patch](../scripts/patches/sftp.patch) contains the delta for lega
 | bc08a41 | Defer directory subscriptions and unsolicited cache invalidations. |
 | de176f4 | Defer checksum comparison until recursive copy uses the native transport. |
 | 4938b9f | Preserve drive and UNC mapping when adding host-root mirroring. |
-| 3016a06, 9e3c26c | Keep read pipelining and foreground priority. Adaptive depth remains open. |
-| 0ff5162 | Defer combined attribute updates beyond handle truncation. |
+| 3016a06, 9e3c26c | Stop submitting reads when foreground work queues. Keep the eight-block cap. |
+| 0ff5162 | Path and handle truncation work. Combined time and mode updates remain open. |

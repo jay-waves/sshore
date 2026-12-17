@@ -111,6 +111,35 @@ func TestNativeFileServerHandlesSurvivePathReplacement(t *testing.T) {
 	}
 }
 
+func TestNativeFileServerPathOperations(t *testing.T) {
+	root := t.TempDir()
+	client, _ := nativeFileServer(t, root)
+	if info, err := client.LStat("/"); err != nil || !info.IsDir() {
+		t.Fatalf("mount root: %v, %v", info, err)
+	}
+	if err := client.Mkdir("/sub", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"source", "target"} {
+		if err := os.WriteFile(filepath.Join(root, "sub", name), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := client.Truncate("/sub/source", 3); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Rename("/sub/source", "/sub/target"); err != nil {
+		t.Fatal(err)
+	}
+	path, info, err := client.RealPathWithStat("./sub/target")
+	if err != nil || path != "/sub/target" || info.Size() != 3 {
+		t.Fatalf("resolved target: %q, %v, %v", path, info, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "sub", "target")); err != nil || string(data) != "sou" {
+		t.Fatalf("replacement: %q, %v", data, err)
+	}
+}
+
 func TestNativeFileServerTypedRemoval(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, "sub"), 0700); err != nil {
@@ -143,8 +172,9 @@ func TestNativeFileServerReadOnly(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "file"), []byte("data"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if client.RemoveFile("file") == nil {
-		t.Fatal("read-only server removed file")
+	if client.Mkdir("sub", 0700) == nil || client.Truncate("file", 0) == nil ||
+		client.Rename("file", "renamed") == nil || client.RemoveFile("file") == nil {
+		t.Fatal("read-only server allowed a path mutation")
 	}
 	if _, err := client.OpenFile("file", os.O_WRONLY|os.O_TRUNC, 0); err == nil {
 		t.Fatal("read-only server opened writer")
