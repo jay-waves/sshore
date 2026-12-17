@@ -10,7 +10,6 @@ import (
 	"crypto/sha256"
 	"encoding/json/v2"
 	"fmt"
-	"github.com/pkg/sftp/v2/localfs"
 	"io"
 	"net"
 	"os"
@@ -27,11 +26,13 @@ import (
 	"github.com/jay-waves/sshore/internal/mnt"
 	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
+	"github.com/pkg/sftp/v2/localfs"
 	"golang.org/x/crypto/ssh"
 )
 
 type nativeReadHandler struct {
 	overlapHandler
+	home     string
 	missing  atomic.Int32
 	document atomic.Int32
 }
@@ -45,6 +46,13 @@ func (f nativeCacheFile) ReadAt(data []byte, offset int64) (int, error) {
 		return 0, fmt.Errorf("unexpected read of cached subrange")
 	}
 	return f.FileHandler.ReadAt(data, offset)
+}
+
+func (h *nativeReadHandler) RealPath(ctx context.Context, req *sshfx.RealPathPacket) (string, error) {
+	if req.Path == "." {
+		return h.home, nil
+	}
+	return h.ServerHandler.RealPath(ctx, req)
 }
 
 func (h *nativeReadHandler) Open(ctx context.Context, req *sshfx.OpenPacket) (sftp.FileHandler, error) {
@@ -144,7 +152,7 @@ func runNativeProbe(t *testing.T, probe, root, fixture string, readOnly bool) ([
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := &nativeReadHandler{}
+	handler := &nativeReadHandler{home: mountTestRemotePath(root)}
 	if readOnly {
 		handler.later = make(chan struct{})
 	}
@@ -155,11 +163,11 @@ func runNativeProbe(t *testing.T, probe, root, fixture string, readOnly bool) ([
 	pin := fmt.Sprintf("%x", sha256.Sum256(host.PublicKey().Marshal()))
 	cmd := exec.CommandContext(ctx, probe, "--ssh-host", "127.0.0.1", "--ssh-port", fmt.Sprint(listener.Addr().(*net.TCPAddr).Port),
 		"--stats", "--user", "test", "--auth", "password", "--secret-stdin", "--host-key-sha256", pin,
-		"--remote-root", mountTestRemotePath(root), "--mount-point", fixture)
+		"--managed", "--remote-root", "~", "--mount-point", fixture)
 	if readOnly {
 		cmd.Args = append(cmd.Args, "--read-only")
 	}
-	cmd.Stdin = strings.NewReader("test\n")
+	cmd.Stdin = strings.NewReader("test\nmount\n")
 	var log bytes.Buffer
 	cmd.Stderr = &log
 	output, err := cmd.Output()
@@ -167,6 +175,17 @@ func runNativeProbe(t *testing.T, probe, root, fixture string, readOnly bool) ([
 	serverErr := <-done
 	if err != nil || (serverErr != nil && serverErr != io.EOF) {
 		t.Fatalf("probe: %v, server: %v, output: %s", err, serverErr, log.String())
+	}
+	platform := "unix"
+	if runtime.GOOS == "windows" {
+		platform = "windows"
+	}
+	for _, want := range []string{"prepare probe-host 127.0.0.1 " + platform, handler.home, handler.home} {
+		line, rest, ok := bytes.Cut(output, []byte{'\n'})
+		if !ok || strings.TrimSuffix(string(line), "\r") != want {
+			t.Fatalf("unexpected mount preparation %q, want %q", line, want)
+		}
+		output = rest
 	}
 	var metrics map[string]any
 	if err := json.Unmarshal(log.Bytes(), &metrics); err != nil {
@@ -194,6 +213,25 @@ func serveNativeProbe(listener net.Listener, config *ssh.ServerConfig, handler *
 	}
 	defer conn.Close()
 	go ssh.DiscardRequests(requests)
+	query, ok := <-channels
+	if !ok || query.ChannelType() != "session" {
+		return fmt.Errorf("expected hostname session")
+	}
+	command, requests, err := query.Accept()
+	if err != nil {
+		return err
+	}
+	request, ok := <-requests
+	if !ok || request.Type != "exec" || !bytes.Equal(request.Payload, ssh.Marshal(struct{ Command string }{"hostname"})) {
+		return fmt.Errorf("expected hostname query")
+	}
+	if err := request.Reply(true, nil); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(command, "probe-host\r\n"); err != nil {
+		return err
+	}
+	command.Close()
 	ch, ok := <-channels
 	if !ok || ch.ChannelType() != "session" {
 		return fmt.Errorf("expected SSH session")

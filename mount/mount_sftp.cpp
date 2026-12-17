@@ -53,21 +53,52 @@ task<results<>> deadline() {
 } // namespace
 
 sftp_mount::sftp_mount(csio::io_context &ctx, csio::tcp_socket &sock, ssh_session session,
-                       str path, bool rw)
-    : context(ctx), socket(sock), sftp(sftp_new(session)), root(std::move(path)),
+                       str path, bool rw, bool managed, bool windows)
+    : context(ctx), socket(sock), sftp(sftp_new(session)), root(std::move(path)), windows_paths(windows),
       writable(rw) {
     if (!sftp || sftp_init(sftp.get()) != SSH_OK)
         throw std::runtime_error("Cannot start SFTP subsystem");
-    // SFTP v3 resolves relative paths from the login directory. Expand only a
-    // standalone tilde component, never a shell expression or another user's home.
+    auto drive = [](const str &value) {
+        return value.size() >= 2 && (value[0] | 32) >= 'a' && (value[0] | 32) <= 'z' && value[1] == ':';
+    };
+    auto normalize = [&](str value) {
+        std::replace(value.begin(), value.end(), '\\', '/');
+        if (drive(value)) {
+            if (value.size() < 3 || value[2] != '/')
+                throw std::invalid_argument("Expected an absolute drive path");
+            value.insert(0, "/");
+        } else if (value.starts_with("//")) {
+            value.replace(0, 2, "/unc/");
+        }
+        return value;
+    };
+    auto resolve = [&](const char *name) {
+        ssh_ptr<char *, ssh_string_free_char> resolved(sftp_canonicalize_path(sftp.get(), name));
+        if (!resolved)
+            throw std::runtime_error("Cannot resolve SFTP directory");
+        return str(resolved.get());
+    };
+    if (managed) {
+        home = resolve(".");
+        windows_paths = windows_paths || drive(home) ||
+                        (home.starts_with('/') && drive(home.substr(1))) ||
+                        home.starts_with("/unc/") || home.starts_with("\\\\");
+        if (windows_paths)
+            home = normalize(home);
+    }
+    if (windows_paths)
+        root = normalize(root);
     if (root == "~" || root.starts_with("~/"))
         root.front() = '.';
-    if (!root.starts_with('/')) {
-        ssh_ptr<char *, ssh_string_free_char> resolved(sftp_canonicalize_path(sftp.get(), root.c_str()));
-        if (!resolved || *resolved != '/')
-            throw std::runtime_error("Cannot resolve SFTP root directory");
-        root = resolved.get();
+    if (managed && root == ".")
+        root = home;
+    else if (!root.starts_with('/') || (managed && root != "/")) {
+        root = resolve(root.c_str());
+        if (windows_paths)
+            root = normalize(root);
     }
+    if (!root.starts_with('/'))
+        throw std::runtime_error("Expected an absolute SFTP root");
     while (!root.empty() && root.back() == '/')
         root.pop_back();
     attrs info{};

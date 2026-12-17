@@ -6,13 +6,17 @@ import (
 	"context"
 	"encoding/gob"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/mnt"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 )
 
@@ -49,7 +53,7 @@ func validateMountConfig(o ftpOptions) error {
 	return nil
 }
 
-func runMountWorker(parent context.Context, config resourceConfig, read func(any) error, enc *gob.Encoder, publish func(resourceStartup) error) error {
+func runMountWorker(parent context.Context, config resourceConfig, read func(any) error, enc *gob.Encoder, publish func(resourceStartup) error) (result error) {
 	o := *config.Mount
 	if err := validateMountConfig(o); err != nil {
 		return err
@@ -59,20 +63,23 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 	defer cancel()
 	unmount := make(chan func(error))
 	go func() {
-		var action string
-		if read(&action) != nil || action != "kill" {
-			cancel()
-			return
-		}
-		select {
-		case unmount <- func(err error) {
-			var reply resourceReply
-			if err != nil {
-				reply.Error = err.Error()
+		defer cancel()
+		for {
+			var action string
+			if read(&action) != nil || action != "kill" {
+				return
 			}
-			_ = enc.Encode(reply)
-		}:
-		case <-ctx.Done():
+			select {
+			case unmount <- func(err error) {
+				var reply resourceReply
+				if err != nil {
+					reply.Error = err.Error()
+				}
+				_ = enc.Encode(reply)
+			}:
+			case <-ctx.Done():
+				return
+			}
 		}
 	}()
 	if o.LocalSource != "" {
@@ -81,6 +88,23 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 	if o.LiveOn {
 		return fmt.Errorf("native mount does not support suspension")
 	}
+	timeout := time.Duration(o.StartupTimeoutNanos)
+	if timeout == 0 {
+		timeout = defaultMountIOTimeout
+	}
+	expired := make(chan struct{})
+	deadline := time.AfterFunc(timeout, func() {
+		close(expired)
+		cancel()
+	})
+	defer func() {
+		deadline.Stop()
+		select {
+		case <-expired:
+			result = fmt.Errorf("mount startup timed out after %s (including SSH authentication)", timeout)
+		default:
+		}
+	}()
 	dest, err := sshio.ResolveDirectDestination(ctx, sshio.Options{Host: o.Host, Args: o.SSH, Directory: o.SSHDirectory})
 	if err != nil {
 		return err
@@ -129,7 +153,7 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 			defer os.Remove(point)
 		}
 	}
-	args = append(args, "--remote-root", o.Remote, "--mount-point", point)
+	args = append(args, "--managed", "--remote-root", o.Remote, "--mount-point", point)
 	if o.ReadOnly {
 		args = append(args, "--read-only")
 	}
@@ -163,28 +187,67 @@ func runMountWorker(parent context.Context, config resourceConfig, read func(any
 	if _, err := input.Write([]byte{'\n'}); err != nil {
 		return err
 	}
-	line, err := bufio.NewReader(output).ReadString('\n')
-	if err != nil || strings.TrimSpace(line) != "ready" {
+	scanner := bufio.NewScanner(output)
+	scanner.Buffer(nil, 8192)
+	if !scanner.Scan() {
+		return fmt.Errorf("native mount failed before preparation")
+	}
+	fields := strings.Fields(scanner.Text())
+	if len(fields) != 4 || fields[0] != "prepare" || net.ParseIP(fields[2]) == nil ||
+		(fields[3] != "windows" && fields[3] != "unix") {
+		return fmt.Errorf("invalid native mount preparation")
+	}
+	hostname, address, windows := fields[1], fields[2], fields[3] == "windows"
+	if !scanner.Scan() || !validMountRoot(scanner.Text()) {
+		return fmt.Errorf("invalid remote home")
+	}
+	s.record.RemoteHome = path.Clean(scanner.Text())
+	if !scanner.Scan() || !validMountRoot(scanner.Text()) {
+		return fmt.Errorf("invalid remote root")
+	}
+	root := path.Clean(scanner.Text())
+	if err := prepareHostMount(ctx, s.record.UID, hostname, address, root, windows); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(input, "mount\n"); err != nil {
+		return err
+	}
+	if !scanner.Scan() || scanner.Text() != "ready" {
 		return fmt.Errorf("native mount did not become ready")
 	}
-	s.record.Remote, s.record.Mountpoint = o.Remote, mountPath(point)
-	if err := publish(resourceStartup{ResourceRecord: s.record, Mount: &mountStartup{Destination: dest}}); err != nil {
+	if !deadline.Stop() {
+		<-expired
+		return context.DeadlineExceeded
+	}
+	dest.PeerIP = address
+	s.record.PeerHostname, s.record.HostIP = hostname, address
+	s.record.Remote, s.record.WindowsPaths = root, windows
+	s.record.Mountpoint = mountPath(point)
+	if runtime.GOOS == "windows" {
+		// The volume exposes synthetic ancestors. Only the subtree is a shell destination.
+		relative := strings.TrimPrefix(mnt.MirrorPath(root, windows), "/")
+		s.record.Mountpoint = filepath.Join(s.record.Mountpoint, filepath.FromSlash(relative))
+	}
+	ready := mountStartup{Destination: dest, WindowsPaths: windows}
+	if err := publish(resourceStartup{ResourceRecord: s.record, Mount: &ready}); err != nil {
 		return err
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	select {
-	case err := <-done:
-		return err
-	case reply := <-unmount:
-		if runtime.GOOS == "windows" {
-			input.Close()
-		} else if err := exec.CommandContext(ctx, "fusermount3", "-u", "--", point).Run(); err != nil {
+	for {
+		select {
+		case err := <-done:
+			return err
+		case reply := <-unmount:
+			if runtime.GOOS == "windows" {
+				input.Close()
+			} else if out, err := exec.CommandContext(ctx, "fusermount3", "-u", "--", point).CombinedOutput(); err != nil {
+				reply(fmt.Errorf("unmount %s: %w: %s", point, err, bytes.TrimSpace(out)))
+				continue
+			}
+			err := <-done
 			reply(err)
 			return err
 		}
-		err := <-done
-		reply(err)
-		return err
 	}
 }

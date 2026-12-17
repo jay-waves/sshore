@@ -34,7 +34,8 @@ class sftp_mount {
     csio::io_context &context;
     csio::tcp_socket &socket;
     detail::ssh_ptr<sftp_session, sftp_free> sftp;
-    str root;
+    str root, home;
+    bool windows_paths{};
     const bool writable;
     session_queue queue;
     metadata_cache cache;
@@ -57,8 +58,10 @@ class sftp_mount {
 #ifdef _WIN32
     volume_mirror mirror{"/", false, false};
 #endif
-    sftp_mount(csio::io_context &, csio::tcp_socket &, ssh_session, str, bool = false);
+    sftp_mount(csio::io_context &, csio::tcp_socket &, ssh_session, str, bool, bool managed, bool windows);
     str remote_root() const { return root.empty() ? "/" : root; }
+    const str &remote_home() const { return home; }
+    bool uses_windows_paths() const { return windows_paths; }
     bool read_write() const { return writable; }
     int stat(const str &, attrs &);
     int readlink(const char *, char *, size_t);

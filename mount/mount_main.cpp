@@ -2,6 +2,29 @@
 #include "mount_sftp.hpp"
 
 namespace {
+std::string remote_hostname(ssh_session session) {
+    ssho::detail::ssh_ptr<ssh_channel, ssh_channel_free> channel(ssh_channel_new(session));
+    if (!channel || ssh_channel_open_session(channel.get()) != SSH_OK ||
+        ssh_channel_request_exec(channel.get(), "hostname") != SSH_OK)
+        throw std::runtime_error("Cannot query remote hostname");
+    ssh_channel_send_eof(channel.get());
+    std::string name;
+    char buffer[256];
+    for (;;) {
+        int n = ssh_channel_read(channel.get(), buffer, sizeof buffer, 0);
+        if (n < 0 || name.size() + n > sizeof buffer)
+            throw std::runtime_error("Invalid remote hostname response");
+        if (!n)
+            break;
+        name.append(buffer, n);
+    }
+    while (!name.empty() && (name.back() == '\r' || name.back() == '\n'))
+        name.pop_back();
+    if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != name.npos)
+        throw std::runtime_error("Invalid remote hostname");
+    return name;
+}
+
 int run(int argc, char **argv) {
     cxxopts::Options options("ssho-mount", "SFTP mount");
     options.add_options()("h,help", "Show help")
@@ -12,6 +35,7 @@ int run(int argc, char **argv) {
     options.add_options()("mirror", "Expose the remote subtree under its full path")
                          ("windows-paths", "Map Windows drive letters and match mirror names without case");
 #endif
+    options.add_options()("managed", "Wait for daemon approval before mounting");
     options.add_options()("stats", "Write mount counters to stderr at shutdown");
     add_ssh_options(options);
     auto args = options.parse(argc, argv);
@@ -46,15 +70,10 @@ int run(int argc, char **argv) {
     auto root = required("remote-root");
     if (point.front() == '-')
         throw std::invalid_argument("Invalid mount point");
+    const bool managed = args["managed"].as<bool>();
+    bool windows = false;
 #ifdef _WIN32
-    if (args["windows-paths"].as<bool>()) {
-        std::replace(root.begin(), root.end(), '\\', '/');
-        if (root.size() >= 2 && ssho::volume_mirror::letter(root[0]) && root[1] == ':') {
-            if (root.size() < 3 || root[2] != '/')
-                throw std::invalid_argument("Expected an absolute drive path");
-            root.insert(0, "/");
-        }
-    }
+    windows = args["windows-paths"].as<bool>();
 #endif
     winsock network;
 #ifdef _WIN32
@@ -62,10 +81,24 @@ int run(int argc, char **argv) {
         throw std::runtime_error("winsock initialization failed");
 #endif
     return with_ssh(client, [&](auto &context, auto &socket, ssh_session session) {
-        ssho::sftp_mount remote(context, socket, session, root, writable);
+        const auto hostname = managed ? remote_hostname(session) : std::string{};
+        ssho::sftp_mount remote(context, socket, session, root, writable, managed, windows);
 #ifdef _WIN32
-        remote.mirror = {remote.remote_root(), args["mirror"].as<bool>(), args["windows-paths"].as<bool>()};
+        remote.mirror = {remote.remote_root(), args["mirror"].as<bool>(), remote.uses_windows_paths()};
 #endif
+        if (managed) {
+            const auto path = remote.remote_root();
+            const auto &home = remote.remote_home();
+            for (const auto &value : {std::string_view(path), std::string_view(home)})
+                if (!value.starts_with('/') || value.size() > 4096 || value.find_first_of("\r\n") != value.npos)
+                    throw std::runtime_error("Invalid remote directory");
+            std::cout << "prepare " << hostname << ' ' << socket.remote_endpoint().address().to_string()
+                      << ' ' << (remote.uses_windows_paths() ? "windows" : "unix")
+                      << '\n' << home << '\n' << path << std::endl;
+            std::string action;
+            if (!std::getline(std::cin, action) || action != "mount")
+                throw std::runtime_error("Mount startup cancelled");
+        }
         int rc = ssho::serve_mount(remote, point);
         if (args["stats"].as<bool>()) {
             const auto &m = remote.metrics();

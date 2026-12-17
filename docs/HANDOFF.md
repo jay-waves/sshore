@@ -12,7 +12,8 @@ libssh 负责 SSH/SFTP，Capy、Corosio 负责异步 I/O，LLFIO 用于原生文
 ## 已落地的边界
 
 - [x] [启动器](../cmd/sshore/mnt.go) 调用 [ssho-mount](../mount/mount_main.cpp)，
-  通过参数传目的地和挂载选项，stdin 输入一行凭据，stdout 返回 ready。
+  通过参数传目的地和挂载选项，stdin 输入一行凭据。受管模式先回报 prepare、home、root，
+  收到 mount 后才启动挂载，成功后返回 ready。
   [Windows](../packaging/windows/msi.yaml) 和 [Linux](../packaging/linux/nfpm.yaml) 已列入两个程序。
 - [x] [libssh 客户端](../mount/mount_sftp.cpp) 支持普通文件和目录的基础读写、创建、
   删除、重命名、同步及截断。只读模式拒绝写入。默认可写，包含替换和删除。
@@ -61,14 +62,18 @@ Linux 与 Windows 均已调用。升级 libssh 时验证补丁、符号和重命
 - [ ] [反向挂载](../cmd/sshore/mnt_export.go) 仍引用已删除的 Config、Run、Lifecycle 等。
   迁移 `mount local[:PATH] HOST`，验证客户端
   daemon 持有任务、对端挂载、根目录限制、只读、排除挂载树、断开和双方清理。
+- [x] 直接挂载启动计时覆盖 SSH 解析、认证、准备和 ready，默认一分钟。
+  Linux fusermount3 失败返回诊断，保留 worker 和控制通道供重试。
 - [ ] 端到端跑 CLI → 账户 daemon → worker → SSH。核对已知主机、身份文件、密钥口令、
   密码失败、启动超时、ready 前取消、异常退出、正常卸载和残留目录。凭据不得进入 argv 或日志。
   仅管理已注册且身份匹配的进程。验证 Windows stdin 生命周期、Linux fusermount3 失败处理。
 - [x] worker 用 SFTP REALPATH 解析相对路径、~ 和 ~/，镜像使用解析后的根目录。
   Windows 客户端启用 --windows-paths 时转换绝对盘符路径。
-- [ ] 补回主机名发现、地址和根目录登记、路径冲突检查、UNC 和 shell 工作目录映射。
-  端到端验证 home、盘符与镜像。Linux 默认临时目录，
-  Windows 尝试 Z 至 D。核对 [路径处理](../cmd/sshore/mnt_launch.go) 与旧 mount.go。
+- [x] 受管 worker 在同一 SSH 连接执行 hostname，回报实际对端 IP、REALPATH 主目录和根。
+  Go 调用 Mount.Prepare 检查冲突，登记 shell 目的地和 Windows 镜像对应的实际子目录。
+  通过主目录识别 Windows 盘符与 UNC 拼写。仅允许 SFTP 的账号无法执行 hostname。
+- [ ] 实机核对 home、盘符、UNC、镜像 shell 工作目录、冲突及嵌套替换。
+  Linux 默认临时目录，Windows 尝试 Z 至 D。Go CLI 测试当前受缺失的 internal/tun 阻塞。
 - [ ] 将旧 live.go 的 LiveOn、暂停、重新连接和停止语义移入原生生命周期。
   当前启动器拒绝 LiveOn。重连校验目的地，旧句柄和缓存不可跨会话复用，不能重放不确定的写。
 - [x] 原生客户端组合 SETSTAT/FSETSTAT。SFTP v3 成对更新时间，缺值才查询；
@@ -135,7 +140,7 @@ SSHO_SFTP_PROBE="$PWD/target/windows-x64/bin/ssho-sftp-probe.exe" \
 
 - [x] Windows 原生探针通过 TestNativeMountPipeline 和 TestNativeMountWritesByDefault。
   覆盖重叠读取、EOF、缓存命中、LRU、跨块写入、句柄与路径截断、同步、重命名和清理。
-  本轮补充目录命中、目录项预算与过期、超限不缓存、句柄隔离与关闭失效。
+  受管探针覆盖 hostname、实际 IP、~ 解析和 mount 确认。另覆盖目录命中、目录项预算与过期、超限不缓存、句柄隔离与关闭失效。
   探针使用本地 Go SSH/SFTP 服务，绕过内核挂载和 daemon。
 - 旧构建树若仍指向 native/，从仓库根重新配置。离线复用 libssh 源码时须确认
   [补丁](../cmake/libssh-fsetstat.patch) 中 ssho_rename 和 ssho_fsetstat 均已应用。
