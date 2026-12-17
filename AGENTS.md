@@ -18,6 +18,14 @@
 - Define CLI grammar once. Keep parsing and help free of side effects. Make destructive
   consequences and confirmations explicit.
 
+## C++ implementation
+
+- Write idiomatic C++23 and follow the [C++ Core Guidelines](https://isocpp.github.io/CppCoreGuidelines/).
+- Prefer value semantics and RAII. Use existing resource wrappers and encapsulate any
+  required custom deleters at the library boundary.
+- Prefer the standard library and Corosio. Isolate native socket calls and other OS APIs
+  to cases where the libraries lack the required functionality.
+
 ## Entry points and dispatch
 
 - Public CLI entry is [run](cmd/sshore/cli.go). Define names, aliases, flags, operand counts,
