@@ -172,7 +172,7 @@ func runNativeProbe(t *testing.T, probe, root, fixture string, readOnly bool) ([
 	if err := json.Unmarshal(log.Bytes(), &metrics); err != nil {
 		t.Fatal(err, log.String())
 	}
-	if readOnly && (metrics["read_hits"] != float64(1) || metrics["stat_hits"] != float64(2)) {
+	if readOnly && (metrics["read_hits"] != float64(1) || metrics["stat_hits"] != float64(2) || metrics["list_hits"] != float64(1)) {
 		t.Fatalf("unexpected worker cache counters: %v", metrics)
 	}
 	if !readOnly && metrics["write_bytes"] != float64(96*1024+3) {

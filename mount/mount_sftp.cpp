@@ -127,13 +127,40 @@ int sftp_mount::readlink(const char *path, char *out, size_t capacity) {
 
 int sftp_mount::list(const str &path, listing &items) {
     auto guard = queue.acquire();
-    if (auto hit = writable ? nullptr : listings.find(path)) {
+    items.clear();
+    if (writable)
+        return read_directory(path, items, guard);
+    if (auto hit = cache.list(path)) {
         ++stats.list_hits;
+        guard.unlock();
         items = *hit;
         return 0;
     }
-    items.clear();
-    size_t name_bytes = 0;
+    // READDIR yields between packets. A follower must release the session
+    // before waiting for the original reader to resume.
+    if (auto it = pending_lists.find(path); it != pending_lists.end()) {
+        auto pending = it->second;
+        guard.unlock();
+        const auto &result = pending.get();
+        if (!result.status)
+            items = *result.items;
+        return result.status;
+    }
+    std::promise<list_result> result;
+    pending_lists.emplace(path, result.get_future().share());
+    auto snapshot = std::make_shared<listing>();
+    const int status = read_directory(path, *snapshot, guard);
+    pending_lists.erase(path);
+    if (!status)
+        cache.remember_list(path, snapshot);
+    result.set_value({status, snapshot});
+    guard.unlock();
+    if (!status)
+        items = *snapshot;
+    return status;
+}
+
+int sftp_mount::read_directory(const str &path, listing &items, session_queue::lease &guard) {
     directory dir(sftp_opendir(sftp.get(), (root + path).c_str()));
     if (!dir)
         return error();
@@ -145,8 +172,6 @@ int sftp_mount::list(const str &path, listing &items) {
         if (!a) {
             if (!sftp_dir_eof(dir.get()))
                 return error();
-            if (!writable && items.size() <= 1024 && name_bytes <= 65536)
-                listings.remember(path, items);
             return 0;
         }
         str child(a->name);
@@ -155,7 +180,6 @@ int sftp_mount::list(const str &path, listing &items) {
         if (auto info = describe(a.get())) {
             if (!writable)
                 cache.remember(prefix + child, info);
-            name_bytes += child.size();
             items.push_back({std::move(child), *info});
         }
     }
@@ -237,17 +261,30 @@ static task<read_result> read_window(csio::tcp_socket &socket, sftp_file file, u
 
 int sftp_mount::space(sftp_statvfs_struct &out) {
     auto guard = queue.acquire();
+    if (!writable && std::chrono::steady_clock::now() < volume_expires) {
+        out = volume;
+        return 0;
+    }
     if (!sftp_extension_supported(sftp.get(), "statvfs@openssh.com", "2"))
         return -EOPNOTSUPP;
     filesystem_stats space(sftp_statvfs(sftp.get(), root.empty() ? "/" : root.c_str()));
     if (!space)
         return error();
     out = *space;
+    if (!writable) {
+        volume = out;
+        volume_expires = std::chrono::steady_clock::now() + 2s;
+    }
     return 0;
 }
 
 int sftp_mount::fstat(sftp_file handle, attrs &info) {
     auto guard = queue.acquire();
+    if (auto hit = writable ? nullptr : cache.file(handle)) {
+        ++stats.stat_hits;
+        info = *hit;
+        return 0;
+    }
     attributes a(sftp_fstat(handle));
     if (!a)
         return error();
@@ -255,6 +292,8 @@ int sftp_mount::fstat(sftp_file handle, attrs &info) {
     if (!value)
         return -EIO;
     info = *value;
+    if (!writable)
+        cache.remember_file(handle, info);
     return 0;
 }
 
@@ -409,6 +448,7 @@ int sftp_mount::read(sftp_file handle, u64 offset, char *out, size_t size) {
 
 void sftp_mount::close(sftp_file handle) {
     auto guard = queue.acquire();
+    cache.forget(handle);
     reads.forget(handle);
     sftp_close(handle);
 }

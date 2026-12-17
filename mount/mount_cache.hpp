@@ -6,6 +6,7 @@
 #include <ankerl/unordered_dense.h>
 #include <chrono>
 #include <list>
+#include <memory>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -66,61 +67,123 @@ class read_cache {
     }
 };
 
-// The session lock protects both containers. List nodes own the path strings,
-// so moving dense map entries never invalidates a path or a recency iterator.
-template<class Value, size_t Capacity>
-class path_cache {
+// The session lease protects one LRU. Index keys borrow stable list storage.
+// A negative LSTAT has no info. FSTAT keys live only until the handle closes.
+class metadata_cache {
     using clock = std::chrono::steady_clock;
     struct node {
         str path;
-        Value info;
+        const void *handle;
+        std::optional<attrs> info;
+        std::shared_ptr<const listing> entries;
         clock::time_point expires;
+        size_t bytes;
     };
     using nodes = std::list<node>;
     nodes recent;
-    ankerl::unordered_dense::map<std::string_view, typename nodes::iterator> index;
+    ankerl::unordered_dense::map<std::string_view, nodes::iterator> paths, directories;
+    ankerl::unordered_dense::map<const void *, nodes::iterator> handles;
+    size_t bytes{}, count{};
 
-  public:
-    static constexpr size_t capacity = Capacity;
-    path_cache() = default;
-    path_cache(const path_cache &) = delete;
-    path_cache &operator=(const path_cache &) = delete;
+    void erase(nodes::iterator item) {
+        if (item->entries) {
+            count -= item->entries->size();
+            directories.erase(item->path);
+        } else if (item->handle)
+            handles.erase(item->handle);
+        else
+            paths.erase(item->path);
+        bytes -= item->bytes;
+        recent.erase(item);
+    }
 
-    const Value *find(std::string_view path, clock::time_point now = clock::now()) {
-        auto it = index.find(path);
+    node *lookup(auto &index, auto key, clock::time_point now) {
+        auto it = index.find(key);
         if (it == index.end())
             return nullptr;
         auto item = it->second;
         if (now >= item->expires) {
-            index.erase(it);
-            recent.erase(item);
+            erase(item);
             return nullptr;
         }
         recent.splice(recent.begin(), recent, item);
-        return &item->info;
+        return &*item;
     }
 
-    void remember(std::string_view path, Value info,
-                  clock::time_point now = clock::now()) {
+    void insert(std::string_view path, const void *handle, std::optional<attrs> info,
+                std::shared_ptr<const listing> entries, clock::time_point now) {
         if (path.size() > 4096)
             return;
-        const auto expires = now + std::chrono::seconds(1);
-        if (auto it = index.find(path); it != index.end()) {
-            auto item = it->second;
-            item->info = std::move(info);
-            item->expires = expires;
-            recent.splice(recent.begin(), recent, item);
-            return;
-        }
-        if (recent.size() == capacity) {
-            index.erase(recent.back().path);
-            recent.pop_back();
-        }
-        recent.push_front({str(path), std::move(info), expires});
-        index.emplace(recent.front().path, recent.begin());
+        const auto expiry = now + std::chrono::seconds(entries ? 5 : 1);
+        size_t cost = sizeof(node) + path.size();
+        if (entries) {
+            if (auto it = directories.find(path); it != directories.end())
+                erase(it->second);
+            if (entries->size() > entry_limit)
+                return;
+            cost += sizeof(listing) + entries->capacity() * sizeof(entry);
+            for (const auto &child : *entries)
+                cost += child.name.size();
+            if (cost > byte_limit)
+                return;
+            count += entries->size();
+        } else if (handle)
+            forget(handle);
+        else if (auto it = paths.find(path); it != paths.end())
+            erase(it->second);
+
+        bytes += cost;
+        recent.push_front({str(path), handle, info, entries, expiry, cost});
+        auto item = recent.begin();
+        if (entries)
+            directories.emplace(item->path, item);
+        else if (handle)
+            handles.emplace(handle, item);
+        else
+            paths.emplace(item->path, item);
+        while (paths.size() + handles.size() > capacity || directories.size() > 128 ||
+               count > entry_limit || bytes > byte_limit)
+            erase(std::prev(recent.end()));
+    }
+
+  public:
+    static constexpr size_t capacity = 4096, entry_limit = 32768, byte_limit = 32 * 1024 * 1024;
+    metadata_cache() = default;
+    metadata_cache(const metadata_cache &) = delete;
+    metadata_cache &operator=(const metadata_cache &) = delete;
+
+    const std::optional<attrs> *find(std::string_view path, clock::time_point now = clock::now()) {
+        auto item = lookup(paths, path, now);
+        return item ? &item->info : nullptr;
+    }
+
+    void remember(std::string_view path, std::optional<attrs> info,
+                  clock::time_point now = clock::now()) {
+        insert(path, nullptr, info, {}, now);
+    }
+
+    std::shared_ptr<const listing> list(std::string_view path, clock::time_point now = clock::now()) {
+        auto item = lookup(directories, path, now);
+        return item ? item->entries : nullptr;
+    }
+
+    void remember_list(std::string_view path, std::shared_ptr<const listing> items,
+                       clock::time_point now = clock::now()) {
+        insert(path, nullptr, {}, std::move(items), now);
+    }
+
+    const attrs *file(const void *handle) {
+        auto item = lookup(handles, handle, clock::now());
+        return item ? &*item->info : nullptr;
+    }
+
+    void remember_file(const void *handle, attrs info) {
+        insert({}, handle, info, {}, clock::now());
+    }
+
+    void forget(const void *handle) {
+        if (auto it = handles.find(handle); it != handles.end())
+            erase(it->second);
     }
 };
-// A missing metadata entry and a cached ENOENT are distinct.
-using metadata_cache = path_cache<std::optional<attrs>, 1024>;
-using directory_cache = path_cache<listing, 16>;
 } // namespace ssho

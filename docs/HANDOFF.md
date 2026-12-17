@@ -22,9 +22,9 @@ libssh 负责 SSH/SFTP，Capy、Corosio 负责异步 I/O，LLFIO 用于原生文
 - [x] [调度器](../mount/mount_scheduler.hpp) 按交互和批量两类 FIFO 交替取得会话。
   大读最多在途 8 × 64 KiB，遇前台等待停止追加，短读后排空已提交回复。
   写入每次确认后让出会话。读等待使用 Corosio 和 Capy，元数据操作仍同步。
-- [x] [缓存](../mount/mount_cache.hpp) 仅只读启用。属性含 ENOENT，最多 1,024 路径，
-  每路径最多 4,096 字节。目录最多 16 份，每份上限 1,024 项和 64 KiB 名称。
-  两者 TTL 均 1 秒。8 个 4–128 KiB 未压缩读窗口按句柄匹配，关闭时失效。
+- [x] [缓存](../mount/mount_cache.hpp) 仅只读启用。LSTAT（含 ENOENT）与 FSTAT 共用
+  4,096 项，TTL 1 秒。目录 128 份、合计 32,768 项，TTL 5 秒。两类合计预算估算 32 MiB。
+  容量独立缓存 2 秒。8 个 4–128 KiB 未压缩读窗口及 FSTAT 按句柄匹配，关闭时失效。
 - [x] [LLFIO 服务端](../mount/mount_server.cpp) 可独立运行一条二进制 stdio SFTP v3 会话。
   每会话最多 1,024 个打开文件，请求顺序执行。认证和传输由调用方提供。
   直接导入请求的是远端标准 SFTP 子系统，不能假定已经连接这个服务端。
@@ -96,9 +96,10 @@ Linux 与 Windows 均已调用。升级 libssh 时验证补丁、符号和重命
   区分总在途预算与单批 8 块约束。比较高延迟吞吐与交互尾延迟后决定并发策略。
 - [ ] 恢复排队超时、取消和断连释放，验证授予与取消竞争、两类 FIFO 公平性、连续大写、
   乱序响应、短读缺口、SSH_AGAIN 和超时后请求 ID 清理。禁止多线程同时调用同一 libssh 会话。
-- [ ] 对照旧 cache.go。旧上限为 4,096 元数据、128 目录、32 MiB、32,768 目录项，
-  属性 TTL 1 秒、目录 5 秒、容量 2 秒。恢复分项预算、同键请求合并、STAT/LSTAT 分离、
-  句柄身份、负缓存、目录属性复用和容量缓存。超大列表可不缓存，不能截断返回结果。
+- [x] 恢复只读缓存分项预算和 TTL，复用目录项属性。READDIR 让出会话时，同路径请求
+  等待同一份结果，超预算列表完整返回。其余元数据查询持有会话直至回填。
+- [ ] 单独验证并发目录读取、失败传播和容量往返次数。当前路径查询仅 LSTAT，
+  若增加跟随链接的 STAT，须单独分键。
 - [ ] 补写入、删除、改名两端及父目录失效，阻止在途旧查询回填。对照旧 metadata_windows.go
   评估 64 个元数据句柄、5 秒 TTL 和关闭时排空。验证热目录、小文件及多线程 WinFsp 行为。
 - [ ] 迁移 prefetch.go 和旧启动器的访问历史。旧版保留 30 天，每批最多 10 个候选，
@@ -134,7 +135,10 @@ SSHO_SFTP_PROBE="$PWD/target/windows-x64/bin/ssho-sftp-probe.exe" \
 
 - [x] Windows 原生探针通过 TestNativeMountPipeline 和 TestNativeMountWritesByDefault。
   覆盖重叠读取、EOF、缓存命中、LRU、跨块写入、句柄与路径截断、同步、重命名和清理。
+  本轮补充目录命中、目录项预算与过期、超限不缓存、句柄隔离与关闭失效。
   探针使用本地 Go SSH/SFTP 服务，绕过内核挂载和 daemon。
+- 旧构建树若仍指向 native/，从仓库根重新配置。离线复用 libssh 源码时须确认
+  [补丁](../cmake/libssh-fsetstat.patch) 中 ssho_rename 和 ssho_fsetstat 均已应用。
 - [ ] Linux 使用 linux-x64 和无 .exe 后缀的探针。另测 LLFIO 服务端、真实 FUSE3、
   WinFsp、安装包和完整 CLI。Go 引用清理后恢复全套集成测试。
 - [ ] 迁移 [旧基准](../tests/benchmarks/mount_test.go)。固定同一主机、数据集、网络和挂载模式，

@@ -6,6 +6,7 @@
 #include <boost/corosio/tcp_socket.hpp>
 #include <libssh/sftp.h>
 #include <memory>
+#include <future>
 #include <type_traits>
 
 #ifdef _WIN32
@@ -37,7 +38,14 @@ class sftp_mount {
     const bool writable;
     session_queue queue;
     metadata_cache cache;
-    directory_cache listings;
+    struct list_result {
+        int status;
+        std::shared_ptr<const listing> items;
+    };
+    ankerl::unordered_dense::map<str, std::shared_future<list_result>> pending_lists;
+    int read_directory(const str &, listing &, session_queue::lease &);
+    sftp_statvfs_struct volume{};
+    std::chrono::steady_clock::time_point volume_expires{};
     read_cache<sftp_file> reads;
     struct {
         u64 stat_hits{}, list_hits{}, read_hits{}, read_bytes{}, write_bytes{}, batches{};
