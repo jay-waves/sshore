@@ -4,6 +4,7 @@
 #include "snappy_frame.hpp"
 #include "stdio_stream.hpp"
 #include <fstream>
+#include <fcntl.h>
 #include <iostream>
 #include <cerrno>
 #include <stdexcept>
@@ -42,7 +43,35 @@ static void check_frames(const std::string &fixture) {
 }
 
 // Exercise the same worker, authentication and request engine without a kernel mount.
+static void check_writes(sftp_mount &remote) {
+    sftp_file file{};
+    attrs info{};
+    if (remote.mkdir("/scratch", 0700) ||
+        remote.open("/result", file, O_CREAT | O_EXCL | O_RDWR, 0600))
+        throw std::runtime_error("exclusive creation failed");
+    // Exceed libssh's default write limit, then overwrite inside a previously read window.
+    std::string data(96 * 1024 + 1, 'a');
+    std::string window(4096, 0);
+    bool ok = remote.write(file, 0, data.data(), data.size()) == int(data.size()) &&
+              !remote.fstat(file, info) && info.filesize == data.size() &&
+              remote.read(file, 1, window.data(), window.size()) == int(window.size()) &&
+              remote.write(file, 1, "XY", 2) == 2 &&
+              remote.read(file, 1, window.data(), 2) == 2 && window.starts_with("XY") &&
+              !remote.sync(file);
+    remote.close(file);
+    if (!ok || remote.truncate("/result", 3) ||
+        remote.rename("/result", "/scratch/data", true) ||
+        remote.rename("/scratch/data", "/result", true) || remote.remove("/scratch", true))
+        throw std::runtime_error("write, truncate or directory cleanup failed");
+}
+
 int serve_mount(sftp_mount &remote, std::string fixture) {
+    if (fixture == "write-probe" && remote.read_write()) {
+        check_writes(remote);
+        return 0;
+    }
+    if (remote.read_write() || remote.remove("/document", false) != -EROFS)
+        throw std::runtime_error("read-only mode accepted removal");
     check_lru();
     std::vector<entry> items;
     attrs info{};

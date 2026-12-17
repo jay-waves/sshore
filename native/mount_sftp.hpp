@@ -31,6 +31,7 @@ class sftp_mount {
     csio::tcp_socket &socket;
     std::unique_ptr<sftp_session_struct, decltype(&sftp_free)> sftp;
     std::string root;
+    const bool writable;
     std::mutex lock;
     std::atomic_uint foreground{};
     std::unique_lock<std::mutex> acquire(bool bulk = false);
@@ -42,10 +43,19 @@ class sftp_mount {
     int error() const;
 
   public:
-    sftp_mount(csio::io_context &, csio::tcp_socket &, ssh_session, std::string);
+    sftp_mount(csio::io_context &, csio::tcp_socket &, ssh_session, std::string, bool = false);
+    bool read_write() const { return writable; }
     int stat(const std::string &, attrs &);
     int list(const std::string &, std::vector<entry> &);
-    int open(const std::string &, sftp_file &);
+    int open(const std::string &, sftp_file &, int flags = 0, unsigned mode = 0);
+    int space(sftp_statvfs_struct &);
+    int fstat(sftp_file, attrs &);
+    int write(sftp_file, uint64_t, const char *, size_t);
+    int sync(sftp_file);
+    int mkdir(const char *, unsigned);
+    int remove(const char *, bool directory);
+    int rename(const char *, const char *, bool replace);
+    int truncate(const char *, uint64_t);
     int read(sftp_file, uint64_t, char *, size_t);
     void close(sftp_file);
 };

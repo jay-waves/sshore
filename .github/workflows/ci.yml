@@ -85,17 +85,18 @@ jobs:
       - name: Build Windows runtime and extract signed drivers
         working-directory: native
         run: |
-          cmake --preset windows-x64
+          cmake --preset windows-x64 -DSSHO_FS_SERVER=ON
           cmake --build --preset windows-x64
           ctest --preset windows-x64
           cmake --install ../dist/native-windows-x64 --prefix ../dist
       - name: Native SFTP pipeline
         shell: pwsh
         run: |
-          cmake --build dist/native-windows-x64 --target ssho-sftp-probe
+          cmake --build dist/native-windows-x64 --target ssho-sftp-probe ssho-fs-server
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:SSHO_SFTP_PROBE = "$PWD/dist/native-windows-x64/ssho-sftp-probe.exe"
-          go run ./scripts go test -tags integration ./tests/integration -run '^TestNativeMountPipeline$'
+          $env:SSHO_FS_SERVER = "$PWD/dist/native-windows-x64/ssho-fs-server.exe"
+          go run ./scripts go test -tags integration ./tests/integration -run '^TestNative(Mount|FileServer)'
       - run: go run ./scripts "$PACKAGE_VERSION"
       - name: Windows integration tests
         if: github.event_name != 'pull_request'

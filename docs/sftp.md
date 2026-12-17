@@ -3,6 +3,16 @@
 SSHore uses the vendored [pkg/sftp v2](../sftp/) for remote filesystem mounts.
 Peers negotiate protocol extensions during the SFTP v3 handshake.
 
+## Mount control frame
+
+Before SFTP starts, the agent exchanges a versioned binary control body inside the
+standard four-byte big-endian length frame. The body begins with protocol version,
+message type, flags, a reserved zero byte, and codec ID. Four big-endian uint32-length
+fields follow in order: account, home directory, peer metadata, and error. Version 1 uses
+message types 1 (mount), 2 (ready), and 3 (error); codec IDs 0 (none) and 1
+(`snappy-framed`). Flags bit 0 means read-only and bit 1 means Windows paths. The outer
+service protocol version rejects incompatible peers before dispatch.
+
 ## Paths
 
 The SFTP agent resolves relative names against its working directory. On Windows,

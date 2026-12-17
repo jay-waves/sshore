@@ -33,8 +33,9 @@ task<results<>> deadline() {
 } // namespace
 
 sftp_mount::sftp_mount(csio::io_context &ctx, csio::tcp_socket &sock, ssh_session session,
-                       std::string path)
-    : context(ctx), socket(sock), sftp(sftp_new(session), sftp_free), root(std::move(path)) {
+                       std::string path, bool rw)
+    : context(ctx), socket(sock), sftp(sftp_new(session), sftp_free), root(std::move(path)),
+      writable(rw) {
     if (!sftp || sftp_init(sftp.get()) != SSH_OK)
         throw std::runtime_error("Cannot start SFTP subsystem");
     while (!root.empty() && root.back() == '/')
@@ -69,13 +70,16 @@ int sftp_mount::error() const {
     case SSH_FX_NO_SUCH_FILE:
     case SSH_FX_NO_SUCH_PATH: return -ENOENT;
     case SSH_FX_PERMISSION_DENIED: return -EACCES;
+    case SSH_FX_FILE_ALREADY_EXISTS: return -EEXIST;
+    case SSH_FX_WRITE_PROTECT: return -EROFS;
+    case SSH_FX_OP_UNSUPPORTED: return -EOPNOTSUPP;
     default: return -EIO;
     }
 }
 
 int sftp_mount::stat(const std::string &path, attrs &info) {
     auto guard = acquire();
-    if (auto hit = cache.find(path)) {
+    if (auto hit = writable ? nullptr : cache.find(path)) {
         if (!*hit)
             return -ENOENT;
         info = **hit;
@@ -84,7 +88,7 @@ int sftp_mount::stat(const std::string &path, attrs &info) {
     attributes a(sftp_lstat(sftp.get(), (root + path).c_str()), sftp_attributes_free);
     if (!a) {
         const int rc = error();
-        if (rc == -ENOENT)
+        if (!writable && rc == -ENOENT)
             cache.remember(path, {});
         return rc;
     }
@@ -92,7 +96,8 @@ int sftp_mount::stat(const std::string &path, attrs &info) {
     if (!value)
         return -ENOENT;
     info = *value;
-    cache.remember(path, info);
+    if (!writable)
+        cache.remember(path, info);
     return 0;
 }
 
@@ -111,15 +116,18 @@ int sftp_mount::list(const std::string &path, std::vector<entry> &items) {
         if (child.empty() || child == "." || child == ".." || child.contains('/'))
             continue;
         if (auto info = describe(a.get())) {
-            cache.remember(prefix + child, info);
+            if (!writable)
+                cache.remember(prefix + child, info);
             items.push_back({std::move(child), *info});
         }
     }
 }
 
-int sftp_mount::open(const std::string &path, sftp_file &handle) {
+int sftp_mount::open(const std::string &path, sftp_file &handle, int flags, unsigned mode) {
+    if (!writable && flags != O_RDONLY)
+        return -EROFS;
     auto guard = acquire();
-    handle = sftp_open(sftp.get(), (root + path).c_str(), O_RDONLY, 0);
+    handle = sftp_open(sftp.get(), (root + path).c_str(), flags, mode);
     if (!handle)
         return error();
     sftp_file_set_nonblocking(handle);
@@ -189,6 +197,90 @@ task<read_result> read_window(csio::tcp_socket &socket, sftp_file file, uint64_t
     co_return read_result{valid, eof};
 }
 
+int sftp_mount::space(sftp_statvfs_struct &out) {
+    auto guard = acquire();
+    if (!sftp_extension_supported(sftp.get(), "statvfs@openssh.com", "2"))
+        return -EOPNOTSUPP;
+    auto stats = sftp_statvfs(sftp.get(), root.empty() ? "/" : root.c_str());
+    if (!stats)
+        return error();
+    out = *stats;
+    sftp_statvfs_free(stats);
+    return 0;
+}
+
+int sftp_mount::fstat(sftp_file handle, attrs &info) {
+    auto guard = acquire();
+    attributes a(sftp_fstat(handle), sftp_attributes_free);
+    if (!a)
+        return error();
+    auto value = describe(a.get());
+    if (!value)
+        return -EIO;
+    info = *value;
+    return 0;
+}
+
+int sftp_mount::write(sftp_file handle, uint64_t offset, const char *data, size_t size) {
+    if (!writable)
+        return -EROFS;
+    auto guard = acquire(true);
+    if (sftp_seek64(handle, offset) != SSH_OK)
+        return -EIO;
+    // libssh caps each request to the negotiated server limit and advances the offset.
+    size_t done = 0;
+    while (done < size) {
+        auto n = sftp_write(handle, data + done, size - done);
+        if (n <= 0)
+            return done ? int(done) : (n ? error() : -EIO);
+        done += n;
+    }
+    return int(done);
+}
+
+int sftp_mount::sync(sftp_file handle) {
+    auto guard = acquire();
+    if (!sftp_extension_supported(sftp.get(), "fsync@openssh.com", "1"))
+        return -EOPNOTSUPP;
+    return sftp_fsync(handle) == SSH_OK ? 0 : error();
+}
+
+int sftp_mount::mkdir(const char *path, unsigned mode) {
+    if (!writable)
+        return -EROFS;
+    auto guard = acquire();
+    return sftp_mkdir(sftp.get(), (root + path).c_str(), mode) == SSH_OK ? 0 : error();
+}
+
+int sftp_mount::remove(const char *path, bool directory) {
+    if (!writable)
+        return -EROFS;
+    auto guard = acquire();
+    auto op = directory ? sftp_rmdir : sftp_unlink;
+    return op(sftp.get(), (root + path).c_str()) == SSH_OK ? 0 : error();
+}
+
+int sftp_mount::rename(const char *from, const char *to, bool replace) {
+    if (!writable)
+        return -EROFS;
+    auto guard = acquire();
+    // Never emulate atomic replacement with unlink followed by rename.
+    if (replace != bool(sftp_extension_supported(sftp.get(), "posix-rename@openssh.com", "1")))
+        return -EOPNOTSUPP;
+    return sftp_rename(sftp.get(), (root + from).c_str(), (root + to).c_str()) == SSH_OK
+               ? 0 : error();
+}
+
+int sftp_mount::truncate(const char *path, uint64_t size) {
+    if (!writable)
+        return -EROFS;
+    auto guard = acquire();
+    sftp_attributes_struct attr{};
+    attr.flags = SSH_FILEXFER_ATTR_SIZE;
+    attr.size = size;
+    return sftp_setstat(sftp.get(), (root + path).c_str(), &attr) == SSH_OK ? 0 : error();
+}
+
 int sftp_mount::read(sftp_file handle, uint64_t offset, char *out, size_t size) {
     auto guard = acquire(size > 4096);
     if (owner == handle && offset >= start) {
@@ -225,7 +317,7 @@ int sftp_mount::read(sftp_file handle, uint64_t offset, char *out, size_t size) 
             guard = acquire(size > 4096);
         }
     }
-    if (done >= 4096 && done <= 131072) {
+    if (!writable && done >= 4096 && done <= 131072) {
         cached = encode_snappy({out, static_cast<size_t>(done)});
         cached_size = done;
         owner = handle;

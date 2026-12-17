@@ -33,6 +33,7 @@ struct file {
     UINT64 generation = 0;
     file *next, **link;
     PVOID directory;
+    PVOID client = nullptr;
     ~file() {
         FspFileSystemDeleteDirectoryBuffer(&directory);
     }
@@ -169,6 +170,8 @@ NTSTATUS call(fs *fs, request &r, info *info = nullptr) {
         r.name = node.name.data();
         return m.callback(m.id, &r);
     }
+    if (file.client && node.name.empty() && r.op == op::SetSize)
+        return STATUS_FILE_DELETED;
     // Only send paths when a handle needs to refresh its SFTP cache key.
     if (r.op == op::SetBasic || file.generation != node.generation)
         r.name = node.name.data();
@@ -184,10 +187,7 @@ NTSTATUS call(fs *fs, request &r, info *info = nullptr) {
 
 NTSTATUS volume(fs *fs, volume_info *info) {
     *info = {};
-    struct {
-        UINT64 total, free;
-        WCHAR label[32];
-    } reply{};
+    volume_reply reply{};
     request r{.op = op::volume, .buffer = &reply};
     auto status = call(fs, r);
     info->TotalSize = reply.total;
@@ -341,6 +341,11 @@ const FSP_FILE_SYSTEM_INTERFACE operations = [] {
     return ops;
 }();
 } // namespace
+
+// The native worker owns this slot from Open through Close. Go treats the handle as opaque.
+API PVOID *ssho_fsp_client_slot(PVOID handle) {
+    return &static_cast<file *>(handle)->client;
+}
 
 API NTSTATUS ssho_fsp_add_entries(PVOID *dir, const directory_entry *items, size_t count,
                                   PCWSTR names, size_t units) {

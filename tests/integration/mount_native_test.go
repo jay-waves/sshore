@@ -89,6 +89,35 @@ func TestNativeMountPipeline(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "document"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
+	output, handler := runNativeProbe(t, probe, root, fixture, true)
+	decoded, err := io.ReadAll(snappy.NewReader(bytes.NewReader(output)))
+	if err != nil || !bytes.Equal(decoded, payload) {
+		t.Fatalf("C++ Snappy stream returned %d bytes: %v", len(decoded), err)
+	}
+	if handler.document.Load() != 0 || handler.missing.Load() != 1 {
+		t.Fatalf("unexpected LSTAT requests after READDIR: document=%d, missing=%d",
+			handler.document.Load(), handler.missing.Load())
+	}
+}
+
+func TestNativeMountWritesByDefault(t *testing.T) {
+	probe := os.Getenv("SSHO_SFTP_PROBE")
+	if probe == "" {
+		t.Skip("set SSHO_SFTP_PROBE to the ssho-sftp-probe executable")
+	}
+	root := t.TempDir()
+	runNativeProbe(t, probe, root, "write-probe", false)
+	data, err := os.ReadFile(filepath.Join(root, "result"))
+	if err != nil || string(data) != "aXY" {
+		t.Fatalf("remote result %q, err %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "scratch")); !os.IsNotExist(err) {
+		t.Fatalf("scratch directory still present: %v", err)
+	}
+}
+
+func runNativeProbe(t *testing.T, probe, root, fixture string, readOnly bool) ([]byte, *nativeReadHandler) {
+	t.Helper()
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -117,6 +146,9 @@ func TestNativeMountPipeline(t *testing.T) {
 	cmd := exec.CommandContext(ctx, probe, "--ssh-host", "127.0.0.1", "--ssh-port", fmt.Sprint(listener.Addr().(*net.TCPAddr).Port),
 		"--user", "test", "--auth", "password", "--secret-stdin", "--host-key-sha256", pin,
 		"--remote-root", mountTestRemotePath(root), "--mount-point", fixture)
+	if readOnly {
+		cmd.Args = append(cmd.Args, "--read-only")
+	}
 	cmd.Stdin = strings.NewReader("test\n")
 	var log bytes.Buffer
 	cmd.Stderr = &log
@@ -126,14 +158,7 @@ func TestNativeMountPipeline(t *testing.T) {
 	if err != nil || (serverErr != nil && serverErr != io.EOF) {
 		t.Fatalf("probe: %v, server: %v, output: %s", err, serverErr, log.String())
 	}
-	decoded, err := io.ReadAll(snappy.NewReader(bytes.NewReader(output)))
-	if err != nil || !bytes.Equal(decoded, payload) {
-		t.Fatalf("C++ Snappy stream returned %d bytes: %v", len(decoded), err)
-	}
-	if handler.document.Load() != 0 || handler.missing.Load() != 1 {
-		t.Fatalf("unexpected LSTAT requests after READDIR: document=%d, missing=%d",
-			handler.document.Load(), handler.missing.Load())
-	}
+	return output, handler
 }
 
 func serveNativeProbe(listener net.Listener, config *ssh.ServerConfig, handler *nativeReadHandler) error {

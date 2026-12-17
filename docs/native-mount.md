@@ -1,10 +1,15 @@
-# Native read-only mount worker
+# Native SFTP mount worker
 
 Configure the native CMake preset with `-DSSHO_MOUNT=ON` and build target `ssho-mount`.
-Linux requires fuse3 development files and fusermount3. Windows uses ssho-native and WinFsp.
+Linux requires fuse3 development files and fusermount3. With READDIRPLUS, the worker returns
+attributes from the SFTP directory listing directly to FUSE.
+On Windows, rebuild ssho-native alongside the worker. The worker uses the DLL's
+`ssho_fsp_client_slot` export to keep SFTP state in each WinFsp file context.
 CMake fetches [pinned dependencies](../native/cmake/MountDependencies.cmake) for caching.
 
 Run the worker directly. The public mount command still uses Go.
+The native worker **allows writes, replacement and deletion by default** on both platforms.
+Pass `--read-only` to disable changes and enable the read and attribute caches.
 
 ```
 ssho-mount --ssh-host host --ssh-port 22 --user alice --known-hosts known_hosts \
@@ -18,6 +23,19 @@ letter like X: and keep stdin open until unmount. On Linux use fusermount3 -u /m
 The worker shares SSH setup with tunnel and opens the standard SFTP subsystem directly.
 It requires a trusted remote tree. The root is a path prefix, not a security boundary.
 Only regular files and directories are supported. Use stable data for cache testing.
+
+## Filesystem callbacks
+
+The [FUSE adapter](../native/mount_linux.cpp) uses direct I/O for writable mounts. Both
+adapters bypass the worker caches in this mode. The [WinFsp adapter](../native/mount_client_windows.cpp)
+uses open handles for data and size queries, including after a rename.
+Space queries use the server's statvfs extension. Sync requires fsync@openssh.com.
+
+libssh selects POSIX replacement when the server offers posix-rename@openssh.com.
+A conflicting rename mode returns unsupported. The worker never deletes the destination
+as a separate step. Truncation uses a path because libssh lacks handle-based SETSTAT.
+Linux rejects handle-only truncation. On Windows, avoid concurrent external path replacement
+during resize. Timestamp and permission changes are still unsupported.
 
 ## Native SFTP requests
 
@@ -44,12 +62,47 @@ carries ordinary SFTP packets. Wire compression still requires the Go worker's n
 Build the probe from a configured tree, then run the [integration scenario](../tests/integration/mount_native_test.go)
 from the repository root. The probe uses the worker's SSH and SFTP code with a local Go server.
 It checks overlapping reads, EOF, seeking, metadata request counts, LRU eviction, expiry
-and Snappy interoperability with Go in both directions.
+and Snappy interoperability with Go in both directions. A second scenario checks creation,
+multi-request writes, overwrite visibility, sync, truncation, rename and directory cleanup.
 
 ```sh
 cmake --build dist/native-linux-x64 --target ssho-sftp-probe
 SSHO_SFTP_PROBE="$PWD/dist/native-linux-x64/ssho-sftp-probe" \
-  go run ./scripts go test -tags integration ./tests/integration -run '^TestNativeMountPipeline$'
+  go run ./scripts go test -tags integration ./tests/integration -run '^TestNativeMount'
 ```
 
 On Windows use the windows-x64 build directory and the .exe suffix.
+
+## Experimental LLFIO v2 file server
+
+Configure with `-DSSHO_FS_SERVER=ON` and build target `ssho-fs-server`.
+[Dependencies](../native/cmake/Llfio.cmake) are pinned. The executable is excluded from
+normal builds and installation. The Go daemon and public CLI still use the Go server.
+
+`ssho-fs-server TRUSTED_ROOT [--read-only]` accepts one SFTP v3 session over binary stdio.
+The caller supplies authentication and transport. Run it only on a trusted test tree.
+Paths are relative to a directory handle. A leading slash refers to that directory.
+Parent components are rejected, but symlinks and reparse points can lead outside the tree.
+The server allows writes by default. New files use account defaults with umask 0077 on Linux.
+The server does not implement arbitrary creation permissions, append, path-based stat,
+rename or removal. It cannot yet serve a whole mount.
+
+OPENDIR creates an independent OS cursor. READDIR returns batches with attributes from
+Windows directory records or Linux `fstatat` relative to the open directory. Enumeration
+skips links and does not promise a snapshot. CLOSE releases the cursor.
+The optional `open-at@jay-waves.github.io` version 1 extension takes two SFTP strings,
+the directory handle and a child path. It opens for reading and returns the same handle
+and attributes as open-stat. A rename of the parent does not redirect the lookup.
+
+The [server](../native/mount_server.cpp) owns one table of at most 1,024 open files per
+session. Requests execute in order. The existing open-stat extension returns attributes
+from the opened handle in one reply. Subsequent reads, writes, FSTAT, size changes and
+sync use that handle even when the path is replaced. Create with truncation opens and then
+truncates the same handle. These two steps are visible to other processes.
+
+Run the [Go client scenarios](../tests/integration/mount_server_test.go) from the repository root.
+
+```sh
+SSHO_FS_SERVER="$PWD/dist/native-linux-x64/ssho-fs-server" \
+  go run ./scripts go test -tags integration ./tests/integration -run '^TestNativeFileServer'
+```

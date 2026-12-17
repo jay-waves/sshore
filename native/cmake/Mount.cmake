@@ -1,6 +1,11 @@
-option(SSHO_MOUNT "Enable experimental read-only SFTP worker" OFF)
+option(SSHO_FS_SERVER "Build the experimental LLFIO SFTP stdio server" OFF)
+if(SSHO_FS_SERVER)
+    include(cmake/Llfio.cmake)
+endif()
+
+option(SSHO_MOUNT "Enable experimental SFTP mount worker" OFF)
 include(cmake/MountDependencies.cmake)
-add_library(ssho-sftp OBJECT EXCLUDE_FROM_ALL mount_main.cpp mount_sftp.cpp snappy_frame.cpp)
+add_library(ssho-sftp OBJECT EXCLUDE_FROM_ALL mount_main.cpp mount_sftp.cpp mount_protocol.cpp snappy_frame.cpp)
 target_include_directories(ssho-sftp PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(ssho-sftp
     PUBLIC ssho::ssh unordered_dense::unordered_dense

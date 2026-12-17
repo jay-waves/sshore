@@ -2,6 +2,8 @@
 #include <fuse3/fuse.h>
 #include "mount_sftp.hpp"
 #include <cerrno>
+#include <fcntl.h>
+#include <linux/fs.h>
 #include <unistd.h>
 
 namespace ssho {
@@ -9,50 +11,116 @@ static sftp_mount &remote() {
     return *static_cast<sftp_mount *>(fuse_get_context()->private_data);
 }
 
+static struct stat describe(const attrs &info) {
+    static const auto uid = getuid();
+    static const auto gid = getgid();
+    struct stat st{};
+    st.st_mode = info.directory ? S_IFDIR | 0555 : S_IFREG | 0444;
+    if (remote().read_write())
+        st.st_mode |= 0200;
+    st.st_uid = uid;
+    st.st_gid = gid;
+    st.st_nlink = 1;
+    st.st_size = info.filesize;
+    st.st_mtime = info.mtime;
+    return st;
+}
+
+static sftp_file handle(fuse_file_info *fi) {
+    return reinterpret_cast<sftp_file>(fi->fh);
+}
+
+static int open_file(const char *path, fuse_file_info *fi, int flags, mode_t mode) {
+    sftp_file file{};
+    if (int rc = remote().open(path, file, flags, mode & 0777))
+        return rc;
+    fi->fh = reinterpret_cast<uintptr_t>(file);
+    return 0;
+}
+
+static void enable_writes(fuse_operations &ops) {
+    ops.create = [](const char *path, mode_t mode, fuse_file_info *fi) {
+        return open_file(path, fi, fi->flags | O_CREAT | O_EXCL, mode);
+    };
+    ops.write = [](const char *, const char *data, size_t size, off_t offset, fuse_file_info *fi) {
+        return remote().write(handle(fi), offset, data, size);
+    };
+    ops.fsync = [](const char *, int, fuse_file_info *fi) {
+        return remote().sync(handle(fi));
+    };
+    ops.truncate = [](const char *path, off_t size, fuse_file_info *fi) {
+        // libssh exposes SETSTAT by path only. A name can be reused after open.
+        return fi ? -EOPNOTSUPP : remote().truncate(path, size);
+    };
+    ops.mkdir = [](const char *path, mode_t mode) {
+        return remote().mkdir(path, mode & 0777);
+    };
+    ops.unlink = [](const char *path) { return remote().remove(path, false); };
+    ops.rmdir = [](const char *path) { return remote().remove(path, true); };
+    ops.rename = [](const char *from, const char *to, unsigned flags) {
+        if (flags & ~RENAME_NOREPLACE)
+            return -EOPNOTSUPP;
+        return remote().rename(from, to, flags == 0);
+    };
+}
+
 int serve_mount(sftp_mount &mount, std::string point) {
     fuse_operations ops{};
-    ops.getattr = [](const char *path, struct stat *st, fuse_file_info *) {
-        attrs info{};
-        if (int rc = remote().stat(path, info))
+    ops.statfs = [](const char *, struct statvfs *st) {
+        sftp_statvfs_struct v{};
+        if (int rc = remote().space(v))
             return rc;
         *st = {};
-        st->st_mode = info.directory ? S_IFDIR | 0555 : S_IFREG | 0444;
-        st->st_uid = getuid();
-        st->st_gid = getgid();
-        st->st_nlink = 1;
-        st->st_size = info.filesize;
-        st->st_mtime = info.mtime;
+        st->f_bsize = v.f_bsize;
+        st->f_frsize = v.f_frsize;
+        st->f_blocks = v.f_blocks;
+        st->f_bfree = v.f_bfree;
+        st->f_bavail = v.f_bavail;
+        st->f_files = v.f_files;
+        st->f_ffree = v.f_ffree;
+        st->f_favail = v.f_favail;
+        st->f_namemax = v.f_namemax;
+        return 0;
+    };
+    ops.getattr = [](const char *path, struct stat *st, fuse_file_info *fi) {
+        attrs info{};
+        int rc = fi && fi->fh ? remote().fstat(handle(fi), info) : remote().stat(path, info);
+        if (rc)
+            return rc;
+        *st = describe(info);
         return 0;
     };
     ops.readdir = [](const char *path, void *buf, fuse_fill_dir_t fill, off_t,
-                     fuse_file_info *, fuse_readdir_flags) {
+                     fuse_file_info *, fuse_readdir_flags flags) {
         std::vector<entry> items;
         if (int rc = remote().list(path, items))
             return rc;
         fill(buf, ".", nullptr, 0, {});
         fill(buf, "..", nullptr, 0, {});
-        for (auto &item : items)
-            if (fill(buf, item.name.c_str(), nullptr, 0, {}))
+        const auto mode = flags & FUSE_READDIR_PLUS ? FUSE_FILL_DIR_PLUS : fuse_fill_dir_flags{};
+        for (const auto &item : items) {
+            auto st = describe(item.info);
+            if (fill(buf, item.name.c_str(), &st, 0, mode))
                 break;
+        }
         return 0;
     };
     ops.open = [](const char *path, fuse_file_info *fi) {
-        if ((fi->flags & O_ACCMODE) != O_RDONLY)
-            return -EROFS;
-        sftp_file handle{};
-        int rc = remote().open(path, handle);
-        fi->fh = reinterpret_cast<uintptr_t>(handle);
-        return rc;
+        int flags = fi->flags & (O_ACCMODE | O_TRUNC | O_APPEND);
+        return open_file(path, fi, flags, 0);
     };
     ops.read = [](const char *, char *out, size_t size, off_t offset, fuse_file_info *fi) {
-        return remote().read(reinterpret_cast<sftp_file>(fi->fh), offset, out, size);
+        return remote().read(handle(fi), offset, out, size);
     };
     ops.release = [](const char *, fuse_file_info *fi) {
-        remote().close(reinterpret_cast<sftp_file>(fi->fh));
+        remote().close(handle(fi));
         return 0;
     };
     char name[] = "ssho-mount", foreground[] = "-f", ro[] = "-oro";
-    char *args[] = {name, foreground, ro, point.data(), nullptr};
+    char rw[] = "-orw,direct_io,attr_timeout=0,entry_timeout=0,negative_timeout=0";
+    if (mount.read_write())
+        enable_writes(ops);
+    char *args[] = {name, foreground, mount.read_write() ? rw : ro, point.data(), nullptr};
     return fuse_main(4, args, &ops, &mount);
 }
 } // namespace ssho

@@ -39,6 +39,11 @@ struct request {
 static_assert(sizeof(request) == 88);
 using callback = NTSTATUS (*)(ULONG_PTR, request *);
 
+struct volume_reply {
+    UINT64 total, free;
+    WCHAR label[32];
+};
+
 struct directory_entry {
     metadata info;
     UINT32 offset, length;

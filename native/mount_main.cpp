@@ -3,10 +3,11 @@
 
 namespace {
 int run(int argc, char **argv) {
-    cxxopts::Options options("ssho-mount", "Read-only SFTP mount");
+    cxxopts::Options options("ssho-mount", "SFTP mount");
     options.add_options()("h,help", "Show help")
         ("mount-point", "Local mount point", cxxopts::value<std::string>())
         ("remote-root", "Absolute SFTP directory", cxxopts::value<std::string>());
+    options.add_options()("read-only", "Disable remote changes (default allows writes and deletion)");
     add_ssh_options(options);
     auto args = options.parse(argc, argv);
     if (args.count("help")) {
@@ -36,6 +37,7 @@ int run(int argc, char **argv) {
     ssh_options client;
     parse_ssh(client, args, required, port);
     auto point = required("mount-point");
+    const bool writable = !args["read-only"].as<bool>();
     auto root = required("remote-root");
     if (root.front() != '/' || point.front() == '-')
         throw std::invalid_argument("Invalid root or mount point");
@@ -45,7 +47,7 @@ int run(int argc, char **argv) {
         throw std::runtime_error("winsock initialization failed");
 #endif
     return with_ssh(client, [&](auto &context, auto &socket, ssh_session session) {
-        ssho::sftp_mount remote(context, socket, session, root);
+        ssho::sftp_mount remote(context, socket, session, root, writable);
         return ssho::serve_mount(remote, point);
     });
 }
