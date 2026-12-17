@@ -16,63 +16,7 @@ import (
 	"strconv"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
-	"github.com/jay-waves/sshore/internal/tun"
 )
-
-// Internal invocation: HOST LOCAL_PORT TARGET_IP:PORT VIRTUAL_IP PIN IDENTITY_OR_DASH [SSH_OPTIONS...]
-// The caller supplies the trusted host key pin and a pipe with one secret line.
-func runNativeTunnel(ctx context.Context, args []string) (int, error) {
-	if len(args) < 6 {
-		return 2, fmt.Errorf("expected host, local port, target, virtual IP, SHA256 pin and identity or -")
-	}
-	target, err := netip.ParseAddrPort(args[2])
-	if err != nil || !tun.ValidTarget(target.Addr()) || target.Port() == 0 {
-		return 2, fmt.Errorf("expected a unicast IPv4 tunnel target and TCP port")
-	}
-	virtualIP, err := netip.ParseAddr(args[3])
-	if err != nil || !netip.MustParsePrefix("127.9.0.0/16").Contains(virtualIP) {
-		return 2, fmt.Errorf("expected a virtual IPv4 address in 127.9.0.0/16")
-	}
-	dest, err := sshio.ResolveDirectDestination(ctx, sshio.Options{Host: args[0], Args: args[6:]})
-	if err != nil {
-		return 2, err
-	}
-	workerArgs := []string{
-		"--mode", "client", "--ssh-host", dest.Host, "--ssh-port", dest.Port,
-		"--user", dest.User, "--host-key-sha256", args[4], "--secret-stdin",
-		"--local-port", args[1], "--target-host", target.Addr().String(),
-		"--target-port", fmt.Sprint(target.Port()), "--divert-ip", virtualIP.String(),
-	}
-	if args[5] == "-" {
-		workerArgs = append(workerArgs, "--auth", "password")
-	} else {
-		key, err := filepath.Abs(args[5])
-		if err != nil {
-			return 2, err
-		}
-		workerArgs = append(workerArgs, "--auth", "publickey", "--identity-file", key)
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return 1, err
-	}
-	name := "ssho-tunnel"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	cmd := exec.CommandContext(ctx, filepath.Join(filepath.Dir(exe), name), workerArgs...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
-		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
-			if exit.ExitCode() < 0 || exit.ExitCode() > 255 {
-				return 1, err
-			}
-			return exit.ExitCode(), nil
-		}
-		return 1, err
-	}
-	return 0, nil
-}
 
 func runNativeTunnelConfig(ctx context.Context, tunnel tunConfig) (int, error) {
 	if err := tunnel.validate(); err != nil {

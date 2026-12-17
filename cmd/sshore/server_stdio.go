@@ -63,20 +63,14 @@ func runRemoteService(args []string) error {
 			return err
 		}
 		return writeControlJSON(os.Stdout, stats)
-	case "tun-agent", "tun-reverse-agent":
+	case "tun-reverse-agent":
 		if !tun.ValidTarget(req.TunnelTarget) || tun.ParseProtocol(req.Protocol) == 0 || req.Peer == nil || req.Peer.Kind != "tunnel" {
 			return usage("invalid tunnel request")
 		}
 		if err := validateRemoteTask(*req.Peer); err != nil {
 			return err
 		}
-		if req.Operation == "tun-agent" {
-			return serveTunAgent(agentStdio(), *req.Peer, req.TunnelTarget, req.Protocol)
-		}
-		if tunnelBackend == nil {
-			return errReverseTunUnsupported
-		}
-		return tunnelBackend.serveReverseAgent(agentStdio(), req.Protocol, *req.Peer, req.TunnelTarget)
+		return serveReverseAgent(agentStdio(), req.Protocol, *req.Peer, req.TunnelTarget)
 	}
 	return usage("unknown remote service operation")
 }

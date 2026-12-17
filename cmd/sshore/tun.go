@@ -14,21 +14,6 @@ import (
 	"github.com/jay-waves/sshore/internal/tun"
 )
 
-type tunnelPlatform interface {
-	runWorker([]string) (int, error)
-	newDaemon(*daemonTasks) daemonTunnel
-	serveReverseAgent(*stdioPipe, string, peerRecord, netip.Addr) error
-}
-
-type daemonTunnel interface {
-	runForward(context.Context, resourceConfig, *jsontext.Encoder, net.Conn, io.Writer, localDaemonRequest, *daemonResourceTask) error
-	close()
-}
-
-var tunnelBackend tunnelPlatform
-
-var errReverseTunUnsupported = errors.New("eBPF tunnel worker requires Linux")
-
 type tunConfig struct {
 	Host     string
 	Target   netip.Addr
@@ -36,7 +21,6 @@ type tunConfig struct {
 	SSH      []string
 	Reverse  bool
 	WSL      bool `json:"WSL,omitzero"`
-	WorkerID string
 }
 
 func startTun(tunnel tunConfig) (int, error) {
@@ -77,45 +61,6 @@ func (n tunConfig) validate() error {
 
 func (n tunConfig) transportProtocol() tun.Protocol {
 	return tun.ParseProtocol(n.Protocol)
-}
-
-func (tasks *daemonTasks) runTunTask(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
-	if config.Tunnel.Reverse {
-		return tasks.runReverseTun(ctx, config, enc, client, log, request, task)
-	}
-	if tasks.tunnel == nil {
-		return usage("tunnel is supported on Linux and Windows amd64")
-	}
-	return tasks.tunnel.runForward(ctx, config, enc, client, log, request, task)
-}
-
-func openTunDevice(ctx context.Context, network *tun.Network, config tunConfig, service *resourceService, env []string) (*tunAgent, *tun.Session, error) {
-	connection, err := openTunAgent(ctx, config, service, env)
-	if err != nil {
-		return nil, nil, err
-	}
-	device, err := network.Start(ctx, connection.resource, config.transportProtocol(), tun.StreamDialer{Mux: connection.mux})
-	if err != nil {
-		connection.close()
-		return nil, nil, err
-	}
-	debugf("tunnel established: host=%s target=%s address=%s", config.Host, config.Target, device.Addr())
-	return connection, device, nil
-}
-
-func tunnelPeerAddress(value string) (netip.Addr, error) {
-	peer, err := netip.ParseAddr(value)
-	if err != nil {
-		return netip.Addr{}, fmt.Errorf("tunnel requires a direct SSH connection to a usable IPv4 address")
-	}
-	peer = peer.Unmap()
-	if peer.Is6() {
-		return netip.Addr{}, fmt.Errorf("IPv6 SSH peers are not supported by tunnel yet; use an IPv4 SSH destination")
-	}
-	if !peer.IsGlobalUnicast() {
-		return netip.Addr{}, fmt.Errorf("tunnel requires a direct SSH connection to a usable IPv4 address")
-	}
-	return peer, nil
 }
 
 func (tasks *daemonTasks) runReverseTun(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, log io.Writer, request localDaemonRequest, task *daemonResourceTask) error {

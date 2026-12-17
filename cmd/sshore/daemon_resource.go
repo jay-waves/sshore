@@ -32,6 +32,9 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 	}()
 	config := *request.Resource
 	config.UID = 0
+	if config.Tunnel != nil && !config.Tunnel.Reverse {
+		return errors.New("only reverse tunnels run in the daemon")
+	}
 	config.AccountID = tasks.accountID
 	record := config.record()
 	if record.Kind == "" {
@@ -50,7 +53,7 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 	log := newDiagnosticWriter(logutil.WithID(tasks.log, config.UID.String()), config.kind())
 	defer log.Flush()
 	if config.Tunnel != nil {
-		return tasks.runTunTask(ctx, config, enc, c, log, request, task)
+		return tasks.runReverseTun(ctx, config, enc, c, log, request, task)
 	}
 	return tasks.superviseResourceWorker(ctx, config, enc, c, log, request, task)
 }

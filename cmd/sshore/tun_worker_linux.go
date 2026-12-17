@@ -6,7 +6,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/gob"
-	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -150,7 +149,7 @@ func (w *linuxTunWorker) stop() {
 
 func (w *linuxTunWorker) detach() { w.cmd = nil }
 
-func (linuxTunnelPlatform) runWorker(args []string) (int, error) {
+func runTunWorker(args []string) (int, error) {
 	if len(args) != 2 || !validOpaqueUID(args[0]) || !filepath.IsAbs(args[1]) || filepath.Clean(args[1]) != args[1] {
 		return 2, usage("invalid internal Linux tunnel worker arguments")
 	}
@@ -203,7 +202,7 @@ func (linuxTunnelPlatform) runWorker(args []string) (int, error) {
 		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 		// Keep any bytes Gob reads ahead when a reverse request switches to the mux.
 		reader := bufio.NewReader(conn)
-		if err := gob.NewDecoder(reader).Decode(&request); err != nil || request.WorkerID != args[0] || request.Mode != 'f' && request.Mode != 'r' && request.Mode != 'p' && request.Mode != 'c' || tun.ParseProtocol(request.Protocol) == 0 {
+		if err := gob.NewDecoder(reader).Decode(&request); err != nil || request.WorkerID != args[0] || request.Mode != 'r' && request.Mode != 'p' && request.Mode != 'c' || tun.ParseProtocol(request.Protocol) == 0 {
 			_ = conn.Close()
 			continue
 		}
@@ -220,17 +219,13 @@ func (linuxTunnelPlatform) runWorker(args []string) (int, error) {
 			network.Close()
 			handlers.Wait()
 			return 0, nil
-		case 'f', 'r':
+		case 'r':
 			active.Add(1)
 			handlers.Add(1)
 			go func(conn net.Conn, request linuxTunWorkerRequest) {
 				defer handlers.Done()
 				defer active.Add(-1)
 				defer conn.Close()
-				if request.Mode == 'f' {
-					_, _ = runForwardTunWorker(conn, request, &network, ctx)
-					return
-				}
 				transport := tun.ParseProtocol(request.Protocol)
 				_ = serveReverseTunnelRoute(conn, transport, request.Resource, &network, ctx)
 			}(bufferedConn{Conn: conn, reader: reader}, request)
@@ -312,7 +307,7 @@ func listenLinuxTunWorker(token string) (*net.UnixListener, string, error) {
 }
 
 func connectLinuxTunWorker(request linuxTunWorkerRequest) (net.Conn, error) {
-	if !validOpaqueUID(request.WorkerID) || request.Mode != 'f' && request.Mode != 'r' && request.Mode != 'p' && request.Mode != 'c' || tun.ParseProtocol(request.Protocol) == 0 {
+	if !validOpaqueUID(request.WorkerID) || request.Mode != 'r' && request.Mode != 'p' && request.Mode != 'c' || tun.ParseProtocol(request.Protocol) == 0 {
 		return nil, errors.New("invalid Linux tunnel worker request")
 	}
 	home, err := sshoHomePath()
@@ -425,53 +420,7 @@ func serveReverseTunnelRoute(c net.Conn, protocol tun.Protocol, resource tun.Res
 	return nil
 }
 
-func runForwardTunWorker(conn net.Conn, request linuxTunWorkerRequest, network *tun.Network, parent context.Context) (int, error) {
-	defer conn.Close()
-	enc := gob.NewEncoder(conn)
-	config := request.Config
-	if config.Tunnel == nil || config.Mount != nil || config.Tunnel.Reverse || config.Tunnel.WorkerID != request.WorkerID || config.Tunnel.Protocol != request.Protocol || config.UID == 0 {
-		return 1, errors.New("invalid Linux tunnel worker configuration")
-	}
-	if err := config.Tunnel.validate(); err != nil {
-		return 1, err
-	}
-	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
-	service := &resourceService{record: config.record(), accountID: config.AccountID, auth: config.Auth, directory: request.Directory, log: os.Stderr}
-	connection, device, err := openTunDevice(ctx, network, *config.Tunnel, service, request.Environment)
-	if err != nil {
-		_ = enc.Encode(resourceStartup{Error: err.Error()})
-		return 1, err
-	}
-	defer connection.close()
-	defer device.Close()
-	service.record.HostIP = device.Addr().String()
-	if err := enc.Encode(resourceStartup{ResourceRecord: service.record}); err != nil {
-		return 1, err
-	}
-	go func() {
-		_, _ = io.Copy(io.Discard, conn)
-		cancel()
-	}()
-	go func() {
-		_, _ = io.Copy(io.Discard, connection.control)
-		cancel()
-	}()
-	<-device.Done()
-	return 0, nil
-}
-
-type linuxTunnelPlatform struct{}
-
-func init() { tunnelBackend = linuxTunnelPlatform{} }
-
-type linuxTunDaemon struct{ tasks *daemonTasks }
-
-func (linuxTunnelPlatform) newDaemon(tasks *daemonTasks) daemonTunnel {
-	return linuxTunDaemon{tasks: tasks}
-}
-
-func (linuxTunnelPlatform) serveReverseAgent(c *stdioPipe, protocol string, peer peerRecord, target netip.Addr) error {
+func serveReverseAgent(c *stdioPipe, protocol string, peer peerRecord, target netip.Addr) error {
 	worker, workerID, err := startLinuxTunWorker()
 	if err != nil {
 		return err
@@ -507,78 +456,34 @@ func (linuxTunnelPlatform) serveReverseAgent(c *stdioPipe, protocol string, peer
 	return nil
 }
 
-func (linuxTunDaemon) close() { _ = closeLinuxTunWorker() }
+func closeTunWorker() { _ = closeLinuxTunWorker() }
 
 type linuxTunWorkerRequest struct {
-	Resource    tun.Resource
-	WorkerID    string
-	Mode        byte
-	Protocol    string
-	Config      resourceConfig
-	Directory   string
-	Environment []string
+	Resource tun.Resource
+	WorkerID string
+	Mode     byte
+	Protocol string
 }
 
-func (s linuxTunDaemon) runForward(ctx context.Context, config resourceConfig, enc *jsontext.Encoder, client net.Conn, _ io.Writer, request localDaemonRequest, task *daemonResourceTask) error {
-	n := *config.Tunnel
-	if err := n.validate(); err != nil {
-		return err
+func writeResourceReady(c net.Conn) error {
+	return writeMessage(c, message{Type: "resource_ready", ProtocolVersion: protocolVersion})
+}
+
+func relayRoute(a, b io.ReadWriteCloser) {
+	copied := make(chan struct{}, 2)
+	copyStream := func(dst, src io.ReadWriteCloser) {
+		_, _ = io.Copy(dst, src)
+		copied <- struct{}{}
 	}
-	if !validOpaqueUID(n.WorkerID) {
-		return errors.New("Linux tunnel requires its capability-enabled worker")
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	dec := jsontext.NewDecoder(io.LimitReader(client, daemonBodyLimit))
-	commit := awaitResourceCommit(dec, cancel)
-	requestData := linuxTunWorkerRequest{WorkerID: n.WorkerID, Mode: 'f', Protocol: n.Protocol, Config: config, Directory: request.Directory, Environment: request.Env}
-	worker, err := connectLinuxTunWorker(requestData)
-	if err != nil {
-		return err
-	}
-	defer worker.Close()
-	var startup resourceStartup
-	if err := gob.NewDecoder(io.LimitReader(worker, daemonBodyLimit)).Decode(&startup); err != nil {
-		return fmt.Errorf("Linux tunnel worker startup: %w", err)
-	}
-	if startup.Error != "" {
-		return errors.New(startup.Error)
-	}
-	if startup.UID != config.UID {
-		return errors.New("invalid Linux tunnel worker startup record")
-	}
-	workerDone := make(chan error, 1)
+	go copyStream(a, b)
+	go copyStream(b, a)
+	<-copied
+	closed := make(chan struct{})
 	go func() {
-		_, err := io.Copy(io.Discard, worker)
-		workerDone <- err
+		_ = b.Close()
+		close(closed)
 	}()
-	stopped := make(chan struct{})
-	var stopOnce sync.Once
-	stopWorker := func() error {
-		stopOnce.Do(func() { close(stopped) })
-		return worker.Close()
-	}
-	if err := s.tasks.handoffResource(ctx, client, enc, task, startup.ResourceRecord, nil, commit, func(resourceStopMode) (bool, error) {
-		return false, stopWorker()
-	}); err != nil {
-		return err
-	}
-	select {
-	case <-ctx.Done():
-		_ = stopWorker()
-		return nil
-	case err := <-workerDone:
-		if ctx.Err() != nil {
-			return nil
-		}
-		select {
-		case <-stopped:
-			return nil
-		default:
-		}
-		if err != nil {
-			return fmt.Errorf("Linux tunnel worker stopped: %w", err)
-		}
-		return errors.New("Linux tunnel worker stopped unexpectedly")
-	}
+	_ = a.Close()
+	<-closed
+	<-copied
 }

@@ -326,7 +326,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 	})
 	t.Run("service rejects an incompatible protocol before dispatch", func(t *testing.T) {
 		ctx, _, _ := client(t)
-		for _, operation := range []string{"shell", "mnt-agent", "tun-agent"} {
+		for _, operation := range []string{"shell", "mnt-agent", "tun-reverse-agent"} {
 			reply := raw(t, ctx, operation, sshio.ControlProtocolVersion+1, "new", "wrong-protocol")
 			if reply.ProtocolVersion != sshio.ControlProtocolVersion || !strings.Contains(reply.Error, "incompatible") {
 				t.Fatalf("wrong protocol diagnostic: %+v", reply)
