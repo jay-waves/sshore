@@ -52,6 +52,8 @@ task<results<>> copy_stream_to_udp(csio::udp_socket &socket, stdio_multiplexer::
             co_return {header_error ? header_error
                                     : std::make_error_code(std::errc::protocol_error)};
         const size_t size = load_uint<uint16_t>(header.data());
+        if (size > packet.size())
+            co_return {std::make_error_code(std::errc::message_size)};
         auto [read_error, read_size] =
             co_await capy::read(stream, capy::mutable_buffer(packet.data(), size));
         if (read_error || read_size != size)
@@ -85,8 +87,8 @@ task<results<>> copy_udp_to_stream(csio::udp_socket &socket, stdio_multiplexer::
 
 task<results<>> relay_udp(csio::io_context &context, csio::udp_socket &socket,
                           stdio_multiplexer::stream &stream) {
-    auto outcome = co_await capy::when_any(copy_stream_to_udp(socket, stream),
-                                           copy_udp_to_stream(socket, stream));
+    auto outcome = co_await capy::when_any(udp_pump(copy_stream_to_udp(socket, stream)),
+                                           udp_pump(copy_udp_to_stream(socket, stream)));
     socket.close();
     stream.reset();
     (void)outcome;
@@ -161,7 +163,7 @@ task<results<>> accept_streams(csio::io_context &context,
         auto [error, stream] = co_await multiplexer->accept_stream();
         if (error)
             co_return {error};
-        capy::run_async(executor, [](auto result) noexcept {
+        capy::run_async(executor, [multiplexer](auto result) noexcept {
             using Result = std::decay_t<decltype(result)>;
             if constexpr (std::is_same_v<Result, std::exception_ptr>) {
                 if (result)

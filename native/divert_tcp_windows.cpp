@@ -41,19 +41,19 @@ std::string address_string(uint32_t ip) {
 
 } // namespace
 
-divert_tcp::divert_tcp(uint32_t virtual_ip, uint16_t relay_port) {
+divert_tcp::divert_tcp(uint32_t virtual_ip, uint16_t relay_port, uint8_t protocols) {
     routes_ = ssho_routes_create();
     if (routes_ == nullptr)
         throw std::bad_alloc();
     ssho_routes_host(routes_, virtual_ip, relay_port);
-    const auto filter = "outbound and loopback and ip and !impostor and "
-                        "((tcp or udp) and ip.DstAddr == " +
-                        address_string(virtual_ip) + ")";
+    const std::string transport = protocols == 1 ? "tcp" : protocols == 2 ? "udp" : "(tcp or udp)";
+    const auto filter = "outbound and loopback and ip and !impostor and " + transport +
+                        " and ip.DstAddr == " + address_string(virtual_ip);
     handle_ = ssho_divert_open(filter.c_str(), 1);
     if (handle_ == INVALID_HANDLE_VALUE) {
         ssho_routes_destroy(routes_);
         routes_ = nullptr;
-        throw std::runtime_error("cannot open WinDivert TCP filter");
+        throw std::runtime_error("cannot open WinDivert filter (run from an elevated terminal)");
     }
     pump_ = std::thread([this] {
         std::vector<uint8_t> data(batch_size * max_packet_size);

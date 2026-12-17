@@ -16,8 +16,11 @@ smux stream carries setup. Later streams connect to the selected account daemon 
 `mount DISTRO` keeps its UNC shortcut.
 
 `ssho tunnel DISTRO` returns a virtual IP for TCP on the distribution's `127.0.0.1`.
-`WslLaunch` runs `ssho service` from the distribution's PATH and multiplexes flows over
-stdio. The NAT IP in `user@ip` is for display only. Tunnels require no NAT or SSH server.
+Run it in an elevated terminal. The native Windows client uses `WslLaunch` to run
+`/usr/lib/ssho/ssho-tunnel --mode server --stdio --ready --target-host 127.0.0.1`.
+The server emits one readiness byte, then carries Yamux over the same pipes.
+The client stays in the foreground until Ctrl+C. No daemon, NAT or SSH server is required.
+Native UDP flows expire after two minutes without traffic in either direction.
 Pipe buffering and copying may increase latency or reduce throughput. Consider direct WSL
 NAT access for services bound to that interface, or port forwarding with protocol support.
 
@@ -50,7 +53,7 @@ A connection started inside another shell uses that machine's client, SSH config
 credentials. The outer session stays attached throughout.
 
 The daemon supervises mount workers through their control pipes. Each imported
-host uses SSH or WSL stdio. Windows starts one UAC-elevated tunnel worker
+host managed by the daemon uses SSH. Windows starts one UAC-elevated tunnel worker
 on the first import; it owns the carriers and shares one WinDivert capture.
 Linux starts one worker with `CAP_BPF` and `CAP_NET_ADMIN` on the first import;
 it owns one eBPF capture and forwards matching flows to the carrier selected by
@@ -94,7 +97,7 @@ including WSL managed shells through `WSLENV`. Named IP imports use a suffix, fo
 `WORK_192_168_1_10_IP`. Reverse mappings belong to the remote namespace and are not
 injected into local shells.
 `ssho kill ID` ends the selected protocol task. Windows tunnel shutdown closes that
-host's SSH or WSL connection. Account-daemon shutdown closes the worker pipe and shared
+host's SSH connection. Account-daemon shutdown closes the worker pipe and shared
 WinDivert capture. Linux shutdown detaches the eBPF links.
 `ssho kill --all --reset` clears account state. Stop the daemon and its tasks
 before upgrading the installed program. SSH tunnels require direct IPv4 peers.

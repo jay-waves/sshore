@@ -82,14 +82,6 @@ func openTunAgent(ctx context.Context, config tunConfig, service *resourceServic
 	peer := service.peerTask("tunnel")
 	resource := tun.Resource{Host: config.Host, Target: config.Target}
 	req := remoteServiceRequest{Operation: "tun-agent", TunnelTarget: config.Target, Protocol: config.Protocol, Peer: &peer, onHost: service.observePeer}
-	if config.WSL {
-		process, err := startWSLHostService(ctx, config.Host, req)
-		if err != nil {
-			return nil, err
-		}
-		context.AfterFunc(ctx, func() { _ = process.CloseAndWait() })
-		return connectTunAgent(process, resource)
-	}
 	auth := service.auth
 	connection := remoteService(sshio.Options{
 		Host: config.Host, Args: config.SSH, Environment: env, Directory: service.directory,

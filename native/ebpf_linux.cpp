@@ -50,9 +50,9 @@ struct redirect {
 };
 
 namespace {
-struct socket {
+struct owned_fd {
     int fd;
-    ~socket() {
+    ~owned_fd() {
         if (fd >= 0)
             close(fd);
     }
@@ -62,7 +62,7 @@ struct socket {
 };
 
 int listen_pair(uint16_t port, int *fds) {
-    socket tcp{socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)};
+    owned_fd tcp{socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)};
     if (tcp.fd < 0)
         return errno;
     sockaddr_in addr{};
@@ -78,7 +78,7 @@ int listen_pair(uint16_t port, int *fds) {
 
     // Each UDP relay uses its own 127/8 address on the same port. check
     // IP_PKTINFO before looking up a wildcard socket's destination.
-    socket udp{socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)};
+    owned_fd udp{socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)};
     addr.sin_addr.s_addr = INADDR_ANY;
     if (udp.fd < 0 || setsockopt(udp.fd, IPPROTO_IP, IP_PKTINFO, &enable, sizeof enable) ||
         bind(udp.fd, sa, length))
@@ -93,7 +93,7 @@ extern "C" int ssho_listen_pair(const char *target, uint16_t port, int *fds) try
     if (!target || !*target)
         return listen_pair(port, fds);
     // Never switch the namespace of a thread owned by the Go scheduler.
-    socket ns{open(target, O_RDONLY | O_CLOEXEC)};
+    owned_fd ns{open(target, O_RDONLY | O_CLOEXEC)};
     if (ns.fd < 0)
         return errno;
     int result;

@@ -4,9 +4,11 @@ package tests_test
 
 import (
 	"bufio"
+	"context"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,18 +19,36 @@ import (
 func TestTunnelWSLLoopback(t *testing.T) {
 	distro := os.Getenv("SSHO_TEST_WSL_DISTRO")
 	if distro == "" {
-		t.Skip("set SSHO_TEST_WSL_DISTRO to a registered distribution with ssho and python3")
+		t.Skip("set SSHO_TEST_WSL_DISTRO to a registered distribution with the native tunnel worker and python3")
 	}
 	if ok, err := wsl.IsRegistered(distro); err != nil || !ok {
 		t.Fatalf("WSL distribution %q unavailable: %v", distro, err)
 	}
-	ctx, command := windowsClient(t)
-	importIP := func(source string) string {
-		return tunnelAddress(t, string(windowsRun(t, command("tunnel", source))))
+	binary := os.Getenv("SSHO_TEST_WINDOWS_CLIENT")
+	if binary == "" {
+		t.Skip("set SSHO_TEST_WINDOWS_CLIENT on an elevated Windows runner")
 	}
-	// A bare name must allocate a managed virtual address even when NAT is available.
-	importIP(distro)
-	ip := importIP(distro + ":127.0.0.2:udp")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	const ip = "127.9.42.17"
+	worker := exec.CommandContext(ctx, filepath.Join(filepath.Dir(binary), "ssho-tunnel.exe"),
+		"--mode", "client", "--wsl", distro, "--local-port", "0",
+		"--target-host", "127.0.0.2", "--protocol", "udp", "--divert-ip", ip)
+	worker.Stderr = os.Stderr
+	ready, err := worker.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cancel()
+		_ = worker.Wait()
+	}()
+	if line, err := bufio.NewReader(ready).ReadString('\n'); err != nil || strings.TrimSpace(line) != "READY" {
+		t.Fatalf("WSL tunnel startup %q: %v", line, err)
+	}
 	echo := exec.CommandContext(ctx, "wsl.exe", "-d", distro, "--exec", "python3", "-c", `import socket
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.settimeout(10)

@@ -16,7 +16,6 @@ import (
 
 type tunnelPlatform interface {
 	runWorker([]string) (int, error)
-	launchForward(resourceConfig) (ResourceRecord, error)
 	newDaemon(*daemonTasks) daemonTunnel
 	serveReverseAgent(*stdioPipe, string, peerRecord, netip.Addr) error
 }
@@ -53,20 +52,7 @@ func startTun(tunnel tunConfig) (int, error) {
 		fmt.Fprintln(os.Stdout, record.HostIP)
 		return 0, nil
 	}
-	if !tunnel.WSL {
-		return runNativeTunnelConfig(context.Background(), tunnel)
-	}
-	if tunnelBackend == nil {
-		return 2, usage("tunnel is supported on Linux and Windows amd64")
-	}
-	config := resourceConfig{Tunnel: &tunnel}
-	record, err := tunnelBackend.launchForward(config)
-	if err != nil {
-		return 1, fmt.Errorf("tunnel %s: %w", tunnel.Host, err)
-	}
-	reportResourceStartup(record)
-	fmt.Fprintln(os.Stdout, record.HostIP)
-	return 0, nil
+	return runNativeTunnelConfig(context.Background(), tunnel)
 }
 
 func validateTunnelHost(host string) error {

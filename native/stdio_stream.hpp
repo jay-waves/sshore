@@ -49,7 +49,7 @@ inline bool configure_binary_stdio() noexcept {
 // threads, which remain available for TCP connect and Yamux coroutine work.
 class stdio_stream final {
 public:
-    stdio_stream() {
+    explicit stdio_stream(int input = 0, int output = 1) : input_fd_(input), output_fd_(output) {
 #ifndef _WIN32
         if (pipe2(stop_pipe_, O_CLOEXEC | O_NONBLOCK))
             throw std::system_error(errno, std::generic_category());
@@ -157,16 +157,16 @@ private:
         std::array<std::byte, 16 * 1024> buffer{};
         while (!stopping_) {
 #ifdef _WIN32
-            const int count = _read(0, buffer.data(), static_cast<unsigned int>(buffer.size()));
+            const int count = _read(input_fd_, buffer.data(), static_cast<unsigned int>(buffer.size()));
 #else
-            pollfd fds[] = {{0, POLLIN | POLLHUP, 0}, {stop_pipe_[0], POLLIN, 0}};
+            pollfd fds[] = {{input_fd_, POLLIN | POLLHUP, 0}, {stop_pipe_[0], POLLIN, 0}};
             int ready;
             do {
                 ready = poll(fds, 2, -1);
             } while (ready < 0 && errno == EINTR);
             if (ready <= 0 || (fds[1].revents & POLLIN))
                 return;
-            const auto count = read(0, buffer.data(), buffer.size());
+            const auto count = read(input_fd_, buffer.data(), buffer.size());
 #endif
             std::unique_lock lock(mutex_);
             if (count <= 0) {
@@ -200,17 +200,17 @@ private:
                 const auto remaining = request->data.size() - request->written;
 #ifdef _WIN32
                 const auto count =
-                    _write(1, request->data.data() + request->written,
+                    _write(output_fd_, request->data.data() + request->written,
                            static_cast<unsigned int>(std::min<std::size_t>(remaining, UINT_MAX)));
 #else
-                pollfd fds[] = {{1, POLLOUT | POLLHUP, 0}, {stop_pipe_[0], POLLIN, 0}};
+                pollfd fds[] = {{output_fd_, POLLOUT | POLLHUP, 0}, {stop_pipe_[0], POLLIN, 0}};
                 int ready;
                 do {
                     ready = poll(fds, 2, -1);
                 } while (ready < 0 && errno == EINTR);
                 if (ready <= 0 || (fds[1].revents & POLLIN))
                     return;
-                const auto count = write(1, request->data.data() + request->written,
+                const auto count = write(output_fd_, request->data.data() + request->written,
                                          std::min<std::size_t>(remaining, SSIZE_MAX));
 #endif
                 if (count <= 0) {
@@ -263,6 +263,7 @@ private:
     }
 
     static constexpr std::size_t max_buffered_input = 1024 * 1024;
+    const int input_fd_, output_fd_;
     std::mutex mutex_;
     std::condition_variable input_space_;
     std::condition_variable write_ready_;

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -77,6 +78,14 @@ func runNativeTunnelConfig(ctx context.Context, tunnel tunConfig) (int, error) {
 	if err := tunnel.validate(); err != nil {
 		return 2, err
 	}
+	if tunnel.WSL {
+		ip := nativeTunnelAddress(sshio.Destination{Host: tunnel.Host, Port: "wsl"}, tunnel)
+		return launchNativeTunnel(ctx, ip, []string{
+			"--mode", "client", "--wsl", tunnel.Host, "--local-port", "0",
+			"--target-host", tunnel.Target.String(), "--protocol", tunnel.Protocol,
+			"--divert-ip", ip.String(),
+		}, nil)
+	}
 	destination, err := sshio.ResolveDirectDestination(ctx, sshio.Options{
 		Host: tunnel.Host,
 		Args: tunnel.SSH,
@@ -85,17 +94,6 @@ func runNativeTunnelConfig(ctx context.Context, tunnel tunConfig) (int, error) {
 		return 2, err
 	}
 	virtualIP := nativeTunnelAddress(destination, tunnel)
-	worker, err := os.Executable()
-	if err != nil {
-		return 1, err
-	}
-	worker = filepath.Join(filepath.Dir(worker), "ssho-tunnel")
-	if runtime.GOOS == "windows" {
-		worker += ".exe"
-	} else if worker == "/usr/bin/ssho-tunnel" {
-		worker = "/usr/lib/ssho/ssho-tunnel"
-	}
-
 	identities := make([]string, 0, len(destination.IdentityFiles))
 	for _, path := range destination.IdentityFiles {
 		info, statErr := os.Stat(path)
@@ -143,27 +141,32 @@ func runNativeTunnelConfig(ctx context.Context, tunnel tunConfig) (int, error) {
 		args = append(args, "--virtual-ip", virtualIP.String(), "--cgroup-path", cgroup)
 	}
 
+	return launchNativeTunnel(ctx, virtualIP, args, append(secret, '\n'))
+}
+
+func launchNativeTunnel(ctx context.Context, virtualIP netip.Addr, args []string, input []byte) (int, error) {
+	defer clear(input)
+	worker, err := os.Executable()
+	if err != nil {
+		return 1, err
+	}
+	worker = filepath.Join(filepath.Dir(worker), "ssho-tunnel")
+	if runtime.GOOS == "windows" {
+		worker += ".exe"
+	} else if worker == "/usr/bin/ssho-tunnel" {
+		worker = "/usr/lib/ssho/ssho-tunnel"
+	}
+
 	cmd := exec.CommandContext(ctx, worker, args...)
+	if input != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
 	cmd.Stderr = os.Stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return 1, err
 	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return 1, err
-	}
 	if err := cmd.Start(); err != nil {
-		return 1, err
-	}
-	if _, err := stdin.Write(append(secret, '\n')); err != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		return 1, err
-	}
-	if err := stdin.Close(); err != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
 		return 1, err
 	}
 	ready, err := bufio.NewReader(stdout).ReadString('\n')

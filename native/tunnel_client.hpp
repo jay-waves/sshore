@@ -23,7 +23,8 @@ struct tunnel_client_config {
     bool report_ready = false;
 };
 
-task<results<>> run_tunnel_client(csio::io_context &context, ssh_channel_stream &transport,
+template <class Transport>
+task<results<>> run_tunnel_client(csio::io_context &context, Transport &transport,
                                   tunnel_client_config config);
 
 } // namespace ssho

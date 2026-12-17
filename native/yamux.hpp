@@ -61,6 +61,7 @@ public:
     bool is_closed() const;
     bool close_write(uint32_t stream_id);
     void reset(uint32_t stream_id);
+    void release(uint32_t id) { streams_.erase(id); }
     bool pop_outbound(frame *frame);
 
 private:
@@ -79,6 +80,7 @@ private:
 
     void queue(frame_header header, std::span<const std::byte> payload = {});
     uint32_t next_stream_id_;
+    uint32_t last_remote_id_ = 0;
     role role_;
     uint32_t stream_window_;
     bool closed_ = false;

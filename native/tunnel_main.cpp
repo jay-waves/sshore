@@ -3,6 +3,9 @@
 #include "stdio_stream.hpp"
 #include "tunnel_client.hpp"
 #include "tunnel_server.hpp"
+#ifdef _WIN32
+#include "tunnel_wsl_windows.hpp"
+#endif
 
 namespace {
 struct client : ssh_options {
@@ -12,6 +15,18 @@ struct client : ssh_options {
     ssho::arr<ssho::u8, 4> virtual_ip{};
     ssho::u8 protocol_mask = 3;
 };
+
+int forward(auto &context, auto &transport, const client &client) {
+    ssho::tunnel_client_config tunnel_config;
+    tunnel_config.listener_port = client.local_port;
+    tunnel_config.target_port = client.target_port;
+    tunnel_config.divert_ip = client.divert_ip;
+    tunnel_config.cgroup_path = client.cgroup;
+    tunnel_config.virtual_ip = client.virtual_ip;
+    tunnel_config.protocol_mask = client.protocol_mask;
+    tunnel_config.report_ready = true;
+    return execute(context, ssho::run_tunnel_client(context, transport, std::move(tunnel_config)));
+}
 
 int run_client(const client &client, const std::string &destination) {
     return with_ssh(client, [&](auto &context, auto &socket, ssh_session session) {
@@ -23,16 +38,7 @@ int run_client(const client &client, const std::string &destination) {
             throw std::runtime_error("Cannot start remote ssho-tunnel");
         ssh_set_blocking(session, 0);
         ssho::ssh_channel_stream transport(socket, session, channel.get());
-        ssho::tunnel_client_config tunnel_config;
-        tunnel_config.listener_port = client.local_port;
-        tunnel_config.target_port = client.target_port;
-        tunnel_config.divert_ip = client.divert_ip;
-        tunnel_config.cgroup_path = client.cgroup;
-        tunnel_config.virtual_ip = client.virtual_ip;
-        tunnel_config.protocol_mask = client.protocol_mask;
-        tunnel_config.report_ready = true;
-        int status =
-            execute(context, ssho::run_tunnel_client(context, transport, std::move(tunnel_config)));
+        int status = forward(context, transport, client);
         ssh_set_blocking(session, 1);
         constexpr long timeout = 5;
         set_option(session, SSH_OPTIONS_TIMEOUT, &timeout);
@@ -46,12 +52,16 @@ int run_client(const client &client, const std::string &destination) {
 }
 
 int run(int argc, char **argv) {
-    cxxopts::Options options("ssho-tunnel", "run one fixed TCP tunnel");
+    cxxopts::Options options("ssho-tunnel", "Run a TCP or UDP tunnel");
     options.add_options()("h,help", "Show help")("mode", "client or server",
                                                  cxxopts::value<std::string>())(
         "target-host", "Destination IPv4", cxxopts::value<std::string>())(
         "target-port", "Destination TCP port",
-        cxxopts::value<std::string>())("stdio", "Server: Yamux over stdin/stdout");
+        cxxopts::value<std::string>())("stdio", "Yamux over stdin/stdout")(
+        "ready", "Server: write a readiness byte before Yamux");
+#ifdef _WIN32
+    options.add_options("client")("wsl", "Registered WSL distribution", cxxopts::value<std::string>());
+#endif
     add_ssh_options(options);
     options.add_options("client")("local-port", "Loopback TCP port",
                                                                 cxxopts::value<std::string>())(
@@ -97,15 +107,27 @@ int run(int argc, char **argv) {
     if (mode == "server") {
         for (const auto &arg : args.arguments()) {
             auto key = arg.key();
-            if (key != "mode" && key != "stdio" && key != "target-host" && key != "target-port")
+            if (key != "mode" && key != "stdio" && key != "ready" &&
+                key != "target-host" && key != "target-port")
                 throw std::invalid_argument("Invalid server option --" + key);
         }
         if (!args["stdio"].as<bool>())
             throw std::invalid_argument("Missing --stdio");
     } else if (mode == "client") {
-        if (args.count("stdio"))
-            throw std::invalid_argument("client forbids --stdio");
-        parse_ssh(client, args, required, port);
+        if (args.count("stdio") || args.count("ready"))
+            throw std::invalid_argument("--stdio and --ready require server mode");
+#ifdef _WIN32
+        if (args.count("wsl")) {
+            for (const auto &arg : args.arguments()) {
+                const auto key = arg.key();
+                if (key != "mode" && key != "wsl" && key != "target-host" &&
+                    key != "target-port" && key != "local-port" && key != "divert-ip" && key != "protocol" &&
+                    key != "remote-worker")
+                    throw std::invalid_argument("Invalid WSL option --" + key);
+            }
+        } else
+#endif
+            parse_ssh(client, args, required, port);
         client.local_port = port("local-port", true);
         client.target_port = target_port;
         if (args.count("divert-ip")) {
@@ -154,14 +176,28 @@ int run(int argc, char **argv) {
 
     winsock winsock;
 #ifdef _WIN32
+    _setmode(1, _O_BINARY);
     if (!winsock.ok)
         throw std::runtime_error("winsock initialization failed");
+#endif
+#ifdef _WIN32
+    if (mode == "client" && args.count("wsl")) {
+        const auto worker = args.count("remote-worker") ? client.worker : "/usr/lib/ssho/ssho-tunnel";
+        ssho::wsl_tunnel guest(required("wsl"), worker, target);
+        csio::io_context context{1};
+        ssho::stdio_stream transport(guest.input(), guest.output());
+        const int status = forward(context, transport, client);
+        guest.check_exit();
+        return status;
+    }
 #endif
     if (mode == "client")
         return run_client(client, "--target-host " + target);
     if (!ssho::configure_binary_stdio())
         throw std::runtime_error("Cannot configure binary stdio");
     csio::io_context context{1};
+    if (args["ready"].as<bool>())
+        std::cout << "R" << std::flush;
     return execute(context, ssho::run_tunnel_server(context, target, target_port));
 }
 

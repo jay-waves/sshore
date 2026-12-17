@@ -740,7 +740,7 @@ Export a local directory to an explicit SSH host
 Import TCP services on the SSH host (127.0.0.1) and print the assigned virtual IP
   ssho tunnel work
 
-Import UDP services from a WSL distribution on Windows
+Import WSL UDP services in an elevated Windows terminal (Ctrl+C to stop)
   ssho tunnel Fedora7104:127.0.0.2:udp
 
 Import a different IPv4 address reachable from work

@@ -14,8 +14,16 @@
 #include <array>
 #include <cstddef>
 #include <system_error>
+#include <utility>
 
 namespace ssho {
+
+// capy::when_any selects the first success. EOF and I/O errors also end
+// a UDP association and must cancel the pump waiting in the other direction.
+inline task<results<>> udp_pump(task<results<>> operation) {
+    (void)co_await std::move(operation);
+    co_return {error_code{}};
+}
 
 template <typename Socket, typename Stream>
 task<results<>> copy_socket_to_stream(Socket &socket, Stream &stream) {

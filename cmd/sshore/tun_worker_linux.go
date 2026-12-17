@@ -509,21 +509,6 @@ func (linuxTunnelPlatform) serveReverseAgent(c *stdioPipe, protocol string, peer
 
 func (linuxTunDaemon) close() { _ = closeLinuxTunWorker() }
 
-func (linuxTunnelPlatform) launchForward(config resourceConfig) (ResourceRecord, error) {
-	worker, id, err := startLinuxTunWorker()
-	if err != nil {
-		return ResourceRecord{}, err
-	}
-	config.Tunnel.WorkerID = id
-	record, err := launchResourceBackground(context.Background(), config, "")
-	if err != nil {
-		worker.stop()
-		return ResourceRecord{}, err
-	}
-	worker.detach()
-	return record, nil
-}
-
 type linuxTunWorkerRequest struct {
 	Resource    tun.Resource
 	WorkerID    string

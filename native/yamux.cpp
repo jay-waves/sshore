@@ -108,7 +108,7 @@ bool session::receive(frame frame) {
         const bool remote_uses_odd_ids = role_ == role::server;
         if (((header.stream_id & 1U) != 0) != remote_uses_odd_ids)
             return false;
-        if (it != streams_.end() || header.length == 0 || header.length > max_frame_size)
+        if (header.stream_id <= last_remote_id_ || header.length == 0 || header.length > max_frame_size)
             return false;
         stream_state stream;
         stream.send_window = header.length;
@@ -119,13 +119,20 @@ bool session::receive(frame frame) {
         (void)inserted;
         if (!ok)
             return false;
+        last_remote_id_ = header.stream_id;
         accepted_.push_back(header.stream_id);
         queue({frame_type::window_update, ack, header.stream_id, stream_window_});
         return true;
     }
-    if (it == streams_.end())
-        return false;
+    // A reset may cross data or window updates already in flight. Stream
+    // IDs increase by two, so retired IDs need no per-flow tombstones.
+    if (it == streams_.end()) {
+        const bool local = (header.stream_id & 1U) == (next_stream_id_ & 1U);
+        return local ? header.stream_id < next_stream_id_ : header.stream_id <= last_remote_id_;
+    }
     stream_state &stream = it->second;
+    if (stream.reset)
+        return true;
 
     if (header.type == frame_type::window_update) {
         if ((header.flags & ack) != 0) {
@@ -141,7 +148,7 @@ bool session::receive(frame frame) {
         stream.send_window += header.length;
         return true;
     }
-    if (header.type != frame_type::data || !stream.opened || stream.remote_fin || stream.reset ||
+    if (header.type != frame_type::data || !stream.opened || stream.remote_fin ||
         header.length > stream.receive_window)
         return false;
     if ((header.flags & rst) != 0) {

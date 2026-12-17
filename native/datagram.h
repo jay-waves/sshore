@@ -4,8 +4,8 @@
 
 // Matches the prefix of packetqueue.request. Pointers are borrowed only for
 // the synchronous call. No native operation can outlive the stream's buffer.
-template <class route> struct reply {
-    route route;
+template <class Route> struct reply {
+    Route route;
     uint8_t *data;
     uint32_t size;
     uint32_t error;

@@ -22,7 +22,7 @@ public:
         std::vector<uint8_t> payload;
     };
 
-    divert_tcp(uint32_t virtual_ip, uint16_t relay_port);
+    divert_tcp(uint32_t virtual_ip, uint16_t relay_port, uint8_t protocols);
     ~divert_tcp();
 
     divert_tcp(const divert_tcp &) = delete;

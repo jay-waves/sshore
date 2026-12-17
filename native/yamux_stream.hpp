@@ -23,6 +23,15 @@ public:
     public:
         stream(multiplexer &multiplexer, uint32_t id) : multiplexer_(multiplexer), id_(id) {}
 
+        stream(stream &&other) noexcept
+            : multiplexer_(other.multiplexer_), id_(std::exchange(other.id_, 0)) {}
+        ~stream() {
+            if (id_) {
+                multiplexer_.session_.release(id_);
+                multiplexer_.streams_.erase(id_);
+            }
+        }
+
         task<results<std::size_t>> read_some(capy::mutable_buffer buffer) {
             co_return co_await multiplexer_.read(
                 id_, {static_cast<std::byte *>(buffer.data()), buffer.size()});
@@ -219,10 +228,8 @@ private:
                 accepted_.set();
             } else if (header.stream_id != 0) {
                 stream_events *events = find_events(header.stream_id);
-                if (events == nullptr)
-                    events =
-                        streams_.try_emplace(header.stream_id, std::make_unique<stream_events>())
-                            .first->second.get();
+                if (!events)
+                    continue; // Not yet accepted, or already released.
                 if (header.type == frame_type::data)
                     events->readable.set();
                 if (header.type == frame_type::window_update || (header.flags & rst))

@@ -577,10 +577,6 @@ func (windowsTunnelPlatform) serveReverseAgent(*stdioPipe, string, peerRecord, n
 	return errReverseTunUnsupported
 }
 
-func (windowsTunnelPlatform) launchForward(config resourceConfig) (ResourceRecord, error) {
-	return launchResourceBackground(context.Background(), config, "")
-}
-
 func (s *windowsTunDaemon) close() {
 	s.mu.Lock()
 	worker := s.current
