@@ -71,8 +71,8 @@ directory-watch 和 match-sha256。关注节省的往返、空目录与整块 EO
 | 原提交 | 优化用途与原生进度 |
 | --- | --- |
 | `43a2e5f` | 暂缓 end-markers，等两端均支持后协商文件 EOF 和目录结束标记。 |
-| `321fb76` | 服务端支持 realpath-stat。客户端仍用 LSTAT 探测根目录，补一次往返取得规范路径与属性。 |
-| `8a503e9` | 服务端支持 open-stat。libssh 客户端仍需合并打开与查属性，避免额外 FSTAT。 |
+| `321fb76` | 两端接通 realpath-stat v1。解析根时复用返回属性，绝对路径无需解析时仍用 LSTAT。 |
+| `8a503e9` | 只读挂载接通 open-stat v1，按句柄缓存属性。可写挂载和创建仍走标准 OPEN。 |
 | `bc08a41` | 暂缓 directory-watch 目录订阅和服务端主动失效消息，需先实现异步分流。 |
 | `de176f4` | 暂缓 match-sha256，待递归复制迁移到原生传输后再比较文件校验和。 |
 | `3016a06`, `9e3c26c` | 前台排队后停止提交后续读，保留单批 8 块上限。补竞争、短读、取消和吞吐回归。 |
@@ -135,8 +135,8 @@ SSH 和 WSL 验证任务登记、路径、断线、取消和清理。固定主�
 
 Windows 原生探针已覆盖流水线、默认写入及断线重建。探针使用本地 SSH/SFTP 服务，
 绕过内核挂载和 daemon。确认命中、目录项预算与过期、超限不缓存、句柄隔离、
-关闭失效、实际 IP 和主目录解析。离线复用 libssh 时核对 ssho_rename 和
-ssho_fsetstat 两个补丁符号。Linux 探针使用 linux-x64 和无 .exe 后缀的路径。
+关闭失效、实际 IP 和主目录解析。离线复用 libssh 时核对 ssho_rename、
+ssho_fsetstat 和 ssho_path_stat 三个补丁符号。Linux 探针使用 linux-x64 和无 .exe 后缀的路径。
 
 ```sh
 cmake --build target/windows-x64 --target ssho-mount ssho-export ssho-sftp-probe

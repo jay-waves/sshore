@@ -15,8 +15,11 @@
 extern "C" int ssho_rename(sftp_session, const char *, const char *, int);
 extern "C" int ssho_fsetstat(sftp_file, sftp_attributes);
 
+extern "C" sftp_attributes ssho_path_stat(sftp_session, const char *, const char *, sftp_file *);
+
 namespace ssho {
 namespace {
+constexpr auto open_stat = "open-stat@jay-waves.github.io";
 using namespace std::chrono_literals;
 using std::span;
 using attributes = std::unique_ptr<sftp_attributes_struct, decltype([](sftp_attributes a) { sftp_attributes_free(a); })>;
@@ -94,14 +97,24 @@ void sftp_mount::initialize(bool managed) {
         }
         return value;
     };
-    auto resolve = [&](const char *name) {
+    constexpr auto realpath_stat = "realpath-stat@jay-waves.github.io";
+    use_open_stat = !writable && sftp_extension_supported(sftp.get(), open_stat, "1");
+    const bool combined = sftp_extension_supported(sftp.get(), realpath_stat, "1");
+    attributes root_info;
+    auto resolve = [&](const char *name, bool is_root) {
+        if (is_root && combined) {
+            root_info.reset(ssho_path_stat(sftp.get(), realpath_stat, name, nullptr));
+            if (!root_info)
+                throw std::runtime_error("Cannot resolve SFTP root");
+            return str(root_info->name);
+        }
         ssh_string_ptr resolved(sftp_canonicalize_path(sftp.get(), name));
         if (!resolved)
             throw std::runtime_error("Cannot resolve SFTP directory");
         return str(resolved.get());
     };
     if (managed) {
-        home = resolve(".");
+        home = resolve(".", root == "." || root == "~");
         windows_paths = windows_paths || drive(home) ||
                         (home.starts_with('/') && drive(home.substr(1))) ||
                         home.starts_with("/unc/") || home.starts_with("\\\\");
@@ -115,7 +128,7 @@ void sftp_mount::initialize(bool managed) {
     if (managed && root == ".")
         root = home;
     else if (!root.starts_with('/') || (managed && root != "/")) {
-        root = resolve(root.c_str());
+        root = resolve(root.c_str(), true);
         if (windows_paths)
             root = normalize(root);
     }
@@ -123,6 +136,14 @@ void sftp_mount::initialize(bool managed) {
         throw std::runtime_error("Expected an absolute SFTP root");
     while (!root.empty() && root.back() == '/')
         root.pop_back();
+    if (root_info) {
+        auto value = describe(root_info.get());
+        if (!value || !value->directory)
+            throw std::runtime_error("Expected an SFTP root directory");
+        if (!writable)
+            cache.remember("/", *value);
+        return;
+    }
     attrs info{};
     if (stat("/", info) || !info.directory)
         throw std::runtime_error("Cannot access SFTP root directory");
@@ -261,7 +282,23 @@ int sftp_mount::open(const str &path, sftp_file &handle, int flags, unsigned mod
     if (!writable && flags != O_RDONLY)
         return -EROFS;
     auto guard = queue.acquire();
-    handle = sftp_open(sftp.get(), (root + path).c_str(), flags, mode);
+    const auto name = root + path;
+    // v1 has no create flags. Only read-only mounts retain handle metadata.
+    if (use_open_stat) {
+        sftp_file opened = nullptr;
+        attributes a(ssho_path_stat(sftp.get(), open_stat, name.c_str(), &opened));
+        if (!a)
+            return error();
+        auto value = describe(a.get());
+        if (!value || value->directory) {
+            sftp_close(opened);
+            return value ? -EISDIR : -EOPNOTSUPP;
+        }
+        handle = opened;
+        cache.remember_file(handle, *value);
+    } else {
+        handle = sftp_open(sftp.get(), name.c_str(), flags, mode);
+    }
     if (!handle)
         return error();
     if (socket)

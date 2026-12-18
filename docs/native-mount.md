@@ -34,6 +34,12 @@ Only regular files and directories are supported. Use stable data for cache test
 The [FUSE adapter](../mount/mount_linux.cpp) uses direct I/O for writable mounts. Both
 adapters bypass the worker caches in this mode. The [WinFsp adapter](../mount/mount_client_windows.cpp)
 uses open handles for data and size queries, including after a rename.
+The [libssh extension patch](../cmake/libssh-path-stat.patch) reuses the request table for
+two optional v1 operations. When resolving the mount root, realpath-stat supplies the directory
+attributes in the same reply. On read-only mounts, open-stat seeds the handle cache so a
+subsequent FSTAT can use the open reply. Each session checks server support independently.
+Unadvertised operations use standard SFTP. Failed extension requests are never replayed.
+
 Space queries use the server's statvfs extension. Sync requires fsync@openssh.com.
 
 libssh selects POSIX replacement when the server offers posix-rename@openssh.com.

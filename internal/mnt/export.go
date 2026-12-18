@@ -23,7 +23,7 @@ func ServeExport(conn io.ReadWriteCloser, root *os.Root, readOnly, excludeMountT
 	handler := &exportHandler{root: root, readOnly: readOnly, excludeMountTree: excludeMountTree}
 	server := sftp.Server{
 		Handler: handler, Debug: io.Discard, MaxDataLength: 64 << 10,
-		ParallelReads: true,
+		ParallelReads: true, EnableOpenStat: true, EnableRealPathStat: true,
 	}
 	return server.Serve(conn)
 }

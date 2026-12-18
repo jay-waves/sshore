@@ -34,6 +34,7 @@ class sftp_mount {
     std::unique_ptr<sftp_session_struct, void (*)(sftp_session_struct *)> sftp;
     str root, home;
     bool windows_paths{};
+    bool use_open_stat{};
     const bool writable;
     session_queue queue;
     metadata_cache cache;
