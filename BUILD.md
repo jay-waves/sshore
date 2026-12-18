@@ -2,11 +2,12 @@
 
 ## Build
 
-CMake keeps each preset under `target/<preset>/`. Dependencies go in `deps/`, runtime
+[CMakePresets.json](CMakePresets.json) defines matching configure, build and CTest presets for
+`windows-x64` and `linux-x64`. Each uses `target/<preset>/`. Dependencies go in `deps/`, runtime
 files in `bin/` and archives in `lib/`. Installation stages the runtime in `dist/`.
 
-Use the Go version in [go.mod](go.mod). Build through the repository wrapper so its pinned
-SSH patch is applied:
+Use the Go version in [go.mod](go.mod). Run Go build, test and vet through the
+[repository wrapper](scripts/build.go) to apply the [pinned SSH and SFTP patches](scripts/patch.go).
 
 ```sh
 go run ./scripts go build -o dist/ssho ./cmd/sshore
@@ -46,8 +47,8 @@ GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 dist/ssho-build go build -o dist/darwin_a
 
 `go run ./scripts dev` builds and runs from `dist/dev/`. Focused scenarios are available
 through `go run ./scripts test shell|tunnel|mount`. Unit tests use `go run ./scripts go test ./...`.
-Product integration tests live in `tests/integration`; the Linux OpenSSH fixture is
-`tests/integration/ssh_docker.sh --ci` runs them in the Fedora OpenSSH/FUSE fixture.
+Run [integration scenarios](tests/integration/) in the Fedora OpenSSH/FUSE fixture with
+`tests/integration/ssh_docker.sh --ci`.
 Windows fixture setup and focused test commands are
 documented in the integration tests and CI workflow.
 

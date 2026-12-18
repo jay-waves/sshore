@@ -18,62 +18,52 @@
 - Define CLI grammar once. Keep parsing and help free of side effects. Make destructive
   consequences and confirmations explicit.
 
-## C++ implementation
+## C/C++ implementation
 
 - Write idiomatic C++23 and follow the [C++ Core Guidelines](https://isocpp.github.io/CppCoreGuidelines/).
-- Prefer value semantics and RAII. Use existing resource wrappers and encapsulate any
-  required custom deleters at the library boundary.
-- Prefer the standard library and Corosio. Isolate native socket calls and other OS APIs
-  to cases where the libraries lack the required functionality.
+  Prefer value semantics and RAII. Reuse resource wrappers and keep deleters at library boundaries.
+- Check [common](common/) before adding helpers. Reuse [types](common/types.hpp) for aliases,
+  [coroutines](common/coroutines.hpp) for Capy tasks, results and Corosio execution,
+  [byte order](common/byte_order.hpp) for conversions and [stdio](common/stdio_stream.hpp) for streams.
+- Keep public headers self-contained and small. Use forward declarations such as
+  [ssh_fwd.hpp](common/ssh_fwd.hpp) and Pimpl to hide heavy dependencies and platform state.
+  Keep implementation-only includes and platform branches in source files to limit rebuilds.
+- Prefer the standard library and Corosio. Isolate native APIs behind platform adapters when
+  the libraries lack required functionality.
 
-## Entry points and dispatch
+## Entry points
 
-- Public CLI entry is [run](cmd/sshore/cli.go). Define names, aliases, flags, operand counts,
-  help, and the handler in [cliCommands](cmd/sshore/cli_schema.go). Bind each command to its
-  handler there. The handler interprets its operands once, selects the workflow, and passes
-  parsed values to services. Keep argument syntax separate from runtime destination and
-  capability checks. Workers and SSH service entry points are internal protocols.
-- The SSH stdio entry in [server_stdio.go](cmd/sshore/server_stdio.go) owns the greeting,
-  request decoding, and protocol check. Dispatch once on the service operation and hand the
-  stream to that handler. Keep daemon and hosted shell dispatch at their own wire boundaries.
-- The client initiates SSH mounts and tunnels, and Windows can start tunnels over WSL stdio.
-  The client daemon owns reverse operations (`mount local[:PATH] HOST` and `tunnel local[:IPv4][:PROTOCOL] HOST`).
-  The host serves the requested resource.
-- Daemons own registered work; workers execute it. 
-
-| Command | Responsibility |
+| Concern | Start here |
 | --- | --- |
-| `help`, `--tldr`, `--version` | Display command information or the release. |
-| `keygen`, `copy-id`, `ping` | Generate keys, authorize a public key on a host, or check SSH reachability. |
-| `shell` | Start a shell or run a command at the selected destination. |
-| `attach`, `detach` | Resume an existing shell, or leave the current shell with retention. |
-| `list` | List known destinations. |
-| `pslist`, `pstree`, `lsof` | Show tasks, shell relationships, or listening sockets. |
-| `kill` | Stop selected tasks or shut down an account daemon; confirm destructive modes. |
-| `mount` | Mount an SSH directory, resolve a WSL path, or export a local directory to an explicit host. |
-| `tunnel` | Start an SSH or WSL stdio tunnel, or expose client services to an explicit host. |
-| `daemon` | Run the authenticated account's daemon. |
+| CLI parsing | [run](cmd/sshore/cli.go) |
+| Grammar, help and handler binding | [cliCommands](cmd/sshore/cli_schema.go) |
+| SSH greeting, protocol check and dispatch | [runRemoteService](cmd/sshore/server_stdio.go) |
+| Task registration and handoff | [daemon](cmd/sshore/daemon.go) · [resources](cmd/sshore/daemon_resource.go) |
+| Mount | [client](cmd/sshore/mnt.go) · [worker](mount/mount_main.cpp) |
+| Reverse export | [launcher](cmd/sshore/mnt_export.go) · [server](mount/mount_server.cpp) |
+| Tunnel | [launcher](cmd/sshore/tun_native.go) · [capture](tunnel/capture_main.cpp) · [forward](tunnel/forward_main.cpp) |
 
-## Tests and builds
+Dispatch once per wire boundary. Handlers interpret operands once and pass parsed values to services.
+Keep runtime capability checks out of parsing. Daemons own registered work and workers execute it.
 
-- Rely primarily on `tests/integration`. Name scenarios for observable behavior and show setup,
-  action, and outcome. Cover workflows and key boundaries such as ownership, consent, failure,
-  and cleanup. Explain non-obvious invariants where exercised.
-- Limit package tests to unit tests of pure, side-effect-free functions in core modules.
-- After code changes, review and update affected integration scenarios, fixtures, protocol
-  definitions, and assertions. Add examples for new lasting contracts. Use disposable checks
-  for ordinary changes. Avoid duplicate cases and incidental wording assertions.
-- Run Go build, test, and vet through `go run ./scripts go ...` for the pinned SSH and WinFsp
-  patches. Run unit tests with `go run ./scripts go test ./...`. See [build and validation](BUILD.md)
-  and [CI workflows](.github/workflows/).
-- Use `go run ./scripts dev COMMAND` for isolated local runs and `go run ./scripts test`
-  with `shell`, `tunnel`, or `mount` for focused scenarios. Keep `testclock` out of releases.
-- Bump [ControlProtocolVersion](internal/ssh/control_frame.go) only for incompatible wire changes.
-  Release labels and Git revisions identify builds.
+## Builds and tests
+
+- Read [BUILD.md](BUILD.md) and the relevant [CI job](.github/workflows/ci.yml) before building
+  or testing. Follow the existing workflows and keep commands and tool versions in those sources.
+- For Go build, test and vet, use the [repository wrapper](scripts/build.go) for pinned patches.
+  See [development and tests](BUILD.md#development-and-tests) for isolated runs and fixtures.
+- For C/C++, read [CMakePresets.json](CMakePresets.json) and [CMakeLists.txt](CMakeLists.txt).
+  Use the matching Windows or Linux configure, build and CTest presets. See
+  [native mount probes](docs/native-mount.md#test-without-mounting) for SFTP validation.
+- Prefer [integration scenarios](tests/integration/) for observable workflows, ownership, consent,
+  failure and cleanup. Limit package tests to pure core functions. Update affected fixtures and
+  assertions together. Add lasting examples for new contracts and use disposable checks otherwise.
+- Keep testclock out of releases. Bump [ControlProtocolVersion](internal/ssh/control_frame.go)
+  only for incompatible wire changes.
 
 ## Documentation
 
-- Keep only `README.md` and `AGENTS.md` at the root, with the license at `LICENSE.txt`.
+- Keep `README.md`, `AGENTS.md`, `BUILD.md` and `LICENSE.txt` at the root.
   Put other docs in `docs/`. Limit each to 200 lines except `glossary.md`, aim for 100 columns,
   and preserve third-party license notices verbatim.
 - Link to code and tests for implementation details. Use CLI help for syntax and defaults.

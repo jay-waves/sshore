@@ -66,7 +66,7 @@ Concurrent read-only listings share one result, including errors. FUSE and WinFs
 immutable snapshots directly, even when the listing exceeds the cache budget.
 WinFsp checks directory emptiness only until the first child.
 Read windows belong to the open handle and expire on close.
-See [cache budgets and performance targets](HANDOFF.md).
+See [cache budgets and performance targets](HANDOFF.md#性能对照).
 
 ## Test without mounting
 
@@ -126,5 +126,3 @@ Run the [Go client scenarios](../tests/integration/mount_server_test.go) from th
 SSHO_FS_SERVER="$PWD/target/linux-x64/bin/ssho-export" \
   go run ./scripts go test -tags integration ./tests/integration -run '^TestNativeFileServer'
 ```
-
-See [native behavior and performance targets](HANDOFF.md).
