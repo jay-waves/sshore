@@ -6,9 +6,9 @@
   持有 SSH 和控制流，远端服务启动 ssho-mount --stdio HOST，直接传递 SFTP 数据。
   [流适配](../cmake/libssh-stream.patch) 复用 libssh 请求表。控制协议版本为 5，两端同步升级。
   本轮未编译、未测试。旧依赖缓存需要应用新增补丁。
-- [反向导出](../cmd/sshore/mnt_export.go) 暂用 [os.Root](../internal/mnt/export.go)。
-  ssho-export 还需在 Linux 和 Windows 按句柄约束路径，防止链接、重解析点和改名竞态越界，
-  排除 n 和 .ssho，覆盖只读、创建权限、追加和容量，再替换 Go 导出及数据转发。
+- [反向导出](../cmd/sshore/mnt_export.go) 已启动 ssho-export。Go 保留 SSH、控制和流转发。
+  [文件访问](../mount/export_fs.hpp) 通过根句柄约束路径。待实机验证重解析点、链接、改名竞态、
+  排除 n 和 .ssho、只读、创建权限、追加和容量。原 Go 文件服务已移除。
   internal/mnt 还负责 daemon 冲突判断、shell 路径映射和文件名校验，不能直接删除。
 - 反向流补阻塞读写超时、启动取消、控制流断开、错误上报和卸载失败重试。
   核对 stderr 就绪通知、双端任务登记、空目录回收、Windows 盘符、Linux 重复挂载。
@@ -22,7 +22,9 @@
   基准和 scripts/development.go 对已删除 internal/tun 的编译入口已清理。
   SSH 双向每次连接都先等远端 R（30 秒），再进入 Yamux。WSL 传递所选协议。
   Go 启动两类 worker 后最多等一分钟接收 READY，失败取消并回收。尚未联调。
-  补远端任务登记、跨账户冲突检测。当前地址由含协议的哈希派生，缺少同资源共享、轮转和释放。
+  [地址池](../tunnel/tunnel_pool.hpp) 恢复 b20f5ef 的轮转、协议共享和释放规则。
+  反向捕获在 R 后附网络序 16 位地址编号，重连要求原地址。Windows 用全局事件保留地址。
+  补远端任务登记，验证跨账户冲突、并发启动和异常退出。
   复核 Linux 安装路径和捕获权限。
 
 ## 必须保留的语义
@@ -36,7 +38,7 @@
   反向操作由客户端账户持有。验证根隔离、排除挂载树、只读和两端退出。
 - 写入默认开启。覆盖排他创建、并发追加、fsync、链接、容量、分类删除和权限。
   句柄改名后 FSETSTAT 仍指向原文件。覆盖只用原子重命名，禁止先删除目标。
-  [文件服务](../mount/mount_server.cpp) 的路径前缀不足以隔离不可信目录。
+  [文件服务](../mount/mount_server.cpp) 只在已授权根目录下执行相对操作。
 
 ## Mount 性能基线
 

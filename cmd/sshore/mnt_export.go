@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -34,11 +35,54 @@ func runMntExport(parent context.Context, o ftpOptions, service *resourceService
 		})
 		defer deadline.Stop()
 	}
-	root, err := os.OpenRoot(o.LocalSource)
+	worker, err := nativeWorkerPath("ssho-export")
 	if err != nil {
 		return err
 	}
-	defer root.Close()
+	args := []string{o.LocalSource, "--ready"}
+	if o.ReadOnly {
+		args = append(args, "--read-only")
+	}
+	if o.ExcludeMountTree {
+		args = append(args, "--exclude-mount-tree")
+	}
+	if o.Stats {
+		args = append(args, "--stats")
+	}
+	// Start before authentication so the worker holds the selected root throughout startup.
+	workerCtx, stopWorker := context.WithCancel(ctx)
+	defer stopWorker()
+	cmd := exec.CommandContext(workerCtx, worker, args...)
+	sys.DetachWorker(cmd)
+	cmd.Stderr = os.Stderr
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	defer output.Close()
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start ssho-export: %w", err)
+	}
+	defer func() {
+		stopWorker()
+		_ = cmd.Wait()
+	}()
+	// Consume the local root-open acknowledgement before forwarding any SFTP bytes.
+	var ready [1]byte
+	if _, err := io.ReadFull(output, ready[:]); err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return cause
+		}
+		return fmt.Errorf("open export root %q: %w", o.LocalSource, err)
+	}
+	if ready[0] != 'R' {
+		return fmt.Errorf("invalid ssho-export readiness byte")
+	}
 	mount := &mntExportRequest{
 		Peer: service.peerTask("mount"), Hostname: o.ExportHost,
 		ReadOnly: o.ReadOnly, Stats: o.Stats,
@@ -67,15 +111,24 @@ func runMntExport(parent context.Context, o ftpOptions, service *resourceService
 	if err != nil {
 		return err
 	}
-	exported := make(chan struct{})
-	go func() {
-		defer close(exported)
-		defer data.Close()
-		_ = mnt.ServeExport(data, root, o.ReadOnly, o.ExcludeMountTree)
-	}()
+	// Go owns the authenticated multiplexed stream. Only the worker decodes SFTP.
+	var pumps sync.WaitGroup
+	pumps.Go(func() {
+		defer input.Close()
+		if _, err := data.WriteTo(input); err != nil && workerCtx.Err() == nil {
+			cancel(fmt.Errorf("send export requests: %w", err))
+		}
+	})
+	pumps.Go(func() {
+		defer data.CloseWrite()
+		if _, err := io.Copy(data, output); err != nil && workerCtx.Err() == nil {
+			cancel(fmt.Errorf("send export replies: %w", err))
+		}
+	})
 	defer func() {
+		stopWorker()
 		_ = data.Close()
-		<-exported
+		pumps.Wait()
 	}()
 	var startup resourceStartup
 	if err := readControlJSON(control, &startup); err != nil {

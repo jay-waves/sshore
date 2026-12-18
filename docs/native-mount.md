@@ -84,17 +84,22 @@ SSHO_SFTP_PROBE="$PWD/target/linux-x64/bin/ssho-sftp-probe" \
 
 On Windows use the windows-x64 build directory and the .exe suffix.
 
-## Experimental LLFIO v2 file server
+## Reverse export with LLFIO v2
 
-[Dependencies](../cmake/Llfio.cmake) are pinned. The Go daemon and public CLI still use the Go server.
+The [daemon](../cmd/sshore/mnt_export.go) starts the [native server](../mount/mount_server.cpp)
+and bridges its pipes to the authenticated SSH stream. [Dependencies](../cmake/Llfio.cmake) are pinned.
 
-`ssho-export TRUSTED_ROOT [--read-only] [--cwd PATH] [--stats]` serves SFTP v3 over stdio.
+`ssho-export ROOT [--read-only] [--exclude-mount-tree] [--cwd PATH] [--stats] [--ready]`
+serves SFTP v3 over stdio. With `--ready`, the daemon consumes a single R after the server
+opens the root and before it starts SSH authentication.
 Relative paths start at the selected directory inside the export, defaulting to its root.
 Absolute paths start at the export root. The open-at extension always uses its directory handle.
 At input EOF, --stats reports request counts, framed SFTP bytes in each direction and errors
 by request type on stderr. It excludes negotiation and treats SSH_FX_EOF as normal completion.
-The caller supplies authentication and transport. Run it only on a trusted test tree.
-Parent components are rejected, but symlinks and reparse points can lead outside the tree.
+The [filesystem layer](../mount/export_fs.hpp) opens paths relative to a directory handle.
+Linux uses openat2 with RESOLVE_BENEATH and RESOLVE_NO_SYMLINKS. Windows uses NtCreateFile
+with OBJ_DONT_REPARSE. Home exports exclude the top-level n and .ssho entries from lookup
+and listing. Verify confinement and rename races on both systems before production use.
 The server allows writes by default. New files use account defaults with umask 0077 on Linux.
 The server supports STAT, LSTAT, REALPATH, MKDIR, SETSTAT and FSETSTAT (size, mode and timestamps),
 statvfs, REMOVE and RMDIR.
