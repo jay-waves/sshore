@@ -27,6 +27,7 @@ using namespace ssho;
 namespace fs = ssho::export_fs;
 namespace io = LLFIO_V2_NAMESPACE;
 using file = io::file_handle;
+constexpr str_view match_digest = "match-sha256@jay-waves.github.io";
 constexpr str_view realpath_stat = "realpath-stat@jay-waves.github.io";
 constexpr str_view statvfs_ext = "statvfs@openssh.com";
 constexpr str_view posix_rename = "posix-rename@openssh.com";
@@ -535,6 +536,16 @@ struct session {
         }
         if (op == SSH_FXP_EXTENDED) {
             auto ext = in.string();
+            if (ext == match_digest) {
+                auto path = resolve_path(in.string());
+                auto digest = in.string();
+                in.finish();
+                if (digest.size() != 32)
+                    throw failure{SSH_FX_BAD_MESSAGE};
+                reply out(SSH_FXP_EXTENDED_REPLY, id);
+                out.data.push_back(fs::match_sha256(root, path, digest) ? 1 : 0);
+                return out;
+            }
             if (ext == statvfs_ext)
                 return space(in, id);
             if (ext == realpath_stat)
@@ -665,7 +676,7 @@ struct session {
                 if (op != SSH_FXP_INIT || id < 3)
                     return 1;
                 reply version(SSH_FXP_VERSION, 3);
-                for (auto ext : {open_stat, open_at, fsync_ext, realpath_stat, posix_rename}) {
+                for (auto ext : {open_stat, open_at, fsync_ext, realpath_stat, posix_rename, match_digest}) {
                     version.string(ext);
                     version.string("1");
                 }

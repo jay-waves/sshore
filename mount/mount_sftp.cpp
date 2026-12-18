@@ -15,6 +15,7 @@
 extern "C" int ssho_rename(sftp_session, const char *, const char *, int);
 extern "C" int ssho_fsetstat(sftp_file, sftp_attributes);
 
+extern "C" int ssho_match_sha256(sftp_session, const char *, const char *, const uint8_t *);
 extern "C" sftp_attributes ssho_path_stat(sftp_session, const char *, const char *, sftp_file *);
 
 namespace ssho {
@@ -174,6 +175,17 @@ int sftp_mount::error() const {
     case SSH_FX_OP_UNSUPPORTED: return -EOPNOTSUPP;
     default: return -EIO;
     }
+}
+
+result<bool, int> sftp_mount::match_sha256(const str &path, const arr<u8, 32> &digest) {
+    constexpr auto extension = "match-sha256@jay-waves.github.io";
+    auto guard = queue.acquire();
+    if (!sftp_extension_supported(sftp.get(), extension, "1"))
+        return std::unexpected(-EOPNOTSUPP);
+    const int match = ssho_match_sha256(sftp.get(), extension, (root + path).c_str(), digest.data());
+    if (match < 0)
+        return std::unexpected(error());
+    return match == 1;
 }
 
 int sftp_mount::stat(const str &path, attrs &info) {

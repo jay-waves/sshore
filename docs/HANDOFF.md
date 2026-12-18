@@ -14,7 +14,7 @@
 - 迁移仍依赖 OpenClient、Run、CheckPlatform 的场景和基准，再删除旧挂载夹具。
 - 对照 [Go 补丁](../scripts/patches/sftp.patch) 补齐每会话协商。end-markers
   覆盖整块 EOF 和空目录。directory-watch 需要异步分流、漏事件恢复和断线重订阅。
-  递归复制迁移后再评估 match-sha256。
+  递归复制迁移后接入原生 match-sha256，验证校验期间的写入和替换。
 
 ## Tunnel
 

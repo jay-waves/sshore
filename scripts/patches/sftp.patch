@@ -792,7 +792,7 @@ new file mode 100644
 index 0000000..71b3c9d
 --- /dev/null
 +++ b/extensions.go
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,55 @@
 +package sftp
 +
 +import (
@@ -814,9 +814,6 @@ index 0000000..71b3c9d
 +}
 +
 +func (srv *Server) negotiateExtensions(offered []*sshfx.ExtensionPair) (extensions []*sshfx.ExtensionPair) {
-+	if srv.MatchSHA256 != nil {
-+		extensions = append(extensions, &matchFileExtension)
-+	}
 +	if srv.supportsOpenStat() {
 +		extensions = append(extensions, &openStatExtension)
 +	}
@@ -1924,66 +1921,6 @@ index 0000000..a399a60
 +	stat.BlocksFree = min(stat.BlocksFree, stat.Blocks)
 +	return stat, nil
 +}
-diff --git a/match_file.go b/match_file.go
-new file mode 100644
-index 0000000..10e17b6
---- /dev/null
-+++ b/match_file.go
-@@ -0,0 +1,54 @@
-+package sftp
-+
-+import (
-+	"context"
-+	"crypto/sha256"
-+	"fmt"
-+
-+	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
-+)
-+
-+var matchFileExtension = sshfx.ExtensionPair{Name: "match-sha256@jay-waves.github.io", Data: "1"}
-+
-+// MatchSHA256 asks the endpoint to compare an ordinary file without disclosing
-+// its contents or digest to a client holding a directory write grant.
-+func (cl *Client) MatchSHA256(ctx context.Context, path string, digest [sha256.Size]byte) (bool, error) {
-+	if !cl.HasExtension(&matchFileExtension) {
-+		return false, sshfx.StatusOpUnsupported
-+	}
-+	data := sshfx.NewMarshalBuffer(8 + len(path) + len(digest))
-+	data.AppendString(path)
-+	data.AppendBytes(digest[:])
-+	reply, err := getPacket[*sshfx.ExtendedReplyPacket](ctx, nil, cl, &sshfx.ExtendedPacket{ExtendedRequest: matchFileExtension.Name, Data: data})
-+	if err != nil {
-+		return false, wrapPathError("match-sha256", path, err)
-+	}
-+	buf := reply.Data.(*sshfx.Buffer)
-+	match := buf.ConsumeUint8()
-+	if buf.Err != nil || buf.Len() != 0 || match > 1 {
-+		return false, fmt.Errorf("invalid match-sha256 reply")
-+	}
-+	return match == 1, nil
-+}
-+
-+func (srv *Server) matchFile(ctx context.Context, req *sshfx.ExtendedPacket) (sshfx.Packet, error) {
-+	data, ok := req.Data.(*sshfx.Buffer)
-+	if !ok {
-+		return nil, sshfx.StatusBadMessage
-+	}
-+	path, digest := data.ConsumeString(), data.ConsumeBytes()
-+	if data.Err != nil || data.Len() != 0 || len(digest) != sha256.Size {
-+		return nil, sshfx.StatusBadMessage
-+	}
-+	match, err := srv.MatchSHA256(ctx, path, [sha256.Size]byte(digest))
-+	if err != nil {
-+		return nil, err
-+	}
-+	reply := sshfx.NewMarshalBuffer(1)
-+	if match {
-+		reply.AppendUint8(1)
-+	} else {
-+		reply.AppendUint8(0)
-+	}
-+	return &sshfx.ExtendedReplyPacket{Data: reply}, nil
-+}
 diff --git a/open_stat.go b/open_stat.go
 new file mode 100644
 index 0000000..d4880d8
@@ -2616,7 +2553,7 @@ diff --git a/server.go b/server.go
 index 48a39bf..d5f141e 100644
 --- a/server.go
 +++ b/server.go
-@@ -225,6 +225,25 @@ type Server struct {
+@@ -225,6 +225,22 @@ type Server struct {
  
  	Extensions map[string]string
  
@@ -2633,16 +2570,13 @@ index 48a39bf..d5f141e 100644
 +	// EnableRealPathStat allows the client to resolve and stat a path in one request.
 +	EnableRealPathStat bool
 +
-+	// MatchSHA256 enables digest comparison on authorized paths.
-+	MatchSHA256 func(context.Context, string, [32]byte) (bool, error)
-+
 +	DirectoryWatcher DirectoryWatcher
 +	watchEnabled     bool
 +
  	Debug io.Writer
  
  	wg      sync.WaitGroup
-@@ -232,6 +251,7 @@ type Server struct {
+@@ -232,6 +248,7 @@ type Server struct {
  	hijacks map[sshfx.PacketType]wrapHandler
  
  	dataPktPool *sync.Pool[sshfx.DataPacket]
@@ -2650,7 +2584,7 @@ index 48a39bf..d5f141e 100644
  
  	mu       sync.Mutex
  	shutdown chan struct{}
-@@ -258,12 +278,6 @@ func (srv *Server) GracefulStop() error {
+@@ -258,12 +275,6 @@ func (srv *Server) GracefulStop() error {
  
  	srv.wg.Wait()
  
@@ -2663,7 +2597,7 @@ index 48a39bf..d5f141e 100644
  	return srv.err
  }
  
-@@ -278,6 +292,7 @@ func (srv *Server) handshake(conn io.ReadWriter, maxPktLen uint32) error {
+@@ -278,6 +289,7 @@ func (srv *Server) handshake(conn io.ReadWriter, maxPktLen uint32) error {
  	verPkt := sshfx.VersionPacket{
  		Version: sftpProtocolVersion,
  	}
@@ -2671,7 +2605,7 @@ index 48a39bf..d5f141e 100644
  
  	sshfx.RegisterExtendedPacketType[openssh.FSyncExtendedPacket]()
  	verPkt.Extensions = append(verPkt.Extensions, openssh.ExtensionFSync())
-@@ -442,7 +457,7 @@ func (srv *Server) safeMarshalPacket(reqID uint32, resp sshfx.Packet, outHint []
+@@ -442,7 +454,7 @@ func (srv *Server) safeMarshalPacket(reqID uint32, resp sshfx.Packet, outHint []
  // conn will be closed when this method returns.
  // Serve will return a non-nil error unless GracefulStop is called,
  // or an EOF is encountered at the end of a complete packet.
@@ -2680,7 +2614,7 @@ index 48a39bf..d5f141e 100644
  	if srv.Handler == nil {
  		conn.Close()
  		return fmt.Errorf("sftp: server has no handler")
-@@ -497,14 +512,15 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
+@@ -497,14 +509,15 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
  		return fmt.Errorf("sftp: handshake failure: %w", err)
  	}
  
@@ -2701,7 +2635,7 @@ index 48a39bf..d5f141e 100644
  	}()
  
  	var reqPkt sshfx.RequestPacket
-@@ -514,6 +530,41 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
+@@ -514,6 +527,41 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
  
  	srv.dataPktPool = sync.NewPool[sshfx.DataPacket](64)
  
@@ -2743,7 +2677,7 @@ index 48a39bf..d5f141e 100644
  	for {
  		select {
  		case <-srv.shutdown:
-@@ -544,33 +595,33 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
+@@ -544,33 +592,33 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
  				return fmt.Errorf("sftp: read request packet: %w", err)
  			}
  
@@ -2799,15 +2733,12 @@ index 48a39bf..d5f141e 100644
  	}
  }
  
-@@ -672,6 +723,18 @@ func (srv *Server) handle(req sshfx.Packet, hint []byte, maxDataLen uint32) (pkt
+@@ -672,6 +720,15 @@ func (srv *Server) handle(req sshfx.Packet, hint []byte, maxDataLen uint32) (pkt
  		}, nil
  
  	case *sshfx.ExtendedPacket:
 +		if srv.watchEnabled && req.ExtendedRequest == directoryWatch.Name {
 +			return nil, srv.watchDirectory(req)
-+		}
-+		if srv.MatchSHA256 != nil && req.ExtendedRequest == matchFileExtension.Name {
-+			return get(srv, req, srv.matchFile)
 +		}
 +		if srv.supportsOpenStat() && req.ExtendedRequest == openStatExtension.Name {
 +			return get(srv, req, srv.openWithStat)
@@ -2818,7 +2749,7 @@ index 48a39bf..d5f141e 100644
  		// specially: falling out of this switch statement returns an SSH_FX_OP_UNSUPPORTED response.
  		switch req := req.Data.(type) {
  		case *openssh.POSIXRenameExtendedPacket:
-@@ -806,7 +869,7 @@ func (srv *Server) handle(req sshfx.Packet, hint []byte, maxDataLen uint32) (pkt
+@@ -806,7 +863,7 @@ func (srv *Server) handle(req sshfx.Packet, hint []byte, maxDataLen uint32) (pkt
  			return nil, io.ErrNoProgress
  		}
  
@@ -2827,7 +2758,7 @@ index 48a39bf..d5f141e 100644
  
  	case interface{ GetHandle() string }:
  		file, err := srv.FileFromHandle(req.GetHandle())
-@@ -833,6 +896,7 @@ func (srv *Server) handle(req sshfx.Packet, hint []byte, maxDataLen uint32) (pkt
+@@ -833,6 +890,7 @@ func (srv *Server) handle(req sshfx.Packet, hint []byte, maxDataLen uint32) (pkt
  
  			pkt := srv.dataPktPool.Get()
  			pkt.Data = hint[:n]

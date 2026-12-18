@@ -23,7 +23,7 @@ ssho_llfio_headers(ntkernel-error-category bb4cc52da2a2f9db176de188a9d44ec254b7d
 
 # LLFIO includes wg14_signals by relative path.
 file(COPY "${wg14_signals_SOURCE_DIR}/include" DESTINATION "${llfio_SOURCE_DIR}/include/llfio/wg14_signals")
-add_executable(ssho-export mount/mount_server.cpp)
+add_executable(ssho-export mount/mount_server.cpp mount/export_digest.cpp)
 target_include_directories(ssho-export PRIVATE common)
 target_include_directories(ssho-export SYSTEM PRIVATE
     "${llfio_SOURCE_DIR}/include" "${quickcpplib_SOURCE_DIR}/include" "${outcome_SOURCE_DIR}/include")
@@ -32,9 +32,10 @@ if(WIN32)
     target_include_directories(ssho-export SYSTEM PRIVATE "${ntkernel-error-category_SOURCE_DIR}/include")
     target_compile_definitions(ssho-export PRIVATE
         NOMINMAX WIN32_LEAN_AND_MEAN NTKERNEL_ERROR_CATEGORY_INLINE=0)
-    target_link_libraries(ssho-export PRIVATE advapi32 ntdll)
+    target_link_libraries(ssho-export PRIVATE advapi32 ntdll MbedTLS::mbedcrypto)
 else()
-    target_link_libraries(ssho-export PRIVATE Threads::Threads util)
+    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    target_link_libraries(ssho-export PRIVATE Threads::Threads util OpenSSL::Crypto)
 endif()
 # Use libssh's SFTP v3 constants without linking a second SSH transport.
 target_include_directories(ssho-export SYSTEM PRIVATE "$<TARGET_PROPERTY:ssh,INTERFACE_INCLUDE_DIRECTORIES>")

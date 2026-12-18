@@ -1,20 +1,16 @@
 --- a/src/sftp.c
 +++ b/src/sftp.c
-@@ -1051,6 +1051,77 @@
+@@ -1051,6 +1051,107 @@
    return err;
  }
  
-+/* Both v1 extensions take a single path. Only open-stat returns a handle. */
-+sftp_attributes ssho_path_stat(sftp_session, const char *, const char *, sftp_file *);
-+
-+sftp_attributes ssho_path_stat(sftp_session sftp, const char *extension,
-+                               const char *path, sftp_file *opened)
++/* Reuse libssh request IDs, status decoding and response matching. */
++static sftp_message ssho_path_request(sftp_session sftp, const char *extension,
++                                      const char *path, const uint8_t *digest)
 +{
 +    sftp_message msg = NULL;
-+    sftp_attributes attrs = NULL;
-+    sftp_file file = NULL;
 +    ssh_buffer buffer;
-+    uint32_t id, count;
++    uint32_t id;
 +    int rc;
 +
 +    if (sftp_get_new_id(sftp, &id) != SSH_OK)
@@ -26,6 +22,8 @@
 +        return NULL;
 +    }
 +    rc = ssh_buffer_pack(buffer, "dss", id, extension, path);
++    if (rc == SSH_OK && digest != NULL)
++        rc = ssh_buffer_pack(buffer, "dP", (uint32_t)32, (size_t)32, (void *)digest);
 +    if (rc == SSH_OK)
 +        rc = sftp_packet_write(sftp, SSH_FXP_EXTENDED, buffer);
 +    SSH_BUFFER_FREE(buffer);
@@ -44,6 +42,38 @@
 +        }
 +        return NULL;
 +    }
++    return msg;
++}
++
++int ssho_match_sha256(sftp_session, const char *, const char *, const uint8_t *);
++int ssho_match_sha256(sftp_session sftp, const char *extension,
++                      const char *path, const uint8_t *digest)
++{
++    uint8_t match;
++    sftp_message msg = ssho_path_request(sftp, extension, path, digest);
++    if (msg == NULL)
++        return SSH_ERROR;
++    if (msg->packet_type != SSH_FXP_EXTENDED_REPLY ||
++        ssh_buffer_get_len(msg->payload) != 1 ||
++        ssh_buffer_get_u8(msg->payload, &match) != 1 || match > 1) {
++        sftp_message_free(msg);
++        sftp_set_error(sftp, SSH_FX_BAD_MESSAGE);
++        return SSH_ERROR;
++    }
++    sftp_message_free(msg);
++    return match;
++}
++
++sftp_attributes ssho_path_stat(sftp_session, const char *, const char *, sftp_file *);
++sftp_attributes ssho_path_stat(sftp_session sftp, const char *extension,
++                               const char *path, sftp_file *opened)
++{
++    sftp_message msg = ssho_path_request(sftp, extension, path, NULL);
++    sftp_attributes attrs = NULL;
++    sftp_file file = NULL;
++    uint32_t count;
++    if (msg == NULL)
++        return NULL;
 +    if (opened != NULL) {
 +        if (msg->packet_type != SSH_FXP_EXTENDED_REPLY)
 +            goto malformed;

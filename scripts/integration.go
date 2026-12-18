@@ -41,7 +41,7 @@ func buildIntegration(args []string) error {
 	if err := os.WriteFile(filepath.Join(dir, "pattern"), []byte("^Test("+sharedTests+"|"+platform+")$"), 0644); err != nil {
 		return err
 	}
-	return withPatchedModules(func(workspace string) error {
+	return withPatchedModules(true, func(workspace string) error {
 		if len(args) == 2 {
 			if err := workspaceGo(workspace, "test", "./...").Run(); err != nil {
 				return err
@@ -59,7 +59,7 @@ func buildIntegration(args []string) error {
 }
 
 func buildTestClients(workspace, dir string) error {
-			if err := buildLinuxNative(dir); err != nil {
+	if err := buildLinuxNative(dir); err != nil {
 		return err
 	}
 	binary := filepath.Join(dir, buildBinaryName(runtime.GOOS))

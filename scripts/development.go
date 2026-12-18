@@ -17,7 +17,7 @@ func development(args []string) error {
 		return err
 	}
 	binary := filepath.Join(dir, buildBinaryName(runtime.GOOS))
-	if err := withPatchedModules(func(workspace string) error {
+	if err := withPatchedModules(false, func(workspace string) error {
 		return workspaceGo(workspace, "build", "-o", binary, "./cmd/sshore").Run()
 	}); err != nil {
 		return err
@@ -47,7 +47,7 @@ func integration(args []string) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	return withPatchedModules(func(workspace string) error {
+	return withPatchedModules(true, func(workspace string) error {
 		cmd := workspaceGo(workspace, "test", "-count=1", "-tags=integration", "-run", suites[args[0]], "./tests/integration")
 		cmd.Env = append(cmd.Env, "SSHO_HOME="+filepath.Join(dir, "home"), "SSHO_ID=")
 		if args[0] == "shell" {

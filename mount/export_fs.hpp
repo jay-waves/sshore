@@ -160,4 +160,5 @@ inline void rename(const base &root, const path &from, const path &to, bool repl
         throw std::system_error(errno, std::generic_category());
 #endif
 }
+bool match_sha256(const base &, const path &, str_view expected);
 } // namespace ssho::export_fs

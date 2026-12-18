@@ -35,7 +35,7 @@ The [FUSE adapter](../mount/mount_linux.cpp) uses direct I/O for writable mounts
 adapters bypass the worker caches in this mode. The [WinFsp adapter](../mount/mount_client_windows.cpp)
 uses open handles for data and size queries, including after a rename.
 The [libssh extension patch](../cmake/libssh-path-stat.patch) reuses the request table for
-two optional v1 operations. When resolving the mount root, realpath-stat supplies the directory
+optional v1 operations. When resolving the mount root, realpath-stat supplies the directory
 attributes in the same reply. On read-only mounts, open-stat seeds the handle cache so a
 subsequent FSTAT can use the open reply. Each session checks server support independently.
 Unadvertised operations use standard SFTP. Failed extension requests are never replayed.
@@ -110,6 +110,12 @@ Creation permissions use account defaults.
 OPENDIR creates an independent OS cursor. READDIR returns batches with attributes from
 Windows directory records or Linux `fstatat` relative to the open directory. Enumeration
 skips links and does not promise a snapshot. CLOSE releases the cursor.
+The optional `match-sha256@jay-waves.github.io` v1 request carries a path and a 32-byte
+digest as SFTP strings. The [server](../mount/export_digest.cpp) reads a regular file in
+128 KiB blocks and returns one byte indicating equality. It rechecks the open file and
+the path before reporting a match. Concurrent writes are not an atomic snapshot.
+The client exposes this operation for copy callers. Ordinary mounts do not hash files.
+
 The optional `open-at@jay-waves.github.io` version 1 extension takes two SFTP strings,
 the directory handle and a child path. It opens for reading and returns the same handle
 and attributes as open-stat. A rename of the parent does not redirect the lookup.

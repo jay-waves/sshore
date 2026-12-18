@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 )
 
-func withPatchedModules(run func(workspace string) error) error {
+func withPatchedModules(mountFixtures bool, run func(workspace string) error) error {
 	root, err := os.Getwd()
 	if err != nil {
 		return err
@@ -27,8 +27,10 @@ func withPatchedModules(run func(workspace string) error) error {
 	if err := patchModule(root, workspace, "golang.org/x/crypto", "x-crypto-ssh"); err != nil {
 		return err
 	}
-	if err := patchModule(root, workspace, "github.com/pkg/sftp/v2", "sftp"); err != nil {
-		return err
+	if mountFixtures {
+		if err := patchModule(root, workspace, "github.com/pkg/sftp/v2", "sftp"); err != nil {
+			return err
+		}
 	}
 	return run(workspace)
 }

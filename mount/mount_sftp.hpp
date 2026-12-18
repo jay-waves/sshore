@@ -64,6 +64,7 @@ class sftp_mount {
     list_result list(const str &);
     int check_empty(const str &);
     int open(const str &, sftp_file &, int flags = 0, unsigned mode = 0);
+    result<bool, int> match_sha256(const str &, const arr<u8, 32> &);
     int space(filesystem_space &);
     int fstat(sftp_file, attrs &);
     int write(sftp_file, u64, const char *, size_t);
