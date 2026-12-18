@@ -8,7 +8,6 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/jay-waves/sshore/internal/mnt"
 	"github.com/jay-waves/sshore/internal/wsl"
 )
 
@@ -151,7 +150,7 @@ func localMountSource(path string) (string, bool, error) {
 			return home, true, nil
 		}
 		first, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
-		if mnt.IsMountManagementName(first) {
+		if isMountManagementName(first) {
 			return "", false, fmt.Errorf("cannot export an ssho management directory")
 		}
 	}

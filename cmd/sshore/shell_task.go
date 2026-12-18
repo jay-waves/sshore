@@ -20,7 +20,6 @@ import (
 	"time"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
-	"github.com/jay-waves/sshore/internal/mnt"
 	"github.com/jay-waves/sshore/internal/pty"
 	"github.com/jay-waves/sshore/internal/tmux"
 )
@@ -487,10 +486,10 @@ func (s *daemonTasks) withImportsLocked(source []string) ([]string, []string, []
 		names = append(names, name, name+"_HOME")
 		wslPathVariables = append(wslPathVariables, name, name+"_HOME")
 		additions = append(additions, name+"="+record.Mountpoint)
-		if strings.HasPrefix(record.RemoteHome, "/") && mnt.RootContains(record.Remote, record.RemoteHome, record.WindowsPaths) {
+		if strings.HasPrefix(record.RemoteHome, "/") && mountRootContains(record.Remote, record.RemoteHome, record.WindowsPaths) {
 			root := strings.TrimSuffix(path.Clean(record.Remote), "/")
 			relative := path.Clean(record.RemoteHome)[len(root):]
-			relative = mnt.MirrorPath(relative, record.WindowsPaths && root == "")
+			relative = mountMirrorPath(relative, record.WindowsPaths && root == "")
 			home := filepath.Join(record.Mountpoint, filepath.FromSlash(strings.TrimPrefix(relative, "/")))
 			additions = append(additions, name+"_HOME="+home)
 		}

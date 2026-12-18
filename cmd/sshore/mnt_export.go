@@ -13,7 +13,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/mnt"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 )
@@ -171,7 +170,7 @@ func serveMntExport(request *mntExportRequest) error {
 	if err := validateRemoteTask(request.Peer); err != nil {
 		return err
 	}
-	if err := mnt.ValidateName(request.Hostname); err != nil {
+	if err := validateMountName(request.Hostname); err != nil {
 		return err
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM)

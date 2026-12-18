@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/jay-waves/sshore/internal/mnt"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/tmux"
@@ -73,7 +72,7 @@ func applyMountLaunch(o *options) error {
 		}
 		return err
 	}
-	directory, err := nativeRemoteDirectory(mnt.WirePath(launch.Root, launch.Relative, launch.WindowsPaths), launch.WindowsPaths)
+	directory, err := nativeRemoteDirectory(mountWirePath(launch.Root, launch.Relative, launch.WindowsPaths), launch.WindowsPaths)
 	if err != nil {
 		return err
 	}

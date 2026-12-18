@@ -11,7 +11,6 @@ import (
 	"time"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
-	"github.com/jay-waves/sshore/internal/mnt"
 	"github.com/jay-waves/sshore/internal/tmux"
 )
 
@@ -185,9 +184,9 @@ func (s *daemonTasks) prepareHostMountLocked(id TaskID, hostname, address, root 
 			return nil, fmt.Errorf("hostname %s reported inconsistent path types", hostname)
 		}
 		switch {
-		case mnt.RootContains(record.Remote, root, windowsPaths):
+		case mountRootContains(record.Remote, root, windowsPaths):
 			return nil, fmt.Errorf("host %s already has a broader mount at %s", hostname, record.Remote)
-		case mnt.RootContains(root, record.Remote, windowsPaths):
+		case mountRootContains(root, record.Remote, windowsPaths):
 			descendants = append(descendants, task)
 		default:
 			return nil, fmt.Errorf("host name %s is already in use by another mount", hostname)
