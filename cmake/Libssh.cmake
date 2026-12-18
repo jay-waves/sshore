@@ -32,6 +32,7 @@ block()
         PATCH_COMMAND "${GIT_EXECUTABLE}" apply --no-index
                       "${CMAKE_CURRENT_LIST_DIR}/libssh-fsetstat.patch"
                       "${CMAKE_CURRENT_LIST_DIR}/libssh-path-stat.patch"
+                      "${CMAKE_CURRENT_LIST_DIR}/libssh-events.patch"
                       "${CMAKE_CURRENT_LIST_DIR}/libssh-stream.patch"
         URL https://www.libssh.org/files/0.12/libssh-0.12.2.tar.xz
         URL_HASH SHA256=49560f677d96e3706a904ac2de1116e25f3680937d51e5c92198fcba4a1c1e9f

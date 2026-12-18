@@ -80,7 +80,7 @@ func TestMountEndMarkers(t *testing.T) {
 		}
 		expected = append(expected, name)
 	}
-	remote := mountTestRemotePath(root)
+	const remote = "/"
 
 	var unmarkedPages int64
 	for _, markers := range []bool{false, true} {
@@ -94,7 +94,11 @@ func TestMountEndMarkers(t *testing.T) {
 			if err := os.WriteFile(localFile, []byte(contents), 0600); err != nil {
 				t.Fatal(err)
 			}
-			client, counts := mountAgentTestClient(t, remote, markers, false)
+			var opts []sftp.ClientOption
+			if markers {
+				opts = append(opts, sftp.WithEndMarkers())
+			}
+			client, counts := nativeFileServerClient(t, root, opts)
 			f, err := client.Open(path.Join(remote, "document.txt"))
 			if err != nil {
 				t.Fatal(err)
@@ -210,14 +214,12 @@ func openMountTestSFTP(t *testing.T, data io.ReadWriteCloser, deadline time.Time
 	counts := &mountTestRequests{ReadWriteCloser: data}
 	ctx, cancel := context.WithDeadline(t.Context(), deadline)
 	t.Cleanup(cancel)
-	var client *sftp.Client
-	var err error
+	wire := mnt.NewSFTPWire(counts, false)
+	opts := []sftp.ClientOption{sftp.WithMaxDataLength(mnt.SFTPDataLength)}
 	if markers {
-		client, err = mnt.OpenClient(ctx, counts, 5*time.Second)
-	} else {
-		wire := mnt.NewSFTPWire(counts, false)
-		client, err = sftp.NewClientPipe(ctx, wire, wire, sftp.WithMaxDataLength(mnt.SFTPDataLength))
+		opts = append(opts, sftp.WithEndMarkers())
 	}
+	client, err := sftp.NewClientPipe(ctx, wire, wire, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}

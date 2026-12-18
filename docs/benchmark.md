@@ -86,6 +86,10 @@ Across 42 Linux PTY captures, a 256-byte cutoff saved 2.03% of stream bytes. Rai
 
 ## Mount change notifications
 
+Set `SSHO_FS_SERVER` to the native export worker for `BenchmarkMountResponsiveness`.
+Its Go client compares a shared window with an eight-slot bulk limit and 32 reserved slots.
+The following historical measurements predate the native worker.
+
 Under 32 concurrent readers on paced Linux loopback TCP, moving directory watches from a
 separate smux stream into SFTP raised subscription p95 from 2.3 to 36.9 ms. An established
 watch delivered a host-side change in 52.1 → 55.0 ms p95, with bulk throughput of

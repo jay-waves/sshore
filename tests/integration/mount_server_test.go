@@ -18,6 +18,11 @@ import (
 
 func nativeFileServer(t *testing.T, root string, options ...string) (*sftp.Client, *mountTestRequests) {
 	t.Helper()
+	return nativeFileServerClient(t, root, nil, options...)
+}
+
+func nativeFileServerClient(t *testing.T, root string, opts []sftp.ClientOption, options ...string) (*sftp.Client, *mountTestRequests) {
+	t.Helper()
 	server := os.Getenv("SSHO_FS_SERVER")
 	if server == "" {
 		t.Skip("set SSHO_FS_SERVER to the ssho-export executable")
@@ -48,7 +53,7 @@ func nativeFileServer(t *testing.T, root string, options ...string) (*sftp.Clien
 		io.Reader
 		io.WriteCloser
 	}{out, in}}
-	client, err := sftp.NewClientPipe(ctx, out, requests)
+	client, err := sftp.NewClientPipe(ctx, out, requests, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -38,8 +38,20 @@ class sftp_mount {
     const bool writable;
     session_queue queue;
     metadata_cache cache;
+    struct subscriptions;
+    box<subscriptions> watches;
+    hash_map<sftp_file, str> handle_dirs;
+    u64 generation{};
+    void offer_events();
+    bool poll_events();
+    void watch(const str &, bool directory);
+    void invalidate(str_view);
     using list_result = std::expected<directory_snapshot, int>;
-    ankerl::unordered_dense::map<str, std::shared_future<list_result>> pending_lists;
+    struct pending_list {
+        u64 generation;
+        std::shared_future<list_result> future;
+    };
+    ankerl::unordered_dense::map<str, pending_list> pending_lists;
     int read_directory(const str &, listing *, session_queue::lease &);
     filesystem_space volume{};
     std::chrono::steady_clock::time_point volume_expires{};
@@ -51,6 +63,7 @@ class sftp_mount {
     void initialize(bool managed);
 
   public:
+    ~sftp_mount();
     const auto &metrics() const { return stats; }
     sftp_mount(csio::io_context &, csio::tcp_socket &, ssh_session, str, bool, bool managed, bool windows);
     sftp_mount(csio::io_context &, ssh_session, bool writable);

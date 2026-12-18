@@ -6,7 +6,6 @@ import (
 	"io"
 	"runtime"
 
-	"github.com/fsnotify/fsnotify"
 	sftp "github.com/pkg/sftp/v2"
 	"github.com/pkg/sftp/v2/localfs"
 )
@@ -45,14 +44,8 @@ func serveMount(conn io.ReadWriteCloser, account, home string, observe func(json
 	}
 	server := sftp.Server{
 		Handler: handler(request.ReadOnly), Debug: io.Discard,
-		MaxDataLength: SFTPDataLength, EnableEndMarkers: true, EnableRealPathStat: true, EnableOpenStat: true,
+		MaxDataLength: SFTPDataLength, EnableRealPathStat: true, EnableOpenStat: true,
 		ParallelReads: true,
-	}
-	if nativePaths {
-		if watcher, err := fsnotify.NewWatcher(); err == nil {
-			defer watcher.Close()
-			server.DirectoryWatcher = directoryWatcher{watcher}
-		}
 	}
 	return server.Serve(SFTPStream(conn, request.Compression != ""))
 }

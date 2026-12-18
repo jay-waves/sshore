@@ -12,6 +12,11 @@
 #include <utility>
 
 namespace ssho {
+inline str_view mount_parent(str_view name) {
+    const auto slash = name.rfind('/');
+    return slash == 0 || slash == name.npos ? str_view("/") : name.substr(0, slash);
+}
+
 struct attrs {
     u64 filesize;
     u32 mtime;
@@ -34,14 +39,16 @@ class read_cache {
         Handle owner{};
         u64 start{};
         vec<char> bytes;
+        std::chrono::steady_clock::time_point expires;
     };
     arr<window, 8> windows{};
     size_t next{};
 
   public:
     bool copy(Handle owner, u64 offset, std::span<char> out) const {
-        for (const auto &[file, start, bytes] : windows) {
-            if (file != owner || offset < start)
+        const auto now = std::chrono::steady_clock::now();
+        for (const auto &[file, start, bytes, expires] : windows) {
+            if (file != owner || offset < start || now >= expires)
                 continue;
             const auto delta = offset - start;
             if (delta <= bytes.size() && out.size() <= bytes.size() - delta) {
@@ -59,6 +66,8 @@ class read_cache {
         block.bytes.assign(data.begin(), data.end());
         block.owner = owner;
         block.start = offset;
+        // Watch overflow, eviction and hard-link writes can all hide a change.
+        block.expires = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     }
 
     void forget(Handle owner) {
@@ -152,6 +161,16 @@ class metadata_cache {
     metadata_cache() = default;
     metadata_cache(const metadata_cache &) = delete;
     metadata_cache &operator=(const metadata_cache &) = delete;
+
+    void invalidate(str_view dir) {
+        for (auto it = recent.begin(); it != recent.end();) {
+            auto item = it++;
+            if (dir.empty() || (!item->handle &&
+                (item->path == dir || mount_parent(item->path) == dir ||
+                 (item->entries && item->path == mount_parent(dir)))))
+                erase(item);
+        }
+    }
 
     const std::optional<attrs> *find(std::string_view path, clock::time_point now = clock::now()) {
         auto item = lookup(paths, path, now);

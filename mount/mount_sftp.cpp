@@ -1,4 +1,4 @@
-#include "mount_sftp.hpp"
+#include "mount_watch.hpp"
 #include <libssh/sftp.h>
 
 #include <boost/capy/ex/run_async.hpp>
@@ -69,6 +69,8 @@ sftp_mount::sftp_mount(csio::io_context &ctx, ssh_session session, bool rw)
     : context(ctx), socket(nullptr), sftp(sftp_new_channel(session, nullptr), sftp_free), root("/"), writable(rw) {
     if (!sftp)
         throw std::bad_alloc{};
+    // Keep idle notifications visible to poll/PeekNamedPipe between requests.
+    std::setvbuf(stdin, nullptr, _IONBF, 0);
     sftp->stream_read = [](void *data, uint32_t size) -> int {
         auto n = std::fread(data, 1, size, stdin);
         return n || !std::ferror(stdin) ? static_cast<int>(n) : SSH_ERROR;
@@ -81,8 +83,13 @@ sftp_mount::sftp_mount(csio::io_context &ctx, ssh_session session, bool rw)
     initialize(false);
 }
 
+sftp_mount::~sftp_mount() = default;
+
 void sftp_mount::initialize(bool managed) {
-    if (!sftp || sftp_init(sftp.get()) != SSH_OK)
+    if (!sftp)
+        throw std::bad_alloc{};
+    offer_events();
+    if (sftp_init(sftp.get()) != SSH_OK)
         throw std::runtime_error("Cannot start SFTP subsystem");
     auto drive = [](const str &value) {
         return value.size() >= 2 && (value[0] | 32) >= 'a' && (value[0] | 32) <= 'z' && value[1] == ':';
@@ -190,6 +197,10 @@ result<bool, int> sftp_mount::match_sha256(const str &path, const arr<u8, 32> &d
 
 int sftp_mount::stat(const str &path, attrs &info) {
     auto guard = queue.acquire();
+    if (!poll_events())
+        return -EIO;
+    watch(path, false);
+    const auto epoch = generation;
     if (auto hit = writable ? nullptr : cache.find(path)) {
         ++stats.stat_hits;
         if (!*hit)
@@ -200,7 +211,7 @@ int sftp_mount::stat(const str &path, attrs &info) {
     attributes a(sftp_lstat(sftp.get(), (root + path).c_str()));
     if (!a) {
         const int rc = error();
-        if (!writable && rc == -ENOENT)
+        if (!writable && epoch == generation && rc == -ENOENT)
             cache.remember(path, {});
         return rc;
     }
@@ -208,7 +219,7 @@ int sftp_mount::stat(const str &path, attrs &info) {
     if (!value)
         return -EOPNOTSUPP;
     info = *value;
-    if (!writable)
+    if (!writable && epoch == generation)
         cache.remember(path, info);
     return 0;
 }
@@ -228,11 +239,15 @@ int sftp_mount::readlink(const char *path, char *out, size_t capacity) {
 
 sftp_mount::list_result sftp_mount::list(const str &path) {
     auto guard = queue.acquire();
+    if (!poll_events())
+        return std::unexpected(-EIO);
+    watch(path, true);
+    const auto epoch = generation;
     auto load = [&]() -> list_result {
         auto items = std::make_shared<listing>();
         if (int rc = read_directory(path, items.get(), guard))
             return std::unexpected(rc);
-        if (!writable)
+        if (!writable && epoch == generation)
             cache.remember_list(path, items);
         return items;
     };
@@ -243,17 +258,18 @@ sftp_mount::list_result sftp_mount::list(const str &path) {
         return hit;
     }
     // READDIR yields the session between entries. Never wait while holding it.
-    if (auto it = pending_lists.find(path); it != pending_lists.end()) {
-        auto pending = it->second;
+    if (auto it = pending_lists.find(path); it != pending_lists.end() && it->second.generation == epoch) {
+        auto pending = it->second.future;
         guard.unlock();
         return pending.get();
     }
     // Store exceptions in the shared result so the path is retired before rethrow.
     std::packaged_task<list_result()> read(load);
     auto result = read.get_future().share();
-    pending_lists.emplace(path, result);
+    pending_lists.insert_or_assign(path, pending_list{epoch, result});
     read();
-    pending_lists.erase(path);
+    if (auto it = pending_lists.find(path); it != pending_lists.end() && it->second.generation == epoch)
+        pending_lists.erase(it);
     return result.get();
 }
 
@@ -263,6 +279,7 @@ int sftp_mount::check_empty(const str &path) {
 }
 
 int sftp_mount::read_directory(const str &path, listing *items, session_queue::lease &guard) {
+    const auto epoch = generation;
     std::unique_ptr<sftp_dir_struct, decltype(&sftp_closedir)> dir(
         sftp_opendir(sftp.get(), (root + path).c_str()), sftp_closedir);
     if (!dir)
@@ -283,7 +300,7 @@ int sftp_mount::read_directory(const str &path, listing *items, session_queue::l
         if (!items)
             return -ENOTEMPTY;
         if (auto info = describe(a.get())) {
-            if (!writable)
+            if (!writable && epoch == generation)
                 cache.remember(prefix + child, info);
             items->push_back({std::move(child), *info});
         }
@@ -294,6 +311,8 @@ int sftp_mount::open(const str &path, sftp_file &handle, int flags, unsigned mod
     if (!writable && flags != O_RDONLY)
         return -EROFS;
     auto guard = queue.acquire();
+    watch(path, false);
+    const auto epoch = generation;
     const auto name = root + path;
     // v1 has no create flags. Only read-only mounts retain handle metadata.
     if (use_open_stat) {
@@ -307,12 +326,15 @@ int sftp_mount::open(const str &path, sftp_file &handle, int flags, unsigned mod
             return value ? -EISDIR : -EOPNOTSUPP;
         }
         handle = opened;
-        cache.remember_file(handle, *value);
+        if (epoch == generation)
+            cache.remember_file(handle, *value);
     } else {
         handle = sftp_open(sftp.get(), name.c_str(), flags, mode);
     }
     if (!handle)
         return error();
+    if (sftp->ssho_change)
+        handle_dirs.emplace(handle, mount_parent(path));
     if (socket)
         sftp_file_set_nonblocking(handle);
     return 0;
@@ -375,8 +397,8 @@ static task<read_result> read_window(csio::tcp_socket *socket, sftp_file file, u
                 valid = -EIO;
             if (n > 0)
                 valid += static_cast<int>(n);
-            eof = n == 0;
-            gap = n < 0 || static_cast<size_t>(n) != req.length;
+            eof = n == 0 || (n > 0 && file->ssho_read_end);
+            gap = eof || n < 0 || static_cast<size_t>(n) != req.length;
         }
         pos += req.length;
     }
@@ -385,6 +407,9 @@ static task<read_result> read_window(csio::tcp_socket *socket, sftp_file file, u
 
 int sftp_mount::space(filesystem_space &out) {
     auto guard = queue.acquire();
+    if (!poll_events())
+        return -EIO;
+    const auto epoch = generation;
     if (!writable && std::chrono::steady_clock::now() < volume_expires) {
         out = volume;
         return 0;
@@ -397,7 +422,7 @@ int sftp_mount::space(filesystem_space &out) {
         return error();
     out = {space->f_bsize, space->f_frsize, space->f_blocks, space->f_bfree, space->f_bavail,
            space->f_files, space->f_ffree, space->f_favail, space->f_namemax};
-    if (!writable) {
+    if (!writable && epoch == generation) {
         volume = out;
         volume_expires = std::chrono::steady_clock::now() + 2s;
     }
@@ -406,11 +431,16 @@ int sftp_mount::space(filesystem_space &out) {
 
 int sftp_mount::fstat(sftp_file handle, attrs &info) {
     auto guard = queue.acquire();
+    if (!poll_events())
+        return -EIO;
+    const auto epoch = generation;
     if (auto hit = writable ? nullptr : cache.file(handle)) {
         ++stats.stat_hits;
         info = *hit;
         return 0;
     }
+    if (auto it = handle_dirs.find(handle); it != handle_dirs.end())
+        watch(it->second, true);
     attributes a(sftp_fstat(handle));
     if (!a)
         return error();
@@ -418,7 +448,7 @@ int sftp_mount::fstat(sftp_file handle, attrs &info) {
     if (!value)
         return -EIO;
     info = *value;
-    if (!writable)
+    if (!writable && epoch == generation)
         cache.remember_file(handle, info);
     return 0;
 }
@@ -546,10 +576,15 @@ static read_result run_batch(csio::io_context &context, task<read_result> operat
 
 int sftp_mount::read(sftp_file handle, u64 offset, char *out, size_t size) {
     auto guard = queue.acquire(size > 4096);
+    if (!poll_events())
+        return -EIO;
+    const auto epoch = generation;
     if (!writable && reads.copy(handle, offset, {out, size})) {
         ++stats.read_hits;
         return static_cast<int>(size);
     }
+    if (auto it = handle_dirs.find(handle); it != handle_dirs.end())
+        watch(it->second, true);
     int done = 0;
     while (size) {
         ++stats.batches;
@@ -567,13 +602,14 @@ int sftp_mount::read(sftp_file handle, u64 offset, char *out, size_t size) {
         if (size)
             queue.yield(guard, size > 4096);
     }
-    if (!writable)
+    if (!writable && epoch == generation)
         reads.remember(handle, offset, {out, static_cast<size_t>(done)});
     return done;
 }
 
 void sftp_mount::close(sftp_file handle) {
     auto guard = queue.acquire();
+    handle_dirs.erase(handle);
     cache.forget(handle);
     reads.forget(handle);
     sftp_close(handle);

@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -113,18 +112,13 @@ func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string
 	defer peer.Close()
 	firstData := make(chan struct{})
 	carrier := &pacedMountReplies{Conn: peer, firstData: sync.OnceFunc(func() { close(firstData) })}
-	go func() {
-		defer peer.Close()
-		_ = mnt.Serve(carrier, "benchmark", "", nil)
-	}()
-	data, _, err := mnt.OpenData(conn, false, nil, false)
-	if err != nil {
-		b.Fatal(err)
+	worker := os.Getenv("SSHO_FS_SERVER")
+	if worker == "" {
+		b.Skip("set SSHO_FS_SERVER to the ssho-export executable")
 	}
-	watchDir := root
-	if !strings.HasPrefix(root, "/") {
-		watchDir = "/" + root
-	}
+	go func() { _ = mnt.ServeNative(b.Context(), worker, root, carrier) }()
+	data := conn
+	const watchDir = "/"
 	changed := make(chan string, 1)
 	watch := sftp.WithDirectoryChanges(func(dir string) {
 		select {
@@ -132,19 +126,33 @@ func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string
 		default:
 		}
 	})
-	var client *sftp.Client
+	wire := mnt.NewSFTPWire(data, false)
+	opts := []sftp.ClientOption{sftp.WithMaxDataLength(mnt.SFTPDataLength), sftp.WithEndMarkers(), watch}
 	if scheduled {
-		client, err = mnt.OpenClient(b.Context(), data, 0, watch)
-	} else {
-		wire := mnt.NewSFTPWire(data, false)
-		client, err = sftp.NewClientPipe(b.Context(), wire, wire,
-			sftp.WithMaxDataLength(mnt.SFTPDataLength), sftp.WithEndMarkers(), watch)
+		// Keep the interactive window free while bulk readers saturate the carrier.
+		bulkSlots := make(chan struct{}, 8)
+		opts = append(opts, sftp.WithMaxInflight(32+cap(bulkSlots)),
+			sftp.WithDispatchAdmission(func(closed, cancel <-chan struct{}, request sshfx.PacketMarshaller) (func(), func(), error) {
+				read, ok := request.(*sshfx.ReadPacket)
+				if !ok || read.Length <= 4096 {
+					return nil, nil, nil
+				}
+				select {
+				case bulkSlots <- struct{}{}:
+					return nil, func() { <-bulkSlots }, nil
+				case <-closed:
+					return nil, nil, io.ErrClosedPipe
+				case <-cancel:
+					return nil, nil, context.Canceled
+				}
+			}))
 	}
+	client, err := sftp.NewClientPipe(b.Context(), wire, wire, opts...)
 	if err != nil {
 		b.Fatal(err)
 	}
 	defer client.Close()
-	bulk, err := client.Open(root + "/bulk")
+	bulk, err := client.Open("/bulk")
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -189,11 +197,11 @@ func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string
 		started := time.Now()
 		switch operation {
 		case "readdir":
-			if entries, err := client.ReadDir(root); err != nil || len(entries) != 2 {
+			if entries, err := client.ReadDir("/"); err != nil || len(entries) != 2 {
 				b.Fatalf("read directory: %d entries, %v", len(entries), err)
 			}
 		case "open-small-read":
-			small, err := client.Open(root + "/small")
+			small, err := client.Open("/small")
 			if err != nil {
 				b.Fatal(err)
 			}

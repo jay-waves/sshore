@@ -3,6 +3,7 @@ include(cmake/MountDependencies.cmake)
 add_library(ssho-sftp OBJECT EXCLUDE_FROM_ALL
     mount/mount_main.cpp
     mount/mount_sftp.cpp
+    mount/mount_watch.cpp
     mount/snappy_frame.cpp)
 target_include_directories(ssho-sftp PUBLIC mount common)
 target_link_libraries(ssho-sftp

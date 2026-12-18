@@ -1,4 +1,6 @@
-#include "export_fs.hpp"
+#include "export_watch.hpp"
+#include "mount_events.hpp"
+#include <mutex>
 #include <libssh/sftp.h>
 #include <algorithm>
 #include <array>
@@ -162,7 +164,7 @@ struct reply {
         number(atime);
         number(mtime);
     }
-    void attributes(const io::handle &f) {
+    u64 attributes(const io::handle &f) {
         using want = io::stat_t::want;
         io::stat_t st(f, want::type | want::size | want::perms | want::atim | want::mtim);
         bool dir = st.st_type == std::filesystem::file_type::directory;
@@ -180,8 +182,11 @@ struct reply {
         using namespace std::chrono;
         attributes(st.st_size, mode, u32(duration_cast<seconds>(st.st_atim.time_since_epoch()).count()),
                    u32(duration_cast<seconds>(st.st_mtim.time_since_epoch()).count()));
+        return st.st_size;
     }
     void send() const {
+        static std::mutex output;
+        std::lock_guard lock(output);
         auto len = std::byteswap(u32(data.size()));
         std::cout.write(reinterpret_cast<const char *>(&len), 4).write(data.data(), data.size()).flush();
     }
@@ -247,7 +252,31 @@ struct directory {
     }
 
     // Keep the OS cursor, not a snapshot of the whole directory.
-    reply read(u32 id) {
+    opt<reply> ahead;
+    bool exhausted{};
+
+    reply read(u32 id, bool markers) {
+        if (!markers)
+            return page(id);
+        if (exhausted && !ahead)
+            return status(id, SSH_FX_EOF);
+        auto current = ahead ? std::move(*ahead) : page(id);
+        ahead.reset();
+        if (current.data.front() != SSH_FXP_NAME)
+            return current;
+        auto wire_id = std::byteswap(id);
+        std::memcpy(current.data.data() + 1, &wire_id, 4);
+        if (!exhausted) {
+            auto next = page(0);
+            if (next.data.front() == SSH_FXP_NAME)
+                ahead.emplace(std::move(next));
+        }
+        if (!ahead)
+            current.data.push_back(1);
+        return current;
+    }
+
+    reply page(u32 id) {
         reply out(SSH_FXP_NAME, id);
         out.number(0);
         u32 count = 0;
@@ -257,8 +286,10 @@ struct directory {
         while (!count) {
             if (!GetFileInformationByHandleEx(handle.native_handle().h, FileFullDirectoryInfo,
                                               buffer, sizeof buffer)) {
-                if (GetLastError() == ERROR_NO_MORE_FILES)
+                if (GetLastError() == ERROR_NO_MORE_FILES) {
+                    exhausted = true;
                     break;
+                }
                 throw failure{SSH_FX_FAILURE};
             }
             auto *p = buffer;
@@ -288,6 +319,7 @@ struct directory {
             if (!item) {
                 if (errno)
                     throw failure{SSH_FX_FAILURE};
+                exhausted = true;
                 break;
             }
             str_view name(item->d_name);
@@ -321,6 +353,36 @@ struct session {
     fs::path cwd;
     bool stats;
     bool exclude_tree;
+    bool markers{};
+    box<fs::directory_watches> watches;
+
+    void negotiate(input in, reply &version) {
+        bool requested = false;
+        while (!in.data.empty()) {
+            auto name = in.string();
+            if (in.string() != "1")
+                continue;
+            markers |= name == end_markers;
+            requested |= name == directory_watch;
+        }
+        if (markers) {
+            version.string(end_markers);
+            version.string("1");
+        }
+        if (!requested)
+            return;
+        try {
+            watches = std::make_unique<fs::directory_watches>([](str_view path) {
+                reply event(directory_change, 0);
+                event.string(path);
+                event.send();
+            });
+        } catch (const std::system_error &) {
+            return; // Advisory only. Normal TTL caching still works.
+        }
+        version.string(directory_watch);
+        version.string("1");
+    }
 
     fs::path resolve_path(str_view name, const directory *parent = nullptr) const {
         auto path = relative_path(name);
@@ -342,6 +404,7 @@ struct session {
     struct entry {
         file f;
         u32 access;
+        u64 extent_hint{};
     };
     // One stream owner executes requests in wire order, including close.
     hash_map<str, entry> files;
@@ -395,9 +458,8 @@ struct session {
         auto key = std::to_string(++next);
         reply out(combined ? SSH_FXP_EXTENDED_REPLY : SSH_FXP_HANDLE, id);
         out.string(key);
-        if (combined)
-            out.attributes(f);
-        files.emplace(key, entry{std::move(f), flags});
+        const auto extent = combined ? out.attributes(f) : 0;
+        files.emplace(key, entry{std::move(f), flags, extent});
         return out;
     }
 
@@ -536,6 +598,16 @@ struct session {
         }
         if (op == SSH_FXP_EXTENDED) {
             auto ext = in.string();
+            if (ext == directory_watch && watches) {
+                auto name = in.string();
+                auto remove = in.string();
+                in.finish();
+                if (!valid_watch_path(name) || (!remove.empty() && !valid_watch_path(remove)))
+                    throw failure{SSH_FX_BAD_MESSAGE};
+                auto dir = fs::open_dir(root, resolve_path(name));
+                watches->replace(std::move(dir), str(name), remove);
+                return status(id);
+            }
             if (ext == match_digest) {
                 auto path = resolve_path(in.string());
                 auto digest = in.string();
@@ -573,7 +645,7 @@ struct session {
             in.finish();
             if (auto dir = directories.find(key); dir != directories.end()) {
                 if (op == SSH_FXP_READDIR)
-                    return dir->second.read(id);
+                    return dir->second.read(id, markers);
                 if (op == SSH_FXP_FSTAT) {
                     reply out(SSH_FXP_ATTRS, id);
                     out.attributes(dir->second.handle);
@@ -588,20 +660,20 @@ struct session {
         auto it = files.find(key);
         if (it == files.end())
             throw failure{SSH_FX_FAILURE};
-        auto &[f, access] = it->second;
+        auto &[f, access, extent_hint] = it->second;
         if (op == SSH_FXP_CLOSE) {
             in.finish();
             files.extract(it).mapped().f.close().value();
         } else if (op == SSH_FXP_FSTAT) {
             in.finish();
             reply out(SSH_FXP_ATTRS, id);
-            out.attributes(f);
+            extent_hint = out.attributes(f);
             return out;
         } else if (op == SSH_FXP_READ) {
             if (!(access & SSH_FXF_READ))
                 throw failure{SSH_FX_PERMISSION_DENIED};
             auto offset = in.number<u64>();
-            auto len = std::min(in.number(), max_packet - 9);
+            auto len = std::min(in.number(), max_packet - 9 - u32(markers));
             in.finish();
             reply out(SSH_FXP_DATA, id);
             out.data.resize(9 + len);
@@ -611,6 +683,13 @@ struct session {
             out.data.resize(9 + n);
             auto size = std::byteswap(u32(n));
             std::memcpy(out.data.data() + 5, &size, 4);
+            // A hint can suppress a size query, never assert EOF. Recheck the
+            // same handle at the boundary so a later append stays visible.
+            if (markers && n && (n < len || offset + n >= extent_hint)) {
+                auto extent = f.maximum_extent();
+                if (extent && offset + n >= (extent_hint = extent.value()))
+                    out.data.push_back(1);
+            }
             return out;
         } else {
             if (!(access & SSH_FXF_WRITE) && op != SSH_FXP_FSETSTAT)
@@ -682,6 +761,7 @@ struct session {
                 }
                 version.string(statvfs_ext);
                 version.string("2");
+                negotiate(in, version);
                 version.send();
                 ready = true;
                 continue;

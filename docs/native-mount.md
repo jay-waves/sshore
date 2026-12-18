@@ -65,8 +65,27 @@ lookups. Attribute entries expire after one second and listings after five secon
 Concurrent read-only listings share one result, including errors. FUSE and WinFsp consume
 immutable snapshots directly, even when the listing exceeds the cache budget.
 WinFsp checks directory emptiness only until the first child.
-Read windows belong to the open handle and expire on close.
+Read windows belong to the open handle and expire after one second or on close.
 See [cache budgets and performance targets](HANDOFF.md#性能对照).
+
+## End markers and directory changes
+
+The [libssh patch](../cmake/libssh-events.patch) offers two v1 extensions during INIT.
+Only an echoed extension enables its wire format. Standard SFTP servers retain ordinary EOF
+status replies and time-based caching.
+
+- `end-markers@jay-waves.github.io` appends a true byte to the last DATA or READDIR NAME.
+  The server checks the open handle at the file boundary and looks ahead by at most one
+  directory page. Empty results still use STATUS EOF. A marker ends one read, so a later
+  read can observe an append. The client drains requests already in flight.
+- Read-only clients offer `directory-watch@jay-waves.github.io`. Each request names an
+  absolute directory and optionally a subscription to replace. The [watcher](../mount/export_watch.cpp)
+  uses inotify or ReadDirectoryChangesW on an authorized directory. It coalesces events over
+  50 ms. Packet 210 with ID zero names a dirty directory. An empty name invalidates all caches.
+- The [client](../mount/mount_watch.cpp) pipelines watch requests with normal work and
+  processes notifications in receive order, including before cache hits. A session tracks
+  up to 128 directories. Successful watches renew on demand after 30 seconds. A failed watch
+  can retry after one second. Cache fills spanning invalidation are discarded.
 
 ## Test without mounting
 
@@ -130,5 +149,5 @@ Run the [Go client scenarios](../tests/integration/mount_server_test.go) from th
 
 ```sh
 SSHO_FS_SERVER="$PWD/target/linux-x64/bin/ssho-export" \
-  go run ./scripts go test -tags integration ./tests/integration -run '^TestNativeFileServer'
+  go run ./scripts go test -tags integration ./tests/integration -run '^Test(NativeFileServer|MountEndMarkers|MountDirectoryWatch)'
 ```

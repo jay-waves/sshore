@@ -11,10 +11,10 @@
   目录句柄和管理目录别名。核对只读、排他创建、并发追加、原子替换和容量。
 - 用真实 FUSE 和 WinFsp 核对双端任务登记、重复挂载、盘符、断线重连和空目录回收。
   重连重新校验主机密钥、身份、主目录和根。结果不明的写入和创建不得重放。
-- 迁移仍依赖 OpenClient、Run、CheckPlatform 的场景和基准，再删除旧挂载夹具。
-- 对照 [Go 补丁](../scripts/patches/sftp.patch) 补齐每会话协商。end-markers
-  覆盖整块 EOF 和空目录。directory-watch 需要异步分流、漏事件恢复和断线重订阅。
-  递归复制迁移后接入原生 match-sha256，验证校验期间的写入和替换。
+- 用 Go 客户端对照原生服务端，再验证原生双方的 end-markers 和 directory-watch。
+  覆盖整块 EOF 后追加、分页末尾、通知与乱序回复交错、订阅淘汰、队列溢出和重连。
+  迁移剩余场景和基准后删除旧挂载夹具及 [Go 客户端补丁](../scripts/patches/sftp.patch)。
+- 递归复制迁移后接入原生 match-sha256，验证校验期间的写入和替换。
 
 ## Tunnel
 

@@ -1,0 +1,147 @@
+--- a/include/libssh/sftp.h
++++ b/include/libssh/sftp.h
+@@ -101,6 +101,10 @@
+     ssh_channel channel;
+     int server_version;
+     int client_version;
++    int ssho_markers;
++    void *ssho_owner;
++    int (*ssho_change)(void *, const char *, uint32_t);
++    int (*ssho_watch_ack)(void *, uint32_t, uint32_t);
+     int version;
+     sftp_request_queue queue;
+     uint32_t id_counter;
+@@ -125,6 +129,7 @@
+     uint64_t offset;
+     ssh_string handle;
+     int eof;
++    int ssho_read_end; /* Only the most recent DATA response. */
+     int nonblocking;
+ };
+
+--- a/src/sftp.c
++++ b/src/sftp.c
+@@ -474,6 +474,10 @@
+     }
+
+     rc = ssh_buffer_pack(buffer, "d", LIBSFTP_VERSION);
++    if (rc == SSH_OK && sftp->ssho_markers)
++        rc = ssh_buffer_pack(buffer, "ss", "end-markers@jay-waves.github.io", "1");
++    if (rc == SSH_OK && sftp->ssho_change)
++        rc = ssh_buffer_pack(buffer, "ss", "directory-watch@jay-waves.github.io", "1");
+     if (rc != SSH_OK) {
+         ssh_set_error_oom(sftp->session);
+         SSH_BUFFER_FREE(buffer);
+@@ -560,6 +564,13 @@
+     }
+
+     sftp->version = sftp->server_version = (int)version;
++
++    sftp->ssho_markers = sftp->ssho_markers &&
++        sftp_extension_supported(sftp, "end-markers@jay-waves.github.io", "1");
++    if (!sftp_extension_supported(sftp, "directory-watch@jay-waves.github.io", "1")) {
++        sftp->ssho_change = NULL;
++        sftp->ssho_watch_ack = NULL;
++    }
+
+     /* Set the limits */
+     rc = sftp_extension_supported(sftp, "limits@openssh.com", "1");
+@@ -818,6 +829,8 @@
+     uint32_t id;
+     int rc;
+
++    if (dir->eof)
++        return NULL;
+     if (dir->buffer == NULL) {
+         rc = sftp_get_new_id(sftp, &id);
+         if (rc != SSH_OK) {
+@@ -914,6 +927,10 @@
+
+     dir->count--;
+     if (dir->count == 0) {
++        uint8_t end = 0;
++        if (sftp->ssho_markers && ssh_buffer_get_len(dir->buffer) == 1 &&
++            ssh_buffer_get_u8(dir->buffer, &end) == 1 && end == 1)
++            dir->eof = 1;
+         SSH_BUFFER_FREE(dir->buffer);
+         dir->buffer = NULL;
+     }
+--- a/src/sftp_aio.c
++++ b/src/sftp_aio.c
+@@ -290,6 +290,11 @@
+             return SSH_ERROR;
+         }
+
++        uint8_t end = 0;
++        file->ssho_read_end = sftp->ssho_markers &&
++            ssh_buffer_get_len(msg->payload) == 1 &&
++            ssh_buffer_get_u8(msg->payload, &end) == 1 && end == 1;
++
+         /* Update the offset with the correct value */
+         file->offset = file->offset - (bytes_requested - string_len);
+         sftp_message_free(msg);
+--- a/src/sftp_common.c
++++ b/src/sftp_common.c
+@@ -901,6 +901,28 @@
+     return SSH_OK;
+ }
+
++int ssho_watch_begin(sftp_session, const char *, const char *, uint32_t *);
++int ssho_watch_begin(sftp_session sftp, const char *dir, const char *remove, uint32_t *id)
++{
++    int rc;
++    ssh_buffer buf = ssh_buffer_new();
++    if (buf == NULL)
++        return SSH_ERROR;
++    rc = sftp_get_new_id(sftp, id);
++    if (rc == SSH_OK)
++        rc = ssh_buffer_pack(buf, "dsss", *id, "directory-watch@jay-waves.github.io", dir, remove);
++    if (rc == SSH_OK)
++        rc = sftp_packet_write(sftp, SSH_FXP_EXTENDED, buf);
++    SSH_BUFFER_FREE(buf);
++    return rc < 0 ? SSH_ERROR : SSH_OK;
++}
++
++int ssho_dispatch_one(sftp_session);
++int ssho_dispatch_one(sftp_session sftp)
++{
++    return sftp_read_and_dispatch(sftp);
++}
++
+ int sftp_read_and_dispatch(sftp_session sftp)
+ {
+     sftp_packet packet = NULL;
+@@ -912,11 +934,33 @@
+         return -1;
+     }
+
++    /* Events have no outstanding request. Never admit them to the ID queue. */
++    if (packet->type == 210) {
++        uint32_t id, len;
++        if (!sftp->ssho_change ||
++            ssh_buffer_unpack(packet->payload, "dd", &id, &len) != SSH_OK ||
++            id != 0 || len > 4096 || len != ssh_buffer_get_len(packet->payload) ||
++            sftp->ssho_change(sftp->ssho_owner, ssh_buffer_get(packet->payload), len) != 0) {
++            sftp_set_error(sftp, SSH_FX_BAD_MESSAGE);
++            return SSH_ERROR;
++        }
++        return SSH_OK;
++    }
+     msg = sftp_get_message(packet);
+     if (msg == NULL) {
+         return -1;
+     }
+
++    /* Ordinary request-ID validation above also retires asynchronous watches. */
++    if (sftp->ssho_watch_ack && msg->packet_type == SSH_FXP_STATUS &&
++        ssh_buffer_get_len(msg->payload) >= 4) {
++        uint32_t status;
++        memcpy(&status, ssh_buffer_get(msg->payload), sizeof(status));
++        if (sftp->ssho_watch_ack(sftp->ssho_owner, msg->id, ntohl(status))) {
++            sftp_message_free(msg);
++            return SSH_OK;
++        }
++    }
+     if (sftp_enqueue(sftp, msg) < 0) {
+         sftp_message_free(msg);
+         return -1;

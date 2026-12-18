@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"testing"
 	"time"
@@ -19,8 +20,8 @@ import (
 
 func TestMountDirectoryWatch(t *testing.T) {
 	for _, tc := range []struct {
-		name                            string
-		mountAgent, subscribe, compress bool
+		name                        string
+		native, subscribe, compress bool
 	}{
 		{"plain mount pushes changes between file replies", true, true, false},
 		{"compressed mount pushes changes between file replies", true, true, true},
@@ -30,6 +31,13 @@ func TestMountDirectoryWatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			dir := mountTestRemotePath(root)
+			worker := os.Getenv("SSHO_FS_SERVER")
+			if tc.native {
+				if worker == "" {
+					t.Skip("set SSHO_FS_SERVER to the ssho-export executable")
+				}
+				dir = "/"
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			defer cancel()
 			local, peer := net.Pipe()
@@ -38,8 +46,8 @@ func TestMountDirectoryWatch(t *testing.T) {
 			peer.SetDeadline(deadline)
 			done := make(chan error, 1)
 			go func() {
-				if tc.mountAgent {
-					done <- mnt.Serve(peer, "fixture", dir, nil)
+				if tc.native {
+					done <- mnt.ServeNative(ctx, worker, root, mnt.SFTPStream(peer, tc.compress))
 					return
 				}
 				server := sftp.Server{Handler: &localfs.ServerHandler{}, Debug: io.Discard, MaxDataLength: mnt.SFTPDataLength}
@@ -57,15 +65,8 @@ func TestMountDirectoryWatch(t *testing.T) {
 				}
 			}()
 
-			var stream io.ReadWriteCloser = local
-			var err error
-			if tc.mountAgent {
-				stream, _, err = mnt.OpenData(local, false, nil, tc.compress)
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			var opts []sftp.ClientOption
+			stream := mnt.NewSFTPWire(mnt.SFTPStream(local, tc.compress), false)
+			opts := []sftp.ClientOption{sftp.WithMaxDataLength(mnt.SFTPDataLength)}
 			events := make(chan string, 8)
 			if tc.subscribe {
 				opts = append(opts, sftp.WithDirectoryChanges(func(dir string) {
@@ -75,12 +76,12 @@ func TestMountDirectoryWatch(t *testing.T) {
 					}
 				}))
 			}
-			client, err := mnt.OpenClient(ctx, stream, 3*time.Second, opts...)
+			client, err := sftp.NewClientPipe(ctx, stream, stream, opts...)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer client.Close()
-			enabled := tc.mountAgent && tc.subscribe
+			enabled := tc.native && tc.subscribe
 			if client.SupportsDirectoryWatch() != enabled {
 				t.Fatal("unexpected watch negotiation")
 			}
@@ -102,14 +103,14 @@ func TestMountDirectoryWatch(t *testing.T) {
 				case <-ctx.Done():
 					t.Fatal("no directory change")
 				}
-				if err := client.WatchDirectory(ctx, dir+"/missing", ""); err == nil {
+				if err := client.WatchDirectory(ctx, "/missing", ""); err == nil {
 					t.Fatal("missing directory accepted")
 				}
 			}
 			// A rejected or unavailable watch leaves this same data stream usable.
 			// ReadFile pipelines requests. Even on this unbuffered carrier, waiting
 			// to send the next request must let older replies finish.
-			got, err := client.ReadFile(dir + "/item")
+			got, err := client.ReadFile(path.Join(dir, "item"))
 			if err != nil || !bytes.Equal(got, want) {
 				t.Fatalf("read %d bytes: %v", len(got), err)
 			}
