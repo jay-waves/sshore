@@ -67,6 +67,7 @@ int run_tunnel(int argc, char **argv) {
     options.add_options()("h,help", "Show help")("stdio", "Yamux over stdin/stdout")(
         "target-host", "Destination IPv4", cxxopts::value<str>())(
         "target-port", "Destination TCP port", cxxopts::value<str>())(
+        "resource", "Account tunnel resource key", cxxopts::value<str>())(
         "virtual-ip", "Virtual IPv4 address", cxxopts::value<str>())(
         "protocol", "tcp, udp, dns or quic", cxxopts::value<str>()->default_value("dns"))(
         "remote-worker", "Remote executable", cxxopts::value<str>());

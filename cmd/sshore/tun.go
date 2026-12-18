@@ -16,9 +16,11 @@ func validTunnelProtocol(protocol string) bool {
 	return false
 }
 
+var tunnelPool = netip.MustParsePrefix("127.9.0.0/16")
+
 func validTunnelTarget(ip netip.Addr) bool {
 	return ip.Is4() && (ip.IsGlobalUnicast() || ip.IsLoopback()) &&
-		!netip.MustParsePrefix("127.9.0.0/16").Contains(ip)
+		!tunnelPool.Contains(ip)
 }
 
 type tunConfig struct {

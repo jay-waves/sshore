@@ -3,6 +3,7 @@
 #include "tunnel_main.hpp"
 #include "tunnel_client.hpp"
 #include "byte_order.hpp"
+#include "tunnel_pool.hpp"
 #ifdef _WIN32
 #include "tunnel_wsl_windows.hpp"
 #endif
@@ -25,38 +26,50 @@ int serve_tunnel(const tunnel_options &options) {
     tunnel_client_config config;
     config.protocol_mask = options.mask;
     config.low_latency = options.protocol == "quic";
+    tunnel_pool pool;
+    u32 slot = 0;
+    if (args.count("resource")) {
+        const u32 pinned = args.count("virtual-ip") ? options.virtual_ip() & 0xffff : 0;
+        slot = pool.acquire(options.resource(), options.mask, pinned);
+    }
 #ifndef _WIN32
-    if (args.count("stdio") || args.count("virtual-ip")) {
-        const auto ip = options.virtual_ip();
+    if (slot || args.count("stdio") || args.count("virtual-ip")) {
+        const auto ip = slot ? 0x7f090000u | slot : options.virtual_ip();
         config.virtual_ip = {127, 9, u8(ip >> 8), u8(ip)};
     }
     if (args.count("stdio")) {
-        options.only({"stdio", "virtual-ip"});
+        options.only({"stdio", "virtual-ip", "resource"});
         // The SSH peer cannot choose another account's cgroup.
         config.cgroup_path = "/sys/fs/cgroup/user.slice/user-" + std::to_string(getuid()) + ".slice";
         config.ready = "R";
+        if (slot) {
+            config.ready.push_back(char(slot >> 8));
+            config.ready.push_back(char(slot));
+        }
         csio::io_context context{1};
         stdio_stream transport;
         return run(context, run_tunnel_client(context, transport, config));
     }
-    if (args.count("virtual-ip"))
+    if (slot || args.count("virtual-ip"))
         config.cgroup_path = options.required("cgroup-path");
     else if (args.count("cgroup-path"))
         throw std::invalid_argument("--cgroup-path requires --virtual-ip");
 #else
     if (args.count("stdio") || args.count("virtual-ip"))
         throw std::invalid_argument("Remote capture requires Linux");
-    if (args.count("divert-ip"))
+    if (slot)
+        config.divert_ip = byte_order<std::endian::big>(0x7f090000u | slot);
+    else if (args.count("divert-ip"))
         config.divert_ip = byte_order<std::endian::big>(options.ipv4("divert-ip"));
 #endif
     config.listener_port = options.port("local-port", true);
-    config.ready = "READY\n";
+    config.ready = slot ? "READY " + tunnel_ip(slot) + "\n" : "READY\n";
     const auto target = options.target();
     if (args.count("target-port"))
         config.target_port = options.port("target-port");
 #ifdef _WIN32
     if (args.count("wsl")) {
-        options.only({"wsl", "target-host", "local-port", "divert-ip", "remote-worker", "target-port"});
+        options.only({"wsl", "resource", "target-host", "local-port", "divert-ip", "remote-worker", "target-port"});
         wsl_tunnel guest(options.required("wsl"), options.worker("/usr/lib/ssho/ssho-forward"),
                          target, options.protocol);
         csio::io_context context{1};
@@ -70,7 +83,7 @@ int serve_tunnel(const tunnel_options &options) {
                    " --protocol " + options.protocol;
     return options.connect(command, [&](auto &context, auto &channel, bool &announced) {
         config.announced = &announced;
-        return run(context, after_peer_ready(channel, [&] {
+        return run(context, after_peer_ready(channel, false, [&](u32) {
             return run_tunnel_client(context, channel, config);
         }));
     });

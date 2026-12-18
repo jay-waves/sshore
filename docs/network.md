@@ -52,17 +52,14 @@ the parent's reservation when the target attaches.
 A connection started inside another shell uses that machine's client, SSH configuration and
 credentials. The outer session stays attached throughout.
 
-The daemon supervises mount workers through their control pipes. Each imported
-host managed by the daemon uses SSH. Windows starts one UAC-elevated tunnel worker
-on the first import; it owns the carriers and shares one WinDivert capture.
-Linux starts one worker with `CAP_BPF` and `CAP_NET_ADMIN` on the first import;
-it owns one eBPF capture and forwards matching flows to the carrier selected by
-destination IP.
-The account daemon remains unprivileged on both platforms and controls worker
-lifecycle through a private pipe or socket.
+The daemon supervises mount workers through their control pipes.
+Each tunnel starts a capture worker on the machine that owns the virtual address.
+Windows uses WinDivert. Linux uses eBPF scoped to the account cgroup.
 
-Each capture worker allocates a virtual IPv4 address from `127.9.0.0/16` for each active
-source and target IP. Use the last line printed by `ssho tunnel` or check `ssho pslist`.
+The [address pool](../tunnel/tunnel_pool.hpp) rotates from `127.9.0.1` to `127.9.255.254`.
+Workers share an address for the same resource until its last protocol lease closes.
+On reverse SSH connections the capture worker appends the two address octets to R before
+Yamux begins. A reconnect must recover the original address.
 The address can change after the last protocol stops. No route or TUN adapter is added.
 Only registered address and protocol pairs are captured. Other loopback traffic passes through.
 
@@ -72,15 +69,6 @@ The source side connects to the requested IPv4 address (default `127.0.0.1`) on 
 port. One task exposes all ports of its protocol on that address. Choose a trusted peer.
 The IP is fixed at startup. A reverse peer cannot select a different client-side IP per flow.
 The virtual pool, unspecified addresses, multicast, link-local and broadcast are excluded.
-
-Windows requests administrator permission when the first tunnel starts. Linux
-uses the capabilities granted to the installed `ssho`. Later tunnel tasks reuse
-the shared worker.
-Both workers close with the account daemon. UAC must elevate the current Windows
-account; alternate administrator credentials cannot access that account's SSH
-key permissions. Linux attaches TCP and UDP hooks once. The small destination
-map has one entry per imported IPv4 address; its bits select TCP, UDP, or both.
-Unregistered destinations pass through.
 
 Profiles apply to every original port in either direction. The default is TCP.
 `:udp` selects UDP. `:dns` reserves both TCP and UDP together for queries and TCP fallback.
@@ -97,8 +85,7 @@ including WSL managed shells through `WSLENV`. Named IP imports use a suffix, fo
 `WORK_192_168_1_10_IP`. Reverse mappings belong to the remote namespace and are not
 injected into local shells.
 `ssho kill ID` ends the selected protocol task. Windows tunnel shutdown closes that
-host's SSH connection. Account-daemon shutdown closes the worker pipe and shared
-WinDivert capture. Linux shutdown detaches the eBPF links.
+host's SSH connection. Worker exit releases its protocol lease and closes its capture handles.
 `ssho kill --all --reset` clears account state. Stop the daemon and its tasks
 before upgrading the installed program. SSH tunnels require direct IPv4 peers.
 IPv6 peers and SSH proxy hops are unsupported.

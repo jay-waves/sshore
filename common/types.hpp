@@ -2,18 +2,41 @@
 
 #include <array>
 #include <cstdint>
+#include <cstddef>
+#include <expected>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <unordered_map>
 #include <string>
 #include <system_error>
 #include <vector>
 
 namespace ssho {
 
+using i8 = std::int8_t;
+using i16 = std::int16_t;
+using i32 = std::int32_t;
+using i64 = std::int64_t;
+using usize = std::size_t;
+using isize = std::ptrdiff_t;
 using u8 = std::uint8_t;
 using u16 = std::uint16_t;
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 using error_code = std::error_code;
 using str = std::string;
+using str_view = std::string_view;
+using wstr = std::wstring;
+using wstr_view = std::wstring_view;
+using bytes_view = std::span<const std::byte>;
+
+template <class T> using opt = std::optional<T>;
+template <class T, class E = error_code> using result = std::expected<T, E>;
+template <class T, class D = std::default_delete<T>> using box = std::unique_ptr<T, D>;
+template <class T> using arc = std::shared_ptr<T>;
+template <class K, class V, class H = std::hash<K>> using hash_map = std::unordered_map<K, V, H>;
 
 template <typename T> using vec = std::vector<T>;
 

@@ -25,13 +25,23 @@ int serve_tunnel(const tunnel_options &options) {
     }
     if (args.count("ready") || args.count("target-port"))
         throw std::invalid_argument("Readiness byte and port override require stdio");
-    options.virtual_ip();
-    // The target remains on this machine.
-    auto command = options.worker("/usr/lib/ssho/ssho-capture") + " --stdio --virtual-ip " +
-                   options.required("virtual-ip") + " --protocol " + options.protocol;
+    const bool allocate = args.count("resource");
+    if (!allocate)
+        options.virtual_ip();
+    // Only the resource key crosses SSH. Keep the destination on this machine.
+    auto command = options.worker("/usr/lib/ssho/ssho-capture") + " --stdio --protocol " + options.protocol;
+    command += allocate ? " --resource " + options.resource() : " --virtual-ip " + options.required("virtual-ip");
+    u32 assigned = 0;
     return options.connect(command, [&](auto &context, auto &channel, bool &announced) {
-        return run(context, after_peer_ready(channel, [&]() -> task<results<>> {
-            if (!announced && !(std::cout << "READY\n" << std::flush))
+        return run(context, after_peer_ready(channel, allocate, [&](u32 slot) -> task<results<>> {
+            if (assigned && slot != assigned)
+                co_return {std::make_error_code(std::errc::address_in_use)};
+            if (slot && !assigned) {
+                assigned = slot;
+                command += " --virtual-ip " + tunnel_ip(slot);
+            }
+            const auto ready = slot ? "READY " + tunnel_ip(slot) + "\n" : "READY\n";
+            if (!announced && !(std::cout << ready << std::flush))
                 co_return {std::make_error_code(std::errc::broken_pipe)};
             announced = true;
             co_return co_await run_tunnel_server(context, channel, destination);
