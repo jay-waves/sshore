@@ -7,8 +7,22 @@
 #include "ssh_channel_stream.hpp"
 #include "stdio_stream.hpp"
 #include <iostream>
+#include <boost/capy/io/read.hpp>
+#include <boost/corosio/timeout.hpp>
+#include <chrono>
 
 namespace ssho {
+// Consume only the readiness byte. A Yamux frame may already follow it.
+template <class Start>
+task<results<>> after_peer_ready(ssh_channel_stream &transport, Start start) {
+    char ready{};
+    auto [error, count] = co_await csio::timeout(
+        capy::read(transport, capy::mutable_buffer(&ready, 1)), std::chrono::seconds(30));
+    if (error || count != 1 || ready != 'R')
+        co_return {error ? error : std::make_error_code(std::errc::protocol_error)};
+    co_return co_await start();
+}
+
 struct tunnel_options {
     const cxxopts::ParseResult &args;
     str protocol;

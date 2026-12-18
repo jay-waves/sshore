@@ -57,7 +57,8 @@ int serve_tunnel(const tunnel_options &options) {
 #ifdef _WIN32
     if (args.count("wsl")) {
         options.only({"wsl", "target-host", "local-port", "divert-ip", "remote-worker", "target-port"});
-        wsl_tunnel guest(options.required("wsl"), options.worker("/usr/lib/ssho/ssho-forward"), target);
+        wsl_tunnel guest(options.required("wsl"), options.worker("/usr/lib/ssho/ssho-forward"),
+                         target, options.protocol);
         csio::io_context context{1};
         stdio_stream transport(guest.input(), guest.output());
         const auto status = run(context, run_tunnel_client(context, transport, config));
@@ -65,11 +66,13 @@ int serve_tunnel(const tunnel_options &options) {
         return status;
     }
 #endif
-    auto command = options.worker("ssho-forward") + " --stdio --target-host " + target +
+    auto command = options.worker("ssho-forward") + " --stdio --ready --target-host " + target +
                    " --protocol " + options.protocol;
     return options.connect(command, [&](auto &context, auto &channel, bool &announced) {
         config.announced = &announced;
-        return run(context, run_tunnel_client(context, channel, config));
+        return run(context, after_peer_ready(channel, [&] {
+            return run_tunnel_client(context, channel, config);
+        }));
     });
 }
 } // namespace ssho

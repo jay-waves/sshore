@@ -37,7 +37,8 @@ class wsl_tunnel final {
     std::unique_ptr<void, decltype(&CloseHandle)> process_{nullptr, CloseHandle};
 
 public:
-    wsl_tunnel(const std::string &name, const std::string &worker, const std::string &target) {
+    wsl_tunnel(const std::string &name, const std::string &worker,
+               const std::string &target, const std::string &protocol) {
         if (worker.front() != '/' || worker.find('\\') != std::string::npos)
             throw std::invalid_argument("Expected an absolute Linux worker path");
         const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name.c_str(), -1, nullptr, 0);
@@ -45,7 +46,8 @@ public:
             throw std::invalid_argument("Invalid WSL distribution name");
         std::wstring distro(size, 0);
         MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name.c_str(), -1, distro.data(), size);
-        const auto command = worker + " --stdio --ready --target-host " + target;
+        const auto command = worker + " --stdio --ready --target-host " + target +
+                             " --protocol " + protocol;
         static const std::unique_ptr<HINSTANCE__, decltype(&FreeLibrary)> api(
             LoadLibraryExW(L"wslapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), FreeLibrary);
         const auto launch = api ? reinterpret_cast<decltype(&WslLaunch)>(

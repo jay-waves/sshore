@@ -20,6 +20,8 @@
 - 隧道按 ssho-capture 和 ssho-forward 分工。核对 SSH、WSL 和安装路径、协议掩码、
   远端就绪、取消和重连。反向 daemon 已接 ssho-forward。旧 Go 捕获实现、数据面测试、
   基准和 scripts/development.go 对已删除 internal/tun 的编译入口已清理。
+  SSH 双向每次连接都先等远端 R（30 秒），再进入 Yamux。WSL 传递所选协议。
+  Go 启动两类 worker 后最多等一分钟接收 READY，失败取消并回收。尚未联调。
   补远端任务登记、跨账户冲突检测。当前地址由含协议的哈希派生，缺少同资源共享、轮转和释放。
   复核 Linux 安装路径和捕获权限。
 

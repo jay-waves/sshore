@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
@@ -73,30 +72,20 @@ func launchNativeTunnel(ctx context.Context, virtualIP netip.Addr, args []string
 		return 1, err
 	}
 
-	cmd := exec.CommandContext(ctx, worker, args...)
+	workerCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	cmd := exec.CommandContext(workerCtx, worker, args...)
 	if input != nil {
 		cmd.Stdin = bytes.NewReader(input)
 	}
 	cmd.Stderr = os.Stderr
-	stdout, err := cmd.StdoutPipe()
+	done, err := startTunnelWorker(workerCtx, stop, cmd)
 	if err != nil {
 		return 1, err
 	}
-	if err := cmd.Start(); err != nil {
-		return 1, err
-	}
-	ready, err := bufio.NewReader(stdout).ReadString('\n')
-	if err != nil || ready != "READY\n" {
-		waitErr := cmd.Wait()
-		if err != nil {
-			return 1, fmt.Errorf("start native tunnel: %w", err)
-		}
-		return 1, fmt.Errorf("native tunnel did not become ready: %s (%v)", ready, waitErr)
-	}
 	clear(input)
 	fmt.Fprintln(os.Stdout, virtualIP)
-	_, _ = io.Copy(io.Discard, stdout)
-	if err := cmd.Wait(); err != nil {
+	if err := <-done; err != nil {
 		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 			if exit.ExitCode() >= 0 && exit.ExitCode() <= 255 {
 				return exit.ExitCode(), nil
@@ -139,22 +128,29 @@ func startNativeReverseTunnel(ctx context.Context, tunnel tunConfig, directory s
 	}
 	defer clear(input)
 	cmd.Stdin = bytes.NewReader(input)
-	stdout, err := cmd.StdoutPipe()
+	done, err := startTunnelWorker(workerCtx, stop, cmd)
 	if err != nil {
 		stop()
 		return netip.Addr{}, nil, nil, err
 	}
+	return virtualIP, stop, done, nil
+}
+
+func startTunnelWorker(ctx context.Context, stop context.CancelFunc, cmd *exec.Cmd) (<-chan error, error) {
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
 	if err := cmd.Start(); err != nil {
-		stop()
-		return netip.Addr{}, nil, nil, fmt.Errorf("start native reverse tunnel: %w", err)
+		return nil, fmt.Errorf("start %s: %w", cmd.Args[0], err)
 	}
 	done := make(chan error, 1)
-	reader := bufio.NewReader(stdout)
 	ready := make(chan error, 1)
 	go func() {
-		line, err := reader.ReadString('\n')
-		if err == nil && strings.TrimSpace(line) != "READY" {
-			err = fmt.Errorf("native reverse tunnel reported %q", strings.TrimSpace(line))
+		reader := bufio.NewReader(stdout)
+		line, err := reader.ReadSlice('\n')
+		if err == nil && !bytes.Equal(line, []byte("READY\n")) && !bytes.Equal(line, []byte("READY\r\n")) {
+			err = errors.New("invalid readiness line")
 		}
 		ready <- err
 		if err == nil {
@@ -165,22 +161,20 @@ func startNativeReverseTunnel(ctx context.Context, tunnel tunConfig, directory s
 	timer := time.NewTimer(time.Minute)
 	defer timer.Stop()
 	select {
-	case err := <-ready:
-		if err != nil {
-			stop()
-			<-done
-			return netip.Addr{}, nil, nil, fmt.Errorf("native reverse tunnel failed before readiness: %w", err)
+	case err = <-ready:
+		if err == nil && ctx.Err() == nil {
+			return done, nil
 		}
 	case <-timer.C:
-		stop()
-		<-done
-		return netip.Addr{}, nil, nil, fmt.Errorf("native reverse tunnel startup timed out")
+		err = context.DeadlineExceeded
 	case <-ctx.Done():
-		stop()
-		<-done
-		return netip.Addr{}, nil, nil, ctx.Err()
 	}
-	return virtualIP, stop, done, nil
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	stop()
+	<-done
+	return nil, fmt.Errorf("%s failed before readiness: %w", cmd.Args[0], err)
 }
 
 func nativeWorkerPath(name string) (string, error) {
