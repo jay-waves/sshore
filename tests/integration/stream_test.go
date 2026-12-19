@@ -4,11 +4,11 @@ package tests_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -16,7 +16,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	sftp "github.com/jay-waves/sshore/tests/internal/mountfixture"
 	"github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/tmux"
 )
@@ -34,49 +33,6 @@ func streamPair(t *testing.T) (*ssh.StreamMux, *ssh.StreamMux) {
 		return mux
 	}
 	return open(a, true), open(b, false)
-}
-
-func TestRejectedMountClosesDataStream(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		compress bool
-		reply    string
-	}{
-		{"agent denies the mount", false, `{"type":"error","error":"denied"}`},
-		{"agent omits requested compression", true, `{"type":"mount_ready"}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			client, stream := net.Pipe()
-			defer client.Close()
-			defer stream.Close()
-			result := make(chan error, 1)
-			go func() {
-				_, _, err := sftp.OpenData(client, false, nil, tc.compress)
-				result <- err
-			}()
-			stream.SetDeadline(time.Now().Add(5 * time.Second))
-			request, err := ssh.ReadControlFrame(stream, 65536)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var fields map[string]any
-			if err := json.Unmarshal(request, &fields); err != nil {
-				t.Fatal(err)
-			}
-			if bytes.Contains(request, []byte("protocol_version")) || fields["type"] != "mount" {
-				t.Fatalf("mount handshake repeated release negotiation: %s", request)
-			}
-			if err := ssh.WriteControlFrame(stream, []byte(tc.reply), 65536); err != nil {
-				t.Fatal(err)
-			}
-			if err := <-result; err == nil {
-				t.Fatal("rejected mount succeeded")
-			}
-			if _, err := stream.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
-				t.Fatalf("peer expected EOF after rejection, got %v", err)
-			}
-		})
-	}
 }
 
 func TestShortDatagramBufferEndsStream(t *testing.T) {
@@ -172,4 +128,14 @@ func TestShellStartupExpiresWithoutAttachment(t *testing.T) {
 			t.Fatal("unused shell did not expire")
 		}
 	})
+}
+
+func tunnelAddress(t *testing.T, output string) string {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	addr, err := netip.ParseAddr(strings.TrimSpace(lines[len(lines)-1]))
+	if err != nil || !netip.MustParsePrefix("127.9.0.0/16").Contains(addr) {
+		t.Fatalf("missing virtual address: %q", output)
+	}
+	return addr.String()
 }

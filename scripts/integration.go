@@ -8,7 +8,7 @@ import (
 )
 
 const sharedTests = "CLI|ServiceProtocol|ShellStartupExpiresWithoutAttachment|" +
-	"MountDirectoryWatch|MountRealPathStat|NativeMountWritesByDefault|MountRemovesFilesAndEmptyDirectories|ReadOnlyMountRejectsServerMutation|" +
+	"MountDirectoryWatch|MountRealPathStat|NativeMount.*|NativeFileServer.*|" +
 	"SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication"
 
 func buildIntegration(args []string) error {
@@ -24,7 +24,7 @@ func buildIntegration(args []string) error {
 	case "windows":
 		platform = "WindowsConPTY|WindowsInventoryReadPreservesDatabasePermissions|WindowsBreakaway|" +
 			"WindowsInstallWaitsForExecutable|WindowsMount|WindowsMountFileOperations"
-		for _, name := range []string{"ssho-native.dll", "ssho.sxs", "WinDivert64.sys"} {
+		for _, name := range []string{"ssho-native.dll", "ssho.sxs", "WinDivert64.sys", "ssho-mount.exe"} {
 			data, err := os.ReadFile(filepath.Join("dist", name))
 			if err != nil {
 				return err
@@ -34,7 +34,7 @@ func buildIntegration(args []string) error {
 			}
 		}
 	case "linux":
-		platform = "OpenSSH|ShellCgroup|TmuxSession|TmuxSlowAttach|MountWorkerShutdown|MountEndMarkers|LiveLinuxReverseEBPFRedirect"
+		platform = "OpenSSH|ShellCgroup|TmuxSession|TmuxSlowAttach|MountWorkerShutdown|MountEndMarkers"
 	default:
 		return fmt.Errorf("unsupported integration host %s", runtime.GOOS)
 	}

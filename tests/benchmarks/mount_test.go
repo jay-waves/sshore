@@ -127,7 +127,7 @@ func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string
 		}
 	})
 	wire := mnt.NewSFTPWire(data, false)
-	opts := []sftp.ClientOption{sftp.WithMaxDataLength(mnt.SFTPDataLength), sftp.WithEndMarkers(), watch}
+	opts := []sftp.ClientOption{sftp.WithMaxDataLength(mnt.SFTPDataLength), watch}
 	if scheduled {
 		// Keep the interactive window free while bulk readers saturate the carrier.
 		bulkSlots := make(chan struct{}, 8)

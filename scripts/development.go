@@ -37,7 +37,7 @@ func integration(args []string) error {
 	suites := map[string]string{
 		"shell":  "^Test(ShellStartupExpiresWithoutAttachment|WindowsConPTY|WindowsBreakaway|ServiceProtocol)$",
 		"tunnel": "^TestTunnel",
-		"mount":  "^Test(MountEndMarkers|MountDirectoryWatch|MountRealPathStat|NativeMountWritesByDefault|MountRemovesFilesAndEmptyDirectories|ReadOnlyMountRejectsServerMutation|RejectedMountClosesDataStream)$",
+		"mount":  "^Test(MountEndMarkers|MountDirectoryWatch|MountRealPathStat|NativeMount.*|NativeFileServer.*)$",
 	}
 	if len(args) != 1 || suites[args[0]] == "" {
 		return fmt.Errorf("usage: go run ./scripts test shell|tunnel|mount")

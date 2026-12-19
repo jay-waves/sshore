@@ -1,4 +1,5 @@
 #include "mount_watch.hpp"
+#include "mount_events.hpp"
 #include <libssh/sftp.h>
 
 #include <boost/capy/ex/run_async.hpp>
@@ -11,6 +12,7 @@
 #include <span>
 #include <fcntl.h>
 #include <stdexcept>
+#include <type_traits>
 
 extern "C" int ssho_rename(sftp_session, const char *, const char *, int);
 extern "C" int ssho_fsetstat(sftp_file, sftp_attributes);
@@ -27,7 +29,7 @@ using attributes = std::unique_ptr<sftp_attributes_struct, decltype([](sftp_attr
 using ssh_string_ptr = std::unique_ptr<char, decltype([](char *s) { ssh_string_free_char(s); })>;
 
 // Caller owns the session exclusively until the batch has drained.
-struct read_result {
+struct transfer_result {
     int count;
     bool eof;
 };
@@ -172,8 +174,8 @@ bool sftp_mount::connected() {
                     !ssh_channel_is_eof(sftp->channel));
 }
 
-int sftp_mount::error() const {
-    switch (sftp_get_error(sftp.get())) {
+static int status_error(sftp_session session) {
+    switch (sftp_get_error(session)) {
     case SSH_FX_NO_SUCH_FILE:
     case SSH_FX_NO_SUCH_PATH: return -ENOENT;
     case SSH_FX_PERMISSION_DENIED: return -EACCES;
@@ -182,6 +184,10 @@ int sftp_mount::error() const {
     case SSH_FX_OP_UNSUPPORTED: return -EOPNOTSUPP;
     default: return -EIO;
     }
+}
+
+int sftp_mount::error() const {
+    return status_error(sftp.get());
 }
 
 result<bool, int> sftp_mount::match_sha256(const str &path, const arr<u8, 32> &digest) {
@@ -340,36 +346,40 @@ int sftp_mount::open(const str &path, sftp_file &handle, int flags, unsigned mod
     return 0;
 }
 
-// Submit a bounded batch before waiting. libssh owns response matching and may
-// cap each request below our block size according to the server's limits.
-static task<read_result> read_window(csio::tcp_socket *socket, sftp_file file, u64 offset,
-                                     span<char> data, const session_queue &queue) {
+// Keep up to 2 MiB in flight, including on v3 servers with a 32 KiB request limit.
+template<class Byte>
+static task<transfer_result> transfer_window(csio::tcp_socket *socket, sftp_file file, u64 offset,
+                                             span<Byte> data, const session_queue &queue) {
+    constexpr bool writing = std::is_const_v<Byte>;
+    constexpr size_t window = 2 * 1024 * 1024;
     struct request {
-        std::unique_ptr<sftp_aio_struct, decltype(&sftp_aio_free)> aio{nullptr, sftp_aio_free};
+        box<sftp_aio_struct, decltype(&sftp_aio_free)> aio{nullptr, sftp_aio_free};
         size_t length{};
-
-        auto receive(char *out) {
-            return sftp_aio_wait_read(std::inout_ptr(aio), out, length);
-        }
     };
+    data = data.first(std::min(data.size(), window));
     if (data.empty())
-        co_return read_result{};
-    arr<request, 8> batch{};
+        co_return transfer_result{};
+    arr<request, window / (32 * 1024)> batch{};
     if (sftp_seek64(file, offset) != SSH_OK)
-        co_return read_result{-EIO, false};
+        co_return transfer_result{-EIO, false};
     size_t sent = 0;
+    int failure = 0;
     for (auto &req : batch) {
         if (sent == data.size() || (sent && queue.pending()))
             break;
-        const auto count = std::min<size_t>(65536, data.size() - sent);
-        auto n = sftp_aio_begin_read(file, count, std::out_ptr(req.aio));
-        if (n <= 0)
+        const auto count = std::min<size_t>(transfer_block, data.size() - sent);
+        const auto n = writing
+            ? sftp_aio_begin_write(file, data.data() + sent, count, std::out_ptr(req.aio))
+            : sftp_aio_begin_read(file, count, std::out_ptr(req.aio));
+        if (n <= 0) {
+            failure = status_error(file->sftp);
             break;
+        }
         req.length = static_cast<size_t>(n);
         sent += req.length;
     }
     if (!sent)
-        co_return read_result{-EIO, false};
+        co_return transfer_result{failure, false};
 
     size_t pos = 0;
     int valid = 0;
@@ -377,21 +387,32 @@ static task<read_result> read_window(csio::tcp_socket *socket, sftp_file file, u
     for (auto &req : batch) {
         if (!req.aio)
             break;
-        auto n = req.receive(data.data() + pos);
+        auto receive = [&] {
+            if constexpr (writing)
+                return sftp_aio_wait_write(std::inout_ptr(req.aio));
+            else
+                return sftp_aio_wait_read(std::inout_ptr(req.aio), data.data() + pos, req.length);
+        };
+        auto n = receive();
         while (n == SSH_AGAIN) {
             if (!socket)
-                co_return read_result{-EIO, false};
+                co_return transfer_result{-EIO, false};
             // when_any returns index 1 for the first successful awaitable.
             auto ready = co_await capy::when_any(readable(*socket), deadline());
             if (ready.index() != 1) {
                 // Abandoned IDs must never accumulate on a reused connection.
                 (void)socket->shutdown(csio::shutdown_both);
-                co_return read_result{-EIO, false};
+                co_return transfer_result{-EIO, false};
             }
-            n = req.receive(data.data() + pos);
+            n = receive();
         }
-        // Drain speculative replies after a short read. Only expose a contiguous
-        // prefix and seek explicitly when retrying the missing suffix.
+        if constexpr (writing) {
+            // Drain all acknowledgements without replaying an uncertain write.
+            if (!failure && (n < 0 || static_cast<size_t>(n) != req.length))
+                failure = n < 0 ? status_error(file->sftp) : -EIO;
+            continue;
+        }
+        // Drain speculative replies, exposing only the contiguous prefix.
         if (!gap) {
             if (n < 0 && valid == 0)
                 valid = -EIO;
@@ -402,7 +423,9 @@ static task<read_result> read_window(csio::tcp_socket *socket, sftp_file file, u
         }
         pos += req.length;
     }
-    co_return read_result{valid, eof};
+    if constexpr (writing)
+        co_return transfer_result{failure ? failure : static_cast<int>(sent), false};
+    co_return transfer_result{valid, eof};
 }
 
 int sftp_mount::space(filesystem_space &out) {
@@ -451,24 +474,6 @@ int sftp_mount::fstat(sftp_file handle, attrs &info) {
     if (!writable && epoch == generation)
         cache.remember_file(handle, info);
     return 0;
-}
-
-int sftp_mount::write(sftp_file handle, u64 offset, const char *data, size_t size) {
-    if (!writable)
-        return -EROFS;
-    size_t done = 0;
-    while (done < size) {
-        // Yield between acknowledgements. Another request can move this handle's offset.
-        auto guard = queue.acquire(size - done > 4096);
-        if (sftp_seek64(handle, offset + done) != SSH_OK)
-            return done ? int(done) : -EIO;
-        auto n = sftp_write(handle, data + done, std::min<size_t>(65536, size - done));
-        if (n <= 0)
-            return done ? int(done) : (n ? error() : -EIO);
-        stats.write_bytes += n;
-        done += n;
-    }
-    return int(done);
 }
 
 int sftp_mount::sync(sftp_file handle) {
@@ -563,15 +568,31 @@ int sftp_mount::setattr(const char *path, sftp_file file, attribute_update chang
 }
 
 // FUSE and WinFsp require a synchronous result. Only the session owner drives the context.
-static read_result run_batch(csio::io_context &context, task<read_result> operation) {
-    read_result batch{-EIO, false};
+static transfer_result run_batch(csio::io_context &context, task<transfer_result> operation) {
+    transfer_result batch{-EIO, false};
     capy::run_async(context.get_executor(), [&batch](auto result) noexcept {
-        if constexpr (std::same_as<decltype(result), read_result>)
+        if constexpr (std::same_as<decltype(result), transfer_result>)
             batch = result;
     })(std::move(operation));
     context.run();
     context.restart();
     return batch;
+}
+
+int sftp_mount::write(sftp_file handle, u64 offset, const char *data, size_t size) {
+    if (!writable)
+        return -EROFS;
+    size_t done = 0;
+    while (done < size) {
+        auto guard = queue.acquire(true);
+        auto batch = run_batch(context, transfer_window(
+            socket, handle, offset + done, span(data + done, size - done), queue));
+        if (batch.count < 0)
+            return batch.count;
+        stats.write_bytes += batch.count;
+        done += batch.count;
+    }
+    return static_cast<int>(done);
 }
 
 int sftp_mount::read(sftp_file handle, u64 offset, char *out, size_t size) {
@@ -588,8 +609,8 @@ int sftp_mount::read(sftp_file handle, u64 offset, char *out, size_t size) {
     int done = 0;
     while (size) {
         ++stats.batches;
-        const auto [n, eof] = run_batch(context, read_window(
-            socket, handle, offset + done, {out + done, size}, queue));
+        const auto [n, eof] = run_batch(context, transfer_window(
+            socket, handle, offset + done, span(out + done, size), queue));
         if (n < 0)
             return done ? done : n;
         if (!n)

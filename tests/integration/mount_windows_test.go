@@ -3,11 +3,11 @@
 package tests_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	sftp "github.com/jay-waves/sshore/tests/internal/mountfixture"
+	"github.com/pkg/sftp/v2/localfs"
 	"golang.org/x/sys/windows"
 )
 
@@ -31,7 +31,7 @@ func TestWindowsMountFileOperations(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	client, _ := mountAgentTestClient(t, mountTestRemotePath(root), true, false)
+	client, _ := plainPathTestClient(t, &localfs.ServerHandler{}, true)
 	remote, info, err := client.RealPathWithStat(root)
 	if err != nil || remote != mountTestRemotePath(root) || !info.IsDir() {
 		t.Fatalf("resolve native directory: %q, %v, %v", remote, info, err)
@@ -75,10 +75,6 @@ func checkVolumeFlags(t *testing.T, point string, readOnly bool) {
 }
 
 func TestWindowsMount(t *testing.T) {
-	if err := sftp.CheckPlatform(); err != nil {
-		t.Fatalf("load bundled WinFsp: %v", err)
-	}
-
 	t.Run("automatic drives expose the remote root and are released on unmount", func(t *testing.T) {
 		source := t.TempDir()
 		const directory = "项目 Files"
@@ -91,8 +87,8 @@ func TestWindowsMount(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(original), 0600); err != nil {
 			t.Fatal(err)
 		}
-		first := startWindowsMount(t, source, "/", "", true, nil)
-		point := first.point(t)
+		first := startWindowsMount(t, source, "/", "", true)
+		point := first.destination
 		checkVolumeFlags(t, point, true)
 		if len(point) != 2 || point[1] != ':' {
 			t.Fatalf("expected a Windows drive letter, got %q", point)
@@ -110,13 +106,13 @@ func TestWindowsMount(t *testing.T) {
 		if got, err := os.ReadFile(mountedFile); err != nil || string(got) != original {
 			t.Fatalf("read mounted file: %q (%v)", got, err)
 		}
-		second := startWindowsMount(t, source, "/", "", true, nil)
-		if got := second.point(t); len(got) != 2 || got[0] >= point[0] || got[1] != ':' {
+		second := startWindowsMount(t, source, "/", "", true)
+		if got := second.destination; len(got) != 2 || got[0] >= point[0] || got[1] != ':' {
 			t.Fatalf("expected another free drive below %s, got %q", point, got)
 		}
 		first.stop()
-		next := startWindowsMount(t, source, "/", "", true, nil)
-		if got := next.point(t) + `\`; got != point {
+		next := startWindowsMount(t, source, "/", "", true)
+		if got := next.destination + `\`; got != point {
 			t.Fatalf("released drive %q was not reused, got %q", point, got)
 		}
 	})
@@ -132,8 +128,8 @@ func TestWindowsMount(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		mount := startWindowsMount(t, source, mountTestRemotePath(root), "", false, nil)
-		point := mount.point(t)
+		mount := startWindowsMount(t, source, mountTestRemotePath(root), "", false)
+		point := mount.destination
 		checkVolumeFlags(t, point, false)
 		root, err := filepath.EvalSymlinks(root)
 		if err != nil {
@@ -162,8 +158,8 @@ func TestWindowsMount(t *testing.T) {
 
 	t.Run("edits on a writable drive reach the selected remote subtree", func(t *testing.T) {
 		source := t.TempDir()
-		mount := startWindowsMount(t, source, "~", "", false, nil)
-		point := mount.point(t)
+		mount := startWindowsMount(t, source, "~", "", false)
+		point := mount.destination
 		draft := filepath.Join(point, "draft")
 		if err := os.WriteFile(draft, []byte("version 1"), 0600); err != nil {
 			t.Fatal(err)
@@ -193,7 +189,7 @@ func TestWindowsMount(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(source, "before"), []byte("old"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		point := startWindowsMount(t, source, "~", "", false, nil).point(t)
+		point := startWindowsMount(t, source, "~", "", false).destination
 		before, after := filepath.Join(point, "before"), filepath.Join(point, "after")
 		name, err := windows.UTF16PtrFromString(before)
 		if err != nil {
@@ -235,7 +231,7 @@ func TestWindowsMount(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		point := startWindowsMount(t, source, "~", "", true, nil).point(t)
+		point := startWindowsMount(t, source, "~", "", true).destination
 		entries, err := os.ReadDir(point)
 		if err != nil || len(entries) != len(want) {
 			t.Fatalf("listing returned %d entries, %v", len(entries), err)
@@ -257,7 +253,7 @@ func TestWindowsMount(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(source, "data"), data, 0600); err != nil {
 			t.Fatal(err)
 		}
-		point := startWindowsMount(t, source, "~", "", true, nil).point(t)
+		point := startWindowsMount(t, source, "~", "", true).destination
 		f, err := os.Open(filepath.Join(point, "data"))
 		if err != nil {
 			t.Fatal(err)
@@ -282,8 +278,8 @@ func TestWindowsMount(t *testing.T) {
 			t.Fatal(err)
 		}
 		point := filepath.Join(t.TempDir(), "mounted")
-		mount := startWindowsMount(t, source, "~", point, true, nil)
-		if data, err := os.ReadFile(filepath.Join(mount.point(t), name)); err != nil || string(data) != "directory mount" {
+		mount := startWindowsMount(t, source, "~", point, true)
+		if data, err := os.ReadFile(filepath.Join(mount.destination, name)); err != nil || string(data) != "directory mount" {
 			t.Fatalf("read through directory mount: %q (%v)", data, err)
 		}
 		mount.stop()
@@ -294,65 +290,57 @@ func TestWindowsMount(t *testing.T) {
 }
 
 type windowsMountFixture struct {
-	ready         <-chan string
-	done          <-chan struct{}
-	err           error
-	expectFailure bool
-	stop          func()
+	destination string
+	stop        func()
 }
 
-func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool, barrier func(context.Context) error) *windowsMountFixture {
+func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool) *windowsMountFixture {
 	t.Helper()
-	worker, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	ready := make(chan string, 1)
-	mount := &windowsMountFixture{ready: ready, done: done}
+	worker := filepath.Join(filepath.Dir(os.Getenv("SSHO_TEST_WINDOWS_CLIENT")), "ssho-mount.exe")
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	t.Cleanup(cancel)
+	handler := &nativeReadHandler{home: mountTestRemotePath(source)}
+	cmd, wait := nativeMountCommand(t, ctx, worker, remote, point, readOnly, handler)
+	cmd.Args = append(cmd.Args, "--windows-paths")
+	cmd.Stderr = os.Stderr
+	control, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	mount := &windowsMountFixture{destination: point}
 	mount.stop = sync.OnceFunc(func() {
-		cancel()
-		select {
-		case <-done:
-			if mount.err != nil && !mount.expectFailure {
-				t.Errorf("mount stopped with an error: %v", mount.err)
-			}
-		case <-time.After(12 * time.Second):
-			t.Error("mount did not stop")
+		control.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("mount worker: %v", err)
+		}
+		if err := wait(); err != nil {
+			t.Errorf("SFTP peer: %v", err)
 		}
 	})
 	t.Cleanup(mount.stop)
-	go func() {
-		defer close(done)
-		mount.err = sftp.Run(worker, sftp.Config{
-			Mountpoint: point, Remote: remote,
-			ReadOnly: readOnly, StartupTimeout: 10 * time.Second, IOTimeout: 5 * time.Second,
-			Open: func(ctx context.Context) (io.ReadWriteCloser, error) {
-				if barrier != nil {
-					if err := barrier(ctx); err != nil {
-						return nil, err
-					}
-				}
-				client, server := net.Pipe()
-				go func() {
-					_ = sftp.Serve(server, "fixture", "/"+filepath.ToSlash(source), nil)
-				}()
-				return client, nil
-			},
-		}, sftp.Lifecycle{Ready: func(info sftp.MountInfo) error {
-			ready <- info.Mountpoint
-			return nil
-		}})
-	}()
-	return mount
-}
-
-func (mount *windowsMountFixture) point(t *testing.T) string {
-	t.Helper()
-	select {
-	case point := <-mount.ready:
-		return point
-	case <-mount.done:
-		t.Fatalf("mount failed before readiness: %v", mount.err)
-	case <-time.After(12 * time.Second):
-		t.Fatal("mount did not become ready")
+	if _, err := io.WriteString(control, "test\nmount\n"); err != nil {
+		t.Fatal(err)
 	}
-	return ""
+	lines := bufio.NewScanner(output)
+	if !lines.Scan() || !strings.HasPrefix(lines.Text(), "prepare ") ||
+		!lines.Scan() || !lines.Scan() || !lines.Scan() {
+		t.Fatalf("mount stopped before readiness: %v", lines.Err())
+	}
+	if point == "" {
+		destination, ok := strings.CutPrefix(lines.Text(), "ready ")
+		if !ok || destination == "" {
+			t.Fatalf("missing drive: %q", lines.Text())
+		}
+		mount.destination = strings.TrimSuffix(destination, `\`)
+	} else if lines.Text() != "ready" {
+		t.Fatalf("unexpected mount response: %q", lines.Text())
+	}
+	return mount
 }

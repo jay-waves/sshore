@@ -4,6 +4,7 @@
 #include "snappy_frame.hpp"
 #include "stdio_stream.hpp"
 #include <fstream>
+#include <format>
 #include <fcntl.h>
 #include <iostream>
 #include <cerrno>
@@ -78,6 +79,14 @@ static void check_writes(sftp_mount &remote) {
               remote.read(file, 1, window.data(), 2) == 2 && window.starts_with("XY") &&
               !remote.truncate(nullptr, 5, file) &&
               !remote.fstat(file, info) && info.filesize == 5 && !remote.sync(file);
+    // The second of four default-sized requests fails. Later replies still belong
+    // to this batch, and the next operation must see a clean session.
+    sftp_file rejected{};
+    if (remote.open("/rejected", rejected, O_CREAT | O_EXCL | O_RDWR, 0600) ||
+        remote.write(rejected, 0, data.data(), data.size()) != -EACCES ||
+        remote.fstat(rejected, info) || info.filesize != data.size())
+        throw std::runtime_error("failed write lost its status or left pending replies");
+    remote.close(rejected);
     // Replace the original name. FSETSTAT and its missing-time lookup must follow the handle.
     sftp_file replacement{};
     if (!ok || remote.rename("/result", "/scratch/data", true) ||
@@ -120,6 +129,51 @@ static void check_writes(sftp_mount &remote) {
 }
 
 int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetime) {
+    if (lifetime.stream && lifetime.hostname == "markers") {
+        constexpr int size = 2 * 1024 * 1024;
+        str data(size, 'a'), buffer(size + 1, 0);
+        for (int i = 0; i < size; i += 4096)
+            data[i] = char(i / 4096);
+        sftp_file file{};
+        if (remote.open("/bulk", file, O_CREAT | O_EXCL | O_RDWR, 0600) ||
+            remote.write(file, 0, data.data(), size) != size ||
+            remote.read(file, 0, buffer.data(), buffer.size()) != size ||
+            !buffer.starts_with(data))
+            throw std::runtime_error("incorrect full-window transfer");
+        // The marker belongs to the last DATA reply, never to the handle.
+        if (remote.write(file, size, "tail", 4) != 4 ||
+            remote.read(file, size, buffer.data(), 4096) != 4 || !buffer.starts_with("tail") ||
+            remote.read(file, size + 4, buffer.data(), 1) != 0 ||
+            remote.read(file, 0, buffer.data(), 5) != 5 ||
+            !buffer.starts_with(str_view(data).substr(0, 5)))
+            throw std::runtime_error("append or seek after EOF failed");
+        remote.close(file);
+        auto listing = remote.list("/listing");
+        if (!listing || (*listing)->size() != 640)
+            throw std::runtime_error("incomplete directory");
+        vec<str> names;
+        for (const auto &item : **listing)
+            names.push_back(item.name);
+        std::ranges::sort(names);
+        for (int i = 0; i < 640; ++i)
+            if (names[i] != std::format("{:04}-{}", i, str(100, 'x')))
+                throw std::runtime_error("incorrect directory page");
+        return 0;
+    }
+    if (lifetime.stream && lifetime.hostname == "remove") {
+        if (!remote.remove("/sub", true) || !remote.remove("/sub/file", true))
+            throw std::runtime_error("RMDIR accepted a nonempty directory or file");
+        sftp_file file{};
+        char data[4]{};
+        if (remote.open("/sub/file", file) || remote.read(file, 0, data, 4) != 4 ||
+            str_view(data, 4) != "keep")
+            throw std::runtime_error("rejected removal changed file contents");
+        remote.close(file);
+        if (remote.remove("/sub/file", false) || !remote.remove("/sub", false) ||
+            remote.remove("/sub", true))
+            throw std::runtime_error("incorrect REMOVE or RMDIR behavior");
+        return 0;
+    }
     if (lifetime.stream) {
         sftp_file file{};
         attrs info{};

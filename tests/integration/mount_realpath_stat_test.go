@@ -32,7 +32,7 @@ func TestMountRealPathStat(t *testing.T) {
 	}
 
 	t.Run("mount agent returns the canonical path and type in one request", func(t *testing.T) {
-		client, counts := mountAgentTestClient(t, remote, true, false)
+		client, counts := plainPathTestClient(t, &localfs.ServerHandler{}, true)
 		resolved, info, err := client.RealPathWithStat(remote)
 		if err != nil || resolved != remote || !info.IsDir() {
 			t.Fatalf("resolve directory: %q, %v, %v", resolved, info, err)
@@ -124,5 +124,5 @@ func plainServerTestClient(t *testing.T, server *sftp.Server) (*sftp.Client, *mo
 	_ = local.SetDeadline(deadline)
 	_ = peer.SetDeadline(deadline)
 	go func() { _ = server.Serve(peer) }()
-	return openMountTestSFTP(t, local, deadline, false)
+	return openMountTestSFTP(t, local, deadline)
 }

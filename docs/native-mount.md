@@ -53,11 +53,14 @@ The client combines timestamp and permission updates where possible.
 Both workers use [libssh](../cmake/Libssh.cmake). Windows uses Mbed TLS with an
 [SRW lock adapter](../common/mbedtls/threads_windows.c). Linux uses OpenSSL.
 
-The [read coroutine](../mount/mount_sftp.cpp) submits up to eight 64 KiB blocks per batch.
+The [transfer coroutine](../mount/mount_sftp.cpp) pipelines up to 2 MiB per read or write batch.
+The export advertises 256 KiB blocks through `limits@openssh.com`. With the libssh v3 default
+of 32 KiB, the same window takes 64 requests.
 It respects smaller server limits, drains speculative replies after short reads and waits
 for socket readiness on SSH_AGAIN. A session serves one batch at a time. The [scheduler](../mount/mount_scheduler.hpp)
 alternates FIFO queues for bulk and interactive work. Waiting interactive requests stop
-further submissions in the current batch. Writes yield after each acknowledgement.
+further submissions in the current batch. A failed write drains outstanding acknowledgements
+and returns an error without resubmitting the batch. Later blocks may already have reached disk.
 Large listings yield to queued interactive requests between entries.
 
 The [read-only cache](../mount/mount_cache.hpp) reuses directory attributes and negative
@@ -97,9 +100,10 @@ and Snappy interoperability with Go in both directions. A second scenario checks
 multi-request writes, overwrite visibility, sync, truncation, rename and directory cleanup.
 
 ```sh
-cmake --build target/linux-x64 --target ssho-sftp-probe
+cmake --build --preset linux-x64 --target ssho-sftp-probe ssho-export
 SSHO_SFTP_PROBE="$PWD/target/linux-x64/bin/ssho-sftp-probe" \
-  go run ./scripts go test -tags integration tests/integration/mount_native_test.go
+SSHO_FS_SERVER="$PWD/target/linux-x64/bin/ssho-export" \
+  go run ./scripts test mount
 ```
 
 On Windows use the windows-x64 build directory and the .exe suffix.

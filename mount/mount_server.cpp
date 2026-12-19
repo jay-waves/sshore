@@ -36,6 +36,7 @@ constexpr str_view posix_rename = "posix-rename@openssh.com";
 constexpr str_view open_at = "open-at@jay-waves.github.io";
 constexpr str_view open_stat = "open-stat@jay-waves.github.io";
 constexpr str_view fsync_ext = "fsync@openssh.com";
+constexpr u32 max_handles = 1024;
 constexpr u32 max_packet = 1024 * 1024;
 static_assert(std::endian::native == std::endian::little);
 
@@ -412,7 +413,7 @@ struct session {
     u64 next = 0;
 
     void check_capacity() const {
-        if (files.size() + directories.size() >= 1024)
+        if (files.size() + directories.size() >= max_handles)
             throw failure{SSH_FX_FAILURE};
     }
 
@@ -598,6 +599,15 @@ struct session {
         }
         if (op == SSH_FXP_EXTENDED) {
             auto ext = in.string();
+            if (ext == limits_extension) {
+                in.finish();
+                reply out(SSH_FXP_EXTENDED_REPLY, id);
+                out.wide(max_packet);
+                out.wide(transfer_block);
+                out.wide(transfer_block);
+                out.wide(max_handles);
+                return out;
+            }
             if (ext == directory_watch && watches) {
                 auto name = in.string();
                 auto remove = in.string();
@@ -755,7 +765,7 @@ struct session {
                 if (op != SSH_FXP_INIT || id < 3)
                     return 1;
                 reply version(SSH_FXP_VERSION, 3);
-                for (auto ext : {open_stat, open_at, fsync_ext, realpath_stat, posix_rename, match_digest}) {
+                for (auto ext : {open_stat, open_at, fsync_ext, realpath_stat, posix_rename, match_digest, limits_extension}) {
                     version.string(ext);
                     version.string("1");
                 }

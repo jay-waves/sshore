@@ -1,8 +1,8 @@
 diff --git a/client.go b/client.go
-index c582cf0..55ec50e 100644
+index c582cf0..714a8e5 100644
 --- a/client.go
 +++ b/client.go
-@@ -39,17 +39,29 @@ type clientConn struct {
+@@ -39,11 +39,15 @@ type clientConn struct {
  	bufPool *sync.SlicePool[[]byte, byte]
  	pktPool *sync.Pool[sshfx.RawPacket]
  
@@ -15,26 +15,23 @@ index c582cf0..55ec50e 100644
  	wr       io.WriteCloser
  	err      error
 +
-+	changed    func(string)
-+	admit      RequestAdmission
-+	endMarkers bool
++	changed func(string)
++	admit   RequestAdmission
  }
  
  func (c *clientConn) handshake(ctx context.Context, maxPacket uint32) (map[string]string, error) {
- 	initPkt := &sshfx.InitPacket{
+@@ -51,6 +55,10 @@ func (c *clientConn) handshake(ctx context.Context, maxPacket uint32) (map[strin
  		Version: sftpProtocolVersion,
  	}
-+	if c.endMarkers {
-+		initPkt.Extensions = []*sshfx.ExtensionPair{{Name: endMarkersExtension, Data: "1"}}
-+	}
-+
+ 
 +	if c.changed != nil {
 +		initPkt.Extensions = append(initPkt.Extensions, &directoryWatch)
 +	}
- 
++
  	data, err := initPkt.MarshalBinary()
  	if err != nil {
-@@ -108,12 +120,14 @@ func (c *clientConn) handshake(ctx context.Context, maxPacket uint32) (map[strin
+ 		return nil, err
+@@ -108,12 +116,14 @@ func (c *clientConn) handshake(ctx context.Context, maxPacket uint32) (map[strin
  
  func (c *clientConn) getChan(reqid uint32) (chan<- result, bool) {
  	c.mu.Lock()
@@ -53,7 +50,7 @@ index c582cf0..55ec50e 100644
  }
  
  func (c *clientConn) Wait() error {
-@@ -141,43 +155,50 @@ func (c *clientConn) Wait() error {
+@@ -141,43 +151,50 @@ func (c *clientConn) Wait() error {
  	return c.err
  }
  
@@ -115,7 +112,7 @@ index c582cf0..55ec50e 100644
  	for {
  		raw := c.pktPool.Get()
  		hint := c.bufPool.Get()
-@@ -195,6 +216,15 @@ func (c *clientConn) recvLoop(maxPacket uint32) error {
+@@ -195,6 +212,15 @@ func (c *clientConn) recvLoop(maxPacket uint32) error {
  			return err
  		}
  
@@ -131,7 +128,7 @@ index c582cf0..55ec50e 100644
  		ch, loaded := c.getChan(res.pkt.RequestID)
  		if !loaded {
  			// This is an unexpected occurrence.
-@@ -216,6 +246,15 @@ func (c *clientConn) recvLoop(maxPacket uint32) error {
+@@ -216,6 +242,15 @@ func (c *clientConn) recvLoop(maxPacket uint32) error {
  // then dispatch will return an [fs.ErrClosed] error.
  func (c *clientConn) dispatch(cancel <-chan struct{}, req sshfx.PacketMarshaller) (uint32, chan result, error) {
  	reqid := c.reqid.Add(1)
@@ -147,7 +144,7 @@ index c582cf0..55ec50e 100644
  
  	header, payload, err := req.MarshalPacket(reqid, c.bufPool.Get())
  	if err != nil {
-@@ -231,39 +270,35 @@ func (c *clientConn) dispatch(cancel <-chan struct{}, req sshfx.PacketMarshaller
+@@ -231,39 +266,35 @@ func (c *clientConn) dispatch(cancel <-chan struct{}, req sshfx.PacketMarshaller
  		return reqid, nil, sshfx.StatusConnectionLost
  	}
  
@@ -203,7 +200,7 @@ index c582cf0..55ec50e 100644
  
  	return reqid, ch, nil
  }
-@@ -541,7 +576,6 @@ func (cl *Client) addHandle(handle string) error {
+@@ -541,7 +572,6 @@ func (cl *Client) addHandle(handle string) error {
  		cl.handlesMu.Unlock()
  		err := fmt.Errorf("sftp: server returned handle %q which is already open; the server may not support multiple open files, use ForceSerialization", handle)
  		cl.conn.disconnect(err)
@@ -211,39 +208,13 @@ index c582cf0..55ec50e 100644
  		return err
  	}
  	cl.handles[handle] = struct{}{}
-@@ -555,14 +589,6 @@ func (cl *Client) removeHandle(handle string) {
- 	cl.handlesMu.Unlock()
- }
- 
--func (cl *Client) getNames(ctx context.Context, cancel <-chan struct{}, req sshfx.PacketMarshaller) ([]*sshfx.NameEntry, error) {
--	resp, err := getPacket[*sshfx.NamePacket](ctx, cancel, cl, req)
--	if err != nil {
--		return nil, err
--	}
--	return resp.Entries, nil
--}
--
- func (cl *Client) getPath(ctx context.Context, cancel <-chan struct{}, req sshfx.PacketMarshaller) (string, error) {
- 	resp, err := getPacket[*sshfx.PathPseudoPacket](ctx, cancel, cl, req)
- 	if err != nil {
-@@ -646,6 +672,9 @@ func (cl *Client) recvData(ctx context.Context, reqid uint32, ch chan result, re
- 	switch raw.PacketType {
- 	case sshfx.PacketTypeData:
- 		err := resp.UnmarshalPacketBody(&raw.Data)
-+		if err == nil && cl.conn.endMarkers && resp.EndOfFile {
-+			err = io.EOF
-+		}
- 		return len(resp.Data), err
- 
- 	case sshfx.PacketTypeStatus:
-@@ -786,6 +815,10 @@ func newClientPipe(ctx context.Context, rd, stderr io.Reader, wr io.WriteCloser,
+@@ -786,6 +816,9 @@ func newClientPipe(ctx context.Context, rd, stderr io.Reader, wr io.WriteCloser,
  	}
  
  	cl.exts = exts
 +	if exts[directoryWatch.Name] != directoryWatch.Data {
 +		cl.conn.changed = nil
 +	}
-+	cl.conn.endMarkers = cl.conn.endMarkers && exts[endMarkersExtension] == "1"
  
  	cl.conn.resPool = sync.NewWorkPool[result](cl.maxInflight)
  	cl.conn.bufPool = sync.NewSlicePool[[]byte](cl.maxInflight, int(cl.maxPacket))
@@ -257,57 +228,6 @@ index c582cf0..55ec50e 100644
  }
  
  func wrapPathError(op, path string, err error) error {
-@@ -1390,6 +1422,8 @@ type Dir struct {
- 
- 	mu      sync.Mutex
- 	entries []*sshfx.NameEntry
-+
-+	endOfList bool
- }
- 
- // OpenDir opens the named directory for reading.
-@@ -1485,7 +1519,7 @@ func (d *Dir) rangedir(ctx context.Context, grow func(int)) iter.Seq2[*sshfx.Nam
- 				return
- 			}
- 
--			entries, err := d.cl.getNames(ctx, closed, &d.req)
-+			entries, err := d.getNames(ctx, closed)
- 			if err != nil {
- 				// No need to loop, SFTP can only return either an error or a result, never both.
- 				yield(nil, err)
-@@ -2598,8 +2632,7 @@ func (f *File) WriteTo(w io.Writer) (written int64, err error) {
- 	// Since we issue them in order, the recv on the channel will be in order.
- 	for work := range workCh {
- 		n, recvErr := f.cl.recvData(ctx, work.reqid, work.res, &resp)
--		// Because of how SFTP works, it should not be possible to return n > 0 && err != nil.
--		// But we treat it like it could, just to keep consistency with the other Read+Write code.
-+		// A reply with an end marker can return data and EOF together.
- 
- 		n = min(n, chunkSize) // Just in case we received an over-long data packet.
- 
-diff --git a/client_remove.go b/client_remove.go
-new file mode 100644
-index 0000000..e791c40
---- /dev/null
-+++ b/client_remove.go
-@@ -0,0 +1,17 @@
-+package sftp
-+
-+import (
-+	"context"
-+
-+	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
-+)
-+
-+// RemoveFile removes a file by sending SSH_FXP_REMOVE.
-+func (cl *Client) RemoveFile(name string) error {
-+	return wrapPathError("remove", name, cl.sendPacket(context.Background(), nil, &sshfx.RemovePacket{Path: name}))
-+}
-+
-+// RemoveDirectory removes an empty directory by sending SSH_FXP_RMDIR.
-+func (cl *Client) RemoveDirectory(name string) error {
-+	return wrapPathError("rmdir", name, cl.sendPacket(context.Background(), nil, &sshfx.RmdirPacket{Path: name}))
-+}
 diff --git a/directory_watch.go b/directory_watch.go
 new file mode 100644
 index 0000000..f21dd0b
@@ -376,17 +296,6 @@ index 0000000..a5bc2a5
 +// PacketTypeDirectoryChange is private to the negotiated directory-watch extension.
 +// Its request-ID field is zero and cannot acknowledge an outstanding request.
 +const PacketTypeDirectoryChange PacketType = 210
-diff --git a/encoding/ssh/filexfer/end_marker.go b/encoding/ssh/filexfer/end_marker.go
-new file mode 100644
-index 0000000..c9424cc
---- /dev/null
-+++ b/encoding/ssh/filexfer/end_marker.go
-@@ -0,0 +1,5 @@
-+package sshfx
-+
-+func (b *Buffer) consumeEndMarker() bool {
-+	return b.Err == nil && b.Len() == 1 && b.ConsumeBool()
-+}
 diff --git a/encoding/ssh/filexfer/fxp.go b/encoding/ssh/filexfer/fxp.go
 index 0760c84..d0a929c 100644
 --- a/encoding/ssh/filexfer/fxp.go
@@ -535,93 +444,6 @@ index 43122a9..8edf89e 100644
  }
  
  // UnmarshalBinary decodes a full request packet out of the given data.
-diff --git a/encoding/ssh/filexfer/response_packets.go b/encoding/ssh/filexfer/response_packets.go
-index 6fca119..58d496a 100644
---- a/encoding/ssh/filexfer/response_packets.go
-+++ b/encoding/ssh/filexfer/response_packets.go
-@@ -120,7 +120,8 @@ func (p *HandlePacket) UnmarshalPacketBody(buf *Buffer) (err error) {
- 
- // DataPacket defines the SSH_FXP_DATA packet.
- type DataPacket struct {
--	Data []byte
-+	Data      []byte
-+	EndOfFile bool // Optional trailer, used only after negotiation.
- }
- 
- // Type returns the SSH_FXP_xy value associated with this packet type.
-@@ -162,13 +163,14 @@ func (p *DataPacket) UnmarshalPacketBody(buf *Buffer) (err error) {
- 	*p = DataPacket{
- 		Data: buf.ConsumeBytesCopy(p.Data),
- 	}
--
-+	p.EndOfFile = buf.consumeEndMarker()
- 	return buf.Err
- }
- 
- // NamePacket defines the SSH_FXP_NAME packet.
- type NamePacket struct {
--	Entries []*NameEntry
-+	Entries   []*NameEntry
-+	EndOfList bool // Optional trailer, used only after negotiation.
- }
- 
- // Type returns the SSH_FXP_xy value associated with this packet type.
-@@ -229,7 +231,7 @@ func (p *NamePacket) UnmarshalPacketBody(buf *Buffer) (err error) {
- 
- 		p.Entries = append(p.Entries, &e)
- 	}
--
-+	p.EndOfList = buf.consumeEndMarker()
- 	return buf.Err
- }
- 
-diff --git a/extensions.go b/extensions.go
-new file mode 100644
-index 0000000..1c6f114
---- /dev/null
-+++ b/extensions.go
-@@ -0,0 +1,41 @@
-+package sftp
-+
-+import (
-+	"context"
-+	"io"
-+
-+	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
-+)
-+
-+// Both peers must opt in before an optional true boolean may follow DATA or READDIR NAME.
-+const endMarkersExtension = "end-markers@jay-waves.github.io"
-+
-+// WithEndMarkers offers to receive end markers on DATA and READDIR replies.
-+func WithEndMarkers() ClientOption {
-+	return func(cl *Client) error {
-+		cl.conn.endMarkers = true
-+		return nil
-+	}
-+}
-+
-+func (srv *Server) mountExtensions() (extensions []*sshfx.ExtensionPair) {
-+	if srv.EnableRealPathStat {
-+		extensions = append(extensions, realPathStatExtensionPair())
-+	}
-+	return extensions
-+}
-+
-+func (d *Dir) getNames(ctx context.Context, closed <-chan struct{}) ([]*sshfx.NameEntry, error) {
-+	if d.endOfList {
-+		return nil, io.EOF
-+	}
-+	reply, err := getPacket[*sshfx.NamePacket](ctx, closed, d.cl, &d.req)
-+	if err != nil {
-+		return nil, err
-+	}
-+	d.endOfList = d.cl.conn.endMarkers && reply.EndOfList
-+	if d.endOfList && len(reply.Entries) == 0 {
-+		return nil, io.EOF
-+	}
-+	return reply.Entries, nil
-+}
 diff --git a/localfs/file.go b/localfs/file.go
 index b350b84..9412f05 100644
 --- a/localfs/file.go
@@ -831,7 +653,7 @@ index 0000000..4419200
 +	})
 +}
 diff --git a/localfs/localfs.go b/localfs/localfs.go
-index c1d48ec..694ce5a 100644
+index c1d48ec..461a0d5 100644
 --- a/localfs/localfs.go
 +++ b/localfs/localfs.go
 @@ -3,12 +3,10 @@ package localfs
@@ -871,38 +693,7 @@ index c1d48ec..694ce5a 100644
  // Mkdir implements [sftp.ServerHandler].
  func (h *ServerHandler) Mkdir(_ context.Context, req *sshfx.MkdirPacket) error {
  	if h.ReadOnly {
-@@ -65,29 +47,7 @@ func (h *ServerHandler) Mkdir(_ context.Context, req *sshfx.MkdirPacket) error {
- 
- // Remove implements [sftp.ServerHandler].
- func (h *ServerHandler) Remove(_ context.Context, req *sshfx.RemovePacket) error {
--	if h.ReadOnly {
--		return sshfx.StatusPermissionDenied
--	}
--
--	lpath, err := h.toLocalPath(req.Path)
--	if err != nil {
--		return err
--	}
--
--	fi, err := os.Lstat(lpath)
--	if err != nil {
--		return err
--	}
--
--	if fi.IsDir() {
--		return &fs.PathError{
--			Op:   "remove",
--			Path: lpath,
--			Err:  fmt.Errorf("is a directory"),
--		}
--	}
--
--	return os.Remove(lpath)
-+	return h.remove(req.Path, false)
- }
- 
- // Rename implements [sftp.ServerHandler].
-@@ -106,15 +66,7 @@ func (h *ServerHandler) Rename(_ context.Context, req *sshfx.RenamePacket) error
+@@ -106,15 +88,7 @@ func (h *ServerHandler) Rename(_ context.Context, req *sshfx.RenamePacket) error
  		return err
  	}
  
@@ -919,38 +710,7 @@ index c1d48ec..694ce5a 100644
  }
  
  // POSIXRename implements [sftp.POSIXRenameServerHandler].
-@@ -138,29 +90,7 @@ func (h *ServerHandler) POSIXRename(_ context.Context, req *openssh.POSIXRenameE
- 
- // Rmdir implements [sftp.ServerHandler].
- func (h *ServerHandler) Rmdir(_ context.Context, req *sshfx.RmdirPacket) error {
--	if h.ReadOnly {
--		return sshfx.StatusPermissionDenied
--	}
--
--	lpath, err := h.toLocalPath(req.Path)
--	if err != nil {
--		return err
--	}
--
--	fi, err := os.Lstat(lpath)
--	if err != nil {
--		return err
--	}
--
--	if !fi.IsDir() {
--		return &fs.PathError{
--			Op:   "rmdir",
--			Path: lpath,
--			Err:  fmt.Errorf("not a directory"),
--		}
--	}
--
--	return os.Remove(lpath)
-+	return h.remove(req.Path, true)
- }
- 
- // SetStat implements [sftp.ServerHandler].
-@@ -244,6 +174,11 @@ func (h *ServerHandler) Hardlink(_ context.Context, req *openssh.HardlinkExtende
+@@ -244,6 +218,11 @@ func (h *ServerHandler) Hardlink(_ context.Context, req *openssh.HardlinkExtende
  
  func fileInfoToAttrs(fi fs.FileInfo) *sshfx.Attributes {
  	attrs := new(sshfx.Attributes)
@@ -962,7 +722,7 @@ index c1d48ec..694ce5a 100644
  	attrs.SetSize(uint64(fi.Size()))
  	attrs.SetPermissions(sshfx.FromGoFileMode(fi.Mode()))
  
-@@ -251,12 +186,13 @@ func fileInfoToAttrs(fi fs.FileInfo) *sshfx.Attributes {
+@@ -251,12 +230,13 @@ func fileInfoToAttrs(fi fs.FileInfo) *sshfx.Attributes {
  	attrs.SetACModTime(mtime, mtime)
  
  	fileStatFromInfoOs(fi, attrs)
@@ -978,7 +738,7 @@ index c1d48ec..694ce5a 100644
  	lpath, err := h.toLocalPath(req.Path)
  	if err != nil {
  		return nil, err
-@@ -272,6 +208,9 @@ func (h *ServerHandler) LStat(_ context.Context, req *sshfx.LStatPacket) (*sshfx
+@@ -272,6 +252,9 @@ func (h *ServerHandler) LStat(_ context.Context, req *sshfx.LStatPacket) (*sshfx
  
  // Stat implements [sftp.ServerHandler].
  func (h *ServerHandler) Stat(_ context.Context, req *sshfx.StatPacket) (*sshfx.Attributes, error) {
@@ -988,7 +748,7 @@ index c1d48ec..694ce5a 100644
  	lpath, err := h.toLocalPath(req.Path)
  	if err != nil {
  		return nil, err
-@@ -285,6 +224,12 @@ func (h *ServerHandler) Stat(_ context.Context, req *sshfx.StatPacket) (*sshfx.A
+@@ -285,6 +268,12 @@ func (h *ServerHandler) Stat(_ context.Context, req *sshfx.StatPacket) (*sshfx.A
  	return fileInfoToAttrs(fi), nil
  }
  
@@ -1001,7 +761,7 @@ index c1d48ec..694ce5a 100644
  // ReadLink implements [sftp.ServerHandler].
  func (h *ServerHandler) ReadLink(_ context.Context, req *sshfx.ReadLinkPacket) (string, error) {
  	lpath, err := h.toLocalPath(req.Path)
-@@ -292,22 +237,12 @@ func (h *ServerHandler) ReadLink(_ context.Context, req *sshfx.ReadLinkPacket) (
+@@ -292,22 +281,12 @@ func (h *ServerHandler) ReadLink(_ context.Context, req *sshfx.ReadLinkPacket) (
  		return "", err
  	}
  
@@ -1324,109 +1084,6 @@ index 0000000..f954b9e
 +			t.Errorf("DecodePath(%q) error = %v, want invalid path", invalid, err)
 +		}
 +	}
-+}
-diff --git a/localfs/remove.go b/localfs/remove.go
-new file mode 100644
-index 0000000..55c67d6
---- /dev/null
-+++ b/localfs/remove.go
-@@ -0,0 +1,31 @@
-+package localfs
-+
-+import (
-+	"io/fs"
-+
-+	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
-+)
-+
-+func (h *ServerHandler) remove(name string, directory bool) error {
-+	if h.ReadOnly {
-+		return sshfx.StatusPermissionDenied
-+	}
-+
-+	lpath, err := h.toLocalPath(name)
-+	if err != nil {
-+		return err
-+	}
-+
-+	err = removeLocalPath(lpath, directory)
-+	if err == nil {
-+		return nil
-+	}
-+	if _, ok := err.(*fs.PathError); ok {
-+		return err
-+	}
-+	op := "remove"
-+	if directory {
-+		op = "rmdir"
-+	}
-+	return &fs.PathError{Op: op, Path: lpath, Err: err}
-+}
-diff --git a/localfs/remove_other.go b/localfs/remove_other.go
-new file mode 100644
-index 0000000..16e87e8
---- /dev/null
-+++ b/localfs/remove_other.go
-@@ -0,0 +1,22 @@
-+//go:build !unix && !windows
-+
-+package localfs
-+
-+import (
-+	"errors"
-+	"os"
-+)
-+
-+func removeLocalPath(name string, directory bool) error {
-+	info, err := os.Lstat(name)
-+	if err != nil {
-+		return err
-+	}
-+	if directory && !info.IsDir() {
-+		return errors.New("not a directory")
-+	}
-+	if !directory && info.IsDir() {
-+		return errors.New("is a directory")
-+	}
-+	return os.Remove(name)
-+}
-diff --git a/localfs/remove_unix.go b/localfs/remove_unix.go
-new file mode 100644
-index 0000000..73dd186
---- /dev/null
-+++ b/localfs/remove_unix.go
-@@ -0,0 +1,12 @@
-+//go:build unix
-+
-+package localfs
-+
-+import "golang.org/x/sys/unix"
-+
-+func removeLocalPath(name string, directory bool) error {
-+	if directory {
-+		return unix.Rmdir(name)
-+	}
-+	return unix.Unlink(name)
-+}
-diff --git a/localfs/remove_windows.go b/localfs/remove_windows.go
-new file mode 100644
-index 0000000..2a3e4e5
---- /dev/null
-+++ b/localfs/remove_windows.go
-@@ -0,0 +1,14 @@
-+package localfs
-+
-+import "golang.org/x/sys/windows"
-+
-+func removeLocalPath(name string, directory bool) error {
-+	native, err := windowsPathUTF16(name)
-+	if err != nil {
-+		return err
-+	}
-+	if directory {
-+		return windows.RemoveDirectory(native)
-+	}
-+	return windows.DeleteFile(native)
 +}
 diff --git a/localfs/rename_noreplace_nowindows.go b/localfs/rename_noreplace_nowindows.go
 new file mode 100644
@@ -2221,7 +1878,7 @@ index 0000000..c71034f
 +	}
 +}
 diff --git a/server.go b/server.go
-index 48a39bf..4cc7890 100644
+index 48a39bf..aad9e66 100644
 --- a/server.go
 +++ b/server.go
 @@ -225,6 +225,13 @@ type Server struct {
@@ -2251,15 +1908,17 @@ index 48a39bf..4cc7890 100644
  	return srv.err
  }
  
-@@ -278,6 +279,7 @@ func (srv *Server) handshake(conn io.ReadWriter, maxPktLen uint32) error {
+@@ -278,6 +279,9 @@ func (srv *Server) handshake(conn io.ReadWriter, maxPktLen uint32) error {
  	verPkt := sshfx.VersionPacket{
  		Version: sftpProtocolVersion,
  	}
-+	verPkt.Extensions = srv.mountExtensions()
++	if srv.EnableRealPathStat {
++		verPkt.Extensions = append(verPkt.Extensions, realPathStatExtensionPair())
++	}
  
  	sshfx.RegisterExtendedPacketType[openssh.FSyncExtendedPacket]()
  	verPkt.Extensions = append(verPkt.Extensions, openssh.ExtensionFSync())
-@@ -442,7 +444,7 @@ func (srv *Server) safeMarshalPacket(reqID uint32, resp sshfx.Packet, outHint []
+@@ -442,7 +446,7 @@ func (srv *Server) safeMarshalPacket(reqID uint32, resp sshfx.Packet, outHint []
  // conn will be closed when this method returns.
  // Serve will return a non-nil error unless GracefulStop is called,
  // or an EOF is encountered at the end of a complete packet.
@@ -2268,7 +1927,7 @@ index 48a39bf..4cc7890 100644
  	if srv.Handler == nil {
  		conn.Close()
  		return fmt.Errorf("sftp: server has no handler")
-@@ -497,14 +499,15 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
+@@ -497,14 +501,15 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
  		return fmt.Errorf("sftp: handshake failure: %w", err)
  	}
  
@@ -2288,7 +1947,7 @@ index 48a39bf..4cc7890 100644
  	}()
  
  	var reqPkt sshfx.RequestPacket
-@@ -514,6 +517,43 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
+@@ -514,6 +519,43 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
  
  	srv.dataPktPool = sync.NewPool[sshfx.DataPacket](64)
  
@@ -2332,7 +1991,7 @@ index 48a39bf..4cc7890 100644
  	for {
  		select {
  		case <-srv.shutdown:
-@@ -544,33 +584,33 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
+@@ -544,33 +586,33 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
  				return fmt.Errorf("sftp: read request packet: %w", err)
  			}
  
@@ -2388,7 +2047,7 @@ index 48a39bf..4cc7890 100644
  	}
  }
  
-@@ -672,6 +712,9 @@ func (srv *Server) handle(req sshfx.Packet, hint []byte, maxDataLen uint32) (pkt
+@@ -672,6 +714,9 @@ func (srv *Server) handle(req sshfx.Packet, hint []byte, maxDataLen uint32) (pkt
  		}, nil
  
  	case *sshfx.ExtendedPacket:

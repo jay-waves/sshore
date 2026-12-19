@@ -16,7 +16,7 @@ The remote tree must be trusted. A path prefix does not confine an untrusted ser
 ## Request scheduling during bulk transfers
 
 The [session queue](../mount/mount_scheduler.hpp) alternates interactive and bulk work.
-Each libssh session admits one owner. A bulk read pipelines up to eight 64 KiB requests
+Each libssh session admits one owner. A bulk read or write pipelines up to 2 MiB
 and drains submitted replies before yielding. The [Linux adapter](libfuse.md) and
 [Windows adapter](../mount/mount_client_windows.cpp) share the same request engine.
 

@@ -2,6 +2,8 @@
 #include "types.hpp"
 
 namespace ssho {
+inline constexpr str_view limits_extension = "limits@openssh.com";
+inline constexpr u32 transfer_block = 256 * 1024;
 inline constexpr str_view end_markers = "end-markers@jay-waves.github.io";
 inline constexpr str_view directory_watch = "directory-watch@jay-waves.github.io";
 inline constexpr u8 directory_change = 210;

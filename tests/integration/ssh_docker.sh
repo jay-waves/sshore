@@ -38,6 +38,8 @@ build_fixture() {
     else
         CGO_ENABLED=0 go run ./scripts test-build "$payload"
     fi
+    cmake --build --preset linux-x64 --target ssho-sftp-probe
+    cp target/linux-x64/bin/ssho-sftp-probe "$payload/"
     "$container" build --platform linux/amd64 --iidfile "$fixture/image-id" \
         -f tests/integration/fedora.Dockerfile "$fixture"
 }

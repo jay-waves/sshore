@@ -7,18 +7,7 @@ import (
 	"github.com/golang/snappy"
 )
 
-const (
-	SnappyFramed = "snappy-framed"
-	fileBlock    = 64 << 10 // maximum uncompressed chunk in Snappy framing
-)
-
-// FileCodec is the requested or accepted SFTP transport on the control channel.
-func FileCodec(enabled bool) string {
-	if enabled {
-		return SnappyFramed
-	}
-	return ""
-}
+const fileBlock = 64 << 10 // maximum uncompressed chunk in Snappy framing
 
 type fileStream struct {
 	io.Reader

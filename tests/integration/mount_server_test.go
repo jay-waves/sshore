@@ -18,11 +18,6 @@ import (
 
 func nativeFileServer(t *testing.T, root string, options ...string) (*sftp.Client, *mountTestRequests) {
 	t.Helper()
-	return nativeFileServerClient(t, root, nil, options...)
-}
-
-func nativeFileServerClient(t *testing.T, root string, opts []sftp.ClientOption, options ...string) (*sftp.Client, *mountTestRequests) {
-	t.Helper()
 	server := os.Getenv("SSHO_FS_SERVER")
 	if server == "" {
 		t.Skip("set SSHO_FS_SERVER to the ssho-export executable")
@@ -53,7 +48,7 @@ func nativeFileServerClient(t *testing.T, root string, opts []sftp.ClientOption,
 		io.Reader
 		io.WriteCloser
 	}{out, in}}
-	client, err := sftp.NewClientPipe(ctx, out, requests, opts...)
+	client, err := sftp.NewClientPipe(ctx, out, requests)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,32 +135,6 @@ func TestNativeFileServerPathOperations(t *testing.T) {
 	}
 }
 
-func TestNativeFileServerTypedRemoval(t *testing.T) {
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, "sub"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "sub", "file"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	client, _ := nativeFileServer(t, root)
-	if client.RemoveDirectory("sub") == nil || client.RemoveDirectory("sub/file") == nil {
-		t.Fatal("RMDIR accepted a nonempty directory or a file")
-	}
-	if err := client.RemoveFile("/sub/file"); err != nil {
-		t.Fatal(err)
-	}
-	if client.RemoveFile("sub") == nil {
-		t.Fatal("REMOVE accepted an empty directory")
-	}
-	if err := client.RemoveDirectory("sub"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(root, "sub")); !os.IsNotExist(err) {
-		t.Fatalf("directory still present or inaccessible: %v", err)
-	}
-}
-
 func TestNativeFileServerReadOnly(t *testing.T) {
 	root := t.TempDir()
 	client, _ := nativeFileServer(t, root, "--read-only")
@@ -173,7 +142,7 @@ func TestNativeFileServerReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	if client.Mkdir("sub", 0700) == nil || client.Truncate("file", 0) == nil ||
-		client.Rename("file", "renamed") == nil || client.RemoveFile("file") == nil {
+		client.Rename("file", "renamed") == nil || !errors.Is(client.Remove("file"), os.ErrPermission) {
 		t.Fatal("read-only server allowed a path mutation")
 	}
 	if _, err := client.OpenFile("file", os.O_WRONLY|os.O_TRUNC, 0); err == nil {
