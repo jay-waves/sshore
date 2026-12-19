@@ -1,5 +1,5 @@
 diff --git a/include/libssh/sftp.h b/include/libssh/sftp.h
-index f401ec0..a4508f0 100644
+index f401ec0..cdf3623 100644
 --- a/include/libssh/sftp.h
 +++ b/include/libssh/sftp.h
 @@ -96,11 +96,41 @@ typedef struct sftp_limits_struct* sftp_limits_t;
@@ -44,13 +44,14 @@ index f401ec0..a4508f0 100644
      int version;
      sftp_request_queue queue;
      uint32_t id_counter;
-@@ -109,7 +139,13 @@ struct sftp_session_struct {
+@@ -109,7 +139,14 @@ struct sftp_session_struct {
      sftp_ext ext;
      sftp_packet read_packet;
      sftp_limits_t limits;
 -    struct ssh_list *outstanding_ids;
 +    struct ssho_request requests[SSHO_REQUEST_SLOTS];
 +    uint32_t active, peak;
++    int write_failed;
 +    uint64_t (*clock_ns)(void);
 +    struct ssho_totals totals[256];
 +    /* Blocking packet transport for an already authenticated stream. */
@@ -59,7 +60,7 @@ index f401ec0..a4508f0 100644
  };
  
  struct sftp_packet_struct {
-@@ -125,6 +161,7 @@ struct sftp_file_struct {
+@@ -125,6 +162,7 @@ struct sftp_file_struct {
      uint64_t offset;
      ssh_string handle;
      int eof;
@@ -67,7 +68,7 @@ index f401ec0..a4508f0 100644
      int nonblocking;
  };
  
-@@ -134,6 +171,7 @@ struct sftp_dir_struct {
+@@ -134,6 +172,7 @@ struct sftp_dir_struct {
      ssh_string handle; /* handle to directory */
      ssh_buffer buffer; /* contains raw attributes from server which haven't been parsed */
      uint32_t count; /* counts the number of following attributes structures into buffer */
@@ -75,8 +76,21 @@ index f401ec0..a4508f0 100644
      int eof; /* end of directory listing */
  };
  
+diff --git a/include/libssh/sftp_priv.h b/include/libssh/sftp_priv.h
+index 0ddb5b5..90291de 100644
+--- a/include/libssh/sftp_priv.h
++++ b/include/libssh/sftp_priv.h
+@@ -29,6 +29,8 @@ extern "C" {
+ 
+ sftp_packet sftp_packet_read(sftp_session sftp);
+ int sftp_packet_write(sftp_session sftp, uint8_t type, ssh_buffer payload);
++int sftp_packet_write_parts(sftp_session sftp, uint8_t type, ssh_buffer payload,
++                            const void *body, uint32_t length);
+ void sftp_packet_free(sftp_packet packet);
+ int buffer_add_attributes(ssh_buffer buffer, sftp_attributes attr);
+ sftp_attributes sftp_parse_attr(sftp_session session,
 diff --git a/src/sftp.c b/src/sftp.c
-index 562efbd..3c82016 100644
+index 562efbd..46ecc2c 100644
 --- a/src/sftp.c
 +++ b/src/sftp.c
 @@ -149,12 +149,6 @@ sftp_session sftp_new(ssh_session session)
@@ -465,7 +479,7 @@ index 562efbd..3c82016 100644
  sftp_lsetstat(sftp_session sftp, const char *file, sftp_attributes attr)
  {
 diff --git a/src/sftp_aio.c b/src/sftp_aio.c
-index ae4f2d1..db88bcd 100644
+index ae4f2d1..acedc4a 100644
 --- a/src/sftp_aio.c
 +++ b/src/sftp_aio.c
 @@ -290,6 +290,13 @@ ssize_t sftp_aio_wait_read(sftp_aio *aio,
@@ -482,8 +496,39 @@ index ae4f2d1..db88bcd 100644
          /* Update the offset with the correct value */
          file->offset = file->offset - (bytes_requested - string_len);
          sftp_message_free(msg);
+@@ -367,14 +374,13 @@ ssize_t sftp_aio_begin_write(sftp_file file,
+         return SSH_ERROR;
+     }
+ 
+-    rc = ssh_buffer_pack(buffer,
+-                         "dSqdP",
+-                         id,
+-                         file->handle,
+-                         file->offset,
+-                         write_len, /* len of datastring */
+-                         (size_t)write_len,
+-                         buf);
++    /* Borrow large bodies only until dispatch returns. Keep small writes
++     * in one SSH channel packet. */
++    const uint32_t borrowed = write_len >= 32768 ? write_len : 0;
++    rc = ssh_buffer_pack(buffer, "dSqd", id, file->handle, file->offset, write_len);
++    if (rc == SSH_OK && !borrowed) {
++        rc = ssh_buffer_add_data(buffer, buf, write_len);
++    }
+ 
+     if (rc != SSH_OK) {
+         ssh_set_error_oom(sftp->session);
+@@ -395,7 +401,7 @@ ssize_t sftp_aio_begin_write(sftp_file file,
+     aio_handle->id = id;
+     aio_handle->len = write_len;
+ 
+-    rc = sftp_packet_write(sftp, SSH_FXP_WRITE, buffer);
++    rc = sftp_packet_write_parts(sftp, SSH_FXP_WRITE, buffer, buf, borrowed);
+     SSH_BUFFER_FREE(buffer);
+     if (rc == SSH_ERROR) {
+         SFTP_AIO_FREE(aio_handle);
 diff --git a/src/sftp_common.c b/src/sftp_common.c
-index 006c41b..971f45b 100644
+index 006c41b..71abc2b 100644
 --- a/src/sftp_common.c
 +++ b/src/sftp_common.c
 @@ -36,8 +36,15 @@
@@ -550,21 +595,58 @@ index 006c41b..971f45b 100644
              if (is_eof) {
                  ssh_set_error(sftp->session,
                                SSH_REQUEST_DENIED,
-@@ -182,6 +189,13 @@ int sftp_packet_write(sftp_session sftp, uint8_t type, ssh_buffer payload)
+@@ -175,15 +182,49 @@ error:
+     return NULL;
+ }
+ 
++static int ssho_send_all(sftp_session sftp, const uint8_t *data, uint32_t length)
++{
++    while (length != 0) {
++        int n = sftp->stream_write != NULL
++                    ? sftp->stream_write(data, length)
++                    : ssh_channel_write(sftp->channel, data, length);
++        if (n <= 0 || (uint32_t)n > length) {
++            sftp->write_failed = 1;
++            return SSH_ERROR;
++        }
++        data += n;
++        length -= (uint32_t)n;
++    }
++    return SSH_OK;
++}
++
+ int sftp_packet_write(sftp_session sftp, uint8_t type, ssh_buffer payload)
++{
++    return sftp_packet_write_parts(sftp, type, payload, NULL, 0);
++}
++
++int sftp_packet_write_parts(sftp_session sftp, uint8_t type, ssh_buffer payload,
++                            const void *body, uint32_t length)
+ {
+     uint8_t header[5] = {0};
+     uint32_t payload_size;
      int size;
      int rc;
  
 +    struct ssho_request *slot = NULL;
 +    uint32_t id;
 +
-+    if (ssh_buffer_get_len(payload) >= SFTP_PACKET_SIZE_MAX) {
++    if (sftp->write_failed) {
++        sftp_set_error(sftp, SSH_FX_CONNECTION_LOST);
++        return SSH_ERROR;
++    }
++    if (length >= SFTP_PACKET_SIZE_MAX ||
++        ssh_buffer_get_len(payload) >= SFTP_PACKET_SIZE_MAX - length) {
 +        sftp_set_error(sftp, SSH_FX_FAILURE);
 +        return SSH_ERROR;
 +    }
      /* Add size of type */
-     payload_size = ssh_buffer_get_len(payload) + sizeof(uint8_t);
+-    payload_size = ssh_buffer_get_len(payload) + sizeof(uint8_t);
++    payload_size = ssh_buffer_get_len(payload) + sizeof(uint8_t) + length;
      PUSH_BE_U32(header, 0, payload_size);
-@@ -194,19 +208,44 @@ int sftp_packet_write(sftp_session sftp, uint8_t type, ssh_buffer payload)
+     PUSH_BE_U8(header, 4, type);
+ 
+@@ -194,19 +235,40 @@ int sftp_packet_write(sftp_session sftp, uint8_t type, ssh_buffer payload)
          return -1;
      }
  
@@ -572,9 +654,11 @@ index 006c41b..971f45b 100644
 -                             ssh_buffer_get(payload),
 -                             ssh_buffer_get_len(payload));
 -    if (size < 0) {
+-        sftp_set_error(sftp, SSH_FX_FAILURE);
+-        return -1;
 +    /* All client writes are serialized. Register only fully built packets. */
 +    if (type != SSH_FXP_INIT) {
-+        if (payload_size < 5) {
++        if (payload_size - length < 5) {
 +            sftp_set_error(sftp, SSH_FX_BAD_MESSAGE);
 +            return SSH_ERROR;
 +        }
@@ -590,21 +674,6 @@ index 006c41b..971f45b 100644
 +            slot->start = sftp->clock_ns();
 +            sftp->totals[type].started++;
 +        }
-+    }
-+    if (sftp->stream_write != NULL) {
-+        size = sftp->stream_write(ssh_buffer_get(payload), ssh_buffer_get_len(payload));
-+    } else {
-+        size = ssh_channel_write(sftp->channel, ssh_buffer_get(payload),
-+                                 ssh_buffer_get_len(payload));
-+    }
-+    if (size < 0 || (uint32_t)size != ssh_buffer_get_len(payload)) {
-+        if (slot != NULL) {
-+            slot->id = 0;
-+            sftp->totals[type].errors++;
-+        }
-         sftp_set_error(sftp, SSH_FX_FAILURE);
--        return -1;
-+        return SSH_ERROR;
      }
 -
 -    if ((uint32_t)size != ssh_buffer_get_len(payload)) {
@@ -612,6 +681,16 @@ index 006c41b..971f45b 100644
 -                "Had to write %" PRIu32 " bytes, wrote only %d",
 -                ssh_buffer_get_len(payload),
 -                size);
++    size = (int)(ssh_buffer_get_len(payload) + length);
++    if (ssho_send_all(sftp, ssh_buffer_get(payload), ssh_buffer_get_len(payload)) ||
++        ssho_send_all(sftp, body, length)) {
++        if (slot != NULL) {
++            slot->id = 0;
++            sftp->totals[type].errors++;
++        }
++        sftp_set_error(sftp, SSH_FX_CONNECTION_LOST);
++        return SSH_ERROR;
++    }
 +    if (slot != NULL) {
 +        sftp->active++;
 +        if (sftp->peak < sftp->active)
@@ -620,7 +699,7 @@ index 006c41b..971f45b 100644
      }
  
      return size;
-@@ -699,104 +738,22 @@ void sftp_message_free(sftp_message msg)
+@@ -699,104 +761,22 @@ void sftp_message_free(sftp_message msg)
      SAFE_FREE(msg);
  }
  
@@ -732,7 +811,7 @@ index 006c41b..971f45b 100644
      int rc;
  
      switch (packet->type) {
-@@ -844,19 +801,8 @@ static sftp_message sftp_get_message(sftp_packet packet)
+@@ -844,19 +824,8 @@ static sftp_message sftp_get_message(sftp_packet packet)
              msg->id,
              msg->packet_type);
  
@@ -754,7 +833,7 @@ index 006c41b..971f45b 100644
          ssh_set_error(packet->sftp->session,
                        SSH_FATAL,
                        "Unknown request ID %" PRIu32,
-@@ -866,39 +812,58 @@ static sftp_message sftp_get_message(sftp_packet packet)
+@@ -866,39 +835,58 @@ static sftp_message sftp_get_message(sftp_packet packet)
          return NULL;
      }
  
@@ -837,7 +916,7 @@ index 006c41b..971f45b 100644
  }
  
  int sftp_read_and_dispatch(sftp_session sftp)
-@@ -912,16 +877,35 @@ int sftp_read_and_dispatch(sftp_session sftp)
+@@ -912,16 +900,35 @@ int sftp_read_and_dispatch(sftp_session sftp)
          return -1;
      }
  
@@ -877,7 +956,7 @@ index 006c41b..971f45b 100644
      return 0;
  }
  
-@@ -989,7 +973,7 @@ int sftp_recv_response_msg(sftp_session sftp,
+@@ -989,7 +996,7 @@ int sftp_recv_response_msg(sftp_session sftp,
              break;
          }
  
