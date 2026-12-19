@@ -6,6 +6,7 @@
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <fcntl.h>
+#include <iostream>
 
 namespace ssho {
 str tunnel_options::required(const str &key) const {
@@ -31,12 +32,11 @@ u32 tunnel_options::ipv4(const str &key) const {
     return address.to_uint();
 }
 
-str tunnel_options::target() const {
+u32 tunnel_options::target() const {
     const auto ip = ipv4("target-host");
-    if (!ip || ip == 0xffffffffu || (ip >> 16) == 0x7f09 ||
-        (ip >> 16) == 0xa9fe || (ip >> 28) == 0xe)
+    if (!valid_target(ip))
         throw std::invalid_argument("Invalid tunnel target");
-    return required("target-host");
+    return ip;
 }
 
 u32 tunnel_options::virtual_ip() const {
@@ -44,15 +44,6 @@ u32 tunnel_options::virtual_ip() const {
     if ((ip >> 16) != 0x7f09 || !(ip & 0xffff) || (ip & 0xffff) == 0xffff)
         throw std::invalid_argument("Expected a virtual address in 127.9.0.0/16");
     return ip;
-}
-
-str tunnel_options::worker(str fallback) const {
-    if (!args.count("remote-worker"))
-        return fallback;
-    auto path = required("remote-worker");
-    if (path.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:-\\") != str::npos)
-        throw std::invalid_argument("Invalid --remote-worker");
-    return path;
 }
 
 void tunnel_options::only(std::initializer_list<std::string_view> keys) const {
@@ -64,13 +55,11 @@ void tunnel_options::only(std::initializer_list<std::string_view> keys) const {
 int run_tunnel(int argc, char **argv) {
     auto options = tunnel_options_for_role();
     add_ssh_options(options);
-    options.add_options()("h,help", "Show help")("stdio", "Yamux over stdin/stdout")(
+    options.add_options()("h,help", "Show help")(
         "target-host", "Destination IPv4", cxxopts::value<str>())(
-        "target-port", "Destination TCP port", cxxopts::value<str>())(
         "resource", "Account tunnel resource key", cxxopts::value<str>())(
         "virtual-ip", "Virtual IPv4 address", cxxopts::value<str>())(
-        "protocol", "tcp, udp, dns or quic", cxxopts::value<str>()->default_value("dns"))(
-        "remote-worker", "Remote executable", cxxopts::value<str>());
+        "protocol", "tcp, udp, dns or quic", cxxopts::value<str>()->default_value("dns"));
     auto args = options.parse(argc, argv);
     if (args.count("help")) {
         std::cout << options.help() << '\n';
@@ -83,15 +72,12 @@ int run_tunnel(int argc, char **argv) {
             throw std::invalid_argument("Duplicate --" + arg.key());
     }
     const auto protocol = args["protocol"].as<str>();
-    u8 mask = 3;
-    if (protocol == "tcp")
-        mask = 1;
-    else if (protocol == "udp" || protocol == "quic")
-        mask = 2;
-    else if (protocol != "dns")
+    const u8 profile = protocol == "tcp" ? 1 : protocol == "udp" ? 2 :
+                       protocol == "dns" ? 3 : protocol == "quic" ? 4 : 0;
+    if (!profile)
         throw std::invalid_argument("Invalid --protocol");
     initialize_network();
-    if (args.count("stdio")) {
+    if (argc == 1) {
         if (!configure_binary_stdio())
             throw std::runtime_error("Cannot configure binary stdio");
     }
@@ -99,7 +85,7 @@ int run_tunnel(int argc, char **argv) {
     else
         _setmode(1, _O_BINARY);
 #endif
-    return serve_tunnel({args, protocol, mask});
+    return serve_tunnel({args, profile, argc == 1});
 }
 } // namespace ssho
 

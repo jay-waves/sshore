@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
@@ -49,14 +48,6 @@ func runNativeTunnelConfig(ctx context.Context, tunnel tunConfig) (int, error) {
 	}
 	args = append(args, "--local-port", "0", "--target-host", tunnel.Target.String(), "--protocol", tunnel.Protocol)
 	args = append(args, "--resource", key)
-	if runtime.GOOS != "windows" {
-		cgroup, err := nativeTunnelCgroupPath()
-		if err != nil {
-			return 1, err
-		}
-		args = append(args, "--cgroup-path", cgroup)
-	}
-
 	input := append(secret, '\n')
 	if cap(secret) < len(input) {
 		clear(secret)
@@ -205,22 +196,6 @@ func nativeTunnelResource(destination sshio.Destination, tunnel tunConfig) strin
 	seed := fmt.Sprintf("%q/%q/%q/%q/%s/%t/%t", tunnel.Host, destination.User,
 		destination.Host, destination.Port, tunnel.Target, tunnel.Reverse, tunnel.WSL)
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(seed)))
-}
-
-func nativeTunnelCgroupPath() (string, error) {
-	uid := os.Getenv("SUDO_UID")
-	if uid == "" {
-		uid = strconv.Itoa(os.Getuid())
-	}
-	if _, err := strconv.ParseUint(uid, 10, 32); err != nil {
-		return "", fmt.Errorf("invalid SUDO_UID %q", uid)
-	}
-	path := filepath.Join("/sys/fs/cgroup/user.slice", "user-"+uid+".slice")
-	info, err := os.Stat(path)
-	if err != nil || !info.IsDir() {
-		return "", fmt.Errorf("cannot find the cgroup v2 user scope %s", path)
-	}
-	return path, nil
 }
 
 func nativeSSHArgs(ctx context.Context, destination sshio.Destination, prompt func(context.Context, string) ([]byte, error)) ([]string, []byte, error) {

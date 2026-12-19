@@ -3,6 +3,7 @@
 #include "mount_sftp.hpp"
 #include "snappy_frame.hpp"
 #include "stdio_stream.hpp"
+#include <cstdlib>
 #include <fstream>
 #include <format>
 #include <fcntl.h>
@@ -129,7 +130,13 @@ static void check_writes(sftp_mount &remote) {
 }
 
 int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetime) {
-    if (lifetime.stream && lifetime.hostname == "handle-time") {
+    if (lifetime.stream) {
+        const auto *scenario = std::getenv("SSHO_MOUNT_SCENARIO");
+        if (!scenario)
+            throw std::runtime_error("Missing mount probe scenario");
+        fixture = scenario;
+    }
+    if (lifetime.stream && fixture == "handle-time") {
         sftp_file file{};
         if (remote.open("/before", file, O_RDONLY) || remote.rename("/before", "/after", false))
             throw std::runtime_error("cannot move read handle");
@@ -141,7 +148,7 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
         remote.close(file);
         return 0;
     }
-    if (lifetime.stream && lifetime.hostname == "resolve") {
+    if (lifetime.stream && fixture == "resolve") {
         auto dir = remote.resolve("./sub");
         auto file = remote.resolve("sub/./target");
         auto missing = remote.resolve("missing");
@@ -152,12 +159,12 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
             throw std::runtime_error("incorrect realpath-stat reply");
         return 0;
     }
-    if (lifetime.stream && lifetime.hostname == "resolve-link") {
+    if (lifetime.stream && fixture == "resolve-link") {
         if (remote.resolve("alias"))
             throw std::runtime_error("realpath-stat followed a forbidden link");
         return 0;
     }
-    if (lifetime.stream && lifetime.hostname == "markers") {
+    if (lifetime.stream && fixture == "markers") {
         constexpr int size = 2 * 1024 * 1024;
         str data(size, 'a'), buffer(size + 1, 0);
         for (int i = 0; i < size; i += 4096)
@@ -188,7 +195,7 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
                 throw std::runtime_error("incorrect directory page");
         return 0;
     }
-    if (lifetime.stream && lifetime.hostname == "remove") {
+    if (lifetime.stream && fixture == "remove") {
         if (!remote.remove("/sub", true) || !remote.remove("/sub/file", true))
             throw std::runtime_error("RMDIR accepted a nonempty directory or file");
         sftp_file file{};
@@ -218,7 +225,7 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
     }
     if (fixture == "reconnect-probe") {
         const bool first = !lifetime.ready;
-        lifetime.announce();
+        lifetime.announce(remote);
         attrs info{};
         if (first) {
             if (!remote.stat("/disconnect", info) || remote.connected())

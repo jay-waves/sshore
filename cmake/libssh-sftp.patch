@@ -2,11 +2,12 @@ diff --git a/include/libssh/sftp.h b/include/libssh/sftp.h
 index f401ec0..a4508f0 100644
 --- a/include/libssh/sftp.h
 +++ b/include/libssh/sftp.h
-@@ -96,11 +96,38 @@ typedef struct sftp_limits_struct* sftp_limits_t;
+@@ -96,11 +96,41 @@ typedef struct sftp_limits_struct* sftp_limits_t;
  typedef struct sftp_aio_struct* sftp_aio;
  typedef struct sftp_name_id_map_struct *sftp_name_id_map;
  
 +/* Private extensions for the statically linked mount worker. */
++int ssho_mount_ready(sftp_session, const char *, const char *);
 +int ssho_match_sha256(sftp_session, const char *, const char *, const uint8_t *);
 +sftp_attributes ssho_path_stat(sftp_session, const char *, const char *, sftp_file *);
 +int ssho_rename(sftp_session, const char *, const char *, int);
@@ -34,6 +35,8 @@ index f401ec0..a4508f0 100644
      ssh_channel channel;
      int server_version;
      int client_version;
++    /* Borrowed only during sftp_init. */
++    const char *ssho_mount;
 +    int ssho_markers;
 +    void *ssho_owner;
 +    int (*ssho_change)(void *, const char *, uint32_t);
@@ -41,7 +44,7 @@ index f401ec0..a4508f0 100644
      int version;
      sftp_request_queue queue;
      uint32_t id_counter;
-@@ -109,7 +136,13 @@ struct sftp_session_struct {
+@@ -109,7 +139,13 @@ struct sftp_session_struct {
      sftp_ext ext;
      sftp_packet read_packet;
      sftp_limits_t limits;
@@ -56,7 +59,7 @@ index f401ec0..a4508f0 100644
  };
  
  struct sftp_packet_struct {
-@@ -125,6 +158,7 @@ struct sftp_file_struct {
+@@ -125,6 +161,7 @@ struct sftp_file_struct {
      uint64_t offset;
      ssh_string handle;
      int eof;
@@ -64,7 +67,7 @@ index f401ec0..a4508f0 100644
      int nonblocking;
  };
  
-@@ -134,6 +168,7 @@ struct sftp_dir_struct {
+@@ -134,6 +171,7 @@ struct sftp_dir_struct {
      ssh_string handle; /* handle to directory */
      ssh_buffer buffer; /* contains raw attributes from server which haven't been parsed */
      uint32_t count; /* counts the number of following attributes structures into buffer */
@@ -158,10 +161,13 @@ index 562efbd..3c82016 100644
  
      SAFE_FREE(sftp);
  }
-@@ -474,6 +448,10 @@ int sftp_init(sftp_session sftp)
+@@ -474,6 +448,13 @@ int sftp_init(sftp_session sftp)
      }
  
      rc = ssh_buffer_pack(buffer, "d", LIBSFTP_VERSION);
++    if (rc == SSH_OK && sftp->ssho_mount)
++        rc = ssh_buffer_pack(buffer, "ss", "mount-v1@jay-waves.github.io",
++                             sftp->ssho_mount);
 +    if (rc == SSH_OK && sftp->ssho_markers)
 +        rc = ssh_buffer_pack(buffer, "ss", "end-markers@jay-waves.github.io", "1");
 +    if (rc == SSH_OK && sftp->ssho_change)
@@ -169,7 +175,7 @@ index 562efbd..3c82016 100644
      if (rc != SSH_OK) {
          ssh_set_error_oom(sftp->session);
          SSH_BUFFER_FREE(buffer);
-@@ -561,6 +539,13 @@ int sftp_init(sftp_session sftp)
+@@ -561,6 +542,13 @@ int sftp_init(sftp_session sftp)
  
      sftp->version = sftp->server_version = (int)version;
  
@@ -183,7 +189,7 @@ index 562efbd..3c82016 100644
      /* Set the limits */
      rc = sftp_extension_supported(sftp, "limits@openssh.com", "1");
      if (rc == 1) {
-@@ -818,6 +803,8 @@ sftp_attributes sftp_readdir(sftp_session sftp, sftp_dir dir)
+@@ -818,6 +806,8 @@ sftp_attributes sftp_readdir(sftp_session sftp, sftp_dir dir)
      uint32_t id;
      int rc;
  
@@ -192,7 +198,7 @@ index 562efbd..3c82016 100644
      if (dir->buffer == NULL) {
          rc = sftp_get_new_id(sftp, &id);
          if (rc != SSH_OK) {
-@@ -879,8 +866,18 @@ sftp_attributes sftp_readdir(sftp_session sftp, sftp_dir dir)
+@@ -879,8 +869,18 @@ sftp_attributes sftp_readdir(sftp_session sftp, sftp_dir dir)
  
                  return NULL;
              case SSH_FXP_NAME:
@@ -212,7 +218,7 @@ index 562efbd..3c82016 100644
                  dir->buffer = msg->payload;
                  msg->payload = NULL;
                  sftp_message_free(msg);
-@@ -914,6 +911,10 @@ sftp_attributes sftp_readdir(sftp_session sftp, sftp_dir dir)
+@@ -914,6 +914,10 @@ sftp_attributes sftp_readdir(sftp_session sftp, sftp_dir dir)
  
      dir->count--;
      if (dir->count == 0) {
@@ -223,7 +229,7 @@ index 562efbd..3c82016 100644
          SSH_BUFFER_FREE(dir->buffer);
          dir->buffer = NULL;
      }
-@@ -1051,6 +1052,105 @@ int sftp_closedir(sftp_dir dir){
+@@ -1051,6 +1055,117 @@ int sftp_closedir(sftp_dir dir){
    return err;
  }
  
@@ -266,6 +272,18 @@ index 562efbd..3c82016 100644
 +        return NULL;
 +    }
 +    return msg;
++}
++
++int ssho_mount_ready(sftp_session sftp, const char *extension, const char *point)
++{
++    sftp_message msg = ssho_path_request(sftp, extension, point, NULL);
++    int ok;
++    if (msg == NULL)
++        return SSH_ERROR;
++    ok = msg->packet_type == SSH_FXP_EXTENDED_REPLY &&
++         ssh_buffer_get_len(msg->payload) == 0;
++    sftp_message_free(msg);
++    return ok ? SSH_OK : SSH_ERROR;
 +}
 +
 +int ssho_match_sha256(sftp_session sftp, const char *extension,
@@ -329,7 +347,7 @@ index 562efbd..3c82016 100644
  /* Open a file on the server. */
  sftp_file sftp_open(sftp_session sftp,
                      const char *file,
-@@ -1849,7 +1949,13 @@ int sftp_mkdir(sftp_session sftp, const char *directory, mode_t mode)
+@@ -1849,7 +1964,13 @@ int sftp_mkdir(sftp_session sftp, const char *directory, mode_t mode)
  }
  
  /* code written by nick */
@@ -343,7 +361,7 @@ index 562efbd..3c82016 100644
  {
      sftp_status_message status = NULL;
      sftp_message msg = NULL;
-@@ -1875,7 +1981,7 @@ int sftp_rename(sftp_session sftp, const char *original, const char *newname)
+@@ -1875,7 +1996,7 @@ int sftp_rename(sftp_session sftp, const char *original, const char *newname)
       * posix-rename@openssh.com extension will be used
       * if it is supported by sftp
       */
@@ -352,7 +370,7 @@ index 562efbd..3c82016 100644
                                   extension_name,
                                   "1")) {
          rc = ssh_buffer_pack(buffer,
-@@ -1963,7 +2069,10 @@ int sftp_rename(sftp_session sftp, const char *original, const char *newname)
+@@ -1963,7 +2084,10 @@ int sftp_rename(sftp_session sftp, const char *original, const char *newname)
  
  /* Code written by Nick */
  /* Set file attributes on a file, directory or symbolic link. */
@@ -364,7 +382,7 @@ index 562efbd..3c82016 100644
  {
      uint32_t id;
      ssh_buffer buffer;
-@@ -1971,7 +2080,8 @@ int sftp_setstat(sftp_session sftp, const char *file, sftp_attributes attr)
+@@ -1971,7 +2095,8 @@ int sftp_setstat(sftp_session sftp, const char *file, sftp_attributes attr)
      sftp_status_message status = NULL;
      int rc;
  
@@ -374,7 +392,7 @@ index 562efbd..3c82016 100644
          return -1;
      }
  
-@@ -1987,10 +2097,12 @@ int sftp_setstat(sftp_session sftp, const char *file, sftp_attributes attr)
+@@ -1987,10 +2112,12 @@ int sftp_setstat(sftp_session sftp, const char *file, sftp_attributes attr)
          return -1;
      }
  
@@ -391,7 +409,7 @@ index 562efbd..3c82016 100644
      if (rc != SSH_OK) {
          ssh_set_error_oom(sftp->session);
          SSH_BUFFER_FREE(buffer);
-@@ -2006,7 +2118,8 @@ int sftp_setstat(sftp_session sftp, const char *file, sftp_attributes attr)
+@@ -2006,7 +2133,8 @@ int sftp_setstat(sftp_session sftp, const char *file, sftp_attributes attr)
          return -1;
      }
  
@@ -401,7 +419,7 @@ index 562efbd..3c82016 100644
      SSH_BUFFER_FREE(buffer);
      if (rc < 0) {
          return -1;
-@@ -2017,7 +2130,20 @@ int sftp_setstat(sftp_session sftp, const char *file, sftp_attributes attr)
+@@ -2017,7 +2145,20 @@ int sftp_setstat(sftp_session sftp, const char *file, sftp_attributes attr)
          return -1;
      }
  
@@ -423,7 +441,7 @@ index 562efbd..3c82016 100644
      if (msg->packet_type == SSH_FXP_STATUS) {
          status = parse_status_msg(msg);
          sftp_message_free(msg);
-@@ -2028,6 +2154,10 @@ int sftp_setstat(sftp_session sftp, const char *file, sftp_attributes attr)
+@@ -2028,6 +2169,10 @@ int sftp_setstat(sftp_session sftp, const char *file, sftp_attributes attr)
          switch (status->status) {
              case SSH_FX_OK:
                  status_msg_free(status);
@@ -434,7 +452,7 @@ index 562efbd..3c82016 100644
                  return 0;
              default:
                  break;
-@@ -2050,6 +2180,11 @@ int sftp_setstat(sftp_session sftp, const char *file, sftp_attributes attr)
+@@ -2050,6 +2195,11 @@ int sftp_setstat(sftp_session sftp, const char *file, sftp_attributes attr)
      return -1;
  }
  

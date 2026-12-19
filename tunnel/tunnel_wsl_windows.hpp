@@ -9,8 +9,7 @@
 
 namespace ssho {
 
-// WslLaunch takes the distribution separately. Only a validated executable
-// path and a parsed IPv4 address enter the guest shell command.
+// WSL and SSH start the same peer without shell operands.
 class wsl_tunnel final {
     struct pipe {
         int fd[2];
@@ -37,17 +36,12 @@ class wsl_tunnel final {
     std::unique_ptr<void, decltype(&CloseHandle)> process_{nullptr, CloseHandle};
 
 public:
-    wsl_tunnel(const std::string &name, const std::string &worker,
-               const std::string &target, const std::string &protocol) {
-        if (worker.front() != '/' || worker.find('\\') != std::string::npos)
-            throw std::invalid_argument("Expected an absolute Linux worker path");
+    explicit wsl_tunnel(const std::string &name) {
         const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name.c_str(), -1, nullptr, 0);
         if (!size)
             throw std::invalid_argument("Invalid WSL distribution name");
         std::wstring distro(size, 0);
         MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name.c_str(), -1, distro.data(), size);
-        const auto command = worker + " --stdio --ready --target-host " + target +
-                             " --protocol " + protocol;
         static const std::unique_ptr<HINSTANCE__, decltype(&FreeLibrary)> api(
             LoadLibraryExW(L"wslapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), FreeLibrary);
         const auto launch = api ? reinterpret_cast<decltype(&WslLaunch)>(
@@ -60,7 +54,7 @@ public:
             !SetHandleInformation(replies_.handle(1), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))
             throw std::system_error(GetLastError(), std::system_category(), "WSL pipe inheritance");
         HANDLE child = nullptr;
-        const auto result = launch(distro.c_str(), std::wstring(command.begin(), command.end()).c_str(),
+        const auto result = launch(distro.c_str(), L"/usr/lib/ssho/ssho-forward",
                                    FALSE, requests_.handle(0), replies_.handle(1),
                                    GetStdHandle(STD_ERROR_HANDLE), &child);
         if (FAILED(result))
@@ -68,9 +62,6 @@ public:
         process_.reset(child);
         requests_.close(0);
         replies_.close(1);
-        char ready;
-        if (_read(input(), &ready, 1) != 1 || ready != 'R')
-            throw std::runtime_error("WSL tunnel failed to start: " + worker);
     }
 
     ~wsl_tunnel() {

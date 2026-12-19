@@ -2,9 +2,8 @@
 #include "types.hpp"
 
 namespace ssho {
-// Both SSH directions use a fixed command without user operands.
-// A versioned preface immediately precedes libssh INIT on the same channel.
-inline constexpr u32 mount_magic = 0x534d0001; // SM, revision 1
+// INIT selects an export with r/w + root, or asks for the preselected peer.
+// VERSION carries access, stats and hostname, plus physical paths on direct mounts.
 inline constexpr str_view mount_identity = "mount-v1@jay-waves.github.io";
 inline constexpr usize max_root = 4096;
 inline constexpr str_view match_digest = "match-sha256@jay-waves.github.io";

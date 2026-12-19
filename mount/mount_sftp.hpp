@@ -36,7 +36,8 @@ class sftp_mount {
     std::unique_ptr<sftp_session_struct, void (*)(sftp_session_struct *)> sftp;
     str root{"/"}, home{"/"}, hostname;
     bool windows_paths{};
-    const bool writable;
+    bool writable;
+    bool report_stats{};
     session_queue queue;
     metadata_cache cache;
     struct subscriptions;
@@ -61,19 +62,21 @@ class sftp_mount {
         u64 stat_hits{}, list_hits{}, read_hits{}, read_bytes{}, write_bytes{}, batches{}, write_batches{};
     } stats;
     int error() const;
-    void initialize(bool measure);
+    void initialize(bool measure, const str &request);
 
   public:
     ~sftp_mount();
     const auto &metrics() const { return stats; }
     sftp_mount(csio::io_context &, csio::tcp_socket &, ssh_session, const str &, bool writable, bool measure = false);
-    sftp_mount(csio::io_context &, ssh_session, bool writable, bool measure = false);
+    sftp_mount(csio::io_context &, ssh_session, bool measure = false);
     void report(std::ostream &) const;
     const str &remote_root() const { return root; }
     const str &remote_hostname() const { return hostname; }
     const str &remote_home() const { return home; }
     bool uses_windows_paths() const { return windows_paths; }
     bool connected();
+    bool mounted(const str &point);
+    bool measuring() const { return report_stats; }
     bool read_write() const { return writable; }
     result<entry, int> resolve(const str &);
     int stat(const str &, attrs &);
@@ -102,7 +105,7 @@ struct mount_lifetime {
 #ifdef _WIN32
     bool mirror{};
 #endif
-    void announce();
+    void announce(sftp_mount &);
     void wait(sftp_mount &, std::stop_token = {});
 };
 int serve_mount(sftp_mount &, str, mount_lifetime &);

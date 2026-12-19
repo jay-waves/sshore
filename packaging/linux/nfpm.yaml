@@ -14,10 +14,16 @@ contents:
     dst: /usr/lib/ssho/ssho-capture
     file_info:
       mode: 0755
+  - src: /usr/lib/ssho/ssho-capture
+    dst: /usr/bin/ssho-capture
+    type: symlink
   - src: dist/ssho-forward
     dst: /usr/lib/ssho/ssho-forward
     file_info:
       mode: 0755
+  - src: /usr/lib/ssho/ssho-forward
+    dst: /usr/bin/ssho-forward
+    type: symlink
   - src: dist/ssho-mount
     dst: /usr/lib/ssho/ssho-mount
     file_info:

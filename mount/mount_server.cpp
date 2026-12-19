@@ -465,14 +465,53 @@ struct session {
     bool markers{};
     box<fs::directory_watches> watches;
 
-    void negotiate(input in, reply &version) {
+    str select(str_view request) {
+        if (request.size() < 2 || request.size() > max_root + 1 || request.contains('\0') ||
+            request.find_first_of("\r\n") != request.npos || (request.front() != 'r' && request.front() != 'w'))
+            throw std::invalid_argument("Invalid mount root");
+        read_only = request.front() == 'r';
+        auto home = login_home();
+        root = io::path_handle::path(requested_root(request.substr(1), home)).value();
+#ifdef _WIN32
+        constexpr auto platform = "windows";
+        auto selected = wire_path(io::to_win32_path(root, io::win32_path_namespace::dos).value());
+#else
+        constexpr auto platform = "unix";
+        auto selected = wire_path(root.current_path().value());
+#endif
+        auto login = wire_path(home);
+        for (const auto &dir : {str_view(selected), str_view(login)})
+            if (!dir.starts_with('/') || dir.size() > max_root || dir.find_first_of("\r\n") != dir.npos)
+                throw std::runtime_error("Invalid export directory");
+        return str("\n") + platform + "\n" + login + "\n" + selected;
+    }
+
+    enum class source { local, direct, reverse };
+
+    void negotiate(input in, reply &version, source mode) {
+        opt<str_view> request;
         bool requested = false;
         while (!in.data.empty()) {
             auto name = in.string();
-            if (in.string() != "1")
+            auto value = in.string();
+            if (name == mount_identity) {
+                if (request)
+                    throw std::invalid_argument("Duplicate mount request");
+                request = value;
+                continue;
+            }
+            if (value != "1")
                 continue;
             markers |= name == end_markers;
             requested |= name == directory_watch;
+        }
+        if (request || mode != source::local) {
+            if (!request || (mode != source::direct && *request != "peer"))
+                throw std::invalid_argument("Missing or invalid mount request");
+            auto paths = mode == source::direct ? select(*request) : str{};
+            version.string(mount_identity);
+            version.string(str(read_only ? "r" : "w") + (stats ? "1" : "0") + host_name() + paths);
+            requested &= read_only;
         }
         if (markers) {
             version.string(end_markers);
@@ -746,6 +785,13 @@ struct session {
         }
         if (op == SSH_FXP_EXTENDED) {
             auto ext = in.string();
+            if (ext == mount_identity) {
+                const auto point = in.string();
+                in.finish();
+                if (!link.announce(point))
+                    throw failure{SSH_FX_BAD_MESSAGE};
+                return reply(SSH_FXP_EXTENDED_REPLY, id);
+            }
             if (ext == update_stat && !read_only) {
                 const auto options = in.number();
                 return set_attributes(in, id, options & update::handle, true, options);
@@ -890,7 +936,7 @@ struct session {
                           code == std::errc::permission_denied ? SSH_FX_PERMISSION_DENIED : SSH_FX_FAILURE);
     }
 
-    int run(str_view identity = {}) {
+    int run(source mode = source::local) {
         std::array<counters, 256> totals{};
         fs::parallel_reads reads;
         bool ready = false;
@@ -910,10 +956,7 @@ struct session {
                 if (op != SSH_FXP_INIT || id < 3)
                     return 1;
                 reply version(SSH_FXP_VERSION, 3);
-                if (!identity.empty()) {
-                    version.string(mount_identity);
-                    version.string(identity);
-                }
+                negotiate(in, version, mode);
                 for (auto ext : {open_stat, open_at, fsync_ext, realpath_stat, posix_rename, match_digest, limits_extension}) {
                     version.string(ext);
                     version.string("1");
@@ -924,7 +967,6 @@ struct session {
                 }
                 version.string(statvfs_ext);
                 version.string("2");
-                negotiate(in, version);
                 version.send(link);
                 ready = true;
                 continue;
@@ -1021,22 +1063,8 @@ int main(int argc, char **argv) try {
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
     export_link stream;
     if (argc == 1) {
-        auto request = mount_request::receive();
-        const auto home = login_home();
-        auto path = requested_root(request.name, home);
-        session server{io::path_handle::path(path).value(), request.read_only, {}, request.stats, false, stream};
-#ifdef _WIN32
-        constexpr auto platform = "windows";
-        auto selected = wire_path(io::to_win32_path(server.root, io::win32_path_namespace::dos).value());
-#else
-        constexpr auto platform = "unix";
-        auto selected = wire_path(server.root.current_path().value());
-#endif
-        auto login = wire_path(home);
-        for (const auto &dir : {str_view(selected), str_view(login)})
-            if (!dir.starts_with('/') || dir.size() > max_root || dir.find_first_of("\r\n") != dir.npos)
-                throw std::runtime_error("Invalid export directory");
-        return server.run(host_name() + "\n" + platform + "\n" + login + "\n" + selected);
+        session server{{}, true, {}, false, false, stream};
+        return server.run(session::source::direct);
     }
     auto name = args["root"].as<str>();
     if (name.empty())
@@ -1055,11 +1083,13 @@ int main(int argc, char **argv) try {
     initialize_network();
     return with_ssh(client, [&](auto &, auto &, ssh_session ssh, bool &) {
         auto channel = execute(ssh, "ssho-mount");
-        mount_request{host_name(), read_only, stats}.send(channel.get());
         export_link peer(channel.get(), args["managed"].as<bool>());
         session server{std::move(root), read_only, std::move(cwd), stats, exclude_tree, peer};
-        return server.run();
+        return server.run(session::source::reverse);
     });
+} catch (failure) {
+    std::cerr << "Malformed SFTP request\n";
+    return 1;
 } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';
     return 1;

@@ -374,7 +374,7 @@ int serve_mount(sftp_mount &remote, str point, mount_lifetime &lifetime) {
                              reinterpret_cast<ULONG_PTR>(&state), dispatch, std::out_ptr(mount));
     if (!NT_SUCCESS(rc))
         throw std::runtime_error("WinFsp mount failed");
-    lifetime.announce();
+    lifetime.announce(remote);
     if (lifetime.managed)
         lifetime.wait(remote);
     else

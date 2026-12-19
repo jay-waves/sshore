@@ -1,8 +1,6 @@
 #include "mount_link.hpp"
 #include "mount_protocol.hpp"
-#include "byte_order.hpp"
 #include <cerrno>
-#include <utility>
 #include <iostream>
 #include <stdexcept>
 #ifdef _WIN32
@@ -12,7 +10,6 @@
 #include <poll.h>
 #include <unistd.h>
 #endif
-
 #include <libssh/libssh.h>
 
 namespace ssho {
@@ -32,28 +29,6 @@ bool valid_name(str_view name) {
 }
 }
 
-void mount_request::send(ssh_channel channel) const {
-    if (!valid_name(name))
-        throw std::invalid_argument("Invalid mount operand");
-    str header(9, 0);
-    store_uint(header.data(), mount_magic);
-    header[4] = char(read_only | (stats << 1));
-    store_uint(header.data() + 5, u32(name.size()));
-    header += name;
-    send_all(channel, header);
-}
-
-mount_request mount_request::receive() {
-    char header[9];
-    if (!std::cin.read(header, sizeof header) || load_uint<u32>(header) != mount_magic ||
-        u8(header[4]) > 3 || load_uint<u32>(header + 5) > max_root)
-        throw std::runtime_error("Invalid ssho mount greeting");
-    str name(load_uint<u32>(header + 5), 0);
-    if (!std::cin.read(name.data(), name.size()) || !valid_name(name))
-        throw std::runtime_error("Invalid mount operand");
-    return {std::move(name), bool(header[4] & 1), bool(header[4] & 2)};
-}
-
 bool mount_stopped() {
 #ifdef _WIN32
     DWORD available{};
@@ -71,25 +46,16 @@ void export_link::read_diagnostics() {
         int n = ssh_channel_read_nonblocking(channel, buffer, sizeof buffer, 1);
         if (n <= 0)
             return;
-        diagnostic.append(buffer, n);
-        while (true) {
-            auto end = diagnostic.find('\n');
-            if (end == str::npos)
-                break;
-            auto line = diagnostic.substr(0, end);
-            diagnostic.erase(0, end + 1);
-            if (line.ends_with('\r'))
-                line.pop_back();
-            if (!announced && line.starts_with("ready ") && valid_name(str_view(line).substr(6))) {
-                std::cout << line << std::endl;
-                announced = true;
-            } else {
-                std::cerr << line << '\n';
-            }
-        }
-        if (diagnostic.size() > 8192)
-            throw std::runtime_error("Oversized mount diagnostic");
+        std::cerr.write(buffer, n);
     }
+}
+
+bool export_link::announce(str_view point) {
+    if (!channel || announced || !valid_name(point))
+        return false;
+    std::cout << "ready " << point << std::endl;
+    announced = true;
+    return true;
 }
 
 bool export_link::read(char *dest, u32 size) {

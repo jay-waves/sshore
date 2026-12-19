@@ -5,6 +5,8 @@
 #include "ssh_channel_stream.hpp"
 #include "tunnel_relay.hpp"
 #include "yamux_stream.hpp"
+#include "tunnel_start.hpp"
+#include <boost/corosio/ipv4_address.hpp>
 
 #include <boost/capy/ex/run_async.hpp>
 #include <boost/capy/ex/this_coro.hpp>
@@ -27,6 +29,10 @@
 
 namespace ssho {
 namespace {
+struct tunnel_target {
+    str host;
+    u8 protocols;
+};
 
 task<results<>> connect_udp(csio::io_context &context, csio::udp_socket &socket, const str &host,
                             uint16_t port) {
@@ -119,8 +125,7 @@ task<results<>> serve_stream(csio::io_context &context, auto stream, tunnel_targ
     const uint16_t destination_port = load_uint<uint16_t>(request.data() + 1);
     // A remote capture peer only chooses the port within the local grant.
     const auto protocol = request[0] == 't' ? 1 : request[0] == 'u' ? 2 : 0;
-    if (!(destination.protocols & protocol) || !destination_port ||
-        (destination.port && destination.port != destination_port)) {
+    if (!(destination.protocols & protocol) || !destination_port) {
         const uint8_t status = 1;
         (void)co_await capy::write(stream, capy::const_buffer(&status, sizeof(status)));
         stream.reset();
@@ -161,7 +166,19 @@ task<results<>> serve_stream(csio::io_context &context, auto stream, tunnel_targ
 }
 
 task<results<>> accept_streams(csio::io_context &context,
-                               auto multiplexer, tunnel_target target) {
+                               auto multiplexer, tunnel_setup &setup, bool *announced) {
+    tunnel_start<typename decltype(multiplexer)::element_type> startup;
+    auto [start_error] = co_await startup.begin(*multiplexer, tunnel_role::forward, setup);
+    if (start_error) {
+        multiplexer->shutdown(start_error);
+        co_return {start_error};
+    }
+    tunnel_target target{csio::ipv4_address(setup.target).to_string(), setup.mask()};
+    auto [ready_error] = co_await startup.confirm(setup.slot, announced);
+    if (ready_error) {
+        multiplexer->shutdown(ready_error);
+        co_return {ready_error};
+    }
     auto executor = co_await capy::this_coro::executor;
     for (;;) {
         auto [error, stream] = co_await multiplexer->accept_stream();
@@ -182,9 +199,10 @@ task<results<>> accept_streams(csio::io_context &context,
 } // namespace
 
 template<class Transport>
-task<results<>> run_tunnel_server(csio::io_context &context, Transport &transport, tunnel_target target) {
-    auto mux = std::make_shared<yamux::multiplexer<Transport>>(transport, yamux::role::server);
-    (void)co_await capy::when_any(mux->run(), accept_streams(context, mux, std::move(target)));
+task<results<>> run_tunnel_server(csio::io_context &context, Transport &transport, tunnel_setup &setup, bool *announced) {
+    auto mux = std::make_shared<yamux::multiplexer<Transport>>(
+        transport, announced ? yamux::role::client : yamux::role::server);
+    (void)co_await capy::when_any(mux->run(), accept_streams(context, mux, setup, announced));
     auto error = mux->failure();
     mux->shutdown();
     if (error == capy::error::eof)
@@ -192,7 +210,7 @@ task<results<>> run_tunnel_server(csio::io_context &context, Transport &transpor
     co_return {error};
 }
 
-template task<results<>> run_tunnel_server(csio::io_context &, stdio_stream &, tunnel_target);
-template task<results<>> run_tunnel_server(csio::io_context &, ssh_channel_stream &, tunnel_target);
+template task<results<>> run_tunnel_server(csio::io_context &, stdio_stream &, tunnel_setup &, bool *);
+template task<results<>> run_tunnel_server(csio::io_context &, ssh_channel_stream &, tunnel_setup &, bool *);
 
 } // namespace ssho

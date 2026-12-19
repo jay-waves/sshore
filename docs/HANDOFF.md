@@ -5,7 +5,8 @@
 
 ## Mount
 
-- 正向 `ssho-mount` 执行 `ssho-export`，反向交换角色。共用[单通道握手](../mount/mount_link.cpp)。
+- 正向 `ssho-mount` 执行 `ssho-export`，反向交换角色。共用 [SFTP INIT/VERSION](sftp.md)。
+  独立前缀已删除，反向挂载点在文件系统就绪后通过 EXTENDED 上报。
   已删除 Go mnt-export 和双向管道，控制协议升至 6。启动端仍由 Go 守护进程登记。
   补反向远端任务租约和停止入口，核对关闭确认、启动取消、读写超时和远端错误上报。
 - [SSH 探针](../tests/integration/mount_native_test.go) 改为启动真实导出，保留请求计数、
@@ -32,7 +33,10 @@
 
 ## Tunnel
 
-- 补远端任务登记，核对 Linux 安装路径与捕获权限。只授权登录账户的 cgroup。
+- SSH 和 WSL 已静态统一为无参数命令及 [Yamux 首流](../tunnel/tunnel_start.hpp)。
+  核对 SYN 紧接请求、拒绝错误角色和版本、启动超时、就绪顺序以及反向流 ID。
+- 补远端任务登记。Linux 包已将权限移到 ssho-capture，按进程 UID 选择 cgroup。
+  验证部署后的共享库加载、登录账户隔离和权限回收。
 - 验证[地址租约](../tunnel/tunnel_pool.hpp)的并发分配、协议冲突、跨账户占用、
   重连原地址和异常退出回收。覆盖 SSH 正反向及 Windows 到 WSL。
 - 验证拥塞隔离和端口回收。已覆盖 QUIC 整帧过期和窗口归还，仍需联调慢传输。

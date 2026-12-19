@@ -3,7 +3,7 @@
 ## SSH commands
 
 Install `ssho` on the client and every SSH host. Shell commands run the
-installed `ssho service` from the account's `PATH`; the client does not upload,
+installed `ssho service` from the account's `PATH`. The client does not upload,
 cache, or upgrade remote binaries. The top-level remote service and shell
 handshakes require the same control protocol version before dispatch.
 An interactive `shell` without `--no-login` or
@@ -17,8 +17,7 @@ smux stream carries setup. Later streams connect to the selected account daemon 
 
 `ssho tunnel DISTRO` returns a virtual IP for TCP on the distribution's `127.0.0.1`.
 Run it in an elevated terminal. The native Windows client uses `WslLaunch` to run
-`/usr/lib/ssho/ssho-forward --stdio --ready --target-host 127.0.0.1`.
-The server emits one readiness byte, then carries Yamux over the same pipes.
+`/usr/lib/ssho/ssho-forward` with no arguments. WSL pipes carry the same Yamux session as SSH.
 The client stays in the foreground until Ctrl+C. No daemon, NAT or SSH server is required.
 Native UDP flows expire after one minute without traffic in either direction.
 Pipe buffering and copying may increase latency or reduce throughput. Consider direct WSL
@@ -58,8 +57,8 @@ Windows uses WinDivert. Linux uses eBPF scoped to the account cgroup.
 
 The [address pool](../tunnel/tunnel_pool.hpp) rotates from `127.9.0.1` to `127.9.255.254`.
 Workers share an address for the same resource until its last protocol lease closes.
-On reverse SSH connections the capture worker appends the two address octets to R before
-Yamux begins. A reconnect must recover the original address.
+On reverse connections the capture worker returns the assigned slot in the first Yamux stream.
+A reconnect requests the original slot and fails if the assignment changes.
 The address can change after the last protocol stops. No route or TUN adapter is added.
 Only registered address and protocol pairs are captured. Other loopback traffic passes through.
 
@@ -121,12 +120,17 @@ File channels hand their streams to [SFTP](sftp.md) for paths, handles and file 
 The [mount worker](mount.md) serves the native filesystem and handles unmount.
 
 The [native tunnel](../tunnel/tunnel_main.cpp) carries Yamux over SSH or WSL pipes.
-For reverse SSH the client starts the versioned capture endpoint on the host. The host
-writes a single `R` after installing capture for its login account. The client consumes
-that byte before processing Yamux frames. The target IP stays on the client.
-Linux deployment still needs a way to grant capture privileges within the account scope.
+SSH executes `ssho-forward` for forward tunnels or `ssho-capture` for reverse tunnels.
+The initiator opens [stream 1](../tunnel/tunnel_start.hpp) and sends its complete request
+alongside SYN. The request identifies the version, role and protocol profile. Forward tunnels
+send the destination IPv4 address. Reverse tunnels send the resource key and requested slot,
+keeping the target local. The peer confirms setup on that stream. Capture confirms only after
+installing the listener and capture rules. Both sides then retire the setup stream.
 
-Each stream starts with a transport byte and a two-byte port. The destination returns
+The Linux package assigns BPF and network administration capabilities to `ssho-capture`.
+The capture process derives its cgroup from its own UID in both directions.
+
+Each flow starts with a transport byte and a two-byte port. The destination returns
 a one-byte status before data flows. UDP packets carry a two-byte length prefix.
 Each capture queue holds 128 packets for UDP or 16 for QUIC. A full queue drops arrivals.
 QUIC packets expire after 10 ms across the capture and Yamux queues. A frame already being written

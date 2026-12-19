@@ -4,13 +4,6 @@
 #include <mutex>
 
 namespace ssho {
-struct mount_request {
-    str name;
-    bool read_only, stats;
-    void send(ssh_channel_struct *) const;
-    static mount_request receive();
-};
-
 // A null channel means the SSH peer supplied stdin/stdout. Only the main
 // thread reads. Disk workers and the watcher may publish complete replies.
 class export_link {
@@ -18,7 +11,6 @@ class export_link {
     std::mutex io;
     bool managed;
     bool announced{};
-    str diagnostic;
     void read_diagnostics();
 
 public:
@@ -26,6 +18,7 @@ public:
         : channel(ch), managed(supervised) {}
     bool read(char *, u32);
     void write(str_view);
+    bool announce(str_view point);
     int finish();
 };
 bool mount_stopped();

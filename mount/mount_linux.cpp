@@ -104,7 +104,7 @@ int serve_mount(sftp_mount &mount, str point, mount_lifetime &lifetime) {
     fuse_operations ops{};
     ops.init = [](fuse_conn_info *, fuse_config *) -> void * {
         auto state = static_cast<fuse_mount_state *>(fuse_get_context()->private_data);
-        state->lifetime.announce();
+        state->lifetime.announce(state->remote);
         state->monitor = std::jthread([state](std::stop_token stop) {
             state->lifetime.wait(state->remote, stop);
             // fuse_main installs its termination handler before calling init.

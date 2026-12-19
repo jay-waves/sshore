@@ -37,16 +37,6 @@ type nativeReadHandler struct {
 // Only the test carrier observes requests. The real C++ export owns all file
 // operations and replies, including negotiation and asynchronous notifications.
 func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect func() error) error {
-	var greeting [9]byte
-	if _, err := io.ReadFull(src, greeting[:]); err != nil {
-		return err
-	}
-	if _, err := dst.Write(greeting[:]); err != nil {
-		return err
-	}
-	if _, err := io.CopyN(dst, src, int64(binary.BigEndian.Uint32(greeting[5:]))); err != nil {
-		return err
-	}
 	buf := make([]byte, 4+1<<20)
 	rejected := false
 	for {
@@ -458,7 +448,8 @@ func runNativeStream(t *testing.T, root, scenario string, options ...string) map
 	if err := export.Start(); err != nil {
 		t.Fatal(err)
 	}
-	client := exec.CommandContext(ctx, probe, append([]string{"--stdio", scenario}, options...)...)
+	client := exec.CommandContext(ctx, probe)
+	client.Env = append(os.Environ(), "SSHO_MOUNT_SCENARIO="+scenario)
 	client.Stdin, client.Stdout, client.Stderr = out, in, os.Stderr
 	err = client.Run()
 	in.Close()

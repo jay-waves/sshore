@@ -100,8 +100,8 @@ public:
 
     explicit multiplexer(Transport &transport, role role) : transport_(transport), session_(role) {}
 
-    stream open_stream() {
-        const uint32_t id = session_.open_stream();
+    stream open_stream(std::span<const std::byte> request = {}) {
+        const uint32_t id = session_.open_stream(request);
         if (id != 0) {
             streams_.try_emplace(id, std::make_unique<stream_events>());
             outbound_.set();

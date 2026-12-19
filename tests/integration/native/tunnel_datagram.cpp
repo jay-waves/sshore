@@ -1,10 +1,25 @@
 #include "yamux.hpp"
 #include "byte_order.hpp"
+#include <utility>
 
 using namespace ssho;
 using namespace ssho::yamux;
 
 int main() {
+    // Setup must reach the receiver without a return trip for SYN ACK.
+    session initiator(role::client), peer(role::server);
+    const arr<std::byte, 3> setup{std::byte{1}, std::byte{2}, std::byte{3}};
+    auto first = initiator.open_stream(setup);
+    frame opening;
+    u32 received{};
+    arr<std::byte, 3> bytes{};
+    if (first != 1 || !initiator.pop_outbound(&opening) || !peer.receive(std::move(opening)) ||
+        !peer.accept_stream(&received) || received != first || !initiator.pop_outbound(&opening) ||
+        !peer.receive(std::move(opening)) || peer.read(first, bytes) != bytes.size() || bytes != setup ||
+        !peer.is_remote_closed(first) || !peer.pop_outbound(&opening) ||
+        !initiator.receive(std::move(opening)) || initiator.write(first, setup) != 0)
+        return 10;
+
     session sender(role::client);
     const auto id = sender.open_stream();
     frame next;

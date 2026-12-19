@@ -26,8 +26,8 @@ For Windows exports, `/C:/Work` appears at `X:\c\Work` and `/unc/nas/share` at
 matching. Synthetic parents and the selected root cannot be renamed or deleted. On Linux use fusermount3 -u /mnt/files.
 
 Direct mounts require a matching `ssho-export` on the remote SSH command PATH.
-The worker runs the fixed command `ssho-export`. It sends the version, read-only
-flag and length-prefixed UTF-8 root over stdin. The export opens the root and returns
+The worker executes `ssho-export` and sends the access mode and UTF-8 root in SFTP INIT.
+The export opens the root and returns
 host, platform, home and resolved root in VERSION. Requests use export-relative paths.
 Reconnect checks the same identity before resuming. Use a trusted remote tree.
 Only regular files and directories are supported. Use stable data for cache testing.
@@ -129,8 +129,9 @@ On Windows use the windows-x64 build directory and the .exe suffix.
 The [daemon](../cmd/sshore/mnt.go) launches the [export](../mount/mount_server.cpp) with
 a local root and SSH options. It opens the root before connecting, then executes the fixed
 command `ssho-mount`. Both workers must be on the remote SSH command PATH for both directions.
-The [link](../mount/mount_link.cpp) sends the source hostname and flags before SFTP INIT.
-The remote worker reports readiness on SSH stderr. Closing the local control pipe sends EOF
+The [export](../mount/mount_server.cpp) returns the source hostname and access mode in VERSION.
+Once FUSE or WinFsp is ready, the remote worker reports its mount point over [SFTP](sftp.md).
+Closing the local control pipe sends EOF
 and the export waits for remote exit. Reverse mounts end on connection loss.
 The originating daemon owns the task. Remote daemon registration is pending.
 

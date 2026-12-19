@@ -54,7 +54,8 @@ class session final {
 public:
     explicit session(role role, uint32_t stream_window = default_window_size);
 
-    uint32_t open_stream();
+    // A complete small request can follow SYN immediately, before the ACK.
+    uint32_t open_stream(std::span<const std::byte> request = {});
     bool accept_stream(uint32_t *stream_id);
     bool receive(frame frame);
     size_t write(uint32_t stream_id, std::span<const std::byte> data);

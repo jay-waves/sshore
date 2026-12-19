@@ -61,7 +61,9 @@ void session::queue(frame_header header, std::span<const std::byte> payload) {
     outbound_.push_back(std::move(frame));
 }
 
-uint32_t session::open_stream() {
+uint32_t session::open_stream(std::span<const std::byte> request) {
+    if (request.size() > std::min(stream_window_, default_window_size))
+        return 0;
     if (closed_ || next_stream_id_ == 0 ||
         next_stream_id_ > std::numeric_limits<uint32_t>::max() - 2) {
         closed_ = true;
@@ -72,8 +74,13 @@ uint32_t session::open_stream() {
     stream_state stream;
     stream.receive_window = stream_window_;
     stream.locally_initiated = true;
+    stream.local_fin = !request.empty();
     streams_.emplace(id, std::move(stream));
     queue({frame_type::window_update, syn, id, stream_window_});
+    // The request is half-closed. No subsequent write can spend the ACK's
+    // advertised credit again, even when its window differs from ours.
+    if (!request.empty())
+        queue({frame_type::data, fin, id, u32(request.size())}, request);
     return id;
 }
 

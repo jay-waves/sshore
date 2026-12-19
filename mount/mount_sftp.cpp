@@ -1,5 +1,4 @@
 #include "mount_watch.hpp"
-#include "mount_link.hpp"
 #include "ssh_client.hpp"
 #include "mount_protocol.hpp"
 #include <libssh/sftp.h>
@@ -58,19 +57,20 @@ task<results<>> deadline(std::chrono::steady_clock::time_point expires) {
 sftp_mount::sftp_mount(csio::io_context &ctx, csio::tcp_socket &sock, ssh_session session,
                        const str &path, bool rw, bool measure)
     : context(ctx), socket(&sock), sftp(nullptr, sftp_free), writable(rw) {
+    if (path.empty() || path.size() > max_root || path.contains('\0') || path.find_first_of("\r\n") != path.npos)
+        throw std::invalid_argument("Invalid mount root");
     auto channel = execute(session, "ssho-export");
-    mount_request{path, !rw, false}.send(channel.get());
     sftp.reset(sftp_new_channel(session, channel.get()));
     if (!sftp)
         throw std::bad_alloc{};
     channel.release(); // sftp_free owns the channel from here.
-    initialize(measure);
+    initialize(measure, (rw ? "w" : "r") + path);
 }
 
 // The SSH service already authenticated this stream. libssh owns only the
 // SFTP codec and request table here. The caller owns the session for errors.
-sftp_mount::sftp_mount(csio::io_context &ctx, ssh_session session, bool rw, bool measure)
-    : context(ctx), socket(nullptr), sftp(sftp_new_channel(session, nullptr), sftp_free), writable(rw) {
+sftp_mount::sftp_mount(csio::io_context &ctx, ssh_session session, bool measure)
+    : context(ctx), socket(nullptr), sftp(sftp_new_channel(session, nullptr), sftp_free), writable(false) {
     if (!sftp)
         throw std::bad_alloc{};
     sftp->stream_read = [](void *data, uint32_t size) -> int {
@@ -82,7 +82,7 @@ sftp_mount::sftp_mount(csio::io_context &ctx, ssh_session session, bool rw, bool
             return SSH_ERROR;
         return static_cast<int>(size);
     };
-    initialize(measure);
+    initialize(measure, "peer");
 }
 
 sftp_mount::~sftp_mount() = default;
@@ -110,23 +110,35 @@ void sftp_mount::report(std::ostream &out) const {
     out << "]}" << std::endl;
 }
 
-void sftp_mount::initialize(bool measure) {
+void sftp_mount::initialize(bool measure, const str &request) {
     if (!sftp)
         throw std::bad_alloc{};
-    if (measure) {
+    // Count negotiation traffic even before a reverse export returns its flags.
+    if (measure || !socket) {
         sftp->clock_ns = []() -> uint64_t {
             using namespace std::chrono;
             return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
         };
     }
     offer_events();
-    if (sftp_init(sftp.get()) != SSH_OK)
+    sftp->ssho_mount = request.c_str();
+    const int rc = sftp_init(sftp.get());
+    sftp->ssho_mount = nullptr;
+    if (rc != SSH_OK)
         throw std::runtime_error("Cannot initialize ssho-export");
+    str_view identity;
+    for (unsigned i = 0; i < sftp_extensions_get_count(sftp.get()); ++i)
+        if (sftp_extensions_get_name(sftp.get(), i) == mount_identity)
+            identity = sftp_extensions_get_data(sftp.get(), i);
+    if (identity.size() < 3 || (identity[0] != 'r' && identity[0] != 'w') ||
+        (identity[1] != '0' && identity[1] != '1') || (socket && writable != (identity[0] == 'w')))
+        throw std::runtime_error("Invalid ssho-export v1 identity");
+    writable = identity[0] == 'w';
+    report_stats = measure || (!socket && identity[1] == '1');
+    identity.remove_prefix(2);
+    if (!report_stats)
+        sftp->clock_ns = nullptr;
     if (socket) {
-        str_view identity;
-        for (unsigned i = 0; i < sftp_extensions_get_count(sftp.get()); ++i)
-            if (sftp_extensions_get_name(sftp.get(), i) == mount_identity)
-                identity = sftp_extensions_get_data(sftp.get(), i);
         auto field = [&] {
             auto end = identity.find('\n');
             if (end == identity.npos)
@@ -140,13 +152,17 @@ void sftp_mount::initialize(bool measure) {
         home = field();
         root = identity;
         windows_paths = platform == "windows";
-        if ((!windows_paths && platform != "unix") || hostname.empty() || hostname == "." || hostname == ".." ||
-            hostname.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != str::npos)
-            throw std::runtime_error("Invalid export host");
+        if (!windows_paths && platform != "unix")
+            throw std::runtime_error("Invalid export platform");
         for (str_view dir : {str_view(home), str_view(root)})
             if (!dir.starts_with('/') || dir.size() > max_root || dir.find_first_of("\r\n") != dir.npos)
                 throw std::runtime_error("Invalid export directory");
+    } else {
+        hostname = identity;
     }
+    if (hostname.empty() || hostname.size() > 255 || hostname == "." || hostname == ".." ||
+        hostname.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != str::npos)
+        throw std::runtime_error("Invalid export host");
     for (auto name : {realpath_stat, end_markers, limits_extension, writable ? update_stat : open_stat})
         if (!sftp_extension_supported(sftp.get(), name.data(), "1"))
             throw std::runtime_error("Incompatible ssho-export: " + str(name));
@@ -168,6 +184,11 @@ result<entry, int> sftp_mount::resolve(const str &path) {
     if (!info || !valid_export_path(a->name))
         return std::unexpected(-EIO);
     return entry{a->name, *info};
+}
+
+bool sftp_mount::mounted(const str &point) {
+    auto guard = queue.acquire();
+    return ssho_mount_ready(sftp.get(), mount_identity.data(), point.c_str()) == SSH_OK;
 }
 
 bool sftp_mount::connected() {

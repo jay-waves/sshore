@@ -17,22 +17,25 @@ using namespace ssho;
 #include <poll.h>
 #endif
 
-void ssho::mount_lifetime::announce() {
-    if (!ready) {
-        // stdout carries only SFTP packets when the peer supplied the stream.
-        auto &out = stream ? std::cerr : std::cout;
-        out << "ready";
-        if (!destination.empty())
-            out << ' ' << destination;
-        out << std::endl;
-        ready = true;
+void ssho::mount_lifetime::announce(sftp_mount &remote) {
+    if (ready)
+        return;
+    if (stream) {
+        ready = remote.mounted(destination);
+        disconnected = !ready;
+        return;
     }
+    std::cout << "ready";
+    if (!destination.empty())
+        std::cout << ' ' << destination;
+    std::cout << std::endl;
+    ready = true;
 }
 
 void ssho::mount_lifetime::wait(sftp_mount &remote, std::stop_token stop) {
     using namespace std::chrono_literals;
     auto check = std::chrono::steady_clock::now() + 10s;
-    while (!stop.stop_requested()) {
+    while (!disconnected && !stop.stop_requested()) {
         if (stream) {
             // Incoming bytes belong to the SFTP decoder. Only EOF requests unmount.
 #ifdef _WIN32
@@ -60,7 +63,6 @@ namespace {
 int run(int argc, char **argv) {
     cxxopts::Options options("ssho-mount", "SFTP mount");
     options.add_options()("h,help", "Show help")
-        ("stdio", "Mount an authenticated SFTP stream from HOST", cxxopts::value<std::string>())
         ("mount-point", "Local mount point", cxxopts::value<std::string>())
         ("remote-root", "SFTP directory (relative paths and ~ start at login home)", cxxopts::value<std::string>());
     options.add_options()("read-only", "Disable remote changes (default allows writes and deletion)");
@@ -86,42 +88,27 @@ int run(int argc, char **argv) {
             throw std::invalid_argument("Missing --" + name);
         return args[name].as<std::string>();
     };
-    bool writable = !args["read-only"].as<bool>();
-    bool measure = args["stats"].as<bool>();
+    const bool writable = !args["read-only"].as<bool>();
+    const bool measure = args["stats"].as<bool>();
     auto serve = [&](sftp_mount &remote, const str &point, mount_lifetime &lifetime) {
         int rc = serve_mount(remote, point, lifetime);
-        if (measure)
+        if (remote.measuring())
             remote.report(std::cerr);
         return lifetime.disconnected ? transport_lost : rc;
     };
     initialize_network();
-    if (argc == 1 || args.count("stdio")) {
-        for (const auto &arg : args.arguments())
-            if (arg.key() != "stdio" && arg.key() != "read-only" && arg.key() != "stats")
-                throw std::invalid_argument("Unexpected stream option --" + arg.key());
+    if (argc == 1) {
         if (!configure_binary_stdio())
             throw std::runtime_error("Cannot configure SFTP stream");
         // Keep idle notifications visible to poll/PeekNamedPipe.
         std::setvbuf(stdin, nullptr, _IONBF, 0);
-        str host;
-        if (argc == 1) {
-            auto request = mount_request::receive();
-            host = std::move(request.name);
-            writable = !request.read_only;
-            measure = request.stats;
-        } else {
-            host = required("stdio");
-        }
-        if (host == "." || host == ".." || host.size() > 255 ||
-            host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != str::npos)
-            throw std::invalid_argument("Invalid export host");
         std::unique_ptr<ssh_session_struct, decltype(&ssh_free)> codec(ssh_new(), ssh_free);
         if (!codec)
             throw std::bad_alloc{};
         csio::io_context context{1};
-        sftp_mount remote(context, codec.get(), writable, measure);
+        sftp_mount remote(context, codec.get(), measure);
         bool ready = false;
-        mount_lifetime lifetime{ready, true, std::move(host)};
+        mount_lifetime lifetime{ready, true, remote.remote_hostname()};
         lifetime.stream = true;
         return serve(remote, {}, lifetime);
     }

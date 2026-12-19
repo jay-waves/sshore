@@ -11,6 +11,10 @@
 #endif
 #include "tunnel_relay.hpp"
 #include "yamux_stream.hpp"
+#include "tunnel_start.hpp"
+#ifndef _WIN32
+#include "tunnel_pool.hpp"
+#endif
 
 #include <boost/capy/ex/async_waker.hpp>
 #include <boost/capy/ex/run_async.hpp>
@@ -31,7 +35,6 @@
 #include <cstdint>
 #include <deque>
 #include <exception>
-#include <iostream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -293,7 +296,20 @@ task<results<>> relay_local_socket(auto multiplexer,
 
 task<results<>> accept_local_sockets(csio::io_context &context,
                                      auto multiplexer,
-                                     const tunnel_client_config &config) {
+                                     tunnel_client_config config) {
+    tunnel_start<typename decltype(multiplexer)::element_type> startup;
+    auto [start_error] = co_await startup.begin(*multiplexer, tunnel_role::capture, config.setup);
+    if (start_error)
+        co_return {start_error};
+#ifndef _WIN32
+    tunnel_pool pool;
+    if (!config.setup.target) {
+        auto &setup = config.setup;
+        if (!setup.resource.empty())
+            setup.slot = u16(pool.acquire(setup.resource, setup.mask(), setup.slot));
+        config.virtual_ip = {127, 9, u8(setup.slot >> 8), u8(setup.slot)};
+    }
+#endif
     csio::tcp_acceptor acceptor(context);
     std::shared_ptr<capture_type> capture;
 #ifdef _WIN32
@@ -305,12 +321,15 @@ task<results<>> accept_local_sockets(csio::io_context &context,
         co_return {error};
     if (config.divert_ip != 0) {
         capture = std::make_shared<capture_type>(config.divert_ip, acceptor.local_endpoint().port(),
-                                                 config.protocol_mask);
+                                                 config.setup.mask());
     }
 #else
-    if (!config.cgroup_path.empty()) {
-        capture = std::make_shared<capture_type>(config.cgroup_path, config.listener_port);
-        if (auto error = capture->update_destination(config.virtual_ip, config.protocol_mask, true);
+    if (config.virtual_ip[0]) {
+        // The capture process selects its own account. Neither the caller nor
+        // the SSH peer can name a different cgroup.
+        auto group = "/sys/fs/cgroup/user.slice/user-" + std::to_string(getuid()) + ".slice";
+        capture = std::make_shared<capture_type>(group, config.listener_port);
+        if (auto error = capture->update_destination(config.virtual_ip, config.setup.mask(), true);
             error)
             co_return {error};
         const int listener = capture->release_tcp_listener();
@@ -331,8 +350,8 @@ task<results<>> accept_local_sockets(csio::io_context &context,
     auto executor = co_await capy::this_coro::executor;
     auto udp_flows = std::make_shared<udp_flow_table>();
     std::jthread udp_reader;
-    if (capture && (config.protocol_mask & 2)) {
-        udp_reader = std::jthread([capture, multiplexer, udp_flows, executor, low_latency = config.low_latency](std::stop_token stop) {
+    if (capture && (config.setup.mask() & 2)) {
+        udp_reader = std::jthread([capture, multiplexer, udp_flows, executor, low_latency = config.setup.profile == 4](std::stop_token stop) {
             auto deliver = [&](udp_packet packet) {
                 const flow_key key = udp_key(packet);
                 std::shared_ptr<udp_association> association;
@@ -384,11 +403,13 @@ task<results<>> accept_local_sockets(csio::io_context &context,
 #endif
         });
     }
-    if (!config.ready.empty() && (!config.announced || !*config.announced)) {
-        if (!(std::cout << config.ready << std::flush))
-            co_return {std::make_error_code(std::errc::broken_pipe)};
-        if (config.announced)
-            *config.announced = true;
+    auto [ready_error] = co_await startup.confirm(config.setup.slot, config.announced);
+    if (ready_error) {
+#ifdef _WIN32
+        if (capture)
+            capture->stop();
+#endif
+        co_return {ready_error};
     }
     spdlog::info("Yamux tunnel listening on 127.0.0.1:{}", acceptor.local_endpoint().port());
     for (;;) {
@@ -445,7 +466,8 @@ static task<results<>> serve_local(csio::io_context &context, auto mux,
 template <class Transport>
 task<results<>> run_tunnel_client(csio::io_context &context, Transport &transport,
                                   tunnel_client_config config) {
-    auto multiplexer = std::make_shared<yamux::multiplexer<Transport>>(transport, yamux::role::client);
+    auto multiplexer = std::make_shared<yamux::multiplexer<Transport>>(
+        transport, config.setup.profile ? yamux::role::client : yamux::role::server);
     auto outcome = co_await capy::when_any(multiplexer->run(),
                                            serve_local(context, multiplexer, config));
     (void)outcome;
