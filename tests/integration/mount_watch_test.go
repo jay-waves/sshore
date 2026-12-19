@@ -65,7 +65,7 @@ func TestMountDirectoryWatch(t *testing.T) {
 				}
 			}()
 
-			stream := mnt.NewSFTPWire(mnt.SFTPStream(local, tc.compress), false)
+			stream := mnt.SFTPStream(local, tc.compress)
 			opts := []sftp.ClientOption{sftp.WithMaxDataLength(mnt.SFTPDataLength)}
 			events := make(chan string, 8)
 			if tc.subscribe {

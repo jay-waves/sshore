@@ -8,6 +8,7 @@
 #include <memory>
 #include <expected>
 #include <future>
+#include <iosfwd>
 #include <optional>
 #include <stop_token>
 
@@ -57,16 +58,18 @@ class sftp_mount {
     std::chrono::steady_clock::time_point volume_expires{};
     read_cache<sftp_file> reads;
     struct {
-        u64 stat_hits{}, list_hits{}, read_hits{}, read_bytes{}, write_bytes{}, batches{};
+        u64 stat_hits{}, list_hits{}, read_hits{}, read_bytes{}, write_bytes{}, batches{}, write_batches{};
     } stats;
     int error() const;
-    void initialize(bool managed);
+    void initialize(bool managed, bool measure);
 
   public:
     ~sftp_mount();
     const auto &metrics() const { return stats; }
-    sftp_mount(csio::io_context &, csio::tcp_socket &, ssh_session, str, bool, bool managed, bool windows);
-    sftp_mount(csio::io_context &, ssh_session, bool writable);
+    sftp_mount(csio::io_context &, csio::tcp_socket &, ssh_session, str, bool, bool managed, bool windows,
+               bool measure = false);
+    sftp_mount(csio::io_context &, ssh_session, bool writable, bool measure = false);
+    void report(std::ostream &) const;
     str remote_root() const { return root.empty() ? "/" : root; }
     const str &remote_home() const { return home; }
     bool uses_windows_paths() const { return windows_paths; }

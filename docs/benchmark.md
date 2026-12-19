@@ -87,7 +87,7 @@ Across 42 Linux PTY captures, a 256-byte cutoff saved 2.03% of stream bytes. Rai
 ## Mount change notifications
 
 Set `SSHO_FS_SERVER` to the native export worker for `BenchmarkMountResponsiveness`.
-Its Go client compares a shared window with an eight-slot bulk limit and 32 reserved slots.
+Its ordinary Go client provides a baseline. Native scheduling counters come from `--stats`.
 The following historical measurements predate the native worker.
 
 Under 32 concurrent readers on paced Linux loopback TCP, moving directory watches from a

@@ -45,15 +45,14 @@ func BenchmarkMountWireDataFrame(b *testing.B) {
 			frame := append(replyHeader, replyBody...)
 			buffer := make([]byte, binary.BigEndian.Uint32(frame[:4]))
 			var reader bytes.Reader
-			wire := mnt.NewSFTPWire(benchmarkWireStream{Reader: &reader, Writer: io.Discard}, false)
 			b.ReportAllocs()
 			for b.Loop() {
 				reader.Reset(frame)
-				if err := wire.WriteSFTPPacket(requestHeader, requestBody); err != nil {
+				if err := sshfx.WritePacketParts(io.Discard, requestHeader, requestBody); err != nil {
 					b.Fatal(err)
 				}
 				var received sshfx.RawPacket
-				if err := received.ReadSSHFXPFrom(wire, buffer, uint32(len(buffer))); err != nil {
+				if err := received.ReadSSHFXPFrom(&reader, buffer, uint32(len(buffer))); err != nil {
 					b.Fatal(err)
 				}
 				if received.RequestID != id || received.PacketType != sshfx.PacketType(frame[4]) {
@@ -64,28 +63,16 @@ func BenchmarkMountWireDataFrame(b *testing.B) {
 	}
 }
 
-type benchmarkWireStream struct {
-	io.Reader
-	io.Writer
-}
-
-func (benchmarkWireStream) Close() error { return nil }
-
+// Keep the ordinary Go client as a baseline for the native worker.
 func BenchmarkMountResponsiveness(b *testing.B) {
-	for _, scheduled := range []bool{false, true} {
-		mode := "shared-window"
-		if scheduled {
-			mode = "reserved-windows"
-		}
-		for _, operation := range []string{"readdir", "open-small-read", "watch-ack", "watch-change"} {
-			b.Run(mode+"/"+operation, func(b *testing.B) {
-				benchmarkMountDuringDownload(b, scheduled, operation)
-			})
-		}
+	for _, operation := range []string{"readdir", "open-small-read", "watch-ack", "watch-change"} {
+		b.Run(operation, func(b *testing.B) {
+			benchmarkMountDuringDownload(b, operation)
+		})
 	}
 }
 
-func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string) {
+func benchmarkMountDuringDownload(b *testing.B, operation string) {
 	root := filepath.ToSlash(b.TempDir())
 	const block = 2 * mnt.SFTPDataLength
 	if err := os.WriteFile(root+"/bulk", make([]byte, 32*block), 0600); err != nil {
@@ -126,28 +113,8 @@ func benchmarkMountDuringDownload(b *testing.B, scheduled bool, operation string
 		default:
 		}
 	})
-	wire := mnt.NewSFTPWire(data, false)
 	opts := []sftp.ClientOption{sftp.WithMaxDataLength(mnt.SFTPDataLength), watch}
-	if scheduled {
-		// Keep the interactive window free while bulk readers saturate the carrier.
-		bulkSlots := make(chan struct{}, 8)
-		opts = append(opts, sftp.WithMaxInflight(32+cap(bulkSlots)),
-			sftp.WithDispatchAdmission(func(closed, cancel <-chan struct{}, request sshfx.PacketMarshaller) (func(), func(), error) {
-				read, ok := request.(*sshfx.ReadPacket)
-				if !ok || read.Length <= 4096 {
-					return nil, nil, nil
-				}
-				select {
-				case bulkSlots <- struct{}{}:
-					return nil, func() { <-bulkSlots }, nil
-				case <-closed:
-					return nil, nil, io.ErrClosedPipe
-				case <-cancel:
-					return nil, nil, context.Canceled
-				}
-			}))
-	}
-	client, err := sftp.NewClientPipe(b.Context(), wire, wire, opts...)
+	client, err := sftp.NewClientPipe(b.Context(), data, data, opts...)
 	if err != nil {
 		b.Fatal(err)
 	}

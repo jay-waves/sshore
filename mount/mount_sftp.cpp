@@ -7,7 +7,9 @@
 #include <boost/corosio/delay.hpp>
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <concepts>
+#include <ostream>
 #include <cstdio>
 #include <span>
 #include <fcntl.h>
@@ -52,22 +54,22 @@ task<results<>> readable(csio::tcp_socket &socket) {
     co_return {ec};
 }
 
-task<results<>> deadline() {
-    auto [ec] = co_await csio::delay(30s);
+task<results<>> deadline(std::chrono::steady_clock::time_point expires) {
+    auto [ec] = co_await csio::delay(expires);
     co_return {ec};
 }
 } // namespace
 
 sftp_mount::sftp_mount(csio::io_context &ctx, csio::tcp_socket &sock, ssh_session session,
-                       str path, bool rw, bool managed, bool windows)
+                       str path, bool rw, bool managed, bool windows, bool measure)
     : context(ctx), socket(&sock), sftp(sftp_new(session), sftp_free), root(std::move(path)), windows_paths(windows),
       writable(rw) {
-    initialize(managed);
+    initialize(managed, measure);
 }
 
 // The SSH service already authenticated this stream. libssh owns only the
 // SFTP codec and request table here. The caller owns the session for errors.
-sftp_mount::sftp_mount(csio::io_context &ctx, ssh_session session, bool rw)
+sftp_mount::sftp_mount(csio::io_context &ctx, ssh_session session, bool rw, bool measure)
     : context(ctx), socket(nullptr), sftp(sftp_new_channel(session, nullptr), sftp_free), root("/"), writable(rw) {
     if (!sftp)
         throw std::bad_alloc{};
@@ -82,14 +84,43 @@ sftp_mount::sftp_mount(csio::io_context &ctx, ssh_session session, bool rw)
             return SSH_ERROR;
         return static_cast<int>(size);
     };
-    initialize(false);
+    initialize(false, measure);
 }
 
 sftp_mount::~sftp_mount() = default;
 
-void sftp_mount::initialize(bool managed) {
+void sftp_mount::report(std::ostream &out) const {
+    out << R"({"type":"mount_stats","stat_hits":)" << stats.stat_hits
+        << R"(,"list_hits":)" << stats.list_hits << R"(,"read_hits":)" << stats.read_hits
+        << R"(,"read_bytes":)" << stats.read_bytes << R"(,"write_bytes":)" << stats.write_bytes
+        << R"(,"batches":)" << stats.batches << R"(,"write_batches":)" << stats.write_batches
+        << R"(,"inflight":)" << sftp->active << R"(,"peak":)" << sftp->peak
+        << R"(,"requests":[)";
+    bool first = true;
+    for (usize op = 0; op < std::size(sftp->totals); ++op) {
+        const auto &m = sftp->totals[op];
+        if (!m.started)
+            continue;
+        if (!first)
+            out << ',';
+        first = false;
+        out << R"({"op":)" << op << R"(,"started":)" << m.started
+            << R"(,"completed":)" << m.completed << R"(,"errors":)" << m.errors
+            << R"(,"sent_bytes":)" << m.sent << R"(,"received_bytes":)" << m.received
+            << R"(,"total_ns":)" << m.total_ns << R"(,"max_ns":)" << m.max_ns << '}';
+    }
+    out << "]}" << std::endl;
+}
+
+void sftp_mount::initialize(bool managed, bool measure) {
     if (!sftp)
         throw std::bad_alloc{};
+    if (measure) {
+        sftp->clock_ns = []() -> uint64_t {
+            using namespace std::chrono;
+            return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+        };
+    }
     offer_events();
     if (sftp_init(sftp.get()) != SSH_OK)
         throw std::runtime_error("Cannot start SFTP subsystem");
@@ -137,7 +168,10 @@ void sftp_mount::initialize(bool managed) {
         root.front() = '.';
     if (managed && root == ".")
         root = home;
-    else if (!root.starts_with('/') || (managed && root != "/")) {
+    else if (combined && root == "/") {
+        if (resolve("/", true) != "/")
+            throw std::runtime_error("Unexpected canonical SFTP root");
+    } else if (!root.starts_with('/') || (managed && root != "/")) {
         root = resolve(root.c_str(), true);
         if (windows_paths)
             root = normalize(root);
@@ -346,20 +380,33 @@ int sftp_mount::open(const str &path, sftp_file &handle, int flags, unsigned mod
     return 0;
 }
 
-// Keep up to 2 MiB in flight, including on v3 servers with a 32 KiB request limit.
+// Bound request count separately from bytes for peers advertising tiny blocks.
+// The blocking stdio peer must be able to return replies while we submit.
 template<class Byte>
 static task<transfer_result> transfer_window(csio::tcp_socket *socket, sftp_file file, u64 offset,
                                              span<Byte> data, const session_queue &queue) {
     constexpr bool writing = std::is_const_v<Byte>;
-    constexpr size_t window = 2 * 1024 * 1024;
+    constexpr size_t max_requests = 256;
     struct request {
         box<sftp_aio_struct, decltype(&sftp_aio_free)> aio{nullptr, sftp_aio_free};
         size_t length{};
     };
-    data = data.first(std::min(data.size(), window));
+    data = data.first(std::min(data.size(), queue.budget()));
     if (data.empty())
         co_return transfer_result{};
-    arr<request, window / (32 * 1024)> batch{};
+    const auto expires = std::chrono::steady_clock::now() + 30s;
+    const auto &limits = *file->sftp->limits;
+    const auto block = std::min<u64>(transfer_block, writing ? limits.max_write_length : limits.max_read_length);
+    if (!block)
+        co_return transfer_result{-EIO, false};
+    const auto count = std::min<usize>((data.size() + block - 1) / block, socket ? max_requests : 64);
+    // The common 2 MiB native batch fits inline. Avoid initializing 256
+    // smart pointers for each small filesystem read.
+    arr<request, 8> small{};
+    vec<request> large;
+    if (count > small.size())
+        large.resize(count);
+    auto batch = large.empty() ? span(small).first(count) : span(large);
     if (sftp_seek64(file, offset) != SSH_OK)
         co_return transfer_result{-EIO, false};
     size_t sent = 0;
@@ -367,10 +414,10 @@ static task<transfer_result> transfer_window(csio::tcp_socket *socket, sftp_file
     for (auto &req : batch) {
         if (sent == data.size() || (sent && queue.pending()))
             break;
-        const auto count = std::min<size_t>(transfer_block, data.size() - sent);
+        const auto length = std::min<usize>(block, data.size() - sent);
         const auto n = writing
-            ? sftp_aio_begin_write(file, data.data() + sent, count, std::out_ptr(req.aio))
-            : sftp_aio_begin_read(file, count, std::out_ptr(req.aio));
+            ? sftp_aio_begin_write(file, data.data() + sent, length, std::out_ptr(req.aio))
+            : sftp_aio_begin_read(file, length, std::out_ptr(req.aio));
         if (n <= 0) {
             failure = status_error(file->sftp);
             break;
@@ -398,8 +445,8 @@ static task<transfer_result> transfer_window(csio::tcp_socket *socket, sftp_file
             if (!socket)
                 co_return transfer_result{-EIO, false};
             // when_any returns index 1 for the first successful awaitable.
-            auto ready = co_await capy::when_any(readable(*socket), deadline());
-            if (ready.index() != 1) {
+            auto ready = co_await capy::when_any(readable(*socket), deadline(expires));
+            if (ready.index() != 1 || std::chrono::steady_clock::now() >= expires) {
                 // Abandoned IDs must never accumulate on a reused connection.
                 (void)socket->shutdown(csio::shutdown_both);
                 co_return transfer_result{-EIO, false};
@@ -589,6 +636,8 @@ int sftp_mount::write(sftp_file handle, u64 offset, const char *data, size_t siz
             socket, handle, offset + done, span(data + done, size - done), queue));
         if (batch.count < 0)
             return batch.count;
+        queue.completed(batch.count);
+        ++stats.write_batches;
         stats.write_bytes += batch.count;
         done += batch.count;
     }
@@ -615,6 +664,8 @@ int sftp_mount::read(sftp_file handle, u64 offset, char *out, size_t size) {
             return done ? done : n;
         if (!n)
             break;
+        if (size > 4096)
+            queue.completed(n);
         done += n;
         stats.read_bytes += n;
         size -= n;

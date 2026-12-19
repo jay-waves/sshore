@@ -111,15 +111,11 @@ int run(int argc, char **argv) {
         return args[name].as<std::string>();
     };
     const bool writable = !args["read-only"].as<bool>();
+    const bool measure = args["stats"].as<bool>();
     auto serve = [&](sftp_mount &remote, const str &point, mount_lifetime &lifetime) {
         int rc = serve_mount(remote, point, lifetime);
-        if (args["stats"].as<bool>()) {
-            const auto &m = remote.metrics();
-            std::cerr << R"({"type":"mount_stats","stat_hits":)" << m.stat_hits
-                      << R"(,"list_hits":)" << m.list_hits << R"(,"read_hits":)" << m.read_hits
-                      << R"(,"read_bytes":)" << m.read_bytes << R"(,"write_bytes":)" << m.write_bytes
-                      << R"(,"batches":)" << m.batches << "}" << std::endl;
-        }
+        if (measure)
+            remote.report(std::cerr);
         return lifetime.disconnected ? transport_lost : rc;
     };
     initialize_network();
@@ -134,7 +130,7 @@ int run(int argc, char **argv) {
         if (!codec)
             throw std::bad_alloc{};
         csio::io_context context{1};
-        sftp_mount remote(context, codec.get(), writable);
+        sftp_mount remote(context, codec.get(), writable, measure);
         bool ready = false;
         mount_lifetime lifetime{ready, true, std::move(host)};
         lifetime.stream = true;
@@ -156,7 +152,7 @@ int run(int argc, char **argv) {
         if (ready && managed && ssho::mount_lifetime::stopped())
             return 0;
         const auto hostname = managed ? mount_hostname(session, socket) : std::string{};
-        ssho::sftp_mount remote(context, socket, session, root, writable, managed, windows);
+        ssho::sftp_mount remote(context, socket, session, root, writable, managed, windows, measure);
         if (managed) {
             const auto path = remote.remote_root();
             const auto &home = remote.remote_home();

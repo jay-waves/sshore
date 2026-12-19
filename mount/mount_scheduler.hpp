@@ -1,13 +1,14 @@
 #pragma once
 
 #include "types.hpp"
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
 
 namespace ssho {
-// One libssh session has exactly one owner. FIFO within each class, alternating
-// when both classes have work. No network operation holds the queue mutex.
+// Only the lease owner touches libssh or the bulk window. Let a burst of
+// interactive work through before serving the next queued bulk operation.
 class session_queue {
     struct tickets {
         u64 issued{}, serving{};
@@ -16,11 +17,24 @@ class session_queue {
     arr<tickets, 2> queues{};
     std::mutex mutex;
     std::condition_variable ready;
-    bool busy{}, next{};
+    bool busy{};
+    static constexpr unsigned foreground_burst = 32;
+    unsigned foreground{};
+    static constexpr usize initial = 2 << 20, maximum = 16 << 20;
+    usize window = initial;
     std::atomic_uint interactive{};
 
   public:
     bool pending() const { return interactive.load() != 0; }
+
+    usize budget() const { return window; }
+
+    void completed(usize bytes) {
+        if (pending())
+            window = initial;
+        else if (bytes == window)
+            window = std::min(maximum, window * 2);
+    }
 
     void lock(bool bulk = false) {
         std::unique_lock guard(mutex);
@@ -29,12 +43,21 @@ class session_queue {
         if (!bulk)
             ++interactive;
         ready.wait(guard, [&] {
-            return !busy && ticket == q.serving && (next == bulk || queues[next].empty());
+            const bool prefer_bulk = queues[0].empty() ||
+                                     (!queues[1].empty() && foreground == foreground_burst);
+            return !busy && ticket == q.serving && prefer_bulk == bulk;
         });
         ++q.serving;
-        if (!bulk)
+        if (bulk) {
+            foreground = 0;
+        } else {
             --interactive;
-        next = !bulk;
+            window = initial;
+            if (!queues[1].empty())
+                ++foreground;
+            else
+                foreground = 0;
+        }
         busy = true;
     }
 

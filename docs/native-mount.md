@@ -53,15 +53,21 @@ The client combines timestamp and permission updates where possible.
 Both workers use [libssh](../cmake/Libssh.cmake). Windows uses Mbed TLS with an
 [SRW lock adapter](../common/mbedtls/threads_windows.c). Linux uses OpenSSL.
 
-The [transfer coroutine](../mount/mount_sftp.cpp) pipelines up to 2 MiB per read or write batch.
-The export advertises 256 KiB blocks through `limits@openssh.com`. With the libssh v3 default
-of 32 KiB, the same window takes 64 requests.
-It respects smaller server limits, drains speculative replies after short reads and waits
-for socket readiness on SSH_AGAIN. A session serves one batch at a time. The [scheduler](../mount/mount_scheduler.hpp)
-alternates FIFO queues for bulk and interactive work. Waiting interactive requests stop
-further submissions in the current batch. A failed write drains outstanding acknowledgements
+The [transfer coroutine](../mount/mount_sftp.cpp) starts with 2 MiB per batch. A full batch
+without interactive demand doubles the budget up to 16 MiB. Each batch submits at most
+256 requests over SSH or 64 over blocking stdio. The export advertises 256 KiB blocks
+through `limits@openssh.com`. Ordinary v3 defaults to 32 KiB. Socket waits share one
+30-second batch deadline. Short reads drain speculative replies.
+The [scheduler](../mount/mount_scheduler.hpp) keeps FIFO order per class. Metadata and
+reads up to 4 KiB reset the budget and stop further bulk submissions. After 32 interactive
+calls a waiting bulk operation gets a turn. A failed write drains outstanding acknowledgements
 and returns an error without resubmitting the batch. Later blocks may already have reached disk.
 Large listings yield to queued interactive requests between entries.
+
+The [libssh request table](../cmake/libssh-requests.patch) holds 4096 slots per session.
+A reply must match the full ID. Out-of-order replies keep their slots until consumed.
+Packets are limited to 1 MiB. Each directory handle admits at most 100,000 entries
+and 32 MiB of NAME packets across pages, including entries skipped by the adapter.
 
 The [read-only cache](../mount/mount_cache.hpp) reuses directory attributes and negative
 lookups. Attribute entries expire after one second and listings after five seconds.
