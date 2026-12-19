@@ -1,7 +1,7 @@
 # SFTP transport
 
-Native mounts use the standard SSH SFTP subsystem. Reverse mounts check the ssho service
-protocol, then carry ordinary SFTP packets over the authenticated stream. The native client
+Direct mounts execute `ssho-export --serve` on one SSH channel. Reverse mounts check the
+ssho service protocol, then carry SFTP packets over the authenticated stream. The native client
 uses libssh's request matching and a single session owner. The reverse export runs in
 `ssho-export`. The daemon relays the authenticated stream and retains task ownership.
 Home exports hide the mount tree and the account management directory.

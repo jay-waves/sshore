@@ -21,12 +21,15 @@ Supply one passphrase line on stdin, empty for an unencrypted key. On Windows us
 letter like X: and keep stdin open until unmount.
 
 On Windows, pass `--mirror` to expose only the selected subtree below synthetic parents.
-With `--windows-paths`, `/C:/Work` appears at `X:\c\Work` and `/unc/nas/share` at
+For Windows exports, `/C:/Work` appears at `X:\c\Work` and `/unc/nas/share` at
 `X:\unc\nas\share`. Windows parent names match without case. Other hosts use exact
 matching. Synthetic parents and the selected root cannot be renamed or deleted. On Linux use fusermount3 -u /mnt/files.
 
-The worker shares SSH setup with tunnel and opens the standard SFTP subsystem directly.
-It requires a trusted remote tree. The root is a path prefix, not a security boundary.
+Direct mounts require a matching `ssho-export` on the remote SSH command PATH.
+The worker runs the fixed command `ssho-export --serve`. It sends the version, read-only
+flag and length-prefixed UTF-8 root over stdin. The export opens the root and returns
+host, platform, home and resolved root in VERSION. Requests use export-relative paths.
+Reconnect checks the same identity before resuming. Use a trusted remote tree.
 Only regular files and directories are supported. Use stable data for cache testing.
 
 ## Filesystem callbacks
@@ -35,10 +38,10 @@ The [FUSE adapter](../mount/mount_linux.cpp) uses direct I/O for writable mounts
 adapters bypass the worker caches in this mode. The [WinFsp adapter](../mount/mount_client_windows.cpp)
 uses open handles for data and size queries, including after a rename.
 The [libssh extension patch](../cmake/libssh-sftp.patch) reuses the request table for
-optional v1 operations. When resolving the mount root, realpath-stat supplies the directory
+ssho v1 operations. When resolving the mount root, realpath-stat supplies the directory
 attributes in the same reply. On read-only mounts, open-stat seeds the handle cache so a
 subsequent FSTAT can use the open reply. Each session checks server support independently.
-Unadvertised operations use standard SFTP. Failed extension requests are never replayed.
+Failed extension requests are never replayed.
 
 Space queries use the server's statvfs extension. Sync requires fsync@openssh.com.
 
@@ -51,7 +54,7 @@ Writable exports offer `update-stat@jay-waves.github.io` v1. Its request contain
 The reply contains v3 ATTRS read from the same open object. WinFsp consumes this result
 directly for SetBasic and SetSize. Allocation requests can shrink the file without growing it.
 An omitted timestamp is preserved by the OS. Read-only toggles retain unrelated mode bits.
-Ordinary v3 peers still need separate queries for missing fields and the final attributes.
+Simple updates that need no snapshot use SETSTAT or FSETSTAT with a status reply.
 A concurrent rename cannot redirect an update after open. Other processes can still modify
 the object between syscalls. An error can follow a partial update and does not trigger retry.
 
@@ -63,7 +66,7 @@ Both workers use [libssh](../cmake/Libssh.cmake). Windows uses Mbed TLS with an
 The [transfer coroutine](../mount/mount_sftp.cpp) starts with 2 MiB per batch. A full batch
 without interactive demand doubles the budget up to 16 MiB. Each batch submits at most
 256 requests over SSH or 64 over blocking stdio. The export advertises 256 KiB blocks
-through `limits@openssh.com`. Ordinary v3 defaults to 32 KiB. Socket waits share one
+through `limits@openssh.com`. Socket waits share one
 30-second batch deadline. Short reads drain speculative replies.
 The [scheduler](../mount/mount_scheduler.hpp) keeps FIFO order per class. Metadata and
 reads up to 4 KiB reset the budget and stop further bulk submissions. After 32 interactive
@@ -88,8 +91,7 @@ See [cache budgets and performance targets](HANDOFF.md#性能对照).
 ## End markers and directory changes
 
 The [libssh patch](../cmake/libssh-sftp.patch) offers two v1 extensions during INIT.
-Only an echoed extension enables its wire format. Standard SFTP servers retain ordinary EOF
-status replies and time-based caching.
+End markers are required. Directory notifications are advisory.
 
 - `end-markers@jay-waves.github.io` appends a true byte to the last DATA or READDIR NAME.
   The server checks the open handle at the file boundary and looks ahead by at most one
@@ -105,6 +107,8 @@ status replies and time-based caching.
   can retry after one second. Cache fills spanning invalidation are discarded.
 
 ## Test without mounting
+
+**Pending fixture migration.** The Go SSH mock still expects hostname and subsystem requests.
 
 Build the probe from a configured tree, then run the [integration scenario](../tests/integration/mount_native_test.go)
 from the repository root. The probe uses the worker's SSH and SFTP code with a local Go server.

@@ -67,19 +67,6 @@ void ssho::mount_lifetime::wait(sftp_mount &remote, std::stop_token stop) {
 }
 
 namespace {
-std::string mount_hostname(ssh_session session, csio::tcp_socket &socket) {
-    try {
-        return remote_hostname(session);
-    } catch (const std::exception &) {
-        auto address = socket.remote_endpoint().address().to_string();
-        for (auto &ch : address)
-            if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                  (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '_'))
-                ch = '-';
-        return "ip-" + address;
-    }
-}
-
 int run(int argc, char **argv) {
     cxxopts::Options options("ssho-mount", "SFTP mount");
     options.add_options()("h,help", "Show help")
@@ -88,8 +75,7 @@ int run(int argc, char **argv) {
         ("remote-root", "SFTP directory (relative paths and ~ start at login home)", cxxopts::value<std::string>());
     options.add_options()("read-only", "Disable remote changes (default allows writes and deletion)");
 #ifdef _WIN32
-    options.add_options()("mirror", "Expose the remote subtree under its full path")
-                         ("windows-paths", "Map Windows drive letters and match mirror names without case");
+    options.add_options()("mirror", "Expose the remote subtree under its full path");
 #endif
     options.add_options()("managed", "Wait for daemon approval before mounting");
     options.add_options()("stats", "Write mount counters to stderr at shutdown");
@@ -143,33 +129,25 @@ int run(int argc, char **argv) {
     auto root = required("remote-root");
     if (point.starts_with('-'))
         throw std::invalid_argument("Invalid mount point");
-    bool windows = false;
-#ifdef _WIN32
-    windows = args["windows-paths"].as<bool>();
-#endif
     std::string identity;
     return with_ssh(client, [&](auto &context, auto &socket, ssh_session session, bool &ready) {
         if (ready && managed && ssho::mount_lifetime::stopped())
             return 0;
-        const auto hostname = managed ? mount_hostname(session, socket) : std::string{};
-        ssho::sftp_mount remote(context, socket, session, root, writable, managed, windows, measure);
-        if (managed) {
-            const auto path = remote.remote_root();
-            const auto &home = remote.remote_home();
-            for (const auto &value : {std::string_view(path), std::string_view(home)})
-                if (!value.starts_with('/') || value.size() > 4096 || value.find_first_of("\r\n") != value.npos)
-                    throw std::runtime_error("Invalid remote directory");
-            const auto description = "prepare " + hostname + " " + socket.remote_endpoint().address().to_string()
-                + (remote.uses_windows_paths() ? " windows\n" : " unix\n") + home + "\n" + path;
-            if (!ready) {
-                identity = description;
+        ssho::sftp_mount remote(context, socket, session, root, writable, measure);
+        const auto &hostname = remote.remote_hostname();
+        const auto description = "prepare " + hostname + " " + socket.remote_endpoint().address().to_string()
+            + (remote.uses_windows_paths() ? " windows\n" : " unix\n") + remote.remote_home()
+            + "\n" + remote.remote_root();
+        if (!ready) {
+            identity = description;
+            if (managed) {
                 std::cout << description << std::endl;
                 std::string action;
                 if (!std::getline(std::cin, action) || action != "mount")
                     throw std::runtime_error("Mount startup cancelled");
-            } else if (identity != description)
-                throw std::runtime_error("Mount destination changed during reconnect");
-        }
+            }
+        } else if (identity != description)
+            throw std::runtime_error("Mount destination changed during reconnect");
         ssho::mount_lifetime lifetime{ready, managed, hostname};
 #ifdef _WIN32
         lifetime.mirror = point.empty() || args["mirror"].as<bool>();

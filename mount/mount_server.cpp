@@ -1,4 +1,6 @@
 #include "export_watch.hpp"
+#include "byte_order.hpp"
+#include <cstdlib>
 #include "export_reads.hpp"
 #include <atomic>
 #include "mount_protocol.hpp"
@@ -163,7 +165,16 @@ struct counters {
 struct reply {
     bool error{};
     str data;
-    reply(u8 type, u32 id) : data(1, char(type)) { number(id); }
+    // Reserve the frame prefix so a reply takes one stream write under the lock.
+    static constexpr usize prefix = sizeof(u32);
+    static constexpr usize body = prefix + 1 + sizeof(u32);
+    reply(u8 type, u32 id) : data(body, 0) {
+        data[prefix] = char(type);
+        set_id(id);
+    }
+    char type() const { return data[prefix]; }
+    void set_id(u32 id) { store_uint(data.data() + prefix + 1, id); }
+    void set_count(u32 count) { store_uint(data.data() + body, count); }
     void number(u32 n) {
         n = std::byteswap(n);
         data.append(reinterpret_cast<const char *>(&n), sizeof n);
@@ -204,15 +215,15 @@ struct reply {
                    u32(duration_cast<seconds>(st.st_mtim.time_since_epoch()).count()));
         return st.st_size;
     }
-    void send(counters *count = nullptr, u32 size = 0) const {
+    void send(counters *count = nullptr, u32 size = 0) {
+        store_uint(data.data(), u32(data.size() - prefix));
         static std::mutex output;
         std::lock_guard lock(output);
-        auto len = std::byteswap(u32(data.size()));
-        std::cout.write(reinterpret_cast<const char *>(&len), 4).write(data.data(), data.size()).flush();
+        std::cout.write(data.data(), data.size()).flush();
         if (count) {
             ++count->requests;
             count->received += size + 4;
-            count->sent += data.size() + 4;
+            count->sent += data.size();
             count->errors += error;
         }
     }
@@ -288,13 +299,12 @@ struct directory {
             return status(id, SSH_FX_EOF);
         auto current = ahead ? std::move(*ahead) : page(id);
         ahead.reset();
-        if (current.data.front() != SSH_FXP_NAME)
+        if (current.type() != SSH_FXP_NAME)
             return current;
-        auto wire_id = std::byteswap(id);
-        std::memcpy(current.data.data() + 1, &wire_id, 4);
+        current.set_id(id);
         if (!exhausted) {
             auto next = page(0);
-            if (next.data.front() == SSH_FXP_NAME)
+            if (next.type() == SSH_FXP_NAME)
                 ahead.emplace(std::move(next));
         }
         if (!ahead)
@@ -304,6 +314,7 @@ struct directory {
 
     reply page(u32 id) {
         reply out(SSH_FXP_NAME, id);
+        out.data.reserve(34 * 1024);
         out.number(0);
         u32 count = 0;
 #ifdef _WIN32
@@ -339,7 +350,7 @@ struct directory {
             }
         }
 #else
-        while (out.data.size() < 32 * 1024) {
+        while (out.data.size() < reply::prefix + 32 * 1024) {
             errno = 0;
             auto *item = readdir(stream.get());
             if (!item) {
@@ -367,11 +378,80 @@ struct directory {
 #endif
         if (!count)
             return status(id, SSH_FX_EOF);
-        auto n = std::byteswap(count);
-        std::memcpy(out.data.data() + 5, &n, 4);
+        out.set_count(count);
         return out;
     }
 };
+
+str wire_path(const fs::path &path) {
+    auto bytes = path.u8string();
+    str name(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+#ifdef _WIN32
+    std::replace(name.begin(), name.end(), '\\', '/');
+    if (name.starts_with("//?/UNC/"))
+        return "/unc/" + name.substr(8);
+    if (name.starts_with("//?/"))
+        name.erase(0, 4);
+    if (name.starts_with("//"))
+        return "/unc/" + name.substr(2);
+    return "/" + name;
+#else
+    return name;
+#endif
+}
+
+str host_name() {
+    char name[256]{};
+#ifdef _WIN32
+    DWORD size = sizeof name;
+    if (!GetComputerNameExA(ComputerNameDnsHostname, name, &size))
+#else
+    if (gethostname(name, sizeof name - 1))
+#endif
+        throw std::runtime_error("Cannot identify export host");
+    return name;
+}
+
+fs::path login_home() {
+#ifdef _WIN32
+    auto home = _wgetenv(L"USERPROFILE");
+#else
+    auto home = std::getenv("HOME");
+#endif
+    if (!home || !fs::path(home).is_absolute())
+        throw std::runtime_error("Missing login home");
+    return std::filesystem::canonical(home);
+}
+
+fs::path requested_root(str_view name, const fs::path &home) {
+    if (name.empty() || name.size() > max_root || name.contains('\0') || name.find_first_of("\r\n") != name.npos)
+        throw std::invalid_argument("Invalid mount root");
+    if (name == "~")
+        return home;
+    if (name.starts_with("~/")) {
+        name.remove_prefix(2);
+        while (name.starts_with('/'))
+            name.remove_prefix(1);
+        fs::path child(std::u8string_view(reinterpret_cast<const char8_t *>(name.data()), name.size()));
+        if (child.has_root_path())
+            throw std::invalid_argument("Invalid home-relative path");
+        return home / child;
+    }
+#ifdef _WIN32
+    if (name.starts_with("/unc/")) {
+        auto share = "//" + str(name.substr(5));
+        return fs::path(std::u8string_view(reinterpret_cast<const char8_t *>(share.data()), share.size()));
+    }
+    if (name.size() >= 3 && name[0] == '/' && name[2] == ':')
+        name.remove_prefix(1);
+#endif
+    fs::path path(std::u8string_view(reinterpret_cast<const char8_t *>(name.data()), name.size()));
+    if (path.is_absolute())
+        return path;
+    if (path.has_root_path())
+        throw std::invalid_argument("Expected an absolute drive or share");
+    return home / path;
+}
 
 struct session {
     io::path_handle root;
@@ -742,13 +822,14 @@ struct session {
             auto len = std::min(in.number(), max_packet - 9 - u32(markers));
             in.finish();
             reply out(SSH_FXP_DATA, id);
-            out.data.resize(9 + len);
-            auto n = f.read(offset, {{reinterpret_cast<io::byte *>(out.data.data() + 9), len}}).value();
+            constexpr auto payload = reply::body + sizeof(u32);
+            // Include room for the final marker without reallocating a full block.
+            out.data.resize(payload + len + usize(markers));
+            auto n = f.read(offset, {{reinterpret_cast<io::byte *>(out.data.data() + payload), len}}).value();
             if (!n && len)
                 return status(id, SSH_FX_EOF);
-            out.data.resize(9 + n);
-            auto size = std::byteswap(u32(n));
-            std::memcpy(out.data.data() + 5, &size, 4);
+            out.data.resize(payload + n);
+            out.set_count(u32(n));
             // A hint can suppress a size query, never assert EOF. Recheck the
             // same handle at the boundary so a later append stays visible.
             std::atomic_ref hint(extent_hint);
@@ -794,7 +875,7 @@ struct session {
                           code == std::errc::permission_denied ? SSH_FX_PERMISSION_DENIED : SSH_FX_FAILURE);
     }
 
-    int run() {
+    int run(str_view identity = {}) {
         std::array<counters, 256> totals{};
         fs::parallel_reads reads;
         bool ready = false;
@@ -814,6 +895,10 @@ struct session {
                 if (op != SSH_FXP_INIT || id < 3)
                     return 1;
                 reply version(SSH_FXP_VERSION, 3);
+                if (!identity.empty()) {
+                    version.string(mount_identity);
+                    version.string(identity);
+                }
                 for (auto ext : {open_stat, open_at, fsync_ext, realpath_stat, posix_rename, match_digest, limits_extension}) {
                     version.string(ext);
                     version.string("1");
@@ -887,7 +972,7 @@ int main(int argc, char **argv) try {
         }
     }
     if (argc < 2) {
-        std::cerr << "Usage: ssho-export ROOT [--read-only] [--exclude-mount-tree] [--cwd PATH] [--stats] [--ready]\n";
+        std::cerr << "Usage: ssho-export --serve | ROOT [--read-only] [--exclude-mount-tree] [--cwd PATH] [--stats] [--ready]\n";
         return 2;
     }
     if (cwd == ".")
@@ -903,6 +988,30 @@ int main(int argc, char **argv) try {
     std::ios::sync_with_stdio(false);
     std::cin.tie(nullptr);
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
+    if (argc == 2 && fs::path(argv[1]) == "--serve") {
+        char header[9];
+        if (!std::cin.read(header, sizeof header) || load_uint<u32>(header) != mount_magic ||
+            u8(header[4]) > 1 || load_uint<u32>(header + 5) > max_root)
+            throw std::runtime_error("Invalid ssho mount greeting");
+        str name(load_uint<u32>(header + 5), 0);
+        if (!std::cin.read(name.data(), name.size()))
+            throw std::runtime_error("Incomplete ssho mount root");
+        const auto home = login_home();
+        auto path = requested_root(name, home);
+        session server{io::path_handle::path(path).value(), header[4] != 0, {}, false, false};
+#ifdef _WIN32
+        constexpr auto platform = "windows";
+        auto selected = wire_path(io::to_win32_path(server.root, io::win32_path_namespace::dos).value());
+#else
+        constexpr auto platform = "unix";
+        auto selected = wire_path(server.root.current_path().value());
+#endif
+        auto login = wire_path(home);
+        for (const auto &dir : {str_view(selected), str_view(login)})
+            if (!dir.starts_with('/') || dir.size() > max_root || dir.find_first_of("\r\n") != dir.npos)
+                throw std::runtime_error("Invalid export directory");
+        return server.run(host_name() + "\n" + platform + "\n" + login + "\n" + selected);
+    }
     session server{io::path_handle::path(argv[1]).value(), read_only, std::move(cwd), stats, exclude_tree};
     if (!server.cwd.empty())
         fs::open_dir(server.root, server.cwd);

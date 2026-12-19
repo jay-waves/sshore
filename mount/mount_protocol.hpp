@@ -2,6 +2,11 @@
 #include "types.hpp"
 
 namespace ssho {
+// Direct SSH exec only. The fixed command never contains a user path.
+// A versioned preface immediately precedes libssh INIT on the same channel.
+inline constexpr u32 mount_magic = 0x534d0001; // SM, revision 1
+inline constexpr str_view mount_identity = "mount-v1@jay-waves.github.io";
+inline constexpr usize max_root = 4096;
 inline constexpr str_view match_digest = "match-sha256@jay-waves.github.io";
 inline constexpr str_view realpath_stat = "realpath-stat@jay-waves.github.io";
 inline constexpr str_view statvfs_ext = "statvfs@openssh.com";

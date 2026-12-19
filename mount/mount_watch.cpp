@@ -96,10 +96,7 @@ bool sftp_mount::poll_events() {
 void sftp_mount::watch(const str &path, bool directory) {
     if (!sftp->ssho_change || watches->disabled)
         return;
-    auto parent = directory ? str_view(path) : mount_parent(path);
-    auto name = root;
-    if (parent != "/" || name.empty())
-        name += parent;
+    str name(directory ? str_view(path) : mount_parent(path));
     if (!valid_watch_path(name))
         return;
     auto &dirs = watches->dirs;
@@ -137,15 +134,6 @@ void sftp_mount::watch(const str &path, bool directory) {
 }
 
 void sftp_mount::invalidate(str_view wire) {
-    if (!wire.empty()) {
-        if (!wire.starts_with(root))
-            return;
-        wire.remove_prefix(root.size());
-        if (wire.empty())
-            wire = "/";
-        else if (!wire.starts_with('/'))
-            return;
-    }
     ++generation;
     cache.invalidate(wire);
     for (const auto &[file, dir] : handle_dirs) {

@@ -26,6 +26,9 @@ contents:
     dst: /usr/lib/ssho/ssho-export
     file_info:
       mode: 0755
+  - src: /usr/lib/ssho/ssho-export
+    dst: /usr/bin/ssho-export
+    type: symlink
   - src: LICENSE.txt
     dst: /usr/share/doc/ssho/copyright
     packager: deb

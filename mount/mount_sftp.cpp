@@ -1,4 +1,6 @@
 #include "mount_watch.hpp"
+#include "byte_order.hpp"
+#include "ssh_client.hpp"
 #include "mount_protocol.hpp"
 #include <libssh/sftp.h>
 
@@ -54,16 +56,29 @@ task<results<>> deadline(std::chrono::steady_clock::time_point expires) {
 } // namespace
 
 sftp_mount::sftp_mount(csio::io_context &ctx, csio::tcp_socket &sock, ssh_session session,
-                       str path, bool rw, bool managed, bool windows, bool measure)
-    : context(ctx), socket(&sock), sftp(sftp_new(session), sftp_free), root(std::move(path)), windows_paths(windows),
-      writable(rw) {
-    initialize(managed, measure);
+                       const str &path, bool rw, bool measure)
+    : context(ctx), socket(&sock), sftp(nullptr, sftp_free), writable(rw) {
+    if (path.empty() || path.size() > max_root || path.contains('\0') || path.find_first_of("\r\n") != path.npos)
+        throw std::invalid_argument("Invalid remote root");
+    auto channel = execute(session, "ssho-export --serve");
+    str greeting(9, 0);
+    store_uint(greeting.data(), mount_magic);
+    greeting[4] = !rw;
+    store_uint(greeting.data() + 5, u32(path.size()));
+    greeting += path;
+    if (ssh_channel_write(channel.get(), greeting.data(), u32(greeting.size())) != int(greeting.size()))
+        throw std::runtime_error("Cannot send ssho mount greeting");
+    sftp.reset(sftp_new_channel(session, channel.get()));
+    if (!sftp)
+        throw std::bad_alloc{};
+    channel.release(); // sftp_free owns the channel from here.
+    initialize(measure);
 }
 
 // The SSH service already authenticated this stream. libssh owns only the
 // SFTP codec and request table here. The caller owns the session for errors.
 sftp_mount::sftp_mount(csio::io_context &ctx, ssh_session session, bool rw, bool measure)
-    : context(ctx), socket(nullptr), sftp(sftp_new_channel(session, nullptr), sftp_free), root("/"), writable(rw) {
+    : context(ctx), socket(nullptr), sftp(sftp_new_channel(session, nullptr), sftp_free), writable(rw) {
     if (!sftp)
         throw std::bad_alloc{};
     // Keep idle notifications visible to poll/PeekNamedPipe between requests.
@@ -77,7 +92,7 @@ sftp_mount::sftp_mount(csio::io_context &ctx, ssh_session session, bool rw, bool
             return SSH_ERROR;
         return static_cast<int>(size);
     };
-    initialize(false, measure);
+    initialize(measure);
 }
 
 sftp_mount::~sftp_mount() = default;
@@ -105,7 +120,7 @@ void sftp_mount::report(std::ostream &out) const {
     out << "]}" << std::endl;
 }
 
-void sftp_mount::initialize(bool managed, bool measure) {
+void sftp_mount::initialize(bool measure) {
     if (!sftp)
         throw std::bad_alloc{};
     if (measure) {
@@ -116,74 +131,40 @@ void sftp_mount::initialize(bool managed, bool measure) {
     }
     offer_events();
     if (sftp_init(sftp.get()) != SSH_OK)
-        throw std::runtime_error("Cannot start SFTP subsystem");
-    auto drive = [](const str &value) {
-        return value.size() >= 2 && (value[0] | 32) >= 'a' && (value[0] | 32) <= 'z' && value[1] == ':';
-    };
-    auto normalize = [&](str value) {
-        std::replace(value.begin(), value.end(), '\\', '/');
-        if (drive(value)) {
-            if (value.size() < 3 || value[2] != '/')
-                throw std::invalid_argument("Expected an absolute drive path");
-            value.insert(0, "/");
-        } else if (value.starts_with("//")) {
-            value.replace(0, 2, "/unc/");
-        }
-        return value;
-    };
-    use_open_stat = !writable && sftp_extension_supported(sftp.get(), open_stat.data(), "1");
-    use_update_stat = writable && sftp_extension_supported(sftp.get(), update_stat.data(), "1");
-    const bool combined = sftp_extension_supported(sftp.get(), realpath_stat.data(), "1");
-    attributes root_info;
-    auto resolve = [&](const char *name, bool is_root) {
-        if (is_root && combined) {
-            root_info.reset(ssho_path_stat(sftp.get(), realpath_stat.data(), name, nullptr));
-            if (!root_info)
-                throw std::runtime_error("Cannot resolve SFTP root");
-            return str(root_info->name);
-        }
-        ssh_string_ptr resolved(sftp_canonicalize_path(sftp.get(), name));
-        if (!resolved)
-            throw std::runtime_error("Cannot resolve SFTP directory");
-        return str(resolved.get());
-    };
-    if (managed) {
-        home = resolve(".", root == "." || root == "~");
-        windows_paths = windows_paths || drive(home) ||
-                        (home.starts_with('/') && drive(home.substr(1))) ||
-                        home.starts_with("/unc/") || home.starts_with("\\\\");
-        if (windows_paths)
-            home = normalize(home);
+        throw std::runtime_error("Cannot initialize ssho-export");
+    if (socket) {
+        str_view identity;
+        for (unsigned i = 0; i < sftp_extensions_get_count(sftp.get()); ++i)
+            if (sftp_extensions_get_name(sftp.get(), i) == mount_identity)
+                identity = sftp_extensions_get_data(sftp.get(), i);
+        auto field = [&] {
+            auto end = identity.find('\n');
+            if (end == identity.npos)
+                throw std::runtime_error("Missing ssho-export v1 identity");
+            str result(identity.substr(0, end));
+            identity.remove_prefix(end + 1);
+            return result;
+        };
+        hostname = field();
+        auto platform = field();
+        home = field();
+        root = identity;
+        windows_paths = platform == "windows";
+        if ((!windows_paths && platform != "unix") || hostname.empty() || hostname == "." || hostname == ".." ||
+            hostname.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != str::npos)
+            throw std::runtime_error("Invalid export host");
+        for (str_view dir : {str_view(home), str_view(root)})
+            if (!dir.starts_with('/') || dir.size() > max_root || dir.find_first_of("\r\n") != dir.npos)
+                throw std::runtime_error("Invalid export directory");
     }
-    if (windows_paths)
-        root = normalize(root);
-    if (root == "~" || root.starts_with("~/"))
-        root.front() = '.';
-    if (managed && root == ".")
-        root = home;
-    else if (combined && root == "/") {
-        if (resolve("/", true) != "/")
-            throw std::runtime_error("Unexpected canonical SFTP root");
-    } else if (!root.starts_with('/') || (managed && root != "/")) {
-        root = resolve(root.c_str(), true);
-        if (windows_paths)
-            root = normalize(root);
-    }
-    if (!root.starts_with('/'))
-        throw std::runtime_error("Expected an absolute SFTP root");
-    while (!root.empty() && root.back() == '/')
-        root.pop_back();
-    if (root_info) {
-        auto value = describe(root_info.get());
-        if (!value || !value->directory)
-            throw std::runtime_error("Expected an SFTP root directory");
-        if (!writable)
-            cache.remember("/", *value);
-        return;
-    }
-    attrs info{};
-    if (stat("/", info) || !info.directory)
-        throw std::runtime_error("Cannot access SFTP root directory");
+    for (auto name : {realpath_stat, end_markers, limits_extension, writable ? update_stat : open_stat})
+        if (!sftp_extension_supported(sftp.get(), name.data(), "1"))
+            throw std::runtime_error("Incompatible ssho-export: " + str(name));
+    attributes a(ssho_path_stat(sftp.get(), realpath_stat.data(), "/", nullptr));
+    if (!a || str_view(a->name) != "/" || a->type != SSH_FILEXFER_TYPE_DIRECTORY)
+        throw std::runtime_error("Cannot resolve exported root");
+    if (!writable)
+        cache.remember("/", describe(a.get()));
 }
 
 bool sftp_mount::connected() {
@@ -221,7 +202,7 @@ result<bool, int> sftp_mount::match_sha256(const str &path, const arr<u8, 32> &d
     auto guard = queue.acquire();
     if (!sftp_extension_supported(sftp.get(), match_digest.data(), "1"))
         return std::unexpected(-EOPNOTSUPP);
-    const int match = ssho_match_sha256(sftp.get(), match_digest.data(), (root + path).c_str(), digest.data());
+    const int match = ssho_match_sha256(sftp.get(), match_digest.data(), path.c_str(), digest.data());
     if (match < 0)
         return std::unexpected(error());
     return match == 1;
@@ -240,7 +221,7 @@ int sftp_mount::stat(const str &path, attrs &info) {
         info = **hit;
         return 0;
     }
-    attributes a(sftp_lstat(sftp.get(), (root + path).c_str()));
+    attributes a(sftp_lstat(sftp.get(), path.c_str()));
     if (!a) {
         const int rc = error();
         if (!writable && epoch == generation && rc == -ENOENT)
@@ -260,7 +241,7 @@ int sftp_mount::readlink(const char *path, char *out, size_t capacity) {
     if (!capacity)
         return -EINVAL;
     auto guard = queue.acquire();
-    ssh_string_ptr target(sftp_readlink(sftp.get(), (root + path).c_str()));
+    ssh_string_ptr target(sftp_readlink(sftp.get(), path));
     if (!target)
         return error();
     std::string_view value(target.get());
@@ -313,7 +294,7 @@ int sftp_mount::check_empty(const str &path) {
 int sftp_mount::read_directory(const str &path, listing *items, session_queue::lease &guard) {
     const auto epoch = generation;
     std::unique_ptr<sftp_dir_struct, decltype(&sftp_closedir)> dir(
-        sftp_opendir(sftp.get(), (root + path).c_str()), sftp_closedir);
+        sftp_opendir(sftp.get(), path.c_str()), sftp_closedir);
     if (!dir)
         return error();
     const auto prefix = path.ends_with('/') ? path : path + '/';
@@ -345,11 +326,10 @@ int sftp_mount::open(const str &path, sftp_file &handle, int flags, unsigned mod
     auto guard = queue.acquire();
     watch(path, false);
     const auto epoch = generation;
-    const auto name = root + path;
     // v1 has no create flags. Only read-only mounts retain handle metadata.
-    if (use_open_stat) {
+    if (!writable) {
         sftp_file opened = nullptr;
-        attributes a(ssho_path_stat(sftp.get(), open_stat.data(), name.c_str(), &opened));
+        attributes a(ssho_path_stat(sftp.get(), open_stat.data(), path.c_str(), &opened));
         if (!a)
             return error();
         auto value = describe(a.get());
@@ -361,7 +341,7 @@ int sftp_mount::open(const str &path, sftp_file &handle, int flags, unsigned mod
         if (epoch == generation)
             cache.remember_file(handle, *value);
     } else {
-        handle = sftp_open(sftp.get(), name.c_str(), flags, mode);
+        handle = sftp_open(sftp.get(), path.c_str(), flags, mode);
     }
     if (!handle)
         return error();
@@ -479,7 +459,7 @@ int sftp_mount::space(filesystem_space &out) {
     if (!sftp_extension_supported(sftp.get(), statvfs_ext.data(), "2"))
         return -EOPNOTSUPP;
     std::unique_ptr<sftp_statvfs_struct, decltype(&sftp_statvfs_free)> space(
-        sftp_statvfs(sftp.get(), root.empty() ? "/" : root.c_str()), sftp_statvfs_free);
+        sftp_statvfs(sftp.get(), "/"), sftp_statvfs_free);
     if (!space)
         return error();
     out = {space->f_bsize, space->f_frsize, space->f_blocks, space->f_bfree, space->f_bavail,
@@ -526,7 +506,7 @@ int sftp_mount::mkdir(const char *path, unsigned mode) {
     if (!writable)
         return -EROFS;
     auto guard = queue.acquire();
-    return sftp_mkdir(sftp.get(), (root + path).c_str(), mode) == SSH_OK ? 0 : error();
+    return sftp_mkdir(sftp.get(), path, mode) == SSH_OK ? 0 : error();
 }
 
 int sftp_mount::remove(const char *path, bool directory) {
@@ -534,7 +514,7 @@ int sftp_mount::remove(const char *path, bool directory) {
         return -EROFS;
     auto guard = queue.acquire();
     auto op = directory ? sftp_rmdir : sftp_unlink;
-    return op(sftp.get(), (root + path).c_str()) == SSH_OK ? 0 : error();
+    return op(sftp.get(), path) == SSH_OK ? 0 : error();
 }
 
 int sftp_mount::rename(const char *from, const char *to, bool replace) {
@@ -544,7 +524,7 @@ int sftp_mount::rename(const char *from, const char *to, bool replace) {
     // Never emulate atomic replacement with unlink followed by rename.
     if (replace && !sftp_extension_supported(sftp.get(), posix_rename.data(), "1"))
         return -EOPNOTSUPP;
-    return ssho_rename(sftp.get(), (root + from).c_str(), (root + to).c_str(), replace) == SSH_OK
+    return ssho_rename(sftp.get(), from, to, replace) == SSH_OK
                ? 0 : error();
 }
 
@@ -558,69 +538,19 @@ int sftp_mount::setattr(const char *path, sftp_file file, attribute_update chang
     if (!writable)
         return -EROFS;
     auto guard = queue.acquire();
-    const str name = file ? str{} : root + path;
-    auto inspect = [&] { return attributes(file ? sftp_fstat(file) : sftp_stat(sftp.get(), name.c_str())); };
-    auto apply = [&](sftp_attributes_struct &a, u32 options, sftp_attributes *result) {
-        return ssho_set_attributes(sftp.get(), file ? nullptr : name.c_str(), file ? file->handle : nullptr,
-                                   &a, result ? update_stat.data() : nullptr, options, result);
-    };
     if (change.shrink_only && (!change.size || change.atime || change.mtime || change.mode || change.read_only))
         return -EINVAL;
-    const bool partial_time = change.atime.has_value() != change.mtime.has_value();
-    const bool combined = use_update_stat && (updated || partial_time || change.read_only || change.shrink_only);
-    if (change.shrink_only && !combined) {
-        auto old = inspect();
-        if (!old)
-            return error();
-        if (!(old->flags & SSH_FILEXFER_ATTR_SIZE))
-            return -EOPNOTSUPP;
-        if (*change.size >= old->size) {
-            if (updated) {
-                auto value = describe(old.get());
-                if (!value)
-                    return -EIO;
-                *updated = *value;
-            }
-            return 0;
-        }
-    }
+    u32 options = file ? update::handle : 0;
+    if (change.shrink_only)
+        options |= update::shrink_only;
+    if (change.read_only)
+        options |= *change.read_only ? update::protect : update::unprotect;
+    if (change.atime.has_value() != change.mtime.has_value())
+        options |= change.atime ? update::omit_write : update::omit_access;
     sftp_attributes_struct a{};
     if (change.size) {
         a.flags = SSH_FILEXFER_ATTR_SIZE;
         a.size = *change.size;
-        // Ordinary v3 requires both timestamps. Sample mtime after truncating.
-        if (!combined && change.atime && !change.mtime) {
-            if (apply(a, 0, nullptr) != SSH_OK)
-                return error();
-            a = {};
-        }
-    }
-    u32 options = file ? update::handle : 0;
-    if (combined) {
-        if (change.shrink_only)
-            options |= update::shrink_only;
-        if (change.read_only)
-            options |= *change.read_only ? update::protect : update::unprotect;
-        if (partial_time)
-            options |= change.atime ? update::omit_write : update::omit_access;
-    } else if (change.read_only || partial_time) {
-        auto old = inspect();
-        if (!old)
-            return error();
-        if (change.read_only && old->type != SSH_FILEXFER_TYPE_DIRECTORY) {
-            if (!(old->flags & SSH_FILEXFER_ATTR_PERMISSIONS))
-                return -EOPNOTSUPP;
-            u32 mode = old->permissions & 07777;
-            u32 next = *change.read_only ? mode & ~0222u : mode | 0200u;
-            if (mode != next)
-                change.mode = next;
-        }
-        if (partial_time) {
-            if (!(old->flags & SSH_FILEXFER_ATTR_ACMODTIME))
-                return -EOPNOTSUPP;
-            change.atime = change.atime.value_or(old->atime);
-            change.mtime = change.mtime.value_or(old->mtime);
-        }
     }
     if (change.mode) {
         a.flags |= SSH_FILEXFER_ATTR_PERMISSIONS;
@@ -631,17 +561,17 @@ int sftp_mount::setattr(const char *path, sftp_file file, attribute_update chang
         a.atime = change.atime.value_or(0);
         a.mtime = change.mtime.value_or(0);
     }
-    attributes result;
-    if (combined) {
-        // A failed response can follow a successful mutation. Never replay it.
-        if (apply(a, options, std::out_ptr(result)) != SSH_OK)
-            return error();
-    } else {
-        if (a.flags && apply(a, 0, nullptr) != SSH_OK)
-            return error();
-        if (updated)
-            result = inspect();
+    if (!updated && !change.shrink_only && !change.read_only && change.atime.has_value() == change.mtime.has_value()) {
+        if (!a.flags)
+            return 0;
+        return ssho_set_attributes(sftp.get(), file ? nullptr : path, file ? file->handle : nullptr,
+                                   &a, nullptr, 0, nullptr) == SSH_OK ? 0 : error();
     }
+    attributes result;
+    // The export returns attributes from the same handle. Never replay a failed mutation.
+    if (ssho_set_attributes(sftp.get(), file ? nullptr : path, file ? file->handle : nullptr, &a,
+                            update_stat.data(), options, std::out_ptr(result)) != SSH_OK)
+        return error();
     if (updated) {
         if (!result)
             return error();

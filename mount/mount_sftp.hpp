@@ -34,9 +34,8 @@ class sftp_mount {
     csio::io_context &context;
     csio::tcp_socket *socket;
     std::unique_ptr<sftp_session_struct, void (*)(sftp_session_struct *)> sftp;
-    str root, home;
+    str root{"/"}, home{"/"}, hostname;
     bool windows_paths{};
-    bool use_open_stat{}, use_update_stat{};
     const bool writable;
     session_queue queue;
     metadata_cache cache;
@@ -62,16 +61,16 @@ class sftp_mount {
         u64 stat_hits{}, list_hits{}, read_hits{}, read_bytes{}, write_bytes{}, batches{}, write_batches{};
     } stats;
     int error() const;
-    void initialize(bool managed, bool measure);
+    void initialize(bool measure);
 
   public:
     ~sftp_mount();
     const auto &metrics() const { return stats; }
-    sftp_mount(csio::io_context &, csio::tcp_socket &, ssh_session, str, bool, bool managed, bool windows,
-               bool measure = false);
+    sftp_mount(csio::io_context &, csio::tcp_socket &, ssh_session, const str &, bool writable, bool measure = false);
     sftp_mount(csio::io_context &, ssh_session, bool writable, bool measure = false);
     void report(std::ostream &) const;
-    str remote_root() const { return root.empty() ? "/" : root; }
+    const str &remote_root() const { return root; }
+    const str &remote_hostname() const { return hostname; }
     const str &remote_home() const { return home; }
     bool uses_windows_paths() const { return windows_paths; }
     bool connected();

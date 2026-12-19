@@ -3,7 +3,7 @@
 ## Path selection and startup
 
 The account daemon directly launches [ssho-mount](native-mount.md) once per import.
-The native process resolves the remote home and root, reports the host identity for
+The remote C++ `ssho-export --serve` resolves the home and root. The client reports identity for
 conflict checks, and publishes the local path when the filesystem is ready.
 
 Linux mounts the selected subtree at `~/n/<hostname>/<remote path>`. A broader mount
@@ -11,7 +11,7 @@ replaces an existing child after it exits. Existing parents reject child mounts.
 Windows selects a drive from Z down to D and mirrors the selected subtree.
 
 The default allows writes and deletion. Use --read-only to disable mutations.
-The remote tree must be trusted. A path prefix does not confine an untrusted server.
+The remote tree must be trusted. The export resolves requests from an open root handle.
 
 ## Request scheduling during bulk transfers
 

@@ -6,8 +6,6 @@
 #include <boost/capy/buffers.hpp>
 #include <boost/corosio/tcp_socket.hpp>
 
-struct ssh_channel_struct;
-
 namespace ssho {
 class ssh_channel_stream final {
 public:

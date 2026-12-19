@@ -5,6 +5,12 @@
 
 ## Mount
 
+- 正向连接已静态改为单通道执行 C++ `ssho-export --serve`，主机、平台、主目录和根目录
+  随 VERSION 返回。迁移 [SSH 探针](../tests/integration/mount_native_test.go) 的 hostname 和
+  subsystem 模拟、Windows 参数与断线注入。保留原请求计数、缓存、并发和重连断言。
+- 导出端把长度与正文合成一次流写入，READ 预留结束标记，READDIR 预留一页。
+  核对分页预读的请求 ID、末块追加、并发通知和帧字节计数。Go 写锁与缓冲补丁仍保留。
+
 - [反向导出](../cmd/sshore/mnt_export.go) 仍由 Go 转发 SSH 数据流。处理阻塞读写超时、
   启动取消、控制流断开、子进程错误上报和卸载失败重试。
 - 验证[根目录隔离](../mount/export_fs.hpp)。覆盖符号链接、重解析点、改名竞态、
@@ -18,9 +24,9 @@
 - [导出端](../mount/export_reads.hpp) 已接手并发 READ，移除 Go ParallelReads 和借用写缓冲补丁。
   现有探针检查客户端有多个在途请求。仍需验证磁盘读取重叠、乱序回复、关闭屏障和异常退出。
 - [update-stat](../mount/mount_protocol.hpp) 在同一打开对象上修改并返回属性。核对接口两端的
-  时间保留、只读位、改名竞态、仅缩小分配和普通 v3 降级。多步更新不保证回滚。
+  时间保留、只读位、改名竞态、仅缩小分配和简单写入的短回复。多步更新不保证回滚。
 - 原生请求表、目录限额、调度和分操作统计已静态迁移，删除了 Go packetstream 和准入钩子。
-  [libssh 补丁](../cmake/libssh-sftp.patch) 已合并。两轮静态迁移尚未编译，下一次从干净的
+  [libssh 补丁](../cmake/libssh-sftp.patch) 已合并。近期静态迁移尚未编译，下一次从干净的
   依赖源码统一构建，验证 ID 回绕、重复回复、目录跨页超限和批次超时。
   Go 基准仅保留普通客户端对照，原生并发基准和阻塞 stdio 超时仍待补。
 - 递归复制迁移后接入原生 match-sha256，验证校验期间的写入和替换。

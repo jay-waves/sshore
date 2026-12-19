@@ -9,34 +9,12 @@
 #include <climits>
 
 namespace ssho {
-namespace {
-auto execute(ssh_session session, const char *command) {
+channel_ptr execute(ssh_session session, const char *command) {
     std::unique_ptr<ssh_channel_struct, decltype(&ssh_channel_free)> channel(ssh_channel_new(session), ssh_channel_free);
     if (!channel || ssh_channel_open_session(channel.get()) != SSH_OK ||
         ssh_channel_request_exec(channel.get(), command) != SSH_OK)
         throw std::runtime_error("Cannot start remote SSH command");
     return channel;
-}
-} // namespace
-
-std::string remote_hostname(ssh_session session) {
-    auto channel = execute(session, "hostname");
-    ssh_channel_send_eof(channel.get());
-    std::string name;
-    char buffer[256];
-    for (;;) {
-        int n = ssh_channel_read(channel.get(), buffer, sizeof buffer, 0);
-        if (n < 0 || name.size() + n > sizeof buffer)
-            throw std::runtime_error("Invalid remote hostname response");
-        if (!n)
-            break;
-        name.append(buffer, n);
-    }
-    while (!name.empty() && (name.back() == '\r' || name.back() == '\n'))
-        name.pop_back();
-    if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != name.npos)
-        throw std::runtime_error("Invalid remote hostname");
-    return name;
 }
 
 ssh_channel_stream::ssh_channel_stream(csio::tcp_socket &socket, ssh_session session, const str &command)
