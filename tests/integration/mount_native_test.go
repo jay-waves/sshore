@@ -372,3 +372,48 @@ func mountTestRemotePath(local string) string {
 	}
 	return remote
 }
+
+func TestNativeMountOpenStat(t *testing.T) {
+	probe, server := os.Getenv("SSHO_SFTP_PROBE"), os.Getenv("SSHO_FS_SERVER")
+	if probe == "" || server == "" {
+		t.Skip("set SSHO_SFTP_PROBE and SSHO_FS_SERVER")
+	}
+	parent := t.TempDir()
+	root := filepath.Join(parent, "root")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{filepath.Join(root, "document"), filepath.Join(parent, "outside")} {
+		if err := os.WriteFile(name, []byte("abcdef"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	export := exec.CommandContext(ctx, server, root, "--read-only", "--stats")
+	var stats bytes.Buffer
+	export.Stderr = &stats
+	in, err := export.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := export.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := export.Start(); err != nil {
+		t.Fatal(err)
+	}
+	client := exec.CommandContext(ctx, probe, "--stdio", "fixture", "--read-only")
+	client.Stdin, client.Stdout, client.Stderr = out, in, os.Stderr
+	err = client.Run()
+	in.Close()
+	if serverErr := export.Wait(); err != nil || serverErr != nil {
+		t.Fatalf("probe %v, export %v: %s", err, serverErr, stats.String())
+	}
+	for _, op := range []sshfx.PacketType{sshfx.PacketTypeOpen, sshfx.PacketTypeFStat} {
+		if strings.Contains(stats.String(), fmt.Sprintf("op=%d ", op)) {
+			t.Fatalf("unexpected round trip: %s", stats.String())
+		}
+	}
+}

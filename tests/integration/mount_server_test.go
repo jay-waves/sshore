@@ -63,7 +63,7 @@ func nativeFileServerClient(t *testing.T, root string, opts []sftp.ClientOption,
 
 func TestNativeFileServerHandlesSurvivePathReplacement(t *testing.T) {
 	root := t.TempDir()
-	client, requests := nativeFileServer(t, root)
+	client, _ := nativeFileServer(t, root)
 	const name = "数据.txt"
 	path := filepath.Join(root, name)
 	writer, err := client.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
@@ -73,14 +73,9 @@ func TestNativeFileServerHandlesSurvivePathReplacement(t *testing.T) {
 	if _, err := writer.WriteAt([]byte("abcdef"), 0); err != nil {
 		t.Fatal(err)
 	}
-	reader, info, err := client.OpenWithStat(name)
-	if err != nil || info.Size() != 6 {
-		t.Fatalf("open-stat: %v %v", info, err)
-	}
-	if requests.byType[sshfx.PacketTypeExtended].Load() != 1 ||
-		requests.byType[sshfx.PacketTypeFStat].Load() != 0 ||
-		requests.byType[sshfx.PacketTypeOpen].Load() != 1 {
-		t.Fatal("opening the reader should require one extended request")
+	reader, err := client.Open(name)
+	if err != nil {
+		t.Fatal(err)
 	}
 	// Reusing a name must not redirect metadata, writes or truncation.
 	if err := os.Rename(path, path+".old"); err != nil {
@@ -184,7 +179,7 @@ func TestNativeFileServerReadOnly(t *testing.T) {
 	if _, err := client.OpenFile("file", os.O_WRONLY|os.O_TRUNC, 0); err == nil {
 		t.Fatal("read-only server opened writer")
 	}
-	f, _, err := client.OpenWithStat("file")
+	f, err := client.Open("file")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +225,7 @@ func TestNativeFileServerRejectsParentLookup(t *testing.T) {
 		t.Fatal(err)
 	}
 	client, _ := nativeFileServer(t, root)
-	if _, _, err := client.OpenWithStat("../outside"); !errors.Is(err, os.ErrPermission) {
+	if _, err := client.Open("../outside"); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("parent lookup: %v", err)
 	}
 }

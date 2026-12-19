@@ -449,7 +449,7 @@ struct session {
         if (!write && create != creation::open_existing)
             throw failure{SSH_FX_PERMISSION_DENIED};
         check_capacity();
-        const io::path_handle &base = parent ? parent->handle : root;
+        const io::path_handle &base = parent ? static_cast<const io::path_handle &>(parent->handle) : root;
         auto f = fs::open_file(base, path, write ? fs::access::write : fs::access::read, create);
         if (flags & SSH_FXF_TRUNC)
             f.truncate(0).value();

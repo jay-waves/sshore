@@ -120,6 +120,20 @@ static void check_writes(sftp_mount &remote) {
 }
 
 int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetime) {
+    if (lifetime.stream) {
+        sftp_file file{};
+        attrs info{};
+        if (remote.open("/../outside", file) != -EACCES)
+            throw std::runtime_error("open-stat escaped export root");
+        if (remote.open("/document", file) || remote.fstat(file, info) ||
+            info.filesize != 6 || remote.metrics().stat_hits != 1)
+            throw std::runtime_error("open-stat did not seed handle attributes");
+        char data[6]{};
+        if (remote.read(file, 0, data, sizeof data) != 6 || str_view(data, 6) != "abcdef")
+            throw std::runtime_error("invalid open-stat handle");
+        remote.close(file);
+        return 0;
+    }
     if (fixture == "reconnect-probe") {
         const bool first = !lifetime.ready;
         lifetime.announce();
@@ -145,8 +159,9 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
         remote.stat("/missing", info) != -ENOENT || remote.stat("/missing", info) != -ENOENT)
         throw std::runtime_error("directory lookup failed");
     sftp_file file{};
-    if (remote.open("/document", file))
-        throw std::runtime_error("open failed");
+    if (remote.open("/document", file) || remote.fstat(file, info) ||
+        info.filesize != 10 * 65536 + 23)
+        throw std::runtime_error("ordinary OPEN and FSTAT failed");
     constexpr size_t block = 64 * 1024;
     std::vector<char> data(12 * block);
     const auto count = remote.read(file, 0, data.data(), data.size());

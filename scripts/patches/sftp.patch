@@ -1,5 +1,5 @@
 diff --git a/client.go b/client.go
-index c582cf0..bc24d7c 100644
+index c582cf0..55ec50e 100644
 --- a/client.go
 +++ b/client.go
 @@ -39,17 +39,29 @@ type clientConn struct {
@@ -100,12 +100,12 @@ index c582cf0..bc24d7c 100644
  		// and this guarantees always-only-once sending.
 -		c.inflight[reqid] = make(chan<- result, 1)
 +		c.inflight[reqid] = pendingRequest{ch: make(chan<- result, 1)}
-+	}
+ 	}
 +	c.mu.Unlock()
 +
 +	for _, release := range releases {
 +		release()
- 	}
++	}
 +	return closeErr
  }
  
@@ -257,7 +257,7 @@ index c582cf0..bc24d7c 100644
  }
  
  func wrapPathError(op, path string, err error) error {
-@@ -1390,6 +1423,8 @@ type Dir struct {
+@@ -1390,6 +1422,8 @@ type Dir struct {
  
  	mu      sync.Mutex
  	entries []*sshfx.NameEntry
@@ -266,7 +266,7 @@ index c582cf0..bc24d7c 100644
  }
  
  // OpenDir opens the named directory for reading.
-@@ -1485,7 +1520,7 @@ func (d *Dir) rangedir(ctx context.Context, grow func(int)) iter.Seq2[*sshfx.Nam
+@@ -1485,7 +1519,7 @@ func (d *Dir) rangedir(ctx context.Context, grow func(int)) iter.Seq2[*sshfx.Nam
  				return
  			}
  
@@ -275,18 +275,7 @@ index c582cf0..bc24d7c 100644
  			if err != nil {
  				// No need to loop, SFTP can only return either an error or a result, never both.
  				yield(nil, err)
-@@ -1715,6 +1750,10 @@ func (cl *Client) OpenFile(name string, flag int, perm fs.FileMode) (*File, erro
- 	if err != nil {
- 		return nil, wrapPathError("openfile", name, err)
- 	}
-+	return cl.openedFile(name, handle)
-+}
-+
-+func (cl *Client) openedFile(name, handle string) (*File, error) {
- 	if err := cl.addHandle(handle); err != nil {
- 		return nil, wrapPathError("openfile", name, err)
- 	}
-@@ -2598,8 +2638,7 @@ func (f *File) WriteTo(w io.Writer) (written int64, err error) {
+@@ -2598,8 +2632,7 @@ func (f *File) WriteTo(w io.Writer) (written int64, err error) {
  	// Since we issue them in order, the recv on the channel will be in order.
  	for work := range workCh {
  		n, recvErr := f.cl.recvData(ctx, work.reqid, work.res, &resp)
@@ -321,7 +310,7 @@ index 0000000..e791c40
 +}
 diff --git a/directory_watch.go b/directory_watch.go
 new file mode 100644
-index 0000000..b07577b
+index 0000000..f21dd0b
 --- /dev/null
 +++ b/directory_watch.go
 @@ -0,0 +1,51 @@
@@ -389,7 +378,7 @@ index 0000000..a5bc2a5
 +const PacketTypeDirectoryChange PacketType = 210
 diff --git a/encoding/ssh/filexfer/end_marker.go b/encoding/ssh/filexfer/end_marker.go
 new file mode 100644
-index 0000000..978eee1
+index 0000000..c9424cc
 --- /dev/null
 +++ b/encoding/ssh/filexfer/end_marker.go
 @@ -0,0 +1,5 @@
@@ -547,7 +536,7 @@ index 43122a9..8edf89e 100644
  
  // UnmarshalBinary decodes a full request packet out of the given data.
 diff --git a/encoding/ssh/filexfer/response_packets.go b/encoding/ssh/filexfer/response_packets.go
-index 6fca119..e8f9f84 100644
+index 6fca119..58d496a 100644
 --- a/encoding/ssh/filexfer/response_packets.go
 +++ b/encoding/ssh/filexfer/response_packets.go
 @@ -120,7 +120,8 @@ func (p *HandlePacket) UnmarshalPacketBody(buf *Buffer) (err error) {
@@ -588,10 +577,10 @@ index 6fca119..e8f9f84 100644
  
 diff --git a/extensions.go b/extensions.go
 new file mode 100644
-index 0000000..71b3c9d
+index 0000000..1c6f114
 --- /dev/null
 +++ b/extensions.go
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,41 @@
 +package sftp
 +
 +import (
@@ -613,9 +602,6 @@ index 0000000..71b3c9d
 +}
 +
 +func (srv *Server) mountExtensions() (extensions []*sshfx.ExtensionPair) {
-+	if srv.supportsOpenStat() {
-+		extensions = append(extensions, &openStatExtension)
-+	}
 +	if srv.EnableRealPathStat {
 +		extensions = append(extensions, realPathStatExtensionPair())
 +	}
@@ -1709,109 +1695,6 @@ index 0000000..a399a60
 +	stat.BlocksFree = min(stat.BlocksFree, stat.Blocks)
 +	return stat, nil
 +}
-diff --git a/open_stat.go b/open_stat.go
-new file mode 100644
-index 0000000..d4880d8
---- /dev/null
-+++ b/open_stat.go
-@@ -0,0 +1,97 @@
-+package sftp
-+
-+import (
-+	"context"
-+	"fmt"
-+	"io/fs"
-+
-+	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
-+)
-+
-+// The request carries a path string. The extended reply carries a handle
-+// string followed by v3 ATTRS from that same open file.
-+var openStatExtension = sshfx.ExtensionPair{Name: "open-stat@jay-waves.github.io", Data: "1"}
-+
-+// OpenWithStat opens name for reading and returns its handle's attributes.
-+// A server without open-stat receives the usual OPEN and FSTAT requests.
-+func (cl *Client) OpenWithStat(name string) (*File, fs.FileInfo, error) {
-+	if !cl.HasExtension(&openStatExtension) {
-+		f, err := cl.Open(name)
-+		if err != nil {
-+			return nil, nil, err
-+		}
-+		info, err := f.Stat()
-+		if err != nil {
-+			_ = f.Close()
-+			return nil, nil, err
-+		}
-+		return f, info, nil
-+	}
-+
-+	unlock, err := cl.lockOpenSlot()
-+	if err != nil {
-+		return nil, nil, wrapPathError("open", name, err)
-+	}
-+	defer unlock()
-+
-+	path := sshfx.NewMarshalBuffer(4 + len(name))
-+	path.AppendString(name)
-+	reply, err := getPacket[*sshfx.ExtendedReplyPacket](context.Background(), nil, cl, &sshfx.ExtendedPacket{
-+		ExtendedRequest: openStatExtension.Name, Data: path,
-+	})
-+	if err != nil {
-+		return nil, nil, wrapPathError("open", name, err)
-+	}
-+	data := reply.Data.(*sshfx.Buffer)
-+	handle := data.ConsumeString()
-+	if data.Err != nil {
-+		return nil, nil, wrapPathError("open", name, data.Err)
-+	}
-+	f, err := cl.openedFile(name, handle)
-+	if err != nil {
-+		return nil, nil, err
-+	}
-+	info := &sshfx.NameEntry{Filename: name}
-+	if err := info.Attrs.UnmarshalFrom(data); err != nil || data.Len() != 0 {
-+		_ = f.Close()
-+		if err == nil {
-+			err = fmt.Errorf("trailing open-stat attributes")
-+		}
-+		return nil, nil, wrapPathError("fstat", name, err)
-+	}
-+	return f, info, nil
-+}
-+
-+// A custom OPEN or FSTAT handler must still see its ordinary request.
-+func (srv *Server) supportsOpenStat() bool {
-+	return srv.EnableOpenStat && srv.hijacks[sshfx.PacketTypeOpen] == nil && srv.hijacks[sshfx.PacketTypeFStat] == nil
-+}
-+
-+func (srv *Server) openWithStat(ctx context.Context, req *sshfx.ExtendedPacket) (sshfx.Packet, error) {
-+	data, ok := req.Data.(*sshfx.Buffer)
-+	if !ok {
-+		return nil, sshfx.StatusBadMessage
-+	}
-+	name := data.ConsumeString()
-+	if data.Err != nil || data.Len() != 0 {
-+		return nil, sshfx.StatusBadMessage
-+	}
-+	file, err := srv.Handler.Open(ctx, &sshfx.OpenPacket{Filename: name, PFlags: sshfx.FlagRead})
-+	if err != nil {
-+		return nil, err
-+	}
-+	attrs, err := file.Stat()
-+	if err != nil {
-+		_ = file.Close()
-+		return nil, err
-+	}
-+	handle := file.Handle()
-+	if _, loaded := srv.handles.LoadOrStore(handle, file); loaded {
-+		_ = file.Close()
-+		return nil, sshfx.StatusFailure
-+	}
-+	reply := sshfx.NewMarshalBuffer(4 + len(handle) + attrs.MarshalSize())
-+	reply.AppendString(handle)
-+	attrs.MarshalInto(reply)
-+	return &sshfx.ExtendedReplyPacket{Data: reply}, nil
-+}
 diff --git a/packetstream/stream.go b/packetstream/stream.go
 new file mode 100644
 index 0000000..5365ac5
@@ -2338,16 +2221,13 @@ index 0000000..c71034f
 +	}
 +}
 diff --git a/server.go b/server.go
-index 48a39bf..d5f141e 100644
+index 48a39bf..4cc7890 100644
 --- a/server.go
 +++ b/server.go
-@@ -225,6 +225,16 @@ type Server struct {
+@@ -225,6 +225,13 @@ type Server struct {
  
  	Extensions map[string]string
  
-+	// EnableOpenStat allows clients to open a file for reading and stat its handle in one request.
-+	EnableOpenStat bool
-+
 +	// ParallelReads allows concurrent ReadAt calls on the same file.
 +	// Other requests, including writes and closes, remain ordered.
 +	ParallelReads bool
@@ -2358,7 +2238,7 @@ index 48a39bf..d5f141e 100644
  	Debug io.Writer
  
  	wg      sync.WaitGroup
-@@ -258,12 +268,6 @@ func (srv *Server) GracefulStop() error {
+@@ -258,12 +265,6 @@ func (srv *Server) GracefulStop() error {
  
  	srv.wg.Wait()
  
@@ -2371,7 +2251,7 @@ index 48a39bf..d5f141e 100644
  	return srv.err
  }
  
-@@ -278,6 +282,7 @@ func (srv *Server) handshake(conn io.ReadWriter, maxPktLen uint32) error {
+@@ -278,6 +279,7 @@ func (srv *Server) handshake(conn io.ReadWriter, maxPktLen uint32) error {
  	verPkt := sshfx.VersionPacket{
  		Version: sftpProtocolVersion,
  	}
@@ -2379,7 +2259,7 @@ index 48a39bf..d5f141e 100644
  
  	sshfx.RegisterExtendedPacketType[openssh.FSyncExtendedPacket]()
  	verPkt.Extensions = append(verPkt.Extensions, openssh.ExtensionFSync())
-@@ -442,7 +447,7 @@ func (srv *Server) safeMarshalPacket(reqID uint32, resp sshfx.Packet, outHint []
+@@ -442,7 +444,7 @@ func (srv *Server) safeMarshalPacket(reqID uint32, resp sshfx.Packet, outHint []
  // conn will be closed when this method returns.
  // Serve will return a non-nil error unless GracefulStop is called,
  // or an EOF is encountered at the end of a complete packet.
@@ -2388,19 +2268,18 @@ index 48a39bf..d5f141e 100644
  	if srv.Handler == nil {
  		conn.Close()
  		return fmt.Errorf("sftp: server has no handler")
-@@ -497,14 +502,15 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
+@@ -497,14 +499,15 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
  		return fmt.Errorf("sftp: handshake failure: %w", err)
  	}
  
 +	var output sync.Mutex
  	srv.wg.Add(1)
  	defer func() {
--		conn.Close()
+ 		conn.Close()
 -		srv.wg.Done()
 -
 -		for _, f := range srv.handles.Range {
 -			f.Close()
-+		conn.Close()
 +		for handle, file := range srv.handles.Range {
 +			srv.handles.Delete(handle)
 +			_ = file.Close()
@@ -2409,7 +2288,7 @@ index 48a39bf..d5f141e 100644
  	}()
  
  	var reqPkt sshfx.RequestPacket
-@@ -514,6 +520,43 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
+@@ -514,6 +517,43 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
  
  	srv.dataPktPool = sync.NewPool[sshfx.DataPacket](64)
  
@@ -2453,7 +2332,7 @@ index 48a39bf..d5f141e 100644
  	for {
  		select {
  		case <-srv.shutdown:
-@@ -544,33 +587,33 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
+@@ -544,33 +584,33 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
  				return fmt.Errorf("sftp: read request packet: %w", err)
  			}
  
@@ -2509,13 +2388,10 @@ index 48a39bf..d5f141e 100644
  	}
  }
  
-@@ -672,6 +715,12 @@ func (srv *Server) handle(req sshfx.Packet, hint []byte, maxDataLen uint32) (pkt
+@@ -672,6 +712,9 @@ func (srv *Server) handle(req sshfx.Packet, hint []byte, maxDataLen uint32) (pkt
  		}, nil
  
  	case *sshfx.ExtendedPacket:
-+		if srv.supportsOpenStat() && req.ExtendedRequest == openStatExtension.Name {
-+			return get(srv, req, srv.openWithStat)
-+		}
 +		if srv.EnableRealPathStat && req.ExtendedRequest == realPathStatExtension {
 +			return get(srv, req, srv.realPathWithStat)
 +		}

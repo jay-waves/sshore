@@ -44,7 +44,7 @@ func serveMount(conn io.ReadWriteCloser, account, home string, observe func(json
 	}
 	server := sftp.Server{
 		Handler: handler(request.ReadOnly), Debug: io.Discard,
-		MaxDataLength: SFTPDataLength, EnableRealPathStat: true, EnableOpenStat: true,
+		MaxDataLength: SFTPDataLength, EnableRealPathStat: true,
 		ParallelReads: true,
 	}
 	return server.Serve(SFTPStream(conn, request.Compression != ""))
