@@ -32,10 +32,12 @@ import (
 
 type nativeReadHandler struct {
 	overlapHandler
-	home       string
-	disconnect func() error
-	missing    atomic.Int32
-	document   atomic.Int32
+	home          string
+	disconnect    func() error
+	missing       atomic.Int32
+	document      atomic.Int32
+	pathUpdates   atomic.Int32
+	handleUpdates atomic.Int32
 }
 
 // The probe reads this subrange immediately after filling the local read window.
@@ -56,9 +58,38 @@ func (h *nativeReadHandler) RealPath(ctx context.Context, req *sshfx.RealPathPac
 	return h.ServerHandler.RealPath(ctx, req)
 }
 
+func (h *nativeReadHandler) SetStat(ctx context.Context, req *sshfx.SetStatPacket) error {
+	if filepath.Base(req.Path) == "result" {
+		h.pathUpdates.Add(1)
+		if !req.Attrs.HasSize() || !req.Attrs.HasACModTime() {
+			return fmt.Errorf("split path update")
+		}
+	}
+	return h.ServerHandler.SetStat(ctx, req)
+}
+
+type nativeWriteFile struct {
+	sftp.SetStatFileHandler
+	updates *atomic.Int32
+}
+
+func (f nativeWriteFile) SetStat(attrs *sshfx.Attributes) error {
+	if attrs.HasSize() && attrs.GetSize() == 4 {
+		f.updates.Add(1)
+		if !attrs.HasPermissions() || !attrs.HasACModTime() {
+			return fmt.Errorf("split handle update")
+		}
+	}
+	return f.SetStatFileHandler.SetStat(attrs)
+}
+
 func (h *nativeReadHandler) Open(ctx context.Context, req *sshfx.OpenPacket) (sftp.FileHandler, error) {
 	if h.later == nil {
-		return h.ServerHandler.Open(ctx, req)
+		file, err := h.ServerHandler.Open(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		return nativeWriteFile{file.(sftp.SetStatFileHandler), &h.handleUpdates}, nil
 	}
 	file, err := h.overlapHandler.Open(ctx, req)
 	if err != nil {
@@ -127,7 +158,10 @@ func TestNativeMountWritesByDefault(t *testing.T) {
 		t.Skip("set SSHO_SFTP_PROBE to the ssho-sftp-probe executable")
 	}
 	root := t.TempDir()
-	runNativeProbe(t, probe, root, "write-probe", false)
+	_, handler := runNativeProbe(t, probe, root, "write-probe", false)
+	if handler.pathUpdates.Load() != 1 || handler.handleUpdates.Load() != 1 {
+		t.Fatalf("combined updates: path %d, handle %d", handler.pathUpdates.Load(), handler.handleUpdates.Load())
+	}
 	data, err := os.ReadFile(filepath.Join(root, "result"))
 	if err != nil || string(data) != "aXY" {
 		t.Fatalf("remote result %q, err %v", data, err)

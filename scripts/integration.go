@@ -8,7 +8,7 @@ import (
 )
 
 const sharedTests = "CLI|ServiceProtocol|ShellStartupExpiresWithoutAttachment|" +
-	"MountDirectoryWatch|MountRealPathStat|MountCombinedAttributes|MountRemovesFilesAndEmptyDirectories|ReadOnlyMountRejectsServerMutation|" +
+	"MountDirectoryWatch|MountRealPathStat|NativeMountWritesByDefault|MountRemovesFilesAndEmptyDirectories|ReadOnlyMountRejectsServerMutation|" +
 	"SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication"
 
 func buildIntegration(args []string) error {

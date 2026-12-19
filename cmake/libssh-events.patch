@@ -68,14 +68,16 @@
      }
 --- a/src/sftp_aio.c
 +++ b/src/sftp_aio.c
-@@ -290,6 +290,11 @@
+@@ -290,6 +290,13 @@
              return SSH_ERROR;
          }
 
-+        uint8_t end = 0;
-+        file->ssho_read_end = sftp->ssho_markers &&
-+            ssh_buffer_get_len(msg->payload) == 1 &&
-+            ssh_buffer_get_u8(msg->payload, &end) == 1 && end == 1;
++        {
++            uint8_t end = 0;
++            file->ssho_read_end = sftp->ssho_markers &&
++                ssh_buffer_get_len(msg->payload) == 1 &&
++                ssh_buffer_get_u8(msg->payload, &end) == 1 && end == 1;
++        }
 +
          /* Update the offset with the correct value */
          file->offset = file->offset - (bytes_requested - string_len);

@@ -87,13 +87,19 @@ static void check_writes(sftp_mount &remote) {
     if (!remote.rename("/scratch/data", "/result", false))
         throw std::runtime_error("non-replacing rename replaced its target");
     attribute_update change{};
+    change.size = 2;
+    change.atime = change.mtime = 1700000000;
+    if (remote.setattr("/result", nullptr, change) || remote.stat("/result", info) ||
+        info.filesize != 2 || info.mtime != *change.mtime)
+        throw std::runtime_error("combined path update failed");
     change.size = 4;
-    change.atime = 1700000000;
+    change.mode = 0600;
     change.mtime = 1700000100;
     if (remote.setattr("/result", file, change) || remote.fstat(file, info) ||
         info.filesize != 4 || info.mtime != *change.mtime ||
-        remote.stat("/result", info) || info.filesize != 0)
+        remote.stat("/result", info) || info.filesize != 2)
         throw std::runtime_error("combined update lost handle identity");
+    change.mode.reset();
     change.mtime.reset();
     change.size.reset();
     if (remote.setattr("/result", file, change) || remote.fstat(file, info) ||
