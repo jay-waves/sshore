@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"sync"
-
 )
 
 func runRemoteService(args []string) error {
@@ -42,8 +41,6 @@ func runRemoteService(args []string) error {
 	case "shell":
 		_, err := serveRemoteShell(stream, req)
 		return err
-	case "mnt-export":
-		return serveMntExport(req.Mount)
 	case "listeners":
 		rows, err := readLocalListeners(context.Background())
 		if err != nil {

@@ -26,7 +26,7 @@ For Windows exports, `/C:/Work` appears at `X:\c\Work` and `/unc/nas/share` at
 matching. Synthetic parents and the selected root cannot be renamed or deleted. On Linux use fusermount3 -u /mnt/files.
 
 Direct mounts require a matching `ssho-export` on the remote SSH command PATH.
-The worker runs the fixed command `ssho-export --serve`. It sends the version, read-only
+The worker runs the fixed command `ssho-export`. It sends the version, read-only
 flag and length-prefixed UTF-8 root over stdin. The export opens the root and returns
 host, platform, home and resolved root in VERSION. Requests use export-relative paths.
 Reconnect checks the same identity before resuming. Use a trusted remote tree.
@@ -108,10 +108,9 @@ End markers are required. Directory notifications are advisory.
 
 ## Test without mounting
 
-**Pending fixture migration.** The Go SSH mock still expects hostname and subsystem requests.
-
 Build the probe from a configured tree, then run the [integration scenario](../tests/integration/mount_native_test.go)
-from the repository root. The probe uses the worker's SSH and SFTP code with a local Go server.
+from the repository root. The probe uses the worker's SSH and SFTP code with a local SSH fixture
+that executes the real C++ export.
 It checks multiple outstanding READ requests, EOF, seeking, metadata request counts, LRU eviction, expiry
 and Snappy interoperability with Go in both directions. A second scenario checks creation,
 multi-request writes, overwrite visibility, sync, truncation, rename and directory cleanup.
@@ -127,12 +126,15 @@ On Windows use the windows-x64 build directory and the .exe suffix.
 
 ## Reverse export with LLFIO v2
 
-The [daemon](../cmd/sshore/mnt_export.go) starts the [native server](../mount/mount_server.cpp)
-and bridges its pipes to the authenticated SSH stream. [Dependencies](../cmake/Llfio.cmake) are pinned.
+The [daemon](../cmd/sshore/mnt.go) launches the [export](../mount/mount_server.cpp) with
+a local root and SSH options. It opens the root before connecting, then executes the fixed
+command `ssho-mount`. Both workers must be on the remote SSH command PATH for both directions.
+The [link](../mount/mount_link.cpp) sends the source hostname and flags before SFTP INIT.
+The remote worker reports readiness on SSH stderr. Closing the local control pipe sends EOF
+and the export waits for remote exit. Reverse mounts end on connection loss.
+The originating daemon owns the task. Remote daemon registration is pending.
 
-`ssho-export ROOT [--read-only] [--exclude-mount-tree] [--cwd PATH] [--stats] [--ready]`
-serves SFTP v3 over stdio. With `--ready`, the daemon consumes a single R after the server
-opens the root and before it starts SSH authentication.
+With a local root and no SSH options, `ssho-export` serves the raw stream for probes.
 Relative paths start at the selected directory inside the export, defaulting to its root.
 Absolute paths start at the export root. The open-at extension always uses its directory handle.
 At input EOF, --stats reports request counts, framed SFTP bytes in each direction and errors

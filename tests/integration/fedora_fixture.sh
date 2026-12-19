@@ -4,7 +4,8 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 fixture=$(mktemp -d)
 chmod 755 "$fixture"
-cp /fixture/ssho /fixture/ssho-native.so "$fixture/"
+cp /fixture/ssho /fixture/ssho-native.so /fixture/ssho-mount /fixture/ssho-export "$fixture/"
+install -m 755 /fixture/ssho-mount /fixture/ssho-export /usr/local/bin/
 install -m 755 /fixture/ssho-native.so /usr/local/bin/ssho-native.so
 install -o root -g root -m 755 /fixture/ssho /usr/local/bin/ssho
 # Match the Linux package's eBPF capabilities for the SSH-side tunnel worker.

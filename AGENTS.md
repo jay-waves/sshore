@@ -40,7 +40,7 @@
 | SSH greeting, protocol check and dispatch | [runRemoteService](cmd/sshore/server_stdio.go) |
 | Task registration and handoff | [daemon](cmd/sshore/daemon.go) · [resources](cmd/sshore/daemon_resource.go) |
 | Mount | [client](cmd/sshore/mnt.go) · [worker](mount/mount_main.cpp) |
-| Reverse export | [launcher](cmd/sshore/mnt_export.go) · [server](mount/mount_server.cpp) |
+| Reverse export | [launcher](cmd/sshore/mnt.go) · [server](mount/mount_server.cpp) |
 | Tunnel | [launcher](cmd/sshore/tun_native.go) · [capture](tunnel/capture_main.cpp) · [forward](tunnel/forward_main.cpp) |
 
 Dispatch once per wire boundary. Handlers interpret operands once and pass parsed values to services.

@@ -45,7 +45,7 @@ void sftp_mount::offer_events() {
     sftp->ssho_change = [](void *owner, const char *data, u32 size) noexcept {
         auto &self = *static_cast<sftp_mount *>(owner);
         str_view dir = size ? str_view(data, size) : str_view{};
-        if (!dir.empty() && !valid_watch_path(dir))
+        if (!dir.empty() && !valid_export_path(dir))
             return -1;
         if (dir.empty()) {
             for (auto &sub : self.watches->dirs) {
@@ -97,7 +97,7 @@ void sftp_mount::watch(const str &path, bool directory) {
     if (!sftp->ssho_change || watches->disabled)
         return;
     str name(directory ? str_view(path) : mount_parent(path));
-    if (!valid_watch_path(name))
+    if (!valid_export_path(name))
         return;
     auto &dirs = watches->dirs;
     const auto now = clock_type::now();

@@ -1,5 +1,5 @@
 #include "mount_watch.hpp"
-#include "byte_order.hpp"
+#include "mount_link.hpp"
 #include "ssh_client.hpp"
 #include "mount_protocol.hpp"
 #include <libssh/sftp.h>
@@ -58,16 +58,8 @@ task<results<>> deadline(std::chrono::steady_clock::time_point expires) {
 sftp_mount::sftp_mount(csio::io_context &ctx, csio::tcp_socket &sock, ssh_session session,
                        const str &path, bool rw, bool measure)
     : context(ctx), socket(&sock), sftp(nullptr, sftp_free), writable(rw) {
-    if (path.empty() || path.size() > max_root || path.contains('\0') || path.find_first_of("\r\n") != path.npos)
-        throw std::invalid_argument("Invalid remote root");
-    auto channel = execute(session, "ssho-export --serve");
-    str greeting(9, 0);
-    store_uint(greeting.data(), mount_magic);
-    greeting[4] = !rw;
-    store_uint(greeting.data() + 5, u32(path.size()));
-    greeting += path;
-    if (ssh_channel_write(channel.get(), greeting.data(), u32(greeting.size())) != int(greeting.size()))
-        throw std::runtime_error("Cannot send ssho mount greeting");
+    auto channel = execute(session, "ssho-export");
+    mount_request{path, !rw, false}.send(channel.get());
     sftp.reset(sftp_new_channel(session, channel.get()));
     if (!sftp)
         throw std::bad_alloc{};
@@ -81,8 +73,6 @@ sftp_mount::sftp_mount(csio::io_context &ctx, ssh_session session, bool rw, bool
     : context(ctx), socket(nullptr), sftp(sftp_new_channel(session, nullptr), sftp_free), writable(rw) {
     if (!sftp)
         throw std::bad_alloc{};
-    // Keep idle notifications visible to poll/PeekNamedPipe between requests.
-    std::setvbuf(stdin, nullptr, _IONBF, 0);
     sftp->stream_read = [](void *data, uint32_t size) -> int {
         auto n = std::fread(data, 1, size, stdin);
         return n || !std::ferror(stdin) ? static_cast<int>(n) : SSH_ERROR;
@@ -160,11 +150,24 @@ void sftp_mount::initialize(bool measure) {
     for (auto name : {realpath_stat, end_markers, limits_extension, writable ? update_stat : open_stat})
         if (!sftp_extension_supported(sftp.get(), name.data(), "1"))
             throw std::runtime_error("Incompatible ssho-export: " + str(name));
-    attributes a(ssho_path_stat(sftp.get(), realpath_stat.data(), "/", nullptr));
-    if (!a || str_view(a->name) != "/" || a->type != SSH_FILEXFER_TYPE_DIRECTORY)
+    auto top = resolve("/");
+    if (!top || top->name != "/" || !top->info.directory)
         throw std::runtime_error("Cannot resolve exported root");
     if (!writable)
-        cache.remember("/", describe(a.get()));
+        cache.remember("/", top->info);
+}
+
+result<entry, int> sftp_mount::resolve(const str &path) {
+    if (path.empty() || path.contains('\0'))
+        return std::unexpected(-EINVAL);
+    auto guard = queue.acquire();
+    attributes a(ssho_path_stat(sftp.get(), realpath_stat.data(), path.c_str(), nullptr));
+    if (!a)
+        return std::unexpected(error());
+    auto info = describe(a.get());
+    if (!info || !valid_export_path(a->name))
+        return std::unexpected(-EIO);
+    return entry{a->name, *info};
 }
 
 bool sftp_mount::connected() {

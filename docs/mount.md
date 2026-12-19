@@ -3,7 +3,7 @@
 ## Path selection and startup
 
 The account daemon directly launches [ssho-mount](native-mount.md) once per import.
-The remote C++ `ssho-export --serve` resolves the home and root. The client reports identity for
+The remote C++ `ssho-export` resolves the home and root. The client reports identity for
 conflict checks, and publishes the local path when the filesystem is ready.
 
 Linux mounts the selected subtree at `~/n/<hostname>/<remote path>`. A broader mount
@@ -29,6 +29,6 @@ requests and per-opcode counts, wire bytes, total time and longest wait in nanos
 ## Change notification and teardown
 
 Read-only attributes expire after one second and directory listings after five seconds.
-Writable mounts bypass these caches. Closing stdin requests shutdown. The native process
-rebuilds the session after a transport failure. Remote invalidation and visit-based
+Writable mounts bypass these caches. Closing stdin requests shutdown. Direct mounts reconnect after
+transport loss. Reverse mounts exit. Remote invalidation and visit-based
 prefetch remain [performance targets](HANDOFF.md).

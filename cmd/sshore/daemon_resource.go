@@ -52,10 +52,6 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 	if config.Tunnel != nil {
 		return runReverseTun(ctx, request, log, handoff)
 	}
-	if config.Mount.LocalSource != "" {
-		service := &resourceService{record: config.record(), accountID: config.AccountID, auth: config.Auth, log: log, directory: request.Directory}
-		return runMntExport(ctx, *config.Mount, service, handoff)
-	}
 	return tasks.runNativeMount(ctx, request, log, handoff)
 }
 

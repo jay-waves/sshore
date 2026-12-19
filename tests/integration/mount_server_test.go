@@ -126,7 +126,11 @@ func TestNativeFileServerPathOperations(t *testing.T) {
 	if err := client.Rename("/sub/source", "/sub/target"); err != nil {
 		t.Fatal(err)
 	}
-	path, info, err := client.RealPathWithStat("./sub/target")
+	path, err := client.RealPath("./sub/target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := client.Stat(path)
 	if err != nil || path != "/sub/target" || info.Size() != 3 {
 		t.Fatalf("resolved target: %q, %v, %v", path, info, err)
 	}

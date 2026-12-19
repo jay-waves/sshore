@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pkg/sftp/v2/localfs"
 	"golang.org/x/sys/windows"
 )
 
@@ -31,15 +30,15 @@ func TestWindowsMountFileOperations(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	client, _ := plainPathTestClient(t, &localfs.ServerHandler{}, true)
-	remote, info, err := client.RealPathWithStat(root)
-	if err != nil || remote != mountTestRemotePath(root) || !info.IsDir() {
-		t.Fatalf("resolve native directory: %q, %v, %v", remote, info, err)
+	client, _ := nativeFileServer(t, root)
+	remote, err := client.RealPath(".")
+	if err != nil || remote != "/" {
+		t.Fatalf("resolve native directory: %q, %v", remote, err)
 	}
 	if stat, err := client.StatVFS(remote); err != nil || stat.Blocks == 0 || stat.BlocksAvail > stat.BlocksFree {
 		t.Fatalf("directory capacity: %+v, %v", stat, err)
 	}
-	document, replacement := remote+"/document.txt", remote+"/replacement.txt"
+	document, replacement := "/document.txt", "/replacement.txt"
 	old, err := client.Open(document)
 	if err != nil {
 		t.Fatal(err)
@@ -301,7 +300,6 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 	t.Cleanup(cancel)
 	handler := &nativeReadHandler{home: mountTestRemotePath(source)}
 	cmd, wait := nativeMountCommand(t, ctx, worker, remote, point, readOnly, handler)
-	cmd.Args = append(cmd.Args, "--windows-paths")
 	cmd.Stderr = os.Stderr
 	control, err := cmd.StdinPipe()
 	if err != nil {

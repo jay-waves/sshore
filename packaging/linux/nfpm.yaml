@@ -22,6 +22,9 @@ contents:
     dst: /usr/lib/ssho/ssho-mount
     file_info:
       mode: 0755
+  - src: /usr/lib/ssho/ssho-mount
+    dst: /usr/bin/ssho-mount
+    type: symlink
   - src: dist/ssho-export
     dst: /usr/lib/ssho/ssho-export
     file_info:

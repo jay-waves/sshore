@@ -2,7 +2,7 @@
 
 ## SSH commands
 
-Install `ssho` on the client and every SSH host. Remote commands run the
+Install `ssho` on the client and every SSH host. Shell commands run the
 installed `ssho service` from the account's `PATH`; the client does not upload,
 cache, or upgrade remote binaries. The top-level remote service and shell
 handshakes require the same control protocol version before dispatch.
@@ -28,11 +28,11 @@ NAT access for services bound to that interface, or port forwarding with protoco
 | --- | --- | --- |
 | `shell`, `attach` | The initiating client owns the SSH connection. Each attachment uses separate SSH TCP channels for control and terminal data. | An exec channel selects or creates the remote task. The daemon validates the protocol version and data-channel token in the attach request. |
 | `shell HOST -- COMMAND` without a PTY | One SSH exec channel carries stdin, stdout and stderr. | The service runs the command through the account's shell and returns its exit status. |
-| `mount HOST` | The native client opens the SSH SFTP subsystem. | The daemon checks the resolved host and root before mounting. |
+| `mount HOST` | `ssho-mount` executes `ssho-export` over SSH. | The daemon checks the resolved host and root before mounting. |
 | `tunnel HOST[:IPv4][:PROTOCOL] [local]` | One SSH exec channel runs the remote tunnel agent. TCP is the default. See the profiles below. | The local tunnel worker captures selected protocols with WinDivert on Windows or selected flows with eBPF on Linux. |
 | `tunnel local[:IPv4][:PROTOCOL] HOST` | The native reverse worker opens one SSH exec channel to a Linux capture worker. | The host opens Yamux streams. The client enforces the selected protocol and connects to the fixed local target. Remote task registration is pending. |
 | `tunnel DISTRO[:IPv4][:PROTOCOL]` on Windows | WSL stdio | WinDivert routes the virtual IP to the distribution’s tunnel agent. |
-| `mount local[:PATH] HOST` | The client exports the selected directory (defaulting to its home) over SFTP to `HOST`. | The remote mount appears at `~/n/<client-hostname>`. |
+| `mount local[:PATH] HOST` | `ssho-export` executes `ssho-mount` over SSH. | The remote mount appears at `~/n/<client-hostname>`. |
 | `lsof HOST[:tcp|udp]` | One SSH exec channel to the selected host. | The host returns listeners for the selected protocol in one reply. |
 | `ping` | The client measures connection setup and SSH protocol round trips. | Probes request a reply on the authenticated connection. |
 | `copy-id` | An SSH exec operation against the selected account. | The command uses SSH authentication to install the selected public key. |
@@ -103,9 +103,7 @@ Reconnecting to another target opens a new stream. Both platforms batch replies 
 
 ## Transparent compression
 
-Remote mounts negotiate Snappy framing for SFTP by default. The writer emits
-independent blocks up to 64 KiB and sends a block uncompressed when Snappy
-cannot reduce it by at least 12.5%. Receivers check each frame’s CRC.
+Native mounts send SFTP frames directly. Snappy interoperability is exercised by the probe.
 Remote PTY output and `go` stdout compress only when the available bytes yield a net saving.
 Prompts go out immediately. Stdin, separate stderr, ping and
 forwarded TCP/UDP payloads travel uncompressed. See [measurements](benchmark.md).
@@ -115,7 +113,7 @@ forwarded TCP/UDP payloads travel uncompressed. See [measurements](benchmark.md)
 [`internal/ssh`](../internal/ssh/) owns the authenticated `Client` and its SSH
 channels. A `Process` represents an exec channel and exposes input half-close,
 output and exit status.
-SSH service, daemon data and mount control messages use a four-byte big-endian
+SSH service and daemon data messages use a four-byte big-endian
 body length followed by that many JSON bytes. Readers check the length limit
 before allocation and leave subsequent binary data on the same stream.
 

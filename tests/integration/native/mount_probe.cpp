@@ -70,7 +70,7 @@ static void check_writes(sftp_mount &remote) {
         remote.open("/result", file, O_CREAT | O_EXCL | O_RDWR, 0600))
         throw std::runtime_error("exclusive creation failed");
     // Exceed libssh's default write limit, then overwrite inside a previously read window.
-    std::string data(96 * 1024 + 1, 'a');
+    std::string data(3 * 256 * 1024 + 1, 'a');
     std::string window(4096, 0);
     bool ok = remote.write(file, 0, data.data(), data.size()) == int(data.size()) &&
               !remote.fstat(file, info) && info.filesize == data.size() &&
@@ -79,7 +79,7 @@ static void check_writes(sftp_mount &remote) {
               remote.read(file, 1, window.data(), 2) == 2 && window.starts_with("XY") &&
               !remote.truncate(nullptr, 5, file) &&
               !remote.fstat(file, info) && info.filesize == 5 && !remote.sync(file);
-    // The second of four default-sized requests fails. Later replies still belong
+    // The second of four negotiated blocks fails. Later replies still belong
     // to this batch, and the next operation must see a clean session.
     sftp_file rejected{};
     if (remote.open("/rejected", rejected, O_CREAT | O_EXCL | O_RDWR, 0600) ||
@@ -129,6 +129,34 @@ static void check_writes(sftp_mount &remote) {
 }
 
 int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetime) {
+    if (lifetime.stream && lifetime.hostname == "handle-time") {
+        sftp_file file{};
+        if (remote.open("/before", file, O_RDONLY) || remote.rename("/before", "/after", false))
+            throw std::runtime_error("cannot move read handle");
+        attribute_update change{};
+        change.mtime = 1700000100;
+        attrs info{};
+        if (remote.setattr(nullptr, file, change, &info) || info.mtime != *change.mtime)
+            throw std::runtime_error("cannot set time through moved read handle");
+        remote.close(file);
+        return 0;
+    }
+    if (lifetime.stream && lifetime.hostname == "resolve") {
+        auto dir = remote.resolve("./sub");
+        auto file = remote.resolve("sub/./target");
+        auto missing = remote.resolve("missing");
+        auto denied = remote.resolve("../outside");
+        if (!dir || dir->name != "/sub" || !dir->info.directory ||
+            !file || file->name != "/sub/target" || file->info.directory || file->info.filesize != 3 ||
+            missing || missing.error() != -ENOENT || denied || denied.error() != -EACCES)
+            throw std::runtime_error("incorrect realpath-stat reply");
+        return 0;
+    }
+    if (lifetime.stream && lifetime.hostname == "resolve-link") {
+        if (remote.resolve("alias"))
+            throw std::runtime_error("realpath-stat followed a forbidden link");
+        return 0;
+    }
     if (lifetime.stream && lifetime.hostname == "markers") {
         constexpr int size = 2 * 1024 * 1024;
         str data(size, 'a'), buffer(size + 1, 0);
@@ -215,7 +243,7 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
     sftp_file file{};
     if (remote.open("/document", file) || remote.fstat(file, info) ||
         info.filesize != 10 * 65536 + 23)
-        throw std::runtime_error("ordinary OPEN and FSTAT failed");
+        throw std::runtime_error("open-stat failed");
     constexpr size_t block = 64 * 1024;
     std::vector<char> data(12 * block);
     const auto count = remote.read(file, 0, data.data(), data.size());

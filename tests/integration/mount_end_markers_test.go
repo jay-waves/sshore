@@ -3,7 +3,6 @@
 package tests_test
 
 import (
-	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -13,10 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/jay-waves/sshore/tests/internal/mountfixture"
-	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
 
@@ -74,18 +70,4 @@ func (c *mountTestRequests) Write(p []byte) (int, error) {
 	n, err := c.ReadWriteCloser.Write(p)
 	c.remaining -= n
 	return n, err
-}
-
-func openMountTestSFTP(t *testing.T, data io.ReadWriteCloser, deadline time.Time) (*sftp.Client, *mountTestRequests) {
-	t.Helper()
-	counts := &mountTestRequests{ReadWriteCloser: data}
-	ctx, cancel := context.WithDeadline(t.Context(), deadline)
-	t.Cleanup(cancel)
-	opts := []sftp.ClientOption{sftp.WithMaxDataLength(mnt.SFTPDataLength)}
-	client, err := sftp.NewClientPipe(ctx, counts, counts, opts...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = client.Close() })
-	return client, counts
 }

@@ -37,5 +37,4 @@ else()
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     target_link_libraries(ssho-export PRIVATE Threads::Threads util OpenSSL::Crypto)
 endif()
-# Use libssh's SFTP v3 constants without linking a second SSH transport.
-target_include_directories(ssho-export SYSTEM PRIVATE "$<TARGET_PROPERTY:ssh,INTERFACE_INCLUDE_DIRECTORIES>")
+target_link_libraries(ssho-export PRIVATE ssho-mount-link)

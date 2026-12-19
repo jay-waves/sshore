@@ -2,7 +2,7 @@
 #include "types.hpp"
 
 namespace ssho {
-// Direct SSH exec only. The fixed command never contains a user path.
+// Both SSH directions use a fixed command without user operands.
 // A versioned preface immediately precedes libssh INIT on the same channel.
 inline constexpr u32 mount_magic = 0x534d0001; // SM, revision 1
 inline constexpr str_view mount_identity = "mount-v1@jay-waves.github.io";
@@ -29,7 +29,7 @@ inline constexpr str_view directory_watch = "directory-watch@jay-waves.github.io
 inline constexpr u8 directory_change = 210;
 inline constexpr usize watch_limit = 128;
 
-inline bool valid_watch_path(str_view name) {
+inline bool valid_export_path(str_view name) {
     if (name == "/")
         return true;
     if (!name.starts_with('/') || name.size() > 4096 || name.contains('\0'))

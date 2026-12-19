@@ -5,22 +5,21 @@
 
 ## Mount
 
-- 正向连接已静态改为单通道执行 C++ `ssho-export --serve`，主机、平台、主目录和根目录
-  随 VERSION 返回。迁移 [SSH 探针](../tests/integration/mount_native_test.go) 的 hostname 和
-  subsystem 模拟、Windows 参数与断线注入。保留原请求计数、缓存、并发和重连断言。
-- 导出端把长度与正文合成一次流写入，READ 预留结束标记，READDIR 预留一页。
-  核对分页预读的请求 ID、末块追加、并发通知和帧字节计数。Go 写锁与缓冲补丁仍保留。
-
-- [反向导出](../cmd/sshore/mnt_export.go) 仍由 Go 转发 SSH 数据流。处理阻塞读写超时、
-  启动取消、控制流断开、子进程错误上报和卸载失败重试。
+- 正向 `ssho-mount` 执行 `ssho-export`，反向交换角色。共用[单通道握手](../mount/mount_link.cpp)。
+  已删除 Go mnt-export 和双向管道，控制协议升至 6。启动端仍由 Go 守护进程登记。
+  补反向远端任务租约和停止入口，核对关闭确认、启动取消、读写超时和远端错误上报。
+- [SSH 探针](../tests/integration/mount_native_test.go) 改为启动真实导出，保留请求计数、
+  写入失败、断线注入。核对握手、分页预读 ID、并发通知、缓存命中和帧字节计数。
+- 已静态迁移 realpath-stat、服务端回复和清理、目录条目属性、句柄时间与权限、
+  Windows 容量。删除对应 Go 补丁。核对只读打开后改名再更新时间。
 - 验证[根目录隔离](../mount/export_fs.hpp)。覆盖符号链接、重解析点、改名竞态、
   目录句柄和管理目录别名。核对只读、排他创建、并发追加、原子替换和容量。
 - 用真实 FUSE 和 WinFsp 核对双端任务登记、重复挂载、盘符、断线重连和空目录回收。
   重连重新校验主机密钥、身份、主目录和根。结果不明的写入和创建不得重放。
 - [原生探针](../tests/integration/native/mount_probe.cpp) 已覆盖 open-stat、合并属性修改、
   按类型删除、整窗 EOF 后追加和目录分页。对应 Go 补丁及旧挂载握手已删除。
-- 继续迁移 [Go 补丁](../scripts/patches/sftp.patch) 中的 realpath-stat、directory-watch、
-  Windows localfs。验证通知与乱序回复交错、订阅淘汰、队列溢出和重连。
+- 继续迁移 [Go 补丁](../scripts/patches/sftp.patch) 中的发送锁、缓冲、directory-watch、
+  Windows 路径、共享打开和改名。验证通知与乱序回复交错、订阅淘汰、队列溢出和重连。
 - [导出端](../mount/export_reads.hpp) 已接手并发 READ，移除 Go ParallelReads 和借用写缓冲补丁。
   现有探针检查客户端有多个在途请求。仍需验证磁盘读取重叠、乱序回复、关闭屏障和异常退出。
 - [update-stat](../mount/mount_protocol.hpp) 在同一打开对象上修改并返回属性。核对接口两端的

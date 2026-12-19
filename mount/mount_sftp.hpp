@@ -75,6 +75,7 @@ class sftp_mount {
     bool uses_windows_paths() const { return windows_paths; }
     bool connected();
     bool read_write() const { return writable; }
+    result<entry, int> resolve(const str &);
     int stat(const str &, attrs &);
     int readlink(const char *, char *, size_t);
     list_result list(const str &);
@@ -102,7 +103,6 @@ struct mount_lifetime {
     bool mirror{};
 #endif
     void announce();
-    static bool stopped();
     void wait(sftp_mount &, std::stop_token = {});
 };
 int serve_mount(sftp_mount &, str, mount_lifetime &);

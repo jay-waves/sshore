@@ -21,7 +21,7 @@ const defaultMountIOTimeout = time.Minute
 
 type ftpOptions struct {
 	IOTimeoutNanos, StartupTimeoutNanos int64
-	Host, Remote, ExportHost            string
+	Host, Remote                        string
 	LocalSource                         string
 	SSH                                 []string
 	SSHDirectory                        string
@@ -34,7 +34,7 @@ func validateMountConfig(o ftpOptions) error {
 	if err := validSSHDestination(o.Host); err != nil {
 		return err
 	}
-	if o.Remote == "" || strings.ContainsRune(o.Remote, 0) || strings.ContainsRune(o.ExportHost, 0) {
+	if o.Remote == "" || strings.ContainsRune(o.Remote, 0) || strings.ContainsRune(o.LocalSource, 0) {
 		return fmt.Errorf("invalid mount endpoints")
 	}
 	if o.IOTimeoutNanos < 0 || o.StartupTimeoutNanos < 0 {
@@ -92,11 +92,22 @@ func (tasks *daemonTasks) runNativeMount(parent context.Context, request localDa
 	if bytes.ContainsAny(secret, "\r\n") {
 		return fmt.Errorf("invalid multiline SSH secret")
 	}
-	worker, err := nativeWorkerPath("ssho-mount")
+	reverse := o.LocalSource != ""
+	name := "ssho-mount"
+	if reverse {
+		name = "ssho-export"
+		args = append(args, "--root", o.LocalSource)
+		if o.ExcludeMountTree {
+			args = append(args, "--exclude-mount-tree")
+		}
+	} else {
+		args = append(args, "--remote-root", o.Remote)
+	}
+	worker, err := nativeWorkerPath(name)
 	if err != nil {
 		return err
 	}
-	args = append(args, "--managed", "--remote-root", o.Remote)
+	args = append(args, "--managed")
 	if o.ReadOnly {
 		args = append(args, "--read-only")
 	}
@@ -138,6 +149,21 @@ func (tasks *daemonTasks) runNativeMount(parent context.Context, request localDa
 	scanner.Buffer(nil, 8192)
 	if !scanner.Scan() {
 		return fmt.Errorf("native mount failed before preparation")
+	}
+	if reverse {
+		point, ok := strings.CutPrefix(scanner.Text(), "ready ")
+		if !ok || point == "" || strings.ContainsAny(point, "\x00\r\n") {
+			return fmt.Errorf("invalid reverse mount point")
+		}
+		if !deadline.Stop() {
+			<-expired
+			return context.DeadlineExceeded
+		}
+		record.Remote, record.Mountpoint = o.LocalSource, point
+		if err := handoff(record, nil, input.Close); err != nil {
+			return err
+		}
+		return cmd.Wait()
 	}
 	fields := strings.Fields(scanner.Text())
 	if len(fields) != 4 || fields[0] != "prepare" || net.ParseIP(fields[2]) == nil ||

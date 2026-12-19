@@ -56,15 +56,11 @@ func runMount(parsed cliArguments) (int, error) {
 		if err != nil {
 			return 1, err
 		}
-		hostname := localHostname()
-		if hostname == "" || strings.ContainsAny(hostname, "/\\\x00\r\n") {
-			return 1, fmt.Errorf("cannot determine this client's hostname")
-		}
 		wd, err := os.Getwd()
 		if err != nil {
 			return 1, err
 		}
-		o := ftpOptions{Host: target, SSH: parsed.ssh, SSHDirectory: wd, Remote: "/", ExportHost: hostname,
+		o := ftpOptions{Host: target, SSH: parsed.ssh, SSHDirectory: wd, Remote: "/",
 			LocalSource: source, ExcludeMountTree: isHome,
 			IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds()}
 		if err := validateMountConfig(o); err != nil {

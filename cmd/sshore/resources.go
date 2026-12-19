@@ -8,7 +8,6 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
@@ -74,29 +73,10 @@ func (c resourceConfig) kind() string {
 	}
 }
 
-type resourceService struct {
-	log       io.Writer
-	directory string
-
-	record    ResourceRecord
-	accountID string
-	auth      *sshAuthEndpoint
-}
-
-func (s *resourceService) observePeer(info hostInfo) {
-	s.record.PeerHostname = cleanText(info.Hostname)
-}
-
 func resourceToken() string {
 	var b [32]byte
 	rand.Read(b[:])
 	return hex.EncodeToString(b[:])
-}
-func (s *resourceService) logWriter() io.Writer {
-	if s.log != nil {
-		return s.log
-	}
-	return os.Stderr
 }
 func printStoppedResource(kind, name string) {
 	switch kind {
@@ -226,8 +206,4 @@ func reportResourceStartup(record ResourceRecord) {
 		}
 	}
 	logutil.New(os.Stdout).Info(fmt.Sprintf("Started %s/%s: %s", record.Kind, record.UID, cleanText(detail)))
-}
-
-func (s *resourceService) peerTask(detail string) peerRecord {
-	return peerRecord{AccountID: s.accountID, UID: s.record.UID, ProtocolVersion: protocolVersion, Kind: s.record.Kind, Detail: cleanText(detail)}
 }

@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -23,111 +24,93 @@ import (
 
 	"github.com/golang/snappy"
 	"github.com/jay-waves/sshore/tests/internal/mountfixture"
-	sftp "github.com/pkg/sftp/v2"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
-	"github.com/pkg/sftp/v2/localfs"
 	"golang.org/x/crypto/ssh"
 )
 
 type nativeReadHandler struct {
-	verifyUpdates  bool
-	verifyCache    bool
-	rejectedWrites atomic.Int32
-	localfs.ServerHandler
-	home          string
-	disconnect    func() error
-	missing       atomic.Int32
-	document      atomic.Int32
-	pathUpdates   atomic.Int32
-	handleUpdates atomic.Int32
+	home                                                          string
+	verifyUpdates                                                 bool
+	missing, document, pathUpdates, handleUpdates, rejectedWrites atomic.Int32
 }
 
-// The probe reads this subrange immediately after filling the local read window.
-// A cache hit needs no second request, even when the server cannot satisfy it.
-type nativeCacheFile struct{ sftp.FileHandler }
-
-func (f nativeCacheFile) ReadAt(data []byte, offset int64) (int, error) {
-	if offset == mnt.SFTPDataLength+3 && len(data) == 2 {
-		return 0, fmt.Errorf("unexpected read of cached subrange")
+// Only the test carrier observes requests. The real C++ export owns all file
+// operations and replies, including negotiation and asynchronous notifications.
+func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect func() error) error {
+	var greeting [9]byte
+	if _, err := io.ReadFull(src, greeting[:]); err != nil {
+		return err
 	}
-	return f.FileHandler.ReadAt(data, offset)
-}
-
-func (h *nativeReadHandler) RealPath(ctx context.Context, req *sshfx.RealPathPacket) (string, error) {
-	if req.Path == "." {
-		return h.home, nil
+	if _, err := dst.Write(greeting[:]); err != nil {
+		return err
 	}
-	return h.ServerHandler.RealPath(ctx, req)
-}
-
-func (h *nativeReadHandler) SetStat(ctx context.Context, req *sshfx.SetStatPacket) error {
-	if h.verifyUpdates && filepath.Base(req.Path) == "result" {
-		h.pathUpdates.Add(1)
-		if !req.Attrs.HasSize() || !req.Attrs.HasACModTime() {
-			return fmt.Errorf("split path update")
+	if _, err := io.CopyN(dst, src, int64(binary.BigEndian.Uint32(greeting[5:]))); err != nil {
+		return err
+	}
+	buf := make([]byte, 4+1<<20)
+	rejected := false
+	for {
+		if _, err := io.ReadFull(src, buf[:4]); err != nil {
+			return err
+		}
+		n := int(binary.BigEndian.Uint32(buf))
+		if n < 5 || n > len(buf)-4 {
+			return fmt.Errorf("invalid frame size %d", n)
+		}
+		frame := buf[:4+n]
+		if _, err := io.ReadFull(src, frame[4:]); err != nil {
+			return err
+		}
+		if n >= 9 {
+			length := int(binary.BigEndian.Uint32(frame[9:]))
+			if length <= len(frame)-13 {
+				name, body := string(frame[13:13+length]), frame[13+length:]
+				switch sshfx.PacketType(frame[4]) {
+				case sshfx.PacketTypeLStat:
+					switch name {
+					case "/disconnect":
+						return disconnect()
+					case "/missing":
+						h.missing.Add(1)
+					case "/document":
+						h.document.Add(1)
+					}
+				case sshfx.PacketTypeOpen:
+					rejected = h.verifyUpdates && name == "/rejected"
+				case sshfx.PacketTypeWrite:
+					if rejected && h.rejectedWrites.Add(1) == 2 {
+						// Preserve the request ID and force a permission error without writing.
+						frame = frame[:15]
+						binary.BigEndian.PutUint32(frame, 11)
+						frame[4] = byte(sshfx.PacketTypeLStat)
+						binary.BigEndian.PutUint32(frame[9:], 2)
+						copy(frame[13:], "..")
+					}
+				case sshfx.PacketTypeRead:
+					if len(body) == 12 && binary.BigEndian.Uint64(body) == mnt.SFTPDataLength+3 && binary.BigEndian.Uint32(body[8:]) == 2 {
+						return fmt.Errorf("unexpected read of cached subrange")
+					}
+				case sshfx.PacketTypeSetStat:
+					if h.verifyUpdates && name == "/result" {
+						h.pathUpdates.Add(1)
+						if len(body) < 4 || binary.BigEndian.Uint32(body)&9 != 9 {
+							return fmt.Errorf("split path update")
+						}
+					}
+				case sshfx.PacketTypeFSetStat:
+					if h.verifyUpdates && len(body) >= 12 && binary.BigEndian.Uint64(body[4:]) == 4 {
+						h.handleUpdates.Add(1)
+						if binary.BigEndian.Uint32(body)&13 != 13 {
+							return fmt.Errorf("split handle update")
+						}
+					}
+				}
+			}
+		}
+		if _, err := dst.Write(frame); err != nil {
+			return err
 		}
 	}
-	return h.ServerHandler.SetStat(ctx, req)
-}
-
-type rejectedWriteFile struct {
-	sftp.FileHandler
-	requests *atomic.Int32
-}
-
-func (f rejectedWriteFile) WriteAt(data []byte, offset int64) (int, error) {
-	f.requests.Add(1)
-	if offset == 32<<10 {
-		return 0, os.ErrPermission
-	}
-	return f.FileHandler.WriteAt(data, offset)
-}
-
-type nativeWriteFile struct {
-	sftp.SetStatFileHandler
-	updates *atomic.Int32
-}
-
-func (f nativeWriteFile) SetStat(attrs *sshfx.Attributes) error {
-	if attrs.HasSize() && attrs.GetSize() == 4 {
-		f.updates.Add(1)
-		if !attrs.HasPermissions() || !attrs.HasACModTime() {
-			return fmt.Errorf("split handle update")
-		}
-	}
-	return f.SetStatFileHandler.SetStat(attrs)
-}
-
-func (h *nativeReadHandler) Open(ctx context.Context, req *sshfx.OpenPacket) (sftp.FileHandler, error) {
-	file, err := h.ServerHandler.Open(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	if h.verifyCache {
-		return nativeCacheFile{file}, nil
-	}
-	if !h.verifyUpdates {
-		return file, nil
-	}
-	if filepath.Base(req.Filename) == "rejected" {
-		return rejectedWriteFile{file, &h.rejectedWrites}, nil
-	}
-	return nativeWriteFile{file.(sftp.SetStatFileHandler), &h.handleUpdates}, nil
-}
-
-func (h *nativeReadHandler) LStat(ctx context.Context, req *sshfx.LStatPacket) (*sshfx.Attributes, error) {
-	switch filepath.Base(req.Path) {
-	case "disconnect":
-		if h.disconnect != nil {
-			_ = h.disconnect()
-			return nil, io.EOF
-		}
-	case "missing":
-		h.missing.Add(1)
-	case "document":
-		h.document.Add(1)
-	}
-	return h.ServerHandler.LStat(ctx, req)
 }
 
 func TestNativeMountPipeline(t *testing.T) {
@@ -208,6 +191,13 @@ func TestNativeMountRebuildsAfterDisconnect(t *testing.T) {
 
 func nativeMountCommand(t *testing.T, ctx context.Context, worker, remote, point string, readOnly bool, handler *nativeReadHandler) (*exec.Cmd, func() error) {
 	t.Helper()
+	server := os.Getenv("SSHO_FS_SERVER")
+	if server == "" {
+		server = filepath.Join(filepath.Dir(worker), "ssho-export"+filepath.Ext(worker))
+	}
+	if _, err := os.Stat(server); err != nil {
+		t.Fatal(err)
+	}
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -229,10 +219,10 @@ func nativeMountCommand(t *testing.T, ctx context.Context, worker, remote, point
 	}
 	done := make(chan error, 1)
 	go func() {
-		err := serveNativeProbe(listener, config, handler)
+		err := serveNativeProbe(ctx, server, listener, config, handler)
 		if point == "reconnect-probe" {
 			// The first connection is deliberately cut mid-LSTAT.
-			err = serveNativeProbe(listener, config, &nativeReadHandler{home: handler.home})
+			err = serveNativeProbe(ctx, server, listener, config, &nativeReadHandler{home: handler.home})
 		}
 		done <- err
 	}()
@@ -276,7 +266,7 @@ func TestNativeMountCancellation(t *testing.T) {
 
 func runNativeProbe(t *testing.T, probe, root, fixture string, readOnly bool) ([]byte, *nativeReadHandler) {
 	t.Helper()
-	handler := &nativeReadHandler{home: mountTestRemotePath(root), verifyUpdates: fixture == "write-probe", verifyCache: readOnly}
+	handler := &nativeReadHandler{home: mountTestRemotePath(root), verifyUpdates: fixture == "write-probe"}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	cmd, wait := nativeMountCommand(t, ctx, probe, "~", fixture, readOnly, handler)
@@ -303,7 +293,11 @@ func runNativeProbe(t *testing.T, probe, root, fixture string, readOnly bool) ([
 	if runtime.GOOS == "windows" {
 		platform = "windows"
 	}
-	for _, want := range []string{"prepare probe-host 127.0.0.1 " + platform, handler.home, handler.home} {
+	hostname, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"prepare " + hostname + " 127.0.0.1 " + platform, handler.home, handler.home} {
 		line, rest, ok := bytes.Cut(output, []byte{'\n'})
 		if !ok || strings.TrimSuffix(string(line), "\r") != want {
 			t.Fatalf("unexpected mount preparation %q, want %q", line, want)
@@ -320,22 +314,21 @@ func runNativeProbe(t *testing.T, probe, root, fixture string, readOnly bool) ([
 	if peak, ok := metrics["peak"].(float64); readOnly && (!ok || peak < 2) {
 		t.Fatalf("bulk reads did not overlap on the wire: %v", metrics)
 	}
-	if readOnly && (metrics["read_hits"] != float64(1) || metrics["stat_hits"] != float64(2) || metrics["list_hits"] != float64(1)) {
+	if readOnly && (metrics["read_hits"] != float64(1) || metrics["stat_hits"] != float64(3) || metrics["list_hits"] != float64(1)) {
 		t.Fatalf("unexpected worker cache counters: %v", metrics)
 	}
-	if !readOnly && metrics["write_bytes"] != float64(96*1024+3) {
+	if !readOnly && metrics["write_bytes"] != float64(3*256*1024+3) {
 		t.Fatalf("unexpected worker write counters: %v", metrics)
 	}
 	return output, handler
 }
 
-func serveNativeProbe(listener net.Listener, config *ssh.ServerConfig, handler *nativeReadHandler) error {
+func serveNativeProbe(ctx context.Context, server string, listener net.Listener, config *ssh.ServerConfig, handler *nativeReadHandler) error {
 	raw, err := listener.Accept()
 	if err != nil {
 		return err
 	}
 	defer raw.Close()
-	handler.disconnect = raw.Close
 	raw.SetDeadline(time.Now().Add(60 * time.Second))
 	conn, channels, requests, err := ssh.NewServerConn(raw, config)
 	if err != nil {
@@ -343,25 +336,6 @@ func serveNativeProbe(listener net.Listener, config *ssh.ServerConfig, handler *
 	}
 	defer conn.Close()
 	go ssh.DiscardRequests(requests)
-	query, ok := <-channels
-	if !ok || query.ChannelType() != "session" {
-		return fmt.Errorf("expected hostname session")
-	}
-	command, requests, err := query.Accept()
-	if err != nil {
-		return err
-	}
-	request, ok := <-requests
-	if !ok || request.Type != "exec" || !bytes.Equal(request.Payload, ssh.Marshal(struct{ Command string }{"hostname"})) {
-		return fmt.Errorf("expected hostname query")
-	}
-	if err := request.Reply(true, nil); err != nil {
-		return err
-	}
-	if _, err := io.WriteString(command, "probe-host\r\n"); err != nil {
-		return err
-	}
-	command.Close()
 	ch, ok := <-channels
 	if !ok || ch.ChannelType() != "session" {
 		return fmt.Errorf("expected SSH session")
@@ -371,17 +345,41 @@ func serveNativeProbe(listener net.Listener, config *ssh.ServerConfig, handler *
 		return err
 	}
 	req, ok := <-reqs
-	if !ok || req.Type != "subsystem" || !bytes.Equal(req.Payload, ssh.Marshal(struct{ Name string }{"sftp"})) {
-		return fmt.Errorf("expected SFTP subsystem")
+	if !ok || req.Type != "exec" || !bytes.Equal(req.Payload, ssh.Marshal(struct{ Command string }{"ssho-export"})) {
+		return fmt.Errorf("expected one-shot ssho-export")
 	}
 	if err := req.Reply(true, nil); err != nil {
 		return err
 	}
-	server := sftp.Server{
-		Handler: handler, Debug: io.Discard,
-		MaxDataLength: mnt.SFTPDataLength,
+	defer stream.Close()
+	cmd := exec.CommandContext(ctx, server)
+	home := handler.home
+	variable := "HOME"
+	if runtime.GOOS == "windows" {
+		variable = "USERPROFILE"
+		home = filepath.FromSlash(strings.TrimPrefix(home, "/"))
 	}
-	return server.Serve(stream)
+	cmd.Env = append(os.Environ(), variable+"="+home)
+	cmd.Stdout, cmd.Stderr = stream, os.Stderr
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() {
+		err := handler.forward(input, stream, raw.Close)
+		input.Close()
+		done <- err
+	}()
+	err = cmd.Wait()
+	stream.Close()
+	if forwardErr := <-done; forwardErr != nil && forwardErr != io.EOF {
+		return forwardErr
+	}
+	return err
 }
 
 func mountTestRemotePath(local string) string {
@@ -408,6 +406,18 @@ func TestNativeMountOpenStat(t *testing.T) {
 		if stats[op] != 0 {
 			t.Fatalf("unexpected round trip: %v", stats)
 		}
+	}
+}
+
+func TestNativeMountMovedReadHandle(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "before"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	runNativeStream(t, root, "handle-time")
+	info, err := os.Stat(filepath.Join(root, "after"))
+	if err != nil || info.ModTime().Unix() != 1700000100 {
+		t.Fatalf("moved file metadata: %v, %v", info, err)
 	}
 }
 

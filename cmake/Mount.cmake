@@ -1,3 +1,5 @@
+add_library(ssho-mount-link STATIC mount/mount_link.cpp)
+target_link_libraries(ssho-mount-link PUBLIC ssho-transport)
 include(cmake/Llfio.cmake)
 include(cmake/MountDependencies.cmake)
 add_library(ssho-sftp OBJECT EXCLUDE_FROM_ALL
@@ -7,7 +9,7 @@ add_library(ssho-sftp OBJECT EXCLUDE_FROM_ALL
     mount/snappy_frame.cpp)
 target_include_directories(ssho-sftp PUBLIC mount common)
 target_link_libraries(ssho-sftp
-    PUBLIC ssho-transport unordered_dense::unordered_dense
+    PUBLIC ssho-mount-link unordered_dense::unordered_dense
     PRIVATE snappy crc32c)
 add_executable(ssho-sftp-probe EXCLUDE_FROM_ALL tests/integration/native/mount_probe.cpp)
 target_link_libraries(ssho-sftp-probe PRIVATE ssho-sftp)

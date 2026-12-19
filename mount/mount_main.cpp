@@ -1,6 +1,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include "ssh_client.hpp"
+#include "mount_link.hpp"
 #include <algorithm>
 #include <fcntl.h>
 #include <libssh/libssh.h>
@@ -28,17 +29,6 @@ void ssho::mount_lifetime::announce() {
     }
 }
 
-bool ssho::mount_lifetime::stopped() {
-#ifdef _WIN32
-    DWORD available{};
-    return !PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0, nullptr, &available, nullptr)
-           || available != 0;
-#else
-    pollfd input{STDIN_FILENO, POLLIN, 0};
-    return poll(&input, 1, 0) > 0;
-#endif
-}
-
 void ssho::mount_lifetime::wait(sftp_mount &remote, std::stop_token stop) {
     using namespace std::chrono_literals;
     auto check = std::chrono::steady_clock::now() + 10s;
@@ -53,7 +43,7 @@ void ssho::mount_lifetime::wait(sftp_mount &remote, std::stop_token stop) {
             if (poll(&input, 1, 0) > 0)
                 return;
 #endif
-        } else if (managed && stopped())
+        } else if (managed && mount_stopped())
             return;
         if (std::chrono::steady_clock::now() >= check) {
             if (!remote.connected()) {
@@ -96,8 +86,8 @@ int run(int argc, char **argv) {
             throw std::invalid_argument("Missing --" + name);
         return args[name].as<std::string>();
     };
-    const bool writable = !args["read-only"].as<bool>();
-    const bool measure = args["stats"].as<bool>();
+    bool writable = !args["read-only"].as<bool>();
+    bool measure = args["stats"].as<bool>();
     auto serve = [&](sftp_mount &remote, const str &point, mount_lifetime &lifetime) {
         int rc = serve_mount(remote, point, lifetime);
         if (measure)
@@ -105,13 +95,26 @@ int run(int argc, char **argv) {
         return lifetime.disconnected ? transport_lost : rc;
     };
     initialize_network();
-    if (args.count("stdio")) {
+    if (argc == 1 || args.count("stdio")) {
         for (const auto &arg : args.arguments())
             if (arg.key() != "stdio" && arg.key() != "read-only" && arg.key() != "stats")
                 throw std::invalid_argument("Unexpected stream option --" + arg.key());
-        auto host = required("stdio");
         if (!configure_binary_stdio())
             throw std::runtime_error("Cannot configure SFTP stream");
+        // Keep idle notifications visible to poll/PeekNamedPipe.
+        std::setvbuf(stdin, nullptr, _IONBF, 0);
+        str host;
+        if (argc == 1) {
+            auto request = mount_request::receive();
+            host = std::move(request.name);
+            writable = !request.read_only;
+            measure = request.stats;
+        } else {
+            host = required("stdio");
+        }
+        if (host == "." || host == ".." || host.size() > 255 ||
+            host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != str::npos)
+            throw std::invalid_argument("Invalid export host");
         std::unique_ptr<ssh_session_struct, decltype(&ssh_free)> codec(ssh_new(), ssh_free);
         if (!codec)
             throw std::bad_alloc{};
@@ -131,7 +134,7 @@ int run(int argc, char **argv) {
         throw std::invalid_argument("Invalid mount point");
     std::string identity;
     return with_ssh(client, [&](auto &context, auto &socket, ssh_session session, bool &ready) {
-        if (ready && managed && ssho::mount_lifetime::stopped())
+        if (ready && managed && mount_stopped())
             return 0;
         ssho::sftp_mount remote(context, socket, session, root, writable, measure);
         const auto &hostname = remote.remote_hostname();
@@ -153,7 +156,7 @@ int run(int argc, char **argv) {
         lifetime.mirror = point.empty() || args["mirror"].as<bool>();
 #endif
         return serve(remote, point, lifetime);
-    }, managed ? ssho::mount_lifetime::stopped : nullptr);
+    }, managed ? mount_stopped : nullptr);
 }
 } // namespace
 

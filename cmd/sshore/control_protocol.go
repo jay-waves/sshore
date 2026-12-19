@@ -12,9 +12,6 @@ import (
 	"github.com/jay-waves/sshore/internal/tmux"
 )
 
-// Control metadata uses bounded frames. Mount streams switch to SFTP after
-// their metadata handshake.
-
 const requestTimeout = 10 * time.Second
 
 type sessionTarget = SessionTarget

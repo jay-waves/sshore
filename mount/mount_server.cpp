@@ -1,3 +1,5 @@
+#include "ssh_client.hpp"
+#include "mount_link.hpp"
 #include "export_watch.hpp"
 #include "byte_order.hpp"
 #include <cstdlib>
@@ -215,12 +217,12 @@ struct reply {
                    u32(duration_cast<seconds>(st.st_mtim.time_since_epoch()).count()));
         return st.st_size;
     }
-    void send(counters *count = nullptr, u32 size = 0) {
+    void send(export_link &link, counters *count = nullptr, u32 size = 0) {
         store_uint(data.data(), u32(data.size() - prefix));
-        static std::mutex output;
-        std::lock_guard lock(output);
-        std::cout.write(data.data(), data.size()).flush();
+        link.write(data);
+        static std::mutex metrics;
         if (count) {
+            std::lock_guard lock(metrics);
             ++count->requests;
             count->received += size + 4;
             count->sent += data.size();
@@ -424,8 +426,6 @@ fs::path login_home() {
 }
 
 fs::path requested_root(str_view name, const fs::path &home) {
-    if (name.empty() || name.size() > max_root || name.contains('\0') || name.find_first_of("\r\n") != name.npos)
-        throw std::invalid_argument("Invalid mount root");
     if (name == "~")
         return home;
     if (name.starts_with("~/")) {
@@ -438,6 +438,8 @@ fs::path requested_root(str_view name, const fs::path &home) {
         return home / child;
     }
 #ifdef _WIN32
+    if (name.size() == 3 && name.front() == '/' && name.back() == ':')
+        return fs::path(str(name.substr(1)) + "/");
     if (name.starts_with("/unc/")) {
         auto share = "//" + str(name.substr(5));
         return fs::path(std::u8string_view(reinterpret_cast<const char8_t *>(share.data()), share.size()));
@@ -459,6 +461,7 @@ struct session {
     fs::path cwd;
     bool stats;
     bool exclude_tree;
+    export_link &link;
     bool markers{};
     box<fs::directory_watches> watches;
 
@@ -478,10 +481,10 @@ struct session {
         if (!requested)
             return;
         try {
-            watches = std::make_unique<fs::directory_watches>([](str_view path) {
+            watches = std::make_unique<fs::directory_watches>([this](str_view path) {
                 reply event(directory_change, 0);
                 event.string(path);
-                event.send();
+                event.send(link);
             });
         } catch (const std::system_error &) {
             return; // Advisory only. Normal TTL caching still works.
@@ -580,7 +583,7 @@ struct session {
         out.wide(st.f_bsize);
         out.wide(st.f_bsize);
         out.wide(st.f_blocks);
-        out.wide(st.f_bfree);
+        out.wide(std::min(st.f_bfree, st.f_blocks));
         out.wide(st.f_bavail);
         for (int i = 0; i < 4; ++i)
             out.wide(0);
@@ -630,12 +633,24 @@ struct session {
         auto target = in.string();
         attribute_change change(in, options);
         const bool resize = change.flags & SSH_FILEXFER_ATTR_SIZE;
-        auto apply = [&](file &f) {
+        auto apply = [&](file &f, bool writable_handle) {
             if ((options & update::shrink_only) && change.size >= f.maximum_extent().value())
                 change.flags &= ~SSH_FILEXFER_ATTR_SIZE;
 #ifdef _WIN32
-            change.apply(f.native_handle().h);
+            // A read handle may lack FILE_WRITE_ATTRIBUTES. Reopen the same
+            // object so a rename cannot redirect the update to its replacement.
+            auto handle = f.native_handle().h;
+            box<void, decltype([](HANDLE h) { CloseHandle(h); })> attributes;
+            if (!writable_handle) {
+                handle = ReOpenFile(handle, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0);
+                if (handle == INVALID_HANDLE_VALUE)
+                    throw std::system_error(GetLastError(), std::system_category());
+                attributes.reset(handle);
+            }
+            change.apply(handle);
 #else
+            (void)writable_handle;
             change.apply(f.native_handle().fd);
 #endif
             if (!snapshot)
@@ -650,13 +665,13 @@ struct session {
                 throw failure{SSH_FX_FAILURE};
             if (resize && !(it->second.access & SSH_FXF_WRITE))
                 throw failure{SSH_FX_PERMISSION_DENIED};
-            return apply(it->second.f);
+            return apply(it->second.f, it->second.access & SSH_FXF_WRITE);
         }
         auto path = resolve_path(target);
         if (path.filename().empty() || path.filename() == ".")
             throw failure{SSH_FX_PERMISSION_DENIED};
         auto f = fs::open_file(root, path, resize ? fs::access::resize : fs::access::attributes);
-        return apply(f);
+        return apply(f, true);
     }
 
     reply mutate(input in, u8 op, u32 id, bool replace = false) {
@@ -748,7 +763,7 @@ struct session {
                 auto name = in.string();
                 auto remove = in.string();
                 in.finish();
-                if (!valid_watch_path(name) || (!remove.empty() && !valid_watch_path(remove)))
+                if (!valid_export_path(name) || (!remove.empty() && !valid_export_path(remove)))
                     throw failure{SSH_FX_BAD_MESSAGE};
                 auto dir = fs::open_dir(root, resolve_path(name));
                 watches->replace(std::move(dir), str(name), remove);
@@ -881,12 +896,12 @@ struct session {
         bool ready = false;
         str packet;
         u32 size;
-        while (std::cin.read(reinterpret_cast<char *>(&size), 4)) {
+        while (link.read(reinterpret_cast<char *>(&size), 4)) {
             size = std::byteswap(size);
             if (size < 5 || size > max_packet)
                 return 1;
             packet.resize(size);
-            if (!std::cin.read(packet.data(), size))
+            if (!link.read(packet.data(), size))
                 return 1;
             input in{packet};
             auto op = in.number<u8>();
@@ -910,7 +925,7 @@ struct session {
                 version.string(statvfs_ext);
                 version.string("2");
                 negotiate(in, version);
-                version.send();
+                version.send(link);
                 ready = true;
                 continue;
             }
@@ -919,12 +934,12 @@ struct session {
             // malformed packet or retain a view into the next input frame.
             if (op == SSH_FXP_READ && in.data.size() <= 4 + 20 + 8 + 4) {
                 reads.submit([this, body = str(in.data), id, count, size] {
-                    dispatch(input{body}, SSH_FXP_READ, id).send(count, size);
+                    dispatch(input{body}, SSH_FXP_READ, id).send(link, count, size);
                 });
                 continue;
             }
             reads.drain();
-            dispatch(in, op, id).send(count, size);
+            dispatch(in, op, id).send(link, count, size);
         }
         reads.drain();
         if (stats) {
@@ -936,7 +951,8 @@ struct session {
                               << " errors=" << c.errors << '\n';
             }
         }
-        return std::cin.eof() && !std::cin.gcount() ? 0 : 1;
+        watches.reset();
+        return link.finish();
     }
 };
 } // namespace
@@ -946,34 +962,49 @@ int wmain(int argc, wchar_t **argv) try {
 #else
 int main(int argc, char **argv) try {
 #endif
-    bool read_only = false, stats = false, exclude_tree = false, ready = false;
-    fs::path cwd;
-    for (int i = 2; i < argc; ++i) {
-        fs::path option(argv[i]);
-        if (option == "--read-only")
-            read_only = true;
-        else if (option == "--exclude-mount-tree")
-            exclude_tree = true;
-        else if (option == "--ready")
-            ready = true;
-        else if (option == "--stats")
-            stats = true;
-        else if (option == "--cwd" && i + 1 < argc) {
-            auto name = fs::path(argv[++i]).generic_u8string();
-            try {
-                cwd = relative_path({reinterpret_cast<const char *>(name.data()), name.size()}).lexically_normal();
-            } catch (failure) {
-                std::cerr << "Invalid working directory\n";
-                return 2;
-            }
-        } else {
-            std::cerr << "Invalid server option\n";
-            return 2;
-        }
+    vec<str> arguments;
+    vec<const char *> pointers;
+    for (int i = 0; i < argc; ++i) {
+        auto bytes = fs::path(argv[i]).u8string();
+        arguments.emplace_back(reinterpret_cast<const char *>(bytes.data()), bytes.size());
     }
-    if (argc < 2) {
-        std::cerr << "Usage: ssho-export --serve | ROOT [--read-only] [--exclude-mount-tree] [--cwd PATH] [--stats] [--ready]\n";
-        return 2;
+    for (const auto &arg : arguments)
+        pointers.push_back(arg.c_str());
+    pointers.push_back(nullptr);
+    cxxopts::Options options("ssho-export", "Export a directory over SSH or stdio");
+    options.add_options()("h,help", "Show help")
+        ("root", "Local export directory", cxxopts::value<str>())
+        ("read-only", "Disable writes and deletion")
+        ("stats", "Report counters on stderr")
+        ("exclude-mount-tree", "Hide mount and management directories")
+        ("cwd", "Initial relative directory", cxxopts::value<str>())
+        ("managed", "Stop when the daemon closes stdin");
+    options.parse_positional({"root"});
+    add_ssh_options(options);
+    auto args = options.parse(argc, pointers.data());
+    if (args.count("help")) {
+        std::cout << options.help() << '\n';
+        return 0;
+    }
+    if (!args.unmatched().empty() || (argc > 1 && !args.count("root")))
+        throw std::invalid_argument("Expected a local export root");
+    const bool reverse = args.count("ssh-host");
+    for (const auto &arg : args.arguments()) {
+        if (args.count(arg.key()) > 1 && arg.key() != "known-hosts" && arg.key() != "identity-file")
+            throw std::invalid_argument("Duplicate --" + arg.key());
+        if (!reverse && arg.key() != "root" && arg.key() != "read-only" && arg.key() != "stats" &&
+            arg.key() != "exclude-mount-tree" && arg.key() != "cwd")
+            throw std::invalid_argument("Unexpected stream option --" + arg.key());
+    }
+    bool read_only = args["read-only"].as<bool>(), stats = args["stats"].as<bool>();
+    bool exclude_tree = args["exclude-mount-tree"].as<bool>();
+    fs::path cwd;
+    if (args.count("cwd")) {
+        try {
+            cwd = relative_path(args["cwd"].as<str>()).lexically_normal();
+        } catch (failure) {
+            throw std::invalid_argument("Invalid working directory");
+        }
     }
     if (cwd == ".")
         cwd.clear();
@@ -988,17 +1019,12 @@ int main(int argc, char **argv) try {
     std::ios::sync_with_stdio(false);
     std::cin.tie(nullptr);
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
-    if (argc == 2 && fs::path(argv[1]) == "--serve") {
-        char header[9];
-        if (!std::cin.read(header, sizeof header) || load_uint<u32>(header) != mount_magic ||
-            u8(header[4]) > 1 || load_uint<u32>(header + 5) > max_root)
-            throw std::runtime_error("Invalid ssho mount greeting");
-        str name(load_uint<u32>(header + 5), 0);
-        if (!std::cin.read(name.data(), name.size()))
-            throw std::runtime_error("Incomplete ssho mount root");
+    export_link stream;
+    if (argc == 1) {
+        auto request = mount_request::receive();
         const auto home = login_home();
-        auto path = requested_root(name, home);
-        session server{io::path_handle::path(path).value(), header[4] != 0, {}, false, false};
+        auto path = requested_root(request.name, home);
+        session server{io::path_handle::path(path).value(), request.read_only, {}, request.stats, false, stream};
 #ifdef _WIN32
         constexpr auto platform = "windows";
         auto selected = wire_path(io::to_win32_path(server.root, io::win32_path_namespace::dos).value());
@@ -1012,12 +1038,28 @@ int main(int argc, char **argv) try {
                 throw std::runtime_error("Invalid export directory");
         return server.run(host_name() + "\n" + platform + "\n" + login + "\n" + selected);
     }
-    session server{io::path_handle::path(argv[1]).value(), read_only, std::move(cwd), stats, exclude_tree};
-    if (!server.cwd.empty())
-        fs::open_dir(server.root, server.cwd);
-    if (ready)
-        std::cout << 'R' << std::flush;
-    return server.run();
+    auto name = args["root"].as<str>();
+    if (name.empty())
+        throw std::invalid_argument("Empty export root");
+    fs::path path(std::u8string_view(reinterpret_cast<const char8_t *>(name.data()), name.size()));
+    auto root = io::path_handle::path(path).value();
+    if (!cwd.empty())
+        fs::open_dir(root, cwd);
+    if (!reverse) {
+        session server{std::move(root), read_only, std::move(cwd), stats, exclude_tree, stream};
+        return server.run();
+    }
+    ssh_options client;
+    parse_ssh(client, args);
+    client.reconnect = false;
+    initialize_network();
+    return with_ssh(client, [&](auto &, auto &, ssh_session ssh, bool &) {
+        auto channel = execute(ssh, "ssho-mount");
+        mount_request{host_name(), read_only, stats}.send(channel.get());
+        export_link peer(channel.get(), args["managed"].as<bool>());
+        session server{std::move(root), read_only, std::move(cwd), stats, exclude_tree, peer};
+        return server.run();
+    });
 } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';
     return 1;

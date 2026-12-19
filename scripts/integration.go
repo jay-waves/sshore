@@ -24,7 +24,7 @@ func buildIntegration(args []string) error {
 	case "windows":
 		platform = "WindowsConPTY|WindowsInventoryReadPreservesDatabasePermissions|WindowsBreakaway|" +
 			"WindowsInstallWaitsForExecutable|WindowsMount|WindowsMountFileOperations"
-		for _, name := range []string{"ssho-native.dll", "ssho.sxs", "WinDivert64.sys", "ssho-mount.exe"} {
+		for _, name := range []string{"ssho-native.dll", "ssho.sxs", "WinDivert64.sys", "ssho-mount.exe", "ssho-export.exe"} {
 			data, err := os.ReadFile(filepath.Join("dist", name))
 			if err != nil {
 				return err
