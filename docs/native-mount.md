@@ -65,6 +65,7 @@ lookups. Attribute entries expire after one second and listings after five secon
 Concurrent read-only listings share one result, including errors. FUSE and WinFsp consume
 immutable snapshots directly, even when the listing exceeds the cache budget.
 WinFsp checks directory emptiness only until the first child.
+A directory change invalidates the entire subtree and its parent listing, including cached misses.
 Read windows belong to the open handle and expire after one second or on close.
 See [cache budgets and performance targets](HANDOFF.md#性能对照).
 

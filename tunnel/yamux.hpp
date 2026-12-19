@@ -2,6 +2,7 @@
 #include "types.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -39,9 +40,12 @@ struct frame_header {
 arr<std::byte, header_size> encode_header(const frame_header &header);
 bool decode_header(std::span<const std::byte, header_size> bytes, frame_header *header);
 
+using deadline = std::chrono::steady_clock::time_point;
+
 struct frame {
     frame_header header{};
     vec<std::byte> payload;
+    deadline expires = deadline::max();
 };
 
 enum class role { client, server };
@@ -54,10 +58,12 @@ public:
     bool accept_stream(uint32_t *stream_id);
     bool receive(frame frame);
     size_t write(uint32_t stream_id, std::span<const std::byte> data);
+    bool write_datagram(u32 id, bytes_view packet, deadline expires);
+    bool discard_expired(const frame &queued, deadline now);
     size_t read(uint32_t stream_id, std::span<std::byte> output);
     bool is_remote_closed(uint32_t stream_id) const;
     bool is_local_closed(uint32_t stream_id) const;
-    bool is_writable(uint32_t stream_id) const;
+    bool is_writable(uint32_t stream_id, size_t required = 1) const;
     bool is_closed() const;
     bool close_write(uint32_t stream_id);
     void reset(uint32_t stream_id);

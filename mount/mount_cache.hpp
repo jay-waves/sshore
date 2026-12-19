@@ -17,6 +17,12 @@ inline str_view mount_parent(str_view name) {
     return slash == 0 || slash == name.npos ? str_view("/") : name.substr(0, slash);
 }
 
+// A watch names the dirty parent, not the child that moved.
+inline bool mount_subtree(str_view dir, str_view path) {
+    return dir.empty() || dir == "/" || path == dir ||
+           (path.starts_with(dir) && path[dir.size()] == '/');
+}
+
 struct attrs {
     u64 filesize;
     u32 mtime;
@@ -166,7 +172,7 @@ class metadata_cache {
         for (auto it = recent.begin(); it != recent.end();) {
             auto item = it++;
             if (dir.empty() || (!item->handle &&
-                (item->path == dir || mount_parent(item->path) == dir ||
+                (mount_subtree(dir, item->path) ||
                  (item->entries && item->path == mount_parent(dir)))))
                 erase(item);
         }

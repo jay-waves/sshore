@@ -93,13 +93,18 @@ class tunnel_pool {
         return h;
     }
 #endif
-    lease address, tcp, udp;
+    struct leases {
+        lease address, tcp, udp;
+    } held;
 
 public:
-    u32 acquire(const str &resource, u8 mask, u32 pinned = 0) {
-        auto dir = state_dir();
+    u32 acquire(const str &resource, u8 mask, u32 pinned = 0,
+                const path &dir = state_dir()) {
         std::filesystem::create_directories(dir);
         auto guard = serialize(dir);
+        // Roll back partial claims before releasing the registry lock on any failure.
+        leases pending_leases;
+        auto &[address, tcp, udp] = pending_leases;
         const auto registry = dir / "routes";
         u32 cursor = 0, slot = 0;
         hash_map<u32, str> routes;
@@ -150,6 +155,7 @@ public:
             out << id << ' ' << key << '\n';
         out.close();
         std::filesystem::rename(pending, registry);
+        held = std::move(pending_leases);
         return slot;
     }
 };

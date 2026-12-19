@@ -131,7 +131,7 @@ Linux deployment still needs a way to grant capture privileges within the accoun
 Each stream starts with a transport byte and a two-byte port. The destination returns
 a one-byte status before data flows. UDP packets carry a two-byte length prefix.
 Each capture queue holds 128 packets for UDP or 16 for QUIC. A full queue drops arrivals.
-QUIC packets expire after 10 ms in the capture queue. A frame already being written
+QUIC packets expire after 10 ms across the capture and Yamux queues. A frame already being written
 must finish to preserve the stream boundary.
 Linux reads up to 64 available IPv4 datagrams without waiting to fill a batch, checking each
 loopback relay and socket cookie. See the [native capture implementation](../tunnel/ebpf_tunnel_linux.cpp).

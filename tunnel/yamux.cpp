@@ -186,6 +186,29 @@ size_t session::write(uint32_t stream_id, std::span<const std::byte> data) {
     return count;
 }
 
+// Reserve credit for both the length and payload. Until transport starts writing,
+// the entire datagram can still be discarded without breaking stream framing.
+bool session::write_datagram(u32 id, bytes_view packet, deadline expires) {
+    const auto size = packet.size() + sizeof(u16);
+    if (packet.size() > std::numeric_limits<u16>::max() || !is_writable(id, size))
+        return false;
+    frame data{{frame_type::data, 0, id, u32(size)}, vec<std::byte>(size), expires};
+    store_uint(data.payload.data(), u16(packet.size()));
+    std::ranges::copy(packet, data.payload.begin() + sizeof(u16));
+    outbound_.push_back(std::move(data));
+    streams_.at(id).send_window -= u32(size);
+    return true;
+}
+
+bool session::discard_expired(const frame &queued, deadline now) {
+    if (queued.expires == deadline::max() || now < queued.expires)
+        return false;
+    // An unsent packet will never receive a peer window update.
+    if (auto it = streams_.find(queued.header.stream_id); it != streams_.end())
+        it->second.send_window += queued.header.length;
+    return true;
+}
+
 size_t session::read(uint32_t stream_id, std::span<std::byte> output) {
     auto it = streams_.find(stream_id);
     if (it == streams_.end() || output.empty())
@@ -225,10 +248,10 @@ bool session::is_local_closed(uint32_t stream_id) const {
     return it == streams_.end() || it->second.local_fin;
 }
 
-bool session::is_writable(uint32_t stream_id) const {
+bool session::is_writable(uint32_t stream_id, size_t required) const {
     const auto it = streams_.find(stream_id);
     return !closed_ && it != streams_.end() && it->second.opened && !it->second.local_fin &&
-           !it->second.reset && it->second.send_window != 0;
+           !it->second.reset && it->second.send_window >= required;
 }
 
 bool session::is_closed() const {

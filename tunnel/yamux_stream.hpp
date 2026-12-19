@@ -64,6 +64,25 @@ public:
             co_return co_await write_some(capy::const_buffer(*it));
         }
 
+        task<results<>> write_datagram(bytes_view packet, deadline expires) {
+            auto &mux = multiplexer_;
+            auto &session = mux.session_;
+            auto *events = mux.find_events(id_);
+            while (events && !mux.stopped_ && !session.is_closed() && !session.is_local_closed(id_)) {
+                events->writable.clear();
+                if (std::chrono::steady_clock::now() >= expires)
+                    co_return {error_code{}};
+                if (session.write_datagram(id_, packet, expires)) {
+                    mux.outbound_.set();
+                    co_return {error_code{}};
+                }
+                auto [error] = co_await events->writable.wait();
+                if (error)
+                    co_return {error};
+            }
+            co_return {std::make_error_code(std::errc::broken_pipe)};
+        }
+
         void close_write() {
             multiplexer_.close_write(id_);
         }
@@ -255,6 +274,12 @@ private:
                         co_return {error};
                     continue;
                 }
+            }
+            if (frame.expires != deadline::max() &&
+                session_.discard_expired(frame, std::chrono::steady_clock::now())) {
+                if (auto *events = find_events(frame.header.stream_id))
+                    events->writable.set();
+                continue;
             }
             auto [error, size] = co_await write_frame(transport_, frame);
             (void)size;

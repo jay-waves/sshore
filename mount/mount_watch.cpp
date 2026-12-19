@@ -152,7 +152,7 @@ void sftp_mount::invalidate(str_view wire) {
     ++generation;
     cache.invalidate(wire);
     for (const auto &[file, dir] : handle_dirs) {
-        if (wire.empty() || dir == wire) {
+        if (mount_subtree(wire, dir)) {
             reads.forget(file);
             cache.forget(file);
         }

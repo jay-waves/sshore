@@ -162,14 +162,14 @@ struct udp_flow_lease final {
 task<results<>> write_udp_packets(auto &stream,
                                   const std::shared_ptr<udp_association> &association) {
     for (;;) {
-        vec<uint8_t> packet;
+        udp_association::datagram packet;
         bool found = false;
         {
             std::lock_guard lock(association->mutex);
             // Drop stale QUIC packets only before writing the two-byte frame header.
             association->expire(udp_association::clock::now());
             if (!association->pending.empty()) {
-                packet = std::move(association->pending.front().bytes);
+                packet = std::move(association->pending.front());
                 association->pending.pop_front();
                 found = true;
             } else if (association->closed) {
@@ -182,17 +182,10 @@ task<results<>> write_udp_packets(auto &stream,
                 co_return {error};
             continue;
         }
-        const size_t size = packet.size();
-        arr<uint8_t, 2> header{};
-        store_uint(header.data(), static_cast<uint16_t>(size));
-        auto [header_error, header_size] =
-            co_await capy::write(stream, capy::const_buffer(header.data(), header.size()));
-        if (header_error || header_size != header.size())
-            co_return {header_error ? header_error : std::make_error_code(std::errc::io_error)};
-        auto [payload_error, payload_size] =
-            co_await capy::write(stream, capy::const_buffer(packet.data(), size));
-        if (payload_error || payload_size != size)
-            co_return {payload_error ? payload_error : std::make_error_code(std::errc::io_error)};
+        auto [error] = co_await stream.write_datagram(
+            std::as_bytes(std::span(packet.bytes)), packet.expires);
+        if (error)
+            co_return {error};
     }
 }
 
