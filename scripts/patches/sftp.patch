@@ -282,73 +282,10 @@ index 0000000..6c4f0c8
 +	}
 +	return nil
 +}
-diff --git a/localfs/file_metadata_windows.go b/localfs/file_metadata_windows.go
-new file mode 100644
---- /dev/null
-+++ b/localfs/file_metadata_windows.go
-@@ -0,0 +1,53 @@
-+package localfs
-+
-+import (
-+	"io/fs"
-+	"os"
-+
-+	"golang.org/x/sys/windows"
-+)
-+
-+const mountFileShare = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
-+
-+// The SFTP server needs delete sharing so an open file can still be renamed
-+// or replaced. os.OpenFile does not request it on Windows.
-+func openSharedFile(name string, flag int, mode fs.FileMode) (*os.File, error) {
-+	path, err := windowsPathUTF16(name)
-+	if err != nil {
-+		return nil, err
-+	}
-+
-+	access, attrs := uint32(windows.GENERIC_READ), uint32(windows.FILE_ATTRIBUTE_NORMAL)
-+	if mode&0200 == 0 {
-+		attrs = windows.FILE_ATTRIBUTE_READONLY
-+	}
-+	switch flag & (os.O_WRONLY | os.O_RDWR) {
-+	case os.O_WRONLY:
-+		access = windows.GENERIC_WRITE
-+	case os.O_RDWR:
-+		access |= windows.GENERIC_WRITE
-+	default:
-+		attrs |= windows.FILE_FLAG_BACKUP_SEMANTICS
-+	}
-+	disposition := uint32(windows.OPEN_EXISTING)
-+	if flag&os.O_CREATE != 0 {
-+		access |= windows.GENERIC_WRITE
-+		disposition = windows.OPEN_ALWAYS
-+		if flag&os.O_EXCL != 0 {
-+			disposition = windows.CREATE_NEW
-+			attrs |= windows.FILE_FLAG_OPEN_REPARSE_POINT
-+		}
-+	}
-+	handle, err := windows.CreateFile(path, access, mountFileShare, nil, disposition, attrs, 0)
-+	if err != nil {
-+		return nil, &os.PathError{Op: "open", Path: name, Err: err}
-+	}
-+	file := os.NewFile(uintptr(handle), name)
-+	if flag&os.O_TRUNC != 0 {
-+		if err := file.Truncate(0); err != nil {
-+			file.Close()
-+			return nil, err
-+		}
-+	}
-+	return file, nil
-+}
 diff --git a/localfs/localfs.go b/localfs/localfs.go
-index c1d48ec..461a0d5 100644
 --- a/localfs/localfs.go
 +++ b/localfs/localfs.go
-@@ -3,12 +3,10 @@ package localfs
- import (
- 	"cmp"
- 	"context"
--	"errors"
+@@ -7,8 +7,7 @@ import (
  	"fmt"
  	"io/fs"
  	"os"
@@ -358,7 +295,7 @@ index c1d48ec..461a0d5 100644
  	"sync/atomic"
  	"time"
  
-@@ -28,22 +26,6 @@ type ServerHandler struct {
+@@ -28,22 +27,6 @@ type ServerHandler struct {
  	handles atomic.Uint64
  }
  
@@ -381,42 +318,7 @@ index c1d48ec..461a0d5 100644
  // Mkdir implements [sftp.ServerHandler].
  func (h *ServerHandler) Mkdir(_ context.Context, req *sshfx.MkdirPacket) error {
  	if h.ReadOnly {
-@@ -106,15 +88,7 @@ func (h *ServerHandler) Rename(_ context.Context, req *sshfx.RenamePacket) error
- 		return err
- 	}
- 
--	if _, err := os.Lstat(to); !errors.Is(err, fs.ErrNotExist) {
--		if err == nil {
--			return fs.ErrExist
--		}
--
--		return err
--	}
--
--	return os.Rename(from, to)
-+	return renameNoReplace(from, to)
- }
- 
- // POSIXRename implements [sftp.POSIXRenameServerHandler].
-@@ -244,6 +218,11 @@ func (h *ServerHandler) Hardlink(_ context.Context, req *openssh.HardlinkExtende
- 
- func fileInfoToAttrs(fi fs.FileInfo) *sshfx.Attributes {
- 	attrs := new(sshfx.Attributes)
-+	setFileInfoAttrs(attrs, fi)
-+	return attrs
-+}
-+
-+func setFileInfoAttrs(attrs *sshfx.Attributes, fi fs.FileInfo) {
- 	attrs.SetSize(uint64(fi.Size()))
- 	attrs.SetPermissions(sshfx.FromGoFileMode(fi.Mode()))
- 
-@@ -251,12 +230,13 @@ func fileInfoToAttrs(fi fs.FileInfo) *sshfx.Attributes {
- 	attrs.SetACModTime(mtime, mtime)
- 
- 	fileStatFromInfoOs(fi, attrs)
--
--	return attrs
- }
+@@ -257,6 +240,9 @@ func fileInfoToAttrs(fi fs.FileInfo) *sshfx.Attributes {
  
  // LStat implements [sftp.ServerHandler].
  func (h *ServerHandler) LStat(_ context.Context, req *sshfx.LStatPacket) (*sshfx.Attributes, error) {
@@ -426,7 +328,7 @@ index c1d48ec..461a0d5 100644
  	lpath, err := h.toLocalPath(req.Path)
  	if err != nil {
  		return nil, err
-@@ -272,6 +252,9 @@ func (h *ServerHandler) LStat(_ context.Context, req *sshfx.LStatPacket) (*sshfx
+@@ -272,6 +258,9 @@ func (h *ServerHandler) LStat(_ context.Context, req *sshfx.LStatPacket) (*sshfx
  
  // Stat implements [sftp.ServerHandler].
  func (h *ServerHandler) Stat(_ context.Context, req *sshfx.StatPacket) (*sshfx.Attributes, error) {
@@ -436,7 +338,7 @@ index c1d48ec..461a0d5 100644
  	lpath, err := h.toLocalPath(req.Path)
  	if err != nil {
  		return nil, err
-@@ -285,6 +268,12 @@ func (h *ServerHandler) Stat(_ context.Context, req *sshfx.StatPacket) (*sshfx.A
+@@ -285,6 +274,12 @@ func (h *ServerHandler) Stat(_ context.Context, req *sshfx.StatPacket) (*sshfx.A
  	return fileInfoToAttrs(fi), nil
  }
  
@@ -449,7 +351,7 @@ index c1d48ec..461a0d5 100644
  // ReadLink implements [sftp.ServerHandler].
  func (h *ServerHandler) ReadLink(_ context.Context, req *sshfx.ReadLinkPacket) (string, error) {
  	lpath, err := h.toLocalPath(req.Path)
-@@ -292,22 +281,12 @@ func (h *ServerHandler) ReadLink(_ context.Context, req *sshfx.ReadLinkPacket) (
+@@ -292,22 +287,12 @@ func (h *ServerHandler) ReadLink(_ context.Context, req *sshfx.ReadLinkPacket) (
  		return "", err
  	}
  
@@ -476,7 +378,6 @@ index c1d48ec..461a0d5 100644
  // Open implements [sftp.ServerHandler].
 diff --git a/localfs/path.go b/localfs/path.go
 new file mode 100644
-index 0000000..4180845
 --- /dev/null
 +++ b/localfs/path.go
 @@ -0,0 +1,47 @@
@@ -529,7 +430,6 @@ index 0000000..4180845
 +}
 diff --git a/localfs/path_nowindows.go b/localfs/path_nowindows.go
 new file mode 100644
-index 0000000..28595c5
 --- /dev/null
 +++ b/localfs/path_nowindows.go
 @@ -0,0 +1,26 @@
@@ -561,18 +461,15 @@ index 0000000..28595c5
 +func (h *ServerHandler) LocalPath(name string) (string, error) { return h.toLocalPath(name) }
 diff --git a/localfs/path_windows.go b/localfs/path_windows.go
 new file mode 100644
-index 0000000..c4fdb39
 --- /dev/null
 +++ b/localfs/path_windows.go
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,122 @@
 +package localfs
 +
 +import (
 +	"io/fs"
 +	"path/filepath"
 +	"strings"
-+
-+	"golang.org/x/sys/windows"
 +)
 +
 +const (
@@ -689,34 +586,8 @@ index 0000000..c4fdb39
 +	}
 +	return filepath.ToSlash(name), nil
 +}
-+
-+func windowsExtendedPath(name string) (string, error) {
-+	if name == windowsDriveList {
-+		return "", fs.ErrInvalid
-+	}
-+	if !filepath.IsAbs(name) {
-+		var err error
-+		name, err = filepath.Abs(name)
-+		if err != nil {
-+			return "", err
-+		}
-+	}
-+	if unc, ok := strings.CutPrefix(name, `\\`); ok {
-+		return `\\?\UNC\` + unc, nil
-+	}
-+	return `\\?\` + name, nil
-+}
-+
-+func windowsPathUTF16(name string) (*uint16, error) {
-+	native, err := windowsExtendedPath(name)
-+	if err != nil {
-+		return nil, err
-+	}
-+	return windows.UTF16PtrFromString(native)
-+}
 diff --git a/localfs/path_windows_test.go b/localfs/path_windows_test.go
 new file mode 100644
-index 0000000..f954b9e
 --- /dev/null
 +++ b/localfs/path_windows_test.go
 @@ -0,0 +1,53 @@
@@ -773,109 +644,7 @@ index 0000000..f954b9e
 +		}
 +	}
 +}
-diff --git a/localfs/rename_noreplace_nowindows.go b/localfs/rename_noreplace_nowindows.go
-new file mode 100644
-index 0000000..c2bcbe2
---- /dev/null
-+++ b/localfs/rename_noreplace_nowindows.go
-@@ -0,0 +1,20 @@
-+//go:build !windows
-+// +build !windows
-+
-+package localfs
-+
-+import (
-+	"errors"
-+	"io/fs"
-+	"os"
-+)
-+
-+func renameNoReplace(oldpath, newpath string) error {
-+	if _, err := os.Lstat(newpath); !errors.Is(err, fs.ErrNotExist) {
-+		if err == nil {
-+			return fs.ErrExist
-+		}
-+		return err
-+	}
-+	return os.Rename(oldpath, newpath)
-+}
-diff --git a/localfs/rename_windows.go b/localfs/rename_windows.go
-index 94dc73f..2e26f6a 100644
---- a/localfs/rename_windows.go
-+++ b/localfs/rename_windows.go
-@@ -1,34 +1,53 @@
- package localfs
- 
- import (
--	"os"
--	"syscall"
-+	"unsafe"
- 
- 	"golang.org/x/sys/windows"
- )
- 
-+func renameNoReplace(oldpath, newpath string) error {
-+	return renameWindowsPath(oldpath, newpath, 0)
-+}
-+
- func posixRename(oldpath, newpath string) error {
--	// To be consistent with POSIX rename(),
--	// if newpath is a directory and is empty
--	// then delete it so that MoveFileEx will succeed.
--	oldfi, err := os.Stat(oldpath)
--	newfi, err2 := os.Stat(newpath)
--	if err == nil && err2 == nil && oldfi.IsDir() && newfi.IsDir() {
--		if err = os.Remove(newpath); err != nil {
--			// If this fails, then directory wasn’t empty,
--			// and the MoveFileEx below would fail anyways.
--			return err
--		}
--	}
-+	return renameWindowsPath(oldpath, newpath, windows.FILE_RENAME_REPLACE_IF_EXISTS|windows.FILE_RENAME_POSIX_SEMANTICS)
-+}
- 
--	from, err := syscall.UTF16PtrFromString(oldpath)
-+func renameWindowsPath(oldpath, newpath string, flags uint32) error {
-+	source, err := windowsPathUTF16(oldpath)
- 	if err != nil {
- 		return err
- 	}
--	to, err := syscall.UTF16PtrFromString(newpath)
-+	destination, err := windowsExtendedPath(newpath)
- 	if err != nil {
- 		return err
- 	}
-+	target, err := windows.UTF16FromString(destination)
-+	if err != nil {
-+		return err
-+	}
-+	// Rename the entry itself, including when it is a symlink or junction.
-+	handle, err := windows.CreateFile(source, windows.DELETE, mountFileShare,
-+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
-+	if err != nil {
-+		return err
-+	}
-+	defer windows.CloseHandle(handle)
- 
--	return windows.MoveFileEx(from, to, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_COPY_ALLOWED)
-+	// FILE_RENAME_INFO carries the UTF-16 name in a variable-length tail.
-+	type fileRenameInfo struct {
-+		flags     uint32
-+		root      windows.Handle
-+		nameBytes uint32
-+		name      [1]uint16
-+	}
-+	var info fileRenameInfo
-+	size := int(unsafe.Offsetof(info.name)) + len(target)*2
-+	buffer := make([]byte, size)
-+	rename := (*fileRenameInfo)(unsafe.Pointer(&buffer[0]))
-+	rename.flags = flags
-+	rename.nameBytes = uint32((len(target) - 1) * 2)
-+	copy(unsafe.Slice(&rename.name[0], len(target)), target)
-+	return windows.SetFileInformationByHandle(handle, windows.FileRenameInfoEx, &buffer[0], uint32(size))
- }
 diff --git a/localfs/server_plan9.go b/localfs/server_plan9.go
-index 375a221..fd8cc46 100644
 --- a/localfs/server_plan9.go
 +++ b/localfs/server_plan9.go
 @@ -6,6 +6,7 @@ import (
@@ -887,7 +656,6 @@ index 375a221..fd8cc46 100644
  		tmp := p[1:]
  
 diff --git a/localfs/server_windows.go b/localfs/server_windows.go
-index adca31a..0640444 100644
 --- a/localfs/server_windows.go
 +++ b/localfs/server_windows.go
 @@ -5,9 +5,6 @@ import (
@@ -985,17 +753,11 @@ index adca31a..0640444 100644
  	return attrs, nil
  }
  
-@@ -199,11 +140,11 @@ type fileDir interface {
+@@ -199,6 +140,6 @@ type fileDir interface {
  }
  
  func (h *ServerHandler) openfile(path string, flag int, mode fs.FileMode) (fileDir, error) {
 -	if path == `\\.\` {
 +	if path == windowsDriveList {
  		return h.newWinRoot()
- 	}
- 
--	f, err := os.OpenFile(path, flag, mode)
-+	f, err := openSharedFile(path, flag, mode)
- 	if err != nil {
- 		return nil, err
  	}

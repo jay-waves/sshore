@@ -20,7 +20,9 @@
 - [原生探针](../tests/integration/native/mount_probe.cpp) 已覆盖 open-stat、合并属性修改、
   按类型删除、整窗 EOF 后追加和目录分页。对应 Go 补丁及旧挂载握手已删除。
 - 继续迁移 [Go 补丁](../scripts/patches/sftp.patch) 中的发送锁、缓冲、directory-watch、
-  Windows 路径、共享打开和改名。验证通知与乱序回复交错、订阅淘汰、队列溢出和重连。
+  Windows 路径。验证通知与乱序回复交错、订阅淘汰、队列溢出和重连。
+- [原生文件操作](../mount/export_fs.hpp) 已接手 Windows 共享打开、只读创建和句柄相对改名。
+  Linux 用 renameat2。已删除对应 Go 补丁，待核对长路径、链接本身及打开期间替换。
 - [导出端](../mount/export_reads.hpp) 已接手并发 READ，移除 Go ParallelReads 和借用写缓冲补丁。
   现有探针检查客户端有多个在途请求。仍需验证磁盘读取重叠、乱序回复、关闭屏障和异常退出。
 - [update-stat](../mount/mount_protocol.hpp) 在同一打开对象上修改并返回属性。核对接口两端的

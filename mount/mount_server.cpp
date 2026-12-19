@@ -567,11 +567,12 @@ struct session {
     reply open(input in, u32 id, bool combined, const directory *parent = nullptr) {
         auto name = in.string();
         u32 flags = SSH_FXF_READ;
+        bool writable_on_create = true;
         if (!combined) {
             flags = in.number();
             auto attrs = in.number();
             if (attrs == SSH_FILEXFER_ATTR_PERMISSIONS)
-                in.number(); // Creation uses the account's private default.
+                writable_on_create = (in.number() & 0200) != 0;
             else if (attrs)
                 throw failure{SSH_FX_OP_UNSUPPORTED};
         }
@@ -598,7 +599,8 @@ struct session {
             throw failure{SSH_FX_PERMISSION_DENIED};
         check_capacity();
         const io::path_handle &base = parent ? static_cast<const io::path_handle &>(parent->handle) : root;
-        auto f = fs::open_file(base, path, write ? fs::access::write : fs::access::read, create);
+        auto f = fs::open_file(base, path, write ? fs::access::write : fs::access::read,
+                               create, writable_on_create);
         if (flags & SSH_FXF_TRUNC)
             f.truncate(0).value();
         if (flags & SSH_FXF_APPEND)

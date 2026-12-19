@@ -4,8 +4,13 @@
 #include <llfio/llfio.hpp>
 #include <filesystem>
 #ifdef _WIN32
+#include <cstring>
+#include <memory>
 #include <windows.h>
 #include <winternl.h>
+
+extern "C" NTSYSAPI NTSTATUS NTAPI NtSetInformationFile(
+    HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, FILE_INFORMATION_CLASS);
 #else
 #include <fcntl.h>
 #include <linux/openat2.h>
@@ -29,7 +34,7 @@ enum class access { inspect, inspect_link, enumerate, read, write, attributes, r
 // Keep the OS-specific resolution policy at the point of open. The returned
 // LLFIO handle owns the object used by subsequent metadata and data operations.
 #ifdef _WIN32
-inline native open_child(const base &root, path name, access mode, creation create) {
+inline native open_child(const base &root, path name, access mode, creation create, bool writable_on_create = true) {
     name.make_preferred();
     if (name == ".")
         name.clear();
@@ -63,7 +68,10 @@ inline native open_child(const base &root, path name, access mode, creation crea
     case access::attributes: rights |= FILE_WRITE_ATTRIBUTES; break;
     case access::remove: flags |= FILE_NON_DIRECTORY_FILE; rights |= DELETE; break;
     case access::remove_dir: flags |= FILE_DIRECTORY_FILE; rights |= DELETE; break;
-    case access::rename: rights |= DELETE; break;
+    case access::rename:
+        rights |= DELETE;
+        flags |= FILE_OPEN_REPARSE_POINT;
+        break;
     case access::inspect_link:
     case access::inspect: break;
     }
@@ -71,7 +79,8 @@ inline native open_child(const base &root, path name, access mode, creation crea
                         create == creation::if_needed ? FILE_OPEN_IF : FILE_OPEN;
     HANDLE h{};
     IO_STATUS_BLOCK status{};
-    auto rc = NtCreateFile(&h, rights, &obj, &status, nullptr, FILE_ATTRIBUTE_NORMAL,
+    const auto attrs = writable_on_create ? FILE_ATTRIBUTE_NORMAL : FILE_ATTRIBUTE_READONLY;
+    auto rc = NtCreateFile(&h, rights, &obj, &status, nullptr, attrs,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            disposition, flags, nullptr, 0);
     if (rc < 0)
@@ -79,7 +88,7 @@ inline native open_child(const base &root, path name, access mode, creation crea
     return native(kind | (mode == access::enumerate ? bits::directory : bits::file | bits::seekable), h);
 }
 #else
-inline native open_child(const base &root, const path &name, access mode, creation create) {
+inline native open_child(const base &root, const path &name, access mode, creation create, bool = true) {
     open_how how{};
     how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS;
     how.flags = O_CLOEXEC | O_NONBLOCK | O_NOCTTY;
@@ -112,8 +121,8 @@ inline directory open_dir(const base &root, const path &name, creation create = 
 }
 
 inline file open_file(const base &root, const path &name, access mode,
-                      creation create = creation::open_existing) {
-    file f(open_child(root, name, mode, create), file::flag::none);
+                      creation create = creation::open_existing, bool writable_on_create = true) {
+    file f(open_child(root, name, mode, create, writable_on_create), file::flag::none);
     if (mode == access::read || mode == access::write || mode == access::resize) {
         if (io::stat_t(f, io::stat_t::want::type).st_type != std::filesystem::file_type::regular)
             throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
@@ -151,8 +160,26 @@ inline void remove(const base &root, const path &name, bool is_dir) {
 inline void rename(const base &root, const path &from, const path &to, bool replace) {
     auto dest = parent(root, to);
 #ifdef _WIN32
-    auto f = open_file(root, from, access::rename);
-    f.relink(dest, to.filename(), replace).value();
+    // Only the final entry may be a reparse point. Keep both parents pinned.
+    auto src = parent(root, from);
+    auto f = open_file(src, from.filename(), access::rename);
+    const auto leaf = to.filename();
+    if (leaf.native().size() > USHRT_MAX / sizeof(wchar_t))
+        throw std::system_error(std::make_error_code(std::errc::filename_too_long));
+    const auto bytes = static_cast<DWORD>(leaf.native().size() * sizeof(wchar_t));
+    const auto size = static_cast<ULONG>(sizeof(FILE_RENAME_INFO) + bytes);
+    auto buffer = std::make_unique<std::byte[]>(size);
+    auto *info = reinterpret_cast<FILE_RENAME_INFO *>(buffer.get());
+    info->Flags = replace ? FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS : 0;
+    info->RootDirectory = dest.native_handle().h;
+    info->FileNameLength = bytes;
+    std::memcpy(info->FileName, leaf.c_str(), bytes);
+    // winternl.h omits FileRenameInformationEx. Class 10 ignores POSIX semantics.
+    constexpr auto rename_ex = static_cast<FILE_INFORMATION_CLASS>(65);
+    IO_STATUS_BLOCK status{};
+    auto rc = NtSetInformationFile(f.native_handle().h, &status, info, size, rename_ex);
+    if (rc < 0)
+        throw std::system_error(RtlNtStatusToDosError(rc), std::system_category());
 #else
     auto src = parent(root, from);
     if (renameat2(src.native_handle().fd, from.filename().c_str(), dest.native_handle().fd,
