@@ -27,6 +27,7 @@ struct attribute_update {
     std::optional<u64> size;
     std::optional<u32> mode, atime, mtime;
     std::optional<bool> read_only;
+    bool shrink_only{};
 };
 
 class sftp_mount {
@@ -35,7 +36,7 @@ class sftp_mount {
     std::unique_ptr<sftp_session_struct, void (*)(sftp_session_struct *)> sftp;
     str root, home;
     bool windows_paths{};
-    bool use_open_stat{};
+    bool use_open_stat{}, use_update_stat{};
     const bool writable;
     session_queue queue;
     metadata_cache cache;
@@ -88,7 +89,7 @@ class sftp_mount {
     int mkdir(const char *, unsigned);
     int remove(const char *, bool directory);
     int rename(const char *, const char *, bool replace);
-    int setattr(const char *, sftp_file, attribute_update);
+    int setattr(const char *, sftp_file, attribute_update, attrs *updated = nullptr);
     int truncate(const char *, u64, sftp_file = nullptr);
     int read(sftp_file, u64, char *, size_t);
     void close(sftp_file);

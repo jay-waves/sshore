@@ -34,7 +34,7 @@ Only regular files and directories are supported. Use stable data for cache test
 The [FUSE adapter](../mount/mount_linux.cpp) uses direct I/O for writable mounts. Both
 adapters bypass the worker caches in this mode. The [WinFsp adapter](../mount/mount_client_windows.cpp)
 uses open handles for data and size queries, including after a rename.
-The [libssh extension patch](../cmake/libssh-path-stat.patch) reuses the request table for
+The [libssh extension patch](../cmake/libssh-sftp.patch) reuses the request table for
 optional v1 operations. When resolving the mount root, realpath-stat supplies the directory
 attributes in the same reply. On read-only mounts, open-stat seeds the handle cache so a
 subsequent FSTAT can use the open reply. Each session checks server support independently.
@@ -44,9 +44,16 @@ Space queries use the server's statvfs extension. Sync requires fsync@openssh.co
 
 libssh selects POSIX replacement when the server offers posix-rename@openssh.com.
 A conflicting rename mode returns unsupported. The worker never deletes the destination
-as a separate step. The [libssh patch](../cmake/libssh-fsetstat.patch) shares
+as a separate step. The [libssh patch](../cmake/libssh-sftp.patch) shares
 the SETSTAT encoder with FSETSTAT. Both adapters resize open files by binary handle.
-The client combines timestamp and permission updates where possible.
+Writable exports offer `update-stat@jay-waves.github.io` v1. Its request contains a uint32
+[option mask](../mount/mount_protocol.hpp), a path or binary handle string and v3 ATTRS.
+The reply contains v3 ATTRS read from the same open object. WinFsp consumes this result
+directly for SetBasic and SetSize. Allocation requests can shrink the file without growing it.
+An omitted timestamp is preserved by the OS. Read-only toggles retain unrelated mode bits.
+Ordinary v3 peers still need separate queries for missing fields and the final attributes.
+A concurrent rename cannot redirect an update after open. Other processes can still modify
+the object between syscalls. An error can follow a partial update and does not trigger retry.
 
 ## Native SFTP requests
 
@@ -64,7 +71,7 @@ calls a waiting bulk operation gets a turn. A failed write drains outstanding ac
 and returns an error without resubmitting the batch. Later blocks may already have reached disk.
 Large listings yield to queued interactive requests between entries.
 
-The [libssh request table](../cmake/libssh-requests.patch) holds 4096 slots per session.
+The [libssh request table](../cmake/libssh-sftp.patch) holds 4096 slots per session.
 A reply must match the full ID. Out-of-order replies keep their slots until consumed.
 Packets are limited to 1 MiB. Each directory handle admits at most 100,000 entries
 and 32 MiB of NAME packets across pages, including entries skipped by the adapter.
@@ -80,7 +87,7 @@ See [cache budgets and performance targets](HANDOFF.md#性能对照).
 
 ## End markers and directory changes
 
-The [libssh patch](../cmake/libssh-events.patch) offers two v1 extensions during INIT.
+The [libssh patch](../cmake/libssh-sftp.patch) offers two v1 extensions during INIT.
 Only an echoed extension enables its wire format. Standard SFTP servers retain ordinary EOF
 status replies and time-based caching.
 
@@ -101,7 +108,7 @@ status replies and time-based caching.
 
 Build the probe from a configured tree, then run the [integration scenario](../tests/integration/mount_native_test.go)
 from the repository root. The probe uses the worker's SSH and SFTP code with a local Go server.
-It checks overlapping reads, EOF, seeking, metadata request counts, LRU eviction, expiry
+It checks multiple outstanding READ requests, EOF, seeking, metadata request counts, LRU eviction, expiry
 and Snappy interoperability with Go in both directions. A second scenario checks creation,
 multi-request writes, overwrite visibility, sync, truncation, rename and directory cleanup.
 
@@ -151,7 +158,11 @@ the directory handle and a child path. It opens for reading and returns the same
 and attributes as open-stat. A rename of the parent does not redirect the lookup.
 
 The [server](../mount/mount_server.cpp) owns one table of at most 1,024 open files per
-session. Requests execute in order. The existing open-stat extension returns attributes
+session. Consecutive READs can finish out of order. The [read workers](../mount/export_reads.hpp)
+share the stable handle table, use explicit offsets and serialize complete output frames.
+There are 4–16 workers per active read pool and at most 256 queued or executing reads.
+Every other request drains earlier reads before accessing the table. The OS may serialize
+I/O on a single synchronous Windows handle. The open-stat extension returns attributes
 from the opened handle in one reply. Subsequent reads, writes, FSTAT, size changes and
 sync use that handle even when the path is replaced. Create with truncation opens and then
 truncates the same handle. These two steps are visible to other processes.

@@ -14,9 +14,14 @@
 - [原生探针](../tests/integration/native/mount_probe.cpp) 已覆盖 open-stat、合并属性修改、
   按类型删除、整窗 EOF 后追加和目录分页。对应 Go 补丁及旧挂载握手已删除。
 - 继续迁移 [Go 补丁](../scripts/patches/sftp.patch) 中的 realpath-stat、directory-watch、
-  并发读和 Windows localfs。验证通知与乱序回复交错、订阅淘汰、队列溢出和重连。
+  Windows localfs。验证通知与乱序回复交错、订阅淘汰、队列溢出和重连。
+- [导出端](../mount/export_reads.hpp) 已接手并发 READ，移除 Go ParallelReads 和借用写缓冲补丁。
+  现有探针检查客户端有多个在途请求。仍需验证磁盘读取重叠、乱序回复、关闭屏障和异常退出。
+- [update-stat](../mount/mount_protocol.hpp) 在同一打开对象上修改并返回属性。核对接口两端的
+  时间保留、只读位、改名竞态、仅缩小分配和普通 v3 降级。多步更新不保证回滚。
 - 原生请求表、目录限额、调度和分操作统计已静态迁移，删除了 Go packetstream 和准入钩子。
-  本轮尚未编译。下一次统一验证补丁顺序、ID 回绕、重复回复、目录跨页超限和批次超时。
+  [libssh 补丁](../cmake/libssh-sftp.patch) 已合并。两轮静态迁移尚未编译，下一次从干净的
+  依赖源码统一构建，验证 ID 回绕、重复回复、目录跨页超限和批次超时。
   Go 基准仅保留普通客户端对照，原生并发基准和阻塞 stdio 超时仍待补。
 - 递归复制迁移后接入原生 match-sha256，验证校验期间的写入和替换。
 

@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,8 +31,9 @@ import (
 
 type nativeReadHandler struct {
 	verifyUpdates  bool
+	verifyCache    bool
 	rejectedWrites atomic.Int32
-	overlapHandler
+	localfs.ServerHandler
 	home          string
 	disconnect    func() error
 	missing       atomic.Int32
@@ -99,24 +99,20 @@ func (f nativeWriteFile) SetStat(attrs *sshfx.Attributes) error {
 }
 
 func (h *nativeReadHandler) Open(ctx context.Context, req *sshfx.OpenPacket) (sftp.FileHandler, error) {
-	if h.later == nil {
-		if !h.verifyUpdates {
-			return h.ServerHandler.Open(ctx, req)
-		}
-		file, err := h.ServerHandler.Open(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		if filepath.Base(req.Filename) == "rejected" {
-			return rejectedWriteFile{file, &h.rejectedWrites}, nil
-		}
-		return nativeWriteFile{file.(sftp.SetStatFileHandler), &h.handleUpdates}, nil
-	}
-	file, err := h.overlapHandler.Open(ctx, req)
+	file, err := h.ServerHandler.Open(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	return nativeCacheFile{file}, nil
+	if h.verifyCache {
+		return nativeCacheFile{file}, nil
+	}
+	if !h.verifyUpdates {
+		return file, nil
+	}
+	if filepath.Base(req.Filename) == "rejected" {
+		return rejectedWriteFile{file, &h.rejectedWrites}, nil
+	}
+	return nativeWriteFile{file.(sftp.SetStatFileHandler), &h.handleUpdates}, nil
 }
 
 func (h *nativeReadHandler) LStat(ctx context.Context, req *sshfx.LStatPacket) (*sshfx.Attributes, error) {
@@ -280,10 +276,7 @@ func TestNativeMountCancellation(t *testing.T) {
 
 func runNativeProbe(t *testing.T, probe, root, fixture string, readOnly bool) ([]byte, *nativeReadHandler) {
 	t.Helper()
-	handler := &nativeReadHandler{home: mountTestRemotePath(root), verifyUpdates: fixture == "write-probe"}
-	if readOnly {
-		handler.later = make(chan struct{})
-	}
+	handler := &nativeReadHandler{home: mountTestRemotePath(root), verifyUpdates: fixture == "write-probe", verifyCache: readOnly}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	cmd, wait := nativeMountCommand(t, ctx, probe, "~", fixture, readOnly, handler)
@@ -323,6 +316,9 @@ func runNativeProbe(t *testing.T, probe, root, fixture string, readOnly bool) ([
 	var metrics map[string]any
 	if err := json.Unmarshal(log.Bytes(), &metrics); err != nil {
 		t.Fatal(err, log.String())
+	}
+	if peak, ok := metrics["peak"].(float64); readOnly && (!ok || peak < 2) {
+		t.Fatalf("bulk reads did not overlap on the wire: %v", metrics)
 	}
 	if readOnly && (metrics["read_hits"] != float64(1) || metrics["stat_hits"] != float64(2) || metrics["list_hits"] != float64(1)) {
 		t.Fatalf("unexpected worker cache counters: %v", metrics)
@@ -382,43 +378,10 @@ func serveNativeProbe(listener net.Listener, config *ssh.ServerConfig, handler *
 		return err
 	}
 	server := sftp.Server{
-		Handler: handler, Debug: io.Discard, ParallelReads: true,
+		Handler: handler, Debug: io.Discard,
 		MaxDataLength: mnt.SFTPDataLength,
 	}
 	return server.Serve(stream)
-}
-
-type overlapHandler struct {
-	localfs.ServerHandler
-	later chan struct{}
-}
-
-func (h *overlapHandler) Open(ctx context.Context, req *sshfx.OpenPacket) (sftp.FileHandler, error) {
-	file, err := h.ServerHandler.Open(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return &overlapFile{FileHandler: file, later: h.later}, nil
-}
-
-type overlapFile struct {
-	once sync.Once
-	sftp.FileHandler
-	later chan struct{}
-}
-
-func (f *overlapFile) ReadAt(b []byte, off int64) (int, error) {
-	// Release the first read only when the second has reached the filesystem.
-	if off == 0 {
-		select {
-		case <-f.later:
-		case <-time.After(2 * time.Second):
-			return 0, os.ErrDeadlineExceeded
-		}
-	} else {
-		f.once.Do(func() { close(f.later) })
-	}
-	return f.FileHandler.ReadAt(b, off)
 }
 
 func mountTestRemotePath(local string) string {

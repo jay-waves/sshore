@@ -236,54 +236,6 @@ index 0000000..a5bc2a5
 +// PacketTypeDirectoryChange is private to the negotiated directory-watch extension.
 +// Its request-ID field is zero and cannot acknowledge an outstanding request.
 +const PacketTypeDirectoryChange PacketType = 210
-diff --git a/encoding/ssh/filexfer/fxp.go b/encoding/ssh/filexfer/fxp.go
-index 0760c84..d0a929c 100644
---- a/encoding/ssh/filexfer/fxp.go
-+++ b/encoding/ssh/filexfer/fxp.go
-@@ -126,9 +126,8 @@ func (f PacketType) String() string {
- }
- 
- var (
--	readPool   = sync.NewPool[ReadPacket](64)
--	writePool  = sync.NewPool[WritePacket](64)
--	wrDataPool = sync.NewSlicePool[[]byte](64, DefaultMaxDataLength)
-+	readPool  = sync.NewPool[ReadPacket](64)
-+	writePool = sync.NewPool[WritePacket](64)
- )
- 
- // PoolReturn adds a packet to an internal pool for its type, if one exists.
-@@ -141,7 +140,6 @@ func PoolReturn(p Packet) {
- 	case *ReadPacket:
- 		readPool.Put(p)
- 	case *WritePacket:
--		wrDataPool.Put(p.Data)
- 		writePool.Put(p)
- 	}
- }
-diff --git a/encoding/ssh/filexfer/handle_packets.go b/encoding/ssh/filexfer/handle_packets.go
-index 79458c2..a5df574 100644
---- a/encoding/ssh/filexfer/handle_packets.go
-+++ b/encoding/ssh/filexfer/handle_packets.go
-@@ -145,13 +145,17 @@ func (p *WritePacket) MarshalPacket(reqid uint32, b []byte) (header, payload []b
- // This means this _does not_ alias any of the data buffer that is passed in.
- func (p *WritePacket) UnmarshalPacketBody(buf *Buffer) (err error) {
- 	hint := p.Data
-+	err = p.unmarshalBorrowed(buf)
-+	p.Data = append(hint[:0], p.Data...)
-+	return err
-+}
- 
-+func (p *WritePacket) unmarshalBorrowed(buf *Buffer) error {
- 	*p = WritePacket{
- 		Handle: buf.ConsumeString(),
- 		Offset: buf.ConsumeUint64(),
--		Data:   buf.ConsumeBytesCopy(hint),
-+		Data:   buf.ConsumeBytes(),
- 	}
--
- 	return buf.Err
- }
- 
 diff --git a/encoding/ssh/filexfer/packet_transport.go b/encoding/ssh/filexfer/packet_transport.go
 new file mode 100644
 index 0000000..6c4f0c8
@@ -330,31 +282,6 @@ index 0000000..6c4f0c8
 +	}
 +	return nil
 +}
-diff --git a/encoding/ssh/filexfer/packets.go b/encoding/ssh/filexfer/packets.go
-index 43122a9..156db40 100644
---- a/encoding/ssh/filexfer/packets.go
-+++ b/encoding/ssh/filexfer/packets.go
-@@ -282,16 +282,15 @@ func (p *RequestPacket) UnmarshalFrom(buf *Buffer) error {
- 		return err
- 	}
- 
--	if wrPkt, ok := req.(*WritePacket); ok {
--		wrPkt.Data = wrDataPool.Get()
--	}
--
- 	*p = RequestPacket{
- 		RequestID: buf.ConsumeUint32(),
- 		Request:   req,
- 	}
- 
--	return p.Request.UnmarshalPacketBody(buf)
-+	if write, ok := req.(*WritePacket); ok {
-+		return write.unmarshalBorrowed(buf)
-+	}
-+	return req.UnmarshalPacketBody(buf)
- }
- 
- // UnmarshalBinary decodes a full request packet out of the given data.
 diff --git a/localfs/file.go b/localfs/file.go
 index b350b84..9412f05 100644
 --- a/localfs/file.go
@@ -1334,24 +1261,20 @@ index 0000000..39e232b
 +	return &sshfx.NamePacket{Entries: []*sshfx.NameEntry{{Filename: resolved, Attrs: *attrs}}}, nil
 +}
 diff --git a/server.go b/server.go
-index 48a39bf..aad9e66 100644
+index 48a39bf..ce48686 100644
 --- a/server.go
 +++ b/server.go
-@@ -225,6 +225,13 @@ type Server struct {
+@@ -225,6 +225,9 @@ type Server struct {
  
  	Extensions map[string]string
  
-+	// ParallelReads allows concurrent ReadAt calls on the same file.
-+	// Other requests, including writes and closes, remain ordered.
-+	ParallelReads bool
-+
 +	// EnableRealPathStat allows the client to resolve and stat a path in one request.
 +	EnableRealPathStat bool
 +
  	Debug io.Writer
  
  	wg      sync.WaitGroup
-@@ -258,12 +265,6 @@ func (srv *Server) GracefulStop() error {
+@@ -258,12 +261,6 @@ func (srv *Server) GracefulStop() error {
  
  	srv.wg.Wait()
  
@@ -1364,7 +1287,7 @@ index 48a39bf..aad9e66 100644
  	return srv.err
  }
  
-@@ -278,6 +279,9 @@ func (srv *Server) handshake(conn io.ReadWriter, maxPktLen uint32) error {
+@@ -278,6 +275,9 @@ func (srv *Server) handshake(conn io.ReadWriter, maxPktLen uint32) error {
  	verPkt := sshfx.VersionPacket{
  		Version: sftpProtocolVersion,
  	}
@@ -1374,20 +1297,7 @@ index 48a39bf..aad9e66 100644
  
  	sshfx.RegisterExtendedPacketType[openssh.FSyncExtendedPacket]()
  	verPkt.Extensions = append(verPkt.Extensions, openssh.ExtensionFSync())
-@@ -442,7 +446,7 @@ func (srv *Server) safeMarshalPacket(reqID uint32, resp sshfx.Packet, outHint []
- // conn will be closed when this method returns.
- // Serve will return a non-nil error unless GracefulStop is called,
- // or an EOF is encountered at the end of a complete packet.
--func (srv *Server) Serve(conn io.ReadWriteCloser) error {
-+func (srv *Server) Serve(conn io.ReadWriteCloser) (serveErr error) {
- 	if srv.Handler == nil {
- 		conn.Close()
- 		return fmt.Errorf("sftp: server has no handler")
-@@ -497,14 +501,15 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
- 		return fmt.Errorf("sftp: handshake failure: %w", err)
- 	}
- 
-+	var output sync.Mutex
+@@ -500,11 +500,11 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
  	srv.wg.Add(1)
  	defer func() {
  		conn.Close()
@@ -1403,28 +1313,10 @@ index 48a39bf..aad9e66 100644
  	}()
  
  	var reqPkt sshfx.RequestPacket
-@@ -514,6 +519,43 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
+@@ -514,6 +514,23 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
  
  	srv.dataPktPool = sync.NewPool[sshfx.DataPacket](64)
  
-+	// Each worker owns its payload until the whole reply has been written.
-+	// READ decodes its handle into a string and retains no input scratch.
-+	var reads sync.WaitGroup
-+	var failed sync.Once
-+	var readErr error
-+	var buffers chan []byte
-+	if srv.ParallelReads {
-+		buffers = make(chan []byte, 8)
-+		for range cap(buffers) {
-+			buffers <- nil
-+		}
-+		defer func() {
-+			reads.Wait()
-+			if readErr != nil {
-+				serveErr = readErr
-+			}
-+		}()
-+	}
 +	reply := func(id uint32, resp sshfx.Packet, err error, out []byte) error {
 +		if resp == nil {
 +			resp = errorToStatus(err)
@@ -1436,8 +1328,6 @@ index 48a39bf..aad9e66 100644
 +		if err != nil {
 +			return err
 +		}
-+		output.Lock()
-+		defer output.Unlock()
 +		if err := sshfx.WritePacketParts(conn, hdr, payload); err != nil {
 +			return fmt.Errorf("sftp: write response: %w", err)
 +		}
@@ -1447,32 +1337,8 @@ index 48a39bf..aad9e66 100644
  	for {
  		select {
  		case <-srv.shutdown:
-@@ -544,33 +586,33 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
- 				return fmt.Errorf("sftp: read request packet: %w", err)
- 			}
- 
-+		} else if read, ok := reqPkt.Request.(*sshfx.ReadPacket); ok && buffers != nil {
-+			id, buf := reqPkt.RequestID, <-buffers
-+			reads.Go(func() {
-+				if buf == nil {
-+					buf = make([]byte, maxDataLen)
-+				}
-+				resp, err := srv.handle(read, buf, maxDataLen)
-+				if err := reply(id, resp, err, nil); err != nil {
-+					failed.Do(func() {
-+						readErr = err
-+						conn.Close()
-+					})
-+				}
-+				buffers <- buf
-+			})
-+			continue
+@@ -547,30 +564,9 @@ func (srv *Server) Serve(conn io.ReadWriteCloser) error {
  		} else {
-+			// A later mutation or CLOSE must never overtake an earlier read.
-+			reads.Wait()
-+			if readErr != nil {
-+				return readErr
-+			}
  			resp, err = srv.handle(reqPkt.Request, dataHint, maxDataLen)
  		}
 -
@@ -1503,7 +1369,7 @@ index 48a39bf..aad9e66 100644
  	}
  }
  
-@@ -672,6 +714,9 @@ func (srv *Server) handle(req sshfx.Packet, hint []byte, maxDataLen uint32) (pkt
+@@ -672,6 +668,9 @@ func (srv *Server) handle(req sshfx.Packet, hint []byte, maxDataLen uint32) (pkt
  		}, nil
  
  	case *sshfx.ExtendedPacket:

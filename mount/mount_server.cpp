@@ -1,5 +1,7 @@
 #include "export_watch.hpp"
-#include "mount_events.hpp"
+#include "export_reads.hpp"
+#include <atomic>
+#include "mount_protocol.hpp"
 #include <mutex>
 #include <libssh/sftp.h>
 #include <algorithm>
@@ -29,13 +31,6 @@ using namespace ssho;
 namespace fs = ssho::export_fs;
 namespace io = LLFIO_V2_NAMESPACE;
 using file = io::file_handle;
-constexpr str_view match_digest = "match-sha256@jay-waves.github.io";
-constexpr str_view realpath_stat = "realpath-stat@jay-waves.github.io";
-constexpr str_view statvfs_ext = "statvfs@openssh.com";
-constexpr str_view posix_rename = "posix-rename@openssh.com";
-constexpr str_view open_at = "open-at@jay-waves.github.io";
-constexpr str_view open_stat = "open-stat@jay-waves.github.io";
-constexpr str_view fsync_ext = "fsync@openssh.com";
 constexpr u32 max_handles = 1024;
 constexpr u32 max_packet = 1024 * 1024;
 static_assert(std::endian::native == std::endian::little);
@@ -72,10 +67,19 @@ u32 windows_mode(DWORD attributes) {
 #endif
 
 struct attribute_change {
-    u32 flags, mode{}, atime{}, mtime{};
+    u32 flags, options, mode{}, atime{}, mtime{};
     u64 size{};
 
-    explicit attribute_change(input in) : flags(in.number()) {
+    explicit attribute_change(input in, u32 opts = 0) : flags(in.number()), options(opts) {
+        const auto omit = options & (update::omit_access | update::omit_write);
+        const auto protection = options & (update::protect | update::unprotect);
+        if ((options & ~update::mask) || omit == (update::omit_access | update::omit_write) ||
+            (omit && !(flags & SSH_FILEXFER_ATTR_ACMODTIME)) ||
+            ((options & update::shrink_only) &&
+             (flags != SSH_FILEXFER_ATTR_SIZE || protection)) ||
+            protection == (update::protect | update::unprotect) ||
+            (protection && (flags & SSH_FILEXFER_ATTR_PERMISSIONS)))
+            throw failure{SSH_FX_BAD_MESSAGE};
         // Decode the entire packet before the first mutation.
         if (flags & ~(SSH_FILEXFER_ATTR_SIZE | SSH_FILEXFER_ATTR_PERMISSIONS | SSH_FILEXFER_ATTR_ACMODTIME))
             throw failure{SSH_FX_OP_UNSUPPORTED};
@@ -96,14 +100,14 @@ struct attribute_change {
 #ifdef _WIN32
     void apply(HANDLE handle) const {
         FILE_BASIC_INFO info{};
-        if (flags & SSH_FILEXFER_ATTR_PERMISSIONS) {
+        if ((flags & SSH_FILEXFER_ATTR_PERMISSIONS) || (options & (update::protect | update::unprotect))) {
             if (!GetFileInformationByHandleEx(handle, FileBasicInfo, &info, sizeof info))
                 throw std::system_error(GetLastError(), std::system_category());
             DWORD attrs = info.FileAttributes;
             info = {};
             if (!(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
                 attrs &= ~(FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_READONLY);
-                if (!(mode & 0222))
+                if ((options & update::protect) || (!(options & update::unprotect) && !(mode & 0222)))
                     attrs |= FILE_ATTRIBUTE_READONLY;
                 info.FileAttributes = attrs ? attrs : FILE_ATTRIBUTE_NORMAL;
             }
@@ -115,8 +119,10 @@ struct attribute_change {
                 throw std::system_error(GetLastError(), std::system_category());
         }
         if (flags & SSH_FILEXFER_ATTR_ACMODTIME) {
-            info.LastAccessTime.QuadPart = (atime + 11644473600LL) * 10000000;
-            info.LastWriteTime.QuadPart = (mtime + 11644473600LL) * 10000000;
+            if (!(options & update::omit_access))
+                info.LastAccessTime.QuadPart = (atime + 11644473600LL) * 10000000;
+            if (!(options & update::omit_write))
+                info.LastWriteTime.QuadPart = (mtime + 11644473600LL) * 10000000;
         }
         if ((info.FileAttributes || (flags & SSH_FILEXFER_ATTR_ACMODTIME)) &&
             !SetFileInformationByHandle(handle, FileBasicInfo, &info, sizeof info))
@@ -128,17 +134,30 @@ struct attribute_change {
             if (ftruncate(fd, off_t(size)))
                 throw std::system_error(errno, std::generic_category());
         }
-        if (flags & SSH_FILEXFER_ATTR_PERMISSIONS) {
+        if (options & (update::protect | update::unprotect)) {
+            struct stat current{};
+            if (fstat(fd, &current))
+                throw std::system_error(errno, std::generic_category());
+            auto before = current.st_mode & 07777u;
+            auto after = options & update::protect ? before & ~0222u : before | 0200u;
+            if (!S_ISDIR(current.st_mode) && before != after && fchmod(fd, after))
+                throw std::system_error(errno, std::generic_category());
+        } else if (flags & SSH_FILEXFER_ATTR_PERMISSIONS) {
             if (fchmod(fd, mode))
                 throw std::system_error(errno, std::generic_category());
         }
         if (flags & SSH_FILEXFER_ATTR_ACMODTIME) {
-            const timespec times[] = {{atime, 0}, {mtime, 0}};
+            const timespec times[] = {{atime, options & update::omit_access ? UTIME_OMIT : 0},
+                                      {mtime, options & update::omit_write ? UTIME_OMIT : 0}};
             if (futimens(fd, times))
                 throw std::system_error(errno, std::generic_category());
         }
     }
 #endif
+};
+
+struct counters {
+    u64 requests{}, received{}, sent{}, errors{};
 };
 
 struct reply {
@@ -185,11 +204,17 @@ struct reply {
                    u32(duration_cast<seconds>(st.st_mtim.time_since_epoch()).count()));
         return st.st_size;
     }
-    void send() const {
+    void send(counters *count = nullptr, u32 size = 0) const {
         static std::mutex output;
         std::lock_guard lock(output);
         auto len = std::byteswap(u32(data.size()));
         std::cout.write(reinterpret_cast<const char *>(&len), 4).write(data.data(), data.size()).flush();
+        if (count) {
+            ++count->requests;
+            count->received += size + 4;
+            count->sent += data.size() + 4;
+            count->errors += error;
+        }
     }
 };
 
@@ -405,9 +430,9 @@ struct session {
     struct entry {
         file f;
         u32 access;
-        u64 extent_hint{};
+        alignas(std::atomic_ref<u64>::required_alignment) u64 extent_hint{};
     };
-    // One stream owner executes requests in wire order, including close.
+    // Only the stream owner inserts or removes handles, between read groups.
     hash_map<str, entry> files;
     hash_map<str, directory> directories;
     u64 next = 0;
@@ -517,6 +542,43 @@ struct session {
         return out;
     }
 
+    // Resolve once. Even if a concurrent rename replaces the path, every
+    // mutation and the returned snapshot refer to the same opened object.
+    reply set_attributes(input in, u32 id, bool by_handle, bool snapshot = false, u32 options = 0) {
+        if (read_only)
+            throw failure{SSH_FX_PERMISSION_DENIED};
+        auto target = in.string();
+        attribute_change change(in, options);
+        const bool resize = change.flags & SSH_FILEXFER_ATTR_SIZE;
+        auto apply = [&](file &f) {
+            if ((options & update::shrink_only) && change.size >= f.maximum_extent().value())
+                change.flags &= ~SSH_FILEXFER_ATTR_SIZE;
+#ifdef _WIN32
+            change.apply(f.native_handle().h);
+#else
+            change.apply(f.native_handle().fd);
+#endif
+            if (!snapshot)
+                return status(id);
+            reply out(SSH_FXP_EXTENDED_REPLY, id);
+            out.attributes(f);
+            return out;
+        };
+        if (by_handle) {
+            auto it = files.find(str(target));
+            if (it == files.end())
+                throw failure{SSH_FX_FAILURE};
+            if (resize && !(it->second.access & SSH_FXF_WRITE))
+                throw failure{SSH_FX_PERMISSION_DENIED};
+            return apply(it->second.f);
+        }
+        auto path = resolve_path(target);
+        if (path.filename().empty() || path.filename() == ".")
+            throw failure{SSH_FX_PERMISSION_DENIED};
+        auto f = fs::open_file(root, path, resize ? fs::access::resize : fs::access::attributes);
+        return apply(f);
+    }
+
     reply mutate(input in, u8 op, u32 id, bool replace = false) {
         if (read_only)
             throw failure{SSH_FX_PERMISSION_DENIED};
@@ -527,17 +589,6 @@ struct session {
             return path.make_preferred();
         };
         auto path = operand();
-        if (op == SSH_FXP_SETSTAT) {
-            attribute_change change(in);
-            auto mode = change.flags & SSH_FILEXFER_ATTR_SIZE ? fs::access::resize : fs::access::attributes;
-            auto f = fs::open_file(root, path, mode);
-#ifdef _WIN32
-            change.apply(f.native_handle().h);
-#else
-            change.apply(f.native_handle().fd);
-#endif
-            return status(id);
-        }
         fs::path dest;
         if (op == SSH_FXP_RENAME)
             dest = operand();
@@ -581,8 +632,9 @@ struct session {
 #endif
         if (op == SSH_FXP_STAT || op == SSH_FXP_LSTAT || op == SSH_FXP_REALPATH)
             return lookup(in, id, op);
-        if (op == SSH_FXP_REMOVE || op == SSH_FXP_RMDIR || op == SSH_FXP_MKDIR ||
-            op == SSH_FXP_RENAME || op == SSH_FXP_SETSTAT)
+        if (op == SSH_FXP_SETSTAT || op == SSH_FXP_FSETSTAT)
+            return set_attributes(in, id, op == SSH_FXP_FSETSTAT);
+        if (op == SSH_FXP_REMOVE || op == SSH_FXP_RMDIR || op == SSH_FXP_MKDIR || op == SSH_FXP_RENAME)
             return mutate(in, op, id);
         if (op == SSH_FXP_OPEN)
             return open(in, id, false);
@@ -599,6 +651,10 @@ struct session {
         }
         if (op == SSH_FXP_EXTENDED) {
             auto ext = in.string();
+            if (ext == update_stat && !read_only) {
+                const auto options = in.number();
+                return set_attributes(in, id, options & update::handle, true, options);
+            }
             if (ext == limits_extension) {
                 in.finish();
                 reply out(SSH_FXP_EXTENDED_REPLY, id);
@@ -647,7 +703,7 @@ struct session {
         }
         switch (op) {
         case SSH_FXP_READDIR: case SSH_FXP_CLOSE: case SSH_FXP_READ: case SSH_FXP_WRITE:
-        case SSH_FXP_FSTAT: case SSH_FXP_FSETSTAT: case SSH_FXP_EXTENDED: break;
+        case SSH_FXP_FSTAT: case SSH_FXP_EXTENDED: break;
         default: throw failure{SSH_FX_OP_UNSUPPORTED};
         }
         auto key = str(in.string());
@@ -695,14 +751,18 @@ struct session {
             std::memcpy(out.data.data() + 5, &size, 4);
             // A hint can suppress a size query, never assert EOF. Recheck the
             // same handle at the boundary so a later append stays visible.
-            if (markers && n && (n < len || offset + n >= extent_hint)) {
+            std::atomic_ref hint(extent_hint);
+            if (markers && n && (n < len || offset + n >= hint.load(std::memory_order_relaxed))) {
                 auto extent = f.maximum_extent();
-                if (extent && offset + n >= (extent_hint = extent.value()))
-                    out.data.push_back(1);
+                if (extent) {
+                    hint.store(extent.value(), std::memory_order_relaxed);
+                    if (offset + n >= extent.value())
+                        out.data.push_back(1);
+                }
             }
             return out;
         } else {
-            if (!(access & SSH_FXF_WRITE) && op != SSH_FXP_FSETSTAT)
+            if (!(access & SSH_FXF_WRITE))
                 throw failure{SSH_FX_PERMISSION_DENIED};
             if (op == SSH_FXP_WRITE) {
                 auto offset = in.number<u64>();
@@ -715,15 +775,6 @@ struct session {
                     data.remove_prefix(n);
                     offset += n;
                 }
-            } else if (op == SSH_FXP_FSETSTAT) {
-                attribute_change change(in);
-                if (read_only || ((change.flags & SSH_FILEXFER_ATTR_SIZE) && !(access & SSH_FXF_WRITE)))
-                    throw failure{SSH_FX_PERMISSION_DENIED};
-#ifdef _WIN32
-                change.apply(f.native_handle().h);
-#else
-                change.apply(f.native_handle().fd);
-#endif
             } else {
                 in.finish();
                 f.barrier(file::barrier_kind::wait_all).value();
@@ -744,10 +795,8 @@ struct session {
     }
 
     int run() {
-        struct counters {
-            u64 requests{}, received{}, sent{}, errors{};
-        };
         std::array<counters, 256> totals{};
+        fs::parallel_reads reads;
         bool ready = false;
         str packet;
         u32 size;
@@ -769,6 +818,10 @@ struct session {
                     version.string(ext);
                     version.string("1");
                 }
+                if (!read_only) {
+                    version.string(update_stat);
+                    version.string("1");
+                }
                 version.string(statvfs_ext);
                 version.string("2");
                 negotiate(in, version);
@@ -776,16 +829,19 @@ struct session {
                 ready = true;
                 continue;
             }
-            auto out = dispatch(in, op, id);
-            out.send();
-            if (stats) {
-                auto &count = totals[op];
-                ++count.requests;
-                count.received += size + 4;
-                count.sent += out.data.size() + 4;
-                count.errors += out.error;
+            auto *count = stats ? &totals[op] : nullptr;
+            // An exported handle is a decimal u64. Never queue a large
+            // malformed packet or retain a view into the next input frame.
+            if (op == SSH_FXP_READ && in.data.size() <= 4 + 20 + 8 + 4) {
+                reads.submit([this, body = str(in.data), id, count, size] {
+                    dispatch(input{body}, SSH_FXP_READ, id).send(count, size);
+                });
+                continue;
             }
+            reads.drain();
+            dispatch(in, op, id).send(count, size);
         }
+        reads.drain();
         if (stats) {
             for (size_t op = 0; op < totals.size(); ++op) {
                 const auto &c = totals[op];

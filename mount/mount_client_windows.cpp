@@ -135,34 +135,36 @@ struct context {
         if (!file.writable || !file.handle)
             return STATUS_ACCESS_DENIED;
         attrs info{};
+        if (r.op == op::SetSize) {
+            if (file.append_only)
+                return STATUS_ACCESS_DENIED;
+            attribute_update change{};
+            change.size = r.offset;
+            change.shrink_only = r.options != 0;
+            if (int rc = remote.setattr(nullptr, file.handle, change, &info))
+                return status(rc);
+            r.info = describe(info, true);
+            return STATUS_SUCCESS;
+        }
         if (r.options && !file.append_only) {
             if (int rc = remote.fstat(file.handle, info))
                 return status(rc);
         }
-        if (r.op == op::SetSize) {
-            if (file.append_only)
-                return STATUS_ACCESS_DENIED;
-            if (!r.options || r.offset < info.filesize) {
-                if (int rc = remote.truncate(nullptr, r.offset, file.handle))
-                    return status(rc);
+        if (file.append_only && r.options != 1)
+            return STATUS_ACCESS_DENIED;
+        if (r.options & 1)
+            r.offset = info.filesize;
+        if (r.options & 2) {
+            if (r.offset >= info.filesize) {
+                r.info = describe(info, true);
+                return STATUS_SUCCESS;
             }
-        } else {
-            if (file.append_only && r.options != 1)
-                return STATUS_ACCESS_DENIED;
-            if (r.options & 1)
-                r.offset = info.filesize;
-            if (r.options & 2) {
-                if (r.offset >= info.filesize) {
-                    r.info = describe(info, true);
-                    return STATUS_SUCCESS;
-                }
-                r.length = UINT32(std::min<UINT64>(r.length, info.filesize - r.offset));
-            }
-            int n = remote.write(file.handle, r.offset, static_cast<const char *>(r.buffer), r.length);
-            if (n < 0)
-                return status(n);
-            r.transferred = n;
+            r.length = UINT32(std::min<UINT64>(r.length, info.filesize - r.offset));
         }
+        int n = remote.write(file.handle, r.offset, static_cast<const char *>(r.buffer), r.length);
+        if (n < 0)
+            return status(n);
+        r.transferred = n;
         return refresh(r, file);
     }
 
@@ -243,9 +245,11 @@ struct context {
             };
             if (!convert(r.offset, change.atime) || !convert(r.writeTime, change.mtime))
                 return STATUS_INVALID_PARAMETER;
-            if (int rc = remote.setattr(file->path.c_str(), file->handle, change))
+            attrs info{};
+            if (int rc = remote.setattr(file->path.c_str(), file->handle, change, &info))
                 return status(rc);
-            return refresh(r, *file);
+            r.info = describe(info, true);
+            return STATUS_SUCCESS;
         }
         if (r.op == op::write || r.op == op::SetSize)
             return update(r, *file);

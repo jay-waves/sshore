@@ -1,5 +1,5 @@
 #include "mount_watch.hpp"
-#include "mount_events.hpp"
+#include "mount_protocol.hpp"
 #include <libssh/sftp.h>
 
 #include <boost/capy/ex/run_async.hpp>
@@ -16,15 +16,8 @@
 #include <stdexcept>
 #include <type_traits>
 
-extern "C" int ssho_rename(sftp_session, const char *, const char *, int);
-extern "C" int ssho_fsetstat(sftp_file, sftp_attributes);
-
-extern "C" int ssho_match_sha256(sftp_session, const char *, const char *, const uint8_t *);
-extern "C" sftp_attributes ssho_path_stat(sftp_session, const char *, const char *, sftp_file *);
-
 namespace ssho {
 namespace {
-constexpr auto open_stat = "open-stat@jay-waves.github.io";
 using namespace std::chrono_literals;
 using std::span;
 using attributes = std::unique_ptr<sftp_attributes_struct, decltype([](sftp_attributes a) { sftp_attributes_free(a); })>;
@@ -138,13 +131,13 @@ void sftp_mount::initialize(bool managed, bool measure) {
         }
         return value;
     };
-    constexpr auto realpath_stat = "realpath-stat@jay-waves.github.io";
-    use_open_stat = !writable && sftp_extension_supported(sftp.get(), open_stat, "1");
-    const bool combined = sftp_extension_supported(sftp.get(), realpath_stat, "1");
+    use_open_stat = !writable && sftp_extension_supported(sftp.get(), open_stat.data(), "1");
+    use_update_stat = writable && sftp_extension_supported(sftp.get(), update_stat.data(), "1");
+    const bool combined = sftp_extension_supported(sftp.get(), realpath_stat.data(), "1");
     attributes root_info;
     auto resolve = [&](const char *name, bool is_root) {
         if (is_root && combined) {
-            root_info.reset(ssho_path_stat(sftp.get(), realpath_stat, name, nullptr));
+            root_info.reset(ssho_path_stat(sftp.get(), realpath_stat.data(), name, nullptr));
             if (!root_info)
                 throw std::runtime_error("Cannot resolve SFTP root");
             return str(root_info->name);
@@ -225,11 +218,10 @@ int sftp_mount::error() const {
 }
 
 result<bool, int> sftp_mount::match_sha256(const str &path, const arr<u8, 32> &digest) {
-    constexpr auto extension = "match-sha256@jay-waves.github.io";
     auto guard = queue.acquire();
-    if (!sftp_extension_supported(sftp.get(), extension, "1"))
+    if (!sftp_extension_supported(sftp.get(), match_digest.data(), "1"))
         return std::unexpected(-EOPNOTSUPP);
-    const int match = ssho_match_sha256(sftp.get(), extension, (root + path).c_str(), digest.data());
+    const int match = ssho_match_sha256(sftp.get(), match_digest.data(), (root + path).c_str(), digest.data());
     if (match < 0)
         return std::unexpected(error());
     return match == 1;
@@ -357,7 +349,7 @@ int sftp_mount::open(const str &path, sftp_file &handle, int flags, unsigned mod
     // v1 has no create flags. Only read-only mounts retain handle metadata.
     if (use_open_stat) {
         sftp_file opened = nullptr;
-        attributes a(ssho_path_stat(sftp.get(), open_stat, name.c_str(), &opened));
+        attributes a(ssho_path_stat(sftp.get(), open_stat.data(), name.c_str(), &opened));
         if (!a)
             return error();
         auto value = describe(a.get());
@@ -484,7 +476,7 @@ int sftp_mount::space(filesystem_space &out) {
         out = volume;
         return 0;
     }
-    if (!sftp_extension_supported(sftp.get(), "statvfs@openssh.com", "2"))
+    if (!sftp_extension_supported(sftp.get(), statvfs_ext.data(), "2"))
         return -EOPNOTSUPP;
     std::unique_ptr<sftp_statvfs_struct, decltype(&sftp_statvfs_free)> space(
         sftp_statvfs(sftp.get(), root.empty() ? "/" : root.c_str()), sftp_statvfs_free);
@@ -525,7 +517,7 @@ int sftp_mount::fstat(sftp_file handle, attrs &info) {
 
 int sftp_mount::sync(sftp_file handle) {
     auto guard = queue.acquire();
-    if (!sftp_extension_supported(sftp.get(), "fsync@openssh.com", "1"))
+    if (!sftp_extension_supported(sftp.get(), fsync_ext.data(), "1"))
         return -EOPNOTSUPP;
     return sftp_fsync(handle) == SSH_OK ? 0 : error();
 }
@@ -550,7 +542,7 @@ int sftp_mount::rename(const char *from, const char *to, bool replace) {
         return -EROFS;
     auto guard = queue.acquire();
     // Never emulate atomic replacement with unlink followed by rename.
-    if (replace && !sftp_extension_supported(sftp.get(), "posix-rename@openssh.com", "1"))
+    if (replace && !sftp_extension_supported(sftp.get(), posix_rename.data(), "1"))
         return -EOPNOTSUPP;
     return ssho_rename(sftp.get(), (root + from).c_str(), (root + to).c_str(), replace) == SSH_OK
                ? 0 : error();
@@ -562,29 +554,57 @@ int sftp_mount::truncate(const char *path, u64 size, sftp_file file) {
     return setattr(path, file, change);
 }
 
-int sftp_mount::setattr(const char *path, sftp_file file, attribute_update change) {
+int sftp_mount::setattr(const char *path, sftp_file file, attribute_update change, attrs *updated) {
     if (!writable)
         return -EROFS;
-    // Keep the whole read/modify/write on one session. Writable mounts bypass all caches.
     auto guard = queue.acquire();
     const str name = file ? str{} : root + path;
-    auto apply = [&](sftp_attributes_struct &a) {
-        int rc = file ? ssho_fsetstat(file, &a) : sftp_setstat(sftp.get(), name.c_str(), &a);
-        return rc == SSH_OK ? 0 : error();
+    auto inspect = [&] { return attributes(file ? sftp_fstat(file) : sftp_stat(sftp.get(), name.c_str())); };
+    auto apply = [&](sftp_attributes_struct &a, u32 options, sftp_attributes *result) {
+        return ssho_set_attributes(sftp.get(), file ? nullptr : name.c_str(), file ? file->handle : nullptr,
+                                   &a, result ? update_stat.data() : nullptr, options, result);
     };
+    if (change.shrink_only && (!change.size || change.atime || change.mtime || change.mode || change.read_only))
+        return -EINVAL;
+    const bool partial_time = change.atime.has_value() != change.mtime.has_value();
+    const bool combined = use_update_stat && (updated || partial_time || change.read_only || change.shrink_only);
+    if (change.shrink_only && !combined) {
+        auto old = inspect();
+        if (!old)
+            return error();
+        if (!(old->flags & SSH_FILEXFER_ATTR_SIZE))
+            return -EOPNOTSUPP;
+        if (*change.size >= old->size) {
+            if (updated) {
+                auto value = describe(old.get());
+                if (!value)
+                    return -EIO;
+                *updated = *value;
+            }
+            return 0;
+        }
+    }
     sftp_attributes_struct a{};
     if (change.size) {
         a.flags = SSH_FILEXFER_ATTR_SIZE;
         a.size = *change.size;
-        // A truncate can advance mtime. Only sample the missing mtime afterwards.
-        if (change.atime && !change.mtime) {
-            if (int rc = apply(a))
-                return rc;
+        // Ordinary v3 requires both timestamps. Sample mtime after truncating.
+        if (!combined && change.atime && !change.mtime) {
+            if (apply(a, 0, nullptr) != SSH_OK)
+                return error();
             a = {};
         }
     }
-    if (change.read_only || change.atime.has_value() != change.mtime.has_value()) {
-        attributes old(file ? sftp_fstat(file) : sftp_stat(sftp.get(), name.c_str()));
+    u32 options = file ? update::handle : 0;
+    if (combined) {
+        if (change.shrink_only)
+            options |= update::shrink_only;
+        if (change.read_only)
+            options |= *change.read_only ? update::protect : update::unprotect;
+        if (partial_time)
+            options |= change.atime ? update::omit_write : update::omit_access;
+    } else if (change.read_only || partial_time) {
+        auto old = inspect();
         if (!old)
             return error();
         if (change.read_only && old->type != SSH_FILEXFER_TYPE_DIRECTORY) {
@@ -595,7 +615,7 @@ int sftp_mount::setattr(const char *path, sftp_file file, attribute_update chang
             if (mode != next)
                 change.mode = next;
         }
-        if (change.atime.has_value() != change.mtime.has_value()) {
+        if (partial_time) {
             if (!(old->flags & SSH_FILEXFER_ATTR_ACMODTIME))
                 return -EOPNOTSUPP;
             change.atime = change.atime.value_or(old->atime);
@@ -606,12 +626,31 @@ int sftp_mount::setattr(const char *path, sftp_file file, attribute_update chang
         a.flags |= SSH_FILEXFER_ATTR_PERMISSIONS;
         a.permissions = *change.mode & 07777;
     }
-    if (change.atime) {
+    if (change.atime || change.mtime) {
         a.flags |= SSH_FILEXFER_ATTR_ACMODTIME;
-        a.atime = *change.atime;
-        a.mtime = *change.mtime;
+        a.atime = change.atime.value_or(0);
+        a.mtime = change.mtime.value_or(0);
     }
-    return a.flags ? apply(a) : 0;
+    attributes result;
+    if (combined) {
+        // A failed response can follow a successful mutation. Never replay it.
+        if (apply(a, options, std::out_ptr(result)) != SSH_OK)
+            return error();
+    } else {
+        if (a.flags && apply(a, 0, nullptr) != SSH_OK)
+            return error();
+        if (updated)
+            result = inspect();
+    }
+    if (updated) {
+        if (!result)
+            return error();
+        auto value = describe(result.get());
+        if (!value)
+            return -EIO;
+        *updated = *value;
+    }
+    return 0;
 }
 
 // FUSE and WinFsp require a synchronous result. Only the session owner drives the context.

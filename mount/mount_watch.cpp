@@ -1,5 +1,5 @@
 #include "mount_watch.hpp"
-#include "mount_events.hpp"
+#include "mount_protocol.hpp"
 #include <libssh/sftp.h>
 #include <algorithm>
 #include <cstdio>
@@ -10,9 +10,6 @@
 #include <poll.h>
 #include <unistd.h>
 #endif
-
-extern "C" int ssho_watch_begin(sftp_session, const char *, const char *, uint32_t *);
-extern "C" int ssho_dispatch_one(sftp_session);
 
 namespace ssho {
 namespace {
