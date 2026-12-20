@@ -12,42 +12,6 @@
 #include <stdexcept>
 
 namespace ssho {
-static void check_lru() {
-    using namespace std::chrono_literals;
-    metadata_cache cache;
-    const auto now = std::chrono::steady_clock::now();
-    for (size_t i = 0; i < metadata_cache::capacity; ++i)
-        cache.remember(std::to_string(i), attrs{i, 0, false}, now);
-    if (!cache.find("0", now))
-        throw std::runtime_error("cache did not reach capacity");
-    cache.remember("missing", {}, now);
-    if (cache.find("1", now) || !cache.find("0", now) || !cache.find("2", now))
-        throw std::runtime_error("wrong LRU eviction");
-    cache.remember("missing", attrs{7, 0, false}, now + 500ms);
-    const auto *updated = cache.find("missing", now + 1s);
-    if (!updated || !*updated || (**updated).filesize != 7 || cache.find("0", now + 1s))
-        throw std::runtime_error("incorrect cache update or expiry");
-
-    metadata_cache directories;
-    auto large = std::make_shared<listing>(metadata_cache::entry_limit);
-    directories.remember_list("/", large, now);
-    if (directories.list("/", now + 4s) != large)
-        throw std::runtime_error("large directory expired early");
-    directories.remember_list("/next", std::make_shared<listing>(1), now + 4s);
-    if (directories.list("/", now + 4s) || !directories.list("/next", now + 4s) ||
-        directories.list("/next", now + 9s))
-        throw std::runtime_error("directory budget or expiry failed");
-    directories.remember_list("/", std::make_shared<listing>(metadata_cache::entry_limit + 1), now);
-    if (directories.list("/", now))
-        throw std::runtime_error("oversized directory cached");
-    directories.remember_file(&cache, attrs{42, 0, false});
-    if (!directories.file(&cache) || directories.file(&directories))
-        throw std::runtime_error("wrong handle identity");
-    directories.forget(&cache);
-    if (directories.file(&cache))
-        throw std::runtime_error("closed handle cached");
-}
-
 static void check_frames(const std::string &fixture) {
     std::ifstream input(fixture, std::ios::binary);
     std::string frame(std::istreambuf_iterator<char>{input}, {});
@@ -242,7 +206,6 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
     if (remote.read_write() || remote.truncate("/document", 0) != -EROFS ||
         remote.remove("/document", false) != -EROFS)
         throw std::runtime_error("read-only mode accepted mutation");
-    check_lru();
     attrs info{};
     if (!remote.list("/") || !remote.list("/") || remote.stat("/document", info) ||
         remote.stat("/missing", info) != -ENOENT || remote.stat("/missing", info) != -ENOENT)

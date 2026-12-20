@@ -46,6 +46,20 @@ GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 dist/ssho-build go build -o dist/darwin_a
 
 ## Development and tests
 
+[Native tests](tests/native/) use doctest. CTest discovers each `TEST_CASE` separately.
+Run them without containers, SSH services or a mounted filesystem. On Windows use
+`windows-x64` in the same commands.
+
+```sh
+cmake --preset linux-x64
+cmake --build --preset linux-x64 --target ssho-native-tests
+ctest --preset linux-x64
+```
+
+Use `-R mount` or `-R tunnel` with CTest to filter cases. Register new source files in
+[tests/native/CMakeLists.txt](tests/native/CMakeLists.txt). Keep service setup and
+[connected SFTP scenarios](docs/native-mount.md#test-without-mounting) in Go.
+
 `go run ./scripts dev` builds and runs from `dist/dev/`. Focused scenarios are available
 through `go run ./scripts test shell|tunnel|mount`. Unit tests use `go run ./scripts go test ./...`.
 Run [integration scenarios](tests/integration/) in the Fedora OpenSSH/FUSE fixture with

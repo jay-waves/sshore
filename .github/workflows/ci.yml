@@ -39,6 +39,10 @@ jobs:
       - run: go run ./scripts test tunnel
       - name: Build Linux integration fixture
         run: tests/integration/ssh_docker.sh build --ci
+      - name: Run Linux native tests
+        run: |
+          cmake --build --preset linux-x64 --target ssho-native-tests
+          ctest --preset linux-x64 --no-tests=error
       - name: Run Linux integration tests
         run: tests/integration/ssh_docker.sh test
       - run: go run ./scripts "$PACKAGE_VERSION"
@@ -81,7 +85,7 @@ jobs:
         run: |
           cmake --preset windows-x64
           cmake --build --preset windows-x64
-          ctest --preset windows-x64
+          ctest --preset windows-x64 --no-tests=error
           cmake --install target/windows-x64 --component ssho
       - name: Native SFTP pipeline
         shell: pwsh

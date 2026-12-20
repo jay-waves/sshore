@@ -1,7 +1,8 @@
+#include <doctest/doctest.h>
 #include "divert_batch.h"
 #include <array>
 
-int main() {
+TEST_CASE("tunnel-divert-batch: packet gaps preserve UDP data") {
     // A dropped prefix needs no copy. A UDP gap must remain readable.
     std::array<uint8_t, 8> data{0, 1, 2, 3, 4, 5, 6, 7};
     const auto original = data;
@@ -10,22 +11,29 @@ int main() {
     kept[1].length = 4;
     uint32_t offsets[]{1, 3};
     auto run = pack_divert_batch(data.data(), offsets, kept, 6, true);
-    if (run.data != data.data() + 1 || run.storage)
-        return 1;
+    REQUIRE(run.data == data.data() + 1);
+    REQUIRE_FALSE(run.storage);
     offsets[1] = 4;
     const uint8_t expected[]{1, 2, 4, 5, 6, 7};
     auto mixed = pack_divert_batch(data.data(), offsets, kept, 6, true);
-    if (data != original || std::memcmp(mixed.data, expected, sizeof expected))
-        return 2;
+    REQUIRE(data == original);
+    REQUIRE_FALSE(std::memcmp(mixed.data, expected, sizeof expected));
     auto dropped = pack_divert_batch(data.data(), offsets, kept, 6, false);
-    if (dropped.storage || std::memcmp(dropped.data, expected, sizeof expected))
-        return 3;
+    REQUIRE_FALSE(dropped.storage);
+    REQUIRE_FALSE(std::memcmp(dropped.data, expected, sizeof expected));
+}
 
+TEST_CASE("tunnel-divert-batch: group consecutive matching routes") {
     datagram packets[5]{};
     packets[2].tuple.sport = 53;
     group_datagrams(packets);
-    if (packets[0].run != 2 || packets[2].run != 1 || packets[3].run != 2)
-        return 4;
+    REQUIRE(packets[0].run == 2);
+    REQUIRE(packets[2].run == 1);
+    REQUIRE(packets[3].run == 2);
+}
+
+TEST_CASE("tunnel-divert-batch: replies preserve headers, payloads and interfaces") {
+    packet kept[2]{};
     // Empty datagrams need a real header. A later batch uses separate
     // scratch and must preserve both payloads and their interface contexts.
     std::array<uint8_t, 28> empty{};
@@ -38,11 +46,15 @@ int main() {
     divert_reply *items[]{&a, &b};
     std::vector<uint8_t> scratch;
     auto one = pack_divert_replies(std::span(items).first(1), scratch, kept);
-    if (one.data() != empty.data() || one[21] != 53 || one[25] != 8)
-        return 5;
+    REQUIRE(one.size() == empty.size());
+    REQUIRE(one.data() == empty.data());
+    REQUIRE(one[21] == 53);
+    REQUIRE(one[25] == 8);
     auto both = pack_divert_replies(items, scratch, kept);
-    if (both.size() != 58 || both[56] != 42 || both[57] != 43 || kept[1].address[0] != 77 ||
-        kept[1].length != 30 || payload[0] != 0)
-        return 6;
-    return 0;
+    REQUIRE(both.size() == 58);
+    REQUIRE(both[56] == 42);
+    REQUIRE(both[57] == 43);
+    REQUIRE(kept[1].address[0] == 77);
+    REQUIRE(kept[1].length == 30);
+    REQUIRE(payload[0] == 0);
 }

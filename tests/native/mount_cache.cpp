@@ -1,0 +1,77 @@
+#include <doctest/doctest.h>
+#include "mount_cache.hpp"
+
+using namespace ssho;
+
+TEST_CASE("mount-cache: invalidation respects subtree boundaries") {
+    metadata_cache cache;
+    auto snapshot = std::make_shared<listing>();
+    cache.remember_list("/", snapshot);
+    cache.remember("/src2/file", attrs{});
+    cache.remember_list("/src2", snapshot);
+    cache.remember("/src/tree/deep/file", attrs{});
+    cache.remember("/dst/tree/deep/file", std::nullopt);
+    cache.remember_list("/src/tree/deep", snapshot);
+    cache.remember_list("/dst/tree", snapshot);
+
+    // Moving tree between parents produces two directory notifications.
+    cache.invalidate("/src");
+    REQUIRE_FALSE(cache.find("/src/tree/deep/file"));
+    REQUIRE_FALSE(cache.list("/src/tree/deep"));
+    REQUIRE_FALSE(cache.list("/"));
+    REQUIRE(cache.find("/dst/tree/deep/file"));
+    cache.invalidate("/dst");
+    REQUIRE_FALSE(cache.find("/dst/tree/deep/file"));
+    REQUIRE_FALSE(cache.list("/dst/tree"));
+    REQUIRE(cache.find("/src2/file"));
+    REQUIRE(cache.list("/src2"));
+    cache.invalidate("/");
+    REQUIRE_FALSE(cache.find("/src2/file"));
+    REQUIRE_FALSE(cache.list("/src2"));
+    cache.remember_file(&cache, attrs{});
+    cache.invalidate({});
+    CHECK_FALSE(cache.file(&cache));
+}
+
+TEST_CASE("mount-cache: LRU eviction and metadata expiry") {
+    using namespace std::chrono_literals;
+    metadata_cache cache;
+    const auto now = std::chrono::steady_clock::now();
+    for (size_t i = 0; i < metadata_cache::capacity; ++i)
+        cache.remember(std::to_string(i), attrs{i, 0, false}, now);
+    REQUIRE(cache.find("0", now));
+    cache.remember("missing", {}, now);
+    REQUIRE_FALSE(cache.find("1", now));
+    REQUIRE(cache.find("0", now));
+    REQUIRE(cache.find("2", now));
+    cache.remember("missing", attrs{7, 0, false}, now + 500ms);
+    const auto *updated = cache.find("missing", now + 1s);
+    REQUIRE(updated);
+    REQUIRE(*updated);
+    REQUIRE((**updated).filesize == 7);
+    REQUIRE_FALSE(cache.find("0", now + 1s));
+}
+
+TEST_CASE("mount-cache: directory budget and expiry") {
+    using namespace std::chrono_literals;
+    const auto now = std::chrono::steady_clock::now();
+    metadata_cache directories;
+    auto large = std::make_shared<listing>(metadata_cache::entry_limit);
+    directories.remember_list("/", large, now);
+    REQUIRE(directories.list("/", now + 4s) == large);
+    directories.remember_list("/next", std::make_shared<listing>(1), now + 4s);
+    REQUIRE_FALSE(directories.list("/", now + 4s));
+    REQUIRE(directories.list("/next", now + 4s));
+    REQUIRE_FALSE(directories.list("/next", now + 9s));
+    directories.remember_list("/", std::make_shared<listing>(metadata_cache::entry_limit + 1), now);
+    REQUIRE_FALSE(directories.list("/", now));
+}
+
+TEST_CASE("mount-cache: handle identity and close") {
+    metadata_cache directories, cache;
+    directories.remember_file(&cache, attrs{42, 0, false});
+    REQUIRE(directories.file(&cache));
+    REQUIRE_FALSE(directories.file(&directories));
+    directories.forget(&cache);
+    REQUIRE_FALSE(directories.file(&cache));
+}

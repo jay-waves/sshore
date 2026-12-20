@@ -111,9 +111,10 @@ End markers are required. Directory notifications are advisory.
 Build the probe from a configured tree, then run the [integration scenario](../tests/integration/mount_native_test.go)
 from the repository root. The probe uses the worker's SSH and SFTP code with a local SSH fixture
 that executes the real C++ export.
-It checks multiple outstanding READ requests, EOF, seeking, metadata request counts, LRU eviction, expiry
+It checks multiple outstanding READ requests, EOF, seeking, metadata request counts
 and Snappy interoperability with Go in both directions. A second scenario checks creation,
 multi-request writes, overwrite visibility, sync, truncation, rename and directory cleanup.
+[Cache tests](../tests/native/mount_cache.cpp) cover LRU eviction and expiry without a connection.
 
 ```sh
 cmake --build --preset linux-x64 --target ssho-sftp-probe ssho-export
