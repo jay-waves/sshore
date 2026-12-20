@@ -1,3 +1,6 @@
+add_executable(ssho-sftp-probe EXCLUDE_FROM_ALL probes/mount_probe.cpp probes/mount_watch_probe.cpp)
+target_link_libraries(ssho-sftp-probe PRIVATE ssho-sftp)
+
 set(bin "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
 function(integration_test suite pattern)
     add_test(NAME integration-${suite}

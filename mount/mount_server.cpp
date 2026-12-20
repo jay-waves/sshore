@@ -1,5 +1,6 @@
 #include "ssh_client.hpp"
 #include "mount_link.hpp"
+#include "snappy_frame.hpp"
 #include "export_watch.hpp"
 #include "windows_root.hpp"
 #include "byte_order.hpp"
@@ -218,15 +219,29 @@ struct reply {
                    u32(duration_cast<seconds>(st.st_mtim.time_since_epoch()).count()));
         return st.st_size;
     }
-    void send(export_link &link, counters *count = nullptr, u32 size = 0) {
-        store_uint(data.data(), u32(data.size() - prefix));
-        link.write(data);
+    void send(export_link &link, counters *count = nullptr, u32 size = 0, bool snappy = false) {
+        // Worker-local storage stays valid until the synchronous write returns.
+        str *packet = &data;
+        if (snappy && type() == SSH_FXP_DATA) {
+            thread_local str encoded;
+            constexpr auto payload = body + sizeof(u32);
+            const auto length = load_uint<u32>(data.data() + body);
+            const auto bytes = str_view(data).substr(payload, length);
+            if (compress_payload(bytes, encoded, payload)) {
+                std::memcpy(encoded.data(), data.data(), body);
+                store_uint(encoded.data() + body, snappy_flag | u32(encoded.size() - payload));
+                encoded.append(data, payload + length); // Optional EOF marker.
+                packet = &encoded;
+            }
+        }
+        store_uint(packet->data(), u32(packet->size() - prefix));
+        link.write(*packet);
         static std::mutex metrics;
         if (count) {
             std::lock_guard lock(metrics);
             ++count->requests;
             count->received += size + 4;
-            count->sent += data.size();
+            count->sent += packet->size();
             count->errors += error;
         }
     }
@@ -451,6 +466,8 @@ struct session {
     bool exclude_tree;
     export_link &link;
     bool markers{};
+    bool snappy{};
+    str decoded_write;
     box<fs::directory_watches> watches;
 
     str select(str_view request) {
@@ -494,6 +511,7 @@ struct session {
             if (value != "1")
                 continue;
             markers |= name == end_markers;
+            snappy |= name == "snappy@jay-waves.github.io";
             requested |= name == directory_watch;
         }
         if (request || mode != source::local) {
@@ -503,6 +521,10 @@ struct session {
             version.string(mount_identity);
             version.string(str(read_only ? "r" : "w") + (stats ? "1" : "0") + host_name() + paths);
             requested &= read_only;
+        }
+        if (snappy) {
+            version.string("snappy@jay-waves.github.io");
+            version.string("1");
         }
         if (markers) {
             version.string(end_markers);
@@ -901,8 +923,19 @@ struct session {
                 throw failure{SSH_FX_PERMISSION_DENIED};
             if (op == SSH_FXP_WRITE) {
                 auto offset = in.number<u64>();
-                auto data = in.string();
+                const auto length = in.number();
+                auto data = in.take(length & ~snappy_flag);
                 in.finish();
+                if (length & snappy_flag) {
+                    if (!snappy)
+                        throw failure{SSH_FX_BAD_MESSAGE};
+                    if (decoded_write.empty())
+                        decoded_write.resize(transfer_block);
+                    const auto size = decompress_payload(data, decoded_write);
+                    if (!size)
+                        throw failure{SSH_FX_BAD_MESSAGE};
+                    data = str_view(decoded_write).substr(0, size);
+                }
                 while (!data.empty()) {
                     auto n = f.write(offset, {{reinterpret_cast<const io::byte *>(data.data()), data.size()}}).value();
                     if (!n)
@@ -969,12 +1002,12 @@ struct session {
             // malformed packet or retain a view into the next input frame.
             if (op == SSH_FXP_READ && in.data.size() <= 4 + 20 + 8 + 4) {
                 reads.submit([this, body = str(in.data), id, count, size] {
-                    dispatch(input{body}, SSH_FXP_READ, id).send(link, count, size);
+                    dispatch(input{body}, SSH_FXP_READ, id).send(link, count, size, snappy);
                 });
                 continue;
             }
             reads.drain();
-            dispatch(in, op, id).send(link, count, size);
+            dispatch(in, op, id).send(link, count, size, snappy);
         }
         reads.drain();
         if (stats) {

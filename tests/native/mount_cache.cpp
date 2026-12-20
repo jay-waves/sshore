@@ -3,6 +3,21 @@
 
 using namespace ssho;
 
+TEST_CASE("mount-cache: reads must fit a live window on the same handle") {
+    read_cache<const void *> cache;
+    std::string block(4096, 'a');
+    block.back() = 'z';
+    char out[2]{};
+    cache.remember(&block, 10, block);
+    REQUIRE(cache.copy(&block, 10 + block.size() - 2, out));
+    CHECK(std::string_view(out, 2) == "az");
+    CHECK_FALSE(cache.copy(&block, 9, out));
+    CHECK_FALSE(cache.copy(&block, 10 + block.size() - 1, out));
+    CHECK_FALSE(cache.copy(&cache, 10, out));
+    cache.forget(&block);
+    CHECK_FALSE(cache.copy(&block, 10, out));
+}
+
 TEST_CASE("mount-cache: invalidation respects subtree boundaries") {
     metadata_cache cache;
     auto snapshot = std::make_shared<listing>();

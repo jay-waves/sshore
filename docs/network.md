@@ -102,7 +102,8 @@ Reconnecting to another target opens a new stream. Both platforms batch replies 
 
 ## Transparent compression
 
-Native mounts send SFTP frames directly. Snappy interoperability is exercised by the probe.
+Native mounts negotiate [Snappy for SFTP file data](sftp.md). Small payloads and data
+that would grow with framing stay uncompressed.
 Remote PTY output and `go` stdout compress only when the available bytes yield a net saving.
 Prompts go out immediately. Stdin, separate stderr, ping and
 forwarded TCP/UDP payloads travel uncompressed. See [measurements](benchmark.md).

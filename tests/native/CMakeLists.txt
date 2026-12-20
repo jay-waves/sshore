@@ -6,11 +6,11 @@ FetchContent_Declare(doctest
 FetchContent_MakeAvailable(doctest)
 
 add_executable(ssho-native-tests mount_cache.cpp mount_path.cpp mount_transport.cpp
-    tunnel_datagram.cpp
+    mount_snappy.cpp tunnel_datagram.cpp
     "${PROJECT_SOURCE_DIR}/tunnel/yamux.cpp")
 target_include_directories(ssho-native-tests PRIVATE
     "${PROJECT_SOURCE_DIR}/common" "${PROJECT_SOURCE_DIR}/mount" "${PROJECT_SOURCE_DIR}/tunnel")
-target_link_libraries(ssho-native-tests PRIVATE ssh::ssh doctest::doctest_with_main unordered_dense::unordered_dense)
+target_link_libraries(ssho-native-tests PRIVATE ssh::ssh ssho-snappy doctest::doctest_with_main unordered_dense::unordered_dense)
 
 if(WIN32)
     target_sources(ssho-native-tests PRIVATE

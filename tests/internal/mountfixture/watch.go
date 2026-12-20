@@ -1,4 +1,4 @@
-package mnt
+package mountfixture
 
 import (
 	"bytes"
@@ -13,9 +13,8 @@ import (
 	"time"
 )
 
-// RunWatch connects two native workers. Go owns the carrier so compression
-// and bandwidth limits can be exercised without changing the SFTP codec.
-func RunWatch(t testing.TB, scenario string, count int, compress bool, wrap func(net.Conn) net.Conn) []byte {
+// RunWatch connects the native workers over an optionally rate-limited pipe.
+func RunWatch(t testing.TB, scenario string, count int, wrap func(net.Conn) net.Conn) []byte {
 	t.Helper()
 	probe, server := os.Getenv("SSHO_SFTP_PROBE"), os.Getenv("SSHO_FS_SERVER")
 	if probe == "" || server == "" {
@@ -42,14 +41,13 @@ func RunWatch(t testing.TB, scenario string, count int, compress bool, wrap func
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- ServeNative(ctx, server, root, SFTPStream(peer, compress), "--read-only")
+		done <- ServeNative(ctx, server, root, peer, "--read-only")
 	}()
-	stream := SFTPStream(local, compress)
 	cmd := exec.CommandContext(ctx, probe)
 	cmd.Env = append(os.Environ(), "SSHO_MOUNT_SCENARIO="+scenario, "SSHO_WATCH_COUNT="+strconv.Itoa(count))
 	cmd.Dir = root
 	var log bytes.Buffer
-	cmd.Stdout, cmd.Stderr = stream, &log
+	cmd.Stdout, cmd.Stderr = local, &log
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +57,7 @@ func RunWatch(t testing.TB, scenario string, count int, compress bool, wrap func
 	}
 	go func() {
 		defer input.Close()
-		_, _ = io.Copy(input, stream)
+		_, _ = io.Copy(input, local)
 	}()
 	err = cmd.Wait()
 	local.Close()

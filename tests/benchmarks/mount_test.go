@@ -4,7 +4,6 @@ package benchmarks
 
 import (
 	"bytes"
-	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
@@ -18,53 +17,9 @@ import (
 
 	"github.com/jay-waves/sshore/tests/internal/mountfixture"
 	sftp "github.com/pkg/sftp/v2"
-	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
 
-func BenchmarkMountWireDataFrame(b *testing.B) {
-	const id = 1
-	data := make([]byte, mnt.SFTPDataLength)
-	for _, upload := range []bool{false, true} {
-		name := "read"
-		var request sshfx.PacketMarshaller = &sshfx.ReadPacket{Handle: "bulk", Length: uint32(len(data))}
-		var reply sshfx.PacketMarshaller = &sshfx.DataPacket{Data: data}
-		if upload {
-			name = "write"
-			request = &sshfx.WritePacket{Handle: "bulk", Data: data}
-			reply = &sshfx.StatusPacket{}
-		}
-		b.Run(name, func(b *testing.B) {
-			requestHeader, requestBody, err := request.MarshalPacket(id, nil)
-			if err != nil {
-				b.Fatal(err)
-			}
-			replyHeader, replyBody, err := reply.MarshalPacket(id, nil)
-			if err != nil {
-				b.Fatal(err)
-			}
-			frame := append(replyHeader, replyBody...)
-			buffer := make([]byte, binary.BigEndian.Uint32(frame[:4]))
-			var reader bytes.Reader
-			var buffers [2][]byte
-			var parts net.Buffers
-			b.ReportAllocs()
-			for b.Loop() {
-				reader.Reset(frame)
-				parts = append(buffers[:0], requestHeader, requestBody)
-				if _, err := parts.WriteTo(io.Discard); err != nil {
-					b.Fatal(err)
-				}
-				var received sshfx.RawPacket
-				if err := received.ReadSSHFXPFrom(&reader, buffer, uint32(len(buffer))); err != nil {
-					b.Fatal(err)
-				}
-				if received.RequestID != id || received.PacketType != sshfx.PacketType(frame[4]) {
-					b.Fatal("unexpected reply")
-				}
-			}
-		})
-	}
-}
+const clientBlock = 64 << 10
 
 // Keep the ordinary Go client as a baseline for the native worker.
 func BenchmarkMountResponsiveness(b *testing.B) {
@@ -81,7 +36,7 @@ func BenchmarkMountResponsiveness(b *testing.B) {
 
 func benchmarkMountDuringDownload(b *testing.B, operation string) {
 	root := filepath.ToSlash(b.TempDir())
-	const block = 2 * mnt.SFTPDataLength
+	const block = 2 * clientBlock
 	if err := os.WriteFile(root+"/bulk", make([]byte, 32*block), 0600); err != nil {
 		b.Fatal(err)
 	}
@@ -110,8 +65,8 @@ func benchmarkMountDuringDownload(b *testing.B, operation string) {
 	if worker == "" {
 		b.Skip("set SSHO_FS_SERVER to the ssho-export executable")
 	}
-	go func() { _ = mnt.ServeNative(b.Context(), worker, root, carrier) }()
-	client, err := sftp.NewClientPipe(b.Context(), conn, conn, sftp.WithMaxDataLength(mnt.SFTPDataLength))
+	go func() { _ = mountfixture.ServeNative(b.Context(), worker, root, carrier) }()
+	client, err := sftp.NewClientPipe(b.Context(), conn, conn, sftp.WithMaxDataLength(clientBlock))
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -196,8 +151,8 @@ func (c *pacedMountReplies) Write(p []byte) (int, error) {
 		return c.Conn.Write(p)
 	}
 	c.bulkBytes += len(p)
-	if c.bulkBytes >= mnt.SFTPDataLength {
-		c.bulkBytes -= mnt.SFTPDataLength
+	if c.bulkBytes >= clientBlock {
+		c.bulkBytes -= clientBlock
 		time.Sleep(2 * time.Millisecond)
 	}
 	n, err := c.Conn.Write(p)
@@ -209,7 +164,7 @@ func (c *pacedMountReplies) Write(p []byte) (int, error) {
 // The native probe measures the foreground operation while a second thread
 // keeps reading through the same SFTP session and paced reply stream.
 func benchmarkNativeWatch(b *testing.B, operation string) {
-	log := mnt.RunWatch(b, operation, b.N, false, func(c net.Conn) net.Conn {
+	log := mountfixture.RunWatch(b, operation, b.N, func(c net.Conn) net.Conn {
 		return &pacedMountReplies{Conn: c, firstData: func() {}}
 	})
 	var elapsed, p95, bulk int64

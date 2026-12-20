@@ -22,8 +22,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang/snappy"
-	"github.com/jay-waves/sshore/tests/internal/mountfixture"
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 	"golang.org/x/crypto/ssh"
 )
@@ -76,10 +74,6 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 						binary.BigEndian.PutUint32(frame[9:], 2)
 						copy(frame[13:], "..")
 					}
-				case sshfx.PacketTypeRead:
-					if len(body) == 12 && binary.BigEndian.Uint64(body) == mnt.SFTPDataLength+3 && binary.BigEndian.Uint32(body[8:]) == 2 {
-						return fmt.Errorf("unexpected read of cached subrange")
-					}
 				case sshfx.PacketTypeSetStat:
 					if h.verifyUpdates && name == "/result" {
 						h.pathUpdates.Add(1)
@@ -104,38 +98,16 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 }
 
 func TestNativeMountPipeline(t *testing.T) {
-	probe := os.Getenv("SSHO_SFTP_PROBE")
-	if probe == "" {
-		t.Skip("set SSHO_SFTP_PROBE to the ssho-sftp-probe executable")
-	}
+	const pipelineBlock = 64 << 10
 	root := t.TempDir()
-	// Exercise compressed, raw and partial chunks across the language boundary.
-	payload := make([]byte, 2*mnt.SFTPDataLength+23)
-	rand.Read(payload[mnt.SFTPDataLength : 2*mnt.SFTPDataLength])
-	var framed bytes.Buffer
-	writer := snappy.NewBufferedWriter(&framed)
-	if _, err := writer.Write(payload); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	fixture := filepath.Join(t.TempDir(), "go.snappy")
-	if err := os.WriteFile(fixture, framed.Bytes(), 0600); err != nil {
-		t.Fatal(err)
-	}
-	data := make([]byte, 10*mnt.SFTPDataLength+23)
+	data := make([]byte, 10*pipelineBlock+23)
 	for i := range data {
-		data[i] = byte(i / mnt.SFTPDataLength)
+		data[i] = byte(i / pipelineBlock)
 	}
 	if err := os.WriteFile(filepath.Join(root, "document"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	output, handler := runNativeProbe(t, probe, root, fixture, true)
-	decoded, err := io.ReadAll(snappy.NewReader(bytes.NewReader(output)))
-	if err != nil || !bytes.Equal(decoded, payload) {
-		t.Fatalf("C++ Snappy stream returned %d bytes: %v", len(decoded), err)
-	}
+	_, handler := runNativeProbe(t, root, "read-probe", true)
 	if handler.document.Load() != 0 || handler.missing.Load() != 1 {
 		t.Fatalf("unexpected LSTAT requests after READDIR: document=%d, missing=%d",
 			handler.document.Load(), handler.missing.Load())
@@ -143,12 +115,8 @@ func TestNativeMountPipeline(t *testing.T) {
 }
 
 func TestNativeMountWritesByDefault(t *testing.T) {
-	probe := os.Getenv("SSHO_SFTP_PROBE")
-	if probe == "" {
-		t.Skip("set SSHO_SFTP_PROBE to the ssho-sftp-probe executable")
-	}
 	root := t.TempDir()
-	_, handler := runNativeProbe(t, probe, root, "write-probe", false)
+	_, handler := runNativeProbe(t, root, "write-probe", false)
 	if n := handler.rejectedWrites.Load(); n != 4 {
 		t.Fatalf("failed write issued %d requests, want four with no replay", n)
 	}
@@ -165,15 +133,11 @@ func TestNativeMountWritesByDefault(t *testing.T) {
 }
 
 func TestNativeMountRebuildsAfterDisconnect(t *testing.T) {
-	probe := os.Getenv("SSHO_SFTP_PROBE")
-	if probe == "" {
-		t.Skip("set SSHO_SFTP_PROBE to the ssho-sftp-probe executable")
-	}
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "after"), []byte("again"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	output, _ := runNativeProbe(t, probe, root, "reconnect-probe", true)
+	output, _ := runNativeProbe(t, root, "reconnect-probe", true)
 	if strings.ReplaceAll(string(output), "\r\n", "\n") != "ready\n" {
 		t.Fatalf("expected one ready across two sessions, got %q", output)
 	}
@@ -254,8 +218,12 @@ func TestNativeMountCancellation(t *testing.T) {
 	}
 }
 
-func runNativeProbe(t *testing.T, probe, root, fixture string, readOnly bool) ([]byte, *nativeReadHandler) {
+func runNativeProbe(t *testing.T, root, fixture string, readOnly bool) ([]byte, *nativeReadHandler) {
 	t.Helper()
+	probe := os.Getenv("SSHO_SFTP_PROBE")
+	if probe == "" {
+		t.Skip("set SSHO_SFTP_PROBE to the ssho-sftp-probe executable")
+	}
 	handler := &nativeReadHandler{home: mountTestRemotePath(root), verifyUpdates: fixture == "write-probe"}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -380,6 +348,15 @@ func mountTestRemotePath(local string) string {
 	return remote
 }
 
+func TestNativeMountSnappy(t *testing.T) {
+	stats := runNativeStream(t, t.TempDir(), "snappy")
+	read, written := stats[sshfx.PacketTypeRead].sent, stats[sshfx.PacketTypeWrite].received
+	t.Logf("SFTP bytes for 2 MiB: read %d, write %d", read, written)
+	if read <= 0 || written <= 0 || read >= 1<<20 || written >= 1<<20 {
+		t.Fatalf("expected compressed DATA and WRITE packets: %v", stats)
+	}
+}
+
 func TestNativeMountOpenStat(t *testing.T) {
 	parent := t.TempDir()
 	root := filepath.Join(parent, "root")
@@ -393,7 +370,7 @@ func TestNativeMountOpenStat(t *testing.T) {
 	}
 	stats := runNativeStream(t, root, "open-stat", "--read-only")
 	for _, op := range []sshfx.PacketType{sshfx.PacketTypeOpen, sshfx.PacketTypeFStat} {
-		if stats[op] != 0 {
+		if stats[op].requests != 0 {
 			t.Fatalf("unexpected round trip: %v", stats)
 		}
 	}
@@ -426,7 +403,11 @@ func TestNativeMountTypedRemoval(t *testing.T) {
 	}
 }
 
-func runNativeStream(t *testing.T, root, scenario string, options ...string) map[sshfx.PacketType]int64 {
+type transferStats struct {
+	requests, received, sent int64
+}
+
+func runNativeStream(t *testing.T, root, scenario string, options ...string) map[sshfx.PacketType]transferStats {
 	t.Helper()
 	probe, server := os.Getenv("SSHO_SFTP_PROBE"), os.Getenv("SSHO_FS_SERVER")
 	if probe == "" || server == "" {
@@ -456,12 +437,13 @@ func runNativeStream(t *testing.T, root, scenario string, options ...string) map
 	if serverErr := export.Wait(); err != nil || serverErr != nil {
 		t.Fatalf("probe %v, export %v: %s", err, serverErr, stats.String())
 	}
-	counts := make(map[sshfx.PacketType]int64)
+	counts := make(map[sshfx.PacketType]transferStats)
 	for line := range strings.Lines(stats.String()) {
 		var op int
-		var n int64
-		if _, err := fmt.Sscanf(line, "sftp op=%d requests=%d", &op, &n); err == nil {
-			counts[sshfx.PacketType(op)] = n
+		var stat transferStats
+		if _, err := fmt.Sscanf(line, "sftp op=%d requests=%d received=%d sent=%d",
+			&op, &stat.requests, &stat.received, &stat.sent); err == nil {
+			counts[sshfx.PacketType(op)] = stat
 		}
 	}
 	if len(counts) == 0 {

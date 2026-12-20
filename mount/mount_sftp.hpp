@@ -40,6 +40,7 @@ class sftp_mount {
     bool report_stats{};
     usize read_block{}, write_block{};
     session_queue queue;
+    str encoded_write;
     metadata_cache cache;
     struct subscriptions;
     box<subscriptions> watches;

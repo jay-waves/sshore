@@ -11,16 +11,16 @@ import (
 )
 
 func TestMountDirectoryWatch(t *testing.T) {
-	for _, name := range []string{"plain", "compressed"} {
-		t.Run(name, func(t *testing.T) {
-			mnt.RunWatch(t, "watch", 1, name == "compressed", nil)
-		})
-	}
-	t.Run("ordinary client does not negotiate notifications", func(t *testing.T) {
+	t.Run("native client", func(t *testing.T) {
+		mountfixture.RunWatch(t, "watch", 1, nil)
+	})
+	t.Run("ordinary client receives only requested extensions for watches and compression", func(t *testing.T) {
 		root := t.TempDir()
 		client, _ := nativeFileServer(t, root)
-		if client.GetExtension("directory-watch@jay-waves.github.io") != "" {
-			t.Fatal("unsolicited watch extension")
+		for _, name := range []string{"directory-watch@jay-waves.github.io", "snappy@jay-waves.github.io"} {
+			if client.GetExtension(name) != "" {
+				t.Fatalf("unsolicited extension %s", name)
+			}
 		}
 		if err := os.WriteFile(filepath.Join(root, "item"), []byte("data"), 0600); err != nil {
 			t.Fatal(err)

@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include "mount_watch.hpp"
+#include "snappy_frame.hpp"
 #include "ssh_client.hpp"
 #include "mount_protocol.hpp"
 #include <libssh/sftp.h>
@@ -126,6 +127,9 @@ void sftp_mount::initialize(bool measure, const str &request) {
         };
     }
     offer_events();
+    sftp->ssho_decode = [](const void *data, u32 size, void *out, u32 capacity) noexcept {
+        return decompress_payload({static_cast<const char *>(data), size}, {static_cast<char *>(out), capacity});
+    };
     sftp->ssho_mount = request.c_str();
     const int rc = sftp_init(sftp.get());
     sftp->ssho_mount = nullptr;
@@ -392,7 +396,8 @@ int sftp_mount::open(const str &path, sftp_file &handle, int flags, unsigned mod
 // The blocking stdio peer must be able to return replies while we submit.
 template<class Byte>
 static task<transfer_result> transfer_window(csio::tcp_socket *socket, sftp_file file, u64 offset,
-                                             span<Byte> data, usize block, const session_queue &queue) {
+                                             span<Byte> data, usize block, const session_queue &queue,
+                                             str *encoder = nullptr) {
     constexpr bool writing = std::is_const_v<Byte>;
     constexpr size_t max_requests = 256;
     struct request {
@@ -420,9 +425,17 @@ static task<transfer_result> transfer_window(csio::tcp_socket *socket, sftp_file
         if (sent == data.size() || (sent && queue.pending()))
             break;
         const auto length = std::min<usize>(block, data.size() - sent);
-        const auto n = writing
-            ? sftp_aio_begin_write(file, data.data() + sent, length, std::out_ptr(req.aio))
-            : sftp_aio_begin_read(file, length, std::out_ptr(req.aio));
+        const auto n = [&] {
+            if constexpr (writing) {
+                const auto *src = data.data() + sent;
+                if (encoder && compress_payload({src, length}, *encoder))
+                    return ssho_aio_begin_write(file, encoder->data(), length, u32(encoder->size()),
+                                                std::out_ptr(req.aio));
+                return sftp_aio_begin_write(file, src, length, std::out_ptr(req.aio));
+            } else {
+                return sftp_aio_begin_read(file, length, std::out_ptr(req.aio));
+            }
+        }();
         if (n <= 0) {
             // A partially sent frame cannot be resumed. Do not wait for earlier
             // acknowledgements on a stream the peer may already have abandoned.
@@ -642,7 +655,8 @@ int sftp_mount::write(sftp_file handle, u64 offset, const char *data, size_t siz
     while (done < size) {
         auto guard = queue.acquire(true);
         auto batch = run_batch(context, transfer_window(
-            socket, handle, offset + done, span(data + done, size - done), write_block, queue));
+            socket, handle, offset + done, span(data + done, size - done), write_block, queue,
+            sftp->ssho_decode ? &encoded_write : nullptr));
         if (batch.count < 0)
             return batch.count;
         queue.completed(session_queue::direction::write, batch.count);

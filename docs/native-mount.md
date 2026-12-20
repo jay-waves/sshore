@@ -97,7 +97,7 @@ See [cache budgets and performance targets](HANDOFF.md#性能对照).
 
 ## End markers and directory changes
 
-The [libssh patch](../cmake/patches/libssh-sftp.patch) offers two v1 extensions during INIT.
+The [libssh patch](../cmake/patches/libssh-sftp.patch) offers [Snappy](sftp.md) and the following extensions during INIT.
 End markers are required. Directory notifications are advisory.
 
 - `end-markers@jay-waves.github.io` appends a true byte to the last DATA or READDIR NAME.
@@ -119,8 +119,8 @@ End markers are required. Directory notifications are advisory.
 Build the probe from a configured tree, then run the [integration scenario](../tests/integration/mount_native_test.go)
 from the repository root. The probe uses the worker's SSH and SFTP code with a local SSH fixture
 that executes the real C++ export.
-It checks multiple outstanding READ requests, EOF, seeking, metadata request counts
-and Snappy interoperability with Go in both directions. A second scenario checks creation,
+It checks multiple outstanding READ requests, EOF, seeking and metadata request counts.
+A dedicated transfer checks compressed bytes in both directions. Write scenarios cover creation,
 multi-request writes, overwrite visibility, sync, truncation, rename and directory cleanup.
 [Cache tests](../tests/native/mount_cache.cpp) cover LRU eviction and expiry without a connection.
 
@@ -131,7 +131,8 @@ ctest --test-dir target/linux-x64 -R integration-mount --output-on-failure
 
 On Windows use the windows-x64 build directory and the .exe suffix.
 The [watch fixture](../tests/internal/mountfixture/watch.go) connects the native probe and
-export over plain and Snappy streams. Set `SSHO_SFTP_PROBE` and `SSHO_FS_SERVER`
+export over a pipe. The native workers negotiate compression.
+Set `SSHO_SFTP_PROBE` and `SSHO_FS_SERVER`
 to the corresponding binaries and run
 `GOWORK="$PWD/target/linux-x64/go.work" go test ./tests/benchmarks -run '^$' -bench BenchmarkMountResponsiveness`.
 The native watch cases measure a new subscription plus metadata lookup and the delay until

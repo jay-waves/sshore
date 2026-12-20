@@ -46,11 +46,11 @@ func TestMountEndMarkers(t *testing.T) {
 	}
 	pages := counts.byType[sshfx.PacketTypeReadDir].Load()
 	stats := runNativeStream(t, root, "markers")
-	if pages < 3 || stats[sshfx.PacketTypeReadDir] != pages-1 {
-		t.Fatalf("READDIR requests with markers %d, without %d", stats[sshfx.PacketTypeReadDir], pages)
+	if pages < 3 || stats[sshfx.PacketTypeReadDir].requests != pages-1 {
+		t.Fatalf("READDIR requests with markers %d, without %d", stats[sshfx.PacketTypeReadDir].requests, pages)
 	}
 	// Eight 256 KiB blocks, a short append, an empty EOF and a seek back to the head.
-	if stats[sshfx.PacketTypeRead] != 11 || stats[sshfx.PacketTypeWrite] != 9 {
+	if stats[sshfx.PacketTypeRead].requests != 11 || stats[sshfx.PacketTypeWrite].requests != 9 {
 		t.Fatalf("unexpected transfer request counts: %v", stats)
 	}
 }

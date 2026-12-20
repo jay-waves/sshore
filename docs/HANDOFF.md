@@ -17,7 +17,7 @@
   目录句柄和管理目录别名。核对只读、排他创建、并发追加、原子替换和容量。
 - 用真实 FUSE 和 WinFsp 核对双端任务登记、重复挂载、盘符、断线重连和空目录回收。
   重连重新校验主机密钥、身份、主目录和根。结果不明的写入和创建不得重放。
-- [原生探针](../tests/integration/native/mount_probe.cpp) 已覆盖 open-stat、合并属性修改、
+- [原生探针](../tests/integration/probes/mount_probe.cpp) 已覆盖 open-stat、合并属性修改、
   按类型删除、整窗 EOF 后追加和目录分页。对应 Go 补丁及旧挂载握手已删除。
 - 已删除 Go SFTP 补丁。原生端负责发送、分段写入和[目录通知](../mount/mount_watch.cpp)。
   [Windows 根路径](../mount/windows_root.hpp)支持盘符、UNC 和 WSL。仍需在 Windows

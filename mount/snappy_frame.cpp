@@ -1,10 +1,12 @@
 #include "snappy_frame.hpp"
 #include "byte_order.hpp"
+#include "mount_protocol.hpp"
 
 #include <crc32c/crc32c.h>
 #include <snappy.h>
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 
 namespace ssho {
 namespace {
@@ -15,25 +17,31 @@ constexpr size_t block_size = 64 * 1024;
 uint32_t checksum(std::string_view data) {
     return std::rotr(crc32c::Crc32c(data.data(), data.size()), 15) + 0xa282ead8u;
 }
-} // namespace
-
-std::string encode_snappy(std::string_view data) {
-    std::string frame(identifier), compressed;
-    while (!data.empty()) {
-        const auto block = data.substr(0, block_size);
-        data.remove_prefix(block.size());
-        snappy::Compress(block.data(), block.size(), &compressed);
-        const bool raw = compressed.size() >= block.size() - block.size() / 8;
-        const auto payload = raw ? block : std::string_view(compressed);
-        // One type byte followed by a little-endian 24-bit length including CRC.
-        char header[8];
-        const auto length = static_cast<uint32_t>(payload.size() + 4);
-        store_uint<std::endian::little>(header, (length << 8) | uint32_t(raw));
-        store_uint<std::endian::little>(header + 4, checksum(block));
-        frame.append(header, sizeof(header));
-        frame.append(payload);
-    }
-    return frame;
+void encode_snappy(std::string_view data, std::string &frame, size_t prefix) {
+    const auto blocks = (data.size() + block_size - 1) / block_size;
+    const auto capacity = prefix + identifier.size() + blocks * 8 + snappy::MaxCompressedLength(data.size());
+    frame.resize_and_overwrite(capacity, [&](char *base, size_t) {
+        std::memset(base, 0, prefix);
+        auto *out = base + prefix;
+        std::memcpy(out, identifier.data(), identifier.size());
+        out += identifier.size();
+        while (!data.empty()) {
+            const auto block = data.substr(0, block_size);
+            data.remove_prefix(block.size());
+            size_t size;
+            snappy::RawCompress(block.data(), block.size(), out + 8, &size);
+            const bool raw = size >= block.size() - block.size() / 8;
+            if (raw) {
+                size = block.size();
+                std::memcpy(out + 8, block.data(), size);
+            }
+            // Type followed by little-endian 24-bit length including CRC.
+            store_uint<std::endian::little>(out, (uint32_t(size + 4) << 8) | uint32_t(raw));
+            store_uint<std::endian::little>(out + 4, checksum(block));
+            out += 8 + size;
+        }
+        return size_t(out - base);
+    });
 }
 
 bool decode_snappy(std::string_view frame, std::span<char> output) {
@@ -73,5 +81,25 @@ bool decode_snappy(std::string_view frame, std::span<char> output) {
         output = output.subspan(size);
     }
     return output.empty();
+}
+} // namespace
+
+bool compress_payload(std::string_view data, std::string &wire, size_t prefix) {
+    if (data.size() < 1024 || data.size() > transfer_block)
+        return false;
+    encode_snappy(data, wire, prefix + sizeof(uint32_t));
+    if (wire.size() - prefix >= data.size())
+        return false;
+    store_uint(wire.data() + prefix, uint32_t(data.size()));
+    return true;
+}
+
+uint32_t decompress_payload(std::string_view wire, std::span<char> output) {
+    if (wire.size() < 4)
+        return 0;
+    const auto size = load_uint<uint32_t>(wire.data());
+    if (size <= wire.size() || size > transfer_block || size > output.size())
+        return 0;
+    return decode_snappy(wire.substr(4), output.first(size)) ? size : 0;
 }
 } // namespace ssho

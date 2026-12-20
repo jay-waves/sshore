@@ -20,8 +20,8 @@ func TestMountRealPathStat(t *testing.T) {
 	}
 	counts := runNativeStream(t, root, "resolve")
 	// One limits request, one root resolution and four explicit lookups.
-	if counts[sshfx.PacketTypeExtended] != 6 || counts[sshfx.PacketTypeRealPath] != 0 ||
-		counts[sshfx.PacketTypeStat] != 0 || counts[sshfx.PacketTypeLStat] != 0 {
+	if counts[sshfx.PacketTypeExtended].requests != 6 || counts[sshfx.PacketTypeRealPath].requests != 0 ||
+		counts[sshfx.PacketTypeStat].requests != 0 || counts[sshfx.PacketTypeLStat].requests != 0 {
 		t.Fatalf("expected one realpath-stat per lookup: %v", counts)
 	}
 	t.Run("reject links inside the export", func(t *testing.T) {

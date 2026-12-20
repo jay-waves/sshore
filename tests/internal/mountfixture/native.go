@@ -1,4 +1,4 @@
-package mnt
+package mountfixture
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"os/exec"
 )
 
-// ServeNative preserves the test carrier (including compression or pacing)
+// ServeNative connects the test carrier to the export process
 // while the production worker owns negotiation, watches and response framing.
 func ServeNative(ctx context.Context, worker, root string, stream io.ReadWriteCloser, options ...string) error {
 	defer stream.Close()

@@ -2,18 +2,17 @@ add_library(ssho-mount-link STATIC mount_link.cpp)
 target_link_libraries(ssho-mount-link PUBLIC ssho-transport)
 
 include(MountDependencies)
+add_library(ssho-snappy STATIC snappy_frame.cpp)
+target_include_directories(ssho-snappy PRIVATE ../common)
+target_link_libraries(ssho-snappy PRIVATE snappy crc32c)
 add_library(ssho-sftp OBJECT EXCLUDE_FROM_ALL
     mount_main.cpp
     mount_sftp.cpp
-    mount_watch.cpp
-    snappy_frame.cpp)
+    mount_watch.cpp)
 target_include_directories(ssho-sftp PUBLIC .)
 target_link_libraries(ssho-sftp
     PUBLIC ssho-mount-link unordered_dense::unordered_dense
-    PRIVATE snappy crc32c)
-add_executable(ssho-sftp-probe EXCLUDE_FROM_ALL
-    ../tests/integration/native/mount_probe.cpp ../tests/integration/native/mount_watch_probe.cpp)
-target_link_libraries(ssho-sftp-probe PRIVATE ssho-sftp)
+    PRIVATE ssho-snappy)
 
 add_executable(ssho-mount)
 target_link_libraries(ssho-mount PRIVATE ssho-sftp)
@@ -53,7 +52,7 @@ else()
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     target_link_libraries(ssho-export PRIVATE Threads::Threads util OpenSSL::Crypto)
 endif()
-target_link_libraries(ssho-export PRIVATE ssho-mount-link)
+target_link_libraries(ssho-export PRIVATE ssho-mount-link ssho-snappy)
 
 install(TARGETS ssho-mount ssho-export RUNTIME DESTINATION . COMPONENT ssho)
 add_custom_target(mount DEPENDS ssho-mount ssho-export)

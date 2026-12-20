@@ -1,33 +1,14 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include "mount_sftp.hpp"
-#include "snappy_frame.hpp"
-#include "stdio_stream.hpp"
 #include <cstdlib>
-#include <fstream>
 #include <format>
 #include <fcntl.h>
-#include <iostream>
 #include <cerrno>
 #include <stdexcept>
 
 namespace ssho {
 void probe_watch(sftp_mount &, str_view, usize);
-
-static void check_frames(const std::string &fixture) {
-    std::ifstream input(fixture, std::ios::binary);
-    std::string frame(std::istreambuf_iterator<char>{input}, {});
-    std::string data(2 * 65536 + 23, '\0');
-    if (!decode_snappy(frame, data))
-        throw std::runtime_error("cannot decode Go Snappy stream");
-    frame[14] ^= 1; // Corrupt the first checksum, leaving the payload intact.
-    std::string scratch(data.size(), '\0');
-    if (decode_snappy(frame, scratch) || decode_snappy(encode_snappy(data), std::span(scratch).first(1)))
-        throw std::runtime_error("invalid checksum or output limit accepted");
-    if (!configure_binary_stdio())
-        throw std::runtime_error("cannot configure binary output");
-    std::cout << encode_snappy(data);
-}
 
 // Exercise the same worker, authentication and request engine without a kernel mount.
 static void check_writes(sftp_mount &remote) {
@@ -138,7 +119,7 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
             throw std::runtime_error("realpath-stat followed a forbidden link");
         return 0;
     }
-    if (lifetime.stream && fixture == "markers") {
+    if (lifetime.stream && (fixture == "markers" || fixture == "snappy")) {
         constexpr int size = 2 * 1024 * 1024;
         str data(size, 'a'), buffer(size + 1, 0);
         for (int i = 0; i < size; i += 4096)
@@ -149,6 +130,10 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
             remote.read(file, 0, buffer.data(), buffer.size()) != size ||
             !buffer.starts_with(data))
             throw std::runtime_error("incorrect full-window transfer");
+        if (fixture == "snappy") {
+            remote.close(file);
+            return 0;
+        }
         // The marker belongs to the last DATA reply, never to the handle.
         if (remote.write(file, size, "tail", 4) != 4 ||
             remote.read(file, size, buffer.data(), 4096) != 4 || !buffer.starts_with("tail") ||
@@ -213,6 +198,8 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
         check_writes(remote);
         return 0;
     }
+    if (fixture != "read-probe")
+        throw std::runtime_error("Unknown mount probe scenario");
     if (remote.read_write() || remote.truncate("/document", 0) != -EROFS ||
         remote.remove("/document", false) != -EROFS)
         throw std::runtime_error("read-only mode accepted mutation");
@@ -238,7 +225,6 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
         remote.read(file, block + 3, data.data(), 2) != 2 || data[0] != 1 || data[1] != 1)
         throw std::runtime_error("cached subrange failed");
     remote.close(file);
-    check_frames(fixture);
     return 0;
 }
 } // namespace ssho
