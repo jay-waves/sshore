@@ -3,14 +3,9 @@
 package pty
 
 import (
-	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
-	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -111,21 +106,6 @@ func Start(c Config) (result *Terminal, _ error) {
 	return terminal, nil
 }
 
-func (t *Terminal) Read(p []byte) (int, error) {
-	n, err := t.master.Read(p)
-	// EIO marks the last slave closing; the read deadline ends post-exit draining.
-	if errors.Is(err, syscall.EIO) || errors.Is(err, os.ErrDeadlineExceeded) {
-		err = io.EOF
-	}
-	return n, err
-}
-func (t *Terminal) Write(p []byte) (int, error) { return t.master.Write(p) }
-func (t *Terminal) Resize(s Size) error {
-	if err := s.validate(); err != nil {
-		return err
-	}
-	return t.setWinsize(&unix.Winsize{Col: s.Cols, Row: s.Rows})
-}
 func (t *Terminal) PID() int { return t.cmd.Process.Pid }
 
 // Wait reaps the child once; concurrent callers receive the same result.
@@ -142,22 +122,6 @@ func (t *Terminal) control(fn func(int) error) error {
 		return err
 	}
 	return opErr
-}
-
-// ForegroundName samples only the group leader. Pipelines may outlive it.
-func (t *Terminal) ForegroundName() string {
-	if runtime.GOOS != "linux" {
-		return ""
-	}
-	group, err := t.ForegroundGroup()
-	if err != nil || group <= 0 || group == t.PID() {
-		return ""
-	}
-	comm, err := os.ReadFile("/proc/" + strconv.Itoa(group) + "/comm")
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(comm))
 }
 
 func (t *Terminal) ForegroundGroup() (int, error) {

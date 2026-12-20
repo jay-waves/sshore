@@ -15,7 +15,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(ssho-pty native/main.cpp native/local_linux.cpp
         ../common/process_linux.cpp ../common/process_tree_linux.cpp)
     target_include_directories(ssho-pty PRIVATE ..)
-    target_link_libraries(ssho-pty PRIVATE ssho-transport Threads::Threads)
+    target_link_libraries(ssho-pty PRIVATE ssho-transport Threads::Threads llfio::llfio)
 else()
     message(FATAL_ERROR "ssho-pty requires Windows or Linux")
 endif()

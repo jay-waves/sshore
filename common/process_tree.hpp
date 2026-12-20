@@ -16,6 +16,7 @@ public:
 #ifdef _WIN32
     // Keep the job alive through CreateProcessW.
     result<void> attach(void *startup_attributes);
+    str companion_name(u32 leader) const;
 #else
     result<void> create(const str &delegated_parent = {});
     // clone3 into the cgroup. Returns zero in the child.

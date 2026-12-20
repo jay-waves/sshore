@@ -38,7 +38,6 @@ else()
     target_link_libraries(ssho-mount PRIVATE PkgConfig::FUSE)
 endif()
 
-include(Llfio)
 add_executable(ssho-export mount_server.cpp export_digest.cpp export_watch.cpp)
 target_link_libraries(ssho-export PRIVATE ssho-mount-link ssho-snappy llfio::llfio)
 if(WIN32)

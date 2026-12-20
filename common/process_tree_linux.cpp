@@ -1,11 +1,11 @@
 #include "unique_fd.hpp"
+#include "procfs_linux.hpp"
 #include "process_tree.hpp"
 
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <sstream>
 #include <utility>
 #include <fcntl.h>
@@ -20,26 +20,30 @@ namespace ssho {
 namespace {
 error_code last_error() { return {errno, std::generic_category()}; }
 
-using fd = ssho::unique_fd;
+using fd = unique_fd;
 
-ssho::result<ssho::str> delegated_cgroup() {
-    ssho::str cgroup_path;
-    std::ifstream input("/proc/self/cgroup");
-    ssho::str line;
+result<str> delegated_cgroup() {
+    str cgroup_path;
+    auto cgroup = procfs::read_self("cgroup");
+    if (!cgroup) return std::unexpected(cgroup.error());
+    std::istringstream input(std::move(*cgroup));
+    str line;
     while (std::getline(input, line)) if (line.starts_with("0::")) {
         cgroup_path = line.substr(3);
-        if (cgroup_path.empty() || cgroup_path.front() != '/' || cgroup_path.find("..") != ssho::str::npos || cgroup_path.find('\\') != ssho::str::npos)
+        if (cgroup_path.empty() || cgroup_path.front() != '/' || cgroup_path.find("..") != str::npos || cgroup_path.find('\\') != str::npos)
             return std::unexpected(std::make_error_code(std::errc::invalid_argument));
         break;
     }
     if (cgroup_path.empty()) return std::unexpected(std::make_error_code(std::errc::no_such_device));
 
-    std::ifstream mounts("/proc/self/mountinfo");
+    auto mountinfo = procfs::read_self("mountinfo");
+    if (!mountinfo) return std::unexpected(mountinfo.error());
+    std::istringstream mounts(std::move(*mountinfo));
     while (std::getline(mounts, line)) {
         auto separator = line.find(" - cgroup2 ");
-        if (separator == ssho::str::npos) continue;
+        if (separator == str::npos) continue;
         std::istringstream before(line.substr(0, separator));
-        ssho::str id, parent, device, root, mountpoint;
+        str id, parent, device, root, mountpoint;
         if (!(before >> id >> parent >> device >> root >> mountpoint)) continue;
         if (root != "/" && cgroup_path != root && !(cgroup_path.size() > root.size() && cgroup_path.starts_with(root) && cgroup_path[root.size()] == '/')) continue;
         auto relative = cgroup_path.substr(root == "/" ? 1 : root.size());

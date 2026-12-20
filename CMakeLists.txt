@@ -34,6 +34,10 @@ if("mount" IN_LIST SSHO_COMPONENTS OR "tunnel" IN_LIST SSHO_COMPONENTS OR
 
     include(Libssh)
     include(CppDependencies)
+    if("mount" IN_LIST SSHO_COMPONENTS OR
+       (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ("pty" IN_LIST SSHO_COMPONENTS OR SSHO_PTY_MVP)))
+        include(Llfio)
+    endif()
     add_library(ssho-transport STATIC common/ssh_client.cpp common/ssh_channel_stream.cpp)
     target_include_directories(ssho-transport PUBLIC common)
     target_link_libraries(ssho-transport PUBLIC

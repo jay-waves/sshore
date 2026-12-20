@@ -111,58 +111,10 @@ func Start(c Config) (*Terminal, error) {
 	return t, nil
 }
 
-func (t *Terminal) Read(p []byte) (int, error)  { return t.output.Read(p) }
-func (t *Terminal) Write(p []byte) (int, error) { return t.input.Write(p) }
 func (t *Terminal) PID() int                    { return t.pid }
 func (t *Terminal) SetWriteDeadline(at time.Time) error {
 	return t.input.SetWriteDeadline(at)
 }
-func (t *Terminal) Resize(s Size) error {
-	if err := s.validate(); err != nil {
-		return err
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.coreHost == nil {
-		return os.ErrClosed
-	}
-	if t.size == s {
-		return nil
-	}
-	coord := windows.Coord{X: int16(s.Cols), Y: int16(s.Rows)}
-	if err := t.coreHost.resize(coord); err != nil {
-		return err
-	}
-	t.size = s
-	return nil
-}
-
-// Wait reaps the process once; concurrent callers receive the same result.
-func (t *Terminal) Wait() error { return t.waitResult() }
-func (t *Terminal) wait(process windows.Handle) error {
-	defer windows.CloseHandle(process)
-	defer t.closeConsole()
-	if err := waitForProcessExit(process); err != nil {
-		return err
-	}
-	close(t.exited)
-	var code uint32
-	if err := windows.GetExitCodeProcess(process, &code); err != nil {
-		return err
-	}
-	if code != 0 {
-		return processExitError(code)
-	}
-	return nil
-}
-
-type processExitError uint32
-
-func (e processExitError) Error() string {
-	return fmt.Sprintf("terminal process exited with code %d", e)
-}
-func (e processExitError) ExitCode() int { return int(e) }
-
 func (t *Terminal) Stop() error { return t.stop() }
 
 func (t *Terminal) Close() error {

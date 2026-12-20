@@ -30,6 +30,30 @@ result<void> process_tree::attach(void *startup_attributes) {
     return {};
 }
 
+str process_tree::companion_name(u32 leader) const {
+    // CoreHost has no foreground group. Only suggest a unique companion.
+    struct {
+        DWORD assigned, count;
+        ULONG_PTR ids[2];
+    } list{};
+    if (!QueryInformationJobObject(impl->job.get(), JobObjectBasicProcessIdList,
+                                   &list, sizeof(list), nullptr) ||
+        list.assigned != 2 || list.count != 2) return {};
+    auto [a, b] = list.ids;
+    if (b == leader) std::swap(a, b);
+    if (a != leader) return {};
+    wil::unique_handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(b)));
+    wchar_t path[1024];
+    DWORD length = ARRAYSIZE(path);
+    if (!process || !QueryFullProcessImageNameW(process.get(), 0, path, &length)) return {};
+    wstr_view name(path, length);
+    name.remove_prefix(name.find_last_of(L'\\') + 1);
+    const int n = static_cast<int>(name.size());
+    str text(WideCharToMultiByte(CP_UTF8, 0, name.data(), n, nullptr, 0, nullptr, nullptr), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, name.data(), n, text.data(), static_cast<int>(text.size()), nullptr, nullptr);
+    return text;
+}
+
 result<void> process_tree::kill(unsigned exit_code) {
     if (impl->job && !TerminateJobObject(impl->job.get(), exit_code)) return std::unexpected(last_error());
     return {};
