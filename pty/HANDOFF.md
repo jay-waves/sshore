@@ -61,7 +61,8 @@ Use existing remote known-hosts or pin policy for TCP.
 ## API contract
 
 The [Go API](pty.go) is a contract only. The [old Go sources](legacy/) preserve
-their original paths for parity work. Imports and callers are intentionally unresolved.
+their original paths for remaining parity work. Remove each ported file.
+Imports and callers are intentionally unresolved.
 Import `github.com/jay-waves/sshore/pty` directly. Native sources live in [native/](native/).
 
 Configure a Backend for WSL, SSH, PlainShell or LocalShell. Dial once per connection,
@@ -116,10 +117,8 @@ terminal, set initial termios and window size, connect descriptors 0–2 and exe
 unused ends. Use nonblocking master I/O, TIOCSWINSZ for resize and the foreground process
 group for interactive signals. Drain remaining output and reap the child even on disconnect.
 
-Match [existing Linux ownership](legacy/internal/pty/terminal_linux.go) and
-[delegated cgroup v2 handling](legacy/internal/sys/cgroup_linux.go). Create a per-task cgroup
-and place the child in it at creation with clone3 and CLONE_INTO_CGROUP. On cancellation
-kill the group, wait for it to empty and remove it. Check delegation before managed spawn.
+The shared process tree uses clone3 and CLONE_INTO_CGROUP at creation.
+On cancellation kill the group, wait for it to empty and remove it. Check delegation before managed spawn.
 Report missing capabilities explicitly. A process group cannot contain all descendants.
 
 ### WSL
