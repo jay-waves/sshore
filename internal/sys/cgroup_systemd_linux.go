@@ -3,7 +3,6 @@ package sys
 import (
 	"context"
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -11,24 +10,8 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
-// DaemonTaskCgroup obtains a cgroup subtree for the account daemon.
-func DaemonTaskCgroup() (string, error) {
-	group, err := delegatedCgroup()
-	if err == nil {
-		return group, nil
-	}
-	if scopeErr := delegateDaemonScope(); scopeErr != nil {
-		return "", fmt.Errorf("Linux shells require a delegated cgroup v2 subtree: %w", errors.Join(err, scopeErr))
-	}
-	group, err = delegatedCgroup()
-	if err != nil {
-		return "", fmt.Errorf("systemd daemon scope has no writable cgroup v2 subtree: %w", err)
-	}
-	return group, nil
-}
-
-// Move only this new daemon process, before it publishes its listener.
-func delegateDaemonScope() error {
+// DelegateDaemonScope moves only the account daemon, before it starts workers.
+func DelegateDaemonScope() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	conn, err := dbus.SessionBusPrivateNoAutoStartup(dbus.WithContext(ctx))

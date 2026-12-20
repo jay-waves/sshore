@@ -222,12 +222,14 @@ func runDaemon() (result error) {
 	if !validOpaqueUID(record.UID) || record.ProtocolVersion != protocolVersion || len(record.Token) != 64 || !filepath.IsAbs(record.Directory) {
 		return fmt.Errorf("invalid daemon startup")
 	}
-	group, cgroupErr := sys.DaemonTaskCgroup()
 	owner, err := daemonFileLock("owner")
 	if err != nil {
 		return err
 	}
 	defer owner.Close()
+	// All local PTY workers inherit this scope. A pre-delegated daemon can
+	// still run shells without a user bus, so let the worker check access.
+	scopeErr := sys.DelegateDaemonScope()
 	path, err := daemonPath()
 	if err != nil {
 		return err
@@ -255,7 +257,10 @@ func runDaemon() (result error) {
 	}
 	defer log.Close()
 	logger := logutil.New(log)
-	tasks := &daemonTasks{idle: make(chan struct{}, 1), log: logger, cgroup: group, cgroupErr: cgroupErr, accountID: record.UID}
+	if scopeErr != nil {
+		logger.Warn("could not request delegated user scope", "error", scopeErr)
+	}
+	tasks := &daemonTasks{idle: make(chan struct{}, 1), log: logger, accountID: record.UID}
 	activity := &daemonActivity{tasks: tasks, record: record, host: localHostInfo()}
 	if err = writeStateJSON(path, record); err != nil {
 		return err

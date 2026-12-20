@@ -23,8 +23,6 @@ var errDaemonDraining = errors.New("daemon is shutting down")
 
 type daemonTasks struct {
 	log       *slog.Logger
-	cgroup    string
-	cgroupErr error
 	sessions  tmux.Manager
 	draining  bool
 	mu        sync.Mutex
