@@ -12,7 +12,8 @@ if(WIN32)
     target_link_libraries(ssho-pty PRIVATE ssho-transport WIL::WIL ws2_32
         "${BINARY_DIR}/${CMAKE_BUILD_TYPE}/ssho-corepty.lib")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_executable(ssho-pty native/main.cpp native/local_linux.cpp ../common/process_tree_linux.cpp)
+    add_executable(ssho-pty native/main.cpp native/local_linux.cpp
+        ../common/process_linux.cpp ../common/process_tree_linux.cpp)
     target_include_directories(ssho-pty PRIVATE ..)
     target_link_libraries(ssho-pty PRIVATE ssho-transport Threads::Threads)
 else()

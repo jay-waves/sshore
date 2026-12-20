@@ -37,8 +37,11 @@ target/pty/bin/ssho-pty.exe --help
   This launcher does no SSH negotiation or framing itself.
 - [local_linux.cpp](native/local_linux.cpp) implements Linux sessions. There is no SSH server
   or Go daemon integration here yet.
-  [Libssh.cmake](../cmake/Libssh.cmake) sets WITH_SERVER OFF. The prototype acts as an SSH
+  [Libssh.cmake](../cmake/Libssh.cmake) enables WITH_SERVER for PTY builds. The worker acts as an SSH
   client for remote shells. Retire the temporary framing when the SSH server path works.
+- [Live process identity](../common/process.hpp) has Windows and Linux implementations.
+  Linux checks ownership and reads starttime through one procfs directory descriptor.
+  Daemon callers still need migration.
 
 ## Target connection model
 
@@ -138,7 +141,7 @@ failure and distro shutdown. The daemon owns the launcher and closes it after SS
    Bridge pipes or stdio to a supported duplex socket if necessary. Keep SSH on the wire.
 2. Exercise a local SSH client/server pair with host-key rejection, failed authentication,
    shell and exec, binary input, resize, final output, nonzero exit and two isolated channels.
-3. Add Linux process ownership and run the same tests through WSL stdio. Include an escaping
+3. Verify [Linux tree ownership](../common/process_tree_linux.cpp) through WSL stdio. Include an escaping
    descendant, missing cgroup delegation, daemon disconnect and UI detach while work runs.
 4. Compare [tmux](../tests/integration/tmux_linux_test.go) and
    [cgroup](../tests/integration/cgroup_linux_test.go) behavior before replacing Go paths.
