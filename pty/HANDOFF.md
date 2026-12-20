@@ -26,11 +26,17 @@ target/pty/bin/ssho-pty.exe --help
 - [main.cpp](main.cpp) uses [Corosio/Capy](../common/coroutines.hpp) and the existing
   [SSH client](../common/ssh_client.cpp). It handles one session and polls every 5 ms when idle.
 - [local.cpp](local.cpp) starts a Windows child in a kill-on-close Job Object using the
-  existing [CorePTY DLL](../corepty/corepty.h). The DLL remains a separate build artifact.
+  existing [CorePTY DLL](corepty/corepty.h). The DLL remains a separate build artifact.
 - The temporary stdin format is a tag, big-endian uint16 length and payload. D carries bytes.
   R carries two big-endian uint16 values for columns and rows. SSH mode reads a secret line
-  first. Stdout carries raw output. Closing stdin ends the worker.
-- There is no SSH server, Linux backend, WSL launcher or Go daemon integration here yet.
+  first. Stdout carries raw output. Closing stdin ends input while output drains.
+- Windows supports TERM and KILL via Job termination. Send Ctrl-C as input.
+- `--wsl DISTRO --worker COMMAND` passes redirected stdin, stdout and stderr directly to
+  WslLaunch as the distro default user. The caller drains stderr separately. The command
+  must be trusted. For a prototype session use the installed Linux worker with `--local`.
+  This launcher does no SSH negotiation or framing itself.
+- [local_linux.cpp](local_linux.cpp) implements Linux sessions. There is no SSH server
+  or Go daemon integration here yet.
   [Libssh.cmake](../cmake/Libssh.cmake) sets WITH_SERVER OFF. The prototype acts as an SSH
   client for remote shells. Retire the temporary framing when the SSH server path works.
 
