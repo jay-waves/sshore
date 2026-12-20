@@ -92,16 +92,9 @@ func runMount(parsed cliArguments) (int, error) {
 			if len(parsed.ssh) != 0 || parsed.has("--read-only") {
 				return 2, usage("WSL UNC paths do not support SSH or --read-only mount options")
 			}
-			unc, err := wsl.UNCPath(context.Background(), host, remote)
+			unc, err := wsl.MountPath(context.Background(), host, remote)
 			if err != nil {
-				return 1, fmt.Errorf("resolve WSL mount path: %w", err)
-			}
-			info, err := os.Stat(unc)
-			if err != nil {
-				return 1, fmt.Errorf("access WSL path %q: %w", unc, err)
-			}
-			if !info.IsDir() {
-				return 1, fmt.Errorf("WSL mount path %q is not a directory", unc)
+				return 1, err
 			}
 			printImport(unc)
 			return 0, nil

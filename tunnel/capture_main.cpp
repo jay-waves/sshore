@@ -5,7 +5,8 @@
 #include "byte_order.hpp"
 #include "tunnel_pool.hpp"
 #ifdef _WIN32
-#include "tunnel_wsl_windows.hpp"
+#include "windows/pipe.hpp"
+#include "windows/wsl.hpp"
 #endif
 
 namespace ssho {
@@ -60,11 +61,21 @@ int serve_tunnel(const tunnel_options &options) {
 #ifdef _WIN32
     if (args.count("wsl")) {
         options.only({"wsl", "resource", "target-host", "local-port", "divert-ip", "target-port"});
-        wsl_tunnel guest(options.required("wsl"));
+        auto [guest, io] = windows::redirect_stdio([&](HANDLE in, HANDLE out, HANDLE err) {
+            return wsl::launch(options.required("wsl"), "/usr/lib/ssho/ssho-forward", in, out, err);
+        }, 65536);
+        auto stop = wil::scope_exit([&] {
+            io = {};
+            if (WaitForSingleObject(guest.get(), 2000) == WAIT_TIMEOUT)
+                TerminateProcess(guest.get(), 1);
+        });
         csio::io_context context{1};
-        stdio_stream transport(guest.input(), guest.output());
+        stdio_stream transport(io.read.get(), io.write.get());
         const auto status = run(context, run_tunnel_client(context, transport, config));
-        guest.check_exit();
+        DWORD code{};
+        THROW_IF_WIN32_BOOL_FALSE(GetExitCodeProcess(guest.get(), &code));
+        if (code != STILL_ACTIVE && code != 0)
+            throw std::runtime_error("WSL worker exited with code " + std::to_string(code));
         return status;
     }
 #endif

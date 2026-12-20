@@ -13,7 +13,8 @@ stay unavailable. `attach` and reconnect keep the protocol check.
 
 On Windows, `WslLaunch` runs `ssho service wsl-agent` per managed WSL shell. The first
 smux stream carries setup. Later streams connect to the selected account daemon endpoint.
-`mount DISTRO` keeps its UNC shortcut.
+`mount DISTRO` keeps its UNC shortcut. The [WSL transport plan](wsl-transport.md)
+describes the native worker migration and the checks required before switching to VSOCK.
 
 `ssho tunnel DISTRO` returns a virtual IP for TCP on the distribution's `127.0.0.1`.
 Run it in an elevated terminal. The native Windows client uses `WslLaunch` to run

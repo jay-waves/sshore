@@ -49,8 +49,12 @@ inline bool configure_binary_stdio() noexcept {
 // threads, which remain available for TCP connect and Yamux coroutine work.
 class stdio_stream final {
 public:
+#ifdef _WIN32
+    explicit stdio_stream(HANDLE input = GetStdHandle(STD_INPUT_HANDLE),
+                          HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE))
+        : input_fd_(input), output_fd_(output) {
+#else
     explicit stdio_stream(int input = 0, int output = 1) : input_fd_(input), output_fd_(output) {
-#ifndef _WIN32
         if (pipe2(stop_pipe_, O_CLOEXEC | O_NONBLOCK))
             throw std::system_error(errno, std::generic_category());
 #endif
@@ -157,7 +161,9 @@ private:
         std::array<std::byte, 16 * 1024> buffer{};
         while (!stopping_) {
 #ifdef _WIN32
-            const int count = _read(input_fd_, buffer.data(), static_cast<unsigned int>(buffer.size()));
+            DWORD count{};
+            if (!ReadFile(input_fd_, buffer.data(), static_cast<DWORD>(buffer.size()), &count, nullptr))
+                count = 0;
 #else
             pollfd fds[] = {{input_fd_, POLLIN | POLLHUP, 0}, {stop_pipe_[0], POLLIN, 0}};
             int ready;
@@ -199,9 +205,16 @@ private:
             while (request->written < request->data.size()) {
                 const auto remaining = request->data.size() - request->written;
 #ifdef _WIN32
-                const auto count =
-                    _write(output_fd_, request->data.data() + request->written,
-                           static_cast<unsigned int>(std::min<std::size_t>(remaining, UINT_MAX)));
+                DWORD count{};
+                if (!WriteFile(output_fd_, request->data.data() + request->written,
+                               static_cast<DWORD>(std::min<std::size_t>(remaining, MAXDWORD)), &count, nullptr)) {
+                    request->error = {static_cast<int>(GetLastError()), std::system_category()};
+                    break;
+                }
+                if (!count) {
+                    request->error = std::make_error_code(std::errc::broken_pipe);
+                    break;
+                }
 #else
                 pollfd fds[] = {{output_fd_, POLLOUT | POLLHUP, 0}, {stop_pipe_[0], POLLIN, 0}};
                 int ready;
@@ -212,12 +225,12 @@ private:
                     return;
                 const auto count = write(output_fd_, request->data.data() + request->written,
                                          std::min<std::size_t>(remaining, SSIZE_MAX));
-#endif
                 if (count <= 0) {
                     request->error =
                         std::error_code(count < 0 ? errno : EPIPE, std::generic_category());
                     break;
                 }
+#endif
                 request->written += static_cast<std::size_t>(count);
             }
             request->complete.wake();
@@ -263,7 +276,11 @@ private:
     }
 
     static constexpr std::size_t max_buffered_input = 1024 * 1024;
+#ifdef _WIN32
+    const HANDLE input_fd_, output_fd_;
+#else
     const int input_fd_, output_fd_;
+#endif
     std::mutex mutex_;
     std::condition_variable input_space_;
     std::condition_variable write_ready_;

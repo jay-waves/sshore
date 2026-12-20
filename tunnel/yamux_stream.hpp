@@ -6,6 +6,7 @@
 #include "yamux_io.hpp"
 
 #include <boost/capy/error.hpp>
+#include <boost/capy/concept/stream.hpp>
 #include <boost/capy/ex/async_event.hpp>
 #include <boost/capy/when_any.hpp>
 
@@ -17,7 +18,9 @@
 
 namespace ssho::yamux {
 
-template <typename Transport> class multiplexer final {
+template <capy::Stream Transport>
+    requires requires(Transport &stream) { stream.cancel(); }
+class multiplexer final {
 public:
     class stream final {
     public:
@@ -294,8 +297,7 @@ private:
         if (!failure_)
             failure_ = error;
         stop();
-        if constexpr (requires(Transport &transport) { transport.cancel(); })
-            transport_.cancel();
+        transport_.cancel();
     }
 
     void stop() {

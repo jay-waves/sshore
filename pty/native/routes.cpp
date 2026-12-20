@@ -5,6 +5,7 @@
 #include <system_error>
 #ifdef _WIN32
 #include "windows/pipe.hpp"
+#include "windows/wsl.hpp"
 #include <wil/win32_helpers.h>
 #else
 #include <llfio/llfio.hpp>
@@ -43,51 +44,30 @@ int connect_worker(socket_t fd, const str &identity, const str &peer,
 }
 
 #ifdef _WIN32
-namespace {
-wstr widen(str_view text) {
-    auto length = static_cast<int>(text.size());
-    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), length, nullptr, 0);
-    if (!n) throw std::system_error(GetLastError(), std::system_category());
-    wstr result(n, 0);
-    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), length, result.data(), n);
-    return result;
-}
+static wil::unique_handle launch_shell(HANDLE input, HANDLE output, HANDLE error) {
+    auto module = std::filesystem::path(wil::GetModuleFileNameW<wstr>());
+    auto path = module.parent_path() / L"ssho-shell.exe";
+    STARTUPINFOW startup{sizeof(startup)};
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = input;
+    startup.hStdOutput = output;
+    startup.hStdError = error;
+    wil::unique_process_information info;
+    THROW_IF_WIN32_BOOL_FALSE(CreateProcessW(path.c_str(), nullptr, nullptr, nullptr, TRUE,
+                                             CREATE_NO_WINDOW, nullptr, nullptr, &startup, info.put()));
+    return wil::unique_handle(std::exchange(info.hProcess, nullptr));
 }
 
 int over_worker(const worker_route &route, const endpoint &run) {
-    auto [parent, child] = windows::pipe_pair{};
-    child.enable_inheritance();
-    wil::unique_handle child_error, process;
-    THROW_IF_WIN32_BOOL_FALSE(DuplicateHandle(GetCurrentProcess(), GetStdHandle(STD_ERROR_HANDLE),
-                                             GetCurrentProcess(), child_error.put(), 0, TRUE, DUPLICATE_SAME_ACCESS));
-    if (route.distro.empty()) {
-        auto module = wil::GetModuleFileNameW<wstr>();
-        auto path = std::filesystem::path(module).parent_path() / L"ssho-shell.exe";
-        STARTUPINFOW startup{sizeof(startup)};
-        startup.dwFlags = STARTF_USESTDHANDLES;
-        startup.hStdInput = child.read.get();
-        startup.hStdOutput = child.write.get();
-        startup.hStdError = child_error.get();
-        wil::unique_process_information info;
-        if (!CreateProcessW(path.c_str(), nullptr, nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
-                            nullptr, nullptr, &startup, info.put()))
-            throw std::system_error(GetLastError(), std::system_category());
-        process.reset(std::exchange(info.hProcess, nullptr));
-    } else {
-        using launch_fn = HRESULT(WINAPI *)(PCWSTR, PCWSTR, BOOL, HANDLE, HANDLE, HANDLE, HANDLE *);
-        wil::unique_hmodule lib(LoadLibraryExW(L"wslapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32));
-        auto launch = lib ? reinterpret_cast<launch_fn>(GetProcAddress(lib.get(), "WslLaunch")) : nullptr;
-        if (!launch) throw std::runtime_error("WslLaunch unavailable");
-        THROW_IF_FAILED(launch(widen(route.distro).c_str(), widen(route.command).c_str(), FALSE,
-                               child.read.get(), child.write.get(), child_error.get(), process.put()));
-    }
-    child = {};
-    child_error.reset();
+    auto [process, io] = windows::redirect_stdio([&](HANDLE in, HANDLE out, HANDLE err) {
+        if (route.distro.empty()) return launch_shell(in, out, err);
+        return wsl::launch(route.distro, route.command, in, out, err);
+    });
     auto reap = wil::scope_exit([&] {
-        parent = {};
+        io = {};
         WaitForSingleObject(process.get(), INFINITE);
     });
-    return over_pipes(parent.read.get(), parent.write.get(), run);
+    return over_pipes(io.read.get(), io.write.get(), run);
 }
 #else
 int over_worker(const worker_route &route, const endpoint &run) {

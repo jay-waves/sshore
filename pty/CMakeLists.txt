@@ -15,6 +15,7 @@ foreach(worker IN ITEMS ssho-pty ssho-shell)
 endforeach()
 add_dependencies(ssho-pty ssho-shell)
 if(WIN32)
+    target_link_libraries(ssho-pty PRIVATE ssho-wsl)
     include(ExternalProject)
     ExternalProject_Get_Property(corepty BINARY_DIR)
     target_sources(ssho-shell PRIVATE native/local.cpp

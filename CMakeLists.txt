@@ -38,6 +38,11 @@ if("mount" IN_LIST SSHO_COMPONENTS OR "tunnel" IN_LIST SSHO_COMPONENTS OR
        (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ("pty" IN_LIST SSHO_COMPONENTS OR SSHO_PTY_MVP)))
         include(Llfio)
     endif()
+    if(TARGET WIL::WIL)
+        add_library(ssho-wsl STATIC common/windows/wsl.cpp)
+        target_compile_definitions(ssho-wsl PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+        target_link_libraries(ssho-wsl PUBLIC WIL::WIL)
+    endif()
     add_library(ssho-transport STATIC common/ssh_client.cpp common/ssh_channel_stream.cpp)
     target_include_directories(ssho-transport PUBLIC common)
     target_link_libraries(ssho-transport PUBLIC

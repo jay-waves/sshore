@@ -36,6 +36,7 @@ an explicit host public key for the chosen distro. Provision these files separat
 
 ## Remaining work
 
+- Validate the [WSL VSOCK transport](../docs/wsl-transport.md) before switching from stdio.
 - Wire daemon registration, detach, cancellation and output delivery to pty.Manager.
   Retire superseded [Go references](legacy/) as their callers migrate.
 - Provision protected worker keys. Reject managed requests to ordinary remote servers.

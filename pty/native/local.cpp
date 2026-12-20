@@ -4,6 +4,7 @@
 
 #include <windows.h>
 #include "windows/pipe.hpp"
+#include "windows/text.hpp"
 #include <wil/win32_helpers.h>
 #include <algorithm>
 #include <array>
@@ -25,18 +26,7 @@ namespace {
 
 error_code win_error(DWORD value = GetLastError()) { return {static_cast<int>(value), std::system_category()}; }
 
-std::wstring wide(str_view text) {
-    if (text.empty() || text.size() > INT_MAX || text.find('\0') != str_view::npos)
-        throw std::system_error(std::make_error_code(std::errc::invalid_argument));
-    int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
-                    static_cast<int>(text.size()), nullptr, 0);
-    if (!count) throw std::system_error(win_error());
-    std::wstring command(count, L'\0');
-    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
-                 static_cast<int>(text.size()), command.data(), count))
-        throw std::system_error(win_error());
-    return command;
-}
+using windows::wide;
 
 struct environment_order {
     bool operator()(const wstr &a, const wstr &b) const {
