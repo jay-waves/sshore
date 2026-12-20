@@ -6,7 +6,8 @@
     "patch": 0
   },
   "configurePresets": [
-    { "name": "pty", "inherits": "base", "cacheVariables": { "SSHO_COMPONENTS": "corepty", "SSHO_PTY_MVP": "ON" } },
+    { "name": "pty", "inherits": "windows-x64", "cacheVariables": { "SSHO_COMPONENTS": "pty" } },
+    { "name": "pty-linux", "inherits": "linux-x64", "cacheVariables": { "SSHO_COMPONENTS": "pty" } },
     {
       "name": "base",
       "hidden": true,
@@ -17,6 +18,7 @@
     },
     { "name": "ssho", "inherits": "base", "cacheVariables": { "SSHO_COMPONENTS": "ssho" } },
     { "name": "corepty", "inherits": "base", "cacheVariables": { "SSHO_COMPONENTS": "corepty" } },
+    { "name": "pty-component", "inherits": "base", "cacheVariables": { "SSHO_COMPONENTS": "pty" } },
     { "name": "mount", "inherits": "base", "cacheVariables": { "SSHO_COMPONENTS": "mount" } },
     { "name": "tunnel", "inherits": "base", "cacheVariables": { "SSHO_COMPONENTS": "tunnel" } },
     { "name": "windows-x64", "inherits": "base", "displayName": "Windows x64 (Ninja, MSVC)" },
@@ -24,8 +26,10 @@
   ],
   "buildPresets": [
     { "name": "pty", "configurePreset": "pty", "targets": ["ssho-pty"] },
+    { "name": "pty-linux", "configurePreset": "pty-linux", "targets": ["ssho-pty"] },
     { "name": "ssho", "configurePreset": "ssho", "targets": ["ssho"] },
     { "name": "corepty", "configurePreset": "corepty", "targets": ["corepty"] },
+    { "name": "pty-component", "configurePreset": "pty-component", "targets": ["ssho-pty"] },
     { "name": "mount", "configurePreset": "mount", "targets": ["mount"] },
     { "name": "tunnel", "configurePreset": "tunnel", "targets": ["tunnel"] },
     { "name": "windows-x64", "configurePreset": "windows-x64" },
