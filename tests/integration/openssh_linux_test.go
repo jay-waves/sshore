@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1831,4 +1832,14 @@ func runTerminal(t *testing.T, ctx context.Context, cmd *exec.Cmd, run func(send
 	}()
 	transcript := terminalDialogue(t, terminal, run)
 	return transcript, cmd.Wait()
+}
+
+func tunnelAddress(t *testing.T, output string) string {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	addr, err := netip.ParseAddr(strings.TrimSpace(lines[len(lines)-1]))
+	if err != nil || !netip.MustParsePrefix("127.9.0.0/16").Contains(addr) {
+		t.Fatalf("missing virtual address: %q", output)
+	}
+	return addr.String()
 }

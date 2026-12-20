@@ -5,13 +5,8 @@ package tests_test
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
-	"io"
-	"net"
-	"net/netip"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -19,44 +14,6 @@ import (
 	"github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/tmux"
 )
-
-func streamPair(t *testing.T) (*ssh.StreamMux, *ssh.StreamMux) {
-	t.Helper()
-	a, b := net.Pipe()
-	open := func(conn net.Conn, initiator bool) *ssh.StreamMux {
-		t.Cleanup(func() { conn.Close() })
-		mux, err := ssh.NewTunnelMux(conn, initiator)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { mux.Close() })
-		return mux
-	}
-	return open(a, true), open(b, false)
-}
-
-func TestShortDatagramBufferEndsStream(t *testing.T) {
-	client, server := streamPair(t)
-	sender, err := client.OpenStream()
-	if err != nil {
-		t.Fatal(err)
-	}
-	receiver, err := server.AcceptStream()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ssh.NewDatagram(sender).WritePacket(ssh.NewDatagramPacket(2), 2); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ssh.NewDatagram(receiver).ReadPacket(make([]byte, 1)); !errors.Is(err, io.ErrShortBuffer) {
-		t.Fatalf("expected short buffer, got %v", err)
-	}
-	receiver.Close()
-	sender.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if _, err := sender.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
-		t.Fatalf("sender expected EOF, got %v", err)
-	}
-}
 
 func TestServiceProtocol(t *testing.T) {
 	binary := integrationClient(t)
@@ -128,14 +85,4 @@ func TestShellStartupExpiresWithoutAttachment(t *testing.T) {
 			t.Fatal("unused shell did not expire")
 		}
 	})
-}
-
-func tunnelAddress(t *testing.T, output string) string {
-	t.Helper()
-	lines := strings.Split(strings.TrimSpace(output), "\n")
-	addr, err := netip.ParseAddr(strings.TrimSpace(lines[len(lines)-1]))
-	if err != nil || !netip.MustParsePrefix("127.9.0.0/16").Contains(addr) {
-		t.Fatalf("missing virtual address: %q", output)
-	}
-	return addr.String()
 }

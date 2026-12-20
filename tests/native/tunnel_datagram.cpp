@@ -30,6 +30,18 @@ TEST_CASE("tunnel-datagram: setup reaches peer before SYN ACK") {
     REQUIRE(initiator.write(first, setup) == 0);
 }
 
+TEST_CASE("tunnel-datagram: oversized payload cannot truncate the length prefix") {
+    session sender(role::client);
+    const auto id = sender.open_stream();
+    frame next;
+    REQUIRE(sender.pop_outbound(&next));
+    REQUIRE(sender.receive({{frame_type::window_update, ack, id, max_frame_size}, {}}));
+    const vec<std::byte> oversized(65536);
+    CHECK_FALSE(sender.write_datagram(id, oversized, deadline::max()));
+    CHECK_FALSE(sender.pop_outbound(&next));
+    CHECK(sender.write_datagram(id, {}, deadline::max()));
+}
+
 TEST_CASE("tunnel-datagram: expiry refunds the prefix and payload atomically") {
     session sender(role::client);
     const auto id = sender.open_stream();

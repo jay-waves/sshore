@@ -2,14 +2,8 @@
 
 ## UDP profiles
 
-Run the [manual benchmarks](../tests/benchmarks/tunnel_test.go) with
-
-```sh
-GOWORK="$PWD/target/ssho/go.work" go test ./tests/benchmarks -bench Tunnel -benchtime=30x
-```
-
-The datagram benchmark checks both directions through the production stream mux and a
-loopback UDP socket. It covers 1,200 to 65,507 bytes, including datagrams spanning mux frames.
+[Native datagram tests](../tests/native/tunnel_datagram.cpp) cover setup and expiry.
+The following measurements were taken with the earlier Go tunnel implementation.
 The queue benchmark offers bursts of 64 datagrams. With a stalled writer, 48 arrivals
 were dropped and the remaining 16 expired after a 20 ms pause. The next enqueue succeeded.
 

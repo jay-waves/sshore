@@ -14,6 +14,13 @@ static bool rejected(const volume_mirror &m, std::string_view path, mirror_error
     return false;
 }
 
+TEST_CASE("mount-mirror: Windows device names and ordinary filenames") {
+    for (auto name : {L"CONIN$", L"conout$", L"NUL .txt", L"LPT1 .log"})
+        CHECK_FALSE(valid_component(name));
+    for (auto name : {L"console.txt", L"report 1.txt", L"LPT10.log"})
+        CHECK(valid_component(name));
+}
+
 TEST_CASE("mount-mirror: drive roots and invalid paths") {
     volume_mirror win("/C:/Work", true, true);
     REQUIRE(win.resolve("/").child == "c");
