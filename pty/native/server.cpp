@@ -85,7 +85,7 @@ struct pane {
         if (!requested || started) return 1;
         started = true;
         options.command = command;
-        if (!prepare_environment(options)) return 1;
+        if (!prepare_directory(options)) return 1;
         auto created = start_local(options);
         if (!created) return 1;
         child = std::move(*created);

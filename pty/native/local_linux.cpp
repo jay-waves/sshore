@@ -1,6 +1,8 @@
 #include "unique_fd.hpp"
 #include "try.hpp"
 #include "session.hpp"
+#include "command.hpp"
+#include "environment.hpp"
 #include "process_tree.hpp"
 #include "process.hpp"
 
@@ -113,14 +115,11 @@ bool apply_modes(termios &t, std::span<const unsigned char> modes) {
     return true;
 }
 
-result<str> shell_path(str shell, const vec<str> &env, const str &directory) {
+result<str> shell_path(const str &shell, str_view path, const str &directory) {
     namespace fs = std::filesystem;
     fs::path program(shell);
     if (program.is_absolute()) return shell;
     if (program.has_parent_path()) return program.string();
-    str_view path;
-    for (const auto &item : env)
-        if (item.starts_with("PATH=")) path = str_view(item).substr(5);
     for (auto part : path | std::views::split(':')) {
         fs::path dir(str(part.begin(), part.end()));
         auto candidate = fs::path(directory) / dir / program;
@@ -314,32 +313,21 @@ result<box<session>> start_local(const spawn_options &options) {
     if (::pipe2(exec_pipe, O_CLOEXEC) < 0) return std::unexpected(last_error());
     fd exec_read(exec_pipe[0]), exec_write(exec_pipe[1]);
     // Prepare argv and env before clone. The child must avoid allocator locks.
-    passwd account{}, *found{};
-    std::array<char, 16384> storage;
-    int rc = ::getpwuid_r(::geteuid(), &account, storage.data(), storage.size(), &found);
-    if (rc || !found) return std::unexpected(error_code{rc ? rc : ENOENT, std::generic_category()});
-    str shell = *account.pw_shell ? account.pw_shell : "/bin/sh";
-    auto entries = options.environment.value_or(vec<str>{
-        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-        str("HOME=") + account.pw_dir, str("USER=") + account.pw_name,
-        str("LOGNAME=") + account.pw_name, "SHELL=" + shell});
-    for (const auto &entry : entries)
-        if (entry.starts_with("SHELL=") && entry.size() > 6) shell = entry.substr(6);
-    TRY_VALUE(executable, shell_path(shell, entries, options.directory));
+    TRY_VALUE(entries, environment::inherit(options));
+    str shell(entries.get("SHELL"));
+    if (shell.empty()) {
+        passwd account{}, *found{};
+        std::array<char, 16384> storage;
+        int rc = ::getpwuid_r(::geteuid(), &account, storage.data(), storage.size(), &found);
+        if (rc || !found) return std::unexpected(error_code{rc ? rc : ENOENT, std::generic_category()});
+        shell = *account.pw_shell ? account.pw_shell : "/bin/sh";
+    }
+    TRY_VALUE(executable, shell_path(shell, entries.get("PATH"), options.directory));
     const auto name = std::filesystem::path(shell).filename().string();
     vec<str> args{shell};
     if (!options.command.empty()) {
-        auto command = options.command;
-        for (const auto &arg : options.arguments) {
-            command += " '";
-            for (char c : arg) {
-                if (c == '\'') command += "'\\''";
-                else command += c;
-            }
-            command += '\'';
-        }
         args.push_back("-c");
-        args.push_back(std::move(command));
+        args.push_back(command_line(options.command, options.arguments));
     } else {
         if (options.no_profile) {
             if (name == "bash") args.insert(args.end(), {"--noprofile", "--norc"});
@@ -357,16 +345,7 @@ result<box<session>> start_local(const spawn_options &options) {
     vec<char *> argv;
     for (auto &arg : args) argv.push_back(arg.data());
     argv.push_back(nullptr);
-    vec<char *> env;
-    str term = "TERM=" + options.term;
-    env.push_back(term.data());
-    for (auto &entry : entries) {
-        if (entry.find('=') == str::npos || entry.find('\0') != str::npos)
-            return std::unexpected(std::make_error_code(std::errc::invalid_argument));
-        if (options.no_profile && name == "sh" && entry.starts_with("ENV=")) continue;
-        if (!entry.starts_with("TERM=")) env.push_back(entry.data());
-    }
-    env.push_back(nullptr);
+    auto env = entries.pointers(options.no_profile && name == "sh");
     TRY_VALUE(child, state->tree.clone_child());
     if (child == 0) {
         state->master = fd{};

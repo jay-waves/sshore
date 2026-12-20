@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "environment.hpp"
 #include "try.hpp"
 #include "process_tree.hpp"
 #include "corepty.h"
@@ -13,7 +14,6 @@
 #include <condition_variable>
 #include <cstring>
 #include <memory>
-#include <map>
 #include <mutex>
 #include <string>
 #include <system_error>
@@ -29,32 +29,6 @@ namespace {
 error_code win_error(DWORD value = GetLastError()) { return {static_cast<int>(value), std::system_category()}; }
 
 using windows::wide;
-
-struct environment_order {
-    bool operator()(const wstr &a, const wstr &b) const {
-        return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_LESS_THAN;
-    }
-};
-
-result<wstr> environment_block(const opt<vec<str>> &values) {
-    if (!values) return {};
-    std::map<wstr, wstr, environment_order> entries;
-    for (const auto &value : *values) {
-        TRY_VALUE(entry, wide(value));
-        auto split = entry.find(L'=', entry.front() == L'=' ? 1 : 0);
-        if (split == wstr::npos) return std::unexpected(std::make_error_code(std::errc::invalid_argument));
-        entries[entry.substr(0, split)] = std::move(entry);
-    }
-    if (!entries.contains(L"SYSTEMROOT")) {
-        entries[L"SYSTEMROOT"] = L"SYSTEMROOT=" + wil::GetWindowsDirectoryW<wstr>();
-    }
-    wstr block;
-    for (const auto &[key, value] : entries) {
-        block.append(value);
-        block.push_back(L'\0');
-    }
-    return block;
-}
 
 struct windows_session final : session {
     process_tree tree;
@@ -102,9 +76,10 @@ struct windows_session final : session {
         if (!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, pseudoconsole, sizeof(pseudoconsole), nullptr, nullptr))
             return std::unexpected(win_error());
         TRY_VALUE(directory, options.directory.empty() ? wstr{} : wide(options.directory));
-        TRY_VALUE(shell, shell_command(options, directory));
+        TRY_VALUE(values, environment::inherit(options));
+        TRY_VALUE(shell, shell_command(options, values, directory));
         auto &[executable, command] = shell;
-        TRY_VALUE(env, environment_block(options.environment));
+        auto env = values.block();
         STARTUPINFOEXW startup{}; startup.StartupInfo.cb = sizeof(startup); startup.lpAttributeList = attrs;
         wil::unique_process_information info;
         // Windows can copy redirected standard handles even with inheritance disabled.
@@ -125,7 +100,7 @@ struct windows_session final : session {
             }
             if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE,
                                 EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-                                env.empty() ? nullptr : env.data(), directory.empty() ? nullptr : directory.c_str(),
+                                env.data(), directory.empty() ? nullptr : directory.c_str(),
                                 &startup.StartupInfo, &info)) return std::unexpected(win_error());
         }
         process.reset(std::exchange(info.hProcess, nullptr));

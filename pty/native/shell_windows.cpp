@@ -1,4 +1,6 @@
 #include "session.hpp"
+#include "command.hpp"
+#include "environment.hpp"
 #include "try.hpp"
 #include "windows/text.hpp"
 #include "pwsh.hpp"
@@ -14,24 +16,12 @@ namespace fs = std::filesystem;
 
 namespace pty {
 namespace {
-wstr variable(const spawn_options &options, const wchar_t *key) {
-    if (!options.environment) return {};
-    for (const auto &entry : *options.environment | std::views::reverse) {
-        auto split = entry.find('=', entry.starts_with('=') ? 1 : 0);
-        if (split == str::npos || split != wcslen(key)) continue;
-        auto name = windows::wide(str_view(entry).substr(0, split));
-        if (name && !_wcsicmp(name->c_str(), key))
-            return windows::wide(str_view(entry).substr(split + 1)).value_or(L"");
-    }
-    return {};
-}
-
-result<wstr> resolve(const spawn_options &options, const wstr &directory) {
-    auto shell = variable(options, L"SHELL");
-    if (shell.empty()) shell = variable(options, L"COMSPEC");
+result<wstr> resolve(const environment &env, const wstr &directory) {
+    auto shell = env.get(L"SHELL");
+    if (shell.empty()) shell = env.get(L"COMSPEC");
     if (shell.empty()) return wil::GetSystemDirectoryW<wstr>() + L"\\cmd.exe";
-    fs::path program(shell);
-    auto extensions = variable(options, L"PATHEXT");
+    fs::path program{shell};
+    auto extensions = env.get(L"PATHEXT");
     if (extensions.empty()) extensions = L".COM;.EXE;.BAT;.CMD";
     auto find = [&](const fs::path &path) -> wstr {
         error_code ec;
@@ -50,14 +40,14 @@ result<wstr> resolve(const spawn_options &options, const wstr &directory) {
         if (program.has_root_name() && !program.is_absolute() &&
             _wcsicmp(program.root_name().c_str(), base.root_name().c_str())) {
             auto drive = program.root_name().native();
-            base = variable(options, (L"=" + drive).c_str());
+            base = env.get(L"=" + drive);
             if (base.empty()) base = drive + L"\\";
             program = program.relative_path();
         }
         auto path = find((base / program).lexically_normal());
         if (!path.empty()) return path;
     } else {
-        auto path = variable(options, L"PATH");
+        auto path = env.get(L"PATH");
         for (auto part : path | std::views::split(L';')) {
             if (part.empty()) continue;
             fs::path dir(wstr(part.begin(), part.end()));
@@ -85,61 +75,34 @@ result<wstr> encoded(wstr_view script) {
 }
 }
 
-result<std::pair<wstr, wstr>> shell_command(const spawn_options &options, const wstr &directory) {
-    TRY_VALUE(exe, resolve(options, directory));
+result<std::pair<wstr, wstr>> shell_command(const spawn_options &options, const environment &env,
+                                        const wstr &directory) {
+    TRY_VALUE(exe, resolve(env, directory));
     auto name = fs::path(exe).stem().native();
     const bool cmd = !_wcsicmp(name.c_str(), L"cmd");
     const bool pwsh = !_wcsicmp(name.c_str(), L"pwsh");
     const bool ps = pwsh || !_wcsicmp(name.c_str(), L"powershell");
     wstr line = L"\"" + exe + L"\"";
     if (!options.command.empty()) {
-        TRY_VALUE(command, windows::wide(options.command));
-        for (const auto &arg : options.arguments) {
-            TRY_VALUE(word, arg.empty() ? wstr{} : windows::wide(arg));
-            if (cmd) {
-                if (!word.empty() && word.find_first_of(L" \t\"&|<>^()") == wstr::npos) {
-                    command += L" " + word;
-                    continue;
-                }
-                command += L" \"";
-                for (auto c : word) {
-                    if (c == L'"') command += L'\\';
-                    command += c;
-                }
-                command += L'"';
-            } else {
-                command += L" '";
-                for (auto c : word) {
-                    if (c == L'\'') command += ps ? L"''" : L"'\\''";
-                    else command += c;
-                }
-                command += L'\'';
-            }
-        }
-        if (cmd) line += L" /D /S /C \"" + command + L"\"";
+        auto dialect = cmd ? syntax::cmd : ps ? syntax::powershell : syntax::posix;
+        TRY_VALUE(command, windows::wide(command_line(options.command, options.arguments, dialect)));
+        if (cmd) line.append(L" /D /S /C \"").append(command).push_back(L'"');
         else if (ps) {
-            TRY_VALUE(script, encoded(command + L"; exit $LASTEXITCODE"));
-            line += L" -NoProfile -EncodedCommand " + script;
+            command += L"; exit $LASTEXITCODE";
+            TRY_VALUE(script, encoded(command));
+            line.append(L" -NoProfile -EncodedCommand ").append(script);
         } else {
-            // Quote the whole -c operand using Windows argv backslash rules.
-            line += L" -c \"";
-            size_t slashes{};
-            for (auto c : command) {
-                if (c == L'\\') { ++slashes; continue; }
-                line.append(c == L'"' ? 2 * slashes + 1 : slashes, L'\\');
-                slashes = 0;
-                line += c;
-            }
-            line.append(2 * slashes, L'\\');
-            line += L'"';
+            line += L" -c";
+            append_windows_arg(line, command);
         }
     } else if (options.no_profile) {
         if (cmd) line += L" /D";
         else if (ps) line += L" -NoProfile";
         else return std::unexpected(std::make_error_code(std::errc::not_supported));
     } else if (pwsh) {
-        TRY_VALUE(script, encoded(pwsh_integration));
-        line += L" -NoExit -EncodedCommand " + script;
+        static const auto script = encoded(pwsh_integration);
+        if (!script) return std::unexpected(script.error());
+        line.append(L" -NoExit -EncodedCommand ").append(*script);
     }
     return std::pair{std::move(exe), std::move(line)};
 }

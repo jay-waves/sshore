@@ -24,7 +24,6 @@ struct spawn_options {
     ssho::vec<unsigned char> modes;
     ssho::str task_id, home, hosted_executable;
     ssho::str directory;
-    ssho::opt<ssho::vec<ssho::str>> environment;
     bool no_login{}, no_profile{};
 };
 
@@ -55,10 +54,7 @@ public:
     virtual ssho::result<void> close() = 0;
 };
 
-#ifdef _WIN32
-ssho::result<std::pair<ssho::wstr, ssho::wstr>> shell_command(const spawn_options &, const ssho::wstr &);
-#endif
-ssho::result<void> prepare_environment(spawn_options &options);
+ssho::result<void> prepare_directory(spawn_options &options);
 ssho::result<ssho::box<session>> start_local(const spawn_options &options);
 
 } // namespace pty

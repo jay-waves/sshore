@@ -1,5 +1,6 @@
 #include "wire.hpp"
 #include "session.hpp"
+#include "command.hpp"
 #include "ssh_client.hpp"
 #include <boost/corosio/delay.hpp>
 #include <libssh/libssh.h>
@@ -75,15 +76,6 @@ error_code read_stdin(char *data, size_t cap, size_t &count, bool &eof) {
     count = static_cast<size_t>(n); eof = n == 0;
 #endif
     return {};
-}
-
-str quote_posix(str_view value) {
-    str word{"'"};
-    for (auto c : value) {
-        if (c == '\'') word += "'\\''";
-        else word += c;
-    }
-    return word + '\'';
 }
 
 unsigned number(const char *p) { return (unsigned(uint8_t(p[0])) << 8) | uint8_t(p[1]); }
@@ -341,11 +333,9 @@ int main(int argc, char **argv) try {
             launch.arguments.assign(separator + 2, end);
         } else {
             str words;
-            for (auto it = separator + 1; it != end; ++it) {
-                if (!words.empty()) words += ' ';
-                words += quote_posix(*it);
-            }
-            launch.command = "sh -lc " + quote_posix(words);
+            for (auto it = separator + 1; it != end; ++it) pty::append_word(words, *it);
+            launch.command = "sh -lc";
+            pty::append_word(launch.command, words);
         }
     }
     if (args.count("exec")) launch.command = args["exec"].as<str>();

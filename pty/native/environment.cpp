@@ -1,9 +1,15 @@
 #include "session.hpp"
+#include "environment.hpp"
+#include "try.hpp"
+#include <algorithm>
+#include <ranges>
 #include <filesystem>
-#include <cctype>
 #ifdef _WIN32
 #include <windows.h>
+#include "windows/text.hpp"
 #include <wil/resource.h>
+#include <wil/stl.h>
+#include <wil/win32_helpers.h>
 #else
 #include <unistd.h>
 #endif
@@ -11,7 +17,7 @@
 using namespace ssho;
 
 namespace pty {
-result<void> prepare_environment(spawn_options &options) {
+result<void> prepare_directory(spawn_options &options) {
     const auto invalid = std::unexpected(std::make_error_code(std::errc::invalid_argument));
     if (!options.directory.empty()) {
         const auto &dir = options.directory;
@@ -27,55 +33,130 @@ result<void> prepare_environment(spawn_options &options) {
         options.directory.assign(reinterpret_cast<const char *>(utf8.data()), utf8.size());
     }
 
-    auto &entries = options.environment.emplace();
-    const bool hosted = !options.hosted_executable.empty();
-    str path;
-    auto inherit = [&](str entry) {
-        auto split = entry.find('=', entry.starts_with('=') ? 1 : 0);
-        if (split == str::npos) return;
-        auto key = entry.substr(0, split);
-        auto upper = key;
-        for (auto &c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-        for (auto managed : {"SSHO", "SSHORE", "SSHO_ID", "SSHORE_ID", "SSHO_HOME", "SSHORE_HOME",
-                             "SSHO_STATE_DIR", "SSHORE_STATE_DIR"})
-            if (upper == managed) return;
+    return {};
+}
+
+namespace {
+constexpr auto managed = std::to_array<str_view>({
+    "SSHO", "SSHORE", "SSHO_ID", "SSHORE_ID", "SSHO_HOME", "SSHORE_HOME",
+    "SSHO_STATE_DIR", "SSHORE_STATE_DIR"
+});
+
+constexpr bool matches(auto key, str_view name, bool fold = false) {
+    return std::ranges::equal(key, name, [fold](auto c, char expected) {
+        if (fold && c >= 'a' && c <= 'z') c -= 'a' - 'A';
+        return c == expected;
+    });
+}
+
+constexpr auto split_entry(auto entry) {
+    // Windows also stores drive directories as =C:=C:\path.
+    auto split = entry.find('=', entry.starts_with('=') ? 1 : 0);
+    return std::pair{entry.substr(0, split), entry.substr(split == entry.npos ? entry.size() : split + 1)};
+}
+
 #ifdef _WIN32
-        key = upper;
+int compare(wstr_view a, wstr_view b) {
+    return CompareStringOrdinal(a.data(), static_cast<int>(a.size()),
+                                b.data(), static_cast<int>(b.size()), TRUE);
+}
 #endif
-        if (key == "TERM") return;
-        if (!hosted && (key == "SSH_CONNECTION" || key == "SSH_CLIENT" || key == "SSH_TTY")) return;
-        if (hosted && key == "PATH") {
-            path = entry.substr(split + 1);
-            return;
-        }
-        entries.push_back(std::move(entry));
-    };
+} // namespace
+
+environment::view environment::get(view key) const & {
+    for (const auto &entry : entries | std::views::reverse) {
+        auto [name, value] = split_entry(view(entry));
 #ifdef _WIN32
+        if (compare(name, key) == CSTR_EQUAL) return value;
+#else
+        if (name == key) return value;
+#endif
+    }
+    return {};
+}
+
+result<environment> environment::inherit(const spawn_options &options) {
+    environment env;
+    const bool hosted = !options.hosted_executable.empty();
+    view path;
+#ifdef _WIN32
+    constexpr bool fold = true;
+    constexpr auto separator = L';';
     wil::unique_environstrings_ptr block{GetEnvironmentStringsW()};
     if (!block) return std::unexpected(error_code(GetLastError(), std::system_category()));
-    for (auto p = block.get(); *p; p += wcslen(p) + 1) {
-        int len = WideCharToMultiByte(CP_UTF8, 0, p, -1, nullptr, 0, nullptr, nullptr);
-        str entry(len, '\0');
-        if (!WideCharToMultiByte(CP_UTF8, 0, p, -1, entry.data(), len, nullptr, nullptr))
-            return std::unexpected(error_code(GetLastError(), std::system_category()));
-        entry.pop_back();
-        inherit(std::move(entry));
-    }
-    constexpr char separator = ';';
-    entries.push_back("TERM=" + options.term);
 #else
-    for (auto p = environ; *p; ++p) inherit(*p);
-    constexpr char separator = ':';
+    constexpr bool fold = false;
+    constexpr auto separator = ':';
+#endif
+    auto inherit_entry = [&](view entry) {
+        auto [key, value] = split_entry(entry);
+        if (std::ranges::any_of(managed, [&](auto name) { return matches(key, name, true); })) return;
+        auto is = [&](str_view name) { return matches(key, name, fold); };
+        if (is("TERM") || (!hosted && (is("SSH_CONNECTION") || is("SSH_CLIENT") || is("SSH_TTY")))) return;
+        if (hosted && is("PATH")) path = value;
+        else env.entries.emplace_back(entry);
+    };
+#ifdef _WIN32
+    for (auto p = block.get(); *p;) {
+        view entry(p);
+        inherit_entry(entry);
+        p += entry.size() + 1;
+    }
+    if (env.get(L"SYSTEMROOT").empty()) env.entries.push_back(L"SYSTEMROOT=" + wil::GetWindowsDirectoryW<wstr>());
+#else
+    for (auto p = environ; *p; ++p) inherit_entry(*p);
 #endif
     if (hosted) {
         auto exe = std::filesystem::u8path(options.hosted_executable);
-        if (!exe.is_absolute()) return invalid;
-        auto parent = exe.parent_path().u8string();
-        str prefix(reinterpret_cast<const char *>(parent.data()), parent.size());
-        entries.push_back("PATH=" + prefix + (path.empty() ? str{} : separator + path));
+        if (!exe.is_absolute()) return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+        auto prefix = exe.parent_path().native();
+        if (!path.empty()) prefix.append(1, separator).append(path);
+#ifdef _WIN32
+        env.entries.push_back(L"PATH=" + std::move(prefix));
+#else
+        env.entries.push_back("PATH=" + std::move(prefix));
+#endif
     }
-    if (!options.task_id.empty()) entries.push_back("SSHO_ID=" + options.task_id);
-    if (!options.home.empty()) entries.push_back("SSHO_HOME=" + options.home);
-    return {};
+    auto set = [&](str entry) -> result<void> {
+#ifdef _WIN32
+        TRY_VALUE(value, windows::wide(entry));
+        env.entries.push_back(std::move(value));
+#else
+        env.entries.push_back(std::move(entry));
+#endif
+        return {};
+    };
+    TRY(set("TERM=" + options.term));
+    if (!options.task_id.empty()) TRY(set("SSHO_ID=" + options.task_id));
+    if (!options.home.empty()) TRY(set("SSHO_HOME=" + options.home));
+#ifdef _WIN32
+    auto key = [](view entry) { return split_entry(entry).first; };
+    // Reverse first so the last definition wins for case-insensitive duplicates.
+    std::ranges::reverse(env.entries);
+    std::ranges::stable_sort(env.entries, [](view a, view b) { return compare(a, b) == CSTR_LESS_THAN; }, key);
+    auto duplicate = std::ranges::unique(env.entries, [](view a, view b) { return compare(a, b) == CSTR_EQUAL; }, key);
+    env.entries.erase(duplicate.begin(), duplicate.end());
+#endif
+    return env;
 }
+
+#ifdef _WIN32
+wstr environment::block() const {
+    wstr result;
+    usize length{};
+    for (const auto &entry : entries) length += entry.size() + 1;
+    result.reserve(length);
+    for (const auto &entry : entries) result.append(entry).push_back(L'\0');
+    return result; // wstring supplies the final NUL.
+}
+#else
+vec<char *> environment::pointers(bool skip_env) {
+    vec<char *> result;
+    result.reserve(entries.size() + 1);
+    for (auto &entry : entries)
+        if (!skip_env || !entry.starts_with("ENV=")) result.push_back(entry.data());
+    result.push_back(nullptr);
+    return result;
+}
+#endif
 } // namespace pty
