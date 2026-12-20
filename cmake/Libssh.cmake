@@ -29,7 +29,8 @@ block()
     endif()
     find_package(Git REQUIRED)
     FetchContent_Declare(libssh
-        PATCH_COMMAND "${GIT_EXECUTABLE}" apply --no-index
+        PATCH_COMMAND "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${FETCHCONTENT_BASE_DIR}"
+                      "${GIT_EXECUTABLE}" apply --no-index
                       "${CMAKE_CURRENT_LIST_DIR}/libssh-sftp.patch"
         URL https://www.libssh.org/files/0.12/libssh-0.12.2.tar.xz
         URL_HASH SHA256=49560f677d96e3706a904ac2de1116e25f3680937d51e5c92198fcba4a1c1e9f

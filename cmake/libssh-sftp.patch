@@ -496,6 +496,12 @@ index ae4f2d1..acedc4a 100644
          /* Update the offset with the correct value */
          file->offset = file->offset - (bytes_requested - string_len);
          sftp_message_free(msg);
+@@ -315,4 +322,4 @@ ssize_t sftp_aio_begin_write(sftp_file file,
+     ssh_buffer buffer = NULL;
+     sftp_aio aio_handle = NULL;
+-    uint32_t id, write_len;
++    uint32_t id, write_len, borrowed;
+     int rc;
 @@ -367,14 +374,13 @@ ssize_t sftp_aio_begin_write(sftp_file file,
          return SSH_ERROR;
      }
@@ -510,7 +516,7 @@ index ae4f2d1..acedc4a 100644
 -                         buf);
 +    /* Borrow large bodies only until dispatch returns. Keep small writes
 +     * in one SSH channel packet. */
-+    const uint32_t borrowed = write_len >= 32768 ? write_len : 0;
++    borrowed = write_len >= 32768 ? write_len : 0;
 +    rc = ssh_buffer_pack(buffer, "dSqd", id, file->handle, file->offset, write_len);
 +    if (rc == SSH_OK && !borrowed) {
 +        rc = ssh_buffer_add_data(buffer, buf, write_len);
