@@ -25,7 +25,10 @@ concurrency:
 jobs:
   linux:
     name: Linux
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    env:
+      CC: gcc-16
+      CXX: g++-16
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
@@ -35,7 +38,10 @@ jobs:
           cache-dependency-path: |
             go.mod
             go.sum
-      - run: sudo apt-get install -y g++ libbpf1 libssl-dev libfuse3-dev pkg-config
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-16 g++-16 libbpf1 libssl-dev libfuse3-dev pkg-config
       - run: go run ./scripts test tunnel
       - name: Build Linux integration fixture
         run: tests/integration/ssh_docker.sh build --ci

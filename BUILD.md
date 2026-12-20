@@ -1,10 +1,16 @@
 # Build, validation, and release
 
-## Build
+## Development environment
+
+Use the shared tools on `PATH`. Check their locations and versions before building.
+Ask before installing tools, switching to private runtimes or lowering requirements.
+Native builds use C++23, CMake 4.3+ and Ninja. See [CI](.github/workflows/ci.yml) for setup.
 
 [CMakePresets.json](CMakePresets.json) defines matching configure, build and CTest presets for
 `windows-x64` and `linux-x64`. Each uses `target/<preset>/`. Dependencies go in `deps/`, runtime
 files in `bin/` and archives in `lib/`. Installation stages the runtime in `dist/`.
+
+### Go
 
 Use the Go version in [go.mod](go.mod). Run Go build, test and vet through the
 [repository wrapper](scripts/build.go) for the [pinned SSH patch](scripts/patch.go).
@@ -15,13 +21,22 @@ go run ./scripts go build -o dist/ssho ./cmd/sshore
 go run ./scripts go test ./...
 ```
 
-On Linux amd64, `go run ./scripts linux-native` builds the C++23 native tunnel and eBPF adapter.
-It requires CMake 4.3+, Ninja, pkg-config, fuse3 and OpenSSL development files and `libbpf.so.1`. The runtime library belongs beside `ssho`; development commands
-stage it automatically. Regenerate the embedded BPF object with Clang after editing
+### Linux amd64 and WSL
+
+Use GCC 16 with the OpenSSL and FUSE 3 development packages, pkg-config and `libbpf.so.1`.
+CI selects `CC=gcc-16` and `CXX=g++-16` on Ubuntu 26.04. If your default GCC differs,
+export both variables before the first configure. For an existing build, reconfigure with
+`cmake --fresh --preset linux-x64` after switching compilers.
+
+`go run ./scripts linux-native` stages the native runtime beside `ssho`.
+Regenerate the embedded BPF object with Clang after editing
 [`tunnel/bpf/tunless.bpf.c`](tunnel/bpf/tunless.bpf.c).
 
-On Windows, the native DLL and drivers are built with CMake 4.3+, Ninja, x64 MSVC,
-Windows SDK, and 7-Zip. Configure from the repository root in an x64 MSVC environment:
+### Windows 11 and Server 2025 or newer
+
+Use Niubash with the x64 MSVC environment from Visual Studio 2026, Windows SDK and 7-Zip.
+For Linux builds and tests, launch a registered WSL distribution with `wsl.exe -d <name>`
+and follow the Linux instructions inside it. Run Windows commands from the repository root:
 
 ```sh
 cmake --preset windows-x64
@@ -36,6 +51,15 @@ See [native mount](docs/native-mount.md) for the mount worker and pipeline probe
 The configure step fetches hash-pinned WinFsp and WinDivert sources. Install extracts their
 signed drivers without running the WinFsp installer. Stage the DLL and `ssho.sxs` beside
 the Windows executable. The MSI is built by `go run ./scripts` after staging runtime files.
+
+### Experimental Glaze support
+
+[Glaze.cmake](cmake/Glaze.cmake) is outside the build graph. Normal builds do not fetch Glaze.
+For a local experiment, include the module and link only the experimental target to
+`glaze::glaze`. The module disables forced inlining and enables C++26 reflection on GCC 16+
+with `-freflection`. MSVC uses Glaze's C++23 support.
+
+### macOS arm64
 
 To cross-build macOS arm64 from Linux, build the wrapper on Linux first:
 
@@ -69,6 +93,7 @@ documented in the integration tests and CI workflow.
 
 ## Release
 
+Keep `testclock` out of release builds.
 Push the intended commit to `main` and wait for [CI](.github/workflows/ci.yml) to pass.
 Create and push an immutable `vX.Y.Z` tag at that commit. The tag workflow verifies the commit,
 runs platform validation, and publishes Debian, RPM, and Windows MSI assets. Verify the
