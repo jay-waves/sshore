@@ -1,0 +1,236 @@
+#include "wire.hpp"
+#include "session.hpp"
+#include "ssh_client.hpp"
+
+#include <libssh/callbacks.h>
+#include <libssh/server.h>
+#include <algorithm>
+#include <array>
+#include <list>
+#include <stdexcept>
+#include <iostream>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
+using namespace ssho;
+
+namespace pty {
+namespace {
+struct pane {
+    ssh_channel_callbacks_struct callbacks{};
+    channel_ptr channel;
+    spawn_options options;
+    box<session> child;
+    bool requested{}, started{}, input_closed{}, drained{};
+    wait_result exit;
+    std::array<std::byte, 16384> inbound{}, outbound{};
+    std::span<const std::byte> input, output;
+
+    pane(ssh_session ssh, const spawn_options &defaults)
+        : channel(ssh_channel_new(ssh), ssh_channel_free), options(defaults) {
+        ssh_callbacks_init(&callbacks);
+        callbacks.userdata = this;
+        callbacks.channel_pty_request_function = [](ssh_session, ssh_channel, const char *term,
+                                                    int cols, int rows, int, int, void *data) -> int {
+            auto &p = *static_cast<pane *>(data);
+            if (p.requested || !size::valid(cols, rows)) return -1;
+            p.options.term = term;
+            p.options.initial_size = {static_cast<u16>(cols), static_cast<u16>(rows)};
+            p.requested = true;
+            return 0;
+        };
+        callbacks.channel_shell_request_function = [](ssh_session, ssh_channel, void *data) {
+            return static_cast<pane *>(data)->start("");
+        };
+        callbacks.channel_exec_request_function = [](ssh_session, ssh_channel, const char *cmd, void *data) {
+            return *cmd ? static_cast<pane *>(data)->start(cmd) : 1;
+        };
+        callbacks.channel_pty_window_change_function = [](ssh_session, ssh_channel, int cols, int rows,
+                                                          int, int, void *data) {
+            auto &p = *static_cast<pane *>(data);
+            if (!p.requested || !size::valid(cols, rows)) return -1;
+            size value{static_cast<u16>(cols), static_cast<u16>(rows)};
+            p.options.initial_size = value;
+            return !p.child || p.child->resize(value) ? 0 : -1;
+        };
+        callbacks.channel_signal_function = [](ssh_session, ssh_channel, const char *name, void *data) {
+            auto &p = *static_cast<pane *>(data);
+            if (p.child) (void)p.child->signal(name);
+        };
+    }
+
+    int start(const char *command) {
+        if (!requested || started) return 1;
+        started = true;
+        options.command = command;
+        auto created = start_local(options);
+        if (!created) return 1;
+        child = std::move(*created);
+        return 0;
+    }
+
+    // One bounded transfer in each direction per pass.
+    bool step() {
+        auto ch = channel.get();
+        if (ssh_channel_is_closed(ch)) return false;
+        if (!child) return !started;
+        if (!exit.exited) {
+            auto state = child->wait();
+            if (!state) return false;
+            exit = *state;
+        }
+        if (!exit.exited && !input_closed) {
+            if (input.empty()) {
+                int n = ssh_channel_read_nonblocking(ch, inbound.data(), inbound.size(), 0);
+                if (n == SSH_ERROR) return false;
+                if (n > 0) input = std::span(inbound).first(n);
+            }
+            if (!input.empty()) {
+                auto n = child->write(input);
+                if (!n) return false;
+                input = input.subspan(*n);
+            } else if (ssh_channel_is_eof(ch)) {
+                auto closed = child->close_write();
+                if (closed) input_closed = true;
+                else if (closed.error() != std::errc::resource_unavailable_try_again) return false;
+            }
+        }
+        if (!drained && output.empty()) {
+            auto chunk = child->read(outbound);
+            if (!chunk) return false;
+            output = std::span(outbound).first(chunk->bytes);
+            drained = chunk->eof;
+        }
+        if (!output.empty()) {
+            auto count = std::min<usize>(output.size(), ssh_channel_window_size(ch));
+            if (!count) return true;
+            int n = ssh_channel_write(ch, output.data(), static_cast<u32>(count));
+            if (n == SSH_AGAIN) return true;
+            if (n < 0) return false;
+            output = output.subspan(n);
+        }
+        if (!exit.exited || !drained || !output.empty()) return true;
+        if (!exit.signal.empty())
+            ssh_channel_request_send_exit_signal(ch, exit.signal.c_str(), 0, "", "");
+        else if (exit.status)
+            ssh_channel_request_send_exit_status(ch, *exit.status);
+        ssh_channel_send_eof(ch);
+        return false;
+    }
+};
+
+struct connection {
+    ssh_server_callbacks_struct callbacks{};
+    spawn_options defaults;
+    str_view user;
+    ssh_key allowed;
+    bool authenticated{};
+    std::list<pane> panes;
+
+    connection(str_view name, ssh_key key) : user(name), allowed(key) {
+        ssh_callbacks_init(&callbacks);
+        callbacks.userdata = this;
+        callbacks.auth_pubkey_function = [](ssh_session, const char *user, ssh_key key,
+                                            char signature, void *data) -> int {
+            auto &c = *static_cast<connection *>(data);
+            if (c.user != user || ssh_key_cmp(c.allowed, key, SSH_KEY_CMP_PUBLIC) != 0)
+                return SSH_AUTH_DENIED;
+            if (signature == SSH_PUBLICKEY_STATE_NONE) return SSH_AUTH_SUCCESS;
+            if (signature != SSH_PUBLICKEY_STATE_VALID) return SSH_AUTH_DENIED;
+            c.authenticated = true;
+            return SSH_AUTH_SUCCESS;
+        };
+        callbacks.channel_open_request_session_function = [](ssh_session ssh, void *data) -> ssh_channel {
+            auto &c = *static_cast<connection *>(data);
+            if (!c.authenticated) return nullptr;
+            auto &p = c.panes.emplace_back(ssh, c.defaults);
+            if (!p.channel || ssh_set_channel_callbacks(p.channel.get(), &p.callbacks) != SSH_OK) {
+                c.panes.pop_back();
+                return nullptr;
+            }
+            return p.channel.get();
+        };
+    }
+};
+}
+
+int serve_socket(socket_t fd, const str &host_key, const str &client_key, const str &user,
+                 const spawn_options &defaults) {
+    if (ssh_init() != SSH_OK) throw std::runtime_error("SSH initialization failed");
+    box<ssh_bind_struct, decltype(&ssh_bind_free)> bind(ssh_bind_new(), ssh_bind_free);
+    box<ssh_session_struct, decltype(&ssh_free)> ssh(ssh_new(), ssh_free);
+    bool config = false;
+    if (!bind || !ssh ||
+        ssh_bind_options_set(bind.get(), SSH_BIND_OPTIONS_PROCESS_CONFIG, &config) != SSH_OK ||
+        ssh_bind_options_set(bind.get(), SSH_BIND_OPTIONS_HOSTKEY, host_key.c_str()) != SSH_OK ||
+        ssh_options_set(ssh.get(), SSH_OPTIONS_FD, &fd) != SSH_OK ||
+        ssh_bind_accept_fd(bind.get(), ssh.get(), fd) != SSH_OK)
+        throw std::runtime_error("cannot accept SSH on stdin socket");
+    ssh_key key{};
+    if (ssh_pki_import_pubkey_file(client_key.c_str(), &key) != SSH_OK)
+        throw std::runtime_error("cannot load authorized public key");
+    box<ssh_key_struct, decltype(&ssh_key_free)> allowed(key, ssh_key_free);
+    connection c(user, key);
+    c.defaults = defaults;
+    ssh_set_auth_methods(ssh.get(), SSH_AUTH_METHOD_PUBLICKEY);
+    if (ssh_set_server_callbacks(ssh.get(), &c.callbacks) != SSH_OK ||
+        ssh_handle_key_exchange(ssh.get()) != SSH_OK)
+        throw std::runtime_error(ssh_get_error(ssh.get()));
+    box<ssh_event_struct, decltype(&ssh_event_free)> event(ssh_event_new(), ssh_event_free);
+    ssh_set_blocking(ssh.get(), 0);
+    if (!event || ssh_event_add_session(event.get(), ssh.get()) != SSH_OK)
+        throw std::runtime_error("cannot register SSH socket");
+    while (ssh_is_connected(ssh.get())) {
+        if (ssh_event_dopoll(event.get(), 5) == SSH_ERROR) break;
+        c.panes.remove_if([](pane &p) {
+            if (p.step()) return false;
+            if (!ssh_channel_is_closed(p.channel.get())) ssh_channel_close(p.channel.get());
+            return true;
+        });
+    }
+    ssh_event_remove_session(event.get(), ssh.get());
+    c.panes.clear();
+    ssh_disconnect(ssh.get());
+    return c.authenticated ? 0 : 1;
+}
+} // namespace pty
+
+int main(int argc, char **argv) try {
+    cxxopts::Options options("ssho-shell", "Serve one SSH connection on inherited stdio");
+    options.add_options()
+        ("host-key", "Worker private key", cxxopts::value<str>())
+        ("authorized-key", "Allowed client public key", cxxopts::value<str>())
+        ("user", "SSH account label", cxxopts::value<str>()->default_value("ssho"))
+#ifndef _WIN32
+        ("no-login", "Skip login shell startup")
+        ("no-profile", "Skip interactive startup files")
+#endif
+        ("help", "Show help");
+    auto args = options.parse(argc, argv);
+    if (args.count("help")) { std::cout << options.help(); return 0; }
+    if (!args.unmatched().empty()) throw std::invalid_argument("unexpected argument");
+    initialize_network();
+    pty::spawn_options defaults;
+#ifndef _WIN32
+    defaults.no_login = args.count("no-login");
+    defaults.no_profile = args.count("no-profile");
+#endif
+    auto host = args.count("host-key") ? args["host-key"].as<str>() : pty::key_path("ssho_host");
+    auto client = args.count("authorized-key") ? args["authorized-key"].as<str>() : pty::key_path("ssho_client.pub");
+    auto run = [&](socket_t fd) {
+        return pty::serve_socket(fd, host, client, args["user"].as<str>(), defaults);
+    };
+#ifdef _WIN32
+    return pty::over_pipes(GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE), run);
+#else
+    int type{};
+    socklen_t len = sizeof(type);
+    if (getsockopt(STDIN_FILENO, SOL_SOCKET, SO_TYPE, &type, &len) == 0 && type == SOCK_STREAM)
+        return run(STDIN_FILENO);
+    return pty::over_pipes(STDIN_FILENO, STDOUT_FILENO, run);
+#endif
+} catch (const std::exception &e) {
+    std::cerr << e.what() << '\n';
+    return 1;
+}

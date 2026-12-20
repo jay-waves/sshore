@@ -87,7 +87,7 @@ struct windows_session final : session {
         return tree.companion_name(GetProcessId(process.get()));
     }
     void start(const spawn_options &options) {
-        if (options.command.empty() || !options.initial_size.valid())
+        if (!options.initial_size.valid())
             throw std::system_error(std::make_error_code(std::errc::invalid_argument));
         SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
         wil::unique_handle child_input, child_output;
@@ -110,7 +110,15 @@ struct windows_session final : session {
         if (auto attached = tree.attach(attrs); !attached) throw std::system_error(attached.error());
         if (!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, pseudoconsole, sizeof(pseudoconsole), nullptr, nullptr))
             throw std::system_error(win_error());
-        auto command = wide(options.command);
+        wstr command;
+        if (options.command.empty()) {
+            wchar_t path[MAX_PATH];
+            auto n = GetSystemDirectoryW(path, MAX_PATH);
+            if (!n || n >= MAX_PATH) throw std::system_error(win_error());
+            command = wstr(L"\"") + path + L"\\cmd.exe\"";
+        } else {
+            command = wide(options.command);
+        }
         auto directory = options.directory.empty() ? wstr{} : wide(options.directory);
         auto env = environment_block(options.environment);
         STARTUPINFOEXW startup{}; startup.StartupInfo.cb = sizeof(startup); startup.lpAttributeList = attrs;
@@ -255,25 +263,4 @@ result<box<session>> start_local(const spawn_options &options) {
       catch (...) { return std::unexpected(std::make_error_code(std::errc::io_error)); }
 }
 
-result<int> run_wsl_worker(str_view distro, str_view command) try {
-    auto name = wide(distro);
-    auto worker = wide(command);
-    using launch_fn = HRESULT(WINAPI *)(PCWSTR, PCWSTR, BOOL, HANDLE, HANDLE, HANDLE, HANDLE *);
-    wil::unique_hmodule library(
-        LoadLibraryExW(L"wslapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32));
-    if (!library) return std::unexpected(win_error());
-    auto launch = reinterpret_cast<launch_fn>(GetProcAddress(library.get(), "WslLaunch"));
-    if (!launch) return std::unexpected(win_error());
-    wil::unique_handle process;
-    auto hr = launch(name.c_str(), worker.c_str(), FALSE, GetStdHandle(STD_INPUT_HANDLE),
-                     GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_ERROR_HANDLE), process.put());
-    if (FAILED(hr)) return std::unexpected(win_error(hr));
-    if (WaitForSingleObject(process.get(), INFINITE) != WAIT_OBJECT_0)
-        return std::unexpected(win_error());
-    DWORD code{};
-    if (!GetExitCodeProcess(process.get(), &code)) return std::unexpected(win_error());
-    return static_cast<int>(code);
-} catch (const std::system_error &e) {
-    return std::unexpected(e.code());
-}
 } // namespace pty

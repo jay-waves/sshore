@@ -1,3 +1,4 @@
+#include "wire.hpp"
 #include "session.hpp"
 #include "ssh_client.hpp"
 #include <boost/corosio/delay.hpp>
@@ -152,7 +153,7 @@ struct framed_input {
 
     // Read no further than the current frame. A short PTY write must not
     // reorder following control requests or prevent output from draining.
-    enum class state { idle, progress, closed };
+    enum class state { idle, progress, closed, cancel };
 
     state step(pty::session &session) {
         if (eof) {
@@ -172,7 +173,12 @@ struct framed_input {
             pending.append(input.data(), count);
         }
         const str_view payload(pending.data() + 3, pending.size() - 3);
-        if (pending.front() == 'D') {
+        if (pending.front() == 'X' && payload.empty()) return state::cancel;
+        if (pending.front() == 'E' && payload.empty()) {
+            auto closed = session.close_write();
+            if (!closed && closed.error() == std::errc::resource_unavailable_try_again) return state::idle;
+            if (!closed) throw std::system_error(closed.error());
+        } else if (pending.front() == 'D') {
             if (sent < payload.size()) {
                 auto bytes = std::as_bytes(std::span(payload.data(), payload.size()));
                 auto n = session.write(bytes.subspan(sent));
@@ -223,6 +229,7 @@ task<void> pump(pty::session &session, int &status) {
         }
         if (!exit.exited && !input_eof) {
             const auto input = framed.step(session);
+            if (input == framed_input::state::cancel) co_return;
             if (input == framed_input::state::progress) continue;
             input_eof = input == framed_input::state::closed;
         }
@@ -248,50 +255,69 @@ int serve(csio::io_context &context, pty::session &session) {
 }
 
 int main(int argc, char **argv) try {
-    cxxopts::Options options("ssho-pty", "PTY worker. Use --local or SSH client options.");
-    options.add_options()("exec", "Remote SSH command instead of a shell", cxxopts::value<std::string>())
-        ("local", "UTF-8 shell command", cxxopts::value<std::string>())("help", "Show help");
-#ifdef _WIN32
+    cxxopts::Options options("ssho-pty", "SSH terminal client");
     options.add_options()
-        ("wsl", "WSL distribution", cxxopts::value<std::string>())
-        ("worker", "Linux worker command on raw stdio", cxxopts::value<std::string>());
+        ("local", "Local worker command", cxxopts::value<str>())
+        ("shell", "Interactive local shell")
+        ("exec", "SSH command instead of a shell", cxxopts::value<str>())
+        ("peer-key", "Worker host public key", cxxopts::value<str>())
+        ("client-key", "Worker client private key", cxxopts::value<str>())
+#ifdef _WIN32
+        ("wsl", "WSL distribution", cxxopts::value<str>())
+        ("worker", "Trusted WSL worker command", cxxopts::value<str>()->default_value("ssho-shell"))
+#else
+        ("no-login", "Skip local login shell startup")
+        ("no-profile", "Skip local interactive startup files")
 #endif
+        ("help", "Show help");
     add_ssh_options(options);
     auto args = options.parse(argc, argv);
     if (args.count("help")) { std::cout << options.help(); return 0; }
     if (!args.unmatched().empty()) throw std::invalid_argument("unexpected argument");
     spdlog::set_default_logger(spdlog::stderr_color_mt("pty"));
+    const bool local = args.count("local") || args.count("shell");
+    pty::worker_route route;
 #ifdef _WIN32
-    _setmode(_fileno(stdin), _O_BINARY); _setmode(_fileno(stdout), _O_BINARY);
-    if (args.count("wsl") || args.count("worker")) {
-        if (!args.count("wsl") || !args.count("worker") || args.arguments().size() != 2)
-            throw std::invalid_argument("use --wsl DISTRO --worker COMMAND together and alone");
-        auto result = pty::run_wsl_worker(args["wsl"].as<str>(), args["worker"].as<str>());
-        if (!result) throw std::system_error(result.error());
-        return *result;
-    }
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+    if (args.count("wsl")) {
+        route.distro = args["wsl"].as<str>();
+        route.command = args["worker"].as<str>();
+        if (route.distro.empty() || local || !args.count("peer-key"))
+            throw std::invalid_argument("use --wsl DISTRO with --peer-key FILE");
+    } else if (args.count("worker")) throw std::invalid_argument("--worker requires --wsl");
+#else
+    route.no_login = args.count("no-login");
+    route.no_profile = args.count("no-profile");
+    if ((route.no_login || route.no_profile) && !args.count("shell"))
+        throw std::invalid_argument("startup flags require --shell");
 #endif
+    const bool managed = local || !route.distro.empty();
+    if ((managed && args.count("ssh-host")) || (local && args.count("exec")) ||
+        (args.count("shell") && args.count("local")) ||
+        (!managed && (args.count("client-key") || args.count("peer-key"))))
+        throw std::invalid_argument("conflicting terminal routes");
+    str command = args.count("exec") ? args["exec"].as<str>() : str{};
+    if (args.count("local")) command = args["local"].as<str>();
     initialize_network();
-    if (args.count("local")) {
-        if (args.arguments().size() != 1) throw std::invalid_argument("--local takes no SSH options");
-        auto created = pty::start_local({args["local"].as<str>()});
-        if (!created) throw std::system_error(created.error());
+    auto run_channel = [&](auto &context, ssh_session ssh) {
+        remote_session remote(ssh, command);
+        return serve(context, remote);
+    };
+    if (managed) {
+        auto peer = args.count("peer-key") ? args["peer-key"].as<str>() : pty::key_path("ssho_host.pub");
+        auto identity = args.count("client-key") ? args["client-key"].as<str>() : pty::key_path("ssho_client");
         csio::io_context context;
-        int result = serve(context, **created);
-        if (auto closed = (*created)->close(); !closed) throw std::system_error(closed.error());
-        return result;
+        return pty::over_worker(route, [&](socket_t fd) {
+            return pty::connect_worker(fd, identity, peer, [&](ssh_session ssh) {
+                return run_channel(context, ssh);
+            });
+        });
     }
     ssh_options client;
     parse_ssh(client, args);
     client.reconnect = false;
-    const auto command = args.count("exec") ? args["exec"].as<str>() : str{};
-    return with_ssh(client, [&command](auto &context, auto &, ssh_session ssh, bool &) {
-        try {
-            remote_session remote(ssh, command);
-            return serve(context, remote);
-        } catch (const std::exception &e) {
-            std::cerr << e.what() << '\n';
-            return 1;
-        }
+    return with_ssh(client, [&](auto &context, auto &, ssh_session ssh, bool &) {
+        return run_channel(context, ssh);
     });
 } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

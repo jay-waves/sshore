@@ -7,17 +7,17 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jay-waves/sshore/internal/tmux"
+	"github.com/jay-waves/sshore/internal/taskid"
 )
 
-type TaskID = tmux.TaskID
-type TaskKind = tmux.TaskKind
+type TaskID = taskid.TaskID
+type TaskKind = taskid.TaskKind
 
 const (
-	TaskInvalid = tmux.TaskInvalid
-	TaskShell   = tmux.TaskShell
-	TaskMount   = tmux.TaskMount
-	TaskTunnel  = tmux.TaskTunnel
+	TaskInvalid = taskid.TaskInvalid
+	TaskShell   = taskid.TaskShell
+	TaskMount   = taskid.TaskMount
+	TaskTunnel  = taskid.TaskTunnel
 )
 
 func resourceTaskKind(kind string) TaskKind {

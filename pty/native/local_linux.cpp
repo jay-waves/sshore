@@ -8,6 +8,8 @@
 #include <fcntl.h>
 #include <algorithm>
 #include <signal.h>
+#include <pwd.h>
+#include <filesystem>
 #include <sys/ioctl.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -175,21 +177,48 @@ result<box<session>> start_local(const spawn_options &options) {
     if (::pipe2(exec_pipe, O_CLOEXEC) < 0) return std::unexpected(last_error());
     fd exec_read(exec_pipe[0]), exec_write(exec_pipe[1]);
     // Prepare argv and env before clone. The child must avoid allocator locks.
+    passwd account{}, *found{};
+    std::array<char, 16384> storage;
+    int rc = ::getpwuid_r(::geteuid(), &account, storage.data(), storage.size(), &found);
+    if (rc || !found) return std::unexpected(error_code{rc ? rc : ENOENT, std::generic_category()});
+    str shell = *account.pw_shell ? account.pw_shell : "/bin/sh";
     auto entries = options.environment.value_or(vec<str>{
-        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/"});
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        str("HOME=") + account.pw_dir, str("USER=") + account.pw_name,
+        str("LOGNAME=") + account.pw_name, "SHELL=" + shell});
+    for (const auto &entry : entries)
+        if (entry.starts_with("SHELL=") && entry.size() > 6) shell = entry.substr(6);
+    const auto name = std::filesystem::path(shell).filename().string();
+    vec<str> args{shell};
+    if (!options.command.empty()) {
+        args.insert(args.end(), {"-c", options.command});
+    } else {
+        if (options.no_profile) {
+            if (name == "bash") args.insert(args.end(), {"--noprofile", "--norc"});
+            else if (name == "zsh") args.push_back("-f");
+            else if (name == "fish") args.push_back("--no-config");
+            else if (name != "sh") return std::unexpected(std::make_error_code(std::errc::not_supported));
+        } else if (!options.no_login) {
+            if (name != "sh" && name != "bash" && name != "zsh" && name != "fish" &&
+                name != "dash" && name != "ash" && name != "ksh")
+                return std::unexpected(std::make_error_code(std::errc::not_supported));
+            args.push_back("-l");
+        }
+        args.push_back("-i");
+    }
+    vec<char *> argv;
+    for (auto &arg : args) argv.push_back(arg.data());
+    argv.push_back(nullptr);
     vec<char *> env;
     str term = "TERM=" + options.term;
     env.push_back(term.data());
     for (auto &entry : entries) {
         if (entry.find('=') == str::npos || entry.find('\0') != str::npos)
             return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+        if (options.no_profile && name == "sh" && entry.starts_with("ENV=")) continue;
         if (!entry.starts_with("TERM=")) env.push_back(entry.data());
     }
     env.push_back(nullptr);
-    char shell[] = "sh", interactive[] = "-i", execute[] = "-lc";
-    auto command = options.command;
-    char *argv[] = {shell, command.empty() ? interactive : execute,
-                    command.empty() ? nullptr : command.data(), nullptr};
     auto child = state->tree.clone_child();
     if (!child) return std::unexpected(child.error());
     if (*child == 0) {
@@ -213,7 +242,7 @@ result<box<session>> start_local(const spawn_options &options) {
             if (::dup2(slavefd, i) < 0) fail(126);
         if (slavefd > 2) ::close(slavefd);
         if (!options.directory.empty() && ::chdir(options.directory.c_str()) < 0) fail(126);
-        ::execve("/bin/sh", argv, env.data());
+        ::execve(shell.c_str(), argv.data(), env.data());
         fail(127);
     }
     exec_write = fd{};

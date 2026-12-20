@@ -1,0 +1,38 @@
+#pragma once
+
+#include "types.hpp"
+#ifdef _WIN32
+#include <winsock2.h>
+#include <windows.h>
+#else
+#include <sys/socket.h>
+#endif
+#include <libssh/libssh.h>
+#include <functional>
+#include <boost/corosio/io_context.hpp>
+#include <boost/corosio/local_stream_socket.hpp>
+
+namespace pty {
+using endpoint = std::function<int(socket_t)>;
+#ifdef _WIN32
+using pipe_end = HANDLE;
+#else
+using pipe_end = int;
+#endif
+
+struct socket_pair {
+    boost::corosio::io_context context;
+    boost::corosio::local_stream_socket local{context}, relay{context};
+    socket_pair();
+};
+
+int over_pipes(pipe_end input, pipe_end output, const endpoint &run);
+struct worker_route {
+    ssho::str distro, command;
+    bool no_login{}, no_profile{};
+};
+int over_worker(const worker_route &route, const endpoint &run);
+ssho::str key_path(ssho::str_view file);
+int connect_worker(socket_t fd, const ssho::str &identity, const ssho::str &peer,
+                   const std::function<int(ssh_session)> &run);
+} // namespace pty

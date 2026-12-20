@@ -21,6 +21,7 @@ struct spawn_options {
     ssho::str delegated_cgroup;
     ssho::str directory;
     ssho::opt<ssho::vec<ssho::str>> environment;
+    bool no_login{}, no_profile{};
 };
 
 struct read_result {
@@ -51,10 +52,5 @@ public:
 };
 
 ssho::result<ssho::box<session>> start_local(const spawn_options &options);
-
-#ifdef _WIN32
-// Run a distro worker on the caller's raw stdio, without a Windows PTY.
-ssho::result<int> run_wsl_worker(ssho::str_view distro, ssho::str_view command);
-#endif
 
 } // namespace pty
