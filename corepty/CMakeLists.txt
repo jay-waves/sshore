@@ -32,6 +32,7 @@ ExternalProject_Add(corepty
     BUILD_ALWAYS ON
     BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --target ssho-corepty
     BUILD_BYPRODUCTS "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/ssho-corepty.dll"
+        "<BINARY_DIR>/${CMAKE_BUILD_TYPE}/ssho-corepty.lib"
     INSTALL_COMMAND "")
 install(FILES "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/ssho-corepty.dll" DESTINATION . COMPONENT ssho)
 
