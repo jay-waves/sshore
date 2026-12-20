@@ -236,6 +236,9 @@ func (s *daemonTasks) appendLiveTasks(inv *inventory, prefix string, activity bo
 			if !task.expired() && strings.HasPrefix(task.record.UID.String(), prefix) {
 				view := viewRecord(task.record)
 				view.Peer = task.peerUID != 0
+				if view.Peer {
+					view.Detail = task.record.Detail
+				}
 				inv.Resources = append(inv.Resources, view)
 			}
 			task.mu.Unlock()

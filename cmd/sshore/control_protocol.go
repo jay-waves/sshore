@@ -136,6 +136,7 @@ type HostInfo struct {
 }
 
 type PeerTask struct {
+	ReadOnly        bool   `json:"read_only,omitempty"`
 	AccountID       string `json:"account_id"`
 	UID             TaskID `json:"uid"`
 	ProtocolVersion uint32 `json:"protocol_version"`

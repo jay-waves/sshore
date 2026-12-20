@@ -5,6 +5,7 @@
 #include "mount_scheduler.hpp"
 #include <boost/corosio/tcp_socket.hpp>
 #include "ssh_fwd.hpp"
+#include <cstdint>
 #include <memory>
 #include <expected>
 #include <future>
@@ -105,6 +106,7 @@ struct mount_lifetime {
     bool managed;
     str hostname, destination;
     bool disconnected{}, stream{};
+    std::uintptr_t stop_pipe{};
 #ifdef _WIN32
     bool mirror{};
 #endif

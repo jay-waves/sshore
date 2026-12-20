@@ -145,6 +145,13 @@ func (tasks *daemonTasks) runNativeMount(parent context.Context, request localDa
 	if _, err := input.Write([]byte{'\n'}); err != nil {
 		return err
 	}
+	if reverse {
+		peer := PeerTask{AccountID: config.AccountID, UID: config.UID, ProtocolVersion: protocolVersion,
+			Kind: "mount", Detail: localHostname(), ReadOnly: o.ReadOnly}
+		if err := writeControlJSONLimit(input, peer, maxRemoteTaskSize); err != nil {
+			return err
+		}
+	}
 	scanner := bufio.NewScanner(output)
 	scanner.Buffer(nil, 8192)
 	if !scanner.Scan() {

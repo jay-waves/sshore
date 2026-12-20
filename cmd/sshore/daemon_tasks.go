@@ -376,6 +376,10 @@ func (s *daemonTasks) registerPeer(peer peerRecord, conn net.Conn) (*daemonResou
 		return nil, nil, fmt.Errorf("invalid peer identity")
 	}
 	s.mu.Lock()
+	if s.draining {
+		s.mu.Unlock()
+		return nil, nil, errDaemonDraining
+	}
 	for _, entry := range s.entries {
 		if task, ok := entry.(*daemonResourceTask); ok && task.peerAccountID == peer.AccountID && task.peerUID == peer.UID {
 			lease := &peerLease{conn: conn}
@@ -390,7 +394,7 @@ func (s *daemonTasks) registerPeer(peer peerRecord, conn net.Conn) (*daemonResou
 	}
 	lease := &peerLease{conn: conn}
 	task := &daemonResourceTask{
-		record:        ResourceRecord{UID: id, Kind: peer.Kind, Detail: peer.Detail},
+		record:        ResourceRecord{UID: id, Kind: peer.Kind, Detail: peer.Detail, ReadOnly: peer.ReadOnly},
 		peerAccountID: peer.AccountID, peerUID: peer.UID,
 		peerLeases: []*peerLease{lease}, done: make(chan struct{}),
 	}

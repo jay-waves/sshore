@@ -39,11 +39,13 @@ void ssho::mount_lifetime::wait(sftp_mount &remote, std::stop_token stop) {
         if (stream) {
             // Incoming bytes belong to the SFTP decoder. Only EOF requests unmount.
 #ifdef _WIN32
+            if (stop_pipe && !PeekNamedPipe(reinterpret_cast<HANDLE>(stop_pipe), nullptr, 0, nullptr, nullptr, nullptr))
+                return;
             if (!PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0, nullptr, nullptr, nullptr))
                 return;
 #else
-            pollfd input{STDIN_FILENO, 0, 0};
-            if (poll(&input, 1, 0) > 0)
+            pollfd inputs[]{{STDIN_FILENO, 0, 0}, {stop_pipe ? int(stop_pipe) : -1, 0, 0}};
+            if (poll(inputs, 2, 0) > 0)
                 return;
 #endif
         } else if (managed && mount_stopped())
@@ -70,6 +72,7 @@ int run(int argc, char **argv) {
     options.add_options()("mirror", "Expose the remote subtree under its full path");
 #endif
     options.add_options()("managed", "Wait for daemon approval before mounting");
+    options.add_options()("stop-pipe", "Inherited reverse mount control pipe", cxxopts::value<std::uintptr_t>());
     options.add_options()("stats", "Write mount counters to stderr at shutdown");
     add_ssh_options(options);
     auto args = options.parse(argc, argv);
@@ -97,7 +100,9 @@ int run(int argc, char **argv) {
         return lifetime.disconnected ? transport_lost : rc;
     };
     initialize_network();
-    if (argc == 1) {
+    if (argc == 1 || args.count("stop-pipe")) {
+        if (args.count("stop-pipe") && (args.arguments().size() != 1 || !args["stop-pipe"].as<std::uintptr_t>()))
+            throw std::invalid_argument("Expected only an inherited stop pipe");
         if (!configure_binary_stdio())
             throw std::runtime_error("Cannot configure SFTP stream");
         // Keep idle notifications visible to poll/PeekNamedPipe.
@@ -110,6 +115,8 @@ int run(int argc, char **argv) {
         bool ready = false;
         mount_lifetime lifetime{ready, true, remote.remote_hostname()};
         lifetime.stream = true;
+        if (args.count("stop-pipe"))
+            lifetime.stop_pipe = args["stop-pipe"].as<std::uintptr_t>();
         return serve(remote, {}, lifetime);
     }
     ssh_options client;

@@ -20,6 +20,12 @@ func ProtectDaemonHangups() func() {
 
 func DetachWorker(c *exec.Cmd) { c.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }
 
+func InheritPipe(cmd *exec.Cmd, pipe *os.File) (uintptr, error) {
+	fd := 3 + len(cmd.ExtraFiles)
+	cmd.ExtraFiles = append(cmd.ExtraFiles, pipe)
+	return uintptr(fd), nil
+}
+
 func DetachAccountDaemon(c *exec.Cmd) { DetachWorker(c) }
 
 func WaitForDaemonShutdown(_ context.Context, _ int, shutdown func() error) error {

@@ -10,6 +10,9 @@ import (
 )
 
 func runRemoteService(args []string) error {
+	if len(args) == 1 && args[0] == "mount" {
+		return serveIncomingMount()
+	}
 	if len(args) == 1 && args[0] == wslAgentMode {
 		return serveWSLAgent(agentStdio())
 	}

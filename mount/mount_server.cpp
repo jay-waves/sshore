@@ -1108,8 +1108,22 @@ int main(int argc, char **argv) try {
     client.reconnect = false;
     initialize_network();
     return with_ssh(client, [&](auto &, auto &, ssh_session ssh, bool &) {
-        auto channel = execute(ssh, "ssho-mount");
-        export_link peer(channel.get(), args["managed"].as<bool>());
+        const bool managed = args["managed"].as<bool>();
+        auto channel = execute(ssh, managed ? "ssho service mount" : "ssho-mount");
+        export_link peer(channel.get(), managed);
+        if (managed) {
+            // Forward the daemon's bounded registration frame before the SFTP exchange.
+            str frame(4, 0);
+            if (!stream.read(frame.data(), 4))
+                throw std::runtime_error("Missing mount registration");
+            const auto length = load_uint<u32>(frame.data());
+            if (!length || length > 8192)
+                throw std::runtime_error("Invalid mount registration length");
+            frame.resize(4 + length);
+            if (!stream.read(frame.data() + 4, length))
+                throw std::runtime_error("Missing mount registration body");
+            peer.write(frame);
+        }
         session server{std::move(root), read_only, std::move(cwd), stats, exclude_tree, peer};
         return server.run(session::source::reverse);
     });

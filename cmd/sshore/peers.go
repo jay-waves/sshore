@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	json "encoding/json/v2"
 	"fmt"
 	"os"
@@ -66,15 +65,4 @@ func validateRemoteTask(t peerRecord) error {
 		return fmt.Errorf("peer task metadata is too large")
 	}
 	return nil
-}
-func beginIncomingTask(t peerRecord, onStop func()) func() {
-	c, err := openActivity(context.Background(), leaseRequest{Peer: &t})
-	if err != nil {
-		return func() {}
-	}
-	stop, _, err := acceptActivityLeaseControl(context.Background(), c, onStop)
-	if err != nil {
-		return func() {}
-	}
-	return stop
 }

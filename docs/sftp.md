@@ -3,9 +3,13 @@
 | Direction | Local SSH initiator | Remote command |
 | --- | --- | --- |
 | Import | `ssho-mount` | `ssho-export` |
-| Reverse export | `ssho-export` | `ssho-mount` |
+| Managed reverse export | `ssho-export` | `ssho service mount` |
 
-Both directions use one libssh exec channel. The mount always sends SFTP INIT first.
+Both directions use one libssh exec channel. For a managed reverse export, the exporter
+first forwards one length-prefixed task record. The [remote service](../cmd/sshore/mnt_peer.go)
+leases that identity from its account daemon and passes stdin and stdout directly to
+`ssho-mount`. An unmanaged export starts `ssho-mount` directly without a task record.
+The mount starts the SFTP exchange with INIT.
 The [mount extension](../mount/mount_protocol.hpp) carries the access mode and UTF-8
 root for imports. On a reverse mount it requests the directory already open on the exporter.
 VERSION returns the effective permissions, statistics flag and source hostname. An import

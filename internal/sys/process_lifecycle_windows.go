@@ -18,6 +18,15 @@ func DetachWorker(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 }
 
+func InheritPipe(cmd *exec.Cmd, pipe *os.File) (uintptr, error) {
+	h := windows.Handle(pipe.Fd())
+	if err := windows.SetHandleInformation(h, windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT); err != nil {
+		return 0, err
+	}
+	cmd.SysProcAttr.AdditionalInheritedHandles = append(cmd.SysProcAttr.AdditionalInheritedHandles, syscall.Handle(h))
+	return uintptr(h), nil
+}
+
 func DetachAccountDaemon(cmd *exec.Cmd) {
 	// CREATE_NO_WINDOW still allocates a console host. The daemon only uses pipes and sockets.
 	// OpenSSH closes its session job when the setup command exits.

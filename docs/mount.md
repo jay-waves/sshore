@@ -13,6 +13,15 @@ Windows selects a drive from Z down to D and mirrors the selected subtree.
 The default allows writes and deletion. Use --read-only to disable mutations.
 The remote tree must be trusted. The export resolves requests from an open root handle.
 
+## Reverse mounts
+
+With `ssho mount local HOST`, the remote mount appears under `~/n/<client-hostname>` on Linux.
+Run `ssho pslist` on either host and use `ssho kill ID` with the ID shown there.
+The remote daemon assigns a different local ID if the originating ID is already taken.
+The [remote service](../cmd/sshore/mnt_peer.go) requests unmount through a local pipe
+and keeps its task lease until the worker exits. If the worker stalls for ten seconds
+after a stop request, the service terminates it.
+
 ## Request scheduling during bulk transfers
 
 The [session queue](../mount/mount_scheduler.hpp) prioritizes up to 32 interactive calls

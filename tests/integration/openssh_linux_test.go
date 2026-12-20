@@ -558,6 +558,22 @@ exit 23`
 		if got := run(t, ctx, "sh", host, "--", "cat", filepath.Join(remoteRoot, "n")); got != "project" {
 			t.Fatalf("read exported project file: %q", got)
 		}
+		remote := remoteCLI(t, ctx, "pslist")
+		if findResource(t, []byte(remote), "mount/"+mountID).Identity == "" {
+			t.Fatalf("remote inventory omitted mount/%s: %s", mountID, remote)
+		}
+		remoteCLI(t, ctx, "kill", mountID)
+		if got := remoteCLI(t, ctx, "pslist"); findResource(t, []byte(got), "mount/"+mountID).Identity != "" {
+			t.Fatalf("remote mount survived kill: %s", got)
+		}
+		for findResource(t, local(t, ctx, "pslist"), "mount/"+mountID).Identity != "" {
+			select {
+			case <-ctx.Done():
+				t.Fatal("local export survived remote unmount")
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		mountID = ""
 	})
 	scenario("reverse tunnel routes to the selected client address", func(t *testing.T, ctx context.Context) {
 		listener, err := net.Listen("tcp4", "127.0.0.3:0")

@@ -80,7 +80,6 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 		host := localInventoryHost
 		if r.Peer {
 			host = originHostKey
-			detail = readOnlyDetail(r.Detail)
 		}
 		rows = append(rows, taskTableRow{r.UID.String(), r.Kind, host, taskActive, "", detail, false})
 	}
