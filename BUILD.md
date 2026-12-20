@@ -31,7 +31,7 @@ GOWORK="$PWD/target/ssho/go.work" go vet ./...
 | [`ssho`](cmd/sshore/CMakeLists.txt) | Go client and daemon |
 | [`mount`](mount/CMakeLists.txt) | Mount and export workers, WinFsp adapter on Windows |
 | [`tunnel`](tunnel/CMakeLists.txt) | Capture and forward workers, eBPF library on Linux |
-| [`corepty`](corepty/CMakeLists.txt) | Windows terminal DLL, with optional `corepty-probe` target |
+| [`corepty`](pty/corepty/CMakeLists.txt) | Windows terminal DLL, with optional `corepty-probe` target |
 
 Configure and build one component with `cmake --preset mount` and `cmake --build --preset mount`.
 In a full tree use `cmake --build --preset windows-x64 --target mount` to reuse dependencies.
@@ -62,7 +62,7 @@ ctest --preset windows-x64
 cmake --install target/windows-x64 --component ssho
 ```
 
-[CorePTY](corepty/CMakeLists.txt) builds the pinned CoreHost revision with Ninja.
+[CorePTY](pty/corepty/CMakeLists.txt) builds the pinned CoreHost revision with Ninja.
 The [patch](cmake/patches/corehost.patch) skips the GUI and includes only the
 libraries required by the DLL and probe.
 The workers use [libssh](cmake/Libssh.cmake) with Mbed TLS on Windows.

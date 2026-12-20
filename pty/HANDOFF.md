@@ -60,7 +60,16 @@ Use existing remote known-hosts or pin policy for TCP.
 
 ## API contract
 
-Proposed Go operations map directly to SSH. Each channel accepts one successful start.
+The [Go API](api/pty.go) is a contract only. The [old Go sources](legacy/) preserve
+their original paths for parity work. Imports and callers are intentionally unresolved.
+Keep the Go package separate from the C++ translation units.
+
+Configure a Backend for WSL, SSH, PlainShell or LocalShell. Dial once per connection,
+then Open and Start per pane. PlainShell uses the destination SSH server directly.
+For required tree ownership, assert ProcessControl before opening a managed session.
+Reject unsupported routes. Never infer containment from SSH signal support.
+
+Go operations map directly to SSH. Each channel accepts one successful start.
 Validate size in cells (1 through 32767 per axis) before narrowing to native types.
 
 | Operation | SSH mechanism |
@@ -100,8 +109,8 @@ terminal, set initial termios and window size, connect descriptors 0–2 and exe
 unused ends. Use nonblocking master I/O, TIOCSWINSZ for resize and the foreground process
 group for interactive signals. Drain remaining output and reap the child even on disconnect.
 
-Match [existing Linux ownership](../internal/pty/terminal_linux.go) and
-[delegated cgroup v2 handling](../internal/sys/cgroup_linux.go). Create a per-task cgroup
+Match [existing Linux ownership](legacy/internal/pty/terminal_linux.go) and
+[delegated cgroup v2 handling](legacy/internal/sys/cgroup_linux.go). Create a per-task cgroup
 and place the child in it at creation with clone3 and CLONE_INTO_CGROUP. On cancellation
 kill the group, wait for it to empty and remove it. Check delegation before managed spawn.
 Report missing capabilities explicitly. A process group cannot contain all descendants.
