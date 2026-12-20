@@ -23,9 +23,9 @@ cmake --build --preset pty
 target/pty/bin/ssho-pty.exe --help
 ```
 
-- [main.cpp](main.cpp) uses [Corosio/Capy](../common/coroutines.hpp) and the existing
+- [main.cpp](native/main.cpp) uses [Corosio/Capy](../common/coroutines.hpp) and the existing
   [SSH client](../common/ssh_client.cpp). It handles one session and polls every 5 ms when idle.
-- [local.cpp](local.cpp) starts a Windows child in a kill-on-close Job Object using the
+- [local.cpp](native/local.cpp) starts a Windows child in a kill-on-close Job Object using the
   existing [CorePTY DLL](corepty/corepty.h). The DLL remains a separate build artifact.
 - The temporary stdin format is a tag, big-endian uint16 length and payload. D carries bytes.
   R carries two big-endian uint16 values for columns and rows. SSH mode reads a secret line
@@ -35,7 +35,7 @@ target/pty/bin/ssho-pty.exe --help
   WslLaunch as the distro default user. The caller drains stderr separately. The command
   must be trusted. For a prototype session use the installed Linux worker with `--local`.
   This launcher does no SSH negotiation or framing itself.
-- [local_linux.cpp](local_linux.cpp) implements Linux sessions. There is no SSH server
+- [local_linux.cpp](native/local_linux.cpp) implements Linux sessions. There is no SSH server
   or Go daemon integration here yet.
   [Libssh.cmake](../cmake/Libssh.cmake) sets WITH_SERVER OFF. The prototype acts as an SSH
   client for remote shells. Retire the temporary framing when the SSH server path works.
@@ -60,9 +60,9 @@ Use existing remote known-hosts or pin policy for TCP.
 
 ## API contract
 
-The [Go API](api/pty.go) is a contract only. The [old Go sources](legacy/) preserve
+The [Go API](pty.go) is a contract only. The [old Go sources](legacy/) preserve
 their original paths for parity work. Imports and callers are intentionally unresolved.
-Keep the Go package separate from the C++ translation units.
+Import `github.com/jay-waves/sshore/pty` directly. Native sources live in [native/](native/).
 
 Configure a Backend for WSL, SSH, PlainShell or LocalShell. Dial once per connection,
 then Open and Start per pane. PlainShell uses the destination SSH server directly.
@@ -89,7 +89,7 @@ keystrokes, including Ctrl-C, as data so the terminal line discipline can interp
 EOF is directional and does not imply process exit. Report missing exit information as
 unknown. Never replay a start request automatically after transport loss.
 
-Evolve [session.hpp](session.hpp) into a private backend interface for spawn, asynchronous
+Evolve [session.hpp](native/session.hpp) into a private backend interface for spawn, asynchronous
 read/write, resize, signal, wait and close. Keep SSH parsing outside platform code. Serialize
 libssh calls per connection, bound queued bytes per channel and keep draining during shutdown.
 A slow pane must not stall other channels. Reap each child once and make cleanup idempotent.
