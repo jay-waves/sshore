@@ -8,7 +8,7 @@ files in `bin/` and archives in `lib/`. Installation stages the runtime in `dist
 
 Use the Go version in [go.mod](go.mod). Run Go build, test and vet through the
 [repository wrapper](scripts/build.go) for the [pinned SSH patch](scripts/patch.go).
-Release and development builds skip the Go SFTP patch. Legacy mount fixtures still require it.
+Go interoperability tests use the unmodified SFTP module. The native workers use patched libssh.
 
 ```sh
 go run ./scripts go build -o dist/ssho ./cmd/sshore

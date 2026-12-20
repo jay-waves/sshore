@@ -6,7 +6,7 @@ namespace ssho {
 struct sftp_mount::subscriptions {
     struct subscription {
         str name;
-        u32 pending{};
+        bool pending{};
         std::chrono::steady_clock::time_point deadline;
         bool confirmed{};
     };

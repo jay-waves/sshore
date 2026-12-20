@@ -12,6 +12,8 @@
 #include <stdexcept>
 
 namespace ssho {
+void probe_watch(sftp_mount &, str_view, usize);
+
 static void check_frames(const std::string &fixture) {
     std::ifstream input(fixture, std::ios::binary);
     std::string frame(std::istreambuf_iterator<char>{input}, {});
@@ -99,6 +101,14 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
         if (!scenario)
             throw std::runtime_error("Missing mount probe scenario");
         fixture = scenario;
+        if (fixture == "watch" || fixture == "watch-change" || fixture == "watch-ack") {
+            const auto *value = std::getenv("SSHO_WATCH_COUNT");
+            const auto count = value ? std::stoull(value) : 0;
+            if (!count)
+                throw std::runtime_error("Missing watch sample count");
+            probe_watch(remote, fixture, count);
+            return 0;
+        }
     }
     if (lifetime.stream && fixture == "handle-time") {
         sftp_file file{};

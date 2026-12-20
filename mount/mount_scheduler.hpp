@@ -21,15 +21,20 @@ class session_queue {
     static constexpr unsigned foreground_burst = 32;
     unsigned foreground{};
     static constexpr usize initial = 2 << 20, maximum = 16 << 20;
-    usize window = initial;
+    usize read_window = initial, write_window = initial;
     std::atomic_uint interactive{};
 
   public:
     bool pending() const { return interactive.load() != 0; }
 
-    usize budget() const { return window; }
+    enum class direction { read, write };
 
-    void completed(usize bytes) {
+    usize budget(direction op) const {
+        return op == direction::read ? read_window : write_window;
+    }
+
+    void completed(direction op, usize bytes) {
+        auto &window = op == direction::read ? read_window : write_window;
         if (pending())
             window = initial;
         else if (bytes == window)
@@ -52,7 +57,7 @@ class session_queue {
             foreground = 0;
         } else {
             --interactive;
-            window = initial;
+            read_window = write_window = initial;
             if (!queues[1].empty())
                 ++foreground;
             else

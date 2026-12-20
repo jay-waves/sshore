@@ -20,6 +20,10 @@ ssho-mount --ssh-host host --ssh-port 22 --user alice --known-hosts known_hosts 
 Supply one passphrase line on stdin, empty for an unencrypted key. On Windows use a drive
 letter like X: and keep stdin open until unmount.
 
+[Windows root selection](../mount/windows_root.hpp) accepts drive paths, UNC shares and WSL
+shares. It maps extended drive and UNC prefixes to the same wire paths. Only root selection
+accepts volume names. File operations remain confined to the selected export.
+
 On Windows, pass `--mirror` to expose only the selected subtree below synthetic parents.
 For Windows exports, `/C:/Work` appears at `X:\c\Work` and `/unc/nas/share` at
 `X:\unc\nas\share`. Windows parent names match without case. Other hosts use exact
@@ -63,15 +67,18 @@ the object between syscalls. An error can follow a partial update and does not t
 Both workers use [libssh](../cmake/Libssh.cmake). Windows uses Mbed TLS with an
 [SRW lock adapter](../common/mbedtls/threads_windows.c). Linux uses OpenSSL.
 
-The [transfer coroutine](../mount/mount_sftp.cpp) starts with 2 MiB per batch. A full batch
-without interactive demand doubles the budget up to 16 MiB. Each batch submits at most
+The [transfer coroutine](../mount/mount_sftp.cpp) uses separate 2 MiB read and write windows.
+A full batch without interactive demand doubles that window up to 16 MiB. Each batch submits at most
 256 requests over SSH or 64 over blocking stdio. The export advertises 256 KiB blocks
-through `limits@openssh.com`. Socket waits share one
+through `limits@openssh.com`. The client reads these limits once with `sftp_limits`.
+Writes of 32 KiB or more borrow the payload until dispatch returns. The stdio transport
+flushes once per complete packet. Socket waits share one
 30-second batch deadline. Short reads drain speculative replies.
 The [scheduler](../mount/mount_scheduler.hpp) keeps FIFO order per class. Metadata and
-reads up to 4 KiB reset the budget and stop further bulk submissions. After 32 interactive
-calls a waiting bulk operation gets a turn. A failed write drains outstanding acknowledgements
-and returns an error without resubmitting the batch. Later blocks may already have reached disk.
+reads up to 4 KiB reset both windows and stop further bulk submissions. After 32 interactive
+calls a waiting bulk operation gets a turn. A rejected write drains outstanding acknowledgements.
+A transport failure during a frame stops the session immediately. Neither failure retries the
+batch. Later blocks may already have reached disk.
 Large listings yield to queued interactive requests between entries.
 
 The [libssh request table](../cmake/libssh-sftp.patch) holds 4096 slots per session.
@@ -103,7 +110,8 @@ End markers are required. Directory notifications are advisory.
   50 ms. Packet 210 with ID zero names a dirty directory. An empty name invalidates all caches.
 - The [client](../mount/mount_watch.cpp) pipelines watch requests with normal work and
   processes notifications in receive order, including before cache hits. A session tracks
-  up to 128 directories. Successful watches renew on demand after 30 seconds. A failed watch
+  up to 128 directories. Each pending watch stays pinned until its request ID receives STATUS.
+  Successful watches renew on demand after 30 seconds. A failed watch
   can retry after one second. Cache fills spanning invalidation are discarded.
 
 ## Test without mounting
@@ -124,6 +132,11 @@ SSHO_FS_SERVER="$PWD/target/linux-x64/bin/ssho-export" \
 ```
 
 On Windows use the windows-x64 build directory and the .exe suffix.
+The [watch fixture](../tests/internal/mountfixture/watch.go) connects the native probe and
+export over plain and Snappy streams. With the same environment variables, run
+`go run ./scripts go test ./tests/benchmarks -run '^$' -bench BenchmarkMountResponsiveness`.
+The native watch cases measure a new subscription plus metadata lookup and the delay until
+an external change becomes visible. The other cases use the ordinary Go client.
 
 ## Reverse export with LLFIO v2
 

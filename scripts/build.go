@@ -81,15 +81,7 @@ func run(args []string) error {
 		if len(args) == 1 {
 			return fmt.Errorf("usage: go run ./scripts go <command> [args...]")
 		}
-		// Only the legacy mount fixtures import the patched Go SFTP module.
-		fixtures := false
-		for _, arg := range args[2:] {
-			target := filepath.ToSlash(arg)
-			if target == "./..." || strings.HasPrefix(target, "./tests/") || strings.Contains(target, "/sshore/tests/") {
-				fixtures = true
-			}
-		}
-		return withPatchedModules(fixtures, func(workspace string) error {
+		return withPatchedSSH(func(workspace string) error {
 			return workspaceGo(workspace, args[1:]...).Run()
 		})
 	}
@@ -127,7 +119,7 @@ func buildPackages(version string) error {
 	if err := buildLinuxNative("dist"); err != nil {
 		return err
 	}
-	if err := withPatchedModules(false, func(workspace string) error {
+	if err := withPatchedSSH(func(workspace string) error {
 		binary := filepath.Join("dist", buildBinaryName(runtime.GOOS))
 		ldflags := "-s -w -X main.version=" + version
 		cmd := workspaceGo(workspace, "build", "-trimpath", "-ldflags", ldflags, "-o", binary, "./cmd/sshore")

@@ -47,7 +47,9 @@ void sftp_mount::offer_events() {
         str_view dir = size ? str_view(data, size) : str_view{};
         if (!dir.empty() && !valid_export_path(dir))
             return -1;
+        ++self.stats.changes;
         if (dir.empty()) {
+            ++self.stats.resets;
             for (auto &sub : self.watches->dirs) {
                 sub.confirmed = false;
                 if (!sub.pending)
@@ -57,33 +59,33 @@ void sftp_mount::offer_events() {
         self.invalidate(dir);
         return 0;
     };
-    sftp->ssho_watch_ack = [](void *owner, u32 id, u32 status) noexcept {
+    sftp->ssho_watch_ack = [](void *owner, void *token, u32 status) noexcept {
         auto &self = *static_cast<sftp_mount *>(owner);
-        auto &dirs = self.watches->dirs;
-        if (!id)
-            return 0;
-        auto it = std::ranges::find(dirs, id, &subscriptions::subscription::pending);
-        if (it == dirs.end())
-            return 0;
-        it->pending = 0;
-        it->confirmed = status == SSH_FX_OK;
-        it->deadline = clock_type::now() + (it->confirmed ? 30s : 1s);
-        if (!it->confirmed)
-            self.invalidate(it->name);
-        return 1;
+        auto &sub = *static_cast<subscriptions::subscription *>(token);
+        sub.pending = false;
+        sub.confirmed = status == SSH_FX_OK;
+        sub.deadline = clock_type::now() + (sub.confirmed ? 30s : 1s);
+        if (sub.confirmed) {
+            ++self.stats.watch_acks;
+        } else {
+            ++self.stats.watch_errors;
+            self.invalidate(sub.name);
+        }
     };
 }
 
 // All entry points run under the session lease, including libssh callbacks.
 // Do not start a second reader or wait for a watch acknowledgement here.
 bool sftp_mount::poll_events() {
+    if (sftp->write_failed)
+        return false;
     if (!sftp->ssho_change || watches->dirs.empty())
         return true;
     for (usize n = 0; n < 2 * watch_limit; ++n) {
         int ready = available(sftp.get());
         if (!ready)
             return true;
-        if (ready < 0 || ssho_dispatch_one(sftp.get()) != SSH_OK) {
+        if (ready < 0 || sftp_read_and_dispatch(sftp.get()) != SSH_OK) {
             invalidate({});
             return false;
         }
@@ -96,7 +98,7 @@ bool sftp_mount::poll_events() {
 void sftp_mount::watch(const str &path, bool directory) {
     if (!sftp->ssho_change || watches->disabled)
         return;
-    str name(directory ? str_view(path) : mount_parent(path));
+    const auto name = directory ? str_view(path) : mount_parent(path);
     if (!valid_export_path(name))
         return;
     auto &dirs = watches->dirs;
@@ -121,13 +123,15 @@ void sftp_mount::watch(const str &path, bool directory) {
             remove = std::move(old->name);
             dirs.erase(std::prev(old.base()));
         }
-        dirs.push_front({std::move(name), 0, {}});
+        dirs.push_front({str(name)});
         it = dirs.begin();
     }
     if (!it->confirmed)
         invalidate(it->name);
     it->deadline = now + 3s;
-    if (ssho_watch_begin(sftp.get(), it->name.c_str(), remove.c_str(), &it->pending) != SSH_OK) {
+    // Splicing preserves node addresses. Pending nodes stay pinned until STATUS.
+    it->pending = ssho_watch_begin(sftp.get(), it->name.c_str(), remove.c_str(), &*it) == SSH_OK;
+    if (!it->pending) {
         watches->disabled = true;
         invalidate({});
     }

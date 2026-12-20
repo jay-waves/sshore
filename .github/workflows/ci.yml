@@ -94,7 +94,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:SSHO_SFTP_PROBE = "$PWD/target/windows-x64/bin/ssho-sftp-probe.exe"
           $env:SSHO_FS_SERVER = "$PWD/target/windows-x64/bin/ssho-export.exe"
-          go run ./scripts go test -tags integration ./tests/integration -run '^TestNative(Mount|FileServer)'
+          go run ./scripts go test -tags integration ./tests/integration -run '^Test(Native(Mount|FileServer)|MountDirectoryWatch)'
       - run: go run ./scripts "$PACKAGE_VERSION"
       - name: Windows integration tests
         if: github.event_name != 'pull_request'

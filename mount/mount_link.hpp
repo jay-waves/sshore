@@ -11,6 +11,7 @@ class export_link {
     std::mutex io;
     bool managed;
     bool announced{};
+    bool write_failed{};
     void read_diagnostics();
 
 public:

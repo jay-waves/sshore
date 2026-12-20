@@ -1,6 +1,7 @@
 #include "ssh_client.hpp"
 #include "mount_link.hpp"
 #include "export_watch.hpp"
+#include "windows_root.hpp"
 #include "byte_order.hpp"
 #include <cstdlib>
 #include "export_reads.hpp"
@@ -389,14 +390,7 @@ str wire_path(const fs::path &path) {
     auto bytes = path.u8string();
     str name(reinterpret_cast<const char *>(bytes.data()), bytes.size());
 #ifdef _WIN32
-    std::replace(name.begin(), name.end(), '\\', '/');
-    if (name.starts_with("//?/UNC/"))
-        return "/unc/" + name.substr(8);
-    if (name.starts_with("//?/"))
-        name.erase(0, 4);
-    if (name.starts_with("//"))
-        return "/unc/" + name.substr(2);
-    return "/" + name;
+    return windows_wire_root(std::move(name));
 #else
     return name;
 #endif
@@ -438,14 +432,8 @@ fs::path requested_root(str_view name, const fs::path &home) {
         return home / child;
     }
 #ifdef _WIN32
-    if (name.size() == 3 && name.front() == '/' && name.back() == ':')
-        return fs::path(str(name.substr(1)) + "/");
-    if (name.starts_with("/unc/")) {
-        auto share = "//" + str(name.substr(5));
-        return fs::path(std::u8string_view(reinterpret_cast<const char8_t *>(share.data()), share.size()));
-    }
-    if (name.size() >= 3 && name[0] == '/' && name[2] == ':')
-        name.remove_prefix(1);
+    auto normalized = windows_root(str(name));
+    name = normalized;
 #endif
     fs::path path(std::u8string_view(reinterpret_cast<const char8_t *>(name.data()), name.size()));
     if (path.is_absolute())

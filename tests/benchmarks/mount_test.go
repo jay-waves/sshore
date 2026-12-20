@@ -4,8 +4,8 @@ package benchmarks
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -45,10 +45,13 @@ func BenchmarkMountWireDataFrame(b *testing.B) {
 			frame := append(replyHeader, replyBody...)
 			buffer := make([]byte, binary.BigEndian.Uint32(frame[:4]))
 			var reader bytes.Reader
+			var buffers [2][]byte
+			var parts net.Buffers
 			b.ReportAllocs()
 			for b.Loop() {
 				reader.Reset(frame)
-				if err := sshfx.WritePacketParts(io.Discard, requestHeader, requestBody); err != nil {
+				parts = append(buffers[:0], requestHeader, requestBody)
+				if _, err := parts.WriteTo(io.Discard); err != nil {
 					b.Fatal(err)
 				}
 				var received sshfx.RawPacket
@@ -67,6 +70,10 @@ func BenchmarkMountWireDataFrame(b *testing.B) {
 func BenchmarkMountResponsiveness(b *testing.B) {
 	for _, operation := range []string{"readdir", "open-small-read", "watch-ack", "watch-change"} {
 		b.Run(operation, func(b *testing.B) {
+			if operation == "watch-change" || operation == "watch-ack" {
+				benchmarkNativeWatch(b, operation)
+				return
+			}
 			benchmarkMountDuringDownload(b, operation)
 		})
 	}
@@ -104,17 +111,7 @@ func benchmarkMountDuringDownload(b *testing.B, operation string) {
 		b.Skip("set SSHO_FS_SERVER to the ssho-export executable")
 	}
 	go func() { _ = mnt.ServeNative(b.Context(), worker, root, carrier) }()
-	data := conn
-	const watchDir = "/"
-	changed := make(chan string, 1)
-	watch := sftp.WithDirectoryChanges(func(dir string) {
-		select {
-		case changed <- dir:
-		default:
-		}
-	})
-	opts := []sftp.ClientOption{sftp.WithMaxDataLength(mnt.SFTPDataLength), watch}
-	client, err := sftp.NewClientPipe(b.Context(), data, data, opts...)
+	client, err := sftp.NewClientPipe(b.Context(), conn, conn, sftp.WithMaxDataLength(mnt.SFTPDataLength))
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -125,11 +122,6 @@ func benchmarkMountDuringDownload(b *testing.B, operation string) {
 	}
 	defer bulk.Close()
 
-	if operation == "watch-change" {
-		if err := client.WatchDirectory(b.Context(), watchDir, ""); err != nil {
-			b.Fatal(err)
-		}
-	}
 	var readers sync.WaitGroup
 	stop := make(chan struct{})
 	defer func() { close(stop); readers.Wait() }()
@@ -178,25 +170,6 @@ func benchmarkMountDuringDownload(b *testing.B, operation string) {
 			if readErr != nil || closeErr != nil || string(buf[:]) != "short document" {
 				b.Fatalf("read small file: %q, %v, %v", buf, readErr, closeErr)
 			}
-		case "watch-change":
-			if err := os.Chtimes(root+"/small", started, started); err != nil {
-				b.Fatal(err)
-			}
-			select {
-			case dir := <-changed:
-				if dir != watchDir {
-					b.Fatalf("unexpected changed directory %q", dir)
-				}
-			case <-time.After(5 * time.Second):
-				b.Fatal("directory change timed out")
-			}
-		case "watch-ack":
-			ctx, cancel := context.WithTimeout(b.Context(), 3*time.Second)
-			err := client.WatchDirectory(ctx, watchDir, "")
-			cancel()
-			if err != nil {
-				b.Fatal(err)
-			}
 		}
 		latencies = append(latencies, time.Since(started))
 	}
@@ -231,4 +204,19 @@ func (c *pacedMountReplies) Write(p []byte) (int, error) {
 	c.bulkWritten.Add(uint64(n))
 	c.firstData()
 	return n, err
+}
+
+// The native probe measures the foreground operation while a second thread
+// keeps reading through the same SFTP session and paced reply stream.
+func benchmarkNativeWatch(b *testing.B, operation string) {
+	log := mnt.RunWatch(b, operation, b.N, false, func(c net.Conn) net.Conn {
+		return &pacedMountReplies{Conn: c, firstData: func() {}}
+	})
+	var elapsed, p95, bulk int64
+	if _, err := fmt.Fscan(bytes.NewReader(log), &elapsed, &p95, &bulk); err != nil {
+		b.Fatalf("watch metrics: %s", log)
+	}
+	b.ReportMetric(float64(elapsed)/float64(b.N), "ns/op")
+	b.ReportMetric(float64(p95)/1e6, "p95-ms")
+	b.ReportMetric(float64(bulk)*1e9/float64(elapsed)/(1024*1024), "bulk-MiB/s")
 }

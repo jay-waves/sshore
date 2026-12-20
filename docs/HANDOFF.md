@@ -19,8 +19,9 @@
   重连重新校验主机密钥、身份、主目录和根。结果不明的写入和创建不得重放。
 - [原生探针](../tests/integration/native/mount_probe.cpp) 已覆盖 open-stat、合并属性修改、
   按类型删除、整窗 EOF 后追加和目录分页。对应 Go 补丁及旧挂载握手已删除。
-- 继续迁移 [Go 补丁](../scripts/patches/sftp.patch) 中的发送锁、缓冲、directory-watch、
-  Windows 路径。验证通知与乱序回复交错、订阅淘汰、队列溢出和重连。
+- 已删除 Go SFTP 补丁。原生端负责发送、分段写入和[目录通知](../mount/mount_watch.cpp)。
+  [Windows 根路径](../mount/windows_root.hpp)支持盘符、UNC 和 WSL。仍需在 Windows
+  验证真实共享和长路径。导出始终限于选定根，不提供旧 Go 测试服务的全盘枚举。
 - [原生文件操作](../mount/export_fs.hpp) 已接手 Windows 共享打开、只读创建和句柄相对改名。
   Linux 用 renameat2。已删除对应 Go 补丁，待核对长路径、链接本身及打开期间替换。
 - [导出端](../mount/export_reads.hpp) 已接手并发 READ，移除 Go ParallelReads 和借用写缓冲补丁。
@@ -28,9 +29,9 @@
 - [update-stat](../mount/mount_protocol.hpp) 在同一打开对象上修改并返回属性。核对接口两端的
   时间保留、只读位、改名竞态、仅缩小分配和简单写入的短回复。多步更新不保证回滚。
 - 原生请求表、目录限额、调度和分操作统计已静态迁移，删除了 Go packetstream 和准入钩子。
-  [libssh 补丁](../cmake/libssh-sftp.patch) 已合并。近期静态迁移尚未编译，下一次从干净的
-  依赖源码统一构建，验证 ID 回绕、重复回复、目录跨页超限和批次超时。
-  Go 基准仅保留普通客户端对照，原生并发基准和阻塞 stdio 超时仍待补。
+  [传输测试](../tests/native/mount_transport.cpp) 覆盖 ID 回绕、乱序确认、重复回复和写入失败。
+  [监听基准](../tests/benchmarks/mount_test.go) 在原生下载期间测量订阅和缓存失效。
+  仍需验证目录跨页超限、通知溢出和阻塞 stdio 超时。
 - 递归复制迁移后接入原生 match-sha256，验证校验期间的写入和替换。
 
 ## Tunnel

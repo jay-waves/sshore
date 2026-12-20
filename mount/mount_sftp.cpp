@@ -77,10 +77,12 @@ sftp_mount::sftp_mount(csio::io_context &ctx, ssh_session session, bool measure)
         auto n = std::fread(data, 1, size, stdin);
         return n || !std::ferror(stdin) ? static_cast<int>(n) : SSH_ERROR;
     };
-    sftp->stream_write = [](const void *data, uint32_t size) -> int {
-        if (std::fwrite(data, 1, size, stdout) != size || std::fflush(stdout))
+    sftp->stream_write = [](const void *header, u32 size, const void *body, u32 length) {
+        // Keep large writes borrowed and flush only at the packet boundary.
+        if (std::fwrite(header, 1, size, stdout) != size ||
+            (length && std::fwrite(body, 1, length, stdout) != length) || std::fflush(stdout))
             return SSH_ERROR;
-        return static_cast<int>(size);
+        return SSH_OK;
     };
     initialize(measure, "peer");
 }
@@ -92,6 +94,8 @@ void sftp_mount::report(std::ostream &out) const {
         << R"(,"list_hits":)" << stats.list_hits << R"(,"read_hits":)" << stats.read_hits
         << R"(,"read_bytes":)" << stats.read_bytes << R"(,"write_bytes":)" << stats.write_bytes
         << R"(,"batches":)" << stats.batches << R"(,"write_batches":)" << stats.write_batches
+        << R"(,"watch_acks":)" << stats.watch_acks << R"(,"watch_errors":)" << stats.watch_errors
+        << R"(,"changes":)" << stats.changes << R"(,"resets":)" << stats.resets
         << R"(,"inflight":)" << sftp->active << R"(,"peak":)" << sftp->peak
         << R"(,"requests":[)";
     bool first = true;
@@ -166,6 +170,11 @@ void sftp_mount::initialize(bool measure, const str &request) {
     for (auto name : {realpath_stat, end_markers, limits_extension, writable ? update_stat : open_stat})
         if (!sftp_extension_supported(sftp.get(), name.data(), "1"))
             throw std::runtime_error("Incompatible ssho-export: " + str(name));
+    box<sftp_limits_struct, decltype(&sftp_limits_free)> limits(sftp_limits(sftp.get()), sftp_limits_free);
+    if (!limits || !limits->max_read_length || (writable && !limits->max_write_length))
+        throw std::runtime_error("Invalid SFTP transfer limits");
+    read_block = std::min<u64>(transfer_block, limits->max_read_length);
+    write_block = std::min<u64>(transfer_block, limits->max_write_length);
     auto top = resolve("/");
     if (!top || top->name != "/" || !top->info.directory)
         throw std::runtime_error("Cannot resolve exported root");
@@ -193,6 +202,8 @@ bool sftp_mount::mounted(const str &point) {
 
 bool sftp_mount::connected() {
     auto guard = queue.acquire();
+    if (sftp->write_failed)
+        return false;
     if (!socket)
         return !std::feof(stdin) && !std::ferror(stdin) && !std::ferror(stdout);
     const auto session = sftp->session;
@@ -380,21 +391,18 @@ int sftp_mount::open(const str &path, sftp_file &handle, int flags, unsigned mod
 // The blocking stdio peer must be able to return replies while we submit.
 template<class Byte>
 static task<transfer_result> transfer_window(csio::tcp_socket *socket, sftp_file file, u64 offset,
-                                             span<Byte> data, const session_queue &queue) {
+                                             span<Byte> data, usize block, const session_queue &queue) {
     constexpr bool writing = std::is_const_v<Byte>;
     constexpr size_t max_requests = 256;
     struct request {
         box<sftp_aio_struct, decltype(&sftp_aio_free)> aio{nullptr, sftp_aio_free};
         size_t length{};
     };
-    data = data.first(std::min(data.size(), queue.budget()));
+    constexpr auto op = writing ? session_queue::direction::write : session_queue::direction::read;
+    data = data.first(std::min(data.size(), queue.budget(op)));
     if (data.empty())
         co_return transfer_result{};
     const auto expires = std::chrono::steady_clock::now() + 30s;
-    const auto &limits = *file->sftp->limits;
-    const auto block = std::min<u64>(transfer_block, writing ? limits.max_write_length : limits.max_read_length);
-    if (!block)
-        co_return transfer_result{-EIO, false};
     const auto count = std::min<usize>((data.size() + block - 1) / block, socket ? max_requests : 64);
     // The common 2 MiB native batch fits inline. Avoid initializing 256
     // smart pointers for each small filesystem read.
@@ -415,6 +423,13 @@ static task<transfer_result> transfer_window(csio::tcp_socket *socket, sftp_file
             ? sftp_aio_begin_write(file, data.data() + sent, length, std::out_ptr(req.aio))
             : sftp_aio_begin_read(file, length, std::out_ptr(req.aio));
         if (n <= 0) {
+            // A partially sent frame cannot be resumed. Do not wait for earlier
+            // acknowledgements on a stream the peer may already have abandoned.
+            if (file->sftp->write_failed) {
+                if (socket)
+                    (void)socket->shutdown(csio::shutdown_both);
+                co_return transfer_result{-EIO, false};
+            }
             failure = status_error(file->sftp);
             break;
         }
@@ -548,8 +563,8 @@ int sftp_mount::rename(const char *from, const char *to, bool replace) {
     // Never emulate atomic replacement with unlink followed by rename.
     if (replace && !sftp_extension_supported(sftp.get(), posix_rename.data(), "1"))
         return -EOPNOTSUPP;
-    return ssho_rename(sftp.get(), from, to, replace) == SSH_OK
-               ? 0 : error();
+    const int rc = replace ? sftp_rename(sftp.get(), from, to) : ssho_rename(sftp.get(), from, to, 0);
+    return rc == SSH_OK ? 0 : error();
 }
 
 int sftp_mount::truncate(const char *path, u64 size, sftp_file file) {
@@ -626,10 +641,10 @@ int sftp_mount::write(sftp_file handle, u64 offset, const char *data, size_t siz
     while (done < size) {
         auto guard = queue.acquire(true);
         auto batch = run_batch(context, transfer_window(
-            socket, handle, offset + done, span(data + done, size - done), queue));
+            socket, handle, offset + done, span(data + done, size - done), write_block, queue));
         if (batch.count < 0)
             return batch.count;
-        queue.completed(batch.count);
+        queue.completed(session_queue::direction::write, batch.count);
         ++stats.write_batches;
         stats.write_bytes += batch.count;
         done += batch.count;
@@ -652,13 +667,13 @@ int sftp_mount::read(sftp_file handle, u64 offset, char *out, size_t size) {
     while (size) {
         ++stats.batches;
         const auto [n, eof] = run_batch(context, transfer_window(
-            socket, handle, offset + done, span(out + done, size), queue));
+            socket, handle, offset + done, span(out + done, size), read_block, queue));
         if (n < 0)
             return done ? done : n;
         if (!n)
             break;
         if (size > 4096)
-            queue.completed(n);
+            queue.completed(session_queue::direction::read, n);
         done += n;
         stats.read_bytes += n;
         size -= n;

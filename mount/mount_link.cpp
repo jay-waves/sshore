@@ -14,13 +14,14 @@
 
 namespace ssho {
 namespace {
-void send_all(ssh_channel channel, str_view bytes) {
+bool send_all(ssh_channel channel, str_view bytes) {
     while (!bytes.empty()) {
         const auto n = ssh_channel_write(channel, bytes.data(), u32(bytes.size()));
-        if (n <= 0)
-            throw std::ios_base::failure("Cannot write mount channel");
+        if (n <= 0 || usize(n) > bytes.size())
+            return false;
         bytes.remove_prefix(n);
     }
+    return true;
 }
 
 bool valid_name(str_view name) {
@@ -73,6 +74,8 @@ bool export_link::read(char *dest, u32 size) {
         socket_t fd;
         {
             std::lock_guard lock(io);
+            if (write_failed)
+                throw std::ios_base::failure("Mount reply stream failed");
             read_diagnostics();
             int n = ssh_channel_read_nonblocking(channel, dest + done, size - done, 0);
             if (n > 0) {
@@ -104,10 +107,15 @@ bool export_link::read(char *dest, u32 size) {
 
 void export_link::write(str_view data) {
     std::lock_guard lock(io);
-    if (channel)
-        send_all(channel, data);
-    else
+    if (!channel) {
         std::cout.write(data.data(), data.size()).flush();
+        return;
+    }
+    // A failed worker or watcher must not let another reply follow a partial frame.
+    if (write_failed || !send_all(channel, data)) {
+        write_failed = true;
+        throw std::ios_base::failure("Cannot write mount channel");
+    }
 }
 
 int export_link::finish() {

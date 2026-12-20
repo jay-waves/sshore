@@ -28,10 +28,17 @@ block()
         set(MBEDTLS_X509_LIBRARY MbedTLS::mbedx509)
     endif()
     find_package(Git REQUIRED)
+    # FetchContent does not track edits to a PATCH_COMMAND input. Re-extract
+    # pristine sources when the patch changes instead of patching a patched tree.
+    set(patch "${CMAKE_CURRENT_LIST_DIR}/libssh-sftp.patch")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}")
+    file(SHA256 "${patch}" revision)
+    string(SUBSTRING "${revision}" 0 12 revision)
     FetchContent_Declare(libssh
+        SOURCE_DIR "${FETCHCONTENT_BASE_DIR}/libssh-${revision}"
         PATCH_COMMAND "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${FETCHCONTENT_BASE_DIR}"
                       "${GIT_EXECUTABLE}" apply --no-index
-                      "${CMAKE_CURRENT_LIST_DIR}/libssh-sftp.patch"
+                      "${patch}"
         URL https://www.libssh.org/files/0.12/libssh-0.12.2.tar.xz
         URL_HASH SHA256=49560f677d96e3706a904ac2de1116e25f3680937d51e5c92198fcba4a1c1e9f
         EXCLUDE_FROM_ALL)

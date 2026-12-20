@@ -38,6 +38,7 @@ class sftp_mount {
     bool windows_paths{};
     bool writable;
     bool report_stats{};
+    usize read_block{}, write_block{};
     session_queue queue;
     metadata_cache cache;
     struct subscriptions;
@@ -59,6 +60,7 @@ class sftp_mount {
     std::chrono::steady_clock::time_point volume_expires{};
     read_cache<sftp_file> reads;
     struct {
+        u64 watch_acks{}, watch_errors{}, changes{}, resets{};
         u64 stat_hits{}, list_hits{}, read_hits{}, read_bytes{}, write_bytes{}, batches{}, write_batches{};
     } stats;
     int error() const;

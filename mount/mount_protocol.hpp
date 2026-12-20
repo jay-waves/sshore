@@ -31,7 +31,7 @@ inline constexpr usize watch_limit = 128;
 inline bool valid_export_path(str_view name) {
     if (name == "/")
         return true;
-    if (!name.starts_with('/') || name.size() > 4096 || name.contains('\0'))
+    if (!name.starts_with('/') || name.size() > max_root || name.contains('\0'))
         return false;
     while (!name.empty()) {
         name.remove_prefix(1);

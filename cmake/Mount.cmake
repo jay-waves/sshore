@@ -11,7 +11,8 @@ target_include_directories(ssho-sftp PUBLIC mount common)
 target_link_libraries(ssho-sftp
     PUBLIC ssho-mount-link unordered_dense::unordered_dense
     PRIVATE snappy crc32c)
-add_executable(ssho-sftp-probe EXCLUDE_FROM_ALL tests/integration/native/mount_probe.cpp)
+add_executable(ssho-sftp-probe EXCLUDE_FROM_ALL
+    tests/integration/native/mount_probe.cpp tests/integration/native/mount_watch_probe.cpp)
 target_link_libraries(ssho-sftp-probe PRIVATE ssho-sftp)
 
 add_executable(ssho-mount)
