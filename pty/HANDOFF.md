@@ -96,6 +96,13 @@ A slow pane must not stall other channels. Reap each child once and make cleanup
 
 ## Platform mechanisms
 
+[process_tree](../common/process_tree.hpp) owns one task tree. The worker reaps the
+leader and drains terminal output. Tree shutdown waits up to two seconds for
+[Job Object](../common/process_tree_windows.cpp) active processes or
+[cgroup v2](../common/process_tree_linux.cpp) subtree population to reach zero.
+Linux requires an already delegated parent. Acquiring delegation from systemd remains
+in the [Go reference](legacy/internal/sys/cgroup_systemd_linux.go).
+
 ### Windows
 
 Reuse CorePTY open, resize and close. Attach the pseudoconsole and Job Object at process

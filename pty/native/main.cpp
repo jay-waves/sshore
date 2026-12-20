@@ -246,7 +246,7 @@ int main(int argc, char **argv) try {
         if (!created) throw std::system_error(created.error());
         csio::io_context context;
         int result = serve(context, **created);
-        (void)(*created)->close();
+        if (auto closed = (*created)->close(); !closed) throw std::system_error(closed.error());
         return result;
     }
     ssh_options client;

@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "process_tree.hpp"
 #include "corepty.h"
 
 #include <windows.h>
@@ -49,7 +50,8 @@ std::wstring wide(ssho::str_view text) {
 }
 
 struct windows_session final : session {
-    handle job, process, input, output;
+    ssho::process_tree tree;
+    handle process, input, output;
     HPCON pseudoconsole{};
     std::jthread reader;
     std::mutex mutex;
@@ -62,12 +64,6 @@ struct windows_session final : session {
         if (options.command.empty() || !options.initial_size.columns || !options.initial_size.rows ||
             options.initial_size.columns > 32767 || options.initial_size.rows > 32767)
             throw std::system_error(std::make_error_code(std::errc::invalid_argument));
-        job = handle(CreateJobObjectW(nullptr, nullptr));
-        if (!job.value) throw std::system_error(win_error());
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if (!SetInformationJobObject(job.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
-            throw std::system_error(win_error());
         SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
         HANDLE in_read{}, in_write{}, out_read{}, out_write{};
         if (!CreatePipe(&in_read, &in_write, &sa, 0)) throw std::system_error(win_error());
@@ -89,8 +85,8 @@ struct windows_session final : session {
         auto attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_storage.data());
         if (!InitializeProcThreadAttributeList(attrs, 2, 0, &attr_size)) throw std::system_error(win_error());
         struct attr_guard { LPPROC_THREAD_ATTRIBUTE_LIST p; ~attr_guard() { DeleteProcThreadAttributeList(p); } } guard{attrs};
-        if (!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job.value, sizeof(HANDLE), nullptr, nullptr) ||
-            !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, pseudoconsole, sizeof(pseudoconsole), nullptr, nullptr))
+        if (auto attached = tree.attach(attrs); !attached) throw std::system_error(attached.error());
+        if (!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, pseudoconsole, sizeof(pseudoconsole), nullptr, nullptr))
             throw std::system_error(win_error());
         auto command = wide(options.command);
         STARTUPINFOEXW startup{}; startup.StartupInfo.cb = sizeof(startup); startup.lpAttributeList = attrs;
@@ -154,8 +150,8 @@ struct windows_session final : session {
     }
     ssho::result<void> signal(ssho::str_view name) override {
         std::lock_guard lock(mutex);
-        if (closed || !job.value || !process.value) return std::unexpected(std::make_error_code(std::errc::no_such_process));
-        if (name == "TERM" || name == "KILL") { if (!TerminateJobObject(job.value, name == "KILL" ? 137 : 143)) return std::unexpected(win_error()); return {}; }
+        if (closed || !process.value) return std::unexpected(std::make_error_code(std::errc::no_such_process));
+        if (name == "TERM" || name == "KILL") return tree.kill(name == "KILL" ? 137 : 143);
         return std::unexpected(std::make_error_code(std::errc::operation_not_supported));
     }
     ssho::result<wait_result> wait() override {
@@ -180,7 +176,7 @@ struct windows_session final : session {
             if (closed) return {};
             closed = true;
         }
-        if (job.value) job.reset();
+        auto stopped = tree.close();
         input.reset();
         process.reset();
         // CoreHost owns the pipe writer. Keep the reader active through shutdown.
@@ -188,7 +184,7 @@ struct windows_session final : session {
         if (reader.joinable()) reader.join();
         output.reset();
         if (FAILED(hr)) return std::unexpected(win_error(hr));
-        return {};
+        return stopped;
     }
 };
 }
@@ -202,9 +198,6 @@ ssho::result<ssho::box<session>> start_local(const spawn_options &options) {
       catch (...) { return std::unexpected(std::make_error_code(std::errc::io_error)); }
 }
 
-ssho::result<ssho::str> delegated_cgroup() {
-    return std::unexpected(std::make_error_code(std::errc::operation_not_supported));
-}
 ssho::result<int> run_wsl_worker(ssho::str_view distro, ssho::str_view command) try {
     auto name = wide(distro);
     auto worker = wide(command);

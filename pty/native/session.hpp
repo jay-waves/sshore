@@ -42,7 +42,6 @@ public:
 };
 
 ssho::result<ssho::box<session>> start_local(const spawn_options &options);
-ssho::result<ssho::str> delegated_cgroup();
 
 #ifdef _WIN32
 // Run a distro worker on the caller's raw stdio, without a Windows PTY.
