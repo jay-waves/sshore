@@ -19,7 +19,11 @@ block()
             URL_HASH SHA256=bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b
             EXCLUDE_FROM_ALL)
         FetchContent_MakeAvailable(mbedtls)
-        target_compile_definitions(mbedcrypto PUBLIC MBEDTLS_THREADING_C MBEDTLS_THREADING_ALT)
+        target_compile_definitions(mbedcrypto PUBLIC MBEDTLS_CONFIG_FILE="ssh_crypto.h")
+        # Upstream lists all PSA sources even when the API is disabled.
+        get_target_property(crypto_sources mbedcrypto SOURCES)
+        list(FILTER crypto_sources EXCLUDE REGEX "(^|/)psa_")
+        set_property(TARGET mbedcrypto PROPERTY SOURCES "${crypto_sources}")
         target_include_directories(mbedcrypto PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/common/mbedtls")
         set(WITH_MBEDTLS ON)
         set(MBEDTLS_INCLUDE_DIR "${mbedtls_SOURCE_DIR}/include")
