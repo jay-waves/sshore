@@ -1,6 +1,6 @@
 # Linux mount adapter
 
-The [native mount target](../cmake/Mount.cmake) links libfuse3 directly.
+The [native mount target](../cmake/components/mount.cmake) links libfuse3 directly.
 [Callbacks](../mount/mount_linux.cpp) use libfuse high-level paths and private session data.
 libfuse owns inode lookup and forget bookkeeping.
 

@@ -1,7 +1,9 @@
-# CoreHost defines libcorepty as an interface target in its top-level project.
+# Runs inside CoreHost. Defer until its libraries have been declared.
 function(ssho_add_corepty)
-    add_library(ssho_corepty STATIC "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/corepty_windows.cpp")
-    target_link_libraries(ssho_corepty PRIVATE libcorepty conpty_static ole32 shell32)
+    set(src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../corepty")
+    add_library(ssho_corepty SHARED "${src}/corepty_windows.cpp")
+    target_link_libraries(ssho_corepty PRIVATE libcorepty conpty_static unicode unicode_ucd common
+        advapi32 ntdll ole32 psapi runtimeobject user32 shell32)
     # Each PTY creates a window, but the class is registered once per process.
     set(header libpseudowindow/pseudo_window_source.hpp)
     file(READ "${CMAKE_SOURCE_DIR}/${header}" original)
@@ -17,19 +19,12 @@ function(ssho_add_corepty)
     endif()
     file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/overlay/${header}" CONTENT "${patched}" @ONLY)
     target_include_directories(ssho_corepty BEFORE PRIVATE "${CMAKE_BINARY_DIR}/overlay")
-    add_custom_command(TARGET ssho_corepty POST_BUILD
-        COMMAND "${CMAKE_AR}" "/OUT:${CMAKE_BINARY_DIR}/ssho_corepty_merged.lib"
-            "$<TARGET_FILE:ssho_corepty>"
-            "$<TARGET_FILE:conpty_static>"
-            "$<TARGET_FILE:unicode>"
-            "$<TARGET_FILE:unicode_ucd>"
-            "$<TARGET_FILE:common>"
-        VERBATIM)
-    add_custom_target(ssho_corepty_bundle DEPENDS ssho_corepty)
-    if(SSHO_BUILD_PROBE)
-        add_executable(corepty_probe "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/corepty_probe.cpp")
-        target_link_libraries(corepty_probe PRIVATE ssho_corepty conpty_static unicode unicode_ucd common)
-    endif()
+    add_executable(corepty_probe EXCLUDE_FROM_ALL "${src}/corepty_probe.cpp")
+    target_link_libraries(corepty_probe PRIVATE ssho_corepty)
+    set_target_properties(ssho_corepty PROPERTIES OUTPUT_NAME ssho-corepty)
+    # Keep the Visual Studio subbuild in the parent preset's bin directory.
+    set_target_properties(ssho_corepty corepty_probe PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "$<1:${SSHO_BIN}>")
 endfunction()
 cmake_language(DEFER CALL ssho_add_corepty)
 

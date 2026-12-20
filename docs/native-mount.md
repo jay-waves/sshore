@@ -3,7 +3,7 @@
 The native presets build and install `ssho-mount` and `ssho-export` together.
 Linux requires fuse3 development files and fusermount3. With READDIRPLUS, the worker returns
 attributes from the SFTP directory listing directly to FUSE.
-On Windows, rebuild ssho-native alongside the worker. The worker uses the DLL's
+On Windows, rebuild ssho-fsp alongside the worker. The worker uses the DLL's
 `ssho_fsp_client_slot` export to keep SFTP state in each WinFsp file context.
 CMake fetches [pinned dependencies](../cmake/MountDependencies.cmake) for caching.
 
@@ -41,7 +41,7 @@ Only regular files and directories are supported. Use stable data for cache test
 The [FUSE adapter](../mount/mount_linux.cpp) uses direct I/O for writable mounts. Both
 adapters bypass the worker caches in this mode. The [WinFsp adapter](../mount/mount_client_windows.cpp)
 uses open handles for data and size queries, including after a rename.
-The [libssh extension patch](../cmake/libssh-sftp.patch) reuses the request table for
+The [libssh extension patch](../cmake/patches/libssh-sftp.patch) reuses the request table for
 ssho v1 operations. When resolving the mount root, realpath-stat supplies the directory
 attributes in the same reply. On read-only mounts, open-stat seeds the handle cache so a
 subsequent FSTAT can use the open reply. Each session checks server support independently.
@@ -51,7 +51,7 @@ Space queries use the server's statvfs extension. Sync requires fsync@openssh.co
 
 libssh selects POSIX replacement when the server offers posix-rename@openssh.com.
 A conflicting rename mode returns unsupported. The worker never deletes the destination
-as a separate step. The [libssh patch](../cmake/libssh-sftp.patch) shares
+as a separate step. The [libssh patch](../cmake/patches/libssh-sftp.patch) shares
 the SETSTAT encoder with FSETSTAT. Both adapters resize open files by binary handle.
 Writable exports offer `update-stat@jay-waves.github.io` v1. Its request contains a uint32
 [option mask](../mount/mount_protocol.hpp), a path or binary handle string and v3 ATTRS.
@@ -81,7 +81,7 @@ A transport failure during a frame stops the session immediately. Neither failur
 batch. Later blocks may already have reached disk.
 Large listings yield to queued interactive requests between entries.
 
-The [libssh request table](../cmake/libssh-sftp.patch) holds 4096 slots per session.
+The [libssh request table](../cmake/patches/libssh-sftp.patch) holds 4096 slots per session.
 A reply must match the full ID. Out-of-order replies keep their slots until consumed.
 Packets are limited to 1 MiB. Each directory handle admits at most 100,000 entries
 and 32 MiB of NAME packets across pages, including entries skipped by the adapter.
@@ -97,7 +97,7 @@ See [cache budgets and performance targets](HANDOFF.md#性能对照).
 
 ## End markers and directory changes
 
-The [libssh patch](../cmake/libssh-sftp.patch) offers two v1 extensions during INIT.
+The [libssh patch](../cmake/patches/libssh-sftp.patch) offers two v1 extensions during INIT.
 End markers are required. Directory notifications are advisory.
 
 - `end-markers@jay-waves.github.io` appends a true byte to the last DATA or READDIR NAME.
@@ -125,16 +125,15 @@ multi-request writes, overwrite visibility, sync, truncation, rename and directo
 [Cache tests](../tests/native/mount_cache.cpp) cover LRU eviction and expiry without a connection.
 
 ```sh
-cmake --build --preset linux-x64 --target ssho-sftp-probe ssho-export
-SSHO_SFTP_PROBE="$PWD/target/linux-x64/bin/ssho-sftp-probe" \
-SSHO_FS_SERVER="$PWD/target/linux-x64/bin/ssho-export" \
-  go run ./scripts test mount
+cmake --build --preset linux-x64 --target go-workspace ssho-sftp-probe ssho-export
+ctest --test-dir target/linux-x64 -R integration-mount --output-on-failure
 ```
 
 On Windows use the windows-x64 build directory and the .exe suffix.
 The [watch fixture](../tests/internal/mountfixture/watch.go) connects the native probe and
-export over plain and Snappy streams. With the same environment variables, run
-`go run ./scripts go test ./tests/benchmarks -run '^$' -bench BenchmarkMountResponsiveness`.
+export over plain and Snappy streams. Set `SSHO_SFTP_PROBE` and `SSHO_FS_SERVER`
+to the corresponding binaries and run
+`GOWORK="$PWD/target/linux-x64/go.work" go test ./tests/benchmarks -run '^$' -bench BenchmarkMountResponsiveness`.
 The native watch cases measure a new subscription plus metadata lookup and the delay until
 an external change becomes visible. The other cases use the ordinary Go client.
 
@@ -192,5 +191,5 @@ Run the [Go client scenarios](../tests/integration/mount_server_test.go) from th
 
 ```sh
 SSHO_FS_SERVER="$PWD/target/linux-x64/bin/ssho-export" \
-  go run ./scripts go test -tags integration ./tests/integration -run '^Test(NativeFileServer|MountEndMarkers|MountDirectoryWatch)'
+  GOWORK="$PWD/target/linux-x64/go.work" go test -tags integration ./tests/integration -run NativeFileServer
 ```

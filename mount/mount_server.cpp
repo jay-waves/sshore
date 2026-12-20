@@ -459,12 +459,15 @@ struct session {
             throw std::invalid_argument("Invalid mount root");
         read_only = request.front() == 'r';
         auto home = login_home();
-        root = io::path_handle::path(requested_root(request.substr(1), home)).value();
+        auto path = requested_root(request.substr(1), home);
 #ifdef _WIN32
         constexpr auto platform = "windows";
-        auto selected = wire_path(io::to_win32_path(root, io::win32_path_namespace::dos).value());
+        auto directory = io::directory_handle::directory({}, path).value();
+        auto selected = wire_path(io::to_win32_path(directory, io::win32_path_namespace::dos).value());
+        root = std::move(directory);
 #else
         constexpr auto platform = "unix";
+        root = io::path_handle::path(path).value();
         auto selected = wire_path(root.current_path().value());
 #endif
         auto login = wire_path(home);

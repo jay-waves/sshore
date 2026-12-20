@@ -5,7 +5,7 @@
 Run the [manual benchmarks](../tests/benchmarks/tunnel_test.go) with
 
 ```sh
-go run ./scripts go test ./tests/benchmarks -bench Tunnel -benchtime=30x
+GOWORK="$PWD/target/ssho/go.work" go test ./tests/benchmarks -bench Tunnel -benchtime=30x
 ```
 
 The datagram benchmark checks both directions through the production stream mux and a

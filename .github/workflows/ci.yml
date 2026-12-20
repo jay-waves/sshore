@@ -42,16 +42,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-16 g++-16 libbpf1 libssl-dev libfuse3-dev pkg-config
-      - run: go run ./scripts test tunnel
       - name: Build Linux integration fixture
         run: tests/integration/ssh_docker.sh build --ci
       - name: Run Linux native tests
         run: |
           cmake --build --preset linux-x64 --target ssho-native-tests
-          ctest --preset linux-x64 --no-tests=error
+          ctest --preset linux-x64 --no-tests=error -E "^go-unit$"
+          ctest --test-dir target/linux-x64 -R "^integration-tunnel$" --output-on-failure --no-tests=error
       - name: Run Linux integration tests
         run: tests/integration/ssh_docker.sh test
-      - run: go run ./scripts "$PACKAGE_VERSION"
+      - run: cmake --build --preset linux-x64 --target installers
       - uses: actions/upload-artifact@v6
         if: github.event_name != 'pull_request'
         with:
@@ -81,9 +81,6 @@ jobs:
           cache-dependency-path: |
             go.mod
             go.sum
-      - name: Windows unit tests
-        run: |
-          go run ./scripts go test ./...
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
@@ -92,22 +89,21 @@ jobs:
           cmake --preset windows-x64
           cmake --build --preset windows-x64
           ctest --preset windows-x64 --no-tests=error
-          cmake --install target/windows-x64 --component ssho
       - name: Native SFTP pipeline
-        shell: pwsh
         run: |
-          cmake --build target/windows-x64 --target ssho-sftp-probe ssho-export
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $env:SSHO_SFTP_PROBE = "$PWD/target/windows-x64/bin/ssho-sftp-probe.exe"
-          $env:SSHO_FS_SERVER = "$PWD/target/windows-x64/bin/ssho-export.exe"
-          go run ./scripts go test -tags integration ./tests/integration -run '^Test(Native(Mount|FileServer)|MountDirectoryWatch)'
-      - run: go run ./scripts "$PACKAGE_VERSION"
+          cmake --build --preset windows-x64 --target ssho-sftp-probe
+          ctest --test-dir target/windows-x64 -R "^integration-mount$" --output-on-failure --no-tests=error
+      - run: cmake --build --preset windows-x64 --target installers
       - name: Windows integration tests
         if: github.event_name != 'pull_request'
         shell: pwsh
         run: |
-          go run ./scripts test-build "$env:RUNNER_TEMP/ssho-windows-tests"
+          cmake --build --preset windows-x64 --target integration
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($component in 'ssho', 'fixture') {
+            cmake --install target/windows-x64 --component $component --prefix "$env:RUNNER_TEMP/ssho-windows-tests"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
           ./tests/integration/windows_ci_test.ps1
       - uses: actions/upload-artifact@v6
         if: github.event_name != 'pull_request'

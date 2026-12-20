@@ -1,6 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
-#include <sddl.h>
 #include <windows.h>
+#include <sddl.h>
 #include <winsvc.h>
 
 #include <algorithm>

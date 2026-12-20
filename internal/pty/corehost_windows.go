@@ -24,7 +24,7 @@ func openCoreHostSession(size windows.Coord, input, output windows.Handle) (*cor
 		if err != nil {
 			return nil, err
 		}
-		path = filepath.Join(filepath.Dir(executable), "ssho-native.dll")
+		path = filepath.Join(filepath.Dir(executable), "ssho-corepty.dll")
 	}
 	path, err := filepath.Abs(path)
 	if err != nil {

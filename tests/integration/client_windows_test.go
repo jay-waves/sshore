@@ -184,7 +184,7 @@ func TestWindowsConPTY(t *testing.T) {
 	t.Run("local shell survives a heartbeat gap", func(t *testing.T) {
 		fast := os.Getenv("SSHO_TEST_FAST_DAEMON")
 		if fast == "" {
-			t.Skip("run go run ./scripts test shell with the testclock daemon")
+			t.Skip("build the integration target and run CTest integration-shell")
 		}
 		ctx, command := windowsClientWithDaemon(t, fast)
 		dir := t.TempDir()

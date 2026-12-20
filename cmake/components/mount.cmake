@@ -1,3 +1,5 @@
+include(cmake/Transport.cmake)
+
 add_library(ssho-mount-link STATIC mount/mount_link.cpp)
 target_link_libraries(ssho-mount-link PUBLIC ssho-transport)
 include(cmake/Llfio.cmake)
@@ -19,11 +21,23 @@ add_executable(ssho-mount)
 target_link_libraries(ssho-mount PRIVATE ssho-sftp)
 install(TARGETS ssho-mount ssho-export RUNTIME DESTINATION . COMPONENT ssho)
 if(WIN32)
+    include(cmake/WinFsp.cmake)
+    add_library(ssho-fsp SHARED mount/mount_windows.cpp common/windows/entry_windows.cpp
+        common/windows/driver.c common/windows/version.rc)
+    target_include_directories(ssho-fsp PRIVATE common "${winfsp_headers_SOURCE_DIR}/src")
+    target_link_libraries(ssho-fsp PRIVATE WinFsp advapi32 credui netapi32 ntdll rpcrt4
+        secur32 shlwapi version wldap32)
+    # WinFsp strips the last suffix when resolving the side-by-side service ID.
+    configure_file(common/windows/ssho.sxs "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/ssho.sxs" COPYONLY)
+    install(TARGETS ssho-fsp RUNTIME DESTINATION . COMPONENT ssho)
+    install(FILES common/windows/ssho.sxs DESTINATION . COMPONENT ssho)
+
     target_sources(ssho-mount PRIVATE mount/mount_client_windows.cpp)
-    target_link_libraries(ssho-mount PRIVATE ssho-native WinFsp advapi32 ws2_32)
+    target_link_libraries(ssho-mount PRIVATE ssho-fsp WinFsp advapi32 ws2_32)
 else()
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(FUSE REQUIRED IMPORTED_TARGET fuse3)
     target_sources(ssho-mount PRIVATE mount/mount_linux.cpp)
     target_link_libraries(ssho-mount PRIVATE PkgConfig::FUSE)
 endif()
+add_custom_target(mount DEPENDS ssho-mount ssho-export)

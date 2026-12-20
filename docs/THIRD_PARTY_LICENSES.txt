@@ -34,7 +34,7 @@ SOFTWARE.
 WinDivert (Windows packages)
 ========================================================================
 
-Windows packages include WinDivert 2.2.2 user-mode code in ssho-native.dll and the
+Windows packages include WinDivert 2.2.2 user-mode code in WinDivert.dll and the
 unmodified official WinDivert 2.2.2-A x64 driver.
 WinDivert is distributed under its LGPLv3 option; corresponding source and build files are
 available at https://github.com/basil00/WinDivert/tree/v2.2.2 and
@@ -46,7 +46,7 @@ The upstream license text is included at the end of this file.
 WinFsp (Windows MSI)
 ========================================================================
 
-ssho-native.dll includes WinFsp v2.2 user-mode code. The package includes the signed
+winfsp-x64.dll includes WinFsp v2.2 user-mode code. The package includes the signed
 x64 driver. Source: https://github.com/winfsp/winfsp/tree/v2.2
 WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos
 https://github.com/winfsp/winfsp

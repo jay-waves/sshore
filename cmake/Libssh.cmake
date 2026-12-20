@@ -29,10 +29,12 @@ block()
     endif()
     find_package(Git REQUIRED)
     # FetchContent does not track edits to a PATCH_COMMAND input. Re-extract
-    # pristine sources when the patch changes instead of patching a patched tree.
-    set(patch "${CMAKE_CURRENT_LIST_DIR}/libssh-sftp.patch")
+    # pristine sources when the patch moves or changes instead of patching a patched tree.
+    set(patch_name patches/libssh-sftp.patch)
+    set(patch "${CMAKE_CURRENT_LIST_DIR}/${patch_name}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}")
-    file(SHA256 "${patch}" revision)
+    file(SHA256 "${patch}" digest)
+    string(SHA256 revision "${patch_name}:${digest}")
     string(SUBSTRING "${revision}" 0 12 revision)
     FetchContent_Declare(libssh
         SOURCE_DIR "${FETCHCONTENT_BASE_DIR}/libssh-${revision}"

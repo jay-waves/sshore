@@ -7,7 +7,7 @@
 
 TEST_CASE("load-native: DLL exports and WinFsp ABI") {
     ssho::box<std::remove_pointer_t<HMODULE>, decltype(&FreeLibrary)> dll(
-        LoadLibraryW(SSHO_NATIVE_DLL), FreeLibrary);
+        LoadLibraryW(SSHO_FSP_DLL), FreeLibrary);
     const auto error = GetLastError();
     REQUIRE_MESSAGE(dll, "LoadLibraryW failed with error ", error);
 
@@ -21,10 +21,7 @@ TEST_CASE("load-native: DLL exports and WinFsp ABI") {
     CHECK(GetProcAddress(dll.get(), "WinDivertOpen") == nullptr);
 
     for (auto name : {"ssho_fsp_add_entries", "ssho_fsp_mount", "ssho_fsp_unmount",
-                      "ssho_routes_create", "ssho_routes_destroy", "ssho_routes_host",
-                      "ssho_routes_claim", "ssho_divert_pump_flows", "ssho_divert_send_udp",
-                      "ssho_divert_open", "ssho_divert_receive_batch", "ssho_divert_send",
-                      "ssho_divert_shutdown", "ssho_divert_close"}) {
+                      "ssho_fsp_client_slot"}) {
         CAPTURE(name);
         CHECK(GetProcAddress(dll.get(), name) != nullptr);
     }

@@ -14,15 +14,24 @@
       "installDir": "${sourceDir}/dist",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     },
+    { "name": "ssho", "inherits": "base", "cacheVariables": { "SSHO_COMPONENTS": "ssho" } },
+    { "name": "corepty", "inherits": "base", "cacheVariables": { "SSHO_COMPONENTS": "corepty" } },
+    { "name": "mount", "inherits": "base", "cacheVariables": { "SSHO_COMPONENTS": "mount" } },
+    { "name": "tunnel", "inherits": "base", "cacheVariables": { "SSHO_COMPONENTS": "tunnel" } },
     { "name": "windows-x64", "inherits": "base", "displayName": "Windows x64 (Ninja, MSVC)" },
     { "name": "linux-x64", "inherits": "base", "displayName": "Linux x64 (Ninja)" }
   ],
   "buildPresets": [
+    { "name": "ssho", "configurePreset": "ssho", "targets": ["ssho"] },
+    { "name": "corepty", "configurePreset": "corepty", "targets": ["corepty"] },
+    { "name": "mount", "configurePreset": "mount", "targets": ["mount"] },
+    { "name": "tunnel", "configurePreset": "tunnel", "targets": ["tunnel"] },
     { "name": "windows-x64", "configurePreset": "windows-x64" },
     { "name": "linux-x64", "configurePreset": "linux-x64" }
   ],
   "testPresets": [
-    { "name": "windows-x64", "configurePreset": "windows-x64", "output": { "outputOnFailure": true } },
-    { "name": "linux-x64", "configurePreset": "linux-x64", "output": { "outputOnFailure": true } }
+    { "name": "ssho", "configurePreset": "ssho", "output": { "outputOnFailure": true } },
+    { "name": "windows-x64", "configurePreset": "windows-x64", "filter": { "exclude": { "label": "integration" } }, "output": { "outputOnFailure": true } },
+    { "name": "linux-x64", "configurePreset": "linux-x64", "filter": { "exclude": { "label": "integration" } }, "output": { "outputOnFailure": true } }
   ]
 }

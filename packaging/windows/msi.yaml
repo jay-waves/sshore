@@ -34,7 +34,15 @@ components:
       - source: ../../dist/ssho-export.exe
         version: '{{ .VERSION }}.0'
   - files:
-      - source: ../../dist/ssho-native.dll
+      - source: ../../dist/ssho-corepty.dll
+        version: '{{ .VERSION }}.0'
+  - files:
+      - source: ../../dist/ssho-fsp.dll
+        version: '{{ .VERSION }}.0'
+  - files:
+      - source: ../../dist/winfsp-x64.dll
+  - files:
+      - source: ../../dist/WinDivert.dll
         version: '{{ .VERSION }}.0'
   - files:
       - source: ../../dist/ssho-setup.exe

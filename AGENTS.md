@@ -31,7 +31,8 @@ Keep runtime capability checks out of parsing. Daemons own registered work and w
 ## Validation
 
 - Follow [BUILD.md](BUILD.md) and the relevant [CI job](.github/workflows/ci.yml).
-  Use the Go wrapper for pinned patches and CMake presets for native code.
+  Use CMake presets for Go and native builds. For direct Go commands, set GOWORK to the
+  generated target/<preset>/go.work after building the ssho target.
 - Run the smallest relevant checks. Cover observable workflows in
   [integration scenarios](tests/integration/) and pure functions in package tests.
   Update fixtures and assertions together.

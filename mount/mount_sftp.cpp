@@ -1,3 +1,4 @@
+#define NOMINMAX
 #include "mount_watch.hpp"
 #include "ssh_client.hpp"
 #include "mount_protocol.hpp"
@@ -406,11 +407,11 @@ static task<transfer_result> transfer_window(csio::tcp_socket *socket, sftp_file
     const auto count = std::min<usize>((data.size() + block - 1) / block, socket ? max_requests : 64);
     // The common 2 MiB native batch fits inline. Avoid initializing 256
     // smart pointers for each small filesystem read.
-    arr<request, 8> small{};
+    arr<request, 8> inline_requests{};
     vec<request> large;
-    if (count > small.size())
+    if (count > inline_requests.size())
         large.resize(count);
-    auto batch = large.empty() ? span(small).first(count) : span(large);
+    auto batch = large.empty() ? span(inline_requests).first(count) : span(large);
     if (sftp_seek64(file, offset) != SSH_OK)
         co_return transfer_result{-EIO, false};
     size_t sent = 0;

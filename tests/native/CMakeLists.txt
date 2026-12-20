@@ -15,8 +15,8 @@ target_link_libraries(ssho-native-tests PRIVATE ssh::ssh doctest::doctest_with_m
 if(WIN32)
     target_sources(ssho-native-tests PRIVATE
         mount_mirror_windows.cpp divert_batch_windows.cpp load_windows.cpp)
-    target_compile_definitions(ssho-native-tests PRIVATE SSHO_NATIVE_DLL=L"$<TARGET_FILE:ssho-native>")
-    add_dependencies(ssho-native-tests ssho-native)
+    target_compile_definitions(ssho-native-tests PRIVATE SSHO_FSP_DLL=L"$<TARGET_FILE:ssho-fsp>")
+    add_dependencies(ssho-native-tests ssho-fsp)
 else()
     target_sources(ssho-native-tests PRIVATE tunnel_pool_linux.cpp)
 endif()

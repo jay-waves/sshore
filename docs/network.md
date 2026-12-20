@@ -144,7 +144,7 @@ receive queue element. Terminal output events own their
 read buffers until the frontend consumes them. Run the loopback SSH benchmarks with:
 
 ```sh
-go run ./scripts go test ./tests/benchmarks -run '^$' -bench '^BenchmarkSSH' -benchmem
+GOWORK="$PWD/target/ssho/go.work" go test ./tests/benchmarks -run '^$' -bench '^BenchmarkSSH' -benchmem
 ```
 
 The handshake benchmark reports reads through the end of the SSH identification

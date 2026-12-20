@@ -12,14 +12,30 @@ files in `bin/` and archives in `lib/`. Installation stages the runtime in `dist
 
 ### Go
 
-Use the Go version in [go.mod](go.mod). Run Go build, test and vet through the
-[repository wrapper](scripts/build.go) for the [pinned SSH patch](scripts/patch.go).
-Go interoperability tests use the unmodified SFTP module. The native workers use patched libssh.
+Use the Go version in [go.mod](go.mod). On Windows first run `source cmake/msvc.sh`.
+The [ssho target](cmake/components/ssho.cmake) needs CMake, Ninja, Git and Go.
+[PatchGo](cmake/PatchGo.cmake) copies the pinned SSH module into the build tree and generates
+a private workspace. The source module and global Go cache stay unmodified.
 
 ```sh
-go run ./scripts go build -o dist/ssho ./cmd/sshore
-go run ./scripts go test ./...
+cmake --preset ssho
+cmake --build --preset ssho
+ctest --preset ssho
+GOWORK="$PWD/target/ssho/go.work" go vet ./...
 ```
+
+### Components
+
+| Preset and target | Outputs |
+| --- | --- |
+| `ssho` | Go client and daemon |
+| `mount` | Mount and export workers, WinFsp adapter on Windows |
+| `tunnel` | Capture and forward workers, eBPF library on Linux |
+| `corepty` | Windows terminal DLL, with optional `corepty-probe` target |
+
+Configure and build one component with `cmake --preset mount` and `cmake --build --preset mount`.
+In a full tree use `cmake --build --preset windows-x64 --target mount` to reuse dependencies.
+Select a custom combination in a separate build directory with `-DSSHO_COMPONENTS="ssho;tunnel"`.
 
 ### Linux amd64 and WSL
 
@@ -28,15 +44,15 @@ CI selects `CC=gcc-16` and `CXX=g++-16` on Ubuntu 26.04. If your default GCC dif
 export both variables before the first configure. For an existing build, reconfigure with
 `cmake --fresh --preset linux-x64` after switching compilers.
 
-`go run ./scripts linux-native` stages the native runtime beside `ssho`.
+`cmake --install target/linux-x64 --component ssho` stages the native runtime beside `ssho`.
 Regenerate the embedded BPF object with Clang after editing
 [`tunnel/bpf/tunless.bpf.c`](tunnel/bpf/tunless.bpf.c).
 
 ### Windows 11 and Server 2025 or newer
 
-Use Niubash with the x64 MSVC environment from Visual Studio 2026, Windows SDK and 7-Zip.
-For Linux builds and tests, launch a registered WSL distribution with `wsl.exe -d <name>`
-and follow the Linux instructions inside it. Run Windows commands from the repository root:
+Install Visual Studio 2026 with the x64 MSVC tools, CMake, a Windows SDK and 7-Zip.
+From the repository root, source [msvc.sh](cmake/msvc.sh) once per Niubash session.
+It locates Visual Studio and the SDK and sets `PATH`, `INCLUDE` and `LIB` for the current shell.
 
 ```sh
 source cmake/msvc.sh
@@ -46,12 +62,14 @@ ctest --preset windows-x64
 cmake --install target/windows-x64 --component ssho
 ```
 
+[CorePTY](cmake/components/corepty.cmake) builds CoreHost with Visual Studio.
+[CoreHost.cmake](cmake/CoreHost.cmake) runs inside that build to define the DLL and probe.
 The workers use [libssh](cmake/Libssh.cmake) with Mbed TLS on Windows.
 See [native mount](docs/native-mount.md) for the mount worker and pipeline probe.
 
 The configure step fetches hash-pinned WinFsp and WinDivert sources. Install extracts their
-signed drivers without running the WinFsp installer. Stage the DLL and `ssho.sxs` beside
-the Windows executable. The MSI is built by `go run ./scripts` after staging runtime files.
+signed drivers without running the WinFsp installer. The mount worker loads `ssho-fsp.dll` and
+`winfsp-x64.dll`. Capture uses `WinDivert.dll`. The terminal loads `ssho-corepty.dll`.
 
 ### Experimental Glaze support
 
@@ -62,11 +80,11 @@ with `-freflection`. MSVC uses Glaze's C++23 support.
 
 ### macOS arm64
 
-To cross-build macOS arm64 from Linux, build the wrapper on Linux first:
+To cross-build macOS arm64 from Linux, use a dedicated build tree.
 
 ```sh
-go build -o dist/ssho-build ./scripts
-GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 dist/ssho-build go build -o dist/darwin_arm64/ssho ./cmd/sshore
+cmake --preset ssho -B target/darwin-arm64
+GOOS=darwin GOARCH=arm64 cmake --build target/darwin-arm64 --target ssho
 ```
 
 ## Development and tests
@@ -77,7 +95,7 @@ Run them without containers, SSH services or a mounted filesystem. On Windows us
 
 ```sh
 cmake --preset linux-x64
-cmake --build --preset linux-x64 --target ssho-native-tests
+cmake --build --preset linux-x64 --target ssho-native-tests go-workspace
 ctest --preset linux-x64
 ```
 
@@ -85,8 +103,15 @@ Use `-R mount` or `-R tunnel` with CTest to filter cases. Register new source fi
 [tests/native/CMakeLists.txt](tests/native/CMakeLists.txt). Keep service setup and
 [connected SFTP scenarios](docs/native-mount.md#test-without-mounting) in Go.
 
-`go run ./scripts dev` builds and runs from `dist/dev/`. Focused scenarios are available
-through `go run ./scripts test shell|tunnel|mount`. Unit tests use `go run ./scripts go test ./...`.
+Build the fixture before running focused integration suites. Use `-R integration-mount`,
+`-R integration-tunnel` or `-R integration-shell` to select a suite.
+
+```sh
+cmake --build --preset windows-x64 --target integration
+ctest --test-dir target/windows-x64 -L integration --output-on-failure
+SSHO_HOME="$PWD/dist/dev/home" SSHO_ID= target/windows-x64/bin/ssho --version
+```
+
 Run [integration scenarios](tests/integration/) in the Fedora OpenSSH/FUSE fixture with
 `tests/integration/ssh_docker.sh --ci`.
 Windows fixture setup and focused test commands are
@@ -100,8 +125,9 @@ Create and push an immutable `vX.Y.Z` tag at that commit. The tag workflow verif
 runs platform validation, and publishes Debian, RPM, and Windows MSI assets. Verify the
 published tag, commit, and assets; never replace published tags or assets.
 
-`go run ./scripts` builds packages using the nearest full release tag; single binary builds
-report `dev`. The legacy branch preserves the former product line; new releases come from
+Build the `installers` target in a full preset. It stages the runtime in `dist/` and writes
+installers to `packages/`. Set `PACKAGE_VERSION` or use the nearest full release tag.
+Single binary builds report `dev`. The legacy branch preserves the former product line; new releases come from
 `main` with `vX.Y.Z` tags.
 
 Install protocol-compatible `ssho` binaries on clients and SSH hosts. Remote commands run

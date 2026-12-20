@@ -33,13 +33,13 @@ build_fixture() {
     mkdir -p "$payload/repo/tests/integration"
     chmod 755 "$fixture" "$payload"
     cp tests/integration/fedora_fixture.sh "$fixture/"
+    cmake --preset linux-x64
+    cmake --build --preset linux-x64 --target integration
     if [ -n "$ci" ]; then
-        CGO_ENABLED=0 go run ./scripts test-build "$payload" --ci
-    else
-        CGO_ENABLED=0 go run ./scripts test-build "$payload"
+        ctest --preset linux-x64 -R '^go-unit$' --no-tests=error
     fi
-    cmake --build --preset linux-x64 --target ssho-sftp-probe
-    cp target/linux-x64/bin/ssho-sftp-probe "$payload/"
+    cmake --install target/linux-x64 --component ssho --prefix "$payload"
+    cmake --install target/linux-x64 --component fixture --prefix "$payload"
     "$container" build --platform linux/amd64 --iidfile "$fixture/image-id" \
         -f tests/integration/fedora.Dockerfile "$fixture"
 }

@@ -25,7 +25,8 @@ on each remote host and expose it on the SSH account's `PATH`. See the
 Build the experimental macOS client and host binary on Apple Silicon.
 
 ```sh
-CGO_ENABLED=0 go run ./scripts go build -o ssho ./cmd/sshore
+cmake --preset ssho
+cmake --build --preset ssho
 ```
 
 On Linux, the daemon uses a writable delegated subtree or requests a
