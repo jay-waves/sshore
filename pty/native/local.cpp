@@ -3,7 +3,8 @@
 #include "corepty.h"
 
 #include <windows.h>
-#include <wil/resource.h>
+#include "windows/pipe.hpp"
+#include <wil/win32_helpers.h>
 #include <algorithm>
 #include <array>
 #include <condition_variable>
@@ -53,10 +54,7 @@ wstr environment_block(const opt<vec<str>> &values) {
         entries[entry.substr(0, split)] = std::move(entry);
     }
     if (!entries.contains(L"SYSTEMROOT")) {
-        wchar_t root[MAX_PATH];
-        auto n = GetWindowsDirectoryW(root, MAX_PATH);
-        if (!n || n >= MAX_PATH) throw std::system_error(win_error());
-        entries[L"SYSTEMROOT"] = wstr(L"SYSTEMROOT=") + root;
+        entries[L"SYSTEMROOT"] = L"SYSTEMROOT=" + wil::GetWindowsDirectoryW<wstr>();
     }
     wstr block;
     for (const auto &[key, value] : entries) {
@@ -68,7 +66,8 @@ wstr environment_block(const opt<vec<str>> &values) {
 
 struct windows_session final : session {
     process_tree tree;
-    wil::unique_handle process, input, output;
+    wil::unique_handle process;
+    windows::pipe_endpoint io;
     HPCON pseudoconsole{};
     std::jthread reader, writer, shutdown;
     std::condition_variable changed;
@@ -89,17 +88,13 @@ struct windows_session final : session {
     void start(const spawn_options &options) {
         if (!options.initial_size.valid())
             throw std::system_error(std::make_error_code(std::errc::invalid_argument));
-        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-        wil::unique_handle child_input, child_output;
-        if (!CreatePipe(child_input.put(), input.put(), &sa, 0) ||
-            !CreatePipe(output.put(), child_output.put(), &sa, 0))
-            throw std::system_error(win_error());
-        if (!SetHandleInformation(input.get(), HANDLE_FLAG_INHERIT, 0) ||
-            !SetHandleInformation(output.get(), HANDLE_FLAG_INHERIT, 0)) throw std::system_error(win_error());
-        COORD dimensions{static_cast<SHORT>(options.initial_size.columns), static_cast<SHORT>(options.initial_size.rows)};
-        if (FAILED(core_pty_open(dimensions, child_input.get(), child_output.get(), &pseudoconsole)))
-            throw std::runtime_error("CorePTY open failed");
-        child_input.reset(); child_output.reset();
+        {
+            auto [parent, console] = windows::pipe_pair{};
+            COORD dimensions{static_cast<SHORT>(options.initial_size.columns),
+                             static_cast<SHORT>(options.initial_size.rows)};
+            THROW_IF_FAILED(core_pty_open(dimensions, console.read.get(), console.write.get(), &pseudoconsole));
+            io = std::move(parent);
+        }
 
         SIZE_T attr_size{};
         InitializeProcThreadAttributeList(nullptr, 2, 0, &attr_size);
@@ -110,15 +105,9 @@ struct windows_session final : session {
         if (auto attached = tree.attach(attrs); !attached) throw std::system_error(attached.error());
         if (!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, pseudoconsole, sizeof(pseudoconsole), nullptr, nullptr))
             throw std::system_error(win_error());
-        wstr command;
-        if (options.command.empty()) {
-            wchar_t path[MAX_PATH];
-            auto n = GetSystemDirectoryW(path, MAX_PATH);
-            if (!n || n >= MAX_PATH) throw std::system_error(win_error());
-            command = wstr(L"\"") + path + L"\\cmd.exe\"";
-        } else {
-            command = wide(options.command);
-        }
+        auto command = options.command.empty()
+            ? L"\"" + wil::GetSystemDirectoryW<wstr>() + L"\\cmd.exe\""
+            : wide(options.command);
         auto directory = options.directory.empty() ? wstr{} : wide(options.directory);
         auto env = environment_block(options.environment);
         STARTUPINFOEXW startup{}; startup.StartupInfo.cb = sizeof(startup); startup.lpAttributeList = attrs;
@@ -149,7 +138,7 @@ struct windows_session final : session {
                 if (closed || exit_code || pending.empty()) break;
                 DWORD written{};
                 lock.unlock();
-                auto ok = WriteFile(input.get(), pending.data(), static_cast<DWORD>(pending.size()),
+                auto ok = WriteFile(io.write.get(), pending.data(), static_cast<DWORD>(pending.size()),
                                     &written, nullptr);
                 auto error = ok ? error_code{} : win_error();
                 lock.lock();
@@ -159,13 +148,13 @@ struct windows_session final : session {
                 }
                 pending.erase(0, written);
             }
-            input.reset();
+            io.write.reset();
         });
         reader = std::jthread([this](std::stop_token stop) {
             std::array<char, 16384> bytes{};
             while (!stop.stop_requested()) {
                 DWORD count{};
-                if (!ReadFile(output.get(), bytes.data(), static_cast<DWORD>(bytes.size()), &count, nullptr) || !count) break;
+                if (!ReadFile(io.read.get(), bytes.data(), static_cast<DWORD>(bytes.size()), &count, nullptr) || !count) break;
                 std::unique_lock lock(mutex);
                 changed.wait(lock, [&] { return closed || buffered.size() + count <= 256 * 1024; });
                 if (closed) continue;
@@ -247,7 +236,7 @@ struct windows_session final : session {
         if (writer.joinable()) writer.join();
         if (reader.joinable()) reader.join();
         process.reset();
-        output.reset();
+        io.read.reset();
         if (shutdown_error) return std::unexpected(shutdown_error);
         return {};
     }
@@ -259,6 +248,8 @@ result<box<session>> start_local(const spawn_options &options) {
         auto value = std::make_unique<windows_session>();
         value->start(options);
         return box<session>(std::move(value));
+    } catch (const wil::ResultException &e) {
+        return std::unexpected(win_error(e.GetErrorCode()));
     } catch (const std::system_error &e) { return std::unexpected(e.code()); }
       catch (...) { return std::unexpected(std::make_error_code(std::errc::io_error)); }
 }
