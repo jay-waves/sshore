@@ -40,19 +40,14 @@ endif()
 
 include(Llfio)
 add_executable(ssho-export mount_server.cpp export_digest.cpp export_watch.cpp)
-target_include_directories(ssho-export SYSTEM PRIVATE
-    "${llfio_SOURCE_DIR}/include" "${quickcpplib_SOURCE_DIR}/include" "${outcome_SOURCE_DIR}/include")
+target_link_libraries(ssho-export PRIVATE ssho-mount-link ssho-snappy llfio::llfio)
 if(WIN32)
-    target_sources(ssho-export PRIVATE "${ntkernel-error-category_SOURCE_DIR}/src/ntkernel_category.cpp")
-    target_include_directories(ssho-export SYSTEM PRIVATE "${ntkernel-error-category_SOURCE_DIR}/include")
-    target_compile_definitions(ssho-export PRIVATE
-        NOMINMAX WIN32_LEAN_AND_MEAN NTKERNEL_ERROR_CATEGORY_INLINE=0)
-    target_link_libraries(ssho-export PRIVATE advapi32 ntdll MbedTLS::mbedcrypto)
+    target_compile_definitions(ssho-export PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(ssho-export PRIVATE advapi32 MbedTLS::mbedcrypto)
 else()
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     target_link_libraries(ssho-export PRIVATE Threads::Threads util OpenSSL::Crypto)
 endif()
-target_link_libraries(ssho-export PRIVATE ssho-mount-link ssho-snappy)
 
 install(TARGETS ssho-mount ssho-export RUNTIME DESTINATION . COMPONENT ssho)
 add_custom_target(mount DEPENDS ssho-mount ssho-export)
