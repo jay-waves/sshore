@@ -17,7 +17,8 @@ The remote tree must be trusted. The export resolves requests from an open root 
 
 The [session queue](../mount/mount_scheduler.hpp) prioritizes up to 32 interactive calls
 before a waiting bulk call. Each libssh session admits one owner. A bulk read or write
-starts with a 2 MiB budget and can grow to 16 MiB. It drains replies before yielding. The [Linux adapter](libfuse.md) and
+starts with a 2 MiB budget and can grow to 16 MiB. It drains replies before yielding.
+The [Linux adapter](libfuse.md) and
 [Windows adapter](../mount/mount_client_windows.cpp) share the same request engine.
 
 ## Benchmarks
@@ -30,5 +31,4 @@ requests and per-opcode counts, wire bytes, total time and longest wait in nanos
 
 Read-only attributes expire after one second and directory listings after five seconds.
 Writable mounts bypass these caches. Closing stdin requests shutdown. Direct mounts reconnect after
-transport loss. Reverse mounts exit. Remote invalidation and visit-based
-prefetch remain [performance targets](HANDOFF.md).
+transport loss. Reverse mounts exit. See [remaining migration work](HANDOFF.md).
