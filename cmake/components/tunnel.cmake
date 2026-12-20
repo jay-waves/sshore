@@ -1,5 +1,3 @@
-include(cmake/Transport.cmake)
-
 add_library(ssho-yamux OBJECT tunnel/yamux.cpp tunnel/tunnel_main.cpp)
 target_link_libraries(ssho-yamux PUBLIC ssho-transport)
 add_executable(ssho-capture tunnel/capture_main.cpp tunnel/tunnel_client.cpp)

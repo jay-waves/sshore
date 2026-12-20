@@ -63,8 +63,3 @@ block()
             "$<BUILD_LOCAL_INTERFACE:${dependencies}>")
     endif()
 endblock()
-
-add_library(ssho-ssh INTERFACE)
-add_library(ssho::ssh ALIAS ssho-ssh)
-target_compile_features(ssho-ssh INTERFACE cxx_std_23)
-target_link_libraries(ssho-ssh INTERFACE ssh::ssh Boost::corosio cxxopts::cxxopts spdlog::spdlog)

@@ -1,5 +1,3 @@
-include(cmake/Transport.cmake)
-
 add_library(ssho-mount-link STATIC mount/mount_link.cpp)
 target_link_libraries(ssho-mount-link PUBLIC ssho-transport)
 include(cmake/Llfio.cmake)
@@ -21,6 +19,7 @@ add_executable(ssho-mount)
 target_link_libraries(ssho-mount PRIVATE ssho-sftp)
 install(TARGETS ssho-mount ssho-export RUNTIME DESTINATION . COMPONENT ssho)
 if(WIN32)
+    enable_language(RC)
     include(cmake/WinFsp.cmake)
     add_library(ssho-fsp SHARED mount/mount_windows.cpp common/windows/entry_windows.cpp
         common/windows/driver.c common/windows/version.rc)
