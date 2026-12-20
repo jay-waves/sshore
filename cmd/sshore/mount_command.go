@@ -60,7 +60,7 @@ func runMount(parsed cliArguments) (int, error) {
 		if err != nil {
 			return 1, err
 		}
-		o := ftpOptions{Host: target, SSH: parsed.ssh, SSHDirectory: wd, Remote: "/",
+		o := mountOptions{Host: target, SSH: parsed.ssh, SSHDirectory: wd, Remote: "/",
 			LocalSource: source, ExcludeMountTree: isHome,
 			IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds()}
 		if err := validateMountConfig(o); err != nil {
@@ -107,7 +107,7 @@ func runMount(parsed cliArguments) (int, error) {
 			return 0, nil
 		}
 	}
-	o := ftpOptions{Host: host, Remote: remote, SSH: parsed.ssh, NoReconnect: parsed.has("--no-reconnect"),
+	o := mountOptions{Host: host, Remote: remote, SSH: parsed.ssh, NoReconnect: parsed.has("--no-reconnect"),
 		ReadOnly:       parsed.has("--read-only"),
 		IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds(), ExposeMountPaths: remote == "/" || remote == "~"}
 	if err := validateMountConfig(o); err != nil {

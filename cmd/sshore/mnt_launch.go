@@ -5,13 +5,56 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/tmux"
 )
+
+// mountRootContains reports whether child is the same as or below parent.
+func mountRootContains(parent, child string, windowsPaths bool) bool {
+	parent, child = path.Clean(parent), path.Clean(child)
+	if windowsPaths {
+		parent, child = strings.ToLower(parent), strings.ToLower(child)
+	}
+	if parent == "/" {
+		return strings.HasPrefix(child, "/")
+	}
+	return parent == child || parent == "." || strings.HasPrefix(child, parent+"/")
+}
+
+func mountMirrorPath(wire string, windows bool) string {
+	if windows {
+		drive, rest, _ := strings.Cut(strings.TrimPrefix(wire, "/"), "/")
+		if len(drive) == 2 && drive[1] == ':' && driveLetter(drive[0]) {
+			return "/" + strings.ToLower(drive[:1]) + strings.TrimSuffix("/"+rest, "/")
+		}
+	}
+	return wire
+}
+
+func mountWirePath(root, relative string, windows bool) string {
+	if windows && root == "/" {
+		drive, rest, _ := strings.Cut(strings.TrimPrefix(relative, "/"), "/")
+		if len(drive) == 1 && driveLetter(drive[0]) {
+			return path.Join("/"+drive+":", rest)
+		}
+	}
+	return path.Join(root, relative)
+}
+
+func driveLetter(b byte) bool { return b|0x20 >= 'a' && b|0x20 <= 'z' }
+
+func isMountManagementName(name string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(name, "n") || strings.EqualFold(name, ".ssho")
+	}
+	return name == "n" || name == ".ssho"
+}
 
 var errNoRunningMount = errors.New("path is outside this account's running ssho mounts")
 
@@ -48,7 +91,7 @@ type registeredMount struct {
 	owner context.Context
 }
 
-func newRegisteredMount(owner context.Context, m ftpOptions, cwd string, ready mountStartup) *registeredMount {
+func newRegisteredMount(owner context.Context, m mountOptions, cwd string, ready mountStartup) *registeredMount {
 	return &registeredMount{
 		route: mountLaunch{Host: m.Host, SSHDirectory: cwd, SSH: sshio.RouteArgs(m.SSH),
 			Destination: ready.Destination, WindowsPaths: ready.WindowsPaths},

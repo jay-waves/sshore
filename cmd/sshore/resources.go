@@ -35,7 +35,7 @@ type resourceStartup struct {
 type resourceConfig struct {
 	UID       TaskID `json:",omitzero"`
 	AccountID string `json:"account_id,omitempty"`
-	Mount     *ftpOptions
+	Mount     *mountOptions
 	Tunnel    *tunConfig
 	Auth      *sshAuthEndpoint `json:",omitempty"`
 }
@@ -141,7 +141,7 @@ func commitResourceStartup(enc *jsontext.Encoder, dec *jsontext.Decoder) error {
 	return fmt.Errorf("invalid resource startup reply")
 }
 
-func launchMount(ctx context.Context, mount ftpOptions) (ResourceRecord, error) {
+func launchMount(ctx context.Context, mount mountOptions) (ResourceRecord, error) {
 	var directory string
 	if mount.SSHDirectory != "" {
 		directory = mount.SSHDirectory

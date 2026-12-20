@@ -19,7 +19,7 @@ import (
 
 const defaultMountIOTimeout = time.Minute
 
-type ftpOptions struct {
+type mountOptions struct {
 	IOTimeoutNanos, StartupTimeoutNanos int64
 	Host, Remote                        string
 	LocalSource                         string
@@ -30,7 +30,7 @@ type ftpOptions struct {
 	ExposeMountPaths                    bool `json:",omitempty"`
 }
 
-func validateMountConfig(o ftpOptions) error {
+func validateMountConfig(o mountOptions) error {
 	if err := validSSHDestination(o.Host); err != nil {
 		return err
 	}
