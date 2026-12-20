@@ -23,3 +23,13 @@ FetchContent_Declare(spdlog
     URL https://github.com/gabime/spdlog/archive/refs/heads/v1.x.zip
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_MakeAvailable(capy corosio cxxopts spdlog)
+
+if(WIN32 AND ("pty" IN_LIST SSHO_COMPONENTS OR SSHO_PTY_MVP))
+    set(WIL_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(WIL_BUILD_PACKAGING OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(wil
+        GIT_REPOSITORY https://github.com/microsoft/wil.git
+        GIT_TAG v1.0.260126.7
+        GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(wil)
+endif()

@@ -5,10 +5,11 @@ project(ssho-pty LANGUAGES CXX)
 if(WIN32)
     include(ExternalProject)
     ExternalProject_Get_Property(corepty BINARY_DIR)
-    add_executable(ssho-pty native/main.cpp native/local.cpp ../common/process_tree_windows.cpp)
+    add_executable(ssho-pty native/main.cpp native/local.cpp
+        ../common/process_windows.cpp ../common/process_tree_windows.cpp)
     add_dependencies(ssho-pty corepty)
     target_include_directories(ssho-pty PRIVATE corepty)
-    target_link_libraries(ssho-pty PRIVATE ssho-transport ws2_32
+    target_link_libraries(ssho-pty PRIVATE ssho-transport WIL::WIL ws2_32
         "${BINARY_DIR}/${CMAKE_BUILD_TYPE}/ssho-corepty.lib")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(ssho-pty native/main.cpp native/local_linux.cpp ../common/process_tree_linux.cpp)
