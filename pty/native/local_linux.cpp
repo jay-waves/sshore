@@ -1,4 +1,5 @@
 #include "unique_fd.hpp"
+#include "try.hpp"
 #include "session.hpp"
 #include "process_tree.hpp"
 #include "process.hpp"
@@ -30,6 +31,84 @@ error_code last_error() { return {errno, std::generic_category()}; }
 using fd = unique_fd;
 
 namespace {
+// RFC 4254 section 8. Skip unknown uint32 modes, stop at extension opcodes.
+bool apply_modes(termios &t, std::span<const unsigned char> modes) {
+    while (!modes.empty()) {
+        auto op = modes.front();
+        if (!op || op >= 160) return true;
+        if (modes.size() < 5) return false;
+        u32 value = (u32(modes[1]) << 24) | (u32(modes[2]) << 16) | (u32(modes[3]) << 8) | modes[4];
+        modes = modes.subspan(5);
+        auto flag = [value](tcflag_t &bits, tcflag_t mask) {
+            if (value) bits |= mask;
+            else bits &= ~mask;
+        };
+        switch (op) {
+        case 1: if (value <= 255) t.c_cc[VINTR] = value == 255 ? _POSIX_VDISABLE : value; break;
+        case 2: if (value <= 255) t.c_cc[VQUIT] = value == 255 ? _POSIX_VDISABLE : value; break;
+        case 3: if (value <= 255) t.c_cc[VERASE] = value == 255 ? _POSIX_VDISABLE : value; break;
+        case 4: if (value <= 255) t.c_cc[VKILL] = value == 255 ? _POSIX_VDISABLE : value; break;
+        case 5: if (value <= 255) t.c_cc[VEOF] = value == 255 ? _POSIX_VDISABLE : value; break;
+        case 6: if (value <= 255) t.c_cc[VEOL] = value == 255 ? _POSIX_VDISABLE : value; break;
+        case 7: if (value <= 255) t.c_cc[VEOL2] = value == 255 ? _POSIX_VDISABLE : value; break;
+        case 8: if (value <= 255) t.c_cc[VSTART] = value == 255 ? _POSIX_VDISABLE : value; break;
+        case 9: if (value <= 255) t.c_cc[VSTOP] = value == 255 ? _POSIX_VDISABLE : value; break;
+        case 10: if (value <= 255) t.c_cc[VSUSP] = value == 255 ? _POSIX_VDISABLE : value; break;
+        case 12: if (value <= 255) t.c_cc[VREPRINT] = value == 255 ? _POSIX_VDISABLE : value; break;
+        case 13: if (value <= 255) t.c_cc[VWERASE] = value == 255 ? _POSIX_VDISABLE : value; break;
+        case 14: if (value <= 255) t.c_cc[VLNEXT] = value == 255 ? _POSIX_VDISABLE : value; break;
+        case 18: if (value <= 255) t.c_cc[VDISCARD] = value == 255 ? _POSIX_VDISABLE : value; break;
+        case 30: flag(t.c_iflag, IGNPAR); break;
+        case 31: flag(t.c_iflag, PARMRK); break;
+        case 32: flag(t.c_iflag, INPCK); break;
+        case 33: flag(t.c_iflag, ISTRIP); break;
+        case 34: flag(t.c_iflag, INLCR); break;
+        case 35: flag(t.c_iflag, IGNCR); break;
+        case 36: flag(t.c_iflag, ICRNL); break;
+        case 37: flag(t.c_iflag, IUCLC); break;
+        case 38: flag(t.c_iflag, IXON); break;
+        case 39: flag(t.c_iflag, IXANY); break;
+        case 40: flag(t.c_iflag, IXOFF); break;
+        case 41: flag(t.c_iflag, IMAXBEL); break;
+        case 42: flag(t.c_iflag, IUTF8); break;
+        case 50: flag(t.c_lflag, ISIG); break;
+        case 51: flag(t.c_lflag, ICANON); break;
+        case 52: flag(t.c_lflag, XCASE); break;
+        case 53: flag(t.c_lflag, ECHO); break;
+        case 54: flag(t.c_lflag, ECHOE); break;
+        case 55: flag(t.c_lflag, ECHOK); break;
+        case 56: flag(t.c_lflag, ECHONL); break;
+        case 57: flag(t.c_lflag, NOFLSH); break;
+        case 58: flag(t.c_lflag, TOSTOP); break;
+        case 59: flag(t.c_lflag, IEXTEN); break;
+        case 60: flag(t.c_lflag, ECHOCTL); break;
+        case 61: flag(t.c_lflag, ECHOKE); break;
+        case 62: flag(t.c_lflag, PENDIN); break;
+        case 70: flag(t.c_oflag, OPOST); break;
+        case 71: flag(t.c_oflag, OLCUC); break;
+        case 72: flag(t.c_oflag, ONLCR); break;
+        case 73: flag(t.c_oflag, OCRNL); break;
+        case 74: flag(t.c_oflag, ONOCR); break;
+        case 75: flag(t.c_oflag, ONLRET); break;
+        case 90: if (value) t.c_cflag = (t.c_cflag & ~CSIZE) | CS7; break;
+        case 91: if (value) t.c_cflag = (t.c_cflag & ~CSIZE) | CS8; break;
+        case 92: flag(t.c_cflag, PARENB); break;
+        case 93: flag(t.c_cflag, PARODD); break;
+        case 128:
+        case 129:
+            for (auto [baud, speed] : {std::pair{9600u, B9600}, {19200u, B19200}, {38400u, B38400},
+                                       {57600u, B57600}, {115200u, B115200}, {230400u, B230400}}) {
+                if (baud != value) continue;
+                if (op == 128) ::cfsetispeed(&t, speed);
+                else ::cfsetospeed(&t, speed);
+                break;
+            }
+            break;
+        }
+    }
+    return true;
+}
+
 struct signal_mapping {
     str_view name;
     int number;
@@ -139,7 +218,7 @@ struct linux_session final : session {
         }
         // The leader may exit while descendants remain. Kill the entire
         // delegated subtree and retain the cgroup until close removes it.
-        if (auto r = tree.kill(); !r) return std::unexpected(r.error());
+        TRY(tree.kill());
         return outcome;
     }
     result<void> close() override {
@@ -164,7 +243,7 @@ result<box<session>> start_local(const spawn_options &options) {
         options.term.find('\0') != str::npos || options.directory.find('\0') != str::npos)
         return std::unexpected(std::make_error_code(std::errc::invalid_argument));
     auto state = std::make_unique<linux_session>();
-    if (auto r = state->tree.create(options.delegated_cgroup); !r) return std::unexpected(r.error());
+    TRY(state->tree.create(options.delegated_cgroup));
     state->master = fd(::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK));
     if (state->master.value < 0 || ::grantpt(state->master.value) < 0 || ::unlockpt(state->master.value) < 0)
         return std::unexpected(last_error());
@@ -219,9 +298,8 @@ result<box<session>> start_local(const spawn_options &options) {
         if (!entry.starts_with("TERM=")) env.push_back(entry.data());
     }
     env.push_back(nullptr);
-    auto child = state->tree.clone_child();
-    if (!child) return std::unexpected(child.error());
-    if (*child == 0) {
+    TRY_VALUE(child, state->tree.clone_child());
+    if (child == 0) {
         state->master = fd{};
         exec_read = fd{};
         auto fail = [&](int code) {
@@ -237,6 +315,10 @@ result<box<session>> start_local(const spawn_options &options) {
             fail(126);
         terminal.c_iflag |= ICRNL | IXON;
         terminal.c_oflag |= OPOST | ONLCR;
+        if (!apply_modes(terminal, options.modes)) {
+            errno = EINVAL;
+            fail(126);
+        }
         if (::tcsetattr(slavefd, TCSANOW, &terminal) < 0) fail(126);
         for (int i = 0; i != 3; ++i)
             if (::dup2(slavefd, i) < 0) fail(126);
@@ -250,7 +332,7 @@ result<box<session>> start_local(const spawn_options &options) {
     ssize_t error_size;
     do error_size = ::read(exec_read.value, &child_error, sizeof(child_error));
     while (error_size < 0 && errno == EINTR);
-    state->child = *child;
+    state->child = child;
     if (error_size < 0) return std::unexpected(last_error());
     if (error_size > 0) return std::unexpected(error_code{child_error, std::generic_category()});
     return box<session>(std::move(state));

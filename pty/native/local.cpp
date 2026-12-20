@@ -1,10 +1,12 @@
 #include "session.hpp"
+#include "try.hpp"
 #include "process_tree.hpp"
 #include "corepty.h"
 
 #include <windows.h>
 #include "windows/pipe.hpp"
 #include "windows/text.hpp"
+#include <wil/stl.h>
 #include <wil/win32_helpers.h>
 #include <algorithm>
 #include <array>
@@ -34,13 +36,13 @@ struct environment_order {
     }
 };
 
-wstr environment_block(const opt<vec<str>> &values) {
+result<wstr> environment_block(const opt<vec<str>> &values) {
     if (!values) return {};
     std::map<wstr, wstr, environment_order> entries;
     for (const auto &value : *values) {
-        auto entry = wide(value);
+        TRY_VALUE(entry, wide(value));
         auto split = entry.find(L'=', entry.front() == L'=' ? 1 : 0);
-        if (split == wstr::npos) throw std::invalid_argument("invalid environment entry");
+        if (split == wstr::npos) return std::unexpected(std::make_error_code(std::errc::invalid_argument));
         entries[entry.substr(0, split)] = std::move(entry);
     }
     if (!entries.contains(L"SYSTEMROOT")) {
@@ -75,14 +77,16 @@ struct windows_session final : session {
         if (closed || exit_code) return {};
         return tree.companion_name(GetProcessId(process.get()));
     }
-    void start(const spawn_options &options) {
+    result<void> start(const spawn_options &options) {
         if (!options.initial_size.valid())
-            throw std::system_error(std::make_error_code(std::errc::invalid_argument));
+            return std::unexpected(std::make_error_code(std::errc::invalid_argument));
         {
-            auto [parent, console] = windows::pipe_pair{};
+            TRY_VALUE(pipes, windows::make_pipe_pair());
+            auto &[parent, console] = pipes;
             COORD dimensions{static_cast<SHORT>(options.initial_size.columns),
                              static_cast<SHORT>(options.initial_size.rows)};
-            THROW_IF_FAILED(core_pty_open(dimensions, console.read.get(), console.write.get(), &pseudoconsole));
+            auto hr = core_pty_open(dimensions, console.read.get(), console.write.get(), &pseudoconsole);
+            if (FAILED(hr)) return std::unexpected(win_error(hr));
             io = std::move(parent);
         }
 
@@ -90,16 +94,21 @@ struct windows_session final : session {
         InitializeProcThreadAttributeList(nullptr, 2, 0, &attr_size);
         std::vector<std::byte> attr_storage(attr_size);
         auto attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_storage.data());
-        if (!InitializeProcThreadAttributeList(attrs, 2, 0, &attr_size)) throw std::system_error(win_error());
+        if (!InitializeProcThreadAttributeList(attrs, 2, 0, &attr_size)) return std::unexpected(win_error());
         auto guard = wil::scope_exit([&] { DeleteProcThreadAttributeList(attrs); });
-        if (auto attached = tree.attach(attrs); !attached) throw std::system_error(attached.error());
+        if (auto attached = tree.attach(attrs); !attached) return attached;
         if (!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, pseudoconsole, sizeof(pseudoconsole), nullptr, nullptr))
-            throw std::system_error(win_error());
-        auto command = options.command.empty()
-            ? L"\"" + wil::GetSystemDirectoryW<wstr>() + L"\\cmd.exe\""
-            : wide(options.command);
-        auto directory = options.directory.empty() ? wstr{} : wide(options.directory);
-        auto env = environment_block(options.environment);
+            return std::unexpected(win_error());
+        wstr command;
+        if (options.command.empty()) {
+            command = L"\"" + wil::GetSystemDirectoryW<wstr>() + L"\\cmd.exe\"";
+            if (options.no_profile) command += L" /D";
+        } else {
+            TRY_VALUE(line, wide(options.command));
+            command = std::move(line);
+        }
+        TRY_VALUE(directory, options.directory.empty() ? wstr{} : wide(options.directory));
+        TRY_VALUE(env, environment_block(options.environment));
         STARTUPINFOEXW startup{}; startup.StartupInfo.cb = sizeof(startup); startup.lpAttributeList = attrs;
         wil::unique_process_information info;
         // Windows can copy redirected standard handles even with inheritance disabled.
@@ -107,18 +116,21 @@ struct windows_session final : session {
         {
             static std::mutex spawn_mutex;
             std::lock_guard lock(spawn_mutex);
-            struct saved_stream {
-                DWORD id;
-                HANDLE original;
-                explicit saved_stream(DWORD stream) : id(stream), original(GetStdHandle(id)) {
-                    if (!SetStdHandle(id, nullptr)) throw std::system_error(win_error());
-                }
-                ~saved_stream() { SetStdHandle(id, original); }
-            } in(STD_INPUT_HANDLE), out(STD_OUTPUT_HANDLE), err(STD_ERROR_HANDLE);
+            const DWORD ids[]{STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
+            HANDLE saved[3]{};
+            int count{};
+            auto restore = wil::scope_exit([&] {
+                for (int i = 0; i < count; ++i) SetStdHandle(ids[i], saved[i]);
+            });
+            for (auto id : ids) {
+                saved[count] = GetStdHandle(id);
+                if (!SetStdHandle(id, nullptr)) return std::unexpected(win_error());
+                ++count;
+            }
             if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
                                 EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
                                 env.empty() ? nullptr : env.data(), directory.empty() ? nullptr : directory.c_str(),
-                                &startup.StartupInfo, info.put())) throw std::system_error(win_error());
+                                &startup.StartupInfo, &info)) return std::unexpected(win_error());
         }
         process.reset(std::exchange(info.hProcess, nullptr));
         writer = std::jthread([this] {
@@ -152,6 +164,7 @@ struct windows_session final : session {
             }
             std::lock_guard lock(mutex); eof = true;
         });
+        return {};
     }
     result<read_result> read(std::span<std::byte> target) override {
         std::lock_guard lock(mutex);
@@ -236,7 +249,7 @@ struct windows_session final : session {
 result<box<session>> start_local(const spawn_options &options) {
     try {
         auto value = std::make_unique<windows_session>();
-        value->start(options);
+        TRY(value->start(options));
         return box<session>(std::move(value));
     } catch (const wil::ResultException &e) {
         return std::unexpected(win_error(e.GetErrorCode()));

@@ -19,7 +19,7 @@ import (
 func TestTunnelWSLLoopback(t *testing.T) {
 	distro := os.Getenv("SSHO_TEST_WSL_DISTRO")
 	if distro == "" {
-		t.Skip("set SSHO_TEST_WSL_DISTRO to a registered distribution with the native tunnel worker and python3")
+		t.Skip("set SSHO_TEST_WSL_DISTRO to a registered distribution with the native tunnel worker")
 	}
 	if ok, err := wsl.IsRegistered(distro); err != nil || !ok {
 		t.Fatalf("WSL distribution %q unavailable: %v", distro, err)
@@ -49,27 +49,8 @@ func TestTunnelWSLLoopback(t *testing.T) {
 	if line, err := bufio.NewReader(ready).ReadString('\n'); err != nil || strings.TrimSpace(line) != "READY" {
 		t.Fatalf("WSL tunnel startup %q: %v", line, err)
 	}
-	echo := exec.CommandContext(ctx, "wsl.exe", "-d", distro, "--exec", "python3", "-c", `import socket
-s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-s.settimeout(10)
-s.bind(("127.0.0.2", 0))
-print(s.getsockname()[1], flush=True)
-data, peer = s.recvfrom(128)
-s.sendto(data, peer)`)
-	echo.Stderr = os.Stderr
-	stdout, err := echo.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := echo.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer echo.Wait()
-	port, err := bufio.NewReader(stdout).ReadString('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := net.Dial("udp4", net.JoinHostPort(ip, strings.TrimSpace(port)))
+	_, port := startWSLEcho(t, distro, "udp")
+	conn, err := net.Dial("udp4", net.JoinHostPort(ip, port))
 	if err != nil {
 		t.Fatal(err)
 	}

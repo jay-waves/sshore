@@ -34,6 +34,14 @@ if("mount" IN_LIST SSHO_COMPONENTS OR "tunnel" IN_LIST SSHO_COMPONENTS OR
 
     include(Libssh)
     include(CppDependencies)
+    if("tunnel" IN_LIST SSHO_COMPONENTS OR "pty" IN_LIST SSHO_COMPONENTS OR SSHO_PTY_MVP)
+        add_library(ssho-vsock STATIC common/vsock.cpp)
+        target_include_directories(ssho-vsock PUBLIC common)
+        if(WIN32)
+            target_compile_definitions(ssho-vsock PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+            target_link_libraries(ssho-vsock PUBLIC WIL::WIL ws2_32 rpcrt4)
+        endif()
+    endif()
     if("mount" IN_LIST SSHO_COMPONENTS OR
        (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ("pty" IN_LIST SSHO_COMPONENTS OR SSHO_PTY_MVP)))
         include(Llfio)

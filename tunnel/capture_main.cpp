@@ -6,6 +6,7 @@
 #include "tunnel_pool.hpp"
 #ifdef _WIN32
 #include "windows/pipe.hpp"
+#include "windows/vsock_stream.hpp"
 #include "windows/wsl.hpp"
 #endif
 
@@ -16,7 +17,8 @@ cxxopts::Options tunnel_options_for_role() {
                          ("local-port", "Loopback TCP port", cxxopts::value<str>());
 #ifdef _WIN32
     options.add_options()("wsl", "Registered distribution", cxxopts::value<str>())(
-        "divert-ip", "WinDivert IPv4 address", cxxopts::value<str>());
+        "divert-ip", "WinDivert IPv4 address", cxxopts::value<str>())(
+        "worker", "WSL forwarder path", cxxopts::value<str>()->default_value("/usr/lib/ssho/ssho-forward"));
 #endif
     return options;
 }
@@ -60,17 +62,24 @@ int serve_tunnel(const tunnel_options &options) {
         config.target_port = options.port("target-port");
 #ifdef _WIN32
     if (args.count("wsl")) {
-        options.only({"wsl", "resource", "target-host", "local-port", "divert-ip", "target-port"});
-        auto [guest, io] = windows::redirect_stdio([&](HANDLE in, HANDLE out, HANDLE err) {
-            return wsl::launch(options.required("wsl"), "/usr/lib/ssho/ssho-forward", in, out, err);
-        }, 65536);
+        options.only({"wsl", "worker", "resource", "target-host", "local-port", "divert-ip", "target-port"});
+        auto worker = args["worker"].as<str>();
+        if (!worker.starts_with('/') || worker.find_first_of("'\r\n") != str::npos)
+            throw std::invalid_argument("expected an absolute WSL worker path without quotes");
+        auto launched = windows::redirect_stdio([&](HANDLE in, HANDLE out, HANDLE err) {
+            return wsl::launch(options.required("wsl"), "'" + worker + "' --vsock", in, out, err);
+        });
+        if (!launched) throw std::system_error(launched.error(), "launch ssho-forward");
+        auto &[guest, io] = *launched;
         auto stop = wil::scope_exit([&] {
             io = {};
             if (WaitForSingleObject(guest.get(), 2000) == WAIT_TIMEOUT)
                 TerminateProcess(guest.get(), 1);
         });
         csio::io_context context{1};
-        stdio_stream transport(io.read.get(), io.write.get());
+        auto socket = vsock::connect_guest(io.read.get());
+        if (!socket) throw std::system_error(socket.error(), "connect to WSL forwarder");
+        vsock_stream transport(std::move(*socket));
         const auto status = run(context, run_tunnel_client(context, transport, config));
         DWORD code{};
         THROW_IF_WIN32_BOOL_FALSE(GetExitCodeProcess(guest.get(), &code));
@@ -78,6 +87,7 @@ int serve_tunnel(const tunnel_options &options) {
             throw std::runtime_error("WSL worker exited with code " + std::to_string(code));
         return status;
     }
+    if (args.count("worker")) throw std::invalid_argument("--worker requires --wsl");
 #endif
     return options.connect("ssho-forward", [&](auto &context, auto &channel, bool &announced) {
         config.announced = &announced;

@@ -18,6 +18,7 @@ public:
     result<void> attach(void *startup_attributes);
     str companion_name(u32 leader) const;
 #else
+    static result<str> delegated_cgroup();
     result<void> create(const str &delegated_parent = {});
     // clone3 into the cgroup. Returns zero in the child.
     result<int> clone_child();

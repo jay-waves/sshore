@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdlib>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -80,10 +81,20 @@ unsigned number(const char *p) { return (unsigned(uint8_t(p[0])) << 8) | uint8_t
 struct remote_session final : pty::session {
     channel_ptr channel;
     bool eof{};
-    remote_session(ssh_session ssh, const str &command) : channel(ssh_channel_new(ssh), ssh_channel_free) {
+    remote_session(ssh_session ssh, const pty::spawn_options &options) : channel(ssh_channel_new(ssh), ssh_channel_free) {
         auto ch = channel.get();
+        const auto &command = options.command;
+        auto send = [&](const char *key, const str &value) {
+            return value.empty() || ssh_channel_request_env(ch, key, value.c_str()) == SSH_OK;
+        };
+        // ECHO, input speed and output speed in RFC 4254 wire order.
+        constexpr unsigned char modes[]{53,0,0,0,1, 128,0,0,56,64, 129,0,0,56,64, 0};
         if (!ch || ssh_channel_open_session(ch) != SSH_OK ||
-            ssh_channel_request_pty_size(ch, "xterm-256color", 80, 24) != SSH_OK)
+            !send("SSHO_ID", options.task_id) || !send("SSHO_HOME", options.home) ||
+            !send("SSHO_DIRECTORY", options.directory) || !send("SSHO_EXECUTABLE", options.hosted_executable) ||
+            (options.no_profile && !send("SSHO_NO_PROFILE", "1")) ||
+            ssh_channel_request_pty_size_modes(ch, options.term.c_str(), options.initial_size.columns,
+                                               options.initial_size.rows, modes, sizeof(modes)) != SSH_OK)
             throw std::runtime_error(ssh_get_error(ssh));
         const int rc = command.empty() ? ssh_channel_request_shell(ch)
                                        : ssh_channel_request_exec(ch, command.c_str());
@@ -259,12 +270,20 @@ int main(int argc, char **argv) try {
     options.add_options()
         ("local", "Local worker command", cxxopts::value<str>())
         ("shell", "Interactive local shell")
+        ("cols", "Initial columns", cxxopts::value<unsigned>()->default_value("80"))
+        ("rows", "Initial rows", cxxopts::value<unsigned>()->default_value("24"))
+        ("task-id", "Managed shell TaskID", cxxopts::value<str>())
+        ("home", "Managed account home", cxxopts::value<str>())
+        ("directory", "Initial working directory", cxxopts::value<str>())
+        ("hosted-executable", "Hosted ssho executable", cxxopts::value<str>())
         ("exec", "SSH command instead of a shell", cxxopts::value<str>())
         ("peer-key", "Worker host public key", cxxopts::value<str>())
         ("client-key", "Worker client private key", cxxopts::value<str>())
 #ifdef _WIN32
+        ("no-profile", "Skip shell startup files")
         ("wsl", "WSL distribution", cxxopts::value<str>())
-        ("worker", "Trusted WSL worker command", cxxopts::value<str>()->default_value("ssho-shell"))
+        ("worker", "Trusted WSL worker command", cxxopts::value<str>()->default_value(
+            "/usr/lib/ssho/ssho-shell"))
 #else
         ("no-login", "Skip local login shell startup")
         ("no-profile", "Skip local interactive startup files")
@@ -297,11 +316,29 @@ int main(int argc, char **argv) try {
         (args.count("shell") && args.count("local")) ||
         (!managed && (args.count("client-key") || args.count("peer-key"))))
         throw std::invalid_argument("conflicting terminal routes");
-    str command = args.count("exec") ? args["exec"].as<str>() : str{};
-    if (args.count("local")) command = args["local"].as<str>();
+    pty::spawn_options launch;
+    if (args.count("exec")) launch.command = args["exec"].as<str>();
+    if (args.count("local")) launch.command = args["local"].as<str>();
+    const auto cols = args["cols"].as<unsigned>(), rows = args["rows"].as<unsigned>();
+    if (!pty::size::valid(cols, rows)) throw std::invalid_argument("invalid PTY dimensions");
+    launch.initial_size = {static_cast<u16>(cols), static_cast<u16>(rows)};
+    if (auto term = std::getenv("TERM"); term && *term && str_view(term) != "dumb") launch.term = term;
+    auto managed_option = [&](const char *name, str &value) {
+        if (!args.count(name)) return;
+        if (!managed) throw std::invalid_argument("worker options need a managed endpoint");
+        value = args[name].as<str>();
+    };
+    managed_option("task-id", launch.task_id);
+    managed_option("home", launch.home);
+    managed_option("directory", launch.directory);
+    managed_option("hosted-executable", launch.hosted_executable);
+#ifdef _WIN32
+    if (args.count("no-profile") && !managed) throw std::invalid_argument("--no-profile requires a worker");
+    launch.no_profile = args.count("no-profile");
+#endif
     initialize_network();
     auto run_channel = [&](auto &context, ssh_session ssh) {
-        remote_session remote(ssh, command);
+        remote_session remote(ssh, launch);
         return serve(context, remote);
     };
     if (managed) {

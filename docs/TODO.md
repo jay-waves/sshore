@@ -5,7 +5,7 @@ require one. Consider named pipes, streams, or character devices.
 
 **RDMA??**
 
-Optiomize WSL stdio tunnel performance. UDP packet rate, loss, p99 latency. 
+Measure WSL VSOCK tunnel UDP packet rate, loss and p99 latency.
 
 WSL Consomme/ Network Mode (用户态 Socket 转发), VPN compatibility.
 
@@ -22,7 +22,6 @@ Linux version in a musl environment (C/C++ compatibility, native loader and lib)
 
 - Evaluate VirtioFS for `mnt` across WSL, QEMU and Docker.
 - Evaluate SSH over UDP/QUIC, including authentication, loss recovery and compatibility.
-- Evaluate native tunnel transports: `AF_VSOCK` and `AF_HYPERV` (vsock).
 
 ## Platform gaps
 

@@ -11,6 +11,8 @@
 #include <iostream>
 #ifndef _WIN32
 #include <unistd.h>
+#include "vsock.hpp"
+#include "process_tree.hpp"
 #endif
 
 using namespace ssho;
@@ -31,6 +33,24 @@ struct pane {
         : channel(ssh_channel_new(ssh), ssh_channel_free), options(defaults) {
         ssh_callbacks_init(&callbacks);
         callbacks.userdata = this;
+        callbacks.channel_pty_modes_function = [](ssh_session, ssh_channel, const unsigned char *modes,
+                                                  size_t count, void *data) {
+            auto &p = *static_cast<pane *>(data);
+            if (!p.requested && count) p.options.modes.assign(modes, modes + count);
+        };
+        callbacks.channel_env_request_function = [](ssh_session, ssh_channel, const char *key,
+                                                     const char *value, void *data) {
+            auto &p = *static_cast<pane *>(data);
+            if (p.started) return 1;
+            str_view name(key);
+            if (name == "SSHO_ID") p.options.task_id = value;
+            else if (name == "SSHO_HOME") p.options.home = value;
+            else if (name == "SSHO_DIRECTORY") p.options.directory = value;
+            else if (name == "SSHO_EXECUTABLE") p.options.hosted_executable = value;
+            else if (name == "SSHO_NO_PROFILE") p.options.no_profile = true;
+            else return 1;
+            return 0;
+        };
         callbacks.channel_pty_request_function = [](ssh_session, ssh_channel, const char *term,
                                                     int cols, int rows, int, int, void *data) -> int {
             auto &p = *static_cast<pane *>(data);
@@ -64,6 +84,7 @@ struct pane {
         if (!requested || started) return 1;
         started = true;
         options.command = command;
+        if (!prepare_environment(options)) return 1;
         auto created = start_local(options);
         if (!created) return 1;
         child = std::move(*created);
@@ -203,6 +224,7 @@ int main(int argc, char **argv) try {
         ("authorized-key", "Allowed client public key", cxxopts::value<str>())
         ("user", "SSH account label", cxxopts::value<str>()->default_value("ssho"))
 #ifndef _WIN32
+        ("vsock", "Accept one authenticated Hyper-V socket from the WSL launcher")
         ("no-login", "Skip login shell startup")
         ("no-profile", "Skip interactive startup files")
 #endif
@@ -213,6 +235,9 @@ int main(int argc, char **argv) try {
     initialize_network();
     pty::spawn_options defaults;
 #ifndef _WIN32
+    auto parent = process_tree::delegated_cgroup();
+    if (!parent) throw std::system_error(parent.error(), "ssho-shell needs a delegated cgroup v2 subtree");
+    defaults.delegated_cgroup = std::move(*parent);
     defaults.no_login = args.count("no-login");
     defaults.no_profile = args.count("no-profile");
 #endif
@@ -224,6 +249,11 @@ int main(int argc, char **argv) try {
 #ifdef _WIN32
     return pty::over_pipes(GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE), run);
 #else
+    if (args.count("vsock")) {
+        auto socket = vsock::accept_host();
+        if (!socket) throw std::system_error(socket.error(), "accept WSL VSOCK");
+        return run(socket->value);
+    }
     int type{};
     socklen_t len = sizeof(type);
     if (getsockopt(STDIN_FILENO, SOL_SOCKET, SO_TYPE, &type, &len) == 0 && type == SOCK_STREAM)

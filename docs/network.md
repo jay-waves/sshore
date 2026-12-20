@@ -13,16 +13,14 @@ stay unavailable. `attach` and reconnect keep the protocol check.
 
 On Windows, `WslLaunch` runs `ssho service wsl-agent` per managed WSL shell. The first
 smux stream carries setup. Later streams connect to the selected account daemon endpoint.
-`mount DISTRO` keeps its UNC shortcut. The [WSL transport plan](wsl-transport.md)
-describes the native worker migration and the checks required before switching to VSOCK.
+`mount DISTRO` keeps its UNC shortcut. The native PTY worker runs SSH over
+[WSL 2 VSOCK](wsl-transport.md).
 
 `ssho tunnel DISTRO` returns a virtual IP for TCP on the distribution's `127.0.0.1`.
 Run it in an elevated terminal. The native Windows client uses `WslLaunch` to run
-`/usr/lib/ssho/ssho-forward` with no arguments. WSL pipes carry the same Yamux session as SSH.
+`/usr/lib/ssho/ssho-forward --vsock`. Yamux runs over the connected Hyper-V socket.
 The client stays in the foreground until Ctrl+C. No daemon, NAT or SSH server is required.
 Native UDP flows expire after one minute without traffic in either direction.
-Pipe buffering and copying may increase latency or reduce throughput. Consider direct WSL
-NAT access for services bound to that interface, or port forwarding with protocol support.
 
 | Command | Transport | Startup exchange |
 | --- | --- | --- |
@@ -31,7 +29,7 @@ NAT access for services bound to that interface, or port forwarding with protoco
 | `mount HOST` | `ssho-mount` executes `ssho-export` over SSH. | The daemon checks the resolved host and root before mounting. |
 | `tunnel HOST[:IPv4][:PROTOCOL] [local]` | One SSH exec channel runs the remote tunnel agent. TCP is the default. See the profiles below. | The local tunnel worker captures selected protocols with WinDivert on Windows or selected flows with eBPF on Linux. |
 | `tunnel local[:IPv4][:PROTOCOL] HOST` | The native reverse worker opens one SSH exec channel to a Linux capture worker. | The host opens Yamux streams. The client enforces the selected protocol and connects to the fixed local target. Remote task registration is pending. |
-| `tunnel DISTRO[:IPv4][:PROTOCOL]` on Windows | WSL stdio | WinDivert routes the virtual IP to the distribution’s tunnel agent. |
+| `tunnel DISTRO[:IPv4][:PROTOCOL]` on Windows | WSL 2 VSOCK | WinDivert routes the virtual IP to the distribution’s tunnel agent. |
 | `mount local[:PATH] HOST` | `ssho-export` executes `ssho service mount` over SSH. | The remote daemon registers the task and the native worker inherits the channel. |
 | `lsof HOST[:tcp|udp]` | One SSH exec channel to the selected host. | The host returns listeners for the selected protocol in one reply. |
 | `ping` | The client measures connection setup and SSH protocol round trips. | Probes request a reply on the authenticated connection. |
@@ -121,7 +119,7 @@ before allocation and leave subsequent binary data on the same stream.
 File channels hand their streams to [SFTP](sftp.md) for paths, handles and file access.
 The [mount worker](mount.md) serves the native filesystem and handles unmount.
 
-The [native tunnel](../tunnel/tunnel_main.cpp) carries Yamux over SSH or WSL pipes.
+The [native tunnel](../tunnel/tunnel_main.cpp) carries Yamux over SSH or WSL 2 VSOCK.
 SSH executes `ssho-forward` for forward tunnels or `ssho-capture` for reverse tunnels.
 The initiator opens [stream 1](../tunnel/tunnel_start.hpp) and sends its complete request
 alongside SYN. The request identifies the version, role and protocol profile. Forward tunnels

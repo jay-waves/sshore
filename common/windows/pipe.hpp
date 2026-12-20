@@ -1,10 +1,10 @@
 #pragma once
+#include "../try.hpp"
 
+#include "../types.hpp"
 #include <windows.h>
-#include <initializer_list>
 #include <utility>
 #include <wil/resource.h>
-#include <wil/result.h>
 
 namespace ssho::windows {
 
@@ -12,31 +12,32 @@ namespace ssho::windows {
 struct pipe_endpoint {
     wil::unique_handle read;
     wil::unique_handle write;
-
-    void enable_inheritance() const {
-        for (auto handle : {read.get(), write.get()})
-            THROW_IF_WIN32_BOOL_FALSE(SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT));
-    }
 };
 
 struct pipe_pair {
     pipe_endpoint parent, child;
-
-    explicit pipe_pair(DWORD capacity = 0) {
-        THROW_IF_WIN32_BOOL_FALSE(CreatePipe(child.read.put(), parent.write.put(), nullptr, capacity));
-        THROW_IF_WIN32_BOOL_FALSE(CreatePipe(parent.read.put(), child.write.put(), nullptr, capacity));
-    }
 };
+
+inline result<pipe_pair> make_pipe_pair() {
+    pipe_pair pipes;
+    if (!CreatePipe(pipes.child.read.put(), pipes.parent.write.put(), nullptr, 0) ||
+        !CreatePipe(pipes.parent.read.put(), pipes.child.write.put(), nullptr, 0))
+        return std::unexpected(error_code(GetLastError(), std::system_category()));
+    return pipes;
+}
 
 // Only the redirected child ends are inheritable. Close them as soon as launch returns.
 template<class Launch>
-auto redirect_stdio(Launch launch, DWORD capacity = 0) {
-    auto [parent, child] = pipe_pair{capacity};
-    child.enable_inheritance();
+result<std::pair<wil::unique_handle, pipe_endpoint>> redirect_stdio(Launch launch) {
+    TRY_VALUE(pipes, make_pipe_pair());
+    auto &[parent, child] = pipes;
     wil::unique_handle error;
-    THROW_IF_WIN32_BOOL_FALSE(DuplicateHandle(GetCurrentProcess(), GetStdHandle(STD_ERROR_HANDLE),
-                                             GetCurrentProcess(), error.put(), 0, TRUE, DUPLICATE_SAME_ACCESS));
-    auto process = launch(child.read.get(), child.write.get(), error.get());
+    if (!SetHandleInformation(child.read.get(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) ||
+        !SetHandleInformation(child.write.get(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) ||
+        !DuplicateHandle(GetCurrentProcess(), GetStdHandle(STD_ERROR_HANDLE), GetCurrentProcess(),
+                         error.put(), 0, TRUE, DUPLICATE_SAME_ACCESS))
+        return std::unexpected(error_code(GetLastError(), std::system_category()));
+    TRY_VALUE(process, launch(child.read.get(), child.write.get(), error.get()));
     return std::pair{std::move(process), std::move(parent)};
 }
 

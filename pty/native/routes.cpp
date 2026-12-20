@@ -6,6 +6,8 @@
 #ifdef _WIN32
 #include "windows/pipe.hpp"
 #include "windows/wsl.hpp"
+#include "vsock.hpp"
+#include <wil/stl.h>
 #include <wil/win32_helpers.h>
 #else
 #include <llfio/llfio.hpp>
@@ -33,18 +35,21 @@ int connect_worker(socket_t fd, const str &identity, const str &peer,
         throw std::runtime_error("worker SSH handshake failed");
     using key = box<ssh_key_struct, decltype(&ssh_key_free)>;
     key expected(nullptr, ssh_key_free), host(nullptr, ssh_key_free), user(nullptr, ssh_key_free);
-    if (ssh_pki_import_pubkey_file(peer.c_str(), std::out_ptr(expected)) != SSH_OK ||
-        ssh_get_server_publickey(ssh, std::out_ptr(host)) != SSH_OK ||
-        ssh_key_cmp(expected.get(), host.get(), SSH_KEY_CMP_PUBLIC))
-        throw std::runtime_error("worker host key missing or mismatched");
-    if (ssh_pki_import_privkey_file(identity.c_str(), nullptr, nullptr, nullptr, std::out_ptr(user)) != SSH_OK ||
-        ssh_userauth_publickey(ssh, nullptr, user.get()) != SSH_AUTH_SUCCESS)
+    if (ssh_pki_import_pubkey_file(peer.c_str(), std::out_ptr(expected)) != SSH_OK)
+        throw std::runtime_error("cannot read pinned worker public key");
+    if (ssh_get_server_publickey(ssh, std::out_ptr(host)) != SSH_OK)
+        throw std::runtime_error("worker supplied no host key");
+    if (ssh_key_cmp(expected.get(), host.get(), SSH_KEY_CMP_PUBLIC))
+        throw std::runtime_error("worker host key mismatch");
+    if (ssh_pki_import_privkey_file(identity.c_str(), nullptr, nullptr, nullptr, std::out_ptr(user)) != SSH_OK)
+        throw std::runtime_error("cannot read worker client identity");
+    if (ssh_userauth_publickey(ssh, nullptr, user.get()) != SSH_AUTH_SUCCESS)
         throw std::runtime_error("worker authentication failed");
     return run(ssh);
 }
 
 #ifdef _WIN32
-static wil::unique_handle launch_shell(HANDLE input, HANDLE output, HANDLE error) {
+static result<wil::unique_handle> launch_shell(HANDLE input, HANDLE output, HANDLE error) {
     auto module = std::filesystem::path(wil::GetModuleFileNameW<wstr>());
     auto path = module.parent_path() / L"ssho-shell.exe";
     STARTUPINFOW startup{sizeof(startup)};
@@ -53,21 +58,28 @@ static wil::unique_handle launch_shell(HANDLE input, HANDLE output, HANDLE error
     startup.hStdOutput = output;
     startup.hStdError = error;
     wil::unique_process_information info;
-    THROW_IF_WIN32_BOOL_FALSE(CreateProcessW(path.c_str(), nullptr, nullptr, nullptr, TRUE,
-                                             CREATE_NO_WINDOW, nullptr, nullptr, &startup, info.put()));
+    if (!CreateProcessW(path.c_str(), nullptr, nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+                        nullptr, nullptr, &startup, &info))
+        return std::unexpected(error_code(GetLastError(), std::system_category()));
     return wil::unique_handle(std::exchange(info.hProcess, nullptr));
 }
 
 int over_worker(const worker_route &route, const endpoint &run) {
-    auto [process, io] = windows::redirect_stdio([&](HANDLE in, HANDLE out, HANDLE err) {
+    auto launched = windows::redirect_stdio([&](HANDLE in, HANDLE out, HANDLE err) {
         if (route.distro.empty()) return launch_shell(in, out, err);
-        return wsl::launch(route.distro, route.command, in, out, err);
+        return wsl::launch(route.distro, route.command + " --vsock", in, out, err);
     });
+    if (!launched) throw std::system_error(launched.error(), "launch ssho-shell");
+    auto &[process, io] = *launched;
     auto reap = wil::scope_exit([&] {
         io = {};
-        WaitForSingleObject(process.get(), INFINITE);
+        if (WaitForSingleObject(process.get(), 10000) == WAIT_TIMEOUT)
+            TerminateProcess(process.get(), 1);
     });
-    return over_pipes(io.read.get(), io.write.get(), run);
+    if (route.distro.empty()) return over_pipes(io.read.get(), io.write.get(), run);
+    auto socket = vsock::connect_guest(io.read.get());
+    if (!socket) throw std::system_error(socket.error(), "connect to WSL shell");
+    return run(socket->get());
 }
 #else
 int over_worker(const worker_route &route, const endpoint &run) {

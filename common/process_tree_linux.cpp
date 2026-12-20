@@ -1,4 +1,5 @@
 #include "unique_fd.hpp"
+#include "try.hpp"
 #include "procfs_linux.hpp"
 #include "process_tree.hpp"
 
@@ -22,11 +23,12 @@ error_code last_error() { return {errno, std::generic_category()}; }
 
 using fd = unique_fd;
 
-result<str> delegated_cgroup() {
+} // namespace
+
+result<str> process_tree::delegated_cgroup() {
     str cgroup_path;
-    auto cgroup = procfs::read_self("cgroup");
-    if (!cgroup) return std::unexpected(cgroup.error());
-    std::istringstream input(std::move(*cgroup));
+    TRY_VALUE(cgroup, procfs::read_self("cgroup"));
+    std::istringstream input(std::move(cgroup));
     str line;
     while (std::getline(input, line)) if (line.starts_with("0::")) {
         cgroup_path = line.substr(3);
@@ -36,9 +38,8 @@ result<str> delegated_cgroup() {
     }
     if (cgroup_path.empty()) return std::unexpected(std::make_error_code(std::errc::no_such_device));
 
-    auto mountinfo = procfs::read_self("mountinfo");
-    if (!mountinfo) return std::unexpected(mountinfo.error());
-    std::istringstream mounts(std::move(*mountinfo));
+    TRY_VALUE(mountinfo, procfs::read_self("mountinfo"));
+    std::istringstream mounts(std::move(mountinfo));
     while (std::getline(mounts, line)) {
         auto separator = line.find(" - cgroup2 ");
         if (separator == str::npos) continue;
@@ -60,6 +61,7 @@ result<str> delegated_cgroup() {
     return std::unexpected(std::make_error_code(std::errc::operation_not_supported));
 }
 
+namespace {
 error_code remove_tree(const std::filesystem::path &path) {
     error_code ec;
     std::filesystem::directory_iterator it(path, ec);
@@ -85,9 +87,8 @@ process_tree::~process_tree() { (void)close(); }
 
 result<void> process_tree::create(const str &delegated_parent) {
     if (!impl->path.empty()) return std::unexpected(std::make_error_code(std::errc::operation_in_progress));
-    auto parent = delegated_parent.empty() ? delegated_cgroup() : result<str>{delegated_parent};
-    if (!parent) return std::unexpected(parent.error());
-    auto path = *parent + "/ssho-task-XXXXXX";
+    TRY_VALUE(parent, delegated_parent.empty() ? delegated_cgroup() : result<str>{delegated_parent});
+    auto path = parent + "/ssho-task-XXXXXX";
     if (!::mkdtemp(path.data())) return std::unexpected(last_error());
     impl->path = std::move(path);
     impl->dir = fd(::open(impl->path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));

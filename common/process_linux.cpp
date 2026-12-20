@@ -1,4 +1,5 @@
 #include "process.hpp"
+#include "try.hpp"
 #include "procfs_linux.hpp"
 
 #include <llfio/llfio.hpp>
@@ -13,20 +14,27 @@ using namespace ssho;
 namespace io = LLFIO_V2_NAMESPACE;
 
 namespace {
-str read_record(const io::path_handle &directory, str_view name) {
-    auto file = io::file_handle::file(directory, str(name)).value();
+template<class T>
+result<T> from_llfio(io::result<T> value) {
+    if (!value) return std::unexpected(make_error_code(value.error()));
+    return std::move(value).value();
+}
+
+result<str> read_record(const io::path_handle &directory, str_view name) {
+    TRY_VALUE(file, from_llfio(io::file_handle::file(directory, str(name))));
     str record;
     io::byte buffer[4096];
-    while (auto count = file.read(record.size(), {{buffer, sizeof(buffer)}}).value())
+    for (;;) {
+        TRY_VALUE(count, from_llfio(file.read(record.size(), {{buffer, sizeof(buffer)}})));
+        if (!count) break;
         record.append(reinterpret_cast<const char *>(buffer), count);
+    }
     return record;
 }
 }
 
-result<str> ssho::procfs::read_self(str_view name) try {
+result<str> ssho::procfs::read_self(str_view name) {
     return read_record({}, "/proc/self/" + str(name));
-} catch (const std::system_error &e) {
-    return std::unexpected(e.code());
 }
 
 namespace ssho::process {
@@ -53,7 +61,7 @@ result<str> start_time(const str &record) {
 
 namespace {
 result<io::directory_handle> owned_directory(u32 pid) {
-    auto directory = io::directory_handle::directory({}, "/proc/" + std::to_string(pid)).value();
+    TRY_VALUE(directory, from_llfio(io::directory_handle::directory({}, "/proc/" + std::to_string(pid))));
     struct stat owner{};
     if (::fstat(directory.native_handle().fd, &owner) < 0) return std::unexpected(last_error());
     if (owner.st_uid != ::geteuid())
@@ -62,34 +70,27 @@ result<io::directory_handle> owned_directory(u32 pid) {
 }
 }
 
-result<str> live_identity(u32 pid) try {
-    auto directory = owned_directory(pid);
-    if (!directory) return std::unexpected(directory.error());
-    return start_time(read_record(*directory, "stat"));
-} catch (const std::system_error &e) {
-    return std::unexpected(e.code());
+result<str> live_identity(u32 pid) {
+    TRY_VALUE(directory, owned_directory(pid));
+    TRY_VALUE(record, read_record(directory, "stat"));
+    return start_time(record);
 }
 
-result<str> working_directory(u32 pid) try {
-    auto directory = owned_directory(pid);
-    if (!directory) return std::unexpected(directory.error());
-    auto identity = start_time(read_record(*directory, "stat"));
-    if (!identity) return std::unexpected(identity.error());
+result<str> working_directory(u32 pid) {
+    TRY_VALUE(directory, owned_directory(pid));
+    TRY_VALUE(record, read_record(directory, "stat"));
+    TRY(start_time(record));
     char path[PATH_MAX];
-    auto n = ::readlinkat(directory->native_handle().fd, "cwd", path, sizeof(path));
+    auto n = ::readlinkat(directory.native_handle().fd, "cwd", path, sizeof(path));
     if (n < 0) return std::unexpected(last_error());
     if (n == sizeof(path)) return std::unexpected(std::make_error_code(std::errc::filename_too_long));
     return str(path, static_cast<usize>(n));
-} catch (const std::system_error &e) {
-    return std::unexpected(e.code());
 }
 
-result<str> process_name(u32 pid) try {
-    auto name = read_record({}, "/proc/" + std::to_string(pid) + "/comm");
+result<str> process_name(u32 pid) {
+    TRY_VALUE(name, read_record({}, "/proc/" + std::to_string(pid) + "/comm"));
     if (name.ends_with('\n')) name.pop_back();
     return name;
-} catch (const std::system_error &e) {
-    return std::unexpected(e.code());
 }
 
 } // namespace ssho::process

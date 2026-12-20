@@ -40,15 +40,17 @@ block()
     # pristine sources when the patch moves or changes instead of patching a patched tree.
     set(patch_name patches/libssh-sftp.patch)
     set(patch "${CMAKE_CURRENT_LIST_DIR}/${patch_name}")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}")
+    set(pty_patch "${CMAKE_CURRENT_LIST_DIR}/patches/libssh-pty.patch")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}" "${pty_patch}")
     file(SHA256 "${patch}" digest)
-    string(SHA256 revision "${patch_name}:${digest}")
+    file(SHA256 "${pty_patch}" pty_digest)
+    string(SHA256 revision "${patch_name}:${digest}:${pty_digest}")
     string(SUBSTRING "${revision}" 0 12 revision)
     FetchContent_Declare(libssh
         SOURCE_DIR "${FETCHCONTENT_BASE_DIR}/libssh-${revision}"
         PATCH_COMMAND "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${FETCHCONTENT_BASE_DIR}"
                       "${GIT_EXECUTABLE}" apply --no-index
-                      "${patch}"
+                      "${patch}" "${pty_patch}"
         URL https://www.libssh.org/files/0.12/libssh-0.12.2.tar.xz
         URL_HASH SHA256=49560f677d96e3706a904ac2de1116e25f3680937d51e5c92198fcba4a1c1e9f
         EXCLUDE_FROM_ALL)

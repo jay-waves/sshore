@@ -19,6 +19,8 @@ struct spawn_options {
     ssho::str term{"xterm-256color"};
     size initial_size{};
     ssho::str delegated_cgroup;
+    ssho::vec<unsigned char> modes;
+    ssho::str task_id, home, hosted_executable;
     ssho::str directory;
     ssho::opt<ssho::vec<ssho::str>> environment;
     bool no_login{}, no_profile{};
@@ -51,6 +53,7 @@ public:
     virtual ssho::result<void> close() = 0;
 };
 
+ssho::result<void> prepare_environment(spawn_options &options);
 ssho::result<ssho::box<session>> start_local(const spawn_options &options);
 
 } // namespace pty

@@ -6,6 +6,7 @@
 #include "stdio_stream.hpp"
 #ifdef _WIN32
 #include "divert_tcp_windows.hpp"
+#include "windows/vsock_stream.hpp"
 #else
 #include "ebpf_tunnel_linux.hpp"
 #endif
@@ -480,5 +481,8 @@ task<results<>> run_tunnel_client(csio::io_context &context, Transport &transpor
 
 template task<results<>> run_tunnel_client(csio::io_context &, ssh_channel_stream &, tunnel_client_config);
 template task<results<>> run_tunnel_client(csio::io_context &, stdio_stream &, tunnel_client_config);
+#ifdef _WIN32
+template task<results<>> run_tunnel_client(csio::io_context &, vsock_stream &, tunnel_client_config);
+#endif
 
 } // namespace ssho

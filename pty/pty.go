@@ -44,6 +44,9 @@ type Launch struct {
 // Closing the returned input sends EOF and leaves controls usable.
 func (m *Manager) Start(id TaskID, launch Launch) (io.WriteCloser, error) {
 	cmd := exec.Command(launch.Worker, launch.Args...)
+	if launch.Secret == nil {
+		cmd.Args = append(cmd.Args, "--task-id", id.String())
+	}
 	cmd.Stdout, cmd.Stderr = launch.Output, launch.Stderr
 	if bytes.IndexAny(launch.Secret, "\r\n\x00") >= 0 {
 		return nil, errors.New("invalid SSH secret line")

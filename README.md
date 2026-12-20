@@ -106,8 +106,7 @@ ssho tunnel local:192.168.1.10:udp pi  # Access UDP on the client's LAN from pi
 On Windows, run WSL imports from an elevated terminal with the Linux package installed
 in the distribution. The tunnel prints its virtual IP and stays in the foreground until Ctrl+C.
 For example, `ssho tunnel Fedora7104:127.0.0.2:udp` reaches UDP services inside Fedora7104.
-WSL tunnels use stdio in any networking mode. For performance-sensitive workloads,
-consider direct WSL NAT access or [port forwarding](docs/network.md#ssh-commands).
+WSL tunnels require [WSL 2 VSOCK](docs/wsl-transport.md) and `wslinfo --vm-id`.
 
 On Linux and Windows, connect to the printed virtual IP using the original service port.
 For a reverse tunnel, use that IP on the Linux SSH host. 
