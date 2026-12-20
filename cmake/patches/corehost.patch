@@ -1,0 +1,44 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -20,6 +20,7 @@
+ endif()
+ 
+ corehost_configure_compiler()
++set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+ 
+ option(BUILD_TESTS "Build test targets" ON)
+ 
+@@ -109,13 +110,17 @@
+ add_subdirectory(libcoreio)
+ add_subdirectory(libvtparser)
+ add_subdirectory(libscreen)
+-add_subdirectory(libscreen/bench)
+ add_subdirectory(libconfig)
+ add_subdirectory(libconsolestate)
+ add_subdirectory(libuisixel)
+ add_subdirectory(libvtstate)
+ add_subdirectory(libconsole)
+ add_subdirectory(libpseudowindow)
++add_subdirectory(libcorepty)
++add_subdirectory(libconpty)
++add_subdirectory("${SSHO_COREPTY_DIR}" ssho)
++return()
++
+ add_subdirectory(libd3d12ui)
+ add_subdirectory(libcoreui)
+ add_subdirectory(libime)
+--- a/libpseudowindow/pseudo_window_source.hpp
++++ b/libpseudowindow/pseudo_window_source.hpp
+@@ -108,7 +108,11 @@
+         window_class.hInstance = nullptr;
+         window_class.lpszClassName = class_name_;
+         window_class.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
+-        if (::RegisterClassExW(&window_class) == 0)
++        WNDCLASSEXW existing{sizeof(WNDCLASSEXW)};
++        if (::RegisterClassExW(&window_class) == 0 &&
++            !(::GetLastError() == ERROR_CLASS_ALREADY_EXISTS &&
++              ::GetClassInfoExW(::GetModuleHandleW(nullptr), class_name_, &existing) &&
++              existing.lpfnWndProc == window_class.lpfnWndProc))
+         {
+             ready_event_.set();
+             win32::throw_last_error();

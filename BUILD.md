@@ -13,7 +13,7 @@ files in `bin/` and archives in `lib/`. Installation stages the runtime in `dist
 ### Go
 
 Use the Go version in [go.mod](go.mod). On Windows first run `source cmake/msvc.sh`.
-The [ssho target](cmake/components/ssho.cmake) needs CMake, Ninja, Git and Go.
+The [ssho target](cmd/sshore/CMakeLists.txt) needs CMake, Ninja, Git and Go.
 [PatchGo](cmake/PatchGo.cmake) copies the pinned SSH module into the build tree and generates
 a private workspace. The source module and global Go cache stay unmodified.
 
@@ -28,10 +28,10 @@ GOWORK="$PWD/target/ssho/go.work" go vet ./...
 
 | Preset and target | Outputs |
 | --- | --- |
-| `ssho` | Go client and daemon |
-| `mount` | Mount and export workers, WinFsp adapter on Windows |
-| `tunnel` | Capture and forward workers, eBPF library on Linux |
-| `corepty` | Windows terminal DLL, with optional `corepty-probe` target |
+| [`ssho`](cmd/sshore/CMakeLists.txt) | Go client and daemon |
+| [`mount`](mount/CMakeLists.txt) | Mount and export workers, WinFsp adapter on Windows |
+| [`tunnel`](tunnel/CMakeLists.txt) | Capture and forward workers, eBPF library on Linux |
+| [`corepty`](corepty/CMakeLists.txt) | Windows terminal DLL, with optional `corepty-probe` target |
 
 Configure and build one component with `cmake --preset mount` and `cmake --build --preset mount`.
 In a full tree use `cmake --build --preset windows-x64 --target mount` to reuse dependencies.
@@ -62,8 +62,9 @@ ctest --preset windows-x64
 cmake --install target/windows-x64 --component ssho
 ```
 
-[CorePTY](cmake/components/corepty.cmake) builds CoreHost with Visual Studio.
-[CoreHost.cmake](cmake/CoreHost.cmake) runs inside that build to define the DLL and probe.
+[CorePTY](corepty/CMakeLists.txt) builds the pinned CoreHost revision with Ninja.
+The [patch](cmake/patches/corehost.patch) skips the GUI and includes only the
+libraries required by the DLL and probe.
 The workers use [libssh](cmake/Libssh.cmake) with Mbed TLS on Windows.
 See [native mount](docs/native-mount.md) for the mount worker and pipeline probe.
 
@@ -125,7 +126,7 @@ Create and push an immutable `vX.Y.Z` tag at that commit. The tag workflow verif
 runs platform validation, and publishes Debian, RPM, and Windows MSI assets. Verify the
 published tag, commit, and assets; never replace published tags or assets.
 
-Build the `installers` target in a full preset. It stages the runtime in `dist/` and writes
+Build the [`installers` target](packaging/CMakeLists.txt) in a full preset. It stages the runtime in `dist/` and writes
 installers to `packages/`. Set `PACKAGE_VERSION` or use the nearest full release tag.
 Single binary builds report `dev`. The legacy branch preserves the former product line; new releases come from
 `main` with `vX.Y.Z` tags.
