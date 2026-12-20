@@ -2,23 +2,17 @@ package tmux
 
 import (
 	"cmp"
-	"context"
 	"crypto/rand"
 	"errors"
 	"io"
 	"log/slog"
-	"os"
-	"path/filepath"
-	"runtime"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/jay-waves/sshore/internal/pty"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/term"
-	"github.com/jay-waves/sshore/internal/wsl"
 )
 
 var (
@@ -52,44 +46,22 @@ type SessionConfig struct {
 
 // ProcessConfig describes the host environment for a session's first attachment.
 type ProcessConfig struct {
-	Directory, FallbackShell, TaskCgroup string
-	WSLDistribution                      string
-	WSLVariables, WSLPathVariables       []string
-	Environment                          []string
-	SetupError                           error
-	ReportDirectory                      bool
+	Directory, FallbackShell       string
+	WSLDistribution                string
+	WSLVariables, WSLPathVariables []string
+	Environment                    []string
+	SetupError                     error
+	ReportDirectory                bool
 }
 
 type ProcessOptions struct {
 	ID, Directory, Home            string
 	Environment                    []string
-	TaskCgroup                     string
 	Executable                     string
 	SetupError                     error
 	Hosted                         bool
 	WSLDistribution                string
 	WSLVariables, WSLPathVariables []string
-}
-
-func NewProcessConfig(options ProcessOptions) ProcessConfig {
-	source := options.Environment
-	if source == nil {
-		source = os.Environ()
-	}
-	config := ProcessConfig{
-		Directory: options.Directory, TaskCgroup: options.TaskCgroup,
-		SetupError:      options.SetupError,
-		WSLDistribution: options.WSLDistribution,
-		WSLVariables:    options.WSLVariables, WSLPathVariables: options.WSLPathVariables,
-		ReportDirectory: runtime.GOOS == "windows" && !options.Hosted,
-	}
-	if options.Hosted {
-		config.Environment = HostedEnvironment(source, options.ID, options.Executable, options.Home)
-		config.FallbackShell = "/bin/bash"
-		return config
-	}
-	config.Environment = LocalEnvironment(source, options.ID, options.Home)
-	return config
 }
 
 type Startup struct {
@@ -312,61 +284,6 @@ type AttachOptions struct {
 	Size          pty.Size
 	Existing, Pin bool
 	Startup       Startup
-}
-
-func (t *Session) startLocked(startup Startup, size pty.Size, term string) error {
-	config := t.config
-	env := config.Environment
-	if env == nil {
-		env = os.Environ()
-	}
-	if config.SetupError != nil {
-		return config.SetupError
-	}
-	env = append(append([]string(nil), env...), "TERM="+term)
-	var process Process
-	var err error
-	if config.WSLDistribution != "" && runtime.GOOS == "windows" {
-		env = wsl.WithEnvironment(env, config.WSLVariables, config.WSLPathVariables)
-		var command string
-		if len(startup.Argv) != 0 {
-			var words []string
-			for _, arg := range startup.Argv {
-				words = append(words, QuotePOSIX(arg))
-			}
-			command = "sh -lc " + QuotePOSIX(strings.Join(words, " "))
-		}
-		var executable string
-		executable, err = os.Executable()
-		if err == nil {
-			process = Process{Program: executable, Args: []string{"daemon", "wsl-worker", config.WSLDistribution, command}, Env: env, Dir: config.Directory}
-		}
-	} else {
-		process, err = Build(env, config.FallbackShell, config.Directory, startup.Argv, startup.NoLogin, startup.NoProfile)
-	}
-	if err != nil {
-		return err
-	}
-	terminal, err := pty.Start(pty.Config{
-		Cmd: process.ExecCommand(context.Background()), Size: size, TaskCgroup: config.TaskCgroup,
-	})
-	if err != nil {
-		return err
-	}
-	name := filepath.Base(process.Program)
-	if runtime.GOOS == "windows" {
-		name = strings.TrimSuffix(strings.ToLower(name), ".exe")
-	}
-	if config.WSLDistribution != "" {
-		name = "wsl:" + config.WSLDistribution
-	}
-	t.stopTimer()
-	t.terminal = terminal
-	t.process = ProcessInfo{Shell: name, ProgramLine: FormatCommand(startup.Argv)}
-	// The child inherits its settings. The live session only needs its process state.
-	t.config = ProcessConfig{Directory: config.Directory}
-	go t.pumpOutput(config.ReportDirectory)
-	return nil
 }
 
 // Attach reserves the foreground, sends readiness, and starts exchanging bytes.

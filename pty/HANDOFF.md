@@ -21,7 +21,12 @@ while the UI is detached. Closing input sends EOF. Closing the task requests can
 
 [ssho-pty](native/main.cpp) uses one SSH connection and channel per invocation.
 [Transport selection](native/routes.cpp) changes how the client reaches its SSH peer.
-The remote route uses the existing [SSH client](../common/ssh_client.cpp) directly.
+The [plain shell launcher](../cmd/sshore/plain_shell.go) uses the same
+[SSH client](../common/ssh_client.cpp) without registering a daemon task.
+[Windows](native/shell_windows.cpp) and [Linux](native/local_linux.cpp) workers resolve
+the shell and apply the [task environment](native/environment.cpp) in the target account.
+On reattach, Manager.Redraw sends WINCH. CoreHost repaints at the current dimensions.
+Linux briefly changes the width and restores it unless a newer resize won.
 An ordinary remote SSH server cannot promise our descendant cleanup. Managed remote
 operation needs a direct SSH endpoint backed by ssho-shell. Never nest SSH inside exec.
 

@@ -3,10 +3,12 @@ package pty
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
 	"os/exec"
+	"strconv"
 	"sync"
 
 	"github.com/jay-waves/sshore/internal/taskid"
@@ -21,36 +23,33 @@ type Manager struct {
 }
 
 type worker struct {
-	mu    sync.Mutex
-	in    io.WriteCloser
-	eof   bool
-	done  chan struct{}
-	code  int
-	err   error
+	mu   sync.Mutex
+	in   io.WriteCloser
+	eof  bool
+	done chan struct{}
+	code int
+	err  error
 }
 
 var errUnknown = errors.New("unknown PTY task")
 
 // Launch binds the worker's raw output to the daemon, independent of UI detach.
 type Launch struct {
-	Worker string
-	Args   []string
-	Secret []byte // nil for local workers, empty slice for an unencrypted SSH key
-	Output io.Writer
-	Stderr io.Writer
+	// Managed worker settings. Environment applies to the local launcher.
+	Environment                       []string
+	Directory, Home, HostedExecutable string
+	Cols, Rows                        int
+	Command                           []string
+	Worker                            string
+	Args                              []string
+	Secret                            []byte // nil for local workers, empty slice for an unencrypted SSH key
+	Output                            io.Writer
+	Stderr                            io.Writer
 }
 
 // Start returns after spawning the worker. Wait reports its eventual exit.
 // Closing the returned input sends EOF and leaves controls usable.
 func (m *Manager) Start(id TaskID, launch Launch) (io.WriteCloser, error) {
-	cmd := exec.Command(launch.Worker, launch.Args...)
-	if launch.Secret == nil {
-		cmd.Args = append(cmd.Args, "--task-id", id.String())
-	}
-	cmd.Stdout, cmd.Stderr = launch.Output, launch.Stderr
-	if bytes.IndexAny(launch.Secret, "\r\n\x00") >= 0 {
-		return nil, errors.New("invalid SSH secret line")
-	}
 	if id.Kind() != taskid.TaskShell {
 		return nil, errors.New("expected shell task ID")
 	}
@@ -58,6 +57,53 @@ func (m *Manager) Start(id TaskID, launch Launch) (io.WriteCloser, error) {
 	defer m.mu.Unlock()
 	if m.tasks[id] != nil {
 		return nil, errors.New("PTY task already started")
+	}
+	w, err := launch.start(context.Background(), id)
+	if err != nil {
+		return nil, err
+	}
+	if m.tasks == nil {
+		m.tasks = make(map[TaskID]*worker)
+	}
+	m.tasks[id] = w
+	return w, nil
+}
+
+// StartPlain runs an ordinary SSH channel with no daemon registration.
+func StartPlain(ctx context.Context, launch Launch) (*worker, error) {
+	if launch.Secret == nil {
+		launch.Secret = []byte{}
+	}
+	return launch.start(ctx, 0)
+}
+
+func (launch Launch) start(ctx context.Context, id TaskID) (*worker, error) {
+	var args []string
+	if launch.Secret == nil {
+		args = append(args, "--task-id", id.String())
+		if launch.Directory != "" {
+			args = append(args, "--directory", launch.Directory)
+		}
+		if launch.Home != "" {
+			args = append(args, "--home", launch.Home)
+		}
+		if launch.HostedExecutable != "" {
+			args = append(args, "--hosted-executable", launch.HostedExecutable)
+		}
+	}
+	if launch.Cols != 0 || launch.Rows != 0 {
+		args = append(args, "--cols", strconv.Itoa(launch.Cols), "--rows", strconv.Itoa(launch.Rows))
+	}
+	args = append(args, launch.Args...)
+	if len(launch.Command) != 0 {
+		args = append(args, "--")
+		args = append(args, launch.Command...)
+	}
+	cmd := exec.CommandContext(ctx, launch.Worker, args...)
+	cmd.Env = launch.Environment
+	cmd.Stdout, cmd.Stderr = launch.Output, launch.Stderr
+	if bytes.IndexAny(launch.Secret, "\r\n\x00") >= 0 {
+		return nil, errors.New("invalid SSH secret line")
 	}
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -68,10 +114,6 @@ func (m *Manager) Start(id TaskID, launch Launch) (io.WriteCloser, error) {
 		return nil, err
 	}
 	w := &worker{in: in, done: make(chan struct{})}
-	if m.tasks == nil {
-		m.tasks = make(map[TaskID]*worker)
-	}
-	m.tasks[id] = w
 	go func() {
 		w.err = cmd.Wait()
 		w.code = cmd.ProcessState.ExitCode()
@@ -86,7 +128,8 @@ func (m *Manager) Start(id TaskID, launch Launch) (io.WriteCloser, error) {
 		clear(line)
 		if err != nil {
 			in.Close()
-			delete(m.tasks, id)
+			_ = cmd.Process.Kill()
+			<-w.done
 			return nil, err
 		}
 	}
@@ -141,14 +184,21 @@ func (w *worker) Write(p []byte) (int, error) {
 func (w *worker) Close() error { return w.send('E', nil) }
 
 func (m *Manager) Resize(id TaskID, cols, rows int) error {
+	return m.lookup(id).Resize(cols, rows)
+}
+
+func (w *worker) Resize(cols, rows int) error {
 	if cols < 1 || rows < 1 || cols > 32767 || rows > 32767 {
 		return errors.New("invalid PTY size")
 	}
 	var size [4]byte
 	binary.BigEndian.PutUint16(size[:], uint16(cols))
 	binary.BigEndian.PutUint16(size[2:], uint16(rows))
-	return m.lookup(id).send('R', size[:])
+	return w.send('R', size[:])
 }
+
+// Redraw refreshes the newly attached display without changing its final size.
+func (m *Manager) Redraw(id TaskID) error { return m.Signal(id, "WINCH") }
 
 func (m *Manager) Signal(id TaskID, name string) error {
 	if len(name) == 0 || len(name) > 64 {
@@ -164,7 +214,10 @@ func (m *Manager) Signal(id TaskID, name string) error {
 
 // Wait includes output delivery. A nonzero worker exit code is a result.
 func (m *Manager) Wait(id TaskID) (int, error) {
-	w := m.lookup(id)
+	return m.lookup(id).Wait()
+}
+
+func (w *worker) Wait() (int, error) {
 	if w == nil {
 		return -1, errUnknown
 	}

@@ -12,7 +12,6 @@ import (
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
-	"github.com/jay-waves/sshore/internal/tmux"
 )
 
 // mountRootContains reports whether child is the same as or below parent.
@@ -119,7 +118,7 @@ func applyMountLaunch(o *options) error {
 	if err != nil {
 		return err
 	}
-	if !tmux.ValidStartupPath(directory) {
+	if !sys.ValidStartupPath(directory) {
 		return fmt.Errorf("invalid remote startup directory %q", directory)
 	}
 	info, err := os.Stat(local)

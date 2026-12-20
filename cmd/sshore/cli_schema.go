@@ -15,8 +15,8 @@ import (
 	"unicode"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
+	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
-	"github.com/jay-waves/sshore/internal/tmux"
 	"github.com/jay-waves/sshore/internal/wsl"
 )
 
@@ -471,7 +471,7 @@ func parseStartupDestination(ref string) (taskSelector, string, error) {
 	if host == originHostKey {
 		return taskSelector{}, "", usage("select : or an SSH host")
 	}
-	if path != "" && !tmux.ValidStartupPath(path) {
+	if path != "" && !sys.ValidStartupPath(path) {
 		return taskSelector{}, "", usage("invalid startup path %q; use an absolute path, ./ or ../", path)
 	}
 	if host == "" {

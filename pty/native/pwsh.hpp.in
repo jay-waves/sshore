@@ -1,0 +1,5 @@
+#pragma once
+
+namespace pty {
+inline constexpr wchar_t pwsh_integration[] = LR"ssho(@PWSH_INTEGRATION@)ssho";
+}

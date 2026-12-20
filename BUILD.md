@@ -31,6 +31,7 @@ GOWORK="$PWD/target/ssho/go.work" go vet ./...
 | [`ssho`](cmd/sshore/CMakeLists.txt) | Go client and daemon |
 | [`mount`](mount/CMakeLists.txt) | Mount and export workers, WinFsp adapter on Windows |
 | [`tunnel`](tunnel/CMakeLists.txt) | Capture and forward workers, eBPF library on Linux |
+| [`pty`](pty/CMakeLists.txt) | Native SSH terminal client and shell worker on Windows and Linux |
 | [`corepty`](pty/corepty/CMakeLists.txt) | Windows terminal DLL, with optional `corepty-probe` target |
 
 Configure and build one component with `cmake --preset mount` and `cmake --build --preset mount`.

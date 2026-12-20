@@ -73,9 +73,21 @@ func TestWSLVSock(t *testing.T) {
 	worker := fmt.Sprintf("systemd-run --user --scope --quiet -p Delegate=yes -- '%s/ssho-shell' --host-key '%s/host' --authorized-key '%s/client.pub'", linux, root, root)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	launch := func(host, key, command string) *exec.Cmd {
-		return exec.CommandContext(ctx, filepath.Join(filepath.Dir(client), "ssho-pty.exe"), "--wsl", distro, "--worker", worker, "--peer-key", filepath.Join(keys, host+".pub"), "--client-key", filepath.Join(keys, key), "--exec", command)
+	workerCommand := func(host, key string, args ...string) *exec.Cmd {
+		base := []string{"--wsl", distro, "--worker", worker, "--peer-key", filepath.Join(keys, host+".pub"), "--client-key", filepath.Join(keys, key)}
+		return exec.CommandContext(ctx, filepath.Join(filepath.Dir(client), "ssho-pty.exe"), append(base, args...)...)
 	}
+	launch := func(host, key, command string) *exec.Cmd {
+		return workerCommand(host, key, "--exec", command)
+	}
+	t.Run("Startup", func(t *testing.T) {
+		cmd := workerCommand("host", "client", "--directory", root, "--task-id", "10000001", "--cols", "115", "--rows", "33", "--",
+			"sh", "-c", "printf '%s|%s|%s|%s|%s|' \"$PWD\" \"$SSHO_ID\" \"$1\" \"$2\" \"$3\"; stty size", "sh", "a b", "a'b", "")
+		want := root + "|10000001|a b|a'b||33 115"
+		if out, err := cmd.Output(); err != nil || strings.TrimSpace(string(out)) != want {
+			t.Fatalf("managed startup %q: %v", out, err)
+		}
+	})
 	for _, pair := range [][2]string{{"other", "client"}, {"host", "other"}} {
 		cmd := launch(pair[0], pair[1], "printf unexpected")
 		if out, err := cmd.Output(); err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || len(out) != 0 {

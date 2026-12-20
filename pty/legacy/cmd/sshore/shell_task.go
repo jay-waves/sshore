@@ -412,14 +412,14 @@ func (s *shellTask) processConfig(directory string, id TaskID) tmux.ProcessConfi
 	home, err := sshoHomePath()
 	if err != nil {
 		return tmux.ProcessConfig{
-			Directory: directory, TaskCgroup: s.registry.cgroup, SetupError: err,
+			Directory: directory, SetupError: err,
 			ReportDirectory: runtime.GOOS == "windows" && !s.hosted,
 		}
 	}
 	var executable string
-	setupErr := s.registry.cgroupErr
+	var setupErr error
 	if s.hosted {
-		executable, _ = os.Executable()
+		executable, setupErr = os.Executable()
 	}
 	environment := s.environment
 	var wslVariables, wslPathVariables []string
@@ -429,7 +429,7 @@ func (s *shellTask) processConfig(directory string, id TaskID) tmux.ProcessConfi
 	return tmux.NewProcessConfig(tmux.ProcessOptions{
 		ID: id.String(), Directory: directory, Environment: environment,
 		WSLVariables: wslVariables, WSLPathVariables: wslPathVariables,
-		Home: home, TaskCgroup: s.registry.cgroup,
+		Home:       home,
 		Executable: executable, SetupError: setupErr,
 		Hosted: s.hosted, WSLDistribution: s.wslDistribution,
 	})

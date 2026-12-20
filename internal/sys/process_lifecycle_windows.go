@@ -63,3 +63,7 @@ func WaitForDaemonShutdown(ctx context.Context, pid int, shutdown func() error) 
 	}
 	return nil
 }
+
+func ConfigureCmd(cmd *exec.Cmd, command string) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: "cmd.exe /D /S /C \"" + command + "\""}
+}

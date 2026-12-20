@@ -5,6 +5,10 @@
 #include "process.hpp"
 
 #include <cerrno>
+#include <chrono>
+#include <ranges>
+#include <poll.h>
+#include <sys/syscall.h>
 #include <cstring>
 #include <fcntl.h>
 #include <algorithm>
@@ -109,6 +113,25 @@ bool apply_modes(termios &t, std::span<const unsigned char> modes) {
     return true;
 }
 
+result<str> shell_path(str shell, const vec<str> &env, const str &directory) {
+    namespace fs = std::filesystem;
+    fs::path program(shell);
+    if (program.is_absolute()) return shell;
+    if (program.has_parent_path()) return program.string();
+    str_view path;
+    for (const auto &item : env)
+        if (item.starts_with("PATH=")) path = str_view(item).substr(5);
+    for (auto part : path | std::views::split(':')) {
+        fs::path dir(str(part.begin(), part.end()));
+        auto candidate = fs::path(directory) / dir / program;
+        error_code ec;
+        if (!fs::is_regular_file(candidate, ec) || ::access(candidate.c_str(), X_OK)) continue;
+        if (!dir.is_absolute()) return std::unexpected(std::make_error_code(std::errc::permission_denied));
+        return candidate.string();
+    }
+    return std::unexpected(std::make_error_code(std::errc::no_such_file_or_directory));
+}
+
 struct signal_mapping {
     str_view name;
     int number;
@@ -130,6 +153,29 @@ struct linux_session final : session {
     bool reaped{}, closed{};
     wait_result outcome{};
     bool write_closed{};
+    using clock = std::chrono::steady_clock;
+    opt<clock::time_point> restore_at;
+    winsize original{}, temporary{};
+
+    // A real width change prompts applications that ignore an unchanged SIGWINCH.
+    // Restore on the event loop so other panes keep draining during the 30 ms delay.
+    bool redraw() {
+        if (restore_at) return true;
+        if (::ioctl(master.value, TIOCGWINSZ, &original) || original.ws_col <= 1) return false;
+        temporary = original;
+        --temporary.ws_col;
+        if (::ioctl(master.value, TIOCSWINSZ, &temporary)) return false;
+        restore_at = clock::now() + std::chrono::milliseconds(30);
+        return true;
+    }
+    void restore_width() {
+        if (!restore_at || clock::now() < *restore_at) return;
+        restore_at.reset();
+        winsize current{};
+        if (!::ioctl(master.value, TIOCGWINSZ, &current) &&
+            std::memcmp(&current, &temporary, sizeof(current)) == 0)
+            ::ioctl(master.value, TIOCSWINSZ, &original);
+    }
 
     ~linux_session() override { (void)close(); }
     str foreground_name() override {
@@ -182,6 +228,7 @@ struct linux_session final : session {
         if (closed || master.value < 0) return std::unexpected(std::make_error_code(std::errc::bad_file_descriptor));
         if (!value.valid())
             return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+        restore_at.reset();
         winsize ws{static_cast<unsigned short>(value.rows), static_cast<unsigned short>(value.columns), 0, 0};
         if (::ioctl(master.value, TIOCSWINSZ, &ws) < 0) return std::unexpected(last_error());
         return {};
@@ -195,12 +242,14 @@ struct linux_session final : session {
         const pid_t group = ::tcgetpgrp(master.value);
         if (group < 0) return std::unexpected(last_error());
         if (group <= 1) return std::unexpected(std::make_error_code(std::errc::no_such_process));
+        if (mapping->number == SIGWINCH && redraw()) return {};
         if (::kill(-group, mapping->number) < 0) return std::unexpected(last_error());
         return {};
     }
     result<wait_result> wait() override {
         std::lock_guard lock(mutex);
         if (reaped) return outcome;
+        restore_width();
         int status{};
         pid_t r;
         do r = ::waitpid(child, &status, WNOHANG); while (r < 0 && errno == EINTR);
@@ -224,15 +273,24 @@ struct linux_session final : session {
     result<void> close() override {
         std::lock_guard lock(mutex);
         if (closed) return {};
-        if (auto r = tree.kill(); !r) return r;
+        // Closing the master hangs up the controlling terminal. Wait only for
+        // the leader, then kill any descendants that escaped the foreground group.
+        master = fd{};
+        if (!reaped && child > 0) {
+            fd leader(static_cast<int>(::syscall(SYS_pidfd_open, child, 0)));
+            if (leader.value >= 0) {
+                pollfd exited{leader.value, POLLIN, 0};
+                ::poll(&exited, 1, 2000);
+            }
+        }
+        TRY(tree.kill());
         if (!reaped && child > 0) {
             pid_t waited;
             do waited = ::waitpid(child, nullptr, 0); while (waited < 0 && errno == EINTR);
             if (waited < 0 && errno != ECHILD) return std::unexpected(last_error());
             reaped = true;
         }
-        master = fd{};
-        if (auto r = tree.close(); !r) return r;
+        TRY(tree.close());
         closed = true;
         return {};
     }
@@ -267,10 +325,21 @@ result<box<session>> start_local(const spawn_options &options) {
         str("LOGNAME=") + account.pw_name, "SHELL=" + shell});
     for (const auto &entry : entries)
         if (entry.starts_with("SHELL=") && entry.size() > 6) shell = entry.substr(6);
+    TRY_VALUE(executable, shell_path(shell, entries, options.directory));
     const auto name = std::filesystem::path(shell).filename().string();
     vec<str> args{shell};
     if (!options.command.empty()) {
-        args.insert(args.end(), {"-c", options.command});
+        auto command = options.command;
+        for (const auto &arg : options.arguments) {
+            command += " '";
+            for (char c : arg) {
+                if (c == '\'') command += "'\\''";
+                else command += c;
+            }
+            command += '\'';
+        }
+        args.push_back("-c");
+        args.push_back(std::move(command));
     } else {
         if (options.no_profile) {
             if (name == "bash") args.insert(args.end(), {"--noprofile", "--norc"});
@@ -324,7 +393,7 @@ result<box<session>> start_local(const spawn_options &options) {
             if (::dup2(slavefd, i) < 0) fail(126);
         if (slavefd > 2) ::close(slavefd);
         if (!options.directory.empty() && ::chdir(options.directory.c_str()) < 0) fail(126);
-        ::execve(shell.c_str(), argv.data(), env.data());
+        ::execve(executable.c_str(), argv.data(), env.data());
         fail(127);
     }
     exec_write = fd{};

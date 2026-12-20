@@ -10,6 +10,14 @@ license: GPL-3.0-only
 contents:
   - src: dist/ssho-native.so
     dst: /usr/lib/ssho/ssho-native.so
+  - src: dist/ssho-pty
+    dst: /usr/lib/ssho/ssho-pty
+    file_info:
+      mode: 0755
+  - src: dist/ssho-shell
+    dst: /usr/lib/ssho/ssho-shell
+    file_info:
+      mode: 0755
   - src: dist/ssho-capture
     dst: /usr/lib/ssho/ssho-capture
     file_info:

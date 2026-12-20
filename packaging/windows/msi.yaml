@@ -22,6 +22,12 @@ components:
       - source: ../../dist/ssho.exe
         version: '{{ .VERSION }}.0'
   - files:
+      - source: ../../dist/ssho-pty.exe
+        version: '{{ .VERSION }}.0'
+  - files:
+      - source: ../../dist/ssho-shell.exe
+        version: '{{ .VERSION }}.0'
+  - files:
       - source: ../../dist/ssho-capture.exe
         version: '{{ .VERSION }}.0'
   - files:

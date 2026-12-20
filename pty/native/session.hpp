@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../common/types.hpp"
+#include <utility>
 
 namespace pty {
 
@@ -16,6 +17,7 @@ struct size {
 
 struct spawn_options {
     ssho::str command;
+    ssho::vec<ssho::str> arguments; // Separate operands after the shell command.
     ssho::str term{"xterm-256color"};
     size initial_size{};
     ssho::str delegated_cgroup;
@@ -53,6 +55,9 @@ public:
     virtual ssho::result<void> close() = 0;
 };
 
+#ifdef _WIN32
+ssho::result<std::pair<ssho::wstr, ssho::wstr>> shell_command(const spawn_options &, const ssho::wstr &);
+#endif
 ssho::result<void> prepare_environment(spawn_options &options);
 ssho::result<ssho::box<session>> start_local(const spawn_options &options);
 

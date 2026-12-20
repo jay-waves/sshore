@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"time"
 
 	termui "github.com/jay-waves/sshore/internal/term"
@@ -147,6 +148,23 @@ func (s *shellTask) serveShellRoute(launcher net.Conn, parent *tmux.Attachment, 
 	case <-s.session.Done():
 	}
 	return nil
+}
+
+func handoffPlainRemoteShell(o options) (bool, error) {
+	if o.redirectedPTY || o.wslDistribution != "" || shellIDFromEnvironment() == 0 {
+		return false, nil
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return true, err
+	}
+	argv := []string{executable, "daemon", "plain-shell-worker", o.host, o.sshDirectory,
+		o.wslDistribution, strconv.Itoa(len(o.ssh))}
+	argv = append(argv, o.ssh...)
+	argv = append(argv, o.argv...)
+	// The parent switches to a child attachment with shortcut parsing disabled.
+	return handoffShell(options{command: "sh", local: true, noEscape: true,
+		argv: argv})
 }
 
 func handoffShell(o options) (bool, error) {

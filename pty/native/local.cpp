@@ -61,6 +61,7 @@ struct windows_session final : session {
     wil::unique_handle process;
     windows::pipe_endpoint io;
     HPCON pseudoconsole{};
+    size dimensions{};
     std::jthread reader, writer, shutdown;
     std::condition_variable changed;
     str pending;
@@ -83,9 +84,10 @@ struct windows_session final : session {
         {
             TRY_VALUE(pipes, windows::make_pipe_pair());
             auto &[parent, console] = pipes;
-            COORD dimensions{static_cast<SHORT>(options.initial_size.columns),
+            dimensions = options.initial_size;
+            COORD initial{static_cast<SHORT>(options.initial_size.columns),
                              static_cast<SHORT>(options.initial_size.rows)};
-            auto hr = core_pty_open(dimensions, console.read.get(), console.write.get(), &pseudoconsole);
+            auto hr = core_pty_open(initial, console.read.get(), console.write.get(), &pseudoconsole);
             if (FAILED(hr)) return std::unexpected(win_error(hr));
             io = std::move(parent);
         }
@@ -99,15 +101,9 @@ struct windows_session final : session {
         if (auto attached = tree.attach(attrs); !attached) return attached;
         if (!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, pseudoconsole, sizeof(pseudoconsole), nullptr, nullptr))
             return std::unexpected(win_error());
-        wstr command;
-        if (options.command.empty()) {
-            command = L"\"" + wil::GetSystemDirectoryW<wstr>() + L"\\cmd.exe\"";
-            if (options.no_profile) command += L" /D";
-        } else {
-            TRY_VALUE(line, wide(options.command));
-            command = std::move(line);
-        }
         TRY_VALUE(directory, options.directory.empty() ? wstr{} : wide(options.directory));
+        TRY_VALUE(shell, shell_command(options, directory));
+        auto &[executable, command] = shell;
         TRY_VALUE(env, environment_block(options.environment));
         STARTUPINFOEXW startup{}; startup.StartupInfo.cb = sizeof(startup); startup.lpAttributeList = attrs;
         wil::unique_process_information info;
@@ -127,7 +123,7 @@ struct windows_session final : session {
                 if (!SetStdHandle(id, nullptr)) return std::unexpected(win_error());
                 ++count;
             }
-            if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
+            if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE,
                                 EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
                                 env.empty() ? nullptr : env.data(), directory.empty() ? nullptr : directory.c_str(),
                                 &startup.StartupInfo, &info)) return std::unexpected(win_error());
@@ -194,13 +190,19 @@ struct windows_session final : session {
         if (!value.valid())
             return std::unexpected(std::make_error_code(std::errc::invalid_argument));
         if (closed || exit_code || !pseudoconsole) return std::unexpected(std::make_error_code(std::errc::bad_file_descriptor));
-        if (FAILED(core_pty_resize(pseudoconsole, {static_cast<SHORT>(value.columns), static_cast<SHORT>(value.rows)})))
-            return std::unexpected(std::make_error_code(std::errc::io_error));
+        return resize_locked(value);
+    }
+    result<void> resize_locked(size value) {
+        auto hr = core_pty_resize(pseudoconsole, {static_cast<SHORT>(value.columns), static_cast<SHORT>(value.rows)});
+        if (FAILED(hr)) return std::unexpected(win_error(hr));
+        dimensions = value;
         return {};
     }
     result<void> signal(str_view name) override {
         std::lock_guard lock(mutex);
         if (closed || exit_code || !process.get()) return std::unexpected(std::make_error_code(std::errc::no_such_process));
+        // CoreHost repaints on a same-size resize, preserving line wrapping.
+        if (name == "WINCH") return resize_locked(dimensions);
         if (name == "TERM" || name == "KILL") return tree.kill(name == "KILL" ? 137 : 143);
         return std::unexpected(std::make_error_code(std::errc::operation_not_supported));
     }
@@ -235,7 +237,20 @@ struct windows_session final : session {
             changed.notify_all();
         }
         if (shutdown.joinable()) shutdown.join();
-        else stop_host();
+        else {
+            if (process && pseudoconsole) {
+                // Keep draining CoreHost while the child handles console shutdown.
+                auto host = std::exchange(pseudoconsole, nullptr);
+                shutdown = std::jthread([this, host] {
+                    auto hr = core_pty_close(host);
+                    if (FAILED(hr)) shutdown_error = win_error(hr);
+                });
+                WaitForSingleObject(process.get(), 2000);
+            }
+            auto stopped = tree.close();
+            if (shutdown.joinable()) shutdown.join();
+            if (!stopped) shutdown_error = stopped.error();
+        }
         if (writer.joinable()) writer.join();
         if (reader.joinable()) reader.join();
         process.reset();

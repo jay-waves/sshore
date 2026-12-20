@@ -9,6 +9,7 @@
 #include <array>
 #include <chrono>
 #include <cstdlib>
+#include <cstdio>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -76,6 +77,15 @@ error_code read_stdin(char *data, size_t cap, size_t &count, bool &eof) {
     return {};
 }
 
+str quote_posix(str_view value) {
+    str word{"'"};
+    for (auto c : value) {
+        if (c == '\'') word += "'\\''";
+        else word += c;
+    }
+    return word + '\'';
+}
+
 unsigned number(const char *p) { return (unsigned(uint8_t(p[0])) << 8) | uint8_t(p[1]); }
 
 struct remote_session final : pty::session {
@@ -96,6 +106,9 @@ struct remote_session final : pty::session {
             ssh_channel_request_pty_size_modes(ch, options.term.c_str(), options.initial_size.columns,
                                                options.initial_size.rows, modes, sizeof(modes)) != SSH_OK)
             throw std::runtime_error(ssh_get_error(ssh));
+        for (const auto &arg : options.arguments)
+            if (ssh_channel_request_env(ch, "SSHO_ARG", arg.c_str()) != SSH_OK)
+                throw std::runtime_error(ssh_get_error(ssh));
         const int rc = command.empty() ? ssh_channel_request_shell(ch)
                                        : ssh_channel_request_exec(ch, command.c_str());
         if (rc != SSH_OK) throw std::runtime_error(ssh_get_error(ssh));
@@ -267,6 +280,7 @@ int serve(csio::io_context &context, pty::session &session) {
 
 int main(int argc, char **argv) try {
     cxxopts::Options options("ssho-pty", "SSH terminal client");
+    options.custom_help("[options] [-- COMMAND [ARG...]]");
     options.add_options()
         ("local", "Local worker command", cxxopts::value<str>())
         ("shell", "Interactive local shell")
@@ -290,7 +304,9 @@ int main(int argc, char **argv) try {
 #endif
         ("help", "Show help");
     add_ssh_options(options);
-    auto args = options.parse(argc, argv);
+    auto end = argv + argc;
+    auto separator = std::find(argv + 1, end, str_view("--"));
+    auto args = options.parse(static_cast<int>(separator - argv), argv);
     if (args.count("help")) { std::cout << options.help(); return 0; }
     if (!args.unmatched().empty()) throw std::invalid_argument("unexpected argument");
     spdlog::set_default_logger(spdlog::stderr_color_mt("pty"));
@@ -317,6 +333,21 @@ int main(int argc, char **argv) try {
         (!managed && (args.count("client-key") || args.count("peer-key"))))
         throw std::invalid_argument("conflicting terminal routes");
     pty::spawn_options launch;
+    if (separator != end) {
+        if (args.count("exec") || args.count("local") || separator + 1 == end || !separator[1][0])
+            throw std::invalid_argument("expected -- COMMAND [ARG...] without --exec or --local");
+        if (managed) {
+            launch.command = separator[1];
+            launch.arguments.assign(separator + 2, end);
+        } else {
+            str words;
+            for (auto it = separator + 1; it != end; ++it) {
+                if (!words.empty()) words += ' ';
+                words += quote_posix(*it);
+            }
+            launch.command = "sh -lc " + quote_posix(words);
+        }
+    }
     if (args.count("exec")) launch.command = args["exec"].as<str>();
     if (args.count("local")) launch.command = args["local"].as<str>();
     const auto cols = args["cols"].as<unsigned>(), rows = args["rows"].as<unsigned>();
@@ -351,6 +382,9 @@ int main(int argc, char **argv) try {
             });
         });
     }
+    // Authentication consumes one line with std::cin. Do not buffer the
+    // following binary frames, which the pump reads from the native handle.
+    std::setvbuf(stdin, nullptr, _IONBF, 0);
     ssh_options client;
     parse_ssh(client, args);
     client.reconnect = false;

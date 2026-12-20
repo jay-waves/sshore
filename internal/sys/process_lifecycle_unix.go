@@ -32,3 +32,5 @@ func WaitForDaemonShutdown(_ context.Context, _ int, shutdown func() error) erro
 	// Releasing the account lock is sufficient for replacement on Unix.
 	return shutdown()
 }
+
+func ConfigureCmd(*exec.Cmd, string) {}

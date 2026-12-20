@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,13 +10,15 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
-	"github.com/jay-waves/sshore/internal/tmux"
+	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/wsl"
 )
 
@@ -200,11 +203,11 @@ func runShellCommand(o options) (int, error) {
 		if o.wslDistribution != "" {
 			var words []string
 			for _, arg := range o.argv {
-				words = append(words, tmux.QuotePOSIX(arg))
+				words = append(words, sys.QuotePOSIX(arg))
 			}
 			command := "exec \"${SHELL:-/bin/sh}\""
 			if len(words) != 0 {
-				command = "sh -lc " + tmux.QuotePOSIX(strings.Join(words, " "))
+				command = "sh -lc " + sys.QuotePOSIX(strings.Join(words, " "))
 			}
 			code, err := wsl.Run(ctx, o.wslDistribution, command, os.Stdin, os.Stdout, os.Stderr)
 			return int(code), err
@@ -249,22 +252,44 @@ func shellCommand(ctx context.Context, directory string, argv []string) (*exec.C
 	if err != nil {
 		return nil, err
 	}
-	cwd, err = tmux.ResolveStartupDirectory(cwd, directory)
+	cwd, err = sys.ResolveStartupDirectory(cwd, directory)
 	if err != nil {
 		return nil, err
 	}
-	env := os.Environ()
-	// Without a command the shell reads stdin without interactive startup flags.
-	var process tmux.Process
-	if len(argv) == 0 {
-		process = tmux.Process{Program: tmux.DefaultPath(env, ""), Env: env, Dir: cwd}
+	// This path runs a service command without a PTY.
+	shell := os.Getenv("SHELL")
+	if runtime.GOOS == "windows" {
+		shell = cmp.Or(shell, os.Getenv("COMSPEC"), "cmd.exe")
 	} else {
-		process, err = tmux.Build(env, "", cwd, argv, false, false)
-		if err != nil {
-			return nil, err
+		shell = cmp.Or(shell, "/bin/sh")
+	}
+	cmd := exec.CommandContext(ctx, shell)
+	cmd.Dir = cwd
+	if len(argv) > 0 {
+		name := strings.ToLower(filepath.Base(shell))
+		command := argv[0]
+		for _, arg := range argv[1:] {
+			switch {
+			case runtime.GOOS != "windows":
+				command += " " + sys.QuotePOSIX(arg)
+			case name == "cmd" || name == "cmd.exe":
+				if arg == "" || strings.ContainsAny(arg, " \t\"&|<>^()") {
+					arg = "\"" + strings.ReplaceAll(arg, "\"", "\\\"") + "\""
+				}
+				command += " " + arg
+			default:
+				command += " '" + strings.ReplaceAll(arg, "'", "''") + "'"
+			}
+		}
+		switch {
+		case runtime.GOOS == "windows" && (name == "cmd" || name == "cmd.exe"):
+			sys.ConfigureCmd(cmd, command)
+		case runtime.GOOS == "windows" && (strings.TrimSuffix(name, ".exe") == "pwsh" || strings.TrimSuffix(name, ".exe") == "powershell"):
+			cmd.Args = append(cmd.Args, "-NoProfile", "-Command", command+"; exit $LASTEXITCODE")
+		default:
+			cmd.Args = append(cmd.Args, "-c", command)
 		}
 	}
-	cmd := process.ExecCommand(ctx)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd, nil
 }

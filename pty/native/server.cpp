@@ -47,6 +47,7 @@ struct pane {
             else if (name == "SSHO_HOME") p.options.home = value;
             else if (name == "SSHO_DIRECTORY") p.options.directory = value;
             else if (name == "SSHO_EXECUTABLE") p.options.hosted_executable = value;
+            else if (name == "SSHO_ARG") p.options.arguments.emplace_back(value);
             else if (name == "SSHO_NO_PROFILE") p.options.no_profile = true;
             else return 1;
             return 0;

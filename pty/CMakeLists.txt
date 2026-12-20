@@ -18,7 +18,12 @@ if(WIN32)
     target_link_libraries(ssho-pty PRIVATE ssho-wsl)
     include(ExternalProject)
     ExternalProject_Get_Property(corepty BINARY_DIR)
-    target_sources(ssho-shell PRIVATE native/local.cpp
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS native/pwsh_integration.ps1)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/native/pwsh_integration.ps1" PWSH_INTEGRATION)
+    configure_file(native/pwsh.hpp.in pwsh.hpp @ONLY)
+    target_include_directories(ssho-shell PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_link_libraries(ssho-shell PRIVATE crypt32)
+    target_sources(ssho-shell PRIVATE native/local.cpp native/shell_windows.cpp
         ../common/process_windows.cpp ../common/process_tree_windows.cpp)
     add_dependencies(ssho-shell corepty)
     target_include_directories(ssho-shell PRIVATE corepty)

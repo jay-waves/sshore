@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/jay-waves/sshore/internal/sshconfig"
-	"github.com/jay-waves/sshore/internal/tmux"
+	"github.com/jay-waves/sshore/internal/sys"
 )
 
 // FormatEndpoint joins an SSH destination and its operand, bracketing IPv6 addresses.
@@ -68,13 +68,13 @@ func ResolveDirectDestination(ctx context.Context, options Options) (Destination
 		return Destination{}, err
 	}
 	if jump := c.get("proxyjump"); jump != "" && jump != "none" {
-		return Destination{}, fmt.Errorf("native tunnel requires a direct SSH destination")
+		return Destination{}, fmt.Errorf("native worker requires a direct SSH destination")
 	}
 	if proxy := c.get("proxycommand"); proxy != "" && proxy != "none" {
-		return Destination{}, fmt.Errorf("native tunnel does not support ProxyCommand")
+		return Destination{}, fmt.Errorf("native worker does not support ProxyCommand")
 	}
 	if bind := c.get("bindaddress"); bind != "" && bind != "*" {
-		return Destination{}, fmt.Errorf("native tunnel does not support BindAddress")
+		return Destination{}, fmt.Errorf("native worker does not support BindAddress")
 	}
 	knownHosts, _, err := c.knownHostsPaths()
 	if err != nil {
@@ -214,7 +214,7 @@ func (c *connectionConfig) expand(value string) (string, error) {
 	tokens := map[byte]string{
 		'd': home, 'h': c.host, 'n': c.OriginalHost, 'p': c.port, 'r': c.user, 'u': c.LocalUser,
 	}
-	result, err := sshconfig.Expand(value, tokens, func(key string) string { return tmux.EnvValue(c.options.Environment, key) })
+	result, err := sshconfig.Expand(value, tokens, func(key string) string { return sys.EnvValue(c.options.Environment, key) })
 	if err != nil {
 		return "", fmt.Errorf("SSH path: %w", err)
 	}
