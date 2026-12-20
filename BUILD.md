@@ -39,6 +39,7 @@ For Linux builds and tests, launch a registered WSL distribution with `wsl.exe -
 and follow the Linux instructions inside it. Run Windows commands from the repository root:
 
 ```sh
+source cmake/msvc.sh
 cmake --preset windows-x64
 cmake --build --preset windows-x64
 ctest --preset windows-x64
