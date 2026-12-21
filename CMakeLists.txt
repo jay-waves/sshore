@@ -41,6 +41,8 @@ include(Libssh)
 include(CppDependencies)
 include(Llfio)
 
+# Project sources use headers only. Avoid a module scan for every C++ source.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 add_subdirectory(common)
 add_subdirectory(pty)
 add_subdirectory(mount)

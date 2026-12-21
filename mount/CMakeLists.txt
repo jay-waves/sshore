@@ -1,18 +1,12 @@
-add_library(ssho-mount-link STATIC mount_link.cpp)
-target_link_libraries(ssho-mount-link PUBLIC ssho-transport)
-
 include(MountDependencies)
-add_library(ssho-snappy STATIC snappy_frame.cpp)
-target_include_directories(ssho-snappy PRIVATE ../common)
-target_link_libraries(ssho-snappy PRIVATE snappy crc32c)
-add_library(ssho-sftp OBJECT EXCLUDE_FROM_ALL
-    mount_main.cpp
-    mount_sftp.cpp
-    mount_watch.cpp)
-target_include_directories(ssho-sftp PUBLIC .)
-target_link_libraries(ssho-sftp
-    PUBLIC ssho-mount-link unordered_dense::unordered_dense
-    PRIVATE ssho-snappy)
+
+add_library(ssho-mount-common STATIC mount_link.cpp snappy_frame.cpp)
+target_include_directories(ssho-mount-common PUBLIC .)
+target_link_libraries(ssho-mount-common PUBLIC ssho-transport PRIVATE snappy crc32c)
+
+# The mount client and SFTP probe provide different serve_mount implementations.
+add_library(ssho-sftp OBJECT mount_main.cpp mount_sftp.cpp mount_watch.cpp)
+target_link_libraries(ssho-sftp PUBLIC ssho-mount-common unordered_dense::unordered_dense)
 
 add_executable(ssho-mount)
 target_link_libraries(ssho-mount PRIVATE ssho-sftp)
@@ -38,7 +32,7 @@ else()
 endif()
 
 add_executable(ssho-export mount_server.cpp export_digest.cpp export_watch.cpp)
-target_link_libraries(ssho-export PRIVATE ssho-mount-link ssho-snappy llfio::llfio)
+target_link_libraries(ssho-export PRIVATE ssho-mount-common llfio::llfio)
 if(WIN32)
     target_compile_definitions(ssho-export PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(ssho-export PRIVATE advapi32 MbedTLS::mbedcrypto)
@@ -48,4 +42,3 @@ else()
 endif()
 
 install(TARGETS ssho-mount ssho-export RUNTIME DESTINATION . COMPONENT ssho)
-add_custom_target(mount DEPENDS ssho-mount ssho-export)

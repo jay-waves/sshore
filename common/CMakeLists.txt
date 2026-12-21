@@ -1,4 +1,4 @@
-add_library(ssho-transport STATIC ssh_client.cpp ssh_channel_stream.cpp)
+add_library(ssho-transport STATIC ssh_client.cpp ssh_channel_stream.cpp yamux.cpp)
 target_include_directories(ssho-transport PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(ssho-transport PUBLIC
     ssh::ssh Boost::corosio cxxopts::cxxopts spdlog::spdlog)

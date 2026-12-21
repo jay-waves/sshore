@@ -33,9 +33,10 @@ dependencies, for example `cmake --build --preset windows-x64 --target ssho-pty`
 | --- | --- |
 | [`ssho`](cmd/sshore/CMakeLists.txt) | Go client and daemon |
 | [`ssho-pty`](pty/CMakeLists.txt) | SSH terminal client, shell worker and Windows CorePTY DLL |
-| [`mount`](mount/CMakeLists.txt) | Mount and export workers, WinFsp adapter on Windows |
-| [`tunnel`](tunnel/CMakeLists.txt) | Capture and forward workers, eBPF library on Linux |
+| [`ssho-mount`, `ssho-export`](mount/CMakeLists.txt) | Mount and export workers |
+| [`ssho-capture`, `ssho-forward`](tunnel/CMakeLists.txt) | Capture and forward workers |
 
+With Ninja, `--target mount/all` or `--target tunnel/all` builds both workers in that directory.
 The `ssho` preset configures only Go and skips native compiler and dependency discovery.
 Platform presets configure all native dependencies, even for a single build target.
 

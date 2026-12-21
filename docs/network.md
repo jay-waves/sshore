@@ -119,7 +119,8 @@ before allocation and leave subsequent binary data on the same stream.
 File channels hand their streams to [SFTP](sftp.md) for paths, handles and file access.
 The [mount worker](mount.md) serves the native filesystem and handles unmount.
 
-The [native tunnel](../tunnel/tunnel_main.cpp) carries Yamux over SSH or WSL 2 VSOCK.
+The [native tunnel](../tunnel/tunnel_main.cpp) carries [Yamux](../common/yamux.hpp)
+over SSH or WSL 2 VSOCK.
 SSH executes `ssho-forward` for forward tunnels or `ssho-capture` for reverse tunnels.
 The initiator opens [stream 1](../tunnel/tunnel_start.hpp) and sends its complete request
 alongside SYN. The request identifies the version, role and protocol profile. Forward tunnels
