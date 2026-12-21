@@ -1,8 +1,14 @@
 #pragma once
 
-namespace {
-// Synchronous ABI shared with mount_client_windows.cpp. All pointers
-// in a request are borrowed for the duration of one callback.
+#include <winfsp/winfsp.h>
+#include <memory>
+#include <string_view>
+
+namespace ssho::winfsp {
+struct context;
+struct mount;
+
+// Borrowed by the synchronous WinFsp callback.
 enum class op : UINT32 {
     volume,
     Stat,
@@ -36,18 +42,17 @@ struct request {
     UINT32 length, transferred;
     metadata info;
 };
-static_assert(sizeof(request) == 88);
-using callback = NTSTATUS (*)(ULONG_PTR, request *);
 
 struct volume_reply {
     UINT64 total, free;
     WCHAR label[32];
 };
 
-struct directory_entry {
-    metadata info;
-    UINT32 offset, length;
-};
-static_assert(sizeof(directory_entry) == 32);
+NTSTATUS dispatch(context &, request &) noexcept;
+PVOID *client_slot(PVOID handle);
+NTSTATUS add_entry(PVOID *directory, const metadata &info, std::wstring_view name);
 
-} // namespace
+void unmount(mount *) noexcept;
+using mount_ptr = std::unique_ptr<mount, decltype(&unmount)>;
+mount_ptr start(context &, PWSTR path, bool read_only, PSECURITY_DESCRIPTOR security);
+} // namespace ssho::winfsp

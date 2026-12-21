@@ -43,9 +43,6 @@ components:
       - source: ../../dist/ssho-corepty.dll
         version: '{{ .VERSION }}.0'
   - files:
-      - source: ../../dist/ssho-fsp.dll
-        version: '{{ .VERSION }}.0'
-  - files:
       - source: ../../dist/winfsp-x64.dll
   - files:
       - source: ../../dist/WinDivert.dll
@@ -53,8 +50,6 @@ components:
   - files:
       - source: ../../dist/ssho-setup.exe
         version: '{{ .VERSION }}.0'
-  - files:
-      - source: ../../dist/ssho.sxs
   - files:
       - source: ../../dist/winfsp_x64.sys
         version: '{{ .VERSION }}.0'

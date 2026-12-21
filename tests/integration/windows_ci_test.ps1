@@ -31,7 +31,7 @@ if (@($machinePath -split ';' | Where-Object { $_.TrimEnd('\') -ieq $installDir.
     throw 'MSI did not add the ssho directory exactly once to the machine PATH'
 }
 # Exercise the installed runtime with the test executable as well as the client.
-foreach ($name in 'ssho-corepty.dll', 'ssho-fsp.dll', 'winfsp-x64.dll', 'ssho.sxs', 'WinDivert64.sys') {
+foreach ($name in 'ssho-corepty.dll', 'winfsp-x64.dll', 'WinDivert64.sys') {
     Copy-Item -LiteralPath (Join-Path $env:ProgramFiles "ssho\$name") -Destination $testRoot -Force
 }
 

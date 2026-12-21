@@ -11,9 +11,10 @@
 - **Linux.** Managed shells need delegated cgroup v2 with `cgroup.kill` and
   `CLONE_INTO_CGROUP`. Local mounts need FUSE.
 - **Windows.** Managed shells use the bundled CoreHost PTY. The MSI includes the native DLL and signed
-  WinFsp and WinDivert drivers. Mounts use the active WinFsp driver or start the bundled
-  `WinFsp+ssho` service if none is running. Remote mounts can use local drives and
-  [shared paths](mount.md#path-selection-and-startup) that the Windows SSH session can open.
+  WinFsp and WinDivert drivers. WinFsp tries its default driver service first. When it is
+  absent, WinFsp selects a registered side-by-side service such as `WinFsp+ssho`.
+  Remote mounts can use local drives and [shared paths](mount.md#path-selection-and-startup)
+  that the Windows SSH session can open.
 - **macOS.** Place the Apple Silicon binary on `PATH`. Enable Remote Login for the account
   that will host ssho. Mounting a filesystem **on** a Mac requires the macFUSE
   kernel extension. Serving a directory to another machine uses SFTP.

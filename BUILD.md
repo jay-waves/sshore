@@ -71,9 +71,9 @@ libraries required by the DLL and probe.
 The workers use [libssh](cmake/Libssh.cmake) with Mbed TLS on Windows.
 See [native mount](docs/native-mount.md) for the mount worker and pipeline probe.
 
-The configure step fetches hash-pinned WinFsp and WinDivert sources. Install extracts their
-signed drivers without running the WinFsp installer. The mount worker loads `ssho-fsp.dll` and
-`winfsp-x64.dll`. Capture uses `WinDivert.dll`. The terminal loads `ssho-corepty.dll`.
+Configuration extracts the SDK headers, import library, DLL and signed driver from the pinned
+[WinFsp MSI](cmake/WinFsp.cmake). The mount worker links directly to `winfsp-x64.dll`.
+Capture uses `WinDivert.dll`. The terminal loads `ssho-corepty.dll`.
 
 ### Experimental Glaze support
 

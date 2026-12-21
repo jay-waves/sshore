@@ -6,16 +6,15 @@ FetchContent_Declare(doctest
 FetchContent_MakeAvailable(doctest)
 
 add_executable(ssho-native-tests mount_cache.cpp mount_path.cpp mount_transport.cpp
-    mount_snappy.cpp tunnel_datagram.cpp)
-target_include_directories(ssho-native-tests PRIVATE "${PROJECT_SOURCE_DIR}/tunnel")
+    mount_snappy.cpp tunnel_datagram.cpp ../../mount/snappy_frame.cpp)
+target_include_directories(ssho-native-tests PRIVATE ../../mount ../../tunnel)
 target_link_libraries(ssho-native-tests PRIVATE
-    ssho-mount-common doctest::doctest_with_main unordered_dense::unordered_dense)
+    ssho-transport snappy crc32c doctest::doctest_with_main unordered_dense::unordered_dense)
 
 if(WIN32)
     target_sources(ssho-native-tests PRIVATE
         mount_mirror_windows.cpp divert_batch_windows.cpp load_windows.cpp)
-    target_compile_definitions(ssho-native-tests PRIVATE SSHO_FSP_DLL=L"$<TARGET_FILE:ssho-fsp>")
-    add_dependencies(ssho-native-tests ssho-fsp)
+    target_link_libraries(ssho-native-tests PRIVATE WinFsp)
 else()
     target_sources(ssho-native-tests PRIVATE tunnel_pool_linux.cpp)
 endif()

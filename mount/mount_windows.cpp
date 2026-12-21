@@ -1,4 +1,5 @@
-#define WINFSP_DLL_INTERNAL
+#define NOMINMAX
+#include "mount_windows.hpp"
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
@@ -7,15 +8,10 @@
 #include <mutex>
 #include <new>
 #include <shared_mutex>
+#include <stdexcept>
 #include <string>
-#include <winfsp/winfsp.h>
-#include <winternl.h>
 
-#include "mount_abi_windows.hpp"
-
-#define API extern "C" __declspec(dllexport)
-
-namespace {
+namespace ssho::winfsp {
 using fs = FSP_FILE_SYSTEM;
 using info = FSP_FSCTL_FILE_INFO;
 using volume_info = FSP_FSCTL_VOLUME_INFO;
@@ -40,10 +36,9 @@ struct file {
 };
 
 struct mount {
-    ULONG_PTR id;
-    callback callback;
+    context &client;
     fs *fs = nullptr;
-    std::unique_ptr<BYTE[]> security;
+    PSECURITY_DESCRIPTOR security;
     // Rename and deletion exclude path users. The registry lock never spans SFTP.
     std::shared_mutex names;
     std::mutex registry;
@@ -110,7 +105,7 @@ struct mount {
         {
             std::unique_lock guard(file->io);
             request r{.op = op::Close, .handle = file};
-            callback(id, &r);
+            dispatch(client, r);
         }
         delete file;
     }
@@ -143,7 +138,7 @@ NTSTATUS call(fs *fs, request &r, info *info = nullptr) {
     auto &m = owner(fs);
     if (!r.handle) {
         std::shared_lock path(m.names);
-        return m.callback(m.id, &r);
+        return dispatch(m.client, r);
     }
     auto &file = *static_cast<struct file *>(r.handle);
     auto &node = *file.node;
@@ -152,7 +147,7 @@ NTSTATUS call(fs *fs, request &r, info *info = nullptr) {
         if (node.name.empty())
             return r.op == op::Remove ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
         r.buffer = node.name.data();
-        auto status = m.callback(m.id, &r);
+        auto status = dispatch(m.client, r);
         if (NT_SUCCESS(status)) {
             if (r.op == op::Rename)
                 m.rename(node, r.name);
@@ -164,12 +159,12 @@ NTSTATUS call(fs *fs, request &r, info *info = nullptr) {
     std::shared_lock path(m.names);
     if (r.op == op::read) {
         std::shared_lock guard(file.io);
-        return m.callback(m.id, &r);
+        return dispatch(m.client, r);
     }
     std::unique_lock guard(file.io);
     if (r.op == op::List || r.op == op::CanDelete) {
         r.name = node.name.data();
-        return m.callback(m.id, &r);
+        return dispatch(m.client, r);
     }
     if (node.name.empty() && r.op == op::SetBasic)
         r.name = node.name.data(); // A detached directory no longer has a safe SETSTAT path.
@@ -177,7 +172,7 @@ NTSTATUS call(fs *fs, request &r, info *info = nullptr) {
     if (!node.name.empty() && file.generation != node.generation)
         r.name = node.name.data();
     std::lock_guard update(node.update);
-    auto status = m.callback(m.id, &r);
+    auto status = dispatch(m.client, r);
     if (NT_SUCCESS(status) && info) {
         file.generation = node.generation;
         describe(r.info, *info);
@@ -202,7 +197,7 @@ NTSTATUS volume(fs *fs, volume_info *info) {
 NTSTATUS security(fs *fs, PVOID, PSECURITY_DESCRIPTOR out, SIZE_T *size) {
     if (!size)
         return STATUS_SUCCESS;
-    auto sd = owner(fs).security.get();
+    auto sd = owner(fs).security;
     DWORD length = GetSecurityDescriptorLength(sd);
     SIZE_T capacity = *size;
     *size = length;
@@ -239,7 +234,7 @@ NTSTATUS open_file(fs *fs, op op, PWSTR name, UINT32 options, UINT32 access, UIN
     request r{op, options, access, attrs, file, name};
     auto &m = owner(fs);
     std::shared_lock path(m.names);
-    auto status = m.callback(m.id, &r);
+    auto status = dispatch(m.client, r);
     if (!NT_SUCCESS(status)) {
         delete file;
         return status;
@@ -341,57 +336,34 @@ const FSP_FILE_SYSTEM_INTERFACE operations = [] {
     ops.ReadDirectory = list;
     return ops;
 }();
-} // namespace
 
-// The native worker owns this slot from Open through Close. Go treats the handle as opaque.
-API PVOID *ssho_fsp_client_slot(PVOID handle) {
+PVOID *client_slot(PVOID handle) {
     return &static_cast<file *>(handle)->client;
 }
 
-API NTSTATUS ssho_fsp_add_entries(PVOID *dir, const directory_entry *items, size_t count,
-                                  PCWSTR names, size_t units) {
+NTSTATUS add_entry(PVOID *dir, const metadata &attributes, std::wstring_view name) {
+    if (name.size() > 255)
+        return STATUS_NAME_TOO_LONG;
     alignas(FSP_FSCTL_DIR_INFO) BYTE storage[sizeof(FSP_FSCTL_DIR_INFO) + 255 * sizeof(WCHAR)]{};
     auto entry = reinterpret_cast<FSP_FSCTL_DIR_INFO *>(storage);
-    for (size_t i = 0; i < count; ++i) {
-        const auto &item = items[i];
-        if (item.length > 255)
-            return STATUS_NAME_TOO_LONG;
-        if (item.offset > units || item.length > units - item.offset)
-            return STATUS_INVALID_PARAMETER;
-        auto bytes = item.length * sizeof(WCHAR);
-        entry->Size = static_cast<UINT16>(sizeof *entry + bytes);
-        describe(item.info, entry->FileInfo);
-        std::memcpy(entry->FileNameBuf, names + item.offset, bytes);
-        NTSTATUS status = STATUS_SUCCESS;
-        if (!FspFileSystemFillDirectoryBuffer(dir, entry, &status))
-            return status;
-    }
-    return STATUS_SUCCESS;
+    const auto bytes = name.size() * sizeof(WCHAR);
+    entry->Size = static_cast<UINT16>(sizeof *entry + bytes);
+    describe(attributes, entry->FileInfo);
+    std::memcpy(entry->FileNameBuf, name.data(), bytes);
+    NTSTATUS status = STATUS_SUCCESS;
+    FspFileSystemFillDirectoryBuffer(dir, entry, &status);
+    return status;
 }
 
-extern "C" BOOL ssho_select_driver(void);
+mount_ptr start(context &client, PWSTR path, bool read_only, PSECURITY_DESCRIPTOR sd) {
+    UINT32 version{};
+    if (!NT_SUCCESS(FspVersion(&version)) || version != 0x00020002)
+        throw std::runtime_error("Expected WinFsp 2.2");
+    if (!path || !*path || !sd)
+        throw std::invalid_argument("Invalid WinFsp mount parameters");
 
-API BOOL ssho_fsp_check(size_t requestSize) {
-    UINT32 version = 0;
-    static const BOOL driver = ssho_select_driver();
-    return requestSize == sizeof(request) && NT_SUCCESS(FspVersion(&version)) &&
-           version == 0x00020002 && driver;
-}
-
-API NTSTATUS ssho_fsp_mount(PWSTR path, BOOL readOnly, PSECURITY_DESCRIPTOR sd, ULONG_PTR id,
-                            callback callback, mount **result) {
-    *result = nullptr;
-    if (!path || !*path || !id || !callback || !sd)
-        return STATUS_INVALID_PARAMETER;
-    std::unique_ptr<mount> instance(new (std::nothrow) mount{id, callback});
-    if (!instance)
-        return STATUS_INSUFFICIENT_RESOURCES;
-    DWORD length = GetSecurityDescriptorLength(sd);
-    instance->security.reset(new (std::nothrow) BYTE[length]);
-    if (!instance->security)
-        return STATUS_INSUFFICIENT_RESOURCES;
-    std::memcpy(instance->security.get(), sd, length);
-
+    // The client owns the descriptor until after the dispatcher stops.
+    mount_ptr instance(new mount{client, nullptr, sd}, unmount);
     FSP_FSCTL_VOLUME_PARAMS params{};
     params.Version = sizeof params;
     params.SectorSize = 512;
@@ -405,26 +377,22 @@ API NTSTATUS ssho_fsp_mount(PWSTR path, BOOL readOnly, PSECURITY_DESCRIPTOR sd, 
     params.PersistentAcls = 1;
     params.FlushAndPurgeOnCleanup = 1;
     params.UmFileContextIsUserContext2 = 1;
-    params.ReadOnlyVolume = readOnly != FALSE;
+    params.ReadOnlyVolume = read_only;
     wcscpy_s(params.FileSystemName, L"ssho");
 
     WCHAR device[] = L"" FSP_FSCTL_DISK_DEVICE_NAME;
-    NTSTATUS status = FspFileSystemCreate(device, &params, &operations, &instance->fs);
-    if (!NT_SUCCESS(status))
-        return status;
+    auto check = [](NTSTATUS status) {
+        if (!NT_SUCCESS(status))
+            throw std::runtime_error("WinFsp mount failed (NTSTATUS " + std::to_string(status) + ")");
+    };
+    check(FspFileSystemCreate(device, &params, &operations, &instance->fs));
     instance->fs->UserContext = instance.get();
-    status = FspFileSystemSetMountPoint(instance->fs, path);
-    if (!NT_SUCCESS(status))
-        return status;
-    status = FspFileSystemStartDispatcher(instance->fs, 0);
-    if (!NT_SUCCESS(status))
-        return status;
-    if (std::wcscmp(path, L"*:") == 0)
-        path[0] = FspFileSystemMountPoint(instance->fs)[0];
-    *result = instance.release();
-    return STATUS_SUCCESS;
+    check(FspFileSystemSetMountPoint(instance->fs, path));
+    check(FspFileSystemStartDispatcher(instance->fs, 0));
+    return instance;
 }
 
-API void ssho_fsp_unmount(mount *mount) {
-    delete mount;
+void unmount(mount *instance) noexcept {
+    delete instance;
 }
+} // namespace ssho::winfsp

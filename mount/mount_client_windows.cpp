@@ -1,9 +1,7 @@
 #define NOMINMAX
 #include <winsock2.h>
-#include <winfsp/winfsp.h>
-#include <winternl.h>
+#include "mount_windows.hpp"
 #include <sddl.h>
-#include "mount_abi_windows.hpp"
 #include "mount_sftp.hpp"
 #include "mount_mirror_windows.hpp"
 #include <algorithm>
@@ -14,18 +12,8 @@
 #include <stdexcept>
 #include <string_view>
 
-extern "C" {
-__declspec(dllimport) PVOID *ssho_fsp_client_slot(PVOID);
-__declspec(dllimport) BOOL ssho_fsp_check(size_t);
-__declspec(dllimport) NTSTATUS ssho_fsp_mount(PWSTR, BOOL, PSECURITY_DESCRIPTOR, ULONG_PTR,
-                                             callback, void **);
-__declspec(dllimport) void ssho_fsp_unmount(void *);
-__declspec(dllimport) NTSTATUS ssho_fsp_add_entries(PVOID *, const directory_entry *, size_t,
-                                                   PCWSTR, size_t);
-}
-
 namespace ssho {
-namespace {
+namespace winfsp {
 str path_of(PCWSTR name) {
     int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name, -1, nullptr, 0, nullptr, nullptr);
     if (!n)
@@ -181,7 +169,7 @@ struct context {
     }
 
     NTSTATUS serve(request &r) {
-        auto slot = r.handle ? ssho_fsp_client_slot(r.handle) : nullptr;
+        auto slot = r.handle ? client_slot(r.handle) : nullptr;
         auto file = slot ? static_cast<opened *>(*slot) : nullptr;
         if (r.op == op::volume) {
             filesystem_space stats{};
@@ -310,8 +298,7 @@ struct context {
                 std::wstring_view name(buffer, n);
                 if (!valid_component(name))
                     continue;
-                directory_entry d{describe(item.info, remote.read_write()), 0, UINT32(name.size())};
-                auto rc = ssho_fsp_add_entries(dir, &d, 1, name.data(), name.size());
+                auto rc = add_entry(dir, describe(item.info, remote.read_write()), name);
                 if (!NT_SUCCESS(rc))
                     return rc;
             }
@@ -321,9 +308,9 @@ struct context {
     }
 };
 
-NTSTATUS dispatch(ULONG_PTR id, request *r) noexcept {
+NTSTATUS dispatch(context &client, request &r) noexcept {
     try {
-        return reinterpret_cast<context *>(id)->serve(*r);
+        return client.serve(r);
     } catch (mirror_error e) {
         if (e == mirror_error::missing)
             return STATUS_OBJECT_NAME_NOT_FOUND;
@@ -332,11 +319,9 @@ NTSTATUS dispatch(ULONG_PTR id, request *r) noexcept {
         return STATUS_IO_DEVICE_ERROR;
     }
 }
-} // namespace
+} // namespace winfsp
 
 int serve_mount(sftp_mount &remote, str point, mount_lifetime &lifetime) {
-    if (!ssho_fsp_check(sizeof(request)))
-        throw std::runtime_error("WinFsp driver unavailable");
     alignas(TOKEN_USER) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
     DWORD length;
     std::unique_ptr<wchar_t, decltype(&LocalFree)> sid(nullptr, LocalFree);
@@ -367,13 +352,9 @@ int serve_mount(sftp_mount &remote, str point, mount_lifetime &lifetime) {
             lifetime.destination += part;
         }
     }
-    context state{remote, mirror};
+    winfsp::context state{remote, mirror};
     auto path = volume_mirror::utf16(point);
-    std::unique_ptr<void, decltype(&ssho_fsp_unmount)> mount(nullptr, ssho_fsp_unmount);
-    auto rc = ssho_fsp_mount(path.data(), !remote.read_write(), sd.get(),
-                             reinterpret_cast<ULONG_PTR>(&state), dispatch, std::out_ptr(mount));
-    if (!NT_SUCCESS(rc))
-        throw std::runtime_error("WinFsp mount failed");
+    auto mount = winfsp::start(state, path.data(), !remote.read_write(), sd.get());
     lifetime.announce(remote);
     if (lifetime.managed)
         lifetime.wait(remote);
