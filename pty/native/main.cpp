@@ -80,10 +80,19 @@ error_code read_stdin(char *data, size_t cap, size_t &count, bool &eof) {
 
 unsigned number(const char *p) { return (unsigned(uint8_t(p[0])) << 8) | uint8_t(p[1]); }
 
+void output_frame(char tag, str_view payload = {}) {
+    if (payload.size() > 65535) throw std::length_error("PTY output frame too large");
+    const char header[]{tag, static_cast<char>(payload.size() >> 8), static_cast<char>(payload.size())};
+    if (auto e = write_stdout({header, sizeof header})) throw std::system_error(e);
+    if (auto e = write_stdout(payload)) throw std::system_error(e);
+}
+
 struct remote_session final : pty::session {
     channel_ptr channel;
-    bool eof{};
-    remote_session(ssh_session ssh, const pty::spawn_options &options) : channel(ssh_channel_new(ssh), ssh_channel_free) {
+    bool eof{}, metadata{}, identified{};
+    str report;
+    remote_session(ssh_session ssh, const pty::spawn_options &options, bool info)
+        : channel(ssh_channel_new(ssh), ssh_channel_free), metadata(info) {
         auto ch = channel.get();
         const auto &command = options.command;
         auto send = [&](const char *key, const str &value) {
@@ -92,6 +101,7 @@ struct remote_session final : pty::session {
         // ECHO, input speed and output speed in RFC 4254 wire order.
         constexpr unsigned char modes[]{53,0,0,0,1, 128,0,0,56,64, 129,0,0,56,64, 0};
         if (!ch || ssh_channel_open_session(ch) != SSH_OK ||
+            (metadata && !send("SSHO_INFO", "1")) ||
             !send("SSHO_ID", options.task_id) || !send("SSHO_HOME", options.home) ||
             !send("SSHO_DIRECTORY", options.directory) || !send("SSHO_EXECUTABLE", options.hosted_executable) ||
             (options.no_profile && !send("SSHO_NO_PROFILE", "1")) ||
@@ -106,8 +116,30 @@ struct remote_session final : pty::session {
         if (rc != SSH_OK) throw std::runtime_error(ssh_get_error(ssh));
     }
     result<pty::read_result> read(std::span<std::byte> buffer) override {
+        if (metadata) {
+            int n = ssh_channel_read_nonblocking(channel.get(), buffer.data(),
+                                                static_cast<u32>(buffer.size()), 1);
+            if (n == SSH_ERROR) return std::unexpected(std::make_error_code(std::errc::io_error));
+            if (n > 0) {
+                report.append(reinterpret_cast<const char *>(buffer.data()), static_cast<usize>(n));
+                while (report.size() >= 2) {
+                    const auto length = number(report.data());
+                    if (report.size() < 2 + length) break;
+                    output_frame('I', str_view(report).substr(2, length));
+                    identified = true;
+                    report.erase(0, 2 + length);
+                }
+                // Drain metadata before reporting EOF, including for short commands.
+                return pty::read_result{};
+            }
+            if (!identified || !report.empty()) {
+                if (ssh_channel_is_eof(channel.get()))
+                    return std::unexpected(std::make_error_code(std::errc::protocol_error));
+                return pty::read_result{};
+            }
+        }
         int total = 0;
-        for (int stream : {0, 1}) {
+        for (int stream = 0; stream < (metadata ? 1 : 2); ++stream) {
             if (static_cast<size_t>(total) == buffer.size()) break;
             int n = ssh_channel_read_nonblocking(channel.get(),
                 buffer.data() + total,
@@ -207,6 +239,9 @@ struct framed_input {
             if (!pty::size::valid(x, y)) throw std::runtime_error("invalid size");
             auto resized = session.resize({static_cast<u16>(x), static_cast<u16>(y)});
             if (!resized) throw std::system_error(resized.error());
+        } else if (pending.front() == 'I' && payload.empty()) {
+            auto requested = session.signal("INFO@sshore");
+            if (!requested) throw std::system_error(requested.error());
         } else if (pending.front() == 'S' && !payload.empty() && payload.size() <= 64 &&
                    payload.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") == str_view::npos) {
             auto signaled = session.signal(payload);
@@ -220,7 +255,8 @@ struct framed_input {
     }
 };
 
-task<void> pump(pty::session &session, int &status) {
+task<void> pump(pty::session &session, int &status, bool framed_output) {
+    if (framed_output) output_frame('R');
     framed_input framed;
     std::array<std::byte, 32768> output{};
     bool input_eof{};
@@ -229,8 +265,9 @@ task<void> pump(pty::session &session, int &status) {
         auto read = session.read(output);
         if (!read) throw std::system_error(read.error());
         if (read->bytes) {
-            if (auto e = write_stdout({reinterpret_cast<const char *>(output.data()), read->bytes}); e)
-                throw std::system_error(e);
+            const str_view bytes{reinterpret_cast<const char *>(output.data()), read->bytes};
+            if (framed_output) output_frame('D', bytes);
+            else if (auto e = write_stdout(bytes)) throw std::system_error(e);
         }
         if (!exit.exited) {
             auto child = session.wait();
@@ -238,6 +275,12 @@ task<void> pump(pty::session &session, int &status) {
             exit = *child;
         }
         if (exit.exited && read->eof) {
+            if (framed_output) {
+                if (!exit.signal.empty()) output_frame('S', exit.signal);
+                else if (exit.status) output_frame('C', std::to_string(static_cast<u32>(*exit.status)));
+                else output_frame('M');
+                co_return;
+            }
             if (!exit.signal.empty()) std::cerr << "exit signal " << exit.signal << '\n';
             else if (!exit.status) std::cerr << "missing exit status\n";
             status = exit.status.value_or(255);
@@ -245,7 +288,10 @@ task<void> pump(pty::session &session, int &status) {
         }
         if (!exit.exited && !input_eof) {
             const auto input = framed.step(session);
-            if (input == framed_input::state::cancel) co_return;
+            if (input == framed_input::state::cancel) {
+                if (framed_output) output_frame('X');
+                co_return;
+            }
             if (input == framed_input::state::progress) continue;
             input_eof = input == framed_input::state::closed;
         }
@@ -255,14 +301,14 @@ task<void> pump(pty::session &session, int &status) {
     }
 }
 
-int serve(csio::io_context &context, pty::session &session) {
+int serve(csio::io_context &context, pty::session &session, bool framed_output) {
 #ifndef _WIN32
     // Install after local spawn. A lost output pipe must unwind tree ownership.
     std::signal(SIGPIPE, SIG_IGN);
 #endif
     int status = 0;
     auto operation = [&]() -> task<results<>> {
-        try { co_await pump(session, status); }
+        try { co_await pump(session, status, framed_output); }
         catch (const std::exception &e) { std::cerr << e.what() << '\n'; status = 1; }
         co_return {error_code{}};
     };
@@ -274,10 +320,12 @@ int main(int argc, char **argv) try {
     cxxopts::Options options("ssho-pty", "SSH terminal client");
     options.custom_help("[options] [-- COMMAND [ARG...]]");
     options.add_options()
+        ("framed-output", "Report channel readiness, bytes and exit state in frames")
         ("local", "Local worker command", cxxopts::value<str>())
         ("shell", "Interactive local shell")
         ("cols", "Initial columns", cxxopts::value<unsigned>()->default_value("80"))
         ("rows", "Initial rows", cxxopts::value<unsigned>()->default_value("24"))
+        ("term", "Requested terminal type", cxxopts::value<str>())
         ("task-id", "Managed shell TaskID", cxxopts::value<str>())
         ("home", "Managed account home", cxxopts::value<str>())
         ("directory", "Initial working directory", cxxopts::value<str>())
@@ -344,12 +392,14 @@ int main(int argc, char **argv) try {
     if (!pty::size::valid(cols, rows)) throw std::invalid_argument("invalid PTY dimensions");
     launch.initial_size = {static_cast<u16>(cols), static_cast<u16>(rows)};
     if (auto term = std::getenv("TERM"); term && *term && str_view(term) != "dumb") launch.term = term;
+    if (args.count("term")) launch.term = args["term"].as<str>();
     auto managed_option = [&](const char *name, str &value) {
         if (!args.count(name)) return;
         if (!managed) throw std::invalid_argument("worker options need a managed endpoint");
         value = args[name].as<str>();
     };
-    managed_option("task-id", launch.task_id);
+    managed_option("term", "Requested terminal type", cxxopts::value<str>())
+        ("task-id", launch.task_id);
     managed_option("home", launch.home);
     managed_option("directory", launch.directory);
     managed_option("hosted-executable", launch.hosted_executable);
@@ -359,8 +409,8 @@ int main(int argc, char **argv) try {
 #endif
     initialize_network();
     auto run_channel = [&](auto &context, ssh_session ssh) {
-        remote_session remote(ssh, launch);
-        return serve(context, remote);
+        remote_session remote(ssh, launch, managed && args.count("framed-output"));
+        return serve(context, remote, args.count("framed-output") != 0);
     };
     if (managed) {
         auto peer = args.count("peer-key") ? args["peer-key"].as<str>() : pty::key_path("ssho_host.pub");

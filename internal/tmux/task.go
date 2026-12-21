@@ -7,12 +7,12 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/pty"
-	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/term"
+	"github.com/jay-waves/sshore/pty"
 )
 
 var (
@@ -28,10 +28,13 @@ const (
 	StateExited   = "exited"
 )
 
+type TaskID = pty.TaskID
+
 // Manager owns a daemon's live terminal sessions and their parent tree.
 // Its zero value is ready to use.
 type Manager struct {
-	forest forest
+	workers pty.Manager
+	forest  forest
 }
 
 type SessionConfig struct {
@@ -46,22 +49,8 @@ type SessionConfig struct {
 
 // ProcessConfig describes the host environment for a session's first attachment.
 type ProcessConfig struct {
-	Directory, FallbackShell       string
-	WSLDistribution                string
-	WSLVariables, WSLPathVariables []string
-	Environment                    []string
-	SetupError                     error
-	ReportDirectory                bool
-}
-
-type ProcessOptions struct {
-	ID, Directory, Home            string
-	Environment                    []string
-	Executable                     string
-	SetupError                     error
-	Hosted                         bool
-	WSLDistribution                string
-	WSLVariables, WSLPathVariables []string
+	pty.Launch
+	SetupError error
 }
 
 type Startup struct {
@@ -106,8 +95,9 @@ type Session struct {
 	logger       *slog.Logger
 	node         *treeNode
 	endpoints    map[string]*terminalEndpoint
-	terminal     *pty.Terminal
+	terminal     io.WriteCloser
 	process      ProcessInfo
+	pid          int
 	config       ProcessConfig
 	retryStart   bool
 	detached     time.Time
@@ -200,72 +190,68 @@ func (t *Session) Snapshot() Snapshot {
 func (t *Session) snapshotLocked() Snapshot {
 	pinned, until := t.pinStateLocked()
 	return Snapshot{Key: t.node.id, ID: t.id, OwnerID: t.ownerIDLocked(), State: t.stateLocked(), Directory: cmp.Or(t.directory, t.config.Directory),
-		PID: t.pidLocked(), Process: t.process, Active: t.active, Pinned: pinned, PinUntil: until,
+		PID: t.pid, Process: t.process, Active: t.active, Pinned: pinned, PinUntil: until,
 		DetachedAt: t.detached, Attaching: t.pending != nil, Stopping: t.stoppingLocked()}
 }
 
-func (t *Session) pidLocked() int {
-	if t.terminal == nil {
-		return 0
-	}
-	return t.terminal.PID()
-}
-
-// WorkingDirectory prefers the terminal's report, then the live process's
-// directory and finally the configured startup directory.
 func (t *Session) WorkingDirectory() string {
+	info := t.manager.workers.Inspect(t.id)
 	t.guard.Lock()
 	defer t.guard.Unlock()
-	if t.directory != "" {
-		return t.directory
-	}
-	if pid := t.pidLocked(); pid > 0 && !t.exited() {
-		if directory, err := sys.WorkingDirectory(pid); err == nil && directory != "" {
-			return directory
-		}
-	}
-	return t.config.Directory
+	return cmp.Or(info.Directory, t.directory, t.config.Directory)
 }
 
-// ForegroundName keeps OS queries outside the session lock.
 func (t *Session) ForegroundName() string {
-	t.guard.Lock()
-	terminal := t.terminal
-	t.guard.Unlock()
-	if terminal == nil {
-		return ""
-	}
-	return terminal.ForegroundName()
+	return t.manager.workers.Inspect(t.id).Foreground
 }
 
 func (t *Session) Done() <-chan struct{} { return t.node.done }
 
-func (t *Session) pumpOutput(reportDirectory bool) {
-	var buffer [8192]byte
-	for {
-		n, err := t.terminal.Read(buffer[:])
-		if n > 0 {
-			t.forwardOutput(buffer[:n], reportDirectory)
-		}
-		if err != nil {
-			exit := t.terminal.Wait()
-			// A program that exits immediately still gets its ready reply first.
-			t.outputMu.Lock()
-			t.outputMu.Unlock()
-			t.terminalExited(exit)
-			return
-		}
+func (t *Session) startLocked(start Startup, size pty.Size, termName string) error {
+	if t.config.SetupError != nil {
+		return t.config.SetupError
 	}
+	l := t.config.Launch
+	l.Cols, l.Rows = size.Cols, size.Rows
+	l.Command = start.Argv
+	l.Args = slices.Clone(l.Args)
+	if start.NoLogin {
+		l.Args = append(l.Args, "--no-login")
+	}
+	if start.NoProfile {
+		l.Args = append(l.Args, "--no-profile")
+	}
+	l.Term = termName
+	l.Output = sessionOutput{t}
+	l.Started = func(info pty.ProcessInfo) {
+		t.pid = info.PID
+		t.process.Shell = info.Shell
+		t.directory = info.Directory
+	}
+	input, err := t.manager.workers.Start(t.id, l)
+	if err != nil {
+		return err
+	}
+	t.stopTimer()
+	t.terminal = input
+	if len(start.Argv) > 0 {
+		t.process.ProgramLine = strings.Join(start.Argv, " ")
+	}
+	go func() {
+		code, err := t.manager.workers.Wait(t.id)
+		// Even an immediately exiting child must follow the readiness reply.
+		t.outputMu.Lock()
+		t.outputMu.Unlock()
+		t.terminalExited(code, err)
+	}()
+	return nil
 }
 
-func (t *Session) forwardOutput(data []byte, reportDirectory bool) {
+type sessionOutput struct{ *Session }
+
+func (t sessionOutput) Write(data []byte) (int, error) {
 	t.outputMu.Lock()
-	var directory string
-	if reportDirectory {
-		directory = t.reports.Observe(&t.modes, data)
-	} else {
-		t.modes.Observe(data)
-	}
+	directory := t.reports.Observe(&t.modes, data)
 	t.guard.Lock()
 	if directory != "" && directory != t.directory {
 		t.directory = directory
@@ -276,6 +262,7 @@ func (t *Session) forwardOutput(data []byte, reportDirectory bool) {
 		_ = owner.Output(data)
 	}
 	t.outputMu.Unlock()
+	return len(data), nil
 }
 
 // AttachOptions supplies the requested terminal size and first-start options.
@@ -347,7 +334,7 @@ func (t *Session) Attach(owner *Attachment, req AttachOptions, ready func(string
 		}
 		t.startInput(owner)
 		if !initial {
-			pty.RequestRedraw(t.terminal)
+			_ = t.manager.workers.Redraw(t.id)
 		}
 	}
 	abort := err != nil && initial && !t.exited() && !t.stoppingLocked() &&
@@ -401,7 +388,7 @@ func (t *Session) prepareAttachment(req AttachOptions) (Snapshot, bool, error) {
 		if req.Startup.configured() {
 			return Snapshot{}, initial, errors.New("startup options require a new managed shell")
 		}
-		if err := t.terminal.Resize(req.Size); err != nil {
+		if err := t.manager.workers.Resize(t.id, req.Size.Cols, req.Size.Rows); err != nil {
 			return Snapshot{}, initial, err
 		}
 	}
@@ -430,39 +417,31 @@ func (t *Session) Detach(owner *Attachment, retention *time.Duration) (Detachmen
 			return Detachment{}, PinFailure{err}
 		}
 	}
-	released, err := t.releaseInputLocked(owner)
+	released := t.releaseInputLocked(owner)
 	if released {
 		t.reapUnretainedLocked()
 	}
 	pinned, until := t.pinStateLocked()
 	t.guard.Unlock()
-	if err != nil {
-		t.Close()
-	}
-	return Detachment{Released: released, Pinned: pinned, PinUntil: until}, err
+	return Detachment{Released: released, Pinned: pinned, PinUntil: until}, nil
 }
 
 // Even after the process exits, an old input pump still needs to be stopped.
-func (t *Session) releaseInputLocked(owner *Attachment) (bool, error) {
+func (t *Session) releaseInputLocked(owner *Attachment) bool {
 	active := t.active == owner
 	if owner.input == nil || !active && !t.exited() {
-		return false, nil
+		return false
 	}
 	input := owner.input
-	err := input.Stop()
-	defer func() { owner.input = nil }()
+	input.Stop()
+	owner.input = nil
 	if !active {
-		return false, nil
-	}
-	if err != nil {
-		t.stopReason = "terminal input cancellation failed"
-		t.endLocked(nodeWithdrawn)
-		return false, err
+		return false
 	}
 	t.manager.forest.releaseInput(input.claim)
 	t.active = nil
 	t.detached = time.Now()
-	return true, nil
+	return true
 }
 
 func (t *Session) endLocked(state nodeState) (*Attachment, bool) {
@@ -471,7 +450,7 @@ func (t *Session) endLocked(state nodeState) (*Attachment, bool) {
 	}
 	old := t.active
 	// Exit can precede the control loop's release. Revoke new writes now;
-	// Detach will interrupt and drain any write already in flight.
+	// Detach will drain any frame already in flight.
 	if old != nil {
 		old.input.stopped.Store(true)
 	}
@@ -484,7 +463,7 @@ func (t *Session) ResizeAttached(owner *Attachment, size pty.Size) error {
 	t.guard.Lock()
 	defer t.guard.Unlock()
 	if t.active == owner {
-		return t.terminal.Resize(size)
+		return t.manager.workers.Resize(t.id, size.Cols, size.Rows)
 	}
 	return nil
 }
@@ -493,7 +472,7 @@ func (t *Session) Redraw(owner *Attachment) {
 	t.guard.Lock()
 	defer t.guard.Unlock()
 	if t.active == owner {
-		pty.RequestRedraw(t.terminal)
+		_ = t.manager.workers.Redraw(t.id)
 	}
 }
 

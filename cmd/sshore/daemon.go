@@ -261,6 +261,7 @@ func runDaemon() (result error) {
 		logger.Warn("could not request delegated user scope", "error", scopeErr)
 	}
 	tasks := &daemonTasks{idle: make(chan struct{}, 1), log: logger, accountID: record.UID}
+	defer tasks.removeWorkerKeys()
 	activity := &daemonActivity{tasks: tasks, record: record, host: localHostInfo()}
 	if err = writeStateJSON(path, record); err != nil {
 		return err

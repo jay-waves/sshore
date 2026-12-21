@@ -39,7 +39,7 @@ result<void> prepare_directory(spawn_options &options) {
 namespace {
 constexpr auto managed = std::to_array<str_view>({
     "SSHO", "SSHORE", "SSHO_ID", "SSHORE_ID", "SSHO_HOME", "SSHORE_HOME",
-    "SSHO_STATE_DIR", "SSHORE_STATE_DIR"
+    "SSHO_STATE_DIR", "SSHORE_STATE_DIR", "SSHO_WORKER_KEYS"
 });
 
 constexpr bool matches(auto key, str_view name, bool fold = false) {

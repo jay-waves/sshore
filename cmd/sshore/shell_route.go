@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/sys"
 	termui "github.com/jay-waves/sshore/internal/term"
 	"github.com/jay-waves/sshore/internal/tmux"
 	"golang.org/x/term"
@@ -243,7 +244,7 @@ func (s *shellTask) createRouteShell(req shellSwitchRequest) (*shellTask, error)
 		}
 		return target, nil
 	}
-	directory, err := tmux.ResolveStartupDirectory(req.Directory, req.StartupDirectory)
+	directory, err := sys.ResolveStartupDirectory(req.Directory, req.StartupDirectory)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +252,7 @@ func (s *shellTask) createRouteShell(req shellSwitchRequest) (*shellTask, error)
 	if s.hosted {
 		return s.registry.registerHostedShell(create)
 	}
-	home := tmux.EnvValue(s.environment, "SSHO_HOME")
+	home := sys.EnvValue(s.environment, "SSHO_HOME")
 	if home == "" {
 		var err error
 		home, err = sshoHomePath()

@@ -177,6 +177,10 @@ struct linux_session final : session {
     }
 
     ~linux_session() override { (void)close(); }
+    u32 process_id() const override { return static_cast<u32>(child); }
+    str directory() const override {
+        return reaped ? str{} : process::working_directory(process_id()).value_or("");
+    }
     str foreground_name() override {
         std::lock_guard lock(mutex);
         if (closed || reaped) return {};
@@ -324,6 +328,7 @@ result<box<session>> start_local(const spawn_options &options) {
     }
     TRY_VALUE(executable, shell_path(shell, entries.get("PATH"), options.directory));
     const auto name = std::filesystem::path(shell).filename().string();
+    state->shell_name = name;
     vec<str> args{shell};
     if (!options.command.empty()) {
         args.push_back("-c");

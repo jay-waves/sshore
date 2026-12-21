@@ -36,41 +36,19 @@ func runKeygen(args cliArguments) (int, error) {
 			return 1, err
 		}
 	}
-	pub, private, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		return 1, err
-	}
-	defer clear(private)
-	var block *pem.Block
 	passphrase, err := readKeyPassphrase()
 	if err != nil {
 		return 1, err
 	}
 	defer clear(passphrase)
-	if len(passphrase) == 0 {
-		block, err = ssh.MarshalPrivateKey(private, "")
-	} else {
-		block, err = ssh.MarshalPrivateKeyWithPassphrase(private, "", passphrase)
-	}
-	if err != nil {
-		return 1, err
-	}
-	key, err := ssh.NewPublicKey(pub)
-	if err != nil {
-		return 1, err
-	}
 	if args.operand(0) == "" {
 		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
 			return 1, err
 		}
 	}
-	privatePEM := pem.EncodeToMemory(block)
-	defer clear(privatePEM)
-	if err := writeKeyFile(target, privatePEM); err != nil {
+	key, err := createKeyPair(target, passphrase)
+	if err != nil {
 		return 1, err
-	}
-	if err := writeKeyFile(target+".pub", ssh.MarshalAuthorizedKey(key)); err != nil {
-		return 1, errors.Join(err, os.Remove(target))
 	}
 	fmt.Fprintf(os.Stdout, "%s  %s.pub\n", ssh.FingerprintSHA256(key), cleanText(target))
 	digest := sha256.Sum256(key.Marshal())
@@ -119,4 +97,34 @@ func writeKeyFile(name string, data []byte) error {
 		return errors.Join(err, os.Remove(name))
 	}
 	return nil
+}
+
+func createKeyPair(target string, passphrase []byte) (ssh.PublicKey, error) {
+	pub, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(private)
+	var block *pem.Block
+	if len(passphrase) == 0 {
+		block, err = ssh.MarshalPrivateKey(private, "")
+	} else {
+		block, err = ssh.MarshalPrivateKeyWithPassphrase(private, "", passphrase)
+	}
+	if err != nil {
+		return nil, err
+	}
+	key, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		return nil, err
+	}
+	privatePEM := pem.EncodeToMemory(block)
+	defer clear(privatePEM)
+	if err := writeKeyFile(target, privatePEM); err != nil {
+		return nil, err
+	}
+	if err := writeKeyFile(target+".pub", ssh.MarshalAuthorizedKey(key)); err != nil {
+		return nil, errors.Join(err, os.Remove(target))
+	}
+	return key, nil
 }

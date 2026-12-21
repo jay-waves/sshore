@@ -25,6 +25,10 @@ struct pane {
     spawn_options options;
     box<session> child;
     bool requested{}, started{}, input_closed{}, drained{};
+    // A managed PTY merges terminal stderr into stdout. The negotiated SSH
+    // extended stream carries length-prefixed snapshots, never terminal bytes.
+    bool metadata{}, refresh{};
+    str report;
     wait_result exit;
     std::array<std::byte, 16384> inbound{}, outbound{};
     std::span<const std::byte> input, output;
@@ -47,6 +51,7 @@ struct pane {
             else if (name == "SSHO_HOME") p.options.home = value;
             else if (name == "SSHO_DIRECTORY") p.options.directory = value;
             else if (name == "SSHO_EXECUTABLE") p.options.hosted_executable = value;
+            else if (name == "SSHO_INFO" && str_view(value) == "1") p.metadata = true;
             else if (name == "SSHO_ARG") p.options.arguments.emplace_back(value);
             else if (name == "SSHO_NO_PROFILE") p.options.no_profile = true;
             else return 1;
@@ -77,7 +82,8 @@ struct pane {
         };
         callbacks.channel_signal_function = [](ssh_session, ssh_channel, const char *name, void *data) {
             auto &p = *static_cast<pane *>(data);
-            if (p.child) (void)p.child->signal(name);
+            if (p.metadata && str_view(name) == "INFO@sshore") p.refresh = true;
+            else if (p.child) (void)p.child->signal(name);
         };
     }
 
@@ -89,6 +95,7 @@ struct pane {
         auto created = start_local(options);
         if (!created) return 1;
         child = std::move(*created);
+        refresh = metadata;
         return 0;
     }
 
@@ -97,6 +104,24 @@ struct pane {
         auto ch = channel.get();
         if (ssh_channel_is_closed(ch)) return false;
         if (!child) return !started;
+        if (refresh && report.empty()) {
+            refresh = false;
+            auto data = std::to_string(child->process_id()) + '\0' + child->shell_name +
+                        '\0' + child->directory() + '\0' + child->foreground_name();
+            if (data.size() > 65535) return false;
+            report.push_back(static_cast<char>(data.size() >> 8));
+            report.push_back(static_cast<char>(data.size()));
+            report += data;
+        }
+        if (!report.empty()) {
+            auto count = std::min<usize>(report.size(), ssh_channel_window_size(ch));
+            if (!count) return true;
+            int n = ssh_channel_write_stderr(ch, report.data(), static_cast<u32>(count));
+            if (n == SSH_AGAIN) return true;
+            if (n < 0) return false;
+            report.erase(0, static_cast<usize>(n));
+            if (!report.empty()) return true;
+        }
         if (!exit.exited) {
             auto state = child->wait();
             if (!state) return false;

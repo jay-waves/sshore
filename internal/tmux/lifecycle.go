@@ -68,7 +68,7 @@ func (t *Session) completeClose(owner *Attachment) {
 		owner.Close()
 	}
 	if t.terminal != nil {
-		_ = t.terminal.Close()
+		_ = t.manager.workers.Close(t.id)
 	}
 	t.manager.forest.setParent(t.node, nil)
 	if t.events.Closed != nil {
@@ -110,7 +110,7 @@ func (t *Session) stopTerminal() error {
 		t.Close()
 		return nil
 	}
-	if err := terminal.Stop(); err != nil {
+	if err := t.manager.workers.Cancel(t.id); err != nil {
 		t.guard.Lock()
 		if !t.exited() {
 			t.stopReason = ""
@@ -132,24 +132,15 @@ func (t *Session) waitForClose(timeout time.Duration, detail string) error {
 	}
 }
 
-func (t *Session) terminalExited(err error) {
+func (t *Session) terminalExited(code int, err error) {
 	t.guard.Lock()
 	owner, ok := t.beginCloseLocked()
-	exit := Exit{Err: err, Reason: t.stopReason}
+	exit := Exit{Code: code, Err: err, Reason: t.stopReason}
 	t.guard.Unlock()
 	if !ok {
 		return
 	}
 	defer t.completeClose(owner)
-	if err != nil {
-		exit.Code = 1
-		if e, ok := errors.AsType[interface {
-			error
-			ExitCode() int
-		}](err); ok {
-			exit.Code = e.ExitCode()
-		}
-	}
 	if t.events.Exit != nil {
 		t.events.Exit(owner, exit)
 	}

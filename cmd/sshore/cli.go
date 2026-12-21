@@ -145,10 +145,11 @@ func runShell(parsed cliArguments) (int, error) {
 		}
 	}
 	if runtime.GOOS == "windows" && parsed.task.scope == taskMount {
-		if distro, _, ok := wsl.ParseUNC(parsed.startupDirectory); ok {
+		if distro, guestPath, ok := wsl.ParseUNC(parsed.startupDirectory); ok {
 			registered, _ := wsl.IsRegistered(distro)
 			if registered {
-				parsed.task.scope = taskLocal
+				parsed.task.scope, parsed.task.host = taskSSH, distro
+				parsed.startupDirectory = guestPath
 				parsed.wslDistribution = distro
 			}
 		}

@@ -9,19 +9,17 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
-	"github.com/jay-waves/sshore/internal/pty"
+	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/tmux"
+	"github.com/jay-waves/sshore/pty"
 )
 
 // shellTask is the daemon endpoint for a terminal session.
@@ -32,10 +30,9 @@ type shellTask struct {
 	attachment  *tmux.Attachment
 	sourceHost  string
 
-	registry        *daemonTasks
-	hosted          bool
-	environment     []string
-	wslDistribution string
+	registry    *daemonTasks
+	hosted      bool
+	environment []string
 }
 
 func (s *shellTask) id() TaskID { return s.session.ID() }
@@ -118,15 +115,10 @@ func (s *shellTask) reportTerminalExit(active *tmux.Attachment, exit tmux.Exit) 
 	reason := exit.Reason
 	if reason == "" {
 		reason = "shell exited"
-		if s.hosted {
-			reason = fmt.Sprintf("shell exited (code %d)", exit.Code)
-			if e, ok := errors.AsType[*exec.ExitError](exit.Err); ok {
-				if status, ok := e.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-					reason = "shell terminated by " + status.Signal().String()
-				}
-			}
-		} else if exit.Err != nil {
+		if exit.Err != nil {
 			reason = exit.Err.Error()
+		} else if exit.Code != 0 || s.hosted {
+			reason = fmt.Sprintf("shell exited (code %d)", exit.Code)
 		}
 	}
 	logutil.WithID(s.registry.log, s.id().String()).Info(fmt.Sprintf("Shell exited (code %d): %s", exit.Code, cleanText(reason)))
@@ -408,38 +400,37 @@ func (s *shellTask) holdTree(conn net.Conn, m message) error {
 	return nil
 }
 
-func (s *shellTask) processConfig(directory string, id TaskID) tmux.ProcessConfig {
-	home, err := sshoHomePath()
-	if err != nil {
-		return tmux.ProcessConfig{
-			Directory: directory, SetupError: err,
-			ReportDirectory: runtime.GOOS == "windows" && !s.hosted,
+func (s *shellTask) processConfig(directory string) tmux.ProcessConfig {
+	l := pty.Launch{Directory: directory, Environment: s.environment, Args: []string{"--shell"}}
+	var err error
+	l.Worker, err = nativeWorkerPath("ssho-pty")
+	if err == nil {
+		l.Home, err = sshoHomePath()
+	}
+	if s.hosted {
+		if err == nil {
+			l.HostedExecutable, err = os.Executable()
+		}
+	} else {
+		l.Environment = s.registry.withImportsLocked(l.Environment)
+	}
+	if err == nil {
+		var dir string
+		dir, err = s.registry.workerKeysLocked()
+		if err == nil {
+			if l.Environment == nil {
+				l.Environment = os.Environ()
+			}
+			l.Environment = append(slices.Clip(l.Environment), "SSHO_WORKER_KEYS="+dir)
 		}
 	}
-	var executable string
-	var setupErr error
-	if s.hosted {
-		executable, setupErr = os.Executable()
-	}
-	environment := s.environment
-	var wslVariables, wslPathVariables []string
-	if !s.hosted {
-		environment, wslVariables, wslPathVariables = s.registry.withImportsLocked(environment)
-	}
-	return tmux.NewProcessConfig(tmux.ProcessOptions{
-		ID: id.String(), Directory: directory, Environment: environment,
-		WSLVariables: wslVariables, WSLPathVariables: wslPathVariables,
-		Home:       home,
-		Executable: executable, SetupError: setupErr,
-		Hosted: s.hosted, WSLDistribution: s.wslDistribution,
-	})
+	return tmux.ProcessConfig{Launch: l, SetupError: err}
 }
 
 // Called while daemonTasks.mu is held by newShell.
-func (s *daemonTasks) withImportsLocked(source []string) ([]string, []string, []string) {
+func (s *daemonTasks) withImportsLocked(source []string) []string {
 	var additions []string
 	var names []string
-	var wslVariables, wslPathVariables []string
 	for _, registered := range s.entries {
 		task, ok := registered.(*daemonResourceTask)
 		if !ok {
@@ -477,14 +468,12 @@ func (s *daemonTasks) withImportsLocked(source []string) ([]string, []string, []
 			}
 			names = append(names, key)
 			additions = append(additions, key+"="+record.HostIP)
-			wslVariables = append(wslVariables, key)
 			continue
 		}
 		if !record.ExposeMountPaths || record.Mountpoint == "" {
 			continue
 		}
 		names = append(names, name, name+"_HOME")
-		wslPathVariables = append(wslPathVariables, name, name+"_HOME")
 		additions = append(additions, name+"="+record.Mountpoint)
 		if strings.HasPrefix(record.RemoteHome, "/") && mountRootContains(record.Remote, record.RemoteHome, record.WindowsPaths) {
 			root := strings.TrimSuffix(path.Clean(record.Remote), "/")
@@ -495,7 +484,7 @@ func (s *daemonTasks) withImportsLocked(source []string) ([]string, []string, []
 		}
 	}
 	if len(names) == 0 {
-		return source, nil, nil
+		return source
 	}
 	env := make([]string, 0, len(source)+len(additions))
 	for _, item := range source {
@@ -511,7 +500,7 @@ func (s *daemonTasks) withImportsLocked(source []string) ([]string, []string, []
 			env = append(env, item)
 		}
 	}
-	return append(env, additions...), wslVariables, wslPathVariables
+	return append(env, additions...)
 }
 
 func requestShellRetention(c io.ReadWriter, request message) error {
@@ -591,4 +580,45 @@ func (s *shellTask) retainedChildren() []retainedShell {
 		return cmp.Or(cmp.Compare(a.Host, b.Host), cmp.Compare(a.Instance, b.Instance))
 	})
 	return retained[:min(len(retained), 64)]
+}
+
+// The daemon owns both ends of the local transport. Never reuse a user's SSH
+// identity or accept a key directory from a shell creation request.
+func (s *daemonTasks) workerKeysLocked() (string, error) {
+	if s.workerKeys != "" {
+		return s.workerKeys, nil
+	}
+	root, err := daemonDirectory()
+	if err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(root, "pty-")
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		if s.workerKeys == "" {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+	if err := sys.EnsurePrivateStatePath(dir, true); err != nil {
+		return "", err
+	}
+	for _, name := range []string{"ssho_client", "ssho_host"} {
+		if _, err := createKeyPair(filepath.Join(dir, name), nil); err != nil {
+			return "", err
+		}
+	}
+	s.workerKeys = dir
+	return dir, nil
+}
+
+func (s *daemonTasks) removeWorkerKeys() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.workerKeys != "" {
+		if err := os.RemoveAll(s.workerKeys); err != nil {
+			s.log.Warn("remove PTY keys", "error", err)
+		}
+	}
 }

@@ -10,7 +10,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/tmux"
+	"github.com/jay-waves/sshore/internal/sys"
 )
 
 func openNativeShell(ctx context.Context, ref string, id TaskID) (net.Conn, TaskID, error) {
@@ -163,7 +163,7 @@ func startLocalSessionContext(ctx context.Context, o options) (shellSetup, error
 			return empty, err
 		}
 	}
-	dir, err = tmux.ResolveStartupDirectory(dir, o.startupDirectory)
+	dir, err = sys.ResolveStartupDirectory(dir, o.startupDirectory)
 	if err != nil {
 		return empty, err
 	}

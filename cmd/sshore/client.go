@@ -18,9 +18,9 @@ import (
 
 	logutil "github.com/jay-waves/sshore/internal/log"
 	transportio "github.com/jay-waves/sshore/internal/ssh"
+	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/term"
 	"github.com/jay-waves/sshore/internal/termui"
-	"github.com/jay-waves/sshore/internal/tmux"
 	xterm "golang.org/x/term"
 )
 
@@ -1069,7 +1069,7 @@ func reconnectCommand(o options) string {
 		if runtime.GOOS == "windows" {
 			return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 		}
-		return tmux.QuotePOSIX(s)
+		return sys.QuotePOSIX(s)
 	}
 	selector := o.session
 	if o.instance != 0 {

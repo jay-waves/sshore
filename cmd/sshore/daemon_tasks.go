@@ -22,16 +22,20 @@ type daemonTask interface {
 var errDaemonDraining = errors.New("daemon is shutting down")
 
 type daemonTasks struct {
-	log       *slog.Logger
-	sessions  tmux.Manager
-	draining  bool
-	mu        sync.Mutex
-	idle      chan struct{}
-	entries   map[TaskID]daemonTask
-	accountID string
+	log        *slog.Logger
+	sessions   tmux.Manager
+	workerKeys string
+	draining   bool
+	mu         sync.Mutex
+	idle       chan struct{}
+	entries    map[TaskID]daemonTask
+	accountID  string
 }
 
 func (s *daemonTasks) newShell(req shellCreateRequest, hosted bool, distro string) (*shellTask, error) {
+	if distro != "" {
+		return nil, errors.New("WSL shell requires the guest daemon")
+	}
 	s.mu.Lock()
 	id := s.nextTaskNumberLocked(TaskShell)
 	err := s.admitLocked(id)
@@ -44,7 +48,7 @@ func (s *daemonTasks) newShell(req shellCreateRequest, hosted bool, distro strin
 		terminalParent = req.parent.session
 	}
 	task := &shellTask{
-		registry: s, hosted: hosted, environment: req.Env, wslDistribution: distro,
+		registry: s, hosted: hosted, environment: req.Env,
 	}
 	var logger *slog.Logger
 	if s.log != nil {
@@ -55,7 +59,7 @@ func (s *daemonTasks) newShell(req shellCreateRequest, hosted bool, distro strin
 		startTimeout = 30 * time.Second
 	}
 	task.session, err = s.sessions.Create(tmux.SessionConfig{
-		ID: id, Parent: terminalParent, Process: task.processConfig(req.Directory, id),
+		ID: id, Parent: terminalParent, Process: task.processConfig(req.Directory),
 		Logger:       logger,
 		StartTimeout: startTimeout, RetryStart: hosted,
 		Events: tmux.Events{

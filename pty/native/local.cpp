@@ -13,6 +13,7 @@
 #include <array>
 #include <condition_variable>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -47,6 +48,7 @@ struct windows_session final : session {
     opt<int> exit_code;
 
     ~windows_session() override { (void)close(); }
+    u32 process_id() const override { return GetProcessId(process.get()); }
     str foreground_name() override {
         std::lock_guard lock(mutex);
         if (closed || exit_code) return {};
@@ -79,6 +81,8 @@ struct windows_session final : session {
         TRY_VALUE(values, environment::inherit(options));
         TRY_VALUE(shell, shell_command(options, values, directory));
         auto &[executable, command] = shell;
+        const auto name = std::filesystem::path(executable).filename().u8string();
+        shell_name.assign(reinterpret_cast<const char *>(name.data()), name.size());
         auto env = values.block();
         STARTUPINFOEXW startup{}; startup.StartupInfo.cb = sizeof(startup); startup.lpAttributeList = attrs;
         wil::unique_process_information info;

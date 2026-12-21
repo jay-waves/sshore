@@ -43,6 +43,10 @@ struct wait_result {
 class session {
 public:
     virtual ~session() = default;
+    // The endpoint, not the SSH client process, owns these identifiers.
+    ssho::str shell_name;
+    virtual ssho::u32 process_id() const { return 0; }
+    virtual ssho::str directory() const { return {}; }
     virtual ssho::str foreground_name() { return {}; }
     virtual ssho::result<read_result> read(std::span<std::byte> output) = 0;
     virtual ssho::result<ssho::usize> write(ssho::bytes_view input) = 0;

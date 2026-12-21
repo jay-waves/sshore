@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/pty"
 	"github.com/jay-waves/sshore/internal/term"
 )
 
@@ -252,7 +251,7 @@ func (a *Attachment) readInput(input *inputLease) {
 }
 
 type inputLease struct {
-	terminal *pty.Terminal
+	terminal io.Writer
 	claim    *reservation
 	mu       sync.Mutex
 	stopped  atomic.Bool
@@ -266,19 +265,11 @@ func (l *inputLease) Write(p []byte) (int, error) {
 	}
 	return l.terminal.Write(p)
 }
-func (l *inputLease) Stop() error {
+func (l *inputLease) Stop() {
 	l.stopped.Store(true)
-	err := l.terminal.SetWriteDeadline(time.Now())
-	// A device without usable cancellation cannot safely transfer input ownership.
-	if err != nil {
-		_ = l.terminal.Close()
-	}
+	// Wait for the last accepted frame before transferring ownership.
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	return l.terminal.SetWriteDeadline(time.Time{})
+	l.mu.Unlock()
 }
 
 func writeFull(w io.Writer, data []byte) error {

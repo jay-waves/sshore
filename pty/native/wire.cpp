@@ -16,6 +16,8 @@ using namespace ssho;
 
 namespace pty {
 str key_path(str_view file) {
+    if (auto dir = std::getenv("SSHO_WORKER_KEYS"); dir && *dir)
+        return str(dir) + "/" + str(file);
 #ifdef _WIN32
     auto home = std::getenv("USERPROFILE");
 #else

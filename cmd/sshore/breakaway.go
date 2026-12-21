@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/sys"
-	"github.com/jay-waves/sshore/internal/tmux"
 )
 
 type breakawayRequest struct {
@@ -48,7 +47,11 @@ func runBreakaway(o options) (int, error) {
 	}
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
-		return tmux.IsManagedEnvironmentKey(key)
+		switch strings.ToUpper(key) {
+		case "SSHO", "SSHORE", "SSHO_ID", "SSHORE_ID", "SSHO_HOME", "SSHORE_HOME", "SSHO_STATE_DIR", "SSHORE_STATE_DIR", "SSHO_WORKER_KEYS":
+			return true
+		}
+		return false
 	})
 	record, err := ensureLocalDaemonContext(ctx)
 	if err != nil {
@@ -92,7 +95,7 @@ func breakawayCommand(ctx context.Context, directory string, argv []string) (*ex
 	if err != nil {
 		return nil, err
 	}
-	cwd, err = tmux.ResolveStartupDirectory(cwd, directory)
+	cwd, err = sys.ResolveStartupDirectory(cwd, directory)
 	if err != nil {
 		return nil, err
 	}
