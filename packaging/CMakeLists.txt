@@ -1,9 +1,9 @@
-add_custom_target(runtime DEPENDS ssho mount tunnel ssho-pty ssho-shell)
+add_custom_target(runtime DEPENDS ssho mount tunnel ssho-pty)
 if(WIN32)
     add_executable(ssho-setup ../common/windows/setup_windows.cpp)
     target_link_libraries(ssho-setup PRIVATE advapi32)
     install(TARGETS ssho-setup RUNTIME DESTINATION . COMPONENT ssho)
-    add_dependencies(runtime corepty ssho-setup)
+    add_dependencies(runtime ssho-setup)
 endif()
 
 add_custom_target(installers

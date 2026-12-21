@@ -24,7 +24,7 @@ FetchContent_Declare(spdlog
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_MakeAvailable(capy corosio cxxopts spdlog)
 
-if(WIN32 AND ("tunnel" IN_LIST SSHO_COMPONENTS OR "pty" IN_LIST SSHO_COMPONENTS OR SSHO_PTY_MVP))
+if(WIN32)
     set(WIL_BUILD_TESTS OFF CACHE BOOL "" FORCE)
     set(WIL_BUILD_PACKAGING OFF CACHE BOOL "" FORCE)
     FetchContent_Declare(wil

@@ -6,8 +6,6 @@
     "patch": 0
   },
   "configurePresets": [
-    { "name": "pty", "inherits": "windows-x64", "cacheVariables": { "SSHO_COMPONENTS": "pty" } },
-    { "name": "pty-linux", "inherits": "linux-x64", "cacheVariables": { "SSHO_COMPONENTS": "pty" } },
     {
       "name": "base",
       "hidden": true,
@@ -16,28 +14,48 @@
       "installDir": "${sourceDir}/dist",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     },
-    { "name": "ssho", "inherits": "base", "cacheVariables": { "SSHO_COMPONENTS": "ssho" } },
-    { "name": "corepty", "inherits": "base", "cacheVariables": { "SSHO_COMPONENTS": "corepty" } },
-    { "name": "pty-component", "inherits": "base", "cacheVariables": { "SSHO_COMPONENTS": "pty" } },
-    { "name": "mount", "inherits": "base", "cacheVariables": { "SSHO_COMPONENTS": "mount" } },
-    { "name": "tunnel", "inherits": "base", "cacheVariables": { "SSHO_COMPONENTS": "tunnel" } },
-    { "name": "windows-x64", "inherits": "base", "displayName": "Windows x64 (Ninja, MSVC)" },
-    { "name": "linux-x64", "inherits": "base", "displayName": "Linux x64 (Ninja)" }
+    { "name": "ssho", "inherits": "base", "cacheVariables": { "SSHO_GO_ONLY": "ON" } },
+    {
+      "name": "windows-x64",
+      "inherits": "base",
+      "displayName": "Windows x64 (Ninja, MSVC)",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
+      "name": "linux-x64",
+      "inherits": "base",
+      "displayName": "Linux x64 (Ninja)",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+    }
   ],
   "buildPresets": [
-    { "name": "pty", "configurePreset": "pty", "targets": ["ssho-pty"] },
-    { "name": "pty-linux", "configurePreset": "pty-linux", "targets": ["ssho-pty"] },
-    { "name": "ssho", "configurePreset": "ssho", "targets": ["ssho"] },
-    { "name": "corepty", "configurePreset": "corepty", "targets": ["corepty"] },
-    { "name": "pty-component", "configurePreset": "pty-component", "targets": ["ssho-pty"] },
-    { "name": "mount", "configurePreset": "mount", "targets": ["mount"] },
-    { "name": "tunnel", "configurePreset": "tunnel", "targets": ["tunnel"] },
-    { "name": "windows-x64", "configurePreset": "windows-x64" },
-    { "name": "linux-x64", "configurePreset": "linux-x64" }
+    { "name": "ssho", "configurePreset": "ssho" },
+    {
+      "name": "windows-x64",
+      "configurePreset": "windows-x64",
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"}
+    },
+    {
+      "name": "linux-x64",
+      "configurePreset": "linux-x64",
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux"}
+    }
   ],
   "testPresets": [
-    { "name": "ssho", "configurePreset": "ssho", "output": { "outputOnFailure": true } },
-    { "name": "windows-x64", "configurePreset": "windows-x64", "filter": { "exclude": { "label": "integration" } }, "output": { "outputOnFailure": true } },
-    { "name": "linux-x64", "configurePreset": "linux-x64", "filter": { "exclude": { "label": "integration" } }, "output": { "outputOnFailure": true } }
+    { "name": "ssho", "configurePreset": "ssho", "output": {"outputOnFailure": true} },
+    {
+      "name": "windows-x64",
+      "configurePreset": "windows-x64",
+      "filter": {"exclude": {"label": "integration"}},
+      "output": {"outputOnFailure": true},
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"}
+    },
+    {
+      "name": "linux-x64",
+      "configurePreset": "linux-x64",
+      "filter": {"exclude": {"label": "integration"}},
+      "output": {"outputOnFailure": true},
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux"}
+    }
   ]
 }

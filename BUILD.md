@@ -24,19 +24,20 @@ ctest --preset ssho
 GOWORK="$PWD/target/ssho/go.work" go vet ./...
 ```
 
-### Components
+### Build targets
 
-| Preset and target | Outputs |
+Configure once with the platform preset. Select a target in the same build tree to reuse
+dependencies, for example `cmake --build --preset windows-x64 --target ssho-pty`.
+
+| Target | Outputs |
 | --- | --- |
 | [`ssho`](cmd/sshore/CMakeLists.txt) | Go client and daemon |
+| [`ssho-pty`](pty/CMakeLists.txt) | SSH terminal client, shell worker and Windows CorePTY DLL |
 | [`mount`](mount/CMakeLists.txt) | Mount and export workers, WinFsp adapter on Windows |
 | [`tunnel`](tunnel/CMakeLists.txt) | Capture and forward workers, eBPF library on Linux |
-| [`pty`](pty/CMakeLists.txt) | Native SSH terminal client and shell worker on Windows and Linux |
-| [`corepty`](pty/corepty/CMakeLists.txt) | Windows terminal DLL, with optional `corepty-probe` target |
 
-Configure and build one component with `cmake --preset mount` and `cmake --build --preset mount`.
-In a full tree use `cmake --build --preset windows-x64 --target mount` to reuse dependencies.
-Select a custom combination in a separate build directory with `-DSSHO_COMPONENTS="ssho;tunnel"`.
+The `ssho` preset configures only Go and skips native compiler and dependency discovery.
+Platform presets configure all native dependencies, even for a single build target.
 
 ### Linux amd64 and WSL
 
@@ -63,7 +64,7 @@ ctest --preset windows-x64
 cmake --install target/windows-x64 --component ssho
 ```
 
-[CorePTY](pty/corepty/CMakeLists.txt) builds the pinned CoreHost revision with Ninja.
+[CorePTY](cmake/CorePTY.cmake) builds the pinned CoreHost revision with Ninja.
 The [patch](cmake/patches/corehost.patch) skips the GUI and includes only the
 libraries required by the DLL and probe.
 The workers use [libssh](cmake/Libssh.cmake) with Mbed TLS on Windows.
@@ -77,12 +78,12 @@ signed drivers without running the WinFsp installer. The mount worker loads `ssh
 
 [Glaze.cmake](cmake/Glaze.cmake) is outside the build graph. Normal builds do not fetch Glaze.
 For a local experiment, include the module and link only the experimental target to
-`glaze::glaze`. The module disables forced inlining and enables C++26 reflection on GCC 16+
-with `-freflection`. MSVC uses Glaze's C++23 support.
+`glaze::glaze`. It uses the project C++23 standard with reflection and forced inlining disabled.
 
 ### macOS arm64
 
-To cross-build macOS arm64 from Linux, use a dedicated build tree.
+macOS builds only the Go CLI and daemon. Native workers require Windows or Linux x64.
+To cross-build the Go binary from Linux, use a dedicated build tree.
 
 ```sh
 cmake --preset ssho -B target/darwin-arm64

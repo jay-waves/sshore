@@ -17,7 +17,6 @@ target_link_libraries(ssho-sftp
 add_executable(ssho-mount)
 target_link_libraries(ssho-mount PRIVATE ssho-sftp)
 if(WIN32)
-    enable_language(RC)
     include(WinFsp)
     add_library(ssho-fsp SHARED mount_windows.cpp ../common/windows/entry_windows.cpp
         ../common/windows/driver.c ../common/windows/version.rc)
