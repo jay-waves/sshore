@@ -430,6 +430,11 @@ func Start(ctx context.Context, o Options, diagnostic io.Writer) (process *Proce
 	if err != nil {
 		return nil, err
 	}
+	return StartConnected(ctx, client, o, diagnostic)
+}
+
+// StartConnected transfers an authenticated client to the managed command.
+func StartConnected(ctx context.Context, client *Client, o Options, diagnostic io.Writer) (process *Process, err error) {
 	stop := context.AfterFunc(ctx, func() { client.Close() })
 	defer func() {
 		if process == nil {

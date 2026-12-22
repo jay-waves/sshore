@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/wsl"
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 )
 
 func startWSLEcho(t *testing.T, distro, protocol string) (string, string) {
@@ -91,33 +91,45 @@ func TestWSLVSock(t *testing.T) {
 	worker := fmt.Sprintf("systemd-run --user --scope --quiet -p Delegate=yes -- '%s/ssho-shell' --host-key '%s/host' --authorized-key '%s/client.pub'", linux, root, root)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	t.Run("DaemonFlows", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-		t.Cleanup(cancel)
-		cmd := exec.CommandContext(ctx, filepath.Join(filepath.Dir(client), "ssho-capture.exe"),
-			"--wsl", distro, "--worker", linux+"/ssho-forward", "--daemon-port", port)
+	t.Run("AccountChannels", func(t *testing.T) {
+		cmd := exec.CommandContext(ctx, filepath.Join(filepath.Dir(client), "ssho-pty.exe"),
+			"--wsl", distro, "--service", "--worker", "'"+linux+"/ssho-shell'")
 		cmd.Stderr = os.Stderr
-		bridge, err := wsl.StartBridge(ctx, cmd)
+		peer, err := sshio.DialWorker(ctx, cmd, distro)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{"owner", "attachment", "switch"} {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				conn, err := bridge.Dial(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer conn.Close()
-				conn.SetDeadline(time.Now().Add(5 * time.Second))
-				if _, err := io.WriteString(conn, name); err != nil {
-					t.Fatal(err)
-				}
-				got := make([]byte, len(name))
-				if _, err := io.ReadFull(conn, got); err != nil || string(got) != name {
-					t.Fatalf("daemon flow %q: %v", got, err)
-				}
-			})
+		defer peer.Close()
+		service, err := peer.Start("ssho service", os.Stderr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var hello [1]byte
+		if _, err := io.ReadFull(service, hello[:]); err != nil || hello[0] != 1 {
+			t.Fatalf("service greeting %x: %v", hello, err)
+		}
+		service.Close()
+		if other, err := peer.Start("sh", os.Stderr); err == nil {
+			other.Close()
+			t.Fatal("account endpoint accepted an unrelated command")
+		}
+		if other, err := peer.DialTCP(ctx, "127.0.0.2:"+port); err == nil {
+			other.Close()
+			t.Fatal("account endpoint accepted another destination")
+		}
+		for _, name := range []string{"owner", "attachment"} {
+			stream, err := peer.DialTCP(ctx, "127.0.0.1:"+port)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.Close()
+			if _, err := io.WriteString(stream, name); err != nil {
+				t.Fatal(err)
+			}
+			got := make([]byte, len(name))
+			if _, err := io.ReadFull(stream, got); err != nil || string(got) != name {
+				t.Fatalf("stream %q: %v", got, err)
+			}
 		}
 	})
 	workerCommand := func(host, key string, args ...string) *exec.Cmd {

@@ -11,10 +11,9 @@ An interactive `shell` without `--no-login` or
 does not match. The plain session has no task, so detach, mount, and tunnel
 stay unavailable. `attach` and reconnect keep the protocol check.
 
-On Windows, `WslLaunch` runs `ssho service` for managed shell setup. The guest daemon
-owns the task. The client uses [Yamux over WSL 2 VSOCK](wsl-transport.md) to reach
-its data endpoint for ownership, attachment and shell switches. Install `ssho-capture.exe`
-beside the client and `/usr/lib/ssho/ssho-forward` in the guest.
+On Windows the [WSL 2 transport](wsl-transport.md) runs the same SSH service request
+and daemon channels over one Hyper-V socket. Install `ssho-pty.exe` beside the client,
+`/usr/lib/ssho/ssho-shell` in the guest and `ssho` on the guest account's PATH.
 `mount DISTRO` keeps its UNC shortcut.
 
 `ssho tunnel DISTRO` returns a virtual IP for TCP on the distribution's `127.0.0.1`.

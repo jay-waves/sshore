@@ -336,6 +336,7 @@ int main(int argc, char **argv) try {
         ("client-key", "Worker client private key", cxxopts::value<str>())
 #ifdef _WIN32
         ("no-profile", "Skip shell startup files")
+        ("service", "Connect the SSH client to the WSL account service")
         ("wsl", "WSL distribution", cxxopts::value<str>())
         ("plain-wsl", "Open a WSL console directly", cxxopts::value<str>())
         ("worker", "Trusted WSL worker command", cxxopts::value<str>()->default_value(
@@ -357,6 +358,16 @@ int main(int argc, char **argv) try {
 #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
+    if (args.count("service")) {
+        if (!args.count("wsl") || separator != end ||
+            args.arguments().size() != 2 + args.count("worker"))
+            throw std::invalid_argument("use --service --wsl DISTRO [--worker COMMAND]");
+        route.distro = args["wsl"].as<str>();
+        if (route.distro.empty()) throw std::invalid_argument("empty WSL distribution");
+        route.command = args["worker"].as<str>() + " --service";
+        initialize_network();
+        return pty::over_worker(route, pty::relay_stdio);
+    }
     if (args.count("wsl")) {
         route.distro = args["wsl"].as<str>();
         route.command = args["worker"].as<str>();
@@ -409,8 +420,7 @@ int main(int argc, char **argv) try {
         if (!managed) throw std::invalid_argument("worker options need a managed endpoint");
         value = args[name].as<str>();
     };
-    managed_option("term", "Requested terminal type", cxxopts::value<str>())
-        ("task-id", launch.task_id);
+    managed_option("task-id", launch.task_id);
     managed_option("home", launch.home);
     managed_option("directory", launch.directory);
     managed_option("hosted-executable", launch.hosted_executable);

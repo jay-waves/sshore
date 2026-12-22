@@ -302,42 +302,7 @@ task<results<>> accept_local_sockets(csio::io_context &context,
     auto [start_error] = co_await startup.begin(*multiplexer, tunnel_role::capture, config.setup);
     if (start_error)
         co_return {start_error};
-    auto executor = co_await capy::this_coro::executor;
-    auto start_flow = [&](csio::tcp_socket local, u16 port,
-                          std::shared_ptr<capture_type> capture = {}, u16 reflected = 0) {
-        capy::run_async(
-            executor,
-            [](auto result) noexcept {
-                using Result = std::decay_t<decltype(result)>;
-                if constexpr (std::is_same_v<Result, std::exception_ptr>) {
-                    if (result)
-                        spdlog::error("local tunnel flow raised an exception");
-                } else if (std::get<0>(result) && std::get<0>(result) != capy::error::canceled) {
-                    spdlog::debug("local tunnel flow ended: {}", std::get<0>(result).message());
-                }
-            })(relay_local_socket(multiplexer, std::move(local), port, std::move(capture), reflected));
-    };
-#ifdef _WIN32
-    if (config.daemon_flows) {
-        // Each request names a one-shot Windows loopback listener. The guest
-        // destination stays fixed for the lifetime of this Yamux connection.
-        stdio_stream requests;
-        for (;;) {
-            arr<u8, 34> request{};
-            auto [ec, n] = co_await capy::read(requests, capy::mutable_buffer(request.data(), request.size()));
-            if (ec || n != request.size())
-                co_return {ec ? ec : std::make_error_code(std::errc::broken_pipe)};
-            csio::tcp_socket local(context);
-            auto [connect_error] = co_await local.connect(
-                csio::endpoint{csio::ipv4_address::loopback(), load_uint<u16>(request.data())});
-            if (connect_error)
-                continue; // The caller may have canceled this dial.
-            auto [write_error, written] = co_await capy::write(local, capy::const_buffer(request.data() + 2, 32));
-            if (!write_error && written == 32)
-                start_flow(std::move(local), config.target_port);
-        }
-    }
-#else
+#ifndef _WIN32
     tunnel_pool pool;
     if (!config.setup.target) {
         auto &setup = config.setup;
@@ -383,6 +348,7 @@ task<results<>> accept_local_sockets(csio::io_context &context,
             co_return {error};
     }
 #endif
+    auto executor = co_await capy::this_coro::executor;
     auto udp_flows = std::make_shared<udp_flow_table>();
     std::jthread udp_reader;
     if (capture && (config.setup.mask() & 2)) {
@@ -467,7 +433,18 @@ task<results<>> accept_local_sockets(csio::io_context &context,
                 continue;
             }
         }
-        start_flow(std::move(local), destination_port, capture, reflected_port);
+        capy::run_async(
+            executor,
+            [](auto result) noexcept {
+                using Result = std::decay_t<decltype(result)>;
+                if constexpr (std::is_same_v<Result, std::exception_ptr>) {
+                    if (result)
+                        spdlog::error("local tunnel flow raised an exception");
+                } else if (std::get<0>(result) && std::get<0>(result) != capy::error::canceled) {
+                    spdlog::debug("local tunnel flow ended: {}", std::get<0>(result).message());
+                }
+            })(relay_local_socket(multiplexer, std::move(local), destination_port, capture,
+                                  reflected_port));
     }
 }
 

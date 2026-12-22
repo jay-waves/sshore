@@ -16,7 +16,7 @@ import (
 )
 
 // The foreground client owns the SSH transport across its same-host switches.
-func openRemoteShellTransport(ctx context.Context, o *options, transports clientTransports, auth *sshAuthEndpoint, observed *transportio.Destination) (net.Conn, error) {
+func openRemoteShellTransport(ctx context.Context, o *options, transports clientTransports) (net.Conn, error) {
 	req := shellServiceRequest(o)
 	var hostname string
 	req.onHost = func(info hostInfo) { hostname = info.Hostname }
@@ -24,66 +24,34 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	// Mount lookup applies to this launch. Later shell switches and
 	// reconnections use their own session route.
 	o.mountDestination = nil
-	if auth != nil {
-		connection.Confirm, connection.Secret = auth.callbacks()
-	}
 	if o.reconnecting {
 		connection.RequireKnownHost = true
 		connection.Confirm, connection.Secret = nil, nil
 	}
-	connection = withSSHDiagnostics(connection, os.Stderr, auth)
+	connection = withSSHDiagnostics(connection, os.Stderr, nil)
 	// Cancellation covers setup. Once open, the transport lives until the client releases it.
 	lifetime, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	stopSetup := context.AfterFunc(ctx, cancel)
 	defer stopSetup()
 	diagnostics := &shellDiagnostics{}
-	pipes, err := transportio.Start(lifetime, connection, diagnostics)
+	pipes, err := startAccountService(lifetime, connection, diagnostics)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	if observed != nil {
-		*observed = pipes.Destination()
-	}
-	return attachGuestShell(ctx, o, transports, pipes, pipes.Destination(), hostname, diagnostics, lifetime, cancel)
-}
-
-func shellServiceRequest(o *options) remoteServiceRequest {
-	mode := "new"
-	ref := o.session
-	if o.command == "attach" {
-		mode = "attach"
-		if o.instance != 0 {
-			ref = o.instance.String()
-		}
-	}
-	return remoteServiceRequest{Operation: "shell", Mode: mode, Ref: ref, Instance: o.instance, Directory: o.startupDirectory}
-}
-
-// guestShell pairs service setup with a reusable route to the guest daemon.
-type guestShell interface {
-	io.ReadWriter
-	DialTCP(context.Context, string) (net.Conn, error)
-	CloseAndWait() error
-}
-
-func attachGuestShell(ctx context.Context, o *options, transports clientTransports, pipes guestShell, destination transportio.Destination, hostname string, diagnostics *shellDiagnostics, lifetime context.Context, cancel context.CancelFunc) (net.Conn, error) {
+	destination := pipes.Destination()
 	closeGuest := func() { cancel(); _ = pipes.CloseAndWait() }
 	ready, err := negotiateSetup(pipes)
 	if err != nil {
 		if errors.Is(err, io.EOF) {
-			if process, ok := pipes.(*transportio.Process); ok {
-				err = remoteSetupExit(process)
-			}
+			err = remoteSetupExit(pipes)
 		}
 		closeGuest()
 		return nil, err
 	}
-	if diagnostics != nil {
-		diagnostics.mu.Lock()
-		diagnostics.finished = true
-		diagnostics.mu.Unlock()
-	}
+	diagnostics.mu.Lock()
+	diagnostics.finished = true
+	diagnostics.mu.Unlock()
 	setup, err := remoteShellSetup(ready)
 	if err != nil {
 		closeGuest()
@@ -128,6 +96,18 @@ func attachGuestShell(ctx context.Context, o *options, transports clientTranspor
 		closeTask = func() { stop(); closeGuest() }
 	}
 	return transports.openTaskStream(ctx, o, clientTransport{open: open, close: closeTask, abort: cancel})
+}
+
+func shellServiceRequest(o *options) remoteServiceRequest {
+	mode := "new"
+	ref := o.session
+	if o.command == "attach" {
+		mode = "attach"
+		if o.instance != 0 {
+			ref = o.instance.String()
+		}
+	}
+	return remoteServiceRequest{Operation: "shell", Mode: mode, Ref: ref, Instance: o.instance, Directory: o.startupDirectory}
 }
 
 type shellDiagnostics struct {

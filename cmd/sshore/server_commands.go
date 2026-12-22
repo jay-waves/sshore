@@ -49,28 +49,10 @@ type remoteServiceRequest struct {
 	Instance        TaskID          `json:"instance,omitzero"`
 }
 
-func startHostService(ctx context.Context, route options, req remoteServiceRequest) (*sshio.Process, error) {
-	debugf("opening SSH host service: host=%s operation=%s", route.host, req.Operation)
-	conn := remoteService(sshConnectionOptions(route), req)
-	return sshio.Start(ctx, withSSHDiagnostics(conn, os.Stderr, nil), os.Stderr)
-}
-
-type hostServiceStream interface {
-	io.ReadWriteCloser
-	CloseAndWait() error
-	Wait() error
-}
-
-func startDestinationService(ctx context.Context, host string, ssh []string, req remoteServiceRequest) (hostServiceStream, error) {
-	if registeredWSL(host) {
-		debugf("opening WSL host service: distribution=%s operation=%s", host, req.Operation)
-		if len(ssh) != 0 {
-			return nil, usage("WSL distributions do not accept SSH options")
-		}
-		stream, err := startWSLHostService(ctx, host, req)
-		return stream, err
-	}
-	return startHostService(ctx, options{host: host, ssh: ssh}, req)
+func startDestinationService(ctx context.Context, host string, ssh []string, req remoteServiceRequest) (*sshio.Process, error) {
+	debugf("opening host service: host=%s operation=%s", host, req.Operation)
+	conn := remoteService(sshConnectionOptions(options{host: host, ssh: ssh}), req)
+	return startAccountService(ctx, withSSHDiagnostics(conn, os.Stderr, nil), os.Stderr)
 }
 
 func remoteService(connection sshio.Options, req remoteServiceRequest) sshio.Options {

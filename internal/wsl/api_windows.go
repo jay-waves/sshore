@@ -114,103 +114,9 @@ func Distributions() ([]string, error) {
 	return names, nil
 }
 
-// StartService runs the guest control protocol without inheriting the Windows cwd.
-func StartService(distro, command string, stderr io.Writer) (*Command, error) {
-	process, err := start(distro, command, false)
-	if err != nil {
-		return nil, err
-	}
-	go func() { _, _ = io.Copy(stderr, process.stderr) }()
-	return process, nil
-}
-
-func (c *Command) Read(p []byte) (int, error)  { return c.stdout.Read(p) }
-func (c *Command) Write(p []byte) (int, error) { return c.stdin.Write(p) }
-func (c *Command) CloseAndWait() error         { return c.Close() }
-func (c *Command) Wait() error                 { _, err := c.wait(); return err }
-
-// Command owns the redirected pipes and process handle.
-type Command struct {
-	stdin   *os.File
-	stdout  *os.File
-	stderr  *os.File
-	handle  windows.Handle
-	mu      sync.Mutex
-	once    sync.Once
-	code    uint32
-	waitErr error
-}
-
-func start(name, command string, useCurrentDirectory bool) (*Command, error) {
-	inR, inW, err := os.Pipe()
-	if err != nil {
-		return nil, err
-	}
-	outR, outW, err := os.Pipe()
-	if err != nil {
-		inR.Close()
-		inW.Close()
-		return nil, err
-	}
-	errR, errW, err := os.Pipe()
-	if err != nil {
-		inR.Close()
-		inW.Close()
-		outR.Close()
-		outW.Close()
-		return nil, err
-	}
-	process, err := launchProcess(name, command, useCurrentDirectory, windows.Handle(inR.Fd()), windows.Handle(outW.Fd()), windows.Handle(errW.Fd()))
-	if err != nil {
-		inR.Close()
-		inW.Close()
-		outR.Close()
-		outW.Close()
-		errR.Close()
-		errW.Close()
-		return nil, err
-	}
-	_ = inR.Close()
-	_ = outW.Close()
-	_ = errW.Close()
-	return &Command{stdin: inW, stdout: outR, stderr: errR, handle: process}, nil
-}
-
-func (c *Command) kill() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.handle == 0 {
-		return nil
-	}
-	return windows.TerminateProcess(c.handle, 1)
-}
-
-func (c *Command) wait() (uint32, error) {
-	c.once.Do(func() {
-		_, c.waitErr = windows.WaitForSingleObject(c.handle, windows.INFINITE)
-		if c.waitErr == nil {
-			c.waitErr = windows.GetExitCodeProcess(c.handle, &c.code)
-		}
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		_ = windows.CloseHandle(c.handle)
-		c.handle = 0
-	})
-	return c.code, c.waitErr
-}
-
-func (c *Command) Close() error {
-	_ = c.kill()
-	err := c.Wait()
-	_ = c.stdin.Close()
-	_ = c.stdout.Close()
-	_ = c.stderr.Close()
-	return err
-}
-
 // launchProcess starts command in a registered distribution using the provided Windows handles.
 // The returned process handle belongs to the caller.
-func launchProcess(name, command string, useCurrentDirectory bool, stdin, stdout, stderr windows.Handle) (windows.Handle, error) {
+func launchProcess(name, command string, stdin, stdout, stderr windows.Handle) (windows.Handle, error) {
 	name16, err := windows.UTF16PtrFromString(name)
 	if err != nil {
 		return 0, err
@@ -226,11 +132,7 @@ func launchProcess(name, command string, useCurrentDirectory bool, stdin, stdout
 		return 0, fmt.Errorf("load WSL API: %w", err)
 	}
 	var process windows.Handle
-	current := uintptr(0)
-	if useCurrentDirectory {
-		current = 1
-	}
-	hresult, _, _ := launch.Call(uintptr(unsafe.Pointer(name16)), uintptr(unsafe.Pointer(command16)), current,
+	hresult, _, _ := launch.Call(uintptr(unsafe.Pointer(name16)), uintptr(unsafe.Pointer(command16)), 1,
 		uintptr(stdin), uintptr(stdout), uintptr(stderr), uintptr(unsafe.Pointer(&process)))
 	runtime.KeepAlive(name16)
 	runtime.KeepAlive(command16)
@@ -243,11 +145,41 @@ func launchProcess(name, command string, useCurrentDirectory bool, stdin, stdout
 
 // Run executes a non-interactive command and bridges its streams through pipes.
 func Run(ctx context.Context, name, command string, stdin io.Reader, stdout, stderr io.Writer) (uint32, error) {
-	process, err := start(name, command, true)
+	inR, inW, err := os.Pipe()
 	if err != nil {
 		return 0, err
 	}
-	defer process.Close()
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		inR.Close()
+		inW.Close()
+		return 0, err
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		inR.Close()
+		inW.Close()
+		outR.Close()
+		outW.Close()
+		return 0, err
+	}
+	process, err := launchProcess(name, command, windows.Handle(inR.Fd()), windows.Handle(outW.Fd()), windows.Handle(errW.Fd()))
+	if err != nil {
+		inR.Close()
+		inW.Close()
+		outR.Close()
+		outW.Close()
+		errR.Close()
+		errW.Close()
+		return 0, err
+	}
+	_ = inR.Close()
+	_ = outW.Close()
+	_ = errW.Close()
+	defer windows.CloseHandle(process)
+	defer inW.Close()
+	defer outR.Close()
+	defer errR.Close()
 
 	var copies sync.WaitGroup
 	copyStream := func(dst io.Writer, src *os.File) {
@@ -256,19 +188,29 @@ func Run(ctx context.Context, name, command string, stdin io.Reader, stdout, std
 		_ = src.Close()
 	}
 	copies.Add(2)
-	go copyStream(stdout, process.stdout)
-	go copyStream(stderr, process.stderr)
+	go copyStream(stdout, outR)
+	go copyStream(stderr, errR)
 	inputDone := make(chan struct{})
 	go func() {
-		_, _ = io.Copy(process.stdin, stdin)
-		_ = process.stdin.Close()
+		_, _ = io.Copy(inW, stdin)
+		_ = inW.Close()
 		close(inputDone)
 	}()
-	stop := context.AfterFunc(ctx, func() { _ = process.kill() })
-	defer stop()
-	code, waitErr := process.wait()
-	if waitErr != nil {
-		return 0, waitErr
+	stopped := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = windows.TerminateProcess(process, 1)
+		close(stopped)
+	})
+	_, err = windows.WaitForSingleObject(process, windows.INFINITE)
+	if !stop() {
+		<-stopped
+	}
+	if err != nil {
+		return 0, err
+	}
+	var code uint32
+	if err := windows.GetExitCodeProcess(process, &code); err != nil {
+		return 0, err
 	}
 	<-inputDone
 	copies.Wait()

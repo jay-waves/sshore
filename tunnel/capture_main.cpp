@@ -16,8 +16,7 @@ cxxopts::Options tunnel_options_for_role() {
     options.add_options()("target-port", "Destination TCP port", cxxopts::value<str>())
                          ("local-port", "Loopback TCP port", cxxopts::value<str>());
 #ifdef _WIN32
-    options.add_options()("daemon-port", "Guest daemon TCP port", cxxopts::value<str>())(
-        "wsl", "Registered distribution", cxxopts::value<str>())(
+    options.add_options()("wsl", "Registered distribution", cxxopts::value<str>())(
         "divert-ip", "WinDivert IPv4 address", cxxopts::value<str>())(
         "worker", "WSL forwarder path", cxxopts::value<str>()->default_value("/usr/lib/ssho/ssho-forward"));
 #endif
@@ -36,22 +35,8 @@ int serve_tunnel(const tunnel_options &options) {
         return run(context, run_tunnel_client(context, transport, config));
 #endif
     }
-#ifdef _WIN32
-    if (args.count("daemon-port")) {
-        if (!args.count("wsl") || args.count("protocol"))
-            throw std::invalid_argument("use --daemon-port PORT with --wsl DISTRO");
-        options.only({"wsl", "worker", "daemon-port"});
-        config.daemon_flows = true;
-        config.target_port = options.port("daemon-port");
-        config.setup.profile = 1;
-        config.setup.target = 0x7f000001;
-    } else
-#endif
-    {
-        config.setup.profile = options.profile;
-        config.setup.target = options.target();
-        config.listener_port = options.port("local-port", true);
-    }
+    config.setup.profile = options.profile;
+    config.setup.target = options.target();
     tunnel_pool pool;
     u32 slot = 0;
     if (args.count("resource")) {
@@ -71,13 +56,13 @@ int serve_tunnel(const tunnel_options &options) {
     else if (args.count("divert-ip"))
         config.divert_ip = byte_order<std::endian::big>(options.ipv4("divert-ip"));
 #endif
+    config.listener_port = options.port("local-port", true);
     config.setup.slot = u16(slot);
     if (args.count("target-port"))
         config.target_port = options.port("target-port");
 #ifdef _WIN32
     if (args.count("wsl")) {
-        if (!config.daemon_flows)
-            options.only({"wsl", "worker", "resource", "target-host", "local-port", "divert-ip", "target-port"});
+        options.only({"wsl", "worker", "resource", "target-host", "local-port", "divert-ip", "target-port"});
         auto worker = args["worker"].as<str>();
         if (!worker.starts_with('/') || worker.find_first_of("'\r\n") != str::npos)
             throw std::invalid_argument("expected an absolute WSL worker path without quotes");

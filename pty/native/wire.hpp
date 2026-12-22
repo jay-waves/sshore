@@ -16,6 +16,7 @@ namespace pty {
 using endpoint = std::function<int(socket_t)>;
 #ifdef _WIN32
 using pipe_end = HANDLE;
+int relay_stdio(socket_t fd);
 #else
 using pipe_end = int;
 #endif
