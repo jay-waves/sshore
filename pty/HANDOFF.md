@@ -9,7 +9,7 @@
 - [WSL managed shells](../cmd/sshore/wsl_managed.go) use native SSH for service exec and
   loopback forwarding. Each stream starts its own worker. Reuse one authenticated connection
   for sibling channels and verify half-close and cancellation.
-- [legacy/ssh](legacy/ssh/worker.go) still serves other WSL account operations through
+- [Go bridge](../internal/ssh/wsl_worker.go) still serves other WSL account operations through
   [dialAccount](../cmd/sshore/wsl_shell.go). Delete this bridge and the raw --service relay
   once those callers and their integration fixtures migrate. Keep the general Go SSH client
   in [internal/ssh](../internal/ssh/) for TCP connections, trust, copy-id and ping.

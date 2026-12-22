@@ -1,19 +1,19 @@
 add_executable(ssho-pty
-    native/main.cpp
-    native/routes.cpp
-    native/wire.cpp)
+    main.cpp
+    routes.cpp
+    wire.cpp)
 
 add_executable(ssho-shell
-    native/server.cpp
-    native/environment.cpp
-    native/wire.cpp)
+    server.cpp
+    environment.cpp
+    wire.cpp)
 
 target_link_libraries(ssho-pty PRIVATE ssho-transport ssho-vsock)
 target_link_libraries(ssho-shell PRIVATE ssho-transport ssho-vsock)
 add_dependencies(ssho-pty ssho-shell)
 
-target_include_directories(ssho-pty PRIVATE native)
-target_include_directories(ssho-shell PRIVATE native)
+target_include_directories(ssho-pty PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(ssho-shell PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 
 if(WIN32)
     target_sources(ssho-pty PRIVATE windows/worker.cpp windows/client_io.cpp windows/account_wsl.cpp)

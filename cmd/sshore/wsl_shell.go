@@ -9,7 +9,6 @@ import (
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/wsl"
-	legacy "github.com/jay-waves/sshore/pty/legacy/ssh"
 )
 
 func registeredWSL(host string) bool {
@@ -45,7 +44,7 @@ func dialAccount(ctx context.Context, opts sshio.Options, diagnostic io.Writer) 
 	cmd.WaitDelay = 2 * time.Second
 	startup, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	client, err := legacy.DialWorker(startup, cmd, opts.Host)
+	client, err := sshio.DialWorker(startup, cmd, opts.Host)
 	if err != nil {
 		return nil, fmt.Errorf("%w: WSL SSH: %w", errRemoteServiceUnavailable, err)
 	}

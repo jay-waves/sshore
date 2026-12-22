@@ -17,9 +17,9 @@ import (
 	"time"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
+	"github.com/jay-waves/sshore/internal/pty"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/tmux"
-	"github.com/jay-waves/sshore/pty"
 )
 
 // shellTask is the daemon endpoint for a terminal session.

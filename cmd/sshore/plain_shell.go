@@ -10,9 +10,9 @@ import (
 	"strconv"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
+	"github.com/jay-waves/sshore/internal/pty"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/term"
-	"github.com/jay-waves/sshore/pty"
 	xterm "golang.org/x/term"
 )
 

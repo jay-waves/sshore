@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/pty"
 	"github.com/jay-waves/sshore/internal/term"
-	"github.com/jay-waves/sshore/pty"
 )
 
 var (
