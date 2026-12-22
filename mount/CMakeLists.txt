@@ -33,29 +33,37 @@ else()
     target_link_libraries(ssho-mount PRIVATE PkgConfig::FUSE)
 endif()
 
-add_executable(ssho-export 
-    mount_server.cpp 
-    mount_link.cpp 
-    snappy_frame.cpp)
-target_link_libraries(ssho-export PRIVATE 
-    ssho-transport 
-    snappy 
-    crc32c 
-    llfio::llfio)
+# The export server has one platform adapter. Keep platform selection and
+# dependencies together, then declare the target once below.
 if(WIN32)
-    target_sources(ssho-export PRIVATE export_windows.cpp)
-    target_compile_definitions(ssho-export PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_link_libraries(ssho-export PRIVATE 
-        advapi32 
+    set(export_platform_source export_windows.cpp)
+    set(export_platform_libraries
+        advapi32
         WIL::WIL
         MbedTLS::mbedcrypto)
+    set(export_compile_definitions NOMINMAX WIN32_LEAN_AND_MEAN)
 else()
-    target_sources(ssho-export PRIVATE export_unix.cpp)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
-    target_link_libraries(ssho-export PRIVATE 
-        Threads::Threads 
-        util 
+    set(export_platform_source export_unix.cpp)
+    set(export_platform_libraries
+        Threads::Threads
+        util
         OpenSSL::Crypto)
+endif()
+
+add_executable(ssho-export
+    mount_server.cpp
+    mount_link.cpp
+    snappy_frame.cpp
+    ${export_platform_source})
+target_link_libraries(ssho-export PRIVATE
+    ssho-transport
+    snappy
+    crc32c
+    llfio::llfio
+    ${export_platform_libraries})
+if(export_compile_definitions)
+    target_compile_definitions(ssho-export PRIVATE ${export_compile_definitions})
 endif()
 
 install(TARGETS ssho-mount ssho-export RUNTIME DESTINATION . COMPONENT ssho)
