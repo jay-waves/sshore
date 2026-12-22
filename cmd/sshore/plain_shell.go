@@ -5,15 +5,13 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strconv"
-	"strings"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
-	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/term"
-	"github.com/jay-waves/sshore/internal/wsl"
 	"github.com/jay-waves/sshore/pty"
 	xterm "golang.org/x/term"
 )
@@ -49,24 +47,19 @@ func runPlainShellWorker(args []string) (int, error) {
 
 func runPlainRemoteShell(ctx context.Context, o options) (int, error) {
 	logutil.New(os.Stderr).Warn("Remote ssho is unavailable or incompatible. Starting a plain shell; detach, mount, and tunnel are unavailable.")
-	if o.wslDistribution != "" {
-		var words []string
-		for _, arg := range o.argv {
-			words = append(words, sys.QuotePOSIX(arg))
-		}
-		var command string
-		if len(words) > 0 {
-			command = "sh -lc " + sys.QuotePOSIX(strings.Join(words, " "))
-		}
-		code, err := wsl.LaunchInteractive(o.wslDistribution, command, true)
-		if err != nil {
-			return 1, err
-		}
-		return int(code), nil
-	}
 	path, err := nativeWorkerPath("ssho-pty")
 	if err != nil {
 		return 1, err
+	}
+	if o.wslDistribution != "" {
+		args := []string{"--plain-wsl", o.wslDistribution}
+		if len(o.argv) > 0 {
+			args = append(args, "--")
+			args = append(args, o.argv...)
+		}
+		cmd := exec.CommandContext(ctx, path, args...)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		return commandResult(cmd.Run())
 	}
 	dest, err := sshio.ResolveDirectDestination(ctx, withSSHDiagnostics(sshConnectionOptions(o), os.Stderr, nil))
 	if err != nil {

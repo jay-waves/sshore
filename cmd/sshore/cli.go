@@ -20,9 +20,6 @@ func run(args []string) (int, error) {
 	if len(args) >= 2 && args[0] == "daemon" && args[1] == "plain-shell-worker" {
 		return runPlainShellWorker(args[2:])
 	}
-	if len(args) >= 2 && args[0] == "daemon" && args[1] == "wsl-worker" {
-		return runWSLWorker(args[2:])
-	}
 	if len(args) == 0 {
 		return 0, showHelp(nil, os.Stdout)
 	}
@@ -80,17 +77,6 @@ func run(args []string) (int, error) {
 	}
 	debugf("command started: %s", parsed.command)
 	return auditCommand(parsed, func() (int, error) { return spec.run(parsed) })
-}
-
-func runWSLWorker(args []string) (int, error) {
-	if len(args) != 2 || args[0] == "" {
-		return 2, usage("invalid internal WSL worker request")
-	}
-	code, err := wsl.LaunchInteractive(args[0], args[1], true)
-	if err != nil {
-		return 1, err
-	}
-	return int(code), nil
 }
 
 type usageError struct{ message string }

@@ -23,7 +23,15 @@ Direct WslLaunch does not inherit the guest daemon's scope. Until guest daemon h
 is wired, supply a delegated launcher with --worker as in the integration test.
 [Tunnel](../tunnel/capture_main.cpp) runs Yamux over the Windows
 [IOCP stream](../common/windows/vsock_stream.hpp) and a Linux Corosio descriptor.
-The existing Go daemon agent and UNC mount shortcut have separate lifecycles.
+
+When the guest service is unavailable or incompatible, the CLI starts
+[`ssho-pty --plain-wsl`](../pty/native/main.cpp) on the inherited console.
+[WslLaunchInteractive](../common/windows/wsl.cpp) opens the default shell or runs the
+quoted command in the current directory. This route has no managed session or VSOCK.
+
+The [Go agent transport](../internal/wsl/transport.go) still starts the guest daemon
+service over pipes. Non-interactive commands, UNC home expansion and status queries
+share its [WslLaunch adapter](../internal/wsl/api_windows.go).
 
 ## Integration test
 

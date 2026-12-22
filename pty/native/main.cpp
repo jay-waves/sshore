@@ -13,6 +13,7 @@
 #include <cstdio>
 
 #ifdef _WIN32
+#include "windows/wsl.hpp"
 #include <windows.h>
 #include <fcntl.h>
 #include <io.h>
@@ -336,6 +337,7 @@ int main(int argc, char **argv) try {
 #ifdef _WIN32
         ("no-profile", "Skip shell startup files")
         ("wsl", "WSL distribution", cxxopts::value<str>())
+        ("plain-wsl", "Open a WSL console directly", cxxopts::value<str>())
         ("worker", "Trusted WSL worker command", cxxopts::value<str>()->default_value(
             "/usr/lib/ssho/ssho-shell"))
 #else
@@ -387,6 +389,15 @@ int main(int argc, char **argv) try {
         }
     }
     if (args.count("exec")) launch.command = args["exec"].as<str>();
+#ifdef _WIN32
+    if (args.count("plain-wsl")) {
+        if (args.arguments().size() != 1)
+            throw std::invalid_argument("use --plain-wsl DISTRO [-- COMMAND [ARG...]]");
+        auto code = wsl::launch_interactive(args["plain-wsl"].as<str>(), launch.command);
+        if (!code) throw std::system_error(code.error(), "launch WSL console");
+        return static_cast<int>(*code);
+    }
+#endif
     if (args.count("local")) launch.command = args["local"].as<str>();
     const auto cols = args["cols"].as<unsigned>(), rows = args["rows"].as<unsigned>();
     if (!pty::size::valid(cols, rows)) throw std::invalid_argument("invalid PTY dimensions");

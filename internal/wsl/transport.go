@@ -20,7 +20,7 @@ type Transport struct {
 // StartTransport runs setup on stdio, or on the first stream when multiplexed.
 // Once setup succeeds, the caller owns the transport.
 func StartTransport(ctx context.Context, distro, command string, multiplex bool, stderr io.Writer, setup func(io.ReadWriter) error) (*Transport, error) {
-	process, err := Start(distro, command)
+	process, err := start(distro, command, false)
 	if err != nil {
 		return nil, err
 	}

@@ -24,25 +24,20 @@ import (
 )
 
 var (
-	api               = windows.NewLazySystemDLL("api-ms-win-wsl-api-l1-1-0.dll")
-	isRegistered      = api.NewProc("WslIsDistributionRegistered")
-	getConfiguration  = api.NewProc("WslGetDistributionConfiguration")
-	launch            = api.NewProc("WslLaunch")
-	launchInteractive = api.NewProc("WslLaunchInteractive")
-	coTaskMemFree     = windows.NewLazySystemDLL("ole32.dll").NewProc("CoTaskMemFree")
+	api              = windows.NewLazySystemDLL("api-ms-win-wsl-api-l1-1-0.dll")
+	isRegistered     = api.NewProc("WslIsDistributionRegistered")
+	getConfiguration = api.NewProc("WslGetDistributionConfiguration")
+	launch           = api.NewProc("WslLaunch")
+	coTaskMemFree    = windows.NewLazySystemDLL("ole32.dll").NewProc("CoTaskMemFree")
 )
 
-// Configuration describes the settings returned by WslGetDistributionConfiguration.
-type Configuration struct {
-	Version                     uint32
-	DefaultUID                  uint32
-	Flags                       uint32
-	DefaultEnvironmentVariables []string
+type configuration struct {
+	Version, DefaultUID uint32
 }
 
-// GetConfiguration queries a registered distribution through the native WSL API.
-func GetConfiguration(name string) (Configuration, error) {
-	var config Configuration
+func getDistribution(name string) (configuration, error) {
+	var config configuration
+	var flags uint32
 	name16, err := windows.UTF16PtrFromString(name)
 	if err != nil {
 		return config, err
@@ -56,22 +51,20 @@ func GetConfiguration(name string) (Configuration, error) {
 		uintptr(unsafe.Pointer(name16)),
 		uintptr(unsafe.Pointer(&config.Version)),
 		uintptr(unsafe.Pointer(&config.DefaultUID)),
-		uintptr(unsafe.Pointer(&config.Flags)),
+		uintptr(unsafe.Pointer(&flags)),
 		uintptr(unsafe.Pointer(&environmentArray)),
 		uintptr(unsafe.Pointer(&environmentCount)),
 	)
 	runtime.KeepAlive(name16)
 	if failedHRESULT(hresult) {
-		return Configuration{}, hresultError("WslGetDistributionConfiguration", hresult)
+		return configuration{}, hresultError("WslGetDistributionConfiguration", hresult)
 	}
 	if environmentArray != nil {
 		defer coTaskMemFree.Call(uintptr(unsafe.Pointer(environmentArray)))
 		if environmentCount > 0 {
 			pointers := unsafe.Slice(environmentArray, int(environmentCount))
-			config.DefaultEnvironmentVariables = make([]string, 0, environmentCount)
 			for _, pointer := range pointers {
 				if pointer != nil {
-					config.DefaultEnvironmentVariables = append(config.DefaultEnvironmentVariables, windows.BytePtrToString(pointer))
 					coTaskMemFree.Call(uintptr(unsafe.Pointer(pointer)))
 				}
 			}
@@ -127,13 +120,13 @@ type Command struct {
 	Stdout  *os.File
 	Stderr  *os.File
 	handle  windows.Handle
+	mu      sync.Mutex
 	once    sync.Once
 	code    uint32
 	waitErr error
 }
 
-// Start runs command inside the distribution and returns its pipes.
-func Start(name, command string) (*Command, error) {
+func start(name, command string, useCurrentDirectory bool) (*Command, error) {
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -152,7 +145,7 @@ func Start(name, command string) (*Command, error) {
 		outW.Close()
 		return nil, err
 	}
-	process, err := Launch(name, command, false, windows.Handle(inR.Fd()), windows.Handle(outW.Fd()), windows.Handle(errW.Fd()))
+	process, err := launchProcess(name, command, useCurrentDirectory, windows.Handle(inR.Fd()), windows.Handle(outW.Fd()), windows.Handle(errW.Fd()))
 	if err != nil {
 		inR.Close()
 		inW.Close()
@@ -169,6 +162,8 @@ func Start(name, command string) (*Command, error) {
 }
 
 func (c *Command) Kill() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.handle == 0 {
 		return nil
 	}
@@ -181,6 +176,8 @@ func (c *Command) Wait() (uint32, error) {
 		if c.waitErr == nil {
 			c.waitErr = windows.GetExitCodeProcess(c.handle, &c.code)
 		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
 		_ = windows.CloseHandle(c.handle)
 		c.handle = 0
 	})
@@ -196,9 +193,9 @@ func (c *Command) Close() error {
 	return err
 }
 
-// Launch starts command in a registered distribution using the provided Windows handles.
+// launchProcess starts command in a registered distribution using the provided Windows handles.
 // The returned process handle belongs to the caller.
-func Launch(name, command string, useCurrentDirectory bool, stdin, stdout, stderr windows.Handle) (windows.Handle, error) {
+func launchProcess(name, command string, useCurrentDirectory bool, stdin, stdout, stderr windows.Handle) (windows.Handle, error) {
 	name16, err := windows.UTF16PtrFromString(name)
 	if err != nil {
 		return 0, err
@@ -229,68 +226,13 @@ func Launch(name, command string, useCurrentDirectory bool, stdin, stdout, stder
 	return process, nil
 }
 
-// LaunchInteractive runs an interactive command against the caller's console.
-func LaunchInteractive(name, command string, useCurrentDirectory bool) (uint32, error) {
-	name16, err := windows.UTF16PtrFromString(name)
-	if err != nil {
-		return 0, err
-	}
-	var command16 *uint16
-	if command != "" {
-		command16, err = windows.UTF16PtrFromString(command)
-		if err != nil {
-			return 0, err
-		}
-	}
-	if err := launchInteractive.Find(); err != nil {
-		return 0, fmt.Errorf("load WSL API: %w", err)
-	}
-	var exitCode uint32
-	current := uintptr(0)
-	if useCurrentDirectory {
-		current = 1
-	}
-	hresult, _, _ := launchInteractive.Call(uintptr(unsafe.Pointer(name16)), uintptr(unsafe.Pointer(command16)), current,
-		uintptr(unsafe.Pointer(&exitCode)))
-	runtime.KeepAlive(name16)
-	runtime.KeepAlive(command16)
-	runtime.KeepAlive(&exitCode)
-	if failedHRESULT(hresult) {
-		return 0, hresultError("WslLaunchInteractive", hresult)
-	}
-	return exitCode, nil
-}
-
 // Run executes a non-interactive command and bridges its streams through pipes.
 func Run(ctx context.Context, name, command string, stdin io.Reader, stdout, stderr io.Writer) (uint32, error) {
-	inR, inW, err := os.Pipe()
+	process, err := start(name, command, true)
 	if err != nil {
 		return 0, err
 	}
-	defer inR.Close()
-	outR, outW, err := os.Pipe()
-	if err != nil {
-		inW.Close()
-		return 0, err
-	}
-	defer outR.Close()
-	errR, errW, err := os.Pipe()
-	if err != nil {
-		inW.Close()
-		outW.Close()
-		return 0, err
-	}
-	defer errR.Close()
-	process, err := Launch(name, command, true, windows.Handle(inR.Fd()), windows.Handle(outW.Fd()), windows.Handle(errW.Fd()))
-	if err != nil {
-		inW.Close()
-		outW.Close()
-		errW.Close()
-		return 0, err
-	}
-	_ = inR.Close()
-	_ = outW.Close()
-	_ = errW.Close()
+	defer process.Close()
 
 	var copies sync.WaitGroup
 	copyStream := func(dst io.Writer, src *os.File) {
@@ -299,32 +241,17 @@ func Run(ctx context.Context, name, command string, stdin io.Reader, stdout, std
 		_ = src.Close()
 	}
 	copies.Add(2)
-	go copyStream(stdout, outR)
-	go copyStream(stderr, errR)
+	go copyStream(stdout, process.Stdout)
+	go copyStream(stderr, process.Stderr)
 	inputDone := make(chan struct{})
 	go func() {
-		_, _ = io.Copy(inW, stdin)
-		_ = inW.Close()
+		_, _ = io.Copy(process.Stdin, stdin)
+		_ = process.Stdin.Close()
 		close(inputDone)
 	}()
-	cancelDone := make(chan struct{})
-	cancelExited := make(chan struct{})
-	go func() {
-		defer close(cancelExited)
-		select {
-		case <-ctx.Done():
-			_ = windows.TerminateProcess(process, 1)
-		case <-cancelDone:
-		}
-	}()
-	_, waitErr := windows.WaitForSingleObject(process, windows.INFINITE)
-	close(cancelDone)
-	<-cancelExited
-	var code uint32
-	if waitErr == nil {
-		waitErr = windows.GetExitCodeProcess(process, &code)
-	}
-	_ = windows.CloseHandle(process)
+	stop := context.AfterFunc(ctx, func() { _ = process.Kill() })
+	defer stop()
+	code, waitErr := process.Wait()
 	if waitErr != nil {
 		return 0, waitErr
 	}
@@ -372,13 +299,7 @@ func UNCPath(ctx context.Context, distro, remote string) (string, error) {
 	return root + `\` + strings.ReplaceAll(strings.TrimPrefix(clean, "/"), "/", `\`), nil
 }
 
-// IPv4Address returns the first usable IPv4 address assigned to a NAT-mode
-// distribution. WSL stores the networking mode globally in .wslconfig.
-func IPv4Address(ctx context.Context, distro string) (string, error) {
-	config, err := GetConfiguration(distro)
-	if err != nil {
-		return "", fmt.Errorf("read WSL distribution configuration: %w", err)
-	}
+func ipv4Address(ctx context.Context, distro string, config configuration) (string, error) {
 	if config.Version != 2 {
 		return "", fmt.Errorf("WSL distribution %q uses WSL %d; NAT IP routing requires WSL 2", distro, config.Version)
 	}
@@ -427,7 +348,7 @@ func IPv4Address(ctx context.Context, distro string) (string, error) {
 // in the same user@host form used for SSH destinations. When the address is
 // unavailable, it keeps the distribution name as the host component.
 func TargetAddress(ctx context.Context, distro string) string {
-	config, err := GetConfiguration(distro)
+	config, err := getDistribution(distro)
 	if err != nil {
 		return distro
 	}
@@ -438,7 +359,7 @@ func TargetAddress(ctx context.Context, distro string) string {
 			user = entry
 		}
 	}
-	address, err := IPv4Address(ctx, distro)
+	address, err := ipv4Address(ctx, distro, config)
 	if err != nil || address == "" {
 		address = distro
 	}

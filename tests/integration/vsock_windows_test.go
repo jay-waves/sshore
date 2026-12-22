@@ -60,6 +60,22 @@ func startWSLEcho(t *testing.T, distro, protocol string) (string, string) {
 	return root, port
 }
 
+func TestWSLPlainConsole(t *testing.T) {
+	distro, client := os.Getenv("SSHO_TEST_WSL_DISTRO"), os.Getenv("SSHO_TEST_WINDOWS_CLIENT")
+	if distro == "" || client == "" {
+		t.Skip("set SSHO_TEST_WSL_DISTRO and SSHO_TEST_WINDOWS_CLIENT")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(filepath.Dir(client), "ssho-pty.exe"),
+		"--plain-wsl", distro, "--", "sh", "-c",
+		`[ "$#" = 2 ] && [ "$1" = "a b'c" ] && [ -z "$2" ] && exit 37`, "sh", "a b'c", "")
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 37 {
+		t.Fatalf("expected exit 37 from WSL console, got %v", err)
+	}
+}
+
 func TestWSLVSock(t *testing.T) {
 	distro, linux, client := os.Getenv("SSHO_TEST_WSL_DISTRO"), os.Getenv("SSHO_TEST_WSL_BIN"), os.Getenv("SSHO_TEST_WINDOWS_CLIENT")
 	if distro == "" || linux == "" || client == "" {
