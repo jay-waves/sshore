@@ -5,14 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -40,13 +38,11 @@ type Client struct {
 	transport   *cryptossh.Client
 	jump        *Client
 	once        sync.Once
-	done        chan struct{}
 	destination Destination
 }
 
 func (c *Client) Close() error {
 	c.once.Do(func() {
-		close(c.done)
 		// A tunneled connection can block sending channel-close on its jump.
 		// Close the owned chain from the TCP connection outward.
 		if c.jump != nil {
@@ -86,20 +82,7 @@ func (cfg *connectionConfig) dial(ctx context.Context, depth int, budgets *authe
 			cfg.debugf(ctx, "SSH config %s from %q", key, source)
 		}
 	}
-	interval, _ := strconv.Atoi(cfg.get("serveraliveinterval"))
-	var activity packetActivity
-	var received func()
-	if interval > 0 {
-		activity.start = time.Now()
-		received = activity.received
-	}
-	client, err := cfg.handshake(ctx, depth, budgets, received)
-	if err != nil {
-		return nil, err
-	}
-	count, _ := strconv.Atoi(cfg.get("serveralivecountmax"))
-	client.keepalive(time.Duration(interval)*time.Second, count, &activity)
-	return client, nil
+	return cfg.handshake(ctx, depth, budgets)
 }
 
 func (cfg *connectionConfig) warnIgnoredForwarding(ctx context.Context) {
@@ -114,12 +97,12 @@ func (cfg *connectionConfig) warnIgnoredForwarding(ctx context.Context) {
 	}
 }
 
-func (cfg *connectionConfig) handshake(ctx context.Context, depth int, budgets *authenticationBudgets, received func()) (client *Client, resultErr error) {
+func (cfg *connectionConfig) handshake(ctx context.Context, depth int, budgets *authenticationBudgets) (client *Client, resultErr error) {
 	connecting, cancel := context.WithCancel(ctx)
 	defer cancel()
 	seconds, _ := strconv.Atoi(cfg.get("connecttimeout"))
 	releaseBudget := budgets.add(time.Duration(seconds)*time.Second, cancel)
-	cc := &cryptossh.ClientConfig{User: cfg.user, OnPacketRead: received}
+	cc := &cryptossh.ClientConfig{User: cfg.user}
 	authenticatedWith := "none"
 	if err := cfg.configureAuthentication(connecting, cc, budgets, &authenticatedWith); err != nil {
 		releaseBudget()
@@ -225,7 +208,7 @@ func (cfg *connectionConfig) handshake(ctx context.Context, depth int, budgets *
 		}
 		cfg.debugf(connecting, "Authenticated using %s", authenticatedWith)
 	}
-	return &Client{transport: cryptossh.NewClient(conn, ch, req), jump: parent, done: make(chan struct{}), destination: Destination{User: cfg.user, Host: cfg.host, Port: cfg.port, PeerIP: peerIP, Jump: parent != nil}}, nil
+	return &Client{transport: cryptossh.NewClient(conn, ch, req), jump: parent, destination: Destination{User: cfg.user, Host: cfg.host, Port: cfg.port, PeerIP: peerIP, Jump: parent != nil}}, nil
 }
 func describeDirection(a cryptossh.DirectionAlgorithms) string {
 	if a.MAC == "" {
@@ -287,48 +270,6 @@ func (c *Client) Ping() error {
 	return err
 }
 
-// Only validated inbound packets demonstrate peer activity. Record monotonic
-// time without resetting a timer on every packet of a busy transfer.
-type packetActivity struct {
-	start time.Time
-	last  atomic.Int64
-}
-
-func (a *packetActivity) received() { a.last.Store(int64(time.Since(a.start))) }
-
-func (c *Client) keepalive(interval time.Duration, count int, activity *packetActivity) {
-	if interval == 0 {
-		return
-	}
-	if count == 0 {
-		count = 3
-	}
-	deadline := min(time.Duration(count), math.MaxInt64/interval) * interval
-	go func() {
-		timer := time.NewTimer(interval)
-		defer timer.Stop()
-		for {
-			select {
-			case <-c.done:
-				return
-			case <-timer.C:
-				idle := time.Since(activity.start) - time.Duration(activity.last.Load())
-				if idle < interval {
-					timer.Reset(interval - idle)
-					continue
-				}
-				timeout := time.AfterFunc(deadline, func() { c.Close() })
-				err := c.Ping()
-				if !timeout.Stop() || err != nil {
-					c.Close()
-					return
-				}
-				timer.Reset(interval)
-			}
-		}
-	}()
-}
-
 // Process is an SSH exec channel. CloseWrite sends channel EOF; Close aborts
 // its I/O and closes the connection only when created by the package-level Start.
 // Stdout has a single reader. Wait must be called after consuming stdout.
@@ -378,31 +319,6 @@ func (c *Client) DialTCP(ctx context.Context, address string) (net.Conn, error) 
 func (p *Process) Read(b []byte) (int, error) { return p.stdout.Read(b) }
 
 func (p *Process) Write(b []byte) (int, error) { return p.stdin.Write(b) }
-
-// WriteBuffers sends a vector through the same channel write reservation.
-func (p *Process) WriteBuffers(parts [][]byte) (int, error) {
-	p.stdin.mu.Lock()
-	defer p.stdin.mu.Unlock()
-	if p.stdin.writer == nil {
-		return 0, io.ErrClosedPipe
-	}
-	out := p.stdin.writer
-	if writer, ok := out.(interface{ WriteBuffers([][]byte) (int, error) }); ok {
-		return writer.WriteBuffers(parts)
-	}
-	var total int
-	for _, part := range parts {
-		n, err := out.Write(part)
-		total += n
-		if err != nil {
-			return total, err
-		}
-		if n != len(part) {
-			return total, io.ErrShortWrite
-		}
-	}
-	return total, nil
-}
 
 // CloseWrite sends EOF while the caller continues reading stdout.
 func (p *Process) CloseWrite() error { return p.stdin.Close() }

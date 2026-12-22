@@ -97,5 +97,5 @@ func workerHandshake(conn net.Conn, distro string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{transport: cryptossh.NewClient(raw, channels, requests), done: make(chan struct{}), destination: Destination{Host: distro}}, nil
+	return &Client{transport: cryptossh.NewClient(raw, channels, requests), destination: Destination{Host: distro}}, nil
 }

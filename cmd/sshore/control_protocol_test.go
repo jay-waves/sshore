@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/jay-waves/sshore/internal/ssh"
+	"github.com/jay-waves/sshore/pty/legacy/ssh"
 )
 
 func TestSetupReadyNeedsNoMode(t *testing.T) {

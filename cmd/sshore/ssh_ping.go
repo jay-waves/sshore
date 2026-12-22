@@ -10,8 +10,8 @@ import (
 	"syscall"
 	"time"
 
-	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/termui"
+	sshio "github.com/jay-waves/sshore/pty/legacy/ssh"
 )
 
 func runPing(parsed cliArguments) (int, error) {

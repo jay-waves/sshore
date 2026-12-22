@@ -14,10 +14,10 @@ import (
 	"time"
 	"unicode"
 
-	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
 	"github.com/jay-waves/sshore/internal/wsl"
+	sshio "github.com/jay-waves/sshore/pty/legacy/ssh"
 )
 
 // Aliases resolve only command names, never operands or SSH arguments.

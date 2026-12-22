@@ -11,8 +11,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/tmux"
+	"github.com/jay-waves/sshore/pty/legacy/ssh"
 )
 
 func TestServiceProtocol(t *testing.T) {

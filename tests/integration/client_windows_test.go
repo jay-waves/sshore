@@ -17,8 +17,8 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/pty"
-	"github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
+	"github.com/jay-waves/sshore/pty/legacy/ssh"
 	bolt "go.etcd.io/bbolt"
 )
 

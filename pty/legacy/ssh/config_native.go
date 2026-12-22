@@ -113,7 +113,6 @@ func resolveNativeConfig(ctx context.Context, o Options) (sshconfig.Result, erro
 	}
 	for key, values := range map[string][]string{
 		"port": {"22"}, "connecttimeout": {"15"}, "stricthostkeychecking": {"ask"},
-		"serveraliveinterval": {"15"}, "serveralivecountmax": {"3"},
 		"identityfile":       {"~/.ssh/id_rsa", "~/.ssh/id_ecdsa", "~/.ssh/id_ed25519"},
 		"userknownhostsfile": {"~/.ssh/known_hosts", "~/.ssh/known_hosts2"},
 	} {

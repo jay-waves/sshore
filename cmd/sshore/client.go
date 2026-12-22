@@ -17,10 +17,10 @@ import (
 	"time"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
-	transportio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/term"
 	"github.com/jay-waves/sshore/internal/termui"
+	transportio "github.com/jay-waves/sshore/pty/legacy/ssh"
 	xterm "golang.org/x/term"
 )
 

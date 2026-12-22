@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	sshio "github.com/jay-waves/sshore/internal/ssh"
+	sshio "github.com/jay-waves/sshore/pty/legacy/ssh"
 	"github.com/lesismal/arpc"
 )
 

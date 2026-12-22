@@ -20,10 +20,9 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
-	"time"
 
-	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sshconfig"
+	sshio "github.com/jay-waves/sshore/pty/legacy/ssh"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -202,18 +201,18 @@ func TestSSHPublicKeyAuthentication(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name       string
-		args       []string
-		accepted   ssh.PublicKey
-		algorithm  string
-		probe, ask bool
+		name      string
+		args      []string
+		accepted  ssh.PublicKey
+		algorithm string
+		ask       bool
 	}{
-		{"one selected file signs on its first request", []string{"-i", edFile}, host.PublicKey(), ssh.KeyAlgoED25519, false, false},
-		{"a signed RSA request uses the selected SHA-2 algorithm", []string{"-i", rsaFile}, rsaPublic, ssh.KeyAlgoRSASHA512, false, false},
-		{"an encrypted key waits for acceptance before asking", []string{"-i", locked}, host.PublicKey(), ssh.KeyAlgoED25519, true, true},
-		{"a rejected encrypted identity stays locked while another key is tried", []string{"-i", locked, "-i", rsaFile}, rsaPublic, ssh.KeyAlgoRSASHA512, true, false},
-		{"a certificate and its underlying file keep separate offers", []string{"-i", edFile, "-o", "CertificateFile=" + certPath}, host.PublicKey(), ssh.KeyAlgoED25519, true, false},
-		{"default key discovery probes even with one usable key", nil, host.PublicKey(), ssh.KeyAlgoED25519, true, false},
+		{"one selected file is offered before signing", []string{"-i", edFile}, host.PublicKey(), ssh.KeyAlgoED25519, false},
+		{"a signed RSA request uses the selected SHA-2 algorithm", []string{"-i", rsaFile}, rsaPublic, ssh.KeyAlgoRSASHA512, false},
+		{"an encrypted key waits for acceptance before asking", []string{"-i", locked}, host.PublicKey(), ssh.KeyAlgoED25519, true},
+		{"a rejected encrypted identity stays locked while another key is tried", []string{"-i", locked, "-i", rsaFile}, rsaPublic, ssh.KeyAlgoRSASHA512, false},
+		{"a certificate and its underlying file keep separate offers", []string{"-i", edFile, "-o", "CertificateFile=" + certPath}, host.PublicKey(), ssh.KeyAlgoED25519, false},
+		{"default key discovery probes even with one usable key", nil, host.PublicKey(), ssh.KeyAlgoED25519, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var writes atomic.Uint32
@@ -231,8 +230,8 @@ func TestSSHPublicKeyAuthentication(t *testing.T) {
 				VerifiedPublicKeyCallback: func(_ ssh.ConnMetadata, _ ssh.PublicKey, p *ssh.Permissions, algorithm string) (*ssh.Permissions, error) {
 					// Only an unsigned offer needs a server reply between accepting
 					// the key and verifying its signature on this connection.
-					if probe := writes.Load() != atOffer; probe != tc.probe || algorithm != tc.algorithm {
-						t.Errorf("key query=%t, signature=%s; want query=%t, signature=%s", probe, algorithm, tc.probe, tc.algorithm)
+					if probe := writes.Load() != atOffer; !probe || algorithm != tc.algorithm {
+						t.Errorf("key query=%t, signature=%s; want query=true, signature=%s", probe, algorithm, tc.algorithm)
 					}
 					return p, nil
 				},
@@ -292,58 +291,8 @@ func (c sshReplyCounter) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-func TestSSHKeepaliveWaitsForInboundSilence(t *testing.T) {
-	_, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer, err := ssh.NewSignerFromKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	result := make(chan error, 1)
-	opts := sshFixture(t, &ssh.ServerConfig{NoClientAuth: true}, signer, "", signer.PublicKey(), nil, func(conn *ssh.ServerConn, requests <-chan *ssh.Request) {
-		// Keep the inbound path active across the first one-second probe interval.
-		for range 7 {
-			select {
-			case req := <-requests:
-				result <- fmt.Errorf("unexpected request during inbound traffic: %v", req)
-				return
-			case <-time.After(200 * time.Millisecond):
-			}
-			if _, _, err := conn.SendRequest("activity@test", false, nil); err != nil {
-				result <- err
-				return
-			}
-		}
-		select {
-		case req := <-requests:
-			if req == nil || req.Type != "keepalive@openssh.com" || !req.WantReply {
-				result <- fmt.Errorf("unexpected idle request: %v", req)
-				return
-			}
-			result <- req.Reply(false, nil)
-		case <-time.After(3 * time.Second):
-			result <- fmt.Errorf("idle connection received no probe")
-		}
-	})
-	opts.Args = append(opts.Args, "-o", "ServerAliveInterval=1")
-	client, err := sshio.Dial(t.Context(), opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-	if err := <-result; err != nil {
-		t.Fatal(err)
-	}
-}
-
 func trustFixture(t *testing.T, config *ssh.ServerConfig, host ssh.Signer, marker string, trusted ssh.PublicKey, writes *atomic.Uint32) sshio.Options {
 	t.Helper()
-	return sshFixture(t, config, host, marker, trusted, writes, nil)
-}
-
-func sshFixture(t *testing.T, config *ssh.ServerConfig, host ssh.Signer, marker string, trusted ssh.PublicKey, writes *atomic.Uint32, serve func(*ssh.ServerConn, <-chan *ssh.Request)) sshio.Options {
 	t.Helper()
 	config.AddHostKey(host)
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -358,10 +307,7 @@ func sshFixture(t *testing.T, config *ssh.ServerConfig, host ssh.Signer, marker 
 			if writes != nil {
 				raw = sshReplyCounter{raw, writes}
 			}
-			if conn, _, requests, err := ssh.NewServerConn(raw, config); err == nil {
-				if serve != nil {
-					serve(conn, requests)
-				}
+			if conn, _, _, err := ssh.NewServerConn(raw, config); err == nil {
 				conn.Close()
 			}
 		}

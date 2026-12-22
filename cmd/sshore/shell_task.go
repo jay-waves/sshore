@@ -186,7 +186,7 @@ func shellAttachOptions(m message) tmux.AttachOptions {
 }
 
 func shellSize(m message) pty.Size {
-	return pty.Size{Cols: max(m.Cols, 1), Rows: max(m.Rows, 1)}
+	return pty.Size{Cols: max(int(m.Cols), 1), Rows: max(int(m.Rows), 1)}
 }
 
 func (s *shellTask) attach(c net.Conn, m message) (result error) {

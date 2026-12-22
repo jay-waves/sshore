@@ -13,15 +13,13 @@ files in `bin/` and archives in `lib/`. Installation stages the runtime in `dist
 ### Go
 
 Use the Go version in [go.mod](go.mod). On Windows first run `source cmake/msvc.sh`.
-The [ssho target](cmd/sshore/CMakeLists.txt) needs CMake, Ninja, Git and Go.
-[PatchGo](cmake/PatchGo.cmake) copies the pinned SSH module into the build tree and generates
-a private workspace. The source module and global Go cache stay unmodified.
+The [ssho target](cmd/sshore/CMakeLists.txt) needs CMake, Ninja and Go.
 
 ```sh
 cmake --preset ssho
 cmake --build --preset ssho
 ctest --preset ssho
-GOWORK="$PWD/target/ssho/go.work" go vet ./...
+go vet ./...
 ```
 
 ### Build targets
@@ -99,7 +97,7 @@ Run them without containers, SSH services or a mounted filesystem. On Windows us
 
 ```sh
 cmake --preset linux-x64
-cmake --build --preset linux-x64 --target ssho-native-tests go-workspace
+cmake --build --preset linux-x64 --target ssho-native-tests
 ctest --preset linux-x64
 ```
 
@@ -137,6 +135,6 @@ Single binary builds report `dev`. The legacy branch preserves the former produc
 Install protocol-compatible `ssho` binaries on clients and SSH hosts. Remote commands run
 `ssho service` from the SSH account's `PATH`; clients do not upload or replace host binaries.
 Clients, daemons, and SSH services require matching nonzero control protocol versions.
-Increment [ControlProtocolVersion](internal/ssh/control_frame.go) only for incompatible wire
+Increment [ControlProtocolVersion](pty/legacy/ssh/control_frame.go) only for incompatible wire
 changes. `ssho --version` shows the release label; `go version -m PATH_TO_SSHO` reports the
 source revision and dirty state.

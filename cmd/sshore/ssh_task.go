@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	transportio "github.com/jay-waves/sshore/internal/ssh"
+	transportio "github.com/jay-waves/sshore/pty/legacy/ssh"
 )
 
 // The foreground client owns the SSH transport across its same-host switches.

@@ -1,5 +1,7 @@
 # Mount 与 Tunnel 迁移待办
 
+Go SSH 迁移、认证 RTT 和保活缺口见 [PTY HANDOFF](../pty/HANDOFF.md)。
+
 [WSL 通信设计](wsl-transport.md)定义 VSOCK 接入、进程所有权和跨虚拟机验证范围。
 
 ## 建议顺序

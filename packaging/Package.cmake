@@ -17,7 +17,7 @@ if(WIN32)
 else()
     set(binary dist/ssho)
 endif()
-execute_process(COMMAND "${CMAKE_COMMAND}" -E env "GOWORK=${WORKSPACE}" CGO_ENABLED=0 GOARCH=amd64
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env CGO_ENABLED=0 GOARCH=amd64
     "${GO}" build -trimpath -ldflags "-s -w -X main.version=${version}" -o "${binary}" ./cmd/sshore
     COMMAND_ERROR_IS_FATAL ANY)
 if(WIN32)

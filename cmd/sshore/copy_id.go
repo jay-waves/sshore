@@ -10,8 +10,8 @@ import (
 	"strings"
 	"syscall"
 
-	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/termui"
+	sshio "github.com/jay-waves/sshore/pty/legacy/ssh"
 	"golang.org/x/term"
 )
 

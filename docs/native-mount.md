@@ -43,10 +43,8 @@ the FUSE or WinFsp callbacks, drive allocation or daemon cleanup.
 - Under a bulk download, measure foreground STAT, small reads and directory changes with
   the [responsiveness benchmark](../tests/benchmarks/mount_test.go). Set
   `SSHO_SFTP_PROBE` and `SSHO_FS_SERVER` to the probe and export executables.
-  Use the generated Go workspace for the selected preset.
 
 ```sh
-export GOWORK="$PWD/target/linux-x64/go.work"
 go test ./tests/benchmarks -run '^$' -bench BenchmarkMountResponsiveness
 ```
 

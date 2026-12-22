@@ -23,7 +23,6 @@ const (
 var options = map[string]optionKind{
 	"hostname": scalar, "user": scalar, "port": number, "addressfamily": scalar,
 	"bindaddress": scalar, "bindinterface": scalar, "connecttimeout": seconds,
-	"serveraliveinterval": seconds, "serveralivecountmax": number,
 	"proxyjump": scalar, "proxycommand": command, "proxyusefdpass": boolean,
 	"identityfile": repeated, "certificatefile": repeated, "identitiesonly": boolean,
 	"identityagent": scalar, "addkeystoagent": scalar, "pkcs11provider": scalar,

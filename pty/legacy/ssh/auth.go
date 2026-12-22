@@ -230,8 +230,7 @@ func (c *connectionConfig) publicKeySigners(ctx context.Context) ([]cryptossh.Si
 			}
 		}
 	}
-	singleExplicitFile := c.Origins["identityfile"] != "" && pathErr == nil && len(paths) == 1 && len(certificates) == 0
-	constrained, err := constrainIdentitySigners(append(certificates, signers...), algorithms, singleExplicitFile)
+	constrained, err := constrainIdentitySigners(append(certificates, signers...), algorithms)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +241,7 @@ func (c *connectionConfig) publicKeySigners(ctx context.Context) ([]cryptossh.Si
 	return constrained, nil
 }
 
-func constrainIdentitySigners(signers []cryptossh.Signer, configured []string, singleExplicitFile bool) ([]cryptossh.Signer, error) {
+func constrainIdentitySigners(signers []cryptossh.Signer, configured []string) ([]cryptossh.Signer, error) {
 	selected := signers[:0]
 	for _, signer := range signers {
 		key := signer.PublicKey()
@@ -282,9 +281,6 @@ func constrainIdentitySigners(signers []cryptossh.Signer, configured []string, s
 		wrapped, err := cryptossh.NewSignerWithAlgorithms(algorithmSigner, allowed)
 		if err != nil {
 			return nil, err
-		}
-		if file, ok := signer.(privateFileSigner); ok && singleExplicitFile && file.unencrypted {
-			wrapped = signedFileIdentity{wrapped}
 		}
 		selected = append(selected, wrapped)
 	}

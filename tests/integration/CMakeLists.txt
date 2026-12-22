@@ -23,7 +23,7 @@ if(WIN32)
         "|WindowsInstallWaitsForExecutable|WindowsMount|WindowsMountFileOperations")
     add_custom_target(fast-daemon
         COMMAND ${go_cmd} build -tags=testclock -o "${bin}/fast-daemon.exe" ./cmd/sshore
-        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" DEPENDS go-workspace VERBATIM)
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" VERBATIM)
     install(PROGRAMS "${bin}/fast-daemon.exe" DESTINATION . COMPONENT fixture)
     set(shell_env "SSHO_NATIVE_DLL=${bin}/ssho-corepty.dll"
         "SSHO_TEST_WINDOWS_CLIENT=${client}" "SSHO_TEST_FAST_DAEMON=${bin}/fast-daemon.exe")

@@ -22,7 +22,7 @@ its listener and sends its proof first. Windows verifies it before sending the h
 A failed handshake ends the launch. There is no stdio fallback.
 
 For managed shells, [ssho-pty](../pty/native/routes.cpp) connects the
-[Go SSH client](../internal/ssh/worker.go) to [ssho-shell](../pty/native/server.cpp).
+[Go SSH client](../pty/legacy/ssh/worker.go) to [ssho-shell](../pty/native/server.cpp).
 The peers exchange one-time Ed25519 public keys over the authenticated socket.
 The client executes `ssho service` and reuses the SSH connection for loopback
 `direct-tcpip` channels. Each daemon request still requires its normal token.

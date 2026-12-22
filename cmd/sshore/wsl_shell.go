@@ -7,8 +7,8 @@ import (
 	"os/exec"
 	"time"
 
-	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/wsl"
+	sshio "github.com/jay-waves/sshore/pty/legacy/ssh"
 )
 
 func registeredWSL(host string) bool {

@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	sshio "github.com/jay-waves/sshore/internal/ssh"
+	sshio "github.com/jay-waves/sshore/pty/legacy/ssh"
 )
 
 func startWSLEcho(t *testing.T, distro, protocol string) (string, string) {

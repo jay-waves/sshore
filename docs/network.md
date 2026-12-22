@@ -109,7 +109,7 @@ forwarded TCP/UDP payloads travel uncompressed. See [measurements](benchmark.md)
 
 ## Transport boundaries
 
-[`internal/ssh`](../internal/ssh/) owns the authenticated `Client` and its SSH
+[`pty/legacy/ssh`](../pty/legacy/ssh/) owns the authenticated `Client` and its SSH
 channels. A `Process` represents an exec channel and exposes input half-close,
 output and exit status.
 SSH service and daemon data messages use a four-byte big-endian
@@ -139,13 +139,11 @@ must finish to preserve the stream boundary.
 Linux reads up to 64 available IPv4 datagrams without waiting to fill a batch, checking each
 loopback relay and socket cookie. See the [native capture implementation](../tunnel/ebpf_tunnel_linux.cpp).
 
-The SSH packet reader also reads the identification line, preserving any
-key-exchange bytes that arrived with it. Drained SSH channels reuse their last
-receive queue element. Terminal output events own their
+Terminal output events own their
 read buffers until the frontend consumes them. Run the loopback SSH benchmarks with:
 
 ```sh
-GOWORK="$PWD/target/ssho/go.work" go test ./tests/benchmarks -run '^$' -bench '^BenchmarkSSH' -benchmem
+go test ./tests/benchmarks -run '^$' -bench '^BenchmarkSSH' -benchmem
 ```
 
 The handshake benchmark reports reads through the end of the SSH identification
