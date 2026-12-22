@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../../common/types.hpp"
+#include "types.hpp"
 #include <utility>
 
 namespace pty {

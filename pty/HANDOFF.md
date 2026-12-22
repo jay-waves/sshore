@@ -8,7 +8,7 @@
 
 - [WSL managed shells](../cmd/sshore/wsl_managed.go) use native SSH for service exec and
   loopback forwarding. Each stream starts its own worker. Reuse one authenticated connection
-  for sibling channels, propagate SSH exit status and verify half-close and cancellation.
+  for sibling channels and verify half-close and cancellation.
 - [legacy/ssh](legacy/ssh/worker.go) still serves other WSL account operations through
   [dialAccount](../cmd/sshore/wsl_shell.go). Delete this bridge and the raw --service relay
   once those callers and their integration fixtures migrate. Keep the general Go SSH client
@@ -32,8 +32,8 @@
 ## Other platforms and shared work
 
 - Move Linux master readiness to Corosio posix_stream_descriptor. Keep controlling terminal,
-  foreground signals and termios in [local_posix.cpp](native/local_posix.cpp), and clone3
-  ownership in [terminal_linux.hpp](native/terminal_linux.hpp).
+  foreground signals and termios in [local.cpp](posix/local.cpp), and clone3
+  ownership in [terminal_linux.hpp](posix/terminal_linux.hpp).
 - Replace the native polling loops and check backpressure during cancellation and detach.
 - Connect remaining [process identity](../common/process.hpp) consumers.
 - Compile `ssho-darwin-pty` on macOS arm64 and verify child cleanup and process identity

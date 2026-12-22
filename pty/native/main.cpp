@@ -1,4 +1,5 @@
 #include "wire.hpp"
+#include "client_io.hpp"
 #include "session.hpp"
 #include "command.hpp"
 #include "ssh_client.hpp"
@@ -18,109 +19,15 @@
 #include <fcntl.h>
 #include <io.h>
 #else
-#include <cerrno>
 #include <csignal>
-#include <poll.h>
-#include <unistd.h>
 #endif
 #include <iostream>
 
 using namespace ssho;
 
 namespace {
-error_code write_stdout(std::string_view data) {
-#ifdef _WIN32
-    while (!data.empty()) {
-        DWORD n{};
-        if (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), data.data(),
-                       static_cast<DWORD>(std::min<size_t>(data.size(), MAXDWORD)), &n, nullptr))
-            return {static_cast<int>(GetLastError()), std::system_category()};
-        if (!n) return std::make_error_code(std::errc::io_error);
-        data.remove_prefix(n);
-    }
-#else
-    while (!data.empty()) {
-        auto n = ::write(STDOUT_FILENO, data.data(), data.size());
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return {errno ? errno : EIO, std::generic_category()};
-        data.remove_prefix(static_cast<size_t>(n));
-    }
-#endif
-    return {};
-}
-
-error_code read_stdin(char *data, size_t cap, size_t &count, bool &eof) {
-#ifdef _WIN32
-    DWORD available{};
-    if (!PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0, nullptr, &available, nullptr)) {
-        auto e = GetLastError();
-        if (e == ERROR_BROKEN_PIPE) { eof = true; count = 0; return {}; }
-        return {static_cast<int>(e), std::system_category()};
-    }
-    if (!available) { count = 0; eof = false; return {}; }
-    DWORD n{};
-    if (!ReadFile(GetStdHandle(STD_INPUT_HANDLE), data, static_cast<DWORD>(std::min<size_t>(cap, MAXDWORD)), &n, nullptr)) {
-        auto e = GetLastError();
-        if (e == ERROR_BROKEN_PIPE) { eof = true; count = 0; return {}; }
-        return {static_cast<int>(e), std::system_category()};
-    }
-    count = n; eof = n == 0;
-#else
-    pollfd pfd{STDIN_FILENO, POLLIN | POLLHUP, 0};
-    int ready;
-    do ready = ::poll(&pfd, 1, 0); while (ready < 0 && errno == EINTR);
-    if (ready < 0) return {errno, std::generic_category()};
-    if (!ready) { count = 0; eof = false; return {}; }
-    auto n = ::read(STDIN_FILENO, data, cap);
-    if (n < 0 && errno == EINTR) { count = 0; eof = false; return {}; }
-    if (n < 0) return {errno, std::generic_category()};
-    count = static_cast<size_t>(n); eof = n == 0;
-#endif
-    return {};
-}
-
-#ifdef _WIN32
-int account_stream(ssh_session ssh, int port) {
-    channel_ptr channel(nullptr, ssh_channel_free);
-    if (port) {
-        channel.reset(ssh_channel_new(ssh));
-        if (!channel || ssh_channel_open_forward(channel.get(), "127.0.0.1", port, "127.0.0.1", 0) != SSH_OK)
-            throw std::runtime_error(ssh_get_error(ssh));
-    } else {
-        channel = execute(ssh, "ssho-shell");
-    }
-    auto ch = channel.get();
-    std::array<char, 32768> input{}, output{};
-    str_view pending;
-    bool eof = false;
-    for (;;) {
-        bool progress = false;
-        for (int stream = 0; stream < 2; ++stream) {
-            int n = ssh_channel_read_nonblocking(ch, output.data(), output.size(), stream);
-            if (n == SSH_ERROR) throw std::runtime_error(ssh_get_error(ssh));
-            if (n <= 0) continue;
-            if (stream) std::cerr.write(output.data(), n);
-            else if (auto e = write_stdout({output.data(), static_cast<size_t>(n)})) throw std::system_error(e);
-            progress = true;
-        }
-        if (!progress && ssh_channel_is_eof(ch)) return 0;
-        if (!eof && pending.empty()) {
-            size_t n{};
-            if (auto e = read_stdin(input.data(), input.size(), n, eof)) throw std::system_error(e);
-            pending = {input.data(), n};
-            if (eof && ssh_channel_send_eof(ch) != SSH_OK) throw std::runtime_error(ssh_get_error(ssh));
-        }
-        if (!pending.empty() && ssh_channel_window_size(ch)) {
-            auto count = (std::min<size_t>)(pending.size(), ssh_channel_window_size(ch));
-            int n = ssh_channel_write(ch, pending.data(), static_cast<uint32_t>(count));
-            if (n < 0) throw std::runtime_error(ssh_get_error(ssh));
-            pending.remove_prefix(n);
-            progress |= n > 0;
-        }
-        if (!progress) Sleep(1);
-    }
-}
-#endif
+using pty::read_stdin;
+using pty::write_stdout;
 
 unsigned number(const char *p) { return (unsigned(uint8_t(p[0])) << 8) | uint8_t(p[1]); }
 
@@ -219,21 +126,7 @@ struct remote_session final : pty::session {
     }
     result<pty::wait_result> wait() override {
         if (!eof) return pty::wait_result{};
-        // EOF only ends data. Let libssh receive a later exit request or peer close.
-        auto ssh = ssh_channel_get_session(channel.get());
-        uint32_t status{};
-        char *signal{};
-        const int blocking = ssh_is_blocking(ssh);
-        ssh_set_blocking(ssh, 0);
-        const int rc = ssh_channel_get_exit_state(channel.get(), &status, &signal, nullptr);
-        ssh_set_blocking(ssh, blocking);
-        if (rc == SSH_ERROR) return unexpected_error(std::errc::io_error);
-        if (rc == SSH_AGAIN) return pty::wait_result{ssh_channel_is_closed(channel.get()) != 0, {}};
-        if (signal) {
-            box<char, decltype(&ssh_string_free_char)> owned(signal, ssh_string_free_char);
-            return pty::wait_result{true, {}, owned.get()};
-        }
-        return pty::wait_result{true, static_cast<int>(status)};
+        return pty::channel_exit(channel.get());
     }
     result<void> close() override { if (channel) ssh_channel_close(channel.get()); return {}; }
 };
@@ -414,7 +307,7 @@ int main(int argc, char **argv) try {
         initialize_network();
         return pty::over_worker(route, [&](socket_t fd) {
             return pty::connect_worker(fd, pty::worker_auth::vsock_service, {}, {},
-                [&](ssh_session ssh) { return account_stream(ssh, port); });
+                [&](ssh_session ssh) { return pty::account_stream(ssh, port); });
         });
     }
     if (args.count("service")) {

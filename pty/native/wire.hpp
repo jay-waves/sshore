@@ -1,6 +1,6 @@
 #pragma once
 
-#include "types.hpp"
+#include "session.hpp"
 #ifdef _WIN32
 #include <winsock2.h>
 #include <windows.h>
@@ -16,6 +16,7 @@ namespace pty {
 using endpoint = std::function<int(socket_t)>;
 #ifdef _WIN32
 using pipe_end = HANDLE;
+int account_stream(ssh_session ssh, int port);
 int relay_stdio(socket_t fd);
 #else
 using pipe_end = int;
@@ -35,6 +36,7 @@ struct worker_route {
 int over_worker(const worker_route &route, const endpoint &run);
 ssho::str key_path(ssho::str_view file);
 enum class worker_auth { pinned, vsock_service };
+ssho::result<wait_result> channel_exit(ssh_channel channel);
 int connect_worker(socket_t fd, worker_auth auth, const ssho::str &identity, const ssho::str &peer,
                    const std::function<int(ssh_session)> &run);
 } // namespace pty

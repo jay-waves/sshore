@@ -1,25 +1,28 @@
 #include "wire.hpp"
 #include <array>
-#include <filesystem>
-#include <utility>
 #include <stdexcept>
-#include <system_error>
-#ifdef _WIN32
-#include "windows/pipe.hpp"
-#include "windows/wsl.hpp"
-#include "vsock.hpp"
-#include <wil/stl.h>
-#include <wil/win32_helpers.h>
-#else
-#include <llfio/llfio.hpp>
-#include <spawn.h>
-#include <sys/wait.h>
-#include <unistd.h>
-#endif
 
 using namespace ssho;
 
 namespace pty {
+result<wait_result> channel_exit(ssh_channel channel) {
+    // EOF only ends data. Let libssh receive a later exit request or peer close.
+    auto ssh = ssh_channel_get_session(channel);
+    uint32_t status{};
+    char *signal{};
+    const int blocking = ssh_is_blocking(ssh);
+    ssh_set_blocking(ssh, 0);
+    const int rc = ssh_channel_get_exit_state(channel, &status, &signal, nullptr);
+    ssh_set_blocking(ssh, blocking);
+    if (rc == SSH_ERROR) return unexpected_error(std::errc::io_error);
+    if (rc == SSH_AGAIN) return wait_result{ssh_channel_is_closed(channel) != 0, {}};
+    if (signal) {
+        box<char, decltype(&ssh_string_free_char)> owned(signal, ssh_string_free_char);
+        return wait_result{true, {}, owned.get()};
+    }
+    return wait_result{true, static_cast<int>(status)};
+}
+
 int connect_worker(socket_t fd, worker_auth auth, const str &identity, const str &peer,
                    const std::function<int(ssh_session)> &run) {
     if (ssh_init() != SSH_OK) throw std::runtime_error("SSH initialization failed");
@@ -71,74 +74,4 @@ int connect_worker(socket_t fd, worker_auth auth, const str &identity, const str
         throw std::runtime_error("worker authentication failed");
     return run(ssh);
 }
-
-#ifdef _WIN32
-static result<wil::unique_handle> launch_shell(HANDLE input, HANDLE output, HANDLE error) {
-    auto module = std::filesystem::path(wil::GetModuleFileNameW<wstr>());
-    auto path = module.parent_path() / L"ssho-shell.exe";
-    STARTUPINFOW startup{sizeof(startup)};
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = input;
-    startup.hStdOutput = output;
-    startup.hStdError = error;
-    wil::unique_process_information info;
-    wchar_t command[] = L"ssho-shell --stdio-ssh";
-    if (!CreateProcessW(path.c_str(), command, nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
-                        nullptr, nullptr, &startup, &info))
-        return std::unexpected(error_code(GetLastError(), std::system_category()));
-    return wil::unique_handle(std::exchange(info.hProcess, nullptr));
-}
-
-int over_worker(const worker_route &route, const endpoint &run) {
-    auto launched = windows::redirect_stdio([&](HANDLE in, HANDLE out, HANDLE err) {
-        if (route.distro.empty()) return launch_shell(in, out, err);
-        return wsl::launch(route.distro, route.command + " --vsock", in, out, err);
-    });
-    if (!launched) throw std::system_error(launched.error(), "launch ssho-shell");
-    auto &[process, io] = *launched;
-    auto reap = wil::scope_exit([&] {
-        io = {};
-        if (WaitForSingleObject(process.get(), 10000) == WAIT_TIMEOUT)
-            TerminateProcess(process.get(), 1);
-    });
-    if (route.distro.empty()) return over_pipes(io.read.get(), io.write.get(), run);
-    auto socket = vsock::connect_guest(io.read.get());
-    if (!socket) throw std::system_error(socket.error(), "connect to WSL shell");
-    return run(socket->get());
-}
-#else
-int over_worker(const worker_route &route, const endpoint &run) {
-    socket_pair sockets;
-    posix_spawn_file_actions_t actions;
-    auto check = [](int rc) { if (rc) throw std::system_error(rc, std::generic_category()); };
-    check(posix_spawn_file_actions_init(&actions));
-    struct cleanup {
-        posix_spawn_file_actions_t &actions;
-        ~cleanup() { posix_spawn_file_actions_destroy(&actions); }
-    } cleanup{actions};
-    check(posix_spawn_file_actions_adddup2(&actions, sockets.relay.native_handle(), STDIN_FILENO));
-    check(posix_spawn_file_actions_adddup2(&actions, sockets.relay.native_handle(), STDOUT_FILENO));
-    namespace io = LLFIO_V2_NAMESPACE;
-    auto exe = io::path_handle::path({}, "/proc/self/exe").value();
-    auto path = exe.current_path().value().parent_path() / "ssho-shell";
-    vec<str> args{path.string(), "--stdio-ssh"};
-    if (route.no_profile) args.emplace_back("--no-profile");
-    if (route.no_login) args.emplace_back("--no-login");
-    vec<char *> argv;
-    for (auto &arg : args) argv.push_back(arg.data());
-    argv.push_back(nullptr);
-    pid_t pid;
-    check(posix_spawn(&pid, path.c_str(), &actions, nullptr, argv.data(), environ));
-    sockets.relay.close();
-    struct reap {
-        pid_t pid;
-        int fd;
-        ~reap() {
-            ::shutdown(fd, SHUT_RDWR);
-            while (::waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
-        }
-    } reap{pid, sockets.local.native_handle()};
-    return run(sockets.local.native_handle());
-}
-#endif
 } // namespace pty
