@@ -44,18 +44,9 @@ else() # Linux & Apple & Unix
         Threads::Threads
         "${LIBBPF_LIBRARY}"
     )
-    set_target_properties(ssho-capture PROPERTIES
-        BUILD_RPATH "$ORIGIN"
-        INSTALL_RPATH "$ORIGIN;/usr/lib/ssho"
-    )
-
     target_link_libraries(ssho-forward PRIVATE
         ssho-transport
         ssho-vsock)
-
-    add_library(ssho-native SHARED
-        ebpf_linux.cpp
-        ebpf_tunnel_linux.cpp)
 endif()
 
 install(TARGETS ssho-capture ssho-forward

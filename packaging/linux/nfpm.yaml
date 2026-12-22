@@ -8,8 +8,6 @@ description: Managed SSH shells, remote mounts and tunnels
 homepage: https://github.com/jay-waves/sshore
 license: GPL-3.0-only
 contents:
-  - src: dist/ssho-native.so
-    dst: /usr/lib/ssho/ssho-native.so
   - src: dist/ssho-pty
     dst: /usr/lib/ssho/ssho-pty
     file_info:

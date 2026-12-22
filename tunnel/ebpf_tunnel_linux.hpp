@@ -59,7 +59,6 @@ static_assert(sizeof(ssho_udp_key) == 32);
 static_assert(sizeof(ssho_udp_input) == 56);
 static_assert(sizeof(ssho_udp_reply) == 48);
 
-extern "C" {
 int ssho_listen_pair(const char *target, uint16_t port, int *fds);
 int ssho_bpf_open(const char *path, uint16_t port, redirect **out);
 void ssho_bpf_close(redirect *redirect);
@@ -69,7 +68,6 @@ int ssho_receive_batch(int fd, ssho_udp_input *slots, size_t count, size_t head)
 void ssho_bpf_route_udp(redirect *redirect, ssho_udp_input *slots, size_t count);
 void ssho_bpf_release_udp(redirect *redirect, const ssho_udp_binding *binding);
 size_t ssho_bpf_send_udp(redirect *redirect, int fd, ssho_udp_reply *const *items, size_t count);
-}
 
 namespace ssho {
 

@@ -89,7 +89,7 @@ int listen_pair(uint16_t port, int *fds) {
 }
 } // namespace
 
-extern "C" int ssho_listen_pair(const char *target, uint16_t port, int *fds) try {
+int ssho_listen_pair(const char *target, uint16_t port, int *fds) try {
     if (!target || !*target)
         return listen_pair(port, fds);
     // Never switch the namespace of a thread owned by the Go scheduler.
@@ -107,14 +107,14 @@ extern "C" int ssho_listen_pair(const char *target, uint16_t port, int *fds) try
     return ENOMEM;
 }
 
-extern "C" void ssho_bpf_close(struct redirect *r) {
+void ssho_bpf_close(struct redirect *r) {
     for (size_t i = 0; i < sizeof r->links / sizeof r->links[0]; i++)
         bpf_link__destroy(r->links[i]);
     bpf_object__close(r->object);
     delete r;
 }
 
-extern "C" int ssho_bpf_open(const char *path, uint16_t port, struct redirect **out) {
+int ssho_bpf_open(const char *path, uint16_t port, struct redirect **out) {
     int error, cfg;
     uint32_t key = 0;
     config_value config{htonl(INADDR_LOOPBACK), htons(port)};
@@ -159,7 +159,7 @@ fail:
     return error;
 }
 
-extern "C" int ssho_bpf_update(struct redirect *r, const uint8_t *ip, uint8_t proto, int enable) {
+int ssho_bpf_update(struct redirect *r, const uint8_t *ip, uint8_t proto, int enable) {
     uint8_t mask = 0;
     if (bpf_map_lookup_elem(r->destinations, ip, &mask) && errno != ENOENT)
         return errno;
@@ -174,7 +174,7 @@ static int valid(const struct original_value *v, int proto) {
            (v->protocol == proto || (proto == IPPROTO_UDP && v->protocol == (IPPROTO_UDP | 0x80)));
 }
 
-extern "C" int ssho_bpf_resolve(struct redirect *r, const uint8_t *ip, uint16_t peer_port,
+int ssho_bpf_resolve(struct redirect *r, const uint8_t *ip, uint16_t peer_port,
                                 ssho_route *out) {
     tuple_key key{};
     key.port = htons(peer_port);
@@ -211,7 +211,7 @@ struct message {
     }
 };
 
-extern "C" int ssho_receive_batch(int fd, input *slots, size_t count, size_t head) {
+int ssho_receive_batch(int fd, input *slots, size_t count, size_t head) {
     if (!count || count > udpBatchLimit || head > udpPayloadLimit)
         return -EINVAL;
     mmsghdr messages[udpBatchLimit];
@@ -261,7 +261,7 @@ static int resolve_udp(redirect *r, binding &b, udp_route &v) {
     return 0;
 }
 
-extern "C" void ssho_bpf_route_udp(redirect *r, input *slots, size_t count) {
+void ssho_bpf_route_udp(redirect *r, input *slots, size_t count) {
     input *first = nullptr;
     udp_route v;
     for (auto &slot : std::span(slots, count)) {
@@ -284,7 +284,7 @@ static int validate_udp(redirect *r, const binding &expected, udp_route &v) {
     return actual == expected ? 0 : EADDRNOTAVAIL;
 }
 
-extern "C" void ssho_bpf_release_udp(redirect *r, const binding *binding) {
+void ssho_bpf_release_udp(redirect *r, const binding *binding) {
     // A connected socket still uses its relay after the stream goes idle.
     udp_route v;
     if (!validate_udp(r, *binding, v) && v.original.protocol == IPPROTO_UDP)
@@ -293,7 +293,7 @@ extern "C" void ssho_bpf_release_udp(redirect *r, const binding *binding) {
 
 // Return the completed prefix in caller order. On backpressure the poller
 // resubmits only the suffix, including a fresh identity check for each reply.
-extern "C" size_t ssho_bpf_send_udp(redirect *r, int fd, udp_reply *const *items, size_t count) {
+size_t ssho_bpf_send_udp(redirect *r, int fd, udp_reply *const *items, size_t count) {
     mmsghdr messages[udpBatchLimit];
     message storage[udpBatchLimit];
     size_t indices[udpBatchLimit];

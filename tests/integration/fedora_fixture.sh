@@ -4,14 +4,12 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 fixture=$(mktemp -d)
 chmod 755 "$fixture"
-cp /fixture/ssho /fixture/ssho-native.so /fixture/ssho-mount /fixture/ssho-export \
+cp /fixture/ssho /fixture/ssho-pty /fixture/ssho-mount /fixture/ssho-export \
     /fixture/ssho-capture /fixture/ssho-forward "$fixture/"
 install -d /usr/lib/ssho
-install -m 755 /fixture/ssho-native.so /usr/lib/ssho/
 install -m 755 /fixture/ssho-capture /fixture/ssho-forward /usr/local/bin/
 install -m 755 /fixture/ssho-pty /usr/lib/ssho/
 install -m 755 /fixture/ssho-mount /fixture/ssho-export /usr/local/bin/
-install -m 755 /fixture/ssho-native.so /usr/local/bin/ssho-native.so
 install -o root -g root -m 755 /fixture/ssho /usr/local/bin/ssho
 # Match the Linux package's eBPF capabilities for the SSH-side tunnel worker.
 setcap cap_bpf,cap_net_admin+ep /usr/local/bin/ssho-capture

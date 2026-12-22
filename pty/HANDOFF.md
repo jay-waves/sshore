@@ -6,9 +6,8 @@
   half-close, cancellation and exit status on sibling channels.
 - Verify [local worker sharing](../internal/pty/managed.go) across terminals, environment
   isolation, worker crash recovery and cleanup after the last channel closes.
-- The removed Go patch skipped the unsigned public-key query for one explicitly selected
-  unencrypted key, saving one RTT. Verify native direct signing with Ed25519 and RSA SHA-2.
-  Keep encrypted keys locked until accepted. Buffered banner reads saved calls, not an RTT.
+- Verify direct signing for selected unencrypted Ed25519 and RSA SHA-2 keys.
+  Keep encrypted keys locked until accepted.
 - Automatic Go probes and ServerAliveInterval/ServerAliveCountMax support were removed.
   Explicit ping remains. TCP keepalive cannot detect an unresponsive SSH process.
   Decide which native connections need SSH probes. The former policy counted only validated
@@ -31,6 +30,6 @@
 - Connect remaining [process identity](../common/process.hpp) consumers.
 - Compile `ssho-darwin-pty` on macOS arm64 and verify child cleanup and process identity
   before enabling native workers.
-- Migrate the Windows integration harness away from its old internal/pty dependency.
+- Update the Windows integration harness to exercise CorePTY through the current worker.
 - Compare [tmux](../tests/integration/tmux_linux_test.go) and
   [cgroup](../tests/integration/cgroup_linux_test.go) workflows.
