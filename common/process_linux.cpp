@@ -51,7 +51,7 @@ result<str> start_time(const str &record) {
     str field;
     if (!(fields >> field)) return std::unexpected(invalid);
     if (field == "Z" || field == "X")
-        return std::unexpected(std::make_error_code(std::errc::no_such_process));
+        return unexpected_error(std::errc::no_such_process);
     // State was field 3. Keep starttime (field 22) in decimal clock ticks.
     for (int index = 4; index <= 22; ++index)
         if (!(fields >> field)) return std::unexpected(invalid);
@@ -65,7 +65,7 @@ result<io::directory_handle> owned_directory(u32 pid) {
     struct stat owner{};
     if (::fstat(directory.native_handle().fd, &owner) < 0) return std::unexpected(last_error());
     if (owner.st_uid != ::geteuid())
-        return std::unexpected(std::make_error_code(std::errc::permission_denied));
+        return unexpected_error(std::errc::permission_denied);
     return directory;
 }
 }
@@ -83,7 +83,7 @@ result<str> working_directory(u32 pid) {
     char path[PATH_MAX];
     auto n = ::readlinkat(directory.native_handle().fd, "cwd", path, sizeof(path));
     if (n < 0) return std::unexpected(last_error());
-    if (n == sizeof(path)) return std::unexpected(std::make_error_code(std::errc::filename_too_long));
+    if (n == sizeof(path)) return unexpected_error(std::errc::filename_too_long);
     return str(path, static_cast<usize>(n));
 }
 

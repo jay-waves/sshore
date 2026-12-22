@@ -27,7 +27,7 @@
 #endif
 namespace ssho {
 namespace {
-using ssh_key_ptr = std::unique_ptr<ssh_key_struct, decltype([](ssh_key key) { ssh_key_free(key); })>;
+using ssh_key_ptr = box<ssh_key_struct, decltype([](ssh_key key) { ssh_key_free(key); })>;
 
 void free_hash(unsigned char *hash) noexcept {
     ssh_clean_pubkey_hash(&hash);

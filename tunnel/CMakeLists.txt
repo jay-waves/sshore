@@ -1,6 +1,5 @@
 add_executable(ssho-capture
     tunnel_main.cpp
-    capture_main.cpp
     tunnel_client.cpp)
 add_executable(ssho-forward
     tunnel_main.cpp
@@ -8,6 +7,7 @@ add_executable(ssho-forward
     tunnel_server.cpp)
 
 if(WIN32)
+    target_sources(ssho-capture PRIVATE capture_main_windows.cpp)
     include(WinDivert)
     target_sources(ssho-capture PRIVATE
         divert_windows.cpp
@@ -27,6 +27,7 @@ if(WIN32)
     ssho_copy_windivert(ssho-capture)
 
 else() # Linux & Apple & Unix
+    target_sources(ssho-capture PRIVATE capture_main_unix.cpp)
     find_library(LIBBPF_LIBRARY NAMES bpf libbpf.so.1 REQUIRED)
 
     target_sources(ssho-capture PRIVATE

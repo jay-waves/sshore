@@ -33,10 +33,10 @@ result<str> process_tree::delegated_cgroup() {
     while (std::getline(input, line)) if (line.starts_with("0::")) {
         cgroup_path = line.substr(3);
         if (cgroup_path.empty() || cgroup_path.front() != '/' || cgroup_path.find("..") != str::npos || cgroup_path.find('\\') != str::npos)
-            return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+            return unexpected_error(std::errc::invalid_argument);
         break;
     }
-    if (cgroup_path.empty()) return std::unexpected(std::make_error_code(std::errc::no_such_device));
+    if (cgroup_path.empty()) return unexpected_error(std::errc::no_such_device);
 
     TRY_VALUE(mountinfo, procfs::read_self("mountinfo"));
     std::istringstream mounts(std::move(mountinfo));
@@ -53,12 +53,12 @@ result<str> process_tree::delegated_cgroup() {
         struct statfs raw{};
         if (::statfs(base.c_str(), &raw) < 0) return std::unexpected(last_error());
         if (static_cast<unsigned long>(raw.f_type) != 0x63677270UL)
-            return std::unexpected(std::make_error_code(std::errc::operation_not_supported));
+            return unexpected_error(std::errc::operation_not_supported);
         if (::access((base / "cgroup.procs").c_str(), W_OK) < 0 || ::access(base.c_str(), W_OK) < 0)
             return std::unexpected(last_error());
         return base.string();
     }
-    return std::unexpected(std::make_error_code(std::errc::operation_not_supported));
+    return unexpected_error(std::errc::operation_not_supported);
 }
 
 namespace {
@@ -86,7 +86,7 @@ process_tree::process_tree() : impl(std::make_unique<state>()) {}
 process_tree::~process_tree() { (void)close(); }
 
 result<void> process_tree::create(const str &delegated_parent) {
-    if (!impl->path.empty()) return std::unexpected(std::make_error_code(std::errc::operation_in_progress));
+    if (!impl->path.empty()) return unexpected_error(std::errc::operation_in_progress);
     TRY_VALUE(parent, delegated_parent.empty() ? delegated_cgroup() : result<str>{delegated_parent});
     auto path = parent + "/ssho-task-XXXXXX";
     if (!::mkdtemp(path.data())) return std::unexpected(last_error());
@@ -102,7 +102,7 @@ result<void> process_tree::create(const str &delegated_parent) {
 
 result<int> process_tree::clone_child() {
     if (impl->killer.value < 0 || impl->killed)
-        return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+        return unexpected_error(std::errc::invalid_argument);
     struct clone_args args{};
     args.flags = CLONE_INTO_CGROUP;
     args.exit_signal = SIGCHLD;
@@ -117,7 +117,7 @@ result<void> process_tree::kill(unsigned) {
     ssize_t n;
     do n = ::write(impl->killer.value, "1", 1); while (n < 0 && errno == EINTR);
     if (n < 0) return std::unexpected(last_error());
-    if (n != 1) return std::unexpected(std::make_error_code(std::errc::io_error));
+    if (n != 1) return unexpected_error(std::errc::io_error);
     impl->killed = true;
     return {};
 }
@@ -133,7 +133,7 @@ result<void> process_tree::wait_empty() {
         if (n < 0 && errno != EINTR) return std::unexpected(last_error());
         if (n > 0 && str_view(buf, static_cast<size_t>(n)).contains("populated 0\n")) return {};
         auto left = ceil<milliseconds>(deadline - steady_clock::now()).count();
-        if (left <= 0) return std::unexpected(std::make_error_code(std::errc::timed_out));
+        if (left <= 0) return unexpected_error(std::errc::timed_out);
         if (n < 0) continue;
         if (::poll(&event, 1, static_cast<int>(left)) < 0 && errno != EINTR)
             return std::unexpected(last_error());

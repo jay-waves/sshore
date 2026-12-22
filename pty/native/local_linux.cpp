@@ -125,10 +125,10 @@ result<str> shell_path(const str &shell, str_view path, const str &directory) {
         auto candidate = fs::path(directory) / dir / program;
         error_code ec;
         if (!fs::is_regular_file(candidate, ec) || ::access(candidate.c_str(), X_OK)) continue;
-        if (!dir.is_absolute()) return std::unexpected(std::make_error_code(std::errc::permission_denied));
+        if (!dir.is_absolute()) return unexpected_error(std::errc::permission_denied);
         return candidate.string();
     }
-    return std::unexpected(std::make_error_code(std::errc::no_such_file_or_directory));
+    return unexpected_error(std::errc::no_such_file_or_directory);
 }
 
 struct signal_mapping {
@@ -202,7 +202,7 @@ struct linux_session final : session {
     result<usize> write(bytes_view input) override {
         std::lock_guard lock(mutex);
         if (closed || write_closed || master.value < 0)
-            return std::unexpected(std::make_error_code(std::errc::broken_pipe));
+            return unexpected_error(std::errc::broken_pipe);
         ssize_t n;
         do n = ::write(master.value, input.data(), input.size()); while (n < 0 && errno == EINTR);
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
@@ -211,7 +211,7 @@ struct linux_session final : session {
     }
     result<void> close_write() override {
         std::lock_guard lock(mutex);
-        if (closed || master.value < 0) return std::unexpected(std::make_error_code(std::errc::bad_file_descriptor));
+        if (closed || master.value < 0) return unexpected_error(std::errc::bad_file_descriptor);
         if (write_closed) return {};
         termios terminal{};
         if (::tcgetattr(master.value, &terminal) < 0) return std::unexpected(last_error());
@@ -228,9 +228,9 @@ struct linux_session final : session {
     }
     result<void> resize(size value) override {
         std::lock_guard lock(mutex);
-        if (closed || master.value < 0) return std::unexpected(std::make_error_code(std::errc::bad_file_descriptor));
+        if (closed || master.value < 0) return unexpected_error(std::errc::bad_file_descriptor);
         if (!value.valid())
-            return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+            return unexpected_error(std::errc::invalid_argument);
         restore_at.reset();
         winsize ws{static_cast<unsigned short>(value.rows), static_cast<unsigned short>(value.columns), 0, 0};
         if (::ioctl(master.value, TIOCSWINSZ, &ws) < 0) return std::unexpected(last_error());
@@ -238,13 +238,13 @@ struct linux_session final : session {
     }
     result<void> signal(str_view name) override {
         std::lock_guard lock(mutex);
-        if (closed || child <= 0 || reaped) return std::unexpected(std::make_error_code(std::errc::no_such_process));
+        if (closed || child <= 0 || reaped) return unexpected_error(std::errc::no_such_process);
         const auto mapping = std::ranges::find(signals, name, &signal_mapping::name);
         if (mapping == std::end(signals))
-            return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+            return unexpected_error(std::errc::invalid_argument);
         const pid_t group = ::tcgetpgrp(master.value);
         if (group < 0) return std::unexpected(last_error());
-        if (group <= 1) return std::unexpected(std::make_error_code(std::errc::no_such_process));
+        if (group <= 1) return unexpected_error(std::errc::no_such_process);
         if (mapping->number == SIGWINCH && redraw()) return {};
         if (::kill(-group, mapping->number) < 0) return std::unexpected(last_error());
         return {};
@@ -302,7 +302,7 @@ struct linux_session final : session {
 result<box<session>> start_local(const spawn_options &options) {
     if (!options.initial_size.valid() || options.command.find('\0') != str::npos ||
         options.term.find('\0') != str::npos || options.directory.find('\0') != str::npos)
-        return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+        return unexpected_error(std::errc::invalid_argument);
     auto state = std::make_unique<linux_session>();
     TRY(state->tree.create(options.delegated_cgroup));
     state->master = fd(::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK));
@@ -338,11 +338,11 @@ result<box<session>> start_local(const spawn_options &options) {
             if (name == "bash") args.insert(args.end(), {"--noprofile", "--norc"});
             else if (name == "zsh") args.push_back("-f");
             else if (name == "fish") args.push_back("--no-config");
-            else if (name != "sh") return std::unexpected(std::make_error_code(std::errc::not_supported));
+            else if (name != "sh") return unexpected_error(std::errc::not_supported);
         } else if (!options.no_login) {
             if (name != "sh" && name != "bash" && name != "zsh" && name != "fish" &&
                 name != "dash" && name != "ash" && name != "ksh")
-                return std::unexpected(std::make_error_code(std::errc::not_supported));
+                return unexpected_error(std::errc::not_supported);
             args.push_back("-l");
         }
         args.push_back("-i");

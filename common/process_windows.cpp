@@ -23,7 +23,7 @@ result<str> live_identity(u32 pid) {
     case WAIT_FAILED:
         return std::unexpected(last_error());
     default:
-        return std::unexpected(std::make_error_code(std::errc::no_such_process));
+        return unexpected_error(std::errc::no_such_process);
     }
 }
 

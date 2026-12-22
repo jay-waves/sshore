@@ -35,8 +35,6 @@ endif()
 
 add_executable(ssho-export 
     mount_server.cpp 
-    export_digest.cpp 
-    export_watch.cpp
     mount_link.cpp 
     snappy_frame.cpp)
 target_link_libraries(ssho-export PRIVATE 
@@ -45,11 +43,14 @@ target_link_libraries(ssho-export PRIVATE
     crc32c 
     llfio::llfio)
 if(WIN32)
+    target_sources(ssho-export PRIVATE export_windows.cpp)
     target_compile_definitions(ssho-export PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(ssho-export PRIVATE 
         advapi32 
+        WIL::WIL
         MbedTLS::mbedcrypto)
 else()
+    target_sources(ssho-export PRIVATE export_unix.cpp)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     target_link_libraries(ssho-export PRIVATE 
         Threads::Threads 

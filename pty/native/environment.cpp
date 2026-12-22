@@ -18,7 +18,7 @@ using namespace ssho;
 
 namespace pty {
 result<void> prepare_directory(spawn_options &options) {
-    const auto invalid = std::unexpected(std::make_error_code(std::errc::invalid_argument));
+    const auto invalid = unexpected_error(std::errc::invalid_argument);
     if (!options.directory.empty()) {
         const auto &dir = options.directory;
         if (dir.size() > 4096 || dir.find_first_of("\r\n") != str::npos) return invalid;
@@ -108,7 +108,7 @@ result<environment> environment::inherit(const spawn_options &options) {
 #endif
     if (hosted) {
         auto exe = std::filesystem::u8path(options.hosted_executable);
-        if (!exe.is_absolute()) return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+        if (!exe.is_absolute()) return unexpected_error(std::errc::invalid_argument);
         auto prefix = exe.parent_path().native();
         if (!path.empty()) prefix.append(1, separator).append(path);
 #ifdef _WIN32

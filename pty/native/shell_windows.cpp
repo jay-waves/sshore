@@ -53,11 +53,11 @@ result<wstr> resolve(const environment &env, const wstr &directory) {
             fs::path dir(wstr(part.begin(), part.end()));
             auto match = find(fs::path(directory) / dir / program);
             if (match.empty()) continue;
-            if (!dir.is_absolute()) return std::unexpected(std::make_error_code(std::errc::permission_denied));
+            if (!dir.is_absolute()) return unexpected_error(std::errc::permission_denied);
             return match;
         }
     }
-    return std::unexpected(std::make_error_code(std::errc::no_such_file_or_directory));
+    return unexpected_error(std::errc::no_such_file_or_directory);
 }
 
 result<wstr> encoded(wstr_view script) {
@@ -98,7 +98,7 @@ result<std::pair<wstr, wstr>> shell_command(const spawn_options &options, const 
     } else if (options.no_profile) {
         if (cmd) line += L" /D";
         else if (ps) line += L" -NoProfile";
-        else return std::unexpected(std::make_error_code(std::errc::not_supported));
+        else return unexpected_error(std::errc::not_supported);
     } else if (pwsh) {
         static const auto script = encoded(pwsh_integration);
         if (!script) return std::unexpected(script.error());

@@ -26,6 +26,10 @@ using u16 = std::uint16_t;
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 using error_code = std::error_code;
+
+inline auto unexpected_error(std::errc error) {
+    return std::unexpected(std::make_error_code(error));
+}
 using str = std::string;
 using str_view = std::string_view;
 using wstr = std::wstring;

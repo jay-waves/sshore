@@ -56,7 +56,7 @@ struct windows_session final : session {
     }
     result<void> start(const spawn_options &options) {
         if (!options.initial_size.valid())
-            return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+            return unexpected_error(std::errc::invalid_argument);
         {
             TRY_VALUE(pipes, windows::make_pipe_pair());
             auto &[parent, console] = pipes;
@@ -152,7 +152,7 @@ struct windows_session final : session {
     result<usize> write(bytes_view data) override {
         std::lock_guard lock(mutex);
         if (write_error) return std::unexpected(write_error);
-        if (closed || input_eof || exit_code) return std::unexpected(std::make_error_code(std::errc::broken_pipe));
+        if (closed || input_eof || exit_code) return unexpected_error(std::errc::broken_pipe);
         if (!pending.empty()) return 0;
         pending.assign(reinterpret_cast<const char *>(data.data()), data.size());
         changed.notify_all();
@@ -167,8 +167,8 @@ struct windows_session final : session {
     result<void> resize(size value) override {
         std::lock_guard lock(mutex);
         if (!value.valid())
-            return std::unexpected(std::make_error_code(std::errc::invalid_argument));
-        if (closed || exit_code || !pseudoconsole) return std::unexpected(std::make_error_code(std::errc::bad_file_descriptor));
+            return unexpected_error(std::errc::invalid_argument);
+        if (closed || exit_code || !pseudoconsole) return unexpected_error(std::errc::bad_file_descriptor);
         return resize_locked(value);
     }
     result<void> resize_locked(size value) {
@@ -179,16 +179,16 @@ struct windows_session final : session {
     }
     result<void> signal(str_view name) override {
         std::lock_guard lock(mutex);
-        if (closed || exit_code || !process.get()) return std::unexpected(std::make_error_code(std::errc::no_such_process));
+        if (closed || exit_code || !process.get()) return unexpected_error(std::errc::no_such_process);
         // CoreHost repaints on a same-size resize, preserving line wrapping.
         if (name == "WINCH") return resize_locked(dimensions);
         if (name == "TERM" || name == "KILL") return tree.kill(name == "KILL" ? 137 : 143);
-        return std::unexpected(std::make_error_code(std::errc::operation_not_supported));
+        return unexpected_error(std::errc::operation_not_supported);
     }
     result<wait_result> wait() override {
         std::unique_lock lock(mutex);
         if (exit_code) return wait_result{true, exit_code};
-        if (closed || !process.get()) return std::unexpected(std::make_error_code(std::errc::bad_file_descriptor));
+        if (closed || !process.get()) return unexpected_error(std::errc::bad_file_descriptor);
         DWORD result = WaitForSingleObject(process.get(), 0);
         if (result == WAIT_TIMEOUT) return wait_result{};
         if (result != WAIT_OBJECT_0) return std::unexpected(win_error());
@@ -248,7 +248,7 @@ result<box<session>> start_local(const spawn_options &options) {
     } catch (const wil::ResultException &e) {
         return std::unexpected(win_error(e.GetErrorCode()));
     } catch (const std::system_error &e) { return std::unexpected(e.code()); }
-      catch (...) { return std::unexpected(std::make_error_code(std::errc::io_error)); }
+      catch (...) { return unexpected_error(std::errc::io_error); }
 }
 
 } // namespace pty

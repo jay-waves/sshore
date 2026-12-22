@@ -38,13 +38,13 @@ result<void> read_startup(HANDLE pipe, char *dst, DWORD count) {
         DWORD ready{};
         if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &ready, nullptr)) return win_error(GetLastError());
         if (!ready) {
-            if (GetTickCount64() >= deadline) return std::unexpected(std::make_error_code(std::errc::timed_out));
+            if (GetTickCount64() >= deadline) return unexpected_error(std::errc::timed_out);
             Sleep(5);
             continue;
         }
         DWORD n{};
         if (!ReadFile(pipe, dst, (std::min)(count, ready), &n, nullptr)) return win_error(GetLastError());
-        if (!n) return std::unexpected(std::make_error_code(std::errc::broken_pipe));
+        if (!n) return unexpected_error(std::errc::broken_pipe);
         dst += n;
         count -= n;
     }
@@ -62,7 +62,7 @@ result<void> publish_vm_id() {
     int status{};
     while (waitpid(pid, &status, 0) < 0)
         if (errno != EINTR) return linux_error();
-    if (!WIFEXITED(status) || WEXITSTATUS(status)) return std::unexpected(std::make_error_code(std::errc::protocol_not_supported));
+    if (!WIFEXITED(status) || WEXITSTATUS(status)) return unexpected_error(std::errc::protocol_not_supported);
     return {};
 }
 #endif
@@ -74,9 +74,9 @@ result<wil::unique_socket> connect_guest(HANDLE startup) {
     TRY(read_startup(startup, reinterpret_cast<char *>(id), sizeof(id)));
     SOCKADDR_HV address{};
     address.Family = AF_HYPERV;
-    if (id[36] != '\n') return std::unexpected(std::make_error_code(std::errc::protocol_error));
+    if (id[36] != '\n') return unexpected_error(std::errc::protocol_error);
     id[36] = 0;
-    if (UuidFromStringA(id, &address.VmId) != RPC_S_OK) return std::unexpected(std::make_error_code(std::errc::protocol_error));
+    if (UuidFromStringA(id, &address.VmId) != RPC_S_OK) return unexpected_error(std::errc::protocol_error);
     offer info{};
     TRY(read_startup(startup, reinterpret_cast<char *>(&info), sizeof(info)));
     address.ServiceId = HV_GUID_VSOCK_TEMPLATE;
@@ -97,11 +97,11 @@ result<wil::unique_socket> connect_guest(HANDLE startup) {
     decltype(info.guest) proof{};
     for (int pos = 0; pos < 32;) {
         int n = recv(peer.get(), proof.data() + pos, 32 - pos, 0);
-        if (n <= 0) return std::unexpected(std::make_error_code(std::errc::connection_aborted));
+        if (n <= 0) return unexpected_error(std::errc::connection_aborted);
         pos += n;
     }
-    if (proof != info.guest) return std::unexpected(std::make_error_code(std::errc::permission_denied));
-    if (send(peer.get(), info.host.data(), 32, 0) != 32) return std::unexpected(std::make_error_code(std::errc::connection_aborted));
+    if (proof != info.guest) return unexpected_error(std::errc::permission_denied);
+    if (send(peer.get(), info.host.data(), 32, 0) != 32) return unexpected_error(std::errc::connection_aborted);
     timeout = 0;
     TRY(set_timeout());
     return peer;
@@ -119,27 +119,27 @@ result<unique_fd> accept_host() {
         getsockname(listener.value, raw, &len))
         return linux_error();
     offer info{};
-    if (getrandom(&info, sizeof(info), 0) != sizeof(info)) return std::unexpected(std::make_error_code(std::errc::io_error));
+    if (getrandom(&info, sizeof(info), 0) != sizeof(info)) return unexpected_error(std::errc::io_error);
     info.port = addr.svm_port;
     TRY(publish_vm_id());
     if (write(STDOUT_FILENO, &info, sizeof(info)) != sizeof(info))
-        return std::unexpected(std::make_error_code(std::errc::broken_pipe));
+        return unexpected_error(std::errc::broken_pipe);
     pollfd event{listener.value, POLLIN, 0};
     const int ready = poll(&event, 1, timeout_ms);
     if (ready < 0) return linux_error();
-    if (!ready) return std::unexpected(std::make_error_code(std::errc::timed_out));
+    if (!ready) return unexpected_error(std::errc::timed_out);
     unique_fd peer(accept4(listener.value, raw, &len, SOCK_CLOEXEC));
     if (peer.value < 0) return linux_error();
     listener = {};
-    if (addr.svm_cid != VMADDR_CID_HOST) return std::unexpected(std::make_error_code(std::errc::permission_denied));
+    if (addr.svm_cid != VMADDR_CID_HOST) return unexpected_error(std::errc::permission_denied);
     if (send(peer.value, info.guest.data(), info.guest.size(), MSG_NOSIGNAL) != 32)
-        return std::unexpected(std::make_error_code(std::errc::connection_aborted));
+        return unexpected_error(std::errc::connection_aborted);
     timeval timeout{timeout_ms / 1000, 0};
     if (setsockopt(peer.value, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)))
         return linux_error();
     decltype(info.host) proof{};
     if (recv(peer.value, proof.data(), proof.size(), MSG_WAITALL) != 32 || proof != info.host)
-        return std::unexpected(std::make_error_code(std::errc::permission_denied));
+        return unexpected_error(std::errc::permission_denied);
     timeout = {};
     if (setsockopt(peer.value, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)))
         return linux_error();

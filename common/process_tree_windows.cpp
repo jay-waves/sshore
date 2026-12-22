@@ -16,7 +16,7 @@ process_tree::process_tree() : impl(std::make_unique<state>()) {}
 process_tree::~process_tree() { (void)close(); }
 
 result<void> process_tree::attach(void *startup_attributes) {
-    if (impl->job) return std::unexpected(std::make_error_code(std::errc::operation_in_progress));
+    if (impl->job) return unexpected_error(std::errc::operation_in_progress);
     impl->job.reset(CreateJobObjectW(nullptr, nullptr));
     if (!impl->job) return std::unexpected(last_error());
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
@@ -68,7 +68,7 @@ result<void> process_tree::wait_empty() {
                                        &info, sizeof(info), nullptr))
             return std::unexpected(last_error());
         if (!info.ActiveProcesses) return {};
-        if (GetTickCount64() >= deadline) return std::unexpected(std::make_error_code(std::errc::timed_out));
+        if (GetTickCount64() >= deadline) return unexpected_error(std::errc::timed_out);
         Sleep(10);
     }
 }

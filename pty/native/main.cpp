@@ -163,7 +163,7 @@ struct remote_session final : pty::session {
         if (metadata) {
             int n = ssh_channel_read_nonblocking(channel.get(), buffer.data(),
                                                 static_cast<u32>(buffer.size()), 1);
-            if (n == SSH_ERROR) return std::unexpected(std::make_error_code(std::errc::io_error));
+            if (n == SSH_ERROR) return unexpected_error(std::errc::io_error);
             if (n > 0) {
                 report.append(reinterpret_cast<const char *>(buffer.data()), static_cast<usize>(n));
                 while (report.size() >= 2) {
@@ -178,7 +178,7 @@ struct remote_session final : pty::session {
             }
             if (!identified || !report.empty()) {
                 if (ssh_channel_is_eof(channel.get()))
-                    return std::unexpected(std::make_error_code(std::errc::protocol_error));
+                    return unexpected_error(std::errc::protocol_error);
                 return pty::read_result{};
             }
         }
@@ -188,7 +188,7 @@ struct remote_session final : pty::session {
             int n = ssh_channel_read_nonblocking(channel.get(),
                 buffer.data() + total,
                 static_cast<uint32_t>(buffer.size() - total), stream);
-            if (n == SSH_ERROR) return std::unexpected(std::make_error_code(std::errc::io_error));
+            if (n == SSH_ERROR) return unexpected_error(std::errc::io_error);
             total += (std::max)(n, 0);
         }
         eof = total == 0 && ssh_channel_is_eof(channel.get());
@@ -198,23 +198,23 @@ struct remote_session final : pty::session {
         const auto count = (std::min<usize>)(data.size(), ssh_channel_window_size(channel.get()));
         if (!count) return 0;
         int n = ssh_channel_write(channel.get(), data.data(), static_cast<uint32_t>(count));
-        if (n < 0) return std::unexpected(std::make_error_code(std::errc::io_error));
+        if (n < 0) return unexpected_error(std::errc::io_error);
         return static_cast<size_t>(n);
     }
     result<void> close_write() override {
         if (ssh_channel_send_eof(channel.get()) != SSH_OK)
-            return std::unexpected(std::make_error_code(std::errc::io_error));
+            return unexpected_error(std::errc::io_error);
         return {};
     }
     result<void> resize(pty::size s) override {
-        if (!s.valid()) return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+        if (!s.valid()) return unexpected_error(std::errc::invalid_argument);
         if (ssh_channel_change_pty_size(channel.get(), s.columns, s.rows) != SSH_OK)
-            return std::unexpected(std::make_error_code(std::errc::io_error));
+            return unexpected_error(std::errc::io_error);
         return {};
     }
     result<void> signal(str_view name) override {
         if (ssh_channel_request_send_signal(channel.get(), str(name).c_str()) != SSH_OK)
-            return std::unexpected(std::make_error_code(std::errc::io_error));
+            return unexpected_error(std::errc::io_error);
         return {};
     }
     result<pty::wait_result> wait() override {
@@ -227,7 +227,7 @@ struct remote_session final : pty::session {
         ssh_set_blocking(ssh, 0);
         const int rc = ssh_channel_get_exit_state(channel.get(), &status, &signal, nullptr);
         ssh_set_blocking(ssh, blocking);
-        if (rc == SSH_ERROR) return std::unexpected(std::make_error_code(std::errc::io_error));
+        if (rc == SSH_ERROR) return unexpected_error(std::errc::io_error);
         if (rc == SSH_AGAIN) return pty::wait_result{ssh_channel_is_closed(channel.get()) != 0, {}};
         if (signal) {
             box<char, decltype(&ssh_string_free_char)> owned(signal, ssh_string_free_char);

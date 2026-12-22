@@ -16,7 +16,7 @@ result<DWORD> ssho::wsl::launch_interactive(str_view distro, str_view command) {
     auto api = wsl_api();
     static auto start = api ? reinterpret_cast<decltype(&::WslLaunchInteractive)>(
                                   GetProcAddress(api, "WslLaunchInteractive")) : nullptr;
-    if (!start) return std::unexpected(std::make_error_code(std::errc::function_not_supported));
+    if (!start) return unexpected_error(std::errc::function_not_supported);
     TRY_VALUE(name, windows::wide(distro));
     wstr program;
     if (!command.empty()) {
@@ -34,7 +34,7 @@ result<wil::unique_handle> ssho::wsl::launch(str_view distro, str_view command, 
     auto api = wsl_api();
     static auto start = api ? reinterpret_cast<decltype(&::WslLaunch)>(GetProcAddress(api, "WslLaunch"))
                             : nullptr;
-    if (!start) return std::unexpected(std::make_error_code(std::errc::function_not_supported));
+    if (!start) return unexpected_error(std::errc::function_not_supported);
     TRY_VALUE(name, windows::wide(distro));
     TRY_VALUE(program, windows::wide(command));
     wil::unique_handle process;

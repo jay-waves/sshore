@@ -18,7 +18,7 @@ class account_channel final : public session {
     pid_t pid{-1};
     bool eof{};
     static auto failure() { return std::unexpected(ssho::error_code(errno, std::generic_category())); }
-    static auto unsupported() { return std::unexpected(std::make_error_code(std::errc::not_supported)); }
+    static auto unsupported() { return ssho::unexpected_error(std::errc::not_supported); }
 public:
     ~account_channel() override { (void)close(); }
 
