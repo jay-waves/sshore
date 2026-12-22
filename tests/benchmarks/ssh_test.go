@@ -28,13 +28,11 @@ func BenchmarkSSHHandshake(b *testing.B) {
 
 func BenchmarkSSHChannelRoundTrip(b *testing.B) {
 	for _, scenario := range []struct {
-		name   string
-		size   int
-		framed bool
+		name string
+		size int
 	}{
-		{"interactive", 64, false},
-		{"bulk", 32 << 10, false},
-		{"framed-bulk", (32 << 10) + 8, true},
+		{"interactive", 64},
+		{"bulk", 32 << 10},
 	} {
 		b.Run(scenario.name, func(b *testing.B) {
 			listener, signer := sshBenchmarkListener(b)
@@ -53,14 +51,10 @@ func BenchmarkSSHChannelRoundTrip(b *testing.B) {
 			go ssh.DiscardRequests(requests)
 			sent := bytes.Repeat([]byte{0x5a}, scenario.size)
 			received := make([]byte, scenario.size)
-			write := channel.Write
-			if scenario.framed {
-				write = benchmarkFrameWriter(channel, sent)
-			}
 			b.SetBytes(2 * int64(scenario.size))
 			b.ReportAllocs()
 			for b.Loop() {
-				if n, err := write(sent); err != nil || n != len(sent) {
+				if n, err := channel.Write(sent); err != nil || n != len(sent) {
 					b.Fatalf("write: %d bytes, %v", n, err)
 				}
 				if _, err := io.ReadFull(channel, received); err != nil {
@@ -71,24 +65,6 @@ func BenchmarkSSHChannelRoundTrip(b *testing.B) {
 				}
 			}
 		})
-	}
-}
-
-func benchmarkFrameWriter(channel ssh.Channel, frame []byte) func([]byte) (int, error) {
-	for i := range 8 {
-		frame[i] = byte(i)
-	}
-	parts := [][]byte{frame[:8], nil, frame[8:]}
-	if writer, ok := channel.(interface{ WriteBuffers([][]byte) (int, error) }); ok {
-		return func([]byte) (int, error) { return writer.WriteBuffers(parts) }
-	}
-	joined := make([]byte, len(frame))
-	return func([]byte) (int, error) {
-		offset := 0
-		for _, part := range parts {
-			offset += copy(joined[offset:], part)
-		}
-		return channel.Write(joined)
 	}
 }
 

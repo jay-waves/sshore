@@ -122,6 +122,10 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 			info = *inv.LocalHost
 		}
 		fmt.Fprintln(out, inventoryHostTitle(host, info, color))
+		termui.WriteTable(out, [][]termui.TableCell{
+			{{Text: "HOSTNAME"}, {Text: "OS"}, {Text: "CPU"}, {Text: "UP"}},
+			{{Text: cleanText(info.Hostname)}, {Text: cleanText(info.OS)}, {Text: cleanText(info.Arch)}, {Text: cleanText(info.Uptime)}},
+		}, screenWidth, -1, color)
 		table := [][]termui.TableCell{{{Text: "ID"}, {Text: "TYPE"}, {Text: "STATE"}, {Text: "PARENT"}, {Text: "DETAIL"}}}
 		currentRow := -1
 		for _, r := range rows[start:end] {
@@ -237,33 +241,28 @@ func taskStateCell(state string) termui.TableCell {
 func inventoryHostTitle(route string, info hostInfo, color bool) string {
 	title := "HOST"
 	if route != localInventoryHost {
-		title += "  " + hostDisplayLabel(route)
-	}
-	if info.Address != "" {
-		address := info.Address
-		if info.Port != "" && info.Port != "22" {
-			address = net.JoinHostPort(address, info.Port)
-		} else if strings.Contains(address, ":") {
-			address = "[" + address + "]"
+		hostLabel := route
+		if info.Address == "wsl" && info.Hostname != "" {
+			hostLabel = info.Hostname
 		}
-		if info.User != "" {
-			address = info.User + "@" + address
+		title += "  " + hostDisplayLabel(hostLabel)
+		address := ""
+		if info.Address != "" {
+			address = info.Address
+			if info.Port != "" && info.Port != "22" {
+				address = net.JoinHostPort(address, info.Port)
+			} else if strings.Contains(address, ":") {
+				address = "[" + address + "]"
+			}
+			if info.User != "" {
+				address = info.User + "@" + address
+			}
 		}
-		if address != route {
+		if address != "" {
 			title += "  " + cleanText(address)
 		}
 	}
-	var details []string
-	for _, value := range []string{info.OS, info.Arch, info.Hostname} {
-		if value = cleanText(value); value != "" {
-			details = append(details, value)
-		}
-	}
-	title = termui.Render(color, termui.Accent, title)
-	if len(details) > 0 {
-		title += " " + termui.Render(color, termui.Muted, "("+strings.Join(details, ", ")+")")
-	}
-	return title
+	return termui.Render(color, termui.Accent, title)
 }
 
 func pinDetail(detail string, pinned bool, deadline time.Time) string {

@@ -4,7 +4,10 @@ import (
 	json "encoding/json/v2"
 	"fmt"
 	"os"
+	"os/user"
+	"runtime"
 	"strings"
+	"time"
 
 	"github.com/shirou/gopsutil/v4/host"
 )
@@ -23,7 +26,28 @@ func localHostname() string {
 func localHostInfo() hostInfo {
 	info := localHostPlatform()
 	info.Hostname = localHostname()
+	info.Arch = runtime.GOARCH
+	if distro := os.Getenv("WSL_DISTRO_NAME"); distro != "" {
+		info.Hostname = cleanText(distro)
+		info.Address = "wsl"
+		if current, err := user.Current(); err == nil {
+			info.User = cleanText(current.Username)
+		}
+	}
+	if uptime, err := host.Uptime(); err == nil {
+		info.Uptime = formatUptime(uptime)
+	}
 	return info
+}
+
+func formatUptime(seconds uint64) string {
+	d := time.Duration(seconds) * time.Second
+	days := int(d / (24 * time.Hour))
+	d %= 24 * time.Hour
+	if days > 0 {
+		return fmt.Sprintf("%dd %02d:%02d", days, int(d/time.Hour), int(d/time.Minute)%60)
+	}
+	return fmt.Sprintf("%02d:%02d", int(d/time.Hour), int(d/time.Minute)%60)
 }
 
 func localHostPlatform() hostInfo {
@@ -34,10 +58,6 @@ func localHostPlatform() hostInfo {
 		}
 		platform = strings.TrimPrefix(platform, "Microsoft ")
 		info.OS = strings.TrimSpace(platform + " " + version)
-	}
-	info.Arch, _ = host.KernelArch()
-	if info.Arch == "x86_64" || info.Arch == "x86-64" {
-		info.Arch = "amd64"
 	}
 	return info
 }

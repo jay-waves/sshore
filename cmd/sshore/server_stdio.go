@@ -57,12 +57,6 @@ func runRemoteService(args []string) error {
 			return err
 		}
 		return writeControlJSON(os.Stdout, rows)
-	case "stats":
-		stats, err := collectHostStats(context.Background())
-		if err != nil {
-			return err
-		}
-		return writeControlJSON(os.Stdout, stats)
 	}
 	return usage("unknown remote service operation")
 }
@@ -73,7 +67,7 @@ func readRemoteServiceRequest(stream io.ReadWriter) (remoteServiceRequest, error
 		return req, err
 	}
 	if err := writeControlJSON(stream, remoteServiceHello{
-		ProtocolVersion: protocolVersion, Host: hostInfo{Hostname: localHostname()},
+		ProtocolVersion: protocolVersion, Host: localHostInfo(),
 	}); err != nil {
 		return req, err
 	}

@@ -69,7 +69,7 @@ func measureSSHPing(ctx context.Context, options sshio.Options, count int, diagn
 		count = 30
 	}
 	start := time.Now()
-	options = withSSHDiagnostics(options, diagnostic, nil)
+	options = withSSHDiagnostics(options, diagnostic)
 	client, err := sshio.Dial(ctx, options)
 	connectionTime := time.Since(start)
 	if err != nil {

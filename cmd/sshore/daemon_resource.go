@@ -17,10 +17,16 @@ import (
 
 func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTasks) (result error) {
 	enc := jsontext.NewEncoder(c)
+	var writeMu sync.Mutex
+	write := func(value any) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return json.MarshalEncode(enc, value)
+	}
 	defer func() {
 		if result != nil {
 			logutil.WithID(tasks.log, request.Resource.UID.String()).Error(fmt.Sprintf("%s request failed", request.Resource.kind()), "error", result)
-			_ = json.MarshalEncode(enc, resourceStartup{Error: result.Error()})
+			_ = write(resourceStartup{Type: "error", Error: result.Error()})
 		}
 	}()
 	config := *request.Resource
@@ -35,6 +41,8 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	stopDeadline := context.AfterFunc(ctx, func() { _ = c.SetReadDeadline(time.Now()) })
+	defer stopDeadline()
 	task, err := tasks.registerResource(record, cancel)
 	if err != nil {
 		return err
@@ -45,33 +53,74 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 	defer func() { _ = c.SetReadDeadline(time.Now()) }()
 	log := newDiagnosticWriter(logutil.WithID(tasks.log, config.UID.String()), config.kind())
 	defer log.Flush()
-	commit := awaitResourceCommit(jsontext.NewDecoder(c), cancel)
+	promptReplies := make(chan resourceStartupReply, 1)
+	commits := make(chan error, 1)
+	go func() {
+		dec := jsontext.NewDecoder(c)
+		for {
+			var reply resourceStartupReply
+			if err := json.UnmarshalDecode(dec, &reply); err != nil {
+				select {
+				case commits <- err:
+				default:
+				}
+				cancel()
+				return
+			}
+			switch reply.Type {
+			case "prompt-reply":
+				select {
+				case promptReplies <- reply:
+				case <-ctx.Done():
+					return
+				}
+			case "commit":
+				commits <- nil
+				return
+			default:
+				select {
+				case commits <- fmt.Errorf("invalid resource startup reply"):
+				default:
+				}
+				cancel()
+				return
+			}
+		}
+	}()
+	prompt := func(promptCtx context.Context, text string) ([]byte, error) {
+		if len(text) > maxSSHPrompt {
+			return nil, fmt.Errorf("invalid SSH prompt")
+		}
+		if err := write(resourceStartup{Type: "prompt", Prompt: text}); err != nil {
+			return nil, err
+		}
+		select {
+		case reply := <-promptReplies:
+			if reply.Error != "" {
+				clear(reply.Secret)
+				return nil, fmt.Errorf("SSH prompt failed: %s", reply.Error)
+			}
+			if len(reply.Secret) > maxSSHResponse {
+				clear(reply.Secret)
+				return nil, fmt.Errorf("invalid SSH secret response")
+			}
+			return reply.Secret, nil
+		case <-promptCtx.Done():
+			return nil, promptCtx.Err()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	handoff := func(record ResourceRecord, mount *registeredMount, stop resourceStop) error {
-		return tasks.handoffResource(ctx, c, enc, task, record, mount, commit, stop)
+		return tasks.handoffResource(ctx, c, write, task, record, mount, commits, stop)
 	}
 	if config.Tunnel != nil {
-		return runReverseTun(ctx, request, log, handoff)
+		return runReverseTun(ctx, request, log, handoff, prompt)
 	}
-	return tasks.runNativeMount(ctx, request, log, handoff)
+	return tasks.runNativeMount(ctx, request, log, handoff, prompt)
 }
 
-func awaitResourceCommit(dec *jsontext.Decoder, abandon func()) <-chan error {
-	ack := make(chan error, 1)
-	go func() {
-		var answer string
-		err := json.UnmarshalDecode(dec, &answer)
-		if err == nil && answer != "commit" {
-			err = fmt.Errorf("invalid startup acknowledgement")
-		}
-		if err != nil {
-			abandon()
-		}
-		ack <- err
-	}()
-	return ack
-}
-
-func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, enc *jsontext.Encoder, task *daemonResourceTask, ready ResourceRecord, mount *registeredMount, ack <-chan error, stop resourceStop) error {
+func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, write func(any) error, task *daemonResourceTask, ready ResourceRecord, mount *registeredMount, ack <-chan error, stop resourceStop) error {
 	task.mu.Lock()
 	task.record.Detail, task.record.Remote, task.record.Mountpoint = ready.Detail, ready.Remote, ready.Mountpoint
 	task.record.RemoteHome = ready.RemoteHome
@@ -80,7 +129,7 @@ func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, enc *json
 	task.record.WindowsPaths = ready.WindowsPaths
 	record := task.record
 	task.mu.Unlock()
-	if err := json.MarshalEncode(enc, record); err != nil {
+	if err := write(resourceStartup{Type: "ready", ResourceRecord: record}); err != nil {
 		return err
 	}
 	timer := time.NewTimer(10 * time.Second)
@@ -108,7 +157,7 @@ func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, enc *json
 
 	logutil.WithID(s.log, record.UID.String()).Info(fmt.Sprintf("%s started", record.Kind))
 	// The daemon owns the committed task even if the initiator loses its reply.
-	_ = json.MarshalEncode(enc, resourceCommitReply{Started: true})
+	_ = write(resourceCommitReply{Started: true})
 	_ = c.Close()
 	return nil
 }

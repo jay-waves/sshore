@@ -9,6 +9,10 @@ Measure WSL VSOCK tunnel UDP packet rate, loss and p99 latency.
 
 WSL Consomme/ Network Mode (用户态 Socket 转发), VPN compatibility.
 
+- Evaluate replacing daemon arpc control RPC with the standard library's net/rpc
+  over gob; account for method wrappers, cancellation semantics, and protocol
+  version compatibility.
+
 Run explicit `bash -c` in the command console on the host and in the directory
 shown by the prompt.
 

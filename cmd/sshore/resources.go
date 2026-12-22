@@ -28,8 +28,16 @@ type ResourceRecord struct {
 }
 
 type resourceStartup struct {
+	Type string `json:"type"`
 	ResourceRecord
-	Error string `json:"error,omitempty"`
+	Prompt string `json:"prompt,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+type resourceStartupReply struct {
+	Type   string `json:"type"`
+	Secret []byte `json:"secret,omitempty"`
+	Error  string `json:"error,omitempty"`
 }
 
 type resourceConfig struct {
@@ -37,7 +45,6 @@ type resourceConfig struct {
 	AccountID string `json:"account_id,omitempty"`
 	Mount     *mountOptions
 	Tunnel    *tunConfig
-	Auth      *sshAuthEndpoint `json:",omitempty"`
 }
 
 func (c resourceConfig) record() ResourceRecord {
@@ -124,14 +131,14 @@ type resourceCommitReply struct {
 	Error   string `json:"error,omitempty"`
 }
 
-func commitResourceStartup(enc *jsontext.Encoder, dec *jsontext.Decoder) error {
-	if err := json.MarshalEncode(enc, "commit"); err != nil {
+func commitResourceStartup(enc *jsontext.Encoder) error {
+	if err := json.MarshalEncode(enc, resourceStartupReply{Type: "commit"}); err != nil {
 		return err
 	}
-	var reply resourceCommitReply
-	if err := json.UnmarshalDecode(dec, &reply); err != nil {
-		return fmt.Errorf("resource startup was not acknowledged: %w", err)
-	}
+	return nil
+}
+
+func validateResourceCommit(reply resourceCommitReply) error {
 	if reply.Started {
 		return nil
 	}
@@ -150,18 +157,13 @@ func launchMount(ctx context.Context, mount mountOptions) (ResourceRecord, error
 }
 
 func launchResourceBackground(ctx context.Context, config resourceConfig, directory string) (ResourceRecord, error) {
-	auth, stopAuth, e := startSSHAuthBroker()
-	if e != nil {
-		return ResourceRecord{}, e
-	}
-	defer stopAuth()
+	var e error
 	if directory == "" {
 		directory, e = os.Getwd()
 		if e != nil {
 			return ResourceRecord{}, e
 		}
 	}
-	config.Auth = auth
 	c, _, e := openLocalDaemonContext(ctx, localDaemonRequest{
 		Directory: directory,
 		Env:       os.Environ(), Resource: &config,
@@ -173,17 +175,129 @@ func launchResourceBackground(ctx context.Context, config resourceConfig, direct
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
 	enc, dec := jsontext.NewEncoder(c), jsontext.NewDecoder(c)
-	var startup resourceStartup
-	if e = json.UnmarshalDecode(dec, &startup); e != nil {
-		return ResourceRecord{}, fmt.Errorf("resource startup failed: %w", e)
+	type startupMessage struct {
+		startup   resourceStartup
+		commit    resourceCommitReply
+		committed bool
+		err       error
 	}
-	if startup.Error != "" {
-		return ResourceRecord{}, fmt.Errorf("%s", startup.Error)
+	messages := make(chan startupMessage, 1)
+	sendMessage := func(message startupMessage) bool {
+		select {
+		case messages <- message:
+			return true
+		case <-ctx.Done():
+			return false
+		}
 	}
-	if e = commitResourceStartup(enc, dec); e != nil {
-		return ResourceRecord{}, e
+	go func() {
+		for {
+			var startup resourceStartup
+			if err := json.UnmarshalDecode(dec, &startup); err != nil {
+				sendMessage(startupMessage{err: err})
+				return
+			}
+			if !sendMessage(startupMessage{startup: startup}) {
+				return
+			}
+			if startup.Type == "error" {
+				return
+			}
+			if startup.Type == "ready" {
+				var reply resourceCommitReply
+				if err := json.UnmarshalDecode(dec, &reply); err != nil {
+					sendMessage(startupMessage{err: fmt.Errorf("resource startup was not acknowledged: %w", err)})
+					return
+				}
+				sendMessage(startupMessage{commit: reply, committed: true})
+				return
+			}
+		}
+	}()
+	for {
+		var message startupMessage
+		select {
+		case message = <-messages:
+			if message.err != nil {
+				return ResourceRecord{}, fmt.Errorf("resource startup failed: %w", message.err)
+			}
+		case <-ctx.Done():
+			return ResourceRecord{}, ctx.Err()
+		}
+		startup := message.startup
+		if startup.Type == "error" || startup.Error != "" {
+			return ResourceRecord{}, fmt.Errorf("%s", startup.Error)
+		}
+		switch startup.Type {
+		case "prompt":
+			promptCtx, cancelPrompt := context.WithCancel(ctx)
+			type promptResult struct {
+				secret []byte
+				err    error
+			}
+			promptDone := make(chan promptResult, 1)
+			go func() {
+				secret, err := promptSSHSecret(promptCtx, startup.Prompt)
+				promptDone <- promptResult{secret: secret, err: err}
+			}()
+			var result promptResult
+			select {
+			case result = <-promptDone:
+			case incoming := <-messages:
+				cancelPrompt()
+				result = <-promptDone
+				clear(result.secret)
+				if incoming.err != nil {
+					return ResourceRecord{}, fmt.Errorf("resource startup failed: %w", incoming.err)
+				}
+				if incoming.startup.Type == "error" {
+					return ResourceRecord{}, fmt.Errorf("%s", incoming.startup.Error)
+				}
+				return ResourceRecord{}, fmt.Errorf("unexpected resource startup message during SSH prompt")
+			case <-ctx.Done():
+				cancelPrompt()
+				result = <-promptDone
+				clear(result.secret)
+				return ResourceRecord{}, ctx.Err()
+			}
+			cancelPrompt()
+			secret, promptErr := result.secret, result.err
+			reply := resourceStartupReply{Type: "prompt-reply", Secret: secret}
+			if promptErr != nil {
+				reply.Error = promptErr.Error()
+			}
+			e = json.MarshalEncode(enc, reply)
+			clear(secret)
+			if e != nil {
+				return ResourceRecord{}, e
+			}
+			if promptErr != nil {
+				return ResourceRecord{}, promptErr
+			}
+		case "ready":
+			if e = commitResourceStartup(enc); e != nil {
+				return ResourceRecord{}, e
+			}
+			var committed startupMessage
+			select {
+			case committed = <-messages:
+			case <-ctx.Done():
+				return ResourceRecord{}, ctx.Err()
+			}
+			if committed.err != nil {
+				return ResourceRecord{}, fmt.Errorf("resource startup was not acknowledged: %w", committed.err)
+			}
+			if !committed.committed {
+				return ResourceRecord{}, fmt.Errorf("invalid resource startup acknowledgement")
+			}
+			if e = validateResourceCommit(committed.commit); e != nil {
+				return ResourceRecord{}, e
+			}
+			return startup.ResourceRecord, nil
+		default:
+			return ResourceRecord{}, fmt.Errorf("invalid resource startup message")
+		}
 	}
-	return startup.ResourceRecord, nil
 }
 
 func reportResourceStartup(record ResourceRecord) {

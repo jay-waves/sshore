@@ -19,7 +19,7 @@ type peerControl struct {
 }
 
 func openPeerControl(ctx context.Context, route options) (*peerControl, error) {
-	client, err := dialAccount(ctx, withSSHDiagnostics(sshConnectionOptions(route), os.Stderr, nil), os.Stderr)
+	client, err := dialAccount(ctx, withSSHDiagnostics(sshConnectionOptions(route), os.Stderr), os.Stderr)
 	if err != nil {
 		return nil, err
 	}

@@ -61,7 +61,7 @@ func runPlainRemoteShell(ctx context.Context, o options) (int, error) {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		return commandResult(cmd.Run())
 	}
-	dest, err := sshio.ResolveDirectDestination(ctx, withSSHDiagnostics(sshConnectionOptions(o), os.Stderr, nil))
+	dest, err := sshio.ResolveDirectDestination(ctx, withSSHDiagnostics(sshConnectionOptions(o), os.Stderr))
 	if err != nil {
 		return 1, err
 	}

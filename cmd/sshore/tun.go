@@ -127,7 +127,8 @@ func (n tunConfig) validate() error {
 	return validateTunnelHost(n.Host)
 }
 
-func runReverseTun(ctx context.Context, request localDaemonRequest, log io.Writer, handoff mountHandoff) error {
+func runReverseTun(ctx context.Context, request localDaemonRequest, log io.Writer, handoff mountHandoff,
+	prompt func(context.Context, string) ([]byte, error)) error {
 	config := request.Resource
 	tunnel := *config.Tunnel
 	if !tunnel.Reverse {
@@ -135,10 +136,6 @@ func runReverseTun(ctx context.Context, request localDaemonRequest, log io.Write
 	}
 	if err := tunnel.validate(); err != nil {
 		return err
-	}
-	_, prompt := config.Auth.callbacks()
-	if prompt == nil {
-		prompt = promptSSHSecret
 	}
 	ip, stop, done, err := startNativeReverseTunnel(ctx, tunnel, request.Directory, request.Env, prompt, log)
 	if err != nil {

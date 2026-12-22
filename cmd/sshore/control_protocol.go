@@ -133,6 +133,7 @@ type DaemonEndpoint struct {
 type HostInfo struct {
 	User, Address, Port string `json:",omitempty"`
 	OS, Arch, Hostname  string `json:",omitempty"`
+	Uptime              string `json:",omitempty"`
 }
 
 type PeerTask struct {

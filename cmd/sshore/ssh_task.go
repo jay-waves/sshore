@@ -42,7 +42,7 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 			connection.RequireKnownHost = true
 			connection.Confirm, connection.Secret = nil, nil
 		}
-		connection = withSSHDiagnostics(connection, os.Stderr, nil)
+		connection = withSSHDiagnostics(connection, os.Stderr)
 		connection = remoteService("ssho-shell", connection, req)
 		pipes, err = transportio.Start(lifetime, connection, diagnostics)
 	}

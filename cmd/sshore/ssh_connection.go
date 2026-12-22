@@ -6,18 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"strings"
-	"sync"
-	"time"
 	"unicode/utf8"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/term"
 	"github.com/jay-waves/sshore/internal/termui"
-	"github.com/lesismal/arpc"
 	xterm "golang.org/x/term"
 )
 
@@ -26,18 +22,12 @@ func sshConnectionOptions(o options) sshio.Options {
 		ExpectedDestination: o.mountDestination, Confirm: confirmSSHHost, Secret: promptSSHSecret}
 }
 
-func withSSHDiagnostics(o sshio.Options, out io.Writer, auth *sshAuthEndpoint) sshio.Options {
+func withSSHDiagnostics(o sshio.Options, out io.Writer) sshio.Options {
 	o.IgnoredForwarding = func(ctx context.Context, host string) {
 		warning := ignoredSSHForwarding(host)
-		if !auth.report(ctx, "/warn", warning) {
-			logSSHWarning(out, warning)
-		}
+		logSSHWarning(out, warning)
 	}
-	o.Diagnostic = func(ctx context.Context, detail string) {
-		if !auth.report(ctx, "/diagnostic", detail) {
-			logSSHDiagnostic(out, detail)
-		}
-	}
+	o.Diagnostic = func(_ context.Context, detail string) { logSSHDiagnostic(out, detail) }
 	return o
 }
 
@@ -209,151 +199,4 @@ func readSSHSecret(parent context.Context, prompt string) ([]byte, error) {
 			}
 		}
 	}
-}
-
-// Bound loopback connection setup and idle retention. Prompt input stays
-// cancellable without imposing a fixed deadline on the user's decision.
-type sshAuthEndpoint daemonEndpoint
-
-func callSSHAuth[Reply any](ctx context.Context, auth *sshAuthEndpoint, method, prompt string, reply *Reply) error {
-	return callDaemon(ctx, daemonEndpoint(*auth), method, prompt, reply)
-}
-
-func (auth *sshAuthEndpoint) report(ctx context.Context, route, detail string) bool {
-	if auth == nil {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	var ack struct{}
-	return callSSHAuth(ctx, auth, route, detail, &ack) == nil
-}
-
-func (auth *sshAuthEndpoint) callbacks() (confirm func(context.Context, string) (bool, error), secret func(context.Context, string) ([]byte, error)) {
-	if auth == nil {
-		return nil, nil
-	}
-	confirm = func(ctx context.Context, prompt string) (bool, error) {
-		var answer bool
-		err := callSSHAuth(ctx, auth, "/ask", prompt, &answer)
-		return answer, err
-	}
-	secret = func(ctx context.Context, prompt string) ([]byte, error) {
-		var answer []byte
-		if err := callSSHAuth(ctx, auth, "/unlock", prompt, &answer); err != nil {
-			clear(answer)
-			return nil, err
-		}
-		if len(answer) > maxSSHResponse {
-			clear(answer)
-			return nil, fmt.Errorf("invalid SSH authentication response")
-		}
-		return answer, nil
-	}
-	return confirm, secret
-}
-
-func startSSHAuthBroker() (*sshAuthEndpoint, func(), error) {
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		return nil, nil, err
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	token := resourceToken()
-	record := daemonRecord{daemonEndpoint: daemonEndpoint{ControlAddress: listener.Addr().String(), Token: token, ProtocolVersion: protocolVersion}}
-	prompts := make(chan struct{}, 1)
-	broker := arpc.NewServer()
-	broker.MaxLoad = 64
-	// JSON escaping can expand each prompt byte to six bytes.
-	broker.Handler.SetMaxBodyLen(6*maxSSHPrompt + 1024)
-	type connectionKey struct{}
-	type lifetime struct {
-		ctx    context.Context
-		cancel context.CancelFunc
-	}
-	// The server starts reading before invoking its connected callback.
-	var connections sync.Mutex
-	promptContext := func(client *arpc.Client) context.Context {
-		connections.Lock()
-		defer connections.Unlock()
-		if value, ok := client.Get(connectionKey{}); ok {
-			return value.(lifetime).ctx
-		}
-		connCtx, stop := context.WithCancel(ctx)
-		client.Set(connectionKey{}, lifetime{connCtx, stop})
-		return connCtx
-	}
-	broker.Handler.HandleDisconnected(func(client *arpc.Client) {
-		connections.Lock()
-		defer connections.Unlock()
-		if value, ok := client.Get(connectionKey{}); ok {
-			value.(lifetime).cancel()
-			return
-		}
-		connCtx, stop := context.WithCancel(ctx)
-		stop()
-		client.Set(connectionKey{}, lifetime{connCtx, stop})
-	})
-
-	for _, method := range []string{"/warn", "/diagnostic", "/ask", "/unlock"} {
-		// Keep the reader free to detect disconnects while a prompt is active.
-		broker.Handler.Handle(method, func(call *arpc.Context) {
-			var request daemonRPCRequest[string]
-			if err := call.Bind(&request); err != nil || len(request.Body) > maxSSHPrompt {
-				_ = call.Error("invalid SSH broker request")
-				return
-			}
-			if !authorizeDaemonRPC(call, request.Token, request.ProtocolVersion, record) {
-				return
-			}
-			switch method {
-			case "/warn":
-				logSSHWarning(os.Stderr, request.Body)
-			case "/diagnostic":
-				logSSHDiagnostic(os.Stderr, request.Body)
-			default:
-				promptCtx := promptContext(call.Client)
-				select {
-				case prompts <- struct{}{}:
-					defer func() { <-prompts }()
-				case <-promptCtx.Done():
-					return
-				}
-				if promptCtx.Err() != nil {
-					return
-				}
-				if method == "/ask" {
-					answer, err := confirmSSHHost(promptCtx, request.Body)
-					if err != nil {
-						_ = call.Error("terminal input failed")
-						return
-					}
-					_ = call.Write(answer)
-					return
-				}
-				answer, err := promptSSHSecret(promptCtx, request.Body)
-				defer clear(answer)
-				if err != nil {
-					_ = call.Error("terminal input failed")
-					return
-				}
-				_ = call.Write(answer)
-				return
-			}
-			_ = call.Write(struct{}{})
-		}, method == "/ask" || method == "/unlock")
-	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = broker.Serve(listener)
-		cancel()
-	}()
-	return (*sshAuthEndpoint)(&record.daemonEndpoint), sync.OnceFunc(func() {
-		cancel()
-		_ = listener.Close()
-		<-done
-		// Join the active prompt so shutdown includes terminal restoration.
-		prompts <- struct{}{}
-	}), nil
 }

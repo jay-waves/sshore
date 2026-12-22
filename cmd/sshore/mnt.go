@@ -50,7 +50,8 @@ func validateMountConfig(o mountOptions) error {
 
 type mountHandoff func(ResourceRecord, *registeredMount, resourceStop) error
 
-func (tasks *daemonTasks) runNativeMount(parent context.Context, request localDaemonRequest, log io.Writer, handoff mountHandoff) (result error) {
+func (tasks *daemonTasks) runNativeMount(parent context.Context, request localDaemonRequest, log io.Writer, handoff mountHandoff,
+	prompt func(context.Context, string) ([]byte, error)) (result error) {
 	config := request.Resource
 	o := *config.Mount
 	if err := validateMountConfig(o); err != nil {
@@ -79,10 +80,6 @@ func (tasks *daemonTasks) runNativeMount(parent context.Context, request localDa
 	dest, err := sshio.ResolveDirectDestination(ctx, sshio.Options{Host: o.Host, Args: o.SSH, Directory: o.SSHDirectory})
 	if err != nil {
 		return err
-	}
-	_, prompt := config.Auth.callbacks()
-	if prompt == nil {
-		prompt = promptSSHSecret
 	}
 	args, secret, err := nativeSSHArgs(ctx, dest, prompt)
 	if err != nil {

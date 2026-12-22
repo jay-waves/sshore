@@ -21,7 +21,7 @@ func runCopyID(parsed cliArguments) (int, error) {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	connection := sshio.Options{Host: host, Args: parsed.ssh, Confirm: confirmSSHHost, Secret: promptSSHSecret}
-	connection = withSSHDiagnostics(connection, os.Stderr, nil)
+	connection = withSSHDiagnostics(connection, os.Stderr)
 	selectKey := func(paths []string) (int, error) {
 		if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 			return -1, fmt.Errorf("multiple IdentityFile keys require an interactive terminal")

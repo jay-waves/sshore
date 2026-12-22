@@ -52,7 +52,7 @@ type remoteServiceRequest struct {
 func startDestinationService(ctx context.Context, host string, ssh []string, req remoteServiceRequest) (*sshio.Process, error) {
 	debugf("opening host service: host=%s operation=%s", host, req.Operation)
 	conn := remoteService(remoteServiceSSHCommand, sshConnectionOptions(options{host: host, ssh: ssh}), req)
-	return startAccountService(ctx, withSSHDiagnostics(conn, os.Stderr, nil), os.Stderr)
+	return startAccountService(ctx, withSSHDiagnostics(conn, os.Stderr), os.Stderr)
 }
 
 func remoteService(command string, connection sshio.Options, req remoteServiceRequest) sshio.Options {
@@ -207,7 +207,7 @@ func runShellCommand(o options) (int, error) {
 
 func runRemoteShellCommand(ctx context.Context, o options, req remoteServiceRequest, input io.Reader) (int, error) {
 	connection := remoteService(remoteServiceSSHCommand, sshConnectionOptions(o), req)
-	p, err := sshio.Start(ctx, withSSHDiagnostics(connection, os.Stderr, nil), os.Stderr)
+	p, err := sshio.Start(ctx, withSSHDiagnostics(connection, os.Stderr), os.Stderr)
 	if err != nil {
 		return 1, err
 	}
