@@ -18,6 +18,9 @@ contents:
     dst: /usr/lib/ssho/ssho-shell
     file_info:
       mode: 0755
+  - src: /usr/lib/ssho/ssho-shell
+    dst: /usr/bin/ssho-shell
+    type: symlink
   - src: dist/ssho-capture
     dst: /usr/lib/ssho/ssho-capture
     file_info:

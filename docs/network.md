@@ -2,18 +2,22 @@
 
 ## SSH commands
 
-Install `ssho` on the client and every SSH host. Shell commands run the
-installed `ssho service` from the account's `PATH`. The client does not upload,
-cache, or upgrade remote binaries. The top-level remote service and shell
-handshakes require the same control protocol version before dispatch.
-An interactive `shell` without `--no-login` or
-`--no-profile` still opens a PTY when that service is missing or the protocol
-does not match. The plain session has no task, so detach, mount, and tunnel
-stay unavailable. `attach` and reconnect keep the protocol check.
+Managed shells and attach execute **`ssho-shell` with no arguments**. The endpoint sends
+a versioned greeting. The client writes one length-prefixed JSON frame with the protocol
+version, mode, optional task reference, instance and directory. The command selects the
+operation. No user input is interpolated into the SSH command.
 
-On Windows the [WSL 2 transport](wsl-transport.md) runs the same SSH service request
-and daemon channels over one Hyper-V socket. Install `ssho-pty.exe` beside the client,
-`/usr/lib/ssho/ssho-shell` in the guest and `ssho` on the guest account's PATH.
+```text
+client -> SSH exec ssho-shell -> daemon adapter -> account daemon -> PTY worker
+client -> SSH direct-tcpip ---------------------> account daemon (owner and data)
+```
+
+The daemon owns retained tasks. The [adapter](../cmd/sshore/server_stdio.go) currently runs
+as `ssho daemon shell-stdio`. Local PTY workers use an explicit private `--stdio-ssh` mode.
+Non-PTY commands and account queries still use `ssho service`. Install matching packages.
+Only eligible interactive sessions can fall back to a plain PTY without task management.
+
+The [WSL transport](wsl-transport.md) uses the same shell command over Hyper-V sockets.
 `mount DISTRO` keeps its UNC shortcut.
 
 `ssho tunnel DISTRO` returns a virtual IP for TCP on the distribution's `127.0.0.1`.

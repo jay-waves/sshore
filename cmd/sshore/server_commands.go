@@ -42,7 +42,7 @@ type remoteServiceRequest struct {
 	Argv            []string        `json:"argv,omitempty"`
 	Snapshot        *daemonSnapshot `json:"snapshot,omitempty"`
 	ProtocolVersion uint32          `json:"protocol_version"`
-	Operation       string          `json:"operation"`
+	Operation       string          `json:"operation,omitempty"`
 	Mode            string          `json:"mode,omitempty"`
 	Ref             string          `json:"ref,omitempty"`
 	Directory       string          `json:"directory,omitempty"`
@@ -51,18 +51,18 @@ type remoteServiceRequest struct {
 
 func startDestinationService(ctx context.Context, host string, ssh []string, req remoteServiceRequest) (*sshio.Process, error) {
 	debugf("opening host service: host=%s operation=%s", host, req.Operation)
-	conn := remoteService(sshConnectionOptions(options{host: host, ssh: ssh}), req)
+	conn := remoteService(remoteServiceSSHCommand, sshConnectionOptions(options{host: host, ssh: ssh}), req)
 	return startAccountService(ctx, withSSHDiagnostics(conn, os.Stderr, nil), os.Stderr)
 }
 
-func remoteService(connection sshio.Options, req remoteServiceRequest) sshio.Options {
+func remoteService(command string, connection sshio.Options, req remoteServiceRequest) sshio.Options {
 	connection.OpenCommand = func(ctx context.Context, client *sshio.Client, diagnostic io.Writer) (*sshio.Process, error) {
-		process, err := startRemoteService(ctx, client, remoteServiceSSHCommand, req, diagnostic)
+		process, err := startRemoteService(ctx, client, command, req, diagnostic)
 		if err != nil {
 			if errors.Is(err, errRemoteServiceProtocol) || errors.Is(err, errRemoteServiceUnavailable) {
 				return nil, err
 			}
-			return nil, fmt.Errorf("cannot start remote ssho service; ensure ssho is installed and on PATH, or install/upgrade it with ssh/scp: %w", err)
+			return nil, fmt.Errorf("cannot start remote %s: %w", command, err)
 		}
 		return process, nil
 	}
@@ -206,7 +206,7 @@ func runShellCommand(o options) (int, error) {
 }
 
 func runRemoteShellCommand(ctx context.Context, o options, req remoteServiceRequest, input io.Reader) (int, error) {
-	connection := remoteService(sshConnectionOptions(o), req)
+	connection := remoteService(remoteServiceSSHCommand, sshConnectionOptions(o), req)
 	p, err := sshio.Start(ctx, withSSHDiagnostics(connection, os.Stderr, nil), os.Stderr)
 	if err != nil {
 		return 1, err

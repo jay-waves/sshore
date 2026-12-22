@@ -82,7 +82,8 @@ static result<wil::unique_handle> launch_shell(HANDLE input, HANDLE output, HAND
     startup.hStdOutput = output;
     startup.hStdError = error;
     wil::unique_process_information info;
-    if (!CreateProcessW(path.c_str(), nullptr, nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+    wchar_t command[] = L"ssho-shell --stdio-ssh";
+    if (!CreateProcessW(path.c_str(), command, nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
                         nullptr, nullptr, &startup, &info))
         return std::unexpected(error_code(GetLastError(), std::system_category()));
     return wil::unique_handle(std::exchange(info.hProcess, nullptr));
@@ -120,7 +121,7 @@ int over_worker(const worker_route &route, const endpoint &run) {
     namespace io = LLFIO_V2_NAMESPACE;
     auto exe = io::path_handle::path({}, "/proc/self/exe").value();
     auto path = exe.current_path().value().parent_path() / "ssho-shell";
-    vec<str> args{path.string()};
+    vec<str> args{path.string(), "--stdio-ssh"};
     if (route.no_profile) args.emplace_back("--no-profile");
     if (route.no_login) args.emplace_back("--no-login");
     vec<char *> argv;

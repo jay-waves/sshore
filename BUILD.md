@@ -132,8 +132,8 @@ installers to `packages/`. Set `PACKAGE_VERSION` or use the nearest full release
 Single binary builds report `dev`. The legacy branch preserves the former product line; new releases come from
 `main` with `vX.Y.Z` tags.
 
-Install protocol-compatible `ssho` binaries on clients and SSH hosts. Remote commands run
-`ssho service` from the SSH account's `PATH`; clients do not upload or replace host binaries.
+Install matching packages on clients and SSH hosts. The SSH account's `PATH` must expose
+`ssho-shell` for managed shells and `ssho` for account operations. Clients never upload binaries.
 Clients, daemons, and SSH services require matching nonzero control protocol versions.
 Increment [ControlProtocolVersion](internal/ssh/control_frame.go) only for incompatible wire
 changes. `ssho --version` shows the release label; `go version -m PATH_TO_SSHO` reports the

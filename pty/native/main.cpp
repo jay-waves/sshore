@@ -87,7 +87,7 @@ int account_stream(ssh_session ssh, int port) {
         if (!channel || ssh_channel_open_forward(channel.get(), "127.0.0.1", port, "127.0.0.1", 0) != SSH_OK)
             throw std::runtime_error(ssh_get_error(ssh));
     } else {
-        channel = execute(ssh, "ssho service");
+        channel = execute(ssh, "ssho-shell");
     }
     auto ch = channel.get();
     std::array<char, 32768> input{}, output{};

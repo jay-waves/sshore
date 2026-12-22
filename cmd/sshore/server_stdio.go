@@ -9,6 +9,19 @@ import (
 	"sync"
 )
 
+// The fixed ssho-shell endpoint owns the operation. Only startup data crosses stdin.
+func runShellStdio() error {
+	stream := agentStdio()
+	req, err := readRemoteServiceRequest(stream)
+	if err != nil {
+		return err
+	}
+	if req.Operation != "" || req.Snapshot != nil || req.Argv != nil {
+		return usage("invalid shell startup frame")
+	}
+	return serveRemoteShell(stream, req)
+}
+
 func runRemoteService(args []string) error {
 	if len(args) == 1 && args[0] == "mount" {
 		return serveIncomingMount()
@@ -38,8 +51,6 @@ func runRemoteService(args []string) error {
 		return resetRemoteState(*req.Snapshot)
 	case "shell-command":
 		return serveShellCommand(req)
-	case "shell":
-		return serveRemoteShell(stream, req)
 	case "listeners":
 		rows, err := readLocalListeners(context.Background())
 		if err != nil {

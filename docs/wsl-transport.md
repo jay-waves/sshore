@@ -8,7 +8,7 @@ flowchart LR
     P[ssho-pty] -->|SSH over Hyper-V Socket| S[ssho-shell]
     C[ssho-capture] -->|Yamux over Hyper-V Socket| F[ssho-forward]
     G[Windows SSH client] -->|inherited pipes| P
-    S -->|exec ssho service| A[Guest service]
+    S -->|exec ssho-shell| A[Shell adapter]
     A -->|create or attach| D[Guest Go daemon]
     S -->|direct-tcpip| D
     D --> T[PTY and cgroup v2]
@@ -23,7 +23,7 @@ A failed handshake ends the launch. There is no stdio fallback.
 
 For [managed shells](../cmd/sshore/wsl_managed.go), [ssho-pty](../pty/native/main.cpp)
 connects to [ssho-shell](../pty/native/server.cpp) with libssh. The peers exchange one-time
-Ed25519 public keys over the authenticated socket. One worker executes `ssho service`.
+Ed25519 public keys over the authenticated socket. One worker executes `ssho-shell`.
 Each loopback `direct-tcpip` stream uses a separate worker and SSH connection.
 Other account operations still use the [Go bridge](../pty/legacy/ssh/worker.go).
 Each daemon request requires its normal token.

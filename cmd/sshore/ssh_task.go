@@ -20,15 +20,10 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	req := shellServiceRequest(o)
 	var hostname string
 	req.onHost = func(info hostInfo) { hostname = info.Hostname }
-	connection := remoteService(sshConnectionOptions(*o), req)
+	connection := sshConnectionOptions(*o)
 	// Mount lookup applies to this launch. Later shell switches and
 	// reconnections use their own session route.
 	o.mountDestination = nil
-	if o.reconnecting {
-		connection.RequireKnownHost = true
-		connection.Confirm, connection.Secret = nil, nil
-	}
-	connection = withSSHDiagnostics(connection, os.Stderr, nil)
 	// Cancellation covers setup. Once open, the transport lives until the client releases it.
 	lifetime, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	stopSetup := context.AfterFunc(ctx, cancel)
@@ -43,7 +38,13 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 		}
 		pipes, err = startWSLShellService(lifetime, o.wslDistribution, req, diagnostics)
 	} else {
-		pipes, err = startAccountService(lifetime, connection, diagnostics)
+		if o.reconnecting {
+			connection.RequireKnownHost = true
+			connection.Confirm, connection.Secret = nil, nil
+		}
+		connection = withSSHDiagnostics(connection, os.Stderr, nil)
+		connection = remoteService("ssho-shell", connection, req)
+		pipes, err = transportio.Start(lifetime, connection, diagnostics)
 	}
 	if err != nil {
 		cancel()
@@ -117,7 +118,7 @@ func shellServiceRequest(o *options) remoteServiceRequest {
 			ref = o.instance.String()
 		}
 	}
-	return remoteServiceRequest{Operation: "shell", Mode: mode, Ref: ref, Instance: o.instance, Directory: o.startupDirectory}
+	return remoteServiceRequest{Mode: mode, Ref: ref, Instance: o.instance, Directory: o.startupDirectory}
 }
 
 type shellDiagnostics struct {

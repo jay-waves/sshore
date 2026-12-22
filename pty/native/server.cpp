@@ -14,6 +14,11 @@
 #include "vsock.hpp"
 #include "account_linux.hpp"
 #include "process_tree.hpp"
+#else
+#include <filesystem>
+#include <process.h>
+#include <wil/stl.h>
+#include <wil/win32_helpers.h>
 #endif
 
 using namespace ssho;
@@ -92,8 +97,10 @@ struct pane {
     int start(const char *command) {
 #ifndef _WIN32
         if (service) {
-            if (started || str_view(command) != "ssho service") return 1;
-            child = account_channel::service();
+            if (started) return 1;
+            if (str_view(command) == "ssho-shell") child = account_channel::shell();
+            else if (str_view(command) == "ssho service") child = account_channel::service();
+            else return 1;
             started = true;
             return child ? 0 : 1;
         }
@@ -301,8 +308,21 @@ int serve_socket(socket_t fd, const str &host_key, const str &client_key, const 
 } // namespace pty
 
 int main(int argc, char **argv) try {
-    cxxopts::Options options("ssho-shell", "Serve one SSH connection on inherited stdio");
+    // SSH exec already authenticated the account. Hand the inherited pipes to
+    // the daemon adapter without starting a second SSH server.
+    if (argc == 1) {
+#ifdef _WIN32
+        auto client = std::filesystem::path(wil::GetModuleFileNameW<wstr>()).parent_path() / L"ssho.exe";
+        auto status = _wspawnl(_P_WAIT, client.c_str(), L"ssho", L"daemon", L"shell-stdio", nullptr);
+        if (status >= 0) return static_cast<int>(status);
+#else
+        execlp("ssho", "ssho", "daemon", "shell-stdio", nullptr);
+#endif
+        throw std::runtime_error("cannot start shell daemon adapter");
+    }
+    cxxopts::Options options("ssho-shell", "Open a managed shell on inherited stdio");
     options.add_options()
+        ("stdio-ssh", "Serve a local PTY worker connection")
         ("host-key", "Worker private key", cxxopts::value<str>())
         ("authorized-key", "Allowed client public key", cxxopts::value<str>())
         ("user", "SSH account label", cxxopts::value<str>()->default_value("ssho"))
@@ -316,6 +336,12 @@ int main(int argc, char **argv) try {
     auto args = options.parse(argc, argv);
     if (args.count("help")) { std::cout << options.help(); return 0; }
     if (!args.unmatched().empty()) throw std::invalid_argument("unexpected argument");
+#ifdef _WIN32
+    if (!args.count("stdio-ssh")) throw std::invalid_argument("expected --stdio-ssh");
+#else
+    if (args.count("stdio-ssh") == args.count("vsock"))
+        throw std::invalid_argument("expected --stdio-ssh or --vsock");
+#endif
     initialize_network();
     pty::spawn_options defaults;
 #ifndef _WIN32

@@ -9,6 +9,8 @@ cp /fixture/ssho /fixture/ssho-native.so /fixture/ssho-mount /fixture/ssho-expor
 install -d /usr/lib/ssho
 install -m 755 /fixture/ssho-native.so /usr/lib/ssho/
 install -m 755 /fixture/ssho-capture /fixture/ssho-forward /usr/local/bin/
+install -m 755 /fixture/ssho-pty /fixture/ssho-shell /usr/lib/ssho/
+ln -sf /usr/lib/ssho/ssho-shell /usr/local/bin/ssho-shell
 install -m 755 /fixture/ssho-mount /fixture/ssho-export /usr/local/bin/
 install -m 755 /fixture/ssho-native.so /usr/local/bin/ssho-native.so
 install -o root -g root -m 755 /fixture/ssho /usr/local/bin/ssho

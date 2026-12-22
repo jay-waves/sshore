@@ -22,7 +22,19 @@ class account_channel final : public session {
 public:
     ~account_channel() override { (void)close(); }
 
+    static ssho::box<session> shell() {
+        char program[] = "ssho-shell";
+        char *argv[]{program, nullptr};
+        return launch(argv);
+    }
+
     static ssho::box<session> service() {
+        char program[] = "ssho", command[] = "service";
+        char *argv[]{program, command, nullptr};
+        return launch(argv);
+    }
+
+    static ssho::box<session> launch(char **argv) {
         int pair[2];
         if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair)) return {};
         auto channel = std::make_unique<account_channel>();
@@ -30,12 +42,10 @@ public:
         ssho::unique_fd child(pair[1]);
         posix_spawn_file_actions_t actions;
         if (posix_spawn_file_actions_init(&actions)) return {};
-        char program[] = "ssho", command[] = "service";
-        char *argv[]{program, command, nullptr};
         pid_t id{};
         bool ok = !posix_spawn_file_actions_adddup2(&actions, child.value, STDIN_FILENO) &&
                   !posix_spawn_file_actions_adddup2(&actions, child.value, STDOUT_FILENO) &&
-                  !posix_spawnp(&id, program, &actions, nullptr, argv, environ);
+                  !posix_spawnp(&id, argv[0], &actions, nullptr, argv, environ);
         posix_spawn_file_actions_destroy(&actions);
         if (!ok) return {};
         channel->pid = id;

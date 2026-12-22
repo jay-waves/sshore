@@ -2,6 +2,10 @@
 
 ## Managed shell transport
 
+- Keep [the remote contract](../docs/network.md#ssh-commands) fixed across TCP and WSL.
+  Replace the private `ssho daemon shell-stdio` handoff with direct daemon IPC when the
+  native worker can perform setup. Keep task ownership in the daemon.
+
 - [WSL managed shells](../cmd/sshore/wsl_managed.go) use native SSH for service exec and
   loopback forwarding. Each stream starts its own worker. Reuse one authenticated connection
   for sibling channels, propagate SSH exit status and verify half-close and cancellation.
