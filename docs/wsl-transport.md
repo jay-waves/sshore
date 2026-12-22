@@ -14,7 +14,7 @@ flowchart LR
     F --> L[Linux TCP or UDP service]
 ```
 
-The [account bootstrap](../internal/wsl/dial_windows.go) uses the launcher's private stdout pipe. The worker
+The [account bootstrap](../internal/wsl/api_windows.go) uses the launcher's private stdout pipe. The worker
 binds a dynamic AF_VSOCK port and publishes the VM GUID, port and two random one-use
 proofs. Windows connects with AF_HYPERV. The guest accepts one host connection, closes
 its listener and sends its proof first. Windows verifies it before sending the host proof.

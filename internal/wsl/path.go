@@ -9,7 +9,7 @@ import (
 
 // MountPath resolves a WSL share and verifies that it is an accessible directory.
 func MountPath(ctx context.Context, distro, remote string) (string, error) {
-	unc, err := UNCPath(ctx, distro, remote)
+	unc, err := uncPath(ctx, distro, remote)
 	if err != nil {
 		return "", fmt.Errorf("resolve WSL mount path: %w", err)
 	}

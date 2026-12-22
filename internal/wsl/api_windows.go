@@ -4,74 +4,32 @@
 package wsl
 
 import (
-	"bufio"
 	"bytes"
 	"context"
+	"crypto/subtle"
+	"encoding/binary"
 	"fmt"
 	"io"
-	"net/netip"
+	"net"
 	"os"
 	"path"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"unsafe"
 
+	"github.com/Microsoft/go-winio"
+	"github.com/Microsoft/go-winio/pkg/guid"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
 var (
-	api              = windows.NewLazySystemDLL("api-ms-win-wsl-api-l1-1-0.dll")
-	isRegistered     = api.NewProc("WslIsDistributionRegistered")
-	getConfiguration = api.NewProc("WslGetDistributionConfiguration")
-	launch           = api.NewProc("WslLaunch")
-	coTaskMemFree    = windows.NewLazySystemDLL("ole32.dll").NewProc("CoTaskMemFree")
+	api          = windows.NewLazySystemDLL("api-ms-win-wsl-api-l1-1-0.dll")
+	isRegistered = api.NewProc("WslIsDistributionRegistered")
+	launch       = api.NewProc("WslLaunch")
 )
-
-type configuration struct {
-	Version, DefaultUID uint32
-}
-
-func getDistribution(name string) (configuration, error) {
-	var config configuration
-	var flags uint32
-	name16, err := windows.UTF16PtrFromString(name)
-	if err != nil {
-		return config, err
-	}
-	if err := getConfiguration.Find(); err != nil {
-		return config, fmt.Errorf("load WSL API: %w", err)
-	}
-	var environmentArray **byte
-	var environmentCount uint32
-	hresult, _, _ := getConfiguration.Call(
-		uintptr(unsafe.Pointer(name16)),
-		uintptr(unsafe.Pointer(&config.Version)),
-		uintptr(unsafe.Pointer(&config.DefaultUID)),
-		uintptr(unsafe.Pointer(&flags)),
-		uintptr(unsafe.Pointer(&environmentArray)),
-		uintptr(unsafe.Pointer(&environmentCount)),
-	)
-	runtime.KeepAlive(name16)
-	if failedHRESULT(hresult) {
-		return configuration{}, hresultError("WslGetDistributionConfiguration", hresult)
-	}
-	if environmentArray != nil {
-		defer coTaskMemFree.Call(uintptr(unsafe.Pointer(environmentArray)))
-		if environmentCount > 0 {
-			pointers := unsafe.Slice(environmentArray, int(environmentCount))
-			for _, pointer := range pointers {
-				if pointer != nil {
-					coTaskMemFree.Call(uintptr(unsafe.Pointer(pointer)))
-				}
-			}
-		}
-	}
-	return config, nil
-}
 
 // IsRegistered reports whether name is a distribution registered for this user.
 func IsRegistered(name string) (bool, error) {
@@ -143,22 +101,21 @@ func launchProcess(name, command string, stdin, stdout, stderr windows.Handle) (
 	return process, nil
 }
 
-// Run executes a non-interactive command and bridges its streams through pipes.
-func Run(ctx context.Context, name, command string, stdin io.Reader, stdout, stderr io.Writer) (uint32, error) {
+// Both guest commands take their arguments at launch and read no stdin.
+func run(ctx context.Context, name, command string, stdout, stderr io.Writer) (uint32, error) {
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		return 0, err
 	}
+	inW.Close()
 	outR, outW, err := os.Pipe()
 	if err != nil {
 		inR.Close()
-		inW.Close()
 		return 0, err
 	}
 	errR, errW, err := os.Pipe()
 	if err != nil {
 		inR.Close()
-		inW.Close()
 		outR.Close()
 		outW.Close()
 		return 0, err
@@ -166,7 +123,6 @@ func Run(ctx context.Context, name, command string, stdin io.Reader, stdout, std
 	process, err := launchProcess(name, command, windows.Handle(inR.Fd()), windows.Handle(outW.Fd()), windows.Handle(errW.Fd()))
 	if err != nil {
 		inR.Close()
-		inW.Close()
 		outR.Close()
 		outW.Close()
 		errR.Close()
@@ -177,7 +133,6 @@ func Run(ctx context.Context, name, command string, stdin io.Reader, stdout, std
 	_ = outW.Close()
 	_ = errW.Close()
 	defer windows.CloseHandle(process)
-	defer inW.Close()
 	defer outR.Close()
 	defer errR.Close()
 
@@ -190,12 +145,6 @@ func Run(ctx context.Context, name, command string, stdin io.Reader, stdout, std
 	copies.Add(2)
 	go copyStream(stdout, outR)
 	go copyStream(stderr, errR)
-	inputDone := make(chan struct{})
-	go func() {
-		_, _ = io.Copy(inW, stdin)
-		_ = inW.Close()
-		close(inputDone)
-	}()
 	stopped := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		_ = windows.TerminateProcess(process, 1)
@@ -212,7 +161,6 @@ func Run(ctx context.Context, name, command string, stdin io.Reader, stdout, std
 	if err := windows.GetExitCodeProcess(process, &code); err != nil {
 		return 0, err
 	}
-	<-inputDone
 	copies.Wait()
 	if err := ctx.Err(); err != nil {
 		return code, err
@@ -220,15 +168,15 @@ func Run(ctx context.Context, name, command string, stdin io.Reader, stdout, std
 	return code, nil
 }
 
-// UNCPath resolves a distribution path to its Windows WSL share path.
-func UNCPath(ctx context.Context, distro, remote string) (string, error) {
+// uncPath resolves a distribution path to its Windows WSL share path.
+func uncPath(ctx context.Context, distro, remote string) (string, error) {
 	if remote == "" {
 		remote = "/"
 	}
 	if remote == "~" || strings.HasPrefix(remote, "~/") {
 		var home bytes.Buffer
 		command := `sh -lc 'printf %s "$HOME"'`
-		code, err := Run(ctx, distro, command, strings.NewReader(""), &home, io.Discard)
+		code, err := run(ctx, distro, command, &home, io.Discard)
 		if err != nil {
 			return "", err
 		}
@@ -256,114 +204,87 @@ func UNCPath(ctx context.Context, distro, remote string) (string, error) {
 	return root + `\` + strings.ReplaceAll(strings.TrimPrefix(clean, "/"), "/", `\`), nil
 }
 
-func ipv4Address(ctx context.Context, distro string, config configuration) (string, error) {
-	if config.Version != 2 {
-		return "", fmt.Errorf("WSL distribution %q uses WSL %d; NAT IP routing requires WSL 2", distro, config.Version)
-	}
-	mode, err := networkingMode()
-	if err != nil {
-		return "", err
-	}
-	if mode != "nat" {
-		return "", fmt.Errorf("WSL distribution %q requires NAT networking; current mode is %q", distro, mode)
-	}
-	var output, diagnostics bytes.Buffer
-	code, err := Run(ctx, distro, "ip -4 -o addr show scope global", strings.NewReader(""), &output, &diagnostics)
-	if err != nil {
-		return "", fmt.Errorf("query WSL IPv4 address: %w", err)
-	}
-	if code != 0 {
-		return "", fmt.Errorf("query WSL IPv4 address: %s", strings.TrimSpace(diagnostics.String()))
-	}
-	scanner := bufio.NewScanner(&output)
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) < 2 || fields[1] == "lo" {
-			continue
-		}
-		for i, field := range fields {
-			if field != "inet" || i+1 >= len(fields) {
-				continue
-			}
-			prefix, parseErr := netip.ParsePrefix(fields[i+1])
-			if parseErr != nil {
-				continue
-			}
-			address := prefix.Addr()
-			if address.Is4() && address.IsGlobalUnicast() && !address.IsLoopback() && !address.IsLinkLocalUnicast() {
-				return address.String(), nil
-			}
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return "", err
-	}
-	return "", fmt.Errorf("WSL distribution %q has no usable IPv4 address in NAT mode", distro)
-}
-
-// TargetAddress returns the distribution's default user and NAT IPv4 address
-// in the same user@host form used for SSH destinations. When the address is
-// unavailable, it keeps the distribution name as the host component.
-func TargetAddress(ctx context.Context, distro string) string {
-	config, err := getDistribution(distro)
-	if err != nil {
-		return distro
-	}
-	user := fmt.Sprint(config.DefaultUID)
-	var stdout, stderr bytes.Buffer
-	if code, runErr := Run(ctx, distro, "getent passwd "+user, strings.NewReader(""), &stdout, &stderr); runErr == nil && code == 0 {
-		if entry, _, ok := strings.Cut(strings.TrimSpace(stdout.String()), ":"); ok && entry != "" {
-			user = entry
-		}
-	}
-	address, err := ipv4Address(ctx, distro, config)
-	if err != nil || address == "" {
-		address = distro
-	}
-	return user + "@" + address
-}
-
-func networkingMode() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("find .wslconfig: %w", err)
-	}
-	file, err := os.Open(filepath.Join(home, ".wslconfig"))
-	if os.IsNotExist(err) {
-		return "nat", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read .wslconfig: %w", err)
-	}
-	defer file.Close()
-
-	mode, inWSL2 := "nat", false
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
-			continue
-		}
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			inWSL2 = strings.EqualFold(strings.TrimSpace(line[1:len(line)-1]), "wsl2")
-			continue
-		}
-		if !inWSL2 {
-			continue
-		}
-		key, value, ok := strings.Cut(line, "=")
-		if ok && strings.EqualFold(strings.TrimSpace(key), "networkingMode") {
-			mode = strings.ToLower(strings.TrimSpace(strings.SplitN(value, "#", 2)[0]))
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return "", fmt.Errorf("read .wslconfig: %w", err)
-	}
-	return mode, nil
-}
-
 func failedHRESULT(value uintptr) bool { return uint32(value)&0x80000000 != 0 }
 
 func hresultError(operation string, value uintptr) error {
 	return fmt.Errorf("%s failed with HRESULT 0x%08x", operation, uint32(value))
+}
+
+// The launch pipe carries only the private offer from acceptHost.
+// The socket owns the guest after the caller's startup deadline expires.
+type guestConn struct {
+	net.Conn
+	cancel context.CancelFunc
+}
+
+func (c *guestConn) Close() error {
+	err := c.Conn.Close()
+	c.cancel()
+	return err
+}
+
+func Dial(ctx context.Context, distro, command string, diagnostic io.Writer) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	lifetime, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	r, w := io.Pipe()
+	defer r.Close()
+	if diagnostic == nil {
+		diagnostic = io.Discard
+	}
+	go func() {
+		code, err := run(lifetime, distro, command, w, diagnostic)
+		if err == nil && code != 0 {
+			err = fmt.Errorf("guest dial exited with status %d", code)
+		}
+		w.CloseWithError(err)
+	}()
+	stop := context.AfterFunc(ctx, func() { r.CloseWithError(ctx.Err()); cancel() })
+	var offer [37 + 4 + 32 + 32]byte
+	_, err := io.ReadFull(r, offer[:])
+	if !stop() {
+		err = ctx.Err()
+	}
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("read WSL offer: %w", err)
+	}
+	if offer[36] != '\n' {
+		cancel()
+		return nil, fmt.Errorf("invalid WSL VM identifier")
+	}
+	vm, err := guid.FromString(string(offer[:36]))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	port := binary.LittleEndian.Uint32(offer[37:41])
+	socket, err := winio.Dial(ctx, &winio.HvsockAddr{VMID: vm, ServiceID: winio.VsockServiceID(port)})
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("connect WSL VSOCK: %w", err)
+	}
+	conn := &guestConn{socket, cancel}
+	stop = context.AfterFunc(ctx, func() { conn.Close() })
+	var proof [32]byte
+	if _, err = io.ReadFull(conn, proof[:]); err == nil {
+		if subtle.ConstantTimeCompare(proof[:], offer[41:73]) != 1 {
+			err = os.ErrPermission
+		} else {
+			var n int
+			n, err = conn.Write(offer[73:])
+			if err == nil && n != 32 {
+				err = io.ErrShortWrite
+			}
+		}
+	}
+	if !stop() {
+		err = ctx.Err()
+	}
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("authenticate WSL VSOCK: %w", err)
+	}
+	return conn, nil
 }
