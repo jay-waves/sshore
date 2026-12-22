@@ -12,6 +12,9 @@
 #include <wil/win32_helpers.h>
 #else
 #include <unistd.h>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#endif
 #endif
 
 using namespace ssho;
@@ -104,7 +107,12 @@ result<environment> environment::inherit(const spawn_options &options) {
     }
     if (env.get(L"SYSTEMROOT").empty()) env.entries.push_back(L"SYSTEMROOT=" + wil::GetWindowsDirectoryW<wstr>());
 #else
-    for (auto p = environ; *p; ++p) inherit_entry(*p);
+#ifdef __APPLE__
+    auto inherited = *_NSGetEnviron();
+#else
+    auto inherited = environ;
+#endif
+    for (auto p = inherited; *p; ++p) inherit_entry(*p);
 #endif
     if (hosted) {
         auto exe = std::filesystem::u8path(options.hosted_executable);

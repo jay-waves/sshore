@@ -81,7 +81,9 @@ For a local experiment, include the module and link only the experimental target
 
 ### macOS arm64
 
-macOS builds only the Go CLI and daemon. Native workers require Windows or Linux x64.
+macOS builds the Go CLI and daemon by default. Native workers require Windows or Linux x64.
+To compile the PTY backend alone, configure with `-DSSHO_GO_ONLY=OFF -DSSHO_DARWIN_PTY=ON`
+and build the `ssho-darwin-pty` target with a C++23 toolchain.
 To cross-build the Go binary from Linux, use a dedicated build tree.
 
 ```sh

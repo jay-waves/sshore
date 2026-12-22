@@ -29,6 +29,17 @@ if(BUILD_TESTING)
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
 endif()
 
+if(APPLE AND NOT SSHO_GO_ONLY)
+    option(SSHO_DARWIN_PTY "Compile the standalone macOS PTY backend" OFF)
+    if(SSHO_DARWIN_PTY)
+        enable_language(CXX)
+        add_library(ssho-darwin-pty OBJECT EXCLUDE_FROM_ALL
+            pty/native/local_posix.cpp pty/native/environment.cpp common/process_darwin.cpp)
+        target_include_directories(ssho-darwin-pty PRIVATE common)
+        target_compile_features(ssho-darwin-pty PRIVATE cxx_std_23)
+    endif()
+endif()
+
 if(SSHO_GO_ONLY OR APPLE)
     return()
 endif()

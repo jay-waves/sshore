@@ -3,14 +3,16 @@
 #include "session.hpp"
 #include "command.hpp"
 #include "environment.hpp"
-#include "process_tree.hpp"
+#ifdef __APPLE__
+#include "terminal_darwin.hpp"
+#else
+#include "terminal_linux.hpp"
+#endif
 #include "process.hpp"
 
 #include <cerrno>
 #include <chrono>
 #include <ranges>
-#include <poll.h>
-#include <sys/syscall.h>
 #include <cstring>
 #include <fcntl.h>
 #include <algorithm>
@@ -71,15 +73,21 @@ bool apply_modes(termios &t, std::span<const unsigned char> modes) {
         case 34: flag(t.c_iflag, INLCR); break;
         case 35: flag(t.c_iflag, IGNCR); break;
         case 36: flag(t.c_iflag, ICRNL); break;
+#ifdef IUCLC
         case 37: flag(t.c_iflag, IUCLC); break;
+#endif
         case 38: flag(t.c_iflag, IXON); break;
         case 39: flag(t.c_iflag, IXANY); break;
         case 40: flag(t.c_iflag, IXOFF); break;
         case 41: flag(t.c_iflag, IMAXBEL); break;
+#ifdef IUTF8
         case 42: flag(t.c_iflag, IUTF8); break;
+#endif
         case 50: flag(t.c_lflag, ISIG); break;
         case 51: flag(t.c_lflag, ICANON); break;
+#ifdef XCASE
         case 52: flag(t.c_lflag, XCASE); break;
+#endif
         case 53: flag(t.c_lflag, ECHO); break;
         case 54: flag(t.c_lflag, ECHOE); break;
         case 55: flag(t.c_lflag, ECHOK); break;
@@ -91,7 +99,9 @@ bool apply_modes(termios &t, std::span<const unsigned char> modes) {
         case 61: flag(t.c_lflag, ECHOKE); break;
         case 62: flag(t.c_lflag, PENDIN); break;
         case 70: flag(t.c_oflag, OPOST); break;
+#ifdef OLCUC
         case 71: flag(t.c_oflag, OLCUC); break;
+#endif
         case 72: flag(t.c_oflag, ONLCR); break;
         case 73: flag(t.c_oflag, OCRNL); break;
         case 74: flag(t.c_oflag, ONOCR); break;
@@ -144,11 +154,11 @@ constexpr signal_mapping signals[] = {
 };
 }
 
-struct linux_session final : session {
-    process_tree tree;
-    fd master;
+struct posix_session final : session {
+    terminal_platform platform;
+    fd &master = platform.master;
     pid_t child{-1};
-    std::mutex mutex;
+    mutable std::mutex mutex;
     bool reaped{}, closed{};
     wait_result outcome{};
     bool write_closed{};
@@ -176,9 +186,10 @@ struct linux_session final : session {
             ::ioctl(master.value, TIOCSWINSZ, &original);
     }
 
-    ~linux_session() override { (void)close(); }
+    ~posix_session() override { (void)close(); }
     u32 process_id() const override { return static_cast<u32>(child); }
     str directory() const override {
+        std::lock_guard lock(mutex);
         return reaped ? str{} : process::working_directory(process_id()).value_or("");
     }
     str foreground_name() override {
@@ -268,32 +279,22 @@ struct linux_session final : session {
             if (mapping != std::end(signals)) outcome.signal = mapping->name;
             outcome.status = 128 + number;
         }
-        // The leader may exit while descendants remain. Kill the entire
-        // delegated subtree and retain the cgroup until close removes it.
-        TRY(tree.kill());
+        TRY(platform.after_exit());
         return outcome;
     }
     result<void> close() override {
         std::lock_guard lock(mutex);
         if (closed) return {};
-        // Closing the master hangs up the controlling terminal. Wait only for
-        // the leader, then kill any descendants that escaped the foreground group.
+        // Hang up before allowing the leader time to exit.
         master = fd{};
-        if (!reaped && child > 0) {
-            fd leader(static_cast<int>(::syscall(SYS_pidfd_open, child, 0)));
-            if (leader.value >= 0) {
-                pollfd exited{leader.value, POLLIN, 0};
-                ::poll(&exited, 1, 2000);
-            }
-        }
-        TRY(tree.kill());
+        TRY(platform.stop(reaped ? -1 : child));
         if (!reaped && child > 0) {
             pid_t waited;
             do waited = ::waitpid(child, nullptr, 0); while (waited < 0 && errno == EINTR);
             if (waited < 0 && errno != ECHILD) return std::unexpected(last_error());
             reaped = true;
         }
-        TRY(tree.close());
+        TRY(platform.finish());
         closed = true;
         return {};
     }
@@ -303,18 +304,16 @@ result<box<session>> start_local(const spawn_options &options) {
     if (!options.initial_size.valid() || options.command.find('\0') != str::npos ||
         options.term.find('\0') != str::npos || options.directory.find('\0') != str::npos)
         return unexpected_error(std::errc::invalid_argument);
-    auto state = std::make_unique<linux_session>();
-    TRY(state->tree.create(options.delegated_cgroup));
-    state->master = fd(::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK));
-    if (state->master.value < 0 || ::grantpt(state->master.value) < 0 || ::unlockpt(state->master.value) < 0)
-        return std::unexpected(last_error());
-    char slave_name[PATH_MAX];
-    if (int err = ::ptsname_r(state->master.value, slave_name, sizeof(slave_name)))
-        return std::unexpected(error_code{err, std::generic_category()});
-    str slave(slave_name);
+    auto state = std::make_unique<posix_session>();
+#ifdef __APPLE__
+    // openpty and pipe cannot atomically set close-on-exec on Darwin.
+    static std::mutex spawn_mutex;
+    std::unique_lock spawn_lock(spawn_mutex);
+#endif
+    TRY(state->platform.open_terminal(options));
     winsize ws{options.initial_size.rows, options.initial_size.columns, 0, 0};
     int exec_pipe[2];
-    if (::pipe2(exec_pipe, O_CLOEXEC) < 0) return std::unexpected(last_error());
+    if (!terminal_platform::make_pipe(exec_pipe)) return std::unexpected(last_error());
     fd exec_read(exec_pipe[0]), exec_write(exec_pipe[1]);
     // Prepare argv and env before clone. The child must avoid allocator locks.
     TRY_VALUE(entries, environment::inherit(options));
@@ -351,7 +350,7 @@ result<box<session>> start_local(const spawn_options &options) {
     for (auto &arg : args) argv.push_back(arg.data());
     argv.push_back(nullptr);
     auto env = entries.pointers(options.no_profile && name == "sh");
-    TRY_VALUE(child, state->tree.clone_child());
+    TRY_VALUE(child, state->platform.spawn());
     if (child == 0) {
         state->master = fd{};
         exec_read = fd{};
@@ -361,7 +360,7 @@ result<box<session>> start_local(const spawn_options &options) {
             ::_exit(code);
         };
         if (::setsid() < 0) fail(126);
-        const int slavefd = ::open(slave.c_str(), O_RDWR | O_NOCTTY);
+        const int slavefd = state->platform.open_slave();
         termios terminal{};
         if (slavefd < 0 || ::ioctl(slavefd, TIOCSCTTY, 0) < 0 ||
             ::ioctl(slavefd, TIOCSWINSZ, &ws) < 0 || ::tcgetattr(slavefd, &terminal) < 0)
@@ -381,6 +380,9 @@ result<box<session>> start_local(const spawn_options &options) {
         fail(127);
     }
     exec_write = fd{};
+#ifdef __APPLE__
+    spawn_lock.unlock();
+#endif
     int child_error{};
     ssize_t error_size;
     do error_size = ::read(exec_read.value, &child_error, sizeof(child_error));

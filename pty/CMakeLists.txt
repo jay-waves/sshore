@@ -32,7 +32,7 @@ if(WIN32)
         ../common/process_tree_windows.cpp)
 else()
     target_sources(ssho-shell PRIVATE
-        native/local_linux.cpp
+        native/local_posix.cpp
         ../common/process_linux.cpp
         ../common/process_tree_linux.cpp)
     target_link_libraries(ssho-shell PRIVATE llfio::llfio)

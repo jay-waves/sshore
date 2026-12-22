@@ -32,11 +32,12 @@
 ## Other platforms and shared work
 
 - Move Linux master readiness to Corosio posix_stream_descriptor. Keep controlling terminal,
-  foreground signals, termios and clone3 ownership in [local_linux.cpp](native/local_linux.cpp).
+  foreground signals and termios in [local_posix.cpp](native/local_posix.cpp), and clone3
+  ownership in [terminal_linux.hpp](native/terminal_linux.hpp).
 - Replace the native polling loops and check backpressure during cancellation and detach.
 - Connect remaining [process identity](../common/process.hpp) consumers.
-- Port the Darwin arm64 terminal and process queries before enabling native workers on macOS.
-  The previous Go implementations are in `24284c0:pty/legacy/internal`.
+- Compile `ssho-darwin-pty` on macOS arm64 and verify child cleanup and process identity
+  before enabling native workers.
 - Migrate the Windows integration harness away from its old internal/pty dependency.
 - Compare [tmux](../tests/integration/tmux_linux_test.go) and
   [cgroup](../tests/integration/cgroup_linux_test.go) workflows.
