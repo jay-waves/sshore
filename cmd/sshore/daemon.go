@@ -69,11 +69,10 @@ type daemonStartup struct {
 }
 
 type localDaemonRequest struct {
-	Resource        *resourceConfig `json:",omitempty"`
-	Directory       string
-	Parent          TaskID `json:",omitzero"`
-	WSLDistribution string `json:",omitempty"`
-	Env             []string
+	Resource  *resourceConfig `json:",omitempty"`
+	Directory string
+	Parent    TaskID `json:",omitzero"`
+	Env       []string
 }
 
 func daemonPath() (string, error) {

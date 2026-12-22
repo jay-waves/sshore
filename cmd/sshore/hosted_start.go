@@ -99,16 +99,16 @@ func retentionHostedShell(m message) error {
 	return requestShellRetention(c, m)
 }
 
-func serveRemoteShell(stream io.ReadWriter, req remoteServiceRequest) (_ shellSetup, result error) {
+func serveRemoteShell(stream io.ReadWriter, req remoteServiceRequest) (result error) {
 	mode, ref, instance := req.Mode, req.Ref, req.Instance.String()
 	if mode != "new" && mode != "attach" {
-		return shellSetup{}, fmt.Errorf("invalid remote service")
+		return fmt.Errorf("invalid remote service")
 	}
 	if mode == "attach" && ref == "" {
 		ref = instance
 	}
 	if mode == "new" && ref != "" {
-		return shellSetup{}, usage("new shells do not accept a task reference")
+		return usage("new shells do not accept a task reference")
 	}
 	// Fatal setup replies are framed; no human text ever enters IPC stdout.
 	defer func() {
@@ -118,9 +118,9 @@ func serveRemoteShell(stream io.ReadWriter, req remoteServiceRequest) (_ shellSe
 	}()
 	setup, err := prepareHostedShell(ref, mode, instance, req.Directory)
 	if err != nil {
-		return shellSetup{}, err
+		return err
 	}
-	return setup, reportHostedShell(stream, setup)
+	return reportHostedShell(stream, setup)
 }
 
 func dialHostedTask(ctx context.Context, id TaskID, timeout time.Duration) (net.Conn, error) {

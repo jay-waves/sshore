@@ -5,9 +5,10 @@ package main
 import (
 	"context"
 	"fmt"
-	"io"
 	"net"
 	"os"
+	"os/exec"
+	"sync"
 
 	transportio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/wsl"
@@ -30,35 +31,62 @@ func openWSLShellTransport(ctx context.Context, o *options, transports clientTra
 		cancel()
 		return nil, err
 	}
-	context.AfterFunc(lifetime, func() { _ = pipes.CloseAndWait() })
-	return attachGuestShell(ctx, o, transports, pipes, transportio.Destination{Host: o.wslDistribution}, hostname, nil, lifetime, cancel)
+	context.AfterFunc(lifetime, func() { _ = pipes.Close() })
+	shell := &wslShell{Command: pipes, lifetime: lifetime, distro: o.wslDistribution}
+	return attachGuestShell(ctx, o, transports, shell, transportio.Destination{Host: o.wslDistribution}, hostname, nil, lifetime, cancel)
 }
 
-func startWSLService(ctx context.Context, distro string, req remoteServiceRequest) (*wsl.Transport, string, error) {
+func startWSLService(ctx context.Context, distro string, req remoteServiceRequest) (*wsl.Command, string, error) {
 	debugf("launching WSL service: distribution=%s operation=%s", distro, req.Operation)
-	command := remoteServiceSSHCommand
-	multiplex := req.Operation == "shell"
-	if multiplex {
-		command += " " + wslAgentMode
-	}
 	startup, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	var hello hostInfo
-	var exchangeErr error
-	transport, err := wsl.StartTransport(startup, distro, command, multiplex, os.Stderr, func(stream io.ReadWriter) error {
-		hello, exchangeErr = exchangeRemoteService(stream, req)
-		return exchangeErr
-	})
+	process, err := wsl.StartService(distro, remoteServiceSSHCommand, os.Stderr)
 	if err != nil {
-		if exchangeErr != nil && startup.Err() == nil {
-			return nil, "", exchangeErr
-		}
 		return nil, "", fmt.Errorf("%w: %w", errRemoteServiceUnavailable, err)
 	}
-	return transport, hello.Hostname, nil
+	stop := context.AfterFunc(startup, func() { _ = process.Close() })
+	hello, err := exchangeRemoteService(process, req)
+	if !stop() {
+		err = startup.Err()
+	}
+	if err != nil {
+		_ = process.Close()
+		return nil, "", err
+	}
+	return process, hello.Hostname, nil
 }
 
 func startWSLHostService(ctx context.Context, distro string, req remoteServiceRequest) (hostServiceStream, error) {
 	stream, _, err := startWSLService(ctx, distro, req)
 	return stream, err
+}
+
+// The guest service exits after setup. Keep the native data path alive across
+// owner, attachment and subsequent same-host shell switches.
+type wslShell struct {
+	*wsl.Command
+	lifetime context.Context
+	distro   string
+	once     sync.Once
+	bridge   *wsl.Bridge
+	err      error
+}
+
+func (s *wslShell) DialTCP(ctx context.Context, address string) (net.Conn, error) {
+	s.once.Do(func() {
+		// remoteShellSetup has already validated the guest loopback endpoint.
+		_, port, _ := net.SplitHostPort(address)
+		path, err := nativeWorkerPath("ssho-capture")
+		if err != nil {
+			s.err = err
+			return
+		}
+		cmd := exec.CommandContext(s.lifetime, path, "--wsl", s.distro, "--daemon-port", port)
+		cmd.Stderr = os.Stderr
+		s.bridge, s.err = wsl.StartBridge(s.lifetime, cmd)
+	})
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.bridge.Dial(ctx)
 }

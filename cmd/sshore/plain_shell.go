@@ -32,17 +32,17 @@ func plainShellCause(err error) bool {
 }
 
 func runPlainShellWorker(args []string) (int, error) {
-	if len(args) < 4 {
+	if len(args) < 3 {
 		return 2, usage("invalid plain shell worker request")
 	}
-	sshCount, err := strconv.Atoi(args[3])
-	if err != nil || sshCount < 0 || sshCount > len(args)-4 {
+	sshCount, err := strconv.Atoi(args[2])
+	if err != nil || sshCount < 0 || sshCount > len(args)-3 {
 		return 2, usage("invalid plain shell worker SSH arguments")
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	return runPlainRemoteShell(ctx, options{host: args[0], sshDirectory: args[1],
-		wslDistribution: args[2], ssh: args[4 : 4+sshCount], argv: args[4+sshCount:], environment: os.Environ()})
+		ssh: args[3 : 3+sshCount], argv: args[3+sshCount:], environment: os.Environ()})
 }
 
 func runPlainRemoteShell(ctx context.Context, o options) (int, error) {

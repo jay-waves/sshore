@@ -60,8 +60,7 @@ func shellServiceRequest(o *options) remoteServiceRequest {
 	return remoteServiceRequest{Operation: "shell", Mode: mode, Ref: ref, Instance: o.instance, Directory: o.startupDirectory}
 }
 
-// guestShell is one authenticated exec plus later loopback dials.
-// Both SSH and WSL open child streams on the existing connection.
+// guestShell pairs service setup with a reusable route to the guest daemon.
 type guestShell interface {
 	io.ReadWriter
 	DialTCP(context.Context, string) (net.Conn, error)

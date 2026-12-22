@@ -176,7 +176,6 @@ type ShellSwitchRequest struct {
 	Directory                         string
 	Environment                       []string
 	Command, StartupDirectory         string
-	WSLDistribution                   string `json:",omitempty"`
 	Instance                          TaskID
 	Argv                              []string
 	Pin, NoLogin, NoProfile, NoEscape bool

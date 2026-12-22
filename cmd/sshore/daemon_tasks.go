@@ -32,10 +32,7 @@ type daemonTasks struct {
 	accountID  string
 }
 
-func (s *daemonTasks) newShell(req shellCreateRequest, hosted bool, distro string) (*shellTask, error) {
-	if distro != "" {
-		return nil, errors.New("WSL shell requires the guest daemon")
-	}
+func (s *daemonTasks) newShell(req shellCreateRequest, hosted bool) (*shellTask, error) {
 	s.mu.Lock()
 	id := s.nextTaskNumberLocked(TaskShell)
 	err := s.admitLocked(id)
@@ -82,7 +79,7 @@ func (s *daemonTasks) newShell(req shellCreateRequest, hosted bool, distro strin
 }
 
 func (tasks *daemonTasks) registerHostedShell(req shellCreateRequest) (*shellTask, error) {
-	return tasks.newShell(req, true, "")
+	return tasks.newShell(req, true)
 }
 
 func (s *daemonTasks) shell(id string) *shellTask {

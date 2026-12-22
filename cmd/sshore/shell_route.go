@@ -160,7 +160,7 @@ func handoffPlainRemoteShell(o options) (bool, error) {
 		return true, err
 	}
 	argv := []string{executable, "daemon", "plain-shell-worker", o.host, o.sshDirectory,
-		o.wslDistribution, strconv.Itoa(len(o.ssh))}
+		strconv.Itoa(len(o.ssh))}
 	argv = append(argv, o.ssh...)
 	argv = append(argv, o.argv...)
 	// The parent switches to a child attachment with shortcut parsing disabled.
@@ -194,7 +194,7 @@ func handoffShell(o options) (bool, error) {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(2 * time.Minute))
 	req := &shellSwitchRequest{Directory: cwd, Environment: os.Environ(), Command: o.command, Instance: cmp.Or(o.instance, o.selectedID),
-		StartupDirectory: o.startupDirectory, WSLDistribution: o.wslDistribution, Argv: o.argv,
+		StartupDirectory: o.startupDirectory, Argv: o.argv,
 		Pin: o.pin, NoLogin: o.noLogin, NoProfile: o.noProfile, NoEscape: o.noEscape}
 	reply, err := exchangeRouteRequest(c, message{Type: "shell_route_request", Switch: req})
 	if err != nil {
@@ -261,5 +261,5 @@ func (s *shellTask) createRouteShell(req shellSwitchRequest) (*shellTask, error)
 		}
 	}
 	create.Env = daemonChildEnvironment(req.Environment, home)
-	return s.registry.newShell(create, false, req.WSLDistribution)
+	return s.registry.newShell(create, false)
 }

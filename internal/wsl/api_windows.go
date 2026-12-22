@@ -114,11 +114,26 @@ func Distributions() ([]string, error) {
 	return names, nil
 }
 
-// Command is one WslLaunch process. Stdout and Stdin stay open for the service protocol.
+// StartService runs the guest control protocol without inheriting the Windows cwd.
+func StartService(distro, command string, stderr io.Writer) (*Command, error) {
+	process, err := start(distro, command, false)
+	if err != nil {
+		return nil, err
+	}
+	go func() { _, _ = io.Copy(stderr, process.stderr) }()
+	return process, nil
+}
+
+func (c *Command) Read(p []byte) (int, error)  { return c.stdout.Read(p) }
+func (c *Command) Write(p []byte) (int, error) { return c.stdin.Write(p) }
+func (c *Command) CloseAndWait() error         { return c.Close() }
+func (c *Command) Wait() error                 { _, err := c.wait(); return err }
+
+// Command owns the redirected pipes and process handle.
 type Command struct {
-	Stdin   *os.File
-	Stdout  *os.File
-	Stderr  *os.File
+	stdin   *os.File
+	stdout  *os.File
+	stderr  *os.File
 	handle  windows.Handle
 	mu      sync.Mutex
 	once    sync.Once
@@ -158,10 +173,10 @@ func start(name, command string, useCurrentDirectory bool) (*Command, error) {
 	_ = inR.Close()
 	_ = outW.Close()
 	_ = errW.Close()
-	return &Command{Stdin: inW, Stdout: outR, Stderr: errR, handle: process}, nil
+	return &Command{stdin: inW, stdout: outR, stderr: errR, handle: process}, nil
 }
 
-func (c *Command) Kill() error {
+func (c *Command) kill() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.handle == 0 {
@@ -170,7 +185,7 @@ func (c *Command) Kill() error {
 	return windows.TerminateProcess(c.handle, 1)
 }
 
-func (c *Command) Wait() (uint32, error) {
+func (c *Command) wait() (uint32, error) {
 	c.once.Do(func() {
 		_, c.waitErr = windows.WaitForSingleObject(c.handle, windows.INFINITE)
 		if c.waitErr == nil {
@@ -185,11 +200,11 @@ func (c *Command) Wait() (uint32, error) {
 }
 
 func (c *Command) Close() error {
-	_ = c.Kill()
-	_, err := c.Wait()
-	_ = c.Stdin.Close()
-	_ = c.Stdout.Close()
-	_ = c.Stderr.Close()
+	_ = c.kill()
+	err := c.Wait()
+	_ = c.stdin.Close()
+	_ = c.stdout.Close()
+	_ = c.stderr.Close()
 	return err
 }
 
@@ -241,17 +256,17 @@ func Run(ctx context.Context, name, command string, stdin io.Reader, stdout, std
 		_ = src.Close()
 	}
 	copies.Add(2)
-	go copyStream(stdout, process.Stdout)
-	go copyStream(stderr, process.Stderr)
+	go copyStream(stdout, process.stdout)
+	go copyStream(stderr, process.stderr)
 	inputDone := make(chan struct{})
 	go func() {
-		_, _ = io.Copy(process.Stdin, stdin)
-		_ = process.Stdin.Close()
+		_, _ = io.Copy(process.stdin, stdin)
+		_ = process.stdin.Close()
 		close(inputDone)
 	}()
-	stop := context.AfterFunc(ctx, func() { _ = process.Kill() })
+	stop := context.AfterFunc(ctx, func() { _ = process.kill() })
 	defer stop()
-	code, waitErr := process.Wait()
+	code, waitErr := process.wait()
 	if waitErr != nil {
 		return 0, waitErr
 	}

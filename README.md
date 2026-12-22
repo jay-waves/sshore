@@ -70,7 +70,9 @@ ssho sh user@pi       # Connect as a specific user
 
 Host aliases come from `ssh_config` (`~/.ssh/config` by default)
 On Windows, a registered WSL distribution name opens that local distribution
-directly; it takes precedence over an SSH alias with the same name.
+directly and takes precedence over an SSH alias with the same name.
+Managed WSL shells require [WSL 2 VSOCK](docs/wsl-transport.md), `wslinfo --vm-id`
+and the Linux package in the distribution.
 
 ## Plan 9
 

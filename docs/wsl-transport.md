@@ -1,12 +1,15 @@
 # Native WSL 2 transport
 
-Windows launches one Linux worker per session with WslLaunch. The distribution must
-provide wslinfo --vm-id. No guest TCP port or persistent listener is required.
+Windows launches Linux workers with WslLaunch. The distribution must
+provide wslinfo --vm-id. The VSOCK bootstrap requires no guest TCP listener.
 
 ```mermaid
 flowchart LR
     P[ssho-pty] -->|SSH over Hyper-V Socket| S[ssho-shell]
     C[ssho-capture] -->|Yamux over Hyper-V Socket| F[ssho-forward]
+    G[Windows client] -->|service setup via pipes| D[Guest daemon]
+    G -->|one callback per stream| C
+    F -->|loopback TCP| D
     S --> T[PTY and cgroup v2]
     F --> L[Linux TCP or UDP service]
 ```
@@ -29,9 +32,15 @@ When the guest service is unavailable or incompatible, the CLI starts
 [WslLaunchInteractive](../common/windows/wsl.cpp) opens the default shell or runs the
 quoted command in the current directory. This route has no managed session or VSOCK.
 
-The [Go agent transport](../internal/wsl/transport.go) still starts the guest daemon
-service over pipes. Non-interactive commands, UNC home expansion and status queries
-share its [WslLaunch adapter](../internal/wsl/api_windows.go).
+For managed shells the [client](../cmd/sshore/wsl_shell_windows.go) first runs
+`ssho service` over pipes to create or locate the guest task. After validating the
+daemon endpoint, it starts one native forwarder pair for that connection.
+The [bridge](../internal/wsl/bridge_windows.go) sends a big-endian two-byte Windows
+loopback port and a fresh 32-byte proof over capture's stdin for each stream.
+Capture connects back and echoes the proof before the client sends the daemon token.
+The guest target stays fixed at the daemon's loopback port. This mode needs no WinDivert
+capture or elevation. Closing the client releases the bridge while detached tasks remain
+with the guest daemon. See [remaining PTY work](../pty/HANDOFF.md).
 
 ## Integration test
 

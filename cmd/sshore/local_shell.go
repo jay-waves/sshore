@@ -97,7 +97,7 @@ func runLocalShell(tasks *daemonTasks, req localDaemonRequest, ready func(sessio
 	if req.Parent != 0 {
 		parent, _ = tasks.lookupNumber(req.Parent).(*shellTask)
 	}
-	s, err := tasks.newShell(shellCreateRequest{Directory: req.Directory, Env: req.Env, parent: parent}, false, req.WSLDistribution)
+	s, err := tasks.newShell(shellCreateRequest{Directory: req.Directory, Env: req.Env, parent: parent}, false)
 	if err != nil {
 		return err
 	}
@@ -172,7 +172,7 @@ func startLocalSessionContext(ctx context.Context, o options) (shellSetup, error
 		env = os.Environ()
 	}
 
-	c, endpoint, err := openLocalDaemonContext(ctx, localDaemonRequest{Directory: dir, Env: env, Parent: localParentIDFromEnvironment(), WSLDistribution: o.wslDistribution})
+	c, endpoint, err := openLocalDaemonContext(ctx, localDaemonRequest{Directory: dir, Env: env, Parent: localParentIDFromEnvironment()})
 	if err != nil {
 		return empty, err
 	}

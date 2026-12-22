@@ -13,9 +13,6 @@ func runRemoteService(args []string) error {
 	if len(args) == 1 && args[0] == "mount" {
 		return serveIncomingMount()
 	}
-	if len(args) == 1 && args[0] == wslAgentMode {
-		return serveWSLAgent(agentStdio())
-	}
 	if len(args) != 0 {
 		return usage("invalid remote service request")
 	}
@@ -42,8 +39,7 @@ func runRemoteService(args []string) error {
 	case "shell-command":
 		return serveShellCommand(req)
 	case "shell":
-		_, err := serveRemoteShell(stream, req)
-		return err
+		return serveRemoteShell(stream, req)
 	case "listeners":
 		rows, err := readLocalListeners(context.Background())
 		if err != nil {

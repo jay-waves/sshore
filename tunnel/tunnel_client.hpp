@@ -6,6 +6,7 @@
 namespace ssho {
 
 struct tunnel_client_config {
+    bool daemon_flows = false;
     u16 listener_port = 0;
     u16 target_port = 0;
     u32 divert_ip = 0;
