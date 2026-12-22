@@ -154,7 +154,7 @@ ssho lsof pi:udp  # List UDP listeners on remote pi
 ```
 
 The client owns SSH configuration, trust, authentication, ping and copy-id. On Windows,
-a native relay launches the guest and carries SSH bytes over VSOCK. The guest accepts
+Go launches the guest with WslLaunch and dials VSOCK directly. The guest accepts
 the same fixed exec command as sshd and restricts forwarding to IPv4 loopback.
 
 [Dial](cmd/sshore/server_stdio.go) checks the protocol and dispatches one request per

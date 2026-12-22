@@ -103,15 +103,6 @@ void receive_output(pipe_end output, socket_t fd) {
 }
 }
 
-#ifdef _WIN32
-int relay_stdio(socket_t fd) {
-    std::jthread reader(send_input, GetStdHandle(STD_INPUT_HANDLE), fd);
-    receive_output(GetStdHandle(STD_OUTPUT_HANDLE), fd);
-    ::shutdown(fd, SD_BOTH);
-    return 0;
-}
-#endif
-
 int over_pipes(pipe_end input, pipe_end output, const endpoint &run) {
     socket_pair sockets;
     auto fd = sockets.relay.native_handle();

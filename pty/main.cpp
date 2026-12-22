@@ -276,7 +276,6 @@ int main(int argc, char **argv) try {
         ("client-key", "Worker client private key", cxxopts::value<str>())
 #ifdef _WIN32
         ("no-profile", "Skip shell startup files")
-        ("relay", "Relay SSH bytes to the guest dial endpoint")
         ("wsl", "WSL distribution", cxxopts::value<str>())
         ("plain-wsl", "Open a WSL console directly", cxxopts::value<str>())
         ("worker", "Trusted WSL worker command", cxxopts::value<str>())
@@ -297,16 +296,6 @@ int main(int argc, char **argv) try {
 #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
-    if (args.count("relay")) {
-        if (!args.count("wsl") || separator != end ||
-            args.arguments().size() != 2 + args.count("worker"))
-            throw std::invalid_argument("use --relay --wsl DISTRO [--worker COMMAND]");
-        route.distro = args["wsl"].as<str>();
-        if (route.distro.empty()) throw std::invalid_argument("empty WSL distribution");
-        route.command = (args.count("worker") ? args["worker"].as<str>() : "ssho") + " dial --vsock";
-        initialize_network();
-        return pty::over_worker(route, pty::relay_stdio);
-    }
     if (args.count("wsl")) {
         route.distro = args["wsl"].as<str>();
         route.command = args.count("worker") ? args["worker"].as<str>() : "/usr/lib/ssho/ssho-pty --vsock";

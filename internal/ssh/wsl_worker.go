@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/wsl"
 	cryptossh "golang.org/x/crypto/ssh"
 )
 
@@ -31,15 +32,15 @@ func (*workerConn) SetDeadline(time.Time) error      { return os.ErrNoDeadline }
 func (*workerConn) SetReadDeadline(time.Time) error  { return os.ErrNoDeadline }
 func (*workerConn) SetWriteDeadline(time.Time) error { return os.ErrNoDeadline }
 
-// DialWorker uses the private VSOCK bootstrap to pin one-time SSH public keys.
+// DialWSL uses the private VSOCK bootstrap to pin one-time SSH public keys.
 // No keys are read from the user's SSH configuration or written to disk.
-func DialWorker(ctx context.Context, cmd *exec.Cmd, distro string) (*Client, error) {
-	conn, err := WorkerPipe(cmd)
+func DialWSL(ctx context.Context, distro, executable string, diagnostic io.Writer) (*Client, error) {
+	conn, err := wsl.Dial(ctx, distro, executable+" dial --vsock", diagnostic)
 	if err != nil {
 		return nil, err
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	client, err := workerHandshake(conn, distro)
+	client, err := guestHandshake(conn, distro)
 	if !stop() {
 		err = ctx.Err()
 	}
@@ -73,7 +74,7 @@ func WorkerPipe(cmd *exec.Cmd) (net.Conn, error) {
 	return conn, nil
 }
 
-func workerHandshake(conn net.Conn, distro string) (*Client, error) {
+func guestHandshake(conn net.Conn, distro string) (*Client, error) {
 	// Base64 of an SSH Ed25519 public key, matching the guest dial endpoint.
 	var host [68]byte
 	if _, err := io.ReadFull(conn, host[:]); err != nil {

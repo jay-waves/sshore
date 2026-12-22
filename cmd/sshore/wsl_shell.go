@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os/exec"
-	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/wsl"
@@ -34,17 +32,9 @@ func dialAccount(ctx context.Context, opts sshio.Options, diagnostic io.Writer) 
 	if len(opts.Args) != 0 {
 		return nil, usage("WSL distributions do not accept SSH options")
 	}
-	path, err := nativeWorkerPath("ssho-pty")
-	if err != nil {
-		return nil, err
-	}
-	// The SSH client owns the worker after the dial deadline expires.
-	cmd := exec.Command(path, "--wsl", opts.Host, "--relay")
-	cmd.Stderr = diagnostic
-	cmd.WaitDelay = 2 * time.Second
 	startup, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	client, err := sshio.DialWorker(startup, cmd, opts.Host)
+	client, err := sshio.DialWSL(startup, opts.Host, "ssho", diagnostic)
 	if err != nil {
 		return nil, fmt.Errorf("%w: WSL SSH: %w", errDialUnavailable, err)
 	}

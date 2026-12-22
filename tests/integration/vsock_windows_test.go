@@ -92,10 +92,7 @@ func TestWSLVSock(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	t.Run("AccountChannels", func(t *testing.T) {
-		cmd := exec.CommandContext(ctx, filepath.Join(filepath.Dir(client), "ssho-pty.exe"),
-			"--wsl", distro, "--relay", "--worker", "'"+linux+"/ssho'")
-		cmd.Stderr = os.Stderr
-		peer, err := sshio.DialWorker(ctx, cmd, distro)
+		peer, err := sshio.DialWSL(ctx, distro, "'"+linux+"/ssho'", os.Stderr)
 		if err != nil {
 			t.Fatal(err)
 		}
