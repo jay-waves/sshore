@@ -66,7 +66,8 @@ On the SSH host, the current remote shell is shown under the client and server h
 
 ## SSH keepalives
 
-The legacy Go SSH client sends probes only for `ssho ping`. A pinned remote shell checks that its attachment can respond.
+The Go SSH client sends probes only for `ssho ping`. A pinned remote shell
+checks that its attachment can respond.
 Owner and peer leases expire independently so a stalled owner cannot hold a task indefinitely.
 Local shell owners rely on socket closure and survive machine sleep.
 

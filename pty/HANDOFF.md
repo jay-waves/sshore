@@ -1,15 +1,14 @@
 # Remaining PTY work
 
-## Replace and delete the legacy Go SSH client
+## Managed shell transport
 
-[legacy/ssh](legacy/ssh/) is still compiled. Remove it after migrating its callers.
-
-- Preserve the existing SSH-over-vsock route and [managed worker](native/main.cpp).
-  [dialAccount](../cmd/sshore/wsl_shell.go) still uses the Go client over the worker
-  bridge on WSL and Go SSH over TCP elsewhere. Move service exec, half-close, exit status
-  and sibling direct-tcpip channels to native code. Verify reconnect and retained tasks.
-- Move shared configuration and control framing out before deleting the package.
-  Account for copy-id, host trust, jump hosts and explicit SSH ping.
+- [WSL managed shells](../cmd/sshore/wsl_managed.go) use native SSH for service exec and
+  loopback forwarding. Each stream starts its own worker. Reuse one authenticated connection
+  for sibling channels, propagate SSH exit status and verify half-close and cancellation.
+- [legacy/ssh](legacy/ssh/worker.go) still serves other WSL account operations through
+  [dialAccount](../cmd/sshore/wsl_shell.go). Delete this bridge and the raw --service relay
+  once those callers and their integration fixtures migrate. Keep the general Go SSH client
+  in [internal/ssh](../internal/ssh/) for TCP connections, trust, copy-id and ping.
 - The removed Go patch skipped the unsigned public-key query for one explicitly selected
   unencrypted key, saving one RTT. Verify native direct signing with Ed25519 and RSA SHA-2.
   Keep encrypted keys locked until accepted. Buffered banner reads saved calls, not an RTT.

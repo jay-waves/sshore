@@ -11,10 +11,10 @@ import (
 	"slices"
 	"strings"
 
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sshconfig"
 	"github.com/jay-waves/sshore/internal/termui"
 	"github.com/jay-waves/sshore/internal/wsl"
-	sshio "github.com/jay-waves/sshore/pty/legacy/ssh"
 	"golang.org/x/term"
 )
 

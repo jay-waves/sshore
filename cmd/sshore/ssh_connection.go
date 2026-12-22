@@ -14,9 +14,9 @@ import (
 	"unicode/utf8"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/term"
 	"github.com/jay-waves/sshore/internal/termui"
-	sshio "github.com/jay-waves/sshore/pty/legacy/ssh"
 	"github.com/lesismal/arpc"
 	xterm "golang.org/x/term"
 )

@@ -519,3 +519,8 @@ func (g *authenticationBudgets) pause() func() {
 		}
 	}
 }
+
+// NewClient takes ownership of an authenticated SSH transport.
+func NewClient(transport *cryptossh.Client, destination Destination) *Client {
+	return &Client{transport: transport, destination: destination}
+}

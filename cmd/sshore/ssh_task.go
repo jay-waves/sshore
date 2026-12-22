@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	transportio "github.com/jay-waves/sshore/pty/legacy/ssh"
+	transportio "github.com/jay-waves/sshore/internal/ssh"
 )
 
 // The foreground client owns the SSH transport across its same-host switches.
@@ -34,7 +34,17 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	stopSetup := context.AfterFunc(ctx, cancel)
 	defer stopSetup()
 	diagnostics := &shellDiagnostics{}
-	pipes, err := startAccountService(lifetime, connection, diagnostics)
+	var pipes shellProcess
+	var err error
+	if o.wslDistribution != "" {
+		if len(connection.Args) != 0 {
+			cancel()
+			return nil, usage("WSL distributions do not accept SSH options")
+		}
+		pipes, err = startWSLShellService(lifetime, o.wslDistribution, req, diagnostics)
+	} else {
+		pipes, err = startAccountService(lifetime, connection, diagnostics)
+	}
 	if err != nil {
 		cancel()
 		return nil, err
@@ -154,7 +164,16 @@ func remoteShellSetup(ready message) (*shellSetup, error) {
 	return setup, checkPeerProtocol(setup.Daemon.ProtocolVersion, "daemon")
 }
 
-func remoteSetupExit(pipes *transportio.Process) error {
+type shellProcess interface {
+	io.ReadWriteCloser
+	CloseWrite() error
+	CloseAndWait() error
+	Wait() error
+	Destination() transportio.Destination
+	DialTCP(context.Context, string) (net.Conn, error)
+}
+
+func remoteSetupExit(pipes shellProcess) error {
 	// EOF can precede stderr and exit-status. Bound the remaining diagnostics
 	// on this failed connection.
 	timer := time.AfterFunc(3*time.Second, func() { pipes.Close() })

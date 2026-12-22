@@ -1,4 +1,3 @@
-// Package ssh is pending native replacement and deletion. See ../../HANDOFF.md.
 package ssh
 
 import "strings"

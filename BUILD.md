@@ -135,6 +135,6 @@ Single binary builds report `dev`. The legacy branch preserves the former produc
 Install protocol-compatible `ssho` binaries on clients and SSH hosts. Remote commands run
 `ssho service` from the SSH account's `PATH`; clients do not upload or replace host binaries.
 Clients, daemons, and SSH services require matching nonzero control protocol versions.
-Increment [ControlProtocolVersion](pty/legacy/ssh/control_frame.go) only for incompatible wire
+Increment [ControlProtocolVersion](internal/ssh/control_frame.go) only for incompatible wire
 changes. `ssho --version` shows the release label; `go version -m PATH_TO_SSHO` reports the
 source revision and dirty state.

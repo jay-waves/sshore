@@ -21,11 +21,12 @@ proofs. Windows connects with AF_HYPERV. The guest accepts one host connection, 
 its listener and sends its proof first. Windows verifies it before sending the host proof.
 A failed handshake ends the launch. There is no stdio fallback.
 
-For managed shells, [ssho-pty](../pty/native/routes.cpp) connects the
-[Go SSH client](../pty/legacy/ssh/worker.go) to [ssho-shell](../pty/native/server.cpp).
-The peers exchange one-time Ed25519 public keys over the authenticated socket.
-The client executes `ssho service` and reuses the SSH connection for loopback
-`direct-tcpip` channels. Each daemon request still requires its normal token.
+For [managed shells](../cmd/sshore/wsl_managed.go), [ssho-pty](../pty/native/main.cpp)
+connects to [ssho-shell](../pty/native/server.cpp) with libssh. The peers exchange one-time
+Ed25519 public keys over the authenticated socket. One worker executes `ssho service`.
+Each loopback `direct-tcpip` stream uses a separate worker and SSH connection.
+Other account operations still use the [Go bridge](../pty/legacy/ssh/worker.go).
+Each daemon request requires its normal token.
 The guest daemon registers the task, allocates its ID and owns the PTY in its delegated
 scope. Closing the SSH connection leaves retained tasks with the daemon.
 

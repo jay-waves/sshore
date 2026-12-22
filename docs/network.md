@@ -109,7 +109,7 @@ forwarded TCP/UDP payloads travel uncompressed. See [measurements](benchmark.md)
 
 ## Transport boundaries
 
-[`pty/legacy/ssh`](../pty/legacy/ssh/) owns the authenticated `Client` and its SSH
+[`internal/ssh`](../internal/ssh/) owns the authenticated `Client` and its SSH
 channels. A `Process` represents an exec channel and exposes input half-close,
 output and exit status.
 SSH service and daemon data messages use a four-byte big-endian

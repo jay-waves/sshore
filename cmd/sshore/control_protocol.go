@@ -8,8 +8,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/tmux"
-	"github.com/jay-waves/sshore/pty/legacy/ssh"
 )
 
 const requestTimeout = 10 * time.Second

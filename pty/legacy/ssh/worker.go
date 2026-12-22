@@ -1,3 +1,4 @@
+// Package ssh retains the Go WSL bridge for account operations pending native migration.
 package ssh
 
 import (
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	cryptossh "golang.org/x/crypto/ssh"
 )
 
@@ -33,7 +35,7 @@ func (*workerConn) SetWriteDeadline(time.Time) error { return os.ErrNoDeadline }
 
 // DialWorker uses the private VSOCK bootstrap to pin one-time SSH public keys.
 // No keys are read from the user's SSH configuration or written to disk.
-func DialWorker(ctx context.Context, cmd *exec.Cmd, distro string) (*Client, error) {
+func DialWorker(ctx context.Context, cmd *exec.Cmd, distro string) (*sshio.Client, error) {
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -64,7 +66,7 @@ func DialWorker(ctx context.Context, cmd *exec.Cmd, distro string) (*Client, err
 	return client, nil
 }
 
-func workerHandshake(conn net.Conn, distro string) (*Client, error) {
+func workerHandshake(conn net.Conn, distro string) (*sshio.Client, error) {
 	// Base64 of an SSH Ed25519 public key, matching service_keys in ssho-shell.
 	var host [68]byte
 	if _, err := io.ReadFull(conn, host[:]); err != nil {
@@ -97,5 +99,5 @@ func workerHandshake(conn net.Conn, distro string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{transport: cryptossh.NewClient(raw, channels, requests), destination: Destination{Host: distro}}, nil
+	return sshio.NewClient(cryptossh.NewClient(raw, channels, requests), sshio.Destination{Host: distro}), nil
 }

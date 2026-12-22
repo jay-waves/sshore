@@ -79,6 +79,49 @@ error_code read_stdin(char *data, size_t cap, size_t &count, bool &eof) {
     return {};
 }
 
+#ifdef _WIN32
+int account_stream(ssh_session ssh, int port) {
+    channel_ptr channel(nullptr, ssh_channel_free);
+    if (port) {
+        channel.reset(ssh_channel_new(ssh));
+        if (!channel || ssh_channel_open_forward(channel.get(), "127.0.0.1", port, "127.0.0.1", 0) != SSH_OK)
+            throw std::runtime_error(ssh_get_error(ssh));
+    } else {
+        channel = execute(ssh, "ssho service");
+    }
+    auto ch = channel.get();
+    std::array<char, 32768> input{}, output{};
+    str_view pending;
+    bool eof = false;
+    for (;;) {
+        bool progress = false;
+        for (int stream = 0; stream < 2; ++stream) {
+            int n = ssh_channel_read_nonblocking(ch, output.data(), output.size(), stream);
+            if (n == SSH_ERROR) throw std::runtime_error(ssh_get_error(ssh));
+            if (n <= 0) continue;
+            if (stream) std::cerr.write(output.data(), n);
+            else if (auto e = write_stdout({output.data(), static_cast<size_t>(n)})) throw std::system_error(e);
+            progress = true;
+        }
+        if (!progress && ssh_channel_is_eof(ch)) return 0;
+        if (!eof && pending.empty()) {
+            size_t n{};
+            if (auto e = read_stdin(input.data(), input.size(), n, eof)) throw std::system_error(e);
+            pending = {input.data(), n};
+            if (eof && ssh_channel_send_eof(ch) != SSH_OK) throw std::runtime_error(ssh_get_error(ssh));
+        }
+        if (!pending.empty() && ssh_channel_window_size(ch)) {
+            auto count = (std::min<size_t>)(pending.size(), ssh_channel_window_size(ch));
+            int n = ssh_channel_write(ch, pending.data(), static_cast<uint32_t>(count));
+            if (n < 0) throw std::runtime_error(ssh_get_error(ssh));
+            pending.remove_prefix(n);
+            progress |= n > 0;
+        }
+        if (!progress) Sleep(1);
+    }
+}
+#endif
+
 unsigned number(const char *p) { return (unsigned(uint8_t(p[0])) << 8) | uint8_t(p[1]); }
 
 void output_frame(char tag, str_view payload = {}) {
@@ -336,6 +379,8 @@ int main(int argc, char **argv) try {
         ("client-key", "Worker client private key", cxxopts::value<str>())
 #ifdef _WIN32
         ("no-profile", "Skip shell startup files")
+        ("account", "Run the WSL account service over SSH")
+        ("account-port", "Forward to a guest daemon loopback port", cxxopts::value<int>())
         ("service", "Connect the SSH client to the WSL account service")
         ("wsl", "WSL distribution", cxxopts::value<str>())
         ("plain-wsl", "Open a WSL console directly", cxxopts::value<str>())
@@ -358,6 +403,20 @@ int main(int argc, char **argv) try {
 #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
+    if (args.count("account") || args.count("account-port")) {
+        if (!args.count("wsl") || separator != end || args.arguments().size() != 2)
+            throw std::invalid_argument("use --wsl DISTRO with --account or --account-port PORT");
+        int port = args.count("account-port") ? args["account-port"].as<int>() : 0;
+        route.distro = args["wsl"].as<str>();
+        if (route.distro.empty() || port < 0 || port > 65535 || (!port && args.count("account-port")))
+            throw std::invalid_argument("invalid WSL account endpoint");
+        route.command = args["worker"].as<str>() + " --service";
+        initialize_network();
+        return pty::over_worker(route, [&](socket_t fd) {
+            return pty::connect_worker(fd, pty::worker_auth::vsock_service, {}, {},
+                [&](ssh_session ssh) { return account_stream(ssh, port); });
+        });
+    }
     if (args.count("service")) {
         if (!args.count("wsl") || separator != end ||
             args.arguments().size() != 2 + args.count("worker"))
@@ -438,7 +497,7 @@ int main(int argc, char **argv) try {
         auto identity = args.count("client-key") ? args["client-key"].as<str>() : pty::key_path("ssho_client");
         csio::io_context context;
         return pty::over_worker(route, [&](socket_t fd) {
-            return pty::connect_worker(fd, identity, peer, [&](ssh_session ssh) {
+            return pty::connect_worker(fd, pty::worker_auth::pinned, identity, peer, [&](ssh_session ssh) {
                 return run_channel(context, ssh);
             });
         });

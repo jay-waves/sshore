@@ -26,7 +26,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/creack/pty"
-	sshio "github.com/jay-waves/sshore/pty/legacy/ssh"
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	bolt "go.etcd.io/bbolt"
 	cryptossh "golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"

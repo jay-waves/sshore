@@ -10,8 +10,8 @@ import (
 	"runtime"
 	"strings"
 
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
-	sshio "github.com/jay-waves/sshore/pty/legacy/ssh"
 )
 
 // mountRootContains reports whether child is the same as or below parent.

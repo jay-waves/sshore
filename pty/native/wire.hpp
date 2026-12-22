@@ -34,6 +34,7 @@ struct worker_route {
 };
 int over_worker(const worker_route &route, const endpoint &run);
 ssho::str key_path(ssho::str_view file);
-int connect_worker(socket_t fd, const ssho::str &identity, const ssho::str &peer,
+enum class worker_auth { pinned, vsock_service };
+int connect_worker(socket_t fd, worker_auth auth, const ssho::str &identity, const ssho::str &peer,
                    const std::function<int(ssh_session)> &run);
 } // namespace pty

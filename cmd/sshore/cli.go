@@ -9,9 +9,9 @@ import (
 	"runtime"
 	"strings"
 
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/termui"
 	"github.com/jay-waves/sshore/internal/wsl"
-	sshio "github.com/jay-waves/sshore/pty/legacy/ssh"
 	xterm "golang.org/x/term"
 )
 

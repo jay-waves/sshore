@@ -15,7 +15,7 @@ import (
 	"runtime"
 	"time"
 
-	sshio "github.com/jay-waves/sshore/pty/legacy/ssh"
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 )
 
 func runNativeTunnelConfig(ctx context.Context, tunnel tunConfig) (int, error) {

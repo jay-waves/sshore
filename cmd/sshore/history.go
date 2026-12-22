@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
-	sshio "github.com/jay-waves/sshore/pty/legacy/ssh"
 	bolt "go.etcd.io/bbolt"
 )
 
