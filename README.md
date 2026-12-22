@@ -7,17 +7,24 @@ doing. The aim is for working across hosts to feel as direct as working locally.
 
 ## OS and shell support
 
-| OS | Shell / tmux | SFTP mount | Tunnel |
+| OS | Shell / Tmux | SFTP Mount | Tunnel |
 | --- | --- | --- | --- |
 | Linux | Y | Y | Y |
 | Win11 | Y | Y | Y |
 | WSL for Win11 | Y | Y | Y |
-| macOS (exp) | Y | Y | |
-| FreeBSD (exp) | Y | | |
+
+Limited support: macOS, Unix (FreeBSD, OpenBSD)
 
 Support shell: sh, bash, zsh, fish, Powhershell, cmd and niubash. See [platform compatibility](docs/compatibility.md#platforms).
 
 ## Open a shell or run a shell command
+
+Omit `pi` (remote ssh_alias) to open a local shell.
+
+```sh
+ssho sh            # Open a local shell
+ssho sh pi -J jump # Open a remote shell through a jump host
+```
 
 | To… | Run | PTY |
 | --- | --- | --- |
@@ -28,17 +35,9 @@ Support shell: sh, bash, zsh, fish, Powhershell, cmd and niubash. See [platform 
 | Run a local command outside the current task | `ssho sh --breakaway -- webpty` | No |
 
 `-t` requests a PTY when stdin is a terminal, `-tt` forces one even with
-redirected input, and `-T` disables it. Commands run through the destination's
-shell as with SSH. Use the shell's `exec` when the command should replace that
-shell. See the [SSH channel map](docs/network.md#ssh-commands).
+redirected input, and `-T` disables it. Use the shell's `exec` when the command 
+should replace that shell. 
 
-Omit `pi` to open a local shell.
-
-```sh
-ssho sh            # Open a local shell
-ssho sh pi -J jump # Open a remote shell through a jump host
-ssho go pi -- exec make -j4 # Use go as an alias for shell
-```
 
 ### Detach and reconnect
 
@@ -69,10 +68,7 @@ ssho sh user@pi       # Connect as a specific user
 ```
 
 Host aliases come from `ssh_config` (`~/.ssh/config` by default)
-On Windows, a registered WSL distribution name opens that local distribution
-directly and takes precedence over an SSH alias with the same name.
-Managed WSL shells require [WSL 2 VSOCK](docs/wsl-transport.md), `wslinfo --vm-id`
-and the Linux package in the distribution.
+On Windows, a registered WSL distribution name opens that local distro directly.
 
 ## Plan 9
 
@@ -105,11 +101,6 @@ ssho tunnel local pi          # Access client TCP services from pi
 ssho tunnel local:192.168.1.10:udp pi  # Access UDP on the client's LAN from pi
 ```
 
-On Windows, run WSL imports from an elevated terminal with the Linux package installed
-in the distribution. The tunnel prints its virtual IP and stays in the foreground until Ctrl+C.
-For example, `ssho tunnel Fedora7104:127.0.0.2:udp` reaches UDP services inside Fedora7104.
-WSL tunnels require [WSL 2 VSOCK](docs/wsl-transport.md) and `wslinfo --vm-id`.
-
 On Linux and Windows, connect to the printed virtual IP using the original service port.
 For a reverse tunnel, use that IP on the Linux SSH host. 
 
@@ -125,9 +116,8 @@ ssho lsof pi:udp  # List UDP listeners on remote pi
 
 ## Help and troubleshooting
 
-- Run `ssho --tldr` for examples or `ssho COMMAND --help` for options.
-- Each host's account daemon records shell disconnects, retention and other
-  background diagnostics in `~/.ssho/logs/daemon.log`.
+- Run `ssho COMMAND --help` for options and examples.
+- Diagnostics and logs in `~/.ssho/logs/daemon.log`.
 
 ## Architecture
 
@@ -136,9 +126,9 @@ ssho lsof pi:udp  # List UDP listeners on remote pi
     |
     +-- TCP -------> sshd ------> ssho dial --stdio --+
     |                                                 |
-    +-- WSL -------> VSOCK -----> ssho dial --vsock --+--> first request
-    |                 SSH exec and direct-tcpip       |    shell  exec   mount
-    |                 share one connection            |    ports  resolve  reset
+    +-- WSL -------> VSOCK -----> ssho dial --vsock --+------>  one-shot request 
+    |                 SSH exec and direct-tcpip       |        (shell,exec,mount,ports) 
+    |                                                 |    
     |                                                 |
     +-- local -----------------------------------+    | managed tasks
                                                 v    v
@@ -171,13 +161,15 @@ Mount and tunnel workers keep their own data paths. See [network topology](docs/
 
 ## Acknowledgements
 
-Inspired by [dtach](https://github.com/crigler/dtach), [mosh](https://github.com/mobile-shell/mosh),
-[sshping](https://github.com/spook/sshping), [trzsz](https://github.com/trzsz/trzsz),
-[sshoq](https://github.com/h4sh5/sshoq), [lf](https://github.com/gokcehan/lf),
-and [lsoff](https://github.com/yutat23/lsoff). Thanks to
-[SagerNet/sing-tun](https://github.com/SagerNet/sing-tun) for TUN implementation references and
-[bnkrr/app-divert](https://github.com/bnkrr/app-divert) for WinDivert packet interception
-references. [sshuttle](https://github.com/sshuttle/sshuttle) inspired the transparent SSH
-networking design.
+Inspired by 
+* [dtach](https://github.com/crigler/dtach), 
+* [mosh](https://github.com/mobile-shell/mosh),
+* [sshping](https://github.com/spook/sshping), 
+* [trzsz](https://github.com/trzsz/trzsz),
+* [sshoq](https://github.com/h4sh5/sshoq), 
+* [bnkrr/app-divert](https://github.com/bnkrr/app-divert),
+* [sshuttle](https://github.com/sshuttle/sshuttle),
+* [lsoff](https://github.com/yutat23/lsoff),
+* and sshfs & winfsp.
 
 [GNU GPL v3.0 only](LICENSE.txt) · [Third-party notices](docs/THIRD_PARTY_LICENSES.txt)
