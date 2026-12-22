@@ -2,19 +2,17 @@
 
 ## SSH commands
 
-Managed shells and attach execute **`ssho-shell` with no arguments**. The endpoint sends
-a versioned greeting. The client writes one length-prefixed JSON frame with the protocol
-version, mode, optional task reference, instance and directory. The command selects the
-operation. No user input is interpolated into the SSH command.
+Account operations execute **`ssho dial --stdio`**. The endpoint sends a versioned greeting.
+The client sends one bounded JSON frame selecting `shell`, `exec`, `mount`, `ports`, `resolve`
+or `reset`. User operands stay out of the SSH command. Install matching packages.
 
 ```text
-client -> SSH exec ssho-shell -> daemon adapter -> account daemon -> PTY worker
-client -> SSH direct-tcpip ---------------------> account daemon (owner and data)
+client -> SSH exec ssho dial --stdio -> dispatchDial -> account daemon -> ssho-pty
+client -> SSH direct-tcpip --------------------------> account daemon
 ```
 
-The daemon owns retained tasks. The [adapter](../cmd/sshore/server_stdio.go) currently runs
-as `ssho daemon shell-stdio`. Local PTY workers use an explicit private `--stdio-ssh` mode.
-Non-PTY commands and account queries still use `ssho service`. Install matching packages.
+WSL launches `ssho dial --vsock` and dispatches the same exec request in process.
+The account daemon owns retained tasks and shares an SSH worker across compatible PTYs.
 Only eligible interactive sessions can fall back to a plain PTY without task management.
 
 The [WSL transport](wsl-transport.md) uses the same shell command over Hyper-V sockets.
@@ -34,7 +32,7 @@ Native UDP flows expire after one minute without traffic in either direction.
 | `tunnel HOST[:IPv4][:PROTOCOL] [local]` | One SSH exec channel runs the remote tunnel agent. TCP is the default. See the profiles below. | The local tunnel worker captures selected protocols with WinDivert on Windows or selected flows with eBPF on Linux. |
 | `tunnel local[:IPv4][:PROTOCOL] HOST` | The native reverse worker opens one SSH exec channel to a Linux capture worker. | The host opens Yamux streams. The client enforces the selected protocol and connects to the fixed local target. Remote task registration is pending. |
 | `tunnel DISTRO[:IPv4][:PROTOCOL]` on Windows | WSL 2 VSOCK | WinDivert routes the virtual IP to the distribution’s tunnel agent. |
-| `mount local[:PATH] HOST` | `ssho-export` executes `ssho service mount` over SSH. | The remote daemon registers the task and the native worker inherits the channel. |
+| `mount local[:PATH] HOST` | `ssho-export` executes `ssho dial --stdio` with `mount` over SSH. | The remote daemon registers the task and the native worker inherits the channel. |
 | `lsof HOST[:tcp|udp]` | One SSH exec channel to the selected host. | The host returns listeners for the selected protocol in one reply. |
 | `ping` | The client measures connection setup and SSH protocol round trips. | Probes request a reply on the authenticated connection. |
 | `copy-id` | An SSH exec operation against the selected account. | The command uses SSH authentication to install the selected public key. |
@@ -187,7 +185,7 @@ shutdown. Add `--reset` to clear the remote account's ssho state while keeping
 the installed program. Omit HOST to clear local state.
 
 See [managed sessions](sessions.md), [mount implementation](mount.md) and
-[build and validation](build.md).
+[build and validation](../BUILD.md).
 
 The built-in SSH client rejects executable configuration hooks, changed host
 keys, `IdentityAgent`, and `PKCS11Provider`. The value `none` is accepted.

@@ -214,13 +214,7 @@ func (t *Session) startLocked(start Startup, size pty.Size, termName string) err
 	l := t.config.Launch
 	l.Cols, l.Rows = size.Cols, size.Rows
 	l.Command = start.Argv
-	l.Args = slices.Clone(l.Args)
-	if start.NoLogin {
-		l.Args = append(l.Args, "--no-login")
-	}
-	if start.NoProfile {
-		l.Args = append(l.Args, "--no-profile")
-	}
+	l.NoLogin, l.NoProfile = start.NoLogin, start.NoProfile
 	l.Term = termName
 	l.Output = sessionOutput{t}
 	l.Started = func(info pty.ProcessInfo) {

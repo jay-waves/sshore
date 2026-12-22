@@ -145,7 +145,7 @@ func (tasks *daemonTasks) runNativeMount(parent context.Context, request localDa
 	if reverse {
 		peer := PeerTask{AccountID: config.AccountID, UID: config.UID, ProtocolVersion: protocolVersion,
 			Kind: "mount", Detail: localHostname(), ReadOnly: o.ReadOnly}
-		if err := writeControlJSONLimit(input, peer, maxRemoteTaskSize); err != nil {
+		if err := writeControlJSONLimit(input, dialRequest{Operation: "mount", ProtocolVersion: protocolVersion, Mount: &peer}, maxRemoteTaskSize); err != nil {
 			return err
 		}
 	}

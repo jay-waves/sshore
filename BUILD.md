@@ -13,7 +13,7 @@ files in `bin/` and archives in `lib/`. Installation stages the runtime in `dist
 ### Go
 
 Use the Go version in [go.mod](go.mod). On Windows first run `source cmake/msvc.sh`.
-The [ssho target](cmd/sshore/CMakeLists.txt) needs CMake, Ninja and Go.
+The [ssho target](CMakeLists.txt) needs CMake, Ninja and Go.
 
 ```sh
 cmake --preset ssho
@@ -29,7 +29,7 @@ dependencies, for example `cmake --build --preset windows-x64 --target ssho-pty`
 
 | Target | Outputs |
 | --- | --- |
-| [`ssho`](cmd/sshore/CMakeLists.txt) | Go client and daemon |
+| [`ssho`](CMakeLists.txt) | Go client and daemon |
 | [`ssho-pty`](pty/CMakeLists.txt) | SSH terminal client, shell worker and Windows CorePTY DLL |
 | [`ssho-mount`, `ssho-export`](mount/CMakeLists.txt) | Mount and export workers |
 | [`ssho-capture`, `ssho-forward`](tunnel/CMakeLists.txt) | Capture and forward workers |
@@ -135,7 +135,7 @@ Single binary builds report `dev`. The legacy branch preserves the former produc
 `main` with `vX.Y.Z` tags.
 
 Install matching packages on clients and SSH hosts. The SSH account's `PATH` must expose
-`ssho-shell` for managed shells and `ssho` for account operations. Clients never upload binaries.
+`ssho` for `ssho dial --stdio`. Clients never upload binaries.
 Clients, daemons, and SSH services require matching nonzero control protocol versions.
 Increment [ControlProtocolVersion](internal/ssh/control_frame.go) only for incompatible wire
 changes. `ssho --version` shows the release label; `go version -m PATH_TO_SSHO` reports the

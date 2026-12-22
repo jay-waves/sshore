@@ -88,19 +88,19 @@ func TestWSLVSock(t *testing.T) {
 	}
 	root, port := startWSLEcho(t, distro, "tcp")
 	keys := filepath.Join("\\\\wsl.localhost\\"+distro, root)
-	worker := fmt.Sprintf("systemd-run --user --scope --quiet -p Delegate=yes -- '%s/ssho-shell' --host-key '%s/host' --authorized-key '%s/client.pub'", linux, root, root)
+	worker := fmt.Sprintf("systemd-run --user --scope --quiet -p Delegate=yes -- '%s/ssho-pty' --vsock --host-key '%s/host' --authorized-key '%s/client.pub'", linux, root, root)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	t.Run("AccountChannels", func(t *testing.T) {
 		cmd := exec.CommandContext(ctx, filepath.Join(filepath.Dir(client), "ssho-pty.exe"),
-			"--wsl", distro, "--service", "--worker", "'"+linux+"/ssho-shell'")
+			"--wsl", distro, "--relay", "--worker", "'"+linux+"/ssho'")
 		cmd.Stderr = os.Stderr
 		peer, err := sshio.DialWorker(ctx, cmd, distro)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer peer.Close()
-		service, err := peer.Start("ssho service", os.Stderr)
+		service, err := peer.Start("ssho dial --stdio", os.Stderr)
 		if err != nil {
 			t.Fatal(err)
 		}

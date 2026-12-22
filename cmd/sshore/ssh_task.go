@@ -17,7 +17,7 @@ import (
 
 // The foreground client owns the SSH transport across its same-host switches.
 func openRemoteShellTransport(ctx context.Context, o *options, transports clientTransports) (net.Conn, error) {
-	req := shellServiceRequest(o)
+	req := shellDialRequest(o)
 	var hostname string
 	req.onHost = func(info hostInfo) { hostname = info.Hostname }
 	connection := sshConnectionOptions(*o)
@@ -29,23 +29,14 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	stopSetup := context.AfterFunc(ctx, cancel)
 	defer stopSetup()
 	diagnostics := &shellDiagnostics{}
-	var pipes shellProcess
-	var err error
 	if o.wslDistribution != "" {
-		if len(connection.Args) != 0 {
-			cancel()
-			return nil, usage("WSL distributions do not accept SSH options")
-		}
-		pipes, err = startWSLShellService(lifetime, o.wslDistribution, req, diagnostics)
-	} else {
-		if o.reconnecting {
-			connection.RequireKnownHost = true
-			connection.Confirm, connection.Secret = nil, nil
-		}
-		connection = withSSHDiagnostics(connection, os.Stderr)
-		connection = remoteService("ssho-shell", connection, req)
-		pipes, err = transportio.Start(lifetime, connection, diagnostics)
+		connection.Host = o.wslDistribution
+	} else if o.reconnecting {
+		connection.RequireKnownHost = true
+		connection.Confirm, connection.Secret = nil, nil
 	}
+	connection = withDial(withSSHDiagnostics(connection, diagnostics), req)
+	pipes, err := openAccountChannel(lifetime, connection, diagnostics)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -109,7 +100,7 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	return transports.openTaskStream(ctx, o, clientTransport{open: open, close: closeTask, abort: cancel})
 }
 
-func shellServiceRequest(o *options) remoteServiceRequest {
+func shellDialRequest(o *options) dialRequest {
 	mode := "new"
 	ref := o.session
 	if o.command == "attach" {
@@ -118,7 +109,7 @@ func shellServiceRequest(o *options) remoteServiceRequest {
 			ref = o.instance.String()
 		}
 	}
-	return remoteServiceRequest{Mode: mode, Ref: ref, Instance: o.instance, Directory: o.startupDirectory}
+	return dialRequest{Operation: "shell", Mode: mode, Ref: ref, Instance: o.instance, Directory: o.startupDirectory}
 }
 
 type shellDiagnostics struct {
@@ -165,16 +156,7 @@ func remoteShellSetup(ready message) (*shellSetup, error) {
 	return setup, checkPeerProtocol(setup.Daemon.ProtocolVersion, "daemon")
 }
 
-type shellProcess interface {
-	io.ReadWriteCloser
-	CloseWrite() error
-	CloseAndWait() error
-	Wait() error
-	Destination() transportio.Destination
-	DialTCP(context.Context, string) (net.Conn, error)
-}
-
-func remoteSetupExit(pipes shellProcess) error {
+func remoteSetupExit(pipes *transportio.Process) error {
 	// EOF can precede stderr and exit-status. Bound the remaining diagnostics
 	// on this failed connection.
 	timer := time.AfterFunc(3*time.Second, func() { pipes.Close() })

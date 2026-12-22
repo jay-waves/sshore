@@ -401,7 +401,7 @@ func (s *shellTask) holdTree(conn net.Conn, m message) error {
 }
 
 func (s *shellTask) processConfig(directory string) tmux.ProcessConfig {
-	l := pty.Launch{Directory: directory, Environment: s.environment, Args: []string{"--shell"}}
+	l := pty.Launch{Directory: directory, Environment: s.environment}
 	var err error
 	l.Worker, err = nativeWorkerPath("ssho-pty")
 	if err == nil {
@@ -415,14 +415,7 @@ func (s *shellTask) processConfig(directory string) tmux.ProcessConfig {
 		l.Environment = s.registry.withImportsLocked(l.Environment)
 	}
 	if err == nil {
-		var dir string
-		dir, err = s.registry.workerKeysLocked()
-		if err == nil {
-			if l.Environment == nil {
-				l.Environment = os.Environ()
-			}
-			l.Environment = append(slices.Clip(l.Environment), "SSHO_WORKER_KEYS="+dir)
-		}
+		l.KeyDir, err = s.registry.workerKeysLocked()
 	}
 	return tmux.ProcessConfig{Launch: l, SetupError: err}
 }

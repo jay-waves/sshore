@@ -19,61 +19,60 @@ import (
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
-	"github.com/jay-waves/sshore/internal/wsl"
 )
 
-const remoteServiceCommand = "service"
-const remoteServiceSSHCommand = "ssho service"
+const dialCommand = "ssho dial --stdio"
 
 // The first byte identifies the startup protocol. Zero was the legacy
 // process-ready marker, sent before the server read the request.
-const remoteServiceHelloV1 = byte(1)
+const dialHelloV1 = byte(1)
 
-var errRemoteServiceProtocol = errors.New("remote service protocol does not match this client")
-var errRemoteServiceUnavailable = errors.New("remote ssho service unavailable")
+var errDialProtocol = errors.New("remote service protocol does not match this client")
+var errDialUnavailable = errors.New("remote ssho dial --stdio unavailable")
 
-type remoteServiceHello struct {
+type dialHello struct {
 	ProtocolVersion uint32   `json:"protocol_version"`
 	Host            hostInfo `json:"host"`
 }
 
-type remoteServiceRequest struct {
+type dialRequest struct {
 	onHost          func(hostInfo)
+	Mount           *PeerTask       `json:"mount,omitempty"`
 	Argv            []string        `json:"argv,omitempty"`
 	Snapshot        *daemonSnapshot `json:"snapshot,omitempty"`
 	ProtocolVersion uint32          `json:"protocol_version"`
-	Operation       string          `json:"operation,omitempty"`
+	Operation       string          `json:"operation"`
 	Mode            string          `json:"mode,omitempty"`
 	Ref             string          `json:"ref,omitempty"`
 	Directory       string          `json:"directory,omitempty"`
 	Instance        TaskID          `json:"instance,omitzero"`
 }
 
-func startDestinationService(ctx context.Context, host string, ssh []string, req remoteServiceRequest) (*sshio.Process, error) {
+func dialDestination(ctx context.Context, host string, ssh []string, req dialRequest) (*sshio.Process, error) {
 	debugf("opening host service: host=%s operation=%s", host, req.Operation)
-	conn := remoteService(remoteServiceSSHCommand, sshConnectionOptions(options{host: host, ssh: ssh}), req)
-	return startAccountService(ctx, withSSHDiagnostics(conn, os.Stderr), os.Stderr)
+	conn := withDial(sshConnectionOptions(options{host: host, ssh: ssh}), req)
+	return openAccountChannel(ctx, withSSHDiagnostics(conn, os.Stderr), os.Stderr)
 }
 
-func remoteService(command string, connection sshio.Options, req remoteServiceRequest) sshio.Options {
+func withDial(connection sshio.Options, req dialRequest) sshio.Options {
 	connection.OpenCommand = func(ctx context.Context, client *sshio.Client, diagnostic io.Writer) (*sshio.Process, error) {
-		process, err := startRemoteService(ctx, client, command, req, diagnostic)
+		process, err := startDial(ctx, client, req, diagnostic)
 		if err != nil {
-			if errors.Is(err, errRemoteServiceProtocol) || errors.Is(err, errRemoteServiceUnavailable) {
+			if errors.Is(err, errDialProtocol) || errors.Is(err, errDialUnavailable) {
 				return nil, err
 			}
-			return nil, fmt.Errorf("cannot start remote %s: %w", command, err)
+			return nil, fmt.Errorf("cannot start remote %s: %w", dialCommand, err)
 		}
 		return process, nil
 	}
 	return connection
 }
 
-func startRemoteService(ctx context.Context, client *sshio.Client, command string, req remoteServiceRequest, diagnostic io.Writer) (_ *sshio.Process, result error) {
+func startDial(ctx context.Context, client *sshio.Client, req dialRequest, diagnostic io.Writer) (_ *sshio.Process, result error) {
 	debugf("starting remote service command: operation=%s", req.Operation)
-	process, err := client.Start(command, diagnostic)
+	process, err := client.Start(dialCommand, diagnostic)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errRemoteServiceUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", errDialUnavailable, err)
 	}
 	startup, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -84,31 +83,31 @@ func startRemoteService(ctx context.Context, client *sshio.Client, command strin
 			_ = process.CloseAndWait()
 		}
 	}()
-	_, err = exchangeRemoteService(process, req)
+	_, err = exchangeDial(process, req)
 	if err != nil {
 		if startup.Err() != nil {
-			return nil, fmt.Errorf("%w: remote service startup: %w", errRemoteServiceUnavailable, startup.Err())
+			return nil, fmt.Errorf("%w: remote service startup: %w", errDialUnavailable, startup.Err())
 		}
 		return nil, err
 	}
 	return process, nil
 }
 
-// exchangeRemoteService reads the greeting, checks the protocol, and writes one request.
-func exchangeRemoteService(stream io.ReadWriter, req remoteServiceRequest) (hostInfo, error) {
+// exchangeDial reads the greeting, checks the protocol, and writes one request.
+func exchangeDial(stream io.ReadWriter, req dialRequest) (hostInfo, error) {
 	var ready [1]byte
 	if _, err := io.ReadFull(stream, ready[:]); err != nil {
-		return hostInfo{}, fmt.Errorf("%w: remote service did not acknowledge startup: %w", errRemoteServiceUnavailable, err)
+		return hostInfo{}, fmt.Errorf("%w: remote service did not acknowledge startup: %w", errDialUnavailable, err)
 	}
-	if ready[0] != remoteServiceHelloV1 {
-		return hostInfo{}, errRemoteServiceProtocol
+	if ready[0] != dialHelloV1 {
+		return hostInfo{}, errDialProtocol
 	}
-	var hello remoteServiceHello
+	var hello dialHello
 	if err := readControlJSON(stream, &hello); err != nil {
-		return hostInfo{}, fmt.Errorf("%w: read remote service greeting: %w", errRemoteServiceUnavailable, err)
+		return hostInfo{}, fmt.Errorf("%w: read remote service greeting: %w", errDialUnavailable, err)
 	}
 	if err := checkPeerProtocol(hello.ProtocolVersion, "remote service"); err != nil {
-		return hostInfo{}, fmt.Errorf("%w: %v", errRemoteServiceProtocol, err)
+		return hostInfo{}, fmt.Errorf("%w: %v", errDialProtocol, err)
 	}
 	debugf("remote service ready: operation=%s protocol=%d host=%s", req.Operation, hello.ProtocolVersion, hello.Host.Hostname)
 	req.ProtocolVersion = protocolVersion
@@ -126,8 +125,8 @@ func remoteDaemonEndpoint(ctx context.Context, client *sshio.Client) (daemonReco
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { client.Close() })
 	defer stop()
-	process, err := startRemoteService(ctx, client, remoteServiceSSHCommand, remoteServiceRequest{
-		Operation: "daemon-endpoint",
+	process, err := startDial(ctx, client, dialRequest{
+		Operation: "resolve",
 	}, os.Stderr)
 	if err != nil {
 		return daemonRecord{}, err
@@ -181,19 +180,9 @@ func (d *launchDiagnostics) forward(out io.Writer) {
 func runShellCommand(o options) (int, error) {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if o.local {
-		if o.wslDistribution != "" {
-			var words []string
-			for _, arg := range o.argv {
-				words = append(words, sys.QuotePOSIX(arg))
-			}
-			command := "exec \"${SHELL:-/bin/sh}\""
-			if len(words) != 0 {
-				command = "sh -lc " + sys.QuotePOSIX(strings.Join(words, " "))
-			}
-			code, err := wsl.Run(ctx, o.wslDistribution, command, os.Stdin, os.Stdout, os.Stderr)
-			return int(code), err
-		}
+	if o.wslDistribution != "" {
+		o.host = o.wslDistribution
+	} else if o.local {
 		cmd, err := shellCommand(ctx, o.startupDirectory, o.argv)
 		if err != nil {
 			return commandResult(err)
@@ -201,13 +190,13 @@ func runShellCommand(o options) (int, error) {
 		cmd.Stdin = os.Stdin
 		return commandResult(cmd.Run())
 	}
-	req := remoteServiceRequest{Operation: "shell-command", Directory: o.startupDirectory, Argv: o.argv}
+	req := dialRequest{Operation: "exec", Directory: o.startupDirectory, Argv: o.argv}
 	return runRemoteShellCommand(ctx, o, req, os.Stdin)
 }
 
-func runRemoteShellCommand(ctx context.Context, o options, req remoteServiceRequest, input io.Reader) (int, error) {
-	connection := remoteService(remoteServiceSSHCommand, sshConnectionOptions(o), req)
-	p, err := sshio.Start(ctx, withSSHDiagnostics(connection, os.Stderr), os.Stderr)
+func runRemoteShellCommand(ctx context.Context, o options, req dialRequest, input io.Reader) (int, error) {
+	connection := withDial(sshConnectionOptions(o), req)
+	p, err := openAccountChannel(ctx, withSSHDiagnostics(connection, os.Stderr), os.Stderr)
 	if err != nil {
 		return 1, err
 	}
@@ -291,11 +280,11 @@ func commandResult(err error) (int, error) {
 	return 1, err
 }
 
-func serveShellCommand(req remoteServiceRequest) error {
+func serveShellCommand(req dialRequest, input io.Reader, output, diagnostic io.Writer) error {
 	cmd, err := shellCommand(context.Background(), req.Directory, req.Argv)
 	if err != nil {
 		return err
 	}
-	cmd.Stdin = os.Stdin
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, output, diagnostic
 	return cmd.Run()
 }

@@ -23,7 +23,7 @@ int over_worker(const worker_route &route, const endpoint &run) {
     check(posix_spawn_file_actions_adddup2(&actions, sockets.relay.native_handle(), STDOUT_FILENO));
     namespace io = LLFIO_V2_NAMESPACE;
     auto exe = io::path_handle::path({}, "/proc/self/exe").value();
-    auto path = exe.current_path().value().parent_path() / "ssho-shell";
+    auto path = exe.current_path().value().parent_path() / "ssho-pty";
     vec<str> args{path.string(), "--stdio-ssh"};
     if (route.no_profile) args.emplace_back("--no-profile");
     if (route.no_login) args.emplace_back("--no-login");

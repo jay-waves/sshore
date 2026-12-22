@@ -3,7 +3,7 @@
 | Direction | Local SSH initiator | Remote command |
 | --- | --- | --- |
 | Import | `ssho-mount` | `ssho-export` |
-| Managed reverse export | `ssho-export` | `ssho service mount` |
+| Managed reverse export | `ssho-export` | `ssho dial --stdio` with `mount` |
 
 Both directions use one libssh exec channel. For a managed reverse export, the exporter
 first forwards one length-prefixed task record. The [remote service](../cmd/sshore/mnt_peer.go)

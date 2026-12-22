@@ -253,7 +253,11 @@ int serve(csio::io_context &context, pty::session &session, bool framed_output) 
 }
 }
 
+int run_pty_server(int argc, char **argv);
+
 int main(int argc, char **argv) try {
+    if (argc > 1 && (str_view(argv[1]) == "--stdio-ssh" || str_view(argv[1]) == "--vsock"))
+        return run_pty_server(argc, argv);
     cxxopts::Options options("ssho-pty", "SSH terminal client");
     options.custom_help("[options] [-- COMMAND [ARG...]]");
     options.add_options()
@@ -272,13 +276,10 @@ int main(int argc, char **argv) try {
         ("client-key", "Worker client private key", cxxopts::value<str>())
 #ifdef _WIN32
         ("no-profile", "Skip shell startup files")
-        ("account", "Run the WSL account service over SSH")
-        ("account-port", "Forward to a guest daemon loopback port", cxxopts::value<int>())
-        ("service", "Connect the SSH client to the WSL account service")
+        ("relay", "Relay SSH bytes to the guest dial endpoint")
         ("wsl", "WSL distribution", cxxopts::value<str>())
         ("plain-wsl", "Open a WSL console directly", cxxopts::value<str>())
-        ("worker", "Trusted WSL worker command", cxxopts::value<str>()->default_value(
-            "/usr/lib/ssho/ssho-shell"))
+        ("worker", "Trusted WSL worker command", cxxopts::value<str>())
 #else
         ("no-login", "Skip local login shell startup")
         ("no-profile", "Skip local interactive startup files")
@@ -296,33 +297,19 @@ int main(int argc, char **argv) try {
 #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
-    if (args.count("account") || args.count("account-port")) {
-        if (!args.count("wsl") || separator != end || args.arguments().size() != 2)
-            throw std::invalid_argument("use --wsl DISTRO with --account or --account-port PORT");
-        int port = args.count("account-port") ? args["account-port"].as<int>() : 0;
-        route.distro = args["wsl"].as<str>();
-        if (route.distro.empty() || port < 0 || port > 65535 || (!port && args.count("account-port")))
-            throw std::invalid_argument("invalid WSL account endpoint");
-        route.command = args["worker"].as<str>() + " --service";
-        initialize_network();
-        return pty::over_worker(route, [&](socket_t fd) {
-            return pty::connect_worker(fd, pty::worker_auth::vsock_service, {}, {},
-                [&](ssh_session ssh) { return pty::account_stream(ssh, port); });
-        });
-    }
-    if (args.count("service")) {
+    if (args.count("relay")) {
         if (!args.count("wsl") || separator != end ||
             args.arguments().size() != 2 + args.count("worker"))
-            throw std::invalid_argument("use --service --wsl DISTRO [--worker COMMAND]");
+            throw std::invalid_argument("use --relay --wsl DISTRO [--worker COMMAND]");
         route.distro = args["wsl"].as<str>();
         if (route.distro.empty()) throw std::invalid_argument("empty WSL distribution");
-        route.command = args["worker"].as<str>() + " --service";
+        route.command = (args.count("worker") ? args["worker"].as<str>() : "ssho") + " dial --vsock";
         initialize_network();
         return pty::over_worker(route, pty::relay_stdio);
     }
     if (args.count("wsl")) {
         route.distro = args["wsl"].as<str>();
-        route.command = args["worker"].as<str>();
+        route.command = args.count("worker") ? args["worker"].as<str>() : "/usr/lib/ssho/ssho-pty --vsock";
         if (route.distro.empty() || local || !args.count("peer-key"))
             throw std::invalid_argument("use --wsl DISTRO with --peer-key FILE");
     } else if (args.count("worker")) throw std::invalid_argument("--worker requires --wsl");
@@ -390,7 +377,7 @@ int main(int argc, char **argv) try {
         auto identity = args.count("client-key") ? args["client-key"].as<str>() : pty::key_path("ssho_client");
         csio::io_context context;
         return pty::over_worker(route, [&](socket_t fd) {
-            return pty::connect_worker(fd, pty::worker_auth::pinned, identity, peer, [&](ssh_session ssh) {
+            return pty::connect_worker(fd, identity, peer, [&](ssh_session ssh) {
                 return run_channel(context, ssh);
             });
         });

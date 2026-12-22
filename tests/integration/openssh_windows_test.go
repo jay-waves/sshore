@@ -172,13 +172,10 @@ func TestWindowsOpenSSH(t *testing.T) {
 		ProtocolVersion uint32 `json:"protocol_version"`
 	}) {
 		t.Helper()
-		command := "ssho service"
-		frame := map[string]any{"protocol_version": protocol}
+		command := "ssho dial --stdio"
+		frame := map[string]any{"protocol_version": protocol, "operation": operation}
 		if operation == "shell" {
-			command = "ssho-shell"
 			frame["mode"], frame["ref"] = mode, name
-		} else {
-			frame["operation"] = operation
 		}
 		request, err := json.Marshal(frame)
 		if err != nil {

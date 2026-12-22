@@ -24,10 +24,10 @@ func TestPlainRemoteShellGate(t *testing.T) {
 			t.Fatalf("fallback allowed for %+v", changed)
 		}
 	}
-	if !plainShellCause(fmt.Errorf("%w: old", errRemoteServiceProtocol)) {
+	if !plainShellCause(fmt.Errorf("%w: old", errDialProtocol)) {
 		t.Fatal("protocol mismatch should fall back")
 	}
-	if !plainShellCause(fmt.Errorf("wrapped: %w", errRemoteServiceUnavailable)) {
+	if !plainShellCause(fmt.Errorf("wrapped: %w", errDialUnavailable)) {
 		t.Fatal("missing service should fall back")
 	}
 	if plainShellCause(errors.New("ssh authentication failed")) {

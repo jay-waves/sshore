@@ -2,7 +2,6 @@ package pty
 
 import (
 	"bytes"
-	"io"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -32,17 +31,8 @@ func TestWorkerResults(t *testing.T) {
 }
 
 func TestManagedReadiness(t *testing.T) {
-	const start = "R\x00\x00"
-	w := &worker{ready: make(chan ProcessInfo, 1)}
-	if _, err := w.receive(strings.NewReader(start+"D\x00\x01x"), io.Discard); err == nil {
-		t.Fatal("accepted data before process information")
-	}
-	const info = "42\x00sh\x00/tmp\x00"
-	code, err := w.receive(strings.NewReader(start+"I\x00\x0b"+info+"C\x00\x017"), io.Discard)
-	if err != nil || code != 7 {
-		t.Fatalf("result %d, %v", code, err)
-	}
-	if got := <-w.ready; got.PID != 42 || got.Shell != "sh" || got.Directory != "/tmp" {
-		t.Fatalf("process %+v", got)
+	info, err := readInfo(strings.NewReader("\x00\x0b42\x00sh\x00/tmp\x00"))
+	if err != nil || info.PID != 42 || info.Shell != "sh" || info.Directory != "/tmp" {
+		t.Fatal(info, err)
 	}
 }

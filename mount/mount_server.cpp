@@ -818,7 +818,7 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
     initialize_network();
     return with_ssh(client, [&](auto &, auto &, ssh_session ssh, bool &) {
         const bool managed = args["managed"].as<bool>();
-        auto channel = execute(ssh, managed ? "ssho service mount" : "ssho-mount");
+        auto channel = execute(ssh, managed ? "ssho dial --stdio" : "ssho-mount");
         export_link peer(channel.get(), managed);
         if (managed) {
             // Forward the daemon's bounded registration frame before the SFTP exchange.
@@ -831,6 +831,13 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
             frame.resize(4 + length);
             if (!stream.read(frame.data() + 4, length))
                 throw std::runtime_error("Missing mount registration body");
+            char version{}, header[4];
+            if (!peer.read(&version, 1) || version != 1 || !peer.read(header, 4))
+                throw std::runtime_error("Missing dial greeting");
+            auto size = load_uint<u32>(header);
+            if (!size || size > 69632) throw std::runtime_error("Invalid dial greeting");
+            str hello(size, 0);
+            if (!peer.read(hello.data(), size)) throw std::runtime_error("Incomplete dial greeting");
             peer.write(frame);
         }
         session server{std::move(root), read_only, std::move(cwd), stats, exclude_tree, peer};

@@ -5,10 +5,10 @@ provide wslinfo --vm-id. The VSOCK bootstrap requires no guest TCP listener.
 
 ```mermaid
 flowchart LR
-    P[ssho-pty] -->|SSH over Hyper-V Socket| S[ssho-shell]
+    G[Go SSH client] -->|pipes| P[ssho-pty relay]
+    P -->|SSH over Hyper-V Socket| S[ssho dial --vsock]
     C[ssho-capture] -->|Yamux over Hyper-V Socket| F[ssho-forward]
-    G[Windows SSH client] -->|inherited pipes| P
-    S -->|exec ssho-shell| A[Shell adapter]
+    S -->|exec ssho dial --stdio| A[dispatchDial]
     A -->|create or attach| D[Guest Go daemon]
     S -->|direct-tcpip| D
     D --> T[PTY and cgroup v2]
@@ -21,17 +21,16 @@ proofs. Windows connects with AF_HYPERV. The guest accepts one host connection, 
 its listener and sends its proof first. Windows verifies it before sending the host proof.
 A failed handshake ends the launch. There is no stdio fallback.
 
-For [managed shells](../cmd/sshore/wsl_managed.go), [ssho-pty](../pty/main.cpp)
-connects to [ssho-shell](../pty/server.cpp) with libssh. The peers exchange one-time
-Ed25519 public keys over the authenticated socket. One worker executes `ssho-shell`.
-Each loopback `direct-tcpip` stream uses a separate worker and SSH connection.
-Other account operations still use the [Go bridge](../internal/ssh/wsl_worker.go).
+The [client](../internal/ssh/wsl_worker.go) and [guest](../cmd/sshore/dial_linux.go)
+exchange one-time Ed25519 public keys on the authenticated socket. One SSH connection
+carries the account request and sibling loopback channels. Windows forwards bytes
+through the native relay. The guest dispatches each exec channel independently.
 Each daemon request requires its normal token.
 The guest daemon registers the task, allocates its ID and owns the PTY in its delegated
 scope. Closing the SSH connection leaves retained tasks with the daemon.
 
 Standalone PTY workers use pinned key files and require their own delegated scope.
-[Tunnel](../tunnel/capture_main.cpp) runs Yamux over the Windows
+[Tunnel](../tunnel/capture_main_windows.cpp) runs Yamux over the Windows
 [IOCP stream](../common/windows/vsock_stream.hpp) and a Linux Corosio descriptor.
 
 When the guest service is unavailable or incompatible, the CLI starts

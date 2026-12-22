@@ -2,8 +2,8 @@ package main
 
 import (
 	"context"
-	json "encoding/json/v2"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -13,12 +13,7 @@ import (
 	"github.com/jay-waves/sshore/internal/sys"
 )
 
-// Consume just the registration frame. The worker inherits the SSH stream at SFTP INIT.
-func serveIncomingMount() error {
-	var peer PeerTask
-	if err := readControlJSONLimit(os.Stdin, &peer, maxRemoteTaskSize, json.RejectUnknownMembers(true)); err != nil {
-		return err
-	}
+func serveIncomingMount(peer PeerTask, input io.Reader, output, diagnostic io.Writer) error {
 	if peer.Kind != "mount" || peer.UID.Kind() != TaskMount {
 		return fmt.Errorf("invalid incoming mount identity")
 	}
@@ -34,7 +29,7 @@ func serveIncomingMount() error {
 		return err
 	}
 	cmd := exec.Command(worker)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, output, diagnostic
 	return runLeasedMount(cmd, lease)
 }
 

@@ -99,7 +99,7 @@ func retentionHostedShell(m message) error {
 	return requestShellRetention(c, m)
 }
 
-func serveRemoteShell(stream io.ReadWriter, req remoteServiceRequest) (result error) {
+func serveRemoteShell(stream io.ReadWriter, req dialRequest) (result error) {
 	mode, ref, instance := req.Mode, req.Ref, req.Instance.String()
 	if mode != "new" && mode != "attach" {
 		return fmt.Errorf("invalid remote service")

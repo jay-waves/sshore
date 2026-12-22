@@ -25,8 +25,8 @@ type workerConn struct {
 }
 
 func (c *workerConn) Close() error                   { return c.close() }
-func (*workerConn) LocalAddr() net.Addr              { return &net.UnixAddr{Name: "ssho-pty", Net: "pipe"} }
-func (*workerConn) RemoteAddr() net.Addr             { return &net.UnixAddr{Name: "ssho-shell", Net: "vsock"} }
+func (*workerConn) LocalAddr() net.Addr              { return &net.UnixAddr{Name: "ssho", Net: "pipe"} }
+func (*workerConn) RemoteAddr() net.Addr             { return &net.UnixAddr{Name: "ssho-pty", Net: "pipe"} }
 func (*workerConn) SetDeadline(time.Time) error      { return os.ErrNoDeadline }
 func (*workerConn) SetReadDeadline(time.Time) error  { return os.ErrNoDeadline }
 func (*workerConn) SetWriteDeadline(time.Time) error { return os.ErrNoDeadline }
@@ -34,6 +34,24 @@ func (*workerConn) SetWriteDeadline(time.Time) error { return os.ErrNoDeadline }
 // DialWorker uses the private VSOCK bootstrap to pin one-time SSH public keys.
 // No keys are read from the user's SSH configuration or written to disk.
 func DialWorker(ctx context.Context, cmd *exec.Cmd, distro string) (*Client, error) {
+	conn, err := WorkerPipe(cmd)
+	if err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	client, err := workerHandshake(conn, distro)
+	if !stop() {
+		err = ctx.Err()
+	}
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return client, nil
+}
+
+// WorkerPipe owns a child and exposes its inherited pipes as an SSH transport.
+func WorkerPipe(cmd *exec.Cmd) (net.Conn, error) {
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -52,20 +70,11 @@ func DialWorker(ctx context.Context, cmd *exec.Cmd, distro string) (*Client, err
 		out.Close()
 		return cmd.Wait()
 	})}
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	client, err := workerHandshake(conn, distro)
-	if !stop() {
-		err = ctx.Err()
-	}
-	if err != nil {
-		conn.Close()
-		return nil, err
-	}
-	return client, nil
+	return conn, nil
 }
 
 func workerHandshake(conn net.Conn, distro string) (*Client, error) {
-	// Base64 of an SSH Ed25519 public key, matching service_keys in ssho-shell.
+	// Base64 of an SSH Ed25519 public key, matching the guest dial endpoint.
 	var host [68]byte
 	if _, err := io.ReadFull(conn, host[:]); err != nil {
 		return nil, fmt.Errorf("read WSL host key: %w", err)
@@ -93,7 +102,7 @@ func workerHandshake(conn net.Conn, distro string) (*Client, error) {
 		User: "ssho", HostKeyCallback: cryptossh.FixedHostKey(peer),
 		Auth: []cryptossh.AuthMethod{cryptossh.PublicKeys(signer)},
 	}
-	raw, channels, requests, err := cryptossh.NewClientConn(conn, "ssho-shell:22", config)
+	raw, channels, requests, err := cryptossh.NewClientConn(conn, "ssho-dial:22", config)
 	if err != nil {
 		return nil, err
 	}

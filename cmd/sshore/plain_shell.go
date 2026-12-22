@@ -28,7 +28,7 @@ func canPlainRemoteShell(o options) bool {
 }
 
 func plainShellCause(err error) bool {
-	return errors.Is(err, errRemoteServiceProtocol) || errors.Is(err, errRemoteServiceUnavailable)
+	return errors.Is(err, errDialProtocol) || errors.Is(err, errDialUnavailable)
 }
 
 func runPlainShellWorker(args []string) (int, error) {

@@ -19,7 +19,7 @@ func registeredWSL(host string) bool {
 	return ok
 }
 
-func startAccountService(ctx context.Context, opts sshio.Options, diagnostic io.Writer) (*sshio.Process, error) {
+func openAccountChannel(ctx context.Context, opts sshio.Options, diagnostic io.Writer) (*sshio.Process, error) {
 	client, err := dialAccount(ctx, opts, diagnostic)
 	if err != nil {
 		return nil, err
@@ -39,14 +39,14 @@ func dialAccount(ctx context.Context, opts sshio.Options, diagnostic io.Writer) 
 		return nil, err
 	}
 	// The SSH client owns the worker after the dial deadline expires.
-	cmd := exec.Command(path, "--wsl", opts.Host, "--service")
+	cmd := exec.Command(path, "--wsl", opts.Host, "--relay")
 	cmd.Stderr = diagnostic
 	cmd.WaitDelay = 2 * time.Second
 	startup, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	client, err := sshio.DialWorker(startup, cmd, opts.Host)
 	if err != nil {
-		return nil, fmt.Errorf("%w: WSL SSH: %w", errRemoteServiceUnavailable, err)
+		return nil, fmt.Errorf("%w: WSL SSH: %w", errDialUnavailable, err)
 	}
 	return client, nil
 }

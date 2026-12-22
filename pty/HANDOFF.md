@@ -2,17 +2,10 @@
 
 ## Managed shell transport
 
-- Keep [the remote contract](../docs/network.md#ssh-commands) fixed across TCP and WSL.
-  Replace the private `ssho daemon shell-stdio` handoff with direct daemon IPC when the
-  native worker can perform setup. Keep task ownership in the daemon.
-
-- [WSL managed shells](../cmd/sshore/wsl_managed.go) use native SSH for service exec and
-  loopback forwarding. Each stream starts its own worker. Reuse one authenticated connection
-  for sibling channels and verify half-close and cancellation.
-- [Go bridge](../internal/ssh/wsl_worker.go) still serves other WSL account operations through
-  [dialAccount](../cmd/sshore/wsl_shell.go). Delete this bridge and the raw --service relay
-  once those callers and their integration fixtures migrate. Keep the general Go SSH client
-  in [internal/ssh](../internal/ssh/) for TCP connections, trust, copy-id and ping.
+- Verify [dial](../cmd/sshore/server_stdio.go) on TCP and WSL, including concurrent exec,
+  half-close, cancellation and exit status on sibling channels.
+- Verify [local worker sharing](../internal/pty/managed.go) across terminals, environment
+  isolation, worker crash recovery and cleanup after the last channel closes.
 - The removed Go patch skipped the unsigned public-key query for one explicitly selected
   unencrypted key, saving one RTT. Verify native direct signing with Ed25519 and RSA SHA-2.
   Keep encrypted keys locked until accepted. Buffered banner reads saved calls, not an RTT.

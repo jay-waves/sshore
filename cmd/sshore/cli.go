@@ -17,9 +17,6 @@ import (
 
 func run(args []string) (int, error) {
 	commandDebug = false
-	if len(args) == 2 && args[0] == "daemon" && args[1] == "shell-stdio" {
-		return commandResult(runShellStdio())
-	}
 	if len(args) >= 2 && args[0] == "daemon" && args[1] == "plain-shell-worker" {
 		return runPlainShellWorker(args[2:])
 	}
@@ -46,8 +43,8 @@ func run(args []string) (int, error) {
 		}
 		fmt.Println("ssho", version)
 		return 0, nil
-	case remoteServiceCommand:
-		return commandResult(runRemoteService(args))
+	case "dial":
+		return commandResult(runDial(args))
 	}
 
 	spec, ok := cliCommands[command]

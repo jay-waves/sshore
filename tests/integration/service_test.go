@@ -22,12 +22,12 @@ func TestServiceProtocol(t *testing.T) {
 		request, _ := json.Marshal(struct {
 			Operation string `json:"operation"`
 			Protocol  uint32 `json:"protocol_version,omitempty"`
-		}{"daemon-endpoint", peer})
+		}{"resolve", peer})
 		var stdin bytes.Buffer
 		if err := ssh.WriteControlFrame(&stdin, request, 4096); err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.CommandContext(t.Context(), binary, "service")
+		cmd := exec.CommandContext(t.Context(), binary, "dial", "--stdio")
 		cmd.Stdin = &stdin
 		output, runErr := cmd.Output()
 		if len(output) == 0 || output[0] != 1 {

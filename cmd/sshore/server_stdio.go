@@ -6,67 +6,72 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sync"
 )
 
-// The fixed ssho-shell endpoint owns the operation. Only startup data crosses stdin.
-func runShellStdio() error {
-	stream := agentStdio()
-	req, err := readRemoteServiceRequest(stream)
-	if err != nil {
-		return err
+func runDial(args []string) error {
+	if len(args) == 1 {
+		switch args[0] {
+		case "--stdio":
+			return dispatchDial(os.Stdin, os.Stdout, os.Stderr)
+		case "--vsock":
+			return serveVSock()
+		}
 	}
-	if req.Operation != "" || req.Snapshot != nil || req.Argv != nil {
-		return usage("invalid shell startup frame")
-	}
-	return serveRemoteShell(stream, req)
+	return usage("usage: ssho dial --stdio | --vsock")
 }
 
-func runRemoteService(args []string) error {
-	if len(args) == 1 && args[0] == "mount" {
-		return serveIncomingMount()
-	}
-	if len(args) != 0 {
-		return usage("invalid remote service request")
-	}
-	stream := agentStdio()
-	req, err := readRemoteServiceRequest(stream)
+func dispatchDial(input io.Reader, output, diagnostic io.Writer) error {
+	stream := struct {
+		io.Reader
+		io.Writer
+	}{input, output}
+	req, err := readDialRequest(stream)
 	if err != nil {
 		return err
 	}
 	switch req.Operation {
-	case "daemon-endpoint":
+	case "shell":
+		if req.Snapshot != nil || req.Argv != nil || req.Mount != nil {
+			return usage("invalid shell startup frame")
+		}
+		return serveRemoteShell(stream, req)
+	case "mount":
+		if req.Mount == nil {
+			return usage("missing mount registration")
+		}
+		return serveIncomingMount(*req.Mount, input, output, diagnostic)
+	case "resolve":
 		record, err := existingDaemonRecord()
 		if os.IsNotExist(err) {
-			return writeControlJSON(os.Stdout, daemonRecord{})
+			return writeControlJSON(stream, daemonRecord{})
 		}
 		if err != nil {
 			return err
 		}
-		return writeControlJSON(os.Stdout, record)
-	case "daemon-reset":
+		return writeControlJSON(stream, record)
+	case "reset":
 		if req.Snapshot == nil {
 			return usage("daemon reset requires an approved snapshot")
 		}
 		return resetRemoteState(*req.Snapshot)
-	case "shell-command":
-		return serveShellCommand(req)
-	case "listeners":
+	case "exec":
+		return serveShellCommand(req, input, output, diagnostic)
+	case "ports":
 		rows, err := readLocalListeners(context.Background())
 		if err != nil {
 			return err
 		}
-		return writeControlJSON(os.Stdout, rows)
+		return writeControlJSON(stream, rows)
 	}
 	return usage("unknown remote service operation")
 }
 
-func readRemoteServiceRequest(stream io.ReadWriter) (remoteServiceRequest, error) {
-	var req remoteServiceRequest
-	if err := writeFull(stream, []byte{remoteServiceHelloV1}); err != nil {
+func readDialRequest(stream io.ReadWriter) (dialRequest, error) {
+	var req dialRequest
+	if err := writeFull(stream, []byte{dialHelloV1}); err != nil {
 		return req, err
 	}
-	if err := writeControlJSON(stream, remoteServiceHello{
+	if err := writeControlJSON(stream, dialHello{
 		ProtocolVersion: protocolVersion, Host: localHostInfo(),
 	}); err != nil {
 		return req, err
@@ -79,22 +84,4 @@ func readRemoteServiceRequest(stream io.ReadWriter) (remoteServiceRequest, error
 		return req, err
 	}
 	return req, nil
-}
-
-type stdioPipe struct {
-	io.ReadCloser
-	io.WriteCloser
-	once sync.Once
-}
-
-func (p *stdioPipe) Close() error {
-	p.once.Do(func() {
-		_ = p.ReadCloser.Close()
-		_ = p.WriteCloser.Close()
-	})
-	return nil
-}
-
-func agentStdio() *stdioPipe {
-	return &stdioPipe{ReadCloser: os.Stdin, WriteCloser: os.Stdout}
 }

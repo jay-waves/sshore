@@ -13,14 +13,14 @@ using namespace ssho;
 namespace pty {
 static result<wil::unique_handle> launch_shell(HANDLE input, HANDLE output, HANDLE error) {
     auto module = std::filesystem::path(wil::GetModuleFileNameW<wstr>());
-    auto path = module.parent_path() / L"ssho-shell.exe";
+    auto path = module.parent_path() / L"ssho-pty.exe";
     STARTUPINFOW startup{sizeof(startup)};
     startup.dwFlags = STARTF_USESTDHANDLES;
     startup.hStdInput = input;
     startup.hStdOutput = output;
     startup.hStdError = error;
     wil::unique_process_information info;
-    wchar_t command[] = L"ssho-shell --stdio-ssh";
+    wchar_t command[] = L"ssho-pty --stdio-ssh";
     if (!CreateProcessW(path.c_str(), command, nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
                         nullptr, nullptr, &startup, &info))
         return std::unexpected(error_code(GetLastError(), std::system_category()));
@@ -30,9 +30,9 @@ static result<wil::unique_handle> launch_shell(HANDLE input, HANDLE output, HAND
 int over_worker(const worker_route &route, const endpoint &run) {
     auto launched = windows::redirect_stdio([&](HANDLE in, HANDLE out, HANDLE err) {
         if (route.distro.empty()) return launch_shell(in, out, err);
-        return wsl::launch(route.distro, route.command + " --vsock", in, out, err);
+        return wsl::launch(route.distro, route.command, in, out, err);
     });
-    if (!launched) throw std::system_error(launched.error(), "launch ssho-shell");
+    if (!launched) throw std::system_error(launched.error(), "launch ssho-pty");
     auto &[process, io] = *launched;
     auto reap = wil::scope_exit([&] {
         io = {};

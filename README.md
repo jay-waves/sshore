@@ -129,6 +129,40 @@ ssho lsof pi:udp  # List UDP listeners on remote pi
 - Each host's account daemon records shell disconnects, retention and other
   background diagnostics in `~/.ssho/logs/daemon.log`.
 
+## Architecture
+
+```text
+  ssho (Go SSH client)
+    |
+    +-- TCP -------> sshd ------> ssho dial --stdio --+
+    |                                                 |
+    +-- WSL -------> VSOCK -----> ssho dial --vsock --+--> first request
+    |                 SSH exec and direct-tcpip       |    shell  exec   mount
+    |                 share one connection            |    ports  resolve  reset
+    |                                                 |
+    +-- local -----------------------------------+    | managed tasks
+                                                v    v
+                                         account daemon (Go)
+                                                |
+                                      SSH over inherited pipes
+                                                |
+                                         ssho-pty (C++)
+                                          |          |
+                                       channel    channel
+                                          |          |
+                                         PTY A      PTY B
+```
+
+The client owns SSH configuration, trust, authentication, ping and copy-id. On Windows,
+a native relay launches the guest and carries SSH bytes over VSOCK. The guest accepts
+the same fixed exec command as sshd and restricts forwarding to IPv4 loopback.
+
+[Dial](cmd/sshore/server_stdio.go) checks the protocol and dispatches one request per
+exec channel. The account daemon owns retained tasks across disconnects. Local sessions
+with the same worker, keys and environment share one [PTY worker](internal/pty/managed.go).
+Resize, signals and EOF apply to one channel. The last session releases the worker.
+Mount and tunnel workers keep their own data paths. See [network topology](docs/network.md).
+
 ## Project documents
 
 [Compatibility](docs/compatibility.md) · [Sessions](docs/sessions.md) ·
