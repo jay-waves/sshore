@@ -16,6 +16,7 @@ if(WIN32)
         mount_mirror_windows.cpp divert_batch_windows.cpp load_windows.cpp)
     target_link_libraries(ssho-native-tests PRIVATE WinFsp)
 else()
+    target_include_directories(ssho-native-tests PRIVATE ../../tunnel/linux)
     target_sources(ssho-native-tests PRIVATE tunnel_pool_linux.cpp)
 endif()
 

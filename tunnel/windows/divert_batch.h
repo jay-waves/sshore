@@ -9,8 +9,7 @@
 #include <span>
 #include <vector>
 
-// Matches tun.divertPacket. Go copies the routing context for delayed UDP
-// replies but never interprets the driver's bitfields or stores native pointers.
+// Copy the driver address for delayed replies without retaining borrowed pointers.
 struct packet {
     uint64_t address[10];
     uint32_t length;

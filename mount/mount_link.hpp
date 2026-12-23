@@ -22,5 +22,4 @@ public:
     bool announce(str_view point);
     int finish();
 };
-bool mount_stopped();
 }

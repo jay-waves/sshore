@@ -21,7 +21,7 @@ public:
     vec<directory_entry> next(usize max_bytes, bool &eof);
 };
 
-u32 file_mode(const export_fs::io::handle &file, bool directory, bool link, u32 permissions);
+u32 file_mode(const export_fs::io::handle &, const export_fs::io::stat_t &);
 void apply_attributes(export_fs::file &file, bool writable_handle,
                       u32 flags, u32 options, u32 mode, u32 atime, u32 mtime, u64 size);
 bool management_name(const export_fs::path &name);

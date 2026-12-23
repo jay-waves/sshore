@@ -47,7 +47,15 @@ export both variables before the first configure. For an existing build, reconfi
 
 `cmake --install target/linux-x64 --component ssho` stages the native runtime beside `ssho`.
 Regenerate the embedded BPF object with Clang after editing
-[`tunnel/bpf/tunless.bpf.c`](tunnel/bpf/tunless.bpf.c).
+[`tunnel/linux/bpf/tunless.bpf.c`](tunnel/linux/bpf/tunless.bpf.c).
+
+For an experimental musl build, use a separate build tree and a musl sysroot with target
+dependencies. Point pkg-config at the target's package metadata.
+
+```sh
+cmake --preset linux-x64 -B target/x64-linux-musl \
+  --toolchain cmake/toolchains/x64-linux-musl.cmake -DCMAKE_SYSROOT="$MUSL_SYSROOT"
+```
 
 ### Windows 11 and Server 2025 or newer
 

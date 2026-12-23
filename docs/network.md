@@ -93,11 +93,11 @@ IPv6 peers and SSH proxy hops are unsupported.
 A mount follows its [unmount rules](mount.md).
 The elevated Windows worker loads WinDivert for imported IPs. The daemon stays unelevated.
 The MSI bundles the signed driver, native DLL, license and README. Rebuild the EXE and DLL
-together for `SshoDivertSendUDP`. The [native loop](../tunnel/divert_windows.cpp) redirects TCP
+together for `SshoDivertSendUDP`. The [native loop](../tunnel/windows/divert.cpp) redirects TCP
 to a local listener, retains translations across filter changes and reinjects checked batches.
 UDP skips the TCP lock. Each flow uses one of four senders to preserve order on its interface.
-Linux [recvmmsg](../tunnel/ebpf_linux.cpp) receives packets up to 2 KiB directly into queue buffers.
-Linux [eBPF](../tunnel/bpf/tunless.bpf.c) records the full socket cookie and target per relay.
+Linux [recvmmsg](../tunnel/linux/ebpf.cpp) receives packets up to 2 KiB directly into queue buffers.
+Linux [eBPF](../tunnel/linux/bpf/tunless.bpf.c) records the full socket cookie and target per relay.
 The C++ adapter resolves batches and rechecks both before `sendmmsg` or release.
 Reconnecting to another target opens a new stream. Both platforms batch replies without waiting.
 
@@ -139,7 +139,7 @@ Each capture queue holds 128 packets for UDP or 16 for QUIC. A full queue drops 
 QUIC packets expire after 10 ms across the capture and Yamux queues. A frame already being written
 must finish to preserve the stream boundary.
 Linux reads up to 64 available IPv4 datagrams without waiting to fill a batch, checking each
-loopback relay and socket cookie. See the [native capture implementation](../tunnel/ebpf_tunnel_linux.cpp).
+loopback relay and socket cookie. See the [native capture implementation](../tunnel/linux/ebpf_tunnel.cpp).
 
 Terminal output events own their
 read buffers until the frontend consumes them. Run the loopback SSH benchmarks with:

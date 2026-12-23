@@ -1,7 +1,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <doctest/doctest.h>
-#include "mount_mirror_windows.hpp"
+#include "windows/mirror.hpp"
 
 using namespace ssho;
 

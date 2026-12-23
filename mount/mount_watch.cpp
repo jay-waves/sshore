@@ -3,36 +3,16 @@
 #include <libssh/sftp.h>
 #include <algorithm>
 #include <cstdio>
-#ifdef _WIN32
-#include <windows.h>
-#include <io.h>
-#else
-#include <poll.h>
-#include <unistd.h>
-#endif
+#include "mount_io.hpp"
 
 namespace ssho {
 namespace {
 using namespace std::chrono_literals;
-using clock_type = std::chrono::steady_clock;
 
 int available(sftp_session session) {
     if (session->channel)
         return ssh_channel_poll(session->channel, 0);
-#ifdef _WIN32
-    DWORD bytes{};
-    if (!PeekNamedPipe(reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stdin))),
-                       nullptr, 0, nullptr, &bytes, nullptr))
-        return -1;
-    return bytes != 0;
-#else
-    pollfd input{STDIN_FILENO, POLLIN, 0};
-    int rc;
-    do {
-        rc = poll(&input, 1, 0);
-    } while (rc < 0 && errno == EINTR);
-    return rc;
-#endif
+    return stdin_available();
 }
 } // namespace
 
@@ -64,7 +44,7 @@ void sftp_mount::offer_events() {
         auto &sub = *static_cast<subscriptions::subscription *>(token);
         sub.pending = false;
         sub.confirmed = status == SSH_FX_OK;
-        sub.deadline = clock_type::now() + (sub.confirmed ? 30s : 1s);
+        sub.deadline = steady_clock::now() + (sub.confirmed ? 30s : 1s);
         if (sub.confirmed) {
             ++self.stats.watch_acks;
         } else {
@@ -102,7 +82,7 @@ void sftp_mount::watch(const str &path, bool directory) {
     if (!valid_export_path(name))
         return;
     auto &dirs = watches->dirs;
-    const auto now = clock_type::now();
+    const auto now = steady_clock::now();
     auto it = std::ranges::find(dirs, name, &subscriptions::subscription::name);
     str remove;
     if (it != dirs.end()) {

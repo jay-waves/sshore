@@ -1,4 +1,3 @@
-#define NOMINMAX
 #include <array>
 #include <bitset>
 #include <chrono>
@@ -11,14 +10,15 @@
 #include <cstring>
 #include <windivert.h>
 
-#include "divert_batch.h"
+#include "divert.hpp"
+#include "types.hpp"
+
+namespace ssho::divert {
 static_assert(sizeof(packet) == 88 && sizeof(WINDIVERT_ADDRESS) == sizeof(packet::address));
 constexpr UINT batchLimit = udpBatchLimit;
 static_assert(batchLimit <= WINDIVERT_BATCH_MAX);
 
-#define API extern "C" __declspec(dllexport)
-
-API HANDLE ssho_divert_open(const char *filter, int16_t priority) {
+HANDLE divert_open(const char *filter, int16_t priority) {
     return WinDivertOpen(filter, WINDIVERT_LAYER_NETWORK, priority, 0);
 }
 
@@ -50,7 +50,7 @@ static_assert([] {
 
 // All calls are synchronous. Sizes at the ABI boundary count bytes and packets,
 // while WinDivert uses bytes for both buffers.
-API DWORD ssho_divert_receive_batch(HANDLE handle, uint8_t *data, size_t capacity, packet *packets,
+static DWORD receive_batch(HANDLE handle, uint8_t *data, size_t capacity, packet *packets,
                                     size_t slots, UINT *bytes, UINT *count) {
     if (!capacity || capacity > UINT32_MAX || !slots || slots > batchLimit)
         return ERROR_INVALID_PARAMETER;
@@ -77,7 +77,7 @@ API DWORD ssho_divert_receive_batch(HANDLE handle, uint8_t *data, size_t capacit
     return offset == *bytes ? ERROR_SUCCESS : ERROR_INVALID_DATA;
 }
 
-API DWORD ssho_divert_send(HANDLE handle, uint8_t *data, size_t bytes, const packet *packets,
+static DWORD divert_send(HANDLE handle, uint8_t *data, size_t bytes, const packet *packets,
                            size_t count) {
     if (!bytes || bytes > UINT32_MAX || !count || count > batchLimit)
         return ERROR_INVALID_PARAMETER;
@@ -105,18 +105,16 @@ API DWORD ssho_divert_send(HANDLE handle, uint8_t *data, size_t bytes, const pac
     return sent == bytes ? ERROR_SUCCESS : ERROR_WRITE_FAULT;
 }
 
-API BOOL ssho_divert_shutdown(HANDLE handle) {
+BOOL divert_shutdown(HANDLE handle) {
     return WinDivertShutdown(handle, WINDIVERT_SHUTDOWN_RECV);
 }
 
-API BOOL ssho_divert_close(HANDLE handle) {
+BOOL divert_close(HANDLE handle) {
     return WinDivertClose(handle);
 }
 
 // The table belongs to the tunnel, not the filter handle. During filter
 // replacement the draining and replacement readers share the same mappings.
-namespace {
-using clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 constexpr unsigned firstPort = 49152;
 constexpr unsigned flowLimit = 4096;
@@ -137,7 +135,7 @@ tuple endpoints(const uint8_t *ip, unsigned off) {
 struct flow {
     tuple original;
     uint32_t sequence;
-    clock::time_point expires;
+    steady_clock::time_point expires;
     bool claimed;
 };
 
@@ -166,7 +164,7 @@ struct routes {
     // A reflected port is unique across the tunnel. Direct lookup avoids a
     // second tree traversal on replies and on listener accept.
     std::array<flow, 65536 - firstPort> slots{};
-    clock::time_point nextSweep{};
+    steady_clock::time_point nextSweep{};
     unsigned cursor = 0;
     uint16_t relay = 0;
 
@@ -182,7 +180,7 @@ struct routes {
         f = {};
     }
 
-    bool translate(uint8_t *p, unsigned off, clock::time_point now) {
+    bool translate(uint8_t *p, unsigned off, steady_clock::time_point now) {
         const auto t = endpoints(p, off);
         if (t.src == loopback && t.sport == relay) {
             if (auto f = find(t.dst, t.dport); f && f->expires > now) {
@@ -231,17 +229,16 @@ struct routes {
     }
 };
 
-} // namespace
 
-API routes *ssho_routes_create() try { return new routes{}; } catch (const std::bad_alloc &) {
+routes *routes_create() try { return new routes{}; } catch (const std::bad_alloc &) {
     return nullptr;
 }
 
-API void ssho_routes_destroy(routes *r) {
+void routes_destroy(routes *r) {
     delete r;
 }
 
-API void ssho_routes_host(routes *r, uint32_t ip, uint16_t relay) {
+void routes_host(routes *r, uint32_t ip, uint16_t relay) {
     std::lock_guard lock(r->mu);
     r->active[ip >> 16] = relay != 0;
     if (relay)
@@ -252,12 +249,12 @@ API void ssho_routes_host(routes *r, uint32_t ip, uint16_t relay) {
                 r->remove(f);
 }
 
-API unsigned ssho_routes_claim(routes *r, uint32_t ip, uint16_t p, BOOL finish) {
+unsigned routes_claim(routes *r, uint32_t ip, uint16_t p, BOOL finish) {
     std::lock_guard lock(r->mu);
     auto f = r->find(ip, p);
     if (!f)
         return 0;
-    const auto now = clock::now();
+    const auto now = steady_clock::now();
     if (finish) {
         f->expires = now + 2min;
         return 0;
@@ -265,20 +262,20 @@ API unsigned ssho_routes_claim(routes *r, uint32_t ip, uint16_t p, BOOL finish) 
     if (f->claimed || f->expires <= now)
         return 0;
     f->claimed = true;
-    f->expires = clock::time_point::max();
+    f->expires = steady_clock::time_point::max();
     return f->original.dport;
 }
 
 // Stay in native code across TCP-only batches. The caller borrows UDP slices
 // until the next pump. Mixed batches need scratch space only after a UDP gap.
-API DWORD ssho_divert_pump_flows(HANDLE handle, routes *r, uint8_t *data, size_t capacity,
+DWORD pump_flows(HANDLE handle, routes *r, uint8_t *data, size_t capacity,
                                  datagram *udp, UINT *received) try {
     packet packets[batchLimit];
     std::array<UINT, batchLimit> starts;
     for (;;) {
         UINT bytes, count;
         DWORD err =
-            ssho_divert_receive_batch(handle, data, capacity, packets, batchLimit, &bytes, &count);
+            receive_batch(handle, data, capacity, packets, batchLimit, &bytes, &count);
         if (err)
             return err;
         UINT offset = 0, kept = 0, total = 0, n = 0;
@@ -286,7 +283,7 @@ API DWORD ssho_divert_pump_flows(HANDLE handle, routes *r, uint8_t *data, size_t
         {
             // UDP-only batches do not touch the TCP table or block accepts.
             std::unique_lock lock(r->mu, std::defer_lock);
-            clock::time_point now{};
+            steady_clock::time_point now{};
             for (auto &pkt : std::span(packets, count)) {
                 const UINT start = offset;
                 auto p = data + start;
@@ -296,7 +293,7 @@ API DWORD ssho_divert_pump_flows(HANDLE handle, routes *r, uint8_t *data, size_t
                     if (p[9] == 6 && pkt.length >= off + 20) {
                         if (!lock.owns_lock()) {
                             lock.lock();
-                            now = clock::now();
+                            now = steady_clock::now();
                         }
                         if (!r->translate(p, off, now))
                             continue;
@@ -318,7 +315,7 @@ API DWORD ssho_divert_pump_flows(HANDLE handle, routes *r, uint8_t *data, size_t
             // Compact disjoint runs after releasing the route lock.
             auto batch =
                 pack_divert_batch(data, std::span(starts).first(kept), packets, total, n != 0);
-            err = ssho_divert_send(handle, batch.data, total, packets, kept);
+            err = divert_send(handle, batch.data, total, packets, kept);
             if (err)
                 return err;
         }
@@ -332,7 +329,7 @@ API DWORD ssho_divert_pump_flows(HANDLE handle, routes *r, uint8_t *data, size_t
     return ERROR_NOT_ENOUGH_MEMORY;
 }
 
-API DWORD ssho_divert_send_udp(HANDLE handle, routes *routes, size_t lane,
+DWORD send_udp(HANDLE handle, routes *routes, size_t lane,
                                divert_reply *const *items, size_t count) try {
     if (!count || count > batchLimit || lane >= routes->replies.size())
         return ERROR_INVALID_PARAMETER;
@@ -340,7 +337,9 @@ API DWORD ssho_divert_send_udp(HANDLE handle, routes *routes, size_t lane,
     auto data = pack_divert_replies(std::span(items, count), routes->replies[lane], packets);
     if (data.empty())
         return ERROR_INVALID_DATA;
-    return ssho_divert_send(handle, data.data(), data.size(), packets, count);
+    return divert_send(handle, data.data(), data.size(), packets, count);
 } catch (const std::bad_alloc &) {
     return ERROR_NOT_ENOUGH_MEMORY;
 }
+
+} // namespace ssho::divert

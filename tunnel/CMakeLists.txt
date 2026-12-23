@@ -1,54 +1,31 @@
-add_executable(ssho-capture
-    tunnel_main.cpp
-    tunnel_client.cpp)
-add_executable(ssho-forward
-    tunnel_main.cpp
-    forward_main.cpp
-    tunnel_server.cpp)
+add_executable(ssho-capture tunnel_main.cpp)
+add_executable(ssho-forward tunnel_main.cpp forward_main.cpp)
 
 if(WIN32)
-    target_sources(ssho-capture PRIVATE capture_main_windows.cpp)
+    set(tunnel_platform windows)
     include(WinDivert)
     target_sources(ssho-capture PRIVATE
-        divert_windows.cpp
-        divert_tcp_windows.cpp)
-
-    target_link_libraries(ssho-capture PRIVATE
-        ssho-transport
-        ssho-vsock
-        WinDivert
-        shell32
-        ole32)
-
-    target_link_libraries(ssho-forward PRIVATE
-        ssho-transport
-        ws2_32)
-
+        windows/capture_main.cpp windows/divert.cpp windows/divert_tcp.cpp)
+    target_link_libraries(ssho-capture PRIVATE ssho-vsock WinDivert shell32 ole32)
+    target_link_libraries(ssho-forward PRIVATE ws2_32)
     ssho_copy_windivert(ssho-capture)
-
-else() # Linux & Apple & Unix
-    target_sources(ssho-capture PRIVATE capture_main_unix.cpp)
+else()
+    set(tunnel_platform linux)
     find_library(LIBBPF_LIBRARY NAMES bpf libbpf.so.1 REQUIRED)
-
     target_sources(ssho-capture PRIVATE
-        ebpf_linux.cpp
-        ebpf_tunnel_linux.cpp
-    )
-    target_include_directories(ssho-capture PRIVATE ../common)
+        posix/capture_main.cpp linux/ebpf.cpp linux/ebpf_tunnel.cpp)
     target_compile_definitions(ssho-capture PRIVATE
-        SSHO_BPF_OBJECT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/bpf/tunless_bpf.o"
-    )
-
-    target_link_libraries(ssho-capture PRIVATE
-        ssho-transport
-        Threads::Threads
-        "${LIBBPF_LIBRARY}"
-    )
-    target_link_libraries(ssho-forward PRIVATE
-        ssho-transport
-        ssho-vsock)
+        SSHO_BPF_OBJECT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/linux/bpf/tunless_bpf.o")
+    target_link_libraries(ssho-capture PRIVATE Threads::Threads "${LIBBPF_LIBRARY}")
+    target_link_libraries(ssho-forward PRIVATE ssho-vsock)
 endif()
 
-install(TARGETS ssho-capture ssho-forward
-    RUNTIME DESTINATION .
-    COMPONENT ssho)
+foreach(target ssho-capture ssho-forward)
+    target_include_directories(${target} PRIVATE . ${tunnel_platform})
+    target_link_libraries(${target} PRIVATE ssho-transport)
+    if(WIN32)
+        target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+endforeach()
+
+install(TARGETS ssho-capture ssho-forward RUNTIME DESTINATION . COMPONENT ssho)

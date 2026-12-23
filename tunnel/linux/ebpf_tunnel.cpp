@@ -1,6 +1,4 @@
-#ifndef _WIN32
-
-#include "ebpf_tunnel_linux.hpp"
+#include "ebpf_tunnel.hpp"
 
 #include <arpa/inet.h>
 #include <poll.h>
@@ -162,5 +160,3 @@ void ebpf_tunnel::release_udp(const ssho_udp_key &route) noexcept {
 }
 
 } // namespace ssho
-
-#endif

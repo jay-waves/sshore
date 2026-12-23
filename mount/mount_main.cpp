@@ -1,5 +1,3 @@
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
 #include "ssh_client.hpp"
 #include "mount_link.hpp"
 #include <algorithm>
@@ -11,11 +9,8 @@
 #include <spdlog/spdlog.h>
 using namespace ssho;
 #include "mount_sftp.hpp"
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <poll.h>
-#endif
+#include "mount_io.hpp"
+#include "mount_options.hpp"
 
 void ssho::mount_lifetime::announce(sftp_mount &remote) {
     if (ready)
@@ -34,28 +29,20 @@ void ssho::mount_lifetime::announce(sftp_mount &remote) {
 
 void ssho::mount_lifetime::wait(sftp_mount &remote, std::stop_token stop) {
     using namespace std::chrono_literals;
-    auto check = std::chrono::steady_clock::now() + 10s;
+    auto check = steady_clock::now() + 10s;
     while (!disconnected && !stop.stop_requested()) {
         if (stream) {
             // Incoming bytes belong to the SFTP decoder. Only EOF requests unmount.
-#ifdef _WIN32
-            if (stop_pipe && !PeekNamedPipe(reinterpret_cast<HANDLE>(stop_pipe), nullptr, 0, nullptr, nullptr, nullptr))
+            if (stream_stopped(stop_pipe))
                 return;
-            if (!PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0, nullptr, nullptr, nullptr))
-                return;
-#else
-            pollfd inputs[]{{STDIN_FILENO, 0, 0}, {stop_pipe ? int(stop_pipe) : -1, 0, 0}};
-            if (poll(inputs, 2, 0) > 0)
-                return;
-#endif
         } else if (managed && mount_stopped())
             return;
-        if (std::chrono::steady_clock::now() >= check) {
+        if (steady_clock::now() >= check) {
             if (!remote.connected()) {
                 disconnected = true;
                 return;
             }
-            check = std::chrono::steady_clock::now() + 10s;
+            check = steady_clock::now() + 10s;
         }
         std::this_thread::sleep_for(100ms);
     }
@@ -69,9 +56,7 @@ int run(int argc, char **argv) {
         ("remote-root", "SFTP directory (relative paths and ~ start at login home)", cxxopts::value<std::string>());
     options.add_options()("read-only", "Disable remote changes (default allows writes and deletion)");
     options.add_options()("visit-history", "Read-only directory history file", cxxopts::value<str>());
-#ifdef _WIN32
-    options.add_options()("mirror", "Expose the remote subtree under its full path");
-#endif
+    add_mount_options(options);
     options.add_options()("managed", "Wait for daemon approval before mounting");
     options.add_options()("stop-pipe", "Inherited reverse mount control pipe", cxxopts::value<std::uintptr_t>());
     options.add_options()("stats", "Write mount counters to stderr at shutdown");
@@ -150,9 +135,7 @@ int run(int argc, char **argv) {
         } else if (identity != description)
             throw std::runtime_error("Mount destination changed during reconnect");
         ssho::mount_lifetime lifetime{ready, managed, hostname};
-#ifdef _WIN32
-        lifetime.mirror = point.empty() || args["mirror"].as<bool>();
-#endif
+        lifetime.mirror = mirror_mount(args, point.empty());
         return serve(remote, point, lifetime);
     }, managed ? mount_stopped : nullptr);
 }

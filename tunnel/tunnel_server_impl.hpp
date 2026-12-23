@@ -1,3 +1,4 @@
+#pragma once
 #include "tunnel_server.hpp"
 #include "byte_order.hpp"
 
@@ -7,9 +8,6 @@
 #include "yamux_stream.hpp"
 #include "tunnel_start.hpp"
 #include <boost/corosio/ipv4_address.hpp>
-#ifndef _WIN32
-#include <boost/corosio/posix_stream_descriptor.hpp>
-#endif
 
 #include <boost/capy/ex/run_async.hpp>
 #include <boost/capy/ex/this_coro.hpp>
@@ -212,11 +210,5 @@ task<results<>> run_tunnel_server(csio::io_context &context, Transport &transpor
         error.clear();
     co_return {error};
 }
-
-template task<results<>> run_tunnel_server(csio::io_context &, stdio_stream &, tunnel_setup &, bool *);
-#ifndef _WIN32
-template task<results<>> run_tunnel_server(csio::io_context &, csio::posix_stream_descriptor &, tunnel_setup &, bool *);
-#endif
-template task<results<>> run_tunnel_server(csio::io_context &, ssh_channel_stream &, tunnel_setup &, bool *);
 
 } // namespace ssho

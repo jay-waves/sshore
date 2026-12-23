@@ -1,7 +1,5 @@
 #pragma once
 
-#ifdef _WIN32
-
 #include <windows.h>
 
 #include <condition_variable>
@@ -11,7 +9,7 @@
 #include <thread>
 #include <vector>
 
-#include "divert_batch.h"
+#include "divert.hpp"
 
 namespace ssho {
 
@@ -36,7 +34,7 @@ public:
 
 private:
     HANDLE handle_ = INVALID_HANDLE_VALUE;
-    void *routes_ = nullptr;
+    divert::routes *routes_ = nullptr;
     std::thread pump_;
     std::mutex udp_mutex_;
     std::condition_variable udp_ready_;
@@ -46,5 +44,3 @@ private:
 };
 
 } // namespace ssho
-
-#endif

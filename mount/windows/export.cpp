@@ -1,4 +1,6 @@
 #include "export_fs.hpp"
+#include "export_host.hpp"
+#include <libssh/sftp.h>
 #include <algorithm>
 #include <tuple>
 #include <mbedtls/sha256.h>
@@ -106,10 +108,7 @@ struct directory_cursor::state {
     usize offset{};
 
     state(const export_fs::directory &directory, bool filter) : filter_root(filter) {
-        auto copy = directory.reopen();
-        if (!copy)
-            throw std::system_error(copy.error());
-        handle = std::move(copy).value();
+        handle = directory.reopen().value();
     }
 };
 
@@ -164,7 +163,7 @@ vec<directory_entry> directory_cursor::next(usize max_bytes, bool &eof) {
     return entries;
 }
 
-u32 file_mode(const export_fs::io::handle &file, bool, bool, u32) {
+u32 file_mode(const export_fs::io::handle &file, const export_fs::io::stat_t &) {
     try {
         return windows_mode(wil::GetFileInfo<FileBasicInfo>(file.native_handle().h).FileAttributes);
     } catch (const wil::ResultException &error) {
@@ -176,10 +175,7 @@ void apply_attributes(export_fs::file &file, bool writable_handle, u32 flags, u3
                       u32 mode, u32 atime, u32 mtime, u64 size) {
     export_fs::file attributes;
     if (!writable_handle) {
-        auto reopened = file.reopen(export_fs::file::mode::attr_write);
-        if (!reopened)
-            throw std::system_error(reopened.error());
-        attributes = std::move(reopened).value();
+        attributes = file.reopen(export_fs::file::mode::attr_write).value();
     }
     const HANDLE handle = writable_handle ? file.native_handle().h : attributes.native_handle().h;
     FILE_BASIC_INFO info{};
@@ -199,9 +195,7 @@ void apply_attributes(export_fs::file &file, bool writable_handle, u32 flags, u3
         }
     }
     if (flags & SSH_FILEXFER_ATTR_SIZE) {
-        auto resized = file.truncate(size);
-        if (!resized)
-            throw std::system_error(resized.error());
+        file.truncate(size).value();
     }
     if (flags & SSH_FILEXFER_ATTR_ACMODTIME) {
         if (!(options & update::omit_access))
@@ -285,8 +279,8 @@ bool supports_readlink() { return false; }
 } // namespace ssho::export_server
 
 int wmain(int argc, wchar_t **argv) {
-    vec<str> arguments;
-    vec<const char *> pointers;
+    ssho::vec<ssho::str> arguments;
+    ssho::vec<const char *> pointers;
     arguments.reserve(argc);
     pointers.reserve(argc + 1);
     for (int i = 0; i < argc; ++i) {

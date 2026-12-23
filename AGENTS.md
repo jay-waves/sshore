@@ -23,7 +23,7 @@
 | Task registration and handoff | [daemon](cmd/sshore/daemon.go) · [resources](cmd/sshore/daemon_resource.go) |
 | Mount | [client](cmd/sshore/mnt.go) · [worker](mount/mount_main.cpp) |
 | Reverse export | [launcher](cmd/sshore/mnt.go) · [server](mount/mount_server.cpp) |
-| Tunnel | [launcher](cmd/sshore/tun_native.go) · [capture](tunnel/capture_main_windows.cpp) · [forward](tunnel/forward_main.cpp) |
+| Tunnel | [launcher](cmd/sshore/tun_native.go) · [capture](tunnel/windows/capture_main.cpp) · [forward](tunnel/forward_main.cpp) |
 
 Dispatch once per wire boundary. Handlers interpret operands once and pass parsed values to services.
 Keep runtime capability checks out of parsing. Daemons own registered work and workers execute it.

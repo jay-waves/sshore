@@ -37,7 +37,7 @@ struct entry {
 };
 
 using listing = vec<entry>;
-using directory_snapshot = std::shared_ptr<const listing>;
+using directory_snapshot = arc<const listing>;
 
 template<class Handle>
 class read_cache {
@@ -45,14 +45,14 @@ class read_cache {
         Handle owner{};
         u64 start{};
         vec<char> bytes;
-        std::chrono::steady_clock::time_point expires;
+        steady_clock::time_point expires;
     };
     arr<window, 8> windows{};
     size_t next{};
 
   public:
     bool copy(Handle owner, u64 offset, std::span<char> out) const {
-        const auto now = std::chrono::steady_clock::now();
+        const auto now = steady_clock::now();
         for (const auto &[file, start, bytes, expires] : windows) {
             if (file != owner || offset < start || now >= expires)
                 continue;
@@ -73,7 +73,7 @@ class read_cache {
         block.owner = owner;
         block.start = offset;
         // Watch overflow, eviction and hard-link writes can all hide a change.
-        block.expires = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        block.expires = steady_clock::now() + std::chrono::seconds(1);
     }
 
     void forget(Handle owner) {
@@ -86,13 +86,12 @@ class read_cache {
 // The session lease protects one LRU. Index keys borrow stable list storage.
 // A negative LSTAT has no info. FSTAT keys live only until the handle closes.
 class metadata_cache {
-    using clock = std::chrono::steady_clock;
     struct node {
         str path;
         const void *handle;
-        std::optional<attrs> info;
+        opt<attrs> info;
         directory_snapshot entries;
-        clock::time_point expires;
+        steady_clock::time_point expires;
         size_t bytes;
     };
     using nodes = std::list<node>;
@@ -113,7 +112,7 @@ class metadata_cache {
         recent.erase(item);
     }
 
-    node *lookup(auto &index, auto key, clock::time_point now, bool promote = true) {
+    node *lookup(auto &index, auto key, steady_clock::time_point now, bool promote = true) {
         auto it = index.find(key);
         if (it == index.end())
             return nullptr;
@@ -127,8 +126,8 @@ class metadata_cache {
         return &*item;
     }
 
-    void insert(std::string_view path, const void *handle, std::optional<attrs> info,
-                directory_snapshot entries, clock::time_point now, bool speculative = false) {
+    void insert(std::string_view path, const void *handle, opt<attrs> info,
+                directory_snapshot entries, steady_clock::time_point now, bool speculative = false) {
         if (path.size() > 4096)
             return;
         const auto expiry = now + std::chrono::seconds(entries ? 5 : 1);
@@ -181,33 +180,33 @@ class metadata_cache {
         }
     }
 
-    const std::optional<attrs> *find(std::string_view path, clock::time_point now = clock::now()) {
+    const opt<attrs> *find(std::string_view path, steady_clock::time_point now = steady_clock::now()) {
         auto item = lookup(paths, path, now);
         return item ? &item->info : nullptr;
     }
 
-    void remember(std::string_view path, std::optional<attrs> info,
-                  clock::time_point now = clock::now()) {
+    void remember(std::string_view path, opt<attrs> info,
+                  steady_clock::time_point now = steady_clock::now()) {
         insert(path, nullptr, info, {}, now);
     }
 
-    directory_snapshot list(std::string_view path, clock::time_point now = clock::now(), bool promote = true) {
+    directory_snapshot list(std::string_view path, steady_clock::time_point now = steady_clock::now(), bool promote = true) {
         auto item = lookup(directories, path, now, promote);
         return item ? item->entries : nullptr;
     }
 
     void remember_list(std::string_view path, directory_snapshot items,
-                       clock::time_point now = clock::now(), bool speculative = false) {
+                       steady_clock::time_point now = steady_clock::now(), bool speculative = false) {
         insert(path, nullptr, {}, std::move(items), now, speculative);
     }
 
     const attrs *file(const void *handle) {
-        auto item = lookup(handles, handle, clock::now());
+        auto item = lookup(handles, handle, steady_clock::now());
         return item ? &*item->info : nullptr;
     }
 
     void remember_file(const void *handle, attrs info) {
-        insert({}, handle, info, {}, clock::now());
+        insert({}, handle, info, {}, steady_clock::now());
     }
 
     void forget(const void *handle) {

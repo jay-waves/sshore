@@ -1,0 +1,10 @@
+# Use a musl-targeting GCC toolchain and target-built dependencies.
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR x86_64)
+set(CMAKE_C_COMPILER x86_64-linux-musl-gcc CACHE FILEPATH "musl C compiler")
+set(CMAKE_CXX_COMPILER x86_64-linux-musl-g++ CACHE FILEPATH "musl C++ compiler")
+
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)

@@ -1,9 +1,8 @@
-#define NOMINMAX
 #include <winsock2.h>
-#include "mount_windows.hpp"
+#include "winfsp_bridge.hpp"
 #include <sddl.h>
 #include "mount_sftp.hpp"
-#include "mount_mirror_windows.hpp"
+#include "mirror.hpp"
 #include <algorithm>
 #include <condition_variable>
 #include <fcntl.h>
@@ -57,12 +56,11 @@ NTSTATUS status(int rc) {
 // The pool owns one reference. Expiry and watch invalidation cannot rebind
 // a WinFsp file that still owns its own reference.
 class metadata_pool {
-    using clock = std::chrono::steady_clock;
     using lease = arc<sftp_file_struct>;
     struct item {
         str path;
         lease file;
-        clock::time_point expires;
+        steady_clock::time_point expires;
     };
     sftp_mount &remote;
     std::mutex mutex;
@@ -79,7 +77,7 @@ class metadata_pool {
                 continue;
             }
             auto next = entries.front().expires;
-            if (next > clock::now()) {
+            if (next > steady_clock::now()) {
                 changed.wait_until(lock, stop, next, [] { return false; });
                 continue;
             }
@@ -101,7 +99,7 @@ class metadata_pool {
             entries.clear();
             epoch = current;
         }
-        const auto now = clock::now();
+        const auto now = steady_clock::now();
         while (!entries.empty() && entries.front().expires <= now)
             entries.pop_front();
         if (auto it = std::ranges::find(entries, path, &item::path); it != entries.end()) {
@@ -302,7 +300,7 @@ struct context {
             attribute_update change{};
             if (!file->directory && r.attributes != INVALID_FILE_ATTRIBUTES)
                 change.read_only = (r.attributes & FILE_ATTRIBUTE_READONLY) != 0;
-            auto convert = [](UINT64 ticks, std::optional<u32> &out) {
+            auto convert = [](UINT64 ticks, opt<u32> &out) {
                 if (!ticks)
                     return true;
                 const auto seconds = ticks / 10000000ULL - 11644473600ULL;
@@ -330,7 +328,7 @@ struct context {
         }
         if (r.op == op::Close) {
             // The bridge takes file.io exclusively for Close, including forced unmount.
-            std::unique_ptr<opened> owned(file);
+            box<opened> owned(file);
             *slot = nullptr;
             if (owned->handle && !owned->metadata)
                 remote.close(owned->handle);
@@ -406,12 +404,12 @@ NTSTATUS dispatch(context &client, request &r) noexcept {
 int serve_mount(sftp_mount &remote, str point, mount_lifetime &lifetime) {
     alignas(TOKEN_USER) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
     DWORD length;
-    std::unique_ptr<wchar_t, decltype(&LocalFree)> sid(nullptr, LocalFree);
+    box<wchar_t, decltype(&LocalFree)> sid(nullptr, LocalFree);
     if (!GetTokenInformation(GetCurrentProcessToken(), TokenUser, buffer, sizeof buffer, &length) ||
         !ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER *>(buffer)->User.Sid, std::out_ptr(sid)))
         throw std::runtime_error("Cannot resolve account SID");
     std::wstring sddl = std::wstring(L"O:") + sid.get() + L"G:" + sid.get() + L"D:P(A;;FA;;;" + sid.get() + L")(A;;FA;;;SY)";
-    std::unique_ptr<void, decltype(&LocalFree)> sd(nullptr, LocalFree);
+    box<void, decltype(&LocalFree)> sd(nullptr, LocalFree);
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, std::out_ptr(sd), nullptr))
         throw std::runtime_error("Cannot create mount security descriptor");
     volume_mirror mirror{remote.remote_root(), lifetime.mirror, remote.uses_windows_paths()};

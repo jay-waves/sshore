@@ -1,5 +1,4 @@
 #define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
 #include <winfsp/winfsp.h>
 #include <doctest/doctest.h>
 

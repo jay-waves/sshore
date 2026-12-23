@@ -1,5 +1,5 @@
 #include <doctest/doctest.h>
-#include "divert_batch.h"
+#include "windows/divert_batch.h"
 #include <array>
 
 TEST_CASE("tunnel-divert-batch: packet gaps preserve UDP data") {

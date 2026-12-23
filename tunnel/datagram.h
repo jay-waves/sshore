@@ -2,8 +2,7 @@
 
 #include <cstdint>
 
-// Matches the prefix of packetqueue.request. Pointers are borrowed only for
-// the synchronous call. No native operation can outlive the stream's buffer.
+// The synchronous send borrows the payload until it returns.
 template <class Route> struct reply {
     Route route;
     uint8_t *data;

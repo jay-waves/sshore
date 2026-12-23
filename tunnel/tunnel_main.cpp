@@ -1,5 +1,3 @@
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
 #include "tunnel_main.hpp"
 #include <boost/corosio/ipv4_address.hpp>
 #include <spdlog/sinks/stdout_color_sinks.h>
@@ -77,14 +75,8 @@ int run_tunnel(int argc, char **argv) {
     if (!profile)
         throw std::invalid_argument("Invalid --protocol");
     initialize_network();
-    if (argc == 1) {
-        if (!configure_binary_stdio())
-            throw std::runtime_error("Cannot configure binary stdio");
-    }
-#ifdef _WIN32
-    else
-        _setmode(1, _O_BINARY);
-#endif
+    if (!configure_binary_stdio(argc == 1))
+        throw std::runtime_error("Cannot configure binary stdio");
     return serve_tunnel({args, profile, argc == 1});
 }
 } // namespace ssho

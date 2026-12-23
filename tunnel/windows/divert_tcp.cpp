@@ -1,5 +1,4 @@
-#define NOMINMAX
-#include "divert_tcp_windows.hpp"
+#include "divert_tcp.hpp"
 
 #include "divert_batch.h"
 
@@ -13,21 +12,8 @@
 #include <string>
 #include <vector>
 
-extern "C" {
-HANDLE ssho_divert_open(const char *filter, int16_t priority);
-DWORD ssho_divert_pump_flows(HANDLE handle, void *routes, uint8_t *data, size_t capacity,
-                             datagram *received, unsigned *count);
-DWORD ssho_divert_send_udp(HANDLE handle, void *routes, size_t lane, divert_reply *const *items,
-                           size_t count);
-BOOL ssho_divert_shutdown(HANDLE handle);
-BOOL ssho_divert_close(HANDLE handle);
-void *ssho_routes_create();
-void ssho_routes_destroy(void *routes);
-void ssho_routes_host(void *routes, uint32_t ip, uint16_t relay);
-unsigned ssho_routes_claim(void *routes, uint32_t ip, uint16_t port, BOOL finish);
-}
-
 namespace ssho {
+using namespace divert;
 namespace {
 
 constexpr uint32_t loopback_ip_word = 0x0100007f;
@@ -42,16 +28,16 @@ std::string address_string(uint32_t ip) {
 } // namespace
 
 divert_tcp::divert_tcp(uint32_t virtual_ip, uint16_t relay_port, uint8_t protocols) {
-    routes_ = ssho_routes_create();
+    routes_ = routes_create();
     if (routes_ == nullptr)
         throw std::bad_alloc();
-    ssho_routes_host(routes_, virtual_ip, relay_port);
+    routes_host(routes_, virtual_ip, relay_port);
     const std::string transport = protocols == 1 ? "tcp" : protocols == 2 ? "udp" : "(tcp or udp)";
     const auto filter = "outbound and loopback and ip and !impostor and " + transport +
                         " and ip.DstAddr == " + address_string(virtual_ip);
-    handle_ = ssho_divert_open(filter.c_str(), 1);
+    handle_ = divert_open(filter.c_str(), 1);
     if (handle_ == INVALID_HANDLE_VALUE) {
-        ssho_routes_destroy(routes_);
+        routes_destroy(routes_);
         routes_ = nullptr;
         throw std::runtime_error("cannot open WinDivert filter (run from an elevated terminal)");
     }
@@ -60,7 +46,7 @@ divert_tcp::divert_tcp(uint32_t virtual_ip, uint16_t relay_port, uint8_t protoco
         std::array<datagram, batch_size> received{};
         for (;;) {
             unsigned count = 0;
-            const DWORD error = ssho_divert_pump_flows(handle_, routes_, data.data(), data.size(),
+            const DWORD error = pump_flows(handle_, routes_, data.data(), data.size(),
                                                        received.data(), &count);
             if (error == ERROR_OPERATION_ABORTED || error == ERROR_INVALID_HANDLE)
                 return;
@@ -90,9 +76,9 @@ divert_tcp::~divert_tcp() {
     if (pump_.joinable())
         pump_.join();
     if (handle_ != INVALID_HANDLE_VALUE)
-        ssho_divert_close(handle_);
+        divert_close(handle_);
     if (routes_ != nullptr)
-        ssho_routes_destroy(routes_);
+        routes_destroy(routes_);
 }
 
 void divert_tcp::stop() {
@@ -105,16 +91,16 @@ void divert_tcp::stop() {
     }
     udp_ready_.notify_all();
     if (handle_ != INVALID_HANDLE_VALUE)
-        ssho_divert_shutdown(handle_);
+        divert_shutdown(handle_);
 }
 
 uint16_t divert_tcp::claim(uint16_t reflected_port) {
     return static_cast<uint16_t>(
-        ssho_routes_claim(routes_, loopback_ip_word, reflected_port, FALSE));
+        routes_claim(routes_, loopback_ip_word, reflected_port, FALSE));
 }
 
 void divert_tcp::finish(uint16_t reflected_port) {
-    (void)ssho_routes_claim(routes_, loopback_ip_word, reflected_port, TRUE);
+    (void)routes_claim(routes_, loopback_ip_word, reflected_port, TRUE);
 }
 
 bool divert_tcp::receive_udp(udp_packet *packet) {
@@ -135,7 +121,7 @@ DWORD divert_tcp::send_udp(size_t lane, const udp_packet &packet,
     std::memcpy(data.data() + 28, payload.data(), payload.size());
     divert_reply reply{packet.route, data.data(), static_cast<uint32_t>(data.size()), 0};
     divert_reply *request[] = {&reply};
-    return ssho_divert_send_udp(handle_, routes_, lane, request, 1);
+    return divert::send_udp(handle_, routes_, lane, request, 1);
 }
 
 } // namespace ssho

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstddef>
 #include <expected>
@@ -14,6 +15,9 @@
 #include <vector>
 
 namespace ssho {
+
+using steady_clock = std::chrono::steady_clock;
+using ms = std::chrono::milliseconds;
 
 using i8 = std::int8_t;
 using i16 = std::int16_t;

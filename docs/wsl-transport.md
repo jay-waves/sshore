@@ -29,7 +29,7 @@ The guest daemon registers the task, allocates its ID and owns the PTY in its de
 scope. Closing the SSH connection leaves retained tasks with the daemon.
 
 Standalone PTY workers use pinned key files and require their own delegated scope.
-[Tunnel](../tunnel/capture_main_windows.cpp) runs Yamux over the Windows
+[Tunnel](../tunnel/windows/capture_main.cpp) runs Yamux over the Windows
 [IOCP stream](../common/windows/vsock_stream.hpp) and a Linux Corosio descriptor.
 
 When the guest service is unavailable or incompatible, the CLI starts

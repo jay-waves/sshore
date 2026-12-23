@@ -1,4 +1,4 @@
-#define NOMINMAX
+#include "mount_options.hpp"
 #include "mount_watch.hpp"
 #include "mount_prefetch.hpp"
 #include "snappy_frame.hpp"
@@ -24,8 +24,8 @@ namespace ssho {
 namespace {
 using namespace std::chrono_literals;
 using std::span;
-using attributes = std::unique_ptr<sftp_attributes_struct, decltype([](sftp_attributes a) { sftp_attributes_free(a); })>;
-using ssh_string_ptr = std::unique_ptr<char, decltype([](char *s) { ssh_string_free_char(s); })>;
+using attributes = box<sftp_attributes_struct, decltype([](sftp_attributes a) { sftp_attributes_free(a); })>;
+using ssh_string_ptr = box<char, decltype([](char *s) { ssh_string_free_char(s); })>;
 
 // Caller owns the session exclusively until the batch has drained.
 struct transfer_result {
@@ -33,15 +33,12 @@ struct transfer_result {
     bool eof;
 };
 
-std::optional<attrs> describe(sftp_attributes a) {
+opt<attrs> describe(sftp_attributes a) {
     const bool link = a->type == SSH_FILEXFER_TYPE_SYMLINK;
     if (!link && a->type != SSH_FILEXFER_TYPE_DIRECTORY && a->type != SSH_FILEXFER_TYPE_REGULAR)
         return {};
-#ifdef _WIN32
-    // WinFsp must not present a link as a regular file and silently follow it on open.
-    if (link)
+    if (link && !expose_symlinks)
         return {};
-#endif
     return attrs{a->size, a->mtime, a->type == SSH_FILEXFER_TYPE_DIRECTORY,
                  a->atime, a->permissions & 07777, link};
 }
@@ -51,7 +48,7 @@ task<results<>> readable(csio::tcp_socket &socket) {
     co_return {ec};
 }
 
-task<results<>> deadline(std::chrono::steady_clock::time_point expires) {
+task<results<>> deadline(steady_clock::time_point expires) {
     auto [ec] = co_await csio::delay(expires);
     co_return {ec};
 }
@@ -329,12 +326,12 @@ sftp_mount::list_result sftp_mount::load_list(const str &path, std::stop_token s
         if (int rc = read_directory(path, items.get(), guard, stop))
             return std::unexpected(rc);
         if (!writable && epoch == generation && !stop.stop_requested())
-            cache.remember_list(path, items, std::chrono::steady_clock::now(), background);
+            cache.remember_list(path, items, steady_clock::now(), background);
         return items;
     };
     if (writable)
         return load();
-    if (auto hit = cache.list(path, std::chrono::steady_clock::now(), !background)) {
+    if (auto hit = cache.list(path, steady_clock::now(), !background)) {
         if (!background)
             ++stats.list_hits;
         return hit;
@@ -365,8 +362,8 @@ int sftp_mount::check_empty(const str &path) {
 int sftp_mount::read_directory(const str &path, listing *items, session_queue::lease &guard,
                                std::stop_token stop) {
     const auto epoch = generation;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    std::unique_ptr<sftp_dir_struct, decltype(&sftp_closedir)> dir(
+    const auto deadline = steady_clock::now() + std::chrono::seconds(2);
+    box<sftp_dir_struct, decltype(&sftp_closedir)> dir(
         sftp_opendir(sftp.get(), path.c_str()), sftp_closedir);
     if (!dir)
         return error();
@@ -374,7 +371,7 @@ int sftp_mount::read_directory(const str &path, listing *items, session_queue::l
     for (;;) {
         if (queue.pending())
             queue.yield(guard, true);
-        if (stop.stop_possible() && (stop.stop_requested() || std::chrono::steady_clock::now() >= deadline))
+        if (stop.stop_possible() && (stop.stop_requested() || steady_clock::now() >= deadline))
             return -ECANCELED;
         attributes a(sftp_readdir(sftp.get(), dir.get()));
         if (!a) {
@@ -443,7 +440,7 @@ static task<transfer_result> transfer_window(csio::tcp_socket *socket, sftp_file
     data = data.first(std::min(data.size(), queue.budget(op)));
     if (data.empty())
         co_return transfer_result{};
-    const auto expires = std::chrono::steady_clock::now() + 30s;
+    const auto expires = steady_clock::now() + 30s;
     const auto count = std::min<usize>((data.size() + block - 1) / block, socket ? max_requests : 64);
     // The common 2 MiB native batch fits inline. Avoid initializing 256
     // smart pointers for each small filesystem read.
@@ -506,7 +503,7 @@ static task<transfer_result> transfer_window(csio::tcp_socket *socket, sftp_file
                 co_return transfer_result{-EIO, false};
             // when_any returns index 1 for the first successful awaitable.
             auto ready = co_await capy::when_any(readable(*socket), deadline(expires));
-            if (ready.index() != 1 || std::chrono::steady_clock::now() >= expires) {
+            if (ready.index() != 1 || steady_clock::now() >= expires) {
                 // Abandoned IDs must never accumulate on a reused connection.
                 (void)socket->shutdown(csio::shutdown_both);
                 co_return transfer_result{-EIO, false};
@@ -540,13 +537,13 @@ int sftp_mount::space(filesystem_space &out) {
     if (!poll_events())
         return -EIO;
     const auto epoch = generation;
-    if (!writable && std::chrono::steady_clock::now() < volume_expires) {
+    if (!writable && steady_clock::now() < volume_expires) {
         out = volume;
         return 0;
     }
     if (!sftp_extension_supported(sftp.get(), statvfs_ext.data(), "2"))
         return -EOPNOTSUPP;
-    std::unique_ptr<sftp_statvfs_struct, decltype(&sftp_statvfs_free)> space(
+    box<sftp_statvfs_struct, decltype(&sftp_statvfs_free)> space(
         sftp_statvfs(sftp.get(), "/"), sftp_statvfs_free);
     if (!space)
         return error();
@@ -554,7 +551,7 @@ int sftp_mount::space(filesystem_space &out) {
            space->f_files, space->f_ffree, space->f_favail, space->f_namemax};
     if (!writable && epoch == generation) {
         volume = out;
-        volume_expires = std::chrono::steady_clock::now() + 2s;
+        volume_expires = steady_clock::now() + 2s;
     }
     return 0;
 }

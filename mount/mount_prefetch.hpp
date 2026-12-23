@@ -13,7 +13,6 @@
 
 namespace ssho {
 struct sftp_mount::directory_prefetch {
-    using clock = std::chrono::steady_clock;
     static constexpr usize limit = 10;
     static constexpr auto lifetime = std::chrono::days(30);
     sftp_mount &remote;
@@ -22,7 +21,7 @@ struct sftp_mount::directory_prefetch {
     std::mutex mutex;
     std::condition_variable_any ready;
     str parent;
-    clock::time_point scheduled{};
+    steady_clock::time_point scheduled{};
     std::stop_source batch;
     vec<str> pending;
     arr<std::jthread, 4> workers;
@@ -68,7 +67,7 @@ struct sftp_mount::directory_prefetch {
 
     void schedule(const str &path, const listing &items) {
         std::lock_guard lock(mutex);
-        const auto start = clock::now();
+        const auto start = steady_clock::now();
         if (parent == path && start - scheduled < std::chrono::seconds(5))
             return;
         batch.request_stop();

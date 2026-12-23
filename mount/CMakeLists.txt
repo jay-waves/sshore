@@ -1,69 +1,48 @@
 include(MountDependencies)
 
-# The client and probe use the same SFTP implementation with different serve_mount entry points.
-add_library(ssho-sftp OBJECT 
-    mount_main.cpp 
-    mount_sftp.cpp 
-    mount_watch.cpp
-    mount_link.cpp 
-    snappy_frame.cpp)
-target_include_directories(ssho-sftp PUBLIC .)
-target_link_libraries(ssho-sftp PUBLIC 
-    ssho-transport 
-    unordered_dense::unordered_dense
-    PRIVATE 
-    snappy 
-    crc32c)
+if(WIN32)
+    set(mount_platform windows)
+    set(mount_io windows)
+else()
+    set(mount_platform linux)
+    set(mount_io posix)
+endif()
 
-add_executable(ssho-mount)
+# The probe supplies its own serve_mount entry point.
+add_library(ssho-sftp OBJECT
+    mount_main.cpp mount_sftp.cpp mount_watch.cpp mount_link.cpp
+    ${mount_io}/mount_io.cpp snappy_frame.cpp)
+target_include_directories(ssho-sftp PUBLIC . PRIVATE ${mount_io})
+target_link_libraries(ssho-sftp PUBLIC ssho-transport unordered_dense::unordered_dense
+    PRIVATE snappy crc32c)
+
+add_executable(ssho-mount ${mount_platform}/client.cpp)
+target_include_directories(ssho-mount PRIVATE ${mount_io})
 target_link_libraries(ssho-mount PRIVATE ssho-sftp)
+
+add_executable(ssho-export
+    mount_server.cpp mount_link.cpp snappy_frame.cpp
+    ${mount_io}/mount_io.cpp
+    ${mount_platform}/export.cpp
+    ${mount_platform}/export_fs.cpp)
+target_include_directories(ssho-export PRIVATE .)
+target_link_libraries(ssho-export PRIVATE ssho-transport snappy crc32c llfio::llfio)
+
 if(WIN32)
     include(WinFsp)
-    target_sources(ssho-mount PRIVATE 
-        mount_windows.cpp 
-        mount_client_windows.cpp)
-    target_link_libraries(ssho-mount PRIVATE 
-        WinFsp 
-        advapi32 
-        ws2_32)
+    foreach(target ssho-sftp ssho-export)
+        target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endforeach()
+    target_compile_definitions(ssho-mount PRIVATE NOMINMAX)
+    target_sources(ssho-mount PRIVATE windows/winfsp_bridge.cpp)
+    target_link_libraries(ssho-mount PRIVATE WinFsp advapi32 ws2_32)
+    target_link_libraries(ssho-export PRIVATE advapi32 WIL::WIL MbedTLS::mbedcrypto)
 else()
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(FUSE REQUIRED IMPORTED_TARGET fuse3)
-    target_sources(ssho-mount PRIVATE mount_linux.cpp)
-    target_link_libraries(ssho-mount PRIVATE PkgConfig::FUSE)
-endif()
-
-# The export server has one platform adapter. Keep platform selection and
-# dependencies together, then declare the target once below.
-if(WIN32)
-    set(export_platform_source export_windows.cpp)
-    set(export_platform_libraries
-        advapi32
-        WIL::WIL
-        MbedTLS::mbedcrypto)
-    set(export_compile_definitions NOMINMAX WIN32_LEAN_AND_MEAN)
-else()
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
-    set(export_platform_source export_unix.cpp)
-    set(export_platform_libraries
-        Threads::Threads
-        util
-        OpenSSL::Crypto)
-endif()
-
-add_executable(ssho-export
-    mount_server.cpp
-    mount_link.cpp
-    snappy_frame.cpp
-    ${export_platform_source})
-target_link_libraries(ssho-export PRIVATE
-    ssho-transport
-    snappy
-    crc32c
-    llfio::llfio
-    ${export_platform_libraries})
-if(export_compile_definitions)
-    target_compile_definitions(ssho-export PRIVATE ${export_compile_definitions})
+    target_link_libraries(ssho-mount PRIVATE PkgConfig::FUSE)
+    target_link_libraries(ssho-export PRIVATE Threads::Threads util OpenSSL::Crypto)
 endif()
 
 install(TARGETS ssho-mount ssho-export RUNTIME DESTINATION . COMPONENT ssho)

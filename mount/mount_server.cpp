@@ -130,7 +130,7 @@ struct reply {
         const bool link = st.st_type == std::filesystem::file_type::symlink;
         if (!dir && !link && st.st_type != std::filesystem::file_type::regular)
             throw failure{SSH_FX_OP_UNSUPPORTED};
-        const u32 mode = export_server::file_mode(f, dir, link, u32(st.st_perms));
+        const u32 mode = export_server::file_mode(f, st);
         using namespace std::chrono;
         attributes(st.st_size, mode, u32(duration_cast<seconds>(st.st_atim.time_since_epoch()).count()),
                    u32(duration_cast<seconds>(st.st_mtim.time_since_epoch()).count()));

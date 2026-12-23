@@ -1,7 +1,5 @@
 #pragma once
 
-#ifndef _WIN32
-
 #include <array>
 #include <compare>
 #include <cstdint>
@@ -123,5 +121,3 @@ private:
 };
 
 } // namespace ssho
-
-#endif

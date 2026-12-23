@@ -1,7 +1,7 @@
 # Linux mount adapter
 
 The [native mount target](../mount/CMakeLists.txt) links libfuse3 directly.
-[Callbacks](../mount/mount_linux.cpp) use libfuse high-level paths and private session data.
+[Callbacks](../mount/linux/client.cpp) use libfuse high-level paths and private session data.
 libfuse owns inode lookup and forget bookkeeping.
 
 Each OPENDIR takes a snapshot. READDIR and READDIRPLUS use the next entry index as the

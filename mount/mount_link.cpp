@@ -3,14 +3,7 @@
 #include <cerrno>
 #include <iostream>
 #include <stdexcept>
-#ifdef _WIN32
-#include <winsock2.h>
-#include <windows.h>
-#else
-#include <poll.h>
-#include <unistd.h>
-#endif
-#include <libssh/libssh.h>
+#include "mount_io.hpp"
 
 namespace ssho {
 namespace {
@@ -28,17 +21,6 @@ bool valid_name(str_view name) {
     return !name.empty() && name.size() <= max_root && !name.contains('\0') &&
            name.find_first_of("\r\n") == name.npos;
 }
-}
-
-bool mount_stopped() {
-#ifdef _WIN32
-    DWORD available{};
-    return !PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0, nullptr, &available, nullptr)
-           || available != 0;
-#else
-    pollfd input{STDIN_FILENO, POLLIN, 0};
-    return poll(&input, 1, 0) > 0;
-#endif
 }
 
 void export_link::read_diagnostics() {
@@ -93,14 +75,7 @@ bool export_link::read(char *dest, u32 size) {
         }
         // Wait outside the libssh lock. A read worker may need to reply before
         // the peer can send another request.
-#ifdef _WIN32
-        WSAPOLLFD input{fd, POLLRDNORM, 0};
-        if (WSAPoll(&input, 1, 50) == SOCKET_ERROR)
-#else
-        pollfd input{fd, POLLIN, 0};
-        if (poll(&input, 1, 50) < 0 && errno != EINTR)
-#endif
-            throw std::ios_base::failure("Cannot poll mount channel");
+        wait_mount_channel(fd);
     }
     return true;
 }

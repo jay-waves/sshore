@@ -1,4 +1,6 @@
 #include "export_fs.hpp"
+#include "export_host.hpp"
+#include <libssh/sftp.h>
 #include <algorithm>
 #include <tuple>
 #include <openssl/evp.h>
@@ -137,8 +139,10 @@ vec<directory_entry> directory_cursor::next(usize max_bytes, bool &eof) {
     return entries;
 }
 
-u32 file_mode(const export_fs::io::handle &, bool directory, bool link, u32 permissions) {
-    return (directory ? 0040000 : link ? 0120000 : 0100000) | (permissions & 0777);
+u32 file_mode(const export_fs::io::handle &, const export_fs::io::stat_t &st) {
+    using enum std::filesystem::file_type;
+    return (st.st_type == directory ? S_IFDIR : st.st_type == symlink ? S_IFLNK : S_IFREG)
+           | (st.st_perms & 0777);
 }
 
 void apply_attributes(export_fs::file &file, bool, u32 flags, u32 options,

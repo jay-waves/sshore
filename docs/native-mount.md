@@ -24,8 +24,8 @@ the FUSE or WinFsp callbacks, drive allocation or daemon cleanup.
   replacement and pool expiry and verify it still describes the original file.
 - Compare cold and warm directory walks at equal RTT. Record extra requests, hit rate,
   peak memory and foreground p95 latency. Switch parents during a prefetch batch.
-- Exercise direct and reverse mounts through [FUSE](../mount/mount_linux.cpp) and
-  [WinFsp](../mount/mount_client_windows.cpp). Cancel startup before readiness, request
+- Exercise direct and reverse mounts through [FUSE](../mount/linux/client.cpp) and
+  [WinFsp](../mount/windows/client.cpp). Cancel startup before readiness, request
   overlapping roots and unmount while I/O is pending. Check drive and directory cleanup.
 - Interrupt an SSH connection during a write. Verify that a direct reconnect rejects a
   changed host key, account, home or root. Check for duplicate writes and leaked handles.

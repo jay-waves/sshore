@@ -28,7 +28,7 @@ The [session queue](../mount/mount_scheduler.hpp) prioritizes up to 32 interacti
 before a waiting bulk call. Each libssh session admits one owner. A bulk read or write
 starts with a 2 MiB budget and can grow to 16 MiB. It drains replies before yielding.
 The [Linux adapter](libfuse.md) and
-[Windows adapter](../mount/mount_client_windows.cpp) share the same request engine.
+[Windows adapter](../mount/windows/client.cpp) share the same request engine.
 
 ## Benchmarks
 

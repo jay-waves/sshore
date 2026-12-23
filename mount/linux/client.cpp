@@ -1,7 +1,7 @@
 #define FUSE_USE_VERSION 35
 #include <fuse3/fuse.h>
 #include "mount_sftp.hpp"
-#include "mount_point_linux.hpp"
+#include "mount_point.hpp"
 #include <cerrno>
 #include <ctime>
 #include <csignal>

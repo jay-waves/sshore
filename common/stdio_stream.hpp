@@ -2,8 +2,6 @@
 
 #include "coroutines.hpp"
 
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
 #ifdef _WIN32
 #include <io.h>
 #include <windows.h>
@@ -36,9 +34,9 @@
 
 namespace ssho {
 
-inline bool configure_binary_stdio() noexcept {
+inline bool configure_binary_stdio([[maybe_unused]] bool input = true) noexcept {
 #ifdef _WIN32
-    return _setmode(0, _O_BINARY) != -1 && _setmode(1, _O_BINARY) != -1;
+    return (!input || _setmode(0, _O_BINARY) != -1) && _setmode(1, _O_BINARY) != -1;
 #else
     return true;
 #endif

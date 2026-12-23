@@ -1,5 +1,4 @@
-#define NOMINMAX
-#include "mount_windows.hpp"
+#include "winfsp_bridge.hpp"
 #include <cstdint>
 #include <cstring>
 #include <cwchar>

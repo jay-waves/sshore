@@ -1,7 +1,5 @@
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
 #include "tunnel_main.hpp"
-#include "tunnel_client.hpp"
+#include "tunnel_client_impl.hpp"
 #include "byte_order.hpp"
 #include "tunnel_pool.hpp"
 #include "windows/pipe.hpp"

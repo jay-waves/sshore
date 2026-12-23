@@ -25,16 +25,16 @@ struct filesystem_space {
 };
 
 struct attribute_update {
-    std::optional<u64> size;
-    std::optional<u32> mode, atime, mtime;
-    std::optional<bool> read_only;
+    opt<u64> size;
+    opt<u32> mode, atime, mtime;
+    opt<bool> read_only;
     bool shrink_only{};
 };
 
 class sftp_mount {
     csio::io_context &context;
     csio::tcp_socket *socket;
-    std::unique_ptr<sftp_session_struct, void (*)(sftp_session_struct *)> sftp;
+    box<sftp_session_struct, void (*)(sftp_session_struct *)> sftp;
     str root{"/"}, home{"/"}, hostname;
     bool windows_paths{};
     bool writable;
@@ -60,7 +60,7 @@ class sftp_mount {
     int read_directory(const str &, listing *, session_queue::lease &, std::stop_token = {});
     list_result load_list(const str &, std::stop_token);
     filesystem_space volume{};
-    std::chrono::steady_clock::time_point volume_expires{};
+    steady_clock::time_point volume_expires{};
     read_cache<sftp_file> reads;
     struct {
         u64 watch_acks{}, watch_errors{}, changes{}, resets{};
@@ -114,9 +114,7 @@ struct mount_lifetime {
     bool disconnected{}, stream{};
     std::uintptr_t stop_pipe{};
     str visit_history{};
-#ifdef _WIN32
     bool mirror{};
-#endif
     void announce(sftp_mount &);
     void wait(sftp_mount &, std::stop_token = {});
 };
