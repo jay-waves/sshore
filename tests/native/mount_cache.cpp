@@ -82,6 +82,22 @@ TEST_CASE("mount-cache: directory budget and expiry") {
     REQUIRE_FALSE(directories.list("/", now));
 }
 
+TEST_CASE("mount-cache: speculative listings yield to foreground listings") {
+    metadata_cache cache;
+    auto now = std::chrono::steady_clock::now();
+    auto listing1 = std::make_shared<listing>(1);
+    cache.remember_list("/", listing1, now);
+    cache.remember_list("/child", listing1, now, true);
+    cache.invalidate("/child", false);
+    REQUIRE(cache.list("/", now));
+    REQUIRE_FALSE(cache.list("/child", now));
+    cache.remember_list("/child", listing1, now, true);
+    cache.remember_list("/other", std::make_shared<listing>(metadata_cache::entry_limit - 1), now);
+    CHECK_FALSE(cache.list("/child", now));
+    CHECK(cache.list("/", now));
+    CHECK(cache.list("/other", now));
+}
+
 TEST_CASE("mount-cache: handle identity and close") {
     metadata_cache directories, cache;
     directories.remember_file(&cache, attrs{42, 0, false});

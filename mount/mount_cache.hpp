@@ -113,7 +113,7 @@ class metadata_cache {
         recent.erase(item);
     }
 
-    node *lookup(auto &index, auto key, clock::time_point now) {
+    node *lookup(auto &index, auto key, clock::time_point now, bool promote = true) {
         auto it = index.find(key);
         if (it == index.end())
             return nullptr;
@@ -122,12 +122,13 @@ class metadata_cache {
             erase(item);
             return nullptr;
         }
-        recent.splice(recent.begin(), recent, item);
+        if (promote)
+            recent.splice(recent.begin(), recent, item);
         return &*item;
     }
 
     void insert(std::string_view path, const void *handle, std::optional<attrs> info,
-                directory_snapshot entries, clock::time_point now) {
+                directory_snapshot entries, clock::time_point now, bool speculative = false) {
         if (path.size() > 4096)
             return;
         const auto expiry = now + std::chrono::seconds(entries ? 5 : 1);
@@ -151,6 +152,8 @@ class metadata_cache {
         bytes += cost;
         recent.push_front({str(path), handle, info, entries, expiry, cost});
         auto item = recent.begin();
+        if (speculative)
+            recent.splice(recent.end(), recent, item);
         if (entries)
             directories.emplace(item->path, item);
         else if (handle)
@@ -168,12 +171,12 @@ class metadata_cache {
     metadata_cache(const metadata_cache &) = delete;
     metadata_cache &operator=(const metadata_cache &) = delete;
 
-    void invalidate(str_view dir) {
+    void invalidate(str_view dir, bool include_parent = true) {
         for (auto it = recent.begin(); it != recent.end();) {
             auto item = it++;
             if (dir.empty() || (!item->handle &&
                 (mount_subtree(dir, item->path) ||
-                 (item->entries && item->path == mount_parent(dir)))))
+                 (include_parent && item->entries && item->path == mount_parent(dir)))))
                 erase(item);
         }
     }
@@ -188,14 +191,14 @@ class metadata_cache {
         insert(path, nullptr, info, {}, now);
     }
 
-    directory_snapshot list(std::string_view path, clock::time_point now = clock::now()) {
-        auto item = lookup(directories, path, now);
+    directory_snapshot list(std::string_view path, clock::time_point now = clock::now(), bool promote = true) {
+        auto item = lookup(directories, path, now, promote);
         return item ? item->entries : nullptr;
     }
 
     void remember_list(std::string_view path, directory_snapshot items,
-                       clock::time_point now = clock::now()) {
-        insert(path, nullptr, {}, std::move(items), now);
+                       clock::time_point now = clock::now(), bool speculative = false) {
+        insert(path, nullptr, {}, std::move(items), now, speculative);
     }
 
     const attrs *file(const void *handle) {

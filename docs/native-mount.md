@@ -20,6 +20,10 @@ the FUSE or WinFsp callbacks, drive allocation or daemon cleanup.
 
 ## Filesystem checks
 
+- Compare WinFsp attribute-only OPEN/CLOSE counts. Keep a handle open across rename,
+  replacement and pool expiry and verify it still describes the original file.
+- Compare cold and warm directory walks at equal RTT. Record extra requests, hit rate,
+  peak memory and foreground p95 latency. Switch parents during a prefetch batch.
 - Exercise direct and reverse mounts through [FUSE](../mount/mount_linux.cpp) and
   [WinFsp](../mount/mount_client_windows.cpp). Cancel startup before readiness, request
   overlapping roots and unmount while I/O is pending. Check drive and directory cleanup.

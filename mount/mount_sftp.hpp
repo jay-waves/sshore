@@ -50,14 +50,15 @@ class sftp_mount {
     void offer_events();
     bool poll_events();
     void watch(const str &, bool directory);
-    void invalidate(str_view);
+    void invalidate(str_view, bool include_parent = true);
     using list_result = std::expected<directory_snapshot, int>;
     struct pending_list {
         u64 generation;
         std::shared_future<list_result> future;
     };
     ankerl::unordered_dense::map<str, pending_list> pending_lists;
-    int read_directory(const str &, listing *, session_queue::lease &);
+    int read_directory(const str &, listing *, session_queue::lease &, std::stop_token = {});
+    list_result load_list(const str &, std::stop_token);
     filesystem_space volume{};
     std::chrono::steady_clock::time_point volume_expires{};
     read_cache<sftp_file> reads;
@@ -67,6 +68,8 @@ class sftp_mount {
     } stats;
     int error() const;
     void initialize(bool measure, const str &request);
+    struct directory_prefetch;
+    box<directory_prefetch> prefetch;
 
   public:
     ~sftp_mount();
@@ -86,6 +89,9 @@ class sftp_mount {
     int stat(const str &, attrs &);
     int readlink(const char *, char *, size_t);
     list_result list(const str &);
+    void start_prefetch(const str &history);
+    void stop_prefetch();
+    u64 metadata_epoch();
     int check_empty(const str &);
     int open(const str &, sftp_file &, int flags = 0, unsigned mode = 0);
     result<bool, int> match_sha256(const str &, const arr<u8, 32> &);
@@ -107,6 +113,7 @@ struct mount_lifetime {
     str hostname, destination;
     bool disconnected{}, stream{};
     std::uintptr_t stop_pipe{};
+    str visit_history{};
 #ifdef _WIN32
     bool mirror{};
 #endif

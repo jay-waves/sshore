@@ -5,12 +5,15 @@
 #include "mount_sftp.hpp"
 #include "mount_mirror_windows.hpp"
 #include <algorithm>
+#include <condition_variable>
 #include <fcntl.h>
 #include <iostream>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 
 namespace ssho {
 namespace winfsp {
@@ -51,9 +54,78 @@ NTSTATUS status(int rc) {
     return rc ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS;
 }
 
+// The pool owns one reference. Expiry and watch invalidation cannot rebind
+// a WinFsp file that still owns its own reference.
+class metadata_pool {
+    using clock = std::chrono::steady_clock;
+    using lease = arc<sftp_file_struct>;
+    struct item {
+        str path;
+        lease file;
+        clock::time_point expires;
+    };
+    sftp_mount &remote;
+    std::mutex mutex;
+    std::condition_variable_any changed;
+    std::list<item> entries;
+    u64 epoch{};
+    std::jthread timer;
+
+    void expire(std::stop_token stop) {
+        std::unique_lock lock(mutex);
+        while (!stop.stop_requested()) {
+            if (entries.empty()) {
+                changed.wait(lock, stop, [&] { return !entries.empty(); });
+                continue;
+            }
+            auto next = entries.front().expires;
+            if (next > clock::now()) {
+                changed.wait_until(lock, stop, next, [] { return false; });
+                continue;
+            }
+            auto file = std::move(entries.front().file);
+            entries.pop_front();
+            lock.unlock();
+            file.reset();
+            lock.lock();
+        }
+    }
+
+  public:
+    explicit metadata_pool(sftp_mount &owner) : remote(owner) {}
+
+    int acquire(const str &path, lease &out) {
+        std::lock_guard lock(mutex);
+        const auto current = remote.metadata_epoch();
+        if (epoch != current) {
+            entries.clear();
+            epoch = current;
+        }
+        const auto now = clock::now();
+        while (!entries.empty() && entries.front().expires <= now)
+            entries.pop_front();
+        if (auto it = std::ranges::find(entries, path, &item::path); it != entries.end()) {
+            out = it->file;
+            return 0;
+        }
+        sftp_file file{};
+        if (int rc = remote.open(path, file))
+            return rc;
+        out = lease(file, [owner = &remote](sftp_file handle) { owner->close(handle); });
+        if (entries.size() < 64) {
+            if (!timer.joinable())
+                timer = std::jthread([this](std::stop_token stop) { expire(stop); });
+            entries.push_back({path, out, now + std::chrono::seconds(5)});
+            changed.notify_one();
+        }
+        return 0;
+    }
+};
+
 struct context {
     sftp_mount &remote;
     const volume_mirror &mirror;
+    metadata_pool pool{remote};
     static constexpr attrs ancestor{0, 0, true};
 
     int lookup(const volume_path &location, attrs &info) {
@@ -66,6 +138,7 @@ struct context {
         str path;
         std::mutex init;
         sftp_file handle{};
+        arc<sftp_file_struct> metadata;
         bool directory{}, writable{}, append_only{}, synthetic{};
     };
 
@@ -97,8 +170,15 @@ struct context {
         file->directory = info.directory;
         file->writable = write && !info.directory;
         file->append_only = write == FILE_APPEND_DATA;
-        // Bind data handles at open so a rename cannot redirect the first read.
-        if (!info.directory && (create || write || (remote.read_write() &&
+        constexpr auto query = FILE_READ_ATTRIBUTES | FILE_READ_EA | READ_CONTROL | SYNCHRONIZE;
+        if (!remote.read_write() && !info.directory && !info.symlink &&
+            (r.access & FILE_READ_ATTRIBUTES) && !(r.access & ~query)) {
+            if (int rc = pool.acquire(file->path, file->metadata))
+                return status(rc);
+            file->handle = file->metadata.get();
+            if (int rc = remote.fstat(file->handle, info))
+                return status(rc);
+        } else if (!info.directory && (create || write || (remote.read_write() &&
             (r.access & (FILE_READ_DATA | FILE_WRITE_ATTRIBUTES))))) {
             int flags = write ? (r.access & FILE_READ_DATA ? O_RDWR : O_WRONLY) : O_RDONLY;
             if (file->append_only)
@@ -252,11 +332,13 @@ struct context {
             // The bridge takes file.io exclusively for Close, including forced unmount.
             std::unique_ptr<opened> owned(file);
             *slot = nullptr;
-            if (owned->handle)
+            if (owned->handle && !owned->metadata)
                 remote.close(owned->handle);
             return STATUS_SUCCESS;
         }
         if (r.op == op::read) {
+            if (file->metadata)
+                return STATUS_ACCESS_DENIED;
             if (file->directory)
                 return STATUS_FILE_IS_A_DIRECTORY;
             {
@@ -352,6 +434,7 @@ int serve_mount(sftp_mount &remote, str point, mount_lifetime &lifetime) {
             lifetime.destination += part;
         }
     }
+    remote.start_prefetch(lifetime.visit_history);
     winfsp::context state{remote, mirror};
     auto path = volume_mirror::utf16(point);
     auto mount = winfsp::start(state, path.data(), !remote.read_write(), sd.get());

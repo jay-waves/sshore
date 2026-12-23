@@ -39,5 +39,14 @@ requests and per-opcode counts, wire bytes, total time and longest wait in nanos
 ## Change notification and teardown
 
 Read-only attributes expire after one second and directory listings after five seconds.
+WinFsp shares up to 64 read-only attribute handles for five seconds. Active references
+keep their original file identity after eviction.
+
+Read-only mounts [prefetch](../mount/mount_prefetch.hpp) up to ten visible subdirectories.
+Four workers share the session queue and yield to foreground requests. Larger directories
+only prefetch children visited in the last 30 days. Direct daemon mounts keep hashed visits
+in the user's cache by account, SSH destination, user and export root. Reverse mounts use
+session history.
+
 Writable mounts bypass these caches. Closing stdin requests shutdown. Direct mounts reconnect after
 transport loss. Reverse mounts exit. See [remaining migration work](HANDOFF.md).

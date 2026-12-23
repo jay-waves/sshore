@@ -126,8 +126,9 @@ void sftp_mount::watch(const str &path, bool directory) {
         dirs.push_front({str(name)});
         it = dirs.begin();
     }
+    // Subscribing to a child does not signal a change in the parent listing.
     if (!it->confirmed)
-        invalidate(it->name);
+        invalidate(it->name, false);
     it->deadline = now + 3s;
     // Splicing preserves node addresses. Pending nodes stay pinned until STATUS.
     it->pending = ssho_watch_begin(sftp.get(), it->name.c_str(), remove.c_str(), &*it) == SSH_OK;
@@ -137,9 +138,9 @@ void sftp_mount::watch(const str &path, bool directory) {
     }
 }
 
-void sftp_mount::invalidate(str_view wire) {
+void sftp_mount::invalidate(str_view wire, bool include_parent) {
     ++generation;
-    cache.invalidate(wire);
+    cache.invalidate(wire, include_parent);
     for (const auto &[file, dir] : handle_dirs) {
         if (mount_subtree(wire, dir)) {
             reads.forget(file);

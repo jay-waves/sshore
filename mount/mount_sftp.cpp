@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include "mount_watch.hpp"
+#include "mount_prefetch.hpp"
 #include "snappy_frame.hpp"
 #include "ssh_client.hpp"
 #include "mount_protocol.hpp"
@@ -290,28 +291,58 @@ int sftp_mount::readlink(const char *path, char *out, size_t capacity) {
     return 0;
 }
 
-sftp_mount::list_result sftp_mount::list(const str &path) {
+u64 sftp_mount::metadata_epoch() {
     auto guard = queue.acquire();
+    return generation;
+}
+
+void sftp_mount::start_prefetch(const str &history) {
+    if (!writable)
+        prefetch = std::make_unique<directory_prefetch>(*this, history);
+}
+
+void sftp_mount::stop_prefetch() {
+    prefetch.reset();
+}
+
+sftp_mount::list_result sftp_mount::list(const str &path) {
+    auto items = load_list(path, {});
+    // A foreground caller can join a batch just as the user switches directories.
+    while (!items && items.error() == -ECANCELED)
+        items = load_list(path, {});
+    if (items && prefetch)
+        prefetch->schedule(path, **items);
+    return items;
+}
+
+sftp_mount::list_result sftp_mount::load_list(const str &path, std::stop_token stop) {
+    const bool background = stop.stop_possible();
+    auto guard = queue.acquire(background);
+    if (stop.stop_requested())
+        return std::unexpected(-ECANCELED);
     if (!poll_events())
         return std::unexpected(-EIO);
     watch(path, true);
     const auto epoch = generation;
     auto load = [&]() -> list_result {
         auto items = std::make_shared<listing>();
-        if (int rc = read_directory(path, items.get(), guard))
+        if (int rc = read_directory(path, items.get(), guard, stop))
             return std::unexpected(rc);
-        if (!writable && epoch == generation)
-            cache.remember_list(path, items);
+        if (!writable && epoch == generation && !stop.stop_requested())
+            cache.remember_list(path, items, std::chrono::steady_clock::now(), background);
         return items;
     };
     if (writable)
         return load();
-    if (auto hit = cache.list(path)) {
-        ++stats.list_hits;
+    if (auto hit = cache.list(path, std::chrono::steady_clock::now(), !background)) {
+        if (!background)
+            ++stats.list_hits;
         return hit;
     }
     // READDIR yields the session between entries. Never wait while holding it.
     if (auto it = pending_lists.find(path); it != pending_lists.end() && it->second.generation == epoch) {
+        if (background)
+            return std::unexpected(-ECANCELED);
         auto pending = it->second.future;
         guard.unlock();
         return pending.get();
@@ -331,8 +362,10 @@ int sftp_mount::check_empty(const str &path) {
     return read_directory(path, nullptr, guard);
 }
 
-int sftp_mount::read_directory(const str &path, listing *items, session_queue::lease &guard) {
+int sftp_mount::read_directory(const str &path, listing *items, session_queue::lease &guard,
+                               std::stop_token stop) {
     const auto epoch = generation;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     std::unique_ptr<sftp_dir_struct, decltype(&sftp_closedir)> dir(
         sftp_opendir(sftp.get(), path.c_str()), sftp_closedir);
     if (!dir)
@@ -341,6 +374,8 @@ int sftp_mount::read_directory(const str &path, listing *items, session_queue::l
     for (;;) {
         if (queue.pending())
             queue.yield(guard, true);
+        if (stop.stop_possible() && (stop.stop_requested() || std::chrono::steady_clock::now() >= deadline))
+            return -ECANCELED;
         attributes a(sftp_readdir(sftp.get(), dir.get()));
         if (!a) {
             if (!sftp_dir_eof(dir.get()))
@@ -353,7 +388,7 @@ int sftp_mount::read_directory(const str &path, listing *items, session_queue::l
         if (!items)
             return -ENOTEMPTY;
         if (auto info = describe(a.get())) {
-            if (!writable && epoch == generation)
+            if (!writable && !stop.stop_possible() && epoch == generation)
                 cache.remember(prefix + child, info);
             items->push_back({std::move(child), *info});
         }

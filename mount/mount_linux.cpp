@@ -96,6 +96,7 @@ static void enable_writes(fuse_operations &ops) {
 }
 
 int serve_mount(sftp_mount &mount, str point, mount_lifetime &lifetime) {
+    mount.start_prefetch(lifetime.visit_history);
     mount_directory directory;
     if (point.empty()) {
         point = directory.prepare(lifetime.hostname, mount.remote_root(), mount.uses_windows_paths());

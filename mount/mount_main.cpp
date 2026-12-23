@@ -68,6 +68,7 @@ int run(int argc, char **argv) {
         ("mount-point", "Local mount point", cxxopts::value<std::string>())
         ("remote-root", "SFTP directory (relative paths and ~ start at login home)", cxxopts::value<std::string>());
     options.add_options()("read-only", "Disable remote changes (default allows writes and deletion)");
+    options.add_options()("visit-history", "Read-only directory history file", cxxopts::value<str>());
 #ifdef _WIN32
     options.add_options()("mirror", "Expose the remote subtree under its full path");
 #endif
@@ -94,7 +95,10 @@ int run(int argc, char **argv) {
     const bool writable = !args["read-only"].as<bool>();
     const bool measure = args["stats"].as<bool>();
     auto serve = [&](sftp_mount &remote, const str &point, mount_lifetime &lifetime) {
+        if (args.count("visit-history"))
+            lifetime.visit_history = required("visit-history");
         int rc = serve_mount(remote, point, lifetime);
+        remote.stop_prefetch();
         if (remote.measuring())
             remote.report(std::cerr);
         return lifetime.disconnected ? transport_lost : rc;
