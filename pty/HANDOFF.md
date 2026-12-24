@@ -1,5 +1,15 @@
 # Remaining PTY work
 
+## Go SSH boundaries
+
+- [Account connections](../cmd/sshore/ssh_connection.go) still use Go SSH for remote
+  commands, [shell tasks](../cmd/sshore/ssh_task.go) and [peer links](../cmd/sshore/daemon_peer.go).
+  A native replacement would need both exec and TCP forwarding on one authenticated connection.
+- [WSL guest login](../internal/ssh/wsl_worker.go) and the [Linux guest server](../cmd/sshore/dial_linux.go)
+  use Go SSH. The [managed PTY client](../internal/pty/managed.go) also speaks SSH to a native worker.
+- [Ping](../cmd/sshore/ssh_ping.go) and [copy-id](../internal/ssh/copy_id.go) still use Go SSH.
+  Keep these callers in scope when assessing whether the Go transport can be retired.
+
 ## Managed shell transport
 
 - Verify [dial](../cmd/sshore/server_stdio.go) on TCP and WSL, including concurrent exec,

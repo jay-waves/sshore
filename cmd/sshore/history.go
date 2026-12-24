@@ -112,18 +112,6 @@ func updateHistory(run func(*bolt.Tx) error) error {
 	return historyTransaction(root, true, run)
 }
 
-// A read of a missing key leaves dst untouched.
-func readBucketJSON(bucket *bolt.Bucket, key []byte, dst any) (bool, error) {
-	if bucket == nil {
-		return false, nil
-	}
-	data := bucket.Get(key)
-	if data == nil {
-		return false, nil
-	}
-	return true, json.Unmarshal(data, dst)
-}
-
 func readHistoryRows[T any](tx *bolt.Tx, name []byte, validate func(T) error) ([]T, error) {
 	bucket := tx.Bucket(name)
 	if bucket == nil {

@@ -27,17 +27,6 @@ func writeStateJSON(path string, value any) error {
 	return writeStateFile(path, data)
 }
 
-func marshalBoundedStateJSON(path string, value any, maxBytes int) ([]byte, error) {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return nil, err
-	}
-	if maxBytes > 0 && len(data) > maxBytes {
-		return nil, fmt.Errorf("state record is too large: %s", path)
-	}
-	return data, nil
-}
-
 // writeStateFile replaces metadata only after a complete private write. File transfers use
 // no-overwrite publication instead.
 func writeStateFile(path string, data []byte) error {

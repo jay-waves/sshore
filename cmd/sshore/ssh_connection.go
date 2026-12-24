@@ -58,7 +58,7 @@ func confirmSSHHost(ctx context.Context, prompt string) (bool, error) {
 }
 
 func readSSHLine(ctx context.Context, prompt string) (string, error) {
-	return readSSHInput(ctx, func(input *termui.Input) (string, error) { return input.Read(prompt, false) })
+	return readSSHInput(ctx, func(input *termui.Input) (string, error) { return input.Read(prompt) })
 }
 
 func readSSHInput(ctx context.Context, read func(*termui.Input) (string, error)) (string, error) {

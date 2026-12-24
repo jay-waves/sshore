@@ -71,10 +71,6 @@ func (w *consoleWriter) flush() {
 	}
 }
 
-func WriteConsoleBody(out io.Writer, body string) {
-	writeConsoleBody(out, body, true)
-}
-
 func writeConsoleBody(out io.Writer, body string, color bool) {
 	if body == "" {
 		return
@@ -238,23 +234,41 @@ func (c *Console) statusCellsLocked() []byte {
 	return []byte(fmt.Sprintf("\x1b[%d;1H\x1b[48;5;236m\x1b[38;5;252m%s%s%s\x1b[0m", rows, left, strings.Repeat(" ", padding), right))
 }
 
+type completionCycle struct {
+	line       []rune
+	pos        int
+	candidates [][]rune
+	selected   int
+	pending    []rune
+	pendingPos int
+}
+
+// cycle inserts the next candidate while retaining text after the cursor.
+func (c *completionCycle) cycle() {
+	c.selected = (c.selected + 1) % len(c.candidates)
+	c.pending = append([]rune(nil), c.line[:c.pos]...)
+	c.pending = append(c.pending, c.candidates[c.selected]...)
+	c.pending = append(c.pending, c.line[c.pos:]...)
+	c.pendingPos = c.pos + len(c.candidates[c.selected])
+}
+
 type consoleCompletion struct {
 	mu      sync.Mutex
 	current readline.AutoCompleter
-	cycle   pathCompletion
+	cycle   completionCycle
 }
 
 func (c *consoleCompletion) set(complete readline.AutoCompleter) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.current, c.cycle = complete, pathCompletion{}
+	c.current, c.cycle = complete, completionCycle{}
 }
 
 func (c *consoleCompletion) filter(r rune) (rune, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if r != readline.CharTab {
-		c.cycle = pathCompletion{}
+		c.cycle = completionCycle{}
 	}
 	return r, r != readline.CharCtrlZ
 }
