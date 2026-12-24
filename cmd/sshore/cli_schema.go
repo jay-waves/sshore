@@ -588,6 +588,10 @@ In a shell, Ctrl+B s opens the command console and Ctrl+B d detaches.
 const connectionFlags = "--no-escape"
 const terminalStartupFlags = connectionFlags + " --no-login --no-profile"
 
+func runPendingPinCommand(parsed cliArguments) (int, error) {
+	return 1, fmt.Errorf("%s is not implemented yet", parsed.command)
+}
+
 var cliCommands map[string]cliSpec
 
 func init() {
@@ -639,9 +643,6 @@ Create a key at a separate path
 Read commands from stdin without a PTY
   ssho shell -T work < script.sh
 
-Protect a running shell from disconnects (run inside the shell)
-  ssho detach --persist
-
 Open WSL directly from Windows
   ssho shell Ubuntu22
 
@@ -667,10 +668,20 @@ Resume a detached session by unique ID prefix (2–8 hex digits)
 `,
 		},
 		"detach": {
-			run: runDetach, group: groupShell, summary: "Detach or protect the current shell", aliases: []string{"d"},
-			flags:    []string{"--persist", "--ttl"},
+			run: runDetach, group: groupShell, summary: "Leave the current shell running", aliases: []string{"d"},
+			flags:    []string{"--ttl"},
 			hasHelp:  true,
-			examples: "Protect the current shell and stay attached\n  ssho detach --persist\n\nDetach and keep the shell for two hours\n  ssho detach --ttl 2h\n",
+			examples: "Detach and keep the shell for two hours\n  ssho detach --ttl 2h\n",
+		},
+		"pin": {
+			run: runPendingPinCommand, group: groupShell, summary: "Keep a shell across disconnects (planned)",
+			max: 1, flags: []string{"--ttl"}, hasHelp: true,
+			examples: "Protect the current shell (planned)\n  ssho pin\n\nProtect a shell by ID for two hours (planned)\n  ssho pin 7afe22 --ttl 2h\n",
+		},
+		"unpin": {
+			run: runPendingPinCommand, group: groupShell, summary: "Remove shell protection without exiting (planned)",
+			max: 1, hasHelp: true,
+			examples: "Remove protection from the current shell or a shell by ID (planned)\n  ssho unpin\n  ssho unpin 7afe22\n",
 		},
 		"pslist": {
 			run: runPSList, group: groupTask, summary: "Show task details", aliases: []string{"ps"},

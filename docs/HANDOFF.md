@@ -2,6 +2,24 @@
 
 现有分工见[网络架构](network.md)。探索性方案见 [TODO](TODO.md)。
 
+## 会话保护（仅完成 CLI 声明）
+
+[CLI schema](../cmd/sshore/cli_schema.go) 已删除 `detach --persist`，新增 `pin` 和 `unpin`。
+两个新命令暂时返回未实现错误。当前普通 detach 仍会永久 pin，attach 后仍保留保护。
+
+目标语义：
+
+- `detach` 和 Ctrl+B d 只提供临时保护，直到下一次 attach 成功。`detach --ttl 2h`
+  限制等待接管的时间。接管失败保留临时保护，成功后只解除临时保护。
+- `pin [ID] [--ttl DURATION]` 设置独立的显式保护，默认无限期，跨 detach 和 attach 保留。
+  两个新命令省略 ID 时都操作当前 shell。
+- `unpin [ID]` 只取消显式保护，保留当前连接和已有的 detach 临时保护。
+  已连接的 shell 恢复普通断线回收策略。立即终止仍用 `kill`。
+
+后续在 [session](../cmd/sshore/session.go) 中分开管理两类保护，接通命令和控制台，
+清理旧的 `--persist` 分支、帮助和审计逻辑，同步 README、会话文档和集成测试。
+覆盖重新接管后断线、接管失败、两类保护独立到期和 unpin 后继续使用。
+
 ## SSH 与会话
 
 - 验证 [TCP 和 WSL](../cmd/sshore/server_stdio.go) 上并发 exec、半关闭、取消和退出码互不影响。

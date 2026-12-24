@@ -183,7 +183,7 @@ func (c *commandConsole) readCommand(line string) (cliArguments, bool) {
 	case errors.Is(err, errHelp) || parsed.command == "help" && err == nil:
 		help := consoleHelp
 		if c.attached {
-			help += "\ndetach [--ttl DURATION] Keep the shell and leave\ndetach --persist Keep the shell and stay attached"
+			help += "\ndetach [--ttl DURATION] Keep the shell and leave"
 		}
 		c.show(help + "\n\n" + strings.TrimRight(inventoryStateHelp, "\n"))
 	case err != nil:
