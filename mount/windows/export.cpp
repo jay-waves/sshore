@@ -139,6 +139,10 @@ vec<directory_entry> directory_cursor::next(usize max_bytes, bool &eof) {
         impl->offset = 0;
         try {
             auto batch = wil::GetFileInfo<FileFullDirectoryInfo>(impl->handle.native_handle().h);
+            if (!batch) {
+                eof = true;
+                break;
+            }
             for (const auto &item : wil::create_next_entry_offset_iterator(batch.get())) {
                 wstr_view name(item.FileName, item.FileNameLength / sizeof(wchar_t));
                 if (name == L"." || name == L".." || (impl->filter_root && hidden_root_name(name)) ||
@@ -153,10 +157,6 @@ vec<directory_entry> directory_cursor::next(usize max_bytes, bool &eof) {
                                          seconds(item.LastAccessTime), seconds(item.LastWriteTime)});
             }
         } catch (const wil::ResultException &error) {
-            if (HRESULT_CODE(error.GetErrorCode()) == ERROR_NO_MORE_FILES) {
-                eof = true;
-                break;
-            }
             throw_system_error(error);
         }
     }
@@ -229,10 +229,10 @@ str host_name() {
 }
 
 export_fs::path login_home() {
-    auto home = wil::TryGetEnvironmentVariableW<wstr>(L"USERPROFILE");
-    if (home.empty() || !export_fs::path(home).is_absolute())
+    auto home = wil::TryGetEnvironmentVariableW(L"USERPROFILE");
+    if (!home || !export_fs::path(home.get()).is_absolute())
         throw std::runtime_error("Missing login home");
-    return std::filesystem::canonical(home);
+    return std::filesystem::canonical(home.get());
 }
 void configure_stdio() {
     _setmode(_fileno(stdin), _O_BINARY);
