@@ -16,9 +16,10 @@ import (
 	"time"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
-	"github.com/jay-waves/sshore/internal/pty"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
+	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/term"
+	"golang.org/x/crypto/ssh"
 	xterm "golang.org/x/term"
 )
 
@@ -42,9 +43,18 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 		connection.RequireKnownHost = true
 		connection.Confirm, connection.Secret = nil, nil
 	}
-	connection = withDial(withSSHDiagnostics(connection, diagnostics), req)
-	pipes, err := openAccountChannel(lifetime, connection, diagnostics)
+	client, err := dialAccount(lifetime, withSSHDiagnostics(connection, diagnostics), diagnostics)
 	if err != nil {
+		cancel()
+		return nil, err
+	}
+	stopClient := context.AfterFunc(lifetime, func() { client.Close() })
+	pipes, err := startDial(lifetime, client, req, diagnostics)
+	if err != nil {
+		if o.wslDistribution == "" && canPlainRemoteShell(*o) && plainShellCause(err) && stopClient() {
+			cancel()
+			return nil, &plainRemoteShell{client}
+		}
 		cancel()
 		return nil, err
 	}
@@ -175,9 +185,10 @@ func remoteSetupExit(pipes *sshio.Process) error {
 	return fmt.Errorf("remote shell setup ended before the handshake completed: %w", io.EOF)
 }
 
-// errPlainRemoteShell asks the client to open an ordinary SSH PTY.
-// The managed service was missing or rejected the protocol version.
-var errPlainRemoteShell = errors.New("plain remote shell")
+// A failed service probe can leave the authenticated connection usable.
+type plainRemoteShell struct{ client *sshio.Client }
+
+func (*plainRemoteShell) Error() string { return "plain remote shell" }
 
 func canPlainRemoteShell(o options) bool {
 	if o.local || o.reconnecting || o.pin || o.noLogin || o.noProfile || o.session != "" {
@@ -201,16 +212,16 @@ func runPlainShellWorker(args []string) (int, error) {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	return runPlainRemoteShell(ctx, options{host: args[0], sshDirectory: args[1],
-		ssh: args[3 : 3+sshCount], argv: args[3+sshCount:], environment: os.Environ()})
+		ssh: args[3 : 3+sshCount], argv: args[3+sshCount:], environment: os.Environ()}, nil)
 }
 
-func runPlainRemoteShell(ctx context.Context, o options) (int, error) {
+func runPlainRemoteShell(ctx context.Context, o options, client *sshio.Client) (int, error) {
 	logutil.New(os.Stderr).Warn("Remote ssho is unavailable or incompatible. Starting a plain shell; detach, mount, and tunnel are unavailable.")
-	path, err := nativeWorkerPath("ssho-pty")
-	if err != nil {
-		return 1, err
-	}
 	if o.wslDistribution != "" {
+		path, err := nativeWorkerPath("ssho-pty")
+		if err != nil {
+			return 1, err
+		}
 		args := []string{"--plain-wsl", o.wslDistribution}
 		if len(o.argv) > 0 {
 			args = append(args, "--")
@@ -220,14 +231,32 @@ func runPlainRemoteShell(ctx context.Context, o options) (int, error) {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		return commandResult(cmd.Run())
 	}
-	dest, err := sshio.ResolveDirectDestination(ctx, withSSHDiagnostics(sshConnectionOptions(o), os.Stderr))
+	return runPlainSSH(ctx, o, client)
+}
+
+func runPlainSSH(ctx context.Context, o options, client *sshio.Client) (int, error) {
+	// A server can close the connection after rejecting the probe. Only retry
+	// opening a channel, never a PTY or a command that may already have run.
+	reuse := client != nil
+	if !reuse {
+		var err error
+		client, err = sshio.Dial(ctx, withSSHDiagnostics(sshConnectionOptions(o), os.Stderr))
+		if err != nil {
+			return 1, err
+		}
+	}
+	defer client.Close()
+	stop := context.AfterFunc(ctx, func() { client.Close() })
+	defer stop()
+	session, err := client.NewSession()
 	if err != nil {
+		if reuse && ctx.Err() == nil && sshio.IsConnectionLoss(err) {
+			client.Close()
+			return runPlainSSH(ctx, o, nil)
+		}
 		return 1, err
 	}
-	args, secret, err := nativeSSHArgs(ctx, dest, promptSSHSecret)
-	if err != nil {
-		return 1, err
-	}
+	defer session.Close()
 	input, output := int(os.Stdin.Fd()), int(os.Stdout.Fd())
 	cols, rows, err := xterm.GetSize(output)
 	if err != nil || cols <= 0 || rows <= 0 {
@@ -238,11 +267,27 @@ func runPlainRemoteShell(ctx context.Context, o options) (int, error) {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stream, err := pty.StartPlain(ctx, pty.Launch{
-		Worker: path, Args: args, Command: o.argv, Secret: secret,
-		Cols: cols, Rows: rows, Output: os.Stdout, Stderr: os.Stderr,
-	})
-	clear(secret)
+	stream, err := session.StdinPipe()
+	if err != nil {
+		return 1, err
+	}
+	session.Stdout, session.Stderr = os.Stdout, os.Stdout
+	name := os.Getenv("TERM")
+	if name == "" || name == "dumb" {
+		name = "xterm-256color"
+	}
+	if err = session.RequestPty(name, rows, cols, ssh.TerminalModes{ssh.ECHO: 1, ssh.TTY_OP_ISPEED: 14400, ssh.TTY_OP_OSPEED: 14400}); err != nil {
+		return 1, err
+	}
+	if len(o.argv) == 0 {
+		err = session.Shell()
+	} else {
+		words := make([]string, len(o.argv))
+		for i, arg := range o.argv {
+			words[i] = sys.QuotePOSIX(arg)
+		}
+		err = session.Start("sh -lc " + sys.QuotePOSIX(strings.Join(words, " ")))
+	}
 	if err != nil {
 		return 1, err
 	}
@@ -271,7 +316,7 @@ func runPlainRemoteShell(ctx context.Context, o options) (int, error) {
 		go func() {
 			for {
 				if c, r, err := xterm.GetSize(output); err == nil && c > 0 && r > 0 && (c != cols || r != rows) {
-					if stream.Resize(c, r) != nil {
+					if session.WindowChange(r, c) != nil {
 						return
 					}
 					cols, rows = c, r
@@ -284,9 +329,15 @@ func runPlainRemoteShell(ctx context.Context, o options) (int, error) {
 			}
 		}()
 	}
-	code, err := stream.Wait()
+	err = session.Wait()
 	if ctx.Err() != nil {
 		return 130, ctx.Err()
 	}
-	return code, err
+	if err == nil {
+		return 0, nil
+	}
+	if exit, ok := errors.AsType[*ssh.ExitError](err); ok && exit.Signal() == "" {
+		return exit.ExitStatus(), nil
+	}
+	return 255, err
 }

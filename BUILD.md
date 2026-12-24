@@ -30,7 +30,7 @@ dependencies, for example `cmake --build --preset windows-x64 --target ssho-pty`
 | Target | Outputs |
 | --- | --- |
 | [`ssho`](CMakeLists.txt) | Go client and daemon |
-| [`ssho-pty`](pty/CMakeLists.txt) | SSH terminal client, shell worker and Windows CorePTY DLL |
+| [`ssho-pty`](pty/CMakeLists.txt) | SSH PTY server and Windows CorePTY DLL |
 | [`ssho-mount`, `ssho-export`](mount/CMakeLists.txt) | Mount and export workers |
 | [`ssho-capture`, `ssho-forward`](tunnel/CMakeLists.txt) | Capture and forward workers |
 

@@ -1,6 +1,5 @@
 add_executable(ssho-pty
     main.cpp
-    routes.cpp
     server.cpp
     environment.cpp
     wire.cpp)
@@ -9,7 +8,6 @@ target_link_libraries(ssho-pty PRIVATE ssho-transport ssho-vsock)
 target_include_directories(ssho-pty PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 
 if(WIN32)
-    target_sources(ssho-pty PRIVATE windows/worker.cpp windows/client_io.cpp)
     include(CorePTY)
     target_compile_definitions(ssho-pty PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS windows/pwsh_integration.ps1)
@@ -27,7 +25,6 @@ if(WIN32)
         ../common/process_windows.cpp
         ../common/process_tree_windows.cpp)
 else()
-    target_sources(ssho-pty PRIVATE posix/worker.cpp posix/client_io.cpp)
     target_sources(ssho-pty PRIVATE
         posix/local.cpp
         ../common/process_linux.cpp

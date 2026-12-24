@@ -62,9 +62,11 @@ See [WSL integration checks](../BUILD.md#wsl-integration).
 ## Plain shell fallback
 
 When the remote service is missing or incompatible, an eligible interactive shell can
-[fall back to a plain terminal](../cmd/sshore/ssh_task.go). The native `ssho-pty` client
-connects directly over SSH or opens the WSL console through `WslLaunchInteractive`.
-There is no managed task to detach or resume.
+[fall back to a plain terminal](../cmd/sshore/ssh_task.go). The Go client opens a PTY
+channel on the existing SSH connection. If the server closed it during the probe,
+the client can reconnect before requesting a PTY. A shell handed to a separate process
+uses its own login. WSL opens a local console through `WslLaunchInteractive`.
+There is no remote managed task to detach or resume.
 
 ## Mounts
 

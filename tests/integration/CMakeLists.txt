@@ -29,7 +29,7 @@ if(WIN32)
 else()
     string(APPEND pattern "|OpenSSH|ShellCgroup|TmuxSession|TmuxSlowAttach|MountWorkerShutdown|MountEndMarkers")
 endif()
-integration_test(shell "^Test(ShellStartupExpiresWithoutAttachment|WindowsConPTY|WindowsBreakaway|ServiceProtocol)$"
+integration_test(shell "^Test(PlainShellReuse|ShellStartupExpiresWithoutAttachment|WindowsConPTY|WindowsBreakaway|ServiceProtocol)$"
     "SSHO_TEST_CLIENT=${client}" ${shell_env})
 
 file(WRITE "${CMAKE_BINARY_DIR}/pattern" "^Test(${pattern})$")

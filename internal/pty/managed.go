@@ -20,6 +20,8 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+var errUnknown = errors.New("unknown PTY task")
+
 // A worker inherits its environment once. Never share it across different imports.
 type Manager struct {
 	mu    sync.Mutex
@@ -96,7 +98,7 @@ func (m *Manager) release(b *backend) {
 }
 
 func (m *Manager) Start(id TaskID, l Launch) (io.WriteCloser, error) {
-	if id.Kind() != taskid.TaskShell || l.KeyDir == "" || l.Secret != nil {
+	if id.Kind() != taskid.TaskShell || l.KeyDir == "" {
 		return nil, errors.New("invalid managed terminal")
 	}
 	m.mu.Lock()

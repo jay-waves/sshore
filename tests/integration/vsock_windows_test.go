@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -19,6 +20,8 @@ import (
 	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
+	"github.com/jay-waves/sshore/internal/wsl"
+	"golang.org/x/crypto/ssh"
 )
 
 func startWSLEcho(t *testing.T, distro, protocol string) (string, string) {
@@ -136,10 +139,7 @@ func TestWSLVSock(t *testing.T) {
 
 	client := os.Getenv("SSHO_TEST_WINDOWS_CLIENT")
 	t.Run("NativePTY", func(t *testing.T) {
-		if client == "" {
-			t.Skip("set SSHO_TEST_WINDOWS_CLIENT")
-		}
-		testWSLNativePTY(t, ctx, distro, linux, client, root)
+		testWSLNativePTY(t, ctx, distro, linux, root)
 	})
 	t.Run("Tunnel", func(t *testing.T) {
 		if client == "" {
@@ -172,61 +172,109 @@ func startWSLCommand(t *testing.T, cmd *exec.Cmd) (io.Writer, *bufio.Reader) {
 	return in, bufio.NewReader(out)
 }
 
-func testWSLNativePTY(t *testing.T, ctx context.Context, distro, linux, client, root string) {
+func testWSLNativePTY(t *testing.T, ctx context.Context, distro, linux, root string) {
 	keys := filepath.Join("\\\\wsl.localhost\\"+distro, root)
 	worker := fmt.Sprintf("systemd-run --user --scope --quiet -p Delegate=yes -- '%s/ssho-pty' --vsock --host-key '%s/host' --authorized-key '%s/client.pub'", linux, root, root)
-	workerCommand := func(host, key string, args ...string) *exec.Cmd {
-		base := []string{"--wsl", distro, "--worker", worker, "--peer-key", filepath.Join(keys, host+".pub"), "--client-key", filepath.Join(keys, key)}
-		return exec.CommandContext(ctx, filepath.Join(filepath.Dir(client), "ssho-pty.exe"), append(base, args...)...)
-	}
-	launch := func(host, key, command string) *exec.Cmd {
-		return workerCommand(host, key, "--exec", command)
-	}
-	t.Run("Startup", func(t *testing.T) {
-		cmd := workerCommand("host", "client", "--directory", root, "--task-id", "10000001", "--cols", "115", "--rows", "33", "--",
-			"sh", "-c", "printf '%s|%s|%s|%s|%s|' \"$PWD\" \"$SSHO_ID\" \"$1\" \"$2\" \"$3\"; stty size", "sh", "a b", "a'b", "")
-		want := root + "|10000001|a b|a'b||33 115"
-		if out, err := cmd.Output(); err != nil || strings.TrimSpace(string(out)) != want {
-			t.Fatalf("managed startup %q: %v", out, err)
+	read := func(name string) []byte {
+		data, err := os.ReadFile(filepath.Join(keys, name))
+		if err != nil {
+			t.Fatal(err)
 		}
-	})
+		return data
+	}
+	connect := func(host, key string) (*ssh.Client, error) {
+		peer, _, _, _, err := ssh.ParseAuthorizedKey(read(host + ".pub"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer, err := ssh.ParsePrivateKey(read(key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := wsl.Dial(ctx, distro, worker, os.Stderr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		context.AfterFunc(ctx, func() { conn.Close() })
+		cfg := &ssh.ClientConfig{User: "ssho", HostKeyCallback: ssh.FixedHostKey(peer), Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}}
+		c, ch, r, err := ssh.NewClientConn(conn, "ssho-pty:22", cfg)
+		if err != nil {
+			return nil, err
+		}
+		return ssh.NewClient(c, ch, r), nil
+	}
+	client, err := connect("host", "client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := func() *ssh.Session {
+		s, err := client.NewSession()
+		check(err)
+		check(s.RequestPty("xterm", 33, 115, nil))
+		return s
+	}
+	s := open()
+	check(s.Setenv("SSHO_DIRECTORY", root))
+	check(s.Setenv("SSHO_ID", "10000001"))
+	for _, arg := range []string{"-c", "printf '%s|%s|%s|%s|%s|' \"$PWD\" \"$SSHO_ID\" \"$1\" \"$2\" \"$3\"; stty size", "sh", "a b", "a'b", ""} {
+		check(s.Setenv("SSHO_ARG", arg))
+	}
+	want := root + "|10000001|a b|a'b||33 115"
+	if out, err := s.Output("sh"); err != nil || strings.TrimSpace(string(out)) != want {
+		t.Fatalf("managed startup %q: %v", out, err)
+	}
 	for _, pair := range [][2]string{{"other", "client"}, {"host", "other"}} {
-		cmd := launch(pair[0], pair[1], "printf unexpected")
-		if out, err := cmd.Output(); err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || len(out) != 0 {
-			t.Fatalf("key rejection %v: %q %v", pair, out, err)
+		if other, err := connect(pair[0], pair[1]); err == nil {
+			other.Close()
+			t.Fatalf("accepted incorrect keys %v", pair)
 		}
 	}
-	cmd := launch("host", "client", "stty -echo; printf READY; read line; stty size; head -c 262144 /dev/zero; exit 37")
-	in, out := startWSLCommand(t, cmd)
+	s = open()
+	in, err := s.StdinPipe()
+	check(err)
+	out, err := s.StdoutPipe()
+	check(err)
+	check(s.Start("stty -echo; printf READY; read line; stty size; head -c 262144 /dev/zero; exit 37"))
 	var ready [5]byte
 	if _, err := io.ReadFull(out, ready[:]); err != nil || string(ready[:]) != "READY" {
 		t.Fatalf("PTY startup %q: %v", ready, err)
 	}
-	if _, err := io.WriteString(in, "R\x00\x04\x00\x8a\x00\x29D\x00\x02x\n"); err != nil {
-		t.Fatal(err)
-	}
+	check(s.WindowChange(41, 138))
+	_, err = io.WriteString(in, "x\n")
+	check(err)
 	data, err := io.ReadAll(out)
 	if err != nil || !bytes.Equal(data, append([]byte("41 138\r\n"), make([]byte, 262144)...)) {
 		t.Fatalf("resize/drain: %d bytes, %v", len(data), err)
 	}
-	if err := cmd.Wait(); err == nil || cmd.ProcessState.ExitCode() != 37 {
+	var exit *ssh.ExitError
+	if err := s.Wait(); !errors.As(err, &exit) || exit.ExitStatus() != 37 {
 		t.Fatalf("exit: %v", err)
 	}
-
-	cmd = launch("host", "client", "setsid sleep 60 & echo $!; wait")
-	in, out = startWSLCommand(t, cmd)
+	s = open()
+	out, err = s.StdoutPipe()
+	check(err)
+	check(s.Start("setsid sleep 60 & echo $!; wait"))
 	var pid int
-	if _, err := fmt.Fscan(out, &pid); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.WriteString(in, "X\x00\x00"); err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Wait(); err != nil {
-		t.Fatal(err)
-	}
-	if err := exec.CommandContext(ctx, "wsl.exe", "-d", distro, "--exec", "test", "!", "-e", fmt.Sprintf("/proc/%d", pid)).Run(); err != nil {
-		t.Fatalf("descendant %d: %v", pid, err)
+	_, err = fmt.Fscan(out, &pid)
+	check(err)
+	check(s.Close())
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := exec.CommandContext(ctx, "wsl.exe", "-d", distro, "--exec", "test", "!", "-e", fmt.Sprintf("/proc/%d", pid)).Run()
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("descendant %d: %v", pid, err)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

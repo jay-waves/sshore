@@ -181,6 +181,9 @@ func openClientTransportContext(ctx context.Context, o *options, transports clie
 	}
 	defer func() {
 		if err != nil && ctx.Err() != nil {
+			if plain, ok := err.(*plainRemoteShell); ok && plain.client != nil {
+				plain.client.Close()
+			}
 			err = ctx.Err()
 		}
 	}()
@@ -203,10 +206,10 @@ func openClientTransportContext(ctx context.Context, o *options, transports clie
 		o.wslDistribution = o.host
 	}
 	stream, err = openRemoteShellTransport(ctx, o, transports)
-	if err == nil || !canPlainRemoteShell(*o) || !plainShellCause(err) {
+	if o.wslDistribution == "" || !canPlainRemoteShell(*o) || !plainShellCause(err) {
 		return stream, err
 	}
-	return nil, errPlainRemoteShell
+	return nil, &plainRemoteShell{}
 }
 
 func openHostedTransport(ctx context.Context, o options) (net.Conn, error) {

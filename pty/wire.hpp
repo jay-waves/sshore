@@ -27,13 +27,5 @@ struct socket_pair {
 };
 
 int over_pipes(pipe_end input, pipe_end output, const endpoint &run);
-struct worker_route {
-    ssho::str distro, command;
-    bool no_login{}, no_profile{};
-};
-int over_worker(const worker_route &route, const endpoint &run);
 ssho::str key_path(ssho::str_view file);
-ssho::result<wait_result> channel_exit(ssh_channel channel);
-int connect_worker(socket_t fd, const ssho::str &identity, const ssho::str &peer,
-                   const std::function<int(ssh_session)> &run);
 } // namespace pty
