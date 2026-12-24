@@ -79,16 +79,14 @@ func TestWSLPlainConsole(t *testing.T) {
 }
 
 func TestWSLVSock(t *testing.T) {
-	distro, linux, client := os.Getenv("SSHO_TEST_WSL_DISTRO"), os.Getenv("SSHO_TEST_WSL_BIN"), os.Getenv("SSHO_TEST_WINDOWS_CLIENT")
-	if distro == "" || linux == "" || client == "" {
-		t.Skip("set SSHO_TEST_WSL_DISTRO, SSHO_TEST_WSL_BIN and SSHO_TEST_WINDOWS_CLIENT")
+	distro, linux := os.Getenv("SSHO_TEST_WSL_DISTRO"), os.Getenv("SSHO_TEST_WSL_BIN")
+	if distro == "" || linux == "" {
+		t.Skip("set SSHO_TEST_WSL_DISTRO and SSHO_TEST_WSL_BIN")
 	}
 	if !strings.HasPrefix(linux, "/") || strings.Contains(linux, "'") {
 		t.Fatalf("expected an absolute Linux bin directory without quotes, got %q", linux)
 	}
 	root, port := startWSLEcho(t, distro, "tcp")
-	keys := filepath.Join("\\\\wsl.localhost\\"+distro, root)
-	worker := fmt.Sprintf("systemd-run --user --scope --quiet -p Delegate=yes -- '%s/ssho-pty' --vsock --host-key '%s/host' --authorized-key '%s/client.pub'", linux, root, root)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	t.Run("AccountChannels", func(t *testing.T) {
@@ -105,7 +103,6 @@ func TestWSLVSock(t *testing.T) {
 		if _, err := io.ReadFull(service, hello[:]); err != nil || hello[0] != 1 {
 			t.Fatalf("service greeting %x: %v", hello, err)
 		}
-		service.Close()
 		if other, err := peer.Start("sh", os.Stderr); err == nil {
 			other.Close()
 			t.Fatal("account endpoint accepted an unrelated command")
@@ -114,12 +111,19 @@ func TestWSLVSock(t *testing.T) {
 			other.Close()
 			t.Fatal("account endpoint accepted another destination")
 		}
-		for _, name := range []string{"owner", "attachment"} {
+		var streams [2]net.Conn
+		for i := range streams {
 			stream, err := peer.DialTCP(ctx, "127.0.0.1:"+port)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer stream.Close()
+			streams[i] = stream
+		}
+		// Ending setup must leave both forwarding channels usable.
+		service.Close()
+		for i, name := range []string{"owner", "attachment"} {
+			stream := streams[i]
 			if _, err := io.WriteString(stream, name); err != nil {
 				t.Fatal(err)
 			}
@@ -129,6 +133,48 @@ func TestWSLVSock(t *testing.T) {
 			}
 		}
 	})
+
+	client := os.Getenv("SSHO_TEST_WINDOWS_CLIENT")
+	t.Run("NativePTY", func(t *testing.T) {
+		if client == "" {
+			t.Skip("set SSHO_TEST_WINDOWS_CLIENT")
+		}
+		testWSLNativePTY(t, ctx, distro, linux, client, root)
+	})
+	t.Run("Tunnel", func(t *testing.T) {
+		if client == "" {
+			t.Skip("set SSHO_TEST_WINDOWS_CLIENT")
+		}
+		testWSLTunnel(t, ctx, distro, linux, client, port)
+	})
+}
+
+func startWSLCommand(t *testing.T, cmd *exec.Cmd) (io.Writer, *bufio.Reader) {
+	t.Helper()
+	cmd.Stderr = os.Stderr
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+		}
+	})
+	return in, bufio.NewReader(out)
+}
+
+func testWSLNativePTY(t *testing.T, ctx context.Context, distro, linux, client, root string) {
+	keys := filepath.Join("\\\\wsl.localhost\\"+distro, root)
+	worker := fmt.Sprintf("systemd-run --user --scope --quiet -p Delegate=yes -- '%s/ssho-pty' --vsock --host-key '%s/host' --authorized-key '%s/client.pub'", linux, root, root)
 	workerCommand := func(host, key string, args ...string) *exec.Cmd {
 		base := []string{"--wsl", distro, "--worker", worker, "--peer-key", filepath.Join(keys, host+".pub"), "--client-key", filepath.Join(keys, key)}
 		return exec.CommandContext(ctx, filepath.Join(filepath.Dir(client), "ssho-pty.exe"), append(base, args...)...)
@@ -150,29 +196,8 @@ func TestWSLVSock(t *testing.T) {
 			t.Fatalf("key rejection %v: %q %v", pair, out, err)
 		}
 	}
-	start := func(cmd *exec.Cmd) (io.Writer, *bufio.Reader) {
-		cmd.Stderr = os.Stderr
-		in, err := cmd.StdinPipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		out, err := cmd.StdoutPipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if cmd.ProcessState == nil {
-				cmd.Process.Kill()
-				cmd.Wait()
-			}
-		})
-		return in, bufio.NewReader(out)
-	}
 	cmd := launch("host", "client", "stty -echo; printf READY; read line; stty size; head -c 262144 /dev/zero; exit 37")
-	in, out := start(cmd)
+	in, out := startWSLCommand(t, cmd)
 	var ready [5]byte
 	if _, err := io.ReadFull(out, ready[:]); err != nil || string(ready[:]) != "READY" {
 		t.Fatalf("PTY startup %q: %v", ready, err)
@@ -189,7 +214,7 @@ func TestWSLVSock(t *testing.T) {
 	}
 
 	cmd = launch("host", "client", "setsid sleep 60 & echo $!; wait")
-	in, out = start(cmd)
+	in, out = startWSLCommand(t, cmd)
 	var pid int
 	if _, err := fmt.Fscan(out, &pid); err != nil {
 		t.Fatal(err)
@@ -203,7 +228,9 @@ func TestWSLVSock(t *testing.T) {
 	if err := exec.CommandContext(ctx, "wsl.exe", "-d", distro, "--exec", "test", "!", "-e", fmt.Sprintf("/proc/%d", pid)).Run(); err != nil {
 		t.Fatalf("descendant %d: %v", pid, err)
 	}
+}
 
+func testWSLTunnel(t *testing.T, ctx context.Context, distro, linux, client, port string) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -212,7 +239,7 @@ func TestWSLVSock(t *testing.T) {
 	ln.Close()
 	_, local, _ := net.SplitHostPort(addr)
 	capture := exec.CommandContext(ctx, filepath.Join(filepath.Dir(client), "ssho-capture.exe"), "--wsl", distro, "--worker", linux+"/ssho-forward", "--local-port", local, "--target-host", "127.0.0.1", "--target-port", port, "--protocol", "tcp")
-	_, out = start(capture)
+	_, out := startWSLCommand(t, capture)
 	if line, err := out.ReadString('\n'); err != nil || strings.TrimSpace(line) != "READY" {
 		t.Fatalf("capture %q: %v", line, err)
 	}

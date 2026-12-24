@@ -131,14 +131,17 @@ documented in the integration tests and CI workflow.
 
 ### WSL integration
 
-For [TestWSLVSock](tests/integration/vsock_windows_test.go), set `SSHO_TEST_WSL_DISTRO`
-to the distribution name, `SSHO_TEST_WINDOWS_CLIENT` to the Windows executable and
-`SSHO_TEST_WSL_BIN` to the absolute Linux worker directory. The guest needs `ssho` on
-`PATH`, `ssh-keygen`, a systemd user session and access to the Windows temporary directory.
+Set `SSHO_TEST_WSL_DISTRO` to the distribution name and `SSHO_TEST_WSL_BIN` to the
+absolute Linux directory containing `ssho`. The [account channel test](tests/integration/vsock_windows_test.go)
+needs `wslinfo`, `ssh-keygen` and access to the Windows temporary directory.
 
 ```sh
-go test -tags integration ./tests/integration -run '^TestWSLVSock$'
+go test -tags integration -run '^TestWSLVSock$/^AccountChannels$' ./tests/integration/vsock_windows_test.go
 ```
+
+For the full `TestWSLVSock` suite, also set `SSHO_TEST_WINDOWS_CLIENT` to the Windows
+executable. Provide the native workers alongside each platform's binary and a systemd
+user session in the guest.
 
 ## Release
 
