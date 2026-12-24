@@ -51,7 +51,7 @@ delivers the VM ID, a dynamic port and one-use proofs. Windows connects through 
 socket to the guest's VSOCK listener. The listener accepts one connection and closes.
 Each side verifies the other before proceeding. No guest TCP listener is needed for login.
 
-- **Shell.** The [client](../internal/ssh/wsl_worker.go) and [guest](../cmd/sshore/dial_linux.go)
+- **Shell.** The [client](../internal/ssh/wsl.go) and [guest](../cmd/sshore/dial_linux.go)
   exchange temporary Ed25519 public keys. The guest handles the same SSH exec request
   in process and limits forwarding to IPv4 loopback.
 - **Tunnel.** The capture worker runs Yamux directly over VSOCK to the guest forwarder.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/taskid"
 	"golang.org/x/crypto/ssh"
 )
@@ -40,6 +40,44 @@ type terminal struct {
 	inspect sync.Mutex
 	code    int
 	err     error
+}
+
+// workerConn is the byte stream of an authenticated native worker launch.
+// Closing the worker interrupts both pipes, including reads during key exchange.
+type workerConn struct {
+	io.Reader
+	io.Writer
+	close func() error
+}
+
+func (c *workerConn) Close() error                   { return c.close() }
+func (*workerConn) LocalAddr() net.Addr              { return &net.UnixAddr{Name: "ssho", Net: "pipe"} }
+func (*workerConn) RemoteAddr() net.Addr             { return &net.UnixAddr{Name: "ssho-pty", Net: "pipe"} }
+func (*workerConn) SetDeadline(time.Time) error      { return os.ErrNoDeadline }
+func (*workerConn) SetReadDeadline(time.Time) error  { return os.ErrNoDeadline }
+func (*workerConn) SetWriteDeadline(time.Time) error { return os.ErrNoDeadline }
+
+// startWorkerPipe owns a child and exposes its inherited pipes as an SSH transport.
+func startWorkerPipe(cmd *exec.Cmd) (net.Conn, error) {
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		in.Close()
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	conn := &workerConn{Reader: out, Writer: in, close: sync.OnceValue(func() error {
+		_ = cmd.Process.Kill()
+		in.Close()
+		out.Close()
+		return cmd.Wait()
+	})}
+	return conn, nil
 }
 
 func (m *Manager) acquire(l Launch) (*backend, error) {
@@ -73,7 +111,7 @@ func (m *Manager) acquire(l Launch) (*backend, error) {
 	cmd := exec.Command(l.Worker, "--stdio-ssh", "--host-key", filepath.Join(l.KeyDir, "ssho_host"), "--authorized-key", filepath.Join(l.KeyDir, "ssho_client.pub"))
 	cmd.Env = l.Environment
 	cmd.Stderr = l.Stderr
-	pipe, err := sshio.WorkerPipe(cmd)
+	pipe, err := startWorkerPipe(cmd)
 	if err != nil {
 		return nil, err
 	}

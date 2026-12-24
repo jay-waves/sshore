@@ -107,6 +107,20 @@ func checkPeerProtocol(peer uint32, role string) error {
 	return fmt.Errorf("incompatible ssho protocol (local %d, %s %d); %s", protocolVersion, role, peer, hint)
 }
 
+func negotiateSetup(stream io.Reader) (message, error) {
+	m, err := readMessage(stream)
+	if err != nil {
+		return message{}, fmt.Errorf("remote setup failed: %w", err)
+	}
+	if m.Type == "setup_ready" {
+		return m, nil
+	}
+	if err := peerError(m, "remote"); err != nil {
+		return message{}, err
+	}
+	return message{}, fmt.Errorf("unexpected setup response: %s", m.Type)
+}
+
 func peerError(m message, role string) error {
 	if m.Type == "fatal" || m.Type == "error" {
 		if m.ProtocolVersion != 0 {

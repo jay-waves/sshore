@@ -9,13 +9,16 @@ import (
 	"net"
 )
 
-func Distributions() ([]string, error) { return nil, errors.New("WSL is only available on Windows") }
+var errUnavailable = errors.New("WSL is only available on Windows")
 
-func IsRegistered(string) (bool, error) { return false, errors.New("WSL is only available on Windows") }
+func Distributions() ([]string, error) { return nil, errUnavailable }
+
+func IsRegistered(string) (bool, error) { return false, errUnavailable }
 
 func uncPath(context.Context, string, string) (string, error) {
-	return "", errors.New("WSL is only available on Windows")
+	return "", errUnavailable
 }
+
 func Dial(context.Context, string, string, io.Writer) (net.Conn, error) {
-	return nil, errors.New("WSL is only available on Windows")
+	return nil, errUnavailable
 }

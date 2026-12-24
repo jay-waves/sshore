@@ -8,29 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
-	"os/exec"
-	"sync"
-	"time"
 
 	"github.com/jay-waves/sshore/internal/wsl"
 	cryptossh "golang.org/x/crypto/ssh"
 )
-
-// workerConn is the byte stream of an authenticated native worker launch.
-// Closing the worker interrupts both pipes, including reads during key exchange.
-type workerConn struct {
-	io.Reader
-	io.Writer
-	close func() error
-}
-
-func (c *workerConn) Close() error                   { return c.close() }
-func (*workerConn) LocalAddr() net.Addr              { return &net.UnixAddr{Name: "ssho", Net: "pipe"} }
-func (*workerConn) RemoteAddr() net.Addr             { return &net.UnixAddr{Name: "ssho-pty", Net: "pipe"} }
-func (*workerConn) SetDeadline(time.Time) error      { return os.ErrNoDeadline }
-func (*workerConn) SetReadDeadline(time.Time) error  { return os.ErrNoDeadline }
-func (*workerConn) SetWriteDeadline(time.Time) error { return os.ErrNoDeadline }
 
 // DialWSL uses the private VSOCK bootstrap to pin one-time SSH public keys.
 // No keys are read from the user's SSH configuration or written to disk.
@@ -49,29 +30,6 @@ func DialWSL(ctx context.Context, distro, executable string, diagnostic io.Write
 		return nil, err
 	}
 	return client, nil
-}
-
-// WorkerPipe owns a child and exposes its inherited pipes as an SSH transport.
-func WorkerPipe(cmd *exec.Cmd) (net.Conn, error) {
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		in.Close()
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	conn := &workerConn{Reader: out, Writer: in, close: sync.OnceValue(func() error {
-		_ = cmd.Process.Kill()
-		in.Close()
-		out.Close()
-		return cmd.Wait()
-	})}
-	return conn, nil
 }
 
 func guestHandshake(conn net.Conn, distro string) (*Client, error) {
