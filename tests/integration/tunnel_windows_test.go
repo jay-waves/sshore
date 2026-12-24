@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/wsl"
+	"github.com/jay-waves/sshore/internal/sys"
 )
 
 func TestTunnelWSLLoopback(t *testing.T) {
@@ -21,7 +21,7 @@ func TestTunnelWSLLoopback(t *testing.T) {
 	if distro == "" {
 		t.Skip("set SSHO_TEST_WSL_DISTRO to a registered distribution with the native tunnel worker")
 	}
-	if ok, err := wsl.IsRegistered(distro); err != nil || !ok {
+	if ok, err := sys.IsWSLRegistered(distro); err != nil || !ok {
 		t.Fatalf("WSL distribution %q unavailable: %v", distro, err)
 	}
 	binary := os.Getenv("SSHO_TEST_WINDOWS_CLIENT")

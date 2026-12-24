@@ -1,4 +1,4 @@
-package wsl
+package sys
 
 import (
 	"context"
@@ -7,9 +7,9 @@ import (
 	"strings"
 )
 
-// MountPath resolves a WSL share and verifies that it is an accessible directory.
-func MountPath(ctx context.Context, distro, remote string) (string, error) {
-	unc, err := uncPath(ctx, distro, remote)
+// WSLMountPath resolves a WSL share and verifies that it is an accessible directory.
+func WSLMountPath(ctx context.Context, distro, remote string) (string, error) {
+	unc, err := wslUNCPath(ctx, distro, remote)
 	if err != nil {
 		return "", fmt.Errorf("resolve WSL mount path: %w", err)
 	}
@@ -23,8 +23,8 @@ func MountPath(ctx context.Context, distro, remote string) (string, error) {
 	return unc, nil
 }
 
-// ParseUNC recognizes a WSL UNC path and returns its distro and Linux path.
-func ParseUNC(value string) (distro, linuxPath string, ok bool) {
+// ParseWSLUNC recognizes a WSL UNC path and returns its distro and Linux path.
+func ParseWSLUNC(value string) (distro, linuxPath string, ok bool) {
 	value = strings.TrimSuffix(value, ":")
 	native := strings.ReplaceAll(value, "/", `\`)
 	var rest string

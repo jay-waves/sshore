@@ -9,14 +9,14 @@ import (
 	"io"
 	"net"
 
-	"github.com/jay-waves/sshore/internal/wsl"
+	"github.com/jay-waves/sshore/internal/sys"
 	cryptossh "golang.org/x/crypto/ssh"
 )
 
 // DialWSL uses the private VSOCK bootstrap to pin one-time SSH public keys.
 // No keys are read from the user's SSH configuration or written to disk.
 func DialWSL(ctx context.Context, distro, executable string, diagnostic io.Writer) (*Client, error) {
-	conn, err := wsl.Dial(ctx, distro, executable+" dial --vsock", diagnostic)
+	conn, err := sys.DialWSL(ctx, distro, executable+" dial --vsock", diagnostic)
 	if err != nil {
 		return nil, err
 	}

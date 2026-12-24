@@ -8,7 +8,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/jay-waves/sshore/internal/wsl"
+	"github.com/jay-waves/sshore/internal/sys"
 )
 
 func runMount(parsed cliArguments) (int, error) {
@@ -84,7 +84,7 @@ func runMount(parsed cliArguments) (int, error) {
 		return 2, err
 	}
 	if runtime.GOOS == "windows" {
-		registered, _ := wsl.IsRegistered(host)
+		registered, _ := sys.IsWSLRegistered(host)
 		if registered {
 			if parsed.has("--no-reconnect") {
 				return 2, usage("--no-reconnect requires a direct SSH mount")
@@ -92,7 +92,7 @@ func runMount(parsed cliArguments) (int, error) {
 			if len(parsed.ssh) != 0 || parsed.has("--read-only") {
 				return 2, usage("WSL UNC paths do not support SSH or --read-only mount options")
 			}
-			unc, err := wsl.MountPath(context.Background(), host, remote)
+			unc, err := sys.WSLMountPath(context.Background(), host, remote)
 			if err != nil {
 				return 1, err
 			}

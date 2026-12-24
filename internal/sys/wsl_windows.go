@@ -1,7 +1,6 @@
 //go:build windows
 
-// Package wsl adapts the Windows Subsystem for Linux API used by ssho.
-package wsl
+package sys
 
 import (
 	"bytes"
@@ -26,27 +25,27 @@ import (
 )
 
 var (
-	api          = windows.NewLazySystemDLL("api-ms-win-wsl-api-l1-1-0.dll")
-	isRegistered = api.NewProc("WslIsDistributionRegistered")
-	launch       = api.NewProc("WslLaunch")
+	wslAPI          = windows.NewLazySystemDLL("api-ms-win-wsl-api-l1-1-0.dll")
+	wslIsRegistered = wslAPI.NewProc("WslIsDistributionRegistered")
+	wslLaunch       = wslAPI.NewProc("WslLaunch")
 )
 
-// IsRegistered reports whether name is a distribution registered for this user.
-func IsRegistered(name string) (bool, error) {
+// IsWSLRegistered reports whether name is a distribution registered for this user.
+func IsWSLRegistered(name string) (bool, error) {
 	name16, err := windows.UTF16PtrFromString(name)
 	if err != nil {
 		return false, err
 	}
-	if err := isRegistered.Find(); err != nil {
+	if err := wslIsRegistered.Find(); err != nil {
 		return false, fmt.Errorf("load WSL API: %w", err)
 	}
-	registered, _, _ := isRegistered.Call(uintptr(unsafe.Pointer(name16)))
+	registered, _, _ := wslIsRegistered.Call(uintptr(unsafe.Pointer(name16)))
 	runtime.KeepAlive(name16)
 	return registered != 0, nil
 }
 
-// Distributions returns the registered names from the per-user WSL registry.
-func Distributions() ([]string, error) {
+// WSLDistributions returns the registered names from the per-user WSL registry.
+func WSLDistributions() ([]string, error) {
 	key, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Lxss`, registry.READ)
 	if err != nil {
 		return nil, err
@@ -72,9 +71,9 @@ func Distributions() ([]string, error) {
 	return names, nil
 }
 
-// launchProcess starts command in a registered distribution using the provided Windows handles.
+// launchWSLProcess starts command in a registered distribution using the provided Windows handles.
 // The returned process handle belongs to the caller.
-func launchProcess(name, command string, stdin, stdout, stderr windows.Handle) (windows.Handle, error) {
+func launchWSLProcess(name, command string, stdin, stdout, stderr windows.Handle) (windows.Handle, error) {
 	name16, err := windows.UTF16PtrFromString(name)
 	if err != nil {
 		return 0, err
@@ -86,11 +85,11 @@ func launchProcess(name, command string, stdin, stdout, stderr windows.Handle) (
 			return 0, err
 		}
 	}
-	if err := launch.Find(); err != nil {
+	if err := wslLaunch.Find(); err != nil {
 		return 0, fmt.Errorf("load WSL API: %w", err)
 	}
 	var process windows.Handle
-	hresult, _, _ := launch.Call(uintptr(unsafe.Pointer(name16)), uintptr(unsafe.Pointer(command16)), 1,
+	hresult, _, _ := wslLaunch.Call(uintptr(unsafe.Pointer(name16)), uintptr(unsafe.Pointer(command16)), 1,
 		uintptr(stdin), uintptr(stdout), uintptr(stderr), uintptr(unsafe.Pointer(&process)))
 	runtime.KeepAlive(name16)
 	runtime.KeepAlive(command16)
@@ -102,7 +101,7 @@ func launchProcess(name, command string, stdin, stdout, stderr windows.Handle) (
 }
 
 // Both guest commands take their arguments at launch and read no stdin.
-func run(ctx context.Context, name, command string, stdout, stderr io.Writer) (uint32, error) {
+func runWSL(ctx context.Context, name, command string, stdout, stderr io.Writer) (uint32, error) {
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		return 0, err
@@ -120,7 +119,7 @@ func run(ctx context.Context, name, command string, stdout, stderr io.Writer) (u
 		outW.Close()
 		return 0, err
 	}
-	process, err := launchProcess(name, command, windows.Handle(inR.Fd()), windows.Handle(outW.Fd()), windows.Handle(errW.Fd()))
+	process, err := launchWSLProcess(name, command, windows.Handle(inR.Fd()), windows.Handle(outW.Fd()), windows.Handle(errW.Fd()))
 	if err != nil {
 		inR.Close()
 		outR.Close()
@@ -168,15 +167,15 @@ func run(ctx context.Context, name, command string, stdout, stderr io.Writer) (u
 	return code, nil
 }
 
-// uncPath resolves a distribution path to its Windows WSL share path.
-func uncPath(ctx context.Context, distro, remote string) (string, error) {
+// wslUNCPath resolves a distribution path to its Windows WSL share path.
+func wslUNCPath(ctx context.Context, distro, remote string) (string, error) {
 	if remote == "" {
 		remote = "/"
 	}
 	if remote == "~" || strings.HasPrefix(remote, "~/") {
 		var home bytes.Buffer
 		command := `sh -lc 'printf %s "$HOME"'`
-		code, err := run(ctx, distro, command, &home, io.Discard)
+		code, err := runWSL(ctx, distro, command, &home, io.Discard)
 		if err != nil {
 			return "", err
 		}
@@ -212,18 +211,18 @@ func hresultError(operation string, value uintptr) error {
 
 // The launch pipe carries only the private offer from acceptHost.
 // The socket owns the guest after the caller's startup deadline expires.
-type guestConn struct {
+type wslGuestConn struct {
 	net.Conn
 	cancel context.CancelFunc
 }
 
-func (c *guestConn) Close() error {
+func (c *wslGuestConn) Close() error {
 	err := c.Conn.Close()
 	c.cancel()
 	return err
 }
 
-func Dial(ctx context.Context, distro, command string, diagnostic io.Writer) (net.Conn, error) {
+func DialWSL(ctx context.Context, distro, command string, diagnostic io.Writer) (net.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -234,7 +233,7 @@ func Dial(ctx context.Context, distro, command string, diagnostic io.Writer) (ne
 		diagnostic = io.Discard
 	}
 	go func() {
-		code, err := run(lifetime, distro, command, w, diagnostic)
+		code, err := runWSL(lifetime, distro, command, w, diagnostic)
 		if err == nil && code != 0 {
 			err = fmt.Errorf("guest dial exited with status %d", code)
 		}
@@ -265,7 +264,7 @@ func Dial(ctx context.Context, distro, command string, diagnostic io.Writer) (ne
 		cancel()
 		return nil, fmt.Errorf("connect WSL VSOCK: %w", err)
 	}
-	conn := &guestConn{socket, cancel}
+	conn := &wslGuestConn{socket, cancel}
 	stop = context.AfterFunc(ctx, func() { conn.Close() })
 	var proof [32]byte
 	if _, err = io.ReadFull(conn, proof[:]); err == nil {

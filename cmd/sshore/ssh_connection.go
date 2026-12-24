@@ -12,9 +12,9 @@ import (
 
 	logutil "github.com/jay-waves/sshore/internal/log"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
+	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/term"
 	"github.com/jay-waves/sshore/internal/termui"
-	"github.com/jay-waves/sshore/internal/wsl"
 	xterm "golang.org/x/term"
 )
 
@@ -206,7 +206,7 @@ func registeredWSL(host string) bool {
 	if host == "" {
 		return false
 	}
-	ok, _ := wsl.IsRegistered(host)
+	ok, _ := sys.IsWSLRegistered(host)
 	return ok
 }
 
