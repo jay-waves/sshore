@@ -81,23 +81,13 @@ func windowsClientWithDaemon(t *testing.T, daemonBinary string) (context.Context
 
 func runWindowsTerminal(t *testing.T, ctx context.Context, cmd *exec.Cmd, run func(func(string), terminalWait)) (string, error) {
 	t.Helper()
-	return windowsTerminalSession(t, ctx, cmd, func(_ *pty.Terminal, send func(string), wait terminalWait) { run(send, wait) })
+	return windowsTerminalSession(t, ctx, cmd, func(_ *fixtureTerminal, send func(string), wait terminalWait) { run(send, wait) })
 }
 
-func windowsTerminalSession(t *testing.T, ctx context.Context, cmd *exec.Cmd, run func(*pty.Terminal, func(string), terminalWait)) (string, error) {
+func windowsTerminalSession(t *testing.T, ctx context.Context, cmd *exec.Cmd, run func(*fixtureTerminal, func(string), terminalWait)) (string, error) {
 	t.Helper()
-	cmd.Env = cmd.Environ()
-	cmd.Args[0] = cmd.Path
-	terminal, err := pty.Start(pty.Config{
-		Cmd:  cmd,
-		Size: pty.Size{Cols: 180, Rows: 24},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	terminal := startFixtureTerminal(t, ctx, cmd, 180)
 	defer terminal.Close()
-	stop := context.AfterFunc(ctx, func() { _ = terminal.Close() })
-	defer stop()
 	transcript := terminalDialogue(t, terminal, func(send func(string), wait terminalWait) {
 		// ConPTY paints text with cursor movement and can omit the final newline.
 		run(terminal, send, func(marker string, _ ...bool) string { return wait(marker, true) })
@@ -162,7 +152,7 @@ func waitForSilentPeerExpiry(t *testing.T) {
 func TestWindowsConPTY(t *testing.T) {
 	t.Run("idle shell follows window changes without a keypress", func(t *testing.T) {
 		ctx, command := windowsClient(t)
-		out, err := windowsTerminalSession(t, ctx, command("sh"), func(terminal *pty.Terminal, send func(string), wait terminalWait) {
+		out, err := windowsTerminalSession(t, ctx, command("sh"), func(terminal *fixtureTerminal, send func(string), wait terminalWait) {
 			wait("Connected ")
 			send("watch-size 143x31\r")
 			wait("SIZE_READY")
@@ -207,14 +197,10 @@ func TestWindowsConPTY(t *testing.T) {
 	})
 
 	t.Run("client exit follows retention policy", func(t *testing.T) {
-		_, command := windowsClient(t)
+		ctx, command := windowsClient(t)
 		for _, persist := range []bool{false, true} {
 			cmd := command("shell")
-			cmd.Env = cmd.Environ()
-			terminal, err := pty.Start(pty.Config{Cmd: cmd, Size: pty.Size{Cols: 100, Rows: 24}})
-			if err != nil {
-				t.Fatal(err)
-			}
+			terminal := startFixtureTerminal(t, ctx, cmd, 100)
 			reader := bufio.NewReader(terminal)
 			wait := func(marker string, _ ...bool) string {
 				t.Helper()
@@ -239,10 +225,10 @@ func TestWindowsConPTY(t *testing.T) {
 				}
 				wait("will survive disconnects")
 			}
-			if err := terminal.Stop(); err != nil {
+			if err := terminal.manager.Cancel(fixtureID); err != nil {
 				t.Fatal(err)
 			}
-			_ = terminal.Close()
+			terminal.Close()
 			deadline := time.Now().Add(10 * time.Second)
 			for {
 				list := string(windowsRun(t, command("pslist")))

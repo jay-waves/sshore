@@ -13,7 +13,8 @@
 #include <boost/corosio/local_stream_socket.hpp>
 
 namespace pty {
-using endpoint = std::function<int(socket_t)>;
+struct socket_pair;
+using endpoint = std::function<int(socket_pair &)>;
 #ifdef _WIN32
 using pipe_end = HANDLE;
 #else

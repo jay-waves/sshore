@@ -2,6 +2,13 @@
 #include "session.hpp"
 #include "ssh_client.hpp"
 
+#include <boost/capy/when_any.hpp>
+#include <boost/corosio/wait_type.hpp>
+#ifndef _WIN32
+#include <boost/corosio/posix_stream_descriptor.hpp>
+#include "unique_fd.hpp"
+#include <fcntl.h>
+#endif
 #include <libssh/callbacks.h>
 #include <libssh/server.h>
 #include <algorithm>
@@ -38,8 +45,9 @@ struct pane {
     std::array<std::byte, 16384> inbound{}, outbound{};
     std::span<const std::byte> input, output;
 
-    pane(ssh_session ssh, const spawn_options &defaults)
-        : channel(ssh_channel_new(ssh), ssh_channel_free), options(defaults) {
+    csio::io_context &context;
+    pane(ssh_session ssh, const spawn_options &defaults, csio::io_context &ctx)
+        : channel(ssh_channel_new(ssh), ssh_channel_free), options(defaults), context(ctx) {
         ssh_callbacks_init(&callbacks);
         callbacks.userdata = this;
         callbacks.channel_pty_modes_function = [](ssh_session, ssh_channel, const unsigned char *modes,
@@ -98,7 +106,7 @@ struct pane {
         started = true;
         options.command = command;
         if (!prepare_directory(options)) return 1;
-        auto created = start_local(options);
+        auto created = start_local(context, options);
         if (!created) return 1;
         child = std::move(*created);
         refresh = metadata;
@@ -181,7 +189,8 @@ struct connection {
     bool authenticated{};
     std::list<pane> panes;
 
-    connection(str_view name, ssh_key key) : user(name), allowed(key) {
+    csio::io_context &context;
+    connection(str_view name, ssh_key key, csio::io_context &ctx) : user(name), allowed(key), context(ctx) {
         ssh_callbacks_init(&callbacks);
         callbacks.userdata = this;
         callbacks.auth_pubkey_function = [](ssh_session, const char *user, ssh_key key,
@@ -197,7 +206,7 @@ struct connection {
         callbacks.channel_open_request_session_function = [](ssh_session ssh, void *data) -> ssh_channel {
             auto &c = *static_cast<connection *>(data);
             if (!c.authenticated) return nullptr;
-            auto &p = c.panes.emplace_back(ssh, c.defaults);
+            auto &p = c.panes.emplace_back(ssh, c.defaults, c.context);
             if (!p.channel || ssh_set_channel_callbacks(p.channel.get(), &p.callbacks) != SSH_OK) {
                 c.panes.pop_back();
                 return nullptr;
@@ -208,7 +217,46 @@ struct connection {
 };
 }
 
-int serve_socket(socket_t fd, const str &host_key, const str &client_key, const str &user,
+template<class Socket>
+task<results<>> socket_ready(Socket &socket, csio::wait_type type) {
+    co_return co_await socket.wait(type);
+}
+
+task<results<>> pump(auto &socket, ssh_session ssh, ssh_event event, connection &c) {
+    while (ssh_is_connected(ssh)) {
+        // libssh dispatches the ready packets. Corosio owns all blocking waits.
+        if (ssh_event_dopoll(event, 0) == SSH_ERROR) break;
+        bool progress = false;
+        c.panes.remove_if([&](pane &p) {
+            if (!p.step()) {
+                if (!ssh_channel_is_closed(p.channel.get())) ssh_channel_close(p.channel.get());
+                return true;
+            }
+            if (p.child && p.report.empty()) {
+                const bool can_read = !p.input_closed && p.input.empty() && !p.exit.exited;
+                if (p.refresh || (can_read && ssh_channel_poll(p.channel.get(), 0) > 0))
+                    progress = true;
+            }
+            return false;
+        });
+        if (!ssh_is_connected(ssh)) break;
+        if (progress) continue;
+        waits pending;
+        const auto type = ssh_get_poll_flags(ssh) & SSH_WRITE_PENDING
+            ? csio::wait_type::write : csio::wait_type::read;
+        pending.push_back(socket_ready(socket, type));
+        for (auto &p : c.panes) {
+            if (!p.child) continue;
+            p.child->watch(pending, !p.drained && p.output.empty() && p.report.empty(),
+                           !p.input.empty() && !p.exit.exited);
+        }
+        auto ready = co_await capy::when_any(std::move(pending));
+        if (auto ec = std::get_if<error_code>(&ready)) co_return {*ec};
+    }
+    co_return {error_code{}};
+}
+
+int serve_socket(csio::io_context &context, auto &socket, socket_t fd, const str &host_key, const str &client_key, const str &user,
                  const spawn_options &defaults) {
     if (ssh_init() != SSH_OK) throw std::runtime_error("SSH initialization failed");
     box<ssh_bind_struct, decltype(&ssh_bind_free)> bind(ssh_bind_new(), ssh_bind_free);
@@ -224,7 +272,7 @@ int serve_socket(socket_t fd, const str &host_key, const str &client_key, const 
     if (ssh_options_set(ssh.get(), SSH_OPTIONS_FD, &fd) != SSH_OK ||
         ssh_bind_accept_fd(bind.get(), ssh.get(), fd) != SSH_OK)
         throw std::runtime_error("cannot accept SSH on worker socket");
-    connection c(user, allowed.get());
+    connection c(user, allowed.get(), context);
     c.defaults = defaults;
     ssh_set_auth_methods(ssh.get(), SSH_AUTH_METHOD_PUBLICKEY);
     if (ssh_set_server_callbacks(ssh.get(), &c.callbacks) != SSH_OK ||
@@ -234,18 +282,11 @@ int serve_socket(socket_t fd, const str &host_key, const str &client_key, const 
     ssh_set_blocking(ssh.get(), 0);
     if (!event || ssh_event_add_session(event.get(), ssh.get()) != SSH_OK)
         throw std::runtime_error("cannot register SSH socket");
-    while (ssh_is_connected(ssh.get())) {
-        if (ssh_event_dopoll(event.get(), 5) == SSH_ERROR) break;
-        c.panes.remove_if([](pane &p) {
-            if (p.step()) return false;
-            if (!ssh_channel_is_closed(p.channel.get())) ssh_channel_close(p.channel.get());
-            return true;
-        });
-    }
+    int status = ssho::run(context, pump(socket, ssh.get(), event.get(), c));
     ssh_event_remove_session(event.get(), ssh.get());
     c.panes.clear();
     ssh_disconnect(ssh.get());
-    return c.authenticated ? 0 : 1;
+    return c.authenticated ? status : 1;
 }
 } // namespace pty
 
@@ -282,21 +323,31 @@ int run_pty_server(int argc, char **argv) try {
 #endif
     auto host = args.count("host-key") ? args["host-key"].as<str>() : pty::key_path("ssho_host");
     auto client = args.count("authorized-key") ? args["authorized-key"].as<str>() : pty::key_path("ssho_client.pub");
-    auto run = [&](socket_t fd) {
-        return pty::serve_socket(fd, host, client, args["user"].as<str>(), defaults);
+    auto run = [&](pty::socket_pair &pipes) {
+        return pty::serve_socket(pipes.context, pipes.local, pipes.local.native_handle(),
+                                 host, client, args["user"].as<str>(), defaults);
     };
 #ifdef _WIN32
     return pty::over_pipes(GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE), run);
 #else
+    auto direct = [&](int fd) {
+        csio::io_context context{1};
+        csio::posix_stream_descriptor socket(context);
+        unique_fd copy(::fcntl(fd, F_DUPFD_CLOEXEC, 0));
+        if (copy.value < 0) throw std::system_error(errno, std::generic_category());
+        if (auto ec = socket.assign(copy.value)) throw std::system_error(ec);
+        copy.release();
+        return pty::serve_socket(context, socket, fd, host, client, args["user"].as<str>(), defaults);
+    };
     if (args.count("vsock")) {
         auto socket = vsock::accept_host();
         if (!socket) throw std::system_error(socket.error(), "accept WSL VSOCK");
-        return run(socket->value);
+        return direct(socket->value);
     }
     int type{};
     socklen_t len = sizeof(type);
     if (getsockopt(STDIN_FILENO, SOL_SOCKET, SO_TYPE, &type, &len) == 0 && type == SOCK_STREAM)
-        return run(STDIN_FILENO);
+        return direct(STDIN_FILENO);
     return pty::over_pipes(STDIN_FILENO, STDOUT_FILENO, run);
 #endif
 } catch (const std::exception &e) {

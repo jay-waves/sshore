@@ -112,6 +112,6 @@ int over_pipes(pipe_end input, pipe_end output, const endpoint &run) {
         socket_t fd;
         ~finish() { ::shutdown(fd, 2); }
     } finish{sockets.local.native_handle()};
-    return run(sockets.local.native_handle());
+    return run(sockets);
 }
 } // namespace pty

@@ -5,6 +5,7 @@
 #include "corepty.h"
 
 #include <windows.h>
+#include <boost/corosio/win_object_handle.hpp>
 #include "windows/pipe.hpp"
 #include "windows/text.hpp"
 #include <wil/stl.h>
@@ -32,6 +33,27 @@ error_code win_error(DWORD value = GetLastError()) { return {static_cast<int>(va
 using windows::wide;
 
 struct windows_session final : session {
+    csio::win_object_handle activity, exited;
+    HANDLE wake{};
+    explicit windows_session(csio::io_context &context) : activity(context), exited(context) {}
+
+    static task<results<>> ready(csio::win_object_handle &handle) {
+        co_return co_await handle.wait();
+    }
+
+    void watch(waits &pending_io, bool readable, bool writable) override {
+        std::lock_guard lock(mutex);
+        if (!exit_code) pending_io.push_back(ready(exited));
+        if (!readable && !writable) return;
+        // Check the queues under the same lock used to publish notifications.
+        if ((readable && (eof || !buffered.empty())) ||
+            (writable && (pending.empty() || write_error)))
+            SetEvent(wake);
+        else
+            ResetEvent(wake);
+        pending_io.push_back(ready(activity));
+    }
+
     process_tree tree;
     wil::unique_handle process;
     windows::pipe_endpoint io;
@@ -108,6 +130,18 @@ struct windows_session final : session {
                                 &startup.StartupInfo, &info)) return std::unexpected(win_error());
         }
         process.reset(std::exchange(info.hProcess, nullptr));
+        wil::unique_handle changed_event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        if (!changed_event) return std::unexpected(win_error());
+        if (auto ec = activity.assign(reinterpret_cast<uintptr_t>(changed_event.get())))
+            return std::unexpected(ec);
+        wake = changed_event.release();
+        wil::unique_handle child;
+        if (!DuplicateHandle(GetCurrentProcess(), process.get(), GetCurrentProcess(),
+                             child.put(), SYNCHRONIZE, FALSE, 0))
+            return std::unexpected(win_error());
+        if (auto ec = exited.assign(reinterpret_cast<uintptr_t>(child.get())))
+            return std::unexpected(ec);
+        child.release();
         writer = std::jthread([this] {
             std::unique_lock lock(mutex);
             while (true) {
@@ -121,9 +155,11 @@ struct windows_session final : session {
                 lock.lock();
                 if (error) {
                     write_error = error;
+                    SetEvent(wake);
                     break;
                 }
                 pending.erase(0, written);
+                if (pending.empty()) SetEvent(wake);
             }
             io.write.reset();
         });
@@ -136,8 +172,11 @@ struct windows_session final : session {
                 changed.wait(lock, [&] { return closed || buffered.size() + count <= 256 * 1024; });
                 if (closed) continue;
                 buffered.append(bytes.data(), count);
+                SetEvent(wake);
             }
-            std::lock_guard lock(mutex); eof = true;
+            std::lock_guard lock(mutex);
+            eof = true;
+            SetEvent(wake);
         });
         return {};
     }
@@ -240,9 +279,9 @@ struct windows_session final : session {
 };
 }
 
-result<box<session>> start_local(const spawn_options &options) {
+result<box<session>> start_local(csio::io_context &context, const spawn_options &options) {
     try {
-        auto value = std::make_unique<windows_session>();
+        auto value = std::make_unique<windows_session>(context);
         TRY(value->start(options));
         return box<session>(std::move(value));
     } catch (const wil::ResultException &e) {

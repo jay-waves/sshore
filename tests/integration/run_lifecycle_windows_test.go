@@ -15,6 +15,10 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if args := os.Getenv("SSHO_TEST_FRONTEND"); args != "" {
+		runFrontend(args)
+		return
+	}
 	if os.Getenv("SSHO_BREAKAWAY_FIXTURE") == "1" {
 		fmt.Println("BREAKAWAY_OK")
 		return

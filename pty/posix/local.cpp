@@ -1,4 +1,6 @@
 #include "unique_fd.hpp"
+#include <boost/corosio/posix_stream_descriptor.hpp>
+#include <boost/corosio/delay.hpp>
 #include "try.hpp"
 #include "session.hpp"
 #include "command.hpp"
@@ -155,6 +157,27 @@ constexpr signal_mapping signals[] = {
 }
 
 struct posix_session final : session {
+    csio::posix_stream_descriptor terminal, leader;
+    explicit posix_session(csio::io_context &context) : terminal(context), leader(context) {}
+
+    static task<results<>> ready(csio::posix_stream_descriptor &fd, csio::wait_type type) {
+        co_return co_await fd.wait(type);
+    }
+    static task<results<>> deadline(steady_clock::time_point when) {
+        co_return co_await csio::delay(when);
+    }
+    void watch(waits &pending, bool readable, bool writable) override {
+        if (readable) pending.push_back(ready(terminal, csio::wait_type::read));
+        if (writable) pending.push_back(ready(terminal, csio::wait_type::write));
+        if (reaped) return;
+        if (restore_at) pending.push_back(deadline(*restore_at));
+#ifdef __linux__
+        pending.push_back(ready(leader, csio::wait_type::read));
+#else
+        pending.push_back(deadline(steady_clock::now() + ms(50)));
+#endif
+    }
+
     terminal_platform platform;
     fd &master = platform.master;
     pid_t child{-1};
@@ -286,6 +309,8 @@ struct posix_session final : session {
         std::lock_guard lock(mutex);
         if (closed) return {};
         // Hang up before allowing the leader time to exit.
+        terminal.close();
+        leader.close();
         master = fd{};
         TRY(platform.stop(reaped ? -1 : child));
         if (!reaped && child > 0) {
@@ -300,11 +325,11 @@ struct posix_session final : session {
     }
 };
 
-result<box<session>> start_local(const spawn_options &options) {
+result<box<session>> start_local(csio::io_context &context, const spawn_options &options) {
     if (!options.initial_size.valid() || options.command.find('\0') != str::npos ||
         options.term.find('\0') != str::npos || options.directory.find('\0') != str::npos)
         return unexpected_error(std::errc::invalid_argument);
-    auto state = std::make_unique<posix_session>();
+    auto state = std::make_unique<posix_session>(context);
 #ifdef __APPLE__
     // openpty and pipe cannot atomically set close-on-exec on Darwin.
     static std::mutex spawn_mutex;
@@ -390,6 +415,16 @@ result<box<session>> start_local(const spawn_options &options) {
     state->child = child;
     if (error_size < 0) return std::unexpected(last_error());
     if (error_size > 0) return std::unexpected(error_code{child_error, std::generic_category()});
+    fd watch_fd(::fcntl(state->master.value, F_DUPFD_CLOEXEC, 0));
+    if (watch_fd.value < 0) return std::unexpected(last_error());
+    if (auto ec = state->terminal.assign(watch_fd.value)) return std::unexpected(ec);
+    watch_fd.release();
+#ifdef __linux__
+    fd pidfd(static_cast<int>(::syscall(SYS_pidfd_open, child, 0)));
+    if (pidfd.value < 0) return std::unexpected(last_error());
+    if (auto ec = state->leader.assign(pidfd.value)) return std::unexpected(ec);
+    pidfd.release();
+#endif
     return box<session>(std::move(state));
 }
 } // namespace pty

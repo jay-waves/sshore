@@ -15,12 +15,10 @@
 
 - 按 [WSL 集成检查](../BUILD.md#wsl-integration) 验证创建、分离、跨登录恢复、列举和停止任务。
   覆盖并发通道、异常断线、guest daemon 崩溃、缺少 cgroup 授权和安装缺失或版本不兼容。
-- 将 Linux PTY master 的就绪等待迁到 Corosio `posix_stream_descriptor`，替换原生轮询，
-  验证取消和分离时的背压。保留 [终端控制](../pty/posix/local.cpp) 和
-  [clone3 进程归属](../pty/posix/terminal_linux.hpp) 的平台实现。
+- 验证 [PTY 事件循环](../pty/server.cpp) 在多通道取消、分离和背压下的行为，检查 stdio 管道转发的轮询。
 - 核对剩余[进程身份](../common/process.hpp)调用点。macOS arm64 启用原生 worker 前，
   编译 `ssho-darwin-pty` 并验证子进程回收与身份检查。
-- 更新 Windows 集成测试，通过当前 worker 覆盖 CorePTY。对照 Linux
+- 对照 Linux
   [tmux](../tests/integration/tmux_linux_test.go) 与 [cgroup](../tests/integration/cgroup_linux_test.go) 场景。
 
 ## 挂载与隧道

@@ -1,9 +1,11 @@
 #pragma once
 
-#include "types.hpp"
+#include "coroutines.hpp"
 #include <utility>
 
 namespace pty {
+
+using waits = ssho::vec<ssho::task<ssho::results<>>>;
 
 struct size {
     ssho::u16 columns{80};
@@ -48,6 +50,7 @@ public:
     virtual ssho::u32 process_id() const { return 0; }
     virtual ssho::str directory() const { return {}; }
     virtual ssho::str foreground_name() { return {}; }
+    virtual void watch(waits &, bool readable, bool writable) = 0;
     virtual ssho::result<read_result> read(std::span<std::byte> output) = 0;
     virtual ssho::result<ssho::usize> write(ssho::bytes_view input) = 0;
     // End input while preserving the output side until the child exits.
@@ -59,6 +62,6 @@ public:
 };
 
 ssho::result<void> prepare_directory(spawn_options &options);
-ssho::result<ssho::box<session>> start_local(const spawn_options &options);
+ssho::result<ssho::box<session>> start_local(ssho::csio::io_context &, const spawn_options &options);
 
 } // namespace pty
