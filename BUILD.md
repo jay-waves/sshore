@@ -129,6 +129,17 @@ Run [integration scenarios](tests/integration/) in the Fedora OpenSSH/FUSE fixtu
 Windows fixture setup and focused test commands are
 documented in the integration tests and CI workflow.
 
+### WSL integration
+
+For [TestWSLVSock](tests/integration/vsock_windows_test.go), set `SSHO_TEST_WSL_DISTRO`
+to the distribution name, `SSHO_TEST_WINDOWS_CLIENT` to the Windows executable and
+`SSHO_TEST_WSL_BIN` to the absolute Linux worker directory. The guest needs `ssho` on
+`PATH`, `ssh-keygen`, a systemd user session and access to the Windows temporary directory.
+
+```sh
+go test -tags integration ./tests/integration -run '^TestWSLVSock$'
+```
+
 ## Release
 
 Keep `testclock` out of release builds.

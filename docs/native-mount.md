@@ -1,6 +1,6 @@
 # Native mount verification
 
-Use [BUILD.md](../BUILD.md) for prerequisites and [HANDOFF.md](HANDOFF.md) for migration work.
+Use [BUILD.md](../BUILD.md) for prerequisites and [HANDOFF.md](HANDOFF.md) for open issues.
 See [mount behavior](mount.md) and the [SFTP protocol](sftp.md) for expected results.
 
 ## Test without mounting

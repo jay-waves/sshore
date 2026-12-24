@@ -121,43 +121,37 @@ ssho lsof pi:udp  # List UDP listeners on remote pi
 
 ## Architecture
 
+For managed shells, the Go client handles SSH configuration, host trust, authentication and dialing.
+A **task** is a shell, mount or tunnel registered with an account's background service,
+the **daemon**. A **worker** is a separate process that runs the task's native code.
+
 ```text
-  ssho (Go SSH client)
-    |
-    +-- TCP -------> sshd ------> ssho dial --stdio --+
-    |                                                 |
-    +-- WSL -------> VSOCK -----> ssho dial --vsock --+------>  one-shot request 
-    |                 SSH exec and direct-tcpip       |        (shell,exec,mount,ports) 
-    |                                                 |    
-    |                                                 |
-    +-- local -----------------------------------+    | managed tasks
-                                                v    v
-                                         account daemon (Go)
-                                                |
-                                      SSH over inherited pipes
-                                                |
-                                         ssho-pty (C++)
-                                          |          |
-                                       channel    channel
-                                          |          |
-                                         PTY A      PTY B
+Go client                         Managed shell on the selected host
+  │
+  ├─ Local ──────────────────────────────┐
+  ├─ TCP ── sshd ── ssho dial --stdio ───┤
+  └─ VSOCK ──────── ssho dial --vsock ───┤
+                                         ▼
+                               Account daemon (Go)
+                                         │ SSH over pipes
+                                         ▼
+                                  ssho-pty (C++)
+                                   ├── PTY A
+                                   └── PTY B
 ```
 
-The client owns SSH configuration, trust, authentication, ping and copy-id. On Windows,
-Go launches the guest with WslLaunch and dials VSOCK directly. The guest accepts
-the same fixed exec command as sshd and restricts forwarding to IPv4 loopback.
-
-[Dial](cmd/sshore/server_stdio.go) checks the protocol and dispatches one request per
-exec channel. The account daemon owns retained tasks across disconnects. Local sessions
-with the same worker, keys and environment share one [PTY worker](internal/pty/managed.go).
-Resize, signals and EOF apply to one channel. The last session releases the worker.
-Mount and tunnel workers keep their own data paths. See [network topology](docs/network.md).
+A **session** pairs a running shell or program with a pseudoterminal (PTY).
+The daemon can keep a session alive after the client detaches. Compatible sessions
+share a worker, each on its own SSH channel. Mount and tunnel workers carry their
+own file and network traffic.
 
 ## Project documents
 
-[Compatibility](docs/compatibility.md) · [Sessions](docs/sessions.md) ·
-[Mount implementation](docs/mount.md) ·
-[Glossary](docs/glossary.md) · [Contributor rules](AGENTS.md)
+- [Sessions](docs/sessions.md) covers terminal controls, task IDs and reconnects.
+- [Network architecture](docs/network.md) maps each operation to its connections and owners.
+- [Mounts](docs/mount.md) explains filesystem behavior and reverse exports.
+- [Compatibility](docs/compatibility.md) lists platform and SSH requirements.
+- [Building and testing](BUILD.md) · [Contributor rules](AGENTS.md)
 
 ## Acknowledgements
 

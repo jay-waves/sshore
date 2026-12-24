@@ -21,7 +21,7 @@
 
 Managed remote shells require SSH TCP forwarding to loopback. Install `ssho`
 on each remote host and expose it on the SSH account's `PATH`. See the
-[SSH channel map](network.md#ssh-commands) and [platform test coverage](build.md).
+[SSH channel map](network.md#shell-channels) and [build and test instructions](../BUILD.md).
 
 Build the experimental macOS client and host binary on Apple Silicon.
 
@@ -35,6 +35,19 @@ delegated scope from the systemd user manager. Mount and network
 operations can still run when shell delegation is unavailable. See
 [platform work in progress](TODO.md#platform-gaps).
 
+## SSH compatibility
+
+The Go client checks host trust and file permissions. Background reconnects need an
+already trusted host key on every hop. The [authentication code](../internal/ssh/auth.go)
+defaults to 3072-bit RSA keys. Use `-v` to inspect key selection and negotiated algorithms.
+The [configuration parser](../internal/ssh/config.go) rejects executable hooks, agent
+forwarding and explicit agent or PKCS#11 providers. Set `IdentityAgent` and `PKCS11Provider`
+to `none` to disable them. See the [trust policy tests](../tests/integration/ssh_trust_policy_test.go).
+
+For `copy-id`, the SSH server banner selects the installer. Windows OpenSSH uses PowerShell
+and the account's `.ssh/authorized_keys`. For the shared administrators file under
+`%ProgramData%/ssh`, use `--windows-admins`. Custom key locations require manual installation.
+
 ## Shells and programs
 
 - **Linux and experimental macOS.** Bash, sh, zsh and fish start as interactive
@@ -43,8 +56,7 @@ operations can still run when shell delegation is unavailable. See
 - **Windows.** Managed shells use PowerShell or cmd. Use `--no-profile` to
   skip PowerShell profiles or disable cmd AutoRun.
 
-See the [shell startup rules](../internal/tmux/process.go) for the arguments
-used for each executable.
+See the [POSIX](../pty/posix/local.cpp) and [Windows](../pty/windows/shell.cpp) shell launchers.
 
 Inside a managed Linux SSH shell with the injected PATH, `sudo ssho lsof` uses the
 installed executable to list TCP listeners and their processes. Use `lsof :udp` to
@@ -87,7 +99,7 @@ clicking links or writing to the clipboard depends on the terminal and its setti
 Screen contents and scrollback remain with the terminal and application. See
 [mode restoration](../internal/term/input.go),
 [keyboard decoding](../internal/term/keys.go) and
-[Windows shell directory reporting](../internal/tmux/pwsh_integration.ps1).
+[Windows shell directory reporting](../pty/windows/pwsh_integration.ps1).
 
 ### Predictive typing on slow connections
 

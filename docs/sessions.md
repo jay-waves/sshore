@@ -2,10 +2,9 @@
 
 ## Terminal ownership
 
-A managed shell owns one PTY. Starting it with a command also creates a single
-`shell` task. Each shell tree admits one foreground
-attachment. A parent waits while its child has the terminal, and only that
-parent can reattach the child while the parent is alive. An idle root can be
+An **attachment** connects your terminal to a running [session](../README.md#architecture).
+Each shell tree has one foreground attachment. A parent waits while its child has the terminal.
+Only that parent can reattach the child while the parent is alive. An idle root can be
 entered from outside the tree or adopted by another shell on the same daemon.
 
 For a same-host switch, the daemon registers the child or resolves an existing task and sends its
@@ -50,10 +49,14 @@ editors use the application’s output. See [terminal compatibility](compatibili
 
 ## Find tasks
 
-Use `ssho pslist` for task details and the latest remote observations. Tasks have immutable IDs,
-and an ambiguous short ID requires a longer prefix. The daemon checks the full task ID on attach
-and verifies the registered task and process identity before stopping it. See
-[task IDs](glossary.md#task-id).
+Run `ssho pslist` to see live local tasks and the last observations from remote hosts.
+Listing uses saved observations without opening SSH connections. A remote task marked
+`seen` may have stopped since the last update.
+
+A task ID is eight hexadecimal characters and stays fixed for the task's lifetime.
+Use a unique prefix or specify the host to resolve ambiguity. The managing account's
+daemon checks the full ID on attach and verifies process identity before stopping a task.
+An ID can be reused after a task ends.
 
 For interactive shells, `pslist` samples the foreground program when listing tasks.
 Linux reports the terminal process group leader. Windows shows the only other process in
@@ -64,21 +67,13 @@ last sample, marked `seen`. Sampling reads no command arguments and starts no po
 `ssho pstree` groups shells by host and shows their parent relationships.
 On the SSH host, the current remote shell is shown under the client and server hostnames.
 
-## SSH keepalives
-
-The Go SSH client sends probes only for `ssho ping`. A pinned remote shell
-checks that its attachment can respond.
-Owner and peer leases expire independently so a stalled owner cannot hold a task indefinitely.
-Local shell owners rely on socket closure and survive machine sleep.
-
 ## Detach and reconnect
 
-A shell follows its starting client. A same-host child also follows its parent.
-For local shells, the daemon watches the owner's connection without a heartbeat timeout.
-Sleeping and waking the computer preserves the shell. Closing the client still releases it.
+A temporary shell follows its starting client and, for a same-host child, its parent.
+The daemon tracks a local owner through its open connection, so sleep alone preserves
+the shell. A **pin** keeps the shell running after the owner disconnects.
 Use `ssho detach --persist` to protect the current shell from disconnects while
-remaining attached. If an interactive SSH
-connection to a pinned task drops,
+remaining attached. If an interactive SSH connection to a pinned task drops,
 the client tries to reattach the original task over the same SSH route. This also applies
 after a manual `ssho attach ID`. The delay doubles from one second
 to a maximum of 16 seconds. Retries continue through temporary network failures.

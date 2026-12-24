@@ -1,195 +1,97 @@
-# Command network topology
+# Network architecture
 
-## SSH commands
+For a managed shell, follow two connections. The client reaches the account daemon on
+the selected host. That daemon connects to a PTY worker on the same machine. Each
+connection has its own lifetime, so a retained session can survive a client disconnect.
 
-Account operations execute **`ssho dial --stdio`**. The endpoint sends a versioned greeting.
-The client sends one bounded JSON frame selecting `shell`, `exec`, `mount`, `ports`, `resolve`
-or `reset`. User operands stay out of the SSH command. Install matching packages.
+## Connection map
 
-```text
-client -> SSH exec ssho dial --stdio -> dispatchDial -> account daemon -> ssho-pty
-client -> SSH direct-tcpip --------------------------> account daemon
-```
+| Path | Carrier | Protocol | Endpoints |
+| --- | --- | --- | --- |
+| Local attachment | Loopback TCP | Daemon control and terminal data | Go client ↔ Go daemon |
+| Remote shell | TCP | SSH | Go client ↔ sshd |
+| WSL shell | VSOCK | SSH | Go client ↔ Go guest service |
+| Daemon to PTY | Inherited pipes | SSH | Go daemon ↔ C++ `ssho-pty` |
+| Remote mount | SSH exec over TCP | SFTP | C++ `ssho-mount` ↔ `ssho-export` |
+| Remote tunnel | SSH exec over TCP | Yamux | C++ `ssho-capture` ↔ `ssho-forward` |
+| WSL tunnel | VSOCK | Yamux | C++ `ssho-capture` ↔ `ssho-forward` |
 
-WSL launches `ssho dial --vsock` and dispatches the same exec request in process.
-The account daemon owns retained tasks and shares an SSH worker across compatible PTYs.
-Only eligible interactive sessions can fall back to a plain PTY without task management.
+The last three rows show the workers carrying traffic. Go handles command setup and
+task registration. A Windows mount of a WSL distribution uses its UNC path.
 
-The [WSL transport](wsl-transport.md) uses the same shell command over Hyper-V sockets.
-`mount DISTRO` keeps its UNC shortcut.
+## Shell channels
 
-`ssho tunnel DISTRO` returns a virtual IP for TCP on the distribution's `127.0.0.1`.
-Run it in an elevated terminal. The native Windows client uses `WslLaunch` to run
-`/usr/lib/ssho/ssho-forward --vsock`. Yamux runs over the connected Hyper-V socket.
-The client stays in the foreground until Ctrl+C. No daemon, NAT or SSH server is required.
-Native UDP flows expire after one minute without traffic in either direction.
+An SSH **channel** is an independently flow-controlled stream within an authenticated
+connection. The [Go client](../cmd/sshore/ssh_connection.go) uses two channel types.
 
-| Command | Transport | Startup exchange |
-| --- | --- | --- |
-| `shell`, `attach` | The initiating client owns the SSH connection. Each attachment uses separate SSH TCP channels for control and terminal data. | An exec channel selects or creates the remote task. The daemon validates the protocol version and data-channel token in the attach request. |
-| `shell HOST -- COMMAND` without a PTY | One SSH exec channel carries stdin, stdout and stderr. | The service runs the command through the account's shell and returns its exit status. |
-| `mount HOST` | `ssho-mount` executes `ssho-export` over SSH. | The daemon checks the resolved host and root before mounting. |
-| `tunnel HOST[:IPv4][:PROTOCOL] [local]` | One SSH exec channel runs the remote tunnel agent. TCP is the default. See the profiles below. | The local tunnel worker captures selected protocols with WinDivert on Windows or selected flows with eBPF on Linux. |
-| `tunnel local[:IPv4][:PROTOCOL] HOST` | The native reverse worker opens one SSH exec channel to a Linux capture worker. | The host opens Yamux streams. The client enforces the selected protocol and connects to the fixed local target. Remote task registration is pending. |
-| `tunnel DISTRO[:IPv4][:PROTOCOL]` on Windows | WSL 2 VSOCK | WinDivert routes the virtual IP to the distribution’s tunnel agent. |
-| `mount local[:PATH] HOST` | `ssho-export` executes `ssho dial --stdio` with `mount` over SSH. | The remote daemon registers the task and the native worker inherits the channel. |
-| `lsof HOST[:tcp|udp]` | One SSH exec channel to the selected host. | The host returns listeners for the selected protocol in one reply. |
-| `ping` | The client measures connection setup and SSH protocol round trips. | Probes request a reply on the authenticated connection. |
-| `copy-id` | An SSH exec operation against the selected account. | The command uses SSH authentication to install the selected public key. |
+1. **Exec starts an operation.** The client requests the fixed command `ssho dial --stdio`.
+   After a version greeting it sends one bounded JSON request. The [dispatcher](../cmd/sshore/server_stdio.go)
+   reads the operation and its arguments from the stream. For a command without a PTY,
+   this channel carries standard input, output, errors and exit status.
+2. **Direct TCP connects to a managed task.** Shell setup returns a daemon endpoint and
+   task ID. The client opens separate `direct-tcpip` channels for control and terminal data.
+   The daemon checks the attachment token. The SSH server must permit loopback forwarding.
 
-For `copy-id`, the client selects its installer from the authenticated SSH server banner.
-Native Windows OpenSSH uses Windows PowerShell. Standard accounts use the profile's
-`.ssh/authorized_keys`; the default administrator configuration uses the shared
-`%ProgramData%/ssh/administrators_authorized_keys` and requires `--windows-admins`.
-Custom sshd key-file locations require installation at the configured path.
-The Windows installer streams the key list and rechecks its SHA-256 before appending.
-Each phase has a 30-second deadline, and the line parser accepts lines below 64 KiB.
+A same-host switch reuses the authenticated connection. Starting a new SSH client inside
+a shell uses that machine's configuration and credentials. See [session ownership](sessions.md).
 
-Each SSH control or terminal channel has its own flow-control window. Shell setup returns the
-daemon endpoint and the selected shell's full task ID separately. Same-host switches reuse the
-authenticated connection and open the new task ID at that endpoint. The terminal tree validates
-the parent's reservation when the target attaches.
-A connection started inside another shell uses that machine's client, SSH configuration and
-credentials. The outer session stays attached throughout.
+The daemon's [PTY connection](../internal/pty/managed.go) runs SSH directly over the
+worker's stdin and stdout. Sessions with matching worker, keys and environment can share
+the connection. Resize, signals and EOF affect one channel. The last channel releases
+the worker. The daemon decides whether a disconnected session stays alive.
 
-The daemon supervises mount workers through their control pipes.
-Each tunnel starts a capture worker on the machine that owns the virtual address.
-Windows uses WinDivert. Linux uses eBPF scoped to the account cgroup.
+The Go client owns [authentication](compatibility.md#ssh-compatibility), `copy-id` and
+[explicit ping](../cmd/sshore/ssh_ping.go). It sends no periodic SSH probes.
+Daemon heartbeats track task ownership separately.
 
-The [address pool](../tunnel/tunnel_pool.hpp) rotates from `127.9.0.1` to `127.9.255.254`.
-Workers share an address for the same resource until its last protocol lease closes.
-On reverse connections the capture worker returns the assigned slot in the first Yamux stream.
-A reconnect requests the original slot and fails if the assignment changes.
-The address can change after the last protocol stops. No route or TUN adapter is added.
-Only registered address and protocol pairs are captured. Other loopback traffic passes through.
+## WSL transport
 
-For example, `ssho tunnel work:192.168.1.10` and `ssho tunnel work:192.168.1.10:udp` share
-an address. Another SSH host can expose the same private IP at a different virtual address.
-The source side connects to the requested IPv4 address (default `127.0.0.1`) on the original
-port. One task exposes all ports of its protocol on that address. Choose a trusted peer.
-The IP is fixed at startup. A reverse peer cannot select a different client-side IP per flow.
-The virtual pool, unspecified addresses, multicast, link-local and broadcast are excluded.
+Windows uses `WslLaunch` to start a guest service. The [private launch pipe](../internal/wsl/api_windows.go)
+delivers the VM ID, a dynamic port and one-use proofs. Windows connects through a Hyper-V
+socket to the guest's VSOCK listener. The listener accepts one connection and closes.
+Each side verifies the other before proceeding. No guest TCP listener is needed for login.
 
-Profiles apply to every original port in either direction. The default is TCP.
-`:udp` selects UDP. `:dns` reserves both TCP and UDP together for queries and TCP fallback.
-`:quic` selects UDP with a short queue. Overlapping reservations are rejected.
-No profile inspects payloads or restricts access to standard service ports.
-The Windows worker reserves each active virtual IP across login sessions. Linux capture
-is scoped to the user's cgroup. SSH connections to the real host remain independent.
-The Linux worker uses the invoking user's SSH configuration and `~/.ssho`
-state; the account daemon stays under the current user. Windows
-packages include the WinDivert runtime. macOS tunnels are unsupported.
+- **Shell.** The [client](../internal/ssh/wsl_worker.go) and [guest](../cmd/sshore/dial_linux.go)
+  exchange temporary Ed25519 public keys. The guest handles the same SSH exec request
+  in process and limits forwarding to IPv4 loopback.
+- **Tunnel.** The capture worker runs Yamux directly over VSOCK to the guest forwarder.
+  This path requires no SSH server.
 
-`HOST_IP` is available in later local managed shells while the import is active,
-including WSL managed shells through `WSLENV`. Named IP imports use a suffix, for example
-`WORK_192_168_1_10_IP`. Reverse mappings belong to the remote namespace and are not
-injected into local shells.
-`ssho kill ID` ends the selected protocol task. Windows tunnel shutdown closes that
-host's SSH connection. Worker exit releases its protocol lease and closes its capture handles.
-`ssho kill --all --reset` clears account state. Stop the daemon and its tasks
-before upgrading the installed program. SSH tunnels require direct IPv4 peers.
-IPv6 peers and SSH proxy hops are unsupported.
+See [WSL integration checks](../BUILD.md#wsl-integration).
 
-A mount follows its [unmount rules](mount.md).
-The elevated Windows worker loads WinDivert for imported IPs. The daemon stays unelevated.
-The MSI bundles the signed driver, native DLL, license and README. Rebuild the EXE and DLL
-together for `SshoDivertSendUDP`. The [native loop](../tunnel/windows/divert.cpp) redirects TCP
-to a local listener, retains translations across filter changes and reinjects checked batches.
-UDP skips the TCP lock. Each flow uses one of four senders to preserve order on its interface.
-Linux [recvmmsg](../tunnel/linux/ebpf.cpp) receives packets up to 2 KiB directly into queue buffers.
-Linux [eBPF](../tunnel/linux/bpf/tunless.bpf.c) records the full socket cookie and target per relay.
-The C++ adapter resolves batches and rechecks both before `sendmmsg` or release.
-Reconnecting to another target opens a new stream. Both platforms batch replies without waiting.
+## Plain shell fallback
 
-## Transparent compression
+When the remote service is missing or incompatible, an eligible interactive shell can
+[fall back to a plain terminal](../cmd/sshore/ssh_task.go). The native `ssho-pty` client
+connects directly over SSH or opens the WSL console through `WslLaunchInteractive`.
+There is no managed task to detach or resume.
 
-Native mounts negotiate [Snappy for SFTP file data](sftp.md). Small payloads and data
-that would grow with framing stay uncompressed.
-Remote PTY output and `go` stdout compress only when the available bytes yield a net saving.
-Prompts go out immediately. Stdin, separate stderr, ping and
-forwarded TCP/UDP payloads travel uncompressed. See [measurements](benchmark.md).
+## Mounts
 
-## Transport boundaries
+An import starts `ssho-mount` locally and runs `ssho-export` on the SSH host.
+A reverse export starts the exporter locally. For a managed export, the remote
+`ssho dial --stdio` registers the task before handing the stream to the mount worker.
+See [SFTP negotiation and compression](sftp.md) and [mount teardown](mount.md#change-notification-and-teardown).
 
-[`internal/ssh`](../internal/ssh/) owns the authenticated `Client` and its SSH
-channels. A `Process` represents an exec channel and exposes input half-close,
-output and exit status.
-SSH service and daemon data messages use a four-byte big-endian
-body length followed by that many JSON bytes. Readers check the length limit
-before allocation and leave subsequent binary data on the same stream.
+## Tunnels
 
-File channels hand their streams to [SFTP](sftp.md) for paths, handles and file access.
-The [mount worker](mount.md) serves the native filesystem and handles unmount.
+A tunnel gives a fixed IPv4 destination a virtual loopback address in `127.9.0.0/16`.
+Connecting to port 3000 on that address reaches port 3000 on the destination.
+**Every port** of the selected protocol is exposed. Choose a trusted peer.
 
-The [native tunnel](../tunnel/tunnel_main.cpp) carries [Yamux](../common/yamux.hpp)
-over SSH or WSL 2 VSOCK.
-SSH executes `ssho-forward` for forward tunnels or `ssho-capture` for reverse tunnels.
-The initiator opens [stream 1](../tunnel/tunnel_start.hpp) and sends its complete request
-alongside SYN. The request identifies the version, role and protocol profile. Forward tunnels
-send the destination IPv4 address. Reverse tunnels send the resource key and requested slot,
-keeping the target local. The peer confirms setup on that stream. Capture confirms only after
-installing the listener and capture rules. Both sides then retire the setup stream.
+- **Forward.** Capture runs locally and the peer runs `ssho-forward`.
+- **Reverse.** The peer runs `ssho-capture` and the client fixes the local destination.
+  The peer cannot choose a different destination for each flow.
 
-The Linux package assigns BPF and network administration capabilities to `ssho-capture`.
-The capture process derives its cgroup from its own UID in both directions.
+The capture worker uses WinDivert on Windows or eBPF scoped to the user's cgroup on Linux.
+It intercepts only reserved address and protocol pairs. SSH tunnels require direct IPv4
+peers. The [setup exchange](../tunnel/tunnel_start.hpp) checks roles and protocol choices
+before traffic starts. Yamux multiplexes individual flows over the connection.
 
-Each flow starts with a transport byte and a two-byte port. The destination returns
-a one-byte status before data flows. UDP packets carry a two-byte length prefix.
-Each capture queue holds 128 packets for UDP or 16 for QUIC. A full queue drops arrivals.
-QUIC packets expire after 10 ms across the capture and Yamux queues. A frame already being written
-must finish to preserve the stream boundary.
-Linux reads up to 64 available IPv4 datagrams without waiting to fill a batch, checking each
-loopback relay and socket cookie. See the [native capture implementation](../tunnel/linux/ebpf_tunnel.cpp).
+A **lease** reserves a protocol on a virtual address. TCP and UDP for the same destination
+can share an address. Overlapping reservations fail. A reverse reconnect requests the
+original address and fails if it changes. After the last lease ends, the
+[address pool](../tunnel/tunnel_pool.hpp) can reassign the address.
 
-Terminal output events own their
-read buffers until the frontend consumes them. Run the loopback SSH benchmarks with:
-
-```sh
-go test ./tests/benchmarks -run '^$' -bench '^BenchmarkSSH' -benchmem
-```
-
-The handshake benchmark reports reads through the end of the SSH identification
-line. The channel benchmark measures allocations and latency for SSH echo traffic.
-
-## SSH diagnostics
-
-For SSH connections, `-v` sends diagnostics to stderr. These include the
-resolved endpoint and user, server version and host key fingerprint, identity file paths
-and public-key fingerprints, authentication results, and negotiated key exchange, host key,
-ciphers and integrity algorithms. `-v` / `--verbose` and SSH `LogLevel DEBUG` enable
-connection diagnostics.
-For example, `ssho sh work -v` traces a shell connection.
-
-On amd64, the default cipher order follows local AES-GCM hardware support. Explicit
-`Ciphers` still sets the order. Host certificate checks cover the CA signature and RSA size.
-Unset `RequiredRSASize` is 3072 bits. Ed25519 keys are unchanged. An RSA host
-key or identity shorter than 3072 needs an explicit `RequiredRSASize`, which
-can be as low as 1024 bits.
-The client checks the opened private key and SSH config against the account's permissions.
-With one explicitly configured, unencrypted software key, the client sends its signature in
-the first public-key request. Key discovery, multiple identities, certificates and keys that
-need a passphrase use the usual public-key offer first when the public key is available.
-
-## Task and account commands
-
-`pslist` reads the live task view from the local account daemon and
-merges it with the saved observations of remote tasks. Each SSH inventory
-replaces the saved snapshot for that destination. Live task updates run
-in memory, so a slow or unavailable history database cannot delay publication.
-Listing never starts a daemon or opens an SSH connection. If either source is
-unavailable, listing shows the rows it could read and reports the failure.
-`detach` updates the active task through its managing daemon. `kill ID...`
-resolves known tasks and sends their full IDs to the managing daemon in one request.
-`kill HOST --all` uses an administrative SSH exchange to preview and confirm
-shutdown. Add `--reset` to clear the remote account's ssho state while keeping
-the installed program. Omit HOST to clear local state.
-
-See [managed sessions](sessions.md), [mount implementation](mount.md) and
-[build and validation](../BUILD.md).
-
-The built-in SSH client rejects executable configuration hooks, changed host
-keys, `IdentityAgent`, and `PKCS11Provider`. The value `none` is accepted.
-Any other setting, including a socket path or `SSH_AUTH_SOCK`, stops the
-connection.
-Background reconnects require existing host trust on every hop. Directory grants validate
-each path component and perform file operations relative to the opened directory.
+Later local managed shells receive `HOST_IP` for an active import, or a name such as
+`WORK_192_168_1_10_IP` for a specific target. Reverse mappings belong to the remote host.

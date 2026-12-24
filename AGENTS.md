@@ -39,7 +39,7 @@ Keep runtime capability checks out of parsing. Daemons own registered work and w
 ## Documentation
 
 - Keep `README.md`, `AGENTS.md`, `BUILD.md` and `LICENSE.txt` at the root.
-  Put other docs in `docs/`. Limit each to 200 lines except `glossary.md`, aim for 100 columns,
-  and preserve third-party license notices verbatim.
+  Put other docs in `docs/`. Aim for 100 columns.
+  Preserve third-party license notices verbatim.
 - Link to code and tests for implementation details. Use CLI help for syntax and defaults.
   Update relevant docs and diagrams when behavior changes.

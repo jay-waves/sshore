@@ -51,7 +51,7 @@ outside the test.
 
 ## Mount file data
 
-On a 20 Mbit/s link, [transparent compression](network.md#transparent-compression) raised text
+On a 20 Mbit/s link, [SFTP compression](sftp.md) raised text
 throughput by about 54%, mixed data by about 19%, and left ZIP throughput unchanged.
 A Linux client mounted a Windows 11 OpenSSH 9.5 server with FUSE. Each row covers ten paired
 rounds with the same binary, varying compression off and on. Each pair included a 2 MiB read
@@ -91,20 +91,22 @@ watch delivered a host-side change in 52.1 → 55.0 ms p95, with bulk throughput
 Subscriptions now queue alongside file requests. Idle watches occupy no request slots.
 See the [mount benchmark](mount.md#benchmarks).
 
-## Transport choices
+## SSH microbenchmarks
 
-- **File encoder.** SFTP uses the standard Snappy framed writer. It emits a block
-  uncompressed when compression would save less than 12.5% of its size.
+The [loopback benchmarks](../tests/benchmarks/ssh_test.go) measure handshake reads and
+channel echo latency and allocations.
+
+```sh
+go test ./tests/benchmarks -run '^$' -bench '^BenchmarkSSH' -benchmem
+```
+
+## Historical comparisons
+
 - **Stream window.** At 100 Mbit/s with a modeled 20 ms round trip, increasing the window
   from 64 to 512 KiB raised bulk throughput from 2.77 to 10.78 MiB/s. Doubling it again
   reached only 11.02 MiB/s while competing echo p95 rose from 38.1 to 67.1 ms.
-  This tradeoff motivated the original 512 KiB window. [Tunnels](network.md#transport-boundaries)
-  now allow more data in flight for higher-bandwidth paths. Monitor interactive latency
-  on saturated links when comparing these settings.
 - **SSH cipher.** Paired Linux and Windows tests favored AES-GCM with hardware acceleration.
   With AES acceleration disabled on Linux, ChaCha20-Poly1305 reached 418 MiB/s versus
-  68 MiB/s for AES-128-GCM. The amd64 default follows hardware support.
+  68 MiB/s for AES-128-GCM.
 
-The original transport benchmarks used baseline `1dbc7b7`. The main local results bundle is
-`~/Documents/sshore-transport-oBGYuswL/measurements.zip`. See [network protocols](network.md)
-and [session behavior](sessions.md) for the corresponding runtime rules.
+The original transport benchmarks used baseline `1dbc7b7`.
