@@ -29,8 +29,53 @@ func serveIncomingMount(peer PeerTask, input io.Reader, output, diagnostic io.Wr
 		return err
 	}
 	cmd := exec.Command(worker)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, output, diagnostic
-	return runLeasedMount(cmd, lease)
+	cmd.Stderr = diagnostic
+	if _, direct := input.(*os.File); direct {
+		cmd.Stdin, cmd.Stdout = input, output
+		return runLeasedMount(cmd, lease)
+	}
+	// On WSL the SSH channel stays open until dispatch returns the exit
+	// status. Letting exec.Wait join its copies would deadlock on a silent
+	// peer even after the native worker timed out.
+	return runChannelMount(cmd, lease, input, output)
+}
+
+func runChannelMount(cmd *exec.Cmd, lease net.Conn, input io.Reader, output io.Writer) error {
+	in, send, err := os.Pipe()
+	if err != nil {
+		lease.Close()
+		return err
+	}
+	defer in.Close()
+	defer send.Close()
+	recv, out, err := os.Pipe()
+	if err != nil {
+		lease.Close()
+		return err
+	}
+	defer recv.Close()
+	defer out.Close()
+	cmd.Stdin, cmd.Stdout = in, out
+	go func() {
+		io.Copy(send, input)
+		send.Close()
+	}()
+	drained := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(output, recv)
+		recv.Close()
+		drained <- err
+	}()
+	if err := runLeasedMount(cmd, lease); err != nil {
+		return err
+	}
+	out.Close()
+	select {
+	case err := <-drained:
+		return err
+	case <-time.After(requestTimeout):
+		return fmt.Errorf("mount channel did not drain")
+	}
 }
 
 func runLeasedMount(cmd *exec.Cmd, lease net.Conn) error {
@@ -51,8 +96,7 @@ func runLeasedMount(cmd *exec.Cmd, lease net.Conn) error {
 	release, _, err := acceptActivityLeaseControl(context.Background(), lease, func() {
 		stop.Close()
 		<-started
-		// A stalled SFTP handshake cannot poll the stop pipe. Bound shutdown
-		// while keeping the lease until the worker has actually exited.
+		// Keep the lease through worker shutdown, including filesystem teardown.
 		select {
 		case <-done:
 		case <-time.After(requestTimeout):

@@ -33,7 +33,7 @@ void ssho::mount_lifetime::wait(sftp_mount &remote, std::stop_token stop) {
     while (!disconnected && !stop.stop_requested()) {
         if (stream) {
             // Incoming bytes belong to the SFTP decoder. Only EOF requests unmount.
-            if (stream_stopped(stop_pipe))
+            if (mount_stream_failed() || stream_stopped(stop_pipe))
                 return;
         } else if (managed && mount_stopped())
             return;
@@ -94,8 +94,8 @@ int run(int argc, char **argv) {
             throw std::invalid_argument("Expected only an inherited stop pipe");
         if (!configure_binary_stdio())
             throw std::runtime_error("Cannot configure SFTP stream");
-        // Keep idle notifications visible to poll/PeekNamedPipe.
-        std::setvbuf(stdin, nullptr, _IONBF, 0);
+        const auto control = args.count("stop-pipe") ? args["stop-pipe"].as<std::uintptr_t>() : 0;
+        auto stream = start_mount_stream(control);
         std::unique_ptr<ssh_session_struct, decltype(&ssh_free)> codec(ssh_new(), ssh_free);
         if (!codec)
             throw std::bad_alloc{};
@@ -104,9 +104,9 @@ int run(int argc, char **argv) {
         bool ready = false;
         mount_lifetime lifetime{ready, true, remote.remote_hostname()};
         lifetime.stream = true;
-        if (args.count("stop-pipe"))
-            lifetime.stop_pipe = args["stop-pipe"].as<std::uintptr_t>();
-        return serve(remote, {}, lifetime);
+        lifetime.stop_pipe = control;
+        const int rc = serve(remote, {}, lifetime);
+        return mount_stream_failed() ? transport_lost : rc;
     }
     ssh_options client;
     parse_ssh(client, args);

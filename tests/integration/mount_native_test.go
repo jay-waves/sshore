@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/sys"
+
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 	"golang.org/x/crypto/ssh"
 )
@@ -405,6 +407,54 @@ func TestNativeMountTypedRemoval(t *testing.T) {
 
 type transferStats struct {
 	requests, received, sent int64
+}
+
+func TestNativeMountCancelStreamHandshake(t *testing.T) {
+	probe := os.Getenv("SSHO_SFTP_PROBE")
+	if probe == "" {
+		t.Skip("set SSHO_SFTP_PROBE")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, probe)
+	sys.DetachWorker(cmd)
+	control, stop, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	defer stop.Close()
+	handle, err := sys.InheritPipe(cmd, control)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Args = append(cmd.Args, "--stop-pipe", fmt.Sprint(handle))
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	cmd.Stderr = &log
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// Wait for INIT and leave the VERSION length incomplete. Only the
+	// control pipe closes, so the worker must interrupt its own read.
+	var init [5]byte
+	_, readErr := io.ReadFull(output, init[:])
+	_, writeErr := input.Write([]byte{0})
+	stop.Close()
+	err = cmd.Wait()
+	if readErr != nil || writeErr != nil || init[4] != 1 || ctx.Err() != nil ||
+		err == nil || !strings.Contains(log.String(), "Cannot initialize ssho-export") {
+		t.Fatalf("INIT %x, read %v, write %v, exit %v, context %v: %s",
+			init, readErr, writeErr, err, ctx.Err(), log.String())
+	}
 }
 
 func runNativeStream(t *testing.T, root, scenario string, options ...string) map[sshfx.PacketType]transferStats {

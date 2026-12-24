@@ -9,7 +9,11 @@ Both directions use one libssh exec channel. For a managed reverse export, the e
 first forwards one length-prefixed task record. The [remote service](../cmd/sshore/mnt_peer.go)
 leases that identity from its account daemon and passes stdin and stdout directly to
 `ssho-mount`. An unmanaged export starts `ssho-mount` directly without a task record.
-The mount starts the SFTP exchange with INIT.
+The mount starts the SFTP exchange with INIT. Each reverse mount stdio read or packet write
+has a 30-second deadline, including during negotiation. Idle mounts have no pending read.
+Closing the control pipe interrupts pending I/O. A failed transfer ends the stream with an
+error, so the worker cannot replay a create or write whose result is unknown.
+
 The [mount extension](../mount/mount_protocol.hpp) carries the access mode and UTF-8
 root for imports. On a reverse mount it requests the directory already open on the exporter.
 VERSION returns the effective permissions, statistics flag and source hostname. An import

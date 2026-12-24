@@ -1,4 +1,5 @@
 #include "mount_options.hpp"
+#include "mount_io.hpp"
 #include "mount_watch.hpp"
 #include "mount_prefetch.hpp"
 #include "snappy_frame.hpp"
@@ -14,7 +15,6 @@
 #include <chrono>
 #include <concepts>
 #include <ostream>
-#include <cstdio>
 #include <span>
 #include <fcntl.h>
 #include <stdexcept>
@@ -73,17 +73,8 @@ sftp_mount::sftp_mount(csio::io_context &ctx, ssh_session session, bool measure)
     : context(ctx), socket(nullptr), sftp(sftp_new_channel(session, nullptr), sftp_free), writable(false) {
     if (!sftp)
         throw std::bad_alloc{};
-    sftp->stream_read = [](void *data, uint32_t size) -> int {
-        auto n = std::fread(data, 1, size, stdin);
-        return n || !std::ferror(stdin) ? static_cast<int>(n) : SSH_ERROR;
-    };
-    sftp->stream_write = [](const void *header, u32 size, const void *body, u32 length) {
-        // Keep large writes borrowed and flush only at the packet boundary.
-        if (std::fwrite(header, 1, size, stdout) != size ||
-            (length && std::fwrite(body, 1, length, stdout) != length) || std::fflush(stdout))
-            return SSH_ERROR;
-        return SSH_OK;
-    };
+    sftp->stream_read = read_mount_stream;
+    sftp->stream_write = write_mount_stream;
     initialize(measure, "peer");
 }
 
@@ -208,7 +199,7 @@ bool sftp_mount::connected() {
     if (sftp->write_failed)
         return false;
     if (!socket)
-        return !std::feof(stdin) && !std::ferror(stdin) && !std::ferror(stdout);
+        return !mount_stream_failed();
     const auto session = sftp->session;
     if (!ssh_is_connected(session) || (ssh_get_status(session) & (SSH_CLOSED | SSH_CLOSED_ERROR)))
         return false;
