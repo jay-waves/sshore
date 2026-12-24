@@ -11,7 +11,6 @@ import (
 	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
-	"github.com/jay-waves/sshore/internal/tmux"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -21,12 +20,12 @@ const localInventoryHost = "\x00local"
 const originHostKey = "\x00origin"
 
 const (
-	taskActive   = tmux.StateActive
-	taskDetached = tmux.StateDetached
-	taskWaiting  = tmux.StateWaiting
-	taskStarting = tmux.StateStarting
+	taskActive   = "active"
+	taskDetached = "detached"
+	taskWaiting  = "waiting"
+	taskStarting = "starting"
 	taskUnknown  = "unknown"
-	taskExited   = tmux.StateExited
+	taskExited   = "exited"
 )
 
 func taskHiddenFromInventory(state string) bool {

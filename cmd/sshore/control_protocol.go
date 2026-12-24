@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/ssh"
-	"github.com/jay-waves/sshore/internal/tmux"
 )
 
 const requestTimeout = 10 * time.Second
@@ -84,7 +83,7 @@ func streamMessage(s attachmentControl, m message) error {
 	return err
 }
 
-func writeAttachmentMessage(p *tmux.Attachment, m message) error {
+func writeAttachmentMessage(p *sessionAttachment, m message) error {
 	return p.WriteControl(func(w io.Writer) error {
 		if control, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
 			_ = control.SetWriteDeadline(time.Now().Add(5 * time.Second))

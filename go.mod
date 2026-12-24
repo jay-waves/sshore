@@ -6,12 +6,10 @@ require (
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/charmbracelet/x/ansi v0.11.9
 	github.com/chzyer/readline v1.5.1
-	github.com/creack/pty v1.1.24
 	github.com/godbus/dbus/v5 v5.2.2
 	github.com/gofrs/flock v0.13.1
 	github.com/golang/snappy v1.0.0
 	github.com/lesismal/arpc v1.2.18
-	github.com/pkg/sftp/v2 v2.0.0-alpha2.0.20261124141117-fe15ddfa6558
 	github.com/shirou/gopsutil/v4 v4.26.10
 	github.com/skeema/knownhosts v1.3.3
 	go.etcd.io/bbolt v1.4.3
@@ -19,6 +17,12 @@ require (
 	golang.org/x/net v0.62.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.48.0
+)
+
+// Integration tests and benchmarks only.
+require (
+	github.com/creack/pty v1.1.24
+	github.com/pkg/sftp/v2 v2.0.0-alpha2.0.20261124141117-fe15ddfa6558
 )
 
 require (

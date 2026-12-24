@@ -7,7 +7,6 @@ import (
 	"crypto/ed25519"
 	"encoding/json/v2"
 	"encoding/pem"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -16,11 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/pty"
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"golang.org/x/crypto/ssh"
 )
-
-const fixtureID pty.TaskID = 0x10000001
 
 // Run the frontend under CorePTY without treating the harness as a parent shell.
 func runFrontend(encoded string) {
@@ -43,7 +40,8 @@ func runFrontend(encoded string) {
 type fixtureTerminal struct {
 	*io.PipeReader
 	io.Writer
-	manager pty.Manager
+	session *ssh.Session
+	client  *ssh.Client
 	done    chan struct{}
 	err     error
 	once    sync.Once
@@ -74,20 +72,28 @@ func startFixtureTerminal(t *testing.T, ctx context.Context, cmd *exec.Cmd, cols
 	check(err)
 	r, w := io.Pipe()
 	f := &fixtureTerminal{PipeReader: r, done: make(chan struct{})}
-	f.Writer, err = f.manager.Start(fixtureID, pty.Launch{
-		Worker: filepath.Join(filepath.Dir(os.Getenv("SSHO_TEST_WINDOWS_CLIENT")), "ssho-pty.exe"),
-		KeyDir: keys, Home: os.Getenv("SSHO_HOME"), Directory: cmd.Dir,
-		Environment: append(cmd.Environ(), "SHELL="+helper, "SSHO_TEST_FRONTEND="+string(args)),
-		Cols:        cols, Rows: 24, Output: w, Stderr: os.Stderr,
-	})
+	worker := filepath.Join(filepath.Dir(os.Getenv("SSHO_TEST_WINDOWS_CLIENT")), "ssho-pty.exe")
+	env := append(cmd.Environ(), "SHELL="+helper, "SSHO_TEST_FRONTEND="+string(args))
+	f.client, err = sshio.DialPTY(worker, keys, env, os.Stderr)
 	check(err)
+	t.Cleanup(func() { f.client.Close() })
+	f.session, err = f.client.NewSession()
+	check(err)
+	check(f.session.Setenv("SSHO_ID", "10000001"))
+	if home := os.Getenv("SSHO_HOME"); home != "" {
+		check(f.session.Setenv("SSHO_HOME", home))
+	}
+	if cmd.Dir != "" {
+		check(f.session.Setenv("SSHO_DIRECTORY", cmd.Dir))
+	}
+	check(f.session.RequestPty("xterm-256color", 24, cols, ssh.TerminalModes{ssh.ECHO: 1}))
+	f.Writer, err = f.session.StdinPipe()
+	check(err)
+	f.session.Stdout = w
+	check(f.session.Shell())
 	go func() {
 		defer close(f.done)
-		code, err := f.manager.Wait(fixtureID)
-		if err == nil && code != 0 {
-			err = fmt.Errorf("frontend exited with %d", code)
-		}
-		f.err = err
+		f.err = f.session.Wait()
 		w.Close()
 	}()
 	stop := context.AfterFunc(ctx, f.Close)
@@ -95,12 +101,12 @@ func startFixtureTerminal(t *testing.T, ctx context.Context, cmd *exec.Cmd, cols
 	return f
 }
 
-func (f *fixtureTerminal) Resize(size pty.Size) error {
-	return f.manager.Resize(fixtureID, size.Cols, size.Rows)
+func (f *fixtureTerminal) Resize(cols, rows int) error {
+	return f.session.WindowChange(rows, cols)
 }
 func (f *fixtureTerminal) Wait() error { <-f.done; return f.err }
 func (f *fixtureTerminal) Close() {
-	f.once.Do(func() { f.PipeReader.Close(); f.manager.Close(fixtureID); <-f.done })
+	f.once.Do(func() { f.PipeReader.Close(); f.session.Close(); f.client.Close(); <-f.done })
 }
 
 func TestWindowsWorkerTerminal(t *testing.T) {
@@ -117,7 +123,7 @@ func TestWindowsWorkerTerminal(t *testing.T) {
 	out, err := windowsTerminalSession(t, ctx, exec.Command(helper), func(term *fixtureTerminal, send func(string), wait terminalWait) {
 		send("watch-size 143x31\r")
 		wait("SIZE_READY")
-		if err := term.Resize(pty.Size{Cols: 143, Rows: 31}); err != nil {
+		if err := term.Resize(143, 31); err != nil {
 			t.Fatal(err)
 		}
 		wait("SIZE_MATCH")

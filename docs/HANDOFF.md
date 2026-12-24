@@ -5,7 +5,7 @@
 ## SSH 与会话
 
 - 验证 [TCP 和 WSL](../cmd/sshore/server_stdio.go) 上并发 exec、半关闭、取消和退出码互不影响。
-- 验证 [PTY 共享](../internal/pty/managed.go)、环境隔离、worker 崩溃恢复和最后一个通道退出后的回收。
+- 验证 [PTY 共享](../cmd/sshore/pty_worker.go)、环境隔离、worker 崩溃恢复和最后一个通道退出后的回收。
 - 验证指定未加密 Ed25519 和 RSA SHA-2 密钥时能直接签名，加密密钥在服务端接受前保持锁定。
 - 决定哪些连接需要自动 SSH 探测。TCP 保活无法发现 SSH 进程失去响应。
   旧策略只把有效入站包视为活动，默认空闲 15 秒发探测，三个周期无回复则断开。
@@ -19,7 +19,7 @@
 - 核对剩余[进程身份](../common/process.hpp)调用点。macOS arm64 启用原生 worker 前，
   编译 `ssho-darwin-pty` 并验证子进程回收与身份检查。
 - 对照 Linux
-  [tmux](../tests/integration/tmux_linux_test.go) 与 [cgroup](../tests/integration/cgroup_linux_test.go) 场景。
+  [会话](../cmd/sshore/session_linux_test.go) 与 [cgroup](../tests/integration/cgroup_linux_test.go) 场景。
 
 ## 挂载与隧道
 

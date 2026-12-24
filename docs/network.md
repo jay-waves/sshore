@@ -35,7 +35,7 @@ connection. The [Go client](../cmd/sshore/ssh_connection.go) uses two channel ty
 A same-host switch reuses the authenticated connection. Starting a new SSH client inside
 a shell uses that machine's configuration and credentials. See [session ownership](sessions.md).
 
-The daemon's [PTY connection](../internal/pty/managed.go) runs SSH directly over the
+The daemon's [PTY connection](../cmd/sshore/pty_worker.go) runs SSH directly over the
 worker's stdin and stdout. Sessions with matching worker, keys and environment can share
 the connection. Resize, signals and EOF affect one channel. The last channel releases
 the worker. The daemon decides whether a disconnected session stays alive.

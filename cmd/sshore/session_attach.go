@@ -1,4 +1,4 @@
-package tmux
+package main
 
 import (
 	"crypto/rand"
@@ -14,7 +14,7 @@ import (
 	"github.com/jay-waves/sshore/internal/term"
 )
 
-var ErrTerminalEndpoint = errors.New("terminal endpoint expired or already claimed")
+var errSessionTerminalEndpoint = errors.New("terminal endpoint expired or already claimed")
 
 type terminalEndpoint struct {
 	net.Conn
@@ -34,13 +34,13 @@ func (t *terminalEndpoint) Close() error {
 	return err
 }
 
-func (t *Session) OfferTerminal(conn net.Conn, codec string, ready func(string) error) error {
+func (t *terminalSession) OfferTerminal(conn net.Conn, codec string, ready func(string) error) error {
 	if codec != "" && codec != term.OutputCodec {
 		return fmt.Errorf("unsupported terminal compression %q", codec)
 	}
 	state := t.Snapshot()
-	if state.State == StateExited || state.Stopping {
-		return ErrEnded
+	if state.State == taskExited || state.Stopping {
+		return errSessionEnded
 	}
 	terminal := &terminalEndpoint{Conn: conn, output: conn, done: make(chan struct{})}
 	if codec != "" {
@@ -50,7 +50,7 @@ func (t *Session) OfferTerminal(conn net.Conn, codec string, ready func(string) 
 	t.guard.Lock()
 	if t.exited() || t.stoppingLocked() {
 		t.guard.Unlock()
-		return ErrEnded
+		return errSessionEnded
 	}
 	if len(t.endpoints) >= 8 {
 		t.guard.Unlock()
@@ -85,14 +85,14 @@ func (t *Session) OfferTerminal(conn net.Conn, codec string, ready func(string) 
 	return nil
 }
 
-func (t *Session) ClaimTerminal(token string) (TerminalStream, error) {
+func (t *terminalSession) ClaimTerminal(token string) (terminalStream, error) {
 	if terminal := t.takeTerminal(token); terminal != nil {
 		return terminal, nil
 	}
-	return nil, ErrTerminalEndpoint
+	return nil, errSessionTerminalEndpoint
 }
 
-func (t *Session) takeTerminal(token string) *terminalEndpoint {
+func (t *terminalSession) takeTerminal(token string) *terminalEndpoint {
 	t.guard.Lock()
 	defer t.guard.Unlock()
 	terminal := t.endpoints[token]
@@ -100,9 +100,9 @@ func (t *Session) takeTerminal(token string) *terminalEndpoint {
 	return terminal
 }
 
-// Attachment owns a terminal byte stream and its delivered input/output offsets.
-type Attachment struct {
-	terminal      TerminalStream
+// sessionAttachment owns a terminal byte stream and its delivered input/output offsets.
+type sessionAttachment struct {
+	terminal      terminalStream
 	done          chan struct{}
 	closeOnce     sync.Once
 	outputMu      sync.Mutex
@@ -112,30 +112,24 @@ type Attachment struct {
 	inputProgress chan struct{}
 	input         *inputLease
 	inputDone     chan struct{}
-	release       func() (Detachment, error)
+	release       func() (detachment, error)
 	control       io.ReadWriteCloser
 	controlMu     sync.Mutex
 }
 
-// TerminalStream is an already connected terminal channel. A write deadline
+// terminalStream is an already connected terminal channel. A write deadline
 // bounds delivery to a frontend that stops reading.
-type TerminalStream interface {
+type terminalStream interface {
 	io.ReadWriteCloser
 	SetWriteDeadline(time.Time) error
 }
 
-func NewAttachment(terminal TerminalStream) *Attachment {
-	return &Attachment{terminal: terminal, done: make(chan struct{}), inputProgress: make(chan struct{}, 1)}
+func newAttachment(terminal terminalStream) *sessionAttachment {
+	return &sessionAttachment{terminal: terminal, done: make(chan struct{}), inputProgress: make(chan struct{}, 1)}
 }
 
-// SetControl transfers the control connection lifetime to the attachment.
-func (a *Attachment) SetControl(control io.ReadWriteCloser) { a.control = control }
-
-func (a *Attachment) Control() io.ReadWriteCloser { return a.control }
-
-// WriteControl serializes application protocol writes without making tmux
-// aware of their format.
-func (a *Attachment) WriteControl(write func(io.Writer) error) error {
+// WriteControl serializes control frames for this attachment.
+func (a *sessionAttachment) WriteControl(write func(io.Writer) error) error {
 	a.controlMu.Lock()
 	defer a.controlMu.Unlock()
 	if a.control == nil {
@@ -144,9 +138,9 @@ func (a *Attachment) WriteControl(write func(io.Writer) error) error {
 	return write(a.control)
 }
 
-func (a *Attachment) Done() <-chan struct{} { return a.done }
+func (a *sessionAttachment) Done() <-chan struct{} { return a.done }
 
-func (a *Attachment) Close() {
+func (a *sessionAttachment) Close() {
 	a.closeOnce.Do(func() {
 		close(a.done)
 		if a.control != nil {
@@ -159,17 +153,17 @@ func (a *Attachment) Close() {
 }
 
 // Disconnect closes the channel and waits for the session to release input.
-func (a *Attachment) Disconnect() (Detachment, error) {
+func (a *sessionAttachment) Disconnect() (detachment, error) {
 	a.Close()
 	if a.release == nil {
-		return Detachment{}, nil
+		return detachment{}, nil
 	}
 	detached, err := a.release()
 	<-a.inputDone
 	return detached, err
 }
 
-func (a *Attachment) OutputStatus() (offset uint64, incomplete bool) {
+func (a *sessionAttachment) OutputStatus() (offset uint64, incomplete bool) {
 	a.outputMu.Lock()
 	defer a.outputMu.Unlock()
 	return a.outputBytes, a.outputErr != nil
@@ -177,7 +171,7 @@ func (a *Attachment) OutputStatus() (offset uint64, incomplete bool) {
 
 // DrainInput waits for bytes accepted by the PTY. A timeout leaves the barrier
 // unacknowledged so the client can still detach and report uncertainty.
-func (a *Attachment) DrainInput(offset uint64) (bool, error) {
+func (a *sessionAttachment) DrainInput(offset uint64) (bool, error) {
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
 	for a.inputBytes.Load() < offset {
@@ -192,7 +186,7 @@ func (a *Attachment) DrainInput(offset uint64) (bool, error) {
 	return true, nil
 }
 
-func (a *Attachment) Output(data []byte) error {
+func (a *sessionAttachment) Output(data []byte) error {
 	a.outputMu.Lock()
 	defer a.outputMu.Unlock()
 	if a.outputErr != nil {
@@ -210,9 +204,9 @@ func (a *Attachment) Output(data []byte) error {
 	return nil
 }
 
-func (t *Session) startInput(a *Attachment) {
+func (t *terminalSession) startInput(a *sessionAttachment) {
 	a.inputDone = make(chan struct{})
-	a.release = sync.OnceValues(func() (Detachment, error) { return t.Detach(a, nil) })
+	a.release = sync.OnceValues(func() (detachment, error) { return t.Detach(a, nil) })
 	input := a.input
 	go func() {
 		defer close(a.inputDone)
@@ -226,7 +220,7 @@ func (t *Session) startInput(a *Attachment) {
 	}()
 }
 
-func (a *Attachment) readInput(input *inputLease) {
+func (a *sessionAttachment) readInput(input *inputLease) {
 	buf := make([]byte, 32*1024)
 	for {
 		n, err := a.terminal.Read(buf)
@@ -270,18 +264,4 @@ func (l *inputLease) Stop() {
 	// Wait for the last accepted frame before transferring ownership.
 	l.mu.Lock()
 	l.mu.Unlock()
-}
-
-func writeFull(w io.Writer, data []byte) error {
-	for len(data) != 0 {
-		n, err := w.Write(data)
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return io.ErrShortWrite
-		}
-		data = data[n:]
-	}
-	return nil
 }

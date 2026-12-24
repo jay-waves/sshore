@@ -101,6 +101,9 @@ export SSHO_TEST_OPENSSH="$fixture/ssho" SSHO_TEST_CGROUP="$fixture/ssho"
 export SSHO_HOME="$fixture/.ssho" TERM=xterm NO_COLOR=1
 cd /fixture/repo/tests/integration
 /bin/sh -c 'echo $$ > "$1"; shift; exec "$@"' \
+    set-cgroup "$test_group/cgroup.procs" /fixture/session.test \
+    -test.run '^TestTerminal(Session|SlowAttach)$' -test.v -test.timeout 45s
+/bin/sh -c 'echo $$ > "$1"; shift; exec "$@"' \
     set-cgroup "$test_group/cgroup.procs" /fixture/integration.test \
     -test.run "$(cat /fixture/pattern)" -test.v -test.timeout 90s || {
     status=$?

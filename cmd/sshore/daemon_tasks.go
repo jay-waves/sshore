@@ -11,7 +11,6 @@ import (
 	"time"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
-	"github.com/jay-waves/sshore/internal/tmux"
 )
 
 // The account daemon reviews shells and resources together for shutdown.
@@ -23,7 +22,7 @@ var errDaemonDraining = errors.New("daemon is shutting down")
 
 type daemonTasks struct {
 	log        *slog.Logger
-	sessions   tmux.Manager
+	sessions   sessionManager
 	workerKeys string
 	draining   bool
 	mu         sync.Mutex
@@ -40,7 +39,7 @@ func (s *daemonTasks) newShell(req shellCreateRequest, hosted bool) (*shellTask,
 		s.mu.Unlock()
 		return nil, err
 	}
-	var terminalParent *tmux.Session
+	var terminalParent *terminalSession
 	if req.parent != nil {
 		terminalParent = req.parent.session
 	}
@@ -55,11 +54,11 @@ func (s *daemonTasks) newShell(req shellCreateRequest, hosted bool) (*shellTask,
 	if hosted {
 		startTimeout = 30 * time.Second
 	}
-	task.session, err = s.sessions.Create(tmux.SessionConfig{
+	task.session, err = s.sessions.Create(sessionConfig{
 		ID: id, Parent: terminalParent, Process: task.processConfig(req.Directory),
 		Logger:       logger,
 		StartTimeout: startTimeout, RetryStart: hosted,
-		Events: tmux.Events{
+		Events: sessionEvents{
 			Exit: task.reportTerminalExit,
 			Closed: func() {
 				s.mu.Lock()

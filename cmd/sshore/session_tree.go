@@ -1,5 +1,4 @@
-// Package tmux manages terminal ownership for shells and programs.
-package tmux
+package main
 
 import (
 	"crypto/rand"
@@ -9,8 +8,8 @@ import (
 	"sync/atomic"
 )
 
-var ErrEnded = errors.New("session is exiting")
-var ErrParentRequired = errors.New("enter this shell from its parent")
+var errSessionEnded = errors.New("session is exiting")
+var errSessionParentRequired = errors.New("enter this shell from its parent")
 
 // A treeNode participates in a forest.
 type treeNode struct {
@@ -18,7 +17,7 @@ type treeNode struct {
 	done     chan struct{}
 	parent   atomic.Pointer[treeNode]
 	state    atomic.Uint32
-	session  *Session
+	session  *terminalSession
 	children map[*treeNode]struct{}
 }
 
@@ -74,10 +73,10 @@ func (f *forest) setParentLocked(node, parent *treeNode) {
 	node.parent.Store(parent)
 }
 
-func (f *forest) children(node *treeNode) []*Session {
+func (f *forest) children(node *treeNode) []*terminalSession {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	children := make([]*Session, 0, len(node.children))
+	children := make([]*terminalSession, 0, len(node.children))
 	for child := range node.children {
 		children = append(children, child.session)
 	}
@@ -135,7 +134,7 @@ func (f *forest) reserve(node *treeNode, key string, canAttach func() bool) (*at
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !canAttach() || node.Ended() {
-		return nil, ErrEnded
+		return nil, errSessionEnded
 	}
 	parent := liveParent(node)
 	var source *reservation
@@ -154,7 +153,7 @@ func (f *forest) reserve(node *treeNode, key string, canAttach func() bool) (*at
 		return nil, errors.New("target is an ancestor of the current shell")
 	}
 	if sourceNode != node && parent != nil && parent != sourceNode {
-		return nil, fmt.Errorf("%w %s", ErrParentRequired, parent.label())
+		return nil, fmt.Errorf("%w %s", errSessionParentRequired, parent.label())
 	}
 	adopt := sourceNode != nil && sourceNode != node && parent == nil
 	targetRoot := root(node)

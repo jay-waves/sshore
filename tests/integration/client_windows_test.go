@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/pty"
 	"github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	bolt "go.etcd.io/bbolt"
@@ -156,7 +155,7 @@ func TestWindowsConPTY(t *testing.T) {
 			wait("Connected ")
 			send("watch-size 143x31\r")
 			wait("SIZE_READY")
-			if err := terminal.Resize(pty.Size{Cols: 143, Rows: 31}); err != nil {
+			if err := terminal.Resize(143, 31); err != nil {
 				t.Fatal(err)
 			}
 			wait("SIZE_MATCH")
@@ -224,9 +223,6 @@ func TestWindowsConPTY(t *testing.T) {
 					t.Fatal(err)
 				}
 				wait("will survive disconnects")
-			}
-			if err := terminal.manager.Cancel(fixtureID); err != nil {
-				t.Fatal(err)
 			}
 			terminal.Close()
 			deadline := time.Now().Add(10 * time.Second)

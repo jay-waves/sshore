@@ -1,31 +1,31 @@
-package tmux
+package main
 
 import (
 	"errors"
 	"time"
 )
 
-type RetainedChild struct {
+type retainedChild struct {
 	Key      string
 	ID       TaskID
 	PinUntil time.Time
 }
 
-// Events connects terminal transitions to the application. These callbacks are
-// called with the task guard released. Exit runs before streams are closed.
-type Events struct {
-	Exit   func(*Attachment, Exit)
+// sessionEvents connects terminal transitions to the application. These callbacks are
+// called with the task guard released. sessionExit runs before streams are closed.
+type sessionEvents struct {
+	Exit   func(*sessionAttachment, sessionExit)
 	Closed func()
 }
 
-type Exit struct {
+type sessionExit struct {
 	Code   int
 	Err    error
 	Reason string
 }
 
 // expireUnstarted closes a session that has no terminal when the timer fires.
-func (t *Session) expireUnstarted(after time.Duration) {
+func (t *terminalSession) expireUnstarted(after time.Duration) {
 	t.guard.Lock()
 	defer t.guard.Unlock()
 	if !t.startedLocked() && !t.exited() {
@@ -34,7 +34,7 @@ func (t *Session) expireUnstarted(after time.Duration) {
 }
 
 // CloseUnstarted withdraws an unused registration after a failed switch or startup timeout.
-func (t *Session) CloseUnstarted() {
+func (t *terminalSession) CloseUnstarted() {
 	t.guard.Lock()
 	if t.startedLocked() {
 		t.guard.Unlock()
@@ -48,7 +48,7 @@ func (t *Session) CloseUnstarted() {
 }
 
 // Close withdraws the task from the tree and closes its streams and terminal.
-func (t *Session) Close() {
+func (t *terminalSession) Close() {
 	t.guard.Lock()
 	owner, ok := t.beginCloseLocked()
 	t.guard.Unlock()
@@ -58,17 +58,17 @@ func (t *Session) Close() {
 }
 
 // Only the caller that withdraws the task may publish its completion.
-func (t *Session) beginCloseLocked() (owner *Attachment, ok bool) {
+func (t *terminalSession) beginCloseLocked() (owner *sessionAttachment, ok bool) {
 	return t.endLocked(nodeClosing)
 }
 
-func (t *Session) completeClose(owner *Attachment) {
+func (t *terminalSession) completeClose(owner *sessionAttachment) {
 	t.cancelPending()
 	if owner != nil {
 		owner.Close()
 	}
 	if t.terminal != nil {
-		_ = t.manager.workers.Close(t.id)
+		_ = t.manager.closePTY(t.id)
 	}
 	t.manager.forest.setParent(t.node, nil)
 	if t.events.Closed != nil {
@@ -78,7 +78,7 @@ func (t *Session) completeClose(owner *Attachment) {
 }
 
 // Stop requests process termination and waits for the terminal to close.
-func (t *Session) Stop(reason string) error {
+func (t *terminalSession) Stop(reason string) error {
 	t.guard.Lock()
 	if t.exited() || t.stoppingLocked() {
 		t.guard.Unlock()
@@ -92,7 +92,7 @@ func (t *Session) Stop(reason string) error {
 	return t.stopTerminal()
 }
 
-func (t *Session) cancelPending() {
+func (t *terminalSession) cancelPending() {
 	t.guard.Lock()
 	pending := t.pending
 	t.guard.Unlock()
@@ -101,7 +101,7 @@ func (t *Session) cancelPending() {
 	}
 }
 
-func (t *Session) stopTerminal() error {
+func (t *terminalSession) stopTerminal() error {
 	t.cancelPending()
 	t.guard.Lock()
 	terminal := t.terminal
@@ -110,7 +110,7 @@ func (t *Session) stopTerminal() error {
 		t.Close()
 		return nil
 	}
-	if err := t.manager.workers.Cancel(t.id); err != nil {
+	if err := t.manager.cancelPTY(t.id); err != nil {
 		t.guard.Lock()
 		if !t.exited() {
 			t.stopReason = ""
@@ -121,7 +121,7 @@ func (t *Session) stopTerminal() error {
 	return t.waitForClose(10*time.Second, "shell process ended, but terminal cleanup timed out")
 }
 
-func (t *Session) waitForClose(timeout time.Duration, detail string) error {
+func (t *terminalSession) waitForClose(timeout time.Duration, detail string) error {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
@@ -132,10 +132,10 @@ func (t *Session) waitForClose(timeout time.Duration, detail string) error {
 	}
 }
 
-func (t *Session) terminalExited(code int, err error) {
+func (t *terminalSession) terminalExited(code int, err error) {
 	t.guard.Lock()
 	owner, ok := t.beginCloseLocked()
-	exit := Exit{Code: code, Err: err, Reason: t.stopReason}
+	exit := sessionExit{Code: code, Err: err, Reason: t.stopReason}
 	t.guard.Unlock()
 	if !ok {
 		return
@@ -146,26 +146,26 @@ func (t *Session) terminalExited(code int, err error) {
 	}
 }
 
-// RetainedChildren lists live, pinned direct children. The Exit callback can
+// RetainedChildren lists live, pinned direct children. The sessionExit callback can
 // read this list before the children become independent roots.
-func (t *Session) RetainedChildren() []RetainedChild {
-	var retained []RetainedChild
+func (t *terminalSession) RetainedChildren() []retainedChild {
+	var retained []retainedChild
 	now := time.Now()
 	for _, child := range t.manager.forest.children(t.node) {
 		child.guard.Lock()
 		if child.node.Parent() == t.node && !child.exited() && !child.stoppingLocked() && child.pinnedAt(now) {
-			retained = append(retained, RetainedChild{Key: child.node.id, ID: child.id, PinUntil: *child.pinUntil})
+			retained = append(retained, retainedChild{Key: child.node.id, ID: child.id, PinUntil: *child.pinUntil})
 		}
 		child.guard.Unlock()
 	}
 	return retained
 }
 
-func (t *Session) pinnedAt(now time.Time) bool {
+func (t *terminalSession) pinnedAt(now time.Time) bool {
 	return t.pinUntil != nil && (t.pinUntil.IsZero() || now.Before(*t.pinUntil))
 }
 
-func (t *Session) pinStateLocked() (bool, time.Time) {
+func (t *terminalSession) pinStateLocked() (bool, time.Time) {
 	if t.pinUntil == nil {
 		return false, time.Time{}
 	}
@@ -173,7 +173,7 @@ func (t *Session) pinStateLocked() (bool, time.Time) {
 }
 
 // PinActive records retention without releasing the terminal.
-func (t *Session) PinActive(expected *Attachment, ttl time.Duration) (*Attachment, time.Time, error) {
+func (t *terminalSession) PinActive(expected *sessionAttachment, ttl time.Duration) (*sessionAttachment, time.Time, error) {
 	t.guard.Lock()
 	active := t.active
 	if active == nil || expected != nil && active != expected {
@@ -186,7 +186,7 @@ func (t *Session) PinActive(expected *Attachment, ttl time.Duration) (*Attachmen
 	return active, until, err
 }
 
-func (t *Session) pinLocked(ttl time.Duration) error {
+func (t *terminalSession) pinLocked(ttl time.Duration) error {
 	if ttl < 0 {
 		return errors.New("invalid pin duration")
 	}
@@ -208,7 +208,7 @@ func (t *Session) pinLocked(ttl time.Duration) error {
 
 // unretained reports when the owner has gone and no pin keeps the task alive.
 // An active attachment can finish even if its last pin has expired.
-func (t *Session) unretained(now time.Time) bool {
+func (t *terminalSession) unretained(now time.Time) bool {
 	if parent := t.node.Parent(); parent != nil && parent.Ended() {
 		t.scopeLost = true
 	}
@@ -222,7 +222,7 @@ func (t *Session) unretained(now time.Time) bool {
 	return t.scopeLost
 }
 
-func (t *Session) reapUnretainedLocked() {
+func (t *terminalSession) reapUnretainedLocked() {
 	if t.exited() || t.stoppingLocked() || !t.unretained(time.Now()) {
 		return
 	}
@@ -234,7 +234,7 @@ func (t *Session) reapUnretainedLocked() {
 	}()
 }
 
-func (t *Session) watchParent(parent *treeNode) {
+func (t *terminalSession) watchParent(parent *treeNode) {
 	go func() {
 		select {
 		case <-parent.done:
@@ -249,7 +249,7 @@ func (t *Session) watchParent(parent *treeNode) {
 
 // ClaimOwner binds an authenticated owner's lifetime to this session. The
 // caller validates the owner and signals OwnerEnded when its lease ends.
-func (t *Session) ClaimOwner() bool {
+func (t *terminalSession) ClaimOwner() bool {
 	t.guard.Lock()
 	if t.ownerClaimed || t.exited() || t.stoppingLocked() {
 		t.guard.Unlock()
@@ -261,7 +261,7 @@ func (t *Session) ClaimOwner() bool {
 }
 
 // OwnerEnded revokes the route and applies the session's retention policy.
-func (t *Session) OwnerEnded() (live, stopping bool) {
+func (t *terminalSession) OwnerEnded() (live, stopping bool) {
 	t.guard.Lock()
 	defer t.guard.Unlock()
 	live = !t.exited() && !t.stoppingLocked()
@@ -270,7 +270,7 @@ func (t *Session) OwnerEnded() (live, stopping bool) {
 	return live, t.stoppingLocked()
 }
 
-func (t *Session) endScope(parent *treeNode) (live, stopping bool) {
+func (t *terminalSession) endScope(parent *treeNode) (live, stopping bool) {
 	t.guard.Lock()
 	if t.node.Parent() != parent {
 		t.guard.Unlock()

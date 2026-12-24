@@ -14,7 +14,6 @@ import (
 
 	"github.com/jay-waves/sshore/internal/sys"
 	termui "github.com/jay-waves/sshore/internal/term"
-	"github.com/jay-waves/sshore/internal/tmux"
 	"golang.org/x/term"
 )
 
@@ -44,7 +43,7 @@ func (s *shellTask) requestShellRoute(c net.Conn, request message) error {
 	return nil
 }
 
-func (s *shellTask) localShellRoute(launcher net.Conn, parent *tmux.Attachment, req shellSwitchRequest) error {
+func (s *shellTask) localShellRoute(launcher net.Conn, parent *sessionAttachment, req shellSwitchRequest) error {
 	if s.hosted && runtime.GOOS == "windows" {
 		return fmt.Errorf("Windows hosted shells do not support nested routes")
 	}
@@ -65,12 +64,12 @@ func (s *shellTask) localShellRoute(launcher net.Conn, parent *tmux.Attachment, 
 	return err
 }
 
-func (s *shellTask) serveShellRoute(launcher net.Conn, parent *tmux.Attachment, config shellSwitchRequest, target *shellTask) error {
+func (s *shellTask) serveShellRoute(launcher net.Conn, parent *sessionAttachment, config shellSwitchRequest, target *shellTask) error {
 	confirmed := &shellRouteConfirmation{token: resourceToken(), result: make(chan error, 1)}
 	var token string
 	var route *shellRoute
 	var cancel context.CancelFunc
-	if err := s.session.Inspect(func(state tmux.Snapshot) error {
+	if err := s.session.Inspect(func(state sessionSnapshot) error {
 		if state.Active != parent {
 			return fmt.Errorf("parent attachment changed")
 		}

@@ -8,11 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
-	"testing/synctest"
-	"time"
 
 	"github.com/jay-waves/sshore/internal/ssh"
-	"github.com/jay-waves/sshore/internal/tmux"
 )
 
 func TestServiceProtocol(t *testing.T) {
@@ -61,28 +58,4 @@ func TestServiceProtocol(t *testing.T) {
 			t.Fatalf("dispatched protocol %d", peer)
 		}
 	}
-}
-
-func TestShellStartupExpiresWithoutAttachment(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var manager tmux.Manager
-		s, err := manager.Create(tmux.SessionConfig{StartTimeout: 30 * time.Second})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer s.Close()
-		time.Sleep(29 * time.Second)
-		select {
-		case <-s.Done():
-			t.Fatal("expired before startup deadline")
-		default:
-		}
-		time.Sleep(time.Second)
-		synctest.Wait()
-		select {
-		case <-s.Done():
-		default:
-			t.Fatal("unused shell did not expire")
-		}
-	})
 }

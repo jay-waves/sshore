@@ -1,6 +1,6 @@
 //go:build integration && linux
 
-package tests
+package main
 
 import (
 	"bufio"
@@ -14,41 +14,37 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/jay-waves/sshore/internal/pty"
-	"github.com/jay-waves/sshore/internal/sys"
-	"github.com/jay-waves/sshore/internal/tmux"
 )
 
-func tmuxTestCgroup(t *testing.T) string {
+func sessionTestLaunch(t *testing.T, dir string) ptyLaunch {
 	t.Helper()
-	if os.Getenv("SSHO_TEST_CGROUP") == "" {
+	binary := os.Getenv("SSHO_TEST_CGROUP")
+	if binary == "" {
 		t.Skip("run in the disposable Fedora fixture with a delegated cgroup")
 	}
-	cgroup, err := sys.DaemonTaskCgroup()
-	if err != nil {
-		t.Fatal(err)
+	keys := t.TempDir()
+	for _, name := range []string{"ssho_host", "ssho_client"} {
+		if _, err := createKeyPair(filepath.Join(keys, name), nil); err != nil {
+			t.Fatal(err)
+		}
 	}
-	return cgroup
+	return ptyLaunch{Worker: filepath.Join(filepath.Dir(binary), "ssho-pty"), KeyDir: keys, Directory: dir, Home: dir,
+		Environment: []string{"HOME=" + dir, "SHELL=/bin/sh", "PATH=/usr/bin:/bin"}}
 }
 
-func TestTmuxSession(t *testing.T) {
-	cgroup := tmuxTestCgroup(t)
-	var manager tmux.Manager
+func TestTerminalSession(t *testing.T) {
+	var manager sessionManager
 	home := t.TempDir()
 	work := filepath.Join(home, "work")
 	if err := os.Mkdir(work, 0700); err != nil {
 		t.Fatal(err)
 	}
-	config := tmux.ProcessConfig{
-		Directory: home, TaskCgroup: cgroup,
-		Environment: []string{"HOME=" + home, "SHELL=/bin/sh", "PATH=/usr/bin:/bin"},
-	}
-	var id tmux.TaskID
-	create := func(parent *tmux.Session) *tmux.Session {
+	config := sessionTestLaunch(t, home)
+	var id TaskID = TaskID(TaskShell)
+	create := func(parent *terminalSession) *terminalSession {
 		t.Helper()
-		id++
-		session, err := manager.Create(tmux.SessionConfig{ID: id, Process: config, Parent: parent})
+		id += 16
+		session, err := manager.Create(sessionConfig{ID: id, Process: config, Parent: parent})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -58,11 +54,11 @@ func TestTmuxSession(t *testing.T) {
 	type frontend struct {
 		conn   net.Conn
 		lines  <-chan string
-		stream *tmux.Attachment
-		state  tmux.Snapshot
+		stream *sessionAttachment
+		state  sessionSnapshot
 		key    string
 	}
-	attach := func(session *tmux.Session, key string, startup tmux.Startup, existing bool) frontend {
+	attach := func(session *terminalSession, key string, startup sessionStartup, existing bool) frontend {
 		t.Helper()
 		client, terminal := net.Pipe()
 		t.Cleanup(func() { _ = client.Close() })
@@ -73,11 +69,11 @@ func TestTmuxSession(t *testing.T) {
 				lines <- scanner.Text()
 			}
 		}()
-		p := frontend{conn: client, lines: lines, stream: tmux.NewAttachment(terminal)}
+		p := frontend{conn: client, lines: lines, stream: newAttachment(terminal)}
 		t.Cleanup(func() { _, _ = p.stream.Disconnect() })
-		err := session.Attach(p.stream, tmux.AttachOptions{
-			TreeKey: key, Size: pty.Size{Cols: 80, Rows: 24}, Term: "xterm", Startup: startup, Existing: existing,
-		}, func(key string, state tmux.Snapshot) error {
+		err := session.Attach(p.stream, attachOptions{
+			TreeKey: key, Size: ptySize{Cols: 80, Rows: 24}, Term: "xterm", Startup: startup, Existing: existing,
+		}, func(key string, state sessionSnapshot) error {
 			p.key, p.state = key, state
 			return nil
 		})
@@ -117,7 +113,7 @@ func TestTmuxSession(t *testing.T) {
 	}
 
 	parent := create(nil)
-	root := attach(parent, "", tmux.Startup{NoProfile: true}, false)
+	root := attach(parent, "", sessionStartup{NoProfile: true}, false)
 	const report = `printf '\nSESSION_STATE=%s:%s\n' "$$" "$value"`
 	expectState(root, "cd work; value=parent; "+report, "parent", root.state.PID)
 
@@ -130,7 +126,7 @@ func TestTmuxSession(t *testing.T) {
 	disconnect(root)
 	child := create(parent)
 	program := `value=child; while IFS= read -r request; do ` + report + `; done`
-	first := attach(child, root.key, tmux.Startup{Argv: []string{"/bin/sh", "-c", program}}, false)
+	first := attach(child, root.key, sessionStartup{Argv: []string{"/bin/sh", "-c", program}}, false)
 	expectState(first, "report", "child", first.state.PID)
 	if retained := parent.RetainedChildren(); len(retained) != 0 {
 		t.Fatalf("unpinned child listed for retention: %v", retained)
@@ -140,12 +136,12 @@ func TestTmuxSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	disconnect(first)
-	want := tmux.RetainedChild{Key: child.Key(), ID: child.ID(), PinUntil: until}
+	want := retainedChild{Key: child.node.id, ID: child.id, PinUntil: until}
 	if got := parent.RetainedChildren(); len(got) != 1 || got[0] != want {
 		t.Fatalf("retained children after timed detach = %v, want [%v]", got, want)
 	}
 
-	resumed := attach(child, root.key, tmux.Startup{}, true)
+	resumed := attach(child, root.key, sessionStartup{}, true)
 	expectState(resumed, "report", "child", first.state.PID)
 	// Losing the data channel releases input even with no control protocol.
 	if err := resumed.conn.Close(); err != nil {
@@ -162,12 +158,12 @@ func TestTmuxSession(t *testing.T) {
 			t.Fatal("terminal EOF left the child's input reserved")
 		}
 	}
-	returned := attach(parent, root.key, tmux.Startup{}, true)
+	returned := attach(parent, root.key, sessionStartup{}, true)
 	expectState(returned, report, "parent", root.state.PID)
 	if directory := parent.WorkingDirectory(); directory != work {
 		t.Fatalf("resumed directory = %q, want %q", directory, work)
 	}
-	if child.Snapshot().State == tmux.StateExited {
+	if child.Snapshot().State == taskExited {
 		t.Fatal("disconnect removed the live child")
 	}
 }
@@ -183,14 +179,11 @@ func (s *observedTerminalWrite) Write(data []byte) (int, error) {
 	return s.Conn.Write(data)
 }
 
-func TestTmuxSlowAttach(t *testing.T) {
-	cgroup := tmuxTestCgroup(t)
+func TestTerminalSlowAttach(t *testing.T) {
 	for _, phase := range []string{"ready", "replay"} {
 		t.Run(phase, func(t *testing.T) {
-			var manager tmux.Manager
-			session, err := manager.Create(tmux.SessionConfig{Process: tmux.ProcessConfig{
-				Directory: t.TempDir(), TaskCgroup: cgroup,
-			}})
+			var manager sessionManager
+			session, err := manager.Create(sessionConfig{ID: TaskID(TaskShell) | 0x10, Process: sessionTestLaunch(t, t.TempDir())})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -204,11 +197,11 @@ func TestTmuxSlowAttach(t *testing.T) {
 				return client, server
 			}
 			const mode = "\x1b[?2004h"
-			opts := tmux.AttachOptions{Term: "xterm", Size: pty.Size{Cols: 80, Rows: 24},
-				Startup: tmux.Startup{Argv: []string{"/bin/sh", "-c", `printf '\033[?2004h'; read -r line`}}}
+			opts := attachOptions{Term: "xterm", Size: ptySize{Cols: 80, Rows: 24},
+				Startup: sessionStartup{Argv: []string{"/bin/sh", "-c", `printf '\033[?2004h'; read -r line`}}}
 			if phase == "replay" {
 				client, stream := pipe()
-				front := tmux.NewAttachment(stream)
+				front := newAttachment(stream)
 				if err := session.Attach(front, opts, nil); err != nil {
 					t.Fatal(err)
 				}
@@ -220,15 +213,15 @@ func TestTmuxSlowAttach(t *testing.T) {
 				if _, err := front.Disconnect(); err != nil {
 					t.Fatal(err)
 				}
-				opts.Existing, opts.Startup = true, tmux.Startup{}
+				opts.Existing, opts.Startup = true, sessionStartup{}
 			}
 			_, data := pipe()
 			started := make(chan struct{})
-			var ready func(string, tmux.Snapshot) error
+			var ready func(string, sessionSnapshot) error
 			if phase == "replay" {
 				data = &observedTerminalWrite{Conn: data, started: started}
 			}
-			front := tmux.NewAttachment(data)
+			front := newAttachment(data)
 			if phase == "ready" {
 				_, control := pipe()
 				go func() {
@@ -238,7 +231,7 @@ func TestTmuxSlowAttach(t *testing.T) {
 					}
 					_ = control.Close()
 				}()
-				ready = func(string, tmux.Snapshot) error {
+				ready = func(string, sessionSnapshot) error {
 					close(started)
 					_, err := io.WriteString(control, "ready")
 					return err
@@ -256,7 +249,7 @@ func TestTmuxSlowAttach(t *testing.T) {
 
 			// Leave the frontend unreadable. Both operations must work before the
 			// terminal's write deadline, and Stop must cancel the pending write.
-			states := make(chan tmux.Snapshot, 1)
+			states := make(chan sessionSnapshot, 1)
 			go func() { states <- session.Snapshot() }()
 			select {
 			case snapshot := <-states:
