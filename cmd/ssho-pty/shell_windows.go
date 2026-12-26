@@ -14,7 +14,6 @@ import (
 //go:embed pwsh_integration.ps1
 var integration string
 
-func exitSignal(error) string { return "" }
 func quoteCmd(s string) string {
 	if s != "" && !strings.ContainsAny(s, " \t\"&|<>^()") {
 		return s

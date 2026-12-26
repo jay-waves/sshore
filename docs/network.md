@@ -46,7 +46,7 @@ Daemon heartbeats track task ownership separately.
 
 ## WSL transport
 
-Windows uses `WslLaunch` to start a guest service. The [private launch pipe](../internal/sys/wsl_windows.go)
+Windows uses `WslLaunch` to start a guest service. The [private launch pipe](../internal/wsl/wsl_windows.go)
 delivers the VM ID, a dynamic port and one-use proofs. Windows connects through a Hyper-V
 socket to the guest's VSOCK listener. The listener accepts one connection and closes.
 Each side verifies the other before proceeding. No guest TCP listener is needed for login.

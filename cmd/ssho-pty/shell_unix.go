@@ -4,34 +4,21 @@ package main
 
 import (
 	"bufio"
-	"errors"
+
 	"flag"
 	"os"
-	"os/exec"
+
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/jay-waves/sshore/internal/sys"
-	"golang.org/x/sys/unix"
 )
 
 func shellFlags(o *options) {
 	flag.BoolVar(&o.defaults.noLogin, "no-login", false, "Skip login shell startup")
 	flag.BoolVar(&o.defaults.noProfile, "no-profile", false, "Skip interactive startup files")
 }
-func exitSignal(err error) string {
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		status := exit.Sys().(syscall.WaitStatus)
-		if status.Signaled() {
-			return strings.TrimPrefix(unix.SignalName(status.Signal()), "SIG")
-		}
-	}
-	return ""
-}
-
 func loginShell() string {
 	if shell := os.Getenv("SHELL"); shell != "" {
 		return shell

@@ -1,4 +1,4 @@
-package terminal
+package sys
 
 import (
 	"sync"
@@ -23,7 +23,7 @@ var processWaitCallback = sync.OnceValue(func() uintptr {
 	})
 })
 
-func waitForProcessExit(process windows.Handle) error {
+func WaitForProcessExit(process windows.Handle) error {
 	wait, _, _ := createThreadpoolWait.Call(processWaitCallback(), 0, 0)
 	if wait == 0 {
 		// Keep reaping a live child if Windows cannot allocate a wait object.

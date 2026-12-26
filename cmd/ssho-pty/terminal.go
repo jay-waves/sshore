@@ -1,5 +1,4 @@
-// Package terminal owns child processes and their native pseudo-terminals.
-package terminal
+package main
 
 import (
 	"fmt"

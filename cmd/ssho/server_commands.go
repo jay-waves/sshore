@@ -273,8 +273,8 @@ func commandResult(err error) (int, error) {
 		if code := exit.ExitCode(); code >= 0 {
 			return code, nil
 		}
-		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			return 128 + int(status.Signal()), nil
+		if _, number := sys.ExitSignal(exit); number != 0 {
+			return 128 + number, nil
 		}
 	}
 	return 1, err

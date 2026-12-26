@@ -10,8 +10,8 @@ import (
 	"strings"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
-	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
+	"github.com/jay-waves/sshore/internal/wsl"
 	xterm "golang.org/x/term"
 )
 
@@ -116,7 +116,7 @@ func runDetach(parsed cliArguments) (int, error) {
 func runShell(parsed cliArguments) (int, error) {
 	debugf("preparing shell: command=%s scope=%d host=%s", parsed.command, parsed.task.scope, parsed.task.host)
 	if runtime.GOOS == "windows" && parsed.task.scope == taskSSH {
-		registered, _ := sys.IsWSLRegistered(parsed.task.host)
+		registered, _ := wsl.IsRegistered(parsed.task.host)
 		if registered {
 			if len(parsed.ssh) != 0 {
 				return 2, usage("WSL distributions do not accept SSH options")
@@ -125,8 +125,8 @@ func runShell(parsed cliArguments) (int, error) {
 		}
 	}
 	if runtime.GOOS == "windows" && parsed.task.scope == taskMount {
-		if distro, guestPath, ok := sys.ParseWSLUNC(parsed.startupDirectory); ok {
-			registered, _ := sys.IsWSLRegistered(distro)
+		if distro, guestPath, ok := wsl.ParseUNC(parsed.startupDirectory); ok {
+			registered, _ := wsl.IsRegistered(distro)
 			if registered {
 				parsed.task.scope, parsed.task.host = taskSSH, distro
 				parsed.startupDirectory = guestPath

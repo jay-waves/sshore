@@ -7,12 +7,12 @@ import (
 	"io"
 	"strings"
 
-	"github.com/jay-waves/sshore/cmd/ssho-pty/internal/terminal"
+	"github.com/jay-waves/sshore/internal/sys"
 	"golang.org/x/crypto/ssh"
 )
 
 type launch struct {
-	terminal.Config
+	Config
 	term, id, home, hosted       string
 	args                         []string
 	metadata, noLogin, noProfile bool
@@ -48,11 +48,11 @@ func (l *launch) setting(key, value string) bool {
 
 type dimensions struct{ Cols, Rows, X, Y uint32 }
 
-func (d dimensions) size() terminal.Size {
+func (d dimensions) size() Size {
 	if d.Cols > 32767 || d.Rows > 32767 || d.Rows == 0 || d.Cols == 0 {
-		return terminal.Size{}
+		return Size{}
 	}
-	return terminal.Size{Cols: uint16(d.Cols), Rows: uint16(d.Rows)}
+	return Size{Cols: uint16(d.Cols), Rows: uint16(d.Rows)}
 }
 
 func serve(open ssh.NewChannel, l launch) {
@@ -93,7 +93,7 @@ func serve(open ssh.NewChannel, l launch) {
 				r.Reply(false, nil)
 				return
 			}
-			child, err := terminal.Start(l.Config)
+			child, err := Start(l.Config)
 			if err != nil {
 				r.Reply(false, nil)
 				return
@@ -109,7 +109,7 @@ func serve(open ssh.NewChannel, l launch) {
 	}
 }
 
-func (l launch) report(ch ssh.Channel, t *terminal.Terminal) error {
+func (l launch) report(ch ssh.Channel, t *Terminal) error {
 	dir, fg := t.Inspect()
 	data := fmt.Sprintf("%d\x00%s\x00%s\x00%s", t.PID(), t.Name(), dir, fg)
 	if len(data) > 65535 {
@@ -119,7 +119,7 @@ func (l launch) report(ch ssh.Channel, t *terminal.Terminal) error {
 	return err
 }
 
-func (l launch) run(ch ssh.Channel, requests <-chan *ssh.Request, t *terminal.Terminal) {
+func (l launch) run(ch ssh.Channel, requests <-chan *ssh.Request, t *Terminal) {
 	if l.metadata && l.report(ch, t) != nil {
 		return
 	}
@@ -150,7 +150,7 @@ func (l launch) run(ch ssh.Channel, requests <-chan *ssh.Request, t *terminal.Te
 				} else {
 					status = 255
 				}
-				if signal := exitSignal(err); signal != "" {
+				if signal, _ := sys.ExitSignal(err); signal != "" {
 					ch.SendRequest("exit-signal", false, ssh.Marshal(struct {
 						Name              string
 						Core              bool

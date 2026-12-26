@@ -5,8 +5,8 @@ import (
 	"net"
 	"os"
 
-	"github.com/jay-waves/sshore/cmd/ssho-pty/internal/terminal"
 	"github.com/jay-waves/sshore/internal/sys"
+	"github.com/jay-waves/sshore/internal/wsl"
 )
 
 func platformFlags(o *options) {
@@ -14,13 +14,13 @@ func platformFlags(o *options) {
 	shellFlags(o)
 }
 func (o *options) connect() (net.Conn, error) {
-	parent, err := terminal.DelegatedCgroup()
+	parent, err := sys.DelegatedCgroup()
 	if err != nil {
 		return nil, err
 	}
 	o.defaults.TaskCgroup = parent
 	if o.vsock {
-		return sys.AcceptHost()
+		return wsl.AcceptHost()
 	}
 	return pipes{os.Stdin}, nil
 }

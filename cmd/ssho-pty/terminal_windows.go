@@ -1,4 +1,4 @@
-package terminal
+package main
 
 import (
 	"fmt"
@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jay-waves/sshore/internal/sys"
 	"golang.org/x/sys/windows"
 )
 
@@ -118,7 +119,7 @@ func (t *Terminal) Wait() error { return t.waitResult() }
 func (t *Terminal) wait(process windows.Handle) error {
 	defer windows.CloseHandle(process)
 	defer t.closeConsole()
-	if err := waitForProcessExit(process); err != nil {
+	if err := sys.WaitForProcessExit(process); err != nil {
 		return err
 	}
 	var code uint32
@@ -192,14 +193,8 @@ func (t *Terminal) Signal(name string) error {
 	if t.console == 0 || t.job == 0 {
 		return os.ErrClosed
 	}
-	switch name {
-	case "WINCH":
+	if name == "WINCH" {
 		return windows.ResizePseudoConsole(t.console, windows.Coord{X: int16(t.size.Cols), Y: int16(t.size.Rows)})
-	case "TERM":
-		return windows.TerminateJobObject(t.job, 143)
-	case "KILL":
-		return windows.TerminateJobObject(t.job, 137)
-	default:
-		return windows.ERROR_NOT_SUPPORTED
 	}
+	return sys.SignalJob(t.job, name)
 }

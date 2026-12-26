@@ -1,6 +1,6 @@
 //go:build darwin && arm64
 
-package terminal
+package main
 
 import (
 	"errors"

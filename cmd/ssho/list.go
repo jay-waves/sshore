@@ -13,8 +13,8 @@ import (
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sshconfig"
-	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
+	"github.com/jay-waves/sshore/internal/wsl"
 	"golang.org/x/term"
 )
 
@@ -48,7 +48,7 @@ func writeDestinations(out io.Writer, width int, color bool) error {
 	}
 
 	if runtime.GOOS == "windows" {
-		distros, err := sys.WSLDistributions()
+		distros, err := wsl.Distributions()
 		if err != nil {
 			return fmt.Errorf("list WSL distributions: %w", err)
 		}

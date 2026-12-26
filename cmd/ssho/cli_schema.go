@@ -17,6 +17,7 @@ import (
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/termui"
+	"github.com/jay-waves/sshore/internal/wsl"
 )
 
 // Aliases resolve only command names, never operands or SSH arguments.
@@ -449,7 +450,7 @@ func validateHostOperand(command, ref string) error {
 
 func parseStartupDestination(ref string) (taskSelector, string, error) {
 	if runtime.GOOS == "windows" {
-		if _, _, ok := sys.ParseWSLUNC(ref); ok {
+		if _, _, ok := wsl.ParseUNC(ref); ok {
 			return taskSelector{scope: taskMount}, strings.TrimSuffix(ref, ":"), nil
 		}
 	}

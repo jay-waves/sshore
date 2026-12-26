@@ -20,7 +20,7 @@ import (
 	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
-	"github.com/jay-waves/sshore/internal/sys"
+	"github.com/jay-waves/sshore/internal/wsl"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -191,7 +191,7 @@ func testWSLNativePTY(t *testing.T, ctx context.Context, distro, linux, root str
 		if err != nil {
 			t.Fatal(err)
 		}
-		conn, err := sys.DialWSL(ctx, distro, worker, os.Stderr)
+		conn, err := wsl.Dial(ctx, distro, worker, os.Stderr)
 		if err != nil {
 			t.Fatal(err)
 		}

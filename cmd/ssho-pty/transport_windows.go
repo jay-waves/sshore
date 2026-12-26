@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jay-waves/sshore/internal/sys"
+	"github.com/jay-waves/sshore/internal/wsl"
 )
 
 func platformFlags(o *options) {
@@ -30,7 +31,7 @@ func plainWSL(distro string) error {
 		}
 		command = "sh -lc " + sys.QuotePOSIX(strings.Join(words, " "))
 	}
-	code, err := sys.LaunchInteractiveWSL(distro, command)
+	code, err := wsl.LaunchInteractive(distro, command)
 	if err != nil {
 		return err
 	}

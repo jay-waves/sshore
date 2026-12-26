@@ -1,6 +1,6 @@
 //go:build linux || (darwin && arm64)
 
-package terminal
+package main
 
 import (
 	"errors"
@@ -13,6 +13,7 @@ import (
 	"time"
 
 	nativepty "github.com/creack/pty"
+	"github.com/jay-waves/sshore/internal/sys"
 	"golang.org/x/sys/unix"
 )
 
@@ -157,11 +158,6 @@ func (t *Terminal) setWinsize(size *unix.Winsize) error {
 
 // Signal targets the foreground job, which may differ from the shell.
 func (t *Terminal) Signal(name string) error {
-	switch name {
-	case "ABRT", "ALRM", "FPE", "HUP", "ILL", "INT", "KILL", "PIPE", "QUIT", "SEGV", "TERM", "USR1", "USR2", "TSTP", "CONT", "WINCH":
-	default:
-		return unix.EINVAL
-	}
 	group, err := t.ForegroundGroup()
 	if err != nil {
 		return err
@@ -184,7 +180,7 @@ func (t *Terminal) Signal(name string) error {
 			}
 		}
 	}
-	return unix.Kill(-group, unix.SignalNum("SIG"+name))
+	return sys.SignalGroup(group, name)
 }
 
 func (t *Terminal) Name() string { return filepath.Base(t.cmd.Path) }

@@ -1,4 +1,4 @@
-package terminal
+package main
 
 import (
 	"bytes"
@@ -38,13 +38,17 @@ func startTestConsole(t *testing.T) *Terminal {
 	return child
 }
 
-func TestConsoleKill(t *testing.T) {
-	child := startTestConsole(t)
-	if err := child.Signal("KILL"); err != nil {
-		t.Fatal(err)
-	}
-	if err := child.Wait(); !errors.Is(err, processExitError(137)) {
-		t.Fatalf("exit %v", err)
+func TestConsoleSignals(t *testing.T) {
+	for name, code := range map[string]processExitError{"TERM": 143, "KILL": 137} {
+		t.Run(name, func(t *testing.T) {
+			child := startTestConsole(t)
+			if err := child.Signal(name); err != nil {
+				t.Fatal(err)
+			}
+			if err := child.Wait(); !errors.Is(err, code) {
+				t.Fatalf("exit %v, want %d", err, code)
+			}
+		})
 	}
 }
 

@@ -1,4 +1,4 @@
-package sys
+package wsl
 
 import (
 	"crypto/rand"

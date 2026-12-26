@@ -71,7 +71,7 @@ ctest --preset windows-x64
 cmake --install target/windows-x64 --component ssho
 ```
 
-The [Windows PTY worker](cmd/ssho-pty/internal/terminal/conpty_windows.go) uses the system ConPTY API.
+The [Windows PTY worker](cmd/ssho-pty/conpty_windows.go) uses the system ConPTY API.
 Build the integration target to run the two-session ConPTY probe.
 The workers use [libssh](cmake/Libssh.cmake) with Mbed TLS on Windows.
 See [native mount](docs/native-mount.md) for the mount worker and pipeline probe.

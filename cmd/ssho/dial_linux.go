@@ -16,12 +16,12 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/sys"
+	"github.com/jay-waves/sshore/internal/wsl"
 	"golang.org/x/crypto/ssh"
 )
 
 func serveVSock() error {
-	f, err := sys.AcceptHost()
+	f, err := wsl.AcceptHost()
 	if err != nil {
 		return err
 	}
