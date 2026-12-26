@@ -14,7 +14,7 @@ integration_test(mount "^Test(MountEndMarkers|MountDirectoryWatch|MountRealPathS
     "TMP=${CMAKE_BINARY_DIR}/tmp" "TEMP=${CMAKE_BINARY_DIR}/tmp"
     "SSHO_SFTP_PROBE=$<TARGET_FILE:ssho-sftp-probe>" "SSHO_FS_SERVER=$<TARGET_FILE:ssho-export>")
 
-set(pattern "CLI|ServiceProtocol|MountDirectoryWatch|MountRealPathStat")
+set(pattern "CLI|ServiceProtocol|MountDirectoryWatch|MountRealPathStat|MountWorkerShutdown")
 string(APPEND pattern "|NativeMount.*|NativeFileServer.*|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication")
 if(WIN32)
     string(APPEND pattern "|WindowsWorkerTerminal|WindowsConPTY|WindowsInventoryReadPreservesDatabasePermissions|WindowsBreakaway"
@@ -25,7 +25,7 @@ if(WIN32)
     install(PROGRAMS "${bin}/fast-daemon.exe" DESTINATION . COMPONENT fixture)
     set(shell_env "SSHO_TEST_WINDOWS_CLIENT=${client}" "SSHO_TEST_FAST_DAEMON=${bin}/fast-daemon.exe")
 else()
-    string(APPEND pattern "|OpenSSH|ShellCgroup|MountWorkerShutdown|MountEndMarkers")
+    string(APPEND pattern "|OpenSSH|ShellCgroup|MountEndMarkers")
 endif()
 integration_test(shell "^Test(PlainShellReuse|WindowsWorkerTerminal|WindowsConPTY|WindowsBreakaway|ServiceProtocol)$"
     "SSHO_TEST_CLIENT=${client}" ${shell_env})

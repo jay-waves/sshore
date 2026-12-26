@@ -74,7 +74,7 @@ func checkVolumeFlags(t *testing.T, point string, readOnly bool) {
 }
 
 func TestWindowsMount(t *testing.T) {
-	t.Run("automatic drives expose the remote root and are released on unmount", func(t *testing.T) {
+	t.Run("automatic drives mirror the selected root and are released on unmount", func(t *testing.T) {
 		source := t.TempDir()
 		const directory = "项目 Files"
 		root := filepath.Join(source, "parent", directory)
@@ -86,8 +86,8 @@ func TestWindowsMount(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(original), 0600); err != nil {
 			t.Fatal(err)
 		}
-		first := startWindowsMount(t, source, "/", "", true)
-		point := first.destination
+		first := startWindowsMount(t, source, "~", "", true)
+		point := filepath.VolumeName(first.destination)
 		checkVolumeFlags(t, point, true)
 		if len(point) != 2 || point[1] != ':' {
 			t.Fatalf("expected a Windows drive letter, got %q", point)
@@ -101,17 +101,17 @@ func TestWindowsMount(t *testing.T) {
 		}) {
 			t.Fatalf("drive %s in directory mirror: %v, %v", drive, entries, err)
 		}
-		mountedFile := filepath.Join(point, drive, strings.TrimPrefix(root, volume), name)
+		mountedFile := filepath.Join(first.destination, "parent", directory, name)
 		if got, err := os.ReadFile(mountedFile); err != nil || string(got) != original {
 			t.Fatalf("read mounted file: %q (%v)", got, err)
 		}
-		second := startWindowsMount(t, source, "/", "", true)
-		if got := second.destination; len(got) != 2 || got[0] >= point[0] || got[1] != ':' {
+		second := startWindowsMount(t, source, "~", "", true)
+		if got := filepath.VolumeName(second.destination); len(got) != 2 || got[0] >= point[0] || got[1] != ':' {
 			t.Fatalf("expected another free drive below %s, got %q", point, got)
 		}
 		first.stop()
-		next := startWindowsMount(t, source, "/", "", true)
-		if got := next.destination + `\`; got != point {
+		next := startWindowsMount(t, source, "~", "", true)
+		if got := filepath.VolumeName(next.destination) + `\`; got != point {
 			t.Fatalf("released drive %q was not reused, got %q", point, got)
 		}
 	})
@@ -130,10 +130,6 @@ func TestWindowsMount(t *testing.T) {
 		mount := startWindowsMount(t, source, mountTestRemotePath(root), "", false)
 		point := mount.destination
 		checkVolumeFlags(t, point, false)
-		root, err := filepath.EvalSymlinks(root)
-		if err != nil {
-			t.Fatal(err)
-		}
 		volume := filepath.VolumeName(root)
 		want := filepath.Join(filepath.VolumeName(point)+"/", strings.ToLower(strings.TrimSuffix(volume, ":")), strings.TrimPrefix(root, volume))
 		if !strings.EqualFold(point, want) {
@@ -296,7 +292,8 @@ type windowsMountFixture struct {
 func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool) *windowsMountFixture {
 	t.Helper()
 	worker := filepath.Join(filepath.Dir(os.Getenv("SSHO_TEST_WINDOWS_CLIENT")), "ssho-mount.exe")
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	// Cleanup closes the owner pipe before cancelling the worker and export.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 45*time.Second)
 	t.Cleanup(cancel)
 	handler := &nativeReadHandler{home: mountTestRemotePath(source)}
 	cmd, wait := nativeMountCommand(t, ctx, worker, remote, point, readOnly, handler)

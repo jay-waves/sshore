@@ -3,6 +3,7 @@
 package tests_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -16,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -301,6 +303,116 @@ func mountTestRemotePath(local string) string {
 		return "/" + remote
 	}
 	return remote
+}
+
+func TestMountWorkerShutdown(t *testing.T) {
+	for _, stop := range []string{"disconnect", "owner EOF", "SIGTERM"} {
+		if stop == "SIGTERM" && runtime.GOOS == "windows" {
+			continue
+		}
+		t.Run(stop, func(t *testing.T) { testMountedShutdown(t, stop) })
+	}
+}
+
+func testMountedShutdown(t *testing.T, stop string) {
+	worker := os.Getenv("SSHO_TEST_MOUNT")
+	if worker == "" {
+		t.Skip("set SSHO_TEST_MOUNT to run a real filesystem mount")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	root := t.TempDir()
+	point := filepath.Join(t.TempDir(), "mounted")
+	if runtime.GOOS == "linux" {
+		if err := os.Mkdir(point, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "marker"), []byte("mounted"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd, listener, config := nativeSSHCommand(t, ctx, worker)
+	cmd.Args = append(cmd.Args, "--no-reconnect", "--managed", "--remote-root", "~", "--mount-point", point)
+	cmd.Stderr = os.Stderr
+	control, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			cancel()
+			cmd.Wait()
+		}
+	}()
+	link := make(chan net.Conn, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- serveNativeSSH(listener, config, "ssho-export", func(ch ssh.Channel, raw net.Conn) error {
+			link <- raw
+			server := filepath.Join(filepath.Dir(worker), "ssho-export"+filepath.Ext(worker))
+			return serveNativeExport(ctx, server, &nativeReadHandler{home: mountTestRemotePath(root)}, ch, raw)
+		})
+	}()
+	if _, err := io.WriteString(control, "test\nmount\n"); err != nil {
+		t.Fatal(err)
+	}
+	lines := bufio.NewScanner(output)
+	for i := 0; i < 4; i++ {
+		if !lines.Scan() {
+			t.Fatalf("mount stopped before readiness: %v", lines.Err())
+		}
+	}
+	if lines.Text() != "ready" {
+		t.Fatalf("unexpected response %q", lines.Text())
+	}
+	marker := filepath.Join(point, "marker")
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "mounted" {
+		t.Fatalf("mounted read %q: %v", data, err)
+	}
+	if err := os.WriteFile(filepath.Join(point, "written"), []byte("updated"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "written")); err != nil || string(data) != "updated" {
+		t.Fatalf("write through mount %q: %v", data, err)
+	}
+	switch stop {
+	case "disconnect":
+		// Keep the owner pipe open. Only transport loss should trigger unmount.
+		err = (<-link).Close()
+	case "owner EOF":
+		err = control.Close()
+	case "SIGTERM":
+		err = cmd.Process.Signal(syscall.SIGTERM)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := 0
+	if stop == "disconnect" {
+		want = 1
+	}
+	if err := cmd.Wait(); cmd.ProcessState.ExitCode() != want || ctx.Err() != nil {
+		t.Fatalf("worker after %s: %v, context: %v", stop, err, ctx.Err())
+	}
+	select {
+	case err := <-done:
+		if err != nil && stop != "disconnect" {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("export did not exit")
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("mount not released: %v", err)
+	}
 }
 
 func TestNativeMountSnappy(t *testing.T) {

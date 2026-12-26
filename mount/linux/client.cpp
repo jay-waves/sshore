@@ -103,19 +103,17 @@ int serve_mount(sftp_mount &mount, str point, mount_lifetime &lifetime) {
         lifetime.destination = point;
     }
     fuse_operations ops{};
-    ops.init = [](fuse_conn_info *, fuse_config *) -> void * {
+    ops.init = [](fuse_conn_info *, fuse_config *config) -> void * {
         auto state = static_cast<fuse_mount_state *>(fuse_get_context()->private_data);
+        config->direct_io = state->remote.read_write();
         state->lifetime.announce(state->remote);
         state->monitor = std::jthread([state](std::stop_token stop) {
             state->lifetime.wait(state->remote, stop);
-            // fuse_main installs its termination handler before calling init.
+            // Wake the FUSE loop even when no filesystem requests are pending.
             if (!stop.stop_requested())
                 pthread_kill(state->owner, SIGTERM);
         });
         return state;
-    };
-    ops.destroy = [](void *data) {
-        static_cast<fuse_mount_state *>(data)->monitor.request_stop();
     };
     ops.statfs = [](const char *, struct statvfs *st) {
         filesystem_space v{};
@@ -186,12 +184,29 @@ int serve_mount(sftp_mount &mount, str point, mount_lifetime &lifetime) {
         remote().close(handle(fi));
         return 0;
     };
-    char name[] = "ssho-mount", foreground[] = "-f", ro[] = "-oro";
-    char rw[] = "-orw,direct_io,attr_timeout=0,entry_timeout=0,negative_timeout=0";
+    char name[] = "ssho-mount", ro[] = "-oro";
+    char rw[] = "-orw,attr_timeout=0,entry_timeout=0,negative_timeout=0";
     if (mount.read_write())
         enable_writes(ops);
-    char *args[] = {name, foreground, mount.read_write() ? rw : ro, point.data(), nullptr};
+    char *args[] = {name, mount.read_write() ? rw : ro, nullptr};
+    fuse_args options = FUSE_ARGS_INIT(2, args);
     fuse_mount_state state{mount, lifetime};
-    return fuse_main(4, args, &ops, &state);
+    box<fuse, decltype(&fuse_destroy)> fs(fuse_new(&options, &ops, sizeof ops, &state), fuse_destroy);
+    fuse_opt_free_args(&options);
+    if (!fs || fuse_mount(fs.get(), point.c_str()) != 0)
+        return 1;
+    // fuse_main folds a requested SIGTERM and real loop errors into the same exit code.
+    auto session = fuse_get_session(fs.get());
+    int result = 1;
+    if (fuse_set_signal_handlers(session) == 0) {
+        fuse_loop_config loop{.max_idle_threads = 10};
+        result = fuse_loop_mt(fs.get(), &loop);
+        state.monitor.request_stop();
+        if (state.monitor.joinable())
+            state.monitor.join();
+        fuse_remove_signal_handlers(session);
+    }
+    fuse_unmount(fs.get());
+    return result == 0 || result == SIGTERM ? 0 : 1;
 }
 } // namespace ssho
