@@ -271,11 +271,11 @@ func formatSessionEnd(ended sessionEnd, current options, destination string) str
 	}
 	if len(ended.retained) == 0 {
 		if ended.exit {
-			notice.WriteString("\nNo pinned shells remain from this subtree.")
+			notice.WriteString("\nNo child shells remain.")
 		}
 		return notice.String()
 	}
-	notice.WriteString("\nPinned shells become independent roots:")
+	notice.WriteString("\nThese shells now run independently:")
 	const shown = 8
 	for _, child := range ended.retained[:min(shown, len(ended.retained))] {
 		host := child.Host
@@ -283,11 +283,8 @@ func formatSessionEnd(ended sessionEnd, current options, destination string) str
 			host = current.host
 		}
 		endpoint := formatCLIEndpoint(host, child.Instance.String())
-		pin := "pinned indefinitely"
-		if !child.PinUntil.IsZero() {
-			pin = "pinned until " + child.PinUntil.Local().Format(time.DateTime)
-		}
-		fmt.Fprintf(&notice, "\n  %s · %s", cleanText(endpoint), pin)
+		retention := retentionDetail(child.Screen, child.PinUntil)
+		fmt.Fprintf(&notice, "\n  %s · %s", cleanText(endpoint), retention)
 	}
 	if more := len(ended.retained) - shown; more > 0 {
 		fmt.Fprintf(&notice, "\n  … and %d more", more)
@@ -361,7 +358,7 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 			}
 		}()
 	}
-	body := "No shell attached. Use attach, shell or screen, or type exit to leave."
+	body := "No shell attached. Type help for commands or exit to leave."
 	if problem != "" {
 		body += "\n" + cleanText(problem)
 	}

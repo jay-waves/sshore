@@ -25,7 +25,7 @@ type terminalWait func(marker string, prompt ...bool) string
 
 func connectedID(t *testing.T, wait terminalWait, host string) string {
 	t.Helper()
-	line := ansi.Strip(wait(" (sh)"))
+	line := ansi.Strip(wait(" ("))
 	_, tail, found := strings.Cut(line, "Connected "+host+":")
 	fields := strings.Fields(tail)
 	if !found || len(fields) == 0 || len(fields[0]) != 8 {

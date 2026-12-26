@@ -69,7 +69,13 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 			detail = joinTaskDetails(detail, "seen "+observationAge(s.SeenAt, now))
 		}
 		detail = shellListDetail(detail, s.SourceHost)
-		detail = pinDetail(detail, s.Pinned, s.PinUntil)
+		if s.Pinned {
+			retention := retentionDetail(s.Screen, s.PinUntil)
+			if !s.PinUntil.IsZero() && !now.Before(s.PinUntil) {
+				retention = "detach deadline passed"
+			}
+			detail = joinTaskDetails(retention, detail)
+		}
 		rows = append(rows, taskTableRow{s.Instance.String(), s.Instance.Kind().String(), host, s.State, s.Owner.String(), detail, selected})
 	}
 	for _, r := range inv.Resources {
@@ -263,19 +269,4 @@ func inventoryHostTitle(route string, info hostInfo, color bool) string {
 		}
 	}
 	return termui.Render(color, termui.Accent, title)
-}
-
-func pinDetail(detail string, pinned bool, deadline time.Time) string {
-	if !pinned {
-		return detail
-	}
-	pin := "pinned"
-	if !deadline.IsZero() {
-		if deadline.After(time.Now()) {
-			pin += " until " + deadline.Local().Format(time.RFC3339)
-		} else {
-			pin = "pin expired"
-		}
-	}
-	return strings.TrimSpace(strings.Join([]string{pin, detail}, " "))
 }

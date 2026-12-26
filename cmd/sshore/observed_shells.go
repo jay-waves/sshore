@@ -19,6 +19,7 @@ type observedShell struct {
 	Foreground string          `json:"foreground,omitempty"`
 	Shell      string          `json:"shell,omitempty"`
 	State      string          `json:"state"`
+	Screen     bool            `json:"screen,omitempty"`
 	Pinned     bool            `json:"pinned,omitempty"`
 	PinUntil   time.Time       `json:"pin_until,omitzero"`
 	SeenAt     time.Time       `json:"seen_at,omitzero"`
@@ -59,7 +60,7 @@ func observedShells(tx *bolt.Tx) ([]observedShell, error) {
 func (row observedShell) view() shellView {
 	return shellView{
 		HostInfo: row.HostInfo, Host: row.Host,
-		Owner: row.Owner, Pinned: row.Pinned, PinUntil: row.PinUntil,
+		Owner: row.Owner, Screen: row.Screen, Pinned: row.Pinned, PinUntil: row.PinUntil,
 		Instance: row.Instance, State: row.State, Observed: true,
 		SeenAt: row.SeenAt, Shell: row.Shell, Foreground: row.Foreground,
 	}
@@ -101,7 +102,7 @@ func syncObservedShells(host string, peer hostInfo, shells []shellView) error {
 				HostInfo: peer, Host: host, Instance: view.Instance,
 				Owner: view.Owner, Shell: view.Shell, Foreground: view.Foreground,
 				State:  view.State,
-				Pinned: view.Pinned, PinUntil: view.PinUntil, SeenAt: now,
+				Screen: view.Screen, Pinned: view.Pinned, PinUntil: view.PinUntil, SeenAt: now,
 			}
 			if err := saveObservedShell(tx, row); err != nil {
 				return err

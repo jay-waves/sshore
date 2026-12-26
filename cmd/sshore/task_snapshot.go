@@ -106,6 +106,7 @@ type shellView struct {
 	HostInfo   hostInfo  `json:"host_info,omitzero"`
 	SourceHost string    `json:"source_host,omitempty"`
 	Owner      TaskID    `json:"owner,omitzero"`
+	Screen     bool      `json:"screen,omitempty"`
 	Pinned     bool      `json:"pinned,omitempty"`
 	PinUntil   time.Time `json:"pin_until,omitzero"`
 	DetachedAt time.Time `json:"detached_at,omitzero"`

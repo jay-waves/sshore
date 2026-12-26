@@ -169,6 +169,7 @@ type ShellSetup struct {
 }
 
 type RetainedShell struct {
+	Screen   bool `json:",omitzero"`
 	Host     string
 	Instance TaskID
 	PinUntil time.Time

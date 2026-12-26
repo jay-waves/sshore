@@ -41,7 +41,7 @@ func (s *shellTask) target() sessionTarget {
 
 func (s *shellTask) snapshot() shellView {
 	state := s.session.Snapshot()
-	view := shellView{Owner: state.OwnerID, Pinned: state.Pinned, PinUntil: state.PinUntil,
+	view := shellView{Owner: state.OwnerID, Screen: state.Screen, Pinned: state.Pinned, PinUntil: state.PinUntil,
 		Instance: s.id(), Hosted: s.hosted, PID: state.PID, Shell: state.Shell,
 		ProgramLine: state.ProgramLine, State: state.State,
 		DetachedAt: state.DetachedAt, Stopping: state.Stopping,
@@ -291,7 +291,11 @@ func (s *shellTask) detachAttachment(p *sessionAttachment, request message) (boo
 	if err != nil {
 		s.reportAttachmentLoss(nil, err)
 	} else if detached.Released {
-		logutil.WithID(s.registry.log, s.id().String()).Info("shell detached")
+		notice := "Shell suspended for session switch"
+		if detached.Pinned {
+			notice = "Shell detached (" + retentionDetail(detached.Screen, detached.PinUntil) + ")"
+		}
+		logutil.WithID(s.registry.log, s.id().String()).Info(notice)
 		err = s.finishDetach(p, message{Type: "detached", Pinned: detached.Pinned, PinUntil: detached.PinUntil})
 	}
 	return true, err
@@ -542,9 +546,13 @@ func (s *shellTask) ownerConnectionEnded(cause error) {
 }
 
 func (s *shellTask) reportScopeEnd(level slog.Level, reason string, stopping bool) {
-	outcome := "Keeping pinned shell."
-	if stopping {
-		outcome = "Stopping unpinned shell."
+	outcome := "Stopping shell after disconnect."
+	if !stopping {
+		state := s.session.Snapshot()
+		outcome = "Shell remains active."
+		if state.Pinned {
+			outcome = "Shell remains available (" + retentionDetail(state.Screen, state.PinUntil) + ")."
+		}
 	}
 	logutil.WithID(s.registry.log, s.id().String()).Log(context.Background(), level, fmt.Sprintf("%s. %s", reason, outcome))
 }
@@ -552,7 +560,7 @@ func (s *shellTask) reportScopeEnd(level slog.Level, reason string, stopping boo
 func (s *shellTask) retainedChildren() []retainedShell {
 	var retained []retainedShell
 	for _, child := range s.session.RetainedChildren() {
-		retained = append(retained, retainedShell{Instance: child.ID, PinUntil: child.PinUntil})
+		retained = append(retained, retainedShell{Instance: child.ID, Screen: child.Screen, PinUntil: child.PinUntil})
 	}
 
 	slices.SortFunc(retained, func(a, b retainedShell) int {

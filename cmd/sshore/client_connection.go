@@ -570,7 +570,7 @@ func rememberRemoteAttachment(o options, m message) error {
 			Route:    &directSSHRoute{Directory: record.Directory, SSH: record.SSH},
 			HostInfo: o.hostInfo, Host: o.host, Instance: o.instance,
 			Owner: m.Owner, Shell: m.Shell, State: taskActive,
-			Pinned: m.Pinned, PinUntil: m.PinUntil, SeenAt: time.Now(),
+			Screen: m.Pinned, Pinned: m.Pinned, PinUntil: m.PinUntil, SeenAt: time.Now(),
 		})
 	})
 }

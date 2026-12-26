@@ -412,9 +412,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	if from != "" {
 		connected += " from " + cleanText(from)
 	}
-	if o.command != "attach" {
-		connected += " (sh)"
-	}
+	connected += " (" + attachmentDetail(o.pin) + ")"
 	sessionNotice(termui.Info, connected, "")
 	color := termui.ColorEnabled(os.Stdout)
 	notice := func(level termui.Color, format string, args ...any) {
@@ -953,19 +951,15 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						return 0, nil
 					}
 					releaseOwnedTransport()
-					retention := pinDetail("", e.m.Pinned, e.m.PinUntil)
+					localConsole := o.local && parentID == ""
 					ended = func() {
-						title := "Detached from " + cleanText(shellDisplayEndpoint(o))
-						if retention != "" {
-							title += " (" + retention + ")"
+						title, detail := detachNotice(o, m.Owner, localConsole, e.m.PinUntil)
+						if localConsole {
+							// The root console prints the summary after it takes over the terminal.
+							end.title, end.detail = title, detail
+							return
 						}
-						hint, target := "Reconnect: ", o
-						if m.Owner != 0 {
-							hint = "Reconnect from its parent: "
-							target.local = target.local || target.routeParent != nil
-							target.routeParent, target.ssh = nil, nil
-						}
-						report("", title, hint+cleanText(reconnectCommand(target)))
+						report(termui.Info, title, detail)
 					}
 					return 0, nil
 				case "exit":
@@ -1044,6 +1038,17 @@ func shellDisplayEndpoint(o options) string {
 		return localEndpointPrefix + selector
 	}
 	return transportio.FormatEndpoint(o.host, selector)
+}
+
+func detachNotice(o options, owner TaskID, localConsole bool, until time.Time) (string, string) {
+	title := "Detached from " + cleanText(shellDisplayEndpoint(o)) + " (" + retentionDetail(o.pin, until) + ")"
+	if owner != 0 {
+		return title, "In the parent shell, press Ctrl+B s and enter attach " + o.instance.String()
+	}
+	if localConsole {
+		return title, "Resume here with attach " + o.instance.String()
+	}
+	return title, "Resume with " + cleanText(reconnectCommand(o))
 }
 
 func reconnectCommand(o options) string {

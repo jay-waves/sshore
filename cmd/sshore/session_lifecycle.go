@@ -8,6 +8,7 @@ import (
 type retainedChild struct {
 	Key      string
 	ID       TaskID
+	Screen   bool
 	PinUntil time.Time
 }
 
@@ -155,7 +156,7 @@ func (t *terminalSession) RetainedChildren() []retainedChild {
 		child.guard.Lock()
 		if child.node.Parent() == t.node && !child.exited() && !child.stoppingLocked() && child.pinnedAt(now) {
 			_, until := child.pinStateLocked()
-			retained = append(retained, retainedChild{Key: child.node.id, ID: child.id, PinUntil: until})
+			retained = append(retained, retainedChild{Key: child.node.id, ID: child.id, Screen: child.screen, PinUntil: until})
 		}
 		child.guard.Unlock()
 	}
@@ -236,7 +237,7 @@ func (t *terminalSession) reapUnretainedLocked() {
 	t.stopReason = "shell lifetime ended"
 	go func() {
 		if err := t.stopTerminal(); err != nil && t.logger != nil {
-			t.logger.Error("could not stop unpinned shell", "error", err)
+			t.logger.Error("could not stop shell after its retention ended", "error", err)
 		}
 	}()
 }
@@ -292,4 +293,21 @@ func (t *terminalSession) endScope(parent *treeNode) (live, stopping bool) {
 	stopping = t.stoppingLocked()
 	t.guard.Unlock()
 	return live, stopping
+}
+
+func attachmentDetail(screen bool) string {
+	if screen {
+		return "screen survives disconnects"
+	}
+	return "shell ends on disconnect"
+}
+
+func retentionDetail(screen bool, until time.Time) string {
+	if screen {
+		return "persistent screen"
+	}
+	if until.IsZero() {
+		return "kept until next attach"
+	}
+	return "kept until next attach or " + until.Local().Format(time.RFC3339)
 }

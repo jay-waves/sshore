@@ -149,15 +149,15 @@ func (t *terminalSession) stateLocked() string {
 }
 
 type sessionSnapshot struct {
-	Key                  string
-	ID, OwnerID          TaskID
-	State, Directory     string
-	PID                  int
-	Shell, ProgramLine   string
-	Active               *sessionAttachment
-	Pinned, Stopping     bool
-	Attaching            bool
-	PinUntil, DetachedAt time.Time
+	Key                      string
+	ID, OwnerID              TaskID
+	State, Directory         string
+	PID                      int
+	Shell, ProgramLine       string
+	Active                   *sessionAttachment
+	Screen, Pinned, Stopping bool
+	Attaching                bool
+	PinUntil, DetachedAt     time.Time
 }
 
 // sessionSnapshot is a consistent view of a live session for publication or display.
@@ -170,7 +170,7 @@ func (t *terminalSession) Snapshot() sessionSnapshot {
 func (t *terminalSession) snapshotLocked() sessionSnapshot {
 	pinned, until := t.pinStateLocked()
 	return sessionSnapshot{Key: t.node.id, ID: t.id, OwnerID: t.ownerIDLocked(), State: t.stateLocked(), Directory: cmp.Or(t.directory, t.config.Directory),
-		PID: t.pid, Shell: t.shell, ProgramLine: t.programLine, Active: t.active, Pinned: pinned, PinUntil: until,
+		PID: t.pid, Shell: t.shell, ProgramLine: t.programLine, Active: t.active, Screen: t.screen, Pinned: pinned, PinUntil: until,
 		DetachedAt: t.detached, Attaching: t.pending != nil, Stopping: t.stoppingLocked()}
 }
 
@@ -320,7 +320,7 @@ func (t *terminalSession) Attach(owner *sessionAttachment, req attachOptions, re
 	t.guard.Unlock()
 	t.outputMu.Unlock()
 	if err == nil && t.logger != nil {
-		t.logger.Info("shell attached")
+		t.logger.Info("Shell attached (" + attachmentDetail(state.Screen) + ")")
 	}
 	if abort {
 		if t.retryStart {
@@ -370,6 +370,7 @@ func (t *terminalSession) prepareAttachment(req attachOptions) (sessionSnapshot,
 
 type detachment struct {
 	Released bool
+	Screen   bool
 	Pinned   bool
 	PinUntil time.Time
 }
@@ -395,8 +396,9 @@ func (t *terminalSession) Detach(owner *sessionAttachment, retention *time.Durat
 		t.reapUnretainedLocked()
 	}
 	pinned, until := t.pinStateLocked()
+	result := detachment{Released: released, Screen: t.screen, Pinned: pinned, PinUntil: until}
 	t.guard.Unlock()
-	return detachment{Released: released, Pinned: pinned, PinUntil: until}, nil
+	return result, nil
 }
 
 // Even after the process exits, an old input pump still needs to be stopped.

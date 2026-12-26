@@ -186,3 +186,44 @@ func TestSessionNoticePreservesRawTerminalNewlines(t *testing.T) {
 		t.Fatalf("unexpected session notice %q", output.String())
 	}
 }
+
+func TestDetachNotice(t *testing.T) {
+	const id TaskID = 0x12345671
+	until := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, tc := range []struct {
+		name         string
+		shell        options
+		owner        TaskID
+		localConsole bool
+		until        time.Time
+		title, hint  string
+	}{
+		{"local", options{local: true, instance: id}, 0, true, time.Time{},
+			"Detached from :12345671 (kept until next attach)", "Resume here with attach 12345671"},
+		{"remote screen", options{host: "work", instance: id, pin: true}, 0, false, time.Time{},
+			"Detached from work:12345671 (persistent screen)", "Resume with ssho attach 12345671"},
+		{"child deadline", options{host: "work", instance: id}, 1, false, until,
+			"Detached from work:12345671 (kept until next attach or " + until.Local().Format(time.RFC3339) + ")",
+			"In the parent shell, press Ctrl+B s and enter attach 12345671"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			title, hint := detachNotice(tc.shell, tc.owner, tc.localConsole, tc.until)
+			if title != tc.title || hint != tc.hint {
+				t.Fatalf("got %q / %q, want %q / %q", title, hint, tc.title, tc.hint)
+			}
+		})
+	}
+}
+
+func TestShellRetentionInList(t *testing.T) {
+	var out bytes.Buffer
+	writeListWidth(&out, inventory{Shells: []shellView{
+		{Instance: 0x12345671, State: taskDetached, Pinned: true},
+		{Instance: 0x12345681, State: taskDetached, Pinned: true, Screen: true},
+	}}, 0, false, 120)
+	for _, pattern := range []string{`12345671.*kept until next attach`, `12345681.*persistent screen`} {
+		if !regexp.MustCompile(pattern).Match(out.Bytes()) {
+			t.Fatalf("missing %q in task list:\n%s", pattern, out.String())
+		}
+	}
+}
