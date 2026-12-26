@@ -30,11 +30,43 @@ starts with a 2 MiB budget and can grow to 16 MiB. It drains replies before yiel
 The [Linux adapter](../mount/linux/client.cpp) and
 [Windows adapter](../mount/windows/client.cpp) share the same request engine.
 
-## Benchmarks
+## Verification
 
-Use the [native probe](HANDOFF2-mount.md#test-without-mounting) to check the request pipeline.
+Run the [native probe](../tests/mount/probe.cpp) and export worker without mounting.
+On Linux substitute `linux-x64` for `windows-x64`.
+
+```sh
+cmake --build --preset windows-x64 --target ssho ssho-native-tests ssho-sftp-probe ssho-export
+ctest --preset windows-x64 -R '^(mount-|integration-mount$)' --output-on-failure
+```
+
+For [real Windows mounts](../tests/integration/mount_windows_test.go), build `ssho-mount`
+and use a running WinFsp driver.
+
+```sh
+bin="$PWD/target/windows-x64/bin"
+SSHO_TEST_WINDOWS_CLIENT="$bin/ssho.exe" SSHO_TEST_MOUNT="$bin/ssho-mount.exe" \
+SSHO_FS_SERVER="$bin/ssho-export.exe" go test -tags integration -count=1 \
+  -run '^Test(WindowsMount.*|MountWorkerShutdown)$' ./tests/integration
+```
+
 Run the worker with `--stats` to collect cache hits, read and write batches, peak in-flight
 requests and per-opcode counts, wire bytes, total time and longest wait in nanoseconds.
+
+### Historical baseline
+
+[Bulk download benchmark](../tests/benchmarks/mount_test.go), Windows x64 loopback,
+32 readers, 30 samples per operation. Foreground p95 in milliseconds:
+
+| Revision and client | STAT | READDIR | Open and read small file |
+| --- | ---: | ---: | ---: |
+| b20f5ef shared window | 202 | 554 | 541 |
+| b20f5ef reserved windows | 22 | 77 | 70 |
+| b9873ce Go client with native export | 165 | 649 | 486 |
+
+The old build used the Windows mirror helper from `9bdf02a` and an added STAT case.
+The current Go benchmark bypasses the native mount scheduler. Watch probes changed
+between versions, so their timings are not directly comparable.
 
 ## Change notification and teardown
 
