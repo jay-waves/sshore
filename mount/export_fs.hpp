@@ -14,7 +14,13 @@ using native = io::native_handle_type;
 using bits = native::disposition;
 using creation = file::creation;
 
-enum class access { inspect, inspect_link, enumerate, read, write, attributes, resize, remove, remove_dir, rename };
+#ifdef _WIN32
+path root_path(const path &);
+#else
+inline const path &root_path(const path &p) { return p; }
+#endif
+
+enum class access { inspect, inspect_link, enumerate, watch, read, write, attributes, resize, remove, remove_dir, rename };
 
 // Keep the OS-specific resolution policy at the point of open. The returned
 // LLFIO handle owns the object used by subsequent metadata and data operations.
@@ -32,6 +38,16 @@ inline file open_file(const base &root, const path &name, access mode,
             throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
     }
     return f;
+}
+
+inline usize read_at(file &f, u64 offset, io::byte *data, usize length) {
+    auto result = f.read(offset, {{data, length}});
+#ifdef _WIN32
+    // LLFIO reports STATUS_END_OF_FILE for a read starting at or beyond EOF.
+    if (!result && result.error() == io::ntkernel_error(static_cast<NTSTATUS>(0xC0000011)))
+        return 0;
+#endif
+    return result.value();
 }
 
 inline auto parent(const base &root, const path &name) {

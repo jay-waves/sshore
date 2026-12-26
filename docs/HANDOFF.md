@@ -31,8 +31,9 @@
 - **隧道**。核对远端 worker 的登记与停止路径。[反向隧道](../cmd/sshore/daemon_resource.go)
   已接入本地任务表，仍需验证启动失败、断线和退出后任务、地址租约与捕获规则共同回收。
 - **挂载验证**。反向挂载的 [stdio 超时与取消](sftp.md) 已接入握手和数据传输。
-  在真实 WinFsp、FUSE 上验证断流卸载与任务回收。Windows 的目录订阅、文件尾标记、
-  缓存计数、截断时间、打开时的属性和按类型删除仍有集成测试失败。
+  Windows 的 `integration-mount` 已通过目录订阅、文件尾标记、缓存计数、截断时间、
+  打开时的属性和长路径按类型删除测试。该套件只验证原生客户端与导出端。
+  仍需在真实 [WinFsp](../tests/integration/mount_windows_test.go)、FUSE 上验证断流卸载与任务回收。
 
 ### 验证
 

@@ -628,7 +628,7 @@ struct session {
             constexpr auto payload = reply::body + sizeof(u32);
             // Include room for the final marker without reallocating a full block.
             out.data.resize(payload + len + usize(markers));
-            auto n = f.read(offset, {{reinterpret_cast<io::byte *>(out.data.data() + payload), len}}).value();
+            auto n = fs::read_at(f, offset, reinterpret_cast<io::byte *>(out.data.data() + payload), len);
             if (!n && len)
                 return status(id, SSH_FX_EOF);
             out.data.resize(payload + n);
@@ -805,7 +805,7 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
     if (name.empty())
         throw std::invalid_argument("Empty export root");
     fs::path path(std::u8string_view(reinterpret_cast<const char8_t *>(name.data()), name.size()));
-    auto root = io::path_handle::path(path).value();
+    auto root = io::path_handle::path(fs::root_path(path)).value();
     if (!cwd.empty())
         fs::open_dir(root, cwd);
     if (!reverse) {

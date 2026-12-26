@@ -79,6 +79,18 @@ bool match_sha256(const base &root, const path &name, str_view expected) {
     // A replacement can leave the original handle unchanged.
     return before == version(f) && before == version(open_file(root, name, access::inspect));
 }
+
+path root_path(const path &input) {
+    auto absolute = std::filesystem::absolute(input);
+    if (absolute.native().size() < MAX_PATH || absolute.native().starts_with(L"\\\\?\\") ||
+        absolute.native().starts_with(L"\\\\.\\"))
+        return input;
+    // Extended paths bypass Win32 slash and dot normalization.
+    auto name = absolute.lexically_normal().make_preferred().native();
+    if (name.starts_with(L"\\\\"))
+        return L"\\\\?\\UNC\\" + name.substr(2);
+    return L"\\\\?\\" + name;
+}
 } // namespace ssho::export_fs
 
 namespace ssho::export_server {
@@ -196,6 +208,10 @@ void apply_attributes(export_fs::file &file, bool writable_handle, u32 flags, u3
     }
     if (flags & SSH_FILEXFER_ATTR_SIZE) {
         file.truncate(size).value();
+        // Windows can defer the automatic timestamp update until handle close.
+        FILETIME now;
+        GetSystemTimeAsFileTime(&now);
+        info.LastWriteTime = {now.dwLowDateTime, static_cast<LONG>(now.dwHighDateTime)};
     }
     if (flags & SSH_FILEXFER_ATTR_ACMODTIME) {
         if (!(options & update::omit_access))
@@ -203,7 +219,7 @@ void apply_attributes(export_fs::file &file, bool writable_handle, u32 flags, u3
         if (!(options & update::omit_write))
             info.LastWriteTime.QuadPart = (mtime + 11644473600LL) * 10000000;
     }
-    if ((info.FileAttributes || (flags & SSH_FILEXFER_ATTR_ACMODTIME)) &&
+    if ((info.FileAttributes || info.LastWriteTime.QuadPart || info.LastAccessTime.QuadPart) &&
         !SetFileInformationByHandle(handle, FileBasicInfo, &info, sizeof info))
         throw std::system_error(GetLastError(), std::system_category());
 }
@@ -263,7 +279,7 @@ export_fs::path requested_root(str_view name, const export_fs::path &home) {
 }
 
 selected_root select_root(const export_fs::path &path) {
-    auto root = export_fs::io::directory_handle::directory({}, path).value();
+    auto root = export_fs::io::directory_handle::directory({}, export_fs::root_path(path)).value();
     auto name = wire_path(export_fs::io::to_win32_path(root, export_fs::io::win32_path_namespace::dos).value());
     return {std::move(root), "windows", std::move(name)};
 }
@@ -326,12 +342,7 @@ class subscription {
     }
 public:
     explicit subscription(const directory &dir) {
-        auto h = ReOpenFile(dir.native_handle().h, FILE_LIST_DIRECTORY,
-                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED);
-        if (h == INVALID_HANDLE_VALUE)
-            throw std::system_error(GetLastError(), std::system_category());
-        handle.reset(h);
+        handle.reset(open_child(dir, ".", access::watch, creation::open_existing).h);
         if (!arm())
             throw std::system_error(GetLastError(), std::system_category());
     }

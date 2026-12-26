@@ -24,6 +24,10 @@ native open_child(const base &root, const path &input, access mode, creation cre
     ULONG flags = FILE_SYNCHRONOUS_IO_NONALERT;
     auto kind = bits::kernel_handle | bits::readable;
     switch (mode) {
+    case access::watch:
+        flags = FILE_DIRECTORY_FILE; // Asynchronous ReadDirectoryChangesW.
+        rights |= FILE_LIST_DIRECTORY;
+        break;
     case access::enumerate:
         rights |= FILE_LIST_DIRECTORY | FILE_TRAVERSE;
         flags |= FILE_DIRECTORY_FILE;
@@ -60,7 +64,7 @@ native open_child(const base &root, const path &input, access mode, creation cre
                            disposition, flags, nullptr, 0);
     if (rc < 0)
         throw std::system_error(RtlNtStatusToDosError(rc), std::system_category());
-    return native(kind | (mode == access::enumerate ? bits::directory : bits::file | bits::seekable), h);
+    return native(kind | ((mode == access::enumerate || mode == access::watch) ? bits::directory : bits::file | bits::seekable), h);
 }
 
 void mkdir(const base &root, const path &name) {
