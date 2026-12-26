@@ -13,21 +13,13 @@ import (
 
 const requestTimeout = 10 * time.Second
 
-type sessionTarget = SessionTarget
-type shellSetup = ShellSetup
-type retainedShell = RetainedShell
-type terminalDisplay = TerminalDisplay
-type hostAnnouncement = HostAnnouncement
-type shellSwitchRequest = ShellSwitchRequest
-type message = Message
-
-func validateSessionTargets(targets []sessionTarget) error {
+func validateShellTargets(targets []Shell) error {
 	if len(targets) > 128 {
 		return fmt.Errorf("too many session targets")
 	}
 	for i, target := range targets {
 		if target.Instance == 0 ||
-			slices.ContainsFunc(targets[:i], func(other sessionTarget) bool { return other.Instance == target.Instance }) {
+			slices.ContainsFunc(targets[:i], func(other Shell) bool { return other.Instance == target.Instance }) {
 			return fmt.Errorf("invalid session target")
 		}
 	}
@@ -35,8 +27,6 @@ func validateSessionTargets(targets []sessionTarget) error {
 }
 
 const maxControlMessage = 64*1024 + 4096
-
-func writeMessage(w io.Writer, m message) error { return writeControlJSON(w, m) }
 
 func writeControlJSON(w io.Writer, value any) error {
 	return writeControlJSONLimit(w, value, maxControlMessage)
@@ -50,16 +40,28 @@ func writeControlJSONLimit(w io.Writer, value any, limit int) error {
 	return ssh.WriteControlFrame(w, body, limit)
 }
 
-func readMessage(r io.Reader) (message, error) {
-	var m message
-	if err := readControlJSON(r, &m); err != nil {
-		return m, err
+// Mixed streams dispatch on the header before decoding the operation's fields.
+func readMessage(r io.Reader) (Header, error) {
+	body, err := ssh.ReadControlFrame(r, maxControlMessage)
+	if err != nil {
+		return Header{}, err
 	}
-	switch m.Type {
-	case "", "input", "output", "chunk":
-		return m, errors.New("invalid control type")
+	h := Header{raw: body}
+	if err := json.Unmarshal(body, &h); err != nil {
+		return Header{}, err
 	}
-	return m, nil
+	if h.Type == "" {
+		return Header{}, errors.New("missing control type")
+	}
+	return h, nil
+}
+
+func (h Header) decode(dst any) error { return json.Unmarshal(h.raw, dst) }
+
+func receive[T any](r io.Reader) (T, error) {
+	var v T
+	err := readControlJSON(r, &v)
+	return v, err
 }
 
 func readControlJSON(r io.Reader, target any, opts ...json.Options) error {
@@ -76,20 +78,20 @@ func readControlJSONLimit(r io.Reader, target any, limit int, opts ...json.Optio
 
 func writeFull(w io.Writer, b []byte) error { return ssh.WriteFull(w, b) }
 
-func streamMessage(s attachmentControl, m message) error {
+func streamMessage(s attachmentControl, m any) error {
 	_ = s.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	err := writeMessage(s, m)
+	err := writeControlJSON(s, m)
 	_ = s.SetWriteDeadline(time.Time{})
 	return err
 }
 
-func writeAttachmentMessage(p *sessionAttachment, m message) error {
+func writeAttachmentMessage(p *sessionAttachment, m any) error {
 	return p.WriteControl(func(w io.Writer) error {
 		if control, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
 			_ = control.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			defer control.SetWriteDeadline(time.Time{})
 		}
-		return writeMessage(w, m)
+		return writeControlJSON(w, m)
 	})
 }
 
@@ -106,21 +108,21 @@ func checkPeerProtocol(peer uint32, role string) error {
 	return fmt.Errorf("incompatible ssho protocol (local %d, %s %d); %s", protocolVersion, role, peer, hint)
 }
 
-func negotiateSetup(stream io.Reader) (message, error) {
-	m, err := readMessage(stream)
+func negotiateSetup(stream io.Reader) (setupReady, error) {
+	m, err := receive[setupReady](stream)
 	if err != nil {
-		return message{}, fmt.Errorf("remote setup failed: %w", err)
+		return setupReady{}, fmt.Errorf("remote setup failed: %w", err)
 	}
 	if m.Type == "setup_ready" {
 		return m, nil
 	}
-	if err := peerError(m, "remote"); err != nil {
-		return message{}, err
+	if err := peerError(m.Header, "remote"); err != nil {
+		return setupReady{}, err
 	}
-	return message{}, fmt.Errorf("unexpected setup response: %s", m.Type)
+	return setupReady{}, fmt.Errorf("unexpected setup response: %s", m.Type)
 }
 
-func peerError(m message, role string) error {
+func peerError(m Header, role string) error {
 	if m.Type == "fatal" || m.Type == "error" {
 		if m.ProtocolVersion != 0 {
 			if err := checkPeerProtocol(m.ProtocolVersion, role); err != nil {
@@ -158,28 +160,9 @@ type PeerTask struct {
 	Detail          string `json:"detail"`
 }
 
-type SessionTarget struct {
-	Instance TaskID `json:"instance"`
-	Hosted   bool   `json:"hosted,omitzero"`
-}
-
 type ShellSetup struct {
-	Daemon DaemonEndpoint `json:"daemon"`
-	Target SessionTarget  `json:"target"`
-}
-
-type RetainedShell struct {
-	Screen   bool `json:",omitzero"`
-	Host     string
-	Instance TaskID
-	PinUntil time.Time
-}
-
-type TerminalDisplay struct {
-	Cols  uint16 `json:"cols,omitzero"`
-	Rows  uint16 `json:"rows,omitzero"`
-	Color bool   `json:"color,omitzero"`
-	Term  string `json:"term,omitempty"`
+	Daemon   DaemonEndpoint `json:"daemon"`
+	Instance TaskID         `json:"instance"`
 }
 
 type HostAnnouncement struct {
@@ -196,51 +179,125 @@ type ShellSwitchRequest struct {
 	Pin, NoLogin, NoProfile, NoEscape bool
 }
 
-// Message is the shell control protocol.
-type Message struct {
-	TerminalDisplay  `json:",embed"`
-	Host             *HostAnnouncement   `json:",embed"`
-	NativeTargets    bool                `json:"native_targets,omitzero"`
-	RetainedShells   []RetainedShell     `json:"retained_shells,omitempty"`
-	Owner            TaskID              `json:"owner,omitzero"`
-	TreeKey          string              `json:"tree_key,omitempty"`
-	TTLNanos         int64               `json:"ttl_nanos,omitzero"`
-	PinUntil         time.Time           `json:"pin_until,omitzero"`
-	TerminalOffset   uint64              `json:"terminal_offset,omitzero"`
-	OutputIncomplete bool                `json:"output_incomplete,omitzero"`
-	DaemonShutdown   bool                `json:"daemon_shutdown,omitzero"`
-	Reason           string              `json:"reason,omitempty"`
-	Switch           *ShellSwitchRequest `json:"switch,omitempty"`
-	Hosted           bool                `json:"hosted,omitzero"`
-	NoEscape         bool                `json:"no_escape,omitzero"`
-	SourceHost       string              `json:"source_host,omitempty"`
-	MachineID        string              `json:"machine_id,omitempty"`
-	Pinned           bool                `json:"pinned,omitzero"`
-	Heartbeat        bool                `json:"heartbeat,omitzero"`
-	Setup            *ShellSetup         `json:"setup,omitempty"`
-	Instance         TaskID              `json:"instance,omitzero"`
-	Token            string              `json:"token,omitempty"`
-	Compression      string              `json:"compression,omitempty"`
-	HandoffToken     string              `json:"handoff_token,omitempty"`
-	Directory        string              `json:"directory,omitempty"`
-	Targets          []SessionTarget     `json:"targets,omitempty"`
-	ProtocolVersion  uint32              `json:"protocol_version,omitzero"`
-	Action           string              `json:"action,omitempty"`
-	Type             string              `json:"type"`
-	Argv             []string            `json:"argv,omitempty"`
-	NoProfile        bool                `json:"no_profile,omitzero"`
-	NoLogin          bool                `json:"no_login,omitzero"`
-	PID              int                 `json:"pid,omitzero"`
-	Name             string              `json:"name,omitempty"`
-	Ref              string              `json:"ref,omitempty"`
-	Shell            string              `json:"shell,omitempty"`
-	Program          bool                `json:"program,omitzero"`
-	Output           string              `json:"output,omitempty"`
-	Error            string              `json:"error,omitempty"`
-	Code             int                 `json:"code,omitzero"`
+type Header struct {
+	Type            string `json:"type"`
+	ProtocolVersion uint32 `json:"protocol_version,omitzero"`
+	Error           string `json:"error,omitempty"`
+	Reason          string `json:"reason,omitempty"`
+	raw             []byte
 }
 
-func (m *Message) AdvertisedHost() HostInfo {
+func requestHeader(kind string) Header { return Header{Type: kind, ProtocolVersion: protocolVersion} }
+
+type setupReady struct {
+	Header
+	Host  *HostAnnouncement `json:",embed"`
+	Setup *ShellSetup       `json:"setup,omitempty"`
+}
+
+type activityReady struct {
+	Header
+	Heartbeat bool
+}
+type terminalOffer struct {
+	Header
+	Compression, Token string
+}
+type treeHold struct {
+	Header
+	TreeKey string
+}
+type shellOwner struct {
+	Header
+	Instance TaskID
+}
+type routeRequest struct {
+	Header
+	Switch *ShellSwitchRequest
+}
+type routeConfirmation struct {
+	Error               string
+	Token, HandoffToken string
+	Instance            TaskID
+}
+type routeOffer struct {
+	Header
+	Token, HandoffToken, Command         string
+	Instance                             TaskID
+	Hosted                               bool
+	NoEscape, NoLogin, NoProfile, Pinned bool
+	Argv                                 []string
+}
+
+type attachRequest struct {
+	Header
+	Options                      attachOptions
+	Token, SourceHost, MachineID string
+	Instance                     TaskID
+	Heartbeat                    bool
+}
+
+type shellReady struct {
+	Header
+	Session            Shell
+	MachineID, TreeKey string
+	Program            bool
+}
+
+type pinRequest struct {
+	Instance TaskID
+	TTL      time.Duration
+}
+
+type detachRequest struct {
+	Header
+	Switch   bool
+	TTLNanos int64
+}
+type detachNoticeFrame struct {
+	Header
+	PinUntil time.Time
+}
+type inputBarrier struct {
+	Header
+	TerminalOffset uint64
+}
+type resizeTerminal struct {
+	Header
+	Size ptySize
+}
+type startChild struct {
+	Header
+	Pin bool
+}
+
+type shellExit struct {
+	Header
+	Code                             int
+	TerminalOffset                   uint64
+	OutputIncomplete, DaemonShutdown bool
+	Children                         []Shell
+}
+
+type targetQuery struct {
+	Current                     TaskID
+	Ref                         string
+	List, Parent, NativeTargets bool
+}
+
+type targetReply struct {
+	Directory string
+	Targets   []Shell
+}
+
+type consoleQuery struct {
+	Current TaskID
+	Name    string
+	Cols    uint16
+	Color   bool
+}
+
+func (m *setupReady) AdvertisedHost() HostInfo {
 	if m.Host == nil {
 		return HostInfo{}
 	}

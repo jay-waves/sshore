@@ -28,13 +28,13 @@ type commandConsole struct {
 	output   []byte
 	editor   *termui.Console
 	hostname string
-	targets  []sessionTarget
+	targets  []Shell
 	attached bool
 }
 
-const consoleTargetLookup = "console:targets:"
-const consoleAttachLookup = "attach:"
-const consoleParentLookup = "attach:parent:"
+const consoleTargetLookup = "targets"
+const consoleAttachLookup = "attach"
+const consoleParentLookup = "parent"
 
 const consoleHelp = `pslist (ps)       Show task details
 list (ls)         List known destinations
@@ -106,7 +106,7 @@ func (c *commandConsole) clearInput() {
 }
 
 type consoleCompleter struct {
-	targets  []sessionTarget
+	targets  []Shell
 	attached bool
 }
 
@@ -199,8 +199,7 @@ func (c *commandConsole) readCommand(line string) (cliArguments, bool) {
 
 const consoleMoreRows = "… more rows in the standalone command on this host"
 
-func consoleInventory(request message, current TaskID) message {
-	reply := message{Type: "console_inventory", Action: request.Action}
+func consoleInventory(request consoleQuery) string {
 	var body bytes.Buffer
 	var err error
 	switch canonicalCommand(request.Name) {
@@ -209,26 +208,15 @@ func consoleInventory(request message, current TaskID) message {
 	case "pslist":
 		var inv inventory
 		inv, err = collectInventory(true)
-		writeListWidth(&body, inv, current, request.Color, int(request.Cols))
+		writeListWidth(&body, inv, request.Current, request.Color, int(request.Cols))
 	default:
-		reply.Output = "Unknown inventory command."
-		return reply
+		return "Unknown inventory command."
 	}
-	reply.Output = strings.TrimRight(body.String(), "\n")
+	output := strings.TrimRight(body.String(), "\n")
 	if err != nil {
-		reply.Output = strings.TrimRight(cleanText(err.Error())+"\n\n"+reply.Output, "\n")
+		return strings.TrimRight(cleanText(err.Error())+"\n\n"+output, "\n")
 	}
-	// Leave room for JSON escaping and control metadata in one frame.
-	const outputLimit = 8 * 1024
-	if len(reply.Output) > outputLimit {
-		i := strings.LastIndexByte(reply.Output[:outputLimit-len(consoleMoreRows)], '\n')
-		if i < 0 {
-			reply.Output = consoleMoreRows
-		} else {
-			reply.Output = reply.Output[:i] + "\n" + consoleMoreRows
-		}
-	}
-	return reply
+	return output
 }
 
 func consoleInventoryBody(body string, rows int) string {
@@ -351,7 +339,7 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 		}
 		pendingInventory = command
 		go func() {
-			body := consoleInventory(message{Name: command, TerminalDisplay: terminalDisplay{Color: color, Cols: uint16(cols)}}, 0).Output
+			body := consoleInventory(consoleQuery{Name: command, Color: color, Cols: uint16(cols)})
 			select {
 			case results <- body:
 			case <-ctx.Done():

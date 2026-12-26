@@ -1,243 +1,70 @@
 package main
 
 import (
-	"encoding/binary"
-	json "encoding/json/v2"
-	"errors"
+	"bytes"
+	"context"
+	"encoding/gob"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
+	"slices"
+
+	"sync"
 	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
-	bolt "go.etcd.io/bbolt"
+	"github.com/lesismal/arpc"
 )
 
-const historyLock = "history.lock"
+const historyFile = "history.gob"
 
-func historyLockPath() (string, error) {
-	dir, err := daemonDirectory()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, historyLock), nil
+type History struct {
+	Recent   []Connection
+	Observed []Shell
+	Routes   []identityRoute
 }
 
-// historyTransaction opens the account database only for the supplied transaction.
-// The separate lock coordinates opening the database with removal by reset.
-func historyTransaction(root string, write bool, run func(*bolt.Tx) error) error {
-	return stateDBTransaction(root, filepath.Join("connections", "participation.db"), write, run)
+type identityRoute struct {
+	Machine string
+	Route   [32]byte
 }
 
-// A read of a missing database succeeds without invoking run.
-func stateDBTransaction(root, file string, write bool, run func(*bolt.Tx) error) error {
-	path := filepath.Join(root, file)
-	subdir := filepath.Dir(file)
-	if !write {
-		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		if err := sys.CheckPrivateStatePath(root, true); err != nil {
-			return err
-		}
-	} else if _, err := prepareStateDir(root, ""); err != nil {
+// The daemon holds the account owner lock from load through save.
+// Readers without a running daemon can read the last atomic publication.
+type historyStore struct {
+	sync.Mutex
+	History
+	dirty bool
+}
+
+func (h *History) load(root string) error {
+	path := filepath.Join(root, historyFile)
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		return nil
+	}
+	if err := sys.CheckPrivateStatePath(root, true); err != nil {
 		return err
 	}
-	lockPath, err := historyLockPath()
+	f, err := openPrivateReadOnly(path)
 	if err != nil {
 		return err
 	}
-	lock, err := acquireStateFileLock(lockPath, !write)
-	if err != nil {
-		return err
+	defer f.Close()
+	if err = gob.NewDecoder(f).Decode(h); err != nil {
+		return fmt.Errorf("read history: %w", err)
 	}
-	defer lock.Close()
-	if write {
-		if _, err := prepareStateDir(root, subdir); err != nil {
-			return err
-		}
-	} else {
-		if err := sys.CheckPrivateStatePath(filepath.Dir(path), true); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil
-			}
+	for _, r := range h.Recent {
+		if err := r.validate(); err != nil {
 			return err
 		}
 	}
-	db, err := bolt.Open(path, 0600, &bolt.Options{
-		ReadOnly: !write, Timeout: time.Second, OpenFile: openHistoryFile,
-	})
-	if !write && errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("open state database: %w", err)
-	}
-	defer db.Close()
-	if write {
-		return db.Update(run)
-	}
-	return db.View(run)
-}
-
-func openHistoryFile(path string, flags int, mode os.FileMode) (*os.File, error) {
-	if flags&(os.O_RDWR|os.O_WRONLY|os.O_CREATE) == 0 {
-		return openPrivateReadOnly(path)
-	}
-	err := sys.EnsurePrivateStatePath(path, false)
-	if err == nil {
-		return os.OpenFile(path, flags&^os.O_CREATE, mode)
-	}
-	if flags&os.O_CREATE == 0 || !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	file, err := os.OpenFile(path, flags|os.O_EXCL, mode)
-	if err != nil {
-		return nil, err
-	}
-	if err := sys.EnsurePrivateStatePath(path, false); err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	return file, nil
-}
-
-func updateHistory(run func(*bolt.Tx) error) error {
-	root, err := statePath("")
-	if err != nil {
-		return err
-	}
-	return historyTransaction(root, true, run)
-}
-
-func readHistoryRows[T any](tx *bolt.Tx, name []byte, validate func(T) error) ([]T, error) {
-	bucket := tx.Bucket(name)
-	if bucket == nil {
-		return nil, nil
-	}
-	var rows []T
-	cursor := bucket.Cursor()
-	for key, data := cursor.Last(); key != nil; key, data = cursor.Prev() {
-		var row T
-		if err := json.Unmarshal(data, &row); err != nil {
-			return nil, err
+	for _, s := range h.Observed {
+		if s.Instance == 0 || validSSHDestination(s.Host) != nil {
+			return fmt.Errorf("invalid observed shell")
 		}
-		if err := validate(row); err != nil {
-			return nil, err
-		}
-		rows = append(rows, row)
-	}
-	return rows, nil
-}
-
-func accountHistoryRows[T any](name []byte, validate func(T) error) (rows []T, err error) {
-	root, err := statePath("")
-	if err != nil {
-		return nil, err
-	}
-	err = historyTransaction(root, false, func(tx *bolt.Tx) error {
-		rows, err = readHistoryRows(tx, name, validate)
-		return err
-	})
-	return rows, err
-}
-
-var (
-	connectionBucket = []byte("recent-connections-v2")
-)
-
-const recentHistoryLimit = 32
-
-// Scan newest first. On promotion, reserve one slot by evicting the oldest
-// row if the bounded history contains no match.
-func pruneRecent[T any](bucket *bolt.Bucket, keep int, match func(T) bool) error {
-	if bucket == nil {
-		return nil
-	}
-	cursor := bucket.Cursor()
-	for key, data := cursor.Last(); key != nil; key, data = cursor.Prev() {
-		var row T
-		if err := json.Unmarshal(data, &row); err != nil {
-			return err
-		}
-		if match(row) || keep == 0 {
-			return cursor.Delete()
-		}
-		keep--
-	}
-	return nil
-}
-
-func promoteRecent[T any](tx *bolt.Tx, name []byte, row T, same func(T) bool) error {
-	bucket, err := tx.CreateBucketIfNotExists(name)
-	if err != nil {
-		return err
-	}
-	if err := pruneRecent(bucket, recentHistoryLimit-1, same); err != nil {
-		return err
-	}
-	seq, err := bucket.NextSequence()
-	if err != nil {
-		return err
-	}
-	data, err := json.Marshal(row)
-	if err != nil {
-		return err
-	}
-	return bucket.Put(binary.BigEndian.AppendUint64(nil, seq), data)
-}
-
-func rememberShellExit(o options) error {
-	if o.local || o.instance == 0 {
-		return nil
-	}
-	return updateHistory(func(tx *bolt.Tx) error {
-		if bucket := tx.Bucket(observedShellBucket); bucket != nil {
-			return bucket.Delete(observedShellKey(observedShell{Host: o.host, Instance: o.instance}))
-		}
-		return nil
-	})
-}
-
-type recentConnection struct {
-	Hosted                   bool              `json:",omitempty"`
-	Parent                   *recentConnection `json:",omitempty"`
-	RouteToken               string            `json:",omitempty"`
-	Instance                 TaskID            `json:",omitzero"`
-	Host, Session, Directory string
-	SSH                      []string
-}
-
-func (r recentConnection) viaShell() bool { return r.Hosted || r.Parent != nil }
-
-const maxConnectionHops = 64
-
-func validateRecentConnection(r recentConnection) error {
-	for depth, hop := 0, &r; hop != nil; depth, hop = depth+1, hop.Parent {
-		if depth >= maxConnectionHops {
-			return fmt.Errorf("too many connection hops")
-		}
-		if hop.Hosted && (hop.Host != "local" || hop.Instance == 0 || len(hop.SSH) != 0 || hop.Parent != nil) {
-			return fmt.Errorf("invalid hosted shell connection")
-		}
-		if hop.Parent != nil {
-			token := hop.RouteToken
-			if len(token) != 64 || strings.Trim(token, "0123456789abcdef") != "" || hop.Instance == 0 || hop.Parent.Instance == 0 {
-				return fmt.Errorf("invalid saved shell route")
-			}
-		} else if hop.RouteToken != "" {
-			return fmt.Errorf("shell route parent missing")
-		}
-		if validSSHDestination(hop.Host) != nil || hop.Session != "" && !isTaskIDPrefix(hop.Session) || hop.Session == "" && hop.Instance == 0 {
-			return fmt.Errorf("invalid recent connection")
-		}
-		if hop.Directory != "" && !filepath.IsAbs(hop.Directory) {
-			return fmt.Errorf("invalid recent connection directory")
-		}
-		if len(hop.SSH) > 0 {
-			if err := sshio.ValidateArgs(hop.SSH); err != nil {
+		if s.Route != nil {
+			if err := s.Route.validate(); err != nil {
 				return err
 			}
 		}
@@ -245,9 +72,180 @@ func validateRecentConnection(r recentConnection) error {
 	return nil
 }
 
-func validateShellHistoryConnection(record recentConnection) error {
-	if record.viaShell() {
-		return fmt.Errorf("shell history must use a direct SSH connection")
+func (h *historyStore) save(root string) error {
+	h.Lock()
+	defer h.Unlock()
+	if !h.dirty {
+		return nil
 	}
-	return validateRecentConnection(record)
+	if _, err := prepareStateDir(root, ""); err != nil {
+		return err
+	}
+	var b bytes.Buffer
+	if err := gob.NewEncoder(&b).Encode(h.History); err != nil {
+		return err
+	}
+	return writeStateFile(filepath.Join(root, historyFile), b.Bytes())
+}
+
+func (h *historyStore) read() History {
+	h.Lock()
+	defer h.Unlock()
+	// Connections and their arguments are immutable once published.
+	return History{Recent: slices.Clone(h.Recent), Observed: slices.Clone(h.Observed)}
+}
+
+func readHistory(root string, record Daemon) (History, error) {
+	if a := accountActivity.Load(); a != nil {
+		return a.history.read(), nil
+	}
+	var history History
+	var err error
+	if record.UID == "" {
+		err = history.load(root)
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		err = callDaemon(ctx, record.DaemonEndpoint, "History.Read", struct{}{}, &history)
+	}
+	if err != nil {
+		return History{}, err
+	}
+	return history, nil
+}
+
+func recentConnections() ([]Connection, error) {
+	root, record, err := accountState(time.Second)
+	if err != nil {
+		return nil, err
+	}
+	h, err := readHistory(root, record)
+	return h.Recent, err
+}
+
+func historyWrite[T, R any](method string, req T, reply *R) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	record, err := ensureLocalDaemonContext(ctx)
+	if err != nil {
+		return err
+	}
+	return callDaemon(ctx, record.DaemonEndpoint, method, req, reply)
+}
+
+func (h *historyStore) register(server *arpc.Server, record Daemon) {
+	registerDaemonRPC(server, record, "History.Read", func(context.Context, struct{}) (History, error) { return h.read(), nil })
+	registerDaemonRPC(server, record, "History.Attach", func(_ context.Context, s Shell) (struct{}, error) {
+		if s.Route == nil || s.Route.Host != s.Host || s.Instance == 0 {
+			return struct{}{}, fmt.Errorf("invalid shell route")
+		}
+		if err := s.Route.validate(); err != nil {
+			return struct{}{}, err
+		}
+		h.Lock()
+		defer h.Unlock()
+		h.Recent = slices.DeleteFunc(h.Recent, func(r Connection) bool { return r.Host == s.Host })
+		h.Recent = prependRecent(h.Recent, *s.Route, 32)
+		h.remove(TaskRef{Host: s.Host, ID: s.Instance})
+		h.observe(s)
+		return struct{}{}, nil
+	})
+	registerDaemonRPC(server, record, "History.Exit", func(_ context.Context, ref TaskRef) (struct{}, error) {
+		h.Lock()
+		defer h.Unlock()
+		h.remove(ref)
+		return struct{}{}, nil
+	})
+	registerDaemonRPC(server, record, "History.Refresh", func(_ context.Context, r hostShells) (struct{}, error) {
+		h.Lock()
+		defer h.Unlock()
+		h.refresh(r)
+		return struct{}{}, nil
+	})
+	registerDaemonRPC(server, record, "History.Identity", func(_ context.Context, r identityRoute) (bool, error) {
+		h.Lock()
+		defer h.Unlock()
+		if slices.Contains(h.Routes, r) {
+			return false, nil
+		}
+		warn := slices.ContainsFunc(h.Routes, func(old identityRoute) bool { return old.Machine == r.Machine })
+		h.Routes = prependRecent(h.Routes, r, 256)
+		h.dirty = true
+		return warn, nil
+	})
+}
+
+func prependRecent[T any](rows []T, row T, limit int) []T {
+	return slices.Insert(rows[:min(len(rows), limit-1)], 0, row)
+}
+
+func forgetShell(host string, id TaskID) error {
+	return historyWrite("History.Exit", TaskRef{Host: host, ID: id}, &struct{}{})
+}
+
+// Connection describes only the direct SSH transport. Task identity belongs to Shell.
+type Connection struct {
+	Host, Directory string
+	SSH             []string
+}
+
+func (r Connection) validate() error {
+	if validSSHDestination(r.Host) != nil {
+		return fmt.Errorf("invalid recent connection")
+	}
+	if r.Directory != "" && !filepath.IsAbs(r.Directory) {
+		return fmt.Errorf("invalid recent connection directory")
+	}
+	if len(r.SSH) > 0 {
+		return sshio.ValidateArgs(r.SSH)
+	}
+	return nil
+}
+
+type hostShells struct {
+	Host   string
+	Peer   HostInfo
+	Shells []Shell
+}
+
+func syncObservedShells(host string, peer HostInfo, shells []Shell) error {
+	return historyWrite("History.Refresh", hostShells{host, peer, shells}, &struct{}{})
+}
+
+func (h *historyStore) remove(ref TaskRef) {
+	h.Observed = slices.DeleteFunc(h.Observed, func(s Shell) bool { return s.Host == ref.Host && s.Instance == ref.ID })
+	h.dirty = true
+}
+
+func (h *historyStore) observe(s Shell) {
+	s.SeenAt = time.Now()
+	// Program arguments and working directories stay on the managing host.
+	s.ProgramLine, s.Directory, s.SourceHost = "", "", ""
+	s.Hosted = false
+	h.Observed = prependRecent(h.Observed, s, 128)
+	h.dirty = true
+}
+
+// A refresh replaces one destination while retaining locally learned SSH routes.
+func (h *historyStore) refresh(r hostShells) {
+	routes := make(map[TaskID]*Connection)
+	h.Observed = slices.DeleteFunc(h.Observed, func(s Shell) bool {
+		if s.Host != r.Host || !sameObservedHost(s.HostInfo, r.Peer) {
+			return false
+		}
+		routes[s.Instance] = s.Route
+		return true
+	})
+	for _, s := range r.Shells {
+		if s.Instance == 0 || taskHiddenFromInventory(s.State) {
+			continue
+		}
+		s.Host, s.HostInfo, s.Route = r.Host, r.Peer, routes[s.Instance]
+		h.observe(s)
+	}
+	h.dirty = true
+}
+
+func sameObservedHost(a, b HostInfo) bool {
+	return a.User == b.User && a.Address == b.Address && a.Port == b.Port
 }

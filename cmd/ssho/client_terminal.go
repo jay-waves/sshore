@@ -69,10 +69,17 @@ func readAttachmentEvents(ctx context.Context, control attachmentControl, termin
 				emit(clientEvent{err: err, transportLost: true})
 				return
 			}
-			if m.Type == "exit" && outputBytes.Load() < m.TerminalOffset {
+			var exit shellExit
+			if m.Type == "exit" {
+				if err := m.decode(&exit); err != nil {
+					emit(clientEvent{err: err, transportLost: true})
+					return
+				}
+			}
+			if m.Type == "exit" && outputBytes.Load() < exit.TerminalOffset {
 				deadline := time.NewTimer(5 * time.Second)
 			drain:
-				for outputBytes.Load() < m.TerminalOffset {
+				for outputBytes.Load() < exit.TerminalOffset {
 					select {
 					case <-outputProgress:
 						deadline.Reset(5 * time.Second)
@@ -87,8 +94,8 @@ func readAttachmentEvents(ctx context.Context, control attachmentControl, termin
 				}
 				deadline.Stop()
 			}
-			outputIncomplete := m.Type == "exit" && (m.OutputIncomplete || outputBytes.Load() < m.TerminalOffset)
-			emit(clientEvent{m: &m, outputIncomplete: outputIncomplete})
+			outputIncomplete := m.Type == "exit" && (exit.OutputIncomplete || outputBytes.Load() < exit.TerminalOffset)
+			emit(clientEvent{m: &m, exit: exit, outputIncomplete: outputIncomplete})
 			if m.Type == "exit" || m.Type == "detached" || m.Type == "fatal" {
 				return
 			}
@@ -162,9 +169,9 @@ func relayRedirectedTerminal(ctx context.Context, control attachmentControl, ter
 				return 1, event.err
 			case event.m != nil && event.m.Type == "exit":
 				if event.outputIncomplete {
-					return event.m.Code, fmt.Errorf("final terminal output was incomplete")
+					return event.exit.Code, fmt.Errorf("final terminal output was incomplete")
 				}
-				return event.m.Code, nil
+				return event.exit.Code, nil
 			case event.m != nil && event.m.Type == "fatal":
 				return 1, peerError(*event.m, "shell daemon")
 			}

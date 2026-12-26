@@ -32,20 +32,20 @@ var errDialUnavailable = errors.New("remote ssho dial --stdio unavailable")
 
 type dialHello struct {
 	ProtocolVersion uint32   `json:"protocol_version"`
-	Host            hostInfo `json:"host"`
+	Host            HostInfo `json:"host"`
 }
 
 type dialRequest struct {
-	onHost          func(hostInfo)
-	Mount           *PeerTask       `json:"mount,omitempty"`
-	Argv            []string        `json:"argv,omitempty"`
-	Snapshot        *daemonSnapshot `json:"snapshot,omitempty"`
-	ProtocolVersion uint32          `json:"protocol_version"`
-	Operation       string          `json:"operation"`
-	Mode            string          `json:"mode,omitempty"`
-	Ref             string          `json:"ref,omitempty"`
-	Directory       string          `json:"directory,omitempty"`
-	Instance        TaskID          `json:"instance,omitzero"`
+	onHost          func(HostInfo)
+	Mount           *PeerTask     `json:"mount,omitempty"`
+	Argv            []string      `json:"argv,omitempty"`
+	Plan            *shutdownPlan `json:"plan,omitempty"`
+	ProtocolVersion uint32        `json:"protocol_version"`
+	Operation       string        `json:"operation"`
+	Mode            string        `json:"mode,omitempty"`
+	Ref             string        `json:"ref,omitempty"`
+	Directory       string        `json:"directory,omitempty"`
+	Instance        TaskID        `json:"instance,omitzero"`
 }
 
 func dialDestination(ctx context.Context, host string, ssh []string, req dialRequest) (*sshio.Process, error) {
@@ -94,25 +94,25 @@ func startDial(ctx context.Context, client *sshio.Client, req dialRequest, diagn
 }
 
 // exchangeDial reads the greeting, checks the protocol, and writes one request.
-func exchangeDial(stream io.ReadWriter, req dialRequest) (hostInfo, error) {
+func exchangeDial(stream io.ReadWriter, req dialRequest) (HostInfo, error) {
 	var ready [1]byte
 	if _, err := io.ReadFull(stream, ready[:]); err != nil {
-		return hostInfo{}, fmt.Errorf("%w: remote service did not acknowledge startup: %w", errDialUnavailable, err)
+		return HostInfo{}, fmt.Errorf("%w: remote service did not acknowledge startup: %w", errDialUnavailable, err)
 	}
 	if ready[0] != dialHelloV1 {
-		return hostInfo{}, errDialProtocol
+		return HostInfo{}, errDialProtocol
 	}
 	var hello dialHello
 	if err := readControlJSON(stream, &hello); err != nil {
-		return hostInfo{}, fmt.Errorf("%w: read remote service greeting: %w", errDialUnavailable, err)
+		return HostInfo{}, fmt.Errorf("%w: read remote service greeting: %w", errDialUnavailable, err)
 	}
 	if err := checkPeerProtocol(hello.ProtocolVersion, "remote service"); err != nil {
-		return hostInfo{}, fmt.Errorf("%w: %v", errDialProtocol, err)
+		return HostInfo{}, fmt.Errorf("%w: %v", errDialProtocol, err)
 	}
 	debugf("remote service ready: operation=%s protocol=%d host=%s", req.Operation, hello.ProtocolVersion, hello.Host.Hostname)
 	req.ProtocolVersion = protocolVersion
 	if err := writeControlJSON(stream, req); err != nil {
-		return hostInfo{}, err
+		return HostInfo{}, err
 	}
 	if req.onHost != nil {
 		req.onHost(hello.Host)
@@ -120,7 +120,7 @@ func exchangeDial(stream io.ReadWriter, req dialRequest) (hostInfo, error) {
 	return hello.Host, nil
 }
 
-func remoteDaemonEndpoint(ctx context.Context, client *sshio.Client) (daemonRecord, error) {
+func remoteDaemonEndpoint(ctx context.Context, client *sshio.Client) (Daemon, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { client.Close() })
@@ -129,22 +129,22 @@ func remoteDaemonEndpoint(ctx context.Context, client *sshio.Client) (daemonReco
 		Operation: "resolve",
 	}, os.Stderr)
 	if err != nil {
-		return daemonRecord{}, err
+		return Daemon{}, err
 	}
-	var record daemonRecord
+	var record Daemon
 	if err := readControlJSON(process, &record); err != nil {
 		_ = process.CloseAndWait()
-		return daemonRecord{}, fmt.Errorf("read remote daemon endpoint: %w", err)
+		return Daemon{}, fmt.Errorf("read remote daemon endpoint: %w", err)
 	}
 	if err := process.Wait(); err != nil {
-		return daemonRecord{}, fmt.Errorf("remote daemon endpoint: %w", err)
+		return Daemon{}, fmt.Errorf("remote daemon endpoint: %w", err)
 	}
 	if record.UID != "" {
 		if !validOpaqueUID(record.UID) || !validDaemonControlAddress(record.ControlAddress) || len(record.Token) != 64 {
-			return daemonRecord{}, errors.New("invalid remote daemon endpoint")
+			return Daemon{}, errors.New("invalid remote daemon endpoint")
 		}
 		if err := checkPeerProtocol(record.ProtocolVersion, "remote daemon"); err != nil {
-			return daemonRecord{}, err
+			return Daemon{}, err
 		}
 	}
 	return record, nil

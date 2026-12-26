@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/termui"
@@ -90,8 +91,8 @@ func runDaemonCommand(cliArguments) (int, error) {
 	return 0, runDaemon()
 }
 
-func detachMessage(parsed cliArguments) (message, error) {
-	m := message{Type: "detach"}
+func detachMessage(parsed cliArguments) (detachRequest, error) {
+	m := detachRequest{Header: Header{Type: "detach"}}
 	if parsed.has("--ttl") {
 		ttl := parsed.duration("--ttl", 0)
 		if ttl <= 0 {
@@ -107,10 +108,17 @@ func runDetach(parsed cliArguments) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	if current := currentShell(); current.Ref.ID != 0 && !current.Hosted {
-		return 0, retentionLocalShell(current.Ref.ID, m)
+	id := shellIDFromEnvironment()
+	if id == 0 {
+		return 0, fmt.Errorf("run this command inside an ssho shell")
 	}
-	return 0, retentionHostedShell(m)
+	daemon, err := existingDaemon()
+	if err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	defer cancel()
+	return 0, callDaemon(ctx, daemon.DaemonEndpoint, "Shell.Detach", pinRequest{id, time.Duration(m.TTLNanos)}, &struct{}{})
 }
 
 func runShell(parsed cliArguments) (int, error) {
@@ -255,7 +263,7 @@ func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
 
 type options struct {
 	redirectedPTY    bool
-	hostInfo         hostInfo
+	HostInfo         HostInfo
 	hold             *clientTransport
 	fromTree         string
 	recovering       bool

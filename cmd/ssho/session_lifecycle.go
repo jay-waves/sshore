@@ -1,16 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"errors"
+	"slices"
 	"time"
 )
-
-type retainedChild struct {
-	Key      string
-	ID       TaskID
-	Screen   bool
-	PinUntil time.Time
-}
 
 // sessionEvents connects terminal transitions to the application. These callbacks are
 // called with the task guard released. sessionExit runs before streams are closed.
@@ -149,18 +144,19 @@ func (t *terminalSession) terminalExited(code int, err error) {
 
 // RetainedChildren lists live, pinned direct children. The sessionExit callback can
 // read this list before the children become independent roots.
-func (t *terminalSession) RetainedChildren() []retainedChild {
-	var retained []retainedChild
+func (t *terminalSession) RetainedChildren() []Shell {
+	var retained []Shell
 	now := time.Now()
 	for _, child := range t.manager.forest.children(t.node) {
 		child.guard.Lock()
 		if child.node.Parent() == t.node && !child.exited() && !child.stoppingLocked() && child.pinnedAt(now) {
 			_, until := child.pinStateLocked()
-			retained = append(retained, retainedChild{Key: child.node.id, ID: child.id, Screen: child.screen, PinUntil: until})
+			retained = append(retained, Shell{Instance: child.id, Screen: child.screen, PinUntil: until})
 		}
 		child.guard.Unlock()
 	}
-	return retained
+	slices.SortFunc(retained, func(a, b Shell) int { return cmp.Compare(a.Instance, b.Instance) })
+	return retained[:min(len(retained), 64)]
 }
 
 func (t *terminalSession) pinnedAt(now time.Time) bool {

@@ -27,7 +27,7 @@ import (
 func openRemoteShellTransport(ctx context.Context, o *options, transports clientTransports) (net.Conn, error) {
 	req := shellDialRequest(o)
 	var hostname string
-	req.onHost = func(info hostInfo) { hostname = info.Hostname }
+	req.onHost = func(info HostInfo) { hostname = info.Hostname }
 	connection := sshConnectionOptions(*o)
 	// Mount lookup applies to this launch. Later shell switches and
 	// reconnections use their own session route.
@@ -76,7 +76,7 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 		closeGuest()
 		return nil, err
 	}
-	if o.command == "attach" && o.instance != 0 && o.instance != setup.Target.Instance {
+	if o.command == "attach" && o.instance != 0 && o.instance != setup.Instance {
 		closeGuest()
 		return nil, fmt.Errorf("shell instance changed; refresh with ssho pslist")
 	}
@@ -86,16 +86,16 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	if ready.Host != nil && ready.Host.SSHServer != "" {
 		info.Address = destination.ObservedAddress(ready.Host.SSHServer)
 	}
-	o.hostInfo = info
+	o.HostInfo = info
 	host := o.host
 	go func() {
-		var shells []shellView
+		var shells []Shell
 		if err := json.UnmarshalRead(io.LimitReader(pipes, daemonBodyLimit), &shells); err == nil && shells != nil {
 			_ = syncObservedShells(host, info, shells)
 		}
 	}()
-	o.instance = setup.Target.Instance
-	open := func(ctx context.Context, uid string) (net.Conn, error) {
+	o.instance = setup.Instance
+	open := func(ctx context.Context, uid TaskID) (net.Conn, error) {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		channel, err := pipes.DialTCP(ctx, setup.Daemon.DataAddress)
@@ -106,7 +106,7 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	}
 	closeTask := closeGuest
 	if o.command != "attach" {
-		stop, done, err := claimShellOwner(lifetime, func() (net.Conn, error) { return open(ctx, setup.Target.Instance.String()) }, setup.Target.Instance.String())
+		stop, done, err := claimShellOwner(lifetime, func() (net.Conn, error) { return open(ctx, setup.Instance) }, setup.Instance)
 		if err != nil {
 			closeGuest()
 			return nil, err
@@ -114,7 +114,9 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 		go func() { <-done; cancel() }()
 		closeTask = func() { stop(); closeGuest() }
 	}
-	return transports.openTaskStream(ctx, o, clientTransport{open: open, close: closeTask, abort: cancel})
+	return transports.openTaskStream(ctx, o, clientTransport{open: open, close: closeTask, abort: cancel,
+		endpoint: setup.Daemon, dialControl: func(ctx context.Context) (net.Conn, error) { return pipes.DialTCP(ctx, setup.Daemon.ControlAddress) },
+	})
 }
 
 func shellDialRequest(o *options) dialRequest {
@@ -145,29 +147,29 @@ func (d *shellDiagnostics) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
-func claimShellOwner(ctx context.Context, open func() (net.Conn, error), instance string) (func(), <-chan struct{}, error) {
+func claimShellOwner(ctx context.Context, open func() (net.Conn, error), instance TaskID) (func(), <-chan struct{}, error) {
 	c, err := open()
 	if err != nil {
 		return nil, nil, err
 	}
 	handshake := time.AfterFunc(5*time.Second, func() { c.Close() })
 	defer handshake.Stop()
-	if err := writeMessage(c, message{Type: "shell_owner", Instance: taskNumber(instance), ProtocolVersion: protocolVersion}); err != nil {
+	if err := writeControlJSON(c, shellOwner{requestHeader("shell_owner"), instance}); err != nil {
 		c.Close()
 		return nil, nil, err
 	}
 	return acceptActivityLeaseControl(ctx, c, nil)
 }
 
-func remoteShellSetup(ready message) (*shellSetup, error) {
+func remoteShellSetup(ready setupReady) (*ShellSetup, error) {
 	setup := ready.Setup
 	if setup == nil {
 		return nil, fmt.Errorf("remote daemon endpoint missing")
 	}
-	if !validDaemonDataAddress(setup.Daemon.DataAddress) || len(setup.Daemon.Token) != 64 {
+	if !validDaemonControlAddress(setup.Daemon.ControlAddress) || !validDaemonDataAddress(setup.Daemon.DataAddress) || len(setup.Daemon.Token) != 64 {
 		return nil, fmt.Errorf("invalid daemon endpoint")
 	}
-	if setup.Target.Instance == 0 {
+	if setup.Instance == 0 {
 		return nil, fmt.Errorf("invalid remote shell target")
 	}
 	return setup, checkPeerProtocol(setup.Daemon.ProtocolVersion, "daemon")

@@ -23,9 +23,9 @@ func TestTaskIDRepresentation(t *testing.T) {
 	}
 	// JSON has numeric IDs even though user-facing text uses hexadecimal.
 	const example TaskID = 0xab123456
-	wire, err := json.Marshal(sessionTarget{Instance: example})
-	if err != nil || string(wire) != `{"instance":2870096982}` {
-		t.Fatalf("session target encoded as %s (%v)", wire, err)
+	wire, err := json.Marshal(Shell{Instance: example})
+	if err != nil || string(wire) != `{"Instance":2870096982}` {
+		t.Fatalf("task ID encoded as %s (%v)", wire, err)
 	}
 }
 

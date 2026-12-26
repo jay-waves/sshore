@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,7 +31,7 @@ type daemonTasks struct {
 	accountID string
 }
 
-func (s *daemonTasks) newShell(req shellCreateRequest, hosted bool) (*shellTask, error) {
+func (s *daemonTasks) newShell(req shellCreateRequest) (*shellTask, error) {
 	s.mu.Lock()
 	id := s.nextTaskNumberLocked(TaskShell)
 	err := s.admitLocked(id)
@@ -39,9 +40,10 @@ func (s *daemonTasks) newShell(req shellCreateRequest, hosted bool) (*shellTask,
 		return nil, err
 	}
 	var terminalParent *terminalSession
-	if req.parent != nil {
-		terminalParent = req.parent.session
+	if parent, ok := s.entries[req.Parent].(*shellTask); ok {
+		terminalParent = parent.session
 	}
+	hosted := req.Hosted
 	task := &shellTask{
 		registry: s, hosted: hosted, environment: req.Env,
 	}
@@ -76,12 +78,8 @@ func (s *daemonTasks) newShell(req shellCreateRequest, hosted bool) (*shellTask,
 	return task, nil
 }
 
-func (tasks *daemonTasks) registerHostedShell(req shellCreateRequest) (*shellTask, error) {
-	return tasks.newShell(req, true)
-}
-
-func (s *daemonTasks) shell(id string) *shellTask {
-	task, _ := s.lookup(id).(*shellTask)
+func (s *daemonTasks) shell(id TaskID) *shellTask {
+	task, _ := s.lookupNumber(id).(*shellTask)
 	return task
 }
 
@@ -114,10 +112,6 @@ func (s *daemonTasks) admitLocked(id TaskID) error {
 		return fmt.Errorf("task already exists")
 	}
 	return nil
-}
-
-func (s *daemonTasks) lookup(id string) daemonTask {
-	return s.lookupNumber(taskNumber(id))
 }
 
 func (s *daemonTasks) lookupNumber(id TaskID) daemonTask {
@@ -222,7 +216,7 @@ func (s *daemonTasks) Busy() bool {
 	return len(s.entries) != 0
 }
 
-func serveTaskCommand(c net.Conn, serve func(net.Conn, message) error) {
+func serveTaskCommand(c net.Conn, serve func(net.Conn, Header) error) {
 	m, err := readMessage(c)
 	if err != nil {
 		return
@@ -231,26 +225,12 @@ func serveTaskCommand(c net.Conn, serve func(net.Conn, message) error) {
 	_ = serve(c, m)
 }
 
-type resourceMutation struct {
-	Kind string
-	ID   TaskID
-}
-
-type resourceReply struct {
-	Error   string           `json:",omitempty"`
-	Results []resourceResult `json:",omitempty"`
-}
-
-type resourceResult struct {
-	Error string `json:"error,omitempty"`
-}
-
 type resourceStop func() error
 
 // Mounts and tunnels share the account task table and bounded stop operation.
 type daemonResourceTask struct {
 	mu            sync.Mutex
-	record        ResourceRecord // Host identity is reserved before mount readiness.
+	record        Resource // Host identity is reserved before mount readiness.
 	mount         *registeredMount
 	peerAccountID string
 	peerUID       TaskID
@@ -262,7 +242,7 @@ type daemonResourceTask struct {
 
 type peerLease struct{ conn net.Conn }
 
-func (s *daemonTasks) registerResource(record ResourceRecord, cancel context.CancelFunc) (*daemonResourceTask, error) {
+func (s *daemonTasks) registerResource(record Resource, cancel context.CancelFunc) (*daemonResourceTask, error) {
 	kind := resourceTaskKind(record.Kind)
 	if kind == TaskInvalid || record.UID != 0 && record.UID.Kind() != kind {
 		return nil, fmt.Errorf("invalid resource identity")
@@ -294,16 +274,14 @@ func (t *daemonResourceTask) expired() bool {
 	}
 }
 
-func (s *daemonTasks) resourcesForHost(host string) []resourceView {
-	var rows []resourceView
+func (s *daemonTasks) resourcesForHost(host string) []TaskID {
+	var ids []TaskID
 	for _, task := range s.resourceTasks() {
 		if task.record.Host == host {
-			task.mu.Lock()
-			rows = append(rows, viewRecord(task.record))
-			task.mu.Unlock()
+			ids = append(ids, task.record.UID)
 		}
 	}
-	return rows
+	return ids
 }
 
 const resourceStopTimeout = 20 * time.Second
@@ -367,7 +345,7 @@ func (s *daemonTasks) finishPeerLease(task *daemonResourceTask, lease *peerLease
 	}
 }
 
-func (s *daemonTasks) registerPeer(peer peerRecord, conn net.Conn) (*daemonResourceTask, *peerLease, error) {
+func (s *daemonTasks) registerPeer(peer PeerTask, conn net.Conn) (*daemonResourceTask, *peerLease, error) {
 	kind := resourceTaskKind(peer.Kind)
 	if kind == TaskInvalid || peer.UID == 0 {
 		return nil, nil, fmt.Errorf("invalid peer identity")
@@ -391,13 +369,13 @@ func (s *daemonTasks) registerPeer(peer peerRecord, conn net.Conn) (*daemonResou
 	}
 	lease := &peerLease{conn: conn}
 	task := &daemonResourceTask{
-		record:        ResourceRecord{UID: id, Kind: peer.Kind, Detail: peer.Detail, ReadOnly: peer.ReadOnly},
+		record:        Resource{UID: id, Kind: peer.Kind, Detail: peer.Detail, ReadOnly: peer.ReadOnly},
 		peerAccountID: peer.AccountID, peerUID: peer.UID,
 		peerLeases: []*peerLease{lease}, done: make(chan struct{}),
 	}
 	task.stop = func() error {
 		s.mu.Lock()
-		leases := append([]*peerLease(nil), task.peerLeases...)
+		leases := slices.Clone(task.peerLeases)
 		s.mu.Unlock()
 		if len(leases) == 0 {
 			return fmt.Errorf("task %s changed; refresh with ssho pslist", id.String())
@@ -434,15 +412,15 @@ func (s *daemonTasks) batchTasks(ids []TaskID) ([]daemonTask, error) {
 	return tasks, nil
 }
 
-func (s *daemonTasks) stopTaskBatch(ids []TaskID) resourceReply {
+func (s *daemonTasks) stopTaskBatch(ids []TaskID) ([]string, error) {
 	if len(ids) == 0 {
-		return resourceReply{Error: "no tasks selected"}
+		return nil, errors.New("no tasks selected")
 	}
 	tasks, err := s.batchTasks(ids)
 	if err != nil {
-		return resourceReply{Error: err.Error()}
+		return nil, err
 	}
-	results := make([]resourceResult, len(tasks))
+	results := make([]string, len(tasks))
 	seen := make(map[TaskID]bool, len(tasks))
 	for i, task := range tasks {
 		id := ids[i]
@@ -452,66 +430,8 @@ func (s *daemonTasks) stopTaskBatch(ids []TaskID) resourceReply {
 		seen[id] = true
 		err := task.stopTask()
 		if err != nil && s.lookupNumber(id) == task {
-			results[i].Error = err.Error()
+			results[i] = err.Error()
 		}
 	}
-	return resourceReply{Results: results}
-}
-
-func (t *daemonResourceTask) matches(change resourceMutation) bool {
-	return t.record.Kind == change.Kind && t.record.UID == change.ID
-}
-
-// Resolve all confirmed identities before stopping any workers.
-func (s *daemonTasks) confirmedResourceStops(changes []resourceMutation) ([]*daemonResourceTask, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	stops := make([]*daemonResourceTask, len(changes))
-	selected := make(map[TaskID]struct{}, len(changes))
-	for i, change := range changes {
-		id := change.ID
-		_, duplicate := selected[id]
-		if id == 0 || duplicate {
-			return nil, fmt.Errorf("invalid confirmed resource selection")
-		}
-		switch change.Kind {
-		case "mount", "tunnel":
-			task, _ := s.entries[id].(*daemonResourceTask)
-			if task == nil || !task.matches(change) {
-				return nil, fmt.Errorf("%s/%s changed; review again", change.Kind, change.ID)
-			}
-			stops[i] = task
-			selected[id] = struct{}{}
-		default:
-			return nil, fmt.Errorf("invalid confirmed resource type")
-		}
-	}
-	return stops, nil
-}
-
-func (s *daemonTasks) stopConfirmedResources(ctx context.Context, changes []resourceMutation) (resourceReply, error) {
-	stops, err := s.confirmedResourceStops(changes)
-	if err != nil {
-		return resourceReply{}, err
-	}
-	results := make([]resourceResult, len(stops))
-	// Each worker owns its result slot and can signal even if the caller leaves.
-	finished := make(chan struct{}, len(stops))
-	for i, task := range stops {
-		go func() {
-			err := task.stopTask()
-			if err != nil {
-				results[i].Error = err.Error()
-			}
-			finished <- struct{}{}
-		}()
-	}
-	for range stops {
-		select {
-		case <-finished:
-		case <-ctx.Done():
-			return resourceReply{}, ctx.Err()
-		}
-	}
-	return resourceReply{Results: results}, nil
+	return results, nil
 }

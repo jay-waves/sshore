@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/termui"
 	"golang.org/x/term"
 )
@@ -41,20 +42,20 @@ func writeList(out io.Writer, inv inventory, current TaskID, color bool) {
 
 func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, screenWidth int) {
 	rows := []taskTableRow{}
-	hostInfos := map[string]hostInfo{}
+	hostInfos := map[string]HostInfo{}
 	home, _ := os.UserHomeDir()
 	now := time.Now()
 	for _, s := range inv.Shells {
 		host := cmp.Or(s.Host, localInventoryHost)
-		if s.HostInfo != (hostInfo{}) && !taskHiddenFromInventory(s.State) {
+		if s.HostInfo != (HostInfo{}) && !taskHiddenFromInventory(s.State) {
 			if previous, ok := hostInfos[host]; ok && previous != s.HostInfo {
 				// Different targets behind the same SSH name share only the name.
-				hostInfos[host] = hostInfo{}
+				hostInfos[host] = HostInfo{}
 			} else {
 				hostInfos[host] = s.HostInfo
 			}
 		}
-		selected := !s.Observed && current != 0 && s.Instance == current && s.State == taskActive
+		selected := s.SeenAt.IsZero() && current != 0 && s.Instance == current && s.State == taskActive
 		directory := s.Directory
 		if host == localInventoryHost && !s.Hosted {
 			directory = displayHomePath(home, directory)
@@ -64,8 +65,8 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 			// Hide the listing command itself, but keep the app behind the command console.
 			foreground = ""
 		}
-		detail := joinTaskDetails(cmp.Or(s.ProgramLine, foreground, s.Shell), directory)
-		if s.Observed && !s.SeenAt.IsZero() {
+		detail := joinTaskDetails(cmp.Or(s.ProgramLine, foreground, s.Name), directory)
+		if !s.SeenAt.IsZero() {
 			detail = joinTaskDetails(detail, "seen "+observationAge(s.SeenAt, now))
 		}
 		detail = shellListDetail(detail, s.SourceHost)
@@ -173,8 +174,19 @@ func readOnlyDetail(detail string) string {
 	return "read-only · " + detail
 }
 
-func resourceListDetail(r resourceView, home string) string {
+func resourceListDetail(r Resource, home string) string {
 	detail := r.Detail
+	if !r.Peer {
+		switch r.Kind {
+		case "mount":
+			detail = sshio.FormatEndpoint(r.Host, r.Remote) + " -> " + r.Mountpoint
+			if r.Direction == "->" {
+				r.Mountpoint = ""
+			}
+		case "tunnel":
+			detail += " " + r.Direction + " " + r.HostIP
+		}
+	}
 	if r.Mountpoint != "" {
 		if endpoint, ok := strings.CutSuffix(detail, r.Mountpoint); ok {
 			detail = endpoint + displayHomePath(home, r.Mountpoint)
@@ -244,7 +256,7 @@ func taskStateCell(state string) termui.TableCell {
 	return cell
 }
 
-func inventoryHostTitle(route string, info hostInfo, color bool) string {
+func inventoryHostTitle(route string, info HostInfo, color bool) string {
 	title := "HOST"
 	if route != localInventoryHost {
 		hostLabel := route

@@ -59,7 +59,7 @@ func runBreakaway(o options) (int, error) {
 	}
 	deadline, _ := ctx.Deadline()
 	req := breakawayRequest{Path: path, Args: cmd.Args[1:], Dir: cmd.Dir, Env: env}
-	c, err := dialDaemonStream(ctx, record.daemonEndpoint, deadline, dataBreakaway, req)
+	c, err := dialDaemonStream(ctx, record.DaemonEndpoint, deadline, dataBreakaway, req)
 	if err != nil {
 		return 1, err
 	}

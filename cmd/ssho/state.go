@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/sys"
-	bolt "go.etcd.io/bbolt"
 )
 
 // writeStateJSON encodes metadata before replacing its private state file.
@@ -56,13 +55,13 @@ func statePath(name string) (string, error) {
 }
 
 // Resolve the state directory and live daemon from one ownership probe.
-func accountState(wait time.Duration) (string, daemonRecord, error) {
+func accountState(wait time.Duration) (string, Daemon, error) {
 	if daemon := accountActivity.Load(); daemon != nil {
 		return daemon.record.Directory, daemon.record, nil
 	}
-	record, err := daemonRecordWithin(wait)
+	record, err := findDaemonWithin(wait)
 	if err != nil && !os.IsNotExist(err) {
-		return "", daemonRecord{}, err
+		return "", Daemon{}, err
 	}
 	root, err := configuredStateRoot(record)
 	return root, record, err
@@ -87,7 +86,7 @@ func sshoHomePath() (string, error) {
 	return filepath.Abs(root)
 }
 
-func configuredStateRoot(record daemonRecord) (string, error) {
+func configuredStateRoot(record Daemon) (string, error) {
 	home, err := sshoHomePath()
 	if err != nil {
 		return "", err
@@ -178,11 +177,6 @@ func tryPrivateFileLock(path string) (*sys.FileLock, error) {
 	return lock, nil
 }
 
-// lockStateFile serializes private metadata updates. Closing the lock releases it.
-func lockStateFile(path string) (*sys.FileLock, error) {
-	return acquireStateFileLock(path, false)
-}
-
 func openPrivateReadOnly(path string) (*os.File, error) {
 	if err := sys.CheckPrivateStatePath(path, false); err != nil {
 		return nil, err
@@ -190,18 +184,14 @@ func openPrivateReadOnly(path string) (*os.File, error) {
 	return os.Open(path)
 }
 
-func acquireStateFileLock(path string, shared bool) (*sys.FileLock, error) {
+func lockStateFile(path string) (*sys.FileLock, error) {
 	lock, err := openPrivateFileLock(path)
 	if err != nil {
 		return nil, err
 	}
-	try := lock.TryLock
-	if shared {
-		try = lock.TryReadLock
-	}
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		err = try()
+		err = lock.TryLock()
 		if err == nil {
 			return lock, nil
 		}
@@ -251,22 +241,7 @@ func observeIdentityRoute(id, host string, ssh []string) (bool, error) {
 	}
 	route := sha256.Sum256(routeData)
 	var warn bool
-	err = updateHistory(func(tx *bolt.Tx) error {
-		machines, err := tx.CreateBucketIfNotExists([]byte("identity-routes"))
-		if err != nil {
-			return err
-		}
-		routes, err := machines.CreateBucketIfNotExists([]byte(id))
-		if err != nil {
-			return err
-		}
-		if routes.Get(route[:]) != nil {
-			return nil
-		}
-		first, _ := routes.Cursor().First()
-		warn = first != nil
-		return routes.Put(route[:], []byte{1})
-	})
+	err = historyWrite("History.Identity", identityRoute{id, route}, &warn)
 	return warn, err
 }
 

@@ -10,15 +10,16 @@ import (
 )
 
 type leaseRequest struct {
-	Peer *peerRecord `json:"peer,omitempty"`
+	Peer *PeerTask `json:"peer,omitempty"`
 }
 
 // All live advertisements and leases belong to the account daemon. No state
 // file or PID scan can recreate a lease after its connection has gone away.
 type daemonActivity struct {
-	record daemonRecord
-	host   hostInfo
-	tasks  *daemonTasks
+	history historyStore
+	record  Daemon
+	host    HostInfo
+	tasks   *daemonTasks
 }
 
 var accountActivity atomic.Pointer[daemonActivity]
@@ -37,7 +38,7 @@ func openActivity(parent context.Context, r leaseRequest) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return dialDaemonStream(ctx, record.daemonEndpoint, time.Now().Add(10*time.Second), dataLease, r)
+	return dialDaemonStream(ctx, record.DaemonEndpoint, time.Now().Add(10*time.Second), dataLease, r)
 }
 
 func (s *daemonActivity) serve(c net.Conn, r leaseRequest, hosted bool) error {
@@ -53,7 +54,7 @@ func (s *daemonActivity) serve(c net.Conn, r leaseRequest, hosted bool) error {
 		defer s.tasks.finishPeerLease(task, lease)
 	}
 	heartbeat := hosted || r.Peer != nil
-	if err := writeMessage(c, message{Type: "activity_ready", Heartbeat: heartbeat}); err != nil {
+	if err := writeControlJSON(c, activityReady{Header: Header{Type: "activity_ready"}, Heartbeat: heartbeat}); err != nil {
 		return err
 	}
 	_ = c.SetDeadline(time.Time{})
@@ -85,7 +86,7 @@ func (s *daemonActivity) serve(c net.Conn, r leaseRequest, hosted bool) error {
 func sendLeaseMessage(c net.Conn, kind string) error {
 	_ = c.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	defer c.SetWriteDeadline(time.Time{})
-	return writeMessage(c, message{Type: kind})
+	return writeControlJSON(c, Header{Type: kind})
 }
 
 func leaseActivity(r leaseRequest) (func(), error) {
@@ -100,7 +101,7 @@ func leaseActivity(r leaseRequest) (func(), error) {
 func acceptActivityLeaseControl(ctx context.Context, c net.Conn, onStop func()) (func(), <-chan struct{}, error) {
 	closeConnection := sync.OnceFunc(func() { _ = c.Close() })
 	stop := context.AfterFunc(ctx, closeConnection)
-	ready, err := readMessage(c)
+	ready, err := receive[activityReady](c)
 	switch {
 	case ctx.Err() != nil:
 		err = ctx.Err()

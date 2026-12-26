@@ -14,7 +14,7 @@ import (
 )
 
 func openNativeShell(ctx context.Context, ref string, id TaskID) (net.Conn, TaskID, error) {
-	record, err := existingDaemonRecord()
+	record, err := existingDaemon()
 	if err != nil {
 		return nil, 0, err
 	}
@@ -30,12 +30,12 @@ func openNativeShell(ctx context.Context, ref string, id TaskID) (net.Conn, Task
 	if id == 0 {
 		return nil, 0, os.ErrNotExist
 	}
-	conn, err := dialDaemonStream(ctx, record.daemonEndpoint, time.Now().Add(5*time.Second), dataNative, id.String())
+	conn, err := dialDaemonStream(ctx, record.DaemonEndpoint, time.Now().Add(5*time.Second), dataNative, id)
 	return conn, id, err
 }
 
-func readDaemonRecord(path string) (daemonRecord, error) {
-	var r daemonRecord
+func readDaemon(path string) (Daemon, error) {
+	var r Daemon
 	f, err := openPrivateReadOnly(path)
 	if err != nil {
 		return r, err
@@ -55,10 +55,10 @@ func readDaemonRecord(path string) (daemonRecord, error) {
 
 // Authenticate before sending any shell commands. Each exchange is bounded;
 // callers clear the deadline only when they take ownership of the connection.
-func dialLocalSessionContext(ctx context.Context, endpoint daemonEndpoint, uid string, deadline time.Time) (net.Conn, error) {
+func dialLocalSessionContext(ctx context.Context, endpoint DaemonEndpoint, uid TaskID, deadline time.Time) (net.Conn, error) {
 	return dialDaemonStream(ctx, endpoint, deadline, dataTask, uid)
 }
-func dialDaemonStream(ctx context.Context, r daemonEndpoint, deadline time.Time, kind daemonDataKind, input any) (net.Conn, error) {
+func dialDaemonStream(ctx context.Context, r DaemonEndpoint, deadline time.Time, kind daemonDataKind, input any) (net.Conn, error) {
 	if !validDaemonDataAddress(r.DataAddress) {
 		return nil, fmt.Errorf("invalid daemon data endpoint")
 	}
@@ -77,38 +77,6 @@ func dialDaemonStream(ctx context.Context, r daemonEndpoint, deadline time.Time,
 	return openDaemonData(ctx, c, r, kind, input)
 }
 
-func (r daemonRecord) identity() string { return r.UID }
-
-func retentionLocalShell(id TaskID, m message) error {
-	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
-	defer cancel()
-	c, _, err := openNativeShell(ctx, "", id)
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	_ = c.SetDeadline(time.Now().Add(requestTimeout))
-	return requestShellRetention(c, m)
-}
-
-func runLocalShell(tasks *daemonTasks, req localDaemonRequest, ready func(sessionTarget) error) error {
-	// Register before publishing readiness. Attachments do not own the shell.
-	var parent *shellTask
-	if req.Parent != 0 {
-		parent, _ = tasks.lookupNumber(req.Parent).(*shellTask)
-	}
-	s, err := tasks.newShell(shellCreateRequest{Directory: req.Directory, Env: req.Env, parent: parent}, false)
-	if err != nil {
-		return err
-	}
-	defer s.session.Close()
-	if err := ready(s.target()); err != nil {
-		return err
-	}
-	<-s.session.Done()
-	return nil
-}
-
 func runLocalCommand(o options) (int, error) {
 	if o.hosted {
 		if o.command == "attach" {
@@ -124,37 +92,35 @@ func runLocalCommand(o options) (int, error) {
 	}
 }
 
-type shellStartup struct {
-	Target sessionTarget
-	Error  string
-}
-
 type shellCreateRequest struct {
 	Directory string
 	Env       []string
-	parent    *shellTask
+	Hosted    bool
+	Parent    TaskID
 }
 
-func createHostedShell(ctx context.Context, executable, cwd string) (shellSetup, error) {
+func createShell(ctx context.Context, req shellCreateRequest, executable ...string) (ShellSetup, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	record, err := ensureLocalDaemonContext(ctx, executable)
+	daemon, err := ensureLocalDaemonContext(ctx, executable...)
 	if err != nil {
-		return shellSetup{}, err
+		return ShellSetup{}, err
 	}
-	req := shellCreateRequest{Directory: cwd, Env: os.Environ()}
-	var target sessionTarget
-	if err := callDaemon(ctx, record.daemonEndpoint, "Shell.Create", req, &target); err != nil {
-		return shellSetup{}, err
+	setup := ShellSetup{Daemon: daemon.DaemonEndpoint}
+	if err := callDaemon(ctx, setup.Daemon, "Shell.Create", req, &setup.Instance); err != nil {
+		return ShellSetup{}, err
 	}
-	return shellSetup{Daemon: record.daemonEndpoint, Target: target}, nil
+	if setup.Instance == 0 {
+		return ShellSetup{}, fmt.Errorf("invalid shell startup response")
+	}
+	return setup, nil
 }
 
-func startLocalSessionContext(ctx context.Context, o options) (shellSetup, error) {
+func startLocalSessionContext(ctx context.Context, o options) (ShellSetup, error) {
 	if err := ctx.Err(); err != nil {
-		return shellSetup{}, err
+		return ShellSetup{}, err
 	}
-	var empty shellSetup
+	var empty ShellSetup
 	var err error
 	dir := o.sshDirectory
 	if dir == "" {
@@ -172,26 +138,5 @@ func startLocalSessionContext(ctx context.Context, o options) (shellSetup, error
 		env = os.Environ()
 	}
 
-	c, endpoint, err := openLocalDaemonContext(ctx, localDaemonRequest{Directory: dir, Env: env, Parent: localParentIDFromEnvironment()})
-	if err != nil {
-		return empty, err
-	}
-	defer c.Close()
-	stop := context.AfterFunc(ctx, func() { c.Close() })
-	defer stop()
-	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
-	var reply shellStartup
-	if err = readControlJSON(c, &reply); err != nil {
-		return empty, err
-	}
-	if reply.Error != "" {
-		return empty, fmt.Errorf("start local shell: %s", reply.Error)
-	}
-	if reply.Target.Instance == 0 {
-		return empty, fmt.Errorf("invalid local shell startup response")
-	}
-	if err = writeControlJSON(c, "ready"); err != nil {
-		return empty, err
-	}
-	return shellSetup{Daemon: endpoint, Target: reply.Target}, nil
+	return createShell(ctx, shellCreateRequest{Directory: dir, Env: env, Parent: localParentIDFromEnvironment()})
 }

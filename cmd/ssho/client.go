@@ -67,7 +67,8 @@ type clientEvent struct {
 	inputFailure     bool
 	transportLost    bool
 	outputIncomplete bool
-	m                *message
+	m                *Header
+	exit             shellExit
 	input            []byte
 	inputGeneration  uint64
 	output           *terminalReadBuffer
@@ -81,33 +82,30 @@ type sessionEnd struct {
 	exit                bool
 	localDaemonShutdown bool
 	reconnect           bool
-	retained            []retainedShell
+	retained            []Shell
 }
 
-func attachmentRequest(o options, terminalToken string, cols, rows int) message {
+func attachmentRequest(o options, terminalToken string, cols, rows int) attachRequest {
 	termName := os.Getenv("TERM")
 	if termName == "" {
 		termName = "xterm-256color"
-	}
-	action := ""
-	if o.command == "attach" {
-		action = "existing"
 	}
 	sourceMachine, _ := localMachineIdentity()
 	var argv []string
 	if o.command == "sh" {
 		argv = o.argv
 	}
-	request := message{
-		Type: "attach", ProtocolVersion: protocolVersion, TreeKey: o.fromTree, Token: terminalToken,
-		SourceHost: localHostname(), MachineID: sourceMachine, Instance: o.instance, Action: action,
-		Pinned:    o.command == "sh" && o.pin,
-		Heartbeat: !o.local && !o.redirectedPTY,
-		NoProfile: o.noProfile && o.command == "sh", NoLogin: o.noLogin && o.command == "sh", Argv: argv,
-		TerminalDisplay: terminalDisplay{Cols: uint16(cols), Rows: uint16(rows), Term: termName},
+	request := attachRequest{
+		Header: requestHeader("attach"), Token: terminalToken, SourceHost: localHostname(), MachineID: sourceMachine,
+		Instance: o.instance, Heartbeat: !o.local && !o.redirectedPTY,
+		Options: attachOptions{
+			TreeKey: o.fromTree, Existing: o.command == "attach", Pin: o.command == "sh" && o.pin,
+			Term: termName, Size: ptySize{Cols: max(cols, 1), Rows: max(rows, 1)},
+			Startup: sessionStartup{Argv: argv, NoProfile: o.noProfile && o.command == "sh", NoLogin: o.noLogin && o.command == "sh"},
+		},
 	}
 	if o.hold != nil {
-		request.TreeKey = o.hold.treeKey
+		request.Options.TreeKey = o.hold.treeKey
 	}
 	return request
 }
@@ -118,34 +116,34 @@ type shellParentRequiredError string
 
 func (e shellParentRequiredError) Error() string { return string(e) }
 
-func establishAttachment(control attachmentControl, request message, o *options, transports clientTransports) (message, int, error) {
+func establishAttachment(control attachmentControl, request attachRequest, o *options, transports clientTransports) (shellReady, int, error) {
 	if err := streamMessage(control, request); err != nil {
-		return message{}, 255, err
+		return shellReady{}, 255, err
 	}
-	m, err := readMessage(control)
+	m, err := receive[shellReady](control)
 	if err != nil {
-		return message{}, 255, fmt.Errorf("read shell readiness: %w", err)
+		return shellReady{}, 255, fmt.Errorf("read shell readiness: %w", err)
 	}
 	if m.Type == "fatal" {
-		_ = streamMessage(control, message{Type: "bye"})
+		_ = streamMessage(control, Header{Type: "bye"})
 		if m.ProtocolVersion == protocolVersion {
 			switch m.Reason {
 			case "already_attached":
-				return message{}, 1, errShellAlreadyAttached
+				return shellReady{}, 1, errShellAlreadyAttached
 			case "parent_required":
-				return message{}, 1, shellParentRequiredError(m.Error)
+				return shellReady{}, 1, shellParentRequiredError(m.Error)
 			}
 		}
-		return message{}, 1, peerError(m, "shell daemon")
+		return shellReady{}, 1, peerError(m.Header, "shell daemon")
 	}
 	if m.Type != "ready" {
-		return message{}, 1, fmt.Errorf("unexpected attach handshake")
+		return shellReady{}, 1, fmt.Errorf("unexpected attach handshake")
 	}
 	if err := checkPeerProtocol(m.ProtocolVersion, "shell daemon"); err != nil {
-		return message{}, 1, err
+		return shellReady{}, 1, err
 	}
-	if m.Instance == 0 || o.instance != 0 && o.instance != m.Instance {
-		return message{}, 1, fmt.Errorf("shell instance changed; refresh with ssho pslist")
+	if m.Session.Instance == 0 || o.instance != 0 && o.instance != m.Session.Instance {
+		return shellReady{}, 1, fmt.Errorf("shell instance changed; refresh with ssho pslist")
 	}
 	if o.hold != nil {
 		o.hold.close()
@@ -158,7 +156,7 @@ func establishAttachment(control attachmentControl, request message, o *options,
 	} else if warn {
 		logutil.New(os.Stderr).Warn("Same identity through a new entry point; if this is a clone, reset that host's ssho state.")
 	}
-	o.instance = m.Instance
+	o.instance = m.Session.Instance
 	return m, 0, nil
 }
 
@@ -256,8 +254,8 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	if err != nil {
 		return code, err
 	}
-	o.pin = m.Pinned
-	heartbeat := request.Heartbeat && m.Pinned
+	o.pin = m.Session.Pinned
+	heartbeat := request.Heartbeat && m.Session.Pinned
 	if setupTimer != nil {
 		if !setupTimer.Stop() {
 			return 255, fmt.Errorf("reconnect setup: %w", context.DeadlineExceeded)
@@ -271,13 +269,13 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	}
 	if o.auditCommand != "" && !o.recovering && !o.reconnecting {
 		event := "task_created"
-		if request.Action == "existing" {
+		if request.Options.Existing {
 			event = "shell_attached"
 		}
 		auditAction(event, o.auditCommand)
 	}
 	if !o.local {
-		if err := rememberRemoteAttachment(o, m); err != nil {
+		if err := rememberRemoteAttachment(o, m.Session); err != nil {
 			logutil.New(os.Stderr).Warn(fmt.Sprintf("Could not save shell connection: %s", cleanText(err.Error())))
 		}
 	}
@@ -285,7 +283,9 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		code, err := relayRedirectedTerminal(ctx, control, terminalStream)
 		if err == nil {
 			end.exit = true
-			return code, rememberShellExit(o)
+			if !o.local {
+				return code, forgetShell(o.host, o.instance)
+			}
 		}
 		return code, err
 	}
@@ -299,7 +299,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	defer restoreTitle()
 	var console *commandConsole
 	terminalOutput, flushOutput := term.OutputWriter()
-	display := newAttachmentDisplay(terminalOutput, cols, !o.local && !m.Program && !o.noEscape && request.Term != "dumb")
+	display := newAttachmentDisplay(terminalOutput, cols, !o.local && !m.Program && !o.noEscape && request.Options.Term != "dumb")
 	defer display.modes.RestoreScreen()
 	defer func() { _ = flushOutput() }()
 	defer func() { _ = display.reset() }()
@@ -492,7 +492,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		}
 		return nil
 	}
-	var consoleRequest uint64
+
 	var openingConsole bool
 	var openingInput []byte
 	queueKeys := func(batch []term.KeyEvent) error {
@@ -517,21 +517,23 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		}
 		return errors.New("terminal input stalled; closing connection; reconnect to check the shell")
 	}
-	detachFromConsole := func(request message) error {
-		if !transition.queueDetach(inputQueue, nil, &clientDeparture{ttlNanos: request.TTLNanos}) {
+	detachFromConsole := func(request detachRequest) error {
+		if !transition.queueDetach(inputQueue, nil, &clientDeparture{ttl: time.Duration(request.TTLNanos)}) {
 			console.show("Terminal input queue is busy. Try again.")
 			return nil
 		}
 		return closeConsole()
 	}
 	startChild := func(pin bool) error {
-		pending.await("sh_child", "", 30*time.Second)
-		return streamMessage(control, message{Type: "sh_child", Pinned: pin})
+		*pending = clientReply{kind: "sh_child", timeout: time.After(30 * time.Second)}
+		return streamMessage(control, startChild{Header{Type: "sh_child"}, pin})
 	}
-	requestSessionTargets := func(purpose, ref string) error {
-		consoleRequest++
-		pending.await("session_targets", fmt.Sprintf("%s%d", purpose, consoleRequest), 5*time.Second)
-		return streamMessage(control, message{Type: "session_targets", Action: pending.id, Ref: ref, NativeTargets: o.local && o.routeParent == nil})
+	transport := o.reusable
+	requestShellTargets := func(purpose, ref string) {
+		q := targetQuery{Current: o.instance, Ref: ref, List: purpose == consoleTargetLookup, Parent: purpose == consoleParentLookup, NativeTargets: o.local && o.routeParent == nil}
+		pending.start(ctx, purpose, func(ctx context.Context, r *lookupResult) error {
+			return shellRPC(ctx, transport, "Shell.Targets", q, &r.targetReply)
+		})
 	}
 	releaseOwnedTransport := func() {
 		if t := o.reusable; t != nil && t.owner == o.instance {
@@ -542,13 +544,14 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			}
 		}
 	}
-	requestConsoleInventory := func(name string) error {
-		consoleRequest++
-		pending.await("console_inventory", fmt.Sprintf("console:inventory:%d", consoleRequest), requestTimeout)
-		return streamMessage(control, message{Type: "console_inventory", Action: pending.id, Name: name, TerminalDisplay: terminalDisplay{Color: color, Cols: uint16(cols)}})
+	requestConsoleInventory := func(name string) {
+		q := consoleQuery{Current: o.instance, Name: name, Color: color, Cols: uint16(cols)}
+		pending.start(ctx, "inventory", func(ctx context.Context, r *lookupResult) error {
+			return shellRPC(ctx, transport, "Shell.Console", q, &r.output)
+		})
 	}
 	leaveConsole := func() error {
-		if pending.kind == "session_targets" || pending.kind == "console_inventory" {
+		if pending.done != nil {
 			pending.take()
 		}
 		redraw := display.modes.ConsoleNeedsRedraw()
@@ -556,7 +559,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			return err
 		}
 		if redraw {
-			return streamMessage(control, message{Type: "redraw"})
+			return streamMessage(control, Header{Type: "redraw"})
 		}
 		return nil
 	}
@@ -600,7 +603,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		}
 		select {
 		case <-heartbeatTicks:
-			if err := streamMessage(control, message{Type: "pulse"}); err != nil {
+			if err := streamMessage(control, Header{Type: "pulse"}); err != nil {
 				return 255, err
 			}
 		case <-console.escapeDeadline():
@@ -626,14 +629,68 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 				}
 			}
 		case <-pending.timeout:
-			expired := pending.take()
-			switch {
-			case console != nil && expired.kind == "console_inventory":
-				console.show("Inventory lookup timed out.")
-			case console != nil:
-				console.show("Session lookup timed out.")
-			default:
-				notice(termui.Warning, "\r\n[ssho] Session lookup timed out; staying here.\r\n")
+			pending.take()
+			notice(termui.Warning, "\r\n[ssho] Session lookup timed out; staying here.\r\n")
+		case reply := <-pending.done:
+			purpose := pending.take().kind
+			if reply.err != nil {
+				detail := cleanText(reply.err.Error())
+				if console != nil {
+					console.show(detail)
+				} else {
+					notice(termui.Warning, "\r\n[ssho] %s\r\n", detail)
+				}
+				continue
+			}
+			if purpose == "inventory" {
+				if console != nil {
+					console.show(consoleInventoryBody(reply.output, rows))
+				}
+				continue
+			}
+			if err := validateShellTargets(reply.Targets); err != nil {
+				return 255, err
+			}
+			o.session = o.instance.String()
+			if purpose == consoleTargetLookup {
+				if console != nil {
+					console.targets = reply.Targets
+					if reply.Directory != "" {
+						panel.directory = reply.Directory
+						if o.local {
+							panel.localDirectory = panel.directory
+						}
+						console.setDirectory(panel.directory)
+					}
+					console.show("")
+				}
+				continue
+			}
+			if purpose == consoleParentLookup {
+				if len(reply.Targets) != 0 && reply.Targets[0].Instance != taskNumber(parentID) {
+					console.show("Ambiguous task ID. Use the full task ID to return to the parent.")
+				} else if err := detachFromConsole(detachRequest{Header: Header{Type: "detach"}}); err != nil {
+					return 255, err
+				}
+				continue
+			}
+			if len(reply.Targets) == 0 {
+				const message = "No detached session on this host."
+				if console != nil {
+					console.show(message)
+				} else {
+					notice(termui.Info, "\r\n[ssho] %s\r\n", message)
+				}
+				continue
+			}
+			if err := closeConsole(); err != nil {
+				return 1, err
+			}
+			if !transition.switchTo(inputQueue, selectedShellSwitch(o, reply.Targets[0])) {
+				notice(termui.Warning, "\r\n[ssho] terminal input queue is busy\r\n")
+				if err := streamMessage(control, Header{Type: "redraw"}); err != nil {
+					return 255, err
+				}
 			}
 		case offset := <-inputOffset:
 			if err := streamMessage(control, transition.inputBarrier(offset)); err != nil {
@@ -653,7 +710,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 				if console != nil {
 					console.editor.Resize(cols, rows)
 				}
-				if err = streamMessage(control, message{Type: "resize", TerminalDisplay: terminalDisplay{Cols: uint16(c), Rows: uint16(r)}}); err != nil {
+				if err = streamMessage(control, resizeTerminal{Header{Type: "resize"}, ptySize{Cols: max(c, 1), Rows: max(r, 1)}}); err != nil {
 					return 255, err
 				}
 			}
@@ -685,9 +742,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 					}
 					switch command.command {
 					case "pslist", "list":
-						if err := requestConsoleInventory(command.command); err != nil {
-							return 255, err
-						}
+						requestConsoleInventory(command.command)
 					case "detach":
 						request, err := detachMessage(command)
 						if err != nil {
@@ -715,7 +770,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 					case "attach":
 						ref := command.task.ref
 						if ref != "" && ref == parentID {
-							if err := detachFromConsole(message{Type: "detach"}); err != nil {
+							if err := detachFromConsole(detachRequest{Header: Header{Type: "detach"}}); err != nil {
 								return 255, err
 							}
 							break
@@ -724,9 +779,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						if isTaskIDPrefix(ref) && strings.HasPrefix(parentID, ref) {
 							lookup = consoleParentLookup
 						}
-						if err := requestSessionTargets(lookup, ref); err != nil {
-							return 255, err
-						}
+						requestShellTargets(lookup, ref)
 					}
 				}
 				continue
@@ -741,7 +794,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						}
 					case term.KeyAttach:
 						if transition.idle() {
-							keyErr = requestSessionTargets(consoleAttachLookup, "")
+							requestShellTargets(consoleAttachLookup, "")
 						}
 					case term.KeyConsole:
 						openingConsole = false
@@ -752,7 +805,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						if keyErr = display.modes.BeginConsole(terminalOutput); keyErr != nil {
 							break
 						}
-						hostname := o.hostInfo.Hostname
+						hostname := o.HostInfo.Hostname
 						if o.local {
 							hostname = localHostname()
 						}
@@ -763,10 +816,10 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						}
 						openingInput = nil
 						if keyErr == nil && console != nil {
-							keyErr = requestSessionTargets(consoleTargetLookup, "")
+							requestShellTargets(consoleTargetLookup, "")
 						}
 					case term.KeyRedraw:
-						keyErr = streamMessage(control, message{Type: "redraw"})
+						keyErr = streamMessage(control, Header{Type: "redraw"})
 					}
 				}
 				keyHandled <- struct{}{}
@@ -856,71 +909,19 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						return 255, err
 					}
 				case "sh_child_error":
-					pending.received("sh_child", "")
+					if pending.kind == "sh_child" {
+						pending.take()
+					}
 					notice(termui.Warning, "\r\n[ssho] %s\r\n", cleanText(e.m.Error))
-				case "console_inventory":
-					if console != nil && pending.received("console_inventory", e.m.Action) {
-						console.show(consoleInventoryBody(e.m.Output, rows))
-					}
-				case "session_targets":
-					if !pending.received("session_targets", e.m.Action) {
-						continue
-					}
-					if e.m.Error != "" {
-						if console != nil {
-							console.show(e.m.Error)
-						} else {
-							notice(termui.Warning, "\r\n[ssho] %s\r\n", cleanText(e.m.Error))
-						}
-						continue
-					}
-					if err := validateSessionTargets(e.m.Targets); err != nil {
+				case "shell_route":
+					var reply routeOffer
+					if err := e.m.decode(&reply); err != nil {
 						return 255, err
 					}
-					o.session = o.instance.String()
-					if strings.HasPrefix(e.m.Action, consoleTargetLookup) {
-						if console != nil {
-							console.targets = e.m.Targets
-							if e.m.Directory != "" {
-								panel.directory = e.m.Directory
-								if o.local {
-									panel.localDirectory = panel.directory
-								}
-								console.setDirectory(panel.directory)
-							}
-							console.show("")
-						}
-						continue
+					if pending.kind == "sh_child" {
+						pending.take()
 					}
-					if strings.HasPrefix(e.m.Action, consoleParentLookup) {
-						if len(e.m.Targets) != 0 && e.m.Targets[0].Instance != taskNumber(parentID) {
-							console.show("Ambiguous task ID. Use the full task ID to return to the parent.")
-						} else if err := detachFromConsole(message{Type: "detach"}); err != nil {
-							return 255, err
-						}
-						continue
-					}
-					if len(e.m.Targets) == 0 {
-						const message = "No detached session on this host."
-						if console != nil {
-							console.show(message)
-						} else {
-							notice(termui.Info, "\r\n[ssho] %s\r\n", message)
-						}
-						continue
-					}
-					if err := closeConsole(); err != nil {
-						return 1, err
-					}
-					if !transition.switchTo(inputQueue, selectedShellSwitch(o, e.m.Targets[0])) {
-						notice(termui.Warning, "\r\n[ssho] terminal input queue is busy\r\n")
-						if err := streamMessage(control, message{Type: "redraw"}); err != nil {
-							return 255, err
-						}
-					}
-				case "shell_route":
-					pending.received("sh_child", "")
-					if next := routedShellSwitch(o, e.m); next != nil && (console != nil || !transition.switchTo(inputQueue, next)) {
+					if next := routedShellSwitch(o, &reply); next != nil && (console != nil || !transition.switchTo(inputQueue, next)) {
 						go next.to.handoffDone(ctx, errors.New("client is switching sessions; try again"))
 					}
 				case "pin_failed":
@@ -945,7 +946,11 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						return 255, err
 					}
 				case "detached":
-					_ = streamMessage(control, message{Type: "bye"})
+					var reply detachNoticeFrame
+					if err := e.m.decode(&reply); err != nil {
+						return 255, err
+					}
+					_ = streamMessage(control, Header{Type: "bye"})
 					end.next = transition.detached(o)
 					if end.next != nil {
 						return 0, nil
@@ -953,7 +958,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 					releaseOwnedTransport()
 					localConsole := o.local && parentID == ""
 					ended = func() {
-						title, detail := detachNotice(o, m.Owner, localConsole, e.m.PinUntil)
+						title, detail := detachNotice(o, m.Session.Owner, localConsole, reply.PinUntil)
 						if localConsole {
 							// The root console prints the summary after it takes over the terminal.
 							end.title, end.detail = title, detail
@@ -964,8 +969,8 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 					return 0, nil
 				case "exit":
 					releaseOwnedTransport()
-					exit := e.m
-					end.exit, end.retained = true, exit.RetainedShells
+					exit := e.exit
+					end.exit, end.retained = true, exit.Children
 					end.localDaemonShutdown = o.local && exit.DaemonShutdown
 					ended = func() {
 						reason := cleanText(exit.Reason)
@@ -979,14 +984,14 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 							detail = "Final terminal output was incomplete."
 						}
 						report(termui.Info, title, detail)
-						if end.localDaemonShutdown {
+						if o.local {
 							return
 						}
-						if exitErr := rememberShellExit(o); exitErr != nil {
+						if exitErr := forgetShell(o.host, o.instance); exitErr != nil {
 							logutil.New(os.Stderr).Warn(fmt.Sprintf("Could not record shell exit: %s", cleanText(exitErr.Error())))
 						}
 					}
-					return e.m.Code, nil
+					return exit.Code, nil
 				case "fatal":
 					return 1, errors.New(e.m.Error)
 				}

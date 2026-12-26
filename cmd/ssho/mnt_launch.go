@@ -135,7 +135,7 @@ func applyMountLaunch(o *options) error {
 }
 
 func lookupMountedPath(ctx context.Context, local string) (mountLaunch, error) {
-	daemon, err := existingDaemonRecord()
+	daemon, err := existingDaemon()
 	if os.IsNotExist(err) {
 		return mountLaunch{}, errNoRunningMount
 	}
@@ -143,7 +143,7 @@ func lookupMountedPath(ctx context.Context, local string) (mountLaunch, error) {
 		return mountLaunch{}, err
 	}
 	var launch mountLaunch
-	if err := callDaemon(ctx, daemon.daemonEndpoint, "Mount.Launch", local, &launch); err != nil {
+	if err := callDaemon(ctx, daemon.DaemonEndpoint, "Mount.Launch", local, &launch); err != nil {
 		return mountLaunch{}, err
 	}
 	if launch.Destination.User == "" {

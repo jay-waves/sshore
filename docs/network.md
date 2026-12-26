@@ -32,6 +32,12 @@ connection. The [Go client](../cmd/ssho/ssh_connection.go) uses two channel type
    task ID. The client opens separate `direct-tcpip` channels for control and terminal data.
    The daemon checks the attachment token. The SSH server must permit loopback forwarding.
 
+[Daemon RPC](../cmd/ssho/daemon_rpc.go) handles shell creation, task selection, console
+queries, detach requests and route confirmation. Remote calls use the existing SSH connection
+to reach the daemon control endpoint. The attachment stream keeps ordered input barriers,
+resize events, handoff offers and exit notifications together. Protocol 8 requires matching
+clients and daemons. Stop an older daemon with its own executable before upgrading.
+
 A same-host switch reuses the authenticated connection. Starting a new SSH client inside
 a shell uses that machine's configuration and credentials. See [session ownership](sessions.md).
 

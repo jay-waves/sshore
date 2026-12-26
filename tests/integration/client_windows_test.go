@@ -5,6 +5,7 @@ package tests_test
 import (
 	"bufio"
 	"context"
+	"encoding/gob"
 	json "encoding/json/v2"
 	"errors"
 	"io"
@@ -19,7 +20,6 @@ import (
 
 	"github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
-	bolt "go.etcd.io/bbolt"
 )
 
 // A nested ConPTY can repaint the screen before the connection notice is
@@ -400,30 +400,38 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 	}
 }
 
-func TestWindowsInventoryReadPreservesDatabasePermissions(t *testing.T) {
-	ctx, command := windowsClient(t)
+func TestWindowsInventoryReadPreservesHistoryPermissions(t *testing.T) {
+	binary := os.Getenv("SSHO_TEST_WINDOWS_CLIENT")
+	if binary == "" {
+		t.Skip("set SSHO_TEST_WINDOWS_CLIENT")
+	}
+	ctx := t.Context()
+	t.Setenv("SSHO_HOME", filepath.Join(t.TempDir(), "ssho"))
+	command := func(args ...string) *exec.Cmd { return exec.CommandContext(ctx, binary, args...) }
 	root := filepath.Join(os.Getenv("SSHO_HOME"), "state")
-	connections := filepath.Join(root, "connections")
-	if err := os.MkdirAll(connections, 0700); err != nil {
+	if err := os.MkdirAll(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	db := filepath.Join(connections, "participation.db")
-	history, err := bolt.Open(db, 0600, nil)
+	db := filepath.Join(root, "history.gob")
+	f, err := os.Create(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := history.Close(); err != nil {
+	if err = gob.NewEncoder(f).Encode(struct{ Recent []struct{ Host string } }{}); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{root, connections, db} {
-		if err := sys.EnsurePrivateStatePath(name, name == root || name == connections); err != nil {
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{root, db} {
+		if err := sys.EnsurePrivateStatePath(name, name == root); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if out, err := command("pslist").CombinedOutput(); err != nil {
 		t.Fatalf("read private inventory: %v\n%s", err, out)
 	}
-	// An extra read ACE makes this database fail the current-user-only policy.
+	// An extra read ACE makes this history file fail the current-user-only policy.
 	acl := func(args ...string) string {
 		t.Helper()
 		out, err := exec.CommandContext(ctx, "icacls.exe", append([]string{db}, args...)...).CombinedOutput()

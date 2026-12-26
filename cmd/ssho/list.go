@@ -71,14 +71,14 @@ func writeDestinations(out io.Writer, width int, color bool) error {
 		}
 	}
 
-	history, err := accountHistoryRows(connectionBucket, validateShellHistoryConnection)
+	history, err := recentConnections()
 	if err != nil {
 		return fmt.Errorf("read connection history: %w", err)
 	}
 	for _, connection := range history {
 		add(connection.Host, "history")
 	}
-	recent := make(map[string]recentConnection, len(history))
+	recent := make(map[string]Connection, len(history))
 	for _, connection := range history {
 		recent[strings.ToLower(connection.Host)] = connection
 	}

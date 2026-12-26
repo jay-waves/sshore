@@ -27,7 +27,7 @@ type shellTreeNode struct {
 
 func writePstree(out io.Writer, inv inventory, current TaskID, color bool) {
 	shells := slices.Clone(inv.Shells)
-	slices.SortStableFunc(shells, func(a, b shellView) int {
+	slices.SortStableFunc(shells, func(a, b Shell) int {
 		return cmp.Or(compareInventoryHosts(a.taskRef().Host, b.taskRef().Host), cmp.Compare(a.Instance, b.Instance))
 	})
 	nodes := make(map[TaskRef]*shellTreeNode)

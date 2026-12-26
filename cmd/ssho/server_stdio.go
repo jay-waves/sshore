@@ -31,7 +31,7 @@ func dispatchDial(ctx context.Context, input io.Reader, output, diagnostic io.Wr
 	}
 	switch req.Operation {
 	case "shell":
-		if req.Snapshot != nil || req.Argv != nil || req.Mount != nil {
+		if req.Plan != nil || req.Argv != nil || req.Mount != nil {
 			return usage("invalid shell startup frame")
 		}
 		return serveRemoteShell(stream, req)
@@ -41,19 +41,19 @@ func dispatchDial(ctx context.Context, input io.Reader, output, diagnostic io.Wr
 		}
 		return serveIncomingMount(*req.Mount, input, output, diagnostic)
 	case "resolve":
-		record, err := existingDaemonRecord()
+		record, err := existingDaemon()
 		if os.IsNotExist(err) {
-			return writeControlJSON(stream, daemonRecord{})
+			return writeControlJSON(stream, Daemon{})
 		}
 		if err != nil {
 			return err
 		}
 		return writeControlJSON(stream, record)
 	case "reset":
-		if req.Snapshot == nil {
-			return usage("daemon reset requires an approved snapshot")
+		if req.Plan == nil {
+			return usage("daemon reset requires an approved plan")
 		}
-		return resetRemoteState(*req.Snapshot)
+		return resetRemoteState(*req.Plan)
 	case "exec":
 		return serveShellCommand(ctx, req, input, output, diagnostic)
 	case "ports":
@@ -80,7 +80,7 @@ func readDialRequest(stream io.ReadWriter) (dialRequest, error) {
 		return req, fmt.Errorf("invalid remote service request: %w", err)
 	}
 	if err := checkPeerProtocol(req.ProtocolVersion, "client"); err != nil {
-		_ = writeMessage(stream, message{Type: "fatal", ProtocolVersion: protocolVersion, Error: err.Error()})
+		_ = writeControlJSON(stream, Header{Type: "fatal", ProtocolVersion: protocolVersion, Error: err.Error()})
 		return req, err
 	}
 	return req, nil

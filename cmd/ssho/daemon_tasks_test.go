@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"testing"
@@ -8,8 +9,8 @@ import (
 )
 
 func TestPrepareHostMountReservesIdentityBeforeReadiness(t *testing.T) {
-	first := &daemonResourceTask{record: ResourceRecord{UID: 1, Kind: "mount"}}
-	second := &daemonResourceTask{record: ResourceRecord{UID: 2, Kind: "mount"}}
+	first := &daemonResourceTask{record: Resource{UID: 1, Kind: "mount"}}
+	second := &daemonResourceTask{record: Resource{UID: 2, Kind: "mount"}}
 	tasks := &daemonTasks{entries: map[TaskID]daemonTask{1: first, 2: second}}
 
 	if err := tasks.prepareHostMount(1, "node-07", "192.0.2.7", "/home/jay", false); err != nil {
@@ -40,8 +41,8 @@ func TestPrepareHostMountRejectsConflictingRemoteIdentity(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			current := &daemonResourceTask{record: ResourceRecord{UID: 1, Kind: "mount"}}
-			existing := &daemonResourceTask{record: ResourceRecord{
+			current := &daemonResourceTask{record: Resource{UID: 1, Kind: "mount"}}
+			existing := &daemonResourceTask{record: Resource{
 				UID: 2, Kind: "mount", PeerHostname: "node-07", HostIP: "192.0.2.7", Remote: "/home/jay",
 			}}
 			tasks := &daemonTasks{entries: map[TaskID]daemonTask{1: current, 2: existing}}
@@ -64,7 +65,7 @@ func TestPeerResourceStopUsesAnActiveLeaseAfterTheNewestCloses(t *testing.T) {
 	defer newestClient.Close()
 
 	tasks := daemonTasks{entries: make(map[TaskID]daemonTask)}
-	peer := peerRecord{AccountID: "peer-account", UID: 42, ProtocolVersion: protocolVersion, Kind: "mount"}
+	peer := PeerTask{AccountID: "peer-account", UID: 42, ProtocolVersion: protocolVersion, Kind: "mount"}
 	task, first, err := tasks.registerPeer(peer, firstServer)
 	if err != nil {
 		t.Fatal(err)
@@ -119,16 +120,26 @@ func TestPeerResourceStopUsesAnActiveLeaseAfterTheNewestCloses(t *testing.T) {
 func TestResourceSelectionUsesUID(t *testing.T) {
 	const id TaskID = 0x12345673
 	tasks := daemonTasks{entries: make(map[TaskID]daemonTask)}
-	task, err := tasks.registerResource(ResourceRecord{UID: id, Kind: "mount"}, func() {})
+	task, err := tasks.registerResource(Resource{UID: id, Kind: "mount"}, func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
-	view := viewRecord(task.record)
+	view := task.record
 	if view.UID != id || view.Kind != "mount" {
 		t.Fatalf("resource identity = (%s, %q)", view.UID, view.Kind)
 	}
-	selected, err := tasks.confirmedResourceStops([]resourceMutation{{Kind: view.Kind, ID: view.UID}})
+	selected, err := tasks.batchTasks([]TaskID{view.UID})
 	if err != nil || len(selected) != 1 || selected[0] != task {
 		t.Fatalf("resource could not be selected by UID: %v", err)
+	}
+}
+
+func TestShutdownRejectsReplacement(t *testing.T) {
+	tasks := daemonTasks{entries: map[TaskID]daemonTask{17: &shellTask{}}}
+	plan := tasks.shutdownPlan(Daemon{})
+	delete(tasks.entries, 17)
+	tasks.entries[33] = &shellTask{}
+	if _, err := tasks.beginShutdown(&plan); !errors.Is(err, errShutdownChanged) || tasks.draining {
+		t.Fatalf("replacement accepted: %v", err)
 	}
 }

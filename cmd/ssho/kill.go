@@ -19,14 +19,10 @@ import (
 	"github.com/jay-waves/sshore/internal/termui"
 )
 
-type taskStopSelection struct {
-	task selectedTask
-	conn options
-}
-
 func runTaskStops(parsed cliArguments) (int, error) {
 	var route options
-	var targets []taskStopSelection
+	var targets []selectedTask
+	var ids []TaskID
 	seen := make(map[TaskID]bool, len(parsed.killTargets))
 	for i, selector := range parsed.killTargets {
 		parsed.task = selector
@@ -52,45 +48,37 @@ func runTaskStops(parsed cliArguments) (int, error) {
 			continue
 		}
 		seen[id] = true
-		targets = append(targets, taskStopSelection{task: target, conn: o})
+		ids = append(ids, id)
+		targets = append(targets, target)
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	var reply resourceReply
-	var err error
-	if route.local {
-		reply, err = requestTaskStops(ctx, taskStopIDs(targets))
-	} else {
-		reply, err = remoteTaskStops(ctx, route, taskStopIDs(targets))
-	}
+	reply, err := stopTasks(ctx, route, ids)
 	if err != nil {
 		return 1, err
 	}
-	if reply.Error != "" {
-		return 1, errors.New(reply.Error)
-	}
-	if len(reply.Results) != len(targets) {
+	var failures []error
+	if len(reply) != len(ids) {
 		return 1, errors.New("invalid task stop response")
 	}
-	var failures []error
-	for i, result := range reply.Results {
+	for i, result := range reply {
 		target := targets[i]
-		label := target.task.Ref.ID.String()
-		if result.Error != "" {
-			failures = append(failures, fmt.Errorf("%s: %s", label, result.Error))
+		label := target.Ref.ID.String()
+		if result != "" {
+			failures = append(failures, fmt.Errorf("%s: %s", label, result))
 			continue
 		}
 		switch {
-		case target.task.Ref.ID == 0:
-			fmt.Fprintf(os.Stdout, "Ended %s\n", label)
-		case target.task.Kind != "shell":
-			printStoppedResource(target.task.Kind, target.task.Ref.ID.String())
-		case !route.local || target.task.Hosted:
+		case target.Kind != "shell":
+			printStoppedResource(target.Kind, target.Ref.ID.String())
+		case !route.local || target.Hosted:
 			fmt.Fprintf(os.Stdout, "Ended shell %s\n", label)
 		}
-		if err := rememberShellExit(target.conn); err != nil {
-			logutil.New(os.Stderr).Warn(fmt.Sprintf("Could not record shell exit: %s", cleanText(err.Error())))
+		if target.Kind == "shell" && !route.local {
+			if err := forgetShell(route.host, target.Ref.ID); err != nil {
+				logutil.New(os.Stderr).Warn(fmt.Sprintf("Could not record shell exit: %s", cleanText(err.Error())))
+			}
 		}
 	}
 	if len(failures) != 0 {
@@ -99,41 +87,28 @@ func runTaskStops(parsed cliArguments) (int, error) {
 	return 0, nil
 }
 
-func taskStopIDs(targets []taskStopSelection) []TaskID {
-	ids := make([]TaskID, len(targets))
-	for i, target := range targets {
-		ids[i] = target.task.Ref.ID
-	}
-	return ids
-}
-
-func requestTaskStops(ctx context.Context, ids []TaskID) (resourceReply, error) {
-	if len(ids) == 0 {
-		return resourceReply{}, errors.New("no tasks selected")
-	}
-	record, err := existingDaemonRecord()
-	if err != nil {
-		return resourceReply{}, err
-	}
-	// Each stop may need its full cleanup window before the next one begins.
-	timeout := daemonRequestTimeout * time.Duration(len(ids))
-	var reply resourceReply
-	callCtx, cancel := context.WithTimeout(ctx, timeout)
+func stopTasks(ctx context.Context, route options, ids []TaskID) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, daemonRequestTimeout*time.Duration(1+len(ids)))
 	defer cancel()
-	err = callDaemon(callCtx, record.daemonEndpoint, "Task.Stop", ids, &reply)
-	return reply, err
-}
-
-func remoteTaskStops(ctx context.Context, route options, ids []TaskID) (resourceReply, error) {
-	timeout := daemonRequestTimeout * time.Duration(1+len(ids))
-	callCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	link, err := openPeerControl(callCtx, route)
+	if route.local {
+		daemon, err := existingDaemon()
+		if err != nil {
+			return nil, err
+		}
+		return stopLocalTasks(ctx, daemon, ids)
+	}
+	link, err := openPeerControl(ctx, route)
 	if err != nil {
-		return resourceReply{}, err
+		return nil, err
 	}
 	defer link.close()
-	return peerCall[[]TaskID, resourceReply](callCtx, link, "Task.Stop", ids)
+	return peerCall[[]TaskID, []string](ctx, link, "Task.Stop", ids)
+}
+
+func stopLocalTasks(ctx context.Context, daemon Daemon, ids []TaskID) ([]string, error) {
+	var results []string
+	err := callDaemon(ctx, daemon.DaemonEndpoint, "Task.Stop", ids, &results)
+	return results, err
 }
 
 func runKillAll(o options, reset bool) (int, error) {
@@ -164,11 +139,11 @@ func killLocalAccount(ctx context.Context, reset bool) error {
 		}
 		defer startup.Close()
 	}
-	snapshot, err := readDaemonSnapshot(ctx)
+	plan, err := readShutdownPlan(ctx)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	if err := confirmDaemonShutdown("", snapshot, nil, reset); err != nil {
+	if err := confirmDaemonShutdown("", plan, nil, reset); err != nil {
 		return err
 	}
 	var paths resetPaths
@@ -178,8 +153,8 @@ func killLocalAccount(ctx context.Context, reset bool) error {
 			return err
 		}
 	}
-	if snapshot.Instance != "" {
-		if err := requestDaemonShutdown(snapshot); err != nil {
+	if plan.Instance != "" {
+		if err := requestDaemonShutdown(plan); err != nil {
 			return err
 		}
 	}
@@ -194,7 +169,7 @@ func killLocalAccount(ctx context.Context, reset bool) error {
 		}
 		auditAction("account_state_reset", "kill")
 		fmt.Println("Local ssho state and caches cleared.")
-	} else if snapshot.Instance == "" {
+	} else if plan.Instance == "" {
 		fmt.Println("No account daemon is running.")
 	} else {
 		auditAction("daemon_stopped", "kill")
@@ -211,25 +186,25 @@ func killRemoteAccount(ctx context.Context, route options, reset bool) error {
 		return err
 	}
 	defer link.close()
-	var snapshot daemonSnapshot
+	var plan shutdownPlan
 	if link.rpc != nil {
-		snapshot, err = peerCall[struct{}, daemonSnapshot](query, link, "Admin.Snapshot", struct{}{})
+		plan, err = peerCall[struct{}, shutdownPlan](query, link, "Admin.Plan", struct{}{})
 		if err != nil {
 			return err
 		}
 	}
-	var resources []resourceView
-	local, err := existingDaemonRecord()
+	var resources []TaskID
+	local, err := existingDaemon()
 	if err == nil {
-		if snapshot.Instance != "" && snapshot.Instance == local.UID {
+		if plan.Instance != "" && plan.Instance == local.UID {
 			return fmt.Errorf("use local kill --all for this account daemon")
 		}
-		err = callDaemon(query, local.daemonEndpoint, "Resource.ForHost", route.host, &resources)
+		err = callDaemon(query, local.DaemonEndpoint, "Resource.ForHost", route.host, &resources)
 	}
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	if err := confirmDaemonShutdown(route.host, snapshot, resources, reset); err != nil {
+	if err := confirmDaemonShutdown(route.host, plan, resources, reset); err != nil {
 		return err
 	}
 	action, cancelAction := context.WithTimeout(ctx, daemonRequestTimeout)
@@ -238,7 +213,7 @@ func killRemoteAccount(ctx context.Context, route options, reset bool) error {
 		stop := context.AfterFunc(action, func() { _ = link.ssh.Close() })
 		defer stop()
 		process, err := startDial(action, link.ssh, dialRequest{
-			Operation: "reset", Snapshot: &snapshot,
+			Operation: "reset", Plan: &plan,
 		}, os.Stderr)
 		if err != nil {
 			return err
@@ -246,21 +221,40 @@ func killRemoteAccount(ctx context.Context, route options, reset bool) error {
 		if err := process.Wait(); err != nil {
 			return err
 		}
-	} else if snapshot.Instance != "" {
-		if _, err := peerCall[daemonSnapshot, daemonSnapshot](action, link, "Admin.Shutdown", snapshot); err != nil {
+	} else if plan.Instance != "" {
+		if _, err := peerCall[shutdownPlan, struct{}](action, link, "Admin.Shutdown", plan); err != nil {
 			return err
 		}
-		if err := waitRemoteDaemonShutdown(action, link.ssh, snapshot.Instance); err != nil {
+		if err := waitRemoteDaemonShutdown(action, link.ssh, plan.Instance); err != nil {
 			return err
 		}
 	}
-	if err := stopConfirmedResources(ctx, resources); err != nil {
-		return fmt.Errorf("local resource cleanup: %w", err)
+	if len(resources) > 0 {
+		cleanup, stop := context.WithTimeout(ctx, daemonRequestTimeout*time.Duration(len(resources)))
+		defer stop()
+		results, err := stopLocalTasks(cleanup, local, resources)
+		if err != nil {
+			return fmt.Errorf("local resource cleanup: %w", err)
+		}
+		var failures []error
+		if len(results) != len(resources) {
+			return errors.New("invalid task stop response")
+		}
+		for i, id := range resources {
+			if results[i] != "" {
+				failures = append(failures, fmt.Errorf("%s/%s: %s", id.Kind(), id, results[i]))
+			} else {
+				printStoppedResource(id.Kind().String(), id.String())
+			}
+		}
+		if len(failures) > 0 {
+			return errors.Join(failures...)
+		}
 	}
 	if reset {
 		auditAction("account_state_reset", "kill")
 		fmt.Println("Remote ssho state and caches cleared.")
-	} else if snapshot.Instance == "" {
+	} else if plan.Instance == "" {
 		fmt.Println("No remote daemon is running.")
 	} else {
 		auditAction("daemon_stopped", "kill")
@@ -269,8 +263,8 @@ func killRemoteAccount(ctx context.Context, route options, reset bool) error {
 	return nil
 }
 
-func confirmDaemonShutdown(host string, snapshot daemonSnapshot, resources []resourceView, reset bool) error {
-	active := len(snapshot.Tasks) + len(resources)
+func confirmDaemonShutdown(host string, plan shutdownPlan, resources []TaskID, reset bool) error {
+	active := len(plan.Tasks) + len(resources)
 	if !reset && active == 0 {
 		return nil
 	}
@@ -345,18 +339,8 @@ func prepareReset() (resetPaths, error) {
 	return resetPaths{state: root, account: account, legacy: legacy}, nil
 }
 
-// clear runs with startup and owner locked. The history lock lives outside
-// state so reset can remove the complete state directory while holding it.
+// Startup and owner locks exclude the only history writer.
 func (p resetPaths) clear() error {
-	historyPath, err := historyLockPath()
-	if err != nil {
-		return err
-	}
-	history, err := lockStateFile(historyPath)
-	if err != nil {
-		return err
-	}
-	defer history.Close()
 	if err := os.RemoveAll(p.state); err != nil {
 		return err
 	}
@@ -407,7 +391,7 @@ func resetContains(parent, path string) bool {
 	return err == nil && filepath.IsLocal(relative)
 }
 
-func resetRemoteState(snapshot daemonSnapshot) error {
+func resetRemoteState(plan shutdownPlan) error {
 	paths, err := prepareReset()
 	if err != nil {
 		return err
@@ -417,11 +401,11 @@ func resetRemoteState(snapshot daemonSnapshot) error {
 		return err
 	}
 	defer startup.Close()
-	if snapshot.Instance != "" {
-		if err := requestDaemonShutdown(snapshot); err != nil {
+	if plan.Instance != "" {
+		if err := requestDaemonShutdown(plan); err != nil {
 			return err
 		}
-	} else if _, err := existingDaemonRecord(); !os.IsNotExist(err) {
+	} else if _, err := existingDaemon(); !os.IsNotExist(err) {
 		if err != nil {
 			return err
 		}

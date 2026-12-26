@@ -58,8 +58,8 @@ func TestIncomingMountLease(t *testing.T) {
 	if len(rows) != 1 || !rows[0].Peer || rows[0].UID != peer.UID || rows[0].Detail != peer.Detail || rows[0].ReadOnly {
 		t.Fatalf("incoming mount inventory: %+v", rows)
 	}
-	stopped := make(chan resourceReply, 1)
-	go func() { stopped <- activity.tasks.stopTaskBatch([]TaskID{peer.UID}) }()
+	stopped := make(chan []string, 1)
+	go func() { results, _ := activity.tasks.stopTaskBatch([]TaskID{peer.UID}); stopped <- results }()
 	expect('U')
 	go io.Copy(io.Discard, output) // The test subprocess also prints PASS.
 	if activity.tasks.lookupNumber(peer.UID) == nil {
@@ -78,7 +78,7 @@ func TestIncomingMountLease(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("worker exit blocked on channel input")
 	}
-	if reply := <-stopped; reply.Error != "" || len(reply.Results) != 1 || reply.Results[0].Error != "" {
+	if reply := <-stopped; len(reply) != 1 || reply[0] != "" {
 		t.Fatalf("stop failed: %+v", reply)
 	}
 	if activity.tasks.lookupNumber(peer.UID) != nil {

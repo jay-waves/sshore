@@ -117,7 +117,7 @@ func TestTerminalSession(t *testing.T) {
 		conn   net.Conn
 		lines  <-chan string
 		stream *sessionAttachment
-		state  sessionSnapshot
+		state  Shell
 		key    string
 	}
 	attach := func(session *terminalSession, key string, startup sessionStartup, existing bool) frontend {
@@ -135,7 +135,7 @@ func TestTerminalSession(t *testing.T) {
 		t.Cleanup(func() { _, _ = p.stream.Disconnect() })
 		err := session.Attach(p.stream, attachOptions{
 			TreeKey: key, Size: ptySize{Cols: 80, Rows: 24}, Term: "xterm", Startup: startup, Existing: existing,
-		}, func(key string, state sessionSnapshot) error {
+		}, func(key string, state Shell) error {
 			p.key, p.state = key, state
 			return nil
 		})
@@ -198,22 +198,22 @@ func TestTerminalSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	disconnect(first)
-	want := retainedChild{Key: child.node.id, ID: child.id, PinUntil: until}
+	want := Shell{Instance: child.id, PinUntil: until}
 	if got := parent.RetainedChildren(); len(got) != 1 || got[0] != want {
 		t.Fatalf("retained children after timed detach = %v, want [%v]", got, want)
 	}
 
 	client, terminal := net.Pipe()
 	failed := newAttachment(terminal)
-	err = child.Attach(failed, attachOptions{Existing: true, TreeKey: root.key, Size: ptySize{Cols: 80, Rows: 24}}, func(string, sessionSnapshot) error { return io.ErrClosedPipe })
+	err = child.Attach(failed, attachOptions{Existing: true, TreeKey: root.key, Size: ptySize{Cols: 80, Rows: 24}}, func(string, Shell) error { return io.ErrClosedPipe })
 	failed.Close()
 	_ = client.Close()
-	if err != io.ErrClosedPipe || child.Snapshot().PinUntil != until {
+	if err != io.ErrClosedPipe || child.Shell().PinUntil != until {
 		t.Fatalf("failed attach lost retention: %v", err)
 	}
 
 	resumed := attach(child, root.key, sessionStartup{}, true)
-	if resumed.state.Pinned || child.Snapshot().Pinned {
+	if resumed.state.Pinned || child.Shell().Pinned {
 		t.Fatal("successful attach retained the detach deadline")
 	}
 	expectState(resumed, "report", "child", first.state.PID)
@@ -225,7 +225,7 @@ func TestTerminalSession(t *testing.T) {
 	defer timer.Stop()
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
-	for child.Snapshot().Active != nil {
+	for child.attachment() != nil {
 		select {
 		case <-ticker.C:
 		case <-timer.C:
@@ -237,7 +237,7 @@ func TestTerminalSession(t *testing.T) {
 	if directory := parent.WorkingDirectory(); directory != work {
 		t.Fatalf("resumed directory = %q, want %q", directory, work)
 	}
-	if child.Snapshot().State == taskExited {
+	if child.Shell().State == taskExited {
 		t.Fatal("disconnect removed the live child")
 	}
 }
@@ -291,7 +291,7 @@ func TestTerminalSlowAttach(t *testing.T) {
 			}
 			_, data := pipe()
 			started := make(chan struct{})
-			var ready func(string, sessionSnapshot) error
+			var ready func(string, Shell) error
 			if phase == "replay" {
 				data = &observedTerminalWrite{Conn: data, started: started}
 			}
@@ -305,7 +305,7 @@ func TestTerminalSlowAttach(t *testing.T) {
 					}
 					_ = control.Close()
 				}()
-				ready = func(string, sessionSnapshot) error {
+				ready = func(string, Shell) error {
 					close(started)
 					_, err := io.WriteString(control, "ready")
 					return err
@@ -323,11 +323,14 @@ func TestTerminalSlowAttach(t *testing.T) {
 
 			// Leave the frontend unreadable. Both operations must work before the
 			// terminal's write deadline, and Stop must cancel the pending write.
-			states := make(chan sessionSnapshot, 1)
-			go func() { states <- session.Snapshot() }()
+			states := make(chan Shell, 1)
+			go func() { states <- session.Shell() }()
 			select {
 			case snapshot := <-states:
-				if !snapshot.Attaching || snapshot.Active != nil || snapshot.PID <= 0 {
+				session.guard.Lock()
+				pending := session.pending != nil && session.active == nil
+				session.guard.Unlock()
+				if !pending || snapshot.PID <= 0 {
 					t.Fatalf("expected a pending attachment, got %+v", snapshot)
 				}
 			case <-time.After(2 * time.Second):

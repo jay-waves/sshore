@@ -18,7 +18,6 @@ import (
 	transportio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/term"
 	"github.com/jay-waves/sshore/internal/termui"
-	bolt "go.etcd.io/bbolt"
 )
 
 type clientStream struct {
@@ -55,11 +54,13 @@ func (c *clientStream) Close() error {
 type clientTransports map[*clientTransport]bool
 
 type clientTransport struct {
-	treeKey string
-	open    func(context.Context, string) (net.Conn, error)
-	close   func()
-	abort   func()
-	owner   TaskID
+	endpoint    DaemonEndpoint
+	dialControl func(context.Context) (net.Conn, error)
+	treeKey     string
+	open        func(context.Context, TaskID) (net.Conn, error)
+	close       func()
+	abort       func()
+	owner       TaskID
 }
 
 func (ts clientTransports) releaseUnreferenced(keepShells bool) {
@@ -87,7 +88,7 @@ func (ts clientTransports) retainRoute(o *options) {
 	}
 }
 func (ts clientTransports) openTaskStream(ctx context.Context, o *options, t clientTransport) (net.Conn, error) {
-	stream, err := t.open(ctx, o.instance.String())
+	stream, err := t.open(ctx, o.instance)
 	if err != nil {
 		t.close()
 		return nil, err
@@ -104,7 +105,7 @@ func (ts clientTransports) openTaskStream(ctx context.Context, o *options, t cli
 }
 
 func openReusableTransport(ctx context.Context, connection *clientTransport, uid TaskID) (net.Conn, error) {
-	c, err := connection.open(ctx, uid.String())
+	c, err := connection.open(ctx, uid)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +132,7 @@ func openTerminalEndpoint(ctx context.Context, o options) (stream net.Conn, toke
 	if !o.local {
 		codec = term.OutputCodec
 	}
-	reply, err := exchangeRouteRequest(stream, message{Type: "terminal_open", Compression: codec})
+	reply, err := exchange[terminalOffer](stream, terminalOffer{Header: requestHeader("terminal_open"), Compression: codec})
 	if err != nil {
 		return stream, "", err
 	}
@@ -160,8 +161,8 @@ func holdClientTree(o options, key string, transports clientTransports) (*client
 		cancel()
 		return nil, err
 	}
-	request := message{Type: "tree_hold", TreeKey: key}
-	reply, err := exchangeRouteRequest(c, request)
+	request := treeHold{requestHeader("tree_hold"), key}
+	reply, err := exchange[Header](c, request)
 	if err != nil || reply.Type != "tree_held" {
 		cancel()
 		c.Close()
@@ -213,14 +214,14 @@ func openClientTransportContext(ctx context.Context, o *options, transports clie
 }
 
 func openHostedTransport(ctx context.Context, o options) (net.Conn, error) {
-	setup, err := resolveHostedShell(o.session, o.instance.String())
+	setup, err := resolveHostedShell(o.session, o.instance)
 	if err != nil {
 		return nil, err
 	}
-	if setup.Target.Instance == 0 {
+	if setup.Instance == 0 {
 		return nil, fmt.Errorf("shell instance changed; refresh with ssho pslist")
 	}
-	return dialLocalSessionContext(ctx, setup.Daemon, setup.Target.Instance.String(), time.Now().Add(time.Second))
+	return dialLocalSessionContext(ctx, setup.Daemon, setup.Instance, time.Now().Add(time.Second))
 }
 
 func openLocalTask(ctx context.Context, o *options, transports clientTransports) (net.Conn, error) {
@@ -238,8 +239,8 @@ func openLocalTask(ctx context.Context, o *options, transports clientTransports)
 	if err != nil {
 		return nil, err
 	}
-	o.selectedID, o.session, o.instance = setup.Target.Instance, setup.Target.Instance.String(), setup.Target.Instance
-	open := func(ctx context.Context, uid string) (net.Conn, error) {
+	o.selectedID, o.session, o.instance = setup.Instance, setup.Instance.String(), setup.Instance
+	open := func(ctx context.Context, uid TaskID) (net.Conn, error) {
 		c, err := dialLocalSessionContext(ctx, setup.Daemon, uid, time.Now().Add(5*time.Second))
 		if err == nil {
 			_ = c.SetDeadline(time.Time{})
@@ -247,8 +248,8 @@ func openLocalTask(ctx context.Context, o *options, transports clientTransports)
 		return c, err
 	}
 	stop, _, err := claimShellOwner(context.Background(), func() (net.Conn, error) {
-		return open(ctx, setup.Target.Instance.String())
-	}, setup.Target.Instance.String())
+		return open(ctx, setup.Instance)
+	}, setup.Instance)
 	if err != nil {
 		return nil, err
 	}
@@ -456,9 +457,6 @@ func applyRecentConnection(o *options) error {
 	}
 	if r := connection; r != nil {
 		o.host = r.Host
-		// The history supplies only transport configuration. The authenticated
-		// target resolves the supplied selector and confirms the actual instance.
-		r.Instance = 0
 		applyConnectionOptions(o, *r)
 		return nil
 	}
@@ -468,8 +466,8 @@ func applyRecentConnection(o *options) error {
 	return nil
 }
 
-func selectRecentConnection(host string) (*recentConnection, error) {
-	records, err := accountHistoryRows(connectionBucket, validateShellHistoryConnection)
+func selectRecentConnection(host string) (*Connection, error) {
+	records, err := recentConnections()
 	if err != nil {
 		return nil, err
 	}
@@ -481,54 +479,7 @@ func selectRecentConnection(host string) (*recentConnection, error) {
 	return nil, nil
 }
 
-func connectionFromOptions(o options) (recentConnection, error) {
-	var record recentConnection
-	var cwd string
-	dst := &record
-	for depth, src := 0, &o; src != nil; depth, src = depth+1, src.routeParent {
-		if depth >= maxConnectionHops {
-			return recentConnection{}, fmt.Errorf("too many connection hops")
-		}
-		// Remember options that establish the route.
-		ssh := transportio.RouteArgs(src.ssh)
-		directory := src.sshDirectory
-		if len(ssh) == 0 {
-			directory = ""
-		} else if directory == "" {
-			if cwd == "" {
-				var err error
-				cwd, err = os.Getwd()
-				if err != nil {
-					return recentConnection{}, err
-				}
-			}
-			directory = cwd
-		}
-		*dst = recentConnection{
-			Hosted: src.hosted && src.routeParent == nil, Directory: directory, Host: src.host, Session: src.session,
-			SSH: ssh, Instance: src.instance,
-		}
-		if src.routeParent != nil {
-			dst.Parent, dst.RouteToken = new(recentConnection), src.routeToken
-		}
-		dst = dst.Parent
-	}
-	if record.Parent != nil {
-		if err := validateRecentConnection(record); err != nil {
-			return recentConnection{}, err
-		}
-	}
-	return record, nil
-}
-
-func applyConnectionOptions(o *options, r recentConnection) {
-	if r.Hosted {
-		o.local, o.hosted = true, true
-		o.selectedID = r.Instance
-	}
-	if o.instance == 0 && (o.session == "" || o.session == r.Session) {
-		o.instance = r.Instance
-	}
+func applyConnectionOptions(o *options, r Connection) {
 	ssh := r.SSH
 	if len(transportio.DiagnosticOptions(o.ssh)) != 0 {
 		ssh = transportio.WithoutDiagnostics(ssh)
@@ -551,28 +502,22 @@ func warnUnusedRouteForwarding(o *options) {
 	}
 }
 
-func rememberRemoteAttachment(o options, m message) error {
+func rememberRemoteAttachment(o options, shell Shell) error {
 	direct := directShellOptions(o)
-	record, err := connectionFromOptions(direct)
-	if err != nil {
-		return err
-	}
-	if err := validateShellHistoryConnection(record); err != nil {
-		return err
-	}
-	return updateHistory(func(tx *bolt.Tx) error {
-		if err := promoteRecent(tx, connectionBucket, record, func(previous recentConnection) bool {
-			return previous.Host == record.Host
-		}); err != nil {
-			return err
+	record := Connection{Host: o.host, SSH: transportio.RouteArgs(direct.ssh)}
+	if len(record.SSH) > 0 {
+		record.Directory = direct.sshDirectory
+		if record.Directory == "" {
+			cwd, err := os.Getwd()
+			if err != nil {
+				return err
+			}
+			record.Directory = cwd
 		}
-		return saveObservedShell(tx, observedShell{
-			Route:    &directSSHRoute{Directory: record.Directory, SSH: record.SSH},
-			HostInfo: o.hostInfo, Host: o.host, Instance: o.instance,
-			Owner: m.Owner, Shell: m.Shell, State: taskActive,
-			Screen: m.Pinned, Pinned: m.Pinned, PinUntil: m.PinUntil, SeenAt: time.Now(),
-		})
-	})
+	}
+	shell.HostInfo, shell.Host, shell.State = o.HostInfo, o.host, taskActive
+	shell.Route = &record
+	return historyWrite("History.Attach", shell, &struct{}{})
 }
 
 func directShellOptions(o options) options {
@@ -585,15 +530,15 @@ func directShellOptions(o options) options {
 	return o
 }
 
-func exchangeRouteRequest(c io.ReadWriter, request message) (message, error) {
-	request.ProtocolVersion = protocolVersion
-	if err := writeMessage(c, request); err != nil {
-		return message{}, err
+func exchange[T any](c io.ReadWriter, request any) (T, error) {
+	if err := writeControlJSON(c, request); err != nil {
+		var zero T
+		return zero, err
 	}
-	return readMessage(c)
+	return receive[T](c)
 }
 
-func selectedShellSwitch(o options, selected sessionTarget) *sessionSwitch {
+func selectedShellSwitch(o options, selected Shell) *sessionSwitch {
 	target := directShellOptions(o)
 	target.command, target.session = "attach", selected.Instance.String()
 	target.instance, target.selectedID = selected.Instance, selected.Instance
@@ -602,16 +547,16 @@ func selectedShellSwitch(o options, selected sessionTarget) *sessionSwitch {
 	return &sessionSwitch{to: target}
 }
 
-func routedShellSwitch(parent options, offer *message) *sessionSwitch {
+func routedShellSwitch(parent options, offer *routeOffer) *sessionSwitch {
 	if offer.Instance == 0 || len(offer.Token) != 64 || len(offer.HandoffToken) != 64 {
 		return nil
 	}
-	if offer.Action != "sh" && offer.Action != "attach" {
+	if offer.Command != "sh" && offer.Command != "attach" {
 		return nil
 	}
 	token, handoff := offer.Token, offer.HandoffToken
 	target := options{
-		command: offer.Action, host: parent.host, hostInfo: parent.hostInfo, session: offer.Instance.String(), instance: offer.Instance,
+		command: offer.Command, host: parent.host, HostInfo: parent.HostInfo, session: offer.Instance.String(), instance: offer.Instance,
 		local: parent.local, hosted: parent.hosted, reusable: parent.reusable,
 		argv: offer.Argv, pin: offer.Pinned, noLogin: offer.NoLogin, noProfile: offer.NoProfile, noEscape: offer.NoEscape,
 		handoffDone: func(ctx context.Context, result error) error {
@@ -630,24 +575,11 @@ func routedShellSwitch(parent options, offer *message) *sessionSwitch {
 func confirmShellRoute(ctx context.Context, parent options, token, handoffToken string, result error) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	parent.command = "attach"
-	c, err := openClientTransportContext(ctx, &parent, nil)
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	request := message{Type: "shell_route_confirm", Token: token, HandoffToken: handoffToken, Instance: parent.instance}
+	req := routeConfirmation{Instance: parent.instance, Token: token, HandoffToken: handoffToken}
 	if result != nil {
-		request.Error = cleanText(result.Error())
+		req.Error = cleanText(result.Error())
 	}
-	reply, err := exchangeRouteRequest(c, request)
-	if err != nil {
-		return err
-	}
-	if reply.Type != "route_confirmed" {
-		return fmt.Errorf("shell confirmation: %s", reply.Error)
-	}
-	return nil
+	return shellRPC(ctx, parent.reusable, "Shell.Confirm", req, &struct{}{})
 }
 
 func resolveDetachedAttach(o *options, parent TaskID) error {

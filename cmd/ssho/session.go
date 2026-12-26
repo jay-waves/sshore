@@ -19,6 +19,22 @@ var (
 	errSessionUnavailable = errors.New("session changed or is unavailable")
 )
 
+// Shell is the session state shared by the daemon, clients and history.
+// SeenAt is zero for live shells. Route is learned by the observing client.
+type Shell struct {
+	Instance, Owner                    TaskID      `json:",omitzero"`
+	Host                               string      `json:",omitzero"`
+	HostInfo                           HostInfo    `json:",omitzero"`
+	SourceHost                         string      `json:",omitzero"`
+	Name, State                        string      `json:",omitzero"`
+	PID                                int         `json:",omitzero"`
+	Directory, ProgramLine, Foreground string      `json:",omitzero"`
+	Hosted, Screen, Pinned, Stopping   bool        `json:",omitzero"`
+	PinUntil, DetachedAt               time.Time   `json:",omitzero"`
+	SeenAt                             time.Time   `json:",omitzero"`
+	Route                              *Connection `json:",omitempty"`
+}
+
 // sessionManager owns a daemon's live terminal sessions and their parent tree.
 // Its zero value is ready to use.
 type sessionManager struct {
@@ -148,30 +164,21 @@ func (t *terminalSession) stateLocked() string {
 	}
 }
 
-type sessionSnapshot struct {
-	Key                      string
-	ID, OwnerID              TaskID
-	State, Directory         string
-	PID                      int
-	Shell, ProgramLine       string
-	Active                   *sessionAttachment
-	Screen, Pinned, Stopping bool
-	Attaching                bool
-	PinUntil, DetachedAt     time.Time
-}
-
-// sessionSnapshot is a consistent view of a live session for publication or display.
-func (t *terminalSession) Snapshot() sessionSnapshot {
+func (t *terminalSession) Shell() Shell {
 	t.guard.Lock()
 	defer t.guard.Unlock()
-	return t.snapshotLocked()
+	return t.shellLocked()
 }
 
-func (t *terminalSession) snapshotLocked() sessionSnapshot {
+func (t *terminalSession) shellLocked() Shell {
 	pinned, until := t.pinStateLocked()
-	return sessionSnapshot{Key: t.node.id, ID: t.id, OwnerID: t.ownerIDLocked(), State: t.stateLocked(), Directory: cmp.Or(t.directory, t.config.Directory),
-		PID: t.pid, Shell: t.shell, ProgramLine: t.programLine, Active: t.active, Screen: t.screen, Pinned: pinned, PinUntil: until,
-		DetachedAt: t.detached, Attaching: t.pending != nil, Stopping: t.stoppingLocked()}
+	var source string
+	if t.active != nil {
+		source = t.active.sourceHost
+	}
+	return Shell{SourceHost: source, Instance: t.id, Owner: t.ownerIDLocked(), State: t.stateLocked(), Directory: cmp.Or(t.directory, t.config.Directory),
+		PID: t.pid, Name: t.shell, ProgramLine: t.programLine, Screen: t.screen, Pinned: pinned, PinUntil: until,
+		DetachedAt: t.detached, Stopping: t.stoppingLocked()}
 }
 
 func (t *terminalSession) WorkingDirectory() string {
@@ -247,7 +254,7 @@ type attachOptions struct {
 // The reservation survives while ready and replay write without the session lock.
 // Stopping closes owner.Done(), which the caller can use to cancel ready.
 // The caller closes the channel if Attach fails.
-func (t *terminalSession) Attach(owner *sessionAttachment, req attachOptions, ready func(string, sessionSnapshot) error) error {
+func (t *terminalSession) Attach(owner *sessionAttachment, req attachOptions, ready func(string, Shell) error) error {
 	t.guard.Lock()
 	if err := t.checkAttachLocked(req); err != nil {
 		t.guard.Unlock()
@@ -342,27 +349,27 @@ func (t *terminalSession) checkAttachLocked(req attachOptions) error {
 	return nil
 }
 
-func (t *terminalSession) prepareAttachment(req attachOptions) (sessionSnapshot, bool, error) {
+func (t *terminalSession) prepareAttachment(req attachOptions) (Shell, bool, error) {
 	t.guard.Lock()
 	defer t.guard.Unlock()
 	if err := t.checkAttachLocked(req); err != nil {
-		return sessionSnapshot{}, false, err
+		return Shell{}, false, err
 	}
 	initial := !t.startedLocked()
 	if initial {
 		if err := t.startLocked(req.Startup, req.Size, req.Term); err != nil {
-			return sessionSnapshot{}, initial, err
+			return Shell{}, initial, err
 		}
 		t.screen = req.Pin
 	} else {
 		if req.Startup.configured() {
-			return sessionSnapshot{}, initial, errors.New("startup options require a new managed shell")
+			return Shell{}, initial, errors.New("startup options require a new managed shell")
 		}
 		if err := t.manager.resizePTY(t.id, req.Size.Cols, req.Size.Rows); err != nil {
-			return sessionSnapshot{}, initial, err
+			return Shell{}, initial, err
 		}
 	}
-	state := t.snapshotLocked()
+	state := t.shellLocked()
 	// Advertise the post-attach policy, but keep retention until the handoff succeeds.
 	state.Pinned, state.PinUntil = t.screen, time.Time{}
 	return state, initial, nil
@@ -453,8 +460,14 @@ func (t *terminalSession) Redraw(owner *sessionAttachment) {
 
 // Inspect keeps a session state check and a short in-memory operation atomic.
 // The operation must not block on I/O or call the session.
-func (t *terminalSession) Inspect(operation func(sessionSnapshot) error) error {
+func (t *terminalSession) attachment() *sessionAttachment {
 	t.guard.Lock()
 	defer t.guard.Unlock()
-	return operation(t.snapshotLocked())
+	return t.active
+}
+
+func (t *terminalSession) inspectAttachment(operation func(*sessionAttachment) error) error {
+	t.guard.Lock()
+	defer t.guard.Unlock()
+	return operation(t.active)
 }

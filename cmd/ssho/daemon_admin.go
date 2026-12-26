@@ -1,10 +1,10 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,14 +14,14 @@ import (
 	"github.com/jay-waves/sshore/internal/sys"
 )
 
-func requestDaemonShutdown(expected daemonSnapshot) error {
+func requestDaemonShutdown(expected shutdownPlan) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	record, err := existingDaemonRecord()
+	record, err := existingDaemon()
 	if err != nil {
 		return err
 	}
-	if record.identity() != expected.Instance {
+	if record.UID != expected.Instance {
 		return fmt.Errorf("daemon changed; review again")
 	}
 	dir, err := daemonLocation()
@@ -33,7 +33,7 @@ func requestDaemonShutdown(expected daemonSnapshot) error {
 	})
 }
 
-func shutdownDaemonEndpoint(ctx context.Context, dir string, record daemonRecord, expected daemonSnapshot) error {
+func shutdownDaemonEndpoint(ctx context.Context, dir string, record Daemon, expected shutdownPlan) error {
 	// The account lock file survives shutdown and reset. Keep its identity
 	// until ownership is released, then close it before any process-exit wait.
 	owner, err := openDaemonOwner(dir)
@@ -41,7 +41,7 @@ func shutdownDaemonEndpoint(ctx context.Context, dir string, record daemonRecord
 		return err
 	}
 	defer owner.Close()
-	if _, err := daemonAdminRequest(ctx, record, "Admin.Shutdown", &expected); err != nil {
+	if err := callDaemon(ctx, record.DaemonEndpoint, "Admin.Shutdown", expected, &struct{}{}); err != nil {
 		return err
 	}
 	recordPath := filepath.Join(dir, "daemon.json")
@@ -56,7 +56,7 @@ func shutdownDaemonEndpoint(ctx context.Context, dir string, record daemonRecord
 			return lockErr
 		}
 		// Locator removal precedes owner release; absence alone is not exit.
-		r, err := readDaemonRecord(recordPath)
+		r, err := readDaemon(recordPath)
 		if err != nil && !os.IsNotExist(err) {
 			select {
 			case <-ctx.Done():
@@ -65,7 +65,7 @@ func shutdownDaemonEndpoint(ctx context.Context, dir string, record daemonRecord
 				continue
 			}
 		}
-		if err == nil && r.identity() != expected.Instance {
+		if err == nil && r.UID != expected.Instance {
 			return fmt.Errorf("daemon changed during shutdown; review again")
 		}
 		select {
@@ -76,97 +76,44 @@ func shutdownDaemonEndpoint(ctx context.Context, dir string, record daemonRecord
 	}
 }
 
-type daemonTaskInfo struct {
-	ID   TaskID
-	Kind string
-}
-type daemonSnapshot struct {
+// A task ID already includes its kind. Compare the approved IDs under the admission lock.
+type shutdownPlan struct {
 	ProtocolVersion uint32
 	Instance        string
-	Tasks           []daemonTaskInfo
+	Tasks           []TaskID
 }
 
-func (s *daemonTasks) adminSnapshot(record daemonRecord) daemonSnapshot {
+func (s *daemonTasks) shutdownPlan(record Daemon) shutdownPlan {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return daemonSnapshot{
-		ProtocolVersion: record.ProtocolVersion, Instance: record.identity(), Tasks: s.taskInfosLocked(),
-	}
+	return shutdownPlan{ProtocolVersion: record.ProtocolVersion, Instance: record.UID, Tasks: slices.Sorted(maps.Keys(s.entries))}
 }
 
-type reviewedTask struct {
-	info daemonTaskInfo
-	task daemonTask
-}
-
-func (s *daemonTasks) reviewedTasksLocked() []reviewedTask {
-	var rows []reviewedTask
-	for id, task := range s.entries {
-		info := daemonTaskInfo{ID: id}
-		switch task := task.(type) {
-		case *shellTask:
-			info.Kind = id.Kind().String()
-		case *daemonResourceTask:
-			info.Kind = task.record.Kind
-		}
-		rows = append(rows, reviewedTask{info, task})
-	}
-	slices.SortFunc(rows, func(a, b reviewedTask) int { return cmp.Compare(a.info.ID, b.info.ID) })
-	return rows
-}
-
-func (s *daemonTasks) taskInfosLocked() []daemonTaskInfo {
-	var infos []daemonTaskInfo
-	for _, entry := range s.reviewedTasksLocked() {
-		infos = append(infos, entry.info)
-	}
-	return infos
-}
-
-func readDaemonSnapshot(ctx context.Context) (daemonSnapshot, error) {
-	r, err := existingDaemonRecord()
+func readShutdownPlan(ctx context.Context) (shutdownPlan, error) {
+	r, err := existingDaemon()
 	if err != nil {
-		return daemonSnapshot{}, err
+		return shutdownPlan{}, err
 	}
-	return daemonAdminRequest(ctx, r, "Admin.Snapshot", nil)
-}
-
-func daemonAdminRequest(ctx context.Context, r daemonRecord, method string, expected *daemonSnapshot) (daemonSnapshot, error) {
-	var reply daemonSnapshot
-	var err error
-	if expected == nil {
-		err = callDaemon(ctx, r.daemonEndpoint, method, struct{}{}, &reply)
-	} else {
-		err = callDaemon(ctx, r.daemonEndpoint, method, *expected, &reply)
-	}
-	if err != nil {
-		return daemonSnapshot{}, err
-	}
-	return reply, nil
+	var plan shutdownPlan
+	err = callDaemon(ctx, r.DaemonEndpoint, "Admin.Plan", struct{}{}, &plan)
+	return plan, err
 }
 
 var errShutdownChanged = errors.New("tasks changed; review again")
 
 // A signal delivered to this process has no external review. An administrative
 // request supplies the exact task set the user approved.
-func (s *daemonTasks) beginShutdown(review *daemonSnapshot) ([]daemonTask, error) {
+func (s *daemonTasks) beginShutdown(review *shutdownPlan) ([]daemonTask, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	current := s.reviewedTasksLocked()
-	if review != nil && !slices.EqualFunc(current, review.Tasks, func(entry reviewedTask, expected daemonTaskInfo) bool {
-		return entry.info == expected
-	}) {
+	if review != nil && !slices.Equal(slices.Sorted(maps.Keys(s.entries)), review.Tasks) {
 		return nil, errShutdownChanged
 	}
 	if s.draining {
 		return nil, fmt.Errorf("daemon is already shutting down")
 	}
 	s.draining = true
-	stops := make([]daemonTask, 0, len(current))
-	for _, entry := range current {
-		stops = append(stops, entry.task)
-	}
-	return stops, nil
+	return slices.Collect(maps.Values(s.entries)), nil
 }
 
 func (s *daemonTasks) resumeAdmission() {
@@ -181,14 +128,14 @@ func (s *daemonTasks) isShuttingDown() bool {
 	return s.draining
 }
 
-func (s *daemonTasks) shutdown(record daemonRecord, expected daemonSnapshot) error {
-	if record.ProtocolVersion != expected.ProtocolVersion || record.identity() != expected.Instance {
+func (s *daemonTasks) shutdown(record Daemon, expected shutdownPlan) error {
+	if record.ProtocolVersion != expected.ProtocolVersion || record.UID != expected.Instance {
 		return errShutdownChanged
 	}
 	return s.stopTasks(&expected)
 }
 
-func (s *daemonTasks) stopTasks(review *daemonSnapshot) error {
+func (s *daemonTasks) stopTasks(review *shutdownPlan) error {
 	stops, err := s.beginShutdown(review)
 	if err != nil {
 		return err

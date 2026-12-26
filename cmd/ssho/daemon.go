@@ -52,27 +52,17 @@ func daemonLocation() (string, error) {
 	return filepath.Join(home, "daemon"), nil
 }
 
-// A daemon endpoint authenticates connections to any task in the same daemon.
-
-type daemonEndpoint = DaemonEndpoint
-
-type daemonRecord struct {
-	daemonEndpoint
+// Daemon identifies the account process that holds the owner lock.
+type Daemon struct {
+	DaemonEndpoint
 	UID        string `json:",omitempty"`
 	ManagerPID int
 	Directory  string
 }
 
 type daemonStartup struct {
-	Record daemonRecord
+	Daemon Daemon
 	Error  string
-}
-
-type localDaemonRequest struct {
-	Resource  *resourceConfig `json:",omitempty"`
-	Directory string
-	Parent    TaskID `json:",omitzero"`
-	Env       []string
 }
 
 func daemonPath() (string, error) {
@@ -85,32 +75,32 @@ func daemonPath() (string, error) {
 
 // Reads never start a manager or create locator/lock files. The owner lock,
 // rather than a leftover locator, establishes whether pending state exists.
-func existingDaemonRecord() (daemonRecord, error) {
-	return daemonRecordWithin(time.Second)
+func existingDaemon() (Daemon, error) {
+	return findDaemonWithin(time.Second)
 }
 
-func daemonRecordWithin(wait time.Duration) (daemonRecord, error) {
+func findDaemonWithin(wait time.Duration) (Daemon, error) {
 	dir, err := daemonLocation()
 	if err != nil {
-		return daemonRecord{}, err
+		return Daemon{}, err
 	}
-	return ownedDaemonRecord(dir, wait)
+	return ownedDaemon(dir, wait)
 }
 
-func ownedDaemonRecord(dir string, wait time.Duration) (daemonRecord, error) {
+func ownedDaemon(dir string, wait time.Duration) (Daemon, error) {
 	owner, err := openDaemonOwner(dir)
 	if err != nil {
-		return daemonRecord{}, err
+		return Daemon{}, err
 	}
 	defer owner.Close()
 	path := filepath.Join(dir, "daemon.json")
 	for until := time.Now().Add(wait); ; {
 		if err := owner.TryLock(); err == nil {
-			return daemonRecord{}, os.ErrNotExist
+			return Daemon{}, os.ErrNotExist
 		} else if !errors.Is(err, sys.ErrFileLockBusy) {
-			return daemonRecord{}, err
+			return Daemon{}, err
 		}
-		record, err := readDaemonRecord(path)
+		record, err := readDaemon(path)
 		if err == nil {
 			return record, nil
 		}
@@ -138,23 +128,11 @@ func daemonFileLock(name string) (*sys.FileLock, error) {
 	return tryPrivateFileLock(path)
 }
 
-func openLocalDaemonContext(ctx context.Context, request localDaemonRequest) (net.Conn, daemonEndpoint, error) {
-	record, err := ensureLocalDaemonContext(ctx)
-	if err != nil {
-		return nil, daemonEndpoint{}, err
-	}
-	c, err := dialDaemonStream(ctx, record.daemonEndpoint, time.Now().Add(5*time.Second), dataLaunch, request)
-	if err == nil {
-		_ = c.SetDeadline(time.Time{})
-	}
-	return c, record.daemonEndpoint, err
-}
-
-func ensureLocalDaemonContext(ctx context.Context, executable ...string) (daemonRecord, error) {
+func ensureLocalDaemonContext(ctx context.Context, executable ...string) (Daemon, error) {
 	if err := ctx.Err(); err != nil {
-		return daemonRecord{}, err
+		return Daemon{}, err
 	}
-	var empty daemonRecord
+	var empty Daemon
 	deadline := time.Now().Add(10 * time.Second)
 	var lock *sys.FileLock
 	var err error
@@ -173,7 +151,7 @@ func ensureLocalDaemonContext(ctx context.Context, executable ...string) (daemon
 		}
 	}
 	defer lock.Close()
-	record, err := existingDaemonRecord()
+	record, err := existingDaemon()
 	if os.IsNotExist(err) {
 		return launchLocalDaemonContext(ctx, executable...)
 	}
@@ -183,12 +161,12 @@ func ensureLocalDaemonContext(ctx context.Context, executable ...string) (daemon
 	return record, checkPeerProtocol(record.ProtocolVersion, "local daemon")
 }
 
-func newDaemonRecord() (daemonRecord, error) {
+func newDaemon() (Daemon, error) {
 	root, err := statePath("")
 	if err != nil {
-		return daemonRecord{}, err
+		return Daemon{}, err
 	}
-	return daemonRecord{UID: newOpaqueUID(), daemonEndpoint: daemonEndpoint{ProtocolVersion: protocolVersion, Token: resourceToken()}, Directory: root}, nil
+	return Daemon{UID: newOpaqueUID(), DaemonEndpoint: DaemonEndpoint{ProtocolVersion: protocolVersion, Token: resourceToken()}, Directory: root}, nil
 }
 
 func runDaemon() (result error) {
@@ -202,7 +180,7 @@ func runDaemon() (result error) {
 		}
 	}()
 	dec := jsontext.NewDecoder(io.LimitReader(os.Stdin, 16*1024))
-	var record daemonRecord
+	var record Daemon
 	if !standalone {
 		if err := json.UnmarshalDecode(dec, &record); err != nil {
 			if err != io.EOF {
@@ -213,7 +191,7 @@ func runDaemon() (result error) {
 	}
 	if standalone {
 		var err error
-		record, err = newDaemonRecord()
+		record, err = newDaemon()
 		if err != nil {
 			return err
 		}
@@ -261,6 +239,9 @@ func runDaemon() (result error) {
 	}
 	tasks := &daemonTasks{idle: make(chan struct{}, 1), log: logger, accountID: record.UID}
 	activity := &daemonActivity{tasks: tasks, record: record, host: localHostInfo()}
+	if err = activity.history.load(record.Directory); err != nil {
+		return err
+	}
 	if err = writeStateJSON(path, record); err != nil {
 		return err
 	}
@@ -269,7 +250,7 @@ func runDaemon() (result error) {
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)
 	if !standalone {
-		if err = json.MarshalEncode(enc, daemonStartup{Record: record}); err != nil {
+		if err = json.MarshalEncode(enc, daemonStartup{Daemon: record}); err != nil {
 			return err
 		}
 		var ack string
@@ -291,10 +272,11 @@ func runDaemon() (result error) {
 	}()
 	accountActivity.Store(activity)
 	defer accountActivity.Store(nil)
-	return serveDaemon(data, control, record, activity, signals)
+	err = serveDaemon(data, control, record, activity, signals)
+	return errors.Join(err, activity.history.save(record.Directory))
 }
 
-func serveDaemon(data, control net.Listener, record daemonRecord, activity *daemonActivity, signals <-chan os.Signal) error {
+func serveDaemon(data, control net.Listener, record Daemon, activity *daemonActivity, signals <-chan os.Signal) error {
 	// The mutex protects bookkeeping only, never terminal I/O or worker startup.
 	var mu sync.Mutex
 	const idleTimeout = 30 * time.Second
@@ -423,45 +405,12 @@ func daemonChildEnvironment(source []string, home string) []string {
 	return append(env, "SSHO_HOME="+home)
 }
 
-func runDaemonLaunch(c net.Conn, req localDaemonRequest, tasks *daemonTasks) {
-	home, err := sshoHomePath()
-	if err != nil {
-		_ = writeControlJSON(c, shellStartup{Error: err.Error()})
-		return
-	}
-	req.Env = daemonChildEnvironment(req.Env, home)
-	_ = c.SetDeadline(time.Time{})
-
-	if req.Resource != nil {
-		_ = runDaemonResource(c, req, tasks)
-		return
-	}
-	err = runLocalShell(tasks, req, func(target sessionTarget) error {
-		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
-		if e := writeControlJSON(c, shellStartup{Target: target}); e != nil {
-			return e
-		}
-		var ack string
-		if e := readControlJSON(c, &ack); e != nil {
-			return e
-		}
-		if ack != "ready" {
-			return fmt.Errorf("shell startup not committed")
-		}
-		c.Close()
-		return nil
-	})
-	if err != nil {
-		_ = writeControlJSON(c, shellStartup{Error: err.Error()})
-	}
-}
-
-func launchLocalDaemonContext(ctx context.Context, executable ...string) (daemonRecord, error) {
+func launchLocalDaemonContext(ctx context.Context, executable ...string) (Daemon, error) {
 	if err := ctx.Err(); err != nil {
-		return daemonRecord{}, err
+		return Daemon{}, err
 	}
-	var empty daemonRecord
-	request, err := newDaemonRecord()
+	var empty Daemon
+	request, err := newDaemon()
 	if err != nil {
 		return empty, err
 	}
@@ -521,11 +470,11 @@ func launchLocalDaemonContext(ctx context.Context, executable ...string) (daemon
 	if reply.Error != "" {
 		return empty, fmt.Errorf("start local daemon: %s", reply.Error)
 	}
-	r, err := readDaemonRecord(filepath.Join(dir, "daemon.json"))
+	r, err := readDaemon(filepath.Join(dir, "daemon.json"))
 	if err != nil {
 		return empty, err
 	}
-	if r != reply.Record || r.Token != request.Token || r.ProtocolVersion != protocolVersion {
+	if r != reply.Daemon || r.Token != request.Token || r.ProtocolVersion != protocolVersion {
 		return empty, fmt.Errorf("local daemon changed during startup")
 	}
 	if cause := context.Cause(startup); cause != nil {

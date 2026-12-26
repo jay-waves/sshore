@@ -38,10 +38,6 @@ func (t *terminalSession) OfferTerminal(conn net.Conn, codec string, ready func(
 	if codec != "" && codec != term.OutputCodec {
 		return fmt.Errorf("unsupported terminal compression %q", codec)
 	}
-	state := t.Snapshot()
-	if state.State == taskExited || state.Stopping {
-		return errSessionEnded
-	}
 	terminal := &terminalEndpoint{Conn: conn, output: conn, done: make(chan struct{})}
 	if codec != "" {
 		terminal.output = term.NewOutputWriter(conn)
@@ -102,6 +98,7 @@ func (t *terminalSession) takeTerminal(token string) *terminalEndpoint {
 
 // sessionAttachment owns a terminal byte stream and its delivered input/output offsets.
 type sessionAttachment struct {
+	sourceHost    string
 	terminal      terminalStream
 	done          chan struct{}
 	closeOnce     sync.Once

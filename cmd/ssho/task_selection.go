@@ -50,7 +50,7 @@ type selectedTask struct {
 	Hosted     bool
 	PID        int
 	RemoteHost string // Host of a remote attach candidate without a saved direct route.
-	Connection *recentConnection
+	Connection *Connection
 }
 
 func (t selectedTask) instance() TaskID {
@@ -60,14 +60,14 @@ func (t selectedTask) instance() TaskID {
 	return 0
 }
 
-func (s shellView) localCandidate() selectedTask {
+func (s Shell) localCandidate() selectedTask {
 	return selectedTask{
 		Kind: "shell", Ref: TaskRef{Host: localInventoryHost, ID: s.Instance},
 		Hosted: s.Hosted,
 	}
 }
 
-func (r resourceView) localCandidate() selectedTask {
+func (r Resource) localCandidate() selectedTask {
 	return selectedTask{Kind: r.Kind, Ref: TaskRef{Host: localInventoryHost, ID: r.UID}}
 }
 
@@ -108,7 +108,7 @@ func queryRegisteredTasks(q taskQuery) ([]selectedTask, error) {
 	return q.readLive(record)
 }
 
-func (q taskQuery) readLive(record daemonRecord) ([]selectedTask, error) {
+func (q taskQuery) readLive(record Daemon) ([]selectedTask, error) {
 	inv, err := readLiveInventory(record, q.UID.String(), false)
 	if err != nil {
 		return nil, err
@@ -200,7 +200,7 @@ func selectCLITask(parsed cliArguments) (selectedTask, error) {
 		return selectedTask{}, err
 	}
 	if target.Connection != nil {
-		if err := validateShellHistoryConnection(*target.Connection); err != nil {
+		if err := target.Connection.validate(); err != nil {
 			return selectedTask{}, err
 		}
 	}
@@ -240,7 +240,7 @@ func publishedCandidates(id string, attach, hostedOnly bool) ([]selectedTask, er
 	if hostedOnly {
 		return candidates, nil
 	}
-	observed, err := accountObservedShells(root)
+	history, err := readHistory(root, record)
 	if err != nil {
 		return nil, err
 	}
@@ -255,18 +255,18 @@ func publishedCandidates(id string, attach, hostedOnly bool) ([]selectedTask, er
 		candidates = append(candidates, task)
 		known[task.Ref] = true
 	}
-	for _, s := range observed {
-		ref := s.view().taskRef()
+	for _, s := range history.Observed {
+		ref := s.taskRef()
 		if known[ref] || s.Route == nil || s.Owner != 0 {
 			continue
 		}
 		appendCandidate(selectedTask{
 			Kind: "shell", Ref: ref,
-			Connection: &recentConnection{Host: s.Host, Instance: s.Instance, Directory: s.Route.Directory, SSH: s.Route.SSH},
+			Connection: s.Route,
 		})
 	}
-	for _, s := range observed {
-		ref := s.view().taskRef()
+	for _, s := range history.Observed {
+		ref := s.taskRef()
 		if known[ref] {
 			continue
 		}
@@ -275,29 +275,27 @@ func publishedCandidates(id string, attach, hostedOnly bool) ([]selectedTask, er
 	return candidates, nil
 }
 
-func attachmentChoices(candidates []selectedTask) ([]sessionTarget, error) {
+func attachmentChoices(candidates []selectedTask) ([]Shell, error) {
 	if len(candidates) > 128 {
 		return nil, fmt.Errorf("too many shells to list; specify an ID")
 	}
-	targets := make([]sessionTarget, 0, len(candidates))
+	targets := make([]Shell, 0, len(candidates))
 	for _, t := range candidates {
-		targets = append(targets, sessionTarget{Instance: t.Ref.ID, Hosted: t.Hosted})
+		targets = append(targets, Shell{Instance: t.Ref.ID, Hosted: t.Hosted})
 	}
 	return targets, nil
 }
 
-func (s *shellTask) sessionTargets(request message) message {
-	reply := message{Type: "session_targets", Action: request.Action}
-	list := strings.HasPrefix(request.Action, consoleTargetLookup)
-	parentLookup := strings.HasPrefix(request.Action, consoleParentLookup)
-	if list {
+func (s *shellTask) sessionTargets(request targetQuery) (targetReply, error) {
+	var reply targetReply
+	if request.List {
 		reply.Directory = s.session.WorkingDirectory()
 	}
-	query := taskQuery{Kind: "shell", Parent: s.id(), Ref: request.Ref, Detached: !parentLookup}
+	query := taskQuery{Kind: "shell", Parent: s.id(), Ref: request.Ref, Detached: !request.Parent}
 	if s.hosted && !request.NativeTargets {
 		query.Kind = "hosted"
 	}
-	query.Recent = query.Ref == "" && query.Detached && !list
+	query.Recent = query.Ref == "" && query.Detached && !request.List
 	rows, err := queryRegisteredTasks(query)
 	if err == nil {
 		reply.Targets, err = attachmentChoices(rows)
@@ -305,10 +303,7 @@ func (s *shellTask) sessionTargets(request message) message {
 	if err == nil && query.Detached && query.Ref != "" && len(reply.Targets) == 0 {
 		err = missingAttachTarget(query.Ref)
 	}
-	if err != nil {
-		reply.Error = err.Error()
-	}
-	return reply
+	return reply, err
 }
 
 func missingAttachTarget(ref string) error {

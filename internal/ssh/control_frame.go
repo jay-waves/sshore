@@ -8,7 +8,7 @@ import (
 
 // ControlProtocolVersion is shared by dial endpoints, daemons and clients.
 // Increment only for incompatible wire changes. Zero means no version was sent.
-const ControlProtocolVersion uint32 = 7
+const ControlProtocolVersion uint32 = 8
 
 // ReadControlFrame consumes exactly one length-prefixed body, leaving any
 // following binary protocol on the same stream.

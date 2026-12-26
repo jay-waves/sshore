@@ -17,7 +17,7 @@ func TestDetachWaitsSeparatelyForInputAndForTheDaemon(t *testing.T) {
 		var session clientTransition
 		queue := newClientInputQueue(1)
 		const ttl = 30 * time.Minute
-		if !session.queueDetach(queue, nil, &clientDeparture{ttlNanos: int64(ttl)}) {
+		if !session.queueDetach(queue, nil, &clientDeparture{ttl: ttl}) {
 			t.Fatal("could not start the input barrier")
 		}
 
@@ -28,7 +28,7 @@ func TestDetachWaitsSeparatelyForInputAndForTheDaemon(t *testing.T) {
 			t.Fatalf("missing input acknowledgement: got action %v", step)
 		}
 		wire := session.departure.message()
-		if wire.Type != "detach" || wire.TTLNanos != int64(ttl) || wire.Action != "" {
+		if wire.Type != "detach" || wire.TTLNanos != ttl.Nanoseconds() || wire.Switch {
 			t.Fatalf("lost retention on timeout: %+v", wire)
 		}
 		session.detachSent()
@@ -125,7 +125,7 @@ func TestSwitchWaitsForConfirmedDetach(t *testing.T) {
 		if session.advance(inputAcknowledged) != writeDetach {
 			t.Fatal("could not send detach for the committed switch")
 		}
-		if !session.departure.reserveTree() || session.departure.message().Action != "switch" {
+		if !session.departure.reserveTree() || !session.departure.message().Switch {
 			t.Fatal("switch did not reserve its source tree")
 		}
 		session.detachSent()
@@ -165,15 +165,15 @@ func TestCancelledSwitchReusesThePendingDetachAndReservation(t *testing.T) {
 
 func TestDaemonRequestedDetachDoesNotPinOrReserveAgain(t *testing.T) {
 	var session clientTransition
-	session.pending.await("session_targets", "lookup", time.Minute)
+	session.pending = clientReply{kind: consoleTargetLookup, done: make(chan lookupResult)}
 	if session.advance(daemonRequestedDetach) != writeDetach {
 		t.Fatal("daemon request waited for keyboard input")
 	}
-	if session.departure.reserveTree() || session.departure.message().Action != "switch" {
+	if session.departure.reserveTree() || !session.departure.message().Switch {
 		t.Fatal("daemon already pinned the session")
 	}
 	session.detachSent()
-	if session.pending.received("session_targets", "lookup") || session.advance(daemonRequestedDetach) != waitForDetachEvent {
+	if session.pending.done != nil || session.advance(daemonRequestedDetach) != waitForDetachEvent {
 		t.Fatal("late lookup or repeated detach reopened the transition")
 	}
 }
@@ -217,7 +217,7 @@ func TestDetachNotice(t *testing.T) {
 
 func TestShellRetentionInList(t *testing.T) {
 	var out bytes.Buffer
-	writeListWidth(&out, inventory{Shells: []shellView{
+	writeListWidth(&out, inventory{Shells: []Shell{
 		{Instance: 0x12345671, State: taskDetached, Pinned: true},
 		{Instance: 0x12345681, State: taskDetached, Pinned: true, Screen: true},
 	}}, 0, false, 120)

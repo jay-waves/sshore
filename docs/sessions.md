@@ -49,6 +49,12 @@ editors use the application’s output. See [terminal compatibility](compatibili
 
 ## Find tasks
 
+The account daemon keeps connection history in memory. It loads `state/history.gob` at
+startup and atomically saves changes on normal shutdown, including idle shutdown. A crash
+can lose changes since startup. With no daemon running, read-only commands use the last
+saved file. The limits are 32 recent destinations, 128 remote shells and 256 identity routes.
+The previous `connections/participation.db` file is ignored. Reconnect to rebuild history.
+
 Run `ssho pslist` to see live local tasks and the last observations from remote hosts.
 Listing uses saved observations without opening SSH connections. A remote task marked
 `seen` may have stopped since the last update.

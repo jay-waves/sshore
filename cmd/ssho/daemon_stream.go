@@ -36,7 +36,7 @@ type daemonDataRequest struct {
 	Input           jsontext.Value
 }
 
-func openDaemonData(ctx context.Context, stream net.Conn, endpoint daemonEndpoint, kind daemonDataKind, input any) (net.Conn, error) {
+func openDaemonData(ctx context.Context, stream net.Conn, endpoint DaemonEndpoint, kind daemonDataKind, input any) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { _ = stream.Close() })
@@ -62,7 +62,7 @@ func openDaemonData(ctx context.Context, stream net.Conn, endpoint daemonEndpoin
 	return nil, err
 }
 
-func serveDaemonData(c net.Conn, record daemonRecord, activity *daemonActivity) {
+func serveDaemonData(c net.Conn, record Daemon, activity *daemonActivity) {
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 	var req daemonDataRequest
 	if readControlJSONLimit(c, &req, daemonBodyLimit) != nil {
@@ -90,7 +90,7 @@ func serveDaemonData(c net.Conn, record daemonRecord, activity *daemonActivity) 
 func daemonDataHandler(req daemonDataRequest, activity *daemonActivity) (func(net.Conn), error) {
 	switch req.Kind {
 	case dataTask, dataNative:
-		var id string
+		var id TaskID
 		if err := json.Unmarshal(req.Input, &id); err != nil {
 			return nil, err
 		}
@@ -100,14 +100,19 @@ func daemonDataHandler(req daemonDataRequest, activity *daemonActivity) (func(ne
 		}
 		return func(c net.Conn) { serveTaskCommand(c, task.serveTask) }, nil
 	case dataLaunch:
-		var input localDaemonRequest
+		var input resourceConfig
 		if err := json.Unmarshal(req.Input, &input); err != nil {
 			return nil, err
 		}
 		if !filepath.IsAbs(input.Directory) {
 			return nil, errors.New("invalid launch")
 		}
-		return func(c net.Conn) { runDaemonLaunch(c, input, activity.tasks) }, nil
+		home, err := sshoHomePath()
+		if err != nil {
+			return nil, err
+		}
+		input.Env = daemonChildEnvironment(input.Env, home)
+		return func(c net.Conn) { _ = c.SetDeadline(time.Time{}); _ = runDaemonResource(c, input, activity.tasks) }, nil
 	case dataLease:
 		var input leaseRequest
 		if err := json.Unmarshal(req.Input, &input); err != nil {

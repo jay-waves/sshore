@@ -15,7 +15,7 @@ import (
 type peerControl struct {
 	ssh    *sshio.Client
 	rpc    *arpc.Client
-	record daemonRecord
+	record Daemon
 }
 
 func openPeerControl(ctx context.Context, route options) (*peerControl, error) {
@@ -48,7 +48,7 @@ func peerCall[Request, Reply any](ctx context.Context, link *peerControl, method
 	if link.rpc == nil {
 		return reply, errors.New("no remote daemon is running")
 	}
-	err = controlCall(ctx, link.rpc, link.record.daemonEndpoint, method, body, &reply)
+	err = controlCall(ctx, link.rpc, link.record.DaemonEndpoint, method, body, &reply)
 	return reply, err
 }
 

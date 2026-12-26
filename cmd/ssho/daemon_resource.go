@@ -15,7 +15,7 @@ import (
 	logutil "github.com/jay-waves/sshore/internal/log"
 )
 
-func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTasks) (result error) {
+func runDaemonResource(c net.Conn, config resourceConfig, tasks *daemonTasks) (result error) {
 	enc := jsontext.NewEncoder(c)
 	var writeMu sync.Mutex
 	write := func(value any) error {
@@ -25,17 +25,17 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 	}
 	defer func() {
 		if result != nil {
-			logutil.WithID(tasks.log, request.Resource.UID.String()).Error(fmt.Sprintf("%s request failed", request.Resource.kind()), "error", result)
+			logutil.WithID(tasks.log, config.UID.String()).Error(fmt.Sprintf("%s request failed", config.kind()), "error", result)
 			_ = write(resourceStartup{Type: "error", Error: result.Error()})
 		}
 	}()
-	config := *request.Resource
+
 	config.UID = 0
 	if config.Tunnel != nil && !config.Tunnel.Reverse {
 		return errors.New("only reverse tunnels run in the daemon")
 	}
 	config.AccountID = tasks.accountID
-	record := config.record()
+	record := config.resource()
 	if record.Kind == "" {
 		return errors.New("invalid resource configuration")
 	}
@@ -48,41 +48,27 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 		return err
 	}
 	config.UID = task.record.UID
-	request.Resource = &config
+
 	defer tasks.finishResource(task)
 	defer func() { _ = c.SetReadDeadline(time.Now()) }()
 	log := newDiagnosticWriter(logutil.WithID(tasks.log, config.UID.String()), config.kind())
 	defer log.Flush()
-	promptReplies := make(chan resourceStartupReply, 1)
-	commits := make(chan error, 1)
+	replies := make(chan resourceStartupReply)
 	go func() {
 		dec := jsontext.NewDecoder(c)
 		for {
 			var reply resourceStartupReply
 			if err := json.UnmarshalDecode(dec, &reply); err != nil {
-				select {
-				case commits <- err:
-				default:
-				}
 				cancel()
 				return
 			}
-			switch reply.Type {
-			case "prompt-reply":
-				select {
-				case promptReplies <- reply:
-				case <-ctx.Done():
-					return
-				}
-			case "commit":
-				commits <- nil
+			select {
+			case replies <- reply:
+			case <-ctx.Done():
+				clear(reply.Secret)
 				return
-			default:
-				select {
-				case commits <- fmt.Errorf("invalid resource startup reply"):
-				default:
-				}
-				cancel()
+			}
+			if reply.Type == "commit" {
 				return
 			}
 		}
@@ -95,7 +81,11 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 			return nil, err
 		}
 		select {
-		case reply := <-promptReplies:
+		case reply := <-replies:
+			if reply.Type != "prompt-reply" {
+				clear(reply.Secret)
+				return nil, errors.New("invalid prompt reply")
+			}
 			if reply.Error != "" {
 				clear(reply.Secret)
 				return nil, fmt.Errorf("SSH prompt failed: %s", reply.Error)
@@ -111,16 +101,16 @@ func runDaemonResource(c net.Conn, request localDaemonRequest, tasks *daemonTask
 			return nil, ctx.Err()
 		}
 	}
-	handoff := func(record ResourceRecord, mount *registeredMount, stop resourceStop) error {
-		return tasks.handoffResource(ctx, c, write, task, record, mount, commits, stop)
+	handoff := func(record Resource, mount *registeredMount, stop resourceStop) error {
+		return tasks.handoffResource(ctx, c, write, task, record, mount, replies, stop)
 	}
 	if config.Tunnel != nil {
-		return runReverseTun(ctx, request, log, handoff, prompt)
+		return runReverseTun(ctx, config, log, handoff, prompt)
 	}
-	return tasks.runNativeMount(ctx, request, log, handoff, prompt)
+	return tasks.runNativeMount(ctx, config, log, handoff, prompt)
 }
 
-func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, write func(any) error, task *daemonResourceTask, ready ResourceRecord, mount *registeredMount, ack <-chan error, stop resourceStop) error {
+func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, write func(any) error, task *daemonResourceTask, ready Resource, mount *registeredMount, ack <-chan resourceStartupReply, stop resourceStop) error {
 	task.mu.Lock()
 	task.record.Detail, task.record.Remote, task.record.Mountpoint = ready.Detail, ready.Remote, ready.Mountpoint
 	task.record.RemoteHome = ready.RemoteHome
@@ -129,19 +119,18 @@ func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, write fun
 	task.record.WindowsPaths = ready.WindowsPaths
 	record := task.record
 	task.mu.Unlock()
-	if err := write(resourceStartup{Type: "ready", ResourceRecord: record}); err != nil {
+	if err := write(resourceStartup{Type: "ready"}); err != nil {
 		return err
 	}
-	timer := time.NewTimer(10 * time.Second)
-	defer timer.Stop()
 	select {
-	case err := <-ack:
-		if err != nil {
-			return err
+	case reply := <-ack:
+		clear(reply.Secret)
+		if reply.Type != "commit" {
+			return errors.New("expected resource commit")
 		}
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-timer.C:
+	case <-time.After(10 * time.Second):
 		return fmt.Errorf("resource startup acknowledgement timed out")
 	}
 	task.stopMu.Lock()
@@ -157,7 +146,7 @@ func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, write fun
 
 	logutil.WithID(s.log, record.UID.String()).Info(fmt.Sprintf("%s started", record.Kind))
 	// The daemon owns the committed task even if the initiator loses its reply.
-	_ = write(resourceCommitReply{Started: true})
+	_ = write(resourceStartup{Type: "started", Resource: record})
 	_ = c.Close()
 	return nil
 }

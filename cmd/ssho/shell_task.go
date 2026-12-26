@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,11 +21,8 @@ import (
 // shellTask is the daemon endpoint for a terminal session.
 type shellTask struct {
 	shellRoutes map[string]*shellRoute
-	mu          sync.Mutex // Protect daemon routes and attachment metadata.
+	mu          sync.Mutex // Protect daemon routes.
 	session     *terminalSession
-	attachment  *sessionAttachment
-	sourceHost  string
-
 	registry    *daemonTasks
 	hosted      bool
 	environment []string
@@ -34,74 +30,43 @@ type shellTask struct {
 
 func (s *shellTask) id() TaskID { return s.session.id }
 
-func (s *shellTask) target() sessionTarget {
-	return sessionTarget{Instance: s.id(), Hosted: s.hosted}
-}
-
-func (s *shellTask) snapshot() shellView {
-	state := s.session.Snapshot()
-	view := shellView{Owner: state.OwnerID, Screen: state.Screen, Pinned: state.Pinned, PinUntil: state.PinUntil,
-		Instance: s.id(), Hosted: s.hosted, PID: state.PID, Shell: state.Shell,
-		ProgramLine: state.ProgramLine, State: state.State,
-		DetachedAt: state.DetachedAt, Stopping: state.Stopping,
-		Directory: state.Directory}
-	if state.Active != nil {
-		s.mu.Lock()
-		if s.attachment == state.Active {
-			view.SourceHost = s.sourceHost
-		}
-		s.mu.Unlock()
-	}
-	return view
-}
-
 func (s *shellTask) stopTask() error {
 	return s.session.Stop("killed by ssho kill")
 }
 
-func (s *shellTask) serveTask(c net.Conn, m message) error {
-	var reply message
-	switch m.Type {
+func handleTask[T any](c net.Conn, h Header, handler func(net.Conn, T) error) error {
+	var req T
+	if err := h.decode(&req); err != nil {
+		return err
+	}
+	return handler(c, req)
+}
+
+func (s *shellTask) serveTask(c net.Conn, h Header) error {
+	if err := checkPeerProtocol(h.ProtocolVersion, "client"); err != nil {
+		return writeControlJSON(c, Header{Type: "fatal", ProtocolVersion: protocolVersion, Error: err.Error()})
+	}
+	switch h.Type {
 	case "tree_hold":
-		return s.holdTree(c, m)
+		return handleTask(c, h, s.holdTree)
 	case "terminal_open":
-		if err := checkPeerProtocol(m.ProtocolVersion, "terminal client"); err != nil {
+		var req terminalOffer
+		if err := h.decode(&req); err != nil {
 			return err
 		}
-		return s.session.OfferTerminal(c, m.Compression, func(token string) error {
-			return writeMessage(c, message{Type: "terminal_ready", ProtocolVersion: protocolVersion, Token: token, Compression: m.Compression})
+		return s.session.OfferTerminal(c, req.Compression, func(token string) error {
+			return writeControlJSON(c, terminalOffer{requestHeader("terminal_ready"), req.Compression, token})
 		})
 	case "attach":
-		if err := checkPeerProtocol(m.ProtocolVersion, "client"); err != nil {
-			return writeMessage(c, message{Type: "fatal", ProtocolVersion: protocolVersion, Error: err.Error()})
-		}
-		return s.attach(c, m)
+		return handleTask(c, h, s.attach)
 	case "shell_owner":
-		return s.serveOwner(c, m)
-	case "detach":
-		if err := checkPeerProtocol(m.ProtocolVersion, "client"); err != nil {
-			return writeMessage(c, message{Type: "error", Error: err.Error()})
-		}
-		active, until, err := s.session.PinActive(time.Duration(m.TTLNanos))
-		reply = message{Type: "pinned", PinUntil: until}
-		if err == nil {
-			err = writeAttachmentMessage(active, message{Type: "detach_requested"})
-		}
-		if err != nil {
-			reply = message{Type: "error", Error: err.Error()}
-		}
+		return handleTask(c, h, s.serveOwner)
 	case "shell_route_request":
-		return s.requestShellRoute(c, m)
-	case "shell_route_confirm":
-		s.confirmShellRoute(c, m)
-		return nil
+		return handleTask(c, h, s.requestShellRoute)
+
 	default:
-		if s.hosted {
-			return writeMessage(c, message{Type: "fatal", Error: "unsupported hosted shell operation"})
-		}
-		return fmt.Errorf("unexpected local request")
+		return writeControlJSON(c, Header{Type: "fatal", Error: "unknown shell operation"})
 	}
-	return writeMessage(c, reply)
 }
 
 func (s *shellTask) reportTerminalExit(active *sessionAttachment, exit sessionExit) {
@@ -116,15 +81,14 @@ func (s *shellTask) reportTerminalExit(active *sessionAttachment, exit sessionEx
 	}
 	logutil.WithID(s.registry.log, s.id().String()).Info(fmt.Sprintf("Shell exited (code %d): %s", exit.Code, cleanText(reason)))
 	if active != nil {
-		s.finishExit(active, message{
-			Type: "exit", Code: exit.Code, Reason: reason,
+		s.finishExit(active, shellExit{Header: Header{Type: "exit", Reason: reason}, Code: exit.Code,
 			DaemonShutdown: s.registry.isShuttingDown(),
-			RetainedShells: s.retainedChildren(),
+			Children:       s.session.RetainedChildren(),
 		})
 	}
 }
 
-func (s *shellTask) finishExit(active *sessionAttachment, m message) {
+func (s *shellTask) finishExit(active *sessionAttachment, m shellExit) {
 	m.TerminalOffset, m.OutputIncomplete = active.OutputStatus()
 	_ = writeAttachmentMessage(active, m)
 	select {
@@ -134,7 +98,7 @@ func (s *shellTask) finishExit(active *sessionAttachment, m message) {
 	}
 }
 
-func (s *shellTask) finishDetach(p *sessionAttachment, m message) error {
+func (s *shellTask) finishDetach(p *sessionAttachment, m detachNoticeFrame) error {
 	if err := writeAttachmentMessage(p, m); err != nil {
 		return err
 	}
@@ -157,32 +121,24 @@ func setAttachmentReadDeadline(p *sessionAttachment, deadline time.Time) error {
 	return control.SetReadDeadline(deadline)
 }
 
-func validateShellAttach(m message) error {
-	if m.Action != "" && m.Action != "existing" {
-		return fmt.Errorf("invalid attach action")
-	}
-	if (m.NoLogin || m.NoProfile || len(m.Argv) != 0) && m.Action != "" {
+func validateShellAttach(m attachOptions) error {
+	if m.Existing && m.Startup.configured() {
 		return fmt.Errorf("startup options require a new shell")
 	}
 	if m.Term == "" || len(m.Term) > 128 || strings.ContainsAny(m.Term, "\x00\r\n\x1b") {
 		return fmt.Errorf("invalid TERM")
 	}
+	if !m.Size.valid() {
+		return fmt.Errorf("invalid terminal size")
+	}
 	return nil
 }
 
-func shellAttachOptions(m message) attachOptions {
-	return attachOptions{
-		TreeKey: m.TreeKey, Size: shellSize(m), Term: m.Term,
-		Pin: m.Pinned, Existing: m.Action == "existing",
-		Startup: sessionStartup{Argv: m.Argv, NoLogin: m.NoLogin, NoProfile: m.NoProfile},
-	}
+func (size ptySize) valid() bool {
+	return size.Cols > 0 && size.Cols <= 65535 && size.Rows > 0 && size.Rows <= 65535
 }
 
-func shellSize(m message) ptySize {
-	return ptySize{Cols: max(int(m.Cols), 1), Rows: max(int(m.Rows), 1)}
-}
-
-func (s *shellTask) attach(c net.Conn, m message) (result error) {
+func (s *shellTask) attach(c net.Conn, m attachRequest) (result error) {
 	// The initial request deadline must not expire an attached shell.
 	_ = c.SetReadDeadline(time.Time{})
 	terminal, err := s.session.ClaimTerminal(m.Token)
@@ -197,30 +153,27 @@ func (s *shellTask) attach(c net.Conn, m message) (result error) {
 	if m.Instance != 0 && m.Instance != s.id() {
 		return s.attachRejected(p, errSessionUnavailable)
 	}
-	sourceHost := ""
+
 	machine, _ := localMachineIdentity()
 	if validMachineID(m.MachineID) && machine != m.MachineID && len(m.SourceHost) <= 256 {
-		sourceHost = cleanText(m.SourceHost)
+		p.sourceHost = cleanText(m.SourceHost)
 	}
-	if err := validateShellAttach(m); err != nil {
+	if err := validateShellAttach(m.Options); err != nil {
 		return s.attachRejected(p, err)
 	}
-	opts := shellAttachOptions(m)
+	opts := m.Options
 	heartbeat := false
-	if err := s.session.Attach(p, opts, func(key string, state sessionSnapshot) error {
-		s.mu.Lock()
-		s.attachment, s.sourceHost = p, sourceHost
-		s.mu.Unlock()
+	if err := s.session.Attach(p, opts, func(key string, state Shell) error {
 		heartbeat = s.hosted && m.Heartbeat && state.Pinned
-		return writeAttachmentMessage(p, message{Type: "ready", ProtocolVersion: protocolVersion, Owner: state.OwnerID,
-			TreeKey: key, MachineID: machine, Pinned: state.Pinned, PinUntil: state.PinUntil, Instance: s.id(),
-			PID: state.PID, Shell: state.Shell, Program: state.ProgramLine != ""})
+		program := state.ProgramLine != ""
+		state.ProgramLine, state.Directory = "", ""
+		return writeAttachmentMessage(p, shellReady{Header: requestHeader("ready"), Session: state, TreeKey: key, MachineID: machine, Program: program})
 	}); err != nil {
-		s.clearAttachment(p)
+
 		return s.attachRejected(p, err)
 	}
 	defer func() {
-		s.clearAttachment(p)
+
 		detached, err := p.Disconnect()
 		if err != nil || result != nil && detached.Released {
 			s.reportAttachmentLoss(result, err)
@@ -229,22 +182,14 @@ func (s *shellTask) attach(c net.Conn, m message) (result error) {
 	return s.serveAttachment(p, heartbeat)
 }
 
-func (s *shellTask) clearAttachment(p *sessionAttachment) {
-	s.mu.Lock()
-	if s.attachment == p {
-		s.attachment, s.sourceHost = nil, ""
-	}
-	s.mu.Unlock()
-}
-
 func (s *shellTask) attachRejected(p *sessionAttachment, err error) error {
 	if errors.Is(err, errSessionTerminalEndpoint) {
-		return writeAttachmentMessage(p, message{Type: "fatal", ProtocolVersion: protocolVersion, Error: err.Error()})
+		return writeAttachmentMessage(p, Header{Type: "fatal", ProtocolVersion: protocolVersion, Error: err.Error()})
 	}
 	if errors.Is(err, errSessionUnavailable) {
 		err = fmt.Errorf("shell changed or is unavailable; refresh with ssho pslist")
 	}
-	fatal := message{Type: "fatal"}
+	fatal := Header{Type: "fatal"}
 	if s.hosted {
 		fatal.ProtocolVersion = protocolVersion
 		switch {
@@ -277,15 +222,15 @@ func (s *shellTask) reportAttachmentLoss(cause, err error) {
 	}
 }
 
-func (s *shellTask) detachAttachment(p *sessionAttachment, request message) (bool, error) {
+func (s *shellTask) detachAttachment(p *sessionAttachment, request detachRequest) (bool, error) {
 	var retention *time.Duration
-	if request.Action != "switch" {
+	if !request.Switch {
 		duration := time.Duration(request.TTLNanos)
 		retention = &duration
 	}
 	detached, err := s.session.Detach(p, retention)
 	if _, failed := errors.AsType[pinFailure](err); failed {
-		return false, writeAttachmentMessage(p, message{Type: "pin_failed", Error: err.Error()})
+		return false, writeAttachmentMessage(p, Header{Type: "pin_failed", Error: err.Error()})
 	}
 	if err != nil {
 		s.reportAttachmentLoss(nil, err)
@@ -295,7 +240,7 @@ func (s *shellTask) detachAttachment(p *sessionAttachment, request message) (boo
 			notice = "Shell detached (" + retentionDetail(detached.Screen, detached.PinUntil) + ")"
 		}
 		logutil.WithID(s.registry.log, s.id().String()).Info(notice)
-		err = s.finishDetach(p, message{Type: "detached", Pinned: detached.Pinned, PinUntil: detached.PinUntil})
+		err = s.finishDetach(p, detachNoticeFrame{Header{Type: "detached"}, detached.PinUntil})
 	}
 	return true, err
 }
@@ -310,76 +255,75 @@ func (s *shellTask) serveAttachment(p *sessionAttachment, heartbeat bool) error 
 		if err != nil {
 			return err
 		}
-		if s.hosted && request.Type == "pulse" {
+		switch request.Type {
+		case "pulse":
+			if !s.hosted {
+				return fmt.Errorf("unexpected heartbeat")
+			}
 			heartbeat = true
-			if err := writeAttachmentMessage(p, message{Type: "alive"}); err != nil {
+			if err := writeAttachmentMessage(p, Header{Type: "alive"}); err != nil {
 				return err
 			}
-			continue
-		}
-		if request.Type == "detach" {
-			finished, err := s.detachAttachment(p, request)
+		case "detach":
+			var req detachRequest
+			if err := request.decode(&req); err != nil {
+				return err
+			}
+			finished, err := s.detachAttachment(p, req)
 			if finished || err != nil {
 				return err
 			}
-			continue
-		}
-		switch request.Type {
 		case "input_barrier":
-			ready, err := p.DrainInput(request.TerminalOffset)
+			var barrier inputBarrier
+			if err := request.decode(&barrier); err != nil {
+				return err
+			}
+			ready, err := p.DrainInput(barrier.TerminalOffset)
 			if err != nil {
 				return err
 			}
 			if ready {
-				if err := writeAttachmentMessage(p, message{Type: "input_drained"}); err != nil {
+				if err := writeAttachmentMessage(p, Header{Type: "input_drained"}); err != nil {
 					return err
 				}
 			}
-			continue
 		case "redraw":
 			s.session.Redraw(p)
-			continue
-		}
-		if err := s.attachmentControl(p, request); err != nil {
-			return err
-		}
-	}
-}
-
-func (s *shellTask) attachmentControl(p *sessionAttachment, request message) error {
-	switch request.Type {
-	case "session_targets":
-		return writeAttachmentMessage(p, s.sessionTargets(request))
-	case "console_inventory":
-		return writeAttachmentMessage(p, consoleInventory(request, s.id()))
-	case "resize":
-		if err := s.session.ResizeAttached(p, shellSize(request)); err != nil {
-			return fmt.Errorf("resize terminal: %w", err)
-		}
-		return nil
-	case "sh_child":
-		req := shellSwitchRequest{Command: "sh", Pin: request.Pinned, Directory: s.session.WorkingDirectory(), Environment: s.environment}
-		go func() {
-			if err := s.localShellRoute(nil, p, req); err != nil {
-				_ = writeAttachmentMessage(p, message{Type: "sh_child_error", Error: err.Error()})
+		case "resize":
+			var req resizeTerminal
+			if err := request.decode(&req); err != nil {
+				return err
 			}
-		}()
-		return nil
-	default:
-		return fmt.Errorf("unexpected control message: %s", request.Type)
+			if !req.Size.valid() {
+				return fmt.Errorf("invalid terminal size")
+			}
+			if err := s.session.ResizeAttached(p, req.Size); err != nil {
+				return fmt.Errorf("resize terminal: %w", err)
+			}
+		case "sh_child":
+			var req startChild
+			if err := request.decode(&req); err != nil {
+				return err
+			}
+			child := ShellSwitchRequest{Command: "sh", Pin: req.Pin, Directory: s.session.WorkingDirectory(), Environment: s.environment}
+			go func() {
+				if err := s.localShellRoute(nil, p, child); err != nil {
+					_ = writeAttachmentMessage(p, Header{Type: "sh_child_error", Error: err.Error()})
+				}
+			}()
+		default:
+			return fmt.Errorf("unexpected control message: %s", request.Type)
+		}
 	}
 }
 
-func (s *shellTask) holdTree(conn net.Conn, m message) error {
-	if checkPeerProtocol(m.ProtocolVersion, "client") != nil {
-		return writeMessage(conn, message{Type: "error", Error: "current shell attachment changed"})
-	}
+func (s *shellTask) holdTree(conn net.Conn, m treeHold) error {
 	release, ok := s.session.Hold(m.TreeKey)
 	if !ok {
-		return writeMessage(conn, message{Type: "error", Error: "current shell attachment changed"})
+		return writeControlJSON(conn, Header{Type: "error", Error: "current shell attachment changed"})
 	}
 	defer release()
-	if err := writeMessage(conn, message{Type: "tree_held"}); err != nil {
+	if err := writeControlJSON(conn, Header{Type: "tree_held"}); err != nil {
 		return err
 	}
 	// EOF releases this reservation, including on client or SSH loss.
@@ -483,32 +427,14 @@ func (s *daemonTasks) withImportsLocked(source []string) []string {
 	return append(env, additions...)
 }
 
-func requestShellRetention(c io.ReadWriter, request message) error {
-	request.ProtocolVersion = protocolVersion
-	if err := writeMessage(c, request); err != nil {
-		return err
-	}
-	reply, err := readMessage(c)
-	if err != nil {
-		return err
-	}
-	if reply.Type != "pinned" {
-		return fmt.Errorf("%s: %s", request.Type, reply.Error)
-	}
-	return nil
-}
-
 // A root lease belongs to the frontend. A child on another daemon gets its
 // parent identity and private entry token from this lease.
-func (s *shellTask) serveOwner(c net.Conn, m message) (result error) {
-	if m.Instance != s.id() || m.Owner != 0 || m.Token != "" {
-		return writeMessage(c, message{Type: "error", Error: "shell owner unavailable"})
-	}
-	if err := checkPeerProtocol(m.ProtocolVersion, "shell owner"); err != nil {
-		return writeMessage(c, message{Type: "error", ProtocolVersion: protocolVersion, Error: err.Error()})
+func (s *shellTask) serveOwner(c net.Conn, m shellOwner) (result error) {
+	if m.Instance != s.id() {
+		return writeControlJSON(c, Header{Type: "error", Error: "shell owner unavailable"})
 	}
 	if !s.session.ClaimOwner() {
-		return writeMessage(c, message{Type: "error", ProtocolVersion: protocolVersion, Error: "shell owner unavailable"})
+		return writeControlJSON(c, Header{Type: "error", ProtocolVersion: protocolVersion, Error: "shell owner unavailable"})
 	}
 	defer func() { s.ownerConnectionEnded(result) }()
 	done := make(chan struct{})
@@ -545,23 +471,11 @@ func (s *shellTask) ownerConnectionEnded(cause error) {
 func (s *shellTask) reportScopeEnd(level slog.Level, reason string, stopping bool) {
 	outcome := "Stopping shell after disconnect."
 	if !stopping {
-		state := s.session.Snapshot()
+		state := s.session.Shell()
 		outcome = "Shell remains active."
 		if state.Pinned {
 			outcome = "Shell remains available (" + retentionDetail(state.Screen, state.PinUntil) + ")."
 		}
 	}
 	logutil.WithID(s.registry.log, s.id().String()).Log(context.Background(), level, fmt.Sprintf("%s. %s", reason, outcome))
-}
-
-func (s *shellTask) retainedChildren() []retainedShell {
-	var retained []retainedShell
-	for _, child := range s.session.RetainedChildren() {
-		retained = append(retained, retainedShell{Instance: child.ID, Screen: child.Screen, PinUntil: child.PinUntil})
-	}
-
-	slices.SortFunc(retained, func(a, b retainedShell) int {
-		return cmp.Or(cmp.Compare(a.Host, b.Host), cmp.Compare(a.Instance, b.Instance))
-	})
-	return retained[:min(len(retained), 64)]
 }

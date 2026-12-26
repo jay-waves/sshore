@@ -127,9 +127,9 @@ func (n tunConfig) validate() error {
 	return validateTunnelHost(n.Host)
 }
 
-func runReverseTun(ctx context.Context, request localDaemonRequest, log io.Writer, handoff mountHandoff,
+func runReverseTun(ctx context.Context, config resourceConfig, log io.Writer, handoff mountHandoff,
 	prompt func(context.Context, string) ([]byte, error)) error {
-	config := request.Resource
+
 	tunnel := *config.Tunnel
 	if !tunnel.Reverse {
 		return fmt.Errorf("expected a reverse tunnel")
@@ -137,12 +137,12 @@ func runReverseTun(ctx context.Context, request localDaemonRequest, log io.Write
 	if err := tunnel.validate(); err != nil {
 		return err
 	}
-	ip, stop, done, err := startNativeReverseTunnel(ctx, tunnel, request.Directory, request.Env, prompt, log)
+	ip, stop, done, err := startNativeReverseTunnel(ctx, tunnel, config.Directory, config.Env, prompt, log)
 	if err != nil {
 		return err
 	}
 	defer stop()
-	record := config.record()
+	record := config.resource()
 	record.HostIP = ip.String()
 	if err := handoff(record, nil, func() error {
 		stop()

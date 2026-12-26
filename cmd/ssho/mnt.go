@@ -50,16 +50,16 @@ func validateMountConfig(o mountOptions) error {
 	return nil
 }
 
-type mountHandoff func(ResourceRecord, *registeredMount, resourceStop) error
+type mountHandoff func(Resource, *registeredMount, resourceStop) error
 
-func (tasks *daemonTasks) runNativeMount(parent context.Context, request localDaemonRequest, log io.Writer, handoff mountHandoff,
+func (tasks *daemonTasks) runNativeMount(parent context.Context, config resourceConfig, log io.Writer, handoff mountHandoff,
 	prompt func(context.Context, string) ([]byte, error)) (result error) {
-	config := request.Resource
+
 	o := *config.Mount
 	if err := validateMountConfig(o); err != nil {
 		return err
 	}
-	record := config.record()
+	record := config.resource()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	timeout := time.Duration(o.StartupTimeoutNanos)
@@ -125,7 +125,7 @@ func (tasks *daemonTasks) runNativeMount(parent context.Context, request localDa
 	}
 	cmd := exec.CommandContext(ctx, worker, args...)
 	sys.DetachWorker(cmd)
-	cmd.Dir, cmd.Env, cmd.Stderr = request.Directory, request.Env, log
+	cmd.Dir, cmd.Env, cmd.Stderr = config.Directory, config.Env, log
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -212,7 +212,7 @@ func (tasks *daemonTasks) runNativeMount(parent context.Context, request localDa
 	if !filepath.IsAbs(record.Mountpoint) {
 		return fmt.Errorf("invalid native mount point")
 	}
-	mount := newRegisteredMount(ctx, o, request.Directory, mountStartup{Destination: dest, WindowsPaths: windows})
+	mount := newRegisteredMount(ctx, o, config.Directory, mountStartup{Destination: dest, WindowsPaths: windows})
 	// Closing the command pipe also stops a worker in reconnect backoff.
 	if err := handoff(record, mount, input.Close); err != nil {
 		return err

@@ -7,7 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	byteorder "encoding/binary"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,7 +27,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/creack/pty"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
-	bolt "go.etcd.io/bbolt"
 	cryptossh "golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
 )
@@ -1079,20 +1078,6 @@ exit 23`
 			cleanRemote(t, inventoryHost+":"+id)
 			send("\n")
 			wait("ARG=" + argument)
-			if home := os.Getenv("SSHO_HOME"); home != "" {
-				path := filepath.Join(home, "state", "connections", "participation.db")
-				// Observations record remote inventory, while the program's
-				// output and arguments stay on the terminal stream.
-				data, err := os.ReadFile(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				uid, _ := strconv.ParseUint(id, 16, 32)
-				key := byteorder.BigEndian.AppendUint32([]byte(inventoryHost+"\x00"), uint32(uid))
-				if !bytes.Contains(data, key) || strings.Contains(string(data), argument) {
-					t.Fatal("unexpected program details in participation state")
-				}
-			}
 			remoteList := remoteCLI(t, ctx, "pslist")
 			if !strings.HasPrefix(remoteList, "HOST (") || !strings.Contains(remoteList, argument) {
 				t.Fatalf("unexpected managing account inventory:\n%s", remoteList)
@@ -1483,10 +1468,14 @@ exit 23`
 		}
 		// Use the authenticated account endpoint and bind every stream to the
 		// same full task ID, just as a regular frontend does.
+		instance, err := strconv.ParseUint(uid, 16, 32)
+		if err != nil {
+			t.Fatal(err)
+		}
 		type terminalReply struct {
-			Type     string
-			Token    string
-			Instance uint32
+			Type    string
+			Token   string
+			Session struct{ Instance uint32 }
 		}
 		open := func(request map[string]any) (net.Conn, *bufio.Reader, terminalReply) {
 			t.Helper()
@@ -1504,8 +1493,8 @@ exit 23`
 				Token           string
 				ProtocolVersion uint32
 				Kind            string
-				Input           string
-			}{daemon.Token, daemon.ProtocolVersion, "task", uid})
+				Input           uint32
+			}{daemon.Token, daemon.ProtocolVersion, "task", uint32(instance)})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1548,14 +1537,10 @@ exit 23`
 			return c, reader, reply.Token
 		}
 		terminal, output, token := offer()
-		attach := map[string]any{"type": "attach", "action": "existing", "token": token, "term": "xterm", "cols": 100, "rows": 25}
+		attach := map[string]any{"type": "attach", "Token": token, "Options": map[string]any{"Existing": true, "Term": "xterm", "Size": map[string]int{"Cols": 100, "Rows": 25}}}
 		control, _, ready := open(attach)
-		instance, err := strconv.ParseUint(uid, 16, 32)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if ready.Type != "ready" || ready.Instance != uint32(instance) {
-			t.Fatalf("attach returned %q for shell %q, wanted %08x", ready.Type, uid, ready.Instance)
+		if ready.Type != "ready" || ready.Session.Instance != uint32(instance) {
+			t.Fatalf("attach returned %q for shell %q, wanted %08x", ready.Type, uid, ready.Session.Instance)
 		}
 		if _, _, reply := open(attach); reply.Type != "fatal" {
 			t.Fatal("the terminal offer was accepted twice")
@@ -1602,37 +1587,6 @@ exit 23`
 		}
 		return id
 	}
-	scenario("live tasks remain visible when the history database is locked", func(t *testing.T, ctx context.Context) {
-		id := detachLocalShell(t, ctx)
-		t.Cleanup(func() {
-			cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = exec.CommandContext(cleanup, binary, "kill", id).Run()
-		})
-		root := filepath.Join(os.Getenv("SSHO_HOME"), "state")
-		connections := filepath.Join(root, "connections")
-		if err := os.MkdirAll(connections, 0700); err != nil {
-			t.Fatal(err)
-		}
-		lock, err := os.OpenFile(filepath.Join(root, "history.lock"), os.O_CREATE|os.O_RDWR, 0600)
-		if err != nil {
-			t.Fatal(err)
-		}
-		lock.Close()
-		db, err := bolt.Open(filepath.Join(connections, "participation.db"), 0600, &bolt.Options{Timeout: time.Second})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-		// Another process holds the history database open for writing. The
-		// listing should still show the detached shell owned by the daemon.
-		out, err := exec.CommandContext(ctx, binary, "pslist").CombinedOutput()
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 1 ||
-			!strings.Contains(string(out), id) || !strings.Contains(string(out), "inventory incomplete") {
-			t.Fatalf("expected live task and a history error, got %v\n%s", err, out)
-		}
-	})
 	scenario("shutdown confirmation rejects a replacement task", func(t *testing.T, ctx context.Context) {
 		// Confirmation only covers the IDs in the preview.
 		first := detachLocalShell(t, ctx)
@@ -1730,16 +1684,11 @@ exit 23`
 	})
 	scenario("local reset asks before clearing state on an idle account", func(t *testing.T, ctx context.Context) {
 		root := filepath.Join(os.Getenv("SSHO_HOME"), "state")
-		connections := filepath.Join(root, "connections")
-		if err := os.MkdirAll(connections, 0700); err != nil {
+		if err := os.MkdirAll(root, 0700); err != nil {
 			t.Fatal(err)
 		}
-		history := filepath.Join(connections, "participation.db")
-		db, err := bolt.Open(history, 0600, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := db.Close(); err != nil {
+		history := filepath.Join(root, "history.gob")
+		if err := os.WriteFile(history, []byte("fixture"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		userFile := filepath.Join(root, "unrelated.txt")

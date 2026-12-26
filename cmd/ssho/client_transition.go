@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+
 	"time"
 
 	"github.com/jay-waves/sshore/internal/term"
@@ -18,37 +20,39 @@ type clientTransition struct {
 }
 
 type clientReply struct {
-	kind, id string
-	deadline time.Time
-	timeout  <-chan time.Time
+	kind    string
+	timeout <-chan time.Time
+	done    <-chan lookupResult
 }
 
-func (r *clientReply) await(kind, id string, delay time.Duration) {
-	deadline := time.Now().Add(delay)
-	*r = clientReply{kind: kind, id: id, deadline: deadline, timeout: time.After(time.Until(deadline))}
+type lookupResult struct {
+	targetReply
+	output string
+	err    error
 }
 
 func (r *clientReply) take() clientReply {
-	reply := *r
+	old := *r
 	*r = clientReply{}
-	return reply
+	return old
 }
 
-func (r *clientReply) matches(kind, id string) bool {
-	return r.kind == kind && r.id == id && time.Now().Before(r.deadline)
-}
-
-func (r *clientReply) received(kind, id string) bool {
-	if !r.matches(kind, id) {
-		return false
-	}
-	r.take()
-	return true
+// Each lookup owns its reply channel. Leaving the console drops late replies.
+func (r *clientReply) start(ctx context.Context, kind string, query func(context.Context, *lookupResult) error) {
+	done := make(chan lookupResult, 1)
+	*r = clientReply{kind: kind, done: done}
+	go func() {
+		ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+		defer cancel()
+		var result lookupResult
+		result.err = query(ctx, &result)
+		done <- result
+	}()
 }
 
 type clientDeparture struct {
 	sent          bool
-	ttlNanos      int64
+	ttl           time.Duration
 	byDaemon      bool // The daemon already pinned the session before requesting detach.
 	inputOffset   <-chan uint64
 	replyDeadline <-chan time.Time
@@ -59,11 +63,11 @@ func (d *clientDeparture) reserveTree() bool {
 	return !d.byDaemon && d.next != nil
 }
 
-func (d *clientDeparture) message() message {
+func (d *clientDeparture) message() detachRequest {
 	if d.byDaemon || d.reserveTree() {
-		return message{Type: "detach", Action: "switch"}
+		return detachRequest{Header: Header{Type: "detach"}, Switch: true}
 	}
-	return message{Type: "detach", TTLNanos: d.ttlNanos}
+	return detachRequest{Header: Header{Type: "detach"}, TTLNanos: d.ttl.Nanoseconds()}
 }
 
 func (t *clientTransition) idle() bool {
@@ -114,9 +118,9 @@ func (t *clientTransition) returnToSource(q *clientInputQueue, source options) b
 	return true
 }
 
-func (t *clientTransition) inputBarrier(offset uint64) message {
+func (t *clientTransition) inputBarrier(offset uint64) inputBarrier {
 	t.departure.inputOffset = nil
-	return message{Type: "input_barrier", TerminalOffset: offset}
+	return inputBarrier{Header{Type: "input_barrier"}, offset}
 }
 
 type detachEvent uint8

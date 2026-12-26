@@ -13,9 +13,6 @@ import (
 )
 
 // Peer advertisements are advisory; only daemon socket leases establish activity.
-type peerRecord = PeerTask
-type hostInfo = HostInfo
-
 const maxRemoteTaskSize = 8192
 
 func localHostname() string {
@@ -23,7 +20,7 @@ func localHostname() string {
 	return cleanText(name)
 }
 
-func localHostInfo() hostInfo {
+func localHostInfo() HostInfo {
 	info := localHostPlatform()
 	info.Hostname = localHostname()
 	info.Arch = runtime.GOARCH
@@ -50,8 +47,8 @@ func formatUptime(seconds uint64) string {
 	return fmt.Sprintf("%02d:%02d", int(d/time.Hour), int(d/time.Minute)%60)
 }
 
-func localHostPlatform() hostInfo {
-	var info hostInfo
+func localHostPlatform() HostInfo {
+	var info HostInfo
 	if platform, _, version, err := host.PlatformInformation(); err == nil {
 		if platform == "ubuntu" {
 			platform = "Ubuntu"
@@ -62,7 +59,7 @@ func localHostPlatform() hostInfo {
 	return info
 }
 
-func validateRemoteTask(t peerRecord) error {
+func validateRemoteTask(t PeerTask) error {
 	if t.UID == 0 {
 		return fmt.Errorf("invalid peer identity")
 	}
