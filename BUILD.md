@@ -112,6 +112,11 @@ Use `-R mount` or `-R tunnel` with CTest to filter cases. Register new source fi
 [tests/native/CMakeLists.txt](tests/native/CMakeLists.txt). Keep service setup and
 [connected SFTP scenarios](docs/native-mount.md#test-without-mounting) in Go.
 
+The [tunnel deadline tests](tests/native/tunnel_relay.cpp) use the production 30-second
+handshake and 60-second half-close timers. Run them explicitly with
+`target/windows-x64/bin/ssho-native-tests.exe --no-skip --test-case='tunnel-deadline*'`
+or the corresponding Linux executable.
+
 Build the fixture before running focused integration suites. Use `-R integration-mount`,
 `-R integration-tunnel` or `-R integration-shell` to select a suite.
 

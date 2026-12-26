@@ -41,6 +41,10 @@ operations can still run when shell delegation is unavailable. See
 The Go client checks host trust and file permissions. Background reconnects need an
 already trusted host key on every hop. The [authentication code](../internal/ssh/auth.go)
 defaults to 3072-bit RSA keys. Use `-v` to inspect key selection and negotiated algorithms.
+
+The Go SSH client checks whether the server accepts a public key before signing, even
+when you specify a single unencrypted identity. For [encrypted identities](../tests/integration/ssh_trust_policy_test.go),
+the client waits for acceptance before prompting for a passphrase.
 The [configuration parser](../internal/ssh/config.go) rejects executable hooks, agent
 forwarding and explicit agent or PKCS#11 providers. Set `IdentityAgent` and `PKCS11Provider`
 to `none` to disable them. See the [trust policy tests](../tests/integration/ssh_trust_policy_test.go).
