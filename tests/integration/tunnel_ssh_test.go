@@ -5,6 +5,7 @@ package tests_test
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
@@ -14,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hashicorp/yamux"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -75,26 +75,48 @@ func TestTunnelSSH(t *testing.T) {
 				check(raw.SetDeadline(deadline))
 				if reverse {
 					// Emulate the Linux capture peer without installing eBPF rules.
-					cfg := yamux.DefaultConfig()
-					cfg.MaxStreamWindowSize = 512 << 10
-					mux, err := yamux.Server(ch, cfg)
-					check(err)
-					defer mux.Close()
-					setup, err := mux.AcceptStream()
-					check(err)
+					// The initiator sends SYN and DATA|FIN together. Hashicorp
+					// yamux can lose the pending ACK if FIN precedes AcceptStream.
+					// Model the native peer directly for this single exchange.
+					type header struct {
+						Version, Type  uint8
+						Flags          uint16
+						Stream, Length uint32
+					}
+					const (
+						data          = 0
+						windowUpdate  = 1
+						syn, ack, fin = 1, 2, 4
+						window        = 256 << 10
+					)
+					expect := func(want header) {
+						t.Helper()
+						var got header
+						check(binary.Read(ch, binary.BigEndian, &got))
+						if got != want {
+							t.Fatalf("setup header %+v, want %+v", got, want)
+						}
+					}
+					expect(header{0, windowUpdate, syn, 1, window})
+					check(binary.Write(ch, binary.BigEndian, header{0, windowUpdate, ack, 1, window}))
+					expect(header{0, data, fin, 1, 69})
 					var request [69]byte
-					_, err = io.ReadFull(setup, request[:])
+					_, err = io.ReadFull(ch, request[:])
 					check(err)
-					if setup.StreamID() != 1 || string(request[:]) != "\x01\x01\x01\x00\x00"+resource {
+					if string(request[:]) != "\x01\x01\x01\x00\x00"+resource {
 						t.Fatalf("unexpected reverse setup %x", request)
 					}
 					if scenario == "rejected" {
 						return raw.Close()
 					}
-					_, err = setup.Write([]byte{1, 0, 42})
+					check(binary.Write(ch, binary.BigEndian, header{0, data, fin, 1, 3}))
+					_, err = ch.Write([]byte{1, 0, 42})
 					check(err)
 					line, err := ready.ReadString('\n')
-					check(err)
+					if err != nil {
+						t.Fatalf("reverse readiness %q: %v (worker: %v)", line, err, cmd.Wait())
+					}
+
 					if strings.TrimSpace(line) != "READY 127.9.0.42" {
 						t.Fatalf("reverse readiness %q", line)
 					}
