@@ -144,7 +144,8 @@ func Serve(conn io.ReadWriteCloser, handle func(*Session)) error {
 	defer mux.Close()
 	for {
 		s, err := pair(mux.AcceptStream)
-		if errors.Is(err, io.EOF) || errors.Is(err, yamux.ErrSessionShutdown) {
+		// A final stream FIN can hit the closed peer before the reader sees EOF.
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, yamux.ErrSessionShutdown) {
 			return nil
 		}
 		if err != nil {

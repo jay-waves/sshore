@@ -1,6 +1,11 @@
 # 待解决问题与验证
 
-现有分工见[网络架构](network.md)。探索性方案见 [TODO](TODO.md)。
+架构已冻结，分工见[网络架构](network.md)。Go 负责 CLI、守护进程、SSH 和 PTY，
+C++ 保留挂载与隧道 worker。[探索性方案](TODO.md) 不纳入本轮收尾。
+
+本轮已通过 Windows x64 预设测试、原生挂载集成、Fedora WSL 的 Go 单测，
+以及 [AccountChannels 和 NativePTY](../tests/integration/vsock_windows_test.go)。
+下列真实环境和异常路径仍需单独验证。
 
 ## SSH 与会话
 

@@ -131,6 +131,15 @@ func TestBackpressureAndHalfClose(t *testing.T) {
 	}
 }
 
+func TestClosedWorkerPipe(t *testing.T) {
+	client, worker := net.Pipe()
+	defer client.Close()
+	worker.Close()
+	if err := Serve(worker, func(*Session) { t.Error("unexpected session") }); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestStartupFailure(t *testing.T) {
 	c := testClient(t, func(s *Session) {
 		s.ReceiveStart()
