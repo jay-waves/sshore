@@ -19,7 +19,7 @@ integration_test(mount "^Test(MountEndMarkers|MountDirectoryWatch|MountRealPathS
 set(pattern "CLI|ServiceProtocol|MountDirectoryWatch|MountRealPathStat")
 string(APPEND pattern "|NativeMount.*|NativeFileServer.*|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication")
 if(WIN32)
-    string(APPEND pattern "|WindowsWorkerTerminal|WindowsConPTY|WindowsInventoryReadPreservesDatabasePermissions|WindowsBreakaway"
+    string(APPEND pattern "|WindowsWorkerTerminal|WindowsCorePTY|WindowsInventoryReadPreservesDatabasePermissions|WindowsBreakaway"
         "|WindowsInstallWaitsForExecutable|WindowsMount|WindowsMountFileOperations")
     add_custom_target(fast-daemon
         COMMAND ${go_cmd} build -tags=testclock -o "${bin}/fast-daemon.exe" ./cmd/sshore
@@ -29,7 +29,7 @@ if(WIN32)
 else()
     string(APPEND pattern "|OpenSSH|ShellCgroup|MountWorkerShutdown|MountEndMarkers")
 endif()
-integration_test(shell "^Test(PlainShellReuse|WindowsWorkerTerminal|WindowsConPTY|WindowsBreakaway|ServiceProtocol)$"
+integration_test(shell "^Test(PlainShellReuse|WindowsWorkerTerminal|WindowsCorePTY|WindowsBreakaway|ServiceProtocol)$"
     "SSHO_TEST_CLIENT=${client}" ${shell_env})
 
 file(WRITE "${CMAKE_BINARY_DIR}/pattern" "^Test(${pattern})$")

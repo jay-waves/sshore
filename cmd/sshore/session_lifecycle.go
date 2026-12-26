@@ -154,7 +154,8 @@ func (t *terminalSession) RetainedChildren() []retainedChild {
 	for _, child := range t.manager.forest.children(t.node) {
 		child.guard.Lock()
 		if child.node.Parent() == t.node && !child.exited() && !child.stoppingLocked() && child.pinnedAt(now) {
-			retained = append(retained, retainedChild{Key: child.node.id, ID: child.id, PinUntil: *child.pinUntil})
+			_, until := child.pinStateLocked()
+			retained = append(retained, retainedChild{Key: child.node.id, ID: child.id, PinUntil: until})
 		}
 		child.guard.Unlock()
 	}
@@ -162,21 +163,21 @@ func (t *terminalSession) RetainedChildren() []retainedChild {
 }
 
 func (t *terminalSession) pinnedAt(now time.Time) bool {
-	return t.pinUntil != nil && (t.pinUntil.IsZero() || now.Before(*t.pinUntil))
+	return t.screen || t.pinUntil != nil && (t.pinUntil.IsZero() || now.Before(*t.pinUntil))
 }
 
 func (t *terminalSession) pinStateLocked() (bool, time.Time) {
 	if t.pinUntil == nil {
-		return false, time.Time{}
+		return t.screen, time.Time{}
 	}
 	return true, *t.pinUntil
 }
 
 // PinActive records retention without releasing the terminal.
-func (t *terminalSession) PinActive(expected *sessionAttachment, ttl time.Duration) (*sessionAttachment, time.Time, error) {
+func (t *terminalSession) PinActive(ttl time.Duration) (*sessionAttachment, time.Time, error) {
 	t.guard.Lock()
 	active := t.active
-	if active == nil || expected != nil && active != expected {
+	if active == nil {
 		t.guard.Unlock()
 		return nil, time.Time{}, errors.New("shell has no active attachment")
 	}
@@ -192,6 +193,9 @@ func (t *terminalSession) pinLocked(ttl time.Duration) error {
 	}
 	if t.exited() || t.stoppingLocked() || !t.startedLocked() {
 		return errors.New("shell is ending or has not started")
+	}
+	if t.screen {
+		return nil
 	}
 	var deadline time.Time
 	if ttl != 0 {
@@ -212,8 +216,11 @@ func (t *terminalSession) unretained(now time.Time) bool {
 	if parent := t.node.Parent(); parent != nil && parent.Ended() {
 		t.scopeLost = true
 	}
+	if t.pinnedAt(now) {
+		return false
+	}
 	if t.pinUntil != nil {
-		if t.pinnedAt(now) || t.scopeLost && t.active != nil {
+		if t.scopeLost && t.active != nil {
 			return false
 		}
 		t.pinUntil = nil

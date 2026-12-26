@@ -40,6 +40,7 @@ const consoleHelp = `pslist (ps)       Show task details
 list (ls)         List known destinations
 attach [ID]  Resume a session (alias: a)
 shell Open a temporary shell (alias: sh)
+screen Open a shell that survives disconnects
 exit              Close the command console`
 
 func openCommandConsole(ctx context.Context, send func(clientEvent), hostname, directory string, width, rows int, color, attached bool) *commandConsole {
@@ -112,7 +113,7 @@ type consoleCompleter struct {
 func (completion consoleCompleter) Do(line []rune, pos int) ([][]rune, int) {
 	prefix := string(line[:pos])
 	word := prefix
-	candidates := []string{"attach", "exit", "help", "shell", "pslist", "list"}
+	candidates := []string{"attach", "exit", "help", "shell", "screen", "pslist", "list"}
 	if completion.attached {
 		candidates = append(candidates, "detach")
 	}
@@ -164,7 +165,7 @@ func parseConsoleCommand(line string, attached bool) (cliArguments, error) {
 		if !attached {
 			return cliArguments{}, usage("detach requires an attached shell")
 		}
-	case "attach", "shell", "pslist", "list":
+	case "attach", "shell", "screen", "pslist", "list":
 	default:
 		return cliArguments{}, usage("unknown command %q", args[0])
 	}
@@ -360,7 +361,7 @@ func runRootConsole(current options, panel *clientConsole, problem string, ended
 			}
 		}()
 	}
-	body := "No shell attached. Use attach or shell, or type exit to leave."
+	body := "No shell attached. Use attach, shell or screen, or type exit to leave."
 	if problem != "" {
 		body += "\n" + cleanText(problem)
 	}

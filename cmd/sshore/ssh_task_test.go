@@ -6,6 +6,27 @@ import (
 	"testing"
 )
 
+func TestScreenStartup(t *testing.T) {
+	for _, name := range []string{"shell", "screen"} {
+		parsed, err := cliCommands[name].parse([]string{"work", "-p", "2222", "--no-profile"}, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o, err := shellOptions(parsed, selectedTask{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o.command != "sh" || o.auditCommand != name || o.host != "work" || !o.noProfile || o.pin != (name == "screen") {
+			t.Fatalf("%s startup: %+v", name, o)
+		}
+	}
+	for _, flag := range []string{"-T", "--breakaway", "--ttl"} {
+		if _, err := cliCommands["screen"].parse([]string{flag, "--", "echo"}, "screen"); err == nil {
+			t.Errorf("screen accepted %s", flag)
+		}
+	}
+}
+
 func TestPlainRemoteShellGate(t *testing.T) {
 	base := options{command: "sh", host: "work"}
 	if !canPlainRemoteShell(base) {

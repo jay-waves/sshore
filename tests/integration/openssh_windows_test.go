@@ -217,7 +217,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 		return reply
 	}
 	// Each scenario owns its deadline and account daemon. An idle daemon from
-	// an earlier scenario may have exited, and a ConPTY frontend cannot
+	// an earlier scenario may have exited, and a CorePTY frontend cannot
 	// start a replacement outside its enclosing test job.
 	type terminalRun func(verb, target string, args []string, steps func(func(string), terminalWait))
 	client := func(t *testing.T) (context.Context, func(...string) *exec.Cmd, terminalRun) {

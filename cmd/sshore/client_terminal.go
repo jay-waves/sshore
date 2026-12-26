@@ -20,16 +20,13 @@ type terminalReadBuffer [32 * 1024]byte
 
 var terminalReadBuffers = sync.Pool{New: func() any { return new(terminalReadBuffer) }}
 
-func watchAttachmentHeartbeat(abort func(), emit func(clientEvent), enabled bool) (func(clientEvent), func()) {
+func watchAttachmentHeartbeat(abort func(), emit func(clientEvent)) (func(clientEvent), func()) {
 	replies := make(chan struct{}, 1)
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
 		timeout := time.NewTimer(heartbeatTimeout)
 		defer timeout.Stop()
-		if !enabled {
-			timeout.Stop()
-		}
 		for {
 			select {
 			case <-stop:
@@ -45,14 +42,12 @@ func watchAttachmentHeartbeat(abort func(), emit func(clientEvent), enabled bool
 		}
 	}()
 	return func(e clientEvent) {
-			if e.m != nil && (e.m.Type == "alive" || e.m.Type == "persisted") {
+			if e.m != nil && e.m.Type == "alive" {
 				select {
 				case replies <- struct{}{}:
 				default:
 				}
-				if e.m.Type == "alive" {
-					return
-				}
+				return
 			}
 			emit(e)
 		}, func() {

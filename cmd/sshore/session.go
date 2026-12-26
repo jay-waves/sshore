@@ -90,7 +90,8 @@ type terminalSession struct {
 	modes              term.InputState
 	reports            term.DirectoryReport
 	directory          string
-	pinUntil           *time.Time  // nil is unpinned, zero time is an indefinite pin.
+	screen             bool
+	pinUntil           *time.Time  // Detach deadline. Zero waits indefinitely for attach.
 	timer              *time.Timer // sessionStartup expiry before Start, pin expiry after Start.
 	scopeLost          bool
 	ownerClaimed       bool
@@ -297,6 +298,10 @@ func (t *terminalSession) Attach(owner *sessionAttachment, req attachOptions, re
 	if err == nil {
 		owner.input = &inputLease{terminal: t.terminal, claim: r.claim}
 		t.active = owner
+		if t.pinUntil != nil {
+			t.pinUntil = nil
+			t.stopTimer()
+		}
 		if r.adopted {
 			t.scopeLost = false
 			t.watchParent(r.parent)
@@ -348,11 +353,7 @@ func (t *terminalSession) prepareAttachment(req attachOptions) (sessionSnapshot,
 		if err := t.startLocked(req.Startup, req.Size, req.Term); err != nil {
 			return sessionSnapshot{}, initial, err
 		}
-		if req.Pin {
-			if err := t.pinLocked(0); err != nil {
-				return sessionSnapshot{}, initial, err
-			}
-		}
+		t.screen = req.Pin
 	} else {
 		if req.Startup.configured() {
 			return sessionSnapshot{}, initial, errors.New("startup options require a new managed shell")
@@ -361,7 +362,10 @@ func (t *terminalSession) prepareAttachment(req attachOptions) (sessionSnapshot,
 			return sessionSnapshot{}, initial, err
 		}
 	}
-	return t.snapshotLocked(), initial, nil
+	state := t.snapshotLocked()
+	// Advertise the post-attach policy, but keep retention until the handoff succeeds.
+	state.Pinned, state.PinUntil = t.screen, time.Time{}
+	return state, initial, nil
 }
 
 type detachment struct {

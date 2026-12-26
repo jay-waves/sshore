@@ -79,18 +79,14 @@ func (s *shellTask) serveTask(c net.Conn, m message) error {
 		return s.attach(c, m)
 	case "shell_owner":
 		return s.serveOwner(c, m)
-	case "detach", "persist":
+	case "detach":
 		if err := checkPeerProtocol(m.ProtocolVersion, "client"); err != nil {
 			return writeMessage(c, message{Type: "error", Error: err.Error()})
 		}
-		active, until, err := s.session.PinActive(nil, time.Duration(m.TTLNanos))
+		active, until, err := s.session.PinActive(time.Duration(m.TTLNanos))
 		reply = message{Type: "pinned", PinUntil: until}
 		if err == nil {
-			notification := "detach_requested"
-			if m.Type == "persist" {
-				notification = "persisted"
-			}
-			err = writeAttachmentMessage(active, message{Type: notification})
+			err = writeAttachmentMessage(active, message{Type: "detach_requested"})
 		}
 		if err != nil {
 			reply = message{Type: "error", Error: err.Error()}
@@ -326,15 +322,6 @@ func (s *shellTask) serveAttachment(p *sessionAttachment, heartbeat bool) error 
 			continue
 		}
 		switch request.Type {
-		case "persist":
-			reply := message{Type: "persisted"}
-			if _, _, err := s.session.PinActive(p, 0); err != nil {
-				reply = message{Type: "pin_failed", Error: err.Error()}
-			}
-			if err := writeAttachmentMessage(p, reply); err != nil {
-				return err
-			}
-			continue
 		case "input_barrier":
 			ready, err := p.DrainInput(request.TerminalOffset)
 			if err != nil {

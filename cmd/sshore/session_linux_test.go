@@ -131,7 +131,7 @@ func TestTerminalSession(t *testing.T) {
 	if retained := parent.RetainedChildren(); len(retained) != 0 {
 		t.Fatalf("unpinned child listed for retention: %v", retained)
 	}
-	_, until, err := child.PinActive(nil, time.Hour)
+	_, until, err := child.PinActive(time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,19 @@ func TestTerminalSession(t *testing.T) {
 		t.Fatalf("retained children after timed detach = %v, want [%v]", got, want)
 	}
 
+	client, terminal := net.Pipe()
+	failed := newAttachment(terminal)
+	err = child.Attach(failed, attachOptions{Existing: true, TreeKey: root.key, Size: ptySize{Cols: 80, Rows: 24}}, func(string, sessionSnapshot) error { return io.ErrClosedPipe })
+	failed.Close()
+	_ = client.Close()
+	if err != io.ErrClosedPipe || child.Snapshot().PinUntil != until {
+		t.Fatalf("failed attach lost retention: %v", err)
+	}
+
 	resumed := attach(child, root.key, sessionStartup{}, true)
+	if resumed.state.Pinned || child.Snapshot().Pinned {
+		t.Fatal("successful attach retained the detach deadline")
+	}
 	expectState(resumed, "report", "child", first.state.PID)
 	// Losing the data channel releases input even with no control protocol.
 	if err := resumed.conn.Close(); err != nil {

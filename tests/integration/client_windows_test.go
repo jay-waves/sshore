@@ -21,7 +21,7 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// The frontend runs inside the harness ConPTY's job. Start the real account
+// The frontend runs inside the harness CorePTY's job. Start the real account
 // daemon outside that job so its lifetime can span two frontend processes.
 func windowsClient(t *testing.T) (context.Context, func(...string) *exec.Cmd) {
 	t.Helper()
@@ -88,7 +88,7 @@ func windowsTerminalSession(t *testing.T, ctx context.Context, cmd *exec.Cmd, ru
 	terminal := startFixtureTerminal(t, ctx, cmd, 180)
 	defer terminal.Close()
 	transcript := terminalDialogue(t, terminal, func(send func(string), wait terminalWait) {
-		// ConPTY paints text with cursor movement and can omit the final newline.
+		// CorePTY paints text with cursor movement and can omit the final newline.
 		run(terminal, send, func(marker string, _ ...bool) string { return wait(marker, true) })
 	})
 	return transcript, terminal.Wait()
@@ -148,7 +148,7 @@ func waitForSilentPeerExpiry(t *testing.T) {
 	}
 }
 
-func TestWindowsConPTY(t *testing.T) {
+func TestWindowsCorePTY(t *testing.T) {
 	t.Run("idle shell follows window changes without a keypress", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		out, err := windowsTerminalSession(t, ctx, command("sh"), func(terminal *fixtureTerminal, send func(string), wait terminalWait) {
@@ -197,45 +197,48 @@ func TestWindowsConPTY(t *testing.T) {
 
 	t.Run("client exit follows retention policy", func(t *testing.T) {
 		ctx, command := windowsClient(t)
-		for _, persist := range []bool{false, true} {
-			cmd := command("shell")
-			terminal := startFixtureTerminal(t, ctx, cmd, 100)
-			reader := bufio.NewReader(terminal)
-			wait := func(marker string, _ ...bool) string {
-				t.Helper()
-				var output strings.Builder
-				for !strings.Contains(output.String(), marker) {
-					b, err := reader.ReadByte()
-					if err != nil {
-						t.Fatalf("waiting for %s: %v", marker, err)
+		for _, name := range []string{"shell", "screen"} {
+			for _, resume := range []bool{false, true} {
+				t.Logf("%s resume=%v", name, resume)
+				persist := name == "screen"
+				var id string
+				connect := func(cmd *exec.Cmd, detach bool) {
+					terminal := startFixtureTerminal(t, ctx, cmd, 180)
+					defer terminal.Close()
+					terminalDialogue(t, terminal, func(_ func(string), wait terminalWait) {
+						wait("\x1b]0;ssho: :", true)
+						current := strings.TrimSuffix(wait("\a", true), "\a")
+						if id != "" && id != current {
+							t.Fatalf("attached %q, want %q", current, id)
+						}
+						if len(current) != 8 {
+							t.Fatalf("invalid shell ID %q", current)
+						}
+						id = current
+						if detach {
+							d := command("detach", "--ttl", "1h")
+							d.Env = append(d.Environ(), "SSHO_ID="+id)
+							windowsRun(t, d)
+						}
+						terminal.Close()
+					})
+				}
+				connect(command(name), resume)
+				if resume {
+					connect(command("attach", id), false)
+				}
+				deadline := time.Now().Add(10 * time.Second)
+				for {
+					list := string(windowsRun(t, command("pslist")))
+					present := strings.Contains(list, id)
+					if present == persist {
+						break
 					}
-					output.WriteByte(b)
+					if time.Now().After(deadline) {
+						t.Fatalf("shell retention after client exit: %s", list)
+					}
+					time.Sleep(100 * time.Millisecond)
 				}
-				return output.String()
-			}
-			id := connectedID(t, wait, "")
-			if persist {
-				if _, err := io.WriteString(terminal, "\x02s"); err != nil {
-					t.Fatal(err)
-				}
-				wait("ssho>")
-				if _, err := io.WriteString(terminal, "detach --persist\r"); err != nil {
-					t.Fatal(err)
-				}
-				wait("will survive disconnects")
-			}
-			terminal.Close()
-			deadline := time.Now().Add(10 * time.Second)
-			for {
-				list := string(windowsRun(t, command("pslist")))
-				present := strings.Contains(list, id)
-				if present == persist {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("shell retention after client exit: %s", list)
-				}
-				time.Sleep(100 * time.Millisecond)
 			}
 		}
 	})
@@ -377,7 +380,7 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 		wait("ssho>", true)
 		send("exit\r")
 	})
-	if out := string(windowsRun(t, command("pslist"))); strings.Contains(out, "(conpty)") {
+	if out := string(windowsRun(t, command("pslist"))); strings.Contains(out, code) {
 		t.Fatalf("exited shell still registered:\n%s", out)
 	}
 }

@@ -899,12 +899,10 @@ exit 23`
 			}
 		}()
 		configFile := proxyConfig(t, proxy)
-		launch := exec.CommandContext(ctx, binary, "sh", host, "--no-profile", "-F", configFile)
+		launch := exec.CommandContext(ctx, binary, "screen", host, "--no-profile", "-F", configFile)
 		var uid string
 		runOpenSSHTerminal(t, ctx, launch, func(send func(string), wait terminalWait) {
 			wait("Connected " + host + ":")
-			send("ssho detach --persist\n")
-			wait("will survive disconnects")
 			send("state=original; printf 'READY_%s=%s\\n' id \"$SSHO_ID\"\n")
 			_, uid, _ = strings.Cut(strings.TrimSpace(ansi.Strip(wait("READY_id="))), "READY_id=")
 			if len(uid) != 8 {
@@ -990,11 +988,9 @@ exit 23`
 		}()
 		var originalID string
 		var replacementID string
-		cmd := exec.CommandContext(ctx, binary, "sh", host, "--no-profile", "-F", proxyConfig(t, proxy))
+		cmd := exec.CommandContext(ctx, binary, "screen", host, "--no-profile", "-F", proxyConfig(t, proxy))
 		out, err := runTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
 			originalID = connectedID(t, wait, host)
-			send("ssho detach --persist\n")
-			wait("will survive disconnects")
 			(<-first).Close()
 			wait("Reconnecting")
 			remoteCLI(t, ctx, "kill", originalID)

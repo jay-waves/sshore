@@ -333,9 +333,9 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		}
 	}
 	emitAttachment := emit
-	if request.Heartbeat {
+	if heartbeat {
 		var stopHeartbeat func()
-		emitAttachment, stopHeartbeat = watchAttachmentHeartbeat(o.reusable.abort, emit, heartbeat)
+		emitAttachment, stopHeartbeat = watchAttachmentHeartbeat(o.reusable.abort, emit)
 		defer stopHeartbeat()
 	}
 	readAttachmentEvents(ctx, control, terminalStream, emitAttachment)
@@ -520,18 +520,15 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 		return errors.New("terminal input stalled; closing connection; reconnect to check the shell")
 	}
 	detachFromConsole := func(request message) error {
-		if request.Type == "persist" {
-			return streamMessage(control, request)
-		}
 		if !transition.queueDetach(inputQueue, nil, &clientDeparture{ttlNanos: request.TTLNanos}) {
 			console.show("Terminal input queue is busy. Try again.")
 			return nil
 		}
 		return closeConsole()
 	}
-	startChild := func() error {
+	startChild := func(pin bool) error {
 		pending.await("sh_child", "", 30*time.Second)
-		return streamMessage(control, message{Type: "sh_child"})
+		return streamMessage(control, message{Type: "sh_child", Pinned: pin})
 	}
 	requestSessionTargets := func(purpose, ref string) error {
 		consoleRequest++
@@ -584,13 +581,10 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	}
 	// A remote frame proves the attachment was seen. Sample it off the terminal I/O path.
 	var heartbeatTicks <-chan time.Time
-	enableHeartbeat := func() {
+	if heartbeat {
 		pulse := time.NewTicker(heartbeatInterval)
 		context.AfterFunc(ctx, pulse.Stop)
 		heartbeatTicks = pulse.C
-	}
-	if heartbeat {
-		enableHeartbeat()
 	}
 	for {
 		if next := display.echo.Deadline(); next != echoDeadline {
@@ -709,15 +703,15 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 						if err := leaveConsole(); err != nil {
 							return 255, err
 						}
-					case "shell":
+					case "shell", "screen":
 						if command.task.scope != taskLocal || command.startupDirectory != "" || len(command.values) != 0 {
-							console.show("Usage: shell")
+							console.show("Usage: " + command.command)
 							break
 						}
 						if err := closeConsole(); err != nil {
 							return 1, err
 						}
-						if err := startChild(); err != nil {
+						if err := startChild(command.command == "screen"); err != nil {
 							return 255, err
 						}
 					case "attach":
@@ -745,7 +739,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 					switch e.keyAction {
 					case term.KeyNew:
 						if transition.departure == nil && pending.kind == "sh_child" {
-							keyErr = startChild()
+							keyErr = startChild(false)
 						}
 					case term.KeyAttach:
 						if transition.idle() {
@@ -945,15 +939,6 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 					} else {
 						notice(termui.Warning, "\r\n[ssho] %s\r\n", cleanText(e.m.Error))
 					}
-				case "persisted":
-					if request.Heartbeat && !heartbeat {
-						heartbeat = true
-						enableHeartbeat()
-					}
-					if err := leaveConsole(); err != nil {
-						return 1, err
-					}
-					notice(termui.Info, "\r\n[ssho] Shell %s will survive disconnects.\r\n", o.instance.String())
 				case "detach_requested":
 					if err := closeConsole(); err != nil {
 						return 1, err

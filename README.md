@@ -49,11 +49,11 @@ ssho pslist           # Find the task ID
 ssho attach 7b3a91    # Resume by unique ID prefix
 ssho attach pi        # Resume the latest detached root on pi
 
-ssho detach --persist  # Protect the current shell while staying attached
+ssho screen pi        # Start a shell that survives unexpected disconnects
 ```
 
-`Ctrl+B d` also detaches and keeps the task running. While a parent shell is
-alive, it owns reattachment to its child.
+`Ctrl+B d` also detaches. A normal shell stays protected until the next successful attach.
+While a parent shell is alive, it owns reattachment to its child.
 
 Use `ssho pslist` to see tasks and `ssho kill ID` to stop one. Stopping a
 terminal can discard unsaved work. `Ctrl+B s` opens the

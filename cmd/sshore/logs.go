@@ -69,16 +69,13 @@ func auditCommand(parsed cliArguments, run func() (int, error)) (int, error) {
 		success = "mount_established"
 	case "detach":
 		success = "shell_detach_accepted"
-		if parsed.has("--persist") {
-			success = "shell_persist_accepted"
-		}
 	case "copy-id":
 		success = "public_key_authorized"
 	case "kill":
 		if !parsed.has("--all") {
 			success = "tasks_stopped"
 		}
-	case "shell", "attach":
+	case "shell", "screen", "attach":
 		// Attachment readiness and program completion are reported at their source.
 	default:
 		return run()

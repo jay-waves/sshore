@@ -71,11 +71,12 @@ On the SSH host, the current remote shell is shown under the client and server h
 
 A temporary shell follows its starting client and, for a same-host child, its parent.
 The daemon tracks a local owner through its open connection, so sleep alone preserves
-the shell. A **pin** keeps the shell running after the owner disconnects.
-Use `ssho detach --persist` to protect the current shell from disconnects while
-remaining attached. If an interactive SSH connection to a pinned task drops,
-the client tries to reattach the original task over the same SSH route. This also applies
-after a manual `ssho attach ID`. The delay doubles from one second
+the shell. Start with `ssho screen` instead of `ssho shell` to keep a shell alive across
+disconnects, including after a manual attach. Exit the shell or use `ssho kill ID` to end it.
+`screen` allocates a PTY even when given a command. Use `shell` for non-PTY commands.
+
+If the interactive SSH connection to a screen session drops, the client tries to reattach
+the original task over the same SSH route. The delay doubles from one second
 to a maximum of 16 seconds. Retries continue through temporary network failures.
 Ctrl+C cancels the wait or the current connection attempt.
 The client discards keystrokes entered while disconnected and uses existing SSH trust
@@ -86,8 +87,10 @@ The daemon releases the old attachment's terminal so the task can accept a new c
 If a child still belongs to a live parent, open the parent's command console and
 enter `attach ID` to resume it.
 
-Explicit detach records retention before releasing the terminal and keeps the parent
-relationship. A retained child becomes a root when its parent exits and keeps its
+For a normal shell, `ssho detach` or Ctrl+B d protects the session until the next successful
+attach. A failed attach leaves protection intact. `ssho detach --ttl 2h` limits that wait to
+two hours. A detach deadline never shortens a screen session's lifetime.
+Detach preserves the parent relationship. A retained child becomes a root when its parent exits and keeps its
 own descendants.
 
 A keyboard or console detach first waits for queued input to reach the PTY. If that wait

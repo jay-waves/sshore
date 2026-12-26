@@ -92,12 +92,6 @@ func runDaemonCommand(cliArguments) (int, error) {
 
 func detachMessage(parsed cliArguments) (message, error) {
 	m := message{Type: "detach"}
-	if parsed.has("--persist") && parsed.has("--ttl") {
-		return m, usage("--persist and --ttl are mutually exclusive")
-	}
-	if parsed.has("--persist") {
-		m.Type = "persist"
-	}
 	if parsed.has("--ttl") {
 		ttl := parsed.duration("--ttl", 0)
 		if ttl <= 0 {
@@ -121,7 +115,7 @@ func runDetach(parsed cliArguments) (int, error) {
 
 func runShell(parsed cliArguments) (int, error) {
 	debugf("preparing shell: command=%s scope=%d host=%s", parsed.command, parsed.task.scope, parsed.task.host)
-	if runtime.GOOS == "windows" && (parsed.command == "sh" || parsed.command == "shell") && parsed.task.scope == taskSSH {
+	if runtime.GOOS == "windows" && parsed.task.scope == taskSSH {
 		registered, _ := sys.IsWSLRegistered(parsed.task.host)
 		if registered {
 			if len(parsed.ssh) != 0 {
@@ -145,7 +139,7 @@ func runShell(parsed cliArguments) (int, error) {
 		return 2, err
 	}
 	stdinTTY := xterm.IsTerminal(int(os.Stdin.Fd()))
-	wantPTY := len(o.argv) == 0
+	wantPTY := o.pin || len(o.argv) == 0
 	switch parsed.terminalMode {
 	case "-t":
 		wantPTY = stdinTTY
@@ -159,6 +153,9 @@ func runShell(parsed cliArguments) (int, error) {
 		wantPTY = true
 	case "-T":
 		wantPTY = false
+	}
+	if o.pin && !wantPTY {
+		return 2, usage("screen requires a PTY; use -tt with redirected input")
 	}
 	o.redirectedPTY = wantPTY && parsed.terminalMode != "" && (!stdinTTY || !xterm.IsTerminal(int(os.Stdout.Fd())))
 	if parsed.task.scope == taskMount {
@@ -207,7 +204,8 @@ type exitStatusError interface {
 func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
 	command := parsed.command
 	o := options{command: command, auditCommand: command}
-	creating := command == "shell"
+	o.pin = command == "screen"
+	creating := command == "shell" || o.pin
 	if creating {
 		o.command = "sh" // Shell requests use the existing protocol operation.
 	}

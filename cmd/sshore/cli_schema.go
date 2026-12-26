@@ -354,7 +354,7 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 		if a.terminalMode == "-T" && (a.has("--no-login") || a.has("--no-profile") || a.has("--no-escape")) {
 			return a, usage("terminal options require a PTY")
 		}
-		if len(a.argv) != 0 && a.terminalMode == "" && a.has("--no-escape") {
+		if command != "screen" && len(a.argv) != 0 && a.terminalMode == "" && a.has("--no-escape") {
 			return a, usage("--no-escape requires -t or -tt with -- PROGRAM")
 		}
 	} else {
@@ -586,11 +586,7 @@ In a shell, Ctrl+B s opens the command console and Ctrl+B d detaches.
 `
 
 const connectionFlags = "--no-escape"
-const terminalStartupFlags = connectionFlags + " --no-login --no-profile"
-
-func runPendingPinCommand(parsed cliArguments) (int, error) {
-	return 1, fmt.Errorf("%s is not implemented yet", parsed.command)
-}
+const terminalStartupFlags = connectionFlags + " --no-login --no-profile -t -tt"
 
 var cliCommands map[string]cliSpec
 
@@ -635,7 +631,7 @@ Create a key at a separate path
 		},
 		"shell": {
 			run: runShell, selector: cliStartupSelector, group: groupShell, summary: "Open a managed shell", aliases: []string{"sh", "go"},
-			ssh: true, acceptsCommand: true, max: 1, flags: strings.Fields(terminalStartupFlags + " -t -tt -T --breakaway"),
+			ssh: true, acceptsCommand: true, max: 1, flags: strings.Fields(terminalStartupFlags + " -T --breakaway"),
 			hasHelp: true,
 			examples: `Open a remote shell from ~/.ssh/config
   ssho shell work
@@ -672,16 +668,6 @@ Resume a detached session by unique ID prefix (2–8 hex digits)
 			flags:    []string{"--ttl"},
 			hasHelp:  true,
 			examples: "Detach and keep the shell for two hours\n  ssho detach --ttl 2h\n",
-		},
-		"pin": {
-			run: runPendingPinCommand, group: groupShell, summary: "Keep a shell across disconnects (planned)",
-			max: 1, flags: []string{"--ttl"}, hasHelp: true,
-			examples: "Protect the current shell (planned)\n  ssho pin\n\nProtect a shell by ID for two hours (planned)\n  ssho pin 7afe22 --ttl 2h\n",
-		},
-		"unpin": {
-			run: runPendingPinCommand, group: groupShell, summary: "Remove shell protection without exiting (planned)",
-			max: 1, hasHelp: true,
-			examples: "Remove protection from the current shell or a shell by ID (planned)\n  ssho unpin\n  ssho unpin 7afe22\n",
 		},
 		"pslist": {
 			run: runPSList, group: groupTask, summary: "Show task details", aliases: []string{"ps"},
@@ -792,6 +778,12 @@ List UDP listeners on an SSH host
 			examples: "Run the account daemon in the foreground\n  ssho daemon\n",
 		},
 	}
+	screen := cliCommands["shell"]
+	screen.aliases = nil
+	screen.flags = strings.Fields(terminalStartupFlags)
+	screen.summary = "Open a shell that survives disconnects"
+	screen.examples = "Open a persistent remote shell\n  ssho screen work\n"
+	cliCommands["screen"] = screen
 	for command, spec := range cliCommands {
 		for _, alias := range spec.aliases {
 			commandAliases[alias] = command
