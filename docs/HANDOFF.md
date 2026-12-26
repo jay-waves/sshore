@@ -11,8 +11,9 @@
 
 ## 平台与 PTY
 
-- 验证持续背压下 [PTY](../cmd/ssho-pty/session.go) 分离和取消，以及
+- 验证持续背压下 [PTY](../cmd/ssho-pty/session.go) 分离和本地 worker 取消，以及
   [ConPTY](../cmd/ssho-pty/conpty_windows.go) 关闭后的进程树回收。
+  [WSL NativePTY](../tests/integration/vsock_windows_test.go) 已覆盖背压下取消、进程回收和同连接会话隔离。
 - 按 [WSL 集成检查](../BUILD.md#wsl-integration) 验证创建、分离、跨登录恢复、列举和停止任务。
   覆盖异常断线、guest daemon 崩溃、缺少 cgroup 授权和安装缺失或版本不兼容。
 - 在 macOS arm64 上验证 [PTY 子进程回收](../cmd/ssho-pty/terminal_darwin_arm64.go)。

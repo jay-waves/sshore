@@ -328,25 +328,37 @@ func testWSLNativePTY(t *testing.T, ctx context.Context, distro, linux, root str
 	check(s.Setenv("SSHO_ID", "10000003"))
 	out, err = s.StdoutPipe()
 	check(err)
-	check(s.Start(`setsid sleep 60 & echo $! "$SSHO_ID"; wait`))
-	var pid int
+	check(s.Start(`setsid sleep 60 & echo $! $$ "$SSHO_ID"; exec cat /dev/zero`))
+	var pid, writer int
 	var id string
-	_, err = fmt.Fscan(out, &pid, &id)
+	_, err = fmt.Fscan(out, &pid, &writer, &id)
 	check(err)
 	if id != "10000003" {
 		t.Fatalf("unexpected session ID %q", id)
 	}
+	// Leave stdout unread until the writer fills the 2 MiB SSH window
+	// and stops making progress. Control traffic must still get through.
+	stalled := `
+last=0
+while read -r key count < "/proc/$1/io"; do
+    if [ "$key" = rchar: ] && [ "$count" -ge 2097152 ] && [ "$count" = "$last" ]; then
+        exit 0
+    fi
+    last=$count
+    sleep 0.05
+done
+exit 1`
+	probe := exec.CommandContext(ctx, "wsl.exe", "-d", distro, "--exec",
+		"timeout", "5", "sh", "-c", stalled, "sh", fmt.Sprint(writer))
+	if output, err := probe.CombinedOutput(); err != nil {
+		t.Fatalf("waiting for PTY backpressure: %v: %s", err, output)
+	}
 	check(s.Close())
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		err := exec.CommandContext(ctx, "wsl.exe", "-d", distro, "--exec", "test", "!", "-e", fmt.Sprintf("/proc/%d", pid)).Run()
-		if err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("descendant %d: %v", pid, err)
-		}
-		time.Sleep(50 * time.Millisecond)
+	reaped := `while [ -e "/proc/$1" ] || [ -e "/proc/$2" ]; do sleep 0.05; done`
+	probe = exec.CommandContext(ctx, "wsl.exe", "-d", distro, "--exec",
+		"timeout", "5", "sh", "-c", reaped, "sh", fmt.Sprint(writer), fmt.Sprint(pid))
+	if output, err := probe.CombinedOutput(); err != nil {
+		t.Fatalf("waiting for writer %d and descendant %d: %v: %s", writer, pid, err, output)
 	}
 	_, err = io.WriteString(input, "resume\n")
 	check(err)
