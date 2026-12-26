@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 #include "tunnel_pool.hpp"
 #include <cstdlib>
+#include <future>
+#include <set>
 #include <sys/wait.h>
 
 using namespace ssho;
@@ -17,6 +19,36 @@ struct registry {
     }
 };
 } // namespace
+
+TEST_CASE("tunnel-pool: concurrent workers reserve distinct slots until release") {
+    registry state;
+    std::array<tunnel_pool, 8> workers;
+    std::vector<std::future<u32>> claims;
+    for (usize i = 0; i < workers.size(); ++i) {
+        claims.push_back(std::async(std::launch::async, [&, i] {
+            return workers[i].acquire(std::to_string(i), 1, 0, state.dir);
+        }));
+    }
+    std::set<u32> slots;
+    for (auto &claim : claims)
+        CHECK(slots.insert(claim.get()).second);
+    CHECK(slots.size() == workers.size());
+}
+
+TEST_CASE("tunnel-pool: reconnect keeps the pinned address and respects live leases") {
+    registry state;
+    constexpr u32 pinned = 42;
+    tunnel_pool reconnect;
+    {
+        tunnel_pool tcp, udp;
+        REQUIRE(tcp.acquire("peer", 1, pinned, state.dir) == pinned);
+        CHECK_THROWS_AS(reconnect.acquire("peer", 2, pinned + 1, state.dir), std::runtime_error);
+        CHECK_THROWS_AS(reconnect.acquire("other", 2, pinned, state.dir), std::runtime_error);
+        REQUIRE(udp.acquire("peer", 2, 0, state.dir) == pinned);
+        CHECK_THROWS_AS(reconnect.acquire("peer", 1, pinned, state.dir), std::runtime_error);
+    }
+    CHECK(reconnect.acquire("peer", 3, pinned, state.dir) == pinned);
+}
 
 TEST_CASE("tunnel-pool: failed claims release TCP and stale slots are reusable") {
     registry state;

@@ -89,10 +89,10 @@ jobs:
           cmake --preset windows-x64
           cmake --build --preset windows-x64
           ctest --preset windows-x64 --no-tests=error
-      - name: Native SFTP pipeline
+      - name: Native SFTP and SSH tunnel integration
         run: |
           cmake --build --preset windows-x64 --target ssho-sftp-probe
-          ctest --test-dir target/windows-x64 -R "^integration-mount$" --output-on-failure --no-tests=error
+          ctest --test-dir target/windows-x64 -R "^integration-(mount|tunnel)$" --output-on-failure --no-tests=error
       - run: cmake --build --preset windows-x64 --target installers
       - name: Windows integration tests
         if: github.event_name != 'pull_request'

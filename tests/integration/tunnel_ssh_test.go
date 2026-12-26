@@ -1,0 +1,161 @@
+//go:build integration && (linux || windows)
+
+package tests_test
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hashicorp/yamux"
+	"golang.org/x/crypto/ssh"
+)
+
+func TestTunnelSSH(t *testing.T) {
+	capture, forward := os.Getenv("SSHO_CAPTURE"), os.Getenv("SSHO_FORWARD")
+	if capture == "" || forward == "" {
+		t.Skip("set SSHO_CAPTURE and SSHO_FORWARD to the native workers")
+	}
+	for _, scenario := range []string{"forward", "reverse", "rejected", "occupied"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+			defer cancel()
+			deadline, _ := ctx.Deadline()
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			listen := func() *net.TCPListener {
+				l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+				check(err)
+				t.Cleanup(func() { l.Close() })
+				check(l.SetDeadline(deadline))
+				return l
+			}
+			target, local := listen(), listen()
+			reverse := scenario == "reverse" || scenario == "rejected"
+			worker, command := capture, "ssho-forward"
+			if reverse {
+				worker, command = forward, "ssho-capture"
+			}
+			cmd, listener, config := nativeSSHCommand(t, ctx, worker)
+			check(listener.(*net.TCPListener).SetDeadline(deadline))
+			cmd.Args = append(cmd.Args, "--no-reconnect", "--protocol", "tcp", "--target-host", "127.0.0.1")
+			resource := strings.Repeat("a", 64)
+			if reverse {
+				cmd.Args = append(cmd.Args, "--resource", resource)
+			} else {
+				cmd.Args = append(cmd.Args, "--local-port", fmt.Sprint(local.Addr().(*net.TCPAddr).Port),
+					"--target-port", fmt.Sprint(target.Addr().(*net.TCPAddr).Port))
+				if scenario != "occupied" {
+					check(local.Close())
+				}
+			}
+			cmd.Stdin, cmd.Stderr = strings.NewReader("test\n"), os.Stderr
+			stdout, err := cmd.StdoutPipe()
+			check(err)
+			check(cmd.Start())
+			defer func() {
+				if cmd.ProcessState == nil {
+					cancel()
+					cmd.Wait()
+				}
+			}()
+			ready := bufio.NewReader(stdout)
+			check(serveNativeSSH(listener, config, command, func(ch ssh.Channel, raw net.Conn) error {
+				check(raw.SetDeadline(deadline))
+				if reverse {
+					// Emulate the Linux capture peer without installing eBPF rules.
+					cfg := yamux.DefaultConfig()
+					cfg.MaxStreamWindowSize = 512 << 10
+					mux, err := yamux.Server(ch, cfg)
+					check(err)
+					defer mux.Close()
+					setup, err := mux.AcceptStream()
+					check(err)
+					var request [69]byte
+					_, err = io.ReadFull(setup, request[:])
+					check(err)
+					if setup.StreamID() != 1 || string(request[:]) != "\x01\x01\x01\x00\x00"+resource {
+						t.Fatalf("unexpected reverse setup %x", request)
+					}
+					if scenario == "rejected" {
+						return raw.Close()
+					}
+					_, err = setup.Write([]byte{1, 0, 42})
+					check(err)
+					line, err := ready.ReadString('\n')
+					check(err)
+					if strings.TrimSpace(line) != "READY 127.9.0.42" {
+						t.Fatalf("reverse readiness %q", line)
+					}
+					return raw.Close()
+				}
+				peer := exec.CommandContext(ctx, forward)
+				peer.Stdin, peer.Stdout, peer.Stderr = ch, ch, os.Stderr
+				check(peer.Start())
+				defer func() {
+					raw.Close()
+					check(peer.Wait())
+				}()
+				line, err := ready.ReadString('\n')
+				if scenario == "occupied" {
+					if err != io.EOF || line != "" {
+						t.Fatalf("occupied listener announced %q: %v", line, err)
+					}
+					return nil
+				}
+				check(err)
+				if strings.TrimSpace(line) != "READY" {
+					t.Fatalf("forward readiness %q", line)
+				}
+				client, err := net.DialTimeout("tcp4", local.Addr().String(), time.Second)
+				check(err)
+				defer client.Close()
+				check(client.SetDeadline(deadline))
+				server, err := target.AcceptTCP()
+				check(err)
+				defer server.Close()
+				check(server.SetDeadline(deadline))
+				_, err = io.WriteString(client, "test")
+				check(err)
+				check(client.(*net.TCPConn).CloseWrite())
+				data, err := io.ReadAll(server)
+				check(err)
+				if string(data) != "test" {
+					t.Fatalf("request %q", data)
+				}
+				_, err = io.WriteString(server, "tail")
+				check(err)
+				check(server.CloseWrite())
+				data, err = io.ReadAll(client)
+				check(err)
+				if string(data) != "tail" {
+					t.Fatalf("response %q", data)
+				}
+				return nil
+			}))
+			extra, err := io.ReadAll(ready)
+			check(err)
+			exit := cmd.Wait()
+			check(ctx.Err())
+			if len(extra) != 0 || exit == nil {
+				t.Fatalf("expected failure without further readiness, got %q, %v", extra, exit)
+			}
+			if scenario == "forward" {
+				reused, err := net.Listen("tcp4", local.Addr().String())
+				check(err)
+				reused.Close()
+			}
+		})
+	}
+}

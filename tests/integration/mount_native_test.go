@@ -5,9 +5,6 @@ package tests_test
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json/v2"
 	"fmt"
@@ -154,25 +151,8 @@ func nativeMountCommand(t *testing.T, ctx context.Context, worker, remote, point
 	if _, err := os.Stat(server); err != nil {
 		t.Fatal(err)
 	}
-	_, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	host, err := ssh.NewSignerFromKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config := &ssh.ServerConfig{PasswordCallback: func(_ ssh.ConnMetadata, secret []byte) (*ssh.Permissions, error) {
-		if !bytes.Equal(secret, []byte("test")) {
-			return nil, fmt.Errorf("unexpected password")
-		}
-		return nil, nil
-	}}
-	config.AddHostKey(host)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	cmd, listener, config := nativeSSHCommand(t, ctx, worker)
+	cmd.Args = append(cmd.Args, "--managed", "--remote-root", remote)
 	done := make(chan error, 1)
 	go func() {
 		err := serveNativeProbe(ctx, server, listener, config, handler)
@@ -182,17 +162,12 @@ func nativeMountCommand(t *testing.T, ctx context.Context, worker, remote, point
 		}
 		done <- err
 	}()
-	pin := fmt.Sprintf("%x", sha256.Sum256(host.PublicKey().Marshal()))
-	cmd := exec.CommandContext(ctx, worker, "--ssh-host", "127.0.0.1", "--ssh-port", fmt.Sprint(listener.Addr().(*net.TCPAddr).Port),
-		"--user", "test", "--auth", "password", "--secret-stdin", "--host-key-sha256", pin,
-		"--managed", "--remote-root", remote)
 	if point != "" {
 		cmd.Args = append(cmd.Args, "--mount-point", point)
 	}
 	if readOnly {
 		cmd.Args = append(cmd.Args, "--read-only")
 	}
-	t.Cleanup(func() { listener.Close() })
 	return cmd, func() error {
 		listener.Close()
 		err := <-done
@@ -284,34 +259,12 @@ func runNativeProbe(t *testing.T, root, fixture string, readOnly bool) ([]byte, 
 }
 
 func serveNativeProbe(ctx context.Context, server string, listener net.Listener, config *ssh.ServerConfig, handler *nativeReadHandler) error {
-	raw, err := listener.Accept()
-	if err != nil {
-		return err
-	}
-	defer raw.Close()
-	raw.SetDeadline(time.Now().Add(60 * time.Second))
-	conn, channels, requests, err := ssh.NewServerConn(raw, config)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	go ssh.DiscardRequests(requests)
-	ch, ok := <-channels
-	if !ok || ch.ChannelType() != "session" {
-		return fmt.Errorf("expected SSH session")
-	}
-	stream, reqs, err := ch.Accept()
-	if err != nil {
-		return err
-	}
-	req, ok := <-reqs
-	if !ok || req.Type != "exec" || !bytes.Equal(req.Payload, ssh.Marshal(struct{ Command string }{"ssho-export"})) {
-		return fmt.Errorf("expected one-shot ssho-export")
-	}
-	if err := req.Reply(true, nil); err != nil {
-		return err
-	}
-	defer stream.Close()
+	return serveNativeSSH(listener, config, "ssho-export", func(stream ssh.Channel, raw net.Conn) error {
+		return serveNativeExport(ctx, server, handler, stream, raw)
+	})
+}
+
+func serveNativeExport(ctx context.Context, server string, handler *nativeReadHandler, stream ssh.Channel, raw net.Conn) error {
 	cmd := exec.CommandContext(ctx, server)
 	home := handler.home
 	variable := "HOME"

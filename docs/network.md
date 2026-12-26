@@ -97,6 +97,13 @@ It intercepts only reserved address and protocol pairs. SSH tunnels require dire
 peers. The [setup exchange](../tunnel/tunnel_start.hpp) checks roles and protocol choices
 before traffic starts. Yamux multiplexes individual flows over the connection.
 
+For a reverse tunnel the [local daemon](../cmd/ssho/daemon_resource.go) registers the task
+and [starts the forwarder](../cmd/ssho/tun.go). The forwarder runs the remote capture worker
+through SSH exec. The capture worker confirms setup after opening the listener and capture
+backend. The forwarder then reports the allocated address to the daemon. Stopping the task
+cancels the local forwarder and closes its SSH connection. The remote worker owns its
+leases for the lifetime of that process.
+
 A **lease** reserves a protocol on a virtual address. TCP and UDP for the same destination
 can share an address. Overlapping reservations fail. A reverse reconnect requests the
 original address and fails if it changes. After the last lease ends, the

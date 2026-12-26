@@ -121,6 +121,11 @@ or the corresponding Linux executable.
 Build the fixture before running focused integration suites. Use `-R integration-mount`,
 `-R integration-tunnel` or `-R integration-shell` to select a suite.
 
+The [SSH tunnel suite](tests/integration/tunnel_ssh_test.go) runs both native workers
+over loopback for forward TCP. A test peer handles reverse capture acknowledgements
+without installing capture rules. [Linux lease tests](tests/tunnel/pool_linux.cpp)
+use a temporary registry and kernel file locks.
+
 ```sh
 cmake --build --preset windows-x64 --target integration
 ctest --test-dir target/windows-x64 -L integration --output-on-failure

@@ -8,7 +8,8 @@ function(integration_test suite pattern)
 endfunction()
 
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/tmp")
-integration_test(tunnel "^Test(Tunnel|WSLVSock)")
+integration_test(tunnel "^Test(Tunnel|WSLVSock)"
+    "SSHO_CAPTURE=$<TARGET_FILE:ssho-capture>" "SSHO_FORWARD=$<TARGET_FILE:ssho-forward>")
 integration_test(mount "^Test(MountEndMarkers|MountDirectoryWatch|MountRealPathStat|NativeMount.*|NativeFileServer.*)$"
     "TMP=${CMAKE_BINARY_DIR}/tmp" "TEMP=${CMAKE_BINARY_DIR}/tmp"
     "SSHO_SFTP_PROBE=$<TARGET_FILE:ssho-sftp-probe>" "SSHO_FS_SERVER=$<TARGET_FILE:ssho-export>")

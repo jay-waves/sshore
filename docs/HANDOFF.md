@@ -21,12 +21,11 @@
 
 ## 挂载与隧道
 
-- 核对远端 worker 的登记与停止路径。验证[反向隧道](../cmd/ssho/daemon_resource.go)
-  启动失败、断线和退出后任务、地址租约与捕获规则共同回收。
-- 在真实 [WinFsp](../tests/integration/mount_windows_test.go)、FUSE 上验证断流卸载与任务回收。
-- 挂载的真实文件系统、并发、一致性和性能验证见 [原生挂载检查](native-mount.md)。
-- 在 SSH 和 WSL 端到端场景验证远端资源就绪后才向启动器输出 `READY`。
-- 在安装后的 Linux 环境验证 eBPF 加载、账户隔离、并发地址分配、协议冲突、
-  跨账户占用、断线重连和异常退出后的权限与地址回收。
+- 在安装后的 Linux 环境验证 eBPF 加载、账户隔离和跨账户占用。检查[反向隧道](network.md)
+  启动失败、断线重连和异常退出后，daemon 任务、地址租约与捕获规则是否一起回收。
+- 在真实 [WinFsp](../tests/integration/mount_windows_test.go)、FUSE 上验证断流卸载与任务回收，
+  并按[原生挂载检查](native-mount.md)验收并发、一致性和性能。
+- 通过 [WSL 原生隧道](../tests/integration/vsock_windows_test.go)验证 `READY` 后立即转发。
+  使用真实 Linux 捕获器核对反向 SSH 的就绪时序。
 - 对照 `7bc2772` 测试慢链路下的拥塞隔离、QUIC 过期丢包和端口回收。
   记录吞吐、排队延迟、丢包数和 CPU，检查单个慢流是否阻塞其他流。
