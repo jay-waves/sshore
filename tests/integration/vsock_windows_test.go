@@ -257,24 +257,49 @@ func testWSLNativePTY(t *testing.T, ctx context.Context, distro, linux, root str
 	if err := s.Wait(); !errors.As(err, &exit) || exit.ExitStatus() != 37 {
 		t.Fatalf("exit: %v", err)
 	}
+	// Keep a sibling active while cancelling a channel with a detached child.
+	sibling := open()
+	defer sibling.Close()
+	check(sibling.Setenv("SSHO_ID", "10000002"))
+	input, err := sibling.StdinPipe()
+	check(err)
+	output, err := sibling.StdoutPipe()
+	check(err)
+	check(sibling.Start(`stty -echo; printf READY; read line; printf '%s' "$SSHO_ID"`))
+	if _, err := io.ReadFull(output, ready[:]); err != nil || string(ready[:]) != "READY" {
+		t.Fatalf("sibling startup %q: %v", ready, err)
+	}
 	s = open()
+	check(s.Setenv("SSHO_ID", "10000003"))
 	out, err = s.StdoutPipe()
 	check(err)
-	check(s.Start("setsid sleep 60 & echo $!; wait"))
+	check(s.Start(`setsid sleep 60 & echo $! "$SSHO_ID"; wait`))
 	var pid int
-	_, err = fmt.Fscan(out, &pid)
+	var id string
+	_, err = fmt.Fscan(out, &pid, &id)
 	check(err)
+	if id != "10000003" {
+		t.Fatalf("unexpected session ID %q", id)
+	}
 	check(s.Close())
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		err := exec.CommandContext(ctx, "wsl.exe", "-d", distro, "--exec", "test", "!", "-e", fmt.Sprintf("/proc/%d", pid)).Run()
 		if err == nil {
-			return
+			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("descendant %d: %v", pid, err)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	_, err = io.WriteString(input, "resume\n")
+	check(err)
+	data, err = io.ReadAll(output)
+	check(err)
+	check(sibling.Wait())
+	if string(data) != "10000002" {
+		t.Fatalf("sibling after cancellation: %q", data)
 	}
 }
 
