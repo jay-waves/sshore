@@ -26,6 +26,74 @@ func sessionTestLaunch(t *testing.T, dir string) ptyLaunch {
 		Environment: []string{"HOME=" + dir, "SHELL=/bin/sh", "PATH=/usr/bin:/bin"}}
 }
 
+func TestTerminalWorkerLifecycle(t *testing.T) {
+	var manager sessionManager
+	launch := sessionTestLaunch(t, t.TempDir())
+	// Record the PID before exec so the test can kill only its own worker.
+	launch.Environment = append(launch.Environment, "WORKER="+launch.Worker)
+	launch.Worker = filepath.Join(launch.Home, "launch")
+	if err := os.WriteFile(launch.Worker, []byte("#!/bin/sh\necho $$ > \"$HOME/pid\"\nexec \"$WORKER\" \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	launch.Command = []string{"/bin/sh", "-c", "read line"}
+	launch.Output, launch.Stderr = io.Discard, os.Stderr
+	start := func(id TaskID) int {
+		t.Helper()
+		if _, _, err := manager.startPTY(id, launch); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { manager.closePTY(id) })
+		data, err := os.ReadFile(filepath.Join(launch.Home, "pid"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err != nil || pid <= 1 {
+			t.Fatalf("invalid worker PID %q", data)
+		}
+		return pid
+	}
+	const first = TaskID(TaskShell) | 0x10
+	const second = first + 16
+	pid := start(first)
+	if start(second) != pid {
+		t.Fatal("compatible terminals did not share a worker")
+	}
+	worker, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.Release()
+	if err := worker.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []TaskID{first, second} {
+		select {
+		case <-manager.lookupPTY(id).done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("task %v still waiting after worker crash", id)
+		}
+		if _, err := manager.waitPTY(id); err == nil {
+			t.Fatalf("task %v reported success after worker crash", id)
+		}
+	}
+	// Recover while the failed tasks are still registered.
+	const third = second + 16
+	const fourth = third + 16
+	recovered := start(third)
+	if recovered == pid || start(fourth) != recovered {
+		t.Fatal("failed to share a replacement worker")
+	}
+	manager.closePTY(third)
+	if manager.inspectPTY(fourth).PID <= 0 {
+		t.Fatal("remaining terminal stopped responding")
+	}
+	manager.closePTY(fourth)
+	if _, err := os.Stat(fmt.Sprintf("/proc/%d", recovered)); !os.IsNotExist(err) {
+		t.Fatalf("worker %d was not reaped: %v", recovered, err)
+	}
+}
+
 func TestTerminalSession(t *testing.T) {
 	var manager sessionManager
 	home := t.TempDir()
