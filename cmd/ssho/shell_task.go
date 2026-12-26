@@ -34,8 +34,8 @@ func (s *shellTask) stopTask() error {
 	return s.session.Stop("killed by ssho kill")
 }
 
-func handleTask[T any](c net.Conn, h Header, handler func(net.Conn, T) error) error {
-	var req T
+func handleTask[Request any](c net.Conn, h Header, handler func(net.Conn, Request) error) error {
+	var req Request
 	if err := h.decode(&req); err != nil {
 		return err
 	}
@@ -122,7 +122,7 @@ func setAttachmentReadDeadline(p *sessionAttachment, deadline time.Time) error {
 }
 
 func validateShellAttach(m attachOptions) error {
-	if m.Existing && m.Startup.configured() {
+	if m.Existing && m.hasStartup() {
 		return fmt.Errorf("startup options require a new shell")
 	}
 	if m.Term == "" || len(m.Term) > 128 || strings.ContainsAny(m.Term, "\x00\r\n\x1b") {

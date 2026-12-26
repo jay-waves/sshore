@@ -58,8 +58,8 @@ func readMessage(r io.Reader) (Header, error) {
 
 func (h Header) decode(dst any) error { return json.Unmarshal(h.raw, dst) }
 
-func receive[T any](r io.Reader) (T, error) {
-	var v T
+func receive[Message any](r io.Reader) (Message, error) {
+	var v Message
 	err := readControlJSON(r, &v)
 	return v, err
 }

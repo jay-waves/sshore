@@ -46,7 +46,7 @@ func readDaemon(path string) (Daemon, error) {
 		return r, err
 	}
 	token, tokenErr := hex.DecodeString(r.Token)
-	if !validDaemonControlAddress(r.ControlAddress) || !validDaemonDataAddress(r.DataAddress) || tokenErr != nil || len(token) != 32 ||
+	if !validDaemonAddress(r.ControlAddress) || !validDaemonAddress(r.DataAddress) || tokenErr != nil || len(token) != 32 ||
 		!validOpaqueUID(r.UID) {
 		return r, fmt.Errorf("invalid daemon record: %s", path)
 	}
@@ -59,7 +59,7 @@ func dialLocalSessionContext(ctx context.Context, endpoint DaemonEndpoint, uid T
 	return dialDaemonStream(ctx, endpoint, deadline, dataTask, uid)
 }
 func dialDaemonStream(ctx context.Context, r DaemonEndpoint, deadline time.Time, kind daemonDataKind, input any) (net.Conn, error) {
-	if !validDaemonDataAddress(r.DataAddress) {
+	if !validDaemonAddress(r.DataAddress) {
 		return nil, fmt.Errorf("invalid daemon data endpoint")
 	}
 	if err := checkPeerProtocol(r.ProtocolVersion, "local shell"); err != nil {

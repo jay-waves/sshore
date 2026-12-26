@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"sync/atomic"
 	"time"
 
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/lesismal/arpc"
 	arpclog "github.com/lesismal/arpc/log"
 )
@@ -18,10 +21,10 @@ func init() { arpclog.SetLevel(arpclog.LevelNone) }
 const daemonBodyLimit = 1 << 20
 const daemonRequestTimeout = 40 * time.Second
 
-type daemonRPCRequest[T any] struct {
+type rpcEnvelope[Body any] struct {
 	Token           string
 	ProtocolVersion uint32
-	Body            T
+	Body            Body
 }
 
 func authorizeDaemonRPC(call *arpc.Context, token string, peerVersion uint32, record Daemon) bool {
@@ -43,7 +46,7 @@ func registerDaemonRPC[Request, Reply any](server *arpc.Server, record Daemon, m
 func registerDaemonRPCThen[Request, Reply any](server *arpc.Server, record Daemon, method string,
 	handle func(context.Context, Request) (Reply, error), afterReply func()) {
 	server.Handler.Handle(method, func(call *arpc.Context) {
-		var request daemonRPCRequest[Request]
+		var request rpcEnvelope[Request]
 		if err := call.Bind(&request); err != nil {
 			_ = call.Error(err.Error())
 			return
@@ -150,17 +153,22 @@ func daemonControlServer(record Daemon, activity *daemonActivity, stop func()) *
 }
 
 func callDaemon[Request, Reply any](ctx context.Context, endpoint DaemonEndpoint, method string, request Request, reply *Reply) error {
-	if !validDaemonControlAddress(endpoint.ControlAddress) {
+	if !validDaemonAddress(endpoint.ControlAddress) {
 		return fmt.Errorf("invalid daemon control endpoint")
 	}
-	client, err := newDaemonRPCClient(func() (net.Conn, error) {
+	return callDaemonRPC(ctx, endpoint, func() (net.Conn, error) {
 		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp4", endpoint.ControlAddress)
-	})
+	}, method, request, reply)
+}
+
+func callDaemonRPC[Request, Reply any](ctx context.Context, endpoint DaemonEndpoint, dial arpc.DialerFunc,
+	method string, request Request, reply *Reply) error {
+	client, err := newDaemonRPCClient(dial)
 	if err != nil {
 		return err
 	}
 	defer client.Stop()
-	return controlCall(ctx, client, endpoint, method, request, reply)
+	return callRPC(ctx, client, endpoint, method, request, reply)
 }
 
 func newDaemonRPCClient(dial arpc.DialerFunc) (*arpc.Client, error) {
@@ -176,26 +184,83 @@ func newDaemonRPCClient(dial arpc.DialerFunc) (*arpc.Client, error) {
 	}, handler)
 }
 
-func controlCall[Request, Reply any](ctx context.Context, client *arpc.Client, endpoint DaemonEndpoint, method string, request Request, reply *Reply) error {
+func callRPC[Request, Reply any](ctx context.Context, client *arpc.Client, endpoint DaemonEndpoint, method string, request Request, reply *Reply) error {
 	if err := checkPeerProtocol(endpoint.ProtocolVersion, "daemon"); err != nil {
 		return err
 	}
-	wrapped := daemonRPCRequest[Request]{Token: endpoint.Token, ProtocolVersion: protocolVersion, Body: request}
+	wrapped := rpcEnvelope[Request]{Token: endpoint.Token, ProtocolVersion: protocolVersion, Body: request}
 	return client.CallContext(ctx, method, wrapped, reply)
 }
 
-func shellRPC[Q, R any](ctx context.Context, t *clientTransport, method string, q Q, reply *R) error {
+func callShellRPC[Request, Reply any](ctx context.Context, t *clientTransport, method string, request Request, reply *Reply) error {
 	if t == nil || t.dialControl == nil {
 		record, err := existingDaemon()
 		if err != nil {
 			return err
 		}
-		return callDaemon(ctx, record.DaemonEndpoint, method, q, reply)
+		return callDaemon(ctx, record.DaemonEndpoint, method, request, reply)
 	}
-	client, err := newDaemonRPCClient(func() (net.Conn, error) { return t.dialControl(ctx) })
+	return callDaemonRPC(ctx, t.endpoint, func() (net.Conn, error) { return t.dialControl(ctx) }, method, request, reply)
+}
+
+type peerDaemon struct {
+	ssh    *sshio.Client
+	rpc    *arpc.Client
+	record Daemon
+}
+
+func openPeerDaemon(ctx context.Context, route options) (*peerDaemon, error) {
+	client, err := dialAccount(ctx, withSSHDiagnostics(sshConnectionOptions(route), os.Stderr), os.Stderr)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer client.Stop()
-	return controlCall(ctx, client, t.endpoint, method, q, reply)
+	peer := &peerDaemon{ssh: client}
+	peer.record, err = remoteDaemonEndpoint(ctx, client)
+	if err == nil && peer.record.UID != "" {
+		peer.rpc, err = newDaemonRPCClient(func() (net.Conn, error) {
+			return client.DialTCP(ctx, peer.record.ControlAddress)
+		})
+	}
+	if err != nil {
+		peer.close()
+		return nil, err
+	}
+	return peer, nil
+}
+
+func (peer *peerDaemon) close() {
+	if peer.rpc != nil {
+		peer.rpc.Stop()
+	}
+	peer.ssh.Close()
+}
+
+func callPeer[Reply any](ctx context.Context, peer *peerDaemon, method string, body any) (reply Reply, err error) {
+	if peer.rpc == nil {
+		return reply, errors.New("no remote daemon is running")
+	}
+	err = callRPC(ctx, peer.rpc, peer.record.DaemonEndpoint, method, body, &reply)
+	return reply, err
+}
+
+func waitRemoteDaemonShutdown(ctx context.Context, client *sshio.Client, previous string) error {
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		current, err := remoteDaemonEndpoint(ctx, client)
+		if err != nil {
+			return fmt.Errorf("verify remote daemon shutdown: %w", err)
+		}
+		if current.UID == "" {
+			return nil
+		}
+		if current.UID != previous {
+			return errors.New("remote daemon changed during shutdown")
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("remote daemon did not stop: %w", ctx.Err())
+		case <-tick.C:
+		}
+	}
 }

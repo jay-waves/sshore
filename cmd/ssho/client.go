@@ -101,7 +101,7 @@ func attachmentRequest(o options, terminalToken string, cols, rows int) attachRe
 		Options: attachOptions{
 			TreeKey: o.fromTree, Existing: o.command == "attach", Pin: o.command == "sh" && o.pin,
 			Term: termName, Size: ptySize{Cols: max(cols, 1), Rows: max(rows, 1)},
-			Startup: sessionStartup{Argv: argv, NoProfile: o.noProfile && o.command == "sh", NoLogin: o.noLogin && o.command == "sh"},
+			Argv: argv, NoProfile: o.noProfile && o.command == "sh", NoLogin: o.noLogin && o.command == "sh",
 		},
 	}
 	if o.hold != nil {
@@ -532,7 +532,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	requestShellTargets := func(purpose, ref string) {
 		q := targetQuery{Current: o.instance, Ref: ref, List: purpose == consoleTargetLookup, Parent: purpose == consoleParentLookup, NativeTargets: o.local && o.routeParent == nil}
 		pending.start(ctx, purpose, func(ctx context.Context, r *lookupResult) error {
-			return shellRPC(ctx, transport, "Shell.Targets", q, &r.targetReply)
+			return callShellRPC(ctx, transport, "Shell.Targets", q, &r.targetReply)
 		})
 	}
 	releaseOwnedTransport := func() {
@@ -547,7 +547,7 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	requestConsoleInventory := func(name string) {
 		q := consoleQuery{Current: o.instance, Name: name, Color: color, Cols: uint16(cols)}
 		pending.start(ctx, "inventory", func(ctx context.Context, r *lookupResult) error {
-			return shellRPC(ctx, transport, "Shell.Console", q, &r.output)
+			return callShellRPC(ctx, transport, "Shell.Console", q, &r.output)
 		})
 	}
 	leaveConsole := func() error {

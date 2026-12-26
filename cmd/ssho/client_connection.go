@@ -104,14 +104,6 @@ func (ts clientTransports) openTaskStream(ctx context.Context, o *options, t cli
 	return ownClientTransport(ctx, stream, nil), nil
 }
 
-func openReusableTransport(ctx context.Context, connection *clientTransport, uid TaskID) (net.Conn, error) {
-	c, err := connection.open(ctx, uid)
-	if err != nil {
-		return nil, err
-	}
-	return ownClientTransport(ctx, c, nil), nil
-}
-
 // The returned stream owns its cleanup. Reused attachments release only their
 // own stream. A retained daemon lease can open another stream without reauthenticating.
 func openTerminalEndpoint(ctx context.Context, o options) (stream net.Conn, token string, err error) {
@@ -190,7 +182,11 @@ func openClientTransportContext(ctx context.Context, o *options, transports clie
 	}()
 	if o.reusable != nil {
 		warnUnusedRouteForwarding(o)
-		return openReusableTransport(ctx, o.reusable, o.instance)
+		stream, err := o.reusable.open(ctx, o.instance)
+		if err != nil {
+			return nil, err
+		}
+		return ownClientTransport(ctx, stream, nil), nil
 	}
 	if o.local {
 		if o.hosted {
@@ -530,12 +526,12 @@ func directShellOptions(o options) options {
 	return o
 }
 
-func exchange[T any](c io.ReadWriter, request any) (T, error) {
+func exchange[Reply any](c io.ReadWriter, request any) (Reply, error) {
 	if err := writeControlJSON(c, request); err != nil {
-		var zero T
+		var zero Reply
 		return zero, err
 	}
-	return receive[T](c)
+	return receive[Reply](c)
 }
 
 func selectedShellSwitch(o options, selected Shell) *sessionSwitch {
@@ -579,7 +575,7 @@ func confirmShellRoute(ctx context.Context, parent options, token, handoffToken 
 	if result != nil {
 		req.Error = cleanText(result.Error())
 	}
-	return shellRPC(ctx, parent.reusable, "Shell.Confirm", req, &struct{}{})
+	return callShellRPC(ctx, parent.reusable, "Shell.Confirm", req, &struct{}{})
 }
 
 func resolveDetachedAttach(o *options, parent TaskID) error {

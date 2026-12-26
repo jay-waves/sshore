@@ -53,15 +53,6 @@ type sessionConfig struct {
 	Events       sessionEvents
 }
 
-type sessionStartup struct {
-	Argv               []string
-	NoLogin, NoProfile bool
-}
-
-func (s sessionStartup) configured() bool {
-	return len(s.Argv) != 0 || s.NoLogin || s.NoProfile
-}
-
 // Create registers a session. The first attachment starts its process.
 func (m *sessionManager) Create(config sessionConfig) (*terminalSession, error) {
 	if config.Parent != nil && config.Parent.manager != m {
@@ -108,7 +99,7 @@ type terminalSession struct {
 	directory          string
 	screen             bool
 	pinUntil           *time.Time  // Detach deadline. Zero waits indefinitely for attach.
-	timer              *time.Timer // sessionStartup expiry before Start, pin expiry after Start.
+	timer              *time.Timer // Unstarted-session expiry before Start, pin expiry after Start.
 	scopeLost          bool
 	ownerClaimed       bool
 }
@@ -122,13 +113,7 @@ func (t *terminalSession) ownerIDLocked() TaskID {
 }
 
 func (t *terminalSession) Hold(key string) (func(), bool) {
-	release, ok := t.manager.forest.hold(t.node, key)
-	if !ok {
-		return nil, false
-	}
-	return func() {
-		release()
-	}, true
+	return t.manager.forest.hold(t.node, key)
 }
 
 func (t *terminalSession) setTimer(after time.Duration, run func()) {
@@ -194,16 +179,16 @@ func (t *terminalSession) ForegroundName() string {
 
 func (t *terminalSession) Done() <-chan struct{} { return t.node.done }
 
-func (t *terminalSession) startLocked(start sessionStartup, size ptySize, termName string) error {
+func (t *terminalSession) startLocked(start attachOptions) error {
 	if t.config.SetupError != nil {
 		return t.config.SetupError
 	}
 	l := t.config
-	l.Cols, l.Rows = size.Cols, size.Rows
+	l.Cols, l.Rows = start.Size.Cols, start.Size.Rows
 	l.Command = start.Argv
 	l.NoLogin, l.NoProfile = start.NoLogin, start.NoProfile
-	l.Term = termName
-	l.Output = sessionOutput{t}
+	l.Term = start.Term
+	l.Output = t
 	input, info, err := t.manager.startPTY(t.id, l)
 	if err != nil {
 		return err
@@ -224,9 +209,7 @@ func (t *terminalSession) startLocked(start sessionStartup, size ptySize, termNa
 	return nil
 }
 
-type sessionOutput struct{ *terminalSession }
-
-func (t sessionOutput) Write(data []byte) (int, error) {
+func (t *terminalSession) Write(data []byte) (int, error) {
 	t.outputMu.Lock()
 	directory := t.reports.Observe(&t.modes, data)
 	t.guard.Lock()
@@ -244,11 +227,14 @@ func (t sessionOutput) Write(data []byte) (int, error) {
 
 // attachOptions supplies the requested terminal size and first-start options.
 type attachOptions struct {
-	TreeKey, Term string
-	Size          ptySize
-	Existing, Pin bool
-	Startup       sessionStartup
+	TreeKey, Term      string
+	Size               ptySize
+	Existing, Pin      bool
+	NoLogin, NoProfile bool
+	Argv               []string
 }
+
+func (o attachOptions) hasStartup() bool { return len(o.Argv) != 0 || o.NoLogin || o.NoProfile }
 
 // Attach reserves the foreground, sends readiness, and starts exchanging bytes.
 // The reservation survives while ready and replay write without the session lock.
@@ -357,12 +343,12 @@ func (t *terminalSession) prepareAttachment(req attachOptions) (Shell, bool, err
 	}
 	initial := !t.startedLocked()
 	if initial {
-		if err := t.startLocked(req.Startup, req.Size, req.Term); err != nil {
+		if err := t.startLocked(req); err != nil {
 			return Shell{}, initial, err
 		}
 		t.screen = req.Pin
 	} else {
-		if req.Startup.configured() {
+		if req.hasStartup() {
 			return Shell{}, initial, errors.New("startup options require a new managed shell")
 		}
 		if err := t.manager.resizePTY(t.id, req.Size.Cols, req.Size.Rows); err != nil {

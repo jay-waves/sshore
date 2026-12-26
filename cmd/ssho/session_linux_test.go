@@ -120,7 +120,7 @@ func TestTerminalSession(t *testing.T) {
 		state  Shell
 		key    string
 	}
-	attach := func(session *terminalSession, key string, startup sessionStartup, existing bool) frontend {
+	attach := func(session *terminalSession, key string, startup attachOptions, existing bool) frontend {
 		t.Helper()
 		client, terminal := net.Pipe()
 		t.Cleanup(func() { _ = client.Close() })
@@ -133,9 +133,8 @@ func TestTerminalSession(t *testing.T) {
 		}()
 		p := frontend{conn: client, lines: lines, stream: newAttachment(terminal)}
 		t.Cleanup(func() { _, _ = p.stream.Disconnect() })
-		err := session.Attach(p.stream, attachOptions{
-			TreeKey: key, Size: ptySize{Cols: 80, Rows: 24}, Term: "xterm", Startup: startup, Existing: existing,
-		}, func(key string, state Shell) error {
+		startup.TreeKey, startup.Size, startup.Term, startup.Existing = key, ptySize{Cols: 80, Rows: 24}, "xterm", existing
+		err := session.Attach(p.stream, startup, func(key string, state Shell) error {
 			p.key, p.state = key, state
 			return nil
 		})
@@ -175,7 +174,7 @@ func TestTerminalSession(t *testing.T) {
 	}
 
 	parent := create(nil)
-	root := attach(parent, "", sessionStartup{NoProfile: true}, false)
+	root := attach(parent, "", attachOptions{NoProfile: true}, false)
 	const report = `printf '\nSESSION_STATE=%s:%s\n' "$$" "$value"`
 	expectState(root, "cd work; value=parent; "+report, "parent", root.state.PID)
 
@@ -188,7 +187,7 @@ func TestTerminalSession(t *testing.T) {
 	disconnect(root)
 	child := create(parent)
 	program := `value=child; while IFS= read -r request; do ` + report + `; done`
-	first := attach(child, root.key, sessionStartup{Argv: []string{"/bin/sh", "-c", program}}, false)
+	first := attach(child, root.key, attachOptions{Argv: []string{"/bin/sh", "-c", program}}, false)
 	expectState(first, "report", "child", first.state.PID)
 	if retained := parent.RetainedChildren(); len(retained) != 0 {
 		t.Fatalf("unpinned child listed for retention: %v", retained)
@@ -212,7 +211,7 @@ func TestTerminalSession(t *testing.T) {
 		t.Fatalf("failed attach lost retention: %v", err)
 	}
 
-	resumed := attach(child, root.key, sessionStartup{}, true)
+	resumed := attach(child, root.key, attachOptions{}, true)
 	if resumed.state.Pinned || child.Shell().Pinned {
 		t.Fatal("successful attach retained the detach deadline")
 	}
@@ -232,7 +231,7 @@ func TestTerminalSession(t *testing.T) {
 			t.Fatal("terminal EOF left the child's input reserved")
 		}
 	}
-	returned := attach(parent, root.key, sessionStartup{}, true)
+	returned := attach(parent, root.key, attachOptions{}, true)
 	expectState(returned, report, "parent", root.state.PID)
 	if directory := parent.WorkingDirectory(); directory != work {
 		t.Fatalf("resumed directory = %q, want %q", directory, work)
@@ -272,7 +271,7 @@ func TestTerminalSlowAttach(t *testing.T) {
 			}
 			const mode = "\x1b[?2004h"
 			opts := attachOptions{Term: "xterm", Size: ptySize{Cols: 80, Rows: 24},
-				Startup: sessionStartup{Argv: []string{"/bin/sh", "-c", `printf '\033[?2004h'; read -r line`}}}
+				Argv: []string{"/bin/sh", "-c", `printf '\033[?2004h'; read -r line`}}
 			if phase == "replay" {
 				client, stream := pipe()
 				front := newAttachment(stream)
@@ -287,7 +286,7 @@ func TestTerminalSlowAttach(t *testing.T) {
 				if _, err := front.Disconnect(); err != nil {
 					t.Fatal(err)
 				}
-				opts.Existing, opts.Startup = true, sessionStartup{}
+				opts.Existing, opts.Argv, opts.NoLogin, opts.NoProfile = true, nil, false, false
 			}
 			_, data := pipe()
 			started := make(chan struct{})

@@ -97,12 +97,12 @@ func stopTasks(ctx context.Context, route options, ids []TaskID) ([]string, erro
 		}
 		return stopLocalTasks(ctx, daemon, ids)
 	}
-	link, err := openPeerControl(ctx, route)
+	peer, err := openPeerDaemon(ctx, route)
 	if err != nil {
 		return nil, err
 	}
-	defer link.close()
-	return peerCall[[]TaskID, []string](ctx, link, "Task.Stop", ids)
+	defer peer.close()
+	return callPeer[[]string](ctx, peer, "Task.Stop", ids)
 }
 
 func stopLocalTasks(ctx context.Context, daemon Daemon, ids []TaskID) ([]string, error) {
@@ -181,14 +181,14 @@ func killLocalAccount(ctx context.Context, reset bool) error {
 func killRemoteAccount(ctx context.Context, route options, reset bool) error {
 	query, cancel := context.WithTimeout(ctx, daemonRequestTimeout)
 	defer cancel()
-	link, err := openPeerControl(query, route)
+	peer, err := openPeerDaemon(query, route)
 	if err != nil {
 		return err
 	}
-	defer link.close()
+	defer peer.close()
 	var plan shutdownPlan
-	if link.rpc != nil {
-		plan, err = peerCall[struct{}, shutdownPlan](query, link, "Admin.Plan", struct{}{})
+	if peer.rpc != nil {
+		plan, err = callPeer[shutdownPlan](query, peer, "Admin.Plan", struct{}{})
 		if err != nil {
 			return err
 		}
@@ -210,9 +210,9 @@ func killRemoteAccount(ctx context.Context, route options, reset bool) error {
 	action, cancelAction := context.WithTimeout(ctx, daemonRequestTimeout)
 	defer cancelAction()
 	if reset {
-		stop := context.AfterFunc(action, func() { _ = link.ssh.Close() })
+		stop := context.AfterFunc(action, func() { _ = peer.ssh.Close() })
 		defer stop()
-		process, err := startDial(action, link.ssh, dialRequest{
+		process, err := startDial(action, peer.ssh, dialRequest{
 			Operation: "reset", Plan: &plan,
 		}, os.Stderr)
 		if err != nil {
@@ -222,10 +222,10 @@ func killRemoteAccount(ctx context.Context, route options, reset bool) error {
 			return err
 		}
 	} else if plan.Instance != "" {
-		if _, err := peerCall[shutdownPlan, struct{}](action, link, "Admin.Shutdown", plan); err != nil {
+		if _, err := callPeer[struct{}](action, peer, "Admin.Shutdown", plan); err != nil {
 			return err
 		}
-		if err := waitRemoteDaemonShutdown(action, link.ssh, plan.Instance); err != nil {
+		if err := waitRemoteDaemonShutdown(action, peer.ssh, plan.Instance); err != nil {
 			return err
 		}
 	}

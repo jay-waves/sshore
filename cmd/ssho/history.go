@@ -123,7 +123,7 @@ func recentConnections() ([]Connection, error) {
 	return h.Recent, err
 }
 
-func historyWrite[T, R any](method string, req T, reply *R) error {
+func historyWrite[Request, Reply any](method string, req Request, reply *Reply) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	record, err := ensureLocalDaemonContext(ctx)
@@ -175,7 +175,7 @@ func (h *historyStore) register(server *arpc.Server, record Daemon) {
 	})
 }
 
-func prependRecent[T any](rows []T, row T, limit int) []T {
+func prependRecent[Item any](rows []Item, row Item, limit int) []Item {
 	return slices.Insert(rows[:min(len(rows), limit-1)], 0, row)
 }
 

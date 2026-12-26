@@ -12,12 +12,10 @@ import (
 	"time"
 )
 
-func validDaemonDataAddress(address string) bool {
+func validDaemonAddress(address string) bool {
 	endpoint, err := netip.ParseAddrPort(address)
 	return err == nil && endpoint.Addr() == netip.AddrFrom4([4]byte{127, 0, 0, 1}) && endpoint.Port() != 0
 }
-
-func validDaemonControlAddress(address string) bool { return validDaemonDataAddress(address) }
 
 type daemonDataKind string
 

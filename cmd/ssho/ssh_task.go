@@ -166,7 +166,7 @@ func remoteShellSetup(ready setupReady) (*ShellSetup, error) {
 	if setup == nil {
 		return nil, fmt.Errorf("remote daemon endpoint missing")
 	}
-	if !validDaemonControlAddress(setup.Daemon.ControlAddress) || !validDaemonDataAddress(setup.Daemon.DataAddress) || len(setup.Daemon.Token) != 64 {
+	if !validDaemonAddress(setup.Daemon.ControlAddress) || !validDaemonAddress(setup.Daemon.DataAddress) || len(setup.Daemon.Token) != 64 {
 		return nil, fmt.Errorf("invalid daemon endpoint")
 	}
 	if setup.Instance == 0 {

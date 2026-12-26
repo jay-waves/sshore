@@ -140,7 +140,7 @@ func remoteDaemonEndpoint(ctx context.Context, client *sshio.Client) (Daemon, er
 		return Daemon{}, fmt.Errorf("remote daemon endpoint: %w", err)
 	}
 	if record.UID != "" {
-		if !validOpaqueUID(record.UID) || !validDaemonControlAddress(record.ControlAddress) || len(record.Token) != 64 {
+		if !validOpaqueUID(record.UID) || !validDaemonAddress(record.ControlAddress) || len(record.Token) != 64 {
 			return Daemon{}, errors.New("invalid remote daemon endpoint")
 		}
 		if err := checkPeerProtocol(record.ProtocolVersion, "remote daemon"); err != nil {
