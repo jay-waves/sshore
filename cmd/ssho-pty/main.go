@@ -117,7 +117,7 @@ func run() error {
 			ch.Reject(ssh.UnknownChannelType, "expected session")
 			continue
 		}
-		workers.Go(func() { serve(ch, o.defaults) })
+		workers.Go(func() { serveSSH(ch, o.defaults) })
 	}
 	workers.Wait()
 	return nil

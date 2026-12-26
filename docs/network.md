@@ -42,7 +42,9 @@ side leaves output readable. Closing the control stream cancels that session. Th
 retention and releases the worker when the last session ends.
 
 Local pipes carry plaintext and require no SSH keys. The worker's explicit `--stdio-ssh` and
-`--vsock` transports still authenticate SSH peers.
+`--vsock` transports still authenticate SSH peers. The [SSH](../cmd/ssho-pty/ssh.go) and
+[Yamux](../cmd/ssho-pty/local.go) adapters translate protocol messages for the same
+[session handler](../cmd/ssho-pty/session.go), which owns launch, I/O, control and exit.
 
 The Go client owns [authentication](compatibility.md#ssh-compatibility), `copy-id` and
 [explicit ping](../cmd/ssho/ssh_ping.go). It sends no periodic SSH probes.

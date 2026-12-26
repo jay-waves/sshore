@@ -1,14 +1,11 @@
 package main
 
 import (
-	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
-	"strings"
+	"os"
 
 	"github.com/jay-waves/sshore/internal/sys"
-	"golang.org/x/crypto/ssh"
 )
 
 type launch struct {
@@ -18,154 +15,126 @@ type launch struct {
 	metadata, noLogin, noProfile bool
 }
 
-func (l *launch) setting(key, value string) bool {
-	if strings.ContainsRune(value, 0) {
-		return false
-	}
-	switch key {
-	case "SSHO_ID":
-		l.id = value
-	case "SSHO_HOME":
-		l.home = value
-	case "SSHO_DIRECTORY":
-		l.Dir = value
-	case "SSHO_EXECUTABLE":
-		l.hosted = value
-	case "SSHO_ARG":
-		l.args = append(l.args, value)
-	case "SSHO_NO_LOGIN":
-		l.noLogin = true
-	case "SSHO_NO_PROFILE":
-		l.noProfile = true
-	case "SSHO_INFO":
-		l.metadata = value == "1"
-		return l.metadata
-	default:
-		return false
-	}
-	return true
+// Each adapter translates its startup handshake and control messages. Input
+// EOF ends only the write side of the PTY. Control EOF cancels the session.
+type channel interface {
+	io.ReadWriter
+	started(error) error
+	receive() (request, error)
+	report(processInfo) error
+	interrupt()
+	exit(exitStatus)
 }
 
-type dimensions struct{ Cols, Rows, X, Y uint32 }
+type request struct {
+	size    Size
+	signal  string
+	inspect bool
+	reply   func(bool)
+}
+type processInfo struct {
+	pid                          int
+	shell, directory, foreground string
+}
+type exitStatus struct {
+	code   int
+	signal string
+	err    error
+}
 
-func (d dimensions) size() Size {
-	if d.Cols > 32767 || d.Rows > 32767 || d.Rows == 0 || d.Cols == 0 {
+func terminalSize(cols, rows int) Size {
+	if cols < 1 || rows < 1 || cols > 32767 || rows > 32767 {
 		return Size{}
 	}
-	return Size{Cols: uint16(d.Cols), Rows: uint16(d.Rows)}
+	return Size{uint16(cols), uint16(rows)}
 }
 
-func serve(open ssh.NewChannel, l launch) {
-	ch, requests, err := open.Accept()
+func statusOf(err error) exitStatus {
+	if err == nil {
+		return exitStatus{}
+	}
+	if signal, n := sys.ExitSignal(err); n != 0 {
+		return exitStatus{code: 255, signal: signal, err: err}
+	}
+	var exit interface{ ExitCode() int }
+	if errors.As(err, &exit) {
+		return exitStatus{code: exit.ExitCode()}
+	}
+	return exitStatus{code: 255, err: err}
+}
+
+func (l launch) run(ch channel, command string) {
+	if l.Size.Cols == 0 {
+		ch.started(os.ErrInvalid)
+		return
+	}
+	if err := l.prepare(command); err != nil {
+		ch.started(err)
+		return
+	}
+	t, err := Start(l.Config)
 	if err != nil {
+		ch.started(err)
 		return
 	}
-	defer ch.Close()
-	for r := range requests {
-		ok := false
-		switch r.Type {
-		case "env":
-			var e struct{ Key, Value string }
-			ok = ssh.Unmarshal(r.Payload, &e) == nil && l.setting(e.Key, e.Value)
-		case "pty-req":
-			var p struct {
-				Term             string
-				Cols, Rows, X, Y uint32
-				Modes            string
-			}
-			if l.Size.Cols == 0 && ssh.Unmarshal(r.Payload, &p) == nil && !strings.ContainsRune(p.Term, 0) {
-				l.Size = dimensions{p.Cols, p.Rows, p.X, p.Y}.size()
-				l.term, l.Modes = p.Term, p.Modes
-				ok = l.Size.Cols != 0
-			}
-		case "window-change":
-			var d dimensions
-			if l.Size.Cols != 0 && ssh.Unmarshal(r.Payload, &d) == nil && d.size().Cols != 0 {
-				l.Size = d.size()
-				ok = true
-			}
-		case "exec", "shell":
-			var cmd struct{ Text string }
-			if l.Size.Cols == 0 || (r.Type == "exec" && (ssh.Unmarshal(r.Payload, &cmd) != nil || cmd.Text == "")) {
-				break
-			}
-			if err := l.prepare(cmd.Text); err != nil {
-				r.Reply(false, nil)
-				return
-			}
-			child, err := Start(l.Config)
-			if err != nil {
-				r.Reply(false, nil)
-				return
-			}
-			defer child.Close()
-			if r.Reply(true, nil) != nil {
-				return
-			}
-			l.run(ch, requests, child)
-			return
-		}
-		r.Reply(ok, nil)
-	}
-}
-
-func (l launch) report(ch ssh.Channel, t *Terminal) error {
-	dir, fg := t.Inspect()
-	data := fmt.Sprintf("%d\x00%s\x00%s\x00%s", t.PID(), t.Name(), dir, fg)
-	if len(data) > 65535 {
-		return io.ErrShortBuffer
-	}
-	_, err := ch.Stderr().Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(data))), data...))
-	return err
-}
-
-func (l launch) run(ch ssh.Channel, requests <-chan *ssh.Request, t *Terminal) {
-	if l.metadata && l.report(ch, t) != nil {
+	defer t.Close()
+	if ch.started(nil) != nil {
 		return
 	}
+	report := func() error {
+		dir, fg := t.Inspect()
+		return ch.report(processInfo{t.PID(), t.Name(), dir, fg})
+	}
+	if l.metadata && report() != nil {
+		return
+	}
+
 	done := t.pump(ch)
+	requests := make(chan request)
+	stopped := make(chan struct{})
+	defer close(stopped)
+	go func() {
+		defer close(requests)
+		for {
+			q, err := ch.receive()
+			if err != nil {
+				return
+			}
+			select {
+			case requests <- q:
+			case <-stopped:
+				return
+			}
+		}
+	}()
 	for {
 		select {
 		case err := <-done:
-			var status uint32
-			if err != nil {
-				var exit interface{ ExitCode() int }
-				if errors.As(err, &exit) {
-					status = uint32(exit.ExitCode())
-				} else {
-					status = 255
-				}
-				if signal, _ := sys.ExitSignal(err); signal != "" {
-					ch.SendRequest("exit-signal", false, ssh.Marshal(struct {
-						Name              string
-						Core              bool
-						Message, Language string
-					}{signal, false, "", ""}))
-					return
-				}
-			}
-			ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
+			ch.exit(statusOf(err))
 			return
-		case r, ok := <-requests:
+		case q, ok := <-requests:
 			if !ok {
+				ch.interrupt()
+				t.Close()
+				<-done
+				ch.exit(exitStatus{code: 1})
 				return
 			}
-			accepted := false
-			switch r.Type {
-			case "window-change":
-				var d dimensions
-				accepted = ssh.Unmarshal(r.Payload, &d) == nil && t.Resize(d.size()) == nil
-			case "signal":
-				var s struct{ Name string }
-				if ssh.Unmarshal(r.Payload, &s) == nil {
-					if l.metadata && s.Name == "INFO@sshore" {
-						accepted = l.report(ch, t) == nil
-					} else {
-						accepted = t.Signal(s.Name) == nil
-					}
-				}
+			var err error
+			switch {
+			case q.inspect:
+				err = report()
+			case q.signal != "":
+				err = t.Signal(q.signal)
+			default:
+				err = t.Resize(q.size)
 			}
-			r.Reply(accepted, nil)
+			if q.reply != nil {
+				q.reply(err == nil)
+			}
+			if q.inspect && err != nil {
+				return
+			}
 		}
 	}
 }
