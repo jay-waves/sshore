@@ -2,7 +2,8 @@
 
 ## SSH 与会话
 
-- 验证 [TCP 和 WSL](../cmd/ssho/server_stdio.go) 上并发 exec、半关闭、取消和退出码互不影响。
+- 验证 [TCP](../cmd/ssho/server_stdio.go) 上并发 exec、半关闭、取消和退出码互不影响。
+  [WSL 集成测试](../tests/integration/vsock_windows_test.go) 已覆盖同一连接上的这些场景。
 - 验证 [PTY worker](../cmd/ssho/pty_worker.go) 崩溃后的恢复和最后一个通道退出后的回收。
 - 决定哪些连接需要自动 SSH 探测。TCP 保活无法发现 SSH 进程失去响应。
   旧策略只把有效入站包视为活动，默认空闲 15 秒发探测，三个周期无回复则断开。

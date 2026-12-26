@@ -280,11 +280,28 @@ func commandResult(err error) (int, error) {
 	return 1, err
 }
 
-func serveShellCommand(req dialRequest, input io.Reader, output, diagnostic io.Writer) error {
-	cmd, err := shellCommand(context.Background(), req.Directory, req.Argv)
+func serveShellCommand(ctx context.Context, req dialRequest, input io.Reader, output, diagnostic io.Writer) error {
+	cmd, err := shellCommand(ctx, req.Directory, req.Argv)
 	if err != nil {
 		return err
 	}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, output, diagnostic
-	return cmd.Run()
+	cmd.Stdout, cmd.Stderr = output, diagnostic
+	if f, ok := input.(*os.File); ok {
+		cmd.Stdin = f
+		return cmd.Run()
+	}
+	// Wait must not join a read from the SSH channel. The caller sends
+	// exit-status and closes the channel only after we return.
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() {
+		defer stdin.Close()
+		io.Copy(stdin, input)
+	}()
+	return cmd.Wait()
 }

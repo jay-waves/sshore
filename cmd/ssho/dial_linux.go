@@ -57,8 +57,14 @@ func serveDialChannel(open ssh.NewChannel) {
 		if req.Reply(true, nil) != nil {
 			return
 		}
-		go ssh.DiscardRequests(requests)
-		status, err := commandResult(dispatchDial(ch, ch, ch.Stderr()))
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			// Channel close ends requests. Stdin EOF alone does not.
+			ssh.DiscardRequests(requests)
+			cancel()
+		}()
+		status, err := commandResult(dispatchDial(ctx, ch, ch, ch.Stderr()))
 		if err != nil {
 			fmt.Fprintln(ch.Stderr(), err)
 		}

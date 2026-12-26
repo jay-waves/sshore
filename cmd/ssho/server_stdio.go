@@ -12,7 +12,7 @@ func runDial(args []string) error {
 	if len(args) == 1 {
 		switch args[0] {
 		case "--stdio":
-			return dispatchDial(os.Stdin, os.Stdout, os.Stderr)
+			return dispatchDial(context.Background(), os.Stdin, os.Stdout, os.Stderr)
 		case "--vsock":
 			return serveVSock()
 		}
@@ -20,7 +20,7 @@ func runDial(args []string) error {
 	return usage("usage: ssho dial --stdio | --vsock")
 }
 
-func dispatchDial(input io.Reader, output, diagnostic io.Writer) error {
+func dispatchDial(ctx context.Context, input io.Reader, output, diagnostic io.Writer) error {
 	stream := struct {
 		io.Reader
 		io.Writer
@@ -55,7 +55,7 @@ func dispatchDial(input io.Reader, output, diagnostic io.Writer) error {
 		}
 		return resetRemoteState(*req.Snapshot)
 	case "exec":
-		return serveShellCommand(req, input, output, diagnostic)
+		return serveShellCommand(ctx, req, input, output, diagnostic)
 	case "ports":
 		rows, err := readLocalListeners(context.Background())
 		if err != nil {
