@@ -19,7 +19,7 @@ integration_test(mount "^Test(MountEndMarkers|MountDirectoryWatch|MountRealPathS
 set(pattern "CLI|ServiceProtocol|MountDirectoryWatch|MountRealPathStat")
 string(APPEND pattern "|NativeMount.*|NativeFileServer.*|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication")
 if(WIN32)
-    string(APPEND pattern "|WindowsWorkerTerminal|WindowsCorePTY|WindowsInventoryReadPreservesDatabasePermissions|WindowsBreakaway"
+    string(APPEND pattern "|WindowsWorkerTerminal|WindowsConPTY|WindowsInventoryReadPreservesDatabasePermissions|WindowsBreakaway"
         "|WindowsInstallWaitsForExecutable|WindowsMount|WindowsMountFileOperations")
     add_custom_target(fast-daemon
         COMMAND ${go_cmd} build -tags=testclock -o "${bin}/fast-daemon.exe" ./cmd/sshore
@@ -29,7 +29,7 @@ if(WIN32)
 else()
     string(APPEND pattern "|OpenSSH|ShellCgroup|MountWorkerShutdown|MountEndMarkers")
 endif()
-integration_test(shell "^Test(PlainShellReuse|WindowsWorkerTerminal|WindowsCorePTY|WindowsBreakaway|ServiceProtocol)$"
+integration_test(shell "^Test(PlainShellReuse|WindowsWorkerTerminal|WindowsConPTY|WindowsBreakaway|ServiceProtocol)$"
     "SSHO_TEST_CLIENT=${client}" ${shell_env})
 
 file(WRITE "${CMAKE_BINARY_DIR}/pattern" "^Test(${pattern})$")
@@ -41,7 +41,11 @@ add_custom_target(integration
     COMMAND ${go_cmd} test -tags=integration -c -o "${test_exe}" ./tests/integration
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" DEPENDS runtime ssho-sftp-probe VERBATIM)
 if(WIN32)
-    add_dependencies(integration fast-daemon corepty-probe)
+    add_executable(conpty-probe EXCLUDE_FROM_ALL probes/conpty_probe.cpp)
+    target_compile_definitions(conpty-probe PRIVATE NTDDI_VERSION=NTDDI_WIN11_GE)
+    add_test(NAME conpty-probe COMMAND conpty-probe)
+    set_tests_properties(conpty-probe PROPERTIES LABELS integration TIMEOUT 30)
+    add_dependencies(integration fast-daemon conpty-probe)
 else()
     set(session_test "${bin}/session.test")
     add_custom_target(session-fixture

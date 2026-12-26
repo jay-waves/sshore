@@ -166,8 +166,7 @@ func shellInputReader(handle, cancel windows.Handle, resize chan<- ResizeEvent) 
 		n := 0
 		for n == 0 {
 			if len(pending) == 0 {
-				// CoreHost serializes ConDrv requests. A pending ReadConsoleInput
-				// would also block WriteConsole until the next keystroke.
+				// Wait for either console input or cancellation before reading.
 				index, err := windows.WaitForMultipleObjects([]windows.Handle{cancel, handle}, false, windows.INFINITE)
 				if err != nil {
 					return 0, err

@@ -13,11 +13,9 @@
 
 ## 平台与 PTY
 
-- Windows CorePTY 的 [独立 worker](../tests/integration/worker_windows_test.go)、
-  [Ctrl+B d 分离与重连](../tests/integration/client_windows_test.go) 和双实例探针已通过。
-  [键盘读取](../internal/term/console_windows.go) 先等输入就绪，避免阻塞 CoreHost 的输出请求。
-  [CoreHost 补丁](../cmake/patches/corehost.patch) 补发窗口事件。上游修复后复测。
-  仍需验证输出管道持续阻塞时关闭会话是否能及时完成。
+- Windows 原生 ConPTY 使用 [ReleasePseudoConsole](../pty/windows/local.cpp) 跟踪最后一个客户端退出。
+  [双实例探针](../tests/integration/probes/conpty_probe.cpp) 检查尺寸隔离与输出 EOF。
+  仍需验证持续背压下关闭会话和进程树回收。
 
 - 按 [WSL 集成检查](../BUILD.md#wsl-integration) 验证创建、分离、跨登录恢复、列举和停止任务。
   覆盖并发通道、异常断线、guest daemon 崩溃、缺少 cgroup 授权和安装缺失或版本不兼容。

@@ -1,4 +1,3 @@
-#include "corepty.h"
 #include <Windows.h>
 #include <cstdio>
 #include <cstdlib>
@@ -41,7 +40,7 @@ struct pty {
     void start(COORD size, const wchar_t *shell) {
         HANDLE r, w;
         CHECK(CreatePipe(&r, &input, nullptr, 0) && CreatePipe(&output, &w, nullptr, 0));
-        HRESULT hr = core_pty_open(size, r, w, &token);
+        HRESULT hr = CreatePseudoConsole(size, r, w, 0, &token);
         if (FAILED(hr))
             fprintf(stderr, "open %lx\n", hr);
         CHECK(SUCCEEDED(hr));
@@ -68,6 +67,7 @@ struct pty {
         DeleteProcThreadAttributeList(si.lpAttributeList);
         CloseHandle(pi.hThread);
         child = pi.hProcess;
+        CHECK(SUCCEEDED(ReleasePseudoConsole(token)));
         printf("child %lu\n", pi.dwProcessId);
     }
 
@@ -104,8 +104,14 @@ struct pty {
         DWORD code;
         CHECK(GetExitCodeProcess(child, &code) && code == 0);
         CloseHandle(child);
+        // ReleasePseudoConsole must allow EOF before either end is closed.
+        char buf[1024];
+        DWORD count{};
+        while (ReadFile(output, buf, sizeof(buf), &count, nullptr))
+            log.append(buf, count);
+        CHECK(GetLastError() == ERROR_BROKEN_PIPE);
+        ClosePseudoConsole(token);
         CloseHandle(input);
-        CHECK(SUCCEEDED(core_pty_close(token)));
         CloseHandle(output);
     }
 };
@@ -125,7 +131,7 @@ int wmain(int argc, wchar_t **argv) {
     b.send('b', shell);
     a.expect(shell ? "reply-aX" : "reply-a-80x24!");
     b.expect(shell ? "reply-bX" : "reply-b-100x30!");
-    CHECK(SUCCEEDED(core_pty_resize(a.token, {90, 28})));
+    CHECK(SUCCEEDED(ResizePseudoConsole(a.token, {90, 28})));
     Sleep(200);
     a.send('c', shell);
     a.expect(shell ? "reply-cX" : "reply-c-90x28!");

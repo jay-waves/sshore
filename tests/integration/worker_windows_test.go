@@ -19,7 +19,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// Run the frontend under CorePTY without treating the harness as a parent shell.
+// Run the frontend under ConPTY without treating the harness as a parent shell.
 func runFrontend(encoded string) {
 	var args []string
 	if err := json.Unmarshal([]byte(encoded), &args); err != nil {

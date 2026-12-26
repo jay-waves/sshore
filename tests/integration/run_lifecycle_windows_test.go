@@ -43,7 +43,7 @@ func TestWindowsBreakaway(t *testing.T) {
 	}
 }
 
-// Re-exec the test binary inside CorePTY. The frontend and daemon are real.
+// Re-exec the test binary inside ConPTY. The frontend and daemon are real.
 // Keep state in this process so a replacement shell cannot pass a resume test.
 func runFixtureShell() {
 	in := bufio.NewScanner(os.Stdin)

@@ -22,7 +22,7 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// A nested CorePTY can repaint the screen before the connection notice is
+// A nested ConPTY can repaint the screen before the connection notice is
 // visible. The OSC title identifies the active attachment across repaints.
 func windowsShellID(t *testing.T, wait terminalWait) string {
 	t.Helper()
@@ -34,7 +34,7 @@ func windowsShellID(t *testing.T, wait terminalWait) string {
 	return id
 }
 
-// The frontend runs inside the harness CorePTY's job. Start the real account
+// The frontend runs inside the harness ConPTY's job. Start the real account
 // daemon outside that job so its lifetime can span two frontend processes.
 func windowsClient(t *testing.T) (context.Context, func(...string) *exec.Cmd) {
 	t.Helper()
@@ -101,7 +101,7 @@ func windowsTerminalSession(t *testing.T, ctx context.Context, cmd *exec.Cmd, ru
 	terminal := startFixtureTerminal(t, ctx, cmd, 180)
 	defer terminal.Close()
 	transcript := terminalDialogue(t, terminal, func(send func(string), wait terminalWait) {
-		// CorePTY paints text with cursor movement and can omit the final newline.
+		// ConPTY paints text with cursor movement and can omit the final newline.
 		run(terminal, send, func(marker string, _ ...bool) string { return wait(marker, true) })
 	})
 	return transcript, terminal.Wait()
@@ -161,7 +161,7 @@ func waitForSilentPeerExpiry(t *testing.T) {
 	}
 }
 
-func TestWindowsCorePTY(t *testing.T) {
+func TestWindowsConPTY(t *testing.T) {
 	t.Run("idle shell follows window changes without a keypress", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		out, err := windowsTerminalSession(t, ctx, command("sh"), func(terminal *fixtureTerminal, send func(string), wait terminalWait) {
@@ -282,7 +282,7 @@ func TestWindowsCorePTY(t *testing.T) {
 			wait("pong ")
 			send("\x02:")
 			wait("ssho>")
-			// Wait for CorePTY to repaint the shell, not the inner VT mode command.
+			// Wait for ConPTY to repaint the shell, not the inner VT mode command.
 			send("exit\r")
 			wait("pong ")
 			send("ping\r")
@@ -363,8 +363,13 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 	t.Helper()
 	run := func(cmd *exec.Cmd, steps func(func(string), terminalWait)) {
 		t.Helper()
-		if out, err := runWindowsTerminal(t, ctx, cmd, steps); err != nil {
+		out, err := runWindowsTerminal(t, ctx, cmd, steps)
+		if err != nil {
 			t.Fatalf("Windows terminal client: %v\n%s", err, out)
+		}
+		// ConPTY can paint the prompt and the notice in screen row order.
+		if !strings.Contains(out, "No shell attached.") {
+			t.Fatalf("missing command console after shell: %q", out)
 		}
 	}
 	directory := t.TempDir()
@@ -375,7 +380,6 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 		wait("WIN_READY=retained")
 		send("\x02d")
 		wait("Detached from :" + code)
-		wait("No shell attached.")
 		wait("ssho>", true)
 		send("exit\r")
 	})
@@ -388,7 +392,6 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 		send("recall\r")
 		wait("WIN_RESUMED=retained:" + directory)
 		send("exit\r")
-		wait("No shell attached.")
 		wait("ssho>", true)
 		send("exit\r")
 	})

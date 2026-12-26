@@ -37,9 +37,6 @@ components:
       - source: ../../dist/ssho-export.exe
         version: '{{ .VERSION }}.0'
   - files:
-      - source: ../../dist/ssho-corepty.dll
-        version: '{{ .VERSION }}.0'
-  - files:
       - source: ../../dist/winfsp-x64.dll
   - files:
       - source: ../../dist/WinDivert.dll

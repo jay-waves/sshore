@@ -30,7 +30,7 @@ dependencies, for example `cmake --build --preset windows-x64 --target ssho-pty`
 | Target | Outputs |
 | --- | --- |
 | [`ssho`](CMakeLists.txt) | Go client and daemon |
-| [`ssho-pty`](pty/CMakeLists.txt) | SSH PTY server and Windows CorePTY DLL |
+| [`ssho-pty`](pty/CMakeLists.txt) | SSH PTY server |
 | [`ssho-mount`, `ssho-export`](mount/CMakeLists.txt) | Mount and export workers |
 | [`ssho-capture`, `ssho-forward`](tunnel/CMakeLists.txt) | Capture and forward workers |
 
@@ -57,9 +57,9 @@ cmake --preset linux-x64 -B target/x64-linux-musl \
   --toolchain cmake/toolchains/x64-linux-musl.cmake -DCMAKE_SYSROOT="$MUSL_SYSROOT"
 ```
 
-### Windows 11 and Server 2025 or newer
+### Windows 11 24H2 and Server 2025 or newer
 
-Install Visual Studio 2026 with the x64 MSVC tools, CMake, a Windows SDK and 7-Zip.
+Install Visual Studio 2026 with the x64 MSVC tools, CMake, Windows SDK 10.0.26100 or newer and 7-Zip.
 From the repository root, source [msvc.sh](cmake/msvc.sh) once per Niubash session.
 It locates Visual Studio and the SDK and sets `PATH`, `INCLUDE` and `LIB` for the current shell.
 
@@ -71,15 +71,14 @@ ctest --preset windows-x64
 cmake --install target/windows-x64 --component ssho
 ```
 
-[CorePTY](cmake/CorePTY.cmake) builds the pinned CoreHost revision with Ninja.
-The [patch](cmake/patches/corehost.patch) skips the GUI and includes only the
-libraries required by the DLL and probe.
+The [Windows PTY worker](pty/windows/local.cpp) uses the system ConPTY API.
+Build the integration target to run the two-session ConPTY probe.
 The workers use [libssh](cmake/Libssh.cmake) with Mbed TLS on Windows.
 See [native mount](docs/native-mount.md) for the mount worker and pipeline probe.
 
 Configuration extracts the SDK headers, import library, DLL and signed driver from the pinned
 [WinFsp MSI](cmake/WinFsp.cmake). The mount worker links directly to `winfsp-x64.dll`.
-Capture uses `WinDivert.dll`. The terminal loads `ssho-corepty.dll`.
+Capture uses `WinDivert.dll`.
 
 ### Experimental Glaze support
 

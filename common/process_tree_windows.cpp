@@ -31,7 +31,7 @@ result<void> process_tree::attach(void *startup_attributes) {
 }
 
 str process_tree::companion_name(u32 leader) const {
-    // CoreHost has no foreground group. Only suggest a unique companion.
+    // Windows jobs have no foreground group. Only suggest a unique companion.
     struct {
         DWORD assigned, count;
         ULONG_PTR ids[2];

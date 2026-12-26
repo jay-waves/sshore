@@ -5,13 +5,14 @@
 | Platform | Scope |
 | --- | --- |
 | Linux amd64 | Core client and host |
-| Windows 11 / Server 2025 or newer, amd64 | Core client and host |
+| Windows 11 24H2 / Server 2025 or newer, amd64 | Core client and host |
 | macOS on Apple Silicon | Experimental client and host |
 
 - **Linux.** Managed shells need delegated cgroup v2 with `cgroup.kill` and
   `CLONE_INTO_CGROUP`. Local mounts need FUSE.
-- **Windows.** Managed shells use the bundled CoreHost PTY. The MSI includes the native DLL and signed
-  WinFsp and WinDivert drivers. WinFsp tries its default driver service first. When it is
+- **Windows.** Managed shells use native ConPTY and require build 26100 or newer for
+  [ReleasePseudoConsole](https://learn.microsoft.com/en-us/windows/console/releasepseudoconsole).
+  The MSI includes signed WinFsp and WinDivert drivers. WinFsp tries its default driver service first. When it is
   absent, WinFsp selects a registered side-by-side service such as `WinFsp+ssho`.
   Remote mounts can use local drives and [shared paths](mount.md#path-selection-and-startup)
   that the Windows SSH session can open.

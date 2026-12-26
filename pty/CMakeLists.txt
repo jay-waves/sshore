@@ -8,17 +8,14 @@ target_link_libraries(ssho-pty PRIVATE ssho-transport ssho-vsock)
 target_include_directories(ssho-pty PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 
 if(WIN32)
-    include(CorePTY)
-    target_compile_definitions(ssho-pty PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_definitions(ssho-pty PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX NTDDI_VERSION=NTDDI_WIN11_GE)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS windows/pwsh_integration.ps1)
     file(READ "${CMAKE_CURRENT_SOURCE_DIR}/windows/pwsh_integration.ps1" PWSH_INTEGRATION)
     configure_file(windows/pwsh.hpp.in pwsh.hpp @ONLY)
 
     target_include_directories(ssho-pty PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
-    target_link_libraries(ssho-pty PRIVATE
-        CorePTY::CorePTY
-        crypt32)
+    target_link_libraries(ssho-pty PRIVATE crypt32)
     target_sources(ssho-pty PRIVATE
         windows/local.cpp
         windows/shell.cpp

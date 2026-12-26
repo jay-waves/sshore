@@ -2,7 +2,6 @@
 #include "environment.hpp"
 #include "try.hpp"
 #include "process_tree.hpp"
-#include "corepty.h"
 
 #include <windows.h>
 #include <boost/corosio/win_object_handle.hpp>
@@ -57,13 +56,13 @@ struct windows_session final : session {
     process_tree tree;
     wil::unique_handle process;
     windows::pipe_endpoint io;
-    HPCON pseudoconsole{};
+    wil::unique_any<HPCON, decltype(&ClosePseudoConsole), ClosePseudoConsole> pseudoconsole;
     size dimensions{};
-    std::jthread reader, writer, shutdown;
+    std::jthread reader, writer;
     std::condition_variable changed;
     str pending;
     bool input_eof{};
-    error_code write_error, shutdown_error;
+    error_code write_error;
     std::mutex mutex;
     str buffered;
     bool eof{}, closed{};
@@ -85,7 +84,7 @@ struct windows_session final : session {
             dimensions = options.initial_size;
             COORD initial{static_cast<SHORT>(options.initial_size.columns),
                              static_cast<SHORT>(options.initial_size.rows)};
-            auto hr = core_pty_open(initial, console.read.get(), console.write.get(), &pseudoconsole);
+            auto hr = CreatePseudoConsole(initial, console.read.get(), console.write.get(), 0, pseudoconsole.put());
             if (FAILED(hr)) return std::unexpected(win_error(hr));
             io = std::move(parent);
         }
@@ -97,7 +96,8 @@ struct windows_session final : session {
         if (!InitializeProcThreadAttributeList(attrs, 2, 0, &attr_size)) return std::unexpected(win_error());
         auto guard = wil::scope_exit([&] { DeleteProcThreadAttributeList(attrs); });
         if (auto attached = tree.attach(attrs); !attached) return attached;
-        if (!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, pseudoconsole, sizeof(pseudoconsole), nullptr, nullptr))
+        if (!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                                       pseudoconsole.get(), sizeof(HPCON), nullptr, nullptr))
             return std::unexpected(win_error());
         TRY_VALUE(directory, options.directory.empty() ? wstr{} : wide(options.directory));
         TRY_VALUE(values, environment::inherit(options));
@@ -130,6 +130,10 @@ struct windows_session final : session {
                                 &startup.StartupInfo, &info)) return std::unexpected(win_error());
         }
         process.reset(std::exchange(info.hProcess, nullptr));
+        // Drop the creator's console reference once the shell has attached.
+        // The output pipe reaches EOF when the last console client leaves.
+        if (auto hr = ReleasePseudoConsole(pseudoconsole.get()); FAILED(hr))
+            return std::unexpected(win_error(hr));
         wil::unique_handle changed_event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         if (!changed_event) return std::unexpected(win_error());
         if (auto ec = activity.assign(reinterpret_cast<uintptr_t>(changed_event.get())))
@@ -211,7 +215,7 @@ struct windows_session final : session {
         return resize_locked(value);
     }
     result<void> resize_locked(size value) {
-        auto hr = core_pty_resize(pseudoconsole, {static_cast<SHORT>(value.columns), static_cast<SHORT>(value.rows)});
+        auto hr = ResizePseudoConsole(pseudoconsole.get(), {static_cast<SHORT>(value.columns), static_cast<SHORT>(value.rows)});
         if (FAILED(hr)) return std::unexpected(win_error(hr));
         dimensions = value;
         return {};
@@ -219,7 +223,6 @@ struct windows_session final : session {
     result<void> signal(str_view name) override {
         std::lock_guard lock(mutex);
         if (closed || exit_code || !process.get()) return unexpected_error(std::errc::no_such_process);
-        // CoreHost repaints on a same-size resize, preserving line wrapping.
         if (name == "WINCH") return resize_locked(dimensions);
         if (name == "TERM" || name == "KILL") return tree.kill(name == "KILL" ? 137 : 143);
         return unexpected_error(std::errc::operation_not_supported);
@@ -235,17 +238,11 @@ struct windows_session final : session {
         if (!GetExitCodeProcess(process.get(), &code)) return std::unexpected(win_error());
         exit_code = static_cast<int>(code);
         changed.notify_all();
-        // CoreHost joins its output writer on close. Keep the pump free to
-        // consume the bounded reader queue while that writer finishes.
-        shutdown = std::jthread([this] { stop_host(); });
+        // Descendants must not keep the console alive after the shell exits.
+        // Keep reading until EOF so the final screen update precedes SSH exit.
+        lock.unlock();
+        TRY(tree.kill());
         return wait_result{true, exit_code};
-    }
-    void stop_host() {
-        if (auto r = tree.close(); !r) shutdown_error = r.error();
-        if (auto host = std::exchange(pseudoconsole, nullptr)) {
-            auto hr = core_pty_close(host);
-            if (FAILED(hr)) shutdown_error = win_error(hr);
-        }
     }
     result<void> close() override {
         {
@@ -254,27 +251,16 @@ struct windows_session final : session {
             closed = true;
             changed.notify_all();
         }
-        if (shutdown.joinable()) shutdown.join();
-        else {
-            if (process && pseudoconsole) {
-                // Keep draining CoreHost while the child handles console shutdown.
-                auto host = std::exchange(pseudoconsole, nullptr);
-                shutdown = std::jthread([this, host] {
-                    auto hr = core_pty_close(host);
-                    if (FAILED(hr)) shutdown_error = win_error(hr);
-                });
-                WaitForSingleObject(process.get(), 2000);
-            }
-            auto stopped = tree.close();
-            if (shutdown.joinable()) shutdown.join();
-            if (!stopped) shutdown_error = stopped.error();
-        }
+        // ClosePseudoConsole returns immediately on Windows 11 24H2.
+        // Leave the reader running while clients handle CTRL_CLOSE_EVENT.
+        pseudoconsole.reset();
+        if (process && !exit_code) WaitForSingleObject(process.get(), 2000);
+        auto stopped = tree.close();
         if (writer.joinable()) writer.join();
         if (reader.joinable()) reader.join();
         process.reset();
         io.read.reset();
-        if (shutdown_error) return std::unexpected(shutdown_error);
-        return {};
+        return stopped;
     }
 };
 }
