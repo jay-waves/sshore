@@ -12,8 +12,9 @@
   `CLONE_INTO_CGROUP`. Local mounts need FUSE.
 - **Windows.** Managed shells use native ConPTY and require build 26100 or newer for
   [ReleasePseudoConsole](https://learn.microsoft.com/en-us/windows/console/releasepseudoconsole).
-  The MSI includes signed WinFsp and WinDivert drivers. WinFsp tries its default driver service first. When it is
-  absent, WinFsp selects a registered side-by-side service such as `WinFsp+ssho`.
+  The MSI includes signed WinFsp and WinDivert drivers. When the driver for the registered
+  WinFsp side-by-side installation is running, the mount worker loads that installation's
+  DLL. Otherwise it loads the bundled DLL. Both paths require WinFsp 2.2.
   Remote mounts can use local drives and [shared paths](mount.md#path-selection-and-startup)
   that the Windows SSH session can open.
 - **macOS.** Place the Apple Silicon binary on `PATH`. Enable Remote Login for the account

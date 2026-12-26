@@ -179,6 +179,71 @@ func TestWindowsMount(t *testing.T) {
 		}
 	})
 
+	t.Run("attribute handle survives pool expiry and path reuse", func(t *testing.T) {
+		source := t.TempDir()
+		before := filepath.Join(source, "before")
+		if err := os.WriteFile(before, []byte("old"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		point := filepath.Join(t.TempDir(), "mounted")
+		mount := startWindowsMount(t, source, "~", point, true)
+		name, err := windows.UTF16PtrFromString(filepath.Join(point, "before"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		const share = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
+		open := func() windows.Handle {
+			t.Helper()
+			h, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES, share,
+				nil, windows.OPEN_EXISTING, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return h
+		}
+		h := open()
+		file := os.NewFile(uintptr(h), "before")
+		defer file.Close()
+		if err := windows.CloseHandle(open()); err != nil {
+			t.Fatal(err)
+		}
+		requests := mount.handler
+		if requests.opens.Load() != 1 || requests.closes.Load() != 0 {
+			t.Fatalf("shared metadata lease: %d opens, %d closes", requests.opens.Load(), requests.closes.Load())
+		}
+		// A new open after expiry needs a fresh lease, while h keeps the first alive.
+		time.Sleep(5500 * time.Millisecond)
+		if err := windows.CloseHandle(open()); err != nil {
+			t.Fatal(err)
+		}
+		if requests.opens.Load() != 2 || requests.closes.Load() != 0 {
+			t.Fatalf("expired metadata lease: %d opens, %d closes", requests.opens.Load(), requests.closes.Load())
+		}
+		after := filepath.Join(source, "after")
+		if err := os.Rename(before, after); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(before, []byte("replacement"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(after, []byte("updated"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var info windows.ByHandleFileInformation
+		if err := windows.GetFileInformationByHandle(h, &info); err != nil || info.FileSizeLow != 7 {
+			t.Fatalf("original file size after rename: %d, %v", info.FileSizeLow, err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(7 * time.Second)
+		for requests.closes.Load() < 2 && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if requests.closes.Load() != 2 {
+			t.Fatalf("expected two metadata closes, got %d", requests.closes.Load())
+		}
+	})
 	t.Run("a shared handle follows a rename and keeps its file identity", func(t *testing.T) {
 		source := t.TempDir()
 		if err := os.WriteFile(filepath.Join(source, "before"), []byte("old"), 0600); err != nil {
@@ -286,6 +351,7 @@ func TestWindowsMount(t *testing.T) {
 
 type windowsMountFixture struct {
 	destination string
+	handler     *nativeReadHandler
 	stop        func()
 }
 
@@ -309,7 +375,7 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	mount := &windowsMountFixture{destination: point}
+	mount := &windowsMountFixture{destination: point, handler: handler}
 	mount.stop = sync.OnceFunc(func() {
 		control.Close()
 		if err := cmd.Wait(); err != nil {

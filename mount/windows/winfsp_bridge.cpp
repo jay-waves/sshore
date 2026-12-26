@@ -1,7 +1,9 @@
 #include "winfsp_bridge.hpp"
+#include <wil/resource.h>
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -9,6 +11,7 @@
 #include <shared_mutex>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 
 namespace ssho::winfsp {
 using fs = FSP_FILE_SYSTEM;
@@ -354,7 +357,45 @@ NTSTATUS add_entry(PVOID *dir, const metadata &attributes, std::wstring_view nam
     return status;
 }
 
+// WinFsp's side-by-side DLL selects its driver by installation directory.
+// A registered installation alone does not mean its driver is running.
+static std::filesystem::path active_runtime() {
+    wchar_t directory[MAX_PATH];
+    DWORD size = sizeof directory;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WinFsp", L"SxsDir",
+                     RRF_SUBKEY_WOW6432KEY | RRF_RT_REG_SZ, nullptr, directory, &size) != ERROR_SUCCESS)
+        return {};
+    std::filesystem::path root(directory);
+    if (!root.is_absolute())
+        return {};
+    if (!root.has_filename())
+        root = root.parent_path();
+    auto name = root.filename().wstring();
+    if (!name.starts_with(L"sxs."))
+        return {};
+    wil::unique_schandle scm(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT));
+    if (!scm)
+        return {};
+    auto service_name = L"WinFsp+" + name.substr(4);
+    wil::unique_schandle service(OpenServiceW(scm.get(), service_name.c_str(), SERVICE_QUERY_STATUS));
+    SERVICE_STATUS state{};
+    if (!service || !QueryServiceStatus(service.get(), &state) || state.dwCurrentState != SERVICE_RUNNING)
+        return {};
+    return root / L"bin" / L"winfsp-x64.dll";
+}
+
+static wil::unique_hmodule load_runtime() {
+    auto path = active_runtime();
+    wil::unique_hmodule module(path.empty()
+        ? LoadLibraryExW(L"winfsp-x64.dll", nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)
+        : LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32));
+    if (!module)
+        throw std::system_error(GetLastError(), std::system_category(), "Load WinFsp runtime");
+    return module;
+}
+
 mount_ptr start(context &client, PWSTR path, bool read_only, PSECURITY_DESCRIPTOR sd) {
+    static const auto runtime = load_runtime();
     UINT32 version{};
     if (!NT_SUCCESS(FspVersion(&version)) || version != 0x00020002)
         throw std::runtime_error("Expected WinFsp 2.2");

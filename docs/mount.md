@@ -2,7 +2,7 @@
 
 ## Path selection and startup
 
-The account daemon directly launches [ssho-mount](native-mount.md) once per import.
+The account daemon directly launches [ssho-mount](../mount/mount_main.cpp) once per import.
 The remote C++ `ssho-export` resolves the home and root. The client reports identity for
 conflict checks, and publishes the local path when the filesystem is ready.
 
@@ -27,12 +27,12 @@ after a stop request, the service terminates it.
 The [session queue](../mount/mount_scheduler.hpp) prioritizes up to 32 interactive calls
 before a waiting bulk call. Each libssh session admits one owner. A bulk read or write
 starts with a 2 MiB budget and can grow to 16 MiB. It drains replies before yielding.
-The [Linux adapter](libfuse.md) and
+The [Linux adapter](../mount/linux/client.cpp) and
 [Windows adapter](../mount/windows/client.cpp) share the same request engine.
 
 ## Benchmarks
 
-Use the [native probe](native-mount.md#test-without-mounting) to check the request pipeline.
+Use the [native probe](HANDOFF2-mount.md#test-without-mounting) to check the request pipeline.
 Run the worker with `--stats` to collect cache hits, read and write batches, peak in-flight
 requests and per-opcode counts, wire bytes, total time and longest wait in nanoseconds.
 

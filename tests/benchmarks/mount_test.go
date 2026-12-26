@@ -23,7 +23,7 @@ const clientBlock = 64 << 10
 
 // Keep the ordinary Go client as a baseline for the native worker.
 func BenchmarkMountResponsiveness(b *testing.B) {
-	for _, operation := range []string{"readdir", "open-small-read", "watch-ack", "watch-change"} {
+	for _, operation := range []string{"stat", "readdir", "open-small-read", "watch-ack", "watch-change"} {
 		b.Run(operation, func(b *testing.B) {
 			if operation == "watch-change" || operation == "watch-ack" {
 				benchmarkNativeWatch(b, operation)
@@ -110,6 +110,10 @@ func benchmarkMountDuringDownload(b *testing.B, operation string) {
 	for range b.N {
 		started := time.Now()
 		switch operation {
+		case "stat":
+			if info, err := client.Stat("/small"); err != nil || info.Size() != 14 {
+				b.Fatalf("stat small file: %v, %v", info, err)
+			}
 		case "readdir":
 			if entries, err := client.ReadDir("/"); err != nil || len(entries) != 2 {
 				b.Fatalf("read directory: %d entries, %v", len(entries), err)
@@ -132,8 +136,10 @@ func benchmarkMountDuringDownload(b *testing.B, operation string) {
 	bulkBytes := carrier.bulkWritten.Load() - startBytes
 	b.StopTimer()
 	slices.Sort(latencies)
-	p95 := (95*len(latencies)+99)/100 - 1
-	b.ReportMetric(float64(latencies[p95])/float64(time.Millisecond), "p95-ms")
+	for _, p := range []int{50, 95, 99} {
+		index := (p*len(latencies)+99)/100 - 1
+		b.ReportMetric(float64(latencies[index])/float64(time.Millisecond), fmt.Sprintf("p%d-ms", p))
+	}
 	b.ReportMetric(float64(bulkBytes)/elapsed.Seconds()/(1024*1024), "bulk-wire-MiB/s")
 }
 

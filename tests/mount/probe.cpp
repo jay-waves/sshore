@@ -95,11 +95,22 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
         sftp_file file{};
         if (remote.open("/before", file, O_RDONLY) || remote.rename("/before", "/after", false))
             throw std::runtime_error("cannot move read handle");
+        if (remote.rename("/replacement", "/before", false))
+            throw std::runtime_error("cannot reuse original path");
+        sftp_file duplicate{};
+        if (remote.open("/before", duplicate, O_CREAT | O_EXCL | O_WRONLY, 0600) != -EEXIST)
+            throw std::runtime_error("exclusive create did not reject existing file");
         attribute_update change{};
         change.mtime = 1700000100;
         attrs info{};
         if (remote.setattr(nullptr, file, change, &info) || info.mtime != *change.mtime)
             throw std::runtime_error("cannot set time through moved read handle");
+        char data[3]{};
+        if (remote.read(file, 0, data, sizeof(data)) != 3 || str_view(data, 3) != "old" ||
+            remote.fstat(file, info) || info.filesize != 3 || info.mtime != *change.mtime ||
+            remote.stat("/before", info) || info.filesize != 5 ||
+            remote.stat("/after", info) || info.filesize != 3 || info.mtime != *change.mtime)
+            throw std::runtime_error("moved handle and replacement path lost their identities");
         remote.close(file);
         return 0;
     }

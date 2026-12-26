@@ -74,7 +74,7 @@ cmake --install target/windows-x64 --component ssho
 The [Windows PTY worker](cmd/ssho-pty/conpty_windows.go) uses the system ConPTY API.
 Build the integration target to run the two-session ConPTY probe.
 The workers use [libssh](cmake/Libssh.cmake) with Mbed TLS on Windows.
-See [native mount](docs/native-mount.md) for the mount worker and pipeline probe.
+See [mount verification](docs/HANDOFF2-mount.md) for the mount worker and pipeline probe.
 
 Configuration extracts the SDK headers, import library, DLL and signed driver from the pinned
 [WinFsp MSI](cmake/WinFsp.cmake). The mount worker links directly to `winfsp-x64.dll`.
@@ -111,7 +111,7 @@ ctest --preset linux-x64
 
 Use `-R mount` or `-R tunnel` with CTest to filter cases. Register new source files in
 [mount](tests/mount/CMakeLists.txt) or [tunnel](tests/tunnel/CMakeLists.txt). Keep service setup and
-[connected SFTP scenarios](docs/native-mount.md#test-without-mounting) in Go.
+[connected SFTP scenarios](docs/HANDOFF2-mount.md#test-without-mounting) in Go.
 
 The [tunnel deadline tests](tests/tunnel/relay.cpp) use the production 30-second
 handshake and 60-second half-close timers. Run them explicitly with

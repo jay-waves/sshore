@@ -30,6 +30,7 @@ import (
 type nativeReadHandler struct {
 	home                                                          string
 	verifyUpdates                                                 bool
+	opens, closes                                                 atomic.Int32
 	missing, document, pathUpdates, handleUpdates, rejectedWrites atomic.Int32
 }
 
@@ -64,8 +65,15 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 					case "/document":
 						h.document.Add(1)
 					}
+				case sshfx.PacketTypeExtended:
+					if name == "open-stat@jay-waves.github.io" {
+						h.opens.Add(1)
+					}
 				case sshfx.PacketTypeOpen:
+					h.opens.Add(1)
 					rejected = h.verifyUpdates && name == "/rejected"
+				case sshfx.PacketTypeClose:
+					h.closes.Add(1)
 				case sshfx.PacketTypeWrite:
 					if rejected && h.rejectedWrites.Add(1) == 2 {
 						// Preserve the request ID and force a permission error without writing.
@@ -445,10 +453,15 @@ func TestNativeMountOpenStat(t *testing.T) {
 
 func TestNativeMountMovedReadHandle(t *testing.T) {
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "before"), nil, 0600); err != nil {
-		t.Fatal(err)
+	for name, data := range map[string]string{"before": "old", "replacement": "fresh"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	runNativeStream(t, root, "handle-time")
+	if data, err := os.ReadFile(filepath.Join(root, "before")); err != nil || string(data) != "fresh" {
+		t.Fatalf("replacement content: %q, %v", data, err)
+	}
 	info, err := os.Stat(filepath.Join(root, "after"))
 	if err != nil || info.ModTime().Unix() != 1700000100 {
 		t.Fatalf("moved file metadata: %v, %v", info, err)
