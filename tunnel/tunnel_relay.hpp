@@ -38,10 +38,10 @@ struct relay_shutdown {
         else first.set();
     }
 
-    task<results<>> wait() {
+    task<results<>> wait(std::chrono::steady_clock::duration timeout) {
         auto [error] = co_await first.wait();
         if (error) co_return {error};
-        co_return co_await csio::timeout(drained.wait(), std::chrono::seconds(60));
+        co_return co_await csio::timeout(drained.wait(), timeout);
     }
 };
 
@@ -57,15 +57,11 @@ task<results<>> copy_socket_to_stream(Socket &socket, Stream &stream, relay_shut
             co_return {error_code{}};
         }
         if (read_error) {
-            stream.reset();
-            socket.cancel();
             co_return {read_error};
         }
         auto [write_error, written] =
             co_await capy::write(stream, capy::const_buffer(buffer.data(), count));
         if (write_error || written != count) {
-            stream.reset();
-            socket.cancel();
             co_return {write_error ? write_error : std::make_error_code(std::errc::io_error)};
         }
     }
@@ -78,31 +74,33 @@ task<results<>> copy_stream_to_socket(Socket &socket, Stream &stream, relay_shut
         auto [read_error, count] =
             co_await stream.read_some(capy::mutable_buffer(buffer.data(), buffer.size()));
         if (read_error == capy::cond::eof) {
-            (void)socket.shutdown(csio::shutdown_send);
+            if (auto ec = socket.shutdown(csio::shutdown_send)) co_return {ec};
             shutdown.half_closed();
             co_return {error_code{}};
         }
         if (read_error) {
-            stream.reset();
-            socket.cancel();
             co_return {read_error};
         }
         auto [write_error, written] =
             co_await capy::write(socket, capy::const_buffer(buffer.data(), count));
         if (write_error || written != count) {
-            stream.reset();
-            socket.cancel();
             co_return {write_error ? write_error : std::make_error_code(std::errc::io_error)};
         }
     }
 }
 
-template <typename Socket, typename Stream> task<results<>> relay(Socket &socket, Stream &stream) {
+template <typename Socket, typename Stream>
+task<results<>> relay(Socket &socket, Stream &stream,
+                      std::chrono::steady_clock::duration timeout = std::chrono::seconds(60)) {
     relay_shutdown shutdown;
     // when_all stops the sibling operations on the first error, including timeout.
     auto [error, incoming, outgoing, deadline] = co_await capy::when_all(
         copy_socket_to_stream(socket, stream, shutdown),
-        copy_stream_to_socket(socket, stream, shutdown), shutdown.wait());
+        copy_stream_to_socket(socket, stream, shutdown), shutdown.wait(timeout));
+    if (error) {
+        stream.reset();
+        socket.cancel();
+    }
     co_return {error};
 }
 

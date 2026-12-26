@@ -6,7 +6,8 @@ FetchContent_Declare(doctest
 FetchContent_MakeAvailable(doctest)
 
 add_executable(ssho-native-tests mount_cache.cpp mount_path.cpp mount_transport.cpp
-    mount_snappy.cpp tunnel_datagram.cpp ../../mount/snappy_frame.cpp)
+    mount_snappy.cpp tunnel_datagram.cpp tunnel_relay.cpp pty_wire.cpp ../../pty/wire.cpp
+    ../../mount/snappy_frame.cpp)
 target_include_directories(ssho-native-tests PRIVATE ../../mount ../../tunnel)
 target_link_libraries(ssho-native-tests PRIVATE
     ssho-transport snappy crc32c doctest::doctest_with_main unordered_dense::unordered_dense)

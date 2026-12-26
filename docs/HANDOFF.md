@@ -13,14 +13,15 @@
 
 ## 平台与 PTY
 
-- Windows CorePTY 的 `TestWindowsCorePTY/detach_and_reattach` 在等待首条连接提示时超时。
-  [独立 worker 测试](../tests/integration/worker_windows_test.go) 和
-  [直接断线、命令分离后接管](../tests/integration/client_windows_test.go) 已通过。
-  继续检查嵌套终端的输入与输出，验证 Ctrl+B d。
+- Windows CorePTY 的 [独立 worker](../tests/integration/worker_windows_test.go)、
+  [Ctrl+B d 分离与重连](../tests/integration/client_windows_test.go) 和双实例探针已通过。
+  [键盘读取](../internal/term/console_windows.go) 先等输入就绪，避免阻塞 CoreHost 的输出请求。
+  [CoreHost 补丁](../cmake/patches/corehost.patch) 补发窗口事件。上游修复后复测。
+  仍需验证输出管道持续阻塞时关闭会话是否能及时完成。
 
 - 按 [WSL 集成检查](../BUILD.md#wsl-integration) 验证创建、分离、跨登录恢复、列举和停止任务。
   覆盖并发通道、异常断线、guest daemon 崩溃、缺少 cgroup 授权和安装缺失或版本不兼容。
-- 验证 [PTY 事件循环](../pty/server.cpp) 在多通道取消、分离和背压下的行为，检查 stdio 管道转发的轮询。
+- 验证 [PTY 事件循环](../pty/server.cpp) 在多通道取消、分离和背压下的行为，stdio 输入已改为可取消的阻塞等待。
 - 核对剩余[进程身份](../common/process.hpp)调用点。macOS arm64 启用原生 worker 前，
   编译 `ssho-darwin-pty` 并验证子进程回收与身份检查。
 - 对照 Linux
@@ -37,7 +38,8 @@
 
 ### 验证
 
-- [TCP 半关闭](../tunnel/tunnel_relay.hpp)后验证尾部数据能送达，60 秒超时只回收对应流。
+- [半关闭测试](../tests/native/tunnel_relay.cpp) 已覆盖双向尾部数据和缩短超时后的流回收。
+  仍需在真实 TCP 链路上验证默认 60 秒超时。
 - 挂载的真实文件系统、并发、一致性和性能验证见 [原生挂载检查](native-mount.md)。
 - [隧道握手](../tunnel/tunnel_start.hpp)覆盖 SSH 正反向和 Windows 到 WSL。
   检查错误角色、版本不匹配、启动超时、就绪顺序和反向流 ID。
