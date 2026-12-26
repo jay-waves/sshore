@@ -1,4 +1,4 @@
-package ptyipc
+package pty
 
 import (
 	"bytes"

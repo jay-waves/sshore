@@ -32,13 +32,13 @@ func DialWSL(ctx context.Context, distro, executable string, diagnostic io.Write
 	return client, nil
 }
 
-func guestHandshake(conn net.Conn, distro string) (*Client, error) {
-	// Base64 of an SSH Ed25519 public key, matching the guest dial endpoint.
-	var host [68]byte
-	if _, err := io.ReadFull(conn, host[:]); err != nil {
-		return nil, fmt.Errorf("read WSL host key: %w", err)
+func readWSLKey(conn net.Conn) (cryptossh.PublicKey, error) {
+	// Base64 of an SSH Ed25519 public key.
+	var text [68]byte
+	if _, err := io.ReadFull(conn, text[:]); err != nil {
+		return nil, fmt.Errorf("read WSL peer key: %w", err)
 	}
-	blob, err := base64.StdEncoding.DecodeString(string(host[:]))
+	blob, err := base64.StdEncoding.DecodeString(string(text[:]))
 	if err != nil {
 		return nil, err
 	}
@@ -46,6 +46,13 @@ func guestHandshake(conn net.Conn, distro string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	if peer.Type() != cryptossh.KeyAlgoED25519 {
+		return nil, fmt.Errorf("unexpected WSL key type %q", peer.Type())
+	}
+	return peer, nil
+}
+
+func sendWSLKey(conn net.Conn) (cryptossh.Signer, error) {
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, err
@@ -55,6 +62,31 @@ func guestHandshake(conn net.Conn, distro string) (*Client, error) {
 		return nil, err
 	}
 	if _, err := io.WriteString(conn, base64.StdEncoding.EncodeToString(signer.PublicKey().Marshal())); err != nil {
+		return nil, err
+	}
+	return signer, nil
+}
+
+// AcceptWSL exchanges ephemeral keys on the guest side of the private VSOCK.
+func AcceptWSL(conn net.Conn) (*cryptossh.ServerConn, <-chan cryptossh.NewChannel, error) {
+	host, err := sendWSLKey(conn)
+	if err != nil {
+		return nil, nil, err
+	}
+	peer, err := readWSLKey(conn)
+	if err != nil {
+		return nil, nil, err
+	}
+	return Accept(conn, host, "ssho", peer)
+}
+
+func guestHandshake(conn net.Conn, distro string) (*Client, error) {
+	peer, err := readWSLKey(conn)
+	if err != nil {
+		return nil, err
+	}
+	signer, err := sendWSLKey(conn)
+	if err != nil {
 		return nil, err
 	}
 	config := &cryptossh.ClientConfig{

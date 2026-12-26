@@ -8,14 +8,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/ptyipc"
+	"github.com/jay-waves/sshore/internal/pty"
 )
 
 var errUnknownPTY = errors.New("unknown PTY task")
 
 type ptySize struct{ Cols, Rows int }
 
-type ptyInfo = ptyipc.Info
+type ptyInfo = pty.Info
 
 type ptyLaunch struct {
 	NoLogin, NoProfile bool
@@ -31,14 +31,14 @@ type ptyLaunch struct {
 }
 
 type ptyBackend struct {
-	client *ptyipc.Client
+	client *pty.Client
 	path   string
 	env    []string
 }
 
 type ptyTerminal struct {
 	*ptyBackend
-	session *ptyipc.Session
+	session *pty.Session
 	done    chan struct{}
 	reports chan ptyInfo
 	inspect sync.Mutex
@@ -58,7 +58,7 @@ func (m *sessionManager) acquireWorker(l ptyLaunch) (*ptyBackend, error) {
 			}
 		}
 	}
-	client, err := ptyipc.Dial(l.Worker, l.Environment, l.Stderr)
+	client, err := pty.Dial(l.Worker, l.Environment, l.Stderr)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +115,7 @@ func (m *sessionManager) startPTY(id TaskID, l ptyLaunch) (io.WriteCloser, ptyIn
 
 func (t *ptyTerminal) start(id TaskID, l ptyLaunch) (io.WriteCloser, ptyInfo, error) {
 	s := t.session
-	info, err := s.Start(ptyipc.Start{
+	info, err := s.Start(pty.Start{
 		ID: id.String(), Term: cmp.Or(l.Term, "xterm-256color"), Rows: cmp.Or(l.Rows, 24), Cols: cmp.Or(l.Cols, 80),
 		Directory: l.Directory, Home: l.Home, HostedExecutable: l.HostedExecutable, Command: l.Command,
 		NoLogin: l.NoLogin, NoProfile: l.NoProfile,
@@ -187,7 +187,7 @@ func (m *sessionManager) resizePTY(id TaskID, cols, rows int) error {
 	if cols < 1 || rows < 1 || cols > 32767 || rows > 32767 {
 		return errors.New("invalid PTY size")
 	}
-	return t.session.Send(ptyipc.Request{Cols: cols, Rows: rows})
+	return t.session.Send(pty.Request{Cols: cols, Rows: rows})
 }
 
 func (m *sessionManager) redrawPTY(id TaskID) error {
@@ -195,7 +195,7 @@ func (m *sessionManager) redrawPTY(id TaskID) error {
 	if t == nil {
 		return errUnknownPTY
 	}
-	return t.session.Send(ptyipc.Request{Signal: "WINCH"})
+	return t.session.Send(pty.Request{Signal: "WINCH"})
 }
 
 func (m *sessionManager) inspectPTY(id TaskID) ptyInfo {
@@ -204,7 +204,7 @@ func (m *sessionManager) inspectPTY(id TaskID) ptyInfo {
 		return ptyInfo{}
 	}
 	defer t.inspect.Unlock()
-	if t.session.Send(ptyipc.Request{Inspect: true}) != nil {
+	if t.session.Send(pty.Request{Inspect: true}) != nil {
 		return ptyInfo{}
 	}
 	select {

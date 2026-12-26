@@ -5,15 +5,15 @@ import (
 	"os"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/ptyipc"
+	"github.com/jay-waves/sshore/internal/pty"
 )
 
 type localChannel struct {
 	io.ReadWriter
-	session *ptyipc.Session
+	session *pty.Session
 }
 
-func (l launch) local(s *ptyipc.Session) {
+func (l launch) local(s *pty.Session) {
 	r, err := s.ReceiveStart()
 	if err != nil {
 		return
@@ -39,12 +39,12 @@ func (l launch) local(s *ptyipc.Session) {
 // The first process report acknowledges a successful local launch.
 func (c localChannel) started(err error) error {
 	if err != nil {
-		return c.session.Notify(ptyipc.Event{Error: err.Error()})
+		return c.session.Notify(pty.Event{Error: err.Error()})
 	}
 	return nil
 }
 func (c localChannel) report(i processInfo) error {
-	return c.session.Notify(ptyipc.Event{Info: ptyipc.Info{PID: i.pid, Shell: i.shell, Directory: i.directory, Foreground: i.foreground}})
+	return c.session.Notify(pty.Event{Info: pty.Info{PID: i.pid, Shell: i.shell, Directory: i.directory, Foreground: i.foreground}})
 }
 func (c localChannel) receive() (request, error) {
 	r, err := c.session.Receive()
@@ -52,7 +52,7 @@ func (c localChannel) receive() (request, error) {
 }
 func (c localChannel) interrupt() { c.session.Data.SetWriteDeadline(time.Now()) }
 func (c localChannel) exit(status exitStatus) {
-	e := ptyipc.Event{Exited: true, Code: status.code}
+	e := pty.Event{Exited: true, Code: status.code}
 	if status.err != nil {
 		e.Error = status.err.Error()
 	}

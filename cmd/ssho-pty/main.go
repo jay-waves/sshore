@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"flag"
 	"fmt"
 	"net"
@@ -10,7 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/ptyipc"
+	"github.com/jay-waves/sshore/internal/pty"
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -58,7 +58,7 @@ func run() error {
 	}
 	defer conn.Close()
 	if o.stdio {
-		return ptyipc.Serve(conn, func(s *ptyipc.Session) { o.defaults.local(s) })
+		return pty.Serve(conn, func(s *pty.Session) { o.defaults.local(s) })
 	}
 	if *host == "" || *client == "" {
 		dir := os.Getenv("SSHO_WORKER_KEYS")
@@ -93,14 +93,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	config := &ssh.ServerConfig{PublicKeyCallback: func(meta ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
-		if meta.User() != *user || !bytes.Equal(k.Marshal(), allowed.Marshal()) {
-			return nil, os.ErrPermission
-		}
-		return nil, nil
-	}}
-	config.AddHostKey(signer)
-	server, channels, requests, err := ssh.NewServerConn(conn, config)
+	server, channels, err := sshio.Accept(conn, signer, *user, allowed)
 	if err != nil {
 		return err
 	}
@@ -110,7 +103,6 @@ func run() error {
 			return err
 		}
 	}
-	go ssh.DiscardRequests(requests)
 	var workers sync.WaitGroup
 	for ch := range channels {
 		if ch.ChannelType() != "session" {

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/ptyipc"
+	"github.com/jay-waves/sshore/internal/pty"
 )
 
 // Run the frontend under ConPTY without treating the harness as a parent shell.
@@ -43,8 +43,8 @@ func (e fixtureExit) ExitStatus() int { return int(e) }
 type fixtureTerminal struct {
 	*io.PipeReader
 	io.Writer
-	session *ptyipc.Session
-	client  *ptyipc.Client
+	session *pty.Session
+	client  *pty.Client
 	done    chan struct{}
 	err     error
 	once    sync.Once
@@ -66,12 +66,12 @@ func startFixtureTerminal(t *testing.T, ctx context.Context, cmd *exec.Cmd, cols
 	f := &fixtureTerminal{PipeReader: r, done: make(chan struct{})}
 	worker := filepath.Join(filepath.Dir(os.Getenv("SSHO_TEST_WINDOWS_CLIENT")), "ssho-pty.exe")
 	env := append(cmd.Environ(), "SHELL="+helper, "SSHO_TEST_FRONTEND="+string(args))
-	f.client, err = ptyipc.Dial(worker, env, os.Stderr)
+	f.client, err = pty.Dial(worker, env, os.Stderr)
 	check(err)
 	t.Cleanup(func() { f.client.Close() })
 	f.session, err = f.client.NewSession()
 	check(err)
-	_, err = f.session.Start(ptyipc.Start{ID: "10000001", Home: os.Getenv("SSHO_HOME"), Directory: cmd.Dir, Term: "xterm-256color", Rows: 24, Cols: cols})
+	_, err = f.session.Start(pty.Start{ID: "10000001", Home: os.Getenv("SSHO_HOME"), Directory: cmd.Dir, Term: "xterm-256color", Rows: 24, Cols: cols})
 	check(err)
 	f.Writer = f.session.Data
 	go func() {
@@ -89,7 +89,7 @@ func startFixtureTerminal(t *testing.T, ctx context.Context, cmd *exec.Cmd, cols
 }
 
 func (f *fixtureTerminal) Resize(cols, rows int) error {
-	return f.session.Send(ptyipc.Request{Rows: rows, Cols: cols})
+	return f.session.Send(pty.Request{Rows: rows, Cols: cols})
 }
 func (f *fixtureTerminal) Wait() error { <-f.done; return f.err }
 func (f *fixtureTerminal) Close() {
@@ -121,7 +121,7 @@ func TestWindowsWorkerTerminal(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer sibling.Close()
-		info, err := sibling.Start(ptyipc.Start{ID: "10000002", Term: "xterm", Cols: 80, Rows: 24})
+		info, err := sibling.Start(pty.Start{ID: "10000002", Term: "xterm", Cols: 80, Rows: 24})
 		if err != nil || info.PID <= 0 {
 			t.Fatalf("second session: %v %v", info, err)
 		}

@@ -1,5 +1,5 @@
-// Package ptyipc connects the daemon and its child PTY worker over private inherited pipes.
-package ptyipc
+// Package pty connects the daemon and its child PTY worker over private inherited pipes.
+package pty
 
 import (
 	"encoding/gob"

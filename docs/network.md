@@ -36,7 +36,7 @@ A same-host switch reuses the authenticated connection. Starting a new SSH clien
 a shell uses that machine's configuration and credentials. See [session ownership](sessions.md).
 
 The daemon starts a [local PTY worker](../cmd/ssho-pty/local.go) with private inherited pipes.
-Sessions with the same worker path and environment share a [Yamux connection](../internal/ptyipc/transport.go).
+Sessions with the same worker path and environment share a [Yamux connection](../internal/pty/transport.go).
 Each session gets one stream for terminal bytes and one for control messages. Closing the input
 side leaves output readable. Closing the control stream cancels that session. The daemon owns
 retention and releases the worker when the last session ends.
@@ -57,9 +57,10 @@ delivers the VM ID, a dynamic port and one-use proofs. Windows connects through 
 socket to the guest's VSOCK listener. The listener accepts one connection and closes.
 Each side verifies the other before proceeding. No guest TCP listener is needed for login.
 
-- **Shell.** The [client](../internal/ssh/wsl.go) and [guest](../cmd/ssho/dial_linux.go)
-  exchange temporary Ed25519 public keys. The guest handles the same SSH exec request
-  in process and limits forwarding to IPv4 loopback.
+- **Shell.** The client and guest [exchange temporary Ed25519 public keys](../internal/ssh/wsl.go).
+  The [guest](../cmd/ssho/dial_linux.go) and [PTY worker](../cmd/ssho-pty/main.go) share
+  [SSH server authentication](../internal/ssh/server.go). The guest handles the SSH exec
+  request in process and limits forwarding to IPv4 loopback. The worker accepts only sessions.
 - **Tunnel.** The capture worker runs Yamux directly over VSOCK to the guest forwarder.
   This path requires no SSH server.
 

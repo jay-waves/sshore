@@ -1,21 +1,14 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-
-	"encoding/base64"
-
 	"fmt"
 	"io"
 	"net"
-	"os"
-
 	"strconv"
 	"time"
 
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/wsl"
 	"golang.org/x/crypto/ssh"
 )
@@ -26,33 +19,7 @@ func serveVSock() error {
 		return err
 	}
 	defer f.Close()
-	_, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return err
-	}
-	signer, err := ssh.NewSignerFromKey(key)
-	if err != nil {
-		return err
-	}
-	if _, err = io.WriteString(f, base64.StdEncoding.EncodeToString(signer.PublicKey().Marshal())); err != nil {
-		return err
-	}
-	var text [68]byte
-	if _, err = io.ReadFull(f, text[:]); err != nil {
-		return err
-	}
-	allowed, err := base64.StdEncoding.DecodeString(string(text[:]))
-	if err != nil {
-		return err
-	}
-	config := &ssh.ServerConfig{PublicKeyCallback: func(meta ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
-		if meta.User() != "ssho" || k.Type() != ssh.KeyAlgoED25519 || !bytes.Equal(k.Marshal(), allowed) {
-			return nil, os.ErrPermission
-		}
-		return nil, nil
-	}}
-	config.AddHostKey(signer)
-	conn, channels, requests, err := ssh.NewServerConn(f, config)
+	conn, channels, err := sshio.AcceptWSL(f)
 	if err != nil {
 		return err
 	}
@@ -62,7 +29,6 @@ func serveVSock() error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go ssh.DiscardRequests(requests)
 	for ch := range channels {
 		switch ch.ChannelType() {
 		case "session":
