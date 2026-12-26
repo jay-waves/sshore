@@ -208,7 +208,9 @@ func (cfg *connectionConfig) handshake(ctx context.Context, depth int, budgets *
 		}
 		cfg.debugf(connecting, "Authenticated using %s", authenticatedWith)
 	}
-	return &Client{transport: cryptossh.NewClient(conn, ch, req), jump: parent, destination: Destination{User: cfg.user, Host: cfg.host, Port: cfg.port, PeerIP: peerIP, Jump: parent != nil}}, nil
+	client = &Client{transport: cryptossh.NewClient(conn, ch, req), jump: parent, destination: Destination{User: cfg.user, Host: cfg.host, Port: cfg.port, PeerIP: peerIP, Jump: parent != nil}}
+	go client.monitor()
+	return client, nil
 }
 func describeDirection(a cryptossh.DirectionAlgorithms) string {
 	if a.MAC == "" {
@@ -261,6 +263,33 @@ func (cfg *connectionConfig) proxyJumpOptions(jump string) (Options, error) {
 		options.Host = prefix + name
 	}
 	return options, nil
+}
+
+// Probe each authenticated TCP hop independently. A blocked write or a
+// request queued behind another global request must also have a deadline.
+func (c *Client) monitor() {
+	const interval = 15 * time.Second
+	done := make(chan struct{})
+	go func() {
+		c.transport.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-timer.C:
+			timeout := time.AfterFunc(3*interval, func() { c.Close() })
+			err := c.Ping()
+			if !timeout.Stop() || err != nil {
+				c.Close()
+				return
+			}
+			timer.Reset(interval)
+		}
+	}
 }
 
 // Ping waits for one authenticated SSH reply. Servers may reply to a keepalive

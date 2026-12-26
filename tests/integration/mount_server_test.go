@@ -3,12 +3,14 @@
 package tests_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -222,5 +224,57 @@ func TestNativeFileServerDirectoryEntriesIncludeAttributes(t *testing.T) {
 	}
 	if requests.byType[sshfx.PacketTypeLStat].Load()+requests.byType[sshfx.PacketTypeStat].Load() != 0 {
 		t.Fatal("enumeration repeated metadata lookups")
+	}
+}
+
+func TestNativeFileServerConcurrentAppend(t *testing.T) {
+	root := t.TempDir()
+	client, _ := nativeFileServer(t, root)
+	var wg sync.WaitGroup
+	for _, b := range []byte("AB") {
+		f, err := client.OpenFile("log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wg.Go(func() {
+			defer f.Close()
+			for range 64 {
+				if _, err := f.Write(bytes.Repeat([]byte{b}, 128)); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	data, err := os.ReadFile(filepath.Join(root, "log"))
+	if err != nil || len(data) != 2*64*128 {
+		t.Fatalf("appended %d bytes: %v", len(data), err)
+	}
+	counts := map[byte]int{}
+	for len(data) > 0 {
+		if !bytes.Equal(data[:128], bytes.Repeat(data[:1], 128)) {
+			t.Fatal("torn append")
+		}
+		counts[data[0]]++
+		data = data[128:]
+	}
+	if counts['A'] != 64 || counts['B'] != 64 {
+		t.Fatal(counts)
+	}
+}
+
+func TestNativeFileServerOutsideLink(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret"), []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
+		t.Skip(err)
+	}
+	client, _ := nativeFileServer(t, root)
+	if f, err := client.Open("link/secret"); err == nil {
+		f.Close()
+		t.Fatal("opened file outside export")
 	}
 }

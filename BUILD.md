@@ -137,6 +137,16 @@ Run [integration scenarios](tests/integration/) in the Fedora OpenSSH/FUSE fixtu
 Windows fixture setup and focused test commands are
 documented in the integration tests and CI workflow.
 
+For Windows worker crash recovery, set `SSHO_TEST_WINDOWS_CLIENT` to the absolute path
+of the built `ssho.exe` beside `ssho-pty.exe` and run
+`go test -tags integration -run ^TestTerminalWorkerLifecycle$ ./cmd/ssho`.
+On macOS arm64, run `go test -run ^TestTerminalReapsChild$ ./cmd/ssho-pty`.
+
+For concurrent exec over TCP, set `SSHO_TEST_EXEC_HOST` to a trusted Linux SSH host.
+Set `SSHO_TEST_EXEC_SERVICE` if the current build is outside PATH, for example
+`/tmp/check/ssho dial --stdio`. Run
+`go test -tags integration -run ^TestTCPConcurrentExec$ ./tests/integration`.
+
 ### WSL integration
 
 Set `SSHO_TEST_WSL_DISTRO` to the distribution name and `SSHO_TEST_WSL_BIN` to the
@@ -144,7 +154,7 @@ absolute Linux directory containing `ssho`. The [account channel test](tests/int
 needs `wslinfo`, `ssh-keygen` and access to the Windows temporary directory.
 
 ```sh
-go test -tags integration -run '^TestWSLVSock$/^AccountChannels$' ./tests/integration/vsock_windows_test.go
+go test -tags integration -run '^TestWSLVSock$/^AccountChannels$' ./tests/integration
 ```
 
 For the full `TestWSLVSock` suite, also set `SSHO_TEST_WINDOWS_CLIENT` to the Windows

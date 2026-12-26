@@ -114,7 +114,7 @@ func TestWSLVSock(t *testing.T) {
 			other.Close()
 			t.Fatal("account endpoint accepted another destination")
 		}
-		testConcurrentExec(t, peer)
+		testConcurrentExec(t, peer, "ssho dial --stdio", "echo $$; exec sleep 20")
 		var streams [2]net.Conn
 		for i := range streams {
 			stream, err := peer.DialTCP(ctx, "127.0.0.1:"+port)
@@ -148,60 +148,6 @@ func TestWSLVSock(t *testing.T) {
 		}
 		testWSLTunnel(t, ctx, distro, linux, client, port)
 	})
-}
-
-func testConcurrentExec(t *testing.T, peer *sshio.Client) {
-	t.Helper()
-	timer := time.AfterFunc(10*time.Second, func() { peer.Close() })
-	defer timer.Stop()
-	start := func(command string) *sshio.Process {
-		t.Helper()
-		p, err := peer.Start("ssho dial --stdio", os.Stderr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var hello [1]byte
-		if _, err := io.ReadFull(p, hello[:]); err != nil || hello[0] != 1 {
-			t.Fatalf("exec greeting %x: %v", hello, err)
-		}
-		if _, err := sshio.ReadControlFrame(p, 65536); err != nil {
-			t.Fatal(err)
-		}
-		req := fmt.Sprintf(`{"protocol_version":%d,"operation":"exec","argv":[%q]}`, sshio.ControlProtocolVersion, command)
-		if err := sshio.WriteControlFrame(p, []byte(req), 65536); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	finish := func(p *sshio.Process, want string, status int) {
-		t.Helper()
-		out, err := io.ReadAll(p)
-		if err != nil || string(out) != want {
-			t.Fatalf("stdout %q, want %q: %v", out, want, err)
-		}
-		var exit *ssh.ExitError
-		if err := p.Wait(); !errors.As(err, &exit) || exit.ExitStatus() != status {
-			t.Fatalf("want exit %d, got %v", status, err)
-		}
-	}
-	slow := start("cat; printf done; exit 17")
-	cancelled := start("echo $$; exec sleep 20")
-	var pid int
-	if _, err := fmt.Fscanln(cancelled, &pid); err != nil || pid <= 0 {
-		t.Fatalf("cancel target PID %d: %v", pid, err)
-	}
-	if _, err := io.WriteString(slow, "input"); err != nil {
-		t.Fatal(err)
-	}
-	_ = cancelled.CloseAndWait()
-	// A command that ignores stdin must exit without waiting for client EOF.
-	finish(start("printf fast; exit 23"), "fast", 23)
-	if err := slow.CloseWrite(); err != nil {
-		t.Fatal(err)
-	}
-	finish(slow, "inputdone", 17)
-	probe := fmt.Sprintf("while kill -0 %d 2>/dev/null; do sleep 0.05; done; exit 19", pid)
-	finish(start(probe), "", 19)
 }
 
 func startWSLCommand(t *testing.T, cmd *exec.Cmd) (io.Writer, *bufio.Reader) {
