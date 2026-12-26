@@ -22,13 +22,7 @@ func sessionTestLaunch(t *testing.T, dir string) ptyLaunch {
 	if binary == "" {
 		t.Skip("run in the disposable Fedora fixture with a delegated cgroup")
 	}
-	keys := t.TempDir()
-	for _, name := range []string{"ssho_host", "ssho_client"} {
-		if _, err := createKeyPair(filepath.Join(keys, name), nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return ptyLaunch{Worker: filepath.Join(filepath.Dir(binary), "ssho-pty"), KeyDir: keys, Directory: dir, Home: dir,
+	return ptyLaunch{Worker: filepath.Join(filepath.Dir(binary), "ssho-pty"), Directory: dir, Home: dir,
 		Environment: []string{"HOME=" + dir, "SHELL=/bin/sh", "PATH=/usr/bin:/bin"}}
 }
 

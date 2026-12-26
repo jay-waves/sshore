@@ -123,22 +123,7 @@ func (l launch) run(ch ssh.Channel, requests <-chan *ssh.Request, t *Terminal) {
 	if l.metadata && l.report(ch, t) != nil {
 		return
 	}
-	go func() {
-		if _, err := io.Copy(t, ch); err == nil {
-			t.CloseWrite()
-		}
-	}()
-	// A slow SSH reader must not block input, signals or child reaping.
-	done := make(chan error, 1)
-	go func() {
-		_, err := io.Copy(ch, t)
-		if err != nil {
-			t.Close()
-			done <- err
-			return
-		}
-		done <- t.Wait()
-	}()
+	done := t.pump(ch)
 	for {
 		select {
 		case err := <-done:
@@ -183,4 +168,24 @@ func (l launch) run(ch ssh.Channel, requests <-chan *ssh.Request, t *Terminal) {
 			r.Reply(accepted, nil)
 		}
 	}
+}
+
+func (t *Terminal) pump(ch io.ReadWriter) <-chan error {
+	go func() {
+		if _, err := io.Copy(t, ch); err == nil {
+			t.CloseWrite()
+		}
+	}()
+	// A slow reader must not block input, signals or child reaping.
+	done := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(ch, t)
+		if err != nil {
+			t.Close()
+			done <- err
+			return
+		}
+		done <- t.Wait()
+	}()
+	return done
 }

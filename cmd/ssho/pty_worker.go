@@ -2,28 +2,20 @@ package main
 
 import (
 	"cmp"
-	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
-	sshio "github.com/jay-waves/sshore/internal/ssh"
-	"golang.org/x/crypto/ssh"
+	"github.com/jay-waves/sshore/internal/ptyipc"
 )
 
 var errUnknownPTY = errors.New("unknown PTY task")
 
 type ptySize struct{ Cols, Rows int }
 
-type ptyInfo struct {
-	PID                          int
-	Shell, Directory, Foreground string
-}
+type ptyInfo = ptyipc.Info
 
 type ptyLaunch struct {
 	NoLogin, NoProfile bool
@@ -32,21 +24,21 @@ type ptyLaunch struct {
 	Directory, Home, HostedExecutable string
 	Cols, Rows                        int
 	Command                           []string
-	Worker, Term, KeyDir              string
+	Worker, Term                      string
 	SetupError                        error
 	Output                            io.Writer
 	Stderr                            io.Writer
 }
 
 type ptyBackend struct {
-	client     *ssh.Client
-	path, keys string
-	env        []string
+	client *ptyipc.Client
+	path   string
+	env    []string
 }
 
 type ptyTerminal struct {
 	*ptyBackend
-	session *ssh.Session
+	session *ptyipc.Session
 	done    chan struct{}
 	reports chan ptyInfo
 	inspect sync.Mutex
@@ -57,7 +49,7 @@ type ptyTerminal struct {
 // A worker inherits its environment once. Never share it across different imports.
 func (m *sessionManager) acquireWorker(l ptyLaunch) (*ptyBackend, error) {
 	for _, t := range m.tasks {
-		if t.path == l.Worker && t.keys == l.KeyDir && (t.env == nil) == (l.Environment == nil) && slices.Equal(t.env, l.Environment) {
+		if t.path == l.Worker && (t.env == nil) == (l.Environment == nil) && slices.Equal(t.env, l.Environment) {
 			select {
 			case <-t.done:
 				continue
@@ -66,11 +58,11 @@ func (m *sessionManager) acquireWorker(l ptyLaunch) (*ptyBackend, error) {
 			}
 		}
 	}
-	client, err := sshio.DialPTY(l.Worker, l.KeyDir, l.Environment, l.Stderr)
+	client, err := ptyipc.Dial(l.Worker, l.Environment, l.Stderr)
 	if err != nil {
 		return nil, err
 	}
-	return &ptyBackend{client, l.Worker, l.KeyDir, slices.Clone(l.Environment)}, nil
+	return &ptyBackend{client, l.Worker, slices.Clone(l.Environment)}, nil
 }
 
 func (m *sessionManager) releaseWorker(b *ptyBackend) {
@@ -83,7 +75,7 @@ func (m *sessionManager) releaseWorker(b *ptyBackend) {
 }
 
 func (m *sessionManager) startPTY(id TaskID, l ptyLaunch) (io.WriteCloser, ptyInfo, error) {
-	if id.Kind() != TaskShell || l.KeyDir == "" {
+	if id.Kind() != TaskShell || l.Worker == "" {
 		return nil, ptyInfo{}, errors.New("invalid managed terminal")
 	}
 	m.mu.Lock()
@@ -123,90 +115,24 @@ func (m *sessionManager) startPTY(id TaskID, l ptyLaunch) (io.WriteCloser, ptyIn
 
 func (t *ptyTerminal) start(id TaskID, l ptyLaunch) (io.WriteCloser, ptyInfo, error) {
 	s := t.session
-	var info ptyInfo
-	settings := [][2]string{{"SSHO_ID", id.String()}, {"SSHO_INFO", "1"}, {"SSHO_DIRECTORY", l.Directory}, {"SSHO_HOME", l.Home}, {"SSHO_EXECUTABLE", l.HostedExecutable}}
-	if l.NoLogin {
-		settings = append(settings, [2]string{"SSHO_NO_LOGIN", "1"})
-	}
-	if l.NoProfile {
-		settings = append(settings, [2]string{"SSHO_NO_PROFILE", "1"})
-	}
-	for _, item := range settings {
-		if item[1] != "" {
-			if err := s.Setenv(item[0], item[1]); err != nil {
-				return nil, info, err
-			}
-		}
-	}
-	if err := s.RequestPty(cmp.Or(l.Term, "xterm-256color"), cmp.Or(l.Rows, 24), cmp.Or(l.Cols, 80), ssh.TerminalModes{ssh.ECHO: 1, ssh.TTY_OP_ISPEED: 14400, ssh.TTY_OP_OSPEED: 14400}); err != nil {
-		return nil, info, err
-	}
-	in, err := s.StdinPipe()
+	info, err := s.Start(ptyipc.Start{
+		ID: id.String(), Term: cmp.Or(l.Term, "xterm-256color"), Rows: cmp.Or(l.Rows, 24), Cols: cmp.Or(l.Cols, 80),
+		Directory: l.Directory, Home: l.Home, HostedExecutable: l.HostedExecutable, Command: l.Command,
+		NoLogin: l.NoLogin, NoProfile: l.NoProfile,
+	})
 	if err != nil {
 		return nil, info, err
 	}
-	reports, err := s.StderrPipe()
-	if err != nil {
-		return nil, info, err
-	}
-	s.Stdout = l.Output
-	if len(l.Command) == 0 {
-		err = s.Shell()
-	} else {
-		for _, arg := range l.Command[1:] {
-			if err = s.Setenv("SSHO_ARG", arg); err != nil {
-				return nil, info, err
-			}
-		}
-		err = s.Start(l.Command[0])
-	}
-	if err != nil {
-		return nil, info, err
-	}
-	info, err = readPTYInfo(reports)
-	if err != nil {
-		return nil, info, fmt.Errorf("PTY startup: %w", err)
-	}
-	go func() {
-		for {
-			report, err := readPTYInfo(reports)
-			if err != nil {
-				return
-			}
-			select {
-			case t.reports <- report:
-			case <-t.done:
-				return
-			}
-		}
-	}()
 	go func() {
 		defer close(t.done)
-		t.err = s.Wait()
-		if exit, ok := errors.AsType[*ssh.ExitError](t.err); ok && exit.Signal() == "" {
-			t.code, t.err = exit.ExitStatus(), nil
-		} else if t.err != nil {
-			t.code = 255
-		}
+		t.code, t.err = s.Wait(l.Output, func(report ptyInfo) {
+			select {
+			case t.reports <- report:
+			default:
+			}
+		})
 	}()
-	return in, info, nil
-}
-
-func readPTYInfo(r io.Reader) (ptyInfo, error) {
-	var header [2]byte
-	if _, err := io.ReadFull(r, header[:]); err != nil {
-		return ptyInfo{}, err
-	}
-	data := make([]byte, binary.BigEndian.Uint16(header[:]))
-	if _, err := io.ReadFull(r, data); err != nil {
-		return ptyInfo{}, err
-	}
-	fields := strings.Split(string(data), "\x00")
-	pid, err := strconv.Atoi(fields[0])
-	if err != nil || pid <= 0 || len(fields) != 4 {
-		return ptyInfo{}, errors.New("invalid PTY process information")
-	}
-	return ptyInfo{pid, fields[1], fields[2], fields[3]}, nil
+	return s.Data, info, nil
 }
 
 func (m *sessionManager) lookupPTY(id TaskID) *ptyTerminal {
@@ -234,7 +160,7 @@ func (m *sessionManager) cancelPTY(id TaskID) error {
 		return nil
 	default:
 	}
-	return t.session.Close()
+	return t.session.Cancel()
 }
 
 func (m *sessionManager) closePTY(id TaskID) error {
@@ -261,7 +187,7 @@ func (m *sessionManager) resizePTY(id TaskID, cols, rows int) error {
 	if cols < 1 || rows < 1 || cols > 32767 || rows > 32767 {
 		return errors.New("invalid PTY size")
 	}
-	return t.session.WindowChange(rows, cols)
+	return t.session.Send(ptyipc.Request{Cols: cols, Rows: rows})
 }
 
 func (m *sessionManager) redrawPTY(id TaskID) error {
@@ -269,7 +195,7 @@ func (m *sessionManager) redrawPTY(id TaskID) error {
 	if t == nil {
 		return errUnknownPTY
 	}
-	return t.session.Signal("WINCH")
+	return t.session.Send(ptyipc.Request{Signal: "WINCH"})
 }
 
 func (m *sessionManager) inspectPTY(id TaskID) ptyInfo {
@@ -278,7 +204,7 @@ func (m *sessionManager) inspectPTY(id TaskID) ptyInfo {
 		return ptyInfo{}
 	}
 	defer t.inspect.Unlock()
-	if t.session.Signal("INFO@sshore") != nil {
+	if t.session.Send(ptyipc.Request{Inspect: true}) != nil {
 		return ptyInfo{}
 	}
 	select {

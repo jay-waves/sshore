@@ -4,9 +4,8 @@ package tests_test
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/json/v2"
-	"encoding/pem"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -15,8 +14,7 @@ import (
 	"testing"
 	"time"
 
-	sshio "github.com/jay-waves/sshore/internal/ssh"
-	"golang.org/x/crypto/ssh"
+	"github.com/jay-waves/sshore/internal/ptyipc"
 )
 
 // Run the frontend under ConPTY without treating the harness as a parent shell.
@@ -37,11 +35,16 @@ func runFrontend(encoded string) {
 	}
 }
 
+type fixtureExit int
+
+func (e fixtureExit) Error() string   { return fmt.Sprintf("terminal exited with code %d", e) }
+func (e fixtureExit) ExitStatus() int { return int(e) }
+
 type fixtureTerminal struct {
 	*io.PipeReader
 	io.Writer
-	session *ssh.Session
-	client  *ssh.Client
+	session *ptyipc.Session
+	client  *ptyipc.Client
 	done    chan struct{}
 	err     error
 	once    sync.Once
@@ -55,17 +58,6 @@ func startFixtureTerminal(t *testing.T, ctx context.Context, cmd *exec.Cmd, cols
 			t.Fatal(err)
 		}
 	}
-	keys := t.TempDir()
-	for _, name := range []string{"ssho_host", "ssho_client"} {
-		_, key, err := ed25519.GenerateKey(nil)
-		check(err)
-		block, err := ssh.MarshalPrivateKey(key, "")
-		check(err)
-		signer, err := ssh.NewSignerFromKey(key)
-		check(err)
-		check(os.WriteFile(filepath.Join(keys, name), pem.EncodeToMemory(block), 0600))
-		check(os.WriteFile(filepath.Join(keys, name+".pub"), ssh.MarshalAuthorizedKey(signer.PublicKey()), 0600))
-	}
 	helper, err := os.Executable()
 	check(err)
 	args, err := json.Marshal(append([]string{cmd.Path}, cmd.Args[1:]...))
@@ -74,26 +66,21 @@ func startFixtureTerminal(t *testing.T, ctx context.Context, cmd *exec.Cmd, cols
 	f := &fixtureTerminal{PipeReader: r, done: make(chan struct{})}
 	worker := filepath.Join(filepath.Dir(os.Getenv("SSHO_TEST_WINDOWS_CLIENT")), "ssho-pty.exe")
 	env := append(cmd.Environ(), "SHELL="+helper, "SSHO_TEST_FRONTEND="+string(args))
-	f.client, err = sshio.DialPTY(worker, keys, env, os.Stderr)
+	f.client, err = ptyipc.Dial(worker, env, os.Stderr)
 	check(err)
 	t.Cleanup(func() { f.client.Close() })
 	f.session, err = f.client.NewSession()
 	check(err)
-	check(f.session.Setenv("SSHO_ID", "10000001"))
-	if home := os.Getenv("SSHO_HOME"); home != "" {
-		check(f.session.Setenv("SSHO_HOME", home))
-	}
-	if cmd.Dir != "" {
-		check(f.session.Setenv("SSHO_DIRECTORY", cmd.Dir))
-	}
-	check(f.session.RequestPty("xterm-256color", 24, cols, ssh.TerminalModes{ssh.ECHO: 1}))
-	f.Writer, err = f.session.StdinPipe()
+	_, err = f.session.Start(ptyipc.Start{ID: "10000001", Home: os.Getenv("SSHO_HOME"), Directory: cmd.Dir, Term: "xterm-256color", Rows: 24, Cols: cols})
 	check(err)
-	f.session.Stdout = w
-	check(f.session.Shell())
+	f.Writer = f.session.Data
 	go func() {
 		defer close(f.done)
-		f.err = f.session.Wait()
+		code, err := f.session.Wait(w, nil)
+		f.err = err
+		if err == nil && code != 0 {
+			f.err = fixtureExit(code)
+		}
 		w.Close()
 	}()
 	stop := context.AfterFunc(ctx, f.Close)
@@ -102,7 +89,7 @@ func startFixtureTerminal(t *testing.T, ctx context.Context, cmd *exec.Cmd, cols
 }
 
 func (f *fixtureTerminal) Resize(cols, rows int) error {
-	return f.session.WindowChange(rows, cols)
+	return f.session.Send(ptyipc.Request{Rows: rows, Cols: cols})
 }
 func (f *fixtureTerminal) Wait() error { <-f.done; return f.err }
 func (f *fixtureTerminal) Close() {
@@ -127,6 +114,22 @@ func TestWindowsWorkerTerminal(t *testing.T) {
 			t.Fatal(err)
 		}
 		wait("SIZE_MATCH")
+		// Cancel another terminal on the same worker, then reuse the first.
+		sibling, err := term.client.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sibling.Close()
+		info, err := sibling.Start(ptyipc.Start{ID: "10000002", Term: "xterm", Cols: 80, Rows: 24})
+		if err != nil || info.PID <= 0 {
+			t.Fatalf("second session: %v %v", info, err)
+		}
+		if err := sibling.Cancel(); err != nil {
+			t.Fatal(err)
+		}
+		if code, err := sibling.Wait(io.Discard, nil); code != 1 || err != nil {
+			t.Fatalf("cancelled sibling: %d %v", code, err)
+		}
 		send("ping\r")
 		wait("pong ")
 		send("exit\r")

@@ -21,14 +21,13 @@ type daemonTask interface {
 var errDaemonDraining = errors.New("daemon is shutting down")
 
 type daemonTasks struct {
-	log        *slog.Logger
-	sessions   sessionManager
-	workerKeys string
-	draining   bool
-	mu         sync.Mutex
-	idle       chan struct{}
-	entries    map[TaskID]daemonTask
-	accountID  string
+	log       *slog.Logger
+	sessions  sessionManager
+	draining  bool
+	mu        sync.Mutex
+	idle      chan struct{}
+	entries   map[TaskID]daemonTask
+	accountID string
 }
 
 func (s *daemonTasks) newShell(req shellCreateRequest, hosted bool) (*shellTask, error) {

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/ptyipc"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -28,26 +29,36 @@ func main() {
 
 type options struct {
 	stdio, vsock bool
+	sshPipe      bool
 	interactive  func() error
 	defaults     launch
 }
 
 func run() error {
 	var o options
-	flag.BoolVar(&o.stdio, "stdio-ssh", false, "Serve SSH over inherited pipes")
+	flag.BoolVar(&o.stdio, "stdio", false, "Serve local PTY sessions over inherited pipes")
+	flag.BoolVar(&o.sshPipe, "stdio-ssh", false, "Serve SSH over inherited pipes")
 	host := flag.String("host-key", "", "Worker private key")
 	client := flag.String("authorized-key", "", "Allowed client public key")
 	user := flag.String("user", "ssho", "SSH account label")
 	platformFlags(&o)
 	flag.Parse()
 	if o.interactive != nil {
-		if o.stdio {
+		if o.stdio || o.sshPipe {
 			return fmt.Errorf("choose one PTY transport")
 		}
 		return o.interactive()
 	}
-	if flag.NArg() != 0 || o.stdio == o.vsock {
+	if flag.NArg() != 0 || (o.stdio || o.sshPipe) == o.vsock || o.stdio && o.sshPipe {
 		return fmt.Errorf("expected one PTY transport")
+	}
+	conn, err := o.connect()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if o.stdio {
+		return ptyipc.Serve(conn, func(s *ptyipc.Session) { o.defaults.local(s) })
 	}
 	if *host == "" || *client == "" {
 		dir := os.Getenv("SSHO_WORKER_KEYS")
@@ -89,11 +100,6 @@ func run() error {
 		return nil, nil
 	}}
 	config.AddHostKey(signer)
-	conn, err := o.connect()
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
 	server, channels, requests, err := ssh.NewServerConn(conn, config)
 	if err != nil {
 		return err

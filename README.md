@@ -133,7 +133,7 @@ Go client                         Managed shell on the selected host
   └─ VSOCK ──────── ssho dial --vsock ───┤
                                          ▼
                                Account daemon (Go)
-                                         │ SSH over pipes
+                                         │ Yamux over pipes
                                          ▼
                                   ssho-pty (Go)
                                    ├── PTY A
@@ -142,8 +142,8 @@ Go client                         Managed shell on the selected host
 
 A **session** pairs a running shell or program with a pseudoterminal (PTY).
 The daemon can keep a session alive after the client detaches. Compatible sessions
-share a worker, each on its own SSH channel. Mount and tunnel workers carry their
-own file and network traffic.
+share a worker. Each session has separate Yamux streams for data and control.
+Mount and tunnel workers carry their own file and network traffic.
 
 ## Project documents
 

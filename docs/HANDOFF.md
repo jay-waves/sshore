@@ -19,7 +19,7 @@
 
 - 按 [WSL 集成检查](../BUILD.md#wsl-integration) 验证创建、分离、跨登录恢复、列举和停止任务。
   覆盖并发通道、异常断线、guest daemon 崩溃、缺少 cgroup 授权和安装缺失或版本不兼容。
-- 验证 [PTY 事件循环](../cmd/ssho-pty/session.go) 在多通道取消、分离和背压下的行为。
+- 验证 [本地 PTY 事件循环](../cmd/ssho-pty/local.go) 在多通道取消、分离和背压下的行为。
 - 在 macOS arm64 上验证 [PTY 子进程回收](../cmd/ssho-pty/terminal_darwin_arm64.go)。
 - 对照 Linux
   [会话](../cmd/ssho/session_linux_test.go) 与 [cgroup](../tests/integration/cgroup_linux_test.go) 场景。

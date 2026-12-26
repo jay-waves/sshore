@@ -11,7 +11,7 @@ connection has its own lifetime, so a retained session can survive a client disc
 | Local attachment | Loopback TCP | Daemon control and terminal data | Go client ↔ Go daemon |
 | Remote shell | TCP | SSH | Go client ↔ sshd |
 | WSL shell | VSOCK | SSH | Go client ↔ Go guest service |
-| Daemon to PTY | Inherited pipes | SSH | Go daemon ↔ Go `ssho-pty` |
+| Daemon to PTY | Inherited pipes | Yamux | Go daemon ↔ Go `ssho-pty` |
 | Remote mount | SSH exec over TCP | SFTP | C++ `ssho-mount` ↔ `ssho-export` |
 | Remote tunnel | SSH exec over TCP | Yamux | C++ `ssho-capture` ↔ `ssho-forward` |
 | WSL tunnel | VSOCK | Yamux | C++ `ssho-capture` ↔ `ssho-forward` |
@@ -35,10 +35,14 @@ connection. The [Go client](../cmd/ssho/ssh_connection.go) uses two channel type
 A same-host switch reuses the authenticated connection. Starting a new SSH client inside
 a shell uses that machine's configuration and credentials. See [session ownership](sessions.md).
 
-The daemon's [PTY connection](../cmd/ssho/pty_worker.go) runs SSH directly over the
-worker's stdin and stdout. Sessions with matching worker, keys and environment can share
-the connection. Resize, signals and EOF affect one channel. The last channel releases
-the worker. The daemon decides whether a disconnected session stays alive.
+The daemon starts a [local PTY worker](../cmd/ssho-pty/local.go) with private inherited pipes.
+Sessions with the same worker path and environment share a [Yamux connection](../internal/ptyipc/transport.go).
+Each session gets one stream for terminal bytes and one for control messages. Closing the input
+side leaves output readable. Closing the control stream cancels that session. The daemon owns
+retention and releases the worker when the last session ends.
+
+Local pipes carry plaintext and require no SSH keys. The worker's explicit `--stdio-ssh` and
+`--vsock` transports still authenticate SSH peers.
 
 The Go client owns [authentication](compatibility.md#ssh-compatibility), `copy-id` and
 [explicit ping](../cmd/ssho/ssh_ping.go). It sends no periodic SSH probes.

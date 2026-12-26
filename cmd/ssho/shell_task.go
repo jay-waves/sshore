@@ -17,7 +17,6 @@ import (
 	"time"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
-	"github.com/jay-waves/sshore/internal/sys"
 )
 
 // shellTask is the daemon endpoint for a terminal session.
@@ -403,9 +402,7 @@ func (s *shellTask) processConfig(directory string) ptyLaunch {
 	} else {
 		l.Environment = s.registry.withImportsLocked(l.Environment)
 	}
-	if err == nil {
-		l.KeyDir, err = s.registry.workerKeysLocked()
-	}
+
 	l.SetupError = err
 	return l
 }
@@ -567,45 +564,4 @@ func (s *shellTask) retainedChildren() []retainedShell {
 		return cmp.Or(cmp.Compare(a.Host, b.Host), cmp.Compare(a.Instance, b.Instance))
 	})
 	return retained[:min(len(retained), 64)]
-}
-
-// The daemon owns both ends of the local transport. Never reuse a user's SSH
-// identity or accept a key directory from a shell creation request.
-func (s *daemonTasks) workerKeysLocked() (string, error) {
-	if s.workerKeys != "" {
-		return s.workerKeys, nil
-	}
-	root, err := daemonDirectory()
-	if err != nil {
-		return "", err
-	}
-	dir, err := os.MkdirTemp(root, "pty-")
-	if err != nil {
-		return "", err
-	}
-	defer func() {
-		if s.workerKeys == "" {
-			_ = os.RemoveAll(dir)
-		}
-	}()
-	if err := sys.EnsurePrivateStatePath(dir, true); err != nil {
-		return "", err
-	}
-	for _, name := range []string{"ssho_client", "ssho_host"} {
-		if _, err := createKeyPair(filepath.Join(dir, name), nil); err != nil {
-			return "", err
-		}
-	}
-	s.workerKeys = dir
-	return dir, nil
-}
-
-func (s *daemonTasks) removeWorkerKeys() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.workerKeys != "" {
-		if err := os.RemoveAll(s.workerKeys); err != nil {
-			s.log.Warn("remove PTY keys", "error", err)
-		}
-	}
 }
