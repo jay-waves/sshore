@@ -351,3 +351,44 @@ func testWSLTunnel(t *testing.T, ctx context.Context, distro, linux, client, por
 		}
 	})
 }
+
+func TestWSLLoginResume(t *testing.T) {
+	distro := os.Getenv("SSHO_TEST_WSL_DISTRO")
+	if distro == "" {
+		t.Skip("set SSHO_TEST_WSL_DISTRO with a matching guest installation")
+	}
+	ctx, command := windowsClient(t)
+	var id string
+	login := func(cmd *exec.Cmd, script, marker string) {
+		t.Helper()
+		out, err := runWindowsTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
+			wait("\x1b]0;ssho: " + distro + ":")
+			current := strings.TrimSuffix(wait("\a"), "\a")
+			if len(current) != 8 || (id != "" && current != id) {
+				t.Fatalf("unexpected task %q, previous %q", current, id)
+			}
+			if id == "" {
+				id = current
+				t.Cleanup(func() {
+					if id != "" {
+						command("kill", id).Run()
+					}
+				})
+			}
+			send(script + "\r")
+			wait(marker)
+			send("\x02d")
+			wait("Detached from ")
+		})
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	login(command("screen", distro, "--no-login", "--no-profile"), "export WSL_CHECK=retained; printf 'ready_%s\\n' ok", "ready_ok")
+	if out := windowsRun(t, command("ps")); !bytes.Contains(out, []byte(id)) {
+		t.Fatalf("missing %s: %s", id, out)
+	}
+	login(command("attach", id), `printf 'state_%s\n' "$WSL_CHECK"`, "state_retained")
+	windowsRun(t, command("kill", id))
+	id = ""
+}

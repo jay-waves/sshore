@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -23,7 +24,11 @@ func TestTunnelSSH(t *testing.T) {
 	if capture == "" || forward == "" {
 		t.Skip("set SSHO_CAPTURE and SSHO_FORWARD to the native workers")
 	}
-	for _, scenario := range []string{"forward", "reverse", "rejected", "occupied"} {
+	scenarios := []string{"forward", "reverse", "rejected", "occupied"}
+	if os.Getenv("SSHO_TEST_EBPF_CAPTURE") != "" {
+		scenarios = append(scenarios, "ebpf")
+	}
+	for _, scenario := range scenarios {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 			defer cancel()
@@ -42,7 +47,8 @@ func TestTunnelSSH(t *testing.T) {
 				return l
 			}
 			target, local := listen(), listen()
-			reverse := scenario == "reverse" || scenario == "rejected"
+			live := scenario == "ebpf"
+			reverse := live || scenario == "reverse" || scenario == "rejected"
 			worker, command := capture, "ssho-forward"
 			if reverse {
 				worker, command = forward, "ssho-capture"
@@ -73,7 +79,7 @@ func TestTunnelSSH(t *testing.T) {
 			ready := bufio.NewReader(stdout)
 			check(serveNativeSSH(listener, config, command, func(ch ssh.Channel, raw net.Conn) error {
 				check(raw.SetDeadline(deadline))
-				if reverse {
+				if reverse && !live {
 					// Emulate the Linux capture peer without installing eBPF rules.
 					// The initiator sends SYN and DATA|FIN together. Hashicorp
 					// yamux can lose the pending ACK if FIN precedes AcceptStream.
@@ -122,12 +128,19 @@ func TestTunnelSSH(t *testing.T) {
 					}
 					return raw.Close()
 				}
-				peer := exec.CommandContext(ctx, forward)
+				backend := forward
+				if live {
+					backend = os.Getenv("SSHO_TEST_EBPF_CAPTURE")
+				}
+				peer := exec.CommandContext(ctx, backend)
 				peer.Stdin, peer.Stdout, peer.Stderr = ch, ch, os.Stderr
 				check(peer.Start())
 				defer func() {
 					raw.Close()
-					check(peer.Wait())
+					// Closing the SSH socket can interrupt the final stdout copy.
+					if err := peer.Wait(); !errors.Is(err, net.ErrClosed) {
+						check(err)
+					}
 				}()
 				line, err := ready.ReadString('\n')
 				if scenario == "occupied" {
@@ -137,10 +150,17 @@ func TestTunnelSSH(t *testing.T) {
 					return nil
 				}
 				check(err)
-				if strings.TrimSpace(line) != "READY" {
+				address := local.Addr().String()
+				if live {
+					host := strings.TrimPrefix(strings.TrimSpace(line), "READY ")
+					if !strings.HasPrefix(host, "127.9.") || net.ParseIP(host) == nil {
+						t.Fatalf("invalid capture address %q", line)
+					}
+					address = net.JoinHostPort(host, fmt.Sprint(target.Addr().(*net.TCPAddr).Port))
+				} else if strings.TrimSpace(line) != "READY" {
 					t.Fatalf("forward readiness %q", line)
 				}
-				client, err := net.DialTimeout("tcp4", local.Addr().String(), time.Second)
+				client, err := net.DialTimeout("tcp4", address, time.Second)
 				check(err)
 				defer client.Close()
 				check(client.SetDeadline(deadline))

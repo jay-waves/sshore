@@ -77,10 +77,10 @@ error_code ebpf_tunnel::resolve_tcp(const arr<uint8_t, 4> &relay_address, uint16
     return error == 0 ? error_code{} : error_code(error, std::generic_category());
 }
 
-uint16_t ebpf_tunnel::claim(uint16_t) noexcept {
+uint16_t ebpf_tunnel::claim(uint16_t peer_port) noexcept {
     constexpr arr<uint8_t, 4> loopback = {127, 0, 0, 1};
     ebpf_tcp_route route;
-    if (resolve_tcp(loopback, relay_port_, &route))
+    if (resolve_tcp(loopback, peer_port, &route))
         return 0;
     return route.port;
 }

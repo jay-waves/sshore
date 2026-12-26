@@ -81,4 +81,4 @@ in the user's cache by account, SSH destination, user and export root. Reverse m
 session history.
 
 Writable mounts bypass these caches. Closing stdin requests shutdown. Direct mounts reconnect after
-transport loss. Reverse mounts exit. See [open issues](HANDOFF.md).
+transport loss. Reverse mounts exit. See [open issues](HANDOFF2-mount.md).

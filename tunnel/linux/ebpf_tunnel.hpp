@@ -102,7 +102,7 @@ public:
         return std::exchange(tcp_listener_, -1);
     }
 
-    uint16_t claim(uint16_t) noexcept;
+    uint16_t claim(uint16_t peer_port) noexcept;
 
     error_code update_destination(const arr<u8, 4> &address, uint8_t protocol,
                                   bool enabled) noexcept;
