@@ -5,9 +5,9 @@ See [mount behavior](mount.md) and the [SFTP protocol](sftp.md) for expected res
 
 ## Test without mounting
 
-Run the [native tests](../tests/native/) first. Then run the
+Run the [native tests](../tests/mount/) first. Then run the
 [connected scenarios](../tests/integration/mount_native_test.go) with the
-[probe](../tests/integration/probes/mount_probe.cpp) and the real export worker.
+[probe](../tests/mount/probe.cpp) and the real export worker.
 
 ```sh
 cmake --build --preset linux-x64 --target ssho ssho-native-tests ssho-sftp-probe ssho-export

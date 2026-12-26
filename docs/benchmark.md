@@ -2,7 +2,7 @@
 
 ## UDP profiles
 
-[Native datagram tests](../tests/native/tunnel_datagram.cpp) cover setup and expiry.
+[Native datagram tests](../tests/tunnel/datagram.cpp) cover setup and expiry.
 The following measurements were taken with the earlier Go tunnel implementation.
 The queue benchmark offers bursts of 64 datagrams. With a stalled writer, 48 arrivals
 were dropped and the remaining 16 expired after a 20 ms pause. The next enqueue succeeded.

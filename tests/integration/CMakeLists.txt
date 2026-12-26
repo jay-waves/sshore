@@ -1,6 +1,3 @@
-add_executable(ssho-sftp-probe EXCLUDE_FROM_ALL probes/mount_probe.cpp probes/mount_watch_probe.cpp)
-target_link_libraries(ssho-sftp-probe PRIVATE ssho-sftp)
-
 set(bin "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
 function(integration_test suite pattern)
     add_test(NAME integration-${suite}
@@ -41,11 +38,7 @@ add_custom_target(integration
     COMMAND ${go_cmd} test -tags=integration -c -o "${test_exe}" ./tests/integration
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" DEPENDS runtime ssho-sftp-probe VERBATIM)
 if(WIN32)
-    add_executable(conpty-probe EXCLUDE_FROM_ALL probes/conpty_probe.cpp)
-    target_compile_definitions(conpty-probe PRIVATE NTDDI_VERSION=NTDDI_WIN11_GE)
-    add_test(NAME conpty-probe COMMAND conpty-probe)
-    set_tests_properties(conpty-probe PROPERTIES LABELS integration TIMEOUT 30)
-    add_dependencies(integration fast-daemon conpty-probe)
+    add_dependencies(integration fast-daemon)
 else()
     set(session_test "${bin}/session.test")
     add_custom_target(session-fixture

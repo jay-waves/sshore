@@ -1,0 +1,8 @@
+target_sources(ssho-native-tests PRIVATE datagram.cpp relay.cpp)
+target_include_directories(ssho-native-tests PRIVATE ../../tunnel)
+if(WIN32)
+    target_sources(ssho-native-tests PRIVATE divert_batch_windows.cpp)
+else()
+    target_include_directories(ssho-native-tests PRIVATE ../../tunnel/linux)
+    target_sources(ssho-native-tests PRIVATE pool_linux.cpp)
+endif()

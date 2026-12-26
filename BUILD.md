@@ -98,7 +98,8 @@ GOOS=darwin GOARCH=arm64 cmake --build target/darwin-arm64 --target ssho ssho-pt
 
 ## Development and tests
 
-[Native tests](tests/native/) use doctest. CTest discovers each `TEST_CASE` separately.
+[Mount](tests/mount/) and [tunnel](tests/tunnel/) tests use doctest.
+CTest discovers each `TEST_CASE` separately.
 Run them without containers, SSH services or a mounted filesystem. On Windows use
 `windows-x64` in the same commands.
 
@@ -109,10 +110,10 @@ ctest --preset linux-x64
 ```
 
 Use `-R mount` or `-R tunnel` with CTest to filter cases. Register new source files in
-[tests/native/CMakeLists.txt](tests/native/CMakeLists.txt). Keep service setup and
+[mount](tests/mount/CMakeLists.txt) or [tunnel](tests/tunnel/CMakeLists.txt). Keep service setup and
 [connected SFTP scenarios](docs/native-mount.md#test-without-mounting) in Go.
 
-The [tunnel deadline tests](tests/native/tunnel_relay.cpp) use the production 30-second
+The [tunnel deadline tests](tests/tunnel/relay.cpp) use the production 30-second
 handshake and 60-second half-close timers. Run them explicitly with
 `target/windows-x64/bin/ssho-native-tests.exe --no-skip --test-case='tunnel-deadline*'`
 or the corresponding Linux executable.
