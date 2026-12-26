@@ -24,6 +24,8 @@ func (s Size) validate() error {
 // Config describes a child process and its controlling terminal.
 type Config struct {
 	Program    string
+	Modes      string
+	CmdCommand string
 	Args       []string
 	Dir        string
 	Env        []string

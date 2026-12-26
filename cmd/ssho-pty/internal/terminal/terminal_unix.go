@@ -87,6 +87,9 @@ func Start(c Config) (result *Terminal, _ error) {
 	}()
 	terminal := &Terminal{master: master, cmd: cmd, closeMaster: sync.OnceValue(master.Close), exited: make(chan struct{})}
 	defer slave.Close()
+	if err := configure(int(slave.Fd()), c.Modes); err != nil {
+		return nil, err
+	}
 	if err := terminal.setWinsize(&unix.Winsize{Col: c.Size.Cols, Row: c.Size.Rows}); err != nil {
 		return nil, err
 	}
@@ -127,7 +130,6 @@ func (t *Terminal) PID() int { return t.cmd.Process.Pid }
 // Wait reaps the child once; concurrent callers receive the same result.
 func (t *Terminal) Wait() error { return t.wait() }
 
-func (t *Terminal) SetWriteDeadline(at time.Time) error { return t.master.SetWriteDeadline(at) }
 func (t *Terminal) control(fn func(int) error) error {
 	raw, err := t.master.SyscallConn()
 	if err != nil {
@@ -183,4 +185,20 @@ func (t *Terminal) Signal(name string) error {
 		}
 	}
 	return unix.Kill(-group, unix.SignalNum("SIG"+name))
+}
+
+func (t *Terminal) Name() string { return filepath.Base(t.cmd.Path) }
+func (t *Terminal) CloseWrite() error {
+	var eof byte
+	err := t.control(func(fd int) error {
+		attrs, err := unix.IoctlGetTermios(fd, getAttr)
+		if err == nil && attrs.Lflag&unix.ICANON != 0 && attrs.Cc[unix.VEOF] != disabled {
+			eof = attrs.Cc[unix.VEOF]
+		}
+		return err
+	})
+	if err == nil && eof != 0 {
+		_, err = t.Write([]byte{eof})
+	}
+	return err
 }

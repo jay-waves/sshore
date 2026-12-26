@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -17,13 +16,12 @@ type Terminal struct {
 	console       windows.Handle
 	job           windows.Handle
 	pid           int
+	name          string
 	closePipes    sync.Once
 	closeHandles  sync.Once
 	mu            sync.Mutex
 	size          Size
 	waitResult    func() error
-	exited        chan struct{}
-	stop          func() error
 }
 
 func (c Config) findExecutable(path string) (string, error) {
@@ -79,14 +77,7 @@ func Start(c Config) (*Terminal, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Terminal{size: c.Size, exited: make(chan struct{})}
-	t.stop = sync.OnceValue(func() error {
-		return stopTerminal(t.exited, func() error {
-			t.closeIO()
-			go t.closePseudoConsole()
-			return nil
-		}, t.closeJob)
-	})
+	t := &Terminal{name: filepath.Base(path), size: c.Size}
 	if err := t.openConsole(); err != nil {
 		_ = t.Close()
 		return nil, fmt.Errorf("open ConPTY: %w", err)
@@ -103,9 +94,6 @@ func Start(c Config) (*Terminal, error) {
 func (t *Terminal) Read(p []byte) (int, error)  { return t.output.Read(p) }
 func (t *Terminal) Write(p []byte) (int, error) { return t.input.Write(p) }
 func (t *Terminal) PID() int                    { return t.pid }
-func (t *Terminal) SetWriteDeadline(at time.Time) error {
-	return t.input.SetWriteDeadline(at)
-}
 func (t *Terminal) Resize(s Size) error {
 	if err := s.validate(); err != nil {
 		return err
@@ -133,7 +121,6 @@ func (t *Terminal) wait(process windows.Handle) error {
 	if err := waitForProcessExit(process); err != nil {
 		return err
 	}
-	close(t.exited)
 	var code uint32
 	if err := windows.GetExitCodeProcess(process, &code); err != nil {
 		return err
@@ -150,8 +137,6 @@ func (e processExitError) Error() string {
 	return fmt.Sprintf("terminal process exited with code %d", e)
 }
 func (e processExitError) ExitCode() int { return int(e) }
-
-func (t *Terminal) Stop() error { return t.stop() }
 
 func (t *Terminal) Close() error {
 	t.closeIO()

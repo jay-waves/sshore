@@ -11,7 +11,7 @@ connection has its own lifetime, so a retained session can survive a client disc
 | Local attachment | Loopback TCP | Daemon control and terminal data | Go client ↔ Go daemon |
 | Remote shell | TCP | SSH | Go client ↔ sshd |
 | WSL shell | VSOCK | SSH | Go client ↔ Go guest service |
-| Daemon to PTY | Inherited pipes | SSH | Go daemon ↔ C++ `ssho-pty` |
+| Daemon to PTY | Inherited pipes | SSH | Go daemon ↔ Go `ssho-pty` |
 | Remote mount | SSH exec over TCP | SFTP | C++ `ssho-mount` ↔ `ssho-export` |
 | Remote tunnel | SSH exec over TCP | Yamux | C++ `ssho-capture` ↔ `ssho-forward` |
 | WSL tunnel | VSOCK | Yamux | C++ `ssho-capture` ↔ `ssho-forward` |
@@ -22,10 +22,10 @@ task registration. A Windows mount of a WSL distribution uses its UNC path.
 ## Shell channels
 
 An SSH **channel** is an independently flow-controlled stream within an authenticated
-connection. The [Go client](../cmd/sshore/ssh_connection.go) uses two channel types.
+connection. The [Go client](../cmd/ssho/ssh_connection.go) uses two channel types.
 
 1. **Exec starts an operation.** The client requests the fixed command `ssho dial --stdio`.
-   After a version greeting it sends one bounded JSON request. The [dispatcher](../cmd/sshore/server_stdio.go)
+   After a version greeting it sends one bounded JSON request. The [dispatcher](../cmd/ssho/server_stdio.go)
    reads the operation and its arguments from the stream. For a command without a PTY,
    this channel carries standard input, output, errors and exit status.
 2. **Direct TCP connects to a managed task.** Shell setup returns a daemon endpoint and
@@ -35,13 +35,13 @@ connection. The [Go client](../cmd/sshore/ssh_connection.go) uses two channel ty
 A same-host switch reuses the authenticated connection. Starting a new SSH client inside
 a shell uses that machine's configuration and credentials. See [session ownership](sessions.md).
 
-The daemon's [PTY connection](../cmd/sshore/pty_worker.go) runs SSH directly over the
+The daemon's [PTY connection](../cmd/ssho/pty_worker.go) runs SSH directly over the
 worker's stdin and stdout. Sessions with matching worker, keys and environment can share
 the connection. Resize, signals and EOF affect one channel. The last channel releases
 the worker. The daemon decides whether a disconnected session stays alive.
 
 The Go client owns [authentication](compatibility.md#ssh-compatibility), `copy-id` and
-[explicit ping](../cmd/sshore/ssh_ping.go). It sends no periodic SSH probes.
+[explicit ping](../cmd/ssho/ssh_ping.go). It sends no periodic SSH probes.
 Daemon heartbeats track task ownership separately.
 
 ## WSL transport
@@ -51,7 +51,7 @@ delivers the VM ID, a dynamic port and one-use proofs. Windows connects through 
 socket to the guest's VSOCK listener. The listener accepts one connection and closes.
 Each side verifies the other before proceeding. No guest TCP listener is needed for login.
 
-- **Shell.** The [client](../internal/ssh/wsl.go) and [guest](../cmd/sshore/dial_linux.go)
+- **Shell.** The [client](../internal/ssh/wsl.go) and [guest](../cmd/ssho/dial_linux.go)
   exchange temporary Ed25519 public keys. The guest handles the same SSH exec request
   in process and limits forwarding to IPv4 loopback.
 - **Tunnel.** The capture worker runs Yamux directly over VSOCK to the guest forwarder.
@@ -62,7 +62,7 @@ See [WSL integration checks](../BUILD.md#wsl-integration).
 ## Plain shell fallback
 
 When the remote service is missing or incompatible, an eligible interactive shell can
-[fall back to a plain terminal](../cmd/sshore/ssh_task.go). The Go client opens a PTY
+[fall back to a plain terminal](../cmd/ssho/ssh_task.go). The Go client opens a PTY
 channel on the existing SSH connection. If the server closed it during the probe,
 the client can reconnect before requesting a PTY. A shell handed to a separate process
 uses its own login. WSL opens a local console through `WslLaunchInteractive`.

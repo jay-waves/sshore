@@ -17,13 +17,14 @@
 
 | Concern | Start here |
 | --- | --- |
-| CLI parsing | [run](cmd/sshore/cli.go) |
-| Grammar, help and handler binding | [cliCommands](cmd/sshore/cli_schema.go) |
-| SSH greeting, protocol check and dispatch | [dispatchDial](cmd/sshore/server_stdio.go) |
-| Task registration and handoff | [daemon](cmd/sshore/daemon.go) · [resources](cmd/sshore/daemon_resource.go) |
-| Mount | [client](cmd/sshore/mnt.go) · [worker](mount/mount_main.cpp) |
-| Reverse export | [launcher](cmd/sshore/mnt.go) · [server](mount/mount_server.cpp) |
-| Tunnel | [launcher](cmd/sshore/tun_native.go) · [capture](tunnel/windows/capture_main.cpp) · [forward](tunnel/forward_main.cpp) |
+| CLI parsing | [run](cmd/ssho/cli.go) |
+| Grammar, help and handler binding | [cliCommands](cmd/ssho/cli_schema.go) |
+| SSH greeting, protocol check and dispatch | [dispatchDial](cmd/ssho/server_stdio.go) |
+| Task registration and handoff | [daemon](cmd/ssho/daemon.go) · [resources](cmd/ssho/daemon_resource.go) |
+| PTY | [client](cmd/ssho/pty_worker.go) · [worker](cmd/ssho-pty/session.go) |
+| Mount | [client](cmd/ssho/mnt.go) · [worker](mount/mount_main.cpp) |
+| Reverse export | [launcher](cmd/ssho/mnt.go) · [server](mount/mount_server.cpp) |
+| Tunnel | [launcher](cmd/ssho/tun_native.go) · [capture](tunnel/windows/capture_main.cpp) · [forward](tunnel/forward_main.cpp) |
 
 Dispatch once per wire boundary. Handlers interpret operands once and pass parsed values to services.
 Keep runtime capability checks out of parsing. Daemons own registered work and workers execute it.

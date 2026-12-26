@@ -123,7 +123,7 @@ ssho lsof pi:udp  # List UDP listeners on remote pi
 
 For managed shells, the Go client handles SSH configuration, host trust, authentication and dialing.
 A **task** is a shell, mount or tunnel registered with an account's background service,
-the **daemon**. A **worker** is a separate process that runs the task's native code.
+the **daemon**. A **worker** is a separate process that executes the task.
 
 ```text
 Go client                         Managed shell on the selected host
@@ -135,7 +135,7 @@ Go client                         Managed shell on the selected host
                                Account daemon (Go)
                                          │ SSH over pipes
                                          ▼
-                                  ssho-pty (C++)
+                                  ssho-pty (Go)
                                    ├── PTY A
                                    └── PTY B
 ```

@@ -14,7 +14,7 @@ ID, then reports the result to the invoking command. If entry fails, the client 
 Use the command console to return the terminal to the parent shell. An ambiguous target leaves the
 current attachment in place. A failed attachment rolls back its terminal
 reservation and any new parent relationship. See the
-[command console](#command-console) and [tree admission](../cmd/sshore/session_tree.go).
+[command console](#command-console) and [tree admission](../cmd/ssho/session_tree.go).
 
 A separate SSH login starts an independent session on the destination. For
 example, run `ssho sh pi` inside another attached shell. Exiting or detaching

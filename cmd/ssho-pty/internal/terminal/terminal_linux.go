@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -34,9 +36,13 @@ func (t *Terminal) waitChild() error {
 	return errors.Join(t.cmd.Wait(), t.cgroup.Kill(), t.cgroup.Remove())
 }
 
-func (t *Terminal) Stop() error { return t.cgroup.Kill() }
-
-func (t *Terminal) Close() error { return errors.Join(t.Stop(), t.closeMaster()) }
+func (t *Terminal) Close() error {
+	err := errors.Join(t.cgroup.Kill(), t.closeMaster())
+	if err == nil {
+		<-t.exited
+	}
+	return err
+}
 
 // The child is still unreaped, so its PID remains reserved while opening the
 // pidfd. Park in Go's I/O poller before reaping to avoid a blocked OS thread
@@ -64,4 +70,39 @@ func awaitExit(pid int) {
 			}
 		}
 	})
+}
+
+const (
+	getAttr  = unix.TCGETS
+	setAttr  = unix.TCSETS
+	disabled = 0
+)
+
+func platformMode(t *unix.Termios, op byte, v uint32) {
+	switch op {
+	case 37:
+		setFlag(&t.Iflag, unix.IUCLC, v)
+	case 52:
+		setFlag(&t.Lflag, unix.XCASE, v)
+	case 71:
+		setFlag(&t.Oflag, unix.OLCUC, v)
+	case 128, 129:
+		if speed, ok := baud[v]; ok {
+			if op == 129 {
+				t.Cflag = t.Cflag&^unix.CBAUD | speed
+			} else {
+				t.Cflag = t.Cflag&^unix.CIBAUD | speed<<16
+			}
+		}
+	}
+}
+
+func (t *Terminal) Inspect() (string, string) {
+	dir, _ := os.Readlink("/proc/" + strconv.Itoa(t.PID()) + "/cwd")
+	group, err := t.ForegroundGroup()
+	if err != nil || group <= 1 || group == t.PID() {
+		return dir, ""
+	}
+	data, _ := os.ReadFile("/proc/" + strconv.Itoa(group) + "/comm")
+	return dir, strings.TrimSuffix(string(data), "\n")
 }

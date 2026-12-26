@@ -287,3 +287,27 @@ func DialWSL(ctx context.Context, distro, command string, diagnostic io.Writer) 
 	}
 	return conn, nil
 }
+
+func LaunchInteractiveWSL(distro, command string) (uint32, error) {
+	start := wslAPI.NewProc("WslLaunchInteractive")
+	if err := start.Find(); err != nil {
+		return 0, err
+	}
+	name, err := windows.UTF16PtrFromString(distro)
+	if err != nil {
+		return 0, err
+	}
+	var program *uint16
+	if command != "" {
+		program, err = windows.UTF16PtrFromString(command)
+		if err != nil {
+			return 0, err
+		}
+	}
+	var code uint32
+	hr, _, _ := start.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(program)), 1, uintptr(unsafe.Pointer(&code)))
+	if failedHRESULT(hr) {
+		return 0, hresultError("WslLaunchInteractive", hr)
+	}
+	return code, nil
+}

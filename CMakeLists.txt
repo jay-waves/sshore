@@ -11,13 +11,13 @@ if(BUILD_TESTING)
     enable_testing()
 endif()
 
-option(SSHO_GO_ONLY "Build the Go CLI and daemon without native workers" OFF)
+option(SSHO_GO_ONLY "Build the Go CLI, daemon and PTY without native workers" OFF)
 
 find_program(GO go REQUIRED)
 set(go_cmd "${CMAKE_COMMAND}" -E env CGO_ENABLED=0 "${GO}")
 set(client "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/ssho${CMAKE_EXECUTABLE_SUFFIX}")
 add_custom_target(ssho ALL
-    COMMAND ${go_cmd} build -o "${client}" ./cmd/sshore
+    COMMAND ${go_cmd} build -o "${client}" ./cmd/ssho
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
     BYPRODUCTS "${client}"
     VERBATIM)
@@ -29,18 +29,13 @@ if(BUILD_TESTING)
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
 endif()
 
-if(APPLE AND NOT SSHO_GO_ONLY)
-    option(SSHO_DARWIN_PTY "Compile the standalone macOS PTY backend" OFF)
-    if(SSHO_DARWIN_PTY)
-        enable_language(CXX)
-        include(CppDependencies)
-        add_library(ssho-darwin-pty OBJECT EXCLUDE_FROM_ALL
-            pty/posix/local.cpp pty/environment.cpp common/process_darwin.cpp)
-        target_include_directories(ssho-darwin-pty PRIVATE common pty)
-        target_link_libraries(ssho-darwin-pty PRIVATE Boost::corosio)
-        target_compile_features(ssho-darwin-pty PRIVATE cxx_std_23)
-    endif()
-endif()
+set(pty_worker "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/ssho-pty${CMAKE_EXECUTABLE_SUFFIX}")
+add_custom_target(ssho-pty ALL
+    COMMAND ${go_cmd} build -o "${pty_worker}" ./cmd/ssho-pty
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    BYPRODUCTS "${pty_worker}"
+    VERBATIM)
+install(PROGRAMS "${pty_worker}" DESTINATION . COMPONENT ssho)
 
 if(SSHO_GO_ONLY OR APPLE)
     return()
@@ -72,7 +67,6 @@ include(Llfio)
 # Project sources use headers only. Avoid a module scan for every C++ source.
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 add_subdirectory(common)
-add_subdirectory(pty)
 add_subdirectory(mount)
 add_subdirectory(tunnel)
 add_subdirectory(packaging)

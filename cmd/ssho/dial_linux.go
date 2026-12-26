@@ -5,85 +5,23 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/subtle"
+
 	"encoding/base64"
-	"encoding/binary"
+
 	"fmt"
 	"io"
 	"net"
 	"os"
-	"os/exec"
+
 	"strconv"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/sys"
 	"golang.org/x/crypto/ssh"
-	"golang.org/x/sys/unix"
 )
 
-// Match the private launch offer in common/vsock.cpp. The listener is single-use.
-func acceptHost() (*os.File, error) {
-	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer unix.Close(fd)
-	if err = unix.Bind(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_ANY, Port: unix.VMADDR_PORT_ANY}); err != nil {
-		return nil, err
-	}
-	if err = unix.Listen(fd, 1); err != nil {
-		return nil, err
-	}
-	addr, err := unix.Getsockname(fd)
-	if err != nil {
-		return nil, err
-	}
-	var offer [68]byte
-	binary.LittleEndian.PutUint32(offer[:], addr.(*unix.SockaddrVM).Port)
-	rand.Read(offer[4:])
-	info := exec.Command("wslinfo", "--vm-id")
-	info.Stdout = os.Stdout
-	if err = info.Run(); err != nil {
-		return nil, err
-	}
-	if err = writeFull(os.Stdout, offer[:]); err != nil {
-		return nil, err
-	}
-	if err = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 10}); err != nil {
-		return nil, err
-	}
-	peer, from, err := unix.Accept4(fd, unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK)
-	if err != nil {
-		return nil, err
-	}
-	if from.(*unix.SockaddrVM).CID != unix.VMADDR_CID_HOST {
-		unix.Close(peer)
-		return nil, os.ErrPermission
-	}
-	f := os.NewFile(uintptr(peer), "vsock")
-	if err = f.SetDeadline(time.Now().Add(10 * time.Second)); err == nil {
-		err = writeFull(f, offer[4:36])
-	}
-	var proof [32]byte
-	if err == nil {
-		_, err = io.ReadFull(f, proof[:])
-	}
-	if err == nil && subtle.ConstantTimeCompare(proof[:], offer[36:]) != 1 {
-		err = os.ErrPermission
-	}
-	if err != nil {
-		f.Close()
-		return nil, err
-	}
-	return f, nil
-}
-
-type guestSocket struct{ *os.File }
-
-func (guestSocket) LocalAddr() net.Addr  { return &net.UnixAddr{Name: "guest", Net: "vsock"} }
-func (guestSocket) RemoteAddr() net.Addr { return &net.UnixAddr{Name: "host", Net: "vsock"} }
-
 func serveVSock() error {
-	f, err := acceptHost()
+	f, err := sys.AcceptHost()
 	if err != nil {
 		return err
 	}
@@ -114,7 +52,7 @@ func serveVSock() error {
 		return nil, nil
 	}}
 	config.AddHostKey(signer)
-	conn, channels, requests, err := ssh.NewServerConn(guestSocket{f}, config)
+	conn, channels, requests, err := ssh.NewServerConn(f, config)
 	if err != nil {
 		return err
 	}

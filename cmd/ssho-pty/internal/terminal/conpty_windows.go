@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -63,7 +64,11 @@ func (t *Terminal) startProcess(path string, c Config) error {
 	if err != nil {
 		return err
 	}
-	line, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(append([]string{path}, c.Args...)))
+	text := windows.ComposeCommandLine(append([]string{path}, c.Args...))
+	if c.CmdCommand != "" {
+		text += ` /D /S /C "` + c.CmdCommand + `"`
+	}
+	line, err := windows.UTF16PtrFromString(text)
 	if err != nil {
 		return err
 	}
@@ -209,4 +214,38 @@ func consolePipe(workerReads bool) (windows.Handle, *os.File, error) {
 		return 0, nil, fmt.Errorf("enable ConPTY pipe deadlines: %w", err)
 	}
 	return console, pollable, nil
+}
+
+func (t *Terminal) Name() string      { return t.name }
+func (t *Terminal) CloseWrite() error { return t.input.Close() }
+
+// A job has no foreground process group. Only report an unambiguous companion.
+func (t *Terminal) Inspect() (string, string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var list struct {
+		Assigned, Count uint32
+		IDs             [2]uintptr
+	}
+	if t.job == 0 || windows.QueryInformationJobObject(t.job, windows.JobObjectBasicProcessIdList, uintptr(unsafe.Pointer(&list)), uint32(unsafe.Sizeof(list)), nil) != nil || list.Count != 2 || list.Assigned != 2 {
+		return "", ""
+	}
+	a, b := list.IDs[0], list.IDs[1]
+	if int(b) == t.pid {
+		a, b = b, a
+	}
+	if int(a) != t.pid {
+		return "", ""
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(b))
+	if err != nil {
+		return "", ""
+	}
+	defer windows.CloseHandle(h)
+	var buf [1024]uint16
+	n := uint32(len(buf))
+	if windows.QueryFullProcessImageName(h, 0, &buf[0], &n) != nil {
+		return "", ""
+	}
+	return "", filepath.Base(windows.UTF16ToString(buf[:n]))
 }

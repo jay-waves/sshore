@@ -22,7 +22,7 @@ if(WIN32)
     string(APPEND pattern "|WindowsWorkerTerminal|WindowsConPTY|WindowsInventoryReadPreservesDatabasePermissions|WindowsBreakaway"
         "|WindowsInstallWaitsForExecutable|WindowsMount|WindowsMountFileOperations")
     add_custom_target(fast-daemon
-        COMMAND ${go_cmd} build -tags=testclock -o "${bin}/fast-daemon.exe" ./cmd/sshore
+        COMMAND ${go_cmd} build -tags=testclock -o "${bin}/fast-daemon.exe" ./cmd/ssho
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" VERBATIM)
     install(PROGRAMS "${bin}/fast-daemon.exe" DESTINATION . COMPONENT fixture)
     set(shell_env "SSHO_TEST_WINDOWS_CLIENT=${client}" "SSHO_TEST_FAST_DAEMON=${bin}/fast-daemon.exe")
@@ -49,7 +49,7 @@ if(WIN32)
 else()
     set(session_test "${bin}/session.test")
     add_custom_target(session-fixture
-        COMMAND ${go_cmd} test -tags=integration -c -o "${session_test}" ./cmd/sshore
+        COMMAND ${go_cmd} test -tags=integration -c -o "${session_test}" ./cmd/ssho
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" VERBATIM)
     add_dependencies(integration session-fixture)
     install(PROGRAMS "${session_test}" DESTINATION . COMPONENT fixture)

@@ -12,7 +12,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// workerConn is the byte stream of an authenticated native worker launch.
+// workerConn is the byte stream of an authenticated PTY worker launch.
 // Closing the worker interrupts both pipes, including reads during key exchange.
 type workerConn struct {
 	io.Reader
@@ -42,15 +42,17 @@ func startWorkerPipe(cmd *exec.Cmd) (net.Conn, error) {
 		return nil, err
 	}
 	conn := &workerConn{Reader: out, Writer: in, close: sync.OnceValue(func() error {
-		_ = cmd.Process.Kill()
+		// Let the worker reap its children and remove task cgroups on EOF.
 		in.Close()
 		out.Close()
+		timer := time.AfterFunc(5*time.Second, func() { _ = cmd.Process.Kill() })
+		defer timer.Stop()
 		return cmd.Wait()
 	})}
 	return conn, nil
 }
 
-// DialPTY starts a native worker and authenticates its inherited SSH pipes.
+// DialPTY starts a PTY worker and authenticates its inherited SSH pipes.
 func DialPTY(path, keyDir string, env []string, stderr io.Writer) (*ssh.Client, error) {
 	private, err := os.ReadFile(filepath.Join(keyDir, "ssho_client"))
 	if err != nil {

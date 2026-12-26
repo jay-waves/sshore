@@ -57,7 +57,7 @@ and the account's `.ssh/authorized_keys`. For the shared administrators file und
 - **Windows.** Managed shells use PowerShell or cmd. Use `--no-profile` to
   skip PowerShell profiles or disable cmd AutoRun.
 
-See the [POSIX](../pty/posix/local.cpp) and [Windows](../pty/windows/shell.cpp) shell launchers.
+See the [POSIX](../cmd/ssho-pty/shell_unix.go) and [Windows](../cmd/ssho-pty/shell_windows.go) shell launchers.
 
 Inside a managed Linux SSH shell with the injected PATH, `sudo ssho lsof` uses the
 installed executable to list TCP listeners and their processes. Use `lsof :udp` to
@@ -100,7 +100,7 @@ clicking links or writing to the clipboard depends on the terminal and its setti
 Screen contents and scrollback remain with the terminal and application. See
 [mode restoration](../internal/term/input.go),
 [keyboard decoding](../internal/term/keys.go) and
-[Windows shell directory reporting](../pty/windows/pwsh_integration.ps1).
+[Windows shell directory reporting](../cmd/ssho-pty/pwsh_integration.ps1).
 
 ### Predictive typing on slow connections
 

@@ -5,6 +5,7 @@ import (
 	"os"
 	"sync"
 
+	"github.com/shirou/gopsutil/v4/process"
 	"golang.org/x/sys/unix"
 )
 
@@ -15,13 +16,11 @@ type platformTerminal struct {
 }
 
 func (t *Terminal) startChild(_ string) error {
-	t.stop = sync.OnceValue(func() error { return stopTerminal(t.exited, t.Close, t.forceChild) })
+	t.stop = sync.OnceValue(func() error { return stopTerminal(t.exited, t.closeMaster, t.forceChild) })
 	return t.cmd.Start()
 }
 
-func (t *Terminal) Stop() error { return t.stop() }
-
-func (t *Terminal) Close() error { return t.closeMaster() }
+func (t *Terminal) Close() error { return t.stop() }
 
 func (t *Terminal) waitChild() error {
 	fd, err := unix.Kqueue()
@@ -59,4 +58,34 @@ func (t *Terminal) forceChild() error {
 		return err
 	}
 	return nil
+}
+
+const (
+	getAttr  = unix.TIOCGETA
+	setAttr  = unix.TIOCSETA
+	disabled = 255
+)
+
+func platformMode(t *unix.Termios, op byte, v uint32) {
+	speed, ok := baud[v]
+	if !ok {
+		return
+	}
+	if op == 128 {
+		t.Ispeed = uint64(speed)
+	} else if op == 129 {
+		t.Ospeed = uint64(speed)
+	}
+}
+
+func (t *Terminal) Inspect() (string, string) {
+	shell := process.Process{Pid: int32(t.PID())}
+	dir, _ := shell.Cwd()
+	group, err := t.ForegroundGroup()
+	if err != nil || group <= 1 || group == t.PID() {
+		return dir, ""
+	}
+	foreground := process.Process{Pid: int32(group)}
+	name, _ := foreground.Name()
+	return dir, name
 }

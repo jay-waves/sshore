@@ -13,7 +13,7 @@ files in `bin/` and archives in `lib/`. Installation stages the runtime in `dist
 ### Go
 
 Use the Go version in [go.mod](go.mod). On Windows first run `source cmake/msvc.sh`.
-The [ssho target](CMakeLists.txt) needs CMake, Ninja and Go.
+The [ssho and ssho-pty targets](CMakeLists.txt) need CMake, Ninja and Go.
 
 ```sh
 cmake --preset ssho
@@ -30,7 +30,7 @@ dependencies, for example `cmake --build --preset windows-x64 --target ssho-pty`
 | Target | Outputs |
 | --- | --- |
 | [`ssho`](CMakeLists.txt) | Go client and daemon |
-| [`ssho-pty`](pty/CMakeLists.txt) | SSH PTY server |
+| [`ssho-pty`](cmd/ssho-pty/main.go) | SSH PTY server |
 | [`ssho-mount`, `ssho-export`](mount/CMakeLists.txt) | Mount and export workers |
 | [`ssho-capture`, `ssho-forward`](tunnel/CMakeLists.txt) | Capture and forward workers |
 
@@ -71,7 +71,7 @@ ctest --preset windows-x64
 cmake --install target/windows-x64 --component ssho
 ```
 
-The [Windows PTY worker](pty/windows/local.cpp) uses the system ConPTY API.
+The [Windows PTY worker](cmd/ssho-pty/internal/terminal/conpty_windows.go) uses the system ConPTY API.
 Build the integration target to run the two-session ConPTY probe.
 The workers use [libssh](cmake/Libssh.cmake) with Mbed TLS on Windows.
 See [native mount](docs/native-mount.md) for the mount worker and pipeline probe.
@@ -88,14 +88,12 @@ For a local experiment, include the module and link only the experimental target
 
 ### macOS arm64
 
-macOS builds the Go CLI and daemon by default. Native workers require Windows or Linux x64.
-To compile the PTY backend alone, configure with `-DSSHO_GO_ONLY=OFF -DSSHO_DARWIN_PTY=ON`
-and build the `ssho-darwin-pty` target with a C++23 toolchain.
+macOS builds the Go CLI, daemon and PTY worker. Mount and tunnel require Windows or Linux x64.
 To cross-build the Go binary from Linux, use a dedicated build tree.
 
 ```sh
 cmake --preset ssho -B target/darwin-arm64
-GOOS=darwin GOARCH=arm64 cmake --build target/darwin-arm64 --target ssho
+GOOS=darwin GOARCH=arm64 cmake --build target/darwin-arm64 --target ssho ssho-pty
 ```
 
 ## Development and tests
