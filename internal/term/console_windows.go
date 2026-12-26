@@ -82,14 +82,6 @@ func RawConsole() (func(), error) {
 	return restore, nil
 }
 
-func terminalInputReader(handle windows.Handle) io.Reader {
-	return &consoleInput{readUnits: func(b []uint16) (int, error) {
-		var n uint32
-		err := windows.ReadConsole(handle, &b[0], uint32(len(b)), &n, nil)
-		return int(n), err
-	}}
-}
-
 func OutputWriter() (io.Writer, func() error) {
 	w := &consoleOutput{out: os.Stdout}
 	return w, w.Flush
@@ -163,7 +155,7 @@ func (r consoleRecord) hasText() bool {
 
 // ReadConsole discards window events. Consume them alongside the keyboard
 // records so that two readers never compete for the same console input.
-func shellInputReader(handle windows.Handle, resize chan<- ResizeEvent) io.Reader {
+func shellInputReader(handle, cancel windows.Handle, resize chan<- ResizeEvent) io.Reader {
 	var records [128]consoleRecord
 	var pending []consoleRecord
 	return &consoleInput{readUnits: func(buf []uint16) (int, error) {
@@ -174,6 +166,15 @@ func shellInputReader(handle windows.Handle, resize chan<- ResizeEvent) io.Reade
 		n := 0
 		for n == 0 {
 			if len(pending) == 0 {
+				// CoreHost serializes ConDrv requests. A pending ReadConsoleInput
+				// would also block WriteConsole until the next keystroke.
+				index, err := windows.WaitForMultipleObjects([]windows.Handle{cancel, handle}, false, windows.INFINITE)
+				if err != nil {
+					return 0, err
+				}
+				if index == windows.WAIT_OBJECT_0 {
+					return 0, context.Canceled
+				}
 				var count uint32
 				ok, _, err := readConsoleInput.Call(uintptr(handle), uintptr(unsafe.Pointer(&records[0])), uintptr(len(records)), uintptr(unsafe.Pointer(&count)))
 				if ok == 0 {
@@ -229,7 +230,6 @@ func startKeyboard(parent context.Context, emit func([]byte, error), resize chan
 	if err != nil {
 		return nil, err
 	}
-	var reader io.Reader
 	if resize != nil {
 		var mode uint32
 		if err = windows.GetConsoleMode(handle, &mode); err == nil {
@@ -239,20 +239,27 @@ func startKeyboard(parent context.Context, emit func([]byte, error), resize chan
 			windows.CloseHandle(handle)
 			return nil, err
 		}
-		reader = shellInputReader(handle, resize)
-	} else {
-		reader = terminalInputReader(handle)
 	}
-	stop, err := startTerminalKeyboardReader(parent, emit, reader)
+	wake, err := windows.CreateEvent(nil, 1, 0, nil)
 	if err != nil {
 		windows.CloseHandle(handle)
 		return nil, err
 	}
-	return sync.OnceFunc(func() { stop(); windows.CloseHandle(handle) }), nil
+	reader := shellInputReader(handle, wake, resize)
+	closeHandles := func() {
+		windows.CloseHandle(wake)
+		windows.CloseHandle(handle)
+	}
+	stop, err := startTerminalKeyboardReader(parent, emit, reader, wake)
+	if err != nil {
+		closeHandles()
+		return nil, err
+	}
+	return sync.OnceFunc(func() { stop(); closeHandles() }), nil
 }
 
 // startConsoleThread owns a synchronous I/O thread and its native handle.
-func startConsoleThread(parent context.Context, run func(context.Context)) (func(), error) {
+func startConsoleThread(parent context.Context, wake windows.Handle, run func(context.Context)) (func(), error) {
 	if err := cancelSynchronousIO.Find(); err != nil {
 		return nil, err
 	}
@@ -272,6 +279,7 @@ func startConsoleThread(parent context.Context, run func(context.Context)) (func
 		finished := make(chan struct{})
 		interrupt := sync.OnceFunc(func() {
 			// Cancellation can race with entry into the native call.
+			windows.SetEvent(wake)
 			timer := time.NewTicker(10 * time.Millisecond)
 			defer timer.Stop()
 			for {
@@ -308,8 +316,8 @@ func startConsoleThread(parent context.Context, run func(context.Context)) (func
 	return func() { cancel(); <-done }, nil
 }
 
-func startTerminalKeyboardReader(parent context.Context, emit func([]byte, error), reader io.Reader) (func(), error) {
-	return startConsoleThread(parent, func(ctx context.Context) {
+func startTerminalKeyboardReader(parent context.Context, emit func([]byte, error), reader io.Reader, wake windows.Handle) (func(), error) {
+	return startConsoleThread(parent, wake, func(ctx context.Context) {
 		buf := make([]byte, 4096)
 		defer clear(buf)
 		for ctx.Err() == nil {

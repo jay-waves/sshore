@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,18 @@ import (
 	"github.com/jay-waves/sshore/internal/sys"
 	bolt "go.etcd.io/bbolt"
 )
+
+// A nested CorePTY can repaint the screen before the connection notice is
+// visible. The OSC title identifies the active attachment across repaints.
+func windowsShellID(t *testing.T, wait terminalWait) string {
+	t.Helper()
+	wait("\x1b]0;ssho: :", true)
+	id := strings.TrimSuffix(wait("\a", true), "\a")
+	if _, err := strconv.ParseUint(id, 16, 32); err != nil || len(id) != 8 {
+		t.Fatalf("invalid shell ID %q", id)
+	}
+	return id
+}
 
 // The frontend runs inside the harness CorePTY's job. Start the real account
 // daemon outside that job so its lifetime can span two frontend processes.
@@ -152,7 +165,7 @@ func TestWindowsCorePTY(t *testing.T) {
 	t.Run("idle shell follows window changes without a keypress", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		out, err := windowsTerminalSession(t, ctx, command("sh"), func(terminal *fixtureTerminal, send func(string), wait terminalWait) {
-			wait("Connected ")
+			windowsShellID(t, wait)
 			send("watch-size 143x31\r")
 			wait("SIZE_READY")
 			if err := terminal.Resize(143, 31); err != nil {
@@ -178,7 +191,7 @@ func TestWindowsCorePTY(t *testing.T) {
 		ctx, command := windowsClientWithDaemon(t, fast)
 		dir := t.TempDir()
 		out, err := runWindowsTerminal(t, ctx, command("sh"), func(send func(string), wait terminalWait) {
-			wait("Connected ")
+			windowsShellID(t, wait)
 			send("remember " + dir + "\r")
 			wait("WIN_READY=retained")
 			// Wait for the same daemon to expire a silent peer. The local
@@ -206,13 +219,9 @@ func TestWindowsCorePTY(t *testing.T) {
 					terminal := startFixtureTerminal(t, ctx, cmd, 180)
 					defer terminal.Close()
 					terminalDialogue(t, terminal, func(_ func(string), wait terminalWait) {
-						wait("\x1b]0;ssho: :", true)
-						current := strings.TrimSuffix(wait("\a", true), "\a")
+						current := windowsShellID(t, wait)
 						if id != "" && id != current {
 							t.Fatalf("attached %q, want %q", current, id)
-						}
-						if len(current) != 8 {
-							t.Fatalf("invalid shell ID %q", current)
 						}
 						id = current
 						if detach {
@@ -245,7 +254,7 @@ func TestWindowsCorePTY(t *testing.T) {
 	t.Run("pslist samples the shell job without showing arguments", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		out, err := runWindowsTerminal(t, ctx, command("shell"), func(send func(string), wait terminalWait) {
-			wait("Connected ")
+			windowsShellID(t, wait)
 			send("filter\r")
 			wait("FILTER_READY")
 			list := strings.ToLower(string(windowsRun(t, command("pslist"))))
@@ -268,11 +277,14 @@ func TestWindowsCorePTY(t *testing.T) {
 	t.Run("colon opens the command console from an unnamed shell", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		out, err := runWindowsTerminal(t, ctx, command("shell"), func(send func(string), wait terminalWait) {
-			wait("Connected ")
+			windowsShellID(t, wait)
+			send("ping\r")
+			wait("pong ")
 			send("\x02:")
 			wait("ssho>")
+			// Wait for CorePTY to repaint the shell, not the inner VT mode command.
 			send("exit\r")
-			wait("\x1b[?1049l")
+			wait("pong ")
 			send("ping\r")
 			wait("pong ")
 			send("exit\r")
@@ -292,7 +304,7 @@ func TestWindowsCorePTY(t *testing.T) {
 		ctx, command := windowsClient(t)
 		var id string
 		if out, err := runWindowsTerminal(t, ctx, command("shell"), func(send func(string), wait terminalWait) {
-			id = connectedID(t, wait, "")
+			id = windowsShellID(t, wait)
 			send("\x02d")
 			wait("Detached from :" + id)
 			wait("ssho>", true)
@@ -301,7 +313,7 @@ func TestWindowsCorePTY(t *testing.T) {
 			t.Fatalf("prepare detached root: %v\n%s", err, out)
 		}
 		if out, err := runWindowsTerminal(t, ctx, command("shell"), func(send func(string), wait terminalWait) {
-			parentID := connectedID(t, wait, "")
+			parentID := windowsShellID(t, wait)
 			send("\x02a")
 			wait("\x1b]0;ssho: :"+id+"\a", true)
 			send("\x02s")
@@ -328,7 +340,7 @@ func TestWindowsCorePTY(t *testing.T) {
 	t.Run("confirmed shutdown", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		out, err := runWindowsTerminal(t, ctx, command("shell"), func(_ func(string), wait terminalWait) {
-			wait("Connected :")
+			windowsShellID(t, wait)
 			stop := command("kill", "--all")
 			stop.Stdin = strings.NewReader("y\n")
 			windowsRun(t, stop)
@@ -336,9 +348,9 @@ func TestWindowsCorePTY(t *testing.T) {
 		})
 		status, exited := errors.AsType[interface {
 			error
-			ExitCode() int
+			ExitStatus() int
 		}](err)
-		if ctx.Err() != nil || err != nil && (!exited || status.ExitCode() != 1) {
+		if ctx.Err() != nil || err != nil && (!exited || status.ExitStatus() != 1) {
 			t.Fatalf("Windows terminal client: %v\n%s", err, out)
 		}
 		if out := string(windowsRun(t, command("kill", "--all"))); !strings.Contains(out, "No account daemon is running.") {
@@ -358,7 +370,7 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 	directory := t.TempDir()
 	var code string
 	run(command("shell"), func(send func(string), wait terminalWait) {
-		code = connectedID(t, wait, "")
+		code = windowsShellID(t, wait)
 		send("remember " + directory + "\r")
 		wait("WIN_READY=retained")
 		send("\x02d")

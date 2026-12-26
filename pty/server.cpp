@@ -36,7 +36,7 @@ struct pane {
     channel_ptr channel;
     spawn_options options;
     box<session> child;
-    bool requested{}, started{}, input_closed{}, drained{};
+    bool requested{}, started{}, input_closed{}, eof_pending{}, drained{};
     // A managed PTY merges terminal stderr into stdout. The negotiated SSH
     // extended stream carries length-prefixed snapshots, never terminal bytes.
     bool metadata{}, refresh{};
@@ -127,22 +127,13 @@ struct pane {
             report.push_back(static_cast<char>(data.size()));
             report += data;
         }
-        if (!report.empty()) {
-            auto count = std::min<usize>(report.size(), ssh_channel_window_size(ch));
-            if (!count) return true;
-            int n = ssh_channel_write_stderr(ch, report.data(), static_cast<u32>(count));
-            if (n == SSH_AGAIN) return true;
-            if (n < 0) return false;
-            report.erase(0, static_cast<usize>(n));
-            if (!report.empty()) return true;
-        }
         if (!exit.exited) {
             auto state = child->wait();
             if (!state) return false;
             exit = *state;
         }
         if (!exit.exited && !input_closed) {
-            if (input.empty()) {
+            if (input.empty() && !eof_pending) {
                 int n = ssh_channel_read_nonblocking(ch, inbound.data(), inbound.size(), 0);
                 if (n == SSH_ERROR) return false;
                 if (n > 0) input = std::span(inbound).first(n);
@@ -151,11 +142,23 @@ struct pane {
                 auto n = child->write(input);
                 if (!n) return false;
                 input = input.subspan(*n);
-            } else if (ssh_channel_is_eof(ch)) {
-                auto closed = child->close_write();
-                if (closed) input_closed = true;
-                else if (closed.error() != std::errc::resource_unavailable_try_again) return false;
             }
+            if (input.empty() && (eof_pending || ssh_channel_is_eof(ch))) {
+                auto closed = child->close_write();
+                if (!closed && closed.error() != std::errc::resource_unavailable_try_again) return false;
+                eof_pending = !closed;
+                input_closed = !eof_pending;
+            }
+        }
+        // A full SSH output window must not stall terminal input or reaping.
+        if (!report.empty()) {
+            auto count = std::min<usize>(report.size(), ssh_channel_window_size(ch));
+            if (!count) return true;
+            int n = ssh_channel_write_stderr(ch, report.data(), static_cast<u32>(count));
+            if (n == SSH_AGAIN) return true;
+            if (n < 0) return false;
+            report.erase(0, static_cast<usize>(n));
+            if (!report.empty()) return true;
         }
         if (!drained && output.empty()) {
             auto chunk = child->read(outbound);
@@ -232,9 +235,9 @@ task<results<>> pump(auto &socket, ssh_session ssh, ssh_event event, connection 
                 if (!ssh_channel_is_closed(p.channel.get())) ssh_channel_close(p.channel.get());
                 return true;
             }
-            if (p.child && p.report.empty()) {
-                const bool can_read = !p.input_closed && p.input.empty() && !p.exit.exited;
-                if (p.refresh || (can_read && ssh_channel_poll(p.channel.get(), 0) > 0))
+            if (p.child) {
+                const bool can_read = !p.input_closed && !p.eof_pending && p.input.empty() && !p.exit.exited;
+                if ((p.refresh && p.report.empty()) || (can_read && ssh_channel_poll(p.channel.get(), 0) > 0))
                     progress = true;
             }
             return false;
@@ -248,7 +251,7 @@ task<results<>> pump(auto &socket, ssh_session ssh, ssh_event event, connection 
         for (auto &p : c.panes) {
             if (!p.child) continue;
             p.child->watch(pending, !p.drained && p.output.empty() && p.report.empty(),
-                           !p.input.empty() && !p.exit.exited);
+                           (!p.input.empty() || p.eof_pending) && !p.exit.exited);
         }
         auto ready = co_await capy::when_any(std::move(pending));
         if (auto ec = std::get_if<error_code>(&ready)) co_return {*ec};

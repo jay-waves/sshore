@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 type retainedChild struct {
@@ -136,6 +138,11 @@ func (t *terminalSession) waitForClose(timeout time.Duration, detail string) err
 func (t *terminalSession) terminalExited(code int, err error) {
 	t.guard.Lock()
 	owner, ok := t.beginCloseLocked()
+	// Explicit cancellation closes the SSH channel before an exit status
+	// can arrive. Keep unexpected worker loss distinct from a requested stop.
+	if _, missing := errors.AsType[*ssh.ExitMissingError](err); missing && t.stopReason != "" {
+		code, err = 1, nil
+	}
 	exit := sessionExit{Code: code, Err: err, Reason: t.stopReason}
 	t.guard.Unlock()
 	if !ok {

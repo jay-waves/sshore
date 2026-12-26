@@ -51,6 +51,9 @@ func terminalDialogue(t *testing.T, terminal io.ReadWriter, run func(send func(s
 	// Prompts can stop drawing without a newline while they wait for input.
 	wait := func(marker string, prompt ...bool) string {
 		t.Helper()
+		// CorePTY repaints can span many kilobytes without a newline.
+		// Only strip ANSI when this byte could complete the marker.
+		promptMode := len(prompt) > 0 && prompt[0] && marker != ""
 		for {
 			var line strings.Builder
 			for {
@@ -60,7 +63,7 @@ func terminalDialogue(t *testing.T, terminal io.ReadWriter, run func(send func(s
 				}
 				line.WriteByte(char)
 				transcript.WriteByte(char)
-				if char == '\n' || len(prompt) > 0 && prompt[0] && matches(line.String(), marker) {
+				if char == '\n' || promptMode && char == marker[len(marker)-1] && matches(line.String(), marker) {
 					break
 				}
 			}

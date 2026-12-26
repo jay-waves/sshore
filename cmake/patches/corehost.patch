@@ -42,3 +42,13 @@
          {
              ready_event_.set();
              win32::throw_last_error();
+--- a/libcorepty/conpty_app.hpp
++++ b/libcorepty/conpty_app.hpp
+@@ -183,6 +183,7 @@
+             std::memcpy(&packed, payload.data(), sizeof(packed));
+             session_.kernel_ingress().apply_resize(static_cast<std::uint16_t>(packed & 0xFFFFu),
+                                                    static_cast<std::uint16_t>(packed >> 16));
++            api_.queue_window_buffer_size_event();
+             break;
+         }
+         case conptyio::pty_signal::clear_buffer:
