@@ -30,11 +30,6 @@
 
 namespace ssho {
 namespace {
-struct tunnel_target {
-    csio::ipv4_address host;
-    u8 protocols;
-};
-
 task<results<>> copy_stream_to_udp(csio::udp_socket &socket, auto &stream) {
     arr<u8, max_udp_payload> packet{};
     for (;;) {
@@ -91,7 +86,7 @@ task<results<>> connect_and_relay(csio::io_context &context, auto &stream, csio:
     }
 }
 
-task<results<>> serve_stream(csio::io_context &context, auto stream, tunnel_target destination) {
+task<results<>> serve_stream(csio::io_context &context, auto stream, csio::ipv4_address host, u8 protocols) {
     arr<uint8_t, 3> request{};
     auto [prefix_error, prefix_size] =
         co_await csio::timeout(capy::read(stream, capy::mutable_buffer(request.data(), request.size())),
@@ -103,13 +98,13 @@ task<results<>> serve_stream(csio::io_context &context, auto stream, tunnel_targ
     const uint16_t destination_port = load_uint<uint16_t>(request.data() + 1);
     // A remote capture peer only chooses the port within the local grant.
     const auto protocol = request[0] == 't' ? 1 : request[0] == 'u' ? 2 : 0;
-    if (!(destination.protocols & protocol) || !destination_port) {
+    if (!(protocols & protocol) || !destination_port) {
         const uint8_t status = 1;
         (void)co_await capy::write(stream, capy::const_buffer(&status, sizeof(status)));
         stream.reset();
         co_return {std::make_error_code(std::errc::protocol_error)};
     }
-    const csio::endpoint peer(destination.host, destination_port);
+    const csio::endpoint peer(host, destination_port);
     if (request[0] == 'u')
         co_return co_await connect_and_relay<csio::udp_socket>(context, stream, peer);
     co_return co_await connect_and_relay<csio::tcp_socket>(context, stream, peer);
@@ -123,7 +118,7 @@ task<results<>> accept_streams(csio::io_context &context,
         multiplexer->shutdown(start_error);
         co_return {start_error};
     }
-    tunnel_target target{csio::ipv4_address(setup.target), setup.mask()};
+    const csio::ipv4_address host(setup.target);
     auto [ready_error] = co_await startup.confirm(setup.slot, announced);
     if (ready_error) {
         multiplexer->shutdown(ready_error);
@@ -142,7 +137,7 @@ task<results<>> accept_streams(csio::io_context &context,
             } else if (std::get<0>(result)) {
                 spdlog::error("Yamux stream failed: {}", std::get<0>(result).message());
             }
-        })(serve_stream(context, std::move(stream), target));
+        })(serve_stream(context, std::move(stream), host, setup.mask()));
     }
 }
 
