@@ -123,7 +123,7 @@ u32 windows_mode(DWORD attributes) {
     return attributes & FILE_ATTRIBUTE_READONLY ? 0100444 : 0100666;
 }
 
-metadata handle::stat() const {
+metadata fd::stat() const {
     BY_HANDLE_FILE_INFORMATION info{};
     if (!GetFileInformationByHandle(get(), &info))
         throw std::system_error(GetLastError(), std::system_category());

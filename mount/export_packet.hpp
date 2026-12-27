@@ -103,7 +103,7 @@ struct reply {
         number(atime);
         number(mtime);
     }
-    u64 attributes(const fio::handle &f) {
+    u64 attributes(const fio::fd &f) {
         auto st = f.stat();
         attributes(st.size, st.mode, st.atime, st.mtime);
         return st.size;

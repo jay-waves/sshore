@@ -71,7 +71,7 @@ void file::close() {
 } // namespace ssho::fio
 
 namespace ssho::export_server {
-arr<u64, 11> volume_info(const fio::handle &file, bool read_only) {
+arr<u64, 11> volume_info(const fio::fd &file, bool read_only) {
     // FileFsFullSizeInformation (7) keeps the query relative to the pinned handle.
     struct {
         LARGE_INTEGER total, available, free;

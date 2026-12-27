@@ -21,7 +21,7 @@ fs::path dir::current_path() const {
     return fs::read_symlink("/proc/self/fd/" + std::to_string(get()));
 }
 
-metadata handle::stat() const {
+metadata fd::stat() const {
     struct statx st{};
     if (statx(get(), "", AT_EMPTY_PATH, STATX_MODE | STATX_TYPE | STATX_SIZE |
               STATX_ATIME | STATX_MTIME, &st)) fail();

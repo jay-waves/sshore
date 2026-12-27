@@ -214,7 +214,7 @@ selected_root select_root(const export_fs::path &path) {
     return {std::move(root), "unix", std::move(name)};
 }
 
-arr<u64, 11> volume_info(const fio::handle &file, bool read_only) {
+arr<u64, 11> volume_info(const fio::fd &file, bool read_only) {
     struct statvfs st{};
     if (fstatvfs(file.get(), &st))
         throw std::system_error(errno, std::generic_category());

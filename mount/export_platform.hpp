@@ -35,7 +35,7 @@ struct selected_root {
     str name;
 };
 selected_root select_root(const export_fs::path &path);
-arr<u64, 11> volume_info(const fio::handle &file, bool read_only);
+arr<u64, 11> volume_info(const fio::fd &file, bool read_only);
 opt<str> read_link(const fio::dir &root, const export_fs::path &path);
 bool supports_readlink();
 }
