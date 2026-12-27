@@ -9,7 +9,7 @@ fallback to an SSH file transfer subsystem.
 | Import | `ssho-mount` | `ssho-export` |
 | Managed reverse export | `ssho-export` | `ssho dial --stdio` with `mount` |
 
-Both directions use one libssh exec channel. For a managed reverse export, the exporter
+Both directions use one wolfSSH exec channel. For a managed reverse export, the exporter
 first forwards one length-prefixed task record. The [remote service](../cmd/ssho/mnt_peer.go)
 leases that identity from its account daemon and passes stdin and stdout directly to
 `ssho-mount`. An unmanaged export starts `ssho-mount` directly without a task record.

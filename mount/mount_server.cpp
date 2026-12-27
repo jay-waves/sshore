@@ -569,7 +569,7 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
     const bool reverse = args.count("ssh-host");
     constexpr str_view stream_options[] = {"root", "read-only", "stats", "exclude-mount-tree", "cwd"};
     for (const auto &arg : args.arguments()) {
-        if (args.count(arg.key()) > 1 && arg.key() != "known-hosts" && arg.key() != "identity-file")
+        if (args.count(arg.key()) > 1 && arg.key() != "host-key-sha256")
             throw std::invalid_argument("Duplicate --" + arg.key());
         if (!reverse && !std::ranges::contains(stream_options, arg.key()))
             throw std::invalid_argument("Unexpected stream option --" + arg.key());
@@ -612,10 +612,9 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
     parse_ssh(client, args);
     client.reconnect = false;
     initialize_network();
-    return with_ssh(client, [&](auto &, auto &, ssh_session ssh, bool &) {
-        const bool managed = args["managed"].as<bool>();
-        auto channel = execute(ssh, managed ? "ssho dial --stdio" : "ssho-mount");
-        export_link peer(channel.get(), managed);
+    const bool managed = args["managed"].as<bool>();
+    return with_ssh(client, managed ? "ssho dial --stdio" : "ssho-mount", [&](auto &, auto &, ssh_session ssh, bool &) {
+        export_link peer(ssh, managed);
         if (managed)
             register_mount(stream, peer);
         session server{std::move(root), read_only, std::move(cwd), stats, exclude_tree, peer};

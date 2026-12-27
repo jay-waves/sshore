@@ -4,91 +4,114 @@
 #include <boost/capy/error.hpp>
 #include <boost/corosio/delay.hpp>
 #include <boost/corosio/wait_type.hpp>
-#include <libssh/libssh.h>
+#include <wolfssh/ssh.h>
+#include <cstdio>
 #include <chrono>
 #include <climits>
 
 namespace ssho {
-channel_ptr execute(ssh_session session, const char *command) {
-    std::unique_ptr<ssh_channel_struct, decltype(&ssh_channel_free)> channel(ssh_channel_new(session), ssh_channel_free);
-    if (!channel || ssh_channel_open_session(channel.get()) != SSH_OK ||
-        ssh_channel_request_exec(channel.get(), command) != SSH_OK)
-        throw std::runtime_error("Cannot start remote SSH command");
-    return channel;
+namespace {
+int progress(ssh_session ssh, int rc) {
+    if (rc == WS_ERROR) rc = wolfSSH_get_error(ssh);
+    if (rc == WS_EXTDATA) {
+        byte data[4096];
+        while (int n = wolfSSH_extended_data_read(ssh, data, sizeof data)) {
+            if (n < 0) break;
+            std::fwrite(data, 1, n, stderr);
+        }
+        return 1;
+    }
+    switch (rc) {
+    case WS_CHAN_RXD:
+    case WS_SUCCESS: return 1;
+    case WS_WANT_WRITE:
+    case WS_WANT_READ:
+    case WS_REKEYING: return 0;
+    case WS_EOF:
+    case WS_CHANNEL_CLOSED: return channel_eof;
+    default: return -1;
+    }
+}
+} // namespace
+
+bool ssh_pending(ssh_session ssh) { return wolfSSH_OutputPending(ssh) != 0; }
+
+int ssh_receive(ssh_session ssh, void *data, u32 size) {
+    for (;;) {
+        auto n = wolfSSH_stream_read(ssh, static_cast<byte *>(data), size);
+        if (n > 0) return n;
+        if (wolfSSH_get_error(ssh) == WS_REKEYING || ssh_pending(ssh))
+            n = wolfSSH_worker(ssh, nullptr);
+        auto rc = progress(ssh, n);
+        if (rc <= 0) return rc;
+    }
 }
 
-ssh_channel_stream::ssh_channel_stream(csio::tcp_socket &socket, ssh_session session, const str &command)
-    : socket_(socket), channel_(execute(session, command.c_str())) {
-    ssh_set_blocking(session, 0);
+int ssh_send(ssh_session ssh, const void *data, u32 size) {
+    for (;;) {
+        auto n = wolfSSH_stream_send(ssh, static_cast<byte *>(const_cast<void *>(data)), size);
+        if (n > 0) return n;
+        int err = n == WS_ERROR ? wolfSSH_get_error(ssh) : n;
+        if (err == WS_WANT_WRITE || err == WS_WANT_READ) return 0;
+        if (err != WS_WINDOW_FULL && err != WS_REKEYING) return err == WS_EOF ? channel_eof : -1;
+        auto rc = progress(ssh, wolfSSH_worker(ssh, nullptr));
+        if (rc <= 0) return rc;
+    }
 }
 
 int ssh_channel_stream::available() {
-    return ssh_channel_poll(channel_.get(), 0);
+    auto n = wolfSSH_stream_peek(channel_, nullptr, 1);
+    if (n) return n;
+    auto rc = progress(channel_, wolfSSH_worker(channel_, nullptr));
+    return rc < 0 ? rc : wolfSSH_stream_peek(channel_, nullptr, 1);
 }
 
-int ssh_channel_stream::finish(int status) {
-    auto channel = channel_.get();
-    auto session = ssh_channel_get_session(channel);
-    if (!ssh_is_connected(session) || (ssh_get_status(session) & (SSH_CLOSED | SSH_CLOSED_ERROR)))
-        return transport_lost;
-    ssh_set_blocking(session, 1);
-    constexpr long timeout = 5;
-    if (ssh_options_set(session, SSH_OPTIONS_TIMEOUT, &timeout) != SSH_OK)
-        throw std::runtime_error(ssh_get_error(session));
-    ssh_channel_send_eof(channel);
-    ssh_channel_close(channel);
-    uint32_t code{};
-    if (ssh_channel_get_exit_state(channel, &code, nullptr, nullptr) != SSH_OK || code)
-        return 1;
-    return status;
+int ssh_finish(ssh_session ssh, int status) {
+    wolfSSH_stream_send_eof(ssh);
+    auto deadline = steady_clock::now() + ms(5000);
+    while (steady_clock::now() < deadline) {
+        auto n = wolfSSH_worker(ssh, nullptr);
+        if (n == WS_CHANNEL_CLOSED) break;
+        auto rc = progress(ssh, n);
+        if (rc == -1) return transport_lost;
+        if (!rc) wait_ssh(ssh, ssh_pending(ssh), 50);
+    }
+    return wolfSSH_GetExitStatus(ssh) ? 1 : status;
 }
 
-// Corosio has a single wait operation per Windows socket. Only the
-// reader may own it, even when libssh asks both paths to wait for input.
+int ssh_channel_stream::finish(int status) { return ssh_finish(channel_, status); }
+
 task<results<>> ssh_channel_stream::wait(bool reader) {
-    const int flags = ssh_get_poll_flags(ssh_channel_get_session(channel_.get()));
-    if (reader && !(flags & SSH_WRITE_PENDING)) {
+    if (reader && !ssh_pending(channel_)) {
         auto [error] = co_await socket_.wait(csio::wait_type::read);
         co_return {error};
     }
-    auto [error] = co_await csio::delay(std::chrono::milliseconds(1));
+    auto [error] = co_await csio::delay(ms(1));
     co_return {error};
 }
 
-task<results<std::size_t>> ssh_channel_stream::read(capy::mutable_buffer buffer) {
+template<class Buffer>
+task<results<std::size_t>> ssh_channel_stream::transfer(Buffer buffer) {
+    constexpr bool reading = std::is_same_v<Buffer, capy::mutable_buffer>;
     if (!buffer.size())
         co_return {error_code{}, 0};
     const auto size = static_cast<uint32_t>(std::min<std::size_t>(buffer.size(), INT_MAX));
     for (;;) {
-        auto count = ssh_channel_read_nonblocking(channel_.get(), buffer.data(), size, 0);
+        int count;
+        if constexpr (reading) count = ssh_receive(channel_, buffer.data(), size);
+        else count = ssh_send(channel_, buffer.data(), size);
         if (count > 0)
             co_return {error_code{}, static_cast<std::size_t>(count)};
-        if (count == SSH_EOF || ssh_channel_is_eof(channel_.get()))
+        if (count == channel_eof)
             co_return {capy::error::eof, 0};
-        if (count < 0 && count != SSH_AGAIN)
+        if (count < 0)
             co_return {std::make_error_code(std::errc::io_error), 0};
-        auto [error] = co_await wait(true);
+        auto [error] = co_await wait(reading);
         if (error)
             co_return {error, 0};
     }
 }
 
-task<results<std::size_t>> ssh_channel_stream::write(capy::const_buffer buffer) {
-    if (!buffer.size())
-        co_return {error_code{}, 0};
-    const auto size = static_cast<uint32_t>(std::min<std::size_t>(buffer.size(), INT_MAX));
-    for (;;) {
-        auto count = ssh_channel_write(channel_.get(), buffer.data(), size);
-        if (count > 0)
-            co_return {error_code{}, static_cast<std::size_t>(count)};
-        if (count == SSH_EOF || ssh_channel_is_eof(channel_.get()))
-            co_return {capy::error::eof, 0};
-        if (count < 0 && count != SSH_AGAIN)
-            co_return {std::make_error_code(std::errc::io_error), 0};
-        auto [error] = co_await wait(false);
-        if (error)
-            co_return {error, 0};
-    }
-}
-
+template task<results<usize>> ssh_channel_stream::transfer(capy::mutable_buffer);
+template task<results<usize>> ssh_channel_stream::transfer(capy::const_buffer);
 } // namespace ssho

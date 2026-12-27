@@ -25,7 +25,7 @@ after a stop request, the service terminates it.
 ## Request scheduling during bulk transfers
 
 The [session queue](../mount/mount_scheduler.hpp) prioritizes up to 32 interactive calls
-before a waiting bulk call. Each libssh session admits one owner. A bulk read or write
+before a waiting bulk call. Each wolfSSH session admits one owner. A bulk read or write
 starts at 2 MiB and can grow to 16 MiB over SSH. Reverse pipes stay at 2 MiB. It drains replies before yielding.
 The [Linux adapter](../mount/linux/client.cpp) and
 [Windows adapter](../mount/windows/client.cpp) share the same request engine.

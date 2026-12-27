@@ -23,16 +23,16 @@ int transfer(F perform) {
     {
         std::lock_guard lock(stream_mutex);
         if (failed)
-            return SSH_ERROR;
+            return -1;
         active_thread = GetCurrentThreadId();
         expires = std::chrono::steady_clock::now() + 30s;
     }
     const int result = perform();
     std::lock_guard lock(stream_mutex);
     active_thread = 0;
-    if (result == SSH_ERROR)
+    if (result == -1)
         failed = true;
-    return failed ? SSH_ERROR : result;
+    return failed ? -1 : result;
 }
 } // namespace
 
@@ -66,7 +66,7 @@ int read_mount_stream(void *data, std::uint32_t size) {
     return transfer([&] {
         DWORD count{};
         if (!ReadFile(GetStdHandle(STD_INPUT_HANDLE), data, size, &count, nullptr) || !count)
-            return SSH_ERROR;
+            return -1;
         return static_cast<int>(count);
     });
 }
@@ -77,8 +77,8 @@ int write_mount_stream(const void *header, std::uint32_t size, const void *body,
         DWORD count{};
         if (!WriteFile(output, header, size, &count, nullptr) || count != size ||
             (length && (failed || !WriteFile(output, body, length, &count, nullptr) || count != length)))
-            return SSH_ERROR;
-        return SSH_OK;
+            return -1;
+        return 0;
     });
 }
 
@@ -99,11 +99,5 @@ int stdin_available() {
                        nullptr, 0, nullptr, &bytes, nullptr))
         return -1;
     return bytes != 0;
-}
-
-void wait_mount_channel(socket_t fd) {
-    WSAPOLLFD input{fd, POLLRDNORM, 0};
-    if (WSAPoll(&input, 1, 50) == SOCKET_ERROR)
-        throw std::ios_base::failure("Cannot poll mount channel");
 }
 } // namespace ssho

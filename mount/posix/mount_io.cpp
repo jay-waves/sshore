@@ -51,7 +51,7 @@ int transfer(Byte *data, std::uint32_t size, clock_type::time_point expires) {
         if (clock_type::now() >= expires)
             std::fputs("RPC stream timed out\n", stderr);
     }
-    return failed ? SSH_ERROR : static_cast<int>(requested);
+    return failed ? -1 : static_cast<int>(requested);
 }
 } // namespace
 
@@ -76,7 +76,7 @@ int read_mount_stream(void *data, std::uint32_t size) {
 int write_mount_stream(const void *header, std::uint32_t size, const void *body, std::uint32_t length) {
     const auto expires = clock_type::now() + 30s;
     return transfer(static_cast<const char *>(header), size, expires) >= 0 &&
-           transfer(static_cast<const char *>(body), length, expires) >= 0 ? SSH_OK : SSH_ERROR;
+           transfer(static_cast<const char *>(body), length, expires) >= 0 ? 0 : -1;
 }
 
 bool mount_stopped() {
@@ -96,11 +96,5 @@ int stdin_available() {
         rc = poll(&input, 1, 0);
     } while (rc < 0 && errno == EINTR);
     return rc;
-}
-
-void wait_mount_channel(socket_t fd) {
-    pollfd input{fd, POLLIN, 0};
-    if (poll(&input, 1, 50) < 0 && errno != EINTR)
-        throw std::ios_base::failure("Cannot poll mount channel");
 }
 } // namespace ssho

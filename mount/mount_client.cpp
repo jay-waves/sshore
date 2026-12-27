@@ -132,7 +132,7 @@ mount_client::mount_client(csio::io_context &ctx, csio::tcp_socket &sock, ssh_se
                            const str &path, bool rw, bool measure)
     : context(ctx), socket(&sock), wire(std::make_unique<connection>(*this)), writable(rw) {
     if (!valid_mount_root(path)) throw std::invalid_argument("Invalid mount root");
-    wire->stream.channel.emplace(sock, session, "ssho-export");
+    wire->stream.channel.emplace(sock, session);
     initialize(measure, (rw ? "w" : "r") + path);
 }
 

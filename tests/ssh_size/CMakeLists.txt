@@ -1,14 +1,3 @@
-include(FetchContent)
-FetchContent_Declare(wolfssl
-    URL https://codeload.github.com/wolfSSL/wolfssl/tar.gz/refs/tags/v5.9.6-stable
-    URL_HASH SHA256=e22c032dd03c637f27907b56284d5f17cd3d811ec149fe25cefc6909179a56a2
-    SOURCE_SUBDIR unused)
-FetchContent_Declare(wolfssh
-    URL https://codeload.github.com/wolfSSL/wolfssh/tar.gz/refs/tags/v1.6.0-stable
-    URL_HASH SHA256=e345b580643af6715a4293ed7bab4e99ea562bb379adb8898eeae55c38b12f56
-    SOURCE_SUBDIR unused)
-FetchContent_MakeAvailable(wolfssl wolfssh)
-
 set(crypto aes asn coding ecc hash hmac kdf logging memory random sha256 sp_int
     signature wc_encrypt wc_port wolfmath)
 list(TRANSFORM crypto PREPEND "${wolfssl_SOURCE_DIR}/wolfcrypt/src/")

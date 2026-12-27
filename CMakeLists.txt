@@ -60,9 +60,10 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD6
 endif()
 
 set(FETCHCONTENT_BASE_DIR "${CMAKE_BINARY_DIR}/deps" CACHE PATH "Dependencies")
-include(Libssh)
+include(WolfSSH)
 option(SSHO_SSH_SIZE_PROBES "Compare statically linked SSH clients" OFF)
 if(SSHO_SSH_SIZE_PROBES)
+    include(Libssh)
     add_subdirectory(tests/ssh_size EXCLUDE_FROM_ALL)
 endif()
 include(CppDependencies)

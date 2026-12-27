@@ -66,7 +66,7 @@ int run_tunnel(int argc, char **argv) {
     if (!args.unmatched().empty())
         throw std::invalid_argument("Unexpected argument");
     for (const auto &arg : args.arguments()) {
-        if (args.count(arg.key()) > 1 && arg.key() != "known-hosts" && arg.key() != "identity-file")
+        if (args.count(arg.key()) > 1 && arg.key() != "host-key-sha256")
             throw std::invalid_argument("Duplicate --" + arg.key());
     }
     const auto protocol = args["protocol"].as<str>();

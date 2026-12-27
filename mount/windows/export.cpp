@@ -2,7 +2,7 @@
 #include "export_host.hpp"
 #include <algorithm>
 #include <tuple>
-#include <mbedtls/sha256.h>
+#include "export_digest.hpp"
 #include "export_watch.hpp"
 #include "fs_rpc.hpp"
 #include <ios>
@@ -21,36 +21,6 @@
 
 namespace ssho::export_fs {
 namespace {
-class sha256 {
-    mbedtls_sha256_context ctx{};
-public:
-    sha256() {
-        mbedtls_sha256_init(&ctx);
-    }
-    sha256(const sha256 &) = delete;
-    sha256 &operator=(const sha256 &) = delete;
-    ~sha256() {
-        mbedtls_sha256_free(&ctx);
-    }
-
-    void start() {
-        if (mbedtls_sha256_starts(&ctx, 0) != 0)
-            throw std::system_error(std::make_error_code(std::errc::io_error), "Cannot initialize SHA-256");
-    }
-
-    void update(const u8 *data, usize size) {
-        if (mbedtls_sha256_update(&ctx, data, size) != 0)
-            throw std::system_error(std::make_error_code(std::errc::io_error), "Cannot update SHA-256");
-    }
-
-    arr<u8, 32> finish() {
-        arr<u8, 32> digest{};
-        if (mbedtls_sha256_finish(&ctx, digest.data()) != 0)
-            throw std::system_error(std::make_error_code(std::errc::io_error), "Cannot finish SHA-256");
-        return digest;
-    }
-};
-
 auto version(const fio::file &f) {
     BY_HANDLE_FILE_INFORMATION st{};
     FILE_BASIC_INFO times{};
@@ -64,25 +34,7 @@ auto version(const fio::file &f) {
 } // namespace
 
 bool match_sha256(const fio::dir &root, const path &name, str_view expected) {
-    auto f = open_file(root, name, access::read);
-    auto before = version(f);
-    const auto size = std::get<0>(before);
-    sha256 hash;
-    hash.start();
-    vec<u8> block(128 * 1024);
-    for (u64 offset = 0; offset < size;) {
-        const auto length = std::min<u64>(block.size(), size - offset);
-        auto n = f.read(offset, {reinterpret_cast<char *>(block.data()), length});
-        if (!n) throw std::system_error(n.error());
-        if (!*n) return false;
-        hash.update(block.data(), *n);
-        offset += *n;
-    }
-    const auto digest = hash.finish();
-    if (str_view(reinterpret_cast<const char *>(digest.data()), digest.size()) != expected)
-        return false;
-    // A replacement can leave the original handle unchanged.
-    return before == version(f) && before == version(open_file(root, name, access::inspect));
+    return match_digest(root, name, expected, version);
 }
 
 path root_path(const path &input) {

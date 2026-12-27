@@ -355,6 +355,35 @@ func loadKnownHosts(paths []string) (*knownhosts.HostKeyDB, error) {
 	return knownhosts.NewDB(existing...)
 }
 
+func verificationAddress(host, port, alias string) string {
+	if alias == "" || alias == "none" {
+		return net.JoinHostPort(host, port)
+	}
+	if _, _, err := net.SplitHostPort(alias); err != nil {
+		return net.JoinHostPort(alias, "22")
+	}
+	return alias
+}
+
+// NativeHostKeys restricts a worker to previously trusted, non-CA host keys.
+func (d Destination) NativeHostKeys() ([]cryptossh.PublicKey, error) {
+	db, err := loadKnownHosts(d.KnownHosts)
+	if err != nil {
+		return nil, err
+	}
+	addr := verificationAddress(d.Host, d.Port, d.HostKeyAlias)
+	var keys []cryptossh.PublicKey
+	for _, k := range db.HostKeys(addr) {
+		if !k.Cert && db.HostKeyCallback()(addr, &net.TCPAddr{}, k.PublicKey) == nil {
+			keys = append(keys, k.PublicKey)
+		}
+	}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("SSH host key for %s is not trusted by known_hosts", addr)
+	}
+	return keys, nil
+}
+
 func (c *connectionConfig) hostKeys(ctx context.Context) (cryptossh.HostKeyCallback, []string, error) {
 	paths, userPath, err := c.knownHostsPaths()
 	if err != nil {
@@ -366,13 +395,7 @@ func (c *connectionConfig) hostKeys(ctx context.Context) (cryptossh.HostKeyCallb
 	if err != nil {
 		return nil, nil, err
 	}
-	verify := net.JoinHostPort(c.host, c.port)
-	if alias := c.get("hostkeyalias"); alias != "" && alias != "none" {
-		verify = alias
-		if _, _, err := net.SplitHostPort(alias); err != nil {
-			verify = net.JoinHostPort(alias, "22")
-		}
-	}
+	verify := verificationAddress(c.host, c.port, c.get("hostkeyalias"))
 	minimumRSA, err := c.minimumRSASize()
 	if err != nil {
 		return nil, nil, err

@@ -26,7 +26,7 @@ add_executable(ssho-export
     ${mount_platform}/export.cpp
     ${mount_platform}/export_fs.cpp)
 target_include_directories(ssho-export PRIVATE .)
-target_link_libraries(ssho-export PRIVATE ssho-transport snappy crc32c)
+target_link_libraries(ssho-export PRIVATE ssho-transport snappy crc32c wolf-client)
 
 if(WIN32)
     include(WinFsp)
@@ -38,13 +38,12 @@ if(WIN32)
     # Select the runtime matching the active driver before the first WinFsp call.
     target_link_options(ssho-mount PRIVATE /DELAYLOAD:winfsp-x64.dll)
     target_link_libraries(ssho-mount PRIVATE WinFsp delayimp WIL::WIL advapi32 ws2_32)
-    target_link_libraries(ssho-export PRIVATE advapi32 ntdll WIL::WIL MbedTLS::mbedcrypto)
+    target_link_libraries(ssho-export PRIVATE advapi32 ntdll WIL::WIL)
 else()
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(FUSE REQUIRED IMPORTED_TARGET fuse3)
-    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     target_link_libraries(ssho-mount PRIVATE PkgConfig::FUSE)
-    target_link_libraries(ssho-export PRIVATE Threads::Threads util OpenSSL::Crypto)
+    target_link_libraries(ssho-export PRIVATE Threads::Threads util)
 endif()
 
 install(TARGETS ssho-mount ssho-export RUNTIME DESTINATION . COMPONENT ssho)

@@ -40,7 +40,7 @@ Platform presets configure all native dependencies, even for a single build targ
 
 ### Linux amd64 and WSL
 
-Use GCC 16 with the OpenSSL and FUSE 3 development packages, pkg-config and `libbpf.so.1`.
+Use GCC 16 with the FUSE 3 development package, pkg-config and `libbpf.so.1`.
 CI selects `CC=gcc-16` and `CXX=g++-16` on Ubuntu 26.04. If your default GCC differs,
 export both variables before the first configure. For an existing build, reconfigure with
 `cmake --fresh --preset linux-x64` after switching compilers.
@@ -73,7 +73,10 @@ cmake --install target/windows-x64 --component ssho
 
 The [Windows PTY worker](cmd/ssho-pty/conpty_windows.go) uses the system ConPTY API.
 Build the integration target to run the two-session ConPTY probe.
-The workers use [libssh](cmake/Libssh.cmake) with Mbed TLS on Windows.
+Native mount and tunnel clients use [wolfSSH and wolfCrypt](cmake/WolfSSH.cmake).
+The Go launcher resolves trusted host key fingerprints and unlocks identities. It passes
+private material only on stdin. Upgrade the launcher and native workers together.
+The optional SSH size probes still fetch libssh for comparison.
 See [mount verification](docs/mount.md#verification) for the mount worker and pipeline probe.
 
 Configuration extracts the SDK headers, import library, DLL and signed driver from the pinned

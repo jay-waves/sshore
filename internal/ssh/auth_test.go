@@ -14,6 +14,7 @@ import (
 	"time"
 
 	cryptossh "golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 func TestCopyAuthSecretsClearsSourceAfterCopy(t *testing.T) {
@@ -264,4 +265,32 @@ func authHandshake(t *testing.T, method string, config *cryptossh.ServerConfig, 
 	}
 	client.Close()
 	return nil
+}
+
+func TestNativeHostKeys(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := cryptossh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "known_hosts")
+	dest := Destination{Host: "localhost", Port: "2222", HostKeyAlias: "alias", KnownHosts: []string{file}}
+	line := knownhosts.HashHostname("alias") + " " + string(cryptossh.MarshalAuthorizedKey(key))
+	for _, test := range []struct {
+		data    string
+		trusted bool
+	}{
+		{line, true}, {"@cert-authority " + line, false}, {line + "@revoked " + line, false},
+	} {
+		if err := os.WriteFile(file, []byte(test.data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		keys, err := dest.NativeHostKeys()
+		if test.trusted != (err == nil) || test.trusted && (len(keys) != 1 || !bytes.Equal(keys[0].Marshal(), key.Marshal())) {
+			t.Fatalf("trusted=%t got %d keys, %v", test.trusted, len(keys), err)
+		}
+	}
 }

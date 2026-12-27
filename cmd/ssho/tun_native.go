@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
@@ -199,6 +202,10 @@ func nativeTunnelResource(destination sshio.Destination, tunnel tunConfig) strin
 }
 
 func nativeSSHArgs(ctx context.Context, destination sshio.Destination, prompt func(context.Context, string) ([]byte, error)) ([]string, []byte, error) {
+	keys, err := destination.NativeHostKeys()
+	if err != nil {
+		return nil, nil, err
+	}
 	identities := make([]string, 0, len(destination.IdentityFiles))
 	for _, path := range destination.IdentityFiles {
 		info, statErr := os.Stat(path)
@@ -208,10 +215,29 @@ func nativeSSHArgs(ctx context.Context, destination sshio.Destination, prompt fu
 	}
 	auth := "password"
 	var secret []byte
-	var err error
 	if len(identities) != 0 {
 		auth = "publickey"
-		secret, err = prompt(ctx, identities[0])
+		passphrase, err := prompt(ctx, identities[0])
+		if err != nil {
+			return nil, nil, err
+		}
+		defer clear(passphrase)
+		var keyErr error
+		for _, path := range identities {
+			key, err := sshio.NativeIdentity(path, passphrase)
+			if err != nil {
+				keyErr = err
+				continue
+			}
+			if len(secret) != 0 {
+				secret = append(secret, ' ')
+			}
+			secret = base64.StdEncoding.AppendEncode(secret, key)
+			clear(key)
+		}
+		if len(secret) == 0 {
+			return nil, nil, keyErr
+		}
 	} else {
 		secret, err = prompt(ctx, "\x00password:"+destination.User+"@"+destination.Host)
 	}
@@ -224,16 +250,25 @@ func nativeSSHArgs(ctx context.Context, destination sshio.Destination, prompt fu
 		"--ssh-port", destination.Port, "--user", destination.User,
 		"--auth", auth, "--secret-stdin",
 	}
-	if destination.HostKeyAlias != "" && destination.HostKeyAlias != "none" {
-		args = append(args, "--host-key-alias", destination.HostKeyAlias)
-	}
-	for _, path := range destination.KnownHosts {
-		args = append(args, "--known-hosts", path)
-	}
-	if auth == "publickey" {
-		for _, path := range identities {
-			args = append(args, "--identity-file", path)
+	var algorithms []string
+	for _, key := range keys {
+		algo := key.Type()
+		switch algo {
+		case "ssh-rsa":
+			algo = "rsa-sha2-512,rsa-sha2-256"
+		case "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521":
+		default:
+			continue
 		}
+		if !slices.Contains(algorithms, algo) {
+			algorithms = append(algorithms, algo)
+		}
+		args = append(args, "--host-key-sha256", fmt.Sprintf("%x", sha256.Sum256(key.Marshal())))
 	}
+	if len(algorithms) == 0 {
+		clear(secret)
+		return nil, nil, fmt.Errorf("no supported SSH host key for %s", destination.Host)
+	}
+	args = append(args, "--host-key-algorithms", strings.Join(algorithms, ","))
 	return args, secret, nil
 }

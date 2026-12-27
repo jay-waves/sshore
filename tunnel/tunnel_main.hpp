@@ -29,8 +29,8 @@ struct tunnel_options {
     int connect(const str &command, auto handler) const {
         ssh_options ssh;
         parse_ssh(ssh, args);
-        return with_ssh(ssh, [&](auto &context, auto &socket, ssh_session session, bool &announced) {
-            ssh_channel_stream channel(socket, session, command);
+        return with_ssh(ssh, command, [&](auto &context, auto &socket, ssh_session session, bool &announced) {
+            ssh_channel_stream channel(socket, session);
             return channel.finish(handler(context, channel, announced));
         });
     }

@@ -24,7 +24,7 @@ task registration. A Windows mount of a WSL distribution uses its UNC path.
 The Go TCP client probes each authenticated hop 15 seconds after login or the last probe
 reply. A positive or negative SSH reply confirms liveness. After 45 seconds without a reply,
 the client closes the connection. Probes continue during transfers because the SSH library
-does not expose authenticated packet activity. Local pipes, WSL VSOCK and native libssh
+does not expose authenticated packet activity. Local pipes, WSL VSOCK and native wolfSSH
 workers do not use this timer.
 
 An SSH **channel** is an independently flow-controlled stream within an authenticated

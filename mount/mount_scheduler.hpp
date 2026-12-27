@@ -7,7 +7,7 @@
 #include <mutex>
 
 namespace ssho {
-// Only the lease owner touches libssh or the bulk window. Let a burst of
+// Only the lease owner touches wolfSSH or the bulk window. Let a burst of
 // interactive work through before serving the next queued bulk operation.
 class session_queue {
     struct tickets {

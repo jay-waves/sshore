@@ -68,7 +68,7 @@ int run_mount(int argc, char **argv) {
     if (!args.unmatched().empty())
         throw std::invalid_argument("Unexpected argument");
     for (const auto &arg : args.arguments()) {
-        if (args.count(arg.key()) > 1 && arg.key() != "known-hosts" && arg.key() != "identity-file")
+        if (args.count(arg.key()) > 1 && arg.key() != "host-key-sha256")
             throw std::invalid_argument("Duplicate --" + arg.key());
     }
     auto required = [&](const std::string &name) {
@@ -112,7 +112,7 @@ int run_mount(int argc, char **argv) {
     if (point.starts_with('-'))
         throw std::invalid_argument("Invalid mount point");
     std::string identity;
-    return with_ssh(client, [&](auto &context, auto &socket, ssh_session session, bool &ready) {
+    return with_ssh(client, "ssho-export", [&](auto &context, auto &socket, ssh_session session, bool &ready) {
         if (ready && managed && mount_stopped())
             return 0;
         ssho::mount_client remote(context, socket, session, root, writable, measure);

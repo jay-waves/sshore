@@ -64,10 +64,8 @@ overrides:
       - libcap2-bin
       - libbpf1
       - libstdc++6
-      - libssl3
   rpm:
     depends:
       - libcap
       - libbpf
       - libstdc++
-      - openssl-libs
