@@ -1,5 +1,6 @@
 #pragma once
 
+#include "byte_order.hpp"
 #include "coroutines.hpp"
 
 #include <boost/capy/cond.hpp>
@@ -17,16 +18,26 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <span>
 #include <system_error>
 #include <utility>
 
 namespace ssho {
 
-// capy::when_any selects the first success. EOF and I/O errors also end
-// a UDP association and must cancel the pump waiting in the other direction.
-inline task<results<>> udp_pump(task<results<>> operation) {
-    (void)co_await std::move(operation);
-    co_return {error_code{}};
+inline constexpr usize max_udp_payload = 65507;
+
+task<results<usize>> read_udp_frame(auto &stream, std::span<u8> packet) {
+    arr<u8, 2> header{};
+    auto [error, count] = co_await capy::read(stream, capy::mutable_buffer(header.data(), header.size()));
+    if (error || count != header.size())
+        co_return {error ? error : std::make_error_code(std::errc::protocol_error), 0};
+    const usize size = load_uint<u16>(header.data());
+    if (size > packet.size())
+        co_return {std::make_error_code(std::errc::message_size), 0};
+    auto [read_error, received] = co_await capy::read(stream, capy::mutable_buffer(packet.data(), size));
+    if (read_error || received != size)
+        co_return {read_error ? read_error : std::make_error_code(std::errc::protocol_error), 0};
+    co_return {error_code{}, size};
 }
 
 // Both pumps run on the connection executor. Only the first EOF starts the deadline.

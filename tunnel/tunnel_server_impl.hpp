@@ -14,8 +14,8 @@
 #include <boost/capy/io/read.hpp>
 #include <boost/capy/io/write.hpp>
 #include <boost/capy/when_any.hpp>
-#include <boost/corosio/connect.hpp>
-#include <boost/corosio/resolver.hpp>
+#include <boost/capy/when_all.hpp>
+#include <boost/corosio/endpoint.hpp>
 #include <boost/corosio/tcp_socket.hpp>
 #include <boost/corosio/timeout.hpp>
 #include <chrono>
@@ -31,41 +31,16 @@
 namespace ssho {
 namespace {
 struct tunnel_target {
-    str host;
+    csio::ipv4_address host;
     u8 protocols;
 };
 
-task<results<>> connect_udp(csio::io_context &context, csio::udp_socket &socket, const str &host,
-                            uint16_t port) {
-    csio::resolver resolver(context);
-    auto [resolve_error, endpoints] = co_await resolver.resolve(host, std::to_string(port));
-    if (resolve_error)
-        co_return {resolve_error};
-    for (const auto &endpoint : endpoints) {
-        if (!endpoint.is_v4())
-            continue;
-        auto [error] = co_await socket.connect(endpoint);
-        co_return {error};
-    }
-    co_return {std::make_error_code(std::errc::address_not_available)};
-}
-
 task<results<>> copy_stream_to_udp(csio::udp_socket &socket, auto &stream) {
-    arr<uint8_t, 2> header{};
-    arr<uint8_t, 65507> packet{};
+    arr<u8, max_udp_payload> packet{};
     for (;;) {
-        auto [header_error, header_size] =
-            co_await capy::read(stream, capy::mutable_buffer(header.data(), header.size()));
-        if (header_error || header_size != header.size())
-            co_return {header_error ? header_error
-                                    : std::make_error_code(std::errc::protocol_error)};
-        const size_t size = load_uint<uint16_t>(header.data());
-        if (size > packet.size())
-            co_return {std::make_error_code(std::errc::message_size)};
-        auto [read_error, read_size] =
-            co_await capy::read(stream, capy::mutable_buffer(packet.data(), size));
-        if (read_error || read_size != size)
-            co_return {read_error ? read_error : std::make_error_code(std::errc::protocol_error)};
+        auto [frame_error, size] = co_await read_udp_frame(stream, packet);
+        if (frame_error)
+            co_return {frame_error};
         auto [send_error, send_size] =
             co_await socket.send(capy::const_buffer(packet.data(), size));
         if (send_error || send_size != size)
@@ -74,7 +49,7 @@ task<results<>> copy_stream_to_udp(csio::udp_socket &socket, auto &stream) {
 }
 
 task<results<>> copy_udp_to_stream(csio::udp_socket &socket, auto &stream) {
-    arr<uint8_t, 65507> packet{};
+    arr<u8, max_udp_payload> packet{};
     for (;;) {
         auto [receive_error, size] =
             co_await socket.recv(capy::mutable_buffer(packet.data(), packet.size()));
@@ -93,25 +68,27 @@ task<results<>> copy_udp_to_stream(csio::udp_socket &socket, auto &stream) {
     }
 }
 
-task<results<>> relay_udp(csio::io_context &context, csio::udp_socket &socket,
-                          auto &stream) {
-    auto outcome = co_await capy::when_any(udp_pump(copy_stream_to_udp(socket, stream)),
-                                           udp_pump(copy_udp_to_stream(socket, stream)));
-    socket.close();
-    stream.reset();
-    (void)outcome;
-    co_return {error_code{}};
-}
-
-task<results<>> connect_target(csio::io_context &context, csio::tcp_socket &socket, const str &host,
-                               uint16_t port) {
-    csio::resolver resolver(context);
-    auto [resolve_error, endpoints] = co_await resolver.resolve(host, std::to_string(port));
-    if (resolve_error)
-        co_return {resolve_error};
-    auto [connect_error, endpoint] = co_await csio::connect(socket, endpoints);
-    (void)endpoint;
-    co_return {connect_error};
+template<class Socket>
+task<results<>> connect_and_relay(csio::io_context &context, auto &stream, csio::endpoint peer) {
+    Socket target(context);
+    auto [error] = co_await csio::timeout(target.connect(peer), std::chrono::seconds(5));
+    const uint8_t status = error ? 1 : 0;
+    auto [write_error, size] = co_await capy::write(stream, capy::const_buffer(&status, 1));
+    if (error || write_error || size != 1) {
+        stream.reset();
+        if (error)
+            co_return {error};
+        co_return {write_error ? write_error : std::make_error_code(std::errc::io_error)};
+    }
+    if constexpr (std::is_same_v<Socket, csio::tcp_socket>) {
+        co_return co_await relay(target, stream);
+    } else {
+        // Both datagram pumps loop until error. Stop and join the peer before resetting.
+        (void)co_await capy::when_all(copy_stream_to_udp(target, stream),
+                                     copy_udp_to_stream(target, stream));
+        stream.reset();
+        co_return {error_code{}};
+    }
 }
 
 task<results<>> serve_stream(csio::io_context &context, auto stream, tunnel_target destination) {
@@ -132,38 +109,10 @@ task<results<>> serve_stream(csio::io_context &context, auto stream, tunnel_targ
         stream.reset();
         co_return {std::make_error_code(std::errc::protocol_error)};
     }
-    if (request[0] == 'u') {
-        csio::udp_socket target(context);
-        auto [error] = co_await csio::timeout(
-            connect_udp(context, target, destination.host, destination_port), std::chrono::seconds(5));
-        const uint8_t status = error ? 1 : 0;
-        auto [write_error, write_size] =
-            co_await capy::write(stream, capy::const_buffer(&status, sizeof(status)));
-        if (error || write_error || write_size != 1) {
-            target.close();
-            stream.reset();
-            co_return {error ? error : write_error};
-        }
-        co_return co_await relay_udp(context, target, stream);
-    }
-    csio::tcp_socket target(context);
-    auto [error] = co_await csio::timeout(
-        connect_target(context, target, destination.host, destination_port), std::chrono::seconds(5));
-    if (error) {
-        const uint8_t status = 1;
-        (void)co_await capy::write(stream, capy::const_buffer(&status, sizeof(status)));
-        stream.reset();
-        co_return {error};
-    }
-    const uint8_t status = 0;
-    auto [status_error, status_size] =
-        co_await capy::write(stream, capy::const_buffer(&status, sizeof(status)));
-    if (status_error || status_size != 1) {
-        target.close();
-        stream.reset();
-        co_return {status_error ? status_error : std::make_error_code(std::errc::io_error)};
-    }
-    co_return co_await relay(target, stream);
+    const csio::endpoint peer(destination.host, destination_port);
+    if (request[0] == 'u')
+        co_return co_await connect_and_relay<csio::udp_socket>(context, stream, peer);
+    co_return co_await connect_and_relay<csio::tcp_socket>(context, stream, peer);
 }
 
 task<results<>> accept_streams(csio::io_context &context,
@@ -174,7 +123,7 @@ task<results<>> accept_streams(csio::io_context &context,
         multiplexer->shutdown(start_error);
         co_return {start_error};
     }
-    tunnel_target target{csio::ipv4_address(setup.target).to_string(), setup.mask()};
+    tunnel_target target{csio::ipv4_address(setup.target), setup.mask()};
     auto [ready_error] = co_await startup.confirm(setup.slot, announced);
     if (ready_error) {
         multiplexer->shutdown(ready_error);

@@ -60,82 +60,15 @@ func nativeFileServer(t *testing.T, root string, options ...string) (*sftp.Clien
 
 func TestNativeFileServerHandlesSurvivePathReplacement(t *testing.T) {
 	root := t.TempDir()
-	client, _ := nativeFileServer(t, root)
-	const name = "数据.txt"
-	path := filepath.Join(root, name)
-	writer, err := client.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := writer.WriteAt([]byte("abcdef"), 0); err != nil {
-		t.Fatal(err)
-	}
-	reader, err := client.Open(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Reusing a name must not redirect metadata, writes or truncation.
-	if err := os.Rename(path, path+".old"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("replacement"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := writer.WriteAt([]byte("XY"), 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Truncate(3); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Sync(); err != nil {
-		t.Fatal(err)
-	}
-	if info, err := reader.Stat(); err != nil || info.Size() != 3 {
-		t.Fatalf("handle stat: %v %v", info, err)
-	}
-	buf := make([]byte, 3)
-	if _, err := reader.ReadAt(buf, 0); err != nil || string(buf) != "aXY" {
-		t.Fatalf("read %q: %v", buf, err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := reader.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if data, err := os.ReadFile(path); err != nil || string(data) != "replacement" {
+	runNativeStream(t, root, "replace-handles")
+	if data, err := os.ReadFile(filepath.Join(root, "数据.txt")); err != nil || string(data) != "replacement" {
 		t.Fatalf("replacement %q: %v", data, err)
 	}
 }
 
 func TestNativeFileServerPathOperations(t *testing.T) {
 	root := t.TempDir()
-	client, _ := nativeFileServer(t, root)
-	if info, err := client.LStat("/"); err != nil || !info.IsDir() {
-		t.Fatalf("mount root: %v, %v", info, err)
-	}
-	if err := client.Mkdir("/sub", 0700); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"source", "target"} {
-		if err := os.WriteFile(filepath.Join(root, "sub", name), []byte(name), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := client.Truncate("/sub/source", 3); err != nil {
-		t.Fatal(err)
-	}
-	if err := client.Rename("/sub/source", "/sub/target"); err != nil {
-		t.Fatal(err)
-	}
-	path, err := client.RealPath("./sub/target")
-	if err != nil {
-		t.Fatal(err)
-	}
-	info, err := client.Stat(path)
-	if err != nil || path != "/sub/target" || info.Size() != 3 {
-		t.Fatalf("resolved target: %q, %v, %v", path, info, err)
-	}
+	runNativeStream(t, root, "paths")
 	if data, err := os.ReadFile(filepath.Join(root, "sub", "target")); err != nil || string(data) != "sou" {
 		t.Fatalf("replacement: %q, %v", data, err)
 	}
@@ -167,27 +100,7 @@ func TestNativeFileServerReadOnly(t *testing.T) {
 }
 
 func TestNativeFileServerCreatePreservesExistingHandle(t *testing.T) {
-	root := t.TempDir()
-	client, _ := nativeFileServer(t, root)
-	if err := os.WriteFile(filepath.Join(root, "file"), []byte("old"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	f, err := client.Open("file")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if _, err := client.OpenFile("file", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600); err == nil {
-		t.Fatal("exclusive create replaced an existing file")
-	}
-	w, err := client.Create("file")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer w.Close()
-	if info, err := f.Stat(); err != nil || info.Size() != 0 {
-		t.Fatalf("original handle should see truncation: %v %v", info, err)
-	}
+	runNativeStream(t, t.TempDir(), "create")
 }
 
 func TestNativeFileServerRejectsParentLookup(t *testing.T) {

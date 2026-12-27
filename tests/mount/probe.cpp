@@ -76,12 +76,191 @@ static void check_writes(sftp_mount &remote) {
         throw std::runtime_error("write, truncate or directory cleanup failed");
 }
 
+static void create_file(sftp_mount &remote, const char *path, str_view data) {
+    sftp_file file{};
+    if (remote.open(path, file, O_CREAT | O_EXCL | O_WRONLY, 0600) ||
+        remote.write(file, 0, data.data(), data.size()) != int(data.size()))
+        throw std::runtime_error(std::format("cannot create {}", path));
+    remote.close(file);
+}
+
+static void check_replaced_handles(sftp_mount &remote) {
+    constexpr auto path = "/数据.txt";
+    sftp_file writer{}, reader{};
+    if (remote.open(path, writer, O_CREAT | O_EXCL | O_RDWR, 0600) ||
+        remote.write(writer, 0, "abcdef", 6) != 6 || remote.open(path, reader) ||
+        remote.rename(path, "/old", false))
+        throw std::runtime_error("cannot move open file");
+    create_file(remote, path, "replacement");
+    if (remote.write(writer, 1, "XY", 2) != 2 || remote.truncate(nullptr, 3, writer) ||
+        remote.sync(writer))
+        throw std::runtime_error("cannot update moved writer");
+    attrs info{};
+    char data[3]{};
+    if (remote.fstat(reader, info) || info.filesize != 3 ||
+        remote.read(reader, 0, data, 3) != 3 || str_view(data, 3) != "aXY")
+        throw std::runtime_error("reader lost original file");
+    remote.close(writer);
+    remote.close(reader);
+}
+
+static void check_paths(sftp_mount &remote) {
+    attrs info{};
+    if (remote.stat("/", info) || !info.directory || remote.mkdir("/sub", 0700))
+        throw std::runtime_error("invalid export root");
+    create_file(remote, "/sub/source", "source");
+    create_file(remote, "/sub/target", "target");
+    if (remote.truncate("/sub/source", 3) || remote.rename("/sub/source", "/sub/target", true))
+        throw std::runtime_error("cannot replace target");
+    auto target = remote.resolve("./sub/target");
+    if (!target || target->name != "/sub/target" || target->info.filesize != 3)
+        throw std::runtime_error("incorrect replacement metadata");
+}
+
+static void check_create(sftp_mount &remote) {
+    create_file(remote, "/file", "old");
+    sftp_file reader{}, writer{};
+    if (remote.open("/file", reader) ||
+        remote.open("/file", writer, O_WRONLY | O_CREAT | O_EXCL, 0600) != -EEXIST)
+        throw std::runtime_error("exclusive create did not reject existing file");
+    attrs info{};
+    if (remote.open("/file", writer, O_WRONLY | O_CREAT | O_TRUNC, 0600) ||
+        remote.fstat(reader, info) || info.filesize != 0)
+        throw std::runtime_error("original handle did not see truncation");
+    remote.close(writer);
+    remote.close(reader);
+}
+
+static void check_handle_time(sftp_mount &remote) {
+    sftp_file file{};
+    if (remote.open("/before", file, O_RDONLY) || remote.rename("/before", "/after", false))
+        throw std::runtime_error("cannot move read handle");
+    if (remote.rename("/replacement", "/before", false))
+        throw std::runtime_error("cannot reuse original path");
+    sftp_file duplicate{};
+    if (remote.open("/before", duplicate, O_CREAT | O_EXCL | O_WRONLY, 0600) != -EEXIST)
+        throw std::runtime_error("exclusive create did not reject existing file");
+    attribute_update change{};
+    change.mtime = 1700000100;
+    attrs info{};
+    if (remote.setattr(nullptr, file, change, &info) || info.mtime != *change.mtime)
+        throw std::runtime_error("cannot set time through moved read handle");
+    char data[3]{};
+    if (remote.read(file, 0, data, sizeof(data)) != 3 || str_view(data, 3) != "old" ||
+        remote.fstat(file, info) || info.filesize != 3 || info.mtime != *change.mtime ||
+        remote.stat("/before", info) || info.filesize != 5 ||
+        remote.stat("/after", info) || info.filesize != 3 || info.mtime != *change.mtime)
+        throw std::runtime_error("moved handle and replacement path lost their identities");
+    remote.close(file);
+}
+
+static void check_resolve(sftp_mount &remote) {
+    auto dir = remote.resolve("./sub");
+    auto file = remote.resolve("sub/./target");
+    auto missing = remote.resolve("missing");
+    auto denied = remote.resolve("../outside");
+    if (!dir || dir->name != "/sub" || !dir->info.directory ||
+        !file || file->name != "/sub/target" || file->info.directory || file->info.filesize != 3 ||
+        missing || missing.error() != -ENOENT || denied || denied.error() != -EACCES)
+        throw std::runtime_error("incorrect realpath-stat reply");
+}
+
+static void check_resolve_link(sftp_mount &remote) {
+    if (remote.resolve("alias"))
+        throw std::runtime_error("realpath-stat followed a forbidden link");
+}
+
+template<bool markers>
+static void check_transfer(sftp_mount &remote) {
+    constexpr int size = 2 * 1024 * 1024;
+    str data(size, 'a'), buffer(size + 1, 0);
+    for (int i = 0; i < size; i += 4096)
+        data[i] = char(i / 4096);
+    sftp_file file{};
+    if (remote.open("/bulk", file, O_CREAT | O_EXCL | O_RDWR, 0600) ||
+        remote.write(file, 0, data.data(), size) != size ||
+        remote.read(file, 0, buffer.data(), buffer.size()) != size ||
+        !buffer.starts_with(data))
+        throw std::runtime_error("incorrect full-window transfer");
+    if constexpr (!markers) {
+        remote.close(file);
+        return;
+    }
+    // The marker belongs to the last DATA reply, never to the handle.
+    if (remote.write(file, size, "tail", 4) != 4 ||
+        remote.read(file, size, buffer.data(), 4096) != 4 || !buffer.starts_with("tail") ||
+        remote.read(file, size + 4, buffer.data(), 1) != 0 ||
+        remote.read(file, 0, buffer.data(), 5) != 5 ||
+        !buffer.starts_with(str_view(data).substr(0, 5)))
+        throw std::runtime_error("append or seek after EOF failed");
+    remote.close(file);
+    auto listing = remote.list("/listing");
+    if (!listing || (*listing)->size() != 640)
+        throw std::runtime_error("incomplete directory");
+    vec<str> names;
+    for (const auto &item : **listing)
+        names.push_back(item.name);
+    std::ranges::sort(names);
+    for (int i = 0; i < 640; ++i)
+        if (names[i] != std::format("{:04}-{}", i, str(100, 'x')))
+            throw std::runtime_error("incorrect directory page");
+}
+
+static void check_remove(sftp_mount &remote) {
+    if (!remote.remove("/sub", true) || !remote.remove("/sub/file", true))
+        throw std::runtime_error("RMDIR accepted a nonempty directory or file");
+    sftp_file file{};
+    char data[4]{};
+    if (remote.open("/sub/file", file) || remote.read(file, 0, data, 4) != 4 ||
+        str_view(data, 4) != "keep")
+        throw std::runtime_error("rejected removal changed file contents");
+    remote.close(file);
+    if (remote.remove("/sub/file", false) || !remote.remove("/sub", false) ||
+        remote.remove("/sub", true))
+        throw std::runtime_error("incorrect REMOVE or RMDIR behavior");
+}
+
+static void check_open_stat(sftp_mount &remote) {
+    sftp_file file{};
+    attrs info{};
+    if (remote.open("/../outside", file) != -EACCES)
+        throw std::runtime_error("open-stat escaped export root");
+    if (remote.open("/document", file) || remote.fstat(file, info) ||
+        info.filesize != 6 || remote.metrics().stat_hits != 1)
+        throw std::runtime_error("open-stat did not seed handle attributes");
+    char data[6]{};
+    if (remote.read(file, 0, data, sizeof data) != 6 || str_view(data, 6) != "abcdef")
+        throw std::runtime_error("invalid open-stat handle");
+    remote.close(file);
+}
+
 int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetime) {
     if (lifetime.stream) {
         const auto *scenario = std::getenv("SSHO_MOUNT_SCENARIO");
         if (!scenario)
             throw std::runtime_error("Missing mount probe scenario");
         fixture = scenario;
+        static constexpr struct {
+            str_view name;
+            void (*run)(sftp_mount &);
+        } checks[] = {
+            {"replace-handles", check_replaced_handles},
+            {"paths", check_paths},
+            {"create", check_create},
+            {"handle-time", check_handle_time},
+            {"resolve", check_resolve},
+            {"resolve-link", check_resolve_link},
+            {"markers", check_transfer<true>},
+            {"snappy", check_transfer<false>},
+            {"remove", check_remove},
+            {"open-stat", check_open_stat},
+        };
+        for (auto check : checks) {
+            if (fixture == check.name) {
+                check.run(remote);
+                return 0;
+            }
+        }
         if (fixture == "watch-reset" || fixture == "watch" || fixture == "watch-change" || fixture == "watch-ack") {
             const auto *value = std::getenv("SSHO_WATCH_COUNT");
             const auto count = value ? std::stoull(value) : 0;
@@ -90,108 +269,7 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
             probe_watch(remote, fixture, count);
             return 0;
         }
-    }
-    if (lifetime.stream && fixture == "handle-time") {
-        sftp_file file{};
-        if (remote.open("/before", file, O_RDONLY) || remote.rename("/before", "/after", false))
-            throw std::runtime_error("cannot move read handle");
-        if (remote.rename("/replacement", "/before", false))
-            throw std::runtime_error("cannot reuse original path");
-        sftp_file duplicate{};
-        if (remote.open("/before", duplicate, O_CREAT | O_EXCL | O_WRONLY, 0600) != -EEXIST)
-            throw std::runtime_error("exclusive create did not reject existing file");
-        attribute_update change{};
-        change.mtime = 1700000100;
-        attrs info{};
-        if (remote.setattr(nullptr, file, change, &info) || info.mtime != *change.mtime)
-            throw std::runtime_error("cannot set time through moved read handle");
-        char data[3]{};
-        if (remote.read(file, 0, data, sizeof(data)) != 3 || str_view(data, 3) != "old" ||
-            remote.fstat(file, info) || info.filesize != 3 || info.mtime != *change.mtime ||
-            remote.stat("/before", info) || info.filesize != 5 ||
-            remote.stat("/after", info) || info.filesize != 3 || info.mtime != *change.mtime)
-            throw std::runtime_error("moved handle and replacement path lost their identities");
-        remote.close(file);
-        return 0;
-    }
-    if (lifetime.stream && fixture == "resolve") {
-        auto dir = remote.resolve("./sub");
-        auto file = remote.resolve("sub/./target");
-        auto missing = remote.resolve("missing");
-        auto denied = remote.resolve("../outside");
-        if (!dir || dir->name != "/sub" || !dir->info.directory ||
-            !file || file->name != "/sub/target" || file->info.directory || file->info.filesize != 3 ||
-            missing || missing.error() != -ENOENT || denied || denied.error() != -EACCES)
-            throw std::runtime_error("incorrect realpath-stat reply");
-        return 0;
-    }
-    if (lifetime.stream && fixture == "resolve-link") {
-        if (remote.resolve("alias"))
-            throw std::runtime_error("realpath-stat followed a forbidden link");
-        return 0;
-    }
-    if (lifetime.stream && (fixture == "markers" || fixture == "snappy")) {
-        constexpr int size = 2 * 1024 * 1024;
-        str data(size, 'a'), buffer(size + 1, 0);
-        for (int i = 0; i < size; i += 4096)
-            data[i] = char(i / 4096);
-        sftp_file file{};
-        if (remote.open("/bulk", file, O_CREAT | O_EXCL | O_RDWR, 0600) ||
-            remote.write(file, 0, data.data(), size) != size ||
-            remote.read(file, 0, buffer.data(), buffer.size()) != size ||
-            !buffer.starts_with(data))
-            throw std::runtime_error("incorrect full-window transfer");
-        if (fixture == "snappy") {
-            remote.close(file);
-            return 0;
-        }
-        // The marker belongs to the last DATA reply, never to the handle.
-        if (remote.write(file, size, "tail", 4) != 4 ||
-            remote.read(file, size, buffer.data(), 4096) != 4 || !buffer.starts_with("tail") ||
-            remote.read(file, size + 4, buffer.data(), 1) != 0 ||
-            remote.read(file, 0, buffer.data(), 5) != 5 ||
-            !buffer.starts_with(str_view(data).substr(0, 5)))
-            throw std::runtime_error("append or seek after EOF failed");
-        remote.close(file);
-        auto listing = remote.list("/listing");
-        if (!listing || (*listing)->size() != 640)
-            throw std::runtime_error("incomplete directory");
-        vec<str> names;
-        for (const auto &item : **listing)
-            names.push_back(item.name);
-        std::ranges::sort(names);
-        for (int i = 0; i < 640; ++i)
-            if (names[i] != std::format("{:04}-{}", i, str(100, 'x')))
-                throw std::runtime_error("incorrect directory page");
-        return 0;
-    }
-    if (lifetime.stream && fixture == "remove") {
-        if (!remote.remove("/sub", true) || !remote.remove("/sub/file", true))
-            throw std::runtime_error("RMDIR accepted a nonempty directory or file");
-        sftp_file file{};
-        char data[4]{};
-        if (remote.open("/sub/file", file) || remote.read(file, 0, data, 4) != 4 ||
-            str_view(data, 4) != "keep")
-            throw std::runtime_error("rejected removal changed file contents");
-        remote.close(file);
-        if (remote.remove("/sub/file", false) || !remote.remove("/sub", false) ||
-            remote.remove("/sub", true))
-            throw std::runtime_error("incorrect REMOVE or RMDIR behavior");
-        return 0;
-    }
-    if (lifetime.stream) {
-        sftp_file file{};
-        attrs info{};
-        if (remote.open("/../outside", file) != -EACCES)
-            throw std::runtime_error("open-stat escaped export root");
-        if (remote.open("/document", file) || remote.fstat(file, info) ||
-            info.filesize != 6 || remote.metrics().stat_hits != 1)
-            throw std::runtime_error("open-stat did not seed handle attributes");
-        char data[6]{};
-        if (remote.read(file, 0, data, sizeof data) != 6 || str_view(data, 6) != "abcdef")
-            throw std::runtime_error("invalid open-stat handle");
-        remote.close(file);
-        return 0;
+        throw std::runtime_error("Unknown stream probe scenario");
     }
     if (fixture == "reconnect-probe") {
         const bool first = !lifetime.ready;

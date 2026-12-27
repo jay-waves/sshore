@@ -14,6 +14,7 @@
 #include <boost/capy/ex/this_coro.hpp>
 #include <boost/capy/io/read.hpp>
 #include <boost/capy/io/write.hpp>
+#include <boost/capy/when_all.hpp>
 #include <boost/capy/when_any.hpp>
 #include <boost/corosio/delay.hpp>
 #include <boost/corosio/endpoint.hpp>
@@ -61,7 +62,7 @@ struct udp_association final {
                 deadline = active + std::chrono::minutes(1);
                 if (steady_clock::now() >= deadline) {
                     closed = true;
-                    co_return {error_code{}};
+                    co_return {std::make_error_code(std::errc::timed_out)};
                 }
             }
             auto [error] = co_await csio::delay(deadline);
@@ -151,21 +152,11 @@ task<results<>> write_udp_packets(auto &stream,
 task<results<>> read_udp_replies(auto &stream,
                                  const arc<capture_type> &capture,
                                  const arc<udp_association> &association) {
-    arr<uint8_t, 2> header{};
-    vec<uint8_t> packet(65507);
+    vec<u8> packet(max_udp_payload);
     for (;;) {
-        auto [header_error, header_size] =
-            co_await capy::read(stream, capy::mutable_buffer(header.data(), header.size()));
-        if (header_error || header_size != header.size())
-            co_return {header_error ? header_error
-                                    : std::make_error_code(std::errc::protocol_error)};
-        const size_t size = load_uint<uint16_t>(header.data());
-        if (size > packet.size())
-            co_return {std::make_error_code(std::errc::message_size)};
-        auto [read_error, read_size] =
-            co_await capy::read(stream, capy::mutable_buffer(packet.data(), size));
-        if (read_error || read_size != size)
-            co_return {read_error ? read_error : std::make_error_code(std::errc::protocol_error)};
+        auto [frame_error, size] = co_await read_udp_frame(stream, packet);
+        if (frame_error)
+            co_return {frame_error};
         {
             std::lock_guard lock(association->mutex);
             association->active = steady_clock::now();
@@ -203,10 +194,10 @@ task<results<>> run_udp_association(auto multiplexer,
             stream.reset();
         co_return {open_error};
     }
-    auto outcome = co_await capy::when_any(udp_pump(write_udp_packets(stream, association)),
-                                           udp_pump(read_udp_replies(stream, capture, association)),
-                                           association->wait_idle());
-    (void)outcome;
+    // Idle expiry and either I/O failure stop the entire association.
+    (void)co_await capy::when_all(write_udp_packets(stream, association),
+                                 read_udp_replies(stream, capture, association),
+                                 association->wait_idle());
     stream.reset();
     co_return {error_code{}};
 }
