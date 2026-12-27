@@ -59,8 +59,7 @@ mkdir -p "$test_group"
         -o ListenAddress=127.0.0.1 -o AuthorizedKeysFile=authorized_keys \
         -o 'SetEnv=SSHO_ID=bbbbbbbb SSHO=cccccccc SSHO_STATE_DIR=stale SSHO_ENV_TEST=retained' \
         -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=no \
-        -o PerSourcePenalties=no -o LogLevel=VERBOSE -o AllowUsers=sshore-fixture \
-        -o 'Subsystem=sftp internal-sftp'
+        -o PerSourcePenalties=no -o LogLevel=VERBOSE -o AllowUsers=sshore-fixture
 )
 # The peer namespace serves both loopback and LAN targets. Port 2224
 # listens only on the LAN address so a hard-coded loopback dial fails.
@@ -82,7 +81,7 @@ ip netns exec sshore-peer ip link set sshore-peer0 up
         -o AuthorizedKeysFile=authorized_keys -o PasswordAuthentication=no \
         -o KbdInteractiveAuthentication=no -o PermitRootLogin=no \
         -o PerSourcePenalties=no -o LogLevel=VERBOSE \
-        -o AllowUsers=sshore-fixture -o 'Subsystem=sftp internal-sftp'
+        -o AllowUsers=sshore-fixture
 ) &
 (
     echo 0 > "$ssh_group/cgroup.procs"
@@ -92,11 +91,11 @@ ip netns exec sshore-peer ip link set sshore-peer0 up
         -o AuthorizedKeysFile=authorized_keys -o PasswordAuthentication=no \
         -o KbdInteractiveAuthentication=no -o PermitRootLogin=no \
         -o PerSourcePenalties=no -o LogLevel=VERBOSE \
-        -o AllowUsers=sshore-fixture -o 'Subsystem=sftp internal-sftp'
+        -o AllowUsers=sshore-fixture
 ) &
 
 export PATH="$fixture:$PATH"
-export SSHO_SFTP_PROBE=/fixture/ssho-sftp-probe SSHO_FS_SERVER=/fixture/ssho-export
+export SSHO_MOUNT_PROBE=/fixture/ssho-mount-probe SSHO_FS_SERVER=/fixture/ssho-export
 export SSHO_TEST_OPENSSH="$fixture/ssho" SSHO_TEST_CGROUP="$fixture/ssho"
 export SSHO_TEST_MOUNT="$fixture/ssho-mount"
 export SSHO_HOME="$fixture/.ssho" TERM=xterm NO_COLOR=1

@@ -47,7 +47,7 @@ bool transfer(Byte *data, std::uint32_t size, clock_type::time_point expires) {
     if (size && !failed) {
         failed = true;
         if (clock_type::now() >= expires)
-            std::fputs("SFTP stream timed out\n", stderr);
+            std::fputs("RPC stream timed out\n", stderr);
     }
     return !failed;
 }
@@ -62,7 +62,7 @@ std::jthread start_mount_stream(std::uintptr_t stop_pipe) {
     for (int fd : {STDIN_FILENO, STDOUT_FILENO}) {
         const int flags = fcntl(fd, F_GETFL);
         if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)
-            throw std::system_error(errno, std::generic_category(), "SFTP pipe");
+            throw std::system_error(errno, std::generic_category(), "RPC pipe");
     }
     return {};
 }

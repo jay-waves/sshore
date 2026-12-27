@@ -14,7 +14,6 @@ void check(bool ok) {
 
 void status(response r, u32 expected = 0) {
     check(r.kind == rpc::result::status && r.number() == expected);
-    check(r.string().empty() && r.string().empty());
     r.finish();
 }
 
@@ -36,6 +35,16 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     });
     if (queried) co_return {queried};
 
+    if (readonly) {
+        vec<request> denied;
+        denied.emplace_back(op::open).number(directory).string("sub");
+        denied.emplace_back(op::setattr).number(0).string("file").number(attr_size).wide(0);
+        denied.emplace_back(op::rename).byte(0).string("file").string("renamed");
+        denied.emplace_back(op::remove).byte(0).string("file");
+        denied.push_back(open_file("file", rpc::write | rpc::truncate));
+        auto [ec] = co_await peer.exchange(denied, [](u32, response r) { status(r, code::denied); });
+        if (ec) co_return {ec};
+    }
     str handle;
     request open = open_file("file", rpc::read | rpc::write | create | exclusive);
     auto [opened] = co_await peer.exchange({&open, 1}, [&](u32, response r) {

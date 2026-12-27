@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mount_sftp.hpp"
+#include "mount_client.hpp"
 #include "mount_protocol.hpp"
 #include <algorithm>
 #include <chrono>
@@ -13,10 +13,10 @@
 
 namespace ssho {
 namespace fs = std::filesystem;
-struct sftp_mount::directory_prefetch {
+struct mount_client::directory_prefetch {
     static constexpr usize limit = 10;
     static constexpr auto lifetime = std::chrono::days(30);
-    sftp_mount &remote;
+    mount_client &remote;
     fs::path history;
     hash_map<u64, std::chrono::sys_seconds> visits;
     std::mutex mutex;
@@ -31,7 +31,7 @@ struct sftp_mount::directory_prefetch {
         return std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
     }
 
-    directory_prefetch(sftp_mount &owner, const str &file) : remote(owner) {
+    directory_prefetch(mount_client &owner, const str &file) : remote(owner) {
         if (!file.empty()) {
             history = fs::path(std::u8string_view(
                 reinterpret_cast<const char8_t *>(file.data()), file.size()));

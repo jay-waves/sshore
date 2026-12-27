@@ -9,16 +9,16 @@ else()
 endif()
 
 # The probe supplies its own serve_mount entry point.
-add_library(ssho-sftp STATIC
-    mount_main.cpp mount_sftp.cpp mount_transfer.cpp mount_watch.cpp mount_link.cpp
+add_library(ssho-mount-core STATIC
+    mount_main.cpp mount_client.cpp mount_transfer.cpp mount_watch.cpp mount_link.cpp
     ${mount_io}/mount_io.cpp snappy_frame.cpp)
-target_include_directories(ssho-sftp PUBLIC . PRIVATE ${mount_io})
-target_link_libraries(ssho-sftp PUBLIC ssho-transport unordered_dense::unordered_dense
+target_include_directories(ssho-mount-core PUBLIC . PRIVATE ${mount_io})
+target_link_libraries(ssho-mount-core PUBLIC ssho-transport unordered_dense::unordered_dense
     PRIVATE snappy crc32c)
 
 add_executable(ssho-mount main.cpp ${mount_platform}/client.cpp)
 target_include_directories(ssho-mount PRIVATE ${mount_io})
-target_link_libraries(ssho-mount PRIVATE ssho-sftp)
+target_link_libraries(ssho-mount PRIVATE ssho-mount-core)
 
 add_executable(ssho-export
     mount_server.cpp mount_link.cpp snappy_frame.cpp
@@ -30,7 +30,7 @@ target_link_libraries(ssho-export PRIVATE ssho-transport snappy crc32c)
 
 if(WIN32)
     include(WinFsp)
-    foreach(target ssho-sftp ssho-export)
+    foreach(target ssho-mount-core ssho-export)
         target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endforeach()
     target_compile_definitions(ssho-mount PRIVATE NOMINMAX)

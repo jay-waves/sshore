@@ -10,6 +10,7 @@ namespace ssho {
 class ssh_channel_stream final {
 public:
     ssh_channel_stream(csio::tcp_socket &, ssh_session, const str &command);
+    int available();
     int finish(int status);
     void cancel() noexcept { socket_.cancel(); }
 

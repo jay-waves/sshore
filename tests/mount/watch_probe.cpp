@@ -10,7 +10,7 @@ namespace fs = std::filesystem;
 using namespace std::chrono_literals;
 using timer = std::chrono::steady_clock;
 
-void probe_watch(sftp_mount &remote, str_view scenario) {
+void probe_watch(mount_client &remote, str_view scenario) {
     attrs info{};
     if (remote.stat("/item", info) || info.filesize || !remote.metrics().watch_acks)
         throw std::runtime_error("missing directory subscription");
@@ -21,7 +21,7 @@ void probe_watch(sftp_mount &remote, str_view scenario) {
             throw std::runtime_error("late directory reply survived reset");
         return;
     }
-    // Verify idle delivery before starting any further SFTP requests.
+    // Verify idle delivery before starting any further RPC requests.
     change_and_wait(remote, 1);
     if (!remote.metrics().changes || remote.stat("/missing/file", info) != -ENOENT ||
         !remote.metrics().watch_errors)
@@ -52,7 +52,7 @@ void probe_watch(sftp_mount &remote, str_view scenario) {
         std::this_thread::sleep_for(2ms);
     }
 
-    sftp_file file{};
+    file_handle_ptr file{};
     str buffer(2 << 20, 0);
     if (remote.open("/bulk", file) || remote.read(file, 0, buffer.data(), buffer.size()) != int(buffer.size()) ||
         !std::ranges::all_of(buffer, [](char c) { return c == 0; }))

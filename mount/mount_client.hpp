@@ -8,17 +8,16 @@
 #include <cstdint>
 #include <memory>
 #include <expected>
-#include <future>
+#include <functional>
 #include <iosfwd>
 #include <optional>
 #include <span>
 #include <stop_token>
 
-struct sftp_file_struct;
-struct sftp_session_struct;
-
 namespace ssho {
-using sftp_file = ::sftp_file_struct *;
+namespace rpc { class request; struct response; }
+struct remote_file { str key; };
+using file_handle_ptr = remote_file *;
 
 struct filesystem_space {
     u64 f_bsize, f_frsize, f_blocks, f_bfree, f_bavail;
@@ -32,37 +31,35 @@ struct attribute_update {
     bool shrink_only{};
 };
 
-class sftp_mount {
+class mount_client {
     csio::io_context &context;
     csio::tcp_socket *socket;
-    box<sftp_session_struct, void (*)(sftp_session_struct *)> sftp;
+    struct connection;
+    box<connection> wire;
+    using callback = std::function<void(u32, rpc::response &)>;
+    int exchange(std::span<rpc::request>, const callback &);
+    int call(rpc::request, const callback & = {});
+    void changed(str_view);
     str root{"/"}, home{"/"}, hostname;
     bool windows_paths{};
     bool writable;
     bool report_stats{};
-    usize read_block{}, write_block{};
     session_queue queue;
     str encoded_write;
     metadata_cache cache;
     struct subscriptions;
     box<subscriptions> watches;
-    hash_map<sftp_file, str> handle_dirs;
+    hash_map<file_handle_ptr, str> handle_dirs;
     u64 generation{};
-    void offer_events();
     bool poll_events();
     void watch(const str &, bool directory);
     void invalidate(str_view, bool include_parent = true);
     using list_result = std::expected<directory_snapshot, int>;
-    struct pending_list {
-        u64 generation;
-        std::shared_future<list_result> future;
-    };
-    ankerl::unordered_dense::map<str, pending_list> pending_lists;
-    int read_directory(const str &, listing *, session_queue::lease &, std::stop_token = {});
+    int read_directory(const str &, listing *, std::stop_token = {});
     list_result load_list(const str &, std::stop_token);
     filesystem_space volume{};
     steady_clock::time_point volume_expires{};
-    read_cache<sftp_file> reads;
+    read_cache<file_handle_ptr> reads;
     struct {
         u64 watch_acks{}, watch_errors{}, changes{}, resets{};
         u64 stat_hits{}, list_hits{}, read_hits{}, read_bytes{}, write_bytes{}, batches{}, write_batches{};
@@ -72,19 +69,17 @@ class sftp_mount {
         bool eof;
     };
     template<class Byte>
-    task<transfer_result> transfer_window(sftp_file, u64 offset, std::span<Byte>);
-    transfer_result run_batch(task<transfer_result>);
-    int error() const;
-    void read_identity(bool measure);
+    transfer_result transfer_window(file_handle_ptr, u64 offset, std::span<Byte>);
+    void read_identity(bool measure, str_view identity);
     void initialize(bool measure, const str &request);
     struct directory_prefetch;
     box<directory_prefetch> prefetch;
 
   public:
-    ~sftp_mount();
+    ~mount_client();
     const auto &metrics() const { return stats; }
-    sftp_mount(csio::io_context &, csio::tcp_socket &, ssh_session, const str &, bool writable, bool measure = false);
-    sftp_mount(csio::io_context &, ssh_session, bool measure, int (*read_stream)(void *, u32));
+    mount_client(csio::io_context &, csio::tcp_socket &, ssh_session, const str &, bool writable, bool measure = false);
+    mount_client(csio::io_context &, bool measure, int (*read_stream)(void *, u32));
     void report(std::ostream &) const;
     const str &remote_root() const { return root; }
     const str &remote_hostname() const { return hostname; }
@@ -102,19 +97,19 @@ class sftp_mount {
     void stop_prefetch();
     u64 metadata_epoch();
     int check_empty(const str &);
-    int open(const str &, sftp_file &, int flags = 0, unsigned mode = 0);
+    int open(const str &, file_handle_ptr &, int flags = 0, unsigned mode = 0);
     result<bool, int> match_sha256(const str &, const arr<u8, 32> &);
     int space(filesystem_space &);
-    int fstat(sftp_file, attrs &);
-    int write(sftp_file, u64, const char *, size_t);
-    int sync(sftp_file);
+    int fstat(file_handle_ptr, attrs &);
+    int write(file_handle_ptr, u64, const char *, size_t);
+    int sync(file_handle_ptr);
     int mkdir(const char *, unsigned);
     int remove(const char *, bool directory);
     int rename(const char *, const char *, bool replace);
-    int setattr(const char *, sftp_file, attribute_update, attrs *updated = nullptr);
-    int truncate(const char *, u64, sftp_file = nullptr);
-    int read(sftp_file, u64, char *, size_t);
-    void close(sftp_file);
+    int setattr(const char *, file_handle_ptr, attribute_update, attrs *updated = nullptr);
+    int truncate(const char *, u64, file_handle_ptr = nullptr);
+    int read(file_handle_ptr, u64, char *, size_t);
+    void close(file_handle_ptr);
 };
 struct mount_lifetime {
     bool &ready;
@@ -124,9 +119,9 @@ struct mount_lifetime {
     std::uintptr_t stop_pipe{};
     str visit_history{};
     bool mirror{};
-    void announce(sftp_mount &);
-    void wait(sftp_mount &, std::stop_token = {});
+    void announce(mount_client &);
+    void wait(mount_client &, std::stop_token = {});
 };
 int mount_main(int argc, char **argv);
-int serve_mount(sftp_mount &, str, mount_lifetime &);
+int serve_mount(mount_client &, str, mount_lifetime &);
 } // namespace ssho

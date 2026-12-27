@@ -1,8 +1,21 @@
 # Mount RPC v1
 
-The [exporter](../mount/mount_server.cpp) accepts an experimental protocol alongside
-[SFTP](sftp.md). The [probe](../tests/mount/rpc_probe.cpp) and benchmark opt in.
-Existing mounts continue to speak SFTP. Both share rooted filesystem operations and access checks.
+The [client](../mount/mount_client.cpp) and [exporter](../mount/mount_server.cpp)
+use one private RPC stream per mount. Upgrade both workers together. There is no
+fallback to an SSH file transfer subsystem.
+
+| Direction | Local SSH initiator | Remote command |
+| --- | --- | --- |
+| Import | `ssho-mount` | `ssho-export` |
+| Managed reverse export | `ssho-export` | `ssho dial --stdio` with `mount` |
+
+Both directions use one libssh exec channel. For a managed reverse export, the exporter
+first forwards one length-prefixed task record. The [remote service](../cmd/ssho/mnt_peer.go)
+leases that identity from its account daemon and passes stdin and stdout directly to
+`ssho-mount`. An unmanaged export starts `ssho-mount` directly without a task record.
+
+Each reverse stdio transfer has a 30-second deadline. Closing the control pipe interrupts
+pending I/O. Once mounted, MOUNTED announces the local path on the same stream.
 
 ## Operation mapping
 
@@ -24,13 +37,13 @@ Existing mounts continue to speak SFTP. Both share rooted filesystem operations 
 | WATCH | directory-watch | Subscribe and optionally evict an old directory in one request |
 | CLOSE | CLOSE | Retire a connection-local file handle after pending reads |
 
-The first implementation keeps the existing big-endian frame, opaque handles, attribute
+RPC uses the existing big-endian frame, opaque handles, attribute
 fields and result codes to share the exporter directly. No SFTP client library participates
 in the RPC exchange. A frame carries a 32-bit remaining length, a byte opcode and a 32-bit
-request ID. HELLO uses ID 1, a selector string and a byte requesting directory notifications.
+request ID. HELLO uses ID 1, a selector string and a feature byte.
 Use an empty selector locally, access letter plus root for direct mounts, or peer for reverse
 mounts. READY returns the mount identity string and a 32-bit watch availability flag.
-Only read-only RPC sessions may subscribe. ID zero is reserved for directory changes.
+Bit 0 requests notifications on read-only exports. Bit 1 enables Snappy. ID zero is reserved for directory changes.
 An empty path invalidates all subscriptions. Drain buffered events before using cached
 metadata, even between exchanges. Never switch protocols midstream.
 
@@ -42,7 +55,8 @@ directory and replacement respectively. SETATTR sends options, target and select
 attribute fields. The handle option selects an open file instead of a path.
 
 Each LIST page contains a count followed by name and attribute records. Only LAST or an
-error ends the request. A snapshot carries size, mode, access time and modification time
+error ends the request. STATUS carries only a 32-bit result code. Canonical lookup returns a path
+and attributes. A link target is a single string. A snapshot carries size, mode, access time and modification time
 in the exporter's existing format. READ and WRITE use handle, 64-bit offset and either
 length or a byte string. SYNC and CLOSE take a single handle.
 
@@ -51,7 +65,8 @@ length or a byte string. SYNC and CLOSE take a single handle.
 - Follow [READDIRPLUS](https://www.rfc-editor.org/rfc/rfc1813#section-3.3.17) and send
   attributes with each name. Keep the cursor on the exporter. Bound each page and let
   stream backpressure limit outstanding bytes. Discard incomplete listings on error.
-- Pipeline up to 64 requests of 256 KiB per batch (16 MiB). Match replies by ID, including
+- Pipeline up to 64 requests of 256 KiB per batch (16 MiB). Reverse pipes cap batches
+  at eight requests to bound outstanding replies. Match replies by ID, including
   out-of-order reads. Drain reads before mutations, barriers and close. A successful write
   alone makes no durability promise.
 - Treat a lost mutation reply as an unknown outcome. Never retry it automatically.
@@ -60,21 +75,15 @@ length or a byte string. SYNC and CLOSE take a single handle.
 - Keep writable metadata uncached until invalidation is wired up. Do not infer EOF from
   cached size alone. A directory listing is not an atomic snapshot.
 
-Before switching the OS adapters, verify cache invalidation and reverse announcements in
-real mounts and cover compression. Compare directory latency, mixed operations,
-large transfers and memory at realistic RTTs against the existing SFTP path.
+DATA and WRITE set bit 31 of the string length when compressed. The lower bits count
+wire bytes, including the big-endian decoded length and checksummed Snappy blocks.
+Offsets refer to uncompressed bytes. The EOF marker sits outside the string.
+The [codec](../mount/snappy_frame.cpp) skips blocks under 1 KiB and sends plain data
+when framing would erase the savings.
 
 The [stream scenario](../tests/integration/mount_server_test.go) drives a real exporter
 through pipes. [Fragmentation tests](../tests/mount/fs_rpc.cpp) reorder replies and inject
 malformed frames. The client permits one active batch per stream. A failed transport or
 invalid frame retires the stream. A slow LIST currently delays subsequent operations.
 
-## Comparison
-
-Run `cmake --build --preset windows-x64 --target benchmark-mount-rpc` or use the
-`linux-x64` preset. The benchmark pairs each uncached SFTP operation with the RPC client
-against the same exporter, with a paced 2 MiB background read. RPC uses Capy stdio
-while SFTP uses the mount pipe callbacks and negotiates Snappy. The fixture uses
-incompressible data. This compares client paths, including scheduling overhead.
-Watch workloads use read-only exports. The RPC benchmark waits for a notification and
-checks the new size by lookup. The SFTP path checks the production metadata cache.
+See [benchmark instructions](mount.md#verification) and the [Windows baseline](mount-baseline.md).

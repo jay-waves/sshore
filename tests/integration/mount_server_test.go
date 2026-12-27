@@ -20,28 +20,23 @@ type transferStats struct {
 
 type exportStats map[int]transferStats
 
-// SFTP v3 request codes observed by the fault injector and export counters.
+// Mount RPC operations observed by the carrier and exporter counters.
 const (
-	fxpInit     = 1
-	fxpOpen     = 3
-	fxpClose    = 4
-	fxpRead     = 5
-	fxpWrite    = 6
-	fxpLStat    = 7
-	fxpFStat    = 8
-	fxpSetStat  = 9
-	fxpFSetStat = 10
-	fxpReadDir  = 12
-	fxpRealPath = 16
-	fxpStat     = 17
-	fxpExtended = 200
+	rpcHello   = 240
+	rpcLookup  = 1
+	rpcList    = 2
+	rpcOpen    = 3
+	rpcClose   = 4
+	rpcRead    = 5
+	rpcWrite   = 6
+	rpcSetAttr = 7
 )
 
 func runNativeStream(t *testing.T, root, scenario string, options ...string) exportStats {
 	t.Helper()
-	probe, server := os.Getenv("SSHO_SFTP_PROBE"), os.Getenv("SSHO_FS_SERVER")
+	probe, server := os.Getenv("SSHO_MOUNT_PROBE"), os.Getenv("SSHO_FS_SERVER")
 	if probe == "" || server == "" {
-		t.Skip("set SSHO_SFTP_PROBE and SSHO_FS_SERVER")
+		t.Skip("set SSHO_MOUNT_PROBE and SSHO_FS_SERVER")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -80,14 +75,10 @@ func runNativeStream(t *testing.T, root, scenario string, options ...string) exp
 		t.Fatalf("probe %s: %v, export %v: %s", scenario, err, serverErr, stats.String())
 	}
 	counts := make(exportStats)
-	prefix := "sftp"
-	if strings.HasPrefix(scenario, "rpc-") {
-		prefix = "rpc"
-	}
 	for line := range strings.Lines(stats.String()) {
 		var op int
 		var stat transferStats
-		if _, err := fmt.Sscanf(line, prefix+" op=%d requests=%d received=%d sent=%d",
+		if _, err := fmt.Sscanf(line, "rpc op=%d requests=%d received=%d sent=%d",
 			&op, &stat.requests, &stat.received, &stat.sent); err == nil {
 			counts[op] = stat
 		}
@@ -137,7 +128,7 @@ func TestNativeFileServerReadOnly(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "file"), []byte("data"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	runNativeStream(t, root, "v3-read-only", "--read-only")
+	runNativeStream(t, root, "rpc-read-only", "--read-only")
 }
 
 func TestNativeFileServerCreatePreservesExistingHandle(t *testing.T) {
@@ -158,7 +149,7 @@ func TestNativeFileServerRejectsParentLookup(t *testing.T) {
 
 func TestNativeFileServerDirectoryEntriesIncludeAttributes(t *testing.T) {
 	stats := runNativeStream(t, t.TempDir(), "directory")
-	if stats[fxpLStat].requests+stats[fxpStat].requests != 0 {
+	if stats[rpcLookup].requests != 1 || stats[rpcList].requests != 1 {
 		t.Fatal("enumeration repeated metadata lookups")
 	}
 }

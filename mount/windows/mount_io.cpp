@@ -50,7 +50,7 @@ std::jthread start_mount_stream(std::uintptr_t stop_pipe) {
                                              nullptr, nullptr, nullptr)))
                 continue;
             if (!failed && std::chrono::steady_clock::now() >= expires)
-                std::fputs("SFTP stream timed out\n", stderr);
+                std::fputs("RPC stream timed out\n", stderr);
             failed = true;
             // Retry until the callback returns. Cancellation can race the
             // transition from the header to the body, or the first syscall.

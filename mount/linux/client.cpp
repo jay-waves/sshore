@@ -1,6 +1,6 @@
 #define FUSE_USE_VERSION 35
 #include <fuse3/fuse.h>
-#include "mount_sftp.hpp"
+#include "mount_client.hpp"
 #include "mount_point.hpp"
 #include <cerrno>
 #include <ctime>
@@ -14,13 +14,13 @@
 
 namespace ssho {
 struct fuse_mount_state {
-    sftp_mount &remote;
+    mount_client &remote;
     mount_lifetime &lifetime;
     pthread_t owner = pthread_self();
     std::jthread monitor;
 };
 
-static sftp_mount &remote() {
+static mount_client &remote() {
     return static_cast<fuse_mount_state *>(fuse_get_context()->private_data)->remote;
 }
 
@@ -40,12 +40,12 @@ static struct stat describe(const attrs &info) {
     return st;
 }
 
-static sftp_file handle(fuse_file_info *fi) {
-    return reinterpret_cast<sftp_file>(fi->fh);
+static file_handle_ptr handle(fuse_file_info *fi) {
+    return reinterpret_cast<file_handle_ptr>(fi->fh);
 }
 
 static int open_file(const char *path, fuse_file_info *fi, int flags, mode_t mode) {
-    sftp_file file{};
+    file_handle_ptr file{};
     if (int rc = remote().open(path, file, flags, mode & 0777))
         return rc;
     fi->fh = reinterpret_cast<uintptr_t>(file);
@@ -95,7 +95,7 @@ static void enable_writes(fuse_operations &ops) {
     };
 }
 
-int serve_mount(sftp_mount &mount, str point, mount_lifetime &lifetime) {
+int serve_mount(mount_client &mount, str point, mount_lifetime &lifetime) {
     mount.start_prefetch(lifetime.visit_history);
     mount_directory directory;
     if (point.empty()) {

@@ -9,6 +9,7 @@ struct fragmented {
     str input, output;
     usize pos{};
     bool canceled{};
+    usize fail_after = str::npos;
 
     void reply(rpc::result kind, u32 id, u32 length = 5) {
         char bytes[9];
@@ -25,6 +26,8 @@ struct fragmented {
     }
     task<results<usize>> write_some(const auto &buffers) {
         capy::const_buffer buf(*capy::buffer_sequence_begin(buffers));
+        if (output.size() == fail_after)
+            co_return {std::make_error_code(std::errc::broken_pipe), 0};
         output.push_back(*static_cast<const char *>(buf.data()));
         co_return {error_code{}, 1};
     }
@@ -62,6 +65,10 @@ TEST_CASE("mount RPC matches fragmented replies by ID and stops on malformed str
     vec<u32> order;
     bool valid{};
     SUBCASE("reverse order") { data(2); valid = true; }
+    SUBCASE("noncanonical notification") {
+        stream.reply(rpc::result(directory_change), 0, 12);
+        stream.input.append("\0\0\0\3/..", 7);
+    }
     SUBCASE("reserved ID") { data(0); }
     SUBCASE("duplicate") { data(3); }
     SUBCASE("unknown ID") { data(4); }
@@ -78,5 +85,38 @@ TEST_CASE("mount RPC matches fragmented replies by ID and stops on malformed str
         CHECK(order == vec<u32>{42, 1});
         CHECK(stream.canceled);
     }
+}
+
+TEST_CASE("mount RPC never resumes a partially sent frame") {
+    csio::io_context context{1};
+    fragmented stream;
+    rpc::client peer(stream);
+    auto hello = rpc::hello();
+    auto discard = [](u32, rpc::response) {};
+    stream.reply(rpc::result::ready, 1);
+    REQUIRE(run(context, peer.exchange({&hello, 1}, discard)) == 0);
+    stream.fail_after = stream.output.size() + 10;
+    auto write = rpc::write_at("1", 0, "data");
+    CHECK(run(context, peer.exchange({&write, 1}, discard)) != 0);
+    CHECK(stream.canceled);
+    stream.fail_after = str::npos;
+    auto sent = stream.output.size();
+    CHECK(run(context, peer.exchange({&write, 1}, discard)) != 0);
+    CHECK(stream.output.size() == sent);
+}
+
+TEST_CASE("mount RPC rejects unsolicited changes without a listener") {
+    csio::io_context context{1};
+    fragmented stream;
+    rpc::client peer(stream);
+    auto discard = [](u32, rpc::response) {};
+    auto hello = rpc::hello();
+    stream.reply(rpc::result::ready, 1);
+    REQUIRE(run(context, peer.exchange({&hello, 1}, discard)) == 0);
+    stream.reply(rpc::result(directory_change), 0, 9);
+    stream.input.append(4, '\0');
+    auto lookup = rpc::lookup_request(rpc::lookup::path, "/");
+    CHECK(run(context, peer.exchange({&lookup, 1}, discard)) != 0);
+    CHECK(stream.canceled);
 }
 } // namespace

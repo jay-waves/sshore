@@ -2,17 +2,16 @@
 #include "mount_link.hpp"
 #include <algorithm>
 #include <fcntl.h>
-#include <libssh/libssh.h>
 #include "stdio_stream.hpp"
 #include <iostream>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 using namespace ssho;
-#include "mount_sftp.hpp"
+#include "mount_client.hpp"
 #include "mount_io.hpp"
 #include "mount_options.hpp"
 
-void ssho::mount_lifetime::announce(sftp_mount &remote) {
+void ssho::mount_lifetime::announce(mount_client &remote) {
     if (ready)
         return;
     if (stream) {
@@ -27,12 +26,12 @@ void ssho::mount_lifetime::announce(sftp_mount &remote) {
     ready = true;
 }
 
-void ssho::mount_lifetime::wait(sftp_mount &remote, std::stop_token stop) {
+void ssho::mount_lifetime::wait(mount_client &remote, std::stop_token stop) {
     using namespace std::chrono_literals;
     auto check = steady_clock::now() + 10s;
     while (!disconnected && !stop.stop_requested()) {
         if (stream) {
-            // Incoming bytes belong to the SFTP decoder. Only EOF requests unmount.
+            // Incoming bytes belong to the RPC decoder. Only EOF requests unmount.
             if (mount_stream_failed() || stream_stopped(stop_pipe))
                 return;
         } else if (managed && mount_stopped())
@@ -50,10 +49,10 @@ void ssho::mount_lifetime::wait(sftp_mount &remote, std::stop_token stop) {
 
 namespace {
 int run_mount(int argc, char **argv) {
-    cxxopts::Options options("ssho-mount", "SFTP mount");
+    cxxopts::Options options("ssho-mount", "RPC mount");
     options.add_options()("h,help", "Show help")
         ("mount-point", "Local mount point", cxxopts::value<std::string>())
-        ("remote-root", "SFTP directory (relative paths and ~ start at login home)", cxxopts::value<std::string>());
+        ("remote-root", "RPC directory (relative paths and ~ start at login home)", cxxopts::value<std::string>());
     options.add_options()("read-only", "Disable remote changes (default allows writes and deletion)");
     options.add_options()("visit-history", "Read-only directory history file", cxxopts::value<str>());
     add_mount_options(options);
@@ -79,7 +78,7 @@ int run_mount(int argc, char **argv) {
     };
     const bool writable = !args["read-only"].as<bool>();
     const bool measure = args["stats"].as<bool>();
-    auto serve = [&](sftp_mount &remote, const str &point, mount_lifetime &lifetime) {
+    auto serve = [&](mount_client &remote, const str &point, mount_lifetime &lifetime) {
         if (args.count("visit-history"))
             lifetime.visit_history = required("visit-history");
         int rc = serve_mount(remote, point, lifetime);
@@ -93,14 +92,11 @@ int run_mount(int argc, char **argv) {
         if (args.count("stop-pipe") && (args.arguments().size() != 1 || !args["stop-pipe"].as<std::uintptr_t>()))
             throw std::invalid_argument("Expected only an inherited stop pipe");
         if (!configure_binary_stdio())
-            throw std::runtime_error("Cannot configure SFTP stream");
+            throw std::runtime_error("Cannot configure RPC stream");
         const auto control = args.count("stop-pipe") ? args["stop-pipe"].as<std::uintptr_t>() : 0;
         auto stream = start_mount_stream(control);
-        std::unique_ptr<ssh_session_struct, decltype(&ssh_free)> codec(ssh_new(), ssh_free);
-        if (!codec)
-            throw std::bad_alloc{};
         csio::io_context context{1};
-        sftp_mount remote(context, codec.get(), measure, read_mount_stream);
+        mount_client remote(context, measure, read_mount_stream);
         bool ready = false;
         mount_lifetime lifetime{ready, true, remote.remote_hostname()};
         lifetime.stream = true;
@@ -119,7 +115,7 @@ int run_mount(int argc, char **argv) {
     return with_ssh(client, [&](auto &context, auto &socket, ssh_session session, bool &ready) {
         if (ready && managed && mount_stopped())
             return 0;
-        ssho::sftp_mount remote(context, socket, session, root, writable, measure);
+        ssho::mount_client remote(context, socket, session, root, writable, measure);
         const auto &hostname = remote.remote_hostname();
         const auto description = "prepare " + hostname + " " + socket.remote_endpoint().address().to_string()
             + (remote.uses_windows_paths() ? " windows\n" : " unix\n") + remote.remote_home()

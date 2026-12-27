@@ -89,9 +89,9 @@ jobs:
           cmake --preset windows-x64
           cmake --build --preset windows-x64
           ctest --preset windows-x64 --no-tests=error
-      - name: Native SFTP and SSH tunnel integration
+      - name: Native mount RPC and SSH tunnel integration
         run: |
-          cmake --build --preset windows-x64 --target ssho-sftp-probe
+          cmake --build --preset windows-x64 --target ssho-mount-probe
           ctest --test-dir target/windows-x64 -R "^integration-(mount|tunnel)$" --output-on-failure --no-tests=error
       - run: cmake --build --preset windows-x64 --target installers
       - name: Windows integration tests

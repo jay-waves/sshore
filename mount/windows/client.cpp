@@ -1,7 +1,7 @@
 #include <winsock2.h>
 #include "winfsp_bridge.hpp"
 #include <sddl.h>
-#include "mount_sftp.hpp"
+#include "mount_client.hpp"
 #include "mirror.hpp"
 #include <algorithm>
 #include <condition_variable>
@@ -56,13 +56,13 @@ NTSTATUS status(int rc) {
 // The pool owns one reference. Expiry and watch invalidation cannot rebind
 // a WinFsp file that still owns its own reference.
 class metadata_pool {
-    using lease = arc<sftp_file_struct>;
+    using lease = arc<remote_file>;
     struct item {
         str path;
         lease file;
         steady_clock::time_point expires;
     };
-    sftp_mount &remote;
+    mount_client &remote;
     std::mutex mutex;
     std::condition_variable_any changed;
     std::list<item> entries;
@@ -90,7 +90,7 @@ class metadata_pool {
     }
 
   public:
-    explicit metadata_pool(sftp_mount &owner) : remote(owner) {}
+    explicit metadata_pool(mount_client &owner) : remote(owner) {}
 
     int acquire(const str &path, lease &out) {
         std::lock_guard lock(mutex);
@@ -106,10 +106,10 @@ class metadata_pool {
             out = it->file;
             return 0;
         }
-        sftp_file file{};
+        file_handle_ptr file{};
         if (int rc = remote.open(path, file))
             return rc;
-        out = lease(file, [owner = &remote](sftp_file handle) { owner->close(handle); });
+        out = lease(file, [owner = &remote](file_handle_ptr handle) { owner->close(handle); });
         if (entries.size() < 64) {
             if (!timer.joinable())
                 timer = std::jthread([this](std::stop_token stop) { expire(stop); });
@@ -121,7 +121,7 @@ class metadata_pool {
 };
 
 struct context {
-    sftp_mount &remote;
+    mount_client &remote;
     const volume_mirror &mirror;
     metadata_pool pool{remote};
     static constexpr attrs ancestor{0, 0, true};
@@ -135,8 +135,8 @@ struct context {
     struct opened {
         str path;
         std::mutex init;
-        sftp_file handle{};
-        arc<sftp_file_struct> metadata;
+        file_handle_ptr handle{};
+        arc<remote_file> metadata;
         bool directory{}, writable{}, append_only{}, synthetic{};
     };
 
@@ -401,7 +401,7 @@ NTSTATUS dispatch(context &client, request &r) noexcept {
 }
 } // namespace winfsp
 
-int serve_mount(sftp_mount &remote, str point, mount_lifetime &lifetime) {
+int serve_mount(mount_client &remote, str point, mount_lifetime &lifetime) {
     alignas(TOKEN_USER) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
     DWORD length;
     box<wchar_t, decltype(&LocalFree)> sid(nullptr, LocalFree);

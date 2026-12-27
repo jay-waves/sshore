@@ -22,6 +22,10 @@ ssh_channel_stream::ssh_channel_stream(csio::tcp_socket &socket, ssh_session ses
     ssh_set_blocking(session, 0);
 }
 
+int ssh_channel_stream::available() {
+    return ssh_channel_poll(channel_.get(), 0);
+}
+
 int ssh_channel_stream::finish(int status) {
     auto channel = channel_.get();
     auto session = ssh_channel_get_session(channel);

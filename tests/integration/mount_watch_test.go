@@ -14,12 +14,12 @@ func TestMountDirectoryWatch(t *testing.T) {
 	t.Run("native client", func(t *testing.T) {
 		runWatch(t, "watch")
 	})
-	t.Run("ordinary client receives only requested extensions for watches and compression", func(t *testing.T) {
+	t.Run("client can omit watches and compression", func(t *testing.T) {
 		root := t.TempDir()
 		if err := os.WriteFile(filepath.Join(root, "item"), []byte("data"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		runNativeStream(t, root, "v3-read")
+		runNativeStream(t, root, "rpc-read-only", "--read-only")
 	})
 }
 
@@ -37,7 +37,7 @@ func (c *resetBeforeListing) Write(p []byte) (int, error) {
 		if len(c.pending) < size {
 			break
 		}
-		if !c.injected && size >= 13 && c.pending[4] == 104 && binary.BigEndian.Uint32(c.pending[9:]) > 1 { // Skip single-name REALPATH replies.
+		if !c.injected && size >= 13 && (c.pending[4] == 241 || c.pending[4] == 242) {
 			// Empty directory_change denotes notification overflow.
 			if _, err := c.Writer.Write([]byte{0, 0, 0, 9, 210, 0, 0, 0, 0, 0, 0, 0, 0}); err != nil {
 				return 0, err

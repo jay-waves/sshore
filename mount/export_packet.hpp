@@ -79,10 +79,9 @@ struct reply {
     static constexpr usize body = prefix + 1 + sizeof(u32);
     reply(u8 type, u32 id) : data(body, 0) {
         data[prefix] = char(type);
-        set_id(id);
+        store_uint(data.data() + prefix + 1, id);
     }
     char type() const { return data[prefix]; }
-    void set_id(u32 id) { store_uint(data.data() + prefix + 1, id); }
     void set_count(u32 count) { store_uint(data.data() + body, count); }
     void number(u32 n) {
         n = byte_order<std::endian::big>(n);
@@ -140,8 +139,6 @@ inline reply status(u32 id, u32 code = rpc::code::ok) {
     reply out(u8(rpc::result::status), id);
     out.error = code != rpc::code::ok && code != rpc::code::eof;
     out.number(code);
-    out.string({});
-    out.string({});
     return out;
 }
 } // namespace ssho::export_server

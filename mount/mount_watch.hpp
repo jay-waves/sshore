@@ -1,18 +1,16 @@
 #pragma once
-#include "mount_sftp.hpp"
+#include "mount_client.hpp"
 #include <list>
 
 namespace ssho {
-struct sftp_mount::subscriptions {
+struct mount_client::subscriptions {
     struct subscription {
         str name;
-        bool pending{};
         steady_clock::time_point deadline;
         bool confirmed{};
     };
-    // Front is the most recently used directory. Pending entries cannot be evicted.
+    // Front is the most recently used directory.
     std::list<subscription> dirs;
-    bool disabled{};
 };
 
 } // namespace ssho

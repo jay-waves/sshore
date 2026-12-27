@@ -1,25 +1,26 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
-#include "mount_sftp.hpp"
+#include "mount_client.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <format>
+#include <iostream>
 #include <future>
 #include <fcntl.h>
 #include <cerrno>
 #include <stdexcept>
 
 namespace ssho {
-void probe_watch(sftp_mount &, str_view);
+void probe_watch(mount_client &, str_view);
 
 // Exercise the same worker, authentication and request engine without a kernel mount.
-static void check_writes(sftp_mount &remote) {
-    sftp_file file{};
+static void check_writes(mount_client &remote) {
+    file_handle_ptr file{};
     attrs info{};
     if (remote.mkdir("/scratch", 0700) ||
         remote.open("/result", file, O_CREAT | O_EXCL | O_RDWR, 0600))
         throw std::runtime_error("exclusive creation failed");
-    // Exceed libssh's default write limit, then overwrite inside a previously read window.
+    // Span multiple blocks, then overwrite inside a previously read window.
     std::string data(3 * 256 * 1024 + 1, 'a');
     std::string window(4096, 0);
     bool ok = remote.write(file, 0, data.data(), data.size()) == int(data.size()) &&
@@ -31,14 +32,14 @@ static void check_writes(sftp_mount &remote) {
               !remote.fstat(file, info) && info.filesize == 5 && !remote.sync(file);
     // The second of four negotiated blocks fails. Later replies still belong
     // to this batch, and the next operation must see a clean session.
-    sftp_file rejected{};
+    file_handle_ptr rejected{};
     if (remote.open("/rejected", rejected, O_CREAT | O_EXCL | O_RDWR, 0600) ||
         remote.write(rejected, 0, data.data(), data.size()) != -EACCES ||
         remote.fstat(rejected, info) || info.filesize != data.size())
         throw std::runtime_error("failed write lost its status or left pending replies");
     remote.close(rejected);
-    // Replace the original name. FSETSTAT and its missing-time lookup must follow the handle.
-    sftp_file replacement{};
+    // Replace the original name. SETATTR and its returned snapshot must follow the handle.
+    file_handle_ptr replacement{};
     if (!ok || remote.rename("/result", "/scratch/data", true) ||
         remote.open("/result", replacement, O_CREAT | O_EXCL | O_RDWR, 0600))
         throw std::runtime_error("cannot replace open file");
@@ -78,15 +79,15 @@ static void check_writes(sftp_mount &remote) {
         throw std::runtime_error("write, truncate or directory cleanup failed");
 }
 
-static void create_file(sftp_mount &remote, const char *path, str_view data) {
-    sftp_file file{};
+static void create_file(mount_client &remote, const char *path, str_view data) {
+    file_handle_ptr file{};
     if (remote.open(path, file, O_CREAT | O_EXCL | O_WRONLY, 0600) ||
         remote.write(file, 0, data.data(), data.size()) != int(data.size()))
         throw std::runtime_error(std::format("cannot create {}", path));
     remote.close(file);
 }
 
-static void expect_data(sftp_mount &remote, sftp_file file, str_view expected) {
+static void expect_data(mount_client &remote, file_handle_ptr file, str_view expected) {
     str data(expected.size() + 1, 0);
     if (remote.read(file, 0, data.data(), data.size()) != int(expected.size()) ||
         !data.starts_with(expected))
@@ -94,7 +95,7 @@ static void expect_data(sftp_mount &remote, sftp_file file, str_view expected) {
     remote.close(file);
 }
 
-static void check_volume(sftp_mount &remote) {
+static void check_volume(mount_client &remote) {
     auto root = remote.resolve(".");
     filesystem_space space{};
     if (!root || root->name != "/" || remote.space(space) || !space.f_blocks ||
@@ -102,7 +103,7 @@ static void check_volume(sftp_mount &remote) {
         throw std::runtime_error("invalid export root or volume capacity");
     create_file(remote, "/document.txt", "old document");
     create_file(remote, "/replacement.txt", "replacement");
-    sftp_file old{}, current{};
+    file_handle_ptr old{}, current{};
     if (remote.open("/document.txt", old) ||
         remote.rename("/replacement.txt", "/document.txt", true) ||
         remote.open("/document.txt", current))
@@ -111,7 +112,7 @@ static void check_volume(sftp_mount &remote) {
     expect_data(remote, current, "replacement");
 }
 
-static void check_directory(sftp_mount &remote) {
+static void check_directory(mount_client &remote) {
     if (remote.mkdir("/sub", 0700))
         throw std::runtime_error("cannot create subdirectory");
     create_file(remote, "/数据", "abc");
@@ -122,9 +123,9 @@ static void check_directory(sftp_mount &remote) {
         throw std::runtime_error("missing directory attributes");
 }
 
-static void check_append(sftp_mount &remote) {
+static void check_append(mount_client &remote) {
     auto append = [&](char value) {
-        sftp_file file{};
+        file_handle_ptr file{};
         if (remote.open("/log", file, O_CREAT | O_APPEND | O_WRONLY, 0600))
             throw std::runtime_error("cannot open append handle");
         const str record(128, value);
@@ -136,7 +137,7 @@ static void check_append(sftp_mount &remote) {
     auto first = std::async(std::launch::async, append, 'A');
     append('B');
     first.get();
-    sftp_file file{};
+    file_handle_ptr file{};
     str data(2 * 64 * 128 + 1, 0);
     if (remote.open("/log", file) || remote.read(file, 0, data.data(), data.size()) != int(data.size() - 1))
         throw std::runtime_error("incorrect append length");
@@ -154,21 +155,21 @@ static void check_append(sftp_mount &remote) {
         throw std::runtime_error("missing append records");
 }
 
-static void check_parent(sftp_mount &remote) {
-    sftp_file file{};
+static void check_parent(mount_client &remote) {
+    file_handle_ptr file{};
     if (remote.open("../outside", file) != -EACCES)
         throw std::runtime_error("parent lookup escaped export");
 }
 
-static void check_outside_link(sftp_mount &remote) {
-    sftp_file file{};
+static void check_outside_link(mount_client &remote) {
+    file_handle_ptr file{};
     if (!remote.open("link/secret", file))
         throw std::runtime_error("opened file outside export");
 }
 
-static void check_replaced_handles(sftp_mount &remote) {
+static void check_replaced_handles(mount_client &remote) {
     constexpr auto path = "/数据.txt";
-    sftp_file writer{}, reader{};
+    file_handle_ptr writer{}, reader{};
     if (remote.open(path, writer, O_CREAT | O_EXCL | O_RDWR, 0600) ||
         remote.write(writer, 0, "abcdef", 6) != 6 || remote.open(path, reader) ||
         remote.rename(path, "/old", false))
@@ -186,7 +187,7 @@ static void check_replaced_handles(sftp_mount &remote) {
     remote.close(reader);
 }
 
-static void check_paths(sftp_mount &remote) {
+static void check_paths(mount_client &remote) {
     attrs info{};
     if (remote.stat("/", info) || !info.directory || remote.mkdir("/sub", 0700))
         throw std::runtime_error("invalid export root");
@@ -199,9 +200,9 @@ static void check_paths(sftp_mount &remote) {
         throw std::runtime_error("incorrect replacement metadata");
 }
 
-static void check_create(sftp_mount &remote) {
+static void check_create(mount_client &remote) {
     create_file(remote, "/file", "old");
-    sftp_file reader{}, writer{};
+    file_handle_ptr reader{}, writer{};
     if (remote.open("/file", reader) ||
         remote.open("/file", writer, O_WRONLY | O_CREAT | O_EXCL, 0600) != -EEXIST)
         throw std::runtime_error("exclusive create did not reject existing file");
@@ -213,13 +214,13 @@ static void check_create(sftp_mount &remote) {
     remote.close(reader);
 }
 
-static void check_handle_time(sftp_mount &remote) {
-    sftp_file file{};
+static void check_handle_time(mount_client &remote) {
+    file_handle_ptr file{};
     if (remote.open("/before", file, O_RDONLY) || remote.rename("/before", "/after", false))
         throw std::runtime_error("cannot move read handle");
     if (remote.rename("/replacement", "/before", false))
         throw std::runtime_error("cannot reuse original path");
-    sftp_file duplicate{};
+    file_handle_ptr duplicate{};
     if (remote.open("/before", duplicate, O_CREAT | O_EXCL | O_WRONLY, 0600) != -EEXIST)
         throw std::runtime_error("exclusive create did not reject existing file");
     attribute_update change{};
@@ -236,7 +237,7 @@ static void check_handle_time(sftp_mount &remote) {
     remote.close(file);
 }
 
-static void check_resolve(sftp_mount &remote) {
+static void check_resolve(mount_client &remote) {
     auto dir = remote.resolve("./sub");
     auto file = remote.resolve("sub/./target");
     auto missing = remote.resolve("missing");
@@ -244,12 +245,12 @@ static void check_resolve(sftp_mount &remote) {
     if (!dir || dir->name != "/sub" || !dir->info.directory ||
         !file || file->name != "/sub/target" || file->info.directory || file->info.filesize != 3 ||
         missing || missing.error() != -ENOENT || denied || denied.error() != -EACCES)
-        throw std::runtime_error("incorrect realpath-stat reply");
+        throw std::runtime_error("incorrect canonical lookup reply");
 }
 
-static void check_resolve_link(sftp_mount &remote) {
+static void check_resolve_link(mount_client &remote) {
     if (remote.resolve("alias"))
-        throw std::runtime_error("realpath-stat followed a forbidden link");
+        throw std::runtime_error("canonical lookup followed a forbidden link");
 }
 
 void check_listing(vec<str> names) {
@@ -262,12 +263,12 @@ void check_listing(vec<str> names) {
 }
 
 template<bool markers>
-static void check_transfer(sftp_mount &remote) {
+static void check_transfer(mount_client &remote) {
     constexpr int size = 2 * 1024 * 1024;
     str data(size, 'a'), buffer(size + 1, 0);
     for (int i = 0; i < size; i += 4096)
         data[i] = char(i / 4096);
-    sftp_file file{};
+    file_handle_ptr file{};
     if (remote.open("/bulk", file, O_CREAT | O_EXCL | O_RDWR, 0600) ||
         remote.write(file, 0, data.data(), size) != size ||
         remote.read(file, 0, buffer.data(), buffer.size()) != size ||
@@ -294,10 +295,10 @@ static void check_transfer(sftp_mount &remote) {
     check_listing(std::move(names));
 }
 
-static void check_remove(sftp_mount &remote) {
+static void check_remove(mount_client &remote) {
     if (!remote.remove("/sub", true) || !remote.remove("/sub/file", true))
         throw std::runtime_error("RMDIR accepted a nonempty directory or file");
-    sftp_file file{};
+    file_handle_ptr file{};
     char data[4]{};
     if (remote.open("/sub/file", file) || remote.read(file, 0, data, 4) != 4 ||
         str_view(data, 4) != "keep")
@@ -308,8 +309,8 @@ static void check_remove(sftp_mount &remote) {
         throw std::runtime_error("incorrect REMOVE or RMDIR behavior");
 }
 
-static void check_open_stat(sftp_mount &remote) {
-    sftp_file file{};
+static void check_open_stat(mount_client &remote) {
+    file_handle_ptr file{};
     attrs info{};
     if (remote.open("/../outside", file) != -EACCES)
         throw std::runtime_error("open-stat escaped export root");
@@ -322,7 +323,7 @@ static void check_open_stat(sftp_mount &remote) {
     remote.close(file);
 }
 
-int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetime) {
+int serve_mount(mount_client &remote, std::string fixture, mount_lifetime &lifetime) {
     if (lifetime.stream) {
         const auto *scenario = std::getenv("SSHO_MOUNT_SCENARIO");
         if (!scenario)
@@ -330,8 +331,23 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
         fixture = scenario;
         static constexpr struct {
             str_view name;
-            void (*run)(sftp_mount &);
+            void (*run)(mount_client &);
         } checks[] = {
+            {"boundaries", [](mount_client &remote) {
+                auto list = remote.list("/");
+                if (!list || (*list)->size() != 1 || (*list)->front().name != "segment")
+                    throw std::runtime_error("incorrect filtered listing");
+                str path;
+                for (int i = 0; i < 36; ++i) path += "segment/";
+                file_handle_ptr file{};
+                if (remote.open(path + "visible", file)) throw std::runtime_error("missing nested file");
+                expect_data(remote, file, "ok");
+                vec<str> names{".ssho", "N", ".SSHO", "n", ".ssho.", "redirect"};
+                if (auto alias = std::getenv("SSHO_TEST_SHORT_NAME")) names.emplace_back(alias);
+                for (auto &name : names)
+                    if (remote.resolve(name + "/private"))
+                        throw std::runtime_error("visible management alias: " + name);
+            }},
             {"replace-handles", check_replaced_handles},
             {"paths", check_paths},
             {"create", check_create},
@@ -366,7 +382,7 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
         attrs info{};
         if (first) {
             if (remote.read_write()) {
-                sftp_file file{};
+                file_handle_ptr file{};
                 str data(512 * 1024, 'x');
                 if (remote.open("/partial", file, O_CREAT | O_WRONLY | O_APPEND, 0600) ||
                     remote.write(file, 0, data.data(), data.size()) >= 0)
@@ -394,7 +410,7 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
     if (!remote.list("/") || !remote.list("/") || remote.stat("/document", info) ||
         remote.stat("/missing", info) != -ENOENT || remote.stat("/missing", info) != -ENOENT)
         throw std::runtime_error("directory lookup failed");
-    sftp_file file{};
+    file_handle_ptr file{};
     if (remote.open("/document", file) || remote.fstat(file, info) ||
         info.filesize != 10 * 65536 + 23)
         throw std::runtime_error("open-stat failed");
@@ -415,3 +431,15 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
     return 0;
 }
 } // namespace ssho
+
+namespace ssho { int probe_rpc(bool); }
+
+int main(int argc, char **argv) try {
+    const auto scenario = std::getenv("SSHO_MOUNT_SCENARIO");
+    if (argc == 1 && scenario && std::string_view(scenario).starts_with("rpc-"))
+        return ssho::probe_rpc(std::string_view(scenario) == "rpc-read-only");
+    return ssho::mount_main(argc, argv);
+} catch (const std::exception &e) {
+    std::cerr << e.what() << '\n';
+    return 1;
+}

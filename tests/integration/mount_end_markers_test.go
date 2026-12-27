@@ -23,19 +23,12 @@ func TestMountEndMarkers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Ordinary v3 needs an extra request to discover the end of a directory.
-	pages := runNativeStream(t, root, "v3-list")[fxpReadDir].requests
 	stats := runNativeStream(t, root, "markers")
-	// The cursor stops after crossing 32 KiB, charging 32 bytes per name.
-	// Windows can return a shorter native batch.
-	entryBytes := 32 + len("0000-") + 100
-	perPage := (32*1024 + entryBytes - 1) / entryBytes
-	minPages := int64((count + perPage - 1) / perPage)
-	if pages < minPages+1 || stats[fxpReadDir].requests != pages-1 {
-		t.Fatalf("READDIR requests with markers %d, without %d", stats[fxpReadDir].requests, pages)
+	if stats[rpcList].requests != 1 {
+		t.Fatalf("expected one streamed LIST: %v", stats)
 	}
 	// Eight 256 KiB blocks, a short append, an empty EOF and a seek back to the head.
-	if stats[fxpRead].requests != 11 || stats[fxpWrite].requests != 9 {
+	if stats[rpcRead].requests != 11 || stats[rpcWrite].requests != 9 {
 		t.Fatalf("unexpected transfer request counts: %v", stats)
 	}
 }

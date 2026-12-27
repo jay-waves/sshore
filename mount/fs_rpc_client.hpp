@@ -56,6 +56,11 @@ public:
         bytes.append(value);
         return *this;
     }
+    request &payload(str_view data, u32 flag) {
+        number(u32(data.size()) | flag);
+        bytes.append(data);
+        return *this;
+    }
     usize size() const { return bytes.size(); }
     capy::const_buffer frame(u32 id) {
         store_uint(bytes.data(), u32(bytes.size() - 4));
@@ -64,9 +69,9 @@ public:
     }
 };
 
-inline request hello(str_view root = {}, bool watch = false) {
+inline request hello(str_view root = {}, bool watch = false, bool compress = false) {
     request r(op::hello);
-    r.string(root).byte(watch);
+    r.string(root).byte(u8(watch) | (compress ? 2 : 0));
     return r;
 }
 inline request lookup_request(lookup mode, str_view target) {
@@ -182,7 +187,7 @@ public:
         co_return {ec};
     }
 
-    task<results<>> exchange(std::span<request> batch, auto consume) {
+    task<results<>> exchange(std::span<request> batch, auto consume, bool serial = false) {
         if (busy || failed || batch.empty() || batch.size() > window)
             co_return {std::make_error_code(std::errc::invalid_argument)};
         if (!started && batch.size() != 1)
@@ -196,7 +201,7 @@ public:
         auto first = next;
         next += u32(batch.size());
         // A single request has no earlier reply that can fill the peer's pipe.
-        if (!changed && batch.size() == 1) {
+        if (serial || batch.size() == 1) {
             auto [ec] = co_await send(batch, first);
             if (!ec) {
                 auto [read_error] = co_await receive(batch, first, consume);

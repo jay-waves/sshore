@@ -57,7 +57,7 @@ func isMountManagementName(name string) bool {
 
 var errNoRunningMount = errors.New("path is outside this account's running ssho mounts")
 
-// Windows SFTP paths use a virtual root for drive letters and UNC shares.
+// Windows RPC paths use a virtual root for drive letters and UNC shares.
 func nativeRemoteDirectory(dir string, windows bool) (string, error) {
 	if !windows {
 		return dir, nil

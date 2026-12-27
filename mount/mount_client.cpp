@@ -1,0 +1,532 @@
+#include "mount_options.hpp"
+#include "mount_io.hpp"
+#include "mount_watch.hpp"
+#include "mount_prefetch.hpp"
+#include "fs_rpc_client.hpp"
+#include "ssh_channel_stream.hpp"
+#include <boost/capy/when_any.hpp>
+#include <boost/corosio/delay.hpp>
+
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <ostream>
+#include <fcntl.h>
+#include <stdexcept>
+
+namespace ssho {
+namespace {
+using namespace std::chrono_literals;
+using rpc::op;
+using rpc::request;
+using rpc::response;
+
+opt<attrs> describe(response &r) {
+    auto a = r.attributes();
+    auto type = a.mode & 0170000;
+    bool link = type == 0120000;
+    if (type != 0040000 && type != 0100000 && !(link && expose_symlinks))
+        return {};
+    return attrs{a.size, a.mtime, type == 0040000, a.atime, a.mode & 07777, link};
+}
+
+int status(response &r) {
+    auto code = r.number();
+    switch (code) {
+    case rpc::code::ok: return 0;
+    case rpc::code::missing: return -ENOENT;
+    case rpc::code::denied: return -EACCES;
+    case rpc::code::exists: return -EEXIST;
+    case rpc::code::unsupported: return -EOPNOTSUPP;
+    default: return -EIO;
+    }
+}
+
+struct mount_stream {
+    opt<ssh_channel_stream> channel;
+    int (*input)(void *, u32){};
+
+    void cancel() { if (channel) channel->cancel(); }
+    int available() { return channel ? channel->available() : stdin_available(); }
+
+    task<results<usize>> read_some(const auto &buffers) {
+        if (channel) co_return co_await channel->read_some(buffers);
+        capy::mutable_buffer b(*capy::buffer_sequence_begin(buffers));
+        int n = input(b.data(), u32(b.size()));
+        if (n <= 0) co_return {std::make_error_code(std::errc::io_error), 0};
+        co_return {error_code{}, usize(n)};
+    }
+    task<results<usize>> write_some(const auto &buffers) {
+        if (channel) co_return co_await channel->write_some(buffers);
+        capy::const_buffer b(*capy::buffer_sequence_begin(buffers));
+        if (write_mount_stream(b.data(), u32(b.size()), nullptr, 0))
+            co_return {std::make_error_code(std::errc::io_error), 0};
+        co_return {error_code{}, b.size()};
+    }
+};
+} // namespace
+
+struct mount_client::connection {
+    mount_stream stream;
+    rpc::client<mount_stream> peer;
+    bool failed{};
+    usize peak{};
+    struct counters { u64 started{}, completed{}, errors{}, sent{}, received{}, total_ns{}, max_ns{}; };
+    arr<counters, 256> totals{};
+
+    explicit connection(mount_client &owner)
+        : peer(stream, [&owner](str_view dir) { owner.changed(dir); }) {}
+
+    // when_any races successful completions. A transport error must also
+    // finish immediately so reconnect does not wait for the deadline.
+    static task<results<>> complete(task<results<>> work, error_code &result) {
+        auto [ec] = co_await std::move(work);
+        result = ec;
+        co_return {error_code{}};
+    }
+    task<results<>> bounded(task<results<>> work) {
+        if (!stream.channel) co_return co_await std::move(work);
+        error_code ec;
+        auto winner = co_await capy::when_any(complete(std::move(work), ec), csio::delay(30s));
+        if (winner.index() != 1) co_return {std::make_error_code(std::errc::timed_out)};
+        co_return {ec};
+    }
+    bool drive(csio::io_context &context, task<results<>> work) {
+        if (!failed && run(context, bounded(std::move(work)))) {
+            failed = true;
+            stream.cancel();
+        }
+        return !failed;
+    }
+};
+
+mount_client::mount_client(csio::io_context &ctx, csio::tcp_socket &sock, ssh_session session,
+                           const str &path, bool rw, bool measure)
+    : context(ctx), socket(&sock), wire(std::make_unique<connection>(*this)), writable(rw) {
+    if (!valid_mount_root(path)) throw std::invalid_argument("Invalid mount root");
+    wire->stream.channel.emplace(sock, session, "ssho-export");
+    initialize(measure, (rw ? "w" : "r") + path);
+}
+
+mount_client::mount_client(csio::io_context &ctx, bool measure, int (*input)(void *, u32))
+    : context(ctx), socket(nullptr), wire(std::make_unique<connection>(*this)), writable(false) {
+    wire->stream.input = input;
+    initialize(measure, "peer");
+}
+
+int mount_client::exchange(std::span<request> batch, const callback &consume) {
+    if (wire->failed) return -EIO;
+    auto start = steady_clock::now();
+    wire->peak = std::max(wire->peak, batch.size());
+    if (report_stats) for (auto &req : batch) {
+        auto &m = wire->totals[u8(req.code())];
+        ++m.started;
+        m.sent += req.size();
+    }
+    auto receive = [&](u32 i, response r) {
+        if (report_stats) {
+            auto &m = wire->totals[u8(batch[i].code())];
+            m.received += r.body.size() + 9;
+            if (r.kind != rpc::result::page) {
+                ++m.completed;
+                u64 ns = std::chrono::duration_cast<std::chrono::nanoseconds>(steady_clock::now() - start).count();
+                m.total_ns += ns;
+                m.max_ns = std::max(m.max_ns, ns);
+                if (r.kind == rpc::result::status && response(r).number() > 1) ++m.errors;
+            }
+        }
+        consume(i, r);
+        r.finish();
+    };
+    return wire->drive(context, wire->peer.exchange(batch, receive, !socket)) ? 0 : -EIO;
+}
+
+int mount_client::call(request req, const callback &consume) {
+    int rc{};
+    int error = exchange({&req, 1}, [&](u32 i, response &r) {
+        if (r.kind == rpc::result::status) {
+            rc = status(r);
+            if (!rc && consume) throw std::runtime_error("missing RPC result");
+        } else if (consume) consume(i, r);
+    });
+    return error ? error : rc;
+}
+
+bool mount_client::poll_events() {
+    if (wire->failed) return false;
+    if (!watches) return true;
+    for (usize i = 0; i < 2 * watch_limit; ++i) {
+        int ready = wire->stream.available();
+        if (!ready) return true;
+        if (ready < 0 || !wire->drive(context, wire->peer.read_event())) return false;
+    }
+    invalidate({});
+    return true;
+}
+
+mount_client::~mount_client() = default;
+
+void mount_client::report(std::ostream &out) const {
+    out << R"({"type":"mount_stats","stat_hits":)" << stats.stat_hits
+        << R"(,"list_hits":)" << stats.list_hits << R"(,"read_hits":)" << stats.read_hits
+        << R"(,"read_bytes":)" << stats.read_bytes << R"(,"write_bytes":)" << stats.write_bytes
+        << R"(,"batches":)" << stats.batches << R"(,"write_batches":)" << stats.write_batches
+        << R"(,"watch_acks":)" << stats.watch_acks << R"(,"watch_errors":)" << stats.watch_errors
+        << R"(,"changes":)" << stats.changes << R"(,"resets":)" << stats.resets
+        << R"(,"inflight":)" << 0 << R"(,"peak":)" << wire->peak
+        << R"(,"requests":[)";
+    bool first = true;
+    for (usize op = 0; op < std::size(wire->totals); ++op) {
+        const auto &m = wire->totals[op];
+        if (!m.started)
+            continue;
+        if (!first)
+            out << ',';
+        first = false;
+        out << R"({"op":)" << op << R"(,"started":)" << m.started
+            << R"(,"completed":)" << m.completed << R"(,"errors":)" << m.errors
+            << R"(,"sent_bytes":)" << m.sent << R"(,"received_bytes":)" << m.received
+            << R"(,"total_ns":)" << m.total_ns << R"(,"max_ns":)" << m.max_ns << '}';
+    }
+    out << "]}" << std::endl;
+}
+
+static str_view identity_field(str_view &fields) {
+    const auto end = fields.find('\n');
+    if (end == fields.npos)
+        throw std::runtime_error("Missing ssho-export v1 identity");
+    auto field = fields.substr(0, end);
+    fields.remove_prefix(end + 1);
+    return field;
+}
+
+void mount_client::read_identity(bool measure, str_view identity) {
+    if (identity.size() < 3 || (identity[0] != 'r' && identity[0] != 'w') ||
+        (identity[1] != '0' && identity[1] != '1') || (socket && writable != (identity[0] == 'w')))
+        throw std::runtime_error("Invalid ssho-export v1 identity");
+    writable = identity[0] == 'w';
+    report_stats = measure || (!socket && identity[1] == '1');
+    identity.remove_prefix(2);
+
+    // Reverse exports have already selected their root and send only a hostname.
+    hostname = socket ? identity_field(identity) : identity;
+    if (hostname.empty() || hostname.size() > 255 || hostname == "." || hostname == ".." ||
+        hostname.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != str::npos)
+        throw std::runtime_error("Invalid export host");
+    if (!socket)
+        return;
+    const auto platform = identity_field(identity);
+    windows_paths = platform == "windows";
+    if (!windows_paths && platform != "unix")
+        throw std::runtime_error("Invalid export platform");
+    home = identity_field(identity);
+    root = identity;
+    if (!valid_resolved_root(home) || !valid_resolved_root(root))
+        throw std::runtime_error("Invalid export directory");
+}
+
+void mount_client::initialize(bool measure, const str &request) {
+    report_stats = measure || !socket;
+    if (call(rpc::hello(request, !writable, true), [&](u32, response &r) {
+            read_identity(measure, r.string());
+            if (r.number()) watches = std::make_unique<subscriptions>();
+        }))
+        throw std::runtime_error("Cannot initialize mount RPC");
+    auto top = resolve("/");
+    if (!top || top->name != "/" || !top->info.directory)
+        throw std::runtime_error("Cannot resolve exported root");
+    if (!writable)
+        cache.remember("/", top->info);
+}
+
+result<entry, int> mount_client::resolve(const str &path) {
+    if (path.empty() || path.contains('\0'))
+        return std::unexpected(-EINVAL);
+    auto guard = queue.acquire();
+    entry value{};
+    int rc = call(rpc::lookup_request(rpc::lookup::canonical, path), [&](u32, response &r) {
+        value.name = r.string();
+        auto info = describe(r);
+        if (!info || !valid_export_path(value.name)) throw std::runtime_error("invalid mount entry");
+        value.info = *info;
+    });
+    if (rc) return std::unexpected(rc);
+    return value;
+}
+
+bool mount_client::mounted(const str &point) {
+    auto guard = queue.acquire();
+    return !call(request(op::mounted).string(point));
+}
+
+bool mount_client::connected() {
+    if (socket) (void)resolve("/");
+    auto guard = queue.acquire();
+    return !wire->failed && (socket || !mount_stream_failed());
+}
+
+result<bool, int> mount_client::match_sha256(const str &path, const arr<u8, 32> &digest) {
+    auto guard = queue.acquire();
+    bool match{};
+    int rc = call(request(op::match).string(path).string({reinterpret_cast<const char *>(digest.data()), 32}),
+                  [&](u32, response &r) { match = r.number<u8>() == 1; });
+    if (rc) return std::unexpected(rc);
+    return match;
+}
+
+int mount_client::stat(const str &path, attrs &info) {
+    auto guard = queue.acquire();
+    if (!poll_events())
+        return -EIO;
+    watch(path, false);
+    const auto epoch = generation;
+    if (auto hit = writable ? nullptr : cache.find(path)) {
+        ++stats.stat_hits;
+        if (!*hit)
+            return -ENOENT;
+        info = **hit;
+        return 0;
+    }
+    opt<attrs> value;
+    int rc = call(rpc::lookup_request(rpc::lookup::link, path), [&](u32, response &r) { value = describe(r); });
+    if (rc) {
+        if (!writable && epoch == generation && rc == -ENOENT)
+            cache.remember(path, {});
+        return rc;
+    }
+    if (!value)
+        return -EOPNOTSUPP;
+    info = *value;
+    if (!writable && epoch == generation)
+        cache.remember(path, info);
+    return 0;
+}
+
+int mount_client::readlink(const char *path, char *out, size_t capacity) {
+    if (!capacity)
+        return -EINVAL;
+    auto guard = queue.acquire();
+    return call(rpc::lookup_request(rpc::lookup::target, path), [&](u32, response &r) {
+        out[r.string().copy(out, capacity - 1)] = 0;
+    });
+}
+
+u64 mount_client::metadata_epoch() {
+    auto guard = queue.acquire();
+    return generation;
+}
+
+void mount_client::start_prefetch(const str &history) {
+    if (!writable)
+        prefetch = std::make_unique<directory_prefetch>(*this, history);
+}
+
+void mount_client::stop_prefetch() {
+    prefetch.reset();
+}
+
+mount_client::list_result mount_client::list(const str &path) {
+    auto items = load_list(path, {});
+    // A foreground caller can join a batch just as the user switches directories.
+    while (!items && items.error() == -ECANCELED)
+        items = load_list(path, {});
+    if (items && prefetch)
+        prefetch->schedule(path, **items);
+    return items;
+}
+
+mount_client::list_result mount_client::load_list(const str &path, std::stop_token stop) {
+    const bool background = stop.stop_possible();
+    auto guard = queue.acquire(background);
+    if (stop.stop_requested())
+        return std::unexpected(-ECANCELED);
+    if (!poll_events())
+        return std::unexpected(-EIO);
+    watch(path, true);
+    const auto epoch = generation;
+    auto load = [&]() -> list_result {
+        auto items = std::make_shared<listing>();
+        if (int rc = read_directory(path, items.get(), stop))
+            return std::unexpected(rc);
+        if (!writable && epoch == generation && !stop.stop_requested())
+            cache.remember_list(path, items, steady_clock::now(), background);
+        return items;
+    };
+    if (writable)
+        return load();
+    if (auto hit = cache.list(path, steady_clock::now(), !background)) {
+        if (!background)
+            ++stats.list_hits;
+        return hit;
+    }
+    return load();
+}
+
+int mount_client::check_empty(const str &path) {
+    auto guard = queue.acquire();
+    return read_directory(path, nullptr);
+}
+
+int mount_client::read_directory(const str &path, listing *items, std::stop_token stop) {
+    const auto epoch = generation;
+    const auto prefix = path.ends_with('/') ? path : path + '/';
+    bool found{};
+    int rc = call(request(op::list).string(path), [&](u32, response &r) {
+        for (auto n = r.number(); n; --n) {
+            auto child = r.string();
+            auto info = describe(r);
+            if (child.empty() || child == "." || child == ".." || child.contains('/') || child.contains('\0'))
+                continue;
+            found = true;
+            if (!items || !info || stop.stop_requested()) continue;
+            if (!writable && !stop.stop_possible() && epoch == generation)
+                cache.remember(prefix + str(child), info);
+            items->push_back({str(child), *info});
+        }
+    });
+    if (rc) return rc;
+    if (stop.stop_requested()) return -ECANCELED;
+    return !items && found ? -ENOTEMPTY : 0;
+}
+
+int mount_client::open(const str &path, file_handle_ptr &handle, int flags, unsigned mode) {
+    if (!writable && flags != O_RDONLY) return -EROFS;
+    auto guard = queue.acquire();
+    watch(path, false);
+    const auto epoch = generation;
+    u32 access = flags & O_RDWR ? rpc::read | rpc::write : flags & O_WRONLY ? rpc::write : rpc::read;
+    if (flags & O_CREAT) access |= rpc::create;
+    if (flags & O_EXCL) access |= rpc::exclusive;
+    if (flags & O_TRUNC) access |= rpc::truncate;
+    if (flags & O_APPEND) access |= rpc::append;
+    auto file = std::make_unique<remote_file>();
+    opt<attrs> info;
+    int rc = call(rpc::open_file(path, access, mode), [&](u32, response &r) {
+        file->key = r.string();
+        if (file->key.empty() || file->key.size() > 20) throw std::runtime_error("invalid file handle");
+        info = describe(r);
+    });
+    if (rc) return rc;
+    if (!info || info->directory) {
+        call(request(op::close).string(file->key));
+        return info ? -EISDIR : -EOPNOTSUPP;
+    }
+    if (!writable && epoch == generation) cache.remember_file(file.get(), *info);
+    if (watches) handle_dirs.emplace(file.get(), mount_parent(path));
+    handle = file.release();
+    return 0;
+}
+
+int mount_client::space(filesystem_space &out) {
+    auto guard = queue.acquire();
+    if (!poll_events())
+        return -EIO;
+    const auto epoch = generation;
+    if (!writable && steady_clock::now() < volume_expires) {
+        out = volume;
+        return 0;
+    }
+    int rc = call(request(op::space).string("/"), [&](u32, response &r) {
+        arr<u64, 11> v;
+        for (auto &x : v) x = r.number<u64>();
+        out = {v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[10]};
+    });
+    if (rc) return rc;
+    if (!writable && epoch == generation) {
+        volume = out;
+        volume_expires = steady_clock::now() + 2s;
+    }
+    return 0;
+}
+
+int mount_client::fstat(file_handle_ptr handle, attrs &info) {
+    auto guard = queue.acquire();
+    if (!poll_events())
+        return -EIO;
+    const auto epoch = generation;
+    if (auto hit = writable ? nullptr : cache.file(handle)) {
+        ++stats.stat_hits;
+        info = *hit;
+        return 0;
+    }
+    if (auto it = handle_dirs.find(handle); it != handle_dirs.end())
+        watch(it->second, true);
+    opt<attrs> value;
+    int rc = call(rpc::lookup_request(rpc::lookup::handle, handle->key),
+                  [&](u32, response &r) { value = describe(r); });
+    if (rc) return rc;
+    if (!value)
+        return -EIO;
+    info = *value;
+    if (!writable && epoch == generation)
+        cache.remember_file(handle, info);
+    return 0;
+}
+
+int mount_client::sync(file_handle_ptr handle) {
+    auto guard = queue.acquire();
+    return call(request(op::sync).string(handle->key));
+}
+
+int mount_client::mkdir(const char *path, unsigned) {
+    if (!writable) return -EROFS;
+    auto guard = queue.acquire();
+    return call(request(op::open).number(rpc::directory).string(path));
+}
+
+int mount_client::remove(const char *path, bool directory) {
+    if (!writable) return -EROFS;
+    auto guard = queue.acquire();
+    return call(request(op::remove).byte(directory).string(path));
+}
+
+int mount_client::rename(const char *from, const char *to, bool replace) {
+    if (!writable) return -EROFS;
+    auto guard = queue.acquire();
+    return call(request(op::rename).byte(replace).string(from).string(to));
+}
+
+int mount_client::truncate(const char *path, u64 size, file_handle_ptr file) {
+    attribute_update change{};
+    change.size = size;
+    return setattr(path, file, change);
+}
+
+int mount_client::setattr(const char *path, file_handle_ptr file, attribute_update change, attrs *updated) {
+    if (!writable) return -EROFS;
+    if (change.shrink_only && (!change.size || change.atime || change.mtime || change.mode || change.read_only))
+        return -EINVAL;
+    u32 options = 0;
+    if (change.shrink_only)
+        options |= update::shrink_only;
+    if (change.read_only)
+        options |= *change.read_only ? update::protect : update::unprotect;
+    if (change.atime.has_value() != change.mtime.has_value())
+        options |= change.atime ? update::omit_write : update::omit_access;
+
+    if (file) options |= update::handle;
+    u32 fields = (change.size ? rpc::attr_size : 0) | (change.mode ? rpc::attr_mode : 0) |
+                 (change.atime || change.mtime ? rpc::attr_times : 0);
+    request req(op::setattr);
+    req.number(options).string(file ? str_view(file->key) : str_view(path)).number(fields);
+    if (change.size) req.wide(*change.size);
+    if (change.mode) req.number(*change.mode & 07777);
+    if (fields & rpc::attr_times) req.number(change.atime.value_or(0)).number(change.mtime.value_or(0));
+    auto guard = queue.acquire();
+    opt<attrs> value;
+    int rc = call(std::move(req), [&](u32, response &r) { value = describe(r); });
+    if (rc || !updated) return rc;
+    if (!value) return -EIO;
+    *updated = *value;
+    return 0;
+}
+
+void mount_client::close(file_handle_ptr handle) {
+    auto guard = queue.acquire();
+    handle_dirs.erase(handle);
+    cache.forget(handle);
+    reads.forget(handle);
+    box<remote_file> file(handle);
+    call(request(op::close).string(file->key));
+}
+} // namespace ssho

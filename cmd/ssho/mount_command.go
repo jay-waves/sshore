@@ -133,7 +133,7 @@ func localMountSource(path string) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	// The SFTP home export hides managed directories only at its root.
+	// The RPC home export hides managed directories only at its root.
 	if rel, err := filepath.Rel(home, source); err == nil {
 		if rel == "." {
 			return home, true, nil

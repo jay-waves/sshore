@@ -1,49 +1,13 @@
-#include "mount_sftp.hpp"
+#include "mount_client.hpp"
 #include "snappy_frame.hpp"
-#include <libssh/sftp.h>
-#include <boost/capy/ex/run_async.hpp>
-#include <boost/capy/when_any.hpp>
-#include <boost/corosio/delay.hpp>
+#include "fs_rpc_client.hpp"
 #include <algorithm>
 #include <cerrno>
-#include <chrono>
-#include <concepts>
-#include <cstddef>
-#include <type_traits>
+#include <cstring>
 
 namespace ssho {
 namespace {
-using namespace std::chrono_literals;
 using std::span;
-
-task<results<>> readable(csio::tcp_socket &socket) {
-    auto [ec] = co_await socket.wait(csio::wait_type::read);
-    co_return {ec};
-}
-
-task<results<>> deadline(steady_clock::time_point expires) {
-    auto [ec] = co_await csio::delay(expires);
-    co_return {ec};
-}
-
-// Mutable buffers receive reads. Const buffers supply writes.
-struct request {
-    box<sftp_aio_struct, decltype(&sftp_aio_free)> aio{nullptr, sftp_aio_free};
-    size_t length{};
-
-    auto submit(sftp_file file, span<char> dst, str &) {
-        return sftp_aio_begin_read(file, dst.size(), std::out_ptr(aio));
-    }
-
-    auto submit(sftp_file file, span<const char> src, str &encoded) {
-        if (file->sftp->ssho_decode && compress_payload({src.data(), src.size()}, encoded))
-            return ssho_aio_begin_write(file, encoded.data(), src.size(), u32(encoded.size()), std::out_ptr(aio));
-        return sftp_aio_begin_write(file, src.data(), src.size(), std::out_ptr(aio));
-    }
-
-    auto receive(char *dst) { return sftp_aio_wait_read(std::inout_ptr(aio), dst, length); }
-    auto receive(const char *) { return sftp_aio_wait_write(std::inout_ptr(aio)); }
-};
 
 // Drain every speculative reply, but expose only the contiguous prefix.
 struct read_prefix {
@@ -66,101 +30,77 @@ struct read_prefix {
 };
 } // namespace
 
-// Bound request count separately from bytes for peers advertising tiny blocks.
-// The blocking stdio peer must be able to return replies while we submit.
 template<class Byte>
-task<sftp_mount::transfer_result> sftp_mount::transfer_window(sftp_file file, u64 offset, span<Byte> data) {
+mount_client::transfer_result mount_client::transfer_window(file_handle_ptr file, u64 offset, span<Byte> data) {
     constexpr bool writing = std::is_const_v<Byte>;
-    const auto block = writing ? write_block : read_block;
     constexpr auto op = writing ? session_queue::direction::write : session_queue::direction::read;
+    // Blocking pipes submit homogeneous batches. Eight read requests or eight
+    // write acknowledgements fit in the pipe while the other end is sending.
+    auto limit = socket ? rpc::window : 8u;
     data = data.first(std::min(data.size(), queue.budget(op)));
-    if (data.empty())
-        co_return transfer_result{};
-    const auto expires = steady_clock::now() + 30s;
-    const auto count = std::min<usize>((data.size() + block - 1) / block, socket ? 256 : 64);
-    // The common 2 MiB native batch fits inline. Avoid initializing 256
-    // smart pointers for each small filesystem read.
-    arr<request, 8> inline_requests{};
-    vec<request> large;
-    if (count > inline_requests.size())
-        large.resize(count);
-    auto batch = large.empty() ? span(inline_requests).first(count) : span(large);
-    if (sftp_seek64(file, offset) != SSH_OK)
-        co_return transfer_result{-EIO, false};
-    size_t sent = 0;
-    int failure = 0;
-    for (auto &req : batch) {
-        if (sent == data.size() || (sent && queue.pending()))
-            break;
-        const auto length = std::min<usize>(block, data.size() - sent);
-        const auto n = req.submit(file, data.subspan(sent, length), encoded_write);
-        if (n <= 0) {
-            // A partially sent frame cannot be resumed. Do not wait for earlier
-            // acknowledgements on a stream the peer may already have abandoned.
-            if (file->sftp->write_failed) {
-                if (socket)
-                    (void)socket->shutdown(csio::shutdown_both);
-                co_return transfer_result{-EIO, false};
-            }
-            failure = error();
-            break;
-        }
-        req.length = static_cast<size_t>(n);
-        sent += req.length;
-    }
-    if (!sent)
-        co_return transfer_result{failure, false};
-
-    read_prefix prefix;
-    for (auto &req : batch) {
-        if (!req.aio)
-            break;
-        auto n = req.receive(data.data());
-        while (n == SSH_AGAIN) {
-            if (!socket)
-                co_return transfer_result{-EIO, false};
-            // when_any returns index 1 for the first successful awaitable.
-            auto ready = co_await capy::when_any(readable(*socket), deadline(expires));
-            if (ready.index() != 1 || steady_clock::now() >= expires) {
-                // Abandoned IDs must never accumulate on a reused connection.
-                (void)socket->shutdown(csio::shutdown_both);
-                co_return transfer_result{-EIO, false};
-            }
-            n = req.receive(data.data());
-        }
+    vec<rpc::request> batch;
+    batch.reserve(std::min<usize>(limit, (data.size() + transfer_block - 1) / transfer_block));
+    usize sent{};
+    while (sent < data.size() && batch.size() < limit) {
+        auto n = std::min<usize>(transfer_block, data.size() - sent);
         if constexpr (writing) {
-            // Drain all acknowledgements without replaying an uncertain write.
-            if (!failure && (n < 0 || static_cast<size_t>(n) != req.length))
-                failure = n < 0 ? error() : -EIO;
+            str_view bytes(data.data() + sent, n);
+            if (compress_payload(bytes, encoded_write))
+                batch.emplace_back(rpc::op::write).string(file->key).wide(offset + sent)
+                    .payload(encoded_write, snappy_flag);
+            else
+                batch.push_back(rpc::write_at(file->key, offset + sent, bytes));
         } else {
-            prefix.append(n, req.length, file->ssho_read_end);
-            data = data.subspan(req.length);
+            batch.push_back(rpc::read_at(file->key, offset + sent, u32(n)));
         }
+        sent += n;
+        if (queue.pending()) break;
     }
-    if constexpr (writing)
-        co_return transfer_result{failure ? failure : static_cast<int>(sent), false};
-    co_return transfer_result{prefix.count, prefix.eof};
+    arr<int, rpc::window> lengths{};
+    arr<bool, rpc::window> ends{};
+    int failure{};
+    int rc = exchange(batch, [&](u32 i, rpc::response &r) {
+        if (r.kind == rpc::result::status) {
+            auto code = r.number();
+            if constexpr (writing) {
+                if (code && !failure) failure = code == rpc::code::denied ? -EACCES : -EIO;
+            } else if (code != rpc::code::eof) lengths[i] = -EIO;
+            return;
+        }
+        if constexpr (!writing) {
+            auto dst = data.subspan(i * transfer_block);
+            dst = dst.first(std::min<usize>(dst.size(), transfer_block));
+            auto length = r.number();
+            auto bytes = r.take(length & ~snappy_flag);
+            if (length & snappy_flag) {
+                lengths[i] = int(decompress_payload(bytes, dst));
+                if (!lengths[i]) throw std::runtime_error("invalid compressed block");
+            } else {
+                if (bytes.size() > dst.size()) throw std::runtime_error("oversized block");
+                std::memcpy(dst.data(), bytes.data(), bytes.size());
+                lengths[i] = int(bytes.size());
+            }
+            if (!r.body.empty()) {
+                if (r.number<u8>() != 1) throw std::runtime_error("invalid end marker");
+                ends[i] = true;
+            }
+        }
+    });
+    if (rc) return {rc, false};
+    if constexpr (writing) return {failure ? failure : int(sent), false};
+    read_prefix prefix;
+    for (usize i = 0; i < batch.size(); ++i)
+        prefix.append(lengths[i], std::min<usize>(transfer_block, sent - i * transfer_block), ends[i]);
+    return {prefix.count, prefix.eof};
 }
 
-// FUSE and WinFsp require a synchronous result. Only the session owner drives the context.
-sftp_mount::transfer_result sftp_mount::run_batch(task<transfer_result> operation) {
-    transfer_result batch{-EIO, false};
-    capy::run_async(context.get_executor(), [&batch](auto result) noexcept {
-        if constexpr (std::same_as<decltype(result), transfer_result>)
-            batch = result;
-    })(std::move(operation));
-    context.run();
-    context.restart();
-    return batch;
-}
-
-int sftp_mount::write(sftp_file handle, u64 offset, const char *data, size_t size) {
+int mount_client::write(file_handle_ptr handle, u64 offset, const char *data, size_t size) {
     if (!writable)
         return -EROFS;
     size_t done = 0;
     while (done < size) {
         auto guard = queue.acquire(true);
-        auto batch = run_batch(transfer_window(handle, offset + done, span(data + done, size - done)));
+        auto batch = transfer_window(handle, offset + done, span(data + done, size - done));
         if (batch.count < 0)
             return batch.count;
         queue.completed(session_queue::direction::write, batch.count);
@@ -171,7 +111,7 @@ int sftp_mount::write(sftp_file handle, u64 offset, const char *data, size_t siz
     return static_cast<int>(done);
 }
 
-int sftp_mount::read(sftp_file handle, u64 offset, char *out, size_t size) {
+int mount_client::read(file_handle_ptr handle, u64 offset, char *out, size_t size) {
     auto guard = queue.acquire(size > 4096);
     if (!poll_events())
         return -EIO;
@@ -185,7 +125,7 @@ int sftp_mount::read(sftp_file handle, u64 offset, char *out, size_t size) {
     int done = 0;
     while (size) {
         ++stats.batches;
-        const auto [n, eof] = run_batch(transfer_window(handle, offset + done, span(out + done, size)));
+        const auto [n, eof] = transfer_window(handle, offset + done, span(out + done, size));
         if (n < 0)
             return done ? done : n;
         if (!n)

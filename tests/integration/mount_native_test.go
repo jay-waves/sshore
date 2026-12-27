@@ -54,15 +54,33 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 		if _, err := io.ReadFull(src, frame[4:]); err != nil {
 			return err
 		}
-		if h.replaceRoot != "" && frame[4] == fxpInit {
+		if h.replaceRoot != "" && frame[4] == rpcHello {
 			frame = bytes.Replace(frame, []byte("~/first"), []byte(h.replaceRoot), 1)
 		}
-		if n >= 9 {
-			length := int(binary.BigEndian.Uint32(frame[9:]))
-			if length <= len(frame)-13 {
-				name, body := string(frame[13:13+length]), frame[13+length:]
+		payload := frame[9:]
+		var options uint32
+		switch frame[4] {
+		case rpcLookup:
+			if len(payload) < 1 || payload[0] != 1 {
+				break
+			}
+			payload = payload[1:]
+		case rpcOpen:
+			if len(payload) >= 8 {
+				payload = payload[8:]
+			}
+		case rpcSetAttr:
+			if len(payload) >= 4 {
+				options = binary.BigEndian.Uint32(payload)
+				payload = payload[4:]
+			}
+		}
+		if len(payload) >= 4 {
+			length := int(binary.BigEndian.Uint32(payload))
+			if length <= len(payload)-4 {
+				name, body := string(payload[4:4+length]), payload[4+length:]
 				switch frame[4] {
-				case fxpLStat:
+				case rpcLookup:
 					switch name {
 					case "/disconnect":
 						return disconnect()
@@ -71,36 +89,31 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 					case "/document":
 						h.document.Add(1)
 					}
-				case fxpExtended:
-					if name == "open-stat@jay-waves.github.io" {
-						h.opens.Add(1)
-					}
-				case fxpOpen:
+				case rpcOpen:
 					h.opens.Add(1)
 					rejected = h.verifyUpdates && name == "/rejected"
-				case fxpClose:
+				case rpcClose:
 					h.closes.Add(1)
-				case fxpWrite:
+				case rpcWrite:
 					if h.cutWrite && h.writes.Add(1) == 2 {
 						return disconnect()
 					}
 					if rejected && h.rejectedWrites.Add(1) == 2 {
-						// Preserve the request ID and force a permission error without writing.
-						frame = frame[:15]
-						binary.BigEndian.PutUint32(frame, 11)
-						frame[4] = fxpLStat
-						binary.BigEndian.PutUint32(frame[9:], 2)
-						copy(frame[13:], "..")
+						// Preserve the ID and force a permission error without writing.
+						frame = frame[:16]
+						binary.BigEndian.PutUint32(frame, 12)
+						frame[4], frame[9] = rpcLookup, 1
+						binary.BigEndian.PutUint32(frame[10:], 2)
+						copy(frame[14:], "..")
 					}
-				case fxpSetStat:
-					if h.verifyUpdates && name == "/result" {
+				case rpcSetAttr:
+					if h.verifyUpdates && options&1 == 0 && name == "/result" {
 						h.pathUpdates.Add(1)
 						if len(body) < 4 || binary.BigEndian.Uint32(body)&9 != 9 {
 							return fmt.Errorf("split path update")
 						}
 					}
-				case fxpFSetStat:
-					if h.verifyUpdates && len(body) >= 12 && binary.BigEndian.Uint64(body[4:]) == 4 {
+					if h.verifyUpdates && options&1 != 0 && len(body) >= 12 && binary.BigEndian.Uint64(body[4:]) == 4 {
 						h.handleUpdates.Add(1)
 						if binary.BigEndian.Uint32(body)&13 != 13 {
 							return fmt.Errorf("split handle update")
@@ -198,9 +211,9 @@ func nativeMountCommand(t *testing.T, ctx context.Context, worker, remote, point
 }
 
 func TestNativeMountCancellation(t *testing.T) {
-	probe := os.Getenv("SSHO_SFTP_PROBE")
+	probe := os.Getenv("SSHO_MOUNT_PROBE")
 	if probe == "" {
-		t.Skip("set SSHO_SFTP_PROBE")
+		t.Skip("set SSHO_MOUNT_PROBE")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -216,9 +229,9 @@ func TestNativeMountCancellation(t *testing.T) {
 
 func runNativeProbe(t *testing.T, root, fixture string, readOnly bool) ([]byte, *nativeReadHandler) {
 	t.Helper()
-	probe := os.Getenv("SSHO_SFTP_PROBE")
+	probe := os.Getenv("SSHO_MOUNT_PROBE")
 	if probe == "" {
-		t.Skip("set SSHO_SFTP_PROBE to the ssho-sftp-probe executable")
+		t.Skip("set SSHO_MOUNT_PROBE to the ssho-mount-probe executable")
 	}
 	root, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -463,8 +476,8 @@ func testMountedShutdown(t *testing.T, stop string) {
 
 func TestNativeMountSnappy(t *testing.T) {
 	stats := runNativeStream(t, t.TempDir(), "snappy")
-	read, written := stats[fxpRead].sent, stats[fxpWrite].received
-	t.Logf("SFTP bytes for 2 MiB: read %d, write %d", read, written)
+	read, written := stats[rpcRead].sent, stats[rpcWrite].received
+	t.Logf("RPC bytes for 2 MiB: read %d, write %d", read, written)
 	if read <= 0 || written <= 0 || read >= 1<<20 || written >= 1<<20 {
 		t.Fatalf("expected compressed DATA and WRITE packets: %v", stats)
 	}
@@ -482,10 +495,8 @@ func TestNativeMountOpenStat(t *testing.T) {
 		}
 	}
 	stats := runNativeStream(t, root, "open-stat", "--read-only")
-	for _, op := range []int{fxpOpen, fxpFStat} {
-		if stats[op].requests != 0 {
-			t.Fatalf("unexpected round trip: %v", stats)
-		}
+	if stats[rpcOpen].requests != 2 || stats[rpcLookup].requests != 1 {
+		t.Fatalf("unexpected round trip: %v", stats)
 	}
 }
 
@@ -522,9 +533,9 @@ func TestNativeMountTypedRemoval(t *testing.T) {
 }
 
 func TestNativeMountCancelStreamHandshake(t *testing.T) {
-	probe := os.Getenv("SSHO_SFTP_PROBE")
+	probe := os.Getenv("SSHO_MOUNT_PROBE")
 	if probe == "" {
-		t.Skip("set SSHO_SFTP_PROBE")
+		t.Skip("set SSHO_MOUNT_PROBE")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -555,24 +566,24 @@ func TestNativeMountCancelStreamHandshake(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	// Wait for INIT and leave the VERSION length incomplete. Only the
+	// Wait for HELLO and leave the READY length incomplete. Only the
 	// control pipe closes, so the worker must interrupt its own read.
 	var init [5]byte
 	_, readErr := io.ReadFull(output, init[:])
 	_, writeErr := input.Write([]byte{0})
 	stop.Close()
 	err = cmd.Wait()
-	if readErr != nil || writeErr != nil || init[4] != 1 || ctx.Err() != nil ||
-		err == nil || !strings.Contains(log.String(), "Cannot initialize ssho-export") {
+	if readErr != nil || writeErr != nil || init[4] != rpcHello || ctx.Err() != nil ||
+		err == nil || !strings.Contains(log.String(), "Cannot initialize mount RPC") {
 		t.Fatalf("INIT %x, read %v, write %v, exit %v, context %v: %s",
 			init, readErr, writeErr, err, ctx.Err(), log.String())
 	}
 }
 
 func TestNativeMountRejectsChangedPeer(t *testing.T) {
-	probe := os.Getenv("SSHO_SFTP_PROBE")
+	probe := os.Getenv("SSHO_MOUNT_PROBE")
 	if probe == "" {
-		t.Skip("set SSHO_SFTP_PROBE")
+		t.Skip("set SSHO_MOUNT_PROBE")
 	}
 	for _, change := range []string{"key", "account", "home", "root"} {
 		t.Run(change, func(t *testing.T) {
@@ -695,7 +706,7 @@ func testReverseDisconnect(t *testing.T, worker string, managed bool) {
 	go func() {
 		done <- serveNativeSSH(listener, config, command, func(ch ssh.Channel, raw net.Conn) error {
 			if managed {
-				// The dial endpoint reads one registration before handing the stream to SFTP.
+				// The dial endpoint reads one registration before handing the stream to RPC.
 				if _, err := ch.Write([]byte{1}); err != nil {
 					return err
 				}

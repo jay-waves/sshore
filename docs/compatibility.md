@@ -19,7 +19,7 @@
   that the Windows SSH session can open.
 - **macOS.** Place the Apple Silicon binary on `PATH`. Enable Remote Login for the account
   that will host ssho. Mounting a filesystem **on** a Mac requires the macFUSE
-  kernel extension. Serving a directory to another machine uses SFTP.
+  kernel extension. Serving a directory to another machine uses mount RPC over SSH.
 
 Managed remote shells require SSH TCP forwarding to loopback. Install `ssho`
 on each remote host and expose it on the SSH account's `PATH`. See the

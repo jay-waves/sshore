@@ -7,7 +7,7 @@ doing. The aim is for working across hosts to feel as direct as working locally.
 
 ## OS and shell support
 
-| OS | Shell / Tmux | SFTP Mount | Tunnel |
+| OS | Shell / Tmux | SSH Mount | Tunnel |
 | --- | --- | --- | --- |
 | Linux | Y | Y | Y |
 | Win11 | Y | Y | Y |
@@ -85,7 +85,7 @@ ssho mount local:/srv/app pi  # Export only the local /srv/app directory
 Unix mirrors paths under `~/n/<hostname>`. Windows assigns a free drive letter.
 A Windows host's drives appear as `c/`, `d/`, and so on when mounting its root.
 On Windows, `ssho mount <WSL-distro>[:/path]` prints the WSL UNC directory
-directly instead of starting an SFTP mount.
+directly instead of starting an SSH mount.
 
 Use `ssho pslist` to see running tasks.
 

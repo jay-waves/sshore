@@ -351,7 +351,7 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 			t.Errorf("mount worker: %v", err)
 		}
 		if err := wait(); err != nil {
-			t.Errorf("SFTP peer: %v", err)
+			t.Errorf("RPC peer: %v", err)
 		}
 	})
 	t.Cleanup(mount.stop)
@@ -447,6 +447,6 @@ func TestWindowsExportBoundaries(t *testing.T) {
 		if n, err := windows.GetShortPathName(path, &short[0], uint32(len(short))); err == nil && n > 0 && int(n) < len(short) {
 			t.Setenv("SSHO_TEST_SHORT_NAME", filepath.Base(windows.UTF16ToString(short[:n])))
 		}
-		runNativeStream(t, root, "v3-boundaries", "--exclude-mount-tree")
+		runNativeStream(t, root, "boundaries", "--exclude-mount-tree")
 	}
 }

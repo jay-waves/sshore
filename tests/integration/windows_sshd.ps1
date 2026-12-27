@@ -37,7 +37,6 @@ AllowUsers $account
 AuthorizedKeysFile "$keysPath"
 PasswordAuthentication no
 AllowTcpForwarding local
-Subsystem sftp sftp-server.exe
 "@ | Set-Content -Encoding ascii (Join-Path $state 'sshd_config')
 & "$openssh\sshd.exe" -t
 Start-Service sshd

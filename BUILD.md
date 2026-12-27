@@ -111,7 +111,7 @@ ctest --preset linux-x64
 
 Use `-R mount` or `-R tunnel` with CTest to filter cases. Register new source files in
 [mount](tests/mount/CMakeLists.txt) or [tunnel](tests/tunnel/CMakeLists.txt). Keep service setup and
-[connected SFTP scenarios](docs/mount.md#verification) in Go.
+[connected RPC scenarios](docs/mount.md#verification) in Go.
 
 The [tunnel deadline tests](tests/tunnel/relay.cpp) use the production 30-second
 handshake and 60-second half-close timers. Run them explicitly with

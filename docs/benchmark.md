@@ -51,7 +51,7 @@ outside the test.
 
 ## Mount file data
 
-On a 20 Mbit/s link, [SFTP compression](sftp.md) raised text
+On a 20 Mbit/s link, the former SFTP compression raised text
 throughput by about 54%, mixed data by about 19%, and left ZIP throughput unchanged.
 A Linux client mounted a Windows 11 OpenSSH 9.5 server with FUSE. Each row covers ten paired
 rounds with the same binary, varying compression off and on. Each pair included a 2 MiB read

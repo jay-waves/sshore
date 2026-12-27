@@ -1,13 +1,13 @@
 #pragma once
-#include "mount_sftp.hpp"
+#include "mount_client.hpp"
 #include <chrono>
 #include <filesystem>
 #include <stdexcept>
 #include <thread>
 
 namespace ssho {
-inline void change_and_wait(sftp_mount &remote, usize size) {
-    // A local write bypasses SFTP and must invalidate the cached attributes.
+inline void change_and_wait(mount_client &remote, usize size) {
+    // A local write bypasses RPC and must invalidate the cached attributes.
     std::filesystem::resize_file("item", size);
     using namespace std::chrono_literals;
     using timer = std::chrono::steady_clock;

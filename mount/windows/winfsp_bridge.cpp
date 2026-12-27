@@ -42,7 +42,7 @@ struct mount {
     context &client;
     fs *fs = nullptr;
     PSECURITY_DESCRIPTOR security;
-    // Rename and deletion exclude path users. The registry lock never spans SFTP.
+    // Rename and deletion exclude path users. The registry lock never spans RPC.
     std::shared_mutex names;
     std::mutex registry;
     std::map<std::wstring, std::shared_ptr<node>> nodes;
@@ -171,7 +171,7 @@ NTSTATUS call(fs *fs, request &r, info *info = nullptr) {
     }
     if (node.name.empty() && r.op == op::SetBasic)
         r.name = node.name.data(); // A detached directory no longer has a safe SETSTAT path.
-    // Only send paths when a handle needs to refresh its SFTP cache key.
+    // Only send paths when a handle needs to refresh its RPC cache key.
     if (!node.name.empty() && file.generation != node.generation)
         r.name = node.name.data();
     std::lock_guard update(node.update);

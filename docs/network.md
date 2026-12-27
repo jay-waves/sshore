@@ -12,7 +12,7 @@ connection has its own lifetime, so a retained session can survive a client disc
 | Remote shell | TCP | SSH | Go client ↔ sshd |
 | WSL shell | VSOCK | SSH | Go client ↔ Go guest service |
 | Daemon to PTY | Inherited pipes | Yamux | Go daemon ↔ Go `ssho-pty` |
-| Remote mount | SSH exec over TCP | SFTP | C++ `ssho-mount` ↔ `ssho-export` |
+| Remote mount | SSH exec over TCP | Mount RPC | C++ `ssho-mount` ↔ `ssho-export` |
 | Remote tunnel | SSH exec over TCP | Yamux | C++ `ssho-capture` ↔ `ssho-forward` |
 | WSL tunnel | VSOCK | Yamux | C++ `ssho-capture` ↔ `ssho-forward` |
 
@@ -92,7 +92,7 @@ There is no remote managed task to detach or resume.
 An import starts `ssho-mount` locally and runs `ssho-export` on the SSH host.
 A reverse export starts the exporter locally. For a managed export, the remote
 `ssho dial --stdio` registers the task before handing the stream to the mount worker.
-See [SFTP negotiation and compression](sftp.md) and [mount teardown](mount.md#change-notification-and-teardown).
+See [Mount RPC](mount-rpc.md) and [mount teardown](mount.md#change-notification-and-teardown).
 
 ## Tunnels
 

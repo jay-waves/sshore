@@ -1,4 +1,4 @@
-# SFTP import filesystem
+# SSH import filesystem
 
 ## Path selection and startup
 
@@ -26,7 +26,7 @@ after a stop request, the service terminates it.
 
 The [session queue](../mount/mount_scheduler.hpp) prioritizes up to 32 interactive calls
 before a waiting bulk call. Each libssh session admits one owner. A bulk read or write
-starts with a 2 MiB budget and can grow to 16 MiB. It drains replies before yielding.
+starts at 2 MiB and can grow to 16 MiB over SSH. Reverse pipes stay at 2 MiB. It drains replies before yielding.
 The [Linux adapter](../mount/linux/client.cpp) and
 [Windows adapter](../mount/windows/client.cpp) share the same request engine.
 
@@ -45,7 +45,7 @@ Run the [native probe](../tests/mount/probe.cpp) and export worker without mount
 On Linux substitute `linux-x64` for `windows-x64`.
 
 ```sh
-cmake --build --preset windows-x64 --target ssho ssho-native-tests ssho-sftp-probe ssho-export
+cmake --build --preset windows-x64 --target ssho ssho-native-tests ssho-mount-probe ssho-export
 ctest --test-dir target/windows-x64 -R '^(mount-|integration-mount$)' --output-on-failure
 ```
 
@@ -55,7 +55,7 @@ and use a running WinFsp driver.
 ```sh
 bin="$PWD/target/windows-x64/bin"
 SSHO_TEST_WINDOWS_CLIENT="$bin/ssho.exe" SSHO_TEST_MOUNT="$bin/ssho-mount.exe" \
-SSHO_FS_SERVER="$bin/ssho-export.exe" go test -tags integration -count=1 \
+SSHO_MOUNT_PROBE="$bin/ssho-mount-probe.exe" SSHO_FS_SERVER="$bin/ssho-export.exe" go test -tags integration -count=1 \
   -run '^Test(WindowsMount.*|WindowsExportBoundaries|MountWorkerShutdown|ReverseMountDisconnect)$' ./tests/integration
 ```
 
@@ -68,9 +68,11 @@ Run the worker with `--stats` to collect cache hits, read and write batches, pea
 requests and per-opcode counts, wire bytes, total time and longest wait in nanoseconds.
 
 Run the [native mount benchmark](../tests/benchmarks/mount.cpp) with
-`cmake --build --preset windows-x64 --target benchmark-mount`. It exercises the SFTP
+`cmake --build --preset windows-x64 --target benchmark-mount`. It exercises the RPC
 mount client and export process over pipes while a paced download runs. Compare foreground
 latency percentiles under this load. The background rate includes deliberate sleeps.
+
+See the [pre-migration Windows baseline](mount-baseline.md).
 
 ### Historical baseline
 
