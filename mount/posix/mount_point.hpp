@@ -10,8 +10,9 @@
 #include <vector>
 
 namespace ssho {
+namespace fs = std::filesystem;
 class mount_directory {
-    using path = std::filesystem::path;
+    using path = fs::path;
     std::vector<path> created;
 
     static struct stat inspect(const path &dir) {
@@ -71,7 +72,7 @@ public:
                 break;
             root.remove_prefix(end + 1);
         }
-        if (!std::filesystem::is_empty(point))
+        if (!fs::is_empty(point))
             throw std::runtime_error("Mount directory is occupied: " + point.string());
         return point;
     }

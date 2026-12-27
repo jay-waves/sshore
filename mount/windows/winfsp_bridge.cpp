@@ -15,6 +15,7 @@
 
 namespace ssho::winfsp {
 using fs = FSP_FILE_SYSTEM;
+using fs_path = std::filesystem::path;
 using info = FSP_FSCTL_FILE_INFO;
 using volume_info = FSP_FSCTL_VOLUME_INFO;
 
@@ -359,13 +360,13 @@ NTSTATUS add_entry(PVOID *dir, const metadata &attributes, std::wstring_view nam
 
 // WinFsp's side-by-side DLL selects its driver by installation directory.
 // A registered installation alone does not mean its driver is running.
-static std::filesystem::path active_runtime() {
+static fs_path active_runtime() {
     wchar_t directory[MAX_PATH];
     DWORD size = sizeof directory;
     if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WinFsp", L"SxsDir",
                      RRF_SUBKEY_WOW6432KEY | RRF_RT_REG_SZ, nullptr, directory, &size) != ERROR_SUCCESS)
         return {};
-    std::filesystem::path root(directory);
+    fs_path root(directory);
     if (!root.is_absolute())
         return {};
     if (!root.has_filename())

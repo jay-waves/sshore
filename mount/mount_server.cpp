@@ -23,7 +23,6 @@
 #include <unordered_map>
 namespace {
 using namespace ssho;
-namespace fs = ssho::export_fs;
 namespace io = LLFIO_V2_NAMESPACE;
 using file = io::file_handle;
 constexpr u32 max_handles = 1024;
@@ -126,9 +125,9 @@ struct reply {
     u64 attributes(const io::handle &f) {
         using want = io::stat_t::want;
         io::stat_t st(f, want::type | want::size | want::perms | want::atim | want::mtim);
-        bool dir = st.st_type == std::filesystem::file_type::directory;
-        const bool link = st.st_type == std::filesystem::file_type::symlink;
-        if (!dir && !link && st.st_type != std::filesystem::file_type::regular)
+        bool dir = st.st_type == fs::file_type::directory;
+        const bool link = st.st_type == fs::file_type::symlink;
+        if (!dir && !link && st.st_type != fs::file_type::regular)
             throw failure{SSH_FX_OP_UNSUPPORTED};
         const u32 mode = export_server::file_mode(f, st);
         using namespace std::chrono;
@@ -252,7 +251,7 @@ struct session {
     bool markers{};
     bool snappy{};
     str decoded_write;
-    box<fs::directory_watches> watches;
+    box<export_fs::directory_watches> watches;
 
     str select(str_view request) {
         if (request.size() < 2 || request.size() > max_root + 1 || request.contains('\0') ||
@@ -311,7 +310,7 @@ struct session {
         if (!requested)
             return;
         try {
-            watches = std::make_unique<fs::directory_watches>([this](str_view path) {
+            watches = std::make_unique<export_fs::directory_watches>([this](str_view path) {
                 reply event(directory_change, 0);
                 event.string(path);
                 event.send(link);
@@ -388,7 +387,7 @@ struct session {
             throw failure{SSH_FX_PERMISSION_DENIED};
         check_capacity();
         const io::path_handle &base = parent ? static_cast<const io::path_handle &>(parent->handle) : root;
-        auto f = fs::open_file(base, path, write ? fs::access::write : fs::access::read,
+        auto f = export_fs::open_file(base, path, write ? export_fs::access::write : export_fs::access::read,
                                create, writable_on_create);
         if (flags & SSH_FXF_TRUNC)
             f.truncate(0).value();
@@ -405,7 +404,7 @@ struct session {
     reply space(input in, u32 id) {
         auto path = resolve_path(in.string());
         in.finish();
-        auto target = fs::open_file(root, path, fs::access::inspect);
+        auto target = export_fs::open_file(root, path, export_fs::access::inspect);
         reply out(SSH_FXP_EXTENDED_REPLY, id);
         for (auto value : export_server::volume_info(target, read_only))
             out.wide(value);
@@ -416,8 +415,8 @@ struct session {
         auto path = resolve_path(in.string());
         in.finish();
         const bool resolve = op == SSH_FXP_REALPATH;
-        auto mode = op == SSH_FXP_LSTAT ? fs::access::inspect_link : fs::access::inspect;
-        auto target = fs::open_file(root, path, mode);
+        auto mode = op == SSH_FXP_LSTAT ? export_fs::access::inspect_link : export_fs::access::inspect;
+        auto target = export_fs::open_file(root, path, mode);
         reply out(resolve ? SSH_FXP_NAME : SSH_FXP_ATTRS, id);
         if (resolve) {
             auto name = path == "." ? u8"/" : u8"/" + path.generic_u8string();
@@ -459,7 +458,7 @@ struct session {
         auto path = resolve_path(target);
         if (path.filename().empty() || path.filename() == ".")
             throw failure{SSH_FX_PERMISSION_DENIED};
-        auto f = fs::open_file(root, path, resize ? fs::access::resize : fs::access::attributes);
+        auto f = export_fs::open_file(root, path, resize ? export_fs::access::resize : export_fs::access::attributes);
         return apply(f, true);
     }
 
@@ -485,11 +484,11 @@ struct session {
         }
         in.finish();
         if (op == SSH_FXP_RENAME)
-            fs::rename(root, path, dest, replace);
+            export_fs::rename(root, path, dest, replace);
         else if (op == SSH_FXP_MKDIR)
-            fs::mkdir(root, path);
+            export_fs::mkdir(root, path);
         else
-            fs::remove(root, path, op == SSH_FXP_RMDIR);
+            export_fs::remove(root, path, op == SSH_FXP_RMDIR);
         return status(id);
     }
 
@@ -518,7 +517,7 @@ struct session {
             auto path = resolve_path(in.string());
             in.finish();
             check_capacity();
-            auto h = fs::open_dir(root, path);
+            auto h = export_fs::open_dir(root, path);
             auto key = std::to_string(++next);
             directories.try_emplace(key, std::move(h), exclude_tree && path == ".");
             reply out(SSH_FXP_HANDLE, id);
@@ -553,7 +552,7 @@ struct session {
                 in.finish();
                 if (!valid_export_path(name) || (!remove.empty() && !valid_export_path(remove)))
                     throw failure{SSH_FX_BAD_MESSAGE};
-                auto dir = fs::open_dir(root, resolve_path(name));
+                auto dir = export_fs::open_dir(root, resolve_path(name));
                 watches->replace(std::move(dir), str(name), remove);
                 return status(id);
             }
@@ -564,7 +563,7 @@ struct session {
                 if (digest.size() != 32)
                     throw failure{SSH_FX_BAD_MESSAGE};
                 reply out(SSH_FXP_EXTENDED_REPLY, id);
-                out.data.push_back(fs::match_sha256(root, path, digest) ? 1 : 0);
+                out.data.push_back(export_fs::match_sha256(root, path, digest) ? 1 : 0);
                 return out;
             }
             if (ext == statvfs_ext)
@@ -628,7 +627,7 @@ struct session {
             constexpr auto payload = reply::body + sizeof(u32);
             // Include room for the final marker without reallocating a full block.
             out.data.resize(payload + len + usize(markers));
-            auto n = fs::read_at(f, offset, reinterpret_cast<io::byte *>(out.data.data() + payload), len);
+            auto n = export_fs::read_at(f, offset, reinterpret_cast<io::byte *>(out.data.data() + payload), len);
             if (!n && len)
                 return status(id, SSH_FX_EOF);
             out.data.resize(payload + n);
@@ -691,7 +690,7 @@ struct session {
 
     int run(source mode = source::local) {
         std::array<counters, 256> totals{};
-        fs::parallel_reads reads;
+        export_fs::parallel_reads reads;
         bool ready = false;
         str packet;
         u32 size;
@@ -805,9 +804,9 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
     if (name.empty())
         throw std::invalid_argument("Empty export root");
     fs::path path(std::u8string_view(reinterpret_cast<const char8_t *>(name.data()), name.size()));
-    auto root = io::path_handle::path(fs::root_path(path)).value();
+    auto root = io::path_handle::path(export_fs::root_path(path)).value();
     if (!cwd.empty())
-        fs::open_dir(root, cwd);
+        export_fs::open_dir(root, cwd);
     if (!reverse) {
         session server{std::move(root), read_only, std::move(cwd), stats, exclude_tree, stream};
         return server.run();

@@ -140,7 +140,7 @@ vec<directory_entry> directory_cursor::next(usize max_bytes, bool &eof) {
 }
 
 u32 file_mode(const export_fs::io::handle &, const export_fs::io::stat_t &st) {
-    using enum std::filesystem::file_type;
+    using enum fs::file_type;
     return (st.st_type == directory ? S_IFDIR : st.st_type == symlink ? S_IFLNK : S_IFREG)
            | (st.st_perms & 0777);
 }
@@ -194,7 +194,7 @@ export_fs::path login_home() {
     auto home = std::getenv("HOME");
     if (!home || !export_fs::path(home).is_absolute())
         throw std::runtime_error("Missing login home");
-    return std::filesystem::canonical(home);
+    return fs::canonical(home);
 }
 void configure_stdio() { umask(0077); }
 } // namespace ssho::export_host

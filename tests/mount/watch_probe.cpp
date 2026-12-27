@@ -9,13 +9,14 @@
 #include <thread>
 
 namespace ssho {
+namespace fs = std::filesystem;
 namespace {
 using namespace std::chrono_literals;
 using timer = std::chrono::steady_clock;
 
 void change(sftp_mount &remote, usize size) {
     // Go runs the probe in a disposable export. A local write bypasses SFTP.
-    std::filesystem::resize_file("item", size);
+    fs::resize_file("item", size);
     const auto until = timer::now() + 3s;
     attrs info{};
     do {
@@ -32,7 +33,7 @@ void change(sftp_mount &remote, usize size) {
 void probe_watch(sftp_mount &remote, str_view scenario, usize count) {
     if (scenario == "watch-ack") {
         for (usize i = 0; i < std::min(count, watch_limit + 1); ++i)
-            std::filesystem::create_directory(std::to_string(i));
+            fs::create_directory(std::to_string(i));
     }
     attrs info{};
     if (remote.stat("/item", info) || info.filesize || !remote.metrics().watch_acks)
@@ -50,7 +51,7 @@ void probe_watch(sftp_mount &remote, str_view scenario, usize count) {
         if (!remote.metrics().changes || remote.stat("/missing/file", info) != -ENOENT ||
             !remote.metrics().watch_errors)
             throw std::runtime_error("missing notification or rejected watch");
-        std::filesystem::remove("item");
+        fs::remove("item");
         auto until = timer::now() + 3s;
         while (!remote.metrics().resets && timer::now() < until) {
             std::this_thread::sleep_for(5ms);
@@ -58,16 +59,16 @@ void probe_watch(sftp_mount &remote, str_view scenario, usize count) {
         }
         if (!remote.metrics().resets || remote.stat("/item", info) != -ENOENT)
             throw std::runtime_error("removal did not invalidate the tree");
-        std::filesystem::create_directory("from");
-        std::filesystem::create_directory("to");
-        std::filesystem::create_directory("from/entry");
+        fs::create_directory("from");
+        fs::create_directory("to");
+        fs::create_directory("from/entry");
         remote.start_prefetch({});
         if (!remote.list("/from") || !remote.list("/to") ||
             remote.stat("/from/entry", info) || remote.stat("/to/entry", info) != -ENOENT)
             throw std::runtime_error("cannot prime rename caches");
         remote.stop_prefetch();
         const auto changes = remote.metrics().changes;
-        std::filesystem::rename("from/entry", "to/entry");
+        fs::rename("from/entry", "to/entry");
         until = timer::now() + 3s;
         while (remote.stat("/from/entry", info) != -ENOENT || remote.stat("/to/entry", info) ||
                remote.metrics().changes == changes) {

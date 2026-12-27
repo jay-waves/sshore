@@ -81,7 +81,7 @@ bool match_sha256(const base &root, const path &name, str_view expected) {
 }
 
 path root_path(const path &input) {
-    auto absolute = std::filesystem::absolute(input);
+    auto absolute = fs::absolute(input);
     if (absolute.native().size() < MAX_PATH || absolute.native().starts_with(L"\\\\?\\") ||
         absolute.native().starts_with(L"\\\\.\\"))
         return input;
@@ -248,7 +248,7 @@ export_fs::path login_home() {
     auto home = wil::TryGetEnvironmentVariableW(L"USERPROFILE");
     if (!home || !export_fs::path(home.get()).is_absolute())
         throw std::runtime_error("Missing login home");
-    return std::filesystem::canonical(home.get());
+    return fs::canonical(home.get());
 }
 void configure_stdio() {
     _setmode(_fileno(stdin), _O_BINARY);

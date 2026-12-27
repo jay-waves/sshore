@@ -12,11 +12,12 @@
 #include <thread>
 
 namespace ssho {
+namespace fs = std::filesystem;
 struct sftp_mount::directory_prefetch {
     static constexpr usize limit = 10;
     static constexpr auto lifetime = std::chrono::days(30);
     sftp_mount &remote;
-    std::filesystem::path history;
+    fs::path history;
     hash_map<u64, std::chrono::sys_seconds> visits;
     std::mutex mutex;
     std::condition_variable_any ready;
@@ -32,7 +33,7 @@ struct sftp_mount::directory_prefetch {
 
     directory_prefetch(sftp_mount &owner, const str &file) : remote(owner) {
         if (!file.empty()) {
-            history = std::filesystem::path(std::u8string_view(
+            history = fs::path(std::u8string_view(
                 reinterpret_cast<const char8_t *>(file.data()), file.size()));
             std::ifstream input(history);
             const auto today = now();
@@ -57,7 +58,7 @@ struct sftp_mount::directory_prefetch {
         if (history.empty() || visits.empty())
             return;
         std::error_code ec;
-        std::filesystem::create_directories(history.parent_path(), ec);
+        fs::create_directories(history.parent_path(), ec);
         std::ofstream output(history);
         const auto cutoff = now() - lifetime;
         for (auto [key, time] : visits)

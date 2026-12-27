@@ -4,9 +4,13 @@
 #include <llfio/llfio.hpp>
 #include <filesystem>
 
+namespace ssho {
+namespace fs = std::filesystem;
+}
+
 namespace ssho::export_fs {
 namespace io = LLFIO_V2_NAMESPACE;
-using path = std::filesystem::path;
+using path = fs::path;
 using base = io::path_handle;
 using file = io::file_handle;
 using directory = io::directory_handle;
@@ -34,7 +38,7 @@ inline file open_file(const base &root, const path &name, access mode,
                       creation create = creation::open_existing, bool writable_on_create = true) {
     file f(open_child(root, name, mode, create, writable_on_create), file::flag::none);
     if (mode == access::read || mode == access::write || mode == access::resize) {
-        if (io::stat_t(f, io::stat_t::want::type).st_type != std::filesystem::file_type::regular)
+        if (io::stat_t(f, io::stat_t::want::type).st_type != fs::file_type::regular)
             throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
     }
     return f;
