@@ -61,7 +61,7 @@ Set `bin` to the build's bin directory. Run from a writable Linux filesystem.
 for case in solo-stat stat solo-open-small-read open-small-read; do
     "$bin/ssho-mount-bench" "$bin/ssho-export" "$case" 10000
 done
-perf record -e cpu-clock:u -F 997 --call-graph dwarf -- \
+perf record --user-callchains -e cpu-clock:u -F 997 --call-graph dwarf -- \
     "$bin/ssho-mount-bench" "$bin/ssho-export" solo-stat 100000
 perf report --stdio
 ```
@@ -74,3 +74,40 @@ Peak RSS includes shared pages and buffers. Use heaptrack separately for allocat
 User CPU samples exclude kernel and blocked time. Use the reported context switches even
 when perf user-only events report zero switches. On hosts with scheduler tracepoints and
 permission, run `perf sched record -- COMMAND` then `perf sched timehist` for wakeup delays.
+
+### Small read profile at 8533057
+
+WSL2 x86-64 Release, 14-byte item, 10,000 iterations per timing run. Temporary steady-clock
+probes surrounded the three calls in the benchmark. Times include waiting for the RPC.
+The loaded run used the benchmark's paced download at 31.1 MiB/s.
+
+| Call | Solo p50 µs | Solo p99 µs | Loaded p50 µs | Loaded p99 µs |
+| --- | ---: | ---: | ---: | ---: |
+| open | 65.6 | 139 | 68.1 | 5957 |
+| read | 63.6 | 126 | 65.7 | 5941 |
+| close | 63.3 | 131 | 65.2 | 5905 |
+
+Separate user CPU recording, 2,416 samples across both processes, zero lost.
+Self shares included RPC exchange (3.97%), receive (2.98%), libstdc++ spin (2.90%),
+sched_yield (2.28%) and client free (2.11%). These exclude time asleep.
+
+```bash
+perf record --user-callchains -e cpu-clock:u -F 2999 --call-graph dwarf,8192 -- \
+    "$bin/ssho-mount-bench" "$bin/ssho-export" solo-open-small-read 30000
+perf report --stdio --no-children -g none
+heaptrack --record-only "$bin/ssho-mount-bench" "$bin/ssho-export" solo-open-small-read 2000
+```
+
+Heaptrack runs traced each process separately. For the exporter, preserve stdout for RPC
+and route profiler messages to stderr. Repeated stacks per operation below exclude setup.
+Bytes are cumulative requests, not live memory. The drive row varied with pool reuse.
+
+| Stack | Allocations/op | Bytes/op |
+| --- | ---: | ---: |
+| Client exchange via Capy frame allocator | 3 | 1152 |
+| Client connection::drive via run_async | 0.51 | 130 |
+| Client transfer_window | 2 | 63 |
+| Client close strings | 2 | 49 |
+| Client open string | 1 | 31 |
+| Export session::open including string growth | 3 | 124 |
+| Export dispatch string reserve | 1 | 31 |
