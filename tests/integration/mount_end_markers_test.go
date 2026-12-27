@@ -46,7 +46,12 @@ func TestMountEndMarkers(t *testing.T) {
 	}
 	pages := counts.byType[sshfx.PacketTypeReadDir].Load()
 	stats := runNativeStream(t, root, "markers")
-	if pages < 3 || stats[sshfx.PacketTypeReadDir].requests != pages-1 {
+	// The cursor stops after crossing 32 KiB, charging 32 bytes per name.
+	// Windows can return a shorter native batch.
+	entryBytes := 32 + len(expected[0])
+	perPage := (32*1024 + entryBytes - 1) / entryBytes
+	minPages := int64((len(expected) + perPage - 1) / perPage)
+	if pages < minPages+1 || stats[sshfx.PacketTypeReadDir].requests != pages-1 {
 		t.Fatalf("READDIR requests with markers %d, without %d", stats[sshfx.PacketTypeReadDir].requests, pages)
 	}
 	// Eight 256 KiB blocks, a short append, an empty EOF and a seek back to the head.

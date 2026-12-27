@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -404,4 +405,92 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 		t.Fatalf("unexpected mount response: %q", lines.Text())
 	}
 	return mount
+}
+
+func TestWindowsMountAttributesAndAllocation(t *testing.T) {
+	root := t.TempDir()
+	point := startWindowsMount(t, root, "~", "", false).destination
+	for _, dir := range []string{root, point} {
+		name := filepath.Join(dir, "sample")
+		if err := os.WriteFile(name, make([]byte, 16384), 0600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.OpenFile(name, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size := int64(4096)
+		err = windows.SetFileInformationByHandle(windows.Handle(f.Fd()), windows.FileAllocationInfo, (*byte)(unsafe.Pointer(&size)), 8)
+		closeErr := f.Close()
+		if err != nil || closeErr != nil {
+			t.Fatalf("%s allocation: %v close: %v", dir, err, closeErr)
+		}
+		for _, mode := range []os.FileMode{0400, 0600} {
+			if err := os.Chmod(name, mode); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(filepath.Join(root, "sample"))
+			if err != nil || info.Size() != size || info.Mode()&0200 != mode&0200 {
+				t.Fatalf("%s backing file: %v %v", dir, info, err)
+			}
+		}
+		if err := os.Remove(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestWindowsExportBoundaries(t *testing.T) {
+	roots := []string{t.TempDir()}
+	if base := os.Getenv("SSHO_TEST_UNC_ROOT"); base != "" {
+		root, err := os.MkdirTemp(base, "export-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots = append(roots, root)
+		t.Cleanup(func() {
+			if err := os.RemoveAll(root); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	for _, root := range roots {
+		long := strings.Repeat("segment/", 36) + "visible"
+		for _, name := range []string{".ssho/private", "n/private", long} {
+			path := filepath.Join(root, name)
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("ok"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// A link to a hidden tree must not bypass first-component filtering.
+		if root == roots[0] {
+			if err := os.Symlink(filepath.Join(root, "n"), filepath.Join(root, "redirect")); err != nil {
+				t.Logf("cannot create reparse point under %s: %v", root, err)
+			}
+		}
+		client, _ := nativeFileServer(t, root, "--exclude-mount-tree")
+		if entries, err := client.ReadDir("/"); err != nil || len(entries) != 1 || entries[0].Name() != "segment" {
+			t.Fatalf("filtered listing: %v %v", entries, err)
+		}
+		if data, err := client.ReadFile(long); err != nil || string(data) != "ok" {
+			t.Fatalf("%s long path: %q %v", root, data, err)
+		}
+		names := []string{".ssho", "N", ".SSHO", "n", ".ssho.", "redirect"}
+		path, err := windows.UTF16PtrFromString(filepath.Join(root, ".ssho"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var short [1024]uint16
+		if n, err := windows.GetShortPathName(path, &short[0], uint32(len(short))); err == nil && n > 0 && int(n) < len(short) {
+			names = append(names, filepath.Base(windows.UTF16ToString(short[:n])))
+		}
+		for _, name := range names {
+			if _, err := client.Stat(name + "/private"); err == nil {
+				t.Fatalf("visible management alias %s", name)
+			}
+		}
+	}
 }

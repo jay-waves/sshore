@@ -37,7 +37,7 @@ On Linux substitute `linux-x64` for `windows-x64`.
 
 ```sh
 cmake --build --preset windows-x64 --target ssho ssho-native-tests ssho-sftp-probe ssho-export
-ctest --preset windows-x64 -R '^(mount-|integration-mount$)' --output-on-failure
+ctest --test-dir target/windows-x64 -R '^(mount-|integration-mount$)' --output-on-failure
 ```
 
 For [real Windows mounts](../tests/integration/mount_windows_test.go), build `ssho-mount`
@@ -47,8 +47,13 @@ and use a running WinFsp driver.
 bin="$PWD/target/windows-x64/bin"
 SSHO_TEST_WINDOWS_CLIENT="$bin/ssho.exe" SSHO_TEST_MOUNT="$bin/ssho-mount.exe" \
 SSHO_FS_SERVER="$bin/ssho-export.exe" go test -tags integration -count=1 \
-  -run '^Test(WindowsMount.*|MountWorkerShutdown)$' ./tests/integration
+  -run '^Test(WindowsMount.*|WindowsExportBoundaries|MountWorkerShutdown|ReverseMountDisconnect)$' ./tests/integration
 ```
+
+Set `SSHO_TEST_UNC_ROOT` to a writable UNC directory to repeat the Windows export checks on a
+share, including a WSL share. The test creates and removes its own subdirectory.
+On Linux, set `SSHO_TEST_MOUNT` to the FUSE worker and run the same shutdown and reverse mount
+tests with `ssho-export` beside the worker.
 
 Run the worker with `--stats` to collect cache hits, read and write batches, peak in-flight
 requests and per-opcode counts, wire bytes, total time and longest wait in nanoseconds.

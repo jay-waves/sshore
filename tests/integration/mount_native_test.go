@@ -28,6 +28,9 @@ import (
 )
 
 type nativeReadHandler struct {
+	replaceRoot                                                   string
+	cutWrite                                                      bool
+	writes                                                        atomic.Int32
 	home                                                          string
 	verifyUpdates                                                 bool
 	opens, closes                                                 atomic.Int32
@@ -50,6 +53,9 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 		frame := buf[:4+n]
 		if _, err := io.ReadFull(src, frame[4:]); err != nil {
 			return err
+		}
+		if h.replaceRoot != "" && frame[4] == byte(sshfx.PacketTypeInit) {
+			frame = bytes.Replace(frame, []byte("~/first"), []byte(h.replaceRoot), 1)
 		}
 		if n >= 9 {
 			length := int(binary.BigEndian.Uint32(frame[9:]))
@@ -75,6 +81,9 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 				case sshfx.PacketTypeClose:
 					h.closes.Add(1)
 				case sshfx.PacketTypeWrite:
+					if h.cutWrite && h.writes.Add(1) == 2 {
+						return disconnect()
+					}
 					if rejected && h.rejectedWrites.Add(1) == 2 {
 						// Preserve the request ID and force a permission error without writing.
 						frame = frame[:15]
@@ -167,8 +176,8 @@ func nativeMountCommand(t *testing.T, ctx context.Context, worker, remote, point
 	go func() {
 		err := serveNativeProbe(ctx, server, listener, config, handler)
 		if point == "reconnect-probe" {
-			// The first connection is deliberately cut mid-LSTAT.
-			err = serveNativeProbe(ctx, server, listener, config, &nativeReadHandler{home: handler.home})
+			// Cut the first connection during lookup or append.
+			err = serveNativeProbe(ctx, server, listener, config, handler)
 		}
 		done <- err
 	}()
@@ -211,7 +220,11 @@ func runNativeProbe(t *testing.T, root, fixture string, readOnly bool) ([]byte, 
 	if probe == "" {
 		t.Skip("set SSHO_SFTP_PROBE to the ssho-sftp-probe executable")
 	}
-	handler := &nativeReadHandler{home: mountTestRemotePath(root), verifyUpdates: fixture == "write-probe"}
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := &nativeReadHandler{home: mountTestRemotePath(root), verifyUpdates: fixture == "write-probe", cutWrite: fixture == "reconnect-probe" && !readOnly}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	cmd, wait := nativeMountCommand(t, ctx, probe, "~", fixture, readOnly, handler)
@@ -391,6 +404,26 @@ func testMountedShutdown(t *testing.T, stop string) {
 	if data, err := os.ReadFile(filepath.Join(root, "written")); err != nil || string(data) != "updated" {
 		t.Fatalf("write through mount %q: %v", data, err)
 	}
+	// Keep a writer active through teardown and require the kernel to release it.
+	file, err := os.OpenFile(filepath.Join(point, "busy"), os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := make([]byte, 65536)
+	if _, err := file.Write(block); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		defer file.Close()
+		for ctx.Err() == nil {
+			if _, err := file.WriteAt(block, 0); err != nil {
+				return
+			}
+		}
+	}()
 	switch stop {
 	case "disconnect":
 		// Keep the owner pipe open. Only transport loss should trigger unmount.
@@ -417,6 +450,11 @@ func testMountedShutdown(t *testing.T, stop string) {
 		}
 	case <-ctx.Done():
 		t.Fatal("export did not exit")
+	}
+	select {
+	case <-stopped:
+	case <-ctx.Done():
+		t.Fatal("writer stuck after unmount")
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("mount not released: %v", err)
@@ -578,4 +616,146 @@ func runNativeStream(t *testing.T, root, scenario string, options ...string) map
 		t.Fatalf("missing export counters: %s", stats.String())
 	}
 	return counts
+}
+
+func TestNativeMountRejectsChangedPeer(t *testing.T) {
+	probe := os.Getenv("SSHO_SFTP_PROBE")
+	if probe == "" {
+		t.Skip("set SSHO_SFTP_PROBE")
+	}
+	for _, change := range []string{"key", "account", "home", "root"} {
+		t.Run(change, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+			defer cancel()
+			cmd, listener, config := nativeSSHCommand(t, ctx, probe)
+			first, second := t.TempDir(), t.TempDir()
+			root := mountTestRemotePath(first)
+			if change == "root" {
+				root = "~/first"
+				second = first
+				for _, dir := range []string{"first", "other"} {
+					if err := os.Mkdir(filepath.Join(first, dir), 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			retry := &nativeReadHandler{home: mountTestRemotePath(second)}
+			if change == "root" {
+				retry.replaceRoot = "~/other"
+			}
+			cmd.Args = append(cmd.Args, "--managed", "--read-only", "--remote-root", root, "--mount-point", "reconnect-probe")
+			control, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer control.Close()
+			if _, err = io.WriteString(control, "test\nmount\n"); err != nil {
+				t.Fatal(err)
+			}
+			next := config
+			want := "Mount destination changed during reconnect"
+			if change == "account" {
+				// Only a different account is valid on the replacement server.
+				other := *config
+				other.PasswordCallback = func(peer ssh.ConnMetadata, _ []byte) (*ssh.Permissions, error) {
+					if peer.User() == "other" {
+						return nil, nil
+					}
+					return nil, fmt.Errorf("account unavailable")
+				}
+				next = &other
+				want = "SSH authentication failed"
+			}
+			if change == "key" {
+				_, unused, other := nativeSSHCommand(t, ctx, probe)
+				unused.Close()
+				next = other
+				want = "SSH host key mismatch"
+			}
+			server := filepath.Join(filepath.Dir(probe), "ssho-export"+filepath.Ext(probe))
+			done := make(chan error, 1)
+			go func() {
+				serveNativeProbe(ctx, server, listener, config, &nativeReadHandler{home: mountTestRemotePath(first)})
+				done <- serveNativeProbe(ctx, server, listener, next, retry)
+			}()
+			output, err := cmd.CombinedOutput()
+			listener.Close()
+			serverErr := <-done
+			if err == nil || ctx.Err() != nil || !bytes.Contains(output, []byte(want)) || bytes.Count(output, []byte("ready")) != 1 {
+				t.Fatalf("worker %v server %v: %s", err, serverErr, output)
+			}
+		})
+	}
+}
+
+func TestReverseMountDisconnect(t *testing.T) {
+	worker := os.Getenv("SSHO_TEST_MOUNT")
+	if worker == "" {
+		t.Skip("set SSHO_TEST_MOUNT")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	root, home := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "marker"), []byte("reverse"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd, listener, config := nativeSSHCommand(t, ctx, filepath.Join(filepath.Dir(worker), "ssho-export"+filepath.Ext(worker)))
+	cmd.Args = append(cmd.Args, "--root", root)
+	cmd.Stdin = strings.NewReader("test\n")
+	cmd.Stderr = os.Stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := make(chan net.Conn, 1)
+	done := make(chan error, 1)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cancel()
+		if cmd.ProcessState == nil {
+			cmd.Wait()
+		}
+	}()
+	go func() {
+		done <- serveNativeSSH(listener, config, "ssho-mount", func(ch ssh.Channel, raw net.Conn) error {
+			link <- raw
+			mount := exec.CommandContext(ctx, worker)
+			mount.Env = append(os.Environ(), "HOME="+home)
+			mount.Stdin, mount.Stdout, mount.Stderr = ch, ch, os.Stderr
+			return mount.Run()
+		})
+	}()
+	line, err := bufio.NewReader(out).ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, "ready ") {
+		t.Fatalf("reverse mount: %q %v", line, err)
+	}
+	point := strings.TrimSpace(strings.TrimPrefix(line, "ready "))
+	if data, err := os.ReadFile(filepath.Join(point, "marker")); err != nil || string(data) != "reverse" {
+		t.Fatalf("reverse read %q: %v", data, err)
+	}
+	if err := (<-link).Close(); err != nil {
+		t.Fatal(err)
+	}
+	exportErr := cmd.Wait()
+	mountErr := <-done
+	if ctx.Err() != nil || cmd.ProcessState == nil || exportErr == nil {
+		t.Fatalf("reverse shutdown: %v %v", exportErr, mountErr)
+	}
+	if _, err := os.Stat(point); !os.IsNotExist(err) {
+		t.Fatalf("reverse point %s not released: %v", point, err)
+	}
+}
+
+func TestNativeMountInterruptedAppend(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "after"), []byte("again"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, handler := runNativeProbe(t, root, "reconnect-probe", false)
+	data, err := os.ReadFile(filepath.Join(root, "partial"))
+	if err != nil || handler.writes.Load() != 2 || !bytes.Equal(data, bytes.Repeat([]byte("x"), 256<<10)) {
+		t.Fatalf("interrupted append: %d requests, %d bytes, %v", handler.writes.Load(), len(data), err)
+	}
 }

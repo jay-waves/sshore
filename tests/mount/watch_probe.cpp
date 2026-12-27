@@ -37,6 +37,13 @@ void probe_watch(sftp_mount &remote, str_view scenario, usize count) {
     attrs info{};
     if (remote.stat("/item", info) || info.filesize || !remote.metrics().watch_acks)
         throw std::runtime_error("missing directory subscription");
+    if (scenario == "watch-reset") {
+        // The carrier inserts a reset immediately before the first directory reply.
+        if (!remote.list("/") || !remote.metrics().resets || !remote.list("/") ||
+            remote.metrics().list_hits || !remote.list("/") || remote.metrics().list_hits != 1)
+            throw std::runtime_error("late directory reply survived reset");
+        return;
+    }
     if (scenario == "watch") {
         // Verify idle delivery before starting any further SFTP requests.
         change(remote, 1);
@@ -51,6 +58,23 @@ void probe_watch(sftp_mount &remote, str_view scenario, usize count) {
         }
         if (!remote.metrics().resets || remote.stat("/item", info) != -ENOENT)
             throw std::runtime_error("removal did not invalidate the tree");
+        std::filesystem::create_directory("from");
+        std::filesystem::create_directory("to");
+        std::filesystem::create_directory("from/entry");
+        remote.start_prefetch({});
+        if (!remote.list("/from") || !remote.list("/to") ||
+            remote.stat("/from/entry", info) || remote.stat("/to/entry", info) != -ENOENT)
+            throw std::runtime_error("cannot prime rename caches");
+        remote.stop_prefetch();
+        const auto changes = remote.metrics().changes;
+        std::filesystem::rename("from/entry", "to/entry");
+        until = timer::now() + 3s;
+        while (remote.stat("/from/entry", info) != -ENOENT || remote.stat("/to/entry", info) ||
+               remote.metrics().changes == changes) {
+            if (timer::now() >= until)
+                throw std::runtime_error("stale cross-directory rename");
+            std::this_thread::sleep_for(2ms);
+        }
     }
 
     sftp_file file{};

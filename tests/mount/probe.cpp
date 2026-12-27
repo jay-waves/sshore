@@ -82,7 +82,7 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
         if (!scenario)
             throw std::runtime_error("Missing mount probe scenario");
         fixture = scenario;
-        if (fixture == "watch" || fixture == "watch-change" || fixture == "watch-ack") {
+        if (fixture == "watch-reset" || fixture == "watch" || fixture == "watch-change" || fixture == "watch-ack") {
             const auto *value = std::getenv("SSHO_WATCH_COUNT");
             const auto count = value ? std::stoull(value) : 0;
             if (!count)
@@ -198,7 +198,16 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
         lifetime.announce(remote);
         attrs info{};
         if (first) {
-            if (!remote.stat("/disconnect", info) || remote.connected())
+            if (remote.read_write()) {
+                sftp_file file{};
+                str data(512 * 1024, 'x');
+                if (remote.open("/partial", file, O_CREAT | O_WRONLY | O_APPEND, 0600) ||
+                    remote.write(file, 0, data.data(), data.size()) >= 0)
+                    throw std::runtime_error("expected interrupted append");
+                remote.close(file);
+            } else if (!remote.stat("/disconnect", info))
+                throw std::runtime_error("unexpected disconnect lookup");
+            if (remote.connected())
                 throw std::runtime_error("expected transport loss");
             lifetime.disconnected = true;
         } else if (remote.stat("/after", info) || info.filesize != 5)

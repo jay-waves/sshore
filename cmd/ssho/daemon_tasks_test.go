@@ -143,3 +143,28 @@ func TestShutdownRejectsReplacement(t *testing.T) {
 		t.Fatalf("replacement accepted: %v", err)
 	}
 }
+
+func TestPrepareHostMountReplacesNestedRoot(t *testing.T) {
+	for _, windows := range []bool{false, true} {
+		parent, child := "/home", "/home/jay"
+		if windows {
+			parent, child = "C:/Users", "c:/users/Jay"
+		}
+		current := &daemonResourceTask{record: Resource{UID: 1, Kind: "mount"}}
+		nested := &daemonResourceTask{record: Resource{UID: 2, Kind: "mount"}, done: make(chan struct{})}
+		tasks := &daemonTasks{entries: map[TaskID]daemonTask{1: current, 2: nested}}
+		nested.stop = func() error { close(nested.done); return nil }
+		prepare := func(id TaskID, path string) error {
+			return tasks.prepareHostMount(id, "node", "192.0.2.7", path, windows)
+		}
+		if err := prepare(2, child); err != nil {
+			t.Fatal(err)
+		}
+		if err := prepare(1, parent); err != nil || !nested.expired() {
+			t.Fatalf("replace %s: %v", child, err)
+		}
+		if err := prepare(2, child); err == nil {
+			t.Fatalf("nested root accepted under %s", parent)
+		}
+	}
+}
