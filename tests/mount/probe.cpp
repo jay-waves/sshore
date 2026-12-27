@@ -1,8 +1,10 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include "mount_sftp.hpp"
+#include <algorithm>
 #include <cstdlib>
 #include <format>
+#include <future>
 #include <fcntl.h>
 #include <cerrno>
 #include <stdexcept>
@@ -82,6 +84,86 @@ static void create_file(sftp_mount &remote, const char *path, str_view data) {
         remote.write(file, 0, data.data(), data.size()) != int(data.size()))
         throw std::runtime_error(std::format("cannot create {}", path));
     remote.close(file);
+}
+
+static void expect_data(sftp_mount &remote, sftp_file file, str_view expected) {
+    str data(expected.size() + 1, 0);
+    if (remote.read(file, 0, data.data(), data.size()) != int(expected.size()) ||
+        !data.starts_with(expected))
+        throw std::runtime_error("unexpected file contents");
+    remote.close(file);
+}
+
+static void check_volume(sftp_mount &remote) {
+    auto root = remote.resolve(".");
+    filesystem_space space{};
+    if (!root || root->name != "/" || remote.space(space) || !space.f_blocks ||
+        space.f_bavail > space.f_bfree)
+        throw std::runtime_error("invalid export root or volume capacity");
+    create_file(remote, "/document.txt", "old document");
+    create_file(remote, "/replacement.txt", "replacement");
+    sftp_file old{}, current{};
+    if (remote.open("/document.txt", old) ||
+        remote.rename("/replacement.txt", "/document.txt", true) ||
+        remote.open("/document.txt", current))
+        throw std::runtime_error("cannot replace open document");
+    expect_data(remote, old, "old document");
+    expect_data(remote, current, "replacement");
+}
+
+static void check_directory(sftp_mount &remote) {
+    if (remote.mkdir("/sub", 0700))
+        throw std::runtime_error("cannot create subdirectory");
+    create_file(remote, "/数据", "abc");
+    auto items = remote.list("/");
+    if (!items || (*items)->size() != 2 ||
+        !std::ranges::any_of(**items, [](const auto &e) { return e.name == "sub" && e.info.directory; }) ||
+        !std::ranges::any_of(**items, [](const auto &e) { return e.name == "数据" && e.info.filesize == 3; }))
+        throw std::runtime_error("missing directory attributes");
+}
+
+static void check_append(sftp_mount &remote) {
+    auto append = [&](char value) {
+        sftp_file file{};
+        if (remote.open("/log", file, O_CREAT | O_APPEND | O_WRONLY, 0600))
+            throw std::runtime_error("cannot open append handle");
+        const str record(128, value);
+        for (int i = 0; i < 64; ++i)
+            if (remote.write(file, 0, record.data(), record.size()) != 128)
+                throw std::runtime_error("short append");
+        remote.close(file);
+    };
+    auto first = std::async(std::launch::async, append, 'A');
+    append('B');
+    first.get();
+    sftp_file file{};
+    str data(2 * 64 * 128 + 1, 0);
+    if (remote.open("/log", file) || remote.read(file, 0, data.data(), data.size()) != int(data.size() - 1))
+        throw std::runtime_error("incorrect append length");
+    remote.close(file);
+    const str a(128, 'A'), b(128, 'B');
+    int count = 0;
+    for (usize i = 0; i + 128 <= data.size(); i += 128) {
+        auto record = str_view(data).substr(i, 128);
+        if (record == a)
+            ++count;
+        else if (record != b)
+            throw std::runtime_error("torn append");
+    }
+    if (count != 64)
+        throw std::runtime_error("missing append records");
+}
+
+static void check_parent(sftp_mount &remote) {
+    sftp_file file{};
+    if (remote.open("../outside", file) != -EACCES)
+        throw std::runtime_error("parent lookup escaped export");
+}
+
+static void check_outside_link(sftp_mount &remote) {
+    sftp_file file{};
+    if (!remote.open("link/secret", file))
+        throw std::runtime_error("opened file outside export");
 }
 
 static void check_replaced_handles(sftp_mount &remote) {
@@ -247,6 +329,11 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
             {"replace-handles", check_replaced_handles},
             {"paths", check_paths},
             {"create", check_create},
+            {"append", check_append},
+            {"volume", check_volume},
+            {"directory", check_directory},
+            {"parent", check_parent},
+            {"outside-link", check_outside_link},
             {"handle-time", check_handle_time},
             {"resolve", check_resolve},
             {"resolve-link", check_resolve_link},

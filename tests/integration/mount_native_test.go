@@ -522,10 +522,6 @@ func TestNativeMountTypedRemoval(t *testing.T) {
 	}
 }
 
-type transferStats struct {
-	requests, received, sent int64
-}
-
 func TestNativeMountCancelStreamHandshake(t *testing.T) {
 	probe := os.Getenv("SSHO_SFTP_PROBE")
 	if probe == "" {
@@ -572,51 +568,6 @@ func TestNativeMountCancelStreamHandshake(t *testing.T) {
 		t.Fatalf("INIT %x, read %v, write %v, exit %v, context %v: %s",
 			init, readErr, writeErr, err, ctx.Err(), log.String())
 	}
-}
-
-func runNativeStream(t *testing.T, root, scenario string, options ...string) map[sshfx.PacketType]transferStats {
-	t.Helper()
-	probe, server := os.Getenv("SSHO_SFTP_PROBE"), os.Getenv("SSHO_FS_SERVER")
-	if probe == "" || server == "" {
-		t.Skip("set SSHO_SFTP_PROBE and SSHO_FS_SERVER")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	export := exec.CommandContext(ctx, server, append([]string{root, "--stats"}, options...)...)
-	var stats bytes.Buffer
-	export.Stderr = &stats
-	in, err := export.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := export.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := export.Start(); err != nil {
-		t.Fatal(err)
-	}
-	client := exec.CommandContext(ctx, probe)
-	client.Env = append(os.Environ(), "SSHO_MOUNT_SCENARIO="+scenario)
-	client.Stdin, client.Stdout, client.Stderr = out, in, os.Stderr
-	err = client.Run()
-	in.Close()
-	if serverErr := export.Wait(); err != nil || serverErr != nil {
-		t.Fatalf("probe %v, export %v: %s", err, serverErr, stats.String())
-	}
-	counts := make(map[sshfx.PacketType]transferStats)
-	for line := range strings.Lines(stats.String()) {
-		var op int
-		var stat transferStats
-		if _, err := fmt.Sscanf(line, "sftp op=%d requests=%d received=%d sent=%d",
-			&op, &stat.requests, &stat.received, &stat.sent); err == nil {
-			counts[sshfx.PacketType(op)] = stat
-		}
-	}
-	if len(counts) == 0 {
-		t.Fatalf("missing export counters: %s", stats.String())
-	}
-	return counts
 }
 
 func TestNativeMountRejectsChangedPeer(t *testing.T) {

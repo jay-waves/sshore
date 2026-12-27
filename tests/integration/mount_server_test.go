@@ -6,10 +6,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,17 +20,24 @@ import (
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
 
-func nativeFileServer(t *testing.T, root string, options ...string) (*sftp.Client, *mountTestRequests) {
+type transferStats struct {
+	requests, received, sent int64
+}
+
+type exportStats map[sshfx.PacketType]transferStats
+
+// Both clients use the export's counters, independent of how writes are framed.
+func startExport(t *testing.T, root string, options ...string) (context.Context, io.Reader, io.WriteCloser, func() exportStats) {
 	t.Helper()
 	server := os.Getenv("SSHO_FS_SERVER")
 	if server == "" {
 		t.Skip("set SSHO_FS_SERVER to the ssho-export executable")
 	}
-	// Keep the process alive until the client closes stdin during cleanup.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
-	cmd := exec.CommandContext(ctx, server, append([]string{root}, options...)...)
-	cmd.Stderr = os.Stderr
+	cmd := exec.CommandContext(ctx, server, append([]string{root, "--stats"}, options...)...)
+	var stats bytes.Buffer
+	cmd.Stderr = &stats
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -40,22 +49,60 @@ func nativeFileServer(t *testing.T, root string, options ...string) (*sftp.Clien
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
+	wait := sync.OnceFunc(func() {
 		in.Close()
 		if err := cmd.Wait(); err != nil {
-			t.Error(err)
+			t.Errorf("export %v: %s", err, stats.String())
 		}
 	})
-	requests := &mountTestRequests{ReadWriteCloser: struct {
-		io.Reader
-		io.WriteCloser
-	}{out, in}}
-	client, err := sftp.NewClientPipe(ctx, out, requests)
+	t.Cleanup(wait)
+	return ctx, out, in, func() exportStats {
+		wait()
+		counts := make(exportStats)
+		for line := range strings.Lines(stats.String()) {
+			var op int
+			var stat transferStats
+			if _, err := fmt.Sscanf(line, "sftp op=%d requests=%d received=%d sent=%d",
+				&op, &stat.requests, &stat.received, &stat.sent); err == nil {
+				counts[sshfx.PacketType(op)] = stat
+			}
+		}
+		if len(counts) == 0 {
+			t.Fatalf("missing export counters: %s", stats.String())
+		}
+		return counts
+	}
+}
+
+func nativeFileServer(t *testing.T, root string, options ...string) (*sftp.Client, func() exportStats) {
+	t.Helper()
+	ctx, out, in, stats := startExport(t, root, options...)
+	client, err := sftp.NewClientPipe(ctx, out, in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { client.Close() })
-	return client, requests
+	closeClient := sync.OnceFunc(func() { client.Close() })
+	t.Cleanup(closeClient)
+	return client, func() exportStats {
+		closeClient()
+		return stats()
+	}
+}
+
+func runNativeStream(t *testing.T, root, scenario string, options ...string) exportStats {
+	t.Helper()
+	probe := os.Getenv("SSHO_SFTP_PROBE")
+	if probe == "" {
+		t.Skip("set SSHO_SFTP_PROBE")
+	}
+	ctx, out, in, stats := startExport(t, root, options...)
+	client := exec.CommandContext(ctx, probe)
+	client.Env = append(os.Environ(), "SSHO_MOUNT_SCENARIO="+scenario)
+	client.Stdin, client.Stdout, client.Stderr = out, in, os.Stderr
+	if err := client.Run(); err != nil {
+		t.Fatalf("probe %s: %v", scenario, err)
+	}
+	return stats()
 }
 
 func TestNativeFileServerHandlesSurvivePathReplacement(t *testing.T) {
@@ -112,69 +159,18 @@ func TestNativeFileServerRejectsParentLookup(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(parent, "outside"), []byte("private"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	client, _ := nativeFileServer(t, root)
-	if _, err := client.Open("../outside"); !errors.Is(err, os.ErrPermission) {
-		t.Fatalf("parent lookup: %v", err)
-	}
+	runNativeStream(t, root, "parent")
 }
 
 func TestNativeFileServerDirectoryEntriesIncludeAttributes(t *testing.T) {
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, "sub"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "数据"), []byte("abc"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	client, requests := nativeFileServer(t, root)
-	items, err := client.ReadDir("/")
-	if err != nil || len(items) != 2 {
-		t.Fatalf("root entries %v: %v", items, err)
-	}
-	info, err := items[1].Info()
-	if err != nil || !items[0].IsDir() || info.Name() != "数据" || info.Size() != 3 {
-		t.Fatalf("directory attributes %v: %v", info, err)
-	}
-	if requests.byType[sshfx.PacketTypeLStat].Load()+requests.byType[sshfx.PacketTypeStat].Load() != 0 {
+	stats := runNativeStream(t, t.TempDir(), "directory")
+	if stats[sshfx.PacketTypeLStat].requests+stats[sshfx.PacketTypeStat].requests != 0 {
 		t.Fatal("enumeration repeated metadata lookups")
 	}
 }
 
 func TestNativeFileServerConcurrentAppend(t *testing.T) {
-	root := t.TempDir()
-	client, _ := nativeFileServer(t, root)
-	var wg sync.WaitGroup
-	for _, b := range []byte("AB") {
-		f, err := client.OpenFile("log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-		if err != nil {
-			t.Fatal(err)
-		}
-		wg.Go(func() {
-			defer f.Close()
-			for range 64 {
-				if _, err := f.Write(bytes.Repeat([]byte{b}, 128)); err != nil {
-					t.Error(err)
-					return
-				}
-			}
-		})
-	}
-	wg.Wait()
-	data, err := os.ReadFile(filepath.Join(root, "log"))
-	if err != nil || len(data) != 2*64*128 {
-		t.Fatalf("appended %d bytes: %v", len(data), err)
-	}
-	counts := map[byte]int{}
-	for len(data) > 0 {
-		if !bytes.Equal(data[:128], bytes.Repeat(data[:1], 128)) {
-			t.Fatal("torn append")
-		}
-		counts[data[0]]++
-		data = data[128:]
-	}
-	if counts['A'] != 64 || counts['B'] != 64 {
-		t.Fatal(counts)
-	}
+	runNativeStream(t, t.TempDir(), "append")
 }
 
 func TestNativeFileServerOutsideLink(t *testing.T) {
@@ -185,9 +181,9 @@ func TestNativeFileServerOutsideLink(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
 		t.Skip(err)
 	}
-	client, _ := nativeFileServer(t, root)
-	if f, err := client.Open("link/secret"); err == nil {
-		f.Close()
-		t.Fatal("opened file outside export")
-	}
+	runNativeStream(t, root, "outside-link")
+}
+
+func TestNativeFileServerVolume(t *testing.T) {
+	runNativeStream(t, t.TempDir(), "volume")
 }

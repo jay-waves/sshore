@@ -3,14 +3,11 @@
 package tests_test
 
 import (
-	"encoding/binary"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
@@ -44,7 +41,7 @@ func TestMountEndMarkers(t *testing.T) {
 	if !slices.Equal(names, expected) {
 		t.Fatal("ordinary v3 listing differs from fixture")
 	}
-	pages := counts.byType[sshfx.PacketTypeReadDir].Load()
+	pages := counts()[sshfx.PacketTypeReadDir].requests
 	stats := runNativeStream(t, root, "markers")
 	// The cursor stops after crossing 32 KiB, charging 32 bytes per name.
 	// Windows can return a shorter native batch.
@@ -58,21 +55,4 @@ func TestMountEndMarkers(t *testing.T) {
 	if stats[sshfx.PacketTypeRead].requests != 11 || stats[sshfx.PacketTypeWrite].requests != 9 {
 		t.Fatalf("unexpected transfer request counts: %v", stats)
 	}
-}
-
-type mountTestRequests struct {
-	io.ReadWriteCloser
-	byType    [256]atomic.Int64
-	remaining int
-}
-
-func (c *mountTestRequests) Write(p []byte) (int, error) {
-	// The SFTP wire sends a complete header first, then any separate payload.
-	if c.remaining == 0 {
-		c.byType[p[4]].Add(1)
-		c.remaining = 4 + int(binary.BigEndian.Uint32(p[:4]))
-	}
-	n, err := c.ReadWriteCloser.Write(p)
-	c.remaining -= n
-	return n, err
 }

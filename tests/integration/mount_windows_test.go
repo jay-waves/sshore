@@ -20,43 +20,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func TestWindowsMountFileOperations(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	const oldData, newData = "old document", "replacement"
-	for name, data := range map[string]string{"document.txt": oldData, "replacement.txt": newData} {
-		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	client, _ := nativeFileServer(t, root)
-	remote, err := client.RealPath(".")
-	if err != nil || remote != "/" {
-		t.Fatalf("resolve native directory: %q, %v", remote, err)
-	}
-	if stat, err := client.StatVFS(remote); err != nil || stat.Blocks == 0 || stat.BlocksAvail > stat.BlocksFree {
-		t.Fatalf("directory capacity: %+v, %v", stat, err)
-	}
-	document, replacement := "/document.txt", "/replacement.txt"
-	old, err := client.Open(document)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer old.Close()
-	if err := client.Rename(replacement, document); err != nil {
-		t.Fatal(err)
-	}
-	if data, err := io.ReadAll(old); err != nil || string(data) != oldData {
-		t.Fatalf("original open handle: %q, %v", data, err)
-	}
-	if data, err := client.ReadFile(document); err != nil || string(data) != newData {
-		t.Fatalf("replaced document: %q, %v", data, err)
-	}
-}
-
-// Check what Windows reports, independently of SFTP write enforcement.
 func checkVolumeFlags(t *testing.T, point string, readOnly bool) {
 	t.Helper()
 	root, err := windows.UTF16PtrFromString(filepath.VolumeName(point) + `\`)
