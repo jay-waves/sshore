@@ -36,7 +36,8 @@ void probe_watch(sftp_mount &remote, str_view scenario, usize count) {
             fs::create_directory(std::to_string(i));
     }
     attrs info{};
-    if (remote.stat("/item", info) || info.filesize || !remote.metrics().watch_acks)
+    if (scenario.starts_with("watch") &&
+        (remote.stat("/item", info) || info.filesize || !remote.metrics().watch_acks))
         throw std::runtime_error("missing directory subscription");
     if (scenario == "watch-reset") {
         // The carrier inserts a reset immediately before the first directory reply.
@@ -114,8 +115,24 @@ void probe_watch(sftp_mount &remote, str_view scenario, usize count) {
             auto path = "/" + std::to_string(i % (watch_limit + 1)) + "/absent";
             if (remote.stat(path, info) != -ENOENT)
                 throw std::runtime_error("unexpected watch target");
-        } else {
+        } else if (scenario == "stat") {
+            if (remote.stat("/item", info) || info.filesize != 14)
+                throw std::runtime_error("incorrect file size");
+        } else if (scenario == "readdir") {
+            auto entries = remote.list("/");
+            if (!entries || (*entries)->size() != 2)
+                throw std::runtime_error("incorrect listing");
+        } else if (scenario == "open-small-read") {
+            sftp_file small{};
+            char data[14]{};
+            if (remote.open("/item", small) || remote.read(small, 0, data, sizeof(data)) != 14 ||
+                str_view(data, 14) != "short document")
+                throw std::runtime_error("invalid small read");
+            remote.close(small);
+        } else if (scenario == "watch-change") {
             change(remote, i + 1);
+        } else {
+            throw std::runtime_error("unknown benchmark");
         }
         samples.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(timer::now() - before).count());
     }
@@ -126,10 +143,12 @@ void probe_watch(sftp_mount &remote, str_view scenario, usize count) {
     remote.close(file);
     const auto &stats = remote.metrics();
     if (failed || stats.watch_errors ||
-        (scenario == "watch-ack" ? stats.watch_acks < count + 1 : stats.changes < count))
+        (scenario == "watch-ack" && stats.watch_acks < count + 1) ||
+        (scenario == "watch-change" && stats.changes < count))
         throw std::runtime_error("incomplete native watch benchmark");
     std::ranges::sort(samples);
     std::cerr << std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count()
-              << ' ' << samples[(95 * count - 1) / 100] << ' ' << transferred << '\n';
+              << ' ' << samples[(50 * count - 1) / 100] << ' ' << samples[(95 * count - 1) / 100]
+              << ' ' << samples[(99 * count - 1) / 100] << ' ' << transferred << '\n';
 }
 } // namespace ssho

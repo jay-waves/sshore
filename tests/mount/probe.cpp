@@ -252,6 +252,15 @@ static void check_resolve_link(sftp_mount &remote) {
         throw std::runtime_error("realpath-stat followed a forbidden link");
 }
 
+void check_listing(vec<str> names) {
+    if (names.size() != 640)
+        throw std::runtime_error("incomplete directory");
+    std::ranges::sort(names);
+    for (int i = 0; i < 640; ++i)
+        if (names[i] != std::format("{:04}-{}", i, str(100, 'x')))
+            throw std::runtime_error("incorrect directory page");
+}
+
 template<bool markers>
 static void check_transfer(sftp_mount &remote) {
     constexpr int size = 2 * 1024 * 1024;
@@ -277,15 +286,12 @@ static void check_transfer(sftp_mount &remote) {
         throw std::runtime_error("append or seek after EOF failed");
     remote.close(file);
     auto listing = remote.list("/listing");
-    if (!listing || (*listing)->size() != 640)
+    if (!listing)
         throw std::runtime_error("incomplete directory");
     vec<str> names;
     for (const auto &item : **listing)
         names.push_back(item.name);
-    std::ranges::sort(names);
-    for (int i = 0; i < 640; ++i)
-        if (names[i] != std::format("{:04}-{}", i, str(100, 'x')))
-            throw std::runtime_error("incorrect directory page");
+    check_listing(std::move(names));
 }
 
 static void check_remove(sftp_mount &remote) {
@@ -348,11 +354,11 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
                 return 0;
             }
         }
-        if (fixture == "watch-reset" || fixture == "watch" || fixture == "watch-change" || fixture == "watch-ack") {
-            const auto *value = std::getenv("SSHO_WATCH_COUNT");
+        if (fixture.starts_with("watch") || fixture == "stat" || fixture == "readdir" || fixture == "open-small-read") {
+            const auto *value = std::getenv("SSHO_MOUNT_COUNT");
             const auto count = value ? std::stoull(value) : 0;
             if (!count)
-                throw std::runtime_error("Missing watch sample count");
+                throw std::runtime_error("Missing mount sample count");
             probe_watch(remote, fixture, count);
             return 0;
         }

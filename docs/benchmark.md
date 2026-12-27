@@ -80,8 +80,10 @@ Across 42 Linux PTY captures, a 256-byte cutoff saved 2.03% of stream bytes. Rai
 
 ## Mount change notifications
 
-Set `SSHO_FS_SERVER` to the native export worker for `BenchmarkMountResponsiveness`.
-Its ordinary Go client provides a baseline. Native scheduling counters come from `--stats`.
+Set `SSHO_FS_SERVER` and `SSHO_SFTP_PROBE` to the native export and probe executables for
+`BenchmarkMountResponsiveness`. All scenarios use one background download on the native session.
+Bulk throughput counts completed application reads. The former Go baseline used 32 readers and
+counted wire bytes, so the two series are not directly comparable.
 The following historical measurements predate the native worker.
 
 Under 32 concurrent readers on paced Linux loopback TCP, moving directory watches from a

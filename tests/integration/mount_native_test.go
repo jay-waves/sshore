@@ -24,7 +24,6 @@ import (
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 
-	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -55,15 +54,15 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 		if _, err := io.ReadFull(src, frame[4:]); err != nil {
 			return err
 		}
-		if h.replaceRoot != "" && frame[4] == byte(sshfx.PacketTypeInit) {
+		if h.replaceRoot != "" && frame[4] == fxpInit {
 			frame = bytes.Replace(frame, []byte("~/first"), []byte(h.replaceRoot), 1)
 		}
 		if n >= 9 {
 			length := int(binary.BigEndian.Uint32(frame[9:]))
 			if length <= len(frame)-13 {
 				name, body := string(frame[13:13+length]), frame[13+length:]
-				switch sshfx.PacketType(frame[4]) {
-				case sshfx.PacketTypeLStat:
+				switch frame[4] {
+				case fxpLStat:
 					switch name {
 					case "/disconnect":
 						return disconnect()
@@ -72,16 +71,16 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 					case "/document":
 						h.document.Add(1)
 					}
-				case sshfx.PacketTypeExtended:
+				case fxpExtended:
 					if name == "open-stat@jay-waves.github.io" {
 						h.opens.Add(1)
 					}
-				case sshfx.PacketTypeOpen:
+				case fxpOpen:
 					h.opens.Add(1)
 					rejected = h.verifyUpdates && name == "/rejected"
-				case sshfx.PacketTypeClose:
+				case fxpClose:
 					h.closes.Add(1)
-				case sshfx.PacketTypeWrite:
+				case fxpWrite:
 					if h.cutWrite && h.writes.Add(1) == 2 {
 						return disconnect()
 					}
@@ -89,18 +88,18 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 						// Preserve the request ID and force a permission error without writing.
 						frame = frame[:15]
 						binary.BigEndian.PutUint32(frame, 11)
-						frame[4] = byte(sshfx.PacketTypeLStat)
+						frame[4] = fxpLStat
 						binary.BigEndian.PutUint32(frame[9:], 2)
 						copy(frame[13:], "..")
 					}
-				case sshfx.PacketTypeSetStat:
+				case fxpSetStat:
 					if h.verifyUpdates && name == "/result" {
 						h.pathUpdates.Add(1)
 						if len(body) < 4 || binary.BigEndian.Uint32(body)&9 != 9 {
 							return fmt.Errorf("split path update")
 						}
 					}
-				case sshfx.PacketTypeFSetStat:
+				case fxpFSetStat:
 					if h.verifyUpdates && len(body) >= 12 && binary.BigEndian.Uint64(body[4:]) == 4 {
 						h.handleUpdates.Add(1)
 						if binary.BigEndian.Uint32(body)&13 != 13 {
@@ -464,7 +463,7 @@ func testMountedShutdown(t *testing.T, stop string) {
 
 func TestNativeMountSnappy(t *testing.T) {
 	stats := runNativeStream(t, t.TempDir(), "snappy")
-	read, written := stats[sshfx.PacketTypeRead].sent, stats[sshfx.PacketTypeWrite].received
+	read, written := stats[fxpRead].sent, stats[fxpWrite].received
 	t.Logf("SFTP bytes for 2 MiB: read %d, write %d", read, written)
 	if read <= 0 || written <= 0 || read >= 1<<20 || written >= 1<<20 {
 		t.Fatalf("expected compressed DATA and WRITE packets: %v", stats)
@@ -483,7 +482,7 @@ func TestNativeMountOpenStat(t *testing.T) {
 		}
 	}
 	stats := runNativeStream(t, root, "open-stat", "--read-only")
-	for _, op := range []sshfx.PacketType{sshfx.PacketTypeOpen, sshfx.PacketTypeFStat} {
+	for _, op := range []int{fxpOpen, fxpFStat} {
 		if stats[op].requests != 0 {
 			t.Fatalf("unexpected round trip: %v", stats)
 		}

@@ -16,7 +16,7 @@ target_include_directories(ssho-sftp PUBLIC . PRIVATE ${mount_io})
 target_link_libraries(ssho-sftp PUBLIC ssho-transport unordered_dense::unordered_dense
     PRIVATE snappy crc32c)
 
-add_executable(ssho-mount ${mount_platform}/client.cpp)
+add_executable(ssho-mount main.cpp ${mount_platform}/client.cpp)
 target_include_directories(ssho-mount PRIVATE ${mount_io})
 target_link_libraries(ssho-mount PRIVATE ssho-sftp)
 

@@ -127,5 +127,6 @@ struct mount_lifetime {
     void announce(sftp_mount &);
     void wait(sftp_mount &, std::stop_token = {});
 };
+int mount_main(int argc, char **argv);
 int serve_mount(sftp_mount &, str, mount_lifetime &);
 } // namespace ssho

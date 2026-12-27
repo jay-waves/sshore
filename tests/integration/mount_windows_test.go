@@ -434,26 +434,14 @@ func TestWindowsExportBoundaries(t *testing.T) {
 				t.Logf("cannot create reparse point under %s: %v", root, err)
 			}
 		}
-		client, _ := nativeFileServer(t, root, "--exclude-mount-tree")
-		if entries, err := client.ReadDir("/"); err != nil || len(entries) != 1 || entries[0].Name() != "segment" {
-			t.Fatalf("filtered listing: %v %v", entries, err)
-		}
-		if data, err := client.ReadFile(long); err != nil || string(data) != "ok" {
-			t.Fatalf("%s long path: %q %v", root, data, err)
-		}
-		names := []string{".ssho", "N", ".SSHO", "n", ".ssho.", "redirect"}
 		path, err := windows.UTF16PtrFromString(filepath.Join(root, ".ssho"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		var short [1024]uint16
 		if n, err := windows.GetShortPathName(path, &short[0], uint32(len(short))); err == nil && n > 0 && int(n) < len(short) {
-			names = append(names, filepath.Base(windows.UTF16ToString(short[:n])))
+			t.Setenv("SSHO_TEST_SHORT_NAME", filepath.Base(windows.UTF16ToString(short[:n])))
 		}
-		for _, name := range names {
-			if _, err := client.Stat(name + "/private"); err == nil {
-				t.Fatalf("visible management alias %s", name)
-			}
-		}
+		runNativeStream(t, root, "v3-boundaries", "--exclude-mount-tree")
 	}
 }

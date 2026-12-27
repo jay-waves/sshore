@@ -6,8 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
 )
 
 func TestMountRealPathStat(t *testing.T) {
@@ -20,8 +18,8 @@ func TestMountRealPathStat(t *testing.T) {
 	}
 	counts := runNativeStream(t, root, "resolve")
 	// One limits request, one root resolution and four explicit lookups.
-	if counts[sshfx.PacketTypeExtended].requests != 6 || counts[sshfx.PacketTypeRealPath].requests != 0 ||
-		counts[sshfx.PacketTypeStat].requests != 0 || counts[sshfx.PacketTypeLStat].requests != 0 {
+	if counts[fxpExtended].requests != 6 || counts[fxpRealPath].requests != 0 ||
+		counts[fxpStat].requests != 0 || counts[fxpLStat].requests != 0 {
 		t.Fatalf("expected one realpath-stat per lookup: %v", counts)
 	}
 	t.Run("reject links inside the export", func(t *testing.T) {

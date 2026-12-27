@@ -49,7 +49,7 @@ void ssho::mount_lifetime::wait(sftp_mount &remote, std::stop_token stop) {
 }
 
 namespace {
-int run(int argc, char **argv) {
+int run_mount(int argc, char **argv) {
     cxxopts::Options options("ssho-mount", "SFTP mount");
     options.add_options()("h,help", "Show help")
         ("mount-point", "Local mount point", cxxopts::value<std::string>())
@@ -141,10 +141,10 @@ int run(int argc, char **argv) {
 }
 } // namespace
 
-int main(int argc, char **argv) {
+int ssho::mount_main(int argc, char **argv) {
     spdlog::set_default_logger(spdlog::stderr_color_mt("mount"));
     try {
-        return run(argc, argv);
+        return run_mount(argc, argv);
     } catch (const cxxopts::exceptions::exception &error) {
         spdlog::error("{}", error.what());
     } catch (const std::invalid_argument &error) {

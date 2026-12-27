@@ -7,5 +7,5 @@ if(WIN32)
     target_link_libraries(ssho-native-tests PRIVATE WinFsp)
 endif()
 
-add_executable(ssho-sftp-probe EXCLUDE_FROM_ALL probe.cpp watch_probe.cpp)
+add_executable(ssho-sftp-probe EXCLUDE_FROM_ALL probe.cpp watch_probe.cpp v3_probe.cpp)
 target_link_libraries(ssho-sftp-probe PRIVATE ssho-sftp)

@@ -3,28 +3,42 @@ package mountfixture
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
 
-// RunWatch connects the native workers over an optionally rate-limited pipe.
-func RunWatch(t testing.TB, scenario string, count int, wrap func(net.Conn) net.Conn) []byte {
+// RunProbe connects the native workers over an optionally rate-limited pipe.
+func RunProbe(t testing.TB, scenario string, count int, wrap func(net.Conn) net.Conn) []byte {
 	t.Helper()
 	probe, server := os.Getenv("SSHO_SFTP_PROBE"), os.Getenv("SSHO_FS_SERVER")
 	if probe == "" || server == "" {
 		t.Skip("set SSHO_SFTP_PROBE and SSHO_FS_SERVER")
 	}
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "bulk"), make([]byte, 2<<20), 0600); err != nil {
+	bulk := make([]byte, 2<<20)
+	if scenario != "watch" && scenario != "watch-reset" {
+		// Keep compression from bypassing the benchmark's bandwidth limit.
+		rand.Read(bulk)
+	}
+	if err := os.WriteFile(filepath.Join(root, "bulk"), bulk, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "item"), nil, 0600); err != nil {
+	// Writable sessions bypass the read-only metadata cache during foreground benchmarks.
+	item := []byte("short document")
+	var options []string
+	if strings.HasPrefix(scenario, "watch") {
+		item = nil
+		options = []string{"--read-only"}
+	}
+	if err := os.WriteFile(filepath.Join(root, "item"), item, 0600); err != nil {
 		t.Fatal(err)
 	}
 	probe, err := filepath.Abs(probe)
@@ -41,10 +55,10 @@ func RunWatch(t testing.TB, scenario string, count int, wrap func(net.Conn) net.
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- ServeNative(ctx, server, root, peer, "--read-only")
+		done <- ServeNative(ctx, server, root, peer, options...)
 	}()
 	cmd := exec.CommandContext(ctx, probe)
-	cmd.Env = append(os.Environ(), "SSHO_MOUNT_SCENARIO="+scenario, "SSHO_WATCH_COUNT="+strconv.Itoa(count))
+	cmd.Env = append(os.Environ(), "SSHO_MOUNT_SCENARIO="+scenario, "SSHO_MOUNT_COUNT="+strconv.Itoa(count))
 	cmd.Dir = root
 	var log bytes.Buffer
 	cmd.Stdout, cmd.Stderr = local, &log
@@ -62,7 +76,7 @@ func RunWatch(t testing.TB, scenario string, count int, wrap func(net.Conn) net.
 	err = cmd.Wait()
 	local.Close()
 	if serverErr := <-done; err != nil || serverErr != nil {
-		t.Fatalf("watch probe: %v, export: %v: %s", err, serverErr, log.String())
+		t.Fatalf("mount probe: %v, export: %v: %s", err, serverErr, log.String())
 	}
 	return log.Bytes()
 }
