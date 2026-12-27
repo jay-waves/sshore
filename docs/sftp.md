@@ -34,5 +34,6 @@ one such notification. SSH stderr carries diagnostics only.
 The account daemon starts the local worker and owns its control pipe.
 Home exports hide the mount tree and the account management directory.
 
-See [native mount behavior](mount.md), the [client](../mount/mount_sftp.cpp), and the
-[export handler](../mount/mount_server.cpp).
+See [native mount behavior](mount.md), the [client](../mount/mount_sftp.cpp),
+[batched transfers](../mount/mount_transfer.cpp), [export handler](../mount/mount_server.cpp),
+and [packet encoding](../mount/export_packet.hpp).

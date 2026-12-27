@@ -28,6 +28,16 @@ inline constexpr str_view directory_watch = "directory-watch@jay-waves.github.io
 inline constexpr u8 directory_change = 210;
 inline constexpr usize watch_limit = 128;
 
+// Requests may be home-relative. The resolved paths in the reply are absolute.
+inline bool valid_mount_root(str_view path) {
+    return !path.empty() && path.size() <= max_root && !path.contains('\0') &&
+           path.find_first_of("\r\n") == path.npos;
+}
+
+inline bool valid_resolved_root(str_view path) {
+    return path.starts_with('/') && valid_mount_root(path);
+}
+
 inline bool valid_export_path(str_view name) {
     if (name == "/")
         return true;

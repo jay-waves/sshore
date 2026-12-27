@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 
 	sshfx "github.com/pkg/sftp/v2/encoding/ssh/filexfer"
@@ -693,6 +694,11 @@ func TestReverseMountDisconnect(t *testing.T) {
 	if worker == "" {
 		t.Skip("set SSHO_TEST_MOUNT")
 	}
+	t.Run("direct", func(t *testing.T) { testReverseDisconnect(t, worker, false) })
+	t.Run("managed", func(t *testing.T) { testReverseDisconnect(t, worker, true) })
+}
+
+func testReverseDisconnect(t *testing.T, worker string, managed bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	root, home := t.TempDir(), t.TempDir()
@@ -701,7 +707,16 @@ func TestReverseMountDisconnect(t *testing.T) {
 	}
 	cmd, listener, config := nativeSSHCommand(t, ctx, filepath.Join(filepath.Dir(worker), "ssho-export"+filepath.Ext(worker)))
 	cmd.Args = append(cmd.Args, "--root", root)
-	cmd.Stdin = strings.NewReader("test\n")
+	command := "ssho-mount"
+	if managed {
+		cmd.Args = append(cmd.Args, "--managed")
+		command = "ssho dial --stdio"
+	}
+	control, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
 	cmd.Stderr = os.Stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -718,8 +733,30 @@ func TestReverseMountDisconnect(t *testing.T) {
 			cmd.Wait()
 		}
 	}()
+	if _, err := io.WriteString(control, "test\n"); err != nil {
+		t.Fatal(err)
+	}
+	registration := []byte(`{"operation":"mount"}`)
+	if managed {
+		if err := sshio.WriteControlFrame(control, registration, 8192); err != nil {
+			t.Fatal(err)
+		}
+	}
 	go func() {
-		done <- serveNativeSSH(listener, config, "ssho-mount", func(ch ssh.Channel, raw net.Conn) error {
+		done <- serveNativeSSH(listener, config, command, func(ch ssh.Channel, raw net.Conn) error {
+			if managed {
+				// The dial endpoint reads one registration before handing the stream to SFTP.
+				if _, err := ch.Write([]byte{1}); err != nil {
+					return err
+				}
+				if err := sshio.WriteControlFrame(ch, []byte("{}"), 69632); err != nil {
+					return err
+				}
+				body, err := sshio.ReadControlFrame(ch, 8192)
+				if err != nil || !bytes.Equal(body, registration) {
+					return fmt.Errorf("registration %q: %v", body, err)
+				}
+			}
 			link <- raw
 			mount := exec.CommandContext(ctx, worker)
 			mount.Env = append(os.Environ(), "HOME="+home)

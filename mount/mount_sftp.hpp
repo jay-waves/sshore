@@ -11,6 +11,7 @@
 #include <future>
 #include <iosfwd>
 #include <optional>
+#include <span>
 #include <stop_token>
 
 struct sftp_file_struct;
@@ -66,7 +67,15 @@ class sftp_mount {
         u64 watch_acks{}, watch_errors{}, changes{}, resets{};
         u64 stat_hits{}, list_hits{}, read_hits{}, read_bytes{}, write_bytes{}, batches{}, write_batches{};
     } stats;
+    struct transfer_result {
+        int count;
+        bool eof;
+    };
+    template<class Byte>
+    task<transfer_result> transfer_window(sftp_file, u64 offset, std::span<Byte>);
+    transfer_result run_batch(task<transfer_result>);
     int error() const;
+    void read_identity(bool measure);
     void initialize(bool measure, const str &request);
     struct directory_prefetch;
     box<directory_prefetch> prefetch;

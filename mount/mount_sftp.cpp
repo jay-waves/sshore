@@ -7,31 +7,18 @@
 #include "mount_protocol.hpp"
 #include <libssh/sftp.h>
 
-#include <boost/capy/ex/run_async.hpp>
-#include <boost/capy/when_any.hpp>
-#include <boost/corosio/delay.hpp>
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
-#include <concepts>
 #include <ostream>
-#include <span>
 #include <fcntl.h>
 #include <stdexcept>
-#include <type_traits>
 
 namespace ssho {
 namespace {
 using namespace std::chrono_literals;
-using std::span;
 using attributes = box<sftp_attributes_struct, decltype([](sftp_attributes a) { sftp_attributes_free(a); })>;
 using ssh_string_ptr = box<char, decltype([](char *s) { ssh_string_free_char(s); })>;
-
-// Caller owns the session exclusively until the batch has drained.
-struct transfer_result {
-    int count;
-    bool eof;
-};
 
 opt<attrs> describe(sftp_attributes a) {
     const bool link = a->type == SSH_FILEXFER_TYPE_SYMLINK;
@@ -43,21 +30,12 @@ opt<attrs> describe(sftp_attributes a) {
                  a->atime, a->permissions & 07777, link};
 }
 
-task<results<>> readable(csio::tcp_socket &socket) {
-    auto [ec] = co_await socket.wait(csio::wait_type::read);
-    co_return {ec};
-}
-
-task<results<>> deadline(steady_clock::time_point expires) {
-    auto [ec] = co_await csio::delay(expires);
-    co_return {ec};
-}
 } // namespace
 
 sftp_mount::sftp_mount(csio::io_context &ctx, csio::tcp_socket &sock, ssh_session session,
                        const str &path, bool rw, bool measure)
     : context(ctx), socket(&sock), sftp(nullptr, sftp_free), writable(rw) {
-    if (path.empty() || path.size() > max_root || path.contains('\0') || path.find_first_of("\r\n") != path.npos)
+    if (!valid_mount_root(path))
         throw std::invalid_argument("Invalid mount root");
     auto channel = execute(session, "ssho-export");
     sftp.reset(sftp_new_channel(session, channel.get()));
@@ -105,9 +83,45 @@ void sftp_mount::report(std::ostream &out) const {
     out << "]}" << std::endl;
 }
 
+static str_view identity_field(str_view &fields) {
+    const auto end = fields.find('\n');
+    if (end == fields.npos)
+        throw std::runtime_error("Missing ssho-export v1 identity");
+    auto field = fields.substr(0, end);
+    fields.remove_prefix(end + 1);
+    return field;
+}
+
+void sftp_mount::read_identity(bool measure) {
+    str_view identity;
+    for (unsigned i = 0; i < sftp_extensions_get_count(sftp.get()); ++i)
+        if (sftp_extensions_get_name(sftp.get(), i) == mount_identity)
+            identity = sftp_extensions_get_data(sftp.get(), i);
+    if (identity.size() < 3 || (identity[0] != 'r' && identity[0] != 'w') ||
+        (identity[1] != '0' && identity[1] != '1') || (socket && writable != (identity[0] == 'w')))
+        throw std::runtime_error("Invalid ssho-export v1 identity");
+    writable = identity[0] == 'w';
+    report_stats = measure || (!socket && identity[1] == '1');
+    identity.remove_prefix(2);
+
+    // Reverse exports have already selected their root and send only a hostname.
+    hostname = socket ? identity_field(identity) : identity;
+    if (hostname.empty() || hostname.size() > 255 || hostname == "." || hostname == ".." ||
+        hostname.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != str::npos)
+        throw std::runtime_error("Invalid export host");
+    if (!socket)
+        return;
+    const auto platform = identity_field(identity);
+    windows_paths = platform == "windows";
+    if (!windows_paths && platform != "unix")
+        throw std::runtime_error("Invalid export platform");
+    home = identity_field(identity);
+    root = identity;
+    if (!valid_resolved_root(home) || !valid_resolved_root(root))
+        throw std::runtime_error("Invalid export directory");
+}
+
 void sftp_mount::initialize(bool measure, const str &request) {
-    if (!sftp)
-        throw std::bad_alloc{};
     // Count negotiation traffic even before a reverse export returns its flags.
     if (measure || !socket) {
         sftp->clock_ns = []() -> uint64_t {
@@ -124,43 +138,9 @@ void sftp_mount::initialize(bool measure, const str &request) {
     sftp->ssho_mount = nullptr;
     if (rc != SSH_OK)
         throw std::runtime_error("Cannot initialize ssho-export");
-    str_view identity;
-    for (unsigned i = 0; i < sftp_extensions_get_count(sftp.get()); ++i)
-        if (sftp_extensions_get_name(sftp.get(), i) == mount_identity)
-            identity = sftp_extensions_get_data(sftp.get(), i);
-    if (identity.size() < 3 || (identity[0] != 'r' && identity[0] != 'w') ||
-        (identity[1] != '0' && identity[1] != '1') || (socket && writable != (identity[0] == 'w')))
-        throw std::runtime_error("Invalid ssho-export v1 identity");
-    writable = identity[0] == 'w';
-    report_stats = measure || (!socket && identity[1] == '1');
-    identity.remove_prefix(2);
+    read_identity(measure);
     if (!report_stats)
         sftp->clock_ns = nullptr;
-    if (socket) {
-        auto field = [&] {
-            auto end = identity.find('\n');
-            if (end == identity.npos)
-                throw std::runtime_error("Missing ssho-export v1 identity");
-            str result(identity.substr(0, end));
-            identity.remove_prefix(end + 1);
-            return result;
-        };
-        hostname = field();
-        auto platform = field();
-        home = field();
-        root = identity;
-        windows_paths = platform == "windows";
-        if (!windows_paths && platform != "unix")
-            throw std::runtime_error("Invalid export platform");
-        for (str_view dir : {str_view(home), str_view(root)})
-            if (!dir.starts_with('/') || dir.size() > max_root || dir.find_first_of("\r\n") != dir.npos)
-                throw std::runtime_error("Invalid export directory");
-    } else {
-        hostname = identity;
-    }
-    if (hostname.empty() || hostname.size() > 255 || hostname == "." || hostname == ".." ||
-        hostname.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != str::npos)
-        throw std::runtime_error("Invalid export host");
     for (auto name : {realpath_stat, end_markers, limits_extension, writable ? update_stat : open_stat})
         if (!sftp_extension_supported(sftp.get(), name.data(), "1"))
             throw std::runtime_error("Incompatible ssho-export: " + str(name));
@@ -211,8 +191,8 @@ bool sftp_mount::connected() {
                     !ssh_channel_is_eof(sftp->channel));
 }
 
-static int status_error(sftp_session session) {
-    switch (sftp_get_error(session)) {
+int sftp_mount::error() const {
+    switch (sftp_get_error(sftp.get())) {
     case SSH_FX_NO_SUCH_FILE:
     case SSH_FX_NO_SUCH_PATH: return -ENOENT;
     case SSH_FX_PERMISSION_DENIED: return -EACCES;
@@ -221,10 +201,6 @@ static int status_error(sftp_session session) {
     case SSH_FX_OP_UNSUPPORTED: return -EOPNOTSUPP;
     default: return -EIO;
     }
-}
-
-int sftp_mount::error() const {
-    return status_error(sftp.get());
 }
 
 result<bool, int> sftp_mount::match_sha256(const str &path, const arr<u8, 32> &digest) {
@@ -415,114 +391,6 @@ int sftp_mount::open(const str &path, sftp_file &handle, int flags, unsigned mod
     return 0;
 }
 
-// Bound request count separately from bytes for peers advertising tiny blocks.
-// The blocking stdio peer must be able to return replies while we submit.
-template<class Byte>
-static task<transfer_result> transfer_window(csio::tcp_socket *socket, sftp_file file, u64 offset,
-                                             span<Byte> data, usize block, const session_queue &queue,
-                                             str *encoder = nullptr) {
-    constexpr bool writing = std::is_const_v<Byte>;
-    constexpr size_t max_requests = 256;
-    struct request {
-        box<sftp_aio_struct, decltype(&sftp_aio_free)> aio{nullptr, sftp_aio_free};
-        size_t length{};
-    };
-    constexpr auto op = writing ? session_queue::direction::write : session_queue::direction::read;
-    data = data.first(std::min(data.size(), queue.budget(op)));
-    if (data.empty())
-        co_return transfer_result{};
-    const auto expires = steady_clock::now() + 30s;
-    const auto count = std::min<usize>((data.size() + block - 1) / block, socket ? max_requests : 64);
-    // The common 2 MiB native batch fits inline. Avoid initializing 256
-    // smart pointers for each small filesystem read.
-    arr<request, 8> inline_requests{};
-    vec<request> large;
-    if (count > inline_requests.size())
-        large.resize(count);
-    auto batch = large.empty() ? span(inline_requests).first(count) : span(large);
-    if (sftp_seek64(file, offset) != SSH_OK)
-        co_return transfer_result{-EIO, false};
-    size_t sent = 0;
-    int failure = 0;
-    for (auto &req : batch) {
-        if (sent == data.size() || (sent && queue.pending()))
-            break;
-        const auto length = std::min<usize>(block, data.size() - sent);
-        const auto n = [&] {
-            if constexpr (writing) {
-                const auto *src = data.data() + sent;
-                if (encoder && compress_payload({src, length}, *encoder))
-                    return ssho_aio_begin_write(file, encoder->data(), length, u32(encoder->size()),
-                                                std::out_ptr(req.aio));
-                return sftp_aio_begin_write(file, src, length, std::out_ptr(req.aio));
-            } else {
-                return sftp_aio_begin_read(file, length, std::out_ptr(req.aio));
-            }
-        }();
-        if (n <= 0) {
-            // A partially sent frame cannot be resumed. Do not wait for earlier
-            // acknowledgements on a stream the peer may already have abandoned.
-            if (file->sftp->write_failed) {
-                if (socket)
-                    (void)socket->shutdown(csio::shutdown_both);
-                co_return transfer_result{-EIO, false};
-            }
-            failure = status_error(file->sftp);
-            break;
-        }
-        req.length = static_cast<size_t>(n);
-        sent += req.length;
-    }
-    if (!sent)
-        co_return transfer_result{failure, false};
-
-    size_t pos = 0;
-    int valid = 0;
-    bool gap = false, eof = false;
-    for (auto &req : batch) {
-        if (!req.aio)
-            break;
-        auto receive = [&] {
-            if constexpr (writing)
-                return sftp_aio_wait_write(std::inout_ptr(req.aio));
-            else
-                return sftp_aio_wait_read(std::inout_ptr(req.aio), data.data() + pos, req.length);
-        };
-        auto n = receive();
-        while (n == SSH_AGAIN) {
-            if (!socket)
-                co_return transfer_result{-EIO, false};
-            // when_any returns index 1 for the first successful awaitable.
-            auto ready = co_await capy::when_any(readable(*socket), deadline(expires));
-            if (ready.index() != 1 || steady_clock::now() >= expires) {
-                // Abandoned IDs must never accumulate on a reused connection.
-                (void)socket->shutdown(csio::shutdown_both);
-                co_return transfer_result{-EIO, false};
-            }
-            n = receive();
-        }
-        if constexpr (writing) {
-            // Drain all acknowledgements without replaying an uncertain write.
-            if (!failure && (n < 0 || static_cast<size_t>(n) != req.length))
-                failure = n < 0 ? status_error(file->sftp) : -EIO;
-            continue;
-        }
-        // Drain speculative replies, exposing only the contiguous prefix.
-        if (!gap) {
-            if (n < 0 && valid == 0)
-                valid = -EIO;
-            if (n > 0)
-                valid += static_cast<int>(n);
-            eof = n == 0 || (n > 0 && file->ssho_read_end);
-            gap = eof || n < 0 || static_cast<size_t>(n) != req.length;
-        }
-        pos += req.length;
-    }
-    if constexpr (writing)
-        co_return transfer_result{failure ? failure : static_cast<int>(sent), false};
-    co_return transfer_result{valid, eof};
-}
-
 int sftp_mount::space(filesystem_space &out) {
     auto guard = queue.acquire();
     if (!poll_events())
@@ -610,20 +478,17 @@ int sftp_mount::truncate(const char *path, u64 size, sftp_file file) {
     return setattr(path, file, change);
 }
 
-int sftp_mount::setattr(const char *path, sftp_file file, attribute_update change, attrs *updated) {
-    if (!writable)
-        return -EROFS;
-    auto guard = queue.acquire();
-    if (change.shrink_only && (!change.size || change.atime || change.mtime || change.mode || change.read_only))
-        return -EINVAL;
-    u32 options = file ? update::handle : 0;
+// Standard SFTP represents timestamps as a pair. The extension carries
+// omitted fields and operations that cannot be expressed by ATTRS alone.
+static u32 encode_attributes(const attribute_update &change, sftp_attributes_struct &a) {
+    u32 options = 0;
     if (change.shrink_only)
         options |= update::shrink_only;
     if (change.read_only)
         options |= *change.read_only ? update::protect : update::unprotect;
     if (change.atime.has_value() != change.mtime.has_value())
         options |= change.atime ? update::omit_write : update::omit_access;
-    sftp_attributes_struct a{};
+
     if (change.size) {
         a.flags = SSH_FILEXFER_ATTR_SIZE;
         a.size = *change.size;
@@ -637,92 +502,37 @@ int sftp_mount::setattr(const char *path, sftp_file file, attribute_update chang
         a.atime = change.atime.value_or(0);
         a.mtime = change.mtime.value_or(0);
     }
-    if (!updated && !change.shrink_only && !change.read_only && change.atime.has_value() == change.mtime.has_value()) {
-        if (!a.flags)
-            return 0;
-        return ssho_set_attributes(sftp.get(), file ? nullptr : path, file ? file->handle : nullptr,
-                                   &a, nullptr, 0, nullptr) == SSH_OK ? 0 : error();
-    }
-    attributes result;
-    // The export returns attributes from the same handle. Never replay a failed mutation.
-    if (ssho_set_attributes(sftp.get(), file ? nullptr : path, file ? file->handle : nullptr, &a,
-                            update_stat.data(), options, std::out_ptr(result)) != SSH_OK)
-        return error();
-    if (updated) {
-        if (!result)
-            return error();
-        auto value = describe(result.get());
-        if (!value)
-            return -EIO;
-        *updated = *value;
-    }
-    return 0;
+    return options;
 }
 
-// FUSE and WinFsp require a synchronous result. Only the session owner drives the context.
-static transfer_result run_batch(csio::io_context &context, task<transfer_result> operation) {
-    transfer_result batch{-EIO, false};
-    capy::run_async(context.get_executor(), [&batch](auto result) noexcept {
-        if constexpr (std::same_as<decltype(result), transfer_result>)
-            batch = result;
-    })(std::move(operation));
-    context.run();
-    context.restart();
-    return batch;
-}
-
-int sftp_mount::write(sftp_file handle, u64 offset, const char *data, size_t size) {
+int sftp_mount::setattr(const char *path, sftp_file file, attribute_update change, attrs *updated) {
     if (!writable)
         return -EROFS;
-    size_t done = 0;
-    while (done < size) {
-        auto guard = queue.acquire(true);
-        auto batch = run_batch(context, transfer_window(
-            socket, handle, offset + done, span(data + done, size - done), write_block, queue,
-            sftp->ssho_decode ? &encoded_write : nullptr));
-        if (batch.count < 0)
-            return batch.count;
-        queue.completed(session_queue::direction::write, batch.count);
-        ++stats.write_batches;
-        stats.write_bytes += batch.count;
-        done += batch.count;
-    }
-    return static_cast<int>(done);
-}
+    if (change.shrink_only && (!change.size || change.atime || change.mtime || change.mode || change.read_only))
+        return -EINVAL;
+    sftp_attributes_struct a{};
+    auto options = encode_attributes(change, a);
+    const bool extended = updated || options;
+    if (!extended && !a.flags)
+        return 0;
+    if (file)
+        options |= update::handle;
 
-int sftp_mount::read(sftp_file handle, u64 offset, char *out, size_t size) {
-    auto guard = queue.acquire(size > 4096);
-    if (!poll_events())
+    auto guard = queue.acquire();
+    // The optional snapshot must come from the same operation. Never replay a mutation.
+    attributes result;
+    if (ssho_set_attributes(sftp.get(), file ? nullptr : path, file ? file->handle : nullptr, &a,
+                            extended ? update_stat.data() : nullptr, options, std::out_ptr(result)) != SSH_OK)
+        return error();
+    if (!updated)
+        return 0;
+    if (!result)
+        return error();
+    auto value = describe(result.get());
+    if (!value)
         return -EIO;
-    const auto epoch = generation;
-    if (!writable && reads.copy(handle, offset, {out, size})) {
-        ++stats.read_hits;
-        return static_cast<int>(size);
-    }
-    if (auto it = handle_dirs.find(handle); it != handle_dirs.end())
-        watch(it->second, true);
-    int done = 0;
-    while (size) {
-        ++stats.batches;
-        const auto [n, eof] = run_batch(context, transfer_window(
-            socket, handle, offset + done, span(out + done, size), read_block, queue));
-        if (n < 0)
-            return done ? done : n;
-        if (!n)
-            break;
-        if (size > 4096)
-            queue.completed(session_queue::direction::read, n);
-        done += n;
-        stats.read_bytes += n;
-        size -= n;
-        if (eof)
-            break;
-        if (size)
-            queue.yield(guard, size > 4096);
-    }
-    if (!writable && epoch == generation)
-        reads.remember(handle, offset, {out, static_cast<size_t>(done)});
-    return done;
+    *updated = *value;
+    return 0;
 }
 
 void sftp_mount::close(sftp_file handle) {

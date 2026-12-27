@@ -10,7 +10,7 @@ endif()
 
 # The probe supplies its own serve_mount entry point.
 add_library(ssho-sftp OBJECT
-    mount_main.cpp mount_sftp.cpp mount_watch.cpp mount_link.cpp
+    mount_main.cpp mount_sftp.cpp mount_transfer.cpp mount_watch.cpp mount_link.cpp
     ${mount_io}/mount_io.cpp snappy_frame.cpp)
 target_include_directories(ssho-sftp PUBLIC . PRIVATE ${mount_io})
 target_link_libraries(ssho-sftp PUBLIC ssho-transport unordered_dense::unordered_dense
