@@ -61,10 +61,11 @@ operation_type select_operation(str_view name) {
     throw std::invalid_argument("unknown mount benchmark");
 }
 
-void measure_load(str_view scenario, usize count, auto read, auto operation) {
+void measure_load(str_view scenario, usize count, bool solo, auto read, auto operation) {
     std::atomic<usize> bytes{};
     std::atomic_bool failed{};
-    std::jthread download([&](std::stop_token stop) {
+    std::jthread download;
+    if (!solo) download = std::jthread([&](std::stop_token stop) {
         while (!stop.stop_requested()) {
             if (!read()) {
                 failed = true;
@@ -73,7 +74,7 @@ void measure_load(str_view scenario, usize count, auto read, auto operation) {
             bytes += 2 << 20;
         }
     });
-    while (!bytes && !failed)
+    while (!solo && !bytes && !failed)
         std::this_thread::sleep_for(1ms);
     const auto initial = bytes.load();
     vec<i64> samples;
@@ -87,18 +88,18 @@ void measure_load(str_view scenario, usize count, auto read, auto operation) {
     const auto elapsed = timer::now() - start;
     const auto transferred = bytes.load() - initial;
     download.request_stop();
-    download.join();
+    if (download.joinable()) download.join();
     if (failed) throw std::runtime_error("bulk download failed");
     std::ranges::sort(samples);
     const auto seconds = std::chrono::duration<double>(elapsed).count();
-    std::cerr << scenario << "  n=" << count << "  ns/op=" << seconds * 1e9 / count
+    std::cerr << (solo ? "solo-" : "") << scenario << "  n=" << count << "  ns/op=" << seconds * 1e9 / count
               << "  bulk-MiB/s=" << transferred / seconds / (1 << 20);
     for (auto p : {50, 95, 99})
         std::cerr << "  p" << p << "-ms=" << samples[(p * count - 1) / 100] / 1e6;
     std::cerr << '\n';
 }
 
-void measure(mount_client &remote, str_view scenario, usize count) {
+void measure(mount_client &remote, str_view scenario, usize count, bool solo) {
     const auto operation = select_operation(scenario);
     if (scenario == "watch-ack") {
         for (usize i = 0; i < std::min(count, watch_limit + 1); ++i)
@@ -113,7 +114,7 @@ void measure(mount_client &remote, str_view scenario, usize count) {
         throw std::runtime_error("cannot open bulk file after watch");
     str buffer(2 << 20, 0);
     auto read = [&] { return remote.read(file, 0, buffer.data(), buffer.size()) == int(buffer.size()); };
-    measure_load(scenario, count, read, [&](usize i) { operation(remote, i); });
+    measure_load(scenario, count, solo, read, [&](usize i) { operation(remote, i); });
     remote.close(file);
     const auto &stats = remote.metrics();
     if (stats.watch_errors ||
@@ -177,15 +178,17 @@ void benchmark(str_view scenario, usize count) {
     initialize_network();
     auto stream = start_mount_stream(0);
     csio::io_context context{1};
-    mount_client remote(context, false, paced_read);
-    measure(remote, scenario, count);
+    const bool solo = scenario.starts_with("solo-");
+    if (solo) scenario.remove_prefix(5);
+    mount_client remote(context, false, solo ? read_mount_stream : paced_read);
+    measure(remote, scenario, count, solo);
 }
 } // namespace ssho
 
 int main(int argc, char **argv) try {
     using namespace ssho;
     if (argc != 4)
-        throw std::invalid_argument("usage: ssho-mount-bench EXPORT SCENARIO SAMPLES");
+        throw std::invalid_argument("usage: ssho-mount-bench EXPORT [solo-]SCENARIO SAMPLES");
     auto executable = fs::absolute(argv[1]);
     str_view scenario = argv[2], samples = argv[3];
     usize count{};

@@ -1,5 +1,7 @@
 #include "mount_process.hpp"
 #include "unique_fd.hpp"
+#include <sys/resource.h>
+#include <cstdio>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <stdexcept>
@@ -31,9 +33,21 @@ void with_export(const std::filesystem::path &executable, str_view scenario, usi
     }
     shutdown(parent.value, SHUT_RDWR);
     int status{};
-    while (waitpid(pid, &status, 0) < 0)
+    rusage server{}, client{};
+    while (wait4(pid, &status, 0, &server) < 0)
         if (errno != EINTR)
             throw std::system_error(errno, std::generic_category());
+    if (getrusage(RUSAGE_SELF, &client))
+        throw std::system_error(errno, std::generic_category());
+    auto report = [count](const char *name, const rusage &usage) {
+        const auto us = [](timeval t) { return t.tv_sec * 1e6 + t.tv_usec; };
+        std::fprintf(stderr, "%s peak-rss-KiB=%ld cpu-us/op=%.2f voluntary/op=%.2f "
+                             "preemptions=%ld minor-faults=%ld major-faults=%ld\n",
+                     name, usage.ru_maxrss, (us(usage.ru_utime) + us(usage.ru_stime)) / count,
+                     double(usage.ru_nvcsw) / count, usage.ru_nivcsw, usage.ru_minflt, usage.ru_majflt);
+    };
+    report("client", client);
+    report("export", server);
     if (failure)
         std::rethrow_exception(failure);
     if (!WIFEXITED(status) || WEXITSTATUS(status))

@@ -52,3 +52,25 @@ The small-file case still performs OPEN, READ and CLOSE separately. The watch ca
 pipelines WATCH and LOOKUP. The [carrier test](../tests/integration/mount_watch_test.go)
 holds the acknowledgement until the lookup reply arrives. Tail latency varies widely
 under background load. For example, watch-change p99 ranged from 79.25 to 125.86 ms.
+
+## Profiling the RPC path on Linux
+
+Set `bin` to the build's bin directory. Run from a writable Linux filesystem.
+
+```bash
+for case in solo-stat stat solo-open-small-read open-small-read; do
+    "$bin/ssho-mount-bench" "$bin/ssho-export" "$case" 10000
+done
+perf record -e cpu-clock:u -F 997 --call-graph dwarf -- \
+    "$bin/ssho-mount-bench" "$bin/ssho-export" solo-stat 100000
+perf report --stdio
+```
+
+The solo prefix disables the background download and read pacing. Both modes use local
+IPC and bypass SSH and the OS mount driver. Compare latency percentiles separately from
+profiling runs. Linux reports client and exporter lifetime resource usage, including setup
+and any background work. CPU time and voluntary switches are divided by foreground count.
+Peak RSS includes shared pages and buffers. Use heaptrack separately for allocation stacks.
+User CPU samples exclude kernel and blocked time. Use the reported context switches even
+when perf user-only events report zero switches. On hosts with scheduler tracepoints and
+permission, run `perf sched record -- COMMAND` then `perf sched timehist` for wakeup delays.
