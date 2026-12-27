@@ -61,6 +61,10 @@ endif()
 
 set(FETCHCONTENT_BASE_DIR "${CMAKE_BINARY_DIR}/deps" CACHE PATH "Dependencies")
 include(Libssh)
+option(SSHO_SSH_SIZE_PROBES "Compare statically linked SSH clients" OFF)
+if(SSHO_SSH_SIZE_PROBES)
+    add_subdirectory(tests/ssh_size EXCLUDE_FROM_ALL)
+endif()
 include(CppDependencies)
 include(Llfio)
 
