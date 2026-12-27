@@ -30,6 +30,15 @@ starts with a 2 MiB budget and can grow to 16 MiB. It drains replies before yiel
 The [Linux adapter](../mount/linux/client.cpp) and
 [Windows adapter](../mount/windows/client.cpp) share the same request engine.
 
+## Export file I/O
+
+[fio::dir and fio::file](../mount/fio.hpp) own the platform handles. The exporter opens
+children relative to a pinned directory with [openat2](../mount/linux/export_fs.cpp)
+or [NtCreateFile](../mount/windows/export_fs.cpp). Positional reads fill the reply buffer
+directly. Writes borrow the received bytes until completion. Append uses the kernel's
+end-of-file operation on each write. A directory name remains valid until the next cursor
+step, so the exporter encodes each entry immediately.
+
 ## Verification
 
 Run the [native probe](../tests/mount/probe.cpp) and export worker without mounting.
@@ -58,9 +67,14 @@ tests with `ssho-export` beside the worker.
 Run the worker with `--stats` to collect cache hits, read and write batches, peak in-flight
 requests and per-opcode counts, wire bytes, total time and longest wait in nanoseconds.
 
+Run the [native mount benchmark](../tests/benchmarks/mount.cpp) with
+`cmake --build --preset windows-x64 --target benchmark-mount`. It exercises the SFTP
+mount client and export process over pipes while a paced download runs. Compare foreground
+latency percentiles under this load. The background rate includes deliberate sleeps.
+
 ### Historical baseline
 
-[Bulk download benchmark](../tests/benchmarks/mount_test.go), Windows x64 loopback,
+Historical Go bulk download benchmark, Windows x64 loopback,
 32 readers, 30 samples per operation. Foreground p95 in milliseconds:
 
 | Revision and client | STAT | READDIR | Open and read small file |
@@ -70,7 +84,7 @@ requests and per-opcode counts, wire bytes, total time and longest wait in nanos
 | b9873ce Go client with native export | 165 | 649 | 486 |
 
 The old build used the Windows mirror helper from `9bdf02a` and an added STAT case.
-The current Go benchmark bypasses the native mount scheduler. Watch probes changed
+That Go benchmark bypassed the native mount scheduler. Watch probes changed
 between versions, so their timings are not directly comparable.
 
 ## Change notification and teardown

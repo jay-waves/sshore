@@ -50,14 +50,16 @@ public:
     }
 };
 
-auto version(const file &f) {
-    using want = io::stat_t::want;
-    io::stat_t st(f, want::ino | want::size | want::mtim | want::ctim);
-    return std::tuple{st.st_size, st.st_ino, st.st_mtim, st.st_ctim};
+auto version(const fio::file &f) {
+    struct statx st{};
+    if (statx(f.get(), "", AT_EMPTY_PATH, STATX_SIZE | STATX_INO | STATX_MTIME | STATX_CTIME, &st))
+        throw std::system_error(errno, std::generic_category());
+    return std::tuple{st.stx_size, st.stx_ino, st.stx_mtime.tv_sec, st.stx_mtime.tv_nsec,
+                      st.stx_ctime.tv_sec, st.stx_ctime.tv_nsec};
 }
 } // namespace
 
-bool match_sha256(const base &root, const path &name, str_view expected) {
+bool match_sha256(const fio::dir &root, const path &name, str_view expected) {
     auto f = open_file(root, name, access::read);
     auto before = version(f);
     const auto size = std::get<0>(before);
@@ -66,11 +68,11 @@ bool match_sha256(const base &root, const path &name, str_view expected) {
     vec<u8> block(128 * 1024);
     for (u64 offset = 0; offset < size;) {
         const auto length = std::min<u64>(block.size(), size - offset);
-        auto n = f.read(offset, {{reinterpret_cast<io::byte *>(block.data()), length}}).value();
-        if (!n)
-            return false;
-        hash.update(block.data(), n);
-        offset += n;
+        auto n = f.read(offset, {reinterpret_cast<char *>(block.data()), length});
+        if (!n) throw std::system_error(n.error());
+        if (!*n) return false;
+        hash.update(block.data(), *n);
+        offset += *n;
     }
     const auto digest = hash.finish();
     if (str_view(reinterpret_cast<const char *>(digest.data()), digest.size()) != expected)
@@ -90,8 +92,8 @@ struct directory_cursor::state {
     box<DIR, closer> stream;
     bool filter_root;
 
-    state(const export_fs::directory &directory, bool filter) : filter_root(filter) {
-        int fd = fcntl(directory.native_handle().fd, F_DUPFD_CLOEXEC, 0);
+    state(const fio::dir &directory, bool filter) : filter_root(filter) {
+        int fd = fcntl(directory.get(), F_DUPFD_CLOEXEC, 0);
         if (fd < 0)
             throw std::system_error(errno, std::generic_category());
         stream.reset(fdopendir(fd));
@@ -102,24 +104,20 @@ struct directory_cursor::state {
     }
 };
 
-directory_cursor::directory_cursor(const export_fs::directory &directory, bool filter_root)
+directory_cursor::directory_cursor(const fio::dir &directory, bool filter_root)
     : impl(std::make_unique<state>(directory, filter_root)) {}
 directory_cursor::~directory_cursor() = default;
 directory_cursor::directory_cursor(directory_cursor &&) noexcept = default;
 directory_cursor &directory_cursor::operator=(directory_cursor &&) noexcept = default;
 
-vec<directory_entry> directory_cursor::next(usize max_bytes, bool &eof) {
-    vec<directory_entry> entries;
-    usize bytes{};
-    eof = false;
-    while (bytes < max_bytes) {
+opt<directory_entry> directory_cursor::next() {
+    for (;;) {
         errno = 0;
         auto *item = readdir(impl->stream.get());
         if (!item) {
             if (errno)
                 throw std::system_error(errno, std::generic_category());
-            eof = true;
-            break;
+            return {};
         }
         str_view name(item->d_name);
         if (name == "." || name == ".." || (impl->filter_root && hidden_root_name(name)))
@@ -132,26 +130,16 @@ vec<directory_entry> directory_cursor::next(usize max_bytes, bool &eof) {
         }
         if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode))
             continue;
-        entries.push_back({str(name), u64(st.st_size), u32(st.st_mode),
-                           u32(st.st_atim.tv_sec), u32(st.st_mtim.tv_sec)});
-        bytes += name.size() + 32;
+        return directory_entry{name, u64(st.st_size), u32(st.st_mode),
+                               u32(st.st_atim.tv_sec), u32(st.st_mtim.tv_sec)};
     }
-    return entries;
 }
 
-u32 file_mode(const export_fs::io::handle &, const export_fs::io::stat_t &st) {
-    using enum fs::file_type;
-    return (st.st_type == directory ? S_IFDIR : st.st_type == symlink ? S_IFLNK : S_IFREG)
-           | (st.st_perms & 0777);
-}
-
-void apply_attributes(export_fs::file &file, bool, u32 flags, u32 options,
+void apply_attributes(fio::file &file, bool, u32 flags, u32 options,
                       u32 mode, u32 atime, u32 mtime, u64 size) {
-    const auto fd = file.native_handle().fd;
-    if (flags & SSH_FILEXFER_ATTR_SIZE) {
-        if (ftruncate(fd, off_t(size)))
-            throw std::system_error(errno, std::generic_category());
-    }
+    const auto fd = file.get();
+    if (flags & SSH_FILEXFER_ATTR_SIZE)
+        file.resize(size);
     if (options & (update::protect | update::unprotect)) {
         struct stat current{};
         if (fstat(fd, &current))
@@ -221,24 +209,24 @@ export_fs::path requested_root(str_view name, const export_fs::path &home) {
 }
 
 selected_root select_root(const export_fs::path &path) {
-    auto root = export_fs::io::path_handle::path(path).value();
-    auto name = wire_path(root.current_path().value());
+    auto root = fio::dir::open(path);
+    auto name = wire_path(root.current_path());
     return {std::move(root), "unix", std::move(name)};
 }
 
-arr<u64, 11> volume_info(const export_fs::io::handle &file, bool read_only) {
+arr<u64, 11> volume_info(const fio::handle &file, bool read_only) {
     struct statvfs st{};
-    if (fstatvfs(file.native_handle().fd, &st))
+    if (fstatvfs(file.get(), &st))
         throw std::system_error(errno, std::generic_category());
     return {st.f_bsize, st.f_frsize, st.f_blocks, st.f_bfree, st.f_bavail,
             st.f_files, st.f_ffree, st.f_favail, st.f_fsid,
             u64((read_only || (st.f_flag & ST_RDONLY) ? 1 : 0) | (st.f_flag & ST_NOSUID ? 2 : 0)),
             st.f_namemax};
 }
-opt<str> read_link(const export_fs::io::path_handle &root, const export_fs::path &path) {
+opt<str> read_link(const fio::dir &root, const export_fs::path &path) {
     str target(4096, 0);
     auto dir = export_fs::parent(root, path);
-    auto size = readlinkat(dir.native_handle().fd, path.filename().c_str(), target.data(), target.size());
+    auto size = readlinkat(dir.get(), path.filename().c_str(), target.data(), target.size());
     if (size < 0)
         throw std::system_error(errno, std::generic_category());
     if (usize(size) == target.size())
@@ -302,7 +290,7 @@ struct directory_watches::state {
 
     explicit state(notify fn) : send(fn), reader([this](std::stop_token stop) { run(stop); }) {}
 
-    void replace(directory dir, str name, str_view remove) {
+    void replace(fio::dir dir, str name, str_view remove) {
         std::lock_guard lock(mutex);
         for (auto it = watches.begin(); it != watches.end();) {
             if (it->second == remove || it->second == name) {
@@ -315,7 +303,7 @@ struct directory_watches::state {
         if (watches.size() >= watch_limit)
             throw std::system_error(std::make_error_code(std::errc::no_buffer_space));
         // Resolve through the already confined handle, never the untrusted path.
-        auto pinned = "/proc/self/fd/" + std::to_string(dir.native_handle().fd);
+        auto pinned = "/proc/self/fd/" + std::to_string(dir.get());
         constexpr u32 mask = IN_CREATE | IN_DELETE | IN_MODIFY | IN_ATTRIB | IN_MOVE |
                              IN_MOVE_SELF | IN_DELETE_SELF | IN_ONLYDIR;
         int id = inotify_add_watch(source.fd, pinned.c_str(), mask);
@@ -381,7 +369,7 @@ struct directory_watches::state {
 
 directory_watches::directory_watches(notify fn) : impl(std::make_unique<state>(fn)) {}
 directory_watches::~directory_watches() = default;
-void directory_watches::replace(directory dir, str name, str_view remove) {
+void directory_watches::replace(fio::dir dir, str name, str_view remove) {
     impl->replace(std::move(dir), std::move(name), remove);
 }
 } // namespace ssho::export_fs

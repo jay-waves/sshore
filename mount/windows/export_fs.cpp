@@ -1,4 +1,6 @@
 #include "export_fs.hpp"
+#include "export_platform.hpp"
+#include <algorithm>
 #include <cstring>
 #include <memory>
 #include <windows.h>
@@ -6,23 +8,105 @@
 
 extern "C" NTSYSAPI NTSTATUS NTAPI NtSetInformationFile(
     HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, FILE_INFORMATION_CLASS);
+extern "C" NTSYSAPI NTSTATUS NTAPI NtQueryVolumeInformationFile(
+    HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, ULONG);
+
+namespace ssho::fio {
+namespace {
+[[noreturn]] void fail() { throw std::system_error(GetLastError(), std::system_category()); }
+
+OVERLAPPED position(u64 offset) {
+    OVERLAPPED pos{};
+    pos.Offset = DWORD(offset);
+    pos.OffsetHigh = DWORD(offset >> 32);
+    return pos;
+}
+}
+
+result<usize> file::read(u64 offset, std::span<char> buffer) const noexcept {
+    if (offset > INT64_MAX) return unexpected_error(std::errc::invalid_argument);
+    auto pos = position(offset);
+    DWORD n{};
+    if (!ReadFile(get(), buffer.data(), DWORD(buffer.size()), &n, &pos)) {
+        auto error = GetLastError();
+        if (error == ERROR_HANDLE_EOF) return 0;
+        return std::unexpected(error_code(error, std::system_category()));
+    }
+    return n;
+}
+
+void file::write(u64 offset, str_view data, bool append) const {
+    if (!append && (offset > INT64_MAX || data.size() > INT64_MAX - offset))
+        throw std::system_error(std::make_error_code(std::errc::invalid_argument));
+    while (!data.empty()) {
+        // All-ones offsets request an atomic append, even across independent opens.
+        auto pos = position(append ? UINT64_MAX : offset);
+        DWORD n{};
+        if (!WriteFile(get(), data.data(), DWORD(data.size()), &n, &pos)) fail();
+        if (!n) throw std::system_error(std::make_error_code(std::errc::io_error));
+        data.remove_prefix(n);
+        offset += n;
+    }
+}
+
+u64 file::size() const {
+    LARGE_INTEGER length;
+    if (!GetFileSizeEx(get(), &length)) fail();
+    return u64(length.QuadPart);
+}
+
+void file::resize(u64 length) const {
+    FILE_END_OF_FILE_INFO info{};
+    info.EndOfFile.QuadPart = length;
+    if (!SetFileInformationByHandle(get(), FileEndOfFileInfo, &info, sizeof info)) fail();
+}
+
+void file::sync() const {
+    if (!FlushFileBuffers(get())) fail();
+}
+
+void file::close() {
+    if (!CloseHandle(resource.release())) fail();
+}
+} // namespace ssho::fio
+
+namespace ssho::export_server {
+arr<u64, 11> volume_info(const fio::handle &file, bool read_only) {
+    // FileFsFullSizeInformation (7) keeps the query relative to the pinned handle.
+    struct {
+        LARGE_INTEGER total, available, free;
+        ULONG sectors, bytes;
+    } info{};
+    IO_STATUS_BLOCK status{};
+    auto rc = NtQueryVolumeInformationFile(file.get(), &status, &info, sizeof info, 7);
+    if (rc < 0) throw std::system_error(RtlNtStatusToDosError(rc), std::system_category());
+    auto unit = u64(info.sectors) * info.bytes;
+    auto total = u64(info.total.QuadPart);
+    return {unit, unit, total, std::min(total, u64(info.free.QuadPart)),
+            u64(info.available.QuadPart), 0, 0, 0, 0, u64(read_only), 255};
+}
+} // namespace ssho::export_server
 
 namespace ssho::export_fs {
-native open_child(const base &root, const path &input, access mode, creation create, bool writable_on_create) {
-    auto name = input;
-    name.make_preferred();
-    if (name == ".")
-        name.clear();
-    if (name.native().size() > USHRT_MAX / sizeof(wchar_t))
+fio::owner open_child(const fio::dir &root, const path &input, access mode, creation create, bool writable_on_create) {
+    wstr_view name = input.native();
+    wstr normalized;
+    if (name == L".") {
+        name = name.substr(0, 0);
+    } else if (name.contains(L'/')) {
+        normalized.assign(name);
+        std::ranges::replace(normalized, L'/', L'\\');
+        name = normalized;
+    }
+    if (name.size() > USHRT_MAX / sizeof(wchar_t))
         throw std::system_error(std::make_error_code(std::errc::filename_too_long));
-    auto size = static_cast<USHORT>(name.native().size() * sizeof(wchar_t));
-    UNICODE_STRING relative{size, size, const_cast<wchar_t *>(name.c_str())};
+    auto size = static_cast<USHORT>(name.size() * sizeof(wchar_t));
+    UNICODE_STRING relative{size, size, const_cast<wchar_t *>(name.data())};
     OBJECT_ATTRIBUTES obj{};
     InitializeObjectAttributes(&obj, &relative, OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
-                               root.native_handle().h, nullptr);
+                               root.get(), nullptr);
     ACCESS_MASK rights = SYNCHRONIZE | FILE_READ_ATTRIBUTES;
     ULONG flags = FILE_SYNCHRONOUS_IO_NONALERT;
-    auto kind = bits::kernel_handle | bits::readable;
     switch (mode) {
     case access::watch:
         flags = FILE_DIRECTORY_FILE; // Asynchronous ReadDirectoryChangesW.
@@ -34,7 +118,6 @@ native open_child(const base &root, const path &input, access mode, creation cre
         break;
     case access::write:
         rights |= FILE_GENERIC_WRITE;
-        kind |= bits::writable;
         [[fallthrough]];
     case access::read:
         rights |= FILE_GENERIC_READ;
@@ -64,21 +147,21 @@ native open_child(const base &root, const path &input, access mode, creation cre
                            disposition, flags, nullptr, 0);
     if (rc < 0)
         throw std::system_error(RtlNtStatusToDosError(rc), std::system_category());
-    return native(kind | ((mode == access::enumerate || mode == access::watch) ? bits::directory : bits::file | bits::seekable), h);
+    return fio::owner(h);
 }
 
-void mkdir(const base &root, const path &name) {
+void mkdir(const fio::dir &root, const path &name) {
     open_dir(root, name, creation::only_if_not_exist);
 }
 
-void remove(const base &root, const path &name, bool is_dir) {
+void remove(const fio::dir &root, const path &name, bool is_dir) {
     auto f = open_file(root, name, is_dir ? access::remove_dir : access::remove);
     FILE_DISPOSITION_INFO info{TRUE};
-    if (!SetFileInformationByHandle(f.native_handle().h, FileDispositionInfo, &info, sizeof info))
+    if (!SetFileInformationByHandle(f.get(), FileDispositionInfo, &info, sizeof info))
         throw std::system_error(GetLastError(), std::system_category());
 }
 
-void rename(const base &root, const path &from, const path &to, bool replace) {
+void rename(const fio::dir &root, const path &from, const path &to, bool replace) {
     auto dest = parent(root, to);
     // Only the final entry may be a reparse point. Keep both parents pinned.
     auto src = parent(root, from);
@@ -91,13 +174,13 @@ void rename(const base &root, const path &from, const path &to, bool replace) {
     auto buffer = std::make_unique<std::byte[]>(size);
     auto *info = reinterpret_cast<FILE_RENAME_INFO *>(buffer.get());
     info->Flags = replace ? FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS : 0;
-    info->RootDirectory = dest.native_handle().h;
+    info->RootDirectory = dest.get();
     info->FileNameLength = bytes;
     std::memcpy(info->FileName, leaf.c_str(), bytes);
     // winternl.h omits FileRenameInformationEx. Class 10 ignores POSIX semantics.
     constexpr auto rename_ex = static_cast<FILE_INFORMATION_CLASS>(65);
     IO_STATUS_BLOCK status{};
-    auto rc = NtSetInformationFile(f.native_handle().h, &status, info, size, rename_ex);
+    auto rc = NtSetInformationFile(f.get(), &status, info, size, rename_ex);
     if (rc < 0)
         throw std::system_error(RtlNtStatusToDosError(rc), std::system_category());
 }

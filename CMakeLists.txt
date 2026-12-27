@@ -66,7 +66,6 @@ if(SSHO_SSH_SIZE_PROBES)
     add_subdirectory(tests/ssh_size EXCLUDE_FROM_ALL)
 endif()
 include(CppDependencies)
-include(Llfio)
 
 # Project sources use headers only. Avoid a module scan for every C++ source.
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)

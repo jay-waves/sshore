@@ -18,6 +18,7 @@
 #include <io.h>
 #include <wil/filesystem.h>
 #include <wil/resource.h>
+#include <wil/stl.h>
 
 namespace ssho::export_fs {
 namespace {
@@ -51,14 +52,19 @@ public:
     }
 };
 
-auto version(const file &f) {
-    using want = io::stat_t::want;
-    io::stat_t st(f, want::ino | want::size | want::mtim | want::ctim);
-    return std::tuple{st.st_size, st.st_ino, st.st_mtim, st.st_ctim};
+auto version(const fio::file &f) {
+    BY_HANDLE_FILE_INFORMATION st{};
+    FILE_BASIC_INFO times{};
+    if (!GetFileInformationByHandle(f.get(), &st) ||
+        !GetFileInformationByHandleEx(f.get(), FileBasicInfo, &times, sizeof times))
+        throw std::system_error(GetLastError(), std::system_category());
+    return std::tuple{(u64(st.nFileSizeHigh) << 32) | st.nFileSizeLow,
+                      st.nFileIndexHigh, st.nFileIndexLow, times.LastWriteTime.QuadPart,
+                      times.ChangeTime.QuadPart};
 }
 } // namespace
 
-bool match_sha256(const base &root, const path &name, str_view expected) {
+bool match_sha256(const fio::dir &root, const path &name, str_view expected) {
     auto f = open_file(root, name, access::read);
     auto before = version(f);
     const auto size = std::get<0>(before);
@@ -67,11 +73,11 @@ bool match_sha256(const base &root, const path &name, str_view expected) {
     vec<u8> block(128 * 1024);
     for (u64 offset = 0; offset < size;) {
         const auto length = std::min<u64>(block.size(), size - offset);
-        auto n = f.read(offset, {{reinterpret_cast<io::byte *>(block.data()), length}}).value();
-        if (!n)
-            return false;
-        hash.update(block.data(), n);
-        offset += n;
+        auto n = f.read(offset, {reinterpret_cast<char *>(block.data()), length});
+        if (!n) throw std::system_error(n.error());
+        if (!*n) return false;
+        hash.update(block.data(), *n);
+        offset += *n;
     }
     const auto digest = hash.finish();
     if (str_view(reinterpret_cast<const char *>(digest.data()), digest.size()) != expected)
@@ -93,6 +99,42 @@ path root_path(const path &input) {
 }
 } // namespace ssho::export_fs
 
+namespace ssho::fio {
+dir dir::open(const fs::path &path) {
+    owner h(CreateFileW(export_fs::root_path(path).c_str(), FILE_READ_ATTRIBUTES | FILE_TRAVERSE,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+    if (!h) throw std::system_error(GetLastError(), std::system_category());
+    FILE_BASIC_INFO info{};
+    if (!GetFileInformationByHandleEx(h.get(), FileBasicInfo, &info, sizeof info))
+        throw std::system_error(GetLastError(), std::system_category());
+    if (!(info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+        throw std::system_error(std::make_error_code(std::errc::not_a_directory));
+    return dir(std::move(h));
+}
+
+fs::path dir::current_path() const {
+    return wil::GetFinalPathNameByHandleW<std::wstring>(get());
+}
+
+u32 windows_mode(DWORD attributes) {
+    if (attributes & FILE_ATTRIBUTE_DIRECTORY)
+        return 0040777;
+    return attributes & FILE_ATTRIBUTE_READONLY ? 0100444 : 0100666;
+}
+
+metadata handle::stat() const {
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(get(), &info))
+        throw std::system_error(GetLastError(), std::system_category());
+    auto seconds = [](FILETIME t) {
+        return u32(((u64(t.dwHighDateTime) << 32) | t.dwLowDateTime) / 10000000 - 11644473600LL);
+    };
+    return {(u64(info.nFileSizeHigh) << 32) | info.nFileSizeLow, windows_mode(info.dwFileAttributes),
+            seconds(info.ftLastAccessTime), seconds(info.ftLastWriteTime)};
+}
+} // namespace ssho::fio
+
 namespace ssho::export_server {
 namespace {
 [[noreturn]] void throw_system_error(const wil::ResultException &error) {
@@ -106,90 +148,66 @@ bool hidden_root_name(wstr_view name) {
     return equal(L"n") || equal(L".ssho");
 }
 
-u32 windows_mode(DWORD attributes) {
-    if (attributes & FILE_ATTRIBUTE_DIRECTORY)
-        return 0040777;
-    return attributes & FILE_ATTRIBUTE_READONLY ? 0100444 : 0100666;
-}
 }
 
 struct directory_cursor::state {
-    export_fs::directory handle;
+    HANDLE handle; // Borrowed from the owning directory for the cursor lifetime.
     bool filter_root;
-    vec<directory_entry> pending;
-    usize offset{};
+    wistd::unique_ptr<FILE_FULL_DIR_INFO> batch;
+    const FILE_FULL_DIR_INFO *next{};
+    str utf8;
 
-    state(const export_fs::directory &directory, bool filter) : filter_root(filter) {
-        handle = directory.reopen().value();
-    }
+    state(const fio::dir &directory, bool filter) : handle(directory.get()), filter_root(filter) {}
 };
 
-directory_cursor::directory_cursor(const export_fs::directory &directory, bool filter_root)
+directory_cursor::directory_cursor(const fio::dir &directory, bool filter_root)
     : impl(std::make_unique<state>(directory, filter_root)) {}
 directory_cursor::~directory_cursor() = default;
 directory_cursor::directory_cursor(directory_cursor &&) noexcept = default;
 directory_cursor &directory_cursor::operator=(directory_cursor &&) noexcept = default;
 
-vec<directory_entry> directory_cursor::next(usize max_bytes, bool &eof) {
-    vec<directory_entry> entries;
-    usize bytes{};
-    eof = false;
-    while (bytes < max_bytes || entries.empty()) {
-        while (impl->offset < impl->pending.size() && (bytes < max_bytes || entries.empty())) {
-            auto &entry = impl->pending[impl->offset++];
-            bytes += entry.name.size() + 32;
-            entries.push_back(std::move(entry));
-        }
-        if (!entries.empty()) {
-            if (impl->offset == impl->pending.size()) {
-                impl->pending.clear();
-                impl->offset = 0;
+opt<directory_entry> directory_cursor::next() {
+    for (;;) {
+        if (!impl->next) {
+            try {
+                impl->batch = wil::GetFileInfo<FileFullDirectoryInfo>(impl->handle);
+            } catch (const wil::ResultException &error) {
+                throw_system_error(error);
             }
-            return entries;
+            impl->next = impl->batch.get();
+            if (!impl->next) return {};
         }
-        impl->pending.clear();
-        impl->offset = 0;
-        try {
-            auto batch = wil::GetFileInfo<FileFullDirectoryInfo>(impl->handle.native_handle().h);
-            if (!batch) {
-                eof = true;
-                break;
-            }
-            for (const auto &item : wil::create_next_entry_offset_iterator(batch.get())) {
-                wstr_view name(item.FileName, item.FileNameLength / sizeof(wchar_t));
-                if (name == L"." || name == L".." || (impl->filter_root && hidden_root_name(name)) ||
-                    (item.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
-                    continue;
-                auto bytes = export_fs::path(name).u8string();
-                auto seconds = [](LARGE_INTEGER time) {
-                    return u32(time.QuadPart / 10000000 - 11644473600LL);
-                };
-                impl->pending.push_back({str(reinterpret_cast<const char *>(bytes.data()), bytes.size()),
-                                         u64(item.EndOfFile.QuadPart), windows_mode(item.FileAttributes),
-                                         seconds(item.LastAccessTime), seconds(item.LastWriteTime)});
-            }
-        } catch (const wil::ResultException &error) {
-            throw_system_error(error);
-        }
-    }
-    return entries;
-}
-
-u32 file_mode(const export_fs::io::handle &file, const export_fs::io::stat_t &) {
-    try {
-        return windows_mode(wil::GetFileInfo<FileBasicInfo>(file.native_handle().h).FileAttributes);
-    } catch (const wil::ResultException &error) {
-        throw_system_error(error);
+        const auto &item = *impl->next;
+        impl->next = item.NextEntryOffset ? reinterpret_cast<const FILE_FULL_DIR_INFO *>(
+            reinterpret_cast<const char *>(&item) + item.NextEntryOffset) : nullptr;
+        wstr_view name(item.FileName, item.FileNameLength / sizeof(wchar_t));
+        if (name == L"." || name == L".." || (impl->filter_root && hidden_root_name(name)) ||
+            (item.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+            continue;
+        // Each UTF-16 code unit needs at most three UTF-8 bytes.
+        impl->utf8.resize_and_overwrite(3 * name.size(), [&](char *dst, usize cap) noexcept {
+            return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name.data(), int(name.size()),
+                                       dst, int(cap), nullptr, nullptr);
+        });
+        if (impl->utf8.empty()) throw std::system_error(GetLastError(), std::system_category());
+        auto seconds = [](LARGE_INTEGER time) {
+            return u32(time.QuadPart / 10000000 - 11644473600LL);
+        };
+        return directory_entry{impl->utf8, u64(item.EndOfFile.QuadPart), fio::windows_mode(item.FileAttributes),
+                               seconds(item.LastAccessTime), seconds(item.LastWriteTime)};
     }
 }
 
-void apply_attributes(export_fs::file &file, bool writable_handle, u32 flags, u32 options,
+void apply_attributes(fio::file &file, bool writable_handle, u32 flags, u32 options,
                       u32 mode, u32 atime, u32 mtime, u64 size) {
-    export_fs::file attributes;
+    wil::unique_hfile attributes;
     if (!writable_handle) {
-        attributes = file.reopen(export_fs::file::mode::attr_write).value();
+        attributes.reset(ReOpenFile(file.get(), FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0));
+        if (!attributes)
+            throw std::system_error(GetLastError(), std::system_category());
     }
-    const HANDLE handle = writable_handle ? file.native_handle().h : attributes.native_handle().h;
+    const HANDLE handle = writable_handle ? file.get() : attributes.get();
     FILE_BASIC_INFO info{};
     if ((flags & SSH_FILEXFER_ATTR_PERMISSIONS) || (options & (update::protect | update::unprotect))) {
         try {
@@ -207,7 +225,7 @@ void apply_attributes(export_fs::file &file, bool writable_handle, u32 flags, u3
         }
     }
     if (flags & SSH_FILEXFER_ATTR_SIZE) {
-        file.truncate(size).value();
+        file.resize(size);
         // Windows can defer the automatic timestamp update until handle close.
         FILETIME now;
         GetSystemTimeAsFileTime(&now);
@@ -279,18 +297,12 @@ export_fs::path requested_root(str_view name, const export_fs::path &home) {
 }
 
 selected_root select_root(const export_fs::path &path) {
-    auto root = export_fs::io::directory_handle::directory({}, export_fs::root_path(path)).value();
-    auto name = wire_path(export_fs::io::to_win32_path(root, export_fs::io::win32_path_namespace::dos).value());
+    auto root = fio::dir::open(path);
+    auto name = wire_path(root.current_path());
     return {std::move(root), "windows", std::move(name)};
 }
 
-arr<u64, 11> volume_info(const export_fs::io::handle &file, bool read_only) {
-    using want = export_fs::io::statfs_t::want;
-    export_fs::io::statfs_t info(file, want::bsize | want::blocks | want::bfree | want::bavail);
-    return {info.f_bsize, info.f_bsize, info.f_blocks, std::min(info.f_bfree, info.f_blocks),
-            info.f_bavail, 0, 0, 0, 0, u64(read_only ? 1 : 0), 255};
-}
-opt<str> read_link(const export_fs::io::path_handle &, const export_fs::path &) { return {}; }
+opt<str> read_link(const fio::dir &, const export_fs::path &) { return {}; }
 bool supports_readlink() { return false; }
 } // namespace ssho::export_server
 
@@ -341,8 +353,8 @@ class subscription {
                                      filter, nullptr, &pending, nullptr) != FALSE;
     }
 public:
-    explicit subscription(const directory &dir) {
-        handle.reset(open_child(dir, ".", access::watch, creation::open_existing).h);
+    explicit subscription(const fio::dir &dir) {
+        handle = open_child(dir, ".", access::watch, creation::open_existing);
         if (!arm())
             throw std::system_error(GetLastError(), std::system_category());
     }
@@ -380,7 +392,7 @@ struct directory_watches::state {
 
     explicit state(notify fn) : send(fn), reader([this](std::stop_token stop) { run(stop); }) {}
 
-    void replace(directory dir, str name, str_view remove) {
+    void replace(fio::dir dir, str name, str_view remove) {
         std::lock_guard lock(mutex);
         if (!remove.empty())
             watches.erase(str(remove));
@@ -427,7 +439,7 @@ struct directory_watches::state {
 
 directory_watches::directory_watches(notify fn) : impl(std::make_unique<state>(fn)) {}
 directory_watches::~directory_watches() = default;
-void directory_watches::replace(directory dir, str name, str_view remove) {
+void directory_watches::replace(fio::dir dir, str name, str_view remove) {
     impl->replace(std::move(dir), std::move(name), remove);
 }
 } // namespace ssho::export_fs

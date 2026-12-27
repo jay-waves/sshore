@@ -11,6 +11,6 @@ public:
     using notify = std::function<void(str_view)>;
     explicit directory_watches(notify);
     ~directory_watches();
-    void replace(directory, str name, str_view remove);
+    void replace(fio::dir, str name, str_view remove);
 };
 } // namespace ssho::export_fs

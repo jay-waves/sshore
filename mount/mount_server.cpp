@@ -21,7 +21,8 @@
 namespace {
 using namespace ssho;
 using namespace ssho::export_server;
-using file = export_fs::file;
+using fio::file;
+using export_fs::creation;
 constexpr u32 max_handles = 1024;
 constexpr u32 max_packet = rpc::max_frame;
 static_assert(u8(rpc::op::read) == SSH_FXP_READ);
@@ -46,8 +47,7 @@ fs::path relative_path(str_view name) {
     return path;
 }
 
-file::creation creation_mode(u32 flags) {
-    using creation = file::creation;
+creation creation_mode(u32 flags) {
     constexpr u32 access = SSH_FXF_READ | SSH_FXF_WRITE;
     constexpr u32 create = SSH_FXF_CREAT | SSH_FXF_EXCL | SSH_FXF_TRUNC;
     if (!(flags & SSH_FXF_WRITE) && (flags & SSH_FXF_APPEND))
@@ -62,15 +62,15 @@ file::creation creation_mode(u32 flags) {
         throw failure{SSH_FX_PERMISSION_DENIED};
     if (flags & SSH_FXF_EXCL)
         return creation::only_if_not_exist;
-    return flags & SSH_FXF_CREAT ? creation::if_needed : creation::truncate_existing;
+    return flags & SSH_FXF_CREAT ? creation::if_needed : creation::open_existing;
 }
 
 struct directory {
     bool filter_root;
-    io::directory_handle handle;
+    fio::dir handle;
     directory_cursor cursor;
 
-    directory(io::directory_handle h, bool filter)
+    directory(fio::dir h, bool filter)
         : filter_root(filter), handle(std::move(h)), cursor(handle, filter) {}
 
     // Keep the OS cursor, not a snapshot of the whole directory.
@@ -97,27 +97,31 @@ struct directory {
         return current;
     }
 
-    reply page(u32 id) {
-        reply out(SSH_FXP_NAME, id);
-        out.data.reserve(34 * 1024);
+    reply page(u32 id, bool stream = false) {
+        reply out(stream ? u8(rpc::result::page) : SSH_FXP_NAME, id);
+        const auto limit = stream ? transfer_block : 32 * 1024u;
         out.number(0);
-        bool eof{};
-        auto entries = cursor.next(32 * 1024, eof);
-        exhausted = eof;
-        if (entries.empty())
-            return status(id, SSH_FX_EOF);
-        for (const auto &entry : entries) {
-            out.string(entry.name);
-            out.string({});
-            out.attributes(entry.size, entry.mode, entry.atime, entry.mtime);
+        u32 count{};
+        while (out.data.size() < limit) {
+            auto entry = cursor.next();
+            if (!entry) {
+                exhausted = true;
+                if (stream) out.data[reply::prefix] = char(rpc::result::last);
+                break;
+            }
+            out.string(entry->name);
+            if (!stream) out.string({}); // SFTP v3 longname.
+            out.attributes(entry->size, entry->mode, entry->atime, entry->mtime);
+            ++count;
         }
-        out.set_count(u32(entries.size()));
+        if (!stream && !count) return status(id, SSH_FX_EOF);
+        out.set_count(count);
         return out;
     }
 };
 
 struct session {
-    io::path_handle root;
+    fio::dir root;
     bool read_only;
     fs::path cwd;
     bool stats;
@@ -266,13 +270,11 @@ struct session {
             throw failure{SSH_FX_PERMISSION_DENIED};
         const auto create = creation_mode(flags);
         check_capacity();
-        const io::path_handle &base = parent ? static_cast<const io::path_handle &>(parent->handle) : root;
+        const auto &base = parent ? parent->handle : root;
         auto access = write ? export_fs::access::write : export_fs::access::read;
         auto f = export_fs::open_file(base, path, access, create, writable_on_create);
         if (flags & SSH_FXF_TRUNC)
-            f.truncate(0).value();
-        if (flags & SSH_FXF_APPEND)
-            f.set_append_only(true).value();
+            f.resize(0);
         auto key = std::to_string(++next);
         reply out(combined ? SSH_FXP_EXTENDED_REPLY : SSH_FXP_HANDLE, id);
         out.string(key);
@@ -317,7 +319,7 @@ struct session {
         attribute_change change(in, options);
         const bool resize = change.flags & SSH_FILEXFER_ATTR_SIZE;
         auto apply = [&](file &f, bool writable_handle) {
-            if ((options & update::shrink_only) && change.size >= f.maximum_extent().value())
+            if ((options & update::shrink_only) && change.size >= f.size())
                 change.flags &= ~SSH_FILEXFER_ATTR_SIZE;
             apply_attributes(f, writable_handle, change.flags, change.options,
                              change.mode, change.atime, change.mtime, change.size);
@@ -413,7 +415,7 @@ struct session {
         auto node = files.extract(key);
         if (node.empty())
             throw failure{SSH_FX_FAILURE};
-        node.mapped().f.close().value();
+        node.mapped().f.close();
         return status(id);
     }
 
@@ -437,28 +439,31 @@ struct session {
         in.finish();
         reply out(SSH_FXP_DATA, id);
         constexpr auto payload = reply::body + sizeof(u32);
-        // Include room for the final marker without reallocating a full block.
-        out.data.resize(payload + len + usize(markers));
-        auto n = export_fs::read_at(item.f, offset, reinterpret_cast<io::byte *>(out.data.data() + payload), len);
+        // Read straight into the reply without zeroing the transfer block first.
+        result<usize> received;
+        out.data.resize_and_overwrite(payload + len + usize(markers), [&](char *dst, usize) noexcept {
+            received = item.f.read(offset, {dst + payload, len});
+            store_uint(dst + reply::body, u32(received.value_or(0)));
+            return payload + received.value_or(0);
+        });
+        if (!received) throw std::system_error(received.error());
+        const auto n = *received;
         if (!n && len)
             return status(id, SSH_FX_EOF);
-        out.data.resize(payload + n);
-        out.set_count(u32(n));
         // A hint can suppress a size query, never assert EOF. Recheck the
         // same handle at the boundary so a later append stays visible.
         std::atomic_ref hint(item.extent_hint);
         if (!markers || !n || (n == len && offset + n < hint.load(std::memory_order_relaxed)))
             return out;
-        if (auto extent = item.f.maximum_extent()) {
-            hint.store(extent.value(), std::memory_order_relaxed);
-            if (offset + n >= extent.value())
-                out.data.push_back(1);
-        }
+        auto extent = item.f.size();
+        hint.store(extent, std::memory_order_relaxed);
+        if (offset + n >= extent)
+            out.data.push_back(1);
         return out;
     }
 
     reply write(input in, u32 id) {
-        auto &f = file_for(in, SSH_FXF_WRITE).f;
+        auto &item = file_for(in, SSH_FXF_WRITE);
         auto offset = in.number<u64>();
         const auto length = in.number();
         auto data = in.take(length & ~snappy_flag);
@@ -473,13 +478,7 @@ struct session {
                 throw failure{SSH_FX_BAD_MESSAGE};
             data = str_view(decoded_write).substr(0, size);
         }
-        while (!data.empty()) {
-            auto n = f.write(offset, {{reinterpret_cast<const io::byte *>(data.data()), data.size()}}).value();
-            if (!n)
-                throw failure{SSH_FX_FAILURE};
-            data.remove_prefix(n);
-            offset += n;
-        }
+        item.f.write(offset, data, item.access & SSH_FXF_APPEND);
         return status(id);
     }
 
@@ -545,25 +544,17 @@ struct session {
     reply sync_file(input in, u32 id) {
         auto &f = file_for(in, SSH_FXF_WRITE).f;
         in.finish();
-        f.barrier(file::barrier_kind::wait_all).value();
+        f.sync();
         return status(id);
     }
 
     reply list(input in, u32 id) {
         auto path = resolve_path(in.string());
         in.finish();
-        auto dir = export_fs::open_dir(root, path);
-        directory_cursor cursor(dir, exclude_tree && path == ".");
+        directory dir(export_fs::open_dir(root, path), exclude_tree && path == ".");
         for (;;) {
-            bool eof{};
-            auto entries = cursor.next(transfer_block, eof);
-            reply out(u8(eof ? rpc::result::last : rpc::result::page), id);
-            out.number(u32(entries.size()));
-            for (const auto &item : entries) {
-                out.string(item.name);
-                out.attributes(item.size, item.mode, item.atime, item.mtime);
-            }
-            if (eof) return out;
+            auto out = dir.page(id, true);
+            if (dir.exhausted) return out;
             out.send(link);
             page_bytes += out.data.size();
         }
@@ -788,7 +779,7 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
     if (name.empty())
         throw std::invalid_argument("Empty export root");
     fs::path path(std::u8string_view(reinterpret_cast<const char8_t *>(name.data()), name.size()));
-    auto root = io::path_handle::path(export_fs::root_path(path)).value();
+    auto root = fio::dir::open(path);
     if (!cwd.empty())
         export_fs::open_dir(root, cwd);
     if (!reverse) {

@@ -12,7 +12,6 @@
 #include <mutex>
 
 namespace ssho::export_server {
-namespace io = LLFIO_V2_NAMESPACE;
 
 struct failure { u32 code; };
 
@@ -104,18 +103,10 @@ struct reply {
         number(atime);
         number(mtime);
     }
-    u64 attributes(const io::handle &f) {
-        using want = io::stat_t::want;
-        io::stat_t st(f, want::type | want::size | want::perms | want::atim | want::mtim);
-        bool dir = st.st_type == fs::file_type::directory;
-        const bool link = st.st_type == fs::file_type::symlink;
-        if (!dir && !link && st.st_type != fs::file_type::regular)
-            throw failure{SSH_FX_OP_UNSUPPORTED};
-        const u32 mode = export_server::file_mode(f, st);
-        using namespace std::chrono;
-        attributes(st.st_size, mode, u32(duration_cast<seconds>(st.st_atim.time_since_epoch()).count()),
-                   u32(duration_cast<seconds>(st.st_mtim.time_since_epoch()).count()));
-        return st.st_size;
+    u64 attributes(const fio::handle &f) {
+        auto st = f.stat();
+        attributes(st.size, st.mode, st.atime, st.mtime);
+        return st.size;
     }
     void send(export_link &link, counters *count = nullptr, u32 size = 0, bool snappy = false) {
         // Worker-local storage stays valid until the synchronous write returns.

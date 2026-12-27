@@ -94,6 +94,11 @@ func TestWindowsMount(t *testing.T) {
 		mount := startWindowsMount(t, source, mountTestRemotePath(root), "", false)
 		point := mount.destination
 		checkVolumeFlags(t, point, false)
+		// The exporter returns the final handle path even if TEMP uses an 8.3 alias.
+		root, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			t.Fatal(err)
+		}
 		volume := filepath.VolumeName(root)
 		want := filepath.Join(filepath.VolumeName(point)+"/", strings.ToLower(strings.TrimSuffix(volume, ":")), strings.TrimPrefix(root, volume))
 		if !strings.EqualFold(point, want) {
