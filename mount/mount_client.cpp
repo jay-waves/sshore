@@ -5,6 +5,9 @@
 #include "fs_rpc_client.hpp"
 #include "ssh_channel_stream.hpp"
 #include <boost/capy/when_any.hpp>
+#include <boost/capy/ex/work_guard.hpp>
+#include <semaphore>
+#include <thread>
 #include <boost/corosio/delay.hpp>
 
 #include <algorithm>
@@ -47,14 +50,25 @@ struct mount_stream {
     int (*input)(void *, u32){};
 
     void cancel() { if (channel) channel->cancel(); }
-    int available() { return channel ? channel->available() : stdin_available(); }
+    // A pipe read usually contains the header and the whole metadata reply.
+    // Keep any following notification visible to idle polls.
+    arr<char, 512> buffer;
+    str_view pending;
+    int available() { return pending.empty() ? (channel ? channel->available() : stdin_available()) : 1; }
 
     task<results<usize>> read_some(const auto &buffers) {
         if (channel) co_return co_await channel->read_some(buffers);
         capy::mutable_buffer b(*capy::buffer_sequence_begin(buffers));
-        int n = input(b.data(), u32(b.size()));
-        if (n <= 0) co_return {std::make_error_code(std::errc::io_error), 0};
-        co_return {error_code{}, usize(n)};
+        if (pending.empty()) {
+            bool direct = b.size() >= buffer.size();
+            int n = direct ? input(b.data(), u32(b.size())) : input(buffer.data(), u32(buffer.size()));
+            if (n <= 0) co_return {std::make_error_code(std::errc::io_error), 0};
+            if (direct) co_return {error_code{}, usize(n)};
+            pending = {buffer.data(), usize(n)};
+        }
+        auto n = pending.copy(static_cast<char *>(b.data()), b.size());
+        pending.remove_prefix(n);
+        co_return {error_code{}, n};
     }
     task<results<usize>> write_some(const auto &buffers) {
         if (channel) co_return co_await channel->write_some(buffers);
@@ -74,8 +88,17 @@ struct mount_client::connection {
     struct counters { u64 started{}, completed{}, errors{}, sent{}, received{}, total_ns{}, max_ns{}; };
     arr<counters, 256> totals{};
 
+    // A session lease allows one submitting filesystem thread at a time.
+    // Keep the executor alive between requests, including idle watch polls.
+    capy::work_guard<csio::io_context::executor_type> guard;
+    std::binary_semaphore done{0};
+    std::jthread loop;
+
     explicit connection(mount_client &owner)
-        : peer(stream, [&owner](str_view dir) { owner.changed(dir); }) {}
+        : peer(stream, [&owner](str_view dir) { owner.changed(dir); }),
+          guard(owner.context.get_executor()), loop([&ctx = owner.context] { ctx.run(); }) {}
+
+    ~connection() { guard.reset(); }
 
     // when_any races successful completions. A transport error must also
     // finish immediately so reconnect does not wait for the deadline.
@@ -85,17 +108,22 @@ struct mount_client::connection {
         co_return {error_code{}};
     }
     task<results<>> bounded(task<results<>> work) {
-        if (!stream.channel) co_return co_await std::move(work);
         error_code ec;
         auto winner = co_await capy::when_any(complete(std::move(work), ec), csio::delay(30s));
         if (winner.index() != 1) co_return {std::make_error_code(std::errc::timed_out)};
         co_return {ec};
     }
     bool drive(csio::io_context &context, task<results<>> work) {
-        if (!failed && run(context, bounded(std::move(work)))) {
-            failed = true;
-            stream.cancel();
-        }
+        if (failed) return false;
+        capy::run_async(context.get_executor(), [this](auto result) noexcept {
+            if constexpr (std::is_same_v<decltype(result), std::exception_ptr>)
+                failed = bool(result);
+            else
+                failed = bool(std::get<0>(result));
+            done.release();
+        })(stream.channel ? bounded(std::move(work)) : std::move(work));
+        done.acquire();
+        if (failed) stream.cancel();
         return !failed;
     }
 };
@@ -116,7 +144,8 @@ mount_client::mount_client(csio::io_context &ctx, bool measure, int (*input)(voi
 
 int mount_client::exchange(std::span<request> batch, const callback &consume) {
     if (wire->failed) return -EIO;
-    auto start = steady_clock::now();
+    const auto resets = stats.resets;
+    auto start = report_stats ? steady_clock::now() : steady_clock::time_point{};
     wire->peak = std::max(wire->peak, batch.size());
     if (report_stats) for (auto &req : batch) {
         auto &m = wire->totals[u8(req.code())];
@@ -135,15 +164,23 @@ int mount_client::exchange(std::span<request> batch, const callback &consume) {
                 if (r.kind == rpc::result::status && response(r).number() > 1) ++m.errors;
             }
         }
-        consume(i, r);
+        if (batch[i].code() == op::watch)
+            watched(status(r) == 0 && stats.resets == resets);
+        else
+            consume(i - (batch.front().code() == op::watch), r);
         r.finish();
     };
     return wire->drive(context, wire->peer.exchange(batch, receive, !socket)) ? 0 : -EIO;
 }
 
 int mount_client::call(request req, const callback &consume) {
+    return call({}, std::move(req), consume);
+}
+
+int mount_client::call(opt<request> subscription, request req, const callback &consume) {
+    arr batch{subscription ? std::move(*subscription) : request(op::watch), std::move(req)};
     int rc{};
-    int error = exchange({&req, 1}, [&](u32 i, response &r) {
+    int error = exchange(std::span(batch).subspan(!subscription), [&](u32 i, response &r) {
         if (r.kind == rpc::result::status) {
             rc = status(r);
             if (!rc && consume) throw std::runtime_error("missing RPC result");
@@ -194,7 +231,7 @@ void mount_client::report(std::ostream &out) const {
 static str_view identity_field(str_view &fields) {
     const auto end = fields.find('\n');
     if (end == fields.npos)
-        throw std::runtime_error("Missing ssho-export v1 identity");
+        throw std::runtime_error("Missing ssho-export identity");
     auto field = fields.substr(0, end);
     fields.remove_prefix(end + 1);
     return field;
@@ -203,7 +240,7 @@ static str_view identity_field(str_view &fields) {
 void mount_client::read_identity(bool measure, str_view identity) {
     if (identity.size() < 3 || (identity[0] != 'r' && identity[0] != 'w') ||
         (identity[1] != '0' && identity[1] != '1') || (socket && writable != (identity[0] == 'w')))
-        throw std::runtime_error("Invalid ssho-export v1 identity");
+        throw std::runtime_error("Invalid ssho-export identity");
     writable = identity[0] == 'w';
     report_stats = measure || (!socket && identity[1] == '1');
     identity.remove_prefix(2);
@@ -278,9 +315,9 @@ int mount_client::stat(const str &path, attrs &info) {
     auto guard = queue.acquire();
     if (!poll_events())
         return -EIO;
-    watch(path, false);
+    auto subscription = watch(mount_parent(path));
     const auto epoch = generation;
-    if (auto hit = writable ? nullptr : cache.find(path)) {
+    if (auto hit = writable || subscription ? nullptr : cache.find(path)) {
         ++stats.stat_hits;
         if (!*hit)
             return -ENOENT;
@@ -288,7 +325,7 @@ int mount_client::stat(const str &path, attrs &info) {
         return 0;
     }
     opt<attrs> value;
-    int rc = call(rpc::lookup_request(rpc::lookup::link, path), [&](u32, response &r) { value = describe(r); });
+    int rc = call(std::move(subscription), rpc::lookup_request(rpc::lookup::link, path), [&](u32, response &r) { value = describe(r); });
     if (rc) {
         if (!writable && epoch == generation && rc == -ENOENT)
             cache.remember(path, {});
@@ -342,17 +379,17 @@ mount_client::list_result mount_client::load_list(const str &path, std::stop_tok
         return std::unexpected(-ECANCELED);
     if (!poll_events())
         return std::unexpected(-EIO);
-    watch(path, true);
+    auto subscription = watch(path);
     const auto epoch = generation;
     auto load = [&]() -> list_result {
         auto items = std::make_shared<listing>();
-        if (int rc = read_directory(path, items.get(), stop))
+        if (int rc = read_directory(path, items.get(), stop, std::move(subscription)))
             return std::unexpected(rc);
         if (!writable && epoch == generation && !stop.stop_requested())
             cache.remember_list(path, items, steady_clock::now(), background);
         return items;
     };
-    if (writable)
+    if (writable || subscription)
         return load();
     if (auto hit = cache.list(path, steady_clock::now(), !background)) {
         if (!background)
@@ -364,14 +401,15 @@ mount_client::list_result mount_client::load_list(const str &path, std::stop_tok
 
 int mount_client::check_empty(const str &path) {
     auto guard = queue.acquire();
-    return read_directory(path, nullptr);
+    return read_directory(path, nullptr, {}, {});
 }
 
-int mount_client::read_directory(const str &path, listing *items, std::stop_token stop) {
+int mount_client::read_directory(const str &path, listing *items, std::stop_token stop,
+                                 opt<request> subscription) {
     const auto epoch = generation;
     const auto prefix = path.ends_with('/') ? path : path + '/';
     bool found{};
-    int rc = call(request(op::list).string(path), [&](u32, response &r) {
+    int rc = call(std::move(subscription), request(op::list).string(path), [&](u32, response &r) {
         for (auto n = r.number(); n; --n) {
             auto child = r.string();
             auto info = describe(r);
@@ -389,31 +427,31 @@ int mount_client::read_directory(const str &path, listing *items, std::stop_toke
     return !items && found ? -ENOTEMPTY : 0;
 }
 
-int mount_client::open(const str &path, file_handle_ptr &handle, int flags, unsigned mode) {
+int mount_client::open(const str &path, file_id &handle, int flags, unsigned mode) {
     if (!writable && flags != O_RDONLY) return -EROFS;
     auto guard = queue.acquire();
-    watch(path, false);
+    auto subscription = watch(mount_parent(path));
     const auto epoch = generation;
     u32 access = flags & O_RDWR ? rpc::read | rpc::write : flags & O_WRONLY ? rpc::write : rpc::read;
     if (flags & O_CREAT) access |= rpc::create;
     if (flags & O_EXCL) access |= rpc::exclusive;
     if (flags & O_TRUNC) access |= rpc::truncate;
     if (flags & O_APPEND) access |= rpc::append;
-    auto file = std::make_unique<remote_file>();
+    file_id file{};
     opt<attrs> info;
-    int rc = call(rpc::open_file(path, access, mode), [&](u32, response &r) {
-        file->key = r.string();
-        if (file->key.empty() || file->key.size() > 20) throw std::runtime_error("invalid file handle");
+    int rc = call(std::move(subscription), rpc::open_file(path, access, mode), [&](u32, response &r) {
+        file = r.number<u64>();
+        if (!file) throw std::runtime_error("invalid file handle");
         info = describe(r);
     });
     if (rc) return rc;
     if (!info || info->directory) {
-        call(request(op::close).string(file->key));
+        call(request(op::close).wide(file));
         return info ? -EISDIR : -EOPNOTSUPP;
     }
-    if (!writable && epoch == generation) cache.remember_file(file.get(), *info);
-    if (watches) handle_dirs.emplace(file.get(), mount_parent(path));
-    handle = file.release();
+    if (!writable && epoch == generation) cache.remember_file(file, *info);
+    if (watches) handle_dirs.emplace(file, mount_parent(path));
+    handle = file;
     return 0;
 }
 
@@ -439,7 +477,7 @@ int mount_client::space(filesystem_space &out) {
     return 0;
 }
 
-int mount_client::fstat(file_handle_ptr handle, attrs &info) {
+int mount_client::fstat(file_id handle, attrs &info) {
     auto guard = queue.acquire();
     if (!poll_events())
         return -EIO;
@@ -449,10 +487,11 @@ int mount_client::fstat(file_handle_ptr handle, attrs &info) {
         info = *hit;
         return 0;
     }
+    opt<request> subscription;
     if (auto it = handle_dirs.find(handle); it != handle_dirs.end())
-        watch(it->second, true);
+        subscription = watch(it->second);
     opt<attrs> value;
-    int rc = call(rpc::lookup_request(rpc::lookup::handle, handle->key),
+    int rc = call(std::move(subscription), request(op::lookup).byte(u8(rpc::lookup::handle)).wide(handle),
                   [&](u32, response &r) { value = describe(r); });
     if (rc) return rc;
     if (!value)
@@ -463,9 +502,9 @@ int mount_client::fstat(file_handle_ptr handle, attrs &info) {
     return 0;
 }
 
-int mount_client::sync(file_handle_ptr handle) {
+int mount_client::sync(file_id handle) {
     auto guard = queue.acquire();
-    return call(request(op::sync).string(handle->key));
+    return call(request(op::sync).wide(handle));
 }
 
 int mount_client::mkdir(const char *path, unsigned) {
@@ -486,13 +525,13 @@ int mount_client::rename(const char *from, const char *to, bool replace) {
     return call(request(op::rename).byte(replace).string(from).string(to));
 }
 
-int mount_client::truncate(const char *path, u64 size, file_handle_ptr file) {
+int mount_client::truncate(const char *path, u64 size, file_id file) {
     attribute_update change{};
     change.size = size;
     return setattr(path, file, change);
 }
 
-int mount_client::setattr(const char *path, file_handle_ptr file, attribute_update change, attrs *updated) {
+int mount_client::setattr(const char *path, file_id file, attribute_update change, attrs *updated) {
     if (!writable) return -EROFS;
     if (change.shrink_only && (!change.size || change.atime || change.mtime || change.mode || change.read_only))
         return -EINVAL;
@@ -508,7 +547,10 @@ int mount_client::setattr(const char *path, file_handle_ptr file, attribute_upda
     u32 fields = (change.size ? rpc::attr_size : 0) | (change.mode ? rpc::attr_mode : 0) |
                  (change.atime || change.mtime ? rpc::attr_times : 0);
     request req(op::setattr);
-    req.number(options).string(file ? str_view(file->key) : str_view(path)).number(fields);
+    req.number(options);
+    if (file) req.wide(file);
+    else req.string(path);
+    req.number(fields);
     if (change.size) req.wide(*change.size);
     if (change.mode) req.number(*change.mode & 07777);
     if (fields & rpc::attr_times) req.number(change.atime.value_or(0)).number(change.mtime.value_or(0));
@@ -521,12 +563,11 @@ int mount_client::setattr(const char *path, file_handle_ptr file, attribute_upda
     return 0;
 }
 
-void mount_client::close(file_handle_ptr handle) {
+void mount_client::close(file_id handle) {
     auto guard = queue.acquire();
     handle_dirs.erase(handle);
     cache.forget(handle);
     reads.forget(handle);
-    box<remote_file> file(handle);
-    call(request(op::close).string(file->key));
+    call(request(op::close).wide(handle));
 }
 } // namespace ssho

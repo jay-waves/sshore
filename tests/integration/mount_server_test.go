@@ -63,8 +63,10 @@ func runNativeStream(t *testing.T, root, scenario string, options ...string) exp
 	}
 	defer out.Close()
 	cmd.Stdout = out
+	var carrier *resetBeforeListing
 	if scenario == "watch-reset" {
-		cmd.Stdout = &resetBeforeListing{Writer: out}
+		carrier = &resetBeforeListing{Writer: out}
+		cmd.Stdout = carrier
 	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -73,6 +75,9 @@ func runNativeStream(t *testing.T, root, scenario string, options ...string) exp
 	in.Close()
 	if serverErr := cmd.Wait(); err != nil || serverErr != nil {
 		t.Fatalf("probe %s: %v, export %v: %s", scenario, err, serverErr, stats.String())
+	}
+	if carrier != nil && !carrier.pipelined {
+		t.Fatal("missing pipelined WATCH and LOOKUP")
 	}
 	counts := make(exportStats)
 	for line := range strings.Lines(stats.String()) {

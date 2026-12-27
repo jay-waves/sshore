@@ -40,15 +40,15 @@ static struct stat describe(const attrs &info) {
     return st;
 }
 
-static file_handle_ptr handle(fuse_file_info *fi) {
-    return reinterpret_cast<file_handle_ptr>(fi->fh);
+static file_id handle(fuse_file_info *fi) {
+    return fi->fh;
 }
 
 static int open_file(const char *path, fuse_file_info *fi, int flags, mode_t mode) {
-    file_handle_ptr file{};
+    file_id file{};
     if (int rc = remote().open(path, file, flags, mode & 0777))
         return rc;
-    fi->fh = reinterpret_cast<uintptr_t>(file);
+    fi->fh = file;
     return 0;
 }
 
@@ -63,12 +63,12 @@ static void enable_writes(fuse_operations &ops) {
         return remote().sync(handle(fi));
     };
     ops.truncate = [](const char *path, off_t size, fuse_file_info *fi) {
-        return size < 0 ? -EINVAL : remote().truncate(path, size, fi ? handle(fi) : nullptr);
+        return size < 0 ? -EINVAL : remote().truncate(path, size, fi ? handle(fi) : 0);
     };
     ops.chmod = [](const char *path, mode_t mode, fuse_file_info *fi) {
         attribute_update change{};
         change.mode = mode;
-        return remote().setattr(path, fi ? handle(fi) : nullptr, change);
+        return remote().setattr(path, fi ? handle(fi) : 0, change);
     };
     ops.utimens = [](const char *path, const timespec times[2], fuse_file_info *fi) {
         attribute_update change{};
@@ -81,7 +81,7 @@ static void enable_writes(fuse_operations &ops) {
                 return -EOVERFLOW;
             (i ? change.mtime : change.atime) = u32(seconds);
         }
-        return remote().setattr(path, fi ? handle(fi) : nullptr, change);
+        return remote().setattr(path, fi ? handle(fi) : 0, change);
     };
     ops.mkdir = [](const char *path, mode_t mode) {
         return remote().mkdir(path, mode & 0777);

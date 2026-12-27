@@ -15,7 +15,7 @@ void probe_watch(mount_client &, str_view);
 
 // Exercise the same worker, authentication and request engine without a kernel mount.
 static void check_writes(mount_client &remote) {
-    file_handle_ptr file{};
+    file_id file{};
     attrs info{};
     if (remote.mkdir("/scratch", 0700) ||
         remote.open("/result", file, O_CREAT | O_EXCL | O_RDWR, 0600))
@@ -32,14 +32,14 @@ static void check_writes(mount_client &remote) {
               !remote.fstat(file, info) && info.filesize == 5 && !remote.sync(file);
     // The second of four negotiated blocks fails. Later replies still belong
     // to this batch, and the next operation must see a clean session.
-    file_handle_ptr rejected{};
+    file_id rejected{};
     if (remote.open("/rejected", rejected, O_CREAT | O_EXCL | O_RDWR, 0600) ||
         remote.write(rejected, 0, data.data(), data.size()) != -EACCES ||
         remote.fstat(rejected, info) || info.filesize != data.size())
         throw std::runtime_error("failed write lost its status or left pending replies");
     remote.close(rejected);
     // Replace the original name. SETATTR and its returned snapshot must follow the handle.
-    file_handle_ptr replacement{};
+    file_id replacement{};
     if (!ok || remote.rename("/result", "/scratch/data", true) ||
         remote.open("/result", replacement, O_CREAT | O_EXCL | O_RDWR, 0600))
         throw std::runtime_error("cannot replace open file");
@@ -49,7 +49,7 @@ static void check_writes(mount_client &remote) {
     attribute_update change{};
     change.size = 2;
     change.atime = change.mtime = 1700000000;
-    if (remote.setattr("/result", nullptr, change) || remote.stat("/result", info) ||
+    if (remote.setattr("/result", 0, change) || remote.stat("/result", info) ||
         info.filesize != 2 || info.mtime != *change.mtime)
         throw std::runtime_error("combined path update failed");
     change.size = 4;
@@ -72,7 +72,7 @@ static void check_writes(mount_client &remote) {
     remote.close(file);
     change.size.reset();
     change.mtime = 1700000200;
-    if (remote.setattr("/scratch", nullptr, change) || remote.stat("/scratch", info) ||
+    if (remote.setattr("/scratch", 0, change) || remote.stat("/scratch", info) ||
         info.mtime != *change.mtime || remote.truncate("/scratch/data", 3) ||
         remote.remove("/result", false) ||
         remote.rename("/scratch/data", "/result", false) || remote.remove("/scratch", true))
@@ -80,14 +80,14 @@ static void check_writes(mount_client &remote) {
 }
 
 static void create_file(mount_client &remote, const char *path, str_view data) {
-    file_handle_ptr file{};
+    file_id file{};
     if (remote.open(path, file, O_CREAT | O_EXCL | O_WRONLY, 0600) ||
         remote.write(file, 0, data.data(), data.size()) != int(data.size()))
         throw std::runtime_error(std::format("cannot create {}", path));
     remote.close(file);
 }
 
-static void expect_data(mount_client &remote, file_handle_ptr file, str_view expected) {
+static void expect_data(mount_client &remote, file_id file, str_view expected) {
     str data(expected.size() + 1, 0);
     if (remote.read(file, 0, data.data(), data.size()) != int(expected.size()) ||
         !data.starts_with(expected))
@@ -103,7 +103,7 @@ static void check_volume(mount_client &remote) {
         throw std::runtime_error("invalid export root or volume capacity");
     create_file(remote, "/document.txt", "old document");
     create_file(remote, "/replacement.txt", "replacement");
-    file_handle_ptr old{}, current{};
+    file_id old{}, current{};
     if (remote.open("/document.txt", old) ||
         remote.rename("/replacement.txt", "/document.txt", true) ||
         remote.open("/document.txt", current))
@@ -125,7 +125,7 @@ static void check_directory(mount_client &remote) {
 
 static void check_append(mount_client &remote) {
     auto append = [&](char value) {
-        file_handle_ptr file{};
+        file_id file{};
         if (remote.open("/log", file, O_CREAT | O_APPEND | O_WRONLY, 0600))
             throw std::runtime_error("cannot open append handle");
         const str record(128, value);
@@ -137,7 +137,7 @@ static void check_append(mount_client &remote) {
     auto first = std::async(std::launch::async, append, 'A');
     append('B');
     first.get();
-    file_handle_ptr file{};
+    file_id file{};
     str data(2 * 64 * 128 + 1, 0);
     if (remote.open("/log", file) || remote.read(file, 0, data.data(), data.size()) != int(data.size() - 1))
         throw std::runtime_error("incorrect append length");
@@ -156,20 +156,20 @@ static void check_append(mount_client &remote) {
 }
 
 static void check_parent(mount_client &remote) {
-    file_handle_ptr file{};
+    file_id file{};
     if (remote.open("../outside", file) != -EACCES)
         throw std::runtime_error("parent lookup escaped export");
 }
 
 static void check_outside_link(mount_client &remote) {
-    file_handle_ptr file{};
+    file_id file{};
     if (!remote.open("link/secret", file))
         throw std::runtime_error("opened file outside export");
 }
 
 static void check_replaced_handles(mount_client &remote) {
     constexpr auto path = "/数据.txt";
-    file_handle_ptr writer{}, reader{};
+    file_id writer{}, reader{};
     if (remote.open(path, writer, O_CREAT | O_EXCL | O_RDWR, 0600) ||
         remote.write(writer, 0, "abcdef", 6) != 6 || remote.open(path, reader) ||
         remote.rename(path, "/old", false))
@@ -202,7 +202,7 @@ static void check_paths(mount_client &remote) {
 
 static void check_create(mount_client &remote) {
     create_file(remote, "/file", "old");
-    file_handle_ptr reader{}, writer{};
+    file_id reader{}, writer{};
     if (remote.open("/file", reader) ||
         remote.open("/file", writer, O_WRONLY | O_CREAT | O_EXCL, 0600) != -EEXIST)
         throw std::runtime_error("exclusive create did not reject existing file");
@@ -215,12 +215,12 @@ static void check_create(mount_client &remote) {
 }
 
 static void check_handle_time(mount_client &remote) {
-    file_handle_ptr file{};
+    file_id file{};
     if (remote.open("/before", file, O_RDONLY) || remote.rename("/before", "/after", false))
         throw std::runtime_error("cannot move read handle");
     if (remote.rename("/replacement", "/before", false))
         throw std::runtime_error("cannot reuse original path");
-    file_handle_ptr duplicate{};
+    file_id duplicate{};
     if (remote.open("/before", duplicate, O_CREAT | O_EXCL | O_WRONLY, 0600) != -EEXIST)
         throw std::runtime_error("exclusive create did not reject existing file");
     attribute_update change{};
@@ -268,7 +268,7 @@ static void check_transfer(mount_client &remote) {
     str data(size, 'a'), buffer(size + 1, 0);
     for (int i = 0; i < size; i += 4096)
         data[i] = char(i / 4096);
-    file_handle_ptr file{};
+    file_id file{};
     if (remote.open("/bulk", file, O_CREAT | O_EXCL | O_RDWR, 0600) ||
         remote.write(file, 0, data.data(), size) != size ||
         remote.read(file, 0, buffer.data(), buffer.size()) != size ||
@@ -298,7 +298,7 @@ static void check_transfer(mount_client &remote) {
 static void check_remove(mount_client &remote) {
     if (!remote.remove("/sub", true) || !remote.remove("/sub/file", true))
         throw std::runtime_error("RMDIR accepted a nonempty directory or file");
-    file_handle_ptr file{};
+    file_id file{};
     char data[4]{};
     if (remote.open("/sub/file", file) || remote.read(file, 0, data, 4) != 4 ||
         str_view(data, 4) != "keep")
@@ -310,7 +310,7 @@ static void check_remove(mount_client &remote) {
 }
 
 static void check_open_stat(mount_client &remote) {
-    file_handle_ptr file{};
+    file_id file{};
     attrs info{};
     if (remote.open("/../outside", file) != -EACCES)
         throw std::runtime_error("open-stat escaped export root");
@@ -339,7 +339,7 @@ int serve_mount(mount_client &remote, std::string fixture, mount_lifetime &lifet
                     throw std::runtime_error("incorrect filtered listing");
                 str path;
                 for (int i = 0; i < 36; ++i) path += "segment/";
-                file_handle_ptr file{};
+                file_id file{};
                 if (remote.open(path + "visible", file)) throw std::runtime_error("missing nested file");
                 expect_data(remote, file, "ok");
                 vec<str> names{".ssho", "N", ".SSHO", "n", ".ssho.", "redirect"};
@@ -382,7 +382,7 @@ int serve_mount(mount_client &remote, std::string fixture, mount_lifetime &lifet
         attrs info{};
         if (first) {
             if (remote.read_write()) {
-                file_handle_ptr file{};
+                file_id file{};
                 str data(512 * 1024, 'x');
                 if (remote.open("/partial", file, O_CREAT | O_WRONLY | O_APPEND, 0600) ||
                     remote.write(file, 0, data.data(), data.size()) >= 0)
@@ -410,7 +410,7 @@ int serve_mount(mount_client &remote, std::string fixture, mount_lifetime &lifet
     if (!remote.list("/") || !remote.list("/") || remote.stat("/document", info) ||
         remote.stat("/missing", info) != -ENOENT || remote.stat("/missing", info) != -ENOENT)
         throw std::runtime_error("directory lookup failed");
-    file_handle_ptr file{};
+    file_id file{};
     if (remote.open("/document", file) || remote.fstat(file, info) ||
         info.filesize != 10 * 65536 + 23)
         throw std::runtime_error("open-stat failed");

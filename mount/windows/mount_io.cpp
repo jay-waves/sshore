@@ -64,14 +64,10 @@ std::jthread start_mount_stream(std::uintptr_t stop_pipe) {
 
 int read_mount_stream(void *data, std::uint32_t size) {
     return transfer([&] {
-        auto *next = static_cast<char *>(data);
         DWORD count{};
-        for (DWORD left = size; left; left -= count) {
-            if (failed || !ReadFile(GetStdHandle(STD_INPUT_HANDLE), next, left, &count, nullptr) || !count)
-                return SSH_ERROR;
-            next += count;
-        }
-        return static_cast<int>(size);
+        if (!ReadFile(GetStdHandle(STD_INPUT_HANDLE), data, size, &count, nullptr) || !count)
+            return SSH_ERROR;
+        return static_cast<int>(count);
     });
 }
 

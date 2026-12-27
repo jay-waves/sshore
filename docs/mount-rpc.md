@@ -1,4 +1,4 @@
-# Mount RPC v1
+# Mount RPC v2
 
 The [client](../mount/mount_client.cpp) and [exporter](../mount/mount_server.cpp)
 use one private RPC stream per mount. Upgrade both workers together. There is no
@@ -37,15 +37,20 @@ pending I/O. Once mounted, MOUNTED announces the local path on the same stream.
 | WATCH | directory-watch | Subscribe and optionally evict an old directory in one request |
 | CLOSE | CLOSE | Retire a connection-local file handle after pending reads |
 
-RPC uses the existing big-endian frame, opaque handles, attribute
+RPC uses the existing big-endian frame, opaque nonzero 64-bit handles, attribute
 fields and result codes to share the exporter directly. No SFTP client library participates
 in the RPC exchange. A frame carries a 32-bit remaining length, a byte opcode and a 32-bit
-request ID. HELLO uses ID 1, a selector string and a feature byte.
+request ID. HELLO uses ID 2, a selector string and a feature byte.
 Use an empty selector locally, access letter plus root for direct mounts, or peer for reverse
 mounts. READY returns the mount identity string and a 32-bit watch availability flag.
 Bit 0 requests notifications on read-only exports. Bit 1 enables Snappy. ID zero is reserved for directory changes.
 An empty path invalidates all subscriptions. Drain buffered events before using cached
-metadata, even between exchanges. Never switch protocols midstream.
+metadata, even between exchanges. Never switch protocols midstream. Peers using the
+previous string handle format fail negotiation before opening any files.
+
+Each mount session keeps one Corosio event loop running. The filesystem caller holds
+the session lease while Capy completes the batch and wakes it. SSH operations use an
+asynchronous deadline. Reverse pipes use blocking platform calls with their own timeout.
 
 The [operation codes](../mount/fs_rpc.hpp) and [Capy exchange](../mount/fs_rpc_client.hpp)
 define the wire format. Strings have a 32-bit byte length. A file OPEN sends flags, mode
@@ -65,13 +70,16 @@ length or a byte string. SYNC and CLOSE take a single handle.
 - Follow [READDIRPLUS](https://www.rfc-editor.org/rfc/rfc1813#section-3.3.17) and send
   attributes with each name. Keep the cursor on the exporter. Bound each page and let
   stream backpressure limit outstanding bytes. Discard incomplete listings on error.
+- Submit WATCH before the dependent LOOKUP, LIST, OPEN or READ in the same batch.
+  Match the acknowledgement independently and drain both replies before releasing the
+  session. A rejected watch invalidates the affected cache without failing the file operation.
 - Pipeline up to 64 requests of 256 KiB per batch (16 MiB). Reverse pipes cap batches
   at eight requests to bound outstanding replies. Match replies by ID, including
   out-of-order reads. Drain reads before mutations, barriers and close. A successful write
   alone makes no durability promise.
 - Treat a lost mutation reply as an unknown outcome. Never retry it automatically.
   Unlike [NFSv4.1 sessions](https://www.rfc-editor.org/rfc/rfc8881#section-2.10.6),
-  v1 has no persistent replay cache. Discard handles and cached state on disconnect.
+  v2 has no persistent replay cache. Discard handles and cached state on disconnect.
 - Keep writable metadata uncached until invalidation is wired up. Do not infer EOF from
   cached size alone. A directory listing is not an atomic snapshot.
 

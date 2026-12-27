@@ -84,16 +84,16 @@ inline request open_file(str_view path, u32 flags, u32 mode = 0644) {
     r.number(flags).number(mode).string(path);
     return r;
 }
-inline request read_at(str_view handle, u64 offset, u32 length) {
+inline request read_at(u64 handle, u64 offset, u32 length) {
     if (length > transfer_block) throw std::length_error("mount read too large");
     request r(op::read);
-    r.string(handle).wide(offset).number(length);
+    r.wide(handle).wide(offset).number(length);
     return r;
 }
-inline request write_at(str_view handle, u64 offset, str_view data) {
+inline request write_at(u64 handle, u64 offset, str_view data) {
     if (data.size() > transfer_block) throw std::length_error("mount write too large");
     request r(op::write);
-    r.string(handle).wide(offset).string(data);
+    r.wide(handle).wide(offset).string(data);
     return r;
 }
 

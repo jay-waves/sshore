@@ -43,9 +43,9 @@ TEST_CASE("mount-cache: invalidation respects subtree boundaries") {
     cache.invalidate("/");
     REQUIRE_FALSE(cache.find("/src2/file"));
     REQUIRE_FALSE(cache.list("/src2"));
-    cache.remember_file(&cache, attrs{});
+    cache.remember_file(1, attrs{});
     cache.invalidate({});
-    CHECK_FALSE(cache.file(&cache));
+    CHECK_FALSE(cache.file(1));
 }
 
 TEST_CASE("mount-cache: LRU eviction and metadata expiry") {
@@ -99,10 +99,10 @@ TEST_CASE("mount-cache: speculative listings yield to foreground listings") {
 }
 
 TEST_CASE("mount-cache: handle identity and close") {
-    metadata_cache directories, cache;
-    directories.remember_file(&cache, attrs{42, 0, false});
-    REQUIRE(directories.file(&cache));
-    REQUIRE_FALSE(directories.file(&directories));
-    directories.forget(&cache);
-    REQUIRE_FALSE(directories.file(&cache));
+    metadata_cache directories;
+    directories.remember_file(1, attrs{42, 0, false});
+    REQUIRE(directories.file(1));
+    REQUIRE_FALSE(directories.file(2));
+    directories.forget(1);
+    REQUIRE_FALSE(directories.file(1));
 }

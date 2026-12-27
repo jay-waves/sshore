@@ -79,7 +79,7 @@ class read_cache {
     void forget(Handle owner) {
         for (auto &block : windows)
             if (block.owner == owner)
-                block.owner = nullptr;
+                block.owner = {};
     }
 };
 
@@ -88,7 +88,7 @@ class read_cache {
 class metadata_cache {
     struct node {
         str path;
-        const void *handle;
+        u64 handle;
         opt<attrs> info;
         directory_snapshot entries;
         steady_clock::time_point expires;
@@ -97,7 +97,7 @@ class metadata_cache {
     using nodes = std::list<node>;
     nodes recent;
     ankerl::unordered_dense::map<std::string_view, nodes::iterator> paths, directories;
-    ankerl::unordered_dense::map<const void *, nodes::iterator> handles;
+    ankerl::unordered_dense::map<u64, nodes::iterator> handles;
     size_t bytes{}, count{};
 
     void erase(nodes::iterator item) {
@@ -126,7 +126,7 @@ class metadata_cache {
         return &*item;
     }
 
-    void insert(std::string_view path, const void *handle, opt<attrs> info,
+    void insert(std::string_view path, u64 handle, opt<attrs> info,
                 directory_snapshot entries, steady_clock::time_point now, bool speculative = false) {
         if (path.size() > 4096)
             return;
@@ -187,7 +187,7 @@ class metadata_cache {
 
     void remember(std::string_view path, opt<attrs> info,
                   steady_clock::time_point now = steady_clock::now()) {
-        insert(path, nullptr, info, {}, now);
+        insert(path, 0, info, {}, now);
     }
 
     directory_snapshot list(std::string_view path, steady_clock::time_point now = steady_clock::now(), bool promote = true) {
@@ -197,19 +197,19 @@ class metadata_cache {
 
     void remember_list(std::string_view path, directory_snapshot items,
                        steady_clock::time_point now = steady_clock::now(), bool speculative = false) {
-        insert(path, nullptr, {}, std::move(items), now, speculative);
+        insert(path, 0, {}, std::move(items), now, speculative);
     }
 
-    const attrs *file(const void *handle) {
+    const attrs *file(u64 handle) {
         auto item = lookup(handles, handle, steady_clock::now());
         return item ? &*item->info : nullptr;
     }
 
-    void remember_file(const void *handle, attrs info) {
+    void remember_file(u64 handle, attrs info) {
         insert({}, handle, info, {}, steady_clock::now());
     }
 
-    void forget(const void *handle) {
+    void forget(u64 handle) {
         if (auto it = handles.find(handle); it != handles.end())
             erase(it->second);
     }

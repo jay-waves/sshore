@@ -32,3 +32,23 @@ WinFsp integration suite. Percentiles from one short run can vary with schedulin
 
 The RPC binaries measured 1,808,384 bytes for ssho-mount.exe and 1,671,168 bytes
 for ssho-export.exe.
+
+## RPC v2 with a persistent event loop and numeric handles
+
+Same Windows preset and paced pipes. Each column is the median of the corresponding
+statistic across three runs of 100 samples per case. The earlier tables each cover one
+run. Only the two watch cases use a read-only export. The other cases bypass the
+read-only caches. The benchmark does not measure the SSH transport or a kernel mount.
+
+| Operation | p50 | p95 | p99 | Background MiB/s |
+| --- | ---: | ---: | ---: | ---: |
+| stat | 0.0354 | 0.0986 | 14.0280 | 25.27 |
+| readdir | 0.0452 | 0.2692 | 13.7562 | 25.42 |
+| open-small-read | 0.0881 | 12.8037 | 16.0501 | 31.64 |
+| watch-ack | 0.0833 | 0.1597 | 5.9772 | 31.83 |
+| watch-change | 63.2457 | 78.0283 | 124.9670 | 31.30 |
+
+The small-file case still performs OPEN, READ and CLOSE separately. The watch case
+pipelines WATCH and LOOKUP. The [carrier test](../tests/integration/mount_watch_test.go)
+holds the acknowledgement until the lookup reply arrives. Tail latency varies widely
+under background load. For example, watch-change p99 ranged from 79.25 to 125.86 ms.

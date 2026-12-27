@@ -52,7 +52,7 @@ void probe_watch(mount_client &remote, str_view scenario) {
         std::this_thread::sleep_for(2ms);
     }
 
-    file_handle_ptr file{};
+    file_id file{};
     str buffer(2 << 20, 0);
     if (remote.open("/bulk", file) || remote.read(file, 0, buffer.data(), buffer.size()) != int(buffer.size()) ||
         !std::ranges::all_of(buffer, [](char c) { return c == 0; }))

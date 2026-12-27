@@ -53,6 +53,13 @@ NTSTATUS status(int rc) {
     return rc ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS;
 }
 
+struct remote_file {
+    mount_client &owner;
+    file_id id{};
+    explicit remote_file(mount_client &remote) : owner(remote) {}
+    ~remote_file() { if (id) owner.close(id); }
+};
+
 // The pool owns one reference. Expiry and watch invalidation cannot rebind
 // a WinFsp file that still owns its own reference.
 class metadata_pool {
@@ -106,10 +113,10 @@ class metadata_pool {
             out = it->file;
             return 0;
         }
-        file_handle_ptr file{};
-        if (int rc = remote.open(path, file))
+        auto file = std::make_shared<remote_file>(remote);
+        if (int rc = remote.open(path, file->id))
             return rc;
-        out = lease(file, [owner = &remote](file_handle_ptr handle) { owner->close(handle); });
+        out = std::move(file);
         if (entries.size() < 64) {
             if (!timer.joinable())
                 timer = std::jthread([this](std::stop_token stop) { expire(stop); });
@@ -135,7 +142,7 @@ struct context {
     struct opened {
         str path;
         std::mutex init;
-        file_handle_ptr handle{};
+        file_id handle{};
         arc<remote_file> metadata;
         bool directory{}, writable{}, append_only{}, synthetic{};
     };
@@ -173,7 +180,7 @@ struct context {
             (r.access & FILE_READ_ATTRIBUTES) && !(r.access & ~query)) {
             if (int rc = pool.acquire(file->path, file->metadata))
                 return status(rc);
-            file->handle = file->metadata.get();
+            file->handle = file->metadata->id;
             if (int rc = remote.fstat(file->handle, info))
                 return status(rc);
         } else if (!info.directory && (create || write || (remote.read_write() &&

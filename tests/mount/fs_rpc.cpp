@@ -42,7 +42,7 @@ task<results<>> pipeline(fragmented &stream, vec<u32> &order) {
     auto first = rpc::hello();
     auto [ec] = co_await peer.exchange({&first, 1}, [](u32, rpc::response) {});
     if (ec) co_return {ec};
-    arr batch{rpc::read_at("h", 0, 1), rpc::read_at("h", 1, 1)};
+    arr batch{rpc::read_at(1, 0, 1), rpc::read_at(1, 1, 1)};
     co_return co_await peer.exchange(batch, [&](u32 i, rpc::response r) {
         order.push_back(i);
         CHECK(r.string() == "x");
@@ -53,7 +53,7 @@ task<results<>> pipeline(fragmented &stream, vec<u32> &order) {
 TEST_CASE("mount RPC matches fragmented replies by ID and stops on malformed streams") {
     csio::io_context context{1};
     fragmented stream;
-    stream.reply(rpc::result::ready, 1, 13);
+    stream.reply(rpc::result::ready, rpc::version, 13);
     stream.input.append(8, '\0');
     auto data = [&](u32 id) {
         stream.reply(rpc::result::data, id, 10);
@@ -61,20 +61,20 @@ TEST_CASE("mount RPC matches fragmented replies by ID and stops on malformed str
     };
     stream.reply(rpc::result(directory_change), 0, 10);
     stream.input.append("\0\0\0\1/", 5);
-    data(3);
+    data(4);
     vec<u32> order;
     bool valid{};
-    SUBCASE("reverse order") { data(2); valid = true; }
+    SUBCASE("reverse order") { data(3); valid = true; }
     SUBCASE("noncanonical notification") {
         stream.reply(rpc::result(directory_change), 0, 12);
         stream.input.append("\0\0\0\3/..", 7);
     }
     SUBCASE("reserved ID") { data(0); }
-    SUBCASE("duplicate") { data(3); }
-    SUBCASE("unknown ID") { data(4); }
-    SUBCASE("oversized") { stream.reply(rpc::result::data, 2, rpc::max_frame + 1); }
-    SUBCASE("wrong operation") { stream.reply(rpc::result::last, 2); }
-    SUBCASE("truncated body") { stream.reply(rpc::result::data, 2, 10); }
+    SUBCASE("duplicate") { data(4); }
+    SUBCASE("unknown ID") { data(5); }
+    SUBCASE("oversized") { stream.reply(rpc::result::data, 3, rpc::max_frame + 1); }
+    SUBCASE("wrong operation") { stream.reply(rpc::result::last, 3); }
+    SUBCASE("truncated body") { stream.reply(rpc::result::data, 3, 10); }
     if (valid) {
         CHECK(run(context, pipeline(stream, order)) == 0);
         CHECK(order == vec<u32>{42, 1, 0});
@@ -93,10 +93,10 @@ TEST_CASE("mount RPC never resumes a partially sent frame") {
     rpc::client peer(stream);
     auto hello = rpc::hello();
     auto discard = [](u32, rpc::response) {};
-    stream.reply(rpc::result::ready, 1);
+    stream.reply(rpc::result::ready, rpc::version);
     REQUIRE(run(context, peer.exchange({&hello, 1}, discard)) == 0);
     stream.fail_after = stream.output.size() + 10;
-    auto write = rpc::write_at("1", 0, "data");
+    auto write = rpc::write_at(1, 0, "data");
     CHECK(run(context, peer.exchange({&write, 1}, discard)) != 0);
     CHECK(stream.canceled);
     stream.fail_after = str::npos;
@@ -111,7 +111,7 @@ TEST_CASE("mount RPC rejects unsolicited changes without a listener") {
     rpc::client peer(stream);
     auto discard = [](u32, rpc::response) {};
     auto hello = rpc::hello();
-    stream.reply(rpc::result::ready, 1);
+    stream.reply(rpc::result::ready, rpc::version);
     REQUIRE(run(context, peer.exchange({&hello, 1}, discard)) == 0);
     stream.reply(rpc::result(directory_change), 0, 9);
     stream.input.append(4, '\0');

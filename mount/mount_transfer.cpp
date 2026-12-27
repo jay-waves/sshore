@@ -31,27 +31,33 @@ struct read_prefix {
 } // namespace
 
 template<class Byte>
-mount_client::transfer_result mount_client::transfer_window(file_handle_ptr file, u64 offset, span<Byte> data) {
+mount_client::transfer_result mount_client::transfer_window(file_id file, u64 offset, span<Byte> data) {
     constexpr bool writing = std::is_const_v<Byte>;
     constexpr auto op = writing ? session_queue::direction::write : session_queue::direction::read;
-    // Blocking pipes submit homogeneous batches. Eight read requests or eight
+    // Blocking pipes submit at most eight frames. Read requests and
     // write acknowledgements fit in the pipe while the other end is sending.
     auto limit = socket ? rpc::window : 8u;
     data = data.first(std::min(data.size(), queue.budget(op)));
-    vec<rpc::request> batch;
-    batch.reserve(std::min<usize>(limit, (data.size() + transfer_block - 1) / transfer_block));
+    auto &batch = transfers;
+    batch.clear();
+    batch.reserve(std::clamp<usize>((data.size() + transfer_block - 1) / transfer_block, 8, limit));
+    if constexpr (!writing) {
+        if (auto it = handle_dirs.find(file); it != handle_dirs.end())
+            if (auto sub = watch(it->second)) batch.push_back(std::move(*sub));
+    }
+    const auto prefix_size = batch.size();
     usize sent{};
     while (sent < data.size() && batch.size() < limit) {
         auto n = std::min<usize>(transfer_block, data.size() - sent);
         if constexpr (writing) {
             str_view bytes(data.data() + sent, n);
             if (compress_payload(bytes, encoded_write))
-                batch.emplace_back(rpc::op::write).string(file->key).wide(offset + sent)
+                batch.emplace_back(rpc::op::write).wide(file).wide(offset + sent)
                     .payload(encoded_write, snappy_flag);
             else
-                batch.push_back(rpc::write_at(file->key, offset + sent, bytes));
+                batch.push_back(rpc::write_at(file, offset + sent, bytes));
         } else {
-            batch.push_back(rpc::read_at(file->key, offset + sent, u32(n)));
+            batch.push_back(rpc::read_at(file, offset + sent, u32(n)));
         }
         sent += n;
         if (queue.pending()) break;
@@ -86,15 +92,17 @@ mount_client::transfer_result mount_client::transfer_window(file_handle_ptr file
             }
         }
     });
+    const auto blocks = batch.size() - prefix_size;
+    batch.clear();
     if (rc) return {rc, false};
     if constexpr (writing) return {failure ? failure : int(sent), false};
     read_prefix prefix;
-    for (usize i = 0; i < batch.size(); ++i)
+    for (usize i = 0; i < blocks; ++i)
         prefix.append(lengths[i], std::min<usize>(transfer_block, sent - i * transfer_block), ends[i]);
     return {prefix.count, prefix.eof};
 }
 
-int mount_client::write(file_handle_ptr handle, u64 offset, const char *data, size_t size) {
+int mount_client::write(file_id handle, u64 offset, const char *data, size_t size) {
     if (!writable)
         return -EROFS;
     size_t done = 0;
@@ -111,7 +119,7 @@ int mount_client::write(file_handle_ptr handle, u64 offset, const char *data, si
     return static_cast<int>(done);
 }
 
-int mount_client::read(file_handle_ptr handle, u64 offset, char *out, size_t size) {
+int mount_client::read(file_id handle, u64 offset, char *out, size_t size) {
     auto guard = queue.acquire(size > 4096);
     if (!poll_events())
         return -EIO;
@@ -120,8 +128,6 @@ int mount_client::read(file_handle_ptr handle, u64 offset, char *out, size_t siz
         ++stats.read_hits;
         return static_cast<int>(size);
     }
-    if (auto it = handle_dirs.find(handle); it != handle_dirs.end())
-        watch(it->second, true);
     int done = 0;
     while (size) {
         ++stats.batches;

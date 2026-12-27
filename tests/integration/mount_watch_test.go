@@ -26,8 +26,10 @@ func TestMountDirectoryWatch(t *testing.T) {
 // Frame boundaries need not coincide with writes from the export process.
 type resetBeforeListing struct {
 	io.Writer
-	pending  []byte
-	injected bool
+	pending   []byte
+	injected  bool
+	ack       []byte
+	pipelined bool
 }
 
 func (c *resetBeforeListing) Write(p []byte) (int, error) {
@@ -36,6 +38,13 @@ func (c *resetBeforeListing) Write(p []byte) (int, error) {
 		size := 4 + int(binary.BigEndian.Uint32(c.pending))
 		if len(c.pending) < size {
 			break
+		}
+		// Hold the first WATCH status until LOOKUP has already completed.
+		// A client that waits for the ACK before sending LOOKUP will time out.
+		if !c.pipelined && c.ack == nil && size == 13 && c.pending[4] == 101 {
+			c.ack = append([]byte(nil), c.pending[:size]...)
+			c.pending = c.pending[size:]
+			continue
 		}
 		if !c.injected && size >= 13 && (c.pending[4] == 241 || c.pending[4] == 242) {
 			// Empty directory_change denotes notification overflow.
@@ -46,6 +55,13 @@ func (c *resetBeforeListing) Write(p []byte) (int, error) {
 		}
 		if _, err := c.Writer.Write(c.pending[:size]); err != nil {
 			return 0, err
+		}
+		if c.ack != nil && c.pending[4] == 105 {
+			if _, err := c.Writer.Write(c.ack); err != nil {
+				return 0, err
+			}
+			c.ack = nil
+			c.pipelined = true
 		}
 		c.pending = c.pending[size:]
 	}

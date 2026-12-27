@@ -16,8 +16,7 @@
 
 namespace ssho {
 namespace rpc { class request; struct response; }
-struct remote_file { str key; };
-using file_handle_ptr = remote_file *;
+using file_id = u64;
 
 struct filesystem_space {
     u64 f_bsize, f_frsize, f_blocks, f_bfree, f_bavail;
@@ -39,27 +38,30 @@ class mount_client {
     using callback = std::function<void(u32, rpc::response &)>;
     int exchange(std::span<rpc::request>, const callback &);
     int call(rpc::request, const callback & = {});
+    int call(opt<rpc::request>, rpc::request, const callback &);
     void changed(str_view);
     str root{"/"}, home{"/"}, hostname;
     bool windows_paths{};
     bool writable;
     bool report_stats{};
     session_queue queue;
+    vec<rpc::request> transfers;
     str encoded_write;
     metadata_cache cache;
     struct subscriptions;
     box<subscriptions> watches;
-    hash_map<file_handle_ptr, str> handle_dirs;
+    hash_map<file_id, str> handle_dirs;
     u64 generation{};
     bool poll_events();
-    void watch(const str &, bool directory);
+    opt<rpc::request> watch(str_view);
+    void watched(bool ok);
     void invalidate(str_view, bool include_parent = true);
     using list_result = std::expected<directory_snapshot, int>;
-    int read_directory(const str &, listing *, std::stop_token = {});
+    int read_directory(const str &, listing *, std::stop_token, opt<rpc::request>);
     list_result load_list(const str &, std::stop_token);
     filesystem_space volume{};
     steady_clock::time_point volume_expires{};
-    read_cache<file_handle_ptr> reads;
+    read_cache<file_id> reads;
     struct {
         u64 watch_acks{}, watch_errors{}, changes{}, resets{};
         u64 stat_hits{}, list_hits{}, read_hits{}, read_bytes{}, write_bytes{}, batches{}, write_batches{};
@@ -69,7 +71,7 @@ class mount_client {
         bool eof;
     };
     template<class Byte>
-    transfer_result transfer_window(file_handle_ptr, u64 offset, std::span<Byte>);
+    transfer_result transfer_window(file_id, u64 offset, std::span<Byte>);
     void read_identity(bool measure, str_view identity);
     void initialize(bool measure, const str &request);
     struct directory_prefetch;
@@ -97,19 +99,19 @@ class mount_client {
     void stop_prefetch();
     u64 metadata_epoch();
     int check_empty(const str &);
-    int open(const str &, file_handle_ptr &, int flags = 0, unsigned mode = 0);
+    int open(const str &, file_id &, int flags = 0, unsigned mode = 0);
     result<bool, int> match_sha256(const str &, const arr<u8, 32> &);
     int space(filesystem_space &);
-    int fstat(file_handle_ptr, attrs &);
-    int write(file_handle_ptr, u64, const char *, size_t);
-    int sync(file_handle_ptr);
+    int fstat(file_id, attrs &);
+    int write(file_id, u64, const char *, size_t);
+    int sync(file_id);
     int mkdir(const char *, unsigned);
     int remove(const char *, bool directory);
     int rename(const char *, const char *, bool replace);
-    int setattr(const char *, file_handle_ptr, attribute_update, attrs *updated = nullptr);
-    int truncate(const char *, u64, file_handle_ptr = nullptr);
-    int read(file_handle_ptr, u64, char *, size_t);
-    void close(file_handle_ptr);
+    int setattr(const char *, file_id, attribute_update, attrs *updated = nullptr);
+    int truncate(const char *, u64, file_id = 0);
+    int read(file_id, u64, char *, size_t);
+    void close(file_id);
 };
 struct mount_lifetime {
     bool &ready;

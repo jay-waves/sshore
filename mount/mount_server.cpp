@@ -153,18 +153,18 @@ struct session {
         alignas(std::atomic_ref<u64>::required_alignment) u64 extent_hint{};
     };
     // Only the stream owner inserts or removes handles, between read groups.
-    hash_map<str, entry> files;
+    hash_map<u64, entry> files;
     u64 next = 0;
 
-    static auto &require_handle(auto &handles, const str &key) {
-        auto it = handles.find(key);
-        if (it == handles.end())
+    entry &require_handle(u64 key) {
+        auto it = files.find(key);
+        if (it == files.end())
             throw failure{rpc::code::failure};
         return it->second;
     }
 
     entry &file_for(input &in, u32 permission) {
-        auto &item = require_handle(files, str(in.string()));
+        auto &item = require_handle(in.number<u64>());
         if (!(item.access & permission))
             throw failure{rpc::code::denied};
         return item;
@@ -192,9 +192,9 @@ struct session {
         auto f = export_fs::open_file(root, path, access, create, writable_on_create);
         if (flags & rpc::truncate)
             f.resize(0);
-        auto key = std::to_string(++next);
+        const auto key = ++next;
         reply out(u8(rpc::result::extended), id);
-        out.string(key);
+        out.wide(key);
         const auto extent = out.attributes(f);
         files.emplace(key, entry{std::move(f), flags, extent});
         return out;
@@ -230,7 +230,8 @@ struct session {
     reply set_attributes(input in, u32 id, bool by_handle, u32 options) {
         if (read_only)
             throw failure{rpc::code::denied};
-        auto target = in.string();
+        auto key = by_handle ? in.number<u64>() : 0;
+        auto target = by_handle ? str_view{} : in.string();
         attribute_change change(in, options);
         const bool resize = change.flags & rpc::attr_size;
         auto apply = [&](file &f, bool writable_handle) {
@@ -243,7 +244,7 @@ struct session {
             return out;
         };
         if (by_handle) {
-            auto &item = require_handle(files, str(target));
+            auto &item = require_handle(key);
             const bool writable = item.access & rpc::write;
             if (resize && !writable)
                 throw failure{rpc::code::denied};
@@ -294,7 +295,7 @@ struct session {
     }
 
     reply close(input in, u32 id) {
-        auto key = str(in.string());
+        auto key = in.number<u64>();
         in.finish();
         auto node = files.extract(key);
         if (node.empty())
@@ -304,10 +305,10 @@ struct session {
     }
 
     reply fstat(input in, u32 id) {
-        auto key = str(in.string());
+        auto key = in.number<u64>();
         in.finish();
         reply out(u8(rpc::result::attrs), id);
-        auto &item = require_handle(files, key);
+        auto &item = require_handle(key);
         item.extent_hint = out.attributes(item.f);
         return out;
     }
@@ -494,9 +495,10 @@ struct session {
             }
             if (!id) return 1;
             auto *count = stats ? &totals[op] : nullptr;
-            // An exported handle is a decimal u64. Never queue a large
-            // malformed packet or retain a view into the next input frame.
-            if (op == u8(rpc::op::read) && in.data.size() <= 4 + 20 + 8 + 4) {
+            // READ = handle, offset, length. Serve single-page reads inline
+            // and only queue fixed-size requests for parallel bulk I/O.
+            if (op == u8(rpc::op::read) && in.data.size() == 20 &&
+                load_uint<u32>(in.data.data() + 16) > 4096) {
                 reads.submit([this, body = str(in.data), id, count, size] {
                     dispatch(input{body}, rpc::op::read, id).send(link, count, size, snappy);
                 });

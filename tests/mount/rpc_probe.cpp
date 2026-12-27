@@ -45,13 +45,13 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
         auto [ec] = co_await peer.exchange(denied, [](u32, response r) { status(r, code::denied); });
         if (ec) co_return {ec};
     }
-    str handle;
+    u64 handle{};
     request open = open_file("file", rpc::read | rpc::write | create | exclusive);
     auto [opened] = co_await peer.exchange({&open, 1}, [&](u32, response r) {
         if (readonly) return status(r, 3);
         check(r.kind == rpc::result::snapshot);
-        handle = r.string();
-        check(!handle.empty() && r.attributes().size == 0);
+        handle = r.number<u64>();
+        check(handle != 0 && r.attributes().size == 0);
         r.finish();
     });
     if (opened || readonly) co_return {opened};
@@ -60,7 +60,7 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     vec<request> batch;
     for (u32 i = 0; i < blocks; ++i)
         batch.push_back(write_at(handle, i * transfer_block, str(transfer_block, char(i))));
-    batch.emplace_back(op::sync).string(handle);
+    batch.emplace_back(op::sync).wide(handle);
     batch.emplace_back(op::rename).byte(0).string("file").string("moved");
     auto [written] = co_await peer.exchange(batch, [](u32, response r) { status(r); });
     if (written) co_return {written};
@@ -68,8 +68,8 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     batch.clear();
     for (u32 i = 0; i < blocks; ++i)
         batch.push_back(read_at(handle, i * transfer_block, transfer_block));
-    batch.emplace_back(op::setattr).number(update::handle).string(handle).number(1).wide(37);
-    batch.emplace_back(op::close).string(handle);
+    batch.emplace_back(op::setattr).number(update::handle).wide(handle).number(1).wide(37);
+    batch.emplace_back(op::close).wide(handle);
     batch.push_back(lookup_request(lookup::path, "moved"));
     auto [read_error] = co_await peer.exchange(batch, [](u32 index, response r) {
         if (index < blocks) {

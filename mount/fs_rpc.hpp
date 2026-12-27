@@ -3,7 +3,7 @@
 #include "mount_protocol.hpp"
 
 namespace ssho::rpc {
-inline constexpr u32 version = 1;
+inline constexpr u32 version = 2;
 inline constexpr u32 max_frame = 1024 * 1024;
 inline constexpr unsigned window = 64;
 inline constexpr u32 attr_size = 1, attr_mode = 4, attr_times = 8;

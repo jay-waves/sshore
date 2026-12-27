@@ -51,7 +51,7 @@ operation_type select_operation(str_view name) {
         };
     if (name == "open-small-read")
         return [](mount_client &remote, usize) {
-            file_handle_ptr small{};
+            file_id small{};
             char data[14]{};
             if (remote.open("/item", small) || remote.read(small, 0, data, sizeof(data)) != 14 ||
                 str_view(data, 14) != "short document")
@@ -108,7 +108,7 @@ void measure(mount_client &remote, str_view scenario, usize count) {
     if (scenario.contains("watch") &&
         (remote.stat("/item", info) || info.filesize || !remote.metrics().watch_acks))
         throw std::runtime_error("missing directory subscription");
-    file_handle_ptr file{};
+    file_id file{};
     if (remote.open("/bulk", file))
         throw std::runtime_error("cannot open bulk file after watch");
     str buffer(2 << 20, 0);

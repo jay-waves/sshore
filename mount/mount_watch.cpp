@@ -18,16 +18,14 @@ void mount_client::changed(str_view dir) {
     invalidate(dir);
 }
 
-void mount_client::watch(const str &path, bool directory) {
-    if (!watches) return;
-    auto name = directory ? str_view(path) : mount_parent(path);
-    if (!valid_export_path(name)) return;
+opt<rpc::request> mount_client::watch(str_view name) {
+    if (!watches || !valid_export_path(name)) return {};
     auto &dirs = watches->dirs;
     auto it = std::ranges::find(dirs, name, &subscriptions::subscription::name);
     str remove;
     if (it != dirs.end()) {
         dirs.splice(dirs.begin(), dirs, it);
-        if (steady_clock::now() < it->deadline) return;
+        if (steady_clock::now() < it->deadline) return {};
     } else {
         if (dirs.size() == watch_limit) {
             remove = std::move(dirs.back().name);
@@ -37,7 +35,15 @@ void mount_client::watch(const str &path, bool directory) {
     }
     auto &sub = dirs.front();
     if (!sub.confirmed) invalidate(sub.name, false);
-    sub.confirmed = !call(rpc::request(rpc::op::watch).string(sub.name).string(remove));
+    rpc::request req(rpc::op::watch);
+    req.string(sub.name).string(remove);
+    return req;
+}
+
+// A session lease pins the most recently selected directory through the batch.
+void mount_client::watched(bool ok) {
+    auto &sub = watches->dirs.front();
+    sub.confirmed = ok;
     sub.deadline = steady_clock::now() + (sub.confirmed ? 30s : 1s);
     if (sub.confirmed) ++stats.watch_acks;
     else {

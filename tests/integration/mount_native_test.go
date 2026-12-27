@@ -75,50 +75,60 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 				payload = payload[4:]
 			}
 		}
-		if len(payload) >= 4 {
-			length := int(binary.BigEndian.Uint32(payload))
-			if length <= len(payload)-4 {
-				name, body := string(payload[4:4+length]), payload[4+length:]
-				switch frame[4] {
-				case rpcLookup:
-					switch name {
-					case "/disconnect":
-						return disconnect()
-					case "/missing":
-						h.missing.Add(1)
-					case "/document":
-						h.document.Add(1)
-					}
-				case rpcOpen:
-					h.opens.Add(1)
-					rejected = h.verifyUpdates && name == "/rejected"
-				case rpcClose:
-					h.closes.Add(1)
-				case rpcWrite:
-					if h.cutWrite && h.writes.Add(1) == 2 {
-						return disconnect()
-					}
-					if rejected && h.rejectedWrites.Add(1) == 2 {
-						// Preserve the ID and force a permission error without writing.
-						frame = frame[:16]
-						binary.BigEndian.PutUint32(frame, 12)
-						frame[4], frame[9] = rpcLookup, 1
-						binary.BigEndian.PutUint32(frame[10:], 2)
-						copy(frame[14:], "..")
-					}
-				case rpcSetAttr:
-					if h.verifyUpdates && options&1 == 0 && name == "/result" {
-						h.pathUpdates.Add(1)
-						if len(body) < 4 || binary.BigEndian.Uint32(body)&9 != 9 {
-							return fmt.Errorf("split path update")
-						}
-					}
-					if h.verifyUpdates && options&1 != 0 && len(body) >= 12 && binary.BigEndian.Uint64(body[4:]) == 4 {
-						h.handleUpdates.Add(1)
-						if binary.BigEndian.Uint32(body)&13 != 13 {
-							return fmt.Errorf("split handle update")
-						}
-					}
+		var name string
+		var body []byte
+		switch {
+		case frame[4] == rpcClose || frame[4] == rpcWrite || frame[4] == rpcSetAttr && options&1 != 0:
+			if len(payload) < 8 || binary.BigEndian.Uint64(payload) == 0 {
+				return fmt.Errorf("invalid file handle")
+			}
+			body = payload[8:]
+		case frame[4] == rpcLookup || frame[4] == rpcOpen || frame[4] == rpcSetAttr:
+			if len(payload) >= 4 {
+				length := int(binary.BigEndian.Uint32(payload))
+				if length <= len(payload)-4 {
+					name, body = string(payload[4:4+length]), payload[4+length:]
+				}
+			}
+		}
+		switch frame[4] {
+		case rpcLookup:
+			switch name {
+			case "/disconnect":
+				return disconnect()
+			case "/missing":
+				h.missing.Add(1)
+			case "/document":
+				h.document.Add(1)
+			}
+		case rpcOpen:
+			h.opens.Add(1)
+			rejected = h.verifyUpdates && name == "/rejected"
+		case rpcClose:
+			h.closes.Add(1)
+		case rpcWrite:
+			if h.cutWrite && h.writes.Add(1) == 2 {
+				return disconnect()
+			}
+			if rejected && h.rejectedWrites.Add(1) == 2 {
+				// Preserve the ID and force a permission error without writing.
+				frame = frame[:16]
+				binary.BigEndian.PutUint32(frame, 12)
+				frame[4], frame[9] = rpcLookup, 1
+				binary.BigEndian.PutUint32(frame[10:], 2)
+				copy(frame[14:], "..")
+			}
+		case rpcSetAttr:
+			if h.verifyUpdates && options&1 == 0 && name == "/result" {
+				h.pathUpdates.Add(1)
+				if len(body) < 4 || binary.BigEndian.Uint32(body)&9 != 9 {
+					return fmt.Errorf("split path update")
+				}
+			}
+			if h.verifyUpdates && options&1 != 0 && len(body) >= 12 && binary.BigEndian.Uint64(body[4:]) == 4 {
+				h.handleUpdates.Add(1)
+				if binary.BigEndian.Uint32(body)&13 != 13 {
+					return fmt.Errorf("split handle update")
 				}
 			}
 		}

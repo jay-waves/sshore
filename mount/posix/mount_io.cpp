@@ -19,8 +19,9 @@ int control = -1;
 std::atomic_bool failed{};
 
 template<class Byte>
-bool transfer(Byte *data, std::uint32_t size, clock_type::time_point expires) {
+int transfer(Byte *data, std::uint32_t size, clock_type::time_point expires) {
     constexpr bool writing = std::is_const_v<Byte>;
+    const auto requested = size;
     pollfd pipes[]{{writing ? STDOUT_FILENO : STDIN_FILENO, writing ? POLLOUT : POLLIN, 0},
                    {control, 0, 0}};
     while (size && !failed) {
@@ -41,6 +42,7 @@ bool transfer(Byte *data, std::uint32_t size, clock_type::time_point expires) {
             continue;
         if (n <= 0)
             break;
+        if constexpr (!writing) return static_cast<int>(n);
         data += n;
         size -= static_cast<std::uint32_t>(n);
     }
@@ -49,7 +51,7 @@ bool transfer(Byte *data, std::uint32_t size, clock_type::time_point expires) {
         if (clock_type::now() >= expires)
             std::fputs("RPC stream timed out\n", stderr);
     }
-    return !failed;
+    return failed ? SSH_ERROR : static_cast<int>(requested);
 }
 } // namespace
 
@@ -68,14 +70,13 @@ std::jthread start_mount_stream(std::uintptr_t stop_pipe) {
 }
 
 int read_mount_stream(void *data, std::uint32_t size) {
-    return transfer(static_cast<char *>(data), size, clock_type::now() + 30s)
-        ? static_cast<int>(size) : SSH_ERROR;
+    return transfer(static_cast<char *>(data), size, clock_type::now() + 30s);
 }
 
 int write_mount_stream(const void *header, std::uint32_t size, const void *body, std::uint32_t length) {
     const auto expires = clock_type::now() + 30s;
-    return transfer(static_cast<const char *>(header), size, expires) &&
-           transfer(static_cast<const char *>(body), length, expires) ? SSH_OK : SSH_ERROR;
+    return transfer(static_cast<const char *>(header), size, expires) >= 0 &&
+           transfer(static_cast<const char *>(body), length, expires) >= 0 ? SSH_OK : SSH_ERROR;
 }
 
 bool mount_stopped() {
