@@ -72,6 +72,11 @@ public:
     stdio_stream(const stdio_stream &) = delete;
     stdio_stream &operator=(const stdio_stream &) = delete;
 
+    bool read_ready() {
+        std::lock_guard lock(mutex_);
+        return !input_.empty() || input_eof_ || stopping_;
+    }
+
     task<results<std::size_t>> read_some(capy::mutable_buffer buffer) {
         if (buffer.size() == 0)
             co_return {error_code{}, 0};

@@ -35,11 +35,11 @@ fs::path relative_path(str_view name) {
     if (name.empty())
         name = ".";
     if (name.find_first_of("\\:") != name.npos || name.contains('\0'))
-        throw failure{SSH_FX_PERMISSION_DENIED};
+        throw failure{rpc::code::denied};
     fs::path path(std::u8string_view(
         reinterpret_cast<const char8_t *>(name.data()), name.size()));
     if (path.has_root_path() || std::ranges::find(path, "..") != path.end())
-        throw failure{SSH_FX_PERMISSION_DENIED};
+        throw failure{rpc::code::denied};
 
     path = path.lexically_normal();
     if (path.filename().empty())
@@ -48,21 +48,21 @@ fs::path relative_path(str_view name) {
 }
 
 creation creation_mode(u32 flags) {
-    constexpr u32 access = SSH_FXF_READ | SSH_FXF_WRITE;
-    constexpr u32 create = SSH_FXF_CREAT | SSH_FXF_EXCL | SSH_FXF_TRUNC;
-    if (!(flags & SSH_FXF_WRITE) && (flags & SSH_FXF_APPEND))
-        throw failure{SSH_FX_PERMISSION_DENIED};
-    if (!(flags & access) || (flags & ~(access | create | SSH_FXF_APPEND)))
-        throw failure{SSH_FX_OP_UNSUPPORTED};
-    if ((flags & SSH_FXF_EXCL) && !(flags & SSH_FXF_CREAT))
-        throw failure{SSH_FX_OP_UNSUPPORTED};
+    constexpr u32 access = rpc::read | rpc::write;
+    constexpr u32 create = rpc::create | rpc::exclusive | rpc::truncate;
+    if (!(flags & rpc::write) && (flags & rpc::append))
+        throw failure{rpc::code::denied};
+    if (!(flags & access) || (flags & ~(access | create | rpc::append)))
+        throw failure{rpc::code::unsupported};
+    if ((flags & rpc::exclusive) && !(flags & rpc::create))
+        throw failure{rpc::code::unsupported};
     if (!(flags & create))
         return creation::open_existing;
-    if (!(flags & SSH_FXF_WRITE))
-        throw failure{SSH_FX_PERMISSION_DENIED};
-    if (flags & SSH_FXF_EXCL)
+    if (!(flags & rpc::write))
+        throw failure{rpc::code::denied};
+    if (flags & rpc::exclusive)
         return creation::only_if_not_exist;
-    return flags & SSH_FXF_CREAT ? creation::if_needed : creation::open_existing;
+    return flags & rpc::create ? creation::if_needed : creation::open_existing;
 }
 
 struct directory {
@@ -81,7 +81,7 @@ struct directory {
         if (!markers)
             return page(id);
         if (exhausted && !ahead)
-            return status(id, SSH_FX_EOF);
+            return status(id, rpc::code::eof);
         auto current = ahead ? std::move(*ahead) : page(id);
         ahead.reset();
         if (current.type() != SSH_FXP_NAME)
@@ -114,7 +114,7 @@ struct directory {
             out.attributes(entry->size, entry->mode, entry->atime, entry->mtime);
             ++count;
         }
-        if (!stream && !count) return status(id, SSH_FX_EOF);
+        if (!stream && !count) return status(id, rpc::code::eof);
         out.set_count(count);
         return out;
     }
@@ -186,8 +186,13 @@ struct session {
             version.string(end_markers);
             version.string("1");
         }
-        if (!requested)
-            return;
+        if (requested && enable_watches()) {
+            version.string(directory_watch);
+            version.string("1");
+        }
+    }
+
+    bool enable_watches() {
         try {
             watches = std::make_unique<export_fs::directory_watches>([this](str_view path) {
                 reply event(directory_change, 0);
@@ -195,10 +200,9 @@ struct session {
                 event.send(link);
             });
         } catch (const std::system_error &) {
-            return; // Advisory only. Normal TTL caching still works.
+            return false; // Advisory only. Normal TTL caching still works.
         }
-        version.string(directory_watch);
-        version.string("1");
+        return true;
     }
 
     fs::path resolve_path(str_view name, const directory *parent = nullptr) const {
@@ -208,10 +212,10 @@ struct session {
         if (parent ? parent->filter_root : exclude_tree) {
             const auto first = *path.begin();
             if (management_name(first))
-                throw failure{SSH_FX_PERMISSION_DENIED};
+                throw failure{rpc::code::denied};
             // Reject DOS aliases of hidden root entries.
             if (management_alias(first))
-                throw failure{SSH_FX_PERMISSION_DENIED};
+                throw failure{rpc::code::denied};
         }
         return path;
     }
@@ -229,24 +233,24 @@ struct session {
     static auto &require_handle(auto &handles, const str &key) {
         auto it = handles.find(key);
         if (it == handles.end())
-            throw failure{SSH_FX_FAILURE};
+            throw failure{rpc::code::failure};
         return it->second;
     }
 
     entry &file_for(input &in, u32 permission) {
         auto &item = require_handle(files, str(in.string()));
         if (!(item.access & permission))
-            throw failure{SSH_FX_PERMISSION_DENIED};
+            throw failure{rpc::code::denied};
         return item;
     }
 
     void check_capacity() const {
         if (files.size() + directories.size() >= max_handles)
-            throw failure{SSH_FX_FAILURE};
+            throw failure{rpc::code::failure};
     }
 
     reply open(input in, u32 id, bool combined, const directory *parent = nullptr) {
-        u32 flags = SSH_FXF_READ;
+        u32 flags = rpc::read;
         bool writable_on_create = true;
         if (native_rpc) {
             flags = in.number();
@@ -258,22 +262,22 @@ struct session {
         if (!combined) {
             flags = in.number();
             auto attrs = in.number();
-            if (attrs == SSH_FILEXFER_ATTR_PERMISSIONS)
+            if (attrs == rpc::attr_mode)
                 writable_on_create = (in.number() & 0200) != 0;
             else if (attrs)
-                throw failure{SSH_FX_OP_UNSUPPORTED};
+                throw failure{rpc::code::unsupported};
         }
         in.finish();
         auto path = resolve_path(name, parent);
-        const bool write = flags & SSH_FXF_WRITE;
+        const bool write = flags & rpc::write;
         if (write && read_only)
-            throw failure{SSH_FX_PERMISSION_DENIED};
+            throw failure{rpc::code::denied};
         const auto create = creation_mode(flags);
         check_capacity();
         const auto &base = parent ? parent->handle : root;
         auto access = write ? export_fs::access::write : export_fs::access::read;
         auto f = export_fs::open_file(base, path, access, create, writable_on_create);
-        if (flags & SSH_FXF_TRUNC)
+        if (flags & rpc::truncate)
             f.resize(0);
         auto key = std::to_string(++next);
         reply out(combined ? SSH_FXP_EXTENDED_REPLY : SSH_FXP_HANDLE, id);
@@ -314,13 +318,13 @@ struct session {
     // mutation and the returned snapshot refer to the same opened object.
     reply set_attributes(input in, u32 id, bool by_handle, bool snapshot = false, u32 options = 0) {
         if (read_only)
-            throw failure{SSH_FX_PERMISSION_DENIED};
+            throw failure{rpc::code::denied};
         auto target = in.string();
         attribute_change change(in, options);
-        const bool resize = change.flags & SSH_FILEXFER_ATTR_SIZE;
+        const bool resize = change.flags & rpc::attr_size;
         auto apply = [&](file &f, bool writable_handle) {
             if ((options & update::shrink_only) && change.size >= f.size())
-                change.flags &= ~SSH_FILEXFER_ATTR_SIZE;
+                change.flags &= ~rpc::attr_size;
             apply_attributes(f, writable_handle, change.flags, change.options,
                              change.mode, change.atime, change.mtime, change.size);
             if (!snapshot)
@@ -331,25 +335,25 @@ struct session {
         };
         if (by_handle) {
             auto &item = require_handle(files, str(target));
-            const bool writable = item.access & SSH_FXF_WRITE;
+            const bool writable = item.access & rpc::write;
             if (resize && !writable)
-                throw failure{SSH_FX_PERMISSION_DENIED};
+                throw failure{rpc::code::denied};
             return apply(item.f, writable);
         }
         auto path = resolve_path(target);
         if (path.filename().empty() || path.filename() == ".")
-            throw failure{SSH_FX_PERMISSION_DENIED};
+            throw failure{rpc::code::denied};
         auto f = export_fs::open_file(root, path, resize ? export_fs::access::resize : export_fs::access::attributes);
         return apply(f, true);
     }
 
     reply mutate(input in, u8 op, u32 id, bool replace = false) {
         if (read_only)
-            throw failure{SSH_FX_PERMISSION_DENIED};
+            throw failure{rpc::code::denied};
         auto operand = [&] {
             auto path = resolve_path(in.string());
             if (path.filename().empty() || path.filename() == ".")
-                throw failure{SSH_FX_PERMISSION_DENIED};
+                throw failure{rpc::code::denied};
             return path.make_preferred();
         };
         auto path = operand();
@@ -358,10 +362,10 @@ struct session {
             dest = operand();
         if (op == SSH_FXP_MKDIR && !native_rpc) {
             auto flags = in.number();
-            if (flags == SSH_FILEXFER_ATTR_PERMISSIONS)
+            if (flags == rpc::attr_mode)
                 in.number();
             else if (flags)
-                throw failure{SSH_FX_OP_UNSUPPORTED};
+                throw failure{rpc::code::unsupported};
         }
         in.finish();
         if (op == SSH_FXP_RENAME)
@@ -375,12 +379,12 @@ struct session {
 
     reply readlink(input in, u32 id) {
         if (!supports_readlink())
-            throw failure{SSH_FX_OP_UNSUPPORTED};
+            throw failure{rpc::code::unsupported};
         auto path = resolve_path(in.string());
         in.finish();
         auto target = read_link(root, path);
         if (!target)
-            throw failure{SSH_FX_OP_UNSUPPORTED};
+            throw failure{rpc::code::unsupported};
         reply out(SSH_FXP_NAME, id);
         out.number(1);
         out.string(*target);
@@ -414,7 +418,7 @@ struct session {
             return status(id);
         auto node = files.extract(key);
         if (node.empty())
-            throw failure{SSH_FX_FAILURE};
+            throw failure{rpc::code::failure};
         node.mapped().f.close();
         return status(id);
     }
@@ -433,7 +437,7 @@ struct session {
     }
 
     reply read(input in, u32 id) {
-        auto &item = file_for(in, SSH_FXF_READ);
+        auto &item = file_for(in, rpc::read);
         auto offset = in.number<u64>();
         auto len = std::min(in.number(), max_packet - 9 - u32(markers));
         in.finish();
@@ -449,7 +453,7 @@ struct session {
         if (!received) throw std::system_error(received.error());
         const auto n = *received;
         if (!n && len)
-            return status(id, SSH_FX_EOF);
+            return status(id, rpc::code::eof);
         // A hint can suppress a size query, never assert EOF. Recheck the
         // same handle at the boundary so a later append stays visible.
         std::atomic_ref hint(item.extent_hint);
@@ -463,34 +467,58 @@ struct session {
     }
 
     reply write(input in, u32 id) {
-        auto &item = file_for(in, SSH_FXF_WRITE);
+        auto &item = file_for(in, rpc::write);
         auto offset = in.number<u64>();
         const auto length = in.number();
         auto data = in.take(length & ~snappy_flag);
         in.finish();
         if (length & snappy_flag) {
             if (!snappy)
-                throw failure{SSH_FX_BAD_MESSAGE};
+                throw failure{rpc::code::malformed};
             if (decoded_write.empty())
                 decoded_write.resize(transfer_block);
             const auto size = decompress_payload(data, decoded_write);
             if (!size)
-                throw failure{SSH_FX_BAD_MESSAGE};
+                throw failure{rpc::code::malformed};
             data = str_view(decoded_write).substr(0, size);
         }
-        item.f.write(offset, data, item.access & SSH_FXF_APPEND);
+        item.f.write(offset, data, item.access & rpc::append);
         return status(id);
+    }
+
+    reply mounted(input in, u32 id) {
+        const auto point = in.string();
+        in.finish();
+        if (!link.announce(point))
+            throw failure{rpc::code::malformed};
+        return reply(SSH_FXP_EXTENDED_REPLY, id);
+    }
+
+    reply watch(input in, u32 id) {
+        auto name = in.string();
+        auto remove = in.string();
+        in.finish();
+        if (!valid_export_path(name) || (!remove.empty() && !valid_export_path(remove)))
+            throw failure{rpc::code::malformed};
+        auto dir = export_fs::open_dir(root, resolve_path(name));
+        watches->replace(std::move(dir), str(name), remove);
+        return status(id);
+    }
+
+    reply match(input in, u32 id) {
+        auto path = resolve_path(in.string());
+        auto digest = in.string();
+        in.finish();
+        if (digest.size() != 32)
+            throw failure{rpc::code::malformed};
+        reply out(SSH_FXP_EXTENDED_REPLY, id);
+        out.data.push_back(export_fs::match_sha256(root, path, digest) ? 1 : 0);
+        return out;
     }
 
     reply extended(input in, u32 id) {
         auto ext = in.string();
-        if (ext == mount_identity) {
-            const auto point = in.string();
-            in.finish();
-            if (!link.announce(point))
-                throw failure{SSH_FX_BAD_MESSAGE};
-            return reply(SSH_FXP_EXTENDED_REPLY, id);
-        }
+        if (ext == mount_identity) return mounted(in, id);
         if (ext == update_stat && !read_only) {
             const auto options = in.number();
             return set_attributes(in, id, options & update::handle, true, options);
@@ -504,26 +532,8 @@ struct session {
             out.wide(max_handles);
             return out;
         }
-        if (ext == directory_watch && watches) {
-            auto name = in.string();
-            auto remove = in.string();
-            in.finish();
-            if (!valid_export_path(name) || (!remove.empty() && !valid_export_path(remove)))
-                throw failure{SSH_FX_BAD_MESSAGE};
-            auto dir = export_fs::open_dir(root, resolve_path(name));
-            watches->replace(std::move(dir), str(name), remove);
-            return status(id);
-        }
-        if (ext == match_digest) {
-            auto path = resolve_path(in.string());
-            auto digest = in.string();
-            in.finish();
-            if (digest.size() != 32)
-                throw failure{SSH_FX_BAD_MESSAGE};
-            reply out(SSH_FXP_EXTENDED_REPLY, id);
-            out.data.push_back(export_fs::match_sha256(root, path, digest) ? 1 : 0);
-            return out;
-        }
+        if (ext == directory_watch && watches) return watch(in, id);
+        if (ext == match_digest) return match(in, id);
         if (ext == statvfs_ext)
             return space(in, id);
         if (ext == realpath_stat)
@@ -538,11 +548,11 @@ struct session {
         }
         if (ext == fsync_ext)
             return sync_file(in, id);
-        throw failure{SSH_FX_OP_UNSUPPORTED};
+        throw failure{rpc::code::unsupported};
     }
 
     reply sync_file(input in, u32 id) {
-        auto &f = file_for(in, SSH_FXF_WRITE).f;
+        auto &f = file_for(in, rpc::write).f;
         in.finish();
         f.sync();
         return status(id);
@@ -583,14 +593,20 @@ struct session {
         case rpc::op::remove:
         case rpc::op::rename: {
             auto flag = in.number<u8>();
-            if (flag > 1) throw failure{SSH_FX_BAD_MESSAGE};
+            if (flag > 1) throw failure{rpc::code::malformed};
             if (op == rpc::op::rename) return mutate(in, SSH_FXP_RENAME, id, flag);
             return mutate(in, flag ? SSH_FXP_RMDIR : SSH_FXP_REMOVE, id);
         }
+        case rpc::op::mounted: return mounted(in, id);
+        case rpc::op::space: return space(in, id);
+        case rpc::op::match: return match(in, id);
+        case rpc::op::watch:
+            if (!watches) throw failure{rpc::code::unsupported};
+            return watch(in, id);
         case rpc::op::sync: return sync_file(in, id);
         default: break;
         }
-        throw failure{SSH_FX_BAD_MESSAGE};
+        throw failure{rpc::code::malformed};
     }
 
     reply dispatch(input in, u8 op, u32 id) try {
@@ -614,15 +630,15 @@ struct session {
         case SSH_FXP_READ: return read(in, id);
         case SSH_FXP_WRITE: return write(in, id);
         case SSH_FXP_EXTENDED: return extended(in, id);
-        default: throw failure{SSH_FX_OP_UNSUPPORTED};
+        default: throw failure{rpc::code::unsupported};
         }
     } catch (failure e) {
         return status(id, e.code);
     } catch (const std::system_error &e) {
         auto code = e.code();
-        return status(id, code == std::errc::no_such_file_or_directory ? SSH_FX_NO_SUCH_FILE :
-                          code == std::errc::file_exists ? SSH_FX_FILE_ALREADY_EXISTS :
-                          code == std::errc::permission_denied ? SSH_FX_PERMISSION_DENIED : SSH_FX_FAILURE);
+        return status(id, code == std::errc::no_such_file_or_directory ? rpc::code::missing :
+                          code == std::errc::file_exists ? rpc::code::exists :
+                          code == std::errc::permission_denied ? rpc::code::denied : rpc::code::failure);
     }
 
     int run(source mode = source::local) {
@@ -644,13 +660,17 @@ struct session {
             if (!ready) {
                 if (op == u8(rpc::op::hello)) {
                     auto selector = in.string();
+                    auto watch = in.number<u8>();
                     in.finish();
-                    if (id != rpc::version || mode == source::reverse ||
+                    if (id != rpc::version || watch > 1 ||
+                        (mode == source::reverse && selector != "peer") ||
                         (mode == source::local && !selector.empty()))
                         return 1;
                     reply ack(u8(rpc::result::ready), id);
-                    ack.string(mode == source::direct ? select(selector) : str{});
-                    ack.number(read_only);
+                    auto paths = mode == source::direct ? select(selector) : str{};
+                    ack.string(str(read_only ? "r" : "w") + (stats ? "1" : "0") +
+                               export_host::host_name() + paths);
+                    ack.number(watch && read_only && enable_watches());
                     ack.send(link);
                     native_rpc = markers = ready = true;
                     continue;

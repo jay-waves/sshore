@@ -1,8 +1,8 @@
 # Mount RPC v1
 
 The [exporter](../mount/mount_server.cpp) accepts an experimental protocol alongside
-[SFTP](sftp.md). Only the [probe](../tests/mount/rpc_probe.cpp) opts in. Existing mounts
-continue to speak SFTP. Both use the same rooted filesystem operations and access checks.
+[SFTP](sftp.md). The [probe](../tests/mount/rpc_probe.cpp) and benchmark opt in.
+Existing mounts continue to speak SFTP. Both share rooted filesystem operations and access checks.
 
 ## Operation mapping
 
@@ -18,13 +18,21 @@ continue to speak SFTP. Both use the same rooted filesystem operations and acces
 | REMOVE | REMOVE, RMDIR | Require the caller's file or directory type |
 | RENAME | RENAME, posix-rename | Explicit replacement policy |
 | SYNC | fsync | Wait for the writable handle's barrier |
+| MOUNTED | mount-v1 | Announce the mount point to the launcher |
+| SPACE | statvfs | Read volume counters for a path |
+| MATCH | match-sha256 | Compare a path against a 32-byte digest |
+| WATCH | directory-watch | Subscribe and optionally evict an old directory in one request |
 | CLOSE | CLOSE | Retire a connection-local file handle after pending reads |
 
 The first implementation keeps the existing big-endian frame, opaque handles, attribute
 fields and result codes to share the exporter directly. No SFTP client library participates
 in the RPC exchange. A frame carries a 32-bit remaining length, a byte opcode and a 32-bit
-request ID. HELLO uses the ID for version 1 and a string for the mount selector. A local
-export takes an empty selector. Never switch protocols midstream.
+request ID. HELLO uses ID 1, a selector string and a byte requesting directory notifications.
+Use an empty selector locally, access letter plus root for direct mounts, or peer for reverse
+mounts. READY returns the mount identity string and a 32-bit watch availability flag.
+Only read-only RPC sessions may subscribe. ID zero is reserved for directory changes.
+An empty path invalidates all subscriptions. Drain buffered events before using cached
+metadata, even between exchanges. Never switch protocols midstream.
 
 The [operation codes](../mount/fs_rpc.hpp) and [Capy exchange](../mount/fs_rpc_client.hpp)
 define the wire format. Strings have a 32-bit byte length. A file OPEN sends flags, mode
@@ -52,8 +60,8 @@ length or a byte string. SYNC and CLOSE take a single handle.
 - Keep writable metadata uncached until invalidation is wired up. Do not infer EOF from
   cached size alone. A directory listing is not an atomic snapshot.
 
-Before switching the OS adapters, cover volume refresh, watches, reverse announcements,
-open-at, digest matching and compression. Compare directory latency, mixed operations,
+Before switching the OS adapters, verify cache invalidation and reverse announcements in
+real mounts and cover compression. Compare directory latency, mixed operations,
 large transfers and memory at realistic RTTs against the existing SFTP path.
 
 The [stream scenario](../tests/integration/mount_server_test.go) drives a real exporter
@@ -68,4 +76,5 @@ Run `cmake --build --preset windows-x64 --target benchmark-mount-rpc` or use the
 against the same exporter, with a paced 2 MiB background read. RPC uses Capy stdio
 while SFTP uses the mount pipe callbacks and negotiates Snappy. The fixture uses
 incompressible data. This compares client paths, including scheduling overhead.
-The watch workloads still require SFTP.
+Watch workloads use read-only exports. The RPC benchmark waits for a notification and
+checks the new size by lookup. The SFTP path checks the production metadata cache.

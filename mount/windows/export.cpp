@@ -1,11 +1,10 @@
 #include "export_fs.hpp"
 #include "export_host.hpp"
-#include <libssh/sftp.h>
 #include <algorithm>
 #include <tuple>
 #include <mbedtls/sha256.h>
 #include "export_watch.hpp"
-#include "mount_protocol.hpp"
+#include "fs_rpc.hpp"
 #include <ios>
 #include <condition_variable>
 #include <mutex>
@@ -209,7 +208,7 @@ void apply_attributes(fio::file &file, bool writable_handle, u32 flags, u32 opti
     }
     const HANDLE handle = writable_handle ? file.get() : attributes.get();
     FILE_BASIC_INFO info{};
-    if ((flags & SSH_FILEXFER_ATTR_PERMISSIONS) || (options & (update::protect | update::unprotect))) {
+    if ((flags & rpc::attr_mode) || (options & (update::protect | update::unprotect))) {
         try {
             info = wil::GetFileInfo<FileBasicInfo>(handle);
         } catch (const wil::ResultException &error) {
@@ -224,14 +223,14 @@ void apply_attributes(fio::file &file, bool writable_handle, u32 flags, u32 opti
             info.FileAttributes = attrs ? attrs : FILE_ATTRIBUTE_NORMAL;
         }
     }
-    if (flags & SSH_FILEXFER_ATTR_SIZE) {
+    if (flags & rpc::attr_size) {
         file.resize(size);
         // Windows can defer the automatic timestamp update until handle close.
         FILETIME now;
         GetSystemTimeAsFileTime(&now);
         info.LastWriteTime = {now.dwLowDateTime, static_cast<LONG>(now.dwHighDateTime)};
     }
-    if (flags & SSH_FILEXFER_ATTR_ACMODTIME) {
+    if (flags & rpc::attr_times) {
         if (!(options & update::omit_access))
             info.LastAccessTime.QuadPart = (atime + 11644473600LL) * 10000000;
         if (!(options & update::omit_write))

@@ -7,6 +7,7 @@
 #include <boost/capy/io/write.hpp>
 #include <boost/capy/when_all.hpp>
 #include <bitset>
+#include <functional>
 #include <stdexcept>
 
 namespace ssho::rpc {
@@ -63,9 +64,9 @@ public:
     }
 };
 
-inline request hello(str_view root = {}) {
+inline request hello(str_view root = {}, bool watch = false) {
     request r(op::hello);
-    r.string(root);
+    r.string(root).byte(watch);
     return r;
 }
 inline request lookup_request(lookup mode, str_view target) {
@@ -95,6 +96,7 @@ inline request write_at(str_view handle, u64 offset, str_view data) {
 // Run send and receive concurrently so a full pipe cannot deadlock a batch.
 template<class Stream> class client {
     Stream &stream;
+    std::function<void(str_view)> changed;
     str packet;
     u32 next{version};
     bool started{}, busy{}, failed{};
@@ -114,7 +116,7 @@ template<class Stream> class client {
     task<results<>> receive(std::span<request> batch, u32 first, auto &consume) {
         std::bitset<window> done;
         const auto invalid = std::make_error_code(std::errc::protocol_error);
-        for (usize left = batch.size(); left;) {
+        for (usize left = batch.empty() ? 1 : batch.size(); left;) {
             char header[9];
             auto [ec, n] = co_await capy::read(stream, capy::mutable_buffer(header, sizeof header));
             if (ec || n != sizeof header) {
@@ -122,10 +124,13 @@ template<class Stream> class client {
                 co_return {ec ? ec : invalid};
             }
             auto length = load_uint<u32>(header);
-            auto index = load_uint<u32>(header + 5) - first;
+            auto id = load_uint<u32>(header + 5);
+            auto index = id - first;
             auto kind = result(u8(header[4]));
-            if (length < 5 || length > max_frame || index >= batch.size() || done[index] ||
-                !accepts(batch[index].code(), kind)) {
+            bool event = !id && u8(kind) == directory_change && changed && first != version;
+            if (length < 5 || length > max_frame ||
+                (event ? length > max_root + 9 : index >= batch.size() || done[index] ||
+                         !accepts(batch[index].code(), kind))) {
                 stream.cancel();
                 co_return {invalid};
             }
@@ -139,6 +144,16 @@ template<class Stream> class client {
                 }
             }
             try {
+                if (event) {
+                    response r{kind, packet};
+                    auto path = r.string();
+                    r.finish();
+                    if (!path.empty() && !valid_export_path(path))
+                        throw std::runtime_error("invalid watch path");
+                    changed(path);
+                    if (batch.empty()) break;
+                    continue;
+                }
                 consume(index, response{kind, packet});
             } catch (...) {
                 stream.cancel();
@@ -153,7 +168,20 @@ template<class Stream> class client {
     }
 
 public:
-    explicit client(Stream &s) : stream(s) {}
+    explicit client(Stream &s, std::function<void(str_view)> notify = {})
+        : stream(s), changed(std::move(notify)) {}
+    // The owner checks transport readiness before draining an idle notification.
+    task<results<>> read_event() {
+        if (!changed || !started || failed || busy)
+            co_return {std::make_error_code(std::errc::invalid_argument)};
+        auto unused = [](u32, response) {};
+        busy = failed = true;
+        auto [ec] = co_await receive({}, next, unused);
+        busy = false;
+        failed = bool(ec);
+        co_return {ec};
+    }
+
     task<results<>> exchange(std::span<request> batch, auto consume) {
         if (busy || failed || batch.empty() || batch.size() > window)
             co_return {std::make_error_code(std::errc::invalid_argument)};
@@ -164,8 +192,20 @@ public:
                 co_return {std::make_error_code(std::errc::invalid_argument)};
         started = true;
         busy = failed = true;
+        if (next > UINT32_MAX - batch.size()) next = version + 1;
         auto first = next;
         next += u32(batch.size());
+        // A single request has no earlier reply that can fill the peer's pipe.
+        if (!changed && batch.size() == 1) {
+            auto [ec] = co_await send(batch, first);
+            if (!ec) {
+                auto [read_error] = co_await receive(batch, first, consume);
+                ec = read_error;
+            }
+            busy = false;
+            failed = bool(ec);
+            co_return {ec};
+        }
         auto [ec, sent, received] = co_await capy::when_all(
             send(batch, first), receive(batch, first, consume));
         busy = false;

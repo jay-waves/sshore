@@ -22,10 +22,19 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     client peer(stream);
     request start = hello();
     auto [init] = co_await peer.exchange({&start, 1}, [&](u32, response r) {
-        check(r.kind == rpc::result::ready && r.string().empty() && r.number() == u32(readonly));
+        check(r.kind == rpc::result::ready && r.string().starts_with(readonly ? "r" : "w") && !r.number());
         r.finish();
     });
     if (init) co_return {init};
+
+    arr queries{request(op::space).string("/"), request(op::match).string("missing").string("bad")};
+    auto [queried] = co_await peer.exchange(queries, [](u32 i, response r) {
+        if (i) return status(r, 5);
+        check(r.kind == rpc::result::extended && r.number<u64>() > 0);
+        for (int j = 1; j < 11; ++j) r.number<u64>();
+        r.finish();
+    });
+    if (queried) co_return {queried};
 
     str handle;
     request open = open_file("file", rpc::read | rpc::write | create | exclusive);

@@ -32,7 +32,10 @@ struct fragmented {
 };
 
 task<results<>> pipeline(fragmented &stream, vec<u32> &order) {
-    rpc::client peer(stream);
+    rpc::client peer(stream, [&](str_view dir) {
+        CHECK(dir == "/");
+        order.push_back(42);
+    });
     auto first = rpc::hello();
     auto [ec] = co_await peer.exchange({&first, 1}, [](u32, rpc::response) {});
     if (ec) co_return {ec};
@@ -53,10 +56,13 @@ TEST_CASE("mount RPC matches fragmented replies by ID and stops on malformed str
         stream.reply(rpc::result::data, id, 10);
         stream.input.append("\0\0\0\1x", 5);
     };
+    stream.reply(rpc::result(directory_change), 0, 10);
+    stream.input.append("\0\0\0\1/", 5);
     data(3);
     vec<u32> order;
     bool valid{};
     SUBCASE("reverse order") { data(2); valid = true; }
+    SUBCASE("reserved ID") { data(0); }
     SUBCASE("duplicate") { data(3); }
     SUBCASE("unknown ID") { data(4); }
     SUBCASE("oversized") { stream.reply(rpc::result::data, 2, rpc::max_frame + 1); }
@@ -64,12 +70,12 @@ TEST_CASE("mount RPC matches fragmented replies by ID and stops on malformed str
     SUBCASE("truncated body") { stream.reply(rpc::result::data, 2, 10); }
     if (valid) {
         CHECK(run(context, pipeline(stream, order)) == 0);
-        CHECK(order == vec<u32>{1, 0});
-        CHECK(load_uint<u32>(stream.output.data()) == 9);
+        CHECK(order == vec<u32>{42, 1, 0});
+        CHECK(load_uint<u32>(stream.output.data()) == 10);
         CHECK_FALSE(stream.canceled);
     } else {
         CHECK(run(context, pipeline(stream, order)) != 0);
-        CHECK(order == vec<u32>{1});
+        CHECK(order == vec<u32>{42, 1});
         CHECK(stream.canceled);
     }
 }

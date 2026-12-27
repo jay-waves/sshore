@@ -106,7 +106,7 @@ void measure(sftp_mount &remote, str_view scenario, usize count) {
             fs::create_directory(std::to_string(i));
     }
     attrs info{};
-    if (scenario.starts_with("watch") &&
+    if (scenario.contains("watch") &&
         (remote.stat("/item", info) || info.filesize || !remote.metrics().watch_acks))
         throw std::runtime_error("missing directory subscription");
     sftp_file file{};
@@ -158,21 +158,42 @@ struct paced_pipe {
 void measure_rpc(str_view scenario, usize count) {
     csio::io_context context{1};
     paced_pipe stream;
-    rpc::client peer(stream);
+    const bool watching = scenario.starts_with("rpc-watch");
+    std::atomic<usize> changes{};
+    std::function<void(str_view)> notify;
+    if (watching) notify = [&](str_view dir) {
+        if (dir == "/") ++changes;
+    };
+    rpc::client peer(stream, std::move(notify));
     session_queue queue;
     auto check = [](bool ok) {
         if (!ok) throw std::runtime_error("invalid RPC benchmark response");
     };
-    auto call = [&](rpc::request req, auto consume) {
-        auto guard = queue.acquire();
+    auto exchange = [&](rpc::request req, auto consume) {
         check(run(context, peer.exchange({&req, 1}, [&](u32, rpc::response r) {
             consume(r);
             r.finish();
         })) == 0);
     };
-    call(rpc::hello(), [&](auto &r) {
-        check(r.kind == rpc::result::ready && r.string().empty() && !r.number());
+    auto call = [&](rpc::request req, auto consume) {
+        auto guard = queue.acquire();
+        exchange(std::move(req), consume);
+    };
+    call(rpc::hello({}, watching), [&](auto &r) {
+        check(r.kind == rpc::result::ready && r.string().starts_with(watching ? "r" : "w") &&
+              r.number() == u32(watching));
     });
+    auto subscribe = [&](str_view path, str_view evict) {
+        rpc::request req(rpc::op::watch);
+        req.string(path).string(evict);
+        call(std::move(req), [&](auto &r) {
+            check(r.kind == rpc::result::status && !r.number() && r.string().empty() && r.string().empty());
+        });
+    };
+    if (scenario == "rpc-watch-ack")
+        for (usize i = 0; i < std::min(count, watch_limit + 1); ++i)
+            fs::create_directory(std::to_string(i));
+    if (watching) subscribe("/", "");
     auto open = [&](str_view name, usize size) {
         str handle;
         call(rpc::open_file(name, rpc::read), [&](auto &r) {
@@ -214,8 +235,32 @@ void measure_rpc(str_view scenario, usize count) {
         }
         return true;
     };
-    measure_load(scenario, count, download, [&](usize) {
-        if (scenario == "rpc-stat") {
+    measure_load(scenario, count, download, [&](usize i) {
+        if (scenario == "rpc-watch-ack") {
+            auto path = [](usize n) { return "/" + std::to_string(n % (watch_limit + 1)); };
+            subscribe(path(i), i >= watch_limit ? path(i - watch_limit) : i + 1 == watch_limit ? "/" : "");
+            call(rpc::lookup_request(rpc::lookup::link, path(i) + "/absent"), [&](auto &r) {
+                check(r.kind == rpc::result::status && r.number() == 2 && r.string().empty() && r.string().empty());
+            });
+        } else if (scenario == "rpc-watch-change") {
+            auto before = changes.load();
+            fs::resize_file("item", i + 1);
+            auto until = timer::now() + 3s;
+            auto guard = queue.acquire();
+            while (changes == before) {
+                check(timer::now() < until);
+                if (stream.pipe.read_ready()) {
+                    check(!run(context, peer.read_event()));
+                    continue;
+                }
+                guard.unlock();
+                std::this_thread::sleep_for(2ms);
+                guard = queue.acquire();
+            }
+            exchange(rpc::lookup_request(rpc::lookup::link, "/item"), [&](auto &r) {
+                check(r.kind == rpc::result::attrs && r.attributes().size == i + 1);
+            });
+        } else if (scenario == "rpc-stat") {
             call(rpc::lookup_request(rpc::lookup::link, "/item"), [&](auto &r) {
                 check(r.kind == rpc::result::attrs && r.attributes().size == 14);
             });
@@ -302,7 +347,7 @@ int main(int argc, char **argv) try {
         throw std::invalid_argument("expected a positive sample count");
     fixture files;
     fs::current_path(files.root);
-    prepare(scenario.starts_with("watch"));
+    prepare(scenario.contains("watch"));
     with_export(executable, scenario, count);
     return 0;
 } catch (const std::exception &e) {

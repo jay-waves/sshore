@@ -12,7 +12,7 @@ void with_export(const std::filesystem::path &executable, str_view scenario, usi
         startup.hStdError = err;
         PROCESS_INFORMATION process{};
         std::wstring args = L"ssho-export .";
-        if (scenario.starts_with("watch"))
+        if (scenario.contains("watch"))
             args += L" --read-only";
         if (!CreateProcessW(executable.c_str(), args.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
                             nullptr, nullptr, &startup, &process))

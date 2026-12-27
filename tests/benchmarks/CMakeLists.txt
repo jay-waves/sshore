@@ -22,7 +22,7 @@ foreach(op stat readdir open-small-read watch-ack watch-change)
 endforeach()
 
 add_custom_target(benchmark-mount-rpc DEPENDS ssho-export ssho-mount-bench)
-foreach(op stat readdir open-small-read)
+foreach(op stat readdir open-small-read watch-ack watch-change)
     add_custom_command(TARGET benchmark-mount-rpc POST_BUILD
         COMMAND ssho-mount-bench $<TARGET_FILE:ssho-export> ${op} ${SSHO_MOUNT_SAMPLES}
         COMMAND ssho-mount-bench $<TARGET_FILE:ssho-export> rpc-${op} ${SSHO_MOUNT_SAMPLES}

@@ -5,7 +5,7 @@
 #include "mount_link.hpp"
 #include "mount_protocol.hpp"
 #include "snappy_frame.hpp"
-#include <libssh/sftp.h>
+#include "fs_rpc.hpp"
 #include <bit>
 #include <chrono>
 #include <cstring>
@@ -19,7 +19,7 @@ struct input {
     str_view data;
     str_view take(size_t n) {
         if (n > data.size())
-            throw failure{SSH_FX_BAD_MESSAGE};
+            throw failure{rpc::code::malformed};
         auto part = data.substr(0, n);
         data.remove_prefix(n);
         return part;
@@ -30,7 +30,7 @@ struct input {
     str_view string() { return take(number()); }
     void finish() const {
         if (!data.empty())
-            throw failure{SSH_FX_BAD_MESSAGE};
+            throw failure{rpc::code::malformed};
     }
 };
 
@@ -42,23 +42,23 @@ struct attribute_change {
         const auto omit = options & (update::omit_access | update::omit_write);
         const auto protection = options & (update::protect | update::unprotect);
         if ((options & ~update::mask) || omit == (update::omit_access | update::omit_write) ||
-            (omit && !(flags & SSH_FILEXFER_ATTR_ACMODTIME)) ||
+            (omit && !(flags & rpc::attr_times)) ||
             ((options & update::shrink_only) &&
-             (flags != SSH_FILEXFER_ATTR_SIZE || protection)) ||
+             (flags != rpc::attr_size || protection)) ||
             protection == (update::protect | update::unprotect) ||
-            (protection && (flags & SSH_FILEXFER_ATTR_PERMISSIONS)))
-            throw failure{SSH_FX_BAD_MESSAGE};
+            (protection && (flags & rpc::attr_mode)))
+            throw failure{rpc::code::malformed};
         // Decode the entire packet before the first mutation.
-        if (flags & ~(SSH_FILEXFER_ATTR_SIZE | SSH_FILEXFER_ATTR_PERMISSIONS | SSH_FILEXFER_ATTR_ACMODTIME))
-            throw failure{SSH_FX_OP_UNSUPPORTED};
-        if (flags & SSH_FILEXFER_ATTR_SIZE) {
+        if (flags & ~(rpc::snapshot_fields))
+            throw failure{rpc::code::unsupported};
+        if (flags & rpc::attr_size) {
             size = in.number<u64>();
             if (size > INT64_MAX)
-                throw failure{SSH_FX_FAILURE};
+                throw failure{rpc::code::failure};
         }
-        if (flags & SSH_FILEXFER_ATTR_PERMISSIONS)
+        if (flags & rpc::attr_mode)
             mode = in.number() & 07777;
-        if (flags & SSH_FILEXFER_ATTR_ACMODTIME) {
+        if (flags & rpc::attr_times) {
             atime = in.number();
             mtime = in.number();
         }
@@ -97,7 +97,7 @@ struct reply {
         data.append(s);
     }
     void attributes(u64 size, u32 mode, u32 atime, u32 mtime) {
-        number(SSH_FILEXFER_ATTR_SIZE | SSH_FILEXFER_ATTR_PERMISSIONS | SSH_FILEXFER_ATTR_ACMODTIME);
+        number(rpc::snapshot_fields);
         wide(size);
         number(mode);
         number(atime);
@@ -111,7 +111,7 @@ struct reply {
     void send(export_link &link, counters *count = nullptr, u32 size = 0, bool snappy = false) {
         // Worker-local storage stays valid until the synchronous write returns.
         str *packet = &data;
-        if (snappy && type() == SSH_FXP_DATA) {
+        if (snappy && type() == u8(rpc::result::data)) {
             thread_local str encoded;
             constexpr auto payload = body + sizeof(u32);
             const auto length = load_uint<u32>(data.data() + body);
@@ -136,9 +136,9 @@ struct reply {
     }
 };
 
-inline reply status(u32 id, u32 code = SSH_FX_OK) {
-    reply out(SSH_FXP_STATUS, id);
-    out.error = code != SSH_FX_OK && code != SSH_FX_EOF;
+inline reply status(u32 id, u32 code = rpc::code::ok) {
+    reply out(u8(rpc::result::status), id);
+    out.error = code != rpc::code::ok && code != rpc::code::eof;
     out.number(code);
     out.string({});
     out.string({});

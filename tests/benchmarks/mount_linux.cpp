@@ -16,7 +16,7 @@ void with_export(const std::filesystem::path &executable, str_view scenario, usi
     if (!pid) {
         if (dup2(child.value, STDIN_FILENO) < 0 || dup2(child.value, STDOUT_FILENO) < 0)
             _exit(126);
-        execl(executable.c_str(), "ssho-export", ".", scenario.starts_with("watch") ? "--read-only" : nullptr,
+        execl(executable.c_str(), "ssho-export", ".", scenario.contains("watch") ? "--read-only" : nullptr,
               static_cast<char *>(nullptr));
         _exit(127);
     }
