@@ -101,6 +101,13 @@ watch delivered a host-side change in 52.1 → 55.0 ms p95, with bulk throughput
 Subscriptions now queue alongside file requests. Idle watches occupy no request slots.
 See the [mount benchmark](mount.md#benchmarks).
 
+## Raw TCP loopback
+
+Run `cmake --build --preset windows-x64 --target benchmark-loopback` or use `linux-x64`.
+The [native baseline](../tests/benchmarks/loopback.cpp) reuses one IPv4 loopback connection.
+Each timed round sends 4 MiB in 32 KiB writes and waits for the receiver to drain it.
+The benchmark reports ns/op and decimal MB/s over at least one second.
+
 ## SSH microbenchmarks
 
 The [loopback benchmarks](../tests/benchmarks/ssh_test.go) measure handshake reads and

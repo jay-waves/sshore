@@ -1,3 +1,7 @@
+add_executable(ssho-loopback-bench EXCLUDE_FROM_ALL loopback.cpp)
+target_link_libraries(ssho-loopback-bench PRIVATE ssho-transport)
+add_custom_target(benchmark-loopback COMMAND ssho-loopback-bench VERBATIM)
+
 add_executable(ssho-mount-bench EXCLUDE_FROM_ALL mount.cpp)
 target_link_libraries(ssho-mount-bench PRIVATE ssho-sftp)
 target_include_directories(ssho-mount-bench PRIVATE ../mount)
