@@ -1,4 +1,6 @@
 #include "mount_io.hpp"
+#include "fs_rpc_client.hpp"
+#include "stdio_stream.hpp"
 #include "mount_process.hpp"
 #include "mount_protocol.hpp"
 #include "watch_fixture.hpp"
@@ -7,6 +9,7 @@
 #include <atomic>
 #include <charconv>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -59,6 +62,43 @@ operation_type select_operation(str_view name) {
     throw std::invalid_argument("unknown mount benchmark");
 }
 
+void measure_load(str_view scenario, usize count, auto read, auto operation) {
+    std::atomic<usize> bytes{};
+    std::atomic_bool failed{};
+    std::jthread download([&](std::stop_token stop) {
+        while (!stop.stop_requested()) {
+            if (!read()) {
+                failed = true;
+                return;
+            }
+            bytes += 2 << 20;
+        }
+    });
+    while (!bytes && !failed)
+        std::this_thread::sleep_for(1ms);
+    const auto initial = bytes.load();
+    vec<i64> samples;
+    samples.reserve(count);
+    const auto start = timer::now();
+    for (usize i = 0; i < count; ++i) {
+        const auto before = timer::now();
+        operation(i);
+        samples.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(timer::now() - before).count());
+    }
+    const auto elapsed = timer::now() - start;
+    const auto transferred = bytes.load() - initial;
+    download.request_stop();
+    download.join();
+    if (failed) throw std::runtime_error("bulk download failed");
+    std::ranges::sort(samples);
+    const auto seconds = std::chrono::duration<double>(elapsed).count();
+    std::cerr << scenario << "  n=" << count << "  ns/op=" << seconds * 1e9 / count
+              << "  bulk-MiB/s=" << transferred / seconds / (1 << 20);
+    for (auto p : {50, 95, 99})
+        std::cerr << "  p" << p << "-ms=" << samples[(p * count - 1) / 100] / 1e6;
+    std::cerr << '\n';
+}
+
 void measure(sftp_mount &remote, str_view scenario, usize count) {
     const auto operation = select_operation(scenario);
     if (scenario == "watch-ack") {
@@ -74,54 +114,19 @@ void measure(sftp_mount &remote, str_view scenario, usize count) {
         throw std::runtime_error("cannot open bulk file after watch");
     str buffer(2 << 20, 0);
     auto read = [&] { return remote.read(file, 0, buffer.data(), buffer.size()) == int(buffer.size()); };
-    std::atomic<usize> bytes{};
-    std::atomic_bool failed{};
-    std::jthread download([&](std::stop_token stop) {
-        while (!stop.stop_requested()) {
-            if (!read()) {
-                failed = true;
-                return;
-            }
-            bytes += buffer.size();
-        }
-    });
-    while (!bytes && !failed)
-        std::this_thread::sleep_for(1ms);
-    const auto initial = bytes.load();
-    vec<i64> samples;
-    samples.reserve(count);
-    const auto start = timer::now();
-    for (usize i = 0; i < count; ++i) {
-        const auto before = timer::now();
-        operation(remote, i);
-        samples.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(timer::now() - before).count());
-    }
-    const auto elapsed = timer::now() - start;
-    const auto transferred = bytes.load() - initial;
-    download.request_stop();
-    download.join();
+    measure_load(scenario, count, read, [&](usize i) { operation(remote, i); });
     remote.close(file);
     const auto &stats = remote.metrics();
-    if (failed || stats.watch_errors ||
+    if (stats.watch_errors ||
         (scenario == "watch-ack" && stats.watch_acks < count + 1) ||
         (scenario == "watch-change" && stats.changes < count))
         throw std::runtime_error("incomplete mount benchmark");
-    std::ranges::sort(samples);
-    const auto seconds = std::chrono::duration<double>(elapsed).count();
-    std::cerr << scenario << "  n=" << count << "  ns/op=" << seconds * 1e9 / count
-              << "  bulk-MiB/s=" << transferred / seconds / (1 << 20);
-    for (auto p : {50, 95, 99})
-        std::cerr << "  p" << p << "-ms=" << samples[(p * count - 1) / 100] / 1e6;
-    std::cerr << '\n';
 }
 
-// One session per benchmark process. The session queue serializes codec reads.
-int paced_read(void *data, u32 size) {
+// One session per process. Both transports charge the same bytes to the download.
+void pace(usize n) {
     static usize pending{};
     static auto due = timer::now();
-    const int n = read_mount_stream(data, size);
-    if (n <= 0)
-        return n;
     pending += n;
     if (pending >= 65536) {
         // Charge the entire batch at once. Carry timer overshoot into the next deadline.
@@ -130,7 +135,114 @@ int paced_read(void *data, u32 size) {
         pending %= 65536;
         std::this_thread::sleep_until(due);
     }
+}
+
+int paced_read(void *data, u32 size) {
+    const int n = read_mount_stream(data, size);
+    if (n > 0) pace(n);
     return n;
+}
+
+struct paced_pipe {
+    stdio_stream pipe;
+    task<results<usize>> read_some(const auto &buffers) {
+        auto [ec, n] = co_await pipe.read_some(buffers);
+        if (n) pace(n);
+        co_return {ec, n};
+    }
+    auto write_some(const auto &buffers) { return pipe.write_some(buffers); }
+    void cancel() { pipe.cancel(); }
+};
+
+// Match the uncached, writable SFTP scenarios. The queue owner drives Capy.
+void measure_rpc(str_view scenario, usize count) {
+    csio::io_context context{1};
+    paced_pipe stream;
+    rpc::client peer(stream);
+    session_queue queue;
+    auto check = [](bool ok) {
+        if (!ok) throw std::runtime_error("invalid RPC benchmark response");
+    };
+    auto call = [&](rpc::request req, auto consume) {
+        auto guard = queue.acquire();
+        check(run(context, peer.exchange({&req, 1}, [&](u32, rpc::response r) {
+            consume(r);
+            r.finish();
+        })) == 0);
+    };
+    call(rpc::hello(), [&](auto &r) {
+        check(r.kind == rpc::result::ready && r.string().empty() && !r.number());
+    });
+    auto open = [&](str_view name, usize size) {
+        str handle;
+        call(rpc::open_file(name, rpc::read), [&](auto &r) {
+            check(r.kind == rpc::result::snapshot);
+            handle = r.string();
+            check(!handle.empty() && r.attributes().size == size);
+        });
+        return handle;
+    };
+    auto close = [&](str_view handle) {
+        rpc::request req(rpc::op::close);
+        req.string(handle);
+        call(std::move(req), [&](auto &r) {
+            check(r.kind == rpc::result::status && !r.number() && r.string().empty() && r.string().empty());
+        });
+    };
+    str buffer(2 << 20, 0);
+    auto file = open("/bulk", buffer.size());
+    auto download = [&] {
+        auto guard = queue.acquire(true);
+        for (usize offset = 0; offset < buffer.size();) {
+            vec<rpc::request> batch;
+            batch.reserve(buffer.size() / transfer_block);
+            for (auto pos = offset; pos < buffer.size(); pos += transfer_block) {
+                batch.push_back(rpc::read_at(file, pos, transfer_block));
+                if (queue.pending()) break;
+            }
+            if (run(context, peer.exchange(batch, [&](u32 index, rpc::response r) {
+                check(r.kind == rpc::result::data);
+                auto bytes = r.string();
+                auto pos = offset + index * transfer_block;
+                check(bytes.size() == transfer_block);
+                std::memcpy(buffer.data() + pos, bytes.data(), bytes.size());
+                if (pos + bytes.size() == buffer.size()) check(r.number<u8>() == 1);
+                r.finish();
+            }))) return false;
+            offset += batch.size() * transfer_block;
+            if (offset < buffer.size()) queue.yield(guard, true);
+        }
+        return true;
+    };
+    measure_load(scenario, count, download, [&](usize) {
+        if (scenario == "rpc-stat") {
+            call(rpc::lookup_request(rpc::lookup::link, "/item"), [&](auto &r) {
+                check(r.kind == rpc::result::attrs && r.attributes().size == 14);
+            });
+        } else if (scenario == "rpc-readdir") {
+            rpc::request req(rpc::op::list);
+            req.string("/");
+            listing items;
+            call(std::move(req), [&](auto &r) {
+                check(r.kind == rpc::result::last || r.kind == rpc::result::page);
+                for (auto n = r.number(); n; --n) {
+                    auto name = r.string();
+                    auto a = r.attributes();
+                    items.push_back({str(name), {a.size, a.mtime, false, a.atime, a.mode & 07777}});
+                }
+            });
+            check(items.size() == 2);
+        } else if (scenario == "rpc-open-small-read") {
+            auto small = open("/item", 14);
+            call(rpc::read_at(small, 0, 14), [&](rpc::response &r) {
+                check(r.kind == rpc::result::data && r.string() == "short document" && r.number<u8>() == 1);
+            });
+            close(small);
+        } else {
+            throw std::invalid_argument("unknown RPC benchmark");
+        }
+    });
+    close(file);
 }
 
 struct fixture {
@@ -166,6 +278,8 @@ void prepare(bool watching) {
 
 void benchmark(str_view scenario, usize count) {
     initialize_network();
+    if (scenario.starts_with("rpc-"))
+        return measure_rpc(scenario, count);
     auto stream = start_mount_stream(0);
     box<ssh_session_struct, decltype(&ssh_free)> codec(ssh_new(), ssh_free);
     if (!codec)

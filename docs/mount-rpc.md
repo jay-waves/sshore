@@ -60,3 +60,12 @@ The [stream scenario](../tests/integration/mount_server_test.go) drives a real e
 through pipes. [Fragmentation tests](../tests/mount/fs_rpc.cpp) reorder replies and inject
 malformed frames. The client permits one active batch per stream. A failed transport or
 invalid frame retires the stream. A slow LIST currently delays subsequent operations.
+
+## Comparison
+
+Run `cmake --build --preset windows-x64 --target benchmark-mount-rpc` or use the
+`linux-x64` preset. The benchmark pairs each uncached SFTP operation with the RPC client
+against the same exporter, with a paced 2 MiB background read. RPC uses Capy stdio
+while SFTP uses the mount pipe callbacks and negotiates Snappy. The fixture uses
+incompressible data. This compares client paths, including scheduling overhead.
+The watch workloads still require SFTP.
