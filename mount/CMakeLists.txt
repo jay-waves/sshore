@@ -9,7 +9,7 @@ else()
 endif()
 
 # The probe supplies its own serve_mount entry point.
-add_library(ssho-sftp OBJECT
+add_library(ssho-sftp STATIC
     mount_main.cpp mount_sftp.cpp mount_transfer.cpp mount_watch.cpp mount_link.cpp
     ${mount_io}/mount_io.cpp snappy_frame.cpp)
 target_include_directories(ssho-sftp PUBLIC . PRIVATE ${mount_io})

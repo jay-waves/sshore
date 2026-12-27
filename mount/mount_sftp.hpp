@@ -84,7 +84,7 @@ class sftp_mount {
     ~sftp_mount();
     const auto &metrics() const { return stats; }
     sftp_mount(csio::io_context &, csio::tcp_socket &, ssh_session, const str &, bool writable, bool measure = false);
-    sftp_mount(csio::io_context &, ssh_session, bool measure = false);
+    sftp_mount(csio::io_context &, ssh_session, bool measure, int (*read_stream)(void *, u32));
     void report(std::ostream &) const;
     const str &remote_root() const { return root; }
     const str &remote_hostname() const { return hostname; }

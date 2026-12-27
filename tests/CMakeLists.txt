@@ -8,6 +8,7 @@ FetchContent_MakeAvailable(doctest)
 add_executable(ssho-native-tests)
 target_link_libraries(ssho-native-tests PRIVATE ssho-transport doctest::doctest_with_main)
 add_subdirectory(mount)
+add_subdirectory(benchmarks)
 add_subdirectory(tunnel)
 add_subdirectory(integration)
 

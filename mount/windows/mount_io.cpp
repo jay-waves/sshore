@@ -1,6 +1,5 @@
 #include <winsock2.h>
 #include <windows.h>
-#include <io.h>
 #include "mount_io.hpp"
 #include <cerrno>
 #include <cstdio>
@@ -100,7 +99,7 @@ bool stream_stopped(std::uintptr_t stop_pipe) {
 
 int stdin_available() {
     DWORD bytes{};
-    if (!PeekNamedPipe(reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stdin))),
+    if (!PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE),
                        nullptr, 0, nullptr, &bytes, nullptr))
         return -1;
     return bytes != 0;

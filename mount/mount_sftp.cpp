@@ -47,11 +47,11 @@ sftp_mount::sftp_mount(csio::io_context &ctx, csio::tcp_socket &sock, ssh_sessio
 
 // The SSH service already authenticated this stream. libssh owns only the
 // SFTP codec and request table here. The caller owns the session for errors.
-sftp_mount::sftp_mount(csio::io_context &ctx, ssh_session session, bool measure)
+sftp_mount::sftp_mount(csio::io_context &ctx, ssh_session session, bool measure, int (*read_stream)(void *, u32))
     : context(ctx), socket(nullptr), sftp(sftp_new_channel(session, nullptr), sftp_free), writable(false) {
     if (!sftp)
         throw std::bad_alloc{};
-    sftp->stream_read = read_mount_stream;
+    sftp->stream_read = read_stream;
     sftp->stream_write = write_mount_stream;
     initialize(measure, "peer");
 }

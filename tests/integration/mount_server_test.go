@@ -52,16 +52,28 @@ func runNativeStream(t *testing.T, root, scenario string, options ...string) exp
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := cmd.StdoutPipe()
+	probe, err = filepath.Abs(probe)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	client := exec.CommandContext(ctx, probe)
 	client.Env = append(os.Environ(), "SSHO_MOUNT_SCENARIO="+scenario)
-	client.Stdin, client.Stdout, client.Stderr = out, in, os.Stderr
+	client.Stdout, client.Stderr = in, os.Stderr
+	if scenario == "watch" || scenario == "watch-reset" {
+		client.Dir = root
+	}
+	out, err := client.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	cmd.Stdout = out
+	if scenario == "watch-reset" {
+		cmd.Stdout = &resetBeforeListing{Writer: out}
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
 	err = client.Run()
 	in.Close()
 	if serverErr := cmd.Wait(); err != nil || serverErr != nil {

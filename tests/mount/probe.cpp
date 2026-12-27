@@ -10,7 +10,7 @@
 #include <stdexcept>
 
 namespace ssho {
-void probe_watch(sftp_mount &, str_view, usize);
+void probe_watch(sftp_mount &, str_view);
 
 // Exercise the same worker, authentication and request engine without a kernel mount.
 static void check_writes(sftp_mount &remote) {
@@ -354,12 +354,8 @@ int serve_mount(sftp_mount &remote, std::string fixture, mount_lifetime &lifetim
                 return 0;
             }
         }
-        if (fixture.starts_with("watch") || fixture == "stat" || fixture == "readdir" || fixture == "open-small-read") {
-            const auto *value = std::getenv("SSHO_MOUNT_COUNT");
-            const auto count = value ? std::stoull(value) : 0;
-            if (!count)
-                throw std::runtime_error("Missing mount sample count");
-            probe_watch(remote, fixture, count);
+        if (fixture == "watch" || fixture == "watch-reset") {
+            probe_watch(remote, fixture);
             return 0;
         }
         throw std::runtime_error("Unknown stream probe scenario");

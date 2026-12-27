@@ -80,10 +80,18 @@ Across 42 Linux PTY captures, a 256-byte cutoff saved 2.03% of stream bytes. Rai
 
 ## Mount change notifications
 
-Set `SSHO_FS_SERVER` and `SSHO_SFTP_PROBE` to the native export and probe executables for
-`BenchmarkMountResponsiveness`. All scenarios use one background download on the native session.
-Bulk throughput counts completed application reads. The former Go baseline used 32 readers and
-counted wire bytes, so the two series are not directly comparable.
+After configuring the platform preset, run the native mount benchmarks with
+`cmake --build --preset windows-x64 --target benchmark-mount` or use the `linux-x64` preset.
+The target builds both C++ executables and runs five scenarios with 100 samples each.
+Set `-DSSHO_MOUNT_SAMPLES=20` at configure time for a shorter run.
+
+To run one scenario from the build's `bin` directory, use
+`./ssho-mount-bench ./ssho-export stat 100`. The scenarios are `stat`, `readdir`,
+`open-small-read`, `watch-ack` and `watch-change`. Each measures foreground latency during a
+background download on the same session. The client budgets 2 ms per 64 KiB received.
+Bulk throughput counts completed application reads. The former Go baseline used 32 readers
+and counted wire bytes, so the two series are not directly comparable.
+
 The following historical measurements predate the native worker.
 
 Under 32 concurrent readers on paced Linux loopback TCP, moving directory watches from a

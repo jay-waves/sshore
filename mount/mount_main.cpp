@@ -100,7 +100,7 @@ int run_mount(int argc, char **argv) {
         if (!codec)
             throw std::bad_alloc{};
         csio::io_context context{1};
-        sftp_mount remote(context, codec.get(), measure);
+        sftp_mount remote(context, codec.get(), measure, read_mount_stream);
         bool ready = false;
         mount_lifetime lifetime{ready, true, remote.remote_hostname()};
         lifetime.stream = true;
