@@ -12,6 +12,7 @@
 #include <stdexcept>
 
 namespace ssho {
+int probe_rpc(bool readonly);
 void check_listing(vec<str> names);
 
 namespace {
@@ -106,6 +107,8 @@ void probe_v3(str_view scenario) {
 
 int main(int argc, char **argv) try {
     const auto scenario = std::getenv("SSHO_MOUNT_SCENARIO");
+    if (argc == 1 && scenario && std::string_view(scenario).starts_with("rpc-"))
+        return ssho::probe_rpc(std::string_view(scenario) == "rpc-read-only");
     if (argc == 1 && scenario && std::string_view(scenario).starts_with("v3-")) {
         ssho::probe_v3(scenario);
         return 0;

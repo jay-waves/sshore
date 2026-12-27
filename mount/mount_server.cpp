@@ -3,6 +3,7 @@
 #include "export_packet.hpp"
 #include "export_reads.hpp"
 #include "export_watch.hpp"
+#include "fs_rpc.hpp"
 #include "mount_link.hpp"
 #include "mount_protocol.hpp"
 #include "snappy_frame.hpp"
@@ -22,7 +23,10 @@ using namespace ssho;
 using namespace ssho::export_server;
 using file = export_fs::file;
 constexpr u32 max_handles = 1024;
-constexpr u32 max_packet = 1024 * 1024;
+constexpr u32 max_packet = rpc::max_frame;
+static_assert(u8(rpc::op::read) == SSH_FXP_READ);
+static_assert(rpc::snapshot_fields == (SSH_FILEXFER_ATTR_SIZE | SSH_FILEXFER_ATTR_PERMISSIONS |
+                                      SSH_FILEXFER_ATTR_ACMODTIME));
 
 fs::path relative_path(str_view name) {
     if (name.starts_with('/'))
@@ -120,6 +124,8 @@ struct session {
     bool exclude_tree;
     export_link &link;
     bool markers{};
+    bool native_rpc{};
+    u64 page_bytes{};
     bool snappy{};
     str decoded_write;
     box<export_fs::directory_watches> watches;
@@ -236,9 +242,15 @@ struct session {
     }
 
     reply open(input in, u32 id, bool combined, const directory *parent = nullptr) {
-        auto name = in.string();
         u32 flags = SSH_FXF_READ;
         bool writable_on_create = true;
+        if (native_rpc) {
+            flags = in.number();
+            if (flags == rpc::directory)
+                return mutate(in, SSH_FXP_MKDIR, id);
+            writable_on_create = (in.number() & 0200) != 0;
+        }
+        auto name = in.string();
         if (!combined) {
             flags = in.number();
             auto attrs = in.number();
@@ -342,7 +354,7 @@ struct session {
         fs::path dest;
         if (op == SSH_FXP_RENAME)
             dest = operand();
-        if (op == SSH_FXP_MKDIR) {
+        if (op == SSH_FXP_MKDIR && !native_rpc) {
             auto flags = in.number();
             if (flags == SSH_FILEXFER_ATTR_PERMISSIONS)
                 in.number();
@@ -525,16 +537,73 @@ struct session {
             auto &dir = require_handle(directories, str(in.string()));
             return open(in, id, true, &dir);
         }
-        if (ext == fsync_ext) {
-            auto &f = file_for(in, SSH_FXF_WRITE).f;
-            in.finish();
-            f.barrier(file::barrier_kind::wait_all).value();
-            return status(id);
-        }
+        if (ext == fsync_ext)
+            return sync_file(in, id);
         throw failure{SSH_FX_OP_UNSUPPORTED};
     }
 
+    reply sync_file(input in, u32 id) {
+        auto &f = file_for(in, SSH_FXF_WRITE).f;
+        in.finish();
+        f.barrier(file::barrier_kind::wait_all).value();
+        return status(id);
+    }
+
+    reply list(input in, u32 id) {
+        auto path = resolve_path(in.string());
+        in.finish();
+        auto dir = export_fs::open_dir(root, path);
+        directory_cursor cursor(dir, exclude_tree && path == ".");
+        for (;;) {
+            bool eof{};
+            auto entries = cursor.next(transfer_block, eof);
+            reply out(u8(eof ? rpc::result::last : rpc::result::page), id);
+            out.number(u32(entries.size()));
+            for (const auto &item : entries) {
+                out.string(item.name);
+                out.attributes(item.size, item.mode, item.atime, item.mtime);
+            }
+            if (eof) return out;
+            out.send(link);
+            page_bytes += out.data.size();
+        }
+    }
+
+    reply request(input in, rpc::op op, u32 id) {
+        switch (op) {
+        case rpc::op::lookup:
+            switch (rpc::lookup(in.number<u8>())) {
+            case rpc::lookup::path: return lookup(in, id, SSH_FXP_STAT);
+            case rpc::lookup::link: return lookup(in, id, SSH_FXP_LSTAT);
+            case rpc::lookup::handle: return fstat(in, id);
+            case rpc::lookup::canonical: return lookup(in, id, SSH_FXP_REALPATH);
+            case rpc::lookup::target: return readlink(in, id);
+            }
+            break;
+        case rpc::op::list: return list(in, id);
+        case rpc::op::open: return open(in, id, true);
+        case rpc::op::close: return close(in, id);
+        case rpc::op::read: return read(in, id);
+        case rpc::op::write: return write(in, id);
+        case rpc::op::setattr: {
+            auto options = in.number();
+            return set_attributes(in, id, options & update::handle, true, options);
+        }
+        case rpc::op::remove:
+        case rpc::op::rename: {
+            auto flag = in.number<u8>();
+            if (flag > 1) throw failure{SSH_FX_BAD_MESSAGE};
+            if (op == rpc::op::rename) return mutate(in, SSH_FXP_RENAME, id, flag);
+            return mutate(in, flag ? SSH_FXP_RMDIR : SSH_FXP_REMOVE, id);
+        }
+        case rpc::op::sync: return sync_file(in, id);
+        default: break;
+        }
+        throw failure{SSH_FX_BAD_MESSAGE};
+    }
+
     reply dispatch(input in, u8 op, u32 id) try {
+        if (native_rpc) return request(in, rpc::op(op), id);
         switch (op) {
         case SSH_FXP_STAT:
         case SSH_FXP_LSTAT:
@@ -582,6 +651,19 @@ struct session {
             auto op = in.number<u8>();
             auto id = in.number();
             if (!ready) {
+                if (op == u8(rpc::op::hello)) {
+                    auto selector = in.string();
+                    in.finish();
+                    if (id != rpc::version || mode == source::reverse ||
+                        (mode == source::local && !selector.empty()))
+                        return 1;
+                    reply ack(u8(rpc::result::ready), id);
+                    ack.string(mode == source::direct ? select(selector) : str{});
+                    ack.number(read_only);
+                    ack.send(link);
+                    native_rpc = markers = ready = true;
+                    continue;
+                }
                 if (op != SSH_FXP_INIT || id < 3)
                     return 1;
                 reply version(SSH_FXP_VERSION, 3);
@@ -614,10 +696,11 @@ struct session {
         }
         reads.drain();
         if (stats) {
+            totals[u8(rpc::op::list)].sent += page_bytes;
             for (size_t op = 0; op < totals.size(); ++op) {
                 const auto &c = totals[op];
                 if (c.requests)
-                    std::clog << "sftp op=" << op << " requests=" << c.requests
+                    std::clog << (native_rpc ? "rpc" : "sftp") << " op=" << op << " requests=" << c.requests
                               << " received=" << c.received << " sent=" << c.sent
                               << " errors=" << c.errors << '\n';
             }

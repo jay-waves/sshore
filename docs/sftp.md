@@ -1,5 +1,7 @@
 # SFTP transport
 
+See [Mount RPC](mount-rpc.md) for the operation mapping and experimental Capy client.
+
 | Direction | Local SSH initiator | Remote command |
 | --- | --- | --- |
 | Import | `ssho-mount` | `ssho-export` |

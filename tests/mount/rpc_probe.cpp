@@ -1,0 +1,102 @@
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include "fs_rpc_client.hpp"
+#include "stdio_stream.hpp"
+#include <iostream>
+
+namespace ssho {
+namespace {
+using namespace rpc;
+
+void check(bool ok) {
+    if (!ok) throw std::runtime_error("unexpected filesystem RPC reply");
+}
+
+void status(response r, u32 expected = 0) {
+    check(r.kind == rpc::result::status && r.number() == expected);
+    check(r.string().empty() && r.string().empty());
+    r.finish();
+}
+
+task<results<>> exercise(stdio_stream &stream, bool readonly) {
+    client peer(stream);
+    request start = hello();
+    auto [init] = co_await peer.exchange({&start, 1}, [&](u32, response r) {
+        check(r.kind == rpc::result::ready && r.string().empty() && r.number() == u32(readonly));
+        r.finish();
+    });
+    if (init) co_return {init};
+
+    str handle;
+    request open = open_file("file", rpc::read | rpc::write | create | exclusive);
+    auto [opened] = co_await peer.exchange({&open, 1}, [&](u32, response r) {
+        if (readonly) return status(r, 3);
+        check(r.kind == rpc::result::snapshot);
+        handle = r.string();
+        check(!handle.empty() && r.attributes().size == 0);
+        r.finish();
+    });
+    if (opened || readonly) co_return {opened};
+
+    constexpr u32 blocks = 8;
+    vec<request> batch;
+    for (u32 i = 0; i < blocks; ++i)
+        batch.push_back(write_at(handle, i * transfer_block, str(transfer_block, char(i))));
+    batch.emplace_back(op::sync).string(handle);
+    batch.emplace_back(op::rename).byte(0).string("file").string("moved");
+    auto [written] = co_await peer.exchange(batch, [](u32, response r) { status(r); });
+    if (written) co_return {written};
+
+    batch.clear();
+    for (u32 i = 0; i < blocks; ++i)
+        batch.push_back(read_at(handle, i * transfer_block, transfer_block));
+    batch.emplace_back(op::setattr).number(update::handle).string(handle).number(1).wide(37);
+    batch.emplace_back(op::close).string(handle);
+    batch.push_back(lookup_request(lookup::path, "moved"));
+    auto [read_error] = co_await peer.exchange(batch, [](u32 index, response r) {
+        if (index < blocks) {
+            check(r.kind == rpc::result::data && r.string() == str(transfer_block, char(index)));
+            if (index == blocks - 1) check(r.number<u8>() == 1);
+        } else if (index == blocks + 1) {
+            return status(r);
+        } else {
+            check(r.kind == (index == blocks ? rpc::result::snapshot : rpc::result::attrs));
+            check(r.attributes().size == 37);
+        }
+        r.finish();
+    });
+    if (read_error) co_return {read_error};
+
+    bool found{};
+    unsigned pages{}, entries{};
+    request list(op::list);
+    list.string("/");
+    auto [listed] = co_await peer.exchange({&list, 1}, [&](u32, response r) {
+        check(r.kind == rpc::result::page || r.kind == rpc::result::last);
+        ++pages;
+        for (auto n = r.number(); n; --n) {
+            ++entries;
+            auto name = r.string();
+            auto attrs = r.attributes();
+            if (name == "moved") {
+                check(!found && attrs.size == 37);
+                found = true;
+            }
+        }
+        r.finish();
+    });
+    if (listed) co_return {listed};
+    check(found && pages > 1 && entries == 2049);
+    batch.clear();
+    batch.emplace_back(op::remove).byte(0).string("moved");
+    batch.push_back(lookup_request(lookup::path, "../outside"));
+    co_return co_await peer.exchange(batch, [](u32 i, response r) { status(r, i ? 3 : 0); });
+}
+} // namespace
+
+int probe_rpc(bool readonly) {
+    csio::io_context context{1};
+    stdio_stream stream;
+    return run(context, exercise(stream, readonly));
+}
+} // namespace ssho

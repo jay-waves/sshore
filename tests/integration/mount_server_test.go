@@ -80,10 +80,14 @@ func runNativeStream(t *testing.T, root, scenario string, options ...string) exp
 		t.Fatalf("probe %s: %v, export %v: %s", scenario, err, serverErr, stats.String())
 	}
 	counts := make(exportStats)
+	prefix := "sftp"
+	if strings.HasPrefix(scenario, "rpc-") {
+		prefix = "rpc"
+	}
 	for line := range strings.Lines(stats.String()) {
 		var op int
 		var stat transferStats
-		if _, err := fmt.Sscanf(line, "sftp op=%d requests=%d received=%d sent=%d",
+		if _, err := fmt.Sscanf(line, prefix+" op=%d requests=%d received=%d sent=%d",
 			&op, &stat.requests, &stat.received, &stat.sent); err == nil {
 			counts[op] = stat
 		}
@@ -92,6 +96,24 @@ func runNativeStream(t *testing.T, root, scenario string, options ...string) exp
 		t.Fatalf("missing export counters: %s", stats.String())
 	}
 	return counts
+}
+
+func TestNativeFileServerRPC(t *testing.T) {
+	root := t.TempDir()
+	runNativeStream(t, root, "rpc-read-only", "--read-only")
+	// Exceed the 256 KiB page even with short metadata records.
+	for i := range 2048 {
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("%0110d", i)), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	counts := runNativeStream(t, root, "rpc-files")
+	if counts[2].requests != 1 || counts[5].requests != 8 || counts[6].requests != 8 {
+		t.Fatalf("unexpected RPC counts: %v", counts)
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 2048 {
+		t.Fatalf("unexpected export entry count: %d, %v", len(entries), err)
+	}
 }
 
 func TestNativeFileServerHandlesSurvivePathReplacement(t *testing.T) {
