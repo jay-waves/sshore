@@ -44,7 +44,8 @@ request ID. HELLO uses ID 3, a selector string and a feature byte.
 Use an empty selector locally, access letter plus root for direct mounts, or peer for reverse
 mounts. READY returns the mount identity string and a 32-bit watch availability flag.
 The identity starts with `r0` or `w0`. The second byte is reserved in v3.
-Bit 0 requests notifications on read-only exports. Bit 1 enables Snappy. ID zero is reserved for directory changes.
+Bit 0 requests notifications on read-only exports. The client sets bit 1 by default
+to enable Snappy. ID zero is reserved for directory changes.
 An empty path invalidates all subscriptions. Drain buffered events before using cached
 metadata, even between exchanges. Never switch protocols midstream. Peers using the
 previous protocol versions fail negotiation before opening any files.

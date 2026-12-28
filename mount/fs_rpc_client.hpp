@@ -73,7 +73,7 @@ public:
     }
 };
 
-inline request hello(str_view root = {}, bool watch = false, bool compress = false) {
+inline request hello(str_view root = {}, bool watch = false, bool compress = true) {
     request r(op::hello);
     r.string(root).byte(u8(watch) | (compress ? 2 : 0));
     return r;

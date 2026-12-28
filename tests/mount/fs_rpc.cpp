@@ -4,6 +4,16 @@
 namespace {
 using namespace ssho;
 
+TEST_CASE("mount RPC enables Snappy by default independently of watches") {
+    auto features = [](rpc::request request) {
+        auto frame = request.frame(rpc::version);
+        return static_cast<const unsigned char *>(frame.data())[frame.size() - 1];
+    };
+    CHECK(features(rpc::hello()) == 2);
+    CHECK(features(rpc::hello("root", true)) == 3);
+    CHECK(features(rpc::hello({}, true, false)) == 1);
+}
+
 // Deliberately split both headers and bodies at byte boundaries.
 struct fragmented {
     str input, output;

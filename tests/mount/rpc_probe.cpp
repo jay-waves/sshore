@@ -19,7 +19,8 @@ void status(response r, u32 expected = 0) {
 
 task<results<>> exercise(stdio_stream &stream, bool readonly) {
     client peer(stream);
-    request start = hello();
+    // This probe parses raw DATA strings without a Snappy decoder.
+    request start = hello({}, false, false);
     auto [init] = co_await peer.exchange({&start, 1}, [&](u32, response r) {
         check(r.kind == rpc::result::ready && r.string().starts_with(readonly ? "r" : "w") && !r.number());
         r.finish();

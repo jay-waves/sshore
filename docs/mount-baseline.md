@@ -1,4 +1,37 @@
-# Windows mount baseline before RPC cutover
+# Windows mount performance
+
+## Gigabit LAN target
+
+Use 100 MiB/s in each direction as a local screening target for sustained sequential
+I/O on incompressible data. This project target allows about 16% overhead against
+1 Gbit/s (119.2 MiB/s). A [Linux NAS comparison](https://blog.jklr.org/2019/08/27/nas-performance-sshfs-nfs-smb.html)
+found SSHFS and NFS close to link speed with fio, 2 GiB, 128 KiB blocks and depth 4.
+Results depend on the path. A [separate SSHFS test](https://obviy.us/blog/comparing-sshfs-rclone-mount/)
+reported only 18.1 MB/s read and 91.9 MB/s write with dd on 1 Gbit/s connections.
+These workloads provide context only. Confirm LAN performance on two hosts.
+
+Windows x64 Release at a64f5c1 with the Snappy default change, three runs of the
+[mounted workload](mount.md#verification) described below. Production already requested
+Snappy. Each value is the median of the three per-run statistics.
+
+| Operation | p50 ms | p99 ms |
+| --- | ---: | ---: |
+| Stat | 0.652 | 1.258 |
+| Directory | 0.630 | 1.926 |
+| 4 KiB | 0.563 | 1.150 |
+| 4 KiB again | 0.337 | 0.711 |
+| 256 KiB ifstream | 14.366 | 18.113 |
+| 256 KiB ReadFile | 3.430 | 4.889 |
+
+64 MiB reads reached 64.7 MiB/s (range 64.4–65.0), writes 90.3 MiB/s (83.4–94.9).
+Both fall short on loopback. The 4.2× difference between the two 256 KiB medians
+suggests measuring request sizes. The [client](../mount/mount_transfer.cpp) splits
+each callback into blocks of up to 256 KiB and waits for the batch. A callback of
+256 KiB or less can issue only one data request regardless of the 64-request limit.
+Measure callback sizes and outstanding reads during bulk transfer before tuning the
+window. The aggregate READ count includes the small-file and stream cases.
+
+## Before RPC cutover
 
 Revision c050cc5, windows-x64 Release. The local pipe benchmark ran 100 foreground
 operations per case alongside paced 2 MiB reads. Latencies are in milliseconds.

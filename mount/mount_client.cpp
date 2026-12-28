@@ -216,7 +216,7 @@ void mount_client::read_identity(str_view identity) {
 }
 
 void mount_client::initialize(const str &request) {
-    if (call(rpc::hello(request, !writable, true), [&](u32, response &r) {
+    if (call(rpc::hello(request, !writable), [&](u32, response &r) {
             read_identity(r.string());
             if (r.number()) watches = std::make_unique<subscriptions>();
         }))
