@@ -21,45 +21,8 @@ namespace {
 using namespace ssho;
 using namespace ssho::export_server;
 using fio::file;
-using export_fs::creation;
 constexpr u32 max_handles = 1024;
 constexpr u32 max_packet = rpc::max_frame;
-fs::path relative_path(str_view name) {
-    if (name.starts_with('/'))
-        name.remove_prefix(1);
-    if (name.empty())
-        name = ".";
-    if (name.find_first_of("\\:") != name.npos || name.contains('\0'))
-        throw failure{rpc::code::denied};
-    fs::path path(std::u8string_view(
-        reinterpret_cast<const char8_t *>(name.data()), name.size()));
-    if (path.has_root_path() || std::ranges::find(path, "..") != path.end())
-        throw failure{rpc::code::denied};
-
-    path = path.lexically_normal();
-    if (path.filename().empty())
-        path = path.parent_path();
-    return path;
-}
-
-creation creation_mode(u32 flags) {
-    constexpr u32 access = rpc::read | rpc::write;
-    constexpr u32 create = rpc::create | rpc::exclusive | rpc::truncate;
-    if (!(flags & rpc::write) && (flags & rpc::append))
-        throw failure{rpc::code::denied};
-    if (!(flags & access) || (flags & ~(access | create | rpc::append)))
-        throw failure{rpc::code::unsupported};
-    if ((flags & rpc::exclusive) && !(flags & rpc::create))
-        throw failure{rpc::code::unsupported};
-    if (!(flags & create))
-        return creation::open_existing;
-    if (!(flags & rpc::write))
-        throw failure{rpc::code::denied};
-    if (flags & rpc::exclusive)
-        return creation::only_if_not_exist;
-    return flags & rpc::create ? creation::if_needed : creation::open_existing;
-}
-
 struct directory {
     fio::dir handle;
     directory_cursor cursor;

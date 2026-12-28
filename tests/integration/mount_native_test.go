@@ -508,23 +508,6 @@ func TestNativeMountOpenStat(t *testing.T) {
 	}
 }
 
-func TestNativeMountMovedReadHandle(t *testing.T) {
-	root := t.TempDir()
-	for name, data := range map[string]string{"before": "old", "replacement": "fresh"} {
-		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	runNativeStream(t, root, "handle-time")
-	if data, err := os.ReadFile(filepath.Join(root, "before")); err != nil || string(data) != "fresh" {
-		t.Fatalf("replacement content: %q, %v", data, err)
-	}
-	info, err := os.Stat(filepath.Join(root, "after"))
-	if err != nil || info.ModTime().Unix() != 1700000100 {
-		t.Fatalf("moved file metadata: %v, %v", info, err)
-	}
-}
-
 func TestNativeMountTypedRemoval(t *testing.T) {
 	// Exercise Windows deletion beyond MAX_PATH as well.
 	root := filepath.Join(t.TempDir(), strings.Repeat("a", 130), strings.Repeat("b", 130))

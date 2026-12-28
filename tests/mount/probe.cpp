@@ -200,6 +200,7 @@ static void check_resolve(mount_client &remote) {
 }
 
 static void check_paths(mount_client &remote) {
+    check_parent(remote);
     attrs info{};
     if (remote.stat("/", info) || !info.directory || remote.mkdir("/sub", 0700))
         throw std::runtime_error("invalid export root");
@@ -345,15 +346,16 @@ int serve_mount(mount_client &remote, std::string fixture, mount_lifetime &lifet
                     if (remote.resolve(name + "/private"))
                         throw std::runtime_error("visible management alias: " + name);
             }},
-            {"replace-handles", check_replaced_handles},
+            {"handles", [](mount_client &remote) {
+                check_create(remote);
+                check_replaced_handles(remote);
+                check_handle_time(remote);
+                check_volume(remote);
+                check_append(remote);
+            }},
             {"paths", check_paths},
-            {"create", check_create},
-            {"append", check_append},
-            {"volume", check_volume},
             {"directory", check_directory},
-            {"parent", check_parent},
             {"outside-link", check_outside_link},
-            {"handle-time", check_handle_time},
             {"resolve-link", check_resolve_link},
             {"transfer", check_transfer},
             {"remove", check_remove},

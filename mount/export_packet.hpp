@@ -5,15 +5,13 @@
 #include "mount_link.hpp"
 #include "mount_protocol.hpp"
 #include "snappy_frame.hpp"
-#include "fs_rpc.hpp"
+#include "export_request.hpp"
 #include <bit>
 #include <chrono>
 #include <cstring>
 #include <mutex>
 
 namespace ssho::export_server {
-
-struct failure { u32 code; };
 
 struct input {
     str_view data;

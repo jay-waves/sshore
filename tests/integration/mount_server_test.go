@@ -111,16 +111,35 @@ func TestNativeFileServerRPC(t *testing.T) {
 	}
 }
 
-func TestNativeFileServerHandlesSurvivePathReplacement(t *testing.T) {
+func TestNativeFileServerHandles(t *testing.T) {
 	root := t.TempDir()
-	runNativeStream(t, root, "replace-handles")
+	for name, data := range map[string]string{"before": "old", "replacement": "fresh"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runNativeStream(t, root, "handles")
 	if data, err := os.ReadFile(filepath.Join(root, "数据.txt")); err != nil || string(data) != "replacement" {
 		t.Fatalf("replacement %q: %v", data, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "before")); err != nil || string(data) != "fresh" {
+		t.Fatalf("replacement content: %q, %v", data, err)
+	}
+	info, err := os.Stat(filepath.Join(root, "after"))
+	if err != nil || info.ModTime().Unix() != 1700000100 {
+		t.Fatalf("moved file metadata: %v, %v", info, err)
 	}
 }
 
 func TestNativeFileServerPathOperations(t *testing.T) {
-	root := t.TempDir()
+	parent := t.TempDir()
+	root := filepath.Join(parent, "root")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parent, "outside"), []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	// Resolve the replaced file and check root, stat and four canonical lookups.
 	if stats := runNativeStream(t, root, "paths"); stats[rpcLookup].requests != 6 {
 		t.Fatalf("unexpected path lookup count: %v", stats)
@@ -144,31 +163,11 @@ func TestNativeFileServerReadOnly(t *testing.T) {
 	runNativeStream(t, root, "rpc-read-only", "--read-only")
 }
 
-func TestNativeFileServerCreatePreservesExistingHandle(t *testing.T) {
-	runNativeStream(t, t.TempDir(), "create")
-}
-
-func TestNativeFileServerRejectsParentLookup(t *testing.T) {
-	parent := t.TempDir()
-	root := filepath.Join(parent, "root")
-	if err := os.Mkdir(root, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(parent, "outside"), []byte("private"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	runNativeStream(t, root, "parent")
-}
-
 func TestNativeFileServerDirectoryEntriesIncludeAttributes(t *testing.T) {
 	stats := runNativeStream(t, t.TempDir(), "directory")
 	if stats[rpcLookup].requests != 1 || stats[rpcList].requests != 1 {
 		t.Fatal("enumeration repeated metadata lookups")
 	}
-}
-
-func TestNativeFileServerConcurrentAppend(t *testing.T) {
-	runNativeStream(t, t.TempDir(), "append")
 }
 
 func TestNativeFileServerOutsideLink(t *testing.T) {
@@ -180,10 +179,6 @@ func TestNativeFileServerOutsideLink(t *testing.T) {
 		t.Skip(err)
 	}
 	runNativeStream(t, root, "outside-link")
-}
-
-func TestNativeFileServerVolume(t *testing.T) {
-	runNativeStream(t, t.TempDir(), "volume")
 }
 
 func TestNativeFileServerTransfer(t *testing.T) {
