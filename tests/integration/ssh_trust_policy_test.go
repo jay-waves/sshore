@@ -11,7 +11,6 @@ import (
 	"crypto/rsa"
 	"encoding/pem"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"os/user"
@@ -30,15 +29,9 @@ import (
 
 func TestSSHPing(t *testing.T) {
 	binary := integrationClient(t)
-	_, private, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	host, err := ssh.NewSignerFromKey(private)
-	if err != nil {
-		t.Fatal(err)
-	}
-	opts := trustFixture(t, &ssh.ServerConfig{NoClientAuth: true}, host, "", host.PublicKey(), nil)
+	server := newSSHD(t, &ssh.ServerConfig{NoClientAuth: true}, nil)
+	go server.serveLogin()
+	opts := server.options(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	args := append([]string{"ping", opts.Host, "--count", "3"}, opts.Args...)
@@ -98,7 +91,9 @@ func TestSSHHostCertificateTrust(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			opts := trustFixture(t, &ssh.ServerConfig{NoClientAuth: true}, certified, "@cert-authority ", ca.PublicKey(), nil)
+			sshd := newSSHD(t, &ssh.ServerConfig{NoClientAuth: true}, certified)
+			go sshd.serveLogin()
+			opts := sshd.trust(t, "@cert-authority ", ca.PublicKey())
 			if tc.policy != "" {
 				opts.Args = append(opts.Args, "-o", tc.policy)
 			}
@@ -157,7 +152,9 @@ func TestSSHFileTrust(t *testing.T) {
 				}
 				return nil, nil
 			}}
-			opts := trustFixture(t, &server, signer, "", signer.PublicKey(), nil)
+			sshd := newSSHD(t, &server, signer)
+			go sshd.serveLogin()
+			opts := sshd.options(t)
 			opts.Args = append(opts.Args, "-i", key, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none")
 			client, err := sshio.Dial(t.Context(), opts)
 			if client != nil {
@@ -258,7 +255,10 @@ func TestSSHPublicKeyAuthentication(t *testing.T) {
 					return p, nil
 				},
 			}
-			opts := trustFixture(t, &server, host, "", host.PublicKey(), &writes)
+			sshd := newSSHD(t, &server, host)
+			sshd.writes = &writes
+			go sshd.serveLogin()
+			opts := sshd.options(t)
 			opts.Environment = []string{"HOME=" + dir, "USERPROFILE=" + dir}
 			opts.Args = append(opts.Args, "-o", "PreferredAuthentications=publickey", "-o", "PubkeyAcceptedAlgorithms=ssh-ed25519-cert-v01@openssh.com,ssh-ed25519,rsa-sha2-512")
 			opts.Args = append(opts.Args, tc.args...)
@@ -301,46 +301,4 @@ func setSSHFileMode(t *testing.T, path string, mode os.FileMode) {
 	} else if err := os.Chmod(path, mode); err != nil {
 		t.Fatal(err)
 	}
-}
-
-type sshReplyCounter struct {
-	net.Conn
-	writes *atomic.Uint32
-}
-
-func (c sshReplyCounter) Write(p []byte) (int, error) {
-	c.writes.Add(1)
-	return c.Conn.Write(p)
-}
-
-func trustFixture(t *testing.T, config *ssh.ServerConfig, host ssh.Signer, marker string, trusted ssh.PublicKey, writes *atomic.Uint32) sshio.Options {
-	t.Helper()
-	config.AddHostKey(host)
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { listener.Close() })
-	go func() {
-		raw, err := listener.Accept()
-		if err == nil {
-			defer raw.Close()
-			if writes != nil {
-				raw = sshReplyCounter{raw, writes}
-			}
-			if conn, _, requests, err := ssh.NewServerConn(raw, config); err == nil {
-				ssh.DiscardRequests(requests)
-				conn.Close()
-			}
-		}
-	}()
-	dir := t.TempDir()
-	_, port, _ := net.SplitHostPort(listener.Addr().String())
-	known := filepath.Join(dir, "known_hosts")
-	entry := append([]byte(marker+"[127.0.0.1]:"+port+" "), ssh.MarshalAuthorizedKey(trusted)...)
-	if err := os.WriteFile(known, entry, 0600); err != nil {
-		t.Fatal(err)
-	}
-	args := []string{"-F", "none", "-p", port, "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + known, "-o", "GlobalKnownHostsFile=none"}
-	return sshio.Options{Host: "test@127.0.0.1", Args: args, Directory: dir, Environment: os.Environ()}
 }

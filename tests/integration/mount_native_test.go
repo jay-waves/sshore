@@ -205,14 +205,14 @@ func nativeMountCommand(t *testing.T, ctx context.Context, worker, remote, point
 	if _, err := os.Stat(server); err != nil {
 		t.Fatal(err)
 	}
-	cmd, listener, config := nativeSSHCommand(t, ctx, worker)
+	cmd, sshd := nativeSSHCommand(t, ctx, worker)
 	cmd.Args = append(cmd.Args, "--managed", "--remote-root", remote)
 	done := make(chan error, 1)
 	go func() {
-		err := serveNativeProbe(ctx, server, listener, config, handler)
+		err := serveNativeProbe(ctx, server, sshd, handler)
 		if point == "reconnect-probe" {
 			// Cut the first connection during lookup or append.
-			err = serveNativeProbe(ctx, server, listener, config, handler)
+			err = serveNativeProbe(ctx, server, sshd, handler)
 		}
 		done <- err
 	}()
@@ -223,7 +223,7 @@ func nativeMountCommand(t *testing.T, ctx context.Context, worker, remote, point
 		cmd.Args = append(cmd.Args, "--read-only")
 	}
 	return cmd, func() error {
-		listener.Close()
+		sshd.Close()
 		err := <-done
 		if err == io.EOF {
 			return nil
@@ -299,8 +299,8 @@ func runNativeProbe(t *testing.T, root, fixture string, readOnly bool) ([]byte, 
 	return output, handler
 }
 
-func serveNativeProbe(ctx context.Context, server string, listener net.Listener, config *ssh.ServerConfig, handler *nativeReadHandler) error {
-	return serveNativeSSH(listener, config, "ssho-export", func(stream ssh.Channel, raw net.Conn) error {
+func serveNativeProbe(ctx context.Context, server string, sshd *testSSHD, handler *nativeReadHandler) error {
+	return sshd.serveExec("ssho-export", func(stream ssh.Channel, raw net.Conn) error {
 		return serveNativeExport(ctx, server, handler, stream, raw)
 	})
 }
@@ -370,7 +370,7 @@ func testMountedShutdown(t *testing.T, stop string) {
 	if err := os.WriteFile(filepath.Join(root, "marker"), []byte("mounted"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd, listener, config := nativeSSHCommand(t, ctx, worker)
+	cmd, sshd := nativeSSHCommand(t, ctx, worker)
 	cmd.Args = append(cmd.Args, "--no-reconnect", "--managed", "--remote-root", "~", "--mount-point", point)
 	cmd.Stderr = os.Stderr
 	control, err := cmd.StdinPipe()
@@ -394,7 +394,7 @@ func testMountedShutdown(t *testing.T, stop string) {
 	link := make(chan net.Conn, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- serveNativeSSH(listener, config, "ssho-export", func(ch ssh.Channel, raw net.Conn) error {
+		done <- sshd.serveExec("ssho-export", func(ch ssh.Channel, raw net.Conn) error {
 			link <- raw
 			server := filepath.Join(filepath.Dir(worker), "ssho-export"+filepath.Ext(worker))
 			return serveNativeExport(ctx, server, &nativeReadHandler{home: mountTestRemotePath(root)}, ch, raw)
@@ -557,7 +557,7 @@ func TestNativeMountRejectsChangedPeer(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 			defer cancel()
-			cmd, listener, config := nativeSSHCommand(t, ctx, probe)
+			cmd, sshd := nativeSSHCommand(t, ctx, probe)
 			first, second := t.TempDir(), t.TempDir()
 			root := mountTestRemotePath(first)
 			if change == "root" {
@@ -582,34 +582,33 @@ func TestNativeMountRejectsChangedPeer(t *testing.T) {
 			if _, err = io.WriteString(control, "test\nmount\n"); err != nil {
 				t.Fatal(err)
 			}
-			next := config
+			next := *sshd
 			want := "Mount destination changed during reconnect"
 			if change == "account" {
 				// Only a different account is valid on the replacement server.
-				other := *config
+				other := *sshd.ServerConfig
 				other.PasswordCallback = func(peer ssh.ConnMetadata, _ []byte) (*ssh.Permissions, error) {
 					if peer.User() == "other" {
 						return nil, nil
 					}
 					return nil, fmt.Errorf("account unavailable")
 				}
-				next = &other
+				next.ServerConfig = &other
 				want = "SSH authentication failed"
 			}
 			if change == "key" {
-				_, unused, other := nativeSSHCommand(t, ctx, probe)
-				unused.Close()
-				next = other
+				next.ServerConfig = &ssh.ServerConfig{PasswordCallback: sshd.PasswordCallback}
+				next.AddHostKey(newHostSigner(t))
 				want = "SSH host key mismatch"
 			}
 			server := filepath.Join(filepath.Dir(probe), "ssho-export"+filepath.Ext(probe))
 			done := make(chan error, 1)
 			go func() {
-				serveNativeProbe(ctx, server, listener, config, &nativeReadHandler{home: mountTestRemotePath(first)})
-				done <- serveNativeProbe(ctx, server, listener, next, retry)
+				serveNativeProbe(ctx, server, sshd, &nativeReadHandler{home: mountTestRemotePath(first)})
+				done <- serveNativeProbe(ctx, server, &next, retry)
 			}()
 			output, err := cmd.CombinedOutput()
-			listener.Close()
+			sshd.Close()
 			serverErr := <-done
 			if err == nil || ctx.Err() != nil || !bytes.Contains(output, []byte(want)) || bytes.Count(output, []byte("ready")) != 1 {
 				t.Fatalf("worker %v server %v: %s", err, serverErr, output)
@@ -634,7 +633,7 @@ func testReverseDisconnect(t *testing.T, worker string, managed bool) {
 	if err := os.WriteFile(filepath.Join(root, "marker"), []byte("reverse"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd, listener, config := nativeSSHCommand(t, ctx, filepath.Join(filepath.Dir(worker), "ssho-export"+filepath.Ext(worker)))
+	cmd, sshd := nativeSSHCommand(t, ctx, filepath.Join(filepath.Dir(worker), "ssho-export"+filepath.Ext(worker)))
 	cmd.Args = append(cmd.Args, "--root", root)
 	command := "ssho-mount"
 	if managed {
@@ -672,7 +671,7 @@ func testReverseDisconnect(t *testing.T, worker string, managed bool) {
 		}
 	}
 	go func() {
-		done <- serveNativeSSH(listener, config, command, func(ch ssh.Channel, raw net.Conn) error {
+		done <- sshd.serveExec(command, func(ch ssh.Channel, raw net.Conn) error {
 			if managed {
 				// The dial endpoint reads one registration before handing the stream to RPC.
 				if _, err := ch.Write([]byte{1}); err != nil {

@@ -53,8 +53,8 @@ func TestTunnelSSH(t *testing.T) {
 			if reverse {
 				worker, command = forward, "ssho-capture"
 			}
-			cmd, listener, config := nativeSSHCommand(t, ctx, worker)
-			check(listener.(*net.TCPListener).SetDeadline(deadline))
+			cmd, sshd := nativeSSHCommand(t, ctx, worker)
+			check(sshd.SetDeadline(deadline))
 			cmd.Args = append(cmd.Args, "--no-reconnect", "--protocol", "tcp", "--target-host", "127.0.0.1")
 			resource := strings.Repeat("a", 64)
 			if reverse {
@@ -77,7 +77,7 @@ func TestTunnelSSH(t *testing.T) {
 				}
 			}()
 			ready := bufio.NewReader(stdout)
-			check(serveNativeSSH(listener, config, command, func(ch ssh.Channel, raw net.Conn) error {
+			check(sshd.serveExec(command, func(ch ssh.Channel, raw net.Conn) error {
 				check(raw.SetDeadline(deadline))
 				if reverse && !live {
 					// Emulate the Linux capture peer without installing eBPF rules.

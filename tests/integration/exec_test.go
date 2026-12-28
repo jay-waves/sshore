@@ -3,16 +3,85 @@
 package tests_test
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
+	"os/exec"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"golang.org/x/crypto/ssh"
 )
+
+func TestSSHCommandStreams(t *testing.T) {
+	binary := integrationClient(t)
+	server := newSSHD(t, &ssh.ServerConfig{NoClientAuth: true}, nil)
+	opts := server.options(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	argv := []string{"probe", "a b.txt", ""}
+	done := make(chan error, 1)
+	go func() {
+		done <- server.serveExec("ssho dial --stdio", func(ch ssh.Channel, raw net.Conn) error {
+			deadline, _ := ctx.Deadline()
+			if err := raw.SetDeadline(deadline); err != nil {
+				return err
+			}
+			if _, err := ch.Write([]byte{1}); err != nil {
+				return err
+			}
+			hello := fmt.Sprintf(`{"protocol_version":%d}`, sshio.ControlProtocolVersion)
+			if err := sshio.WriteControlFrame(ch, []byte(hello), 4096); err != nil {
+				return err
+			}
+			body, err := sshio.ReadControlFrame(ch, 4096)
+			if err != nil {
+				return err
+			}
+			var request struct {
+				Operation string
+				Argv      []string
+			}
+			if err := json.Unmarshal(body, &request); err != nil {
+				return err
+			}
+			if request.Operation != "exec" || !slices.Equal(request.Argv, argv) {
+				return fmt.Errorf("unexpected exec request: %s", body)
+			}
+			if _, err := io.Copy(ch, ch); err != nil {
+				return err
+			}
+			if _, err := io.WriteString(ch.Stderr(), "diagnostic"); err != nil {
+				return err
+			}
+			_, err = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{23}))
+			return err
+		})
+	}()
+	args := append([]string{"sh", opts.Host}, opts.Args...)
+	args = append(args, "--")
+	cmd := exec.CommandContext(ctx, binary, append(args, argv...)...)
+	const input = "redirected input\n"
+	cmd.Stdin = strings.NewReader(input)
+	var diagnostic bytes.Buffer
+	cmd.Stderr = &diagnostic
+	out, err := cmd.Output()
+	server.Close()
+	if serverErr := <-done; serverErr != nil {
+		t.Fatalf("SSH session: %v, client: %v %s", serverErr, err, &diagnostic)
+	}
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 23 || string(out) != input || diagnostic.String() != "diagnostic" {
+		t.Fatalf("stdout %q, stderr %q, exit %v", out, &diagnostic, err)
+	}
+}
 
 func TestTCPConcurrentExec(t *testing.T) {
 	host := os.Getenv("SSHO_TEST_EXEC_HOST")

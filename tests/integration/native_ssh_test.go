@@ -25,64 +25,19 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-func nativeSSHCommand(t *testing.T, ctx context.Context, worker string) (*exec.Cmd, net.Listener, *ssh.ServerConfig) {
+func nativeSSHCommand(t *testing.T, ctx context.Context, worker string) (*exec.Cmd, *testSSHD) {
 	t.Helper()
-	_, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	host, err := ssh.NewSignerFromKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
 	config := &ssh.ServerConfig{PasswordCallback: func(_ ssh.ConnMetadata, secret []byte) (*ssh.Permissions, error) {
 		if !bytes.Equal(secret, []byte("test")) {
 			return nil, fmt.Errorf("unexpected password")
 		}
 		return nil, nil
 	}}
-	config.AddHostKey(host)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pin := fmt.Sprintf("%x", sha256.Sum256(host.PublicKey().Marshal()))
-	cmd := exec.CommandContext(ctx, worker, "--ssh-host", "127.0.0.1", "--ssh-port", fmt.Sprint(listener.Addr().(*net.TCPAddr).Port),
+	server := newSSHD(t, config, nil)
+	pin := fmt.Sprintf("%x", sha256.Sum256(server.host.Marshal()))
+	cmd := exec.CommandContext(ctx, worker, "--ssh-host", "127.0.0.1", "--ssh-port", fmt.Sprint(server.Addr().(*net.TCPAddr).Port),
 		"--user", "test", "--auth", "password", "--secret-stdin", "--host-key-sha256", pin)
-	t.Cleanup(func() { listener.Close() })
-	return cmd, listener, config
-}
-
-func serveNativeSSH(listener net.Listener, config *ssh.ServerConfig, command string, handle func(ssh.Channel, net.Conn) error) error {
-	raw, err := listener.Accept()
-	if err != nil {
-		return err
-	}
-	defer raw.Close()
-	raw.SetDeadline(time.Now().Add(60 * time.Second))
-	conn, channels, requests, err := ssh.NewServerConn(raw, config)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	go ssh.DiscardRequests(requests)
-	ch, ok := <-channels
-	if !ok || ch.ChannelType() != "session" {
-		return fmt.Errorf("expected SSH session")
-	}
-	stream, reqs, err := ch.Accept()
-	if err != nil {
-		return err
-	}
-	req, ok := <-reqs
-	if !ok || req.Type != "exec" || !bytes.Equal(req.Payload, ssh.Marshal(struct{ Command string }{command})) {
-		return fmt.Errorf("expected one-shot %s", command)
-	}
-	if err := req.Reply(true, nil); err != nil {
-		return err
-	}
-	defer stream.Close()
-	return handle(stream, raw)
+	return cmd, server
 }
 
 func TestNativeMountKeys(t *testing.T) {
@@ -92,7 +47,7 @@ func TestNativeMountKeys(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	cmd, listener, server := nativeSSHCommand(t, ctx, probe)
+	cmd, server := nativeSSHCommand(t, ctx, probe)
 	for i, arg := range cmd.Args {
 		if arg == "password" {
 			cmd.Args[i] = "publickey"
@@ -148,7 +103,7 @@ func TestNativeMountKeys(t *testing.T) {
 	go func() {
 		var err error
 		for range identities {
-			err = serveNativeProbe(ctx, filepath.Join(filepath.Dir(probe), "ssho-export"+filepath.Ext(probe)), listener, server, &nativeReadHandler{home: root})
+			err = serveNativeProbe(ctx, filepath.Join(filepath.Dir(probe), "ssho-export"+filepath.Ext(probe)), server, &nativeReadHandler{home: root})
 			if err == nil {
 				break
 			}
@@ -156,15 +111,14 @@ func TestNativeMountKeys(t *testing.T) {
 		done <- err
 	}()
 	output, err := cmd.CombinedOutput()
-	listener.Close()
+	server.Close()
 	if serverErr := <-done; err == nil || serverErr != nil || !bytes.Contains(output, []byte("prepare ")) {
 		t.Fatalf("key authentication: worker %v server %v: %s", err, serverErr, output)
 	}
 }
 
-// Reject the offered key before a mount or packet capture can start.
-func TestNativeCLIFailedLogin(t *testing.T) {
-	binary := integrationClient(t)
+func cliIdentity(t *testing.T) (string, ssh.PublicKey) {
+	t.Helper()
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -182,28 +136,44 @@ func TestNativeCLIFailedLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	setSSHFileMode(t, identity, 0600)
+	return identity, signer.PublicKey()
+}
+
+func isolatedCLI(t *testing.T) string {
+	t.Helper()
+	binary := integrationClient(t)
+	t.Setenv("SSHO_ID", "")
+	t.Setenv("SSHO_HOME", filepath.Join(t.TempDir(), "state"))
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		stop := exec.CommandContext(ctx, binary, "kill", "--all")
+		stop.Stdin = strings.NewReader("y\n")
+		if out, err := stop.CombinedOutput(); err != nil {
+			t.Errorf("stop test daemon: %v %s", err, out)
+		}
+	})
+	return binary
+}
+
+// Reject the offered key before a mount or packet capture can start.
+func TestNativeCLIFailedLogin(t *testing.T) {
+	identity, key := cliIdentity(t)
 	for _, op := range []string{"tunnel", "mount"} {
 		t.Run(op, func(t *testing.T) {
-			t.Setenv("SSHO_HOME", filepath.Join(t.TempDir(), "state"))
-			t.Cleanup(func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-				defer cancel()
-				stop := exec.CommandContext(ctx, binary, "kill", "--all")
-				stop.Stdin = strings.NewReader("y\n")
-				if out, err := stop.CombinedOutput(); err != nil {
-					t.Errorf("stop test daemon: %v %s", err, out)
-				}
-			})
+			binary := isolatedCLI(t)
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			var offered atomic.Bool
-			server := &ssh.ServerConfig{PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-				if bytes.Equal(key.Marshal(), signer.PublicKey().Marshal()) {
+			server := &ssh.ServerConfig{PublicKeyCallback: func(_ ssh.ConnMetadata, offeredKey ssh.PublicKey) (*ssh.Permissions, error) {
+				if bytes.Equal(offeredKey.Marshal(), key.Marshal()) {
 					offered.Store(true)
 				}
 				return nil, fmt.Errorf("login rejected")
 			}}
-			opts := trustFixture(t, server, signer, "", signer.PublicKey(), nil)
+			sshd := newSSHD(t, server, nil)
+			go sshd.serveLogin()
+			opts := sshd.options(t)
 			args := append([]string{op, opts.Host, "--no-reconnect", "-i", identity}, opts.Args...)
 			out, err := exec.CommandContext(ctx, binary, args...).CombinedOutput()
 			if err == nil || ctx.Err() != nil || !offered.Load() {
@@ -214,5 +184,69 @@ func TestNativeCLIFailedLogin(t *testing.T) {
 				t.Fatalf("tasks after failed login: %v, %s", err, listing)
 			}
 		})
+	}
+}
+
+// TestMountCLI exercises the client, daemon, real mount and export over one SSH session.
+func TestMountCLI(t *testing.T) {
+	worker := os.Getenv("SSHO_TEST_MOUNT")
+	if worker == "" {
+		t.Skip("requires the filesystem integration suite")
+	}
+	home := t.TempDir()
+	if runtime.GOOS == "linux" {
+		t.Setenv("HOME", t.TempDir())
+	}
+	binary := isolatedCLI(t)
+	identity, key := cliIdentity(t)
+	server := newSSHD(t, &ssh.ServerConfig{PublicKeyCallback: func(_ ssh.ConnMetadata, offered ssh.PublicKey) (*ssh.Permissions, error) {
+		if !bytes.Equal(offered.Marshal(), key.Marshal()) {
+			return nil, fmt.Errorf("unexpected key")
+		}
+		return nil, nil
+	}}, nil)
+	opts := server.options(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	if err := os.WriteFile(filepath.Join(home, "marker"), []byte("mounted"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- serveNativeProbe(ctx, filepath.Join(filepath.Dir(worker), "ssho-export"+filepath.Ext(worker)), server, &nativeReadHandler{home: mountTestRemotePath(home)})
+	}()
+	args := append([]string{"mount", opts.Host, "--read-only", "--no-reconnect", "-i", identity}, opts.Args...)
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Env = append(os.Environ(), "SSHO_PWSH_MOUNT=1")
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("mount: %v %s", err, out)
+	}
+	_, detail, _ := strings.Cut(string(out), "Started mount/")
+	id, _, found := strings.Cut(detail, ":")
+	_, point, tagged := strings.Cut(strings.TrimSpace(string(out)), "ssho:cd:")
+	if !found || id == "" || !tagged || !filepath.IsAbs(point) {
+		t.Fatalf("mount handoff: %q", out)
+	}
+	relative := home
+	if runtime.GOOS == "windows" {
+		volume := filepath.VolumeName(home)
+		relative = filepath.Join(strings.ToLower(strings.TrimSuffix(volume, ":")), strings.TrimPrefix(home, volume))
+	}
+	marker := filepath.Join(point, relative, "marker")
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "mounted" {
+		t.Fatalf("read %s: %q %v", marker, data, err)
+	}
+	if out, err := exec.CommandContext(ctx, binary, "kill", id).CombinedOutput(); err != nil {
+		t.Fatalf("unmount: %v %s", err, out)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 }

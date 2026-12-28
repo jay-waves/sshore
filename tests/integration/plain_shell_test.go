@@ -4,11 +4,8 @@ package tests_test
 
 import (
 	"context"
-	"crypto/ed25519"
-	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -27,63 +24,33 @@ func testPlainShell(t *testing.T, disconnect bool) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	_, key, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer, err := ssh.NewSignerFromKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config := &ssh.ServerConfig{NoClientAuth: true}
-	config.AddHostKey(signer)
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	host, port, _ := net.SplitHostPort(ln.Addr().String())
-	dir := t.TempDir()
-	known := filepath.Join(dir, "known_hosts")
-	entry := append([]byte("["+host+"]:"+port+" "), ssh.MarshalAuthorizedKey(signer.PublicKey())...)
-	if err := os.WriteFile(known, entry, 0600); err != nil {
-		t.Fatal(err)
-	}
+	server := newSSHD(t, &ssh.ServerConfig{NoClientAuth: true}, nil)
+	opts := server.options(t)
 	go func() {
-		// Only a server disconnect permits a second login.
-		probed := false
-		for {
-			raw, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			if !disconnect || probed {
-				ln.Close()
-			}
-			server, channels, requests, err := ssh.NewServerConn(raw, config)
-			if err != nil {
-				raw.Close()
-				return
-			}
-			go ssh.DiscardRequests(requests)
-			if !probed {
-				probed = servePlainProbe(channels, disconnect)
-				if !probed {
-					server.Close()
-					return
-				}
-				if disconnect {
-					server.Close()
-					continue
-				}
-			}
-			servePlainTerminal(channels)
-			server.Close()
+		conn, err := server.accept()
+		if err != nil {
 			return
 		}
+		defer conn.Close()
+		if !servePlainProbe(conn.channels, disconnect) {
+			return
+		}
+		if disconnect {
+			conn.Close()
+			conn, err = server.accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+		}
+		server.Close()
+		servePlainTerminal(conn.channels)
+		// Let the client consume exit-status and close the transport.
+		conn.Wait()
 	}()
-	cmd := exec.CommandContext(ctx, binary, "sh", "-tt", host, "-F", "none", "-p", port, "-l", "fixture", "-o", "UserKnownHostsFile="+known, "-o", "GlobalKnownHostsFile=none", "-o", "StrictHostKeyChecking=yes")
-	cmd.Env = append(os.Environ(), "SSHO_HOME="+dir, "SSHO_ID=")
+	args := append([]string{"sh", "-tt", opts.Host}, opts.Args...)
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Env = append(os.Environ(), "SSHO_HOME="+opts.Directory, "SSHO_ID=")
 	out, err := cmd.CombinedOutput()
 	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 37 || !strings.Contains(string(out), "plain-ok") {
 		t.Fatalf("fallback: %v %s", err, out)

@@ -9,7 +9,7 @@ endfunction()
 
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/tmp")
 integration_test(account "^Test(CLI|ServiceProtocol)$" "SSHO_TEST_CLIENT=${client}")
-integration_test(ssh "^Test(SSHPing|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication|NativeCLIFailedLogin)$"
+integration_test(ssh "^Test(PlainShellReuse|SSH.*|NativeCLIFailedLogin)$"
     "SSHO_TEST_CLIENT=${client}")
 integration_test(tunnel "^Test(Tunnel|WSLVSock)"
     "SSHO_CAPTURE=$<TARGET_FILE:ssho-capture>" "SSHO_FORWARD=$<TARGET_FILE:ssho-forward>")
@@ -20,7 +20,7 @@ integration_test(mount "^Test(NativeMount.*)$"
 set_property(TEST integration-account integration-ssh integration-tunnel integration-mount
     APPEND PROPERTY LABELS integration-local)
 add_custom_target(integration-local DEPENDS ssho ssho-export ssho-mount-probe ssho-capture ssho-forward)
-set(mount_pattern "MountWorkerShutdown|ReverseMountDisconnect")
+set(mount_pattern "MountCLI|MountWorkerShutdown|ReverseMountDisconnect")
 if(WIN32)
     set(pattern "${mount_pattern}")
     string(APPEND pattern "|WindowsWorkerTerminal|WindowsConPTY|WindowsInventoryReadPreservesHistoryPermissions|WindowsBreakaway"
@@ -29,7 +29,8 @@ if(WIN32)
         COMMAND ${go_cmd} build -tags=testclock -o "${bin}/fast-daemon.exe" ./cmd/ssho
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" VERBATIM)
     install(PROGRAMS "${bin}/fast-daemon.exe" DESTINATION . COMPONENT fixture)
-    set(shell_env "SSHO_TEST_WINDOWS_CLIENT=${client}" "SSHO_TEST_FAST_DAEMON=${bin}/fast-daemon.exe")
+    integration_test(shell "^Test(WindowsWorkerTerminal|WindowsConPTY|WindowsBreakaway)$"
+        "SSHO_TEST_WINDOWS_CLIENT=${client}" "SSHO_TEST_FAST_DAEMON=${bin}/fast-daemon.exe")
     file(WRITE "${CMAKE_BINARY_DIR}/pattern" "^Test(${pattern})$")
     set(test_exe "${bin}/integration.test${CMAKE_EXECUTABLE_SUFFIX}")
     install(PROGRAMS "${test_exe}" DESTINATION . COMPONENT fixture)
@@ -39,7 +40,8 @@ if(WIN32)
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" DEPENDS runtime VERBATIM)
     add_dependencies(integration fast-daemon)
 else()
-    integration_test(fuse "^Test(${mount_pattern})$" "SSHO_TEST_MOUNT=$<TARGET_FILE:ssho-mount>")
+    integration_test(fuse "^Test(${mount_pattern})$"
+        "SSHO_TEST_CLIENT=${client}" "SSHO_TEST_MOUNT=$<TARGET_FILE:ssho-mount>")
     add_dependencies(integration-local ssho-mount)
     add_custom_target(integration
         COMMAND systemd-run --user --wait --pipe --collect -p Delegate=yes
@@ -50,5 +52,3 @@ else()
             ./cmd/ssho ./tests/integration
         DEPENDS ssho ssho-pty VERBATIM)
 endif()
-integration_test(shell "^Test(PlainShellReuse|WindowsWorkerTerminal|WindowsConPTY|WindowsBreakaway)$"
-    "SSHO_TEST_CLIENT=${client}" ${shell_env})
