@@ -1,5 +1,6 @@
 #pragma once
 
+#include "probes.hpp"
 #include "byte_order.hpp"
 #include "coroutines.hpp"
 #include "fs_rpc.hpp"
@@ -112,6 +113,7 @@ template<class Stream> class client {
 
     task<results<>> send(std::span<request> batch, u32 first) {
         for (auto &item : batch) {
+            SSHO_PROBE(begin, rpc, item.code(), first, item.size());
             auto bytes = item.frame(first++);
             auto [ec, n] = co_await capy::write(stream, bytes);
             if (ec || n != bytes.size()) {
@@ -169,6 +171,7 @@ template<class Stream> class client {
                 throw;
             }
             if (kind != result::page) {
+                SSHO_PROBE(end, rpc, batch[index].code(), id, length + 4);
                 done.set(index);
                 --left;
             }

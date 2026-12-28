@@ -1,3 +1,4 @@
+#include "profile.hpp"
 #include "ssh_client.hpp"
 #include "mount_link.hpp"
 #include <algorithm>
@@ -76,6 +77,7 @@ int run_mount(int argc, char **argv) {
             throw std::invalid_argument("Missing --" + name);
         return args[name].as<std::string>();
     };
+    worker_profile summary("ssho-mount");
     const bool writable = !args["read-only"].as<bool>();
     const bool measure = args["stats"].as<bool>();
     auto serve = [&](mount_client &remote, const str &point, mount_lifetime &lifetime) {

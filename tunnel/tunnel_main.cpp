@@ -1,3 +1,4 @@
+#include "profile.hpp"
 #include "tunnel_main.hpp"
 #include <boost/corosio/ipv4_address.hpp>
 #include <spdlog/sinks/stdout_color_sinks.h>
@@ -74,6 +75,7 @@ int run_tunnel(int argc, char **argv) {
                        protocol == "dns" ? 3 : protocol == "quic" ? 4 : 0;
     if (!profile)
         throw std::invalid_argument("Invalid --protocol");
+    worker_profile summary(SSHO_WORKER);
     initialize_network();
     if (!configure_binary_stdio(argc == 1))
         throw std::runtime_error("Cannot configure binary stdio");

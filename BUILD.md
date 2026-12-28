@@ -40,6 +40,8 @@ Platform presets configure all native dependencies, even for a single build targ
 
 ### Linux amd64 and WSL
 
+For optional Linux USDT probes and the shared worker summary, see [profiling](docs/profiling.md).
+
 Use GCC 16 with the FUSE 3 development package, pkg-config and `libbpf.so.1`.
 CI selects `CC=gcc-16` and `CXX=g++-16` on Ubuntu 26.04. If your default GCC differs,
 export both variables before the first configure. For an existing build, reconfigure with

@@ -1,3 +1,5 @@
+#include "probes.hpp"
+#include "profile.hpp"
 #include "byte_order.hpp"
 #include "export_host.hpp"
 #include "export_packet.hpp"
@@ -436,6 +438,11 @@ struct session {
                           code == std::errc::permission_denied ? rpc::code::denied : rpc::code::failure);
     }
 
+    void respond(input in, rpc::op op, u32 id, counters *count, u32 size) {
+        [[maybe_unused]] auto sent = dispatch(in, op, id).send(link, count, size, snappy);
+        SSHO_PROBE(end, exporter, op, id, sent);
+    }
+
     int run(source mode = source::local) {
         std::array<counters, 256> totals{};
         export_fs::parallel_reads reads;
@@ -471,18 +478,19 @@ struct session {
                 continue;
             }
             if (!id) return 1;
+            SSHO_PROBE(begin, exporter, op, id, size + 4);
             auto *count = stats ? &totals[op] : nullptr;
             // READ = handle, offset, length. Serve single-page reads inline
             // and only queue fixed-size requests for parallel bulk I/O.
             if (op == u8(rpc::op::read) && in.data.size() == 20 &&
                 load_uint<u32>(in.data.data() + 16) > 4096) {
                 reads.submit([this, body = str(in.data), id, count, size] {
-                    dispatch(input{body}, rpc::op::read, id).send(link, count, size, snappy);
+                    respond(input{body}, rpc::op::read, id, count, size);
                 });
                 continue;
             }
             reads.drain();
-            dispatch(in, rpc::op(op), id).send(link, count, size, snappy);
+            respond(in, rpc::op(op), id, count, size);
         }
         reads.drain();
         if (stats) {
@@ -551,6 +559,7 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
         if (!reverse && !std::ranges::contains(stream_options, arg.key()))
             throw std::invalid_argument("Unexpected stream option --" + arg.key());
     }
+    worker_profile summary("ssho-export");
     bool read_only = args["read-only"].as<bool>(), stats = args["stats"].as<bool>();
     bool exclude_tree = args["exclude-mount-tree"].as<bool>();
     fs::path cwd;

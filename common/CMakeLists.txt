@@ -1,7 +1,16 @@
-add_library(ssho-transport STATIC ssh_client.cpp ssh_channel_stream.cpp yamux.cpp)
+add_library(ssho-transport STATIC profile.cpp ssh_client.cpp ssh_channel_stream.cpp yamux.cpp)
 target_include_directories(ssho-transport PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(ssho-transport PUBLIC
     Boost::corosio cxxopts::cxxopts spdlog::spdlog PRIVATE wolf-client)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    option(SSHO_USDT "Enable Linux eBPF tracing points" OFF)
+    if(SSHO_USDT)
+        find_path(SDT_INCLUDE_DIR sys/sdt.h REQUIRED)
+        target_include_directories(ssho-transport SYSTEM PUBLIC "${SDT_INCLUDE_DIR}")
+        target_compile_definitions(ssho-transport PUBLIC SSHO_USDT)
+    endif()
+endif()
 
 add_library(ssho-vsock STATIC vsock.cpp)
 target_include_directories(ssho-vsock PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")

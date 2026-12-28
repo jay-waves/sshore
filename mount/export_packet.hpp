@@ -9,7 +9,7 @@
 #include <bit>
 #include <chrono>
 #include <cstring>
-#include <mutex>
+#include <atomic>
 
 namespace ssho::export_server {
 
@@ -66,7 +66,7 @@ struct attribute_change {
 };
 
 struct counters {
-    u64 requests{}, received{}, sent{}, errors{};
+    std::atomic<u64> requests{}, received{}, sent{}, errors{};
 };
 
 struct reply {
@@ -105,7 +105,7 @@ struct reply {
         attributes(st.size, st.mode, st.atime, st.mtime);
         return st.size;
     }
-    void send(export_link &link, counters *count = nullptr, u32 size = 0, bool snappy = false) {
+    usize send(export_link &link, counters *count = nullptr, u32 size = 0, bool snappy = false) {
         // Worker-local storage stays valid until the synchronous write returns.
         str *packet = &data;
         if (snappy && type() == u8(rpc::result::data)) {
@@ -122,14 +122,13 @@ struct reply {
         }
         store_uint(packet->data(), u32(packet->size() - prefix));
         link.write(*packet);
-        static std::mutex metrics;
         if (count) {
-            std::lock_guard lock(metrics);
-            ++count->requests;
-            count->received += size + 4;
-            count->sent += packet->size();
-            count->errors += error;
+            count->requests.fetch_add(1, std::memory_order_relaxed);
+            count->received.fetch_add(size + 4, std::memory_order_relaxed);
+            count->sent.fetch_add(packet->size(), std::memory_order_relaxed);
+            if (error) count->errors.fetch_add(1, std::memory_order_relaxed);
         }
+        return packet->size();
     }
 };
 

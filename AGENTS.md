@@ -13,6 +13,14 @@
 - Keep public headers self-contained. Hide platform details and heavy dependencies in source files.
 - Prefer the standard library and Corosio. Isolate native APIs behind platform adapters.
 
+## Performance
+
+- Tune native mount and tunnel workers on Linux. Use eBPF with USDT for detailed
+  latency analysis, perf for CPU sampling and Heaptrack for allocations.
+- Windows uses the same lightweight process summary and end-to-end benchmarks.
+  Keep detailed instrumentation out of Windows builds.
+- Keep business counters separate from profiling. See [profiling](docs/profiling.md).
+
 ## Entry points
 
 | Concern | Start here |

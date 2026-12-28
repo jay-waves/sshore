@@ -1,3 +1,4 @@
+#include "probes.hpp"
 #include "ssh_channel_stream.hpp"
 #include "ssh_client.hpp"
 #include <algorithm>
@@ -106,7 +107,9 @@ task<results<std::size_t>> ssh_channel_stream::transfer(Buffer buffer) {
             co_return {capy::error::eof, 0};
         if (count < 0)
             co_return {std::make_error_code(std::errc::io_error), 0};
+        SSHO_PROBE(begin, ssh_wait, !reading, 0, size);
         auto [error] = co_await wait(reading);
+        SSHO_PROBE(end, ssh_wait, !reading, 0, 0);
         if (error)
             co_return {error, 0};
     }

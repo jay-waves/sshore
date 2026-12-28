@@ -1,0 +1,17 @@
+#pragma once
+
+#if defined(__linux__) && defined(SSHO_USDT)
+#include <sys/sdt.h>
+#include <cstdint>
+
+namespace ssho::probe {
+enum stage : unsigned { rpc = 1, exporter, ssh_wait, yamux };
+}
+
+// Match on process, stage, operation and request ID, never on coroutine thread.
+#define SSHO_PROBE(event, stage, op, id, bytes) \
+    STAP_PROBE4(ssho, event, unsigned(::ssho::probe::stage), static_cast<unsigned>(op), \
+                static_cast<unsigned>(id), static_cast<std::uint64_t>(bytes))
+#else
+#define SSHO_PROBE(event, stage, op, id, bytes) ((void)0)
+#endif

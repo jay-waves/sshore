@@ -1,0 +1,20 @@
+// Attach with -p PID. Groups: 1 client RPC, 2 exporter, 3 SSH wait, 4 Yamux.
+// Operation is the RPC opcode or direction (0 read, 1 write).
+usdt:*:ssho:begin
+{
+    @start[pid, arg0, arg1, arg2] = nsecs;
+    @started[arg0, arg1] = count();
+    @begin_bytes[arg0, arg1] = sum(arg3);
+}
+
+usdt:*:ssho:end
+{
+    $start = @start[pid, arg0, arg1, arg2];
+    if ($start) {
+        @us[arg0, arg1] = hist((nsecs - $start) / 1000);
+        @end_bytes[arg0, arg1] = sum(arg3);
+        delete(@start, (pid, arg0, arg1, arg2));
+    }
+}
+
+END { clear(@start); }

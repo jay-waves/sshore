@@ -21,6 +21,7 @@ else()
 endif()
 
 foreach(target ssho-capture ssho-forward)
+    target_compile_definitions(${target} PRIVATE SSHO_WORKER="${target}")
     target_include_directories(${target} PRIVATE . ${tunnel_platform})
     target_link_libraries(${target} PRIVATE ssho-transport)
     if(WIN32)
