@@ -69,7 +69,10 @@ struct reply {
     // Reserve the frame prefix so a reply takes one stream write under the lock.
     static constexpr usize prefix = sizeof(u32);
     static constexpr usize body = prefix + 1 + sizeof(u32);
-    reply(u8 type, u32 id) : data(body, 0) {
+    inline static thread_local str read_buffer;
+    reply(u8 type, u32 id) {
+        if (type == u8(rpc::result::data)) data.swap(read_buffer);
+        data.resize(body);
         data[prefix] = char(type);
         store_uint(data.data() + prefix + 1, id);
     }
@@ -116,7 +119,9 @@ struct reply {
         }
         store_uint(packet->data(), u32(packet->size() - prefix));
         link.write(*packet);
-        return packet->size();
+        const auto sent = packet->size();
+        if (type() == u8(rpc::result::data)) data.swap(read_buffer);
+        return sent;
     }
 };
 

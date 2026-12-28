@@ -37,7 +37,9 @@ after a stop request, the service terminates it.
 The [session queue](../mount/mount_scheduler.hpp) prioritizes up to 32 interactive calls
 before a waiting bulk call. One event loop owns wolfSSH. On direct writable mounts, independent READ and
 attribute lookups can share up to 64 in-flight requests. Mutations drain earlier reads. A bulk read or write
-starts at 2 MiB and can grow to 16 MiB over SSH. Reverse pipes stay at 2 MiB. It drains replies before yielding.
+starts at 2 MiB and can grow to 16 MiB over SSH. Reverse pipes cap batches at 2 MiB.
+When an interactive call passes queued bulk work, the next read budget drops to 128 KiB.
+Full batches double the budget again as contention clears.
 The [Linux adapter](../mount/linux/client.cpp) and
 [Windows adapter](../mount/windows/client.cpp) share the same request engine.
 
@@ -49,6 +51,11 @@ or [NtCreateFile](../mount/windows/export_fs.cpp). Positional reads fill the rep
 directly. Writes borrow the received bytes until completion. Append uses the kernel's
 end-of-file operation on each write. A directory name remains valid until the next cursor
 step, so the exporter encodes each entry immediately.
+
+On Linux, a Capy coroutine waits for the inotify descriptor through Corosio.
+The first event starts a 2 ms coalescing interval. Idle subscriptions have no timer.
+The watch thread owns its event loop and cancels the coroutine on shutdown.
+The export request loop still uses blocking frame reads and a pool for bulk file reads.
 
 ## Verification
 

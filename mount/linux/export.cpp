@@ -6,7 +6,9 @@
 #include "export_watch.hpp"
 #include "fs_rpc.hpp"
 #include <ios>
-#include <condition_variable>
+#include "coroutines.hpp"
+#include <boost/corosio/delay.hpp>
+#include <boost/corosio/posix_stream_descriptor.hpp>
 #include <mutex>
 #include <thread>
 #include <sys/inotify.h>
@@ -210,9 +212,6 @@ int main(int argc, char **argv) {
 
 namespace ssho::export_fs {
 namespace {
-using namespace std::chrono_literals;
-
-
 struct changes {
     bool reset{};
     vec<str> paths;
@@ -223,32 +222,33 @@ struct changes {
     }
 };
 
-struct inotify_source {
-    int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-    inotify_source() {
-        if (fd < 0)
-            throw std::system_error(errno, std::generic_category());
-    }
-    inotify_source(const inotify_source &) = delete;
-    ~inotify_source() { close(fd); }
-};
 } // namespace
 
 struct directory_watches::state {
     std::mutex mutex;
-    std::condition_variable_any wake;
-    inotify_source source;
+    csio::io_context context{1};
+    csio::posix_stream_descriptor source{context};
+    int fd;
     hash_map<int, str> watches;
     notify send;
     std::jthread reader;
 
-    explicit state(notify fn) : send(fn), reader([this](std::stop_token stop) { run(stop); }) {}
+    explicit state(notify fn) : send(std::move(fn)) {
+        unique_fd handle(inotify_init1(IN_NONBLOCK | IN_CLOEXEC));
+        if (handle.value < 0) throw std::system_error(errno, std::generic_category());
+        if (auto ec = source.assign(handle.value)) throw std::system_error(ec);
+        fd = handle.release();
+        reader = std::jthread([this](std::stop_token stop) {
+            capy::run_async(context.get_executor(), stop)(run());
+            context.run();
+        });
+    }
 
     void replace(fio::dir dir, str name, str_view remove) {
         std::lock_guard lock(mutex);
         for (auto it = watches.begin(); it != watches.end();) {
             if (it->second == remove || it->second == name) {
-                inotify_rm_watch(source.fd, it->first);
+                inotify_rm_watch(fd, it->first);
                 it = watches.erase(it);
             } else {
                 ++it;
@@ -260,11 +260,10 @@ struct directory_watches::state {
         auto pinned = "/proc/self/fd/" + std::to_string(dir.get());
         constexpr u32 mask = IN_CREATE | IN_DELETE | IN_MODIFY | IN_ATTRIB | IN_MOVE |
                              IN_MOVE_SELF | IN_DELETE_SELF | IN_ONLYDIR;
-        int id = inotify_add_watch(source.fd, pinned.c_str(), mask);
+        int id = inotify_add_watch(fd, pinned.c_str(), mask);
         if (id < 0)
             throw std::system_error(errno, std::generic_category());
         watches.insert_or_assign(id, std::move(name));
-        wake.notify_one();
     }
 
     changes collect() {
@@ -272,7 +271,7 @@ struct directory_watches::state {
         alignas(inotify_event) arr<char, 32768> buf;
         // Bound drain time under sustained churn so subscriptions still make progress.
         for (int pass = 0; pass < 16; ++pass) {
-            const auto size = read(source.fd, buf.data(), buf.size());
+            const auto size = read(fd, buf.data(), buf.size());
             if (size < 0) {
                 if (errno != EAGAIN && errno != EINTR)
                     batch.reset = true;
@@ -297,14 +296,15 @@ struct directory_watches::state {
         return batch;
     }
 
-    void run(std::stop_token stop) {
-        std::unique_lock lock(mutex);
-        while (!stop.stop_requested()) {
-            if (!wake.wait(lock, stop, [&] { return !watches.empty(); }))
-                break;
-            wake.wait_for(lock, stop, 50ms, [] { return false; });
-            if (stop.stop_requested())
-                break;
+    task<void> run() {
+        using namespace std::chrono_literals;
+        for (;;) {
+            auto [ec] = co_await source.wait(csio::wait_type::read);
+            if (ec) co_return;
+            // Merge a burst after its first event without waking an idle watch.
+            auto [cancelled] = co_await csio::delay(2ms);
+            if (cancelled) co_return;
+            std::unique_lock lock(mutex);
             auto batch = collect();
             lock.unlock();
             try {
@@ -314,9 +314,8 @@ struct directory_watches::state {
                     for (const auto &dir : batch.paths)
                         send(dir);
             } catch (const std::ios_base::failure &) {
-                return;
+                co_return;
             }
-            lock.lock();
         }
     }
 };

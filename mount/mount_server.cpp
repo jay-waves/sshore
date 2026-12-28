@@ -366,7 +366,8 @@ struct session {
         constexpr auto payload = reply::body + sizeof(u32);
         // Read straight into the reply without zeroing the transfer block first.
         result<usize> received;
-        out.data.resize_and_overwrite(payload + len + 1, [&](char *dst, usize) noexcept {
+        const auto trailer = (leases ? sizeof(u64) : 0) + 1; // Revision and optional EOF.
+        out.data.resize_and_overwrite(payload + len + trailer, [&](char *dst, usize) noexcept {
             received = item.f.read(offset, {dst + payload, len});
             store_uint(dst + reply::body, u32(received.value_or(0)));
             return payload + received.value_or(0);

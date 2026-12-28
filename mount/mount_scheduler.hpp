@@ -57,7 +57,10 @@ class session_queue {
             foreground = 0;
         } else {
             --interactive;
-            read_window = write_window = initial;
+            // A queued download resumes between interactive calls. Keep its
+            // next reply short, then double again once contention clears.
+            read_window = queues[1].empty() ? initial : 128 << 10;
+            write_window = initial;
             if (!queues[1].empty())
                 ++foreground;
             else

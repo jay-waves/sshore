@@ -78,6 +78,27 @@ Across 42 Linux PTY captures, a 256-byte cutoff saved 2.03% of stream bytes. Rai
 1 KiB saved 0.71%. For program stdout, a Linux command returning 2 MiB of text over a
 20 Mbit/s relay finished in 925 → 710 ms, including login and startup. ZIP took 925 ms either way.
 
+## Native mount scheduling and notifications
+
+WSL2 Linux 6.18, x86-64 Release, local pipes. Medians of three runs before and after
+reusing READ reply buffers, reducing the contended read budget to 128 KiB and switching
+Linux watches to event-driven delivery. The paced tests share a 31.25 MiB/s receive budget.
+
+| Scenario | Samples/run | Foreground p99 ms, before → after | Background MiB/s, before → after |
+| --- | ---: | ---: | ---: |
+| stat | 5000 | 5.87 → 1.53 | 30.5 → 30.9 |
+| readdir | 5000 | 5.80 → 1.71 | 31.0 → 28.5 |
+| open-small-read | 5000 | 6.75 → 2.81 | 30.9 → 30.6 |
+| watch-ack | 100 | 5.69 → 1.81 | 22.8 → 26.5 |
+| watch-change | 100 | 64.24 → 4.30 | 31.3 → 30.4 |
+
+Short runs count only completed 2 MiB downloads, making their rates sensitive to timing.
+The first interactive call can still wait for an already submitted batch.
+For unpaced throughput, run `./ssho-mount-bench ./ssho-export solo-sequential 600`.
+Each sample reads and verifies 2 MiB in 4 KiB calls. Median mean time fell from 3.60 to
+2.77 ms per sample (556 → 723 MiB/s). Export CPU fell from 1582 to 776 µs per sample.
+These measurements exclude SSH and kernel filesystem adapters.
+
 ## Mount change notifications
 
 After configuring the platform preset, run the native mount benchmarks with
