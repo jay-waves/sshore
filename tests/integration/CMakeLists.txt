@@ -10,11 +10,11 @@ endfunction()
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/tmp")
 integration_test(tunnel "^Test(Tunnel|WSLVSock)"
     "SSHO_CAPTURE=$<TARGET_FILE:ssho-capture>" "SSHO_FORWARD=$<TARGET_FILE:ssho-forward>")
-integration_test(mount "^Test(WindowsExportBoundaries|MountEndMarkers|MountDirectoryWatch|MountWatchResetDuringListing|MountRealPathStat|NativeMount.*|NativeFileServer.*)$"
+integration_test(mount "^Test(WindowsExportBoundaries|MountDirectoryWatch|MountWatchResetDuringListing|NativeMount.*|NativeFileServer.*)$"
     "TMP=${CMAKE_BINARY_DIR}/tmp" "TEMP=${CMAKE_BINARY_DIR}/tmp"
     "SSHO_MOUNT_PROBE=$<TARGET_FILE:ssho-mount-probe>" "SSHO_FS_SERVER=$<TARGET_FILE:ssho-export>")
 
-set(pattern "CLI|ServiceProtocol|MountDirectoryWatch|MountWatchResetDuringListing|MountRealPathStat|MountWorkerShutdown|ReverseMountDisconnect")
+set(pattern "CLI|ServiceProtocol|MountDirectoryWatch|MountWatchResetDuringListing|MountWorkerShutdown|ReverseMountDisconnect")
 string(APPEND pattern "|NativeMount.*|NativeFileServer.*|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication")
 if(WIN32)
     string(APPEND pattern "|WindowsWorkerTerminal|WindowsConPTY|WindowsInventoryReadPreservesDatabasePermissions|WindowsBreakaway"
@@ -25,7 +25,7 @@ if(WIN32)
     install(PROGRAMS "${bin}/fast-daemon.exe" DESTINATION . COMPONENT fixture)
     set(shell_env "SSHO_TEST_WINDOWS_CLIENT=${client}" "SSHO_TEST_FAST_DAEMON=${bin}/fast-daemon.exe")
 else()
-    string(APPEND pattern "|OpenSSH|ShellCgroup|MountEndMarkers")
+    string(APPEND pattern "|OpenSSH|ShellCgroup")
 endif()
 integration_test(shell "^Test(PlainShellReuse|WindowsWorkerTerminal|WindowsConPTY|WindowsBreakaway|ServiceProtocol)$"
     "SSHO_TEST_CLIENT=${client}" ${shell_env})

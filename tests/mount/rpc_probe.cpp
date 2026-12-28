@@ -42,6 +42,7 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
         denied.emplace_back(op::rename).byte(0).string("file").string("renamed");
         denied.emplace_back(op::remove).byte(0).string("file");
         denied.push_back(open_file("file", rpc::write | rpc::truncate));
+        denied.push_back(open_file("missing", rpc::write | rpc::truncate));
         auto [ec] = co_await peer.exchange(denied, [](u32, response r) { status(r, code::denied); });
         if (ec) co_return {ec};
     }

@@ -11,16 +11,7 @@ import (
 )
 
 func TestMountDirectoryWatch(t *testing.T) {
-	t.Run("native client", func(t *testing.T) {
-		runWatch(t, "watch")
-	})
-	t.Run("client can omit watches and compression", func(t *testing.T) {
-		root := t.TempDir()
-		if err := os.WriteFile(filepath.Join(root, "item"), []byte("data"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		runNativeStream(t, root, "rpc-read-only", "--read-only")
-	})
+	runWatch(t, "watch")
 }
 
 // Frame boundaries need not coincide with writes from the export process.

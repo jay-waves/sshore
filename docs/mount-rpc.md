@@ -99,7 +99,11 @@ The [codec](../mount/snappy_frame.cpp) skips blocks under 1 KiB and sends plain 
 when framing would erase the savings.
 
 The [stream scenario](../tests/integration/mount_server_test.go) drives a real exporter
-through pipes. [Fragmentation tests](../tests/mount/fs_rpc.cpp) reorder replies and inject
+through pipes. [TestNativeMountOpenStat](../tests/integration/mount_native_test.go) runs
+the [C++ probe](../tests/mount/probe.cpp) through a real wolfSSH connection to a local Go
+SSH server forwarding the exec channel to ssho-export. Run the test with verbose Go output
+to see p50 and p99 for 1,000 six-byte open/read/close operations after warm-up. This covers
+the SSH transport and RPC without the kernel mount driver. [Fragmentation tests](../tests/mount/fs_rpc.cpp) reorder replies and inject
 malformed frames. The client permits one active batch per stream. A failed transport or
 invalid frame retires the stream. A slow LIST currently delays subsequent operations.
 

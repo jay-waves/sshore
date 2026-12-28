@@ -96,7 +96,6 @@ func runNativeStream(t *testing.T, root, scenario string, options ...string) exp
 
 func TestNativeFileServerRPC(t *testing.T) {
 	root := t.TempDir()
-	runNativeStream(t, root, "rpc-read-only", "--read-only")
 	// Exceed the 256 KiB page even with short metadata records.
 	for i := range 2048 {
 		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("%0110d", i)), nil, 0600); err != nil {
@@ -104,7 +103,7 @@ func TestNativeFileServerRPC(t *testing.T) {
 		}
 	}
 	counts := runNativeStream(t, root, "rpc-files")
-	if counts[2].requests != 1 || counts[5].requests != 8 || counts[6].requests != 8 {
+	if counts[rpcList].requests != 1 || counts[rpcRead].requests != 8 || counts[rpcWrite].requests != 8 {
 		t.Fatalf("unexpected RPC counts: %v", counts)
 	}
 	if entries, err := os.ReadDir(root); err != nil || len(entries) != 2048 {
@@ -122,10 +121,19 @@ func TestNativeFileServerHandlesSurvivePathReplacement(t *testing.T) {
 
 func TestNativeFileServerPathOperations(t *testing.T) {
 	root := t.TempDir()
-	runNativeStream(t, root, "paths")
+	// Resolve the replaced file and check root, stat and four canonical lookups.
+	if stats := runNativeStream(t, root, "paths"); stats[rpcLookup].requests != 6 {
+		t.Fatalf("unexpected path lookup count: %v", stats)
+	}
 	if data, err := os.ReadFile(filepath.Join(root, "sub", "target")); err != nil || string(data) != "sou" {
 		t.Fatalf("replacement: %q, %v", data, err)
 	}
+	t.Run("reject links inside the export", func(t *testing.T) {
+		if err := os.Symlink("sub", filepath.Join(root, "alias")); err != nil {
+			t.Skipf("cannot create directory link: %v", err)
+		}
+		runNativeStream(t, root, "resolve-link")
+	})
 }
 
 func TestNativeFileServerReadOnly(t *testing.T) {
@@ -176,4 +184,19 @@ func TestNativeFileServerOutsideLink(t *testing.T) {
 
 func TestNativeFileServerVolume(t *testing.T) {
 	runNativeStream(t, t.TempDir(), "volume")
+}
+
+func TestNativeFileServerTransfer(t *testing.T) {
+	stats := runNativeStream(t, t.TempDir(), "transfer")
+	if stats[rpcList].requests != 1 {
+		t.Fatalf("expected one streamed LIST: %v", stats)
+	}
+	// Eight 256 KiB blocks, a short append, an empty EOF and a seek back to the head.
+	if stats[rpcRead].requests != 11 || stats[rpcWrite].requests != 9 {
+		t.Fatalf("unexpected transfer request counts: %v", stats)
+	}
+	read, written := stats[rpcRead].sent, stats[rpcWrite].received
+	if read <= 0 || written <= 0 || read >= 1<<20 || written >= 1<<20 {
+		t.Fatalf("expected compressed DATA and WRITE packets: %v", stats)
+	}
 }

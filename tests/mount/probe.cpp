@@ -3,6 +3,7 @@
 #include "mount_client.hpp"
 #include <algorithm>
 #include <cstdlib>
+#include <chrono>
 #include <format>
 #include <iostream>
 #include <future>
@@ -187,6 +188,17 @@ static void check_replaced_handles(mount_client &remote) {
     remote.close(reader);
 }
 
+static void check_resolve(mount_client &remote) {
+    auto dir = remote.resolve("./sub");
+    auto file = remote.resolve("./sub/./target");
+    auto missing = remote.resolve("missing");
+    auto denied = remote.resolve("../outside");
+    if (!dir || dir->name != "/sub" || !dir->info.directory ||
+        !file || file->name != "/sub/target" || file->info.directory || file->info.filesize != 3 ||
+        missing || missing.error() != -ENOENT || denied || denied.error() != -EACCES)
+        throw std::runtime_error("incorrect canonical lookup reply");
+}
+
 static void check_paths(mount_client &remote) {
     attrs info{};
     if (remote.stat("/", info) || !info.directory || remote.mkdir("/sub", 0700))
@@ -195,9 +207,7 @@ static void check_paths(mount_client &remote) {
     create_file(remote, "/sub/target", "target");
     if (remote.truncate("/sub/source", 3) || remote.rename("/sub/source", "/sub/target", true))
         throw std::runtime_error("cannot replace target");
-    auto target = remote.resolve("./sub/target");
-    if (!target || target->name != "/sub/target" || target->info.filesize != 3)
-        throw std::runtime_error("incorrect replacement metadata");
+    check_resolve(remote);
 }
 
 static void check_create(mount_client &remote) {
@@ -237,32 +247,11 @@ static void check_handle_time(mount_client &remote) {
     remote.close(file);
 }
 
-static void check_resolve(mount_client &remote) {
-    auto dir = remote.resolve("./sub");
-    auto file = remote.resolve("sub/./target");
-    auto missing = remote.resolve("missing");
-    auto denied = remote.resolve("../outside");
-    if (!dir || dir->name != "/sub" || !dir->info.directory ||
-        !file || file->name != "/sub/target" || file->info.directory || file->info.filesize != 3 ||
-        missing || missing.error() != -ENOENT || denied || denied.error() != -EACCES)
-        throw std::runtime_error("incorrect canonical lookup reply");
-}
-
 static void check_resolve_link(mount_client &remote) {
     if (remote.resolve("alias"))
         throw std::runtime_error("canonical lookup followed a forbidden link");
 }
 
-void check_listing(vec<str> names) {
-    if (names.size() != 640)
-        throw std::runtime_error("incomplete directory");
-    std::ranges::sort(names);
-    for (int i = 0; i < 640; ++i)
-        if (names[i] != std::format("{:04}-{}", i, str(100, 'x')))
-            throw std::runtime_error("incorrect directory page");
-}
-
-template<bool markers>
 static void check_transfer(mount_client &remote) {
     constexpr int size = 2 * 1024 * 1024;
     str data(size, 'a'), buffer(size + 1, 0);
@@ -274,10 +263,6 @@ static void check_transfer(mount_client &remote) {
         remote.read(file, 0, buffer.data(), buffer.size()) != size ||
         !buffer.starts_with(data))
         throw std::runtime_error("incorrect full-window transfer");
-    if constexpr (!markers) {
-        remote.close(file);
-        return;
-    }
     // The marker belongs to the last DATA reply, never to the handle.
     if (remote.write(file, size, "tail", 4) != 4 ||
         remote.read(file, size, buffer.data(), 4096) != 4 || !buffer.starts_with("tail") ||
@@ -286,13 +271,21 @@ static void check_transfer(mount_client &remote) {
         !buffer.starts_with(str_view(data).substr(0, 5)))
         throw std::runtime_error("append or seek after EOF failed");
     remote.close(file);
+    if (remote.mkdir("/listing", 0700))
+        throw std::runtime_error("cannot create listing directory");
+    vec<str> expected, actual;
+    for (int i = 0; i < 640; ++i) {
+        expected.push_back(std::format("{:04}-{}", i, str(100, 'x')));
+        if (remote.open("/listing/" + expected.back(), file, O_CREAT | O_EXCL | O_WRONLY, 0600))
+            throw std::runtime_error("cannot create listing entry");
+        remote.close(file);
+    }
     auto listing = remote.list("/listing");
-    if (!listing)
-        throw std::runtime_error("incomplete directory");
-    vec<str> names;
+    if (!listing) throw std::runtime_error("missing directory listing");
     for (const auto &item : **listing)
-        names.push_back(item.name);
-    check_listing(std::move(names));
+        actual.push_back(item.name);
+    std::ranges::sort(actual);
+    if (actual != expected) throw std::runtime_error("incorrect directory page");
 }
 
 static void check_remove(mount_client &remote) {
@@ -361,12 +354,9 @@ int serve_mount(mount_client &remote, std::string fixture, mount_lifetime &lifet
             {"parent", check_parent},
             {"outside-link", check_outside_link},
             {"handle-time", check_handle_time},
-            {"resolve", check_resolve},
             {"resolve-link", check_resolve_link},
-            {"markers", check_transfer<true>},
-            {"snappy", check_transfer<false>},
+            {"transfer", check_transfer},
             {"remove", check_remove},
-            {"open-stat", check_open_stat},
         };
         for (auto check : checks) {
             if (fixture == check.name) {
@@ -379,6 +369,25 @@ int serve_mount(mount_client &remote, std::string fixture, mount_lifetime &lifet
             return 0;
         }
         throw std::runtime_error("Unknown stream probe scenario");
+    }
+    if (fixture == "inline-probe" && !remote.read_write()) {
+        check_open_stat(remote);
+        using clock = std::chrono::steady_clock;
+        arr<i64, 1000> samples{};
+        for (auto &ns : samples) {
+            const auto start = clock::now();
+            file_id file{};
+            char data[6];
+            if (remote.open("/document", file) || remote.read(file, 0, data, 6) != 6 ||
+                str_view(data, 6) != "abcdef")
+                throw std::runtime_error("incorrect inline data");
+            remote.close(file);
+            ns = std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - start).count();
+        }
+        std::ranges::sort(samples);
+        std::cout << std::format("inline n={} p50={} ns p99={} ns\n",
+                                 samples.size(), samples[499], samples[989]);
+        return 0;
     }
     if (fixture == "reconnect-probe") {
         const bool first = !lifetime.ready;

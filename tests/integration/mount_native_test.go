@@ -33,7 +33,7 @@ type nativeReadHandler struct {
 	writes                                                        atomic.Int32
 	home                                                          string
 	verifyUpdates                                                 bool
-	opens, closes                                                 atomic.Int32
+	opens, closes, reads, lookups                                 atomic.Int32
 	missing, document, pathUpdates, handleUpdates, rejectedWrites atomic.Int32
 }
 
@@ -93,6 +93,7 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 		}
 		switch frame[4] {
 		case rpcLookup:
+			h.lookups.Add(1)
 			switch name {
 			case "/disconnect":
 				return disconnect()
@@ -104,6 +105,8 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 		case rpcOpen:
 			h.opens.Add(1)
 			rejected = h.verifyUpdates && name == "/rejected"
+		case rpcRead:
+			h.reads.Add(1)
 		case rpcClose:
 			h.closes.Add(1)
 		case rpcWrite:
@@ -285,7 +288,7 @@ func runNativeProbe(t *testing.T, root, fixture string, readOnly bool) ([]byte, 
 		}
 		output = rest
 	}
-	if fixture == "reconnect-probe" {
+	if fixture == "reconnect-probe" || fixture == "inline-probe" {
 		return output, handler
 	}
 	var metrics map[string]any
@@ -484,15 +487,6 @@ func testMountedShutdown(t *testing.T, stop string) {
 	}
 }
 
-func TestNativeMountSnappy(t *testing.T) {
-	stats := runNativeStream(t, t.TempDir(), "snappy")
-	read, written := stats[rpcRead].sent, stats[rpcWrite].received
-	t.Logf("RPC bytes for 2 MiB: read %d, write %d", read, written)
-	if read <= 0 || written <= 0 || read >= 1<<20 || written >= 1<<20 {
-		t.Fatalf("expected compressed DATA and WRITE packets: %v", stats)
-	}
-}
-
 func TestNativeMountOpenStat(t *testing.T) {
 	parent := t.TempDir()
 	root := filepath.Join(parent, "root")
@@ -504,10 +498,13 @@ func TestNativeMountOpenStat(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	stats := runNativeStream(t, root, "open-stat", "--read-only")
-	if stats[rpcOpen].requests != 3 || stats[rpcLookup].requests != 1 ||
-		stats[rpcRead].requests != 0 || stats[rpcClose].requests != 0 {
-		t.Fatalf("unexpected round trip: %v", stats)
+	output, handler := runNativeProbe(t, root, "inline-probe", true)
+	t.Log(strings.TrimSpace(string(output)))
+	// One denied open, two warm-up opens and 1,000 measured opens.
+	if handler.opens.Load() != 1003 || handler.lookups.Load() != 1 ||
+		handler.reads.Load() != 0 || handler.closes.Load() != 0 {
+		t.Fatalf("open=%d lookup=%d read=%d close=%d", handler.opens.Load(),
+			handler.lookups.Load(), handler.reads.Load(), handler.closes.Load())
 	}
 }
 
