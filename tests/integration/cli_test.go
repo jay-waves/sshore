@@ -13,13 +13,10 @@ func integrationClient(t *testing.T) string {
 	t.Helper()
 	binary := os.Getenv("SSHO_TEST_CLIENT")
 	if binary == "" {
-		binary = os.Getenv("SSHO_TEST_OPENSSH")
-	}
-	if binary == "" {
 		binary = os.Getenv("SSHO_TEST_WINDOWS_CLIENT")
 	}
 	if binary == "" {
-		t.Skip("set SSHO_TEST_OPENSSH or SSHO_TEST_WINDOWS_CLIENT to a built executable")
+		t.Skip("set SSHO_TEST_CLIENT or SSHO_TEST_WINDOWS_CLIENT to a built executable")
 	}
 
 	return binary

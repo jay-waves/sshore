@@ -29,28 +29,25 @@ if(WIN32)
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" VERBATIM)
     install(PROGRAMS "${bin}/fast-daemon.exe" DESTINATION . COMPONENT fixture)
     set(shell_env "SSHO_TEST_WINDOWS_CLIENT=${client}" "SSHO_TEST_FAST_DAEMON=${bin}/fast-daemon.exe")
+    file(WRITE "${CMAKE_BINARY_DIR}/pattern" "^Test(${pattern})$")
+    set(test_exe "${bin}/integration.test${CMAKE_EXECUTABLE_SUFFIX}")
+    install(PROGRAMS "${test_exe}" DESTINATION . COMPONENT fixture)
+    install(FILES "${CMAKE_BINARY_DIR}/pattern" DESTINATION . COMPONENT fixture)
+    add_custom_target(integration
+        COMMAND ${go_cmd} test -tags=integration -c -o "${test_exe}" ./tests/integration
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" DEPENDS runtime VERBATIM)
+    add_dependencies(integration fast-daemon)
 else()
-    set(pattern "OpenSSH|ShellCgroup")
     integration_test(fuse "^Test(${mount_pattern})$" "SSHO_TEST_MOUNT=$<TARGET_FILE:ssho-mount>")
     add_dependencies(integration-local ssho-mount)
+    add_custom_target(integration
+        COMMAND systemd-run --user --wait --pipe --collect -p Delegate=yes
+            --working-directory=${PROJECT_SOURCE_DIR} --setenv=SSHO_TEST_CGROUP=${client}
+            --setenv=TERM=xterm --setenv=NO_COLOR=1
+            ${go_cmd} test -count=1 -tags=integration -timeout=60s
+            -run "^Test(ShellCgroup|TerminalSession|TerminalSlowAttach|TerminalWorkerLifecycle)$"
+            ./cmd/ssho ./tests/integration
+        DEPENDS ssho ssho-pty VERBATIM)
 endif()
 integration_test(shell "^Test(PlainShellReuse|WindowsWorkerTerminal|WindowsConPTY|WindowsBreakaway)$"
     "SSHO_TEST_CLIENT=${client}" ${shell_env})
-
-file(WRITE "${CMAKE_BINARY_DIR}/pattern" "^Test(${pattern})$")
-set(test_exe "${bin}/integration.test${CMAKE_EXECUTABLE_SUFFIX}")
-install(PROGRAMS "${test_exe}" DESTINATION . COMPONENT fixture)
-install(FILES "${CMAKE_BINARY_DIR}/pattern" DESTINATION . COMPONENT fixture)
-add_custom_target(integration
-    COMMAND ${go_cmd} test -tags=integration -c -o "${test_exe}" ./tests/integration
-    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" DEPENDS runtime VERBATIM)
-if(WIN32)
-    add_dependencies(integration fast-daemon)
-else()
-    set(session_test "${bin}/session.test")
-    add_custom_target(session-fixture
-        COMMAND ${go_cmd} test -tags=integration -c -o "${session_test}" ./cmd/ssho
-        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" VERBATIM)
-    add_dependencies(integration session-fixture)
-    install(PROGRAMS "${session_test}" DESTINATION . COMPONENT fixture)
-endif()

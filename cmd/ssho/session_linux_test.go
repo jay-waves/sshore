@@ -16,13 +16,11 @@ import (
 	"time"
 )
 
-// The session lifecycle tests below require the delegated cgroup setup from
-// the Fedora Docker fixture started by tests/integration/ssh_docker.sh.
 func sessionTestLaunch(t *testing.T, dir string) ptyLaunch {
 	t.Helper()
 	binary := os.Getenv("SSHO_TEST_CGROUP")
 	if binary == "" {
-		t.Skip("run in the disposable Fedora fixture with a delegated cgroup")
+		t.Skip("run the Linux integration target")
 	}
 	return ptyLaunch{Worker: filepath.Join(filepath.Dir(binary), "ssho-pty"), Directory: dir, Home: dir,
 		Environment: []string{"HOME=" + dir, "SHELL=/bin/sh", "PATH=/usr/bin:/bin"}}

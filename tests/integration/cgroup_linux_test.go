@@ -11,16 +11,19 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/creack/pty"
 )
 
-// TestShellCgroup requires the Fedora Docker fixture started by
-// tests/integration/ssh_docker.sh. The background job starts a new POSIX
+// The background job starts a new POSIX
 // session and relinquishes the PTY before the frontend detaches.
 func TestShellCgroup(t *testing.T) {
 	binary := os.Getenv("SSHO_TEST_CGROUP")
 	if binary == "" {
-		t.Skip("set SSHO_TEST_CGROUP to the fixture binary")
+		t.Skip("run the Linux integration target")
 	}
+	t.Setenv("SSHO_HOME", filepath.Join(t.TempDir(), ".ssho"))
+	t.Setenv("SSHO_ID", "")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	start := func() (string, string) {
@@ -28,7 +31,19 @@ func TestShellCgroup(t *testing.T) {
 		marker := filepath.Join(t.TempDir(), "group")
 		var id string
 		cmd := exec.CommandContext(ctx, binary, "sh", "--no-profile", "--no-login")
-		runOpenSSHTerminal(t, ctx, cmd, func(send func(string), wait terminalWait) {
+		terminal, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 120})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer terminal.Close()
+		defer context.AfterFunc(ctx, func() { terminal.Close() })()
+		defer func() {
+			if cmd.ProcessState == nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+			}
+		}()
+		transcript := terminalDialogue(t, terminal, func(send func(string), wait terminalWait) {
 			id = connectedID(t, wait, "")
 			send(fmt.Sprintf("setsid sh -c 'cat /proc/self/cgroup > %q; exec sleep 60' </dev/null >/dev/null 2>&1 &\n", marker))
 			send(fmt.Sprintf("while [ ! -s %q ]; do sleep 0.05; done; printf 'group_%%s\\n' ready\n", marker))
@@ -37,6 +52,9 @@ func TestShellCgroup(t *testing.T) {
 			wait("No shell attached.")
 			send("exit\r")
 		})
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("terminal client: %v\n%s", err, transcript)
+		}
 		t.Cleanup(func() { _ = exec.Command(binary, "kill", id).Run() })
 		data, err := os.ReadFile(marker)
 		if err != nil {

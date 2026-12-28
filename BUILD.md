@@ -148,8 +148,11 @@ sudo unshare --mount --propagation private -- \
   -R '^integration-fuse$' --output-on-failure --no-tests=error
 ```
 
-For optional Linux system tests run `tests/integration/ssh_docker.sh`. The isolated Fedora
-container runs OpenSSH on loopback, real FUSE mounts and terminal tests with delegated cgroups.
+For local Linux terminal tests, run `cmake --build --preset linux-x64 --target integration`.
+This builds only `ssho` and `ssho-pty` and runs the session and process cleanup tests in a
+temporary systemd user service with cgroup v2 delegation. Run as a user with an active systemd
+user manager. No sshd, test account or package installation is needed.
+
 For Windows system tests and the separate `integration-shell` suite, build the `integration`
 target. See the [CI workflow](.github/workflows/ci.yml) for Windows fixture setup.
 
