@@ -45,7 +45,7 @@ Run the [native probe](../tests/mount/probe.cpp) and export worker without mount
 On Linux substitute `linux-x64` for `windows-x64`.
 
 ```sh
-cmake --build --preset windows-x64 --target ssho ssho-native-tests ssho-mount-probe ssho-export
+cmake --build --preset windows-x64
 ctest --test-dir target/windows-x64 -R '^(mount-|integration-mount$)' --output-on-failure
 ```
 

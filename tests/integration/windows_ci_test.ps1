@@ -2,11 +2,6 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$testRoot = Join-Path $env:RUNNER_TEMP 'ssho-windows-tests'
-$testExe = Join-Path $testRoot 'integration.test.exe'
-$env:SSHO_TEST_WINDOWS_CLIENT = Join-Path $testRoot 'ssho.exe'
-$env:SSHO_TEST_MOUNT = Join-Path $testRoot 'ssho-mount.exe'
-$env:SSHO_TEST_FAST_DAEMON = Join-Path $testRoot 'fast-daemon.exe'
 Set-Location $root
 
 $msi = Get-ChildItem -LiteralPath (Join-Path $root 'packages') -Filter 'ssho_*_windows_amd64.msi' |
@@ -22,15 +17,9 @@ function Invoke-SshoMsi([string]$operation) {
 }
 
 Invoke-SshoMsi i
-# Exercise the installed runtime with the test executable as well as the client.
-foreach ($name in 'winfsp-x64.dll', 'WinDivert64.sys') {
-    Copy-Item -LiteralPath (Join-Path $env:ProgramFiles "ssho\$name") -Destination $testRoot -Force
+try {
+    & (Join-Path $env:ProgramFiles 'ssho/ssho.exe') --version
+    ctest --test-dir target/windows-x64 -L integration-system --output-on-failure --no-tests=error
+} finally {
+    Invoke-SshoMsi x
 }
-
-$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-ssho --version
-
-$pattern = Get-Content -LiteralPath (Join-Path $testRoot 'pattern') -Raw
-& $testExe "-test.run=$pattern" '-test.count=1' '-test.timeout=90s' '-test.v'
-
-Invoke-SshoMsi x

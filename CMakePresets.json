@@ -46,14 +46,14 @@
     {
       "name": "windows-x64",
       "configurePreset": "windows-x64",
-      "filter": {"exclude": {"label": "integration"}},
+      "filter": {"exclude": {"label": "integration-system"}},
       "output": {"outputOnFailure": true},
       "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"}
     },
     {
       "name": "linux-x64",
       "configurePreset": "linux-x64",
-      "filter": {"exclude": {"label": "integration"}},
+      "filter": {"exclude": {"label": "integration-system"}},
       "output": {"outputOnFailure": true},
       "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux"}
     }

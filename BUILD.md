@@ -109,7 +109,7 @@ Run them without containers, SSH services or a mounted filesystem. On Windows us
 
 ```sh
 cmake --preset linux-x64
-cmake --build --preset linux-x64 --target ssho-native-tests
+cmake --build --preset linux-x64
 ctest --preset linux-x64
 ```
 
@@ -124,8 +124,9 @@ or the corresponding Linux executable.
 
 ### Integration tests
 
-Run the same local suites as CI without Docker, a system SSH server or a mounted filesystem.
-Use the matching preset and build directory on Linux.
+The default build compiles the Go integration tests once. The test presets run native, Go unit
+and local integration tests together. To build and run only the local integration suites,
+use the following commands with the matching platform preset and build directory.
 
 ```sh
 cmake --build --preset windows-x64 --target integration-local
@@ -141,8 +142,9 @@ System OpenSSH login and account provisioning remain outside this suite. Windows
 check shared `copy-id` file permissions in a temporary directory.
 
 The [SSH tunnel suite](tests/integration/tunnel_ssh_test.go) runs both native workers
-over loopback for forward TCP. A test peer handles reverse capture acknowledgements
-without installing capture rules. [Linux lease tests](tests/tunnel/pool_linux.cpp)
+over loopback for forward TCP. The [C++ handshake tests](tests/tunnel/relay.cpp) connect
+both production Yamux endpoints over a socket pair. They cover reverse setup, rejection,
+pinned addresses and readiness without installing capture rules. [Linux lease tests](tests/tunnel/pool_linux.cpp)
 use a temporary registry and kernel file locks.
 
 On Ubuntu, install `fuse3` and ensure the test user can open `/dev/fuse`. After building
@@ -161,8 +163,9 @@ This builds only `ssho` and `ssho-pty` and runs the session and process cleanup 
 temporary systemd user service with cgroup v2 delegation. Run as a user with an active systemd
 user manager. No sshd, test account or package installation is needed.
 
-For Windows system tests and the separate `integration-shell` suite, build the `integration`
-target. See the [CI workflow](.github/workflows/ci.yml) for Windows fixture setup.
+For Windows system tests, build the `integration` target. Run `ctest --test-dir target/windows-x64
+-L integration-system --output-on-failure` on an elevated runner with WinFsp installed.
+Use `-R integration-shell` for the terminal tests alone. See the [CI workflow](.github/workflows/ci.yml).
 
 For Windows worker crash recovery, set `SSHO_TEST_WINDOWS_CLIENT` to the absolute path
 of the built `ssho.exe` beside `ssho-pty.exe` and run

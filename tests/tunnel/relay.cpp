@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include <sstream>
 #include "ssh_client.hpp"
 #include "tunnel_relay.hpp"
 #include "tunnel_start.hpp"
@@ -84,7 +85,7 @@ task<results<>> expire(mux &client, mux &server, pair_of_sockets &idle) {
     co_return co_await expect_eof(remote);
 }
 
-enum class scenario { fin, stalled, role, version, reverse, startup_timeout, tcp_timeout };
+enum class scenario { fin, stalled, role, version, reverse, rejected, changed_slot, startup_timeout, tcp_timeout };
 
 task<results<>> handshake(mux &client, mux &server, scenario test) {
     tunnel_start<mux> initiator, receiver;
@@ -108,20 +109,38 @@ task<results<>> handshake(mux &client, mux &server, scenario test) {
         CHECK(std::chrono::steady_clock::now() - start >= 29s);
         co_return {ec == capy::cond::timeout ? error_code{} : invalid};
     }
+    if (test == scenario::changed_slot) request.slot = 23;
     bool ready = false;
     auto capture = [&]() -> task<results<>> {
         auto [ec] = co_await receiver.begin(server, tunnel_role::capture, received);
         if (ec) co_return {ec};
         CHECK(received.resource == request.resource);
         CHECK(received.profile == 1);
+        CHECK(received.slot == (test == scenario::changed_slot ? 23 : 0));
         ready = true;
+        if (test == scenario::rejected) {
+            server.reset(1);
+            co_return {error_code{}};
+        }
         co_return co_await receiver.confirm(42, nullptr);
     };
     auto [ec, sent, accepted] = co_await capy::when_all(
         initiator.begin(client, tunnel_role::forward, request), capture());
-    if (ec) co_return {ec};
     CHECK(ready);
+    if (test == scenario::rejected || test == scenario::changed_slot) {
+        CHECK(request.slot == (test == scenario::changed_slot ? 23 : 0));
+        if (test == scenario::rejected)
+            co_return {ec == capy::cond::eof ? error_code{} : invalid};
+        co_return {ec == invalid ? error_code{} : invalid};
+    }
+    if (ec) co_return {ec};
     CHECK(request.slot == 42);
+    bool announced = false;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        auto [error] = co_await initiator.confirm(request.slot, &announced);
+        if (error) co_return {error};
+        CHECK(announced);
+    }
     auto flow = server.open_stream();
     auto [error, remote] = co_await client.accept_stream();
     if (error) co_return {error};
@@ -192,7 +211,21 @@ TEST_CASE("tunnel-start: validate role, version and reverse flow after confirmat
     csio::io_context context{1};
     SUBCASE("wrong role") { CHECK(run(context, run_pair(context, scenario::role)) == 0); }
     SUBCASE("wrong version") { CHECK(run(context, run_pair(context, scenario::version)) == 0); }
-    SUBCASE("reverse") { CHECK(run(context, run_pair(context, scenario::reverse)) == 0); }
+    SUBCASE("capture resets setup before confirmation") {
+        CHECK(run(context, run_pair(context, scenario::rejected)) == 0);
+    }
+    SUBCASE("reconnect cannot replace a pinned slot") {
+        CHECK(run(context, run_pair(context, scenario::changed_slot)) == 0);
+    }
+    SUBCASE("reverse announces the confirmed address only once") {
+        struct capture_stdout {
+            std::ostringstream output;
+            std::streambuf *previous = std::cout.rdbuf(output.rdbuf());
+            ~capture_stdout() { std::cout.rdbuf(previous); }
+        } capture;
+        CHECK(run(context, run_pair(context, scenario::reverse)) == 0);
+        CHECK(capture.output.str() == "READY 127.9.0.42\n");
+    }
 }
 
 TEST_CASE("tunnel-deadline: silent peer" * doctest::skip()) {

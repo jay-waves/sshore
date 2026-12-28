@@ -46,12 +46,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-16 g++-16 libbpf1 fuse3 libfuse3-dev pkg-config
-      - name: Run Linux native tests
+      - name: Build and test Linux
         run: |
           cmake --preset linux-x64 -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
-          cmake --build --preset linux-x64 --target ssho-native-tests integration-local
+          cmake --build --preset linux-x64
           ctest --preset linux-x64 --no-tests=error
-          ctest --test-dir target/linux-x64 -L integration-local --output-on-failure --no-tests=error
       - name: Test FUSE mounts as the runner in a private mount namespace
         run: |
           sudo unshare --mount --propagation private -- \
@@ -97,14 +96,11 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
-      - name: Build Windows runtime and extract signed drivers
+      - name: Build and test Windows
         run: |
           cmake --preset windows-x64 -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           cmake --build --preset windows-x64
           ctest --preset windows-x64 --no-tests=error
-      - name: Run local integration tests
-        run: |
-          ctest --test-dir target/windows-x64 -L integration-local --output-on-failure --no-tests=error
       - run: cmake --build --preset windows-x64 --target installers
       - name: Show compiler cache stats
         run: sccache --show-stats
@@ -112,12 +108,8 @@ jobs:
         if: github.event_name != 'pull_request'
         shell: pwsh
         run: |
-          cmake --build --preset windows-x64 --target integration
+          cmake --build --preset windows-x64 --target fast-daemon
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          foreach ($component in 'ssho', 'fixture') {
-            cmake --install target/windows-x64 --component $component --prefix "$env:RUNNER_TEMP/ssho-windows-tests"
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
           ./tests/integration/windows_ci_test.ps1
       - uses: actions/upload-artifact@v6
         if: github.event_name != 'pull_request'
