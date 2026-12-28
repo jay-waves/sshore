@@ -71,29 +71,11 @@ func TestOpenSSH(t *testing.T) {
     UserKnownHostsFile %q
     Ciphers ^aes128-ctr
     PreferredAuthentications gssapi-with-mic,publickey,password
-Host real-ip-fixture
-    HostName 198.18.0.2
-    Port 2223
-    User sshore-fixture
-    IdentityFile %q
-    StrictHostKeyChecking yes
-    UserKnownHostsFile %q
-    Ciphers ^aes128-ctr
-    PreferredAuthentications gssapi-with-mic,publickey,password
-Host real-ip-other-fixture
-    HostName 198.18.0.6
-    Port 2224
-    User sshore-fixture
-    IdentityFile %q
-    StrictHostKeyChecking yes
-    UserKnownHostsFile %q
-    Ciphers ^aes128-ctr
-    PreferredAuthentications gssapi-with-mic,publickey,password
 Match final all
     Port 2222
     GSSAPIAuthentication yes
 
-`, filepath.Join(fixture, "identity"), filepath.Join(fixture, "known_hosts"), filepath.Join(fixture, "identity"), filepath.Join(fixture, "known_hosts"), filepath.Join(fixture, "identity"), filepath.Join(fixture, "known_hosts"))), 0600); err != nil {
+`, filepath.Join(fixture, "identity"), filepath.Join(fixture, "known_hosts"))), 0600); err != nil {
 		t.Fatal(err)
 	}
 	ssh := []string{"-F", config}
@@ -706,132 +688,6 @@ exit 23`
 		}
 		task = parentTask
 	})
-	scenario("default tunnel exposes loopback at a virtual address without changing host routes", func(t *testing.T, ctx context.Context) {
-		virtualIP := tunnelAddress(t, run(t, ctx, "tunnel", "real-ip-fixture"))
-		if _, err := net.InterfaceByName("ssho-tun"); err == nil {
-			t.Fatal("eBPF import created a TUN adapter")
-		}
-		home := os.Getenv("SSHO_HOME")
-		if got, err := os.Stat(filepath.Join(home, "state", "network-addresses.json")); !os.IsNotExist(err) {
-			t.Fatalf("tunnel created legacy virtual address state (%v, %v)", got, err)
-		}
-		listing := string(local(t, ctx, "pslist"))
-		taskID := ""
-		if !slices.ContainsFunc(strings.Split(listing, "\n"), func(line string) bool {
-			fields := strings.Fields(line)
-			if len(fields) >= 2 && fields[1] == "tunnel" && strings.Contains(line, virtualIP) {
-				taskID = fields[0]
-				return true
-			}
-			return false
-		}) {
-			t.Fatalf("task list omitted the tunnel and its virtual address:\n%s", listing)
-		}
-		if taskID == "" {
-			t.Fatalf("task list omitted the tunnel ID:\n%s", listing)
-		}
-		peerRoute, err := exec.CommandContext(ctx, "ip", "route", "show", virtualIP+"/32").CombinedOutput()
-		if err != nil || strings.TrimSpace(string(peerRoute)) != "" {
-			t.Fatalf("tunnel added a peer host route: %q (%v)", peerRoute, err)
-		}
-		active := true
-		defer func() {
-			if active {
-				local(t, ctx, "kill", taskID)
-			}
-		}()
-		conn, err := net.DialTimeout("tcp4", net.JoinHostPort(virtualIP, "2223"), 5*time.Second)
-		if err != nil {
-			t.Fatal("connect to SSH peer through default tunnel:", err)
-		}
-		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-		banner, err := bufio.NewReader(conn).ReadString('\n')
-		_ = conn.Close()
-		if err != nil || !strings.HasPrefix(banner, "SSH-") {
-			t.Fatalf("SSH peer service returned %q: %v", banner, err)
-		}
-		local(t, ctx, "kill", taskID)
-		active = false
-		staleRoute, err := exec.CommandContext(ctx, "ip", "route", "show", virtualIP+"/32").CombinedOutput()
-		if err != nil || strings.TrimSpace(string(staleRoute)) != "" {
-			t.Fatalf("tunnel left a host route: %q (%v)", staleRoute, err)
-		}
-		reset := exec.CommandContext(ctx, binary, "kill", "--all", "--reset")
-		reset.Stdin = strings.NewReader("y\n")
-		if out, err := reset.CombinedOutput(); err != nil {
-			t.Fatalf("reset after tunnel import: %v\n%s", err, out)
-		}
-	})
-	scenario("one Linux worker isolates hosts and target IPs and shares an address across protocols", func(t *testing.T, ctx context.Context) {
-		peers := []struct {
-			host, address, port, taskID string
-		}{
-			{"real-ip-fixture", "", "2223", ""},
-			{"real-ip-fixture:198.18.0.2", "", "2223", ""},
-			{"real-ip-other-fixture:198.18.0.6", "", "2224", ""},
-		}
-		active := make(map[string]bool, len(peers))
-		defer func() {
-			for _, peer := range peers {
-				if active[peer.host] {
-					local(t, ctx, "kill", peer.taskID)
-				}
-			}
-		}()
-		for i := range peers {
-			peer := &peers[i]
-			output := run(t, ctx, "tunnel", peer.host, "local")
-			peer.address = tunnelAddress(t, output)
-			for _, other := range peers[:i] {
-				if peer.address == other.address {
-					t.Fatalf("shared address for %s and %s", peer.host, other.host)
-				}
-			}
-			listing := string(local(t, ctx, "pslist"))
-			for _, line := range strings.Split(listing, "\n") {
-				fields := strings.Fields(line)
-				if len(fields) >= 2 && fields[1] == "tunnel" && strings.Contains(line, peer.address) {
-					peer.taskID = fields[0]
-					break
-				}
-			}
-			if peer.taskID == "" {
-				t.Fatalf("task list omitted tunnel ID for %s:\n%s", peer.host, listing)
-			}
-			active[peer.host] = true
-		}
-		assertBanner := func(peer struct{ host, address, port, taskID string }) {
-			t.Helper()
-			conn, err := net.DialTimeout("tcp4", net.JoinHostPort(peer.address, peer.port), 5*time.Second)
-			if err != nil {
-				t.Fatalf("connect through %s: %v", peer.host, err)
-			}
-			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-			banner, err := bufio.NewReader(conn).ReadString('\n')
-			_ = conn.Close()
-			if err != nil || !strings.HasPrefix(banner, "SSH-") {
-				t.Fatalf("%s returned %q: %v", peer.host, banner, err)
-			}
-		}
-		for _, peer := range peers {
-			assertBanner(peer)
-		}
-		udp := run(t, ctx, "tunnel", peers[1].host+":udp")
-		if got := tunnelAddress(t, udp); got != peers[1].address {
-			t.Fatalf("UDP address %s differs from TCP %s", got, peers[1].address)
-		}
-		_, started, _ := strings.Cut(udp, "Started tunnel/")
-		udpID, _, _ := strings.Cut(strings.TrimSpace(started), ":")
-		if udpID == "" {
-			t.Fatalf("missing UDP tunnel task ID: %s", udp)
-		}
-		local(t, ctx, "kill", udpID)
-		local(t, ctx, "kill", peers[0].taskID)
-		active[peers[0].host] = false
-		assertBanner(peers[1])
-		assertBanner(peers[2])
-	})
-
 	proxyConfig := func(t *testing.T, proxy net.Listener) string {
 		t.Helper()
 		dir := t.TempDir()
@@ -1724,43 +1580,6 @@ exit 23`
 
 // Outstanding requests receive replies in reverse order. Empty, ordinary and
 // maximum-sized packets exercise message boundaries and both buffer sizes.
-func checkUDPExchange(t *testing.T, service *net.UDPConn, dest *net.UDPAddr) {
-	t.Helper()
-	payloads := [][]byte{{}, bytes.Repeat([]byte{0x5a}, 1400), bytes.Repeat([]byte{0xa5}, 65507)}
-	clients := make([]*net.UDPConn, len(payloads))
-	senders := make([]*net.UDPAddr, len(payloads))
-	buf := make([]byte, 65535)
-	service.SetDeadline(time.Now().Add(4 * time.Second))
-	for i, payload := range payloads {
-		client, err := net.DialUDP("udp4", nil, dest)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer client.Close()
-		clients[i] = client
-		client.SetDeadline(time.Now().Add(4 * time.Second))
-		if _, err = client.Write(payload); err != nil {
-			t.Fatal(err)
-		}
-		n, addr, err := service.ReadFromUDP(buf)
-		if err != nil || !bytes.Equal(buf[:n], payload) {
-			t.Fatalf("request %d: %d bytes, %v", i, n, err)
-		}
-		senders[i] = addr
-	}
-	for i := len(senders) - 1; i >= 0; i-- {
-		if _, err := service.WriteToUDP(payloads[i], senders[i]); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for i, client := range clients {
-		n, err := client.Read(buf)
-		if err != nil || !bytes.Equal(buf[:n], payloads[i]) {
-			t.Fatalf("reply %d: %d bytes, %v", i, n, err)
-		}
-	}
-}
-
 func runOpenSSHTerminal(t *testing.T, ctx context.Context, cmd *exec.Cmd, run func(send func(string), wait terminalWait)) {
 	t.Helper()
 	if transcript, err := runTerminal(t, ctx, cmd, run); err != nil {

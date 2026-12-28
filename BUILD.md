@@ -122,31 +122,23 @@ handshake and 60-second half-close timers. Run them explicitly with
 `target/windows-x64/bin/ssho-native-tests.exe --no-skip --test-case='tunnel-deadline*'`
 or the corresponding Linux executable.
 
-Build the fixture before running focused integration suites. Use `-R integration-mount`,
-`-R integration-tunnel`, `-R integration-shell` or `-R integration-account` to select a suite.
+Run the same local suites as CI without Docker, a system SSH server or a mounted filesystem.
+Use the matching preset and build directory on Linux.
+
+```sh
+cmake --build --preset windows-x64 --target integration-local
+ctest --test-dir target/windows-x64 -L integration-local --output-on-failure
+```
 
 The [SSH tunnel suite](tests/integration/tunnel_ssh_test.go) runs both native workers
 over loopback for forward TCP. A test peer handles reverse capture acknowledgements
 without installing capture rules. [Linux lease tests](tests/tunnel/pool_linux.cpp)
 use a temporary registry and kernel file locks.
 
-```sh
-cmake --build --preset windows-x64 --target integration
-ctest --test-dir target/windows-x64 -L integration --output-on-failure
-SSHO_HOME="$PWD/dist/dev/home" SSHO_ID= target/windows-x64/bin/ssho --version
-```
-
-Run [integration scenarios](tests/integration/) in the Fedora OpenSSH/FUSE fixture with
-`tests/integration/ssh_docker.sh --ci`.
-Windows fixture setup and focused test commands are
-documented in the integration tests and CI workflow.
-
-The Docker fixture currently runs `tests_test.TestOpenSSH` (all its scenarios) and
-`tests_test.TestShellCgroup` from [integration](tests/integration/), plus
-`TestTerminalSession`, `TestTerminalSlowAttach` and `TestTerminalWorkerLifecycle` from
-[`cmd/ssho`](cmd/ssho/session_linux_test.go). These require the fixture's OpenSSH servers,
-network namespaces, FUSE device or delegated cgroup setup. Other Linux integration tests
-are not Docker-dependent and can run through CTest or `go test` with their own fixtures.
+For optional Linux system tests run `tests/integration/ssh_docker.sh`. The isolated Fedora
+container runs OpenSSH on loopback, real FUSE mounts and terminal tests with delegated cgroups.
+For Windows system tests and the separate `integration-shell` suite, build the `integration`
+target. See the [CI workflow](.github/workflows/ci.yml) for Windows fixture setup.
 
 For Windows worker crash recovery, set `SSHO_TEST_WINDOWS_CLIENT` to the absolute path
 of the built `ssho.exe` beside `ssho-pty.exe` and run

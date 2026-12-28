@@ -1,5 +1,5 @@
 FROM fedora:45
-RUN dnf install -y iproute openssh-server procps-ng nmap-ncat hostname \
+RUN dnf install -y openssh-server procps-ng nmap-ncat hostname \
         fuse3 sudo libcap libbpf libstdc++ shadow-utils && \
     dnf clean all && \
     useradd --create-home --shell /bin/sh --password '*' sshore-fixture

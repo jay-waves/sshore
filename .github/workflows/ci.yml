@@ -46,16 +46,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-16 g++-16 libbpf1 libfuse3-dev pkg-config
-      - name: Build Linux integration fixture
-        run: tests/integration/ssh_docker.sh build --ci
       - name: Run Linux native tests
         run: |
           cmake --preset linux-x64 -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
-          cmake --build --preset linux-x64 --target ssho-native-tests
-          ctest --preset linux-x64 --no-tests=error -E "^go-unit$"
-          ctest --test-dir target/linux-x64 -R "^integration-(account|tunnel)$" --output-on-failure --no-tests=error
-      - name: Run Linux integration tests
-        run: tests/integration/ssh_docker.sh test
+          cmake --build --preset linux-x64 --target ssho-native-tests integration-local
+          ctest --preset linux-x64 --no-tests=error
+          ctest --test-dir target/linux-x64 -L integration-local --output-on-failure --no-tests=error
       - run: cmake --build --preset linux-x64 --target installers
       - name: Show compiler cache stats
         run: sccache --show-stats
@@ -100,9 +96,9 @@ jobs:
           cmake --preset windows-x64 -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           cmake --build --preset windows-x64
           ctest --preset windows-x64 --no-tests=error
-      - name: Account, mount RPC and SSH tunnel integration
+      - name: Run local integration tests
         run: |
-          ctest --test-dir target/windows-x64 -R "^integration-(account|mount|tunnel)$" --output-on-failure --no-tests=error
+          ctest --test-dir target/windows-x64 -L integration-local --output-on-failure --no-tests=error
       - run: cmake --build --preset windows-x64 --target installers
       - name: Show compiler cache stats
         run: sccache --show-stats

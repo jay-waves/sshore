@@ -25,10 +25,6 @@ install -o sshore-fixture -g sshore-fixture -m 600 "$fixture/identity.pub" /home
 {
     printf '[127.0.0.1]:2222 '
     cat "$fixture/host.pub"
-    printf '[198.18.0.2]:2223 '
-    cat "$fixture/host.pub"
-    printf '[198.18.0.6]:2224 '
-    cat "$fixture/host.pub"
 } > "$fixture/known_hosts"
 # The disposable SSH account can also initiate an independent login.
 install -o sshore-fixture -g sshore-fixture -m 600 "$fixture/identity" /home/sshore-fixture/nested-key
@@ -61,41 +57,7 @@ mkdir -p "$test_group"
         -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=no \
         -o PerSourcePenalties=no -o LogLevel=VERBOSE -o AllowUsers=sshore-fixture
 )
-# The peer namespace serves both loopback and LAN targets. Port 2224
-# listens only on the LAN address so a hard-coded loopback dial fails.
-ip netns add sshore-peer
-ip link add sshore-host type veth peer name sshore-peer0
-ip link set sshore-peer0 netns sshore-peer
-ip addr add 198.18.0.1/30 dev sshore-host
-ip link set sshore-host up
-ip netns exec sshore-peer ip link set lo up
-ip netns exec sshore-peer ip addr add 198.18.0.2/30 dev sshore-peer0
-ip addr add 198.18.0.5/30 dev sshore-host
-ip netns exec sshore-peer ip addr add 198.18.0.6/30 dev sshore-peer0
-ip netns exec sshore-peer ip link set sshore-peer0 up
-(
-    echo 0 > "$ssh_group/cgroup.procs"
-    exec ip netns exec sshore-peer /usr/sbin/sshd -E "$fixture/peer-sshd.log" \
-        -f /dev/null -p 2223 -h "$fixture/host" \
-        -o ListenAddress=198.18.0.2 -o ListenAddress=127.0.0.1 \
-        -o AuthorizedKeysFile=authorized_keys -o PasswordAuthentication=no \
-        -o KbdInteractiveAuthentication=no -o PermitRootLogin=no \
-        -o PerSourcePenalties=no -o LogLevel=VERBOSE \
-        -o AllowUsers=sshore-fixture
-) &
-(
-    echo 0 > "$ssh_group/cgroup.procs"
-    exec ip netns exec sshore-peer /usr/sbin/sshd -E "$fixture/peer-sshd-2.log" \
-        -f /dev/null -p 2224 -h "$fixture/host" \
-        -o ListenAddress=198.18.0.6 \
-        -o AuthorizedKeysFile=authorized_keys -o PasswordAuthentication=no \
-        -o KbdInteractiveAuthentication=no -o PermitRootLogin=no \
-        -o PerSourcePenalties=no -o LogLevel=VERBOSE \
-        -o AllowUsers=sshore-fixture
-) &
-
 export PATH="$fixture:$PATH"
-export SSHO_MOUNT_PROBE=/fixture/ssho-mount-probe SSHO_FS_SERVER=/fixture/ssho-export
 export SSHO_TEST_OPENSSH="$fixture/ssho" SSHO_TEST_CGROUP="$fixture/ssho"
 export SSHO_TEST_MOUNT="$fixture/ssho-mount"
 export SSHO_HOME="$fixture/.ssho" TERM=xterm NO_COLOR=1

@@ -8,15 +8,18 @@ function(integration_test suite pattern)
 endfunction()
 
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/tmp")
-integration_test(account "^TestServiceProtocol$" "SSHO_TEST_CLIENT=${client}")
+integration_test(account "^Test(CLI|ServiceProtocol)$" "SSHO_TEST_CLIENT=${client}")
+integration_test(ssh "^Test(SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication)$")
 integration_test(tunnel "^Test(Tunnel|WSLVSock)"
     "SSHO_CAPTURE=$<TARGET_FILE:ssho-capture>" "SSHO_FORWARD=$<TARGET_FILE:ssho-forward>")
 integration_test(mount "^Test(NativeMount.*)$"
     "TMP=${CMAKE_BINARY_DIR}/tmp" "TEMP=${CMAKE_BINARY_DIR}/tmp"
     "SSHO_MOUNT_PROBE=$<TARGET_FILE:ssho-mount-probe>" "SSHO_FS_SERVER=$<TARGET_FILE:ssho-export>")
 
-set(pattern "CLI|ServiceProtocol|MountWorkerShutdown|ReverseMountDisconnect")
-string(APPEND pattern "|NativeMount.*|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication")
+set_property(TEST integration-account integration-ssh integration-tunnel integration-mount
+    APPEND PROPERTY LABELS integration-local)
+add_custom_target(integration-local DEPENDS ssho ssho-export ssho-mount-probe ssho-capture ssho-forward)
+set(pattern "MountWorkerShutdown|ReverseMountDisconnect")
 if(WIN32)
     string(APPEND pattern "|WindowsWorkerTerminal|WindowsConPTY|WindowsInventoryReadPreservesDatabasePermissions|WindowsBreakaway"
         "|WindowsInstallWaitsForExecutable|WindowsMount.*")
@@ -28,17 +31,16 @@ if(WIN32)
 else()
     string(APPEND pattern "|OpenSSH|ShellCgroup")
 endif()
-integration_test(shell "^Test(PlainShellReuse|WindowsWorkerTerminal|WindowsConPTY|WindowsBreakaway|ServiceProtocol)$"
+integration_test(shell "^Test(PlainShellReuse|WindowsWorkerTerminal|WindowsConPTY|WindowsBreakaway)$"
     "SSHO_TEST_CLIENT=${client}" ${shell_env})
 
 file(WRITE "${CMAKE_BINARY_DIR}/pattern" "^Test(${pattern})$")
 set(test_exe "${bin}/integration.test${CMAKE_EXECUTABLE_SUFFIX}")
 install(PROGRAMS "${test_exe}" DESTINATION . COMPONENT fixture)
 install(FILES "${CMAKE_BINARY_DIR}/pattern" DESTINATION . COMPONENT fixture)
-install(TARGETS ssho-mount-probe RUNTIME DESTINATION . COMPONENT fixture)
 add_custom_target(integration
     COMMAND ${go_cmd} test -tags=integration -c -o "${test_exe}" ./tests/integration
-    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" DEPENDS runtime ssho-mount-probe VERBATIM)
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" DEPENDS runtime VERBATIM)
 if(WIN32)
     add_dependencies(integration fast-daemon)
 else()
