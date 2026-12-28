@@ -17,6 +17,25 @@ set(wolf_sources ssh internal log io port ossh)
 list(TRANSFORM wolf_sources PREPEND "${wolfssh_SOURCE_DIR}/src/")
 list(TRANSFORM wolf_sources APPEND ".c")
 add_library(wolf-client STATIC ${crypto} ${wolf_sources})
+# Use wolfCrypt's runtime CPU dispatch. Keep the C compiler's baseline at x64.
+if(MSVC)
+    enable_language(ASM_MASM)
+    set(wolf_asm_ext asm)
+    set_property(SOURCE "${wolfssl_SOURCE_DIR}/wolfcrypt/src/aes_x86_64_asm.asm"
+        APPEND PROPERTY COMPILE_DEFINITIONS HAVE_INTEL_AVX512 HAVE_INTEL_VAES)
+else()
+    enable_language(ASM)
+    set(wolf_asm_ext S)
+    set_property(SOURCE "${wolfssl_SOURCE_DIR}/wolfcrypt/src/aes.c"
+        APPEND PROPERTY COMPILE_OPTIONS -maes)
+endif()
+target_sources(wolf-client PRIVATE "${wolfssl_SOURCE_DIR}/wolfcrypt/src/cpuid.c")
+foreach(module aes aes_x86_64 sha256 sha512)
+    target_sources(wolf-client PRIVATE
+        "${wolfssl_SOURCE_DIR}/wolfcrypt/src/${module}_asm.${wolf_asm_ext}")
+endforeach()
+target_compile_definitions(wolf-client PUBLIC WOLFSSL_X86_64_BUILD WOLFSSL_AESNI
+    USE_INTEL_SPEEDUP NO_CURVED25519_X64)
 target_include_directories(wolf-client PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/common/wolf" "${wolfssl_SOURCE_DIR}" "${wolfssh_SOURCE_DIR}")
 target_compile_definitions(wolf-client PUBLIC WOLFSSL_USER_SETTINGS NO_WOLFSSH_SERVER)
