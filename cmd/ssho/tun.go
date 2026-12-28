@@ -1,20 +1,19 @@
 package main
 
 import (
-	"context"
-	"fmt"
-	"io"
-	"strings"
 	"bufio"
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"os/exec"
-	"crypto/sha256"
-	"errors"
-	"net/netip"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
