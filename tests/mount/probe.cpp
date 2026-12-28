@@ -321,6 +321,10 @@ static void check_open_stat(mount_client &remote) {
     if (remote.read(file, 0, data, sizeof data) != 6 || str_view(data, 6) != "abcdef")
         throw std::runtime_error("invalid open-stat handle");
     remote.close(file);
+    if (remote.open("/document", file) || remote.read(file, 2, data, 3) != 3 ||
+        str_view(data, 3) != "cde" || remote.metrics().read_hits != 2)
+        throw std::runtime_error("invalid inline read on reopen");
+    remote.close(file);
 }
 
 int serve_mount(mount_client &remote, std::string fixture, mount_lifetime &lifetime) {

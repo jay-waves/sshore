@@ -505,7 +505,8 @@ func TestNativeMountOpenStat(t *testing.T) {
 		}
 	}
 	stats := runNativeStream(t, root, "open-stat", "--read-only")
-	if stats[rpcOpen].requests != 2 || stats[rpcLookup].requests != 1 {
+	if stats[rpcOpen].requests != 3 || stats[rpcLookup].requests != 1 ||
+		stats[rpcRead].requests != 0 || stats[rpcClose].requests != 0 {
 		t.Fatalf("unexpected round trip: %v", stats)
 	}
 }

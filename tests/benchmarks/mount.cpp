@@ -49,7 +49,7 @@ operation_type select_operation(str_view name) {
             if (!entries || (*entries)->size() != 2)
                 throw std::runtime_error("incorrect listing");
         };
-    if (name == "open-small-read")
+    if (name == "open-small-read" || name == "ro-open-small-read")
         return [](mount_client &remote, usize) {
             file_id small{};
             char data[14]{};

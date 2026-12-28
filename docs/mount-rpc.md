@@ -1,4 +1,4 @@
-# Mount RPC v2
+# Mount RPC v3
 
 The [client](../mount/mount_client.cpp) and [exporter](../mount/mount_server.cpp)
 use one private RPC stream per mount. Upgrade both workers together. There is no
@@ -40,21 +40,30 @@ pending I/O. Once mounted, MOUNTED announces the local path on the same stream.
 RPC uses the existing big-endian frame, opaque nonzero 64-bit handles, attribute
 fields and result codes to share the exporter directly. No SFTP client library participates
 in the RPC exchange. A frame carries a 32-bit remaining length, a byte opcode and a 32-bit
-request ID. HELLO uses ID 2, a selector string and a feature byte.
+request ID. HELLO uses ID 3, a selector string and a feature byte.
 Use an empty selector locally, access letter plus root for direct mounts, or peer for reverse
 mounts. READY returns the mount identity string and a 32-bit watch availability flag.
 Bit 0 requests notifications on read-only exports. Bit 1 enables Snappy. ID zero is reserved for directory changes.
 An empty path invalidates all subscriptions. Drain buffered events before using cached
 metadata, even between exchanges. Never switch protocols midstream. Peers using the
-previous string handle format fail negotiation before opening any files.
+previous protocol versions fail negotiation before opening any files.
 
 Each mount session keeps one Corosio event loop running. The filesystem caller holds
-the session lease while Capy completes the batch and wakes it. SSH operations use an
+the session lease while Capy completes the batch and wakes it. Create the root task inside
+the call to the Capy launcher so the frame uses its recycling allocator. SSH operations use an
 asynchronous deadline. Reverse pipes use blocking platform calls with their own timeout.
 
 The [operation codes](../mount/fs_rpc.hpp) and [Capy exchange](../mount/fs_rpc_client.hpp)
 define the wire format. Strings have a 32-bit byte length. A file OPEN sends flags, mode
-and path. A directory creation sends the directory flag and path. LOOKUP sends a byte
+and path. On read-only mounts the prefetch flag adds a 64-bit handle to release before
+opening the new path (zero for none). The server may append a complete regular file of up
+to 16 KiB after the attributes. A failed or short speculative read leaves the normal handle
+usable. The client copies the payload into its bounded read cache under the existing watch
+and expiry rules. Larger requests still use READ to check for growth. Only the most recent
+inline handle can defer CLOSE until the next prefetch OPEN or disconnect. Windows metadata-only
+opens skip prefetch. Writable mounts keep explicit READ and CLOSE operations.
+
+A directory creation sends the directory flag and path. LOOKUP sends a byte
 selector and target. REMOVE and RENAME prefix their paths with one boolean byte for
 directory and replacement respectively. SETATTR sends options, target and selected
 attribute fields. The handle option selects an open file instead of a path.
@@ -79,7 +88,7 @@ length or a byte string. SYNC and CLOSE take a single handle.
   alone makes no durability promise.
 - Treat a lost mutation reply as an unknown outcome. Never retry it automatically.
   Unlike [NFSv4.1 sessions](https://www.rfc-editor.org/rfc/rfc8881#section-2.10.6),
-  v2 has no persistent replay cache. Discard handles and cached state on disconnect.
+  v3 has no persistent replay cache. Discard handles and cached state on disconnect.
 - Keep writable metadata uncached until invalidation is wired up. Do not infer EOF from
   cached size alone. A directory listing is not an atomic snapshot.
 

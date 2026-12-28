@@ -66,7 +66,7 @@ class read_cache {
     }
 
     void remember(Handle owner, u64 offset, std::span<const char> data) {
-        if (data.size() < 4096 || data.size() > 128 * 1024)
+        if (data.empty() || data.size() > 128 * 1024)
             return;
         auto &block = windows[next++ % windows.size()];
         block.bytes.assign(data.begin(), data.end());

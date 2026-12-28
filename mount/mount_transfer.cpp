@@ -146,7 +146,7 @@ int mount_client::read(file_id handle, u64 offset, char *out, size_t size) {
         if (size)
             queue.yield(guard, size > 4096);
     }
-    if (!writable && epoch == generation)
+    if (!writable && done >= 4096 && epoch == generation)
         reads.remember(handle, offset, {out, static_cast<size_t>(done)});
     return done;
 }

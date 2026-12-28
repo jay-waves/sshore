@@ -61,20 +61,20 @@ TEST_CASE("mount RPC matches fragmented replies by ID and stops on malformed str
     };
     stream.reply(rpc::result(directory_change), 0, 10);
     stream.input.append("\0\0\0\1/", 5);
-    data(4);
+    data(rpc::version + 2);
     vec<u32> order;
     bool valid{};
-    SUBCASE("reverse order") { data(3); valid = true; }
+    SUBCASE("reverse order") { data(rpc::version + 1); valid = true; }
     SUBCASE("noncanonical notification") {
         stream.reply(rpc::result(directory_change), 0, 12);
         stream.input.append("\0\0\0\3/..", 7);
     }
     SUBCASE("reserved ID") { data(0); }
-    SUBCASE("duplicate") { data(4); }
-    SUBCASE("unknown ID") { data(5); }
-    SUBCASE("oversized") { stream.reply(rpc::result::data, 3, rpc::max_frame + 1); }
-    SUBCASE("wrong operation") { stream.reply(rpc::result::last, 3); }
-    SUBCASE("truncated body") { stream.reply(rpc::result::data, 3, 10); }
+    SUBCASE("duplicate") { data(rpc::version + 2); }
+    SUBCASE("unknown ID") { data(rpc::version + 3); }
+    SUBCASE("oversized") { stream.reply(rpc::result::data, rpc::version + 1, rpc::max_frame + 1); }
+    SUBCASE("wrong operation") { stream.reply(rpc::result::last, rpc::version + 1); }
+    SUBCASE("truncated body") { stream.reply(rpc::result::data, rpc::version + 1, 10); }
     if (valid) {
         CHECK(run(context, pipeline(stream, order)) == 0);
         CHECK(order == vec<u32>{42, 1, 0});

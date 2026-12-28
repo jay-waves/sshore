@@ -179,9 +179,13 @@ struct session {
         auto flags = in.number();
         if (flags == rpc::directory)
             return mutate(in, mutation::mkdir, id);
+        const bool prefetch = read_only && flags == (rpc::read | rpc::prefetch);
+        if (prefetch) flags = rpc::read;
         bool writable_on_create = (in.number() & 0200) != 0;
         auto name = in.string();
+        const auto release = prefetch ? in.number<u64>() : 0;
         in.finish();
+        if (release && !files.erase(release)) throw failure{rpc::code::failure};
         auto path = resolve_path(name);
         const bool write = flags & rpc::write;
         if (write && read_only)
@@ -195,7 +199,17 @@ struct session {
         const auto key = ++next;
         reply out(u8(rpc::result::extended), id);
         out.wide(key);
-        const auto extent = out.attributes(f);
+        const auto st = f.stat();
+        out.attributes(st.size, st.mode, st.atime, st.mtime);
+        const auto extent = st.size;
+        if (prefetch && extent && extent <= rpc::inline_limit && (st.mode & 0170000) == 0100000) {
+            // A failed or short speculative read must not change OPEN semantics.
+            const auto base = out.data.size();
+            out.data.resize_and_overwrite(base + extent, [&](char *dst, usize) noexcept {
+                auto n = f.read(0, {dst + base, usize(extent)});
+                return n && *n == extent ? base + usize(extent) : base;
+            });
+        }
         files.emplace(key, entry{std::move(f), flags, extent});
         return out;
     }

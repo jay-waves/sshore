@@ -114,7 +114,7 @@ class metadata_pool {
             return 0;
         }
         auto file = std::make_shared<remote_file>(remote);
-        if (int rc = remote.open(path, file->id))
+        if (int rc = remote.open(path, file->id, O_RDONLY, 0, mount_client::intent::metadata))
             return rc;
         out = std::move(file);
         if (entries.size() < 64) {

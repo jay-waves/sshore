@@ -3,7 +3,7 @@
 #include "mount_protocol.hpp"
 
 namespace ssho::rpc {
-inline constexpr u32 version = 2;
+inline constexpr u32 version = 3;
 inline constexpr u32 max_frame = 1024 * 1024;
 inline constexpr unsigned window = 64;
 inline constexpr u32 attr_size = 1, attr_mode = 4, attr_times = 8;
@@ -39,5 +39,6 @@ constexpr bool accepts(op request, result reply) {
     }
 }
 inline constexpr u32 read = 1, write = 2, append = 4, create = 8, truncate = 16,
-                     exclusive = 32, directory = 64;
+                     exclusive = 32, directory = 64, prefetch = 128;
+inline constexpr u32 inline_limit = 16 * 1024;
 } // namespace ssho::rpc

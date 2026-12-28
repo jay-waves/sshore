@@ -99,7 +99,8 @@ class mount_client {
     void stop_prefetch();
     u64 metadata_epoch();
     int check_empty(const str &);
-    int open(const str &, file_id &, int flags = 0, unsigned mode = 0);
+    enum class intent { data, metadata };
+    int open(const str &, file_id &, int flags = 0, unsigned mode = 0, intent = intent::data);
     result<bool, int> match_sha256(const str &, const arr<u8, 32> &);
     int space(filesystem_space &);
     int fstat(file_id, attrs &);

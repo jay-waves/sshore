@@ -111,3 +111,22 @@ Bytes are cumulative requests, not live memory. The drive row varied with pool r
 | Client open string | 1 | 31 |
 | Export session::open including string growth | 3 | 124 |
 | Export dispatch string reserve | 1 | 31 |
+
+### RPC v3 small reads
+
+Use `solo-ro-open-small-read` for a read-only export. The original `solo-open-small-read`
+still uses a writable export. All measurements below use local IPC on WSL2, without SSH.
+
+Moving task creation inside the Capy launcher removed the repeated 384-byte root frame
+allocations. On 2,000 writable iterations Heaptrack counted 17,076 client allocations
+before and 11,585 after that change alone. Capy still allocates while warming its pools.
+
+On a read-only export with the launcher fix, 10,000 iterations before merging RPCs gave
+163 µs p50 and 360 µs p99 in one run. After merging, the median across three runs was
+69 µs p50 and 165 µs p99. Voluntary context switches fell from 15 to 5 per operation
+across both processes. The 14-byte read fits entirely in the OPEN payload.
+
+Heaptrack recorded 81,604 client allocations over 20,000 read-only iterations after
+merging. Four stacks occurred on every iteration (request, callback, metadata and
+handle tracking). Pool allocations included 510 blocks of 512 bytes and 1,020 of 256
+bytes in total. With a paced download, tail latency still reached milliseconds.

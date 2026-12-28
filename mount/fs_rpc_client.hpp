@@ -37,7 +37,10 @@ struct response {
 class request {
     str bytes = str(9, 0);
 public:
-    explicit request(op code) { bytes[4] = char(code); }
+    explicit request(op code, usize capacity = 0) {
+        if (capacity) bytes.reserve(capacity);
+        bytes[4] = char(code);
+    }
     op code() const { return op(u8(bytes[4])); }
     request &byte(u8 value) {
         bytes.push_back(char(value));
@@ -79,9 +82,10 @@ inline request lookup_request(lookup mode, str_view target) {
     r.byte(u8(mode)).string(target);
     return r;
 }
-inline request open_file(str_view path, u32 flags, u32 mode = 0644) {
-    request r(op::open);
+inline request open_file(str_view path, u32 flags, u32 mode = 0644, u64 release = 0) {
+    request r(op::open, 9 + 12 + path.size() + ((flags & prefetch) ? 8 : 0));
     r.number(flags).number(mode).string(path);
+    if (flags & prefetch) r.wide(release);
     return r;
 }
 inline request read_at(u64 handle, u64 offset, u32 length) {

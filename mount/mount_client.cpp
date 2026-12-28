@@ -84,6 +84,7 @@ struct mount_client::connection {
     mount_stream stream;
     rpc::client<mount_stream> peer;
     bool failed{};
+    file_id inline_file{}, pending_close{};
     usize peak{};
     struct counters { u64 started{}, completed{}, errors{}, sent{}, received{}, total_ns{}, max_ns{}; };
     arr<counters, 256> totals{};
@@ -113,15 +114,16 @@ struct mount_client::connection {
         if (winner.index() != 1) co_return {std::make_error_code(std::errc::timed_out)};
         co_return {ec};
     }
-    bool drive(csio::io_context &context, task<results<>> work) {
+    bool drive(csio::io_context &context, auto make_work) {
         if (failed) return false;
+        // Construct the root task only after run_async installs its frame allocator.
         capy::run_async(context.get_executor(), [this](auto result) noexcept {
             if constexpr (std::is_same_v<decltype(result), std::exception_ptr>)
                 failed = bool(result);
             else
                 failed = bool(std::get<0>(result));
             done.release();
-        })(stream.channel ? bounded(std::move(work)) : std::move(work));
+        })(stream.channel ? bounded(make_work()) : make_work());
         done.acquire();
         if (failed) stream.cancel();
         return !failed;
@@ -170,7 +172,7 @@ int mount_client::exchange(std::span<request> batch, const callback &consume) {
             consume(i - (batch.front().code() == op::watch), r);
         r.finish();
     };
-    return wire->drive(context, wire->peer.exchange(batch, receive, !socket)) ? 0 : -EIO;
+    return wire->drive(context, [&] { return wire->peer.exchange(batch, receive, !socket); }) ? 0 : -EIO;
 }
 
 int mount_client::call(request req, const callback &consume) {
@@ -195,7 +197,7 @@ bool mount_client::poll_events() {
     for (usize i = 0; i < 2 * watch_limit; ++i) {
         int ready = wire->stream.available();
         if (!ready) return true;
-        if (ready < 0 || !wire->drive(context, wire->peer.read_event())) return false;
+        if (ready < 0 || !wire->drive(context, [&] { return wire->peer.read_event(); })) return false;
     }
     invalidate({});
     return true;
@@ -427,7 +429,7 @@ int mount_client::read_directory(const str &path, listing *items, std::stop_toke
     return !items && found ? -ENOTEMPTY : 0;
 }
 
-int mount_client::open(const str &path, file_id &handle, int flags, unsigned mode) {
+int mount_client::open(const str &path, file_id &handle, int flags, unsigned mode, intent use) {
     if (!writable && flags != O_RDONLY) return -EROFS;
     auto guard = queue.acquire();
     auto subscription = watch(mount_parent(path));
@@ -439,10 +441,23 @@ int mount_client::open(const str &path, file_id &handle, int flags, unsigned mod
     if (flags & O_APPEND) access |= rpc::append;
     file_id file{};
     opt<attrs> info;
-    int rc = call(std::move(subscription), rpc::open_file(path, access, mode), [&](u32, response &r) {
+    const bool preload = !writable && use == intent::data;
+    if (preload) access |= rpc::prefetch;
+    auto req = rpc::open_file(path, access, mode, wire->pending_close);
+    if (preload) wire->pending_close = 0;
+    int rc = call(std::move(subscription), std::move(req), [&](u32, response &r) {
         file = r.number<u64>();
         if (!file) throw std::runtime_error("invalid file handle");
         info = describe(r);
+        if (preload && !r.body.empty()) {
+            if (!info || r.body.size() != info->filesize || r.body.size() > rpc::inline_limit)
+                throw std::runtime_error("invalid inline file");
+            if (epoch == generation) {
+                reads.remember(file, 0, r.body);
+                wire->inline_file = file;
+            }
+            r.body = {};
+        }
     });
     if (rc) return rc;
     if (!info || info->directory) {
@@ -568,6 +583,11 @@ void mount_client::close(file_id handle) {
     handle_dirs.erase(handle);
     cache.forget(handle);
     reads.forget(handle);
+    // At most one read-only handle survives until the next OPEN or disconnect.
+    if (handle && handle == wire->inline_file && !wire->pending_close) {
+        wire->pending_close = handle;
+        return;
+    }
     call(request(op::close).wide(handle));
 }
 } // namespace ssho
