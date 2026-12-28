@@ -132,6 +132,11 @@ cmake --build --preset windows-x64 --target integration-local
 ctest --test-dir target/windows-x64 -L integration-local --output-on-failure
 ```
 
+The [SSH suite](tests/integration/ssh_trust_policy_test.go) uses temporary keys and a Go SSH
+server on loopback for CLI ping, trust policy and public key authentication. It does not exercise
+system OpenSSH login or remote account provisioning. The Windows system tests check shared
+`copy-id` file permissions in a temporary directory.
+
 The [SSH tunnel suite](tests/integration/tunnel_ssh_test.go) runs both native workers
 over loopback for forward TCP. A test peer handles reverse capture acknowledgements
 without installing capture rules. [Linux lease tests](tests/tunnel/pool_linux.cpp)

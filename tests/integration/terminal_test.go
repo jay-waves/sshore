@@ -5,20 +5,12 @@ package tests_test
 import (
 	"bufio"
 	"io"
-	"os"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
 )
-
-func requireFile(t *testing.T, path, want string) {
-	t.Helper()
-	if got, err := os.ReadFile(path); err != nil || string(got) != want {
-		t.Fatalf("read %s: %q, %v", path, got, err)
-	}
-}
 
 // Most markers are complete output lines. Prompts have no newline.
 type terminalWait func(marker string, prompt ...bool) string

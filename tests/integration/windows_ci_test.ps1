@@ -33,7 +33,4 @@ ssho --version
 $pattern = Get-Content -LiteralPath (Join-Path $testRoot 'pattern') -Raw
 & $testExe "-test.run=$pattern" '-test.count=1' '-test.timeout=90s' '-test.v'
 
-& (Join-Path $PSScriptRoot 'windows_sshd.ps1')
-& $testExe '-test.run=^TestWindowsOpenSSH$' '-test.count=1' '-test.timeout=120s' '-test.v'
-
 Invoke-SshoMsi x

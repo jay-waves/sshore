@@ -18,13 +18,35 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sshconfig"
 	"golang.org/x/crypto/ssh"
 )
+
+func TestSSHPing(t *testing.T) {
+	binary := integrationClient(t)
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := trustFixture(t, &ssh.ServerConfig{NoClientAuth: true}, host, "", host.PublicKey(), nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	args := append([]string{"ping", opts.Host, "--count", "3"}, opts.Args...)
+	out, err := exec.CommandContext(ctx, binary, args...).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "(3 samples)") {
+		t.Fatalf("ping: %s (%v)", out, err)
+	}
+}
 
 func TestSSHHostCertificateTrust(t *testing.T) {
 	authorities := make(map[int]ssh.Signer, 2)
@@ -293,7 +315,6 @@ func (c sshReplyCounter) Write(p []byte) (int, error) {
 
 func trustFixture(t *testing.T, config *ssh.ServerConfig, host ssh.Signer, marker string, trusted ssh.PublicKey, writes *atomic.Uint32) sshio.Options {
 	t.Helper()
-	t.Helper()
 	config.AddHostKey(host)
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -307,7 +328,8 @@ func trustFixture(t *testing.T, config *ssh.ServerConfig, host ssh.Signer, marke
 			if writes != nil {
 				raw = sshReplyCounter{raw, writes}
 			}
-			if conn, _, _, err := ssh.NewServerConn(raw, config); err == nil {
+			if conn, _, requests, err := ssh.NewServerConn(raw, config); err == nil {
+				ssh.DiscardRequests(requests)
 				conn.Close()
 			}
 		}

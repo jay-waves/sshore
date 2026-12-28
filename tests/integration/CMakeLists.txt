@@ -9,7 +9,8 @@ endfunction()
 
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/tmp")
 integration_test(account "^Test(CLI|ServiceProtocol)$" "SSHO_TEST_CLIENT=${client}")
-integration_test(ssh "^Test(SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication)$")
+integration_test(ssh "^Test(SSHPing|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication)$"
+    "SSHO_TEST_CLIENT=${client}")
 integration_test(tunnel "^Test(Tunnel|WSLVSock)"
     "SSHO_CAPTURE=$<TARGET_FILE:ssho-capture>" "SSHO_FORWARD=$<TARGET_FILE:ssho-forward>")
 integration_test(mount "^Test(NativeMount.*)$"
@@ -22,8 +23,8 @@ add_custom_target(integration-local DEPENDS ssho ssho-export ssho-mount-probe ss
 set(mount_pattern "MountWorkerShutdown|ReverseMountDisconnect")
 if(WIN32)
     set(pattern "${mount_pattern}")
-    string(APPEND pattern "|WindowsWorkerTerminal|WindowsConPTY|WindowsInventoryReadPreservesDatabasePermissions|WindowsBreakaway"
-        "|WindowsMount.*")
+    string(APPEND pattern "|WindowsWorkerTerminal|WindowsConPTY|WindowsInventoryReadPreservesHistoryPermissions|WindowsBreakaway"
+        "|WindowsCopyID|WindowsMount.*")
     add_custom_target(fast-daemon
         COMMAND ${go_cmd} build -tags=testclock -o "${bin}/fast-daemon.exe" ./cmd/ssho
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" VERBATIM)
