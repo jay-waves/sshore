@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -29,10 +30,16 @@ func InheritPipe(cmd *exec.Cmd, pipe *os.File) (uintptr, error) {
 
 func DetachAccountDaemon(cmd *exec.Cmd) {
 	// CREATE_NO_WINDOW still allocates a console host. The daemon only uses pipes and sockets.
-	// OpenSSH closes its session job when the setup command exits.
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_BREAKAWAY_FROM_JOB,
+	// OpenSSH closes its session job on exit. Request breakaway only when
+	// permitted: a restrictive job rejects CreateProcess with access denied.
+	flags := uint32(windows.DETACHED_PROCESS)
+	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	if windows.QueryInformationJobObject(0, windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits)), nil) == nil &&
+		limits.BasicLimitInformation.LimitFlags&windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK != 0 {
+		flags |= windows.CREATE_BREAKAWAY_FROM_JOB
 	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: flags}
 }
 
 // Retain a wait-only handle across authenticated shutdown. The owner lock can be

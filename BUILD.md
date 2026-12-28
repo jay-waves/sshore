@@ -86,6 +86,10 @@ Capture uses `WinDivert.dll`.
 
 ### Experimental Glaze support
 
+CI caches FetchContent source directories separately from sccache. Exact hits use
+disconnected configuration. Keys rotate weekly for floating branches and change
+with dependency declarations.
+
 [Glaze.cmake](cmake/Glaze.cmake) is outside the build graph. Normal builds do not fetch Glaze.
 For a local experiment, include the module and link only the experimental target to
 `glaze::glaze`. It uses the project C++23 standard with reflection and forced inlining disabled.
