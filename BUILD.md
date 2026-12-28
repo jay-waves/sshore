@@ -133,7 +133,9 @@ ctest --test-dir target/windows-x64 -L integration-local --output-on-failure
 ```
 
 The [SSH suite](tests/integration/ssh_trust_policy_test.go) uses temporary keys and a Go SSH
-server on loopback for CLI ping, trust policy and public key authentication. It does not exercise
+server on loopback for CLI ping, trust policy and public key authentication. The mount and tunnel
+CLI tests reject a temporary key and verify that no task remains after the failed login.
+They do not exercise
 system OpenSSH login or remote account provisioning. The Windows system tests check shared
 `copy-id` file permissions in a temporary directory.
 

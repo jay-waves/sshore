@@ -408,6 +408,9 @@ func (p remoteMountPath) Native(relative string) (string, error) {
 		return `\\` + strings.ReplaceAll(unc, "/", `\`), nil
 	}
 	drive, tail, _ := strings.Cut(strings.TrimPrefix(name, "/"), "/")
+	if p.root == "/" && len(drive) == 1 && driveLetter(drive[0]) {
+		drive = strings.ToUpper(drive) + ":"
+	}
 	if len(drive) != 2 || drive[1] != ':' || !driveLetter(drive[0]) {
 		return "", errors.New("choose a directory on a Windows drive or share")
 	}

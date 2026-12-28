@@ -53,14 +53,20 @@ func PrepareNativeWorkerHandoff(ctx context.Context, destination Destination,
 	var secret []byte
 	if len(identities) != 0 {
 		auth = "publickey"
-		passphrase, err := prompt(ctx, identities[0])
-		if err != nil {
-			return NativeWorkerHandoff{}, err
-		}
-		defer clear(passphrase)
-		var keyErr error
+		var passphrase []byte
+		defer func() { clear(passphrase) }()
+		var keyErr, promptErr error
 		for _, path := range identities {
-			key, err := NativeIdentity(path, passphrase)
+			key, err := NativeIdentity(path, func() ([]byte, error) {
+				if passphrase == nil {
+					passphrase, promptErr = prompt(ctx, path)
+				}
+				return passphrase, promptErr
+			})
+			if promptErr != nil {
+				clear(secret)
+				return NativeWorkerHandoff{}, promptErr
+			}
 			if err != nil {
 				keyErr = err
 				continue

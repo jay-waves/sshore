@@ -52,7 +52,7 @@ func readPrivateIdentity(path string) ([]byte, error) {
 }
 
 // NativeIdentity normalizes encrypted and PEM identities for wolfSSH.
-func NativeIdentity(path string, passphrase []byte) ([]byte, error) {
+func NativeIdentity(path string, unlock func() ([]byte, error)) ([]byte, error) {
 	data, err := readPrivateIdentity(path)
 	if err != nil {
 		return nil, err
@@ -61,6 +61,10 @@ func NativeIdentity(path string, passphrase []byte) ([]byte, error) {
 	key, err := cryptossh.ParseRawPrivateKey(data)
 	var locked *cryptossh.PassphraseMissingError
 	if errors.As(err, &locked) {
+		passphrase, promptErr := unlock()
+		if promptErr != nil {
+			return nil, promptErr
+		}
 		key, err = cryptossh.ParseRawPrivateKeyWithPassphrase(data, passphrase)
 	}
 	if err != nil {

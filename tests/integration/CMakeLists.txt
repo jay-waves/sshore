@@ -9,7 +9,7 @@ endfunction()
 
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/tmp")
 integration_test(account "^Test(CLI|ServiceProtocol)$" "SSHO_TEST_CLIENT=${client}")
-integration_test(ssh "^Test(SSHPing|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication)$"
+integration_test(ssh "^Test(SSHPing|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication|NativeCLIFailedLogin)$"
     "SSHO_TEST_CLIENT=${client}")
 integration_test(tunnel "^Test(Tunnel|WSLVSock)"
     "SSHO_CAPTURE=$<TARGET_FILE:ssho-capture>" "SSHO_FORWARD=$<TARGET_FILE:ssho-forward>")
