@@ -102,8 +102,8 @@ func validMountRoot(path string) bool {
 	return strings.HasPrefix(path, "/") && len(path) <= 4096 && !strings.ContainsAny(path, "\x00\r\n")
 }
 
-func applyMountLaunch(o *options) error {
-	local, err := sys.Abs(mountPath(o.startupDirectory))
+func applyMountLaunch(o *shellRequest) error {
+	local, err := sys.Abs(mountPath(o.start.directory))
 	if err != nil {
 		return err
 	}
@@ -128,9 +128,9 @@ func applyMountLaunch(o *options) error {
 	if !info.IsDir() {
 		return fmt.Errorf("mounted path %q is not a directory", local)
 	}
-	o.host, o.sshDirectory, o.startupDirectory = launch.Host, launch.SSHDirectory, directory
-	o.ssh = append(o.ssh, launch.SSH...)
-	o.mountDestination = &launch.Destination
+	o.route.host, o.route.sshDirectory, o.start.directory = launch.Host, launch.SSHDirectory, directory
+	o.route.ssh = append(o.route.ssh, launch.SSH...)
+	o.route.mountDestination = &launch.Destination
 	return nil
 }
 

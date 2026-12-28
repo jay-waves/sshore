@@ -18,8 +18,48 @@ import (
 	xterm "golang.org/x/term"
 )
 
-func sshConnectionOptions(o options) sshio.Options {
-	return sshio.Options{Host: o.host, Args: o.ssh, Environment: o.environment, Directory: o.sshDirectory,
+type accountRoute struct {
+	host, sshDirectory string
+	ssh                []string
+	local              bool
+	wslDistribution    string
+	mountDestination   *sshio.Destination
+}
+
+func resolveAccountRoute(parsed cliArguments, target selectedTask) (accountRoute, error) {
+	r := accountRoute{host: parsed.task.host, ssh: parsed.ssh, wslDistribution: parsed.wslDistribution}
+	saved := target.Connection
+	switch {
+	case saved != nil:
+		r.host = saved.Host
+	case target.RemoteHost != "":
+		r.host = target.RemoteHost
+	case target.Ref.ID != 0 || parsed.task.scope != taskSSH && parsed.task.scope != taskMount:
+		if len(r.ssh) != 0 {
+			return r, usage("local shells do not accept SSH options")
+		}
+		r.host, r.local = "local", true
+		return r, nil
+	case parsed.task.scope == taskMount:
+		return r, nil // Resolved by applyMountLaunch after terminal selection.
+	}
+	if saved != nil {
+		args := saved.SSH
+		if len(sshio.DiagnosticOptions(r.ssh)) != 0 {
+			args = sshio.WithoutDiagnostics(args)
+		}
+		switch n := len(sshio.RouteArgs(r.ssh)); {
+		case parsed.has("-p") && n == 2:
+			r.ssh, r.sshDirectory = sshio.AppendWithoutPort(r.ssh, args), saved.Directory
+		case n == 0:
+			r.ssh, r.sshDirectory = append(r.ssh, args...), saved.Directory
+		}
+	}
+	return r, validSSHDestination(r.host)
+}
+
+func sshConnectionOptions(o accountRoute) sshio.Options {
+	return sshio.Options{Host: o.host, Args: o.ssh, Directory: o.sshDirectory,
 		ExpectedDestination: o.mountDestination, Confirm: confirmSSHHost, Secret: promptSSHSecret}
 }
 

@@ -889,7 +889,7 @@ type peerDaemon struct {
 	record Daemon
 }
 
-func openPeerDaemon(ctx context.Context, route options) (*peerDaemon, error) {
+func openPeerDaemon(ctx context.Context, route accountRoute) (*peerDaemon, error) {
 	client, err := dialAccount(ctx, withSSHDiagnostics(sshConnectionOptions(route), os.Stderr), os.Stderr)
 	if err != nil {
 		return nil, err

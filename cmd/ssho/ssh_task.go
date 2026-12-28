@@ -25,20 +25,20 @@ import (
 
 // The foreground client owns the SSH transport across its same-host switches.
 func openRemoteShellTransport(ctx context.Context, o *clientTarget, transports clientTransports) (net.Conn, error) {
-	req := shellDialRequest(&o.options)
+	req := shellDialRequest(&o.request)
 	var hostname string
 	req.onHost = func(info HostInfo) { hostname = info.Hostname }
-	connection := sshConnectionOptions(o.options)
+	connection := sshConnectionOptions(o.request.route)
 	// Mount lookup applies to this launch. Later shell switches and
 	// reconnections use their own session route.
-	o.mountDestination = nil
+	o.request.route.mountDestination = nil
 	// Cancellation covers setup. Once open, the transport lives until the client releases it.
 	lifetime, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	stopSetup := context.AfterFunc(ctx, cancel)
 	defer stopSetup()
 	diagnostics := &shellDiagnostics{}
-	if o.wslDistribution != "" {
-		connection.Host = o.wslDistribution
+	if o.request.route.wslDistribution != "" {
+		connection.Host = o.request.route.wslDistribution
 	} else if o.reconnecting {
 		connection.RequireKnownHost = true
 		connection.Confirm, connection.Secret = nil, nil
@@ -51,7 +51,7 @@ func openRemoteShellTransport(ctx context.Context, o *clientTarget, transports c
 	stopClient := context.AfterFunc(lifetime, func() { client.Close() })
 	pipes, err := startDial(lifetime, client, req, diagnostics)
 	if err != nil {
-		if o.wslDistribution == "" && canPlainRemoteShell(o.options) && plainShellCause(err) && stopClient() {
+		if o.request.route.wslDistribution == "" && canPlainRemoteShell(o.request) && plainShellCause(err) && stopClient() {
 			cancel()
 			return nil, &plainRemoteShell{client}
 		}
@@ -76,7 +76,7 @@ func openRemoteShellTransport(ctx context.Context, o *clientTarget, transports c
 		closeGuest()
 		return nil, err
 	}
-	if o.command == "attach" && o.instance != 0 && o.instance != setup.Instance {
+	if o.request.start == nil && o.request.instance != 0 && o.request.instance != setup.Instance {
 		closeGuest()
 		return nil, fmt.Errorf("shell instance changed; refresh with ssho pslist")
 	}
@@ -87,14 +87,14 @@ func openRemoteShellTransport(ctx context.Context, o *clientTarget, transports c
 		info.Address = destination.ObservedAddress(ready.Host.SSHServer)
 	}
 	o.hostInfo = info
-	host := o.host
+	host := o.request.route.host
 	go func() {
 		var shells []Shell
 		if err := json.UnmarshalRead(io.LimitReader(pipes, daemonBodyLimit), &shells); err == nil && shells != nil {
 			_ = syncObservedShells(host, info, shells)
 		}
 	}()
-	o.instance = setup.Instance
+	o.request.instance = setup.Instance
 	open := func(ctx context.Context, uid TaskID) (net.Conn, error) {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
@@ -105,7 +105,7 @@ func openRemoteShellTransport(ctx context.Context, o *clientTarget, transports c
 		return openDaemonData(ctx, channel, setup.Daemon, dataTask, uid)
 	}
 	closeTask := closeGuest
-	if o.command != "attach" {
+	if o.request.start != nil {
 		stop, done, err := claimShellOwner(lifetime, func() (net.Conn, error) { return open(ctx, setup.Instance) }, setup.Instance)
 		if err != nil {
 			closeGuest()
@@ -119,12 +119,12 @@ func openRemoteShellTransport(ctx context.Context, o *clientTarget, transports c
 	})
 }
 
-func shellDialRequest(o *options) dialRequest {
-	mode := "new"
-	if o.command == "attach" {
-		mode = "attach"
+func shellDialRequest(o *shellRequest) dialRequest {
+	req := dialRequest{Operation: "shell", Mode: "attach", Ref: o.instance.String(), Instance: o.instance}
+	if o.start != nil {
+		req.Mode, req.Directory = "new", o.start.directory
 	}
-	return dialRequest{Operation: "shell", Mode: mode, Ref: o.instance.String(), Instance: o.instance, Directory: o.startupDirectory}
+	return req
 }
 
 type shellDiagnostics struct {
@@ -188,11 +188,8 @@ type plainRemoteShell struct{ client *sshio.Client }
 
 func (*plainRemoteShell) Error() string { return "plain remote shell" }
 
-func canPlainRemoteShell(o options) bool {
-	if o.local || o.pin || o.noLogin || o.noProfile || o.instance != 0 {
-		return false
-	}
-	return o.command == "sh" || o.command == "shell"
+func canPlainRemoteShell(o shellRequest) bool {
+	return o.start != nil && !o.route.local && o.instance == 0 && !o.start.pin && !o.start.noLogin && !o.start.noProfile
 }
 
 func plainShellCause(err error) bool {
@@ -209,21 +206,23 @@ func runPlainShellWorker(args []string) (int, error) {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	return runPlainRemoteShell(ctx, options{host: args[0], sshDirectory: args[1],
-		ssh: args[3 : 3+sshCount], argv: args[3+sshCount:], environment: os.Environ()}, nil)
+	return runPlainRemoteShell(ctx, shellRequest{
+		route: accountRoute{host: args[0], sshDirectory: args[1], ssh: args[3 : 3+sshCount]},
+		start: &shellStart{argv: args[3+sshCount:]},
+	}, nil)
 }
 
-func runPlainRemoteShell(ctx context.Context, o options, client *sshio.Client) (int, error) {
+func runPlainRemoteShell(ctx context.Context, o shellRequest, client *sshio.Client) (int, error) {
 	logutil.New(os.Stderr).Warn("Remote ssho is unavailable or incompatible. Starting a plain shell; detach, mount, and tunnel are unavailable.")
-	if o.wslDistribution != "" {
+	if o.route.wslDistribution != "" {
 		path, err := nativeWorkerPath("ssho-pty")
 		if err != nil {
 			return 1, err
 		}
-		args := []string{"--plain-wsl", o.wslDistribution}
-		if len(o.argv) > 0 {
+		args := []string{"--plain-wsl", o.route.wslDistribution}
+		if len(o.start.argv) > 0 {
 			args = append(args, "--")
-			args = append(args, o.argv...)
+			args = append(args, o.start.argv...)
 		}
 		cmd := exec.CommandContext(ctx, path, args...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -232,13 +231,13 @@ func runPlainRemoteShell(ctx context.Context, o options, client *sshio.Client) (
 	return runPlainSSH(ctx, o, client)
 }
 
-func runPlainSSH(ctx context.Context, o options, client *sshio.Client) (int, error) {
+func runPlainSSH(ctx context.Context, o shellRequest, client *sshio.Client) (int, error) {
 	// A server can close the connection after rejecting the probe. Only retry
 	// opening a channel, never a PTY or a command that may already have run.
 	reuse := client != nil
 	if !reuse {
 		var err error
-		client, err = sshio.Dial(ctx, withSSHDiagnostics(sshConnectionOptions(o), os.Stderr))
+		client, err = sshio.Dial(ctx, withSSHDiagnostics(sshConnectionOptions(o.route), os.Stderr))
 		if err != nil {
 			return 1, err
 		}
@@ -277,11 +276,11 @@ func runPlainSSH(ctx context.Context, o options, client *sshio.Client) (int, err
 	if err = session.RequestPty(name, rows, cols, ssh.TerminalModes{ssh.ECHO: 1, ssh.TTY_OP_ISPEED: 14400, ssh.TTY_OP_OSPEED: 14400}); err != nil {
 		return 1, err
 	}
-	if len(o.argv) == 0 {
+	if len(o.start.argv) == 0 {
 		err = session.Shell()
 	} else {
-		words := make([]string, len(o.argv))
-		for i, arg := range o.argv {
+		words := make([]string, len(o.start.argv))
+		for i, arg := range o.start.argv {
 			words[i] = sys.QuotePOSIX(arg)
 		}
 		err = session.Start("sh -lc " + sys.QuotePOSIX(strings.Join(words, " ")))
@@ -297,7 +296,7 @@ func runPlainSSH(ctx context.Context, o options, client *sshio.Client) (int, err
 			return 1, err
 		}
 		defer func() { restore(); _ = term.FlushInput() }()
-		defer term.SetTitle("ssho: " + o.host)()
+		defer term.SetTitle("ssho: " + o.route.host)()
 		resize := make(chan term.ResizeEvent, 1)
 		stop, err := term.StartShellKeyboard(ctx, func(data []byte, err error) {
 			if len(data) > 0 {

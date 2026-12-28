@@ -146,38 +146,33 @@ func (s *shellTask) serveShellRoute(launcher net.Conn, parent *sessionAttachment
 	return nil
 }
 
-func handoffPlainRemoteShell(o options) (bool, error) {
-	if o.redirectedPTY || o.wslDistribution != "" || shellIDFromEnvironment() == 0 {
+func handoffPlainRemoteShell(o shellRequest) (bool, error) {
+	if o.redirectedPTY || o.route.wslDistribution != "" || shellIDFromEnvironment() == 0 {
 		return false, nil
 	}
 	executable, err := os.Executable()
 	if err != nil {
 		return true, err
 	}
-	argv := []string{executable, "daemon", "plain-shell-worker", o.host, o.sshDirectory,
-		strconv.Itoa(len(o.ssh))}
-	argv = append(argv, o.ssh...)
-	argv = append(argv, o.argv...)
+	argv := []string{executable, "daemon", "plain-shell-worker", o.route.host, o.route.sshDirectory,
+		strconv.Itoa(len(o.route.ssh))}
+	argv = append(argv, o.route.ssh...)
+	argv = append(argv, o.start.argv...)
 	// The parent switches to a child attachment with shortcut parsing disabled.
-	return handoffShell(options{command: "sh", local: true, noEscape: true,
-		argv: argv})
+	return handoffShell(shellRequest{noEscape: true, start: &shellStart{argv: argv}})
 }
 
-func handoffShell(o options) (bool, error) {
+func handoffShell(o shellRequest) (bool, error) {
 	current := currentShell()
 	if current.Ref.ID == 0 || current.Hosted && runtime.GOOS == "windows" || !termui.SameTerminal(current.PID) ||
 		!term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return false, nil
 	}
-	cwd := o.sshDirectory
-	if cwd == "" {
-		var err error
-		if cwd, err = os.Getwd(); err != nil {
-			return true, err
-		}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return true, err
 	}
 	var c net.Conn
-	var err error
 	if current.Hosted {
 		c, err = dialHostedTask(context.Background(), current.Ref.ID, requestTimeout)
 	} else {
@@ -188,9 +183,11 @@ func handoffShell(o options) (bool, error) {
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(2 * time.Minute))
-	req := &ShellSwitchRequest{Directory: cwd, Environment: os.Environ(), Command: o.command, Instance: o.instance,
-		StartupDirectory: o.startupDirectory, Argv: o.argv,
-		Pin: o.pin, NoLogin: o.noLogin, NoProfile: o.noProfile, NoEscape: o.noEscape}
+	req := &ShellSwitchRequest{Directory: cwd, Environment: os.Environ(), Command: "attach", Instance: o.instance, NoEscape: o.noEscape}
+	if start := o.start; start != nil {
+		req.Command, req.StartupDirectory, req.Argv = "sh", start.directory, start.argv
+		req.Pin, req.NoLogin, req.NoProfile = start.pin, start.noLogin, start.noProfile
+	}
 	reply, err := exchange[Header](c, routeRequest{requestHeader("shell_route_request"), req})
 	if err != nil {
 		return true, err

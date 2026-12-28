@@ -67,21 +67,6 @@ func dialDaemonStream(ctx context.Context, r DaemonEndpoint, deadline time.Time,
 	return openDaemonData(ctx, c, r, kind, input)
 }
 
-func runLocalCommand(o options) (int, error) {
-	if o.hosted {
-		if o.command == "attach" {
-			return runClient(o)
-		}
-		return 2, usage("unsupported hosted shell action %s", o.command)
-	}
-	switch o.command {
-	case "sh", "attach":
-		return runClient(o)
-	default:
-		return 2, usage("local %s is not available yet", o.command)
-	}
-}
-
 type shellCreateRequest struct {
 	Directory string
 	Env       []string
@@ -106,27 +91,14 @@ func createShell(ctx context.Context, req shellCreateRequest, executable ...stri
 	return setup, nil
 }
 
-func startLocalSessionContext(ctx context.Context, o options) (ShellSetup, error) {
-	if err := ctx.Err(); err != nil {
+func startLocalSessionContext(ctx context.Context, directory string) (ShellSetup, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
 		return ShellSetup{}, err
 	}
-	var empty ShellSetup
-	var err error
-	dir := o.sshDirectory
-	if dir == "" {
-		dir, err = os.Getwd()
-		if err != nil {
-			return empty, err
-		}
-	}
-	dir, err = sys.ResolveStartupDirectory(dir, o.startupDirectory)
+	dir, err := sys.ResolveStartupDirectory(cwd, directory)
 	if err != nil {
-		return empty, err
+		return ShellSetup{}, err
 	}
-	env := o.environment
-	if env == nil {
-		env = os.Environ()
-	}
-
-	return createShell(ctx, shellCreateRequest{Directory: dir, Env: env, Parent: localParentIDFromEnvironment()})
+	return createShell(ctx, shellCreateRequest{Directory: dir, Env: os.Environ(), Parent: localParentIDFromEnvironment()})
 }

@@ -31,10 +31,10 @@ type breakawayFrame struct {
 	Error  string `json:",omitempty"`
 }
 
-func runBreakaway(o options) (int, error) {
+func runBreakaway(directory string, argv []string) (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
-	cmd, err := breakawayCommand(ctx, o.startupDirectory, o.argv)
+	cmd, err := breakawayCommand(ctx, directory, argv)
 	if err != nil {
 		return 1, err
 	}

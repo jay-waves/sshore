@@ -484,19 +484,19 @@ func consoleInventoryBody(body string, rows int) string {
 	return strings.Join(lines, "\n")
 }
 
-func rootConsoleOptions(current options, command cliArguments) (*options, error) {
+func rootConsoleOptions(noEscape bool, command cliArguments) (*shellRequest, error) {
 	if command.command == "attach" {
-		next := &options{command: "attach", local: true, environment: current.environment, noEscape: current.noEscape}
+		next := &shellRequest{route: accountRoute{host: "local", local: true}, noEscape: noEscape}
 		return next, resolveDetachedAttach(next, 0, command.task.ref)
 	}
-	next, err := shellOptions(command, selectedTask{})
+	next, err := newShellRequest(command)
 	if err != nil {
 		return nil, err
 	}
-	if !next.local {
+	if !next.route.local {
 		return nil, usage("use shell [:PATH] to open a shell on this host")
 	}
-	next.environment, next.noEscape = current.environment, current.noEscape
+	next.noEscape = noEscape
 	return &next, nil
 }
 
@@ -534,8 +534,8 @@ func (ended sessionEnd) summary(destination string) string {
 	const shown = 8
 	for _, child := range children[:min(shown, len(children))] {
 		host := child.Host
-		if host == "" && !ended.source.local {
-			host = ended.source.host
+		if host == "" && !ended.source.request.route.local {
+			host = ended.source.request.route.host
 		}
 		endpoint := formatCLIEndpoint(host, child.Instance.String())
 		retention := retentionDetail(child.Screen, child.PinUntil)
@@ -547,7 +547,7 @@ func (ended sessionEnd) summary(destination string) string {
 	return notice.String()
 }
 
-func (c *shellClient) runRootConsole(current options, problem error, ended sessionEnd) (*options, error) {
+func (c *shellClient) runRootConsole(noEscape bool, problem error, ended sessionEnd) (*shellRequest, error) {
 	ctx, _, stopSignals := watchClientSignals(c.signals, false)
 	defer stopSignals()
 	restore, err := term.RawConsole()
@@ -652,7 +652,7 @@ func (c *shellClient) runRootConsole(current options, problem error, ended sessi
 					loadInventory(command.command)
 					continue
 				}
-				next, err := rootConsoleOptions(current, command)
+				next, err := rootConsoleOptions(noEscape, command)
 				if err == nil {
 					return next, nil
 				}

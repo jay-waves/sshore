@@ -115,17 +115,17 @@ func runShell(parsed cliArguments) (int, error) {
 			}
 		}
 	}
-	o, err := shellOptions(parsed, selectedTask{})
+	o, err := newShellRequest(parsed)
 	if err != nil {
 		return 2, err
 	}
 	stdinTTY := xterm.IsTerminal(int(os.Stdin.Fd()))
-	wantPTY := o.pin || len(o.argv) == 0
+	wantPTY := o.start.pin || len(o.start.argv) == 0
 	switch parsed.terminalMode {
 	case "-t":
 		wantPTY = stdinTTY
 		if !wantPTY {
-			if o.noEscape || o.noLogin || o.noProfile {
+			if o.noEscape || o.start.noLogin || o.start.noProfile {
 				return 2, usage("terminal options require a PTY; use -tt with redirected input")
 			}
 			fmt.Fprintln(os.Stderr, "Pseudo-terminal will not be allocated because stdin is not a terminal.")
@@ -135,7 +135,7 @@ func runShell(parsed cliArguments) (int, error) {
 	case "-T":
 		wantPTY = false
 	}
-	if o.pin && !wantPTY {
+	if o.start.pin && !wantPTY {
 		return 2, usage("screen requires a PTY; use -tt with redirected input")
 	}
 	o.redirectedPTY = wantPTY && parsed.terminalMode != "" && (!stdinTTY || !xterm.IsTerminal(int(os.Stdout.Fd())))
@@ -144,10 +144,9 @@ func runShell(parsed cliArguments) (int, error) {
 			return 1, err
 		}
 	}
-	o.wslDistribution = parsed.wslDistribution
 	if !wantPTY {
-		if parsed.has("--breakaway") && o.wslDistribution == "" {
-			return runBreakaway(o)
+		if parsed.has("--breakaway") && o.route.wslDistribution == "" {
+			return runBreakaway(o.start.directory, o.start.argv)
 		}
 		code, err := runShellCommand(o)
 		if err == nil && code == 0 {
@@ -160,7 +159,11 @@ func runShell(parsed cliArguments) (int, error) {
 
 func runKill(parsed cliArguments) (int, error) {
 	if parsed.has("--all") {
-		return runKillAll(options{host: parsed.task.host, ssh: parsed.ssh}, parsed.has("--reset"))
+		route, err := resolveAccountRoute(parsed, selectedTask{})
+		if err != nil {
+			return 2, err
+		}
+		return runKillAll(route, parsed.has("--reset"))
 	}
 	return runTaskStops(parsed)
 }
@@ -170,11 +173,26 @@ func runAttach(parsed cliArguments) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	o, err := shellOptions(parsed, target)
+	if parsed.task.scope == taskSSH {
+		records, err := recentConnections()
+		if err != nil {
+			return 1, err
+		}
+		for i := range records {
+			if records[i].Host == parsed.task.host {
+				target.Connection = &records[i]
+				break
+			}
+		}
+	}
+	route, err := resolveAccountRoute(parsed, target)
 	if err != nil {
 		return 2, err
 	}
-	return executeShellCommand(o)
+	return executeShellCommand(shellRequest{
+		route: route, instance: target.Ref.ID, hosted: target.Hosted,
+		noEscape: parsed.has("--no-escape"), auditCommand: parsed.command,
+	})
 }
 
 type exitStatusError interface {
@@ -182,84 +200,48 @@ type exitStatusError interface {
 	ExitStatus() int
 }
 
-func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
-	o := options{
-		command: parsed.command, auditCommand: parsed.command, pin: parsed.command == "screen",
-		host: parsed.task.host, local: parsed.task.scope != taskSSH && parsed.task.scope != taskMount,
-		argv: parsed.argv, ssh: parsed.ssh, noEscape: parsed.has("--no-escape"),
-		noLogin: parsed.has("--no-login"), noProfile: parsed.has("--no-profile"),
-		portOverrideOnly: parsed.has("-p") && len(sshio.RouteArgs(parsed.ssh)) == 2,
-		instance:         target.Ref.ID, hosted: target.Hosted,
-	}
-	if o.command == "shell" || o.pin {
-		o.command = "sh"
-		o.startupDirectory = parsed.startupDirectory
-	}
-	switch {
-	case target.Connection != nil:
-		o.host, o.local = target.Connection.Host, false
-		applyConnectionOptions(&o, *target.Connection)
-	case target.RemoteHost != "":
-		o.host, o.local = target.RemoteHost, false
-	case o.local || o.instance != 0:
-		o.host, o.local = "local", true
-	}
-	if o.local && len(o.ssh) > 0 {
-		return o, usage("local shells do not accept SSH options")
-	}
-
-	if parsed.task.scope != taskMount && (o.host != "" || o.command != "attach") {
-		if err := validSSHDestination(o.host); err != nil {
-			return o, err
-		}
-	}
-	return o, nil
+type shellStart struct {
+	directory               string
+	argv                    []string
+	pin, noLogin, noProfile bool
 }
 
-type options struct {
-	redirectedPTY    bool
-	environment      []string
-	hosted           bool
-	host             string
-	command          string
-	auditCommand     string
-	noEscape         bool
-	ssh              []string
-	argv             []string
-	local            bool
-	pin              bool
-	noLogin          bool
-	noProfile        bool
-	instance         TaskID
-	portOverrideOnly bool
-	sshDirectory     string
-	mountDestination *sshio.Destination
-	startupDirectory string
-	wslDistribution  string
+type shellRequest struct {
+	route                           accountRoute
+	instance                        TaskID
+	hosted, noEscape, redirectedPTY bool
+	start                           *shellStart // nil attaches to an existing shell
+	auditCommand                    string
 }
 
-func executeShellCommand(o options) (int, error) {
-	if o.local {
-		// A local command console can outlive its last attached session.
-		stop, err := leaseActivity(leaseRequest{})
-		if err != nil {
-			return 1, err
-		}
-		defer stop()
+func newShellRequest(parsed cliArguments) (shellRequest, error) {
+	route, err := resolveAccountRoute(parsed, selectedTask{})
+	if err != nil {
+		return shellRequest{}, err
 	}
-	if o.command == "attach" && o.instance == 0 {
-		var err error
-		if o.local {
-			err = resolveDetachedAttach(&o, shellIDFromEnvironment(), "")
-		} else {
-			err = applyRecentConnection(&o)
-		}
-		if err != nil {
-			return 1, err
-		}
-	}
-	if !o.local {
+	return shellRequest{
+		route: route, noEscape: parsed.has("--no-escape"), auditCommand: parsed.command,
+		start: &shellStart{
+			directory: parsed.startupDirectory, argv: parsed.argv, pin: parsed.command == "screen",
+			noLogin: parsed.has("--no-login"), noProfile: parsed.has("--no-profile"),
+		},
+	}, nil
+}
+
+func executeShellCommand(o shellRequest) (int, error) {
+	if !o.route.local {
 		return runClient(o)
+	}
+	// A local command console can outlive its last attached session.
+	stop, err := leaseActivity(leaseRequest{})
+	if err != nil {
+		return 1, err
+	}
+	defer stop()
+	if o.start == nil && o.instance == 0 {
+		if err := resolveDetachedAttach(&o, shellIDFromEnvironment(), ""); err != nil {
+			return 1, err
+		}
 	}
 	if handled, err := handoffShell(o); handled {
 		if err != nil {
@@ -268,8 +250,7 @@ func executeShellCommand(o options) (int, error) {
 		auditAction("shell_handoff_accepted", o.auditCommand)
 		return 0, nil
 	}
-
-	return runLocalCommand(o)
+	return runClient(o)
 }
 
 const localEndpointPrefix = ":"

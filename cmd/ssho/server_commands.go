@@ -48,7 +48,7 @@ type dialRequest struct {
 
 func dialDestination(ctx context.Context, host string, ssh []string, req dialRequest) (*sshio.Process, error) {
 	debugf("opening host service: host=%s operation=%s", host, req.Operation)
-	conn := withDial(sshConnectionOptions(options{host: host, ssh: ssh}), req)
+	conn := withDial(sshConnectionOptions(accountRoute{host: host, ssh: ssh}), req)
 	return openAccountChannel(ctx, withSSHDiagnostics(conn, os.Stderr), os.Stderr)
 }
 
@@ -148,24 +148,24 @@ func remoteDaemonEndpoint(ctx context.Context, client *sshio.Client) (Daemon, er
 	return record, nil
 }
 
-func runShellCommand(o options) (int, error) {
+func runShellCommand(o shellRequest) (int, error) {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if o.wslDistribution != "" {
-		o.host = o.wslDistribution
-	} else if o.local {
-		cmd, err := shellCommand(ctx, o.startupDirectory, o.argv)
+	if o.route.wslDistribution != "" {
+		o.route.host = o.route.wslDistribution
+	} else if o.route.local {
+		cmd, err := shellCommand(ctx, o.start.directory, o.start.argv)
 		if err != nil {
 			return commandResult(err)
 		}
 		cmd.Stdin = os.Stdin
 		return commandResult(cmd.Run())
 	}
-	req := dialRequest{Operation: "exec", Directory: o.startupDirectory, Argv: o.argv}
-	return runRemoteShellCommand(ctx, o, req, os.Stdin)
+	req := dialRequest{Operation: "exec", Directory: o.start.directory, Argv: o.start.argv}
+	return runRemoteShellCommand(ctx, o.route, req, os.Stdin)
 }
 
-func runRemoteShellCommand(ctx context.Context, o options, req dialRequest, input io.Reader) (int, error) {
+func runRemoteShellCommand(ctx context.Context, o accountRoute, req dialRequest, input io.Reader) (int, error) {
 	connection := withDial(sshConnectionOptions(o), req)
 	p, err := openAccountChannel(ctx, withSSHDiagnostics(connection, os.Stderr), os.Stderr)
 	if err != nil {

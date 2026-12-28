@@ -20,7 +20,7 @@ import (
 )
 
 func runTaskStops(parsed cliArguments) (int, error) {
-	var route options
+	var route accountRoute
 	var targets []selectedTask
 	var ids []TaskID
 	seen := make(map[TaskID]bool, len(parsed.killTargets))
@@ -30,7 +30,7 @@ func runTaskStops(parsed cliArguments) (int, error) {
 		if err != nil {
 			return 2, err
 		}
-		o, err := shellOptions(parsed, target)
+		o, err := resolveAccountRoute(parsed, target)
 		if err != nil {
 			return 2, err
 		}
@@ -87,7 +87,7 @@ func runTaskStops(parsed cliArguments) (int, error) {
 	return 0, nil
 }
 
-func stopTasks(ctx context.Context, route options, ids []TaskID) ([]string, error) {
+func stopTasks(ctx context.Context, route accountRoute, ids []TaskID) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, daemonRequestTimeout*time.Duration(1+len(ids)))
 	defer cancel()
 	if route.local {
@@ -111,11 +111,11 @@ func stopLocalTasks(ctx context.Context, daemon Daemon, ids []TaskID) ([]string,
 	return results, err
 }
 
-func runKillAll(o options, reset bool) (int, error) {
+func runKillAll(o accountRoute, reset bool) (int, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var err error
-	if o.host == "" {
+	if o.local {
 		err = killLocalAccount(ctx, reset)
 	} else {
 		err = killRemoteAccount(ctx, o, reset)
@@ -178,7 +178,7 @@ func killLocalAccount(ctx context.Context, reset bool) error {
 	return nil
 }
 
-func killRemoteAccount(ctx context.Context, route options, reset bool) error {
+func killRemoteAccount(ctx context.Context, route accountRoute, reset bool) error {
 	query, cancel := context.WithTimeout(ctx, daemonRequestTimeout)
 	defer cancel()
 	peer, err := openPeerDaemon(query, route)
