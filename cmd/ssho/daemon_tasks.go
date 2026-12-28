@@ -174,12 +174,11 @@ func (s *daemonTasks) prepareHostMountLocked(id TaskID, hostname, address, root 
 		if record.WindowsPaths != windowsPaths {
 			return nil, fmt.Errorf("hostname %s reported inconsistent path types", hostname)
 		}
-		switch {
-		case mountRootContains(record.Remote, root, windowsPaths):
+		if _, ok := (remoteMountPath{root: record.Remote, windows: windowsPaths}).Rel(root); ok {
 			return nil, fmt.Errorf("host %s already has a broader mount at %s", hostname, record.Remote)
-		case mountRootContains(root, record.Remote, windowsPaths):
+		} else if _, ok := (remoteMountPath{root: root, windows: windowsPaths}).Rel(record.Remote); ok {
 			descendants = append(descendants, task)
-		default:
+		} else {
 			return nil, fmt.Errorf("host name %s is already in use by another mount", hostname)
 		}
 	}

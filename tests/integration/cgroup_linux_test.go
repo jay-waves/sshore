@@ -13,8 +13,9 @@ import (
 	"time"
 )
 
-// Run with a disposable account daemon. The background job starts a new
-// POSIX session and relinquishes the PTY before the frontend detaches.
+// TestShellCgroup requires the Fedora Docker fixture started by
+// tests/integration/ssh_docker.sh. The background job starts a new POSIX
+// session and relinquishes the PTY before the frontend detaches.
 func TestShellCgroup(t *testing.T) {
 	binary := os.Getenv("SSHO_TEST_CGROUP")
 	if binary == "" {

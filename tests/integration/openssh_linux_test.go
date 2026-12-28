@@ -31,6 +31,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// TestOpenSSH and all its scenarios require the Fedora Docker fixture started
+// by tests/integration/ssh_docker.sh.
 func TestOpenSSH(t *testing.T) {
 	binary := os.Getenv("SSHO_TEST_OPENSSH")
 	if binary == "" {

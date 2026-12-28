@@ -8,10 +8,7 @@ function(integration_test suite pattern)
 endfunction()
 
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/tmp")
-add_test(NAME integration-account
-    COMMAND ${go_cmd} test -count=1 -tags=integration -run "^TestAccount" ./cmd/ssho
-    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
-set_tests_properties(integration-account PROPERTIES LABELS integration)
+integration_test(account "^TestServiceProtocol$" "SSHO_TEST_CLIENT=${client}")
 integration_test(tunnel "^Test(Tunnel|WSLVSock)"
     "SSHO_CAPTURE=$<TARGET_FILE:ssho-capture>" "SSHO_FORWARD=$<TARGET_FILE:ssho-forward>")
 integration_test(mount "^Test(NativeMount.*)$"

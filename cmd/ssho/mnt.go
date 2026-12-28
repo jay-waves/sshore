@@ -4,18 +4,175 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
+	"github.com/jay-waves/sshore/internal/wsl"
 )
+
+func runMount(parsed cliArguments) (int, error) {
+	// Consume the managed PowerShell request before starting any workers.
+	enter := os.Getenv("SSHO_PWSH_MOUNT") == "1"
+	if enter {
+		os.Unsetenv("SSHO_PWSH_MOUNT")
+	}
+	printImport := func(path string) {
+		if enter {
+			fmt.Fprint(os.Stdout, "ssho:cd:")
+		}
+		fmt.Fprintln(os.Stdout, path)
+	}
+	endpoint := parsed.operand(0)
+	debugf("mount request: endpoint=%s", endpoint)
+	host, remote := "", ""
+	var err error
+	if !strings.ContainsAny(endpoint, ":/\\") {
+		host = endpoint
+	} else {
+		host, remote, err = splitMountEndpoint(endpoint)
+	}
+	if err != nil {
+		return 2, err
+	}
+	target := parsed.operand(1)
+	if host == "local" {
+		if parsed.has("--no-reconnect") {
+			return 2, usage("--no-reconnect requires a direct SSH mount")
+		}
+		if target == "" || target == "local" {
+			return 2, usage("a local mount source requires an explicit remote host")
+		}
+		if err := validateHostOperand("mount", target); err != nil {
+			return 2, err
+		}
+		if parsed.has("--read-only") {
+			return 2, usage("mount local HOST does not accept --read-only")
+		}
+		if endpoint != "local" && !filepath.IsAbs(remote) {
+			return 2, usage("local: requires an absolute directory path")
+		}
+		source, isHome, err := localMountSource(remote)
+		if err != nil {
+			return 1, err
+		}
+		wd, err := os.Getwd()
+		if err != nil {
+			return 1, err
+		}
+		o := mountOptions{Host: target, SSH: parsed.ssh, SSHDirectory: wd, Remote: "/",
+			LocalSource: source, ExcludeMountTree: isHome,
+			IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds()}
+		if err := validateMountConfig(o); err != nil {
+			return 2, err
+		}
+		record, err := launchMount(context.Background(), o)
+		if err != nil {
+			return 1, fmt.Errorf("reverse mount %s: %w", target, err)
+		}
+		reportResourceStartup(record)
+		fmt.Fprintln(os.Stdout, record.Mountpoint)
+		return 0, nil
+	}
+	if len(parsed.operands) > 1 && target != "local" {
+		return 2, usage("a remote mount source requires a local target")
+	}
+	if remote == "" {
+		remote = "/"
+	}
+	if err := validateHostOperand("mount", host); err != nil {
+		return 2, err
+	}
+	if runtime.GOOS == "windows" {
+		registered, _ := wsl.IsRegistered(host)
+		if registered {
+			if parsed.has("--no-reconnect") {
+				return 2, usage("--no-reconnect requires a direct SSH mount")
+			}
+			if len(parsed.ssh) != 0 || parsed.has("--read-only") {
+				return 2, usage("WSL UNC paths do not support SSH or --read-only mount options")
+			}
+			unc, err := wsl.MountPath(context.Background(), host, remote)
+			if err != nil {
+				return 1, err
+			}
+			printImport(unc)
+			return 0, nil
+		}
+	}
+	o := mountOptions{Host: host, Remote: remote, SSH: parsed.ssh, NoReconnect: parsed.has("--no-reconnect"),
+		ReadOnly:       parsed.has("--read-only"),
+		IOTimeoutNanos: defaultMountIOTimeout.Nanoseconds(), ExposeMountPaths: remote == "/" || remote == "~"}
+	if err := validateMountConfig(o); err != nil {
+		return 2, err
+	}
+	record, err := launchMount(context.Background(), o)
+	if err != nil {
+		debugf("mount launch failed: host=%s error=%v", host, err)
+		return 1, fmt.Errorf("mount %s: %w", host, err)
+	}
+	debugf("mount ready: host=%s mountpoint=%s", host, record.Mountpoint)
+	reportResourceStartup(record)
+	printImport(record.Mountpoint)
+	return 0, nil
+}
+
+func localMountSource(path string) (string, bool, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", false, err
+	}
+	home, err = filepath.EvalSymlinks(home)
+	if err != nil {
+		return "", false, err
+	}
+	if path == "" {
+		return home, true, nil
+	}
+	source, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", false, err
+	}
+	// The RPC home export hides managed directories only at its root.
+	if rel, err := filepath.Rel(home, source); err == nil && filepath.IsLocal(rel) {
+		if rel == "." {
+			return home, true, nil
+		}
+		first, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
+		if isMountManagementName(first) {
+			return "", false, fmt.Errorf("cannot export an ssho management directory")
+		}
+	}
+	if rel, err := filepath.Rel(source, home); err == nil && filepath.IsLocal(rel) {
+		return "", false, fmt.Errorf("cannot export an ancestor of the home directory")
+	}
+	return source, false, nil
+}
+
+// A colon before the first path separator qualifies a file endpoint.
+func splitMountEndpoint(value string) (string, string, error) {
+	if value == "" {
+		return "", "", usage("empty file operand; use : to select a local path")
+	}
+	colon := strings.IndexByte(value, ':')
+	slash := strings.IndexAny(value, "/\\")
+	drive := colon == 1 && strings.HasPrefix(value[2:], "\\") && ((value[0] >= 'a' && value[0] <= 'z') || (value[0] >= 'A' && value[0] <= 'Z'))
+	if colon < 0 || slash >= 0 && slash < colon || drive {
+		return "", value, nil
+	}
+	return splitEndpoint(value)
+}
 
 const defaultMountIOTimeout = time.Minute
 
@@ -203,6 +360,307 @@ func (tasks *daemonTasks) runNativeMount(parent context.Context, config resource
 	mount := newRegisteredMount(ctx, o, config.Directory, mountStartup{Destination: dest, WindowsPaths: windows})
 	// Closing the command pipe also stops a worker in reconnect backoff.
 	if err := handoff(record, mount, input.Close); err != nil {
+		return err
+	}
+	return cmd.Wait()
+}
+
+func isMountManagementName(name string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(name, "n") || strings.EqualFold(name, ".ssho")
+	}
+	return name == "n" || name == ".ssho"
+}
+
+type remoteMountPath struct {
+	root    string
+	windows bool
+}
+
+func (p remoteMountPath) Rel(child string) (string, bool) {
+	root, child := path.Clean(p.root), path.Clean(child)
+	if root == child || p.windows && strings.EqualFold(root, child) {
+		return ".", true
+	}
+	if root == "/" {
+		return strings.TrimPrefix(child, "/"), true
+	}
+	if p.windows {
+		if len(child) > len(root) && child[len(root)] == '/' && strings.EqualFold(child[:len(root)], root) {
+			return child[len(root)+1:], true
+		}
+	} else if strings.HasPrefix(child, root+"/") {
+		return child[len(root)+1:], true
+	}
+	return "", false
+}
+
+func (p remoteMountPath) Native(relative string) (string, error) {
+	name := path.Join(p.root, relative)
+	if !p.windows {
+		return name, nil
+	}
+	if unc, ok := strings.CutPrefix(name, "/unc/"); ok {
+		return `\\` + strings.ReplaceAll(unc, "/", `\`), nil
+	}
+	drive, tail, _ := strings.Cut(strings.TrimPrefix(name, "/"), "/")
+	if len(drive) != 2 || drive[1] != ':' || !driveLetter(drive[0]) {
+		return "", errors.New("choose a directory on a Windows drive or share")
+	}
+	return drive + `\` + strings.ReplaceAll(tail, "/", `\`), nil
+}
+
+func (p remoteMountPath) Local(mountpoint, relative string) string {
+	if p.windows && path.Clean(p.root) == "/" {
+		drive, rest, _ := strings.Cut(strings.TrimPrefix(relative, "/"), "/")
+		if len(drive) == 2 && drive[1] == ':' && driveLetter(drive[0]) {
+			relative = strings.ToLower(drive[:1]) + strings.TrimSuffix("/"+rest, "/")
+		}
+	}
+	return filepath.Join(mountpoint, filepath.FromSlash(relative))
+}
+
+func driveLetter(b byte) bool { return b|0x20 >= 'a' && b|0x20 <= 'z' }
+
+// Accept extended Windows mount spellings and resolve bare drive roots.
+func mountPath(name string) string {
+	if filepath.Separator != '\\' {
+		return name
+	}
+	name = filepath.FromSlash(name)
+	const unc = `\\?\UNC\`
+	if len(name) >= len(unc) && strings.EqualFold(name[:len(unc)], unc) {
+		return `\\` + name[len(unc):]
+	}
+	if drive, ok := strings.CutPrefix(name, `\\?\`); ok && hasDriveVolume(drive) {
+		name = drive
+	}
+	if len(name) == 2 && hasDriveVolume(name) {
+		return name + `\`
+	}
+	return name
+}
+
+func hasDriveVolume(name string) bool {
+	volume := filepath.VolumeName(name)
+	return len(volume) == 2 && volume[1] == ':'
+}
+
+var errNoRunningMount = errors.New("path is outside this account's running ssho mounts")
+
+type mountStartup struct {
+	WindowsPaths bool
+	Destination  sshio.Destination
+}
+
+type mountLaunch struct {
+	Host, SSHDirectory     string
+	Root, Relative         string
+	ReadOnly, WindowsPaths bool
+	SSH                    []string
+	Destination            sshio.Destination
+}
+
+type registeredMount struct {
+	route mountLaunch
+	owner context.Context
+}
+
+func newRegisteredMount(owner context.Context, m mountOptions, cwd string, ready mountStartup) *registeredMount {
+	return &registeredMount{
+		route: mountLaunch{Host: m.Host, SSHDirectory: cwd, SSH: sshio.RouteArgs(m.SSH),
+			Destination: ready.Destination, WindowsPaths: ready.WindowsPaths},
+		owner: owner,
+	}
+}
+
+func validMountRoot(path string) bool {
+	return strings.HasPrefix(path, "/") && len(path) <= 4096 && !strings.ContainsAny(path, "\x00\r\n")
+}
+
+func applyMountLaunch(o *shellRequest) error {
+	local, err := sys.Abs(mountPath(o.start.directory))
+	if err != nil {
+		return err
+	}
+	launch, err := lookupMountedPath(context.Background(), local)
+	if err != nil {
+		if errors.Is(err, errNoRunningMount) {
+			return fmt.Errorf("%q: %w", local, err)
+		}
+		return err
+	}
+	directory, err := (remoteMountPath{root: launch.Root, windows: launch.WindowsPaths}).Native(launch.Relative)
+	if err != nil {
+		return err
+	}
+	if !sys.ValidStartupPath(directory) {
+		return fmt.Errorf("invalid remote startup directory %q", directory)
+	}
+	info, err := os.Stat(local)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("mounted path %q is not a directory", local)
+	}
+	o.route.host, o.route.sshDirectory, o.start.directory = launch.Host, launch.SSHDirectory, directory
+	o.route.ssh = append(o.route.ssh, launch.SSH...)
+	o.route.mountDestination = &launch.Destination
+	return nil
+}
+
+func lookupMountedPath(ctx context.Context, local string) (mountLaunch, error) {
+	daemon, err := existingDaemon()
+	if os.IsNotExist(err) {
+		return mountLaunch{}, errNoRunningMount
+	}
+	if err != nil {
+		return mountLaunch{}, err
+	}
+	var launch mountLaunch
+	if err := callDaemon(ctx, daemon.DaemonEndpoint, "Mount.Launch", local, &launch); err != nil {
+		return mountLaunch{}, err
+	}
+	if launch.Destination.User == "" {
+		return mountLaunch{}, errNoRunningMount
+	}
+	return launch, nil
+}
+
+func (s *daemonTasks) mountLaunch(local string) (mountLaunch, error) {
+	var mount *registeredMount
+	var relative, root string
+	var readOnly bool
+	var longest int
+	for _, task := range s.resourceTasks() {
+		task.mu.Lock()
+		active, record := task.mount, task.record
+		task.mu.Unlock()
+		if active == nil || active.owner.Err() != nil || task.expired() {
+			continue
+		}
+		point := record.Mountpoint
+		if len(point) <= longest {
+			continue
+		}
+		rel, err := filepath.Rel(mountPath(point), local)
+		if err != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		readOnly = record.ReadOnly
+		longest, mount, relative, root = len(point), active, rel, record.Remote
+	}
+	if mount == nil || mount.owner.Err() != nil {
+		return mountLaunch{}, errNoRunningMount
+	}
+	launch := mount.route
+	if launch.Destination.User == "" {
+		return mountLaunch{}, fmt.Errorf("the mount containing %q has no SSH destination", local)
+	}
+	launch.Root, launch.Relative, launch.ReadOnly = root, filepath.ToSlash(relative), readOnly
+	return launch, nil
+}
+
+func serveIncomingMount(peer PeerTask, input io.Reader, output, diagnostic io.Writer) error {
+	if peer.Kind != "mount" || peer.UID.Kind() != TaskMount {
+		return fmt.Errorf("invalid incoming mount identity")
+	}
+	if err := validateRemoteTask(peer); err != nil {
+		return err
+	}
+	worker, err := nativeWorkerPath("ssho-mount")
+	if err != nil {
+		return err
+	}
+	lease, err := openActivity(context.Background(), leaseRequest{Peer: &peer})
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(worker)
+	cmd.Stderr = diagnostic
+	if _, direct := input.(*os.File); direct {
+		cmd.Stdin, cmd.Stdout = input, output
+		return runLeasedMount(cmd, lease)
+	}
+	// On WSL the SSH channel stays open until dispatch returns the exit
+	// status. Letting exec.Wait join its copies would deadlock on a silent
+	// peer even after the native worker timed out.
+	return runChannelMount(cmd, lease, input, output)
+}
+
+func runChannelMount(cmd *exec.Cmd, lease net.Conn, input io.Reader, output io.Writer) error {
+	in, send, err := os.Pipe()
+	if err != nil {
+		lease.Close()
+		return err
+	}
+	defer in.Close()
+	defer send.Close()
+	recv, out, err := os.Pipe()
+	if err != nil {
+		lease.Close()
+		return err
+	}
+	defer recv.Close()
+	defer out.Close()
+	cmd.Stdin, cmd.Stdout = in, out
+	go func() {
+		io.Copy(send, input)
+		send.Close()
+	}()
+	drained := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(output, recv)
+		recv.Close()
+		drained <- err
+	}()
+	if err := runLeasedMount(cmd, lease); err != nil {
+		return err
+	}
+	out.Close()
+	select {
+	case err := <-drained:
+		return err
+	case <-time.After(requestTimeout):
+		return fmt.Errorf("mount channel did not drain")
+	}
+}
+
+func runLeasedMount(cmd *exec.Cmd, lease net.Conn) error {
+	defer lease.Close()
+	reader, stop, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+	defer stop.Close()
+	sys.DetachWorker(cmd)
+	handle, err := sys.InheritPipe(cmd, reader)
+	if err != nil {
+		return err
+	}
+	cmd.Args = append(cmd.Args, "--stop-pipe", strconv.FormatUint(uint64(handle), 10))
+	started, done := make(chan struct{}), make(chan struct{})
+	release, _, err := acceptActivityLeaseControl(context.Background(), lease, func() {
+		stop.Close()
+		<-started
+		// Keep the lease through worker shutdown, including filesystem teardown.
+		select {
+		case <-done:
+		case <-time.After(requestTimeout):
+			_ = cmd.Process.Kill()
+			<-done
+		}
+	})
+	if err != nil {
+		return err
+	}
+	defer release()
+	defer close(done)
+	err = cmd.Start()
+	close(started)
+	if err != nil {
 		return err
 	}
 	return cmd.Wait()

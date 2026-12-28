@@ -141,6 +141,13 @@ Run [integration scenarios](tests/integration/) in the Fedora OpenSSH/FUSE fixtu
 Windows fixture setup and focused test commands are
 documented in the integration tests and CI workflow.
 
+The Docker fixture currently runs `tests_test.TestOpenSSH` (all its scenarios) and
+`tests_test.TestShellCgroup` from [integration](tests/integration/), plus
+`TestTerminalSession`, `TestTerminalSlowAttach` and `TestTerminalWorkerLifecycle` from
+[`cmd/ssho`](cmd/ssho/session_linux_test.go). These require the fixture's OpenSSH servers,
+network namespaces, FUSE device or delegated cgroup setup. Other Linux integration tests
+are not Docker-dependent and can run through CTest or `go test` with their own fixtures.
+
 For Windows worker crash recovery, set `SSHO_TEST_WINDOWS_CLIENT` to the absolute path
 of the built `ssho.exe` beside `ssho-pty.exe` and run
 `go test -tags integration -run ^TestTerminalWorkerLifecycle$ ./cmd/ssho`.

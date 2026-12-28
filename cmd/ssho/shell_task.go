@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -385,12 +384,11 @@ func (s *daemonTasks) withImportsLocked(source []string) []string {
 		}
 		names = append(names, name, name+"_HOME")
 		additions = append(additions, name+"="+record.Mountpoint)
-		if strings.HasPrefix(record.RemoteHome, "/") && mountRootContains(record.Remote, record.RemoteHome, record.WindowsPaths) {
-			root := strings.TrimSuffix(path.Clean(record.Remote), "/")
-			relative := path.Clean(record.RemoteHome)[len(root):]
-			relative = mountMirrorPath(relative, record.WindowsPaths && root == "")
-			home := filepath.Join(record.Mountpoint, filepath.FromSlash(strings.TrimPrefix(relative, "/")))
-			additions = append(additions, name+"_HOME="+home)
+		if strings.HasPrefix(record.RemoteHome, "/") {
+			remote := remoteMountPath{root: record.Remote, windows: record.WindowsPaths}
+			if relative, ok := remote.Rel(record.RemoteHome); ok {
+				additions = append(additions, name+"_HOME="+remote.Local(record.Mountpoint, relative))
+			}
 		}
 	}
 	if len(names) == 0 {
