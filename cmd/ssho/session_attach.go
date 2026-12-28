@@ -109,7 +109,7 @@ type sessionAttachment struct {
 	inputProgress chan struct{}
 	input         *inputLease
 	inputDone     chan struct{}
-	release       func() (detachment, error)
+	release       func() bool
 	control       io.ReadWriteCloser
 	controlMu     sync.Mutex
 }
@@ -150,14 +150,14 @@ func (a *sessionAttachment) Close() {
 }
 
 // Disconnect closes the channel and waits for the session to release input.
-func (a *sessionAttachment) Disconnect() (detachment, error) {
+func (a *sessionAttachment) Disconnect() bool {
 	a.Close()
 	if a.release == nil {
-		return detachment{}, nil
+		return false
 	}
-	detached, err := a.release()
+	released := a.release()
 	<-a.inputDone
-	return detached, err
+	return released
 }
 
 func (a *sessionAttachment) OutputStatus() (offset uint64, incomplete bool) {
@@ -203,7 +203,11 @@ func (a *sessionAttachment) Output(data []byte) error {
 
 func (t *terminalSession) startInput(a *sessionAttachment) {
 	a.inputDone = make(chan struct{})
-	a.release = sync.OnceValues(func() (detachment, error) { return t.Detach(a, nil) })
+	a.release = sync.OnceValue(func() bool {
+		t.guard.Lock()
+		defer t.guard.Unlock()
+		return t.releaseInputLocked(a)
+	})
 	input := a.input
 	go func() {
 		defer close(a.inputDone)
@@ -211,7 +215,7 @@ func (t *terminalSession) startInput(a *sessionAttachment) {
 		select {
 		case <-a.Done():
 			// A dead terminal channel releases input even without a control loop.
-			_, _ = a.release()
+			a.release()
 		default:
 		}
 	}()

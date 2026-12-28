@@ -267,13 +267,6 @@ type selectedTask struct {
 	Connection *Connection
 }
 
-func (t selectedTask) instance() TaskID {
-	if t.Hosted || t.Ref.Host != localInventoryHost {
-		return t.Ref.ID
-	}
-	return 0
-}
-
 func (s Shell) localCandidate() selectedTask {
 	return selectedTask{
 		Kind: "shell", Ref: TaskRef{Host: localInventoryHost, ID: s.Instance},

@@ -108,8 +108,8 @@ func TestSwitchWaitsForConfirmedDetach(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var session clientTransition
 		queue := make(clientInputQueue, 1)
-		source := options{session: "parent", hold: &clientTransport{treeKey: "held"}}
-		next := &options{session: "child"}
+		source := clientTarget{options: options{instance: 1}, hold: &clientTransport{treeKey: "held"}}
+		next := &clientTarget{options: options{instance: 2}}
 		if !session.switchTo(queue, next) {
 			t.Fatal("could not queue the offered target")
 		}
@@ -134,11 +134,11 @@ func TestSwitchWaitsForConfirmedDetach(t *testing.T) {
 func TestCancelledSwitchReusesThePendingDetachAndReservation(t *testing.T) {
 	var session clientTransition
 	queue := make(clientInputQueue, 1)
-	next := &options{session: "child"}
+	next := &clientTarget{options: options{instance: 2}}
 	if !session.switchTo(queue, next) {
 		t.Fatal("could not queue a switch")
 	}
-	source := options{session: "parent", hold: &clientTransport{treeKey: "held"}}
+	source := clientTarget{options: options{instance: 1}, hold: &clientTransport{treeKey: "held"}}
 	// The queue is still full. Cancelling must redirect this detach to its
 	// source without adding a second marker or abandoning the held terminal.
 	if target, ok := session.pendingSwitch(); !ok || target != next {
@@ -154,7 +154,7 @@ func TestCancelledSwitchReusesThePendingDetachAndReservation(t *testing.T) {
 	}
 	session.departure.detachSent()
 	back := session.departure.detached(source)
-	if back == nil || !back.recovering || back.session != source.session || back.hold != source.hold {
+	if back == nil || !back.recovering || back.instance != source.instance || back.hold != source.hold {
 		t.Fatal("cancellation did not return to the reserved source")
 	}
 }
@@ -203,7 +203,7 @@ func TestDetachNotice(t *testing.T) {
 			"In the parent shell, press Ctrl+B s and enter attach 12345671"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			title, hint := detachNotice(tc.route, tc.shell, tc.localConsole, tc.until)
+			title, hint := detachNotice(clientTarget{options: tc.route}, tc.shell, tc.localConsole, tc.until)
 			if title != tc.title || hint != tc.hint {
 				t.Fatalf("got %q / %q, want %q / %q", title, hint, tc.title, tc.hint)
 			}

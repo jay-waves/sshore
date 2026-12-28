@@ -25,6 +25,17 @@ import (
 	xterm "golang.org/x/term"
 )
 
+// A target adds live connection state to a launch request. Only the interactive
+// client retains transports and tree reservations between attachments.
+type clientTarget struct {
+	options
+	hostInfo                         HostInfo
+	hold, reusable                   *clientTransport
+	fromTree                         string
+	recovering, reconnecting, routed bool
+	handoffDone                      func(context.Context, error) error
+}
+
 type clientStream struct {
 	net.Conn
 	closeStream func()
@@ -85,7 +96,7 @@ func (ts clientTransports) release(t *clientTransport) {
 	}
 }
 
-func (ts clientTransports) retainRoute(o *options) {
+func (ts clientTransports) retainRoute(o *clientTarget) {
 	if o == nil {
 		return
 	}
@@ -96,7 +107,7 @@ func (ts clientTransports) retainRoute(o *options) {
 	}
 }
 
-func (ts clientTransports) openTaskStream(ctx context.Context, o *options, t clientTransport) (net.Conn, error) {
+func (ts clientTransports) openTaskStream(ctx context.Context, o *clientTarget, t clientTransport) (net.Conn, error) {
 	stream, err := t.open(ctx, o.instance)
 	if err != nil {
 		t.close()
@@ -115,7 +126,7 @@ func (ts clientTransports) openTaskStream(ctx context.Context, o *options, t cli
 
 // The returned stream owns its cleanup. Reused attachments release only their
 // own stream. A retained daemon lease can open another stream without reauthenticating.
-func openTerminalEndpoint(ctx context.Context, o options) (stream net.Conn, token string, err error) {
+func openTerminalEndpoint(ctx context.Context, o clientTarget) (stream net.Conn, token string, err error) {
 	o.command = "attach"
 	stream, err = openClientTransportContext(ctx, &o, nil)
 	if err != nil {
@@ -152,7 +163,7 @@ func openTerminalEndpoint(ctx context.Context, o options) (stream net.Conn, toke
 	return stream, reply.Token, nil
 }
 
-func holdClientTree(o options, key string, transports clientTransports) (*clientTransport, error) {
+func holdClientTree(o clientTarget, key string, transports clientTransports) (*clientTransport, error) {
 	o.command = "attach"
 	ctx, cancel := context.WithCancel(context.Background())
 	timeout := time.AfterFunc(requestTimeout, cancel)
@@ -177,7 +188,7 @@ func holdClientTree(o options, key string, transports clientTransports) (*client
 	return lease, nil
 }
 
-func openClientTransportContext(ctx context.Context, o *options, transports clientTransports) (stream net.Conn, err error) {
+func openClientTransportContext(ctx context.Context, o *clientTarget, transports clientTransports) (stream net.Conn, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -214,14 +225,14 @@ func openClientTransportContext(ctx context.Context, o *options, transports clie
 		o.wslDistribution = o.host
 	}
 	stream, err = openRemoteShellTransport(ctx, o, transports)
-	if o.wslDistribution == "" || !canPlainRemoteShell(*o) || !plainShellCause(err) {
+	if o.wslDistribution == "" || !canPlainRemoteShell(o.options) || !plainShellCause(err) {
 		return stream, err
 	}
 	return nil, &plainRemoteShell{}
 }
 
-func openHostedTransport(ctx context.Context, o options) (net.Conn, error) {
-	setup, err := resolveHostedShell(o.session, o.instance)
+func openHostedTransport(ctx context.Context, o clientTarget) (net.Conn, error) {
+	setup, err := resolveHostedShell("", o.instance)
 	if err != nil {
 		return nil, err
 	}
@@ -231,22 +242,21 @@ func openHostedTransport(ctx context.Context, o options) (net.Conn, error) {
 	return dialLocalSessionContext(ctx, setup.Daemon, setup.Instance, time.Now().Add(time.Second))
 }
 
-func openLocalTask(ctx context.Context, o *options, transports clientTransports) (net.Conn, error) {
-	if o.selectedID != 0 || o.command != "sh" {
-		c, uid, err := openNativeShell(ctx, o.session, o.selectedID)
+func openLocalTask(ctx context.Context, o *clientTarget, transports clientTransports) (net.Conn, error) {
+	if o.instance != 0 || o.command != "sh" {
+		c, err := openNativeShell(ctx, o.instance)
 		if err != nil {
 			return nil, err
 		}
-		o.selectedID, o.instance = uid, uid
 		_ = c.SetDeadline(time.Time{})
 		return ownClientTransport(ctx, c, nil), nil
 	}
 
-	setup, err := startLocalSessionContext(ctx, *o)
+	setup, err := startLocalSessionContext(ctx, o.options)
 	if err != nil {
 		return nil, err
 	}
-	o.selectedID, o.session, o.instance = setup.Instance, setup.Instance.String(), setup.Instance
+	o.instance = setup.Instance
 	open := func(ctx context.Context, uid TaskID) (net.Conn, error) {
 		c, err := dialLocalSessionContext(ctx, setup.Daemon, uid, time.Now().Add(5*time.Second))
 		if err == nil {
@@ -266,14 +276,14 @@ func openLocalTask(ctx context.Context, o *options, transports clientTransports)
 type shellClient struct {
 	signals        chan os.Signal
 	transports     clientTransports
-	parents        []*options
+	parents        []*clientTarget
 	localDirectory string
 	endpoint       string
 	returnEnd      *sessionEnd
 	retryDelay     time.Duration
 }
 
-func (c *shellClient) prune(current *options) {
+func (c *shellClient) prune(current *clientTarget) {
 	c.transports.retainRoute(current)
 	for _, parent := range c.parents {
 		c.transports.retainRoute(parent)
@@ -288,14 +298,15 @@ func (c *shellClient) reportReturn(destination string) {
 	}
 }
 
-func runClient(o options) (int, error) {
+func runClient(request options) (int, error) {
+	o := clientTarget{options: request}
 	c := shellClient{signals: make(chan os.Signal, 1), transports: make(clientTransports)}
 	c.localDirectory, _ = os.Getwd()
 	defer c.transports.releaseUnreferenced(false)
 	signal.Notify(c.signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(c.signals)
 
-	var menu *options
+	var menu *clientTarget
 	lastExit := 0
 	for {
 		c.prune(&o)
@@ -381,18 +392,18 @@ func runClient(o options) (int, error) {
 			}
 			return code, err
 		}
-		next, menuErr := c.runRootConsole(*menu, err, end)
+		next, menuErr := c.runRootConsole(menu.options, err, end)
 		if menuErr != nil {
 			return 1, menuErr
 		}
 		if next == nil {
 			return lastExit, nil
 		}
-		o = *next
+		o = clientTarget{options: *next}
 	}
 }
 
-func (c *shellClient) reconnect(o *options) {
+func (c *shellClient) reconnect(o *clientTarget) {
 	o.command, o.argv, o.reconnecting = "attach", nil, true
 	stale := o.reusable
 	if stale == nil {
@@ -455,7 +466,7 @@ func applyConnectionOptions(o *options, r Connection) {
 	}
 }
 
-func warnUnusedRouteForwarding(o *options) {
+func warnUnusedRouteForwarding(o *clientTarget) {
 	args := transportio.WithoutForwarding(o.ssh)
 	if len(args) != len(o.ssh) {
 		logSSHWarning(os.Stderr, ignoredSSHForwarding(o.host))
@@ -463,7 +474,7 @@ func warnUnusedRouteForwarding(o *options) {
 	}
 }
 
-func rememberRemoteAttachment(o options, shell Shell) error {
+func rememberRemoteAttachment(o clientTarget, shell Shell) error {
 	record := Connection{Host: o.host, SSH: transportio.RouteArgs(o.ssh)}
 	if len(record.SSH) > 0 {
 		record.Directory = o.sshDirectory
@@ -475,7 +486,7 @@ func rememberRemoteAttachment(o options, shell Shell) error {
 			record.Directory = cwd
 		}
 	}
-	shell.HostInfo, shell.Host, shell.State = o.HostInfo, o.host, taskActive
+	shell.HostInfo, shell.Host, shell.State = o.hostInfo, o.host, taskActive
 	shell.Route = &record
 	return historyWrite("History.Attach", shell, &struct{}{})
 }
@@ -488,17 +499,16 @@ func exchange[Reply any](c io.ReadWriter, request any) (Reply, error) {
 	return receive[Reply](c)
 }
 
-func selectedShellSwitch(o options, selected Shell) *options {
+func selectedShellSwitch(o clientTarget, selected Shell) *clientTarget {
 	target := o
 	target.routed = false
-	target.command, target.session = "attach", selected.Instance.String()
-	target.instance, target.selectedID = selected.Instance, selected.Instance
+	target.command, target.instance = "attach", selected.Instance
 	target.hosted = o.local && selected.Hosted
 	target.argv = nil
 	return &target
 }
 
-func routedShellSwitch(parent options, offer *routeOffer) *options {
+func routedShellSwitch(parent clientTarget, offer *routeOffer) *clientTarget {
 	if offer.Instance == 0 || len(offer.Token) != 64 || len(offer.HandoffToken) != 64 {
 		return nil
 	}
@@ -506,16 +516,18 @@ func routedShellSwitch(parent options, offer *routeOffer) *options {
 		return nil
 	}
 	token, handoff := offer.Token, offer.HandoffToken
-	target := options{
-		command: offer.Command, host: parent.host, HostInfo: parent.HostInfo, session: offer.Instance.String(), instance: offer.Instance,
-		local: parent.local, hosted: parent.hosted, reusable: parent.reusable,
-		argv: offer.Argv, pin: offer.Pinned, noLogin: offer.NoLogin, noProfile: offer.NoProfile, noEscape: offer.NoEscape,
+	target := clientTarget{
+		options: options{
+			command: offer.Command, host: parent.host, instance: offer.Instance,
+			local: parent.local, hosted: parent.hosted, argv: offer.Argv,
+			pin: offer.Pinned, noLogin: offer.NoLogin, noProfile: offer.NoProfile, noEscape: offer.NoEscape,
+		},
+		hostInfo: parent.hostInfo, reusable: parent.reusable,
 		handoffDone: func(ctx context.Context, result error) error {
 			return confirmShellRoute(ctx, parent, token, handoff, result)
 		},
 	}
 	if parent.local && !parent.hosted {
-		target.selectedID = offer.Instance
 		target.hosted = offer.Hosted
 	} else {
 		target.routed = true
@@ -524,7 +536,7 @@ func routedShellSwitch(parent options, offer *routeOffer) *options {
 	return &target
 }
 
-func confirmShellRoute(ctx context.Context, parent options, token, handoffToken string, result error) error {
+func confirmShellRoute(ctx context.Context, parent clientTarget, token, handoffToken string, result error) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	req := routeConfirmation{Instance: parent.instance, Token: token, HandoffToken: handoffToken}
@@ -534,13 +546,12 @@ func confirmShellRoute(ctx context.Context, parent options, token, handoffToken 
 	return callShellRPC(ctx, parent.reusable, "Shell.Confirm", req, &struct{}{})
 }
 
-func resolveDetachedAttach(o *options, parent TaskID) error {
+func resolveDetachedAttach(o *options, parent TaskID, ref string) error {
 	kind := "shell"
 	if parent != 0 && currentShell().Hosted {
 		kind = "hosted"
 	}
-	query := taskQuery{Kind: kind, Parent: parent, Ref: o.session, Detached: true}
-	query.Recent = query.Ref == ""
+	query := taskQuery{Kind: kind, Parent: parent, Ref: ref, Detached: true, Recent: ref == ""}
 	rows, err := queryRegisteredTasks(query)
 	if err != nil {
 		return err
@@ -552,7 +563,7 @@ func resolveDetachedAttach(o *options, parent TaskID) error {
 		return missingAttachTarget(query.Ref)
 	}
 	target := rows[0]
-	o.session, o.selectedID, o.instance, o.hosted = target.Ref.ID.String(), target.Ref.ID, target.instance(), target.Hosted
+	o.instance, o.hosted = target.Ref.ID, target.Hosted
 	return nil
 }
 
@@ -604,7 +615,7 @@ type clientDeparture struct {
 	byDaemon      bool // The daemon already pinned the session before requesting detach.
 	inputOffset   <-chan uint64
 	replyDeadline <-chan time.Time
-	next          *options
+	next          *clientTarget
 }
 
 func (d *clientDeparture) reserveTree() bool {
@@ -622,7 +633,7 @@ func (d *clientDeparture) active() bool { return d.replyDeadline != nil }
 
 func (t *clientTransition) idle() bool { return !t.departure.active() && t.pending.kind == "" }
 
-func (t *clientTransition) pendingSwitch() (*options, bool) {
+func (t *clientTransition) pendingSwitch() (*clientTarget, bool) {
 	return t.departure.next, t.departure.next != nil || t.pending.kind != ""
 }
 
@@ -639,11 +650,11 @@ func (t *clientTransition) queueDetach(q clientInputQueue, keys []term.KeyEvent,
 	return true
 }
 
-func (t *clientTransition) switchTo(q clientInputQueue, next *options) bool {
+func (t *clientTransition) switchTo(q clientInputQueue, next *clientTarget) bool {
 	return t.idle() && t.queueDetach(q, nil, clientDeparture{next: next})
 }
 
-func (t *clientTransition) returnToSource(q clientInputQueue, source options) bool {
+func (t *clientTransition) returnToSource(q clientInputQueue, source clientTarget) bool {
 	source.command, source.recovering = "attach", true
 	if !t.departure.active() {
 		return t.queueDetach(q, nil, clientDeparture{next: &source})
@@ -674,7 +685,7 @@ func (d *clientDeparture) detachSent() {
 	d.inputOffset = nil
 }
 
-func (d *clientDeparture) detached(source options) *options {
+func (d *clientDeparture) detached(source clientTarget) *clientTarget {
 	if !d.sent {
 		return nil
 	}
@@ -740,14 +751,14 @@ type clientEvent struct {
 }
 
 type sessionEnd struct {
-	source        *options
-	next          *options
+	source        *clientTarget
+	next          *clientTarget
 	title, detail string
 	exit          *shellExit
 	reconnect     bool
 }
 
-func attachmentRequest(o options, terminalToken string, cols, rows int) attachRequest {
+func attachmentRequest(o clientTarget, terminalToken string, cols, rows int) attachRequest {
 	sourceMachine, _ := localMachineIdentity()
 	opts := attachOptions{
 		TreeKey: o.fromTree, Existing: o.command == "attach",
@@ -771,7 +782,7 @@ type shellParentRequiredError string
 
 func (e shellParentRequiredError) Error() string { return string(e) }
 
-func establishAttachment(control attachmentControl, request attachRequest, o *options, transports clientTransports) (shellReady, int, error) {
+func establishAttachment(control attachmentControl, request attachRequest, o *clientTarget, transports clientTransports) (shellReady, int, error) {
 	if err := streamMessage(control, request); err != nil {
 		return shellReady{}, 255, err
 	}
@@ -814,12 +825,11 @@ func establishAttachment(control attachmentControl, request attachRequest, o *op
 	return m, 0, nil
 }
 
-func (c *shellClient) attach(o options, end *sessionEnd) (resultCode int, resultErr error) {
+func (c *shellClient) attach(o clientTarget, end *sessionEnd) (resultCode int, resultErr error) {
 	transports, retryDelay := c.transports, c.retryDelay
 	var parentID TaskID
 	if n := len(c.parents); n > 0 {
-		parent := c.parents[n-1]
-		parentID = cmp.Or(parent.selectedID, parent.instance)
+		parentID = c.parents[n-1].instance
 	}
 	localConsole := o.local && parentID == 0
 	// Report only after keyboard shutdown and console restoration.
@@ -874,13 +884,13 @@ func (c *shellClient) attach(o options, end *sessionEnd) (resultCode int, result
 	}
 	control, err := openClientTransportContext(ctx, &o, transports)
 	if plain, ok := err.(*plainRemoteShell); ok {
-		if handled, err := handoffPlainRemoteShell(o); handled {
+		if handled, err := handoffPlainRemoteShell(o.options); handled {
 			if plain.client != nil {
 				plain.client.Close()
 			}
 			return commandResult(err)
 		}
-		return runPlainRemoteShell(ctx, o, plain.client)
+		return runPlainRemoteShell(ctx, o.options, plain.client)
 	}
 	if err != nil {
 		return 1, fmt.Errorf("open shell connection: %w", err)
@@ -1369,7 +1379,7 @@ func (c *shellClient) attach(o options, end *sessionEnd) (resultCode int, result
 						if keyErr = display.modes.BeginConsole(terminalOutput); keyErr != nil {
 							break
 						}
-						hostname := o.HostInfo.Hostname
+						hostname := o.hostInfo.Hostname
 						if o.local {
 							hostname = localHostname()
 						}
@@ -1570,15 +1580,15 @@ func sessionNotice(level termui.Color, title, detail string) {
 	}
 }
 
-func shellDisplayEndpoint(o options) string {
-	selector := cmp.Or(o.instance.String(), o.selectedID.String(), o.session)
+func shellDisplayEndpoint(o clientTarget) string {
+	selector := o.instance.String()
 	if o.local {
 		return localEndpointPrefix + selector
 	}
 	return transportio.FormatEndpoint(o.host, selector)
 }
 
-func detachNotice(o options, shell Shell, localConsole bool, until time.Time) (string, string) {
+func detachNotice(o clientTarget, shell Shell, localConsole bool, until time.Time) (string, string) {
 	title := "Detached from " + cleanText(shellDisplayEndpoint(o)) + " (" + retentionDetail(shell.Pinned, until) + ")"
 	if shell.Owner != 0 {
 		return title, "In the parent shell, press Ctrl+B s and enter attach " + shell.Instance.String()
@@ -1589,7 +1599,7 @@ func detachNotice(o options, shell Shell, localConsole bool, until time.Time) (s
 	return title, "Resume with " + cleanText(reconnectCommand(o))
 }
 
-func reconnectCommand(o options) string {
+func reconnectCommand(o clientTarget) string {
 	quote := func(s string) string {
 		if s != "" && strings.IndexFunc(s, func(r rune) bool {
 			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("@%_+=:,./-", r))
@@ -1601,11 +1611,7 @@ func reconnectCommand(o options) string {
 		}
 		return sys.QuotePOSIX(s)
 	}
-	id := o.instance
-	if o.local {
-		id = cmp.Or(o.selectedID, id)
-	}
-	args := append([]string{"ssho", "attach", cmp.Or(id.String(), o.session)}, o.ssh...)
+	args := append([]string{"ssho", "attach", o.instance.String()}, o.ssh...)
 	for i := range args {
 		args[i] = quote(args[i])
 	}

@@ -183,40 +183,28 @@ type exitStatusError interface {
 }
 
 func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
-	command := parsed.command
-	o := options{command: command, auditCommand: command}
-	o.pin = command == "screen"
-	creating := command == "shell" || o.pin
-	if creating {
-		o.command = "sh" // Shell requests use the existing protocol operation.
+	o := options{
+		command: parsed.command, auditCommand: parsed.command, pin: parsed.command == "screen",
+		host: parsed.task.host, local: parsed.task.scope != taskSSH && parsed.task.scope != taskMount,
+		argv: parsed.argv, ssh: parsed.ssh, noEscape: parsed.has("--no-escape"),
+		noLogin: parsed.has("--no-login"), noProfile: parsed.has("--no-profile"),
+		portOverrideOnly: parsed.has("-p") && len(sshio.RouteArgs(parsed.ssh)) == 2,
+		instance:         target.Ref.ID, hosted: target.Hosted,
 	}
-	o.ssh, o.local = parsed.ssh, parsed.task.scope != taskSSH && parsed.task.scope != taskMount
-	o.portOverrideOnly = parsed.has("-p") && len(sshio.RouteArgs(parsed.ssh)) == 2
-	o.noEscape = parsed.has("--no-escape")
-	o.argv = parsed.argv
-	o.noLogin = parsed.has("--no-login")
-	o.noProfile = parsed.has("--no-profile")
-	o.host, o.session = parsed.task.host, parsed.task.ref
-	if creating {
+	if o.command == "shell" || o.pin {
+		o.command = "sh"
 		o.startupDirectory = parsed.startupDirectory
 	}
-	if o.local {
-		o.host = "local"
+	switch {
+	case target.Connection != nil:
+		o.host, o.local = target.Connection.Host, false
+		applyConnectionOptions(&o, *target.Connection)
+	case target.RemoteHost != "":
+		o.host, o.local = target.RemoteHost, false
+	case o.local || o.instance != 0:
+		o.host, o.local = "local", true
 	}
-
-	if target.Ref.ID != 0 {
-		o.selectedID, o.instance, o.hosted = target.Ref.ID, target.instance(), target.Hosted
-		switch {
-		case target.Connection != nil:
-			o.host, o.session, o.local = target.Connection.Host, target.Ref.ID.String(), false
-			applyConnectionOptions(&o, *target.Connection)
-		case target.RemoteHost != "":
-			o.host, o.session, o.local = target.RemoteHost, target.Ref.ID.String(), false
-		default:
-			o.host, o.session, o.local = "local", target.Ref.ID.String(), true
-		}
-	}
-	if o.local && (len(o.ssh) > 0) {
+	if o.local && len(o.ssh) > 0 {
 		return o, usage("local shells do not accept SSH options")
 	}
 
@@ -225,28 +213,14 @@ func shellOptions(parsed cliArguments, target selectedTask) (options, error) {
 			return o, err
 		}
 	}
-	if o.session == "" {
-		return o, nil
-	}
-	if !isTaskIDPrefix(o.session) {
-		return o, usage("attach expects a task ID")
-	}
 	return o, nil
 }
 
 type options struct {
 	redirectedPTY    bool
-	HostInfo         HostInfo
-	hold             *clientTransport
-	fromTree         string
-	recovering       bool
-	reconnecting     bool
-	reusable         *clientTransport
-	handoffDone      func(context.Context, error) error
-	routed           bool
 	environment      []string
 	hosted           bool
-	host, session    string
+	host             string
 	command          string
 	auditCommand     string
 	noEscape         bool
@@ -256,7 +230,6 @@ type options struct {
 	pin              bool
 	noLogin          bool
 	noProfile        bool
-	selectedID       TaskID
 	instance         TaskID
 	portOverrideOnly bool
 	sshDirectory     string
@@ -274,11 +247,11 @@ func executeShellCommand(o options) (int, error) {
 		}
 		defer stop()
 	}
-	if o.command == "attach" && o.selectedID == 0 {
+	if o.command == "attach" && o.instance == 0 {
 		var err error
-		if o.local && o.session == "" {
-			err = resolveDetachedAttach(&o, shellIDFromEnvironment())
-		} else if !o.local {
+		if o.local {
+			err = resolveDetachedAttach(&o, shellIDFromEnvironment(), "")
+		} else {
 			err = applyRecentConnection(&o)
 		}
 		if err != nil {

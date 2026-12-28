@@ -32,12 +32,17 @@ func TestPlainRemoteShellGate(t *testing.T) {
 	if !canPlainRemoteShell(base) {
 		t.Fatal("a new interactive shell can fall back")
 	}
+	var client shellClient
+	retry := clientTarget{options: base}
+	client.reconnect(&retry)
+	if canPlainRemoteShell(retry.options) {
+		t.Fatal("reconnecting must never start a plain shell")
+	}
 	for _, changed := range []options{
 		{command: "attach", host: "work"},
 		{command: "sh", host: "work", pin: true},
-		{command: "sh", host: "work", session: "build"},
+		{command: "sh", host: "work", instance: 1},
 		{command: "sh", host: "work", local: true},
-		{command: "sh", host: "work", reconnecting: true},
 		{command: "sh", host: "work", noLogin: true},
 		{command: "shell", host: "work", noProfile: true},
 	} {

@@ -9,8 +9,8 @@ import (
 
 func TestWithdrawnSessionCanBeCompletedOnce(t *testing.T) {
 	var tree forest
-	node := &treeNode{done: make(chan struct{})}
-	if !tree.end(node, nodeWithdrawn) || !node.Ended() {
+	node := &terminalSession{done: make(chan struct{})}
+	if !tree.end(node, nodeWithdrawn) || !node.exited() {
 		t.Fatal("live session was not withdrawn")
 	}
 	if tree.end(node, nodeWithdrawn) {
@@ -29,8 +29,8 @@ func TestWithdrawnSessionCanBeCompletedOnce(t *testing.T) {
 
 func TestFailedAdoptionLeavesParentReservationAvailable(t *testing.T) {
 	var tree forest
-	attach := func(node *treeNode, key string, canAttach func() bool, activate func(*reservation) error) (*treeNode, error) {
-		r, err := tree.reserve(node, key, canAttach)
+	attach := func(node *terminalSession, key string, activate func(*reservation) error) (*terminalSession, error) {
+		r, err := tree.reserve(node, key)
 		if err != nil {
 			return nil, err
 		}
@@ -43,10 +43,9 @@ func TestFailedAdoptionLeavesParentReservationAvailable(t *testing.T) {
 		}
 		return nil, err
 	}
-	parent, target := &treeNode{id: "parent"}, &treeNode{id: "target"}
-	allow := func() bool { return true }
+	parent, target := &terminalSession{}, &terminalSession{}
 	var parentClaim *reservation
-	if _, err := attach(parent, "", allow, func(claim *reservation) error {
+	if _, err := attach(parent, "", func(claim *reservation) error {
 		parentClaim = claim
 		return nil
 	}); err != nil {
@@ -66,7 +65,7 @@ func TestFailedAdoptionLeavesParentReservationAvailable(t *testing.T) {
 	}
 
 	failure := errors.New("terminal setup failed")
-	if _, err := attach(target, parentClaim.key, allow, func(*reservation) error {
+	if _, err := attach(target, parentClaim.key, func(*reservation) error {
 		return failure
 	}); !errors.Is(err, failure) {
 		t.Fatalf("failed attachment returned %v", err)
@@ -75,7 +74,7 @@ func TestFailedAdoptionLeavesParentReservationAvailable(t *testing.T) {
 		t.Fatal("failed attachment changed the tree or consumed the parent's reservation")
 	}
 	var childClaim *reservation
-	adopted, err := attach(target, parentClaim.key, allow, func(claim *reservation) error {
+	adopted, err := attach(target, parentClaim.key, func(claim *reservation) error {
 		childClaim = claim
 		return nil
 	})
@@ -85,14 +84,14 @@ func TestFailedAdoptionLeavesParentReservationAvailable(t *testing.T) {
 	if childClaim.state != reservationInput || parentClaim.state != reservationHeld {
 		t.Fatalf("active child/held parent states = %v/%v", childClaim.state, parentClaim.state)
 	}
-	if _, err := attach(parent, parentClaim.key, allow, func(*reservation) error {
+	if _, err := attach(parent, parentClaim.key, func(*reservation) error {
 		t.Fatal("parent received input during the child's attachment")
 		return nil
 	}); err == nil {
 		t.Fatal("parent's reservation was accepted while its child owned input")
 	}
 	tree.releaseInput(childClaim)
-	if _, err := attach(parent, parentClaim.key, allow, func(*reservation) error { return nil }); err != nil {
+	if _, err := attach(parent, parentClaim.key, func(*reservation) error { return nil }); err != nil {
 		t.Fatalf("parent could not resume after child detach: %v", err)
 	}
 	if tree.waiting(parent) {

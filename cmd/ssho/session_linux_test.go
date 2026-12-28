@@ -132,7 +132,7 @@ func TestTerminalSession(t *testing.T) {
 			}
 		}()
 		p := frontend{conn: client, lines: lines, stream: newAttachment(terminal)}
-		t.Cleanup(func() { _, _ = p.stream.Disconnect() })
+		t.Cleanup(func() { p.stream.Disconnect() })
 		startup.TreeKey, startup.Size, startup.Term, startup.Existing = key, ptySize{Cols: 80, Rows: 24}, "xterm", existing
 		err := session.Attach(p.stream, startup, func(key string, state Shell) error {
 			p.key, p.state = key, state
@@ -168,8 +168,8 @@ func TestTerminalSession(t *testing.T) {
 	}
 	disconnect := func(p frontend) {
 		t.Helper()
-		if detached, err := p.stream.Disconnect(); err != nil || !detached.Released {
-			t.Fatalf("disconnect: %+v, %v", detached, err)
+		if !p.stream.Disconnect() {
+			t.Fatal("disconnect did not release input")
 		}
 	}
 
@@ -197,7 +197,7 @@ func TestTerminalSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	disconnect(first)
-	want := Shell{Instance: child.id, PinUntil: until}
+	want := Shell{Instance: child.shell.Instance, PinUntil: until}
 	if got := parent.RetainedChildren(); len(got) != 1 || got[0] != want {
 		t.Fatalf("retained children after timed detach = %v, want [%v]", got, want)
 	}
@@ -283,8 +283,8 @@ func TestTerminalSlowAttach(t *testing.T) {
 				if _, err := io.ReadFull(client, buf); err != nil || string(buf) != mode {
 					t.Fatalf("could not seed the terminal mode to replay: %q, %v", buf, err)
 				}
-				if _, err := front.Disconnect(); err != nil {
-					t.Fatal(err)
+				if !front.Disconnect() {
+					t.Fatal("disconnect did not release input")
 				}
 				opts.Existing, opts.Argv, opts.NoLogin, opts.NoProfile = true, nil, false, false
 			}

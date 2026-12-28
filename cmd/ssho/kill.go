@@ -41,7 +41,7 @@ func runTaskStops(parsed cliArguments) (int, error) {
 			return 2, usage("kill batch requires one account daemon and SSH route")
 		}
 		id := target.Ref.ID
-		if id == 0 || !o.local && id != o.instance {
+		if id == 0 || !o.local && !target.Hosted && target.Ref.Host == localInventoryHost {
 			return 2, usage("invalid task identity")
 		}
 		if seen[id] {

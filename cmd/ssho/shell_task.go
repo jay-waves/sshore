@@ -28,7 +28,7 @@ type shellTask struct {
 	environment []string
 }
 
-func (s *shellTask) id() TaskID { return s.session.id }
+func (s *shellTask) id() TaskID { return s.session.shell.Instance }
 
 func (s *shellTask) stopTask() error {
 	return s.session.Stop("killed by ssho kill")
@@ -169,14 +169,11 @@ func (s *shellTask) attach(c net.Conn, m attachRequest) (result error) {
 		state.ProgramLine, state.Directory = "", ""
 		return writeAttachmentMessage(p, shellReady{Header: requestHeader("ready"), Session: state, TreeKey: key, MachineID: machine, Program: program})
 	}); err != nil {
-
 		return s.attachRejected(p, err)
 	}
 	defer func() {
-
-		detached, err := p.Disconnect()
-		if err != nil || result != nil && detached.Released {
-			s.reportAttachmentLoss(result, err)
+		if p.Disconnect() && result != nil {
+			logutil.WithID(s.registry.log, s.id().String()).Error(fmt.Sprintf("Shell attachment disconnected: %s", cleanText(result.Error())))
 		}
 	}()
 	return s.serveAttachment(p, heartbeat)
@@ -213,15 +210,6 @@ func (s *shellTask) attachRejected(p *sessionAttachment, err error) error {
 	return err
 }
 
-func (s *shellTask) reportAttachmentLoss(cause, err error) {
-	if cause != nil {
-		logutil.WithID(s.registry.log, s.id().String()).Error(fmt.Sprintf("Shell attachment disconnected: %s", cleanText(cause.Error())))
-	}
-	if err != nil {
-		logutil.WithID(s.registry.log, s.id().String()).Error(fmt.Sprintf("Could not release shell input: %s", cleanText(err.Error())))
-	}
-}
-
 func (s *shellTask) detachAttachment(p *sessionAttachment, request detachRequest) (bool, error) {
 	var retention *time.Duration
 	if !request.Switch {
@@ -229,12 +217,10 @@ func (s *shellTask) detachAttachment(p *sessionAttachment, request detachRequest
 		retention = &duration
 	}
 	detached, err := s.session.Detach(p, retention)
-	if _, failed := errors.AsType[pinFailure](err); failed {
+	if err != nil {
 		return false, writeAttachmentMessage(p, Header{Type: "pin_failed", Error: err.Error()})
 	}
-	if err != nil {
-		s.reportAttachmentLoss(nil, err)
-	} else if detached.Released {
+	if detached != nil {
 		notice := "Shell suspended for session switch"
 		if detached.Pinned {
 			notice = "Shell detached (" + retentionDetail(detached.Screen, detached.PinUntil) + ")"

@@ -13,25 +13,15 @@ import (
 	"github.com/jay-waves/sshore/internal/sys"
 )
 
-func openNativeShell(ctx context.Context, ref string, id TaskID) (net.Conn, TaskID, error) {
+func openNativeShell(ctx context.Context, id TaskID) (net.Conn, error) {
+	if id == 0 {
+		return nil, os.ErrNotExist
+	}
 	record, err := existingDaemon()
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	if id == 0 && ref != "" {
-		matches, err := (taskQuery{Kind: "native", Ref: ref}).readLive(record)
-		if err != nil {
-			return nil, 0, err
-		}
-		if len(matches) != 0 {
-			id = matches[0].Ref.ID
-		}
-	}
-	if id == 0 {
-		return nil, 0, os.ErrNotExist
-	}
-	conn, err := dialDaemonStream(ctx, record.DaemonEndpoint, time.Now().Add(5*time.Second), dataNative, id)
-	return conn, id, err
+	return dialDaemonStream(ctx, record.DaemonEndpoint, time.Now().Add(5*time.Second), dataNative, id)
 }
 
 func readDaemon(path string) (Daemon, error) {

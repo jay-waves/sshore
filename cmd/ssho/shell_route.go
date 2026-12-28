@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -180,16 +179,16 @@ func handoffShell(o options) (bool, error) {
 	var c net.Conn
 	var err error
 	if current.Hosted {
-		c, err = dialHostedTask(context.Background(), current.instance(), requestTimeout)
+		c, err = dialHostedTask(context.Background(), current.Ref.ID, requestTimeout)
 	} else {
-		c, _, err = openNativeShell(context.Background(), "", current.Ref.ID)
+		c, err = openNativeShell(context.Background(), current.Ref.ID)
 	}
 	if err != nil {
 		return true, err
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(2 * time.Minute))
-	req := &ShellSwitchRequest{Directory: cwd, Environment: os.Environ(), Command: o.command, Instance: cmp.Or(o.instance, o.selectedID),
+	req := &ShellSwitchRequest{Directory: cwd, Environment: os.Environ(), Command: o.command, Instance: o.instance,
 		StartupDirectory: o.startupDirectory, Argv: o.argv,
 		Pin: o.pin, NoLogin: o.noLogin, NoProfile: o.noProfile, NoEscape: o.noEscape}
 	reply, err := exchange[Header](c, routeRequest{requestHeader("shell_route_request"), req})

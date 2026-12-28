@@ -24,11 +24,11 @@ import (
 )
 
 // The foreground client owns the SSH transport across its same-host switches.
-func openRemoteShellTransport(ctx context.Context, o *options, transports clientTransports) (net.Conn, error) {
-	req := shellDialRequest(o)
+func openRemoteShellTransport(ctx context.Context, o *clientTarget, transports clientTransports) (net.Conn, error) {
+	req := shellDialRequest(&o.options)
 	var hostname string
 	req.onHost = func(info HostInfo) { hostname = info.Hostname }
-	connection := sshConnectionOptions(*o)
+	connection := sshConnectionOptions(o.options)
 	// Mount lookup applies to this launch. Later shell switches and
 	// reconnections use their own session route.
 	o.mountDestination = nil
@@ -51,7 +51,7 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	stopClient := context.AfterFunc(lifetime, func() { client.Close() })
 	pipes, err := startDial(lifetime, client, req, diagnostics)
 	if err != nil {
-		if o.wslDistribution == "" && canPlainRemoteShell(*o) && plainShellCause(err) && stopClient() {
+		if o.wslDistribution == "" && canPlainRemoteShell(o.options) && plainShellCause(err) && stopClient() {
 			cancel()
 			return nil, &plainRemoteShell{client}
 		}
@@ -86,7 +86,7 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 	if ready.Host != nil && ready.Host.SSHServer != "" {
 		info.Address = destination.ObservedAddress(ready.Host.SSHServer)
 	}
-	o.HostInfo = info
+	o.hostInfo = info
 	host := o.host
 	go func() {
 		var shells []Shell
@@ -121,14 +121,10 @@ func openRemoteShellTransport(ctx context.Context, o *options, transports client
 
 func shellDialRequest(o *options) dialRequest {
 	mode := "new"
-	ref := o.session
 	if o.command == "attach" {
 		mode = "attach"
-		if o.instance != 0 {
-			ref = o.instance.String()
-		}
 	}
-	return dialRequest{Operation: "shell", Mode: mode, Ref: ref, Instance: o.instance, Directory: o.startupDirectory}
+	return dialRequest{Operation: "shell", Mode: mode, Ref: o.instance.String(), Instance: o.instance, Directory: o.startupDirectory}
 }
 
 type shellDiagnostics struct {
@@ -193,7 +189,7 @@ type plainRemoteShell struct{ client *sshio.Client }
 func (*plainRemoteShell) Error() string { return "plain remote shell" }
 
 func canPlainRemoteShell(o options) bool {
-	if o.local || o.reconnecting || o.pin || o.noLogin || o.noProfile || o.session != "" {
+	if o.local || o.pin || o.noLogin || o.noProfile || o.instance != 0 {
 		return false
 	}
 	return o.command == "sh" || o.command == "shell"
