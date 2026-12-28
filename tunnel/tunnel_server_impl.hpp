@@ -44,21 +44,18 @@ task<results<>> copy_stream_to_udp(csio::udp_socket &socket, auto &stream) {
 }
 
 task<results<>> copy_udp_to_stream(csio::udp_socket &socket, auto &stream) {
-    arr<u8, max_udp_payload> packet{};
+    // Receive directly behind the length prefix so a reply needs only one stream write.
+    arr<u8, sizeof(u16) + max_udp_payload> packet;
     for (;;) {
         auto [receive_error, size] =
-            co_await socket.recv(capy::mutable_buffer(packet.data(), packet.size()));
+            co_await socket.recv(capy::mutable_buffer(packet.data() + sizeof(u16), max_udp_payload));
         if (receive_error)
             co_return {receive_error};
-        arr<uint8_t, 2> header{};
-        store_uint(header.data(), static_cast<uint16_t>(size));
-        auto [header_error, header_size] =
-            co_await capy::write(stream, capy::const_buffer(header.data(), header.size()));
-        if (header_error || header_size != header.size())
-            co_return {header_error ? header_error : std::make_error_code(std::errc::io_error)};
+        store_uint(packet.data(), static_cast<u16>(size));
+        const auto frame_size = sizeof(u16) + size;
         auto [write_error, write_size] =
-            co_await capy::write(stream, capy::const_buffer(packet.data(), size));
-        if (write_error || write_size != size)
+            co_await capy::write(stream, capy::const_buffer(packet.data(), frame_size));
+        if (write_error || write_size != frame_size)
             co_return {write_error ? write_error : std::make_error_code(std::errc::io_error)};
     }
 }

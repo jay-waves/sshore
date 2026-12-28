@@ -7,6 +7,28 @@
 using namespace ssho;
 using namespace ssho::yamux;
 
+TEST_CASE("tunnel-datagram: split reads return one credit update after the ACK") {
+    session sender(role::client, 5), receiver(role::server, 5);
+    const auto id = sender.open_stream();
+    frame next;
+    REQUIRE(sender.pop_outbound(&next));
+    REQUIRE(receiver.receive(std::move(next)));
+    REQUIRE(receiver.receive({{frame_type::data, 0, id, 5}, vec<std::byte>(5)}));
+    arr<std::byte, 2> prefix{};
+    arr<std::byte, 3> payload{};
+    REQUIRE(receiver.read(id, prefix) == prefix.size());
+    REQUIRE(receiver.read(id, payload) == payload.size());
+    REQUIRE(receiver.pop_outbound(&next));
+    CHECK(next.header.flags == ack);
+    CHECK(next.header.length == 5);
+    REQUIRE(receiver.pop_outbound(&next));
+    CHECK(next.header.type == frame_type::window_update);
+    CHECK(next.header.stream_id == id);
+    CHECK(next.header.flags == 0);
+    CHECK(next.header.length == 5);
+    CHECK_FALSE(receiver.pop_outbound(&next));
+}
+
 TEST_CASE("tunnel-datagram: setup reaches peer before SYN ACK") {
     // Setup must reach the receiver without a return trip for SYN ACK.
     session initiator(role::client), peer(role::server);
