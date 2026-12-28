@@ -6,8 +6,8 @@
 #include "export_watch.hpp"
 #include "fs_rpc.hpp"
 #include <ios>
-#include <boost/capy/ex/async_event.hpp>
-#include <boost/corosio/delay.hpp>
+#include <atomic>
+#include <boost/capy/ex/async_waker.hpp>
 #include "export_platform.hpp"
 #include "windows_root.hpp"
 #include <cstdlib>
@@ -293,29 +293,46 @@ class subscription {
     wil::unique_hfile handle;
     OVERLAPPED pending{};
     alignas(DWORD) arr<std::byte, 16384> buffer;
+    capy::async_waker &signal;
+    std::atomic_bool ready{};
+    // Drain callbacks before releasing the OVERLAPPED, buffer or handle.
+    wil::unique_threadpool_io_nocancel io;
+
+    static void CALLBACK complete(PTP_CALLBACK_INSTANCE, void *context, void *, ULONG,
+                                  ULONG_PTR, PTP_IO) noexcept {
+        auto &watch = *static_cast<subscription *>(context);
+        watch.ready.store(true, std::memory_order_release);
+        watch.signal.wake();
+    }
 
     bool arm() {
         pending = {};
         constexpr DWORD filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
             FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE;
-        return ReadDirectoryChangesW(handle.get(), buffer.data(), DWORD(buffer.size()), FALSE,
-                                     filter, nullptr, &pending, nullptr) != FALSE;
+        StartThreadpoolIo(io.get());
+        if (ReadDirectoryChangesW(handle.get(), buffer.data(), DWORD(buffer.size()), FALSE,
+                                  filter, nullptr, &pending, nullptr))
+            return true;
+        const auto error = GetLastError();
+        CancelThreadpoolIo(io.get());
+        SetLastError(error);
+        return false;
     }
 public:
-    explicit subscription(const fio::dir &dir) {
+    subscription(const fio::dir &dir, capy::async_waker &active) : signal(active) {
         handle = open_child(dir, ".", access::watch, creation::open_existing);
-        if (!arm())
+        io.reset(CreateThreadpoolIo(handle.get(), complete, this, nullptr));
+        if (!io || !arm())
             throw std::system_error(GetLastError(), std::system_category());
     }
     ~subscription() {
         CancelIoEx(handle.get(), &pending);
-        DWORD ignored{};
-        GetOverlappedResult(handle.get(), &pending, &ignored, TRUE);
     }
     bool collect(const str &name, changes &batch) {
+        if (!ready.exchange(false, std::memory_order_acquire)) return true;
         DWORD size{};
         if (!GetOverlappedResult(handle.get(), &pending, &size, FALSE))
-            return GetLastError() == ERROR_IO_INCOMPLETE;
+            return false;
         if (!size)
             batch.reset = true;
         for (DWORD offset = 0; offset < size;) {
@@ -333,8 +350,8 @@ public:
 } // namespace
 
 struct directory_watches::state {
+    capy::async_waker active;
     hash_map<str, box<subscription>> watches;
-    capy::async_event active;
     explicit state(csio::io_context &) {}
 
     void replace(fio::dir dir, str name, str_view remove) {
@@ -342,8 +359,7 @@ struct directory_watches::state {
             watches.erase(str(remove));
         if (watches.size() >= watch_limit && !watches.contains(name))
             throw std::system_error(std::make_error_code(std::errc::no_buffer_space));
-        watches.insert_or_assign(name, std::make_unique<subscription>(dir));
-        active.set();
+        watches.insert_or_assign(name, std::make_unique<subscription>(dir, active));
     }
 
     changes collect() {
@@ -359,12 +375,8 @@ struct directory_watches::state {
 };
 
 task<changes> directory_watches::next() {
-    using namespace std::chrono_literals;
     auto [ec] = co_await impl->active.wait();
     if (ec) throw std::system_error(ec);
-    auto [timer_error] = co_await csio::delay(50ms);
-    if (timer_error) throw std::system_error(timer_error);
-    if (impl->watches.empty()) impl->active.clear();
     co_return impl->collect();
 }
 

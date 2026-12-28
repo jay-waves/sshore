@@ -118,6 +118,12 @@ These local results do not measure network or FUSE throughput.
 
 ## Mount change notifications
 
+On Windows x64, replacing the 50 ms directory scan with thread pool I/O callbacks reduced
+end-to-end change detection p95 from 76.9 to 16.4 ms in `solo-watch-change` and from
+81.4 to 16.5 ms in `watch-change` with a paced download. Each comparison used one run of
+100 samples per version. The probe retries stat after a 2 ms sleep, so the figures include
+the Windows scheduler and client-side detection delay.
+
 After configuring the platform preset, run the native mount benchmarks with
 `cmake --build --preset windows-x64 --target benchmark-mount` or use the `linux-x64` preset.
 The target builds both C++ executables and runs five scenarios with 100 samples each.

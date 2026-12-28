@@ -55,8 +55,8 @@ step, so the exporter encodes each entry immediately.
 The [export session](../mount/mount_server.cpp) runs RPC input, reply writes, directory
 notifications and the managed stop monitor on one Corosio event loop. Linux registers
 the stdio descriptors and inotify with epoll. The first change starts a 2 ms coalescing
-interval. Idle subscriptions have no timer. Windows checks pending directory reads every
-50 ms while subscribed.
+interval. On Windows, thread pool I/O callbacks wake the Capy coroutine when a directory
+read completes. Neither platform needs a timer for idle subscriptions.
 
 Each bulk READ holds one of eight slots through the last byte of its reply. Disk workers
 read and compress blocks. Only one bulk writer at a time can enter the shared output queue,
