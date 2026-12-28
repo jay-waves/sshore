@@ -2,6 +2,7 @@
 #include "export_platform.hpp"
 #include <algorithm>
 #include <cstring>
+#include <format>
 #include <memory>
 #include <windows.h>
 #include <winternl.h>
@@ -12,6 +13,30 @@ extern "C" NTSYSAPI NTSTATUS NTAPI NtQueryVolumeInformationFile(
     HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, ULONG);
 
 namespace ssho::fio {
+file_key file::identity() const noexcept {
+    FILE_ID_INFO id{};
+    if (!GetFileInformationByHandleEx(get(), FileIdInfo, &id, sizeof(id))) return {};
+    file_key key{id.VolumeSerialNumber};
+    std::memcpy(key.data() + 1, id.FileId.Identifier, sizeof(id.FileId.Identifier));
+    return key;
+}
+
+read_claim::read_claim(file_key id, bool writing) : key(id) {
+    if (key == file_key{}) return;
+    auto name = std::format(L"Local\\ssho.file.{}.{}.{}", key[0], key[1], key[2]);
+    wil::unique_handle event(CreateEventW(nullptr, TRUE, FALSE, name.c_str()));
+    if (!event) return;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (writing) SetEvent(event.get());
+    } else {
+        marker = std::move(event);
+    }
+}
+
+bool read_claim::available() const noexcept {
+    return marker && WaitForSingleObject(marker.get(), 0) == WAIT_TIMEOUT;
+}
+
 namespace {
 [[noreturn]] void fail() { throw std::system_error(GetLastError(), std::system_category()); }
 

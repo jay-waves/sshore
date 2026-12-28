@@ -1,6 +1,6 @@
 #pragma once
 
-#include "types.hpp"
+#include "mount_protocol.hpp"
 #include <algorithm>
 #include <span>
 #include <ankerl/unordered_dense.h>
@@ -41,26 +41,26 @@ using directory_snapshot = arc<const listing>;
 
 template<class Handle>
 class read_cache {
-    static constexpr size_t limit = 128 * 1024;
+    static constexpr size_t limit = read_limit;
     struct window {
         Handle owner{};
         u64 start{};
         vec<char> bytes;
         steady_clock::time_point expires;
-        size_t consumed{}; // Nonzero for a forward-only window on a writable mount.
+        opt<size_t> consumed; // Writable windows only serve the next unread byte.
     };
     arr<window, 8> windows{};
     size_t next{};
 
-    window &insert(Handle owner, u64 offset, size_t consumed = 0) {
+    window &insert(Handle owner, u64 offset, opt<size_t> consumed = {},
+                   steady_clock::time_point expires = {}) {
         auto &block = windows[next++ % windows.size()];
         block.owner = owner;
         block.start = offset;
         block.consumed = consumed;
         // External writers bypass local invalidation. Bound the lifetime of
         // unread bytes without extending it on cache hits.
-        block.expires = steady_clock::now() +
-            (consumed ? std::chrono::milliseconds(10) : std::chrono::seconds(1));
+        block.expires = consumed ? expires : steady_clock::now() + std::chrono::seconds(1);
         return block;
     }
 
@@ -71,10 +71,10 @@ class read_cache {
             if (file != owner || offset < start || now >= expires)
                 continue;
             const auto delta = offset - start;
-            if (consumed && delta != consumed) continue;
+            if (consumed && delta != *consumed) continue;
             if (delta <= bytes.size() && out.size() <= bytes.size() - delta) {
                 std::copy_n(bytes.data() + delta, out.size(), out.data());
-                if (consumed) consumed += out.size();
+                if (consumed) *consumed += out.size();
                 return true;
             }
         }
@@ -85,7 +85,7 @@ class read_cache {
         if (requested < 4096 || requested >= limit) return requested;
         const auto now = steady_clock::now();
         for (const auto &[file, start, bytes, expires, consumed] : windows) {
-            const auto length = consumed ? consumed : bytes.size();
+            const auto length = consumed.value_or(bytes.size());
             if (file == owner && now < expires && offset > start && offset - start == length)
                 return std::max(requested, std::min(limit, length * 2));
         }
@@ -107,13 +107,16 @@ class read_cache {
         return bytes;
     }
 
-    void publish(Handle owner, u64 offset, vec<char> bytes, size_t consumed = 0) {
-        insert(owner, offset, consumed).bytes = std::move(bytes);
+    void publish(Handle owner, u64 offset, vec<char> bytes, opt<size_t> consumed = {},
+                 steady_clock::time_point expires = steady_clock::now() + read_lease) {
+        if (consumed) forget(owner);
+        insert(owner, offset, consumed, expires).bytes = std::move(bytes);
     }
 
     void observe(Handle owner, u64 offset, size_t delivered) {
+        forget(owner);
         if (delivered < limit)
-            insert(owner, offset, delivered).bytes.clear();
+            insert(owner, offset, delivered, steady_clock::now() + read_lease).bytes.clear();
     }
 
     void clear() {

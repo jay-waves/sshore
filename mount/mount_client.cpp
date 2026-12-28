@@ -11,6 +11,7 @@
 #include <boost/corosio/delay.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <fcntl.h>
@@ -82,12 +83,11 @@ struct mount_stream {
 struct mount_client::connection {
     mount_stream stream;
     rpc::client<mount_stream> peer;
-    bool failed{};
+    std::atomic_bool failed{};
     file_id inline_file{}, pending_close{};
-    // A session lease allows one submitting filesystem thread at a time.
+    std::atomic<usize> pending{};
     // Keep the executor alive between requests, including idle watch polls.
     capy::work_guard<csio::io_context::executor_type> guard;
-    std::binary_semaphore done{0};
     std::jthread loop;
 
     explicit connection(mount_client &owner)
@@ -109,18 +109,38 @@ struct mount_client::connection {
         if (winner.index() != 1) co_return {std::make_error_code(std::errc::timed_out)};
         co_return {ec};
     }
-    bool drive(csio::io_context &context, auto make_work) {
+    bool drive(csio::io_context &context, auto make_work, session_queue::lease *owner = nullptr,
+               usize count = 1) {
+        // Admission runs under the session lock. Mutations and handle lifetime
+        // changes drain earlier reads; completions never need that lock.
+        const auto limit = owner ? rpc::window - count : 0;
+        for (auto n = pending.load(); n > limit; n = pending.load())
+            pending.wait(n);
         if (failed) return false;
-        // Construct the root task only after run_async installs its frame allocator.
-        capy::run_async(context.get_executor(), [this](auto result) noexcept {
-            if constexpr (std::is_same_v<decltype(result), std::exception_ptr>)
-                failed = bool(result);
-            else
-                failed = bool(std::get<0>(result));
-            done.release();
-        })(stream.channel ? bounded(make_work()) : make_work());
+        std::binary_semaphore done{0};
+        pending += count;
+        try {
+            capy::run_async(context.get_executor(), [this, count, &done](auto result) noexcept {
+                bool error;
+                if constexpr (std::is_same_v<decltype(result), std::exception_ptr>)
+                    error = bool(result);
+                else
+                    error = bool(std::get<0>(result));
+                if (error) {
+                    failed = true;
+                    stream.cancel();
+                }
+                pending -= count;
+                pending.notify_all();
+                done.release();
+            })(stream.channel ? bounded(make_work()) : make_work());
+        } catch (...) {
+            pending -= count;
+            throw;
+        }
+        if (owner) owner->unlock();
         done.acquire();
-        if (failed) stream.cancel();
+        if (owner) *owner = owner->mutex()->acquire(count > 1);
         return !failed;
     }
 };
@@ -139,7 +159,7 @@ mount_client::mount_client(csio::io_context &ctx, int (*input)(void *, u32))
     initialize("peer");
 }
 
-int mount_client::exchange(std::span<request> batch, const callback &consume) {
+int mount_client::exchange(std::span<request> batch, const callback &consume, session_queue::lease *owner) {
     if (wire->failed) return -EIO;
     const auto epoch = generation;
     auto receive = [&](u32 i, response r) {
@@ -149,14 +169,15 @@ int mount_client::exchange(std::span<request> batch, const callback &consume) {
             consume(i - (batch.front().code() == op::watch), r);
         r.finish();
     };
-    return wire->drive(context, [&] { return wire->peer.exchange(batch, receive, !socket); }) ? 0 : -EIO;
+    auto work = [&] { return wire->peer.exchange(batch, receive, !socket); };
+    return wire->drive(context, work, socket && writable ? owner : nullptr, batch.size()) ? 0 : -EIO;
 }
 
 int mount_client::call(request req, const callback &consume) {
     return call({}, std::move(req), consume);
 }
 
-int mount_client::call(opt<request> subscription, request req, const callback &consume) {
+int mount_client::call(opt<request> subscription, request req, const callback &consume, session_queue::lease *owner) {
     arr batch{subscription ? std::move(*subscription) : request(op::watch), std::move(req)};
     int rc{};
     int error = exchange(std::span(batch).subspan(!subscription), [&](u32 i, response &r) {
@@ -164,7 +185,7 @@ int mount_client::call(opt<request> subscription, request req, const callback &c
             rc = status(r);
             if (!rc && consume) throw std::runtime_error("missing RPC result");
         } else if (consume) consume(i, r);
-    });
+    }, owner);
     return error ? error : rc;
 }
 
@@ -216,9 +237,12 @@ void mount_client::read_identity(str_view identity) {
 }
 
 void mount_client::initialize(const str &request) {
-    if (call(rpc::hello(request, !writable), [&](u32, response &r) {
+    if (call(rpc::hello(request, !writable, true, true), [&](u32, response &r) {
             read_identity(r.string());
-            if (r.number()) watches = std::make_unique<subscriptions>();
+            auto capabilities = r.number();
+            if (capabilities == 1 && !writable) watches = std::make_unique<subscriptions>();
+            else if (capabilities == 2 && writable) leases = true;
+            else if (capabilities) throw std::runtime_error("invalid mount capabilities");
         }))
         throw std::runtime_error("Cannot initialize mount RPC");
     auto top = resolve("/");
@@ -276,7 +300,8 @@ int mount_client::stat(const str &path, attrs &info) {
         return 0;
     }
     opt<attrs> value;
-    int rc = call(std::move(subscription), rpc::lookup_request(rpc::lookup::link, path), [&](u32, response &r) { value = describe(r); });
+    int rc = call(std::move(subscription), rpc::lookup_request(rpc::lookup::link, path),
+                  [&](u32, response &r) { value = describe(r); }, &guard);
     if (rc) {
         if (!writable && epoch == generation && rc == -ENOENT)
             cache.remember(path, {});
@@ -388,7 +413,8 @@ int mount_client::open(const str &path, file_id &handle, int flags, unsigned mod
     if (flags & O_APPEND) access |= rpc::append;
     file_id file{};
     opt<attrs> info;
-    const bool preload = !writable && use == intent::data;
+    const bool preload = use == intent::data && (!writable || (leases && access == rpc::read));
+    const auto expiry = steady_clock::now() + read_lease;
     if (preload) access |= rpc::prefetch;
     auto req = rpc::open_file(path, access, mode, wire->pending_close);
     if (preload) wire->pending_close = 0;
@@ -396,10 +422,14 @@ int mount_client::open(const str &path, file_id &handle, int flags, unsigned mod
         file = r.number<u64>();
         if (!file) throw std::runtime_error("invalid file handle");
         info = describe(r);
+        const auto version = leases ? r.number<u64>() : 0;
         if (preload && !r.body.empty()) {
             if (!info || r.body.size() != info->filesize || r.body.size() > rpc::inline_limit)
                 throw std::runtime_error("invalid inline file");
-            if (epoch == generation) {
+            if (leases) {
+                if (accept_grant(version) && steady_clock::now() < expiry)
+                    reads.publish(file, 0, vec<char>(r.body.begin(), r.body.end()), 0, expiry);
+            } else if (epoch == generation) {
                 reads.remember(file, 0, r.body);
                 wire->inline_file = file;
             }
@@ -453,7 +483,7 @@ int mount_client::fstat(file_id handle, attrs &info) {
         subscription = watch(it->second);
     opt<attrs> value;
     int rc = call(std::move(subscription), request(op::lookup).byte(u8(rpc::lookup::handle)).wide(handle),
-                  [&](u32, response &r) { value = describe(r); });
+                  [&](u32, response &r) { value = describe(r); }, &guard);
     if (rc) return rc;
     if (!value)
         return -EIO;

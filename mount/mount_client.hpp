@@ -35,9 +35,9 @@ class mount_client {
     struct connection;
     box<connection> wire;
     using callback = std::function<void(u32, rpc::response &)>;
-    int exchange(std::span<rpc::request>, const callback &);
+    int exchange(std::span<rpc::request>, const callback &, session_queue::lease * = nullptr);
     int call(rpc::request, const callback & = {});
-    int call(opt<rpc::request>, rpc::request, const callback &);
+    int call(opt<rpc::request>, rpc::request, const callback &, session_queue::lease * = nullptr);
     void changed(str_view);
     str root{"/"}, home{"/"}, hostname;
     bool windows_paths{};
@@ -49,7 +49,9 @@ class mount_client {
     struct subscriptions;
     box<subscriptions> watches;
     hash_map<file_id, str> handle_dirs;
-    u64 generation{};
+    u64 generation{}, read_version{};
+    bool leases{};
+    bool accept_grant(u64 version);
     bool poll_events();
     opt<rpc::request> watch(str_view);
     void watched(bool ok);
@@ -64,9 +66,10 @@ class mount_client {
     struct transfer_result {
         int count;
         bool eof;
+        u64 version{};
     };
     template<class Byte>
-    transfer_result transfer_window(file_id, u64 offset, std::span<Byte>);
+    transfer_result transfer_window(file_id, u64 offset, std::span<Byte>, session_queue::lease * = nullptr);
     void read_identity(str_view identity);
     void initialize(const str &request);
     struct directory_prefetch;

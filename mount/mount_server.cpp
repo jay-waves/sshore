@@ -17,6 +17,7 @@
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 using namespace ssho;
@@ -60,7 +61,18 @@ struct session {
     fs::path cwd;
     bool exclude_tree;
     export_link &link;
-    bool snappy{};
+    bool snappy{}, leases{};
+    u64 revision{1};
+
+    // File identity spans independent exporters. A contending writer signals
+    // the owner, then withholds completion until any earlier grant has expired.
+    struct mutation_guard {
+        const fio::read_claim &claim;
+        mutation_guard(session &server, const fio::read_claim &c) : claim(c) { ++server.revision; }
+        ~mutation_guard() {
+            if (!claim.owned()) std::this_thread::sleep_for(read_lease);
+        }
+    };
     str decoded_write;
     box<export_fs::directory_watches> watches;
 
@@ -112,11 +124,22 @@ struct session {
     struct entry {
         file f;
         u32 access;
+        std::shared_ptr<fio::read_claim> claim;
         alignas(std::atomic_ref<u64>::required_alignment) u64 extent_hint{};
     };
     // Only the stream owner inserts or removes handles, between read groups.
     hash_map<u64, entry> files;
     u64 next = 0;
+
+    // Multiple opens and hard links in this session share a single claim.
+    // No registry outlives the last handle. Only the stream owner opens files.
+    std::shared_ptr<fio::read_claim> claim_for(const file &f, bool writing) {
+        if (read_only) return {};
+        auto key = f.identity();
+        for (const auto &[id, item] : files)
+            if (item.claim->key == key && item.claim->owned()) return item.claim;
+        return std::make_shared<fio::read_claim>(key, writing);
+    }
 
     entry &require_handle(u64 key) {
         auto it = files.find(key);
@@ -141,13 +164,13 @@ struct session {
         auto flags = in.number();
         if (flags == rpc::directory)
             return mutate(in, mutation::mkdir, id);
-        const bool prefetch = read_only && flags == (rpc::read | rpc::prefetch);
+        const bool prefetch = (read_only || leases) && flags == (rpc::read | rpc::prefetch);
         if (prefetch) flags = rpc::read;
         bool writable_on_create = (in.number() & 0200) != 0;
         auto name = in.string();
         const auto release = prefetch ? in.number<u64>() : 0;
         in.finish();
-        if (release && !files.erase(release)) throw failure{rpc::code::failure};
+        if (release && (!read_only || !files.erase(release))) throw failure{rpc::code::failure};
         auto path = resolve_path(name);
         const bool write = flags & rpc::write;
         if (write && read_only)
@@ -156,15 +179,20 @@ struct session {
         check_capacity();
         auto access = write ? export_fs::access::write : export_fs::access::read;
         auto f = export_fs::open_file(root, path, access, create, writable_on_create);
-        if (flags & rpc::truncate)
+        auto claim = claim_for(f, write);
+        if (flags & rpc::truncate) {
+            mutation_guard guard(*this, *claim);
             f.resize(0);
+        }
         const auto key = ++next;
         reply out(u8(rpc::result::extended), id);
         out.wide(key);
         const auto st = f.stat();
         out.attributes(st.size, st.mode, st.atime, st.mtime);
         const auto extent = st.size;
-        if (prefetch && extent && extent <= rpc::inline_limit && (st.mode & 0170000) == 0100000) {
+        const bool grant = prefetch && (read_only || claim->available());
+        if (leases) out.wide(grant ? revision : 0);
+        if (grant && extent && extent <= rpc::inline_limit && (st.mode & 0170000) == 0100000) {
             // A failed or short speculative read must not change OPEN semantics.
             const auto base = out.data.size();
             out.data.resize_and_overwrite(base + extent, [&](char *dst, usize) noexcept {
@@ -172,7 +200,7 @@ struct session {
                 return n && *n == extent ? base + usize(extent) : base;
             });
         }
-        files.emplace(key, entry{std::move(f), flags, extent});
+        files.emplace(key, entry{std::move(f), flags, std::move(claim), extent});
         return out;
     }
 
@@ -224,12 +252,17 @@ struct session {
             const bool writable = item.access & rpc::write;
             if (resize && !writable)
                 throw failure{rpc::code::denied};
+            if (!resize) return apply(item.f, writable);
+            mutation_guard guard(*this, *item.claim);
             return apply(item.f, writable);
         }
         auto path = resolve_path(target);
         if (path.filename().empty() || path.filename() == ".")
             throw failure{rpc::code::denied};
         auto f = export_fs::open_file(root, path, resize ? export_fs::access::resize : export_fs::access::attributes);
+        if (!resize) return apply(f, true);
+        auto claim = claim_for(f, true);
+        mutation_guard guard(*this, *claim);
         return apply(f, true);
     }
 
@@ -307,6 +340,7 @@ struct session {
         const auto n = *received;
         if (!n && len)
             return status(id, rpc::code::eof);
+        if (leases) out.wide(len <= read_limit && item.claim->available() ? revision : 0);
         // A hint can suppress a size query, never assert EOF. Recheck the
         // same handle at the boundary so a later append stays visible.
         std::atomic_ref hint(item.extent_hint);
@@ -336,6 +370,7 @@ struct session {
             data = str_view(decoded_write).substr(0, size);
         }
         if (data.size() > transfer_block) throw failure{rpc::code::malformed};
+        mutation_guard guard(*this, *item.claim);
         item.f.write(offset, data, item.access & rpc::append);
         return status(id);
     }
@@ -459,7 +494,7 @@ struct session {
                 auto selector = in.string();
                 auto features = in.number<u8>();
                 in.finish();
-                if (features > 3 || (mode == source::reverse && selector != "peer") ||
+                if (features > 7 || (mode == source::reverse && selector != "peer") ||
                     (mode == source::local && !selector.empty() && selector != "peer"))
                     return 1;
                 reply ack(u8(rpc::result::ready), id);
@@ -467,7 +502,8 @@ struct session {
                 ack.string(str(read_only ? "r0" : "w0") +
                            export_host::host_name() + paths);
                 snappy = features & 2;
-                ack.number((features & 1) && read_only && enable_watches());
+                leases = (features & 4) && !read_only;
+                ack.number(leases ? 2 : ((features & 1) && read_only && enable_watches()));
                 ack.send(link);
                 ready = true;
                 continue;
@@ -483,7 +519,9 @@ struct session {
                 });
                 continue;
             }
-            reads.drain();
+            // A small positional read can pass earlier bulk reads. Only
+            // operations that might change the handle table or data drain.
+            if (op != u8(rpc::op::read)) reads.drain();
             respond(in, rpc::op(op), id);
         }
         reads.drain();

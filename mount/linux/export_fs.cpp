@@ -2,11 +2,42 @@
 #include <fcntl.h>
 #include <linux/openat2.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <cstdio>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <unistd.h>
 
 namespace ssho::fio {
+file_key file::identity() const noexcept {
+    struct stat st{};
+    if (fstat(get(), &st)) return {};
+    return {st.st_dev, st.st_ino, 0};
+}
+
+read_claim::read_claim(file_key id, bool writing) : key(id) {
+    if (key == file_key{}) return;
+    sockaddr_un name{};
+    name.sun_family = AF_UNIX;
+    // Abstract UNIX names disappear with the last descriptor.
+    std::snprintf(name.sun_path + 1, sizeof(name.sun_path) - 1, "ssho.%llu.%llu",
+                  static_cast<unsigned long long>(key[0]), static_cast<unsigned long long>(key[1]));
+    unique_fd fd(socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+    if (fd.value < 0) return;
+    auto *address = reinterpret_cast<sockaddr *>(&name);
+    if (!bind(fd.value, address, sizeof(name)))
+        marker = std::move(fd);
+    else if (writing && errno == EADDRINUSE)
+        sendto(fd.value, "!", 1, MSG_DONTWAIT, address, sizeof(name));
+}
+
+bool read_claim::available() const noexcept {
+    if (marker.value < 0) return false;
+    char signal;
+    return recv(marker.value, &signal, 1, MSG_PEEK | MSG_DONTWAIT) < 0 && errno == EAGAIN;
+}
+
 namespace {
 [[noreturn]] void fail() { throw std::system_error(errno, std::generic_category()); }
 }

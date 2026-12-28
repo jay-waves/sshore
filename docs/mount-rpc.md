@@ -45,13 +45,17 @@ Use an empty selector locally, access letter plus root for direct mounts, or pee
 mounts. READY returns the mount identity string and a 32-bit watch availability flag.
 The identity starts with `r0` or `w0`. The second byte is reserved in v3.
 Bit 0 requests notifications on read-only exports. The client sets bit 1 by default
-to enable Snappy. ID zero is reserved for directory changes.
+to enable Snappy. Bit 2 requests timed leases. Upgrade the exporter first because
+older exporters reject this bit. READY returns 2 for writable leases, 1 for
+read-only watches or 0 for neither. ID zero is reserved for directory changes.
 An empty path invalidates all subscriptions. Drain buffered events before using cached
 metadata, even between exchanges. Never switch protocols midstream. Peers using the
 previous protocol versions fail negotiation before opening any files.
 
-Each mount session keeps one Corosio event loop running. The filesystem caller holds
-the session lease while Capy completes the batch and wakes it. Create the root task inside
+Each mount session keeps one Corosio event loop running. Direct writable reads and
+stat calls release the queue while waiting. One writer and one reader route frames
+by request ID. Mutations and close drain outstanding calls. Pipes and read-only
+sessions retain serial admission. Create the root task inside
 the call to the Capy launcher so the frame uses its recycling allocator. SSH operations use an
 asynchronous deadline. Reverse pipes use blocking platform calls with their own timeout.
 
@@ -63,14 +67,24 @@ to 16 KiB after the attributes. A failed or short speculative read leaves the no
 usable. The client copies the payload into its bounded read cache under the existing watch
 and expiry rules. Larger requests still use READ to check for growth. Only the most recent
 inline handle can defer CLOSE until the next prefetch OPEN or disconnect. Windows metadata-only
-opens skip prefetch. Writable mounts keep explicit READ and CLOSE operations.
+opens skip prefetch. Writable mounts keep explicit CLOSE. With leases, OPEN can inline a small file
+for a read handle. OPEN after attributes and DATA after the string carry a 64-bit
+session revision before any inline bytes or EOF marker. Zero denies caching.
+A new revision invalidates all windows. Grants expire 10 ms from request start.
+
+Exporters sharing a Linux network namespace or Windows logon session coordinate
+by file identity through an abstract Unix socket or named event. One exporter
+can grant read leases. A competing writer signals revocation and delays mutation
+acknowledgement by one lease interval. Revocation lasts until the owner closes
+its handles. External writers, separate hosts and read-only mounts do not join
+this protocol. There is no write-back or distributed exclusive write lease.
 
 In both modes, consecutive reads of at least 4 KiB on the same handle can double
 the request size up to 128 KiB. The first miss
 requests the caller's size. Larger requests retain their normal batching. The
 [client](../mount/mount_transfer.cpp) returns only the requested prefix and moves
 the buffer into the cache if no invalidation occurred during the transfer.
-On writable mounts the first read records only the position and length. The next
+Without inline data the first writable read records only position and length. The next
 contiguous request can grow. Unread bytes expire after 10 ms, with no renewal on
 hits. A seek drops the window. Before each WRITE batch, truncating OPEN or size
 SETATTR, the client clears all eight windows and increments the generation under

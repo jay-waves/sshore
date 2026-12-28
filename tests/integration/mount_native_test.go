@@ -37,6 +37,7 @@ const (
 )
 
 type nativeReadHandler struct {
+	pairReads                                                     bool
 	replaceRoot                                                   string
 	cutWrite                                                      bool
 	writes                                                        atomic.Int32
@@ -51,6 +52,7 @@ type nativeReadHandler struct {
 func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect func() error) error {
 	buf := make([]byte, 4+1<<20)
 	rejected := false
+	var held []byte
 	for {
 		if _, err := io.ReadFull(src, buf[:4]); err != nil {
 			return err
@@ -116,6 +118,12 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 			rejected = h.verifyUpdates && name == "/rejected"
 		case rpcRead:
 			h.reads.Add(1)
+			// The first caller cannot finish until a second independent
+			// request arrives. Forward them in reverse request-ID order.
+			if h.pairReads && held == nil {
+				held = bytes.Clone(frame)
+				continue
+			}
 		case rpcClose:
 			h.closes.Add(1)
 		case rpcWrite:
@@ -147,6 +155,124 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 		if _, err := dst.Write(frame); err != nil {
 			return err
 		}
+		if held != nil && frame[4] == rpcRead {
+			if _, err := dst.Write(held); err != nil {
+				return err
+			}
+			held = nil
+		}
+	}
+}
+
+func TestNativeMountConcurrentReads(t *testing.T) {
+	root := t.TempDir()
+	data := append(bytes.Repeat([]byte{'a'}, 8192), bytes.Repeat([]byte{'b'}, 16384)...)
+	if err := os.WriteFile(filepath.Join(root, "document"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, handler := runNativeProbe(t, root, "parallel-probe", false)
+	if handler.reads.Load() != 2 {
+		t.Fatalf("expected two concurrent reads, got %d", handler.reads.Load())
+	}
+}
+
+func TestNativeMountLeaseBreak(t *testing.T) {
+	server := os.Getenv("SSHO_FS_SERVER")
+	if server == "" {
+		t.Skip("set SSHO_FS_SERVER")
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "file"), []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Separate exporters have independent handle tables. Observe the grant on
+	// the wire so this test does not depend on scheduling within a 10 ms lease.
+	be := binary.BigEndian
+	start := func() func(byte, []byte) []byte {
+		// Keep the child alive until cleanup closes stdin and checks its exit.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		t.Cleanup(cancel)
+		cmd := exec.CommandContext(ctx, server, root)
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			in.Close()
+			if err := cmd.Wait(); err != nil {
+				t.Error(err)
+			}
+		})
+		var id uint32 = 2
+		call := func(op byte, body []byte) []byte {
+			id++
+			frame := be.AppendUint32(nil, uint32(len(body)+5))
+			frame = be.AppendUint32(append(frame, op), id)
+			if _, err := in.Write(append(frame, body...)); err != nil {
+				t.Fatal(err)
+			}
+			var header [9]byte
+			if _, err := io.ReadFull(out, header[:]); err != nil {
+				t.Fatal(err)
+			}
+			size := be.Uint32(header[:])
+			if size < 5 || size > 1<<20 || be.Uint32(header[5:]) != id {
+				t.Fatalf("unexpected reply header %x", header)
+			}
+			reply := make([]byte, size-5)
+			if _, err := io.ReadFull(out, reply); err != nil {
+				t.Fatal(err)
+			}
+			return reply
+		}
+		ready := call(rpcHello, []byte{0, 0, 0, 0, 4})
+		if len(ready) < 4 || be.Uint32(ready[len(ready)-4:]) != 2 {
+			t.Fatalf("no lease capability: %x", ready)
+		}
+		return call
+	}
+	reader, writer := start(), start()
+	open := func(flags uint32) []byte {
+		body := be.AppendUint32(nil, flags)
+		return append(be.AppendUint32(be.AppendUint32(body, 0), 4), "file"...)
+	}
+	handle := reader(rpcOpen, open(3))
+	if len(handle) != 40 {
+		t.Fatalf("unexpected OPEN reply %x", handle)
+	}
+	read := be.AppendUint32(be.AppendUint64(bytes.Clone(handle[:8]), 0), 3)
+	version := func(want string) uint64 {
+		reply := reader(rpcRead, read)
+		if len(reply) != 16 || string(reply[4:7]) != want {
+			t.Fatalf("expected %q, got %x", want, reply)
+		}
+		return be.Uint64(reply[7:])
+	}
+	write := func(call func(byte, []byte) []byte, handle []byte, value string) {
+		body := be.AppendUint32(be.AppendUint64(bytes.Clone(handle[:8]), 0), 3)
+		if reply := call(rpcWrite, append(body, value...)); !bytes.Equal(reply, make([]byte, 4)) {
+			t.Fatalf("WRITE failed: %x", reply)
+		}
+	}
+	initial := version("old")
+	write(reader, handle, "one")
+	if initial == 0 || version("one") <= initial {
+		t.Fatal("single-client write did not advance the grant version")
+	}
+	other := writer(rpcOpen, open(2))
+	if len(other) != 40 {
+		t.Fatalf("unexpected second OPEN reply %x", other)
+	}
+	write(writer, other, "two")
+	if version("two") != 0 {
+		t.Fatal("competing exporter did not revoke the read grant")
 	}
 }
 
@@ -260,6 +386,7 @@ func runNativeProbe(t *testing.T, root, fixture string, readOnly bool) ([]byte, 
 		t.Fatal(err)
 	}
 	handler := &nativeReadHandler{home: mountTestRemotePath(root), verifyUpdates: fixture == "write-probe", cutWrite: fixture == "reconnect-probe" && !readOnly}
+	handler.pairReads = fixture == "parallel-probe"
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	cmd, wait := nativeMountCommand(t, ctx, probe, "~", fixture, readOnly, handler)

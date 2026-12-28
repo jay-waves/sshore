@@ -413,6 +413,20 @@ void check_stream(mount_client &remote, str_view fixture) {
 }
 
 int serve_mount(mount_client &remote, std::string fixture, mount_lifetime &lifetime) {
+    if (fixture == "parallel-probe") {
+        file_id file{};
+        if (remote.open("/document", file)) throw std::runtime_error("parallel open failed");
+        auto read = [&](u64 offset, char expected) {
+            str buffer(4096, 0);
+            return remote.read(file, offset, buffer.data(), buffer.size()) == 4096 &&
+                   buffer == str(4096, expected);
+        };
+        auto first = std::async(std::launch::async, read, 0, 'a');
+        auto second = std::async(std::launch::async, read, 8192, 'b');
+        if (!first.get() || !second.get()) throw std::runtime_error("misdirected read reply");
+        remote.close(file);
+        return 0;
+    }
     if (fixture == "inline-probe" && !remote.read_write()) {
         check_open_stat(remote);
         using clock = std::chrono::steady_clock;

@@ -10,6 +10,7 @@ TEST_CASE("mount RPC enables Snappy by default independently of watches") {
         return static_cast<const unsigned char *>(frame.data())[frame.size() - 1];
     };
     CHECK(features(rpc::hello()) == 2);
+    CHECK(features(rpc::hello({}, false, true, true)) == 6);
     CHECK(features(rpc::hello("root", true)) == 3);
     CHECK(features(rpc::hello({}, true, false)) == 1);
 }

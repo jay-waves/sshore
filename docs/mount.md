@@ -17,7 +17,7 @@ Small sequential reads on the default mount can grow to 128 KiB per request.
 Only the next contiguous read on that handle can consume the remaining bytes.
 Writes and truncations through this mount discard pending read-ahead on all handles.
 Other clients and server-side writers can change bytes already in flight or prefetched.
-Unread data expires 10 ms after the client receives it. Reopening or reading back at
+The 10 ms read lease starts before sending OPEN or READ. Reopening or reading back at
 an earlier offset goes to the server. Writes still wait for the exporter to reply.
 
 ## Reverse mounts
@@ -32,7 +32,8 @@ after a stop request, the service terminates it.
 ## Request scheduling during bulk transfers
 
 The [session queue](../mount/mount_scheduler.hpp) prioritizes up to 32 interactive calls
-before a waiting bulk call. Each wolfSSH session admits one owner. A bulk read or write
+before a waiting bulk call. One event loop owns wolfSSH. On direct writable mounts, independent READ and
+attribute lookups can share up to 64 in-flight requests. Mutations drain earlier reads. A bulk read or write
 starts at 2 MiB and can grow to 16 MiB over SSH. Reverse pipes stay at 2 MiB. It drains replies before yielding.
 The [Linux adapter](../mount/linux/client.cpp) and
 [Windows adapter](../mount/windows/client.cpp) share the same request engine.

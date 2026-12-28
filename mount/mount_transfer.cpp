@@ -31,14 +31,16 @@ struct read_prefix {
 } // namespace
 
 template<class Byte>
-mount_client::transfer_result mount_client::transfer_window(file_id file, u64 offset, span<Byte> data) {
+mount_client::transfer_result mount_client::transfer_window(file_id file, u64 offset, span<Byte> data,
+                                                             session_queue::lease *owner) {
     constexpr bool writing = std::is_const_v<Byte>;
     constexpr auto op = writing ? session_queue::direction::write : session_queue::direction::read;
     // Blocking pipes submit at most eight frames. Read requests and
     // write acknowledgements fit in the pipe while the other end is sending.
     auto limit = socket ? rpc::window : 8u;
     data = data.first(std::min(data.size(), queue.budget(op)));
-    auto &batch = transfers;
+    vec<rpc::request> local;
+    auto &batch = owner && socket && writable ? local : transfers;
     batch.clear();
     batch.reserve(std::clamp<usize>((data.size() + transfer_block - 1) / transfer_block, 8, limit));
     if constexpr (!writing) {
@@ -65,6 +67,7 @@ mount_client::transfer_result mount_client::transfer_window(file_id file, u64 of
     arr<int, rpc::window> lengths{};
     arr<bool, rpc::window> ends{};
     int failure{};
+    u64 version{};
     int rc = exchange(batch, [&](u32 i, rpc::response &r) {
         if (r.kind == rpc::result::status) {
             auto code = r.number();
@@ -86,12 +89,13 @@ mount_client::transfer_result mount_client::transfer_window(file_id file, u64 of
                 std::memcpy(dst.data(), bytes.data(), bytes.size());
                 lengths[i] = int(bytes.size());
             }
+            if (leases) version = r.number<u64>();
             if (!r.body.empty()) {
                 if (r.number<u8>() != 1) throw std::runtime_error("invalid end marker");
                 ends[i] = true;
             }
         }
-    });
+    }, owner);
     const auto blocks = batch.size() - prefix_size;
     batch.clear();
     if (rc) return {rc, false};
@@ -99,7 +103,16 @@ mount_client::transfer_result mount_client::transfer_window(file_id file, u64 of
     read_prefix prefix;
     for (usize i = 0; i < blocks; ++i)
         prefix.append(lengths[i], std::min<usize>(transfer_block, sent - i * transfer_block), ends[i]);
-    return {prefix.count, prefix.eof};
+    return {prefix.count, prefix.eof, version};
+}
+
+bool mount_client::accept_grant(u64 version) {
+    if (!version || version < read_version) return false;
+    if (version != read_version) {
+        reads.clear();
+        read_version = version;
+    }
+    return true;
 }
 
 void mount_client::invalidate_reads() {
@@ -139,12 +152,16 @@ int mount_client::read(file_id handle, u64 offset, char *out, size_t size) {
     if (size > requested) ahead = reads.take_buffer(size);
     auto *dst = ahead.empty() ? out : ahead.data();
     size_t done = 0;
+    const auto expiry = steady_clock::now() + read_lease;
+    bool granted = !writable;
     while (size) {
-        const auto [n, eof] = transfer_window(handle, offset + done, span(dst + done, size));
+        const auto [n, eof, version] = transfer_window(handle, offset + done, span(dst + done, size), &guard);
         if (n <= 0) {
             if (!done) return n;
             break;
         }
+        if (leases && epoch == generation && requested <= read_limit)
+            granted = accept_grant(version) && steady_clock::now() < expiry;
         if (size > 4096)
             queue.completed(session_queue::direction::read, n);
         done += n;
@@ -156,13 +173,13 @@ int mount_client::read(file_id handle, u64 offset, char *out, size_t size) {
     if (!ahead.empty()) {
         const auto delivered = std::min(done, requested);
         std::copy_n(dst, delivered, out);
-        if (epoch == generation && done >= 4096) {
+        if (granted && epoch == generation && done >= 4096) {
             ahead.resize(done);
-            reads.publish(handle, offset, std::move(ahead), writable ? delivered : 0);
+            reads.publish(handle, offset, std::move(ahead), writable ? opt<size_t>(delivered) : std::nullopt, expiry);
         }
         return static_cast<int>(delivered);
     }
-    if (done >= 4096 && epoch == generation) {
+    if (granted && done >= 4096 && epoch == generation) {
         if (writable) reads.observe(handle, offset, done);
         else reads.remember(handle, offset, {out, done});
     }

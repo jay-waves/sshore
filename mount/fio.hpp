@@ -43,13 +43,37 @@ struct dir final : fd {
     std::filesystem::path current_path() const;
 };
 
+using file_key = arr<u64, 3>;
+
 struct file final : fd {
     using fd::fd;
     result<usize> read(u64 offset, std::span<char> buffer) const noexcept;
     void write(u64 offset, str_view data, bool append) const;
+    file_key identity() const noexcept;
     u64 size() const;
     void resize(u64 length) const;
     void sync() const;
     void close();
+};
+
+// One exporter can grant short read leases for a local file. A competing
+// writer signals the holder without locking any byte of the user's file.
+class read_claim {
+#ifdef _WIN32
+    wil::unique_handle marker;
+#else
+    unique_fd marker;
+#endif
+public:
+    const file_key key;
+    read_claim(file_key, bool writing);
+    bool available() const noexcept;
+    bool owned() const noexcept {
+#ifdef _WIN32
+        return bool(marker);
+#else
+        return marker.value >= 0;
+#endif
+    }
 };
 } // namespace ssho::fio
