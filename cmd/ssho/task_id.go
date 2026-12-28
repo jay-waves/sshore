@@ -90,8 +90,6 @@ func newOpaqueUID() string {
 }
 
 // Displayed IDs show all eight characters; selectors may use shorter unique prefixes.
-func isShortTaskID(name string) bool { return len(name) >= 6 && isTaskIDPrefix(name) }
-
 func isTaskIDPrefix(name string) bool {
 	if len(name) < 2 || len(name) > 8 {
 		return false

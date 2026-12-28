@@ -192,12 +192,6 @@ type taskSelector struct {
 }
 
 func (a cliArguments) has(name string) bool { _, ok := a.values[name]; return ok }
-func (a cliArguments) value(name, fallback string) string {
-	if v, ok := a.values[name]; ok {
-		return v
-	}
-	return fallback
-}
 func (a cliArguments) operand(index int) string {
 	if index < len(a.operands) {
 		return a.operands[index]

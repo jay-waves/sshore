@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -13,7 +12,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -148,33 +146,6 @@ func remoteDaemonEndpoint(ctx context.Context, client *sshio.Client) (Daemon, er
 		}
 	}
 	return record, nil
-}
-
-// Hold early stderr until it is clear whether the attempt needs provisioning.
-type launchDiagnostics struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-	out io.Writer
-}
-
-func (d *launchDiagnostics) Write(p []byte) (int, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.out != nil {
-		return d.out.Write(p)
-	}
-	_, _ = d.buf.Write(p[:min(len(p), (16<<10)-d.buf.Len())])
-	return len(p), nil
-}
-
-func (d *launchDiagnostics) forward(out io.Writer) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if out == nil {
-		out = io.Discard
-	}
-	d.out = out
-	_, _ = d.buf.WriteTo(out)
 }
 
 func runShellCommand(o options) (int, error) {

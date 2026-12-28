@@ -70,7 +70,6 @@ type clientEvent struct {
 	m                *Header
 	exit             shellExit
 	input            []byte
-	inputGeneration  uint64
 	output           *terminalReadBuffer
 	outputLen        int
 	err              error
@@ -346,39 +345,22 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 	}
 	inputQueue := newClientInputQueue(16)
 	resize := make(chan term.ResizeEvent, 1)
-	startKeyboard := func() (func(), error) {
-		readerCtx, stopReader := context.WithCancel(ctx)
-		generation := inputQueue.generation.Load() + 1 // Zero marks non-keyboard events.
-		emitKeyboard := func(e clientEvent) {
-			e.inputGeneration = generation
-			select {
-			case events <- e:
-			case <-readerCtx.Done():
-			}
+	stopKeyboard, err := term.StartShellKeyboard(ctx, func(data []byte, err error) {
+		if len(data) > 0 {
+			emit(clientEvent{input: data})
 		}
-		stop, err := term.StartShellKeyboard(readerCtx, func(data []byte, err error) {
-			if len(data) > 0 {
-				emitKeyboard(clientEvent{input: data})
-			}
-			if err != nil {
-				emitKeyboard(clientEvent{err: err})
-			}
-		}, resize)
 		if err != nil {
-			stopReader()
-			return nil, err
+			emit(clientEvent{err: err})
 		}
-		var initialSize term.ResizeEvent
-		// Catch changes during setup or while the keyboard was suspended.
-		select {
-		case resize <- initialSize:
-		default:
-		}
-		return func() { stopReader(); stop() }, nil
-	}
-	stopKeyboard, err := startKeyboard()
+	}, resize)
 	if err != nil {
 		return 1, err
+	}
+	// Catch size changes during setup.
+	var initialSize term.ResizeEvent
+	select {
+	case resize <- initialSize:
+	default:
 	}
 	inputDone := make(chan struct{})
 	go func() {
@@ -453,17 +435,6 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			transportio.IsConnectionLoss(resultErr)
 	}()
 	pending := &transition.pending
-	resumeTerminalInput := func() error {
-		if err := term.FlushInput(); err != nil {
-			return err
-		}
-		inputQueue.unlock()
-		stop, err := startKeyboard()
-		if err == nil {
-			stopKeyboard = stop
-		}
-		return err
-	}
 	advanceDetach := func(event detachEvent) error {
 		switch step := transition.advance(event); step {
 		case waitForTerminalExit:
@@ -720,9 +691,6 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 			}
 
 		case e := <-events:
-			if e.inputGeneration != 0 && e.inputGeneration != inputQueue.generation.Load()+1 {
-				continue
-			}
 			if handled, err := console.displayEvent(e, terminalOutput); handled {
 				if err != nil {
 					return 1, err
@@ -927,11 +895,6 @@ func runClientOnce(o options, transports clientTransports, panel *clientConsole,
 				case "pin_failed":
 					if err := advanceDetach(pinRejected); err != nil {
 						return 255, err
-					}
-					if transition.departure == nil && inputQueue.generation.Load()%2 != 0 {
-						if err := resumeTerminalInput(); err != nil {
-							return 1, err
-						}
 					}
 					if console != nil {
 						console.show(cleanText(e.m.Error))

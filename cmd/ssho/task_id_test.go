@@ -18,7 +18,7 @@ func TestTaskIDRepresentation(t *testing.T) {
 	if len(label) != 8 || TaskID(1).String() != "00000001" || taskNumber(label) != id || taskNumber(strings.Repeat("A", 8)) != 0 {
 		t.Fatalf("invalid displayed task ID %q", label)
 	}
-	if !isTaskIDPrefix("AF") || isShortTaskID("AF") || !isShortTaskID("ABCDEF") {
+	if !isTaskIDPrefix("AF") || !isTaskIDPrefix("ABCDEF") || isTaskIDPrefix("A") {
 		t.Fatal("selectors accept uppercase prefixes from two characters")
 	}
 	// JSON has numeric IDs even though user-facing text uses hexadecimal.

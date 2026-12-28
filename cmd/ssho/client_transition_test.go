@@ -43,15 +43,14 @@ func TestDetachWaitsSeparatelyForInputAndForTheDaemon(t *testing.T) {
 	})
 }
 
-func TestDetachLockDropsQueuedInputButDeliversDetachMarker(t *testing.T) {
+func TestDetachMarkerFollowsQueuedInput(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		queue := newClientInputQueue(1)
+		queue := newClientInputQueue(2)
 		keys := func(text string) []term.KeyEvent { return []term.KeyEvent{{Data: []byte(text)}} }
 		queue.offer(keys("already queued"), nil)
-		queue.lock()
 		var transition clientTransition
 		if !transition.queueDetach(queue, nil, &clientDeparture{}) {
-			t.Fatal("a full input queue blocked detach")
+			t.Fatal("detach marker was not queued")
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -59,14 +58,13 @@ func TestDetachLockDropsQueuedInputButDeliversDetachMarker(t *testing.T) {
 		go writeAttachmentInput(ctx, &terminal, queue, nil, func(e clientEvent) {
 			t.Errorf("unexpected writer event: %+v", e)
 		})
-		if offset := <-transition.departure.inputOffset; offset != 0 || terminal.Len() != 0 {
-			t.Fatalf("stale input reached the terminal: %q at offset %d", terminal.String(), offset)
+		if offset := <-transition.departure.inputOffset; offset != uint64(len("already queued")) || terminal.String() != "already queued" {
+			t.Fatalf("terminal received %q at offset %d", terminal.String(), offset)
 		}
-		queue.unlock()
 		written := make(chan uint64, 1)
 		queue.offer(keys("new input"), written)
 		<-written
-		if terminal.String() != "new input" {
+		if terminal.String() != "already queuednew input" {
 			t.Fatalf("terminal received %q", terminal.String())
 		}
 	})
