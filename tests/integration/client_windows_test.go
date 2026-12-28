@@ -384,8 +384,8 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 		send("exit\r")
 	})
 	list := string(windowsRun(t, command("pslist")))
-	if !strings.Contains(list, code) {
-		t.Fatalf("detached shell is missing from the local list:\n%s", list)
+	if !strings.Contains(list, code) || !strings.Contains(list, "kept until next attach") {
+		t.Fatalf("detached shell or retention missing from the local list:\n%s", list)
 	}
 	run(command("a", code), func(send func(string), wait terminalWait) {
 		wait("WIN_READY=retained")

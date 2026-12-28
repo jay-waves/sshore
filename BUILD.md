@@ -123,7 +123,7 @@ handshake and 60-second half-close timers. Run them explicitly with
 or the corresponding Linux executable.
 
 Build the fixture before running focused integration suites. Use `-R integration-mount`,
-`-R integration-tunnel` or `-R integration-shell` to select a suite.
+`-R integration-tunnel`, `-R integration-shell` or `-R integration-account` to select a suite.
 
 The [SSH tunnel suite](tests/integration/tunnel_ssh_test.go) runs both native workers
 over loopback for forward TCP. A test peer handles reverse capture acknowledgements
