@@ -6,7 +6,7 @@ release: 1
 maintainer: sshore maintainers
 description: Managed SSH shells, remote mounts and tunnels
 homepage: https://github.com/jay-waves/sshore
-license: GPL-3.0-only
+license: MIT
 contents:
   - src: dist/ssho-pty
     dst: /usr/lib/ssho/ssho-pty

@@ -41,6 +41,8 @@ type resourceStartupReply struct {
 	Error  string `json:"error,omitempty"`
 }
 
+type resourceHandoff func(Resource, *registeredMount, resourceStop) error
+
 type resourceConfig struct {
 	Directory string
 	Env       []string

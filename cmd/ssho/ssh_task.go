@@ -19,6 +19,7 @@ import (
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/term"
+	"github.com/jay-waves/sshore/internal/workerargs"
 	"golang.org/x/crypto/ssh"
 	xterm "golang.org/x/term"
 )
@@ -219,16 +220,19 @@ func runPlainRemoteShell(ctx context.Context, o shellRequest, client *sshio.Clie
 		if err != nil {
 			return 1, err
 		}
-		args := []string{"--plain-wsl", o.route.wslDistribution}
-		if len(o.start.argv) > 0 {
-			args = append(args, "--")
-			args = append(args, o.start.argv...)
-		}
+		args := workerargs.MustEncode(plainWSLWorkerArgs{
+			Distribution: o.route.wslDistribution, Command: o.start.argv,
+		})
 		cmd := exec.CommandContext(ctx, path, args...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		return commandResult(cmd.Run())
 	}
 	return runPlainSSH(ctx, o, client)
+}
+
+type plainWSLWorkerArgs struct {
+	Distribution string   `arg:"--plain-wsl,NOT NULL"`
+	Command      []string `arg:"--,APPEND"`
 }
 
 func runPlainSSH(ctx context.Context, o shellRequest, client *sshio.Client) (int, error) {

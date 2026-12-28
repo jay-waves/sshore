@@ -19,8 +19,18 @@ import (
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
+	"github.com/jay-waves/sshore/internal/workerargs"
 	"github.com/jay-waves/sshore/internal/wsl"
 )
+
+type mountWorkerArgs struct {
+	Root             string `arg:"--root"`
+	ExcludeMountTree bool   `arg:"--exclude-mount-tree"`
+	RemoteRoot       string `arg:"--remote-root"`
+	Managed          bool   `arg:"--managed"`
+	ReadOnly         bool   `arg:"--read-only"`
+	NoReconnect      bool   `arg:"--no-reconnect"`
+}
 
 func runMount(parsed cliArguments) (int, error) {
 	// Consume the managed PowerShell request before starting any workers.
@@ -205,9 +215,7 @@ func validateMountConfig(o mountOptions) error {
 	return nil
 }
 
-type mountHandoff func(Resource, *registeredMount, resourceStop) error
-
-func (tasks *daemonTasks) runNativeMount(parent context.Context, config resourceConfig, log io.Writer, handoff mountHandoff,
+func (tasks *daemonTasks) runNativeMount(parent context.Context, config resourceConfig, log io.Writer, handoff resourceHandoff,
 	prompt func(context.Context, string) ([]byte, error)) (result error) {
 
 	o := *config.Mount
@@ -238,37 +246,30 @@ func (tasks *daemonTasks) runNativeMount(parent context.Context, config resource
 	if err != nil {
 		return err
 	}
-	args, secret, err := nativeSSHArgs(ctx, dest, prompt)
+	nativeHandoff, err := sshio.PrepareNativeWorkerHandoff(ctx, dest, prompt)
 	if err != nil {
 		return err
 	}
-	defer clear(secret)
-	if bytes.ContainsAny(secret, "\r\n") {
+	defer nativeHandoff.Clear()
+	if bytes.ContainsAny(nativeHandoff.Secret, "\r\n") {
 		return fmt.Errorf("invalid multiline SSH secret")
 	}
 	reverse := o.LocalSource != ""
 	name := "ssho-mount"
+	workerOptions := mountWorkerArgs{Managed: true, ReadOnly: o.ReadOnly, NoReconnect: o.NoReconnect}
 	if reverse {
 		name = "ssho-export"
-		args = append(args, "--root", o.LocalSource)
-		if o.ExcludeMountTree {
-			args = append(args, "--exclude-mount-tree")
-		}
+		workerOptions.Root = o.LocalSource
+		workerOptions.ExcludeMountTree = o.ExcludeMountTree
 	} else {
-		args = append(args, "--remote-root", o.Remote)
+		workerOptions.RemoteRoot = o.Remote
 	}
 	worker, err := nativeWorkerPath(name)
 	if err != nil {
 		return err
 	}
-	args = append(args, "--managed")
-	if o.ReadOnly {
-		args = append(args, "--read-only")
-	}
-	if o.NoReconnect {
-		args = append(args, "--no-reconnect")
-	}
-	cmd := exec.CommandContext(ctx, worker, args...)
+	nativeHandoff.Args = append(nativeHandoff.Args, workerargs.MustEncode(workerOptions)...)
+	cmd := exec.CommandContext(ctx, worker, nativeHandoff.Args...)
 	sys.DetachWorker(cmd)
 	cmd.Dir, cmd.Env, cmd.Stderr = config.Directory, config.Env, log
 	input, err := cmd.StdinPipe()
@@ -289,10 +290,10 @@ func (tasks *daemonTasks) runNativeMount(parent context.Context, config resource
 			cmd.Wait()
 		}
 	}()
-	if _, err := input.Write(secret); err != nil {
+	if _, err := input.Write(nativeHandoff.Secret); err != nil {
 		return err
 	}
-	clear(secret)
+	nativeHandoff.Clear()
 	if _, err := input.Write([]byte{'\n'}); err != nil {
 		return err
 	}
@@ -357,7 +358,7 @@ func (tasks *daemonTasks) runNativeMount(parent context.Context, config resource
 	if !filepath.IsAbs(record.Mountpoint) {
 		return fmt.Errorf("invalid native mount point")
 	}
-	mount := newRegisteredMount(ctx, o, config.Directory, mountStartup{Destination: dest, WindowsPaths: windows})
+	mount := newRegisteredMount(ctx, o, config.Directory, dest, windows)
 	// Closing the command pipe also stops a worker in reconnect backoff.
 	if err := handoff(record, mount, input.Close); err != nil {
 		return err
@@ -441,17 +442,7 @@ func mountPath(name string) string {
 	return name
 }
 
-func hasDriveVolume(name string) bool {
-	volume := filepath.VolumeName(name)
-	return len(volume) == 2 && volume[1] == ':'
-}
-
 var errNoRunningMount = errors.New("path is outside this account's running ssho mounts")
-
-type mountStartup struct {
-	WindowsPaths bool
-	Destination  sshio.Destination
-}
 
 type mountLaunch struct {
 	Host, SSHDirectory     string
@@ -466,10 +457,11 @@ type registeredMount struct {
 	owner context.Context
 }
 
-func newRegisteredMount(owner context.Context, m mountOptions, cwd string, ready mountStartup) *registeredMount {
+func newRegisteredMount(owner context.Context, m mountOptions, cwd string, destination sshio.Destination,
+	windowsPaths bool) *registeredMount {
 	return &registeredMount{
 		route: mountLaunch{Host: m.Host, SSHDirectory: cwd, SSH: sshio.RouteArgs(m.SSH),
-			Destination: ready.Destination, WindowsPaths: ready.WindowsPaths},
+			Destination: destination, WindowsPaths: windowsPaths},
 		owner: owner,
 	}
 }

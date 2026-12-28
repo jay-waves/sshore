@@ -166,4 +166,4 @@ Inspired by
 * [lsoff](https://github.com/yutat23/lsoff),
 * and sshfs & winfsp.
 
-[GNU GPL v3.0 only](LICENSE.txt) · [Third-party notices](docs/THIRD_PARTY_LICENSES.txt)
+[MIT License](LICENSE.txt) · [Third-party notices](docs/THIRD_PARTY_LICENSES.txt)
