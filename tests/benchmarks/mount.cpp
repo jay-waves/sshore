@@ -94,6 +94,8 @@ void measure_load(str_view scenario, usize count, bool solo, auto read, auto ope
     const auto seconds = std::chrono::duration<double>(elapsed).count();
     std::cerr << (solo ? "solo-" : "") << scenario << "  n=" << count << "  ns/op=" << seconds * 1e9 / count
               << "  bulk-MiB/s=" << transferred / seconds / (1 << 20);
+    if (scenario == "bulk" || scenario == "sequential" || scenario == "ro-sequential")
+        std::cerr << "  read-MiB/s=" << 2.0 * count / seconds;
     for (auto p : {50, 95, 99})
         std::cerr << "  p" << p << "-ms=" << samples[(p * count - 1) / 100] / 1e6;
     std::cerr << '\n';
@@ -113,12 +115,12 @@ void measure(mount_client &remote, str_view scenario, usize count, bool solo) {
         throw std::runtime_error("cannot open bulk file after watch");
     str buffer(2 << 20, 0);
     auto read = [&] { return remote.read(file, 0, buffer.data(), buffer.size()) == int(buffer.size()); };
-    if (scenario == "sequential" || scenario == "ro-sequential") {
+    if (scenario == "bulk" || scenario == "sequential" || scenario == "ro-sequential") {
         str expected(buffer.size(), 0);
         if (!std::ifstream("bulk", std::ios::binary).read(expected.data(), expected.size()))
             throw std::runtime_error("missing bulk fixture");
         measure_load(scenario, count, solo, read, [&](usize) {
-            constexpr int page = 4096;
+            const int page = scenario == "bulk" ? int(expected.size()) : 4096;
             str actual(expected.size(), 0);
             for (usize pos = 0; pos < actual.size(); pos += page)
                 if (remote.read(file, pos, actual.data() + pos, page) != page)

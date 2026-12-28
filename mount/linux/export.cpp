@@ -6,11 +6,8 @@
 #include "export_watch.hpp"
 #include "fs_rpc.hpp"
 #include <ios>
-#include "coroutines.hpp"
 #include <boost/corosio/delay.hpp>
 #include <boost/corosio/posix_stream_descriptor.hpp>
-#include <mutex>
-#include <thread>
 #include <sys/inotify.h>
 #include "export_platform.hpp"
 #include <dirent.h>
@@ -211,44 +208,21 @@ int main(int argc, char **argv) {
 
 
 namespace ssho::export_fs {
-namespace {
-struct changes {
-    bool reset{};
-    vec<str> paths;
-
-    void add(const str &name) {
-        if (!reset && std::ranges::find(paths, name) == paths.end())
-            paths.push_back(name);
-    }
-};
-
-} // namespace
-
 struct directory_watches::state {
-    std::mutex mutex;
-    csio::io_context context{1};
-    csio::posix_stream_descriptor source{context};
-    int fd;
+    csio::posix_stream_descriptor source;
     hash_map<int, str> watches;
-    notify send;
-    std::jthread reader;
 
-    explicit state(notify fn) : send(std::move(fn)) {
+    explicit state(csio::io_context &ctx) : source(ctx) {
         unique_fd handle(inotify_init1(IN_NONBLOCK | IN_CLOEXEC));
         if (handle.value < 0) throw std::system_error(errno, std::generic_category());
         if (auto ec = source.assign(handle.value)) throw std::system_error(ec);
-        fd = handle.release();
-        reader = std::jthread([this](std::stop_token stop) {
-            capy::run_async(context.get_executor(), stop)(run());
-            context.run();
-        });
+        handle.release();
     }
 
     void replace(fio::dir dir, str name, str_view remove) {
-        std::lock_guard lock(mutex);
         for (auto it = watches.begin(); it != watches.end();) {
             if (it->second == remove || it->second == name) {
-                inotify_rm_watch(fd, it->first);
+                inotify_rm_watch(source.native_handle(), it->first);
                 it = watches.erase(it);
             } else {
                 ++it;
@@ -260,7 +234,7 @@ struct directory_watches::state {
         auto pinned = "/proc/self/fd/" + std::to_string(dir.get());
         constexpr u32 mask = IN_CREATE | IN_DELETE | IN_MODIFY | IN_ATTRIB | IN_MOVE |
                              IN_MOVE_SELF | IN_DELETE_SELF | IN_ONLYDIR;
-        int id = inotify_add_watch(fd, pinned.c_str(), mask);
+        int id = inotify_add_watch(source.native_handle(), pinned.c_str(), mask);
         if (id < 0)
             throw std::system_error(errno, std::generic_category());
         watches.insert_or_assign(id, std::move(name));
@@ -271,7 +245,7 @@ struct directory_watches::state {
         alignas(inotify_event) arr<char, 32768> buf;
         // Bound drain time under sustained churn so subscriptions still make progress.
         for (int pass = 0; pass < 16; ++pass) {
-            const auto size = read(fd, buf.data(), buf.size());
+            const auto size = read(source.native_handle(), buf.data(), buf.size());
             if (size < 0) {
                 if (errno != EAGAIN && errno != EINTR)
                     batch.reset = true;
@@ -295,32 +269,19 @@ struct directory_watches::state {
         }
         return batch;
     }
-
-    task<void> run() {
-        using namespace std::chrono_literals;
-        for (;;) {
-            auto [ec] = co_await source.wait(csio::wait_type::read);
-            if (ec) co_return;
-            // Merge a burst after its first event without waking an idle watch.
-            auto [cancelled] = co_await csio::delay(2ms);
-            if (cancelled) co_return;
-            std::unique_lock lock(mutex);
-            auto batch = collect();
-            lock.unlock();
-            try {
-                if (batch.reset)
-                    send({});
-                else
-                    for (const auto &dir : batch.paths)
-                        send(dir);
-            } catch (const std::ios_base::failure &) {
-                co_return;
-            }
-        }
-    }
 };
 
-directory_watches::directory_watches(notify fn) : impl(std::make_unique<state>(fn)) {}
+task<changes> directory_watches::next() {
+    using namespace std::chrono_literals;
+    auto [ec] = co_await impl->source.wait(csio::wait_type::read);
+    if (ec) throw std::system_error(ec);
+    // Merge a burst only after the first change.
+    auto [timer_error] = co_await csio::delay(2ms);
+    if (timer_error) throw std::system_error(timer_error);
+    co_return impl->collect();
+}
+
+directory_watches::directory_watches(csio::io_context &ctx) : impl(std::make_unique<state>(ctx)) {}
 directory_watches::~directory_watches() = default;
 void directory_watches::replace(fio::dir dir, str name, str_view remove) {
     impl->replace(std::move(dir), std::move(name), remove);

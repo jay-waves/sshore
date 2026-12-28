@@ -21,6 +21,18 @@ TEST_CASE("mount-cache: writable streams never replay delivered data") {
     CHECK(cache.read_size(1, 4096, 4096) == 4096);
 }
 
+TEST_CASE("mount-cache: accelerate only fully consumed writable prefetches") {
+    read_cache<int> cache;
+    cache.observe(1, 0, 4096);
+    CHECK(cache.read_size(1, 4096, 4096) == 8192);
+    cache.publish(1, 4096, cache.take_buffer(8192), 4096,
+                  steady_clock::now() + std::chrono::seconds(1));
+    CHECK(cache.read_size(1, 8192, 4096) == 8192);
+    std::string page(4096, 0);
+    REQUIRE(cache.copy(1, 8192, page));
+    CHECK(cache.read_size(1, 12288, 4096) == 32768);
+}
+
 TEST_CASE("mount-cache: grow only adjacent reads on a live handle") {
     read_cache<int> cache;
     std::string data(128 * 1024, 'a');

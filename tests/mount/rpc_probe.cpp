@@ -58,7 +58,8 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     });
     if (opened || readonly) co_return {opened};
 
-    constexpr u32 blocks = 8;
+    // Cross the exporter's 2 MiB admission window before the mutation barrier.
+    constexpr u32 blocks = 12;
     vec<request> batch;
     for (u32 i = 0; i < blocks; ++i)
         batch.push_back(write_at(handle, i * transfer_block, str(transfer_block, char(i))));
@@ -70,6 +71,7 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     batch.clear();
     for (u32 i = 0; i < blocks; ++i)
         batch.push_back(read_at(handle, i * transfer_block, transfer_block));
+    batch.emplace_back(op::lookup).byte(u8(lookup::handle)).wide(handle);
     batch.emplace_back(op::setattr).number(update::handle).wide(handle).number(1).wide(37);
     batch.emplace_back(op::close).wide(handle);
     batch.push_back(lookup_request(lookup::path, "moved"));
@@ -77,10 +79,12 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
         if (index < blocks) {
             check(r.kind == rpc::result::data && r.string() == str(transfer_block, char(index)));
             if (index == blocks - 1) check(r.number<u8>() == 1);
-        } else if (index == blocks + 1) {
+        } else if (index == blocks) {
+            check(r.kind == rpc::result::attrs && r.attributes().size == blocks * transfer_block);
+        } else if (index == blocks + 2) {
             return status(r);
         } else {
-            check(r.kind == (index == blocks ? rpc::result::snapshot : rpc::result::attrs));
+            check(r.kind == (index == blocks + 1 ? rpc::result::snapshot : rpc::result::attrs));
             check(r.attributes().size == 37);
         }
         r.finish();

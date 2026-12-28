@@ -3,7 +3,10 @@
 #include "byte_order.hpp"
 #include "export_host.hpp"
 #include "export_packet.hpp"
-#include "export_reads.hpp"
+#include <boost/capy/ex/async_event.hpp>
+#include <boost/capy/ex/async_mutex.hpp>
+#include <boost/capy/ex/run.hpp>
+#include <boost/capy/ex/thread_pool.hpp>
 #include "export_watch.hpp"
 #include "fs_rpc.hpp"
 #include "mount_link.hpp"
@@ -32,8 +35,6 @@ struct directory {
     directory(fio::dir h, bool filter)
         : handle(std::move(h)), cursor(handle, filter) {}
 
-    bool exhausted{};
-
     reply page(u32 id) {
         reply out(u8(rpc::result::page), id);
         constexpr auto limit = transfer_block;
@@ -42,7 +43,6 @@ struct directory {
         while (out.data.size() < limit) {
             auto entry = cursor.next();
             if (!entry) {
-                exhausted = true;
                 out.data[reply::prefix] = char(rpc::result::last);
                 break;
             }
@@ -54,6 +54,8 @@ struct directory {
         return out;
     }
 };
+
+task<void> register_mount(export_link &);
 
 struct session {
     fio::dir base;
@@ -96,11 +98,7 @@ struct session {
 
     bool enable_watches() {
         try {
-            watches = std::make_unique<export_fs::directory_watches>([this](str_view path) {
-                reply event(directory_change, 0);
-                event.string(path);
-                event.send(link);
-            });
+            watches = std::make_unique<export_fs::directory_watches>(link.context);
         } catch (const std::system_error &) {
             return false; // Advisory only. Normal TTL caching still works.
         }
@@ -353,16 +351,16 @@ struct session {
         in.finish();
         reply out(u8(rpc::result::attrs), id);
         auto &item = require_handle(key);
-        item.extent_hint = out.attributes(item.f);
+        std::atomic_ref(item.extent_hint).store(out.attributes(item.f), std::memory_order_relaxed);
         return out;
     }
 
-    reply read(input in, u32 id) {
+    reply read(input in, u32 id, str storage) {
         auto &item = file_for(in, rpc::read);
         auto offset = in.number<u64>();
         auto len = std::min(in.number(), transfer_block);
         in.finish();
-        reply out(u8(rpc::result::data), id);
+        reply out(u8(rpc::result::data), id, std::move(storage));
         constexpr auto payload = reply::body + sizeof(u32);
         // Read straight into the reply without zeroing the transfer block first.
         result<usize> received;
@@ -449,7 +447,10 @@ struct session {
         return status(id);
     }
 
+    opt<directory> listing;
+
     reply list(input in, u32 id) {
+        if (listing) return listing->page(id);
         auto name = in.string();
         in.finish();
         if (!drives.empty() && name == "/") {
@@ -462,15 +463,11 @@ struct session {
             return out;
         }
         auto [root, path] = resolve_path(name);
-        directory dir(export_fs::open_dir(root, path), exclude_tree && path == ".");
-        for (;;) {
-            auto out = dir.page(id);
-            if (dir.exhausted) return out;
-            out.send(link);
-        }
+        listing.emplace(export_fs::open_dir(root, path), exclude_tree && path == ".");
+        return listing->page(id);
     }
 
-    reply dispatch(input in, rpc::op op, u32 id) try {
+    reply dispatch(input in, rpc::op op, u32 id, str storage = {}) try {
         switch (op) {
         case rpc::op::lookup:
             switch (rpc::lookup(in.number<u8>())) {
@@ -484,7 +481,11 @@ struct session {
         case rpc::op::list: return list(in, id);
         case rpc::op::open: return open(in, id);
         case rpc::op::close: return close(in, id);
-        case rpc::op::read: return read(in, id);
+        case rpc::op::read: {
+            auto out = read(in, id, std::move(storage));
+            if (snappy && out.type() == u8(rpc::result::data)) out.compress();
+            return out;
+        }
         case rpc::op::write: return write(in, id);
         case rpc::op::setattr: {
             auto options = in.number();
@@ -516,89 +517,187 @@ struct session {
                           code == std::errc::permission_denied ? rpc::code::denied : rpc::code::failure);
     }
 
-    void respond(input in, rpc::op op, u32 id) {
-        [[maybe_unused]] auto sent = dispatch(in, op, id).send(link, snappy);
-        SSHO_PROBE(end, exporter, op, id, sent);
+    std::stop_source stop;
+    std::exception_ptr failure_reason;
+
+    task<void> notify() {
+        for (;;) {
+            auto batch = co_await watches->next();
+            if (batch.reset) batch.paths = {str{}};
+            for (const auto &dir : batch.paths) {
+                reply event(directory_change, 0);
+                event.string(dir);
+                co_await link.write(event.frame());
+            }
+        }
     }
 
-    int run(source mode = source::local) {
-        export_fs::parallel_reads reads;
+    // Charge a full block until the last byte is written. A slow peer bounds
+    // both disk work and queued replies to one 2 MiB window.
+    static constexpr usize slots = (2 << 20) / transfer_block;
+    opt<capy::thread_pool> disk;
+    capy::async_mutex bulk_writer;
+    vec<str> buffers;
+    usize active{};
+    capy::async_event progress;
+
+    task<reply> disk_read(str_view body, u32 id, str storage) {
+        co_return dispatch(input{body}, rpc::op::read, id, std::move(storage));
+    }
+
+    task<void> bulk(str body, u32 id) {
+        str storage;
+        if (!buffers.empty()) {
+            storage = std::move(buffers.back());
+            buffers.pop_back();
+        }
+        auto out = co_await capy::run(disk->get_executor())(disk_read(body, id, std::move(storage)));
+        // At most one bulk writer can queue at the shared output. A lookup
+        // or notification can then pass the rest of a completed read batch.
+        auto [ec] = co_await bulk_writer.lock();
+        if (ec) throw std::system_error(ec);
+        capy::async_mutex::lock_guard lock(&bulk_writer);
+        co_await link.write(out.frame());
+        SSHO_PROBE(end, exporter, rpc::op::read, id, out.data.size());
+        if (out.type() == u8(rpc::result::data)) buffers.push_back(std::move(out.data));
+    }
+
+    void finish(std::exception_ptr error) noexcept {
+        if (error && !stop.stop_requested()) failure_reason = error;
+        stop.request_stop();
+    }
+
+    // The request loop, watch and control monitor share a session lifetime.
+    auto launch() {
+        return capy::run_async(link.context.get_executor(), stop.get_token(),
+            [this](std::exception_ptr error = {}) noexcept { finish(error); });
+    }
+
+    void submit(str_view body, u32 id) {
+        if (!disk)
+            disk.emplace(std::clamp<unsigned>(std::thread::hardware_concurrency(), 2, slots));
+        ++active;
+        capy::run_async(link.context.get_executor(), stop.get_token(),
+            [this](std::exception_ptr error = {}) noexcept {
+                if (error) finish(error);
+                --active;
+                progress.set();
+            })(bulk(str(body), id));
+    }
+
+    task<void> drain(usize limit = 0) {
+        while (active > limit) {
+            progress.clear();
+            auto [ec] = co_await progress.wait();
+            if (ec) throw std::system_error(ec);
+        }
+    }
+
+    reply hello(input in, u8 op, u32 id, source mode) {
+        if (op != u8(rpc::op::hello) || id != rpc::version) throw failure{rpc::code::malformed};
+        auto selector = in.string();
+        auto features = in.number<u8>();
+        in.finish();
+        if (features > 7 || (mode == source::reverse && selector != "peer") ||
+            (mode == source::local && !selector.empty() && selector != "peer"))
+            throw failure{rpc::code::malformed};
+        reply ack(u8(rpc::result::ready), id);
+        auto paths = mode == source::direct ? select(selector) : str{};
+        ack.string(str(read_only ? "r0" : "w0") +
+                   export_host::host_name() + paths);
+        snappy = features & 2;
+        leases = (features & 4) && !read_only;
+        ack.number(leases ? 2 : ((features & 1) && read_only && enable_watches()));
+        return ack;
+    }
+
+    task<void> serve(source mode, bool managed) {
+        if (managed) {
+            co_await register_mount(link);
+            launch()(supervise());
+        }
         bool ready = false;
         str packet;
         u32 size;
-        while (link.read(reinterpret_cast<char *>(&size), 4)) {
+        while (co_await link.read(reinterpret_cast<char *>(&size), 4)) {
             size = byte_order<std::endian::big>(size);
             if (size < 5 || size > max_packet)
-                return 1;
+                throw failure{rpc::code::malformed};
             packet.resize(size);
-            if (!link.read(packet.data(), size))
-                return 1;
+            if (!co_await link.read(packet.data(), size))
+                throw failure{rpc::code::malformed};
             input in{packet};
             auto op = in.number<u8>();
             auto id = in.number();
             if (!ready) {
-                if (op != u8(rpc::op::hello) || id != rpc::version) return 1;
-                auto selector = in.string();
-                auto features = in.number<u8>();
-                in.finish();
-                if (features > 7 || (mode == source::reverse && selector != "peer") ||
-                    (mode == source::local && !selector.empty() && selector != "peer"))
-                    return 1;
-                reply ack(u8(rpc::result::ready), id);
-                auto paths = mode == source::direct ? select(selector) : str{};
-                ack.string(str(read_only ? "r0" : "w0") +
-                           export_host::host_name() + paths);
-                snappy = features & 2;
-                leases = (features & 4) && !read_only;
-                ack.number(leases ? 2 : ((features & 1) && read_only && enable_watches()));
-                ack.send(link);
+                auto ack = hello(in, op, id, mode);
+                co_await link.write(ack.frame());
+                if (watches) launch()(notify());
                 ready = true;
                 continue;
             }
-            if (!id) return 1;
+            if (!id) throw failure{rpc::code::malformed};
             SSHO_PROBE(begin, exporter, op, id, size + 4);
             // READ = handle, offset, length. Serve single-page reads inline
             // and only queue fixed-size requests for parallel bulk I/O.
             if (op == u8(rpc::op::read) && in.data.size() == 20 &&
                 load_uint<u32>(in.data.data() + 16) > 4096) {
-                reads.submit([this, body = str(in.data), id] {
-                    respond(input{body}, rpc::op::read, id);
-                });
+                if (active == slots) co_await drain(slots - 1);
+                submit(in.data, id);
                 continue;
             }
-            // A small positional read can pass earlier bulk reads. Only
-            // operations that might change the handle table or data drain.
-            if (op != u8(rpc::op::read)) reads.drain();
-            respond(in, rpc::op(op), id);
+            // Lookups and small positional reads may pass bulk reads. Changes
+            // to handles and file contents wait for every earlier reader.
+            const auto code = rpc::op(op);
+            if (code != rpc::op::read && code != rpc::op::lookup && active)
+                co_await drain();
+            [[maybe_unused]] usize sent{};
+            for (;;) {
+                auto out = dispatch(in, code, id);
+                co_await link.write(out.frame());
+                sent += out.data.size();
+                if (out.type() != u8(rpc::result::page)) break;
+            }
+            listing.reset();
+            SSHO_PROBE(end, exporter, op, id, sent);
         }
-        reads.drain();
-        watches.reset();
+        if (active) co_await drain();
+    }
+
+    task<void> supervise() {
+        export_link control(link.context, true);
+        char byte;
+        co_await control.read(&byte, 1);
+    }
+
+    int run(source mode = source::local, bool managed = false) {
+        launch()(serve(mode, managed));
+        link.context.run();
+        if (failure_reason) std::rethrow_exception(failure_reason);
         return link.finish();
     }
 };
 
-// Registration and greeting use the same length-prefixed framing. Keep the
-// prefix intact so the daemon's request can be forwarded verbatim.
-str read_frame(export_link &link, u32 limit, str_view name) {
-    str frame(sizeof(u32), 0);
-    if (!link.read(frame.data(), sizeof(u32)))
-        throw std::runtime_error("Missing " + str(name));
-    const auto size = load_uint<u32>(frame.data());
-    if (!size || size > limit)
-        throw std::runtime_error("Invalid " + str(name) + " length");
-    frame.resize(sizeof(u32) + size);
-    if (!link.read(frame.data() + sizeof(u32), size))
-        throw std::runtime_error("Incomplete " + str(name));
-    return frame;
-}
+task<void> register_mount(export_link &peer) {
+    // The credential reader may already have buffered the registration on cin.
+    // Only hand stdin to the asynchronous stop monitor after consuming it.
+    str request(sizeof(u32), 0);
+    if (!std::cin.read(request.data(), sizeof(u32)))
+        throw std::runtime_error("Missing mount registration");
+    const auto size = load_uint<u32>(request.data());
+    if (!size || size > 8192) throw std::runtime_error("Invalid mount registration length");
+    request.resize(sizeof(u32) + size);
+    if (!std::cin.read(request.data() + sizeof(u32), size))
+        throw std::runtime_error("Incomplete mount registration");
 
-void register_mount(export_link &stream, export_link &peer) {
-    auto request = read_frame(stream, 8192, "mount registration");
-    char version{};
-    if (!peer.read(&version, 1) || version != 1)
+    arr<char, 5> greeting;
+    if (!co_await peer.read(greeting.data(), greeting.size()) || greeting[0] != 1)
         throw std::runtime_error("Missing dial greeting");
-    read_frame(peer, 69632, "dial greeting");
-    peer.write(request);
+    const auto length = load_uint<u32>(greeting.data() + 1);
+    if (!length || length > 69632) throw std::runtime_error("Invalid dial greeting length");
+    str body(length, 0);
+    if (!co_await peer.read(body.data(), length)) throw std::runtime_error("Incomplete dial greeting");
+    co_await peer.write(request);
 }
 } // namespace
 
@@ -646,8 +745,9 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
     std::ios::sync_with_stdio(false);
     std::cin.tie(nullptr);
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
-    export_link stream;
     if (argc == 1) {
+        csio::io_context context{1};
+        export_link stream(context);
         session server{{}, true, {}, false, stream};
         return server.run(session::source::direct);
     }
@@ -659,6 +759,8 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
     if (!cwd.empty())
         export_fs::open_dir(root, cwd);
     if (!reverse) {
+        csio::io_context context{1};
+        export_link stream(context);
         session server{std::move(root), read_only, std::move(cwd), exclude_tree, stream};
         return server.run();
     }
@@ -667,12 +769,10 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
     client.reconnect = false;
     initialize_network();
     const bool managed = args["managed"].as<bool>();
-    return with_ssh(client, managed ? "ssho dial --stdio" : "ssho-mount", [&](auto &, auto &, ssh_session ssh, bool &) {
-        export_link peer(ssh, managed);
-        if (managed)
-            register_mount(stream, peer);
+    return with_ssh(client, managed ? "ssho dial --stdio" : "ssho-mount", [&](auto &context, auto &socket, ssh_session ssh, bool &) {
+        export_link peer(context, socket, ssh);
         session server{std::move(root), read_only, std::move(cwd), exclude_tree, peer};
-        return server.run(session::source::reverse);
+        return server.run(session::source::reverse, managed);
     });
 } catch (failure) {
     std::cerr << "Malformed RPC request\n";

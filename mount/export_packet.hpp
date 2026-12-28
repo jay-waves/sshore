@@ -2,13 +2,13 @@
 
 #include "byte_order.hpp"
 #include "export_platform.hpp"
-#include "mount_link.hpp"
 #include "mount_protocol.hpp"
 #include "snappy_frame.hpp"
 #include "export_request.hpp"
 #include <bit>
 #include <chrono>
 #include <cstring>
+#include <utility>
 
 namespace ssho::export_server {
 
@@ -69,14 +69,12 @@ struct reply {
     // Reserve the frame prefix so a reply takes one stream write under the lock.
     static constexpr usize prefix = sizeof(u32);
     static constexpr usize body = prefix + 1 + sizeof(u32);
-    inline static thread_local str read_buffer;
-    reply(u8 type, u32 id) {
-        if (type == u8(rpc::result::data)) data.swap(read_buffer);
+    reply(u8 type, u32 id, str storage = {}) : data(std::move(storage)) {
         data.resize(body);
         data[prefix] = char(type);
         store_uint(data.data() + prefix + 1, id);
     }
-    char type() const { return data[prefix]; }
+    u8 type() const { return u8(data[prefix]); }
     void set_count(u32 count) { store_uint(data.data() + body, count); }
     void number(u32 n) {
         n = byte_order<std::endian::big>(n);
@@ -102,26 +100,22 @@ struct reply {
         attributes(st.size, st.mode, st.atime, st.mtime);
         return st.size;
     }
-    usize send(export_link &link, bool snappy = false) {
-        // Worker-local storage stays valid until the synchronous write returns.
-        str *packet = &data;
-        if (snappy && type() == u8(rpc::result::data)) {
-            thread_local str encoded;
-            constexpr auto payload = body + sizeof(u32);
-            const auto length = load_uint<u32>(data.data() + body);
-            const auto bytes = str_view(data).substr(payload, length);
-            if (compress_payload(bytes, encoded, payload)) {
-                std::memcpy(encoded.data(), data.data(), body);
-                store_uint(encoded.data() + body, snappy_flag | u32(encoded.size() - payload));
-                encoded.append(data, payload + length); // Optional EOF marker.
-                packet = &encoded;
-            }
+    void compress() {
+        thread_local str encoded;
+        constexpr auto payload = body + sizeof(u32);
+        const auto length = load_uint<u32>(data.data() + body);
+        const auto bytes = str_view(data).substr(payload, length);
+        if (compress_payload(bytes, encoded, payload)) {
+            std::memcpy(encoded.data(), data.data(), body);
+            store_uint(encoded.data() + body, snappy_flag | u32(encoded.size() - payload));
+            encoded.append(data, payload + length); // Revision and optional EOF marker.
+            data.swap(encoded);
         }
-        store_uint(packet->data(), u32(packet->size() - prefix));
-        link.write(*packet);
-        const auto sent = packet->size();
-        if (type() == u8(rpc::result::data)) data.swap(read_buffer);
-        return sent;
+    }
+
+    str_view frame() {
+        store_uint(data.data(), u32(data.size() - prefix));
+        return data;
     }
 };
 

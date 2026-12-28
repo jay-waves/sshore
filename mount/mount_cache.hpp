@@ -86,8 +86,13 @@ class read_cache {
         const auto now = steady_clock::now();
         for (const auto &[file, start, bytes, expires, consumed] : windows) {
             const auto length = consumed.value_or(bytes.size());
-            if (file == owner && now < expires && offset > start && offset - start == length)
-                return std::max(requested, std::min(limit, length * 2));
+            if (file != owner || now >= expires || offset <= start || offset - start != length)
+                continue;
+            // Grow faster only after a writable stream has consumed a full
+            // prefetch within the first quarter of its lease.
+            const bool fast = consumed && length == bytes.size() &&
+                              (expires - now) * 4 > read_lease * 3;
+            return std::max(requested, std::min(limit, length * (fast ? 4 : 2)));
         }
         return requested;
     }

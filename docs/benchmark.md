@@ -99,6 +99,23 @@ Each sample reads and verifies 2 MiB in 4 KiB calls. Median mean time fell from 
 2.77 ms per sample (556 → 723 MiB/s). Export CPU fell from 1582 to 776 µs per sample.
 These measurements exclude SSH and kernel filesystem adapters.
 
+### Shared export event loop
+
+The following WSL2 runs compare the previous threaded exporter with the shared Corosio
+loop. Both use the reply buffer and scheduling changes above. Each rate is the median
+of three runs. Both scenarios verify the returned data. Use the foreground `read-MiB/s`
+field for these runs. The background `bulk-MiB/s` field is zero in solo mode.
+
+| Scenario | Samples/run | Previous MiB/s | Shared loop MiB/s |
+| --- | ---: | ---: | ---: |
+| `solo-bulk`, one 2 MiB call | 600 | 2185 | 2363 |
+| `solo-sequential`, 512 calls of 4 KiB | 800 | 721 | 695 |
+
+The sequential test reached 572 MiB/s before either round of changes. The shared loop
+adds a handoff from disk workers to the connection executor. Faster prefetch growth
+recovered part of the small-read loss. The 2 MiB test improved p99 from 1.54 to 1.27 ms.
+These local results do not measure network or FUSE throughput.
+
 ## Mount change notifications
 
 After configuring the platform preset, run the native mount benchmarks with

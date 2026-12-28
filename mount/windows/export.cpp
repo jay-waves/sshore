@@ -6,9 +6,8 @@
 #include "export_watch.hpp"
 #include "fs_rpc.hpp"
 #include <ios>
-#include <condition_variable>
-#include <mutex>
-#include <thread>
+#include <boost/capy/ex/async_event.hpp>
+#include <boost/corosio/delay.hpp>
 #include "export_platform.hpp"
 #include "windows_root.hpp"
 #include <cstdlib>
@@ -288,19 +287,6 @@ int wmain(int argc, wchar_t **argv) {
 
 namespace ssho::export_fs {
 namespace {
-using namespace std::chrono_literals;
-
-
-struct changes {
-    bool reset{};
-    vec<str> paths;
-
-    void add(const str &name) {
-        if (!reset && std::ranges::find(paths, name) == paths.end())
-            paths.push_back(name);
-    }
-};
-
 // Each directory has one outstanding read. Keep the OVERLAPPED and its buffer
 // at stable addresses until cancellation has completed.
 class subscription {
@@ -347,22 +333,17 @@ public:
 } // namespace
 
 struct directory_watches::state {
-    std::mutex mutex;
-    std::condition_variable_any wake;
     hash_map<str, box<subscription>> watches;
-    notify send;
-    std::jthread reader;
-
-    explicit state(notify fn) : send(fn), reader([this](std::stop_token stop) { run(stop); }) {}
+    capy::async_event active;
+    explicit state(csio::io_context &) {}
 
     void replace(fio::dir dir, str name, str_view remove) {
-        std::lock_guard lock(mutex);
         if (!remove.empty())
             watches.erase(str(remove));
         if (watches.size() >= watch_limit && !watches.contains(name))
             throw std::system_error(std::make_error_code(std::errc::no_buffer_space));
         watches.insert_or_assign(name, std::make_unique<subscription>(dir));
-        wake.notify_one();
+        active.set();
     }
 
     changes collect() {
@@ -375,32 +356,19 @@ struct directory_watches::state {
         });
         return batch;
     }
-
-    void run(std::stop_token stop) {
-        std::unique_lock lock(mutex);
-        while (!stop.stop_requested()) {
-            if (!wake.wait(lock, stop, [&] { return !watches.empty(); }))
-                break;
-            wake.wait_for(lock, stop, 50ms, [] { return false; });
-            if (stop.stop_requested())
-                break;
-            auto batch = collect();
-            lock.unlock();
-            try {
-                if (batch.reset)
-                    send({});
-                else
-                    for (const auto &dir : batch.paths)
-                        send(dir);
-            } catch (const std::ios_base::failure &) {
-                return;
-            }
-            lock.lock();
-        }
-    }
 };
 
-directory_watches::directory_watches(notify fn) : impl(std::make_unique<state>(fn)) {}
+task<changes> directory_watches::next() {
+    using namespace std::chrono_literals;
+    auto [ec] = co_await impl->active.wait();
+    if (ec) throw std::system_error(ec);
+    auto [timer_error] = co_await csio::delay(50ms);
+    if (timer_error) throw std::system_error(timer_error);
+    if (impl->watches.empty()) impl->active.clear();
+    co_return impl->collect();
+}
+
+directory_watches::directory_watches(csio::io_context &ctx) : impl(std::make_unique<state>(ctx)) {}
 directory_watches::~directory_watches() = default;
 void directory_watches::replace(fio::dir dir, str name, str_view remove) {
     impl->replace(std::move(dir), std::move(name), remove);

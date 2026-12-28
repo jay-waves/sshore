@@ -10,7 +10,7 @@ endif()
 
 # The probe supplies its own serve_mount entry point.
 add_library(ssho-mount-core STATIC
-    mount_main.cpp mount_client.cpp mount_transfer.cpp mount_watch.cpp mount_link.cpp
+    mount_main.cpp mount_client.cpp mount_transfer.cpp mount_watch.cpp
     ${mount_io}/mount_io.cpp snappy_frame.cpp)
 target_include_directories(ssho-mount-core PUBLIC . PRIVATE ${mount_io})
 target_link_libraries(ssho-mount-core PUBLIC ssho-transport unordered_dense::unordered_dense

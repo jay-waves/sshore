@@ -52,10 +52,17 @@ directly. Writes borrow the received bytes until completion. Append uses the ker
 end-of-file operation on each write. A directory name remains valid until the next cursor
 step, so the exporter encodes each entry immediately.
 
-On Linux, a Capy coroutine waits for the inotify descriptor through Corosio.
-The first event starts a 2 ms coalescing interval. Idle subscriptions have no timer.
-The watch thread owns its event loop and cancels the coroutine on shutdown.
-The export request loop still uses blocking frame reads and a pool for bulk file reads.
+The [export session](../mount/mount_server.cpp) runs RPC input, reply writes, directory
+notifications and the managed stop monitor on one Corosio event loop. Linux registers
+the stdio descriptors and inotify with epoll. The first change starts a 2 ms coalescing
+interval. Idle subscriptions have no timer. Windows checks pending directory reads every
+50 ms while subscribed.
+
+Each bulk READ holds one of eight slots through the last byte of its reply. Disk workers
+read and compress blocks. Only one bulk writer at a time can enter the shared output queue,
+so lookups and notifications can pass the rest of a batch. Mutations and close wait for
+earlier reads. Small reads, metadata operations and filesystem writes still run synchronously
+on the session executor and can delay other work on slow storage.
 
 ## Verification
 
