@@ -151,7 +151,7 @@ func waitForSilentPeerExpiry(t *testing.T) {
 	}
 	var ready struct {
 		Type      string `json:"type"`
-		Heartbeat bool   `json:"heartbeat"`
+		Heartbeat bool
 	}
 	if err := json.Unmarshal(frame, &ready); err != nil || ready.Type != "activity_ready" || !ready.Heartbeat {
 		t.Fatalf("heartbeat negotiation: %s (%v)", frame, err)

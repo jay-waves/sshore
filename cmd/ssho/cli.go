@@ -270,8 +270,7 @@ type options struct {
 	reconnecting     bool
 	reusable         *clientTransport
 	handoffDone      func(context.Context, error) error
-	routeParent      *options
-	routeToken       string
+	routed           bool
 	environment      []string
 	hosted           bool
 	host, session    string
