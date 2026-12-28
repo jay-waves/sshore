@@ -9,6 +9,9 @@ conflict checks, and publishes the local path when the filesystem is ready.
 Linux mounts the selected subtree at `~/n/<hostname>/<remote path>`. A broader mount
 replaces an existing child after it exits. Existing parents reject child mounts.
 Windows selects a drive from Z down to D and mirrors the selected subtree.
+When a Windows host exports `/`, it lists the logical drives present at connection time.
+Each drive opens on first access. The virtual root reports capacity for the login home volume.
+Renames must stay on one drive.
 
 The default allows writes and deletion. Use --read-only to disable mutations.
 The remote tree must be trusted. The export resolves requests from an open root handle.

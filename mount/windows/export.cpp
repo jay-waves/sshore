@@ -247,7 +247,19 @@ export_fs::path requested_root(str_view name, const export_fs::path &home) {
     return home / path;
 }
 
-selected_root select_root(const export_fs::path &path) {
+selected_root select_root(str_view request, const export_fs::path &home) {
+    if (request == "/") {
+        const auto mask = GetLogicalDrives();
+        if (!mask)
+            throw std::system_error(GetLastError(), std::system_category());
+        // The login volume supplies capacity information for the virtual root.
+        selected_root selected{fio::dir::open(home), "windows", "/"};
+        for (char drive = 'a'; drive <= 'z'; ++drive)
+            if (mask & (1u << (drive - 'a')))
+                selected.drives.try_emplace(drive);
+        return selected;
+    }
+    auto path = requested_root(request, home);
     auto root = fio::dir::open(path);
     auto name = wire_path(root.current_path());
     return {std::move(root), "windows", std::move(name)};

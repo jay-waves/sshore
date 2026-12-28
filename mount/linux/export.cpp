@@ -161,7 +161,8 @@ export_fs::path requested_root(str_view name, const export_fs::path &home) {
     return home / path;
 }
 
-selected_root select_root(const export_fs::path &path) {
+selected_root select_root(str_view request, const export_fs::path &home) {
+    auto path = requested_root(request, home);
     auto root = fio::dir::open(path);
     auto name = wire_path(root.current_path());
     return {std::move(root), "unix", std::move(name)};

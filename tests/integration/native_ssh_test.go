@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -232,7 +233,17 @@ func TestMountCLI(t *testing.T) {
 	relative := home
 	if runtime.GOOS == "windows" {
 		volume := filepath.VolumeName(home)
-		relative = filepath.Join(strings.ToLower(strings.TrimSuffix(volume, ":")), strings.TrimPrefix(home, volume))
+		drive := strings.ToLower(strings.TrimSuffix(volume, ":"))
+		entries, err := os.ReadDir(point)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+			return entry.IsDir() && entry.Name() == drive
+		}) {
+			t.Errorf("missing drive %q in %v", drive, entries)
+		}
+		relative = filepath.Join(drive, strings.TrimPrefix(home, volume))
 	}
 	marker := filepath.Join(point, relative, "marker")
 	if data, err := os.ReadFile(marker); err != nil || string(data) != "mounted" {

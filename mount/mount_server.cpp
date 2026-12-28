@@ -56,11 +56,12 @@ struct directory {
 };
 
 struct session {
-    fio::dir root;
+    fio::dir base;
     bool read_only;
     fs::path cwd;
     bool exclude_tree;
     export_link &link;
+    drive_roots drives{};
     bool snappy{}, leases{};
     u64 revision{1};
 
@@ -82,12 +83,12 @@ struct session {
             throw std::invalid_argument("Invalid mount root");
         read_only = request.front() == 'r';
         auto home = export_host::login_home();
-        auto path = requested_root(request.substr(1), home);
-        auto selected = select_root(path);
+        auto selected = select_root(request.substr(1), home);
         auto login = wire_path(home);
         if (!valid_resolved_root(login) || !valid_resolved_root(selected.name))
             throw std::runtime_error("Invalid export directory");
-        root = std::move(selected.handle);
+        base = std::move(selected.handle);
+        drives = std::move(selected.drives);
         return str("\n") + selected.platform + "\n" + login + "\n" + selected.name;
     }
 
@@ -106,7 +107,24 @@ struct session {
         return true;
     }
 
-    fs::path resolve_path(str_view name) const {
+    struct location {
+        const fio::dir &root;
+        fs::path path;
+    };
+
+    location resolve_path(str_view name) {
+        if (!drives.empty()) {
+            if (name.size() < 3 || name[0] != '/' || name[2] != ':' ||
+                (name.size() > 3 && name[3] != '/'))
+                throw failure{rpc::code::missing};
+            auto it = drives.find(char(name[1] | 32));
+            if (it == drives.end())
+                throw failure{rpc::code::missing};
+            auto path = relative_path(name.substr(3));
+            if (!it->second)
+                it->second.emplace(fio::dir::open(str{it->first, ':', '/'}));
+            return {*it->second, std::move(path)};
+        }
         auto path = relative_path(name);
         if (!cwd.empty() && !name.starts_with('/'))
             path = path == "." ? cwd : cwd / path;
@@ -118,7 +136,7 @@ struct session {
             if (management_alias(first))
                 throw failure{rpc::code::denied};
         }
-        return path;
+        return {base, std::move(path)};
     }
 
     struct entry {
@@ -171,7 +189,7 @@ struct session {
         const auto release = prefetch ? in.number<u64>() : 0;
         in.finish();
         if (release && (!read_only || !files.erase(release))) throw failure{rpc::code::failure};
-        auto path = resolve_path(name);
+        auto [root, path] = resolve_path(name);
         const bool write = flags & rpc::write;
         if (write && read_only)
             throw failure{rpc::code::denied};
@@ -205,8 +223,9 @@ struct session {
     }
 
     reply space(input in, u32 id) {
-        auto path = resolve_path(in.string());
+        auto name = in.string();
         in.finish();
+        auto [root, path] = !drives.empty() && name == "/" ? location{base, "."} : resolve_path(name);
         auto target = export_fs::open_file(root, path, export_fs::access::inspect);
         reply out(u8(rpc::result::extended), id);
         for (auto value : volume_info(target, read_only))
@@ -215,15 +234,26 @@ struct session {
     }
 
     reply lookup(input in, u32 id, rpc::lookup op) {
-        auto path = resolve_path(in.string());
+        auto wire = in.string();
         in.finish();
         const bool resolve = op == rpc::lookup::canonical;
+        reply out(resolve ? u8(rpc::result::name) : u8(rpc::result::attrs), id);
+        if (!drives.empty() && wire == "/") {
+            if (resolve) out.string("/");
+            out.attributes(0, 0040555, 0, 0);
+            return out;
+        }
+        auto [root, path] = resolve_path(wire);
         auto mode = op == rpc::lookup::link ? export_fs::access::inspect_link : export_fs::access::inspect;
         auto target = export_fs::open_file(root, path, mode);
-        reply out(resolve ? u8(rpc::result::name) : u8(rpc::result::attrs), id);
         if (resolve) {
-            auto name = path == "." ? u8"/" : u8"/" + path.generic_u8string();
-            out.string({reinterpret_cast<const char *>(name.data()), name.size()});
+            str name = drives.empty() ? "" : str(wire.substr(0, 3));
+            if (path != ".") {
+                auto bytes = path.generic_u8string();
+                name += '/';
+                name.append(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+            }
+            out.string(name.empty() ? "/" : name);
         }
         out.attributes(target);
         return out;
@@ -256,7 +286,7 @@ struct session {
             mutation_guard guard(*this, *item.claim);
             return apply(item.f, writable);
         }
-        auto path = resolve_path(target);
+        auto [root, path] = resolve_path(target);
         if (path.filename().empty() || path.filename() == ".")
             throw failure{rpc::code::denied};
         auto f = export_fs::open_file(root, path, resize ? export_fs::access::resize : export_fs::access::attributes);
@@ -271,15 +301,20 @@ struct session {
         if (read_only)
             throw failure{rpc::code::denied};
         auto operand = [&] {
-            auto path = resolve_path(in.string());
+            auto [root, path] = resolve_path(in.string());
             if (path.filename().empty() || path.filename() == ".")
                 throw failure{rpc::code::denied};
-            return path.make_preferred();
+            path.make_preferred();
+            return location{root, std::move(path)};
         };
-        auto path = operand();
+        auto [root, path] = operand();
         fs::path dest;
-        if (op == mutation::rename)
-            dest = operand();
+        if (op == mutation::rename) {
+            auto target = operand();
+            if (&target.root != &root)
+                throw failure{rpc::code::denied};
+            dest = std::move(target.path);
+        }
         in.finish();
         if (op == mutation::rename)
             export_fs::rename(root, path, dest, replace);
@@ -293,7 +328,7 @@ struct session {
     reply readlink(input in, u32 id) {
         if (!supports_readlink())
             throw failure{rpc::code::unsupported};
-        auto path = resolve_path(in.string());
+        auto [root, path] = resolve_path(in.string());
         in.finish();
         auto target = read_link(root, path);
         if (!target)
@@ -389,13 +424,14 @@ struct session {
         in.finish();
         if (!valid_export_path(name) || (!remove.empty() && !valid_export_path(remove)))
             throw failure{rpc::code::malformed};
-        auto dir = export_fs::open_dir(root, resolve_path(name));
+        auto [root, path] = resolve_path(name);
+        auto dir = export_fs::open_dir(root, path);
         watches->replace(std::move(dir), str(name), remove);
         return status(id);
     }
 
     reply match(input in, u32 id) {
-        auto path = resolve_path(in.string());
+        auto [root, path] = resolve_path(in.string());
         auto digest = in.string();
         in.finish();
         if (digest.size() != 32)
@@ -413,8 +449,18 @@ struct session {
     }
 
     reply list(input in, u32 id) {
-        auto path = resolve_path(in.string());
+        auto name = in.string();
         in.finish();
+        if (!drives.empty() && name == "/") {
+            reply out(u8(rpc::result::last), id);
+            out.number(u32(drives.size()));
+            for (const auto &[letter, handle] : drives) {
+                out.string(str{letter, ':'});
+                out.attributes(0, 0040755, 0, 0);
+            }
+            return out;
+        }
+        auto [root, path] = resolve_path(name);
         directory dir(export_fs::open_dir(root, path), exclude_tree && path == ".");
         for (;;) {
             auto out = dir.page(id);

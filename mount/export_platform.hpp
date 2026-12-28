@@ -1,6 +1,7 @@
 #pragma once
 
 #include "export_fs.hpp"
+#include <map>
 
 namespace ssho::export_server {
 
@@ -27,14 +28,15 @@ void apply_attributes(fio::file &file, bool writable_handle,
 bool management_name(const export_fs::path &name);
 bool management_alias(const export_fs::path &name);
 str wire_path(const export_fs::path &path);
-export_fs::path requested_root(str_view name, const export_fs::path &home);
+using drive_roots = std::map<char, opt<fio::dir>>;
 
 struct selected_root {
     fio::dir handle;
     const char *platform;
     str name;
+    drive_roots drives{};
 };
-selected_root select_root(const export_fs::path &path);
+selected_root select_root(str_view request, const export_fs::path &home);
 arr<u64, 11> volume_info(const fio::fd &file, bool read_only);
 opt<str> read_link(const fio::dir &root, const export_fs::path &path);
 bool supports_readlink();
