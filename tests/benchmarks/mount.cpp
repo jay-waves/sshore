@@ -107,7 +107,7 @@ void measure(mount_client &remote, str_view scenario, usize count, bool solo) {
     }
     attrs info{};
     if (scenario.contains("watch") &&
-        (remote.stat("/item", info) || info.filesize || !remote.metrics().watch_acks))
+        (remote.stat("/item", info) || info.filesize))
         throw std::runtime_error("missing directory subscription");
     file_id file{};
     if (remote.open("/bulk", file))
@@ -116,11 +116,6 @@ void measure(mount_client &remote, str_view scenario, usize count, bool solo) {
     auto read = [&] { return remote.read(file, 0, buffer.data(), buffer.size()) == int(buffer.size()); };
     measure_load(scenario, count, solo, read, [&](usize i) { operation(remote, i); });
     remote.close(file);
-    const auto &stats = remote.metrics();
-    if (stats.watch_errors ||
-        (scenario == "watch-ack" && stats.watch_acks < count + 1) ||
-        (scenario == "watch-change" && stats.changes < count))
-        throw std::runtime_error("incomplete mount benchmark");
 }
 
 // One session per process. Both transports charge the same bytes to the download.
@@ -142,21 +137,6 @@ int paced_read(void *data, u32 size) {
     if (n > 0) pace(n);
     return n;
 }
-
-struct fixture {
-    fs::path original = fs::current_path();
-    fs::path root = fs::temp_directory_path() / ("ssho-bench-" + std::to_string(std::random_device{}()));
-
-    fixture() {
-        if (!fs::create_directory(root))
-            throw std::runtime_error("benchmark directory already exists");
-    }
-    ~fixture() {
-        error_code ec;
-        fs::current_path(original, ec);
-        fs::remove_all(root, ec);
-    }
-};
 
 void prepare(bool watching) {
     // Incompressible input keeps Snappy from bypassing the bandwidth limit.
@@ -180,7 +160,7 @@ void benchmark(str_view scenario, usize count) {
     csio::io_context context{1};
     const bool solo = scenario.starts_with("solo-");
     if (solo) scenario.remove_prefix(5);
-    mount_client remote(context, false, solo ? read_mount_stream : paced_read);
+    mount_client remote(context, solo ? read_mount_stream : paced_read);
     measure(remote, scenario, count, solo);
 }
 } // namespace ssho
@@ -195,10 +175,11 @@ int main(int argc, char **argv) try {
     auto [end, ec] = std::from_chars(samples.data(), samples.data() + samples.size(), count);
     if (ec != std::errc{} || end != samples.data() + samples.size() || !count)
         throw std::invalid_argument("expected a positive sample count");
-    fixture files;
+    mount_fixture files;
     fs::current_path(files.root);
     prepare(scenario.contains("watch"));
-    with_export(executable, scenario, count);
+    const bool readonly = scenario.contains("watch") || scenario.contains("ro-open-");
+    with_export(executable, {.readonly = readonly, .samples = count}, [&] { benchmark(scenario, count); });
     return 0;
 } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';

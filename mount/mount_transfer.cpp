@@ -112,8 +112,6 @@ int mount_client::write(file_id handle, u64 offset, const char *data, size_t siz
         if (batch.count < 0)
             return batch.count;
         queue.completed(session_queue::direction::write, batch.count);
-        ++stats.write_batches;
-        stats.write_bytes += batch.count;
         done += batch.count;
     }
     return static_cast<int>(done);
@@ -124,13 +122,10 @@ int mount_client::read(file_id handle, u64 offset, char *out, size_t size) {
     if (!poll_events())
         return -EIO;
     const auto epoch = generation;
-    if (!writable && reads.copy(handle, offset, {out, size})) {
-        ++stats.read_hits;
+    if (!writable && reads.copy(handle, offset, {out, size}))
         return static_cast<int>(size);
-    }
     int done = 0;
     while (size) {
-        ++stats.batches;
         const auto [n, eof] = transfer_window(handle, offset + done, span(out + done, size));
         if (n < 0)
             return done ? done : n;
@@ -139,7 +134,6 @@ int mount_client::read(file_id handle, u64 offset, char *out, size_t size) {
         if (size > 4096)
             queue.completed(session_queue::direction::read, n);
         done += n;
-        stats.read_bytes += n;
         size -= n;
         if (eof)
             break;

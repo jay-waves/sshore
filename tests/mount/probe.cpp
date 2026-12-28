@@ -1,5 +1,8 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include "mount_client.hpp"
 #include <algorithm>
 #include <cstdlib>
@@ -290,6 +293,8 @@ static void check_transfer(mount_client &remote) {
 }
 
 static void check_remove(mount_client &remote) {
+    if (remote.mkdir("/sub", 0700)) throw std::runtime_error("cannot create directory");
+    create_file(remote, "/sub/file", "keep");
     if (!remote.remove("/sub", true) || !remote.remove("/sub/file", true))
         throw std::runtime_error("RMDIR accepted a nonempty directory or file");
     file_id file{};
@@ -309,69 +314,70 @@ static void check_open_stat(mount_client &remote) {
     if (remote.open("/../outside", file) != -EACCES)
         throw std::runtime_error("open-stat escaped export root");
     if (remote.open("/document", file) || remote.fstat(file, info) ||
-        info.filesize != 6 || remote.metrics().stat_hits != 1)
+        info.filesize != 6)
         throw std::runtime_error("open-stat did not seed handle attributes");
     char data[6]{};
     if (remote.read(file, 0, data, sizeof data) != 6 || str_view(data, 6) != "abcdef")
         throw std::runtime_error("invalid open-stat handle");
     remote.close(file);
     if (remote.open("/document", file) || remote.read(file, 2, data, 3) != 3 ||
-        str_view(data, 3) != "cde" || remote.metrics().read_hits != 2)
+        str_view(data, 3) != "cde")
         throw std::runtime_error("invalid inline read on reopen");
     remote.close(file);
 }
 
-int serve_mount(mount_client &remote, std::string fixture, mount_lifetime &lifetime) {
-    if (lifetime.stream) {
-        const auto *scenario = std::getenv("SSHO_MOUNT_SCENARIO");
-        if (!scenario)
-            throw std::runtime_error("Missing mount probe scenario");
-        fixture = scenario;
-        static constexpr struct {
-            str_view name;
-            void (*run)(mount_client &);
-        } checks[] = {
-            {"boundaries", [](mount_client &remote) {
-                auto list = remote.list("/");
-                if (!list || (*list)->size() != 1 || (*list)->front().name != "segment")
-                    throw std::runtime_error("incorrect filtered listing");
-                str path;
-                for (int i = 0; i < 36; ++i) path += "segment/";
-                file_id file{};
-                if (remote.open(path + "visible", file)) throw std::runtime_error("missing nested file");
-                expect_data(remote, file, "ok");
-                vec<str> names{".ssho", "N", ".SSHO", "n", ".ssho.", "redirect"};
-                if (auto alias = std::getenv("SSHO_TEST_SHORT_NAME")) names.emplace_back(alias);
-                for (auto &name : names)
-                    if (remote.resolve(name + "/private"))
-                        throw std::runtime_error("visible management alias: " + name);
-            }},
-            {"handles", [](mount_client &remote) {
-                check_create(remote);
-                check_replaced_handles(remote);
-                check_handle_time(remote);
-                check_volume(remote);
-                check_append(remote);
-            }},
-            {"paths", check_paths},
-            {"directory", check_directory},
-            {"outside-link", check_outside_link},
-            {"resolve-link", check_resolve_link},
-            {"transfer", check_transfer},
-            {"remove", check_remove},
-        };
-        for (auto check : checks) {
-            if (fixture == check.name) {
-                check.run(remote);
-                return 0;
-            }
+void check_stream(mount_client &remote, str_view fixture) {
+    static constexpr struct {
+        str_view name;
+        void (*run)(mount_client &);
+    } checks[] = {
+        {"boundaries", [](mount_client &remote) {
+            auto list = remote.list("/");
+            if (!list || (*list)->size() != 1 || (*list)->front().name != "segment")
+                throw std::runtime_error("incorrect filtered listing");
+            str path;
+            for (int i = 0; i < 36; ++i) path += "segment/";
+            file_id file{};
+            if (remote.open(path + "visible", file)) throw std::runtime_error("missing nested file");
+            expect_data(remote, file, "ok");
+            vec<str> names{".ssho", "N", ".SSHO", "n", ".ssho.", "redirect"};
+#ifdef _WIN32
+            char alias[MAX_PATH];
+            auto n = GetShortPathNameA(".ssho", alias, MAX_PATH);
+            if (n && n < MAX_PATH) names.emplace_back(alias);
+#endif
+            for (auto &name : names)
+                if (remote.resolve(name + "/private"))
+                    throw std::runtime_error("visible management alias: " + name);
+        }},
+        {"handles", [](mount_client &remote) {
+            check_create(remote);
+            check_replaced_handles(remote);
+            check_handle_time(remote);
+            check_volume(remote);
+            check_append(remote);
+        }},
+        {"paths", check_paths},
+        {"directory", check_directory},
+        {"outside-link", check_outside_link},
+        {"resolve-link", check_resolve_link},
+        {"transfer", check_transfer},
+        {"remove", check_remove},
+    };
+    for (auto check : checks) {
+        if (fixture == check.name) {
+            check.run(remote);
+            return;
         }
-        if (fixture == "watch" || fixture == "watch-reset") {
-            probe_watch(remote, fixture);
-            return 0;
-        }
-        throw std::runtime_error("Unknown stream probe scenario");
     }
+    if (fixture == "watch" || fixture == "watch-reset") {
+        probe_watch(remote, fixture);
+        return;
+    }
+    throw std::runtime_error("Unknown stream probe scenario");
+}
+
+int serve_mount(mount_client &remote, std::string fixture, mount_lifetime &lifetime) {
     if (fixture == "inline-probe" && !remote.read_write()) {
         check_open_stat(remote);
         using clock = std::chrono::steady_clock;
@@ -447,12 +453,11 @@ int serve_mount(mount_client &remote, std::string fixture, mount_lifetime &lifet
 }
 } // namespace ssho
 
-namespace ssho { int probe_rpc(bool); }
+namespace ssho { int local_probe(const char *, str_view); }
 
 int main(int argc, char **argv) try {
-    const auto scenario = std::getenv("SSHO_MOUNT_SCENARIO");
-    if (argc == 1 && scenario && std::string_view(scenario).starts_with("rpc-"))
-        return ssho::probe_rpc(std::string_view(scenario) == "rpc-read-only");
+    if (argc == 4 && std::string_view(argv[1]) == "--local")
+        return ssho::local_probe(argv[2], argv[3]);
     return ssho::mount_main(argc, argv);
 } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';

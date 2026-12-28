@@ -3,7 +3,7 @@
 #include <stdexcept>
 
 namespace ssho {
-void with_export(const std::filesystem::path &executable, str_view scenario, usize count) {
+void with_export(const std::filesystem::path &executable, const export_options &options, const std::function<void()> &run) {
     auto child = windows::redirect_stdio([&](HANDLE in, HANDLE out, HANDLE err) -> result<wil::unique_handle> {
         STARTUPINFOW startup{sizeof(startup)};
         startup.dwFlags = STARTF_USESTDHANDLES;
@@ -11,8 +11,9 @@ void with_export(const std::filesystem::path &executable, str_view scenario, usi
         startup.hStdOutput = out;
         startup.hStdError = err;
         PROCESS_INFORMATION process{};
-        std::wstring args = L"ssho-export .";
-        if (scenario.contains("watch") || scenario.contains("ro-open-"))
+        std::wstring args = L"ssho-export \"" + options.root.native() + L"\"";
+        if (options.filter) args += L" --exclude-mount-tree";
+        if (options.readonly)
             args += L" --read-only";
         if (!CreateProcessW(executable.c_str(), args.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
                             nullptr, nullptr, &startup, &process))
@@ -32,7 +33,7 @@ void with_export(const std::filesystem::path &executable, str_view scenario, usi
     if (!SetStdHandle(STD_INPUT_HANDLE, pipes.read.get()) ||
         !SetStdHandle(STD_OUTPUT_HANDLE, pipes.write.get()))
         throw std::system_error(GetLastError(), std::system_category());
-    benchmark(scenario, count);
+    run();
     finish.reset();
     DWORD code{};
     if (!GetExitCodeProcess(process.get(), &code) || code)

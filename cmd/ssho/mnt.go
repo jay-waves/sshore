@@ -27,7 +27,7 @@ type mountOptions struct {
 	LocalSource                         string
 	SSH                                 []string
 	SSHDirectory                        string
-	ReadOnly, Stats, NoReconnect        bool
+	ReadOnly, NoReconnect               bool
 	ExcludeMountTree                    bool `json:",omitempty"`
 	ExposeMountPaths                    bool `json:",omitempty"`
 }
@@ -119,9 +119,6 @@ func (tasks *daemonTasks) runNativeMount(parent context.Context, config resource
 	}
 	if o.NoReconnect {
 		args = append(args, "--no-reconnect")
-	}
-	if o.Stats {
-		args = append(args, "--stats")
 	}
 	cmd := exec.CommandContext(ctx, worker, args...)
 	sys.DetachWorker(cmd)

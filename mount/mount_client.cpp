@@ -13,7 +13,6 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
-#include <ostream>
 #include <fcntl.h>
 #include <stdexcept>
 
@@ -85,10 +84,6 @@ struct mount_client::connection {
     rpc::client<mount_stream> peer;
     bool failed{};
     file_id inline_file{}, pending_close{};
-    usize peak{};
-    struct counters { u64 started{}, completed{}, errors{}, sent{}, received{}, total_ns{}, max_ns{}; };
-    arr<counters, 256> totals{};
-
     // A session lease allows one submitting filesystem thread at a time.
     // Keep the executor alive between requests, including idle watch polls.
     capy::work_guard<csio::io_context::executor_type> guard;
@@ -131,43 +126,25 @@ struct mount_client::connection {
 };
 
 mount_client::mount_client(csio::io_context &ctx, csio::tcp_socket &sock, ssh_session session,
-                           const str &path, bool rw, bool measure)
+                           const str &path, bool rw)
     : context(ctx), socket(&sock), wire(std::make_unique<connection>(*this)), writable(rw) {
     if (!valid_mount_root(path)) throw std::invalid_argument("Invalid mount root");
     wire->stream.channel.emplace(sock, session);
-    initialize(measure, (rw ? "w" : "r") + path);
+    initialize((rw ? "w" : "r") + path);
 }
 
-mount_client::mount_client(csio::io_context &ctx, bool measure, int (*input)(void *, u32))
+mount_client::mount_client(csio::io_context &ctx, int (*input)(void *, u32))
     : context(ctx), socket(nullptr), wire(std::make_unique<connection>(*this)), writable(false) {
     wire->stream.input = input;
-    initialize(measure, "peer");
+    initialize("peer");
 }
 
 int mount_client::exchange(std::span<request> batch, const callback &consume) {
     if (wire->failed) return -EIO;
-    const auto resets = stats.resets;
-    auto start = report_stats ? steady_clock::now() : steady_clock::time_point{};
-    wire->peak = std::max(wire->peak, batch.size());
-    if (report_stats) for (auto &req : batch) {
-        auto &m = wire->totals[u8(req.code())];
-        ++m.started;
-        m.sent += req.size();
-    }
+    const auto epoch = generation;
     auto receive = [&](u32 i, response r) {
-        if (report_stats) {
-            auto &m = wire->totals[u8(batch[i].code())];
-            m.received += r.body.size() + 9;
-            if (r.kind != rpc::result::page) {
-                ++m.completed;
-                u64 ns = std::chrono::duration_cast<std::chrono::nanoseconds>(steady_clock::now() - start).count();
-                m.total_ns += ns;
-                m.max_ns = std::max(m.max_ns, ns);
-                if (r.kind == rpc::result::status && response(r).number() > 1) ++m.errors;
-            }
-        }
         if (batch[i].code() == op::watch)
-            watched(status(r) == 0 && stats.resets == resets);
+            watched(status(r) == 0 && generation == epoch);
         else
             consume(i - (batch.front().code() == op::watch), r);
         r.finish();
@@ -205,31 +182,6 @@ bool mount_client::poll_events() {
 
 mount_client::~mount_client() = default;
 
-void mount_client::report(std::ostream &out) const {
-    out << R"({"type":"mount_stats","stat_hits":)" << stats.stat_hits
-        << R"(,"list_hits":)" << stats.list_hits << R"(,"read_hits":)" << stats.read_hits
-        << R"(,"read_bytes":)" << stats.read_bytes << R"(,"write_bytes":)" << stats.write_bytes
-        << R"(,"batches":)" << stats.batches << R"(,"write_batches":)" << stats.write_batches
-        << R"(,"watch_acks":)" << stats.watch_acks << R"(,"watch_errors":)" << stats.watch_errors
-        << R"(,"changes":)" << stats.changes << R"(,"resets":)" << stats.resets
-        << R"(,"inflight":)" << 0 << R"(,"peak":)" << wire->peak
-        << R"(,"requests":[)";
-    bool first = true;
-    for (usize op = 0; op < std::size(wire->totals); ++op) {
-        const auto &m = wire->totals[op];
-        if (!m.started)
-            continue;
-        if (!first)
-            out << ',';
-        first = false;
-        out << R"({"op":)" << op << R"(,"started":)" << m.started
-            << R"(,"completed":)" << m.completed << R"(,"errors":)" << m.errors
-            << R"(,"sent_bytes":)" << m.sent << R"(,"received_bytes":)" << m.received
-            << R"(,"total_ns":)" << m.total_ns << R"(,"max_ns":)" << m.max_ns << '}';
-    }
-    out << "]}" << std::endl;
-}
-
 static str_view identity_field(str_view &fields) {
     const auto end = fields.find('\n');
     if (end == fields.npos)
@@ -239,12 +191,11 @@ static str_view identity_field(str_view &fields) {
     return field;
 }
 
-void mount_client::read_identity(bool measure, str_view identity) {
+void mount_client::read_identity(str_view identity) {
     if (identity.size() < 3 || (identity[0] != 'r' && identity[0] != 'w') ||
-        (identity[1] != '0' && identity[1] != '1') || (socket && writable != (identity[0] == 'w')))
+        identity[1] != '0' || (socket && writable != (identity[0] == 'w')))
         throw std::runtime_error("Invalid ssho-export identity");
     writable = identity[0] == 'w';
-    report_stats = measure || (!socket && identity[1] == '1');
     identity.remove_prefix(2);
 
     // Reverse exports have already selected their root and send only a hostname.
@@ -264,10 +215,9 @@ void mount_client::read_identity(bool measure, str_view identity) {
         throw std::runtime_error("Invalid export directory");
 }
 
-void mount_client::initialize(bool measure, const str &request) {
-    report_stats = measure || !socket;
+void mount_client::initialize(const str &request) {
     if (call(rpc::hello(request, !writable, true), [&](u32, response &r) {
-            read_identity(measure, r.string());
+            read_identity(r.string());
             if (r.number()) watches = std::make_unique<subscriptions>();
         }))
         throw std::runtime_error("Cannot initialize mount RPC");
@@ -320,7 +270,6 @@ int mount_client::stat(const str &path, attrs &info) {
     auto subscription = watch(mount_parent(path));
     const auto epoch = generation;
     if (auto hit = writable || subscription ? nullptr : cache.find(path)) {
-        ++stats.stat_hits;
         if (!*hit)
             return -ENOENT;
         info = **hit;
@@ -393,11 +342,8 @@ mount_client::list_result mount_client::load_list(const str &path, std::stop_tok
     };
     if (writable || subscription)
         return load();
-    if (auto hit = cache.list(path, steady_clock::now(), !background)) {
-        if (!background)
-            ++stats.list_hits;
+    if (auto hit = cache.list(path, steady_clock::now(), !background))
         return hit;
-    }
     return load();
 }
 
@@ -498,7 +444,6 @@ int mount_client::fstat(file_id handle, attrs &info) {
         return -EIO;
     const auto epoch = generation;
     if (auto hit = writable ? nullptr : cache.file(handle)) {
-        ++stats.stat_hits;
         info = *hit;
         return 0;
     }

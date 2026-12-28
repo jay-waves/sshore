@@ -59,7 +59,6 @@ int run_mount(int argc, char **argv) {
     add_mount_options(options);
     options.add_options()("managed", "Wait for daemon approval before mounting");
     options.add_options()("stop-pipe", "Inherited reverse mount control pipe", cxxopts::value<std::uintptr_t>());
-    options.add_options()("stats", "Write mount counters to stderr at shutdown");
     add_ssh_options(options);
     auto args = options.parse(argc, argv);
     if (args.count("help")) {
@@ -79,14 +78,11 @@ int run_mount(int argc, char **argv) {
     };
     worker_profile summary("ssho-mount");
     const bool writable = !args["read-only"].as<bool>();
-    const bool measure = args["stats"].as<bool>();
     auto serve = [&](mount_client &remote, const str &point, mount_lifetime &lifetime) {
         if (args.count("visit-history"))
             lifetime.visit_history = required("visit-history");
         int rc = serve_mount(remote, point, lifetime);
         remote.stop_prefetch();
-        if (remote.measuring())
-            remote.report(std::cerr);
         return lifetime.disconnected ? transport_lost : rc;
     };
     initialize_network();
@@ -98,7 +94,7 @@ int run_mount(int argc, char **argv) {
         const auto control = args.count("stop-pipe") ? args["stop-pipe"].as<std::uintptr_t>() : 0;
         auto stream = start_mount_stream(control);
         csio::io_context context{1};
-        mount_client remote(context, measure, read_mount_stream);
+        mount_client remote(context, read_mount_stream);
         bool ready = false;
         mount_lifetime lifetime{ready, true, remote.remote_hostname()};
         lifetime.stream = true;
@@ -117,7 +113,7 @@ int run_mount(int argc, char **argv) {
     return with_ssh(client, "ssho-export", [&](auto &context, auto &socket, ssh_session session, bool &ready) {
         if (ready && managed && mount_stopped())
             return 0;
-        ssho::mount_client remote(context, socket, session, root, writable, measure);
+        ssho::mount_client remote(context, socket, session, root, writable);
         const auto &hostname = remote.remote_hostname();
         const auto description = "prepare " + hostname + " " + socket.remote_endpoint().address().to_string()
             + (remote.uses_windows_paths() ? " windows\n" : " unix\n") + remote.remote_home()

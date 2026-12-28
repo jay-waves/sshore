@@ -49,7 +49,7 @@ read-only caches. The benchmark does not measure the SSH transport or a kernel m
 | watch-change | 63.2457 | 78.0283 | 124.9670 | 31.30 |
 
 The small-file case still performs OPEN, READ and CLOSE separately. The watch case
-pipelines WATCH and LOOKUP. The [carrier test](../tests/integration/mount_watch_test.go)
+pipelines WATCH and LOOKUP. The [carrier test](../tests/mount/stream.cpp)
 holds the acknowledgement until the lookup reply arrives. Tail latency varies widely
 under background load. For example, watch-change p99 ranged from 79.25 to 125.86 ms.
 

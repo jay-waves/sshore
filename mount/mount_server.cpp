@@ -11,7 +11,6 @@
 #include "snappy_frame.hpp"
 #include "ssh_client.hpp"
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <bit>
 #include <filesystem>
@@ -59,10 +58,8 @@ struct session {
     fio::dir root;
     bool read_only;
     fs::path cwd;
-    bool stats;
     bool exclude_tree;
     export_link &link;
-    u64 page_bytes{};
     bool snappy{};
     str decoded_write;
     box<export_fs::directory_watches> watches;
@@ -388,7 +385,6 @@ struct session {
             auto out = dir.page(id);
             if (dir.exhausted) return out;
             out.send(link);
-            page_bytes += out.data.size();
         }
     }
 
@@ -438,13 +434,12 @@ struct session {
                           code == std::errc::permission_denied ? rpc::code::denied : rpc::code::failure);
     }
 
-    void respond(input in, rpc::op op, u32 id, counters *count, u32 size) {
-        [[maybe_unused]] auto sent = dispatch(in, op, id).send(link, count, size, snappy);
+    void respond(input in, rpc::op op, u32 id) {
+        [[maybe_unused]] auto sent = dispatch(in, op, id).send(link, snappy);
         SSHO_PROBE(end, exporter, op, id, sent);
     }
 
     int run(source mode = source::local) {
-        std::array<counters, 256> totals{};
         export_fs::parallel_reads reads;
         bool ready = false;
         str packet;
@@ -469,7 +464,7 @@ struct session {
                     return 1;
                 reply ack(u8(rpc::result::ready), id);
                 auto paths = mode == source::direct ? select(selector) : str{};
-                ack.string(str(read_only ? "r" : "w") + (stats ? "1" : "0") +
+                ack.string(str(read_only ? "r0" : "w0") +
                            export_host::host_name() + paths);
                 snappy = features & 2;
                 ack.number((features & 1) && read_only && enable_watches());
@@ -479,30 +474,19 @@ struct session {
             }
             if (!id) return 1;
             SSHO_PROBE(begin, exporter, op, id, size + 4);
-            auto *count = stats ? &totals[op] : nullptr;
             // READ = handle, offset, length. Serve single-page reads inline
             // and only queue fixed-size requests for parallel bulk I/O.
             if (op == u8(rpc::op::read) && in.data.size() == 20 &&
                 load_uint<u32>(in.data.data() + 16) > 4096) {
-                reads.submit([this, body = str(in.data), id, count, size] {
-                    respond(input{body}, rpc::op::read, id, count, size);
+                reads.submit([this, body = str(in.data), id] {
+                    respond(input{body}, rpc::op::read, id);
                 });
                 continue;
             }
             reads.drain();
-            respond(in, rpc::op(op), id, count, size);
+            respond(in, rpc::op(op), id);
         }
         reads.drain();
-        if (stats) {
-            totals[u8(rpc::op::list)].sent += page_bytes;
-            for (size_t op = 0; op < totals.size(); ++op) {
-                const auto &c = totals[op];
-                if (c.requests)
-                    std::clog << "rpc" << " op=" << op << " requests=" << c.requests
-                              << " received=" << c.received << " sent=" << c.sent
-                              << " errors=" << c.errors << '\n';
-            }
-        }
         watches.reset();
         return link.finish();
     }
@@ -538,7 +522,6 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
     options.add_options()("h,help", "Show help")
         ("root", "Local export directory", cxxopts::value<str>())
         ("read-only", "Disable writes and deletion")
-        ("stats", "Report counters on stderr")
         ("exclude-mount-tree", "Hide mount and management directories")
         ("cwd", "Initial relative directory", cxxopts::value<str>())
         ("managed", "Stop when the daemon closes stdin");
@@ -552,7 +535,7 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
     if (!args.unmatched().empty() || (argc > 1 && !args.count("root")))
         throw std::invalid_argument("Expected a local export root");
     const bool reverse = args.count("ssh-host");
-    constexpr str_view stream_options[] = {"root", "read-only", "stats", "exclude-mount-tree", "cwd"};
+    constexpr str_view stream_options[] = {"root", "read-only", "exclude-mount-tree", "cwd"};
     for (const auto &arg : args.arguments()) {
         if (args.count(arg.key()) > 1 && arg.key() != "host-key-sha256")
             throw std::invalid_argument("Duplicate --" + arg.key());
@@ -560,7 +543,7 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
             throw std::invalid_argument("Unexpected stream option --" + arg.key());
     }
     worker_profile summary("ssho-export");
-    bool read_only = args["read-only"].as<bool>(), stats = args["stats"].as<bool>();
+    bool read_only = args["read-only"].as<bool>();
     bool exclude_tree = args["exclude-mount-tree"].as<bool>();
     fs::path cwd;
     if (args.count("cwd")) {
@@ -580,7 +563,7 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
     export_link stream;
     if (argc == 1) {
-        session server{{}, true, {}, false, false, stream};
+        session server{{}, true, {}, false, stream};
         return server.run(session::source::direct);
     }
     auto name = args["root"].as<str>();
@@ -591,7 +574,7 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
     if (!cwd.empty())
         export_fs::open_dir(root, cwd);
     if (!reverse) {
-        session server{std::move(root), read_only, std::move(cwd), stats, exclude_tree, stream};
+        session server{std::move(root), read_only, std::move(cwd), exclude_tree, stream};
         return server.run();
     }
     ssh_options client;
@@ -603,7 +586,7 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
         export_link peer(ssh, managed);
         if (managed)
             register_mount(stream, peer);
-        session server{std::move(root), read_only, std::move(cwd), stats, exclude_tree, peer};
+        session server{std::move(root), read_only, std::move(cwd), exclude_tree, peer};
         return server.run(session::source::reverse);
     });
 } catch (failure) {

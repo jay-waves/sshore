@@ -56,7 +56,7 @@ and use a running WinFsp driver.
 bin="$PWD/target/windows-x64/bin"
 SSHO_TEST_WINDOWS_CLIENT="$bin/ssho.exe" SSHO_TEST_MOUNT="$bin/ssho-mount.exe" \
 SSHO_MOUNT_PROBE="$bin/ssho-mount-probe.exe" SSHO_FS_SERVER="$bin/ssho-export.exe" go test -tags integration -count=1 \
-  -run '^Test(WindowsMount.*|WindowsExportBoundaries|MountWorkerShutdown|ReverseMountDisconnect)$' ./tests/integration
+  -run '^Test(WindowsMount.*|MountWorkerShutdown|ReverseMountDisconnect)$' ./tests/integration
 ```
 
 To measure application I/O through WinFsp and the local SSH test server, run the
@@ -70,13 +70,12 @@ SSHO_MOUNTED_BENCH="$bin/ssho-mounted-bench.exe" go test -v -count=3 -tags integ
   -run '^TestWindowsMountBenchmark$' ./tests/integration
 ```
 
-Set `SSHO_TEST_UNC_ROOT` to a writable UNC directory to repeat the Windows export checks on a
+Set `SSHO_TEST_UNC_ROOT` for `mount-stream-boundaries` to repeat the Windows export checks on a
 share, including a WSL share. The test creates and removes its own subdirectory.
 On Linux, set `SSHO_TEST_MOUNT` to the FUSE worker and run the same shutdown and reverse mount
 tests with `ssho-export` beside the worker.
 
-Run the worker with `--stats` to collect cache hits, read and write batches, peak in-flight
-requests and per-opcode counts, wire bytes, total time and longest wait in nanoseconds.
+See [profiling](profiling.md) for the worker summary and Linux probes.
 
 Run the [native mount benchmark](../tests/benchmarks/mount.cpp) with
 `cmake --build --preset windows-x64 --target benchmark-mount`. It exercises the RPC

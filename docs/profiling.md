@@ -2,7 +2,7 @@
 
 Use Linux for detailed tuning. Use Windows for the shared summary and
 [WinFsp end-to-end checks](mount.md#verification). Keep detailed probes out of Windows
-builds. Preserve existing business counters such as mount and export `--stats`.
+builds. Keep detailed measurements in external tools.
 
 ## Shared summary
 
@@ -13,9 +13,7 @@ timers in this summary. Wall time starts after argument parsing. User and system
 time and peak resident memory cover the process lifetime, including startup. Windows
 reports peak working set. Forced termination may skip this line.
 
-Scope the variable to the desired worker. With `--stats` enabled the summary is an
-additional record. Do not enable it globally for tests expecting a single JSON object.
-Remote processes need their own environment.
+Scope the variable to the desired worker. Remote workers need their own environment.
 
 ## Linux eBPF
 

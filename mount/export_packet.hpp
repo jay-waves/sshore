@@ -9,7 +9,6 @@
 #include <bit>
 #include <chrono>
 #include <cstring>
-#include <atomic>
 
 namespace ssho::export_server {
 
@@ -65,12 +64,7 @@ struct attribute_change {
 
 };
 
-struct counters {
-    std::atomic<u64> requests{}, received{}, sent{}, errors{};
-};
-
 struct reply {
-    bool error{};
     str data;
     // Reserve the frame prefix so a reply takes one stream write under the lock.
     static constexpr usize prefix = sizeof(u32);
@@ -105,7 +99,7 @@ struct reply {
         attributes(st.size, st.mode, st.atime, st.mtime);
         return st.size;
     }
-    usize send(export_link &link, counters *count = nullptr, u32 size = 0, bool snappy = false) {
+    usize send(export_link &link, bool snappy = false) {
         // Worker-local storage stays valid until the synchronous write returns.
         str *packet = &data;
         if (snappy && type() == u8(rpc::result::data)) {
@@ -122,19 +116,12 @@ struct reply {
         }
         store_uint(packet->data(), u32(packet->size() - prefix));
         link.write(*packet);
-        if (count) {
-            count->requests.fetch_add(1, std::memory_order_relaxed);
-            count->received.fetch_add(size + 4, std::memory_order_relaxed);
-            count->sent.fetch_add(packet->size(), std::memory_order_relaxed);
-            if (error) count->errors.fetch_add(1, std::memory_order_relaxed);
-        }
         return packet->size();
     }
 };
 
 inline reply status(u32 id, u32 code = rpc::code::ok) {
     reply out(u8(rpc::result::status), id);
-    out.error = code != rpc::code::ok && code != rpc::code::eof;
     out.number(code);
     return out;
 }

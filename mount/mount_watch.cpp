@@ -7,9 +7,7 @@ using namespace std::chrono_literals;
 
 void mount_client::changed(str_view dir) {
     if (!watches) throw std::runtime_error("unexpected mount notification");
-    ++stats.changes;
     if (dir.empty()) {
-        ++stats.resets;
         for (auto &sub : watches->dirs) {
             sub.confirmed = false;
             sub.deadline = {};
@@ -45,9 +43,7 @@ void mount_client::watched(bool ok) {
     auto &sub = watches->dirs.front();
     sub.confirmed = ok;
     sub.deadline = steady_clock::now() + (sub.confirmed ? 30s : 1s);
-    if (sub.confirmed) ++stats.watch_acks;
-    else {
-        ++stats.watch_errors;
+    if (!sub.confirmed) {
         invalidate(sub.name);
     }
 }

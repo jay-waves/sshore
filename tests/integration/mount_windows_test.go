@@ -409,49 +409,6 @@ func TestWindowsMountAttributesAndAllocation(t *testing.T) {
 	}
 }
 
-func TestWindowsExportBoundaries(t *testing.T) {
-	roots := []string{t.TempDir()}
-	if base := os.Getenv("SSHO_TEST_UNC_ROOT"); base != "" {
-		root, err := os.MkdirTemp(base, "export-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		roots = append(roots, root)
-		t.Cleanup(func() {
-			if err := os.RemoveAll(root); err != nil {
-				t.Error(err)
-			}
-		})
-	}
-	for _, root := range roots {
-		long := strings.Repeat("segment/", 36) + "visible"
-		for _, name := range []string{".ssho/private", "n/private", long} {
-			path := filepath.Join(root, name)
-			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, []byte("ok"), 0600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		// A link to a hidden tree must not bypass first-component filtering.
-		if root == roots[0] {
-			if err := os.Symlink(filepath.Join(root, "n"), filepath.Join(root, "redirect")); err != nil {
-				t.Logf("cannot create reparse point under %s: %v", root, err)
-			}
-		}
-		path, err := windows.UTF16PtrFromString(filepath.Join(root, ".ssho"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var short [1024]uint16
-		if n, err := windows.GetShortPathName(path, &short[0], uint32(len(short))); err == nil && n > 0 && int(n) < len(short) {
-			t.Setenv("SSHO_TEST_SHORT_NAME", filepath.Base(windows.UTF16ToString(short[:n])))
-		}
-		runNativeStream(t, root, "boundaries", "--exclude-mount-tree")
-	}
-}
-
 func TestWindowsMountBenchmark(t *testing.T) {
 	bench := os.Getenv("SSHO_MOUNTED_BENCH")
 	if bench == "" {

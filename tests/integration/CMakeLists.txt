@@ -10,15 +10,15 @@ endfunction()
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/tmp")
 integration_test(tunnel "^Test(Tunnel|WSLVSock)"
     "SSHO_CAPTURE=$<TARGET_FILE:ssho-capture>" "SSHO_FORWARD=$<TARGET_FILE:ssho-forward>")
-integration_test(mount "^Test(WindowsExportBoundaries|MountDirectoryWatch|MountWatchResetDuringListing|NativeMount.*|NativeFileServer.*)$"
+integration_test(mount "^Test(NativeMount.*)$"
     "TMP=${CMAKE_BINARY_DIR}/tmp" "TEMP=${CMAKE_BINARY_DIR}/tmp"
     "SSHO_MOUNT_PROBE=$<TARGET_FILE:ssho-mount-probe>" "SSHO_FS_SERVER=$<TARGET_FILE:ssho-export>")
 
-set(pattern "CLI|ServiceProtocol|MountDirectoryWatch|MountWatchResetDuringListing|MountWorkerShutdown|ReverseMountDisconnect")
-string(APPEND pattern "|NativeMount.*|NativeFileServer.*|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication")
+set(pattern "CLI|ServiceProtocol|MountWorkerShutdown|ReverseMountDisconnect")
+string(APPEND pattern "|NativeMount.*|SSHHostCertificateTrust|SSHFileTrust|SSHPublicKeyAuthentication")
 if(WIN32)
     string(APPEND pattern "|WindowsWorkerTerminal|WindowsConPTY|WindowsInventoryReadPreservesDatabasePermissions|WindowsBreakaway"
-        "|WindowsInstallWaitsForExecutable|WindowsMount.*|WindowsExportBoundaries")
+        "|WindowsInstallWaitsForExecutable|WindowsMount.*")
     add_custom_target(fast-daemon
         COMMAND ${go_cmd} build -tags=testclock -o "${bin}/fast-daemon.exe" ./cmd/ssho
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" VERBATIM)

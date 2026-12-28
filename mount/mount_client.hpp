@@ -9,7 +9,6 @@
 #include <memory>
 #include <expected>
 #include <functional>
-#include <iosfwd>
 #include <optional>
 #include <span>
 #include <stop_token>
@@ -43,7 +42,6 @@ class mount_client {
     str root{"/"}, home{"/"}, hostname;
     bool windows_paths{};
     bool writable;
-    bool report_stats{};
     session_queue queue;
     vec<rpc::request> transfers;
     str encoded_write;
@@ -62,34 +60,27 @@ class mount_client {
     filesystem_space volume{};
     steady_clock::time_point volume_expires{};
     read_cache<file_id> reads;
-    struct {
-        u64 watch_acks{}, watch_errors{}, changes{}, resets{};
-        u64 stat_hits{}, list_hits{}, read_hits{}, read_bytes{}, write_bytes{}, batches{}, write_batches{};
-    } stats;
     struct transfer_result {
         int count;
         bool eof;
     };
     template<class Byte>
     transfer_result transfer_window(file_id, u64 offset, std::span<Byte>);
-    void read_identity(bool measure, str_view identity);
-    void initialize(bool measure, const str &request);
+    void read_identity(str_view identity);
+    void initialize(const str &request);
     struct directory_prefetch;
     box<directory_prefetch> prefetch;
 
   public:
     ~mount_client();
-    const auto &metrics() const { return stats; }
-    mount_client(csio::io_context &, csio::tcp_socket &, ssh_session, const str &, bool writable, bool measure = false);
-    mount_client(csio::io_context &, bool measure, int (*read_stream)(void *, u32));
-    void report(std::ostream &) const;
+    mount_client(csio::io_context &, csio::tcp_socket &, ssh_session, const str &, bool writable);
+    mount_client(csio::io_context &, int (*read_stream)(void *, u32));
     const str &remote_root() const { return root; }
     const str &remote_hostname() const { return hostname; }
     const str &remote_home() const { return home; }
     bool uses_windows_paths() const { return windows_paths; }
     bool connected();
     bool mounted(const str &point);
-    bool measuring() const { return report_stats; }
     bool read_write() const { return writable; }
     result<entry, int> resolve(const str &);
     int stat(const str &, attrs &);

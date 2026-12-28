@@ -12,28 +12,25 @@ using timer = std::chrono::steady_clock;
 
 void probe_watch(mount_client &remote, str_view scenario) {
     attrs info{};
-    if (remote.stat("/item", info) || info.filesize || !remote.metrics().watch_acks)
-        throw std::runtime_error("missing directory subscription");
+    if (remote.stat("/item", info) || info.filesize)
+        throw std::runtime_error("missing watch target");
     if (scenario == "watch-reset") {
-        // The carrier inserts a reset immediately before the first directory reply.
-        if (!remote.list("/") || !remote.metrics().resets || !remote.list("/") ||
-            remote.metrics().list_hits || !remote.list("/") || remote.metrics().list_hits != 1)
-            throw std::runtime_error("late directory reply survived reset");
+        auto first = remote.list("/");
+        auto next = remote.list("/");
+        auto cached = remote.list("/");
+        if (!first || !next || !cached || *first == *next || *next != *cached)
+            throw std::runtime_error("incorrect listing cache after reset");
         return;
     }
-    // Verify idle delivery before starting any further RPC requests.
     change_and_wait(remote, 1);
-    if (!remote.metrics().changes || remote.stat("/missing/file", info) != -ENOENT ||
-        !remote.metrics().watch_errors)
-        throw std::runtime_error("missing notification or rejected watch");
+    if (remote.stat("/missing/file", info) != -ENOENT)
+        throw std::runtime_error("missing path after watch rejection");
     fs::remove("item");
     auto until = timer::now() + 3s;
-    while (!remote.metrics().resets && timer::now() < until) {
+    while (remote.stat("/item", info) != -ENOENT) {
+        if (timer::now() >= until) throw std::runtime_error("removal did not invalidate the tree");
         std::this_thread::sleep_for(5ms);
-        remote.stat("/item", info);
     }
-    if (!remote.metrics().resets || remote.stat("/item", info) != -ENOENT)
-        throw std::runtime_error("removal did not invalidate the tree");
     fs::create_directory("from");
     fs::create_directory("to");
     fs::create_directory("from/entry");
@@ -42,11 +39,11 @@ void probe_watch(mount_client &remote, str_view scenario) {
         remote.stat("/from/entry", info) || remote.stat("/to/entry", info) != -ENOENT)
         throw std::runtime_error("cannot prime rename caches");
     remote.stop_prefetch();
-    const auto changes = remote.metrics().changes;
+    const auto epoch = remote.metadata_epoch();
     fs::rename("from/entry", "to/entry");
     until = timer::now() + 3s;
     while (remote.stat("/from/entry", info) != -ENOENT || remote.stat("/to/entry", info) ||
-           remote.metrics().changes == changes) {
+           remote.metadata_epoch() == epoch) {
         if (timer::now() >= until)
             throw std::runtime_error("stale cross-directory rename");
         std::this_thread::sleep_for(2ms);

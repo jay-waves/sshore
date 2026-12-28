@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net"
@@ -25,6 +24,16 @@ import (
 	"github.com/jay-waves/sshore/internal/sys"
 
 	"golang.org/x/crypto/ssh"
+)
+
+const (
+	rpcHello   = 240
+	rpcLookup  = 1
+	rpcOpen    = 3
+	rpcClose   = 4
+	rpcRead    = 5
+	rpcWrite   = 6
+	rpcSetAttr = 7
 )
 
 type nativeReadHandler struct {
@@ -254,7 +263,6 @@ func runNativeProbe(t *testing.T, root, fixture string, readOnly bool) ([]byte, 
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	cmd, wait := nativeMountCommand(t, ctx, probe, "~", fixture, readOnly, handler)
-	cmd.Args = append(cmd.Args, "--stats")
 	input, control, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -287,22 +295,6 @@ func runNativeProbe(t *testing.T, root, fixture string, readOnly bool) ([]byte, 
 			t.Fatalf("unexpected mount preparation %q, want %q", line, want)
 		}
 		output = rest
-	}
-	if fixture == "reconnect-probe" || fixture == "inline-probe" {
-		return output, handler
-	}
-	var metrics map[string]any
-	if err := json.Unmarshal(log.Bytes(), &metrics); err != nil {
-		t.Fatal(err, log.String())
-	}
-	if peak, ok := metrics["peak"].(float64); readOnly && (!ok || peak < 2) {
-		t.Fatalf("bulk reads did not overlap on the wire: %v", metrics)
-	}
-	if readOnly && (metrics["read_hits"] != float64(1) || metrics["stat_hits"] != float64(3) || metrics["list_hits"] != float64(1)) {
-		t.Fatalf("unexpected worker cache counters: %v", metrics)
-	}
-	if !readOnly && metrics["write_bytes"] != float64(3*256*1024+3) {
-		t.Fatalf("unexpected worker write counters: %v", metrics)
 	}
 	return output, handler
 }
@@ -505,21 +497,6 @@ func TestNativeMountOpenStat(t *testing.T) {
 		handler.reads.Load() != 0 || handler.closes.Load() != 0 {
 		t.Fatalf("open=%d lookup=%d read=%d close=%d", handler.opens.Load(),
 			handler.lookups.Load(), handler.reads.Load(), handler.closes.Load())
-	}
-}
-
-func TestNativeMountTypedRemoval(t *testing.T) {
-	// Exercise Windows deletion beyond MAX_PATH as well.
-	root := filepath.Join(t.TempDir(), strings.Repeat("a", 130), strings.Repeat("b", 130))
-	if err := os.MkdirAll(filepath.Join(root, "sub"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "sub", "file"), []byte("keep"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	runNativeStream(t, root, "remove")
-	if _, err := os.Stat(filepath.Join(root, "sub")); !os.IsNotExist(err) {
-		t.Fatalf("directory still present or inaccessible: %v", err)
 	}
 }
 
