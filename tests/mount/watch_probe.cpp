@@ -34,7 +34,7 @@ void probe_watch(mount_client &remote, str_view scenario) {
     fs::create_directory("from");
     fs::create_directory("to");
     fs::create_directory("from/entry");
-    remote.start_prefetch({});
+    remote.start_prefetch();
     if (!remote.list("/from") || !remote.list("/to") ||
         remote.stat("/from/entry", info) || remote.stat("/to/entry", info) != -ENOENT)
         throw std::runtime_error("cannot prime rename caches");

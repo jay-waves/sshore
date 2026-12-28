@@ -439,7 +439,7 @@ int serve_mount(mount_client &remote, str point, mount_lifetime &lifetime) {
             lifetime.destination += part;
         }
     }
-    remote.start_prefetch(lifetime.visit_history);
+    remote.start_prefetch();
     winfsp::context state{remote, mirror};
     auto path = volume_mirror::utf16(point);
     auto mount = winfsp::start(state, path.data(), !remote.read_write(), sd.get());

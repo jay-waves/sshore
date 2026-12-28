@@ -5,19 +5,15 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
-#include <filesystem>
-#include <fstream>
 #include <mutex>
 #include <stop_token>
 #include <thread>
 
 namespace ssho {
-namespace fs = std::filesystem;
 struct mount_client::directory_prefetch {
     static constexpr usize limit = 10;
     static constexpr auto lifetime = std::chrono::days(30);
     mount_client &remote;
-    fs::path history;
     hash_map<u64, std::chrono::sys_seconds> visits;
     std::mutex mutex;
     std::condition_variable_any ready;
@@ -31,20 +27,7 @@ struct mount_client::directory_prefetch {
         return std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
     }
 
-    directory_prefetch(mount_client &owner, const str &file) : remote(owner) {
-        if (!file.empty()) {
-            history = fs::path(std::u8string_view(
-                reinterpret_cast<const char8_t *>(file.data()), file.size()));
-            std::ifstream input(history);
-            const auto today = now();
-            u64 key;
-            std::int64_t stamp;
-            while (input >> key >> stamp) {
-                std::chrono::sys_seconds time{std::chrono::seconds(stamp)};
-                if (time <= today && time > today - lifetime)
-                    visits[key] = time;
-            }
-        }
+    explicit directory_prefetch(mount_client &owner) : remote(owner) {
         for (auto &worker : workers)
             worker = std::jthread([this](std::stop_token stop) { run(stop); });
     }
@@ -55,15 +38,6 @@ struct mount_client::directory_prefetch {
             worker.request_stop();
         for (auto &worker : workers)
             worker.join();
-        if (history.empty() || visits.empty())
-            return;
-        std::error_code ec;
-        fs::create_directories(history.parent_path(), ec);
-        std::ofstream output(history);
-        const auto cutoff = now() - lifetime;
-        for (auto [key, time] : visits)
-            if (time > cutoff)
-                output << key << ' ' << time.time_since_epoch().count() << '\n';
     }
 
     void schedule(const str &path, const listing &items) {

@@ -55,7 +55,6 @@ int run_mount(int argc, char **argv) {
         ("mount-point", "Local mount point", cxxopts::value<std::string>())
         ("remote-root", "RPC directory (relative paths and ~ start at login home)", cxxopts::value<std::string>());
     options.add_options()("read-only", "Disable remote changes (default allows writes and deletion)");
-    options.add_options()("visit-history", "Read-only directory history file", cxxopts::value<str>());
     add_mount_options(options);
     options.add_options()("managed", "Wait for daemon approval before mounting");
     options.add_options()("stop-pipe", "Inherited reverse mount control pipe", cxxopts::value<std::uintptr_t>());
@@ -79,8 +78,6 @@ int run_mount(int argc, char **argv) {
     worker_profile summary("ssho-mount");
     const bool writable = !args["read-only"].as<bool>();
     auto serve = [&](mount_client &remote, const str &point, mount_lifetime &lifetime) {
-        if (args.count("visit-history"))
-            lifetime.visit_history = required("visit-history");
         int rc = serve_mount(remote, point, lifetime);
         remote.stop_prefetch();
         return lifetime.disconnected ? transport_lost : rc;

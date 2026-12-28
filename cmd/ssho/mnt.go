@@ -4,11 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -101,13 +99,6 @@ func (tasks *daemonTasks) runNativeMount(parent context.Context, config resource
 		}
 	} else {
 		args = append(args, "--remote-root", o.Remote)
-		if o.ReadOnly {
-			if dir, err := os.UserCacheDir(); err == nil {
-				key := fmt.Sprintf("%q/%q/%q/%q/%q/%q", config.AccountID, o.Host, dest.User, dest.Host, dest.Port, o.Remote)
-				name := fmt.Sprintf("%x", sha256.Sum256([]byte(key)))
-				args = append(args, "--visit-history", filepath.Join(dir, "sshore", "visits", name))
-			}
-		}
 	}
 	worker, err := nativeWorkerPath(name)
 	if err != nil {

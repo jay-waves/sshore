@@ -86,7 +86,7 @@ class mount_client {
     int stat(const str &, attrs &);
     int readlink(const char *, char *, size_t);
     list_result list(const str &);
-    void start_prefetch(const str &history);
+    void start_prefetch();
     void stop_prefetch();
     u64 metadata_epoch();
     int check_empty(const str &);
@@ -111,7 +111,6 @@ struct mount_lifetime {
     str hostname, destination;
     bool disconnected{}, stream{};
     std::uintptr_t stop_pipe{};
-    str visit_history{};
     bool mirror{};
     void announce(mount_client &);
     void wait(mount_client &, std::stop_token = {});

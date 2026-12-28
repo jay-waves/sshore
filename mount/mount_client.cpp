@@ -304,9 +304,9 @@ u64 mount_client::metadata_epoch() {
     return generation;
 }
 
-void mount_client::start_prefetch(const str &history) {
+void mount_client::start_prefetch() {
     if (!writable)
-        prefetch = std::make_unique<directory_prefetch>(*this, history);
+        prefetch = std::make_unique<directory_prefetch>(*this);
 }
 
 void mount_client::stop_prefetch() {
