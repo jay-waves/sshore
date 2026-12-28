@@ -426,7 +426,7 @@ func parseConsoleCommand(line string, attached bool) (cliArguments, error) {
 		return cliArguments{}, usage("unknown command %q", args[0])
 	}
 	parsed, err := cliCommands[name].parse(operands, name)
-	if err == nil && name == "attach" && (len(parsed.ssh) != 0 || len(parsed.values) != 0 ||
+	if err == nil && name == "attach" && (len(parsed.ssh) != 0 || len(parsed.flags) != 0 ||
 		parsed.operand(0) != "" && parsed.task.ref == "") {
 		return cliArguments{}, usage("use attach [ID] in the command console")
 	}

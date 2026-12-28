@@ -1,9 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -16,7 +18,6 @@ import (
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
-	"github.com/jay-waves/sshore/internal/termui"
 	"github.com/jay-waves/sshore/internal/wsl"
 )
 
@@ -24,10 +25,7 @@ import (
 var commandAliases = make(map[string]string)
 
 func canonicalCommand(name string) string {
-	if command, ok := commandAliases[name]; ok {
-		return command
-	}
-	return name
+	return cmp.Or(commandAliases[name], name)
 }
 
 // parseCommandLine splits literal arguments entered in the command console.
@@ -72,34 +70,21 @@ func parseCommandLine(line string) ([]string, error) {
 	return argv, nil
 }
 
-type cliValue uint8
-
-const (
-	cliBool cliValue = iota
-	cliText
-	cliDuration
-	cliPort
-	cliPingCount
-)
-
-// Options listed by a command are switches unless they take a value here.
-var cliValueOptions = map[string]cliValue{
-	"-p": cliPort, "-J": cliText, "-i": cliText, "-F": cliText,
-	"--io-timeout": cliDuration, "--startup-timeout": cliDuration,
-	"--ttl":   cliDuration,
-	"--count": cliPingCount,
+// Options without a value label are switches.
+var optionValues = map[string]string{
+	"-p": "PORT", "-J": "HOST", "-i": "FILE", "-F": "FILE",
+	"--ttl": "DURATION", "--count": "N",
 }
 
 type cliSpec struct {
-	flags, aliases      []string
-	ssh, acceptsCommand bool
-	min, max            int
-	selector            cliSelectorKind
-	group               cliGroup
-	summary             string
-	hasHelp             bool
-	examples            string
-	run                 func(cliArguments) (int, error)
+	flags, aliases    []string
+	ssh               bool
+	min, max          int
+	selector          cliSelectorKind
+	group             cliGroup
+	summary           string
+	operands, example string
+	run               func(cliArguments) (int, error)
 }
 
 type disabledSSHOption struct {
@@ -140,15 +125,6 @@ var disabledSSHOptions = map[string]disabledSSHOption{
 	"-Z": {reason: "listing authentication keys"},
 }
 
-func isDisabledSSHOption(arg string) (string, bool) {
-	for name, option := range disabledSSHOptions {
-		if arg == name || option.value && strings.HasPrefix(arg, name) && len(arg) > len(name) {
-			return option.reason, true
-		}
-	}
-	return "", false
-}
-
 type cliSelectorKind uint8
 
 const (
@@ -170,7 +146,9 @@ type cliArguments struct {
 	startupDirectory string
 	wslDistribution  string
 	operands         []string
-	values           map[string]string
+	flags            map[string]bool
+	ttl              time.Duration
+	count            int
 	ssh              []string
 	argv             []string
 	terminalMode     string
@@ -191,85 +169,37 @@ type taskSelector struct {
 	host, ref string
 }
 
-func (a cliArguments) has(name string) bool { _, ok := a.values[name]; return ok }
+func (a cliArguments) has(name string) bool { return a.flags[name] }
 func (a cliArguments) operand(index int) string {
 	if index < len(a.operands) {
 		return a.operands[index]
 	}
 	return ""
 }
-func (a cliArguments) duration(name string, fallback time.Duration) time.Duration {
-	if !a.has(name) {
-		return fallback
-	}
-	value, _ := time.ParseDuration(a.values[name])
-	return value
-}
-func (a cliArguments) integer(name string) int {
-	value, _ := strconv.Atoi(a.values[name])
-	return value
-}
-
-func validateCLIValue(name, value string, kind cliValue) error {
-	switch kind {
-	case cliDuration:
-		d, err := time.ParseDuration(value)
-		if err != nil || d < 0 {
-			return usage("%s requires a nonnegative duration", name)
-		}
-	case cliPort:
-		n, err := strconv.Atoi(value)
-		if err != nil || n < 1 || n > 65535 || strings.Trim(value, "0123456789") != "" {
-			return usage("%s requires a port from 1 to 65535", name)
-		}
-	case cliPingCount:
-		n, err := strconv.Atoi(value)
-		if err != nil || n < 1 || n > 1000 || strings.Trim(value, "0123456789") != "" {
-			return usage("%s requires a count from 1 to 1000", name)
-		}
-	}
-	return nil
-}
 
 // The literal suffix ends CLI and SSH option parsing.
-// Parse every option before starting work or reading state.
 func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
-	a := cliArguments{command: command, values: make(map[string]string)}
+	a := cliArguments{command: command, flags: make(map[string]bool)}
 	var literalArgs []string
 	var sshOptionsUsed struct{ port, jump bool }
 	end := slices.Index(args, "--")
 	if end >= 0 {
 		literalArgs, args = args[end+1:], args[:end]
 	}
-	if spec.hasHelp {
-		for _, arg := range args {
-			if arg == "--help" || arg == "-h" {
-				return a, errHelp
-			}
-		}
+	if slices.Contains(args, "--help") {
+		return a, errHelp
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "" {
 			return a, usage("empty argument")
 		}
-		if arg == "--tldr" {
-			return a, usage("use ssho %s --tldr without other arguments", command)
-		}
 		if arg == "--ssh" {
 			return a, usage("--ssh has been removed; put supported SSH options directly on the command")
-		}
-		if arg == "--help" || arg == "-h" {
-			return a, errHelp
 		}
 		if arg == "-" || !strings.HasPrefix(arg, "-") {
 			a.operands = append(a.operands, arg)
 			continue
-		}
-		if spec.ssh && !spec.acceptsOption(arg) {
-			if reason, disabled := isDisabledSSHOption(arg); disabled {
-				return a, usage("SSH option %s is disabled: %s", arg[:2], reason)
-			}
 		}
 		name, value, attached := strings.Cut(arg, "=")
 		if name == "--verbose" {
@@ -277,6 +207,9 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 		}
 		found := spec.acceptsOption(name)
 		if !found && spec.ssh {
+			if option, disabled := disabledSSHOptions[arg[:2]]; disabled && (len(arg) == 2 || option.value) {
+				return a, usage("SSH option %s is disabled: %s", arg[:2], option.reason)
+			}
 			short, suffix, n := sshio.SplitOption(args[i:])
 			if short != "" {
 				if spec.acceptsOption(short) {
@@ -299,8 +232,7 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 		if a.has(name) {
 			return a, usage("%s may only be specified once", name)
 		}
-		kind := cliValueOptions[name]
-		if kind != cliBool {
+		if optionValues[name] != "" {
 			if !attached {
 				i++
 				if i == len(args) || strings.HasPrefix(args[i], "--") ||
@@ -315,22 +247,34 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 		} else if attached {
 			return a, usage("%s does not accept a value", name)
 		}
-		if name == "-i" {
-			a.ssh = append(a.ssh, "-i", value)
-			continue
+		if name != "-i" {
+			a.flags[name] = true
 		}
-		a.values[name] = value
-		if name == "-p" || name == "-J" || name == "-F" {
+		switch name {
+		case "--ttl":
+			ttl, err := time.ParseDuration(value)
+			if err != nil || ttl <= 0 {
+				return a, usage("--ttl requires a positive duration such as 30s, 60m or 2h")
+			}
+			a.ttl = ttl
+		case "--count":
+			count, err := strconv.ParseUint(value, 10, 16)
+			if err != nil || count == 0 || count > 1000 {
+				return a, usage("--count requires a count from 1 to 1000")
+			}
+			a.count = int(count)
+		case "-p":
+			if port, err := strconv.ParseUint(value, 10, 16); err != nil || port == 0 {
+				return a, usage("-p requires a port from 1 to 65535")
+			}
+			fallthrough
+		case "-J", "-F", "-i":
 			a.ssh = append(a.ssh, name, value)
-		}
-		if spec.ssh && (name == "-4" || name == "-6") {
+		case "-4", "-6":
 			a.ssh = append(a.ssh, name)
 		}
-		if err := validateCLIValue(name, value, kind); err != nil {
-			return a, err
-		}
 	}
-	if spec.acceptsCommand {
+	if spec.selector == cliStartupSelector {
 		if end >= 0 && (len(literalArgs) == 0 || literalArgs[0] == "") {
 			return a, usage("expected -- followed by a command")
 		}
@@ -379,12 +323,7 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 	}
 	switch spec.selector {
 	case cliHostSelector:
-		if len(a.operands) > 0 {
-			return a, validateHostOperand(command, a.operand(0))
-		}
-		if len(a.ssh) > 0 {
-			return a, usage("%s SSH options require a host", command)
-		}
+		return a, validateHostOperand(command, a.operand(0))
 	case cliStartupSelector:
 		a.task, a.startupDirectory, err = parseStartupDestination(a.operand(0))
 	case cliAttachSelector:
@@ -392,7 +331,7 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 	case cliKillSelector:
 		err = parseKillTargets(&a)
 	}
-	if err == nil && a.task.scope == taskLocal && (len(a.ssh) != 0) && spec.selector != cliNoSelector {
+	if err == nil && a.task.scope == taskLocal && len(a.ssh) != 0 && spec.selector != cliNoSelector {
 		err = usage("local tasks do not accept SSH options")
 	}
 	if err == nil && a.task.scope == taskMount && len(a.ssh) != len(sshio.DiagnosticOptions(a.ssh)) {
@@ -573,212 +512,68 @@ var cliGroupNames = [...]string{
 	groupAccount: "Account maintenance",
 }
 
-const helpFooter = `  ssho COMMAND --help   Usage and options
-  ssho COMMAND --tldr   Quick start with examples
-  ssho --version        Release version
-
-In a shell, Ctrl+B s opens the command console and Ctrl+B d detaches.
-`
-
-const connectionFlags = "--no-escape"
-const terminalStartupFlags = connectionFlags + " --no-login --no-profile -t -tt"
-
 var cliCommands map[string]cliSpec
 
 func init() {
+	startup := []string{"--no-escape", "--no-login", "--no-profile", "-t", "-tt"}
 	cliCommands = map[string]cliSpec{
-		"": {
-			flags: []string{"--version"},
-			examples: `Open a remote shell
-  ssho shell work
-
-Resume a detached task shown by ssho pslist
-  ssho attach 7afe22
-
-Mount a remote home directory
-  ssho mount work
-
-Run ssho COMMAND --tldr for more examples.
-`,
-		},
-		"keygen": {
-			run: runKeygen, group: groupSSH, summary: "Generate an Ed25519 SSH key pair",
-			max:     1,
-			hasHelp: true,
-			examples: `Create an SSH key at the default path
-  ssho keygen
-
-Create a key at a separate path
-  ssho keygen ~/.ssh/work_ed25519
-`,
-		},
-		"copy-id": {
-			run: runCopyID, selector: cliHostSelector, group: groupSSH, summary: "Install an SSH public key on a host",
-			ssh: true, min: 1, max: 1, flags: []string{"--windows-admins"},
-			hasHelp:  true,
-			examples: "Install a key selected from SSH IdentityFile settings\n  ssho copy-id work\n\nUse the shared authorized_keys file for Windows administrators\n  ssho copy-id work --windows-admins\n",
-		},
-		"ping": {
-			run: runPing, selector: cliHostSelector, group: groupSSH, summary: "Measure SSH connection time and latency",
-			ssh: true, min: 1, max: 1, flags: []string{"--count"},
-			hasHelp:  true,
-			examples: "Measure latency to an SSH host\n  ssho ping work --count 20\n",
-		},
 		"shell": {
-			run: runShell, selector: cliStartupSelector, group: groupShell, summary: "Open a managed shell", aliases: []string{"sh", "go"},
-			ssh: true, acceptsCommand: true, max: 1, flags: strings.Fields(terminalStartupFlags + " -T --breakaway"),
-			hasHelp: true,
-			examples: `Open a remote shell from ~/.ssh/config
-  ssho shell work
-
-Read commands from stdin without a PTY
-  ssho shell -T work < script.sh
-
-Open WSL directly from Windows
-  ssho shell Ubuntu22
-
-Run a command in WSL; Windows C: is at /mnt/c
-  ssho shell Ubuntu22 -- 'ls /mnt/c/Users'
-
-Skip optional startup files with --no-profile
-  ssho shell work --no-profile
-`,
+			run: runShell, group: groupShell, summary: "Open a managed shell", aliases: []string{"sh", "go"},
+			selector: cliStartupSelector, ssh: true, max: 1, flags: append(startup, "-T", "--breakaway"),
+			operands: "[HOST[:PATH]] [-- PROGRAM [ARGS...]]", example: "work --no-profile",
+		},
+		"screen": {
+			run: runShell, group: groupShell, summary: "Open a shell that survives disconnects",
+			selector: cliStartupSelector, ssh: true, max: 1, flags: startup,
+			operands: "[HOST[:PATH]] [-- PROGRAM [ARGS...]]", example: "work",
 		},
 		"attach": {
-			run: runAttach, selector: cliAttachSelector, group: groupShell, summary: "Resume a detached session", aliases: []string{"a"},
-			ssh: true, max: 1, flags: strings.Fields(connectionFlags),
-			hasHelp: true,
-			examples: `Resume the latest eligible local session
-  ssho attach
-
-Resume the latest detached session on a host
-  ssho attach work
-
-Resume a detached session by unique ID prefix (2–8 hex digits)
-  ssho attach 7afe22
-`,
+			run: runAttach, group: groupShell, summary: "Resume a detached session", aliases: []string{"a"},
+			selector: cliAttachSelector, ssh: true, max: 1, flags: []string{"--no-escape"},
+			operands: "[ID|HOST]", example: "7afe22",
 		},
 		"detach": {
 			run: runDetach, group: groupShell, summary: "Leave the current shell running", aliases: []string{"d"},
-			flags:    []string{"--ttl"},
-			hasHelp:  true,
-			examples: "Detach and keep the shell for two hours\n  ssho detach --ttl 2h\n",
+			flags: []string{"--ttl"}, example: "--ttl 2h",
 		},
-		"pslist": {
-			run: runPSList, group: groupTask, summary: "Show task details", aliases: []string{"ps"},
-			hasHelp:  true,
-			examples: "Find a task ID for attach or kill\n  ssho pslist\n",
+		"keygen": {
+			run: runKeygen, group: groupSSH, summary: "Generate an Ed25519 SSH key pair",
+			max: 1, operands: "[PATH]", example: "~/.ssh/work_ed25519",
 		},
-		"list": {
-			run: runList, group: groupSSH, summary: "List known destinations", aliases: []string{"ls"},
-			hasHelp:  true,
-			examples: "List destinations available to ssho\n  ssho ls\n",
+		"copy-id": {
+			run: runCopyID, group: groupSSH, summary: "Install an SSH public key on a host",
+			selector: cliHostSelector, ssh: true, min: 1, max: 1, flags: []string{"--windows-admins"},
+			operands: "HOST", example: "work",
 		},
-		"pstree": {
-			run: runPstree, group: groupTask, summary: "Show shell relationships",
-			hasHelp:  true,
-			examples: "Show local and remote shell relationships\n  ssho pstree\n",
+		"ping": {
+			run: runPing, group: groupSSH, summary: "Measure SSH connection time and latency",
+			selector: cliHostSelector, ssh: true, min: 1, max: 1, flags: []string{"--count"},
+			operands: "HOST", example: "work --count 20",
 		},
+		"list":   {run: runList, group: groupSSH, summary: "List known destinations", aliases: []string{"ls"}},
+		"pslist": {run: runPSList, group: groupTask, summary: "Show task details", aliases: []string{"ps"}},
+		"pstree": {run: runPstree, group: groupTask, summary: "Show shell relationships"},
 		"kill": {
-			run: runKill, selector: cliKillSelector, group: groupTask, summary: "End tasks or shut down the account daemon",
-			ssh: true, max: -1, flags: []string{"--all", "--reset"},
-			hasHelp: true,
-			examples: `Stop a task by ID from ssho pslist
-  ssho kill 7afe22
-
-Stop all local tasks; ssho asks before proceeding
-  ssho kill --all
-
-Reset account state after confirmation; logs and the installed program remain
-  ssho kill --all --reset
-`,
+			run: runKill, group: groupTask, summary: "End tasks or shut down the account daemon",
+			selector: cliKillSelector, ssh: true, max: -1, flags: []string{"--all", "--reset"},
+			operands: "ID... | [HOST] --all [--reset]", example: "7afe22",
 		},
 		"mount": {
-			run: runMount, selector: cliNoSelector, group: groupPlan9, summary: "Mount a host directory",
-			aliases: []string{"mnt"}, ssh: true, min: 1, max: 2, flags: []string{"--read-only", "--no-reconnect"},
-			hasHelp: true,
-			examples: `ssho mount SOURCE [TARGET]    TARGET defaults to local
-
-Direct SSH mounts reconnect automatically. Reopen files after a disconnect.
-Use --no-reconnect to exit on disconnect. kill always unmounts.
-
-Mount the remote filesystem root at the printed path
-  ssho mount user@192.168.1.42
-
-Mount the remote home; use --read-only to block writes
-  ssho mount work:~
-  ssho mount work:~/projects --read-only
-
-Export this client's home to the remote host under ~/n/CLIENT
-  ssho mount local work
-
-Export a local directory to an explicit SSH host
-  ssho mount local:/srv/app work
-`,
+			run: runMount, group: groupPlan9, summary: "Mount a host directory", aliases: []string{"mnt"},
+			ssh: true, min: 1, max: 2, flags: []string{"--read-only", "--no-reconnect"},
+			operands: "SOURCE [TARGET]", example: "work:~/projects --read-only",
 		},
 		"tunnel": {
-			run: runTunnel, selector: cliNoSelector, group: groupPlan9, summary: "Route services through SSH or WSL",
-			aliases: []string{"tun"}, ssh: true, min: 1, max: 2, flags: []string{"-4", "-6", "--no-reconnect"},
-			hasHelp: true,
-			examples: `ssho tunnel SOURCE[:IPv4][:tcp|udp|dns|quic] [TARGET]    TARGET defaults to local
-
-Direct SSH tunnels reconnect automatically. Existing connections close.
-Use --no-reconnect to exit on disconnect. Ctrl+C stops the tunnel.
-
-Import TCP services on the SSH host (127.0.0.1) and print the assigned virtual IP
-  ssho tunnel work
-
-Import WSL UDP services in an elevated Windows terminal (Ctrl+C to stop)
-  ssho tunnel Fedora7104:127.0.0.2:udp
-
-Import a different IPv4 address reachable from work
-  ssho tunnel work:192.168.1.10
-  ssho tunnel work:192.168.1.10:udp
-  ssho tunnel work:192.168.1.10:dns    TCP and UDP, all ports
-  ssho tunnel work:192.168.1.10:quic   Low-latency UDP, all ports
-
-Select the SSH address family for a dual-stack host
-  ssho tunnel work -4
-  ssho tunnel work -6
-
-Reach the remote host's loopback service; HOST_IP is set in later local shells
-  ssho shell -- 'curl http://$HOST_IP:3000'
-  local app → HOST_IP:3000 → SSH → remote 127.0.0.1:3000
-
-Reach UDP services from this client
-  ssho tunnel work:udp local
-
-Use the printed virtual IP on the remote Linux host to reach client TCP services
-  ssho tunnel local work
-
-Reach this client's UDP services from the remote Linux host
-  ssho tunnel local:udp work
-  ssho tunnel local:192.168.1.10:udp work
-`,
+			run: runTunnel, group: groupPlan9, summary: "Route services through SSH or WSL", aliases: []string{"tun"},
+			ssh: true, min: 1, max: 2, flags: []string{"-4", "-6", "--no-reconnect"},
+			operands: "SOURCE[:IPv4][:tcp|udp|dns|quic] [TARGET]", example: "work:127.0.0.1:udp",
 		},
 		"lsof": {
-			run: runPortList, selector: cliNoSelector, group: groupPlan9, ssh: true, max: 1,
-			summary: "List local or remote listening ports",
-			hasHelp: true,
-			examples: `List listeners on this machine
-  ssho lsof
-
-List UDP listeners on an SSH host
-  ssho lsof work:udp
-`,
+			run: runPortList, group: groupPlan9, summary: "List local or remote listening ports",
+			ssh: true, max: 1, operands: "[HOST[:PROTOCOL]]", example: "work:udp",
 		},
-		"daemon": {
-			run: runDaemonCommand, group: groupAccount, summary: "Run the account daemon",
-			hasHelp:  true,
-			examples: "Run the account daemon in the foreground\n  ssho daemon\n",
-		},
+		"daemon": {run: runDaemonCommand, group: groupAccount, summary: "Run the account daemon"},
 	}
-	screen := cliCommands["shell"]
-	screen.aliases = nil
-	screen.flags = strings.Fields(terminalStartupFlags)
-	screen.summary = "Open a shell that survives disconnects"
-	screen.examples = "Open a persistent remote shell\n  ssho screen work\n"
-	cliCommands["screen"] = screen
 	for command, spec := range cliCommands {
 		for _, alias := range spec.aliases {
 			commandAliases[alias] = command
@@ -786,30 +581,49 @@ List UDP listeners on an SSH host
 	}
 }
 
-func showHelp(args []string, w io.Writer) error {
-	if len(args) == 0 {
-		var out strings.Builder
-		out.WriteString("Usage: ssho COMMAND [ARGS]\n")
-		grouped := make([][]string, len(cliGroupNames))
-		for command, spec := range cliCommands {
-			if spec.summary != "" {
-				grouped[spec.group] = append(grouped[spec.group], command)
-			}
+func showHelp(command string, w io.Writer) error {
+	var out strings.Builder
+	if command != "" {
+		spec := cliCommands[command]
+		fmt.Fprintf(&out, "%s\n\nUsage: ssho %s", spec.summary, command)
+		if spec.ssh {
+			out.WriteString(" [SSH OPTIONS]")
 		}
-		for group, names := range grouped {
-			slices.Sort(names)
-			fmt.Fprintf(&out, "\n%s\n", cliGroupNames[group])
+		if spec.operands != "" {
+			out.WriteString(" " + spec.operands)
+		}
+		out.WriteByte('\n')
+		for _, flag := range spec.flags {
+			fmt.Fprintf(&out, "  %s\n", strings.TrimSpace(flag+" "+optionValues[flag]))
+		}
+		if spec.example != "" {
+			fmt.Fprintf(&out, "\nExample: ssho %s %s\n", command, spec.example)
+		}
+		if spec.ssh {
+			out.WriteString("\nSee ssho --help for SSH options.\n")
+		}
+	} else {
+		out.WriteString("Usage: ssho COMMAND [ARGS]\n")
+		names := slices.Sorted(maps.Keys(cliCommands))
+		for group, title := range cliGroupNames {
+			fmt.Fprintf(&out, "\n%s\n", title)
 			for _, name := range names {
 				spec := cliCommands[name]
-				label := name
-				if len(spec.aliases) != 0 {
-					label += " (" + strings.Join(spec.aliases, ", ") + ")"
+				if int(spec.group) != group {
+					continue
 				}
-				fmt.Fprintf(&out, "  %-16s %s\n", label, spec.summary)
+				if len(spec.aliases) > 0 {
+					name += " (" + strings.Join(spec.aliases, ", ") + ")"
+				}
+				fmt.Fprintf(&out, "  %-16s %s\n", name, spec.summary)
 			}
 		}
-		out.WriteString("\n" + helpFooter)
 		out.WriteString(`
+  ssho COMMAND --help   Usage and options
+  ssho --version        Release version
+
+In a shell, Ctrl+B s opens the command console and Ctrl+B d detaches.
+
 SSH options
   -4, -6        Select the SSH address family
   -a            Keep agent forwarding disabled (default)
@@ -828,36 +642,7 @@ SSH options
 HOST may be an alias from ~/.ssh/config. Use a terminal for prompts.
 Specify -p, -J and -F only once.
 `)
-		_, err := io.WriteString(w, out.String())
-		return err
 	}
-	if len(args) != 1 {
-		return usage("usage: ssho help [COMMAND]")
-	}
-	command := canonicalCommand(args[0])
-	spec := cliCommands[command]
-	if !spec.hasHelp {
-		return usage("unknown help topic: %s", args[0])
-	}
-	return showTLDR(command, w)
-}
-
-func showTLDR(command string, w io.Writer) error {
-	examples := cliCommands[canonicalCommand(command)].examples
-	if examples == "" {
-		return usage("no examples for %s; see ssho %s --help", command, command)
-	}
-	color := false
-	if f, ok := w.(*os.File); ok {
-		color = termui.ColorEnabled(f)
-	}
-	for _, line := range strings.SplitAfter(examples, "\n") {
-		if strings.HasPrefix(line, "  ") {
-			line = termui.Format(color, termui.Info, "%s", line)
-		}
-		if _, err := io.WriteString(w, line); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := io.WriteString(w, out.String())
+	return err
 }

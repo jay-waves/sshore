@@ -1109,8 +1109,8 @@ func (c *shellClient) attach(o options, end *sessionEnd) (resultCode int, result
 		}
 		return errors.New("terminal input stalled; closing connection; reconnect to check the shell")
 	}
-	detachFromConsole := func(request detachRequest) error {
-		if !transition.queueDetach(inputQueue, nil, clientDeparture{ttl: time.Duration(request.TTLNanos)}) {
+	detachFromConsole := func(ttl time.Duration) error {
+		if !transition.queueDetach(inputQueue, nil, clientDeparture{ttl: ttl}) {
 			console.show("Terminal input queue is busy. Try again.")
 			return nil
 		}
@@ -1244,7 +1244,7 @@ func (c *shellClient) attach(o options, end *sessionEnd) (resultCode int, result
 			if purpose == consoleParentLookup {
 				if len(reply.Targets) != 0 && reply.Targets[0].Instance != parentID {
 					console.show("Ambiguous task ID. Use the full task ID to return to the parent.")
-				} else if err := detachFromConsole(detachRequest{Header: Header{Type: "detach"}}); err != nil {
+				} else if err := detachFromConsole(0); err != nil {
 					return 255, err
 				}
 				continue
@@ -1314,12 +1314,7 @@ func (c *shellClient) attach(o options, end *sessionEnd) (resultCode int, result
 					case "pslist", "list":
 						requestConsoleInventory(command.command)
 					case "detach":
-						request, err := detachMessage(command)
-						if err != nil {
-							console.show(err.Error())
-							break
-						}
-						if err := detachFromConsole(request); err != nil {
+						if err := detachFromConsole(command.ttl); err != nil {
 							return 255, err
 						}
 					case "exit":
@@ -1327,7 +1322,7 @@ func (c *shellClient) attach(o options, end *sessionEnd) (resultCode int, result
 							return 255, err
 						}
 					case "shell", "screen":
-						if command.task.scope != taskLocal || command.startupDirectory != "" || len(command.values) != 0 {
+						if command.task.scope != taskLocal || command.startupDirectory != "" || len(command.flags) != 0 {
 							console.show("Usage: " + command.command)
 							break
 						}
@@ -1340,7 +1335,7 @@ func (c *shellClient) attach(o options, end *sessionEnd) (resultCode int, result
 					case "attach":
 						ref := command.task.ref
 						if ref != "" && ref == parentID.String() {
-							if err := detachFromConsole(detachRequest{Header: Header{Type: "detach"}}); err != nil {
+							if err := detachFromConsole(0); err != nil {
 								return 255, err
 							}
 							break

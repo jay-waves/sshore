@@ -8,7 +8,6 @@ import (
 	"os"
 	"runtime"
 	"strings"
-	"time"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/termui"
@@ -22,22 +21,15 @@ func run(args []string) (int, error) {
 		return runPlainShellWorker(args[2:])
 	}
 	if len(args) == 0 {
-		return 0, showHelp(nil, os.Stdout)
+		return 0, showHelp("", os.Stdout)
 	}
 	if len(args) > 1 && (args[0] == "-v" || args[0] == "--verbose") {
 		args = append([]string{args[1], args[0]}, args[2:]...)
 	}
 	command, args := canonicalCommand(args[0]), args[1:]
 	switch command {
-	case "--tldr":
-		if len(args) != 0 {
-			return 2, usage("usage: ssho --tldr or ssho COMMAND --tldr")
-		}
-		return 0, showTLDR("", os.Stdout)
-	case "help":
-		return 0, showHelp(args, os.Stdout)
-	case "-h", "--help":
-		return 0, showHelp(nil, os.Stdout)
+	case "--help":
+		return 0, showHelp("", os.Stdout)
 	case "-V", "--version":
 		if len(args) != 0 {
 			return 2, usage("--version takes no arguments")
@@ -52,12 +44,9 @@ func run(args []string) (int, error) {
 	if !ok {
 		return 2, usage("unknown command: %s", command)
 	}
-	if len(args) == 1 && args[0] == "--tldr" && spec.hasHelp {
-		return 0, showTLDR(command, os.Stdout)
-	}
 	parsed, err := spec.parse(args, command)
 	if errors.Is(err, errHelp) {
-		return 0, showHelp([]string{command}, os.Stdout)
+		return 0, showHelp(command, os.Stdout)
 	}
 	if err != nil {
 		return 2, err
@@ -91,23 +80,7 @@ func runDaemonCommand(cliArguments) (int, error) {
 	return 0, runDaemon()
 }
 
-func detachMessage(parsed cliArguments) (detachRequest, error) {
-	m := detachRequest{Header: Header{Type: "detach"}}
-	if parsed.has("--ttl") {
-		ttl := parsed.duration("--ttl", 0)
-		if ttl <= 0 {
-			return m, usage("--ttl requires a positive duration such as 30s, 60m or 2h")
-		}
-		m.TTLNanos = ttl.Nanoseconds()
-	}
-	return m, nil
-}
-
 func runDetach(parsed cliArguments) (int, error) {
-	m, err := detachMessage(parsed)
-	if err != nil {
-		return 2, err
-	}
 	id := shellIDFromEnvironment()
 	if id == 0 {
 		return 0, fmt.Errorf("run this command inside an ssho shell")
@@ -118,7 +91,7 @@ func runDetach(parsed cliArguments) (int, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
-	return 0, callDaemon(ctx, daemon.DaemonEndpoint, "Shell.Detach", pinRequest{id, time.Duration(m.TTLNanos)}, &struct{}{})
+	return 0, callDaemon(ctx, daemon.DaemonEndpoint, "Shell.Detach", pinRequest{id, parsed.ttl}, &struct{}{})
 }
 
 func runShell(parsed cliArguments) (int, error) {

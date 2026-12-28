@@ -34,6 +34,9 @@ func TestCLI(t *testing.T) {
 		allowLog bool
 	}{
 		{"mounted directory help needs no live mount", []string{"sh", "./not-mounted:", "--help"}, 0, false},
+		{"removed global quick help", []string{"--tldr"}, 2, false},
+		{"removed command quick help", []string{"sh", "--tldr"}, 2, false},
+		{"invalid retention fails before shell lookup", []string{"detach", "--ttl", "0s"}, 2, false},
 		{"unknown command fails before reading state", []string{"unknown-command"}, 2, false},
 		{"SSH agent forwarding is explicitly disabled", []string{"ping", "work", "-A"}, 2, false},
 		{"SSH port conflicts with -o Port", []string{"a", "work", "-p", "2222", "-o", "Port=22"}, 2, false},

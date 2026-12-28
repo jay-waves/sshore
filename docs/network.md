@@ -38,7 +38,7 @@ connection. The [Go client](../cmd/ssho/ssh_connection.go) uses two channel type
    task ID. The client opens separate `direct-tcpip` channels for control and terminal data.
    The daemon checks the attachment token. The SSH server must permit loopback forwarding.
 
-[Daemon RPC](../cmd/ssho/daemon_rpc.go) handles shell creation, task selection, console
+[Daemon RPC](../cmd/ssho/daemon.go) handles shell creation, task selection, console
 queries, detach requests and route confirmation. Remote calls use the existing SSH connection
 to reach the daemon control endpoint. The attachment stream keeps ordered input barriers,
 resize events, handoff offers and exit notifications together. Protocol 8 requires matching
@@ -109,7 +109,7 @@ It intercepts only reserved address and protocol pairs. SSH tunnels require dire
 peers. The [setup exchange](../tunnel/tunnel_start.hpp) checks roles and protocol choices
 before traffic starts. Yamux multiplexes individual flows over the connection.
 
-For a reverse tunnel the [local daemon](../cmd/ssho/daemon_resource.go) registers the task
+For a reverse tunnel the [local daemon](../cmd/ssho/daemon_tasks.go) registers the task
 and [starts the forwarder](../cmd/ssho/tun.go). The forwarder runs the remote capture worker
 through SSH exec. The capture worker confirms setup after opening the listener and capture
 backend. The forwarder then reports the allocated address to the daemon. Stopping the task
