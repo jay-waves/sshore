@@ -59,6 +59,17 @@ SSHO_MOUNT_PROBE="$bin/ssho-mount-probe.exe" SSHO_FS_SERVER="$bin/ssho-export.ex
   -run '^Test(WindowsMount.*|WindowsExportBoundaries|MountWorkerShutdown|ReverseMountDisconnect)$' ./tests/integration
 ```
 
+To measure application I/O through WinFsp and the local SSH test server, run the
+[Windows workload](../tests/benchmarks/mounted.cpp) separately from other tests.
+
+```sh
+cmake --build --preset windows-x64 --target ssho-mounted-bench ssho-mount ssho-export
+bin="$PWD/target/windows-x64/bin"
+SSHO_TEST_WINDOWS_CLIENT="$bin/ssho.exe" SSHO_FS_SERVER="$bin/ssho-export.exe" \
+SSHO_MOUNTED_BENCH="$bin/ssho-mounted-bench.exe" go test -v -count=3 -tags integration \
+  -run '^TestWindowsMountBenchmark$' ./tests/integration
+```
+
 Set `SSHO_TEST_UNC_ROOT` to a writable UNC directory to repeat the Windows export checks on a
 share, including a WSL share. The test creates and removes its own subdirectory.
 On Linux, set `SSHO_TEST_MOUNT` to the FUSE worker and run the same shutdown and reverse mount

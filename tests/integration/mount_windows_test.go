@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -449,4 +450,29 @@ func TestWindowsExportBoundaries(t *testing.T) {
 		}
 		runNativeStream(t, root, "boundaries", "--exclude-mount-tree")
 	}
+}
+
+func TestWindowsMountBenchmark(t *testing.T) {
+	bench := os.Getenv("SSHO_MOUNTED_BENCH")
+	if bench == "" {
+		t.Skip("set SSHO_MOUNTED_BENCH for the WinFsp benchmark")
+	}
+	root := t.TempDir()
+	run := func(mode, path string) {
+		cmd := exec.CommandContext(t.Context(), bench, mode, path)
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("%s: %v", mode, err)
+		}
+	}
+	run("prepare", root)
+	for _, mode := range []string{"read", "write"} {
+		mount := startWindowsMount(t, root, "~", filepath.Join(t.TempDir(), "mnt"), mode == "read")
+		run(mode, mount.destination)
+		mount.stop()
+		if mode == "read" {
+			t.Logf("read mount requests: OPEN=%d READ=%d", mount.handler.opens.Load(), mount.handler.reads.Load())
+		}
+	}
+	run("verify", root)
 }

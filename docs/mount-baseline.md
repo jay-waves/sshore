@@ -130,3 +130,41 @@ Heaptrack recorded 81,604 client allocations over 20,000 read-only iterations af
 merging. Four stacks occurred on every iteration (request, callback, metadata and
 handle tracking). Pool allocations included 510 blocks of 512 bytes and 1,020 of 256
 bytes in total. With a paced download, tail latency still reached milliseconds.
+
+## Windows end-to-end comparison
+
+The [mounted workload](../tests/benchmarks/mounted.cpp) runs against WinFsp through the
+native SSH client, loopback TCP, the Go SSH test server and the real C++ exporter.
+See [verification](mount.md#verification) for the command. The fixture uses separate
+read-only and writable mounts. It times operations after mounting and checks uploaded
+data locally after unmount. Write throughput includes close but no explicit durability
+barrier. Setup, verification of the large transfer and unmount are outside the timers.
+
+Each run creates 128 directories with 34 files each. Stat visits one file per directory.
+Enumeration visits each directory twice in two passes. The small reads visit 512 distinct
+files twice. The 256 KiB cases read separate files in the same directories using MSVC
+ifstream and a single ReadFile call respectively. Timings include open and close.
+Bulk I/O uses 64 MiB of deterministic pseudorandom data. No cache flush, network delay
+or bandwidth cap is applied. The host page cache may be warm even on the first pass.
+
+Windows x64 Release, three runs per configuration. The SFTP and wolfSSH runs alternated.
+Each column reports the median of the per-run results. Timings cover the entire path,
+so differences between the two production versions alone cannot isolate a library.
+
+| Operation | SFTP c050cc5 | RPC v3 56c57f8 |
+| --- | ---: | ---: |
+| Stat, ms p50 / p99 | 0.523 / 0.825 | 0.613 / 1.362 |
+| Directory, ms p50 / p99 | 0.802 / 1.174 | 0.623 / 1.012 |
+| Directory again, ms p50 / p99 | 0.812 / 1.343 | 0.645 / 0.983 |
+| 4 KiB, ms p50 / p99 | 0.682 / 1.253 | 0.577 / 1.321 |
+| 4 KiB again, ms p50 / p99 | 0.506 / 0.855 | 0.346 / 0.636 |
+| 256 KiB ifstream, ms p50 / p99 | 10.775 / 13.912 | 12.733 / 16.284 |
+| 256 KiB ReadFile, ms p50 / p99 | 2.346 / 3.464 | 3.180 / 4.141 |
+| 64 MiB read, MiB/s | 171.1 | 56.9 |
+| 64 MiB write, MiB/s | 126.9 | 91.5 |
+
+Both versions used the same C++ workload executable and their own SSH test launchers.
+The older test harness received the benchmark entry point and a READ counter. Both
+read mounts issued 1,409 OPEN requests, with 9,600 READs on SFTP and 8,576 on RPC.
+The saved 1,024 requests match the two passes over 512 small files. The benefit did
+not extend to larger files. These results do not cover WAN latency or packet loss.
