@@ -220,9 +220,12 @@ func runPlainRemoteShell(ctx context.Context, o shellRequest, client *sshio.Clie
 		if err != nil {
 			return 1, err
 		}
-		args := workerargs.MustEncode(plainWSLWorkerArgs{
+		args, err := workerargs.Encode(plainWSLWorkerArgs{
 			Distribution: o.route.wslDistribution, Command: o.start.argv,
 		})
+		if err != nil {
+			return 1, err
+		}
 		cmd := exec.CommandContext(ctx, path, args...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		return commandResult(cmd.Run())
@@ -231,8 +234,8 @@ func runPlainRemoteShell(ctx context.Context, o shellRequest, client *sshio.Clie
 }
 
 type plainWSLWorkerArgs struct {
-	Distribution string   `arg:"--plain-wsl,NOT NULL"`
-	Command      []string `arg:"--,APPEND"`
+	Distribution string   `arg:"--plain-wsl,required"`
+	Command      []string `arg:"--"`
 }
 
 func runPlainSSH(ctx context.Context, o shellRequest, client *sshio.Client) (int, error) {

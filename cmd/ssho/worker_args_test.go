@@ -29,14 +29,15 @@ func TestWorkerArgDeclarations(t *testing.T) {
 			want: []string{"--remote-root", "/srv/data", "--managed"},
 		},
 		{
+			name: "tunnel forward",
+			in:   tunnelWorkerArgs{TargetHost: "127.0.0.1", Protocol: "tcp", Resource: "resource-key"},
+			want: []string{"--target-host", "127.0.0.1", "--protocol", "tcp", "--resource", "resource-key"},
+		},
+		{
 			name: "tunnel capture",
-			in: tunnelWorkerArgs{
-				WSL: "Ubuntu", NoReconnect: true, LocalPort: "0", TargetHost: "127.0.0.1",
-				Protocol: "tcp", Resource: "resource-key",
-			},
+			in:   captureWorkerArgs{WSL: "Ubuntu", LocalPort: "0"},
 			want: []string{
-				"--wsl", "Ubuntu", "--no-reconnect", "--local-port", "0",
-				"--target-host", "127.0.0.1", "--protocol", "tcp", "--resource", "resource-key",
+				"--wsl", "Ubuntu", "--local-port", "0",
 			},
 		},
 		{

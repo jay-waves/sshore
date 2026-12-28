@@ -13,13 +13,13 @@ import (
 )
 
 type nativeWorkerArgs struct {
-	Host              string   `arg:"--ssh-host,NOT NULL"`
-	Port              string   `arg:"--ssh-port,NOT NULL"`
-	User              string   `arg:"--user,NOT NULL"`
-	Auth              string   `arg:"--auth,NOT NULL"`
+	Host              string   `arg:"--ssh-host,required"`
+	Port              string   `arg:"--ssh-port,required"`
+	User              string   `arg:"--user,required"`
+	Auth              string   `arg:"--auth,required"`
 	SecretStdin       bool     `arg:"--secret-stdin"`
-	HostKeySHA256     []string `arg:"--host-key-sha256,REPEAT"`
-	HostKeyAlgorithms string   `arg:"--host-key-algorithms,NOT NULL"`
+	HostKeySHA256     []string `arg:"--host-key-sha256"`
+	HostKeyAlgorithms string   `arg:"--host-key-algorithms,required"`
 }
 
 // NativeWorkerHandoff contains the SSH arguments and stdin secret used by

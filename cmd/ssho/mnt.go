@@ -268,8 +268,11 @@ func (tasks *daemonTasks) runNativeMount(parent context.Context, config resource
 	if err != nil {
 		return err
 	}
-	nativeHandoff.Args = append(nativeHandoff.Args, workerargs.MustEncode(workerOptions)...)
-	cmd := exec.CommandContext(ctx, worker, nativeHandoff.Args...)
+	args, err := workerargs.Append(nativeHandoff.Args, workerOptions)
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, worker, args...)
 	sys.DetachWorker(cmd)
 	cmd.Dir, cmd.Env, cmd.Stderr = config.Directory, config.Env, log
 	input, err := cmd.StdinPipe()

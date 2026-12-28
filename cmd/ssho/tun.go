@@ -166,13 +166,20 @@ func runReverseTun(ctx context.Context, config resourceConfig, log io.Writer, ha
 	return <-done
 }
 
-type tunnelWorkerArgs struct {
+type captureWorkerArgs struct {
 	WSL         string `arg:"--wsl"`
 	NoReconnect bool   `arg:"--no-reconnect"`
-	LocalPort   string `arg:"--local-port,NOT NULL"`
-	TargetHost  string `arg:"--target-host,NOT NULL"`
-	Protocol    string `arg:"--protocol,NOT NULL"`
-	Resource    string `arg:"--resource,NOT NULL"`
+	LocalPort   string `arg:"--local-port,required"`
+}
+
+type tunnelWorkerArgs struct {
+	TargetHost string `arg:"--target-host,required"`
+	Protocol   string `arg:"--protocol,required"`
+	Resource   string `arg:"--resource,required"`
+}
+
+func (tunnel tunConfig) workerArgs(key string) tunnelWorkerArgs {
+	return tunnelWorkerArgs{TargetHost: tunnel.Target.String(), Protocol: tunnel.Protocol, Resource: key}
 }
 
 func runNativeTunnelConfig(ctx context.Context, tunnel tunConfig) (int, error) {
@@ -181,10 +188,10 @@ func runNativeTunnelConfig(ctx context.Context, tunnel tunConfig) (int, error) {
 	}
 	if tunnel.WSL {
 		key := nativeTunnelResource(sshio.Destination{Host: tunnel.Host, Port: "wsl"}, tunnel)
-		args := workerargs.MustEncode(tunnelWorkerArgs{
-			WSL: tunnel.Host, LocalPort: "0", TargetHost: tunnel.Target.String(),
-			Protocol: tunnel.Protocol, Resource: key,
-		})
+		args, err := workerargs.Encode(captureWorkerArgs{WSL: tunnel.Host, LocalPort: "0"}, tunnel.workerArgs(key))
+		if err != nil {
+			return 1, err
+		}
 		return launchNativeTunnel(ctx, args, nil)
 	}
 	destination, err := sshio.ResolveDirectDestination(ctx, sshio.Options{
@@ -200,16 +207,15 @@ func runNativeTunnelConfig(ctx context.Context, tunnel tunConfig) (int, error) {
 		return 1, err
 	}
 	defer handoff.Clear()
-	workerOptions := workerargs.MustEncode(tunnelWorkerArgs{
-		NoReconnect: tunnel.NoReconnect, LocalPort: "0", TargetHost: tunnel.Target.String(),
-		Protocol: tunnel.Protocol, Resource: key,
-	})
-	handoff.Args = append(handoff.Args, workerOptions...)
+	args, err := workerargs.Append(handoff.Args, captureWorkerArgs{NoReconnect: tunnel.NoReconnect, LocalPort: "0"}, tunnel.workerArgs(key))
+	if err != nil {
+		return 1, err
+	}
 	input := append(handoff.Secret, '\n')
 	if cap(handoff.Secret) < len(input) {
 		handoff.Clear()
 	}
-	return launchNativeTunnel(ctx, handoff.Args, input)
+	return launchNativeTunnel(ctx, args, input)
 }
 
 func launchNativeTunnel(ctx context.Context, args []string, input []byte) (int, error) {
@@ -260,16 +266,16 @@ func startNativeReverseTunnel(ctx context.Context, tunnel tunConfig, directory s
 	if bytes.ContainsAny(handoff.Secret, "\r\n") {
 		return netip.Addr{}, nil, nil, fmt.Errorf("invalid multiline SSH secret")
 	}
-	workerOptions := workerargs.MustEncode(tunnelWorkerArgs{
-		TargetHost: tunnel.Target.String(), Protocol: tunnel.Protocol, Resource: key,
-	})
-	handoff.Args = append(handoff.Args, workerOptions...)
+	args, err := workerargs.Append(handoff.Args, tunnel.workerArgs(key))
+	if err != nil {
+		return netip.Addr{}, nil, nil, err
+	}
 	worker, err := nativeWorkerPath("ssho-forward")
 	if err != nil {
 		return netip.Addr{}, nil, nil, err
 	}
 	workerCtx, stop := context.WithCancel(ctx)
-	cmd := exec.CommandContext(workerCtx, worker, handoff.Args...)
+	cmd := exec.CommandContext(workerCtx, worker, args...)
 	cmd.Dir, cmd.Env, cmd.Stderr = directory, env, log
 	input := append(handoff.Secret, '\n')
 	if cap(handoff.Secret) < len(input) {
