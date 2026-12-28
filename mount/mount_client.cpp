@@ -46,7 +46,7 @@ int status(response &r) {
 }
 
 struct mount_stream {
-    opt<ssh_channel_stream> channel;
+    ssh_channel_stream *channel{};
     int (*input)(void *, u32){};
 
     void cancel() { if (channel) channel->cancel(); }
@@ -145,16 +145,20 @@ struct mount_client::connection {
     }
 };
 
-mount_client::mount_client(csio::io_context &ctx, csio::tcp_socket &sock, ssh_session session,
+bool mount_client::over_ssh() const noexcept {
+    return wire->stream.channel != nullptr;
+}
+
+mount_client::mount_client(csio::io_context &ctx, ssh_channel_stream &channel,
                            const str &path, bool rw)
-    : context(ctx), socket(&sock), wire(std::make_unique<connection>(*this)), writable(rw) {
+    : context(ctx), wire(std::make_unique<connection>(*this)), writable(rw) {
     if (!valid_mount_root(path)) throw std::invalid_argument("Invalid mount root");
-    wire->stream.channel.emplace(sock, session);
+    wire->stream.channel = &channel;
     initialize((rw ? "w" : "r") + path);
 }
 
 mount_client::mount_client(csio::io_context &ctx, int (*input)(void *, u32))
-    : context(ctx), socket(nullptr), wire(std::make_unique<connection>(*this)), writable(false) {
+    : context(ctx), wire(std::make_unique<connection>(*this)), writable(false) {
     wire->stream.input = input;
     initialize("peer");
 }
@@ -169,8 +173,8 @@ int mount_client::exchange(std::span<request> batch, const callback &consume, se
             consume(i - (batch.front().code() == op::watch), r);
         r.finish();
     };
-    auto work = [&] { return wire->peer.exchange(batch, receive, !socket); };
-    return wire->drive(context, work, socket && writable ? owner : nullptr, batch.size()) ? 0 : -EIO;
+    auto work = [&] { return wire->peer.exchange(batch, receive, !over_ssh()); };
+    return wire->drive(context, work, over_ssh() && writable ? owner : nullptr, batch.size()) ? 0 : -EIO;
 }
 
 int mount_client::call(request req, const callback &consume) {
@@ -214,17 +218,17 @@ static str_view identity_field(str_view &fields) {
 
 void mount_client::read_identity(str_view identity) {
     if (identity.size() < 3 || (identity[0] != 'r' && identity[0] != 'w') ||
-        identity[1] != '0' || (socket && writable != (identity[0] == 'w')))
+        identity[1] != '0' || (over_ssh() && writable != (identity[0] == 'w')))
         throw std::runtime_error("Invalid ssho-export identity");
     writable = identity[0] == 'w';
     identity.remove_prefix(2);
 
     // Reverse exports have already selected their root and send only a hostname.
-    hostname = socket ? identity_field(identity) : identity;
+    hostname = over_ssh() ? identity_field(identity) : identity;
     if (hostname.empty() || hostname.size() > 255 || hostname == "." || hostname == ".." ||
         hostname.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != str::npos)
         throw std::runtime_error("Invalid export host");
-    if (!socket)
+    if (!over_ssh())
         return;
     const auto platform = identity_field(identity);
     windows_paths = platform == "windows";
@@ -273,9 +277,9 @@ bool mount_client::mounted(const str &point) {
 }
 
 bool mount_client::connected() {
-    if (socket) (void)resolve("/");
+    if (over_ssh()) (void)resolve("/");
     auto guard = queue.acquire();
-    return !wire->failed && (socket || !mount_stream_failed());
+    return !wire->failed && (over_ssh() || !mount_stream_failed());
 }
 
 result<bool, int> mount_client::match_sha256(const str &path, const arr<u8, 32> &digest) {

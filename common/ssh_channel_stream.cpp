@@ -12,6 +12,8 @@
 
 namespace ssho {
 namespace {
+constexpr int channel_eof = -2;
+
 int progress(ssh_session ssh, int rc) {
     if (rc == WS_ERROR) rc = wolfSSH_get_error(ssh);
     if (rc == WS_EXTDATA) {
@@ -33,7 +35,6 @@ int progress(ssh_session ssh, int rc) {
     default: return -1;
     }
 }
-} // namespace
 
 bool ssh_pending(ssh_session ssh) { return wolfSSH_OutputPending(ssh) != 0; }
 
@@ -60,6 +61,8 @@ int ssh_send(ssh_session ssh, const void *data, u32 size) {
     }
 }
 
+} // namespace
+
 int ssh_channel_stream::available() {
     auto n = wolfSSH_stream_peek(channel_, nullptr, 1);
     if (n) return n;
@@ -67,7 +70,8 @@ int ssh_channel_stream::available() {
     return rc < 0 ? rc : wolfSSH_stream_peek(channel_, nullptr, 1);
 }
 
-int ssh_finish(ssh_session ssh, int status) {
+int ssh_channel_stream::finish(int status) {
+    const auto ssh = channel_;
     wolfSSH_stream_send_eof(ssh);
     auto deadline = steady_clock::now() + ms(5000);
     while (steady_clock::now() < deadline) {
@@ -79,8 +83,6 @@ int ssh_finish(ssh_session ssh, int status) {
     }
     return wolfSSH_GetExitStatus(ssh) ? 1 : status;
 }
-
-int ssh_channel_stream::finish(int status) { return ssh_finish(channel_, status); }
 
 task<results<>> ssh_channel_stream::wait(bool reader) {
     if (reader && !ssh_pending(channel_)) {

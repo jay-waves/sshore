@@ -6,13 +6,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <new>
-#include <sched.h>
 #include <span>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <thread>
 #include <unistd.h>
 #include <utility>
 
@@ -57,7 +55,9 @@ struct owned_fd {
     }
 };
 
-int listen_pair(uint16_t port, int *fds) {
+} // namespace
+
+int ssho_listen_pair(uint16_t port, int *fds) {
     owned_fd tcp{socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)};
     if (tcp.fd < 0)
         return errno;
@@ -82,25 +82,6 @@ int listen_pair(uint16_t port, int *fds) {
     fds[0] = tcp.release();
     fds[1] = udp.release();
     return 0;
-}
-} // namespace
-
-int ssho_listen_pair(const char *target, uint16_t port, int *fds) try {
-    if (!target || !*target)
-        return listen_pair(port, fds);
-    // Never switch the namespace of a thread owned by the Go scheduler.
-    owned_fd ns{open(target, O_RDONLY | O_CLOEXEC)};
-    if (ns.fd < 0)
-        return errno;
-    int result;
-    std::thread([&] {
-        result = setns(ns.fd, CLONE_NEWNET) ? errno : listen_pair(port, fds);
-    }).join();
-    return result;
-} catch (const std::system_error &e) {
-    return e.code().value();
-} catch (const std::bad_alloc &) {
-    return ENOMEM;
 }
 
 void ssho_bpf_close(struct redirect *r) {
@@ -200,23 +181,22 @@ using udp_reply = ssho_udp_reply;
 struct message {
     sockaddr_in address;
     alignas(cmsghdr) unsigned char control[CMSG_SPACE(sizeof(in_pktinfo))];
-    iovec buffers[2];
+    iovec buffer;
 
-    msghdr header(size_t parts) {
-        return {&address, sizeof address, buffers, parts, control, sizeof control, 0};
+    msghdr header() {
+        return {&address, sizeof address, &buffer, 1, control, sizeof control, 0};
     }
 };
 
-int ssho_receive_batch(int fd, input *slots, size_t count, size_t head) {
-    if (!count || count > udpBatchLimit || head > udpPayloadLimit)
+int ssho_receive_batch(int fd, input *slots, size_t count) {
+    if (!count || count > udpBatchLimit)
         return -EINVAL;
     mmsghdr messages[udpBatchLimit];
     message storage[udpBatchLimit];
     for (size_t i = 0; i < count; ++i) {
         auto &m = storage[i];
-        m.buffers[0] = {slots[i].head, head};
-        m.buffers[1] = {slots[i].tail, udpPayloadLimit - head};
-        messages[i].msg_hdr = m.header(2);
+        m.buffer = {slots[i].data, udpPayloadLimit};
+        messages[i].msg_hdr = m.header();
     }
     int n;
     do {
@@ -258,18 +238,11 @@ static int resolve_udp(redirect *r, binding &b, udp_route &v) {
 }
 
 void ssho_bpf_route_udp(redirect *r, input *slots, size_t count) {
-    input *first = nullptr;
     udp_route v;
     for (auto &slot : std::span(slots, count)) {
         auto &b = slot.key.binding;
         if (resolve_udp(r, b, v))
             b.cookie = 0;
-        if (first && slot.key == first->key)
-            ++first->run;
-        else {
-            first = &slot;
-            first->run = 1;
-        }
     }
 }
 
@@ -307,9 +280,9 @@ size_t ssho_bpf_send_udp(redirect *r, int fd, udp_reply *const *items, size_t co
         m.address.sin_family = AF_INET;
         m.address.sin_port = htons(key.source);
         memcpy(&m.address.sin_addr, key.peer, 4);
-        m.buffers[0] = {reply.data, reply.size};
+        m.buffer = {reply.data, reply.size};
         auto &msg = messages[n].msg_hdr;
-        msg = m.header(1);
+        msg = m.header();
         auto c = CMSG_FIRSTHDR(&msg);
         c->cmsg_level = IPPROTO_IP;
         c->cmsg_type = IP_PKTINFO;

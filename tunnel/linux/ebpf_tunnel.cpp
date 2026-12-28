@@ -1,7 +1,6 @@
 #include "ebpf_tunnel.hpp"
 
 #include <arpa/inet.h>
-#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -16,7 +15,7 @@ ebpf_tunnel::ebpf_tunnel(str cgroup_path, uint16_t relay_port) {
     if (cgroup_path.empty())
         throw std::invalid_argument("eBPF tunnel requires a cgroup v2 path");
     int sockets[2] = {-1, -1};
-    int error = ssho_listen_pair(nullptr, relay_port, sockets);
+    int error = ssho_listen_pair(relay_port, sockets);
     if (error != 0)
         throw std::system_error(error, std::generic_category());
     tcp_listener_ = sockets[0];
@@ -31,9 +30,7 @@ ebpf_tunnel::ebpf_tunnel(str cgroup_path, uint16_t relay_port) {
         tcp_listener_ = udp_socket_ = -1;
         throw std::system_error(error, std::generic_category());
     }
-    relay_port_ = ntohs(local.sin_port);
-
-    error = ssho_bpf_open(cgroup_path.c_str(), relay_port_, &redirect_);
+    error = ssho_bpf_open(cgroup_path.c_str(), ntohs(local.sin_port), &redirect_);
     if (error != 0) {
         close(tcp_listener_);
         close(udp_socket_);
@@ -53,7 +50,6 @@ ebpf_tunnel::~ebpf_tunnel() {
 
 error_code ebpf_tunnel::update_destination(const arr<uint8_t, 4> &address, uint8_t protocol,
                                            bool enabled) noexcept {
-    std::lock_guard lock(mutex_);
     if (redirect_ == nullptr)
         return std::make_error_code(std::errc::bad_file_descriptor);
     const int error = ssho_bpf_update(redirect_, address.data(), protocol, enabled ? 1 : 0);
@@ -64,7 +60,6 @@ error_code ebpf_tunnel::resolve_tcp(const arr<uint8_t, 4> &relay_address, uint16
                                     ebpf_tcp_route *route) noexcept {
     if (route == nullptr)
         return std::make_error_code(std::errc::invalid_argument);
-    std::lock_guard lock(mutex_);
     if (redirect_ == nullptr)
         return std::make_error_code(std::errc::bad_file_descriptor);
     ssho_route native{};
@@ -89,28 +84,12 @@ error_code ebpf_tunnel::receive_udp_batch(vec<ebpf_udp_datagram> *packets) noexc
     if (packets == nullptr)
         return std::make_error_code(std::errc::invalid_argument);
     packets->clear();
-    std::lock_guard lock(mutex_);
-    if (redirect_ == nullptr || udp_socket_ < 0)
-        return std::make_error_code(std::errc::bad_file_descriptor);
-
     try {
-        pollfd wait{udp_socket_, POLLIN, 0};
-        int ready;
-        do {
-            ready = poll(&wait, 1, 100);
-        } while (ready < 0 && errno == EINTR);
-        if (ready == 0)
-            return {};
-        if (ready < 0)
-            return {errno, std::generic_category()};
-
-        constexpr size_t batch_size = 64;
-        vec<vec<u8>> storage(batch_size, vec<u8>(udpPayloadLimit));
-        arr<ssho_udp_input, batch_size> inputs{};
-        for (size_t i = 0; i < batch_size; ++i)
-            inputs[i].head = storage[i].data();
-        const int count =
-            ssho_receive_batch(udp_socket_, inputs.data(), batch_size, udpPayloadLimit);
+        receive_storage_.resize(udpBatchLimit * udpPayloadLimit);
+        arr<ssho_udp_input, udpBatchLimit> inputs{};
+        for (size_t i = 0; i < inputs.size(); ++i)
+            inputs[i].data = receive_storage_.data() + i * udpPayloadLimit;
+        const int count = ssho_receive_batch(udp_socket_, inputs.data(), inputs.size());
         if (count < 0) {
             if (count == -EAGAIN || count == -EWOULDBLOCK)
                 return {};
@@ -125,8 +104,7 @@ error_code ebpf_tunnel::receive_udp_batch(vec<ebpf_udp_datagram> *packets) noexc
                 continue;
             ebpf_udp_datagram packet;
             packet.route = inputs[i].key;
-            packet.payload.assign(storage[i].begin(), storage[i].begin() + inputs[i].size);
-            packet.run = inputs[i].run;
+            packet.payload.assign(inputs[i].data, inputs[i].data + inputs[i].size);
             packets->push_back(std::move(packet));
         }
     } catch (const std::bad_alloc &) {
@@ -142,7 +120,6 @@ error_code ebpf_tunnel::receive_udp_batch(vec<ebpf_udp_datagram> *packets) noexc
 error_code ebpf_tunnel::send_udp(const ssho_udp_key &route, std::span<const u8> payload) noexcept {
     if (payload.size() > udpPayloadLimit)
         return std::make_error_code(std::errc::message_size);
-    std::lock_guard lock(mutex_);
     if (redirect_ == nullptr || udp_socket_ < 0)
         return std::make_error_code(std::errc::bad_file_descriptor);
     ssho_udp_reply reply{route, const_cast<uint8_t *>(payload.data()),
@@ -154,7 +131,6 @@ error_code ebpf_tunnel::send_udp(const ssho_udp_key &route, std::span<const u8> 
 }
 
 void ebpf_tunnel::release_udp(const ssho_udp_key &route) noexcept {
-    std::lock_guard lock(mutex_);
     if (redirect_ != nullptr)
         ssho_bpf_release_udp(redirect_, &route.binding);
 }

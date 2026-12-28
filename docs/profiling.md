@@ -37,8 +37,8 @@ sudo bpftrace -p "$pid" tools/ssho.bt
 ```
 
 The [collector](../tools/ssho.bt) reports starts, bytes and completed latency histograms
-in microseconds by group and operation. It pairs events by PID, group, operation and RPC
-ID across thread changes. There is one reader and writer per transport. The transport
+in microseconds by group and operation. It pairs events by PID, group, operation and request
+or stream ID across thread changes. There is one reader and writer per transport. The transport
 probes use zero as ID. Paths, addresses, credentials and payloads are never collected.
 
 | Group | Operation | Interval | Begin / end bytes |
@@ -47,9 +47,29 @@ probes use zero as ID. Paths, addresses, credentials and payloads are never coll
 | 2 | RPC opcode | Export request parsed to final write, including queueing | Request / final frame |
 | 3 | 0 read, 1 write | Async SSH retry wait, including timer delays | Requested / zero |
 | 4 | 0 read, 1 write | Yamux frame I/O, including time idle on read | Write size or zero / frame size |
+| 5 | 0 to Yamux, 1 to socket | TCP relay write including flow control | Payload bytes |
+| 6 | 0 to Yamux, 1 to socket | UDP relay write including flow control | Datagram payload bytes |
 
 LIST page sizes are excluded from final-frame bytes. A wait can overlap the enclosing
 RPC or Yamux operation. Do not add the durations. A failed or interrupted operation may
 lack an end event. Unmatched starts are discarded when tracing stops. The histogram
 includes wall time across coroutine suspension. Use perf for on-CPU samples and
 Heaptrack for allocation stacks. Recheck throughput with the collector detached.
+
+## Tunnel workers
+
+Use the [native tunnel benchmark](benchmark.md#native-ssh-tunnel) with
+`-bench '^BenchmarkTunnelSSH$/udp/1200$' -benchtime=30s -v`. The fixture prints
+both worker PIDs. Attach to the timed run after calibration. Select the initiator for
+SSH waits or the peer for capture. Run one collector at a time.
+
+```sh
+sudo bpftrace -p "$pid" tools/ssho.bt
+perf record -e cpu-clock:u -F 999 -p "$pid" -o tunnel.data -- sleep 10
+perf report -i tunnel.data --stdio
+```
+
+The capture worker may require elevated profiling permissions because of its file
+capabilities. Groups 5 and 6 pair writes by Yamux stream ID and direction. They exclude
+waiting for input and time in the per-flow UDP backlog. A successful Yamux write queues
+data for transport. Use client RTT for end-to-end latency. Repeat with tracing detached.

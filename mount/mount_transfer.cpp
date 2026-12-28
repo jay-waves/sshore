@@ -37,10 +37,10 @@ mount_client::transfer_result mount_client::transfer_window(file_id file, u64 of
     constexpr auto op = writing ? session_queue::direction::write : session_queue::direction::read;
     // Blocking pipes submit at most eight frames. Read requests and
     // write acknowledgements fit in the pipe while the other end is sending.
-    auto limit = socket ? rpc::window : 8u;
+    auto limit = over_ssh() ? rpc::window : 8u;
     data = data.first(std::min(data.size(), queue.budget(op)));
     vec<rpc::request> local;
-    auto &batch = owner && socket && writable ? local : transfers;
+    auto &batch = owner && over_ssh() && writable ? local : transfers;
     batch.clear();
     batch.reserve(std::clamp<usize>((data.size() + transfer_block - 1) / transfer_block, 8, limit));
     if constexpr (!writing) {

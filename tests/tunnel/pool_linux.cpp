@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 #include "tunnel_pool.hpp"
+#include "ebpf_tunnel.hpp"
 #include <cstdlib>
 #include <future>
 #include <set>
@@ -70,4 +71,15 @@ TEST_CASE("tunnel-pool: failed claims release TCP and stale slots are reusable")
     REQUIRE(WEXITSTATUS(status) == 0);
     tunnel_pool reconnect;
     CHECK(reconnect.acquire("third", 3, slot + 1, state.dir) == slot + 1);
+}
+
+TEST_CASE("tunnel-udp: route lookup compares address bytes across receive batches") {
+    ssho_udp_key key{{42, {127, 0, 0, 1}, {127, 0, 64, 1}, 443}, {127, 0, 0, 1}, 5000};
+    auto next = key;
+    CHECK(std::is_eq(key <=> next));
+    ++next.peer[3];
+    CHECK(key < next);
+    next = key;
+    ++next.binding.relay[3];
+    CHECK(key < next);
 }

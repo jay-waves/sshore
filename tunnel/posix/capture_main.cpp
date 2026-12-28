@@ -15,7 +15,7 @@ int serve_tunnel(const tunnel_options &options) {
     tunnel_client_config config;
     if (options.peer) {
         csio::io_context context{1};
-        stdio_stream transport;
+        stdio_stream transport(context);
         return run(context, run_tunnel_client(context, transport, config));
     }
     config.setup.profile = options.profile;

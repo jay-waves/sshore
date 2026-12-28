@@ -769,8 +769,8 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
     client.reconnect = false;
     initialize_network();
     const bool managed = args["managed"].as<bool>();
-    return with_ssh(client, managed ? "ssho dial --stdio" : "ssho-mount", [&](auto &context, auto &socket, ssh_session ssh, bool &) {
-        export_link peer(context, socket, ssh);
+    return with_ssh(client, managed ? "ssho dial --stdio" : "ssho-mount", [&](auto &context, auto &channel, bool &) {
+        export_link peer(context, channel);
         session server{std::move(root), read_only, std::move(cwd), exclude_tree, peer};
         return server.run(session::source::reverse, managed);
     });

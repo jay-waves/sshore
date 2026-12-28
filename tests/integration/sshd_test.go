@@ -25,7 +25,7 @@ type testSSHD struct {
 	writes *atomic.Uint32
 }
 
-func newHostSigner(t *testing.T) ssh.Signer {
+func newHostSigner(t testing.TB) ssh.Signer {
 	t.Helper()
 	_, key, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -38,7 +38,7 @@ func newHostSigner(t *testing.T) ssh.Signer {
 	return signer
 }
 
-func newSSHD(t *testing.T, config *ssh.ServerConfig, signer ssh.Signer) *testSSHD {
+func newSSHD(t testing.TB, config *ssh.ServerConfig, signer ssh.Signer) *testSSHD {
 	t.Helper()
 	if signer == nil {
 		signer = newHostSigner(t)

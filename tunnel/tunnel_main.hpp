@@ -4,7 +4,6 @@
 #include <string_view>
 #include "ssh_client.hpp"
 #include "tunnel_setup.hpp"
-#include "ssh_channel_stream.hpp"
 #include "stdio_stream.hpp"
 #include <stdexcept>
 
@@ -29,8 +28,7 @@ struct tunnel_options {
     int connect(const str &command, auto handler) const {
         ssh_options ssh;
         parse_ssh(ssh, args);
-        return with_ssh(ssh, command, [&](auto &context, auto &socket, ssh_session session, bool &announced) {
-            ssh_channel_stream channel(socket, session);
+        return with_ssh(ssh, command, [&](auto &context, auto &channel, bool &announced) {
             return channel.finish(handler(context, channel, announced));
         });
     }

@@ -36,10 +36,12 @@ task<results<>> copy_stream_to_udp(csio::udp_socket &socket, auto &stream) {
         auto [frame_error, size] = co_await read_udp_frame(stream, packet);
         if (frame_error)
             co_return {frame_error};
+        SSHO_PROBE(begin, udp_relay, 1, stream.id(), size);
         auto [send_error, send_size] =
             co_await socket.send(capy::const_buffer(packet.data(), size));
         if (send_error || send_size != size)
             co_return {send_error ? send_error : std::make_error_code(std::errc::io_error)};
+        SSHO_PROBE(end, udp_relay, 1, stream.id(), size);
     }
 }
 
@@ -51,12 +53,14 @@ task<results<>> copy_udp_to_stream(csio::udp_socket &socket, auto &stream) {
             co_await socket.recv(capy::mutable_buffer(packet.data() + sizeof(u16), max_udp_payload));
         if (receive_error)
             co_return {receive_error};
+        SSHO_PROBE(begin, udp_relay, 0, stream.id(), size);
         store_uint(packet.data(), static_cast<u16>(size));
         const auto frame_size = sizeof(u16) + size;
         auto [write_error, write_size] =
             co_await capy::write(stream, capy::const_buffer(packet.data(), frame_size));
         if (write_error || write_size != frame_size)
             co_return {write_error ? write_error : std::make_error_code(std::errc::io_error)};
+        SSHO_PROBE(end, udp_relay, 0, stream.id(), size);
     }
 }
 

@@ -5,7 +5,7 @@
 #include <cstdint>
 
 namespace ssho::probe {
-enum stage : unsigned { rpc = 1, exporter, ssh_wait, yamux };
+enum stage : unsigned { rpc = 1, exporter, ssh_wait, yamux, tcp_relay, udp_relay };
 }
 
 // Match on process, stage, operation and request ID, never on coroutine thread.

@@ -9,6 +9,9 @@ namespace ssho {
 class ssh_channel_stream final {
 public:
     ssh_channel_stream(csio::tcp_socket &socket, ssh_session ssh) : socket_(socket), channel_(ssh) {}
+    ssh_channel_stream(const ssh_channel_stream &) = delete;
+    ssh_channel_stream &operator=(const ssh_channel_stream &) = delete;
+    auto remote_endpoint() const { return socket_.remote_endpoint(); }
     int available();
     int finish(int status);
     void cancel() noexcept { socket_.cancel(); }

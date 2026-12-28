@@ -1,53 +1,31 @@
 # Transport performance
 
-## UDP profiles
+## Native SSH tunnel
 
-[Native datagram tests](../tests/tunnel/datagram.cpp) cover setup and expiry.
-The following measurements were taken with the earlier Go tunnel implementation.
-The queue benchmark offers bursts of 64 datagrams. With a stalled writer, 48 arrivals
-were dropped and the remaining 16 expired after a 20 ms pause. The next enqueue succeeded.
+[BenchmarkTunnelSSH](../tests/integration/tunnel_bench_test.go) uses a local SSH server,
+two native workers, real Linux cgroup eBPF capture and an IPv4 loopback target. The reverse
+tunnel runs `ssho-forward` as the SSH client and starts `ssho-capture` over SSH exec.
+Use the [Linux build and capture prerequisites](../BUILD.md#integration-tests). Set
+`SSHO_TEST_EBPF_CAPTURE` to the matching capture executable with the package capabilities.
+Run in the account's user slice. On a systemd host, a user scope works too.
 
-A separate Windows amd64 experiment used quic-go v0.66.0 with a 1,452-byte initial
-packet and a 1 MiB unidirectional stream. The client silently discarded every Nth
-outgoing datagram before the mux. All nine transfers matched the original bytes.
+```sh
+cmake --build --preset linux-x64 --target ssho-capture ssho-forward
+export SSHO_FORWARD="$PWD/target/linux-x64/bin/ssho-forward"
+: "${SSHO_TEST_EBPF_CAPTURE:?set the path to the capability-enabled worker}"
+systemd-run --user --scope --quiet go test -tags integration ./tests/integration \
+  -run '^$' -bench '^BenchmarkTunnelSSH$' -benchtime=2s -count=3
+```
 
-| Injected loss | Median handshake through receipt (3 runs) |
-| --- | ---: |
-| None | 11.0 ms |
-| Every 50th packet | 31.1 ms |
-| Every 20th packet | 56.7 ms |
+The echo cases time sequential round trips after one warm-up. They verify each reply
+and the UDP source endpoint. Payloads are 64, 1,200 and 65,507 bytes. Percentiles use
+microseconds. MB/s counts both directions for echo and one direction for the 1 MiB
+TCP upload and download cases. Each bulk iteration includes verification at the receiver.
+Setup, warm-up and teardown are outside the timer. Use the same host and payloads for
+paired runs. See [profiling](profiling.md#tunnel-workers) for worker attribution.
 
-These local measurements exclude SSH encryption, OS capture and WAN delay. Loss on
-the outer TCP connection would cause retransmission and head-of-line blocking.
-
-## Tunnels and port forwarding
-
-The `o0.13.9` code was tested on Fedora with an Alpine OpenSSH fixture on the same
-machine. The benchmark enabled the old port-forward CLI in a temporary build so
-both paths used the same binary, SSH server and loopback service. Traffic was
-measured in alternating order with no added network delay.
-
-The table shows the 128 MiB run with six transfers per direction, 150 first-response
-samples per protocol and 1,200 established-flow samples per protocol. Two 32 MiB
-runs produced similar results.
-
-| Measure | Port forward | TUN import |
-| --- | ---: | ---: |
-| TCP upload, median MiB/s | 462 | 295 |
-| TCP download, median MiB/s | 414 | 175 |
-| TCP connect through first reply, p95 ms | 0.403 | 0.611 |
-| Established TCP round trip, p95 ms | 0.119 | 0.181 |
-| First UDP request and reply, p95 ms | 0.436 | 0.512 |
-| Established UDP round trip, p95 ms | 0.137 | 0.166 |
-| Startup to ready, ms | 104 per mapping | 135 per host |
-
-TCP upload was 36% slower and download was 58% slower through TUN in the 128 MiB
-run. The established TCP p95 difference was 0.062 ms, and established UDP differed
-by 0.029 ms. Each path returned all 4,050 sequential 64-byte UDP probes across
-the three runs. A TUN import exposes multiple TCP and UDP ports on one virtual
-address. The forward startup measurement covers one port and protocol. These
-results cover same-machine Linux traffic. WAN, Windows and concurrent load were
-outside the test.
+The former Go tunnel and retired port-forward CLI measurements remain in Git history
+(`git show 0fcbe82:docs/benchmark.md`). They used different implementations and workloads.
 
 ## Mount file data
 

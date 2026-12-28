@@ -1,7 +1,6 @@
 #include <array>
 #include <bitset>
 #include <chrono>
-#include <mutex>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -48,25 +47,16 @@ static_assert([] {
            !packet_length(v6, 55) && !packet_length(invalid, 20);
 }());
 
-// All calls are synchronous. Sizes at the ABI boundary count bytes and packets,
-// while WinDivert uses bytes for both buffers.
-static DWORD receive_batch(HANDLE handle, uint8_t *data, size_t capacity, packet *packets,
-                                    size_t slots, UINT *bytes, UINT *count) {
-    if (!capacity || capacity > UINT32_MAX || !slots || slots > batchLimit)
-        return ERROR_INVALID_PARAMETER;
-    WINDIVERT_ADDRESS addresses[batchLimit];
-    UINT size = static_cast<UINT>(slots * sizeof(WINDIVERT_ADDRESS));
-    if (!WinDivertRecvEx(handle, data, static_cast<UINT>(capacity), bytes, 0, addresses, &size,
-                         nullptr))
-        return GetLastError();
-    if (!*bytes || *bytes > capacity || !size || size % sizeof(WINDIVERT_ADDRESS) ||
-        size > slots * sizeof(WINDIVERT_ADDRESS))
+static DWORD decode_batch(uint8_t *data, size_t capacity, packet *packets,
+                          WINDIVERT_ADDRESS *addresses, UINT size, UINT bytes, UINT *count) {
+    if (!bytes || bytes > capacity || !size || size % sizeof(WINDIVERT_ADDRESS) ||
+        size > batchLimit * sizeof(WINDIVERT_ADDRESS))
         return ERROR_INVALID_DATA;
 
     *count = static_cast<UINT>(size / sizeof(WINDIVERT_ADDRESS));
     UINT offset = 0;
     for (UINT i = 0; i < *count; ++i) {
-        const UINT length = packet_length(data + offset, *bytes - offset);
+        const UINT length = packet_length(data + offset, bytes - offset);
         if (!length)
             return ERROR_INVALID_DATA;
         offset += length;
@@ -74,7 +64,7 @@ static DWORD receive_batch(HANDLE handle, uint8_t *data, size_t capacity, packet
         packets[i].length = length;
         packets[i].rewrite = 0;
     }
-    return offset == *bytes ? ERROR_SUCCESS : ERROR_INVALID_DATA;
+    return offset == bytes ? ERROR_SUCCESS : ERROR_INVALID_DATA;
 }
 
 static DWORD divert_send(HANDLE handle, uint8_t *data, size_t bytes, const packet *packets,
@@ -103,10 +93,6 @@ static DWORD divert_send(HANDLE handle, uint8_t *data, size_t bytes, const packe
                          static_cast<UINT>(count * sizeof(WINDIVERT_ADDRESS)), nullptr))
         return GetLastError();
     return sent == bytes ? ERROR_SUCCESS : ERROR_WRITE_FAULT;
-}
-
-BOOL divert_shutdown(HANDLE handle) {
-    return WinDivertShutdown(handle, WINDIVERT_SHUTDOWN_RECV);
 }
 
 BOOL divert_close(HANDLE handle) {
@@ -156,8 +142,6 @@ struct routes {
         forward.reserve(flowLimit);
     }
 
-    std::mutex mu;
-    // One serialized writer per lane. The TCP lock is independent.
     std::array<std::vector<uint8_t>, 4> replies;
     std::bitset<65536> active;
     std::unordered_map<tuple, uint16_t, tuple_hash> forward;
@@ -239,7 +223,6 @@ void routes_destroy(routes *r) {
 }
 
 void routes_host(routes *r, uint32_t ip, uint16_t relay) {
-    std::lock_guard lock(r->mu);
     r->active[ip >> 16] = relay != 0;
     if (relay)
         r->relay = relay;
@@ -250,7 +233,6 @@ void routes_host(routes *r, uint32_t ip, uint16_t relay) {
 }
 
 unsigned routes_claim(routes *r, uint32_t ip, uint16_t p, BOOL finish) {
-    std::lock_guard lock(r->mu);
     auto f = r->find(ip, p);
     if (!f)
         return 0;
@@ -266,67 +248,68 @@ unsigned routes_claim(routes *r, uint32_t ip, uint16_t p, BOOL finish) {
     return f->original.dport;
 }
 
-// Stay in native code across TCP-only batches. The caller borrows UDP slices
-// until the next pump. Mixed batches need scratch space only after a UDP gap.
-DWORD pump_flows(HANDLE handle, routes *r, uint8_t *data, size_t capacity,
-                                 datagram *udp, UINT *received) try {
-    packet packets[batchLimit];
-    std::array<UINT, batchLimit> starts;
-    for (;;) {
-        UINT bytes, count;
-        DWORD err =
-            receive_batch(handle, data, capacity, packets, batchLimit, &bytes, &count);
-        if (err)
-            return err;
-        UINT offset = 0, kept = 0, total = 0, n = 0;
-
-        {
-            // UDP-only batches do not touch the TCP table or block accepts.
-            std::unique_lock lock(r->mu, std::defer_lock);
-            steady_clock::time_point now{};
-            for (auto &pkt : std::span(packets, count)) {
-                const UINT start = offset;
-                auto p = data + start;
-                offset += pkt.length;
-                const unsigned off = (p[0] & 15) * 4;
-                if (p[0] >> 4 == 4 && !(port(p + 6) & 0x3fff)) {
-                    if (p[9] == 6 && pkt.length >= off + 20) {
-                        if (!lock.owns_lock()) {
-                            lock.lock();
-                            now = steady_clock::now();
-                        }
-                        if (!r->translate(p, off, now))
-                            continue;
-                        pkt.rewrite = 1;
-                    } else if (p[9] == 17 && pkt.length >= off + 8) {
-                        const UINT length = port(p + off + 4);
-                        if (length >= 8 && length <= pkt.length - off) {
-                            udp[n++] = {pkt, endpoints(p, off), start + off + 8, length - 8, 0};
-                            continue;
-                        }
-                    }
-                }
-                starts[kept] = start;
-                total += pkt.length;
-                packets[kept++] = pkt;
-            }
-        }
-        if (kept) {
-            // Compact disjoint runs after releasing the route lock.
-            auto batch =
-                pack_divert_batch(data, std::span(starts).first(kept), packets, total, n != 0);
-            err = divert_send(handle, batch.data, total, packets, kept);
-            if (err)
-                return err;
-        }
-        if (n) {
-            group_datagrams(std::span(udp, n));
-            *received = n;
-            return ERROR_SUCCESS;
+// The event and all driver buffers stay alive until the overlapped read completes.
+task<results<UINT>> pump_flows(HANDLE handle, csio::win_object_handle &event, routes *r,
+                               std::span<uint8_t> storage, datagram *udp) {
+    auto *data = storage.data();
+    WINDIVERT_ADDRESS addresses[batchLimit];
+    UINT size = sizeof addresses;
+    OVERLAPPED op{};
+    op.hEvent = reinterpret_cast<HANDLE>(event.native_handle());
+    DWORD bytes = 0;
+    if (!WinDivertRecvEx(handle, data, static_cast<UINT>(storage.size()), nullptr, 0,
+                         addresses, &size, &op)) {
+        const auto status = GetLastError();
+        if (status != ERROR_IO_PENDING)
+            co_return {error_code(status, std::system_category()), 0};
+        auto [error] = co_await event.wait();
+        if (error) {
+            CancelIoEx(handle, &op);
+            GetOverlappedResult(handle, &op, &bytes, TRUE);
+            co_return {error, 0};
         }
     }
-} catch (const std::bad_alloc &) {
-    return ERROR_NOT_ENOUGH_MEMORY;
+    if (!GetOverlappedResult(handle, &op, &bytes, FALSE))
+        co_return {error_code(GetLastError(), std::system_category()), 0};
+    packet packets[batchLimit];
+    std::array<UINT, batchLimit> starts;
+    UINT count = 0;
+    auto err = decode_batch(data, storage.size(), packets, addresses, size, bytes, &count);
+    if (err)
+        co_return {error_code(err, std::system_category()), 0};
+    UINT offset = 0, kept = 0, total = 0, n = 0;
+
+    const auto now = steady_clock::now();
+    for (auto &pkt : std::span(packets, count)) {
+        const UINT start = offset;
+        auto p = data + start;
+        offset += pkt.length;
+        const unsigned off = (p[0] & 15) * 4;
+        if (p[0] >> 4 == 4 && !(port(p + 6) & 0x3fff)) {
+            if (p[9] == 6 && pkt.length >= off + 20) {
+                if (!r->translate(p, off, now))
+                    continue;
+                pkt.rewrite = 1;
+            } else if (p[9] == 17 && pkt.length >= off + 8) {
+                const UINT length = port(p + off + 4);
+                if (length >= 8 && length <= pkt.length - off) {
+                    udp[n++] = {pkt, endpoints(p, off), start + off + 8, length - 8};
+                    continue;
+                }
+            }
+        }
+        starts[kept] = start;
+        total += pkt.length;
+        packets[kept++] = pkt;
+    }
+    if (kept) {
+        auto batch =
+            pack_divert_batch(data, std::span(starts).first(kept), packets, total, n != 0);
+        err = divert_send(handle, batch.data, total, packets, kept);
+        if (err)
+            co_return {error_code(err, std::system_category()), 0};
+    }
+    co_return {error_code{}, n};
 }
 
 DWORD send_udp(HANDLE handle, routes *routes, size_t lane,

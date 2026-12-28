@@ -103,12 +103,14 @@ static void clear_secret(std::string &secret) noexcept {
         data[i] = 0;
 }
 
-void enable_keepalive(csio::tcp_socket &socket) {
+void configure_ssh_socket(csio::tcp_socket &socket) {
     using namespace csio::native_socket_option;
     auto set = [&](auto option) {
         if (auto error = socket.set_option(option))
-            throw std::system_error(error, "Cannot configure SSH TCP keepalive");
+            throw std::system_error(error, "Cannot configure SSH TCP socket");
     };
+    // Small channel writes must not wait for a delayed ACK of the preceding frame.
+    set(no_delay{true});
     set(keep_alive{true});
     set(integer<IPPROTO_TCP, TCP_KEEPIDLE>{15});
     set(integer<IPPROTO_TCP, TCP_KEEPINTVL>{5});
@@ -238,7 +240,7 @@ static int ssh_attempt(WOLFSSH_CTX *ctx, ssh_credentials &credentials, const str
     csio::io_context context{1};
     csio::tcp_socket socket(context);
     if (run(context, dial(context, socket, client.host, client.port))) return transport_lost;
-    enable_keepalive(socket);
+    configure_ssh_socket(socket);
     const auto fd = static_cast<WS_SOCKET_T>(socket.native_handle());
 #ifdef _WIN32
     u_long mode = 1;
@@ -276,7 +278,8 @@ static int ssh_attempt(WOLFSSH_CTX *ctx, ssh_credentials &credentials, const str
         if (left <= 0 || !wait_ssh(ssh, err == WS_WANT_WRITE, int(left))) return transport_lost;
     }
     if (!client.reconnect) credentials.clear();
-    return handler(context, socket, ssh, ready);
+    ssh_channel_stream channel(socket, ssh);
+    return handler(context, channel, ready);
 }
 
 int with_ssh(const ssh_options &client, const str &command, ssh_handler handler, bool (*stopped)()) {

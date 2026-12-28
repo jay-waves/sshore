@@ -4,26 +4,12 @@
 #include <boost/capy/io/read.hpp>
 #include <boost/capy/io/write.hpp>
 #include <iostream>
-#ifndef _WIN32
-#include <boost/corosio/posix_stream_descriptor.hpp>
-#include <unistd.h>
-#endif
 
 namespace ssho {
 export_link::export_link(csio::io_context &ctx, bool input_only) : context(ctx) {
-#ifdef _WIN32
-    pipes.emplace();
+    pipes.emplace(ctx, input_only);
     input = capy::any_read_stream(&*pipes);
     if (!input_only) output = capy::any_write_stream(&*pipes);
-#else
-    auto attach = [&](int fd) {
-        csio::posix_stream_descriptor stream(ctx);
-        if (auto ec = stream.assign(fd)) throw std::system_error(ec);
-        return stream;
-    };
-    input = capy::any_read_stream(attach(STDIN_FILENO));
-    if (!input_only) output = capy::any_write_stream(attach(STDOUT_FILENO));
-#endif
 }
 
 bool export_link::announce(str_view point) {

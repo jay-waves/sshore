@@ -2,6 +2,7 @@
 
 #include "byte_order.hpp"
 #include "coroutines.hpp"
+#include "probes.hpp"
 
 #include <boost/capy/cond.hpp>
 #include <boost/capy/ex/async_event.hpp>
@@ -70,11 +71,13 @@ task<results<>> copy_socket_to_stream(Socket &socket, Stream &stream, relay_shut
         if (read_error) {
             co_return {read_error};
         }
+        SSHO_PROBE(begin, tcp_relay, 0, stream.id(), count);
         auto [write_error, written] =
             co_await capy::write(stream, capy::const_buffer(buffer.data(), count));
         if (write_error || written != count) {
             co_return {write_error ? write_error : std::make_error_code(std::errc::io_error)};
         }
+        SSHO_PROBE(end, tcp_relay, 0, stream.id(), written);
     }
 }
 
@@ -92,11 +95,13 @@ task<results<>> copy_stream_to_socket(Socket &socket, Stream &stream, relay_shut
         if (read_error) {
             co_return {read_error};
         }
+        SSHO_PROBE(begin, tcp_relay, 1, stream.id(), count);
         auto [write_error, written] =
             co_await capy::write(socket, capy::const_buffer(buffer.data(), count));
         if (write_error || written != count) {
             co_return {write_error ? write_error : std::make_error_code(std::errc::io_error)};
         }
+        SSHO_PROBE(end, tcp_relay, 1, stream.id(), written);
     }
 }
 

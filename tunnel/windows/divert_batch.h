@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
-#include <ranges>
 #include <span>
 #include <vector>
 
@@ -25,7 +24,7 @@ struct tuple {
 struct datagram {
     packet context;
     tuple tuple;
-    uint32_t offset, size, run;
+    uint32_t offset, size;
 };
 static_assert(sizeof(datagram) == 112);
 
@@ -53,13 +52,6 @@ inline divert_batch pack_divert_batch(uint8_t *data, std::span<const uint32_t> s
         dst += packets[i].length;
     }
     return batch;
-}
-
-// Keep receive order. Only the first descriptor of each run carries its length.
-inline void group_datagrams(std::span<datagram> packets) {
-    auto sameFlow = [](const datagram &a, const datagram &b) { return a.tuple == b.tuple; };
-    for (auto run : packets | std::views::chunk_by(sameFlow))
-        run.front().run = static_cast<uint32_t>(run.size());
 }
 
 using divert_reply = reply<datagram>;

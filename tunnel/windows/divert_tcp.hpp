@@ -2,11 +2,7 @@
 
 #include <windows.h>
 
-#include <condition_variable>
 #include <cstdint>
-#include <deque>
-#include <mutex>
-#include <thread>
 #include <vector>
 
 #include "divert.hpp"
@@ -28,19 +24,13 @@ public:
 
     uint16_t claim(uint16_t reflected_port);
     void finish(uint16_t reflected_port);
-    bool receive_udp(udp_packet *packet);
-    void stop();
+    task<results<UINT>> receive(csio::win_object_handle &event, std::span<uint8_t> data,
+                                datagram *packets);
     DWORD send_udp(size_t lane, const udp_packet &packet, std::span<const uint8_t> payload);
 
 private:
     HANDLE handle_ = INVALID_HANDLE_VALUE;
     divert::routes *routes_ = nullptr;
-    std::thread pump_;
-    std::mutex udp_mutex_;
-    std::condition_variable udp_ready_;
-    std::deque<udp_packet> udp_queue_;
-    bool stopping_ = false;
-    bool shutdown_ = false;
 };
 
 } // namespace ssho

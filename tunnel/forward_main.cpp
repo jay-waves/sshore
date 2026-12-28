@@ -14,7 +14,7 @@ int serve_tunnel(const tunnel_options &options) {
         return *result;
     if (options.peer) {
         csio::io_context context{1};
-        stdio_stream transport;
+        stdio_stream transport(context);
         tunnel_setup setup;
         return run(context, run_tunnel_server(context, transport, setup, nullptr));
     }

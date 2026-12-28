@@ -3,7 +3,8 @@
 #include "tunnel_client.hpp"
 #include <boost/corosio/tcp_acceptor.hpp>
 #include <spdlog/spdlog.h>
-#include <stop_token>
+#include <boost/corosio/udp_socket.hpp>
+#include <fcntl.h>
 #include "ebpf_tunnel.hpp"
 #include "tunnel_pool.hpp"
 #include <unistd.h>
@@ -29,16 +30,27 @@ inline error_code send_reply(capture_type &capture, const udp_route &route, std:
 }
 
 inline void release_route(capture_type &capture, const udp_route &route) { capture.release_udp(route); }
-inline void stop_capture(capture_type &) {}
 inline void finish_claim(capture_type &, u16) {}
 
-inline void receive_packets(capture_type &capture, std::stop_token stop, auto deliver) {
+inline bool needs_pump(u8 mask) { return (mask & 2) != 0; }
+
+task<results<>> receive_packets(csio::io_context &context, capture_type &capture, auto deliver) {
+    // Corosio owns the readiness descriptor. Replies still use the original socket.
+    csio::udp_socket reader(context);
+    const int fd = fcntl(capture.udp_socket(), F_DUPFD_CLOEXEC, 0);
+    if (fd < 0)
+        co_return {error_code(errno, std::generic_category())};
+    if (auto error = reader.assign(fd)) {
+        close(fd);
+        co_return {error};
+    }
     vec<udp_packet> packets;
-    while (!stop.stop_requested()) {
-        if (auto error = capture.receive_udp_batch(&packets); error) {
-            spdlog::error("eBPF UDP packet pump failed: {}", error.message());
-            return;
-        }
+    for (;;) {
+        auto [error] = co_await reader.wait(csio::wait_type::read);
+        if (error)
+            co_return {error};
+        if (auto ec = capture.receive_udp_batch(&packets))
+            co_return {ec};
         for (auto &packet : packets)
             deliver(std::move(packet));
     }

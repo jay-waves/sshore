@@ -106,12 +106,12 @@ int run_mount(int argc, char **argv) {
     if (point.starts_with('-'))
         throw std::invalid_argument("Invalid mount point");
     std::string identity;
-    return with_ssh(client, "ssho-export", [&](auto &context, auto &socket, ssh_session session, bool &ready) {
+    return with_ssh(client, "ssho-export", [&](auto &context, auto &channel, bool &ready) {
         if (ready && managed && mount_stopped())
             return 0;
-        ssho::mount_client remote(context, socket, session, root, writable);
+        ssho::mount_client remote(context, channel, root, writable);
         const auto &hostname = remote.remote_hostname();
-        const auto description = "prepare " + hostname + " " + socket.remote_endpoint().address().to_string()
+        const auto description = "prepare " + hostname + " " + channel.remote_endpoint().address().to_string()
             + (remote.uses_windows_paths() ? " windows\n" : " unix\n") + remote.remote_home()
             + "\n" + remote.remote_root();
         if (!ready) {

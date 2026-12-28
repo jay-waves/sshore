@@ -26,7 +26,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-func nativeSSHCommand(t *testing.T, ctx context.Context, worker string) (*exec.Cmd, *testSSHD) {
+func nativeSSHCommand(t testing.TB, ctx context.Context, worker string) (*exec.Cmd, *testSSHD) {
 	t.Helper()
 	config := &ssh.ServerConfig{PasswordCallback: func(_ ssh.ConnMetadata, secret []byte) (*ssh.Permissions, error) {
 		if !bytes.Equal(secret, []byte("test")) {

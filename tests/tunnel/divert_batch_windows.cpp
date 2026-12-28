@@ -23,15 +23,6 @@ TEST_CASE("tunnel-divert-batch: packet gaps preserve UDP data") {
     REQUIRE_FALSE(std::memcmp(dropped.data, expected, sizeof expected));
 }
 
-TEST_CASE("tunnel-divert-batch: group consecutive matching routes") {
-    datagram packets[5]{};
-    packets[2].tuple.sport = 53;
-    group_datagrams(packets);
-    REQUIRE(packets[0].run == 2);
-    REQUIRE(packets[2].run == 1);
-    REQUIRE(packets[3].run == 2);
-}
-
 TEST_CASE("tunnel-divert-batch: replies preserve headers, payloads and interfaces") {
     packet kept[2]{};
     // Empty datagrams need a real header. A later batch uses separate

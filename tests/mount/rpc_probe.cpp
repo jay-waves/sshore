@@ -120,7 +120,7 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
 
 int probe_rpc(bool readonly) {
     csio::io_context context{1};
-    stdio_stream stream;
+    stdio_stream stream(context);
     return run(context, exercise(stream, readonly));
 }
 } // namespace ssho

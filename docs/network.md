@@ -109,6 +109,13 @@ It intercepts only reserved address and protocol pairs. SSH tunnels require dire
 peers. The [setup exchange](../tunnel/tunnel_start.hpp) checks roles and protocol choices
 before traffic starts. Yamux multiplexes individual flows over the connection.
 
+Mount and tunnel share [SSH setup](../common/ssh_client.cpp), the
+[channel stream](../common/ssh_channel_stream.hpp) and the [stdio adapter](../common/stdio_stream.hpp).
+The capture executor drives TCP accepts and packet batches. Linux waits on the UDP socket
+before `recvmmsg`. Windows waits for overlapped WinDivert receives. Each UDP flow has a
+bounded backlog so a flow waiting for Yamux credit does not stall unrelated flows.
+See the [tunnel benchmark](benchmark.md#native-ssh-tunnel).
+
 For a reverse tunnel the [local daemon](../cmd/ssho/daemon_tasks.go) registers the task
 and [starts the forwarder](../cmd/ssho/tun.go). The forwarder runs the remote capture worker
 through SSH exec. The capture worker confirms setup after opening the listener and capture

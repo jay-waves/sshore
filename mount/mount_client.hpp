@@ -3,8 +3,6 @@
 #include "coroutines.hpp"
 #include "mount_cache.hpp"
 #include "mount_scheduler.hpp"
-#include <boost/corosio/tcp_socket.hpp>
-#include "ssh_fwd.hpp"
 #include <cstdint>
 #include <memory>
 #include <expected>
@@ -14,6 +12,7 @@
 #include <stop_token>
 
 namespace ssho {
+class ssh_channel_stream;
 namespace rpc { class request; struct response; }
 using file_id = u64;
 
@@ -31,7 +30,7 @@ struct attribute_update {
 
 class mount_client {
     csio::io_context &context;
-    csio::tcp_socket *socket;
+    bool over_ssh() const noexcept;
     struct connection;
     box<connection> wire;
     using callback = std::function<void(u32, rpc::response &)>;
@@ -77,7 +76,7 @@ class mount_client {
 
   public:
     ~mount_client();
-    mount_client(csio::io_context &, csio::tcp_socket &, ssh_session, const str &, bool writable);
+    mount_client(csio::io_context &, ssh_channel_stream &, const str &, bool writable);
     mount_client(csio::io_context &, int (*read_stream)(void *, u32));
     const str &remote_root() const { return root; }
     const str &remote_hostname() const { return hostname; }

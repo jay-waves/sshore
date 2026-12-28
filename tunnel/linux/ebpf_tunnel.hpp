@@ -3,11 +3,9 @@
 #include <array>
 #include <compare>
 #include <cstdint>
-#include <mutex>
 #include <span>
 #include <string>
 #include <system_error>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -26,43 +24,34 @@ struct ssho_udp_binding {
     uint64_t cookie;
     uint8_t ip[4], relay[4];
     uint16_t port;
-    bool operator==(const ssho_udp_binding &) const = default;
-    auto operator<=>(const ssho_udp_binding &other) const {
-        return std::tie(cookie, ip, relay, port) <=>
-               std::tie(other.cookie, other.ip, other.relay, other.port);
-    }
+    auto operator<=>(const ssho_udp_binding &) const = default;
 };
 
 struct ssho_udp_key {
     ssho_udp_binding binding;
     uint8_t peer[4];
     uint16_t source;
-    bool operator==(const ssho_udp_key &) const = default;
-    auto operator<=>(const ssho_udp_key &other) const {
-        return std::tie(binding, peer, source) <=>
-               std::tie(other.binding, other.peer, other.source);
-    }
+    auto operator<=>(const ssho_udp_key &) const = default;
 };
 
 struct ssho_udp_input {
-    uint8_t *head;
-    uint8_t *tail;
+    uint8_t *data;
     ssho_udp_key key;
-    uint32_t size, run;
+    uint32_t size;
 };
 
 using ssho_udp_reply = reply<ssho_udp_key>;
 static_assert(sizeof(ssho_udp_binding) == 24);
 static_assert(sizeof(ssho_udp_key) == 32);
-static_assert(sizeof(ssho_udp_input) == 56);
+static_assert(sizeof(ssho_udp_input) == 48);
 static_assert(sizeof(ssho_udp_reply) == 48);
 
-int ssho_listen_pair(const char *target, uint16_t port, int *fds);
+int ssho_listen_pair(uint16_t port, int *fds);
 int ssho_bpf_open(const char *path, uint16_t port, redirect **out);
 void ssho_bpf_close(redirect *redirect);
 int ssho_bpf_update(redirect *redirect, const uint8_t *ip, uint8_t protocol, int enabled);
 int ssho_bpf_resolve(redirect *redirect, const uint8_t *ip, uint16_t relay_port, ssho_route *route);
-int ssho_receive_batch(int fd, ssho_udp_input *slots, size_t count, size_t head);
+int ssho_receive_batch(int fd, ssho_udp_input *slots, size_t count);
 void ssho_bpf_route_udp(redirect *redirect, ssho_udp_input *slots, size_t count);
 void ssho_bpf_release_udp(redirect *redirect, const ssho_udp_binding *binding);
 size_t ssho_bpf_send_udp(redirect *redirect, int fd, ssho_udp_reply *const *items, size_t count);
@@ -78,7 +67,6 @@ struct ebpf_tcp_route {
 struct ebpf_udp_datagram {
     ssho_udp_key route{};
     vec<u8> payload;
-    uint32_t run = 0;
 };
 
 class ebpf_tunnel final {
@@ -89,14 +77,8 @@ public:
     ebpf_tunnel(const ebpf_tunnel &) = delete;
     ebpf_tunnel &operator=(const ebpf_tunnel &) = delete;
 
-    int tcp_listener() const noexcept {
-        return tcp_listener_;
-    }
     int udp_socket() const noexcept {
         return udp_socket_;
-    }
-    uint16_t relay_port() const noexcept {
-        return relay_port_;
     }
     int release_tcp_listener() noexcept {
         return std::exchange(tcp_listener_, -1);
@@ -116,8 +98,8 @@ private:
     redirect *redirect_ = nullptr;
     int tcp_listener_ = -1;
     int udp_socket_ = -1;
-    uint16_t relay_port_ = 0;
-    mutable std::mutex mutex_;
+    // Only the UDP reader touches the receive slab.
+    vec<u8> receive_storage_;
 };
 
 } // namespace ssho
