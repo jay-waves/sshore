@@ -102,12 +102,20 @@ mount_client::transfer_result mount_client::transfer_window(file_id file, u64 of
     return {prefix.count, prefix.eof};
 }
 
+void mount_client::invalidate_reads() {
+    // Different handles and hard links may refer to the same file. Invalidate
+    // before sending, including when only part of a batch ultimately succeeds.
+    ++generation;
+    reads.clear();
+}
+
 int mount_client::write(file_id handle, u64 offset, const char *data, size_t size) {
     if (!writable)
         return -EROFS;
     size_t done = 0;
     while (done < size) {
         auto guard = queue.acquire(true);
+        invalidate_reads();
         auto batch = transfer_window(handle, offset + done, span(data + done, size - done));
         if (batch.count < 0)
             return batch.count;
@@ -124,12 +132,11 @@ int mount_client::read(file_id handle, u64 offset, char *out, size_t size) {
     const auto epoch = generation;
     vec<char> ahead;
     const auto requested = size;
-    if (!writable) {
-        if (reads.copy(handle, offset, {out, size}))
-            return static_cast<int>(size);
-        size = reads.read_size(handle, offset, requested);
-        if (size > requested) ahead = reads.take_buffer(size);
-    }
+    if (reads.copy(handle, offset, {out, size}))
+        return static_cast<int>(size);
+    size = reads.read_size(handle, offset, requested);
+    if (writable) reads.forget(handle);
+    if (size > requested) ahead = reads.take_buffer(size);
     auto *dst = ahead.empty() ? out : ahead.data();
     size_t done = 0;
     while (size) {
@@ -151,12 +158,14 @@ int mount_client::read(file_id handle, u64 offset, char *out, size_t size) {
         std::copy_n(dst, delivered, out);
         if (epoch == generation && done >= 4096) {
             ahead.resize(done);
-            reads.publish(handle, offset, std::move(ahead));
+            reads.publish(handle, offset, std::move(ahead), writable ? delivered : 0);
         }
         return static_cast<int>(delivered);
     }
-    if (!writable && done >= 4096 && epoch == generation)
-        reads.remember(handle, offset, {out, done});
+    if (done >= 4096 && epoch == generation) {
+        if (writable) reads.observe(handle, offset, done);
+        else reads.remember(handle, offset, {out, done});
+    }
     return static_cast<int>(done);
 }
 

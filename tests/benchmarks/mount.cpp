@@ -113,7 +113,7 @@ void measure(mount_client &remote, str_view scenario, usize count, bool solo) {
         throw std::runtime_error("cannot open bulk file after watch");
     str buffer(2 << 20, 0);
     auto read = [&] { return remote.read(file, 0, buffer.data(), buffer.size()) == int(buffer.size()); };
-    if (scenario == "ro-sequential") {
+    if (scenario == "sequential" || scenario == "ro-sequential") {
         str expected(buffer.size(), 0);
         if (!std::ifstream("bulk", std::ios::binary).read(expected.data(), expected.size()))
             throw std::runtime_error("missing bulk fixture");

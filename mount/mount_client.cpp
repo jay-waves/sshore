@@ -378,6 +378,7 @@ int mount_client::read_directory(const str &path, listing *items, std::stop_toke
 int mount_client::open(const str &path, file_id &handle, int flags, unsigned mode, intent use) {
     if (!writable && flags != O_RDONLY) return -EROFS;
     auto guard = queue.acquire();
+    if (flags & O_TRUNC) invalidate_reads();
     auto subscription = watch(mount_parent(path));
     const auto epoch = generation;
     u32 access = flags & O_RDWR ? rpc::read | rpc::write : flags & O_WRONLY ? rpc::write : rpc::read;
@@ -516,6 +517,7 @@ int mount_client::setattr(const char *path, file_id file, attribute_update chang
     if (fields & rpc::attr_times) req.number(change.atime.value_or(0)).number(change.mtime.value_or(0));
     auto guard = queue.acquire();
     opt<attrs> value;
+    if (change.size) invalidate_reads();
     int rc = call(std::move(req), [&](u32, response &r) { value = describe(r); });
     if (rc || !updated) return rc;
     if (!value) return -EIO;

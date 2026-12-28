@@ -65,12 +65,17 @@ and expiry rules. Larger requests still use READ to check for growth. Only the m
 inline handle can defer CLOSE until the next prefetch OPEN or disconnect. Windows metadata-only
 opens skip prefetch. Writable mounts keep explicit READ and CLOSE operations.
 
-On read-only mounts, a cache miss of at least 4 KiB starting at the end of a live
-window on the same handle can double that window up to 128 KiB. The first miss
+In both modes, consecutive reads of at least 4 KiB on the same handle can double
+the request size up to 128 KiB. The first miss
 requests the caller's size. Larger requests retain their normal batching. The
 [client](../mount/mount_transfer.cpp) returns only the requested prefix and moves
 the buffer into the cache if no invalidation occurred during the transfer.
-Skipping ahead can leave unused bytes in the eight-window cache until expiry.
+On writable mounts the first read records only the position and length. The next
+contiguous request can grow. Unread bytes expire after 10 ms, with no renewal on
+hits. A seek drops the window. Before each WRITE batch, truncating OPEN or size
+SETATTR, the client clears all eight windows and increments the generation under
+the session lock. This covers aliases, partial writes and lost mutation replies.
+Changes from outside the session do not participate in this invalidation.
 
 A directory creation sends the directory flag and path. LOOKUP sends a byte
 selector and target. REMOVE and RENAME prefix their paths with one boolean byte for
@@ -105,7 +110,8 @@ DATA and WRITE set bit 31 of the string length when compressed. The lower bits c
 wire bytes, including the big-endian decoded length and checksummed Snappy blocks.
 Offsets refer to uncompressed bytes. The EOF marker sits outside the string.
 The [codec](../mount/snappy_frame.cpp) skips blocks under 1 KiB and sends plain data
-when framing would erase the savings.
+when framing would erase the savings. It defers copying raw blocks and calculating
+checksums until the complete frame is known to be smaller.
 
 The [stream scenario](../tests/mount/stream.cpp) drives a real exporter
 through pipes. [TestNativeMountOpenStat](../tests/integration/mount_native_test.go) runs

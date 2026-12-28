@@ -60,6 +60,7 @@ class mount_client {
     filesystem_space volume{};
     steady_clock::time_point volume_expires{};
     read_cache<file_id> reads;
+    void invalidate_reads();
     struct transfer_result {
         int count;
         bool eof;

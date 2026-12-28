@@ -25,20 +25,29 @@ void encode_snappy(std::string_view data, std::string &frame, size_t prefix) {
         auto *out = base + prefix;
         std::memcpy(out, identifier.data(), identifier.size());
         out += identifier.size();
-        while (!data.empty()) {
-            const auto block = data.substr(0, block_size);
-            data.remove_prefix(block.size());
+        for (auto remaining = data; !remaining.empty();) {
+            const auto block = remaining.substr(0, block_size);
+            remaining.remove_prefix(block.size());
             size_t size;
             snappy::RawCompress(block.data(), block.size(), out + 8, &size);
             const bool raw = size >= block.size() - block.size() / 8;
-            if (raw) {
-                size = block.size();
-                std::memcpy(out + 8, block.data(), size);
-            }
+            if (raw) size = block.size();
             // Type followed by little-endian 24-bit length including CRC.
             store_uint<std::endian::little>(out, (uint32_t(size + 4) << 8) | uint32_t(raw));
-            store_uint<std::endian::little>(out + 4, checksum(block));
             out += 8 + size;
+        }
+        // Plain DATA and WRITE use the original bytes. Only materialize raw
+        // chunks and compute checksums if the complete frame saves space.
+        if (size_t(out - base) - prefix + sizeof(uint32_t) >= data.size())
+            return size_t(0);
+        auto *chunk = base + prefix + identifier.size();
+        while (!data.empty()) {
+            const auto block = data.substr(0, block_size);
+            data.remove_prefix(block.size());
+            const auto header = load_uint<uint32_t, std::endian::little>(chunk);
+            if (header & 1) std::memcpy(chunk + 8, block.data(), block.size());
+            store_uint<std::endian::little>(chunk + 4, checksum(block));
+            chunk += 4 + (header >> 8);
         }
         return size_t(out - base);
     });
@@ -88,7 +97,7 @@ bool compress_payload(std::string_view data, std::string &wire, size_t prefix) {
     if (data.size() < 1024 || data.size() > transfer_block)
         return false;
     encode_snappy(data, wire, prefix + sizeof(uint32_t));
-    if (wire.size() - prefix >= data.size())
+    if (wire.empty())
         return false;
     store_uint(wire.data() + prefix, uint32_t(data.size()));
     return true;

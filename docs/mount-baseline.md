@@ -31,7 +31,37 @@ each callback into blocks of up to 256 KiB and waits for the batch. A callback o
 Measure callback sizes and outstanding reads during bulk transfer before tuning the
 window. The aggregate READ count includes the small-file and stream cases.
 
-## Adaptive sequential reads
+## Default writable mount
+
+The [WinFsp benchmark](../tests/integration/mount_windows_test.go) measures reads and
+writes on the same writable mount first, then repeats reads on a read-only mount.
+The table uses **only writable results**, three Windows x64 Release runs per version
+with the same harness. The baseline is 2d46595. Each value is the median of the
+corresponding statistic across runs.
+
+| Metric | Before | Forward-only read-ahead and deferred Snappy framing |
+| --- | ---: | ---: |
+| READs per run | 9,600 | 2,304 |
+| 4 KiB p50 ms | 0.919 | 0.943 |
+| 256 KiB ifstream p50 / p99 ms | 13.272 / 17.332 | 5.474 / 7.210 |
+| 256 KiB ReadFile p50 ms | 3.661 | 3.410 |
+| 64 MiB read / write MiB/s | 61.8 / 77.5 | 67.5 / 79.8 |
+
+The main improvement is sequential small reads. The 4 KiB case opens a different
+file for each read. Bulk read and write ranges overlap across versions and remain
+below the gigabit target. These runs do not isolate the codec's contribution.
+
+For the default writable pipe workload, run the following from a Linux filesystem.
+
+```bash
+"$bin/ssho-mount-bench" "$bin/ssho-export" solo-sequential 100
+```
+
+The USDT collector counted 2,100 READs for 100 scans of 2 MiB in 4 KiB calls.
+The [transfer probe](../tests/mount/probe.cpp) covers another handle writing into
+the next page, truncation by path or open, and expiry after an external write.
+
+## Read-only adaptive sequential reads
 
 Three Windows runs after adding read-ahead, using the same mounted workload as above.
 The 256 KiB stream case reads through MSVC ifstream in small pieces. It accounts for

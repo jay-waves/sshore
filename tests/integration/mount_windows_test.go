@@ -423,13 +423,15 @@ func TestWindowsMountBenchmark(t *testing.T) {
 		}
 	}
 	run("prepare", root)
-	for _, mode := range []string{"read", "write"} {
-		mount := startWindowsMount(t, root, "~", filepath.Join(t.TempDir(), "mnt"), mode == "read")
-		run(mode, mount.destination)
-		mount.stop()
-		if mode == "read" {
-			t.Logf("read mount requests: OPEN=%d READ=%d", mount.handler.opens.Load(), mount.handler.reads.Load())
+	for _, readOnly := range []bool{false, true} {
+		mount := startWindowsMount(t, root, "~", filepath.Join(t.TempDir(), "mnt"), readOnly)
+		t.Logf("mount readOnly=%t", readOnly)
+		run("read", mount.destination)
+		t.Logf("read mount requests: OPEN=%d READ=%d", mount.handler.opens.Load(), mount.handler.reads.Load())
+		if !readOnly {
+			run("write", mount.destination)
 		}
+		mount.stop()
 	}
 	run("verify", root)
 }

@@ -47,28 +47,34 @@ class read_cache {
         u64 start{};
         vec<char> bytes;
         steady_clock::time_point expires;
+        size_t consumed{}; // Nonzero for a forward-only window on a writable mount.
     };
     arr<window, 8> windows{};
     size_t next{};
 
-    window &insert(Handle owner, u64 offset) {
+    window &insert(Handle owner, u64 offset, size_t consumed = 0) {
         auto &block = windows[next++ % windows.size()];
         block.owner = owner;
         block.start = offset;
-        // Watch overflow, eviction and hard-link writes can all hide a change.
-        block.expires = steady_clock::now() + std::chrono::seconds(1);
+        block.consumed = consumed;
+        // External writers bypass local invalidation. Bound the lifetime of
+        // unread bytes without extending it on cache hits.
+        block.expires = steady_clock::now() +
+            (consumed ? std::chrono::milliseconds(10) : std::chrono::seconds(1));
         return block;
     }
 
   public:
-    bool copy(Handle owner, u64 offset, std::span<char> out) const {
+    bool copy(Handle owner, u64 offset, std::span<char> out) {
         const auto now = steady_clock::now();
-        for (const auto &[file, start, bytes, expires] : windows) {
+        for (auto &[file, start, bytes, expires, consumed] : windows) {
             if (file != owner || offset < start || now >= expires)
                 continue;
             const auto delta = offset - start;
+            if (consumed && delta != consumed) continue;
             if (delta <= bytes.size() && out.size() <= bytes.size() - delta) {
                 std::copy_n(bytes.data() + delta, out.size(), out.data());
+                if (consumed) consumed += out.size();
                 return true;
             }
         }
@@ -78,9 +84,10 @@ class read_cache {
     size_t read_size(Handle owner, u64 offset, size_t requested) const {
         if (requested < 4096 || requested >= limit) return requested;
         const auto now = steady_clock::now();
-        for (const auto &[file, start, bytes, expires] : windows) {
-            if (file == owner && now < expires && offset > start && offset - start == bytes.size())
-                return std::max(requested, std::min(limit, bytes.size() * 2));
+        for (const auto &[file, start, bytes, expires, consumed] : windows) {
+            const auto length = consumed ? consumed : bytes.size();
+            if (file == owner && now < expires && offset > start && offset - start == length)
+                return std::max(requested, std::min(limit, length * 2));
         }
         return requested;
     }
@@ -100,8 +107,17 @@ class read_cache {
         return bytes;
     }
 
-    void publish(Handle owner, u64 offset, vec<char> bytes) {
-        insert(owner, offset).bytes = std::move(bytes);
+    void publish(Handle owner, u64 offset, vec<char> bytes, size_t consumed = 0) {
+        insert(owner, offset, consumed).bytes = std::move(bytes);
+    }
+
+    void observe(Handle owner, u64 offset, size_t delivered) {
+        if (delivered < limit)
+            insert(owner, offset, delivered).bytes.clear();
+    }
+
+    void clear() {
+        for (auto &block : windows) block.owner = {};
     }
 
     void forget(Handle owner) {

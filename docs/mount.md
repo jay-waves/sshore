@@ -13,6 +13,13 @@ Windows selects a drive from Z down to D and mirrors the selected subtree.
 The default allows writes and deletion. Use --read-only to disable mutations.
 The remote tree must be trusted. The export resolves requests from an open root handle.
 
+Small sequential reads on the default mount can grow to 128 KiB per request.
+Only the next contiguous read on that handle can consume the remaining bytes.
+Writes and truncations through this mount discard pending read-ahead on all handles.
+Other clients and server-side writers can change bytes already in flight or prefetched.
+Unread data expires 10 ms after the client receives it. Reopening or reading back at
+an earlier offset goes to the server. Writes still wait for the exporter to reply.
+
 ## Reverse mounts
 
 With `ssho mount local HOST`, the remote mount appears under `~/n/<client-hostname>` on Linux.
@@ -112,5 +119,5 @@ only prefetch children visited in the last 30 days. Direct daemon mounts keep ha
 in the user's cache by account, SSH destination, user and export root. Reverse mounts use
 session history.
 
-Writable mounts bypass these caches. Closing stdin requests shutdown. Direct mounts reconnect after
-transport loss. Reverse mounts exit.
+Writable mounts bypass the attribute and directory caches. Closing stdin requests shutdown.
+Direct mounts reconnect after transport loss. Reverse mounts exit.

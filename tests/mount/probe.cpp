@@ -8,11 +8,13 @@
 #include <cstdlib>
 #include <chrono>
 #include <format>
+#include <fstream>
 #include <iostream>
 #include <future>
 #include <fcntl.h>
 #include <cerrno>
 #include <stdexcept>
+#include <thread>
 
 namespace ssho {
 void probe_watch(mount_client &, str_view);
@@ -274,6 +276,39 @@ static void check_transfer(mount_client &remote) {
         remote.read(file, 0, buffer.data(), 5) != 5 ||
         !buffer.starts_with(str_view(data).substr(0, 5)))
         throw std::runtime_error("append or seek after EOF failed");
+    file_id reader{};
+    if (remote.open("/bulk", reader)) throw std::runtime_error("open second handle");
+    auto prime = [&] {
+        if (remote.read(reader, 0, buffer.data(), 4096) != 4096 ||
+            remote.read(reader, 4096, buffer.data(), 4096) != 4096)
+            throw std::runtime_error("cannot prime writable read-ahead");
+    };
+    prime();
+    if (remote.write(file, 8192, "XY", 2) != 2 ||
+        remote.read(reader, 8192, buffer.data(), 2) != 2 || !buffer.starts_with("XY"))
+        throw std::runtime_error("stale read-ahead after cross-handle write");
+    prime();
+    {
+        std::fstream external("bulk", std::ios::binary | std::ios::in | std::ios::out);
+        external.exceptions(std::ios::badbit | std::ios::failbit);
+        external.seekp(8192).write("AB", 2);
+        external.close();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    if (remote.read(reader, 8192, buffer.data(), 2) != 2 || !buffer.starts_with("AB"))
+        throw std::runtime_error("expired read-ahead hid external write");
+    prime();
+    if (remote.truncate("/bulk", 8192) || remote.read(reader, 8192, buffer.data(), 2) != 0)
+        throw std::runtime_error("stale read-ahead after path truncate");
+    if (remote.write(file, 8192, "XY", 2) != 2)
+        throw std::runtime_error("cannot extend file after truncate");
+    prime();
+    file_id truncator{};
+    if (remote.open("/bulk", truncator, O_WRONLY | O_TRUNC) ||
+        remote.read(reader, 8192, buffer.data(), 2) != 0)
+        throw std::runtime_error("stale read after truncating open");
+    remote.close(truncator);
+    remote.close(reader);
     remote.close(file);
     if (remote.mkdir("/listing", 0700))
         throw std::runtime_error("cannot create listing directory");

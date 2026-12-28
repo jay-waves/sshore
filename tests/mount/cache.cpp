@@ -3,6 +3,24 @@
 
 using namespace ssho;
 
+TEST_CASE("mount-cache: writable streams never replay delivered data") {
+    read_cache<int> cache;
+    cache.observe(1, 0, 4096);
+    char out[2]{};
+    CHECK_FALSE(cache.copy(1, 0, out));
+    auto bytes = cache.take_buffer(8192);
+    bytes[4096] = 'x';
+    cache.publish(2, 4096, std::move(bytes), 4096);
+    CHECK_FALSE(cache.copy(2, 4096, out));
+    CHECK_FALSE(cache.copy(2, 8193, out));
+    REQUIRE(cache.copy(2, 8192, out));
+    CHECK(out[0] == 'x');
+    CHECK_FALSE(cache.copy(2, 8192, out));
+    cache.clear();
+    CHECK_FALSE(cache.copy(2, 8194, out));
+    CHECK(cache.read_size(1, 4096, 4096) == 4096);
+}
+
 TEST_CASE("mount-cache: grow only adjacent reads on a live handle") {
     read_cache<int> cache;
     std::string data(128 * 1024, 'a');
