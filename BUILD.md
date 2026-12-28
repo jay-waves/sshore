@@ -122,6 +122,8 @@ handshake and 60-second half-close timers. Run them explicitly with
 `target/windows-x64/bin/ssho-native-tests.exe --no-skip --test-case='tunnel-deadline*'`
 or the corresponding Linux executable.
 
+### Integration tests
+
 Run the same local suites as CI without Docker, a system SSH server or a mounted filesystem.
 Use the matching preset and build directory on Linux.
 
@@ -134,6 +136,17 @@ The [SSH tunnel suite](tests/integration/tunnel_ssh_test.go) runs both native wo
 over loopback for forward TCP. A test peer handles reverse capture acknowledgements
 without installing capture rules. [Linux lease tests](tests/tunnel/pool_linux.cpp)
 use a temporary registry and kernel file locks.
+
+On Ubuntu, install `fuse3` and ensure the test user can open `/dev/fuse`. After building
+`integration-local` with the Linux preset, run the real mount tests directly from the build tree.
+CI creates a private mount namespace and drops privileges before running CTest.
+
+```sh
+sudo unshare --mount --propagation private -- \
+  setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+  env HOME="$HOME" PATH="$PATH" ctest --test-dir target/linux-x64 \
+  -R '^integration-fuse$' --output-on-failure --no-tests=error
+```
 
 For optional Linux system tests run `tests/integration/ssh_docker.sh`. The isolated Fedora
 container runs OpenSSH on loopback, real FUSE mounts and terminal tests with delegated cgroups.

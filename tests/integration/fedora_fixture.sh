@@ -59,7 +59,6 @@ mkdir -p "$test_group"
 )
 export PATH="$fixture:$PATH"
 export SSHO_TEST_OPENSSH="$fixture/ssho" SSHO_TEST_CGROUP="$fixture/ssho"
-export SSHO_TEST_MOUNT="$fixture/ssho-mount"
 export SSHO_HOME="$fixture/.ssho" TERM=xterm NO_COLOR=1
 cd /fixture/repo/tests/integration
 /bin/sh -c 'echo $$ > "$1"; shift; exec "$@"' \

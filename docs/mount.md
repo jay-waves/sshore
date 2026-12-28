@@ -72,8 +72,9 @@ SSHO_MOUNTED_BENCH="$bin/ssho-mounted-bench.exe" go test -v -count=3 -tags integ
 
 Set `SSHO_TEST_UNC_ROOT` for `mount-stream-boundaries` to repeat the Windows export checks on a
 share, including a WSL share. The test creates and removes its own subdirectory.
-On Linux, set `SSHO_TEST_MOUNT` to the FUSE worker and run the same shutdown and reverse mount
-tests with `ssho-export` beside the worker.
+On Linux, [run integration-fuse](../BUILD.md#integration-tests) to exercise real FUSE reads,
+writes, shutdown and reverse mount cleanup against a loopback SSH server. The test uses the
+built workers directly and needs no installed ssho package or system sshd.
 
 See [profiling](profiling.md) for the worker summary and Linux probes.
 

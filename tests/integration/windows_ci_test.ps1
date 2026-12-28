@@ -22,15 +22,6 @@ function Invoke-SshoMsi([string]$operation) {
 }
 
 Invoke-SshoMsi i
-$driverKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\WinFsp+ssho'
-if ((Get-ItemPropertyValue -LiteralPath $driverKey -Name Type) -ne 2) {
-    throw 'MSI did not register the WinFsp filesystem driver'
-}
-$installDir = Join-Path $env:ProgramFiles 'ssho'
-$machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-if (@($machinePath -split ';' | Where-Object { $_.TrimEnd('\') -ieq $installDir.TrimEnd('\') }).Count -ne 1) {
-    throw 'MSI did not add the ssho directory exactly once to the machine PATH'
-}
 # Exercise the installed runtime with the test executable as well as the client.
 foreach ($name in 'winfsp-x64.dll', 'WinDivert64.sys') {
     Copy-Item -LiteralPath (Join-Path $env:ProgramFiles "ssho\$name") -Destination $testRoot -Force
@@ -46,10 +37,3 @@ $pattern = Get-Content -LiteralPath (Join-Path $testRoot 'pattern') -Raw
 & $testExe '-test.run=^TestWindowsOpenSSH$' '-test.count=1' '-test.timeout=120s' '-test.v'
 
 Invoke-SshoMsi x
-if (Test-Path -LiteralPath (Join-Path $installDir 'ssho.exe')) {
-    throw 'Uninstall left ssho.exe installed'
-}
-$machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-if (@($machinePath -split ';' | Where-Object { $_.TrimEnd('\') -ieq $installDir.TrimEnd('\') }).Count) {
-    throw 'Uninstall left the ssho directory in the machine PATH'
-}

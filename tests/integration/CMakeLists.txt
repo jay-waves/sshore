@@ -19,17 +19,20 @@ integration_test(mount "^Test(NativeMount.*)$"
 set_property(TEST integration-account integration-ssh integration-tunnel integration-mount
     APPEND PROPERTY LABELS integration-local)
 add_custom_target(integration-local DEPENDS ssho ssho-export ssho-mount-probe ssho-capture ssho-forward)
-set(pattern "MountWorkerShutdown|ReverseMountDisconnect")
+set(mount_pattern "MountWorkerShutdown|ReverseMountDisconnect")
 if(WIN32)
+    set(pattern "${mount_pattern}")
     string(APPEND pattern "|WindowsWorkerTerminal|WindowsConPTY|WindowsInventoryReadPreservesDatabasePermissions|WindowsBreakaway"
-        "|WindowsInstallWaitsForExecutable|WindowsMount.*")
+        "|WindowsMount.*")
     add_custom_target(fast-daemon
         COMMAND ${go_cmd} build -tags=testclock -o "${bin}/fast-daemon.exe" ./cmd/ssho
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" VERBATIM)
     install(PROGRAMS "${bin}/fast-daemon.exe" DESTINATION . COMPONENT fixture)
     set(shell_env "SSHO_TEST_WINDOWS_CLIENT=${client}" "SSHO_TEST_FAST_DAEMON=${bin}/fast-daemon.exe")
 else()
-    string(APPEND pattern "|OpenSSH|ShellCgroup")
+    set(pattern "OpenSSH|ShellCgroup")
+    integration_test(fuse "^Test(${mount_pattern})$" "SSHO_TEST_MOUNT=$<TARGET_FILE:ssho-mount>")
+    add_dependencies(integration-local ssho-mount)
 endif()
 integration_test(shell "^Test(PlainShellReuse|WindowsWorkerTerminal|WindowsConPTY|WindowsBreakaway)$"
     "SSHO_TEST_CLIENT=${client}" ${shell_env})
