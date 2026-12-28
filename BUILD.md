@@ -76,7 +76,6 @@ Build the integration target to run the two-session ConPTY probe.
 Native mount and tunnel clients use [wolfSSH and wolfCrypt](cmake/WolfSSH.cmake).
 The Go launcher resolves trusted host key fingerprints and unlocks identities. It passes
 private material only on stdin. Upgrade the launcher and native workers together.
-The optional SSH size probes still fetch libssh for comparison.
 See [mount verification](docs/mount.md#verification) for the mount worker and pipeline probe.
 
 Configuration extracts the SDK headers, import library, DLL and signed driver from the pinned
