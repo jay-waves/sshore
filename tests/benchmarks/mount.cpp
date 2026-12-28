@@ -100,7 +100,6 @@ void measure_load(str_view scenario, usize count, bool solo, auto read, auto ope
 }
 
 void measure(mount_client &remote, str_view scenario, usize count, bool solo) {
-    const auto operation = select_operation(scenario);
     if (scenario == "watch-ack") {
         for (usize i = 0; i < std::min(count, watch_limit + 1); ++i)
             fs::create_directory(std::to_string(i));
@@ -114,7 +113,22 @@ void measure(mount_client &remote, str_view scenario, usize count, bool solo) {
         throw std::runtime_error("cannot open bulk file after watch");
     str buffer(2 << 20, 0);
     auto read = [&] { return remote.read(file, 0, buffer.data(), buffer.size()) == int(buffer.size()); };
-    measure_load(scenario, count, solo, read, [&](usize i) { operation(remote, i); });
+    if (scenario == "ro-sequential") {
+        str expected(buffer.size(), 0);
+        if (!std::ifstream("bulk", std::ios::binary).read(expected.data(), expected.size()))
+            throw std::runtime_error("missing bulk fixture");
+        measure_load(scenario, count, solo, read, [&](usize) {
+            constexpr int page = 4096;
+            str actual(expected.size(), 0);
+            for (usize pos = 0; pos < actual.size(); pos += page)
+                if (remote.read(file, pos, actual.data() + pos, page) != page)
+                    throw std::runtime_error("short sequential read");
+            if (actual != expected) throw std::runtime_error("incorrect sequential data");
+        });
+    } else {
+        const auto operation = select_operation(scenario);
+        measure_load(scenario, count, solo, read, [&](usize i) { operation(remote, i); });
+    }
     remote.close(file);
 }
 
@@ -178,7 +192,7 @@ int main(int argc, char **argv) try {
     mount_fixture files;
     fs::current_path(files.root);
     prepare(scenario.contains("watch"));
-    const bool readonly = scenario.contains("watch") || scenario.contains("ro-open-");
+    const bool readonly = scenario.contains("watch") || scenario.contains("ro-");
     with_export(executable, {.readonly = readonly, .samples = count}, [&] { benchmark(scenario, count); });
     return 0;
 } catch (const std::exception &e) {

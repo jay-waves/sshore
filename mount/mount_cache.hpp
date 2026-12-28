@@ -41,6 +41,7 @@ using directory_snapshot = arc<const listing>;
 
 template<class Handle>
 class read_cache {
+    static constexpr size_t limit = 128 * 1024;
     struct window {
         Handle owner{};
         u64 start{};
@@ -49,6 +50,15 @@ class read_cache {
     };
     arr<window, 8> windows{};
     size_t next{};
+
+    window &insert(Handle owner, u64 offset) {
+        auto &block = windows[next++ % windows.size()];
+        block.owner = owner;
+        block.start = offset;
+        // Watch overflow, eviction and hard-link writes can all hide a change.
+        block.expires = steady_clock::now() + std::chrono::seconds(1);
+        return block;
+    }
 
   public:
     bool copy(Handle owner, u64 offset, std::span<char> out) const {
@@ -65,15 +75,33 @@ class read_cache {
         return false;
     }
 
+    size_t read_size(Handle owner, u64 offset, size_t requested) const {
+        if (requested < 4096 || requested >= limit) return requested;
+        const auto now = steady_clock::now();
+        for (const auto &[file, start, bytes, expires] : windows) {
+            if (file == owner && now < expires && offset > start && offset - start == bytes.size())
+                return std::max(requested, std::min(limit, bytes.size() * 2));
+        }
+        return requested;
+    }
+
     void remember(Handle owner, u64 offset, std::span<const char> data) {
-        if (data.empty() || data.size() > 128 * 1024)
+        if (data.empty() || data.size() > limit)
             return;
-        auto &block = windows[next++ % windows.size()];
-        block.bytes.assign(data.begin(), data.end());
-        block.owner = owner;
-        block.start = offset;
-        // Watch overflow, eviction and hard-link writes can all hide a change.
-        block.expires = steady_clock::now() + std::chrono::seconds(1);
+        insert(owner, offset).bytes.assign(data.begin(), data.end());
+    }
+
+    // Keep the in-flight buffer private even if a short read yields the session.
+    vec<char> take_buffer(size_t size) {
+        auto &block = windows[next % windows.size()];
+        block.owner = {};
+        auto bytes = std::move(block.bytes);
+        bytes.resize(size);
+        return bytes;
+    }
+
+    void publish(Handle owner, u64 offset, vec<char> bytes) {
+        insert(owner, offset).bytes = std::move(bytes);
     }
 
     void forget(Handle owner) {

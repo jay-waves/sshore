@@ -122,27 +122,42 @@ int mount_client::read(file_id handle, u64 offset, char *out, size_t size) {
     if (!poll_events())
         return -EIO;
     const auto epoch = generation;
-    if (!writable && reads.copy(handle, offset, {out, size}))
-        return static_cast<int>(size);
-    int done = 0;
+    vec<char> ahead;
+    const auto requested = size;
+    if (!writable) {
+        if (reads.copy(handle, offset, {out, size}))
+            return static_cast<int>(size);
+        size = reads.read_size(handle, offset, requested);
+        if (size > requested) ahead = reads.take_buffer(size);
+    }
+    auto *dst = ahead.empty() ? out : ahead.data();
+    size_t done = 0;
     while (size) {
-        const auto [n, eof] = transfer_window(handle, offset + done, span(out + done, size));
-        if (n < 0)
-            return done ? done : n;
-        if (!n)
+        const auto [n, eof] = transfer_window(handle, offset + done, span(dst + done, size));
+        if (n <= 0) {
+            if (!done) return n;
             break;
+        }
         if (size > 4096)
             queue.completed(session_queue::direction::read, n);
         done += n;
         size -= n;
-        if (eof)
+        if (eof || done >= requested)
             break;
-        if (size)
-            queue.yield(guard, size > 4096);
+        queue.yield(guard, size > 4096);
+    }
+    if (!ahead.empty()) {
+        const auto delivered = std::min(done, requested);
+        std::copy_n(dst, delivered, out);
+        if (epoch == generation && done >= 4096) {
+            ahead.resize(done);
+            reads.publish(handle, offset, std::move(ahead));
+        }
+        return static_cast<int>(delivered);
     }
     if (!writable && done >= 4096 && epoch == generation)
-        reads.remember(handle, offset, {out, static_cast<size_t>(done)});
-    return done;
+        reads.remember(handle, offset, {out, done});
+    return static_cast<int>(done);
 }
 
 } // namespace ssho

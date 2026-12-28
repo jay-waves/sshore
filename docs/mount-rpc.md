@@ -65,6 +65,13 @@ and expiry rules. Larger requests still use READ to check for growth. Only the m
 inline handle can defer CLOSE until the next prefetch OPEN or disconnect. Windows metadata-only
 opens skip prefetch. Writable mounts keep explicit READ and CLOSE operations.
 
+On read-only mounts, a cache miss of at least 4 KiB starting at the end of a live
+window on the same handle can double that window up to 128 KiB. The first miss
+requests the caller's size. Larger requests retain their normal batching. The
+[client](../mount/mount_transfer.cpp) returns only the requested prefix and moves
+the buffer into the cache if no invalidation occurred during the transfer.
+Skipping ahead can leave unused bytes in the eight-window cache until expiry.
+
 A directory creation sends the directory flag and path. LOOKUP sends a byte
 selector and target. REMOVE and RENAME prefix their paths with one boolean byte for
 directory and replacement respectively. SETATTR sends options, target and selected

@@ -3,6 +3,27 @@
 
 using namespace ssho;
 
+TEST_CASE("mount-cache: grow only adjacent reads on a live handle") {
+    read_cache<int> cache;
+    std::string data(128 * 1024, 'a');
+    CHECK(cache.read_size(1, 0, 4096) == 4096);
+    cache.remember(1, 0, {data.data(), 4096});
+    CHECK(cache.read_size(1, 4096, 4096) == 8192);
+    CHECK(cache.read_size(2, 4096, 4096) == 4096);
+    CHECK(cache.read_size(1, 8192, 4096) == 4096);
+    CHECK(cache.read_size(1, 4096, 262144) == 262144);
+    auto buffer = cache.take_buffer(data.size());
+    buffer.back() = 'z';
+    char last{};
+    CHECK_FALSE(cache.copy(1, 4095 + data.size(), {&last, 1}));
+    cache.publish(1, 4096, std::move(buffer));
+    REQUIRE(cache.copy(1, 4095 + data.size(), {&last, 1}));
+    CHECK(last == 'z');
+    CHECK(cache.read_size(1, 4096 + data.size(), 4096) == data.size());
+    cache.forget(1);
+    CHECK(cache.read_size(1, 4096, 4096) == 4096);
+}
+
 TEST_CASE("mount-cache: reads must fit a live window on the same handle") {
     read_cache<const void *> cache;
     std::string block(4096, 'a');

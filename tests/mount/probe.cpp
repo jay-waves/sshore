@@ -448,6 +448,12 @@ int serve_mount(mount_client &remote, std::string fixture, mount_lifetime &lifet
     if (remote.read(file, block, data.data(), block) != block ||
         remote.read(file, block + 3, data.data(), 2) != 2 || data[0] != 1 || data[1] != 1)
         throw std::runtime_error("cached subrange failed");
+    constexpr auto end = 10 * block;
+    if (remote.read(file, end - 8192, data.data(), 4096) != 4096 ||
+        remote.read(file, end - 4096, data.data(), 4096) != 4096 ||
+        remote.read(file, end, data.data(), 4096) != 23 || data[22] != 10 ||
+        remote.read(file, end + 23, data.data(), 4096) != 0)
+        throw std::runtime_error("incorrect sequential read across EOF");
     remote.close(file);
     return 0;
 }

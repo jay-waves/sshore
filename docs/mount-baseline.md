@@ -31,6 +31,38 @@ each callback into blocks of up to 256 KiB and waits for the batch. A callback o
 Measure callback sizes and outstanding reads during bulk transfer before tuning the
 window. The aggregate READ count includes the small-file and stream cases.
 
+## Adaptive sequential reads
+
+Three Windows runs after adding read-ahead, using the same mounted workload as above.
+The 256 KiB stream case reads through MSVC ifstream in small pieces. It accounts for
+the reduction of 7,296 READs across 128 files (64 down to 7 per file).
+
+| Metric | Before | Adaptive |
+| --- | ---: | ---: |
+| Total READs per run | 8,576 | 1,280 |
+| 256 KiB ifstream p50 / p99 ms | 14.366 / 18.113 | 5.251 / 6.408 |
+| 256 KiB ReadFile p50 / p99 ms | 3.430 / 4.889 | 3.236 / 3.937 |
+| 64 MiB read / write MiB/s | 64.7 / 90.3 | 71.9 / 92.0 |
+
+Bulk reads ranged from 65.0 to 76.3 MiB/s. The change targets small sequential
+requests. These runs do not establish a sustained bulk throughput improvement.
+
+On WSL2, run the [pipe benchmark](../tests/benchmarks/mount.cpp) from a Linux filesystem.
+
+```bash
+"$bin/ssho-mount-bench" "$bin/ssho-export" solo-ro-sequential 100
+```
+
+Each iteration reads 2 MiB in 512 calls of 4 KiB and checks all bytes. The p50 fell
+from about 35 ms to 3.53 ms. Client voluntary context switches per iteration fell
+from about 1,534 to 63. The [USDT collector](../tools/ssho.bt) counted 2,100 client
+READs across 100 iterations. The final window reaches EOF before its requested end.
+
+In separate 500-iteration perf runs at 997 Hz, client memmove accounted for 25.3%
+of all user CPU samples with a copy into cache and 15.9% after reusing the evicted
+buffer and moving it back. These shares include benchmark work and exporter samples.
+They measure CPU distribution, not bytes copied or elapsed time saved.
+
 ## Before RPC cutover
 
 Revision c050cc5, windows-x64 Release. The local pipe benchmark ran 100 foreground
