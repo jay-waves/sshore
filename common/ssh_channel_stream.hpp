@@ -3,6 +3,7 @@
 #include "coroutines.hpp"
 #include "ssh_fwd.hpp"
 #include <boost/capy/buffers.hpp>
+#include <boost/capy/buffers/buffer_copy.hpp>
 #include <boost/corosio/tcp_socket.hpp>
 
 namespace ssho {
@@ -21,7 +22,15 @@ public:
     }
 
     template<class Buffers> task<results<std::size_t>> write_some(const Buffers &buffers) {
-        return transfer(first<capy::const_buffer>(buffers));
+        const auto head = first<capy::const_buffer>(buffers);
+        const auto size = capy::buffer_size(buffers);
+        // wolfSSH accepts one contiguous buffer. Pack a short header with the
+        // following bytes, leaving single-buffer writes on the direct path.
+        if (size > head.size() && size <= packet_.size()) {
+            auto n = capy::buffer_copy(capy::mutable_buffer(packet_.data(), packet_.size()), buffers);
+            return transfer(capy::const_buffer(packet_.data(), n));
+        }
+        return transfer(head);
     }
 
 private:
@@ -39,5 +48,6 @@ private:
 
     csio::tcp_socket &socket_;
     ssh_session channel_;
+    arr<octet, 2048> packet_; // One outstanding write per channel.
 };
 } // namespace ssho
