@@ -287,7 +287,7 @@ int with_ssh(const ssh_options &client, const str &command, ssh_handler handler,
     if (wolfSSH_Init()) throw std::runtime_error("wolfSSH initialization failed");
     struct library { ~library() { wolfSSH_Cleanup(); } } library;
     box<WOLFSSH_CTX, decltype(&wolfSSH_CTX_free)> ctx(wolfSSH_CTX_new(WOLFSSH_ENDPOINT_CLIENT, nullptr), wolfSSH_CTX_free);
-    if (!ctx || wolfSSH_CTX_SetWindowPacketSize(ctx.get(), WINDOW_SZ_UPPER_BOUND, 32768))
+    if (!ctx || wolfSSH_CTX_SetWindowPacketSize(ctx.get(), WINDOW_SZ_UPPER_BOUND, ssh_packet_size))
         throw std::runtime_error("Cannot initialize SSH client");
     wolfSSH_CTX_SetPublicKeyCheck(ctx.get(), ssh_credentials::verify);
     wolfSSH_SetUserAuth(ctx.get(), ssh_credentials::auth);

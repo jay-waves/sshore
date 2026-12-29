@@ -7,6 +7,8 @@
 #include <boost/corosio/tcp_socket.hpp>
 
 namespace ssho {
+inline constexpr u32 ssh_packet_size = 32 * 1024;
+
 class ssh_channel_stream final {
 public:
     ssh_channel_stream(csio::tcp_socket &socket, ssh_session ssh) : socket_(socket), channel_(ssh) {}
@@ -23,11 +25,11 @@ public:
 
     template<class Buffers> task<results<std::size_t>> write_some(const Buffers &buffers) {
         const auto head = first<capy::const_buffer>(buffers);
-        const auto size = capy::buffer_size(buffers);
-        // wolfSSH accepts one contiguous buffer. Pack a short header with the
-        // following bytes, leaving single-buffer writes on the direct path.
-        if (size > head.size() && size <= packet_.size()) {
-            auto n = capy::buffer_copy(capy::mutable_buffer(packet_.data(), packet_.size()), buffers);
+        // Pack only the partial packet with the header. Leave whole packets
+        // in the caller's buffer, including aligned bulk writes.
+        const auto partial = (capy::buffer_size(buffers) - head.size()) % ssh_packet_size;
+        if (partial && head.size() + partial <= ssh_packet_size) {
+            auto n = capy::buffer_copy(capy::mutable_buffer(packet_.data(), head.size() + partial), buffers);
             return transfer(capy::const_buffer(packet_.data(), n));
         }
         return transfer(head);
@@ -48,6 +50,6 @@ private:
 
     csio::tcp_socket &socket_;
     ssh_session channel_;
-    arr<octet, 2048> packet_; // One outstanding write per channel.
+    arr<octet, ssh_packet_size> packet_; // One outstanding write per channel.
 };
 } // namespace ssho

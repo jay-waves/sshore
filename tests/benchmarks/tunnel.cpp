@@ -25,7 +25,7 @@ struct endpoint {
     endpoint(csio::tcp_socket &socket, bool server)
         : ctx(wolfSSH_CTX_new(server ? WOLFSSH_ENDPOINT_SERVER : WOLFSSH_ENDPOINT_CLIENT,
                               nullptr), wolfSSH_CTX_free) {
-        if (!ctx || wolfSSH_CTX_SetWindowPacketSize(ctx.get(), WINDOW_SZ_UPPER_BOUND, 32768))
+        if (!ctx || wolfSSH_CTX_SetWindowPacketSize(ctx.get(), WINDOW_SZ_UPPER_BOUND, ssh_packet_size))
             throw std::runtime_error("wolfSSH context");
         if (server) {
             if (wolfSSH_CTX_UsePrivateKey_buffer(ctx.get(), mldsa65_priv_only,

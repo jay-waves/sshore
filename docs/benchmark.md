@@ -134,6 +134,33 @@ The [native baseline](../tests/benchmarks/loopback.cpp) reuses one IPv4 loopback
 Each timed round sends 4 MiB in 32 KiB writes and waits for the receiver to drain it.
 The benchmark reports ns/op and decimal MB/s over at least one second.
 
+### Windows and WSL2 comparison
+
+On one x64 host with Release builds and Tracy disabled, the raw loopback test reached
+629 MB/s on Windows and 11,311 MB/s inside WSL2. A separate blocking socket test with
+32 KiB writes and reads reproduced the gap without Corosio or SSH. The native Windows
+loopback process spent 0.95 CPU seconds in the kernel during one second of transfer.
+This comparison includes the local TCP stacks and scheduling. It cannot predict throughput
+between two physical hosts or identify a specific driver.
+
+The following Windows runs alternated old and new executables on the same host. Tunnel
+rows show medians of four 900 ms runs per version. The [SSH adapter](../common/ssh_channel_stream.hpp)
+packs a frame header with just enough payload to leave whole 32 KiB packets for direct writes.
+The mount rows compare five runs per exporter with the same client. The Windows
+[stdio writer](../common/stdio_stream.hpp) retains one completed write buffer per stream.
+
+| Case | Before | After |
+| --- | ---: | ---: |
+| Tunnel UDP 65507, MB/s | 302 | 329 |
+| Tunnel TCP 65507, MB/s | 153 | 164 |
+| Tunnel upload, MB/s | 113 | 118 |
+| Tunnel download, MB/s | 109 | 114 |
+| Mount solo-bulk, 80 reads, MiB/s | 1123 | 1497 |
+| Mount solo-stat, 6000 calls, p50 µs | 44.2 | 44.2 |
+
+Bulk tunnel rates varied considerably between runs. Repeat paired measurements on the
+target host before attributing a small difference to packet packing.
+
 ## SSH microbenchmarks
 
 The [loopback benchmarks](../tests/benchmarks/ssh_test.go) measure handshake reads and
