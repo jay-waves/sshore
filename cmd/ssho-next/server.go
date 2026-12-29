@@ -18,7 +18,7 @@ const peerTimeout = 3*heartbeat + 5*time.Second
 
 type frame struct {
 	Op                 string
-	Parent             int
+	Source             int
 	Persistent, Remote bool
 	TTL                time.Duration
 
@@ -36,15 +36,16 @@ type event struct {
 
 type shell struct {
 	*pty.Session
-	parent       *shell
-	until        time.Time
-	id           int
-	screen, kept bool
-	expiry       *time.Timer
-	reports      chan pty.Info
-	modes        term.InputState
-	events       chan<- event
-	done         <-chan struct{}
+	owner   *frontend
+	touched time.Time
+	until   time.Time
+	id      int
+	screen  bool
+	expiry  *time.Timer
+	reports chan pty.Info
+	modes   term.InputState
+	events  chan<- event
+	done    <-chan struct{}
 }
 
 func (s *shell) Write(b []byte) (int, error) {
@@ -119,7 +120,7 @@ func serve(l net.Listener, key string, worker *pty.Client) error {
 		}
 	}()
 
-	hub := workspace{worker: worker, events: events, done: done, clients: make(map[net.Conn]*frontend)}
+	hub := workspace{shells: make(map[int]*shell), worker: worker, events: events, done: done, clients: make(map[net.Conn]*frontend)}
 	defer func() {
 		for c := range hub.clients {
 			c.Close()

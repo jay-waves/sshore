@@ -91,6 +91,27 @@ func testNextIdle(t *testing.T, remote bool) {
 		id := windowsShellID(t, wait)
 		send("remember .\r")
 		wait("WIN_READY=retained")
+		if !remote {
+			send("\x02n")
+			second := windowsShellID(t, wait)
+			send("remember .\r")
+			wait("WIN_READY=retained")
+			send("\x02d")
+			wait("\x1b]0;ssho: :" + id + "\a")
+			send("\x02n")
+			third := windowsShellID(t, wait)
+			if third == second || third == id {
+				t.Fatal("new shell reused detached ID")
+			}
+			send("exit\r")
+			wait("\x1b]0;ssho: :" + id + "\a")
+			send("\x02a")
+			wait("\x1b]0;ssho: :" + second + "\a")
+			send("recall\r")
+			wait("WIN_RESUMED=retained:")
+			send("exit\r")
+			wait("\x1b]0;ssho: :" + id + "\a")
+		}
 		if remote {
 			select {
 			case c := <-cut:

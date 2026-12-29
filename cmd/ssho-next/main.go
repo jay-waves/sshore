@@ -108,9 +108,7 @@ func run(args []string) error {
 		} else {
 			f.ID, err = parseID(args[1])
 		}
-	case len(args) == 1 && args[0] == "pstree":
-		f.Op = "tree"
-	case len(args) == 1 && args[0] == "pslist":
+	case len(args) == 1 && (args[0] == "pslist" || args[0] == "pstree"):
 		f.Op = "list"
 	case (len(args) == 1 || len(args) == 3 && args[1] == "--ttl") && args[0] == "detach":
 		f.Op = "pin"
@@ -129,7 +127,7 @@ func run(args []string) error {
 			f.ID, err = parseID(args[1])
 		}
 	default:
-		return fmt.Errorf("usage: ssho-next daemon | shell | screen | attach ID|FILE | ssh HOST FILE [SSH options] | pslist | pstree | detach [--ttl TIME] | kill ID|--all")
+		return fmt.Errorf("usage: ssho-next daemon | shell | screen | attach ID|FILE | ssh HOST FILE [SSH options] | pslist | detach [--ttl TIME] | kill ID|--all")
 	}
 	if err != nil {
 		return err
@@ -160,13 +158,13 @@ func run(args []string) error {
 			}
 		}
 		if f.Op == "child" || f.Op == "switch" {
-			f.Parent, err = parseID(id)
+			f.Source, err = parseID(id)
 			if err != nil {
 				return err
 			}
 		}
 	}
-	return connect(file, (&net.Dialer{}).DialContext, &f)
+	return connect(file, (&net.Dialer{}).DialContext, &f, new(navigation))
 }
 
 func parseID(raw string) (int, error) {
@@ -189,7 +187,7 @@ func stateDir() (string, error) {
 	return filepath.Abs(filepath.Join(home, "next"))
 }
 
-func connect(file []byte, dial func(context.Context, string, string) (net.Conn, error), f *frame) error {
+func connect(file []byte, dial func(context.Context, string, string) (net.Conn, error), f *frame, stack *navigation) error {
 	addr, key, ok := strings.Cut(string(file), "\n")
 	ip, err := netip.ParseAddrPort(addr)
 	if !ok || err != nil || ip.Addr().String() != "127.0.0.1" || len(key) < 26 || len(key) > 128 {
@@ -206,7 +204,7 @@ func connect(file []byte, dial func(context.Context, string, string) (net.Conn, 
 		return err
 	}
 	switch f.Op {
-	case "list", "tree", "child", "switch", "pin", "kill", "shutdown":
+	case "list", "child", "switch", "pin", "kill", "shutdown":
 		c.SetDeadline(time.Now().Add(5 * time.Second))
 		if err = gob.NewEncoder(c).Encode(f); err != nil {
 			return err
@@ -221,5 +219,5 @@ func connect(file []byte, dial func(context.Context, string, string) (net.Conn, 
 		_, err = os.Stdout.Write(reply.Data)
 		return err
 	}
-	return attach(c, f)
+	return attach(c, f, stack)
 }

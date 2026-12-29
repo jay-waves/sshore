@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/gob"
 	"errors"
-	"net"
 	"time"
 
 	"github.com/jay-waves/sshore/internal/pty"
@@ -20,12 +19,12 @@ func (w *workspace) request(e event) {
 		return
 	}
 	switch e.Op {
-	case "list", "tree":
-		reply(e.peer, w.inventory(e.Op == "tree"), nil)
+	case "list":
+		reply(e.peer, w.inventory(), nil)
 	case "kill", "pin", "child", "switch":
 		reply(e.peer, nil, w.manage(e.frame))
 	case "attach", "sh", "shell", "screen", "resume":
-		v := &frontend{Conn: e.peer, out: gob.NewEncoder(e.peer), cols: e.Cols, rows: e.Rows, workspace: e.Op == "resume" || e.Op == "attach" && e.ID == 0}
+		v := &frontend{Conn: e.peer, out: gob.NewEncoder(e.peer), cols: e.Cols, rows: e.Rows}
 		if err := w.open(v, e.frame); err != nil {
 			reply(e.peer, nil, err)
 			return
@@ -36,62 +35,56 @@ func (w *workspace) request(e event) {
 	}
 }
 
-var errBusy = errors.New("shell tree already attached")
+var errBusy = errors.New("shell already attached")
 
 // Only a fresh workspace may create a screen implicitly. A reconnect must
 // resolve the original node, even if a newer screen is available.
 func (w *workspace) open(v *frontend, f frame) error {
-	if !v.workspace {
-		if f.Op == "attach" {
-			return w.enter(v, w.find(f.ID))
-		}
-		return w.start(v, f.Op == "screen")
-	}
-	s := w.last
-	if f.Op == "resume" {
-		s = w.find(f.ID)
-		if s == nil || !s.persistent() {
+	switch f.Op {
+	case "resume":
+		s := w.shells[f.ID]
+		if s == nil || !s.screen {
 			return errors.New("original screen ended")
 		}
-	} else if s == nil {
-		if len(w.shells) != 0 {
+		return w.enter(v, s)
+	case "attach":
+		if f.ID != 0 {
+			return w.enter(v, w.shells[f.ID])
+		}
+		if len(w.shells) == 0 {
+			return w.start(v, true)
+		}
+		s := w.latest(nil)
+		if s == nil {
 			return errBusy
 		}
-		return w.start(v, true)
+		return w.enter(v, s)
+	default:
+		return w.start(v, f.Op == "screen")
 	}
-	if w.owner(s) != nil {
-		return errBusy
-	}
-	if !v.focus(s) {
-		return net.ErrClosed
-	}
-	return nil
 }
 
 func (w *workspace) manage(f frame) error {
 	id := f.ID
-	if f.Parent != 0 {
-		id = f.Parent
+	if f.Source != 0 {
+		id = f.Source
 	}
-	s := w.find(id)
+	s := w.shells[id]
 	if s == nil {
 		return errors.New("unknown shell")
 	}
 	if f.Op == "kill" {
 		return s.Cancel()
 	}
-	v := w.owner(s)
-	if v == nil || v.current != s {
+	v := s.owner
+	if !s.active() {
 		return errors.New("shell is not foreground")
 	}
 	switch f.Op {
 	case "child":
 		return w.start(v, f.Persistent)
 	case "switch":
-		if s.parent != nil && s.parent.id == f.ID {
-			return w.previous(v)
-		}
-		return w.enter(v, w.find(f.ID))
+		return w.enter(v, w.shells[f.ID])
 	case "pin":
 		w.detach(v, f.TTL)
 	}
@@ -115,6 +108,12 @@ func (w *workspace) input(v *frontend, f frame) error {
 		return nil
 	}
 	if s == nil {
+		if f.Op == "return" {
+			if err := w.enter(v, w.shells[f.ID]); err != nil {
+				v.send(frame{Op: "skipped", ID: f.ID, Data: []byte(err.Error())})
+			}
+			return nil
+		}
 		if f.ID == 0 && f.Op == "new" {
 			return w.start(v, false)
 		}
@@ -130,7 +129,10 @@ func (w *workspace) input(v *frontend, f frame) error {
 	case "new":
 		return w.start(v, false)
 	case "prev":
-		return w.previous(v)
+		if f.Source != 0 {
+			return w.enter(v, w.shells[f.Source])
+		}
+		return w.enter(v, w.latest(v))
 	case "detach":
 		w.detach(v, 0)
 	case "redraw":

@@ -133,10 +133,15 @@ func TestWorkspace(t *testing.T) {
 	expect("ready", 2)
 	b := ping("beta")
 	if f := rpc(frame{Op: "attach", ID: 2}); f.Op != "error" {
-		t.Fatal("child entered from outside its tree")
+		t.Fatal("second client took active shell")
 	}
-	if f := rpc(frame{Op: "tree"}); !bytes.Contains(f.Data, []byte("00000001 -> 00000002")) {
-		t.Fatalf("tree: %s", f.Data)
+	if f := rpc(frame{Op: "list"}); !bytes.Contains(f.Data, []byte("2 shells")) || bytes.Count(f.Data, []byte("screen")) != 1 {
+		t.Fatalf("screen inherited or count wrong: %s", f.Data)
+	}
+	back := func(id int) {
+		if err := enc.Encode(frame{Op: "return", ID: id}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	independent := dial()
 	other := gob.NewEncoder(independent)
@@ -147,24 +152,35 @@ func TestWorkspace(t *testing.T) {
 	if err := gob.NewDecoder(independent).Decode(&ready); err != nil || ready.Op != "ready" || ready.ID != 3 {
 		t.Fatalf("independent root: %v %v", ready, err)
 	}
-	if f := rpc(frame{Op: "switch", Parent: 3, ID: 1}); f.Op != "error" {
-		t.Fatal("stole another tree")
+	if f := rpc(frame{Op: "switch", Source: 3, ID: 1}); f.Op != "ok" {
+		t.Fatalf("background shell blocked: %s", f.Data)
 	}
+	if ping("concurrent") != b || a == b {
+		t.Fatal("lost foreground")
+	}
+	send("detach", "")
+	expect("idle", 0)
+	back(1)
+	expect("skipped", 1)
 	independent.Close()
-	if ping("concurrent") != b {
-		t.Fatal("second client displaced child")
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		f := rpc(frame{Op: "list"})
+		if !bytes.Contains(f.Data, []byte("00000003")) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("temporary shell survived disconnect: %s", f.Data)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-
-	if a == b {
-		t.Fatal("worker reused a shell")
-	}
-	send("prev", "")
+	back(1)
 	expect("ready", 1)
 	if ping("again") != a {
 		t.Fatal("wrong foreground")
 	}
 	send("detach", "")
-	expect("detached", 1)
+	expect("idle", 0)
 	c.Close()
 	connect()
 	expect("ready", 1)
@@ -172,6 +188,8 @@ func TestWorkspace(t *testing.T) {
 		t.Fatal("lost shell")
 	}
 	send("", "quit\r")
+	expect("idle", 0)
+	back(2)
 	expect("ready", 2)
 	if ping("return") != b {
 		t.Fatal("lost second shell")
@@ -195,9 +213,9 @@ func TestWorkspace(t *testing.T) {
 		request frame
 		want    int
 	}{
-		{frame{Op: "child", Parent: 4}, 5},
-		{frame{Op: "switch", Parent: 5, ID: 4}, 4},
-		{frame{Op: "switch", Parent: 4, ID: 5}, 5},
+		{frame{Op: "child", Source: 4}, 5},
+		{frame{Op: "switch", Source: 5, ID: 4}, 4},
+		{frame{Op: "switch", Source: 4, ID: 5}, 5},
 	} {
 		if f := rpc(step.request); f.Op != "ok" {
 			t.Fatal(string(f.Data))
@@ -205,6 +223,8 @@ func TestWorkspace(t *testing.T) {
 		expect("ready", step.want)
 	}
 	send("", "quit\r")
+	expect("idle", 0)
+	back(4)
 	expect("ready", 4)
 	send("", "quit\r")
 	expect("idle", 0)

@@ -4,6 +4,7 @@ import (
 	"encoding/gob"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"slices"
@@ -13,16 +14,15 @@ import (
 	"github.com/jay-waves/sshore/internal/pty"
 )
 
-// The event loop owns all links. Only the focused node has a frontend.
-// Walking parents determines ownership, admission and the return destination.
+// The daemon owns lifetimes, not navigation. A background session can move
+// to a different frontend. Only its current owner can end it by disconnecting.
 type workspace struct {
 	worker  *pty.Client
 	events  chan<- event
 	done    <-chan struct{}
-	shells  []*shell
+	shells  map[int]*shell
 	clients map[net.Conn]*frontend
 	serial  int
-	last    *shell
 }
 
 type frontend struct {
@@ -30,7 +30,6 @@ type frontend struct {
 	out        *gob.Encoder
 	current    *shell
 	cols, rows int
-	workspace  bool
 }
 
 func (v *frontend) send(f frame) bool {
@@ -52,41 +51,28 @@ func reply(c net.Conn, data []byte, err error) {
 	(&frontend{Conn: c, out: gob.NewEncoder(c)}).send(f)
 }
 
-func root(s *shell) *shell {
-	for s != nil && s.parent != nil {
-		s = s.parent
-	}
-	return s
-}
-func (s *shell) persistent() bool { return s.screen || root(s).screen }
+func (s *shell) active() bool { return s.owner != nil && s.owner.current == s }
 
-func (w *workspace) find(id int) *shell {
+func (w *workspace) latest(v *frontend) *shell {
+	var best *shell
 	for _, s := range w.shells {
-		if s.id == id {
-			return s
+		if s.active() || s.owner != nil && s.owner != v {
+			continue
+		}
+		if best == nil || s.touched.After(best.touched) {
+			best = s
 		}
 	}
-	return nil
-}
-func (w *workspace) owner(s *shell) *frontend {
-	if s == nil {
-		return nil
-	}
-	r := root(s)
-	for _, v := range w.clients {
-		if root(v.current) == r {
-			return v
-		}
-	}
-	return nil
+	return best
 }
 
 func (v *frontend) focus(s *shell) bool {
-	if !v.send(frame{Op: "ready", ID: s.id, Persistent: s.persistent(), Data: s.modes.Replay()}) {
+	if !v.send(frame{Op: "ready", ID: s.id, Persistent: s.screen, Data: s.modes.Replay()}) {
 		return false
 	}
 	v.current = s
-	s.kept = false
+	s.owner = v
+	s.touched = time.Now()
 	s.until = time.Time{}
 	if s.expiry != nil {
 		s.expiry.Stop()
@@ -108,8 +94,8 @@ func (w *workspace) start(v *frontend, screen bool) error {
 		session.Close()
 		return err
 	}
-	s := &shell{Session: session, id: w.serial, parent: v.current, screen: screen || v.workspace, events: w.events, done: w.done, reports: make(chan pty.Info, 1)}
-	w.shells = append(w.shells, s)
+	s := &shell{Session: session, id: w.serial, screen: screen, events: w.events, done: w.done, reports: make(chan pty.Info, 1)}
+	w.shells[s.id] = s
 	go s.wait()
 	if !v.focus(s) {
 		w.remove(s, true)
@@ -125,76 +111,30 @@ func (w *workspace) enter(v *frontend, s *shell) error {
 	if s == v.current {
 		return nil
 	}
-	if other := w.owner(s); other != nil && other != v {
+	if s.active() {
 		return errBusy
-	}
-	if s.parent != nil && s.parent != v.current {
-		return fmt.Errorf("attach through parent %08x", s.parent.id)
-	}
-	old := v.current
-	if old != nil && root(old) == s {
-		return errors.New("cannot adopt an ancestor")
 	}
 	if !v.focus(s) {
 		return net.ErrClosed
 	}
-	if s.parent == nil {
-		s.parent = old
-	}
 	return nil
 }
 
-func (w *workspace) previous(v *frontend) error {
-	if p := v.current.parent; p != nil {
-		v.focus(p)
-		return nil
-	}
-	for _, s := range slices.Backward(w.shells) {
-		if s.parent == v.current || s.parent == nil && w.owner(s) == nil {
-			return w.enter(v, s)
-		}
-	}
-	return errors.New("no available shell")
-}
-
 func (w *workspace) remove(s *shell, cancel bool) {
-	if w.find(s.id) != s {
+	if w.shells[s.id] != s {
 		return
 	}
+	delete(w.shells, s.id)
 	if s.expiry != nil {
 		s.expiry.Stop()
 	}
 	if cancel {
 		s.Cancel()
 	}
-	if w.last == s {
-		w.last = s.parent
-	}
-	w.shells = slices.DeleteFunc(w.shells, func(n *shell) bool { return n == s })
-	var orphan *shell
-	for _, child := range slices.Clone(w.shells) {
-		if child.parent != s {
-			continue
-		}
-		child.parent = nil
-		if child.screen || child.kept {
-			orphan = child
-		} else {
-			w.remove(child, true)
-		}
-	}
-	for _, v := range w.clients {
-		if v.current != s {
-			continue
-		}
+	if s.active() {
+		v := s.owner
 		v.current = nil
-		if s.parent != nil && w.find(s.parent.id) == s.parent {
-			v.focus(s.parent)
-		} else if v.workspace && orphan != nil {
-			v.focus(orphan)
-		} else {
-			v.send(frame{Op: "idle"})
-		}
+		v.send(frame{Op: "idle"})
 	}
 }
 
@@ -202,18 +142,15 @@ func (w *workspace) output(e event) {
 	s := e.source
 	switch e.Op {
 	case "expire":
-		if s.kept && s.until == e.until {
+		if s.owner == nil && s.until == e.until {
 			w.remove(s, true)
 		}
 	case "exit":
 		w.remove(s, false)
 	default:
 		s.modes.Observe(e.Data)
-		for _, v := range w.clients {
-			if v.current == s {
-				v.send(frame{Data: e.Data})
-				break
-			}
+		if s.active() {
+			s.owner.send(frame{Data: e.Data})
 		}
 	}
 }
@@ -221,12 +158,13 @@ func (w *workspace) output(e event) {
 func (w *workspace) leave(v *frontend) {
 	delete(w.clients, v.Conn)
 	v.Close()
-	if s := v.current; s != nil {
-		r := root(s)
-		if r.screen || r.kept {
-			w.last = s
-		} else {
-			w.remove(r, true)
+	for _, s := range w.shells {
+		if s.owner != v {
+			continue
+		}
+		s.owner = nil
+		if !s.screen {
+			w.remove(s, true)
 		}
 	}
 }
@@ -238,7 +176,6 @@ func (w *workspace) detach(v *frontend, ttl time.Duration) {
 		w.leave(v)
 		return
 	}
-	s.kept = true
 	if ttl > 0 && !s.screen {
 		until := time.Now().Add(ttl)
 		s.until = until
@@ -249,43 +186,30 @@ func (w *workspace) detach(v *frontend, ttl time.Duration) {
 			}
 		})
 	}
-	if v.workspace {
-		v.send(frame{Op: "detached", ID: s.id})
-		w.leave(v)
-		return
-	}
-	if s.parent != nil {
-		v.focus(s.parent)
-		return
-	}
-	w.last = s
 	v.current = nil
+	s.owner = nil
+	s.touched = time.Now()
 	v.send(frame{Op: "idle", Data: fmt.Appendf(nil, "%08x", s.id)})
 }
 
-func (w *workspace) inventory(tree bool) []byte {
+func (w *workspace) inventory() []byte {
 	var list strings.Builder
-	for _, s := range w.shells {
-		status := "waiting"
-		switch v := w.owner(s); {
-		case v != nil && v.current == s:
+	for _, id := range slices.Sorted(maps.Keys(w.shells)) {
+		s := w.shells[id]
+		status := "background"
+		switch {
+		case s.active():
 			status = "attached"
-		case s.screen:
-			status = "screen"
-		case s.kept:
+		case s.owner == nil && !s.screen:
 			status = "kept until next attach"
+		case s.owner == nil:
+			status = "detached"
 		}
-		if tree {
-			if s.parent != nil {
-				fmt.Fprintf(&list, "%08x -> ", s.parent.id)
-			}
-			fmt.Fprintf(&list, "%08x  %s\n", s.id, status)
-		} else {
-			fmt.Fprintf(&list, "%08x  %s  %s\n", s.id, status, s.foreground())
+		if s.screen {
+			status += " screen"
 		}
+		fmt.Fprintf(&list, "%08x  %s  %s\n", id, status, s.foreground())
 	}
-	if tree {
-		fmt.Fprintf(&list, "%d shells\n", len(w.shells))
-	}
+	fmt.Fprintf(&list, "%d shells\n", len(w.shells))
 	return []byte(list.String())
 }
