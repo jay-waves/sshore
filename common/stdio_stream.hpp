@@ -108,8 +108,8 @@ public:
         if (buffer.size() == 0)
             co_return {error_code{}, 0};
         auto request = std::make_shared<write_request>();
-        request->data.resize(buffer.size());
-        std::memcpy(request->data.data(), buffer.data(), buffer.size());
+        const auto *first = static_cast<const octet *>(buffer.data());
+        request->data.assign(first, first + buffer.size());
         {
             std::lock_guard lock(mutex_);
             if (stopping_)
