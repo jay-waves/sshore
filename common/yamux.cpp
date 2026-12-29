@@ -239,17 +239,22 @@ size_t session::read(uint32_t stream_id, std::span<std::byte> output) {
         }
     }
     if (count != 0) {
-        stream.receive_window += static_cast<uint32_t>(count);
+        // Batch credit while the peer can still send a maximum-sized datagram.
+        constexpr auto datagram = std::numeric_limits<u16>::max() + sizeof(u16);
+        const auto credit = stream_window_ - stream.receive_window - u32(stream.received_size);
+        if (credit < 4 * 1024 && stream.receive_window >= datagram)
+            return count;
+        stream.receive_window += credit;
         // Consecutive reads (e.g. UDP length and payload) can return credit together.
         if (!outbound_.empty()) {
             auto &last = outbound_.back().header;
             if (last.type == frame_type::window_update && last.flags == 0 &&
-                last.stream_id == stream_id && count <= max_frame_size - last.length) {
-                last.length += static_cast<uint32_t>(count);
+                last.stream_id == stream_id && credit <= max_frame_size - last.length) {
+                last.length += credit;
                 return count;
             }
         }
-        queue({frame_type::window_update, 0, stream_id, static_cast<uint32_t>(count)});
+        queue({frame_type::window_update, 0, stream_id, credit});
     }
     return count;
 }

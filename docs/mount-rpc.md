@@ -80,7 +80,7 @@ its handles. External writers, separate hosts and read-only mounts do not join
 this protocol. There is no write-back or distributed exclusive write lease.
 
 In both modes, consecutive reads of at least 4 KiB on the same handle can double
-the request size up to 128 KiB. A writable stream that consumes a full prefetch
+the request size up to one 256 KiB transfer block. A writable stream that consumes a full prefetch
 within the first quarter of its lease can quadruple the next request up to the same cap.
 The first miss requests the caller's size. Larger requests retain their normal batching. The
 [client](../mount/mount_transfer.cpp) returns only the requested prefix and moves

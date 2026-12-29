@@ -180,11 +180,13 @@ template<class Stream> class client {
                 fail();
                 co_return {invalid};
             }
-            packet.resize(length - 5);
-            if (!packet.empty()) {
+            const auto size = length - 5;
+            if (packet.size() < size) packet.resize(size);
+            const str_view body(packet.data(), size);
+            if (size) {
                 auto [error, count] = co_await capy::read(stream,
-                    capy::mutable_buffer(packet.data(), packet.size()));
-                if (error || count != packet.size()) {
+                    capy::mutable_buffer(packet.data(), size));
+                if (error || count != size) {
                     fail();
                     co_return {error ? error : invalid};
                 }
@@ -205,7 +207,7 @@ template<class Stream> class client {
             }
             try {
                 if (event) {
-                    response r{kind, packet};
+                    response r{kind, body};
                     auto path = r.string();
                     r.finish();
                     if (!path.empty() && !valid_export_path(path))
@@ -214,7 +216,7 @@ template<class Stream> class client {
                     if (self.batch.empty()) break;
                     continue;
                 }
-                target->consume(index, response{kind, packet});
+                target->consume(index, response{kind, body});
             } catch (...) {
                 fail();
                 throw;

@@ -108,6 +108,8 @@ The capture worker uses WinDivert on Windows or eBPF scoped to the user's cgroup
 It intercepts only reserved address and protocol pairs. SSH tunnels require direct IPv4
 peers. The [setup exchange](../tunnel/tunnel_start.hpp) checks roles and protocol choices
 before traffic starts. Yamux multiplexes individual flows over the connection.
+Each receiver batches window updates until it consumes 4 KiB, or returns credit sooner
+when the remaining window cannot fit a maximum-sized datagram and its length prefix.
 
 Mount and tunnel share [SSH setup](../common/ssh_client.cpp), the
 [channel stream](../common/ssh_channel_stream.hpp) and the [stdio adapter](../common/stdio_stream.hpp).

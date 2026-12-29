@@ -49,7 +49,7 @@ TEST_CASE("mount-cache: grow only adjacent reads on a live handle") {
     cache.publish(1, 4096, std::move(buffer));
     REQUIRE(cache.copy(1, 4095 + data.size(), {&last, 1}));
     CHECK(last == 'z');
-    CHECK(cache.read_size(1, 4096 + data.size(), 4096) == data.size());
+    CHECK(cache.read_size(1, 4096 + data.size(), 4096) == transfer_block);
     cache.forget(1);
     CHECK(cache.read_size(1, 4096, 4096) == 4096);
 }

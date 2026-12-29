@@ -10,8 +10,8 @@ inline constexpr u32 shrink_only = 32;
 inline constexpr u32 mask = handle | omit_access | omit_write | protect | unprotect | shrink_only;
 } // namespace update
 inline constexpr auto read_lease = std::chrono::milliseconds(10);
-inline constexpr u32 read_limit = 128 * 1024;
 inline constexpr u32 transfer_block = 256 * 1024;
+inline constexpr u32 read_limit = transfer_block;
 inline constexpr u8 directory_change = 210;
 inline constexpr usize watch_limit = 128;
 

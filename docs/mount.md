@@ -16,7 +16,7 @@ Renames must stay on one drive.
 The default allows writes and deletion. Use --read-only to disable mutations.
 The remote tree must be trusted. The export resolves requests from an open root handle.
 
-Small sequential reads on the default mount can grow to 128 KiB per request.
+Small sequential reads on the default mount can grow to 256 KiB per request.
 Only the next contiguous read on that handle can consume the remaining bytes.
 Writes and truncations through this mount discard pending read-ahead on all handles.
 Other clients and server-side writers can change bytes already in flight or prefetched.

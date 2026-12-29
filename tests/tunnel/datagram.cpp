@@ -29,6 +29,22 @@ TEST_CASE("tunnel-datagram: split reads return one credit update after the ACK")
     CHECK_FALSE(receiver.pop_outbound(&next));
 }
 
+TEST_CASE("tunnel-datagram: batch consumed credit without stranding a large packet") {
+    session receiver(role::server, 65540);
+    frame next;
+    REQUIRE(receiver.receive({{frame_type::window_update, syn, 1, 65540}, {}}));
+    REQUIRE(receiver.pop_outbound(&next));
+    arr<std::byte, 2> bytes{};
+    REQUIRE(receiver.receive({{frame_type::data, 0, 1, 2}, vec<std::byte>(2)}));
+    REQUIRE(receiver.read(1, bytes) == 2);
+    CHECK_FALSE(receiver.pop_outbound(&next));
+    REQUIRE(receiver.receive({{frame_type::data, 0, 1, 4}, vec<std::byte>(4)}));
+    REQUIRE(receiver.read(1, bytes) == 2);
+    REQUIRE(receiver.pop_outbound(&next));
+    CHECK(next.header.type == frame_type::window_update);
+    CHECK(next.header.length == 4);
+}
+
 TEST_CASE("tunnel-datagram: setup reaches peer before SYN ACK") {
     // Setup must reach the receiver without a return trip for SYN ACK.
     session initiator(role::client), peer(role::server);
