@@ -13,7 +13,6 @@ import (
 	"github.com/jay-waves/sshore/internal/sshconfig"
 	"github.com/jay-waves/sshore/internal/sys"
 	cryptossh "golang.org/x/crypto/ssh"
-	"golang.org/x/sys/cpu"
 )
 
 func homeDirectory(env []string) string {
@@ -113,7 +112,7 @@ func resolveNativeConfig(ctx context.Context, o Options) (sshconfig.Result, erro
 	}
 	for key, values := range map[string][]string{
 		"port": {"22"}, "connecttimeout": {"15"}, "stricthostkeychecking": {"ask"},
-		"identityfile":       {"~/.ssh/id_rsa", "~/.ssh/id_ecdsa", "~/.ssh/id_ed25519"},
+		"identityfile":       {"~/.ssh/id_mldsa65"},
 		"userknownhostsfile": {"~/.ssh/known_hosts", "~/.ssh/known_hosts2"},
 	} {
 		if len(result.Values[key]) == 0 {
@@ -121,43 +120,21 @@ func resolveNativeConfig(ctx context.Context, o Options) (sshconfig.Result, erro
 		}
 	}
 
-	modern := cryptossh.SupportedAlgorithms()
-	// Apply the CPU's preference before the user's Ciphers additions/removals.
-	if runtime.GOARCH == "amd64" && !(cpu.X86.HasAES && cpu.X86.HasPCLMULQDQ && cpu.X86.HasSSE41 && cpu.X86.HasSSSE3) {
-		if i := slices.Index(modern.Ciphers, cryptossh.CipherChaCha20Poly1305); i > 0 {
-			copy(modern.Ciphers[1:i+1], modern.Ciphers[:i])
-			modern.Ciphers[0] = cryptossh.CipherChaCha20Poly1305
-		}
-	}
-	signatures := slices.Clone(modern.PublicKeyAuths)
-	for _, algorithm := range modern.PublicKeyAuths {
-		signatures = append(signatures, certificateAlgorithm(algorithm))
-	}
-	for _, policy := range []struct {
-		key       string
-		allowed   []string
-		transport bool
-	}{
-		{"ciphers", modern.Ciphers, true}, {"kexalgorithms", modern.KeyExchanges, true},
-		{"macs", modern.MACs, true}, {"hostkeyalgorithms", modern.HostKeys, true},
-		{"pubkeyacceptedalgorithms", signatures, false},
-		{"casignaturealgorithms", modern.PublicKeyAuths, false},
+	suite := TransportSuite()
+	for _, policy := range []struct{ key, algorithm string }{
+		{"ciphers", suite.Ciphers[0]},
+		{"kexalgorithms", suite.KeyExchanges[0]},
+		{"macs", suite.MACs[0]},
+		{"hostkeyalgorithms", cryptossh.KeyAlgoMLDSA65},
+		{"pubkeyacceptedalgorithms", cryptossh.KeyAlgoMLDSA65},
 	} {
-		spec := ""
-		if configured := result.Values[policy.key]; len(configured) != 0 {
-			spec = configured[0]
-		} else if policy.key == "hostkeyalgorithms" {
-			// Preserve the known_hosts preference when no order was requested.
-			continue
+		key := policy.key
+		if configured := result.Values[key]; len(configured) > 0 {
+			if err := sshconfig.CheckAlgorithm(policy.algorithm, configured[0]); err != nil {
+				return sshconfig.Result{}, fmt.Errorf("%s: %s: %w", result.Origins[key], key, err)
+			}
 		}
-		algorithms, err := sshconfig.Algorithms(policy.allowed, spec)
-		if err != nil {
-			return sshconfig.Result{}, fmt.Errorf("%s: %s: %w", result.Origins[policy.key], policy.key, err)
-		}
-		if policy.transport && len(algorithms) == 0 {
-			return sshconfig.Result{}, fmt.Errorf("%s: %s: no supported SSH algorithm remains", result.Origins[policy.key], policy.key)
-		}
-		result.Values[policy.key] = algorithms
+		result.Values[key] = []string{policy.algorithm}
 	}
 	return result, nil
 }

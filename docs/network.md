@@ -69,7 +69,7 @@ delivers the VM ID, a dynamic port and one-use proofs. Windows connects through 
 socket to the guest's VSOCK listener. The listener accepts one connection and closes.
 Each side verifies the other before proceeding. No guest TCP listener is needed for login.
 
-- **Shell.** The client and guest [exchange temporary Ed25519 public keys](../internal/ssh/wsl.go).
+- **Shell.** The client and guest [exchange temporary ML-DSA-65 public keys](../internal/ssh/wsl.go).
   The [guest](../cmd/ssho/dial_linux.go) and [PTY worker](../cmd/ssho-pty/main.go) share
   [SSH server authentication](../internal/ssh/server.go). The guest handles the SSH exec
   request in process and limits forwarding to IPv4 loopback. The worker accepts only sessions.

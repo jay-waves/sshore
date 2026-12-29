@@ -145,9 +145,7 @@ func (cfg *connectionConfig) handshake(ctx context.Context, depth int, budgets *
 		}
 	}()
 	var err error
-	cc.KeyExchanges = cfg.Values["kexalgorithms"]
-	cc.Ciphers = cfg.Values["ciphers"]
-	cc.MACs = cfg.Values["macs"]
+	cc.Config = TransportSuite()
 	address := net.JoinHostPort(cfg.host, cfg.port)
 	var raw net.Conn
 	jump := cfg.get("proxyjump")

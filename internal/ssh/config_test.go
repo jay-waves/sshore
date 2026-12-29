@@ -1,51 +1,15 @@
 package ssh
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
-	"strconv"
 	"strings"
 	"testing"
-
-	cryptossh "golang.org/x/crypto/ssh"
 )
 
-func TestMinimumRSASizeDefaultsTo3072(t *testing.T) {
-	cfg, err := resolvedConfig(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n, err := cfg.minimumRSASize(); err != nil || n != 3072 {
-		t.Fatalf("default RequiredRSASize = %d, %v", n, err)
-	}
-	for _, bits := range []int{1024, 2048, 3072} {
-		cfg, err = resolvedConfig(t, "-o", "RequiredRSASize="+strconv.Itoa(bits))
-		if err != nil {
-			t.Fatal(err)
+func TestSuiteRejectsOtherAlgorithms(t *testing.T) {
+	for _, opt := range []string{"Ciphers=aes128-ctr", "KexAlgorithms=curve25519-sha256", "HostKeyAlgorithms=ssh-ed25519", "PubkeyAcceptedAlgorithms=rsa-sha2-512"} {
+		if _, err := resolvedConfig(t, "-o", opt); err == nil {
+			t.Errorf("accepted %s", opt)
 		}
-		if n, err := cfg.minimumRSASize(); err != nil || n != bits {
-			t.Fatalf("RequiredRSASize %d = %d, %v", bits, n, err)
-		}
-	}
-	if _, err := resolvedConfig(t, "-o", "RequiredRSASize=1023"); err == nil {
-		t.Fatal("accepted RequiredRSASize below 1024")
-	}
-}
-
-func TestShortRSAKeyFailsTheDefaultFloor(t *testing.T) {
-	key, err := rsa.GenerateKey(rand.Reader, 1024)
-	if err != nil {
-		t.Fatal(err)
-	}
-	public, err := cryptossh.NewPublicKey(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := checkRSAKeySize(public, 3072); err == nil {
-		t.Fatal("1024-bit RSA key passed the default floor")
-	}
-	if err := checkRSAKeySize(public, 1024); err != nil {
-		t.Fatal(err)
 	}
 }
 

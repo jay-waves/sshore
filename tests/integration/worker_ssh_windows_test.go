@@ -5,9 +5,8 @@ package tests_test
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/binary"
-	"encoding/pem"
 	"io"
 	"net"
 	"os"
@@ -16,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -40,14 +40,15 @@ func testWorkerSSH(t *testing.T) {
 	keys := t.TempDir()
 	host := filepath.Join(keys, "host")
 	client := filepath.Join(keys, "client.pub")
-	_, private, err := ed25519.GenerateKey(nil)
+	private, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	check(err)
-	block, err := ssh.MarshalPrivateKey(private, "")
+	block, err := sshio.MarshalIdentity(private, nil)
 	check(err)
-	check(os.WriteFile(host, pem.EncodeToMemory(block), 0600))
+	check(os.WriteFile(host, block, 0600))
+	setSSHFileMode(t, host, 0600)
 	server, err := ssh.NewSignerFromKey(private)
 	check(err)
-	_, private, err = ed25519.GenerateKey(nil)
+	private, err = mldsa.GenerateKey(mldsa.MLDSA65())
 	check(err)
 	signer, err := ssh.NewSignerFromKey(private)
 	check(err)

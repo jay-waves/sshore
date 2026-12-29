@@ -190,7 +190,7 @@ Set `SSHO_CAPTURE` and `SSHO_FORWARD` to the native workers and run
 
 Set `SSHO_TEST_WSL_DISTRO` to the distribution name and `SSHO_TEST_WSL_BIN` to the
 absolute Linux directory containing `ssho`. The [account channel test](tests/integration/vsock_windows_test.go)
-needs `wslinfo`, `ssh-keygen` and access to the Windows temporary directory.
+needs `wslinfo` and access to the Windows temporary directory.
 
 ```sh
 go test -tags integration -run '^TestWSLVSock$/^AccountChannels$' ./tests/integration

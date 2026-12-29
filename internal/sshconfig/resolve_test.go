@@ -37,26 +37,10 @@ func TestAgentAndPKCS11OptionsRemainParsed(t *testing.T) {
 	}
 }
 
-func TestAlgorithms(t *testing.T) {
-	supported := []string{"ssh-ed25519", "ssh-ed25519-cert", "rsa-sha2-256", "rsa-sha2-512"}
-	for _, tc := range []struct {
-		spec string
-		want []string
-	}{
-		{"^rsa-sha2-512", []string{"rsa-sha2-512", "ssh-ed25519", "ssh-ed25519-cert", "rsa-sha2-256"}},
-		{"-ssh-ed25519*", []string{"rsa-sha2-256", "rsa-sha2-512"}},
-		{"+ssh-ed25519", supported}, {"+unsupported", supported}, {"^unsupported", supported},
-		{"rsa-sha2-512,rsa-sha2-512,unsupported,ssh-ed25519", []string{"rsa-sha2-512", "ssh-ed25519"}},
-		{"-*", []string{}}, {"ssh-rsa", []string{}},
-	} {
-		got, err := Algorithms(supported, tc.spec)
-		if !reflect.DeepEqual(tc.want, got) || err != nil {
-			t.Errorf("%s: got %v, %v; want %v", tc.spec, got, err, tc.want)
-		}
-	}
-	for _, invalid := range []string{"+", "ssh-ed25519,,rsa-sha2-512"} {
-		if _, err := Algorithms(supported, invalid); err == nil {
-			t.Errorf("accepted invalid algorithm list %q", invalid)
+func TestCheckAlgorithm(t *testing.T) {
+	for spec, allowed := range map[string]bool{"": true, "ssh-mldsa-*": true, "+other": true, "^other": true, "other,ssh-mldsa-65": true, "-other": true, "-ssh-*": false, "other": false, "+": false, "other,,ssh-mldsa-65": false} {
+		if err := CheckAlgorithm("ssh-mldsa-65", spec); (err == nil) != allowed {
+			t.Errorf("%q: %v", spec, err)
 		}
 	}
 }

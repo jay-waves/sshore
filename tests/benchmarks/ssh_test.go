@@ -2,12 +2,12 @@ package benchmarks
 
 import (
 	"bytes"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"io"
 	"net"
 	"testing"
 
+	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -70,7 +70,7 @@ func BenchmarkSSHChannelRoundTrip(b *testing.B) {
 
 func sshBenchmarkListener(b *testing.B) (net.Listener, ssh.Signer) {
 	b.Helper()
-	_, private, err := ed25519.GenerateKey(rand.Reader)
+	private, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func openBenchmarkSSH(b *testing.B, listener net.Listener, signer ssh.Signer, ec
 			return
 		}
 		defer peer.Close()
-		config := &ssh.ServerConfig{NoClientAuth: true} // Ephemeral, loopback-only benchmark.
+		config := &ssh.ServerConfig{Config: sshio.TransportSuite(), NoClientAuth: true} // Ephemeral, loopback-only benchmark.
 		config.AddHostKey(signer)
 		server, incoming, requests, err := ssh.NewServerConn(peer, config)
 		if err != nil {

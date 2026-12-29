@@ -3,9 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -30,7 +29,7 @@ func runKeygen(args cliArguments) (int, error) {
 		if err != nil {
 			return 1, err
 		}
-		target = filepath.Join(home, ".ssh", "id_ed25519")
+		target = filepath.Join(home, ".ssh", "id_mldsa65")
 	}
 	target, err := sys.ExpandHome(target)
 	if err != nil {
@@ -59,7 +58,7 @@ func runKeygen(args cliArguments) (int, error) {
 	}
 	fmt.Fprintf(os.Stdout, "%s  %s.pub\n", ssh.FingerprintSHA256(key), cleanText(target))
 	digest := sha256.Sum256(key.Marshal())
-	fmt.Fprint(os.Stdout, termui.Randomart(digest[:], "ED25519 256", "SHA256"))
+	fmt.Fprint(os.Stdout, termui.Randomart(digest[:], "ML-DSA-65", "SHA256"))
 	return 0, nil
 }
 
@@ -107,26 +106,20 @@ func writeKeyFile(name string, data []byte) error {
 }
 
 func createKeyPair(target string, passphrase []byte) (ssh.PublicKey, error) {
-	pub, private, err := ed25519.GenerateKey(nil)
+	private, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		return nil, err
 	}
-	defer clear(private)
-	var block *pem.Block
-	if len(passphrase) == 0 {
-		block, err = ssh.MarshalPrivateKey(private, "")
-	} else {
-		block, err = ssh.MarshalPrivateKeyWithPassphrase(private, "", passphrase)
-	}
+	privatePEM, err := sshio.MarshalIdentity(private, passphrase)
 	if err != nil {
 		return nil, err
 	}
-	key, err := ssh.NewPublicKey(pub)
-	if err != nil {
-		return nil, err
-	}
-	privatePEM := pem.EncodeToMemory(block)
 	defer clear(privatePEM)
+	key, err := ssh.NewPublicKey(private.PublicKey())
+	if err != nil {
+		return nil, err
+	}
+
 	if err := writeKeyFile(target, privatePEM); err != nil {
 		return nil, err
 	}

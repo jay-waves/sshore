@@ -537,8 +537,8 @@ func init() {
 			flags: []string{"--ttl"}, example: "--ttl 2h",
 		},
 		"keygen": {
-			run: runKeygen, group: groupSSH, summary: "Generate an Ed25519 SSH key pair",
-			max: 1, operands: "[PATH]", example: "~/.ssh/work_ed25519",
+			run: runKeygen, group: groupSSH, summary: "Generate an ML-DSA-65 SSH key pair",
+			max: 1, operands: "[PATH]", example: "~/.ssh/work_mldsa65",
 		},
 		"copy-id": {
 			run: runCopyID, group: groupSSH, summary: "Install an SSH public key on a host",

@@ -2,8 +2,7 @@ package ssh
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -33,8 +32,8 @@ func DialWSL(ctx context.Context, distro, executable string, diagnostic io.Write
 }
 
 func readWSLKey(conn net.Conn) (cryptossh.PublicKey, error) {
-	// Base64 of an SSH Ed25519 public key.
-	var text [68]byte
+	// SSH strings for the algorithm and public key.
+	text := make([]byte, base64.StdEncoding.EncodedLen(8+len(cryptossh.KeyAlgoMLDSA65)+mldsa.MLDSA65PublicKeySize))
 	if _, err := io.ReadFull(conn, text[:]); err != nil {
 		return nil, fmt.Errorf("read WSL peer key: %w", err)
 	}
@@ -46,14 +45,14 @@ func readWSLKey(conn net.Conn) (cryptossh.PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	if peer.Type() != cryptossh.KeyAlgoED25519 {
+	if peer.Type() != cryptossh.KeyAlgoMLDSA65 {
 		return nil, fmt.Errorf("unexpected WSL key type %q", peer.Type())
 	}
 	return peer, nil
 }
 
 func sendWSLKey(conn net.Conn) (cryptossh.Signer, error) {
-	_, key, err := ed25519.GenerateKey(rand.Reader)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		return nil, err
 	}
@@ -90,8 +89,11 @@ func guestHandshake(conn net.Conn, distro string) (*Client, error) {
 		return nil, err
 	}
 	config := &cryptossh.ClientConfig{
-		User: "ssho", HostKeyCallback: cryptossh.FixedHostKey(peer),
-		Auth: []cryptossh.AuthMethod{cryptossh.PublicKeys(signer)},
+		Config:            TransportSuite(),
+		HostKeyAlgorithms: []string{cryptossh.KeyAlgoMLDSA65},
+		User:              "ssho",
+		HostKeyCallback:   cryptossh.FixedHostKey(peer),
+		Auth:              []cryptossh.AuthMethod{cryptossh.PublicKeys(signer)},
 	}
 	raw, channels, requests, err := cryptossh.NewClientConn(conn, "ssho-dial:22", config)
 	if err != nil {

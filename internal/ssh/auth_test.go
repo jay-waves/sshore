@@ -3,8 +3,7 @@ package ssh
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"errors"
 	"net"
 	"os"
@@ -209,7 +208,7 @@ func keyboardServer(want [][]byte) (*cryptossh.ServerConfig, *atomic.Bool) {
 
 func authHandshake(t *testing.T, method string, config *cryptossh.ServerConfig, secret func(context.Context, string) ([]byte, error)) error {
 	t.Helper()
-	_, private, err := ed25519.GenerateKey(rand.Reader)
+	private, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,11 +267,11 @@ func authHandshake(t *testing.T, method string, config *cryptossh.ServerConfig, 
 }
 
 func TestNativeHostKeys(t *testing.T) {
-	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	private, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := cryptossh.NewPublicKey(pub)
+	key, err := cryptossh.NewPublicKey(private.PublicKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,5 +291,29 @@ func TestNativeHostKeys(t *testing.T) {
 		if test.trusted != (err == nil) || test.trusted && (len(keys) != 1 || !bytes.Equal(keys[0].Marshal(), key.Marshal())) {
 			t.Fatalf("trusted=%t got %d keys, %v", test.trusted, len(keys), err)
 		}
+	}
+}
+
+func TestWSLKeyExchange(t *testing.T) {
+	sender, receiver := net.Pipe()
+	defer sender.Close()
+	defer receiver.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	sender.SetDeadline(deadline)
+	receiver.SetDeadline(deadline)
+	sent := make(chan error, 1)
+	go func() {
+		_, err := sendWSLKey(sender)
+		sent <- err
+	}()
+	key, err := readWSLKey(receiver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	if key.Type() != cryptossh.KeyAlgoMLDSA65 {
+		t.Fatalf("unexpected WSL key %s", key.Type())
 	}
 }

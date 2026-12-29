@@ -5,6 +5,22 @@ workspace. Move between machines, keep a shell around for later, mount remote
 files, and route traffic over SSH without losing the flow of what you were
 doing. The aim is for working across hosts to feel as direct as working locally.
 
+## Required SSH algorithms
+
+The Go client, WSL endpoint and native mount and tunnel workers use one SSH suite.
+Peers must support all three algorithms. There is no fallback.
+
+| Purpose | SSH algorithm |
+| --- | --- |
+| Host and user public-key signatures | `ssh-mldsa-65` |
+| Key exchange | `mlkem768x25519-sha256` |
+| Authenticated encryption | `chacha20-poly1305@openssh.com` |
+
+Run `ssho keygen` to create `~/.ssh/id_mldsa65` and its `.pub` file. The private key uses
+PKCS#8, optionally encrypted with age scrypt inside PEM. Install the new public key on the
+server and verify its ML-DSA-65 host fingerprint before switching. Existing Ed25519, RSA
+and ECDSA keys cannot be used. Password login still requires the same host key and transport.
+
 ## OS and shell support
 
 | OS | Shell / Tmux | SSH Mount | Tunnel |

@@ -76,12 +76,7 @@ func run() error {
 			*client = filepath.Join(dir, "ssho_client.pub")
 		}
 	}
-	private, err := os.ReadFile(*host)
-	if err != nil {
-		return err
-	}
-	signer, err := ssh.ParsePrivateKey(private)
-	clear(private)
+	signer, err := sshio.PrivateIdentity(*host)
 	if err != nil {
 		return err
 	}

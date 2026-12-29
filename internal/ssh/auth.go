@@ -2,7 +2,6 @@ package ssh
 
 import (
 	"context"
-	"crypto/rsa"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -30,11 +29,11 @@ func (c connectionConfig) configureAuthentication(ctx context.Context, cc *crypt
 			return confirm(ctx, prompt)
 		}
 	}
-	hostKey, algorithms, err := c.hostKeys(ctx)
+	hostKey, err := c.hostKeys(ctx)
 	if err != nil {
 		return err
 	}
-	cc.HostKeyAlgorithms = algorithms
+	cc.HostKeyAlgorithms = []string{cryptossh.KeyAlgoMLDSA65}
 	cc.HostKeyCallback = func(host string, remote net.Addr, key cryptossh.PublicKey) error {
 		if c.debugEnabled() {
 			c.debugf(ctx, "Server host key: %s", describePublicKey(key))
@@ -198,125 +197,20 @@ func describePublicKey(key cryptossh.PublicKey) string {
 }
 
 func (c *connectionConfig) publicKeySigners(ctx context.Context) ([]cryptossh.Signer, error) {
-	minimumRSA, err := c.minimumRSASize()
-	if err != nil {
-		return nil, err
-	}
 	if c.get("pubkeyauthentication") == "false" || c.get("pubkeyauthentication") == "no" {
 		return nil, fmt.Errorf("public-key authentication is disabled")
-	}
-	algorithms := c.Values["pubkeyacceptedalgorithms"]
-	if algorithms != nil && len(algorithms) == 0 {
-		return nil, errors.New("PubkeyAcceptedAlgorithms permits no supported SSH public-key signature algorithm")
 	}
 	paths, pathErr := c.identityPaths()
 	signers, privateErr := c.privateIdentities(ctx, paths)
 	signers = slices.DeleteFunc(signers, func(signer cryptossh.Signer) bool {
-		return checkRSAKeySize(signer.PublicKey(), minimumRSA) != nil
+		return signer.PublicKey().Type() != cryptossh.KeyAlgoMLDSA65
 	})
-	byKey := make(map[string]cryptossh.Signer, len(signers))
-	for _, signer := range signers {
-		byKey[string(signer.PublicKey().Marshal())] = signer
-	}
-	var certificates []cryptossh.Signer
-	seen := make(map[string]bool)
-	for _, cert := range c.identityCertificates(paths) {
-		signer := byKey[string(cert.Key.Marshal())]
-		id := string(cert.Marshal())
-		if signer != nil && !seen[id] {
-			if certSigner, err := cryptossh.NewCertSigner(cert, signer); err == nil {
-				seen[id] = true
-				certificates = append(certificates, certSigner)
-			}
-		}
-	}
-	constrained, err := constrainIdentitySigners(append(certificates, signers...), algorithms)
-	if err != nil {
-		return nil, err
-	}
-	if len(constrained) == 0 {
+	if len(signers) == 0 {
 		detail := errors.Join(pathErr, privateErr, errors.New("check IdentityFile and public-key authentication settings"))
 		return nil, fmt.Errorf("no usable SSH public-key identity: %s", strings.ReplaceAll(detail.Error(), "\n", "; "))
 	}
-	return constrained, nil
+	return signers, nil
 }
-
-func constrainIdentitySigners(signers []cryptossh.Signer, configured []string) ([]cryptossh.Signer, error) {
-	selected := signers[:0]
-	for _, signer := range signers {
-		key := signer.PublicKey()
-		algorithmSigner, ok := signer.(cryptossh.AlgorithmSigner)
-		if !ok {
-			if slices.Contains(configured, key.Type()) {
-				selected = append(selected, signer)
-			}
-			continue
-		}
-		cert, certified := key.(*cryptossh.Certificate)
-		if certified {
-			key = cert.Key
-		}
-		supported := []string{key.Type()}
-		if multi, ok := signer.(cryptossh.MultiAlgorithmSigner); ok {
-			supported = multi.Algorithms()
-		} else if key.Type() == cryptossh.KeyAlgoRSA {
-			supported = []string{cryptossh.KeyAlgoRSASHA256, cryptossh.KeyAlgoRSASHA512}
-		}
-		names := supported
-		if certified {
-			names = make([]string, len(supported))
-			for i, algorithm := range supported {
-				names[i] = certificateAlgorithm(algorithm)
-			}
-		}
-		var allowed []string
-		for _, name := range configured {
-			if i := slices.Index(names, name); i >= 0 {
-				allowed = append(allowed, supported[i])
-			}
-		}
-		if len(allowed) == 0 {
-			continue
-		}
-		wrapped, err := cryptossh.NewSignerWithAlgorithms(algorithmSigner, allowed)
-		if err != nil {
-			return nil, err
-		}
-		selected = append(selected, wrapped)
-	}
-	return selected, nil
-}
-
-func (c *connectionConfig) minimumRSASize() (int, error) {
-	value := c.get("requiredrsasize")
-	if value == "" {
-		// Current OpenSSH floor. An explicit RequiredRSASize may be lower, down to 1024.
-		return 3072, nil
-	}
-	minimum, err := strconv.Atoi(value)
-	if err != nil || minimum < 1024 {
-		return 0, fmt.Errorf("RequiredRSASize must be at least 1024 bits")
-	}
-	return minimum, nil
-}
-
-func checkRSAKeySize(key cryptossh.PublicKey, minimum int) error {
-	if certificate, ok := key.(*cryptossh.Certificate); ok {
-		key = certificate.Key
-	}
-	if public, ok := key.(cryptossh.CryptoPublicKey); ok {
-		if rsaKey, ok := public.CryptoPublicKey().(*rsa.PublicKey); ok && rsaKey.N.BitLen() < minimum {
-			return fmt.Errorf("RSA key has %d bits; RequiredRSASize requires %d", rsaKey.N.BitLen(), minimum)
-		}
-	}
-	return nil
-}
-
-func certificateAlgorithm(algorithm string) string {
-	return strings.TrimSuffix(algorithm, "@openssh.com") + "-cert-v01@openssh.com"
-}
-
-var knownHostsMu sync.Mutex
 
 func (c *connectionConfig) knownHostsPaths() (paths []string, userPath string, err error) {
 	for _, key := range []string{"userknownhostsfile", "globalknownhostsfile"} {
@@ -342,6 +236,8 @@ func (c *connectionConfig) knownHostsPaths() (paths []string, userPath string, e
 	}
 	return paths, userPath, nil
 }
+
+var knownHostsMu sync.Mutex
 
 func loadKnownHosts(paths []string) (*knownhosts.HostKeyDB, error) {
 	var existing []string
@@ -374,7 +270,7 @@ func (d Destination) NativeHostKeys() ([]cryptossh.PublicKey, error) {
 	addr := verificationAddress(d.Host, d.Port, d.HostKeyAlias)
 	var keys []cryptossh.PublicKey
 	for _, k := range db.HostKeys(addr) {
-		if !k.Cert && db.HostKeyCallback()(addr, &net.TCPAddr{}, k.PublicKey) == nil {
+		if !k.Cert && k.PublicKey.Type() == cryptossh.KeyAlgoMLDSA65 && db.HostKeyCallback()(addr, &net.TCPAddr{}, k.PublicKey) == nil {
 			keys = append(keys, k.PublicKey)
 		}
 	}
@@ -384,28 +280,18 @@ func (d Destination) NativeHostKeys() ([]cryptossh.PublicKey, error) {
 	return keys, nil
 }
 
-func (c *connectionConfig) hostKeys(ctx context.Context) (cryptossh.HostKeyCallback, []string, error) {
+func (c *connectionConfig) hostKeys(ctx context.Context) (cryptossh.HostKeyCallback, error) {
 	paths, userPath, err := c.knownHostsPaths()
 	if err != nil {
-		return nil, nil, err
-	}
-	knownHostsMu.Lock()
-	db, err := loadKnownHosts(paths)
-	knownHostsMu.Unlock()
-	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	verify := verificationAddress(c.host, c.port, c.get("hostkeyalias"))
-	minimumRSA, err := c.minimumRSASize()
-	if err != nil {
-		return nil, nil, err
-	}
 	policy := c.get("stricthostkeychecking")
 	canRemember := userPath != "" && !c.options.RequireKnownHost && (policy == "ask" || policy == "accept-new")
 	ask := canRemember && policy == "ask"
 	hashHosts, batch := c.enabled("hashknownhosts"), c.enabled("batchmode")
 	confirm := c.options.Confirm
-	caPolicy := c.Values["casignaturealgorithms"]
+
 	check := func(remote net.Addr, key cryptossh.PublicKey, remember bool) error {
 		knownHostsMu.Lock()
 		defer knownHostsMu.Unlock()
@@ -427,16 +313,8 @@ func (c *connectionConfig) hostKeys(ctx context.Context) (cryptossh.HostKeyCallb
 		return appendKnownHost(userPath, knownhosts.Line([]string{address}, key))
 	}
 	callback := func(_ string, remote net.Addr, key cryptossh.PublicKey) error {
-		if err := checkRSAKeySize(key, minimumRSA); err != nil {
-			return err
-		}
-		if cert, ok := key.(*cryptossh.Certificate); ok {
-			if cert.Signature == nil || !slices.Contains(caPolicy, cert.Signature.Format) {
-				return fmt.Errorf("SSH host certificate signature is disallowed by CASignatureAlgorithms")
-			}
-			if err := checkRSAKeySize(cert.SignatureKey, minimumRSA); err != nil {
-				return fmt.Errorf("SSH host certificate authority: %w", err)
-			}
+		if key.Type() != cryptossh.KeyAlgoMLDSA65 {
+			return fmt.Errorf("unsupported SSH host key %s", key.Type())
 		}
 		err := check(remote, key, canRemember && !ask)
 		if !ask || !knownhosts.IsHostUnknown(err) {
@@ -457,41 +335,7 @@ func (c *connectionConfig) hostKeys(ctx context.Context) (cryptossh.HostKeyCallb
 		}
 		return check(remote, key, true)
 	}
-	supported := cryptossh.SupportedAlgorithms().HostKeys
-	allowed := supported
-	if preferred := db.HostKeyAlgorithms(verify); len(preferred) > 0 {
-		// A trusted CA can sign a host key of any supported type. knownhosts
-		// puts the certificate type corresponding to the CA's own key first.
-		if slices.ContainsFunc(preferred, certificateHostAlgorithm) {
-			for _, algorithm := range supported {
-				if certificateHostAlgorithm(algorithm) && !slices.Contains(preferred, algorithm) {
-					preferred = append(preferred, algorithm)
-				}
-			}
-		}
-		allowed = slices.DeleteFunc(preferred, func(a string) bool { return !slices.Contains(supported, a) })
-	}
-	if explicit := c.Values["hostkeyalgorithms"]; explicit != nil {
-		// Keep the resolved configuration's order within the supported, trusted set.
-		var ordered []string
-		for _, algorithm := range explicit {
-			if slices.Contains(allowed, algorithm) {
-				ordered = append(ordered, algorithm)
-			}
-		}
-		allowed = ordered
-	}
-	if len(caPolicy) == 0 {
-		allowed = slices.DeleteFunc(slices.Clone(allowed), certificateHostAlgorithm)
-	}
-	if len(allowed) == 0 {
-		return nil, nil, fmt.Errorf("no supported modern SSH host key algorithm")
-	}
-	return callback, allowed, nil
-}
-
-func certificateHostAlgorithm(algorithm string) bool {
-	return strings.HasSuffix(algorithm, "-cert-v01@openssh.com")
+	return callback, nil
 }
 
 func appendKnownHost(path, line string) error {

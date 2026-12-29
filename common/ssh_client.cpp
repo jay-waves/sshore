@@ -66,7 +66,6 @@ void add_ssh_options(cxxopts::Options &options) {
         "ssh-port", "Explicit SSH port",
         cxxopts::value<std::string>())("user", "SSH username", cxxopts::value<std::string>())(
         "host-key-sha256", "Trusted SHA-256 fingerprint (repeatable)", cxxopts::value<vec<str>>())(
-        "host-key-algorithms", "Trusted host key algorithms", cxxopts::value<str>())(
         "auth", "password or publickey", cxxopts::value<str>())(
         "secret-stdin", "Read password or encoded identities from stdin");
 }
@@ -89,7 +88,6 @@ void parse_ssh(ssh_options &client, const cxxopts::ParseResult &args) {
     client.user = required("user");
     if (!args.count("host-key-sha256"))
         throw std::invalid_argument("Missing SSH host key");
-    if (args.count("host-key-algorithms")) client.algorithms = required("host-key-algorithms");
     client.pins = args["host-key-sha256"].as<vec<str>>();
     const auto auth = required("auth");
     client.publickey = auth == "publickey";
@@ -119,6 +117,8 @@ void configure_ssh_socket(csio::tcp_socket &socket) {
 
 namespace {
 const byte *bytes(str_view text) { return reinterpret_cast<const byte *>(text.data()); }
+
+constexpr char signature_algorithm[] = "ssh-mldsa-65";
 
 str_view field(str_view &data) {
     if (data.size() < 4) throw std::invalid_argument("Invalid SSH identity");
@@ -196,19 +196,14 @@ struct ssh_credentials {
         } else {
             if (type != WOLFSSH_USERAUTH_PUBLICKEY || self.keys.empty())
                 return WOLFSSH_USERAUTH_FAILURE;
-            // The launcher supplies an unlocked openssh-key-v1 container.
-            const auto &key = self.keys[self.identity];
-            str_view fields(key);
-            if (!fields.starts_with(str_view("openssh-key-v1\0", 15))) return WOLFSSH_USERAUTH_FAILURE;
-            fields.remove_prefix(15);
-            if (field(fields) != "none" || field(fields) != "none" || !field(fields).empty() ||
-                fields.size() < 4 || load_uint<u32>(fields.data()) != 1) return WOLFSSH_USERAUTH_FAILURE;
-            fields.remove_prefix(4);
-            auto pub = field(fields);
+            // A length-prefixed SSH public key followed by PKCS#8 DER.
+            str_view key(self.keys[self.identity]);
+            auto pub = field(key);
             auto &pk = data->sf.publicKey;
             pk.publicKey = bytes(pub);
             pk.publicKeySz = word32(pub.size());
             auto algorithm = field(pub);
+            if (algorithm != signature_algorithm || key.empty()) return WOLFSSH_USERAUTH_FAILURE;
             pk.publicKeyType = bytes(algorithm);
             pk.publicKeyTypeSz = word32(algorithm.size());
             pk.privateKey = bytes(key);
@@ -251,7 +246,9 @@ static int ssh_attempt(WOLFSSH_CTX *ctx, ssh_credentials &credentials, const str
     box<WOLFSSH, decltype(&wolfSSH_free)> owner(wolfSSH_new(ctx), wolfSSH_free);
     auto ssh = owner.get();
     if (!ssh) throw std::runtime_error("Cannot initialize wolfSSH session");
-    if ((!client.algorithms.empty() && wolfSSH_SetAlgoListKey(ssh, client.algorithms.c_str())) ||
+    if (wolfSSH_SetAlgoListKey(ssh, signature_algorithm) ||
+        wolfSSH_SetAlgoListKex(ssh, "mlkem768x25519-sha256") ||
+        wolfSSH_SetAlgoListCipher(ssh, "chacha20-poly1305@openssh.com") ||
         wolfSSH_set_fd(ssh, fd) || wolfSSH_SetUsername(ssh, client.user.c_str()) ||
         wolfSSH_SetChannelType(ssh, WOLFSSH_SESSION_EXEC, const_cast<byte *>(bytes(command)), word32(command.size())))
         throw std::runtime_error("Cannot configure SSH session");
@@ -266,7 +263,7 @@ static int ssh_attempt(WOLFSSH_CTX *ctx, ssh_credentials &credentials, const str
         if (err == WS_PUBKEY_REJECTED_E) throw std::runtime_error("SSH host key mismatch");
         if (credentials.rejected || err == WS_USER_AUTH_E) {
             // wolfSSH signs once per session. Only advance before exec.
-            if (credentials.rejected && credentials.identity + 1 < credentials.keys.size()) {
+            if (credentials.offered && credentials.identity + 1 < credentials.keys.size()) {
                 ++credentials.identity;
                 return next_identity;
             }

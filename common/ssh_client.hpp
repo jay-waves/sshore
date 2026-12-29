@@ -6,7 +6,7 @@
 
 namespace ssho {
 struct ssh_options {
-    str host, port, user, algorithms;
+    str host, port, user;
     bool publickey{};
     bool reconnect{true};
     vec<str> pins;

@@ -3,12 +3,15 @@ package ssh
 import (
 	"bytes"
 	"context"
+	"crypto/mldsa"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 
+	"filippo.io/age"
 	"github.com/jay-waves/sshore/internal/sshconfig"
 	cryptossh "golang.org/x/crypto/ssh"
 )
@@ -33,9 +36,6 @@ func (s privateFileSigner) SignWithAlgorithm(random io.Reader, data []byte, algo
 	if algorithm == "" || algorithm == signer.PublicKey().Type() {
 		return signer.Sign(random, data)
 	}
-	if algorithmSigner, ok := signer.(cryptossh.AlgorithmSigner); ok {
-		return algorithmSigner.SignWithAlgorithm(random, data, algorithm)
-	}
 	return nil, fmt.Errorf("IdentityFile key does not support %s", algorithm)
 }
 
@@ -51,39 +51,125 @@ func readPrivateIdentity(path string) ([]byte, error) {
 	return io.ReadAll(file)
 }
 
-// NativeIdentity normalizes encrypted and PEM identities for wolfSSH.
+// MarshalIdentity stores PKCS#8 in PEM, optionally encrypted with age scrypt.
+func MarshalIdentity(key *mldsa.PrivateKey, password []byte) ([]byte, error) {
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(der)
+	block := pem.Block{Type: "PRIVATE KEY", Bytes: der}
+	if len(password) > 0 {
+		r, err := age.NewScryptRecipient(string(password))
+		if err != nil {
+			return nil, err
+		}
+		var buf bytes.Buffer
+		w, err := age.Encrypt(&buf, r)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = w.Write(der); err != nil {
+			return nil, err
+		}
+		if err = w.Close(); err != nil {
+			return nil, err
+		}
+		block = pem.Block{Type: "AGE ENCRYPTED PRIVATE KEY", Bytes: buf.Bytes()}
+	}
+	return pem.EncodeToMemory(&block), nil
+}
+
+func parseIdentity(data, password []byte) (*mldsa.PrivateKey, error) {
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return nil, errors.New("expected PEM private key")
+	}
+	defer clear(block.Bytes)
+	der := block.Bytes
+	switch block.Type {
+	case "PRIVATE KEY":
+	case "AGE ENCRYPTED PRIVATE KEY":
+		if password == nil {
+			return nil, &cryptossh.PassphraseMissingError{}
+		}
+		id, err := age.NewScryptIdentity(string(password))
+		if err != nil {
+			return nil, err
+		}
+		r, err := age.Decrypt(bytes.NewReader(der), id)
+		if err != nil {
+			return nil, x509.IncorrectPasswordError
+		}
+		der, err = io.ReadAll(r)
+		if err != nil {
+			return nil, err
+		}
+		defer clear(der)
+	default:
+		return nil, errors.New("expected ML-DSA-65 PKCS#8 private key")
+	}
+	raw, err := x509.ParsePKCS8PrivateKey(der)
+	if err != nil {
+		return nil, err
+	}
+	key, ok := raw.(*mldsa.PrivateKey)
+	if !ok || key.PublicKey().Parameters() != mldsa.MLDSA65() {
+		return nil, errors.New("expected ML-DSA-65 private key")
+	}
+	return key, nil
+}
+
+func identitySigner(data, password []byte) (cryptossh.Signer, error) {
+	key, err := parseIdentity(data, password)
+	if err != nil {
+		return nil, err
+	}
+	return cryptossh.NewSignerFromKey(key)
+}
+
+// NativeIdentity frames the SSH public key and PKCS#8 DER for wolfSSH.
 func NativeIdentity(path string, unlock func() ([]byte, error)) ([]byte, error) {
 	data, err := readPrivateIdentity(path)
 	if err != nil {
 		return nil, err
 	}
 	defer clear(data)
-	key, err := cryptossh.ParseRawPrivateKey(data)
+	key, err := parseIdentity(data, nil)
 	var locked *cryptossh.PassphraseMissingError
 	if errors.As(err, &locked) {
 		passphrase, promptErr := unlock()
 		if promptErr != nil {
 			return nil, promptErr
 		}
-		key, err = cryptossh.ParseRawPrivateKeyWithPassphrase(data, passphrase)
+		key, err = parseIdentity(data, passphrase)
 	}
 	if err != nil {
 		return nil, err
 	}
-	block, err := cryptossh.MarshalPrivateKey(key, "")
+	pub, err := cryptossh.NewPublicKey(key.PublicKey())
 	if err != nil {
 		return nil, err
 	}
-	return block.Bytes, nil
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(der)
+	return cryptossh.Marshal(&struct {
+		Public  []byte
+		Private []byte `ssh:"rest"`
+	}{pub.Marshal(), der}), nil
 }
 
-func privateIdentity(path string) (cryptossh.Signer, error) {
+// PrivateIdentity loads an unencrypted ML-DSA-65 identity.
+func PrivateIdentity(path string) (cryptossh.Signer, error) {
 	data, err := readPrivateIdentity(path)
 	if err != nil {
 		return nil, err
 	}
 	defer clear(data)
-	return cryptossh.ParsePrivateKey(data)
+	return identitySigner(data, nil)
 }
 
 func (c *connectionConfig) unlockIdentity(path string) (cryptossh.Signer, error) {
@@ -96,7 +182,7 @@ func (c *connectionConfig) unlockIdentity(path string) (cryptossh.Signer, error)
 		secret, err := c.passphrase("Passphrase for " + path)
 		if err == nil {
 			var signer cryptossh.Signer
-			signer, err = cryptossh.ParsePrivateKeyWithPassphrase(data, secret)
+			signer, err = identitySigner(data, secret)
 			clear(secret)
 			if !errors.Is(err, x509.IncorrectPasswordError) {
 				return signer, err
@@ -115,7 +201,7 @@ func (c *connectionConfig) privateIdentities(ctx context.Context, paths []string
 	var failures []error
 	for _, path := range paths {
 		var public cryptossh.PublicKey
-		signer, err := privateIdentity(path)
+		signer, err := PrivateIdentity(path)
 		if err == nil {
 			public = signer.PublicKey()
 		} else {
@@ -125,10 +211,7 @@ func (c *connectionConfig) privateIdentities(ctx context.Context, paths []string
 				failures = append(failures, fmt.Errorf("IdentityFile %q: %w", path, err))
 				continue
 			}
-			public = encrypted.PublicKey
-			if public == nil {
-				public = publicIdentity(path + ".pub")
-			}
+			public = publicIdentity(path + ".pub")
 			if public == nil {
 				signer, err = c.unlockIdentity(path)
 				if err != nil {
@@ -191,23 +274,4 @@ func (c *connectionConfig) identityPaths() ([]string, error) {
 		paths = append(paths, path)
 	}
 	return paths, errors.Join(failures...)
-}
-
-func (c *connectionConfig) identityCertificates(paths []string) []*cryptossh.Certificate {
-	var certificates []*cryptossh.Certificate
-	for _, path := range paths {
-		if cert, ok := publicIdentity(path + "-cert.pub").(*cryptossh.Certificate); ok {
-			certificates = append(certificates, cert)
-		}
-	}
-	for _, name := range c.Values["certificatefile"] {
-		if name != "none" {
-			if path, err := c.expand(name); err == nil {
-				if cert, ok := publicIdentity(path).(*cryptossh.Certificate); ok {
-					certificates = append(certificates, cert)
-				}
-			}
-		}
-	}
-	return certificates
 }

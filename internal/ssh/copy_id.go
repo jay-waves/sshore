@@ -43,19 +43,12 @@ func (c *connectionConfig) installIdentities() ([]installIdentity, error) {
 			key = publicIdentity(path)
 		}
 		if key == nil {
-			signer, err := privateIdentity(path)
-			var encrypted *cryptossh.PassphraseMissingError
-			if err == nil {
+			if signer, err := PrivateIdentity(path); err == nil {
 				key = signer.PublicKey()
-			} else if errors.As(err, &encrypted) {
-				key = encrypted.PublicKey
 			}
 		}
-		if key == nil {
+		if key == nil || key.Type() != cryptossh.KeyAlgoMLDSA65 {
 			continue
-		}
-		if cert, ok := key.(*cryptossh.Certificate); ok {
-			key = cert.Key
 		}
 		id := string(key.Marshal())
 		if !seen[id] {

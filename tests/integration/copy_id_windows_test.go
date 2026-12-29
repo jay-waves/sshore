@@ -4,8 +4,7 @@ package tests_test
 
 import (
 	"bufio"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"encoding/base64"
 	"io"
 	"os"
@@ -32,11 +31,11 @@ func TestWindowsCopyID(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("SSHO_TEST_INSTALL_SCRIPT", script)
-	public, _, err := ed25519.GenerateKey(rand.Reader)
+	private, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := ssh.NewPublicKey(public)
+	key, err := ssh.NewPublicKey(private.PublicKey())
 	if err != nil {
 		t.Fatal(err)
 	}

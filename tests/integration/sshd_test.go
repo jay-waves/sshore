@@ -4,7 +4,7 @@ package tests_test
 
 import (
 	"bytes"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"fmt"
 	"net"
 	"os"
@@ -27,7 +27,7 @@ type testSSHD struct {
 
 func newHostSigner(t testing.TB) ssh.Signer {
 	t.Helper()
-	_, key, err := ed25519.GenerateKey(nil)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,6 +43,8 @@ func newSSHD(t testing.TB, config *ssh.ServerConfig, signer ssh.Signer) *testSSH
 	if signer == nil {
 		signer = newHostSigner(t)
 	}
+	config.Config = sshio.TransportSuite()
+	config.PublicKeyAuthAlgorithms = []string{ssh.KeyAlgoMLDSA65}
 	config.AddHostKey(signer)
 	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {

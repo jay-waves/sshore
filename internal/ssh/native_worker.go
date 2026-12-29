@@ -6,20 +6,17 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
-	"slices"
-	"strings"
 
 	"github.com/jay-waves/sshore/internal/workerargs"
 )
 
 type nativeWorkerArgs struct {
-	Host              string   `arg:"--ssh-host,required"`
-	Port              string   `arg:"--ssh-port,required"`
-	User              string   `arg:"--user,required"`
-	Auth              string   `arg:"--auth,required"`
-	SecretStdin       bool     `arg:"--secret-stdin"`
-	HostKeySHA256     []string `arg:"--host-key-sha256"`
-	HostKeyAlgorithms string   `arg:"--host-key-algorithms,required"`
+	Host          string   `arg:"--ssh-host,required"`
+	Port          string   `arg:"--ssh-port,required"`
+	User          string   `arg:"--user,required"`
+	Auth          string   `arg:"--auth,required"`
+	SecretStdin   bool     `arg:"--secret-stdin"`
+	HostKeySHA256 []string `arg:"--host-key-sha256"`
 }
 
 // NativeWorkerHandoff contains the SSH arguments and stdin secret used by
@@ -88,30 +85,13 @@ func PrepareNativeWorkerHandoff(ctx context.Context, destination Destination,
 		return NativeWorkerHandoff{}, err
 	}
 
-	var algorithms []string
 	var hostKeySHA256 []string
 	for _, key := range keys {
-		algo := key.Type()
-		switch algo {
-		case "ssh-rsa":
-			algo = "rsa-sha2-512,rsa-sha2-256"
-		case "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521":
-		default:
-			continue
-		}
-		if !slices.Contains(algorithms, algo) {
-			algorithms = append(algorithms, algo)
-		}
 		hostKeySHA256 = append(hostKeySHA256, fmt.Sprintf("%x", sha256.Sum256(key.Marshal())))
-	}
-	if len(algorithms) == 0 {
-		clear(secret)
-		return NativeWorkerHandoff{}, fmt.Errorf("no supported SSH host key for %s", destination.Host)
 	}
 	args, err := workerargs.Encode(nativeWorkerArgs{
 		Host: destination.Host, Port: destination.Port, User: destination.User, Auth: auth,
 		SecretStdin: true, HostKeySHA256: hostKeySHA256,
-		HostKeyAlgorithms: strings.Join(algorithms, ","),
 	})
 	if err != nil {
 		clear(secret)

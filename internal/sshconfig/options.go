@@ -24,7 +24,7 @@ var options = map[string]optionKind{
 	"hostname": scalar, "user": scalar, "port": number, "addressfamily": scalar,
 	"bindaddress": scalar, "bindinterface": scalar, "connecttimeout": seconds,
 	"proxyjump": scalar, "proxycommand": command, "proxyusefdpass": boolean,
-	"identityfile": repeated, "certificatefile": repeated, "identitiesonly": boolean,
+	"identityfile": repeated, "identitiesonly": boolean,
 	"identityagent": scalar, "addkeystoagent": scalar, "pkcs11provider": scalar,
 	"pubkeyauthentication": boolean, "passwordauthentication": boolean,
 	"kbdinteractiveauthentication": boolean, "numberofpasswordprompts": number,
@@ -33,11 +33,11 @@ var options = map[string]optionKind{
 	"userknownhostsfile": list, "globalknownhostsfile": list, "knownhostscommand": command,
 	"revokedhostkeys": scalar, "verifyhostkeydns": boolean,
 	"ciphers": scalar, "kexalgorithms": scalar, "macs": scalar, "hostkeyalgorithms": scalar,
-	"pubkeyacceptedalgorithms": scalar, "requiredrsasize": number, "compression": boolean,
+	"pubkeyacceptedalgorithms": scalar, "compression": boolean,
 	"gssapiauthentication": boolean, "gssapikeyexchange": boolean, "gssapidelegatecredentials": boolean,
 	"hostbasedauthentication": boolean, "canonicalizehostname": scalar,
 	"gssapikexalgorithms": scalar, "hostbasedacceptedalgorithms": scalar,
-	"casignaturealgorithms": scalar, "canonicaldomains": list, "canonicalizefallbacklocal": boolean,
+	"canonicaldomains": list, "canonicalizefallbacklocal": boolean,
 	"canonicalizemaxdots": number, "canonicalizepermittedcnames": scalar,
 	"forwardagent": scalar, "forwardx11": boolean, "forwardx11trusted": boolean,
 	"forwardx11timeout": seconds, "permitlocalcommand": boolean, "localcommand": command,
@@ -94,9 +94,6 @@ func normalize(key string, kind optionKind, values []string) ([]string, error) {
 		}
 		if err != nil || key == "port" && (n == 0 || n > 65535) {
 			return nil, fmt.Errorf("invalid numeric value %q", value)
-		}
-		if key == "requiredrsasize" && n < 1024 {
-			return nil, fmt.Errorf("must be at least 1024 bits")
 		}
 		return []string{strconv.FormatUint(n, 10)}, nil
 	}

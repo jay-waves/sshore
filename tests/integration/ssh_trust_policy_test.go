@@ -5,11 +5,7 @@ package tests_test
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/fips140"
-	"crypto/rand"
-	"crypto/rsa"
-	"encoding/pem"
+	"crypto/mldsa"
 	"fmt"
 	"os"
 	"os/exec"
@@ -41,79 +37,12 @@ func TestSSHPing(t *testing.T) {
 	}
 }
 
-func TestSSHHostCertificateTrust(t *testing.T) {
-	authorities := make(map[int]ssh.Signer, 2)
-	for _, bits := range []int{2048, 3072} {
-		key, err := rsa.GenerateKey(rand.Reader, bits)
-		if err != nil {
-			t.Fatal(err)
-		}
-		signer, err := ssh.NewSignerFromKey(key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		authorities[bits] = signer
-	}
-	_, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	host, err := ssh.NewSignerFromKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name, signature, policy string
-		bits                    int
-		accept                  bool
-	}{
-		{"an RSA authority vouches for an Ed25519 host", ssh.KeyAlgoRSASHA256, "", 3072, true},
-		{"the CA signature follows its own configured policy", ssh.KeyAlgoRSASHA256, "CASignatureAlgorithms=rsa-sha2-512", 3072, false},
-		{"the default RSA floor rejects a shorter authority", ssh.KeyAlgoRSASHA256, "", 2048, false},
-		{"an explicit RequiredRSASize keeps a shorter authority", ssh.KeyAlgoRSASHA256, "RequiredRSASize=2048", 2048, true},
-		{"the minimum RSA size also applies to the authority", ssh.KeyAlgoRSASHA256, "RequiredRSASize=4096", 3072, false},
-		{"the default CA policy rejects obsolete signatures", ssh.KeyAlgoRSA, "", 3072, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.signature == ssh.KeyAlgoRSA && fips140.Enabled() {
-				t.Skip("FIPS mode cannot create the obsolete test signature")
-			}
-			ca := authorities[tc.bits]
-			sign, err := ssh.NewSignerWithAlgorithms(ca.(ssh.AlgorithmSigner), []string{tc.signature})
-			if err != nil {
-				t.Fatal(err)
-			}
-			cert := &ssh.Certificate{Key: host.PublicKey(), CertType: ssh.HostCert, ValidPrincipals: []string{"127.0.0.1"}, ValidBefore: ssh.CertTimeInfinity}
-			if err := cert.SignCert(rand.Reader, sign); err != nil {
-				t.Fatal(err)
-			}
-			certified, err := ssh.NewCertSigner(cert, host)
-			if err != nil {
-				t.Fatal(err)
-			}
-			sshd := newSSHD(t, &ssh.ServerConfig{NoClientAuth: true}, certified)
-			go sshd.serveLogin()
-			opts := sshd.trust(t, "@cert-authority ", ca.PublicKey())
-			if tc.policy != "" {
-				opts.Args = append(opts.Args, "-o", tc.policy)
-			}
-			client, err := sshio.Dial(t.Context(), opts)
-			if client != nil {
-				client.Close()
-			}
-			if (err == nil) != tc.accept {
-				t.Fatalf("host certificate accepted=%t, want %t (handshake: %v)", err == nil, tc.accept, err)
-			}
-		})
-	}
-}
-
 func TestSSHFileTrust(t *testing.T) {
-	_, private, err := ed25519.GenerateKey(rand.Reader)
+	private, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatal(err)
 	}
-	pk, err := ssh.MarshalPrivateKey(private, "fixture")
+	pk, err := sshio.MarshalIdentity(private, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +65,7 @@ func TestSSHFileTrust(t *testing.T) {
 			if err := os.WriteFile(config, []byte("Host fixture\n  User alice\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(key, pem.EncodeToMemory(pk), 0600); err != nil {
+			if err := os.WriteFile(key, pk, 0600); err != nil {
 				t.Fatal(err)
 			}
 			for _, path := range []string{config, key} {
@@ -172,53 +101,45 @@ func TestSSHPublicKeyAuthentication(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, ".ssh"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	writeKey := func(name string, private any, passphrase string) string {
+	writeKey := func(name string, private *mldsa.PrivateKey, passphrase string) string {
 		t.Helper()
-		var block *pem.Block
-		var err error
-		if passphrase == "" {
-			block, err = ssh.MarshalPrivateKey(private, "")
-		} else {
-			block, err = ssh.MarshalPrivateKeyWithPassphrase(private, "", []byte(passphrase))
-		}
+		block, err := sshio.MarshalIdentity(private, []byte(passphrase))
 		if err != nil {
 			t.Fatal(err)
 		}
 		path := filepath.Join(dir, ".ssh", name)
-		if err := os.WriteFile(path, pem.EncodeToMemory(block), 0600); err != nil {
+		if err := os.WriteFile(path, block, 0600); err != nil {
+			t.Fatal(err)
+		}
+		pub, err := ssh.NewPublicKey(private.PublicKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path+".pub", ssh.MarshalAuthorizedKey(pub), 0644); err != nil {
 			t.Fatal(err)
 		}
 		setSSHFileMode(t, path, 0600)
 		return path
 	}
-	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	firstKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, err := ssh.NewSignerFromKey(edKey)
+	host, err := ssh.NewSignerFromKey(firstKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 3072 matches the unset RequiredRSASize floor.
-	rsaKey, err := rsa.GenerateKey(rand.Reader, 3072)
+	secondKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatal(err)
 	}
-	rsaPublic, err := ssh.NewPublicKey(&rsaKey.PublicKey)
+	secondPublic, err := ssh.NewPublicKey(secondKey.PublicKey())
 	if err != nil {
 		t.Fatal(err)
 	}
-	edFile := writeKey("id_ed25519", edKey, "")
-	locked := writeKey("locked", edKey, "fixture")
-	rsaFile := writeKey("rsa", rsaKey, "")
-	cert := &ssh.Certificate{Key: host.PublicKey(), CertType: ssh.UserCert, ValidPrincipals: []string{"test"}, ValidBefore: ssh.CertTimeInfinity}
-	if err := cert.SignCert(rand.Reader, host); err != nil {
-		t.Fatal(err)
-	}
-	certPath := filepath.Join(dir, "user-cert.pub")
-	if err := os.WriteFile(certPath, ssh.MarshalAuthorizedKey(cert), 0600); err != nil {
-		t.Fatal(err)
-	}
+	firstFile := writeKey("id_mldsa65", firstKey, "")
+	locked := writeKey("locked", firstKey, "fixture")
+	secondFile := writeKey("second", secondKey, "")
 	for _, tc := range []struct {
 		name      string
 		args      []string
@@ -226,12 +147,11 @@ func TestSSHPublicKeyAuthentication(t *testing.T) {
 		algorithm string
 		ask       bool
 	}{
-		{"one selected file is offered before signing", []string{"-i", edFile}, host.PublicKey(), ssh.KeyAlgoED25519, false},
-		{"a signed RSA request uses the selected SHA-2 algorithm", []string{"-i", rsaFile}, rsaPublic, ssh.KeyAlgoRSASHA512, false},
-		{"an encrypted key waits for acceptance before asking", []string{"-i", locked}, host.PublicKey(), ssh.KeyAlgoED25519, true},
-		{"a rejected encrypted identity stays locked while another key is tried", []string{"-i", locked, "-i", rsaFile}, rsaPublic, ssh.KeyAlgoRSASHA512, false},
-		{"a certificate and its underlying file keep separate offers", []string{"-i", edFile, "-o", "CertificateFile=" + certPath}, host.PublicKey(), ssh.KeyAlgoED25519, false},
-		{"default key discovery probes even with one usable key", nil, host.PublicKey(), ssh.KeyAlgoED25519, false},
+		{"one selected file is offered before signing", []string{"-i", firstFile}, host.PublicKey(), ssh.KeyAlgoMLDSA65, false},
+		{"a second identity signs with ML-DSA-65", []string{"-i", secondFile}, secondPublic, ssh.KeyAlgoMLDSA65, false},
+		{"an encrypted key waits for acceptance before asking", []string{"-i", locked}, host.PublicKey(), ssh.KeyAlgoMLDSA65, true},
+		{"a rejected encrypted identity stays locked while another key is tried", []string{"-i", locked, "-i", secondFile}, secondPublic, ssh.KeyAlgoMLDSA65, false},
+		{"default key discovery probes even with one usable key", nil, host.PublicKey(), ssh.KeyAlgoMLDSA65, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var writes atomic.Uint32
@@ -260,7 +180,7 @@ func TestSSHPublicKeyAuthentication(t *testing.T) {
 			go sshd.serveLogin()
 			opts := sshd.options(t)
 			opts.Environment = []string{"HOME=" + dir, "USERPROFILE=" + dir}
-			opts.Args = append(opts.Args, "-o", "PreferredAuthentications=publickey", "-o", "PubkeyAcceptedAlgorithms=ssh-ed25519-cert-v01@openssh.com,ssh-ed25519,rsa-sha2-512")
+			opts.Args = append(opts.Args, "-o", "PreferredAuthentications=publickey", "-o", "PubkeyAcceptedAlgorithms=ssh-mldsa-65")
 			opts.Args = append(opts.Args, tc.args...)
 			var asked bool
 			opts.Secret = func(context.Context, string) ([]byte, error) {

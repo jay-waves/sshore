@@ -5,11 +5,9 @@ package tests_test
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/pem"
 	"fmt"
 	"net"
 	"os"
@@ -66,7 +64,7 @@ func TestNativeMountKeys(t *testing.T) {
 	var identities []string
 	var trusted ssh.PublicKey
 	for i := range 2 {
-		_, key, err := ed25519.GenerateKey(rand.Reader)
+		key, err := mldsa.GenerateKey(mldsa.MLDSA65())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -76,12 +74,12 @@ func TestNativeMountKeys(t *testing.T) {
 		}
 		trusted = signer.PublicKey()
 		pass := []byte("test passphrase")
-		block, err := ssh.MarshalPrivateKeyWithPassphrase(key, "", pass)
+		block, err := sshio.MarshalIdentity(key, pass)
 		if err != nil {
 			t.Fatal(err)
 		}
 		path := filepath.Join(t.TempDir(), fmt.Sprintf("key%d", i))
-		if err := os.WriteFile(path, pem.EncodeToMemory(block), 0600); err != nil {
+		if err := os.WriteFile(path, block, 0600); err != nil {
 			t.Fatal(err)
 		}
 		setSSHFileMode(t, path, 0600)
@@ -92,12 +90,13 @@ func TestNativeMountKeys(t *testing.T) {
 		identities = append(identities, base64.StdEncoding.EncodeToString(raw))
 	}
 	server.PublicKeyCallback = func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+
 		if !bytes.Equal(key.Marshal(), trusted.Marshal()) {
 			return nil, fmt.Errorf("wrong identity")
 		}
 		return nil, nil
 	}
-	cmd.Args = append(cmd.Args, "--host-key-algorithms", "ssh-ed25519", "--managed", "--remote-root", "~", "--mount-point", "cancel")
+	cmd.Args = append(cmd.Args, "--managed", "--remote-root", "~", "--mount-point", "cancel")
 	cmd.Stdin = strings.NewReader(strings.Join(identities, " ") + "\ncancel\n")
 	done := make(chan error, 1)
 	root := mountTestRemotePath(t.TempDir())
@@ -105,6 +104,7 @@ func TestNativeMountKeys(t *testing.T) {
 		var err error
 		for range identities {
 			err = serveNativeProbe(ctx, filepath.Join(filepath.Dir(probe), "ssho-export"+filepath.Ext(probe)), server, &nativeReadHandler{home: root})
+
 			if err == nil {
 				break
 			}
@@ -120,7 +120,7 @@ func TestNativeMountKeys(t *testing.T) {
 
 func cliIdentity(t *testing.T) (string, ssh.PublicKey) {
 	t.Helper()
-	_, private, err := ed25519.GenerateKey(rand.Reader)
+	private, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,12 +128,12 @@ func cliIdentity(t *testing.T) (string, ssh.PublicKey) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	block, err := ssh.MarshalPrivateKey(private, "")
+	block, err := sshio.MarshalIdentity(private, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	identity := filepath.Join(t.TempDir(), "key")
-	if err := os.WriteFile(identity, pem.EncodeToMemory(block), 0600); err != nil {
+	if err := os.WriteFile(identity, block, 0600); err != nil {
 		t.Fatal(err)
 	}
 	setSSHFileMode(t, identity, 0600)
