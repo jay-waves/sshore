@@ -20,7 +20,12 @@ is milliseconds per case (1–65535).
 - `tcp/{64,1200,65507}` measures a round trip through two TCP loopback connections,
   both [relay pumps](../tunnel/tunnel_relay.hpp), Yamux and SSH.
 - `bulk/upload` and `bulk/download` use the same path for one-way 1 MiB transfers from
-  client to server and server to client respectively.
+  client to server and server to client respectively. The sender submits the entire transfer
+  to a single `capy::write` call.
+- `bulk/upload-64k` and `bulk/download-64k` submit the same 1 MiB in sixteen sequential
+  64 KiB writes. Only the benchmark sender changes. Compare these cases to isolate the
+  effect of local TCP backpressure on the shared event loop. Both cases time the full
+  transfer and validate the same bytes.
 - `udp/{64,1200,65507}` and `quic/{64,1200,65507}` measure round trips from datagram framing
   through Yamux and SSH. QUIC applies the lossy write policy. These cases exclude UDP
   sockets, capture queues, QUIC handshakes and congestion control. A missing reply fails

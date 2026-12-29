@@ -95,6 +95,7 @@ struct link_pair {
 struct workload {
     str_view name;
     usize size;
+    usize write_size = size;
     bool bulk() const { return name.starts_with("bulk/"); }
 };
 
@@ -102,13 +103,24 @@ constexpr workload cases[] = {
     {"tcp/64", 64}, {"tcp/1200", 1200}, {"tcp/65507", 65507},
     {"udp/64", 64}, {"udp/1200", 1200}, {"udp/65507", 65507},
     {"quic/64", 64}, {"quic/1200", 1200}, {"quic/65507", 65507},
-    {"bulk/upload", 1 << 20}, {"bulk/download", 1 << 20}
+    {"bulk/upload", 1 << 20}, {"bulk/download", 1 << 20},
+    {"bulk/upload-64k", 1 << 20, 64 << 10}, {"bulk/download-64k", 1 << 20, 64 << 10}
 };
 
 task<results<>> transfer(csio::tcp_socket &from, csio::tcp_socket &to,
-                         const vec<u8> &payload, vec<u8> &buf) {
+                         const vec<u8> &payload, vec<u8> &buf, usize write_size) {
+    auto send = [&]() -> task<results<usize>> {
+        usize sent = 0;
+        while (sent < payload.size()) {
+            const auto size = std::min(write_size, payload.size() - sent);
+            auto [error, n] = co_await capy::write(from, capy::const_buffer(payload.data() + sent, size));
+            sent += n;
+            if (error || n != size) co_return {error, sent};
+        }
+        co_return {error_code{}, sent};
+    };
     auto [ec, sent, received] = co_await capy::when_all(
-        capy::write(from, capy::const_buffer(payload.data(), payload.size())),
+        send(),
         capy::read(to, capy::mutable_buffer(buf.data(), buf.size())));
     if (!ec && (sent != payload.size() || received != buf.size()))
         co_return {std::make_error_code(std::errc::io_error)};
@@ -132,7 +144,7 @@ task<results<>> measure(workload test, ms duration, Send send) {
     for (usize i = 0; i < test.size; ++i) payload[i] = u8(i);
     vec<double> samples;
     steady_clock::time_point start;
-    const bool download = test.name == "bulk/download";
+    const bool download = test.name.starts_with("bulk/download");
     const usize legs = test.bulk() ? 1 : 2;
     for (u64 iteration = 0;; ++iteration) {
         auto before = steady_clock::now();
@@ -170,8 +182,8 @@ task<results<>> tcp(csio::io_context &ctx, mux::stream &outgoing, mux::stream &i
     if (right) co_return {right};
     auto drive = [&]() -> task<results<>> {
         auto [ec] = co_await measure(test, duration, [&](const auto &src, auto &dst, bool reverse) {
-            return reverse ? transfer(remote.right, local.left, src, dst)
-                           : transfer(local.left, remote.right, src, dst);
+            return reverse ? transfer(remote.right, local.left, src, dst, test.write_size)
+                           : transfer(local.left, remote.right, src, dst, test.write_size);
         });
         if (ec) co_return {ec};
         if (auto err = local.left.shutdown(csio::shutdown_send)) co_return {err};
