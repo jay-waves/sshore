@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <charconv>
 #include <iostream>
+#include <span>
 
 namespace {
 using namespace ssho;
@@ -107,20 +108,22 @@ constexpr workload cases[] = {
     {"bulk/upload-64k", 1 << 20, 64 << 10}, {"bulk/download-64k", 1 << 20, 64 << 10}
 };
 
+task<results<usize>> send_payload(csio::tcp_socket &socket, std::span<const u8> payload,
+                                  usize write_size) {
+    usize sent = 0;
+    while (sent < payload.size()) {
+        const auto size = std::min(write_size, payload.size() - sent);
+        auto [error, n] = co_await capy::write(socket, capy::const_buffer(payload.data() + sent, size));
+        sent += n;
+        if (error || n != size) co_return {error, sent};
+    }
+    co_return {error_code{}, sent};
+}
+
 task<results<>> transfer(csio::tcp_socket &from, csio::tcp_socket &to,
                          const vec<u8> &payload, vec<u8> &buf, usize write_size) {
-    auto send = [&]() -> task<results<usize>> {
-        usize sent = 0;
-        while (sent < payload.size()) {
-            const auto size = std::min(write_size, payload.size() - sent);
-            auto [error, n] = co_await capy::write(from, capy::const_buffer(payload.data() + sent, size));
-            sent += n;
-            if (error || n != size) co_return {error, sent};
-        }
-        co_return {error_code{}, sent};
-    };
     auto [ec, sent, received] = co_await capy::when_all(
-        send(),
+        send_payload(from, payload, write_size),
         capy::read(to, capy::mutable_buffer(buf.data(), buf.size())));
     if (!ec && (sent != payload.size() || received != buf.size()))
         co_return {std::make_error_code(std::errc::io_error)};

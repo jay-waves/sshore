@@ -22,6 +22,18 @@ required privileges, and deployment on Windows 11 and Server 2025.
 
 Linux version in a musl environment (C/C++ compatibility, native loader and lib). 
 
+## Windows transport performance
+
+- Trace TCP sends and scheduler waits with ETW alongside [Tracy](profiling.md).
+  Compare [bulk transfers](benchmark.md#native-ssh-tunnel) with and without the
+  `-64k` suffix on loopback and across two hosts. Splitting the benchmark sender's
+  1 MiB write reduced long waits on loopback. The production relay already uses
+  64 KiB buffers. Check which delays persist on a real link before changing IOCP.
+- Profile both ends of `solo-stat` to separate exporter work from pipe and thread
+  wake-up latency. Verify any improvement with WinFsp.
+- Investigate the intermittent Windows test discovery exit `0xc0000374` with
+  `SSHO_TRACY=ON`. It occurred once and did not recur in 40 test listings.
+
 ## Local VM Native Fast Path
 
 - Evaluate VirtioFS for `mnt` across WSL, QEMU and Docker.
