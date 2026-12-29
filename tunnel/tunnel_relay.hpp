@@ -25,6 +25,7 @@
 
 namespace ssho {
 
+inline constexpr ms quic_queue_limit{10};
 inline constexpr usize max_udp_payload = 65507;
 
 task<results<usize>> read_udp_frame(auto &stream, std::span<u8> packet) {
@@ -59,7 +60,7 @@ struct relay_shutdown {
 
 template <typename Socket, typename Stream>
 task<results<>> copy_socket_to_stream(Socket &socket, Stream &stream, relay_shutdown &shutdown) {
-    arr<std::byte, 64 * 1024> buffer{};
+    arr<octet, 64 * 1024> buffer{};
     for (;;) {
         auto [read_error, count] =
             co_await socket.read_some(capy::mutable_buffer(buffer.data(), buffer.size()));
@@ -83,7 +84,7 @@ task<results<>> copy_socket_to_stream(Socket &socket, Stream &stream, relay_shut
 
 template <typename Socket, typename Stream>
 task<results<>> copy_stream_to_socket(Socket &socket, Stream &stream, relay_shutdown &shutdown) {
-    arr<std::byte, 64 * 1024> buffer{};
+    arr<octet, 64 * 1024> buffer{};
     for (;;) {
         auto [read_error, count] =
             co_await stream.read_some(capy::mutable_buffer(buffer.data(), buffer.size()));

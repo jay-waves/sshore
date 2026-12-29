@@ -21,7 +21,7 @@ namespace ssho::yamux {
 
 template <typename Stream> task<results<frame>> read_frame(Stream &stream) {
     SSHO_PROBE(begin, yamux, 0, 0, 0);
-    arr<std::byte, header_size> bytes{};
+    arr<octet, header_size> bytes{};
     auto [header_error, header_size] =
         co_await capy::read(stream, capy::mutable_buffer(bytes.data(), bytes.size()));
     if (header_error)

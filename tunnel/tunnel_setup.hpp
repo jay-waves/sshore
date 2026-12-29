@@ -23,6 +23,7 @@ struct tunnel_setup {
     u32 target{};
     str resource;
     u16 slot{};
-    u8 mask() const { return profile == 4 ? 2 : profile; }
+    bool quic() const { return profile == 4; }
+    u8 mask() const { return quic() ? 2 : profile; }
 };
 }

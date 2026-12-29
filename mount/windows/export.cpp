@@ -292,7 +292,7 @@ namespace {
 class subscription {
     wil::unique_hfile handle;
     OVERLAPPED pending{};
-    alignas(DWORD) arr<std::byte, 16384> buffer;
+    alignas(DWORD) arr<octet, 16384> buffer;
     capy::async_waker &signal;
     std::atomic_bool ready{};
     // Drain callbacks before releasing the OVERLAPPED, buffer or handle.

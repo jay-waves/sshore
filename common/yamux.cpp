@@ -5,18 +5,18 @@
 #include <limits>
 
 namespace ssho::yamux {
-arr<std::byte, header_size> encode_header(const frame_header &header) {
-    arr<std::byte, header_size> bytes{};
-    bytes[0] = std::byte{0};
-    bytes[1] = static_cast<std::byte>(header.type);
+arr<octet, header_size> encode_header(const frame_header &header) {
+    arr<octet, header_size> bytes{};
+    bytes[0] = octet{0};
+    bytes[1] = static_cast<octet>(header.type);
     store_uint(bytes.data() + 2, header.flags);
     store_uint(bytes.data() + 4, header.stream_id);
     store_uint(bytes.data() + 8, header.length);
     return bytes;
 }
 
-bool decode_header(std::span<const std::byte, header_size> bytes, frame_header *header) {
-    if (header == nullptr || bytes[0] != std::byte{0})
+bool decode_header(std::span<const octet, header_size> bytes, frame_header *header) {
+    if (header == nullptr || bytes[0] != octet{0})
         return false;
     const auto type_value = std::to_integer<uint8_t>(bytes[1]);
     if (type_value > static_cast<uint8_t>(frame_type::go_away))
@@ -54,14 +54,14 @@ session::session(role role, uint32_t stream_window)
     : next_stream_id_(role == role::client ? 1U : 2U), role_(role),
       stream_window_(std::clamp(stream_window, 1U, max_frame_size)) {}
 
-void session::queue(frame_header header, std::span<const std::byte> payload) {
+void session::queue(frame_header header, bytes_view payload) {
     frame frame;
     frame.header = header;
     frame.payload.assign(payload.begin(), payload.end());
     outbound_.push_back(std::move(frame));
 }
 
-uint32_t session::open_stream(std::span<const std::byte> request) {
+uint32_t session::open_stream(bytes_view request) {
     if (request.size() > std::min(stream_window_, default_window_size))
         return 0;
     if (closed_ || next_stream_id_ == 0 ||
@@ -177,7 +177,7 @@ bool session::receive(frame frame) {
     return true;
 }
 
-size_t session::write(uint32_t stream_id, std::span<const std::byte> data) {
+size_t session::write(uint32_t stream_id, bytes_view data) {
     auto it = streams_.find(stream_id);
     if (closed_ || it == streams_.end())
         return 0;
@@ -199,7 +199,7 @@ bool session::write_datagram(u32 id, bytes_view packet, deadline expires) {
     const auto size = packet.size() + sizeof(u16);
     if (packet.size() > std::numeric_limits<u16>::max() || !is_writable(id, size))
         return false;
-    frame data{{frame_type::data, 0, id, u32(size)}, vec<std::byte>(size), expires};
+    frame data{{frame_type::data, 0, id, u32(size)}, vec<octet>(size), expires};
     store_uint(data.payload.data(), u16(packet.size()));
     std::ranges::copy(packet, data.payload.begin() + sizeof(u16));
     outbound_.push_back(std::move(data));
@@ -216,7 +216,7 @@ bool session::discard_expired(const frame &queued, deadline now) {
     return true;
 }
 
-size_t session::read(uint32_t stream_id, std::span<std::byte> output) {
+size_t session::read(uint32_t stream_id, std::span<octet> output) {
     auto it = streams_.find(stream_id);
     if (it == streams_.end() || output.empty())
         return 0;

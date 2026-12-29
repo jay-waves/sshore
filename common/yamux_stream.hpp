@@ -37,7 +37,7 @@ public:
 
         task<results<std::size_t>> read_some(capy::mutable_buffer buffer) {
             co_return co_await multiplexer_.read(
-                id_, {static_cast<std::byte *>(buffer.data()), buffer.size()});
+                id_, {static_cast<octet *>(buffer.data()), buffer.size()});
         }
 
         template <capy::MutableBufferSequence BufferSequence>
@@ -53,7 +53,7 @@ public:
 
         task<results<std::size_t>> write_some(capy::const_buffer buffer) {
             co_return co_await multiplexer_.write(
-                id_, {static_cast<const std::byte *>(buffer.data()), buffer.size()});
+                id_, {static_cast<const octet *>(buffer.data()), buffer.size()});
         }
 
         template <capy::ConstBufferSequence BufferSequence>
@@ -79,6 +79,9 @@ public:
                     mux.outbound_.set();
                     co_return {error_code{}};
                 }
+                // A lossy flow must keep draining its socket during credit starvation.
+                if (expires != deadline::max())
+                    co_return {error_code{}};
                 auto [error] = co_await events->writable.wait();
                 if (error)
                     co_return {error};
@@ -103,7 +106,7 @@ public:
 
     explicit multiplexer(Transport &transport, role role) : transport_(transport), session_(role) {}
 
-    stream open_stream(std::span<const std::byte> request = {}) {
+    stream open_stream(bytes_view request = {}) {
         const uint32_t id = session_.open_stream(request);
         if (id != 0) {
             streams_.try_emplace(id, std::make_unique<stream_events>());
@@ -136,7 +139,7 @@ public:
         }
     }
 
-    task<results<std::size_t>> read(uint32_t id, std::span<std::byte> output) {
+    task<results<std::size_t>> read(uint32_t id, std::span<octet> output) {
         stream_events *events = find_events(id);
         if (events == nullptr)
             co_return {std::make_error_code(std::errc::bad_file_descriptor), 0};
@@ -167,7 +170,7 @@ public:
         }
     }
 
-    task<results<std::size_t>> write(uint32_t id, std::span<const std::byte> input) {
+    task<results<std::size_t>> write(uint32_t id, bytes_view input) {
         stream_events *events = find_events(id);
         if (events == nullptr)
             co_return {std::make_error_code(std::errc::bad_file_descriptor), 0};

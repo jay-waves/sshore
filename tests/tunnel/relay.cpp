@@ -22,7 +22,7 @@ struct pair_of_sockets {
 };
 
 task<results<>> expect_eof(auto &source) {
-    std::byte byte{};
+    octet byte{};
     auto [ec, n] = co_await source.read_some(capy::mutable_buffer(&byte, 1));
     if (ec != capy::cond::eof || n) co_return {std::make_error_code(std::errc::protocol_error)};
     co_return {error_code{}};
@@ -30,7 +30,7 @@ task<results<>> expect_eof(auto &source) {
 
 task<results<>> send_tail(auto &dest) {
     // Cross two relay buffer boundaries after receiving FIN.
-    vec<std::byte> data(131089, std::byte{0x5a});
+    vec<octet> data(131089, octet{0x5a});
     auto [ec, n] = co_await capy::write(dest, capy::const_buffer(data.data(), data.size()));
     if (ec) co_return {ec};
     if (n != data.size()) co_return {std::make_error_code(std::errc::io_error)};
@@ -38,10 +38,10 @@ task<results<>> send_tail(auto &dest) {
 }
 
 task<results<>> receive_tail(auto &source) {
-    vec<std::byte> data(131089);
+    vec<octet> data(131089);
     auto [ec, n] = co_await capy::read(source, capy::mutable_buffer(data.data(), data.size()));
     if (ec) co_return {ec};
-    if (n != data.size() || data != vec<std::byte>(data.size(), std::byte{0x5a}))
+    if (n != data.size() || data != vec<octet>(data.size(), octet{0x5a}))
         co_return {std::make_error_code(std::errc::bad_message)};
     co_return co_await expect_eof(source);
 }
@@ -85,7 +85,25 @@ task<results<>> expire(mux &client, mux &server, pair_of_sockets &idle) {
     co_return co_await expect_eof(remote);
 }
 
-enum class scenario { fin, stalled, role, version, reverse, rejected, changed_slot, startup_timeout, tcp_timeout };
+task<results<>> drop_without_credit(mux &client, mux &server) {
+    auto stream = client.open_stream();
+    auto [ec, remote] = co_await server.accept_stream();
+    if (ec) co_return {ec};
+    vec<octet> window(yamux::default_window_size);
+    auto [sent, n] = co_await capy::write(stream, capy::const_buffer(window.data(), window.size()));
+    if (sent) co_return {sent};
+    CHECK(n == window.size());
+    // Don't read until the lossy write returns. Even its length prefix must be dropped.
+    auto [error] = co_await stream.write_datagram({}, steady_clock::now() + 30s);
+    if (error) co_return {error};
+    stream.close_write();
+    auto [read, count] = co_await capy::read(remote, capy::mutable_buffer(window.data(), window.size()));
+    if (read) co_return {read};
+    CHECK(count == window.size());
+    co_return co_await expect_eof(remote);
+}
+
+enum class scenario { fin, stalled, lossy, role, version, reverse, rejected, changed_slot, startup_timeout, tcp_timeout };
 
 task<results<>> handshake(mux &client, mux &server, scenario test) {
     tunnel_start<mux> initiator, receiver;
@@ -173,6 +191,7 @@ task<results<>> tcp_expiry(mux &client, mux &server, csio::io_context &context) 
 task<results<>> exercise(mux &client, mux &server, csio::io_context &context, scenario test) {
     pair_of_sockets tcp(context), idle(context);
     auto perform = [&]() -> task<results<>> {
+        if (test == scenario::lossy) co_return co_await drop_without_credit(client, server);
         if (test == scenario::tcp_timeout) co_return co_await tcp_expiry(client, server, context);
         if (test != scenario::fin && test != scenario::stalled)
             co_return co_await handshake(client, server, test);
@@ -195,6 +214,12 @@ task<results<>> run_pair(csio::io_context &context, scenario which) {
     auto [ec, a, b, test] = co_await capy::when_all(
         client.run(), server.run(), exercise(client, server, context, which));
     co_return {ec};
+}
+
+TEST_CASE("tunnel-relay: a lossy datagram never waits for stream credit") {
+    initialize_network();
+    csio::io_context context{1};
+    CHECK(run(context, run_pair(context, scenario::lossy)) == 0);
 }
 
 TEST_CASE("tunnel-relay: drain after either FIN and isolate a stalled half-close") {

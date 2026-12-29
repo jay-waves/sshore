@@ -76,11 +76,13 @@ struct udp_association final {
             return;
         const auto now = steady_clock::now();
         expire(now);
-        if (pending.size() >= (low_latency ? 16u : 128u))
+        if (low_latency && pending.size() >= 16)
+            pending.pop_front();
+        else if (pending.size() >= 128)
             return;
         active = now;
-        pending.push_back({std::move(packet), low_latency ? active + ms(10)
-                                                        : steady_clock::time_point::max()});
+        const auto expires = low_latency ? now + quic_queue_limit : steady_clock::time_point::max();
+        pending.push_back({std::move(packet), expires});
         readable.set();
     }
 };
@@ -265,7 +267,7 @@ task<results<>> accept_local_sockets(csio::io_context &context,
             return;
         auto association = std::make_shared<udp_association>();
         association->route = udp_route_for(packet);
-        association->low_latency = config.setup.profile == 4;
+        association->low_latency = config.setup.quic();
         association->push(std::move(packet.payload));
         entries.emplace(key, association);
         capy::run_async(executor, [](auto result) noexcept {

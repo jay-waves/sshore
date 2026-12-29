@@ -19,7 +19,7 @@ func BenchmarkTunnelSSH(b *testing.B) {
 	if os.Getenv("SSHO_TEST_EBPF_CAPTURE") == "" || os.Getenv("SSHO_FORWARD") == "" {
 		b.Skip("set SSHO_TEST_EBPF_CAPTURE and SSHO_FORWARD")
 	}
-	for _, protocol := range []string{"tcp", "udp"} {
+	for _, protocol := range []string{"tcp", "udp", "quic"} {
 		for _, size := range []int{64, 1200, 65507} {
 			b.Run(fmt.Sprintf("%s/%d", protocol, size), func(b *testing.B) {
 				runTunnelSSH(b, "ebpf", protocol, 2*time.Minute, func(address string, target *net.TCPListener, deadline time.Time) {
@@ -45,7 +45,7 @@ func benchmarkTunnel(b *testing.B, mode string, size int, address string, target
 	}
 	var udp *net.UDPConn
 	network := "tcp4"
-	if mode == "udp" {
+	if mode == "udp" || mode == "quic" {
 		network = "udp4"
 		addr := target.Addr().(*net.TCPAddr)
 		var err error

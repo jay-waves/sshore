@@ -13,9 +13,9 @@ TEST_CASE("tunnel-datagram: split reads return one credit update after the ACK")
     frame next;
     REQUIRE(sender.pop_outbound(&next));
     REQUIRE(receiver.receive(std::move(next)));
-    REQUIRE(receiver.receive({{frame_type::data, 0, id, 5}, vec<std::byte>(5)}));
-    arr<std::byte, 2> prefix{};
-    arr<std::byte, 3> payload{};
+    REQUIRE(receiver.receive({{frame_type::data, 0, id, 5}, vec<octet>(5)}));
+    arr<octet, 2> prefix{};
+    arr<octet, 3> payload{};
     REQUIRE(receiver.read(id, prefix) == prefix.size());
     REQUIRE(receiver.read(id, payload) == payload.size());
     REQUIRE(receiver.pop_outbound(&next));
@@ -34,11 +34,11 @@ TEST_CASE("tunnel-datagram: batch consumed credit without stranding a large pack
     frame next;
     REQUIRE(receiver.receive({{frame_type::window_update, syn, 1, 65540}, {}}));
     REQUIRE(receiver.pop_outbound(&next));
-    arr<std::byte, 2> bytes{};
-    REQUIRE(receiver.receive({{frame_type::data, 0, 1, 2}, vec<std::byte>(2)}));
+    arr<octet, 2> bytes{};
+    REQUIRE(receiver.receive({{frame_type::data, 0, 1, 2}, vec<octet>(2)}));
     REQUIRE(receiver.read(1, bytes) == 2);
     CHECK_FALSE(receiver.pop_outbound(&next));
-    REQUIRE(receiver.receive({{frame_type::data, 0, 1, 4}, vec<std::byte>(4)}));
+    REQUIRE(receiver.receive({{frame_type::data, 0, 1, 4}, vec<octet>(4)}));
     REQUIRE(receiver.read(1, bytes) == 2);
     REQUIRE(receiver.pop_outbound(&next));
     CHECK(next.header.type == frame_type::window_update);
@@ -48,11 +48,11 @@ TEST_CASE("tunnel-datagram: batch consumed credit without stranding a large pack
 TEST_CASE("tunnel-datagram: setup reaches peer before SYN ACK") {
     // Setup must reach the receiver without a return trip for SYN ACK.
     session initiator(role::client), peer(role::server);
-    const arr<std::byte, 3> setup{std::byte{1}, std::byte{2}, std::byte{3}};
+    const arr<octet, 3> setup{octet{1}, octet{2}, octet{3}};
     auto first = initiator.open_stream(setup);
     frame opening;
     u32 received{};
-    arr<std::byte, 3> bytes{};
+    arr<octet, 3> bytes{};
     REQUIRE(first == 1);
     REQUIRE(initiator.pop_outbound(&opening));
     REQUIRE(peer.receive(std::move(opening)));
@@ -74,7 +74,7 @@ TEST_CASE("tunnel-datagram: oversized payload cannot truncate the length prefix"
     frame next;
     REQUIRE(sender.pop_outbound(&next));
     REQUIRE(sender.receive({{frame_type::window_update, ack, id, max_frame_size}, {}}));
-    const vec<std::byte> oversized(65536);
+    const vec<octet> oversized(65536);
     CHECK_FALSE(sender.write_datagram(id, oversized, deadline::max()));
     CHECK_FALSE(sender.pop_outbound(&next));
     CHECK(sender.write_datagram(id, {}, deadline::max()));
@@ -88,7 +88,7 @@ TEST_CASE("tunnel-datagram: expiry refunds the prefix and payload atomically") {
     REQUIRE(sender.receive({{frame_type::window_update, ack, id, 5}, {}}));
 
     // Only one packet fits. Expiry must refund the prefix as well as the payload.
-    const arr<std::byte, 3> packet{std::byte{1}, std::byte{2}, std::byte{3}};
+    const arr<octet, 3> packet{octet{1}, octet{2}, octet{3}};
     const deadline expires{};
     REQUIRE(sender.write_datagram(id, packet, expires));
     REQUIRE_FALSE(sender.write_datagram(id, {}, deadline::max()));

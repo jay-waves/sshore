@@ -140,14 +140,14 @@ public:
 
 private:
     struct write_request {
-        std::vector<std::byte> data;
+        std::vector<octet> data;
         std::size_t written = 0;
         std::error_code error;
         capy::async_waker complete;
     };
 
     void read_loop() noexcept {
-        std::array<std::byte, 16 * 1024> buffer{};
+        std::array<octet, 16 * 1024> buffer{};
         while (!stopping_) {
             DWORD count{};
             if (!ReadFile(input_fd_, buffer.data(), static_cast<DWORD>(buffer.size()), &count, nullptr))
@@ -236,7 +236,7 @@ private:
     std::mutex mutex_;
     std::condition_variable input_space_;
     std::condition_variable write_ready_;
-    std::deque<std::vector<std::byte>> input_;
+    std::deque<std::vector<octet>> input_;
     std::size_t input_offset_ = 0;
     std::size_t input_size_ = 0;
     std::deque<std::shared_ptr<write_request>> writes_;

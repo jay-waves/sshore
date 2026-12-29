@@ -45,27 +45,25 @@ task<results<>> copy_stream_to_udp(csio::udp_socket &socket, auto &stream) {
     }
 }
 
-task<results<>> copy_udp_to_stream(csio::udp_socket &socket, auto &stream) {
-    // Receive directly behind the length prefix so a reply needs only one stream write.
-    arr<u8, sizeof(u16) + max_udp_payload> packet;
+task<results<>> copy_udp_to_stream(csio::udp_socket &socket, auto &stream, bool quic) {
+    arr<octet, max_udp_payload> packet;
     for (;;) {
         auto [receive_error, size] =
-            co_await socket.recv(capy::mutable_buffer(packet.data() + sizeof(u16), max_udp_payload));
+            co_await socket.recv(capy::mutable_buffer(packet.data(), packet.size()));
         if (receive_error)
             co_return {receive_error};
         SSHO_PROBE(begin, udp_relay, 0, stream.id(), size);
-        store_uint(packet.data(), static_cast<u16>(size));
-        const auto frame_size = sizeof(u16) + size;
-        auto [write_error, write_size] =
-            co_await capy::write(stream, capy::const_buffer(packet.data(), frame_size));
-        if (write_error || write_size != frame_size)
-            co_return {write_error ? write_error : std::make_error_code(std::errc::io_error)};
+        const auto expires = quic ? steady_clock::now() + quic_queue_limit : yamux::deadline::max();
+        auto [error] = co_await stream.write_datagram(bytes_view(packet).first(size), expires);
+        if (error)
+            co_return {error};
         SSHO_PROBE(end, udp_relay, 0, stream.id(), size);
     }
 }
 
 template<class Socket>
-task<results<>> connect_and_relay(csio::io_context &context, auto &stream, csio::endpoint peer) {
+task<results<>> connect_and_relay(csio::io_context &context, auto &stream,
+                                  csio::endpoint peer, bool quic = false) {
     Socket target(context);
     auto [error] = co_await csio::timeout(target.connect(peer), std::chrono::seconds(5));
     const uint8_t status = error ? 1 : 0;
@@ -81,13 +79,14 @@ task<results<>> connect_and_relay(csio::io_context &context, auto &stream, csio:
     } else {
         // Both datagram pumps loop until error. Stop and join the peer before resetting.
         (void)co_await capy::when_all(copy_stream_to_udp(target, stream),
-                                     copy_udp_to_stream(target, stream));
+                                     copy_udp_to_stream(target, stream, quic));
         stream.reset();
         co_return {error_code{}};
     }
 }
 
-task<results<>> serve_stream(csio::io_context &context, auto stream, csio::ipv4_address host, u8 protocols) {
+task<results<>> serve_stream(csio::io_context &context, auto stream, csio::ipv4_address host,
+                             u8 protocols, bool quic) {
     arr<uint8_t, 3> request{};
     auto [prefix_error, prefix_size] =
         co_await csio::timeout(capy::read(stream, capy::mutable_buffer(request.data(), request.size())),
@@ -107,7 +106,7 @@ task<results<>> serve_stream(csio::io_context &context, auto stream, csio::ipv4_
     }
     const csio::endpoint peer(host, destination_port);
     if (request[0] == 'u')
-        co_return co_await connect_and_relay<csio::udp_socket>(context, stream, peer);
+        co_return co_await connect_and_relay<csio::udp_socket>(context, stream, peer, quic);
     co_return co_await connect_and_relay<csio::tcp_socket>(context, stream, peer);
 }
 
@@ -138,7 +137,7 @@ task<results<>> accept_streams(csio::io_context &context,
             } else if (std::get<0>(result)) {
                 spdlog::error("Yamux stream failed: {}", std::get<0>(result).message());
             }
-        })(serve_stream(context, std::move(stream), host, setup.mask()));
+        })(serve_stream(context, std::move(stream), host, setup.mask(), setup.quic()));
     }
 }
 

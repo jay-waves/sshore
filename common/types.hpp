@@ -38,7 +38,8 @@ using str = std::string;
 using str_view = std::string_view;
 using wstr = std::wstring;
 using wstr_view = std::wstring_view;
-using bytes_view = std::span<const std::byte>;
+using octet = std::byte;
+using bytes_view = std::span<const octet>;
 
 template <class T> using opt = std::optional<T>;
 template <class T, class E = error_code> using result = std::expected<T, E>;

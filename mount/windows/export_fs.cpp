@@ -196,7 +196,7 @@ void rename(const fio::dir &root, const path &from, const path &to, bool replace
         throw std::system_error(std::make_error_code(std::errc::filename_too_long));
     const auto bytes = static_cast<DWORD>(leaf.native().size() * sizeof(wchar_t));
     const auto size = static_cast<ULONG>(sizeof(FILE_RENAME_INFO) + bytes);
-    auto buffer = std::make_unique<std::byte[]>(size);
+    auto buffer = std::make_unique<octet[]>(size);
     auto *info = reinterpret_cast<FILE_RENAME_INFO *>(buffer.get());
     info->Flags = replace ? FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS : 0;
     info->RootDirectory = dest.get();

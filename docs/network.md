@@ -116,6 +116,9 @@ Mount and tunnel share [SSH setup](../common/ssh_client.cpp), the
 The capture executor drives TCP accepts and packet batches. Linux waits on the UDP socket
 before `recvmmsg`. Windows waits for overlapped WinDivert receives. Each UDP flow has a
 bounded backlog so a flow waiting for Yamux credit does not stall unrelated flows.
+The QUIC profile keeps the newest 16 datagrams in the capture queue. In either direction
+it drops a whole datagram if credit is unavailable or its 10 ms queue deadline has passed
+before transmission starts. Data already sent over SSH remains subject to TCP retransmission.
 See the [tunnel benchmark](benchmark.md#native-ssh-tunnel).
 
 For a reverse tunnel the [local daemon](../cmd/ssho/daemon_tasks.go) registers the task

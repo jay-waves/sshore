@@ -19,7 +19,8 @@ systemd-run --user --scope --quiet go test -tags integration ./tests/integration
 
 The echo cases time sequential round trips after one warm-up. They verify each reply
 and the UDP source endpoint. Payloads are 64, 1,200 and 65,507 bytes. Percentiles use
-microseconds. MB/s counts both directions for echo and one direction for the 1 MiB
+microseconds. The QUIC profile uses UDP echo to measure forwarding latency without a QUIC
+handshake or congestion controller. MB/s counts both directions for echo and one direction for the 1 MiB
 TCP upload and download cases. Each bulk iteration includes verification at the receiver.
 Setup, warm-up and teardown are outside the timer. Use the same host and payloads for
 paired runs. See [profiling](profiling.md#tunnel-workers) for worker attribution.

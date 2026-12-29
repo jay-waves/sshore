@@ -37,14 +37,14 @@ struct frame_header {
     uint32_t length;
 };
 
-arr<std::byte, header_size> encode_header(const frame_header &header);
-bool decode_header(std::span<const std::byte, header_size> bytes, frame_header *header);
+arr<octet, header_size> encode_header(const frame_header &header);
+bool decode_header(std::span<const octet, header_size> bytes, frame_header *header);
 
 using deadline = std::chrono::steady_clock::time_point;
 
 struct frame {
     frame_header header{};
-    vec<std::byte> payload;
+    vec<octet> payload;
     deadline expires = deadline::max();
 };
 
@@ -55,13 +55,13 @@ public:
     explicit session(role role, uint32_t stream_window = default_window_size);
 
     // A complete small request can follow SYN immediately, before the ACK.
-    uint32_t open_stream(std::span<const std::byte> request = {});
+    uint32_t open_stream(bytes_view request = {});
     bool accept_stream(uint32_t *stream_id);
     bool receive(frame frame);
-    size_t write(uint32_t stream_id, std::span<const std::byte> data);
+    size_t write(uint32_t stream_id, bytes_view data);
     bool write_datagram(u32 id, bytes_view packet, deadline expires);
     bool discard_expired(const frame &queued, deadline now);
-    size_t read(uint32_t stream_id, std::span<std::byte> output);
+    size_t read(uint32_t stream_id, std::span<octet> output);
     bool is_remote_closed(uint32_t stream_id) const;
     bool is_local_closed(uint32_t stream_id) const;
     bool is_writable(uint32_t stream_id, size_t required = 1) const;
@@ -80,12 +80,12 @@ private:
         bool local_fin = false;
         bool remote_fin = false;
         bool reset = false;
-        std::deque<vec<std::byte>> received;
+        std::deque<vec<octet>> received;
         size_t received_offset = 0;
         size_t received_size = 0;
     };
 
-    void queue(frame_header header, std::span<const std::byte> payload = {});
+    void queue(frame_header header, bytes_view payload = {});
     uint32_t next_stream_id_;
     uint32_t last_remote_id_ = 0;
     role role_;

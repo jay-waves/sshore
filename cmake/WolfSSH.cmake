@@ -23,6 +23,15 @@ set(wolf_sources internal log io port ossh)
 list(TRANSFORM wolf_sources PREPEND "${wolfssh_SOURCE_DIR}/src/")
 list(TRANSFORM wolf_sources APPEND ".c")
 add_library(wolf-client STATIC wolf_ssh.c ${crypto} ${wolf_sources})
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+    enable_language(ASM)
+    set(wolfcrypt "${wolfssl_SOURCE_DIR}/wolfcrypt/src")
+    target_sources(wolf-client PRIVATE "${wolfcrypt}/cpuid.c"
+        "${wolfcrypt}/chacha_asm.S" "${wolfcrypt}/poly1305_asm.S")
+    # Limit runtime CPU dispatch to the two SSH data-path primitives.
+    target_compile_definitions(wolf-client PUBLIC WOLFSSL_X86_64_BUILD
+        USE_INTEL_CHACHA_SPEEDUP USE_INTEL_POLY1305_SPEEDUP HAVE_INTEL_AVX1= NO_AVX512_SUPPORT)
+endif()
 target_include_directories(wolf-client PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/common/wolf" "${wolfssl_SOURCE_DIR}" "${wolfssh_SOURCE_DIR}")
 target_compile_definitions(wolf-client PUBLIC WOLFSSL_USER_SETTINGS NO_WOLFSSH_SERVER)
