@@ -4,9 +4,12 @@ import (
 	"crypto/subtle"
 	"encoding/gob"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jay-waves/sshore/internal/pty"
@@ -14,7 +17,9 @@ import (
 )
 
 type frame struct {
-	Op             string
+	Op  string
+	TTL time.Duration
+
 	Data           []byte
 	ID, Cols, Rows int
 }
@@ -24,14 +29,19 @@ type event struct {
 	peer      net.Conn
 	source    *shell
 	acceptErr error
+	until     time.Time
 }
 
 type shell struct {
 	*pty.Session
-	id     int
-	modes  term.InputState
-	events chan<- event
-	done   <-chan struct{}
+	until        time.Time
+	id           int
+	screen, kept bool
+	expiry       *time.Timer
+	reports      chan pty.Info
+	modes        term.InputState
+	events       chan<- event
+	done         <-chan struct{}
 }
 
 func (s *shell) Write(b []byte) (int, error) {
@@ -44,7 +54,12 @@ func (s *shell) Write(b []byte) (int, error) {
 }
 
 func (s *shell) wait() {
-	_, _ = s.Wait(s, nil)
+	_, _ = s.Wait(s, func(i pty.Info) {
+		select {
+		case s.reports <- i:
+		default:
+		}
+	})
 	select {
 	case s.events <- event{source: s, frame: frame{Op: "exit"}}:
 	case <-s.done:
@@ -99,6 +114,26 @@ func serve(l net.Listener, key string, worker *pty.Client) error {
 	var shells []*shell
 	var current *shell
 	var cols, rows, id int
+	managed := false
+	find := func(id int) *shell {
+		for _, s := range shells {
+			if s.id == id {
+				return s
+			}
+		}
+		return nil
+	}
+	release := func(s *shell) {
+		shells = slices.DeleteFunc(shells, func(v *shell) bool { return v == s })
+		if s.expiry != nil {
+			s.expiry.Stop()
+		}
+		if s == current {
+			current = nil
+		}
+	}
+	stop := func(s *shell) { release(s); s.Cancel() }
+
 	drop := func() {
 		if peer != nil {
 			peer.Close()
@@ -117,6 +152,14 @@ func serve(l net.Listener, key string, worker *pty.Client) error {
 	}
 	focus := func(s *shell) {
 		current = s
+		if peer != nil {
+			s.kept = false
+			s.until = time.Time{}
+			if s.expiry != nil {
+				s.expiry.Stop()
+				s.expiry = nil
+			}
+		}
 		if peer == nil {
 			return
 		}
@@ -126,14 +169,18 @@ func serve(l net.Listener, key string, worker *pty.Client) error {
 	}
 	for e := range events {
 		if s := e.source; s != nil {
-			if e.Op == "exit" {
-				shells = slices.DeleteFunc(shells, func(v *shell) bool { return v == s })
-				if s == current {
-					current = nil
-					if len(shells) == 0 {
-						send(frame{Op: "idle"})
-					} else {
+			if e.Op == "expire" {
+				if s.kept && s.until == e.until && find(s.id) == s {
+					stop(s)
+				}
+			} else if e.Op == "exit" {
+				active := s == current
+				release(s)
+				if active && peer != nil {
+					if len(shells) > 0 {
 						focus(shells[len(shells)-1])
+					} else {
+						send(frame{Op: "idle"})
 					}
 				}
 			} else {
@@ -152,25 +199,118 @@ func serve(l net.Listener, key string, worker *pty.Client) error {
 			return err
 		}
 		if e.peer != peer {
-			if peer != nil || e.Op != "attach" {
+			reply := func(op, text string) {
+				e.peer.SetWriteDeadline(time.Now().Add(time.Second))
+				gob.NewEncoder(e.peer).Encode(frame{Op: op, Data: []byte(text)})
 				e.peer.Close()
+			}
+			target := find(e.ID)
+			switch e.Op {
+			case "shutdown":
+				send(frame{Op: "shutdown"})
+				reply("ok", "")
+				return nil
+			case "list":
+				var list strings.Builder
+				for _, s := range shells {
+					status := "waiting"
+					switch {
+					case peer != nil && s == current:
+						status = "attached"
+					case s.screen:
+						status = "screen"
+					case s.kept:
+						status = "kept until next attach"
+					}
+					fmt.Fprintf(&list, "%08x  %s  %s\n", s.id, status, s.foreground())
+				}
+				reply("ok", list.String())
+				continue
+			case "kill", "pin":
+				if target == nil {
+					reply("error", "unknown shell")
+					continue
+				}
+				if e.Op == "kill" {
+					if target == current {
+						target.Cancel()
+					} else {
+						stop(target)
+					}
+				} else {
+					if target != current || peer == nil {
+						reply("error", "shell is not attached")
+						continue
+					}
+					target.kept = true
+					if e.TTL > 0 {
+						until := time.Now().Add(e.TTL)
+						target.until = until
+						target.expiry = time.AfterFunc(e.TTL, func() {
+							select {
+							case events <- event{source: target, until: until, frame: frame{Op: "expire"}}:
+							case <-done:
+							}
+						})
+					}
+					send(frame{Op: "detached", ID: target.id})
+					drop()
+				}
+				reply("ok", "")
+				continue
+			case "attach", "sh", "shell", "screen":
+			default:
+				e.peer.Close()
+				continue
+			}
+			if peer != nil {
+				reply("error", "workspace already attached")
+				continue
+			}
+			if e.ID != 0 && target == nil {
+				reply("error", "unknown shell")
 				continue
 			}
 			peer = e.peer
 			out = gob.NewEncoder(peer)
 			cols, rows = e.Cols, e.Rows
-			if current != nil {
-				focus(current)
-				continue
+			managed = e.Op != "attach" || e.ID != 0
+			if e.Op == "attach" {
+				if target == nil {
+					target = current
+				}
+				if target == nil && len(shells) > 0 {
+					target = shells[len(shells)-1]
+				}
+				if target != nil {
+					focus(target)
+					continue
+				}
 			}
-			e.Op = "new"
+			current = nil
+			if e.Op == "screen" {
+				e.Op = "new-screen"
+			} else {
+				e.Op = "new"
+			}
 		}
 		switch e.Op {
 		case "lost":
+			if managed && current != nil && !current.screen && !current.kept {
+				stop(current)
+			}
 			drop()
 			continue
 		case "detach":
-			send(frame{Op: "detached"})
+			if current != nil {
+				current.kept = true
+				if managed {
+					send(frame{Op: "idle", Data: []byte(fmt.Sprintf("%08x", current.id))})
+					current = nil
+					continue
+				}
+			}
+			send(frame{Op: "detached", ID: e.ID})
 			drop()
 			continue
 		case "resize":
@@ -182,18 +322,18 @@ func serve(l net.Listener, key string, worker *pty.Client) error {
 		}
 		// A delayed keystroke must never reach the next foreground shell.
 		if current == nil {
-			if e.Op != "new" || e.ID != 0 {
+			if (e.Op != "new" && e.Op != "new-screen") || e.ID != 0 {
 				continue
 			}
 		} else if current.id != e.ID {
 			continue
 		}
 		switch e.Op {
-		case "new":
+		case "new", "new-screen":
 			session, err := worker.NewSession()
 			if err == nil {
 				id++
-				_, err = session.Start(pty.Start{Cols: cols, Rows: rows, Term: "xterm-256color"})
+				_, err = session.Start(pty.Start{Home: os.Getenv("SSHO_HOME"), ID: fmt.Sprintf("%08x", id), Cols: cols, Rows: rows, Term: "xterm-256color"})
 				if err != nil {
 					session.Close()
 				}
@@ -205,10 +345,12 @@ func serve(l net.Listener, key string, worker *pty.Client) error {
 				send(frame{Op: "error", Data: []byte(err.Error())})
 				continue
 			}
-			s := &shell{Session: session, id: id, events: events, done: done}
+			s := &shell{screen: e.Op == "new-screen", reports: make(chan pty.Info, 1), Session: session, id: id, events: events, done: done}
 			shells = append(shells, s)
 			go s.wait()
 			focus(s)
+		case "redraw":
+			_ = current.Send(pty.Request{Signal: "WINCH"})
 		case "prev":
 			i := slices.Index(shells, current)
 			focus(shells[(i+len(shells)-1)%len(shells)])
@@ -220,4 +362,15 @@ func serve(l net.Listener, key string, worker *pty.Client) error {
 		}
 	}
 	return nil
+}
+
+func (s *shell) foreground() string {
+	if s.Send(pty.Request{Inspect: true}) == nil {
+		select {
+		case info := <-s.reports:
+			return info.Foreground
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	return ""
 }

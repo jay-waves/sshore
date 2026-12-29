@@ -32,6 +32,7 @@ type Keys struct {
 	mouseTail      int
 	reports        []byte
 	forwardReports []byte
+	WindowKeys     bool // Also accept n and p for new and previous windows.
 	Bypass         bool
 	Interrupted    bool // Ctrl+C press/repeat outside bracketed paste in the latest Feed.
 	prefix         []byte
@@ -151,6 +152,14 @@ func (k *Keys) Feed(data []byte) []KeyEvent {
 		var action KeyAction
 		if plain {
 			switch code {
+			case 'n':
+				if k.WindowKeys {
+					action = KeyNew
+				}
+			case 'p':
+				if k.WindowKeys {
+					action = KeyAttach
+				}
 			case 'c':
 				action = KeyNew
 			case ':', 's':

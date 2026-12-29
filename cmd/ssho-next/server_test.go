@@ -111,7 +111,8 @@ func TestWorkspace(t *testing.T) {
 	a := ping("alpha")
 	rival := dial()
 	gob.NewEncoder(rival).Encode(frame{Op: "attach"})
-	if _, err := rival.Read(make([]byte, 1)); err == nil || os.IsTimeout(err) {
+	var rejection frame
+	if err := gob.NewDecoder(rival).Decode(&rejection); err != nil || rejection.Op != "error" {
 		t.Fatal("rival not rejected")
 	}
 	send("new", "")
@@ -126,7 +127,7 @@ func TestWorkspace(t *testing.T) {
 		t.Fatal("wrong foreground")
 	}
 	send("detach", "")
-	expect("detached", 0)
+	expect("detached", 1)
 	c.Close()
 	connect()
 	expect("ready", 1)

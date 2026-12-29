@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+
 	"time"
 
 	"github.com/jay-waves/sshore/internal/term"
@@ -19,56 +20,14 @@ func idleScreen(cols, rows int) string {
 		max(1, rows/2-1), max(1, (cols-4)/2+1), rows/2+1, max(1, (cols-len(prompt))/2+1), prompt)
 }
 
-type keyboard struct {
-	id     int
-	prefix bool
-}
-
-func (k *keyboard) input(b []byte, send func(frame) error) error {
-	if k.id == 0 {
-		switch string(b) {
-		case "\r", "\n", "\r\n":
-			return send(frame{Op: "new"})
-		case "\x03", "\x04":
-			return send(frame{Op: "detach"})
-		}
-		return nil
-	}
-	for len(b) > 0 {
-		if k.prefix {
-			k.prefix = false
-			switch b[0] {
-			case 'n':
-				return send(frame{Op: "new", ID: k.id})
-			case 'p':
-				return send(frame{Op: "prev", ID: k.id})
-			case 'd':
-				return send(frame{Op: "detach"})
-			}
-			if err := send(frame{ID: k.id, Data: b[:1]}); err != nil {
-				return err
-			}
-			b = b[1:]
-			continue
-		}
-		data, rest, found := bytes.Cut(b, []byte{2})
-		if len(data) > 0 {
-			if err := send(frame{Data: data, ID: k.id}); err != nil {
-				return err
-			}
-		}
-		k.prefix = found
-		b = rest
-	}
-	return nil
-}
-
-func attach(c net.Conn) error {
+func attach(c net.Conn, request frame) error {
 	restore, err := term.RawConsole()
 	if err != nil {
 		return err
 	}
 	defer restore()
+	output, flush := term.OutputWriter()
+	defer flush()
 	ctx, cancel := context.WithCancel(context.Background())
 	resize := make(chan term.ResizeEvent, 1)
 	keys := make(chan []byte)
@@ -97,7 +56,8 @@ func attach(c net.Conn) error {
 		w, h, _ := xterm.GetSize(int(os.Stdout.Fd()))
 		return frame{Op: op, Cols: w, Rows: h}
 	}
-	window := size("attach")
+	window := size(request.Op)
+	window.ID = request.ID
 	if err := send(window); err != nil {
 		return err
 	}
@@ -118,7 +78,28 @@ func attach(c net.Conn) error {
 			}
 		}
 	}()
-	kb := keyboard{id: -1}
+	var keysState term.Keys
+	id := -1
+	var flushKeys <-chan time.Time
+	input := func(events []term.KeyEvent) error {
+		for _, e := range events {
+			f := frame{ID: id, Data: e.Data}
+			switch e.Action {
+			case term.KeyNew:
+				f.Op = "new"
+			case term.KeyAttach:
+				f.Op = "prev"
+			case term.KeyDetach:
+				f.Op = "detach"
+			case term.KeyConsole, term.KeyRedraw:
+				f.Op = "redraw"
+			}
+			if err := send(f); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	for {
 		select {
 		case err := <-failed:
@@ -128,33 +109,73 @@ func attach(c net.Conn) error {
 			if err := send(window); err != nil {
 				return err
 			}
-			if kb.id == 0 {
+			if id == 0 {
 				fmt.Print(idleScreen(window.Cols, window.Rows))
 			}
+		case <-flushKeys:
+			flushKeys = nil
+			if err := input(keysState.FlushPending()); err != nil {
+				return err
+			}
 		case b := <-keys:
-			if kb.id < 0 {
+			if id < 0 {
 				continue
 			}
-			if err := kb.input(b, send); err != nil {
+			if id == 0 {
+				var op string
+				switch string(b) {
+				case "\r", "\n", "\r\n":
+					op = "new"
+				case "\x03", "\x04":
+					op = "detach"
+				default:
+					continue
+				}
+				if err := send(frame{Op: op}); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := input(keysState.Feed(b)); err != nil {
 				return err
+			}
+			if keysState.Pending() {
+				flushKeys = time.After(40 * time.Millisecond)
+			} else {
+				flushKeys = nil
 			}
 		case f := <-incoming:
 			switch f.Op {
+			case "shutdown":
+				fmt.Print("\r\nNow in: calling terminal\r\n")
+				return nil
 			case "ready", "idle":
-				kb = keyboard{id: f.ID}
+				id = f.ID
+				keysState = term.Keys{WindowKeys: true}
+				flushKeys = nil
 				term.ResetInputModes()
 				if f.Op == "idle" {
+
+					if len(f.Data) > 0 {
+						fmt.Printf("Detached from :%s\r\n", f.Data)
+					}
 					fmt.Print(idleScreen(window.Cols, window.Rows))
 					continue
 				}
-				fmt.Printf("\x1b[2J\x1b[H\x1b]0;ssho-next %d\a", f.ID)
+				fmt.Print("\x1b[2J\x1b[H")
 			case "detached":
+				if f.ID != 0 {
+					fmt.Printf("\r\nDetached from :%08x\r\n", f.ID)
+				}
 				return nil
 			case "error":
 				fmt.Fprintln(os.Stderr, string(f.Data))
 				continue
 			}
-			if _, err := os.Stdout.Write(f.Data); err != nil {
+			if f.Op == "ready" || bytes.Contains(f.Data, []byte("\x1b]0;")) {
+				f.Data = fmt.Appendf(f.Data, "\x1b]0;ssho: :%08x\a", id)
+			}
+			if _, err := output.Write(f.Data); err != nil {
 				return err
 			}
 		}
