@@ -108,6 +108,10 @@ public:
         if (buffer.size() == 0)
             co_return {error_code{}, 0};
         auto request = std::make_shared<write_request>();
+        {
+            std::lock_guard lock(mutex_);
+            request->data.swap(write_buffer_);
+        }
         const auto *first = static_cast<const octet *>(buffer.data());
         request->data.assign(first, first + buffer.size());
         {
@@ -194,6 +198,10 @@ private:
                 }
                 request->written += static_cast<std::size_t>(count);
             }
+            {
+                std::lock_guard lock(mutex_);
+                request->data.swap(write_buffer_);
+            }
             request->complete.wake();
             if (request->error) {
                 signal_stop();
@@ -240,6 +248,8 @@ private:
     std::size_t input_offset_ = 0;
     std::size_t input_size_ = 0;
     std::deque<std::shared_ptr<write_request>> writes_;
+    // Recycle one buffer after WriteFile completes, even if the caller canceled.
+    std::vector<octet> write_buffer_;
     capy::async_waker readable_;
     std::atomic<bool> stopping_ = false;
     bool input_eof_ = false;
