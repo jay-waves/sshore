@@ -56,6 +56,7 @@ func testNextIdle(t *testing.T, remote bool) {
 	}
 	path = strings.Trim(strings.TrimSpace(path), "\"")
 	args := []string{"attach", path}
+	cut := make(chan net.Conn, 1)
 	if remote {
 		identity, pub := cliIdentity(t)
 		server := newSSHD(t, &ssh.ServerConfig{PublicKeyCallback: func(_ ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
@@ -72,8 +73,12 @@ func testNextIdle(t *testing.T, remote bool) {
 		}
 		addr, _, _ := strings.Cut(string(file), "\n")
 		go func() {
-			for range 2 {
-				if err := serveNextSSH(ctx, server, exe, addr); err != nil {
+			for i := range 3 {
+				var interrupt chan net.Conn
+				if i == 0 {
+					interrupt = cut
+				}
+				if err := serveNextSSH(ctx, server, exe, addr, interrupt); err != nil {
 					if ctx.Err() == nil {
 						t.Errorf("SSH fixture: %v", err)
 					}
@@ -83,9 +88,23 @@ func testNextIdle(t *testing.T, remote bool) {
 		}()
 	}
 	_, err = runWindowsTerminal(t, ctx, exec.CommandContext(ctx, exe, args...), func(send func(string), wait terminalWait) {
-		windowsShellID(t, wait)
+		id := windowsShellID(t, wait)
 		send("remember .\r")
 		wait("WIN_READY=retained")
+		if remote {
+			select {
+			case c := <-cut:
+				c.Close()
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			wait("Reconnecting to " + id)
+			if got := windowsShellID(t, wait); got != id {
+				t.Fatalf("resumed %s instead of %s", got, id)
+			}
+			send("recall\r")
+			wait("WIN_RESUMED=retained:")
+		}
 		send("\x02d")
 	})
 	if err != nil {
@@ -115,7 +134,7 @@ func testNextIdle(t *testing.T, remote bool) {
 	}
 }
 
-func serveNextSSH(ctx context.Context, s *testSSHD, exe, addr string) error {
+func serveNextSSH(ctx context.Context, s *testSSHD, exe, addr string, cut chan net.Conn) error {
 	login, err := s.accept()
 	if err != nil {
 		return err
@@ -161,7 +180,10 @@ func serveNextSSH(ctx context.Context, s *testSSHD, exe, addr string) error {
 			}
 			defer stream.Close()
 			go ssh.DiscardRequests(reqs)
-			go io.Copy(c, stream)
+			if cut != nil {
+				cut <- login.raw
+			}
+			go func() { io.Copy(c, stream); c.Close() }()
 			io.Copy(stream, c)
 			return nil
 		default:

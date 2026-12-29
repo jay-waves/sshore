@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/gob"
 	"fmt"
 	"github.com/jay-waves/sshore/internal/pty"
@@ -71,6 +72,7 @@ func TestWorkspace(t *testing.T) {
 		c := dial()
 		enc = gob.NewEncoder(c)
 		dec = gob.NewDecoder(c)
+		active = 0
 		send("attach", "")
 		return c
 	}
@@ -106,6 +108,18 @@ func TestWorkspace(t *testing.T) {
 			}
 		}
 	}
+	rpc := func(f frame) frame {
+		peer := dial()
+		defer peer.Close()
+		if err := gob.NewEncoder(peer).Encode(f); err != nil {
+			t.Fatal(err)
+		}
+		var reply frame
+		if err := gob.NewDecoder(peer).Decode(&reply); err != nil {
+			t.Fatal(err)
+		}
+		return reply
+	}
 	c := connect()
 	expect("ready", 1)
 	a := ping("alpha")
@@ -118,6 +132,29 @@ func TestWorkspace(t *testing.T) {
 	send("new", "")
 	expect("ready", 2)
 	b := ping("beta")
+	if f := rpc(frame{Op: "attach", ID: 2}); f.Op != "error" {
+		t.Fatal("child entered from outside its tree")
+	}
+	if f := rpc(frame{Op: "tree"}); !bytes.Contains(f.Data, []byte("00000001 -> 00000002")) {
+		t.Fatalf("tree: %s", f.Data)
+	}
+	independent := dial()
+	other := gob.NewEncoder(independent)
+	if err := other.Encode(frame{Op: "shell", Cols: 80, Rows: 24}); err != nil {
+		t.Fatal(err)
+	}
+	var ready frame
+	if err := gob.NewDecoder(independent).Decode(&ready); err != nil || ready.Op != "ready" || ready.ID != 3 {
+		t.Fatalf("independent root: %v %v", ready, err)
+	}
+	if f := rpc(frame{Op: "switch", Parent: 3, ID: 1}); f.Op != "error" {
+		t.Fatal("stole another tree")
+	}
+	independent.Close()
+	if ping("concurrent") != b {
+		t.Fatal("second client displaced child")
+	}
+
 	if a == b {
 		t.Fatal("worker reused a shell")
 	}
@@ -146,10 +183,29 @@ func TestWorkspace(t *testing.T) {
 	send("", "ignored\r")
 	send("new", "")
 	send("new", "")
-	expect("ready", 3)
+	expect("ready", 4)
 	if pid := ping("restart"); pid == a || pid == b {
 		t.Fatal("expected new shell")
 	}
+	if f := rpc(frame{Op: "resume", ID: 1}); f.Op != "error" {
+		t.Fatal("resumed a replacement shell")
+	}
+	// Commands inside a shell switch its frontend without starting another client.
+	for _, step := range []struct {
+		request frame
+		want    int
+	}{
+		{frame{Op: "child", Parent: 4}, 5},
+		{frame{Op: "switch", Parent: 5, ID: 4}, 4},
+		{frame{Op: "switch", Parent: 4, ID: 5}, 5},
+	} {
+		if f := rpc(step.request); f.Op != "ok" {
+			t.Fatal(string(f.Data))
+		}
+		expect("ready", step.want)
+	}
+	send("", "quit\r")
+	expect("ready", 4)
 	send("", "quit\r")
 	expect("idle", 0)
 	send("detach", "")

@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"time"
 
@@ -40,13 +43,43 @@ func remote(host, path string, args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	opts := ssh.Options{Host: host, Args: args, Directory: cwd, Environment: os.Environ(), RequireKnownHost: true}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	client, err := ssh.Dial(ctx, ssh.Options{Host: host, Args: args, Directory: cwd, Environment: os.Environ(), RequireKnownHost: true})
+	request := frame{Op: "attach", Remote: true}
+	var original []byte
+	delay := time.Second
+	for {
+		err := login(ctx, opts, path, &original, &request)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if request.ID == 0 || err == nil || !ssh.IsConnectionLoss(err) && !errors.Is(err, errBusy) {
+			return err
+		}
+		if request.Op == "ready" {
+			delay = time.Second
+		}
+		request.Op = "resume"
+		fmt.Print("\x1b]0;ssho: reconnecting\a")
+		fmt.Fprintf(os.Stderr, "Reconnecting to %08x in %s (Ctrl+C to cancel)\n", request.ID, delay)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		delay = min(2*delay, 16*time.Second)
+	}
+}
+
+func login(ctx context.Context, opts ssh.Options, path string, original *[]byte, request *frame) error {
+	client, err := ssh.Dial(ctx, opts)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
+	stop := context.AfterFunc(ctx, func() { client.Close() })
+	defer stop()
 	timeout := time.AfterFunc(10*time.Second, func() { client.Close() })
 	defer timeout.Stop()
 	p, err := client.Start("ssho-next endpoint", os.Stderr)
@@ -70,8 +103,32 @@ func remote(host, path string, args []string) error {
 	if err = p.Wait(); err != nil {
 		return err
 	}
-	timeout.Stop()
+	timeout.Reset(peerTimeout)
+	if *original == nil {
+		*original = file
+	} else if !bytes.Equal(file, *original) {
+		return errors.New("remote daemon changed")
+	}
 	return connect(file, func(ctx context.Context, _ string, address string) (net.Conn, error) {
-		return client.DialTCP(ctx, address)
-	}, frame{Op: "attach"})
+		c, err := client.DialTCP(ctx, address)
+		if err != nil {
+			return nil, err
+		}
+		return &watchedConn{c, timeout}, nil
+	}, request)
+}
+
+// SSH channels do not implement socket deadlines. Closing the SSH transport
+// also interrupts a stalled channel write when peer heartbeats stop.
+type watchedConn struct {
+	net.Conn
+	timer *time.Timer
+}
+
+func (c *watchedConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if n > 0 {
+		c.timer.Reset(peerTimeout)
+	}
+	return n, err
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-
 	"time"
 
 	"github.com/jay-waves/sshore/internal/term"
@@ -20,12 +19,17 @@ func idleScreen(cols, rows int) string {
 		max(1, rows/2-1), max(1, (cols-4)/2+1), rows/2+1, max(1, (cols-len(prompt))/2+1), prompt)
 }
 
-func attach(c net.Conn, request frame) error {
+func attach(c net.Conn, request *frame) error {
 	restore, err := term.RawConsole()
 	if err != nil {
 		return err
 	}
 	defer restore()
+	if request.Op == "resume" {
+		if err := term.FlushInput(); err != nil {
+			return err
+		}
+	}
 	output, flush := term.OutputWriter()
 	defer flush()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -58,6 +62,13 @@ func attach(c net.Conn, request frame) error {
 	}
 	window := size(request.Op)
 	window.ID = request.ID
+	window.Remote = request.Remote
+	var pulse <-chan time.Time
+	if request.Remote {
+		ticker := time.NewTicker(heartbeat)
+		defer ticker.Stop()
+		pulse = ticker.C
+	}
 	if err := send(window); err != nil {
 		return err
 	}
@@ -91,6 +102,7 @@ func attach(c net.Conn, request frame) error {
 				f.Op = "prev"
 			case term.KeyDetach:
 				f.Op = "detach"
+				request.ID = 0
 			case term.KeyConsole, term.KeyRedraw:
 				f.Op = "redraw"
 			}
@@ -102,6 +114,10 @@ func attach(c net.Conn, request frame) error {
 	}
 	for {
 		select {
+		case <-pulse:
+			if err := send(frame{Op: "pulse", Remote: true}); err != nil {
+				return err
+			}
 		case err := <-failed:
 			return err
 		case <-resize:
@@ -146,11 +162,21 @@ func attach(c net.Conn, request frame) error {
 			}
 		case f := <-incoming:
 			switch f.Op {
+			case "pulse":
+				continue
 			case "shutdown":
 				fmt.Print("\r\nNow in: calling terminal\r\n")
 				return nil
 			case "ready", "idle":
+				if request.Op == "resume" && f.ID != request.ID {
+					return fmt.Errorf("session changed during reconnect")
+				}
 				id = f.ID
+				request.ID = 0
+				if f.Persistent {
+					request.ID = id
+					request.Op = "ready"
+				}
 				keysState = term.Keys{WindowKeys: true}
 				flushKeys = nil
 				term.ResetInputModes()
@@ -169,6 +195,12 @@ func attach(c net.Conn, request frame) error {
 				}
 				return nil
 			case "error":
+				if id < 0 {
+					if request.Op == "resume" && string(f.Data) == errBusy.Error() {
+						return errBusy
+					}
+					return fmt.Errorf("%s", f.Data)
+				}
 				fmt.Fprintln(os.Stderr, string(f.Data))
 				continue
 			}
