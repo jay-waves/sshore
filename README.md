@@ -16,10 +16,15 @@ Peers must support all three algorithms. There is no fallback.
 | Key exchange | `mlkem768x25519-sha256` |
 | Authenticated encryption | `chacha20-poly1305@openssh.com` |
 
-Run `ssho keygen` to create `~/.ssh/id_mldsa65` and its `.pub` file. The private key uses
-PKCS#8, optionally encrypted with age scrypt inside PEM. Install the new public key on the
-server and verify its ML-DSA-65 host fingerprint before switching. Existing Ed25519, RSA
-and ECDSA keys cannot be used. Password login still requires the same host key and transport.
+Run `ssho keygen` to create `~/.ssh/id_mldsa65` and its `.pub` file. Without a
+passphrase, the private key is unencrypted PKCS#8 PEM. With a passphrase, ssho wraps PKCS#8
+in its own `SSHO ENCRYPTED PRIVATE KEY` PEM format. Version 1 uses Argon2id (64 MiB, 3 passes,
+4 lanes) and ChaCha20-Poly1305 with a fresh salt and nonce. It cannot read the previous
+age-encrypted files. Keep the old binary until you have migrated any such keys.
+
+Install the new public key on the server and verify its ML-DSA-65 host fingerprint before
+switching. Existing Ed25519, RSA and ECDSA keys cannot be used. Password login still requires
+the same host key and transport.
 
 ## OS and shell support
 

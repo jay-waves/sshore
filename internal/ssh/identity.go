@@ -3,7 +3,9 @@ package ssh
 import (
 	"bytes"
 	"context"
+	"crypto/cipher"
 	"crypto/mldsa"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -11,8 +13,9 @@ import (
 	"io"
 	"os"
 
-	"filippo.io/age"
 	"github.com/jay-waves/sshore/internal/sshconfig"
+	"golang.org/x/crypto/argon2"
+	"golang.org/x/crypto/chacha20poly1305"
 	cryptossh "golang.org/x/crypto/ssh"
 )
 
@@ -51,7 +54,22 @@ func readPrivateIdentity(path string) ([]byte, error) {
 	return io.ReadAll(file)
 }
 
-// MarshalIdentity stores PKCS#8 in PEM, optionally encrypted with age scrypt.
+const (
+	encryptedIdentity = "SSHO ENCRYPTED PRIVATE KEY"
+	identityVersion   = 1
+	saltSize          = 16
+	headerSize        = 1 + saltSize + chacha20poly1305.NonceSize
+)
+
+// Version 1 fixes the Argon2id cost (RFC 9106, section 4) so a file cannot
+// supply arbitrary memory or CPU parameters. The header is version | salt | nonce.
+func identityCipher(password, header []byte) (cipher.AEAD, error) {
+	key := argon2.IDKey(password, header[1:1+saltSize], 3, 64*1024, 4, chacha20poly1305.KeySize)
+	defer clear(key)
+	return chacha20poly1305.New(key)
+}
+
+// MarshalIdentity stores PKCS#8 in PEM, optionally sealed with ChaCha20-Poly1305.
 func MarshalIdentity(key *mldsa.PrivateKey, password []byte) ([]byte, error) {
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
@@ -60,22 +78,16 @@ func MarshalIdentity(key *mldsa.PrivateKey, password []byte) ([]byte, error) {
 	defer clear(der)
 	block := pem.Block{Type: "PRIVATE KEY", Bytes: der}
 	if len(password) > 0 {
-		r, err := age.NewScryptRecipient(string(password))
+		header := make([]byte, headerSize)
+		header[0] = identityVersion
+		rand.Read(header[1:])
+		aead, err := identityCipher(password, header)
 		if err != nil {
 			return nil, err
 		}
-		var buf bytes.Buffer
-		w, err := age.Encrypt(&buf, r)
-		if err != nil {
-			return nil, err
-		}
-		if _, err = w.Write(der); err != nil {
-			return nil, err
-		}
-		if err = w.Close(); err != nil {
-			return nil, err
-		}
-		block = pem.Block{Type: "AGE ENCRYPTED PRIVATE KEY", Bytes: buf.Bytes()}
+		block.Type = encryptedIdentity
+		sealed := aead.Seal(nil, header[1+saltSize:], der, header)
+		block.Bytes = append(header, sealed...)
 	}
 	return pem.EncodeToMemory(&block), nil
 }
@@ -89,21 +101,21 @@ func parseIdentity(data, password []byte) (*mldsa.PrivateKey, error) {
 	der := block.Bytes
 	switch block.Type {
 	case "PRIVATE KEY":
-	case "AGE ENCRYPTED PRIVATE KEY":
+	case encryptedIdentity:
+		if len(der) <= headerSize+chacha20poly1305.Overhead || der[0] != identityVersion {
+			return nil, errors.New("invalid or unsupported ssho private key format")
+		}
 		if password == nil {
 			return nil, &cryptossh.PassphraseMissingError{}
 		}
-		id, err := age.NewScryptIdentity(string(password))
+		header := der[:headerSize]
+		aead, err := identityCipher(password, header)
 		if err != nil {
 			return nil, err
 		}
-		r, err := age.Decrypt(bytes.NewReader(der), id)
+		der, err = aead.Open(nil, header[1+saltSize:], der[headerSize:], header)
 		if err != nil {
 			return nil, x509.IncorrectPasswordError
-		}
-		der, err = io.ReadAll(r)
-		if err != nil {
-			return nil, err
 		}
 		defer clear(der)
 	default:
