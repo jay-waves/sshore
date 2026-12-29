@@ -41,8 +41,18 @@ operations can still run when shell delegation is unavailable. See
 
 The Go client checks host trust and file permissions. Background reconnects need an
 already trusted host key on every hop. All peers must support the
-[required SSH suite](../README.md#required-ssh-algorithms).
+[required SSH suite](../README.md#ssh-algorithms).
 Use `-v` to inspect key selection and negotiated algorithms.
+
+Run `ssho keygen` to create `~/.ssh/id_mldsa65` and its `.pub` file. Without a
+passphrase, the private key is unencrypted PKCS#8 PEM. With a passphrase, ssho wraps PKCS#8
+in its own `SSHO ENCRYPTED PRIVATE KEY` PEM format. Version 1 uses Argon2id (64 MiB, 3 passes,
+4 lanes) and ChaCha20-Poly1305 with a fresh salt and nonce. It cannot read the previous
+age-encrypted files. Keep the old binary until you have migrated any such keys.
+
+Install the new public key on the server and verify its ML-DSA-65 host fingerprint before
+switching. Existing Ed25519, RSA and ECDSA keys cannot be used. Password login still requires
+the same host key and transport.
 
 The Go SSH client checks whether the server accepts a public key before signing, even
 when you specify a single unencrypted identity. For

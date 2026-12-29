@@ -5,27 +5,6 @@ workspace. Move between machines, keep a shell around for later, mount remote
 files, and route traffic over SSH without losing the flow of what you were
 doing. The aim is for working across hosts to feel as direct as working locally.
 
-## Required SSH algorithms
-
-The Go client, WSL endpoint and native mount and tunnel workers use one SSH suite.
-Peers must support all three algorithms. There is no fallback.
-
-| Purpose | SSH algorithm |
-| --- | --- |
-| Host and user public-key signatures | `ssh-mldsa-65` |
-| Key exchange | `mlkem768x25519-sha256` |
-| Authenticated encryption | `chacha20-poly1305@openssh.com` |
-
-Run `ssho keygen` to create `~/.ssh/id_mldsa65` and its `.pub` file. Without a
-passphrase, the private key is unencrypted PKCS#8 PEM. With a passphrase, ssho wraps PKCS#8
-in its own `SSHO ENCRYPTED PRIVATE KEY` PEM format. Version 1 uses Argon2id (64 MiB, 3 passes,
-4 lanes) and ChaCha20-Poly1305 with a fresh salt and nonce. It cannot read the previous
-age-encrypted files. Keep the old binary until you have migrated any such keys.
-
-Install the new public key on the server and verify its ML-DSA-65 host fingerprint before
-switching. Existing Ed25519, RSA and ECDSA keys cannot be used. Password login still requires
-the same host key and transport.
-
 ## OS and shell support
 
 | OS | Shell / Tmux | SSH Mount | Tunnel |
@@ -83,6 +62,7 @@ terminal can discard unsaved work. `Ctrl+B s` opens the
 ### Set up or check an SSH connection
 
 ```sh
+ssho keygen           # Create ~/.ssh/id_mldsa65 and its public key
 ssho copy-id pi       # Install a configured public key for the remote account
 ssho ping pi          # Measure SSH latency
 ssho sh user@pi       # Connect as a specific user
@@ -165,6 +145,14 @@ A **session** pairs a running shell or program with a pseudoterminal (PTY).
 The daemon can keep a session alive after the client detaches. Compatible sessions
 share a worker. Each session has separate Yamux streams for data and control.
 Mount and tunnel workers carry their own file and network traffic.
+
+## SSH algorithms
+
+| Purpose | SSH algorithm |
+| --- | --- |
+| Host and user public-key signatures | `ssh-mldsa-65` |
+| Key exchange | `mlkem768x25519-sha256` |
+| Authenticated encryption | `chacha20-poly1305@openssh.com` |
 
 ## Project documents
 
