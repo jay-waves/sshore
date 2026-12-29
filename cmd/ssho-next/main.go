@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"encoding/gob"
 	"fmt"
 	"io"
 	"net"
@@ -18,8 +17,6 @@ import (
 
 	"github.com/jay-waves/sshore/internal/pty"
 	"github.com/jay-waves/sshore/internal/sys"
-	"github.com/jay-waves/sshore/internal/term"
-	xterm "golang.org/x/term"
 )
 
 func main() {
@@ -89,108 +86,4 @@ func run(args []string) error {
 		return err
 	}
 	return attach(c)
-}
-
-func attach(c net.Conn) error {
-	size := func(op string) frame {
-		w, h, _ := xterm.GetSize(int(os.Stdout.Fd()))
-		return frame{Op: op, Cols: w, Rows: h}
-	}
-	restore, err := term.RawConsole()
-	if err != nil {
-		return err
-	}
-	defer restore()
-	enc := gob.NewEncoder(c)
-	if err = enc.Encode(size("attach")); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	resize := make(chan term.ResizeEvent, 1)
-	keys := make(chan []byte)
-	stop, err := term.StartShellKeyboard(ctx, func(b []byte, err error) {
-		if err != nil {
-			c.Close()
-			return
-		}
-		select {
-		case keys <- b:
-		case <-ctx.Done():
-		}
-	}, resize)
-	if err != nil {
-		cancel()
-		return err
-	}
-	defer stop()
-	defer cancel()
-	go func() {
-		defer c.Close()
-		prefix := false
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-resize:
-				if enc.Encode(size("resize")) != nil {
-					return
-				}
-			case b := <-keys:
-				for len(b) > 0 {
-					var f frame
-					if prefix {
-						prefix = false
-						switch b[0] {
-						case 'n':
-							f.Op = "new"
-						case 'p':
-							f.Op = "prev"
-						case 'd':
-							f.Op = "detach"
-						default:
-							f.Data = b[:1]
-						}
-						b = b[1:]
-					} else {
-						i := 0
-						for i < len(b) && b[i] != 2 {
-							i++
-						}
-						f.Data = b[:i]
-						b = b[i:]
-						if len(b) > 0 {
-							prefix = true
-							b = b[1:]
-						}
-						if i == 0 {
-							continue
-						}
-					}
-					if enc.Encode(f) != nil {
-						return
-					}
-				}
-			}
-		}
-	}()
-	dec := gob.NewDecoder(c)
-	for {
-		var f frame
-		if err := dec.Decode(&f); err != nil {
-			return err
-		}
-		switch f.Op {
-		case "ready":
-			term.ResetInputModes()
-			fmt.Printf("\x1b[2J\x1b[H\x1b]0;ssho-next %d\a", f.ID)
-		case "exit", "detached":
-			return nil
-		case "error":
-			fmt.Fprintln(os.Stderr, string(f.Data))
-			continue
-		}
-		if _, err := os.Stdout.Write(f.Data); err != nil {
-			return err
-		}
-	}
 }

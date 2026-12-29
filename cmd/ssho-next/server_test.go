@@ -59,10 +59,11 @@ func TestWorkspace(t *testing.T) {
 		io.WriteString(c, "test")
 		return c
 	}
+	var active int
 	var enc *gob.Encoder
 	var dec *gob.Decoder
 	send := func(op, data string) {
-		if err := enc.Encode(frame{Op: op, Data: []byte(data), Cols: 100, Rows: 30}); err != nil {
+		if err := enc.Encode(frame{ID: active, Op: op, Data: []byte(data), Cols: 100, Rows: 30}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -86,6 +87,7 @@ func TestWorkspace(t *testing.T) {
 			if f.Op == "" {
 				continue
 			}
+			active = id
 			if f.Op != op || f.ID != id {
 				t.Fatalf("got %s %d %s, want %s %d", f.Op, f.ID, f.Data, op, id)
 			}
@@ -137,5 +139,18 @@ func TestWorkspace(t *testing.T) {
 		t.Fatal("lost second shell")
 	}
 	send("", "quit\r")
-	expect("exit", 0)
+	expect("idle", 0)
+	send("resize", "")
+	send("prev", "")
+	send("", "ignored\r")
+	send("new", "")
+	send("new", "")
+	expect("ready", 3)
+	if pid := ping("restart"); pid == a || pid == b {
+		t.Fatal("expected new shell")
+	}
+	send("", "quit\r")
+	expect("idle", 0)
+	send("detach", "")
+	expect("detached", 0)
 }

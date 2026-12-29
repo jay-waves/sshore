@@ -131,8 +131,7 @@ func serve(l net.Listener, key string, worker *pty.Client) error {
 				if s == current {
 					current = nil
 					if len(shells) == 0 {
-						send(frame{Op: "exit"})
-						drop()
+						send(frame{Op: "idle"})
 					} else {
 						focus(shells[len(shells)-1])
 					}
@@ -169,9 +168,27 @@ func serve(l net.Listener, key string, worker *pty.Client) error {
 		switch e.Op {
 		case "lost":
 			drop()
+			continue
 		case "detach":
 			send(frame{Op: "detached"})
 			drop()
+			continue
+		case "resize":
+			cols, rows = e.Cols, e.Rows
+			if current != nil {
+				_ = current.Send(pty.Request{Cols: cols, Rows: rows})
+			}
+			continue
+		}
+		// A delayed keystroke must never reach the next foreground shell.
+		if current == nil {
+			if e.Op != "new" || e.ID != 0 {
+				continue
+			}
+		} else if current.id != e.ID {
+			continue
+		}
+		switch e.Op {
 		case "new":
 			session, err := worker.NewSession()
 			if err == nil {
@@ -182,10 +199,10 @@ func serve(l net.Listener, key string, worker *pty.Client) error {
 				}
 			}
 			if err != nil {
-				send(frame{Op: "error", Data: []byte(err.Error())})
 				if current == nil {
-					drop()
+					send(frame{Op: "idle"})
 				}
+				send(frame{Op: "error", Data: []byte(err.Error())})
 				continue
 			}
 			s := &shell{Session: session, id: id, events: events, done: done}
@@ -195,9 +212,6 @@ func serve(l net.Listener, key string, worker *pty.Client) error {
 		case "prev":
 			i := slices.Index(shells, current)
 			focus(shells[(i+len(shells)-1)%len(shells)])
-		case "resize":
-			cols, rows = e.Cols, e.Rows
-			_ = current.Send(pty.Request{Cols: cols, Rows: rows})
 		case "":
 			current.Data.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			if _, err := current.Data.Write(e.Data); err != nil {
