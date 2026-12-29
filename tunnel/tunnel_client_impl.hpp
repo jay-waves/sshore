@@ -83,6 +83,7 @@ struct udp_association final {
         active = now;
         const auto expires = low_latency ? now + quic_queue_limit : steady_clock::time_point::max();
         pending.push_back({std::move(packet), expires});
+        SSHO_PLOT("UDP pending packets", pending.size());
         readable.set();
     }
 };

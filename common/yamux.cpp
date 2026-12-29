@@ -1,3 +1,4 @@
+#include "probes.hpp"
 #include "yamux.hpp"
 #include "byte_order.hpp"
 
@@ -55,6 +56,7 @@ session::session(role role, uint32_t stream_window)
       stream_window_(std::clamp(stream_window, 1U, max_frame_size)) {}
 
 void session::queue(frame_header header, bytes_view payload) {
+    SSHO_ZONE("Yamux enqueue", payload.size());
     frame frame;
     frame.header = header;
     frame.payload.assign(payload.begin(), payload.end());
@@ -93,6 +95,7 @@ bool session::accept_stream(uint32_t *stream_id) {
 }
 
 bool session::receive(frame frame) {
+    SSHO_ZONE("Yamux receive", frame.payload.size());
     const frame_header &header = frame.header;
     if (closed_ || frame.payload.size() != (header.type == frame_type::data ? header.length : 0) ||
         (header.type == frame_type::data && header.length > max_frame_size))
@@ -196,6 +199,7 @@ size_t session::write(uint32_t stream_id, bytes_view data) {
 // Reserve credit for both the length and payload. Until transport starts writing,
 // the entire datagram can still be discarded without breaking stream framing.
 bool session::write_datagram(u32 id, bytes_view packet, deadline expires) {
+    SSHO_ZONE("Yamux datagram", packet.size());
     const auto size = packet.size() + sizeof(u16);
     if (packet.size() > std::numeric_limits<u16>::max() || !is_writable(id, size))
         return false;
@@ -217,6 +221,7 @@ bool session::discard_expired(const frame &queued, deadline now) {
 }
 
 size_t session::read(uint32_t stream_id, std::span<octet> output) {
+    SSHO_ZONE("Yamux read", output.size());
     auto it = streams_.find(stream_id);
     if (it == streams_.end() || output.empty())
         return 0;

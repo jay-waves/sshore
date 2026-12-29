@@ -1,8 +1,38 @@
 # Profiling native workers
 
-Use Linux for detailed tuning. Use Windows for the shared summary and
-[WinFsp end-to-end checks](mount.md#verification). Keep detailed probes out of Windows
-builds. Keep detailed measurements in external tools.
+Regular Windows builds use the shared summary and
+[WinFsp end-to-end checks](mount.md#verification). Use Linux for eBPF, perf and Heaptrack.
+
+## On-demand Tracy captures
+
+For a local diagnostic build, enable the Tracy 0.15.1 client explicitly. It listens on
+loopback with discovery broadcasts disabled. Use matching capture and analysis tools.
+
+```sh
+cmake --preset windows-x64 -DSSHO_TRACY=ON
+cmake --build --preset windows-x64 --target ssho-tunnel-bench ssho-mount-bench ssho-export
+cd target/windows-x64/bin
+./ssho-tunnel-bench.exe bulk/upload 10000
+# Run separately for the mount client
+./ssho-mount-bench.exe ./ssho-export.exe solo-stat 200000
+```
+
+While one benchmark is running, capture from a second terminal. With no other Tracy clients
+running, the first process normally takes port 8086. The mount benchmark also starts an
+exporter. Check the zone names to identify which process was captured.
+
+```sh
+tracy-capture -a 127.0.0.1 -p 8086 -s 3 -o sample.tracy
+tracy-csvexport sample.tracy
+```
+
+Keep [zones](../common/probes.hpp) within synchronous code. A pipe read includes time waiting
+for the exporter. Mount request and reply zones cover framing and consumption individually.
+Relay plots show bytes per completed read. Use the [benchmarks](benchmark.md) for throughput
+and latency comparisons with capture disconnected.
+
+The setting persists in the build directory. From the repository root, configure with
+`cmake --preset windows-x64 -DSSHO_TRACY=OFF` and rebuild before packaging.
 
 ## Shared summary
 

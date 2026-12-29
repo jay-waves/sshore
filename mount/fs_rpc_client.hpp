@@ -69,6 +69,7 @@ public:
     }
     usize size() const { return bytes.size(); }
     capy::const_buffer frame(u32 id) {
+        SSHO_ZONE("Mount request", code());
         store_uint(bytes.data(), u32(bytes.size() - 4));
         store_uint(bytes.data() + 5, id);
         return {bytes.data(), bytes.size()};
@@ -216,6 +217,7 @@ template<class Stream> class client {
                     if (self.batch.empty()) break;
                     continue;
                 }
+                SSHO_ZONE("Mount reply", target->batch[index].code());
                 target->consume(index, response{kind, body});
             } catch (...) {
                 fail();

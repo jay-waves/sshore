@@ -39,6 +39,7 @@ int progress(ssh_session ssh, int rc) {
 bool ssh_pending(ssh_session ssh) { return wolfSSH_OutputPending(ssh) != 0; }
 
 int ssh_receive(ssh_session ssh, void *data, u32 size) {
+    SSHO_ZONE("SSH receive", size);
     for (;;) {
         auto n = wolfSSH_stream_read(ssh, static_cast<byte *>(data), size);
         if (n > 0) return n;
@@ -50,6 +51,7 @@ int ssh_receive(ssh_session ssh, void *data, u32 size) {
 }
 
 int ssh_send(ssh_session ssh, const void *data, u32 size) {
+    SSHO_ZONE("SSH send", size);
     for (;;) {
         auto n = wolfSSH_stream_send(ssh, static_cast<byte *>(const_cast<void *>(data)), size);
         if (n > 0) return n;
