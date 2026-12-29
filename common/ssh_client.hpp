@@ -17,5 +17,6 @@ void add_ssh_options(cxxopts::Options &);
 void parse_ssh(ssh_options &, const cxxopts::ParseResult &);
 inline constexpr int transport_lost = -1000;
 void initialize_network();
+bool configure_ssh_session(ssh_session, csio::tcp_socket &);
 int with_ssh(const ssh_options &, const str &command, ssh_handler, bool (*stopped)() = nullptr);
 }

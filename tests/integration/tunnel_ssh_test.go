@@ -29,45 +29,13 @@ func TestTunnelSSH(t *testing.T) {
 	}
 	for _, scenario := range scenarios {
 		t.Run(scenario, func(t *testing.T) {
-			runTunnelSSH(t, scenario, "tcp", 12*time.Second, func(address string, target *net.TCPListener, deadline time.Time) {
-				check := func(err error) {
-					t.Helper()
-					if err != nil {
-						t.Fatal(err)
-					}
-				}
-				client, err := net.DialTimeout("tcp4", address, time.Second)
-				check(err)
-				defer client.Close()
-				check(client.SetDeadline(deadline))
-				server, err := target.AcceptTCP()
-				check(err)
-				defer server.Close()
-				check(server.SetDeadline(deadline))
-				_, err = io.WriteString(client, "test")
-				check(err)
-				check(client.(*net.TCPConn).CloseWrite())
-				data, err := io.ReadAll(server)
-				check(err)
-				if string(data) != "test" {
-					t.Fatalf("request %q", data)
-				}
-				_, err = io.WriteString(server, "tail")
-				check(err)
-				check(server.CloseWrite())
-				data, err = io.ReadAll(client)
-				check(err)
-				if string(data) != "tail" {
-					t.Fatalf("response %q", data)
-				}
-			})
+			runTunnelSSH(t, scenario, capture, forward)
 		})
 	}
 }
 
-func runTunnelSSH(t testing.TB, scenario, protocol string, timeout time.Duration, exercise func(string, *net.TCPListener, time.Time)) {
-	capture, forward := os.Getenv("SSHO_CAPTURE"), os.Getenv("SSHO_FORWARD")
-	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+func runTunnelSSH(t *testing.T, scenario, capture, forward string) {
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	check := func(err error) {
@@ -91,7 +59,7 @@ func runTunnelSSH(t testing.TB, scenario, protocol string, timeout time.Duration
 	}
 	cmd, sshd := nativeSSHCommand(t, ctx, worker)
 	check(sshd.SetDeadline(deadline))
-	cmd.Args = append(cmd.Args, "--no-reconnect", "--protocol", protocol, "--target-host", "127.0.0.1")
+	cmd.Args = append(cmd.Args, "--no-reconnect", "--protocol", "tcp", "--target-host", "127.0.0.1")
 	if live {
 		cmd.Args = append(cmd.Args, "--resource", strings.Repeat("a", 64))
 	} else {
@@ -121,9 +89,6 @@ func runTunnelSSH(t testing.TB, scenario, protocol string, timeout time.Duration
 		peer := exec.CommandContext(ctx, backend)
 		peer.Stdin, peer.Stdout, peer.Stderr = ch, ch, os.Stderr
 		check(peer.Start())
-		if _, ok := t.(*testing.B); ok {
-			t.Logf("initiator PID %d, peer PID %d", cmd.Process.Pid, peer.Process.Pid)
-		}
 		defer func() {
 			raw.Close()
 			if t.Failed() {
@@ -154,7 +119,30 @@ func runTunnelSSH(t testing.TB, scenario, protocol string, timeout time.Duration
 		} else if strings.TrimSpace(line) != "READY" {
 			t.Fatalf("forward readiness %q", line)
 		}
-		exercise(address, target, deadline)
+		client, err := net.DialTimeout("tcp4", address, time.Second)
+		check(err)
+		defer client.Close()
+		check(client.SetDeadline(deadline))
+		server, err := target.AcceptTCP()
+		check(err)
+		defer server.Close()
+		check(server.SetDeadline(deadline))
+		_, err = io.WriteString(client, "test")
+		check(err)
+		check(client.(*net.TCPConn).CloseWrite())
+		data, err := io.ReadAll(server)
+		check(err)
+		if string(data) != "test" {
+			t.Fatalf("request %q", data)
+		}
+		_, err = io.WriteString(server, "tail")
+		check(err)
+		check(server.CloseWrite())
+		data, err = io.ReadAll(client)
+		check(err)
+		if string(data) != "tail" {
+			t.Fatalf("response %q", data)
+		}
 		return nil
 	}))
 	extra, err := io.ReadAll(ready)

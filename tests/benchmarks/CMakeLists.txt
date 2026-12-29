@@ -1,3 +1,10 @@
+# Only the in-process benchmark needs wolfSSH's server state machine.
+add_executable(ssho-tunnel-bench EXCLUDE_FROM_ALL tunnel.cpp ${wolf_sources})
+add_transport_sources(ssho-tunnel-bench)
+target_include_directories(ssho-tunnel-bench PRIVATE ../../tunnel)
+target_link_libraries(ssho-tunnel-bench PRIVATE wolf-crypto)
+add_custom_target(benchmark-tunnel COMMAND ssho-tunnel-bench VERBATIM)
+
 add_executable(ssho-loopback-bench EXCLUDE_FROM_ALL loopback.cpp)
 target_link_libraries(ssho-loopback-bench PRIVATE ssho-transport)
 add_custom_target(benchmark-loopback COMMAND ssho-loopback-bench VERBATIM)

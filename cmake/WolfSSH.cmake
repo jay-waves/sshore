@@ -22,7 +22,8 @@ file(CONFIGURE OUTPUT wolf_ssh.c CONTENT "${wolf_ssh}" @ONLY)
 set(wolf_sources internal log io port ossh)
 list(TRANSFORM wolf_sources PREPEND "${wolfssh_SOURCE_DIR}/src/")
 list(TRANSFORM wolf_sources APPEND ".c")
-add_library(wolf-client STATIC wolf_ssh.c ${crypto} ${wolf_sources})
+list(APPEND wolf_sources "${CMAKE_CURRENT_BINARY_DIR}/wolf_ssh.c")
+add_library(wolf-crypto STATIC ${crypto})
 if(WIN32)
     enable_language(ASM_MASM)
     set(wolf_asm asm)
@@ -31,14 +32,18 @@ else()
     set(wolf_asm S)
 endif()
 set(wolfcrypt "${wolfssl_SOURCE_DIR}/wolfcrypt/src")
-target_sources(wolf-client PRIVATE "${wolfcrypt}/cpuid.c"
+target_sources(wolf-crypto PRIVATE "${wolfcrypt}/cpuid.c"
     "${wolfcrypt}/chacha_asm.${wolf_asm}" "${wolfcrypt}/poly1305_asm.${wolf_asm}")
 # Limit runtime CPU dispatch to the two SSH data-path primitives.
-target_compile_definitions(wolf-client PUBLIC WOLFSSL_X86_64_BUILD
+target_compile_definitions(wolf-crypto PUBLIC WOLFSSL_X86_64_BUILD
     USE_INTEL_CHACHA_SPEEDUP USE_INTEL_POLY1305_SPEEDUP HAVE_INTEL_AVX1= NO_AVX512_SUPPORT)
-target_include_directories(wolf-client PUBLIC
+target_include_directories(wolf-crypto PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/common/wolf" "${wolfssl_SOURCE_DIR}" "${wolfssh_SOURCE_DIR}")
-target_compile_definitions(wolf-client PUBLIC WOLFSSL_USER_SETTINGS NO_WOLFSSH_SERVER)
+target_compile_definitions(wolf-crypto PUBLIC WOLFSSL_USER_SETTINGS)
 if(WIN32)
-    target_link_libraries(wolf-client PUBLIC ws2_32 bcrypt advapi32)
+    target_link_libraries(wolf-crypto PUBLIC ws2_32 bcrypt advapi32)
 endif()
+
+add_library(wolf-client STATIC ${wolf_sources})
+target_link_libraries(wolf-client PUBLIC wolf-crypto)
+target_compile_definitions(wolf-client PUBLIC NO_WOLFSSH_SERVER)

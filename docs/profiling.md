@@ -58,18 +58,21 @@ Heaptrack for allocation stacks. Recheck throughput with the collector detached.
 
 ## Tunnel workers
 
-Use the [native tunnel benchmark](benchmark.md#native-ssh-tunnel) with
-`-bench '^BenchmarkTunnelSSH$/udp/1200$' -benchtime=30s -v`. The fixture prints
-both worker PIDs. Attach to the timed run after calibration. Select the initiator for
-SSH waits or the peer for capture. Run one collector at a time.
+Build the [native tunnel benchmark](benchmark.md#native-ssh-tunnel) with USDT enabled.
+Both endpoints run in one process. Run one collector at a time.
 
 ```sh
+cmake --build --preset linux-x64 --target ssho-tunnel-bench
+target/linux-x64/bin/ssho-tunnel-bench tcp/1200 30000 &
+pid=$!
 sudo bpftrace -p "$pid" tools/ssho.bt
-perf record -e cpu-clock:u -F 999 -p "$pid" -o tunnel.data -- sleep 10
+perf record -e cpu-clock:u -F 999 -o tunnel.data -- target/linux-x64/bin/ssho-tunnel-bench bulk/upload 10000
 perf report -i tunnel.data --stdio
 ```
 
-The capture worker may require elevated profiling permissions because of its file
-capabilities. Groups 5 and 6 pair writes by Yamux stream ID and direction. They exclude
-waiting for input and time in the per-flow UDP backlog. A successful Yamux write queues
-data for transport. Use client RTT for end-to-end latency. Repeat with tracing detached.
+Use groups 3–5 for SSH waits, Yamux and TCP relay writes. Stream IDs are shared by both
+ends in this benchmark. A successful Yamux write queues data for transport. Use the
+benchmark's round-trip times to include delivery. Repeat with tracing detached.
+
+For capture and UDP relay probes, attach to the corresponding production worker instead.
+Profiling the capture worker may require elevated permissions because of its file capabilities.

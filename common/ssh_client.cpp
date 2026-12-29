@@ -101,7 +101,9 @@ static void clear_secret(std::string &secret) noexcept {
         data[i] = 0;
 }
 
-void configure_ssh_socket(csio::tcp_socket &socket) {
+static constexpr char signature_algorithm[] = "ssh-mldsa-65";
+
+bool configure_ssh_session(ssh_session ssh, csio::tcp_socket &socket) {
     using namespace csio::native_socket_option;
     auto set = [&](auto option) {
         if (auto error = socket.set_option(option))
@@ -113,12 +115,23 @@ void configure_ssh_socket(csio::tcp_socket &socket) {
     set(integer<IPPROTO_TCP, TCP_KEEPIDLE>{15});
     set(integer<IPPROTO_TCP, TCP_KEEPINTVL>{5});
     set(integer<IPPROTO_TCP, TCP_KEEPCNT>{3});
+    const auto fd = static_cast<WS_SOCKET_T>(socket.native_handle());
+#ifdef _WIN32
+    u_long mode = 1;
+    if (ioctlsocket(fd, FIONBIO, &mode)) return false;
+#else
+    if (fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) < 0) return false;
+#endif
+    if (wolfSSH_SetAlgoListKey(ssh, signature_algorithm) ||
+        wolfSSH_SetAlgoListKex(ssh, "mlkem768x25519-sha256") ||
+        wolfSSH_SetAlgoListCipher(ssh, "chacha20-poly1305@openssh.com") ||
+        wolfSSH_set_fd(ssh, fd))
+        throw std::runtime_error("Cannot configure SSH session");
+    return true;
 }
 
 namespace {
 const byte *bytes(str_view text) { return reinterpret_cast<const byte *>(text.data()); }
-
-constexpr char signature_algorithm[] = "ssh-mldsa-65";
 
 str_view field(str_view &data) {
     if (data.size() < 4) throw std::invalid_argument("Invalid SSH identity");
@@ -235,21 +248,11 @@ static int ssh_attempt(WOLFSSH_CTX *ctx, ssh_credentials &credentials, const str
     csio::io_context context{1};
     csio::tcp_socket socket(context);
     if (run(context, dial(context, socket, client.host, client.port))) return transport_lost;
-    configure_ssh_socket(socket);
-    const auto fd = static_cast<WS_SOCKET_T>(socket.native_handle());
-#ifdef _WIN32
-    u_long mode = 1;
-    if (ioctlsocket(fd, FIONBIO, &mode)) return transport_lost;
-#else
-    if (fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) < 0) return transport_lost;
-#endif
     box<WOLFSSH, decltype(&wolfSSH_free)> owner(wolfSSH_new(ctx), wolfSSH_free);
     auto ssh = owner.get();
     if (!ssh) throw std::runtime_error("Cannot initialize wolfSSH session");
-    if (wolfSSH_SetAlgoListKey(ssh, signature_algorithm) ||
-        wolfSSH_SetAlgoListKex(ssh, "mlkem768x25519-sha256") ||
-        wolfSSH_SetAlgoListCipher(ssh, "chacha20-poly1305@openssh.com") ||
-        wolfSSH_set_fd(ssh, fd) || wolfSSH_SetUsername(ssh, client.user.c_str()) ||
+    if (!configure_ssh_session(ssh, socket)) return transport_lost;
+    if (wolfSSH_SetUsername(ssh, client.user.c_str()) ||
         wolfSSH_SetChannelType(ssh, WOLFSSH_SESSION_EXEC, const_cast<byte *>(bytes(command)), word32(command.size())))
         throw std::runtime_error("Cannot configure SSH session");
     wolfSSH_SetExitStatus(ssh, 1);

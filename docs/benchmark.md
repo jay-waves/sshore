@@ -2,36 +2,34 @@
 
 ## Native SSH tunnel
 
-On Windows, build `ssho-capture` and `ssho-forward` with the `windows-x64` preset. Set
-`SSHO_CAPTURE` and `SSHO_FORWARD` to their executable paths and run the Go command below
-without `systemd-run`. Windows uses TCP port forwarding over SSH on loopback without WinDivert.
-Use the mean time per operation when clock resolution prevents reporting echo percentiles.
-
-On Linux, [BenchmarkTunnelSSH](../tests/integration/tunnel_bench_test.go) uses a local SSH server,
-two native workers, real Linux cgroup eBPF capture and an IPv4 loopback target. The reverse
-tunnel runs `ssho-forward` as the SSH client and starts `ssho-capture` over SSH exec.
-Use the [Linux build and capture prerequisites](../BUILD.md#integration-tests). Set
-`SSHO_TEST_EBPF_CAPTURE` to the matching capture executable with the package capabilities.
-Run in the account's user slice. On a systemd host, a user scope works too.
+The [C++ benchmark](../tests/benchmarks/tunnel.cpp) runs both wolfSSH endpoints on one
+Corosio event loop. They use a loopback TCP connection, wolfSSL's test host key and the
+production SSH algorithms, channel adapter and Yamux streams. No daemon, installed worker,
+external SSH server, packet capture or elevated privileges are required.
 
 ```sh
-cmake --build --preset linux-x64 --target ssho-capture ssho-forward
-export SSHO_FORWARD="$PWD/target/linux-x64/bin/ssho-forward"
-: "${SSHO_TEST_EBPF_CAPTURE:?set the path to the capability-enabled worker}"
-systemd-run --user --scope --quiet go test -tags integration ./tests/integration \
-  -run '^$' -bench '^BenchmarkTunnelSSH$' -benchtime=2s -count=3
+cmake --build --preset windows-x64 --target benchmark-tunnel
+# Or on Linux
+cmake --build --preset linux-x64 --target benchmark-tunnel
 ```
 
-The echo cases time sequential round trips after one warm-up. They verify each reply
-and the UDP source endpoint. Payloads are 64, 1,200 and 65,507 bytes. Percentiles use
-microseconds. The QUIC profile uses UDP echo to measure forwarding latency without a QUIC
-handshake or congestion controller. MB/s counts both directions for echo and one direction for the 1 MiB
-TCP upload and download cases. Each bulk iteration includes verification at the receiver.
-Setup, warm-up and teardown are outside the timer. Use the same host and payloads for
-paired runs. See [profiling](profiling.md#tunnel-workers) for worker attribution.
+The target runs all cases for 300 ms each after warm-up. To select a case and duration,
+run `ssho-tunnel-bench bulk/upload 2000` from the build's `bin` directory. The last argument
+is milliseconds per case (1–65535).
 
-The former Go tunnel and retired port-forward CLI measurements remain in Git history
-(`git show 0fcbe82:docs/benchmark.md`). They used different implementations and workloads.
+- `tcp/{64,1200,65507}` measures a round trip through two TCP loopback connections,
+  both [relay pumps](../tunnel/tunnel_relay.hpp), Yamux and SSH.
+- `bulk/upload` and `bulk/download` use the same path for one-way 1 MiB transfers from
+  client to server and server to client respectively.
+- `udp/{64,1200,65507}` and `quic/{64,1200,65507}` measure round trips from datagram framing
+  through Yamux and SSH. QUIC applies the lossy write policy. These cases exclude UDP
+  sockets, capture queues, QUIC handshakes and congestion control. A missing reply fails
+  the run instead of contributing a latency sample.
+
+Each timed transfer checks the sequence and payload. MB/s counts both directions for round
+trips. Percentiles are in microseconds. Compare runs of the same harness on the same host.
+The former Go benchmark ran separate processes and measured a different path. See
+[profiling](profiling.md#tunnel-workers) for Linux sampling.
 
 ## Mount file data
 
