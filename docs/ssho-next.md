@@ -1,8 +1,8 @@
 # ssho-next
 
 Build the optional target with `cmake --build --preset ssho --target ssho-next`.
-Run `ssho-next daemon` in one terminal and `ssho-next shell` in another. Each client has its
-own navigation stack. A shell can be in the foreground on only one client at a time.
+Run `ssho-next daemon` in one terminal and `ssho-next shell` in another. The daemon owns
+the session stacks. Each stack has at most one foreground client.
 Use a separate `SSHO_HOME` to isolate a daemon. Shells start with the daemon's environment
 and working directory.
 
@@ -19,17 +19,23 @@ and working directory.
 | Stop a shell | `ssho-next kill ID` |
 | Shut down the daemon | `ssho-next kill --all` |
 
-Inside an active shell, `ssho-next shell` creates a temporary shell. `ssho-next attach ID`
-can take over a background shell from another client. Revisiting an ID already on the stack
-returns to that entry. Exit and detach pop the current entry and skip missing or busy shells.
-Detach leaves the shell available independently. Exit ends it. The old `pstree` command
-aliases the flat list. The daemon stores no parent links.
+Inside a shell, `ssho-next shell` pushes a temporary shell onto the same stack.
+`ssho-next screen` starts a persistent stack with a return link to the exact caller.
+Ending an entry ends everything above it in the same stack. A missing or busy return target
+leaves the frontend idle. The daemon never searches past a broken link.
 
-When a client disconnects, it loses its temporary shells, including those in the background.
-Screens, detached shells and shells taken over by another client survive. Run
+For example, A → screen B → C → screen D creates [A], [B, C] and [D].
+Killing B ends C too. D keeps running, and exiting D does not jump back to A.
+Disconnecting instead leaves [B, C] and [D] available while the daemon runs.
+
+`ssho-next attach ID` takes the top of an available stack. Going back within the current
+stack suspends the entries above the selected shell separately. Detach splits off the
+foreground shell for independent reattachment. A detached ordinary shell loses the
+protection of its previous screen. The old `pstree` command aliases the flat list.
+Run
 `ssho-next detach --ttl 1h` inside a temporary shell to keep it for an hour or until reattachment.
 The daemon prints a file-based attach command that starts a screen in an empty workspace.
-New shells do not inherit screen retention. Detaching at the bottom of a file-based connection
+Detaching at the bottom of a file-based connection
 closes the client. Local shell commands return to the idle screen.
 Keep the endpoint file private. It contains the workspace credential.
 
@@ -37,7 +43,7 @@ For SSH, start the daemon on the target and use
 `ssho-next ssh HOST REMOTE_ENDPOINT_PATH [SSH options]`. The remote account needs
 `ssho-next` on PATH, a known host key on the client, noninteractive authentication,
 and loopback TCP forwarding. The client reads the endpoint through an SSH exec channel
-and connects through the same SSH login. On transport loss with a screen in front, it retries after
+and connects through the same SSH login. On transport loss in a persistent stack, it retries after
 1, 2, 4, 8 and then 16 seconds. Ctrl+C cancels. A changed daemon endpoint, missing screen
 or authentication rejection ends recovery. Retries never create replacement shells.
 After explicit detach, run the command again to resume.

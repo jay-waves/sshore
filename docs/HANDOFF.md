@@ -2,40 +2,40 @@
 
 目标是在保留 SSH、终端行为和性能的前提下，减少跨进程协议、状态副本和异常路径。
 原版 [cmd/ssho](../cmd/ssho) 仍是默认产品。新版是可单独构建的实验入口。
-栈版起点为 `f0c23fc4`，树版对照为 `8d9ad532`。先读[使用说明](ssho-next.md)。
+客户端栈版起点为 `f0c23fc4`，树版对照为 `8d9ad532`。先读[使用说明](ssho-next.md)。
 
 ## 当前模型
 
 | 位置 | 唯一负责的状态 |
 | --- | --- |
-| [client.go](../cmd/ssho-next/client.go) | 当前终端的导航顺序、键盘和显示 |
+| [client.go](../cmd/ssho-next/client.go) | 当前终端的键盘、显示和已确认的前台 ID |
+| [domain.go](../cmd/ssho-next/domain.go) | 段内顺序、切分、段间弱返回 ID |
 | [workspace.go](../cmd/ssho-next/workspace.go) | ID 到 Shell 的映射、当前所有者、保留和过期 |
 | [dispatch.go](../cmd/ssho-next/dispatch.go) | 接入、切换、管理和输入的准入判断 |
 | [server.go](../cmd/ssho-next/server.go) | 连接认证、事件串行化和 PTY 事件 |
 | [remote.go](../cmd/ssho-next/remote.go) | SSH 登录、原端点校验、心跳和退避 |
 | [main.go](../cmd/ssho-next/main.go) | 命令入口、daemon 启动、endpoint 文件 |
 
-- 新 ID 收到 ready 后压栈，已有 ID 截回原位置。退出销毁会话，分离只解除归属。
-  两者都弹栈。返回时跳过已消失或正被占用的 ID。栈空时本地回到 Enter 待机页。
-- 每个 Shell 最多一个前台。后台 Shell 可由其他客户端按 ID 接管。
-  原客户端退出只清理仍归它所有的普通 Shell。访问历史不决定进程寿命。
-- screen 只保护本会话。普通 Shell 分离后保留至下次接管或 TTL 到期。
-  例如 A → B → C 中分离 C，再打开 D，当前栈为 A → B → D，C 可独立接管。
-- `pslist` 显示扁平状态和总数。`pstree` 暂作别名。产品若要显示来源，可做只读记录，
-  不用来源决定接管、回收或权限。
-- 当前栈仅覆盖单个 daemon。SSH 自动恢复只针对前台 screen，使用原端点和完整 ID。
-  显式分离不会触发自动恢复。客户端进程重启后没有导航历史。
+- daemon 管理分段栈，每个 Shell 恰属一个段。只有段底能是 screen。
+  普通 Shell 加入当前段。screen 新开持久段，仅记录调用者 ID，禁止跨段级联。
+- A → screen B → C → screen D 对应 [A]、[B,C]、[D]。杀 B 会结束 C。
+  D 退出时找不到 C，进入待机页，不跳回 A。若客户端整体断开，则保留 [B,C] 和 [D]。
+- 段内终止删除该位置至栈顶的后缀。Detach 切出独立的栈顶，普通 Shell 只保留到
+  再次接管或 TTL 到期。同段内显式切回较低位置时，上方后缀独立挂起。
+- 接管只允许空闲段的栈顶，不能从另一个前台抽走中间层。普通段可并入当前段，
+  screen 段维持独立。弱引用目标不存在或不可用时停止，禁止穿过断点继续查找。
+- pslist 仍列平表和总数，标记 screen 和受其保护的 retained 项。pstree 为别名。
+  SSH 自动重连认原 daemon 和持久段的前台 ID。跨主机导航尚未实现。
 - 沿用 [internal/pty](../internal/pty)、[ssho-pty](../cmd/ssho-pty)、
   [internal/ssh](../internal/ssh) 和 [internal/term](../internal/term)。
   Worker 进程隔离、ConPTY 句柄处理和 Linux cgroup 回收先保留。
 
 ## 下一轮先做什么
 
-**先把客户端导航项从单个 ID 扩展为目标连接加 ID。** 两个 daemon 都会分配
-00000001。直接拼接当前的整数栈会把不同主机上的 Shell 当成同一个。
-把连接身份和重连参数留在客户端，服务端仅处理本 daemon 的 ID。
+**先定义跨 daemon 的弱返回地址。** 两端可能都有 00000001，地址应包含
+目标连接身份和会话 ID。客户端保管连接与重连参数。段内所有权只留在对应 daemon。
 首个验收场景为本地 A → 远程 B → 本地 C，B 与 A 同号。分离 C 返回 B，
-断网恢复 B，退出 B 返回 A。B 已结束或被别人接管时可安全退回 A。
+断网恢复 B，退出 B 返回 A。B 已结束或被别人接管时停在断点。
 这个场景跑通后再定跨主机协议。
 
 | 顺序 | 迁移范围和原版入口 | 完成标志 |
@@ -50,7 +50,7 @@
 每轮先列出准备消除的旧状态、消息和失败分支。已独立的实现直接复用。
 两边都需要的代码提取到 internal，避免从 main 包复制整条调用链。
 CLI 扩展前先收敛[命令定义](../cmd/ssho/cli_schema.go)，帮助与解析共用同一份语法。
-旧控制台、全树独占和级联销毁是已决定的差异，不作为待恢复功能。
+旧控制台、全树独占和跨段级联销毁是已决定的差异，不作为待恢复功能。
 
 ## 目前的风险和缺口
 
@@ -77,7 +77,7 @@ export CGO_ENABLED=0
 export SSHO_TEST_NEXT=E:/sshore/target/ssho/bin/ssho-next.exe
 export SSHO_TEST_WINDOWS_CLIENT="$SSHO_TEST_NEXT"
 go test -tags integration -count=1 -timeout 105s -v \
-  -run '^(TestWindowsConPTY|TestNextIdle|TestWorkspace|TestNavigation)$' \
+  -run '^(TestWindowsConPTY|TestNextIdle|TestWorkspace|TestNavigation|TestSplit)$' \
   ./tests/integration ./cmd/ssho-next
 go vet -tags integration ./cmd/ssho-next ./tests/integration
 ```
@@ -93,9 +93,9 @@ go vet -tags integration ./cmd/ssho-next ./tests/integration
   旧命令控制台用例不适用。快速 daemon 心跳用例跳过，未验证旧协议。
 - [真实前端](../tests/integration/next_windows_test.go) 验证分离后新建和重接、
   待机页重启，以及本机 SSH 测试服务强制断开 TCP 后恢复原 ID 和进程状态。
-- [Worker 联调](../cmd/ssho-next/server_test.go) 验证前台独占、后台转移、
-  忙碌跳过、普通会话回收和 screen 不继承。[栈测试](../cmd/ssho-next/navigation_test.go)
-  验证回退、去重和空栈。go vet 通过。
+- [Worker 联调](../cmd/ssho-next/server_test.go) 验证段内独占、级联终止、
+  断点不拼接、断开后持久段恢复。[栈测试](../cmd/ssho-next/navigation_test.go)
+  验证四个终止位置和切分。go vet 通过。
 
 ## 代码和性能对比
 
@@ -107,7 +107,7 @@ go vet -tags integration ./cmd/ssho-next ./tests/integration
 | 原版 cmd/ssho | 11,767 | 包含未迁移功能，只作规模参考 |
 | 树版 cmd/ssho-next | 1,103 | 8d9ad532 |
 | 栈版 cmd/ssho-next | 1,070 | f0c23fc4，减少 33 行 |
-| 其中 workspace.go | 272 → 197 | 客户端增加了导航逻辑，要看总量 |
+| daemon 分段栈 | 1,099 | 比客户端栈多 29 行，包含 59 行 domain.go |
 
 以后每轮记录提交、已通过的场景、明确删减、生产行数、测试行数和共享包净变化。
 同时报告入口目录和整套交付物。移入 internal 的代码计入后者，公共 Worker 只算一次。

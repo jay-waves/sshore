@@ -164,7 +164,7 @@ func run(args []string) error {
 			}
 		}
 	}
-	return connect(file, (&net.Dialer{}).DialContext, &f, new(navigation))
+	return connect(file, (&net.Dialer{}).DialContext, &f)
 }
 
 func parseID(raw string) (int, error) {
@@ -187,7 +187,7 @@ func stateDir() (string, error) {
 	return filepath.Abs(filepath.Join(home, "next"))
 }
 
-func connect(file []byte, dial func(context.Context, string, string) (net.Conn, error), f *frame, stack *navigation) error {
+func connect(file []byte, dial func(context.Context, string, string) (net.Conn, error), f *frame) error {
 	addr, key, ok := strings.Cut(string(file), "\n")
 	ip, err := netip.ParseAddrPort(addr)
 	if !ok || err != nil || ip.Addr().String() != "127.0.0.1" || len(key) < 26 || len(key) > 128 {
@@ -219,5 +219,5 @@ func connect(file []byte, dial func(context.Context, string, string) (net.Conn, 
 		_, err = os.Stdout.Write(reply.Data)
 		return err
 	}
-	return attach(c, f, stack)
+	return attach(c, f)
 }

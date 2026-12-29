@@ -48,10 +48,10 @@ func remote(host, path string, args []string) error {
 	defer cancel()
 	request := frame{Op: "attach", Remote: true}
 	var original []byte
-	var stack navigation
+
 	delay := time.Second
 	for {
-		err := login(ctx, opts, path, &original, &request, &stack)
+		err := login(ctx, opts, path, &original, &request)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -73,7 +73,7 @@ func remote(host, path string, args []string) error {
 	}
 }
 
-func login(ctx context.Context, opts ssh.Options, path string, original *[]byte, request *frame, stack *navigation) error {
+func login(ctx context.Context, opts ssh.Options, path string, original *[]byte, request *frame) error {
 	client, err := ssh.Dial(ctx, opts)
 	if err != nil {
 		return err
@@ -116,7 +116,7 @@ func login(ctx context.Context, opts ssh.Options, path string, original *[]byte,
 			return nil, err
 		}
 		return &watchedConn{c, timeout}, nil
-	}, request, stack)
+	}, request)
 }
 
 // SSH channels do not implement socket deadlines. Closing the SSH transport

@@ -43,7 +43,7 @@ func (w *workspace) open(v *frontend, f frame) error {
 	switch f.Op {
 	case "resume":
 		s := w.shells[f.ID]
-		if s == nil || !s.screen {
+		if s == nil || !s.persistent() {
 			return errors.New("original screen ended")
 		}
 		return w.enter(v, s)
@@ -108,12 +108,6 @@ func (w *workspace) input(v *frontend, f frame) error {
 		return nil
 	}
 	if s == nil {
-		if f.Op == "return" {
-			if err := w.enter(v, w.shells[f.ID]); err != nil {
-				v.send(frame{Op: "skipped", ID: f.ID, Data: []byte(err.Error())})
-			}
-			return nil
-		}
 		if f.ID == 0 && f.Op == "new" {
 			return w.start(v, false)
 		}
@@ -129,8 +123,8 @@ func (w *workspace) input(v *frontend, f frame) error {
 	case "new":
 		return w.start(v, false)
 	case "prev":
-		if f.Source != 0 {
-			return w.enter(v, w.shells[f.Source])
+		if back := w.previous(s); back != nil {
+			return w.enter(v, back)
 		}
 		return w.enter(v, w.latest(v))
 	case "detach":

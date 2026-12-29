@@ -14,8 +14,7 @@ import (
 	"github.com/jay-waves/sshore/internal/pty"
 )
 
-// The daemon owns lifetimes, not navigation. A background session can move
-// to a different frontend. Only its current owner can end it by disconnecting.
+// Only the daemon event loop mutates domains and frontend bindings.
 type workspace struct {
 	worker  *pty.Client
 	events  chan<- event
@@ -56,7 +55,7 @@ func (s *shell) active() bool { return s.owner != nil && s.owner.current == s }
 func (w *workspace) latest(v *frontend) *shell {
 	var best *shell
 	for _, s := range w.shells {
-		if s.active() || s.owner != nil && s.owner != v {
+		if s.top() != s || s.active() || s.owner != nil && s.owner != v {
 			continue
 		}
 		if best == nil || s.touched.After(best.touched) {
@@ -64,23 +63,6 @@ func (w *workspace) latest(v *frontend) *shell {
 		}
 	}
 	return best
-}
-
-func (v *frontend) focus(s *shell) bool {
-	if !v.send(frame{Op: "ready", ID: s.id, Persistent: s.screen, Data: s.modes.Replay()}) {
-		return false
-	}
-	v.current = s
-	s.owner = v
-	s.touched = time.Now()
-	s.until = time.Time{}
-	if s.expiry != nil {
-		s.expiry.Stop()
-		s.expiry = nil
-	}
-	_ = s.Send(pty.Request{Cols: v.cols, Rows: v.rows})
-	_ = s.Send(pty.Request{Signal: "WINCH"})
-	return true
 }
 
 func (w *workspace) start(v *frontend, screen bool) error {
@@ -95,11 +77,12 @@ func (w *workspace) start(v *frontend, screen bool) error {
 		return err
 	}
 	s := &shell{Session: session, id: w.serial, screen: screen, events: w.events, done: w.done, reports: make(chan pty.Info, 1)}
+	new(domain).push(s)
 	w.shells[s.id] = s
 	go s.wait()
-	if !v.focus(s) {
+	if err := w.enter(v, s); err != nil {
 		w.remove(s, true)
-		return net.ErrClosed
+		return err
 	}
 	return nil
 }
@@ -111,30 +94,59 @@ func (w *workspace) enter(v *frontend, s *shell) error {
 	if s == v.current {
 		return nil
 	}
-	if s.active() {
+	if (v.current == nil || s.domain != v.current.domain) && (s.top() != s || s.top().active()) {
 		return errBusy
 	}
-	if !v.focus(s) {
+	// A failed write must leave both stacks unchanged. Only this event loop
+	// can process the next command, so linking after the write is atomic to peers.
+	persistent := s.persistent()
+	if from := v.current; from != nil && from.back != s.id {
+		persistent = persistent || from.persistent()
+	}
+	if !v.send(frame{Op: "ready", ID: s.id, Persistent: persistent, Data: s.modes.Replay()}) {
 		return net.ErrClosed
 	}
+	w.link(v.current, s)
+	v.current = s
+	s.owner = v
+	s.touched = time.Now()
+	s.until = time.Time{}
+	if s.expiry != nil {
+		s.expiry.Stop()
+		s.expiry = nil
+	}
+	_ = s.Send(pty.Request{Cols: v.cols, Rows: v.rows})
+	_ = s.Send(pty.Request{Signal: "WINCH"})
 	return nil
+}
+
+// Return exactly one step. A dead or occupied weak link ends navigation.
+func (w *workspace) restore(v *frontend, back *shell, notice []byte) {
+	v.current = nil
+	if back != nil && back.top() == back && !back.active() && (back.owner == nil || back.owner == v) {
+		_ = w.enter(v, back)
+		return
+	}
+	v.send(frame{Op: "idle", Data: notice})
 }
 
 func (w *workspace) remove(s *shell, cancel bool) {
 	if w.shells[s.id] != s {
 		return
 	}
-	delete(w.shells, s.id)
-	if s.expiry != nil {
-		s.expiry.Stop()
+	back := w.previous(s)
+	top := s.top()
+	for _, item := range s.cut().stack {
+		delete(w.shells, item.id)
+		if item.expiry != nil {
+			item.expiry.Stop()
+		}
+		if cancel || item != s {
+			item.Cancel()
+		}
 	}
-	if cancel {
-		s.Cancel()
-	}
-	if s.active() {
-		v := s.owner
-		v.current = nil
-		v.send(frame{Op: "idle"})
+	if top.active() {
+		w.restore(top.owner, back, nil)
 	}
 }
 
@@ -159,11 +171,11 @@ func (w *workspace) leave(v *frontend) {
 	delete(w.clients, v.Conn)
 	v.Close()
 	for _, s := range w.shells {
-		if s.owner != v {
+		if s.stack[0] != s || s.owner != v {
 			continue
 		}
 		s.owner = nil
-		if !s.screen {
+		if !s.persistent() {
 			w.remove(s, true)
 		}
 	}
@@ -176,6 +188,8 @@ func (w *workspace) detach(v *frontend, ttl time.Duration) {
 		w.leave(v)
 		return
 	}
+	back := w.previous(s)
+	s.cut()
 	if ttl > 0 && !s.screen {
 		until := time.Now().Add(ttl)
 		s.until = until
@@ -186,10 +200,9 @@ func (w *workspace) detach(v *frontend, ttl time.Duration) {
 			}
 		})
 	}
-	v.current = nil
 	s.owner = nil
 	s.touched = time.Now()
-	v.send(frame{Op: "idle", Data: fmt.Appendf(nil, "%08x", s.id)})
+	w.restore(v, back, fmt.Appendf(nil, "%08x", s.id))
 }
 
 func (w *workspace) inventory() []byte {
@@ -200,13 +213,15 @@ func (w *workspace) inventory() []byte {
 		switch {
 		case s.active():
 			status = "attached"
-		case s.owner == nil && !s.screen:
+		case s.owner == nil && !s.persistent():
 			status = "kept until next attach"
 		case s.owner == nil:
 			status = "detached"
 		}
 		if s.screen {
 			status += " screen"
+		} else if s.persistent() {
+			status += " retained"
 		}
 		fmt.Fprintf(&list, "%08x  %s  %s\n", id, status, s.foreground())
 	}

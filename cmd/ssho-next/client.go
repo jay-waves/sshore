@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"slices"
+
 	"time"
 
 	"github.com/jay-waves/sshore/internal/term"
@@ -20,32 +20,7 @@ func idleScreen(cols, rows int) string {
 		max(1, rows/2-1), max(1, (cols-4)/2+1), rows/2+1, max(1, (cols-len(prompt))/2+1), prompt)
 }
 
-// Only the frontend knows navigation order. Commit a switch on ready.
-type navigation []int
-
-func (n *navigation) visit(id int) {
-	if i := slices.Index(*n, id); i >= 0 {
-		*n = (*n)[:i+1]
-	} else {
-		*n = append(*n, id)
-	}
-}
-
-func (n navigation) top() int {
-	if len(n) == 0 {
-		return 0
-	}
-	return n[len(n)-1]
-}
-
-func (n *navigation) pop() int {
-	if len(*n) > 0 {
-		*n = (*n)[:len(*n)-1]
-	}
-	return n.top()
-}
-
-func attach(c net.Conn, request *frame, stack *navigation) error {
+func attach(c net.Conn, request *frame) error {
 	fileAttach := request.Op == "resume" || request.Op == "attach" && request.ID == 0
 	restore, err := term.RawConsole()
 	if err != nil {
@@ -127,9 +102,6 @@ func attach(c net.Conn, request *frame, stack *navigation) error {
 				f.Op = "new"
 			case term.KeyAttach:
 				f.Op = "prev"
-				if len(*stack) > 1 {
-					f.Source = (*stack)[len(*stack)-2]
-				}
 			case term.KeyDetach:
 				f.Op = "detach"
 				request.ID = 0
@@ -197,11 +169,7 @@ func attach(c net.Conn, request *frame, stack *navigation) error {
 			case "shutdown":
 				fmt.Print("\r\nNow in: calling terminal\r\n")
 				return nil
-			case "ready", "idle", "skipped":
-				if f.Op == "skipped" {
-					fmt.Fprintf(os.Stderr, "Cannot return to %08x: %s\r\n", f.ID, f.Data)
-					f = frame{Op: "idle"}
-				}
+			case "ready", "idle":
 				if request.Op == "resume" && f.ID != request.ID {
 					return fmt.Errorf("session changed during reconnect")
 				}
@@ -218,20 +186,13 @@ func attach(c net.Conn, request *frame, stack *navigation) error {
 					if len(f.Data) > 0 {
 						fmt.Printf("Detached from :%s\r\n", f.Data)
 					}
-					if back := stack.pop(); back != 0 {
-						id = -1
-						if err := send(frame{Op: "return", ID: back}); err != nil {
-							return err
-						}
-						continue
-					}
 					if fileAttach && len(f.Data) > 0 {
 						return nil
 					}
 					fmt.Print(idleScreen(window.Cols, window.Rows))
 					continue
 				}
-				stack.visit(id)
+
 				fmt.Print("\x1b[2J\x1b[H")
 			case "detached":
 				if f.ID != 0 {

@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"encoding/gob"
 	"fmt"
-	"github.com/jay-waves/sshore/internal/pty"
 	"io"
 	"net"
 	"os"
@@ -15,6 +14,8 @@ import (
 	"regexp"
 	"testing"
 	"time"
+
+	"github.com/jay-waves/sshore/internal/pty"
 )
 
 func TestMain(m *testing.M) {
@@ -138,11 +139,6 @@ func TestWorkspace(t *testing.T) {
 	if f := rpc(frame{Op: "list"}); !bytes.Contains(f.Data, []byte("2 shells")) || bytes.Count(f.Data, []byte("screen")) != 1 {
 		t.Fatalf("screen inherited or count wrong: %s", f.Data)
 	}
-	back := func(id int) {
-		if err := enc.Encode(frame{Op: "return", ID: id}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	independent := dial()
 	other := gob.NewEncoder(independent)
 	if err := other.Encode(frame{Op: "shell", Cols: 80, Rows: 24}); err != nil {
@@ -152,16 +148,14 @@ func TestWorkspace(t *testing.T) {
 	if err := gob.NewDecoder(independent).Decode(&ready); err != nil || ready.Op != "ready" || ready.ID != 3 {
 		t.Fatalf("independent root: %v %v", ready, err)
 	}
-	if f := rpc(frame{Op: "switch", Source: 3, ID: 1}); f.Op != "ok" {
-		t.Fatalf("background shell blocked: %s", f.Data)
+	if f := rpc(frame{Op: "switch", Source: 3, ID: 1}); f.Op != "error" {
+		t.Fatal("split another active domain")
 	}
 	if ping("concurrent") != b || a == b {
 		t.Fatal("lost foreground")
 	}
 	send("detach", "")
-	expect("idle", 0)
-	back(1)
-	expect("skipped", 1)
+	expect("ready", 1)
 	independent.Close()
 	deadline := time.Now().Add(3 * time.Second)
 	for {
@@ -174,22 +168,21 @@ func TestWorkspace(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	back(1)
-	expect("ready", 1)
 	if ping("again") != a {
 		t.Fatal("wrong foreground")
 	}
 	send("detach", "")
 	expect("idle", 0)
 	c.Close()
-	connect()
+	c = connect()
 	expect("ready", 1)
 	if ping("resume") != a {
 		t.Fatal("lost shell")
 	}
 	send("", "quit\r")
 	expect("idle", 0)
-	back(2)
+	c.Close()
+	c = connect()
 	expect("ready", 2)
 	if ping("return") != b {
 		t.Fatal("lost second shell")
@@ -223,9 +216,61 @@ func TestWorkspace(t *testing.T) {
 		expect("ready", step.want)
 	}
 	send("", "quit\r")
-	expect("idle", 0)
-	back(4)
 	expect("ready", 4)
+	// [4] -> [6,7] -> [8]. Killing 6 must remove 7 and break 8's return.
+	for i := 6; i <= 8; i++ {
+		if f := rpc(frame{Op: "child", Source: active, Persistent: i != 7}); f.Op != "ok" {
+			t.Fatal(string(f.Data))
+		}
+		expect("ready", i)
+	}
+	if f := rpc(frame{Op: "kill", ID: 6}); f.Op != "ok" {
+		t.Fatal(string(f.Data))
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		f := rpc(frame{Op: "list"})
+		if !bytes.Contains(f.Data, []byte("00000006")) {
+			if bytes.Contains(f.Data, []byte("00000007")) || !bytes.Contains(f.Data, []byte("00000004")) {
+				t.Fatalf("cascade: %s", f.Data)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("kill timed out")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	ping("independent")
+	send("", "quit\r")
+	expect("idle", 0)
+	// Losing the client reaps ordinary roots but preserves [10,11] and [12].
+	send("new", "")
+	expect("ready", 9)
+	for i := 10; i <= 12; i++ {
+		if f := rpc(frame{Op: "child", Source: active, Persistent: i != 11}); f.Op != "ok" {
+			t.Fatal(string(f.Data))
+		}
+		expect("ready", i)
+	}
+	c.Close()
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		f := rpc(frame{Op: "list"})
+		if bytes.Contains(f.Data, []byte("3 shells")) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("disconnect: %s", f.Data)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	connect()
+	expect("ready", 12)
+	send("", "quit\r")
+	expect("ready", 11)
+	send("", "quit\r")
+	expect("ready", 10)
 	send("", "quit\r")
 	expect("idle", 0)
 	send("detach", "")

@@ -1,30 +1,53 @@
 package main
 
-import (
-	"slices"
-	"testing"
-)
+import "testing"
 
 func TestNavigation(t *testing.T) {
-	var stack navigation
-	// Zero represents a detach, exit or unavailable return target.
-	for i, step := range []struct {
-		ready int
-		want  navigation
+	for _, tc := range []struct {
+		kill int
+		want string
 	}{
-		{1, navigation{1}}, {2, navigation{1, 2}}, {3, navigation{1, 2, 3}},
-		{0, navigation{1, 2}}, {2, navigation{1, 2}},
-		{4, navigation{1, 2, 4}}, {0, navigation{1, 2}},
-		{3, navigation{1, 2, 3}}, {1, navigation{1}},
-		{1, navigation{1}}, {0, nil}, {0, nil},
+		{1, "BCD"}, {2, "AD"}, {3, "ABD"}, {4, "ABC"},
 	} {
-		if step.ready == 0 {
-			stack.pop()
-		} else {
-			stack.visit(step.ready)
+		w := workspace{shells: make(map[int]*shell)}
+		v := new(frontend)
+		for i := 1; i <= 4; i++ {
+			s := &shell{id: i, screen: i%2 == 0}
+			new(domain).push(s)
+			w.link(v.current, s)
+			w.shells[i] = s
+			v.current = s
 		}
-		if !slices.Equal(stack, step.want) || stack.top() != step.want.top() {
-			t.Fatalf("step %d: got %v, want %v", i, stack, step.want)
+		d := w.shells[4]
+		if !w.shells[3].persistent() || w.previous(d) != w.shells[3] {
+			t.Fatal("wrong domain")
 		}
+		for _, s := range w.shells[tc.kill].cut().stack {
+			delete(w.shells, s.id)
+		}
+		var got string
+		for i, ch := range "ABCD" {
+			if w.shells[i+1] != nil {
+				got += string(ch)
+			}
+		}
+		if got != tc.want {
+			t.Fatalf("kill %d: got %s want %s", tc.kill, got, tc.want)
+		}
+		if (tc.kill == 2 || tc.kill == 3) && w.previous(d) != nil {
+			t.Fatal("spliced a broken return path")
+		}
+	}
+}
+
+func TestSplit(t *testing.T) {
+	a, b, c := &shell{id: 1, screen: true}, &shell{id: 2}, &shell{id: 3}
+	d := new(domain)
+	d.push(a)
+	d.push(b)
+	d.push(c)
+	tail := b.cut()
+	if d.top() != a || tail.top() != c || tail.persistent() || b.domain != c.domain || tail.back != 0 {
+		t.Fatal("invalid split")
 	}
 }

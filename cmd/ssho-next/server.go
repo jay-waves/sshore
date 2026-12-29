@@ -36,7 +36,7 @@ type event struct {
 
 type shell struct {
 	*pty.Session
-	owner   *frontend
+	*domain
 	touched time.Time
 	until   time.Time
 	id      int
