@@ -1,4 +1,4 @@
-//go:build integration && linux
+//go:build integration && (linux || windows)
 
 package tests_test
 
@@ -10,19 +10,26 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
 )
 
 func BenchmarkTunnelSSH(b *testing.B) {
-	if os.Getenv("SSHO_TEST_EBPF_CAPTURE") == "" || os.Getenv("SSHO_FORWARD") == "" {
-		b.Skip("set SSHO_TEST_EBPF_CAPTURE and SSHO_FORWARD")
+	scenario, capture := "ebpf", "SSHO_TEST_EBPF_CAPTURE"
+	protocols := []string{"tcp", "udp", "quic"}
+	if runtime.GOOS == "windows" {
+		scenario, capture = "forward", "SSHO_CAPTURE"
+		protocols = []string{"tcp"}
 	}
-	for _, protocol := range []string{"tcp", "udp", "quic"} {
+	if os.Getenv(capture) == "" || os.Getenv("SSHO_FORWARD") == "" {
+		b.Skipf("set %s and SSHO_FORWARD", capture)
+	}
+	for _, protocol := range protocols {
 		for _, size := range []int{64, 1200, 65507} {
 			b.Run(fmt.Sprintf("%s/%d", protocol, size), func(b *testing.B) {
-				runTunnelSSH(b, "ebpf", protocol, 2*time.Minute, func(address string, target *net.TCPListener, deadline time.Time) {
+				runTunnelSSH(b, scenario, protocol, 2*time.Minute, func(address string, target *net.TCPListener, deadline time.Time) {
 					benchmarkTunnel(b, protocol, size, address, target, deadline)
 				})
 			})
@@ -30,7 +37,7 @@ func BenchmarkTunnelSSH(b *testing.B) {
 	}
 	for _, direction := range []string{"upload", "download"} {
 		b.Run("bulk/"+direction, func(b *testing.B) {
-			runTunnelSSH(b, "ebpf", "tcp", 2*time.Minute, func(address string, target *net.TCPListener, deadline time.Time) {
+			runTunnelSSH(b, scenario, "tcp", 2*time.Minute, func(address string, target *net.TCPListener, deadline time.Time) {
 				benchmarkTunnel(b, direction, 1<<20, address, target, deadline)
 			})
 		})
@@ -160,6 +167,10 @@ func benchmarkTunnel(b *testing.B, mode string, size int, address string, target
 	}
 	b.StopTimer()
 	slices.Sort(samples)
+	// A coarse Windows clock can put most loopback echoes in the same tick.
+	if samples[(len(samples)-1)/2] == 0 {
+		return
+	}
 	for _, p := range []int{50, 95, 99} {
 		b.ReportMetric(float64(samples[(len(samples)*p-1)/100].Nanoseconds())/1000, fmt.Sprintf("p%d-us", p))
 	}

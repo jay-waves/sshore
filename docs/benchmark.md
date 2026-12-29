@@ -2,7 +2,12 @@
 
 ## Native SSH tunnel
 
-[BenchmarkTunnelSSH](../tests/integration/tunnel_bench_test.go) uses a local SSH server,
+On Windows, build `ssho-capture` and `ssho-forward` with the `windows-x64` preset. Set
+`SSHO_CAPTURE` and `SSHO_FORWARD` to their executable paths and run the Go command below
+without `systemd-run`. Windows uses TCP port forwarding over SSH on loopback without WinDivert.
+Use the mean time per operation when clock resolution prevents reporting echo percentiles.
+
+On Linux, [BenchmarkTunnelSSH](../tests/integration/tunnel_bench_test.go) uses a local SSH server,
 two native workers, real Linux cgroup eBPF capture and an IPv4 loopback target. The reverse
 tunnel runs `ssho-forward` as the SSH client and starts `ssho-capture` over SSH exec.
 Use the [Linux build and capture prerequisites](../BUILD.md#integration-tests). Set
