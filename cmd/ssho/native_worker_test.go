@@ -17,7 +17,7 @@ import (
 )
 
 func TestWorkerCommit(t *testing.T) {
-	for _, test := range []string{"commit", "lost final reply", "reject", "disconnect", "stop", "exit", "exit with commit"} {
+	for _, test := range []string{"commit", "shared mount", "lost final reply", "reject", "disconnect", "stop", "exit", "exit with commit"} {
 		t.Run(test, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -29,7 +29,10 @@ func TestWorkerCommit(t *testing.T) {
 			defer tasks.finishResource(task)
 			record := task.record
 			record.Mountpoint = "mounted"
-			mount := &registeredMount{owner: ctx}
+			var mount *registeredMount
+			if test == "shared mount" {
+				mount = &registeredMount{owner: ctx}
+			}
 			stops := 0
 			w := &runningWorker{done: make(chan struct{}), stop: func() error { stops++; return nil }}
 			server, cli := net.Pipe()
@@ -70,14 +73,14 @@ func TestWorkerCommit(t *testing.T) {
 				if test == "lost final reply" {
 					cli.Close()
 				}
-				if test == "commit" {
+				if test == "commit" || test == "shared mount" {
 					if err := json.UnmarshalDecode(dec, &msg); err != nil || msg.Type != "started" || msg.Resource != record {
 						t.Fatalf("started: %v %v", msg, err)
 					}
 				}
 			}
 			err = <-result
-			if test != "commit" && test != "lost final reply" {
+			if test != "commit" && test != "lost final reply" && test != "shared mount" {
 				if err == nil || task.mount != nil || task.record.Mountpoint != "" || stops != 0 {
 					t.Fatalf("published failed startup: %v %+v", err, task.record)
 				}
@@ -91,7 +94,11 @@ func TestWorkerCommit(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if stops != 1 || ctx.Err() != nil {
+			if mount != nil {
+				if stops != 0 || ctx.Err() == nil {
+					t.Fatal("stopped shared worker instead of grant")
+				}
+			} else if stops != 1 || ctx.Err() != nil {
 				t.Fatalf("stops=%d context=%v", stops, ctx.Err())
 			}
 		})

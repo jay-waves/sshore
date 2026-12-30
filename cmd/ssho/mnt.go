@@ -22,6 +22,7 @@ import (
 )
 
 type mountWorkerArgs struct {
+	Scope            string `arg:"--scope"`
 	Root             string `arg:"--root"`
 	ExcludeMountTree bool   `arg:"--exclude-mount-tree"`
 	RemoteRoot       string `arg:"--remote-root"`
@@ -199,7 +200,7 @@ func validateMountConfig(o mountOptions) error {
 	if err := validSSHDestination(o.Host); err != nil {
 		return err
 	}
-	if o.Remote == "" || strings.ContainsRune(o.Remote, 0) || strings.ContainsRune(o.LocalSource, 0) {
+	if o.Remote == "" || len(o.Remote) > 4096 || strings.ContainsAny(o.Remote, "\x00\r\n") || strings.ContainsRune(o.LocalSource, 0) {
 		return fmt.Errorf("invalid mount endpoints")
 	}
 	if o.IOTimeoutNanos < 0 || o.StartupTimeoutNanos < 0 {
@@ -217,7 +218,18 @@ func (tasks *daemonTasks) startNativeMount(parent context.Context, launch worker
 	if err := validateMountConfig(o); err != nil {
 		return nil, nil, err
 	}
-	ctx, cancel := context.WithCancel(parent)
+	// Once ready, an import belongs to all of its grants, including those
+	// created after the first task exits.
+	reverse := o.LocalSource != ""
+	owner := parent
+	if !reverse {
+		owner = context.WithoutCancel(parent)
+	}
+	ctx, cancel := context.WithCancel(owner)
+	if !reverse {
+		stopStartup := context.AfterFunc(parent, cancel)
+		defer stopStartup()
+	}
 	var started *exec.Cmd
 	timeout := time.Duration(o.StartupTimeoutNanos)
 	if timeout == 0 {
@@ -239,7 +251,16 @@ func (tasks *daemonTasks) startNativeMount(parent context.Context, launch worker
 	if err != nil {
 		return nil, nil, err
 	}
-	reverse := o.LocalSource != ""
+	if !reverse {
+		if existing := tasks.findImport(o, dest); existing != nil {
+			if !deadline.Stop() {
+				return nil, nil, context.DeadlineExceeded
+			}
+			cancel()
+			record.Remote = o.Remote
+			return existing.worker, existing, nil
+		}
+	}
 	name := "ssho-mount"
 	workerOptions := mountWorkerArgs{Managed: true, ReadOnly: o.ReadOnly, NoReconnect: o.NoReconnect}
 	if reverse {
@@ -248,6 +269,7 @@ func (tasks *daemonTasks) startNativeMount(parent context.Context, launch worker
 		workerOptions.ExcludeMountTree = o.ExcludeMountTree
 	} else {
 		workerOptions.RemoteRoot = o.Remote
+		workerOptions.Scope = record.UID.String()
 	}
 	worker, err := nativeWorkerPath(name)
 	if err != nil {
@@ -291,8 +313,30 @@ func (tasks *daemonTasks) startNativeMount(parent context.Context, launch worker
 	if !deadline.Stop() {
 		return nil, nil, context.DeadlineExceeded
 	}
-	// Closing stdin stops the worker even during SSH reconnect backoff.
-	return watchWorker(cmd, output, cancel, input.Close), mount, nil
+	if reverse {
+		return watchWorker(cmd, output, cancel, input.Close), nil, nil
+	}
+	mount.base = record.Mountpoint
+	mount.identity = *record
+	mount.input = input
+	mount.abort = cancel
+	mount.replies = make(chan string, 1)
+	mount.count = 1
+	mount.worker = reapWorker(cmd, cancel, input.Close, func() {
+		defer close(mount.replies)
+		for scanner.Scan() {
+			select {
+			case mount.replies <- scanner.Text():
+			case <-ctx.Done():
+				return
+			}
+		}
+		if scanner.Err() != nil {
+			cancel()
+		}
+	})
+	record.Mountpoint = mount.local(record.Remote)
+	return mount.worker, mount, nil
 }
 
 func (tasks *daemonTasks) prepareMount(ctx context.Context, o mountOptions, record *Resource, directory string, dest sshio.Destination, input io.Writer, scanner *bufio.Scanner) (*registeredMount, error) {
@@ -329,7 +373,10 @@ func (tasks *daemonTasks) prepareMount(ctx context.Context, o mountOptions, reco
 		return nil, fmt.Errorf("invalid remote root")
 	}
 	root := path.Clean(scanner.Text())
-	if err := tasks.prepareHostMount(record.UID, hostname, address, root, windows); err != nil {
+	if !validScopePath(scanner.Text()) {
+		return nil, errors.New("invalid remote mount scope")
+	}
+	if err := tasks.reserveMountHost(record.UID, hostname); err != nil {
 		return nil, err
 	}
 	if _, err := io.WriteString(input, "mount\n"); err != nil {
@@ -438,6 +485,7 @@ type mountLaunch struct {
 }
 
 type registeredMount struct {
+	mountScopes
 	route mountLaunch
 	owner context.Context
 }
@@ -445,6 +493,7 @@ type registeredMount struct {
 func newRegisteredMount(owner context.Context, m mountOptions, cwd string, destination sshio.Destination,
 	windowsPaths bool) *registeredMount {
 	return &registeredMount{
+		mountScopes: mountScopes{options: m},
 		route: mountLaunch{Host: m.Host, SSHDirectory: cwd, SSH: sshio.RouteArgs(m.SSH),
 			Destination: destination, WindowsPaths: windowsPaths},
 		owner: owner,

@@ -99,13 +99,14 @@ int serve_mount(mount_client &mount, str point, mount_lifetime &lifetime) {
     mount.start_prefetch();
     mount_directory directory;
     if (point.empty()) {
-        point = directory.prepare(lifetime.hostname, mount.remote_root(), mount.uses_windows_paths());
+        point = directory.prepare(lifetime.hostname, lifetime.scopes ? "/" : mount.remote_root(), mount.uses_windows_paths());
         lifetime.destination = point;
     }
     fuse_operations ops{};
     ops.init = [](fuse_conn_info *, fuse_config *config) -> void * {
         auto state = static_cast<fuse_mount_state *>(fuse_get_context()->private_data);
-        config->direct_io = state->remote.read_write();
+        config->direct_io = state->lifetime.scopes || state->remote.read_write();
+        if (state->lifetime.scopes) config->attr_timeout = config->entry_timeout = 0;
         state->lifetime.announce(state->remote);
         state->monitor = std::jthread([state](std::stop_token stop) {
             state->lifetime.wait(state->remote, stop);

@@ -34,8 +34,24 @@ void ssho::mount_lifetime::wait(mount_client &remote, std::stop_token stop) {
             // Incoming bytes belong to the RPC decoder. Only EOF requests unmount.
             if (mount_stream_failed() || stream_stopped(stop_pipe))
                 return;
-        } else if (managed && mount_stopped())
-            return;
+        } else if (managed && mount_stopped()) {
+            if (!scopes) return;
+            str line;
+            if (!std::getline(std::cin, line)) return;
+            // One request at a time. An empty path releases this grant.
+            if (line.size() < 8 || line.size() > 8 + max_root)
+                throw std::runtime_error("Invalid mount control message");
+            const auto key = line.substr(0, 8);
+            const auto path = line.substr(8);
+            auto resolved = remote.change_scope(key, path);
+            if (!resolved) {
+                std::cout << "error" << std::endl;
+            } else {
+                if (path.empty()) scopes->erase(key);
+                else scopes->emplace(key, *resolved);
+                std::cout << "ok " << *resolved << std::endl;
+            }
+        }
         if (steady_clock::now() >= check) {
             if (!remote.connected()) {
                 disconnected = true;
@@ -51,6 +67,7 @@ namespace {
 int run_mount(int argc, char **argv) {
     cxxopts::Options options("ssho-mount", "RPC mount");
     options.add_options()("h,help", "Show help")
+        ("scope", "Initial managed namespace task ID", cxxopts::value<std::string>())
         ("mount-point", "Local mount point", cxxopts::value<std::string>())
         ("remote-root", "RPC directory (relative paths and ~ start at login home)", cxxopts::value<std::string>());
     options.add_options()("read-only", "Disable remote changes (default allows writes and deletion)");
@@ -105,29 +122,46 @@ int run_mount(int argc, char **argv) {
     auto root = required("remote-root");
     if (point.starts_with('-'))
         throw std::invalid_argument("Invalid mount point");
+    const auto initial = args.count("scope") ? required("scope") : str{};
+    if (!initial.empty() && (!managed || !point.empty() || initial.size() != 8))
+        throw std::invalid_argument("Invalid shared mount");
+    std::map<str, str> scopes;
+    // A queued scope command is not an unmount request during reconnect.
+    bool (*stopped)() = managed ? mount_stopped : nullptr;
+    if (!initial.empty()) stopped = [] { return stream_stopped(0); };
     std::string identity;
     return with_ssh(client, "ssho-export", [&](auto &context, auto &channel, bool &ready) {
-        if (ready && managed && mount_stopped())
+        if (ready && stopped && stopped())
             return 0;
-        ssho::mount_client remote(context, channel, root, writable);
+        const auto key = ready && !initial.empty() ? scopes.begin()->first : initial;
+        const auto &requested = ready && !initial.empty() ? scopes.begin()->second : root;
+        ssho::mount_client remote(context, channel, requested, writable, key);
         const auto &hostname = remote.remote_hostname();
-        const auto description = "prepare " + hostname + " " + channel.remote_endpoint().address().to_string()
-            + (remote.uses_windows_paths() ? " windows\n" : " unix\n") + remote.remote_home()
-            + "\n" + remote.remote_root();
+        const auto peer = "prepare " + hostname + " " + channel.remote_endpoint().address().to_string()
+            + (remote.uses_windows_paths() ? " windows\n" : " unix\n") + remote.remote_home();
+        const auto description = peer + "\n" + remote.remote_root();
+        const auto &expected = initial.empty() ? description : peer;
         if (!ready) {
-            identity = description;
+            identity = expected;
+            if (!initial.empty()) scopes.emplace(initial, remote.remote_root());
             if (managed) {
                 std::cout << description << std::endl;
                 std::string action;
                 if (!std::getline(std::cin, action) || action != "mount")
                     throw std::runtime_error("Mount startup cancelled");
             }
-        } else if (identity != description)
-            throw std::runtime_error("Mount destination changed during reconnect");
+        } else {
+            if (identity != expected || (!initial.empty() && requested != remote.remote_root()))
+                throw std::runtime_error("Mount destination changed during reconnect");
+            for (const auto &[id, path] : scopes)
+                if (id != key && remote.change_scope(id, path) != path)
+                    throw std::runtime_error("Mount scope changed during reconnect");
+        }
         ssho::mount_lifetime lifetime{ready, managed, hostname};
+        if (!initial.empty()) lifetime.scopes = &scopes;
         lifetime.mirror = mirror_mount(args, point.empty());
         return serve(remote, point, lifetime);
-    }, managed ? mount_stopped : nullptr);
+    }, stopped);
 }
 } // namespace
 

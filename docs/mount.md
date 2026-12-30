@@ -2,19 +2,39 @@
 
 ## Path selection and startup
 
-The account daemon directly launches [ssho-mount](../mount/mount_main.cpp) once per import.
-The remote C++ `ssho-export` resolves the home and root. The client reports identity for
-conflict checks, and publishes the local path when the filesystem is ready.
+The first SSH import starts one [mount worker](../mount/mount_main.cpp) and one remote
+exporter. Linux mounts the virtual filesystem at `~/n/<hostname>`. Windows selects a drive
+from Z down to D. The CLI returns the path of the requested directory inside that volume.
 
-Linux mounts the selected subtree at `~/n/<hostname>/<remote path>`. A broader mount
-replaces an existing child after it exits. Existing parents reject child mounts.
-Windows selects a drive from Z down to D and mirrors the selected subtree.
-When a Windows host exports `/`, it lists the logical drives present at connection time.
-Each drive opens on first access. The virtual root reports capacity for the login home volume.
-Renames must stay on one drive.
+```text
+ssho mount dev:/home/jay        ssho mount dev:/data
+                    │                    │
+                    └───────┬────────────┘
+                            ▼
+                     ~/n/dev/ or Z:\
+                     ├── home/
+                     │   └── jay/
+                     └── data/
+```
 
-The default allows writes and deletion. Use --read-only to disable mutations.
-The remote tree must be trusted. The export resolves requests from an open root handle.
+Here `home` is a synthetic directory. It lists only `jay`. Accessing an unrelated sibling or
+creating a file in the synthetic parent fails. Granting `dev:/home` exposes that subtree.
+Revoking the parent restores the filtered listing and leaves the child grant in place.
+An explicit `/`, including the default for `ssho mount dev`, grants the whole remote root.
+
+[Import reuse](../cmd/ssho/mount_scopes.go) requires the same host operand, resolved SSH
+destination and identity settings, SSH arguments, access mode and reconnect policy.
+Incompatible sessions cannot claim the same remote hostname. Each successful request gets
+a task ID, including duplicate grants. Use `ssho kill ID` to revoke one grant. The final
+release closes the worker's stdin and waits for unmount. A failed worker affects every
+grant on that volume. A failed directory lookup leaves existing grants in place.
+
+The [exporter](../mount/mount_server.cpp) opens the authorized directories and resolves
+file operations relative to the most specific matching handle. It synthesizes ancestors
+without opening their real directories. A rename must stay within one selected root
+and drive. When a Windows host exports `/`, its logical drives appear as `c`, `d` and so on.
+The default allows writes and deletion. Use `--read-only` to disable mutations.
+The remote tree must be trusted.
 
 Small sequential reads on the default mount can grow to 256 KiB per request.
 Only the next contiguous read on that handle can consume the remaining bytes.
@@ -137,5 +157,11 @@ only prefetch children visited in the last 30 days. Direct daemon mounts keep ha
 in the user's cache by account, SSH destination, user and export root. Reverse mounts use
 session history.
 
-Writable mounts bypass the attribute and directory caches. Closing stdin requests shutdown.
-Direct mounts reconnect after transport loss. Reverse mounts exit.
+Writable mounts bypass the attribute and directory caches. Changing grants invalidates
+cached metadata and file data. Revocation retires the affected export handles. Data already
+delivered to applications cannot be recalled. Shared FUSE volumes use direct I/O so reads
+continue to pass through the worker.
+
+Direct mounts reconnect after transport loss. The worker restores only the active directory
+grants and checks the peer and resolved paths before serving the volume. Reverse mounts exit.
+See the [shared mount integration cases](../tests/integration/native_ssh_test.go).

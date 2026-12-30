@@ -88,7 +88,10 @@ A Windows host's drives appear as `c/`, `d/`, and so on when mounting its root.
 On Windows, `ssho mount <WSL-distro>[:/path]` prints the WSL UNC directory
 directly instead of starting an SSH mount.
 
-Use `ssho pslist` to see running tasks.
+Compatible imports share one volume and SSH connection. Each command grants its own
+directory. The virtual root lists only paths leading to active grants. Specifying no path
+grants the entire remote root. Use `ssho pslist` to find the task ID and `ssho kill ID` to
+revoke one grant. The last grant releases the volume.
 
 ### Open a network tunnel (Network Mirror)
 

@@ -153,11 +153,11 @@ bool mount_client::over_ssh() const noexcept {
 }
 
 mount_client::mount_client(csio::io_context &ctx, ssh_channel_stream &channel,
-                           const str &path, bool rw)
+                           const str &path, bool rw, str_view scope)
     : context(ctx), wire(std::make_unique<connection>(*this)), writable(rw) {
     if (!valid_mount_root(path)) throw std::invalid_argument("Invalid mount root");
     wire->stream.channel = &channel;
-    initialize((rw ? "w" : "r") + path);
+    initialize((scope.empty() ? str{} : "S" + str(scope)) + (rw ? "w" : "r") + path);
 }
 
 mount_client::mount_client(csio::io_context &ctx, int (*input)(void *, u32))
@@ -272,6 +272,26 @@ result<entry, int> mount_client::resolve(const str &path) {
     });
     if (rc) return std::unexpected(rc);
     return value;
+}
+
+opt<str> mount_client::change_scope(str_view key, str_view path) {
+    auto guard = queue.acquire();
+    // Revocation closes the grant's handles on the exporter. Do not piggyback
+    // one of those closes on the next OPEN from an unrelated grant.
+    if (path.empty()) {
+        wire->inline_file = 0;
+        if (auto pending = std::exchange(wire->pending_close, 0))
+            call(request(op::close).wide(pending));
+    }
+    str resolved;
+    if (call(request(op::scope).string(key).string(path), [&](u32, response &r) {
+            resolved = r.string();
+        })) return {};
+    if (path.empty() ? !resolved.empty() : !valid_resolved_root(resolved))
+        throw std::runtime_error("Invalid mount scope response");
+    invalidate({});
+    invalidate_reads();
+    return resolved;
 }
 
 bool mount_client::mounted(const str &point) {

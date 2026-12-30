@@ -94,7 +94,8 @@ There is no remote managed task to detach or resume.
 
 ## Mounts
 
-An import starts `ssho-mount` locally and runs `ssho-export` on the SSH host.
+Compatible imports share a local `ssho-mount` and a remote `ssho-export` over one SSH session.
+The [shared root](mount.md) exposes only the union of the active directory grants.
 A reverse export starts the exporter locally. For a managed export, the remote
 `ssho dial --stdio` registers the task before handing the stream to the mount worker.
 See [Mount RPC](mount-rpc.md) and [mount teardown](mount.md#change-notification-and-teardown).

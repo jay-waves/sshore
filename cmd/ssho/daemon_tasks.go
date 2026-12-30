@@ -25,13 +25,14 @@ type daemonTask interface {
 var errDaemonDraining = errors.New("daemon is shutting down")
 
 type daemonTasks struct {
-	log       *slog.Logger
-	workspace *workspace
-	draining  bool
-	mu        sync.Mutex
-	idle      chan struct{}
-	entries   map[TaskID]daemonTask
-	accountID string
+	log          *slog.Logger
+	workspace    *workspace
+	draining     bool
+	mu           sync.Mutex
+	idle         chan struct{}
+	entries      map[TaskID]daemonTask
+	accountID    string
+	importStarts sync.Map // Host name to completion signal for concurrent imports.
 }
 
 func (s *daemonTasks) nextTaskNumberLocked(kind TaskKind) TaskID {
@@ -82,64 +83,6 @@ func (s *daemonTasks) resourceTasks() []*daemonResourceTask {
 		}
 	}
 	return result
-}
-
-func (s *daemonTasks) prepareHostMount(id TaskID, hostname, address, root string, windowsPaths bool) error {
-	s.mu.Lock()
-	descendants, err := s.prepareHostMountLocked(id, hostname, address, root, windowsPaths)
-	s.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	for _, task := range descendants {
-		task.mu.Lock()
-		remote := task.record.Remote
-		task.mu.Unlock()
-		if err := task.stopTask(); err != nil {
-			return fmt.Errorf("cannot replace nested mount %s: %w", remote, err)
-		}
-	}
-	return nil
-}
-
-func (s *daemonTasks) prepareHostMountLocked(id TaskID, hostname, address, root string, windowsPaths bool) ([]*daemonResourceTask, error) {
-	var descendants []*daemonResourceTask
-	current, ok := s.entries[id].(*daemonResourceTask)
-	if !ok || current.peerUID != 0 {
-		return nil, fmt.Errorf("mount task %s no longer exists", id)
-	}
-	for _, entry := range s.entries {
-		task, ok := entry.(*daemonResourceTask)
-		if !ok || task == current || task.peerUID != 0 {
-			continue
-		}
-		task.mu.Lock()
-		record := task.record
-		task.mu.Unlock()
-		if record.Kind != "mount" || !strings.EqualFold(record.PeerHostname, hostname) {
-			continue
-		}
-		if record.HostIP != "" && address != "" && record.HostIP != address {
-			return nil, fmt.Errorf("hostname %s is already used by another remote host", hostname)
-		}
-		if record.WindowsPaths != windowsPaths {
-			return nil, fmt.Errorf("hostname %s reported inconsistent path types", hostname)
-		}
-		if _, ok := (remoteMountPath{root: record.Remote, windows: windowsPaths}).Rel(root); ok {
-			return nil, fmt.Errorf("host %s already has a broader mount at %s", hostname, record.Remote)
-		} else if _, ok := (remoteMountPath{root: root, windows: windowsPaths}).Rel(record.Remote); ok {
-			descendants = append(descendants, task)
-		} else {
-			return nil, fmt.Errorf("host name %s is already in use by another mount", hostname)
-		}
-	}
-	current.mu.Lock()
-	current.record.PeerHostname = hostname
-	current.record.HostIP = address
-	current.record.Remote = root
-	current.record.WindowsPaths = windowsPaths
-	current.mu.Unlock()
-	return descendants, nil
 }
 
 func (s *daemonTasks) removeLocked(id TaskID) {
@@ -384,6 +327,14 @@ func runDaemonResource(c net.Conn, config resourceConfig, tasks *daemonTasks) (r
 	log := newDiagnosticWriter(logutil.WithID(tasks.log, record.UID.String()), record.Kind)
 	defer log.Flush()
 	launch := workerLaunch{directory: config.Directory, env: config.Env, log: log, prompt: client.prompt}
+	var unlock func()
+	if config.Mount != nil && config.Mount.LocalSource == "" {
+		unlock, err = tasks.beginImport(ctx, config.Mount.Host)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
 	var worker *runningWorker
 	var mount *registeredMount
 	if config.Tunnel != nil {
@@ -399,11 +350,25 @@ func runDaemonResource(c net.Conn, config resourceConfig, tasks *daemonTasks) (r
 		}
 	}
 	if err := task.commit(ctx, client, worker, record, mount); err != nil {
-		cancel()
-		worker.wait()
+		if mount == nil {
+			cancel()
+			worker.wait()
+		} else if record.Mountpoint != "" {
+			mount.release(record.UID)
+		}
 		return err
 	}
+	if unlock != nil {
+		unlock()
+	}
 	logutil.WithID(tasks.log, record.UID.String()).Info(fmt.Sprintf("%s started", record.Kind))
+	if mount != nil {
+		select {
+		case <-ctx.Done():
+			return mount.release(record.UID)
+		case <-worker.done:
+		}
+	}
 	return worker.wait()
 }
 
@@ -411,17 +376,30 @@ func (task *daemonResourceTask) commit(ctx context.Context, client *resourceClie
 	if err := client.awaitCommit(ctx, worker); err != nil {
 		return err
 	}
+	// A new grant on an existing volume must not widen access before commit.
+	joining := mount != nil && record.Mountpoint == ""
+	if joining {
+		if err := mount.add(&record); err != nil {
+			return err
+		}
+	}
 	if err := task.publish(ctx, worker, record, mount); err != nil {
+		if joining {
+			mount.release(record.UID)
+		}
 		return err
 	}
-	// A lost final reply cannot undo a committed task.
-	_ = client.write(resourceStartup{Type: "started", Resource: record})
-	_ = client.conn.Close()
+	client.started(record)
 	return nil
 }
 
-// The host reservation is visible during startup. Publish the usable resource
-// and replace startup cancellation with its normal stop operation together.
+func (client *resourceClient) started(record Resource) {
+	// A lost final reply cannot undo a committed task.
+	_ = client.write(resourceStartup{Type: "started", Resource: record})
+	_ = client.conn.Close()
+}
+
+// Publish validated metadata and install the stop operation under the same lock.
 func (t *daemonResourceTask) publish(ctx context.Context, worker *runningWorker, record Resource, mount *registeredMount) error {
 	t.stopMu.Lock()
 	defer t.stopMu.Unlock()
@@ -433,7 +411,11 @@ func (t *daemonResourceTask) publish(ctx context.Context, worker *runningWorker,
 		return worker.startupError()
 	default:
 	}
-	t.stop = worker.stop
+	// Import tasks keep their own cancellation signal. Only the final
+	// grant closes the shared worker's control pipe.
+	if mount == nil {
+		t.stop = worker.stop
+	}
 	t.mu.Lock()
 	t.record, t.mount = record, mount
 	t.mu.Unlock()

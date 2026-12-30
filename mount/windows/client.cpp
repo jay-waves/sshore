@@ -419,7 +419,8 @@ int serve_mount(mount_client &remote, str point, mount_lifetime &lifetime) {
     box<void, decltype(&LocalFree)> sd(nullptr, LocalFree);
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, std::out_ptr(sd), nullptr))
         throw std::runtime_error("Cannot create mount security descriptor");
-    volume_mirror mirror{remote.remote_root(), lifetime.mirror, remote.uses_windows_paths()};
+    volume_mirror mirror{lifetime.scopes ? "/" : remote.remote_root(), lifetime.mirror,
+                         !lifetime.scopes && remote.uses_windows_paths()};
     if (point.empty()) {
         const DWORD drives = GetLogicalDrives();
         if (!drives)

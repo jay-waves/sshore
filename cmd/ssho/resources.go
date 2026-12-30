@@ -195,6 +195,7 @@ func reportResourceStartup(record Resource) {
 func (s *daemonTasks) withImportsLocked(source []string) []string {
 	var additions []string
 	var names []string
+	imports := make(map[string]Resource)
 	for _, registered := range s.entries {
 		task, ok := registered.(*daemonResourceTask)
 		if !ok {
@@ -237,6 +238,13 @@ func (s *daemonTasks) withImportsLocked(source []string) []string {
 		if !record.ExposeMountPaths || record.Mountpoint == "" {
 			continue
 		}
+		// Duplicate grants and home + root imports share one environment
+		// entry. Prefer the explicit filesystem root regardless of map order.
+		if _, exists := imports[name]; !exists || record.Remote == "/" {
+			imports[name] = record
+		}
+	}
+	for name, record := range imports {
 		names = append(names, name, name+"_HOME")
 		additions = append(additions, name+"="+record.Mountpoint)
 		if strings.HasPrefix(record.RemoteHome, "/") {

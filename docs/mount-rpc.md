@@ -1,7 +1,7 @@
 # Mount RPC v3
 
 The [client](../mount/mount_client.cpp) and [exporter](../mount/mount_server.cpp)
-use one private RPC stream per mount. Upgrade both workers together. There is no
+use one private RPC stream per volume. Upgrade both workers together. There is no
 fallback to an SSH file transfer subsystem.
 
 | Direction | Local SSH initiator | Remote command |
@@ -10,7 +10,7 @@ fallback to an SSH file transfer subsystem.
 | Managed reverse export | `ssho-export` | `ssho dial --stdio` with `mount` |
 
 Both directions use one wolfSSH exec channel. For a managed reverse export, the exporter
-first forwards one length-prefixed task record. The [remote service](../cmd/ssho/mnt_peer.go)
+first forwards one length-prefixed task record. The [remote service](../cmd/ssho/mnt.go)
 leases that identity from its account daemon and passes stdin and stdout directly to
 `ssho-mount`. An unmanaged export starts `ssho-mount` directly without a task record.
 
@@ -21,7 +21,7 @@ pending I/O. Once mounted, MOUNTED announces the local path on the same stream.
 
 | Operation | SFTP v3 requests and extensions | RPC semantics |
 | --- | --- | --- |
-| HELLO | INIT, VERSION, limits, mount-v1 | Select one version and root per stream |
+| HELLO | INIT, VERSION, limits, mount-v1 | Select the version, access mode and initial root |
 | LOOKUP | STAT, LSTAT, FSTAT, REALPATH, realpath-stat, READLINK | Select path, link, handle, canonical path or link target |
 | LIST | OPENDIR, READDIR until EOF, CLOSE | Stream names with attributes and a final marker under one ID |
 | OPEN | OPEN, open-stat, FSTAT, MKDIR | Access, create, exclusive, truncate and append flags. Return handle and attributes together for files |
@@ -35,14 +35,23 @@ pending I/O. Once mounted, MOUNTED announces the local path on the same stream.
 | SPACE | statvfs | Read volume counters for a path |
 | MATCH | match-sha256 | Compare a path against a 32-byte digest |
 | WATCH | directory-watch | Subscribe and optionally evict an old directory in one request |
+| SCOPE | — | Add or revoke a managed import directory by task ID |
 | CLOSE | CLOSE | Retire a connection-local file handle after pending reads |
 
 RPC uses the existing big-endian frame, opaque nonzero 64-bit handles, attribute
 fields and result codes to share the exporter directly. No SFTP client library participates
 in the RPC exchange. A frame carries a 32-bit remaining length, a byte opcode and a 32-bit
 request ID. HELLO uses ID 3, a selector string and a feature byte.
-Use an empty selector locally, access letter plus root for direct mounts, or peer for reverse
-mounts. READY returns the mount identity string and a 32-bit watch availability flag.
+Use an empty selector locally, access letter plus root for standalone direct mounts, or
+`peer` for reverse mounts. A managed shared import prefixes the direct selector with `S`
+and its eight-character task ID. Older exporters reject this selector. Upgrade the exporter
+before enabling shared imports. Only this direct SSH mode accepts SCOPE (opcode 15).
+
+SCOPE carries two strings, the task ID and requested path. A nonempty path creates a grant
+and returns its canonical directory in an extended response. An empty path revokes the
+grant and returns an empty string. The final grant ends with the session. The exporter
+allows up to 256 simultaneous grants. It drains preceding reads before changing grants.
+READY returns the mount identity string and a 32-bit watch availability flag.
 The identity starts with `r0` or `w0`. The second byte is reserved in v3.
 Bit 0 requests notifications on read-only exports. The client sets bit 1 by default
 to enable Snappy. Bit 2 requests timed leases. Upgrade the exporter first because

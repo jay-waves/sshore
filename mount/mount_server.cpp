@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <thread>
 
@@ -79,7 +80,57 @@ struct session {
     str decoded_write;
     box<export_fs::directory_watches> watches;
 
+    // Only a direct SSH export can opt into a shared namespace. The map
+    // holds confined directory handles, never a handle to a synthetic ancestor.
+    std::map<str, selected_root> scopes;
+
+    static str visible_root(const selected_root &root) {
+        auto name = root.name;
+        if (str_view(root.platform) == "windows" && name.size() >= 3 && name[2] == ':') {
+            name[1] = char(name[1] | 32);
+            name.erase(2, 1);
+        }
+        return name;
+    }
+
+    selected_root *scope_for(str_view name) {
+        selected_root *best{};
+        for (auto &[key, scope] : scopes) {
+            const auto &root = scope.name;
+            if (root != "/" && name != root &&
+                !(name.starts_with(root) && name[root.size()] == '/')) continue;
+            if (!best || root.size() > best->name.size()) best = &scope;
+        }
+        return best;
+    }
+
+    // A missing path is a directory only if it leads to an active grant.
+    opt<std::set<str>> children(str_view name) {
+        if (scopes.empty()) return {};
+        if (!valid_export_path(name)) throw failure{rpc::code::denied};
+        if (auto root = scope_for(name)) {
+            if (name != "/" || root->drives.empty()) return {};
+        }
+        std::set<str> names;
+        const str prefix = name == "/" ? "/" : str(name) + "/";
+        for (const auto &[key, scope] : scopes) {
+            if (name == "/")
+                for (const auto &[drive, handle] : scope.drives) names.emplace(1, drive);
+            if (scope.name.starts_with(prefix) && scope.name.size() > prefix.size()) {
+                auto rest = str_view(scope.name).substr(prefix.size());
+                names.emplace(rest.substr(0, rest.find('/')));
+            }
+        }
+        if (names.empty()) throw failure{rpc::code::missing};
+        return names;
+    }
+
     str select(str_view request) {
+        str key;
+        if (request.starts_with("S") && request.size() > 10) {
+            key = request.substr(1, 8);
+            request.remove_prefix(9);
+        }
         if (request.empty() || (request.front() != 'r' && request.front() != 'w') ||
             !valid_mount_root(request.substr(1)))
             throw std::invalid_argument("Invalid mount root");
@@ -89,9 +140,15 @@ struct session {
         auto login = wire_path(home);
         if (!valid_resolved_root(login) || !valid_resolved_root(selected.name))
             throw std::runtime_error("Invalid export directory");
-        base = std::move(selected.handle);
-        drives = std::move(selected.drives);
-        return str("\n") + selected.platform + "\n" + login + "\n" + selected.name;
+        auto description = str("\n") + selected.platform + "\n" + login + "\n" + selected.name;
+        if (key.empty()) {
+            base = std::move(selected.handle);
+            drives = std::move(selected.drives);
+        } else {
+            selected.name = visible_root(selected);
+            scopes.emplace(key, std::move(selected));
+        }
+        return description;
     }
 
     enum class source { local, direct, reverse };
@@ -111,6 +168,20 @@ struct session {
     };
 
     location resolve_path(str_view name) {
+        if (!scopes.empty()) {
+            if (!valid_export_path(name)) throw failure{rpc::code::denied};
+            auto root = scope_for(name);
+            if (!root) throw failure{rpc::code::missing};
+            if (!root->drives.empty()) {
+                if (name.size() < 2 || (name.size() > 2 && name[2] != '/'))
+                    throw failure{rpc::code::missing};
+                auto it = root->drives.find(name[1]);
+                if (it == root->drives.end()) throw failure{rpc::code::missing};
+                if (!it->second) it->second.emplace(fio::dir::open(str{it->first, ':', '/'}));
+                return {*it->second, relative_path(name.substr(2))};
+            }
+            return {root->handle, relative_path(name.substr(root->name.size()))};
+        }
         if (!drives.empty()) {
             if (name.size() < 3 || name[0] != '/' || name[2] != ':' ||
                 (name.size() > 3 && name[3] != '/'))
@@ -142,6 +213,7 @@ struct session {
         u32 access;
         std::shared_ptr<fio::read_claim> claim;
         alignas(std::atomic_ref<u64>::required_alignment) u64 extent_hint{};
+        const selected_root *scope{};
     };
     // Only the stream owner inserts or removes handles, between read groups.
     hash_map<u64, entry> files;
@@ -216,14 +288,15 @@ struct session {
                 return n && *n == extent ? base + usize(extent) : base;
             });
         }
-        files.emplace(key, entry{std::move(f), flags, std::move(claim), extent});
+        files.emplace(key, entry{std::move(f), flags, std::move(claim), extent, scope_for(name)});
         return out;
     }
 
     reply space(input in, u32 id) {
         auto name = in.string();
         in.finish();
-        auto [root, path] = !drives.empty() && name == "/" ? location{base, "."} : resolve_path(name);
+        auto [root, path] = !scopes.empty() && name == "/" ? location{scopes.begin()->second.handle, "."} :
+            !drives.empty() && name == "/" ? location{base, "."} : resolve_path(name);
         auto target = export_fs::open_file(root, path, export_fs::access::inspect);
         reply out(u8(rpc::result::extended), id);
         for (auto value : volume_info(target, read_only))
@@ -236,15 +309,16 @@ struct session {
         in.finish();
         const bool resolve = op == rpc::lookup::canonical;
         reply out(resolve ? u8(rpc::result::name) : u8(rpc::result::attrs), id);
-        if (!drives.empty() && wire == "/") {
-            if (resolve) out.string("/");
+        if (children(wire) || (!drives.empty() && wire == "/")) {
+            if (resolve) out.string(wire);
             out.attributes(0, 0040555, 0, 0);
             return out;
         }
         auto [root, path] = resolve_path(wire);
         auto mode = op == rpc::lookup::link ? export_fs::access::inspect_link : export_fs::access::inspect;
         auto target = export_fs::open_file(root, path, mode);
-        if (resolve) {
+        if (resolve && !scopes.empty()) out.string(wire);
+        else if (resolve) {
             str name = drives.empty() ? "" : str(wire.substr(0, 3));
             if (path != ".") {
                 auto bytes = path.generic_u8string();
@@ -409,6 +483,37 @@ struct session {
         return status(id);
     }
 
+    reply change_scope(input in, u32 id) {
+        auto key = str(in.string());
+        auto path = in.string();
+        in.finish();
+        if (scopes.empty() || key.size() != 8) throw failure{rpc::code::denied};
+        reply out(u8(rpc::result::extended), id);
+        if (path.empty()) {
+            auto it = scopes.find(key);
+            if (it == scopes.end() || scopes.size() == 1) throw failure{rpc::code::denied};
+            for (auto f = files.begin(); f != files.end();) {
+                if (f->second.scope == &it->second) f = files.erase(f);
+                else ++f;
+            }
+            scopes.erase(it);
+            out.string("");
+        } else {
+            if (!valid_mount_root(path) || scopes.contains(key) || scopes.size() >= 256)
+                throw failure{rpc::code::denied};
+            try {
+                auto selected = select_root(path, export_host::login_home());
+                if (!valid_resolved_root(selected.name)) throw failure{rpc::code::denied};
+                out.string(selected.name);
+                selected.name = visible_root(selected);
+                scopes.emplace(key, std::move(selected));
+            } catch (const std::invalid_argument &) {
+                throw failure{rpc::code::denied};
+            }
+        }
+        return out;
+    }
+
     reply mounted(input in, u32 id) {
         const auto point = in.string();
         in.finish();
@@ -453,6 +558,15 @@ struct session {
         if (listing) return listing->page(id);
         auto name = in.string();
         in.finish();
+        if (auto entries = children(name)) {
+            reply out(u8(rpc::result::last), id);
+            out.number(u32(entries->size()));
+            for (const auto &child : *entries) {
+                out.string(child);
+                out.attributes(0, 0040555, 0, 0);
+            }
+            return out;
+        }
         if (!drives.empty() && name == "/") {
             reply out(u8(rpc::result::last), id);
             out.number(u32(drives.size()));
@@ -499,6 +613,7 @@ struct session {
             if (op == rpc::op::rename) return mutate(in, mutation::rename, id, flag);
             return mutate(in, flag ? mutation::rmdir : mutation::remove, id);
         }
+        case rpc::op::scope: return change_scope(in, id);
         case rpc::op::mounted: return mounted(in, id);
         case rpc::op::space: return space(in, id);
         case rpc::op::match: return match(in, id);

@@ -10,7 +10,7 @@ the current launch boundaries and a proposed follow-up for PTY scheduling.
 | Managed PTY | Workspace shares `ssho-pty` | First PID report | Close control, drain output |
 | Direct tunnel | CLI runs capture | Validated virtual IP | End process and return status |
 | Reverse tunnel | Daemon runs forwarder | Validated virtual IP | Cancel process context |
-| Import | Daemon runs mount | Approved host and root, then local mount point | Close stdin |
+| Import | Daemon runs mount | Virtual volume and authorized directory | Revoke grant |
 | Reverse export | Daemon runs exporter | Remote mount point | Close stdin |
 | Incoming reverse mount | Dial handler holds lease | Mount RPC | Close inherited stop pipe |
 
@@ -33,9 +33,10 @@ address parser. Only the daemon maps the reverse tunnel address into its task re
 The foreground CLI prints the address and forwards the worker's exit code.
 
 The [mount launcher](../cmd/ssho/mnt.go) prepares the mount metadata and optional shell route.
-An import needs a reservation across all mounts in the account. The daemon checks the real
-remote host and root after SSH authentication and stops conflicting descendants before
-approving the mount. A reverse export sends the daemon-assigned identity to the remote host.
+The first import reserves the remote hostname. [Later imports](../cmd/ssho/mount_scopes.go)
+share the volume when their SSH configuration and policies match. Each committed task adds
+one directory authorization. A stop releases only that grant. The final grant closes stdin.
+The exporter resolves overlapping directories against the most specific active root. A reverse export sends the daemon-assigned identity to the remote host.
 Neither operation requires the daemon to relay filesystem traffic.
 
 ```text
@@ -44,7 +45,7 @@ launch ──────────►  admit, reserve UID
 prompt ◄─────────►  resolve credentials
                     start ─────────────────────────► read secret
                     [import only] ◄───────────────── prepare host, address, paths
-                    reserve root and stop descendants
+                    reserve hostname
                     [import only] ─────────────────► mount
                     validate result ◄─────────────── ready
 ready ◄───────────  await commit or exit
@@ -66,8 +67,8 @@ See the [commit and process tests](../cmd/ssho/native_worker_test.go).
 
 ### Limits of further separation
 
-- Giving each mount its own conflict policy would allow concurrent launchers to approve
-  overlapping roots. Keep this decision in the account registry.
+- Serialize initial launches per host. Later grants use the existing command pipe after CLI
+  commit. Only the exporter handles filesystem path selection.
 - Moving a foreground tunnel into the daemon would change its lifetime and exit status
   handling. Keep it directly attached to its CLI.
 - A shared process can couple unrelated failures and credential lifetimes. The shared Go
@@ -84,7 +85,7 @@ timeout begins after process start.
 | Child | After secret |
 | --- | --- |
 | Capture or forward over SSH | Close stdin |
-| Managed mount | Read preparation, reserve root, write `mount` and keep stdin open |
+| Managed mount | Read preparation, reserve host, write `mount`, then update grants |
 | Managed exporter | Write bounded registration JSON and keep stdin open |
 
 Keep small role-specific decoders. A tunnel emits `READY` with an address. A mount emits
@@ -142,5 +143,5 @@ Land each row independently with tests first. Run the matching platform CMake pr
 
 Use controllable pipes and explicit barriers for race tests. Run `integration-ssh`,
 `integration-tunnel` and `integration-mount` after native changes. Exercise real platform
-PTY and WSL paths separately. Keep reconnect identity, interrupted writes, nested mount
-replacement and cleanup during reconnect backoff in the regression set.
+PTY and WSL paths separately. Keep reconnect identity, interrupted writes, nested grant
+revocation and cleanup during reconnect backoff in the regression set.

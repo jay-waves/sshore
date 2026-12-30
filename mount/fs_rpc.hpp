@@ -16,7 +16,7 @@ inline constexpr u32 ok = 0, eof = 1, missing = 2, denied = 3, failure = 4,
 
 enum class op : u8 {
     lookup = 1, list, open, close, read, write, setattr, remove, rename, sync,
-    mounted, space, match, watch,
+    mounted, space, match, watch, scope,
     hello = 240
 };
 enum class lookup : u8 { path, link, handle, canonical, target };
@@ -29,6 +29,7 @@ constexpr bool accepts(op request, result reply) {
     case op::hello: return reply == result::ready;
     case op::list: return reply == result::page || reply == result::last;
     case op::lookup: return reply == result::attrs || reply == result::name;
+    case op::scope:
     case op::mounted:
     case op::space:
     case op::match:

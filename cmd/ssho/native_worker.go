@@ -26,9 +26,13 @@ type runningWorker struct {
 }
 
 func watchWorker(cmd *exec.Cmd, stdout io.Reader, cancel context.CancelFunc, stop resourceStop) *runningWorker {
+	return reapWorker(cmd, cancel, stop, func() { _, _ = io.Copy(io.Discard, stdout) })
+}
+
+func reapWorker(cmd *exec.Cmd, cancel context.CancelFunc, stop resourceStop, drain func()) *runningWorker {
 	w := &runningWorker{stop: stop, done: make(chan struct{})}
 	go func() {
-		_, _ = io.Copy(io.Discard, stdout)
+		drain()
 		w.err = cmd.Wait()
 		cancel()
 		close(w.done)

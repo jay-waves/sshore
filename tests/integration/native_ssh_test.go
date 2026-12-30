@@ -190,6 +190,13 @@ func TestNativeCLIFailedLogin(t *testing.T) {
 
 // TestMountCLI exercises the client, daemon, real mount and export over one SSH session.
 func TestMountCLI(t *testing.T) {
+	t.Run("root", func(t *testing.T) { testMountCLI(t, false, true, false) })
+	t.Run("writable", func(t *testing.T) { testMountCLI(t, true, false, false) })
+	t.Run("reconnect", func(t *testing.T) { testMountCLI(t, true, true, true) })
+	t.Run("scopes", func(t *testing.T) { testMountCLI(t, true, true, false) })
+}
+
+func testMountCLI(t *testing.T, shared, readOnly, reconnect bool) {
 	worker := os.Getenv("SSHO_TEST_MOUNT")
 	if worker == "" {
 		t.Skip("requires the filesystem integration suite")
@@ -213,44 +220,168 @@ func TestMountCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
+	sessions := make(chan net.Conn, 2)
+	exporter := filepath.Join(filepath.Dir(worker), "ssho-export"+filepath.Ext(worker))
 	go func() {
-		done <- serveNativeProbe(ctx, filepath.Join(filepath.Dir(worker), "ssho-export"+filepath.Ext(worker)), server, &nativeReadHandler{home: mountTestRemotePath(home)})
+		serve := func() error {
+			return server.serveExec("ssho-export", func(ch ssh.Channel, raw net.Conn) error {
+				sessions <- raw
+				return serveNativeExport(ctx, exporter, &nativeReadHandler{home: mountTestRemotePath(home)}, ch, raw)
+			})
+		}
+		err := serve()
+		if reconnect {
+			err = serve()
+		}
+		done <- err
 	}()
-	args := append([]string{"mount", opts.Host, "--read-only", "--no-reconnect", "-i", identity}, opts.Args...)
-	cmd := exec.CommandContext(ctx, binary, args...)
-	cmd.Env = append(os.Environ(), "SSHO_PWSH_MOUNT=1")
-	cmd.Stderr = os.Stderr
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("mount: %v %s", err, out)
+	args := []string{"mount", opts.Host, "-i", identity}
+	if !reconnect {
+		args = append(args, "--no-reconnect")
 	}
-	_, detail, _ := strings.Cut(string(out), "Started mount/")
-	id, _, found := strings.Cut(detail, ":")
-	_, point, tagged := strings.Cut(strings.TrimSpace(string(out)), "ssho:cd:")
-	if !found || id == "" || !tagged || !filepath.IsAbs(point) {
-		t.Fatalf("mount handoff: %q", out)
+	if readOnly {
+		args = append(args, "--read-only")
 	}
-	relative := home
-	if runtime.GOOS == "windows" {
-		volume := filepath.VolumeName(home)
-		drive := strings.ToLower(strings.TrimSuffix(volume, ":"))
-		entries, err := os.ReadDir(point)
+	args = append(args, opts.Args...)
+	mount := func(root string) (string, string) {
+		t.Helper()
+		args[1] = opts.Host + root
+		cmd := exec.CommandContext(ctx, binary, args...)
+		cmd.Env = append(os.Environ(), "SSHO_PWSH_MOUNT=1")
+		cmd.Stderr = os.Stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("mount: %v %s", err, out)
+		}
+		_, detail, _ := strings.Cut(string(out), "Started mount/")
+		id, _, found := strings.Cut(detail, ":")
+		_, point, tagged := strings.Cut(strings.TrimSpace(string(out)), "ssho:cd:")
+		if !found || id == "" || !tagged || !filepath.IsAbs(point) {
+			t.Fatalf("mount handoff: %q", out)
+		}
+		return id, point
+	}
+	kill := func(id string) {
+		t.Helper()
+		if out, err := exec.CommandContext(ctx, binary, "kill", id).CombinedOutput(); err != nil {
+			t.Fatalf("unmount: %v %s", err, out)
+		}
+	}
+	if shared {
+		for _, dir := range []string{"a/child", "a/other", "b space", "hidden"} {
+			path := filepath.Join(home, dir)
+			if err := os.MkdirAll(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(path, "file"), []byte(dir), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		first, child := mount(":~/a/child")
+		root := filepath.Dir(filepath.Dir(child))
+		check := func(dir string, visible bool) {
+			t.Helper()
+			data, err := os.ReadFile(filepath.Join(root, dir, "file"))
+			if visible && (err != nil || string(data) != dir) || !visible && err == nil {
+				t.Fatalf("visibility %s=%t: %q %v", dir, visible, data, err)
+			}
+		}
+		check("a/child", true)
+		check("a/other", false)
+		check("hidden", false)
+		args[1] = opts.Host + ":~/does-not-exist"
+		if out, err := exec.CommandContext(ctx, binary, args...).CombinedOutput(); err == nil {
+			t.Fatalf("accepted missing grant: %s", out)
+		}
+		check("a/child", true)
+		second, b := mount(":~/b space")
+		if b != filepath.Join(root, "b space") {
+			t.Fatalf("independent mount: %s vs %s", b, child)
+		}
+		check("b space", true)
+		if err := os.WriteFile(filepath.Join(b, "created"), []byte("new"), 0600); (err == nil) == readOnly {
+			t.Fatalf("write with read-only=%t: %v", readOnly, err)
+		}
+		if err := os.Mkdir(filepath.Join(root, "ungranted"), 0700); err == nil {
+			t.Fatal("created a virtual sibling")
+		}
+		duplicate, again := mount(":~/b space")
+		if duplicate == second || again != b {
+			t.Fatalf("duplicate grant %s %s", duplicate, again)
+		}
+		kill(duplicate)
+		check("b space", true)
+		parent, _ := mount(":~/a")
+		check("a/other", true)
+		opened, err := os.Open(filepath.Join(root, "a", "other", "file"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
-			return entry.IsDir() && entry.Name() == drive
-		}) {
-			t.Errorf("missing drive %q in %v", drive, entries)
+		var buf [8]byte
+		if _, err := opened.ReadAt(buf[:1], 0); err != nil {
+			opened.Close()
+			t.Fatal(err)
 		}
-		relative = filepath.Join(drive, strings.TrimPrefix(home, volume))
-	}
-	marker := filepath.Join(point, relative, "marker")
-	if data, err := os.ReadFile(marker); err != nil || string(data) != "mounted" {
-		t.Fatalf("read %s: %q %v", marker, data, err)
-	}
-	if out, err := exec.CommandContext(ctx, binary, "kill", id).CombinedOutput(); err != nil {
-		t.Fatalf("unmount: %v %s", err, out)
+		kill(parent)
+		n, readErr := opened.ReadAt(buf[:], 0)
+		opened.Close()
+		if readErr == nil || n != 0 {
+			t.Fatal("read through a revoked handle")
+		}
+		check("a/other", false)
+		check("a/child", true)
+		kill(first)
+		if reconnect {
+			other, _ := mount(":~/a/other")
+			(<-sessions).Close()
+			select {
+			case <-sessions:
+			case <-ctx.Done():
+				t.Fatal("mount did not reconnect")
+			}
+			for {
+				if _, err := os.ReadFile(filepath.Join(b, "file")); err == nil {
+					break
+				}
+				select {
+				case <-time.After(50 * time.Millisecond):
+				case <-ctx.Done():
+					t.Fatal("lost surviving scope")
+				}
+			}
+			check("a/child", false)
+			check("a/other", true)
+			kill(other)
+		}
+		check("a/child", false)
+		check("b space", true)
+		entries, err := os.ReadDir(root)
+		if err != nil || len(entries) != 1 || entries[0].Name() != "b space" {
+			t.Fatalf("virtual directory %v: %v", entries, err)
+		}
+		kill(second)
+	} else {
+		id, point := mount("")
+		relative := home
+		if runtime.GOOS == "windows" {
+			volume := filepath.VolumeName(home)
+			drive := strings.ToLower(strings.TrimSuffix(volume, ":"))
+			entries, err := os.ReadDir(point)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+				return entry.IsDir() && entry.Name() == drive
+			}) {
+				t.Errorf("missing drive %q in %v", drive, entries)
+			}
+			relative = filepath.Join(drive, strings.TrimPrefix(home, volume))
+		}
+		marker := filepath.Join(point, relative, "marker")
+		if data, err := os.ReadFile(marker); err != nil || string(data) != "mounted" {
+			t.Fatalf("read %s: %q %v", marker, data, err)
+		}
+		kill(id)
 	}
 	select {
 	case err := <-done:

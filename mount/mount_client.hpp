@@ -5,6 +5,7 @@
 #include "mount_scheduler.hpp"
 #include <cstdint>
 #include <memory>
+#include <map>
 #include <expected>
 #include <functional>
 #include <optional>
@@ -76,13 +77,14 @@ class mount_client {
 
   public:
     ~mount_client();
-    mount_client(csio::io_context &, ssh_channel_stream &, const str &, bool writable);
+    mount_client(csio::io_context &, ssh_channel_stream &, const str &, bool writable, str_view scope = {});
     mount_client(csio::io_context &, int (*read_stream)(void *, u32));
     const str &remote_root() const { return root; }
     const str &remote_hostname() const { return hostname; }
     const str &remote_home() const { return home; }
     bool uses_windows_paths() const { return windows_paths; }
     bool connected();
+    opt<str> change_scope(str_view key, str_view path);
     bool mounted(const str &point);
     bool read_write() const { return writable; }
     result<entry, int> resolve(const str &);
@@ -115,6 +117,7 @@ struct mount_lifetime {
     bool disconnected{}, stream{};
     std::uintptr_t stop_pipe{};
     bool mirror{};
+    std::map<str, str> *scopes{};
     void announce(mount_client &);
     void wait(mount_client &, std::stop_token = {});
 };
