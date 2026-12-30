@@ -27,7 +27,17 @@ type LaunchContext struct {
 	Env                []string
 }
 
+type destination struct {
+	Directory          string
+	Host, Path, Op     string
+	Args               []string
+	ID                 uint32
+	NoLogin, NoProfile bool
+}
+
 type frame struct {
+	FrontendID   string // stable only across retries of one SSH attachment
+	Visit        *destination
 	returnOnIdle bool // frontend only
 	LaunchContext
 	Op                 string

@@ -19,6 +19,8 @@ the random task number. The low four bits of the number identify the task kind.
 | Action | Command or keys |
 | --- | --- |
 | New window | Ctrl+B n or Ctrl+B c |
+| Visit another host or registered WSL distribution | Ctrl+B s |
+| Open a local shell from a remote shell | Ctrl+B l |
 | Go back, or select the latest available shell at the bottom of the stack | Ctrl+B p or Ctrl+B a |
 | Detach | Ctrl+B d |
 | Start a shell from the idle screen | Enter |
@@ -49,19 +51,26 @@ Detaching at the bottom of a file-based connection
 closes the client. Local shell commands return to the idle screen.
 Keep the endpoint file private. It contains the workspace credential.
 
-Use `ssho-next ssh HOST [REMOTE_ENDPOINT_PATH] [SSH options]`. Without a path, the remote
-account starts its daemon on demand. The remote account needs
-`ssho-next` on PATH, a known host key on the client, noninteractive authentication,
-and loopback TCP forwarding. The client reads the endpoint through an SSH exec channel
-and connects through the same SSH login. On transport loss in a persistent stack, it retries after
-1, 2, 4, 8 and then 16 seconds. Ctrl+C cancels. A changed daemon endpoint, missing screen
-or authentication rejection ends recovery. Retries never create replacement shells.
-After explicit detach, run the command again to resume.
+Use `ssho-next ssh HOST [shell/ID|ENDPOINT] [SSH options]`. With no endpoint path the
+remote account starts its daemon on demand. Managed SSH needs `ssho-next` and `ssho-pty`
+installed together, the former on PATH, and loopback TCP forwarding. A normal `shell HOST`
+can fall back to a plain SSH PTY if the endpoint command exits 127 without output.
+A plain PTY has no managed navigation or retention.
 
-In a persistent SSH shell, Ctrl+B l opens a temporary shell on the client machine.
-The SSH connection closes during this visit. Exit or detach the local shell to reconnect
-to the original daemon and task. A busy or missing target ends the visit with an error.
-When running inside another ssho terminal, double Ctrl+B to pass the prefix through.
+The client handles host trust, encrypted keys, passwords and keyboard-interactive prompts.
+Batch mode disables prompting. Registered WSL names use the existing private VSOCK bootstrap
+and one-time SSH keys instead of TCP and user keys. Install matching Linux binaries there.
+Local PTYs still run over the existing inherited pipes and Yamux.
+
+From local A, run `ssho-next screen HOST` for B, then Ctrl+B l for a temporary local C.
+Exit or detach C to return to B. Exit B to return to A. Ctrl+B s selects another host.
+The frontend keeps the calling connection alive and checks its machine and task IDs on return.
+A missing caller stops at idle. Guest-initiated visits require confirmation on the client
+and cannot supply local SSH options or endpoint paths.
+
+After transport loss in a persistent stack the client retries after 1, 2, 4, 8 and then
+16 seconds. Ctrl+C cancels. A changed daemon, missing screen, different owner or rejected
+authentication ends recovery. Recovery never creates a replacement shell.
 
 For the [Windows terminal suite](../tests/integration/client_windows_test.go), set
 `SSHO_TEST_NEXT` and `SSHO_TEST_WINDOWS_CLIENT` to the same absolute ssho-next.exe path.

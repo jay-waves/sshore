@@ -23,37 +23,55 @@ func idleScreen(cols, rows int) string {
 
 func attach(c net.Conn, request *frame) error {
 	fileAttach := request.Op == "resume" || request.Op == "attach" && request.ID == 0
-	restore, err := term.RawConsole()
-	if err != nil {
-		return err
-	}
-	defer restore()
-	if request.Op == "resume" {
-		if err := term.FlushInput(); err != nil {
-			return err
-		}
-	}
-	output, flush := term.OutputWriter()
-	defer flush()
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	resize := make(chan term.ResizeEvent, 1)
 	keys := make(chan []byte)
-	stop, err := term.StartShellKeyboard(ctx, func(b []byte, err error) {
+	var output io.Writer
+	var release func()
+	acquire := func(flushInput bool) error {
+		restore, err := term.RawConsole()
 		if err != nil {
-			c.Close()
-			return
+			return err
 		}
-		select {
-		case keys <- b:
-		case <-ctx.Done():
+		if flushInput {
+			if err = term.FlushInput(); err != nil {
+				restore()
+				return err
+			}
 		}
-	}, resize)
-	if err != nil {
-		cancel()
+		input, stopInput := context.WithCancel(ctx)
+		stop, err := term.StartShellKeyboard(input, func(b []byte, err error) {
+			if input.Err() != nil {
+				return
+			}
+			if err != nil {
+				c.Close()
+				return
+			}
+			select {
+			case keys <- b:
+			case <-input.Done():
+			}
+		}, resize)
+		if err != nil {
+			stopInput()
+			restore()
+			return err
+		}
+		var flush func() error
+		output, flush = term.OutputWriter()
+		release = func() { stopInput(); stop(); flush(); restore(); release = nil }
+		return nil
+	}
+	if err := acquire(request.Op == "resume"); err != nil {
 		return err
 	}
-	defer stop()
-	defer cancel()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	enc := gob.NewEncoder(c)
 	send := func(f frame) error {
 		c.SetWriteDeadline(time.Now().Add(5 * time.Second))
@@ -66,6 +84,7 @@ func attach(c net.Conn, request *frame) error {
 	window := size(request.Op)
 	window.TaskRef = request.TaskRef
 	window.Remote = request.Remote
+	window.FrontendID = request.FrontendID
 	window.LaunchContext = request.LaunchContext
 	var pulse <-chan time.Time
 	if request.Remote {
@@ -101,12 +120,24 @@ func attach(c net.Conn, request *frame) error {
 	var current TaskRef
 	confirmed := false
 	var flushKeys <-chan time.Time
+	var visit func() error
+	var notice string
+	park := func(open func() error) error {
+		if visit != nil || current.ID == 0 {
+			return nil
+		}
+		visit = open
+		flushKeys = nil
+		return send(frame{Op: "park", TaskRef: current})
+	}
 	input := func(events []term.KeyEvent) error {
 		for _, e := range events {
 			f := frame{TaskRef: current, Data: e.Data}
 			switch e.Action {
 			case term.KeyLocal:
-				return errLocalShell
+				return park(localVisit)
+			case term.KeyConsole:
+				return park(chooseHost)
 			case term.KeyNew:
 				f.Op = "new"
 			case term.KeyAttach:
@@ -114,7 +145,7 @@ func attach(c net.Conn, request *frame) error {
 			case term.KeyDetach:
 				f.Op = "detach"
 				request.TaskRef = TaskRef{}
-			case term.KeyConsole, term.KeyRedraw:
+			case term.KeyRedraw:
 				f.Op = "redraw"
 			}
 			if err := send(f); err != nil {
@@ -145,7 +176,7 @@ func attach(c net.Conn, request *frame) error {
 				return err
 			}
 		case b := <-keys:
-			if !confirmed {
+			if !confirmed || visit != nil {
 				continue
 			}
 			if current.ID == 0 {
@@ -173,12 +204,44 @@ func attach(c net.Conn, request *frame) error {
 			}
 		case f := <-incoming:
 			switch f.Op {
-			case "pulse":
+			case "visit":
+				if f.Visit != nil && f.TaskRef == current {
+					if err := park(func() error { return f.Visit.follow(request.Remote) }); err != nil {
+						return err
+					}
+				}
 				continue
-			case "shutdown":
-				fmt.Print("\r\nNow in: calling terminal\r\n")
-				return nil
+			case "cancel-visit":
+				visit = nil
+				continue
+			case "parked":
+				if visit == nil || current != f.TaskRef {
+					return fmt.Errorf("unexpected navigation reply")
+				}
+				release()
+				err := whileAway(visit, pulse, send, incoming, failed, &notice)
+				visit = nil
+				if err != nil {
+					return err
+				}
+				if err := acquire(true); err != nil {
+					return err
+				}
+				confirmed = false
+				window = size("resize")
+				if err := send(window); err != nil {
+					return err
+				}
+				if err := send(frame{Op: "focus", TaskRef: current}); err != nil {
+					return err
+				}
+				continue
+			case "broken":
+				request.returnOnIdle = false
+				f.Op = "idle"
+				fallthrough
 			case "ready", "idle":
+
 				if request.Op == "resume" && f.TaskRef != request.TaskRef {
 					return fmt.Errorf("session changed during reconnect")
 				}
@@ -189,7 +252,7 @@ func attach(c net.Conn, request *frame) error {
 					request.TaskRef = current
 					request.Op = "ready"
 				}
-				keysState = term.Keys{WindowKeys: true, LocalKey: request.Remote && f.Persistent}
+				keysState = term.Keys{WindowKeys: true, LocalKey: request.Remote}
 				flushKeys = nil
 				term.ResetInputModes()
 				if f.Op == "idle" {
@@ -204,6 +267,12 @@ func attach(c net.Conn, request *frame) error {
 				}
 
 				fmt.Print("\x1b[2J\x1b[H")
+
+			case "pulse":
+				continue
+			case "shutdown":
+				fmt.Print("\r\nNow in: calling terminal\r\n")
+				return nil
 			case "detached":
 				if f.ID != 0 {
 					fmt.Printf("\r\nDetached from shell/%08x\r\n", f.ID)
@@ -221,6 +290,10 @@ func attach(c net.Conn, request *frame) error {
 			}
 			if f.Op == "ready" || bytes.Contains(f.Data, []byte("\x1b]0;")) {
 				f.Data = fmt.Appendf(f.Data, "\x1b]0;ssho: shell/%08x\a", current.ID)
+			}
+			if notice != "" && f.Op == "ready" {
+				f.Data = fmt.Appendf(f.Data, "%s\r\n", notice)
+				notice = ""
 			}
 			if _, err := output.Write(f.Data); err != nil {
 				return err

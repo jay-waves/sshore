@@ -27,14 +27,14 @@ func (w *workspace) request(e event) {
 	switch e.Op {
 	case "list":
 		reply(e.peer, w.inventory(), nil)
-	case "kill", "pin", "child", "switch":
+	case "visit", "kill", "pin", "child", "switch":
 		reply(e.peer, nil, w.manage(e.frame))
 	case "attach", "shell", "screen", "resume":
 		var output io.Writer = e.peer
 		if e.Remote {
 			output = term.NewOutputWriter(e.peer)
 		}
-		v := &frontend{LaunchContext: e.LaunchContext, Conn: e.peer, out: gob.NewEncoder(output), cols: e.Cols, rows: e.Rows}
+		v := &frontend{id: e.FrontendID, remote: e.Remote, LaunchContext: e.LaunchContext, Conn: e.peer, out: gob.NewEncoder(output), cols: e.Cols, rows: e.Rows}
 		if err := w.open(v, e.frame); err != nil {
 			v.send(frame{Op: "error", Data: []byte(err.Error())})
 			v.Close()
@@ -56,6 +56,9 @@ func (w *workspace) open(v *frontend, f frame) error {
 		s := w.shells[f.ID]
 		if f.MachineID != w.machine || s == nil || !s.persistent() {
 			return errors.New("original screen ended")
+		}
+		if s.top() != s || s.owner != nil && (s.owner.id != v.id || !s.active()) {
+			return errors.New("original screen changed ownership or foreground")
 		}
 		return w.enter(v, s)
 	case "attach":
@@ -88,10 +91,20 @@ func (w *workspace) manage(f frame) error {
 		return s.Cancel()
 	}
 	v := s.owner
-	if !s.active() {
+	if !s.active() || v.parked {
 		return errors.New("shell is not foreground")
 	}
 	switch f.Op {
+	case "visit":
+		if f.Visit == nil || v.remote && (len(f.Visit.Args) > 0 || f.Visit.Path != "") {
+			return errors.New("use Ctrl+B s to choose a host on the frontend")
+		}
+		if v.remote {
+			f.Visit.Directory = ""
+		}
+		if !v.send(frame{Op: "visit", TaskRef: TaskRef{w.machine, s.id}, Visit: f.Visit}) {
+			return errors.New("frontend disconnected")
+		}
 	case "child":
 		return w.start(v, f.Persistent, f.LaunchContext)
 	case "switch":
@@ -111,11 +124,34 @@ func (w *workspace) input(v *frontend, f frame) error {
 	case "pulse":
 		v.send(frame{Op: "pulse"})
 		return nil
+	case "park":
+		if v.parked || s == nil || f.ID != s.id || f.MachineID != w.machine {
+			v.send(frame{Op: "cancel-visit"})
+			return nil
+		}
+		v.parked = true
+		v.send(frame{Op: "parked", TaskRef: f.TaskRef})
+		return nil
+	case "focus":
+		if !v.parked {
+			return nil
+		}
+		v.parked = false
+		if s == nil || f.ID != s.id || f.MachineID != w.machine {
+			v.send(frame{Op: "broken"})
+			return nil
+		}
+		v.send(frame{Op: "ready", TaskRef: f.TaskRef, Persistent: s.persistent(), Data: s.modes.Replay()})
+		_ = s.Send(pty.Request{Signal: "WINCH"})
+		return nil
 	case "resize":
 		v.cols, v.rows = f.Cols, f.Rows
 		if s != nil {
 			return s.Send(pty.Request{Cols: v.cols, Rows: v.rows})
 		}
+		return nil
+	}
+	if v.parked {
 		return nil
 	}
 	if s == nil {

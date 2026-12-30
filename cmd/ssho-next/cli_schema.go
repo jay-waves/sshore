@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -44,14 +45,15 @@ var startup = []string{"--no-login", "--no-profile"}
 var cliCommands = map[string]cliSpec{
 	"shell":        {run: runShell, summary: "Open a managed shell", aliases: []string{"sh", "go"}, ssh: true, flags: startup, max: 1, operands: "[HOST]"},
 	"screen":       {run: runShell, summary: "Open a shell that survives disconnects", ssh: true, flags: startup, max: 1, operands: "[HOST]"},
-	"ssh":          {run: runSSH, summary: "Attach to a remote workspace", ssh: true, min: 1, max: 2, operands: "HOST [ENDPOINT]"},
+	"ssh":          {run: runSSH, summary: "Attach to a remote workspace", ssh: true, min: 1, max: 2, operands: "HOST [shell/ID|ENDPOINT]"},
 	"attach":       {run: runAttach, summary: "Resume a detached session", aliases: []string{"a"}, max: 1, operands: "[ID|FILE]"},
 	"detach":       {run: runDetach, summary: "Leave the current shell running", aliases: []string{"d"}, flags: []string{"--ttl DURATION"}},
 	"pslist":       {run: func(cliArguments) error { return local(frame{Op: "list"}, "") }, aliases: []string{"ps", "pstree"}, summary: "Show task details"},
 	"kill":         {run: runKill, summary: "Stop a shell or confirm shutdown", max: 1, operands: "ID | --all", flags: []string{"--all"}},
 	"daemon":       {run: func(cliArguments) error { return daemon(false) }, summary: "Run the daemon in the foreground"},
+	"dial":         {run: runDial, flags: []string{"--vsock"}},
 	"daemon-child": {run: runDaemonChild},
-	"endpoint":     {run: func(cliArguments) error { return reportEndpoint() }},
+	"endpoint":     {run: func(cliArguments) error { return reportEndpoint(os.Stdin, os.Stdout) }},
 }
 
 func init() {

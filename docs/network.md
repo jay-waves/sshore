@@ -70,7 +70,7 @@ socket to the guest's VSOCK listener. The listener accepts one connection and cl
 Each side verifies the other before proceeding. No guest TCP listener is needed for login.
 
 - **Shell.** The client and guest [exchange temporary ML-DSA-65 public keys](../internal/ssh/wsl.go).
-  The [guest](../cmd/ssho/dial_linux.go) and [PTY worker](../cmd/ssho-pty/main.go) share
+  The [guest](../internal/sshfront/guest_linux.go) and [PTY worker](../cmd/ssho-pty/main.go) share
   [SSH server authentication](../internal/ssh/server.go). The guest handles the SSH exec
   request in process and limits forwarding to IPv4 loopback. The worker accepts only sessions.
 - **Tunnel.** The capture worker runs Yamux directly over VSOCK to the guest forwarder.

@@ -88,7 +88,17 @@ func runShell(a cliArguments) error {
 }
 
 func runSSH(a cliArguments) error {
-	return remote(a.operand(0), a.operand(1), a.ssh, frame{Op: "attach"})
+	target := a.operand(1)
+	f := frame{Op: "attach"}
+	if strings.HasPrefix(target, "shell/") {
+		id, err := parseID(target)
+		if err != nil {
+			return err
+		}
+		f.ID = id
+		target = ""
+	}
+	return remote(a.operand(0), target, a.ssh, f)
 }
 
 func runAttach(a cliArguments) error {

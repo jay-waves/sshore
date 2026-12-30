@@ -50,7 +50,7 @@ func connect(file []byte, dial func(context.Context, string, string) (net.Conn, 
 		return err
 	}
 	switch f.Op {
-	case "list", "child", "switch", "pin", "kill", "shutdown":
+	case "visit", "list", "child", "switch", "pin", "kill", "shutdown":
 		c.SetDeadline(time.Now().Add(5 * time.Second))
 		if err = gob.NewEncoder(c).Encode(f); err != nil {
 			return err

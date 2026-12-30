@@ -26,11 +26,13 @@ type workspace struct {
 }
 
 type frontend struct {
+	id string
 	LaunchContext
 	net.Conn
-	out        *gob.Encoder
-	current    *shell
-	cols, rows int
+	out            *gob.Encoder
+	current        *shell
+	parked, remote bool
+	cols, rows     int
 }
 
 func (v *frontend) send(f frame) bool {
@@ -132,6 +134,9 @@ func (w *workspace) enter(v *frontend, s *shell) error {
 // Return exactly one step. A dead or occupied weak link ends navigation.
 func (w *workspace) restore(v *frontend, back *shell, notice []byte) {
 	v.current = nil
+	if v.parked {
+		return
+	}
 	if back.available(v) {
 		_ = w.enter(v, back)
 		return
@@ -170,7 +175,7 @@ func (w *workspace) output(e event) {
 		w.remove(s, false)
 	default:
 		s.modes.Observe(e.Data)
-		if s.active() {
+		if s.active() && !s.owner.parked {
 			s.owner.send(frame{Data: e.Data})
 		}
 	}
