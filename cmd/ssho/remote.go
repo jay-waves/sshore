@@ -115,6 +115,19 @@ func login(ctx context.Context, opts ssh.Options, original *string, request *fra
 		if errors.Is(err, errDialUnavailable) && request.Op == "shell" && request.Directory == "" && !request.NoLogin && !request.NoProfile {
 			timeout.Stop()
 			session, err := client.NewSession()
+			// The server may close the transport after the failed probe.
+			// Retry only channel creation, before any command can run.
+			if ssh.IsConnectionLoss(err) && ctx.Err() == nil {
+				client.Close()
+				fresh, dialErr := dialAccount(ctx, opts, os.Stderr)
+				if dialErr != nil {
+					return dialErr
+				}
+				defer fresh.Close()
+				stopFresh := context.AfterFunc(ctx, func() { fresh.Close() })
+				defer stopFresh()
+				session, err = fresh.NewSession()
+			}
 			if err != nil {
 				return err
 			}
