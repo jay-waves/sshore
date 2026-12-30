@@ -8,14 +8,10 @@ import (
 )
 
 // Encode emits tagged fields in declaration order across consecutive structs.
+// Empty strings and false switches are omitted. String slices repeat their
+// flag, except that "--" introduces a literal command tail.
 func Encode(groups ...any) ([]string, error) {
-	return Append(nil, groups...)
-}
-
-// Append adds worker options after an existing argv prefix. Empty strings and
-// false switches are omitted. String slices repeat their flag, except that
-// "--" introduces a literal command tail.
-func Append(args []string, groups ...any) ([]string, error) {
+	var args []string
 	for _, group := range groups {
 		var err error
 		args, err = appendGroup(args, group)

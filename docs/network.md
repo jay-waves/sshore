@@ -19,6 +19,12 @@ connection has its own lifetime, so a retained session can survive a client disc
 The last three rows show the workers carrying traffic. Go handles command setup and
 task registration. A Windows mount of a WSL distribution uses its UNC path.
 
+For native SSH connections, [Go](../internal/ssh/native_worker.go) resolves the destination,
+selects trusted host keys and prepares the worker arguments. The first stdin line carries
+the password or encoded identities. Mount workers keep stdin open for control messages.
+The [native client](../common/ssh_client.cpp) owns the connection and reconnects after
+readiness without another credential exchange with Go.
+
 ## Shell channels
 
 The Go TCP client probes each authenticated hop 15 seconds after login or the last probe

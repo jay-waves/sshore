@@ -202,24 +202,16 @@ func runNativeTunnelConfig(ctx context.Context, tunnel tunConfig) (int, error) {
 		return 2, err
 	}
 	key := nativeTunnelResource(destination, tunnel)
-	handoff, err := sshio.PrepareNativeWorkerHandoff(ctx, destination, promptSSHSecret)
+	handoff, err := sshio.PrepareNativeWorkerHandoff(ctx, destination, promptSSHSecret,
+		captureWorkerArgs{NoReconnect: tunnel.NoReconnect, LocalPort: "0"}, tunnel.workerArgs(key))
 	if err != nil {
 		return 1, err
 	}
 	defer handoff.Clear()
-	args, err := workerargs.Append(handoff.Args, captureWorkerArgs{NoReconnect: tunnel.NoReconnect, LocalPort: "0"}, tunnel.workerArgs(key))
-	if err != nil {
-		return 1, err
-	}
-	input := append(handoff.Secret, '\n')
-	if cap(handoff.Secret) < len(input) {
-		handoff.Clear()
-	}
-	return launchNativeTunnel(ctx, args, input)
+	return launchNativeTunnel(ctx, handoff.Args, &handoff)
 }
 
-func launchNativeTunnel(ctx context.Context, args []string, input []byte) (int, error) {
-	defer clear(input)
+func launchNativeTunnel(ctx context.Context, args []string, auth *sshio.NativeWorkerHandoff) (int, error) {
 	worker, err := nativeWorkerPath("ssho-capture")
 	if err != nil {
 		return 1, err
@@ -228,15 +220,17 @@ func launchNativeTunnel(ctx context.Context, args []string, input []byte) (int, 
 	workerCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	cmd := exec.CommandContext(workerCtx, worker, args...)
-	if input != nil {
-		cmd.Stdin = bytes.NewReader(input)
+	if auth != nil {
+		cmd.Stdin = auth.Stdin()
 	}
 	cmd.Stderr = os.Stderr
 	virtualIP, done, err := startTunnelWorker(workerCtx, stop, cmd)
 	if err != nil {
 		return 1, err
 	}
-	clear(input)
+	if auth != nil {
+		auth.Clear()
+	}
 	fmt.Fprintln(os.Stdout, virtualIP)
 	if err := <-done; err != nil {
 		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
@@ -258,31 +252,19 @@ func startNativeReverseTunnel(ctx context.Context, tunnel tunConfig, directory s
 		return netip.Addr{}, nil, nil, err
 	}
 	key := nativeTunnelResource(destination, tunnel)
-	handoff, err := sshio.PrepareNativeWorkerHandoff(ctx, destination, prompt)
+	handoff, err := sshio.PrepareNativeWorkerHandoff(ctx, destination, prompt, tunnel.workerArgs(key))
 	if err != nil {
 		return netip.Addr{}, nil, nil, err
 	}
 	defer handoff.Clear()
-	if bytes.ContainsAny(handoff.Secret, "\r\n") {
-		return netip.Addr{}, nil, nil, fmt.Errorf("invalid multiline SSH secret")
-	}
-	args, err := workerargs.Append(handoff.Args, tunnel.workerArgs(key))
-	if err != nil {
-		return netip.Addr{}, nil, nil, err
-	}
 	worker, err := nativeWorkerPath("ssho-forward")
 	if err != nil {
 		return netip.Addr{}, nil, nil, err
 	}
 	workerCtx, stop := context.WithCancel(ctx)
-	cmd := exec.CommandContext(workerCtx, worker, args...)
+	cmd := exec.CommandContext(workerCtx, worker, handoff.Args...)
 	cmd.Dir, cmd.Env, cmd.Stderr = directory, env, log
-	input := append(handoff.Secret, '\n')
-	if cap(handoff.Secret) < len(input) {
-		handoff.Clear()
-	}
-	defer clear(input)
-	cmd.Stdin = bytes.NewReader(input)
+	cmd.Stdin = handoff.Stdin()
 	virtualIP, done, err := startTunnelWorker(workerCtx, stop, cmd)
 	if err != nil {
 		stop()

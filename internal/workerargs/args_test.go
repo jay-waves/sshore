@@ -31,19 +31,19 @@ func TestEncodeRequired(t *testing.T) {
 	}
 }
 
-func TestAppendGroups(t *testing.T) {
+func TestEncodeGroups(t *testing.T) {
 	ssh := struct {
 		Keys []string `arg:"--key"`
 	}{[]string{"a", "b"}}
 	worker := struct {
 		Command []string `arg:"--"`
 	}{[]string{"echo", "", "hello world", "--flag"}}
-	got, err := Append([]string{"--host", "server"}, ssh, worker)
+	got, err := Encode(ssh, worker)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"--host", "server", "--key", "a", "--key", "b", "--", "echo", "", "hello world", "--flag"}
+	want := []string{"--key", "a", "--key", "b", "--", "echo", "", "hello world", "--flag"}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("Append() = %#v, want %#v", got, want)
+		t.Fatalf("Encode() = %#v, want %#v", got, want)
 	}
 }

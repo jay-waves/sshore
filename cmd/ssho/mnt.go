@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -20,7 +19,6 @@ import (
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
-	"github.com/jay-waves/sshore/internal/workerargs"
 	"github.com/jay-waves/sshore/internal/wsl"
 )
 
@@ -247,14 +245,6 @@ func (tasks *daemonTasks) runNativeMount(parent context.Context, config resource
 	if err != nil {
 		return err
 	}
-	nativeHandoff, err := sshio.PrepareNativeWorkerHandoff(ctx, dest, prompt)
-	if err != nil {
-		return err
-	}
-	defer nativeHandoff.Clear()
-	if bytes.ContainsAny(nativeHandoff.Secret, "\r\n") {
-		return fmt.Errorf("invalid multiline SSH secret")
-	}
 	reverse := o.LocalSource != ""
 	name := "ssho-mount"
 	workerOptions := mountWorkerArgs{Managed: true, ReadOnly: o.ReadOnly, NoReconnect: o.NoReconnect}
@@ -269,11 +259,12 @@ func (tasks *daemonTasks) runNativeMount(parent context.Context, config resource
 	if err != nil {
 		return err
 	}
-	args, err := workerargs.Append(nativeHandoff.Args, workerOptions)
+	nativeHandoff, err := sshio.PrepareNativeWorkerHandoff(ctx, dest, prompt, workerOptions)
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, worker, args...)
+	defer nativeHandoff.Clear()
+	cmd := exec.CommandContext(ctx, worker, nativeHandoff.Args...)
 	sys.DetachWorker(cmd)
 	cmd.Dir, cmd.Env, cmd.Stderr = config.Directory, config.Env, log
 	input, err := cmd.StdinPipe()
@@ -294,13 +285,10 @@ func (tasks *daemonTasks) runNativeMount(parent context.Context, config resource
 			cmd.Wait()
 		}
 	}()
-	if _, err := input.Write(nativeHandoff.Secret); err != nil {
+	if _, err := io.Copy(input, nativeHandoff.Stdin()); err != nil {
 		return err
 	}
 	nativeHandoff.Clear()
-	if _, err := input.Write([]byte{'\n'}); err != nil {
-		return err
-	}
 	if reverse {
 		peer := PeerTask{AccountID: config.AccountID, UID: config.UID, ProtocolVersion: protocolVersion,
 			Kind: "mount", Detail: localHostname(), ReadOnly: o.ReadOnly}

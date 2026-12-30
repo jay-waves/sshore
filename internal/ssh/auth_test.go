@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/mldsa"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -266,7 +267,8 @@ func authHandshake(t *testing.T, method string, config *cryptossh.ServerConfig, 
 	return nil
 }
 
-func TestNativeHostKeys(t *testing.T) {
+func nativeTestHost(t *testing.T) (Destination, string, cryptossh.PublicKey) {
+	t.Helper()
 	private, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatal(err)
@@ -278,6 +280,42 @@ func TestNativeHostKeys(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "known_hosts")
 	dest := Destination{Host: "localhost", Port: "2222", HostKeyAlias: "alias", KnownHosts: []string{file}}
 	line := knownhosts.HashHostname("alias") + " " + string(cryptossh.MarshalAuthorizedKey(key))
+	return dest, line, key
+}
+
+func TestNativeWorkerStdin(t *testing.T) {
+	dest, line, _ := nativeTestHost(t)
+	dest.User = "test"
+	if err := os.WriteFile(dest.KnownHosts[0], []byte(line), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		value string
+		valid bool
+	}{
+		{"", true}, {"two words", true}, {"a\rb", false}, {"a\nb", false}, {"a\x00b", false},
+	} {
+		secret := []byte(tc.value)
+		h, err := PrepareNativeWorkerHandoff(t.Context(), dest, func(context.Context, string) ([]byte, error) { return secret, nil })
+		if (err == nil) != tc.valid {
+			t.Fatalf("credential %q: %v", tc.value, err)
+		}
+		if tc.valid {
+			b, err := io.ReadAll(h.Stdin())
+			if err != nil || string(b) != tc.value+"\n" {
+				t.Fatalf("credential line %q: %v", b, err)
+			}
+			h.Clear()
+		}
+		if !bytes.Equal(secret, make([]byte, len(secret))) {
+			t.Fatal("credential not cleared")
+		}
+	}
+}
+
+func TestNativeHostKeys(t *testing.T) {
+	dest, line, key := nativeTestHost(t)
+	file := dest.KnownHosts[0]
 	for _, test := range []struct {
 		data    string
 		trusted bool

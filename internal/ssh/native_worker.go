@@ -1,11 +1,14 @@
 package ssh
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"os"
+	"strings"
 
 	"github.com/jay-waves/sshore/internal/workerargs"
 )
@@ -23,18 +26,24 @@ type nativeWorkerArgs struct {
 // native workers. Call Clear when the worker has consumed the secret.
 type NativeWorkerHandoff struct {
 	Args   []string
-	Secret []byte
+	secret []byte
 }
 
 func (h *NativeWorkerHandoff) Clear() {
-	clear(h.Secret)
-	h.Secret = nil
+	clear(h.secret)
+	h.secret = nil
+}
+
+// Stdin supplies the credential line consumed by the native SSH client.
+// Mounts continue using the pipe for registration and lifecycle control.
+func (h *NativeWorkerHandoff) Stdin() io.Reader {
+	return io.MultiReader(bytes.NewReader(h.secret), strings.NewReader("\n"))
 }
 
 // PrepareNativeWorkerHandoff builds the common SSH authentication interface
 // used by the native mount and tunnel workers.
 func PrepareNativeWorkerHandoff(ctx context.Context, destination Destination,
-	prompt func(context.Context, string) ([]byte, error)) (NativeWorkerHandoff, error) {
+	prompt func(context.Context, string) ([]byte, error), options ...any) (NativeWorkerHandoff, error) {
 	keys, err := destination.NativeHostKeys()
 	if err != nil {
 		return NativeWorkerHandoff{}, err
@@ -85,17 +94,22 @@ func PrepareNativeWorkerHandoff(ctx context.Context, destination Destination,
 		return NativeWorkerHandoff{}, err
 	}
 
+	if bytes.ContainsAny(secret, "\x00\r\n") {
+		clear(secret)
+		return NativeWorkerHandoff{}, fmt.Errorf("invalid SSH secret")
+	}
 	var hostKeySHA256 []string
 	for _, key := range keys {
 		hostKeySHA256 = append(hostKeySHA256, fmt.Sprintf("%x", sha256.Sum256(key.Marshal())))
 	}
-	args, err := workerargs.Encode(nativeWorkerArgs{
+	ssh := nativeWorkerArgs{
 		Host: destination.Host, Port: destination.Port, User: destination.User, Auth: auth,
 		SecretStdin: true, HostKeySHA256: hostKeySHA256,
-	})
+	}
+	args, err := workerargs.Encode(append([]any{ssh}, options...)...)
 	if err != nil {
 		clear(secret)
 		return NativeWorkerHandoff{}, err
 	}
-	return NativeWorkerHandoff{Args: args, Secret: secret}, nil
+	return NativeWorkerHandoff{Args: args, secret: secret}, nil
 }
