@@ -1,7 +1,7 @@
 # Worker interfaces and ownership
 
-Design proposal against `eec90a09`. Keep the CLI, worker arguments, remote protocols and
-data paths stable during the first migration.
+The CLI, worker arguments and remote protocols remain stable. This document describes
+the current launch boundaries and a proposed follow-up for PTY scheduling.
 
 ## Where ownership changes
 
@@ -20,30 +20,23 @@ decision belongs in the daemon's startup exchange. Keep SSH reconnect in
 [with_ssh](../common/ssh_client.cpp) and peer identity checks in
 [mount_main](../mount/mount_main.cpp). Never re-run the CLI operation on a lost reply.
 
-## 1. Return a running resource to the daemon
+## Native lifecycle
 
-Today [runDaemonResource](../cmd/ssho/daemon_tasks.go) passes a handoff callback down to
-[mount](../cmd/ssho/mnt.go) and [reverse tunnel](../cmd/ssho/tun.go). Each launcher calls
-back into the daemon and then waits. The tunnel passes an IP, cancel function and completion
-channel through two layers. Mount keeps its cleanup and authentication timer on the stack
-through the worker's lifetime. The daemon copies selected fields from a second Resource.
+The [daemon](../cmd/ssho/daemon_tasks.go) assigns the task ID and owns the commit decision.
+The [CLI connection](../cmd/ssho/resources.go) handles authentication prompts and
+acknowledgements. The launchers receive a working directory, environment, diagnostic writer
+and prompt function. They do not read CLI messages or wait for a commit.
 
-Have each launcher return a concrete value after validating readiness. Keep it private to
-`cmd/ssho`. The following is the proposed shape.
+The [tunnel launcher](../cmd/ssho/tun.go) returns a validated address and a
+[running worker](../cmd/ssho/native_worker.go). The direct CLI and daemon use the same
+address parser. Only the daemon maps the reverse tunnel address into its task record.
+The foreground CLI prints the address and forwards the worker's exit code.
 
-```go
-type runningResource struct {
-    record Resource
-    mount  *registeredMount
-    stop   resourceStop
-    wait   func() error
-}
-```
-
-The resource launcher receives the admitted record, retaining its UID and account.
-It owns every startup failure through process reap. On success the caller owns exactly one
-wait. Mount transfers its live context with the result. Cancel it after wait, including on
-rollback. Keep the startup timer separate so stopping the timer cannot cancel a running mount.
+The [mount launcher](../cmd/ssho/mnt.go) prepares the mount metadata and optional shell route.
+An import needs a reservation across all mounts in the account. The daemon checks the real
+remote host and root after SSH authentication and stops conflicting descendants before
+approving the mount. A reverse export sends the daemon-assigned identity to the remote host.
+Neither operation requires the daemon to relay filesystem traffic.
 
 ```text
 CLI                 daemon                           native child
@@ -60,31 +53,33 @@ started ◄─────────  release CLI connection
                     wait, remove task ◄───────────── exit
 ```
 
-- Collapse `resourceHandoff` and `runReverseTun` into one daemon-owned commit path. Let the
-  daemon own one waiter and a buffered completion channel. Race child completion against
-  commit, cancellation and the existing acknowledgement timeout. Consume completion once.
-  If exit is already observed, fail startup even for a zero exit. An exit after publication
-  is a normal lifecycle event. No process check can guarantee future liveness.
-- Before commit, CLI loss or rejection cancels the child and joins the waiter. After commit,
-  losing `started` leaves the task running. Serialize stop installation with `requestStop`
-  and recheck cancellation under the same lock. Release locks before waiting or writing.
-- Keep the host reservation visible during preparation. Publish only validated result fields
-  under the task lock. Avoid replacing the whole record from a stale copy. Expose the
-  registered mount to path lookup only at commit.
-- Keep the direct tunnel in the foreground. Share its launch and readiness parser with the
-  reverse tunnel. Preserve exit codes and the WSL path without SSH credentials.
+The launcher reaps a child that fails during startup. After readiness a single goroutine
+drains stdout, calls `Cmd.Wait` and signals completion. The owner can observe completion
+while waiting for a commit. A worker already known to have exited cannot be published,
+even if it exited successfully.
 
-## 2. Give native stdin one writer
+Before commit, CLI loss or rejection cancels the child and the daemon waits for cleanup.
+The daemon serializes publication with stop requests and checks cancellation again under
+the stop lock. Shell path lookup and environment imports see the final mount point only
+after publication. Losing the final reply leaves a committed worker running.
+See the [commit and process tests](../cmd/ssho/native_worker_test.go).
 
-[NativeWorkerHandoff](../internal/ssh/native_worker.go) already assembles arguments and
-credentials. Add a consuming `WriteSecret(io.Writer) error` there. Validate CR, LF and NUL
-consistently, write the bytes and one newline, then clear the buffer on success or failure.
-Keep cleanup for errors before the write. This removes both tunnel copies of the append,
-capacity check and clear logic. The foreground caller currently omits the multiline check.
+### Limits of further separation
 
-Use an explicit stdin pipe for SSH launches. Start cancellation monitoring before writing
-so a child that never reads cannot strand startup. Preserve the mount timeout including
-authentication and the tunnel readiness timeout beginning at process start.
+- Giving each mount its own conflict policy would allow concurrent launchers to approve
+  overlapping roots. Keep this decision in the account registry.
+- Moving a foreground tunnel into the daemon would change its lifetime and exit status
+  handling. Keep it directly attached to its CLI.
+- A shared process can couple unrelated failures and credential lifetimes. The shared Go
+  code only observes process completion. Each native process owns its protocol, SSH
+  reconnect policy and cleanup.
+
+## Native stdin
+
+[NativeWorkerHandoff](../internal/ssh/native_worker.go) assembles arguments and supplies
+a credential line after excluding CR, LF and NUL. Launchers clear the credential buffer
+after use and on failure. The mount timeout includes authentication. The tunnel readiness
+timeout begins after process start.
 
 | Child | After secret |
 | --- | --- |
@@ -101,27 +96,16 @@ Incoming mounts use stdin and stdout for binary traffic. Retain the independent 
 the lease through filesystem teardown and the WSL channel pump that avoids waiting for input
 EOF from a peer waiting for exit status. See [runChannelMount](../cmd/ssho/mnt.go).
 
-## 3. Make a PTY session the workspace interface
+## PTY sessions
 
-[Workspace](../cmd/ssho/workspace.go) currently opens streams, builds requests and manages
-per-session reports. [Dispatch](../cmd/ssho/dispatch.go) writes directly to Yamux.
-Move the client-side protocol into [internal/pty](../internal/pty/transport.go).
+[Workspace](../cmd/ssho/workspace.go) uses the [session API](../internal/pty/transport.go)
+for input, resizing, signals and inspection. Concurrent inspections share one request.
+The decoder consumes late reports before accepting another query. The workspace replaces
+a failed connection on demand and closes the worker on shutdown.
 
-- Expose start, input, resize, signal, inspect, cancel and wait. Keep the existing worker-side
-  receive and notify adapter. Hide stream pairing, request encoding and deadlines from the
-  workspace. Preserve the open lock and discard the mux on a partial pair.
-- Keep separate data and control streams. Preserve half-close, cancellation while output is
-  blocked, and output drain after exit. Keep SSH and Yamux adapters sharing
-  [launch.run](../cmd/ssho-pty/session.go). Explicit SSH and VSOCK modes have integration
-  callers even though the workspace uses only local pipes.
-- Move inspect bookkeeping out of [shell](../cmd/ssho/server.go). Snapshot already queries
-  outside the event loop. Today a late report can satisfy the next query after a 250 ms
-  timeout. Allow one outstanding inspect per session. Share its result among concurrent
-  callers, discard a late result if all left, and wake waiters on exit. Keep one decoder.
-- Document worker lifetime explicitly. The current loop closes the worker on workspace
-  shutdown and replaces a closed mux on demand. [Network](network.md) describes release on
-  last session exit. Keep workspace lifetime for this migration and reconcile the docs
-  and lifecycle test together.
+The SSH and Yamux adapters share [launch.run](../cmd/ssho-pty/session.go). Separate data
+and control streams allow input half-close, cancellation during backpressure and output
+drain after exit.
 
 ### Isolate blocking operations in a separate change
 

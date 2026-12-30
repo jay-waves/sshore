@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json/jsontext"
-	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -210,9 +208,11 @@ func (t *daemonResourceTask) expired() bool {
 func (s *daemonTasks) resourcesForHost(host string) []TaskID {
 	var ids []TaskID
 	for _, task := range s.resourceTasks() {
+		task.mu.Lock()
 		if task.record.Host == host {
 			ids = append(ids, task.record.UID)
 		}
+		task.mu.Unlock()
 	}
 	return ids
 }
@@ -358,138 +358,85 @@ func (s *daemonTasks) stopTaskBatch(ids []TaskID) ([]string, error) {
 }
 
 func runDaemonResource(c net.Conn, config resourceConfig, tasks *daemonTasks) (result error) {
-	enc := jsontext.NewEncoder(c)
-	var writeMu sync.Mutex
-	write := func(value any) error {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		return json.MarshalEncode(enc, value)
-	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := newResourceClient(ctx, c, cancel)
+	record := config.resource()
 	defer func() {
 		if result != nil {
-			logutil.WithID(tasks.log, config.UID.String()).Error(fmt.Sprintf("%s request failed", config.kind()), "error", result)
-			_ = write(resourceStartup{Type: "error", Error: result.Error()})
+			logutil.WithID(tasks.log, record.UID.String()).Error(fmt.Sprintf("%s request failed", record.Kind), "error", result)
+			_ = client.write(resourceStartup{Type: "error", Error: result.Error()})
 		}
 	}()
-
-	config.UID = 0
 	if config.Tunnel != nil && !config.Tunnel.Reverse {
 		return errors.New("only reverse tunnels run in the daemon")
 	}
-	config.AccountID = tasks.accountID
-	record := config.resource()
 	if record.Kind == "" {
 		return errors.New("invalid resource configuration")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	stopDeadline := context.AfterFunc(ctx, func() { _ = c.SetReadDeadline(time.Now()) })
-	defer stopDeadline()
 	task, err := tasks.registerResource(record, cancel)
 	if err != nil {
 		return err
 	}
-	config.UID = task.record.UID
+	record.UID = task.record.UID
 
 	defer tasks.finishResource(task)
-	defer func() { _ = c.SetReadDeadline(time.Now()) }()
-	log := newDiagnosticWriter(logutil.WithID(tasks.log, config.UID.String()), config.kind())
+	log := newDiagnosticWriter(logutil.WithID(tasks.log, record.UID.String()), record.Kind)
 	defer log.Flush()
-	replies := make(chan resourceStartupReply)
-	go func() {
-		dec := jsontext.NewDecoder(c)
-		for {
-			var reply resourceStartupReply
-			if err := json.UnmarshalDecode(dec, &reply); err != nil {
-				cancel()
-				return
-			}
-			select {
-			case replies <- reply:
-			case <-ctx.Done():
-				clear(reply.Secret)
-				return
-			}
-			if reply.Type == "commit" {
-				return
-			}
-		}
-	}()
-	prompt := func(promptCtx context.Context, text string) ([]byte, error) {
-		if len(text) > maxSSHPrompt {
-			return nil, fmt.Errorf("invalid SSH prompt")
-		}
-		if err := write(resourceStartup{Type: "prompt", Prompt: text}); err != nil {
-			return nil, err
-		}
-		select {
-		case reply := <-replies:
-			if reply.Type != "prompt-reply" {
-				clear(reply.Secret)
-				return nil, errors.New("invalid prompt reply")
-			}
-			if reply.Error != "" {
-				clear(reply.Secret)
-				return nil, fmt.Errorf("SSH prompt failed: %s", reply.Error)
-			}
-			if len(reply.Secret) > maxSSHResponse {
-				clear(reply.Secret)
-				return nil, fmt.Errorf("invalid SSH secret response")
-			}
-			return reply.Secret, nil
-		case <-promptCtx.Done():
-			return nil, promptCtx.Err()
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	handoff := func(record Resource, mount *registeredMount, stop resourceStop) error {
-		return tasks.handoffResource(ctx, c, write, task, record, mount, replies, stop)
-	}
+	launch := workerLaunch{directory: config.Directory, env: config.Env, log: log, prompt: client.prompt}
+	var worker *runningWorker
+	var mount *registeredMount
 	if config.Tunnel != nil {
-		return runReverseTun(ctx, config, log, handoff, prompt)
+		ip, w, startErr := startReverseTunnel(ctx, launch, *config.Tunnel)
+		if startErr != nil {
+			return startErr
+		}
+		worker, record.HostIP = w, ip.String()
+	} else {
+		worker, mount, err = tasks.startNativeMount(ctx, launch, *config.Mount, &record)
+		if err != nil {
+			return err
+		}
 	}
-	return tasks.runNativeMount(ctx, config, log, handoff, prompt)
+	if err := task.commit(ctx, client, worker, record, mount); err != nil {
+		cancel()
+		worker.wait()
+		return err
+	}
+	logutil.WithID(tasks.log, record.UID.String()).Info(fmt.Sprintf("%s started", record.Kind))
+	return worker.wait()
 }
 
-func (s *daemonTasks) handoffResource(ctx context.Context, c net.Conn, write func(any) error, task *daemonResourceTask, ready Resource, mount *registeredMount, ack <-chan resourceStartupReply, stop resourceStop) error {
-	task.mu.Lock()
-	task.record.Detail, task.record.Remote, task.record.Mountpoint = ready.Detail, ready.Remote, ready.Mountpoint
-	task.record.RemoteHome = ready.RemoteHome
-	task.record.PeerHostname = ready.PeerHostname
-	task.record.HostIP = ready.HostIP
-	task.record.WindowsPaths = ready.WindowsPaths
-	record := task.record
-	task.mu.Unlock()
-	if err := write(resourceStartup{Type: "ready"}); err != nil {
+func (task *daemonResourceTask) commit(ctx context.Context, client *resourceClient, worker *runningWorker, record Resource, mount *registeredMount) error {
+	if err := client.awaitCommit(ctx, worker); err != nil {
+		return err
+	}
+	if err := task.publish(ctx, worker, record, mount); err != nil {
+		return err
+	}
+	// A lost final reply cannot undo a committed task.
+	_ = client.write(resourceStartup{Type: "started", Resource: record})
+	_ = client.conn.Close()
+	return nil
+}
+
+// The host reservation is visible during startup. Publish the usable resource
+// and replace startup cancellation with its normal stop operation together.
+func (t *daemonResourceTask) publish(ctx context.Context, worker *runningWorker, record Resource, mount *registeredMount) error {
+	t.stopMu.Lock()
+	defer t.stopMu.Unlock()
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	select {
-	case reply := <-ack:
-		clear(reply.Secret)
-		if reply.Type != "commit" {
-			return errors.New("expected resource commit")
-		}
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(10 * time.Second):
-		return fmt.Errorf("resource startup acknowledgement timed out")
+	case <-worker.done:
+		return worker.startupError()
+	default:
 	}
-	task.stopMu.Lock()
-	if ctx.Err() != nil {
-		task.stopMu.Unlock()
-		return fmt.Errorf("resource stopped during startup")
-	}
-	task.stop = stop
-	task.mu.Lock()
-	task.mount = mount
-	task.mu.Unlock()
-	task.stopMu.Unlock()
-
-	logutil.WithID(s.log, record.UID.String()).Info(fmt.Sprintf("%s started", record.Kind))
-	// The daemon owns the committed task even if the initiator loses its reply.
-	_ = write(resourceStartup{Type: "started", Resource: record})
-	_ = c.Close()
+	t.stop = worker.stop
+	t.mu.Lock()
+	t.record, t.mount = record, mount
+	t.mu.Unlock()
 	return nil
 }
 

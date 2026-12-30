@@ -12,7 +12,6 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -214,36 +213,31 @@ func validateMountConfig(o mountOptions) error {
 	return nil
 }
 
-func (tasks *daemonTasks) runNativeMount(parent context.Context, config resourceConfig, log io.Writer, handoff resourceHandoff,
-	prompt func(context.Context, string) ([]byte, error)) (result error) {
-
-	o := *config.Mount
+func (tasks *daemonTasks) startNativeMount(parent context.Context, launch workerLaunch, o mountOptions, record *Resource) (running *runningWorker, mount *registeredMount, result error) {
 	if err := validateMountConfig(o); err != nil {
-		return err
+		return nil, nil, err
 	}
-	record := config.resource()
 	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
+	var started *exec.Cmd
 	timeout := time.Duration(o.StartupTimeoutNanos)
 	if timeout == 0 {
 		timeout = defaultMountIOTimeout
 	}
-	expired := make(chan struct{})
-	deadline := time.AfterFunc(timeout, func() {
-		close(expired)
-		cancel()
-	})
+	deadline := time.AfterFunc(timeout, cancel)
 	defer func() {
-		deadline.Stop()
-		select {
-		case <-expired:
-			result = fmt.Errorf("mount startup timed out after %s (including SSH authentication)", timeout)
-		default:
+		if running == nil {
+			if !deadline.Stop() {
+				result = fmt.Errorf("mount startup timed out after %s (including SSH authentication)", timeout)
+			}
+			cancel()
+			if started != nil {
+				started.Wait()
+			}
 		}
 	}()
 	dest, err := sshio.ResolveDirectDestination(ctx, sshio.Options{Host: o.Host, Args: o.SSH, Directory: o.SSHDirectory})
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	reverse := o.LocalSource != ""
 	name := "ssho-mount"
@@ -257,105 +251,101 @@ func (tasks *daemonTasks) runNativeMount(parent context.Context, config resource
 	}
 	worker, err := nativeWorkerPath(name)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	nativeHandoff, err := sshio.PrepareNativeWorkerHandoff(ctx, dest, prompt, workerOptions)
+	nativeHandoff, err := sshio.PrepareNativeWorkerHandoff(ctx, dest, launch.prompt, workerOptions)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	defer nativeHandoff.Clear()
 	cmd := exec.CommandContext(ctx, worker, nativeHandoff.Args...)
 	sys.DetachWorker(cmd)
-	cmd.Dir, cmd.Env, cmd.Stderr = config.Directory, config.Env, log
+	cmd.Dir, cmd.Env, cmd.Stderr = launch.directory, launch.env, launch.log
 	input, err := cmd.StdinPipe()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	defer input.Close()
+
 	output, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		input.Close()
+		return nil, nil, err
 	}
 	if err := cmd.Start(); err != nil {
-		return err
+		return nil, nil, err
 	}
-	defer func() {
-		if cmd.ProcessState == nil {
-			cancel()
-			cmd.Wait()
-		}
-	}()
+	started = cmd
 	if _, err := io.Copy(input, nativeHandoff.Stdin()); err != nil {
-		return err
+		return nil, nil, err
 	}
 	nativeHandoff.Clear()
-	if reverse {
-		peer := PeerTask{AccountID: config.AccountID, UID: config.UID, ProtocolVersion: protocolVersion,
-			Kind: "mount", Detail: localHostname(), ReadOnly: o.ReadOnly}
-		if err := writeControlJSONLimit(input, dialRequest{Operation: "mount", ProtocolVersion: protocolVersion, Mount: &peer}, maxRemoteTaskSize); err != nil {
-			return err
-		}
-	}
 	scanner := bufio.NewScanner(output)
 	scanner.Buffer(nil, 8192)
-	if !scanner.Scan() {
-		return fmt.Errorf("native mount failed before preparation")
+	mount, err = tasks.prepareMount(ctx, o, record, launch.directory, dest, input, scanner)
+	if err != nil {
+		if scanErr := scanner.Err(); scanErr != nil {
+			return nil, nil, fmt.Errorf("%v: %w", err, scanErr)
+		}
+		return nil, nil, err
 	}
-	if reverse {
+	if !deadline.Stop() {
+		return nil, nil, context.DeadlineExceeded
+	}
+	// Closing stdin stops the worker even during SSH reconnect backoff.
+	return watchWorker(cmd, output, cancel, input.Close), mount, nil
+}
+
+func (tasks *daemonTasks) prepareMount(ctx context.Context, o mountOptions, record *Resource, directory string, dest sshio.Destination, input io.Writer, scanner *bufio.Scanner) (*registeredMount, error) {
+	if o.LocalSource != "" {
+		peer := PeerTask{AccountID: tasks.accountID, UID: record.UID, ProtocolVersion: protocolVersion,
+			Kind: "mount", Detail: localHostname(), ReadOnly: o.ReadOnly}
+		if err := writeControlJSONLimit(input, dialRequest{Operation: "mount", ProtocolVersion: protocolVersion, Mount: &peer}, maxRemoteTaskSize); err != nil {
+			return nil, err
+		}
+	}
+
+	if !scanner.Scan() {
+		return nil, fmt.Errorf("native mount failed before preparation")
+	}
+	if o.LocalSource != "" {
 		point, ok := strings.CutPrefix(scanner.Text(), "ready ")
 		if !ok || point == "" || strings.ContainsAny(point, "\x00\r\n") {
-			return fmt.Errorf("invalid reverse mount point")
-		}
-		if !deadline.Stop() {
-			<-expired
-			return context.DeadlineExceeded
+			return nil, fmt.Errorf("invalid reverse mount point")
 		}
 		record.Remote, record.Mountpoint = o.LocalSource, point
-		if err := handoff(record, nil, input.Close); err != nil {
-			return err
-		}
-		return cmd.Wait()
+		return nil, nil
 	}
 	fields := strings.Fields(scanner.Text())
 	if len(fields) != 4 || fields[0] != "prepare" || net.ParseIP(fields[2]) == nil ||
 		(fields[3] != "windows" && fields[3] != "unix") {
-		return fmt.Errorf("invalid native mount preparation")
+		return nil, fmt.Errorf("invalid native mount preparation")
 	}
 	hostname, address, windows := fields[1], fields[2], fields[3] == "windows"
 	if !scanner.Scan() || !validMountRoot(scanner.Text()) {
-		return fmt.Errorf("invalid remote home")
+		return nil, fmt.Errorf("invalid remote home")
 	}
 	record.RemoteHome = path.Clean(scanner.Text())
 	if !scanner.Scan() || !validMountRoot(scanner.Text()) {
-		return fmt.Errorf("invalid remote root")
+		return nil, fmt.Errorf("invalid remote root")
 	}
 	root := path.Clean(scanner.Text())
 	if err := tasks.prepareHostMount(record.UID, hostname, address, root, windows); err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := io.WriteString(input, "mount\n"); err != nil {
-		return err
+		return nil, err
 	}
 	if !scanner.Scan() || !strings.HasPrefix(scanner.Text(), "ready ") {
-		return fmt.Errorf("native mount did not become ready")
-	}
-	if !deadline.Stop() {
-		<-expired
-		return context.DeadlineExceeded
+		return nil, fmt.Errorf("native mount did not become ready")
 	}
 	dest.PeerIP = address
 	record.PeerHostname, record.HostIP = hostname, address
 	record.Remote, record.WindowsPaths = root, windows
 	record.Mountpoint = mountPath(strings.TrimPrefix(scanner.Text(), "ready "))
 	if !filepath.IsAbs(record.Mountpoint) {
-		return fmt.Errorf("invalid native mount point")
+		return nil, fmt.Errorf("invalid native mount point")
 	}
-	mount := newRegisteredMount(ctx, o, config.Directory, dest, windows)
-	// Closing the command pipe also stops a worker in reconnect backoff.
-	if err := handoff(record, mount, input.Close); err != nil {
-		return err
-	}
-	return cmd.Wait()
+	return newRegisteredMount(ctx, o, directory, dest, windows), nil
 }
 
 func isMountManagementName(name string) bool {
@@ -651,78 +641,4 @@ func runLeasedMount(cmd *exec.Cmd, lease net.Conn) error {
 		return err
 	}
 	return cmd.Wait()
-}
-
-func (s *daemonTasks) withImportsLocked(source []string) []string {
-	var additions []string
-	var names []string
-	for _, registered := range s.entries {
-		task, ok := registered.(*daemonResourceTask)
-		if !ok {
-			continue
-		}
-		task.mu.Lock()
-		record := task.record
-		task.mu.Unlock()
-		if record.Host == "" {
-			continue
-		}
-		name := strings.ToUpper(record.Host)
-		name = strings.Map(func(r rune) rune {
-			if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' {
-				return r
-			}
-			return '_'
-		}, name)
-		if name == "" {
-			continue
-		}
-		if name[0] >= '0' && name[0] <= '9' {
-			name = "_" + name
-		}
-		if record.Kind == "tunnel" && record.HostIP != "" {
-			if record.Direction == "->" {
-				continue
-			}
-			if record.Remote != "" && record.Remote != "127.0.0.1" {
-				name += "_" + strings.ReplaceAll(record.Remote, ".", "_")
-			}
-			key := name + "_IP"
-			if slices.Contains(names, key) {
-				continue
-			}
-			names = append(names, key)
-			additions = append(additions, key+"="+record.HostIP)
-			continue
-		}
-		if !record.ExposeMountPaths || record.Mountpoint == "" {
-			continue
-		}
-		names = append(names, name, name+"_HOME")
-		additions = append(additions, name+"="+record.Mountpoint)
-		if strings.HasPrefix(record.RemoteHome, "/") {
-			remote := remoteMountPath{root: record.Remote, windows: record.WindowsPaths}
-			if relative, ok := remote.Rel(record.RemoteHome); ok {
-				additions = append(additions, name+"_HOME="+remote.Local(record.Mountpoint, relative))
-			}
-		}
-	}
-	if len(names) == 0 {
-		return source
-	}
-	env := make([]string, 0, len(source)+len(additions))
-	for _, item := range source {
-		key, _, _ := strings.Cut(item, "=")
-		remove := false
-		for _, name := range names {
-			if strings.EqualFold(key, name) {
-				remove = true
-				break
-			}
-		}
-		if !remove {
-			env = append(env, item)
-		}
-	}
-	return append(env, additions...)
 }

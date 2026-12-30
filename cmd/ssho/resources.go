@@ -8,7 +8,10 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
+	"net"
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	logutil "github.com/jay-waves/sshore/internal/log"
@@ -41,47 +44,27 @@ type resourceStartupReply struct {
 	Error  string `json:"error,omitempty"`
 }
 
-type resourceHandoff func(Resource, *registeredMount, resourceStop) error
-
 type resourceConfig struct {
 	Directory string
 	Env       []string
-	UID       TaskID `json:",omitzero"`
-	AccountID string `json:"account_id,omitempty"`
 	Mount     *mountOptions
 	Tunnel    *tunConfig
 }
 
 func (c resourceConfig) resource() Resource {
-	record := Resource{UID: c.UID, Kind: c.kind()}
-	switch record.Kind {
-	case "mount":
-		m := c.Mount
-		record.Host, record.ReadOnly, record.Direction = m.Host, m.ReadOnly, "<-"
-		record.ExposeMountPaths = m.ExposeMountPaths
-		if m.LocalSource != "" {
-			record.Direction = "->"
-		}
-	case "tunnel":
-		n := c.Tunnel
-		record.Host, record.Direction = n.Host, "<-"
-		record.Remote = n.Target.String()
-		record.Detail = n.Target.String() + ":" + n.Protocol
-		if n.Reverse {
-			record.Direction = "->"
-		}
-	}
-	return record
-}
-
-func (c resourceConfig) kind() string {
 	switch {
 	case c.Mount != nil && c.Tunnel == nil:
-		return "mount"
+		m := c.Mount
+		direction := "<-"
+		if m.LocalSource != "" {
+			direction = "->"
+		}
+		return Resource{Kind: "mount", Host: m.Host, ReadOnly: m.ReadOnly, Direction: direction, ExposeMountPaths: m.ExposeMountPaths}
 	case c.Tunnel != nil && c.Mount == nil:
-		return "tunnel"
+		n := c.Tunnel
+		return Resource{Kind: "tunnel", Host: n.Host, Direction: "->", Remote: n.Target.String(), Detail: n.Target.String() + ":" + n.Protocol}
 	default:
-		return ""
+		return Resource{}
 	}
 }
 
@@ -207,4 +190,165 @@ func reportResourceStartup(record Resource) {
 		}
 	}
 	logutil.New(os.Stdout).Info(fmt.Sprintf("Started %s/%s: %s", record.Kind, record.UID, cleanText(detail)))
+}
+
+func (s *daemonTasks) withImportsLocked(source []string) []string {
+	var additions []string
+	var names []string
+	for _, registered := range s.entries {
+		task, ok := registered.(*daemonResourceTask)
+		if !ok {
+			continue
+		}
+		task.mu.Lock()
+		record := task.record
+		task.mu.Unlock()
+		if record.Host == "" {
+			continue
+		}
+		name := strings.ToUpper(record.Host)
+		name = strings.Map(func(r rune) rune {
+			if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' {
+				return r
+			}
+			return '_'
+		}, name)
+		if name == "" {
+			continue
+		}
+		if name[0] >= '0' && name[0] <= '9' {
+			name = "_" + name
+		}
+		if record.Kind == "tunnel" && record.HostIP != "" {
+			if record.Direction == "->" {
+				continue
+			}
+			if record.Remote != "" && record.Remote != "127.0.0.1" {
+				name += "_" + strings.ReplaceAll(record.Remote, ".", "_")
+			}
+			key := name + "_IP"
+			if slices.Contains(names, key) {
+				continue
+			}
+			names = append(names, key)
+			additions = append(additions, key+"="+record.HostIP)
+			continue
+		}
+		if !record.ExposeMountPaths || record.Mountpoint == "" {
+			continue
+		}
+		names = append(names, name, name+"_HOME")
+		additions = append(additions, name+"="+record.Mountpoint)
+		if strings.HasPrefix(record.RemoteHome, "/") {
+			remote := remoteMountPath{root: record.Remote, windows: record.WindowsPaths}
+			if relative, ok := remote.Rel(record.RemoteHome); ok {
+				additions = append(additions, name+"_HOME="+remote.Local(record.Mountpoint, relative))
+			}
+		}
+	}
+	if len(names) == 0 {
+		return source
+	}
+	env := make([]string, 0, len(source)+len(additions))
+	for _, item := range source {
+		key, _, _ := strings.Cut(item, "=")
+		remove := false
+		for _, name := range names {
+			if strings.EqualFold(key, name) {
+				remove = true
+				break
+			}
+		}
+		if !remove {
+			env = append(env, item)
+		}
+	}
+	return append(env, additions...)
+}
+
+// resourceClient is the initiating CLI. Only the daemon speaks its startup protocol.
+type resourceClient struct {
+	conn    net.Conn
+	enc     *jsontext.Encoder
+	replies chan resourceStartupReply
+}
+
+func newResourceClient(ctx context.Context, c net.Conn, cancel context.CancelFunc) *resourceClient {
+	client := &resourceClient{conn: c, enc: jsontext.NewEncoder(c), replies: make(chan resourceStartupReply)}
+	go func() {
+		stop := context.AfterFunc(ctx, func() { _ = c.SetReadDeadline(time.Now()) })
+		defer stop()
+		dec := jsontext.NewDecoder(c)
+		for {
+			var reply resourceStartupReply
+			if err := json.UnmarshalDecode(dec, &reply); err != nil {
+				cancel()
+				return
+			}
+			select {
+			case client.replies <- reply:
+			case <-ctx.Done():
+				clear(reply.Secret)
+				return
+			}
+			if reply.Type == "commit" {
+				return
+			}
+		}
+	}()
+	return client
+}
+
+func (client *resourceClient) write(value resourceStartup) error {
+	return json.MarshalEncode(client.enc, value)
+}
+
+func (client *resourceClient) prompt(ctx context.Context, text string) ([]byte, error) {
+	if len(text) > maxSSHPrompt {
+		return nil, fmt.Errorf("invalid SSH prompt")
+	}
+	if err := client.write(resourceStartup{Type: "prompt", Prompt: text}); err != nil {
+		return nil, err
+	}
+	select {
+	case reply := <-client.replies:
+		if reply.Type != "prompt-reply" {
+			clear(reply.Secret)
+			return nil, errors.New("invalid prompt reply")
+		}
+		if reply.Error != "" {
+			clear(reply.Secret)
+			return nil, fmt.Errorf("SSH prompt failed: %s", reply.Error)
+		}
+		if len(reply.Secret) > maxSSHResponse {
+			clear(reply.Secret)
+			return nil, fmt.Errorf("invalid SSH secret response")
+		}
+		return reply.Secret, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (client *resourceClient) awaitCommit(ctx context.Context, worker *runningWorker) error {
+	const timeout = 10 * time.Second
+	_ = client.conn.SetWriteDeadline(time.Now().Add(timeout))
+	if err := client.write(resourceStartup{Type: "ready"}); err != nil {
+		return err
+	}
+	select {
+	case reply := <-client.replies:
+		clear(reply.Secret)
+		if reply.Type != "commit" {
+			return errors.New("expected resource commit")
+		}
+	case <-worker.done:
+		return worker.startupError()
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(timeout):
+		return errors.New("resource startup acknowledgement timed out")
+	}
+
+	return nil
 }
