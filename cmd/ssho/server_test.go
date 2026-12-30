@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"testing"
 	"time"
 
@@ -39,6 +40,14 @@ func TestWorkspace(t *testing.T) {
 		t.Skip("set SSHO_TEST_WINDOWS_CLIENT")
 	}
 	exe, _ := os.Executable()
+	if runtime.GOOS == "linux" {
+		// The login shell launcher selects flags by executable name.
+		link := filepath.Join(t.TempDir(), "sh")
+		if err := os.Symlink(exe, link); err != nil {
+			t.Fatal(err)
+		}
+		exe = link
+	}
 	t.Setenv("SHELL", exe)
 	t.Setenv("SSHO_WORKSPACE_FIXTURE", "1")
 	hub := newWorkspace(&daemonTasks{}, "machine", filepath.Join(filepath.Dir(path), "ssho-pty"+filepath.Ext(path)))
@@ -100,7 +109,7 @@ func TestWorkspace(t *testing.T) {
 			}
 			if id != 0 && refs[id].ID == 0 {
 				if f.MachineID != "machine" || f.ID&15 != 1 {
-					t.Fatalf("invalid shell reference %v", f.TaskRef)
+					t.Fatalf("invalid shell reference %v in %s: %s %s", f.TaskRef, f.Op, f.Failure, f.Data)
 				}
 				refs[id] = f.TaskRef
 			}

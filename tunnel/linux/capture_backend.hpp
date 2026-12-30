@@ -66,10 +66,7 @@ struct listener {
             config.virtual_ip = {127, 9, u8(setup.slot >> 8), u8(setup.slot)};
         }
         if (config.virtual_ip[0]) {
-            // The capture process selects its own account. Neither the caller nor
-            // the SSH peer can name a different cgroup.
-            auto group = "/sys/fs/cgroup/user.slice/user-" + std::to_string(getuid()) + ".slice";
-            capture = std::make_shared<capture_type>(group, config.listener_port);
+            capture = std::make_shared<capture_type>(config.listener_port);
             if (auto error = capture->update_destination(config.virtual_ip, config.setup.mask(), true);
                 error)
                 return error;

@@ -59,7 +59,11 @@ func runTunnelSSH(t *testing.T, scenario, capture, forward string) {
 	}
 	cmd, sshd := nativeSSHCommand(t, ctx, worker)
 	check(sshd.SetDeadline(deadline))
-	cmd.Args = append(cmd.Args, "--no-reconnect", "--protocol", "tcp", "--target-host", "127.0.0.1")
+	protocol := "tcp"
+	if live {
+		protocol = "dns" // Both TCP and UDP on the same virtual address.
+	}
+	cmd.Args = append(cmd.Args, "--no-reconnect", "--protocol", protocol, "--target-host", "127.0.0.1")
 	if live {
 		cmd.Args = append(cmd.Args, "--resource", strings.Repeat("a", 64))
 	} else {
@@ -116,8 +120,21 @@ func runTunnelSSH(t *testing.T, scenario, capture, forward string) {
 				t.Fatalf("invalid capture address %q", line)
 			}
 			address = net.JoinHostPort(host, fmt.Sprint(target.Addr().(*net.TCPAddr).Port))
+			checkCapturedUDP(t, host)
 		} else if strings.TrimSpace(line) != "READY" {
 			t.Fatalf("forward readiness %q", line)
+		}
+		// An optional probe running as a different account must reach a
+		// local listener on the same address without entering the tunnel.
+		if probe := os.Getenv("SSHO_TEST_EBPF_OTHER_CLIENT"); live && probe != "" {
+			localOnly, err := net.Listen("tcp4", address)
+			check(err)
+			defer localOnly.Close()
+			check(localOnly.(*net.TCPListener).SetDeadline(time.Now().Add(3 * time.Second)))
+			check(exec.CommandContext(ctx, probe, address).Run())
+			direct, err := localOnly.Accept()
+			check(err)
+			direct.Close()
 		}
 		client, err := net.DialTimeout("tcp4", address, time.Second)
 		check(err)
@@ -156,5 +173,51 @@ func runTunnelSSH(t *testing.T, scenario, capture, forward string) {
 		reused, err := net.Listen("tcp4", local.Addr().String())
 		check(err)
 		reused.Close()
+	}
+}
+
+// Connected UDP uses connect4, while WriteToUDP uses sendmsg4.
+func checkCapturedUDP(t *testing.T, host string) {
+	t.Helper()
+	target, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	dst := &net.UDPAddr{IP: net.ParseIP(host), Port: target.LocalAddr().(*net.UDPAddr).Port}
+	for _, connected := range []bool{false, true} {
+		var client *net.UDPConn
+		if connected {
+			client, err = net.DialUDP("udp4", nil, dst)
+		} else {
+			client, err = net.ListenUDP("udp4", nil)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		deadline := time.Now().Add(2 * time.Second)
+		target.SetDeadline(deadline)
+		client.SetDeadline(deadline)
+		if connected {
+			_, err = client.Write([]byte("query"))
+		} else {
+			_, err = client.WriteToUDP([]byte("query"), dst)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf [32]byte
+		n, from, err := target.ReadFromUDP(buf[:])
+		if err != nil || string(buf[:n]) != "query" {
+			t.Fatalf("UDP connected=%t request: %q %v", connected, buf[:n], err)
+		}
+		if _, err := target.WriteToUDP([]byte("reply"), from); err != nil {
+			t.Fatal(err)
+		}
+		n, from, err = client.ReadFromUDP(buf[:])
+		if err != nil || string(buf[:n]) != "reply" || from.String() != dst.String() {
+			t.Fatalf("UDP connected=%t reply: %q from %v, want %v: %v", connected, buf[:n], from, dst, err)
+		}
 	}
 }

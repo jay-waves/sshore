@@ -91,12 +91,13 @@ void ssho_bpf_close(struct redirect *r) {
     delete r;
 }
 
-int ssho_bpf_open(const char *path, uint16_t port, struct redirect **out) {
+int ssho_bpf_open(uint16_t port, struct redirect **out) {
     int error, cfg;
     uint32_t key = 0;
-    config_value config{htonl(INADDR_LOOPBACK), htons(port)};
+    // Only the local account can select the capture identity.
+    config_value config{htonl(INADDR_LOOPBACK), htons(port), getuid()};
     bpf_program *prog = nullptr;
-    int fd = open(path, O_DIRECTORY | O_CLOEXEC);
+    int fd = open("/sys/fs/cgroup", O_DIRECTORY | O_CLOEXEC);
     if (fd < 0)
         return errno;
     auto r = new (std::nothrow) redirect{};

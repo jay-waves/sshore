@@ -51,6 +51,11 @@ export both variables before the first configure. For an existing build, reconfi
 Regenerate the embedded BPF object with Clang after editing
 [`tunnel/linux/bpf/tunless.bpf.c`](tunnel/linux/bpf/tunless.bpf.c).
 
+```sh
+clang -O2 -g -target bpf -fdebug-prefix-map="$PWD"=. -c tunnel/linux/bpf/tunless.bpf.c \
+  -o tunnel/linux/bpf/tunless_bpf.o
+```
+
 For an experimental musl build, use a separate build tree and a musl sysroot with target
 dependencies. Point pkg-config at the target's package metadata.
 
@@ -184,7 +189,9 @@ Set `SSHO_TEST_EXEC_SERVICE` if the current build is outside PATH, for example
 To exercise the Linux eBPF backend in the SSH tunnel suite, set
 `SSHO_TEST_EBPF_CAPTURE` to a capture worker with the [package capabilities](packaging/linux/postinstall.sh).
 Set `SSHO_CAPTURE` and `SSHO_FORWARD` to the native workers and run
-`go test -tags integration -run '^TestTunnelSSH$/^ebpf$' ./tests/integration` in the user slice.
+`go test -tags integration -run '^TestTunnelSSH$/^ebpf$' ./tests/integration` from any cgroup.
+Optionally set `SSHO_TEST_EBPF_OTHER_CLIENT` to a probe that connects to its single
+`host:port` argument as another UID. The test verifies that it reaches a local listener.
 
 ### WSL integration
 

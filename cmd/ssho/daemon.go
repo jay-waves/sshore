@@ -202,9 +202,6 @@ func runDaemon() (result error) {
 		return err
 	}
 	defer owner.Close()
-	// All local PTY workers inherit this scope. A pre-delegated daemon can
-	// still run shells without a user bus, so let the worker check access.
-	scopeErr := sys.DelegateDaemonScope()
 	path := filepath.Join(dir, "daemon.json")
 	// Withdraw a stale endpoint under the owner lock before publishing ours.
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -229,9 +226,6 @@ func runDaemon() (result error) {
 	}
 	defer log.Close()
 	logger := logutil.New(log)
-	if scopeErr != nil {
-		logger.Warn("could not request delegated user scope", "error", scopeErr)
-	}
 	tasks := &daemonTasks{idle: make(chan struct{}, 1), log: logger, accountID: record.UID}
 	activity := &daemonActivity{tasks: tasks, record: record, host: localHostInfo()}
 	if err = activity.history.load(record.Directory); err != nil {

@@ -32,10 +32,10 @@ cmake --preset ssho
 cmake --build --preset ssho
 ```
 
-On Linux, the daemon uses a writable delegated subtree or requests a
-delegated scope from the systemd user manager. Mount and network
-operations can still run when shell delegation is unavailable. See
-[platform work in progress](TODO.md#platform-gaps).
+The Linux package launcher uses the current cgroup when delegated. Otherwise, on systemd
+hosts it requests a user scope for the PTY worker. Standalone binaries and non-systemd
+hosts need a writable delegated subtree from their launcher. Mounts and tunnels do not
+need PTY delegation.
 
 ## SSH compatibility
 

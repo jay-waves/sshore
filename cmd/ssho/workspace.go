@@ -100,7 +100,7 @@ func (w *workspace) start(v *frontend, screen bool, launch LaunchContext) error 
 		session.Close()
 		return err
 	}
-	s := &shell{Session: session, info: info, program: strings.Join(launch.Command, " "), hosted: v.remote, id: uint32(id), screen: screen, events: w.events, done: w.done}
+	s := &shell{Session: session, exited: make(chan struct{}), info: info, program: strings.Join(launch.Command, " "), hosted: v.remote, id: uint32(id), screen: screen, events: w.events, done: w.done}
 	new(domain).push(s)
 	w.tasks.mu.Lock()
 	if w.tasks.draining {

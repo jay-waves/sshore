@@ -14,6 +14,8 @@ else()
     find_library(LIBBPF_LIBRARY NAMES bpf libbpf.so.1 REQUIRED)
     target_sources(ssho-capture PRIVATE
         posix/capture_main.cpp linux/ebpf.cpp linux/ebpf_tunnel.cpp)
+    set_property(SOURCE linux/ebpf.cpp APPEND PROPERTY OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/linux/bpf/tunless_bpf.o")
     target_compile_definitions(ssho-capture PRIVATE
         SSHO_BPF_OBJECT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/linux/bpf/tunless_bpf.o")
     target_link_libraries(ssho-capture PRIVATE Threads::Threads "${LIBBPF_LIBRARY}")

@@ -47,7 +47,7 @@ static_assert(sizeof(ssho_udp_input) == 48);
 static_assert(sizeof(ssho_udp_reply) == 48);
 
 int ssho_listen_pair(uint16_t port, int *fds);
-int ssho_bpf_open(const char *path, uint16_t port, redirect **out);
+int ssho_bpf_open(uint16_t port, redirect **out);
 void ssho_bpf_close(redirect *redirect);
 int ssho_bpf_update(redirect *redirect, const uint8_t *ip, uint8_t protocol, int enabled);
 int ssho_bpf_resolve(redirect *redirect, const uint8_t *ip, uint16_t relay_port, ssho_route *route);
@@ -71,7 +71,7 @@ struct ebpf_udp_datagram {
 
 class ebpf_tunnel final {
 public:
-    ebpf_tunnel(str cgroup_path, uint16_t relay_port);
+    explicit ebpf_tunnel(uint16_t relay_port);
     ~ebpf_tunnel();
 
     ebpf_tunnel(const ebpf_tunnel &) = delete;

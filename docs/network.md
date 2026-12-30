@@ -110,7 +110,10 @@ Connecting to port 3000 on that address reaches port 3000 on the destination.
 - **Reverse.** The peer runs `ssho-capture` and the client fixes the local destination.
   The peer cannot choose a different destination for each flow.
 
-The capture worker uses WinDivert on Windows or eBPF scoped to the user's cgroup on Linux.
+The capture worker uses WinDivert on Windows or eBPF on Linux.
+Linux attaches to the cgroup v2 root. TCP connect and UDP connect/send hooks check the
+calling task's real UID against the capture process's local UID. Reply handling uses
+socket cookies. This covers sessions outside systemd user slices.
 It intercepts only reserved address and protocol pairs. SSH tunnels require direct IPv4
 peers. The [setup exchange](../tunnel/tunnel_start.hpp) checks roles and protocol choices
 before traffic starts. Yamux multiplexes individual flows over the connection.

@@ -14,6 +14,7 @@ static void *(*bpf_map_lookup_elem)(void *map, const void *key) = (void *)BPF_FU
 static long (*bpf_map_update_elem)(void *map, const void *key, const void *value,
                                    __u64 flags) = (void *)BPF_FUNC_map_update_elem;
 static __u64 (*bpf_get_socket_cookie)(void *ctx) = (void *)BPF_FUNC_get_socket_cookie;
+static __u64 (*bpf_get_current_uid_gid)(void) = (void *)BPF_FUNC_get_current_uid_gid;
 static __u64 (*bpf_get_current_pid_tgid)(void) = (void *)BPF_FUNC_get_current_pid_tgid;
 static __u64 (*bpf_get_current_cgroup_id)(void) = (void *)BPF_FUNC_get_current_cgroup_id;
 
@@ -58,6 +59,8 @@ struct {
 } dest4 SEC(".maps");
 
 static __always_inline int imported(__u32 addr, __u32 protocol) {
+    if (__builtin_bswap32(addr) >> 16 != 0x7f09)
+        return 0;
     __u8 *mask = bpf_map_lookup_elem(&dest4, &addr);
     if (!mask)
         return 0;
@@ -70,7 +73,8 @@ static __always_inline int imported(__u32 addr, __u32 protocol) {
 
 static __always_inline struct config_value *config(void) {
     __u32 key = 0;
-    return bpf_map_lookup_elem(&config_map, &key);
+    struct config_value *cfg = bpf_map_lookup_elem(&config_map, &key);
+    return cfg && cfg->uid == (__u32)bpf_get_current_uid_gid() ? cfg : 0;
 }
 
 static __always_inline __u32 relay_address(__u64 cookie) {

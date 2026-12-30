@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTerminalWorkerLifecycle(t *testing.T) {
@@ -47,10 +48,35 @@ func TestTerminalWorkerLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer worker.Release()
+	// A detached job survives PTY hangup. The worker guard must reap it
+	// even when SIGKILL bypasses every Go defer in the worker.
+	marker := filepath.Join(home, "orphan-group")
+	if _, err = a.Write([]byte("setsid sh -c 'cat /proc/self/cgroup > \"" + marker + "\"; exec sleep 60' </dev/null >/dev/null 2>&1 &\n")); err != nil {
+		t.Fatal(err)
+	}
+	var group string
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		data, _ := os.ReadFile(marker)
+		if path, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "0::/"); ok && path != "" {
+			group = filepath.Join("/sys/fs/cgroup", path)
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("detached job did not start")
+		}
+	}
 	if err = worker.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	checkWorkerCrash(t, a, b)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Dir(group)); os.IsNotExist(err) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("worker subtree survived SIGKILL: %s", group)
+		}
+	}
 	c := startWorkerTest(t, w, 49)
 	if old == w.worker {
 		t.Fatal("worker not replaced")

@@ -3,6 +3,7 @@
 struct config_value {
     __u32 listen_ip4;
     __u16 listen_port;
+    __u32 uid;
 };
 
 struct original_value {

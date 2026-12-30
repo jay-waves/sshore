@@ -31,6 +31,7 @@ type options struct {
 	stdio, vsock bool
 	sshPipe      bool
 	interactive  func() error
+	stopGuard    func() error
 	defaults     launch
 }
 
@@ -53,6 +54,9 @@ func run() error {
 		return fmt.Errorf("expected one PTY transport")
 	}
 	conn, err := o.connect()
+	if o.stopGuard != nil {
+		defer o.stopGuard()
+	}
 	if err != nil {
 		return err
 	}

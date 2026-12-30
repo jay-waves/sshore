@@ -11,9 +11,7 @@
 
 namespace ssho {
 
-ebpf_tunnel::ebpf_tunnel(str cgroup_path, uint16_t relay_port) {
-    if (cgroup_path.empty())
-        throw std::invalid_argument("eBPF tunnel requires a cgroup v2 path");
+ebpf_tunnel::ebpf_tunnel(uint16_t relay_port) {
     int sockets[2] = {-1, -1};
     int error = ssho_listen_pair(relay_port, sockets);
     if (error != 0)
@@ -30,7 +28,7 @@ ebpf_tunnel::ebpf_tunnel(str cgroup_path, uint16_t relay_port) {
         tcp_listener_ = udp_socket_ = -1;
         throw std::system_error(error, std::generic_category());
     }
-    error = ssho_bpf_open(cgroup_path.c_str(), ntohs(local.sin_port), &redirect_);
+    error = ssho_bpf_open(ntohs(local.sin_port), &redirect_);
     if (error != 0) {
         close(tcp_listener_);
         close(udp_socket_);

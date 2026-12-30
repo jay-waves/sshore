@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/gob"
+	"errors"
 	"io"
 	"net"
 	"slices"
@@ -71,6 +72,7 @@ type event struct {
 
 type shell struct {
 	*pty.Session
+	exited  chan struct{}
 	info    pty.Info
 	program string
 	hosted  bool
@@ -96,6 +98,7 @@ func (s *shell) Write(b []byte) (int, error) {
 
 func (s *shell) wait() {
 	code, err := s.Wait(s)
+	close(s.exited)
 	result := frame{Op: "exit", Code: code}
 	if err != nil {
 		result.Failure = err.Error()
@@ -159,7 +162,17 @@ func (w *workspace) loop() {
 	}
 }
 
-func (s *shell) stopTask() error { return s.Cancel() }
+func (s *shell) stopTask() error {
+	if err := s.Cancel(); err != nil {
+		return err
+	}
+	select {
+	case <-s.exited:
+		return nil
+	case <-time.After(resourceStopTimeout):
+		return errors.New("timed out waiting for shell exit")
+	}
+}
 
 // Run a short metadata operation on the same loop as navigation.
 func (w *workspace) apply(run func()) {
