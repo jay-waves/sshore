@@ -16,6 +16,7 @@ const (
 	KeyNew
 	KeyConsole
 	KeyAttach
+	KeyLocal
 )
 
 // KeyEvent is either opaque terminal input or a local command, in input order.
@@ -32,6 +33,7 @@ type Keys struct {
 	mouseTail      int
 	reports        []byte
 	forwardReports []byte
+	LocalKey       bool
 	WindowKeys     bool // Also accept n and p for new and previous windows.
 	Bypass         bool
 	Interrupted    bool // Ctrl+C press/repeat outside bracketed paste in the latest Feed.
@@ -152,6 +154,10 @@ func (k *Keys) Feed(data []byte) []KeyEvent {
 		var action KeyAction
 		if plain {
 			switch code {
+			case 'l':
+				if k.LocalKey {
+					action = KeyLocal
+				}
 			case 'n':
 				if k.WindowKeys {
 					action = KeyNew
@@ -182,7 +188,7 @@ func (k *Keys) Feed(data []byte) []KeyEvent {
 		k.prefix = nil
 		flush()
 		events = append(events, KeyEvent{Action: action})
-		return action == KeyConsole || action == KeyAttach || action == KeyDetach || action == KeyNew
+		return action == KeyLocal || action == KeyConsole || action == KeyAttach || action == KeyDetach || action == KeyNew
 	}
 	for i, c := range data {
 		if k.mouseTail > 0 {

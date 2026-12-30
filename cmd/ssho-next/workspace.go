@@ -26,6 +26,7 @@ type workspace struct {
 }
 
 type frontend struct {
+	LaunchContext
 	net.Conn
 	out        *gob.Encoder
 	current    *shell
@@ -53,10 +54,14 @@ func reply(c net.Conn, data []byte, err error) {
 
 func (s *shell) active() bool { return s.owner != nil && s.owner.current == s }
 
+func (s *shell) available(v *frontend) bool {
+	return s != nil && s.top() == s && !s.active() && (s.owner == nil || s.owner == v)
+}
+
 func (w *workspace) latest(v *frontend) *shell {
 	var best *shell
 	for _, s := range w.shells {
-		if s.top() != s || s.active() || s.owner != nil && s.owner != v {
+		if !s.available(v) {
 			continue
 		}
 		if best == nil || s.touched.After(best.touched) {
@@ -66,7 +71,7 @@ func (w *workspace) latest(v *frontend) *shell {
 	return best
 }
 
-func (w *workspace) start(v *frontend, screen bool) error {
+func (w *workspace) start(v *frontend, screen bool, launch LaunchContext) error {
 	session, err := w.worker.NewSession()
 	if err != nil {
 		return err
@@ -75,7 +80,7 @@ func (w *workspace) start(v *frontend, screen bool) error {
 	for w.shells[id] != nil {
 		id = account.TaskNumber(account.ShellKind)
 	}
-	_, err = session.Start(pty.Start{Home: os.Getenv("SSHO_HOME"), ID: fmt.Sprintf("%08x", id), Cols: v.cols, Rows: v.rows, Term: "xterm-256color"})
+	_, err = session.Start(pty.Start{Directory: launch.Directory, Env: launch.Env, Home: os.Getenv("SSHO_HOME"), ID: fmt.Sprintf("%08x", id), Cols: v.cols, Rows: v.rows, Term: "xterm-256color"})
 	if err != nil {
 		session.Close()
 		return err
@@ -98,7 +103,7 @@ func (w *workspace) enter(v *frontend, s *shell) error {
 	if s == v.current {
 		return nil
 	}
-	if (v.current == nil || s.domain != v.current.domain) && (s.top() != s || s.top().active()) {
+	if (v.current == nil || s.domain != v.current.domain) && !s.available(v) {
 		return errBusy
 	}
 	// A failed write must leave both stacks unchanged. Only this event loop
@@ -127,7 +132,7 @@ func (w *workspace) enter(v *frontend, s *shell) error {
 // Return exactly one step. A dead or occupied weak link ends navigation.
 func (w *workspace) restore(v *frontend, back *shell, notice []byte) {
 	v.current = nil
-	if back != nil && back.top() == back && !back.active() && (back.owner == nil || back.owner == v) {
+	if back.available(v) {
 		_ = w.enter(v, back)
 		return
 	}

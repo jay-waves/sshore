@@ -23,7 +23,12 @@ func (l *launch) prepare(command string) error {
 	if l.hosted != "" && !filepath.IsAbs(l.hosted) {
 		return os.ErrInvalid
 	}
-	for _, entry := range os.Environ() {
+	source := l.Env
+	if source == nil {
+		source = os.Environ()
+	}
+	l.Env = make([]string, 0, len(source)+3)
+	for _, entry := range source {
 		k, _, _ := strings.Cut(entry, "=")
 		switch strings.ToUpper(k) {
 		case "SSHO", "SSHORE", "SSHO_ID", "SSHORE_ID", "SSHO_HOME", "SSHORE_HOME", "SSHO_STATE_DIR", "SSHORE_STATE_DIR", "SSHO_WORKER_KEYS":
@@ -48,7 +53,7 @@ func (l *launch) prepare(command string) error {
 	}
 	if l.hosted != "" {
 		path := filepath.Dir(l.hosted)
-		if old := os.Getenv("PATH"); old != "" {
+		if old := sys.EnvValue(source, "PATH"); old != "" {
 			path += string(os.PathListSeparator) + old
 		}
 		l.Env = append(l.Env, "PATH="+path)

@@ -5,24 +5,21 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
+
 	"encoding/gob"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
 	"os"
-	"os/signal"
+
 	"path/filepath"
-	"runtime"
+
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jay-waves/sshore/internal/account"
-	logutil "github.com/jay-waves/sshore/internal/log"
-	"github.com/jay-waves/sshore/internal/pty"
-	"github.com/jay-waves/sshore/internal/sys"
 )
 
 func main() {
@@ -32,78 +29,35 @@ func main() {
 	}
 }
 
-func daemon() error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(filepath.Dir(exe), "ssho-pty")
-	if runtime.GOOS == "windows" {
-		path += ".exe"
-	}
-	worker, err := pty.Dial(path, nil, os.Stderr)
-	if err != nil {
-		return err
-	}
-	defer worker.Close()
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		return err
-	}
-	defer l.Close()
-	dir, err := stateDir()
-	if err != nil {
-		return err
-	}
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	if err = sys.EnsurePrivateStatePath(dir, true); err != nil {
-		return err
-	}
-	lf, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return err
-	}
-	lock := sys.NewFileLock(lf)
-	defer lock.Close()
-	if err = lock.TryLock(); err != nil {
-		return err
-	}
-	machine, err := account.MachineID(filepath.Join(filepath.Dir(dir), "state"), false)
-	if err != nil {
-		return err
-	}
-	key := rand.Text()
-	file := filepath.Join(dir, "endpoint")
-	if err = os.WriteFile(file, []byte(l.Addr().String()+"\n"+key), 0600); err != nil {
-		return err
-	}
-	defer os.Remove(file)
-	logutil.New(os.Stderr).Info("Daemon running.")
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-	context.AfterFunc(ctx, func() { l.Close() })
-	fmt.Printf("%q attach %q\n", filepath.ToSlash(exe), filepath.ToSlash(file))
-	return serve(l, key, machine, worker)
-}
-
 func run(args []string) error {
 	switch {
 	case len(args) == 1 && args[0] == "daemon":
-		return daemon()
+		return daemon(false)
+	case len(args) == 1 && args[0] == "daemon-child":
+		if err := daemon(true); err != nil {
+			fmt.Println(err)
+			return err
+		}
+		return nil
 	case len(args) == 1 && args[0] == "endpoint":
 		return reportEndpoint()
-	case len(args) >= 3 && args[0] == "ssh":
-		return remote(args[1], args[2], args[3:])
+	case len(args) >= 2 && args[0] == "ssh":
+		path := ""
+		options := args[2:]
+		if len(options) > 0 && !strings.HasPrefix(options[0], "-") {
+			path, options = options[0], options[1:]
+		}
+		return remote(args[1], path, options)
 	}
 	var f frame
 	dir, err := stateDir()
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(dir, "endpoint")
+	path := ""
 	switch {
+	case len(args) == 0:
+		f.Op = "attach"
 	case len(args) == 1 && (args[0] == "sh" || args[0] == "shell" || args[0] == "screen"):
 		f.Op = args[0]
 	case len(args) == 2 && (args[0] == "a" || args[0] == "attach"):
@@ -132,25 +86,10 @@ func run(args []string) error {
 			f.ID, err = parseID(args[1])
 		}
 	default:
-		return fmt.Errorf("usage: ssho-next daemon | shell | screen | attach ID|FILE | ssh HOST FILE [SSH options] | pslist | detach [--ttl TIME] | kill ID|--all")
+		return fmt.Errorf("usage: ssho-next daemon | shell | screen | attach ID|FILE | ssh HOST [FILE] [SSH options] | pslist | detach [--ttl TIME] | kill ID|--all")
 	}
 	if err != nil {
 		return err
-	}
-	file, err := os.ReadFile(path)
-	if os.IsNotExist(err) && (f.Op == "shutdown" || f.Op == "list") {
-		fmt.Println("No account daemon is running.")
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if f.Op == "shutdown" {
-		fmt.Fprint(os.Stderr, "Stop all shells? [y/N] ")
-		answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		if a := strings.TrimSpace(answer); a != "y" && a != "kill" {
-			return nil
-		}
 	}
 	if id := os.Getenv("SSHO_ID"); id != "" {
 		switch f.Op {
@@ -167,6 +106,31 @@ func run(args []string) error {
 			if err != nil {
 				return err
 			}
+		}
+	}
+	var file []byte
+	if path != "" {
+		file, err = os.ReadFile(path)
+	} else {
+		create := f.Op == "shell" || f.Op == "sh" || f.Op == "screen" || f.Op == "attach" && f.ID == 0
+		file, err = localEndpoint(dir, create)
+		if err == nil && (create || f.Op == "child" || f.Op == "attach") {
+			f.Directory, err = os.Getwd()
+			f.Env = os.Environ()
+		}
+	}
+	if os.IsNotExist(err) && (f.Op == "shutdown" || f.Op == "list") {
+		fmt.Println("No account daemon is running.")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if f.Op == "shutdown" {
+		fmt.Fprint(os.Stderr, "Stop all shells? [y/N] ")
+		answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		if a := strings.TrimSpace(answer); a != "y" && a != "kill" {
+			return nil
 		}
 	}
 	return connect(file, (&net.Dialer{}).DialContext, &f)

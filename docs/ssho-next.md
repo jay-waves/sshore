@@ -1,10 +1,11 @@
 # ssho-next
 
 Build the optional target with `cmake --build --preset ssho --target ssho-next`.
-Run `ssho-next daemon` in one terminal and `ssho-next shell` in another. The daemon owns
+Run `ssho-next` to attach or start a screen in an empty workspace. Use `ssho-next shell`
+for a temporary shell. Both start the daemon on demand. The daemon owns
 the session stacks. Each stack has at most one foreground client.
-Use a separate `SSHO_HOME` to isolate a daemon. Shells start with the daemon's environment
-and working directory.
+Use a separate `SSHO_HOME` to isolate a daemon. Local shell commands pass their own working
+directory and environment. Keyboard-created windows use the frontend launch context.
 
 Shells appear as `shell/xxxxxxxx`. Both this form and the bare eight hexadecimal digits
 work with `attach` and `kill`. Internally a task reference pairs the account machine ID with
@@ -43,14 +44,19 @@ Detaching at the bottom of a file-based connection
 closes the client. Local shell commands return to the idle screen.
 Keep the endpoint file private. It contains the workspace credential.
 
-For SSH, start the daemon on the target and use
-`ssho-next ssh HOST REMOTE_ENDPOINT_PATH [SSH options]`. The remote account needs
+Use `ssho-next ssh HOST [REMOTE_ENDPOINT_PATH] [SSH options]`. Without a path, the remote
+account starts its daemon on demand. The remote account needs
 `ssho-next` on PATH, a known host key on the client, noninteractive authentication,
 and loopback TCP forwarding. The client reads the endpoint through an SSH exec channel
 and connects through the same SSH login. On transport loss in a persistent stack, it retries after
 1, 2, 4, 8 and then 16 seconds. Ctrl+C cancels. A changed daemon endpoint, missing screen
 or authentication rejection ends recovery. Retries never create replacement shells.
 After explicit detach, run the command again to resume.
+
+In a persistent SSH shell, Ctrl+B l opens a temporary shell on the client machine.
+The SSH connection closes during this visit. Exit or detach the local shell to reconnect
+to the original daemon and task. A busy or missing target ends the visit with an error.
+When running inside another ssho terminal, double Ctrl+B to pass the prefix through.
 
 For the [Windows terminal suite](../tests/integration/client_windows_test.go), set
 `SSHO_TEST_NEXT` and `SSHO_TEST_WINDOWS_CLIENT` to the same absolute ssho-next.exe path.

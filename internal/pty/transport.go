@@ -13,6 +13,7 @@ import (
 )
 
 type Start struct {
+	Env                                         []string
 	ID, Term, Directory, Home, HostedExecutable string
 	Cols, Rows                                  int
 	Command                                     []string

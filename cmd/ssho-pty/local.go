@@ -19,6 +19,7 @@ func (l launch) local(s *pty.Session) {
 		return
 	}
 	ch := localChannel{s.Data, s}
+	l.Env = r.Env
 	l.Size = terminalSize(r.Cols, r.Rows)
 	l.id, l.term, l.Dir, l.home, l.hosted = r.ID, r.Term, r.Directory, r.Home, r.HostedExecutable
 	l.noLogin, l.noProfile = l.noLogin || r.NoLogin, l.noProfile || r.NoProfile

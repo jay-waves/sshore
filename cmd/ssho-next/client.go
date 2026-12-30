@@ -65,6 +65,7 @@ func attach(c net.Conn, request *frame) error {
 	window := size(request.Op)
 	window.TaskRef = request.TaskRef
 	window.Remote = request.Remote
+	window.LaunchContext = request.LaunchContext
 	var pulse <-chan time.Time
 	if request.Remote {
 		ticker := time.NewTicker(heartbeat)
@@ -99,6 +100,8 @@ func attach(c net.Conn, request *frame) error {
 		for _, e := range events {
 			f := frame{TaskRef: current, Data: e.Data}
 			switch e.Action {
+			case term.KeyLocal:
+				return errLocalShell
 			case term.KeyNew:
 				f.Op = "new"
 			case term.KeyAttach:
@@ -181,14 +184,14 @@ func attach(c net.Conn, request *frame) error {
 					request.TaskRef = current
 					request.Op = "ready"
 				}
-				keysState = term.Keys{WindowKeys: true}
+				keysState = term.Keys{WindowKeys: true, LocalKey: request.Remote && f.Persistent}
 				flushKeys = nil
 				term.ResetInputModes()
 				if f.Op == "idle" {
 					if len(f.Data) > 0 {
 						fmt.Printf("Detached from shell/%s\r\n", f.Data)
 					}
-					if fileAttach && len(f.Data) > 0 {
+					if request.returnOnIdle || fileAttach && len(f.Data) > 0 {
 						return nil
 					}
 					fmt.Print(idleScreen(window.Cols, window.Rows))

@@ -14,7 +14,7 @@
 | [dispatch.go](../cmd/ssho-next/dispatch.go) | 接入、切换、管理和输入的准入判断 |
 | [server.go](../cmd/ssho-next/server.go) | 连接认证、事件串行化和 PTY 事件 |
 | [remote.go](../cmd/ssho-next/remote.go) | SSH 登录、原端点校验、心跳和退避 |
-| [main.go](../cmd/ssho-next/main.go) | 命令入口、daemon 启动、endpoint 文件 |
+| [main.go](../cmd/ssho-next/main.go) | 命令入口、连接；[daemon.go](../cmd/ssho-next/daemon.go) 管理启动和 endpoint |
 
 - daemon 管理分段栈，每个 Shell 恰属一个段。只有段底能是 screen。
   普通 Shell 加入当前段。screen 新开持久段，仅记录调用者 ID，禁止跨段级联。
@@ -25,14 +25,14 @@
 - 接管只允许空闲段的栈顶，不能从另一个前台抽走中间层。普通段可并入当前段，
   screen 段维持独立。弱引用目标不存在或不可用时停止，禁止穿过断点继续查找。
 - pslist 仍列平表和总数，标记 screen 和受其保护的 retained 项。pstree 为别名。
-  SSH 自动重连认原 daemon 和持久段的前台 ID。跨主机导航尚未实现。
+  SSH 自动重连认原 daemon 和持久段的前台 ID。远程持久段可按 Ctrl+B l 临时回本机，退出后重新登录原段。
 - 沿用 [internal/pty](../internal/pty)、[ssho-pty](../cmd/ssho-pty)、
   [internal/ssh](../internal/ssh) 和 [internal/term](../internal/term)。
   Worker 进程隔离、ConPTY 句柄处理和 Linux cgroup 回收先保留。
 
 ## 下一轮先做什么
 
-**先定义跨 daemon 的弱返回地址。** 两端可能都有 00000001，地址应包含
+**先验证跨 daemon 的弱返回地址。** 两端可能都有 00000001，地址应包含
 machine_id 和 task_id（沿用原版的 28 位随机数和 4 位类型）。客户端保管连接与重连参数。段内所有权只留在对应 daemon。
 首个验收场景为本地 A → 远程 B → 本地 C，B 与 A 同号。分离 C 返回 B，
 断网恢复 B，退出 B 返回 A。B 已结束或被别人接管时停在断点。
@@ -54,13 +54,13 @@ CLI 扩展前先收敛[命令定义](../cmd/ssho/cli_schema.go)，帮助与解�
 
 ## 目前的风险和缺口
 
-- 新版需要先启动 daemon，SSH 需要远端 endpoint 路径、已信任主机和非交互认证。
+- 本地和默认 SSH 入口已支持按需启动。SSH 仍需已信任主机和非交互认证。
   endpoint 含凭据，不要记录内容。新旧原型的协议没有版本协商，测试前使用匹配的二进制。
 - 服务端事件循环仍同步写客户端、启动 PTY 和采样前台进程。一个慢客户端可能影响其他人。
   先测并发慢读和 pslist 延迟，再决定是否分开 I/O。保持每个连接的输出顺序。
 - 当前按 ID 拦截迟到输入。同一会话在 A → B → A 后再次出现的旧帧、
   接管时断线、过期计时器与重接竞争，尚需故障注入。不要自动重送未确认输入。
-- 原型启动目录和环境来自 daemon。未验证不同客户端的环境隔离、实际跨机广域网、
+- 本地启动目录和环境已随请求传给 Worker。未验证不同客户端的环境隔离、实际跨机广域网、
   Linux 和 WSL。当前不能替代原版或直接切换发布目标。
 
 ## 构建与验收

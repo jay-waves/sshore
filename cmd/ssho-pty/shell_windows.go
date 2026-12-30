@@ -23,7 +23,7 @@ func quoteCmd(s string) string {
 func quotePS(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
 func (l *launch) shell(command string) error {
-	l.Program = cmp.Or(os.Getenv("SHELL"), os.Getenv("COMSPEC"))
+	l.Program = cmp.Or(l.getenv("SHELL"), l.getenv("COMSPEC"))
 	if l.Program == "" {
 		dir, err := windows.GetSystemDirectory()
 		if err != nil {

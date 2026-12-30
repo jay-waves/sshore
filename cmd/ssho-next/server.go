@@ -21,7 +21,14 @@ type TaskRef struct {
 	ID        uint32
 }
 
+type LaunchContext struct {
+	Directory string
+	Env       []string
+}
+
 type frame struct {
+	returnOnIdle bool // frontend only
+	LaunchContext
 	Op                 string
 	Source             uint32
 	Persistent, Remote bool

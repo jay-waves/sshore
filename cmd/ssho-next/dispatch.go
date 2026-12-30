@@ -28,7 +28,7 @@ func (w *workspace) request(e event) {
 	case "kill", "pin", "child", "switch":
 		reply(e.peer, nil, w.manage(e.frame))
 	case "attach", "sh", "shell", "screen", "resume":
-		v := &frontend{Conn: e.peer, out: gob.NewEncoder(e.peer), cols: e.Cols, rows: e.Rows}
+		v := &frontend{LaunchContext: e.LaunchContext, Conn: e.peer, out: gob.NewEncoder(e.peer), cols: e.Cols, rows: e.Rows}
 		if err := w.open(v, e.frame); err != nil {
 			reply(e.peer, nil, err)
 			return
@@ -56,7 +56,7 @@ func (w *workspace) open(v *frontend, f frame) error {
 			return w.enter(v, w.shells[f.ID])
 		}
 		if len(w.shells) == 0 {
-			return w.start(v, true)
+			return w.start(v, true, v.LaunchContext)
 		}
 		s := w.latest(nil)
 		if s == nil {
@@ -64,7 +64,7 @@ func (w *workspace) open(v *frontend, f frame) error {
 		}
 		return w.enter(v, s)
 	default:
-		return w.start(v, f.Op == "screen")
+		return w.start(v, f.Op == "screen", v.LaunchContext)
 	}
 }
 
@@ -86,7 +86,7 @@ func (w *workspace) manage(f frame) error {
 	}
 	switch f.Op {
 	case "child":
-		return w.start(v, f.Persistent)
+		return w.start(v, f.Persistent, f.LaunchContext)
 	case "switch":
 		return w.enter(v, w.shells[f.ID])
 	case "pin":
@@ -113,7 +113,7 @@ func (w *workspace) input(v *frontend, f frame) error {
 	}
 	if s == nil {
 		if f.ID == 0 && f.Op == "new" {
-			return w.start(v, false)
+			return w.start(v, false, v.LaunchContext)
 		}
 		if f.ID == 0 && f.Op == "detach" {
 			w.detach(v, 0)
@@ -125,7 +125,7 @@ func (w *workspace) input(v *frontend, f frame) error {
 	}
 	switch f.Op {
 	case "new":
-		return w.start(v, false)
+		return w.start(v, false, v.LaunchContext)
 	case "prev":
 		if back := w.previous(s); back != nil {
 			return w.enter(v, back)

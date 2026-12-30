@@ -19,8 +19,8 @@ func shellFlags(o *options) {
 	flag.BoolVar(&o.defaults.noLogin, "no-login", false, "Skip login shell startup")
 	flag.BoolVar(&o.defaults.noProfile, "no-profile", false, "Skip interactive startup files")
 }
-func loginShell() string {
-	if shell := os.Getenv("SHELL"); shell != "" {
+func (l *launch) loginShell() string {
+	if shell := l.getenv("SHELL"); shell != "" {
 		return shell
 	}
 	f, err := os.Open("/etc/passwd")
@@ -39,7 +39,7 @@ func loginShell() string {
 }
 
 func (l *launch) shell(command string) error {
-	l.Program = loginShell()
+	l.Program = l.loginShell()
 	if command != "" {
 		l.Args = []string{"-c", l.command(command, sys.QuotePOSIX)}
 		return nil

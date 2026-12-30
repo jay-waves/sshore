@@ -22,6 +22,18 @@ func reportEndpoint() error {
 	if err != nil {
 		return err
 	}
+	if len(name) == 0 || string(name) == "resume" {
+		dir, err := stateDir()
+		if err != nil {
+			return err
+		}
+		data, err := localEndpoint(dir, len(name) == 0)
+		if err != nil {
+			return err
+		}
+		_, err = os.Stdout.Write(data)
+		return err
+	}
 	path := string(name)
 	if len(name) > 4096 || !filepath.IsAbs(path) || filepath.Base(path) != "endpoint" {
 		return fmt.Errorf("expected absolute endpoint path")
@@ -38,6 +50,27 @@ func reportEndpoint() error {
 	return err
 }
 
+var errLocalShell = errors.New("open local shell")
+
+// The SSH frontend owns this return address. The local daemon only owns
+// the new shell, even when the caller itself is inside another ssho PTY.
+func localVisit() error {
+	dir, err := stateDir()
+	if err != nil {
+		return err
+	}
+	file, err := localEndpoint(dir, true)
+	if err != nil {
+		return err
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	f := frame{Op: "shell", returnOnIdle: true, LaunchContext: LaunchContext{Directory: cwd, Env: os.Environ()}}
+	return connect(file, (&net.Dialer{}).DialContext, &f)
+}
+
 func remote(host, path string, args []string) error {
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -46,20 +79,33 @@ func remote(host, path string, args []string) error {
 	opts := ssh.Options{Host: host, Args: args, Directory: cwd, Environment: os.Environ(), RequireKnownHost: true}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	request := frame{Op: "attach", Remote: true}
+	request := frame{Op: "attach", Remote: true, returnOnIdle: os.Getenv("SSHO_ID") != ""}
 	var original []byte
 
+	visiting := false
 	delay := time.Second
 	for {
 		err := login(ctx, opts, path, &original, &request)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if request.ID == 0 || err == nil || !ssh.IsConnectionLoss(err) && !errors.Is(err, errBusy) {
-			return err
+		if errors.Is(err, errLocalShell) {
+			if err := localVisit(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			}
+			visiting = true
+			request.Op = "resume"
+			continue
 		}
 		if request.Op == "ready" {
+			visiting = false
 			delay = time.Second
+		}
+		if visiting && errors.Is(err, errBusy) {
+			return err
+		}
+		if request.ID == 0 || err == nil || !ssh.IsConnectionLoss(err) && !errors.Is(err, errBusy) {
+			return err
 		}
 		request.Op = "resume"
 		fmt.Print("\x1b]0;ssho: reconnecting\a")
@@ -88,6 +134,9 @@ func login(ctx context.Context, opts ssh.Options, path string, original *[]byte,
 		return err
 	}
 	defer p.Close()
+	if path == "" && request.Op == "resume" {
+		path = "resume"
+	}
 	if _, err = io.WriteString(p, path); err != nil {
 		return err
 	}
