@@ -22,8 +22,9 @@ type TaskRef struct {
 }
 
 type LaunchContext struct {
-	Directory string
-	Env       []string
+	NoLogin, NoProfile bool
+	Directory          string
+	Env                []string
 }
 
 type frame struct {

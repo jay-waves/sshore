@@ -7,6 +7,11 @@ the session stacks. Each stack has at most one foreground client.
 Use a separate `SSHO_HOME` to isolate a daemon. Local shell commands pass their own working
 directory and environment. Keyboard-created windows use the frontend launch context.
 
+Use `ssho-next --help` or `ssho-next help COMMAND` for syntax and aliases.
+`shell HOST` and `screen HOST` start new remote shells. `ssh HOST` attaches to a workspace.
+Remote terminal output uses Snappy automatically. SSH transport compression and command-line
+algorithm overrides are disabled. Use matching client and daemon builds.
+
 Shells appear as `shell/xxxxxxxx`. Both this form and the bare eight hexadecimal digits
 work with `attach` and `kill`. Internally a task reference pairs the account machine ID with
 the random task number. The low four bits of the number identify the task kind.

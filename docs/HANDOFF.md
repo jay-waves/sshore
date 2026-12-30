@@ -49,7 +49,8 @@ machine_id 和 task_id（沿用原版的 28 位随机数和 4 位类型）。客
 
 每轮先列出准备消除的旧状态、消息和失败分支。已独立的实现直接复用。
 两边都需要的代码提取到 internal，避免从 main 包复制整条调用链。
-CLI 扩展前先收敛[命令定义](../cmd/ssho/cli_schema.go)，帮助与解析共用同一份语法。
+新增命令在 [cli_schema.go](../cmd/ssho-next/cli_schema.go) 注册，帮助与解析共用同一份语法。
+远程终端输出已复用 internal/term 的 Snappy 编解码，客户端和 daemon 需同步更新。
 旧控制台、全树独占和跨段级联销毁是已决定的差异，不作为待恢复功能。
 
 ## 目前的风险和缺口

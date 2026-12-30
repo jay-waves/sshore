@@ -80,7 +80,7 @@ func (w *workspace) start(v *frontend, screen bool, launch LaunchContext) error 
 	for w.shells[id] != nil {
 		id = account.TaskNumber(account.ShellKind)
 	}
-	_, err = session.Start(pty.Start{Directory: launch.Directory, Env: launch.Env, Home: os.Getenv("SSHO_HOME"), ID: fmt.Sprintf("%08x", id), Cols: v.cols, Rows: v.rows, Term: "xterm-256color"})
+	_, err = session.Start(pty.Start{NoLogin: launch.NoLogin, NoProfile: launch.NoProfile, Directory: launch.Directory, Env: launch.Env, Home: os.Getenv("SSHO_HOME"), ID: fmt.Sprintf("%08x", id), Cols: v.cols, Rows: v.rows, Term: "xterm-256color"})
 	if err != nil {
 		session.Close()
 		return err

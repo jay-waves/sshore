@@ -71,7 +71,7 @@ func localVisit() error {
 	return connect(file, (&net.Dialer{}).DialContext, &f)
 }
 
-func remote(host, path string, args []string) error {
+func remote(host, path string, args []string, request frame) error {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
@@ -79,7 +79,9 @@ func remote(host, path string, args []string) error {
 	opts := ssh.Options{Host: host, Args: args, Directory: cwd, Environment: os.Environ(), RequireKnownHost: true}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	request := frame{Op: "attach", Remote: true, returnOnIdle: os.Getenv("SSHO_ID") != ""}
+	opts.Diagnostic = func(_ context.Context, message string) { fmt.Fprintln(os.Stderr, message) }
+	request.Remote = true
+	request.returnOnIdle = os.Getenv("SSHO_ID") != ""
 	var original []byte
 
 	visiting := false

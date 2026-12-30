@@ -3,9 +3,11 @@ package main
 import (
 	"encoding/gob"
 	"errors"
+	"io"
 	"time"
 
 	"github.com/jay-waves/sshore/internal/pty"
+	"github.com/jay-waves/sshore/internal/term"
 )
 
 func (w *workspace) request(e event) {
@@ -18,7 +20,7 @@ func (w *workspace) request(e event) {
 	if e.Op == "lost" {
 		return
 	}
-	if e.MachineID != "" && e.MachineID != w.machine {
+	if e.Op != "resume" && e.MachineID != "" && e.MachineID != w.machine {
 		reply(e.peer, nil, errors.New("task belongs to another machine"))
 		return
 	}
@@ -27,10 +29,15 @@ func (w *workspace) request(e event) {
 		reply(e.peer, w.inventory(), nil)
 	case "kill", "pin", "child", "switch":
 		reply(e.peer, nil, w.manage(e.frame))
-	case "attach", "sh", "shell", "screen", "resume":
-		v := &frontend{LaunchContext: e.LaunchContext, Conn: e.peer, out: gob.NewEncoder(e.peer), cols: e.Cols, rows: e.Rows}
+	case "attach", "shell", "screen", "resume":
+		var output io.Writer = e.peer
+		if e.Remote {
+			output = term.NewOutputWriter(e.peer)
+		}
+		v := &frontend{LaunchContext: e.LaunchContext, Conn: e.peer, out: gob.NewEncoder(output), cols: e.Cols, rows: e.Rows}
 		if err := w.open(v, e.frame); err != nil {
-			reply(e.peer, nil, err)
+			v.send(frame{Op: "error", Data: []byte(err.Error())})
+			v.Close()
 			return
 		}
 		w.clients[e.peer] = v
@@ -47,7 +54,7 @@ func (w *workspace) open(v *frontend, f frame) error {
 	switch f.Op {
 	case "resume":
 		s := w.shells[f.ID]
-		if f.MachineID == "" || s == nil || !s.persistent() {
+		if f.MachineID != w.machine || s == nil || !s.persistent() {
 			return errors.New("original screen ended")
 		}
 		return w.enter(v, s)

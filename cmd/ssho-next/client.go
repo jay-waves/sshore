@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/gob"
 	"fmt"
+	"io"
 	"net"
 	"os"
 
@@ -78,7 +79,11 @@ func attach(c net.Conn, request *frame) error {
 	incoming := make(chan frame)
 	failed := make(chan error, 1)
 	go func() {
-		dec := gob.NewDecoder(c)
+		var reader io.Reader = c
+		if request.Remote {
+			reader = term.NewOutputReader(c)
+		}
+		dec := gob.NewDecoder(reader)
 		for {
 			var f frame
 			if err := dec.Decode(&f); err != nil {
