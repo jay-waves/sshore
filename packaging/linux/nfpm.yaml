@@ -9,11 +9,11 @@ homepage: https://github.com/jay-waves/sshore
 license: MIT
 contents:
   - src: dist/ssho-pty
-    dst: /usr/lib/ssho/ssho-pty.bin
+    dst: /usr/lib/ssho/ssho-pty
     file_info:
       mode: 0755
-  - src: packaging/linux/ssho-pty.sh
-    dst: /usr/lib/ssho/ssho-pty
+  - src: packaging/linux/ssho-daemon.sh
+    dst: /usr/lib/ssho/ssho-daemon
     file_info:
       mode: 0755
   - src: dist/ssho-capture

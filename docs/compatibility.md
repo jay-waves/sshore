@@ -33,7 +33,7 @@ cmake --build --preset ssho
 ```
 
 The Linux package launcher uses the current cgroup when delegated. Otherwise, on systemd
-hosts it requests a user scope for the PTY worker. Standalone binaries and non-systemd
+hosts it requests a user scope for the daemon. Standalone binaries and non-systemd
 hosts need a writable delegated subtree from their launcher. Mounts and tunnels do not
 need PTY delegation.
 

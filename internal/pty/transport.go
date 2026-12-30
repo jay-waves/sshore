@@ -71,7 +71,10 @@ func Dial(path string, env []string, stderr io.Writer) (*Client, error) {
 		in.Close()
 		return nil, err
 	}
-	if err := cmd.Start(); err != nil {
+	wait, err := startWorker(cmd)
+	if err != nil {
+		in.Close()
+		out.Close()
 		return nil, err
 	}
 	conn := pipes{out, in, func() error {
@@ -80,7 +83,7 @@ func Dial(path string, env []string, stderr io.Writer) (*Client, error) {
 		defer timer.Stop()
 		in.Close()
 		out.Close()
-		return cmd.Wait()
+		return wait()
 	}}
 	mux, err := yamux.Client(conn, config())
 	if err != nil {

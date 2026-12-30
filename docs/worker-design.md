@@ -108,10 +108,10 @@ for input, resizing, signals and inspection. Concurrent inspections share one re
 The decoder consumes late reports before accepting another query. The workspace replaces
 a failed connection on demand and closes the worker on shutdown.
 
-On Linux, one unprivileged guard owns a private subtree per PTY worker. Each shell starts
-inside a separate child cgroup. The guard stays outside the subtree and watches a pipe
-owned by the worker. EOF, including after worker SIGKILL, triggers recursive kill and
-removal. Killing both the guard and worker bypasses this cleanup.
+On Linux, the daemon starts each PTY worker directly in a private cgroup and keeps the
+kill handle. Each shell runs in its own subgroup. After the worker exits, even by SIGKILL,
+the daemon kills any remaining descendants and removes the subtree. If both processes
+are killed, cleanup depends on the host service manager.
 
 The SSH and Yamux adapters share [launch.run](../cmd/ssho-pty/session.go). Separate data
 and control streams allow input half-close, cancellation during backpressure and output

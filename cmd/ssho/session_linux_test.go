@@ -48,7 +48,7 @@ func TestTerminalWorkerLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer worker.Release()
-	// A detached job survives PTY hangup. The worker guard must reap it
+	// A detached job survives PTY hangup. The daemon must reap it
 	// even when SIGKILL bypasses every Go defer in the worker.
 	marker := filepath.Join(home, "orphan-group")
 	if _, err = a.Write([]byte("setsid sh -c 'cat /proc/self/cgroup > \"" + marker + "\"; exec sleep 60' </dev/null >/dev/null 2>&1 &\n")); err != nil {
@@ -64,6 +64,14 @@ func TestTerminalWorkerLifecycle(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("detached job did not start")
 		}
+	}
+	workerGroup, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cgroup"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, ok := strings.CutPrefix(strings.TrimSpace(string(workerGroup)), "0::/")
+	if !ok || filepath.Join("/sys/fs/cgroup", path) != filepath.Dir(group) {
+		t.Fatalf("shell %s is not a child of worker cgroup %q", group, workerGroup)
 	}
 	if err = worker.Kill(); err != nil {
 		t.Fatal(err)

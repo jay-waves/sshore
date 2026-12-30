@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -402,6 +403,18 @@ func launchLocalDaemonContext(ctx context.Context, executable ...string) (Daemon
 		exe = executable[0]
 	}
 	cmd := exec.Command(exe, "daemon")
+	// Linux packages provide a launcher for hosts without pre-delegation.
+	if runtime.GOOS == "linux" {
+		launcher, err := nativeWorkerPath("ssho-daemon")
+		if err != nil {
+			return empty, err
+		}
+		if _, err := os.Stat(launcher); err == nil {
+			cmd = exec.Command(launcher, exe, "daemon")
+		} else if !os.IsNotExist(err) {
+			return empty, err
+		}
+	}
 	sys.DetachAccountDaemon(cmd)
 	dir, err := daemonDirectory()
 	if err != nil {

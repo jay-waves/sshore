@@ -2,7 +2,6 @@
 # A pre-delegated service needs no user manager. Check at launch because
 # the package may have been installed offline or inside an image.
 set -eu
-worker="$(dirname "$0")/ssho-pty.bin"
 delegated=no
 while IFS= read -r line; do
     case "$line" in
@@ -14,7 +13,9 @@ while IFS= read -r line; do
             break ;;
     esac
 done < /proc/self/cgroup
-if [ "$delegated" = no ] && [ -d /run/systemd/system ] && command -v systemd-run >/dev/null; then
-    exec systemd-run --user --scope --quiet -p Delegate=yes -- "$worker" "$@"
+# Keep non-PTY operations available without a user bus.
+if [ "$delegated" = no ] && [ -d /run/systemd/system ] &&
+    command -v systemd-run >/dev/null && systemctl --user show -p Version >/dev/null 2>&1; then
+    exec systemd-run --user --scope --quiet -p Delegate=yes -- "$@"
 fi
-exec "$worker" "$@"
+exec "$@"
