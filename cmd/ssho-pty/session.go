@@ -5,41 +5,14 @@ import (
 	"io"
 	"os"
 
-	"github.com/jay-waves/sshore/internal/sys"
+	"github.com/jay-waves/sshore/internal/pty"
 )
 
 type launch struct {
 	Config
-	term, id, home, hosted       string
-	args                         []string
-	metadata, noLogin, noProfile bool
-}
-
-// Each adapter translates its startup handshake and control messages. Input
-// EOF ends only the write side of the PTY. Control EOF cancels the session.
-type channel interface {
-	io.ReadWriter
-	started(error) error
-	receive() (request, error)
-	report(processInfo) error
-	interrupt()
-	exit(exitStatus)
-}
-
-type request struct {
-	size    Size
-	signal  string
-	inspect bool
-	reply   func(bool)
-}
-type processInfo struct {
-	pid                          int
-	shell, directory, foreground string
-}
-type exitStatus struct {
-	code   int
-	signal string
-	err    error
+	term, id, home     string
+	args               []string
+	noLogin, noProfile bool
 }
 
 func terminalSize(cols, rows int) Size {
@@ -49,54 +22,67 @@ func terminalSize(cols, rows int) Size {
 	return Size{uint16(cols), uint16(rows)}
 }
 
-func statusOf(err error) exitStatus {
+func exitEvent(err error) pty.Event {
+	e := pty.Event{Exited: true}
 	if err == nil {
-		return exitStatus{}
-	}
-	if signal, n := sys.ExitSignal(err); n != 0 {
-		return exitStatus{code: 255, signal: signal, err: err}
+		return e
 	}
 	var exit interface{ ExitCode() int }
-	if errors.As(err, &exit) {
-		return exitStatus{code: exit.ExitCode()}
+	if errors.As(err, &exit) && exit.ExitCode() >= 0 {
+		e.Code = exit.ExitCode()
+	} else {
+		e.Code, e.Error = 255, err.Error()
 	}
-	return exitStatus{code: 255, err: err}
+	return e
 }
 
-func (l launch) run(ch channel, command string) {
+func startTerminal(r pty.Start) (*Terminal, error) {
+	l := launch{term: r.Term, id: r.ID, home: r.Home, noLogin: r.NoLogin, noProfile: r.NoProfile}
+	l.Env, l.Dir = r.Env, r.Directory
+	l.Size = terminalSize(r.Cols, r.Rows)
 	if l.Size.Cols == 0 {
-		ch.started(os.ErrInvalid)
-		return
+		return nil, os.ErrInvalid
+	}
+	var command string
+	if len(r.Command) > 0 {
+		command, l.args = r.Command[0], r.Command[1:]
+		if command == "" {
+			return nil, os.ErrInvalid
+		}
 	}
 	if err := l.prepare(command); err != nil {
-		ch.started(err)
+		return nil, err
+	}
+	return Start(l.Config)
+}
+
+// Input EOF leaves output readable. Control EOF cancels this session.
+func serveSession(s *pty.WorkerSession) {
+	r, err := s.ReceiveStart()
+	if err != nil {
 		return
 	}
-	t, err := Start(l.Config)
+	t, err := startTerminal(r)
 	if err != nil {
-		ch.started(err)
+		s.Notify(pty.Event{Error: err.Error()})
 		return
 	}
 	defer t.Close()
-	if ch.started(nil) != nil {
-		return
-	}
 	report := func() error {
 		dir, fg := t.Inspect()
-		return ch.report(processInfo{t.PID(), t.Name(), dir, fg})
+		return s.Notify(pty.Event{Info: pty.Info{PID: t.PID(), Shell: t.Name(), Directory: dir, Foreground: fg}})
 	}
-	if l.metadata && report() != nil {
+	if report() != nil {
 		return
 	}
-
-	done := t.pump(ch)
-	requests := make(chan request)
+	done := t.pump(s.Data())
+	requests := make(chan pty.Request)
 	stopped := make(chan struct{})
 	defer close(stopped)
 	go func() {
 		defer close(requests)
 		for {
-			q, err := ch.receive()
+			q, err := s.Receive()
 			if err != nil {
 				return
 			}
@@ -110,30 +96,24 @@ func (l launch) run(ch channel, command string) {
 	for {
 		select {
 		case err := <-done:
-			ch.exit(statusOf(err))
+			s.Notify(exitEvent(err))
 			return
 		case q, ok := <-requests:
-			if !ok {
-				ch.interrupt()
+			switch {
+			case !ok:
+				s.Interrupt()
 				t.Close()
 				<-done
-				ch.exit(exitStatus{code: 1})
+				s.Notify(pty.Event{Exited: true, Code: 1})
 				return
-			}
-			var err error
-			switch {
-			case q.inspect:
-				err = report()
-			case q.signal != "":
-				err = t.Signal(q.signal)
+			case q.Inspect:
+				if report() != nil {
+					return
+				}
+			case q.Signal != "":
+				_ = t.Signal(q.Signal)
 			default:
-				err = t.Resize(q.size)
-			}
-			if q.reply != nil {
-				q.reply(err == nil)
-			}
-			if q.inspect && err != nil {
-				return
+				_ = t.Resize(terminalSize(q.Cols, q.Rows))
 			}
 		}
 	}

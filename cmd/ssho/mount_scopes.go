@@ -17,16 +17,19 @@ import (
 
 // A task grants one directory. The process, SSH session and volume live until
 // the last grant goes away. Only the control exchange needs serialization.
-type mountScopes struct {
-	mu       sync.Mutex
-	count    int
-	worker   *runningWorker
-	abort    context.CancelFunc
-	input    io.Writer
-	replies  chan string
-	options  mountOptions
-	base     string
-	identity Resource
+type mountVolume struct {
+	mu                             sync.Mutex
+	count                          int
+	worker                         *runningWorker
+	abort                          context.CancelFunc
+	input                          io.Writer
+	replies                        chan string
+	owner                          context.Context
+	destination                    sshio.Destination
+	ssh                            []string
+	host, directory                string
+	base, hostname, home           string
+	readOnly, noReconnect, windows bool
 }
 
 // Wait for a pending first import to be published before looking for its
@@ -46,7 +49,7 @@ func (s *daemonTasks) beginImport(ctx context.Context, host string) (func(), err
 	}
 }
 
-func (s *daemonTasks) findImport(o mountOptions, dest sshio.Destination) *registeredMount {
+func (s *daemonTasks) findImport(o mountOptions, dest sshio.Destination) *mountVolume {
 	for _, t := range s.resourceTasks() {
 		t.mu.Lock()
 		m := t.mount
@@ -54,11 +57,10 @@ func (s *daemonTasks) findImport(o mountOptions, dest sshio.Destination) *regist
 		if m == nil || m.owner.Err() != nil || t.expired() {
 			continue
 		}
-		prev := m.options
-		d := m.route.Destination
+		d := m.destination
 		d.PeerIP = ""
-		if prev.Host == o.Host && prev.ReadOnly == o.ReadOnly && prev.NoReconnect == o.NoReconnect &&
-			slices.Equal(prev.SSH, o.SSH) && reflect.DeepEqual(d, dest) {
+		if m.host == o.Host && m.readOnly == o.ReadOnly && m.noReconnect == o.NoReconnect &&
+			slices.Equal(m.ssh, o.SSH) && reflect.DeepEqual(d, dest) {
 			return m
 		}
 	}
@@ -92,13 +94,13 @@ func validScopePath(root string) bool {
 	return validMountRoot(root) && path.Clean(root) == root && !strings.ContainsRune(root, '\\')
 }
 
-func (m *mountScopes) local(root string) string {
-	return (remoteMountPath{root: "/", windows: m.identity.WindowsPaths}).Local(m.base, strings.TrimPrefix(root, "/"))
+func (m *mountVolume) local(root string) string {
+	return (remoteMountPath{root: "/", windows: m.windows}).Local(m.base, strings.TrimPrefix(root, "/"))
 }
 
 // One line per command and reply. Abort on an ambiguous outcome so the
 // daemon never reports a revoked directory while the worker still serves it.
-func (m *mountScopes) change(id TaskID, root string) (string, error) {
+func (m *mountVolume) change(id TaskID, root string) (string, error) {
 	timer := time.AfterFunc(resourceStopTimeout/2, m.abort)
 	defer timer.Stop()
 	if _, err := fmt.Fprintln(m.input, id.String()+root); err != nil {
@@ -117,7 +119,7 @@ func (m *mountScopes) change(id TaskID, root string) (string, error) {
 	return value, nil
 }
 
-func (m *mountScopes) add(record *Resource) error {
+func (m *mountVolume) add(record *Resource) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.count == 0 {
@@ -127,14 +129,14 @@ func (m *mountScopes) add(record *Resource) error {
 	if err != nil {
 		return err
 	}
-	record.HostIP, record.PeerHostname = m.identity.HostIP, m.identity.PeerHostname
-	record.WindowsPaths, record.RemoteHome = m.identity.WindowsPaths, m.identity.RemoteHome
+	record.HostIP, record.PeerHostname = m.destination.PeerIP, m.hostname
+	record.WindowsPaths, record.RemoteHome = m.windows, m.home
 	record.Remote, record.Mountpoint = root, m.local(root)
 	m.count++
 	return nil
 }
 
-func (m *mountScopes) release(id TaskID) error {
+func (m *mountVolume) release(id TaskID) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.count--

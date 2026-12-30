@@ -15,7 +15,11 @@ type platformTerminal struct {
 	cgroup *sys.TaskCgroup
 }
 
-func (t *Terminal) startChild(parent string) error {
+func (t *Terminal) startChild() error {
+	parent, err := sys.DelegatedCgroup()
+	if err != nil {
+		return err
+	}
 	group, dir, err := sys.NewTaskCgroup(parent)
 	if err != nil {
 		return fmt.Errorf("create terminal cgroup: %w", err)
@@ -50,25 +54,6 @@ const (
 	setAttr  = unix.TCSETS
 	disabled = 0
 )
-
-func platformMode(t *unix.Termios, op byte, v uint32) {
-	switch op {
-	case 37:
-		setFlag(&t.Iflag, unix.IUCLC, v)
-	case 52:
-		setFlag(&t.Lflag, unix.XCASE, v)
-	case 71:
-		setFlag(&t.Oflag, unix.OLCUC, v)
-	case 128, 129:
-		if speed, ok := baud[v]; ok {
-			if op == 129 {
-				t.Cflag = t.Cflag&^unix.CBAUD | speed
-			} else {
-				t.Cflag = t.Cflag&^unix.CIBAUD | speed<<16
-			}
-		}
-	}
-}
 
 func (t *Terminal) Inspect() (string, string) {
 	dir, _ := os.Readlink("/proc/" + strconv.Itoa(t.PID()) + "/cwd")

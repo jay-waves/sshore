@@ -88,7 +88,15 @@ func Start(c Config) (result *Terminal, _ error) {
 	}()
 	terminal := &Terminal{master: master, cmd: cmd, closeMaster: sync.OnceValue(master.Close), exited: make(chan struct{})}
 	defer slave.Close()
-	if err := configure(int(slave.Fd()), c.Modes); err != nil {
+	fd := int(slave.Fd())
+	attrs, err := unix.IoctlGetTermios(fd, getAttr)
+	if err != nil {
+		return nil, err
+	}
+	attrs.Iflag |= unix.ICRNL | unix.IXON
+	attrs.Oflag |= unix.OPOST | unix.ONLCR
+	attrs.Lflag |= unix.ECHO
+	if err := unix.IoctlSetTermios(fd, setAttr, attrs); err != nil {
 		return nil, err
 	}
 	if err := terminal.setWinsize(&unix.Winsize{Col: c.Size.Cols, Row: c.Size.Rows}); err != nil {
@@ -96,7 +104,7 @@ func Start(c Config) (result *Terminal, _ error) {
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
-	if err := terminal.startChild(c.TaskCgroup); err != nil {
+	if err := terminal.startChild(); err != nil {
 		return nil, err
 	}
 	// A descendant may retain the slave after the shell exits. Reap the shell

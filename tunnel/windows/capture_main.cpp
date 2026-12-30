@@ -1,6 +1,5 @@
 #include "tunnel_main.hpp"
 #include "tunnel_client_impl.hpp"
-#include "byte_order.hpp"
 #include "tunnel_pool.hpp"
 #include "windows/pipe.hpp"
 #include "windows/vsock_stream.hpp"
@@ -9,10 +8,7 @@
 namespace ssho {
 cxxopts::Options tunnel_options_for_role() {
     cxxopts::Options options("ssho-capture", "Capture traffic for a tunnel");
-    options.add_options()("target-port", "Destination TCP port", cxxopts::value<str>())
-                         ("local-port", "Loopback TCP port", cxxopts::value<str>());
     options.add_options()("wsl", "Registered distribution", cxxopts::value<str>())(
-        "divert-ip", "WinDivert IPv4 address", cxxopts::value<str>())(
         "worker", "WSL forwarder path", cxxopts::value<str>()->default_value("/usr/lib/ssho/ssho-forward"));
     return options;
 }
@@ -26,23 +22,9 @@ int serve_tunnel(const tunnel_options &options) {
     config.setup.profile = options.profile;
     config.setup.target = options.target();
     tunnel_pool pool;
-    u32 slot = 0;
-    if (args.count("resource")) {
-        const u32 pinned = args.count("virtual-ip") ? options.virtual_ip() & 0xffff : 0;
-        slot = pool.acquire(options.resource(), config.setup.mask(), pinned);
-    }
-    if (args.count("virtual-ip"))
-        throw std::invalid_argument("Remote capture requires Linux");
-    if (slot)
-        config.divert_ip = byte_order<std::endian::big>(0x7f090000u | slot);
-    else if (args.count("divert-ip"))
-        config.divert_ip = byte_order<std::endian::big>(options.ipv4("divert-ip"));
-    config.listener_port = options.port("local-port", true);
-    config.setup.slot = u16(slot);
-    if (args.count("target-port"))
-        config.target_port = options.port("target-port");
+    config.setup.slot = u16(pool.acquire(options.resource(), config.setup.mask()));
     if (args.count("wsl")) {
-        options.only({"wsl", "worker", "resource", "target-host", "local-port", "divert-ip", "target-port"});
+        options.only({"wsl", "worker", "resource", "target-host"});
         auto worker = args["worker"].as<str>();
         if (!worker.starts_with('/') || worker.find_first_of("'\r\n") != str::npos)
             throw std::invalid_argument("expected an absolute WSL worker path without quotes");

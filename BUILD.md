@@ -30,7 +30,7 @@ dependencies, for example `cmake --build --preset windows-x64 --target ssho-pty`
 | Target | Outputs |
 | --- | --- |
 | [`ssho`](CMakeLists.txt) | Go client and daemon |
-| [`ssho-pty`](cmd/ssho-pty/main.go) | Go PTY worker with Yamux and SSH transports |
+| [`ssho-pty`](cmd/ssho-pty/main.go) | Go PTY worker with Yamux over inherited pipes |
 | [`ssho-mount`, `ssho-export`](mount/CMakeLists.txt) | Mount and export workers |
 | [`ssho-capture`, `ssho-forward`](tunnel/CMakeLists.txt) | Capture and forward workers |
 
@@ -188,7 +188,7 @@ Set `SSHO_TEST_EXEC_SERVICE` if the current build is outside PATH, for example
 
 To exercise the Linux eBPF backend in the SSH tunnel suite, set
 `SSHO_TEST_EBPF_CAPTURE` to a capture worker with the [package capabilities](packaging/linux/postinstall.sh).
-Set `SSHO_CAPTURE` and `SSHO_FORWARD` to the native workers and run
+Set `SSHO_FORWARD` to the native forwarder and run
 `go test -tags integration -run '^TestTunnelSSH$/^ebpf$' ./tests/integration` from any cgroup.
 Optionally set `SSHO_TEST_EBPF_OTHER_CLIENT` to a probe that connects to its single
 `host:port` argument as another UID. The test verifies that it reaches a local listener.
@@ -204,8 +204,8 @@ go test -tags integration -run '^TestWSLVSock$/^AccountChannels$' ./tests/integr
 ```
 
 For the full `TestWSLVSock` suite, also set `SSHO_TEST_WINDOWS_CLIENT` to the Windows
-executable. Provide the native workers alongside each platform's binary and a systemd
-user session in the guest.
+executable. Provide the native workers alongside each platform's binary. The virtual IP
+tunnel test requires permission to load WinDivert.
 
 With a matching guest installation on PATH, run
 `go test -tags integration -run ^TestWSLLoginResume$ ./tests/integration` to check detach,

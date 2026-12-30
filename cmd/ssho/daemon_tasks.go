@@ -112,7 +112,7 @@ type resourceStop func() error
 type daemonResourceTask struct {
 	mu            sync.Mutex
 	record        Resource // Host identity is reserved before mount readiness.
-	mount         *registeredMount
+	mount         *mountVolume
 	peerAccountID string
 	peerUID       TaskID
 	peerLeases    []*peerLease // Protected by daemonTasks.mu.
@@ -336,7 +336,7 @@ func runDaemonResource(c net.Conn, config resourceConfig, tasks *daemonTasks) (r
 		defer unlock()
 	}
 	var worker *runningWorker
-	var mount *registeredMount
+	var mount *mountVolume
 	if config.Tunnel != nil {
 		ip, w, startErr := startReverseTunnel(ctx, launch, *config.Tunnel)
 		if startErr != nil {
@@ -372,7 +372,7 @@ func runDaemonResource(c net.Conn, config resourceConfig, tasks *daemonTasks) (r
 	return worker.wait()
 }
 
-func (task *daemonResourceTask) commit(ctx context.Context, client *resourceClient, worker *runningWorker, record *Resource, mount *registeredMount) error {
+func (task *daemonResourceTask) commit(ctx context.Context, client *resourceClient, worker *runningWorker, record *Resource, mount *mountVolume) error {
 	if err := client.awaitCommit(ctx, worker); err != nil {
 		return err
 	}
@@ -396,7 +396,7 @@ func (client *resourceClient) started(record Resource) {
 }
 
 // Publish validated metadata and install the stop operation under the same lock.
-func (t *daemonResourceTask) publish(ctx context.Context, worker *runningWorker, record Resource, mount *registeredMount) error {
+func (t *daemonResourceTask) publish(ctx context.Context, worker *runningWorker, record Resource, mount *mountVolume) error {
 	t.stopMu.Lock()
 	defer t.stopMu.Unlock()
 	if err := ctx.Err(); err != nil {

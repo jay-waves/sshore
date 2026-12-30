@@ -19,10 +19,7 @@ int serve_tunnel(const tunnel_options &options) {
         return run(context, run_tunnel_server(context, transport, setup, nullptr));
     }
     tunnel_setup setup{options.profile, options.target()};
-    if (options.args.count("resource"))
-        setup.resource = options.resource();
-    if (options.args.count("virtual-ip") || setup.resource.empty())
-        setup.slot = u16(options.virtual_ip());
+    setup.resource = options.resource();
     return options.connect("ssho-capture", [&](auto &context, auto &channel, bool &announced) {
         return run(context, run_tunnel_server(context, channel, setup, &announced));
     });

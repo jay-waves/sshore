@@ -84,12 +84,11 @@ struct session {
 
     session(fio::dir root, bool ro, fs::path initial, bool exclude, export_link &stream)
         : read_only(ro), cwd(std::move(initial)), exclude_tree(exclude), link(stream) {
-        scopes.emplace(fixed_export, selected_root{std::move(root), nullptr, "/"});
+        scopes.emplace(str{}, selected_root{std::move(root), nullptr, "/"});
     }
 
-    bool fixed() const { return scopes.begin()->first == fixed_export; }
-
-    bool relative_names() const { return fixed() && scopes.begin()->second.drives.empty(); }
+    // Only local and reverse exports bind a single directory at /.
+    bool fixed() const { return scopes.begin()->first.empty(); }
 
     static str visible_root(const selected_root &root) {
         auto name = root.name;
@@ -113,7 +112,7 @@ struct session {
 
     // A missing path is a directory only if it leads to an active grant.
     opt<std::set<str>> children(str_view name) {
-        if (relative_names()) return {};
+        if (fixed()) return {};
         if (!valid_export_path(name)) throw failure{rpc::code::denied};
         if (auto root = scope_for(name)) {
             if (name != "/" || root->drives.empty()) return {};
@@ -147,7 +146,7 @@ struct session {
         if (!valid_resolved_root(login) || !valid_resolved_root(selected.name))
             throw std::runtime_error("Invalid export directory");
         auto description = str("\n") + selected.platform + "\n" + login + "\n" + selected.name;
-        selected.name = key == fixed_export ? "/" : visible_root(selected);
+        selected.name = visible_root(selected);
         scopes.emplace(key, std::move(selected));
         return description;
     }
@@ -169,7 +168,7 @@ struct session {
     };
 
     location resolve_path(str_view name) {
-        if (!relative_names() && !valid_export_path(name))
+        if (!fixed() && !valid_export_path(name))
             throw failure{rpc::code::denied};
         auto root = scope_for(name);
         if (!root) throw failure{rpc::code::missing};
@@ -303,7 +302,7 @@ struct session {
         auto [root, path] = resolve_path(wire);
         auto mode = op == rpc::lookup::link ? export_fs::access::inspect_link : export_fs::access::inspect;
         auto target = export_fs::open_file(root, path, mode);
-        if (resolve && !relative_names()) out.string(wire);
+        if (resolve && !fixed()) out.string(wire);
         else if (resolve) {
             str name;
             if (path != ".") {
@@ -473,7 +472,7 @@ struct session {
         auto key = str(in.string());
         auto path = in.string();
         in.finish();
-        if (fixed() || key == fixed_export || key.size() != 8) throw failure{rpc::code::denied};
+        if (fixed() || key.size() != 8) throw failure{rpc::code::denied};
         reply out(u8(rpc::result::extended), id);
         if (path.empty()) {
             auto it = scopes.find(key);

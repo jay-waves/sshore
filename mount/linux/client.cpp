@@ -95,13 +95,10 @@ static void enable_writes(fuse_operations &ops) {
     };
 }
 
-int serve_mount(mount_client &mount, str point, mount_lifetime &lifetime) {
+int serve_mount(mount_client &mount, mount_lifetime &lifetime) {
     mount.start_prefetch();
     mount_directory directory;
-    if (point.empty()) {
-        point = directory.prepare(lifetime.hostname);
-        lifetime.destination = point;
-    }
+    lifetime.destination = directory.prepare(lifetime.hostname);
     fuse_operations ops{};
     ops.init = [](fuse_conn_info *, fuse_config *config) -> void * {
         auto state = static_cast<fuse_mount_state *>(fuse_get_context()->private_data);
@@ -194,7 +191,7 @@ int serve_mount(mount_client &mount, str point, mount_lifetime &lifetime) {
     fuse_mount_state state{mount, lifetime};
     box<fuse, decltype(&fuse_destroy)> fs(fuse_new(&options, &ops, sizeof ops, &state), fuse_destroy);
     fuse_opt_free_args(&options);
-    if (!fs || fuse_mount(fs.get(), point.c_str()) != 0)
+    if (!fs || fuse_mount(fs.get(), lifetime.destination.c_str()) != 0)
         return 1;
     // fuse_main folds a requested SIGTERM and real loop errors into the same exit code.
     auto session = fuse_get_session(fs.get());

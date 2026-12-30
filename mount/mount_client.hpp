@@ -112,14 +112,13 @@ class mount_client {
 };
 struct mount_lifetime {
     bool &ready;
-    bool managed;
     str hostname, destination;
-    bool disconnected{}, stream{};
+    bool disconnected{};
     std::uintptr_t stop_pipe{};
     std::map<str, str> *scopes{};
     void announce(mount_client &);
     void wait(mount_client &, std::stop_token = {});
 };
 int mount_main(int argc, char **argv);
-int serve_mount(mount_client &, str, mount_lifetime &);
+int serve_mount(mount_client &, mount_lifetime &);
 } // namespace ssho

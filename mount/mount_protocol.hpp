@@ -3,8 +3,6 @@
 #include <chrono>
 
 namespace ssho {
-// A fixed export maps its only directory to / and cannot accept new grants.
-inline constexpr char fixed_export[] = "--------";
 inline constexpr usize max_root = 4096;
 namespace update {
 inline constexpr u32 handle = 1, omit_access = 2, omit_write = 4, protect = 8, unprotect = 16;

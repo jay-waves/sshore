@@ -100,7 +100,6 @@ func TestWindowsWorkerTerminal(t *testing.T) {
 	if os.Getenv("SSHO_TEST_WINDOWS_CLIENT") == "" {
 		t.Skip("set SSHO_TEST_WINDOWS_CLIENT")
 	}
-	t.Run("SSH", testWorkerSSH)
 	helper, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

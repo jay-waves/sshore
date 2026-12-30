@@ -39,7 +39,7 @@ one directory authorization. A stop releases only that grant. The final grant cl
 The exporter resolves overlapping directories against the most specific active root.
 FUSE and WinFsp mount the same virtual tree. Only the exporter lists virtual ancestors.
 An automatic volume starts with the first task ID and reports the volume root at readiness.
-Explicit mount points and reverse exports expose a single fixed grant at /.
+Reverse exports expose a single fixed grant at /.
 A reverse export sends the daemon-assigned identity to the remote host.
 Neither operation requires the daemon to relay filesystem traffic.
 
@@ -76,7 +76,7 @@ See the [commit and process tests](../cmd/ssho/native_worker_test.go).
 - Moving a foreground tunnel into the daemon would change its lifetime and exit status
   handling. Keep it directly attached to its CLI.
 - A shared process can couple unrelated failures and credential lifetimes. The shared Go
-  code only observes process completion. Each native process owns its protocol, SSH
+  launcher starts the child, writes credentials and reaps the process. Each native process owns its protocol, SSH
   reconnect policy and cleanup.
 
 ## Native stdin
@@ -84,7 +84,7 @@ See the [commit and process tests](../cmd/ssho/native_worker_test.go).
 [NativeWorkerHandoff](../internal/ssh/native_worker.go) assembles arguments and supplies
 a credential line after excluding CR, LF and NUL. Launchers clear the credential buffer
 after use and on failure. The mount timeout includes authentication. The tunnel readiness
-timeout begins after process start.
+timeout begins after authentication setup, before spawning the child.
 
 | Child | After secret |
 | --- | --- |
@@ -113,7 +113,7 @@ kill handle. Each shell runs in its own subgroup. After the worker exits, even b
 the daemon kills any remaining descendants and removes the subtree. If both processes
 are killed, cleanup depends on the host service manager.
 
-The SSH and Yamux adapters share [launch.run](../cmd/ssho-pty/session.go). Separate data
+The [session handler](../cmd/ssho-pty/session.go) consumes Yamux requests. Separate data
 and control streams allow input half-close, cancellation during backpressure and output
 drain after exit.
 
@@ -138,7 +138,7 @@ Land each row independently with tests first. Run the matching platform CMake pr
 | --- | --- | --- |
 | Credentials | Bad delimiters, write failure, stalled reader | [SSH][auth], [args][args] |
 | Ownership | Early exit, commit vs stop, lost reply, one reap | [Tunnel][tun], [mount][mnt] |
-| PTY API | Late inspect, partial pair, exit before drain | [Transport][pty], [SSH][adapter] |
+| PTY API | Late inspect, partial pair, exit before drain | [Transport][pty], [worker][adapter] |
 | Scheduling | Stalled start or input, detach, sibling progress | [Loop][loop], [ConPTY][win] |
 
 [auth]: ../tests/integration/native_ssh_test.go
@@ -146,7 +146,7 @@ Land each row independently with tests first. Run the matching platform CMake pr
 [tun]: ../tests/integration/tunnel_ssh_test.go
 [mnt]: ../tests/integration/mount_native_test.go
 [pty]: ../internal/pty/transport_test.go
-[adapter]: ../tests/integration/worker_ssh_windows_test.go
+[adapter]: ../tests/integration/worker_windows_test.go
 [loop]: ../cmd/ssho/server_test.go
 [win]: ../tests/integration/client_windows_test.go
 

@@ -2,16 +2,11 @@
 package main
 
 import (
-	"crypto/mldsa"
-	"crypto/x509"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"os"
-
-	"golang.org/x/crypto/ssh"
 )
 
 func check(err error) {
@@ -34,23 +29,10 @@ func main() {
 			}
 		}()
 	} else {
-		root, err := os.MkdirTemp("", "ssho-keys-")
-		check(err)
-		defer os.RemoveAll(root)
-		for _, key := range []string{"host", "client", "other"} {
-			private, err := mldsa.GenerateKey(mldsa.MLDSA65())
-			check(err)
-			der, err := x509.MarshalPKCS8PrivateKey(private)
-			check(err)
-			check(os.WriteFile(root+"/"+key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0600))
-			pub, err := ssh.NewPublicKey(private.PublicKey())
-			check(err)
-			check(os.WriteFile(root+"/"+key+".pub", ssh.MarshalAuthorizedKey(pub), 0644))
-		}
 		ln, err := net.Listen("tcp4", "127.0.0.1:0")
 		check(err)
 		defer ln.Close()
-		fmt.Println(root, ln.Addr().(*net.TCPAddr).Port)
+		fmt.Println("-", ln.Addr().(*net.TCPAddr).Port)
 		go func() {
 			for {
 				c, err := ln.Accept()

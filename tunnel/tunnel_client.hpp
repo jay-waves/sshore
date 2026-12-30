@@ -6,10 +6,6 @@
 namespace ssho {
 
 struct tunnel_client_config {
-    u16 listener_port = 0;
-    u16 target_port = 0;
-    u32 divert_ip = 0;
-    arr<u8, 4> virtual_ip{};
     tunnel_setup setup;
     bool *announced = nullptr;
 };

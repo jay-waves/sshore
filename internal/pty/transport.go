@@ -13,11 +13,11 @@ import (
 )
 
 type Start struct {
-	Env                                         []string
-	ID, Term, Directory, Home, HostedExecutable string
-	Cols, Rows                                  int
-	Command                                     []string
-	NoLogin, NoProfile                          bool
+	Env                       []string
+	ID, Term, Directory, Home string
+	Cols, Rows                int
+	Command                   []string
+	NoLogin, NoProfile        bool
 }
 
 type Info struct {

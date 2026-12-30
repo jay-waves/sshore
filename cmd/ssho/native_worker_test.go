@@ -29,9 +29,9 @@ func TestWorkerCommit(t *testing.T) {
 			defer tasks.finishResource(task)
 			record := task.record
 			record.Mountpoint = "mounted"
-			var mount *registeredMount
+			var mount *mountVolume
 			if test == "shared mount" {
-				mount = &registeredMount{owner: ctx}
+				mount = &mountVolume{owner: ctx}
 			}
 			stops := 0
 			w := &runningWorker{done: make(chan struct{}), stop: func() error { stops++; return nil }}

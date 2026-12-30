@@ -22,14 +22,13 @@ func (s Size) validate() error {
 
 // Config describes a child process and its controlling terminal.
 type Config struct {
-	Program    string
-	Modes      string
+	Program string
+
 	CmdCommand string
 	Args       []string
 	Dir        string
 	Env        []string
 	Size       Size
-	TaskCgroup string // Linux delegated cgroup v2 parent.
 }
 
 func (c Config) getenv(key string) string {

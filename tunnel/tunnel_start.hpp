@@ -35,11 +35,9 @@ class tunnel_start {
             packet[2] = setup.profile;
             if (reverse) {
                 store_uint(packet.data() + 3, setup.slot);
-                if (!setup.resource.empty()) {
-                    if (!valid_resource(setup.resource))
-                        co_return {invalid()};
-                    setup.resource.copy(reinterpret_cast<char *>(packet.data() + 5), 64);
-                }
+                if (!valid_resource(setup.resource))
+                    co_return {invalid()};
+                setup.resource.copy(reinterpret_cast<char *>(packet.data() + 5), 64);
             } else {
                 store_uint(packet.data() + 3, setup.target);
             }
@@ -69,12 +67,9 @@ class tunnel_start {
         if (reverse) {
             setup.slot = load_uint<u16>(packet.data() + 3);
             str_view key(reinterpret_cast<const char *>(packet.data() + 5), 64);
-            if (setup.slot == 65535)
+            if (setup.slot == 65535 || !valid_resource(key))
                 co_return {invalid()};
-            if (valid_resource(key))
-                setup.resource = key;
-            else if (!setup.slot || key.find_first_not_of('\0') != key.npos)
-                co_return {invalid()};
+            setup.resource = key;
         } else {
             setup.target = load_uint<u32>(packet.data() + 3);
             if (!valid_target(setup.target))
@@ -93,7 +88,7 @@ public:
         if (!pending) {
             if (announced && *announced)
                 co_return {error_code{}};
-            if (!(std::cout << (slot ? "READY " + tunnel_ip(slot) : "READY") << std::endl))
+            if (!(std::cout << "READY " << tunnel_ip(slot) << std::endl))
                 co_return {std::make_error_code(std::errc::broken_pipe)};
             if (announced)
                 *announced = true;

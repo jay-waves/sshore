@@ -3,7 +3,7 @@ set(test_exe "${bin}/integration.test${CMAKE_EXECUTABLE_SUFFIX}")
 add_custom_target(integration-local ALL
     COMMAND ${go_cmd} test -tags=integration -c -o "${test_exe}" ./tests/integration
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" BYPRODUCTS "${test_exe}"
-    DEPENDS ssho ssho-mount ssho-export ssho-mount-probe ssho-capture ssho-forward VERBATIM)
+    DEPENDS ssho ssho-mount ssho-export ssho-mount-probe ssho-tunnel-probe ssho-capture ssho-forward VERBATIM)
 
 function(integration_test scope suite pattern)
     add_test(NAME integration-${suite}
@@ -18,7 +18,7 @@ integration_test(local account "^Test(CLI|ServiceProtocol)$" "SSHO_TEST_CLIENT=$
 integration_test(local ssh "^Test(PlainShellReuse|SSH.*|NativeCLIFailedLogin)$"
     "SSHO_TEST_CLIENT=${client}")
 integration_test(local tunnel "^Test(Tunnel|WSLVSock)"
-    "SSHO_CAPTURE=$<TARGET_FILE:ssho-capture>" "SSHO_FORWARD=$<TARGET_FILE:ssho-forward>")
+    "SSHO_CAPTURE_PROBE=$<TARGET_FILE:ssho-tunnel-probe>" "SSHO_FORWARD=$<TARGET_FILE:ssho-forward>")
 integration_test(local mount "^Test(NativeMount.*)$"
     "TMP=${CMAKE_BINARY_DIR}/tmp" "TEMP=${CMAKE_BINARY_DIR}/tmp"
     "SSHO_MOUNT_PROBE=$<TARGET_FILE:ssho-mount-probe>" "SSHO_FS_SERVER=$<TARGET_FILE:ssho-export>")

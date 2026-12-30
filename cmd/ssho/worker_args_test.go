@@ -35,9 +35,9 @@ func TestWorkerArgDeclarations(t *testing.T) {
 		},
 		{
 			name: "tunnel capture",
-			in:   captureWorkerArgs{WSL: "Ubuntu", LocalPort: "0"},
+			in:   captureWorkerArgs{WSL: "Ubuntu"},
 			want: []string{
-				"--wsl", "Ubuntu", "--local-port", "0",
+				"--wsl", "Ubuntu",
 			},
 		},
 	}

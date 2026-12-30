@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -138,7 +139,6 @@ func (n tunConfig) validate() error {
 type captureWorkerArgs struct {
 	WSL         string `arg:"--wsl"`
 	NoReconnect bool   `arg:"--no-reconnect"`
-	LocalPort   string `arg:"--local-port,required"`
 }
 
 type tunnelWorkerArgs struct {
@@ -155,38 +155,18 @@ func runNativeTunnelConfig(ctx context.Context, tunnel tunConfig) (int, error) {
 	if err := tunnel.validate(); err != nil {
 		return 2, err
 	}
-	if tunnel.WSL {
-		key := nativeTunnelResource(sshio.Destination{Host: tunnel.Host, Port: "wsl"}, tunnel)
-		args, err := workerargs.Encode(captureWorkerArgs{WSL: tunnel.Host, LocalPort: "0"}, tunnel.workerArgs(key))
+	launch := workerLaunch{log: os.Stderr, prompt: promptSSHSecret}
+	dest := sshio.Destination{Host: tunnel.Host, Port: "wsl"}
+	if !tunnel.WSL {
+		var err error
+		dest, err = sshio.ResolveDirectDestination(ctx, sshio.Options{Host: tunnel.Host, Args: tunnel.SSH})
 		if err != nil {
-			return 1, err
+			return 2, err
 		}
-		return launchNativeTunnel(ctx, args, nil)
 	}
-	destination, err := sshio.ResolveDirectDestination(ctx, sshio.Options{
-		Host: tunnel.Host,
-		Args: tunnel.SSH,
-	})
-	if err != nil {
-		return 2, err
-	}
-	key := nativeTunnelResource(destination, tunnel)
-	handoff, err := sshio.PrepareNativeWorkerHandoff(ctx, destination, promptSSHSecret,
-		captureWorkerArgs{NoReconnect: tunnel.NoReconnect, LocalPort: "0"}, tunnel.workerArgs(key))
+	virtualIP, worker, err := startTunnelWorker(ctx, launch, tunnel, dest)
 	if err != nil {
 		return 1, err
-	}
-	defer handoff.Clear()
-	return launchNativeTunnel(ctx, handoff.Args, &handoff)
-}
-
-func launchNativeTunnel(ctx context.Context, args []string, auth *sshio.NativeWorkerHandoff) (int, error) {
-	virtualIP, worker, err := startTunnelWorker(ctx, workerLaunch{log: os.Stderr}, "ssho-capture", args, auth)
-	if err != nil {
-		return 1, err
-	}
-	if auth != nil {
-		auth.Clear()
 	}
 	fmt.Fprintln(os.Stdout, virtualIP)
 	if err := worker.wait(); err != nil {
@@ -208,36 +188,39 @@ func startReverseTunnel(ctx context.Context, launch workerLaunch, tunnel tunConf
 	if err != nil {
 		return netip.Addr{}, nil, err
 	}
-	key := nativeTunnelResource(destination, tunnel)
-	auth, err := sshio.PrepareNativeWorkerHandoff(ctx, destination, launch.prompt, tunnel.workerArgs(key))
-	if err != nil {
-		return netip.Addr{}, nil, err
-	}
-	defer auth.Clear()
-	return startTunnelWorker(ctx, launch, "ssho-forward", auth.Args, &auth)
+	return startTunnelWorker(ctx, launch, tunnel, destination)
 }
 
-func startTunnelWorker(parent context.Context, launch workerLaunch, name string, args []string, auth *sshio.NativeWorkerHandoff) (netip.Addr, *runningWorker, error) {
-	path, err := nativeWorkerPath(name)
+func startTunnelWorker(parent context.Context, launch workerLaunch, tunnel tunConfig, dest sshio.Destination) (netip.Addr, *runningWorker, error) {
+	name := "ssho-capture"
+	options := tunnel.workerArgs(nativeTunnelResource(dest, tunnel))
+	var auth sshio.NativeWorkerHandoff
+	var err error
+	switch {
+	case tunnel.WSL:
+		auth.Args, err = workerargs.Encode(captureWorkerArgs{WSL: tunnel.Host}, options)
+	case tunnel.Reverse:
+		name = "ssho-forward"
+		auth, err = sshio.PrepareNativeWorkerHandoff(parent, dest, launch.prompt, options)
+	default:
+		auth, err = sshio.PrepareNativeWorkerHandoff(parent, dest, launch.prompt, captureWorkerArgs{NoReconnect: tunnel.NoReconnect}, options)
+	}
 	if err != nil {
 		return netip.Addr{}, nil, err
 	}
 	ctx, cancel := context.WithCancel(parent)
-	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.Dir, cmd.Env, cmd.Stderr = launch.directory, launch.env, launch.log
-	if auth != nil {
-		cmd.Stdin = auth.Stdin()
+	timer := time.AfterFunc(time.Minute, cancel)
+	var credentials io.Reader
+	if !tunnel.WSL {
+		credentials = auth.Stdin()
 	}
-	stdout, err := cmd.StdoutPipe()
+	cmd, _, stdout, err := launch.start(ctx, name, auth.Args, credentials, false)
+	auth.Clear()
 	if err != nil {
+		timer.Stop()
 		cancel()
 		return netip.Addr{}, nil, err
 	}
-	if err := cmd.Start(); err != nil {
-		cancel()
-		return netip.Addr{}, nil, fmt.Errorf("start %s: %w", path, err)
-	}
-	timer := time.AfterFunc(time.Minute, cancel)
 	reader := bufio.NewReader(stdout)
 	ip, err := readTunnelReady(reader)
 	if !timer.Stop() {
@@ -249,7 +232,7 @@ func startTunnelWorker(parent context.Context, launch workerLaunch, name string,
 	if err != nil {
 		cancel()
 		cmd.Wait()
-		return netip.Addr{}, nil, fmt.Errorf("%s failed before readiness: %w", path, err)
+		return netip.Addr{}, nil, fmt.Errorf("%s failed before readiness: %w", name, err)
 	}
 	return ip, watchWorker(cmd, reader, cancel, func() error { cancel(); return nil }), nil
 }

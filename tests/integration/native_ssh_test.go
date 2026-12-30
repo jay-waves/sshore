@@ -96,7 +96,7 @@ func TestNativeMountKeys(t *testing.T) {
 		}
 		return nil, nil
 	}
-	cmd.Args = append(cmd.Args, "--managed", "--remote-root", "~", "--mount-point", "cancel")
+	cmd.Args = append(cmd.Args, "--task-id", "00000001", "--remote-root", "~")
 	cmd.Stdin = strings.NewReader(strings.Join(identities, " ") + "\ncancel\n")
 	done := make(chan error, 1)
 	root := mountTestRemotePath(t.TempDir())

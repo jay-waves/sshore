@@ -2,7 +2,6 @@ package main
 
 import (
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -20,9 +19,6 @@ func (l *launch) prepare(command string) error {
 			return err
 		}
 	}
-	if l.hosted != "" && !filepath.IsAbs(l.hosted) {
-		return os.ErrInvalid
-	}
 	source := l.Env
 	if source == nil {
 		source = os.Environ()
@@ -38,25 +34,10 @@ func (l *launch) prepare(command string) error {
 			k = strings.ToUpper(k)
 		}
 		switch k {
-		case "TERM":
+		case "TERM", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY":
 			continue
-		case "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY":
-			if l.hosted == "" {
-				continue
-			}
-		case "PATH":
-			if l.hosted != "" {
-				continue
-			}
 		}
 		l.Env = append(l.Env, entry)
-	}
-	if l.hosted != "" {
-		path := filepath.Dir(l.hosted)
-		if old := sys.EnvValue(source, "PATH"); old != "" {
-			path += string(os.PathListSeparator) + old
-		}
-		l.Env = append(l.Env, "PATH="+path)
 	}
 	l.Env = append(l.Env, "TERM="+l.term)
 	if l.id != "" {

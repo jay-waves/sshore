@@ -53,7 +53,7 @@ clients and daemons. Stop an older daemon with its own executable before upgradi
 A same-host switch reuses the authenticated connection. Starting a new SSH client inside
 a shell uses that machine's configuration and credentials. See [session ownership](sessions.md).
 
-The daemon starts a [local PTY worker](../cmd/ssho-pty/local.go) with private inherited pipes.
+The daemon starts a [local PTY worker](../cmd/ssho-pty/main.go) with private inherited pipes.
 Sessions in one workspace share a [Yamux connection](../internal/pty/transport.go).
 Each session gets one stream for terminal bytes and one for control messages. Closing the input
 side leaves output readable. Closing the control stream cancels that session. The daemon owns
@@ -61,10 +61,8 @@ retention and releases the worker when the workspace shuts down. If the connecti
 the next session starts a new worker. The session API handles input, resizing, signals
 and process queries. Concurrent queries share one request until its reply arrives.
 
-Local pipes carry plaintext and require no SSH keys. The worker's explicit `--stdio-ssh` and
-`--vsock` transports still authenticate SSH peers. The [SSH](../cmd/ssho-pty/ssh.go) and
-[Yamux](../cmd/ssho-pty/local.go) adapters translate protocol messages for the same
-[session handler](../cmd/ssho-pty/session.go), which owns launch, I/O, control and exit.
+The PTY worker accepts only inherited pipes. Its [session handler](../cmd/ssho-pty/session.go)
+starts the terminal, handles control messages and drains output before reporting exit.
 
 The Go client owns [authentication](compatibility.md#ssh-compatibility), `copy-id` and
 [explicit ping](../cmd/ssho/ssh_ping.go). It sends no periodic SSH probes.
@@ -78,9 +76,8 @@ socket to the guest's VSOCK listener. The listener accepts one connection and cl
 Each side verifies the other before proceeding. No guest TCP listener is needed for login.
 
 - **Shell.** The client and guest [exchange temporary ML-DSA-65 public keys](../internal/ssh/wsl.go).
-  The [guest](../internal/sshfront/guest_linux.go) and [PTY worker](../cmd/ssho-pty/main.go) share
-  [SSH server authentication](../internal/ssh/server.go). The guest handles the SSH exec
-  request in process and limits forwarding to IPv4 loopback. The worker accepts only sessions.
+  The [guest](../internal/sshfront/guest_linux.go) authenticates the peer, handles the SSH
+  exec request in process and limits forwarding to IPv4 loopback.
 - **Tunnel.** The capture worker runs Yamux directly over VSOCK to the guest forwarder.
   This path requires no SSH server.
 

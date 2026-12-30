@@ -14,34 +14,12 @@ str tunnel_options::required(const str &key) const {
     return args[key].as<str>();
 }
 
-u16 tunnel_options::port(const str &key, bool allow_zero) const {
-    auto text = required(key);
-    if (allow_zero && text == "0")
-        return 0;
-    u16 value;
-    if (!parse_port(text, &value))
-        throw std::invalid_argument("Invalid --" + key);
-    return value;
-}
-
-u32 tunnel_options::ipv4(const str &key) const {
-    auto [error, address] = csio::make_ipv4_address(required(key));
-    if (error)
-        throw std::invalid_argument("Expected IPv4 for --" + key);
-    return address.to_uint();
-}
-
 u32 tunnel_options::target() const {
-    const auto ip = ipv4("target-host");
+    auto [error, address] = csio::make_ipv4_address(required("target-host"));
+    if (error) throw std::invalid_argument("Expected IPv4 for --target-host");
+    const auto ip = address.to_uint();
     if (!valid_target(ip))
         throw std::invalid_argument("Invalid tunnel target");
-    return ip;
-}
-
-u32 tunnel_options::virtual_ip() const {
-    const auto ip = ipv4("virtual-ip");
-    if ((ip >> 16) != 0x7f09 || !(ip & 0xffff) || (ip & 0xffff) == 0xffff)
-        throw std::invalid_argument("Expected a virtual address in 127.9.0.0/16");
     return ip;
 }
 
@@ -57,7 +35,6 @@ int run_tunnel(int argc, char **argv) {
     options.add_options()("h,help", "Show help")(
         "target-host", "Destination IPv4", cxxopts::value<str>())(
         "resource", "Account tunnel resource key", cxxopts::value<str>())(
-        "virtual-ip", "Virtual IPv4 address", cxxopts::value<str>())(
         "protocol", "tcp, udp, dns or quic", cxxopts::value<str>()->default_value("dns"));
     auto args = options.parse(argc, argv);
     if (args.count("help")) {

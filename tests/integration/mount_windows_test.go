@@ -3,7 +3,6 @@
 package tests_test
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -51,7 +50,7 @@ func TestWindowsMount(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(original), 0600); err != nil {
 			t.Fatal(err)
 		}
-		first := startWindowsMount(t, source, "~", "", true)
+		first := startWindowsMount(t, source, "~", true)
 		point := filepath.VolumeName(first.destination)
 		checkVolumeFlags(t, point, true)
 		if len(point) != 2 || point[1] != ':' {
@@ -70,12 +69,12 @@ func TestWindowsMount(t *testing.T) {
 		if got, err := os.ReadFile(mountedFile); err != nil || string(got) != original {
 			t.Fatalf("read mounted file: %q (%v)", got, err)
 		}
-		second := startWindowsMount(t, source, "~", "", true)
+		second := startWindowsMount(t, source, "~", true)
 		if got := filepath.VolumeName(second.destination); len(got) != 2 || got[0] >= point[0] || got[1] != ':' {
 			t.Fatalf("expected another free drive below %s, got %q", point, got)
 		}
 		first.stop()
-		next := startWindowsMount(t, source, "~", "", true)
+		next := startWindowsMount(t, source, "~", true)
 		if got := filepath.VolumeName(next.destination) + `\`; got != point {
 			t.Fatalf("released drive %q was not reused, got %q", point, got)
 		}
@@ -92,7 +91,7 @@ func TestWindowsMount(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		mount := startWindowsMount(t, source, mountTestRemotePath(root), "", false)
+		mount := startWindowsMount(t, source, mountTestRemotePath(root), false)
 		point := mount.destination
 		checkVolumeFlags(t, point, false)
 		// The exporter returns the final handle path even if TEMP uses an 8.3 alias.
@@ -123,7 +122,7 @@ func TestWindowsMount(t *testing.T) {
 
 	t.Run("edits on a writable drive reach the selected remote subtree", func(t *testing.T) {
 		source := t.TempDir()
-		mount := startWindowsMount(t, source, "~", "", false)
+		mount := startWindowsMount(t, source, "~", false)
 		point := mount.destination
 		draft := filepath.Join(point, "draft")
 		if err := os.WriteFile(draft, []byte("version 1"), 0600); err != nil {
@@ -155,8 +154,8 @@ func TestWindowsMount(t *testing.T) {
 		if err := os.WriteFile(before, []byte("old"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		point := filepath.Join(t.TempDir(), "mounted")
-		mount := startWindowsMount(t, source, "~", point, true)
+		mount := startWindowsMount(t, source, "~", true)
+		point := mount.destination
 		name, err := windows.UTF16PtrFromString(filepath.Join(point, "before"))
 		if err != nil {
 			t.Fatal(err)
@@ -219,7 +218,7 @@ func TestWindowsMount(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(source, "before"), []byte("old"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		point := startWindowsMount(t, source, "~", "", false).destination
+		point := startWindowsMount(t, source, "~", false).destination
 		before, after := filepath.Join(point, "before"), filepath.Join(point, "after")
 		name, err := windows.UTF16PtrFromString(before)
 		if err != nil {
@@ -261,7 +260,7 @@ func TestWindowsMount(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		point := startWindowsMount(t, source, "~", "", true).destination
+		point := startWindowsMount(t, source, "~", true).destination
 		entries, err := os.ReadDir(point)
 		if err != nil || len(entries) != len(want) {
 			t.Fatalf("listing returned %d entries, %v", len(entries), err)
@@ -283,7 +282,7 @@ func TestWindowsMount(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(source, "data"), data, 0600); err != nil {
 			t.Fatal(err)
 		}
-		point := startWindowsMount(t, source, "~", "", true).destination
+		point := startWindowsMount(t, source, "~", true).destination
 		f, err := os.Open(filepath.Join(point, "data"))
 		if err != nil {
 			t.Fatal(err)
@@ -301,20 +300,20 @@ func TestWindowsMount(t *testing.T) {
 		readers.Wait()
 	})
 
-	t.Run("directory mounts can be read and remove their junction on unmount", func(t *testing.T) {
+	t.Run("volume paths disappear on unmount", func(t *testing.T) {
 		source := t.TempDir()
 		const name = "source.txt"
 		if err := os.WriteFile(filepath.Join(source, name), []byte("directory mount"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		point := filepath.Join(t.TempDir(), "mounted")
-		mount := startWindowsMount(t, source, "~", point, true)
+		mount := startWindowsMount(t, source, "~", true)
+		point := mount.destination
 		if data, err := os.ReadFile(filepath.Join(mount.destination, name)); err != nil || string(data) != "directory mount" {
 			t.Fatalf("read through directory mount: %q (%v)", data, err)
 		}
 		mount.stop()
 		if _, err := os.Lstat(point); !os.IsNotExist(err) {
-			t.Fatalf("junction remained after unmount: %v", err)
+			t.Fatalf("path remained after unmount: %v", err)
 		}
 	})
 }
@@ -325,14 +324,14 @@ type windowsMountFixture struct {
 	stop        func()
 }
 
-func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool) *windowsMountFixture {
+func startWindowsMount(t *testing.T, source, remote string, readOnly bool) *windowsMountFixture {
 	t.Helper()
 	worker := filepath.Join(filepath.Dir(os.Getenv("SSHO_TEST_WINDOWS_CLIENT")), "ssho-mount.exe")
 	// Cleanup closes the owner pipe before cancelling the worker and export.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 45*time.Second)
 	t.Cleanup(cancel)
 	handler := &nativeReadHandler{home: mountTestRemotePath(source)}
-	cmd, wait := nativeMountCommand(t, ctx, worker, remote, point, readOnly, handler)
+	cmd, wait := nativeMountCommand(t, ctx, worker, remote, "", readOnly, handler)
 	cmd.Stderr = os.Stderr
 	control, err := cmd.StdinPipe()
 	if err != nil {
@@ -345,7 +344,7 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	mount := &windowsMountFixture{destination: point, handler: handler}
+	mount := &windowsMountFixture{handler: handler}
 	mount.stop = sync.OnceFunc(func() {
 		control.Close()
 		if err := cmd.Wait(); err != nil {
@@ -359,31 +358,13 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 	if _, err := io.WriteString(control, "test\nmount\n"); err != nil {
 		t.Fatal(err)
 	}
-	lines := bufio.NewScanner(output)
-	if !lines.Scan() || !strings.HasPrefix(lines.Text(), "prepare ") ||
-		!lines.Scan() || !lines.Scan() {
-		t.Fatalf("mount stopped before readiness: %v", lines.Err())
-	}
-	root := strings.TrimPrefix(lines.Text(), "/")
-	if !lines.Scan() {
-		t.Fatalf("missing mount response: %v", lines.Err())
-	}
-	if point == "" {
-		destination, ok := strings.CutPrefix(lines.Text(), "ready ")
-		if !ok || destination == "" {
-			t.Fatalf("missing drive: %q", lines.Text())
-		}
-		drive, rest, _ := strings.Cut(root, ":")
-		mount.destination = filepath.Join(destination, strings.ToLower(drive), rest)
-	} else if lines.Text() != "ready" {
-		t.Fatalf("unexpected mount response: %q", lines.Text())
-	}
+	mount.destination = readMountPoint(t, output)
 	return mount
 }
 
 func TestWindowsMountAttributesAndAllocation(t *testing.T) {
 	root := t.TempDir()
-	point := startWindowsMount(t, root, "~", "", false).destination
+	point := startWindowsMount(t, root, "~", false).destination
 	for _, dir := range []string{root, point} {
 		name := filepath.Join(dir, "sample")
 		if err := os.WriteFile(name, make([]byte, 16384), 0600); err != nil {
@@ -429,7 +410,7 @@ func TestWindowsMountBenchmark(t *testing.T) {
 	}
 	run("prepare", root)
 	for _, readOnly := range []bool{false, true} {
-		mount := startWindowsMount(t, root, "~", filepath.Join(t.TempDir(), "mnt"), readOnly)
+		mount := startWindowsMount(t, root, "~", readOnly)
 		t.Logf("mount readOnly=%t", readOnly)
 		run("read", mount.destination)
 		t.Logf("read mount requests: OPEN=%d READ=%d", mount.handler.opens.Load(), mount.handler.reads.Load())

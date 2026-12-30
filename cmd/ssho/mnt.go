@@ -214,7 +214,7 @@ func validateMountConfig(o mountOptions) error {
 	return nil
 }
 
-func (tasks *daemonTasks) startNativeMount(parent context.Context, launch workerLaunch, o mountOptions, record *Resource) (running *runningWorker, mount *registeredMount, result error) {
+func (tasks *daemonTasks) startNativeMount(parent context.Context, launch workerLaunch, o mountOptions, record *Resource) (running *runningWorker, mount *mountVolume, result error) {
 	if err := validateMountConfig(o); err != nil {
 		return nil, nil, err
 	}
@@ -271,36 +271,16 @@ func (tasks *daemonTasks) startNativeMount(parent context.Context, launch worker
 		workerOptions.RemoteRoot = o.Remote
 		workerOptions.TaskID = record.UID.String()
 	}
-	worker, err := nativeWorkerPath(name)
-	if err != nil {
-		return nil, nil, err
-	}
 	nativeHandoff, err := sshio.PrepareNativeWorkerHandoff(ctx, dest, launch.prompt, workerOptions)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer nativeHandoff.Clear()
-	cmd := exec.CommandContext(ctx, worker, nativeHandoff.Args...)
-	sys.DetachWorker(cmd)
-	cmd.Dir, cmd.Env, cmd.Stderr = launch.directory, launch.env, launch.log
-	input, err := cmd.StdinPipe()
+	cmd, input, output, err := launch.start(ctx, name, nativeHandoff.Args, nativeHandoff.Stdin(), true)
+	nativeHandoff.Clear()
 	if err != nil {
-		return nil, nil, err
-	}
-
-	output, err := cmd.StdoutPipe()
-	if err != nil {
-		input.Close()
-		return nil, nil, err
-	}
-	if err := cmd.Start(); err != nil {
 		return nil, nil, err
 	}
 	started = cmd
-	if _, err := io.Copy(input, nativeHandoff.Stdin()); err != nil {
-		return nil, nil, err
-	}
-	nativeHandoff.Clear()
 	scanner := bufio.NewScanner(output)
 	scanner.Buffer(nil, 8192)
 	mount, err = tasks.prepareMount(ctx, o, record, launch.directory, dest, input, scanner)
@@ -316,8 +296,6 @@ func (tasks *daemonTasks) startNativeMount(parent context.Context, launch worker
 	if reverse {
 		return watchWorker(cmd, output, cancel, input.Close), nil, nil
 	}
-	mount.base = record.Mountpoint
-	mount.identity = *record
 	mount.input = input
 	mount.abort = cancel
 	mount.replies = make(chan string, 1)
@@ -339,7 +317,7 @@ func (tasks *daemonTasks) startNativeMount(parent context.Context, launch worker
 	return mount.worker, mount, nil
 }
 
-func (tasks *daemonTasks) prepareMount(ctx context.Context, o mountOptions, record *Resource, directory string, dest sshio.Destination, input io.Writer, scanner *bufio.Scanner) (*registeredMount, error) {
+func (tasks *daemonTasks) prepareMount(ctx context.Context, o mountOptions, record *Resource, directory string, dest sshio.Destination, input io.Writer, scanner *bufio.Scanner) (*mountVolume, error) {
 	if o.LocalSource != "" {
 		peer := PeerTask{AccountID: tasks.accountID, UID: record.UID, ProtocolVersion: protocolVersion,
 			Kind: "mount", Detail: localHostname(), ReadOnly: o.ReadOnly}
@@ -369,13 +347,10 @@ func (tasks *daemonTasks) prepareMount(ctx context.Context, o mountOptions, reco
 		return nil, fmt.Errorf("invalid remote home")
 	}
 	record.RemoteHome = path.Clean(scanner.Text())
-	if !scanner.Scan() || !validMountRoot(scanner.Text()) {
-		return nil, fmt.Errorf("invalid remote root")
-	}
-	root := path.Clean(scanner.Text())
-	if !validScopePath(scanner.Text()) {
+	if !scanner.Scan() || !validScopePath(scanner.Text()) {
 		return nil, errors.New("invalid remote mount scope")
 	}
+	root := scanner.Text()
 	if err := tasks.reserveMountHost(record.UID, hostname); err != nil {
 		return nil, err
 	}
@@ -392,7 +367,11 @@ func (tasks *daemonTasks) prepareMount(ctx context.Context, o mountOptions, reco
 	if !filepath.IsAbs(record.Mountpoint) {
 		return nil, fmt.Errorf("invalid native mount point")
 	}
-	return newRegisteredMount(ctx, o, directory, dest, windows), nil
+	return &mountVolume{
+		owner: ctx, host: o.Host, ssh: o.SSH, directory: directory, destination: dest,
+		readOnly: o.ReadOnly, noReconnect: o.NoReconnect, windows: windows,
+		base: record.Mountpoint, hostname: hostname, home: record.RemoteHome,
+	}, nil
 }
 
 func isMountManagementName(name string) bool {
@@ -484,22 +463,6 @@ type mountLaunch struct {
 	Destination            sshio.Destination
 }
 
-type registeredMount struct {
-	mountScopes
-	route mountLaunch
-	owner context.Context
-}
-
-func newRegisteredMount(owner context.Context, m mountOptions, cwd string, destination sshio.Destination,
-	windowsPaths bool) *registeredMount {
-	return &registeredMount{
-		mountScopes: mountScopes{options: m},
-		route: mountLaunch{Host: m.Host, SSHDirectory: cwd, SSH: sshio.RouteArgs(m.SSH),
-			Destination: destination, WindowsPaths: windowsPaths},
-		owner: owner,
-	}
-}
-
 func validMountRoot(path string) bool {
 	return strings.HasPrefix(path, "/") && len(path) <= 4096 && !strings.ContainsAny(path, "\x00\r\n")
 }
@@ -555,9 +518,8 @@ func lookupMountedPath(ctx context.Context, local string) (mountLaunch, error) {
 }
 
 func (s *daemonTasks) mountLaunch(local string) (mountLaunch, error) {
-	var mount *registeredMount
+	var mount *mountVolume
 	var relative, root string
-	var readOnly bool
 	var longest int
 	for _, task := range s.resourceTasks() {
 		task.mu.Lock()
@@ -574,18 +536,19 @@ func (s *daemonTasks) mountLaunch(local string) (mountLaunch, error) {
 		if err != nil || !filepath.IsLocal(rel) {
 			continue
 		}
-		readOnly = record.ReadOnly
 		longest, mount, relative, root = len(point), active, rel, record.Remote
 	}
 	if mount == nil || mount.owner.Err() != nil {
 		return mountLaunch{}, errNoRunningMount
 	}
-	launch := mount.route
-	if launch.Destination.User == "" {
+	if mount.destination.User == "" {
 		return mountLaunch{}, fmt.Errorf("the mount containing %q has no SSH destination", local)
 	}
-	launch.Root, launch.Relative, launch.ReadOnly = root, filepath.ToSlash(relative), readOnly
-	return launch, nil
+	return mountLaunch{
+		Host: mount.host, SSHDirectory: mount.directory, SSH: sshio.RouteArgs(mount.ssh),
+		Destination: mount.destination, WindowsPaths: mount.windows, ReadOnly: mount.readOnly,
+		Root: root, Relative: filepath.ToSlash(relative),
+	}, nil
 }
 
 func serveIncomingMount(peer PeerTask, input io.Reader, output, diagnostic io.Writer) error {

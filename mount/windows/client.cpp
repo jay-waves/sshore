@@ -374,7 +374,7 @@ NTSTATUS dispatch(context &client, request &r) noexcept {
 }
 } // namespace winfsp
 
-int serve_mount(mount_client &remote, str point, mount_lifetime &lifetime) {
+int serve_mount(mount_client &remote, mount_lifetime &lifetime) {
     alignas(TOKEN_USER) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
     DWORD length;
     box<wchar_t, decltype(&LocalFree)> sid(nullptr, LocalFree);
@@ -385,32 +385,20 @@ int serve_mount(mount_client &remote, str point, mount_lifetime &lifetime) {
     box<void, decltype(&LocalFree)> sd(nullptr, LocalFree);
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, std::out_ptr(sd), nullptr))
         throw std::runtime_error("Cannot create mount security descriptor");
-    if (point.empty()) {
-        const DWORD drives = GetLogicalDrives();
-        if (!drives)
-            throw std::runtime_error("Cannot enumerate drive letters");
-        for (char drive = 'Z'; drive >= 'D'; --drive) {
-            if (!(drives & (1u << (drive - 'A')))) {
-                point = str{drive, ':'};
-                break;
-            }
-        }
-        if (point.empty())
-            throw std::runtime_error("No free drive letter");
-        lifetime.destination = point + "\\";
-    }
+    const DWORD drives = GetLogicalDrives();
+    if (!drives)
+        throw std::runtime_error("Cannot enumerate drive letters");
+    char drive = 'Z';
+    while (drive >= 'D' && (drives & (1u << (drive - 'A')))) --drive;
+    if (drive < 'D')
+        throw std::runtime_error("No free drive letter");
+    lifetime.destination = str{drive, ':', '\\'};
+    wchar_t path[]{wchar_t(drive), L':', 0};
     remote.start_prefetch();
     winfsp::context state{remote};
-    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, point.data(), int(point.size()), nullptr, 0);
-    if (!n) throw std::invalid_argument("Invalid mount point");
-    std::wstring path(n, 0);
-    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, point.data(), int(point.size()), path.data(), n);
-    auto mount = winfsp::start(state, path.data(), !remote.read_write(), sd.get());
+    auto mount = winfsp::start(state, path, !remote.read_write(), sd.get());
     lifetime.announce(remote);
-    if (lifetime.managed)
-        lifetime.wait(remote);
-    else
-        std::cin.get();
+    lifetime.wait(remote);
     return 0;
 }
 } // namespace ssho

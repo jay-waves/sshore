@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tunnel_client.hpp"
+#include "byte_order.hpp"
 #include <boost/corosio/tcp_acceptor.hpp>
 #include <spdlog/spdlog.h>
 #include <array>
@@ -62,13 +63,12 @@ struct listener {
     error_code open(csio::tcp_acceptor &acceptor, tunnel_client_config &config, arc<capture_type> &capture) {
         if (auto error = acceptor.open())
             return error;
-        if (auto error = acceptor.bind({csio::ipv4_address::loopback(), config.listener_port}))
+        if (auto error = acceptor.bind({csio::ipv4_address::loopback(), 0}))
             return error;
         if (auto error = acceptor.listen())
             return error;
-        if (config.divert_ip)
-            capture = std::make_shared<capture_type>(config.divert_ip, acceptor.local_endpoint().port(),
-                                                     config.setup.mask());
+        auto ip = byte_order<std::endian::big>(0x7f090000u | config.setup.slot);
+        capture = std::make_shared<capture_type>(ip, acceptor.local_endpoint().port(), config.setup.mask());
         return {};
     }
 };

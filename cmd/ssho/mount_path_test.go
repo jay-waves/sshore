@@ -13,8 +13,8 @@ import (
 func TestMountReuse(t *testing.T) {
 	dest := sshio.Destination{Host: "server", User: "user", Port: "22", IdentityFiles: []string{"key"}}
 	opts := mountOptions{Host: "dev", Remote: "/a", ReadOnly: true}
-	active := newRegisteredMount(t.Context(), opts, "", dest, false)
-	active.route.Destination.PeerIP = "127.0.0.1"
+	active := &mountVolume{owner: t.Context(), host: opts.Host, readOnly: true, destination: dest}
+	active.destination.PeerIP = "127.0.0.1"
 	tasks := daemonTasks{entries: map[TaskID]daemonTask{1: &daemonResourceTask{mount: active}}}
 	opts.Remote = "/b"
 	if tasks.findImport(opts, dest) != active {
@@ -62,7 +62,7 @@ func TestWindowsRootMountHome(t *testing.T) {
 		Kind: "mount", Host: "127.0.0.1", Remote: "/", RemoteHome: "/C:/Users/test",
 		Mountpoint: point, WindowsPaths: true, ExposeMountPaths: true,
 	}
-	mount := newRegisteredMount(t.Context(), mountOptions{Host: record.Host}, "", sshio.Destination{User: "test"}, true)
+	mount := &mountVolume{owner: t.Context(), host: record.Host, destination: sshio.Destination{User: "test"}, windows: true}
 	tasks := daemonTasks{entries: map[TaskID]daemonTask{1: &daemonResourceTask{record: record, mount: mount}}}
 	home := filepath.Join(point, "c", "Users", "test")
 	if env := tasks.withImportsLocked(nil); !slices.Contains(env, "_127_0_0_1_HOME="+home) {

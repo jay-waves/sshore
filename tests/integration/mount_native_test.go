@@ -105,17 +105,17 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 		switch frame[4] {
 		case rpcLookup:
 			h.lookups.Add(1)
-			switch name {
-			case "/disconnect":
+			switch filepath.Base(name) {
+			case "disconnect":
 				return disconnect()
-			case "/missing":
+			case "missing":
 				h.missing.Add(1)
-			case "/document":
+			case "document":
 				h.document.Add(1)
 			}
 		case rpcOpen:
 			h.opens.Add(1)
-			rejected = h.verifyUpdates && name == "/rejected"
+			rejected = h.verifyUpdates && filepath.Base(name) == "rejected"
 		case rpcRead:
 			h.reads.Add(1)
 			// The first caller cannot finish until a second independent
@@ -139,7 +139,7 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 				copy(frame[14:], "..")
 			}
 		case rpcSetAttr:
-			if h.verifyUpdates && options&1 == 0 && name == "/result" {
+			if h.verifyUpdates && options&1 == 0 && filepath.Base(name) == "result" {
 				h.pathUpdates.Add(1)
 				if len(body) < 4 || binary.BigEndian.Uint32(body)&9 != 9 {
 					return fmt.Errorf("split path update")
@@ -322,7 +322,7 @@ func TestNativeMountRebuildsAfterDisconnect(t *testing.T) {
 	}
 }
 
-func nativeMountCommand(t *testing.T, ctx context.Context, worker, remote, point string, readOnly bool, handler *nativeReadHandler) (*exec.Cmd, func() error) {
+func nativeMountCommand(t *testing.T, ctx context.Context, worker, remote, fixture string, readOnly bool, handler *nativeReadHandler) (*exec.Cmd, func() error) {
 	t.Helper()
 	server := os.Getenv("SSHO_FS_SERVER")
 	if server == "" {
@@ -332,24 +332,22 @@ func nativeMountCommand(t *testing.T, ctx context.Context, worker, remote, point
 		t.Fatal(err)
 	}
 	cmd, sshd := nativeSSHCommand(t, ctx, worker)
-	cmd.Args = append(cmd.Args, "--remote-root", remote)
-	if point == "" {
-		cmd.Args = append(cmd.Args, "--task-id", "00000001")
-	} else {
-		cmd.Args = append(cmd.Args, "--managed", "--mount-point", point)
+	cmd.Args = append(cmd.Args, "--remote-root", remote, "--task-id", "00000001")
+	if readOnly {
+		cmd.Args = append(cmd.Args, "--read-only")
+	}
+	if fixture != "" {
+		cmd.Args = append(cmd.Args, "--fixture", fixture)
 	}
 	done := make(chan error, 1)
 	go func() {
 		err := serveNativeProbe(ctx, server, sshd, handler)
-		if point == "reconnect-probe" {
+		if fixture == "reconnect-probe" {
 			// Cut the first connection during lookup or append.
 			err = serveNativeProbe(ctx, server, sshd, handler)
 		}
 		done <- err
 	}()
-	if readOnly {
-		cmd.Args = append(cmd.Args, "--read-only")
-	}
 	return cmd, func() error {
 		sshd.Close()
 		err := <-done
@@ -473,6 +471,23 @@ func mountTestRemotePath(local string) string {
 	return remote
 }
 
+func readMountPoint(t *testing.T, output io.Reader) string {
+	t.Helper()
+	lines := bufio.NewScanner(output)
+	if !lines.Scan() || !strings.HasPrefix(lines.Text(), "prepare ") || !lines.Scan() || !lines.Scan() {
+		t.Fatalf("mount stopped before readiness: %v", lines.Err())
+	}
+	root := strings.TrimPrefix(lines.Text(), "/")
+	if !lines.Scan() || !strings.HasPrefix(lines.Text(), "ready ") {
+		t.Fatalf("missing volume: %q %v", lines.Text(), lines.Err())
+	}
+	if runtime.GOOS == "windows" {
+		drive, rest, _ := strings.Cut(root, ":")
+		root = strings.ToLower(drive) + rest
+	}
+	return filepath.Join(strings.TrimPrefix(lines.Text(), "ready "), root)
+}
+
 func TestMountWorkerShutdown(t *testing.T) {
 	for _, stop := range []string{"disconnect", "owner EOF", "SIGTERM"} {
 		if stop == "SIGTERM" && runtime.GOOS == "windows" {
@@ -490,17 +505,12 @@ func testMountedShutdown(t *testing.T, stop string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
 	root := t.TempDir()
-	point := filepath.Join(t.TempDir(), "mounted")
-	if runtime.GOOS == "linux" {
-		if err := os.Mkdir(point, 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if err := os.WriteFile(filepath.Join(root, "marker"), []byte("mounted"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cmd, sshd := nativeSSHCommand(t, ctx, worker)
-	cmd.Args = append(cmd.Args, "--no-reconnect", "--managed", "--remote-root", "~", "--mount-point", point)
+	cmd.Args = append(cmd.Args, "--no-reconnect", "--task-id", "00000001", "--remote-root", "~")
+	cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
 	cmd.Stderr = os.Stderr
 	control, err := cmd.StdinPipe()
 	if err != nil {
@@ -532,15 +542,7 @@ func testMountedShutdown(t *testing.T, stop string) {
 	if _, err := io.WriteString(control, "test\nmount\n"); err != nil {
 		t.Fatal(err)
 	}
-	lines := bufio.NewScanner(output)
-	for i := 0; i < 4; i++ {
-		if !lines.Scan() {
-			t.Fatalf("mount stopped before readiness: %v", lines.Err())
-		}
-	}
-	if lines.Text() != "ready" {
-		t.Fatalf("unexpected response %q", lines.Text())
-	}
+	point := readMountPoint(t, output)
 	marker := filepath.Join(point, "marker")
 	if data, err := os.ReadFile(marker); err != nil || string(data) != "mounted" {
 		t.Fatalf("mounted read %q: %v", data, err)
@@ -702,7 +704,7 @@ func TestNativeMountRejectsChangedPeer(t *testing.T) {
 			if change == "root" {
 				retry.replaceRoot = "/other"
 			}
-			cmd.Args = append(cmd.Args, "--managed", "--read-only", "--remote-root", root, "--mount-point", "reconnect-probe")
+			cmd.Args = append(cmd.Args, "--task-id", "00000001", "--read-only", "--remote-root", root, "--fixture", "reconnect-probe")
 			control, err := cmd.StdinPipe()
 			if err != nil {
 				t.Fatal(err)

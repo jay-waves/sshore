@@ -59,30 +59,18 @@ task<results<>> receive_packets(csio::io_context &context, capture_type &capture
 struct listener {
     tunnel_pool pool;
     error_code open(csio::tcp_acceptor &acceptor, tunnel_client_config &config, arc<capture_type> &capture) {
-        if (!config.setup.target) {
-            auto &setup = config.setup;
-            if (!setup.resource.empty())
-                setup.slot = u16(pool.acquire(setup.resource, setup.mask(), setup.slot));
-            config.virtual_ip = {127, 9, u8(setup.slot >> 8), u8(setup.slot)};
+        auto &setup = config.setup;
+        if (!setup.target)
+            setup.slot = u16(pool.acquire(setup.resource, setup.mask(), setup.slot));
+        const arr<u8, 4> ip{127, 9, u8(setup.slot >> 8), u8(setup.slot)};
+        capture = std::make_shared<capture_type>(0);
+        if (auto error = capture->update_destination(ip, setup.mask(), true))
+            return error;
+        const int fd = capture->release_tcp_listener();
+        if (auto error = acceptor.assign(fd); error) {
+            close(fd);
+            return error;
         }
-        if (config.virtual_ip[0]) {
-            capture = std::make_shared<capture_type>(config.listener_port);
-            if (auto error = capture->update_destination(config.virtual_ip, config.setup.mask(), true);
-                error)
-                return error;
-            const int fd = capture->release_tcp_listener();
-            if (auto error = acceptor.assign(fd); error) {
-                close(fd);
-                return error;
-            }
-            return {};
-        }
-        if (auto error = acceptor.open())
-            return error;
-        if (auto error = acceptor.bind({csio::ipv4_address::loopback(), config.listener_port}))
-            return error;
-        if (auto error = acceptor.listen())
-            return error;
         return {};
     }
 };

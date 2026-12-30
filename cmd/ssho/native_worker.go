@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+
+	"github.com/jay-waves/sshore/internal/sys"
 )
 
 type workerLaunch struct {
@@ -15,6 +18,42 @@ type workerLaunch struct {
 	env       []string
 	log       io.Writer
 	prompt    func(context.Context, string) ([]byte, error)
+}
+
+// Mount workers keep stdin for control. Tunnels consume only the credential line.
+func (l workerLaunch) start(ctx context.Context, name string, args []string, credentials io.Reader, control bool) (*exec.Cmd, io.WriteCloser, io.ReadCloser, error) {
+	path, err := nativeWorkerPath(name)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Dir, cmd.Env, cmd.Stderr = l.directory, l.env, l.log
+	if control {
+		sys.DetachWorker(cmd)
+	}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		in.Close()
+		return nil, nil, nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, nil, nil, fmt.Errorf("start %s: %w", path, err)
+	}
+	if credentials != nil {
+		if _, err := io.Copy(in, credentials); err != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return nil, nil, nil, err
+		}
+	}
+	if !control {
+		in.Close()
+	}
+	return cmd, in, out, nil
 }
 
 // The launcher owns startup failures. Once ready, a single goroutine drains

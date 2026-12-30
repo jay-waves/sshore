@@ -13,10 +13,7 @@ struct tunnel_options {
     u8 profile;
     bool peer;
     str required(const str &) const;
-    u16 port(const str &, bool allow_zero = false) const;
-    u32 ipv4(const str &) const;
     u32 target() const;
-    u32 virtual_ip() const;
     str resource() const {
         auto key = required("resource");
         if (!valid_resource(key))

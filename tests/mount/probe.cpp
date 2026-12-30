@@ -20,11 +20,12 @@ namespace ssho {
 void probe_watch(mount_client &, str_view);
 
 // Exercise the same worker, authentication and request engine without a kernel mount.
-static void check_writes(mount_client &remote) {
+static void check_writes(mount_client &remote, const str &root) {
+    const auto scratch = root + "/scratch", result = root + "/result", data_path = scratch + "/data";
     file_id file{};
     attrs info{};
-    if (remote.mkdir("/scratch", 0700) ||
-        remote.open("/result", file, O_CREAT | O_EXCL | O_RDWR, 0600))
+    if (remote.mkdir(scratch.c_str(), 0700) ||
+        remote.open(result.c_str(), file, O_CREAT | O_EXCL | O_RDWR, 0600))
         throw std::runtime_error("exclusive creation failed");
     // Span multiple blocks, then overwrite inside a previously read window.
     std::string data(3 * 256 * 1024 + 1, 'a');
@@ -39,36 +40,36 @@ static void check_writes(mount_client &remote) {
     // The second of four negotiated blocks fails. Later replies still belong
     // to this batch, and the next operation must see a clean session.
     file_id rejected{};
-    if (remote.open("/rejected", rejected, O_CREAT | O_EXCL | O_RDWR, 0600) ||
+    if (remote.open((root + "/rejected").c_str(), rejected, O_CREAT | O_EXCL | O_RDWR, 0600) ||
         remote.write(rejected, 0, data.data(), data.size()) != -EACCES ||
         remote.fstat(rejected, info) || info.filesize != data.size())
         throw std::runtime_error("failed write lost its status or left pending replies");
     remote.close(rejected);
     // Replace the original name. SETATTR and its returned snapshot must follow the handle.
     file_id replacement{};
-    if (!ok || remote.rename("/result", "/scratch/data", true) ||
-        remote.open("/result", replacement, O_CREAT | O_EXCL | O_RDWR, 0600))
+    if (!ok || remote.rename(result.c_str(), data_path.c_str(), true) ||
+        remote.open(result.c_str(), replacement, O_CREAT | O_EXCL | O_RDWR, 0600))
         throw std::runtime_error("cannot replace open file");
     remote.close(replacement);
-    if (!remote.rename("/scratch/data", "/result", false))
+    if (!remote.rename(data_path.c_str(), result.c_str(), false))
         throw std::runtime_error("non-replacing rename replaced its target");
     attribute_update change{};
     change.size = 2;
     change.atime = change.mtime = 1700000000;
-    if (remote.setattr("/result", 0, change) || remote.stat("/result", info) ||
+    if (remote.setattr(result.c_str(), 0, change) || remote.stat(result.c_str(), info) ||
         info.filesize != 2 || info.mtime != *change.mtime)
         throw std::runtime_error("combined path update failed");
     change.size = 4;
     change.mode = 0600;
     change.mtime = 1700000100;
-    if (remote.setattr("/result", file, change) || remote.fstat(file, info) ||
+    if (remote.setattr(result.c_str(), file, change) || remote.fstat(file, info) ||
         info.filesize != 4 || info.mtime != *change.mtime ||
-        remote.stat("/result", info) || info.filesize != 2)
+        remote.stat(result.c_str(), info) || info.filesize != 2)
         throw std::runtime_error("combined update lost handle identity");
     change.mode.reset();
     change.mtime.reset();
     change.size.reset();
-    if (remote.setattr("/result", file, change) || remote.fstat(file, info) ||
+    if (remote.setattr(result.c_str(), file, change) || remote.fstat(file, info) ||
         info.mtime != 1700000100)
         throw std::runtime_error("access update changed modification time");
     change.size = 3;
@@ -78,10 +79,10 @@ static void check_writes(mount_client &remote) {
     remote.close(file);
     change.size.reset();
     change.mtime = 1700000200;
-    if (remote.setattr("/scratch", 0, change) || remote.stat("/scratch", info) ||
-        info.mtime != *change.mtime || remote.truncate("/scratch/data", 3) ||
-        remote.remove("/result", false) ||
-        remote.rename("/scratch/data", "/result", false) || remote.remove("/scratch", true))
+    if (remote.setattr(scratch.c_str(), 0, change) || remote.stat(scratch.c_str(), info) ||
+        info.mtime != *change.mtime || remote.truncate(data_path.c_str(), 3) ||
+        remote.remove(result.c_str(), false) ||
+        remote.rename(data_path.c_str(), result.c_str(), false) || remote.remove(scratch.c_str(), true))
         throw std::runtime_error("write, truncate or directory cleanup failed");
 }
 
@@ -343,19 +344,19 @@ static void check_remove(mount_client &remote) {
         throw std::runtime_error("incorrect REMOVE or RMDIR behavior");
 }
 
-static void check_open_stat(mount_client &remote) {
+static void check_open_stat(mount_client &remote, const str &document) {
     file_id file{};
     attrs info{};
     if (remote.open("/../outside", file) != -EACCES)
         throw std::runtime_error("open-stat escaped export root");
-    if (remote.open("/document", file) || remote.fstat(file, info) ||
+    if (remote.open(document.c_str(), file) || remote.fstat(file, info) ||
         info.filesize != 6)
         throw std::runtime_error("open-stat did not seed handle attributes");
     char data[6]{};
     if (remote.read(file, 0, data, sizeof data) != 6 || str_view(data, 6) != "abcdef")
         throw std::runtime_error("invalid open-stat handle");
     remote.close(file);
-    if (remote.open("/document", file) || remote.read(file, 2, data, 3) != 3 ||
+    if (remote.open(document.c_str(), file) || remote.read(file, 2, data, 3) != 3 ||
         str_view(data, 3) != "cde")
         throw std::runtime_error("invalid inline read on reopen");
     remote.close(file);
@@ -412,10 +413,18 @@ void check_stream(mount_client &remote, str_view fixture) {
     throw std::runtime_error("Unknown stream probe scenario");
 }
 
-int serve_mount(mount_client &remote, std::string fixture, mount_lifetime &lifetime) {
+static str_view fixture;
+
+int serve_mount(mount_client &remote, mount_lifetime &lifetime) {
+    auto root = remote.remote_root();
+    if (remote.uses_windows_paths() && root.size() >= 3 && root[2] == ':') {
+        root[1] = char(root[1] | 32);
+        root.erase(2, 1);
+    }
+    const auto document = root + "/document";
     if (fixture == "parallel-probe") {
         file_id file{};
-        if (remote.open("/document", file)) throw std::runtime_error("parallel open failed");
+        if (remote.open(document.c_str(), file)) throw std::runtime_error("parallel open failed");
         auto read = [&](u64 offset, char expected) {
             str buffer(4096, 0);
             return remote.read(file, offset, buffer.data(), buffer.size()) == 4096 &&
@@ -428,14 +437,14 @@ int serve_mount(mount_client &remote, std::string fixture, mount_lifetime &lifet
         return 0;
     }
     if (fixture == "inline-probe" && !remote.read_write()) {
-        check_open_stat(remote);
+        check_open_stat(remote, document);
         using clock = std::chrono::steady_clock;
         arr<i64, 1000> samples{};
         for (auto &ns : samples) {
             const auto start = clock::now();
             file_id file{};
             char data[6];
-            if (remote.open("/document", file) || remote.read(file, 0, data, 6) != 6 ||
+            if (remote.open(document.c_str(), file) || remote.read(file, 0, data, 6) != 6 ||
                 str_view(data, 6) != "abcdef")
                 throw std::runtime_error("incorrect inline data");
             remote.close(file);
@@ -454,34 +463,34 @@ int serve_mount(mount_client &remote, std::string fixture, mount_lifetime &lifet
             if (remote.read_write()) {
                 file_id file{};
                 str data(512 * 1024, 'x');
-                if (remote.open("/partial", file, O_CREAT | O_WRONLY | O_APPEND, 0600) ||
+                if (remote.open((root + "/partial").c_str(), file, O_CREAT | O_WRONLY | O_APPEND, 0600) ||
                     remote.write(file, 0, data.data(), data.size()) >= 0)
                     throw std::runtime_error("expected interrupted append");
                 remote.close(file);
-            } else if (!remote.stat("/disconnect", info))
+            } else if (!remote.stat(root + "/disconnect", info))
                 throw std::runtime_error("unexpected disconnect lookup");
             if (remote.connected())
                 throw std::runtime_error("expected transport loss");
             lifetime.disconnected = true;
-        } else if (remote.stat("/after", info) || info.filesize != 5)
+        } else if (remote.stat(root + "/after", info) || info.filesize != 5)
             throw std::runtime_error("rebuilt session failed");
         return 0;
     }
     if (fixture == "write-probe" && remote.read_write()) {
-        check_writes(remote);
+        check_writes(remote, root);
         return 0;
     }
     if (fixture != "read-probe")
         throw std::runtime_error("Unknown mount probe scenario");
-    if (remote.read_write() || remote.truncate("/document", 0) != -EROFS ||
-        remote.remove("/document", false) != -EROFS)
+    if (remote.read_write() || remote.truncate(document.c_str(), 0) != -EROFS ||
+        remote.remove(document.c_str(), false) != -EROFS)
         throw std::runtime_error("read-only mode accepted mutation");
     attrs info{};
-    if (!remote.list("/") || !remote.list("/") || remote.stat("/document", info) ||
-        remote.stat("/missing", info) != -ENOENT || remote.stat("/missing", info) != -ENOENT)
+    if (!remote.list(root) || !remote.list(root) || remote.stat(document.c_str(), info) ||
+        remote.stat(root + "/missing", info) != -ENOENT || remote.stat(root + "/missing", info) != -ENOENT)
         throw std::runtime_error("directory lookup failed");
     file_id file{};
-    if (remote.open("/document", file) || remote.fstat(file, info) ||
+    if (remote.open(document.c_str(), file) || remote.fstat(file, info) ||
         info.filesize != 10 * 65536 + 23)
         throw std::runtime_error("open-stat failed");
     constexpr size_t block = 64 * 1024;
@@ -513,6 +522,11 @@ namespace ssho { int local_probe(const char *, str_view); }
 int main(int argc, char **argv) try {
     if (argc == 4 && std::string_view(argv[1]) == "--local")
         return ssho::local_probe(argv[2], argv[3]);
+    if (argc > 2 && std::string_view(argv[argc - 2]) == "--fixture") {
+        ssho::fixture = argv[argc - 1];
+        argc -= 2;
+        argv[argc] = nullptr;
+    }
     return ssho::mount_main(argc, argv);
 } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';

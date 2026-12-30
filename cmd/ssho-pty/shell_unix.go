@@ -5,7 +5,6 @@ package main
 import (
 	"bufio"
 
-	"flag"
 	"os"
 
 	"path/filepath"
@@ -15,10 +14,6 @@ import (
 	"github.com/jay-waves/sshore/internal/sys"
 )
 
-func shellFlags(o *options) {
-	flag.BoolVar(&o.defaults.noLogin, "no-login", false, "Skip login shell startup")
-	flag.BoolVar(&o.defaults.noProfile, "no-profile", false, "Skip interactive startup files")
-}
 func (l *launch) loginShell() string {
 	if shell := l.getenv("SHELL"); shell != "" {
 		return shell

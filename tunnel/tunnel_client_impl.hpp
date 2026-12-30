@@ -182,8 +182,8 @@ task<results<>> run_udp_association(auto multiplexer,
 
 task<results<>> relay_local_socket(auto multiplexer,
                                    csio::tcp_socket local, uint16_t target_port,
-                                   arc<capture_type> divert = {},
-                                   uint16_t reflected_port = 0) {
+                                   arc<capture_type> divert,
+                                   uint16_t reflected_port) {
     // Release the claim even if the remote refuses the port or the handshake times out.
     struct claim_guard {
         capture_type *capture;
@@ -229,15 +229,11 @@ task<results<>> accept_local_sockets(csio::io_context &context,
             auto [error, local] = co_await acceptor.accept();
             if (error)
                 co_return {error};
-            u16 destination_port = config.target_port;
-            uint16_t reflected_port = 0;
-            if (capture) {
-                reflected_port = local.remote_endpoint().port();
-                destination_port = capture->claim(reflected_port);
-                if (destination_port == 0) {
-                    local.close();
-                    continue;
-                }
+            const auto reflected_port = local.remote_endpoint().port();
+            const auto destination_port = capture->claim(reflected_port);
+            if (!destination_port) {
+                local.close();
+                continue;
             }
             capy::run_async(
                 executor,
@@ -253,7 +249,7 @@ task<results<>> accept_local_sockets(csio::io_context &context,
                                       reflected_port));
         }
     };
-    if (!capture || !needs_pump(config.setup.mask()))
+    if (!needs_pump(config.setup.mask()))
         co_return co_await accept_tcp();
 
     auto udp_flows = std::make_shared<udp_flow_table>();

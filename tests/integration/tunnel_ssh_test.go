@@ -19,13 +19,19 @@ import (
 )
 
 func TestTunnelSSH(t *testing.T) {
-	capture, forward := os.Getenv("SSHO_CAPTURE"), os.Getenv("SSHO_FORWARD")
-	if capture == "" || forward == "" {
-		t.Skip("set SSHO_CAPTURE and SSHO_FORWARD to the native workers")
+	capture, forward := os.Getenv("SSHO_CAPTURE_PROBE"), os.Getenv("SSHO_FORWARD")
+	if forward == "" {
+		t.Skip("set SSHO_FORWARD")
 	}
-	scenarios := []string{"forward", "occupied"}
+	var scenarios []string
+	if capture != "" {
+		scenarios = append(scenarios, "forward", "occupied")
+	}
 	if os.Getenv("SSHO_TEST_EBPF_CAPTURE") != "" {
 		scenarios = append(scenarios, "ebpf")
+	}
+	if len(scenarios) == 0 {
+		t.Skip("set SSHO_CAPTURE_PROBE or SSHO_TEST_EBPF_CAPTURE")
 	}
 	for _, scenario := range scenarios {
 		t.Run(scenario, func(t *testing.T) {
@@ -64,11 +70,10 @@ func runTunnelSSH(t *testing.T, scenario, capture, forward string) {
 		protocol = "dns" // Both TCP and UDP on the same virtual address.
 	}
 	cmd.Args = append(cmd.Args, "--no-reconnect", "--protocol", protocol, "--target-host", "127.0.0.1")
-	if live {
-		cmd.Args = append(cmd.Args, "--resource", strings.Repeat("a", 64))
-	} else {
-		cmd.Args = append(cmd.Args, "--local-port", fmt.Sprint(local.Addr().(*net.TCPAddr).Port),
-			"--target-port", fmt.Sprint(target.Addr().(*net.TCPAddr).Port))
+	cmd.Args = append(cmd.Args, "--resource", strings.Repeat("a", 64))
+	if !live {
+		cmd.Env = append(os.Environ(), fmt.Sprintf("SSHO_PROBE_LISTEN=%d", local.Addr().(*net.TCPAddr).Port),
+			fmt.Sprintf("SSHO_PROBE_TARGET=%d", target.Addr().(*net.TCPAddr).Port))
 		if scenario != "occupied" {
 			check(local.Close())
 		}
@@ -121,7 +126,7 @@ func runTunnelSSH(t *testing.T, scenario, capture, forward string) {
 			}
 			address = net.JoinHostPort(host, fmt.Sprint(target.Addr().(*net.TCPAddr).Port))
 			checkCapturedUDP(t, host)
-		} else if strings.TrimSpace(line) != "READY" {
+		} else if !strings.HasPrefix(line, "READY 127.9.") {
 			t.Fatalf("forward readiness %q", line)
 		}
 		// An optional probe running as a different account must reach a

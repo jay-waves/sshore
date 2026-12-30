@@ -15,7 +15,7 @@ type platformTerminal struct {
 	stop       func() error
 }
 
-func (t *Terminal) startChild(_ string) error {
+func (t *Terminal) startChild() error {
 	t.stop = sync.OnceValue(func() error { return stopTerminal(t.exited, t.closeMaster, t.forceChild) })
 	return t.cmd.Start()
 }
@@ -65,18 +65,6 @@ const (
 	setAttr  = unix.TIOCSETA
 	disabled = 255
 )
-
-func platformMode(t *unix.Termios, op byte, v uint32) {
-	speed, ok := baud[v]
-	if !ok {
-		return
-	}
-	if op == 128 {
-		t.Ispeed = uint64(speed)
-	} else if op == 129 {
-		t.Ospeed = uint64(speed)
-	}
-}
 
 func (t *Terminal) Inspect() (string, string) {
 	shell := process.Process{Pid: int32(t.PID())}
