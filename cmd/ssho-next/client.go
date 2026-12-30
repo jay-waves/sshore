@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"os"
-
 	"time"
 
 	"github.com/jay-waves/sshore/internal/term"
@@ -27,9 +26,21 @@ func attach(c net.Conn, request *frame) error {
 	defer cancel()
 	resize := make(chan term.ResizeEvent, 1)
 	keys := make(chan []byte)
+	var modes term.InputState
 	var output io.Writer
 	var release func()
 	acquire := func(flushInput bool) error {
+		if request.redirected {
+			output = os.Stdout
+			if xterm.IsTerminal(int(os.Stdin.Fd())) {
+				state, err := xterm.MakeRaw(int(os.Stdin.Fd()))
+				if err != nil {
+					return err
+				}
+				release = func() { xterm.Restore(int(os.Stdin.Fd()), state) }
+			}
+			return nil
+		}
 		restore, err := term.RawConsole()
 		if err != nil {
 			return err
@@ -61,7 +72,14 @@ func attach(c net.Conn, request *frame) error {
 		}
 		var flush func() error
 		output, flush = term.OutputWriter()
-		release = func() { stopInput(); stop(); flush(); restore(); release = nil }
+		release = func() {
+			stopInput()
+			stop()
+			flush()
+			modes.RestoreScreen()
+			restore()
+			release = nil
+		}
 		return nil
 	}
 	if err := acquire(request.Op == "resume"); err != nil {
@@ -72,13 +90,18 @@ func attach(c net.Conn, request *frame) error {
 			release()
 		}
 	}()
+	var turn uint64
 	enc := gob.NewEncoder(c)
 	send := func(f frame) error {
+		f.Turn = turn
 		c.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		return enc.Encode(f)
 	}
 	size := func(op string) frame {
-		w, h, _ := xterm.GetSize(int(os.Stdout.Fd()))
+		w, h, err := xterm.GetSize(int(os.Stdout.Fd()))
+		if err != nil || w <= 0 || h <= 0 {
+			w, h = 80, 24
+		}
 		return frame{Op: op, Cols: w, Rows: h}
 	}
 	window := size(request.Op)
@@ -118,6 +141,7 @@ func attach(c net.Conn, request *frame) error {
 	}()
 	var keysState term.Keys
 	var current TaskRef
+	var lastCode int
 	confirmed := false
 	var flushKeys <-chan time.Time
 	var visit func() error
@@ -194,6 +218,12 @@ func attach(c net.Conn, request *frame) error {
 				}
 				continue
 			}
+			if request.redirected || request.noEscape {
+				if err := send(frame{TaskRef: current, Data: b}); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := input(keysState.Feed(b)); err != nil {
 				return err
 			}
@@ -205,7 +235,7 @@ func attach(c net.Conn, request *frame) error {
 		case f := <-incoming:
 			switch f.Op {
 			case "visit":
-				if f.Visit != nil && f.TaskRef == current {
+				if !request.redirected && f.Visit != nil && f.TaskRef == current {
 					if err := park(func() error { return f.Visit.follow(request.Remote) }); err != nil {
 						return err
 					}
@@ -219,6 +249,7 @@ func attach(c net.Conn, request *frame) error {
 					return fmt.Errorf("unexpected navigation reply")
 				}
 				release()
+				modes = term.InputState{}
 				err := whileAway(visit, pulse, send, incoming, failed, &notice)
 				visit = nil
 				if err != nil {
@@ -245,6 +276,10 @@ func attach(c net.Conn, request *frame) error {
 				if request.Op == "resume" && f.TaskRef != request.TaskRef {
 					return fmt.Errorf("session changed during reconnect")
 				}
+				if request.redirected && !confirmed && f.Op == "ready" {
+					go forwardInput(ctx, keys)
+				}
+				turn = f.Turn
 				current = f.TaskRef
 				confirmed = true
 				request.TaskRef = TaskRef{}
@@ -254,18 +289,31 @@ func attach(c net.Conn, request *frame) error {
 				}
 				keysState = term.Keys{WindowKeys: true, LocalKey: request.Remote}
 				flushKeys = nil
-				term.ResetInputModes()
 				if f.Op == "idle" {
-					if len(f.Data) > 0 {
+					lastCode = f.Code
+					if f.Failure != "" {
+						fmt.Fprintln(os.Stderr, f.Failure)
+					}
+					if len(f.Data) > 0 && !request.redirected {
 						fmt.Printf("Detached from shell/%s\r\n", f.Data)
 					}
-					if request.returnOnIdle || fileAttach && len(f.Data) > 0 {
-						return nil
+					if request.redirected || len(request.Command) > 0 || request.returnOnIdle || fileAttach && len(f.Data) > 0 {
+						return status(lastCode, nil)
 					}
+				}
+				if request.redirected {
+					continue
+				}
+				modes.RestoreScreen()
+				modes = term.InputState{}
+				term.ResetInputModes()
+				if err := term.SyncMouse(&modes); err != nil {
+					return err
+				}
+				if f.Op == "idle" {
 					fmt.Print(idleScreen(window.Cols, window.Rows))
 					continue
 				}
-
 				fmt.Print("\x1b[2J\x1b[H")
 
 			case "pulse":
@@ -277,7 +325,7 @@ func attach(c net.Conn, request *frame) error {
 				if f.ID != 0 {
 					fmt.Printf("\r\nDetached from shell/%08x\r\n", f.ID)
 				}
-				return nil
+				return status(lastCode, nil)
 			case "error":
 				if !confirmed {
 					if request.Op == "resume" && string(f.Data) == errBusy.Error() {
@@ -288,7 +336,16 @@ func attach(c net.Conn, request *frame) error {
 				fmt.Fprintln(os.Stderr, string(f.Data))
 				continue
 			}
-			if f.Op == "ready" || bytes.Contains(f.Data, []byte("\x1b]0;")) {
+			if !request.redirected {
+				mouse := modes.MouseEnabled()
+				modes.Observe(f.Data)
+				if mouse != modes.MouseEnabled() {
+					if err := term.SyncMouse(&modes); err != nil {
+						return err
+					}
+				}
+			}
+			if !request.redirected && (f.Op == "ready" || bytes.Contains(f.Data, []byte("\x1b]0;"))) {
 				f.Data = fmt.Appendf(f.Data, "\x1b]0;ssho: shell/%08x\a", current.ID)
 			}
 			if notice != "" && f.Op == "ready" {
@@ -298,6 +355,24 @@ func attach(c net.Conn, request *frame) error {
 			if _, err := output.Write(f.Data); err != nil {
 				return err
 			}
+		}
+	}
+}
+
+// PTYs have no stdin half-close. EOF ends input only, not output.
+func forwardInput(ctx context.Context, keys chan<- []byte) {
+	for {
+		b := make([]byte, 32<<10)
+		n, err := os.Stdin.Read(b)
+		if n > 0 {
+			select {
+			case keys <- b[:n]:
+			case <-ctx.Done():
+				return
+			}
+		}
+		if err != nil {
+			return
 		}
 	}
 }

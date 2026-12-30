@@ -20,6 +20,7 @@ func canonicalCommand(name string) string {
 }
 
 type cliSpec struct {
+	program           bool
 	aliases, flags    []string
 	ssh               bool
 	min, max          int
@@ -28,6 +29,8 @@ type cliSpec struct {
 }
 
 type cliArguments struct {
+	argv          []string
+	mode          string
 	command       string
 	operands, ssh []string
 	flags         map[string]bool
@@ -41,10 +44,10 @@ func (a cliArguments) operand(index int) string {
 	return ""
 }
 
-var startup = []string{"--no-login", "--no-profile"}
+var startup = []string{"--no-login", "--no-profile", "--no-escape", "-t", "-tt"}
 var cliCommands = map[string]cliSpec{
-	"shell":        {run: runShell, summary: "Open a managed shell", aliases: []string{"sh", "go"}, ssh: true, flags: startup, max: 1, operands: "[HOST]"},
-	"screen":       {run: runShell, summary: "Open a shell that survives disconnects", ssh: true, flags: startup, max: 1, operands: "[HOST]"},
+	"shell":        {run: runShell, summary: "Open a managed shell", aliases: []string{"sh", "go"}, ssh: true, program: true, flags: append(startup, "-T", "--breakaway"), max: 1, operands: "[HOST[:PATH]]"},
+	"screen":       {run: runShell, summary: "Open a shell that survives disconnects", ssh: true, program: true, flags: startup, max: 1, operands: "[HOST[:PATH]]"},
 	"ssh":          {run: runSSH, summary: "Attach to a remote workspace", ssh: true, min: 1, max: 2, operands: "HOST [shell/ID|ENDPOINT]"},
 	"attach":       {run: runAttach, summary: "Resume a detached session", aliases: []string{"a"}, max: 1, operands: "[ID|FILE]"},
 	"detach":       {run: runDetach, summary: "Leave the current shell running", aliases: []string{"d"}, flags: []string{"--ttl DURATION"}},
@@ -52,6 +55,7 @@ var cliCommands = map[string]cliSpec{
 	"kill":         {run: runKill, summary: "Stop a shell or confirm shutdown", max: 1, operands: "ID | --all", flags: []string{"--all"}},
 	"daemon":       {run: func(cliArguments) error { return daemon(false) }, summary: "Run the daemon in the foreground"},
 	"dial":         {run: runDial, flags: []string{"--vsock"}},
+	"exec":         {run: runExec},
 	"daemon-child": {run: runDaemonChild},
 	"endpoint":     {run: func(cliArguments) error { return reportEndpoint(os.Stdin, os.Stdout) }},
 }
@@ -81,6 +85,13 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 	for len(args) > 0 {
 		arg := args[0]
 		switch {
+		case spec.program && arg == "--":
+			if len(args) < 2 || args[1] == "" {
+				return a, usage("expected -- followed by a command")
+			}
+			a.argv = args[1:]
+			args = nil
+			continue
 		case arg == "--help" || arg == "-h":
 			return a, errHelp
 		case allows(spec.flags, arg):
@@ -88,6 +99,13 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 				return a, usage("duplicate option %s", arg)
 			}
 			a.flags[arg] = true
+			switch arg {
+			case "-t", "-tt", "-T":
+				if a.mode != "" {
+					return a, usage("-t, -tt and -T are mutually exclusive")
+				}
+				a.mode = arg
+			}
 			if arg == "--ttl" {
 				if len(args) < 2 {
 					return a, usage("expected --ttl DURATION")
@@ -122,6 +140,9 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 			return a, usage("unexpected argument %q", arg)
 		}
 		args = args[1:]
+	}
+	if len(a.argv) > 0 && (a.flags["--no-login"] || a.flags["--no-profile"]) {
+		return a, usage("login options require an interactive shell")
 	}
 	if len(a.operands) < spec.min || len(a.operands) > spec.max {
 		return a, usage("see ssho-next %s --help", command)
@@ -162,6 +183,9 @@ func showHelp(command string, w io.Writer) error {
 			if !slices.Contains(strings.Fields(spec.operands), flag) {
 				fmt.Fprintf(&out, " [%s]", flag)
 			}
+		}
+		if spec.program {
+			out.WriteString(" [-- PROGRAM [ARGS...]]")
 		}
 		out.WriteByte('\n')
 		if spec.ssh {

@@ -40,6 +40,7 @@ func (w *workspace) request(e event) {
 			v.Close()
 			return
 		}
+		v.Command = nil // keyboard-created shells never repeat a startup command
 		w.clients[e.peer] = v
 	default:
 		reply(e.peer, nil, errors.New("unknown operation"))
@@ -125,7 +126,7 @@ func (w *workspace) input(v *frontend, f frame) error {
 		v.send(frame{Op: "pulse"})
 		return nil
 	case "park":
-		if v.parked || s == nil || f.ID != s.id || f.MachineID != w.machine {
+		if f.Turn != v.turn || v.parked || s == nil || f.ID != s.id || f.MachineID != w.machine {
 			v.send(frame{Op: "cancel-visit"})
 			return nil
 		}
@@ -151,7 +152,7 @@ func (w *workspace) input(v *frontend, f frame) error {
 		}
 		return nil
 	}
-	if v.parked {
+	if v.parked || f.Turn != v.turn {
 		return nil
 	}
 	if s == nil {

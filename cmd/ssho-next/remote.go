@@ -58,8 +58,8 @@ func reportEndpoint(input io.Reader, output io.Writer) error {
 func localVisit() error { return (destination{Host: "local", Op: "shell"}).open(true) }
 
 func remote(host, path string, args []string, request frame) error {
-	d := destination{Host: host, Path: path, Args: args, Op: request.Op, ID: request.ID, NoLogin: request.NoLogin, NoProfile: request.NoProfile}
-	if raw := os.Getenv("SSHO_ID"); raw != "" {
+	d := destination{StartDir: request.Directory, NoEscape: request.noEscape, Host: host, Path: path, Args: args, Op: request.Op, ID: request.ID, NoLogin: request.NoLogin, NoProfile: request.NoProfile}
+	if raw := os.Getenv("SSHO_ID"); raw != "" && !request.redirected && len(request.Command) == 0 {
 		id, err := parseID(raw)
 		if err != nil {
 			return err
@@ -70,11 +70,13 @@ func remote(host, path string, args []string, request frame) error {
 		}
 		return local(frame{Op: "visit", Source: id, Visit: &d}, "")
 	}
-	return d.open(false)
+	return d.launch(request)
 }
 
 func (d destination) open(nested bool) error {
-	request := frame{Op: d.Op, Remote: true, returnOnIdle: nested, TaskRef: TaskRef{ID: d.ID}, LaunchContext: LaunchContext{NoLogin: d.NoLogin, NoProfile: d.NoProfile}}
+	return d.launch(frame{Op: d.Op, returnOnIdle: nested, noEscape: d.NoEscape, TaskRef: TaskRef{ID: d.ID}, LaunchContext: LaunchContext{Directory: d.StartDir, NoLogin: d.NoLogin, NoProfile: d.NoProfile}})
+}
+func (d destination) launch(request frame) error {
 	cwd := d.Directory
 	if cwd == "" {
 		var err error
@@ -88,7 +90,11 @@ func (d destination) open(nested bool) error {
 			return usage("local does not accept SSH options")
 		}
 		request.Remote = false
-		request.Directory = cwd
+		dirPath, err := sys.ResolveStartupDirectory(cwd, request.Directory)
+		if err != nil {
+			return err
+		}
+		request.Directory = dirPath
 		request.Env = os.Environ()
 		dir, err := stateDir()
 		if err != nil {
@@ -100,11 +106,11 @@ func (d destination) open(nested bool) error {
 		}
 		return connect(file, (&net.Dialer{}).DialContext, &request)
 	}
+	request.Remote = true
 	request.FrontendID = rand.Text()
-	opts := ssh.Options{Host: d.Host, Args: d.Args, Directory: cwd, Environment: os.Environ(), Confirm: sshfront.Confirm, Secret: sshfront.Secret}
+	opts := connectionOptions(d.Host, d.Args, cwd)
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	opts.Diagnostic = func(_ context.Context, message string) { fmt.Fprintln(os.Stderr, termui.CleanText(message)) }
 
 	var original []byte
 
@@ -117,7 +123,7 @@ func (d destination) open(nested bool) error {
 		if request.Op == "ready" {
 			delay = time.Second
 		}
-		resumable := request.ID != 0 && (request.Op == "ready" || request.Op == "resume")
+		resumable := !request.redirected && request.ID != 0 && (request.Op == "ready" || request.Op == "resume")
 		if !resumable || err == nil || !ssh.IsConnectionLoss(err) && !errors.Is(err, errBusy) {
 			return err
 		}
@@ -131,6 +137,11 @@ func (d destination) open(nested bool) error {
 		}
 		delay = min(2*delay, 16*time.Second)
 	}
+}
+
+func connectionOptions(host string, args []string, cwd string) ssh.Options {
+	return ssh.Options{Host: host, Args: args, Directory: cwd, Environment: os.Environ(), Confirm: sshfront.Confirm, Secret: sshfront.Secret,
+		Diagnostic: func(_ context.Context, message string) { fmt.Fprintln(os.Stderr, termui.CleanText(message)) }}
 }
 
 func login(ctx context.Context, opts ssh.Options, path string, original *[]byte, request *frame) error {
@@ -166,18 +177,14 @@ func login(ctx context.Context, opts ssh.Options, path string, original *[]byte,
 	}
 	if err = p.Wait(); err != nil {
 		// Only a missing executable on initial shell setup permits plain SSH.
-		var status interface{ ExitStatus() int }
-		if request.Op == "shell" && !request.NoLogin && !request.NoProfile && len(file) == 0 && errors.As(err, &status) && status.ExitStatus() == 127 {
+		var exit interface{ ExitStatus() int }
+		if request.Op == "shell" && request.Directory == "" && !request.NoLogin && !request.NoProfile && len(file) == 0 && errors.As(err, &exit) && exit.ExitStatus() == 127 {
 			timeout.Stop()
 			session, openErr := client.NewSession()
 			if openErr != nil {
 				return openErr
 			}
-			code, plainErr := sshfront.Plain(ctx, session, opts.Host, nil, false)
-			if plainErr == nil && code != 0 {
-				return fmt.Errorf("SSH shell exited with status %d", code)
-			}
-			return plainErr
+			return status(sshfront.Plain(ctx, session, opts.Host, request.Command, request.redirected))
 		}
 		return err
 	}

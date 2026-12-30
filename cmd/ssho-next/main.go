@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/account"
+	"github.com/jay-waves/sshore/internal/shellcmd"
 )
 
 func main() {
@@ -50,6 +51,11 @@ func connect(file []byte, dial func(context.Context, string, string) (net.Conn, 
 		return err
 	}
 	switch f.Op {
+	case "breakaway":
+		if err = gob.NewEncoder(c).Encode(f); err != nil {
+			return err
+		}
+		return status(shellcmd.ReadBreakaway(c))
 	case "visit", "list", "child", "switch", "pin", "kill", "shutdown":
 		c.SetDeadline(time.Now().Add(5 * time.Second))
 		if err = gob.NewEncoder(c).Encode(f); err != nil {

@@ -62,11 +62,12 @@ func TestWorkspace(t *testing.T) {
 		return c
 	}
 	var active TaskRef
+	var turn uint64
 	refs := map[int]TaskRef{}
 	var enc *gob.Encoder
 	var dec *gob.Decoder
 	send := func(op, data string) {
-		if err := enc.Encode(frame{TaskRef: active, Op: op, Data: []byte(data), Cols: 100, Rows: 30}); err != nil {
+		if err := enc.Encode(frame{Turn: turn, TaskRef: active, Op: op, Data: []byte(data), Cols: 100, Rows: 30}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -97,6 +98,7 @@ func TestWorkspace(t *testing.T) {
 				}
 				refs[id] = f.TaskRef
 			}
+			turn = f.Turn
 			active = refs[id]
 			if f.Op != op || f.TaskRef != active {
 				t.Fatalf("got %s %d %s, want %s %d", f.Op, f.ID, f.Data, op, id)

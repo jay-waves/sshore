@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -9,6 +10,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/jay-waves/sshore/internal/shellcmd"
+	"github.com/jay-waves/sshore/internal/sys"
+	"github.com/jay-waves/sshore/internal/termui"
+	"github.com/jay-waves/sshore/internal/wsl"
+	xterm "golang.org/x/term"
 )
 
 var version = "dev"
@@ -52,10 +59,14 @@ func run(args []string) (int, error) {
 	if errors.As(err, &invalid) {
 		return 2, err
 	}
-	if err != nil {
-		return 1, err
+	if errors.Is(err, context.Canceled) {
+		return 130, nil
 	}
-	return 0, nil
+	var exit interface{ ExitStatus() int }
+	if errors.As(err, &exit) && exit.ExitStatus() >= 0 {
+		return exit.ExitStatus(), nil
+	}
+	return shellcmd.Result(err)
 }
 
 type usageError struct{ message string }
@@ -74,15 +85,80 @@ func runDaemonChild(cliArguments) error {
 	return err
 }
 
+func shellTarget(raw string) (string, string, error) {
+	if distro, path, ok := wsl.ParseUNC(raw); ok {
+		return distro, path, nil
+	}
+	if sys.ValidStartupPath(raw) {
+		return "", raw, nil
+	}
+	user, address, hasUser := strings.Cut(raw, "@")
+	if !hasUser || strings.Contains(user, ":") {
+		address = raw
+		user = ""
+	} else {
+		user += "@"
+	}
+	if net.ParseIP(address) != nil {
+		return raw, "", nil
+	}
+	host, path, _ := strings.Cut(address, ":")
+	if strings.HasPrefix(address, "[") {
+		ip, rest, ok := strings.Cut(address[1:], "]")
+		if !ok || net.ParseIP(ip) == nil || rest != "" && !strings.HasPrefix(rest, ":") {
+			return "", "", usage("invalid IPv6 destination")
+		}
+		host, path = ip, strings.TrimPrefix(rest, ":")
+	}
+	if path != "" && !sys.ValidStartupPath(path) {
+		return "", "", usage("expected an absolute path, ./ or ../")
+	}
+	return user + host, path, nil
+}
+
 func runShell(a cliArguments) error {
-	f := frame{Op: a.command}
+	host, dir, err := shellTarget(a.operand(0))
+	if err != nil {
+		return err
+	}
+	if host == "" && len(a.ssh) > 0 {
+		return usage("SSH options require a host")
+	}
+	if a.flags["--breakaway"] {
+		if host != "" || len(a.argv) == 0 || a.mode == "-t" || a.mode == "-tt" || a.flags["--no-escape"] {
+			return usage("--breakaway requires a local command without a PTY")
+		}
+		job, err := shellcmd.PrepareBreakaway(dir, a.argv)
+		if err != nil {
+			return err
+		}
+		return local(frame{Op: "breakaway", Breakaway: &job}, "")
+	}
+	wantPTY := a.command == "screen" || len(a.argv) == 0
+	switch a.mode {
+	case "-T":
+		wantPTY = false
+	case "-tt":
+		wantPTY = true
+	case "-t":
+		wantPTY = xterm.IsTerminal(int(os.Stdin.Fd()))
+		if !wantPTY {
+			fmt.Fprintln(os.Stderr, "Pseudo-terminal will not be allocated because stdin is not a terminal.")
+		}
+	}
+	if !wantPTY {
+		if a.command == "screen" || a.flags["--no-escape"] || a.flags["--no-login"] || a.flags["--no-profile"] {
+			return usage("terminal options require a PTY; use -tt with redirected input")
+		}
+		return execute(host, a.ssh, shellcmd.Command{Directory: dir, Argv: a.argv})
+	}
+	f := frame{Op: a.command, redirected: a.mode != "" && !termui.HasLocalTerminal(), noEscape: a.flags["--no-escape"]}
+	f.Directory = dir
+	f.Command = a.argv
 	f.NoLogin = a.flags["--no-login"]
 	f.NoProfile = a.flags["--no-profile"]
-	if a.operand(0) != "" {
-		return remote(a.operand(0), "", a.ssh, f)
-	}
-	if len(a.ssh) > 0 {
-		return usage("SSH options require a host")
+	if host != "" {
+		return remote(host, "", a.ssh, f)
 	}
 	return local(f, "")
 }
@@ -141,7 +217,7 @@ func runDetach(a cliArguments) error {
 
 func local(f frame, path string) error {
 	var err error
-	if id := os.Getenv("SSHO_ID"); id != "" {
+	if id := os.Getenv("SSHO_ID"); id != "" && !f.redirected && len(f.Command) == 0 {
 		switch f.Op {
 		case "shell", "screen":
 			f.Persistent = f.Op == "screen"
@@ -167,9 +243,13 @@ func local(f frame, path string) error {
 			return err
 		}
 		create := f.Op == "shell" || f.Op == "screen" || f.Op == "attach" && f.ID == 0
-		file, err = localEndpoint(dir, create)
+		file, err = localEndpoint(dir, create || f.Op == "breakaway")
 		if err == nil && (create || f.Op == "child" || f.Op == "attach") {
-			f.Directory, err = os.Getwd()
+			cwd, e := os.Getwd()
+			if e != nil {
+				return e
+			}
+			f.Directory, err = sys.ResolveStartupDirectory(cwd, f.Directory)
 			f.Env = os.Environ()
 		}
 	}

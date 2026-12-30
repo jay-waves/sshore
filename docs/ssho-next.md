@@ -12,6 +12,19 @@ Use `ssho-next --help` or `ssho-next help COMMAND` for syntax and aliases.
 Remote terminal output uses Snappy automatically. SSH transport compression and command-line
 algorithm overrides are disabled. Use matching client and daemon builds.
 
+For a one-shot command, put the program and its arguments after `--`. For example,
+`ssho-next sh work:/srv/project -- git status` runs in the remote directory.
+`ssho-next sh :./project -- git status` runs locally. Arguments after the program
+are quoted by the target shell adapter. A single argument can contain shell syntax.
+Use matching builds on both ends for the `ssho-next exec` service.
+
+A command normally runs without a PTY and keeps stdin, stdout, stderr and exit status
+separate. `-T` disables the PTY, `-t` requests one for terminal input, and `-tt`
+forces one even with redirected streams. A PTY combines output streams. Input EOF
+does not close a PTY. `screen` always requires a PTY. Use `--no-escape` to send
+the prefix through literally. A local `shell --breakaway -- PROGRAM` runs the
+program directly outside the calling task and keeps it running if the caller exits.
+
 Shells appear as `shell/xxxxxxxx`. Both this form and the bare eight hexadecimal digits
 work with `attach` and `kill`. Internally a task reference pairs the account machine ID with
 the random task number. The low four bits of the number identify the task kind.

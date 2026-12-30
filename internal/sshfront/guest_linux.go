@@ -15,7 +15,7 @@ import (
 
 type Handler func(context.Context, io.Reader, io.Writer, io.Writer) (int, error)
 
-func ServeVSock(command string, handle Handler) error {
+func ServeVSock(handlers map[string]Handler) error {
 	f, err := wsl.AcceptHost()
 	if err != nil {
 		return err
@@ -34,7 +34,7 @@ func ServeVSock(command string, handle Handler) error {
 	for ch := range channels {
 		switch ch.ChannelType() {
 		case "session":
-			go serveDialChannel(ch, command, handle)
+			go serveDialChannel(ch, handlers)
 		case "direct-tcpip":
 			go forwardLoopback(ctx, ch)
 		default:
@@ -44,7 +44,7 @@ func ServeVSock(command string, handle Handler) error {
 	return nil
 }
 
-func serveDialChannel(open ssh.NewChannel, dialCommand string, handle Handler) {
+func serveDialChannel(open ssh.NewChannel, handlers map[string]Handler) {
 	ch, requests, err := open.Accept()
 	if err != nil {
 		return
@@ -52,7 +52,7 @@ func serveDialChannel(open ssh.NewChannel, dialCommand string, handle Handler) {
 	defer ch.Close()
 	for req := range requests {
 		var execRequest struct{ Command string }
-		if req.Type != "exec" || ssh.Unmarshal(req.Payload, &execRequest) != nil || execRequest.Command != dialCommand {
+		if req.Type != "exec" || ssh.Unmarshal(req.Payload, &execRequest) != nil || handlers[execRequest.Command] == nil {
 			req.Reply(false, nil)
 			continue
 		}
@@ -66,7 +66,7 @@ func serveDialChannel(open ssh.NewChannel, dialCommand string, handle Handler) {
 			ssh.DiscardRequests(requests)
 			cancel()
 		}()
-		status, err := handle(ctx, ch, ch, ch.Stderr())
+		status, err := handlers[execRequest.Command](ctx, ch, ch, ch.Stderr())
 		if err != nil {
 			fmt.Fprintln(ch.Stderr(), err)
 		}

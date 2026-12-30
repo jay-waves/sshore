@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jay-waves/sshore/internal/pty"
+	"github.com/jay-waves/sshore/internal/shellcmd"
 	"github.com/jay-waves/sshore/internal/term"
 )
 
@@ -22,12 +23,15 @@ type TaskRef struct {
 }
 
 type LaunchContext struct {
+	Command            []string
 	NoLogin, NoProfile bool
 	Directory          string
 	Env                []string
 }
 
 type destination struct {
+	StartDir           string
+	NoEscape           bool
 	Directory          string
 	Host, Path, Op     string
 	Args               []string
@@ -36,9 +40,14 @@ type destination struct {
 }
 
 type frame struct {
-	FrontendID   string // stable only across retries of one SSH attachment
-	Visit        *destination
-	returnOnIdle bool // frontend only
+	Breakaway            *shellcmd.Breakaway
+	Turn                 uint64 // per-connection foreground change, independent of task identity
+	redirected, noEscape bool
+	Code                 int
+	Failure              string
+	FrontendID           string // stable only across retries of one SSH attachment
+	Visit                *destination
+	returnOnIdle         bool // frontend only
 	LaunchContext
 	Op                 string
 	Source             uint32
@@ -82,14 +91,18 @@ func (s *shell) Write(b []byte) (int, error) {
 }
 
 func (s *shell) wait() {
-	_, _ = s.Wait(s, func(i pty.Info) {
+	code, err := s.Wait(s, func(i pty.Info) {
 		select {
 		case s.reports <- i:
 		default:
 		}
 	})
+	result := frame{Op: "exit", Code: code}
+	if err != nil {
+		result.Failure = err.Error()
+	}
 	select {
-	case s.events <- event{source: s, frame: frame{Op: "exit"}}:
+	case s.events <- event{source: s, frame: result}:
 	case <-s.done:
 	}
 }
@@ -120,6 +133,10 @@ func serve(l net.Listener, key, machine string, worker *pty.Client) error {
 				for {
 					var f frame
 					err := dec.Decode(&f)
+					if first && err == nil && f.Op == "breakaway" && f.Breakaway != nil {
+						f.Breakaway.Serve(c)
+						return
+					}
 					if first || f.Remote {
 						first = false
 						if f.Remote {

@@ -26,7 +26,8 @@ type workspace struct {
 }
 
 type frontend struct {
-	id string
+	turn uint64
+	id   string
 	LaunchContext
 	net.Conn
 	out            *gob.Encoder
@@ -36,6 +37,11 @@ type frontend struct {
 }
 
 func (v *frontend) send(f frame) bool {
+	switch f.Op {
+	case "ready", "idle", "broken":
+		v.turn++
+		f.Turn = v.turn
+	}
 	v.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	if v.out.Encode(f) != nil {
 		v.Close()
@@ -82,7 +88,7 @@ func (w *workspace) start(v *frontend, screen bool, launch LaunchContext) error 
 	for w.shells[id] != nil {
 		id = account.TaskNumber(account.ShellKind)
 	}
-	_, err = session.Start(pty.Start{NoLogin: launch.NoLogin, NoProfile: launch.NoProfile, Directory: launch.Directory, Env: launch.Env, Home: os.Getenv("SSHO_HOME"), ID: fmt.Sprintf("%08x", id), Cols: v.cols, Rows: v.rows, Term: "xterm-256color"})
+	_, err = session.Start(pty.Start{Command: launch.Command, NoLogin: launch.NoLogin, NoProfile: launch.NoProfile, Directory: launch.Directory, Env: launch.Env, Home: os.Getenv("SSHO_HOME"), ID: fmt.Sprintf("%08x", id), Cols: v.cols, Rows: v.rows, Term: "xterm-256color"})
 	if err != nil {
 		session.Close()
 		return err
@@ -92,7 +98,7 @@ func (w *workspace) start(v *frontend, screen bool, launch LaunchContext) error 
 	w.shells[s.id] = s
 	go s.wait()
 	if err := w.enter(v, s); err != nil {
-		w.remove(s, true)
+		w.remove(s, nil)
 		return err
 	}
 	return nil
@@ -132,7 +138,7 @@ func (w *workspace) enter(v *frontend, s *shell) error {
 }
 
 // Return exactly one step. A dead or occupied weak link ends navigation.
-func (w *workspace) restore(v *frontend, back *shell, notice []byte) {
+func (w *workspace) restore(v *frontend, back *shell, idle frame) {
 	v.current = nil
 	if v.parked {
 		return
@@ -141,10 +147,11 @@ func (w *workspace) restore(v *frontend, back *shell, notice []byte) {
 		_ = w.enter(v, back)
 		return
 	}
-	v.send(frame{Op: "idle", Data: notice})
+	idle.Op = "idle"
+	v.send(idle)
 }
 
-func (w *workspace) remove(s *shell, cancel bool) {
+func (w *workspace) remove(s *shell, result *frame) {
 	if w.shells[s.id] != s {
 		return
 	}
@@ -155,12 +162,17 @@ func (w *workspace) remove(s *shell, cancel bool) {
 		if item.expiry != nil {
 			item.expiry.Stop()
 		}
-		if cancel || item != s {
+		if result == nil || item != s {
 			item.Cancel()
 		}
 	}
 	if top.active() {
-		w.restore(top.owner, back, nil)
+		var idle frame
+		if result != nil {
+			idle.Code = result.Code
+			idle.Failure = result.Failure
+		}
+		w.restore(top.owner, back, idle)
 	}
 }
 
@@ -169,10 +181,10 @@ func (w *workspace) output(e event) {
 	switch e.Op {
 	case "expire":
 		if s.owner == nil && s.until == e.until {
-			w.remove(s, true)
+			w.remove(s, nil)
 		}
 	case "exit":
-		w.remove(s, false)
+		w.remove(s, &e.frame)
 	default:
 		s.modes.Observe(e.Data)
 		if s.active() && !s.owner.parked {
@@ -190,7 +202,7 @@ func (w *workspace) leave(v *frontend) {
 		}
 		s.owner = nil
 		if !s.persistent() {
-			w.remove(s, true)
+			w.remove(s, nil)
 		}
 	}
 }
@@ -216,7 +228,7 @@ func (w *workspace) detach(v *frontend, ttl time.Duration) {
 	}
 	s.owner = nil
 	s.touched = time.Now()
-	w.restore(v, back, fmt.Appendf(nil, "%08x", s.id))
+	w.restore(v, back, frame{Data: fmt.Appendf(nil, "%08x", s.id)})
 }
 
 func (w *workspace) inventory() []byte {

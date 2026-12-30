@@ -1,22 +1,17 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"os/signal"
-	"path/filepath"
-	"runtime"
-	"strings"
 	"syscall"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/shellcmd"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
-	"github.com/jay-waves/sshore/internal/sys"
 )
 
 const dialCommand = "ssho dial --stdio"
@@ -154,12 +149,8 @@ func runShellCommand(o shellRequest) (int, error) {
 	if o.route.wslDistribution != "" {
 		o.route.host = o.route.wslDistribution
 	} else if o.route.local {
-		cmd, err := shellCommand(ctx, o.start.directory, o.start.argv)
-		if err != nil {
-			return commandResult(err)
-		}
-		cmd.Stdin = os.Stdin
-		return commandResult(cmd.Run())
+		cmd := shellcmd.Command{Directory: o.start.directory, Argv: o.start.argv}
+		return commandResult(cmd.Run(ctx, os.Stdin, os.Stdout, os.Stderr))
 	}
 	req := dialRequest{Operation: "exec", Directory: o.start.directory, Argv: o.start.argv}
 	return runRemoteShellCommand(ctx, o.route, req, os.Stdin)
@@ -186,93 +177,8 @@ func runRemoteShellCommand(ctx context.Context, o accountRoute, req dialRequest,
 	return commandResult(err)
 }
 
-func shellCommand(ctx context.Context, directory string, argv []string) (*exec.Cmd, error) {
-	if len(argv) != 0 && argv[0] == "" {
-		return nil, usage("expected a command")
-	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil, err
-	}
-	cwd, err = sys.ResolveStartupDirectory(cwd, directory)
-	if err != nil {
-		return nil, err
-	}
-	// This path runs a service command without a PTY.
-	shell := os.Getenv("SHELL")
-	if runtime.GOOS == "windows" {
-		shell = cmp.Or(shell, os.Getenv("COMSPEC"), "cmd.exe")
-	} else {
-		shell = cmp.Or(shell, "/bin/sh")
-	}
-	cmd := exec.CommandContext(ctx, shell)
-	cmd.Dir = cwd
-	if len(argv) > 0 {
-		name := strings.ToLower(filepath.Base(shell))
-		command := argv[0]
-		for _, arg := range argv[1:] {
-			switch {
-			case runtime.GOOS != "windows":
-				command += " " + sys.QuotePOSIX(arg)
-			case name == "cmd" || name == "cmd.exe":
-				if arg == "" || strings.ContainsAny(arg, " \t\"&|<>^()") {
-					arg = "\"" + strings.ReplaceAll(arg, "\"", "\\\"") + "\""
-				}
-				command += " " + arg
-			default:
-				command += " '" + strings.ReplaceAll(arg, "'", "''") + "'"
-			}
-		}
-		switch {
-		case runtime.GOOS == "windows" && (name == "cmd" || name == "cmd.exe"):
-			sys.ConfigureCmd(cmd, command)
-		case runtime.GOOS == "windows" && (strings.TrimSuffix(name, ".exe") == "pwsh" || strings.TrimSuffix(name, ".exe") == "powershell"):
-			cmd.Args = append(cmd.Args, "-NoProfile", "-Command", command+"; exit $LASTEXITCODE")
-		default:
-			cmd.Args = append(cmd.Args, "-c", command)
-		}
-	}
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	return cmd, nil
-}
-
-func commandResult(err error) (int, error) {
-	if err == nil {
-		return 0, nil
-	}
-	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
-		if code := exit.ExitCode(); code >= 0 {
-			return code, nil
-		}
-		if _, number := sys.ExitSignal(exit); number != 0 {
-			return 128 + number, nil
-		}
-	}
-	return 1, err
-}
+func commandResult(err error) (int, error) { return shellcmd.Result(err) }
 
 func serveShellCommand(ctx context.Context, req dialRequest, input io.Reader, output, diagnostic io.Writer) error {
-	cmd, err := shellCommand(ctx, req.Directory, req.Argv)
-	if err != nil {
-		return err
-	}
-	cmd.Stdout, cmd.Stderr = output, diagnostic
-	if f, ok := input.(*os.File); ok {
-		cmd.Stdin = f
-		return cmd.Run()
-	}
-	// Wait must not join a read from the SSH channel. The caller sends
-	// exit-status and closes the channel only after we return.
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go func() {
-		defer stdin.Close()
-		io.Copy(stdin, input)
-	}()
-	return cmd.Wait()
+	return (shellcmd.Command{Directory: req.Directory, Argv: req.Argv}).Run(ctx, input, output, diagnostic)
 }
