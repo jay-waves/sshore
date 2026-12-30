@@ -99,7 +99,7 @@ int serve_mount(mount_client &mount, str point, mount_lifetime &lifetime) {
     mount.start_prefetch();
     mount_directory directory;
     if (point.empty()) {
-        point = directory.prepare(lifetime.hostname, lifetime.scopes ? "/" : mount.remote_root(), mount.uses_windows_paths());
+        point = directory.prepare(lifetime.hostname);
         lifetime.destination = point;
     }
     fuse_operations ops{};

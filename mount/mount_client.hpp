@@ -77,7 +77,7 @@ class mount_client {
 
   public:
     ~mount_client();
-    mount_client(csio::io_context &, ssh_channel_stream &, const str &, bool writable, str_view scope = {});
+    mount_client(csio::io_context &, ssh_channel_stream &, const str &, bool writable, str_view scope);
     mount_client(csio::io_context &, int (*read_stream)(void *, u32));
     const str &remote_root() const { return root; }
     const str &remote_hostname() const { return hostname; }
@@ -116,7 +116,6 @@ struct mount_lifetime {
     str hostname, destination;
     bool disconnected{}, stream{};
     std::uintptr_t stop_pipe{};
-    bool mirror{};
     std::map<str, str> *scopes{};
     void announce(mount_client &);
     void wait(mount_client &, std::stop_token = {});

@@ -66,7 +66,7 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 			return err
 		}
 		if h.replaceRoot != "" && frame[4] == rpcHello {
-			frame = bytes.Replace(frame, []byte("~/first"), []byte(h.replaceRoot), 1)
+			frame = bytes.Replace(frame, []byte("/first"), []byte(h.replaceRoot), 1)
 		}
 		payload := frame[9:]
 		var options uint32
@@ -332,7 +332,12 @@ func nativeMountCommand(t *testing.T, ctx context.Context, worker, remote, point
 		t.Fatal(err)
 	}
 	cmd, sshd := nativeSSHCommand(t, ctx, worker)
-	cmd.Args = append(cmd.Args, "--managed", "--remote-root", remote)
+	cmd.Args = append(cmd.Args, "--remote-root", remote)
+	if point == "" {
+		cmd.Args = append(cmd.Args, "--task-id", "00000001")
+	} else {
+		cmd.Args = append(cmd.Args, "--managed", "--mount-point", point)
+	}
 	done := make(chan error, 1)
 	go func() {
 		err := serveNativeProbe(ctx, server, sshd, handler)
@@ -342,9 +347,6 @@ func nativeMountCommand(t *testing.T, ctx context.Context, worker, remote, point
 		}
 		done <- err
 	}()
-	if point != "" {
-		cmd.Args = append(cmd.Args, "--mount-point", point)
-	}
 	if readOnly {
 		cmd.Args = append(cmd.Args, "--read-only")
 	}
@@ -698,7 +700,7 @@ func TestNativeMountRejectsChangedPeer(t *testing.T) {
 			}
 			retry := &nativeReadHandler{home: mountTestRemotePath(second)}
 			if change == "root" {
-				retry.replaceRoot = "~/other"
+				retry.replaceRoot = "/other"
 			}
 			cmd.Args = append(cmd.Args, "--managed", "--read-only", "--remote-root", root, "--mount-point", "reconnect-probe")
 			control, err := cmd.StdinPipe()

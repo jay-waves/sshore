@@ -22,7 +22,7 @@ import (
 )
 
 type mountWorkerArgs struct {
-	Scope            string `arg:"--scope"`
+	TaskID           string `arg:"--task-id"`
 	Root             string `arg:"--root"`
 	ExcludeMountTree bool   `arg:"--exclude-mount-tree"`
 	RemoteRoot       string `arg:"--remote-root"`
@@ -262,14 +262,14 @@ func (tasks *daemonTasks) startNativeMount(parent context.Context, launch worker
 		}
 	}
 	name := "ssho-mount"
-	workerOptions := mountWorkerArgs{Managed: true, ReadOnly: o.ReadOnly, NoReconnect: o.NoReconnect}
+	workerOptions := mountWorkerArgs{Managed: reverse, ReadOnly: o.ReadOnly, NoReconnect: o.NoReconnect}
 	if reverse {
 		name = "ssho-export"
 		workerOptions.Root = o.LocalSource
 		workerOptions.ExcludeMountTree = o.ExcludeMountTree
 	} else {
 		workerOptions.RemoteRoot = o.Remote
-		workerOptions.Scope = record.UID.String()
+		workerOptions.TaskID = record.UID.String()
 	}
 	worker, err := nativeWorkerPath(name)
 	if err != nil {

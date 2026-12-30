@@ -25,8 +25,8 @@ func TestWorkerArgDeclarations(t *testing.T) {
 		},
 		{
 			name: "mount",
-			in:   mountWorkerArgs{RemoteRoot: "/srv/data", Managed: true},
-			want: []string{"--remote-root", "/srv/data", "--managed"},
+			in:   mountWorkerArgs{RemoteRoot: "/srv/data", TaskID: "00000001"},
+			want: []string{"--task-id", "00000001", "--remote-root", "/srv/data"},
 		},
 		{
 			name: "tunnel forward",

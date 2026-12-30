@@ -2,7 +2,7 @@
 #include "winfsp_bridge.hpp"
 #include <sddl.h>
 #include "mount_client.hpp"
-#include "mirror.hpp"
+#include "volume_path.hpp"
 #include <algorithm>
 #include <condition_variable>
 #include <fcntl.h>
@@ -17,6 +17,7 @@
 namespace ssho {
 namespace winfsp {
 str path_of(PCWSTR name) {
+    if (!valid_volume_path(name)) throw std::invalid_argument("Invalid path");
     int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name, -1, nullptr, 0, nullptr, nullptr);
     if (!n)
         throw std::invalid_argument("Invalid file name");
@@ -24,8 +25,6 @@ str path_of(PCWSTR name) {
     WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name, -1, path.data(), n, nullptr, nullptr);
     path.pop_back();
     std::replace(path.begin(), path.end(), '\\', '/');
-    if (!path.starts_with('/') || (path + "/").find("/../") != str::npos)
-        throw std::invalid_argument("Invalid path");
     return path;
 }
 
@@ -129,49 +128,37 @@ class metadata_pool {
 
 struct context {
     mount_client &remote;
-    const volume_mirror &mirror;
     metadata_pool pool{remote};
-    static constexpr attrs ancestor{0, 0, true};
-
-    int lookup(const volume_path &location, attrs &info) {
-        if (location.child.empty())
-            return remote.stat(location.path, info);
-        info = ancestor;
-        return 0;
-    }
     struct opened {
         str path;
         std::mutex init;
         file_id handle{};
         arc<remote_file> metadata;
-        bool directory{}, writable{}, append_only{}, synthetic{};
+        bool directory{}, writable{}, append_only{};
     };
 
     NTSTATUS open(request &r, PVOID *slot) {
         auto file = std::make_unique<opened>();
         const bool create = r.op == op::Create;
-        auto location = mirror.resolve(path_of(r.name), create);
-        file->synthetic = !location.child.empty();
+        auto path = path_of(r.name);
         const bool dir = r.options & FILE_DIRECTORY_FILE;
         const auto write = r.access & (FILE_WRITE_DATA | FILE_APPEND_DATA);
-        if (file->synthetic && write && !dir)
-            return STATUS_ACCESS_DENIED;
         if (!remote.read_write() && (create || (write && !dir)))
             return STATUS_MEDIA_WRITE_PROTECTED;
         attrs info{};
         if (create && dir) {
-            if (int rc = remote.mkdir(location.path.c_str(), 0777))
+            if (int rc = remote.mkdir(path.c_str(), 0777))
                 return status(rc);
         }
         if (!create || dir) {
-            if (int rc = lookup(location, info))
+            if (int rc = remote.stat(path, info))
                 return status(rc);
             if (info.directory && (r.options & FILE_NON_DIRECTORY_FILE))
                 return STATUS_FILE_IS_A_DIRECTORY;
             if (!info.directory && dir)
                 return STATUS_NOT_A_DIRECTORY;
         }
-        file->path = std::move(location.path);
+        file->path = std::move(path);
         file->directory = info.directory;
         file->writable = write && !info.directory;
         file->append_only = write == FILE_APPEND_DATA;
@@ -243,10 +230,6 @@ struct context {
 
     NTSTATUS refresh(request &r, opened &file) {
         attrs info{};
-        if (file.synthetic) {
-            r.info = describe(ancestor, false);
-            return STATUS_SUCCESS;
-        }
         int rc = file.handle ? remote.fstat(file.handle, info) : remote.stat(file.path, info);
         if (!rc)
             r.info = describe(info, remote.read_write());
@@ -270,7 +253,7 @@ struct context {
         }
         if (r.op == op::Stat) {
             attrs info{};
-            if (int rc = lookup(mirror.resolve(path_of(r.name)), info))
+            if (int rc = remote.stat(path_of(r.name), info))
                 return status(rc);
             r.info = describe(info, remote.read_write());
             return STATUS_SUCCESS;
@@ -280,17 +263,17 @@ struct context {
         if (r.op == op::Rename || r.op == op::Remove) {
             if (!remote.read_write())
                 return STATUS_MEDIA_WRITE_PROTECTED;
-            auto path = mirror.resolve(path_of(static_cast<PCWSTR>(r.buffer)), true).path;
+            auto path = path_of(static_cast<PCWSTR>(r.buffer));
             if (r.op == op::Remove)
                 return status(remote.remove(path.c_str(), file->directory));
-            return status(remote.rename(path.c_str(), mirror.resolve(path_of(r.name), true).path.c_str(), r.options != 0));
+            return status(remote.rename(path.c_str(), path_of(r.name).c_str(), r.options != 0));
         }
         if (r.op == op::CanDelete) {
             if (!remote.read_write())
                 return STATUS_MEDIA_WRITE_PROTECTED;
             if (!file->directory)
                 return STATUS_SUCCESS;
-            return status(remote.check_empty(mirror.resolve(path_of(r.name), true).path));
+            return status(remote.check_empty(path_of(r.name)));
         }
         if (r.op == op::SetBasic && r.name && !*r.name) {
             if (!file->handle)
@@ -298,11 +281,11 @@ struct context {
             r.name = nullptr;
         }
         if (r.name && r.op != op::List)
-            file->path = mirror.resolve(path_of(r.name)).path;
+            file->path = path_of(r.name);
         if (r.op == op::SetBasic) {
             if (!remote.read_write())
                 return STATUS_MEDIA_WRITE_PROTECTED;
-            if (file->synthetic || (!file->directory && !file->handle))
+            if (!file->directory && !file->handle)
                 return STATUS_ACCESS_DENIED;
             attribute_update change{};
             if (!file->directory && r.attributes != INVALID_FILE_ATTRIBUTES)
@@ -360,28 +343,13 @@ struct context {
             return !n && r.length ? STATUS_END_OF_FILE : STATUS_SUCCESS;
         }
         if (r.op == op::List) {
-            auto location = mirror.resolve(path_of(r.name));
-            directory_snapshot items;
-            if (!location.child.empty())
-                items = std::make_shared<const listing>(listing{{location.child, ancestor}});
-            else {
-                auto result = remote.list(location.path);
-                if (!result)
-                    return status(result.error());
-                items = std::move(*result);
-            }
+            auto items = remote.list(path_of(r.name));
+            if (!items) return status(items.error());
             auto dir = static_cast<PVOID *>(r.buffer);
             wchar_t buffer[255];
-            for (const auto &item : *items) {
-                int n;
-                if (mirror.drives && location.path == "/" && item.name.size() == 2 &&
-                    item.name[1] == ':' && volume_mirror::letter(item.name[0])) {
-                    buffer[0] = wchar_t(item.name[0] | 32);
-                    n = 1;
-                } else {
-                    n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, item.name.data(),
+            for (const auto &item : **items) {
+                int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, item.name.data(),
                                             int(item.name.size()), buffer, 255);
-                }
                 std::wstring_view name(buffer, n);
                 if (!valid_component(name))
                     continue;
@@ -398,10 +366,8 @@ struct context {
 NTSTATUS dispatch(context &client, request &r) noexcept {
     try {
         return client.serve(r);
-    } catch (mirror_error e) {
-        if (e == mirror_error::missing)
-            return STATUS_OBJECT_NAME_NOT_FOUND;
-        return e == mirror_error::denied ? STATUS_ACCESS_DENIED : STATUS_OBJECT_NAME_INVALID;
+    } catch (const std::invalid_argument &) {
+        return STATUS_OBJECT_NAME_INVALID;
     } catch (...) {
         return STATUS_IO_DEVICE_ERROR;
     }
@@ -419,8 +385,6 @@ int serve_mount(mount_client &remote, str point, mount_lifetime &lifetime) {
     box<void, decltype(&LocalFree)> sd(nullptr, LocalFree);
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, std::out_ptr(sd), nullptr))
         throw std::runtime_error("Cannot create mount security descriptor");
-    volume_mirror mirror{lifetime.scopes ? "/" : remote.remote_root(), lifetime.mirror,
-                         !lifetime.scopes && remote.uses_windows_paths()};
     if (point.empty()) {
         const DWORD drives = GetLogicalDrives();
         if (!drives)
@@ -434,15 +398,13 @@ int serve_mount(mount_client &remote, str point, mount_lifetime &lifetime) {
         if (point.empty())
             throw std::runtime_error("No free drive letter");
         lifetime.destination = point + "\\";
-        for (const auto &part : mirror.parts) {
-            if (lifetime.destination.back() != '\\')
-                lifetime.destination += '\\';
-            lifetime.destination += part;
-        }
     }
     remote.start_prefetch();
-    winfsp::context state{remote, mirror};
-    auto path = volume_mirror::utf16(point);
+    winfsp::context state{remote};
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, point.data(), int(point.size()), nullptr, 0);
+    if (!n) throw std::invalid_argument("Invalid mount point");
+    std::wstring path(n, 0);
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, point.data(), int(point.size()), path.data(), n);
     auto mount = winfsp::start(state, path.data(), !remote.read_write(), sd.get());
     lifetime.announce(remote);
     if (lifetime.managed)

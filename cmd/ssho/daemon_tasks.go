@@ -349,7 +349,7 @@ func runDaemonResource(c net.Conn, config resourceConfig, tasks *daemonTasks) (r
 			return err
 		}
 	}
-	if err := task.commit(ctx, client, worker, record, mount); err != nil {
+	if err := task.commit(ctx, client, worker, &record, mount); err != nil {
 		if mount == nil {
 			cancel()
 			worker.wait()
@@ -372,24 +372,20 @@ func runDaemonResource(c net.Conn, config resourceConfig, tasks *daemonTasks) (r
 	return worker.wait()
 }
 
-func (task *daemonResourceTask) commit(ctx context.Context, client *resourceClient, worker *runningWorker, record Resource, mount *registeredMount) error {
+func (task *daemonResourceTask) commit(ctx context.Context, client *resourceClient, worker *runningWorker, record *Resource, mount *registeredMount) error {
 	if err := client.awaitCommit(ctx, worker); err != nil {
 		return err
 	}
 	// A new grant on an existing volume must not widen access before commit.
-	joining := mount != nil && record.Mountpoint == ""
-	if joining {
-		if err := mount.add(&record); err != nil {
+	if mount != nil && record.Mountpoint == "" {
+		if err := mount.add(record); err != nil {
 			return err
 		}
 	}
-	if err := task.publish(ctx, worker, record, mount); err != nil {
-		if joining {
-			mount.release(record.UID)
-		}
+	if err := task.publish(ctx, worker, *record, mount); err != nil {
 		return err
 	}
-	client.started(record)
+	client.started(*record)
 	return nil
 }
 

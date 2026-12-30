@@ -41,7 +41,7 @@ func TestWorkerCommit(t *testing.T) {
 			cli.SetDeadline(time.Now().Add(3 * time.Second))
 			client := newResourceClient(ctx, server, cancel)
 			result := make(chan error, 1)
-			go func() { result <- task.commit(ctx, client, w, record, mount) }()
+			go func() { result <- task.commit(ctx, client, w, &record, mount) }()
 			dec := jsontext.NewDecoder(cli)
 			var msg resourceStartup
 			if err := json.UnmarshalDecode(dec, &msg); err != nil || msg.Type != "ready" {

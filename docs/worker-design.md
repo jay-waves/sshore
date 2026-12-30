@@ -36,7 +36,11 @@ The [mount launcher](../cmd/ssho/mnt.go) prepares the mount metadata and optiona
 The first import reserves the remote hostname. [Later imports](../cmd/ssho/mount_scopes.go)
 share the volume when their SSH configuration and policies match. Each committed task adds
 one directory authorization. A stop releases only that grant. The final grant closes stdin.
-The exporter resolves overlapping directories against the most specific active root. A reverse export sends the daemon-assigned identity to the remote host.
+The exporter resolves overlapping directories against the most specific active root.
+FUSE and WinFsp mount the same virtual tree. Only the exporter lists virtual ancestors.
+An automatic volume starts with the first task ID and reports the volume root at readiness.
+Explicit mount points and reverse exports expose a single fixed grant at /.
+A reverse export sends the daemon-assigned identity to the remote host.
 Neither operation requires the daemon to relay filesystem traffic.
 
 ```text

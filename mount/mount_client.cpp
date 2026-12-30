@@ -157,7 +157,7 @@ mount_client::mount_client(csio::io_context &ctx, ssh_channel_stream &channel,
     : context(ctx), wire(std::make_unique<connection>(*this)), writable(rw) {
     if (!valid_mount_root(path)) throw std::invalid_argument("Invalid mount root");
     wire->stream.channel = &channel;
-    initialize((scope.empty() ? str{} : "S" + str(scope)) + (rw ? "w" : "r") + path);
+    initialize("S" + str(scope) + (rw ? "w" : "r") + path);
 }
 
 mount_client::mount_client(csio::io_context &ctx, int (*input)(void *, u32))

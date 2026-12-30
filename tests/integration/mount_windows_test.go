@@ -361,15 +361,20 @@ func startWindowsMount(t *testing.T, source, remote, point string, readOnly bool
 	}
 	lines := bufio.NewScanner(output)
 	if !lines.Scan() || !strings.HasPrefix(lines.Text(), "prepare ") ||
-		!lines.Scan() || !lines.Scan() || !lines.Scan() {
+		!lines.Scan() || !lines.Scan() {
 		t.Fatalf("mount stopped before readiness: %v", lines.Err())
+	}
+	root := strings.TrimPrefix(lines.Text(), "/")
+	if !lines.Scan() {
+		t.Fatalf("missing mount response: %v", lines.Err())
 	}
 	if point == "" {
 		destination, ok := strings.CutPrefix(lines.Text(), "ready ")
 		if !ok || destination == "" {
 			t.Fatalf("missing drive: %q", lines.Text())
 		}
-		mount.destination = strings.TrimSuffix(destination, `\`)
+		drive, rest, _ := strings.Cut(root, ":")
+		mount.destination = filepath.Join(destination, strings.ToLower(drive), rest)
 	} else if lines.Text() != "ready" {
 		t.Fatalf("unexpected mount response: %q", lines.Text())
 	}
