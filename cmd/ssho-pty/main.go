@@ -58,7 +58,7 @@ func run() error {
 	}
 	defer conn.Close()
 	if o.stdio {
-		return pty.Serve(conn, func(s *pty.Session) { o.defaults.local(s) })
+		return pty.Serve(conn, func(s *pty.WorkerSession) { o.defaults.local(s) })
 	}
 	if *host == "" || *client == "" {
 		dir := os.Getenv("SSHO_WORKER_KEYS")

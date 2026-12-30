@@ -54,10 +54,12 @@ A same-host switch reuses the authenticated connection. Starting a new SSH clien
 a shell uses that machine's configuration and credentials. See [session ownership](sessions.md).
 
 The daemon starts a [local PTY worker](../cmd/ssho-pty/local.go) with private inherited pipes.
-Sessions with the same worker path and environment share a [Yamux connection](../internal/pty/transport.go).
+Sessions in one workspace share a [Yamux connection](../internal/pty/transport.go).
 Each session gets one stream for terminal bytes and one for control messages. Closing the input
 side leaves output readable. Closing the control stream cancels that session. The daemon owns
-retention and releases the worker when the last session ends.
+retention and releases the worker when the workspace shuts down. If the connection dies,
+the next session starts a new worker. The session API handles input, resizing, signals
+and process queries. Concurrent queries share one request until its reply arrives.
 
 Local pipes carry plaintext and require no SSH keys. The worker's explicit `--stdio-ssh` and
 `--vsock` transports still authenticate SSH peers. The [SSH](../cmd/ssho-pty/ssh.go) and

@@ -325,7 +325,7 @@ func startWorkerTest(t *testing.T, w *workspace, id TaskID) *pty.Session {
 func checkWorkerCrash(t *testing.T, sessions ...*pty.Session) {
 	for _, s := range sessions {
 		done := make(chan error, 1)
-		go func() { _, err := s.Wait(io.Discard, nil); done <- err }()
+		go func() { _, err := s.Wait(io.Discard); done <- err }()
 		select {
 		case err := <-done:
 			if err == nil {
@@ -339,17 +339,8 @@ func checkWorkerCrash(t *testing.T, sessions ...*pty.Session) {
 func checkSibling(t *testing.T, a, b *pty.Session) {
 	a.Close()
 	defer b.Close()
-	reports := make(chan pty.Info, 1)
-	go b.Wait(io.Discard, func(info pty.Info) { reports <- info })
-	if err := b.Send(pty.Request{Inspect: true}); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case info := <-reports:
-		if info.PID <= 0 {
-			t.Fatal("lost sibling")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("sibling timed out")
+	go b.Wait(io.Discard)
+	if b.Inspect().PID <= 0 {
+		t.Fatal("lost sibling")
 	}
 }

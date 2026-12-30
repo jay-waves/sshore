@@ -4,9 +4,7 @@ import (
 	"encoding/gob"
 	"errors"
 	"io"
-	"time"
 
-	"github.com/jay-waves/sshore/internal/pty"
 	"github.com/jay-waves/sshore/internal/term"
 )
 
@@ -141,12 +139,12 @@ func (w *workspace) input(v *frontend, f frame) error {
 			return nil
 		}
 		v.send(frame{Op: "ready", Program: s.program != "", TaskRef: f.TaskRef, Persistent: s.persistent(), Data: s.modes.Replay()})
-		_ = s.Send(pty.Request{Signal: "WINCH"})
+		_ = s.Signal("WINCH")
 		return nil
 	case "resize":
 		v.cols, v.rows = f.Cols, f.Rows
 		if s != nil {
-			return s.Send(pty.Request{Cols: v.cols, Rows: v.rows})
+			return s.Resize(v.cols, v.rows)
 		}
 		return nil
 	}
@@ -176,10 +174,9 @@ func (w *workspace) input(v *frontend, f frame) error {
 	case "detach":
 		w.detach(v, 0)
 	case "redraw":
-		return s.Send(pty.Request{Signal: "WINCH"})
+		return s.Signal("WINCH")
 	case "":
-		s.Data.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		_, err := s.Data.Write(f.Data)
+		_, err := s.Session.Write(f.Data)
 		return err
 	}
 	return nil

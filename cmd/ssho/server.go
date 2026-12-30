@@ -80,7 +80,6 @@ type shell struct {
 	id      uint32
 	screen  bool
 	expiry  *time.Timer
-	reports chan pty.Info
 	modes   term.InputState
 	events  chan<- event
 	done    <-chan struct{}
@@ -96,12 +95,7 @@ func (s *shell) Write(b []byte) (int, error) {
 }
 
 func (s *shell) wait() {
-	code, err := s.Wait(s, func(i pty.Info) {
-		select {
-		case s.reports <- i:
-		default:
-		}
-	})
+	code, err := s.Wait(s)
 	result := frame{Op: "exit", Code: code}
 	if err != nil {
 		result.Failure = err.Error()
@@ -166,17 +160,6 @@ func (w *workspace) loop() {
 }
 
 func (s *shell) stopTask() error { return s.Cancel() }
-
-func (s *shell) inspect() pty.Info {
-	if s.Send(pty.Request{Inspect: true}) == nil {
-		select {
-		case info := <-s.reports:
-			return info
-		case <-time.After(250 * time.Millisecond):
-		}
-	}
-	return pty.Info{}
-}
 
 // Run a short metadata operation on the same loop as navigation.
 func (w *workspace) apply(run func()) {

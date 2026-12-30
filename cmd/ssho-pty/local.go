@@ -3,22 +3,21 @@ package main
 import (
 	"io"
 	"os"
-	"time"
 
 	"github.com/jay-waves/sshore/internal/pty"
 )
 
 type localChannel struct {
 	io.ReadWriter
-	session *pty.Session
+	session *pty.WorkerSession
 }
 
-func (l launch) local(s *pty.Session) {
+func (l launch) local(s *pty.WorkerSession) {
 	r, err := s.ReceiveStart()
 	if err != nil {
 		return
 	}
-	ch := localChannel{s.Data, s}
+	ch := localChannel{s.Data(), s}
 	l.Env = r.Env
 	l.Size = terminalSize(r.Cols, r.Rows)
 	l.id, l.term, l.Dir, l.home, l.hosted = r.ID, r.Term, r.Directory, r.Home, r.HostedExecutable
@@ -51,7 +50,7 @@ func (c localChannel) receive() (request, error) {
 	r, err := c.session.Receive()
 	return request{size: terminalSize(r.Cols, r.Rows), signal: r.Signal, inspect: r.Inspect}, err
 }
-func (c localChannel) interrupt() { c.session.Data.SetWriteDeadline(time.Now()) }
+func (c localChannel) interrupt() { c.session.Interrupt() }
 func (c localChannel) exit(status exitStatus) {
 	e := pty.Event{Exited: true, Code: status.code}
 	if status.err != nil {

@@ -73,10 +73,10 @@ func startFixtureTerminal(t *testing.T, ctx context.Context, cmd *exec.Cmd, cols
 	check(err)
 	_, err = f.session.Start(pty.Start{ID: "10000001", Home: os.Getenv("SSHO_HOME"), Directory: cmd.Dir, Term: "xterm-256color", Rows: 24, Cols: cols})
 	check(err)
-	f.Writer = f.session.Data
+	f.Writer = f.session
 	go func() {
 		defer close(f.done)
-		code, err := f.session.Wait(w, nil)
+		code, err := f.session.Wait(w)
 		f.err = err
 		if err == nil && code != 0 {
 			f.err = fixtureExit(code)
@@ -89,7 +89,7 @@ func startFixtureTerminal(t *testing.T, ctx context.Context, cmd *exec.Cmd, cols
 }
 
 func (f *fixtureTerminal) Resize(cols, rows int) error {
-	return f.session.Send(pty.Request{Rows: rows, Cols: cols})
+	return f.session.Resize(cols, rows)
 }
 func (f *fixtureTerminal) Wait() error { <-f.done; return f.err }
 func (f *fixtureTerminal) Close() {
@@ -128,7 +128,7 @@ func TestWindowsWorkerTerminal(t *testing.T) {
 		if err := sibling.Cancel(); err != nil {
 			t.Fatal(err)
 		}
-		if code, err := sibling.Wait(io.Discard, nil); code != 1 || err != nil {
+		if code, err := sibling.Wait(io.Discard); code != 1 || err != nil {
 			t.Fatalf("cancelled sibling: %d %v", code, err)
 		}
 		send("ping\r")

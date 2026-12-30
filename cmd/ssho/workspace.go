@@ -100,7 +100,7 @@ func (w *workspace) start(v *frontend, screen bool, launch LaunchContext) error 
 		session.Close()
 		return err
 	}
-	s := &shell{Session: session, info: info, program: strings.Join(launch.Command, " "), hosted: v.remote, id: uint32(id), screen: screen, events: w.events, done: w.done, reports: make(chan pty.Info, 1)}
+	s := &shell{Session: session, info: info, program: strings.Join(launch.Command, " "), hosted: v.remote, id: uint32(id), screen: screen, events: w.events, done: w.done}
 	new(domain).push(s)
 	w.tasks.mu.Lock()
 	if w.tasks.draining {
@@ -148,8 +148,8 @@ func (w *workspace) enter(v *frontend, s *shell) error {
 		s.expiry = nil
 	}
 	w.report(v)
-	_ = s.Send(pty.Request{Cols: v.cols, Rows: v.rows})
-	_ = s.Send(pty.Request{Signal: "WINCH"})
+	_ = s.Resize(v.cols, v.rows)
+	_ = s.Signal("WINCH")
 	return nil
 }
 
@@ -275,7 +275,7 @@ func (w *workspace) snapshot(prefix string, inspect bool) []Shell {
 	if inspect {
 		for i, s := range sources {
 			if rows[i].ProgramLine == "" {
-				info := s.inspect()
+				info := s.Inspect()
 				rows[i].Foreground = cleanText(info.Foreground)
 				rows[i].Directory = cmp.Or(info.Directory, rows[i].Directory)
 			}
