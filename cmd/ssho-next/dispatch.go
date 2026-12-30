@@ -18,6 +18,10 @@ func (w *workspace) request(e event) {
 	if e.Op == "lost" {
 		return
 	}
+	if e.MachineID != "" && e.MachineID != w.machine {
+		reply(e.peer, nil, errors.New("task belongs to another machine"))
+		return
+	}
 	switch e.Op {
 	case "list":
 		reply(e.peer, w.inventory(), nil)
@@ -43,7 +47,7 @@ func (w *workspace) open(v *frontend, f frame) error {
 	switch f.Op {
 	case "resume":
 		s := w.shells[f.ID]
-		if s == nil || !s.persistent() {
+		if f.MachineID == "" || s == nil || !s.persistent() {
 			return errors.New("original screen ended")
 		}
 		return w.enter(v, s)
@@ -116,7 +120,7 @@ func (w *workspace) input(v *frontend, f frame) error {
 		}
 		return nil
 	}
-	if f.ID != s.id {
+	if f.MachineID != w.machine || f.ID != s.id {
 		return nil
 	}
 	switch f.Op {

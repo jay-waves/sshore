@@ -2,11 +2,13 @@ package main
 
 import (
 	"crypto/rand"
-	"encoding/binary"
+
 	"encoding/hex"
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/jay-waves/sshore/internal/account"
 )
 
 // TaskID identifies a task within its owning account daemon.
@@ -15,11 +17,11 @@ type TaskID uint32
 type TaskKind uint8
 
 const (
-	TaskInvalid TaskKind = iota
-	TaskShell
-	_ // Reserved for former run IDs.
-	TaskMount
-	TaskTunnel
+	TaskInvalid TaskKind = 0
+	TaskShell   TaskKind = account.ShellKind
+	// 2 is reserved for former run IDs.
+	TaskMount  TaskKind = 3
+	TaskTunnel TaskKind = 4
 )
 
 func (id TaskID) Kind() TaskKind { return TaskKind(id & 0xf) }
@@ -74,9 +76,7 @@ func taskNumber(uid string) TaskID {
 }
 
 func newTaskNumber(kind TaskKind) TaskID {
-	var random [4]byte
-	rand.Read(random[:])
-	return TaskID(binary.BigEndian.Uint32(random[:])&^0xf) | TaskID(kind)
+	return TaskID(account.TaskNumber(uint8(kind)))
 }
 
 func validOpaqueUID(uid string) bool {

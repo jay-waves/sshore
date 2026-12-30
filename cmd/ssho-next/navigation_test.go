@@ -4,14 +4,14 @@ import "testing"
 
 func TestNavigation(t *testing.T) {
 	for _, tc := range []struct {
-		kill int
+		kill uint32
 		want string
 	}{
 		{1, "BCD"}, {2, "AD"}, {3, "ABD"}, {4, "ABC"},
 	} {
-		w := workspace{shells: make(map[int]*shell)}
+		w := workspace{shells: make(map[uint32]*shell)}
 		v := new(frontend)
-		for i := 1; i <= 4; i++ {
+		for i := uint32(1); i <= 4; i++ {
 			s := &shell{id: i, screen: i%2 == 0}
 			new(domain).push(s)
 			w.link(v.current, s)
@@ -27,7 +27,7 @@ func TestNavigation(t *testing.T) {
 		}
 		var got string
 		for i, ch := range "ABCD" {
-			if w.shells[i+1] != nil {
+			if w.shells[uint32(i+1)] != nil {
 				got += string(ch)
 			}
 		}

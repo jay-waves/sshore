@@ -6,7 +6,7 @@ import "slices"
 // back is a weak ID: it never participates in destruction or expiry.
 type domain struct {
 	stack []*shell
-	back  int
+	back  uint32
 	owner *frontend
 }
 

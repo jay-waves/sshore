@@ -63,7 +63,7 @@ func attach(c net.Conn, request *frame) error {
 		return frame{Op: op, Cols: w, Rows: h}
 	}
 	window := size(request.Op)
-	window.ID = request.ID
+	window.TaskRef = request.TaskRef
 	window.Remote = request.Remote
 	var pulse <-chan time.Time
 	if request.Remote {
@@ -92,11 +92,12 @@ func attach(c net.Conn, request *frame) error {
 		}
 	}()
 	var keysState term.Keys
-	id := -1
+	var current TaskRef
+	confirmed := false
 	var flushKeys <-chan time.Time
 	input := func(events []term.KeyEvent) error {
 		for _, e := range events {
-			f := frame{ID: id, Data: e.Data}
+			f := frame{TaskRef: current, Data: e.Data}
 			switch e.Action {
 			case term.KeyNew:
 				f.Op = "new"
@@ -104,7 +105,7 @@ func attach(c net.Conn, request *frame) error {
 				f.Op = "prev"
 			case term.KeyDetach:
 				f.Op = "detach"
-				request.ID = 0
+				request.TaskRef = TaskRef{}
 			case term.KeyConsole, term.KeyRedraw:
 				f.Op = "redraw"
 			}
@@ -127,7 +128,7 @@ func attach(c net.Conn, request *frame) error {
 			if err := send(window); err != nil {
 				return err
 			}
-			if id == 0 {
+			if confirmed && current.ID == 0 {
 				fmt.Print(idleScreen(window.Cols, window.Rows))
 			}
 		case <-flushKeys:
@@ -136,10 +137,10 @@ func attach(c net.Conn, request *frame) error {
 				return err
 			}
 		case b := <-keys:
-			if id < 0 {
+			if !confirmed {
 				continue
 			}
-			if id == 0 {
+			if current.ID == 0 {
 				var op string
 				switch string(b) {
 				case "\r", "\n", "\r\n":
@@ -170,13 +171,14 @@ func attach(c net.Conn, request *frame) error {
 				fmt.Print("\r\nNow in: calling terminal\r\n")
 				return nil
 			case "ready", "idle":
-				if request.Op == "resume" && f.ID != request.ID {
+				if request.Op == "resume" && f.TaskRef != request.TaskRef {
 					return fmt.Errorf("session changed during reconnect")
 				}
-				id = f.ID
-				request.ID = 0
+				current = f.TaskRef
+				confirmed = true
+				request.TaskRef = TaskRef{}
 				if f.Persistent {
-					request.ID = id
+					request.TaskRef = current
 					request.Op = "ready"
 				}
 				keysState = term.Keys{WindowKeys: true}
@@ -184,7 +186,7 @@ func attach(c net.Conn, request *frame) error {
 				term.ResetInputModes()
 				if f.Op == "idle" {
 					if len(f.Data) > 0 {
-						fmt.Printf("Detached from :%s\r\n", f.Data)
+						fmt.Printf("Detached from shell/%s\r\n", f.Data)
 					}
 					if fileAttach && len(f.Data) > 0 {
 						return nil
@@ -196,11 +198,11 @@ func attach(c net.Conn, request *frame) error {
 				fmt.Print("\x1b[2J\x1b[H")
 			case "detached":
 				if f.ID != 0 {
-					fmt.Printf("\r\nDetached from :%08x\r\n", f.ID)
+					fmt.Printf("\r\nDetached from shell/%08x\r\n", f.ID)
 				}
 				return nil
 			case "error":
-				if id < 0 {
+				if !confirmed {
 					if request.Op == "resume" && string(f.Data) == errBusy.Error() {
 						return errBusy
 					}
@@ -210,7 +212,7 @@ func attach(c net.Conn, request *frame) error {
 				continue
 			}
 			if f.Op == "ready" || bytes.Contains(f.Data, []byte("\x1b]0;")) {
-				f.Data = fmt.Appendf(f.Data, "\x1b]0;ssho: :%08x\a", id)
+				f.Data = fmt.Appendf(f.Data, "\x1b]0;ssho: shell/%08x\a", current.ID)
 			}
 			if _, err := output.Write(f.Data); err != nil {
 				return err

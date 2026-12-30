@@ -63,7 +63,7 @@ func remote(host, path string, args []string) error {
 		}
 		request.Op = "resume"
 		fmt.Print("\x1b]0;ssho: reconnecting\a")
-		fmt.Fprintf(os.Stderr, "Reconnecting to %08x in %s (Ctrl+C to cancel)\n", request.ID, delay)
+		fmt.Fprintf(os.Stderr, "Reconnecting to shell/%08x in %s (Ctrl+C to cancel)\n", request.ID, delay)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

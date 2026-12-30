@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/account"
 	"github.com/jay-waves/sshore/internal/pty"
 )
 
@@ -19,9 +20,9 @@ type workspace struct {
 	worker  *pty.Client
 	events  chan<- event
 	done    <-chan struct{}
-	shells  map[int]*shell
+	shells  map[uint32]*shell
 	clients map[net.Conn]*frontend
-	serial  int
+	machine string
 }
 
 type frontend struct {
@@ -70,13 +71,16 @@ func (w *workspace) start(v *frontend, screen bool) error {
 	if err != nil {
 		return err
 	}
-	w.serial++
-	_, err = session.Start(pty.Start{Home: os.Getenv("SSHO_HOME"), ID: fmt.Sprintf("%08x", w.serial), Cols: v.cols, Rows: v.rows, Term: "xterm-256color"})
+	id := account.TaskNumber(account.ShellKind)
+	for w.shells[id] != nil {
+		id = account.TaskNumber(account.ShellKind)
+	}
+	_, err = session.Start(pty.Start{Home: os.Getenv("SSHO_HOME"), ID: fmt.Sprintf("%08x", id), Cols: v.cols, Rows: v.rows, Term: "xterm-256color"})
 	if err != nil {
 		session.Close()
 		return err
 	}
-	s := &shell{Session: session, id: w.serial, screen: screen, events: w.events, done: w.done, reports: make(chan pty.Info, 1)}
+	s := &shell{Session: session, id: id, screen: screen, events: w.events, done: w.done, reports: make(chan pty.Info, 1)}
 	new(domain).push(s)
 	w.shells[s.id] = s
 	go s.wait()
@@ -103,7 +107,7 @@ func (w *workspace) enter(v *frontend, s *shell) error {
 	if from := v.current; from != nil && from.back != s.id {
 		persistent = persistent || from.persistent()
 	}
-	if !v.send(frame{Op: "ready", ID: s.id, Persistent: persistent, Data: s.modes.Replay()}) {
+	if !v.send(frame{Op: "ready", TaskRef: TaskRef{w.machine, s.id}, Persistent: persistent, Data: s.modes.Replay()}) {
 		return net.ErrClosed
 	}
 	w.link(v.current, s)
@@ -223,7 +227,7 @@ func (w *workspace) inventory() []byte {
 		} else if s.persistent() {
 			status += " retained"
 		}
-		fmt.Fprintf(&list, "%08x  %s  %s\n", id, status, s.foreground())
+		fmt.Fprintf(&list, "shell/%08x  %s  %s\n", id, status, s.foreground())
 	}
 	fmt.Fprintf(&list, "%d shells\n", len(w.shells))
 	return []byte(list.String())

@@ -22,11 +22,18 @@ import (
 	"github.com/jay-waves/sshore/internal/sys"
 )
 
+func windowsShellPrefix() string {
+	if testingNext() {
+		return "shell/"
+	}
+	return ":"
+}
+
 // A nested ConPTY can repaint the screen before the connection notice is
 // visible. The OSC title identifies the active attachment across repaints.
 func windowsShellID(t *testing.T, wait terminalWait) string {
 	t.Helper()
-	wait("\x1b]0;ssho: :", true)
+	wait("\x1b]0;ssho: "+windowsShellPrefix(), true)
 	id := strings.TrimSuffix(wait("\a", true), "\a")
 	if _, err := strconv.ParseUint(id, 16, 32); err != nil || len(id) != 8 {
 		t.Fatalf("invalid shell ID %q", id)
@@ -318,7 +325,7 @@ func TestWindowsConPTY(t *testing.T) {
 		if out, err := runWindowsTerminal(t, ctx, command("shell"), func(send func(string), wait terminalWait) {
 			id = windowsShellID(t, wait)
 			send("\x02d")
-			wait("Detached from :" + id)
+			wait("Detached from " + windowsShellPrefix() + id)
 			leaveIdle(send, wait)
 		}); err != nil {
 			t.Fatalf("prepare detached root: %v\n%s", err, out)
@@ -326,28 +333,28 @@ func TestWindowsConPTY(t *testing.T) {
 		if out, err := runWindowsTerminal(t, ctx, command("shell"), func(send func(string), wait terminalWait) {
 			parentID := windowsShellID(t, wait)
 			send("\x02a")
-			wait("\x1b]0;ssho: :"+id+"\a", true)
+			wait("\x1b]0;ssho: "+windowsShellPrefix()+id+"\a", true)
 			if testingNext() {
 				send("\x02p")
-				wait("\x1b]0;ssho: :"+parentID+"\a", true)
+				wait("\x1b]0;ssho: "+windowsShellPrefix()+parentID+"\a", true)
 				send("\x02a")
-				wait("\x1b]0;ssho: :"+id+"\a", true)
+				wait("\x1b]0;ssho: "+windowsShellPrefix()+id+"\a", true)
 			} else {
 				send("\x02s")
 				wait("ssho>", true)
 				// Selecting the parent returns to its live shell. Selecting the detached
 				// root by ID creates a new switch, which ends when that shell exits.
 				send("attach " + parentID + "\r")
-				wait("\x1b]0;ssho: :"+parentID+"\a", true)
+				wait("\x1b]0;ssho: "+windowsShellPrefix()+parentID+"\a", true)
 				send("\x02s")
 				wait("ssho>", true)
 				send(id + "\r")
 				wait("unknown command")
 				send("attach " + id + "\r")
-				wait("\x1b]0;ssho: :"+id+"\a", true)
+				wait("\x1b]0;ssho: "+windowsShellPrefix()+id+"\a", true)
 			}
 			send("exit\r")
-			wait("\x1b]0;ssho: :"+parentID+"\a", true)
+			wait("\x1b]0;ssho: "+windowsShellPrefix()+parentID+"\a", true)
 			send("exit\r")
 			leaveIdle(send, wait)
 		}); err != nil {
@@ -396,7 +403,7 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 		send("remember " + directory + "\r")
 		wait("WIN_READY=retained")
 		send("\x02d")
-		wait("Detached from :" + code)
+		wait("Detached from " + windowsShellPrefix() + code)
 		leaveIdle(send, wait)
 	})
 	list := string(windowsRun(t, command("pslist")))

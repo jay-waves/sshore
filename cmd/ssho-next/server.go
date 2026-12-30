@@ -16,14 +16,20 @@ import (
 const heartbeat = 20 * time.Second
 const peerTimeout = 3*heartbeat + 5*time.Second
 
+type TaskRef struct {
+	MachineID string
+	ID        uint32
+}
+
 type frame struct {
 	Op                 string
-	Source             int
+	Source             uint32
 	Persistent, Remote bool
 	TTL                time.Duration
 
-	Data           []byte
-	ID, Cols, Rows int
+	Data []byte
+	TaskRef
+	Cols, Rows int
 }
 
 type event struct {
@@ -39,7 +45,7 @@ type shell struct {
 	*domain
 	touched time.Time
 	until   time.Time
-	id      int
+	id      uint32
 	screen  bool
 	expiry  *time.Timer
 	reports chan pty.Info
@@ -70,7 +76,7 @@ func (s *shell) wait() {
 	}
 }
 
-func serve(l net.Listener, key string, worker *pty.Client) error {
+func serve(l net.Listener, key, machine string, worker *pty.Client) error {
 	events := make(chan event)
 	done := make(chan struct{})
 	defer close(done)
@@ -120,7 +126,7 @@ func serve(l net.Listener, key string, worker *pty.Client) error {
 		}
 	}()
 
-	hub := workspace{shells: make(map[int]*shell), worker: worker, events: events, done: done, clients: make(map[net.Conn]*frontend)}
+	hub := workspace{machine: machine, shells: make(map[uint32]*shell), worker: worker, events: events, done: done, clients: make(map[net.Conn]*frontend)}
 	defer func() {
 		for c := range hub.clients {
 			c.Close()

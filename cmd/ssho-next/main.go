@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/account"
 	logutil "github.com/jay-waves/sshore/internal/log"
 	"github.com/jay-waves/sshore/internal/pty"
 	"github.com/jay-waves/sshore/internal/sys"
@@ -69,6 +70,10 @@ func daemon() error {
 	if err = lock.TryLock(); err != nil {
 		return err
 	}
+	machine, err := account.MachineID(filepath.Join(filepath.Dir(dir), "state"), false)
+	if err != nil {
+		return err
+	}
 	key := rand.Text()
 	file := filepath.Join(dir, "endpoint")
 	if err = os.WriteFile(file, []byte(l.Addr().String()+"\n"+key), 0600); err != nil {
@@ -80,7 +85,7 @@ func daemon() error {
 	defer stop()
 	context.AfterFunc(ctx, func() { l.Close() })
 	fmt.Printf("%q attach %q\n", filepath.ToSlash(exe), filepath.ToSlash(file))
-	return serve(l, key, worker)
+	return serve(l, key, machine, worker)
 }
 
 func run(args []string) error {
@@ -167,24 +172,20 @@ func run(args []string) error {
 	return connect(file, (&net.Dialer{}).DialContext, &f)
 }
 
-func parseID(raw string) (int, error) {
-	id, err := strconv.ParseUint(raw, 16, 31)
+func parseID(raw string) (uint32, error) {
+	id, err := strconv.ParseUint(strings.TrimPrefix(raw, "shell/"), 16, 32)
 	if err != nil || id == 0 {
 		return 0, fmt.Errorf("invalid shell ID %q", raw)
 	}
-	return int(id), nil
+	return uint32(id), nil
 }
 
 func stateDir() (string, error) {
-	home := os.Getenv("SSHO_HOME")
-	if home == "" {
-		base, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		home = filepath.Join(base, ".ssho")
+	home, err := account.Home()
+	if err != nil {
+		return "", err
 	}
-	return filepath.Abs(filepath.Join(home, "next"))
+	return filepath.Join(home, "next"), nil
 }
 
 func connect(file []byte, dial func(context.Context, string, string) (net.Conn, error), f *frame) error {

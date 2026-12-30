@@ -6,6 +6,10 @@ the session stacks. Each stack has at most one foreground client.
 Use a separate `SSHO_HOME` to isolate a daemon. Shells start with the daemon's environment
 and working directory.
 
+Shells appear as `shell/xxxxxxxx`. Both this form and the bare eight hexadecimal digits
+work with `attach` and `kill`. Internally a task reference pairs the account machine ID with
+the random task number. The low four bits of the number identify the task kind.
+
 | Action | Command or keys |
 | --- | --- |
 | New window | Ctrl+B n or Ctrl+B c |

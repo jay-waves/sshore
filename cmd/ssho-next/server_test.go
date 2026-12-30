@@ -50,7 +50,7 @@ func TestWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	go serve(l, "test", w)
+	go serve(l, "test", "machine", w)
 	dial := func() net.Conn {
 		c, err := net.Dial("tcp4", l.Addr().String())
 		if err != nil {
@@ -61,11 +61,12 @@ func TestWorkspace(t *testing.T) {
 		io.WriteString(c, "test")
 		return c
 	}
-	var active int
+	var active TaskRef
+	refs := map[int]TaskRef{}
 	var enc *gob.Encoder
 	var dec *gob.Decoder
 	send := func(op, data string) {
-		if err := enc.Encode(frame{ID: active, Op: op, Data: []byte(data), Cols: 100, Rows: 30}); err != nil {
+		if err := enc.Encode(frame{TaskRef: active, Op: op, Data: []byte(data), Cols: 100, Rows: 30}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -73,7 +74,7 @@ func TestWorkspace(t *testing.T) {
 		c := dial()
 		enc = gob.NewEncoder(c)
 		dec = gob.NewDecoder(c)
-		active = 0
+		active = TaskRef{}
 		send("attach", "")
 		return c
 	}
@@ -90,8 +91,14 @@ func TestWorkspace(t *testing.T) {
 			if f.Op == "" {
 				continue
 			}
-			active = id
-			if f.Op != op || f.ID != id {
+			if id != 0 && refs[id].ID == 0 {
+				if f.MachineID != "machine" || f.ID&15 != 1 {
+					t.Fatalf("invalid shell reference %v", f.TaskRef)
+				}
+				refs[id] = f.TaskRef
+			}
+			active = refs[id]
+			if f.Op != op || f.TaskRef != active {
 				t.Fatalf("got %s %d %s, want %s %d", f.Op, f.ID, f.Data, op, id)
 			}
 			return
@@ -133,7 +140,7 @@ func TestWorkspace(t *testing.T) {
 	send("new", "")
 	expect("ready", 2)
 	b := ping("beta")
-	if f := rpc(frame{Op: "attach", ID: 2}); f.Op != "error" {
+	if f := rpc(frame{Op: "attach", TaskRef: refs[2]}); f.Op != "error" {
 		t.Fatal("second client took active shell")
 	}
 	if f := rpc(frame{Op: "list"}); !bytes.Contains(f.Data, []byte("2 shells")) || bytes.Count(f.Data, []byte("screen")) != 1 {
@@ -145,10 +152,11 @@ func TestWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ready frame
-	if err := gob.NewDecoder(independent).Decode(&ready); err != nil || ready.Op != "ready" || ready.ID != 3 {
+	if err := gob.NewDecoder(independent).Decode(&ready); err != nil || ready.Op != "ready" || ready.ID == 0 {
 		t.Fatalf("independent root: %v %v", ready, err)
 	}
-	if f := rpc(frame{Op: "switch", Source: 3, ID: 1}); f.Op != "error" {
+	refs[3] = ready.TaskRef
+	if f := rpc(frame{Op: "switch", Source: refs[3].ID, TaskRef: refs[1]}); f.Op != "error" {
 		t.Fatal("split another active domain")
 	}
 	if ping("concurrent") != b || a == b {
@@ -160,7 +168,7 @@ func TestWorkspace(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		f := rpc(frame{Op: "list"})
-		if !bytes.Contains(f.Data, []byte("00000003")) {
+		if !bytes.Contains(f.Data, fmt.Appendf(nil, "shell/%08x", refs[3].ID)) {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -198,17 +206,21 @@ func TestWorkspace(t *testing.T) {
 	if pid := ping("restart"); pid == a || pid == b {
 		t.Fatal("expected new shell")
 	}
-	if f := rpc(frame{Op: "resume", ID: 1}); f.Op != "error" {
+	if f := rpc(frame{Op: "resume", TaskRef: refs[1]}); f.Op != "error" {
 		t.Fatal("resumed a replacement shell")
 	}
 	// Commands inside a shell switch its frontend without starting another client.
+	if f := rpc(frame{Op: "child", Source: active.ID}); f.Op != "ok" {
+		t.Fatal(string(f.Data))
+	}
+	expect("ready", 5)
 	for _, step := range []struct {
 		request frame
 		want    int
 	}{
-		{frame{Op: "child", Source: 4}, 5},
-		{frame{Op: "switch", Source: 5, ID: 4}, 4},
-		{frame{Op: "switch", Source: 4, ID: 5}, 5},
+
+		{frame{Op: "switch", Source: refs[5].ID, TaskRef: refs[4]}, 4},
+		{frame{Op: "switch", Source: refs[4].ID, TaskRef: refs[5]}, 5},
 	} {
 		if f := rpc(step.request); f.Op != "ok" {
 			t.Fatal(string(f.Data))
@@ -219,19 +231,19 @@ func TestWorkspace(t *testing.T) {
 	expect("ready", 4)
 	// [4] -> [6,7] -> [8]. Killing 6 must remove 7 and break 8's return.
 	for i := 6; i <= 8; i++ {
-		if f := rpc(frame{Op: "child", Source: active, Persistent: i != 7}); f.Op != "ok" {
+		if f := rpc(frame{Op: "child", Source: active.ID, Persistent: i != 7}); f.Op != "ok" {
 			t.Fatal(string(f.Data))
 		}
 		expect("ready", i)
 	}
-	if f := rpc(frame{Op: "kill", ID: 6}); f.Op != "ok" {
+	if f := rpc(frame{Op: "kill", TaskRef: refs[6]}); f.Op != "ok" {
 		t.Fatal(string(f.Data))
 	}
 	deadline = time.Now().Add(3 * time.Second)
 	for {
 		f := rpc(frame{Op: "list"})
-		if !bytes.Contains(f.Data, []byte("00000006")) {
-			if bytes.Contains(f.Data, []byte("00000007")) || !bytes.Contains(f.Data, []byte("00000004")) {
+		if !bytes.Contains(f.Data, fmt.Appendf(nil, "shell/%08x", refs[6].ID)) {
+			if bytes.Contains(f.Data, fmt.Appendf(nil, "shell/%08x", refs[7].ID)) || !bytes.Contains(f.Data, fmt.Appendf(nil, "shell/%08x", refs[4].ID)) {
 				t.Fatalf("cascade: %s", f.Data)
 			}
 			break
@@ -248,7 +260,7 @@ func TestWorkspace(t *testing.T) {
 	send("new", "")
 	expect("ready", 9)
 	for i := 10; i <= 12; i++ {
-		if f := rpc(frame{Op: "child", Source: active, Persistent: i != 11}); f.Op != "ok" {
+		if f := rpc(frame{Op: "child", Source: active.ID, Persistent: i != 11}); f.Op != "ok" {
 			t.Fatal(string(f.Data))
 		}
 		expect("ready", i)

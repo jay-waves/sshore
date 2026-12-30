@@ -1,19 +1,18 @@
 package main
 
 import (
-	"crypto/md5"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	json "encoding/json/v2"
-	"errors"
+
 	"fmt"
 	"os"
-	"os/user"
+
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/account"
 	"github.com/jay-waves/sshore/internal/sys"
 )
 
@@ -28,19 +27,7 @@ func writeStateJSON(path string, value any) error {
 
 // writeStateFile replaces metadata only after a complete private write. File transfers use
 // no-overwrite publication instead.
-func writeStateFile(path string, data []byte) error {
-	staged, err := sys.StageSiblingFile(path, ".state-*", func(f *os.File) error {
-		if err := sys.EnsurePrivateStatePath(f.Name(), false); err != nil {
-			return err
-		}
-		return writeFull(f, data)
-	})
-	if err != nil {
-		return err
-	}
-	defer os.Remove(staged)
-	return os.Rename(staged, path)
-}
+func writeStateFile(path string, data []byte) error { return account.WriteFile(path, data) }
 
 // Inside the daemon the state directory is already known.
 func statePath(name string) (string, error) {
@@ -67,24 +54,7 @@ func accountState(wait time.Duration) (string, Daemon, error) {
 	return root, record, err
 }
 
-func sshoHomePath() (string, error) {
-	root := os.Getenv("SSHO_HOME")
-	if root == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		if os.Geteuid() == 0 {
-			if sudoUser := os.Getenv("SUDO_USER"); sudoUser != "" {
-				if account, lookupErr := user.Lookup(sudoUser); lookupErr == nil {
-					home = account.HomeDir
-				}
-			}
-		}
-		root = filepath.Join(home, ".ssho")
-	}
-	return filepath.Abs(root)
-}
+func sshoHomePath() (string, error) { return account.Home() }
 
 func configuredStateRoot(record Daemon) (string, error) {
 	home, err := sshoHomePath()
@@ -123,47 +93,9 @@ func stateDir(name string) (string, error) {
 	return prepareStateDir(root, name)
 }
 
-func prepareStateDir(root, name string) (string, error) {
-	if err := os.MkdirAll(root, 0700); err != nil {
-		return "", err
-	}
-	if err := sys.EnsurePrivateStatePath(root, true); err != nil {
-		return "", err
-	}
-	dir := filepath.Join(root, name)
-	if dir == root {
-		return root, nil
-	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", err
-	}
-	if err := sys.EnsurePrivateStatePath(dir, true); err != nil {
-		return "", err
-	}
-	return dir, nil
-}
+func prepareStateDir(root, name string) (string, error) { return account.PrepareDir(root, name) }
 
-// Identity is advisory account metadata, never an authentication credential.
-func lockIdentity() (*sys.FileLock, string, error) {
-	dir, err := stateDir("identity")
-	if err != nil {
-		return nil, "", err
-	}
-	f, err := lockStateFile(filepath.Join(dir, "state.lock"))
-	return f, dir, err
-}
-
-func openPrivateFileLock(path string) (*sys.FileLock, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if err = sys.EnsurePrivateStatePath(path, false); err != nil {
-		f.Close()
-		return nil, err
-	}
-	return sys.NewFileLock(f), nil
-}
+func openPrivateFileLock(path string) (*sys.FileLock, error) { return account.OpenLock(path) }
 
 func tryPrivateFileLock(path string) (*sys.FileLock, error) {
 	lock, err := openPrivateFileLock(path)
@@ -184,47 +116,14 @@ func openPrivateReadOnly(path string) (*os.File, error) {
 	return os.Open(path)
 }
 
-func lockStateFile(path string) (*sys.FileLock, error) {
-	lock, err := openPrivateFileLock(path)
-	if err != nil {
-		return nil, err
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		err = lock.TryLock()
-		if err == nil {
-			return lock, nil
-		}
-		if !errors.Is(err, sys.ErrFileLockBusy) || time.Now().After(deadline) {
-			lock.Close()
-			return nil, err
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
+func lockStateFile(path string) (*sys.FileLock, error) { return account.Lock(path) }
 
 func persistentMachineIdentity(reset bool) (string, error) {
-	lock, dir, err := lockIdentity()
+	root, err := statePath("")
 	if err != nil {
 		return "", err
 	}
-	defer lock.Close()
-	path := filepath.Join(dir, "salt")
-	salt, err := os.ReadFile(path)
-	if reset || os.IsNotExist(err) {
-		salt = make([]byte, 32)
-		rand.Read(salt)
-		if err = writeStateFile(path, salt); err != nil {
-			return "", err
-		}
-	} else if err != nil {
-		return "", err
-	}
-	if len(salt) != 32 {
-		return "", fmt.Errorf("invalid identity salt; run ssho reset")
-	}
-	sum := md5.Sum(append(append([]byte("ssho\x00"+sys.MachineID()+"\x00"), salt...), '\x00'))
-	return hex.EncodeToString(sum[:]), nil
+	return account.MachineID(root, reset)
 }
 
 // Remember entry points locally; different routes are not proof of a clone.

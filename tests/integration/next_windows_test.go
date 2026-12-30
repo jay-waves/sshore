@@ -97,20 +97,20 @@ func testNextIdle(t *testing.T, remote bool) {
 			send("remember .\r")
 			wait("WIN_READY=retained")
 			send("\x02d")
-			wait("\x1b]0;ssho: :" + id + "\a")
+			wait("\x1b]0;ssho: shell/" + id + "\a")
 			send("\x02n")
 			third := windowsShellID(t, wait)
 			if third == second || third == id {
 				t.Fatal("new shell reused detached ID")
 			}
 			send("exit\r")
-			wait("\x1b]0;ssho: :" + id + "\a")
+			wait("\x1b]0;ssho: shell/" + id + "\a")
 			send("\x02a")
-			wait("\x1b]0;ssho: :" + second + "\a")
+			wait("\x1b]0;ssho: shell/" + second + "\a")
 			send("recall\r")
 			wait("WIN_RESUMED=retained:")
 			send("exit\r")
-			wait("\x1b]0;ssho: :" + id + "\a")
+			wait("\x1b]0;ssho: shell/" + id + "\a")
 		}
 		if remote {
 			select {
@@ -119,7 +119,7 @@ func testNextIdle(t *testing.T, remote bool) {
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
-			wait("Reconnecting to " + id)
+			wait("Reconnecting to shell/" + id)
 			if got := windowsShellID(t, wait); got != id {
 				t.Fatalf("resumed %s instead of %s", got, id)
 			}
