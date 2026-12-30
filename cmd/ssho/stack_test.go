@@ -19,6 +19,17 @@ func TestSSHOptions(t *testing.T) {
 	}
 }
 
+func TestListHostSummary(t *testing.T) {
+	info := HostInfo{Hostname: "node", OS: "Linux", Arch: "amd64", Uptime: "3d 12:00"}
+	if got := inventoryHostSummary("dev", info); got != "node · Linux amd64 · up 3d 12:00" {
+		t.Fatal(got)
+	}
+	info = HostInfo{Hostname: "dev", Arch: "arm64"}
+	if got := inventoryHostSummary("dev", info); got != "arm64" {
+		t.Fatal(got)
+	}
+}
+
 func TestListStacks(t *testing.T) {
 	inv := inventory{Shells: []Shell{
 		{Instance: 0x11, Stack: 0x31, Position: 2, State: taskActive},

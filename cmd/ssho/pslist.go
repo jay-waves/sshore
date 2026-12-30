@@ -127,10 +127,13 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 			info = *inv.LocalHost
 		}
 		fmt.Fprintln(out, inventoryHostTitle(host, info, color))
-		termui.WriteTable(out, [][]termui.TableCell{
-			{{Text: "HOSTNAME"}, {Text: "OS"}, {Text: "CPU"}, {Text: "UP"}},
-			{{Text: cleanText(info.Hostname)}, {Text: cleanText(info.OS)}, {Text: cleanText(info.Arch)}, {Text: cleanText(info.Uptime)}},
-		}, screenWidth, -1, color)
+		if summary := inventoryHostSummary(host, info); summary != "" {
+			if screenWidth > 0 {
+				summary = ansi.Truncate(summary, screenWidth, "…")
+			}
+			fmt.Fprintln(out, termui.Render(color, termui.Muted, summary))
+		}
+		fmt.Fprintln(out)
 		group := rows[start:end]
 		padding := ""
 		for i, r := range group {
@@ -284,14 +287,34 @@ func taskStateCell(state string) termui.TableCell {
 	return cell
 }
 
+func inventoryHostLabel(route string, info HostInfo) string {
+	if route == localInventoryHost {
+		return ""
+	}
+	if info.Address == "wsl" && info.Hostname != "" {
+		return cleanText(info.Hostname)
+	}
+	return hostDisplayLabel(route)
+}
+
+func inventoryHostSummary(route string, info HostInfo) string {
+	var parts []string
+	if name := cleanText(info.Hostname); name != "" && !strings.EqualFold(name, inventoryHostLabel(route, info)) {
+		parts = append(parts, name)
+	}
+	if platform := strings.TrimSpace(info.OS + " " + info.Arch); platform != "" {
+		parts = append(parts, cleanText(platform))
+	}
+	if info.Uptime != "" {
+		parts = append(parts, "up "+cleanText(info.Uptime))
+	}
+	return strings.Join(parts, " · ")
+}
+
 func inventoryHostTitle(route string, info HostInfo, color bool) string {
 	title := "HOST"
-	if route != localInventoryHost {
-		hostLabel := route
-		if info.Address == "wsl" && info.Hostname != "" {
-			hostLabel = info.Hostname
-		}
-		title += "  " + hostDisplayLabel(hostLabel)
+	if label := inventoryHostLabel(route, info); label != "" {
+		title += "  " + label
 		address := ""
 		if info.Address != "" {
 			address = info.Address
