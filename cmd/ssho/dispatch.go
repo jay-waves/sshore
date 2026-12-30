@@ -25,8 +25,6 @@ func (w *workspace) request(e event) {
 		return
 	}
 	switch e.Op {
-	case "list":
-		reply(e.peer, w.inventory(), nil)
 	case "visit", "kill", "pin", "child", "switch":
 		reply(e.peer, nil, w.manage(e.frame))
 	case "attach", "shell", "screen", "resume":
@@ -97,7 +95,7 @@ func (w *workspace) manage(f frame) error {
 	}
 	switch f.Op {
 	case "visit":
-		if f.Visit == nil || v.remote && (len(f.Visit.Args) > 0 || f.Visit.Path != "") {
+		if f.Visit == nil || v.remote && (len(f.Visit.Args) > 0 || f.Visit.Expected != nil) {
 			return errors.New("use Ctrl+B s to choose a host on the frontend")
 		}
 		if v.remote {
@@ -142,7 +140,7 @@ func (w *workspace) input(v *frontend, f frame) error {
 			v.send(frame{Op: "broken"})
 			return nil
 		}
-		v.send(frame{Op: "ready", TaskRef: f.TaskRef, Persistent: s.persistent(), Data: s.modes.Replay()})
+		v.send(frame{Op: "ready", Program: s.program != "", TaskRef: f.TaskRef, Persistent: s.persistent(), Data: s.modes.Replay()})
 		_ = s.Send(pty.Request{Signal: "WINCH"})
 		return nil
 	case "resize":

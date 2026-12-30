@@ -28,59 +28,12 @@ var errDaemonDraining = errors.New("daemon is shutting down")
 
 type daemonTasks struct {
 	log       *slog.Logger
-	sessions  sessionManager
+	workspace *workspace
 	draining  bool
 	mu        sync.Mutex
 	idle      chan struct{}
 	entries   map[TaskID]daemonTask
 	accountID string
-}
-
-func (s *daemonTasks) newShell(req shellCreateRequest) (*shellTask, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	id, err := s.admitLocked(TaskShell, 0)
-	if err != nil {
-		return nil, err
-	}
-	var terminalParent *terminalSession
-	if parent, ok := s.entries[req.Parent].(*shellTask); ok {
-		terminalParent = parent.session
-	}
-	task := &shellTask{
-		registry: s, hosted: req.Hosted, environment: req.Env,
-	}
-	var logger *slog.Logger
-	if s.log != nil {
-		logger = logutil.WithID(s.log, id.String())
-	}
-	startTimeout := 15 * time.Second
-	if req.Hosted {
-		startTimeout = 30 * time.Second
-	}
-	task.session, err = s.sessions.Create(sessionConfig{
-		ID: id, Parent: terminalParent, Process: task.processConfig(req.Directory),
-		Logger:       logger,
-		StartTimeout: startTimeout, RetryStart: req.Hosted,
-		Events: sessionEvents{
-			Exit: task.reportTerminalExit,
-			Closed: func() {
-				s.mu.Lock()
-				s.removeLocked(id)
-				s.mu.Unlock()
-			},
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-	s.insertLocked(id, task)
-	return task, nil
-}
-
-func (s *daemonTasks) shell(id TaskID) *shellTask {
-	task, _ := s.lookupNumber(id).(*shellTask)
-	return task
 }
 
 func (s *daemonTasks) nextTaskNumberLocked(kind TaskKind) TaskID {
@@ -210,15 +163,6 @@ func (s *daemonTasks) Busy() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.entries) != 0
-}
-
-func serveTaskCommand(c net.Conn, serve func(net.Conn, Header) error) {
-	m, err := readMessage(c)
-	if err != nil {
-		return
-	}
-	_ = c.SetDeadline(time.Time{})
-	_ = serve(c, m)
 }
 
 type resourceStop func() error
@@ -682,12 +626,6 @@ func (s *daemonTasks) resumeAdmission() {
 	s.mu.Lock()
 	s.draining = false
 	s.mu.Unlock()
-}
-
-func (s *daemonTasks) isShuttingDown() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.draining
 }
 
 func (s *daemonTasks) shutdown(record Daemon, expected shutdownPlan) error {

@@ -40,11 +40,6 @@ func TestWorkerArgDeclarations(t *testing.T) {
 				"--wsl", "Ubuntu", "--local-port", "0",
 			},
 		},
-		{
-			name: "plain pty wsl",
-			in:   plainWSLWorkerArgs{Distribution: "Ubuntu", Command: []string{"echo", "hello world"}},
-			want: []string{"--plain-wsl", "Ubuntu", "--", "echo", "hello world"},
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

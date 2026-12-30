@@ -237,6 +237,16 @@ func runDaemon() (result error) {
 	if err = activity.history.load(record.Directory); err != nil {
 		return err
 	}
+	machine, err := machineIdentity(record.Directory, false)
+	if err != nil {
+		return err
+	}
+	worker, err := nativeWorkerPath("ssho-pty")
+	if err != nil {
+		return err
+	}
+	tasks.workspace = newWorkspace(tasks, machine, worker)
+	defer close(tasks.workspace.done)
 	if err = writeStateJSON(path, record); err != nil {
 		return err
 	}
@@ -287,6 +297,7 @@ func (a *daemonActivity) serveDaemon(data, control net.Listener, signals <-chan 
 		streams = nil
 		mu.Unlock()
 		close(stopped)
+		a.tasks.workspace.shutdown()
 		data.Close()
 		control.Close()
 		for conn := range active {
@@ -531,15 +542,6 @@ func sendLeaseMessage(c net.Conn, kind string) error {
 	return writeControlJSON(c, Header{Type: kind})
 }
 
-func leaseActivity(r leaseRequest) (func(), error) {
-	c, err := openActivity(context.Background(), r)
-	if err != nil {
-		return nil, err
-	}
-	stop, _, err := acceptActivityLeaseControl(context.Background(), c, nil)
-	return stop, err
-}
-
 func acceptActivityLeaseControl(ctx context.Context, c net.Conn, onStop func()) (func(), <-chan struct{}, error) {
 	closeConnection := sync.OnceFunc(func() { _ = c.Close() })
 	stop := context.AfterFunc(ctx, closeConnection)
@@ -601,8 +603,7 @@ const (
 	dataLaunch    daemonDataKind = "launch"
 	dataLease     daemonDataKind = "lease"
 	dataBreakaway daemonDataKind = "breakaway"
-	dataTask      daemonDataKind = "task"
-	dataNative    daemonDataKind = "native"
+	dataWorkspace daemonDataKind = "workspace"
 )
 
 type daemonDataRequest struct {
@@ -661,16 +662,8 @@ func (activity *daemonActivity) serveData(c net.Conn) {
 
 func daemonDataHandler(req daemonDataRequest, activity *daemonActivity) (func(net.Conn), error) {
 	switch req.Kind {
-	case dataTask, dataNative:
-		var id TaskID
-		if err := json.Unmarshal(req.Input, &id); err != nil {
-			return nil, err
-		}
-		task := activity.tasks.shell(id)
-		if task == nil || req.Kind == dataNative && task.hosted {
-			return nil, errors.New("task no longer exists")
-		}
-		return func(c net.Conn) { serveTaskCommand(c, task.serveTask) }, nil
+	case dataWorkspace:
+		return activity.tasks.workspace.serve, nil
 	case dataLaunch:
 		var input resourceConfig
 		if err := json.Unmarshal(req.Input, &input); err != nil {
@@ -753,34 +746,6 @@ func (activity *daemonActivity) controlServer(stop func()) *arpc.Server {
 	server.MaxLoad = 64
 	server.Handler.SetMaxBodyLen(daemonBodyLimit)
 	activity.history.register(server, record)
-	registerDaemonRPC(server, record, "Shell.Confirm", func(_ context.Context, req routeConfirmation) (struct{}, error) {
-		task := activity.tasks.shell(req.Instance)
-		if task == nil {
-			return struct{}{}, errSessionEnded
-		}
-		return struct{}{}, task.confirmShellRoute(req)
-	})
-	registerDaemonRPC(server, record, "Shell.Detach", func(_ context.Context, req pinRequest) (struct{}, error) {
-		task := activity.tasks.shell(req.Instance)
-		if task == nil {
-			return struct{}{}, errSessionEnded
-		}
-		active, _, err := task.session.PinActive(req.TTL)
-		if err == nil {
-			err = writeAttachmentMessage(active, Header{Type: "detach_requested"})
-		}
-		return struct{}{}, err
-	})
-	registerDaemonRPC(server, record, "Shell.Targets", func(_ context.Context, q targetQuery) (targetReply, error) {
-		task := activity.tasks.shell(q.Current)
-		if task == nil {
-			return targetReply{}, errSessionEnded
-		}
-		return task.sessionTargets(q)
-	})
-	registerDaemonRPC(server, record, "Shell.Console", func(_ context.Context, q consoleQuery) (string, error) {
-		return consoleInventory(q), nil
-	})
 	registerDaemonRPC(server, record, "Task.Inventory", func(_ context.Context, prefix string) (inventory, error) {
 		return activity.liveInventory(prefix, false), nil
 	})
@@ -802,23 +767,6 @@ func (activity *daemonActivity) controlServer(stop func()) *arpc.Server {
 			return mountLaunch{}, nil
 		}
 		return launch, err
-	})
-	registerDaemonRPC(server, record, "Shell.Create", func(_ context.Context, req shellCreateRequest) (TaskID, error) {
-		if !filepath.IsAbs(req.Directory) {
-			return 0, fmt.Errorf("invalid shell creation")
-		}
-		if !req.Hosted {
-			home, err := sshoHomePath()
-			if err != nil {
-				return 0, err
-			}
-			req.Env = daemonChildEnvironment(req.Env, home)
-		}
-		shell, err := activity.tasks.newShell(req)
-		if err != nil {
-			return 0, err
-		}
-		return shell.id(), nil
 	})
 	registerDaemonRPC(server, record, "Admin.Plan", func(_ context.Context, _ struct{}) (shutdownPlan, error) {
 		return activity.tasks.shutdownPlan(record), nil
@@ -872,17 +820,6 @@ func callRPC[Request, Reply any](ctx context.Context, client *arpc.Client, endpo
 	return client.CallContext(ctx, method, wrapped, reply)
 }
 
-func callShellRPC[Request, Reply any](ctx context.Context, t *clientTransport, method string, request Request, reply *Reply) error {
-	if t == nil || t.dialControl == nil {
-		record, err := existingDaemon()
-		if err != nil {
-			return err
-		}
-		return callDaemon(ctx, record.DaemonEndpoint, method, request, reply)
-	}
-	return callDaemonRPC(ctx, t.endpoint, func() (net.Conn, error) { return t.dialControl(ctx) }, method, request, reply)
-}
-
 type peerDaemon struct {
 	ssh    *sshio.Client
 	rpc    *arpc.Client
@@ -895,7 +832,7 @@ func openPeerDaemon(ctx context.Context, route accountRoute) (*peerDaemon, error
 		return nil, err
 	}
 	peer := &peerDaemon{ssh: client}
-	peer.record, err = remoteDaemonEndpoint(ctx, client)
+	peer.record, err = remoteDaemonEndpoint(ctx, client, "resolve")
 	if err == nil && peer.record.UID != "" {
 		peer.rpc, err = newDaemonRPCClient(func() (net.Conn, error) {
 			return client.DialTCP(ctx, peer.record.ControlAddress)
@@ -927,7 +864,7 @@ func waitRemoteDaemonShutdown(ctx context.Context, client *sshio.Client, previou
 	tick := time.NewTicker(25 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		current, err := remoteDaemonEndpoint(ctx, client)
+		current, err := remoteDaemonEndpoint(ctx, client, "resolve")
 		if err != nil {
 			return fmt.Errorf("verify remote daemon shutdown: %w", err)
 		}

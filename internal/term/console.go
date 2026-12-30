@@ -21,7 +21,7 @@ import (
 // Keep this a fixed boundary cleanup, not a screen/keyboard emulator.
 const finishTerminalOutput = "\x18\x1b\\\x1b[?2026l"
 
-// Both attachment and the command console restore snapshots from this baseline.
+// Reattach restores application input modes from this baseline.
 var inputModeBaseline = func() string {
 	var b strings.Builder
 	b.WriteString("\x1b[>4;0m\x1b>")
@@ -39,37 +39,6 @@ func terminalInputResetSequence() string {
 
 func ResetInputModes() {
 	writeTerminalControl(os.Stdout, terminalInputResetSequence())
-}
-
-// BeginConsole prepares the screen and input modes for a temporary local
-// prompt. Keep observing application output suspended until EndConsole returns.
-func (s *InputState) BeginConsole(out io.Writer) error {
-	sequence := finishTerminalOutput
-	if s.modes.alternateScreen == 0 {
-		sequence += "\x1b[?1049h"
-	}
-	sequence += "\x1b[>0u\x1b[=0u" + inputModeBaseline + resetPromptStyle + "\x1b[2J\x1b[H"
-	return writeFull(out, []byte(sequence))
-}
-
-// EndConsole restores the application screen and input modes before buffered
-// output is replayed. Applications on the alternate screen may need a redraw.
-func (s *InputState) EndConsole(out io.Writer) error {
-	var b strings.Builder
-	b.WriteString(finishTerminalOutput + "\x1b[r")
-	b.WriteString("\x1b[<1u")
-	if s.modes.alternateScreen == 0 {
-		b.WriteString("\x1b[?1049l")
-	} else {
-		b.WriteString("\x1b[2J\x1b[H")
-	}
-	b.WriteString(inputModeBaseline)
-	return writeFull(out, s.appendReplay(&b))
-}
-
-// ConsoleNeedsRedraw reports whether the console reused the application's screen.
-func (s *InputState) ConsoleNeedsRedraw() bool {
-	return s.modes.alternateScreen != 0
 }
 
 // SetTitle requests an xterm-compatible window title and returns a restoration

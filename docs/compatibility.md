@@ -104,14 +104,13 @@ clicking links or writing to the clipboard depends on the terminal and its setti
 - **OSC 8 hyperlinks.** ssho passes link sequences through its client output
   path. A terminal that supports OSC 8 can display the link text as clickable.
 - **Bracketed paste and xterm mouse and focus reporting.** ssho restores
-  application-requested modes on reattach and on return from the command console.
+  application-requested modes on reattach.
 - **xterm `modifyOtherKeys` and Kitty `CSI u`.** ssho recognizes encoded shortcuts
   such as `Ctrl+B` and restores tracked `modifyOtherKeys` modes.
 - **Alternate screen.** ssho restores the application's screen mode. Use
   `Ctrl+B r` if a full-screen application needs to redraw.
 - **OSC 9;9 on Windows.** The shell host reads working-directory reports,
-  including while detached. The command console and new child shells can start
-  in the reported directory. The default `pwsh` startup installs a reporting hook.
+  including while detached. The default `pwsh` startup installs a reporting hook.
   In that shell, `ssho mount` and `ssho mnt` enter the imported directory after success.
   An existing `ssho` function takes precedence. Use `ssho.exe` to bypass the wrapper.
 

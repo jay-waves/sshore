@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,25 +20,6 @@ import (
 	"github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
 )
-
-func windowsShellPrefix() string {
-	if testingNext() {
-		return "shell/"
-	}
-	return ":"
-}
-
-// A nested ConPTY can repaint the screen before the connection notice is
-// visible. The OSC title identifies the active attachment across repaints.
-func windowsShellID(t *testing.T, wait terminalWait) string {
-	t.Helper()
-	wait("\x1b]0;ssho: "+windowsShellPrefix(), true)
-	id := strings.TrimSuffix(wait("\a", true), "\a")
-	if _, err := strconv.ParseUint(id, 16, 32); err != nil || len(id) != 8 {
-		t.Fatalf("invalid shell ID %q", id)
-	}
-	return id
-}
 
 // The frontend runs inside the harness ConPTY's job. Start the real account
 // daemon outside that job so its lifetime can span two frontend processes.
@@ -168,26 +148,16 @@ func waitForSilentPeerExpiry(t *testing.T) {
 	}
 }
 
-func testingNext() bool {
-	next := os.Getenv("SSHO_TEST_NEXT")
-	return next != "" && next == os.Getenv("SSHO_TEST_WINDOWS_CLIENT")
-}
-
 func leaveIdle(send func(string), wait terminalWait) {
-	if testingNext() {
-		wait("New shell", true)
-		send("\x03")
-		return
-	}
-	wait("ssho>", true)
-	send("exit\r")
+	wait("New shell", true)
+	send("\x03")
 }
 
 func TestWindowsConPTY(t *testing.T) {
 	t.Run("idle shell follows window changes without a keypress", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		out, err := windowsTerminalSession(t, ctx, command("sh"), func(terminal *fixtureTerminal, send func(string), wait terminalWait) {
-			windowsShellID(t, wait)
+			connectedID(t, wait)
 			send("watch-size 143x31\r")
 			wait("SIZE_READY")
 			if err := terminal.Resize(143, 31); err != nil {
@@ -212,7 +182,7 @@ func TestWindowsConPTY(t *testing.T) {
 		ctx, command := windowsClientWithDaemon(t, fast)
 		dir := t.TempDir()
 		out, err := runWindowsTerminal(t, ctx, command("sh"), func(send func(string), wait terminalWait) {
-			windowsShellID(t, wait)
+			connectedID(t, wait)
 			send("remember " + dir + "\r")
 			wait("WIN_READY=retained")
 			// Wait for the same daemon to expire a silent peer. The local
@@ -239,7 +209,7 @@ func TestWindowsConPTY(t *testing.T) {
 					terminal := startFixtureTerminal(t, ctx, cmd, 180)
 					defer terminal.Close()
 					terminalDialogue(t, terminal, func(_ func(string), wait terminalWait) {
-						current := windowsShellID(t, wait)
+						current := connectedID(t, wait)
 						if id != "" && id != current {
 							t.Fatalf("attached %q, want %q", current, id)
 						}
@@ -274,7 +244,7 @@ func TestWindowsConPTY(t *testing.T) {
 	t.Run("pslist samples the shell job without showing arguments", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		out, err := runWindowsTerminal(t, ctx, command("shell"), func(send func(string), wait terminalWait) {
-			windowsShellID(t, wait)
+			connectedID(t, wait)
 			send("filter\r")
 			wait("FILTER_READY")
 			list := strings.ToLower(string(windowsRun(t, command("pslist"))))
@@ -293,28 +263,6 @@ func TestWindowsConPTY(t *testing.T) {
 			t.Fatalf("foreground program: %v\n%s", err, out)
 		}
 	})
-	if !testingNext() {
-		t.Run("colon opens the command console from an unnamed shell", func(t *testing.T) {
-			ctx, command := windowsClient(t)
-			out, err := runWindowsTerminal(t, ctx, command("shell"), func(send func(string), wait terminalWait) {
-				windowsShellID(t, wait)
-				send("ping\r")
-				wait("pong ")
-				send("\x02:")
-				wait("ssho>")
-				// Wait for ConPTY to repaint the shell, not the inner VT mode command.
-				send("exit\r")
-				wait("pong ")
-				send("ping\r")
-				wait("pong ")
-				send("exit\r")
-				leaveIdle(send, wait)
-			})
-			if err != nil {
-				t.Fatalf("command console: %v\n%s", err, out)
-			}
-		})
-	}
 	t.Run("detach and reattach", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		testWindowsReattach(t, ctx, command)
@@ -323,48 +271,35 @@ func TestWindowsConPTY(t *testing.T) {
 		ctx, command := windowsClient(t)
 		var id string
 		if out, err := runWindowsTerminal(t, ctx, command("shell"), func(send func(string), wait terminalWait) {
-			id = windowsShellID(t, wait)
+			id = connectedID(t, wait)
 			send("\x02d")
-			wait("Detached from " + windowsShellPrefix() + id)
+			wait("Detached from shell/" + id)
 			leaveIdle(send, wait)
 		}); err != nil {
 			t.Fatalf("prepare detached root: %v\n%s", err, out)
 		}
 		if out, err := runWindowsTerminal(t, ctx, command("shell"), func(send func(string), wait terminalWait) {
-			parentID := windowsShellID(t, wait)
+			parentID := connectedID(t, wait)
 			send("\x02a")
-			wait("\x1b]0;ssho: "+windowsShellPrefix()+id+"\a", true)
-			if testingNext() {
+			wait("\x1b]0;ssho: shell/"+id+"\a", true)
+			{
 				send("\x02p")
-				wait("\x1b]0;ssho: "+windowsShellPrefix()+parentID+"\a", true)
+				wait("\x1b]0;ssho: shell/"+parentID+"\a", true)
 				send("\x02a")
-				wait("\x1b]0;ssho: "+windowsShellPrefix()+id+"\a", true)
-			} else {
-				send("\x02s")
-				wait("ssho>", true)
-				// Selecting the parent returns to its live shell. Selecting the detached
-				// root by ID creates a new switch, which ends when that shell exits.
-				send("attach " + parentID + "\r")
-				wait("\x1b]0;ssho: "+windowsShellPrefix()+parentID+"\a", true)
-				send("\x02s")
-				wait("ssho>", true)
-				send(id + "\r")
-				wait("unknown command")
-				send("attach " + id + "\r")
-				wait("\x1b]0;ssho: "+windowsShellPrefix()+id+"\a", true)
+				wait("\x1b]0;ssho: shell/"+id+"\a", true)
 			}
 			send("exit\r")
-			wait("\x1b]0;ssho: "+windowsShellPrefix()+parentID+"\a", true)
+			wait("\x1b]0;ssho: shell/"+parentID+"\a", true)
 			send("exit\r")
 			leaveIdle(send, wait)
 		}); err != nil {
-			t.Fatalf("attach and command panels: %v\n%s", err, out)
+			t.Fatalf("stack navigation: %v\n%s", err, out)
 		}
 	})
 	t.Run("confirmed shutdown", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		out, err := runWindowsTerminal(t, ctx, command("shell"), func(_ func(string), wait terminalWait) {
-			windowsShellID(t, wait)
+			connectedID(t, wait)
 			stop := command("kill", "--all")
 			stop.Stdin = strings.NewReader("y\n")
 			windowsRun(t, stop)
@@ -391,19 +326,16 @@ func testWindowsReattach(t *testing.T, ctx context.Context, command func(...stri
 		if err != nil {
 			t.Fatalf("Windows terminal client: %v\n%s", err, out)
 		}
-		// ConPTY can paint the prompt and the notice in screen row order.
-		if !testingNext() && !strings.Contains(out, "No shell attached.") {
-			t.Fatalf("missing command console after shell: %q", out)
-		}
+
 	}
 	directory := t.TempDir()
 	var code string
 	run(command("shell"), func(send func(string), wait terminalWait) {
-		code = windowsShellID(t, wait)
+		code = connectedID(t, wait)
 		send("remember " + directory + "\r")
 		wait("WIN_READY=retained")
 		send("\x02d")
-		wait("Detached from " + windowsShellPrefix() + code)
+		wait("Detached from shell/" + code)
 		leaveIdle(send, wait)
 	})
 	list := string(windowsRun(t, command("pslist")))

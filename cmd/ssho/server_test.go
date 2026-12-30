@@ -1,10 +1,11 @@
-//go:build windows && integration
+//go:build integration && (windows || linux)
 
 package main
 
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/gob"
 	"fmt"
 	"io"
@@ -19,7 +20,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if os.Getenv("SSHO_NEXT_FIXTURE") == "1" {
+	if os.Getenv("SSHO_WORKSPACE_FIXTURE") == "1" {
 		scan := bufio.NewScanner(os.Stdin)
 		for scan.Scan() {
 			if scan.Text() == "quit" {
@@ -33,24 +34,30 @@ func TestMain(m *testing.M) {
 }
 
 func TestWorkspace(t *testing.T) {
-	path := os.Getenv("SSHO_TEST_WINDOWS_CLIENT")
+	path := cmp.Or(os.Getenv("SSHO_TEST_WINDOWS_CLIENT"), os.Getenv("SSHO_TEST_CGROUP"))
 	if path == "" {
 		t.Skip("set SSHO_TEST_WINDOWS_CLIENT")
 	}
 	exe, _ := os.Executable()
 	t.Setenv("SHELL", exe)
-	t.Setenv("SSHO_NEXT_FIXTURE", "1")
-	w, err := pty.Dial(filepath.Join(filepath.Dir(path), "ssho-pty.exe"), nil, os.Stderr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer w.Close()
+	t.Setenv("SSHO_WORKSPACE_FIXTURE", "1")
+	hub := newWorkspace(&daemonTasks{}, "machine", filepath.Join(filepath.Dir(path), "ssho-pty"+filepath.Ext(path)))
+	defer close(hub.done)
+
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	go serve(l, "test", "machine", w)
+	go func() {
+		for {
+			peer, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer peer.Close(); hub.serve(peer) }()
+		}
+	}()
 	dial := func() net.Conn {
 		c, err := net.Dial("tcp4", l.Addr().String())
 		if err != nil {
@@ -58,7 +65,6 @@ func TestWorkspace(t *testing.T) {
 		}
 		t.Cleanup(func() { c.Close() })
 		c.SetDeadline(time.Now().Add(8 * time.Second))
-		io.WriteString(c, "test")
 		return c
 	}
 	var active TaskRef
@@ -119,6 +125,18 @@ func TestWorkspace(t *testing.T) {
 		}
 	}
 	rpc := func(f frame) frame {
+		if f.Op == "list" {
+			var b bytes.Buffer
+			rows := hub.snapshot("", false)
+			fmt.Fprintf(&b, "%d shells ", len(rows))
+			for _, row := range rows {
+				if row.Screen {
+					b.WriteString("screen ")
+				}
+				fmt.Fprintf(&b, "shell/%s ", row.Instance)
+			}
+			return frame{Data: b.Bytes()}
+		}
 		peer := dial()
 		defer peer.Close()
 		if err := gob.NewEncoder(peer).Encode(f); err != nil {
@@ -289,4 +307,49 @@ func TestWorkspace(t *testing.T) {
 	expect("idle", 0)
 	send("detach", "")
 	expect("detached", 0)
+}
+
+func startWorkerTest(t *testing.T, w *workspace, id TaskID) *pty.Session {
+	t.Helper()
+	session, err := w.newSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { session.Close() })
+	home := t.TempDir()
+	if _, err = session.Start(pty.Start{ID: id.String(), Home: home, Directory: home, Cols: 80, Rows: 24, Term: "xterm"}); err != nil {
+		t.Fatal(err)
+	}
+	return session
+}
+func checkWorkerCrash(t *testing.T, sessions ...*pty.Session) {
+	for _, s := range sessions {
+		done := make(chan error, 1)
+		go func() { _, err := s.Wait(io.Discard, nil); done <- err }()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatal("worker crash reported success")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("worker crash did not unblock session")
+		}
+	}
+}
+func checkSibling(t *testing.T, a, b *pty.Session) {
+	a.Close()
+	defer b.Close()
+	reports := make(chan pty.Info, 1)
+	go b.Wait(io.Discard, func(info pty.Info) { reports <- info })
+	if err := b.Send(pty.Request{Inspect: true}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case info := <-reports:
+		if info.PID <= 0 {
+			t.Fatal("lost sibling")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("sibling timed out")
+	}
 }

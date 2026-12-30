@@ -1,5 +1,4 @@
-// Package shellcmd runs shell commands without allocating a PTY.
-package shellcmd
+package main
 
 import (
 	"cmp"
@@ -15,7 +14,7 @@ import (
 	"github.com/jay-waves/sshore/internal/sys"
 )
 
-type Command struct {
+type programCommand struct {
 	Directory string
 	Argv      []string
 }
@@ -70,9 +69,12 @@ func shellCommand(ctx context.Context, directory string, argv []string) (*exec.C
 	return cmd, nil
 }
 
-func Result(err error) (int, error) {
+func commandResult(err error) (int, error) {
 	if err == nil {
 		return 0, nil
+	}
+	if exit, ok := errors.AsType[exitStatusError](err); ok && exit.ExitStatus() >= 0 {
+		return exit.ExitStatus(), nil
 	}
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		if code := exit.ExitCode(); code >= 0 {
@@ -85,7 +87,7 @@ func Result(err error) (int, error) {
 	return 1, err
 }
 
-func (req Command) Run(ctx context.Context, input io.Reader, output, diagnostic io.Writer) error {
+func (req programCommand) Run(ctx context.Context, input io.Reader, output, diagnostic io.Writer) error {
 	cmd, err := shellCommand(ctx, req.Directory, req.Argv)
 	if err != nil {
 		return err

@@ -3,59 +3,29 @@
 package tests_test
 
 import (
-	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
-	"strings"
+	"path/filepath"
 	"testing"
-	"time"
 
 	"golang.org/x/crypto/ssh"
 )
 
-func TestNextIdle(t *testing.T) {
-	t.Run("local", func(t *testing.T) { testNextIdle(t, false) })
-	t.Run("SSH", func(t *testing.T) { testNextIdle(t, true) })
+func TestWorkspaceIdle(t *testing.T) {
+	t.Run("local", func(t *testing.T) { testWorkspaceIdle(t, false) })
+	t.Run("SSH", func(t *testing.T) { testWorkspaceIdle(t, true) })
 }
 
-func testNextIdle(t *testing.T, remote bool) {
-	exe := os.Getenv("SSHO_TEST_NEXT")
-	if exe == "" {
-		t.Skip("set SSHO_TEST_NEXT to ssho-next.exe")
-	}
-	t.Setenv("SSHO_TEST_WINDOWS_CLIENT", exe)
-	helper, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	daemon := exec.CommandContext(ctx, exe, "daemon")
-	daemon.Env = append(os.Environ(), "SHELL="+helper, "SSHO_TEST_GO_SHELL=1", "SSHO_HOME="+t.TempDir())
-	daemon.Stderr = os.Stderr
-	out, err := daemon.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = daemon.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { daemon.Process.Kill(); daemon.Wait() }()
-	line, err := bufio.NewReader(out).ReadString('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, path, ok := strings.Cut(line, " attach ")
-	if !ok {
-		t.Fatal(line)
-	}
-	path = strings.Trim(strings.TrimSpace(path), "\"")
-	args := []string{"attach", path}
+func testWorkspaceIdle(t *testing.T, remote bool) {
+	ctx, command := windowsClient(t)
+	exe := os.Getenv("SSHO_TEST_WINDOWS_CLIENT")
+	args := []string{"attach"}
 	cut := make(chan net.Conn, 1)
 	if remote {
 		identity, pub := cliIdentity(t)
@@ -66,19 +36,23 @@ func testNextIdle(t *testing.T, remote bool) {
 			return nil, nil
 		}}, nil)
 		opts := server.options(t)
-		args = append([]string{"ssh", opts.Host, path, "-i", identity}, opts.Args...)
-		file, err := os.ReadFile(path)
+		args = append([]string{"attach", opts.Host, "-i", identity}, opts.Args...)
+		data, err := os.ReadFile(filepath.Join(os.Getenv("SSHO_HOME"), "daemon", "daemon.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		addr, _, _ := strings.Cut(string(file), "\n")
+		var record struct{ DataAddress string }
+		if err := json.Unmarshal(data, &record); err != nil {
+			t.Fatal(err)
+		}
+		addr := record.DataAddress
 		go func() {
 			for i := range 3 {
 				var interrupt chan net.Conn
 				if i == 0 {
 					interrupt = cut
 				}
-				if err := serveNextSSH(ctx, server, exe, addr, interrupt); err != nil {
+				if err := serveWorkspaceSSH(ctx, server, exe, addr, interrupt); err != nil {
 					if ctx.Err() == nil {
 						t.Errorf("SSH fixture: %v", err)
 					}
@@ -87,19 +61,19 @@ func testNextIdle(t *testing.T, remote bool) {
 			}
 		}()
 	}
-	_, err = runWindowsTerminal(t, ctx, exec.CommandContext(ctx, exe, args...), func(send func(string), wait terminalWait) {
-		id := windowsShellID(t, wait)
+	_, err := runWindowsTerminal(t, ctx, command(args...), func(send func(string), wait terminalWait) {
+		id := connectedID(t, wait)
 		send("remember .\r")
 		wait("WIN_READY=retained")
 		if !remote {
 			send("\x02n")
-			second := windowsShellID(t, wait)
+			second := connectedID(t, wait)
 			send("remember .\r")
 			wait("WIN_READY=retained")
 			send("\x02d")
 			wait("\x1b]0;ssho: shell/" + id + "\a")
 			send("\x02n")
-			third := windowsShellID(t, wait)
+			third := connectedID(t, wait)
 			if third == second || third == id {
 				t.Fatal("new shell reused detached ID")
 			}
@@ -120,7 +94,7 @@ func testNextIdle(t *testing.T, remote bool) {
 				t.Fatal(ctx.Err())
 			}
 			wait("Reconnecting to shell/" + id)
-			if got := windowsShellID(t, wait); got != id {
+			if got := connectedID(t, wait); got != id {
 				t.Fatalf("resumed %s instead of %s", got, id)
 			}
 			send("recall\r")
@@ -131,9 +105,9 @@ func testNextIdle(t *testing.T, remote bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := exec.CommandContext(ctx, exe, args...)
+	client := command(args...)
 	_, err = windowsTerminalSession(t, ctx, client, func(term *fixtureTerminal, send func(string), wait terminalWait) {
-		windowsShellID(t, wait)
+		connectedID(t, wait)
 		send("recall\r")
 		wait("WIN_RESUMED=retained:")
 		send("exit\r")
@@ -143,7 +117,7 @@ func testNextIdle(t *testing.T, remote bool) {
 		}
 		wait("New shell")
 		send("\r")
-		windowsShellID(t, wait)
+		connectedID(t, wait)
 		send("ping\r")
 		wait("pong ")
 		send("exit\r")
@@ -155,7 +129,7 @@ func testNextIdle(t *testing.T, remote bool) {
 	}
 }
 
-func serveNextSSH(ctx context.Context, s *testSSHD, exe, addr string, cut chan net.Conn) error {
+func serveWorkspaceSSH(ctx context.Context, s *testSSHD, exe, addr string, cut chan net.Conn) error {
 	login, err := s.accept()
 	if err != nil {
 		return err
@@ -169,11 +143,11 @@ func serveNextSSH(ctx context.Context, s *testSSHD, exe, addr string, cut chan n
 				return err
 			}
 			req, ok := <-reqs
-			if !ok || req.Type != "exec" || !bytes.Equal(req.Payload, ssh.Marshal(struct{ Command string }{"ssho-next endpoint"})) {
+			if !ok || req.Type != "exec" || !bytes.Equal(req.Payload, ssh.Marshal(struct{ Command string }{"ssho dial --stdio"})) {
 				return fmt.Errorf("unexpected command")
 			}
 			req.Reply(true, nil)
-			cmd := exec.CommandContext(ctx, exe, "endpoint")
+			cmd := exec.CommandContext(ctx, exe, "dial", "--stdio")
 			cmd.Stdin, cmd.Stdout, cmd.Stderr = stream, stream, stream.Stderr()
 			if err := cmd.Run(); err != nil {
 				return err

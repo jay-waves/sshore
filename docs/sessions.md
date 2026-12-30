@@ -3,49 +3,37 @@
 ## Terminal ownership
 
 An **attachment** connects your terminal to a running [session](../README.md#architecture).
-Each shell tree has one foreground attachment. A parent waits while its child has the terminal.
-Only that parent can reattach the child while the parent is alive. An idle root can be
-entered from outside the tree or adopted by another shell on the same daemon.
+Each stack has one foreground shell. A normal shell joins its caller’s stack.
+A screen starts an independent stack with a return link to its caller. Ending a shell
+ends the frames above it in the same stack. A missing return target ends navigation.
 
-For a same-host switch, the daemon registers the child or resolves an existing task and sends its
-full ID to the attached client. The client waits for the parent to confirm detach, connects to that
-ID, then reports the result to the invoking command. If entry fails, the client restores the parent.
+For a same-host switch, the daemon sends a ready frame on the current connection.
+After the write succeeds it links the stacks and transfers foreground ownership.
 
-Use the command console to return the terminal to the parent shell. An ambiguous target leaves the
-current attachment in place. A failed attachment rolls back its terminal
-reservation and any new parent relationship. See the
-[command console](#command-console) and [tree admission](../cmd/ssho/session.go).
+Exit or detach to return. A failed attachment leaves both stacks intact.
 
-A separate SSH login starts an independent session on the destination. For
-example, run `ssho sh pi` inside another attached shell. Exiting or detaching
-the shell on `pi` returns to the outer shell.
+A cross-host visit parks the current connection and keeps its heartbeat running.
+Exit or detach to return to the exact caller. The client checks both the machine
+and the task ID before resuming.
 
 If the destination falls back to plain SSH and the outer shell supports
 nested sessions, ssho forwards `Ctrl+B` to the remote terminal. Type `exit`
 to return to the outer shell and use its shortcuts again.
 
-## Command console
+## Shortcuts
 
-In an attached shell, press `Ctrl+B`, then `s` or `:` to open the local `ssho>` prompt.
-The client buffers remote output while the console owns the terminal and restores the
-application screen and input modes when you leave. Console commands follow the same session
-ownership rules. Use `attach ID` to select a session.
-Use `ls` to list known destinations or `ps` to list tasks on the console's host.
+Press Ctrl+B followed by n to start a shell, p or a to return to the previous shell,
+d to detach, s to select a host, l to visit the local machine from SSH, or r to redraw. Press Ctrl+B twice to send a literal Ctrl+B.
 
-- `Ctrl+B d` detaches and keeps the task running.
-- `Ctrl+B r` asks the attached application to redraw.
-- Press `Ctrl+B` twice to send the prefix to the application or a nested client.
+## Idle screen
+
+After the last interactive shell exits, Enter opens another shell and Ctrl+C quits.
+A program started after `--` returns its exit status directly.
 
 ## Predictive typing
 
-In an interactive remote shell, ssho can preview ASCII typing and backspace at the end of
-a line when key echo takes at least 30 ms. Underlined text is waiting for confirmation.
-The remote shell’s echo replaces the preview.
-
-Prediction starts after two successive visible letter or digit echoes at a plain prompt
-(type the second after the first echo arrives), or one at a recognized prompt.
-Return, Tab, paste and display changes clear the preview. Silent password fields and full-screen
-editors use the application’s output. See [terminal compatibility](compatibility.md#terminal-compatibility).
+Interactive SSH shells can display predicted input after the remote terminal confirms
+normal echo. Paste, window changes and foreground switches reset the prediction.
 
 ## Find tasks
 
@@ -70,8 +58,8 @@ the shell's job when there is exactly one, which can include a background progra
 If the foreground process lookup fails, the task ID remains visible. Remote observations show the
 last sample, marked `seen`. Sampling reads no command arguments and starts no polling loop.
 
-`ssho pstree` groups shells by host and shows their parent relationships.
-On the SSH host, the current remote shell is shown under the client and server hostnames.
+Within each host, pslist groups shell stacks from bottom to top.
+The ╰─▶ marker continues the preceding stack. A screen begins a new group.
 
 ## Detach and reconnect
 
@@ -90,16 +78,14 @@ and credentials without prompting. It stops if SSH rejects the host or credentia
 the protocol versions are incompatible, or the original task is gone. The client and daemon exchange
 heartbeats so each can detect a lost connection even when its socket stays open.
 The daemon releases the old attachment's terminal so the task can accept a new connection.
-If a child still belongs to a live parent, open the parent's command console and
-enter `attach ID` to resume it.
+Only the top of an idle stack can be attached from another terminal.
 
 For a normal shell, `ssho detach` or Ctrl+B d protects the session until the next successful
 attach. A failed attach leaves protection intact. `ssho detach --ttl 2h` limits that wait to
 two hours. A detach deadline never shortens a screen session's lifetime.
-Detach preserves the parent relationship. A retained child becomes a root when its parent exits and keeps its
-own descendants.
+Detaching splits off the current shell for independent reattachment.
 
-A keyboard or console detach first waits for queued input to reach the PTY. If that wait
+A keyboard detach first waits for queued input to reach the PTY. If that wait
 expires, the client warns and sends the detach request. It starts a separate timeout for
 the daemon's reply. If that expires, it reports the shell state as unknown. The client
 switches sessions only after the daemon confirms detach.

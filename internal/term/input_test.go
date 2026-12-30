@@ -101,33 +101,16 @@ func TestReplayModifyOtherKeysBeforePartialControl(t *testing.T) {
 	if got := string(state.Replay()); got != input {
 		t.Fatalf("replay %q, want %q", got, input)
 	}
-	var out bytes.Buffer
-	if err := state.EndConsole(&out); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := out.String(), finishTerminalOutput+"\x1b[r\x1b[<1u\x1b[?1049l"+inputModeBaseline+input; got != want {
-		t.Fatalf("console restore %q, want %q", got, want)
-	}
+
 }
 
 func TestRestoreApplicationModes(t *testing.T) {
 	const app = "\x1b[?1049h\x1b[?1003h\x1b[?1003s\x1b[?1002h\x1b[?2004s\x1b[?2004h\x1b=\x1b[>4;2m"
 	const continuation = "\x1b[?1003;2004r"
-	var application, attached, console InputState
+	var application, attached InputState
 	application.Observe([]byte(app + continuation[:7]))
 	attached.Observe(application.Replay())
-	console.Observe([]byte(app + continuation[:7]))
-	var transitions bytes.Buffer
-	if err := application.BeginConsole(&transitions); err != nil {
-		t.Fatal(err)
-	}
-	// Simulate a local editor that changes mouse reporting and keypad mode.
-	transitions.WriteString("\x1b[?1000h\x1b>")
-	if err := application.EndConsole(&transitions); err != nil {
-		t.Fatal(err)
-	}
-	console.Observe(transitions.Bytes())
-	for _, restored := range []*InputState{&application, &attached, &console} {
+	for _, restored := range []*InputState{&application, &attached} {
 		restored.Observe([]byte(continuation[7:]))
 		if restored.modes != application.modes {
 			t.Fatalf("restored modes %#v differ from application modes %#v", restored.modes, application.modes)

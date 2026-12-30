@@ -56,7 +56,7 @@ func whileAway(open func() error, pulse <-chan time.Time, send func(frame) error
 func (d destination) follow(fromGuest bool) error {
 	if fromGuest {
 		if d.Host == "" || strings.HasPrefix(d.Host, "-") || strings.IndexFunc(d.Host, func(r rune) bool { return !unicode.IsPrint(r) || unicode.IsSpace(r) }) >= 0 ||
-			d.Directory != "" || len(d.Args) != 0 || d.Path != "" || (d.Op != "shell" && d.Op != "screen" && d.Op != "attach") {
+			d.Directory != "" || len(d.Args) != 0 || d.Expected != nil || (d.Op != "shell" && d.Op != "screen" && d.Op != "attach") {
 			return fmt.Errorf("invalid guest navigation request")
 		}
 		target := d.Op

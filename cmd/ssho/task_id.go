@@ -3,12 +3,11 @@ package main
 import (
 	"crypto/rand"
 
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"strconv"
 	"strings"
-
-	"github.com/jay-waves/sshore/internal/account"
 )
 
 // TaskID identifies a task within its owning account daemon.
@@ -18,7 +17,7 @@ type TaskKind uint8
 
 const (
 	TaskInvalid TaskKind = 0
-	TaskShell   TaskKind = account.ShellKind
+	TaskShell   TaskKind = 1
 	// 2 is reserved for former run IDs.
 	TaskMount  TaskKind = 3
 	TaskTunnel TaskKind = 4
@@ -57,8 +56,8 @@ func resourceTaskKind(kind string) TaskKind {
 	}
 }
 
-// TaskRef identifies a task in an inventory that can contain multiple hosts.
-type TaskRef struct {
+// inventoryRef identifies a task in an inventory that can contain multiple hosts.
+type inventoryRef struct {
 	Host string
 	ID   TaskID
 }
@@ -76,7 +75,9 @@ func taskNumber(uid string) TaskID {
 }
 
 func newTaskNumber(kind TaskKind) TaskID {
-	return TaskID(account.TaskNumber(uint8(kind)))
+	var b [4]byte
+	rand.Read(b[:])
+	return TaskID(binary.BigEndian.Uint32(b[:])&^0xf | uint32(kind))
 }
 
 func validOpaqueUID(uid string) bool {

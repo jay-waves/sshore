@@ -29,7 +29,8 @@
 | Grammar, help and handler binding | [cliCommands](cmd/ssho/cli_schema.go) |
 | SSH greeting, protocol check and dispatch | [dispatchDial](cmd/ssho/server_stdio.go) |
 | Task registration and handoff | [daemon](cmd/ssho/daemon.go) · [tasks](cmd/ssho/daemon_tasks.go) |
-| PTY | [client](cmd/ssho/pty_worker.go) · [worker](cmd/ssho-pty/session.go) |
+| Shell stack and navigation | [domain](cmd/ssho/domain.go) · [workspace](cmd/ssho/workspace.go) · [client](cmd/ssho/client.go) |
+| PTY | [client](internal/pty/transport.go) · [worker](cmd/ssho-pty/session.go) |
 | Mount | [client](cmd/ssho/mnt.go) · [worker](mount/mount_main.cpp) |
 | Reverse export | [launcher](cmd/ssho/mnt.go) · [server](mount/mount_server.cpp) |
 | Tunnel | [launcher](cmd/ssho/tun_native.go) · [capture](tunnel/windows/capture_main.cpp) · [forward](tunnel/forward_main.cpp) |

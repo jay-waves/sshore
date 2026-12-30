@@ -14,13 +14,12 @@ const (
 	KeyDetach
 	KeyRedraw
 	KeyNew
-	KeyConsole
+	KeyHost
 	KeyAttach
 	KeyLocal
 )
 
 // KeyEvent is either opaque terminal input or a local command, in input order.
-// KeyConsole also carries the unread bytes following the shortcut.
 type KeyEvent struct {
 	Data   []byte
 	Action KeyAction
@@ -34,6 +33,7 @@ type Keys struct {
 	reports        []byte
 	forwardReports []byte
 	LocalKey       bool
+	HostKey        bool
 	WindowKeys     bool // Also accept n and p for new and previous windows.
 	Bypass         bool
 	Interrupted    bool // Ctrl+C press/repeat outside bracketed paste in the latest Feed.
@@ -168,8 +168,10 @@ func (k *Keys) Feed(data []byte) []KeyEvent {
 				}
 			case 'c':
 				action = KeyNew
-			case ':', 's':
-				action = KeyConsole
+			case 's':
+				if k.HostKey {
+					action = KeyHost
+				}
 			case 'a':
 				action = KeyAttach
 			case 'd':
@@ -188,9 +190,9 @@ func (k *Keys) Feed(data []byte) []KeyEvent {
 		k.prefix = nil
 		flush()
 		events = append(events, KeyEvent{Action: action})
-		return action == KeyLocal || action == KeyConsole || action == KeyAttach || action == KeyDetach || action == KeyNew
+		return action == KeyLocal || action == KeyHost || action == KeyAttach || action == KeyDetach || action == KeyNew
 	}
-	for i, c := range data {
+	for _, c := range data {
 		if k.mouseTail > 0 {
 			out = append(out, c)
 			k.mouseTail--
@@ -229,9 +231,6 @@ func (k *Keys) Feed(data []byte) []KeyEvent {
 				mods = 4
 			}
 			if key([]byte{c}, code, mods, 1) {
-				if events[len(events)-1].Action == KeyConsole {
-					events[len(events)-1].Data = data[i+1:]
-				}
 				return events
 			}
 			continue
@@ -286,9 +285,6 @@ func (k *Keys) Feed(data []byte) []KeyEvent {
 		if !ok {
 			literal(raw)
 		} else if key(raw, code, mods, event) {
-			if events[len(events)-1].Action == KeyConsole {
-				events[len(events)-1].Data = data[i+1:]
-			}
 			return events
 		}
 	}

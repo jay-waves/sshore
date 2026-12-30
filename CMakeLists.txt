@@ -37,11 +37,7 @@ add_custom_target(ssho-pty ALL
     VERBATIM)
 install(PROGRAMS "${pty_worker}" DESTINATION . COMPONENT ssho)
 
-add_custom_target(ssho-next
-    COMMAND ${go_cmd} build -o "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/ssho-next${CMAKE_EXECUTABLE_SUFFIX}" ./cmd/ssho-next
-    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
-    VERBATIM)
-add_dependencies(ssho-next ssho-pty)
+add_dependencies(ssho ssho-pty)
 
 if(SSHO_GO_ONLY OR APPLE)
     return()

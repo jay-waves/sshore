@@ -1,1585 +1,423 @@
 package main
 
 import (
-	"cmp"
+	"bytes"
 	"context"
-	"errors"
+	"encoding/gob"
 	"fmt"
 	"io"
 	"net"
 	"os"
-	"os/signal"
-	"runtime"
-	"slices"
-	"strings"
-	"sync"
-	"sync/atomic"
-	"syscall"
 	"time"
 
-	logutil "github.com/jay-waves/sshore/internal/log"
-	transportio "github.com/jay-waves/sshore/internal/ssh"
-	"github.com/jay-waves/sshore/internal/sys"
 	"github.com/jay-waves/sshore/internal/term"
-	"github.com/jay-waves/sshore/internal/termui"
 	xterm "golang.org/x/term"
 )
 
-// A target adds live connection state to a launch request. Only the interactive
-// client retains transports and tree reservations between attachments.
-type clientTarget struct {
-	request                          shellRequest
-	hostInfo                         HostInfo
-	hold, reusable                   *clientTransport
-	fromTree                         string
-	recovering, reconnecting, routed bool
-	handoffDone                      func(context.Context, error) error
+func idleScreen(cols, rows int) string {
+	const prompt = "Enter  New shell     Ctrl+C  Quit"
+	return fmt.Sprintf("\x1b]0;ssho\a\x1b[?25l\x1b[2J\x1b[%d;%dH\x1b[1;36mssho\x1b[0m\x1b[%d;%dH%s",
+		max(1, rows/2-1), max(1, (cols-4)/2+1), rows/2+1, max(1, (cols-len(prompt))/2+1), prompt)
 }
 
-type clientStream struct {
-	net.Conn
-	closeStream func()
-	stop        func() bool
-}
-
-type decodedTerminal struct {
-	net.Conn
-	output io.Reader
-}
-
-func (t decodedTerminal) Read(p []byte) (int, error) { return t.output.Read(p) }
-
-func ownClientTransport(ctx context.Context, stream net.Conn, cleanup func()) *clientStream {
-	closeStream := sync.OnceFunc(func() {
-		_ = stream.Close()
-		if cleanup != nil {
-			cleanup()
-		}
-	})
-	return &clientStream{Conn: stream, closeStream: closeStream, stop: context.AfterFunc(ctx, closeStream)}
-}
-
-func (c *clientStream) Close() error {
-	c.stop()
-	c.closeStream()
-	return nil
-}
-
-// The frontend owns these daemon leases. A true entry marks a lease referenced
-// by the current, pending or parent route during a sweep.
-type clientTransports map[*clientTransport]bool
-
-type clientTransport struct {
-	endpoint    DaemonEndpoint
-	dialControl func(context.Context) (net.Conn, error)
-	treeKey     string
-	open        func(context.Context, TaskID) (net.Conn, error)
-	close       func()
-	abort       func()
-	owner       TaskID
-}
-
-func (ts clientTransports) releaseUnreferenced(keepShells bool) {
-	for t, keep := range ts {
-		if keep || keepShells && t.owner != 0 {
-			ts[t] = false
-			continue
-		}
-		ts.release(t)
-	}
-}
-
-func (ts clientTransports) release(t *clientTransport) {
-	delete(ts, t)
-	if t.close != nil {
-		t.close()
-	}
-}
-
-func (ts clientTransports) retainRoute(o *clientTarget) {
-	if o == nil {
-		return
-	}
-	for _, t := range []*clientTransport{o.hold, o.reusable} {
-		if _, ok := ts[t]; ok {
-			ts[t] = true
-		}
-	}
-}
-
-func (ts clientTransports) openTaskStream(ctx context.Context, o *clientTarget, t clientTransport) (net.Conn, error) {
-	stream, err := t.open(ctx, o.request.instance)
-	if err != nil {
-		t.close()
-		return nil, err
-	}
-	if ts == nil {
-		return ownClientTransport(ctx, stream, t.close), nil
-	}
-	if o.request.start != nil {
-		t.owner = o.request.instance
-	}
-	o.reusable = &t
-	ts[&t] = false
-	return ownClientTransport(ctx, stream, nil), nil
-}
-
-// The returned stream owns its cleanup. Reused attachments release only their
-// own stream. A retained daemon lease can open another stream without reauthenticating.
-func openTerminalEndpoint(ctx context.Context, o clientTarget) (stream net.Conn, token string, err error) {
-	o.request.start = nil
-	stream, err = openClientTransportContext(ctx, &o, nil)
-	if err != nil {
-		return nil, "", err
-	}
-	endpoint := stream
-	timer := time.AfterFunc(5*time.Second, func() { endpoint.Close() })
-	defer timer.Stop()
-	defer func() {
-		if err != nil {
-			stream.Close()
-		}
-	}()
-	var codec string
-	if !o.request.route.local {
-		codec = term.OutputCodec
-	}
-	reply, err := exchange[terminalOffer](stream, terminalOffer{Header: requestHeader("terminal_open"), Compression: codec})
-	if err != nil {
-		return stream, "", err
-	}
-	if err = checkPeerProtocol(reply.ProtocolVersion, "terminal endpoint"); err != nil {
-		return stream, "", err
-	}
-	if reply.Type != "terminal_ready" || len(reply.Token) < 26 || len(reply.Token) > 128 {
-		return stream, "", fmt.Errorf("invalid terminal endpoint")
-	}
-	if reply.Compression != codec {
-		return stream, "", fmt.Errorf("terminal did not negotiate requested compression %q", codec)
-	}
-	if codec != "" {
-		stream = decodedTerminal{Conn: stream, output: term.NewOutputReader(stream)}
-	}
-	return stream, reply.Token, nil
-}
-
-func holdClientTree(o clientTarget, key string, transports clientTransports) (*clientTransport, error) {
-	o.request.start = nil
+func attach(c net.Conn, request *frame) error {
+	workspaceAttach := request.Op == "resume" || request.Op == "attach" && request.ID == 0
 	ctx, cancel := context.WithCancel(context.Background())
-	timeout := time.AfterFunc(requestTimeout, cancel)
-	defer timeout.Stop()
-	c, err := openClientTransportContext(ctx, &o, nil)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	request := treeHold{requestHeader("tree_hold"), key}
-	reply, err := exchange[Header](c, request)
-	if err != nil || reply.Type != "tree_held" {
-		cancel()
-		c.Close()
+	defer cancel()
+	resize := make(chan term.ResizeEvent, 1)
+	keys := make(chan []byte)
+	var modes term.InputState
+	var prediction *term.LinePrediction
+	var output io.Writer
+	var release func()
+	acquire := func(flushInput bool) error {
+		if request.redirected {
+			output = os.Stdout
+			if xterm.IsTerminal(int(os.Stdin.Fd())) {
+				state, err := xterm.MakeRaw(int(os.Stdin.Fd()))
+				if err != nil {
+					return err
+				}
+				release = func() { xterm.Restore(int(os.Stdin.Fd()), state) }
+			}
+			return nil
+		}
+		restore, err := term.RawConsole()
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return nil, fmt.Errorf("reserve shell tree: %s", reply.Error)
-	}
-	lease := &clientTransport{treeKey: key, close: func() { c.Close(); cancel() }}
-	transports[lease] = false
-	return lease, nil
-}
-
-func openClientTransportContext(ctx context.Context, o *clientTarget, transports clientTransports) (stream net.Conn, err error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	defer func() {
-		if err != nil && ctx.Err() != nil {
-			if plain, ok := err.(*plainRemoteShell); ok && plain.client != nil {
-				plain.client.Close()
-			}
-			err = ctx.Err()
-		}
-	}()
-	if o.reusable != nil {
-		if !o.routed {
-			o.request.route.dropUnusedForwarding()
-		}
-		stream, err := o.reusable.open(ctx, o.request.instance)
-		if err != nil {
-			return nil, err
-		}
-		return ownClientTransport(ctx, stream, nil), nil
-	}
-	if o.request.route.local {
-		if o.request.hosted {
-			c, err := openHostedTransport(ctx, o.request.instance)
-			if err != nil {
-				return nil, err
-			}
-			_ = c.SetDeadline(time.Time{})
-			return ownClientTransport(ctx, c, nil), nil
-		}
-		return openLocalTask(ctx, o, transports)
-	}
-	if o.request.route.wslDistribution == "" && registeredWSL(o.request.route.host) {
-		o.request.route.wslDistribution = o.request.route.host
-	}
-	stream, err = openRemoteShellTransport(ctx, o, transports)
-	if o.request.route.wslDistribution == "" || !canPlainRemoteShell(o.request) || !plainShellCause(err) {
-		return stream, err
-	}
-	return nil, &plainRemoteShell{}
-}
-
-func openHostedTransport(ctx context.Context, instance TaskID) (net.Conn, error) {
-	setup, err := resolveHostedShell("", instance)
-	if err != nil {
-		return nil, err
-	}
-	if setup.Instance == 0 {
-		return nil, fmt.Errorf("shell instance changed; refresh with ssho pslist")
-	}
-	return dialLocalSessionContext(ctx, setup.Daemon, setup.Instance, time.Now().Add(time.Second))
-}
-
-func openLocalTask(ctx context.Context, o *clientTarget, transports clientTransports) (net.Conn, error) {
-	if o.request.instance != 0 || o.request.start == nil {
-		c, err := openNativeShell(ctx, o.request.instance)
-		if err != nil {
-			return nil, err
-		}
-		_ = c.SetDeadline(time.Time{})
-		return ownClientTransport(ctx, c, nil), nil
-	}
-
-	setup, err := startLocalSessionContext(ctx, o.request.start.directory)
-	if err != nil {
-		return nil, err
-	}
-	o.request.instance = setup.Instance
-	open := func(ctx context.Context, uid TaskID) (net.Conn, error) {
-		c, err := dialLocalSessionContext(ctx, setup.Daemon, uid, time.Now().Add(5*time.Second))
-		if err == nil {
-			_ = c.SetDeadline(time.Time{})
-		}
-		return c, err
-	}
-	stop, _, err := claimShellOwner(context.Background(), func() (net.Conn, error) {
-		return open(ctx, setup.Instance)
-	}, setup.Instance)
-	if err != nil {
-		return nil, err
-	}
-	return transports.openTaskStream(ctx, o, clientTransport{open: open, close: stop})
-}
-
-type shellClient struct {
-	signals        chan os.Signal
-	transports     clientTransports
-	parents        []*clientTarget
-	localDirectory string
-	endpoint       string
-	returnEnd      *sessionEnd
-	retryDelay     time.Duration
-}
-
-func (c *shellClient) prune(current *clientTarget) {
-	c.transports.retainRoute(current)
-	for _, parent := range c.parents {
-		c.transports.retainRoute(parent)
-	}
-	c.transports.releaseUnreferenced(true)
-}
-
-func (c *shellClient) reportReturn(destination string) {
-	if end := c.returnEnd; end != nil {
-		sessionNotice(termui.Info, end.summary(destination), "")
-		c.returnEnd = nil
-	}
-}
-
-func runClient(request shellRequest) (int, error) {
-	o := clientTarget{request: request}
-	exitAfterCommand := request.start != nil && len(request.start.argv) != 0
-	c := shellClient{signals: make(chan os.Signal, 1), transports: make(clientTransports)}
-	c.localDirectory, _ = os.Getwd()
-	defer c.transports.releaseUnreferenced(false)
-	signal.Notify(c.signals, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(c.signals)
-
-	fromConsole := false
-	lastExit := 0
-	for {
-		c.prune(&o)
-		var end sessionEnd
-		code, err := c.attach(o, &end)
-		if o.request.redirectedPTY {
-			return code, err
-		}
-		if end.source != nil {
-			o = *end.source
-			fromConsole = false
-		}
-		if end.exit != nil && o.request.route.local && end.exit.DaemonShutdown {
-			sessionNotice(termui.Info, end.summary("calling terminal"), "")
-			return code, err
-		}
-		if end.next != nil {
-			// Save the source before dialing. Failed and completed children
-			// both return by popping the same parent.
-			if !end.next.recovering {
-				c.parents = append(c.parents, end.source)
-			}
-			o = *end.next
-			continue
-		}
-		if end.reconnect {
-			c.reconnect(&o)
-		}
-		if end.reconnect || c.retryDelay > 0 && (transportio.IsConnectionLoss(err) || errors.Is(err, errShellAlreadyAttached)) {
-			c.retryDelay = min(max(reconnectDelay, 2*c.retryDelay), 16*reconnectDelay)
-			continue
-		}
-		if c.retryDelay > 0 && err != nil {
-			switch _, parentRequired := errors.AsType[shellParentRequiredError](err); {
-			case errors.Is(err, context.Canceled):
-				sessionNotice(termui.Info, "Reconnect canceled.", cleanText(reconnectCommand(o)))
-			case parentRequired:
-				sessionNotice(termui.Warning, "Reconnect stopped. Open the parent shell's command console with Ctrl+B s, then run the attach command.", "attach "+o.request.instance.String())
-			default:
-				sessionNotice(termui.Warning, "Reconnect stopped.", cleanText(reconnectCommand(o)))
-			}
-		}
-		c.retryDelay = 0
-		if !o.recovering {
-			lastExit = code
-		} else if err != nil {
-			c.reportReturn("")
-			logutil.New(os.Stderr).Warn(fmt.Sprintf("Could not return to %s: %s", cleanText(shellDisplayEndpoint(o)), cleanText(err.Error())))
-			if o.handoffDone != nil {
-				_ = o.handoffDone(context.Background(), err)
-			}
-		}
-		if n := len(c.parents); n > 0 {
-			parent := c.parents[n-1]
-			c.parents = slices.Delete(c.parents, n-1, n)
-			if end.exit != nil {
-				c.returnEnd = &end
-			}
-			// Report a failed launch only after its source terminal is restored.
-			if report := o.handoffDone; report != nil && !o.recovering {
-				parent.handoffDone = func(ctx context.Context, _ error) error { return report(ctx, err) }
-			}
-			if err != nil && !o.recovering {
-				logutil.New(os.Stderr).Warn(cleanText(err.Error()))
-			}
-			o = *parent
-			o.recovering = true
-			continue
-		}
-		if err != nil && !fromConsole && !o.recovering {
-			return code, err
-		}
-		if !o.request.route.local || (!fromConsole && !o.recovering && end.source == nil) || exitAfterCommand && end.exit != nil {
-			if end.exit != nil {
-				sessionNotice(termui.Info, end.summary("calling terminal"), "")
-			}
-			return code, err
-		}
-		next, menuErr := c.runRootConsole(o.request.noEscape, err, end)
-		if menuErr != nil {
-			return 1, menuErr
-		}
-		if next == nil {
-			return lastExit, nil
-		}
-		exitAfterCommand = next.start != nil && len(next.start.argv) != 0
-		fromConsole = true
-		o = clientTarget{request: *next}
-	}
-}
-
-func (c *shellClient) reconnect(o *clientTarget) {
-	o.reconnecting = true
-	stale := o.reusable
-	if stale == nil {
-		return
-	}
-	c.transports.release(stale)
-	o.reusable = nil
-	for _, parent := range c.parents {
-		if parent.reusable == stale {
-			parent.reusable, parent.reconnecting = nil, true
-			if parent.hold != nil {
-				c.transports.release(parent.hold)
-				parent.hold = nil
-			}
-		}
-	}
-}
-
-func (r *accountRoute) dropUnusedForwarding() {
-	args := transportio.WithoutForwarding(r.ssh)
-	if len(args) != len(r.ssh) {
-		logSSHWarning(os.Stderr, ignoredSSHForwarding(r.host))
-		r.ssh = args
-	}
-}
-
-func rememberRemoteAttachment(o clientTarget, shell Shell) error {
-	record := Connection{Host: o.request.route.host, SSH: transportio.RouteArgs(o.request.route.ssh)}
-	if len(record.SSH) > 0 {
-		record.Directory = o.request.route.sshDirectory
-		if record.Directory == "" {
-			cwd, err := os.Getwd()
-			if err != nil {
+		if flushInput {
+			if err = term.FlushInput(); err != nil {
+				restore()
 				return err
 			}
-			record.Directory = cwd
 		}
-	}
-	shell.HostInfo, shell.Host, shell.State = o.hostInfo, o.request.route.host, taskActive
-	shell.Route = &record
-	return historyWrite("History.Attach", shell, &struct{}{})
-}
-
-func exchange[Reply any](c io.ReadWriter, request any) (Reply, error) {
-	if err := writeControlJSON(c, request); err != nil {
-		var zero Reply
-		return zero, err
-	}
-	return receive[Reply](c)
-}
-
-func selectedShellSwitch(o clientTarget, selected Shell) *clientTarget {
-	target := o
-	target.routed = false
-	target.request.instance = selected.Instance
-	target.request.hosted = o.request.route.local && selected.Hosted
-	return &target
-}
-
-func routedShellSwitch(parent clientTarget, offer *routeOffer) *clientTarget {
-	if offer.Instance == 0 || len(offer.Token) != 64 || len(offer.HandoffToken) != 64 {
+		input, stopInput := context.WithCancel(ctx)
+		stop, err := term.StartShellKeyboard(input, func(b []byte, err error) {
+			if input.Err() != nil {
+				return
+			}
+			if err != nil {
+				c.Close()
+				return
+			}
+			select {
+			case keys <- b:
+			case <-input.Done():
+			}
+		}, resize)
+		if err != nil {
+			stopInput()
+			restore()
+			return err
+		}
+		var flush func() error
+		output, flush = term.OutputWriter()
+		release = func() {
+			stopInput()
+			stop()
+			writeFull(output, prediction.Reset())
+			flush()
+			modes.RestoreScreen()
+			restore()
+			release = nil
+		}
 		return nil
 	}
-	if offer.Command != "sh" && offer.Command != "attach" {
-		return nil
-	}
-	token, handoff := offer.Token, offer.HandoffToken
-	target := clientTarget{
-		request: shellRequest{
-			route: parent.request.route, instance: offer.Instance,
-			hosted: parent.request.hosted, noEscape: offer.NoEscape,
-		},
-		hostInfo: parent.hostInfo, reusable: parent.reusable,
-		handoffDone: func(ctx context.Context, result error) error {
-			return confirmShellRoute(ctx, parent, token, handoff, result)
-		},
-	}
-	if offer.Command == "sh" {
-		target.request.start = &shellStart{argv: offer.Argv, pin: offer.Pinned, noLogin: offer.NoLogin, noProfile: offer.NoProfile}
-	}
-	if parent.request.route.local && !parent.request.hosted {
-		target.request.hosted = offer.Hosted
-	} else {
-		target.routed = true
-	}
-	return &target
-}
-
-func confirmShellRoute(ctx context.Context, parent clientTarget, token, handoffToken string, result error) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	req := routeConfirmation{Instance: parent.request.instance, Token: token, HandoffToken: handoffToken}
-	if result != nil {
-		req.Error = cleanText(result.Error())
-	}
-	return callShellRPC(ctx, parent.reusable, "Shell.Confirm", req, &struct{}{})
-}
-
-func resolveDetachedAttach(o *shellRequest, parent TaskID, ref string) error {
-	kind := "shell"
-	if parent != 0 && currentShell().Hosted {
-		kind = "hosted"
-	}
-	query := taskQuery{Kind: kind, Parent: parent, Ref: ref, Detached: true, Recent: ref == ""}
-	rows, err := queryRegisteredTasks(query)
-	if err != nil {
+	if err := acquire(request.Op == "resume"); err != nil {
 		return err
 	}
-	if len(rows) == 0 {
-		if query.Recent {
-			return fmt.Errorf("no detached local shells; use ssho shell")
+	defer func() {
+		if release != nil {
+			release()
 		}
-		return missingAttachTarget(query.Ref)
-	}
-	target := rows[0]
-	o.instance, o.hosted = target.Ref.ID, target.Hosted
-	return nil
-}
-
-const detachTimeout = 5 * time.Second
-
-// Only the attachment event loop changes this state. A pending reply can propose
-// a destination. It becomes a departure only when its ordered input marker fits
-// in the queue, and becomes the next session only on a confirmed detach.
-type clientTransition struct {
-	pending     clientReply
-	departure   clientDeparture
-	inputClosed bool
-}
-
-type clientReply struct {
-	kind    string
-	timeout <-chan time.Time
-	done    <-chan lookupResult
-}
-
-type lookupResult struct {
-	targetReply
-	output string
-	err    error
-}
-
-func (r *clientReply) take() clientReply {
-	old := *r
-	*r = clientReply{}
-	return old
-}
-
-// Each lookup owns its reply channel. Leaving the console drops late replies.
-func (r *clientReply) start(ctx context.Context, kind string, query func(context.Context, *lookupResult) error) {
-	done := make(chan lookupResult, 1)
-	*r = clientReply{kind: kind, done: done}
-	go func() {
-		ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-		defer cancel()
-		var result lookupResult
-		result.err = query(ctx, &result)
-		done <- result
 	}()
-}
-
-type clientDeparture struct {
-	sent          bool
-	ttl           time.Duration
-	byDaemon      bool // The daemon already pinned the session before requesting detach.
-	inputOffset   <-chan uint64
-	replyDeadline <-chan time.Time
-	next          *clientTarget
-}
-
-func (d *clientDeparture) reserveTree() bool {
-	return !d.byDaemon && d.next != nil
-}
-
-func (d *clientDeparture) message() detachRequest {
-	if d.byDaemon || d.reserveTree() {
-		return detachRequest{Header: Header{Type: "detach"}, Switch: true}
+	var turn uint64
+	enc := gob.NewEncoder(c)
+	send := func(f frame) error {
+		f.Turn = turn
+		c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		return enc.Encode(f)
 	}
-	return detachRequest{Header: Header{Type: "detach"}, TTLNanos: d.ttl.Nanoseconds()}
-}
-
-func (d *clientDeparture) active() bool { return d.replyDeadline != nil }
-
-func (t *clientTransition) idle() bool { return !t.departure.active() && t.pending.kind == "" }
-
-func (t *clientTransition) pendingSwitch() (*clientTarget, bool) {
-	return t.departure.next, t.departure.next != nil || t.pending.kind != ""
-}
-
-func (t *clientTransition) queueDetach(q clientInputQueue, keys []term.KeyEvent, d clientDeparture) bool {
-	// A late write from a rejected detach must not satisfy a later attempt.
-	written := make(chan uint64, 1)
-	if t.departure.active() || !q.offer(keys, written) {
-		return false
-	}
-	t.pending.take()
-	d.inputOffset = written
-	d.replyDeadline = time.After(detachTimeout)
-	t.departure = d
-	return true
-}
-
-func (t *clientTransition) switchTo(q clientInputQueue, next *clientTarget) bool {
-	return t.idle() && t.queueDetach(q, nil, clientDeparture{next: next})
-}
-
-func (t *clientTransition) returnToSource(q clientInputQueue, source clientTarget) bool {
-	source.recovering = true
-	if !t.departure.active() {
-		return t.queueDetach(q, nil, clientDeparture{next: &source})
-	}
-	t.departure.next = &source
-	return true
-}
-
-func (t *clientTransition) inputBarrier(offset uint64) inputBarrier {
-	t.departure.inputOffset = nil
-	return inputBarrier{Header{Type: "input_barrier"}, offset}
-}
-
-func (t *clientTransition) daemonDetach() bool {
-	t.pending.take()
-	t.departure.byDaemon = true
-	return !t.departure.active()
-}
-
-func (d *clientDeparture) inputDrained() bool {
-	return d.active() && d.inputOffset == nil && !d.sent
-}
-
-// Start the reply budget after the control write succeeds.
-func (d *clientDeparture) detachSent() {
-	d.sent = true
-	d.replyDeadline = time.After(detachTimeout)
-	d.inputOffset = nil
-}
-
-func (d *clientDeparture) detached(source clientTarget) *clientTarget {
-	if !d.sent {
-		return nil
-	}
-	next := d.next
-	if next != nil && source.hold != nil {
-		if next.recovering {
-			next.hold = source.hold
-		} else {
-			next.fromTree = source.hold.treeKey
+	size := func(op string) frame {
+		w, h, err := xterm.GetSize(int(os.Stdout.Fd()))
+		if err != nil || w <= 0 || h <= 0 {
+			w, h = 80, 24
 		}
+		return frame{Op: op, Cols: w, Rows: h}
 	}
-	return next
-}
-
-// An interrupt cancels setup, but becomes terminal input after attachment.
-// Recovery setup ignores repeated Ctrl+C so one cancellation cannot unwind
-// multiple parent attachments. SIGTERM remains a cancellation in every phase.
-type clientSignals struct {
-	interactive atomic.Bool
-	interrupts  chan struct{}
-}
-
-func watchClientSignals(signals <-chan os.Signal, recovering bool) (context.Context, *clientSignals, func()) {
-	ctx, cancel := context.WithCancel(context.Background())
-	s := &clientSignals{interrupts: make(chan struct{}, 1)}
-	done := make(chan struct{})
+	window := size(request.Op)
+	window.TaskRef = request.TaskRef
+	window.Remote = request.Remote
+	window.FrontendID = request.FrontendID
+	window.LaunchContext = request.LaunchContext
+	var pulse <-chan time.Time
+	if request.Remote {
+		ticker := time.NewTicker(heartbeat)
+		defer ticker.Stop()
+		pulse = ticker.C
+	}
+	if err := send(window); err != nil {
+		return err
+	}
+	incoming := make(chan frame)
+	failed := make(chan error, 1)
 	go func() {
-		defer close(done)
+		var reader io.Reader = c
+		if request.Remote {
+			reader = term.NewOutputReader(c)
+		}
+		dec := gob.NewDecoder(reader)
 		for {
+			var f frame
+			if err := dec.Decode(&f); err != nil {
+				failed <- err
+				return
+			}
 			select {
+			case incoming <- f:
 			case <-ctx.Done():
 				return
-			case sig := <-signals:
-				if sig == os.Interrupt && s.interactive.Load() {
-					select {
-					case s.interrupts <- struct{}{}:
-					default:
-					}
-				} else if sig != os.Interrupt || !recovering {
-					cancel()
-				}
 			}
 		}
 	}()
-	return ctx, s, func() {
-		cancel()
-		<-done
-	}
-}
-
-type clientEvent struct {
-	consoleSource *commandConsole
-	console       termui.ConsoleEvent
-	keyAction     term.KeyAction
-	inputFailure  bool
-	transportLost bool
-	m             *Header
-	exit          *shellExit
-	input         []byte
-	output        *terminalReadBuffer
-	outputLen     int
-	err           error
-}
-
-type sessionEnd struct {
-	source        *clientTarget
-	next          *clientTarget
-	title, detail string
-	exit          *shellExit
-	reconnect     bool
-}
-
-func attachmentRequest(o clientTarget, terminalToken string, cols, rows int) attachRequest {
-	sourceMachine, _ := localMachineIdentity()
-	opts := attachOptions{
-		TreeKey: o.fromTree, Existing: o.request.start == nil,
-		Term: cmp.Or(os.Getenv("TERM"), "xterm-256color"), Size: ptySize{Cols: max(cols, 1), Rows: max(rows, 1)},
-	}
-	if o.hold != nil {
-		opts.TreeKey = o.hold.treeKey
-	}
-	if start := o.request.start; start != nil {
-		opts.Argv, opts.Pin, opts.NoProfile, opts.NoLogin = start.argv, start.pin, start.noProfile, start.noLogin
-	}
-	return attachRequest{
-		Header: requestHeader("attach"), Token: terminalToken, SourceHost: localHostname(), MachineID: sourceMachine,
-		Instance: o.request.instance, Heartbeat: !o.request.route.local && !o.request.redirectedPTY, Options: opts,
-	}
-}
-
-var errShellAlreadyAttached = errors.New("shell already attached; detach the other connection first")
-
-type shellParentRequiredError string
-
-func (e shellParentRequiredError) Error() string { return string(e) }
-
-func establishAttachment(control attachmentControl, request attachRequest, o *clientTarget, transports clientTransports) (shellReady, int, error) {
-	if err := streamMessage(control, request); err != nil {
-		return shellReady{}, 255, err
-	}
-	m, err := receive[shellReady](control)
-	if err != nil {
-		return shellReady{}, 255, fmt.Errorf("read shell readiness: %w", err)
-	}
-	if m.Type == "fatal" {
-		_ = streamMessage(control, Header{Type: "bye"})
-		if m.ProtocolVersion == protocolVersion {
-			switch m.Reason {
-			case "already_attached":
-				return shellReady{}, 1, errShellAlreadyAttached
-			case "parent_required":
-				return shellReady{}, 1, shellParentRequiredError(m.Error)
-			}
-		}
-		return shellReady{}, 1, peerError(m.Header, "shell daemon")
-	}
-	if m.Type != "ready" {
-		return shellReady{}, 1, fmt.Errorf("unexpected attach handshake")
-	}
-	if err := checkPeerProtocol(m.ProtocolVersion, "shell daemon"); err != nil {
-		return shellReady{}, 1, err
-	}
-	if m.Session.Instance == 0 || o.request.instance != 0 && o.request.instance != m.Session.Instance {
-		return shellReady{}, 1, fmt.Errorf("shell instance changed; refresh with ssho pslist")
-	}
-	if o.hold != nil {
-		transports.release(o.hold)
-		o.hold = nil
-	}
-	o.fromTree = ""
-	if warn, err := observeIdentityRoute(m.MachineID, o.request.route.host, o.request.route.ssh); err != nil {
-		logutil.New(os.Stderr).Warn(fmt.Sprintf("Identity tracking failed: %s", cleanText(err.Error())))
-	} else if warn {
-		logutil.New(os.Stderr).Warn("Same identity through a new entry point; if this is a clone, reset that host's ssho state.")
-	}
-	o.request.instance = m.Session.Instance
-	return m, 0, nil
-}
-
-func (c *shellClient) attach(o clientTarget, end *sessionEnd) (resultCode int, resultErr error) {
-	transports, retryDelay := c.transports, c.retryDelay
-	var parentID TaskID
-	if n := len(c.parents); n > 0 {
-		parentID = c.parents[n-1].request.instance
-	}
-	localConsole := o.request.route.local && parentID == 0
-	// Report only after keyboard shutdown and console restoration.
-	defer func() {
-		if end.exit != nil && !o.request.route.local {
-			if err := forgetShell(o.request.route.host, o.request.instance); err != nil {
-				logutil.New(os.Stderr).Warn(fmt.Sprintf("Could not record shell exit: %s", cleanText(err.Error())))
-			}
-		} else if end.source != nil && resultErr != nil {
-			end.title = fmt.Sprintf("Disconnected from %s (%s). Shell state unconfirmed.", cleanText(shellDisplayEndpoint(o)), sessionDisconnectReason(resultErr))
-			sessionNotice(termui.Warning, end.title, "")
-		} else if end.exit == nil && end.title != "" && !localConsole {
-			sessionNotice(termui.Info, end.title, end.detail)
-		}
-	}()
-	signalCtx, interruptSignals, stopSignals := watchClientSignals(c.signals, o.recovering)
-	defer stopSignals()
-	// Cancel I/O before restoring the console, but keep signal handling installed
-	// until the keyboard has stopped and terminal restoration has completed.
-	ctx, cancel := context.WithCancel(signalCtx)
-	defer cancel()
-	if !o.request.redirectedPTY && (!xterm.IsTerminal(int(os.Stdin.Fd())) || !xterm.IsTerminal(int(os.Stdout.Fd()))) {
-		return 1, fmt.Errorf("an interactive terminal is required")
-	}
-	if !o.request.redirectedPTY {
-		term.ResetInputModes()
-	}
-	var setupTimer *time.Timer
-	if retryDelay > 0 {
-		sessionNotice(termui.Info, fmt.Sprintf("Reconnecting to %s in %s. Ctrl+C to stop.", cleanText(shellDisplayEndpoint(o)), retryDelay), "")
-		defer func() {
-			if end.source == nil {
-				_ = term.FlushInput()
-			}
-		}()
-		select {
-		case <-ctx.Done():
-			return 130, ctx.Err()
-		case <-time.After(retryDelay):
-		}
-		setup, cancelSetup := context.WithCancelCause(ctx)
-		ctx = setup
-		setupTimer = time.AfterFunc(30*time.Second, func() { cancelSetup(context.DeadlineExceeded) })
-		defer setupTimer.Stop()
-		defer func() {
-			if end.source == nil && signalCtx.Err() != nil {
-				resultCode, resultErr = 130, signalCtx.Err()
-			} else if end.source == nil && errors.Is(context.Cause(setup), context.DeadlineExceeded) {
-				resultCode, resultErr = 255, fmt.Errorf("reconnect setup: %w", context.DeadlineExceeded)
-			}
-		}()
-	}
-	control, err := openClientTransportContext(ctx, &o, transports)
-	if plain, ok := err.(*plainRemoteShell); ok {
-		if handled, err := handoffPlainRemoteShell(o.request); handled {
-			if plain.client != nil {
-				plain.client.Close()
-			}
-			return commandResult(err)
-		}
-		return runPlainRemoteShell(ctx, o.request, plain.client)
-	}
-	if err != nil {
-		return 1, fmt.Errorf("open shell connection: %w", err)
-	}
-	var stopSetupTransport func() bool
-	if setupTimer != nil {
-		// Closing the SSH connection also wakes control and terminal handshakes
-		// on forwarded channels that have no working I/O deadlines.
-		stopSetupTransport = context.AfterFunc(ctx, o.reusable.abort)
-		defer stopSetupTransport()
-	}
-	defer control.Close()
-	terminalStream, terminalToken, err := openTerminalEndpoint(ctx, o)
-	if err != nil {
-		return 255, fmt.Errorf("open shell terminal: %w", err)
-	}
-	defer terminalStream.Close()
-	cols, rows, err := xterm.GetSize(int(os.Stdout.Fd()))
-	if err != nil {
-		cols, rows, err = xterm.GetSize(int(os.Stdin.Fd()))
-		if err != nil {
-			cols, rows = 80, 24
-		}
-	}
-	request := attachmentRequest(o, terminalToken, cols, rows)
-	m, code, err := establishAttachment(control, request, &o, transports)
-	if err != nil {
-		return code, err
-	}
-	heartbeat := request.Heartbeat && m.Session.Pinned
-	if setupTimer != nil {
-		if !setupTimer.Stop() {
-			return 255, fmt.Errorf("reconnect setup: %w", context.DeadlineExceeded)
-		}
-		if !stopSetupTransport() {
-			return 130, ctx.Err()
-		}
-		if err := ctx.Err(); err != nil {
-			return 130, err
-		}
-	}
-	if o.request.auditCommand != "" {
-		event := "task_created"
-		if request.Options.Existing {
-			event = "shell_attached"
-		}
-		auditAction(event, o.request.auditCommand)
-	}
-	if !o.request.route.local {
-		if err := rememberRemoteAttachment(o, m.Session); err != nil {
-			logutil.New(os.Stderr).Warn(fmt.Sprintf("Could not save shell connection: %s", cleanText(err.Error())))
-		}
-	}
-	if o.request.redirectedPTY {
-		code, err := relayRedirectedTerminal(ctx, control, terminalStream)
-		if err == nil && !o.request.route.local {
-			return code, forgetShell(o.request.route.host, o.request.instance)
-		}
-		return code, err
-	}
-	restore, err := term.RawConsole()
-	if err != nil {
-		return 1, err
-	}
-	defer func() { restore(); _ = term.FlushInput() }()
-	term.ResetInputModes()
-	restoreTitle := term.SetTitle("ssho: " + shellDisplayEndpoint(o))
-	defer restoreTitle()
-	var console *commandConsole
-	terminalOutput, flushOutput := term.OutputWriter()
-	display := newAttachmentDisplay(terminalOutput, cols, !o.request.route.local && !m.Program && !o.request.noEscape && request.Options.Term != "dumb")
-	defer display.modes.RestoreScreen()
-	defer func() { _ = flushOutput() }()
-	defer func() { _ = display.reset() }()
-	closeConsole := func() error {
-		if console == nil {
+	var keysState term.Keys
+	var current TaskRef
+	var lastCode int
+	confirmed := false
+	var flushKeys <-chan time.Time
+	var visit func() error
+	var notice string
+	park := func(open func() error) error {
+		if visit != nil || current.ID == 0 {
 			return nil
 		}
-		c := console
-		console = nil
-		c.editor.Close()
-		if err := display.modes.EndConsole(terminalOutput); err != nil {
-			return err
-		}
-		if err := display.output(c.output); err != nil {
-			return err
-		}
-		return term.SyncMouse(&display.modes)
+		visit = open
+		flushKeys = nil
+		return send(frame{Op: "park", TaskRef: current})
 	}
-	defer func() { _ = closeConsole() }()
-
-	events, emit := clientEvents(ctx)
-	// The writer waits for each shortcut before sending the next one.
-	keyHandled := make(chan struct{}, 1)
-	emitAttachment := emit
-	if heartbeat {
-		var stopHeartbeat func()
-		emitAttachment, stopHeartbeat = watchAttachmentHeartbeat(o.reusable.abort, emit)
-		defer stopHeartbeat()
-	}
-	readAttachmentEvents(ctx, control, terminalStream, emitAttachment)
-	if retryDelay > 0 {
-		if err := term.FlushInput(); err != nil {
-			return 1, err
-		}
-	}
-	inputQueue := make(clientInputQueue, 16)
-	resize := make(chan term.ResizeEvent, 1)
-	stopKeyboard, err := term.StartShellKeyboard(ctx, func(data []byte, err error) {
-		if len(data) > 0 {
-			emit(clientEvent{input: data})
-		}
-		if err != nil {
-			emit(clientEvent{err: err})
-		}
-	}, resize)
-	if err != nil {
-		return 1, err
-	}
-	// Catch size changes during setup.
-	var initialSize term.ResizeEvent
-	select {
-	case resize <- initialSize:
-	default:
-	}
-	inputDone := make(chan struct{})
-	go func() {
-		defer close(inputDone)
-		writeAttachmentInput(ctx, terminalStream, inputQueue, keyHandled, emit)
-	}()
-	defer func() {
-		if heartbeat && signalCtx.Err() != nil {
-			o.reusable.abort()
-		}
-		cancel()
-		stopKeyboard()
-		_ = terminalStream.Close()
-		_ = control.Close()
-		<-inputDone
-	}()
-
-	if o.handoffDone != nil {
-		if err := o.handoffDone(ctx, nil); err != nil {
-			return 1, fmt.Errorf("confirm shell handoff: %w", err)
-		}
-		o.handoffDone = nil
-	}
-	o.recovering = false
-	o.reconnecting = false
-	interruptSignals.interactive.Store(true)
-	// From here on, retries and parent returns can only attach to this instance.
-	o.request.start, o.request.auditCommand = nil, ""
-	end.source = &o
-	c.retryDelay = 0
-	c.prune(&o)
-	endpoint := shellDisplayEndpoint(o)
-	c.reportReturn(endpoint)
-	connected := "Connected " + cleanText(endpoint)
-	if c.endpoint != "" && c.endpoint != endpoint {
-		connected += " from " + cleanText(c.endpoint)
-	}
-	c.endpoint = endpoint
-	connected += " (" + attachmentDetail(m.Session.Pinned) + ")"
-	sessionNotice(termui.Info, connected, "")
-	color := termui.ColorEnabled(os.Stdout)
-	notice := func(level termui.Color, message string) {
-		if console != nil {
-			console.show(message)
-			return
-		}
-		_ = display.reset()
-		fmt.Fprint(os.Stdout, termui.Format(color, level, "\r\n[ssho] %s\r\n", message))
-	}
-	var echoDeadline time.Time
-	var echoWake <-chan time.Time
-	var keys term.Keys
-	keyTimer := time.NewTimer(0)
-	keyTimer.Stop()
-	defer keyTimer.Stop()
-	var transition clientTransition
-	defer func() {
-		end.reconnect = resultCode == 255 && heartbeat && !transition.departure.active() &&
-			transportio.IsConnectionLoss(resultErr)
-	}()
-	pending := &transition.pending
-	departure := &transition.departure
-	sendDetach := func(unconfirmed bool) error {
-		if err := display.reset(); err != nil {
-			return err
-		}
-		if departure.reserveTree() && o.hold == nil {
-			hold, err := holdClientTree(o, m.TreeKey, transports)
-			if err != nil {
+	input := func(events []term.KeyEvent) error {
+		if prediction != nil {
+			var data []byte
+			if !keysState.InPaste() && len(events) == 1 && events[0].Action == term.KeyNone {
+				data = prediction.Input(events[0].Data, time.Now())
+			} else {
+				data = prediction.Reset()
+			}
+			if err := writeFull(output, data); err != nil {
 				return err
 			}
-			o.hold = hold
 		}
-		if err := streamMessage(control, departure.message()); err != nil {
-			return err
-		}
-		departure.detachSent()
-		if unconfirmed {
-			notice(termui.Warning, "Input delivery unconfirmed; detaching.")
-		}
-		return nil
-	}
-
-	var openingInput []byte // Non-nil while the console shortcut waits for the writer.
-	queueKeys := func(batch []term.KeyEvent) error {
-		if len(batch) == 0 {
-			return nil
-		}
-		// A detach, new shell or console shortcut ends the batch.
-		last := batch[len(batch)-1]
-		if last.Action == term.KeyDetach {
-			if transition.queueDetach(inputQueue, batch[:len(batch)-1], clientDeparture{}) {
-				return display.reset()
-			}
-		} else if inputQueue.offer(batch, nil) {
-			switch last.Action {
-			case term.KeyConsole:
-				openingInput = append([]byte{}, last.Data...)
+		for _, e := range events {
+			f := frame{TaskRef: current, Data: e.Data}
+			switch e.Action {
+			case term.KeyLocal:
+				return park(localVisit)
+			case term.KeyHost:
+				return park(chooseHost)
 			case term.KeyNew:
-				pending.kind = "sh_child"
+				f.Op = "new"
+			case term.KeyAttach:
+				f.Op = "prev"
+			case term.KeyDetach:
+				f.Op = "detach"
+				request.TaskRef = TaskRef{}
+			case term.KeyRedraw:
+				f.Op = "redraw"
 			}
-			return display.input(batch, keys.InPaste())
-		}
-		return errors.New("terminal input stalled; closing connection; reconnect to check the shell")
-	}
-	detachFromConsole := func(ttl time.Duration) error {
-		if !transition.queueDetach(inputQueue, nil, clientDeparture{ttl: ttl}) {
-			console.show("Terminal input queue is busy. Try again.")
-			return nil
-		}
-		return closeConsole()
-	}
-	startChild := func(pin bool) error {
-		*pending = clientReply{kind: "sh_child", timeout: time.After(30 * time.Second)}
-		return streamMessage(control, startChild{Header{Type: "sh_child"}, pin})
-	}
-	transport := o.reusable
-	requestShellTargets := func(purpose, ref string) {
-		q := targetQuery{Current: m.Session.Instance, Ref: ref, List: purpose == consoleTargetLookup, Parent: purpose == consoleParentLookup, NativeTargets: o.request.route.local && !o.routed}
-		pending.start(ctx, purpose, func(ctx context.Context, r *lookupResult) error {
-			return callShellRPC(ctx, transport, "Shell.Targets", q, &r.targetReply)
-		})
-	}
-	releaseOwnedTransport := func() {
-		if t := o.reusable; t != nil && t.owner == m.Session.Instance {
-			t.owner = 0
-			transports.release(t)
-		}
-	}
-	requestConsoleInventory := func(name string) {
-		q := consoleQuery{Current: m.Session.Instance, Name: name, Color: color, Cols: uint16(cols)}
-		pending.start(ctx, "inventory", func(ctx context.Context, r *lookupResult) error {
-			return callShellRPC(ctx, transport, "Shell.Console", q, &r.output)
-		})
-	}
-	leaveConsole := func() error {
-		if pending.done != nil {
-			pending.take()
-		}
-		redraw := display.modes.ConsoleNeedsRedraw()
-		if err := closeConsole(); err != nil {
-			return err
-		}
-		if redraw {
-			return streamMessage(control, Header{Type: "redraw"})
+			if err := send(f); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
-	interrupt := func() error {
-		if err := display.reset(); err != nil {
-			return err
-		}
-		if target, switching := transition.pendingSwitch(); switching {
-			if target != nil && target.handoffDone != nil {
-				_ = target.handoffDone(ctx, context.Canceled)
-			}
-			if !transition.returnToSource(inputQueue, o) {
-				return errors.New("terminal input queue is busy")
-			}
-			notice(termui.Info, "Cancelled; returning to "+m.Session.Instance.String()+".")
-		} else if !departure.active() && !inputQueue.offer([]term.KeyEvent{{Data: []byte{3}}}, nil) {
-			return errors.New("terminal input queue is busy")
-		}
-		return nil
-	}
-	// A remote frame proves the attachment was seen. Sample it off the terminal I/O path.
-	var heartbeatTicks <-chan time.Time
-	if heartbeat {
-		pulse := time.NewTicker(heartbeatInterval)
-		context.AfterFunc(ctx, pulse.Stop)
-		heartbeatTicks = pulse.C
-	}
+	var wake <-chan time.Time
+	var deadline time.Time
 	for {
-		if next := display.echo.Deadline(); next != echoDeadline {
-			echoDeadline = next
-			echoWake = nil
+		if next := prediction.Deadline(); next != deadline {
+			deadline = next
+			wake = nil
 			if !next.IsZero() {
-				echoWake = time.After(time.Until(next))
+				wake = time.After(time.Until(next))
 			}
 		}
 		select {
-		case <-heartbeatTicks:
-			if err := streamMessage(control, Header{Type: "pulse"}); err != nil {
-				return 255, err
+		case now := <-wake:
+			if err := writeFull(output, prediction.Tick(now)); err != nil {
+				return err
 			}
-		case <-console.escapeDeadline():
-			console.clearInput()
-		case <-interruptSignals.interrupts:
-			if console != nil {
-				if err := leaveConsole(); err != nil {
-					return 255, err
-				}
-				continue
+		case <-pulse:
+			if err := send(frame{Op: "pulse", Remote: true}); err != nil {
+				return err
 			}
-			if err := interrupt(); err != nil {
-				return 1, err
-			}
-		case <-ctx.Done():
-			return 130, ctx.Err()
-		case <-keyTimer.C:
-			batch := keys.FlushPending()
-			if transition.idle() {
-				if err := queueKeys(batch); err != nil {
-					return 255, err
-				}
-			}
-		case <-pending.timeout:
-			pending.take()
-			notice(termui.Warning, "Session lookup timed out; staying here.")
-		case reply := <-pending.done:
-			purpose := pending.take().kind
-			if reply.err != nil {
-				notice(termui.Warning, cleanText(reply.err.Error()))
-				continue
-			}
-			if purpose == "inventory" {
-				if console != nil {
-					console.show(consoleInventoryBody(reply.output, rows))
-				}
-				continue
-			}
-			if err := validateShellTargets(reply.Targets); err != nil {
-				return 255, err
-			}
-			if purpose == consoleTargetLookup {
-				if console != nil {
-					console.targets = reply.Targets
-					if reply.Directory != "" {
-						if o.request.route.local {
-							c.localDirectory = reply.Directory
-						}
-						console.editor.SetStatusLine(reply.Directory, console.hostname)
-					}
-					console.show("")
-				}
-				continue
-			}
-			if purpose == consoleParentLookup {
-				if len(reply.Targets) != 0 && reply.Targets[0].Instance != parentID {
-					console.show("Ambiguous task ID. Use the full task ID to return to the parent.")
-				} else if err := detachFromConsole(0); err != nil {
-					return 255, err
-				}
-				continue
-			}
-			if len(reply.Targets) == 0 {
-				notice(termui.Info, "No detached session on this host.")
-				continue
-			}
-			if err := closeConsole(); err != nil {
-				return 1, err
-			}
-			if !transition.switchTo(inputQueue, selectedShellSwitch(o, reply.Targets[0])) {
-				notice(termui.Warning, "terminal input queue is busy")
-				if err := streamMessage(control, Header{Type: "redraw"}); err != nil {
-					return 255, err
-				}
-			}
-		case offset := <-departure.inputOffset:
-			if err := streamMessage(control, transition.inputBarrier(offset)); err != nil {
-				return 255, err
-			}
-		case <-departure.replyDeadline:
-			if departure.sent {
-				return 255, errors.New("detach response timed out; shell preservation is unconfirmed")
-			}
-			if err := sendDetach(true); err != nil {
-				return 255, err
-			}
+		case err := <-failed:
+			return err
 		case <-resize:
-			c, r, e := xterm.GetSize(int(os.Stdout.Fd()))
-			if e == nil && (c != cols || r != rows) {
-				cols, rows = c, r
-				if err := display.resize(cols); err != nil {
-					return 1, err
-				}
-				if console != nil {
-					console.editor.Resize(cols, rows)
-				}
-				if err = streamMessage(control, resizeTerminal{Header{Type: "resize"}, ptySize{Cols: max(c, 1), Rows: max(r, 1)}}); err != nil {
-					return 255, err
-				}
+			window = size("resize")
+			if err := writeFull(output, prediction.Resize(window.Cols)); err != nil {
+				return err
 			}
-		case now := <-echoWake:
-			if err := display.tick(now); err != nil {
-				return 1, err
+			if err := send(window); err != nil {
+				return err
 			}
-
-		case e := <-events:
-			if handled, err := console.displayEvent(e, terminalOutput); handled {
+			if confirmed && current.ID == 0 {
+				fmt.Print(idleScreen(window.Cols, window.Rows))
+			}
+		case <-flushKeys:
+			flushKeys = nil
+			if err := input(keysState.FlushPending()); err != nil {
+				return err
+			}
+		case b := <-keys:
+			if !confirmed || visit != nil {
+				continue
+			}
+			if current.ID == 0 {
+				var op string
+				switch string(b) {
+				case "\r", "\n", "\r\n":
+					op = "new"
+				case "\x03", "\x04":
+					op = "detach"
+				default:
+					continue
+				}
+				if err := send(frame{Op: op}); err != nil {
+					return err
+				}
+				continue
+			}
+			if request.redirected || request.noEscape {
+				if err := send(frame{TaskRef: current, Data: b}); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := input(keysState.Feed(b)); err != nil {
+				return err
+			}
+			if keysState.Pending() {
+				flushKeys = time.After(40 * time.Millisecond)
+			} else {
+				flushKeys = nil
+			}
+		case f := <-incoming:
+			switch f.Op {
+			case "history":
+				if r := request.route; r != nil && validMachineID(f.MachineID) {
+					if warn, _ := observeIdentityRoute(f.MachineID, r.Host, r.SSH); warn {
+						notice = "Same machine reached via another SSH route."
+					}
+					if err := historyWrite("History.Refresh", hostShells{*r, f.MachineID, f.Observed}, &struct{}{}); err != nil {
+						notice = err.Error()
+					}
+				}
+				continue
+			case "visit":
+				if !request.redirected && f.Visit != nil && f.TaskRef == current {
+					if err := park(func() error { return f.Visit.follow(request.Remote) }); err != nil {
+						return err
+					}
+				}
+				continue
+			case "cancel-visit":
+				visit = nil
+				continue
+			case "parked":
+				if visit == nil || current != f.TaskRef {
+					return fmt.Errorf("unexpected navigation reply")
+				}
+				release()
+				modes = term.InputState{}
+				prediction = nil
+				err := whileAway(visit, pulse, send, incoming, failed, &notice)
+				visit = nil
 				if err != nil {
-					return 1, err
+					return err
+				}
+				if err := acquire(true); err != nil {
+					return err
+				}
+				confirmed = false
+				window = size("resize")
+				if err := send(window); err != nil {
+					return err
+				}
+				if err := send(frame{Op: "focus", TaskRef: current}); err != nil {
+					return err
 				}
 				continue
-			}
-			if e.consoleSource != nil {
-				switch {
-				case e.console.Closed:
-					if err := leaveConsole(); err != nil {
-						return 255, err
+			case "broken":
+				request.returnOnIdle = false
+				f.Op = "idle"
+				fallthrough
+			case "ready", "idle":
+
+				if request.Op == "resume" && f.TaskRef != request.TaskRef {
+					return fmt.Errorf("session changed during reconnect")
+				}
+				if request.redirected && !confirmed && f.Op == "ready" {
+					go forwardInput(ctx, keys)
+				}
+				turn = f.Turn
+				current = f.TaskRef
+				confirmed = true
+				request.TaskRef = TaskRef{}
+				if f.Persistent {
+					request.TaskRef = current
+					request.Op = "ready"
+				}
+				keysState = term.Keys{HostKey: true, WindowKeys: true, LocalKey: request.Remote}
+				flushKeys = nil
+				if f.Op == "idle" {
+					lastCode = f.Code
+					if f.Failure != "" {
+						fmt.Fprintln(os.Stderr, f.Failure)
 					}
-				case e.console.Line != nil:
-					command, ok := console.readCommand(*e.console.Line)
-					if !ok {
-						break
+					if len(f.Data) > 0 && !request.redirected {
+						fmt.Printf("Detached from shell/%s\r\n", f.Data)
 					}
-					switch command.command {
-					case "pslist", "list":
-						requestConsoleInventory(command.command)
-					case "detach":
-						if err := detachFromConsole(command.ttl); err != nil {
-							return 255, err
-						}
-					case "exit":
-						if err := leaveConsole(); err != nil {
-							return 255, err
-						}
-					case "shell", "screen":
-						if command.task.scope != taskLocal || command.startupDirectory != "" || len(command.flags) != 0 {
-							console.show("Usage: " + command.command)
-							break
-						}
-						if err := closeConsole(); err != nil {
-							return 1, err
-						}
-						if err := startChild(command.command == "screen"); err != nil {
-							return 255, err
-						}
-					case "attach":
-						ref := command.task.ref
-						if ref != "" && ref == parentID.String() {
-							if err := detachFromConsole(0); err != nil {
-								return 255, err
-							}
-							break
-						}
-						lookup := consoleAttachLookup
-						if isTaskIDPrefix(ref) && strings.HasPrefix(parentID.String(), ref) {
-							lookup = consoleParentLookup
-						}
-						requestShellTargets(lookup, ref)
+					if request.redirected || len(request.Command) > 0 || request.returnOnIdle || workspaceAttach && len(f.Data) > 0 {
+						return status(lastCode, nil)
 					}
 				}
+				if request.redirected {
+					continue
+				}
+				modes.RestoreScreen()
+				modes = term.InputState{}
+				prediction = nil
+				if request.Remote && !request.noEscape && f.Op == "ready" && !f.Program && os.Getenv("TERM") != "dumb" {
+					prediction = term.NewLinePrediction(window.Cols, true)
+				}
+				term.ResetInputModes()
+				if err := term.SyncMouse(&modes); err != nil {
+					return err
+				}
+				if f.Op == "idle" {
+					fmt.Print(idleScreen(window.Cols, window.Rows))
+					continue
+				}
+				fmt.Print("\x1b[2J\x1b[H")
+
+			case "pulse":
+				continue
+			case "shutdown":
+				fmt.Print("\r\nNow in: calling terminal\r\n")
+				return nil
+			case "detached":
+				if f.ID != 0 {
+					fmt.Printf("\r\nDetached from shell/%08x\r\n", f.ID)
+				}
+				return status(lastCode, nil)
+			case "error":
+				if !confirmed {
+					if request.Op == "resume" && string(f.Data) == errBusy.Error() {
+						return errBusy
+					}
+					return fmt.Errorf("%s", f.Data)
+				}
+				fmt.Fprintln(os.Stderr, string(f.Data))
 				continue
 			}
-			if e.keyAction != term.KeyNone {
-				var keyErr error
-				if !departure.sent {
-					switch e.keyAction {
-					case term.KeyNew:
-						if pending.kind == "sh_child" {
-							keyErr = startChild(false)
-						}
-					case term.KeyAttach:
-						if transition.idle() {
-							requestShellTargets(consoleAttachLookup, "")
-						}
-					case term.KeyConsole:
-						if !transition.idle() {
-							openingInput = nil
-							break
-						}
-						if keyErr = display.modes.BeginConsole(terminalOutput); keyErr != nil {
-							break
-						}
-						hostname := o.hostInfo.Hostname
-						if o.request.route.local {
-							hostname = localHostname()
-						}
-						console = openCommandConsole(ctx, emit, hostname, "", cols, rows, color, true)
-						if len(openingInput) > 0 && !console.editor.TryInput(openingInput) {
-							keyErr = leaveConsole()
-						}
-						openingInput = nil
-						if keyErr == nil && console != nil {
-							requestShellTargets(consoleTargetLookup, "")
-						}
-					case term.KeyRedraw:
-						keyErr = streamMessage(control, Header{Type: "redraw"})
+			if !request.redirected {
+				mouse := modes.MouseEnabled()
+				modes.Observe(f.Data)
+				f.Data = prediction.Output(f.Data, time.Now())
+				if mouse != modes.MouseEnabled() {
+					if err := term.SyncMouse(&modes); err != nil {
+						return err
 					}
 				}
-				keyHandled <- struct{}{}
-				if keyErr != nil {
-					return 255, keyErr
-				}
-				continue
 			}
-			if e.err != nil {
-				if e.inputFailure {
-					transition.inputClosed = true
-					if !departure.active() {
-						_ = control.SetReadDeadline(time.Now().Add(terminalCloseGrace))
-					} else if !departure.sent {
-						if err := sendDetach(true); err != nil {
-							return 255, err
-						}
-					}
-					continue
-				}
-				if !e.transportLost {
-					return 1, fmt.Errorf("read terminal input: %w", e.err)
-				}
-				return 255, fmt.Errorf("connection lost; reconnect to check the shell: %w", e.err)
-			} else if e.output != nil {
-				output := e.output[:e.outputLen]
-				if departure.sent {
-					terminalReadBuffers.Put(e.output)
-					continue
-				}
-				if console != nil {
-					if len(console.output)+len(output) <= 256*1024 {
-						console.output = append(console.output, output...)
-						terminalReadBuffers.Put(e.output)
-						continue
-					}
-					if err := leaveConsole(); err != nil {
-						terminalReadBuffers.Put(e.output)
-						return 255, err
-					}
-				}
-				err = display.output(output)
-				terminalReadBuffers.Put(e.output)
-				if err != nil {
-					return 1, err
-				}
-				if err = term.SyncMouse(&display.modes); err != nil {
-					return 1, fmt.Errorf("update terminal mouse mode: %w", err)
-				}
-			} else if e.input != nil && !transition.inputClosed {
-				if openingInput != nil {
-					if len(openingInput)+len(e.input) <= 64*1024 {
-						openingInput = append(openingInput, e.input...)
-					}
-					continue
-				}
-				if console != nil {
-					if !console.input(e.input) {
-						if err := leaveConsole(); err != nil {
-							return 255, err
-						}
-					}
-					continue
-				}
-				_, switching := transition.pendingSwitch()
-				if !switching && !transition.idle() {
-					continue
-				}
-				// Track paste boundaries during handoff so pasted Ctrl+C cannot cancel it.
-				keys.Bypass = o.request.noEscape && !switching
-				batch := keys.Feed(e.input)
-				if keys.Pending() {
-					keyTimer.Reset(50 * time.Millisecond)
-				} else {
-					keyTimer.Stop()
-				}
-				if switching {
-					if keys.Interrupted {
-						if err := interrupt(); err != nil {
-							return 1, err
-						}
-					}
-					continue
-				}
-				if err := queueKeys(batch); err != nil {
-					return 255, err
-				}
-			} else if e.m != nil {
-				switch e.m.Type {
-				case "input_drained":
-					if departure.inputDrained() {
-						if err := sendDetach(false); err != nil {
-							return 255, err
-						}
-					}
-				case "sh_child_error", "shell_route":
-					if pending.kind == "sh_child" {
-						pending.take()
-					}
-					if e.m.Type == "sh_child_error" {
-						notice(termui.Warning, cleanText(e.m.Error))
-						continue
-					}
-					var reply routeOffer
-					if err := e.m.decode(&reply); err != nil {
-						return 255, err
-					}
-					if next := routedShellSwitch(o, &reply); next != nil && (console != nil || !transition.switchTo(inputQueue, next)) {
-						go next.handoffDone(ctx, errors.New("client is switching sessions; try again"))
-					}
-				case "pin_failed":
-					if departure.sent {
-						*departure = clientDeparture{}
-						if transition.inputClosed {
-							_ = control.SetReadDeadline(time.Now().Add(terminalCloseGrace))
-						}
-					}
-					notice(termui.Warning, cleanText(e.m.Error))
-				case "detach_requested":
-					if err := closeConsole(); err != nil {
-						return 1, err
-					}
-					if transition.daemonDetach() {
-						if err := sendDetach(false); err != nil {
-							return 255, err
-						}
-					}
-				case "detached":
-					var reply detachNoticeFrame
-					if err := e.m.decode(&reply); err != nil {
-						return 255, err
-					}
-					_ = streamMessage(control, Header{Type: "bye"})
-					end.next = departure.detached(o)
-					if end.next != nil {
-						return 0, nil
-					}
-					releaseOwnedTransport()
-					end.title, end.detail = detachNotice(o, m.Session, localConsole, reply.PinUntil)
-					return 0, nil
-				case "exit":
-					releaseOwnedTransport()
-					end.exit = e.exit
-					return e.exit.Code, nil
-				case "fatal":
-					return 1, errors.New(e.m.Error)
-				}
+			if !request.redirected && (f.Op == "ready" || bytes.Contains(f.Data, []byte("\x1b]0;"))) {
+				f.Data = fmt.Appendf(f.Data, "\x1b]0;ssho: shell/%08x\a", current.ID)
+			}
+			if notice != "" && f.Op == "ready" {
+				f.Data = fmt.Appendf(f.Data, "%s\r\n", notice)
+				notice = ""
+			}
+			if _, err := output.Write(f.Data); err != nil {
+				return err
 			}
 		}
 	}
 }
 
-// A disconnected transport does not establish that the hosted shell exited.
-func sessionDisconnectReason(err error) string {
-	switch timeout, isTimeout := errors.AsType[net.Error](err); {
-	case errors.Is(err, context.DeadlineExceeded), isTimeout && timeout.Timeout():
-		return "timeout"
-	case errors.Is(err, context.Canceled):
-		return "interrupted"
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, net.ErrClosed):
-		return "connection closed"
-	default:
-		// Local phase timers currently return contextual errors rather than net.Error.
-		if strings.Contains(err.Error(), "timed out") {
-			return "timeout"
+// PTYs have no stdin half-close. EOF ends input only, not output.
+func forwardInput(ctx context.Context, keys chan<- []byte) {
+	for {
+		b := make([]byte, 32<<10)
+		n, err := os.Stdin.Read(b)
+		if n > 0 {
+			select {
+			case keys <- b[:n]:
+			case <-ctx.Done():
+				return
+			}
 		}
-		return "connection error"
-	}
-}
-
-func sessionNotice(level termui.Color, title, detail string) {
-	if title == "" {
-		return
-	}
-	if detail != "" {
-		title += "\n  " + detail
-	}
-	log := logutil.New(sessionNoticeOutput{os.Stderr})
-	for _, line := range strings.Split(title, "\n") {
-		if level == termui.Warning {
-			log.Warn(line)
-		} else {
-			log.Info(line)
+		if err != nil {
+			return
 		}
 	}
-}
-
-func shellDisplayEndpoint(o clientTarget) string {
-	selector := o.request.instance.String()
-	if o.request.route.local {
-		return localEndpointPrefix + selector
-	}
-	return transportio.FormatEndpoint(o.request.route.host, selector)
-}
-
-func detachNotice(o clientTarget, shell Shell, localConsole bool, until time.Time) (string, string) {
-	title := "Detached from " + cleanText(shellDisplayEndpoint(o)) + " (" + retentionDetail(shell.Pinned, until) + ")"
-	if shell.Owner != 0 {
-		return title, "In the parent shell, press Ctrl+B s and enter attach " + shell.Instance.String()
-	}
-	if localConsole {
-		return title, "Resume here with attach " + shell.Instance.String()
-	}
-	return title, "Resume with " + cleanText(reconnectCommand(o))
-}
-
-func reconnectCommand(o clientTarget) string {
-	quote := func(s string) string {
-		if s != "" && strings.IndexFunc(s, func(r rune) bool {
-			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("@%_+=:,./-", r))
-		}) < 0 {
-			return s
-		}
-		if runtime.GOOS == "windows" {
-			return "'" + strings.ReplaceAll(s, "'", "''") + "'"
-		}
-		return sys.QuotePOSIX(s)
-	}
-	args := append([]string{"ssho", "attach", o.request.instance.String()}, o.request.route.ssh...)
-	for i := range args {
-		args[i] = quote(args[i])
-	}
-	return strings.Join(args, " ")
-}
-
-// Session notices can be written while a terminal is in raw mode.
-type sessionNoticeOutput struct{ out io.Writer }
-
-func (w sessionNoticeOutput) Unwrap() io.Writer { return w.out }
-
-func (w sessionNoticeOutput) Write(p []byte) (int, error) {
-	_, err := io.WriteString(w.out, "\r\n"+strings.ReplaceAll(string(p), "\n", "\r\n"))
-	if err != nil {
-		return 0, err
-	}
-	return len(p), nil
 }

@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -14,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
@@ -26,48 +24,6 @@ var commandAliases = make(map[string]string)
 
 func canonicalCommand(name string) string {
 	return cmp.Or(commandAliases[name], name)
-}
-
-// parseCommandLine splits literal arguments entered in the command console.
-// Single quotes enclose literal text, and double quotes accept Go string escapes.
-func parseCommandLine(line string) ([]string, error) {
-	var argv []string
-	for line = strings.TrimSpace(line); line != ""; {
-		end := strings.IndexFunc(line, unicode.IsSpace)
-		if end < 0 {
-			end = len(line)
-		}
-		arg := line[:end]
-		switch line[0] {
-		case '"':
-			quoted, err := strconv.QuotedPrefix(line)
-			if err != nil {
-				return nil, errors.New("Close double quotes and use valid escapes inside them.")
-			}
-			end = len(quoted)
-			arg, _ = strconv.Unquote(quoted)
-		case '\'':
-			value, _, ok := strings.Cut(line[1:], "'")
-			if !ok {
-				return nil, errors.New("Close single quotes.")
-			}
-			arg, end = value, len(value)+2
-		default:
-			if strings.ContainsRune(arg, '"') {
-				return nil, errors.New("Put double quotes around the entire argument.")
-			}
-		}
-		next := line[end:]
-		line = strings.TrimLeftFunc(next, unicode.IsSpace)
-		if line != "" && line == next {
-			return nil, errors.New("Separate arguments with spaces.")
-		}
-		if strings.ContainsRune(arg, 0) || len(argv) == 0 && arg == "" {
-			return nil, errors.New("Use a nonempty program name and arguments without NUL.")
-		}
-		argv = append(argv, arg)
-	}
-	return argv, nil
 }
 
 // Options without a value label are switches.
@@ -85,44 +41,6 @@ type cliSpec struct {
 	summary           string
 	operands, example string
 	run               func(cliArguments) (int, error)
-}
-
-type disabledSSHOption struct {
-	value  bool
-	reason string
-}
-
-var disabledSSHOptions = map[string]disabledSSHOption{
-	"-A": {reason: "agent forwarding"},
-	"-B": {value: true, reason: "binding to a local network interface"},
-	"-C": {reason: "SSH compression"},
-	"-D": {value: true, reason: "OpenSSH port forwarding; use ssho tunnel"},
-	"-E": {value: true, reason: "separate SSH log files"},
-	"-e": {value: true, reason: "SSH escape character; use ssho terminal options"},
-	"-f": {reason: "backgrounding; ssho manages task lifetime"},
-	"-G": {reason: "printing OpenSSH configuration"},
-	"-g": {reason: "exposing forwarded ports to remote hosts"},
-	"-I": {value: true, reason: "PKCS#11 providers"},
-	"-K": {reason: "GSSAPI authentication"},
-	"-k": {reason: "GSSAPI credential delegation"},
-	"-L": {value: true, reason: "OpenSSH port forwarding; use ssho tunnel"},
-	"-M": {reason: "OpenSSH connection multiplexing; ssho manages sessions"},
-	"-N": {reason: "omitting the remote service command"},
-	"-n": {reason: "ignoring stdin"},
-	"-O": {value: true, reason: "OpenSSH connection multiplexing; ssho manages sessions"},
-	"-P": {value: true, reason: "OpenSSH configuration tags"},
-	"-Q": {value: true, reason: "querying OpenSSH implementation algorithms"},
-	"-R": {value: true, reason: "OpenSSH port forwarding; use ssho tunnel local HOST"},
-	"-S": {value: true, reason: "OpenSSH connection multiplexing; ssho manages sessions"},
-	"-s": {reason: "SSH subsystem mode; ssho uses its service protocol"},
-	"-V": {reason: "use ssho --version"},
-	"-W": {value: true, reason: "raw SSH TCP forwarding; use ssho tunnel"},
-	"-w": {value: true, reason: "SSH tunnel devices; use ssho tunnel"},
-	"-X": {reason: "X11 forwarding"},
-	"-x": {reason: "X11 forwarding is unavailable"},
-	"-Y": {reason: "trusted X11 forwarding"},
-	"-y": {reason: "syslog SSH logging"},
-	"-Z": {reason: "listing authentication keys"},
 }
 
 type cliSelectorKind uint8
@@ -207,14 +125,21 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 		}
 		found := spec.acceptsOption(name)
 		if !found && spec.ssh {
-			if option, disabled := disabledSSHOptions[arg[:2]]; disabled && (len(arg) == 2 || option.value) {
-				return a, usage("SSH option %s is disabled: %s", arg[:2], option.reason)
-			}
 			short, suffix, n := sshio.SplitOption(args[i:])
 			if short != "" {
 				if spec.acceptsOption(short) {
 					name, value, attached, found = short, suffix, n == 1, true
 				} else {
+					switch short {
+					case "-p", "-i", "-J", "-F", "-l", "-b", "-4", "-6", "-q", "-v", "-vv", "-vvv":
+					case "-o":
+						switch sshio.ConfigKey(suffix) {
+						case "ciphers", "macs", "kexalgorithms", "hostkeyalgorithms", "pubkeyacceptedalgorithms", "compression", "localforward", "remoteforward", "dynamicforward":
+							return a, usage("unsupported SSH option %s", sshio.ConfigKey(suffix))
+						}
+					default:
+						return a, usage("unsupported SSH option %s", short)
+					}
 					if n == 0 || suffix == "--" {
 						return a, usage("missing value for %s", short)
 					}
@@ -441,6 +366,7 @@ func hasDriveVolume(name string) bool {
 }
 
 func taskIDOperand(ref string) string {
+	ref = strings.TrimPrefix(ref, "shell/")
 	if isTaskIDPrefix(ref) {
 		return strings.ToLower(ref)
 	}
@@ -528,7 +454,7 @@ func init() {
 			operands: "[HOST[:PATH]] [-- PROGRAM [ARGS...]]", example: "work",
 		},
 		"attach": {
-			run: runAttach, group: groupShell, summary: "Resume a detached session", aliases: []string{"a"},
+			run: runAttach, group: groupShell, summary: "Resume a detached session", aliases: []string{"a", "ssh"},
 			selector: cliAttachSelector, ssh: true, max: 1, flags: []string{"--no-escape"},
 			operands: "[ID|HOST]", example: "7afe22",
 		},
@@ -552,7 +478,6 @@ func init() {
 		},
 		"list":   {run: runList, group: groupSSH, summary: "List known destinations", aliases: []string{"ls"}},
 		"pslist": {run: runPSList, group: groupTask, summary: "Show task details", aliases: []string{"ps"}},
-		"pstree": {run: runPstree, group: groupTask, summary: "Show shell relationships"},
 		"kill": {
 			run: runKill, group: groupTask, summary: "End tasks or shut down the account daemon",
 			selector: cliKillSelector, ssh: true, max: -1, flags: []string{"--all", "--reset"},
@@ -622,19 +547,16 @@ func showHelp(command string, w io.Writer) error {
   ssho COMMAND --help   Usage and options
   ssho --version        Release version
 
-In a shell, Ctrl+B s opens the command console and Ctrl+B d detaches.
+Ctrl+B n opens a shell, p returns, d detaches, and s selects a host.
 
 SSH options
   -4, -6        Select the SSH address family
-  -a            Keep agent forwarding disabled (default)
   -b ADDRESS    Bind the local connection to a source address
   -p PORT       SSH port
   -J HOST       Jump host
   -l USER       Remote user
   -i FILE       Identity file (repeatable)
   -F FILE       Config file; -F none uses built-in defaults
-  -c LIST       Cipher list
-  -m LIST       MAC list
   -o KEY=VALUE  SSH configuration option, e.g. -o ConnectTimeout=5
   -q            Suppress SSH progress diagnostics
   -v, --verbose Debug output and SSH connection diagnostics

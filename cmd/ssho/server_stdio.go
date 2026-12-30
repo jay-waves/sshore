@@ -30,11 +30,12 @@ func dispatchDial(ctx context.Context, input io.Reader, output, diagnostic io.Wr
 		return err
 	}
 	switch req.Operation {
-	case "shell":
-		if req.Plan != nil || req.Argv != nil || req.Mount != nil {
-			return usage("invalid shell startup frame")
+	case "workspace":
+		record, err := ensureLocalDaemonContext(ctx)
+		if err != nil {
+			return err
 		}
-		return serveRemoteShell(stream, req)
+		return writeControlJSON(stream, record)
 	case "mount":
 		if req.Mount == nil {
 			return usage("missing mount registration")

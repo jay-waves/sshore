@@ -28,8 +28,9 @@ func runPSList(_ cliArguments) (int, error) {
 }
 
 type taskTableRow struct {
-	uid, kind, owner, state, parent, detail string
-	current                                 bool
+	uid, kind, owner, state, stack, detail string
+	position                               int
+	current                                bool
 }
 
 func writeList(out io.Writer, inv inventory, current TaskID, color bool) {
@@ -62,7 +63,7 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 		}
 		foreground := s.Foreground
 		if selected && (foreground == "ssho" || strings.EqualFold(foreground, "ssho.exe")) {
-			// Hide the listing command itself, but keep the app behind the command console.
+			// Hide the listing command itself.
 			foreground = ""
 		}
 		detail := joinTaskDetails(cmp.Or(s.ProgramLine, foreground, s.Name), directory)
@@ -77,7 +78,7 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 			}
 			detail = joinTaskDetails(retention, detail)
 		}
-		rows = append(rows, taskTableRow{s.Instance.String(), s.Instance.Kind().String(), host, s.State, s.Owner.String(), detail, selected})
+		rows = append(rows, taskTableRow{s.Instance.String(), s.Instance.Kind().String(), host, s.State, cmp.Or(s.Stack, s.Instance).String(), detail, s.Position, selected})
 	}
 	for _, r := range inv.Resources {
 		detail := resourceListDetail(r, home)
@@ -88,7 +89,7 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 		if r.Peer {
 			host = originHostKey
 		}
-		rows = append(rows, taskTableRow{r.UID.String(), r.Kind, host, taskActive, "", detail, false})
+		rows = append(rows, taskTableRow{r.UID.String(), r.Kind, host, taskActive, r.UID.String(), detail, 0, false})
 	}
 	rows = slices.DeleteFunc(rows, func(row taskTableRow) bool {
 		return taskHiddenFromInventory(row.state)
@@ -97,13 +98,10 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 		if order := compareInventoryHosts(rows[i].owner, rows[j].owner); order != 0 {
 			return order < 0
 		}
-		if rows[i].uid == "" {
-			return false
+		if rows[i].stack != rows[j].stack {
+			return rows[i].stack < rows[j].stack
 		}
-		if rows[j].uid == "" {
-			return true
-		}
-		return rows[i].uid < rows[j].uid
+		return rows[i].position < rows[j].position
 	})
 	if len(rows) == 0 {
 		if len(inv.Errors) > 0 {
@@ -133,13 +131,16 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 			{{Text: "HOSTNAME"}, {Text: "OS"}, {Text: "CPU"}, {Text: "UP"}},
 			{{Text: cleanText(info.Hostname)}, {Text: cleanText(info.OS)}, {Text: cleanText(info.Arch)}, {Text: cleanText(info.Uptime)}},
 		}, screenWidth, -1, color)
-		table := [][]termui.TableCell{{{Text: "ID"}, {Text: "TYPE"}, {Text: "STATE"}, {Text: "PARENT"}, {Text: "DETAIL"}}}
+		table := [][]termui.TableCell{{{Text: "ID"}, {Text: "TYPE"}, {Text: "STATE"}, {Text: "DETAIL"}}}
 		currentRow := -1
 		for _, r := range rows[start:end] {
-			parent := cmp.Or(r.parent, "-")
+			id := taskDisplayID(r.uid, r.current)
+			if r.position > 0 {
+				id = "╰─▶ " + id
+			}
 			cells := []termui.TableCell{
-				{Text: taskDisplayID(r.uid, r.current)}, {Text: r.kind}, taskStateCell(r.state),
-				{Text: parent}, {Text: compactTaskDetail(r.detail, -1)},
+				{Text: id}, {Text: r.kind}, taskStateCell(r.state),
+				{Text: compactTaskDetail(r.detail, -1)},
 			}
 			if r.current {
 				currentRow = len(table)
@@ -150,7 +151,7 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 		start = end
 	}
 	fmt.Fprintln(out)
-	fmt.Fprintln(out, termui.Render(color, termui.Muted, "R running  ·  T detached  ·  ? unknown"))
+	fmt.Fprintln(out, termui.Render(color, termui.Muted, "R running  ·  S waiting  ·  T detached  ·  ? unknown"))
 }
 
 func joinTaskDetails(first, second string) string {

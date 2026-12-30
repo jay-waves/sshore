@@ -44,13 +44,14 @@ func TestShellCgroup(t *testing.T) {
 			}
 		}()
 		transcript := terminalDialogue(t, terminal, func(send func(string), wait terminalWait) {
-			id = connectedID(t, wait, "")
+			id = connectedID(t, wait)
 			send(fmt.Sprintf("setsid sh -c 'cat /proc/self/cgroup > %q; exec sleep 60' </dev/null >/dev/null 2>&1 &\n", marker))
 			send(fmt.Sprintf("while [ ! -s %q ]; do sleep 0.05; done; printf 'group_%%s\\n' ready\n", marker))
 			wait("group_ready")
 			send("\x02d")
-			wait("No shell attached.")
-			send("exit\r")
+			wait("Detached from ", true)
+			wait("New shell", true)
+			send("\x03")
 		})
 		if err := cmd.Wait(); err != nil {
 			t.Fatalf("terminal client: %v\n%s", err, transcript)

@@ -9,20 +9,7 @@ import (
 	"net"
 	"os"
 	"time"
-
-	"github.com/jay-waves/sshore/internal/sys"
 )
-
-func openNativeShell(ctx context.Context, id TaskID) (net.Conn, error) {
-	if id == 0 {
-		return nil, os.ErrNotExist
-	}
-	record, err := existingDaemon()
-	if err != nil {
-		return nil, err
-	}
-	return dialDaemonStream(ctx, record.DaemonEndpoint, time.Now().Add(5*time.Second), dataNative, id)
-}
 
 func readDaemon(path string) (Daemon, error) {
 	var r Daemon
@@ -45,9 +32,6 @@ func readDaemon(path string) (Daemon, error) {
 
 // Authenticate before sending any shell commands. Each exchange is bounded;
 // callers clear the deadline only when they take ownership of the connection.
-func dialLocalSessionContext(ctx context.Context, endpoint DaemonEndpoint, uid TaskID, deadline time.Time) (net.Conn, error) {
-	return dialDaemonStream(ctx, endpoint, deadline, dataTask, uid)
-}
 func dialDaemonStream(ctx context.Context, r DaemonEndpoint, deadline time.Time, kind daemonDataKind, input any) (net.Conn, error) {
 	if !validDaemonAddress(r.DataAddress) {
 		return nil, fmt.Errorf("invalid daemon data endpoint")
@@ -65,40 +49,4 @@ func dialDaemonStream(ctx context.Context, r DaemonEndpoint, deadline time.Time,
 	}
 	_ = c.SetDeadline(deadline)
 	return openDaemonData(ctx, c, r, kind, input)
-}
-
-type shellCreateRequest struct {
-	Directory string
-	Env       []string
-	Hosted    bool
-	Parent    TaskID
-}
-
-func createShell(ctx context.Context, req shellCreateRequest, executable ...string) (ShellSetup, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	daemon, err := ensureLocalDaemonContext(ctx, executable...)
-	if err != nil {
-		return ShellSetup{}, err
-	}
-	setup := ShellSetup{Daemon: daemon.DaemonEndpoint}
-	if err := callDaemon(ctx, setup.Daemon, "Shell.Create", req, &setup.Instance); err != nil {
-		return ShellSetup{}, err
-	}
-	if setup.Instance == 0 {
-		return ShellSetup{}, fmt.Errorf("invalid shell startup response")
-	}
-	return setup, nil
-}
-
-func startLocalSessionContext(ctx context.Context, directory string) (ShellSetup, error) {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return ShellSetup{}, err
-	}
-	dir, err := sys.ResolveStartupDirectory(cwd, directory)
-	if err != nil {
-		return ShellSetup{}, err
-	}
-	return createShell(ctx, shellCreateRequest{Directory: dir, Env: os.Environ(), Parent: localParentIDFromEnvironment()})
 }

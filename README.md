@@ -53,11 +53,11 @@ ssho screen pi        # Start a shell that survives unexpected disconnects
 ```
 
 `Ctrl+B d` also detaches. A normal shell stays protected until the next successful attach.
-While a parent shell is alive, it owns reattachment to its child.
+Use Ctrl+B p to return to the previous shell. Ctrl+B s selects a host.
 
-Use `ssho pslist` to see tasks and `ssho kill ID` to stop one. Stopping a
-terminal can discard unsaved work. `Ctrl+B s` opens the
-[command console](docs/sessions.md#command-console).
+Use `ssho pslist` to see tasks grouped by stack. A `╰─▶` row continues the stack above it.
+Use `ssho kill ID` to stop a task. Ending a shell also ends the shells above it
+in the same stack. See [managed sessions](docs/sessions.md).
 
 ### Set up or check an SSH connection
 

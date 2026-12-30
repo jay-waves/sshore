@@ -10,7 +10,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jay-waves/sshore/internal/shellcmd"
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 )
 
@@ -35,10 +34,8 @@ type dialRequest struct {
 	Plan            *shutdownPlan `json:"plan,omitempty"`
 	ProtocolVersion uint32        `json:"protocol_version"`
 	Operation       string        `json:"operation"`
-	Mode            string        `json:"mode,omitempty"`
-	Ref             string        `json:"ref,omitempty"`
-	Directory       string        `json:"directory,omitempty"`
-	Instance        TaskID        `json:"instance,omitzero"`
+
+	Directory string `json:"directory,omitempty"`
 }
 
 func dialDestination(ctx context.Context, host string, ssh []string, req dialRequest) (*sshio.Process, error) {
@@ -113,15 +110,19 @@ func exchangeDial(stream io.ReadWriter, req dialRequest) (HostInfo, error) {
 	return hello.Host, nil
 }
 
-func remoteDaemonEndpoint(ctx context.Context, client *sshio.Client) (Daemon, error) {
+func remoteDaemonEndpoint(ctx context.Context, client *sshio.Client, operation string) (Daemon, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { client.Close() })
 	defer stop()
 	process, err := startDial(ctx, client, dialRequest{
-		Operation: "resolve",
+		Operation: operation,
 	}, os.Stderr)
 	if err != nil {
+		return Daemon{}, err
+	}
+	if err := process.CloseWrite(); err != nil {
+		process.Close()
 		return Daemon{}, err
 	}
 	var record Daemon
@@ -149,7 +150,7 @@ func runShellCommand(o shellRequest) (int, error) {
 	if o.route.wslDistribution != "" {
 		o.route.host = o.route.wslDistribution
 	} else if o.route.local {
-		cmd := shellcmd.Command{Directory: o.start.directory, Argv: o.start.argv}
+		cmd := programCommand{Directory: o.start.directory, Argv: o.start.argv}
 		return commandResult(cmd.Run(ctx, os.Stdin, os.Stdout, os.Stderr))
 	}
 	req := dialRequest{Operation: "exec", Directory: o.start.directory, Argv: o.start.argv}
@@ -177,8 +178,6 @@ func runRemoteShellCommand(ctx context.Context, o accountRoute, req dialRequest,
 	return commandResult(err)
 }
 
-func commandResult(err error) (int, error) { return shellcmd.Result(err) }
-
 func serveShellCommand(ctx context.Context, req dialRequest, input io.Reader, output, diagnostic io.Writer) error {
-	return (shellcmd.Command{Directory: req.Directory, Argv: req.Argv}).Run(ctx, input, output, diagnostic)
+	return (programCommand{Directory: req.Directory, Argv: req.Argv}).Run(ctx, input, output, diagnostic)
 }

@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -662,4 +663,78 @@ func runLeasedMount(cmd *exec.Cmd, lease net.Conn) error {
 		return err
 	}
 	return cmd.Wait()
+}
+
+func (s *daemonTasks) withImportsLocked(source []string) []string {
+	var additions []string
+	var names []string
+	for _, registered := range s.entries {
+		task, ok := registered.(*daemonResourceTask)
+		if !ok {
+			continue
+		}
+		task.mu.Lock()
+		record := task.record
+		task.mu.Unlock()
+		if record.Host == "" {
+			continue
+		}
+		name := strings.ToUpper(record.Host)
+		name = strings.Map(func(r rune) rune {
+			if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' {
+				return r
+			}
+			return '_'
+		}, name)
+		if name == "" {
+			continue
+		}
+		if name[0] >= '0' && name[0] <= '9' {
+			name = "_" + name
+		}
+		if record.Kind == "tunnel" && record.HostIP != "" {
+			if record.Direction == "->" {
+				continue
+			}
+			if record.Remote != "" && record.Remote != "127.0.0.1" {
+				name += "_" + strings.ReplaceAll(record.Remote, ".", "_")
+			}
+			key := name + "_IP"
+			if slices.Contains(names, key) {
+				continue
+			}
+			names = append(names, key)
+			additions = append(additions, key+"="+record.HostIP)
+			continue
+		}
+		if !record.ExposeMountPaths || record.Mountpoint == "" {
+			continue
+		}
+		names = append(names, name, name+"_HOME")
+		additions = append(additions, name+"="+record.Mountpoint)
+		if strings.HasPrefix(record.RemoteHome, "/") {
+			remote := remoteMountPath{root: record.Remote, windows: record.WindowsPaths}
+			if relative, ok := remote.Rel(record.RemoteHome); ok {
+				additions = append(additions, name+"_HOME="+remote.Local(record.Mountpoint, relative))
+			}
+		}
+	}
+	if len(names) == 0 {
+		return source
+	}
+	env := make([]string, 0, len(source)+len(additions))
+	for _, item := range source {
+		key, _, _ := strings.Cut(item, "=")
+		remove := false
+		for _, name := range names {
+			if strings.EqualFold(key, name) {
+				remove = true
+				break
+			}
+		}
+		if !remove {
+			env = append(env, item)
+		}
+	}
+	return append(env, additions...)
 }

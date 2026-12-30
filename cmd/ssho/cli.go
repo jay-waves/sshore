@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -9,7 +8,6 @@ import (
 	"runtime"
 	"strings"
 
-	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/termui"
 	"github.com/jay-waves/sshore/internal/wsl"
 	xterm "golang.org/x/term"
@@ -17,9 +15,6 @@ import (
 
 func run(args []string) (int, error) {
 	commandDebug = false
-	if len(args) >= 2 && args[0] == "daemon" && args[1] == "plain-shell-worker" {
-		return runPlainShellWorker(args[2:])
-	}
 	if len(args) == 0 {
 		return 0, showHelp("", os.Stdout)
 	}
@@ -85,13 +80,7 @@ func runDetach(parsed cliArguments) (int, error) {
 	if id == 0 {
 		return 0, fmt.Errorf("run this command inside an ssho shell")
 	}
-	daemon, err := existingDaemon()
-	if err != nil {
-		return 0, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
-	defer cancel()
-	return 0, callDaemon(ctx, daemon.DaemonEndpoint, "Shell.Detach", pinRequest{id, parsed.ttl}, &struct{}{})
+	return commandResult(local(frame{Op: "pin", TaskRef: TaskRef{ID: uint32(id)}, TTL: parsed.ttl}))
 }
 
 func runShell(parsed cliArguments) (int, error) {
@@ -190,8 +179,8 @@ func runAttach(parsed cliArguments) (int, error) {
 		return 2, err
 	}
 	return executeShellCommand(shellRequest{
-		route: route, instance: target.Ref.ID, hosted: target.Hosted,
-		noEscape: parsed.has("--no-escape"), auditCommand: parsed.command,
+		route: route, instance: target.Ref.ID,
+		noEscape: parsed.has("--no-escape"),
 	})
 }
 
@@ -207,11 +196,10 @@ type shellStart struct {
 }
 
 type shellRequest struct {
-	route                           accountRoute
-	instance                        TaskID
-	hosted, noEscape, redirectedPTY bool
-	start                           *shellStart // nil attaches to an existing shell
-	auditCommand                    string
+	route                   accountRoute
+	instance                TaskID
+	noEscape, redirectedPTY bool
+	start                   *shellStart // nil attaches to an existing shell
 }
 
 func newShellRequest(parsed cliArguments) (shellRequest, error) {
@@ -220,7 +208,7 @@ func newShellRequest(parsed cliArguments) (shellRequest, error) {
 		return shellRequest{}, err
 	}
 	return shellRequest{
-		route: route, noEscape: parsed.has("--no-escape"), auditCommand: parsed.command,
+		route: route, noEscape: parsed.has("--no-escape"),
 		start: &shellStart{
 			directory: parsed.startupDirectory, argv: parsed.argv, pin: parsed.command == "screen",
 			noLogin: parsed.has("--no-login"), noProfile: parsed.has("--no-profile"),
@@ -229,46 +217,18 @@ func newShellRequest(parsed cliArguments) (shellRequest, error) {
 }
 
 func executeShellCommand(o shellRequest) (int, error) {
-	if !o.route.local {
-		return runClient(o)
-	}
-	// A local command console can outlive its last attached session.
-	stop, err := leaseActivity(leaseRequest{})
-	if err != nil {
-		return 1, err
-	}
-	defer stop()
-	if o.start == nil && o.instance == 0 {
-		if err := resolveDetachedAttach(&o, shellIDFromEnvironment(), ""); err != nil {
-			return 1, err
+	f := frame{Op: "attach", TaskRef: TaskRef{ID: uint32(o.instance)}, noEscape: o.noEscape, redirected: o.redirectedPTY}
+	if start := o.start; start != nil {
+		f.Op = "shell"
+		if start.pin {
+			f.Op = "screen"
 		}
+		f.LaunchContext = LaunchContext{Directory: start.directory, Command: start.argv, NoLogin: start.noLogin, NoProfile: start.noProfile}
 	}
-	if handled, err := handoffShell(o); handled {
-		if err != nil {
-			return 1, err
-		}
-		auditAction("shell_handoff_accepted", o.auditCommand)
-		return 0, nil
+	if o.route.local {
+		return commandResult(local(f))
 	}
-	return runClient(o)
-}
-
-const localEndpointPrefix = ":"
-const originEndpointPrefix = "::"
-
-func formatCLIEndpoint(host, value string) string {
-	switch host {
-	case "":
-		// A leading colon in a local relative path must survive formatting.
-		if strings.HasPrefix(value, ":") {
-			value = "./" + value
-		}
-		return localEndpointPrefix + value
-	case originHostKey:
-		return originEndpointPrefix + value
-	default:
-		return sshio.FormatEndpoint(host, value)
-	}
+	return commandResult(remote(o.route, f))
 }
 
 func splitEndpoint(value string) (host, suffix string, err error) {
@@ -337,3 +297,6 @@ func validSSHDestination(host string) error {
 }
 
 func cleanText(s string) string { return termui.CleanText(s) }
+
+const localEndpointPrefix = ":"
+const originEndpointPrefix = "::"

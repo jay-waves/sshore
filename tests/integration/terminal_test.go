@@ -15,18 +15,16 @@ import (
 // Most markers are complete output lines. Prompts have no newline.
 type terminalWait func(marker string, prompt ...bool) string
 
-func connectedID(t *testing.T, wait terminalWait, host string) string {
+// A nested ConPTY can repaint the screen before the connection notice is
+// visible. The OSC title identifies the active attachment across repaints.
+func connectedID(t *testing.T, wait terminalWait) string {
 	t.Helper()
-	line := ansi.Strip(wait(" ("))
-	_, tail, found := strings.Cut(line, "Connected "+host+":")
-	fields := strings.Fields(tail)
-	if !found || len(fields) == 0 || len(fields[0]) != 8 {
-		t.Fatalf("missing shell ID in %q", line)
+	wait("\x1b]0;ssho: shell/", true)
+	id := strings.TrimSuffix(wait("\a", true), "\a")
+	if _, err := strconv.ParseUint(id, 16, 32); err != nil || len(id) != 8 {
+		t.Fatalf("invalid shell ID %q", id)
 	}
-	if _, err := strconv.ParseUint(fields[0], 16, 32); err != nil {
-		t.Fatal(err)
-	}
-	return fields[0]
+	return id
 }
 
 func terminalDialogue(t *testing.T, terminal io.ReadWriter, run func(send func(string), wait terminalWait)) string {

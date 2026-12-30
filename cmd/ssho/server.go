@@ -1,16 +1,15 @@
 package main
 
 import (
-	"crypto/subtle"
 	"encoding/gob"
-	"errors"
 	"io"
 	"net"
 	"slices"
 	"time"
 
+	"github.com/jay-waves/sshore/internal/ssh"
+
 	"github.com/jay-waves/sshore/internal/pty"
-	"github.com/jay-waves/sshore/internal/shellcmd"
 	"github.com/jay-waves/sshore/internal/term"
 )
 
@@ -33,14 +32,17 @@ type destination struct {
 	StartDir           string
 	NoEscape           bool
 	Directory          string
-	Host, Path, Op     string
+	Host, Op           string
+	Expected           *ssh.Destination
 	Args               []string
 	ID                 uint32
 	NoLogin, NoProfile bool
 }
 
 type frame struct {
-	Breakaway            *shellcmd.Breakaway
+	Program              bool
+	route                *Connection
+	Observed             []Shell
 	Turn                 uint64 // per-connection foreground change, independent of task identity
 	redirected, noEscape bool
 	Code                 int
@@ -61,14 +63,17 @@ type frame struct {
 
 type event struct {
 	frame
-	peer      net.Conn
-	source    *shell
-	acceptErr error
-	until     time.Time
+	peer   net.Conn
+	source *shell
+	run    func()
+	until  time.Time
 }
 
 type shell struct {
 	*pty.Session
+	info    pty.Info
+	program string
+	hosted  bool
 	*domain
 	touched time.Time
 	until   time.Time
@@ -107,95 +112,85 @@ func (s *shell) wait() {
 	}
 }
 
-func serve(l net.Listener, key, machine string, worker *pty.Client) error {
-	events := make(chan event)
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				select {
-				case events <- event{acceptErr: err}:
-				case <-done:
-				}
-				return
-			}
-			go func() {
-				defer c.Close()
-				c.SetReadDeadline(time.Now().Add(5 * time.Second))
-				token := make([]byte, len(key))
-				if _, err := io.ReadFull(c, token); err != nil || subtle.ConstantTimeCompare(token, []byte(key)) != 1 {
-					return
-				}
-				dec := gob.NewDecoder(c)
-				first := true
-				for {
-					var f frame
-					err := dec.Decode(&f)
-					if first && err == nil && f.Op == "breakaway" && f.Breakaway != nil {
-						f.Breakaway.Serve(c)
-						return
-					}
-					if first || f.Remote {
-						first = false
-						if f.Remote {
-							c.SetReadDeadline(time.Now().Add(peerTimeout))
-						} else {
-							c.SetReadDeadline(time.Time{})
-						}
-					}
-					if err != nil {
-						f = frame{Op: "lost"}
-					}
-					select {
-					case events <- event{peer: c, frame: f}:
-					case <-done:
-						return
-					}
-					if err != nil {
-						return
-					}
-				}
-			}()
+func (w *workspace) serve(c net.Conn) {
+	dec := gob.NewDecoder(c)
+	for {
+		var f frame
+		err := dec.Decode(&f)
+		if err != nil {
+			f = frame{Op: "lost"}
 		}
-	}()
-
-	hub := workspace{machine: machine, shells: make(map[uint32]*shell), worker: worker, events: events, done: done, clients: make(map[net.Conn]*frontend)}
-	defer func() {
-		for c := range hub.clients {
-			c.Close()
+		if f.Remote {
+			c.SetReadDeadline(time.Now().Add(peerTimeout))
+		} else {
+			c.SetReadDeadline(time.Time{})
 		}
-	}()
-	for e := range events {
-		switch {
-		case e.acceptErr != nil:
-			if errors.Is(e.acceptErr, net.ErrClosed) {
-				return nil
-			}
-			return e.acceptErr
-		case e.source != nil:
-			hub.output(e)
-		case e.Op == "shutdown":
-			for _, v := range hub.clients {
-				v.send(frame{Op: "shutdown"})
-			}
-			reply(e.peer, nil, nil)
-			return nil
-		default:
-			hub.request(e)
+		select {
+		case w.events <- event{peer: c, frame: f}:
+		case <-w.done:
+			return
+		}
+		if err != nil {
+			return
 		}
 	}
-	return nil
 }
 
-func (s *shell) foreground() string {
+func newWorkspace(tasks *daemonTasks, machine, workerPath string) *workspace {
+	w := &workspace{tasks: tasks, workerPath: workerPath, machine: machine, events: make(chan event), done: make(chan struct{}), clients: make(map[net.Conn]*frontend), shells: make(map[uint32]*shell)}
+	go w.loop()
+	return w
+}
+
+func (w *workspace) loop() {
+	defer func() {
+		if w.worker != nil {
+			w.worker.Close()
+		}
+	}()
+	for {
+		select {
+		case <-w.done:
+			return
+		case e := <-w.events:
+			switch {
+			case e.run != nil:
+				e.run()
+			case e.source != nil:
+				w.output(e)
+			default:
+				w.request(e)
+			}
+		}
+	}
+}
+
+func (s *shell) stopTask() error { return s.Cancel() }
+
+func (s *shell) inspect() pty.Info {
 	if s.Send(pty.Request{Inspect: true}) == nil {
 		select {
 		case info := <-s.reports:
-			return info.Foreground
+			return info
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	return ""
+	return pty.Info{}
+}
+
+// Run a short metadata operation on the same loop as navigation.
+func (w *workspace) apply(run func()) {
+	ready := make(chan struct{})
+	select {
+	case w.events <- event{run: func() { run(); close(ready) }}:
+		<-ready
+	case <-w.done:
+	}
+}
+func (w *workspace) shutdown() {
+	w.apply(func() {
+		for _, v := range w.clients {
+			v.send(frame{Op: "shutdown"})
+		}
+	})
 }

@@ -90,6 +90,8 @@ func Dial(path string, env []string, stderr io.Writer) (*Client, error) {
 	return &Client{mux: mux}, nil
 }
 
+func (c *Client) Closed() bool {return c.mux.IsClosed()}
+
 func (c *Client) Close() error { return c.mux.Close() }
 
 // Only the client opens streams. Serialize each control/data pair so the

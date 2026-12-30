@@ -135,31 +135,26 @@ func historyWrite[Request, Reply any](method string, req Request, reply *Reply) 
 
 func (h *historyStore) register(server *arpc.Server, record Daemon) {
 	registerDaemonRPC(server, record, "History.Read", func(context.Context, struct{}) (History, error) { return h.read(), nil })
-	registerDaemonRPC(server, record, "History.Attach", func(_ context.Context, s Shell) (struct{}, error) {
-		if s.Route == nil || s.Route.Host != s.Host || s.Instance == 0 {
-			return struct{}{}, fmt.Errorf("invalid shell route")
-		}
-		if err := s.Route.validate(); err != nil {
-			return struct{}{}, err
-		}
-		h.Lock()
-		defer h.Unlock()
-		h.Recent = slices.DeleteFunc(h.Recent, func(r Connection) bool { return r.Host == s.Host })
-		h.Recent = prependRecent(h.Recent, *s.Route, 32)
-		h.remove(TaskRef{Host: s.Host, ID: s.Instance})
-		h.observe(s)
-		return struct{}{}, nil
-	})
-	registerDaemonRPC(server, record, "History.Exit", func(_ context.Context, ref TaskRef) (struct{}, error) {
+	registerDaemonRPC(server, record, "History.Exit", func(_ context.Context, ref inventoryRef) (struct{}, error) {
 		h.Lock()
 		defer h.Unlock()
 		h.remove(ref)
 		return struct{}{}, nil
 	})
 	registerDaemonRPC(server, record, "History.Refresh", func(_ context.Context, r hostShells) (struct{}, error) {
+		if err := r.Route.validate(); err != nil {
+			return struct{}{}, err
+		}
 		h.Lock()
 		defer h.Unlock()
-		h.refresh(r)
+		h.Recent = slices.DeleteFunc(h.Recent, func(c Connection) bool { return c.Host == r.Route.Host })
+		h.Recent = prependRecent(h.Recent, r.Route, 32)
+		h.Observed = slices.DeleteFunc(h.Observed, func(s Shell) bool { return s.Host == r.Route.Host })
+		for _, s := range r.Shells {
+			s.Host, s.Route, s.MachineID = r.Route.Host, &r.Route, r.MachineID
+			h.observe(s)
+		}
+		h.dirty = true
 		return struct{}{}, nil
 	})
 	registerDaemonRPC(server, record, "History.Identity", func(_ context.Context, r identityRoute) (bool, error) {
@@ -180,7 +175,7 @@ func prependRecent[Item any](rows []Item, row Item, limit int) []Item {
 }
 
 func forgetShell(host string, id TaskID) error {
-	return historyWrite("History.Exit", TaskRef{Host: host, ID: id}, &struct{}{})
+	return historyWrite("History.Exit", inventoryRef{Host: host, ID: id}, &struct{}{})
 }
 
 // Connection describes only the direct SSH transport. Task identity belongs to Shell.
@@ -203,16 +198,12 @@ func (r Connection) validate() error {
 }
 
 type hostShells struct {
-	Host   string
-	Peer   HostInfo
-	Shells []Shell
+	Route     Connection
+	MachineID string
+	Shells    []Shell
 }
 
-func syncObservedShells(host string, peer HostInfo, shells []Shell) error {
-	return historyWrite("History.Refresh", hostShells{host, peer, shells}, &struct{}{})
-}
-
-func (h *historyStore) remove(ref TaskRef) {
+func (h *historyStore) remove(ref inventoryRef) {
 	h.Observed = slices.DeleteFunc(h.Observed, func(s Shell) bool { return s.Host == ref.Host && s.Instance == ref.ID })
 	h.dirty = true
 }
@@ -224,28 +215,4 @@ func (h *historyStore) observe(s Shell) {
 	s.Hosted = false
 	h.Observed = prependRecent(h.Observed, s, 128)
 	h.dirty = true
-}
-
-// A refresh replaces one destination while retaining locally learned SSH routes.
-func (h *historyStore) refresh(r hostShells) {
-	routes := make(map[TaskID]*Connection)
-	h.Observed = slices.DeleteFunc(h.Observed, func(s Shell) bool {
-		if s.Host != r.Host || !sameObservedHost(s.HostInfo, r.Peer) {
-			return false
-		}
-		routes[s.Instance] = s.Route
-		return true
-	})
-	for _, s := range r.Shells {
-		if s.Instance == 0 || taskHiddenFromInventory(s.State) {
-			continue
-		}
-		s.Host, s.HostInfo, s.Route = r.Host, r.Peer, routes[s.Instance]
-		h.observe(s)
-	}
-	h.dirty = true
-}
-
-func sameObservedHost(a, b HostInfo) bool {
-	return a.User == b.User && a.Address == b.Address && a.Port == b.Port
 }
