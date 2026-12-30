@@ -8,7 +8,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func TestWorkerStartsWithoutConsoleWindow(t *testing.T) {
+func TestWorkerStartsWithoutConsole(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
 	wait, err := startWorker(cmd)
 	if err != nil {
@@ -17,7 +17,7 @@ func TestWorkerStartsWithoutConsoleWindow(t *testing.T) {
 	if err := wait(); err != nil {
 		t.Fatal(err)
 	}
-	if attr := cmd.SysProcAttr; attr == nil || attr.CreationFlags&windows.CREATE_NO_WINDOW == 0 {
-		t.Fatal("PTY worker started without CREATE_NO_WINDOW")
+	if attr := cmd.SysProcAttr; attr == nil || attr.CreationFlags&windows.DETACHED_PROCESS == 0 {
+		t.Fatal("PTY worker started without DETACHED_PROCESS")
 	}
 }
