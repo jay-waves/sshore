@@ -137,7 +137,7 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 		group := rows[start:end]
 		padding := ""
 		for i, r := range group {
-			if r.current || (i > 0 && group[i-1].stack == r.stack) {
+			if i > 0 && group[i-1].stack == r.stack {
 				padding = "   "
 				break
 			}
@@ -166,19 +166,13 @@ func stackMarker(rows []taskTableRow, i int, padding string) string {
 	r := rows[i]
 	above := i > 0 && rows[i-1].stack == r.stack
 	below := i+1 < len(rows) && rows[i+1].stack == r.stack
-	node := "○ "
-	if r.current {
-		node = "● "
-	}
 	switch {
 	case above && below:
-		return "├" + node
+		return "├─ "
 	case above:
-		return "╰" + node
+		return "╰─ "
 	case below:
-		return "╭" + node
-	case r.current:
-		return " " + node
+		return "╭─ "
 	default:
 		return padding
 	}

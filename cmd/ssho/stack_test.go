@@ -44,7 +44,7 @@ func TestListStacks(t *testing.T) {
 		writeListWidth(&out, inv, 0x11, true, width)
 		body := ansi.Strip(out.String())
 		t.Logf("width %d\n%s", width, body)
-		for _, want := range []string{"   00000021", "╭○ 00000031", "├○ 00000041", "╰● 00000011", "╭○ 00000051", "╰○ 00000061"} {
+		for _, want := range []string{"   00000021", "╭─ 00000031", "├─ 00000041", "╰─ 00000011", "╭─ 00000051", "╰─ 00000061"} {
 			_, rest, ok := strings.Cut(body, want)
 			if !ok || strings.HasPrefix(rest, "*") {
 				t.Fatalf("expected %q in %q", want, body)
@@ -58,7 +58,7 @@ func TestListStandaloneShell(t *testing.T) {
 	inv := inventory{Shells: []Shell{{Instance: 0x21, State: taskActive}}}
 	var out bytes.Buffer
 	writeListWidth(&out, inv, 0x21, false, 80)
-	if !strings.Contains(out.String(), "│  ● 00000021 ") {
+	if !strings.Contains(out.String(), "│ 00000021 ") {
 		t.Fatal(out.String())
 	}
 	out.Reset()
