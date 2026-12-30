@@ -131,15 +131,20 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 			{{Text: "HOSTNAME"}, {Text: "OS"}, {Text: "CPU"}, {Text: "UP"}},
 			{{Text: cleanText(info.Hostname)}, {Text: cleanText(info.OS)}, {Text: cleanText(info.Arch)}, {Text: cleanText(info.Uptime)}},
 		}, screenWidth, -1, color)
-		table := [][]termui.TableCell{{{Text: "ID"}, {Text: "TYPE"}, {Text: "STATE"}, {Text: "DETAIL"}}}
-		currentRow := -1
-		for _, r := range rows[start:end] {
-			id := taskDisplayID(r.uid, r.current)
-			if r.position > 0 {
-				id = "╰─▶ " + id
+		group := rows[start:end]
+		padding := ""
+		for i, r := range group {
+			if r.current || (i > 0 && group[i-1].stack == r.stack) {
+				padding = "   "
+				break
 			}
+		}
+		table := [][]termui.TableCell{{{Text: padding + "ID"}, {Text: "TYPE"}, {Text: "STATE"}, {Text: "DETAIL"}}}
+		currentRow := -1
+		for i, r := range group {
 			cells := []termui.TableCell{
-				{Text: id}, {Text: r.kind}, taskStateCell(r.state),
+				{Text: cmp.Or(r.uid, "-"), MutedPrefix: stackMarker(group, i, padding)},
+				{Text: r.kind}, taskStateCell(r.state),
 				{Text: compactTaskDetail(r.detail, -1)},
 			}
 			if r.current {
@@ -152,6 +157,28 @@ func writeListWidth(out io.Writer, inv inventory, current TaskID, color bool, sc
 	}
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, termui.Render(color, termui.Muted, "R running  ·  S waiting  ·  T detached  ·  ? unknown"))
+}
+
+func stackMarker(rows []taskTableRow, i int, padding string) string {
+	r := rows[i]
+	above := i > 0 && rows[i-1].stack == r.stack
+	below := i+1 < len(rows) && rows[i+1].stack == r.stack
+	node := "○ "
+	if r.current {
+		node = "● "
+	}
+	switch {
+	case above && below:
+		return "├" + node
+	case above:
+		return "╰" + node
+	case below:
+		return "╭" + node
+	case r.current:
+		return " " + node
+	default:
+		return padding
+	}
 }
 
 func joinTaskDetails(first, second string) string {

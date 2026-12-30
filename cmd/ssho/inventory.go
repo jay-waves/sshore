@@ -45,17 +45,6 @@ func taskStateCode(state string) string {
 	}
 }
 
-func taskDisplayID(code string, current bool) string {
-	code = cleanText(code)
-	if code == "" {
-		code = "-"
-	}
-	if current {
-		code += "*"
-	}
-	return code
-}
-
 func hostDisplayLabel(host string) string {
 	if host == localInventoryHost {
 		return "local"

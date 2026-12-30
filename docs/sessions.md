@@ -59,7 +59,8 @@ If the foreground process lookup fails, the task ID remains visible. Remote obse
 last sample, marked `seen`. Sampling reads no command arguments and starts no polling loop.
 
 Within each host, pslist groups shell stacks from bottom to top.
-The ╰─▶ marker continues the preceding stack. A screen begins a new group.
+Connected circles mark shells in the same stack. A filled circle (`●`) marks the current shell.
+A screen begins a new group.
 
 ## Detach and reconnect
 

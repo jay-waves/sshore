@@ -55,7 +55,7 @@ ssho screen pi        # Start a shell that survives unexpected disconnects
 `Ctrl+B d` also detaches. A normal shell stays protected until the next successful attach.
 Use Ctrl+B p to return to the previous shell. Ctrl+B s selects a host.
 
-Use `ssho pslist` to see tasks grouped by stack. A `╰─▶` row continues the stack above it.
+Use `ssho pslist` to see tasks grouped by stack. A filled circle (`●`) marks the current shell.
 Use `ssho kill ID` to stop a task. Ending a shell also ends the shells above it
 in the same stack. See [managed sessions](docs/sessions.md).
 

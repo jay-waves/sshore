@@ -9,8 +9,9 @@ import (
 )
 
 type TableCell struct {
-	Text  string
-	Color Color
+	Text        string
+	Color       Color
+	MutedPrefix string
 }
 
 // WriteTable lays out a header and rows. The last column uses the space left
@@ -32,6 +33,9 @@ func WriteTable(out io.Writer, rows [][]TableCell, screenWidth, currentRow int, 
 	for i, row := range rows {
 		for j, cell := range row[:min(len(row), columns)] {
 			cell.Text = CleanText(cell.Text)
+			if cell.MutedPrefix != "" {
+				cell.Text = Render(color && i != currentRow, Muted, CleanText(cell.MutedPrefix)) + cell.Text
+			}
 			width := ansi.StringWidth(cell.Text)
 			cells[i*columns+j] = measuredCell{cell, width}
 			widths[j] = max(widths[j], width)
