@@ -2,11 +2,9 @@
 #include "mount_protocol.hpp"
 #include "unique_fd.hpp"
 #include <boost/capy/cond.hpp>
-#include <boost/capy/io/write.hpp>
 #include <boost/corosio/timeout.hpp>
 #include <chrono>
 #include <csignal>
-#include <cstdio>
 #include <fcntl.h>
 #include <poll.h>
 #include <semaphore>
@@ -15,7 +13,6 @@
 
 namespace ssho {
 namespace {
-using namespace std::chrono_literals;
 
 // Stdio survives SSH reconnects. Only the duplicate belongs to Corosio.
 void attach(csio::posix_stream_descriptor &stream, int fd) {
@@ -25,10 +22,6 @@ void attach(csio::posix_stream_descriptor &stream, int fd) {
     copy.release();
 }
 
-int transferred(error_code ec, usize size) {
-    if (ec == capy::cond::timeout) std::fputs("RPC stream timed out\n", stderr);
-    return ec ? -1 : static_cast<int>(size);
-}
 } // namespace
 
 mount_pipes::mount_pipes(csio::io_context &ctx, bool scopes, std::uintptr_t stop_pipe)
@@ -55,18 +48,6 @@ void mount_pipes::cancel() {
     closed_ = true;
     input_.cancel();
     output_.cancel();
-}
-
-task<int> mount_pipes::read(void *data, u32 size) {
-    if (closed_) co_return -1;
-    auto [ec, n] = co_await csio::timeout(input_.read_some(capy::mutable_buffer(data, size)), 30s);
-    co_return transferred(ec, n);
-}
-
-task<int> mount_pipes::write(const void *data, u32 size) {
-    if (closed_) co_return -1;
-    auto [ec, n] = co_await csio::timeout(capy::write(output_, capy::const_buffer(data, size)), 30s);
-    co_return transferred(ec, n);
 }
 
 task<bool> mount_pipes::activity(int timeout_ms) {

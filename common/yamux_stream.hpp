@@ -23,6 +23,8 @@ template <capy::Stream Transport>
 class multiplexer final {
 public:
     class stream final {
+        static task<results<std::size_t>> empty_transfer() { co_return {error_code{}, 0}; }
+
     public:
         stream(multiplexer &multiplexer, uint32_t id) : multiplexer_(multiplexer), id_(id) {}
 
@@ -36,7 +38,7 @@ public:
         }
 
         task<results<std::size_t>> read_some(capy::mutable_buffer buffer) {
-            co_return co_await multiplexer_.read(
+            return multiplexer_.read(
                 id_, {static_cast<octet *>(buffer.data()), buffer.size()});
         }
 
@@ -47,12 +49,12 @@ public:
             while (it != end && capy::mutable_buffer(*it).size() == 0)
                 ++it;
             if (it == end)
-                co_return {error_code{}, 0};
-            co_return co_await read_some(capy::mutable_buffer(*it));
+                return empty_transfer();
+            return read_some(capy::mutable_buffer(*it));
         }
 
         task<results<std::size_t>> write_some(capy::const_buffer buffer) {
-            co_return co_await multiplexer_.write(
+            return multiplexer_.write(
                 id_, {static_cast<const octet *>(buffer.data()), buffer.size()});
         }
 
@@ -63,8 +65,8 @@ public:
             while (it != end && capy::const_buffer(*it).size() == 0)
                 ++it;
             if (it == end)
-                co_return {error_code{}, 0};
-            co_return co_await write_some(capy::const_buffer(*it));
+                return empty_transfer();
+            return write_some(capy::const_buffer(*it));
         }
 
         task<results<>> write_datagram(bytes_view packet, deadline expires) {

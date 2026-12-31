@@ -2,7 +2,10 @@
 #include "coroutines.hpp"
 #include <cstdint>
 #include <stop_token>
-#ifndef _WIN32
+#include <boost/capy/buffers.hpp>
+#ifdef _WIN32
+#include <boost/capy/ex/immediate.hpp>
+#else
 #include <boost/corosio/posix_stream_descriptor.hpp>
 #endif
 
@@ -35,8 +38,15 @@ class mount_pipes {
 
 public:
     mount_pipes(csio::io_context &, bool scopes, std::uintptr_t stop_pipe);
-    task<int> read(void *, u32);
-    task<int> write(const void *, u32);
+#ifdef _WIN32
+    bool closed() const { return mount_stream_failed(); }
+    capy::immediate<results<usize>> read_some(capy::mutable_buffer);
+    capy::immediate<results<usize>> write_some(capy::const_buffer);
+#else
+    bool closed() const { return closed_; }
+    auto read_some(capy::mutable_buffer buffer) { return input_.read_some(buffer); }
+    auto write_some(capy::const_buffer buffer) { return output_.write_some(buffer); }
+#endif
     bool wait(std::stop_token, int timeout_ms);
     bool scope_line(str &line);
     void cancel();

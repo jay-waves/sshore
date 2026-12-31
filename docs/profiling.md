@@ -78,6 +78,26 @@ lack an end event. Unmatched starts are discarded when tracing stops. The histog
 includes wall time across coroutine suspension. Use perf for on-CPU samples and
 Heaptrack for allocation stacks. Recheck throughput in Release.
 
+### Inspecting coroutine call paths
+
+Sample the worker while the benchmark runs. Stop collection before the worker exits so
+bpftrace can resolve its symbols. Use a build with frame pointers for deeper user stacks.
+
+```sh
+sudo bpftrace -e "profile:hz:497 /pid == $pid/ { @[ustack(24)] = count(); }"
+```
+
+A sample shows the running stack. A suspended coroutine can resume on a different stack.
+Use the USDT operation IDs above to follow work across suspensions. Check coroutine symbols
+with `nm -C` and use Heaptrack to measure allocations.
+
+- [Mount](../mount/mount_loop.hpp) schedules each RPC batch or event read. The RPC codec
+  completes frames and the pipe adapter issues individual descriptor operations.
+- [Tunnel](../tunnel/tunnel_loop.hpp) runs the multiplexer and local service together.
+  The [relay](../tunnel/tunnel_relay.hpp) completes each payload write to a logical stream.
+  [Yamux](../common/yamux_io.hpp) separately writes framed data to the physical transport.
+  Flow control can split a payload across frames, so both write loops are needed.
+
 ## Tunnel workers
 
 Build the [native tunnel benchmark](benchmark.md#native-ssh-tunnel) in the development tree

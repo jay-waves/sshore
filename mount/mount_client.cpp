@@ -4,9 +4,7 @@
 #include "mount_prefetch.hpp"
 #include "fs_rpc_client.hpp"
 #include "ssh_channel_stream.hpp"
-#include <boost/capy/when_any.hpp>
 #include <semaphore>
-#include <boost/corosio/delay.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -48,10 +46,6 @@ struct mount_stream {
     mount_pipes &pipes;
     mount_reader *reader{};
 
-    task<int> input(void *data, u32 size) {
-        return reader ? reader(pipes, data, size) : pipes.read(data, size);
-    }
-
     void cancel() {
         if (channel) channel->cancel();
         else pipes.cancel();
@@ -67,7 +61,17 @@ struct mount_stream {
         capy::mutable_buffer b(*capy::buffer_sequence_begin(buffers));
         if (pending.empty()) {
             bool direct = b.size() >= buffer.size();
-            int n = co_await input(direct ? b.data() : buffer.data(), u32(direct ? b.size() : buffer.size()));
+            auto *data = direct ? b.data() : buffer.data();
+            auto size = u32(direct ? b.size() : buffer.size());
+            int n;
+            if (reader) {
+                n = co_await reader(pipes, data, size);
+            } else {
+                if (pipes.closed()) co_return {std::make_error_code(std::errc::operation_canceled), 0};
+                auto [ec, count] = co_await pipes.read_some({data, size});
+                if (ec) co_return {ec, 0};
+                n = static_cast<int>(count);
+            }
             if (n <= 0) co_return {std::make_error_code(std::errc::io_error), 0};
             if (direct) co_return {error_code{}, usize(n)};
             pending = {buffer.data(), usize(n)};
@@ -79,15 +83,14 @@ struct mount_stream {
     task<results<usize>> write_some(const auto &buffers) {
         if (channel) co_return co_await channel->write_some(buffers);
         capy::const_buffer b(*capy::buffer_sequence_begin(buffers));
-        int n = co_await pipes.write(b.data(), u32(b.size()));
-        if (n <= 0)
-            co_return {std::make_error_code(std::errc::io_error), 0};
-        co_return {error_code{}, usize(n)};
+        if (pipes.closed()) co_return {std::make_error_code(std::errc::operation_canceled), 0};
+        co_return co_await pipes.write_some(b);
     }
 };
 } // namespace
 
 struct mount_client::connection {
+    mount_loop &runner;
     mount_stream stream;
     rpc::client<mount_stream> peer;
     std::atomic_bool failed{};
@@ -95,23 +98,10 @@ struct mount_client::connection {
     std::atomic<usize> pending{};
     connection(mount_client &owner, mount_loop &loop, ssh_channel_stream *channel,
                mount_reader *reader = nullptr)
-        : stream{channel, loop.pipes, reader, {}, {}},
+        : runner(loop), stream{channel, loop.pipes, reader, {}, {}},
           peer(stream, [&owner](str_view dir) { owner.changed(dir); }) {}
 
-    // when_any races successful completions. A transport error must also
-    // finish immediately so reconnect does not wait for the deadline.
-    static task<results<>> complete(task<results<>> work, error_code &result) {
-        auto [ec] = co_await std::move(work);
-        result = ec;
-        co_return {error_code{}};
-    }
-    task<results<>> bounded(task<results<>> work) {
-        error_code ec;
-        auto winner = co_await capy::when_any(complete(std::move(work), ec), csio::delay(30s));
-        if (winner.index() != 1) co_return {std::make_error_code(std::errc::timed_out)};
-        co_return {ec};
-    }
-    bool drive(csio::io_context &context, auto make_work, session_queue::lease *owner = nullptr,
+    bool drive(auto make_work, session_queue::lease *owner = nullptr,
                usize count = 1) {
         // Admission runs under the session lock. Mutations and handle lifetime
         // changes drain earlier reads; completions never need that lock.
@@ -122,7 +112,7 @@ struct mount_client::connection {
         std::binary_semaphore done{0};
         pending += count;
         try {
-            capy::run_async(context.get_executor(), [this, count, &done](auto result) noexcept {
+            runner.submit_rpc(make_work, stream.channel != nullptr, [this, count, &done](auto result) noexcept {
                 bool error;
                 if constexpr (std::is_same_v<decltype(result), std::exception_ptr>)
                     error = bool(result);
@@ -135,7 +125,7 @@ struct mount_client::connection {
                 pending -= count;
                 pending.notify_all();
                 done.release();
-            })(stream.channel ? bounded(make_work()) : make_work());
+            });
         } catch (...) {
             pending -= count;
             throw;
@@ -153,13 +143,13 @@ bool mount_client::over_ssh() const noexcept {
 
 mount_client::mount_client(mount_loop &loop, ssh_channel_stream &channel,
                            const str &path, bool rw, str_view scope)
-    : context(loop.context), wire(std::make_unique<connection>(*this, loop, &channel)), writable(rw) {
+    : wire(std::make_unique<connection>(*this, loop, &channel)), writable(rw) {
     if (!valid_mount_root(path)) throw std::invalid_argument("Invalid mount root");
     initialize("S" + str(scope) + (rw ? "w" : "r") + path);
 }
 
 mount_client::mount_client(mount_loop &loop, mount_reader *reader)
-    : context(loop.context), wire(std::make_unique<connection>(*this, loop, nullptr, reader)), writable(false) {
+    : wire(std::make_unique<connection>(*this, loop, nullptr, reader)), writable(false) {
     initialize("peer");
 }
 
@@ -174,7 +164,7 @@ int mount_client::exchange(std::span<request> batch, const callback &consume, se
         r.finish();
     };
     auto work = [&] { return wire->peer.exchange(batch, receive, !over_ssh()); };
-    return wire->drive(context, work, over_ssh() && writable ? owner : nullptr, batch.size()) ? 0 : -EIO;
+    return wire->drive(work, over_ssh() && writable ? owner : nullptr, batch.size()) ? 0 : -EIO;
 }
 
 int mount_client::call(request req, const callback &consume) {
@@ -199,7 +189,7 @@ bool mount_client::poll_events() {
     for (usize i = 0; i < 2 * watch_limit; ++i) {
         int ready = wire->stream.available();
         if (!ready) return true;
-        if (ready < 0 || !wire->drive(context, [&] { return wire->peer.read_event(); })) return false;
+        if (ready < 0 || !wire->drive([&] { return wire->peer.read_event(); })) return false;
     }
     invalidate({});
     return true;

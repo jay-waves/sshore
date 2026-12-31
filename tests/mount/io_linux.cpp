@@ -1,4 +1,5 @@
 #include "mount_loop.hpp"
+#include "pipe_read.hpp"
 #include "unique_fd.hpp"
 #include <doctest/doctest.h>
 #include <chrono>
@@ -29,7 +30,7 @@ std::future<int> read_byte(mount_loop &loop, char &byte) {
     auto result = std::make_shared<std::promise<int>>();
     auto future = result->get_future();
     capy::run_async(loop.context.get_executor(), [result](int n) { result->set_value(n); },
-                    [result](std::exception_ptr e) { result->set_exception(e); })(loop.pipes.read(&byte, 1));
+                    [result](std::exception_ptr e) { result->set_exception(e); })(read_pipe(loop.pipes, &byte, 1));
     return future;
 }
 

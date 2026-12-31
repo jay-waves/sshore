@@ -33,7 +33,6 @@ struct attribute_update {
 };
 
 class mount_client {
-    csio::io_context &context;
     bool over_ssh() const noexcept;
     struct connection;
     box<connection> wire;

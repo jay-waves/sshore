@@ -14,7 +14,7 @@ first forwards one length-prefixed task record. The [remote service](../cmd/ssho
 leases that identity from its account daemon and passes stdin and stdout directly to
 `ssho-mount`. An unmanaged export starts `ssho-mount` directly without a task record.
 
-Each reverse stdio transfer has a 30-second deadline. Closing the control pipe interrupts
+Closing the control pipe interrupts
 pending I/O. Once mounted, MOUNTED announces the local path on the same stream.
 
 ## Operation mapping
@@ -71,8 +71,11 @@ Direct writable reads and
 stat calls release the queue while waiting. One writer and one reader route frames
 by request ID. Mutations and close drain outstanding calls. Pipes and read-only
 sessions retain serial admission. Create the root task inside
-the call to the Capy launcher so the frame uses its recycling allocator. SSH operations use an
-asynchronous deadline. Reverse mount transfers have individual timeouts.
+the call to the Capy launcher so the frame uses its recycling allocator. The loop sets one 30-second
+deadline per SSH or Linux pipe exchange, including all requests in a batch, or per event read.
+Partial progress does not restart it. Windows stdio retains its 30-second native transfer timeout.
+The [RPC writer](../mount/fs_rpc_client.hpp) completes each frame across partial writes.
+The [pipe adapter](../mount/mount_io.hpp) submits one descriptor operation at a time.
 
 On Windows, native RPC workers require overlapped pipe handles. The
 [launcher](../internal/sys/pipe_windows.go) creates a connected pipe with an overlapped worker

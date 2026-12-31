@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include "mount_process.hpp"
 #include "mount_loop.hpp"
+#include "pipe_read.hpp"
 #include "mount_client.hpp"
 #include "ssh_client.hpp"
 #include "fs_rpc.hpp"
@@ -39,7 +40,7 @@ task<int> reset_before_list(mount_pipes &pipes, void *dst, u32 size) {
     auto frame = [&pipes]() -> task<str> {
         str bytes(4, 0);
         for (usize pos = 0; pos < bytes.size();) {
-            int n = co_await pipes.read(bytes.data() + pos, u32(bytes.size() - pos));
+            int n = co_await read_pipe(pipes, bytes.data() + pos, u32(bytes.size() - pos));
             if (n <= 0) throw std::runtime_error("incomplete RPC frame");
             pos += n;
             if (pos == 4) {

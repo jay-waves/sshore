@@ -121,12 +121,16 @@ mount_pipes::mount_pipes(csio::io_context &, bool scopes, std::uintptr_t stop_pi
     if (!scopes) start_mount_stream(stop_pipe);
 }
 
-task<int> mount_pipes::read(void *data, u32 size) {
-    co_return read_mount_stream(data, size);
+capy::immediate<results<usize>> mount_pipes::read_some(capy::mutable_buffer b) {
+    int n = read_mount_stream(b.data(), u32(b.size()));
+    if (n <= 0) return {{std::make_error_code(std::errc::io_error), 0}};
+    return capy::ready(usize(n));
 }
 
-task<int> mount_pipes::write(const void *data, u32 size) {
-    co_return write_mount_stream(data, size, nullptr, 0) ? -1 : static_cast<int>(size);
+capy::immediate<results<usize>> mount_pipes::write_some(capy::const_buffer b) {
+    if (write_mount_stream(b.data(), u32(b.size()), nullptr, 0))
+        return {{std::make_error_code(std::errc::io_error), 0}};
+    return capy::ready(b.size());
 }
 
 bool mount_pipes::wait(std::stop_token stop, int timeout_ms) {
