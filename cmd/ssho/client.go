@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"time"
 
 	"github.com/jay-waves/sshore/internal/term"
@@ -192,6 +193,7 @@ func attach(c net.Conn, request *frame) error {
 		return nil
 	}
 	var wake <-chan time.Time
+	var resizeDue <-chan time.Time
 	var deadline time.Time
 	for {
 		if next := prediction.Deadline(); next != deadline {
@@ -213,7 +215,20 @@ func attach(c net.Conn, request *frame) error {
 		case err := <-failed:
 			return err
 		case <-resize:
-			window = size("resize")
+			// ConPTY can repaint the entire screen for every intermediate size.
+			// Keep processing input and output while the window is being dragged.
+			var delay time.Duration
+			if runtime.GOOS == "windows" {
+				delay = 60 * time.Millisecond
+			}
+			resizeDue = time.After(delay)
+		case <-resizeDue:
+			resizeDue = nil
+			next := size("resize")
+			if next.Cols == window.Cols && next.Rows == window.Rows {
+				continue
+			}
+			window = next
 			if err := writeFull(output, prediction.Resize(window.Cols)); err != nil {
 				return err
 			}

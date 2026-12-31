@@ -160,8 +160,10 @@ func TestWindowsConPTY(t *testing.T) {
 			connectedID(t, wait)
 			send("watch-size 143x31\r")
 			wait("SIZE_READY")
-			if err := terminal.Resize(143, 31); err != nil {
-				t.Fatal(err)
+			for cols := 120; cols <= 143; cols++ {
+				if err := terminal.Resize(cols, 31); err != nil {
+					t.Fatal(err)
+				}
 			}
 			wait("SIZE_MATCH")
 			send("ping\r")
