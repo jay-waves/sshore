@@ -19,6 +19,8 @@ struct unique_fd {
         return *this;
     }
     ~unique_fd() { if (value >= 0) ::close(value); }
+    int get() const noexcept { return value; }
+    explicit operator bool() const noexcept { return value >= 0; }
     int release() { return std::exchange(value, -1); }
 };
 } // namespace ssho

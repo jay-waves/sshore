@@ -1,5 +1,6 @@
 #include "profile.hpp"
 #include "ssh_client.hpp"
+#include <format>
 #include <algorithm>
 #include <fcntl.h>
 #include "stdio_stream.hpp"
@@ -79,11 +80,11 @@ int run_mount(int argc, char **argv) {
         throw std::invalid_argument("Unexpected argument");
     for (const auto &arg : args.arguments()) {
         if (args.count(arg.key()) > 1 && arg.key() != "host-key-sha256")
-            throw std::invalid_argument("Duplicate --" + arg.key());
+            throw std::invalid_argument(std::format("Duplicate --{}", arg.key()));
     }
     auto required = [&](const std::string &name) {
         if (!args.count(name) || args[name].as<std::string>().empty())
-            throw std::invalid_argument("Missing --" + name);
+            throw std::invalid_argument(std::format("Missing --{}", name));
         return args[name].as<std::string>();
     };
     worker_profile summary("ssho-mount");
@@ -127,9 +128,10 @@ int run_mount(int argc, char **argv) {
         mount_loop loop(context, mount_loop::mode::scopes);
         ssho::mount_client remote(loop, channel, requested, writable, key);
         const auto &hostname = remote.remote_hostname();
-        const auto peer = "prepare " + hostname + " " + channel.remote_endpoint().address().to_string()
-            + (remote.uses_windows_paths() ? " windows\n" : " unix\n") + remote.remote_home();
-        const auto description = peer + "\n" + remote.remote_root();
+        const auto peer = std::format("prepare {} {} {}\n{}", hostname,
+            channel.remote_endpoint().address().to_string(),
+            remote.uses_windows_paths() ? "windows" : "unix", remote.remote_home());
+        const auto description = std::format("{}\n{}", peer, remote.remote_root());
         if (!ready) {
             identity = peer;
             scopes.at(key) = remote.remote_root();

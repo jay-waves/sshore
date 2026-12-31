@@ -59,7 +59,7 @@ dir dir::open(const fs::path &path) {
     if (!GetFileInformationByHandleEx(h.get(), FileBasicInfo, &info, sizeof info))
         throw std::system_error(GetLastError(), std::system_category());
     if (!(info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-        throw std::system_error(std::make_error_code(std::errc::not_a_directory));
+        throw std::system_error(errors::not_a_directory);
     return dir(std::move(h));
 }
 
@@ -358,7 +358,7 @@ struct directory_watches::state {
         if (!remove.empty())
             watches.erase(str(remove));
         if (watches.size() >= watch_limit && !watches.contains(name))
-            throw std::system_error(std::make_error_code(std::errc::no_buffer_space));
+            throw std::system_error(errors::no_buffer_space);
         watches.insert_or_assign(name, std::make_unique<subscription>(dir, active));
     }
 

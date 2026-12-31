@@ -20,7 +20,6 @@ class tunnel_start {
     using stream = typename Mux::stream;
     opt<stream> pending;
     static constexpr u8 version = 1;
-    static error_code invalid() { return std::make_error_code(std::errc::protocol_error); }
 
     task<results<>> exchange(Mux &mux, tunnel_role local, tunnel_setup &setup) {
         const bool initiating = setup.profile != 0;
@@ -36,21 +35,21 @@ class tunnel_start {
             if (reverse) {
                 store_uint(packet.data() + 3, setup.slot);
                 if (!valid_resource(setup.resource))
-                    co_return {invalid()};
+                    co_return {errors::protocol_error};
                 setup.resource.copy(reinterpret_cast<char *>(packet.data() + 5), 64);
             } else {
                 store_uint(packet.data() + 3, setup.target);
             }
             auto channel = mux.open_stream(std::as_bytes(std::span(packet).first(size)));
             if (channel.id() != 1)
-                co_return {invalid()};
+                co_return {errors::protocol_error};
             arr<u8, 3> ack{};
             auto [error, n] = co_await capy::read(channel, capy::mutable_buffer(ack.data(), ack.size()));
             if (error || n != ack.size() || ack[0] != version)
-                co_return {error ? error : invalid()};
+                co_return {error ? error : errors::protocol_error};
             const auto slot = load_uint<u16>(ack.data() + 1);
             if (slot == 65535 || reverse != (slot != 0) || (reverse && setup.slot && setup.slot != slot))
-                co_return {invalid()};
+                co_return {errors::protocol_error};
             if (reverse)
                 setup.slot = slot;
             co_return {error_code{}};
@@ -58,22 +57,22 @@ class tunnel_start {
 
         auto [error, channel] = co_await mux.accept_stream();
         if (error || channel.id() != 1)
-            co_return {error ? error : invalid()};
+            co_return {error ? error : errors::protocol_error};
         auto [ec, n] = co_await capy::read(channel, capy::mutable_buffer(packet.data(), size));
         if (ec || n != size || packet[0] != version || packet[1] != u8(local) ||
             packet[2] < 1 || packet[2] > 4)
-            co_return {ec ? ec : invalid()};
+            co_return {ec ? ec : errors::protocol_error};
         setup.profile = packet[2];
         if (reverse) {
             setup.slot = load_uint<u16>(packet.data() + 3);
             str_view key(reinterpret_cast<const char *>(packet.data() + 5), 64);
             if (setup.slot == 65535 || !valid_resource(key))
-                co_return {invalid()};
+                co_return {errors::protocol_error};
             setup.resource = key;
         } else {
             setup.target = load_uint<u32>(packet.data() + 3);
             if (!valid_target(setup.target))
-                co_return {invalid()};
+                co_return {errors::protocol_error};
         }
         pending.emplace(std::move(channel));
         co_return {error_code{}};
@@ -89,7 +88,7 @@ public:
             if (announced && *announced)
                 co_return {error_code{}};
             if (!(std::cout << "READY " << tunnel_ip(slot) << std::endl))
-                co_return {std::make_error_code(std::errc::broken_pipe)};
+                co_return {errors::broken_pipe};
             if (announced)
                 *announced = true;
             co_return {error_code{}};
@@ -98,7 +97,7 @@ public:
         store_uint(ack.data() + 1, slot);
         auto [ec, n] = co_await capy::write(*pending, capy::const_buffer(ack.data(), ack.size()));
         if (ec || n != ack.size())
-            co_return {ec ? ec : invalid()};
+            co_return {ec ? ec : errors::protocol_error};
         pending->close_write();
         pending.reset();
         co_return {error_code{}};

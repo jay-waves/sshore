@@ -13,7 +13,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Match the private launch offer in common/vsock.cpp. The listener is single-use.
+// Match the private launch offer in common/vsock_offer.hpp. The listener is single-use.
 func AcceptHost() (net.Conn, error) {
 	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {

@@ -50,7 +50,7 @@ struct udp_association final {
             const auto deadline = active + std::chrono::minutes(1);
             if (steady_clock::now() >= deadline) {
                 closed = true;
-                co_return {std::make_error_code(std::errc::timed_out)};
+                co_return {errors::timed_out};
             }
             auto [error] = co_await csio::delay(deadline);
             if (error)
@@ -135,16 +135,16 @@ task<results<>> read_udp_replies(auto &stream, capture_type &capture, udp_associ
 
 task<results<>> open_flow(auto &stream, uint8_t kind, uint16_t port) {
     if (!stream.id())
-        co_return {std::make_error_code(std::errc::connection_aborted)};
+        co_return {errors::connection_aborted};
     arr<uint8_t, 3> request{kind};
     store_uint(request.data() + 1, port);
     auto [error, written] = co_await capy::write(stream, capy::const_buffer(request.data(), request.size()));
     if (error || written != request.size())
-        co_return {error ? error : std::make_error_code(std::errc::io_error)};
+        co_return {error ? error : errors::io_error};
     uint8_t status = 1;
     auto [reply_error, count] = co_await capy::read(stream, capy::mutable_buffer(&status, 1));
     if (reply_error || count != 1 || status)
-        co_return {reply_error ? reply_error : std::make_error_code(std::errc::connection_refused)};
+        co_return {reply_error ? reply_error : errors::connection_refused};
     co_return {error_code{}};
 }
 

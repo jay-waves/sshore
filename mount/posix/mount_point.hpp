@@ -1,5 +1,6 @@
 #pragma once
 
+#include <format>
 #include <cerrno>
 #include <cstdlib>
 #include <filesystem>
@@ -18,7 +19,7 @@ class mount_directory {
         struct stat info{};
         if (::lstat(dir.c_str(), &info) || !S_ISDIR(info.st_mode) ||
             info.st_uid != ::geteuid() || (info.st_mode & 0022))
-            throw std::runtime_error("Unsafe mount directory: " + dir.string());
+            throw std::runtime_error(std::format("Unsafe mount directory: {}", dir.string()));
         return info;
     }
 
@@ -48,9 +49,9 @@ public:
         else if (errno != EEXIST)
             throw std::system_error(errno, std::generic_category(), point.string());
         if (inspect(point).st_dev != device)
-            throw std::runtime_error("Path crosses another mount: " + point.string());
+            throw std::runtime_error(std::format("Path crosses another mount: {}", point.string()));
         if (!fs::is_empty(point))
-            throw std::runtime_error("Mount directory is occupied: " + point.string());
+            throw std::runtime_error(std::format("Mount directory is occupied: {}", point.string()));
         return point;
     }
 };

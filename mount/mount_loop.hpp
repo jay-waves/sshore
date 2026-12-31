@@ -30,7 +30,7 @@ public:
 private:
     // Bound the entire exchange, including fragmented frames and writer admission.
     task<results<>> rpc_work(task<results<>> work, bool ssh) {
-        if (pipes.closed()) co_return {std::make_error_code(std::errc::operation_canceled)};
+        if (pipes.closed()) co_return {errors::operation_canceled};
         auto [ec] = co_await csio::timeout(std::move(work), std::chrono::seconds(30));
         if (!ssh && ec == capy::cond::timeout) std::fputs("RPC stream timed out\n", stderr);
         co_return {ec};

@@ -32,13 +32,13 @@ task<results<usize>> read_udp_frame(auto &stream, std::span<u8> packet) {
     arr<u8, 2> header{};
     auto [error, count] = co_await capy::read(stream, capy::mutable_buffer(header.data(), header.size()));
     if (error || count != header.size())
-        co_return {error ? error : std::make_error_code(std::errc::protocol_error), 0};
+        co_return {error ? error : errors::protocol_error, 0};
     const usize size = load_uint<u16>(header.data());
     if (size > packet.size())
-        co_return {std::make_error_code(std::errc::message_size), 0};
+        co_return {errors::message_size, 0};
     auto [read_error, received] = co_await capy::read(stream, capy::mutable_buffer(packet.data(), size));
     if (read_error || received != size)
-        co_return {read_error ? read_error : std::make_error_code(std::errc::protocol_error), 0};
+        co_return {read_error ? read_error : errors::protocol_error, 0};
     co_return {error_code{}, size};
 }
 
@@ -76,7 +76,7 @@ task<results<>> copy_socket_to_stream(Socket &socket, Stream &stream, relay_shut
         auto [write_error, written] =
             co_await capy::write(stream, capy::const_buffer(buffer.data(), count));
         if (write_error || written != count) {
-            co_return {write_error ? write_error : std::make_error_code(std::errc::io_error)};
+            co_return {write_error ? write_error : errors::io_error};
         }
         SSHO_PROBE(end, tcp_relay, 0, stream.id(), written);
     }
@@ -100,7 +100,7 @@ task<results<>> copy_stream_to_socket(Socket &socket, Stream &stream, relay_shut
         auto [write_error, written] =
             co_await capy::write(socket, capy::const_buffer(buffer.data(), count));
         if (write_error || written != count) {
-            co_return {write_error ? write_error : std::make_error_code(std::errc::io_error)};
+            co_return {write_error ? write_error : errors::io_error};
         }
         SSHO_PROBE(end, tcp_relay, 1, stream.id(), written);
     }

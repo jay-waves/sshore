@@ -2,7 +2,7 @@
 
 #include "tunnel_main.hpp"
 #include "tunnel_server.hpp"
-#include "vsock.hpp"
+#include "linux/vsock.hpp"
 #include <boost/corosio/posix_stream_descriptor.hpp>
 
 namespace ssho {

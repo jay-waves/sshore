@@ -18,7 +18,7 @@ class pool_backend {
     using path = std::filesystem::path;
     using lease = box<FILE, decltype([](FILE *f) { fclose(f); })>;
     static path state_dir() {
-        auto dir = "/tmp/ssho-tunnel-" + std::to_string(geteuid());
+        auto dir = std::format("/tmp/ssho-tunnel-{}", geteuid());
         struct stat st{};
         if ((mkdir(dir.c_str(), 0700) && errno != EEXIST) || lstat(dir.c_str(), &st) ||
             !S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077))

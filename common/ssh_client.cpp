@@ -2,7 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include "ssh_client.hpp"
 #include "byte_order.hpp"
-#include <wolfssh/ssh.h>
+#include "ssh_socket.hpp"
 #include <wolfssl/wolfcrypt/hash.h>
 #include <wolfssl/wolfcrypt/coding.h>
 #include <algorithm>
@@ -17,28 +17,8 @@
 #include <boost/corosio/connect.hpp>
 #include <boost/corosio/resolver.hpp>
 #include <spdlog/spdlog.h>
-#ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <arpa/inet.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <poll.h>
-#include <netinet/tcp.h>
-#endif
-namespace ssho {
-void initialize_network() {
-#ifdef _WIN32
-    static const int status = [] {
-        WSADATA data{};
-        return WSAStartup(MAKEWORD(2, 2), &data);
-    }();
-    if (status)
-        throw std::runtime_error("winsock initialization failed");
-#endif
-}
 
+namespace ssho {
 bool parse_port(std::string_view text, u16 *port) {
     unsigned value = 0;
     const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
@@ -116,12 +96,7 @@ bool configure_ssh_session(ssh_session ssh, csio::tcp_socket &socket) {
     set(integer<IPPROTO_TCP, TCP_KEEPINTVL>{5});
     set(integer<IPPROTO_TCP, TCP_KEEPCNT>{3});
     const auto fd = static_cast<WS_SOCKET_T>(socket.native_handle());
-#ifdef _WIN32
-    u_long mode = 1;
-    if (ioctlsocket(fd, FIONBIO, &mode)) return false;
-#else
-    if (fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) < 0) return false;
-#endif
+    if (!set_nonblocking(fd)) return false;
     if (wolfSSH_SetAlgoListKey(ssh, signature_algorithm) ||
         wolfSSH_SetAlgoListKex(ssh, "mlkem768x25519-sha256") ||
         wolfSSH_SetAlgoListCipher(ssh, "chacha20-poly1305@openssh.com") ||
@@ -227,18 +202,6 @@ struct ssh_credentials {
     } catch (...) { return WOLFSSH_USERAUTH_FAILURE; }
 };
 } // namespace
-
-bool wait_ssh(ssh_session session, bool write, int timeout) {
-#ifdef _WIN32
-    WSAPOLLFD p{wolfSSH_get_fd(session), short(write ? POLLOUT : POLLIN), 0};
-    return WSAPoll(&p, 1, timeout) > 0;
-#else
-    pollfd p{wolfSSH_get_fd(session), short(write ? POLLOUT : POLLIN), 0};
-    int rc;
-    do { rc = poll(&p, 1, timeout); } while (rc < 0 && errno == EINTR);
-    return rc > 0;
-#endif
-}
 
 static constexpr int next_identity = -1001;
 

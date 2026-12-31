@@ -13,8 +13,10 @@
 namespace ssho::fio {
 #ifdef _WIN32
 using owner = wil::unique_hfile;
+using marker_handle = wil::unique_handle;
 #else
 using owner = unique_fd;
+using marker_handle = unique_fd;
 #endif
 
 struct metadata {
@@ -29,11 +31,7 @@ protected:
 public:
     fd() = default;
     explicit fd(owner h) : resource(std::move(h)) {}
-#ifdef _WIN32
-    HANDLE get() const noexcept { return resource.get(); }
-#else
-    int get() const noexcept { return resource.value; }
-#endif
+    auto get() const noexcept { return resource.get(); }
     metadata stat() const;
 };
 
@@ -74,21 +72,11 @@ inline file open_file(const dir &root, const std::filesystem::path &name, access
 // One exporter can grant short read leases for a local file. A competing
 // writer signals the holder without locking any byte of the user's file.
 class read_claim {
-#ifdef _WIN32
-    wil::unique_handle marker;
-#else
-    unique_fd marker;
-#endif
+    marker_handle marker;
 public:
     const file_key key;
     read_claim(file_key, bool writing);
     bool available() const noexcept;
-    bool owned() const noexcept {
-#ifdef _WIN32
-        return bool(marker);
-#else
-        return marker.value >= 0;
-#endif
-    }
+    bool owned() const noexcept { return bool(marker); }
 };
 } // namespace ssho::fio

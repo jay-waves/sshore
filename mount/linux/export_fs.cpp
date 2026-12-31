@@ -1,4 +1,5 @@
 #include "export_fs.hpp"
+#include <format>
 #include <fcntl.h>
 #include <linux/openat2.h>
 #include <sys/stat.h>
@@ -49,7 +50,7 @@ dir dir::open(const fs::path &path) {
 }
 
 fs::path dir::current_path() const {
-    return fs::read_symlink("/proc/self/fd/" + std::to_string(get()));
+    return fs::read_symlink(std::format("/proc/self/fd/{}", get()));
 }
 
 metadata fd::stat() const {
@@ -57,7 +58,7 @@ metadata fd::stat() const {
     if (statx(get(), "", AT_EMPTY_PATH, STATX_MODE | STATX_TYPE | STATX_SIZE |
               STATX_ATIME | STATX_MTIME, &st)) fail();
     if (!S_ISREG(st.stx_mode) && !S_ISDIR(st.stx_mode) && !S_ISLNK(st.stx_mode))
-        throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
+        throw std::system_error(errors::operation_not_supported);
     return {st.stx_size, st.stx_mode & (S_IFMT | 0777u),
             u32(st.stx_atime.tv_sec), u32(st.stx_mtime.tv_sec)};
 }
@@ -74,14 +75,14 @@ expected<usize> file::read(u64 offset, std::span<char> buffer) const noexcept {
 
 void file::write(u64 offset, str_view data, bool append) const {
     if (!append && (offset > INT64_MAX || data.size() > INT64_MAX - offset))
-        throw std::system_error(std::make_error_code(std::errc::invalid_argument));
+        throw std::system_error(errors::invalid_argument);
     while (!data.empty()) {
         iovec buf{const_cast<char *>(data.data()), data.size()};
         auto n = append ? pwritev2(get(), &buf, 1, 0, RWF_APPEND)
                         : pwrite(get(), data.data(), data.size(), off_t(offset));
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) fail();
-        if (!n) throw std::system_error(std::make_error_code(std::errc::io_error));
+        if (!n) throw std::system_error(errors::io_error);
         data.remove_prefix(n);
         offset += n;
     }
@@ -132,7 +133,7 @@ owner open_child(const dir &root, const std::filesystem::path &name, access mode
         if (statx(fd, "", AT_EMPTY_PATH, STATX_TYPE, &st))
             throw std::system_error(errno, std::generic_category());
         if (!S_ISREG(st.stx_mode))
-            throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
+            throw std::system_error(errors::operation_not_supported);
     }
     return result;
 }

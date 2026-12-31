@@ -77,7 +77,7 @@ int run_tunnel_loop(csio::io_context &context, Transport &transport, yamux::role
             } catch (...) {
                 spdlog::error("Tunnel session failed with an unknown exception");
             }
-            co_return {error_code{}, std::make_error_code(std::errc::io_error)};
+            co_return {error_code{}, errors::io_error};
         };
         auto outcome = co_await capy::when_any(watch(mux.run()), watch(serve(mux, flows)));
         mux.shutdown();

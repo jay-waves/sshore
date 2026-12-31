@@ -3,6 +3,7 @@
 #include "byte_order.hpp"
 #include "export_host.hpp"
 #include "export_packet.hpp"
+#include <format>
 #include <boost/capy/ex/async_event.hpp>
 #include <boost/capy/ex/async_mutex.hpp>
 #include <boost/capy/ex/run.hpp>
@@ -149,7 +150,7 @@ struct session {
         auto login = wire_path(home);
         if (!valid_resolved_root(login) || !valid_resolved_root(selected.name))
             throw std::runtime_error("Invalid export directory");
-        auto description = str("\n") + selected.platform + "\n" + login + "\n" + selected.name;
+        auto description = std::format("\n{}\n{}\n{}", selected.platform, login, selected.name);
         selected.name = visible_root(selected);
         scopes.emplace(key, std::move(selected));
         return description;
@@ -817,9 +818,9 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
     constexpr str_view stream_options[] = {"root", "read-only", "exclude-mount-tree", "cwd"};
     for (const auto &arg : args.arguments()) {
         if (args.count(arg.key()) > 1 && arg.key() != "host-key-sha256")
-            throw std::invalid_argument("Duplicate --" + arg.key());
+            throw std::invalid_argument(std::format("Duplicate --{}", arg.key()));
         if (!reverse && !std::ranges::contains(stream_options, arg.key()))
-            throw std::invalid_argument("Unexpected stream option --" + arg.key());
+            throw std::invalid_argument(std::format("Unexpected stream option --{}", arg.key()));
     }
     worker_profile summary("ssho-export");
     bool read_only = args["read-only"].as<bool>();

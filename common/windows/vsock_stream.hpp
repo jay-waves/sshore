@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../coroutines.hpp"
-#include "../vsock.hpp"
+#include "vsock.hpp"
 #include <boost/capy/buffers.hpp>
 #include <boost/capy/error.hpp>
 #include <boost/capy/ex/async_waker.hpp>

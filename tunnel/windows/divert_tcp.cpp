@@ -1,5 +1,6 @@
 #include "divert_tcp.hpp"
 
+#include <format>
 #include <stdexcept>
 #include <span>
 #include <string>
@@ -11,8 +12,7 @@ namespace {
 constexpr uint32_t loopback_ip_word = 0x0100007f;
 
 std::string address_string(uint32_t ip) {
-    return std::to_string(ip & 255) + "." + std::to_string((ip >> 8) & 255) + "." +
-           std::to_string((ip >> 16) & 255) + "." + std::to_string((ip >> 24) & 255);
+    return std::format("{}.{}.{}.{}", ip & 255, (ip >> 8) & 255, (ip >> 16) & 255, (ip >> 24) & 255);
 }
 
 } // namespace
@@ -23,8 +23,8 @@ divert_tcp::divert_tcp(uint32_t virtual_ip, uint16_t relay_port, uint8_t protoco
         throw std::bad_alloc();
     routes_host(routes_, virtual_ip, relay_port);
     const std::string transport = protocols == 1 ? "tcp" : protocols == 2 ? "udp" : "(tcp or udp)";
-    const auto filter = "outbound and loopback and ip and !impostor and " + transport +
-                        " and ip.DstAddr == " + address_string(virtual_ip);
+    const auto filter = std::format("outbound and loopback and ip and !impostor and {} and ip.DstAddr == {}",
+                                    transport, address_string(virtual_ip));
     handle_ = divert_open(filter.c_str(), 1);
     if (handle_ == INVALID_HANDLE_VALUE) {
         routes_destroy(routes_);

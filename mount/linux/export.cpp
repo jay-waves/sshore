@@ -1,5 +1,6 @@
 #include "export_fs.hpp"
 #include "export_host.hpp"
+#include <format>
 #include <algorithm>
 #include <tuple>
 #include "export_digest.hpp"
@@ -183,7 +184,7 @@ opt<str> read_link(const fio::dir &root, const export_fs::path &path) {
     if (size < 0)
         throw std::system_error(errno, std::generic_category());
     if (usize(size) == target.size())
-        throw std::system_error(std::make_error_code(std::errc::filename_too_long));
+        throw std::system_error(errors::filename_too_long);
     target.resize(size);
     return target;
 }
@@ -229,9 +230,9 @@ struct directory_watches::state {
             }
         }
         if (watches.size() >= watch_limit)
-            throw std::system_error(std::make_error_code(std::errc::no_buffer_space));
+            throw std::system_error(errors::no_buffer_space);
         // Resolve through the already confined handle, never the untrusted path.
-        auto pinned = "/proc/self/fd/" + std::to_string(dir.get());
+        auto pinned = std::format("/proc/self/fd/{}", dir.get());
         constexpr u32 mask = IN_CREATE | IN_DELETE | IN_MODIFY | IN_ATTRIB | IN_MOVE |
                              IN_MOVE_SELF | IN_DELETE_SELF | IN_ONLYDIR;
         int id = inotify_add_watch(source.native_handle(), pinned.c_str(), mask);

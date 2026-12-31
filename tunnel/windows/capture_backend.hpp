@@ -57,7 +57,7 @@ task<results<>> receive_packets(csio::io_context &context, capture_type &capture
             deliver(udp_packet{packet, {begin, begin + packet.size}});
         }
     }
-    co_return {std::make_error_code(std::errc::operation_canceled)};
+    co_return {errors::operation_canceled};
 }
 
 struct listener {

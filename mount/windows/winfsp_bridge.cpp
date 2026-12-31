@@ -1,4 +1,5 @@
 #include "winfsp_bridge.hpp"
+#include <format>
 #include <wil/resource.h>
 #include <cstdint>
 #include <cstring>
@@ -424,7 +425,7 @@ mount_ptr start(context &client, PWSTR path, bool read_only, PSECURITY_DESCRIPTO
     WCHAR device[] = L"" FSP_FSCTL_DISK_DEVICE_NAME;
     auto check = [](NTSTATUS status) {
         if (!NT_SUCCESS(status))
-            throw std::runtime_error("WinFsp mount failed (NTSTATUS " + std::to_string(status) + ")");
+            throw std::runtime_error(std::format("WinFsp mount failed (NTSTATUS {})", status));
     };
     check(FspFileSystemCreate(device, &params, &operations, &instance->fs));
     instance->fs->UserContext = instance.get();

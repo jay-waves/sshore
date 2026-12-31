@@ -4,6 +4,7 @@
 #include "mount_prefetch.hpp"
 #include "fs_rpc_client.hpp"
 #include "ssh_channel_stream.hpp"
+#include <format>
 #include <boost/capy/concept/stream.hpp>
 #include <semaphore>
 
@@ -61,12 +62,12 @@ template<class Reader> struct pipe_stream {
     task<results<usize>> read_some(const auto &buffers) {
         capy::mutable_buffer b(*capy::buffer_sequence_begin(buffers));
         if (pending.empty()) {
-            if (pipes.closed()) co_return {std::make_error_code(std::errc::operation_canceled), 0};
+            if (pipes.closed()) co_return {errors::operation_canceled, 0};
             const bool direct = b.size() >= buffer.size();
             auto dest = direct ? b : capy::mutable_buffer(buffer.data(), buffer.size());
             auto [ec, n] = co_await reader(pipes, dest);
             if (ec) co_return {ec, 0};
-            if (!n) co_return {std::make_error_code(std::errc::io_error), 0};
+            if (!n) co_return {errors::io_error, 0};
             if (direct) co_return {error_code{}, n};
             pending = {buffer.data(), n};
         }
@@ -156,7 +157,7 @@ mount_client::mount_client(mount_loop &loop, ssh_channel_stream &channel,
                            const str &path, bool rw, str_view scope)
     : wire(std::make_unique<connection>(*this, loop, channel)), writable(rw) {
     if (!valid_mount_root(path)) throw std::invalid_argument("Invalid mount root");
-    initialize("S" + str(scope) + (rw ? "w" : "r") + path);
+    initialize(std::format("S{}{}{}", scope, rw ? 'w' : 'r', path));
 }
 
 mount_client::mount_client(mount_loop &loop, mount_reader *reader)

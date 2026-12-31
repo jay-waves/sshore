@@ -1,5 +1,6 @@
 #include "profile.hpp"
 #include "tunnel_main.hpp"
+#include <format>
 #include <boost/corosio/ipv4_address.hpp>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
@@ -10,7 +11,7 @@
 namespace ssho {
 str tunnel_options::required(const str &key) const {
     if (!args.count(key) || args[key].as<str>().empty())
-        throw std::invalid_argument("Missing --" + key);
+        throw std::invalid_argument(std::format("Missing --{}", key));
     return args[key].as<str>();
 }
 
@@ -26,7 +27,7 @@ u32 tunnel_options::target() const {
 void tunnel_options::only(std::initializer_list<std::string_view> keys) const {
     for (const auto &arg : args.arguments())
         if (arg.key() != "protocol" && std::ranges::find(keys, arg.key()) == keys.end())
-            throw std::invalid_argument("Unexpected --" + arg.key());
+            throw std::invalid_argument(std::format("Unexpected --{}", arg.key()));
 }
 
 int run_tunnel(int argc, char **argv) {
@@ -45,7 +46,7 @@ int run_tunnel(int argc, char **argv) {
         throw std::invalid_argument("Unexpected argument");
     for (const auto &arg : args.arguments()) {
         if (args.count(arg.key()) > 1 && arg.key() != "host-key-sha256")
-            throw std::invalid_argument("Duplicate --" + arg.key());
+            throw std::invalid_argument(std::format("Duplicate --{}", arg.key()));
     }
     const auto protocol = args["protocol"].as<str>();
     const u8 profile = protocol == "tcp" ? 1 : protocol == "udp" ? 2 :

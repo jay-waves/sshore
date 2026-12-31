@@ -31,6 +31,26 @@ using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 using error_code = std::error_code;
 
+namespace errors {
+inline const auto bad_file_descriptor = std::make_error_code(std::errc::bad_file_descriptor);
+inline const auto broken_pipe = std::make_error_code(std::errc::broken_pipe);
+inline const auto connection_aborted = std::make_error_code(std::errc::connection_aborted);
+inline const auto connection_refused = std::make_error_code(std::errc::connection_refused);
+inline const auto filename_too_long = std::make_error_code(std::errc::filename_too_long);
+inline const auto invalid_argument = std::make_error_code(std::errc::invalid_argument);
+inline const auto io_error = std::make_error_code(std::errc::io_error);
+inline const auto message_size = std::make_error_code(std::errc::message_size);
+inline const auto no_buffer_space = std::make_error_code(std::errc::no_buffer_space);
+inline const auto not_a_directory = std::make_error_code(std::errc::not_a_directory);
+inline const auto not_enough_memory = std::make_error_code(std::errc::not_enough_memory);
+inline const auto operation_canceled = std::make_error_code(std::errc::operation_canceled);
+inline const auto operation_not_supported = std::make_error_code(std::errc::operation_not_supported);
+inline const auto protocol_error = std::make_error_code(std::errc::protocol_error);
+inline const auto resource_unavailable_try_again = std::make_error_code(std::errc::resource_unavailable_try_again);
+inline const auto timed_out = std::make_error_code(std::errc::timed_out);
+inline const auto value_too_large = std::make_error_code(std::errc::value_too_large);
+} // namespace errors
+
 inline auto unexpected_error(std::errc error) {
     return std::unexpected(std::make_error_code(error));
 }

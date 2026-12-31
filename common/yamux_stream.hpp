@@ -88,7 +88,7 @@ public:
                 if (error)
                     co_return {error};
             }
-            co_return {std::make_error_code(std::errc::broken_pipe)};
+            co_return {errors::broken_pipe};
         }
 
         void close_write() {
@@ -120,16 +120,14 @@ public:
     task<results<stream>> accept_stream() {
         for (;;) {
             if (stopped_)
-                co_return {failure_ ? failure_
-                                    : std::make_error_code(std::errc::connection_aborted),
-                           stream(*this, 0)};
+                co_return {failure_ ? failure_ : errors::connection_aborted, stream(*this, 0)};
             uint32_t id = 0;
             if (session_.accept_stream(&id)) {
                 streams_.try_emplace(id, std::make_unique<stream_events>());
                 co_return {error_code{}, stream(*this, id)};
             }
             if (session_.is_closed())
-                co_return {std::make_error_code(std::errc::connection_aborted), stream(*this, 0)};
+                co_return {errors::connection_aborted, stream(*this, 0)};
             accepted_.clear();
             if (session_.accept_stream(&id)) {
                 streams_.try_emplace(id, std::make_unique<stream_events>());
@@ -144,11 +142,10 @@ public:
     task<results<std::size_t>> read(uint32_t id, std::span<octet> output) {
         stream_events *events = find_events(id);
         if (events == nullptr)
-            co_return {std::make_error_code(std::errc::bad_file_descriptor), 0};
+            co_return {errors::bad_file_descriptor, 0};
         for (;;) {
             if (stopped_)
-                co_return {
-                    failure_ ? failure_ : std::make_error_code(std::errc::connection_aborted), 0};
+                co_return {failure_ ? failure_ : errors::connection_aborted, 0};
             const size_t count = session_.read(id, output);
             if (count != 0) {
                 outbound_.set();
@@ -157,7 +154,7 @@ public:
             if (session_.is_remote_closed(id))
                 co_return {capy::error::eof, 0};
             if (session_.is_closed())
-                co_return {std::make_error_code(std::errc::connection_aborted), 0};
+                co_return {errors::connection_aborted, 0};
             events->readable.clear();
             const size_t ready_count = session_.read(id, output);
             if (ready_count != 0) {
@@ -175,18 +172,17 @@ public:
     task<results<std::size_t>> write(uint32_t id, bytes_view input) {
         stream_events *events = find_events(id);
         if (events == nullptr)
-            co_return {std::make_error_code(std::errc::bad_file_descriptor), 0};
+            co_return {errors::bad_file_descriptor, 0};
         while (!input.empty()) {
             if (stopped_)
-                co_return {
-                    failure_ ? failure_ : std::make_error_code(std::errc::connection_aborted), 0};
+                co_return {failure_ ? failure_ : errors::connection_aborted, 0};
             const size_t count = session_.write(id, input);
             if (count != 0) {
                 outbound_.set();
                 co_return {error_code{}, count};
             }
             if (session_.is_closed() || session_.is_local_closed(id))
-                co_return {std::make_error_code(std::errc::broken_pipe), 0};
+                co_return {errors::broken_pipe, 0};
             events->writable.clear();
             if (session_.is_writable(id))
                 continue;
@@ -211,7 +207,7 @@ public:
         outbound_.set();
     }
 
-    void shutdown(error_code error = std::make_error_code(std::errc::operation_canceled)) {
+    void shutdown(error_code error = errors::operation_canceled) {
         fail(error);
     }
 
@@ -247,9 +243,8 @@ private:
             }
             const frame_header header = frame.header;
             if (!session_.receive(std::move(frame))) {
-                const auto protocol_error = std::make_error_code(std::errc::protocol_error);
-                fail(protocol_error);
-                co_return {protocol_error};
+                fail(errors::protocol_error);
+                co_return {errors::protocol_error};
             }
             if (header.type == frame_type::window_update && (header.flags & syn) != 0) {
                 accepted_.set();
@@ -266,13 +261,13 @@ private:
             if (session_.is_closed())
                 co_return {error_code{}};
         }
-        co_return {std::make_error_code(std::errc::operation_canceled)};
+        co_return {errors::operation_canceled};
     }
 
     task<results<>> write_frames() {
         for (;;) {
             if (stopped_)
-                co_return {std::make_error_code(std::errc::operation_canceled)};
+                co_return {errors::operation_canceled};
             frame frame;
             if (!session_.pop_outbound(&frame)) {
                 outbound_.clear();

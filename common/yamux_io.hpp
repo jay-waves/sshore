@@ -27,11 +27,11 @@ template <typename Stream> task<results<frame>> read_frame(Stream &stream) {
     if (header_error)
         co_return {header_error, {}};
     if (header_size != bytes.size())
-        co_return {std::make_error_code(std::errc::io_error), {}};
+        co_return {errors::io_error, {}};
 
     frame frame;
     if (!decode_header(bytes, &frame.header))
-        co_return {std::make_error_code(std::errc::protocol_error), {}};
+        co_return {errors::protocol_error, {}};
     if (frame.header.type == frame_type::data) {
         frame.payload.resize(frame.header.length);
         if (!frame.payload.empty()) {
@@ -40,7 +40,7 @@ template <typename Stream> task<results<frame>> read_frame(Stream &stream) {
             if (payload_error)
                 co_return {payload_error, {}};
             if (payload_size != frame.payload.size())
-                co_return {std::make_error_code(std::errc::io_error), {}};
+                co_return {errors::io_error, {}};
         }
     }
     SSHO_PROBE(end, yamux, 0, 0, bytes.size() + frame.payload.size());
@@ -51,7 +51,7 @@ template <typename Stream>
 task<results<std::size_t>> write_frame(Stream &stream, const frame &frame) {
     if (frame.payload.size() != (frame.header.type == frame_type::data ? frame.header.length : 0) ||
         frame.payload.size() > max_frame_size) {
-        co_return {std::make_error_code(std::errc::invalid_argument), 0};
+        co_return {errors::invalid_argument, 0};
     }
     const auto header = encode_header(frame.header);
     const arr<capy::const_buffer, 2> buffers = {
@@ -63,7 +63,7 @@ task<results<std::size_t>> write_frame(Stream &stream, const frame &frame) {
     if (error)
         co_return {error, size};
     if (size != frame_size)
-        co_return {std::make_error_code(std::errc::io_error), size};
+        co_return {errors::io_error, size};
     SSHO_PROBE(end, yamux, 1, 0, size);
     co_return {error_code{}, size};
 }

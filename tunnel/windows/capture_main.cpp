@@ -4,6 +4,7 @@
 #include "windows/pipe.hpp"
 #include "windows/vsock_stream.hpp"
 #include "windows/wsl.hpp"
+#include <format>
 
 namespace ssho {
 cxxopts::Options tunnel_options_for_role() {
@@ -29,7 +30,7 @@ int serve_tunnel(const tunnel_options &options) {
         if (!worker.starts_with('/') || worker.find_first_of("'\r\n") != str::npos)
             throw std::invalid_argument("expected an absolute WSL worker path without quotes");
         auto launched = windows::redirect_stdio(windows::child_io::synchronous, [&](HANDLE in, HANDLE out, HANDLE err) {
-            return wsl::launch(options.required("wsl"), "'" + worker + "' --vsock", in, out, err);
+            return wsl::launch(options.required("wsl"), std::format("'{}' --vsock", worker), in, out, err);
         });
         if (!launched) throw std::system_error(launched.error(), "launch ssho-forward");
         auto &[guest, io] = *launched;
@@ -46,7 +47,7 @@ int serve_tunnel(const tunnel_options &options) {
         DWORD code{};
         THROW_IF_WIN32_BOOL_FALSE(GetExitCodeProcess(guest.get(), &code));
         if (code != STILL_ACTIVE && code != 0)
-            throw std::runtime_error("WSL worker exited with code " + std::to_string(code));
+            throw std::runtime_error(std::format("WSL worker exited with code {}", code));
         return status;
     }
     if (args.count("worker")) throw std::invalid_argument("--worker requires --wsl");

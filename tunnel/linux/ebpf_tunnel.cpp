@@ -49,7 +49,7 @@ ebpf_tunnel::~ebpf_tunnel() {
 error_code ebpf_tunnel::update_destination(const arr<uint8_t, 4> &address, uint8_t protocol,
                                            bool enabled) noexcept {
     if (redirect_ == nullptr)
-        return std::make_error_code(std::errc::bad_file_descriptor);
+        return errors::bad_file_descriptor;
     const int error = ssho_bpf_update(redirect_, address.data(), protocol, enabled ? 1 : 0);
     return error == 0 ? error_code{} : error_code(error, std::generic_category());
 }
@@ -57,9 +57,9 @@ error_code ebpf_tunnel::update_destination(const arr<uint8_t, 4> &address, uint8
 error_code ebpf_tunnel::resolve_tcp(const arr<uint8_t, 4> &relay_address, uint16_t relay_port,
                                     ebpf_tcp_route *route) noexcept {
     if (route == nullptr)
-        return std::make_error_code(std::errc::invalid_argument);
+        return errors::invalid_argument;
     if (redirect_ == nullptr)
-        return std::make_error_code(std::errc::bad_file_descriptor);
+        return errors::bad_file_descriptor;
     ssho_route native{};
     const int error = ssho_bpf_resolve(redirect_, relay_address.data(), relay_port, &native);
     if (error == 0) {
@@ -80,7 +80,7 @@ uint16_t ebpf_tunnel::claim(uint16_t peer_port) noexcept {
 
 error_code ebpf_tunnel::receive_udp_batch(vec<ebpf_udp_datagram> *packets) noexcept {
     if (packets == nullptr)
-        return std::make_error_code(std::errc::invalid_argument);
+        return errors::invalid_argument;
     packets->clear();
     try {
         receive_storage_.resize(udpBatchLimit * udpPayloadLimit);
@@ -107,24 +107,24 @@ error_code ebpf_tunnel::receive_udp_batch(vec<ebpf_udp_datagram> *packets) noexc
         }
     } catch (const std::bad_alloc &) {
         packets->clear();
-        return std::make_error_code(std::errc::not_enough_memory);
+        return errors::not_enough_memory;
     } catch (...) {
         packets->clear();
-        return std::make_error_code(std::errc::io_error);
+        return errors::io_error;
     }
     return {};
 }
 
 error_code ebpf_tunnel::send_udp(const ssho_udp_key &route, std::span<const u8> payload) noexcept {
     if (payload.size() > udpPayloadLimit)
-        return std::make_error_code(std::errc::message_size);
+        return errors::message_size;
     if (redirect_ == nullptr || udp_socket_ < 0)
-        return std::make_error_code(std::errc::bad_file_descriptor);
+        return errors::bad_file_descriptor;
     ssho_udp_reply reply{route, const_cast<uint8_t *>(payload.data()),
                          static_cast<uint32_t>(payload.size()), 0};
     ssho_udp_reply *items[] = {&reply};
     if (ssho_bpf_send_udp(redirect_, udp_socket_, items, 1) != 1)
-        return std::make_error_code(std::errc::resource_unavailable_try_again);
+        return errors::resource_unavailable_try_again;
     return reply.error == 0 ? error_code{} : error_code(reply.error, std::generic_category());
 }
 

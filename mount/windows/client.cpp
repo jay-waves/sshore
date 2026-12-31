@@ -1,3 +1,4 @@
+#include <format>
 #include <winsock2.h>
 #include "winfsp_bridge.hpp"
 #include <sddl.h>
@@ -388,7 +389,7 @@ int serve_mount(mount_client &remote, mount_lifetime &lifetime) {
     if (!GetTokenInformation(GetCurrentProcessToken(), TokenUser, buffer, sizeof buffer, &length) ||
         !ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER *>(buffer)->User.Sid, std::out_ptr(sid)))
         throw std::runtime_error("Cannot resolve account SID");
-    std::wstring sddl = std::wstring(L"O:") + sid.get() + L"G:" + sid.get() + L"D:P(A;;FA;;;" + sid.get() + L")(A;;FA;;;SY)";
+    const auto sddl = std::format(L"O:{0}G:{0}D:P(A;;FA;;;{0})(A;;FA;;;SY)", sid.get());
     box<void, decltype(&LocalFree)> sd(nullptr, LocalFree);
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, std::out_ptr(sd), nullptr))
         throw std::runtime_error("Cannot create mount security descriptor");

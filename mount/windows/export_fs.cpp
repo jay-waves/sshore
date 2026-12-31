@@ -62,13 +62,13 @@ expected<usize> file::read(u64 offset, std::span<char> buffer) const noexcept {
 
 void file::write(u64 offset, str_view data, bool append) const {
     if (!append && (offset > INT64_MAX || data.size() > INT64_MAX - offset))
-        throw std::system_error(std::make_error_code(std::errc::invalid_argument));
+        throw std::system_error(errors::invalid_argument);
     while (!data.empty()) {
         // All-ones offsets request an atomic append, even across independent opens.
         auto pos = position(append ? UINT64_MAX : offset);
         DWORD n{};
         if (!WriteFile(get(), data.data(), DWORD(data.size()), &n, &pos)) fail();
-        if (!n) throw std::system_error(std::make_error_code(std::errc::io_error));
+        if (!n) throw std::system_error(errors::io_error);
         data.remove_prefix(n);
         offset += n;
     }
@@ -105,7 +105,7 @@ owner open_child(const dir &root, const std::filesystem::path &input, access mod
         name = normalized;
     }
     if (name.size() > USHRT_MAX / sizeof(wchar_t))
-        throw std::system_error(std::make_error_code(std::errc::filename_too_long));
+        throw std::system_error(errors::filename_too_long);
     auto size = static_cast<USHORT>(name.size() * sizeof(wchar_t));
     UNICODE_STRING relative{size, size, const_cast<wchar_t *>(name.data())};
     OBJECT_ATTRIBUTES obj{};
@@ -193,7 +193,7 @@ void rename(const fio::dir &root, const path &from, const path &to, bool replace
     auto f = fio::open_file(src, from.filename(), fio::access::rename);
     const auto leaf = to.filename();
     if (leaf.native().size() > USHRT_MAX / sizeof(wchar_t))
-        throw std::system_error(std::make_error_code(std::errc::filename_too_long));
+        throw std::system_error(errors::filename_too_long);
     const auto bytes = static_cast<DWORD>(leaf.native().size() * sizeof(wchar_t));
     const auto size = static_cast<ULONG>(sizeof(FILE_RENAME_INFO) + bytes);
     auto buffer = std::make_unique<octet[]>(size);

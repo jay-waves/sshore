@@ -134,7 +134,7 @@ auto ssh_channel_stream::operation<Read>::step() -> need {
         }
         if (progressed(ssh, code)) continue;
         if (code == WS_EOF || code == WS_CHANNEL_CLOSED) ec = capy::error::eof;
-        else ec = std::make_error_code(std::errc::io_error);
+        else ec = errors::io_error;
         return need::done;
     }
 }

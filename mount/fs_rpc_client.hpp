@@ -134,14 +134,14 @@ template<class Stream> class client {
 
     task<results<>> send(std::span<request> batch, u32 first) {
         auto [error, lock] = co_await writer.scoped_lock();
-        if (error || failed) co_return {std::make_error_code(std::errc::io_error)};
+        if (error || failed) co_return {errors::io_error};
         for (auto &item : batch) {
             SSHO_PROBE(begin, rpc, item.code(), first, item.size());
             auto bytes = item.frame(first++);
             auto [ec, n] = co_await capy::write(stream, bytes);
             if (ec || n != bytes.size()) {
                 fail();
-                co_return {ec ? ec : std::make_error_code(std::errc::io_error)};
+                co_return {ec ? ec : errors::io_error};
             }
         }
         co_return {error_code{}};
@@ -150,14 +150,13 @@ template<class Stream> class client {
     // One reader dispatches replies for every active caller. Hand off the
     // stream when our own batch finishes, even if other callers are still busy.
     task<results<>> receive(flight &self) {
-        const auto invalid = std::make_error_code(std::errc::protocol_error);
         if (self.left && receiving && !failed) {
             self.waiting = true;
             auto [ec] = co_await self.ready.wait();
             self.waiting = false;
             if (ec) co_return {ec};
         }
-        if (failed) co_return {std::make_error_code(std::errc::io_error)};
+        if (failed) co_return {errors::io_error};
         if (!self.left) co_return {error_code{}};
         receiving = true;
         struct handoff {
@@ -179,17 +178,17 @@ template<class Stream> class client {
             }
         } release{*this};
         while (self.left) {
-            if (failed) co_return {invalid};
+            if (failed) co_return {errors::protocol_error};
             char header[9];
             auto [ec, n] = co_await capy::read(stream, capy::mutable_buffer(header, sizeof header));
             if (ec || n != sizeof header)
-                co_return {ec ? ec : invalid};
+                co_return {ec ? ec : errors::protocol_error};
             auto length = load_uint<u32>(header);
             auto id = load_uint<u32>(header + 5);
             auto kind = result(u8(header[4]));
             bool event = !id && u8(kind) == directory_change && changed && self.first != version;
             if (length < 5 || length > (event ? max_root + 9 : max_frame))
-                co_return {invalid};
+                co_return {errors::protocol_error};
             const auto size = length - 5;
             if (packet.size() < size) packet.resize(size);
             const str_view body(packet.data(), size);
@@ -197,9 +196,9 @@ template<class Stream> class client {
                 auto [error, count] = co_await capy::read(stream,
                     capy::mutable_buffer(packet.data(), size));
                 if (error || count != size)
-                    co_return {error ? error : invalid};
+                    co_return {error ? error : errors::protocol_error};
             }
-            if (failed) co_return {invalid};
+            if (failed) co_return {errors::protocol_error};
             // A different caller can time out while the body is in flight.
             // Resolve its callback only after the last suspension point.
             flight *target = nullptr;
@@ -210,7 +209,7 @@ template<class Stream> class client {
                 }
             auto index = target ? id - target->first : 0;
             if (!event && (!target || target->done[index] || !accepts(target->batch[index].code(), kind)))
-                co_return {invalid};
+                co_return {errors::protocol_error};
             if (event) {
                 response r{kind, body};
                 auto path = r.string();
@@ -238,20 +237,20 @@ public:
     // The owner checks transport readiness before draining an idle notification.
     task<results<>> read_event() {
         if (!changed || !started || failed || !active.empty())
-            co_return {std::make_error_code(std::errc::invalid_argument)};
+            co_return {errors::invalid_argument};
         flight idle{{}, next, {}, 1};
         co_return co_await receive(idle);
     }
 
     task<results<>> exchange(std::span<request> batch, auto consume, bool serial = false) {
         if (failed || batch.empty() || batch.size() > window || (!started && batch.size() != 1))
-            co_return {std::make_error_code(std::errc::invalid_argument)};
+            co_return {errors::invalid_argument};
         for (const auto &item : batch)
             if (item.size() > max_frame + 4 || (item.code() == op::hello) == started)
-                co_return {std::make_error_code(std::errc::invalid_argument)};
+                co_return {errors::invalid_argument};
         started = true;
         if (next > UINT32_MAX - batch.size()) {
-            if (!active.empty()) co_return {std::make_error_code(std::errc::value_too_large)};
+            if (!active.empty()) co_return {errors::value_too_large};
             next = version + 1;
         }
         flight self{batch, next, std::move(consume), batch.size()};

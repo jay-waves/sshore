@@ -35,7 +35,7 @@ task<results<>> copy_stream_to_udp(csio::udp_socket &socket, auto &stream) {
         auto [send_error, send_size] =
             co_await socket.send(capy::const_buffer(packet.data(), size));
         if (send_error || send_size != size)
-            co_return {send_error ? send_error : std::make_error_code(std::errc::io_error)};
+            co_return {send_error ? send_error : errors::io_error};
         SSHO_PROBE(end, udp_relay, 1, stream.id(), size);
     }
 }
@@ -67,7 +67,7 @@ task<results<>> connect_and_relay(csio::io_context &context, auto &stream,
         stream.reset();
         if (error)
             co_return {error};
-        co_return {write_error ? write_error : std::make_error_code(std::errc::io_error)};
+        co_return {write_error ? write_error : errors::io_error};
     }
     if constexpr (std::is_same_v<Socket, csio::tcp_socket>) {
         co_return co_await relay(target, stream);
@@ -88,7 +88,7 @@ task<results<>> serve_stream(csio::io_context &context, auto stream, csio::ipv4_
                               std::chrono::seconds(30));
     if (prefix_error || prefix_size != request.size()) {
         stream.reset();
-        co_return {prefix_error ? prefix_error : std::make_error_code(std::errc::protocol_error)};
+        co_return {prefix_error ? prefix_error : errors::protocol_error};
     }
     const uint16_t destination_port = load_uint<uint16_t>(request.data() + 1);
     // A remote capture peer only chooses the port within the local grant.
@@ -97,7 +97,7 @@ task<results<>> serve_stream(csio::io_context &context, auto stream, csio::ipv4_
         const uint8_t status = 1;
         (void)co_await capy::write(stream, capy::const_buffer(&status, sizeof(status)));
         stream.reset();
-        co_return {std::make_error_code(std::errc::protocol_error)};
+        co_return {errors::protocol_error};
     }
     const csio::endpoint peer(host, destination_port);
     if (request[0] == 'u')
