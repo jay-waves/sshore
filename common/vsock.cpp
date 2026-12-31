@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <system_error>
 #ifdef _WIN32
+#include "windows/timed_io.hpp"
 #include <hvsocket.h>
 #include <rpc.h>
 #else
@@ -33,17 +34,9 @@ constexpr int timeout_ms = 10000;
 auto win_error(int code) { return std::unexpected(error_code(code, std::system_category())); }
 
 expected<void> read_startup(HANDLE pipe, char *dst, DWORD count) {
-    const auto deadline = GetTickCount64() + timeout_ms;
+    windows::timed_io io(timeout_ms);
     while (count) {
-        DWORD ready{};
-        if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &ready, nullptr)) return win_error(GetLastError());
-        if (!ready) {
-            if (GetTickCount64() >= deadline) return unexpected_error(std::errc::timed_out);
-            Sleep(5);
-            continue;
-        }
-        DWORD n{};
-        if (!ReadFile(pipe, dst, (std::min)(count, ready), &n, nullptr)) return win_error(GetLastError());
+        TRY_VALUE(n, io.read(pipe, dst, count));
         if (!n) return unexpected_error(std::errc::broken_pipe);
         dst += n;
         count -= n;

@@ -33,6 +33,7 @@ if(WIN32)
     foreach(target ssho-mount-core ssho-export)
         target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endforeach()
+    target_link_libraries(ssho-mount-core PRIVATE WIL::WIL ntdll)
     target_compile_definitions(ssho-mount PRIVATE NOMINMAX)
     target_sources(ssho-mount PRIVATE windows/winfsp_bridge.cpp)
     # Select the runtime matching the active driver before the first WinFsp call.

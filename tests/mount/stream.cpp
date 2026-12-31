@@ -129,7 +129,7 @@ int exercise(const fs::path &exe, str_view name, const fs::path &base) {
             if (probe_rpc(readonly)) throw std::runtime_error("RPC probe failed");
             return;
         }
-        auto stream = start_mount_stream(0);
+        start_mount_stream(0);
         csio::io_context context{1};
         mount_client remote(context, name == "watch-reset" ? reset_before_list : read_mount_stream);
         check_stream(remote, name);

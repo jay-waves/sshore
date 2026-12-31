@@ -1,83 +1,112 @@
 #include <winsock2.h>
 #include <windows.h>
 #include "mount_io.hpp"
-#include <cerrno>
+#include "try.hpp"
+#include "windows/io_mode.hpp"
+#include "windows/timed_io.hpp"
 #include <cstdio>
-#include <ios>
 #include <atomic>
-#include <chrono>
-#include <mutex>
 
 namespace ssho {
 namespace {
-using namespace std::chrono_literals;
-// One stdio session per worker. The session lease serializes codec callbacks,
-// but WinFsp may dispatch successive calls on different threads.
-std::mutex stream_mutex;
-DWORD active_thread{};
-std::chrono::steady_clock::time_point expires;
+// The session lease serializes codec calls, including header and body writes.
+constexpr DWORD timeout_ms = 30000;
+bool async_input{}, async_output{};
+HANDLE control{};
 std::atomic_bool failed{};
 
-template<class F>
-int transfer(F perform) {
-    {
-        std::lock_guard lock(stream_mutex);
-        if (failed)
-            return -1;
-        active_thread = GetCurrentThreadId();
-        expires = std::chrono::steady_clock::now() + 30s;
+// Only synchronous redirects need thread cancellation. WIL disarms the timer
+// and joins its callbacks before the request leaves scope.
+struct sync_request {
+    DWORD thread = GetCurrentThreadId();
+    ULONGLONG deadline = GetTickCount64() + timeout_ms;
+    std::atomic_bool active{true};
+
+    static void CALLBACK check(PTP_CALLBACK_INSTANCE, void *context, PTP_TIMER) {
+        auto &request = *static_cast<sync_request *>(context);
+        if (control && GetTickCount64() < request.deadline &&
+            PeekNamedPipe(control, nullptr, 0, nullptr, nullptr, nullptr))
+            return;
+        if (failed.exchange(true)) return;
+        if (GetTickCount64() >= request.deadline)
+            std::fputs("RPC stream timed out\n", stderr);
+        wil::unique_handle thread(OpenThread(THREAD_TERMINATE, FALSE, request.thread));
+        // Cancellation can race entry into the syscall.
+        while (request.active && thread && !CancelSynchronousIo(thread.get()))
+            Sleep(1);
     }
-    const int result = perform();
-    std::lock_guard lock(stream_mutex);
-    active_thread = 0;
-    if (result == -1)
+
+    expected<DWORD> read(HANDLE input, void *data, DWORD size) {
+        DWORD n{};
+        if (!ReadFile(input, data, size, &n, nullptr))
+            return std::unexpected(error_code(GetLastError(), std::system_category()));
+        return n;
+    }
+
+    expected<DWORD> write(HANDLE output, const void *data, DWORD size) {
+        DWORD n{};
+        if (failed || !WriteFile(output, data, size, &n, nullptr))
+            return unexpected_error(std::errc::io_error);
+        return n;
+    }
+};
+
+int transfer(bool async, auto perform) {
+    if (failed) return -1;
+    expected<DWORD> result;
+    if (async) {
+        windows::timed_io io(timeout_ms, control);
+        result = perform(io);
+    } else {
+        sync_request request;
+        wil::unique_threadpool_timer timer(CreateThreadpoolTimer(sync_request::check, &request, nullptr));
+        if (!timer) {
+            failed = true;
+            return -1;
+        }
+        LARGE_INTEGER delay;
+        delay.QuadPart = -10000LL * (control ? 50 : timeout_ms);
+        FILETIME due{delay.LowPart, static_cast<DWORD>(delay.HighPart)};
+        SetThreadpoolTimer(timer.get(), &due, control ? 50 : 0, 0);
+        result = perform(request);
+        request.active = false;
+    }
+    if (!result) {
+        if (result.error() == std::errc::timed_out)
+            std::fputs("RPC stream timed out\n", stderr);
         failed = true;
-    return failed ? -1 : result;
+    }
+    return failed ? -1 : static_cast<int>(*result);
 }
 } // namespace
 
 bool mount_stream_failed() { return failed; }
 
-std::jthread start_mount_stream(std::uintptr_t stop_pipe) {
-    return std::jthread([stop_pipe](std::stop_token stop) {
-        while (!stop.stop_requested()) {
-            std::this_thread::sleep_for(50ms);
-            std::lock_guard lock(stream_mutex);
-            if (!active_thread)
-                continue;
-            if (!failed && std::chrono::steady_clock::now() < expires &&
-                (!stop_pipe || PeekNamedPipe(reinterpret_cast<HANDLE>(stop_pipe), nullptr, 0,
-                                             nullptr, nullptr, nullptr)))
-                continue;
-            if (!failed && std::chrono::steady_clock::now() >= expires)
-                std::fputs("RPC stream timed out\n", stderr);
-            failed = true;
-            // Retry until the callback returns. Cancellation can race the
-            // transition from the header to the body, or the first syscall.
-            if (HANDLE thread = OpenThread(THREAD_TERMINATE, FALSE, active_thread)) {
-                CancelSynchronousIo(thread);
-                CloseHandle(thread);
-            }
-        }
-    });
+void start_mount_stream(std::uintptr_t stop_pipe) {
+    failed = false;
+    async_input = windows::overlapped(GetStdHandle(STD_INPUT_HANDLE));
+    async_output = windows::overlapped(GetStdHandle(STD_OUTPUT_HANDLE));
+    control = reinterpret_cast<HANDLE>(stop_pipe);
 }
 
 int read_mount_stream(void *data, std::uint32_t size) {
-    return transfer([&] {
-        DWORD count{};
-        if (!ReadFile(GetStdHandle(STD_INPUT_HANDLE), data, size, &count, nullptr) || !count)
-            return -1;
-        return static_cast<int>(count);
+    return transfer(async_input, [&](auto &io) -> expected<DWORD> {
+        const auto n = io.read(GetStdHandle(STD_INPUT_HANDLE), data, size);
+        if (n && !*n) return unexpected_error(std::errc::broken_pipe);
+        return n;
     });
 }
 
 int write_mount_stream(const void *header, std::uint32_t size, const void *body, std::uint32_t length) {
-    return transfer([&] {
+    return transfer(async_output, [&](auto &io) -> expected<DWORD> {
         const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
-        DWORD count{};
-        if (!WriteFile(output, header, size, &count, nullptr) || count != size ||
-            (length && (failed || !WriteFile(output, body, length, &count, nullptr) || count != length)))
-            return -1;
+        auto write = [&](const void *data, DWORD bytes) -> expected<DWORD> {
+            auto n = io.write(output, data, bytes);
+            if (n && *n != bytes) return unexpected_error(std::errc::io_error);
+            return n;
+        };
+        TRY(write(header, size));
+        if (length) TRY(write(body, length));
         return 0;
     });
 }

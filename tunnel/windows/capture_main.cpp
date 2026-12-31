@@ -28,7 +28,7 @@ int serve_tunnel(const tunnel_options &options) {
         auto worker = args["worker"].as<str>();
         if (!worker.starts_with('/') || worker.find_first_of("'\r\n") != str::npos)
             throw std::invalid_argument("expected an absolute WSL worker path without quotes");
-        auto launched = windows::redirect_stdio([&](HANDLE in, HANDLE out, HANDLE err) {
+        auto launched = windows::redirect_stdio(windows::child_io::synchronous, [&](HANDLE in, HANDLE out, HANDLE err) {
             return wsl::launch(options.required("wsl"), "'" + worker + "' --vsock", in, out, err);
         });
         if (!launched) throw std::system_error(launched.error(), "launch ssho-forward");

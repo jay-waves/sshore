@@ -66,7 +66,15 @@ stat calls release the queue while waiting. One writer and one reader route fram
 by request ID. Mutations and close drain outstanding calls. Pipes and read-only
 sessions retain serial admission. Create the root task inside
 the call to the Capy launcher so the frame uses its recycling allocator. SSH operations use an
-asynchronous deadline. Reverse pipes use blocking platform calls with their own timeout.
+asynchronous deadline. Reverse mount callbacks wait for each transfer with their own timeout.
+
+On Windows, the [stdio adapter](../common/windows/stdio_stream.cpp) checks each inherited
+handle independently. Overlapped pipes use Corosio IOCP. Synchronous redirects use a Capy
+worker per direction and keep the caller’s buffer until the operation completes.
+[Reverse mount callbacks](../mount/windows/mount_io.cpp) wait on an event for overlapped
+requests and drain cancellation before releasing the buffer. Synchronous requests use a
+Windows thread pool timer. Only a pending transfer with a control pipe needs periodic
+checks for control closure.
 
 The [operation codes](../mount/fs_rpc.hpp) and [Capy exchange](../mount/fs_rpc_client.hpp)
 define the wire format. Strings have a 32-bit byte length. A file OPEN sends flags, mode

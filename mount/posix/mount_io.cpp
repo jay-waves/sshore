@@ -57,7 +57,7 @@ int transfer(Byte *data, std::uint32_t size, clock_type::time_point expires) {
 
 bool mount_stream_failed() { return failed; }
 
-std::jthread start_mount_stream(std::uintptr_t stop_pipe) {
+void start_mount_stream(std::uintptr_t stop_pipe) {
     if (stop_pipe)
         control = static_cast<int>(stop_pipe);
     std::signal(SIGPIPE, SIG_IGN);
@@ -66,7 +66,6 @@ std::jthread start_mount_stream(std::uintptr_t stop_pipe) {
         if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)
             throw std::system_error(errno, std::generic_category(), "RPC pipe");
     }
-    return {};
 }
 
 int read_mount_stream(void *data, std::uint32_t size) {

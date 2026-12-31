@@ -172,7 +172,7 @@ void prepare(bool watching) {
 
 void benchmark(str_view scenario, usize count) {
     initialize_network();
-    auto stream = start_mount_stream(0);
+    start_mount_stream(0);
     csio::io_context context{1};
     const bool solo = scenario.starts_with("solo-");
     if (solo) scenario.remove_prefix(5);

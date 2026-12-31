@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include "stdio_stream.hpp"
 #include <iostream>
+#include <thread>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 using namespace ssho;
@@ -100,7 +101,7 @@ int run_mount(int argc, char **argv) {
         if (!configure_binary_stdio())
             throw std::runtime_error("Cannot configure RPC stream");
         const auto control = args.count("stop-pipe") ? args["stop-pipe"].as<std::uintptr_t>() : 0;
-        auto stream = start_mount_stream(control);
+        start_mount_stream(control);
         csio::io_context context{1};
         mount_client remote(context, read_mount_stream);
         bool ready = false;
