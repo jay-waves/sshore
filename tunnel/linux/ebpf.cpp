@@ -185,7 +185,14 @@ struct message {
     iovec buffer;
 
     msghdr header() {
-        return {&address, sizeof address, &buffer, 1, control, sizeof control, 0};
+        msghdr msg{};
+        msg.msg_name = &address;
+        msg.msg_namelen = sizeof address;
+        msg.msg_iov = &buffer;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control;
+        msg.msg_controllen = sizeof control;
+        return msg;
     }
 };
 
@@ -285,6 +292,7 @@ size_t ssho_bpf_send_udp(redirect *r, int fd, udp_reply *const *items, size_t co
         auto &msg = messages[n].msg_hdr;
         msg = m.header();
         auto c = CMSG_FIRSTHDR(&msg);
+        *c = {};
         c->cmsg_level = IPPROTO_IP;
         c->cmsg_type = IP_PKTINFO;
         c->cmsg_len = CMSG_LEN(sizeof(in_pktinfo));
