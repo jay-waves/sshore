@@ -1,6 +1,7 @@
 #pragma once
 
 #include "coroutines.hpp"
+#include <boost/capy/buffers.hpp>
 #include "mount_cache.hpp"
 #include "mount_scheduler.hpp"
 #include <cstdint>
@@ -16,7 +17,7 @@ namespace ssho {
 class ssh_channel_stream;
 class mount_loop;
 class mount_pipes;
-using mount_reader = task<int>(mount_pipes &, void *, u32);
+using mount_reader = task<results<usize>>(mount_pipes &, capy::mutable_buffer);
 namespace rpc { class request; struct response; }
 using file_id = u64;
 

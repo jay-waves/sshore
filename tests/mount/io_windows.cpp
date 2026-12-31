@@ -2,12 +2,14 @@
 #define WIN32_LEAN_AND_MEAN
 #include <doctest/doctest.h>
 #include "stdio_stream.hpp"
-#include "mount_io.hpp"
+#include "mount_loop.hpp"
+#include <future>
 #include <thread>
 #include "windows/pipe.hpp"
 #include "windows/timed_io.hpp"
 #include "windows/registration_input.hpp"
 #include <boost/capy/cond.hpp>
+#include <boost/corosio/delay.hpp>
 #include <boost/corosio/timeout.hpp>
 
 namespace {
@@ -64,7 +66,7 @@ TEST_CASE("windows-stdio: reject synchronous worker input before issuing I/O") {
     auto restore = redirect(pipes->child);
     csio::io_context context{1};
     CHECK_THROWS_AS(stdio_stream(context, true), std::system_error);
-    CHECK_THROWS_AS(start_mount_stream(0), std::runtime_error);
+    CHECK_THROWS_AS(mount_pipes(context, false, 0), std::system_error);
 }
 
 TEST_CASE("windows-stdio: timed read drains cancellation before returning") {
@@ -106,25 +108,63 @@ TEST_CASE("windows-stdio: scope input survives cancellation and buffered command
     CHECK_FALSE(std::getline(std::cin, line).good());
 }
 
-TEST_CASE("windows-stdio: closing mount control interrupts a blocked read") {
+TEST_CASE("windows-stdio: timers progress and lease closure cancels stalled RPC I/O") {
     auto pipes = windows::make_pipe_pair(windows::child_io::overlapped);
     REQUIRE(pipes);
     wil::unique_hfile control, stop;
     REQUIRE(windows::pipe_channel(control, stop, FILE_FLAG_OVERLAPPED, 0));
     auto restore = redirect(pipes->child);
-    start_mount_stream(reinterpret_cast<uintptr_t>(control.get()));
-    CHECK_FALSE(wait_mount_activity(false, reinterpret_cast<uintptr_t>(control.get()), {}, 0));
+    csio::io_context context{1};
+    bool writing = false;
+    SUBCASE("read") {}
+    SUBCASE("backpressured write") { writing = true; }
+    str data(writing ? 1024 * 1024 : 1, 'x');
+    std::promise<error_code> result;
+    auto pending = result.get_future();
+    std::promise<void> tick;
+    auto timer = tick.get_future();
+    mount_loop loop(context, mount_loop::mode::rpc, reinterpret_cast<uintptr_t>(control.get()));
+    CHECK_FALSE(loop.pipes.wait({}, 0));
+    auto transfer = [&]() -> task<results<>> {
+        if (writing) {
+            auto [ec, n] = co_await loop.pipes.write_some(capy::const_buffer(data.data(), data.size()));
+            co_return {ec};
+        }
+        auto [ec, n] = co_await loop.pipes.read_some({data.data(), data.size()});
+        co_return {ec};
+    };
+    loop.submit_rpc(transfer, false, [&](auto outcome) noexcept {
+        if constexpr (std::is_same_v<decltype(outcome), std::exception_ptr>)
+            result.set_exception(outcome);
+        else
+            result.set_value(std::get<0>(outcome));
+    });
+    auto pulse = [&]() -> task<void> {
+        (void)co_await csio::delay(20ms);
+        tick.set_value();
+    };
+    capy::run_async(context.get_executor())(pulse());
+    CHECK(timer.wait_for(2s) == std::future_status::ready);
+    CHECK(pending.wait_for(0ms) == std::future_status::timeout);
+    stop.reset();
+    REQUIRE(pending.wait_for(2s) == std::future_status::ready);
+    CHECK(pending.get());
+    CHECK(loop.pipes.wait({}, 0));
+}
+
+TEST_CASE("windows-stdio: standalone mount detects idle EOF before the heartbeat") {
+    auto pipes = windows::make_pipe_pair(windows::child_io::overlapped);
+    REQUIRE(pipes);
+    auto restore = redirect(pipes->child);
+    csio::io_context context{1};
+    mount_loop loop(context, mount_loop::mode::rpc);
     std::jthread close([&] {
         std::this_thread::sleep_for(20ms);
-        stop.reset();
+        pipes->parent.write.reset();
     });
-    char byte{};
-    const auto start = steady_clock::now();
-    CHECK(read_mount_stream(&byte, 1) == -1);
-    CHECK(mount_stream_failed());
+    auto start = steady_clock::now();
+    CHECK(loop.pipes.wait({}, 3000));
     CHECK(steady_clock::now() - start < 2s);
-    CHECK(wait_mount_activity(false, reinterpret_cast<uintptr_t>(control.get()), {}, 0));
-    start_mount_stream(0);
 }
 
 TEST_CASE("windows-stdio: heartbeat detects idle RPC EOF with a live lease") {
@@ -134,10 +174,9 @@ TEST_CASE("windows-stdio: heartbeat detects idle RPC EOF with a live lease") {
     wil::unique_hfile control, stop;
     REQUIRE(windows::pipe_channel(control, stop, FILE_FLAG_OVERLAPPED, 0));
     const auto handle = reinterpret_cast<uintptr_t>(control.get());
-    start_mount_stream(handle);
+    csio::io_context context{1};
+    mount_loop loop(context, mount_loop::mode::rpc, handle);
     pipes->parent.write.reset();
-    CHECK(wait_mount_activity(false, handle, {}, 0));
-    CHECK_FALSE(mount_stream_failed());
-    start_mount_stream(0);
+    CHECK(loop.pipes.wait({}, 0));
 }
 }

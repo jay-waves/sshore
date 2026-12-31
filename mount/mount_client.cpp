@@ -4,6 +4,7 @@
 #include "mount_prefetch.hpp"
 #include "fs_rpc_client.hpp"
 #include "ssh_channel_stream.hpp"
+#include <boost/capy/concept/stream.hpp>
 #include <semaphore>
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <chrono>
 #include <fcntl.h>
 #include <stdexcept>
+#include <variant>
 
 namespace ssho {
 namespace {
@@ -41,65 +43,69 @@ int status(response &r) {
     }
 }
 
-struct mount_stream {
-    ssh_channel_stream *channel{};
-    mount_pipes &pipes;
-    mount_reader *reader{};
+struct pipe_input {
+    auto operator()(mount_pipes &pipes, capy::mutable_buffer b) const { return pipes.read_some(b); }
+};
 
-    void cancel() {
-        if (channel) channel->cancel();
-        else pipes.cancel();
-    }
-    // A pipe read usually contains the header and the whole metadata reply.
-    // Keep any following notification visible to idle polls.
-    arr<char, 512> buffer;
-    str_view pending;
-    int available() { return pending.empty() ? (channel ? channel->available() : stdin_available()) : 1; }
+// Only stdio benefits from reading past the frame header. Preserve any
+// following notification for idle polls.
+template<class Reader> struct pipe_stream {
+    mount_pipes &pipes;
+    [[no_unique_address]] Reader reader;
+    arr<char, 512> buffer{};
+    str_view pending{};
+
+    void cancel() { pipes.cancel(); }
+    int available() { return pending.empty() ? stdin_available() : 1; }
 
     task<results<usize>> read_some(const auto &buffers) {
-        if (channel) co_return co_await channel->read_some(buffers);
         capy::mutable_buffer b(*capy::buffer_sequence_begin(buffers));
         if (pending.empty()) {
-            bool direct = b.size() >= buffer.size();
-            auto *data = direct ? b.data() : buffer.data();
-            auto size = u32(direct ? b.size() : buffer.size());
-            int n;
-            if (reader) {
-                n = co_await reader(pipes, data, size);
-            } else {
-                if (pipes.closed()) co_return {std::make_error_code(std::errc::operation_canceled), 0};
-                auto [ec, count] = co_await pipes.read_some({data, size});
-                if (ec) co_return {ec, 0};
-                n = static_cast<int>(count);
-            }
-            if (n <= 0) co_return {std::make_error_code(std::errc::io_error), 0};
-            if (direct) co_return {error_code{}, usize(n)};
-            pending = {buffer.data(), usize(n)};
+            if (pipes.closed()) co_return {std::make_error_code(std::errc::operation_canceled), 0};
+            const bool direct = b.size() >= buffer.size();
+            auto dest = direct ? b : capy::mutable_buffer(buffer.data(), buffer.size());
+            auto [ec, n] = co_await reader(pipes, dest);
+            if (ec) co_return {ec, 0};
+            if (!n) co_return {std::make_error_code(std::errc::io_error), 0};
+            if (direct) co_return {error_code{}, n};
+            pending = {buffer.data(), n};
         }
         auto n = pending.copy(static_cast<char *>(b.data()), b.size());
         pending.remove_prefix(n);
         co_return {error_code{}, n};
     }
-    task<results<usize>> write_some(const auto &buffers) {
-        if (channel) co_return co_await channel->write_some(buffers);
-        capy::const_buffer b(*capy::buffer_sequence_begin(buffers));
-        if (pipes.closed()) co_return {std::make_error_code(std::errc::operation_canceled), 0};
-        co_return co_await pipes.write_some(b);
-    }
+
+    auto write_some(const auto &buffers) { return pipes.write_some(buffers); }
+};
+
+template<class Stream>
+    requires capy::Stream<std::remove_reference_t<Stream>>
+struct endpoint {
+    static constexpr bool serial = !std::is_same_v<Stream, ssh_channel_stream &>;
+    Stream stream;
+    rpc::client<std::remove_reference_t<Stream>> peer;
+
+    endpoint(Stream source, auto notify)
+        : stream(std::forward<Stream>(source)), peer(stream, std::move(notify)) {}
 };
 } // namespace
 
 struct mount_client::connection {
     mount_loop &runner;
-    mount_stream stream;
-    rpc::client<mount_stream> peer;
+    using ssh_link = endpoint<ssh_channel_stream &>;
+    using pipe_link = endpoint<pipe_stream<pipe_input>>;
+    using filtered_link = endpoint<pipe_stream<mount_reader *>>;
+    std::variant<ssh_link, pipe_link, filtered_link> transport;
     std::atomic_bool failed{};
     file_id inline_file{}, pending_close{};
     std::atomic<usize> pending{};
-    connection(mount_client &owner, mount_loop &loop, ssh_channel_stream *channel,
-               mount_reader *reader = nullptr)
-        : runner(loop), stream{channel, loop.pipes, reader, {}, {}},
-          peer(stream, [&owner](str_view dir) { owner.changed(dir); }) {}
+
+    template<class Stream>
+    connection(mount_client &owner, mount_loop &loop, Stream &&stream)
+        : runner(loop), transport(std::in_place_type<endpoint<Stream>>, std::forward<Stream>(stream),
+                                  [&owner](str_view dir) { owner.changed(dir); }) {}
+
+    bool ssh() const { return std::holds_alternative<ssh_link>(transport); }
 
     bool drive(auto make_work, session_queue::lease *owner = nullptr,
                usize count = 1) {
@@ -112,7 +118,7 @@ struct mount_client::connection {
         std::binary_semaphore done{0};
         pending += count;
         try {
-            runner.submit_rpc(make_work, stream.channel != nullptr, [this, count, &done](auto result) noexcept {
+            runner.submit_rpc(make_work, ssh(), [this, count, &done](auto result) noexcept {
                 bool error;
                 if constexpr (std::is_same_v<decltype(result), std::exception_ptr>)
                     error = bool(result);
@@ -120,7 +126,7 @@ struct mount_client::connection {
                     error = bool(std::get<0>(result));
                 if (error) {
                     failed = true;
-                    stream.cancel();
+                    std::visit([](auto &link) { link.stream.cancel(); }, transport);
                 }
                 pending -= count;
                 pending.notify_all();
@@ -138,18 +144,20 @@ struct mount_client::connection {
 };
 
 bool mount_client::over_ssh() const noexcept {
-    return wire->stream.channel != nullptr;
+    return wire->ssh();
 }
 
 mount_client::mount_client(mount_loop &loop, ssh_channel_stream &channel,
                            const str &path, bool rw, str_view scope)
-    : wire(std::make_unique<connection>(*this, loop, &channel)), writable(rw) {
+    : wire(std::make_unique<connection>(*this, loop, channel)), writable(rw) {
     if (!valid_mount_root(path)) throw std::invalid_argument("Invalid mount root");
     initialize("S" + str(scope) + (rw ? "w" : "r") + path);
 }
 
 mount_client::mount_client(mount_loop &loop, mount_reader *reader)
-    : wire(std::make_unique<connection>(*this, loop, nullptr, reader)), writable(false) {
+    : wire(reader ? std::make_unique<connection>(*this, loop, pipe_stream{loop.pipes, reader})
+                  : std::make_unique<connection>(*this, loop, pipe_stream{loop.pipes, pipe_input{}})),
+      writable(false) {
     initialize("peer");
 }
 
@@ -163,7 +171,11 @@ int mount_client::exchange(std::span<request> batch, const callback &consume, se
             consume(i - (batch.front().code() == op::watch), r);
         r.finish();
     };
-    auto work = [&] { return wire->peer.exchange(batch, receive, !over_ssh()); };
+    auto work = [&] {
+        return std::visit([&](auto &link) {
+            return link.peer.exchange(batch, receive, link.serial);
+        }, wire->transport);
+    };
     return wire->drive(work, over_ssh() && writable ? owner : nullptr, batch.size()) ? 0 : -EIO;
 }
 
@@ -187,9 +199,12 @@ bool mount_client::poll_events() {
     if (wire->failed) return false;
     if (!watches) return true;
     for (usize i = 0; i < 2 * watch_limit; ++i) {
-        int ready = wire->stream.available();
+        int ready = std::visit([](auto &link) { return link.stream.available(); }, wire->transport);
         if (!ready) return true;
-        if (ready < 0 || !wire->drive([&] { return wire->peer.read_event(); })) return false;
+        auto read = [&] {
+            return std::visit([](auto &link) { return link.peer.read_event(); }, wire->transport);
+        };
+        if (ready < 0 || !wire->drive(read)) return false;
     }
     invalidate({});
     return true;

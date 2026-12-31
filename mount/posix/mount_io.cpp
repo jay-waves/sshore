@@ -42,8 +42,6 @@ task<void> mount_pipes::watch_lease() {
     if (!shutdown_.stop_requested()) cancel();
 }
 
-void mount_pipes::shutdown() { shutdown_.request_stop(); }
-
 void mount_pipes::cancel() {
     closed_ = true;
     input_.cancel();

@@ -2,7 +2,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include "mount_process.hpp"
 #include "mount_loop.hpp"
-#include "pipe_read.hpp"
 #include "mount_client.hpp"
 #include "ssh_client.hpp"
 #include "fs_rpc.hpp"
@@ -34,14 +33,14 @@ void expect(const fs::path &path, str_view data) {
 }
 
 // Hold WATCH acknowledgement until LOOKUP completes. Inject overflow before LIST.
-task<int> reset_before_list(mount_pipes &pipes, void *dst, u32 size) {
+task<results<usize>> reset_before_list(mount_pipes &pipes, capy::mutable_buffer dst) {
     static str pending;
     static bool held{}, injected{};
     auto frame = [&pipes]() -> task<str> {
         str bytes(4, 0);
         for (usize pos = 0; pos < bytes.size();) {
-            int n = co_await read_pipe(pipes, bytes.data() + pos, u32(bytes.size() - pos));
-            if (n <= 0) throw std::runtime_error("incomplete RPC frame");
+            auto [ec, n] = co_await pipes.read_some({bytes.data() + pos, bytes.size() - pos});
+            if (ec || !n) throw std::runtime_error("incomplete RPC frame");
             pos += n;
             if (pos == 4) {
                 auto len = load_uint<u32>(bytes.data());
@@ -69,9 +68,9 @@ task<int> reset_before_list(mount_pipes &pipes, void *dst, u32 size) {
             injected = true;
         }
     }
-    auto n = pending.copy(static_cast<char *>(dst), size);
+    auto n = pending.copy(static_cast<char *>(dst.data()), dst.size());
     pending.erase(0, n);
-    co_return int(n);
+    co_return {error_code{}, n};
 }
 
 int exercise(const fs::path &exe, str_view name, const fs::path &base) {

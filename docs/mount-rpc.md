@@ -14,8 +14,8 @@ first forwards one length-prefixed task record. The [remote service](../cmd/ssho
 leases that identity from its account daemon and passes stdin and stdout directly to
 `ssho-mount`. An unmanaged export starts `ssho-mount` directly without a task record.
 
-Closing the control pipe interrupts
-pending I/O. Once mounted, MOUNTED announces the local path on the same stream.
+Closing the control pipe interrupts pending I/O.
+Once mounted, MOUNTED announces the local path on the same stream.
 
 ## Operation mapping
 
@@ -72,8 +72,9 @@ stat calls release the queue while waiting. One writer and one reader route fram
 by request ID. Mutations and close drain outstanding calls. Pipes and read-only
 sessions retain serial admission. Create the root task inside
 the call to the Capy launcher so the frame uses its recycling allocator. The loop sets one 30-second
-deadline per SSH or Linux pipe exchange, including all requests in a batch, or per event read.
-Partial progress does not restart it. Windows stdio retains its 30-second native transfer timeout.
+deadline per exchange, including all requests in a batch, or per event read. Partial progress
+does not restart it. Each exchange selects a typed SSH or buffered pipe client once.
+Only pipe reads use the 512-byte lookahead buffer.
 The [RPC writer](../mount/fs_rpc_client.hpp) completes each frame across partial writes.
 The [pipe adapter](../mount/mount_io.hpp) submits one descriptor operation at a time.
 
@@ -82,8 +83,9 @@ On Windows, native RPC workers require overlapped pipe handles. The
 end. For SSH exec, the server must supply matching handles. The
 [stdio adapter](../common/windows/stdio_stream.cpp) binds them directly to Corosio IOCP.
 A managed exporter consumes credentials and registration before binding its control input.
-[Reverse mount callbacks](../mount/windows/mount_io.cpp) wait on an event and drain cancellation
-before releasing the buffer. One pending control read signals lease closure to the monitor and any blocked transfer.
+[Reverse mount](../mount/windows/mount_io.cpp) binds stdin, stdout and the optional lease to
+the same IOCP executor. Lease closure cancels pending reads and writes and wakes the monitor.
+The monitor checks idle EOF without consuming RPC input.
 
 The [operation codes](../mount/fs_rpc.hpp) and [Capy exchange](../mount/fs_rpc_client.hpp)
 define the wire format. Strings have a 32-bit byte length. A file OPEN sends flags, mode

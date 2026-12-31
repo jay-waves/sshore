@@ -1,5 +1,4 @@
 #include "mount_loop.hpp"
-#include "pipe_read.hpp"
 #include "stdio_stream.hpp"
 #include "mount_process.hpp"
 #include "mount_protocol.hpp"
@@ -149,10 +148,10 @@ void pace(usize n) {
     }
 }
 
-task<int> paced_read(mount_pipes &pipes, void *data, u32 size) {
-    const int n = co_await read_pipe(pipes, data, size);
-    if (n > 0) pace(n);
-    co_return n;
+task<results<usize>> paced_read(mount_pipes &pipes, capy::mutable_buffer buffer) {
+    auto [ec, n] = co_await pipes.read_some(buffer);
+    if (n) pace(n);
+    co_return {ec, n};
 }
 
 void prepare(bool watching) {
