@@ -85,7 +85,8 @@ end. For SSH exec, the server must supply matching handles. The
 A managed exporter consumes credentials and registration before binding its control input.
 [Reverse mount](../mount/windows/mount_io.cpp) binds stdin, stdout and the optional lease to
 the same IOCP executor. Lease closure cancels pending reads and writes and wakes the monitor.
-The monitor checks idle EOF without consuming RPC input.
+The monitor checks idle EOF without consuming RPC input. It probes once per 10-second heartbeat
+with a lease and once per second without one. Lease closure and I/O failures wake it immediately.
 
 The [operation codes](../mount/fs_rpc.hpp) and [Capy exchange](../mount/fs_rpc_client.hpp)
 define the wire format. Strings have a 32-bit byte length. A file OPEN sends flags, mode

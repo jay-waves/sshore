@@ -35,13 +35,13 @@ void mount_pipes::cancel() {
 
 bool mount_pipes::wait(std::stop_token stop, int timeout_ms) {
     if (scopes_) return windows::mount_input().wait(stop, timeout_ms);
-    // Only the codec consumes input. Probe independent RPC EOF on heartbeat.
-    if (stream_stopped()) return true;
-    if (!lease_.is_open() && timeout_ms > 100) timeout_ms = 100;
+    // A standalone peer has no lease to signal shutdown. Bound idle EOF
+    // detection to one second without waking managed mounts between heartbeats.
+    if (!lease_.is_open() && timeout_ms > 1000) timeout_ms = 1000;
     std::unique_lock lock(mutex_);
     if (changed_.wait_for(lock, stop, std::chrono::milliseconds(timeout_ms),
                           [this] { return closed_; })) return true;
-    return stream_stopped();
+    return !stop.stop_requested() && stream_stopped();
 }
 
 bool mount_pipes::scope_line(str &line) {

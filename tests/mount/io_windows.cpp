@@ -164,7 +164,9 @@ TEST_CASE("windows-stdio: standalone mount detects idle EOF before the heartbeat
     });
     auto start = steady_clock::now();
     CHECK(loop.pipes.wait({}, 3000));
-    CHECK(steady_clock::now() - start < 2s);
+    const auto elapsed = steady_clock::now() - start;
+    CHECK(elapsed >= 900ms);
+    CHECK(elapsed < 2s);
 }
 
 TEST_CASE("windows-stdio: heartbeat detects idle RPC EOF with a live lease") {
