@@ -62,6 +62,14 @@ Keep runtime capability checks out of parsing. Daemons own registered work and w
 
 ## Validation
 
+- WSL is authorized for validation in this repository. Notify the user before starting WSL
+  from Niubash. No separate approval is required for validation.
+- On Linux, prefer the existing `~/sshore` checkout and its incremental build tree. Check the
+  revision and local changes before syncing. Preserve unrelated work.
+- On Windows, reuse the current checkout and its existing CMake preset build tree.
+- On both platforms, batch edits and build only the affected targets. Avoid fresh builds and
+  isolated copies, including temporary checkouts under `/tmp`. If isolation or a full rebuild
+  is necessary, notify the user first and explain why the existing build cannot be reused.
 - Follow [BUILD.md](BUILD.md) and the relevant [CI job](.github/workflows/ci.yml).
   Use CMake presets for Go and native builds.
 - Run the smallest relevant checks. Cover observable workflows in
