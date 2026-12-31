@@ -5,6 +5,9 @@ target_link_libraries(ssho-native-tests PRIVATE snappy crc32c unordered_dense::u
 if(WIN32)
     target_sources(ssho-native-tests PRIVATE mirror_windows.cpp load_windows.cpp io_windows.cpp)
     target_link_libraries(ssho-native-tests PRIVATE WinFsp WIL::WIL ole32 ssho-mount-core)
+else()
+    target_sources(ssho-native-tests PRIVATE io_linux.cpp)
+    target_link_libraries(ssho-native-tests PRIVATE ssho-mount-core)
 endif()
 
 add_library(mount-process STATIC)

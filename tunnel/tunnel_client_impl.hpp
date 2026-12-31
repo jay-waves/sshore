@@ -131,14 +131,16 @@ task<results<>> write_udp_packets(auto &stream,
 task<results<>> read_udp_replies(auto &stream,
                                  const arc<capture_type> &capture,
                                  const arc<udp_association> &association) {
-    vec<u8> packet(max_udp_payload);
+    // WinDivert prepends IP and UDP headers in place before synchronous injection.
+    vec<u8> packet(reply_header_size + max_udp_payload);
+    auto payload = std::span(packet).subspan(reply_header_size);
     for (;;) {
-        auto [frame_error, size] = co_await read_udp_frame(stream, packet);
+        auto [frame_error, size] = co_await read_udp_frame(stream, payload);
         if (frame_error)
             co_return {frame_error};
         association->active = steady_clock::now();
         SSHO_PROBE(begin, udp_relay, 1, stream.id(), size);
-        if (auto error = send_reply(*capture, association->route, {packet.data(), size}))
+        if (auto error = send_reply(*capture, association->route, {packet.data(), reply_header_size + size}))
             co_return {error};
         SSHO_PROBE(end, udp_relay, 1, stream.id(), size);
     }

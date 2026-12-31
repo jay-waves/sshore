@@ -25,6 +25,7 @@ inline udp_route udp_route_for(const udp_packet &packet) {
     return packet.route;
 }
 
+inline constexpr usize reply_header_size = 0;
 inline error_code send_reply(capture_type &capture, const udp_route &route, std::span<const u8> data) {
     return capture.send_udp(route, data);
 }

@@ -1,10 +1,8 @@
 #include "divert_tcp.hpp"
 
 #include <stdexcept>
-#include <cstring>
 #include <span>
 #include <string>
-#include <vector>
 
 namespace ssho {
 using namespace divert;
@@ -54,15 +52,12 @@ task<results<UINT>> divert_tcp::receive(csio::win_object_handle &event, std::spa
     return pump_flows(handle_, event, routes_, data, packets);
 }
 
-DWORD divert_tcp::send_udp(size_t lane, const udp_packet &packet,
-                           std::span<const uint8_t> payload) {
-    if (payload.size() > 65507)
+DWORD divert_tcp::send_udp(const datagram &route, std::span<uint8_t> packet) {
+    if (packet.size() < udpReplyHeader || packet.size() > udpReplyHeader + udpPayloadLimit)
         return ERROR_INVALID_DATA;
-    std::vector<uint8_t> data(28 + payload.size());
-    std::memcpy(data.data() + 28, payload.data(), payload.size());
-    divert_reply reply{packet.route, data.data(), static_cast<uint32_t>(data.size()), 0};
+    divert_reply reply{route, packet.data(), static_cast<uint32_t>(packet.size()), 0};
     divert_reply *request[] = {&reply};
-    return divert::send_udp(handle_, routes_, lane, request, 1);
+    return divert::send_udp(handle_, routes_, route.tuple.dport % 4, request, 1);
 }
 
 } // namespace ssho

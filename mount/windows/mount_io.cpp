@@ -59,10 +59,12 @@ int write_mount_stream(const void *header, std::uint32_t size, const void *body,
     });
 }
 
-bool mount_stopped() {
-    DWORD available{};
-    return !PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0, nullptr, &available, nullptr)
-           || available != 0;
+bool wait_mount_activity(bool scopes, std::uintptr_t stop_pipe, std::stop_token, int timeout) {
+    // The scope pipe is synchronous. Never issue a competing read on the RPC pipe.
+    if (scopes ? stdin_available() != 0 : mount_stream_failed() || stream_stopped(stop_pipe))
+        return true;
+    Sleep(timeout < 100 ? timeout : 100);
+    return false;
 }
 
 bool stream_stopped(std::uintptr_t stop_pipe) {

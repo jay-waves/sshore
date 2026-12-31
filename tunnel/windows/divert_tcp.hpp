@@ -26,7 +26,7 @@ public:
     void finish(uint16_t reflected_port);
     task<results<UINT>> receive(csio::win_object_handle &event, std::span<uint8_t> data,
                                 datagram *packets);
-    DWORD send_udp(size_t lane, const udp_packet &packet, std::span<const uint8_t> payload);
+    DWORD send_udp(const datagram &route, std::span<uint8_t> packet);
 
 private:
     HANDLE handle_ = INVALID_HANDLE_VALUE;

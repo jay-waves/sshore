@@ -99,15 +99,22 @@ class metadata_pool {
     explicit metadata_pool(mount_client &owner) : remote(owner) {}
 
     int acquire(const str &path, lease &out) {
+        // Releasing the last reference can issue a CLOSE RPC. Do it after unlocking.
+        opt<std::list<item>> retired;
         std::lock_guard lock(mutex);
         const auto current = remote.metadata_epoch();
-        if (epoch != current) {
-            entries.clear();
-            epoch = current;
-        }
         const auto now = steady_clock::now();
-        while (!entries.empty() && entries.front().expires <= now)
-            entries.pop_front();
+        auto first = entries.begin();
+        if (epoch != current) {
+            first = entries.end();
+        } else {
+            while (first != entries.end() && first->expires <= now) ++first;
+        }
+        if (first != entries.begin()) {
+            auto &stale = retired.emplace();
+            stale.splice(stale.end(), entries, entries.begin(), first);
+        }
+        epoch = current;
         if (auto it = std::ranges::find(entries, path, &item::path); it != entries.end()) {
             out = it->file;
             return 0;
@@ -120,7 +127,7 @@ class metadata_pool {
             if (!timer.joinable())
                 timer = std::jthread([this](std::stop_token stop) { expire(stop); });
             entries.push_back({path, out, now + std::chrono::seconds(5)});
-            changed.notify_one();
+            if (entries.size() == 1) changed.notify_one();
         }
         return 0;
     }

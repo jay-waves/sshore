@@ -69,9 +69,11 @@ inline void rewrite(uint8_t *ip, unsigned off, const tuple &t) {
     put(ip + off + 2, t.dport);
 }
 
+inline constexpr unsigned udpReplyHeader = 28;
+
 inline std::span<uint8_t> pack_divert_replies(std::span<divert_reply *const> requests,
                                               std::vector<uint8_t> &scratch, packet *packets) {
-    constexpr unsigned header = 28;
+    constexpr unsigned header = udpReplyHeader;
     size_t bytes = 0;
     for (auto r : requests) {
         if (r->size < header || r->size > udpPayloadLimit + header)

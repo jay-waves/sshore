@@ -48,4 +48,11 @@ TEST_CASE("tunnel-divert-batch: replies preserve headers, payloads and interface
     REQUIRE(kept[1].address[0] == 77);
     REQUIRE(kept[1].length == 30);
     REQUIRE(payload[0] == 0);
+    scratch.clear();
+    auto single = pack_divert_replies(std::span(items).last(1), scratch, kept);
+    REQUIRE(single.data() == payload.data());
+    REQUIRE(single.size() == udpReplyHeader + 2);
+    CHECK(single[udpReplyHeader] == 42);
+    CHECK(single[udpReplyHeader + 1] == 43);
+    CHECK(scratch.empty());
 }

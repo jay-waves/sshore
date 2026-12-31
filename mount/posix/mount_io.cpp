@@ -1,6 +1,8 @@
 #include <poll.h>
 #include <unistd.h>
 #include "mount_io.hpp"
+#include "unique_fd.hpp"
+#include <sys/eventfd.h>
 #include <cerrno>
 #include <atomic>
 #include <chrono>
@@ -17,6 +19,18 @@ using namespace std::chrono_literals;
 using clock_type = std::chrono::steady_clock;
 int control = -1;
 std::atomic_bool failed{};
+
+// A single monitor owns stdin for the process. Wake its poll on FUSE shutdown
+// or a local RPC failure that does not close the peer's pipe.
+int monitor_event() {
+    static unique_fd event(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
+    if (event.value < 0) throw std::system_error(errno, std::generic_category(), "mount eventfd");
+    return event.value;
+}
+
+void wake_monitor(int fd) {
+    while (eventfd_write(fd, 1) < 0 && errno == EINTR) {}
+}
 
 template<class Byte>
 int transfer(Byte *data, std::uint32_t size, clock_type::time_point expires) {
@@ -48,6 +62,7 @@ int transfer(Byte *data, std::uint32_t size, clock_type::time_point expires) {
     }
     if (size && !failed) {
         failed = true;
+        wake_monitor(monitor_event());
         if (clock_type::now() >= expires)
             std::fputs("RPC stream timed out\n", stderr);
     }
@@ -78,9 +93,19 @@ int write_mount_stream(const void *header, std::uint32_t size, const void *body,
            transfer(static_cast<const char *>(body), length, expires) >= 0 ? 0 : -1;
 }
 
-bool mount_stopped() {
-    pollfd input{STDIN_FILENO, POLLIN, 0};
-    return poll(&input, 1, 0) > 0;
+bool wait_mount_activity(bool scopes, std::uintptr_t stop_pipe, std::stop_token stop, int timeout) {
+    const int wake = monitor_event();
+    std::stop_callback cancel(stop, [wake] { wake_monitor(wake); });
+    pollfd inputs[]{{STDIN_FILENO, short(scopes ? POLLIN : 0), 0},
+                    {stop_pipe ? int(stop_pipe) : -1, 0}, {wake, POLLIN, 0}};
+    const int ready = poll(inputs, 3, timeout);
+    if (ready < 0 && errno != EINTR)
+        throw std::system_error(errno, std::generic_category(), "mount poll");
+    if (inputs[2].revents) {
+        eventfd_t value;
+        while (eventfd_read(wake, &value) < 0 && errno == EINTR) {}
+    }
+    return inputs[0].revents || inputs[1].revents || failed;
 }
 
 bool stream_stopped(std::uintptr_t stop_pipe) {

@@ -4,7 +4,6 @@
 #include <fcntl.h>
 #include "stdio_stream.hpp"
 #include <iostream>
-#include <thread>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 using namespace ssho;
@@ -30,11 +29,9 @@ void ssho::mount_lifetime::wait(mount_client &remote, std::stop_token stop) {
     using namespace std::chrono_literals;
     auto check = steady_clock::now() + 10s;
     while (!disconnected && !stop.stop_requested()) {
-        if (!scopes) {
-            // Incoming bytes belong to the RPC decoder. Only EOF requests unmount.
-            if (mount_stream_failed() || stream_stopped(stop_pipe))
-                return;
-        } else if (mount_stopped()) {
+        const auto left = std::chrono::ceil<ms>(check - steady_clock::now());
+        if (left > 0ms && wait_mount_activity(scopes != nullptr, stop_pipe, stop, int(left.count()))) {
+            if (!scopes || stop.stop_requested()) return;
             str line;
             if (!std::getline(std::cin, line)) return;
             // One request at a time. An empty path releases this grant.
@@ -51,14 +48,13 @@ void ssho::mount_lifetime::wait(mount_client &remote, std::stop_token stop) {
                 std::cout << "ok " << *resolved << std::endl;
             }
         }
-        if (steady_clock::now() >= check) {
+        if (!stop.stop_requested() && steady_clock::now() >= check) {
             if (!remote.connected()) {
                 disconnected = true;
                 return;
             }
             check = steady_clock::now() + 10s;
         }
-        std::this_thread::sleep_for(100ms);
     }
 }
 
