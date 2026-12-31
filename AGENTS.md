@@ -24,16 +24,11 @@
 
 ### Coroutine style
 
-- Use `co_await` for sequential work. Return the underlying task or awaitable directly when
-  forwarding. Keep a coroutine frame when it owns buffers, locks or state across suspension.
-- Check errors and short transfers at the owning layer. Return the original error promptly.
-  Convert exceptions at task boundaries. Use RAII for admission, registration and cleanup.
-- Use `when_all` for a fixed group that must finish together. Capy `when_any` races successful
-  completions. Ensure a failed branch can still stop its siblings and preserve its error.
-- Propagate cancellation through the owning operation. Bound the whole exchange with one
-  deadline and drain canceled I/O before releasing borrowed buffers or handles.
-- Launch independent tasks at ownership boundaries. Keep completion callbacks short, nonthrowing
-  and independent of locks held by waiting callers. Never block the runner on admission.
+- Forward awaitables directly. Use `co_await` for sequencing or to keep state alive.
+- Use RAII. Check short transfers, preserve errors and convert exceptions at task boundaries.
+- Use `when_all` to join tasks. Capy `when_any` races successes, so failures must cancel siblings.
+- Propagate cancellation, use one deadline per exchange and drain I/O before releasing resources.
+- Never block the runner. Keep callbacks short, nonthrowing and free of locks held by waiters.
 
 ## Performance
 

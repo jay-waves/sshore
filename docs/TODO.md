@@ -1,17 +1,8 @@
 # TODO
-
-Explore a `pipe` command that exposes command I/O through a path for programs that
-require one. Consider named pipes, streams, or character devices.
-
 **RDMA??**
-
-Measure WSL VSOCK tunnel UDP packet rate, loss and p99 latency.
 
 WSL Consomme/ Network Mode (用户态 Socket 转发), VPN compatibility.
 
-- Evaluate replacing daemon arpc control RPC with the standard library's net/rpc
-  over gob; account for method wrappers, cancellation semantics, and protocol
-  version compatibility.
 
 Run explicit `bash -c` in the command console on the host and in the directory
 shown by the prompt.
@@ -19,8 +10,6 @@ shown by the prompt.
 Evaluate [eBPF for Windows](https://microsoft.github.io/ebpf-for-windows/) as a future
 alternative to WinDivert for exact virtual IP capture. Verify TCP and UDP forwarding,
 required privileges, and deployment on Windows 11 and Server 2025.
-
-Linux version in a musl environment (C/C++ compatibility, native loader and lib). 
 
 ## Windows transport performance
 
@@ -31,11 +20,6 @@ Linux version in a musl environment (C/C++ compatibility, native loader and lib)
   64 KiB buffers. Check which delays persist on a real link before changing IOCP.
 - Profile both ends of `solo-stat` to separate exporter work from pipe and thread
   wake-up latency. Verify any improvement with WinFsp.
-
-## Local VM Native Fast Path
-
-- Evaluate VirtioFS for `mnt` across WSL, QEMU and Docker.
-- Evaluate SSH over UDP/QUIC, including authentication, loss recovery and compatibility.
 
 ## Platform gaps
 
