@@ -48,7 +48,7 @@ an earlier offset goes to the server. Writes still wait for the exporter to repl
 With `ssho mount local HOST`, the remote mount appears under `~/n/<client-hostname>` on Linux.
 Run `ssho pslist` on either host and use `ssho kill ID` with the ID shown there.
 The remote daemon assigns a different local ID if the originating ID is already taken.
-The [remote service](../cmd/ssho/mnt_peer.go) requests unmount through a local pipe
+The [remote service](../cmd/ssho/mnt.go) requests unmount through a local pipe
 and keeps its task lease until the worker exits. If the worker stalls for ten seconds
 after a stop request, the service terminates it.
 
@@ -84,66 +84,8 @@ so lookups and notifications can pass the rest of a batch. Mutations and close w
 earlier reads. Small reads, metadata operations and filesystem writes still run synchronously
 on the session executor and can delay other work on slow storage.
 
-## Verification
-
-Run the [native probe](../tests/mount/probe.cpp) and export worker without mounting.
-On Linux substitute `linux-x64` for `windows-x64`.
-
-```sh
-cmake --build --preset windows-x64
-ctest --test-dir target/windows-x64 -R '^(mount-|integration-mount$)' --output-on-failure
-```
-
-For [real Windows mounts](../tests/integration/mount_windows_test.go), build `ssho-mount`
-and use a running WinFsp driver.
-
-```sh
-bin="$PWD/target/windows-x64/bin"
-SSHO_TEST_WINDOWS_CLIENT="$bin/ssho.exe" SSHO_TEST_MOUNT="$bin/ssho-mount.exe" \
-SSHO_MOUNT_PROBE="$bin/ssho-mount-probe.exe" SSHO_FS_SERVER="$bin/ssho-export.exe" go test -tags integration -count=1 \
-  -run '^Test(WindowsMount.*|MountWorkerShutdown|ReverseMountDisconnect)$' ./tests/integration
-```
-
-To measure application I/O through WinFsp and the local SSH test server, run the
-[Windows workload](../tests/benchmarks/mounted.cpp) separately from other tests.
-
-```sh
-cmake --build --preset windows-x64 --target ssho-mounted-bench ssho-mount ssho-export
-bin="$PWD/target/windows-x64/bin"
-SSHO_TEST_WINDOWS_CLIENT="$bin/ssho.exe" SSHO_FS_SERVER="$bin/ssho-export.exe" \
-SSHO_MOUNTED_BENCH="$bin/ssho-mounted-bench.exe" go test -v -count=3 -tags integration \
-  -run '^TestWindowsMountBenchmark$' ./tests/integration
-```
-
-Set `SSHO_TEST_UNC_ROOT` for `mount-stream-boundaries` to repeat the Windows export checks on a
-share, including a WSL share. The test creates and removes its own subdirectory.
-On Linux, [run integration-fuse](../BUILD.md#integration-tests) to exercise real FUSE reads,
-writes, shutdown and reverse mount cleanup against a loopback SSH server. The test uses the
-built workers directly and needs no installed ssho package or system sshd.
-
-See [profiling](profiling.md) for the worker summary and Linux probes.
-
-Run the [native mount benchmark](../tests/benchmarks/mount.cpp) with
-`cmake --build --preset windows-x64 --target benchmark-mount`. It exercises the RPC
-mount client and export process over pipes while a paced download runs. Compare foreground
-latency percentiles under this load. The background rate includes deliberate sleeps.
-
-See the [pre-migration Windows baseline](mount-baseline.md).
-
-### Historical baseline
-
-Historical Go bulk download benchmark, Windows x64 loopback,
-32 readers, 30 samples per operation. Foreground p95 in milliseconds:
-
-| Revision and client | STAT | READDIR | Open and read small file |
-| --- | ---: | ---: | ---: |
-| b20f5ef shared window | 202 | 554 | 541 |
-| b20f5ef reserved windows | 22 | 77 | 70 |
-| b9873ce Go client with native export | 165 | 649 | 486 |
-
-The old build used the Windows mirror helper from `9bdf02a` and an added STAT case.
-That Go benchmark bypassed the native mount scheduler. Watch probes changed
-between versions, so their timings are not directly comparable.
+See [mount verification](../BUILD.md#mount-verification) for real filesystem tests and
+[benchmarks](benchmark.md) for RPC and WinFsp measurements.
 
 ## Change notification and teardown
 

@@ -17,7 +17,7 @@ components:
   - files:
       - source: MSI-LICENSE.txt
   - files:
-      - source: ../../docs/THIRD_PARTY_LICENSES.txt
+      - source: ../THIRD_PARTY_LICENSES.txt
   - files:
       - source: ../../dist/ssho.exe
         version: '{{ .VERSION }}.0'

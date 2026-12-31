@@ -25,13 +25,6 @@ Managed remote shells require SSH TCP forwarding to loopback. Install `ssho`
 on each remote host and expose it on the SSH account's `PATH`. See the
 [SSH channel map](network.md#shell-channels) and [build and test instructions](../BUILD.md).
 
-Build the experimental macOS client and host binary on Apple Silicon.
-
-```sh
-cmake --preset ssho
-cmake --build --preset ssho
-```
-
 The Linux package launcher uses the current cgroup when delegated. Otherwise, on systemd
 hosts it requests a user scope for the daemon. Standalone binaries and non-systemd
 hosts need a writable delegated subtree from their launcher. Mounts and tunnels do not

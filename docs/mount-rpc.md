@@ -154,4 +154,4 @@ the SSH transport and RPC without the kernel mount driver. [Fragmentation tests]
 malformed frames. The client permits one active batch per stream. A failed transport or
 invalid frame retires the stream. A slow LIST currently delays subsequent operations.
 
-See [benchmark instructions](mount.md#verification) and the [Windows baseline](mount-baseline.md).
+See [mount benchmarks](benchmark.md) and [verification](../BUILD.md#mount-verification).

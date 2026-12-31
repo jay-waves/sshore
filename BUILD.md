@@ -83,7 +83,7 @@ Build the integration target to run the two-session ConPTY probe.
 Native mount and tunnel clients use [wolfSSH and wolfCrypt](cmake/WolfSSH.cmake).
 The Go launcher resolves trusted host key fingerprints and unlocks identities. It passes
 private material only on stdin. Upgrade the launcher and native workers together.
-See [mount verification](docs/mount.md#verification) for the mount worker and pipeline probe.
+See [mount verification](#mount-verification) for the mount worker and pipeline probe.
 
 Configuration extracts the SDK headers, import library, DLL and signed driver from the pinned
 [WinFsp MSI](cmake/WinFsp.cmake). The mount worker links directly to `winfsp-x64.dll`.
@@ -124,7 +124,7 @@ ctest --preset linux-x64
 
 Use `-R mount` or `-R tunnel` with CTest to filter cases. Register new source files in
 [mount](tests/mount/CMakeLists.txt) or [tunnel](tests/tunnel/CMakeLists.txt). Keep service setup and
-[connected RPC scenarios](docs/mount.md#verification) in Go.
+[connected RPC scenarios](#mount-verification) in Go.
 
 The [tunnel deadline tests](tests/tunnel/relay.cpp) use the production 30-second
 handshake and 60-second half-close timers. Run them explicitly with
@@ -192,6 +192,60 @@ Set `SSHO_FORWARD` to the native forwarder and run
 `go test -tags integration -run '^TestTunnelSSH$/^ebpf$' ./tests/integration` from any cgroup.
 Optionally set `SSHO_TEST_EBPF_OTHER_CLIENT` to a probe that connects to its single
 `host:port` argument as another UID. The test verifies that it reaches a local listener.
+
+### Mount verification
+
+After a full platform build, run the [probe](tests/mount/probe.cpp) and RPC tests with
+`ctest --preset windows-x64 -R '^(mount-|integration-mount$)' --output-on-failure`.
+Use `linux-x64` on Linux and [integration-fuse](#integration-tests) for real mounts.
+
+For [real Windows mounts](tests/integration/mount_windows_test.go), build `ssho-mount`
+and use a running WinFsp driver.
+
+```sh
+bin="$PWD/target/windows-x64/bin"
+SSHO_TEST_WINDOWS_CLIENT="$bin/ssho.exe" SSHO_TEST_MOUNT="$bin/ssho-mount.exe" \
+SSHO_MOUNT_PROBE="$bin/ssho-mount-probe.exe" SSHO_FS_SERVER="$bin/ssho-export.exe" go test -tags integration -count=1 \
+  -run '^Test(WindowsMount.*|MountWorkerShutdown|ReverseMountDisconnect)$' ./tests/integration
+```
+
+To measure application I/O through WinFsp and the local SSH test server, run the
+[Windows workload](tests/benchmarks/mounted.cpp) separately from other tests.
+
+```sh
+cmake --build --preset windows-x64 --target ssho-mounted-bench ssho-mount ssho-export
+bin="$PWD/target/windows-x64/bin"
+SSHO_TEST_WINDOWS_CLIENT="$bin/ssho.exe" SSHO_FS_SERVER="$bin/ssho-export.exe" \
+SSHO_MOUNTED_BENCH="$bin/ssho-mounted-bench.exe" go test -v -count=3 -tags integration \
+  -run '^TestWindowsMountBenchmark$' ./tests/integration
+```
+
+Set `SSHO_TEST_UNC_ROOT` for `mount-stream-boundaries` to repeat the Windows export checks on a
+share, including a WSL share. The test creates and removes its own subdirectory.
+
+### Benchmarks and profiling
+
+Run one target at a time after configuring `windows-x64` or `linux-x64`.
+
+```sh
+cmake --build --preset windows-x64 --target benchmark-tunnel
+cmake --build --preset windows-x64 --target benchmark-mount
+cmake --build --preset windows-x64 --target benchmark-loopback
+go test ./tests/benchmarks -run '^$' -bench '^BenchmarkSSH' -benchmem
+```
+
+For [profiling](docs/profiling.md), choose the matching build below. These options persist.
+Set the option back to `OFF` and rebuild before collecting [rates](docs/benchmark.md) or packaging.
+
+```sh
+cmake --preset windows-x64 -DSSHO_TRACY=ON
+cmake --build --preset windows-x64 --target ssho-tunnel-bench ssho-mount-bench ssho-export
+
+# Linux requires sys/sdt.h (systemtap-sdt-devel on Fedora, systemtap-sdt-dev on Debian)
+cmake --preset linux-x64 -DSSHO_USDT=ON
+cmake --build --preset linux-x64 --target ssho-mount ssho-export ssho-capture ssho-forward
+cmake --build --preset linux-x64 --target ssho-tunnel-bench
+```
 
 ### WSL integration
 

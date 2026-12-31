@@ -54,10 +54,10 @@ contents:
     dst: /usr/bin/ssho
     file_info:
       mode: 0755
-  - src: docs/THIRD_PARTY_LICENSES.txt
+  - src: packaging/THIRD_PARTY_LICENSES.txt
     dst: /usr/share/doc/ssho/THIRD_PARTY_LICENSES.txt
     packager: deb
-  - src: docs/THIRD_PARTY_LICENSES.txt
+  - src: packaging/THIRD_PARTY_LICENSES.txt
     dst: /usr/share/licenses/ssho/THIRD_PARTY_LICENSES.txt
     packager: rpm
 scripts:

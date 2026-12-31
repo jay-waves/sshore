@@ -1,16 +1,14 @@
 # Profiling native workers
 
 Regular Windows builds use the shared summary and
-[WinFsp end-to-end checks](mount.md#verification). Use Linux for eBPF, perf and Heaptrack.
+[WinFsp end-to-end checks](../BUILD.md#mount-verification). Use Linux for eBPF, perf and Heaptrack.
 
 ## On-demand Tracy captures
 
-For a local diagnostic build, enable the Tracy 0.15.1 client explicitly. It listens on
+The [Tracy build](../BUILD.md#benchmarks-and-profiling) uses client 0.15.1 on
 loopback with discovery broadcasts disabled. Use matching capture and analysis tools.
 
 ```sh
-cmake --preset windows-x64 -DSSHO_TRACY=ON
-cmake --build --preset windows-x64 --target ssho-tunnel-bench ssho-mount-bench ssho-export
 cd target/windows-x64/bin
 ./ssho-tunnel-bench.exe bulk/upload 10000
 # Run separately for the mount client
@@ -31,9 +29,6 @@ for the exporter. Mount request and reply zones cover framing and consumption in
 Relay plots show bytes per completed read. Use the [benchmarks](benchmark.md) for throughput
 and latency comparisons with capture disconnected.
 
-The setting persists in the build directory. From the repository root, configure with
-`cmake --preset windows-x64 -DSSHO_TRACY=OFF` and rebuild before packaging.
-
 ## Shared summary
 
 Set `SSHO_PROFILE=1` in the environment of the worker being measured. On normal exit
@@ -47,15 +42,7 @@ Scope the variable to the desired worker. Remote workers need their own environm
 
 ## Linux eBPF
 
-Install bpftrace and the development package providing `sys/sdt.h` (Fedora
-`systemtap-sdt-devel`, Debian `systemtap-sdt-dev`). Build with the default-off
-`SSHO_USDT` option. No tracing daemon or BPF privileges are needed by the probes.
-Packet capture in the tunnel has its own independent requirements.
-
-```sh
-cmake --preset linux-x64 -DSSHO_USDT=ON
-cmake --build --preset linux-x64 --target ssho-mount ssho-export ssho-capture ssho-forward
-```
+Use the [Linux USDT build](../BUILD.md#benchmarks-and-profiling) and install bpftrace.
 
 Attach to one running worker. Replace the example PID and stop with Ctrl-C to print
 the aggregates. Use a host with BPF and uprobes, and kernel headers if required by
@@ -92,7 +79,6 @@ Build the [native tunnel benchmark](benchmark.md#native-ssh-tunnel) with USDT en
 Both endpoints run in one process. Run one collector at a time.
 
 ```sh
-cmake --build --preset linux-x64 --target ssho-tunnel-bench
 target/linux-x64/bin/ssho-tunnel-bench tcp/1200 30000 &
 pid=$!
 sudo bpftrace -p "$pid" tools/ssho.bt

@@ -164,6 +164,7 @@ Mount and tunnel workers carry their own file and network traffic.
 - [Network architecture](docs/network.md) maps each operation to its connections and owners.
 - [Mounts](docs/mount.md) explains filesystem behavior and reverse exports.
 - [Compatibility](docs/compatibility.md) lists platform and SSH requirements.
+- [Benchmarks](docs/benchmark.md) · [Profiling](docs/profiling.md)
 - [Building and testing](BUILD.md) · [Contributor rules](AGENTS.md)
 
 ## Acknowledgements
@@ -179,4 +180,4 @@ Inspired by
 * [lsoff](https://github.com/yutat23/lsoff),
 * and sshfs & winfsp.
 
-[MIT License](LICENSE.txt) · [Third-party notices](docs/THIRD_PARTY_LICENSES.txt)
+[MIT License](LICENSE.txt) · [Third-party notices](packaging/THIRD_PARTY_LICENSES.txt)
