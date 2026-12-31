@@ -3,7 +3,11 @@ add_executable(ssho-tunnel-bench EXCLUDE_FROM_ALL tunnel.cpp ${wolf_sources})
 add_transport_sources(ssho-tunnel-bench)
 target_include_directories(ssho-tunnel-bench PRIVATE ../../tunnel)
 target_link_libraries(ssho-tunnel-bench PRIVATE wolf-crypto)
-add_custom_target(benchmark-tunnel COMMAND ssho-tunnel-bench VERBATIM)
+add_custom_target(benchmark-tunnel
+    COMMAND ssho-tunnel-bench channel/check
+    COMMAND ssho-tunnel-bench
+    COMMAND ssho-tunnel-bench bulk/backpressure
+    VERBATIM)
 
 add_executable(ssho-loopback-bench EXCLUDE_FROM_ALL loopback.cpp)
 target_link_libraries(ssho-loopback-bench PRIVATE ssho-transport)

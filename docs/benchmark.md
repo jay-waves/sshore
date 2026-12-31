@@ -13,7 +13,11 @@ cmake --build --preset windows-x64 --target benchmark-tunnel
 cmake --build --preset linux-x64 --target benchmark-tunnel
 ```
 
-The target runs all cases for 300 ms each after warm-up. To select a case and duration,
+The target first runs `channel/check` with a 128 KiB SSH window and 32 KiB TCP send buffers.
+It checks timeout recovery, rekeying, simultaneous transfers in both directions and cancellation
+of a blocked reader and writer. It then runs the standard cases and a separate
+`bulk/backpressure` upload with 32 KiB TCP send buffers, using 300 ms per case after warm-up.
+To select a case and duration,
 run `ssho-tunnel-bench bulk/upload 2000` from the build's `bin` directory. The last argument
 is milliseconds per case (1–65535).
 
