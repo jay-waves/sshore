@@ -49,10 +49,7 @@ task<results<>> exercise(stdio_stream &stream, windows::pipe_endpoint &peer) {
 }
 
 TEST_CASE("windows-stdio: timeout, reuse, duplex traffic and EOF") {
-    auto mode = windows::child_io::overlapped;
-    SUBCASE("overlapped") {}
-    SUBCASE("synchronous") { mode = windows::child_io::synchronous; }
-    auto pipes = windows::make_pipe_pair(mode);
+    auto pipes = windows::make_pipe_pair(windows::child_io::overlapped);
     REQUIRE(pipes);
     auto restore = redirect(pipes->child);
     csio::io_context context{1};
@@ -60,22 +57,13 @@ TEST_CASE("windows-stdio: timeout, reuse, duplex traffic and EOF") {
     CHECK(run(context, exercise(stream, pipes->parent)) == 0);
 }
 
-TEST_CASE("windows-stdio: input-only anonymous pipe detects parent exit") {
-    windows::pipe_endpoint child;
-    wil::unique_handle parent;
-    HANDLE read{};
-    REQUIRE(CreatePipe(&read, parent.put(), nullptr, 0));
-    child.read.reset(read);
-    auto restore = redirect(child);
+TEST_CASE("windows-stdio: reject synchronous worker input before issuing I/O") {
+    auto pipes = windows::make_pipe_pair(windows::child_io::synchronous);
+    REQUIRE(pipes);
+    auto restore = redirect(pipes->child);
     csio::io_context context{1};
-    stdio_stream stream(context, true);
-    parent.reset();
-    auto check = [&]() -> task<results<>> {
-        char byte{};
-        auto [ec, n] = co_await stream.read_some(capy::mutable_buffer(&byte, 1));
-        co_return {ec == capy::cond::eof && !n ? error_code{} : std::make_error_code(std::errc::io_error)};
-    };
-    CHECK(run(context, check()) == 0);
+    CHECK_THROWS_AS(stdio_stream(context, true), std::system_error);
+    CHECK_THROWS_AS(start_mount_stream(0), std::runtime_error);
 }
 
 TEST_CASE("windows-stdio: timed read drains cancellation before returning") {
@@ -93,10 +81,7 @@ TEST_CASE("windows-stdio: timed read drains cancellation before returning") {
 }
 
 TEST_CASE("windows-stdio: closing mount control interrupts a blocked read") {
-    auto mode = windows::child_io::overlapped;
-    SUBCASE("overlapped") {}
-    SUBCASE("synchronous") { mode = windows::child_io::synchronous; }
-    auto pipes = windows::make_pipe_pair(mode);
+    auto pipes = windows::make_pipe_pair(windows::child_io::overlapped);
     REQUIRE(pipes);
     wil::unique_handle control, stop;
     REQUIRE(CreatePipe(control.put(), stop.put(), nullptr, 0));

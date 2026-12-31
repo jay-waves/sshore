@@ -26,9 +26,3 @@ foreach(scenario rpc-files rpc-read-only handles paths directory transfer watch 
         COMMAND ssho-mount-probe --local $<TARGET_FILE:ssho-export> ${scenario})
     set_tests_properties(mount-stream-${scenario} PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
 endforeach()
-
-if(WIN32)
-    add_test(NAME mount-stream-sync-rpc
-        COMMAND ssho-mount-probe --local $<TARGET_FILE:ssho-export> rpc-files)
-    set_tests_properties(mount-stream-sync-rpc PROPERTIES TIMEOUT 20 ENVIRONMENT "SSHO_TEST_SYNC_PIPES=1")
-endif()

@@ -22,11 +22,15 @@
 #include <set>
 #include <stdexcept>
 #include <thread>
+#ifdef _WIN32
+#include "windows/registration_input.hpp"
+#endif
 
 namespace {
 using namespace ssho;
 using namespace ssho::export_server;
 using fio::file;
+
 constexpr u32 max_handles = 1024;
 constexpr u32 max_packet = rpc::max_frame;
 struct directory {
@@ -861,6 +865,10 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
     client.reconnect = false;
     initialize_network();
     const bool managed = args["managed"].as<bool>();
+#ifdef _WIN32
+    opt<windows::registration_input> startup;
+    if (managed) startup.emplace();
+#endif
     return with_ssh(client, managed ? "ssho dial --stdio" : "ssho-mount", [&](auto &context, auto &channel, bool &) {
         export_link peer(context, channel);
         session server{std::move(root), read_only, std::move(cwd), exclude_tree, peer};

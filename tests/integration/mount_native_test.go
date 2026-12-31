@@ -193,17 +193,11 @@ func TestNativeMountLeaseBreak(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		t.Cleanup(cancel)
 		cmd := exec.CommandContext(ctx, server, root)
-		in, err := cmd.StdinPipe()
+		in, out, err := startRPC(cmd)
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := cmd.StdoutPipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
+		t.Cleanup(func() { out.Close() })
 		t.Cleanup(func() {
 			in.Close()
 			if err := cmd.Wait(); err != nil {
@@ -441,26 +435,72 @@ func serveNativeExport(ctx context.Context, server string, handler *nativeReadHa
 		home = filepath.FromSlash(strings.TrimPrefix(home, "/"))
 	}
 	cmd.Env = append(os.Environ(), variable+"="+home)
-	cmd.Stdout, cmd.Stderr = stream, os.Stderr
-	input, err := cmd.StdinPipe()
+	wait, err := startChannelRPC(cmd, stream, func(in io.Writer) error {
+		return handler.forward(in, stream, raw.Close)
+	})
 	if err != nil {
 		return err
 	}
-	if err := cmd.Start(); err != nil {
-		return err
+	return wait()
+}
+
+// Model sshd's worker-facing pipes explicitly. os/exec's automatic copies
+// would give the Windows worker synchronous handles.
+func startRPC(cmd *exec.Cmd) (*os.File, *os.File, error) {
+	childIn, input, err := sys.WorkerPipe(true)
+	if err != nil {
+		return nil, nil, err
 	}
-	done := make(chan error, 1)
+	defer childIn.Close()
+	output, childOut, err := sys.WorkerPipe(false)
+	if err != nil {
+		input.Close()
+		return nil, nil, err
+	}
+	defer childOut.Close()
+	cmd.Stdin, cmd.Stdout = childIn, childOut
+	if err := cmd.Start(); err != nil {
+		input.Close()
+		output.Close()
+		return nil, nil, err
+	}
+	return input, output, nil
+}
+
+func startChannelRPC(cmd *exec.Cmd, stream ssh.Channel, forward func(io.Writer) error) (func() error, error) {
+	cmd.Stderr = os.Stderr
+	input, output, err := startRPC(cmd)
+	if err != nil {
+		return nil, err
+	}
+	done, drained := make(chan error, 1), make(chan error, 1)
 	go func() {
-		err := handler.forward(input, stream, raw.Close)
+		var err error
+		if forward != nil {
+			err = forward(input)
+		} else {
+			_, err = io.Copy(input, stream)
+		}
 		input.Close()
 		done <- err
 	}()
-	err = cmd.Wait()
-	stream.Close()
-	if forwardErr := <-done; forwardErr != nil && forwardErr != io.EOF {
-		return forwardErr
-	}
-	return err
+	go func() {
+		_, err := io.Copy(stream, output)
+		output.Close()
+		drained <- err
+	}()
+	return func() error {
+		err := cmd.Wait()
+		writeErr := <-drained
+		stream.Close()
+		if readErr := <-done; readErr != nil && readErr != io.EOF {
+			return readErr
+		}
+		if err != nil {
+			return err
+		}
+		return writeErr
+	}, nil
 }
 
 func mountTestRemotePath(local string) string {
@@ -651,20 +691,14 @@ func TestNativeMountCancelStreamHandshake(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd.Args = append(cmd.Args, "--stop-pipe", fmt.Sprint(handle))
-	input, err := cmd.StdinPipe()
+	var log bytes.Buffer
+	cmd.Stderr = &log
+	input, output, err := startRPC(cmd)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer input.Close()
-	output, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var log bytes.Buffer
-	cmd.Stderr = &log
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
+	defer output.Close()
 	// Wait for HELLO and leave the READY length incomplete. Only the
 	// control pipe closes, so the worker must interrupt its own read.
 	var init [5]byte
@@ -748,6 +782,83 @@ func TestNativeMountRejectsChangedPeer(t *testing.T) {
 	}
 }
 
+func readRegistration(ch ssh.Channel, expected []byte) error {
+	if _, err := ch.Write([]byte{1}); err != nil {
+		return err
+	}
+	if err := sshio.WriteControlFrame(ch, []byte("{}"), 69632); err != nil {
+		return err
+	}
+	body, err := sshio.ReadControlFrame(ch, 8192)
+	if err != nil || !bytes.Equal(body, expected) {
+		return fmt.Errorf("registration %q: %v", body, err)
+	}
+	return nil
+}
+
+func TestNativeMountManagedControl(t *testing.T) {
+	exporter := os.Getenv("SSHO_FS_SERVER")
+	if exporter == "" {
+		t.Skip("set SSHO_FS_SERVER")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd, sshd := nativeSSHCommand(t, ctx, exporter)
+	cmd.Args = append(cmd.Args, "--root", t.TempDir(), "--managed")
+	child, control, err := sys.WorkerPipe(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	cmd.Stdin, cmd.Stderr = child, os.Stderr
+	err = cmd.Start()
+	child.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cancel()
+		if cmd.ProcessState == nil {
+			cmd.Wait()
+		}
+	}()
+	registration := []byte(`{"operation":"mount"}`)
+	done := make(chan error, 1)
+	go func() {
+		done <- sshd.serveExec("ssho dial --stdio", func(ch ssh.Channel, raw net.Conn) error {
+			if err := readRegistration(ch, registration); err != nil {
+				return err
+			}
+			// Keep the peer alive. Only closing control should stop the exporter.
+			control.Close()
+			_, err := io.Copy(io.Discard, ch)
+			return err
+		})
+	}()
+	for _, part := range []string{"te", "st\n"} {
+		if _, err := io.WriteString(control, part); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sshio.WriteControlFrame(control, registration, 8192); err != nil {
+		t.Fatal(err)
+	}
+	// Closing before MOUNTED is a startup failure. The worker must still
+	// send EOF without waiting for the peer to disconnect.
+	err = cmd.Wait()
+	if ctx.Err() != nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 {
+		t.Fatalf("managed shutdown: %v, context: %v", err, ctx.Err())
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
 func TestReverseMountDisconnect(t *testing.T) {
 	worker := os.Getenv("SSHO_TEST_MOUNT")
 	if worker == "" {
@@ -771,21 +882,24 @@ func testReverseDisconnect(t *testing.T, worker string, managed bool) {
 		cmd.Args = append(cmd.Args, "--managed")
 		command = "ssho dial --stdio"
 	}
-	control, err := cmd.StdinPipe()
+	link := make(chan net.Conn, 1)
+	done := make(chan error, 1)
+	cmd.Stderr = os.Stderr
+	child, control, err := sys.WorkerPipe(true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer control.Close()
-	cmd.Stderr = os.Stderr
+	defer child.Close()
+	cmd.Stdin = child
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	link := make(chan net.Conn, 1)
-	done := make(chan error, 1)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	child.Close()
 	defer func() {
 		cancel()
 		if cmd.ProcessState == nil {
@@ -804,23 +918,18 @@ func testReverseDisconnect(t *testing.T, worker string, managed bool) {
 	go func() {
 		done <- sshd.serveExec(command, func(ch ssh.Channel, raw net.Conn) error {
 			if managed {
-				// The dial endpoint reads one registration before handing the stream to RPC.
-				if _, err := ch.Write([]byte{1}); err != nil {
+				if err := readRegistration(ch, registration); err != nil {
 					return err
-				}
-				if err := sshio.WriteControlFrame(ch, []byte("{}"), 69632); err != nil {
-					return err
-				}
-				body, err := sshio.ReadControlFrame(ch, 8192)
-				if err != nil || !bytes.Equal(body, registration) {
-					return fmt.Errorf("registration %q: %v", body, err)
 				}
 			}
 			link <- raw
 			mount := exec.CommandContext(ctx, worker)
 			mount.Env = append(os.Environ(), "HOME="+home)
-			mount.Stdin, mount.Stdout, mount.Stderr = ch, ch, os.Stderr
-			return mount.Run()
+			wait, err := startChannelRPC(mount, ch, nil)
+			if err != nil {
+				return err
+			}
+			return wait()
 		})
 	}()
 	line, err := bufio.NewReader(out).ReadString('\n')

@@ -579,14 +579,14 @@ func serveIncomingMount(peer PeerTask, input io.Reader, output, diagnostic io.Wr
 }
 
 func runChannelMount(cmd *exec.Cmd, lease net.Conn, input io.Reader, output io.Writer) error {
-	in, send, err := os.Pipe()
+	in, send, err := sys.WorkerPipe(true)
 	if err != nil {
 		lease.Close()
 		return err
 	}
 	defer in.Close()
 	defer send.Close()
-	recv, out, err := os.Pipe()
+	recv, out, err := sys.WorkerPipe(false)
 	if err != nil {
 		lease.Close()
 		return err

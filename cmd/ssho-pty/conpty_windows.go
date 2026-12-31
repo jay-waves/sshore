@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/rand"
 	"fmt"
 	"maps"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/jay-waves/sshore/internal/sys"
 	"golang.org/x/sys/windows"
 )
 
@@ -168,26 +168,8 @@ func terminalEnvironment(env []string) ([]uint16, error) {
 
 // Return the synchronous ConPTY handle and the worker's pollable end.
 func consolePipe(workerReads bool) (windows.Handle, *os.File, error) {
-	name, err := windows.UTF16PtrFromString(`\\.\pipe\ssho-conpty-` + rand.Text())
+	r, w, err := sys.PipeHandles(workerReads)
 	if err != nil {
-		return 0, nil, err
-	}
-	readMode := uint32(windows.PIPE_ACCESS_INBOUND | windows.FILE_FLAG_FIRST_PIPE_INSTANCE)
-	writeFlags := uint32(windows.SECURITY_SQOS_PRESENT | windows.SECURITY_IDENTIFICATION)
-	if workerReads {
-		readMode |= windows.FILE_FLAG_OVERLAPPED
-	} else {
-		writeFlags |= windows.FILE_FLAG_OVERLAPPED
-	}
-	r, err := windows.CreateNamedPipe(name, readMode,
-		windows.PIPE_REJECT_REMOTE_CLIENTS, 1, 0, 64*1024, 0, nil)
-	if err != nil {
-		return 0, nil, err
-	}
-	// CreateFile connects to the single server instance before returning.
-	w, err := windows.CreateFile(name, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, writeFlags, 0)
-	if err != nil {
-		_ = windows.CloseHandle(r)
 		return 0, nil, err
 	}
 	console, worker := r, w

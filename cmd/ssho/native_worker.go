@@ -31,20 +31,18 @@ func (l workerLaunch) start(ctx context.Context, name string, args []string, cre
 	if control {
 		sys.DetachWorker(cmd)
 	}
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, nil, nil, err
-	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
-		in.Close()
 		return nil, nil, nil, err
 	}
-	if err := cmd.Start(); err != nil {
+	in, err := startWithInput(ctx, cmd, name == "ssho-export")
+	if err != nil {
+		out.Close()
 		return nil, nil, nil, fmt.Errorf("start %s: %w", path, err)
 	}
 	if credentials != nil {
 		if _, err := io.Copy(in, credentials); err != nil {
+			in.Close()
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
 			return nil, nil, nil, err
@@ -54,6 +52,32 @@ func (l workerLaunch) start(ctx context.Context, name string, args []string, cre
 		in.Close()
 	}
 	return cmd, in, out, nil
+}
+
+// The Windows exporter hands stdin to IOCP after reading the registration.
+// Close our copy of the child end before sending any credentials.
+func startWithInput(ctx context.Context, cmd *exec.Cmd, exporter bool) (io.WriteCloser, error) {
+	if runtime.GOOS != "windows" || !exporter {
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			return nil, err
+		}
+		return in, cmd.Start()
+	}
+	child, in, err := sys.WorkerPipe(true)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stdin = child
+	err = cmd.Start()
+	child.Close()
+	if err != nil {
+		in.Close()
+		return nil, err
+	}
+	// Unlike StdinPipe, this writer is not owned by exec.Cmd.Wait.
+	context.AfterFunc(ctx, func() { in.Close() })
+	return in, nil
 }
 
 // The launcher owns startup failures. Once ready, a single goroutine drains

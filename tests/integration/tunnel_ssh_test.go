@@ -96,17 +96,17 @@ func runTunnelSSH(t *testing.T, scenario, capture, forward string) {
 			backend = os.Getenv("SSHO_TEST_EBPF_CAPTURE")
 		}
 		peer := exec.CommandContext(ctx, backend)
-		peer.Stdin, peer.Stdout, peer.Stderr = ch, ch, os.Stderr
-		check(peer.Start())
+		wait, err := startChannelRPC(peer, ch, nil)
+		check(err)
 		defer func() {
 			raw.Close()
 			if t.Failed() {
 				cancel()
-				peer.Wait()
+				wait()
 				return
 			}
 			// Closing the SSH socket can interrupt the final stdout copy.
-			if err := peer.Wait(); !errors.Is(err, net.ErrClosed) {
+			if err := wait(); !errors.Is(err, net.ErrClosed) {
 				check(err)
 			}
 		}()

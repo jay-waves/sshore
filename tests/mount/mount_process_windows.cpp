@@ -1,13 +1,10 @@
 #include "mount_process.hpp"
 #include "windows/pipe.hpp"
 #include <stdexcept>
-#include <cstdlib>
 
 namespace ssho {
 void with_export(const std::filesystem::path &executable, const export_options &options, const std::function<void()> &run) {
-    const auto mode = std::getenv("SSHO_TEST_SYNC_PIPES") ? windows::child_io::synchronous
-                                                         : windows::child_io::overlapped;
-    auto child = windows::redirect_stdio(mode, [&](HANDLE in, HANDLE out, HANDLE err) -> expected<wil::unique_handle> {
+    auto child = windows::redirect_stdio(windows::child_io::overlapped, [&](HANDLE in, HANDLE out, HANDLE err) -> expected<wil::unique_handle> {
         STARTUPINFOW startup{sizeof(startup)};
         startup.dwFlags = STARTF_USESTDHANDLES;
         startup.hStdInput = in;

@@ -20,6 +20,8 @@ func ProtectDaemonHangups() func() {
 
 func DetachWorker(c *exec.Cmd) { c.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }
 
+func WorkerPipe(workerReads bool) (*os.File, *os.File, error) { return os.Pipe() }
+
 func InheritPipe(cmd *exec.Cmd, pipe *os.File) (uintptr, error) {
 	fd := 3 + len(cmd.ExtraFiles)
 	cmd.ExtraFiles = append(cmd.ExtraFiles, pipe)
