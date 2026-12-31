@@ -422,7 +422,7 @@ struct session {
         reply out(u8(rpc::result::data), id, std::move(storage));
         constexpr auto payload = reply::body + sizeof(u32);
         // Read straight into the reply without zeroing the transfer block first.
-        result<usize> received;
+        expected<usize> received;
         const auto trailer = (leases ? sizeof(u64) : 0) + 1; // Revision and optional EOF.
         out.data.resize_and_overwrite(payload + len + trailer, [&](char *dst, usize) noexcept {
             received = item.f.read(offset, {dst + payload, len});

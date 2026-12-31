@@ -4,7 +4,7 @@
 
 namespace ssho {
 void with_export(const std::filesystem::path &executable, const export_options &options, const std::function<void()> &run) {
-    auto child = windows::redirect_stdio([&](HANDLE in, HANDLE out, HANDLE err) -> result<wil::unique_handle> {
+    auto child = windows::redirect_stdio([&](HANDLE in, HANDLE out, HANDLE err) -> expected<wil::unique_handle> {
         STARTUPINFOW startup{sizeof(startup)};
         startup.dwFlags = STARTF_USESTDHANDLES;
         startup.hStdInput = in;

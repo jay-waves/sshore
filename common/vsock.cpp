@@ -32,7 +32,7 @@ constexpr int timeout_ms = 10000;
 #ifdef _WIN32
 auto win_error(int code) { return std::unexpected(error_code(code, std::system_category())); }
 
-result<void> read_startup(HANDLE pipe, char *dst, DWORD count) {
+expected<void> read_startup(HANDLE pipe, char *dst, DWORD count) {
     const auto deadline = GetTickCount64() + timeout_ms;
     while (count) {
         DWORD ready{};
@@ -53,7 +53,7 @@ result<void> read_startup(HANDLE pipe, char *dst, DWORD count) {
 #else
 auto linux_error(int code = errno) { return std::unexpected(error_code(code, std::generic_category())); }
 
-result<void> publish_vm_id() {
+expected<void> publish_vm_id() {
     char name[] = "wslinfo", option[] = "--vm-id";
     char *argv[]{name, option, nullptr};
     pid_t pid{};
@@ -69,7 +69,7 @@ result<void> publish_vm_id() {
 }
 
 #ifdef _WIN32
-result<wil::unique_socket> connect_guest(HANDLE startup) {
+expected<wil::unique_socket> connect_guest(HANDLE startup) {
     unsigned char id[37];
     TRY(read_startup(startup, reinterpret_cast<char *>(id), sizeof(id)));
     SOCKADDR_HV address{};
@@ -88,7 +88,7 @@ result<wil::unique_socket> connect_guest(HANDLE startup) {
                             reinterpret_cast<const char *>(&timeout), sizeof(timeout)) ||
         connect(peer.get(), reinterpret_cast<sockaddr *>(&address), sizeof(address)))
         return win_error(WSAGetLastError());
-    auto set_timeout = [&]() -> result<void> {
+    auto set_timeout = [&]() -> expected<void> {
         if (setsockopt(peer.get(), SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<char *>(&timeout), sizeof(timeout)))
             return win_error(WSAGetLastError());
         return {};
@@ -107,7 +107,7 @@ result<wil::unique_socket> connect_guest(HANDLE startup) {
     return peer;
 }
 #else
-result<unique_fd> accept_host() {
+expected<unique_fd> accept_host() {
     unique_fd listener(socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0));
     sockaddr_vm addr{};
     addr.svm_family = AF_VSOCK;

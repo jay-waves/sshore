@@ -1,7 +1,6 @@
 #pragma once
 
 #include "coroutines.hpp"
-#include "ssh_fwd.hpp"
 #include <boost/capy/buffers.hpp>
 #include <boost/capy/cond.hpp>
 #include <boost/capy/error.hpp>
@@ -13,7 +12,12 @@
 #include <coroutine>
 #include <span>
 
+struct WOLFSSH;
+
 namespace ssho {
+using ssh_session = WOLFSSH *;
+bool wait_ssh(ssh_session, bool write, int timeout);
+
 inline constexpr u32 ssh_packet_size = 32 * 1024;
 
 class ssh_channel_stream final {

@@ -259,7 +259,7 @@ void mount_client::initialize(const str &request) {
         cache.remember("/", top->info);
 }
 
-result<entry, int> mount_client::resolve(const str &path) {
+expected<entry, int> mount_client::resolve(const str &path) {
     if (path.empty() || path.contains('\0'))
         return std::unexpected(-EINVAL);
     auto guard = queue.acquire();
@@ -305,7 +305,7 @@ bool mount_client::connected() {
     return !wire->failed && (over_ssh() || !mount_stream_failed());
 }
 
-result<bool, int> mount_client::match_sha256(const str &path, const arr<u8, 32> &digest) {
+expected<bool, int> mount_client::match_sha256(const str &path, const arr<u8, 32> &digest) {
     auto guard = queue.acquire();
     bool match{};
     int rc = call(request(op::match).string(path).string({reinterpret_cast<const char *>(digest.data()), 32}),

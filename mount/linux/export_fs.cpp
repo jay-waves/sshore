@@ -62,7 +62,7 @@ metadata fd::stat() const {
             u32(st.stx_atime.tv_sec), u32(st.stx_mtime.tv_sec)};
 }
 
-result<usize> file::read(u64 offset, std::span<char> buffer) const noexcept {
+expected<usize> file::read(u64 offset, std::span<char> buffer) const noexcept {
     if (offset > INT64_MAX) return unexpected_error(std::errc::invalid_argument);
     ssize_t n;
     do {

@@ -87,7 +87,7 @@ class mount_client {
     opt<str> change_scope(str_view key, str_view path);
     bool mounted(const str &point);
     bool read_write() const { return writable; }
-    result<entry, int> resolve(const str &);
+    expected<entry, int> resolve(const str &);
     int stat(const str &, attrs &);
     int readlink(const char *, char *, size_t);
     list_result list(const str &);
@@ -97,7 +97,7 @@ class mount_client {
     int check_empty(const str &);
     enum class intent { data, metadata };
     int open(const str &, file_id &, int flags = 0, unsigned mode = 0, intent = intent::data);
-    result<bool, int> match_sha256(const str &, const arr<u8, 32> &);
+    expected<bool, int> match_sha256(const str &, const arr<u8, 32> &);
     int space(filesystem_space &);
     int fstat(file_id, attrs &);
     int write(file_id, u64, const char *, size_t);

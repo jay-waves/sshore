@@ -5,7 +5,7 @@
 #include <climits>
 
 namespace ssho::windows {
-inline result<wstr> wide(str_view text) {
+inline expected<wstr> wide(str_view text) {
     if (text.empty() || text.size() > INT_MAX || text.find('\0') != str_view::npos)
         return unexpected_error(std::errc::invalid_argument);
     int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),

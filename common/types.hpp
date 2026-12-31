@@ -42,7 +42,7 @@ using octet = std::byte;
 using bytes_view = std::span<const octet>;
 
 template <class T> using opt = std::optional<T>;
-template <class T, class E = error_code> using result = std::expected<T, E>;
+template <class T, class E = error_code> using expected = std::expected<T, E>;
 template <class T, class D = std::default_delete<T>> using box = std::unique_ptr<T, D>;
 template <class T> using arc = std::shared_ptr<T>;
 template <class K, class V, class H = std::hash<K>> using hash_map = std::unordered_map<K, V, H>;

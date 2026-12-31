@@ -47,7 +47,7 @@ using file_key = arr<u64, 3>;
 
 struct file final : fd {
     using fd::fd;
-    result<usize> read(u64 offset, std::span<char> buffer) const noexcept;
+    expected<usize> read(u64 offset, std::span<char> buffer) const noexcept;
     void write(u64 offset, str_view data, bool append) const;
     file_key identity() const noexcept;
     u64 size() const;

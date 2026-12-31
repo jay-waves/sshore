@@ -12,7 +12,7 @@ HMODULE wsl_api() {
 }
 }
 
-result<wil::unique_handle> ssho::wsl::launch(str_view distro, str_view command, HANDLE input, HANDLE output,
+expected<wil::unique_handle> ssho::wsl::launch(str_view distro, str_view command, HANDLE input, HANDLE output,
                                             HANDLE error) {
     auto api = wsl_api();
     static auto start = api ? reinterpret_cast<decltype(&::WslLaunch)>(GetProcAddress(api, "WslLaunch"))

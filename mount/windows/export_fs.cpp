@@ -48,7 +48,7 @@ OVERLAPPED position(u64 offset) {
 }
 }
 
-result<usize> file::read(u64 offset, std::span<char> buffer) const noexcept {
+expected<usize> file::read(u64 offset, std::span<char> buffer) const noexcept {
     if (offset > INT64_MAX) return unexpected_error(std::errc::invalid_argument);
     auto pos = position(offset);
     DWORD n{};

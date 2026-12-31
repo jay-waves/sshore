@@ -18,7 +18,7 @@ struct pipe_pair {
     pipe_endpoint parent, child;
 };
 
-inline result<pipe_pair> make_pipe_pair() {
+inline expected<pipe_pair> make_pipe_pair() {
     pipe_pair pipes;
     if (!CreatePipe(pipes.child.read.put(), pipes.parent.write.put(), nullptr, 0) ||
         !CreatePipe(pipes.parent.read.put(), pipes.child.write.put(), nullptr, 0))
@@ -28,7 +28,7 @@ inline result<pipe_pair> make_pipe_pair() {
 
 // Only the redirected child ends are inheritable. Close them as soon as launch returns.
 template<class Launch>
-result<std::pair<wil::unique_handle, pipe_endpoint>> redirect_stdio(Launch launch) {
+expected<std::pair<wil::unique_handle, pipe_endpoint>> redirect_stdio(Launch launch) {
     TRY_VALUE(pipes, make_pipe_pair());
     auto &[parent, child] = pipes;
     wil::unique_handle error;

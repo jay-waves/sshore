@@ -13,8 +13,8 @@
 namespace ssho::vsock {
 #ifdef _WIN32
 // The startup pipe is private to this launch and carries no application data.
-result<wil::unique_socket> connect_guest(HANDLE startup);
+expected<wil::unique_socket> connect_guest(HANDLE startup);
 #else
-result<unique_fd> accept_host();
+expected<unique_fd> accept_host();
 #endif
 } // namespace ssho::vsock
