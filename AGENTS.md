@@ -39,8 +39,8 @@
 
 - Tune native mount and tunnel workers on Linux. Use eBPF with USDT for detailed
   latency analysis, perf for CPU sampling and Heaptrack for allocations.
-- Keep ETW and USDT probes behind SSHO_TRACE in Debug and RelWithDebInfo. Use the lightweight process
-  summary and end-to-end benchmarks for Release builds.
+- Use Release with SSHO_TRACE enabled for development. Disable SSHO_TRACE for releases and CI.
+  Use the lightweight process summary and end-to-end benchmarks for release measurements.
 - Keep business counters separate from profiling. See [profiling](docs/profiling.md).
 
 ## Entry points

@@ -16,8 +16,8 @@
     {
       "name": "development",
       "hidden": true,
-      "inherits": "base",
-      "cacheVariables": {"CMAKE_BUILD_TYPE": "RelWithDebInfo", "SSHO_TRACE": "ON"}
+      "inherits": "release",
+      "cacheVariables": {"SSHO_TRACE": "ON"}
     },
     {
       "name": "release",

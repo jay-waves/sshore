@@ -5,8 +5,8 @@ Regular Windows builds use the shared summary and
 
 ## Development probes
 
-The [development presets](../BUILD.md#benchmarks-and-profiling) enable worker probes in
-RelWithDebInfo. Debug also supports probes. Release always excludes them.
+The [development presets](../BUILD.md#benchmarks-and-profiling) use Release with `SSHO_TRACE=ON`.
+The `release` and `ci` presets disable probes. Probe selection is independent of debug symbols.
 Windows ETW and Linux USDT use the same [stage numbers](../common/probes.hpp).
 
 ### Windows ETW
@@ -76,7 +76,7 @@ LIST page sizes are excluded from final-frame bytes. A wait can overlap the encl
 RPC or Yamux operation. Do not add the durations. A failed or interrupted operation may
 lack an end event. Unmatched starts are discarded when tracing stops. The histogram
 includes wall time across coroutine suspension. Use perf for on-CPU samples and
-Heaptrack for allocation stacks. Recheck throughput in Release.
+Heaptrack for allocation stacks. Recheck throughput with the `release` preset.
 
 ### Inspecting coroutine call paths
 

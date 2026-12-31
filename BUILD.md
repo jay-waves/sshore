@@ -12,11 +12,12 @@ files in `bin/` and archives in `lib/`. Installation stages the runtime in `dist
 
 | Preset | Native configuration | Optimization | Worker probes |
 | --- | --- | --- | --- |
-| `windows-x64`, `linux-x64` | RelWithDebInfo | /O1 or -O1 | ETW or USDT |
+| `windows-x64`, `linux-x64` | Release | /O2 or -O2 | ETW or USDT |
 | `release` | Release | /O2 or -O2 | Excluded |
 | `ci` | Release with sccache | /O2 or -O2 | Excluded |
 
-Run the configure preset again when switching an existing development tree to these defaults.
+Reconfigure existing trees with the platform preset to apply these defaults. Windows development
+builds omit debug symbols and incremental linking. Existing PDB and ILK files remain on disk.
 Linux development requires `sys/sdt.h` (systemtap-sdt-devel on Fedora, systemtap-sdt-dev on Debian).
 Use `-DSSHO_TRACE=OFF` to configure without probes. The Go toolchain uses its own build settings.
 
@@ -99,15 +100,11 @@ Configuration extracts the SDK headers, import library, DLL and signed driver fr
 [WinFsp MSI](cmake/WinFsp.cmake). The mount worker links directly to `winfsp-x64.dll`.
 Capture uses `WinDivert.dll`.
 
-### Experimental Glaze support
+### CI dependency cache
 
 CI caches FetchContent source directories separately from sccache. Exact hits use
 disconnected configuration. Keys rotate weekly for floating branches and change
 with dependency declarations.
-
-[Glaze.cmake](cmake/Glaze.cmake) is outside the build graph. Normal builds do not fetch Glaze.
-For a local experiment, include the module and link only the experimental target to
-`glaze::glaze`. It uses the project C++23 standard with reflection and forced inlining disabled.
 
 ### macOS arm64
 
@@ -246,8 +243,7 @@ go test ./tests/benchmarks -run '^$' -bench '^BenchmarkSSH' -benchmem
 ```
 
 Use the development presets for [worker probes](docs/profiling.md). For breakpoints and
-assertions, configure a separate Debug tree using the platform preset and
-`-B target/debug -DCMAKE_BUILD_TYPE=Debug`. Build it with `cmake --build target/debug`.
+assertions, override the platform preset with `-DCMAKE_BUILD_TYPE=Debug` when configuring.
 
 ### WSL integration
 
