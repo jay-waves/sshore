@@ -8,7 +8,7 @@
 
 namespace ssho::export_fs {
 inline bool match_digest(const fio::dir &root, const path &name, str_view expected, auto version) {
-    auto f = open_file(root, name, access::read);
+    auto f = fio::open_file(root, name, fio::access::read);
     auto before = version(f);
     const auto size = std::get<0>(before);
     wc_Sha256 hash{};
@@ -31,6 +31,6 @@ inline bool match_digest(const fio::dir &root, const path &name, str_view expect
     if (str_view(reinterpret_cast<const char *>(digest.data()), digest.size()) != expected)
         return false;
     // A replacement can leave the original handle unchanged.
-    return before == version(f) && before == version(open_file(root, name, access::inspect));
+    return before == version(f) && before == version(fio::open_file(root, name, fio::access::inspect));
 }
 } // namespace ssho::export_fs

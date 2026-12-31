@@ -28,7 +28,7 @@ TEST_CASE("mount-export: normalize relative paths and reject escapes before file
 }
 
 TEST_CASE("mount-export: open flags select creation mode and error status") {
-    using export_fs::creation;
+    using fio::creation;
     CHECK(creation_mode(rpc::read) == creation::open_existing);
     CHECK(creation_mode(rpc::write | rpc::truncate) == creation::open_existing);
     CHECK(creation_mode(rpc::write | rpc::append | rpc::create) == creation::if_needed);

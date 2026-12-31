@@ -104,10 +104,8 @@ void file::sync() const {
 void file::close() {
     if (::close(resource.release())) fail();
 }
-} // namespace ssho::fio
 
-namespace ssho::export_fs {
-fio::owner open_child(const fio::dir &root, const path &name, access mode, creation create, bool) {
+owner open_child(const dir &root, const std::filesystem::path &name, access mode, creation create, bool) {
     open_how how{};
     how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS;
     how.flags = O_CLOEXEC | O_NONBLOCK | O_NOCTTY;
@@ -128,7 +126,7 @@ fio::owner open_child(const fio::dir &root, const path &name, access mode, creat
     int fd = static_cast<int>(syscall(SYS_openat2, root.get(), name.c_str(), &how, sizeof how));
     if (fd < 0)
         throw std::system_error(errno, std::generic_category());
-    fio::owner result(fd);
+    owner result(fd);
     if (mode == access::read || mode == access::write || mode == access::resize) {
         struct statx st{};
         if (statx(fd, "", AT_EMPTY_PATH, STATX_TYPE, &st))
@@ -138,7 +136,9 @@ fio::owner open_child(const fio::dir &root, const path &name, access mode, creat
     }
     return result;
 }
+} // namespace ssho::fio
 
+namespace ssho::export_fs {
 void mkdir(const fio::dir &root, const path &name) {
     auto dir = parent(root, name);
     if (mkdirat(dir.get(), name.filename().c_str(), 0700))

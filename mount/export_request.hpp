@@ -25,7 +25,7 @@ inline fs::path relative_path(str_view name) {
     return path;
 }
 
-inline export_fs::creation creation_mode(u32 flags) {
+inline fio::creation creation_mode(u32 flags) {
     constexpr u32 access = rpc::read | rpc::write;
     constexpr u32 create = rpc::create | rpc::exclusive | rpc::truncate;
     if (!(flags & rpc::write) && (flags & rpc::append))
@@ -35,11 +35,11 @@ inline export_fs::creation creation_mode(u32 flags) {
     if ((flags & rpc::exclusive) && !(flags & rpc::create))
         throw failure{rpc::code::unsupported};
     if (!(flags & create))
-        return export_fs::creation::open_existing;
+        return fio::creation::open_existing;
     if (!(flags & rpc::write))
         throw failure{rpc::code::denied};
     if (flags & rpc::exclusive)
-        return export_fs::creation::only_if_not_exist;
-    return flags & rpc::create ? export_fs::creation::if_needed : export_fs::creation::open_existing;
+        return fio::creation::only_if_not_exist;
+    return flags & rpc::create ? fio::creation::if_needed : fio::creation::open_existing;
 }
 } // namespace ssho::export_server

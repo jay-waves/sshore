@@ -251,8 +251,8 @@ struct session {
             throw failure{rpc::code::denied};
         const auto create = creation_mode(flags);
         check_capacity();
-        auto access = write ? export_fs::access::write : export_fs::access::read;
-        auto f = export_fs::open_file(root, path, access, create, writable_on_create);
+        auto access = write ? fio::access::write : fio::access::read;
+        auto f = fio::open_file(root, path, access, create, writable_on_create);
         auto claim = claim_for(f, write);
         if (flags & rpc::truncate) {
             mutation_guard guard(*this, *claim);
@@ -282,7 +282,7 @@ struct session {
         auto name = in.string();
         in.finish();
         auto [root, path] = name == "/" ? location{scopes.begin()->second.handle, "."} : resolve_path(name);
-        auto target = export_fs::open_file(root, path, export_fs::access::inspect);
+        auto target = fio::open_file(root, path, fio::access::inspect);
         reply out(u8(rpc::result::extended), id);
         for (auto value : volume_info(target, read_only))
             out.wide(value);
@@ -300,8 +300,8 @@ struct session {
             return out;
         }
         auto [root, path] = resolve_path(wire);
-        auto mode = op == rpc::lookup::link ? export_fs::access::inspect_link : export_fs::access::inspect;
-        auto target = export_fs::open_file(root, path, mode);
+        auto mode = op == rpc::lookup::link ? fio::access::inspect_link : fio::access::inspect;
+        auto target = fio::open_file(root, path, mode);
         if (resolve && !fixed()) out.string(wire);
         else if (resolve) {
             str name;
@@ -346,7 +346,7 @@ struct session {
         auto [root, path] = resolve_path(target);
         if (path.filename().empty() || path.filename() == ".")
             throw failure{rpc::code::denied};
-        auto f = export_fs::open_file(root, path, resize ? export_fs::access::resize : export_fs::access::attributes);
+        auto f = fio::open_file(root, path, resize ? fio::access::resize : fio::access::attributes);
         if (!resize) return apply(f, true);
         auto claim = claim_for(f, true);
         mutation_guard guard(*this, *claim);
@@ -514,7 +514,7 @@ struct session {
         if (!valid_export_path(name) || (!remove.empty() && !valid_export_path(remove)))
             throw failure{rpc::code::malformed};
         auto [root, path] = resolve_path(name);
-        auto dir = export_fs::open_dir(root, path);
+        auto dir = fio::open_dir(root, path);
         watches->replace(std::move(dir), str(name), remove);
         return status(id);
     }
@@ -553,7 +553,7 @@ struct session {
             return out;
         }
         auto [root, path] = resolve_path(name);
-        listing.emplace(export_fs::open_dir(root, path), exclude_tree && path == ".");
+        listing.emplace(fio::open_dir(root, path), exclude_tree && path == ".");
         return listing->page(id);
     }
 
@@ -849,7 +849,7 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
     fs::path path(std::u8string_view(reinterpret_cast<const char8_t *>(name.data()), name.size()));
     auto root = fio::dir::open(path);
     if (!cwd.empty())
-        export_fs::open_dir(root, cwd);
+        fio::open_dir(root, cwd);
     if (!reverse) {
         csio::io_context context{1};
         export_link stream(context);

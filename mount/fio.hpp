@@ -56,6 +56,21 @@ struct file final : fd {
     void close();
 };
 
+enum class creation { open_existing, only_if_not_exist, if_needed };
+
+enum class access { inspect, inspect_link, enumerate, watch, read, write, attributes, resize, remove, remove_dir, rename };
+
+owner open_child(const dir &, const std::filesystem::path &, access, creation, bool writable_on_create = true);
+
+inline dir open_dir(const dir &root, const std::filesystem::path &name, creation create = creation::open_existing) {
+    return dir(open_child(root, name, access::enumerate, create));
+}
+
+inline file open_file(const dir &root, const std::filesystem::path &name, access mode,
+                      creation create = creation::open_existing, bool writable_on_create = true) {
+    return file(open_child(root, name, mode, create, writable_on_create));
+}
+
 // One exporter can grant short read leases for a local file. A competing
 // writer signals the holder without locking any byte of the user's file.
 class read_claim {

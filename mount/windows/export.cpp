@@ -320,7 +320,7 @@ class subscription {
     }
 public:
     subscription(const fio::dir &dir, capy::async_waker &active) : signal(active) {
-        handle = open_child(dir, ".", access::watch, creation::open_existing);
+        handle = fio::open_child(dir, ".", fio::access::watch, fio::creation::open_existing);
         io.reset(CreateThreadpoolIo(handle.get(), complete, this, nullptr));
         if (!io || !arm())
             throw std::system_error(GetLastError(), std::system_category());

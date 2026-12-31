@@ -93,27 +93,8 @@ void file::sync() const {
 void file::close() {
     if (!CloseHandle(resource.release())) fail();
 }
-} // namespace ssho::fio
 
-namespace ssho::export_server {
-arr<u64, 11> volume_info(const fio::fd &file, bool read_only) {
-    // FileFsFullSizeInformation (7) keeps the query relative to the pinned handle.
-    struct {
-        LARGE_INTEGER total, available, free;
-        ULONG sectors, bytes;
-    } info{};
-    IO_STATUS_BLOCK status{};
-    auto rc = NtQueryVolumeInformationFile(file.get(), &status, &info, sizeof info, 7);
-    if (rc < 0) throw std::system_error(RtlNtStatusToDosError(rc), std::system_category());
-    auto unit = u64(info.sectors) * info.bytes;
-    auto total = u64(info.total.QuadPart);
-    return {unit, unit, total, std::min(total, u64(info.free.QuadPart)),
-            u64(info.available.QuadPart), 0, 0, 0, 0, u64(read_only), 255};
-}
-} // namespace ssho::export_server
-
-namespace ssho::export_fs {
-fio::owner open_child(const fio::dir &root, const path &input, access mode, creation create, bool writable_on_create) {
+owner open_child(const dir &root, const std::filesystem::path &input, access mode, creation create, bool writable_on_create) {
     wstr_view name = input.native();
     wstr normalized;
     if (name == L".") {
@@ -172,15 +153,34 @@ fio::owner open_child(const fio::dir &root, const path &input, access mode, crea
                            disposition, flags, nullptr, 0);
     if (rc < 0)
         throw std::system_error(RtlNtStatusToDosError(rc), std::system_category());
-    return fio::owner(h);
+    return owner(h);
 }
+} // namespace ssho::fio
 
+namespace ssho::export_server {
+arr<u64, 11> volume_info(const fio::fd &file, bool read_only) {
+    // FileFsFullSizeInformation (7) keeps the query relative to the pinned handle.
+    struct {
+        LARGE_INTEGER total, available, free;
+        ULONG sectors, bytes;
+    } info{};
+    IO_STATUS_BLOCK status{};
+    auto rc = NtQueryVolumeInformationFile(file.get(), &status, &info, sizeof info, 7);
+    if (rc < 0) throw std::system_error(RtlNtStatusToDosError(rc), std::system_category());
+    auto unit = u64(info.sectors) * info.bytes;
+    auto total = u64(info.total.QuadPart);
+    return {unit, unit, total, std::min(total, u64(info.free.QuadPart)),
+            u64(info.available.QuadPart), 0, 0, 0, 0, u64(read_only), 255};
+}
+} // namespace ssho::export_server
+
+namespace ssho::export_fs {
 void mkdir(const fio::dir &root, const path &name) {
-    open_dir(root, name, creation::only_if_not_exist);
+    fio::open_dir(root, name, fio::creation::only_if_not_exist);
 }
 
 void remove(const fio::dir &root, const path &name, bool is_dir) {
-    auto f = open_file(root, name, is_dir ? access::remove_dir : access::remove);
+    auto f = fio::open_file(root, name, is_dir ? fio::access::remove_dir : fio::access::remove);
     FILE_DISPOSITION_INFO info{TRUE};
     if (!SetFileInformationByHandle(f.get(), FileDispositionInfo, &info, sizeof info))
         throw std::system_error(GetLastError(), std::system_category());
@@ -190,7 +190,7 @@ void rename(const fio::dir &root, const path &from, const path &to, bool replace
     auto dest = parent(root, to);
     // Only the final entry may be a reparse point. Keep both parents pinned.
     auto src = parent(root, from);
-    auto f = open_file(src, from.filename(), access::rename);
+    auto f = fio::open_file(src, from.filename(), fio::access::rename);
     const auto leaf = to.filename();
     if (leaf.native().size() > USHRT_MAX / sizeof(wchar_t))
         throw std::system_error(std::make_error_code(std::errc::filename_too_long));
