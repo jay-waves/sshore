@@ -1,6 +1,6 @@
 #pragma once
 
-#if defined(SSHO_TRACE) && !defined(NDEBUG)
+#if defined(SSHO_TRACE)
 #include <cstdint>
 
 namespace ssho::probe {

@@ -3,14 +3,15 @@
 Regular Windows builds use the shared summary and
 [WinFsp end-to-end checks](../BUILD.md#mount-verification). Use Linux for eBPF, perf and Heaptrack.
 
-## Debug probes
+## Development probes
 
-Only [opt-in Debug builds](../BUILD.md#benchmarks-and-profiling) emit worker events.
+The [development presets](../BUILD.md#benchmarks-and-profiling) enable worker probes in
+RelWithDebInfo. Debug also supports probes. Release always excludes them.
 Windows ETW and Linux USDT use the same [stage numbers](../common/probes.hpp).
 
 ### Windows ETW
 
-Run the Debug worker from `target/trace/bin` between start and stop.
+Run the development worker from `target/windows-x64/bin` between start and stop.
 Use an account with ETW session permissions. Always stop the session when done.
 
 ```sh
@@ -75,16 +76,16 @@ LIST page sizes are excluded from final-frame bytes. A wait can overlap the encl
 RPC or Yamux operation. Do not add the durations. A failed or interrupted operation may
 lack an end event. Unmatched starts are discarded when tracing stops. The histogram
 includes wall time across coroutine suspension. Use perf for on-CPU samples and
-Heaptrack for allocation stacks. Recheck throughput with the collector detached.
+Heaptrack for allocation stacks. Recheck throughput in Release.
 
 ## Tunnel workers
 
-Build the [native tunnel benchmark](benchmark.md#native-ssh-tunnel) in the Debug tree
-with `cmake --build target/trace --target ssho-tunnel-bench`.
+Build the [native tunnel benchmark](benchmark.md#native-ssh-tunnel) in the development tree
+with `cmake --build --preset linux-x64 --target ssho-tunnel-bench`.
 Both endpoints run in one process. Run one collector at a time.
 
 ```sh
-target/trace/bin/ssho-tunnel-bench tcp/1200 30000 &
+target/linux-x64/bin/ssho-tunnel-bench tcp/1200 30000 &
 pid=$!
 sudo bpftrace -p "$pid" tools/ssho.bt
 perf record -e cpu-clock:u -F 999 -o tunnel.data -- target/linux-x64/bin/ssho-tunnel-bench bulk/upload 10000
@@ -95,5 +96,5 @@ Use groups 3–5 for SSH waits, Yamux and TCP relay writes. Stream IDs are share
 ends in this benchmark. A successful Yamux write queues data for transport. Use the
 benchmark's round-trip times to include delivery. Repeat with tracing detached.
 
-For capture and UDP relay probes, attach to the corresponding Debug worker instead.
+For capture and UDP relay probes, attach to the corresponding development worker instead.
 Profiling the capture worker may require elevated permissions because of its file capabilities.

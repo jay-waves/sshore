@@ -10,6 +10,16 @@ Native builds use C++23, CMake 4.3+ and Ninja. See [CI](.github/workflows/ci.yml
 `windows-x64` and `linux-x64`. Each uses `target/<preset>/`. Dependencies go in `deps/`, runtime
 files in `bin/` and archives in `lib/`. Installation stages the runtime in `dist/`.
 
+| Preset | Native configuration | Optimization | Worker probes |
+| --- | --- | --- | --- |
+| `windows-x64`, `linux-x64` | RelWithDebInfo | /O1 or -O1 | ETW or USDT |
+| `release` | Release | /O2 or -O2 | Excluded |
+| `ci` | Release with sccache | /O2 or -O2 | Excluded |
+
+Run the configure preset again when switching an existing development tree to these defaults.
+Linux development requires `sys/sdt.h` (systemtap-sdt-devel on Fedora, systemtap-sdt-dev on Debian).
+Use `-DSSHO_TRACE=OFF` to configure without probes. The Go toolchain uses its own build settings.
+
 ### Go
 
 Use the Go version in [go.mod](go.mod). On Windows first run `source cmake/msvc.sh`.
@@ -60,7 +70,7 @@ For an experimental musl build, use a separate build tree and a musl sysroot wit
 dependencies. Point pkg-config at the target's package metadata.
 
 ```sh
-cmake --preset linux-x64 -B target/x64-linux-musl \
+cmake --preset release -B target/x64-linux-musl \
   --toolchain cmake/toolchains/x64-linux-musl.cmake -DCMAKE_SYSROOT="$MUSL_SYSROOT"
 ```
 
@@ -225,26 +235,19 @@ share, including a WSL share. The test creates and removes its own subdirectory.
 
 ### Benchmarks and profiling
 
-Run one target at a time after configuring `windows-x64` or `linux-x64`.
+Use the release preset for rate comparisons. Run one benchmark target at a time.
 
 ```sh
-cmake --build --preset windows-x64 --target benchmark-tunnel
-cmake --build --preset windows-x64 --target benchmark-mount
-cmake --build --preset windows-x64 --target benchmark-loopback
+cmake --preset release
+cmake --build --preset release --target benchmark-tunnel
+cmake --build --preset release --target benchmark-mount
+cmake --build --preset release --target benchmark-loopback
 go test ./tests/benchmarks -run '^$' -bench '^BenchmarkSSH' -benchmem
 ```
 
-Build [worker probes](docs/profiling.md) in a separate Debug tree. Tracing defaults to OFF.
-Only Debug includes probes with SSHO_TRACE=ON. Use Release for benchmarks and packaging.
-
-```sh
-cmake --preset windows-x64 -B target/trace -DCMAKE_BUILD_TYPE=Debug -DSSHO_TRACE=ON
-cmake --build target/trace --target ssho-mount ssho-export ssho-capture ssho-forward
-
-# Linux requires sys/sdt.h (systemtap-sdt-devel on Fedora, systemtap-sdt-dev on Debian)
-cmake --preset linux-x64 -B target/trace -DCMAKE_BUILD_TYPE=Debug -DSSHO_TRACE=ON
-cmake --build target/trace --target ssho-mount ssho-export ssho-capture ssho-forward
-```
+Use the development presets for [worker probes](docs/profiling.md). For breakpoints and
+assertions, configure a separate Debug tree using the platform preset and
+`-B target/debug -DCMAKE_BUILD_TYPE=Debug`. Build it with `cmake --build target/debug`.
 
 ### WSL integration
 
@@ -272,7 +275,14 @@ Create and push an immutable `vX.Y.Z` tag at that commit. The tag workflow verif
 runs platform validation, and publishes Debian, RPM, and Windows MSI assets. Verify the
 published tag, commit, and assets; never replace published tags or assets.
 
-Build the [`installers` target](packaging/CMakeLists.txt) in a full preset. It stages the runtime in `dist/` and writes
+Build the [installers](packaging/CMakeLists.txt) from the Release tree.
+
+```sh
+cmake --preset release
+cmake --build --preset release --target installers
+```
+
+This stages the runtime in `dist/` and writes
 installers to `packages/`. Set `PACKAGE_VERSION` or use the nearest full release tag.
 Single binary builds report `dev`. The legacy branch preserves the former product line; new releases come from
 `main` with `vX.Y.Z` tags.

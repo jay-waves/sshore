@@ -11,25 +11,42 @@
       "hidden": true,
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/target/${presetName}",
-      "installDir": "${sourceDir}/dist",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+      "installDir": "${sourceDir}/dist"
     },
-    { "name": "ssho", "inherits": "base", "cacheVariables": { "SSHO_GO_ONLY": "ON" } },
+    {
+      "name": "development",
+      "hidden": true,
+      "inherits": "base",
+      "cacheVariables": {"CMAKE_BUILD_TYPE": "RelWithDebInfo", "SSHO_TRACE": "ON"}
+    },
+    {
+      "name": "release",
+      "inherits": "base",
+      "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "SSHO_TRACE": "OFF"}
+    },
+    {
+      "name": "ci",
+      "inherits": "release",
+      "cacheVariables": {"CMAKE_C_COMPILER_LAUNCHER": "sccache", "CMAKE_CXX_COMPILER_LAUNCHER": "sccache"}
+    },
+    {"name": "ssho", "inherits": "base", "cacheVariables": {"SSHO_GO_ONLY": "ON"}},
     {
       "name": "windows-x64",
-      "inherits": "base",
+      "inherits": "development",
       "displayName": "Windows x64 (Ninja, MSVC)",
-      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"}
     },
     {
       "name": "linux-x64",
-      "inherits": "base",
+      "inherits": "development",
       "displayName": "Linux x64 (Ninja)",
-      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux"}
     }
   ],
   "buildPresets": [
-    { "name": "ssho", "configurePreset": "ssho" },
+    {"name": "ci", "configurePreset": "ci", "targets": ["all", "integration", "installers"]},
+    {"name": "release", "configurePreset": "release"},
+    {"name": "ssho", "configurePreset": "ssho"},
     {
       "name": "windows-x64",
       "configurePreset": "windows-x64",
@@ -42,20 +59,38 @@
     }
   ],
   "testPresets": [
-    { "name": "ssho", "configurePreset": "ssho", "output": {"outputOnFailure": true} },
+    {
+      "name": "native",
+      "hidden": true,
+      "filter": {"exclude": {"label": "integration-system"}},
+      "output": {"outputOnFailure": true}
+    },
+    {
+      "name": "ci",
+      "inherits": "native",
+      "configurePreset": "ci",
+      "execution": {"noTestsAction": "error"}
+    },
+    {
+      "name": "ci-system",
+      "configurePreset": "ci",
+      "filter": {"include": {"label": "integration-system"}},
+      "execution": {"noTestsAction": "error"},
+      "output": {"outputOnFailure": true}
+    },
+    {"name": "release", "configurePreset": "release", "inherits": "native"},
+    {"name": "ssho", "configurePreset": "ssho", "output": {"outputOnFailure": true}},
     {
       "name": "windows-x64",
       "configurePreset": "windows-x64",
-      "filter": {"exclude": {"label": "integration-system"}},
-      "output": {"outputOnFailure": true},
-      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"}
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"},
+      "inherits": "native"
     },
     {
       "name": "linux-x64",
       "configurePreset": "linux-x64",
-      "filter": {"exclude": {"label": "integration-system"}},
-      "output": {"outputOnFailure": true},
-      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux"}
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux"},
+      "inherits": "native"
     }
   ]
 }

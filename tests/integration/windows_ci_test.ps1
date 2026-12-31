@@ -19,7 +19,7 @@ function Invoke-SshoMsi([string]$operation) {
 Invoke-SshoMsi i
 try {
     & (Join-Path $env:ProgramFiles 'ssho/ssho.exe') --version
-    ctest --test-dir target/windows-x64 -L integration-system --output-on-failure --no-tests=error
+    ctest --preset ci-system
 } finally {
     Invoke-SshoMsi x
 }

@@ -29,12 +29,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Linux, runner: ubuntu-26.04, preset: linux-x64, timeout: 40 }
-          - { name: Windows, runner: windows-2025, preset: windows-x64, timeout: 75 }
+          - { name: Linux, runner: ubuntu-26.04, timeout: 40 }
+          - { name: Windows, runner: windows-2025, timeout: 75 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
     env:
-      PRESET: ${{ matrix.preset }}
       SCCACHE_GHA_ENABLED: 'true'
     steps:
       - uses: actions/checkout@v7
@@ -56,7 +55,7 @@ jobs:
       - uses: actions/cache@v5
         id: sources
         with:
-          path: target/${{ matrix.preset }}/deps/*-src
+          path: target/ci/deps/*-src
           key: fetch-v1-${{ runner.os }}-${{ env.FETCH_WEEK }}-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake', 'tests/CMakeLists.txt') }}
       - name: Prepare Linux build and PTY delegation
         if: runner.os == 'Linux'
@@ -73,18 +72,16 @@ jobs:
           arch: x64
       - name: Build, package and test
         run: |
-          cmake --preset "$PRESET" \
-            -DFETCHCONTENT_FULLY_DISCONNECTED=${{ steps.sources.outputs.cache-hit == 'true' && 'ON' || 'OFF' }} \
-            -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
-          cmake --build --preset "$PRESET" --target all integration installers
-          ctest --preset "$PRESET" --no-tests=error
+          cmake --preset ci \
+            -DFETCHCONTENT_FULLY_DISCONNECTED=${{ steps.sources.outputs.cache-hit == 'true' && 'ON' || 'OFF' }}
+          cmake --build --preset ci
+          ctest --preset ci
       - name: Test FUSE mounts as the runner in a private mount namespace
         if: runner.os == 'Linux'
         run: |
           sudo unshare --mount --propagation private -- \
             setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
-            env HOME="$HOME" PATH="$PATH" ctest --test-dir target/linux-x64 \
-            -R '^integration-fuse$' --output-on-failure --no-tests=error
+            env HOME="$HOME" PATH="$PATH" ctest --preset ci-system -R '^integration-fuse$'
       - name: Windows integration tests
         if: runner.os == 'Windows' && github.event_name != 'pull_request'
         shell: pwsh

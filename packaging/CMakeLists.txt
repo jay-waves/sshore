@@ -7,6 +7,10 @@ if(WIN32)
     add_dependencies(runtime ssho-setup)
 endif()
 
+if(NOT CMAKE_BUILD_TYPE STREQUAL "Release")
+    return()
+endif()
+
 add_custom_target(installers
     COMMAND "${CMAKE_COMMAND}" --install "${CMAKE_BINARY_DIR}" --component ssho
         --prefix "${PROJECT_SOURCE_DIR}/dist"

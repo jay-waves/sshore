@@ -61,6 +61,18 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD6
     message(FATAL_ERROR "Native workers require x64")
 endif()
 
+# Keep the toolchain's debug info, runtime and assertion settings.
+foreach(lang C CXX)
+    set(dev_flags CMAKE_${lang}_FLAGS_RELWITHDEBINFO)
+    set(release_flags CMAKE_${lang}_FLAGS_RELEASE)
+    if(MSVC)
+        string(REPLACE "/O2" "/O1" ${dev_flags} "${${dev_flags}}")
+    else()
+        string(REPLACE "-O2" "-O1" ${dev_flags} "${${dev_flags}}")
+        string(REPLACE "-O3" "-O2" ${release_flags} "${${release_flags}}")
+    endif()
+endforeach()
+
 set(FETCHCONTENT_BASE_DIR "${CMAKE_BINARY_DIR}/deps" CACHE PATH "Dependencies")
 include(WolfSSH)
 include(CppDependencies)
