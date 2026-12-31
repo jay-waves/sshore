@@ -234,17 +234,16 @@ cmake --build --preset windows-x64 --target benchmark-loopback
 go test ./tests/benchmarks -run '^$' -bench '^BenchmarkSSH' -benchmem
 ```
 
-For [profiling](docs/profiling.md), choose the matching build below. These options persist.
-Set the option back to `OFF` and rebuild before collecting [rates](docs/benchmark.md) or packaging.
+Build [worker probes](docs/profiling.md) in a separate Debug tree. Tracing defaults to OFF.
+Only Debug includes probes with SSHO_TRACE=ON. Use Release for benchmarks and packaging.
 
 ```sh
-cmake --preset windows-x64 -DSSHO_TRACY=ON
-cmake --build --preset windows-x64 --target ssho-tunnel-bench ssho-mount-bench ssho-export
+cmake --preset windows-x64 -B target/trace -DCMAKE_BUILD_TYPE=Debug -DSSHO_TRACE=ON
+cmake --build target/trace --target ssho-mount ssho-export ssho-capture ssho-forward
 
 # Linux requires sys/sdt.h (systemtap-sdt-devel on Fedora, systemtap-sdt-dev on Debian)
-cmake --preset linux-x64 -DSSHO_USDT=ON
-cmake --build --preset linux-x64 --target ssho-mount ssho-export ssho-capture ssho-forward
-cmake --build --preset linux-x64 --target ssho-tunnel-bench
+cmake --preset linux-x64 -B target/trace -DCMAKE_BUILD_TYPE=Debug -DSSHO_TRACE=ON
+cmake --build target/trace --target ssho-mount ssho-export ssho-capture ssho-forward
 ```
 
 ### WSL integration

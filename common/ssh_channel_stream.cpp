@@ -101,7 +101,6 @@ template<bool Read>
 auto ssh_channel_stream::operation<Read>::step() -> need {
     auto ssh = stream.channel_;
     const auto size = static_cast<u32>(std::min<usize>(buffer.size(), INT_MAX));
-    SSHO_ZONE(Read ? "SSH receive" : "SSH send", size);
     for (;;) {
         int n;
         if (count || (ssh_pending(ssh) && !stream.output_.active)) {

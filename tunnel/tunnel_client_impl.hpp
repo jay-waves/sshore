@@ -67,8 +67,10 @@ struct udp_association final {
     // Only this connection executor touches the queue and flow table.
     void expire(steady_clock::time_point now) {
         if (low_latency)
-            while (!pending.empty() && pending.front().expires <= now)
+            while (!pending.empty() && pending.front().expires <= now) {
+                SSHO_PROBE(sample, udp_drop, 0, 0, pending.front().bytes.size());
                 pending.pop_front();
+            }
     }
 
     void push(vec<uint8_t> packet) {
@@ -76,14 +78,17 @@ struct udp_association final {
             return;
         const auto now = steady_clock::now();
         expire(now);
-        if (low_latency && pending.size() >= 16)
+        if (low_latency && pending.size() >= 16) {
+            SSHO_PROBE(sample, udp_drop, 1, 0, pending.front().bytes.size());
             pending.pop_front();
-        else if (pending.size() >= 128)
+        } else if (pending.size() >= 128) {
+            SSHO_PROBE(sample, udp_drop, 2, 0, packet.size());
             return;
+        }
         active = now;
         const auto expires = low_latency ? now + quic_queue_limit : steady_clock::time_point::max();
         pending.push_back({std::move(packet), expires});
-        SSHO_PLOT("UDP pending packets", pending.size());
+        SSHO_PROBE(sample, udp_queue, 0, 0, pending.size());
         readable.set();
     }
 };
@@ -262,8 +267,10 @@ task<results<>> accept_local_sockets(csio::io_context &context,
             it->second->push(std::move(packet.payload));
             return;
         }
-        if (entries.size() >= 4096)
+        if (entries.size() >= 4096) {
+            SSHO_PROBE(sample, udp_drop, 3, 0, packet.payload.size());
             return;
+        }
         auto association = std::make_shared<udp_association>();
         association->route = udp_route_for(packet);
         association->low_latency = config.setup.quic();

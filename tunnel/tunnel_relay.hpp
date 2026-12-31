@@ -73,7 +73,6 @@ task<results<>> copy_socket_to_stream(Socket &socket, Stream &stream, relay_shut
             co_return {read_error};
         }
         SSHO_PROBE(begin, tcp_relay, 0, stream.id(), count);
-        SSHO_PLOT("TCP to Yamux bytes", count);
         auto [write_error, written] =
             co_await capy::write(stream, capy::const_buffer(buffer.data(), count));
         if (write_error || written != count) {
@@ -98,7 +97,6 @@ task<results<>> copy_stream_to_socket(Socket &socket, Stream &stream, relay_shut
             co_return {read_error};
         }
         SSHO_PROBE(begin, tcp_relay, 1, stream.id(), count);
-        SSHO_PLOT("Yamux to TCP bytes", count);
         auto [write_error, written] =
             co_await capy::write(socket, capy::const_buffer(buffer.data(), count));
         if (write_error || written != count) {

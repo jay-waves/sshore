@@ -562,7 +562,6 @@ struct session {
     }
 
     reply dispatch(input in, rpc::op op, u32 id, str storage = {}) try {
-        SSHO_ZONE("Mount dispatch", op);
         switch (op) {
         case rpc::op::lookup:
             switch (rpc::lookup(in.number<u8>())) {

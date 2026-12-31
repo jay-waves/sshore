@@ -1,6 +1,5 @@
 #include "mount_options.hpp"
 #include "mount_io.hpp"
-#include "probes.hpp"
 #include "mount_watch.hpp"
 #include "mount_prefetch.hpp"
 #include "fs_rpc_client.hpp"
@@ -62,7 +61,6 @@ struct mount_stream {
         capy::mutable_buffer b(*capy::buffer_sequence_begin(buffers));
         if (pending.empty()) {
             bool direct = b.size() >= buffer.size();
-            SSHO_ZONE("Mount pipe read", direct ? b.size() : buffer.size());
             int n = direct ? input(b.data(), u32(b.size())) : input(buffer.data(), u32(buffer.size()));
             if (n <= 0) co_return {std::make_error_code(std::errc::io_error), 0};
             if (direct) co_return {error_code{}, usize(n)};
@@ -75,7 +73,6 @@ struct mount_stream {
     task<results<usize>> write_some(const auto &buffers) {
         if (channel) co_return co_await channel->write_some(buffers);
         capy::const_buffer b(*capy::buffer_sequence_begin(buffers));
-        SSHO_ZONE("Mount pipe write", b.size());
         if (write_mount_stream(b.data(), u32(b.size()), nullptr, 0))
             co_return {std::make_error_code(std::errc::io_error), 0};
         co_return {error_code{}, b.size()};

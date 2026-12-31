@@ -9,7 +9,7 @@ The [tunnel test](../tests/benchmarks/tunnel.cpp) runs both SSH endpoints and Ya
 one event loop over loopback TCP. It excludes packet capture and the daemon.
 For a two-second upload run `ssho-tunnel-bench bulk/upload 2000` in the build’s bin directory.
 
-Windows x64 Release with Tracy disabled. Tunnel rates are medians of four 900 ms runs
+Windows x64 Release without tracing. Tunnel rates are medians of four 900 ms runs
 after SSH packet packing changes. Mount figures use five runs with exporter buffer reuse.
 
 | Workload | Result |

@@ -3,31 +3,27 @@
 Regular Windows builds use the shared summary and
 [WinFsp end-to-end checks](../BUILD.md#mount-verification). Use Linux for eBPF, perf and Heaptrack.
 
-## On-demand Tracy captures
+## Debug probes
 
-The [Tracy build](../BUILD.md#benchmarks-and-profiling) uses client 0.15.1 on
-loopback with discovery broadcasts disabled. Use matching capture and analysis tools.
+Only [opt-in Debug builds](../BUILD.md#benchmarks-and-profiling) emit worker events.
+Windows ETW and Linux USDT use the same [stage numbers](../common/probes.hpp).
 
-```sh
-cd target/windows-x64/bin
-./ssho-tunnel-bench.exe bulk/upload 10000
-# Run separately for the mount client
-./ssho-mount-bench.exe ./ssho-export.exe solo-stat 200000
-```
+### Windows ETW
 
-While one benchmark is running, capture from a second terminal. With no other Tracy clients
-running, the first process normally takes port 8086. The mount benchmark also starts an
-exporter. Check the zone names to identify which process was captured.
+Run the Debug worker from `target/trace/bin` between start and stop.
+Use an account with ETW session permissions. Always stop the session when done.
 
 ```sh
-tracy-capture -a 127.0.0.1 -p 8086 -s 3 -o sample.tracy
-tracy-csvexport sample.tracy
+logman.exe start ssho-debug -p '{70627cb1-53dd-42d8-b6d7-0e1ae9043066}' 0xf 5 -o worker.etl -ets
+logman.exe stop ssho-debug -ets
+tracerpt.exe worker.etl -o worker.xml -of XML -lr
 ```
 
-Keep [zones](../common/probes.hpp) within synchronous code. A pipe read includes time waiting
-for the exporter. Mount request and reply zones cover framing and consumption individually.
-Relay plots show bytes per completed read. Use the [benchmarks](benchmark.md) for throughput
-and latency comparisons with capture disconnected.
+The `ssho.Worker` provider emits `Worker` events. Select keywords by bitmask.
+Use 0x1 for mount RPC and export, 0x2 for SSH and Yamux, 0x4 for TCP and UDP relay,
+or 0x8 for UDP queue and drop samples. The session includes all matching processes.
+Filter by PID. Phase 0 begins an interval, 1 ends it and 2 records a sample.
+Pair intervals by PID, Stage, Operation and Id. Value holds the byte count or sample value.
 
 ## Shared summary
 
@@ -67,6 +63,14 @@ probes use zero as ID. Paths, addresses, credentials and payloads are never coll
 | 5 | 0 to Yamux, 1 to socket | TCP relay write including flow control | Payload bytes |
 | 6 | 0 to Yamux, 1 to socket | UDP relay write including flow control | Datagram payload bytes |
 
+The capture worker also emits `sample` events. Stage 7 reports queue depth after enqueue.
+Stage 8 reports dropped payload bytes by reason (0 expired, 1 oldest evicted,
+2 queue full, 3 flow limit). Samples use ID zero. Collect separately on Linux with
+
+```sh
+sudo bpftrace -p "$pid" -e 'usdt:*:ssho:sample { @values[arg0, arg1] = hist(arg3); }'
+```
+
 LIST page sizes are excluded from final-frame bytes. A wait can overlap the enclosing
 RPC or Yamux operation. Do not add the durations. A failed or interrupted operation may
 lack an end event. Unmatched starts are discarded when tracing stops. The histogram
@@ -75,11 +79,12 @@ Heaptrack for allocation stacks. Recheck throughput with the collector detached.
 
 ## Tunnel workers
 
-Build the [native tunnel benchmark](benchmark.md#native-ssh-tunnel) with USDT enabled.
+Build the [native tunnel benchmark](benchmark.md#native-ssh-tunnel) in the Debug tree
+with `cmake --build target/trace --target ssho-tunnel-bench`.
 Both endpoints run in one process. Run one collector at a time.
 
 ```sh
-target/linux-x64/bin/ssho-tunnel-bench tcp/1200 30000 &
+target/trace/bin/ssho-tunnel-bench tcp/1200 30000 &
 pid=$!
 sudo bpftrace -p "$pid" tools/ssho.bt
 perf record -e cpu-clock:u -F 999 -o tunnel.data -- target/linux-x64/bin/ssho-tunnel-bench bulk/upload 10000
@@ -90,5 +95,5 @@ Use groups 3–5 for SSH waits, Yamux and TCP relay writes. Stream IDs are share
 ends in this benchmark. A successful Yamux write queues data for transport. Use the
 benchmark's round-trip times to include delivery. Repeat with tracing detached.
 
-For capture and UDP relay probes, attach to the corresponding production worker instead.
+For capture and UDP relay probes, attach to the corresponding Debug worker instead.
 Profiling the capture worker may require elevated permissions because of its file capabilities.
