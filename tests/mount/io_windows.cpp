@@ -6,6 +6,7 @@
 #include <thread>
 #include "windows/pipe.hpp"
 #include "windows/timed_io.hpp"
+#include "windows/registration_input.hpp"
 #include <boost/capy/cond.hpp>
 #include <boost/corosio/timeout.hpp>
 
@@ -80,13 +81,39 @@ TEST_CASE("windows-stdio: timed read drains cancellation before returning") {
     CHECK(byte == 'b');
 }
 
+TEST_CASE("windows-stdio: scope input survives cancellation and buffered commands") {
+    auto pipes = windows::make_pipe_pair(windows::child_io::overlapped);
+    REQUIRE(pipes);
+    auto restore = redirect(pipes->child);
+    windows::registration_input input;
+    CHECK_FALSE(input.wait({}, 5));
+    std::stop_source stop;
+    std::jthread cancel([&] {
+        std::this_thread::sleep_for(20ms);
+        stop.request_stop();
+    });
+    CHECK_FALSE(input.wait(stop.get_token(), 3000));
+    CHECK(stop.stop_requested());
+    REQUIRE(windows::timed_io(1000).write(pipes->parent.write.get(), "test\nmount\n", 11).value() == 11);
+    std::string line;
+    REQUIRE(std::getline(std::cin, line).good());
+    CHECK(line == "test");
+    REQUIRE(input.wait({}, 0));
+    REQUIRE(std::getline(std::cin, line).good());
+    CHECK(line == "mount");
+    pipes->parent.write.reset();
+    CHECK(input.wait({}, 500));
+    CHECK_FALSE(std::getline(std::cin, line).good());
+}
+
 TEST_CASE("windows-stdio: closing mount control interrupts a blocked read") {
     auto pipes = windows::make_pipe_pair(windows::child_io::overlapped);
     REQUIRE(pipes);
-    wil::unique_handle control, stop;
-    REQUIRE(CreatePipe(control.put(), stop.put(), nullptr, 0));
+    wil::unique_hfile control, stop;
+    REQUIRE(windows::pipe_channel(control, stop, FILE_FLAG_OVERLAPPED, 0));
     auto restore = redirect(pipes->child);
     start_mount_stream(reinterpret_cast<uintptr_t>(control.get()));
+    CHECK_FALSE(wait_mount_activity(false, reinterpret_cast<uintptr_t>(control.get()), {}, 0));
     std::jthread close([&] {
         std::this_thread::sleep_for(20ms);
         stop.reset();
@@ -96,5 +123,21 @@ TEST_CASE("windows-stdio: closing mount control interrupts a blocked read") {
     CHECK(read_mount_stream(&byte, 1) == -1);
     CHECK(mount_stream_failed());
     CHECK(steady_clock::now() - start < 2s);
+    CHECK(wait_mount_activity(false, reinterpret_cast<uintptr_t>(control.get()), {}, 0));
+    start_mount_stream(0);
+}
+
+TEST_CASE("windows-stdio: heartbeat detects idle RPC EOF with a live lease") {
+    auto pipes = windows::make_pipe_pair(windows::child_io::overlapped);
+    REQUIRE(pipes);
+    auto restore = redirect(pipes->child);
+    wil::unique_hfile control, stop;
+    REQUIRE(windows::pipe_channel(control, stop, FILE_FLAG_OVERLAPPED, 0));
+    const auto handle = reinterpret_cast<uintptr_t>(control.get());
+    start_mount_stream(handle);
+    pipes->parent.write.reset();
+    CHECK(wait_mount_activity(false, handle, {}, 0));
+    CHECK_FALSE(mount_stream_failed());
+    start_mount_stream(0);
 }
 }

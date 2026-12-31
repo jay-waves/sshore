@@ -333,10 +333,7 @@ func startWindowsMount(t *testing.T, source, remote string, readOnly bool) *wind
 	handler := &nativeReadHandler{home: mountTestRemotePath(source)}
 	cmd, wait := nativeMountCommand(t, ctx, worker, remote, "", readOnly, handler)
 	cmd.Stderr = os.Stderr
-	control, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	control := mountControlPipe(t, cmd)
 	output, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

@@ -528,6 +528,17 @@ func readMountPoint(t *testing.T, output io.Reader) string {
 	return filepath.Join(strings.TrimPrefix(lines.Text(), "ready "), root)
 }
 
+func mountControlPipe(t *testing.T, cmd *exec.Cmd) *os.File {
+	t.Helper()
+	child, control, err := sys.WorkerPipe(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { child.Close() })
+	cmd.Stdin = child
+	return control
+}
+
 func TestMountWorkerShutdown(t *testing.T) {
 	for _, stop := range []string{"disconnect", "owner EOF", "SIGTERM"} {
 		if stop == "SIGTERM" && runtime.GOOS == "windows" {
@@ -552,10 +563,7 @@ func testMountedShutdown(t *testing.T, stop string) {
 	cmd.Args = append(cmd.Args, "--no-reconnect", "--task-id", "00000001", "--remote-root", "~")
 	cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
 	cmd.Stderr = os.Stderr
-	control, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	control := mountControlPipe(t, cmd)
 	defer control.Close()
 	output, err := cmd.StdoutPipe()
 	if err != nil {
@@ -680,7 +688,7 @@ func TestNativeMountCancelStreamHandshake(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, probe)
 	sys.DetachWorker(cmd)
-	control, stop, err := os.Pipe()
+	control, stop, err := sys.WorkerPipe(true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -739,12 +747,9 @@ func TestNativeMountRejectsChangedPeer(t *testing.T) {
 				retry.replaceRoot = "/other"
 			}
 			cmd.Args = append(cmd.Args, "--task-id", "00000001", "--read-only", "--remote-root", root, "--fixture", "reconnect-probe")
-			control, err := cmd.StdinPipe()
-			if err != nil {
-				t.Fatal(err)
-			}
+			control := mountControlPipe(t, cmd)
 			defer control.Close()
-			if _, err = io.WriteString(control, "test\nmount\n"); err != nil {
+			if _, err := io.WriteString(control, "test\nmount\n"); err != nil {
 				t.Fatal(err)
 			}
 			next := *sshd

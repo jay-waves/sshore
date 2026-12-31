@@ -9,6 +9,9 @@
 using namespace ssho;
 #include "mount_client.hpp"
 #include "mount_io.hpp"
+#ifdef _WIN32
+#include "windows/registration_input.hpp"
+#endif
 
 void ssho::mount_lifetime::announce(mount_client &remote) {
     if (ready)
@@ -106,6 +109,9 @@ int run_mount(int argc, char **argv) {
         const int rc = serve(remote, lifetime);
         return mount_stream_failed() ? transport_lost : rc;
     }
+#ifdef _WIN32
+    windows::mount_input();
+#endif
     ssh_options client;
     parse_ssh(client, args);
     auto initial = required("task-id");
@@ -113,7 +119,7 @@ int run_mount(int argc, char **argv) {
         throw std::invalid_argument("Invalid task ID");
     std::map<str, str> scopes{{initial, required("remote-root")}};
     // Queued commands during reconnect must not be treated as EOF.
-    auto stopped = [] { return stream_stopped(0); };
+    auto stopped = [] { return stream_stopped(); };
     std::string identity;
     return with_ssh(client, "ssho-export", [&](auto &context, auto &channel, bool &ready) {
         if (ready && stopped())

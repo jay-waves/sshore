@@ -39,21 +39,19 @@ private:
         if (status != ERROR_IO_PENDING)
             return std::unexpected(error_code(status, std::system_category()));
 
-        for (;;) {
-            const auto now = GetTickCount64();
-            const bool stopped = stop_ && !PeekNamedPipe(stop_, nullptr, 0, nullptr, nullptr, nullptr);
-            if (stopped || now >= deadline_) {
-                CancelIoEx(handle, &op);
-                GetOverlappedResult(handle, &op, &count, TRUE);
-                return unexpected_error(stopped ? std::errc::operation_canceled : std::errc::timed_out);
-            }
-            auto wait = static_cast<DWORD>(deadline_ - now);
-            if (stop_ && wait > 50) wait = 50;
-            if (GetOverlappedResultEx(handle, &op, &count, wait, FALSE)) return count;
-            const auto error = GetLastError();
-            if (error != WAIT_TIMEOUT)
-                return std::unexpected(error_code(error, std::system_category()));
+        const auto now = GetTickCount64();
+        const DWORD timeout = now < deadline_ ? static_cast<DWORD>(deadline_ - now) : 0;
+        HANDLE events[]{event_.get(), stop_};
+        const auto ready = WaitForMultipleObjects(stop_ ? 2 : 1, events, FALSE, timeout);
+        if (ready == WAIT_OBJECT_0) {
+            if (GetOverlappedResult(handle, &op, &count, FALSE)) return count;
+            return std::unexpected(error_code(GetLastError(), std::system_category()));
         }
+        const auto error = GetLastError();
+        CancelIoEx(handle, &op);
+        GetOverlappedResult(handle, &op, &count, TRUE);
+        if (ready == WAIT_FAILED) return std::unexpected(error_code(error, std::system_category()));
+        return unexpected_error(ready == WAIT_TIMEOUT ? std::errc::timed_out : std::errc::operation_canceled);
     }
 };
 

@@ -2,6 +2,7 @@
 #include "unique_fd.hpp"
 #include <doctest/doctest.h>
 #include <chrono>
+#include <fcntl.h>
 #include <thread>
 #include <unistd.h>
 
@@ -11,7 +12,7 @@ using namespace std::chrono_literals;
 
 TEST_CASE("mount-monitor: distinguish control input from RPC data and wake on shutdown") {
     int fds[2];
-    REQUIRE(pipe(fds) == 0);
+    REQUIRE(pipe2(fds, O_NONBLOCK | O_CLOEXEC) == 0);
     unique_fd input(fds[0]), output(fds[1]);
     struct restore_input {
         unique_fd saved{dup(STDIN_FILENO)};
@@ -32,10 +33,22 @@ TEST_CASE("mount-monitor: distinguish control input from RPC data and wake on sh
     CHECK_FALSE(wait_mount_activity(false, 0, stop.get_token(), 3000));
     CHECK(stop.stop_requested());
     CHECK(std::chrono::steady_clock::now() - start < 2s);
-    output = {};
-    CHECK(wait_mount_activity(false, 0, {}, 0));
     char byte{};
-    REQUIRE(read(STDIN_FILENO, &byte, 1) == 1);
+    REQUIRE(read_mount_stream(&byte, 1) == 1);
     CHECK(byte == 'x');
+    ssize_t sent{};
+    std::jthread sender([&] {
+        std::this_thread::sleep_for(20ms);
+        sent = write(output.value, "yz", 2);
+        output = {};
+    });
+    REQUIRE(read_mount_stream(&byte, 1) == 1);
+    CHECK(byte == 'y');
+    sender.join();
+    CHECK(sent == 2);
+    CHECK(wait_mount_activity(false, 0, {}, 0));
+    REQUIRE(read_mount_stream(&byte, 1) == 1);
+    CHECK(byte == 'z');
+    CHECK_FALSE(mount_stream_failed());
 }
 } // namespace

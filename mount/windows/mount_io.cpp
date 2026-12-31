@@ -4,25 +4,54 @@
 #include "try.hpp"
 #include "windows/io_mode.hpp"
 #include "windows/timed_io.hpp"
+#include "registration_input.hpp"
 #include <cstdio>
 #include <stdexcept>
 #include <atomic>
+#include <optional>
 
 namespace ssho {
 namespace {
 // The session lease serializes codec calls, including header and body writes.
 constexpr DWORD timeout_ms = 30000;
-HANDLE control{};
+// One outstanding read observes lease EOF for both the monitor and RPC waits.
+struct lease_watch {
+    wil::unique_handle event{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    OVERLAPPED op{};
+    HANDLE pipe{};
+    char byte{};
+
+    explicit lease_watch(HANDLE input) {
+        if (!event) throw std::system_error(GetLastError(), std::system_category());
+        if (!windows::overlapped(input)) throw std::runtime_error("Expected overlapped stop pipe");
+        op.hEvent = event.get();
+        DWORD count{};
+        if (!ReadFile(input, &byte, 1, &count, &op) && GetLastError() == ERROR_IO_PENDING)
+            pipe = input;
+        else
+            SetEvent(event.get());
+    }
+
+    ~lease_watch() {
+        if (!pipe) return;
+        CancelIoEx(pipe, &op);
+        DWORD count{};
+        GetOverlappedResult(pipe, &op, &count, TRUE);
+    }
+};
+std::optional<lease_watch> control;
+wil::unique_handle failure;
 std::atomic_bool failed{};
 
 int transfer(auto perform) {
     if (failed) return -1;
-    windows::timed_io io(timeout_ms, control);
+    windows::timed_io io(timeout_ms, control ? control->event.get() : nullptr);
     auto result = perform(io);
     if (result) return static_cast<int>(*result);
     if (result.error() == std::errc::timed_out)
         std::fputs("RPC stream timed out\n", stderr);
     failed = true;
+    SetEvent(failure.get());
     return -1;
 }
 } // namespace
@@ -34,7 +63,10 @@ void start_mount_stream(std::uintptr_t stop_pipe) {
     if (!windows::overlapped(GetStdHandle(STD_INPUT_HANDLE)) ||
         !windows::overlapped(GetStdHandle(STD_OUTPUT_HANDLE)))
         throw std::runtime_error("Mount RPC requires overlapped stdin and stdout");
-    control = reinterpret_cast<HANDLE>(stop_pipe);
+    failure.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (!failure) throw std::system_error(GetLastError(), std::system_category());
+    control.reset();
+    if (stop_pipe) control.emplace(reinterpret_cast<HANDLE>(stop_pipe));
 }
 
 int read_mount_stream(void *data, std::uint32_t size) {
@@ -59,17 +91,21 @@ int write_mount_stream(const void *header, std::uint32_t size, const void *body,
     });
 }
 
-bool wait_mount_activity(bool scopes, std::uintptr_t stop_pipe, std::stop_token, int timeout) {
-    // The scope pipe is synchronous. Never issue a competing read on the RPC pipe.
-    if (scopes ? stdin_available() != 0 : mount_stream_failed() || stream_stopped(stop_pipe))
-        return true;
-    Sleep(timeout < 100 ? timeout : 100);
-    return false;
+bool wait_mount_activity(bool scopes, std::uintptr_t stop_pipe, std::stop_token stop, int timeout) {
+    if (scopes) return windows::mount_input().wait(stop, timeout);
+    if (stop_pipe) {
+        HANDLE events[]{control->event.get(), failure.get()};
+        // The peer may close RPC independently of the lease. Check EOF on
+        // the existing heartbeat without issuing a competing read.
+        return WaitForMultipleObjects(2, events, FALSE, timeout) != WAIT_TIMEOUT || stream_stopped();
+    }
+    // Standalone RPC has no lease. Only the codec may consume its input.
+    if (stream_stopped()) return true;
+    return WaitForSingleObject(failure.get(), timeout < 100 ? timeout : 100) != WAIT_TIMEOUT;
 }
 
-bool stream_stopped(std::uintptr_t stop_pipe) {
-    return (stop_pipe && !PeekNamedPipe(reinterpret_cast<HANDLE>(stop_pipe), nullptr, 0, nullptr, nullptr, nullptr))
-        || !PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0, nullptr, nullptr, nullptr);
+bool stream_stopped() {
+    return !PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0, nullptr, nullptr, nullptr);
 }
 
 int stdin_available() {

@@ -618,7 +618,7 @@ func runChannelMount(cmd *exec.Cmd, lease net.Conn, input io.Reader, output io.W
 
 func runLeasedMount(cmd *exec.Cmd, lease net.Conn) error {
 	defer lease.Close()
-	reader, stop, err := os.Pipe()
+	reader, stop, err := sys.WorkerPipe(true)
 	if err != nil {
 		return err
 	}

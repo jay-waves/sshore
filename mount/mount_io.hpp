@@ -10,6 +10,6 @@ int write_mount_stream(const void *, std::uint32_t, const void *, std::uint32_t)
 bool mount_stream_failed();
 // Wait for a scope command or stream hangup, without consuming RPC data.
 bool wait_mount_activity(bool scopes, std::uintptr_t stop_pipe, std::stop_token stop, int timeout_ms);
-bool stream_stopped(std::uintptr_t stop_pipe);
+bool stream_stopped();
 int stdin_available();
 } // namespace ssho

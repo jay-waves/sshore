@@ -35,7 +35,7 @@ func (l workerLaunch) start(ctx context.Context, name string, args []string, cre
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	in, err := startWithInput(ctx, cmd, name == "ssho-export")
+	in, err := startWithInput(ctx, cmd, name == "ssho-export" || name == "ssho-mount")
 	if err != nil {
 		out.Close()
 		return nil, nil, nil, fmt.Errorf("start %s: %w", path, err)
@@ -54,10 +54,10 @@ func (l workerLaunch) start(ctx context.Context, name string, args []string, cre
 	return cmd, in, out, nil
 }
 
-// The Windows exporter hands stdin to IOCP after reading the registration.
+// Windows mount and export workers read credentials through overlapped stdin.
 // Close our copy of the child end before sending any credentials.
-func startWithInput(ctx context.Context, cmd *exec.Cmd, exporter bool) (io.WriteCloser, error) {
-	if runtime.GOOS != "windows" || !exporter {
+func startWithInput(ctx context.Context, cmd *exec.Cmd, overlapped bool) (io.WriteCloser, error) {
+	if runtime.GOOS != "windows" || !overlapped {
 		in, err := cmd.StdinPipe()
 		if err != nil {
 			return nil, err

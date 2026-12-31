@@ -19,6 +19,7 @@ using namespace std::chrono_literals;
 using clock_type = std::chrono::steady_clock;
 int control = -1;
 std::atomic_bool failed{};
+std::atomic_bool lease_ended{};
 
 // A single monitor owns stdin for the process. Wake its poll on FUSE shutdown
 // or a local RPC failure that does not close the peer's pipe.
@@ -39,20 +40,24 @@ int transfer(Byte *data, std::uint32_t size, clock_type::time_point expires) {
     pollfd pipes[]{{writing ? STDOUT_FILENO : STDIN_FILENO, writing ? POLLOUT : POLLIN, 0},
                    {control, 0, 0}};
     while (size && !failed) {
+        if (control >= 0 && lease_ended) break;
         const auto left = std::chrono::ceil<std::chrono::milliseconds>(expires - clock_type::now());
         if (left <= 0ms)
-            break;
-        const int ready = poll(pipes, 2, static_cast<int>(left.count()));
-        if (ready < 0 && errno == EINTR)
-            continue;
-        if (ready <= 0 || pipes[1].revents || !(pipes[0].revents & pipes[0].events))
             break;
         ssize_t n;
         if constexpr (writing)
             n = write(STDOUT_FILENO, data, size);
         else
             n = read(STDIN_FILENO, data, size);
-        if (n < 0 && (errno == EAGAIN || errno == EINTR))
+        if (n < 0 && errno == EAGAIN) {
+            const int ready = poll(pipes, 2, static_cast<int>(left.count()));
+            if (ready < 0 && errno == EINTR)
+                continue;
+            if (ready <= 0 || pipes[1].revents || !(pipes[0].revents & pipes[0].events))
+                break;
+            continue;
+        }
+        if (n < 0 && errno == EINTR)
             continue;
         if (n <= 0)
             break;
@@ -105,12 +110,14 @@ bool wait_mount_activity(bool scopes, std::uintptr_t stop_pipe, std::stop_token 
         eventfd_t value;
         while (eventfd_read(wake, &value) < 0 && errno == EINTR) {}
     }
+    // A busy nonblocking stream may never need to wait in transfer().
+    if (inputs[1].revents) lease_ended = true;
     return inputs[0].revents || inputs[1].revents || failed;
 }
 
-bool stream_stopped(std::uintptr_t stop_pipe) {
-    pollfd inputs[]{{STDIN_FILENO, 0, 0}, {stop_pipe ? int(stop_pipe) : -1, 0, 0}};
-    return poll(inputs, 2, 0) > 0;
+bool stream_stopped() {
+    pollfd input{STDIN_FILENO, 0, 0};
+    return poll(&input, 1, 0) > 0;
 }
 
 int stdin_available() {
