@@ -1,7 +1,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include "mount_process.hpp"
-#include "mount_io.hpp"
+#include "mount_loop.hpp"
 #include "mount_client.hpp"
 #include "ssh_client.hpp"
 #include "fs_rpc.hpp"
@@ -33,13 +33,13 @@ void expect(const fs::path &path, str_view data) {
 }
 
 // Hold WATCH acknowledgement until LOOKUP completes. Inject overflow before LIST.
-int reset_before_list(void *dst, u32 size) {
+task<int> reset_before_list(mount_pipes &pipes, void *dst, u32 size) {
     static str pending;
     static bool held{}, injected{};
-    auto frame = [] {
+    auto frame = [&pipes]() -> task<str> {
         str bytes(4, 0);
         for (usize pos = 0; pos < bytes.size();) {
-            int n = read_mount_stream(bytes.data() + pos, u32(bytes.size() - pos));
+            int n = co_await pipes.read(bytes.data() + pos, u32(bytes.size() - pos));
             if (n <= 0) throw std::runtime_error("incomplete RPC frame");
             pos += n;
             if (pos == 4) {
@@ -48,13 +48,13 @@ int reset_before_list(void *dst, u32 size) {
                 bytes.resize(4 + len);
             }
         }
-        return bytes;
+        co_return bytes;
     };
     if (pending.empty()) {
-        pending = frame();
+        pending = co_await frame();
         auto kind = rpc::result(u8(pending[4]));
         if (!held && kind == rpc::result::status) {
-            auto lookup = frame();
+            auto lookup = co_await frame();
             if (u8(lookup[4]) != u8(rpc::result::attrs)) throw std::runtime_error("missing pipelined lookup");
             pending = lookup + pending;
             held = true;
@@ -70,7 +70,7 @@ int reset_before_list(void *dst, u32 size) {
     }
     auto n = pending.copy(static_cast<char *>(dst), size);
     pending.erase(0, n);
-    return int(n);
+    co_return int(n);
 }
 
 int exercise(const fs::path &exe, str_view name, const fs::path &base) {
@@ -129,9 +129,9 @@ int exercise(const fs::path &exe, str_view name, const fs::path &base) {
             if (probe_rpc(readonly)) throw std::runtime_error("RPC probe failed");
             return;
         }
-        start_mount_stream(0);
         csio::io_context context{1};
-        mount_client remote(context, name == "watch-reset" ? reset_before_list : read_mount_stream);
+        mount_loop loop(context, mount_loop::mode::rpc);
+        mount_client remote(loop, name == "watch-reset" ? reset_before_list : nullptr);
         check_stream(remote, name);
     });
 

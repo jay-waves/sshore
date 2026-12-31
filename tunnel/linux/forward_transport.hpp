@@ -20,7 +20,7 @@ inline opt<int> serve_forward_transport(const tunnel_options &options) {
         if (auto ec = transport.assign(socket->value)) throw std::system_error(ec);
         socket->release();
         tunnel_setup setup;
-        return run(context, run_tunnel_server(context, transport, setup, nullptr));
+        return run_tunnel_server(context, transport, setup, nullptr);
     }
     return {};
 }

@@ -14,6 +14,9 @@
 
 namespace ssho {
 class ssh_channel_stream;
+class mount_loop;
+class mount_pipes;
+using mount_reader = task<int>(mount_pipes &, void *, u32);
 namespace rpc { class request; struct response; }
 using file_id = u64;
 
@@ -77,8 +80,8 @@ class mount_client {
 
   public:
     ~mount_client();
-    mount_client(csio::io_context &, ssh_channel_stream &, const str &, bool writable, str_view scope);
-    mount_client(csio::io_context &, int (*read_stream)(void *, u32));
+    mount_client(mount_loop &, ssh_channel_stream &, const str &, bool writable, str_view scope);
+    explicit mount_client(mount_loop &, mount_reader * = nullptr);
     const str &remote_root() const { return root; }
     const str &remote_hostname() const { return hostname; }
     const str &remote_home() const { return home; }
@@ -111,10 +114,10 @@ class mount_client {
     void close(file_id);
 };
 struct mount_lifetime {
+    mount_loop &loop;
     bool &ready;
     str hostname, destination;
     bool disconnected{};
-    std::uintptr_t stop_pipe{};
     std::map<str, str> *scopes{};
     void announce(mount_client &);
     void wait(mount_client &, std::stop_token = {});

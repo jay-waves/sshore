@@ -8,7 +8,7 @@
 #include <spdlog/spdlog.h>
 using namespace ssho;
 #include "mount_client.hpp"
-#include "mount_io.hpp"
+#include "mount_loop.hpp"
 #ifdef _WIN32
 #include "windows/registration_input.hpp"
 #endif
@@ -33,10 +33,10 @@ void ssho::mount_lifetime::wait(mount_client &remote, std::stop_token stop) {
     auto check = steady_clock::now() + 10s;
     while (!disconnected && !stop.stop_requested()) {
         const auto left = std::chrono::ceil<ms>(check - steady_clock::now());
-        if (left > 0ms && wait_mount_activity(scopes != nullptr, stop_pipe, stop, int(left.count()))) {
+        if (left > 0ms && loop.pipes.wait(stop, int(left.count()))) {
             if (!scopes || stop.stop_requested()) return;
             str line;
-            if (!std::getline(std::cin, line)) return;
+            if (!loop.pipes.scope_line(line)) return;
             // One request at a time. An empty path releases this grant.
             if (line.size() < 8 || line.size() > 8 + max_root)
                 throw std::runtime_error("Invalid mount control message");
@@ -100,14 +100,13 @@ int run_mount(int argc, char **argv) {
         if (!configure_binary_stdio())
             throw std::runtime_error("Cannot configure RPC stream");
         const auto control = args.count("stop-pipe") ? args["stop-pipe"].as<std::uintptr_t>() : 0;
-        start_mount_stream(control);
         csio::io_context context{1};
-        mount_client remote(context, read_mount_stream);
+        mount_loop loop(context, mount_loop::mode::rpc, control);
+        mount_client remote(loop);
         bool ready = false;
-        mount_lifetime lifetime{ready, remote.remote_hostname()};
-        lifetime.stop_pipe = control;
+        mount_lifetime lifetime{loop, ready, remote.remote_hostname()};
         const int rc = serve(remote, lifetime);
-        return mount_stream_failed() ? transport_lost : rc;
+        return remote.connected() ? rc : transport_lost;
     }
 #ifdef _WIN32
     windows::mount_input();
@@ -125,7 +124,8 @@ int run_mount(int argc, char **argv) {
         if (ready && stopped())
             return 0;
         const auto &[key, requested] = *scopes.begin();
-        ssho::mount_client remote(context, channel, requested, writable, key);
+        mount_loop loop(context, mount_loop::mode::scopes);
+        ssho::mount_client remote(loop, channel, requested, writable, key);
         const auto &hostname = remote.remote_hostname();
         const auto peer = "prepare " + hostname + " " + channel.remote_endpoint().address().to_string()
             + (remote.uses_windows_paths() ? " windows\n" : " unix\n") + remote.remote_home();
@@ -144,7 +144,7 @@ int run_mount(int argc, char **argv) {
                 if (id != key && remote.change_scope(id, path) != path)
                     throw std::runtime_error("Mount scope changed during reconnect");
         }
-        ssho::mount_lifetime lifetime{ready, hostname};
+        ssho::mount_lifetime lifetime{loop, ready, hostname};
         lifetime.scopes = &scopes;
         return serve(remote, lifetime);
     }, stopped);

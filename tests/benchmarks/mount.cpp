@@ -1,4 +1,4 @@
-#include "mount_io.hpp"
+#include "mount_loop.hpp"
 #include "stdio_stream.hpp"
 #include "mount_process.hpp"
 #include "mount_protocol.hpp"
@@ -148,10 +148,10 @@ void pace(usize n) {
     }
 }
 
-int paced_read(void *data, u32 size) {
-    const int n = read_mount_stream(data, size);
+task<int> paced_read(mount_pipes &pipes, void *data, u32 size) {
+    const int n = co_await pipes.read(data, size);
     if (n > 0) pace(n);
-    return n;
+    co_return n;
 }
 
 void prepare(bool watching) {
@@ -172,11 +172,11 @@ void prepare(bool watching) {
 
 void benchmark(str_view scenario, usize count) {
     initialize_network();
-    start_mount_stream(0);
     csio::io_context context{1};
     const bool solo = scenario.starts_with("solo-");
     if (solo) scenario.remove_prefix(5);
-    mount_client remote(context, solo ? read_mount_stream : paced_read);
+    mount_loop loop(context, mount_loop::mode::rpc);
+    mount_client remote(loop, solo ? nullptr : paced_read);
     measure(remote, scenario, count, solo);
 }
 } // namespace ssho

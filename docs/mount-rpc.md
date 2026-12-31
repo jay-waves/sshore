@@ -61,12 +61,18 @@ An empty path invalidates all subscriptions. Drain buffered events before using 
 metadata, even between exchanges. Never switch protocols midstream. Peers using the
 previous protocol versions fail negotiation before opening any files.
 
-Each mount session keeps one Corosio event loop running. Direct writable reads and
+The [mount entry point](../mount/mount_main.cpp) starts one [Corosio loop](../mount/mount_loop.hpp)
+per session before the RPC handshake. The loop drains pending work before releasing the pipes.
+On Linux, [descriptor waits](../mount/posix/mount_io.cpp) share epoll with reads, writes and timers.
+The monitor assembles scope commands across reads or waits for RPC hangup. Only the codec
+reads RPC data. Lease closure cancels outstanding I/O even during the handshake.
+
+Direct writable reads and
 stat calls release the queue while waiting. One writer and one reader route frames
 by request ID. Mutations and close drain outstanding calls. Pipes and read-only
 sessions retain serial admission. Create the root task inside
 the call to the Capy launcher so the frame uses its recycling allocator. SSH operations use an
-asynchronous deadline. Reverse mount callbacks wait for each transfer with their own timeout.
+asynchronous deadline. Reverse mount transfers have individual timeouts.
 
 On Windows, native RPC workers require overlapped pipe handles. The
 [launcher](../internal/sys/pipe_windows.go) creates a connected pipe with an overlapped worker
@@ -74,7 +80,7 @@ end. For SSH exec, the server must supply matching handles. The
 [stdio adapter](../common/windows/stdio_stream.cpp) binds them directly to Corosio IOCP.
 A managed exporter consumes credentials and registration before binding its control input.
 [Reverse mount callbacks](../mount/windows/mount_io.cpp) wait on an event and drain cancellation
-before releasing the buffer. Only pending transfers with a control pipe check for control closure.
+before releasing the buffer. One pending control read signals lease closure to the monitor and any blocked transfer.
 
 The [operation codes](../mount/fs_rpc.hpp) and [Capy exchange](../mount/fs_rpc_client.hpp)
 define the wire format. Strings have a 32-bit byte length. A file OPEN sends flags, mode

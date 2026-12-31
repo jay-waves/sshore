@@ -8,21 +8,24 @@ else()
     set(mount_io posix)
 endif()
 
-# The probe supplies its own serve_mount entry point.
 add_library(ssho-mount-core STATIC
-    mount_main.cpp mount_client.cpp mount_transfer.cpp mount_watch.cpp
+    mount_client.cpp mount_transfer.cpp mount_watch.cpp
     ${mount_io}/mount_io.cpp snappy_frame.cpp)
 target_include_directories(ssho-mount-core PUBLIC . PRIVATE ${mount_io})
 target_link_libraries(ssho-mount-core PUBLIC ssho-transport unordered_dense::unordered_dense
     PRIVATE snappy crc32c)
 
+# Only the worker and probe provide serve_mount. Keep their entry point
+# out of the library used by event-loop tests and benchmarks.
+add_library(ssho-mount-entry STATIC mount_main.cpp)
+target_link_libraries(ssho-mount-entry PUBLIC ssho-mount-core)
+
 add_executable(ssho-mount main.cpp ${mount_platform}/client.cpp)
 target_include_directories(ssho-mount PRIVATE ${mount_io})
-target_link_libraries(ssho-mount PRIVATE ssho-mount-core)
+target_link_libraries(ssho-mount PRIVATE ssho-mount-entry)
 
 add_executable(ssho-export
     mount_server.cpp mount_link.cpp snappy_frame.cpp
-    ${mount_io}/mount_io.cpp
     ${mount_platform}/export.cpp
     ${mount_platform}/export_fs.cpp)
 target_include_directories(ssho-export PRIVATE .)
@@ -30,10 +33,11 @@ target_link_libraries(ssho-export PRIVATE ssho-transport snappy crc32c wolf-clie
 
 if(WIN32)
     include(WinFsp)
-    foreach(target ssho-mount-core ssho-export)
+    foreach(target ssho-mount-core ssho-mount-entry ssho-export)
         target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endforeach()
     target_link_libraries(ssho-mount-core PRIVATE WIL::WIL ntdll)
+    target_link_libraries(ssho-mount-entry PRIVATE WIL::WIL)
     target_compile_definitions(ssho-mount PRIVATE NOMINMAX)
     target_sources(ssho-mount PRIVATE windows/winfsp_bridge.cpp)
     # Select the runtime matching the active driver before the first WinFsp call.

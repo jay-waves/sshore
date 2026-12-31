@@ -5,7 +5,7 @@
 #include "stdio_stream.hpp"
 #include "ssh_channel_stream.hpp"
 #include "tunnel_relay.hpp"
-#include "yamux_stream.hpp"
+#include "tunnel_loop.hpp"
 #include "tunnel_start.hpp"
 #include <boost/corosio/ipv4_address.hpp>
 
@@ -13,7 +13,6 @@
 #include <boost/capy/ex/this_coro.hpp>
 #include <boost/capy/io/read.hpp>
 #include <boost/capy/io/write.hpp>
-#include <boost/capy/when_any.hpp>
 #include <boost/capy/when_all.hpp>
 #include <boost/corosio/endpoint.hpp>
 #include <boost/corosio/tcp_socket.hpp>
@@ -144,15 +143,11 @@ task<results<>> accept_streams(csio::io_context &context,
 } // namespace
 
 template<class Transport>
-task<results<>> run_tunnel_server(csio::io_context &context, Transport &transport, tunnel_setup &setup, bool *announced) {
-    auto mux = std::make_shared<yamux::multiplexer<Transport>>(
-        transport, announced ? yamux::role::client : yamux::role::server);
-    (void)co_await capy::when_any(mux->run(), accept_streams(context, mux, setup, announced));
-    auto error = mux->failure();
-    mux->shutdown();
-    if (error == capy::error::eof)
-        error.clear();
-    co_return {error};
+int run_tunnel_server(csio::io_context &context, Transport &transport, tunnel_setup &setup, bool *announced) {
+    auto role = announced ? yamux::role::client : yamux::role::server;
+    return run_tunnel_loop(context, transport, role, [&](auto mux) {
+        return accept_streams(context, mux, setup, announced);
+    });
 }
 
 } // namespace ssho

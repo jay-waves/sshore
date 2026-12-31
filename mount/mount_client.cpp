@@ -1,13 +1,11 @@
 #include "mount_options.hpp"
-#include "mount_io.hpp"
+#include "mount_loop.hpp"
 #include "mount_watch.hpp"
 #include "mount_prefetch.hpp"
 #include "fs_rpc_client.hpp"
 #include "ssh_channel_stream.hpp"
 #include <boost/capy/when_any.hpp>
-#include <boost/capy/ex/work_guard.hpp>
 #include <semaphore>
-#include <thread>
 #include <boost/corosio/delay.hpp>
 
 #include <algorithm>
@@ -47,9 +45,17 @@ int status(response &r) {
 
 struct mount_stream {
     ssh_channel_stream *channel{};
-    int (*input)(void *, u32){};
+    mount_pipes &pipes;
+    mount_reader *reader{};
 
-    void cancel() { if (channel) channel->cancel(); }
+    task<int> input(void *data, u32 size) {
+        return reader ? reader(pipes, data, size) : pipes.read(data, size);
+    }
+
+    void cancel() {
+        if (channel) channel->cancel();
+        else pipes.cancel();
+    }
     // A pipe read usually contains the header and the whole metadata reply.
     // Keep any following notification visible to idle polls.
     arr<char, 512> buffer;
@@ -61,7 +67,7 @@ struct mount_stream {
         capy::mutable_buffer b(*capy::buffer_sequence_begin(buffers));
         if (pending.empty()) {
             bool direct = b.size() >= buffer.size();
-            int n = direct ? input(b.data(), u32(b.size())) : input(buffer.data(), u32(buffer.size()));
+            int n = co_await input(direct ? b.data() : buffer.data(), u32(direct ? b.size() : buffer.size()));
             if (n <= 0) co_return {std::make_error_code(std::errc::io_error), 0};
             if (direct) co_return {error_code{}, usize(n)};
             pending = {buffer.data(), usize(n)};
@@ -73,9 +79,10 @@ struct mount_stream {
     task<results<usize>> write_some(const auto &buffers) {
         if (channel) co_return co_await channel->write_some(buffers);
         capy::const_buffer b(*capy::buffer_sequence_begin(buffers));
-        if (write_mount_stream(b.data(), u32(b.size()), nullptr, 0))
+        int n = co_await pipes.write(b.data(), u32(b.size()));
+        if (n <= 0)
             co_return {std::make_error_code(std::errc::io_error), 0};
-        co_return {error_code{}, b.size()};
+        co_return {error_code{}, usize(n)};
     }
 };
 } // namespace
@@ -86,15 +93,10 @@ struct mount_client::connection {
     std::atomic_bool failed{};
     file_id inline_file{}, pending_close{};
     std::atomic<usize> pending{};
-    // Keep the executor alive between requests, including idle watch polls.
-    capy::work_guard<csio::io_context::executor_type> guard;
-    std::jthread loop;
-
-    explicit connection(mount_client &owner)
-        : peer(stream, [&owner](str_view dir) { owner.changed(dir); }),
-          guard(owner.context.get_executor()), loop([&ctx = owner.context] { ctx.run(); }) {}
-
-    ~connection() { guard.reset(); }
+    connection(mount_client &owner, mount_loop &loop, ssh_channel_stream *channel,
+               mount_reader *reader = nullptr)
+        : stream{channel, loop.pipes, reader, {}, {}},
+          peer(stream, [&owner](str_view dir) { owner.changed(dir); }) {}
 
     // when_any races successful completions. A transport error must also
     // finish immediately so reconnect does not wait for the deadline.
@@ -149,17 +151,15 @@ bool mount_client::over_ssh() const noexcept {
     return wire->stream.channel != nullptr;
 }
 
-mount_client::mount_client(csio::io_context &ctx, ssh_channel_stream &channel,
+mount_client::mount_client(mount_loop &loop, ssh_channel_stream &channel,
                            const str &path, bool rw, str_view scope)
-    : context(ctx), wire(std::make_unique<connection>(*this)), writable(rw) {
+    : context(loop.context), wire(std::make_unique<connection>(*this, loop, &channel)), writable(rw) {
     if (!valid_mount_root(path)) throw std::invalid_argument("Invalid mount root");
-    wire->stream.channel = &channel;
     initialize("S" + str(scope) + (rw ? "w" : "r") + path);
 }
 
-mount_client::mount_client(csio::io_context &ctx, int (*input)(void *, u32))
-    : context(ctx), wire(std::make_unique<connection>(*this)), writable(false) {
-    wire->stream.input = input;
+mount_client::mount_client(mount_loop &loop, mount_reader *reader)
+    : context(loop.context), wire(std::make_unique<connection>(*this, loop, nullptr, reader)), writable(false) {
     initialize("peer");
 }
 
@@ -299,7 +299,7 @@ bool mount_client::mounted(const str &point) {
 bool mount_client::connected() {
     if (over_ssh()) (void)resolve("/");
     auto guard = queue.acquire();
-    return !wire->failed && (over_ssh() || !mount_stream_failed());
+    return !wire->failed;
 }
 
 expected<bool, int> mount_client::match_sha256(const str &path, const arr<u8, 32> &digest) {

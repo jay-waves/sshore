@@ -22,7 +22,7 @@ else()
 endif()
 
 add_executable(ssho-mount-probe probe.cpp watch_probe.cpp rpc_probe.cpp stream.cpp)
-target_link_libraries(ssho-mount-probe PRIVATE ssho-mount-core mount-process)
+target_link_libraries(ssho-mount-probe PRIVATE ssho-mount-entry mount-process)
 foreach(scenario rpc-files rpc-read-only handles paths directory transfer watch watch-reset
                  resolve-link outside-link remove ${windows_cases})
     add_test(NAME mount-stream-${scenario}

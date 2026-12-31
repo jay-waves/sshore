@@ -42,7 +42,7 @@ int serve_tunnel(const tunnel_options &options) {
         auto socket = vsock::connect_guest(io.read.get());
         if (!socket) throw std::system_error(socket.error(), "connect to WSL forwarder");
         vsock_stream transport(std::move(*socket));
-        const auto status = run(context, run_tunnel_client(context, transport, config));
+        const auto status = run_tunnel_client(context, transport, config);
         DWORD code{};
         THROW_IF_WIN32_BOOL_FALSE(GetExitCodeProcess(guest.get(), &code));
         if (code != STILL_ACTIVE && code != 0)
@@ -52,7 +52,7 @@ int serve_tunnel(const tunnel_options &options) {
     if (args.count("worker")) throw std::invalid_argument("--worker requires --wsl");
     return options.connect("ssho-forward", [&](auto &context, auto &channel, bool &announced) {
         config.announced = &announced;
-        return run(context, run_tunnel_client(context, channel, config));
+        return run_tunnel_client(context, channel, config);
     });
 }
 } // namespace ssho

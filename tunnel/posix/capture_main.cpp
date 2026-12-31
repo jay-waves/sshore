@@ -12,7 +12,7 @@ int serve_tunnel(const tunnel_options &options) {
     if (options.peer) {
         csio::io_context context{1};
         stdio_stream transport(context);
-        return run(context, run_tunnel_client(context, transport, config));
+        return run_tunnel_client(context, transport, config);
     }
     config.setup.profile = options.profile;
     config.setup.target = options.target();
@@ -20,7 +20,7 @@ int serve_tunnel(const tunnel_options &options) {
     config.setup.slot = u16(pool.acquire(options.resource(), config.setup.mask()));
     return options.connect("ssho-forward", [&](auto &context, auto &channel, bool &announced) {
         config.announced = &announced;
-        return run(context, run_tunnel_client(context, channel, config));
+        return run_tunnel_client(context, channel, config);
     });
 }
 } // namespace ssho

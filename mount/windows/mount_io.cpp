@@ -115,4 +115,28 @@ int stdin_available() {
         return -1;
     return bytes != 0;
 }
+
+mount_pipes::mount_pipes(csio::io_context &, bool scopes, std::uintptr_t stop_pipe)
+    : scopes_(scopes), stop_pipe_(stop_pipe) {
+    if (!scopes) start_mount_stream(stop_pipe);
+}
+
+task<int> mount_pipes::read(void *data, u32 size) {
+    co_return read_mount_stream(data, size);
+}
+
+task<int> mount_pipes::write(const void *data, u32 size) {
+    co_return write_mount_stream(data, size, nullptr, 0) ? -1 : static_cast<int>(size);
+}
+
+bool mount_pipes::wait(std::stop_token stop, int timeout_ms) {
+    return wait_mount_activity(scopes_, stop_pipe_, stop, timeout_ms);
+}
+
+bool mount_pipes::scope_line(str &line) {
+    return bool(std::getline(std::cin, line));
+}
+
+void mount_pipes::cancel() {}
+void mount_pipes::shutdown() {}
 } // namespace ssho

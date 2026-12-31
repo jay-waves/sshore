@@ -6,6 +6,15 @@
 - Define CLI grammar once. Keep parsing and help free of side effects.
   Make destructive actions and confirmations explicit.
 
+## Native event loops
+
+- Start mount changes in [mount_loop](mount/mount_loop.hpp) and tunnel changes in
+  [run_tunnel_loop](tunnel/tunnel_loop.hpp). Keep one Corosio runner per session.
+- Submit I/O, deadlines and cancellation to that executor. Keep blocking waits off its thread.
+  Linux uses Corosio descriptors backed by epoll. Windows worker pipes require overlapped handles.
+- Preserve shutdown during handshake, idle waits and backpressure. Exercise
+  [mount tests](tests/mount/) and [tunnel tests](tests/tunnel/) when changing the loops.
+
 ## C/C++
 
 - Follow the [C++ Core Guidelines](https://isocpp.github.io/CppCoreGuidelines/).

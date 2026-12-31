@@ -6,7 +6,7 @@
 #include "stdio_stream.hpp"
 #include "capture_backend.hpp"
 #include "tunnel_relay.hpp"
-#include "yamux_stream.hpp"
+#include "tunnel_loop.hpp"
 #include "tunnel_start.hpp"
 
 #include <boost/capy/ex/async_event.hpp>
@@ -15,7 +15,6 @@
 #include <boost/capy/io/read.hpp>
 #include <boost/capy/io/write.hpp>
 #include <boost/capy/when_all.hpp>
-#include <boost/capy/when_any.hpp>
 #include <boost/corosio/delay.hpp>
 #include <boost/corosio/endpoint.hpp>
 #include <boost/corosio/timeout.hpp>
@@ -309,18 +308,11 @@ static task<results<>> serve_local(csio::io_context &context, auto mux,
 }
 
 template <class Transport>
-task<results<>> run_tunnel_client(csio::io_context &context, Transport &transport,
-                                  tunnel_client_config config) {
-    auto multiplexer = std::make_shared<yamux::multiplexer<Transport>>(
-        transport, config.setup.profile ? yamux::role::client : yamux::role::server);
-    auto outcome = co_await capy::when_any(multiplexer->run(),
-                                           serve_local(context, multiplexer, config));
-    (void)outcome;
-    auto error = multiplexer->failure();
-    if (error == capy::error::eof)
-        error.clear();
-    multiplexer->shutdown();
-    co_return {error};
+int run_tunnel_client(csio::io_context &context, Transport &transport, tunnel_client_config config) {
+    auto role = config.setup.profile ? yamux::role::client : yamux::role::server;
+    return run_tunnel_loop(context, transport, role, [&](auto mux) {
+        return serve_local(context, mux, config);
+    });
 }
 
 } // namespace ssho
