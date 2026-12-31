@@ -156,6 +156,7 @@ Mount and tunnel workers carry their own file and network traffic.
 | Host and user public-key signatures | `ssh-mldsa-65` |
 | Key exchange | `mlkem768x25519-sha256` |
 | Authenticated encryption | `chacha20-poly1305@openssh.com` |
+| Password derivation | `argon2id` | 
 
 ## Project documents
 
