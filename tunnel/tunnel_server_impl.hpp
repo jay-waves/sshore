@@ -9,8 +9,6 @@
 #include "tunnel_start.hpp"
 #include <boost/corosio/ipv4_address.hpp>
 
-#include <boost/capy/ex/run_async.hpp>
-#include <boost/capy/ex/this_coro.hpp>
 #include <boost/capy/io/read.hpp>
 #include <boost/capy/io/write.hpp>
 #include <boost/capy/when_all.hpp>
@@ -107,26 +105,20 @@ task<results<>> serve_stream(csio::io_context &context, auto stream, csio::ipv4_
     co_return co_await connect_and_relay<csio::tcp_socket>(context, stream, peer);
 }
 
-task<results<>> accept_streams(csio::io_context &context,
-                               auto multiplexer, tunnel_setup &setup, bool *announced) {
-    tunnel_start<typename decltype(multiplexer)::element_type> startup;
-    auto [start_error] = co_await startup.begin(*multiplexer, tunnel_role::forward, setup);
-    if (start_error) {
-        multiplexer->shutdown(start_error);
-        co_return {start_error};
-    }
+template<class Mux>
+task<results<>> accept_streams(csio::io_context &context, Mux &mux, tunnel_flows &flows,
+                               tunnel_setup &setup, bool *announced) {
+    tunnel_start<Mux> startup;
+    auto [start_error] = co_await startup.begin(mux, tunnel_role::forward, setup);
+    if (start_error) co_return {start_error};
     const csio::ipv4_address host(setup.target);
     auto [ready_error] = co_await startup.confirm(setup.slot, announced);
-    if (ready_error) {
-        multiplexer->shutdown(ready_error);
-        co_return {ready_error};
-    }
-    auto executor = co_await capy::this_coro::executor;
+    if (ready_error) co_return {ready_error};
     for (;;) {
-        auto [error, stream] = co_await multiplexer->accept_stream();
+        auto [error, stream] = co_await mux.accept_stream();
         if (error)
             co_return {error};
-        capy::run_async(executor, flow_completion{"Yamux stream", spdlog::level::err, multiplexer})(
+        flows.launch("Yamux stream", spdlog::level::err)(
             serve_stream(context, std::move(stream), host, setup.mask(), setup.quic()));
     }
 }
@@ -136,8 +128,8 @@ task<results<>> accept_streams(csio::io_context &context,
 template<class Transport>
 int run_tunnel_server(csio::io_context &context, Transport &transport, tunnel_setup &setup, bool *announced) {
     auto role = announced ? yamux::role::client : yamux::role::server;
-    return run_tunnel_loop(context, transport, role, [&](auto mux) {
-        return accept_streams(context, mux, setup, announced);
+    return run_tunnel_loop(context, transport, role, [&](auto &mux, tunnel_flows &flows) {
+        return accept_streams(context, mux, flows, setup, announced);
     });
 }
 

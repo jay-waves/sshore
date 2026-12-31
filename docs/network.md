@@ -95,6 +95,25 @@ SSH tunnels require direct IPv4 peers. A reverse tunnel fixes the destination lo
 | Capture | Windows uses WinDivert. Linux cgroup v2 hooks filter by real UID. |
 | QUIC profile | Capture keeps 16 newest datagrams. Drop before send on missing credit or 10 ms expiry. |
 
+### Tunnel task lifetime
+
+Each [session](../tunnel/tunnel_loop.hpp) owns its Yamux multiplexer and a group of flows.
+The transport pump and local service run together. Either can end the session. Each reports
+its exit status as a value so a failed bind or handshake can win Capy's success-only race.
+
+TCP connections, UDP associations and accepted Yamux streams join the group as they arrive.
+A failed flow leaves its siblings running. Within a flow, the [relay](../tunnel/tunnel_relay.hpp)
+joins its two pumps and half-close timer before returning.
+
+On session exit, the two producers finish first. The loop shuts down Yamux, requests stop on
+all remaining flows and waits for the last task frame to be destroyed. Only then can it release
+the multiplexer, capture backend and virtual IP lease. The [capture side](../tunnel/tunnel_client_impl.hpp)
+stores UDP associations in stable map nodes. Each association releases its route and erases
+its node after its pumps and idle timer have exited.
+
+The [lifetime tests](../tests/tunnel/relay.cpp) cover peer EOF, local failure, blocked I/O,
+exhausted stream credit, failed launches and cleanup of coroutine arguments.
+
 ## WSL transport
 
 ```text

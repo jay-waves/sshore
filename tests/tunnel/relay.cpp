@@ -1,12 +1,15 @@
 #include <doctest/doctest.h>
 #include <sstream>
 #include "ssh_client.hpp"
+#include "tunnel_loop.hpp"
 #include "tunnel_relay.hpp"
 #include "tunnel_start.hpp"
 #include "yamux_stream.hpp"
+#include <boost/corosio/delay.hpp>
 #include <boost/corosio/local_connect_pair.hpp>
 #include <boost/corosio/local_stream_socket.hpp>
 #include <boost/corosio/tcp_acceptor.hpp>
+#include <memory>
 
 namespace {
 using namespace ssho;
@@ -214,6 +217,79 @@ task<results<>> run_pair(csio::io_context &context, scenario which) {
     auto [ec, a, b, test] = co_await capy::when_all(
         client.run(), server.run(), exercise(client, server, context, which));
     co_return {ec};
+}
+
+TEST_CASE("tunnel-loop: cancel and join children after either session branch exits") {
+    initialize_network();
+    csio::io_context context{1};
+    pair_of_sockets transport(context), idle(context);
+    bool disconnect = false;
+    SUBCASE("peer EOF") { disconnect = true; }
+    SUBCASE("local failure") {}
+
+    bool read_canceled{}, timer_canceled{};
+    capy::async_event waiting;
+    auto reader = [&]() -> task<results<>> {
+        octet byte{};
+        auto [ec, n] = co_await idle.local.read_some(capy::mutable_buffer(&byte, 1));
+        read_canceled = ec == capy::cond::canceled;
+        co_return {ec};
+    };
+    auto timer = [&]() -> task<results<>> {
+        waiting.set();
+        auto [ec] = co_await csio::delay(10s);
+        timer_canceled = ec == capy::cond::canceled;
+        co_return {ec};
+    };
+    auto serve = [&](mux &, tunnel_flows &flows) -> task<results<>> {
+        flows.launch("idle socket")(reader());
+        flows.launch("idle timer")(timer());
+        (void)co_await waiting.wait();
+        if (!disconnect) co_return {std::make_error_code(std::errc::address_in_use)};
+        transport.peer.close();
+        co_return co_await csio::delay(10s);
+    };
+    auto start = steady_clock::now();
+    CHECK(run_tunnel_loop(context, transport.local, yamux::role::client, serve) == (disconnect ? 0 : 1));
+    CHECK(steady_clock::now() - start < 2s);
+    CHECK(read_canceled);
+    CHECK(timer_canceled);
+}
+
+TEST_CASE("tunnel-loop: flow errors are isolated and join includes frame destruction") {
+    csio::io_context context{1};
+    pair_of_sockets transport(context);
+    mux client(transport.local, yamux::role::client);
+    tunnel_flows flows(context);
+    capy::async_event started;
+    bool canceled{};
+    auto broken = []() -> task<results<>> {
+        throw std::runtime_error("flow failure");
+        co_return {error_code{}};
+    };
+    auto sibling = [&](std::shared_ptr<int> lifetime) -> task<results<>> {
+        // No peer acknowledges this stream. A write must wait for credit.
+        auto stream = client.open_stream();
+        started.set();
+        auto [ec, n] = co_await stream.write_some(capy::const_buffer(lifetime.get(), sizeof(int)));
+        canceled = ec == capy::cond::canceled && !n;
+        co_return {ec};
+    };
+    auto session = [&]() -> task<results<>> {
+        auto failed_launch = []() -> task<results<>> { throw std::runtime_error("launch failed"); };
+        CHECK_THROWS_AS(flows.launch("failed launch")(failed_launch()), std::runtime_error);
+        flows.launch("broken flow")(broken());
+        auto owner = std::make_shared<int>(1);
+        std::weak_ptr<int> frame = owner;
+        flows.launch("sibling")(sibling(std::move(owner)));
+        (void)co_await started.wait();
+        CHECK_FALSE(frame.expired());
+        auto [ec] = co_await flows.stop_and_join();
+        CHECK(canceled);
+        CHECK(frame.expired());
+        co_return {ec};
+    };
+    CHECK(run(context, session()) == 0);
 }
 
 TEST_CASE("tunnel-relay: a lossy datagram never waits for stream credit") {

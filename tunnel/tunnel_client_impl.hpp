@@ -10,8 +10,6 @@
 #include "tunnel_start.hpp"
 
 #include <boost/capy/ex/async_event.hpp>
-#include <boost/capy/ex/run_async.hpp>
-#include <boost/capy/ex/this_coro.hpp>
 #include <boost/capy/io/read.hpp>
 #include <boost/capy/io/write.hpp>
 #include <boost/capy/when_all.hpp>
@@ -27,9 +25,7 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
-#include <exception>
 #include <map>
-#include <memory>
 #include <utility>
 
 namespace ssho {
@@ -91,37 +87,27 @@ struct udp_association final {
     }
 };
 
-struct udp_flow_table final {
-    std::map<flow_key, arc<udp_association>> entries;
+// The session outlives all child tasks. Map nodes stay stable until their
+// association has joined both pumps and the idle timer.
+struct capture_session {
+    listener backend;
+    opt<capture_type> capture;
+    using udp_table = std::map<flow_key, udp_association>;
+    udp_table udp;
 };
 
-struct udp_flow_lease final {
-    arc<udp_flow_table> flows;
-    arc<capture_type> capture;
-    flow_key key;
-    arc<udp_association> association;
-
-    ~udp_flow_lease() {
-        auto it = flows->entries.find(key);
-        if (it != flows->entries.end() && it->second == association)
-            flows->entries.erase(it);
-        release_route(*capture, association->route);
-    }
-};
-
-task<results<>> write_udp_packets(auto &stream,
-                                  const arc<udp_association> &association) {
+task<results<>> write_udp_packets(auto &stream, udp_association &association) {
     for (;;) {
-        association->expire(steady_clock::now());
-        if (association->pending.empty()) {
-            association->readable.clear();
-            auto [error] = co_await association->readable.wait();
+        association.expire(steady_clock::now());
+        if (association.pending.empty()) {
+            association.readable.clear();
+            auto [error] = co_await association.readable.wait();
             if (error)
                 co_return {error};
             continue;
         }
-        auto packet = std::move(association->pending.front());
-        association->pending.pop_front();
+        auto packet = std::move(association.pending.front());
+        association.pending.pop_front();
         SSHO_PROBE(begin, udp_relay, 0, stream.id(), packet.bytes.size());
         auto [error] = co_await stream.write_datagram(
             std::as_bytes(std::span(packet.bytes)), packet.expires);
@@ -131,9 +117,7 @@ task<results<>> write_udp_packets(auto &stream,
     }
 }
 
-task<results<>> read_udp_replies(auto &stream,
-                                 const arc<capture_type> &capture,
-                                 const arc<udp_association> &association) {
+task<results<>> read_udp_replies(auto &stream, capture_type &capture, udp_association &association) {
     // WinDivert prepends IP and UDP headers in place before synchronous injection.
     vec<u8> packet(reply_header_size + max_udp_payload);
     auto payload = std::span(packet).subspan(reply_header_size);
@@ -141,9 +125,9 @@ task<results<>> read_udp_replies(auto &stream,
         auto [frame_error, size] = co_await read_udp_frame(stream, payload);
         if (frame_error)
             co_return {frame_error};
-        association->active = steady_clock::now();
+        association.active = steady_clock::now();
         SSHO_PROBE(begin, udp_relay, 1, stream.id(), size);
-        if (auto error = send_reply(*capture, association->route, {packet.data(), reply_header_size + size}))
+        if (auto error = send_reply(capture, association.route, {packet.data(), reply_header_size + size}))
             co_return {error};
         SSHO_PROBE(end, udp_relay, 1, stream.id(), size);
     }
@@ -164,12 +148,18 @@ task<results<>> open_flow(auto &stream, uint8_t kind, uint16_t port) {
     co_return {error_code{}};
 }
 
-task<results<>> run_udp_association(auto multiplexer,
-                                    arc<capture_type> capture,
-                                    arc<udp_flow_table> flows, flow_key key,
-                                    arc<udp_association> association) {
-    udp_flow_lease lease{flows, capture, key, association};
-    auto stream = multiplexer->open_stream();
+task<results<>> run_udp_association(auto &mux, capture_session &session,
+                                    capture_session::udp_table::iterator entry) {
+    struct route_lease {
+        capture_session &session;
+        capture_session::udp_table::iterator entry;
+        ~route_lease() {
+            release_route(*session.capture, entry->second.route);
+            session.udp.erase(entry);
+        }
+    } lease{session, entry};
+    auto &[key, association] = *entry;
+    auto stream = mux.open_stream();
     auto [open_error] = co_await csio::timeout(open_flow(stream, 'u', udp_port(key)),
                                                 std::chrono::seconds(30));
     if (open_error) {
@@ -179,26 +169,25 @@ task<results<>> run_udp_association(auto multiplexer,
     }
     // Idle expiry and either I/O failure stop the entire association.
     (void)co_await capy::when_all(write_udp_packets(stream, association),
-                                 read_udp_replies(stream, capture, association),
-                                 association->wait_idle());
+                                 read_udp_replies(stream, *session.capture, association),
+                                 association.wait_idle());
     stream.reset();
     co_return {error_code{}};
 }
 
-task<results<>> relay_local_socket(auto multiplexer,
+task<results<>> relay_local_socket(auto &mux,
                                    csio::tcp_socket local, uint16_t target_port,
-                                   arc<capture_type> divert,
+                                   capture_type &divert,
                                    uint16_t reflected_port) {
     // Release the claim even if the remote refuses the port or the handshake times out.
     struct claim_guard {
-        capture_type *capture;
+        capture_type &capture;
         uint16_t port;
         ~claim_guard() {
-            if (capture && port)
-                finish_claim(*capture, port);
+            if (port) finish_claim(capture, port);
         }
-    } claim{divert.get(), reflected_port};
-    auto stream = multiplexer->open_stream();
+    } claim{divert, reflected_port};
+    auto stream = mux.open_stream();
     auto [open_error] = co_await csio::timeout(open_flow(stream, 't', target_port),
                                                 std::chrono::seconds(30));
     if (open_error) {
@@ -212,87 +201,69 @@ task<results<>> relay_local_socket(auto multiplexer,
     co_return {error};
 }
 
-task<results<>> accept_local_sockets(csio::io_context &context,
-                                     auto multiplexer,
-                                     tunnel_client_config config) {
-    tunnel_start<typename decltype(multiplexer)::element_type> startup;
-    auto [start_error] = co_await startup.begin(*multiplexer, tunnel_role::capture, config.setup);
-    if (start_error)
-        co_return {start_error};
+template<class Mux>
+task<results<>> accept_local_sockets(csio::io_context &context, Mux &mux, tunnel_flows &flows,
+                                     capture_session &session, tunnel_client_config &config) {
+    tunnel_start<Mux> startup;
+    auto [start_error] = co_await startup.begin(mux, tunnel_role::capture, config.setup);
+    if (start_error) co_return {start_error};
     csio::tcp_acceptor acceptor(context);
-    arc<capture_type> capture;
-    listener backend;
-    if (auto error = backend.open(acceptor, config, capture))
+    if (auto error = session.backend.open(acceptor, config, session.capture))
         co_return {error};
+    auto &capture = *session.capture;
     auto [ready_error] = co_await startup.confirm(config.setup.slot, config.announced);
     if (ready_error)
         co_return {ready_error};
     spdlog::info("Yamux tunnel listening on 127.0.0.1:{}", acceptor.local_endpoint().port());
-    auto executor = co_await capy::this_coro::executor;
     auto accept_tcp = [&]() -> task<results<>> {
         for (;;) {
             auto [error, local] = co_await acceptor.accept();
             if (error)
                 co_return {error};
             const auto reflected_port = local.remote_endpoint().port();
-            const auto destination_port = capture->claim(reflected_port);
+            const auto destination_port = capture.claim(reflected_port);
             if (!destination_port) {
                 local.close();
                 continue;
             }
-            capy::run_async(executor, flow_completion{"local tunnel flow"})(
-                relay_local_socket(multiplexer, std::move(local), destination_port, capture, reflected_port));
+            flows.launch("local tunnel flow")(
+                relay_local_socket(mux, std::move(local), destination_port, capture, reflected_port));
         }
     };
     if (!needs_pump(config.setup.mask()))
         co_return co_await accept_tcp();
 
-    auto udp_flows = std::make_shared<udp_flow_table>();
     auto deliver = [&](udp_packet packet) {
         const flow_key key = udp_key(packet);
-        auto &entries = udp_flows->entries;
+        auto &entries = session.udp;
         if (auto it = entries.find(key); it != entries.end()) {
-            it->second->push(std::move(packet.payload));
+            it->second.push(std::move(packet.payload));
             return;
         }
         if (entries.size() >= 4096) {
             SSHO_PROBE(sample, udp_drop, 3, 0, packet.payload.size());
             return;
         }
-        auto association = std::make_shared<udp_association>();
-        association->route = udp_route_for(packet);
-        association->low_latency = config.setup.quic();
-        association->push(std::move(packet.payload));
-        entries.emplace(key, association);
-        capy::run_async(executor, flow_completion{"UDP tunnel association"})(
-            run_udp_association(multiplexer, capture, udp_flows, key, association));
+        auto entry = entries.try_emplace(key).first;
+        auto &association = entry->second;
+        association.route = udp_route_for(packet);
+        association.low_latency = config.setup.quic();
+        association.push(std::move(packet.payload));
+        flows.launch("UDP tunnel association")(run_udp_association(mux, session, entry));
     };
     auto [error, tcp, packets] = co_await capy::when_all(
-        accept_tcp(), receive_packets(context, *capture, deliver));
+        accept_tcp(), receive_packets(context, capture, deliver));
     co_return {error};
 }
 
 } // namespace
 
-// A failed bind or capture setup must also stop the transport reader.
-static task<results<>> serve_local(csio::io_context &context, auto mux,
-                                   const tunnel_client_config &config) {
-    try {
-        auto [error] = co_await accept_local_sockets(context, mux, config);
-        if (error && error != capy::cond::canceled)
-            mux->shutdown(error);
-    } catch (const std::exception &e) {
-        spdlog::error("Tunnel startup failed: {}", e.what());
-        mux->shutdown(std::make_error_code(std::errc::io_error));
-    }
-    co_return {error_code{}};
-}
-
 template <class Transport>
 int run_tunnel_client(csio::io_context &context, Transport &transport, tunnel_client_config config) {
     auto role = config.setup.profile ? yamux::role::client : yamux::role::server;
-    return run_tunnel_loop(context, transport, role, [&](auto mux) {
-        return serve_local(context, mux, config);
+    capture_session session;
+    return run_tunnel_loop(context, transport, role, [&](auto &mux, tunnel_flows &flows) {
+        return accept_local_sockets(context, mux, flows, session, config);
     });
 }
 

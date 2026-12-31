@@ -19,8 +19,8 @@ struct capture_type {
     u16 claim(u16) const { return destination; }
 };
 struct listener {
-    error_code open(csio::tcp_acceptor &acceptor, tunnel_client_config &, arc<capture_type> &capture) {
-        capture = std::make_shared<capture_type>();
+    error_code open(csio::tcp_acceptor &acceptor, tunnel_client_config &, opt<capture_type> &capture) {
+        capture.emplace();
         if (auto ec = acceptor.open()) return ec;
         if (auto ec = acceptor.bind({csio::ipv4_address::loopback(), test_port("SSHO_PROBE_LISTEN")})) return ec;
         return acceptor.listen();

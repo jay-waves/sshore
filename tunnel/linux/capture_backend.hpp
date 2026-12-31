@@ -59,12 +59,12 @@ task<results<>> receive_packets(csio::io_context &context, capture_type &capture
 
 struct listener {
     tunnel_pool pool;
-    error_code open(csio::tcp_acceptor &acceptor, tunnel_client_config &config, arc<capture_type> &capture) {
+    error_code open(csio::tcp_acceptor &acceptor, tunnel_client_config &config, opt<capture_type> &capture) {
         auto &setup = config.setup;
         if (!setup.target)
             setup.slot = u16(pool.acquire(setup.resource, setup.mask(), setup.slot));
         const arr<u8, 4> ip{127, 9, u8(setup.slot >> 8), u8(setup.slot)};
-        capture = std::make_shared<capture_type>(0);
+        capture.emplace(0);
         if (auto error = capture->update_destination(ip, setup.mask(), true))
             return error;
         const int fd = capture->release_tcp_listener();

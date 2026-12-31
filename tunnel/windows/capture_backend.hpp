@@ -61,7 +61,7 @@ task<results<>> receive_packets(csio::io_context &context, capture_type &capture
 }
 
 struct listener {
-    error_code open(csio::tcp_acceptor &acceptor, tunnel_client_config &config, arc<capture_type> &capture) {
+    error_code open(csio::tcp_acceptor &acceptor, tunnel_client_config &config, opt<capture_type> &capture) {
         if (auto error = acceptor.open())
             return error;
         if (auto error = acceptor.bind({csio::ipv4_address::loopback(), 0}))
@@ -69,7 +69,7 @@ struct listener {
         if (auto error = acceptor.listen())
             return error;
         auto ip = byte_order<std::endian::big>(0x7f090000u | config.setup.slot);
-        capture = std::make_shared<capture_type>(ip, acceptor.local_endpoint().port(), config.setup.mask());
+        capture.emplace(ip, acceptor.local_endpoint().port(), config.setup.mask());
         return {};
     }
 };
