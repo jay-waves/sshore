@@ -609,7 +609,6 @@ type daemonDataKind string
 const (
 	dataLaunch    daemonDataKind = "launch"
 	dataLease     daemonDataKind = "lease"
-	dataBreakaway daemonDataKind = "breakaway"
 	dataWorkspace daemonDataKind = "workspace"
 )
 
@@ -691,12 +690,6 @@ func daemonDataHandler(req daemonDataRequest, activity *daemonActivity) (func(ne
 			return nil, err
 		}
 		return func(c net.Conn) { activity.serve(c, input, false) }, nil
-	case dataBreakaway:
-		var input breakawayRequest
-		if err := json.Unmarshal(req.Input, &input); err != nil {
-			return nil, err
-		}
-		return func(c net.Conn) { serveBreakaway(c, input) }, nil
 	default:
 		return nil, errors.New("unknown daemon data operation")
 	}

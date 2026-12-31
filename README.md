@@ -32,12 +32,22 @@ ssho sh pi -J jump # Open a remote shell through a jump host
 | Run a shell command | `ssho sh pi -- make -j4` | No |
 | Use shell syntax | `ssho sh pi -- "printf '%s\\n' one \| sort"` | No |
 | Run an interactive program | `ssho sh -t pi -- exec vim notes.txt` | Yes |
-| Run a local command [outside the current task](docs/sessions.md#independent-local-programs) | `ssho sh --breakaway -- webpty` | No |
 
 `-t` requests a PTY when stdin is a terminal, `-tt` forces one even with
 redirected input, and `-T` disables it. Use the shell's `exec` when the command 
 should replace that shell. 
 
+### Independent background processes
+
+Ordinary descendants stop with the shell task. Programs that need to outlive it can
+request an independent lifetime when starting a child.
+
+- **Windows** SSHore sets `JOB_OBJECT_LIMIT_BREAKAWAY_OK`. Pass `CREATE_BREAKAWAY_FROM_JOB`
+  to `CreateProcess` and give the child independent streams and console handling.
+  An outer job can still restrict the child.
+- **Linux** Ask the systemd user manager to start a transient service, for example
+  `systemd-run --user --collect /absolute/path/to/worker`. Calling `setsid()` alone
+  leaves the child in the task cgroup.
 
 ### Detach and reconnect
 

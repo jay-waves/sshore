@@ -29,7 +29,7 @@ if(WIN32)
         COMMAND ${go_cmd} build -tags=testclock -o "${bin}/fast-daemon.exe" ./cmd/ssho
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" VERBATIM)
     add_custom_target(integration DEPENDS integration-local ssho-pty fast-daemon)
-    integration_test(system shell "^Test(WindowsWorkerTerminal|WindowsConPTY|WindowsBreakaway|WorkspaceIdle)$"
+    integration_test(system shell "^Test(WindowsWorkerTerminal|WindowsConPTY|WorkspaceIdle)$"
         "SSHO_TEST_WINDOWS_CLIENT=${client}" "SSHO_TEST_FAST_DAEMON=${bin}/fast-daemon.exe")
     set(windows_pattern "WindowsInventoryReadPreservesHistoryPermissions|WindowsCopyID|WindowsMount(AttributesAndAllocation)?")
     integration_test(system windows "^Test(${mount_pattern}|${windows_pattern})$"

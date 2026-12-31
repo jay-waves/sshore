@@ -45,8 +45,7 @@ func TestShellCgroup(t *testing.T) {
 		}()
 		transcript := terminalDialogue(t, terminal, func(send func(string), wait terminalWait) {
 			id = connectedID(t, wait)
-			send(fmt.Sprintf("%q sh --breakaway -- cat /proc/self/cgroup > %q\n", binary, marker+".outside"))
-			send(fmt.Sprintf("setsid sh -c 'sleep 60 & cat /proc/$!/cgroup > %q; wait' </dev/null >/dev/null 2>&1 &\n", marker))
+			send(fmt.Sprintf("cat /proc/$$/cgroup > %q; setsid sh -c 'sleep 60 & cat /proc/$!/cgroup > %q; wait' </dev/null >/dev/null 2>&1 &\n", marker+".shell", marker))
 			send(fmt.Sprintf("while [ ! -s %q ]; do sleep 0.05; done; printf 'group_%%s\\n' ready\n", marker))
 			wait("group_ready")
 			send("\x02d")
@@ -66,13 +65,12 @@ func TestShellCgroup(t *testing.T) {
 		if !ok || path == "" {
 			t.Fatalf("no task cgroup in %q", data)
 		}
-		outside, err := os.ReadFile(marker + ".outside")
+		shell, err := os.ReadFile(marker + ".shell")
 		if err != nil {
 			t.Fatal(err)
 		}
-		parent, ok := strings.CutPrefix(strings.TrimSpace(string(outside)), "0::/")
-		if !ok || filepath.Dir(filepath.Dir(path)) != parent {
-			t.Fatalf("expected daemon/worker/shell hierarchy, daemon %q, descendant %q", outside, data)
+		if string(shell) != string(data) {
+			t.Fatalf("shell cgroup %q, descendant %q", shell, data)
 		}
 		return id, filepath.Join("/sys/fs/cgroup", path)
 	}

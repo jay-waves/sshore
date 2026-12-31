@@ -134,9 +134,6 @@ func runShell(parsed cliArguments) (int, error) {
 		}
 	}
 	if !wantPTY {
-		if parsed.has("--breakaway") && o.route.wslDistribution == "" {
-			return runBreakaway(o.start.directory, o.start.argv)
-		}
 		code, err := runShellCommand(o)
 		if err == nil && code == 0 {
 			auditAction("shell_command_completed", parsed.command)

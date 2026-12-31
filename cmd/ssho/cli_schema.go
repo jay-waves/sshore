@@ -262,9 +262,6 @@ func (spec cliSpec) parse(args []string, command string) (cliArguments, error) {
 	if err == nil && a.task.scope == taskMount && len(a.ssh) != len(sshio.DiagnosticOptions(a.ssh)) {
 		err = usage("mounted directories use the mount's saved SSH route")
 	}
-	if err == nil && a.has("--breakaway") && (a.task.scope != taskLocal || len(a.argv) == 0 || a.terminalMode == "-t" || a.terminalMode == "-tt") {
-		err = usage("--breakaway requires a local command without a PTY")
-	}
 	return a, err
 }
 
@@ -445,7 +442,7 @@ func init() {
 	cliCommands = map[string]cliSpec{
 		"shell": {
 			run: runShell, group: groupShell, summary: "Open a managed shell", aliases: []string{"sh", "go"},
-			selector: cliStartupSelector, ssh: true, max: 1, flags: append(startup, "-T", "--breakaway"),
+			selector: cliStartupSelector, ssh: true, max: 1, flags: append(startup, "-T"),
 			operands: "[HOST[:PATH]] [-- PROGRAM [ARGS...]]", example: "work --no-profile",
 		},
 		"screen": {
