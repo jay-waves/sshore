@@ -67,6 +67,9 @@ Keep runtime capability checks out of parsing. Daemons own registered work and w
 - On Linux, prefer the existing `~/sshore` checkout and its incremental build tree. Check the
   revision and local changes before syncing. Preserve unrelated work.
 - On Windows, reuse the current checkout and its existing CMake preset build tree.
+- Version differences alone do not justify compatibility code or isolated builds. Never add
+  or retain compatibility paths, parallel checkouts, or separate build trees for version
+  comparisons without explicit user approval. Notification alone is insufficient.
 - On both platforms, batch edits and build only the affected targets. Avoid fresh builds and
   isolated copies, including temporary checkouts under `/tmp`. If isolation or a full rebuild
   is necessary, notify the user first and explain why the existing build cannot be reused.
