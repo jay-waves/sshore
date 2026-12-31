@@ -19,9 +19,7 @@
 #include <boost/corosio/timeout.hpp>
 #include <chrono>
 #include <boost/corosio/udp_socket.hpp>
-#include <spdlog/spdlog.h>
 
-#include <exception>
 #include <memory>
 #include <system_error>
 #include <type_traits>
@@ -128,15 +126,8 @@ task<results<>> accept_streams(csio::io_context &context,
         auto [error, stream] = co_await multiplexer->accept_stream();
         if (error)
             co_return {error};
-        capy::run_async(executor, [multiplexer](auto result) noexcept {
-            using Result = std::decay_t<decltype(result)>;
-            if constexpr (std::is_same_v<Result, std::exception_ptr>) {
-                if (result)
-                    spdlog::error("Yamux stream raised an exception");
-            } else if (std::get<0>(result)) {
-                spdlog::error("Yamux stream failed: {}", std::get<0>(result).message());
-            }
-        })(serve_stream(context, std::move(stream), host, setup.mask(), setup.quic()));
+        capy::run_async(executor, flow_completion{"Yamux stream", spdlog::level::err, multiplexer})(
+            serve_stream(context, std::move(stream), host, setup.mask(), setup.quic()));
     }
 }
 

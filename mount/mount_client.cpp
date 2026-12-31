@@ -107,37 +107,42 @@ struct mount_client::connection {
 
     bool ssh() const { return std::holds_alternative<ssh_link>(transport); }
 
-    bool drive(auto make_work, session_queue::lease *owner = nullptr,
-               usize count = 1) {
-        // Admission runs under the session lock. Mutations and handle lifetime
-        // changes drain earlier reads; completions never need that lock.
-        const auto limit = owner ? rpc::window - count : 0;
-        for (auto n = pending.load(); n > limit; n = pending.load())
-            pending.wait(n);
-        if (failed) return false;
-        std::binary_semaphore done{0};
-        pending += count;
-        try {
-            runner.submit_rpc(make_work, ssh(), [this, count, &done](auto result) noexcept {
-                bool error;
-                if constexpr (std::is_same_v<decltype(result), std::exception_ptr>)
-                    error = bool(result);
-                else
-                    error = bool(std::get<0>(result));
-                if (error) {
+    // The session lease serializes admissions. Only its holder can wait for
+    // capacity. Returning credits must never require that lease.
+    struct reservation {
+        std::atomic<usize> &used;
+        usize count;
+
+        reservation(std::atomic<usize> &used, usize count) : used(used), count(count) {
+            for (auto n = used.load(); n > rpc::window - count; n = used.load())
+                used.wait(n);
+            used += count;
+        }
+        reservation(const reservation &) = delete;
+        ~reservation() {
+            used -= count;
+            used.notify_one();
+        }
+    };
+
+    bool drive(auto make_work, session_queue::lease *owner = nullptr, usize count = 1) {
+        if (count > rpc::window) return false;
+        {
+            // Exclusive operations drain prior work by reserving the entire window.
+            reservation slots(pending, owner ? count : rpc::window);
+            if (failed) return false;
+            std::binary_semaphore done{0};
+            runner.submit_rpc(make_work, ssh(), [this, &done](auto result) noexcept {
+                if (operation_failed(result)) {
                     failed = true;
                     std::visit([](auto &link) { link.stream.cancel(); }, transport);
                 }
-                pending -= count;
-                pending.notify_all();
                 done.release();
             });
-        } catch (...) {
-            pending -= count;
-            throw;
+            if (owner) owner->unlock();
+            done.acquire();
         }
-        if (owner) owner->unlock();
-        done.acquire();
+        // A queued mutation may already own the lease and be waiting for our slots.
         if (owner) *owner = owner->mutex()->acquire(count > 1);
         return !failed;
     }

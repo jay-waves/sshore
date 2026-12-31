@@ -80,8 +80,8 @@ class tunnel_start {
     }
 
 public:
-    task<results<>> begin(Mux &mux, tunnel_role local, tunnel_setup &setup) {
-        co_return co_await csio::timeout(exchange(mux, local, setup), std::chrono::seconds(30));
+    auto begin(Mux &mux, tunnel_role local, tunnel_setup &setup) {
+        return csio::timeout(exchange(mux, local, setup), std::chrono::seconds(30));
     }
 
     task<results<>> confirm(u16 slot, bool *announced) {

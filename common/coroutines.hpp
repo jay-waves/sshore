@@ -19,14 +19,18 @@ template <typename T> using task = capy::task<T>;
 
 template <typename... T> using results = capy::results<T...>;
 
+inline bool operation_failed(const std::exception_ptr &error) noexcept { return bool(error); }
+
+template<class... T>
+bool operation_failed(const results<T...> &result) noexcept {
+    return bool(std::get<0>(result));
+}
+
 template <typename Operation>
 int run(csio::io_context &context, Operation operation) {
     int status = 0;
     capy::run_async(context.get_executor(), [&](auto result) noexcept {
-        if constexpr (std::is_same_v<decltype(result), std::exception_ptr>)
-            status = result ? 1 : 0;
-        else
-            status = std::get<0>(result) ? 1 : 0;
+        status = operation_failed(result) ? 1 : 0;
     })(std::move(operation));
     context.run();
     context.restart();

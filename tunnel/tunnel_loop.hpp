@@ -3,8 +3,25 @@
 #include "yamux_stream.hpp"
 #include <boost/capy/when_any.hpp>
 #include <memory>
+#include <spdlog/spdlog.h>
 
 namespace ssho {
+
+// A forwarded stream borrows its multiplexer through the final completion.
+struct flow_completion {
+    const char *name;
+    spdlog::level::level_enum level = spdlog::level::debug;
+    std::shared_ptr<void> owner{};
+
+    void operator()(std::exception_ptr error) const noexcept {
+        if (error) spdlog::error("{} raised an exception", name);
+    }
+    void operator()(results<> result) const noexcept {
+        auto [ec] = result;
+        if (ec && ec != capy::error::canceled)
+            spdlog::log(level, "{} ended: {}", name, ec.message());
+    }
+};
 
 // Capture and forward share one Corosio runner. Ending either the transport
 // or the local service cancels the other before the session is released.

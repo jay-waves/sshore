@@ -7,7 +7,7 @@
 #include <boost/capy/io/read.hpp>
 #include <boost/capy/io/write.hpp>
 #include <boost/capy/when_all.hpp>
-#include <boost/capy/ex/async_event.hpp>
+#include <boost/capy/ex/async_waker.hpp>
 #include <boost/capy/ex/async_mutex.hpp>
 #include <bitset>
 #include <functional>
@@ -113,7 +113,6 @@ template<class Stream> class client {
     u32 next{version};
     bool started{}, receiving{}, failed{};
     capy::async_mutex writer;
-    capy::async_event progress;
 
     struct flight {
         std::span<request> batch;
@@ -121,13 +120,16 @@ template<class Stream> class client {
         std::function<void(u32, response)> consume;
         usize left;
         std::bitset<window> done{};
+        capy::async_waker ready{};
+        bool waiting{};
     };
     vec<flight *> active;
 
     void fail() {
+        if (failed) return;
         failed = true;
         stream.cancel();
-        progress.set();
+        for (auto *f : active) if (f->waiting) f->ready.wake();
     }
 
     task<results<>> send(std::span<request> batch, u32 first) {
@@ -149,9 +151,10 @@ template<class Stream> class client {
     // stream when our own batch finishes, even if other callers are still busy.
     task<results<>> receive(flight &self) {
         const auto invalid = std::make_error_code(std::errc::protocol_error);
-        while (self.left && receiving && !failed) {
-            progress.clear();
-            auto [ec] = co_await progress.wait();
+        if (self.left && receiving && !failed) {
+            self.waiting = true;
+            auto [ec] = co_await self.ready.wait();
+            self.waiting = false;
             if (ec) co_return {ec};
         }
         if (failed) co_return {std::make_error_code(std::errc::io_error)};
@@ -159,37 +162,42 @@ template<class Stream> class client {
         receiving = true;
         struct handoff {
             client &peer;
+            bool complete{};
             ~handoff() {
+                if (!complete) {
+                    peer.fail();
+                    return;
+                }
+                // Keep the reader role reserved until the selected waiter resumes.
+                for (auto *next : peer.active) {
+                    if (next->waiting && next->left) {
+                        next->ready.wake();
+                        return;
+                    }
+                }
                 peer.receiving = false;
-                peer.progress.set();
             }
         } release{*this};
         while (self.left) {
             if (failed) co_return {invalid};
             char header[9];
             auto [ec, n] = co_await capy::read(stream, capy::mutable_buffer(header, sizeof header));
-            if (ec || n != sizeof header) {
-                fail();
+            if (ec || n != sizeof header)
                 co_return {ec ? ec : invalid};
-            }
             auto length = load_uint<u32>(header);
             auto id = load_uint<u32>(header + 5);
             auto kind = result(u8(header[4]));
             bool event = !id && u8(kind) == directory_change && changed && self.first != version;
-            if (length < 5 || length > (event ? max_root + 9 : max_frame)) {
-                fail();
+            if (length < 5 || length > (event ? max_root + 9 : max_frame))
                 co_return {invalid};
-            }
             const auto size = length - 5;
             if (packet.size() < size) packet.resize(size);
             const str_view body(packet.data(), size);
             if (size) {
                 auto [error, count] = co_await capy::read(stream,
                     capy::mutable_buffer(packet.data(), size));
-                if (error || count != size) {
-                    fail();
+                if (error || count != size)
                     co_return {error ? error : invalid};
-                }
             }
             if (failed) co_return {invalid};
             // A different caller can time out while the body is in flight.
@@ -201,32 +209,26 @@ template<class Stream> class client {
                     break;
                 }
             auto index = target ? id - target->first : 0;
-            if (!event && (!target || target->done[index] || !accepts(target->batch[index].code(), kind))) {
-                fail();
+            if (!event && (!target || target->done[index] || !accepts(target->batch[index].code(), kind)))
                 co_return {invalid};
+            if (event) {
+                response r{kind, body};
+                auto path = r.string();
+                r.finish();
+                if (!path.empty() && !valid_export_path(path))
+                    throw std::runtime_error("invalid watch path");
+                changed(path);
+                if (self.batch.empty()) break;
+                continue;
             }
-            try {
-                if (event) {
-                    response r{kind, body};
-                    auto path = r.string();
-                    r.finish();
-                    if (!path.empty() && !valid_export_path(path))
-                        throw std::runtime_error("invalid watch path");
-                    changed(path);
-                    if (self.batch.empty()) break;
-                    continue;
-                }
-                target->consume(index, response{kind, body});
-            } catch (...) {
-                fail();
-                throw;
-            }
+            target->consume(index, response{kind, body});
             if (kind != result::page) {
                 SSHO_PROBE(end, rpc, target->batch[index].code(), id, length + 4);
                 target->done.set(index);
-                if (!--target->left && target != &self) progress.set();
+                if (!--target->left && target->waiting) target->ready.wake();
             }
         }
+        release.complete = true;
         co_return {error_code{}};
     }
 
@@ -254,29 +256,30 @@ public:
         }
         flight self{batch, next, std::move(consume), batch.size()};
         next += u32(batch.size());
+        // Remove the borrowed flight before the coroutine frame can disappear,
+        // including when a consumer throws or a sibling cancels the exchange.
         active.push_back(&self);
-        error_code ec;
-        try {
-            if (serial || batch.size() == 1) {
-                auto [sent] = co_await send(batch, self.first);
-                ec = sent;
-                if (!ec) {
-                    auto [received] = co_await receive(self);
-                    ec = received;
-                }
-            } else {
-                auto [error, sent, received] = co_await capy::when_all(
-                    send(batch, self.first), receive(self));
-                ec = error;
+        struct registration {
+            client &peer;
+            flight &entry;
+            bool complete{};
+            ~registration() {
+                std::erase(peer.active, &entry);
+                if (!complete) peer.fail();
             }
-        } catch (...) {
-            std::erase(active, &self);
-            fail();
-            throw;
+        } registered{*this, self};
+        if (serial || batch.size() == 1) {
+            auto [sent] = co_await send(batch, self.first);
+            if (sent) co_return {sent};
+            auto [received] = co_await receive(self);
+            if (received) co_return {received};
+        } else {
+            auto [ec, sent, received] = co_await capy::when_all(
+                send(batch, self.first), receive(self));
+            if (ec) co_return {ec};
         }
-        std::erase(active, &self);
-        if (ec) fail();
-        co_return {ec};
+        registered.complete = true;
+        co_return {error_code{}};
     }
 };
 } // namespace ssho::rpc

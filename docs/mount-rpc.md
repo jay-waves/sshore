@@ -67,11 +67,24 @@ On Linux, [descriptor waits](../mount/posix/mount_io.cpp) share epoll with reads
 The monitor assembles scope commands across reads or waits for RPC hangup. Only the codec
 reads RPC data. Lease closure cancels outstanding I/O even during the handshake.
 
-Direct writable reads and
-stat calls release the queue while waiting. One writer and one reader route frames
-by request ID. Mutations and close drain outstanding calls. Pipes and read-only
-sessions retain serial admission. Create the root task inside
-the call to the Capy launcher so the frame uses its recycling allocator. The loop sets one 30-second
+### Admission and reply routing
+
+The [session queue](../mount/mount_scheduler.hpp) picks the next filesystem caller.
+Only the lease holder can reserve space in the [64-request window](../mount/fs_rpc.hpp).
+On writable SSH mounts, reads and stat calls reserve one slot per request and release the
+lease while waiting. Mutations, close, pipe exchanges and read-only sessions reserve the
+whole window. This drains previous work and prevents later reads from overtaking a mutation.
+The caller returns its slots **before** reacquiring the lease. A caller already holding that
+lease may be waiting for those same slots. The runner never waits for either resource.
+
+The [RPC client](../mount/fs_rpc_client.hpp) serializes writes and lets one reader route
+replies by ID. Each batch owns a single-waiter notification. Completing another batch wakes
+only its caller. When the reader finishes, it hands the role to the oldest waiting batch
+with replies outstanding. A transport or decoding failure wakes all waiting batches.
+Registration ends before borrowed callbacks and buffers leave scope.
+
+Create the root task inside the Capy launcher so the frame uses its recycling allocator.
+The loop sets one 30-second
 deadline per exchange, including all requests in a batch, or per event read. Partial progress
 does not restart it. Each exchange selects a typed SSH or buffered pipe client once.
 Only pipe reads use the 512-byte lookahead buffer.

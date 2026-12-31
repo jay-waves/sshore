@@ -21,6 +21,8 @@ struct fragmented {
     usize pos{};
     bool canceled{};
     usize fail_after = str::npos;
+    usize reply_after{};
+    capy::async_waker written;
 
     void reply(rpc::result kind, u32 id, u32 length = 5) {
         char bytes[9];
@@ -30,6 +32,10 @@ struct fragmented {
         input.append(bytes, sizeof bytes);
     }
     task<results<usize>> read_some(const auto &buffers) {
+        if (output.size() < reply_after) {
+            auto [ec] = co_await written.wait();
+            if (ec) co_return {ec, 0};
+        }
         capy::mutable_buffer buf(*capy::buffer_sequence_begin(buffers));
         if (pos == input.size()) co_return {std::make_error_code(std::errc::io_error), 0};
         *static_cast<char *>(buf.data()) = input[pos++];
@@ -40,6 +46,7 @@ struct fragmented {
         if (output.size() == fail_after)
             co_return {std::make_error_code(std::errc::broken_pipe), 0};
         output.push_back(*static_cast<const char *>(buf.data()));
+        if (output.size() == reply_after) written.wake();
         co_return {error_code{}, 1};
     }
     void cancel() { canceled = true; }
@@ -96,6 +103,59 @@ TEST_CASE("mount RPC matches fragmented replies by ID and stops on malformed str
         CHECK(order == vec<u32>{42, 1});
         CHECK(stream.canceled);
     }
+}
+
+TEST_CASE("mount RPC hands off the reader across concurrent calls") {
+    csio::io_context context{1};
+    fragmented stream;
+    rpc::client peer(stream);
+    auto hello = rpc::hello();
+    stream.reply(rpc::result::ready, rpc::version);
+    REQUIRE(run(context, peer.exchange({&hello, 1}, [](u32, rpc::response) {})) == 0);
+
+    // Force three independent flights before the first reply. Complete the
+    // second flight, then the reader, leaving the third to take over.
+    arr batch{rpc::request(rpc::op::space), rpc::request(rpc::op::space), rpc::request(rpc::op::space)};
+    stream.reply_after = stream.output.size() + 3 * batch.front().size();
+    usize expected = 3;
+    SUBCASE("handoff") {}
+    SUBCASE("missing final reply") { expected = 2; }
+    SUBCASE("reader fails while both siblings wait") { expected = 0; }
+    if (expected) {
+        stream.reply(rpc::result::status, rpc::version + 2);
+        stream.reply(rpc::result::status, rpc::version + 1);
+        if (expected == 3) stream.reply(rpc::result::status, rpc::version + 3);
+    }
+    usize replies{}, errors{};
+    auto issue = [&](rpc::request &item) -> task<results<>> {
+        auto [ec] = co_await peer.exchange({&item, 1}, [&](u32, rpc::response) { ++replies; });
+        if (ec) ++errors;
+        // Observe every completion without when_all canceling the other waiters.
+        co_return {error_code{}};
+    };
+    auto requests = [&]() -> task<results<>> {
+        auto [ec, a, b, c] = co_await capy::when_all(issue(batch[0]), issue(batch[1]), issue(batch[2]));
+        co_return {ec};
+    };
+    CHECK(run(context, requests()) == 0);
+    CHECK(replies == expected);
+    CHECK(errors == 3 - expected);
+    CHECK(stream.canceled == (expected != 3));
+}
+
+TEST_CASE("mount RPC aborts the session when a response consumer throws") {
+    csio::io_context context{1};
+    fragmented stream;
+    rpc::client peer(stream);
+    auto hello = rpc::hello();
+    stream.reply(rpc::result::ready, rpc::version);
+    auto reject = [](u32, rpc::response) { throw std::runtime_error("consumer failed"); };
+    CHECK(run(context, peer.exchange({&hello, 1}, reject)) != 0);
+    CHECK(stream.canceled);
+    const auto sent = stream.output.size();
+    auto lookup = rpc::lookup_request(rpc::lookup::path, "/");
+    CHECK(run(context, peer.exchange({&lookup, 1}, [](u32, rpc::response) {})) != 0);
+    CHECK(stream.output.size() == sent);
 }
 
 TEST_CASE("mount RPC never resumes a partially sent frame") {

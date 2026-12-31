@@ -30,7 +30,6 @@
 #include <exception>
 #include <map>
 #include <memory>
-#include <type_traits>
 #include <utility>
 
 namespace ssho {
@@ -241,18 +240,8 @@ task<results<>> accept_local_sockets(csio::io_context &context,
                 local.close();
                 continue;
             }
-            capy::run_async(
-                executor,
-                [](auto result) noexcept {
-                    using Result = std::decay_t<decltype(result)>;
-                    if constexpr (std::is_same_v<Result, std::exception_ptr>) {
-                        if (result)
-                            spdlog::error("local tunnel flow raised an exception");
-                    } else if (std::get<0>(result) && std::get<0>(result) != capy::error::canceled) {
-                        spdlog::debug("local tunnel flow ended: {}", std::get<0>(result).message());
-                    }
-                })(relay_local_socket(multiplexer, std::move(local), destination_port, capture,
-                                      reflected_port));
+            capy::run_async(executor, flow_completion{"local tunnel flow"})(
+                relay_local_socket(multiplexer, std::move(local), destination_port, capture, reflected_port));
         }
     };
     if (!needs_pump(config.setup.mask()))
@@ -275,16 +264,8 @@ task<results<>> accept_local_sockets(csio::io_context &context,
         association->low_latency = config.setup.quic();
         association->push(std::move(packet.payload));
         entries.emplace(key, association);
-        capy::run_async(executor, [](auto result) noexcept {
-            using Result = std::decay_t<decltype(result)>;
-            if constexpr (std::is_same_v<Result, std::exception_ptr>) {
-                if (result)
-                    spdlog::error("UDP tunnel association raised an exception");
-            } else if (std::get<0>(result)) {
-                spdlog::debug("UDP tunnel association ended: {}",
-                              std::get<0>(result).message());
-            }
-        })(run_udp_association(multiplexer, capture, udp_flows, key, association));
+        capy::run_async(executor, flow_completion{"UDP tunnel association"})(
+            run_udp_association(multiplexer, capture, udp_flows, key, association));
     };
     auto [error, tcp, packets] = co_await capy::when_all(
         accept_tcp(), receive_packets(context, *capture, deliver));

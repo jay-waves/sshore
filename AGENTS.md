@@ -22,6 +22,19 @@
 - Keep public headers self-contained. Hide platform details and heavy dependencies in source files.
 - Prefer the standard library and Corosio. Isolate native APIs behind platform adapters.
 
+### Coroutine style
+
+- Use `co_await` for sequential work. Return the underlying task or awaitable directly when
+  forwarding. Keep a coroutine frame when it owns buffers, locks or state across suspension.
+- Check errors and short transfers at the owning layer. Return the original error promptly.
+  Convert exceptions at task boundaries. Use RAII for admission, registration and cleanup.
+- Use `when_all` for a fixed group that must finish together. Capy `when_any` races successful
+  completions. Ensure a failed branch can still stop its siblings and preserve its error.
+- Propagate cancellation through the owning operation. Bound the whole exchange with one
+  deadline and drain canceled I/O before releasing borrowed buffers or handles.
+- Launch independent tasks at ownership boundaries. Keep completion callbacks short, nonthrowing
+  and independent of locks held by waiting callers. Never block the runner on admission.
+
 ## Performance
 
 - Tune native mount and tunnel workers on Linux. Use eBPF with USDT for detailed
