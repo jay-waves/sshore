@@ -87,13 +87,8 @@ func (t *Terminal) startProcess(path string, c Config) error {
 	if len(block) != 0 {
 		env = &block[0]
 	}
-	t.job, err = windows.CreateJobObject(nil, nil)
+	t.job, err = sys.NewShellJob()
 	if err != nil {
-		return err
-	}
-	limits := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
-	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-	if _, err = windows.SetInformationJobObject(t.job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
 		return err
 	}
 	attrs, err := windows.NewProcThreadAttributeList(2)

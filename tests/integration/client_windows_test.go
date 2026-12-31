@@ -154,6 +154,7 @@ func leaveIdle(send func(string), wait terminalWait) {
 }
 
 func TestWindowsConPTY(t *testing.T) {
+	t.Run("only explicit breakaway survives shell exit", testShellJob)
 	t.Run("idle shell follows window changes without a keypress", func(t *testing.T) {
 		ctx, command := windowsClient(t)
 		out, err := windowsTerminalSession(t, ctx, command("sh"), func(terminal *fixtureTerminal, send func(string), wait terminalWait) {

@@ -8,15 +8,21 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/term"
 )
 
 func TestMain(m *testing.M) {
 	if args := os.Getenv("SSHO_TEST_FRONTEND"); args != "" {
 		runFrontend(args)
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--job-child" {
+		time.Sleep(time.Minute)
 		return
 	}
 	if os.Getenv("SSHO_BREAKAWAY_FIXTURE") == "1" {
@@ -74,6 +80,19 @@ func runFixtureShell() {
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
+		case "job-child":
+			child := exec.Command(os.Args[0], "--job-child")
+			flags := uint32(windows.CREATE_NO_WINDOW)
+			if arg == "independent" {
+				flags |= windows.CREATE_BREAKAWAY_FROM_JOB
+			}
+			child.SysProcAttr = &syscall.SysProcAttr{CreationFlags: flags}
+			if err := child.Start(); err != nil {
+				fmt.Printf("JOB_PID 0 %v!\n", err)
+				continue
+			}
+			fmt.Printf("JOB_PID %d!\n", child.Process.Pid)
+			child.Process.Release()
 		case "ping":
 			fmt.Printf("pong %d\n", os.Getpid())
 		case "filter":
@@ -105,5 +124,41 @@ func runFixtureShell() {
 		default:
 			fmt.Println("unknown fixture input")
 		}
+	}
+}
+
+func testShellJob(t *testing.T) {
+	ctx, command := windowsClient(t)
+	var managed, independent windows.Handle
+	out, err := runWindowsTerminal(t, ctx, command("sh"), func(send func(string), wait terminalWait) {
+		connectedID(t, wait)
+		start := func(mode string) windows.Handle {
+			send("job-child " + mode + "\r")
+			wait("JOB_PID ", true)
+			value := wait("!", true)
+			var pid uint32
+			if _, err := fmt.Sscan(value, &pid); err != nil || pid == 0 {
+				t.Fatalf("start %s: %q", mode, value)
+			}
+			h, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_TERMINATE, false, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { windows.TerminateProcess(h, 1); windows.CloseHandle(h) })
+			return h
+		}
+		managed = start("managed")
+		independent = start("independent")
+		send("exit\r")
+		leaveIdle(send, wait)
+	})
+	if err != nil {
+		t.Fatalf("shell exit: %v\n%s", err, out)
+	}
+	if status, err := windows.WaitForSingleObject(managed, 5000); err != nil || status != windows.WAIT_OBJECT_0 {
+		t.Fatalf("managed child survived: %d %v", status, err)
+	}
+	if status, err := windows.WaitForSingleObject(independent, 0); err != nil || status != uint32(windows.WAIT_TIMEOUT) {
+		t.Fatalf("independent child exited: %d %v", status, err)
 	}
 }

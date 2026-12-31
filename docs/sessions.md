@@ -131,6 +131,14 @@ Reset leaves the account log directory in place.
 
 ## Independent local programs
 
+On Windows, a shell job owns ordinary descendants until the task ends. Programs can
+request independence for a child with `CREATE_BREAKAWAY_FROM_JOB`. The child must
+also manage its own console and streams. A stricter outer job can still own it.
+
+On Linux, descendants inherit the task cgroup even if they call `setsid`. Stopping the
+task kills the entire cgroup subtree. To start a program outside that subtree, use
+the account daemon.
+
 `ssho sh --breakaway -- webpty` asks the local account daemon to launch a command
 outside the calling task. It forwards stdout and stderr and returns the program's
 exit status. The program receives no stdin or PTY. Ending the calling task does

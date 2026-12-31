@@ -2,13 +2,11 @@ package pty
 
 import (
 	"os/exec"
-	"syscall"
 
-	"golang.org/x/sys/windows"
+	"github.com/jay-waves/sshore/internal/sys"
 )
 
 func startWorker(cmd *exec.Cmd) (func() error, error) {
-	// Only the shell needs a pseudoconsole. CREATE_NO_WINDOW also starts a hidden conhost.
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS}
+	sys.DetachConsole(cmd)
 	return cmd.Wait, cmd.Start()
 }

@@ -32,7 +32,7 @@ ssho sh pi -J jump # Open a remote shell through a jump host
 | Run a shell command | `ssho sh pi -- make -j4` | No |
 | Use shell syntax | `ssho sh pi -- "printf '%s\\n' one \| sort"` | No |
 | Run an interactive program | `ssho sh -t pi -- exec vim notes.txt` | Yes |
-| Run a local command outside the current task | `ssho sh --breakaway -- webpty` | No |
+| Run a local command [outside the current task](docs/sessions.md#independent-local-programs) | `ssho sh --breakaway -- webpty` | No |
 
 `-t` requests a PTY when stdin is a terminal, `-tt` forces one even with
 redirected input, and `-T` disables it. Use the shell's `exec` when the command 

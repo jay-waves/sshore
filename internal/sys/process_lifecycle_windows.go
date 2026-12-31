@@ -15,7 +15,7 @@ import (
 func ProtectDaemonHangups() func() { return func() {} }
 
 func DetachWorker(cmd *exec.Cmd) {
-	// The worker only uses pipes and sockets; the shell gets its own pseudoconsole.
+	// Keep native workers and redirected commands in their inherited job.
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 }
 
@@ -28,18 +28,38 @@ func InheritPipe(cmd *exec.Cmd, pipe *os.File) (uintptr, error) {
 	return uintptr(h), nil
 }
 
+// NewShellJob keeps ordinary descendants under task control. Only a child
+// explicitly created with CREATE_BREAKAWAY_FROM_JOB can leave this job.
+func NewShellJob() (windows.Handle, error) {
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return 0, err
+	}
+	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
+		windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK
+	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
+		windows.CloseHandle(job)
+		return 0, err
+	}
+	return job, nil
+}
+
+// DetachConsole avoids a hidden conhost for processes that only use pipes and sockets.
+func DetachConsole(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS}
+}
+
+// A restrictive host job rejects an explicit breakaway request with access denied.
 func DetachAccountDaemon(cmd *exec.Cmd) {
-	// CREATE_NO_WINDOW still allocates a console host. The daemon only uses pipes and sockets.
-	// OpenSSH closes its session job on exit. Request breakaway only when
-	// permitted: a restrictive job rejects CreateProcess with access denied.
-	flags := uint32(windows.DETACHED_PROCESS)
+	DetachConsole(cmd)
 	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	if windows.QueryInformationJobObject(0, windows.JobObjectExtendedLimitInformation,
 		uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits)), nil) == nil &&
 		limits.BasicLimitInformation.LimitFlags&windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK != 0 {
-		flags |= windows.CREATE_BREAKAWAY_FROM_JOB
+		cmd.SysProcAttr.CreationFlags |= windows.CREATE_BREAKAWAY_FROM_JOB
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: flags}
 }
 
 // Retain a wait-only handle across authenticated shutdown. The owner lock can be
