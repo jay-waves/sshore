@@ -1,5 +1,5 @@
 #include "byte_order.hpp"
-#include "export_platform.hpp"
+#include "fid_table.hpp"
 #include "export_request.hpp"
 #include "export_watch.hpp"
 #include "mount_protocol.hpp"
@@ -29,6 +29,8 @@
 #include <cstring>
 #include <filesystem>
 #include <format>
+#include <functional>
+#include <mutex>
 #include <iostream>
 #include <memory>
 #include <set>
@@ -96,8 +98,9 @@ public:
     }
 
     task<void> write(str_view data) {
-        auto [error, lock] = co_await writer.scoped_lock();
+        auto [error] = co_await writer.lock();
         if (error) throw std::system_error(error);
+        std::lock_guard lock(writer, std::adopt_lock);
         if (write_failed) throw std::ios_base::failure("Mount output closed");
         // Never append another frame after a partial write, even during cancellation.
         write_failed = true;
@@ -197,7 +200,30 @@ reply status(u32 value = code::ok) {
     return out;
 }
 
-constexpr u32 max_handles = 1024;
+// Owned by one request. Produce another bounded frame only after the
+// transport has accepted the preceding one. A thrown error ends the stream.
+using reply_stream = std::move_only_function<reply()>;
+
+template<class Next, class Encode>
+reply_stream records(Next next, Encode encode) {
+    return [next = std::move(next), encode]() mutable {
+        reply out(sfs::result::chunk);
+        out.add(u32{});
+        u32 count{};
+        while (out.data.size() < transfer_block) {
+            auto record = next();
+            if (!record) {
+                out.data[sfs::prefix_size] = char(sfs::result::end);
+                break;
+            }
+            encode(out, *record);
+            ++count;
+        }
+        store_uint(out.data.data() + reply::body, count);
+        return out;
+    };
+}
+
 struct directory {
     fio::dir handle;
     directory_cursor cursor;
@@ -205,31 +231,14 @@ struct directory {
     directory(fio::dir h, bool filter)
         : handle(std::move(h)), cursor(handle, filter) {}
 
-    reply page() {
-        reply out(sfs::result::page);
-        out.add(u32{});
-        u32 count{};
-        while (out.data.size() < transfer_block) {
-            auto entry = cursor.next();
-            if (!entry) {
-                out.data[sfs::prefix_size] = char(sfs::result::last);
-                break;
-            }
-            out.add(entry->name);
-            out.attributes({entry->size, entry->mode, entry->atime, entry->mtime});
-            ++count;
-        }
-        store_uint(out.data.data() + reply::body, count);
-        return out;
-    }
+    auto operator()() { return cursor.next(); }
 };
 
 task<void> register_mount(export_link &);
 
-struct filesystem_service {
-    bool read_only{true};
-    fs::path cwd;
-    bool exclude_tree{};
+struct sfs_session {
+    export_tree tree;
+    fid_table fids;
     bool leases{};
     u64 revision{1};
 
@@ -237,189 +246,61 @@ struct filesystem_service {
     // the owner, then withholds completion until any earlier grant has expired.
     struct mutation_guard {
         const fio::read_claim &claim;
-        mutation_guard(filesystem_service &server, const fio::read_claim &c) : claim(c) { ++server.revision; }
+        mutation_guard(sfs_session &server, const fio::read_claim &c) : claim(c) { ++server.revision; }
         ~mutation_guard() {
             if (!claim.owned()) std::this_thread::sleep_for(read_lease);
         }
     };
     box<export_fs::directory_watches> watches;
 
-    std::map<str, selected_root> scopes;
+    sfs_session() = default;
+    sfs_session(fio::dir root, bool ro, fs::path initial, bool exclude)
+        : tree(std::move(root), ro, std::move(initial), exclude) {}
 
-    filesystem_service() = default;
-
-    filesystem_service(fio::dir root, bool ro, fs::path initial, bool exclude)
-        : read_only(ro), cwd(std::move(initial)), exclude_tree(exclude) {
-        scopes.emplace(str{}, selected_root{std::move(root), nullptr, "/"});
+    lookup_result walk(msg::walk request) {
+        fids.check_new(request.newfid);
+        auto loc = fids.resolve(tree, request.base, request.path);
+        auto node = loc.base.walk(loc.name);
+        auto info = node.stat();
+        fids.bind(request.newfid, loc.scope, walked_path{std::move(node), loc.filter_root});
+        return {{}, info};
     }
-
-    // Only local and reverse exports bind a single directory at /.
-    bool fixed() const { return scopes.begin()->first.empty(); }
-
-    void grant(str key, selected_root root) {
-        auto &name = root.name;
-        if (str_view(root.platform) == "windows" && name.size() >= 3 && name[2] == ':') {
-            name[1] = char(name[1] | 32);
-            name.erase(2, 1);
-        }
-        scopes.emplace(std::move(key), std::move(root));
-    }
-
-    selected_root *scope_for(str_view name) {
-        selected_root *best{};
-        for (auto &[key, scope] : scopes) {
-            const auto &root = scope.name;
-            if (root != "/" && name != root &&
-                !(name.starts_with(root) && name[root.size()] == '/')) continue;
-            if (!best || root.size() > best->name.size()) best = &scope;
-        }
-        return best;
-    }
-
-    // A missing path is a directory only if it leads to an active grant.
-    opt<std::set<str>> children(str_view name) {
-        if (fixed()) return {};
-        require(valid_export_path(name), code::denied);
-        if (auto root = scope_for(name); root && (name != "/" || root->drives.empty())) return {};
-        std::set<str> names;
-        const str prefix = name == "/" ? "/" : str(name) + "/";
-        for (const auto &[key, scope] : scopes) {
-            if (name == "/")
-                for (const auto &[drive, handle] : scope.drives) names.emplace(1, drive);
-            if (scope.name.starts_with(prefix) && scope.name.size() > prefix.size()) {
-                auto rest = str_view(scope.name).substr(prefix.size());
-                names.emplace(rest.substr(0, rest.find('/')));
-            }
-        }
-        require(!names.empty(), code::missing);
-        return names;
-    }
-
-    str select(str_view request) {
-        if (!request.starts_with("S") || request.size() <= 10)
-            throw std::invalid_argument("Expected a mount grant");
-        str key(request.substr(1, 8));
-        request.remove_prefix(9);
-        if ((request.front() != 'r' && request.front() != 'w') ||
-            !valid_mount_root(request.substr(1)))
-            throw std::invalid_argument("Invalid mount root");
-        read_only = request.front() == 'r';
-        auto home = export_host::login_home();
-        auto selected = select_root(request.substr(1), home);
-        auto login = wire_path(home);
-        if (!valid_resolved_root(login) || !valid_resolved_root(selected.name))
-            throw std::runtime_error("Invalid export directory");
-        auto description = std::format("\n{}\n{}\n{}", selected.platform, login, selected.name);
-        grant(std::move(key), std::move(selected));
-        return description;
-    }
-
-    struct location {
-        const fio::dir &root;
-        fs::path path;
-        const selected_root *scope;
-    };
-
-    location resolve_path(str_view name) {
-        require(fixed() || valid_export_path(name), code::denied);
-        auto root = scope_for(name);
-        require(root, code::missing);
-        if (!root->drives.empty()) {
-            require(name.size() >= 2 && (name.size() == 2 || name[2] == '/'), code::missing);
-            auto it = root->drives.find(name[1]);
-            require(it != root->drives.end(), code::missing);
-            if (!it->second) it->second.emplace(fio::dir::open(str{it->first, ':', '/'}));
-            return {*it->second, relative_path(name.substr(2)), root};
-        }
-        auto path = relative_path(root->name == "/" ? name : name.substr(root->name.size()));
-        if (!cwd.empty() && !name.starts_with('/'))
-            path = path == "." ? cwd : cwd / path;
-        if (exclude_tree) {
-            const auto first = *path.begin();
-            require(!management_name(first) && !management_alias(first), code::denied);
-        }
-        return {root->handle, std::move(path), root};
-    }
-
-    struct entry {
-        file f;
-        u32 permissions;
-        std::shared_ptr<fio::read_claim> claim;
-        alignas(std::atomic_ref<u64>::required_alignment) u64 extent_hint{};
-        const selected_root *scope{};
-    };
-    // Only the stream owner inserts or removes handles, between read groups.
-    hash_map<u64, entry> files;
-    u64 next = 0;
-
-    // Multiple opens and hard links in this session share a single claim.
-    // No registry outlives the last handle. Only the stream owner opens files.
-    std::shared_ptr<fio::read_claim> claim_for(const file &f) {
-        if (read_only) return {};
-        auto key = f.identity();
-        for (const auto &[id, item] : files)
-            if (item.claim->key == key && item.claim->owned()) return item.claim;
-        return std::make_shared<fio::read_claim>(key, f.writable());
-    }
-
-    entry &file_for(u64 key, u32 permission = 0) {
-        auto it = files.find(key);
-        require(it != files.end(), code::failure);
-        require(!permission || (it->second.permissions & permission), code::denied);
-        return it->second;
-    }
-
-    location bind_path(msg::mkdir r) { return writable_path(r.path); }
-    location bind_path(msg::remove r) {
-        require(r.directory <= 1);
-        return writable_path(r.path);
-    }
-    location bind_path(msg::space r) {
-        if (r.path != "/") return resolve_path(r.path);
-        auto &scope = scopes.begin()->second;
-        return {scope.handle, ".", &scope};
-    }
-    location bind_path(msg::watch r) {
-        require(valid_export_path(r.path) && (r.remove.empty() || valid_export_path(r.remove)));
-        return resolve_path(r.path);
-    }
-    location bind_path(msg::open r) {
-        if (r.flags & sfs::prefetch)
-            require((read_only || leases) && r.flags == (sfs::read | sfs::prefetch));
-        return resolve_path(r.path);
-    }
-    location bind_path(msg::match r) { return resolve_path(r.path); }
 
     template<class M> void authorize(const M &request) {
         // OPEN may piggyback a close even when the new open is denied.
-        if constexpr (std::same_as<M, msg::open>) {
-            if (request.release) require(read_only && files.erase(request.release), code::failure);
+        if constexpr (std::same_as<M, msg::openat>) {
+            if (request.release) {
+                require(tree.read_only && request.release != request.base, code::failure);
+                fids.clunk(request.release);
+            }
         }
-        require(!read_only || !request.needs_write(), code::denied);
+        require(!tree.read_only || !request.needs_write(), code::denied);
     }
 
-    reply open(msg::open request, const location &loc) {
+    reply openat(msg::openat request) {
+        fids.check_new(request.newfid);
+        if (request.flags & sfs::prefetch)
+            require((tree.read_only || leases) && request.flags == (sfs::read | sfs::prefetch));
+        auto loc = fids.resolve(tree, request.base, request.path);
         const bool prefetch = request.flags & sfs::prefetch;
         const auto flags = request.flags & ~sfs::prefetch;
         const auto create = creation_mode(flags);
-        require(files.size() < max_handles, code::failure);
-        auto access = flags & sfs::append ? fio::access::append :
-                      flags & sfs::write ? fio::access::write : fio::access::read;
-        auto f = fio::open_file(loc.root, loc.path, access, create, (request.mode & 0200) != 0);
-        auto claim = claim_for(f);
+        static_assert(sfs::read == fio::access::read && sfs::write == fio::access::write &&
+                      sfs::append == fio::access::append);
+        auto f = fio::open_file(loc.base, loc.name, flags & fio::access::data, create,
+                                (request.mode & 0200) != 0);
+        auto claim = tree.read_only ? nullptr : fids.claim_for(f);
         if (flags & sfs::truncate) {
             mutation_guard guard(*this, *claim);
             f.resize(0);
         }
-        const auto key = ++next;
         reply out(sfs::result::extended);
-        out.add(key);
         const auto st = f.stat();
         out.attributes(st);
         const auto extent = st.size;
-        const bool grant = prefetch && (read_only || claim->available());
-        if (leases) out.add(grant ? revision : 0);
-        if (grant && extent && extent <= sfs::inline_limit && (st.mode & 0170000) == 0100000) {
+        const bool granted = prefetch && (tree.read_only || claim->available());
+        if (leases) out.add(granted ? revision : 0);
+        if (granted && extent && extent <= sfs::inline_limit && (st.mode & 0170000) == 0100000) {
             // A failed or short speculative read must not change OPEN semantics.
             const auto base = out.data.size();
             out.data.resize_and_overwrite(base + extent, [&](char *dst, usize) noexcept {
@@ -427,35 +308,37 @@ struct filesystem_service {
                 return n && *n == extent ? base + usize(extent) : base;
             });
         }
-        const auto permissions = flags & (sfs::read | sfs::write);
-        files.emplace(key, entry{std::move(f), permissions, std::move(claim), extent, loc.scope});
+        fids.bind(request.newfid, loc.scope, open_file{std::move(f), std::move(claim), extent});
         return out;
     }
 
-    arr<u64, 11> space(msg::space, const location &loc) {
+    arr<u64, 11> space(msg::space request) {
+        if (request.path == "/") return volume_info(tree.scopes.begin()->second.handle, tree.read_only);
+        auto loc = tree.resolve(request.path);
         auto target = fio::open_file(loc.root, loc.path, fio::access::inspect);
-        return volume_info(target, read_only);
+        return volume_info(target, tree.read_only);
     }
 
     lookup_result lookup(msg::lookup request) {
         const auto op = sfs::lookup(request.mode);
+        require(op <= sfs::lookup::target);
         const auto wire = request.path;
         if (op == sfs::lookup::target) {
             require(supports_readlink(), code::unsupported);
-            auto loc = resolve_path(wire);
+            auto loc = tree.resolve(wire);
             auto target = read_link(loc.root, loc.path);
             require(target.has_value(), code::unsupported);
             return {std::move(target), {}};
         }
         const bool resolve = op == sfs::lookup::canonical;
-        if (children(wire))
+        if (tree.children(wire))
             return {resolve ? opt<str>(wire) : std::nullopt, fio::metadata{0, 0040555, 0, 0}};
 
-        auto loc = resolve_path(wire);
+        auto loc = tree.resolve(wire);
         auto mode = op == sfs::lookup::link ? fio::access::inspect_link : fio::access::inspect;
         auto target = fio::open_file(loc.root, loc.path, mode);
         if (!resolve) return {{}, target.stat()};
-        if (!fixed()) return {str(wire), target.stat()};
+        if (!tree.fixed()) return {str(wire), target.stat()};
         return {mount_relative_name(loc.path), target.stat()};
     }
 
@@ -470,49 +353,31 @@ struct filesystem_service {
             return f.stat();
         };
         if (request.options & update::handle) {
-            auto &item = file_for(request.handle, change.size ? sfs::write : 0);
+            auto &item = fids.file_for(request.handle);
             return apply(item.f, item.claim);
         }
-        auto loc = writable_path(request.path);
+        auto loc = tree.writable_path(request.path);
         auto mode = change.size ? fio::access::resize : fio::access::attributes;
         auto f = fio::open_file(loc.root, loc.path, mode);
-        return apply(f, change.size ? claim_for(f) : nullptr);
+        return apply(f, change.size ? fids.claim_for(f) : nullptr);
     }
 
-    location writable_path(str_view name) {
-        auto loc = resolve_path(name);
-        require(loc.path.has_filename() && loc.path.filename() != ".", code::denied);
-        loc.path.make_preferred();
-        return loc;
+    void mkdir(msg::mkdir request) { tree.mkdir(request.path); }
+    void remove(msg::remove request) {
+        require(request.directory <= 1);
+        tree.remove(request.path, request.directory);
+    }
+    void rename(msg::rename request) {
+        require(request.replace <= 1);
+        tree.rename(request.from, request.to, request.replace);
     }
 
-    void mkdir(msg::mkdir, const location &loc) { export_fs::mkdir(loc.root, loc.path); }
-
-    void remove(msg::remove request, const location &loc) {
-        export_fs::remove(loc.root, loc.path, request.directory);
-    }
-
-    void rename(msg::rename request, const location &from, const location &to) {
-        require(&from.root == &to.root, code::denied);
-        export_fs::rename(from.root, from.path, to.path, request.replace);
-    }
-
-    void close(msg::close request) {
-        auto node = files.extract(request.handle);
-        require(!node.empty(), code::failure);
-        node.mapped().f.close();
-    }
-
-    lookup_result fstat(msg::fstat request) {
-        auto &item = file_for(request.handle);
-        auto info = item.f.stat();
-        std::atomic_ref(item.extent_hint).store(info.size, std::memory_order_relaxed);
-        return {{}, info};
-    }
+    void clunk(msg::clunk request) { fids.clunk(request.handle); }
+    lookup_result fstat(msg::fstat request) { return {{}, fids.stat(request.handle)}; }
 
     reply read(msg::read request, str storage) {
         auto [handle, offset, length] = request;
-        auto &item = file_for(handle, sfs::read);
+        auto &item = fids.file_for(handle);
         auto len = std::min(length, transfer_block);
         reply out(sfs::result::data, std::move(storage));
         constexpr auto payload = reply::body + sizeof(u32);
@@ -542,7 +407,7 @@ struct filesystem_service {
     }
 
     void write(msg::write request) {
-        auto &item = file_for(request.handle, sfs::write);
+        auto &item = fids.file_for(request.handle);
         mutation_guard guard(*this, *item.claim);
         item.f.write(request.offset, request.data.bytes);
     }
@@ -550,53 +415,54 @@ struct filesystem_service {
     str scope(msg::scope request) {
         auto [token, path] = request;
         str key(token);
-        require(!fixed() && key.size() == 8, code::denied);
+        require(!tree.fixed() && key.size() == 8, code::denied);
         if (path.empty()) {
-            auto it = scopes.find(key);
-            require(it != scopes.end() && scopes.size() > 1, code::denied);
-            std::erase_if(files, [&](const auto &item) { return item.second.scope == &it->second; });
-            scopes.erase(it);
+            auto it = tree.scopes.find(key);
+            require(it != tree.scopes.end() && tree.scopes.size() > 1, code::denied);
+            fids.revoke(it->second);
+            tree.scopes.erase(it);
             return {};
         }
-        require(valid_mount_root(path) && !scopes.contains(key) && scopes.size() < 256, code::denied);
+        require(valid_mount_root(path) && !tree.scopes.contains(key) && tree.scopes.size() < 256, code::denied);
         try {
             auto selected = select_root(path, export_host::login_home());
             require(valid_resolved_root(selected.name), code::denied);
             auto resolved = selected.name;
-            grant(std::move(key), std::move(selected));
+            tree.grant(std::move(key), std::move(selected));
             return resolved;
         } catch (const std::invalid_argument &) {
             throw failure{code::denied};
         }
     }
 
-    void watch(msg::watch request, const location &loc) {
+    void watch(msg::watch request) {
+        require(valid_export_path(request.path) && (request.remove.empty() || valid_export_path(request.remove)));
+        auto loc = tree.resolve(request.path);
         watches->replace(fio::open_dir(loc.root, loc.path), str(request.path), request.remove);
     }
 
-    bool match(msg::match request, const location &loc) {
+    bool match(msg::match request) {
+        auto loc = tree.resolve(request.path);
         require(request.digest.size() == 32);
         return export_fs::match_sha256(loc.root, loc.path, request.digest);
     }
 
-    void sync(msg::sync request) { file_for(request.handle, sfs::write).f.sync(); }
+    void sync(msg::sync request) { fids.file_for(request.handle).f.sync(); }
 
-    opt<directory> listing;
-
-    reply list(msg::list request) {
-        const auto name = request.path;
-        if (auto entries = children(name)) {
-            reply out(sfs::result::last);
-            out.add(u32(entries->size()));
-            for (const auto &child : *entries) {
-                out.add(child);
-                out.attributes({0, 0040555, 0, 0});
-            }
-            return out;
+    reply_stream list(msg::list request) {
+        auto encode = [](reply &out, const directory_entry &entry) {
+            out.add(entry.name);
+            out.attributes({entry.size, entry.mode, entry.atime, entry.mtime});
+        };
+        if (auto entries = tree.children(request.path)) {
+            return records([names = vec<str>(entries->begin(), entries->end()), i = usize{}]()
+                           mutable -> opt<directory_entry> {
+                if (i == names.size()) return {};
+                return directory_entry{names[i++], 0, 0040555, 0, 0};
+            }, encode);
         }
-        auto loc = resolve_path(name);
-        listing.emplace(fio::open_dir(loc.root, loc.path), exclude_tree && loc.path == ".");
-        return listing->page();
+        auto loc = tree.resolve(request.path);
+        return records(directory(fio::open_dir(loc.root, loc.path), tree.exclude_tree && loc.path == "."), encode);
     }
 };
 
@@ -605,13 +471,13 @@ struct filesystem_service {
 struct rpc_server {
     enum class source { local, direct, reverse };
     export_link &link;
-    filesystem_service &service;
+    sfs_session &service;
     bool snappy{};
     str decoded_write;
 
-    rpc_server(export_link &link, filesystem_service &service) : link(link), service(service) {}
+    rpc_server(export_link &link, sfs_session &service) : link(link), service(service) {}
 
-    static reply respond(auto operation) try {
+    static reply respond(auto &&operation) try {
         return operation();
     } catch (failure e) {
         return status(e.code);
@@ -642,49 +508,34 @@ struct rpc_server {
         block = {str_view(decoded_write).substr(0, size), false};
     }
 
-    template<class M, auto F> reply invoke(input in) {
+    template<class M, auto F> reply invoke(input in, reply_stream &stream) {
         auto request = in.read<M>();
         if constexpr (std::same_as<M, msg::setattr>) validate(request);
         in.finish();
         service.authorize(request);
         if constexpr (std::same_as<M, msg::write>) unpack(request.data);
-        auto run = [&](const auto &...paths) -> reply {
-            if constexpr (std::is_void_v<decltype((service.*F)(request, paths...))>) {
-                (service.*F)(request, paths...);
-                return status();
-            } else {
-                return reply((service.*F)(request, paths...));
-            }
-        };
-        // Virtual directories and handle operations resolve paths only when needed.
-        if constexpr (std::is_invocable_v<decltype(F), filesystem_service &, M>) {
-            return run();
-        } else if constexpr (std::same_as<M, msg::rename>) {
-            require(request.replace <= 1);
-            auto from = service.writable_path(request.from);
-            return run(from, service.writable_path(request.to));
+        using result = decltype((service.*F)(request));
+        if constexpr (std::same_as<result, reply_stream>) {
+            static_assert(sfs::accepts(M::opcode, sfs::result::chunk));
+            stream = (service.*F)(request);
+            return stream();
+        } else if constexpr (std::is_void_v<result>) {
+            (service.*F)(request);
+            return status();
         } else {
-            return run(service.bind_path(request));
+            return reply((service.*F)(request));
         }
     }
 
-    reply dispatch(sfs::op op, input in) {
+    reply dispatch(sfs::op op, input in, reply_stream &stream) {
         static constexpr auto table = [] consteval {
-            arr<reply (rpc_server::*)(input), 256> handlers{};
-            sfs::bind_methods<filesystem_service>([&]<class M, auto F> {
+            arr<reply (rpc_server::*)(input, reply_stream &), 256> handlers{};
+            sfs::bind_methods<sfs_session>([&]<class M, auto F> {
                 handlers[u8(M::opcode)] = &rpc_server::invoke<M, F>;
             });
             return handlers;
         }();
 
-        // Only OPEN and LOOKUP multiplex two request layouts on one opcode.
-        if (op == sfs::op::lookup) {
-            auto mode = sfs::lookup(in.peek<u8>());
-            require(mode <= sfs::lookup::target);
-            if (mode == sfs::lookup::handle) return invoke<msg::fstat, &filesystem_service::fstat>(in);
-        }
-        if (op == sfs::op::open && in.peek<u32>() == sfs::directory)
-            return invoke<msg::mkdir, &filesystem_service::mkdir>(in);
         if (op == sfs::op::watch) require(bool(service.watches), code::unsupported);
         if (op == sfs::op::mounted) {
             require(link.announce(in.decode<msg::mounted>().point));
@@ -692,7 +543,7 @@ struct rpc_server {
         }
         auto handler = table[u8(op)];
         require(handler != nullptr);
-        return (this->*handler)(in);
+        return (this->*handler)(in, stream);
     }
 
     std::stop_source stop;
@@ -732,8 +583,9 @@ struct rpc_server {
         auto out = co_await capy::run(disk->get_executor())(disk_read(request, std::move(storage)));
         // At most one bulk writer can queue at the shared output. A lookup
         // or notification can then pass the rest of a completed read batch.
-        auto [ec, lock] = co_await bulk_writer.scoped_lock();
+        auto [ec] = co_await bulk_writer.lock();
         if (ec) throw std::system_error(ec);
+        std::lock_guard lock(bulk_writer, std::adopt_lock);
         co_await link.write(out.frame(id));
         SSHO_PROBE(end, exporter, sfs::op::read, id, out.data.size());
         if (out.type() == u8(sfs::result::data)) buffers.push_back(std::move(out.data));
@@ -776,12 +628,12 @@ struct rpc_server {
         require(features <= 7);
         require(mode == source::direct || selector == "peer" || (mode == source::local && selector.empty()));
         reply ack(sfs::result::ready);
-        auto paths = mode == source::direct ? service.select(selector) : str{};
-        auto identity = str(service.read_only ? "r0" : "w0") + export_host::host_name() + paths;
+        auto paths = mode == source::direct ? service.tree.select(selector) : str{};
+        auto identity = str(service.tree.read_only ? "r0" : "w0") + export_host::host_name() + paths;
         snappy = features & 2;
-        service.leases = (features & 4) && !service.read_only;
+        service.leases = (features & 4) && !service.tree.read_only;
         auto capabilities = service.leases ? 2u :
-            u32((features & 1) && service.read_only && enable_watches());
+            u32((features & 1) && service.tree.read_only && enable_watches());
         ack.add(sfs::ready{identity, capabilities});
         return ack;
     }
@@ -826,15 +678,15 @@ struct rpc_server {
             // Mutations wait for every earlier reader.
             if (code != sfs::op::read && code != sfs::op::lookup && active)
                 co_await drain();
-            auto out = request ? read_reply(*request) : respond([&] { return dispatch(code, in); });
+            reply_stream stream;
+            auto out = request ? read_reply(*request) : respond([&] { return dispatch(code, in, stream); });
             [[maybe_unused]] usize sent{};
             for (;;) {
                 co_await link.write(out.frame(id));
                 sent += out.data.size();
-                if (out.type() != u8(sfs::result::page)) break;
-                out = respond([&] { return service.listing->page(); });
+                if (out.type() != u8(sfs::result::chunk)) break;
+                out = respond(stream);
             }
-            service.listing.reset();
             SSHO_PROBE(end, exporter, op, id, sent);
         }
         if (active) co_await drain();
@@ -924,7 +776,7 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
     if (argc == 1) {
         csio::io_context context{1};
         export_link stream(context);
-        filesystem_service service;
+        sfs_session service;
         return rpc_server(stream, service).run(rpc_server::source::direct);
     }
     auto name = args["root"].as<str>();
@@ -937,7 +789,7 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
     if (!reverse) {
         csio::io_context context{1};
         export_link stream(context);
-        filesystem_service service{std::move(root), read_only, std::move(cwd), exclude_tree};
+        sfs_session service{std::move(root), read_only, std::move(cwd), exclude_tree};
         return rpc_server(stream, service).run();
     }
     ssh_options client;
@@ -951,7 +803,7 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
 #endif
     return with_ssh(client, managed ? "ssho dial --stdio" : "ssho-mount", [&](auto &context, auto &channel, bool &) {
         export_link peer(context, channel);
-        filesystem_service service{std::move(root), read_only, std::move(cwd), exclude_tree};
+        sfs_session service{std::move(root), read_only, std::move(cwd), exclude_tree};
         return rpc_server(peer, service).run(rpc_server::source::reverse, managed);
     });
 } catch (failure) {

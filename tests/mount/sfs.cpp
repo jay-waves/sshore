@@ -7,7 +7,7 @@ using namespace ssho;
 static_assert(sfs::wire_size(sfs::msg::read{}) == 20);
 static_assert(sfs::wire_size(sfs::metadata{}) == 20);
 
-TEST_CASE("shoreFS v3 rename matches the wire bytes and borrows names") {
+TEST_CASE("shoreFS v4 rename matches the wire bytes and borrows names") {
     using namespace std::literals;
     constexpr auto wire = "\0\0\0\x11\x09\x01\x02\x03\x04\x01"
                           "\0\0\0\x01" "a" "\0\0\0\x02" "bc"sv;
@@ -31,7 +31,7 @@ TEST_CASE("shoreFS v3 rename matches the wire bytes and borrows names") {
     CHECK_THROWS_AS(in.decode<sfs::msg::rename>(), std::runtime_error);
 }
 
-TEST_CASE("shoreFS v3 write preserves big-endian offsets and flagged binary data") {
+TEST_CASE("shoreFS v4 write preserves big-endian offsets and flagged binary data") {
     using namespace std::literals;
     constexpr auto wire = "\0\0\0\x1c\x06\0\0\0\x07"
                           "\0\0\0\0\0\0\0\x01\x01\x02\x03\x04\x05\x06\x07\x08"
@@ -156,7 +156,7 @@ TEST_CASE("shoreFS matches fragmented replies by ID and stops on malformed strea
     SUBCASE("duplicate") { data(sfs::version + 2); }
     SUBCASE("unknown ID") { data(sfs::version + 3); }
     SUBCASE("oversized") { stream.reply(sfs::result::data, sfs::version + 1, sfs::max_frame + 1); }
-    SUBCASE("wrong operation") { stream.reply(sfs::result::last, sfs::version + 1); }
+    SUBCASE("wrong operation") { stream.reply(sfs::result::end, sfs::version + 1); }
     SUBCASE("truncated body") { stream.reply(sfs::result::data, sfs::version + 1, 10); }
     if (valid) {
         CHECK(run(context, pipeline(stream, order)) == 0);
@@ -207,6 +207,29 @@ TEST_CASE("shoreFS hands off the reader across concurrent calls") {
     CHECK(replies == expected);
     CHECK(errors == 3 - expected);
     CHECK(stream.canceled == (expected != 3));
+}
+
+TEST_CASE("shoreFS routes interleaved streams until each end or error") {
+    csio::io_context context{1};
+    fragmented stream;
+    sfs::client peer(stream);
+    auto hello = sfs::hello();
+    stream.reply(sfs::result::ready, sfs::version);
+    REQUIRE(run(context, peer.exchange({&hello, 1}, [](u32, sfs::response) {})) == 0);
+    arr requests{sfs::request(sfs::msg::list{"/a"}), sfs::request(sfs::msg::list{"/b"})};
+    stream.reply(sfs::result::chunk, sfs::version + 1);
+    stream.reply(sfs::result::chunk, sfs::version + 2);
+    stream.reply(sfs::result::status, sfs::version + 2, 9);
+    stream.input.append("\0\0\0\4", 4);
+    stream.reply(sfs::result::end, sfs::version + 1);
+    vec<u32> order;
+    auto receive = [&](u32 index, sfs::response r) {
+        order.push_back(index);
+        if (r.kind == sfs::result::status) CHECK(r.number() == sfs::code::failure);
+        r.finish();
+    };
+    CHECK(run(context, peer.exchange(requests, receive)) == 0);
+    CHECK(order == vec<u32>{0, 1, 1, 0});
 }
 
 TEST_CASE("shoreFS aborts the session when a response consumer throws") {

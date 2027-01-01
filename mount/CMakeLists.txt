@@ -26,6 +26,7 @@ target_link_libraries(ssho-mount PRIVATE ssho-mount-entry)
 add_executable(ssho-export
     mount_server.cpp snappy_frame.cpp
     ${mount_platform}/export.cpp
+    ${mount_platform}/fio.cpp
     ${mount_platform}/export_fs.cpp)
 target_include_directories(ssho-export PRIVATE .)
 target_link_libraries(ssho-export PRIVATE ssho-transport cxxopts::cxxopts Boost::pfr snappy crc32c wolf-client)

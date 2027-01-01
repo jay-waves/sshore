@@ -10,6 +10,7 @@
 #include <boost/capy/ex/async_mutex.hpp>
 #include <bitset>
 #include <functional>
+#include <mutex>
 #include <stdexcept>
 
 namespace ssho::sfs {
@@ -86,8 +87,10 @@ template<class Stream> class client {
     }
 
     task<results<>> send(std::span<request> batch, u32 first) {
-        auto [error, lock] = co_await writer.scoped_lock();
-        if (error || failed) co_return {errors::io_error};
+        auto [error] = co_await writer.lock();
+        if (error) co_return {error};
+        std::lock_guard lock(writer, std::adopt_lock);
+        if (failed) co_return {errors::io_error};
         for (auto &item : batch) {
             SSHO_PROBE(begin, rpc, item.code(), first, item.size());
             auto bytes = item.frame(first++);
@@ -174,7 +177,7 @@ template<class Stream> class client {
                 continue;
             }
             target->consume(index, response{kind, body});
-            if (kind != result::page) {
+            if (kind != result::chunk) {
                 SSHO_PROBE(end, rpc, target->batch[index].code(), id, length + 4);
                 target->done.set(index);
                 if (!--target->left && target->waiting) target->ready.wake();

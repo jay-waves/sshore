@@ -59,7 +59,7 @@ task<results<usize>> reset_before_list(mount_pipes &pipes, capy::mutable_buffer 
             pending = lookup + pending;
             held = true;
         }
-        if (!injected && (kind == sfs::result::page || kind == sfs::result::last)) {
+        if (!injected && (kind == sfs::result::chunk || kind == sfs::result::end)) {
             if (!held) throw std::runtime_error("missing watch");
             str reset(13, 0);
             reset[3] = 9;

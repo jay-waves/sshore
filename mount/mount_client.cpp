@@ -221,6 +221,7 @@ struct mount_client::state {
     filesystem_space volume{};
     steady_clock::time_point volume_expires{};
     read_cache<file_id> reads;
+    sfs::fid next_fid{1};
     file_id inline_file{}, pending_close{};
     vec<sfs::request> transfers;
     str encoded_write;
@@ -603,7 +604,7 @@ opt<str> mount_client::change_scope(str_view key, str_view path) {
     if (path.empty()) {
         impl->inline_file = 0;
         if (auto pending = std::exchange(impl->pending_close, 0))
-            impl->call(msg::close{pending});
+            impl->call(msg::clunk{pending});
     }
     str resolved;
     if (impl->call(msg::scope{key, path}, [&](u32, response &r) {
@@ -673,7 +674,7 @@ int mount_client::stat(const str &path, attrs &info) {
 }
 
 int mount_client::fstat(file_id handle, attrs &info) {
-    return impl->attributes(msg::fstat{u8(sfs::lookup::handle), handle}, info);
+    return impl->attributes(msg::fstat{handle}, info);
 }
 
 int mount_client::readlink(const char *path, char *out, size_t capacity) {
@@ -761,27 +762,44 @@ int mount_client::state::read_directory(const str &path, listing *items, std::st
     return !items && found ? -ENOTEMPTY : 0;
 }
 
-int mount_client::open(const str &path, file_id &handle, int flags, unsigned mode, intent use) {
+int mount_client::walk(file_id base, const str &path, file_id &handle) {
+    auto guard = impl->queue.acquire();
+    auto subscription = base ? std::nullopt : impl->watch(mount_parent(path));
+    const auto epoch = impl->generation;
+    const auto id = impl->next_fid++;
+    opt<attrs> info;
+    int rc = impl->call(std::move(subscription), msg::walk{base, id, path},
+                        [&](u32, response &r) { info = describe(r); });
+    if (rc) return rc;
+    if (!info) {
+        impl->call(msg::clunk{id});
+        return -EOPNOTSUPP;
+    }
+    if (!base && !impl->writable && epoch == impl->generation) impl->cache.remember_file(id, *info);
+    if (!base && impl->watches) impl->handle_dirs.emplace(id, mount_parent(path));
+    handle = id;
+    return 0;
+}
+
+int mount_client::openat(file_id base, const str &path, file_id &handle, int flags, unsigned mode) {
     if (!impl->writable && flags != O_RDONLY) return -EROFS;
     auto guard = impl->queue.acquire();
     if (flags & O_TRUNC) impl->invalidate_reads();
-    auto subscription = impl->watch(mount_parent(path));
+    auto subscription = base ? std::nullopt : impl->watch(mount_parent(path));
     const auto epoch = impl->generation;
     u32 access = flags & O_RDWR ? sfs::read | sfs::write : flags & O_WRONLY ? sfs::write : sfs::read;
     if (flags & O_CREAT) access |= sfs::create;
     if (flags & O_EXCL) access |= sfs::exclusive;
     if (flags & O_TRUNC) access |= sfs::truncate;
     if (flags & O_APPEND) access |= sfs::append;
-    file_id file{};
+    const auto file = impl->next_fid++;
     opt<attrs> info;
-    const bool preload = use == intent::data && (!impl->writable || (impl->leases && access == sfs::read));
+    const bool preload = !base && (!impl->writable || (impl->leases && access == sfs::read));
     const auto expiry = steady_clock::now() + read_lease;
     if (preload) access |= sfs::prefetch;
-    msg::open req{access, mode, path, impl->pending_close};
+    msg::openat req{base, file, access, mode, path, preload ? impl->pending_close : 0};
     if (preload) impl->pending_close = 0;
     int rc = impl->call(std::move(subscription), std::move(req), [&](u32, response &r) {
-        file = r.number<u64>();
-        if (!file) throw std::runtime_error("invalid file handle");
         info = describe(r);
         const auto version = impl->leases ? r.number<u64>() : 0;
         if (preload && !r.body.empty()) {
@@ -799,11 +817,11 @@ int mount_client::open(const str &path, file_id &handle, int flags, unsigned mod
     });
     if (rc) return rc;
     if (!info || info->directory) {
-        impl->call(msg::close{file});
+        impl->call(msg::clunk{file});
         return info ? -EISDIR : -EOPNOTSUPP;
     }
-    if (!impl->writable && epoch == impl->generation) impl->cache.remember_file(file, *info);
-    if (impl->watches) impl->handle_dirs.emplace(file, mount_parent(path));
+    if (!base && !impl->writable && epoch == impl->generation) impl->cache.remember_file(file, *info);
+    if (!base && impl->watches) impl->handle_dirs.emplace(file, mount_parent(path));
     handle = file;
     return 0;
 }
@@ -836,7 +854,7 @@ int mount_client::sync(file_id handle) {
 }
 
 int mount_client::mkdir(const char *path, unsigned) {
-    return impl->mutate(msg::mkdir{sfs::directory, path});
+    return impl->mutate(msg::mkdir{path});
 }
 
 int mount_client::remove(const char *path, bool directory) {
@@ -893,7 +911,7 @@ void mount_client::close(file_id handle) {
         impl->pending_close = handle;
         return;
     }
-    impl->call(msg::close{handle});
+    impl->call(msg::clunk{handle});
 }
 
 namespace {

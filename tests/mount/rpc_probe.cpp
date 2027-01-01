@@ -17,10 +17,10 @@ void status(response r, u32 expected = 0) {
     r.finish();
 }
 
-// Deliberately invalid v3 packets exercise server dispatch independently of
-// the normal request builders. A rejected CLOSE must leave the handle live.
-struct trailing_close {
-    static constexpr auto opcode = op::close;
+// Deliberately invalid v4 packets exercise server dispatch independently of
+// the normal request builders. A rejected CLUNK must leave the handle live.
+struct trailing_clunk {
+    static constexpr auto opcode = op::clunk;
     u64 handle;
     u8 extra;
 };
@@ -52,28 +52,30 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
         vec<request> denied;
         denied.push_back(write_at(0, 0, "x"));
         denied.emplace_back(msg::sync{0});
-        denied.emplace_back(msg::mkdir{directory, "sub"});
+        denied.emplace_back(msg::mkdir{"sub"});
         denied.emplace_back(msg::setattr{.path = "file", .flags = attr_size});
         denied.emplace_back(msg::rename{0, "file", "renamed"});
         denied.emplace_back(msg::remove{0, "file"});
-        denied.emplace_back(msg::open{sfs::write | sfs::truncate, 0644, "file"});
-        denied.emplace_back(msg::open{sfs::write | sfs::truncate, 0644, "missing"});
+        denied.emplace_back(msg::openat{0, 42, sfs::write | sfs::truncate, 0644, "file"});
+        denied.emplace_back(msg::openat{0, 42, sfs::write | sfs::truncate, 0644, "missing"});
         auto [ec] = co_await peer.exchange(denied, [](u32, response r) { status(r, code::denied); });
         if (ec) co_return {ec};
     }
-    u64 handle{};
-    request open = msg::open{sfs::read | sfs::write | create | exclusive, 0644, "file"};
+    constexpr fid handle = 42;
+    request open = msg::openat{0, 42, sfs::read | sfs::write | create | exclusive, 0644, "file"};
     auto [opened] = co_await peer.exchange({&open, 1}, [&](u32, response r) {
         if (readonly) return status(r, 3);
         check(r.kind == sfs::result::snapshot);
-        handle = r.number<u64>();
-        check(handle != 0 && r.attributes().size == 0);
+        check(r.attributes().size == 0);
         r.finish();
     });
     if (opened || readonly) co_return {opened};
 
     arr invalid{
-        request(trailing_close{handle, 1}),
+        request(msg::walk{0, 0, "."}),
+        request(msg::walk{0, handle, "."}),
+        request(msg::openat{0, handle, sfs::write | sfs::truncate, 0644, "file"}),
+        request(trailing_clunk{handle, 1}),
         request(unknown_request{0}),
         request(msg::rename{2, "file", "renamed"}),
         request(msg::lookup{255, "file"})
@@ -94,10 +96,10 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     batch.clear();
     for (u32 i = 0; i < blocks; ++i)
         batch.push_back(read_at(handle, i * transfer_block, transfer_block));
-    batch.emplace_back(msg::fstat{u8(lookup::handle), handle});
+    batch.emplace_back(msg::fstat{handle});
     batch.emplace_back(msg::setattr{.options = update::handle, .handle = handle,
                                     .flags = attr_size, .size = 37});
-    batch.emplace_back(msg::close{handle});
+    batch.emplace_back(msg::clunk{handle});
     batch.emplace_back(msg::lookup{u8(lookup::path), "moved"});
     auto [read_error] = co_await peer.exchange(batch, [](u32 index, response r) {
         if (index < blocks) {
@@ -115,11 +117,41 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     });
     if (read_error) co_return {read_error};
 
+    // Walked objects survive rename. A second open relative to a directory
+    // gets its own rights. Clunk only retires the named reference.
+    batch.clear();
+    batch.emplace_back(msg::mkdir{"sub"});
+    batch.emplace_back(msg::walk{0, 1, "sub"});
+    batch.emplace_back(msg::rename{0, "sub", "renamed"});
+    batch.emplace_back(msg::openat{1, 2, sfs::write | create, 0644, "child"});
+    batch.emplace_back(msg::walk{1, 3, "child"});
+    batch.emplace_back(msg::walk{0, 4, "renamed/child"});
+    batch.emplace_back(msg::walk{1, 5, "../moved"});
+    batch.emplace_back(msg::walk{1, 5, "/moved"});
+    batch.push_back(read_at(3, 0, 1));
+    batch.emplace_back(msg::clunk{1});
+    batch.push_back(write_at(2, 0, "x"));
+    batch.emplace_back(msg::fstat{3});
+    batch.emplace_back(msg::fstat{1});
+    for (fid id : {2, 3, 4}) batch.emplace_back(msg::clunk{id});
+    batch.emplace_back(msg::remove{0, "renamed/child"});
+    batch.emplace_back(msg::remove{1, "renamed"});
+    auto [walked] = co_await peer.exchange(batch, [](u32 i, response r) {
+        if (i >= 6 && i <= 8) return status(r, code::denied);
+        if (i == 12) return status(r, code::failure);
+        if (i != 1 && i != 3 && i != 4 && i != 5 && i != 11) return status(r);
+        check(r.kind == (i == 3 ? result::snapshot : result::attrs));
+        auto info = r.attributes();
+        if (i == 11) check(info.size == 1);
+        r.finish();
+    });
+    if (walked) co_return {walked};
+
     bool found{};
     unsigned pages{}, entries{};
     request list = msg::list{"/"};
     auto [listed] = co_await peer.exchange({&list, 1}, [&](u32, response r) {
-        check(r.kind == sfs::result::page || r.kind == sfs::result::last);
+        check(r.kind == sfs::result::chunk || r.kind == sfs::result::end);
         ++pages;
         for (auto n = r.number(); n; --n) {
             ++entries;
@@ -135,10 +167,9 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     if (listed) co_return {listed};
     check(found && pages > 1 && entries == 2049);
 
-    request append_open = msg::open{sfs::write | sfs::append, 0644, "moved"};
+    request append_open = msg::openat{0, 42, sfs::write | sfs::append, 0644, "moved"};
     auto [reopened] = co_await peer.exchange({&append_open, 1}, [&](u32, response r) {
         check(r.kind == sfs::result::snapshot);
-        handle = r.number<u64>();
         check(r.attributes().size == 37);
         r.finish();
     });
@@ -148,7 +179,7 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     batch.emplace_back(msg::setattr{.options = update::handle | update::shrink_only,
                                     .handle = handle, .flags = attr_size, .size = 100});
     batch.push_back(read_at(handle, 0, 1));
-    batch.emplace_back(msg::close{handle});
+    batch.emplace_back(msg::clunk{handle});
     auto [appended] = co_await peer.exchange(batch, [](u32 i, response r) {
         if (i == 2) return status(r, code::denied);
         if (i != 1) return status(r);

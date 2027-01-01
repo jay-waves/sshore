@@ -13,13 +13,13 @@ struct attribute_update {
 namespace fio {
 enum class creation { open_existing, only_if_not_exist, if_needed };
 
-enum class access {
-    inspect, inspect_link, enumerate, watch, read, write, append, attributes, resize,
-    remove, remove_dir, rename
-};
-
-constexpr bool writable(access mode) noexcept {
-    return mode == access::write || mode == access::append || mode == access::resize;
-}
+using access_mask = u32;
+namespace access {
+// Data access combines read/write with an optional append modifier.
+inline constexpr access_mask read = 1, write = 2, append = 4, data = read | write | append;
+inline constexpr access_mask inspect = 1 << 3, inspect_link = 1 << 4, enumerate = 1 << 5,
+    watch = 1 << 6, attributes = 1 << 7, resize = 1 << 8, remove = 1 << 9,
+    remove_dir = 1 << 10, rename = 1 << 11;
+} // namespace access
 } // namespace fio
 } // namespace ssho

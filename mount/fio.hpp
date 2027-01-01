@@ -33,8 +33,15 @@ public:
     metadata stat() const;
 };
 
-struct dir final : fd {
+// A path handle pins an object without granting data IO. Directories can
+// anchor subsequent native opens even after the original name is replaced.
+struct path_handle : fd {
     using fd::fd;
+    path_handle walk(const fs::path &) const;
+};
+
+struct dir final : path_handle {
+    using path_handle::path_handle;
     static dir open(const std::filesystem::path &path);
     std::filesystem::path current_path() const;
 };
@@ -42,29 +49,59 @@ struct dir final : fd {
 using file_key = arr<u64, 3>;
 
 class file final : public fd {
-    access mode_;
+    access_mask rights_;
+    expected<usize> read_at(u64, std::span<char>) const noexcept;
+    void write_at(u64, str_view) const;
+    void apply(const attribute_update &) const;
+    void set_size(u64) const;
+    void flush() const;
+
+    static void permit(bool allowed) {
+        if (!allowed) throw std::system_error(std::make_error_code(std::errc::permission_denied));
+    }
 
 public:
-    file(owner h, access mode) : fd(std::move(h)), mode_(mode) {}
-    access mode() const noexcept { return mode_; }
-    bool writable() const noexcept { return fio::writable(mode_); }
-    expected<usize> read(u64 offset, std::span<char> buffer) const noexcept;
-    void write(u64 offset, str_view data) const;
-    void setattr(const attribute_update &change) const;
+    file(owner h, access_mask rights) : fd(std::move(h)), rights_(rights) {}
+    access_mask access() const noexcept { return rights_; }
+    bool can(access_mask bits) const noexcept { return (rights_ & bits) == bits; }
+    bool writable() const noexcept { return rights_ & (access::write | access::resize); }
+
+    expected<usize> read(u64 offset, std::span<char> buffer) const noexcept {
+        if (!can(access::read)) return unexpected_error(std::errc::permission_denied);
+        return read_at(offset, buffer);
+    }
+    void write(u64 offset, str_view data) const {
+        permit(can(access::write));
+        write_at(offset, data);
+    }
+    void setattr(const attribute_update &change) const {
+        if (change.size) permit(writable());
+        apply(change);
+    }
     file_key identity() const noexcept;
     u64 size() const;
-    void resize(u64 length) const;
-    void sync() const;
+    void resize(u64 length) const {
+        permit(writable());
+        set_size(length);
+    }
+    void sync() const {
+        permit(can(access::write));
+        flush();
+    }
     void close();
 };
 
-owner open_child(const dir &, const std::filesystem::path &, access, creation, bool writable_on_create = true);
+owner open_child(const path_handle &, const std::filesystem::path &, access_mask, creation, bool writable_on_create = true);
 
-inline dir open_dir(const dir &root, const std::filesystem::path &name, creation create = creation::open_existing) {
+inline path_handle path_handle::walk(const fs::path &name) const {
+    return path_handle(open_child(*this, name, access::inspect, creation::open_existing));
+}
+
+inline dir open_dir(const path_handle &root, const std::filesystem::path &name, creation create = creation::open_existing) {
     return dir(open_child(root, name, access::enumerate, create));
 }
 
-inline file open_file(const dir &root, const std::filesystem::path &name, access mode,
+inline file open_file(const path_handle &root, const std::filesystem::path &name, access_mask mode,
                       creation create = creation::open_existing, bool writable_on_create = true) {
     return file(open_child(root, name, mode, create, writable_on_create), mode);
 }

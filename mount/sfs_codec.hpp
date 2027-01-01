@@ -30,7 +30,9 @@ template<class T, class F>
 constexpr void visit_fields(T &value, F visit) {
     // For conditional layouts the same visit reads or writes each discriminator first.
     using M = std::remove_cv_t<T>;
-    if constexpr (std::same_as<M, msg::open>) {
+    if constexpr (std::same_as<M, msg::openat>) {
+        visit(value.base);
+        visit(value.newfid);
         visit(value.flags);
         visit(value.mode);
         visit(value.path);
@@ -96,7 +98,6 @@ struct reader {
     }
     template<integer T = u32> T number() { return load_uint<T>(take(sizeof(T)).data()); }
     str_view string() { return take(number()); }
-    template<integer T> T peek() const { return reader(*this).number<T>(); }
 
     template<class T> T read() {
         if constexpr (integer<T>) return number<T>();

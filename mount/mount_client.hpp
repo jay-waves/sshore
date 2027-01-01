@@ -41,8 +41,11 @@ public:
     void stop_prefetch();
     u64 metadata_epoch();
     int check_empty(const str &);
-    enum class intent { data, metadata };
-    int open(const str &, file_id &, int flags = 0, unsigned mode = 0, intent = intent::data);
+    int walk(file_id base, const str &, file_id &);
+    int openat(file_id base, const str &, file_id &, int flags = 0, unsigned mode = 0);
+    int open(const str &path, file_id &file, int flags = 0, unsigned mode = 0) {
+        return openat(0, path, file, flags, mode);
+    }
     expected<bool, int> match_sha256(const str &, const arr<u8, 32> &);
     int space(filesystem_space &);
     int fstat(file_id, attrs &);

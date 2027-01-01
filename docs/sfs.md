@@ -1,4 +1,4 @@
-# shoreFS v3
+# shoreFS v4
 
 The [client](../mount/mount_client.cpp) and [exporter](../mount/mount_server.cpp)
 use one private RPC stream per volume. Upgrade both workers together. There is no
@@ -28,7 +28,7 @@ scheduler and connection are destroyed.
 mount_client.hpp → mount_types.hpp → types.hpp
 
 mount_client.cpp → mount_cache.hpp, sfs_client.hpp → sfs_codec.hpp → sfs.hpp
-mount_server.cpp → sfs_codec.hpp, export_platform.hpp, fio.hpp
+mount_server.cpp → sfs_codec.hpp, fid_table.hpp → export_tree.hpp → export_platform.hpp → export_fs.hpp → fio.hpp
 export_request.hpp → sfs.hpp, file_types.hpp
 ```
 
@@ -38,30 +38,48 @@ declarations for the channel, executor context and CLI parser.
 
 ## Serving requests
 
-The [v3 schema](../mount/sfs.hpp) declares each opcode, success replies and request
+The [v4 schema](../mount/sfs.hpp) declares each opcode, success replies and request
 fields once. It generates the request aggregates, client reply checks and server bindings.
 An RPC row binds the [filesystem method](../mount/mount_server.cpp) with the same name.
-A method can request a resolved `location` after its message. The server checks write
-access before binding paths. RENAME binds both operands and requires the same root.
-LOOKUP, LIST and SETATTR resolve lazily for virtual directories or handle requests.
-A session row delegates to the handshake, announcement or read scheduler.
+The [export tree](../mount/export_tree.hpp) selects a grant and resolves names under its root.
+RENAME requires both names to share a root. Virtual directories represent ancestors of grants.
 
-A `void` method sends OK. A value selects a typed reply. The server maps filesystem
-exceptions and failed preconditions to status codes. The [stream probe](../tests/mount/rpc_probe.cpp)
-checks that a malformed CLOSE leaves its handle usable.
+### References
 
-OPEN and LOOKUP use a discriminator to select their request layout. READ goes directly
-to the read scheduler. Large reads own their decoded arguments while queued. LIST decodes
-once and streams pages under the original ID. These paths retain direct buffer writes.
+HELLO attaches the session to the export namespace at fid zero. The client chooses a fresh
+nonzero 64-bit fid for each WALK and OPENAT. The [fid table](../mount/fid_table.hpp) checks
+uniqueness before creation or truncation and holds up to 1024 live references per session.
+
+WALK(base, newfid, path) resolves multiple components in one operation and returns attributes.
+A walked object pins a native path handle. FSTAT works even after a rename. For a walked
+directory, WALK and OPENAT accept relative names beneath it. Absolute names and parent
+traversal are rejected there. Virtual ancestors support LOOKUP and LIST only.
+
+OPENAT combines traversal and data open in one round trip. Each open has its own access
+rights. Multiple opens can share a read claim by native file identity. CLUNK retires one
+fid after earlier reads drain. Revoking a grant retires all its fids. Disconnect releases all.
+
+### Replies
+
+A unary handler returns a value or OK. A streaming handler returns a request-owned producer.
+The RPC writer pulls one bounded frame at a time after the previous write completes.
+CHUNK keeps the ID live. END or an error STATUS completes it. LIST uses the record encoder
+for both native and virtual directories. A partial result followed by an error fails the list.
+The client routes frames by request ID, including interleaved streams. The exporter drains
+a listing before dispatching the next request. READ retains its bounded disk scheduler.
+WATCH events are unsolicited and use ID zero.
 
 ## Operation mapping
 
 | Operation | SFTP v3 requests and extensions | RPC semantics |
 | --- | --- | --- |
 | HELLO | INIT, VERSION, limits, mount-v1 | Select the version, access mode and initial root |
-| LOOKUP | STAT, LSTAT, FSTAT, REALPATH, realpath-stat, READLINK | Select path, link, handle, canonical path or link target |
+| LOOKUP | STAT, LSTAT, REALPATH, READLINK | Query a name or link |
+| WALK | — | Pin a path and return attributes |
+| FSTAT | FSTAT | Query a live fid |
 | LIST | OPENDIR, READDIR until EOF, CLOSE | Stream names with attributes and a final marker under one ID |
-| OPEN | OPEN, open-stat, FSTAT, MKDIR | Access, create, exclusive, truncate and append flags. Return handle and attributes together for files |
+| OPENAT | OPEN, open-stat | Bind a new file fid and return attributes |
+| MKDIR | MKDIR | Create a directory by name |
 | READ | READ, DATA, EOF, end-markers | Positional block with optional end marker |
 | WRITE | WRITE, STATUS | Positional or append, acknowledge after all bytes are written |
 | SETATTR | SETSTAT, FSETSTAT, update-stat | Apply selected fields and return attributes from the same object |
@@ -73,12 +91,12 @@ once and streams pages under the original ID. These paths retain direct buffer w
 | MATCH | match-sha256 | Compare a path against a 32-byte digest |
 | WATCH | directory-watch | Subscribe and optionally evict an old directory in one request |
 | SCOPE | — | Add or revoke a managed import directory by task ID |
-| CLOSE | CLOSE | Retire a connection-local file handle after pending reads |
+| CLUNK | CLOSE | Release a path or file fid |
 
 RPC uses the existing big-endian frame, opaque nonzero 64-bit handles, attribute
 fields and result codes to share the exporter directly. No SFTP client library participates
 in the RPC exchange. A frame carries a 32-bit remaining length, a byte opcode and a 32-bit
-request ID. HELLO uses ID 3, a selector string and a feature byte.
+request ID. HELLO uses ID 4, a selector string and a feature byte.
 Use an empty selector locally, access letter plus root for standalone direct mounts, or
 `peer` for reverse mounts. A managed shared import prefixes the direct selector with `S`
 and its eight-character task ID. Older exporters reject this selector. Upgrade the exporter
@@ -89,7 +107,7 @@ and returns its canonical directory in an extended response. An empty path revok
 grant and returns an empty string. The final grant ends with the session. The exporter
 allows up to 256 simultaneous grants. It drains preceding reads before changing grants.
 READY returns the mount identity string and a 32-bit watch availability flag.
-The identity starts with `r0` or `w0`. The second byte is reserved in v3.
+The identity starts with `r0` or `w0`. The second byte is reserved in v4.
 Bit 0 requests notifications on read-only exports. The client sets bit 1 by default
 to enable Snappy. Bit 2 requests timed leases. Upgrade the exporter first because
 older exporters reject this bit. READY returns 2 for writable leases, 1 for
@@ -139,15 +157,15 @@ The monitor checks idle EOF without consuming RPC input. It probes once per 10-s
 with a lease and once per second without one. Lease closure and I/O failures wake it immediately.
 
 The [operation codes](../mount/sfs.hpp) and [Capy exchange](../mount/sfs_client.hpp)
-define the wire format. Strings have a 32-bit byte length. A file OPEN sends flags, mode
-and path. On read-only mounts the prefetch flag adds a 64-bit handle to release before
+define the wire format. Strings have a 32-bit byte length. OPENAT sends base fid, new fid, flags,
+mode and path. On read-only mounts the prefetch flag adds a 64-bit handle to release before
 opening the new path (zero for none). The server may append a complete regular file of up
 to 16 KiB after the attributes. A failed or short speculative read leaves the normal handle
 usable. The client copies the payload into its bounded read cache under the existing watch
 and expiry rules. Larger requests still use READ to check for growth. Only the most recent
-inline handle can defer CLOSE until the next prefetch OPEN or disconnect. Windows metadata-only
-opens skip prefetch. Writable mounts keep explicit CLOSE. With leases, OPEN can inline a small file
-for a read handle. OPEN after attributes and DATA after the string carry a 64-bit
+inline handle can defer CLUNK until the next prefetch OPENAT or disconnect. Windows metadata-only
+opens use WALK. Writable mounts keep explicit CLUNK. With leases, OPENAT can inline a small file
+for a read handle. OPENAT after attributes and DATA after the string carry a 64-bit
 session revision before any inline bytes or EOF marker. Zero denies caching.
 A new revision invalidates all windows. Grants expire 10 ms from request start.
 
@@ -166,28 +184,28 @@ The first miss requests the caller's size. Larger requests retain their normal b
 the buffer into the cache if no invalidation occurred during the transfer.
 Without inline data the first writable read records only position and length. The next
 contiguous request can grow. Unread bytes expire after 10 ms, with no renewal on
-hits. A seek drops the window. Before each WRITE batch, truncating OPEN or size
+hits. A seek drops the window. Before each WRITE batch, truncating OPENAT or size
 SETATTR, the client clears all eight windows and increments the generation under
 the session lock. This covers aliases, partial writes and lost mutation replies.
 Changes from outside the session do not participate in this invalidation.
 
-A directory creation sends the directory flag and path. LOOKUP sends a byte
+MKDIR sends a path. LOOKUP sends a byte
 selector and target. REMOVE and RENAME prefix their paths with one boolean byte for
 directory and replacement respectively. SETATTR sends options, target and selected
 attribute fields. The handle option selects an open file instead of a path.
 
-Each LIST page contains a count followed by name and attribute records. Only LAST or an
+Each LIST page contains a count followed by name and attribute records. Only END or an
 error ends the request. STATUS carries only a 32-bit result code. Canonical lookup returns a path
 and attributes. A link target is a single string. A snapshot carries size, mode, access time and modification time
 in the exporter's existing format. READ and WRITE use handle, 64-bit offset and either
-length or a byte string. SYNC and CLOSE take a single handle.
+length or a byte string. SYNC and CLUNK take a single handle.
 
 ## Scheduling and consistency
 
 - Follow [READDIRPLUS](https://www.rfc-editor.org/rfc/rfc1813#section-3.3.17) and send
   attributes with each name. Keep the cursor on the exporter. Bound each page and let
   stream backpressure limit outstanding bytes. Discard incomplete listings on error.
-- Submit WATCH before the dependent LOOKUP, LIST, OPEN or READ in the same batch.
+- Submit WATCH before the dependent LOOKUP, LIST, OPENAT or READ in the same batch.
   Match the acknowledgement independently and drain both replies before releasing the
   session. A rejected watch invalidates the affected cache without failing the file operation.
 - Pipeline up to 64 requests of 256 KiB per batch (16 MiB). Reverse pipes cap batches
@@ -196,7 +214,7 @@ length or a byte string. SYNC and CLOSE take a single handle.
   alone makes no durability promise.
 - Treat a lost mutation reply as an unknown outcome. Never retry it automatically.
   Unlike [NFSv4.1 sessions](https://www.rfc-editor.org/rfc/rfc8881#section-2.10.6),
-  v3 has no persistent replay cache. Discard handles and cached state on disconnect.
+  v4 has no persistent replay cache. Discard handles and cached state on disconnect.
 - Keep writable metadata uncached until invalidation is wired up. Do not infer EOF from
   cached size alone. A directory listing is not an atomic snapshot.
 
