@@ -27,7 +27,6 @@ public:
     ssh_channel_stream(const ssh_channel_stream &) = delete;
     ssh_channel_stream &operator=(const ssh_channel_stream &) = delete;
     auto remote_endpoint() const { return socket_.remote_endpoint(); }
-    int available();
     int finish(int status);
     void cancel() noexcept;
 

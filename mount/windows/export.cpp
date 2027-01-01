@@ -6,8 +6,9 @@
 #include "export_watch.hpp"
 #include "mount_protocol.hpp"
 #include <ios>
-#include <atomic>
-#include <boost/capy/ex/async_waker.hpp>
+#include <boost/capy/ex/run.hpp>
+#include <boost/capy/ex/this_coro.hpp>
+#include <boost/corosio/win_object_handle.hpp>
 #include "export_platform.hpp"
 #include "windows_root.hpp"
 #include <cstdlib>
@@ -243,102 +244,65 @@ int wmain(int argc, wchar_t **argv) {
 
 namespace ssho::export_fs {
 namespace {
-// Each directory has one outstanding read. Keep the OVERLAPPED and its buffer
-// at stable addresses until cancellation has completed.
-class subscription {
+struct subscription final : directory_watch {
     fio::owner handle;
+    csio::win_object_handle event;
     OVERLAPPED pending{};
     alignas(DWORD) arr<octet, 16384> buffer;
-    capy::async_waker &signal;
-    std::atomic_bool ready{};
-    // Drain callbacks before releasing the OVERLAPPED, buffer or handle.
-    wil::unique_threadpool_io_nocancel io;
+    bool armed{};
 
-    static void CALLBACK complete(PTP_CALLBACK_INSTANCE, void *context, void *, ULONG,
-                                  ULONG_PTR, PTP_IO) noexcept {
-        auto &watch = *static_cast<subscription *>(context);
-        watch.ready.store(true, std::memory_order_release);
-        watch.signal.wake();
+    subscription(csio::io_context &ctx, const fio::dir &dir)
+        : handle(fio::open_child(dir, ".", fio::access::watch, fio::creation::open_existing)),
+          event(ctx) {
+        fio::owner signal(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        if (!signal) throw std::system_error(GetLastError(), std::system_category());
+        if (auto ec = event.assign(reinterpret_cast<std::uintptr_t>(signal.get())))
+            throw std::system_error(ec);
+        signal.release();
+        arm();
     }
 
-    bool arm() {
+    void arm() {
         pending = {};
+        pending.hEvent = reinterpret_cast<HANDLE>(event.native_handle());
+        ResetEvent(pending.hEvent);
         constexpr DWORD filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
             FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE;
-        StartThreadpoolIo(io.get());
-        if (ReadDirectoryChangesW(handle.get(), buffer.data(), DWORD(buffer.size()), FALSE,
-                                  filter, nullptr, &pending, nullptr))
-            return true;
-        const auto error = GetLastError();
-        CancelThreadpoolIo(io.get());
-        SetLastError(error);
-        return false;
-    }
-public:
-    subscription(const fio::dir &dir, capy::async_waker &active) : signal(active) {
-        handle = fio::open_child(dir, ".", fio::access::watch, fio::creation::open_existing);
-        io.reset(CreateThreadpoolIo(handle.get(), complete, this, nullptr));
-        if (!io || !arm())
+        if (!ReadDirectoryChangesW(handle.get(), buffer.data(), DWORD(buffer.size()), FALSE,
+                                   filter, nullptr, &pending, nullptr))
             throw std::system_error(GetLastError(), std::system_category());
+        armed = true;
     }
-    ~subscription() {
-        CancelIoEx(handle.get(), &pending);
-    }
-    bool collect(const str &name, changes &batch) {
-        if (!ready.exchange(false, std::memory_order_acquire)) return true;
+
+    task<bool> complete() {
+        auto [ec] = co_await event.wait();
+        if (ec) throw std::system_error(ec);
+        armed = false;
         DWORD size{};
         if (!GetOverlappedResult(handle.get(), &pending, &size, FALSE))
-            return false;
-        if (!size)
-            batch.reset = true;
+            throw std::system_error(GetLastError(), std::system_category());
+        if (!size) co_return true;
         for (DWORD offset = 0; offset < size;) {
-            const auto &event = *reinterpret_cast<const FILE_NOTIFY_INFORMATION *>(buffer.data() + offset);
-            if (event.Action == FILE_ACTION_REMOVED || event.Action == FILE_ACTION_RENAMED_OLD_NAME)
-                batch.reset = true;
-            if (!event.NextEntryOffset)
-                break;
-            offset += event.NextEntryOffset;
+            const auto &entry = *reinterpret_cast<const FILE_NOTIFY_INFORMATION *>(buffer.data() + offset);
+            if (entry.Action == FILE_ACTION_REMOVED || entry.Action == FILE_ACTION_RENAMED_OLD_NAME)
+                co_return true;
+            if (!entry.NextEntryOffset) break;
+            offset += entry.NextEntryOffset;
         }
-        batch.add(name);
-        return arm();
+        co_return false;
+    }
+
+    task<bool> next() override {
+        if (!armed) arm();
+        auto token = co_await capy::this_coro::stop_token;
+        // Drain cancellation before releasing OVERLAPPED or its buffer.
+        std::stop_callback cancel(token, [this]() noexcept { CancelIoEx(handle.get(), &pending); });
+        co_return co_await capy::run(std::stop_token{})(complete());
     }
 };
 } // namespace
 
-struct directory_watches::state {
-    capy::async_waker active;
-    hash_map<str, box<subscription>> watches;
-    explicit state(csio::io_context &) {}
-
-    void replace(fio::dir dir, str name, str_view remove) {
-        if (!remove.empty())
-            watches.erase(str(remove));
-        if (watches.size() >= watch_limit && !watches.contains(name))
-            throw std::system_error(errors::no_buffer_space);
-        watches.insert_or_assign(name, std::make_unique<subscription>(dir, active));
-    }
-
-    changes collect() {
-        changes batch;
-        std::erase_if(watches, [&](const auto &entry) {
-            if (entry.second->collect(entry.first, batch))
-                return false;
-            batch.reset = true;
-            return true;
-        });
-        return batch;
-    }
-};
-
-task<changes> directory_watches::next() {
-    auto [ec] = co_await impl->active.wait();
-    if (ec) throw std::system_error(ec);
-    co_return impl->collect();
-}
-
-directory_watches::directory_watches(csio::io_context &ctx) : impl(std::make_unique<state>(ctx)) {}
-directory_watches::~directory_watches() = default;
-void directory_watches::replace(fio::dir dir, str name, str_view remove) {
-    impl->replace(std::move(dir), std::move(name), remove);
+watch_factory monitor(csio::io_context &ctx, std::stop_token) {
+    return [&ctx](fio::dir dir) { return std::make_unique<subscription>(ctx, dir); };
 }
 } // namespace ssho::export_fs

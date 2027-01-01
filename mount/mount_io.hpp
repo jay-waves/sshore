@@ -7,7 +7,6 @@
 
 namespace ssho {
 bool stream_stopped();
-int stdin_available();
 
 class mount_pipes {
     bool scopes_;

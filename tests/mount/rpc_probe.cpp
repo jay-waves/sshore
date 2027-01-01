@@ -32,9 +32,9 @@ struct unknown_request {
 task<results<>> exercise(stdio_stream &stream, bool readonly) {
     client peer(stream);
     // This probe parses raw DATA strings without a Snappy decoder.
-    request start = hello({}, false, false);
+    request start = hello({}, readonly, false);
     auto [init] = co_await peer.exchange({&start, 1}, [&](u32, response r) {
-        check(r.kind == sfs::result::ready && r.string().starts_with(readonly ? "r" : "w") && !r.number());
+        check(r.kind == sfs::result::ready && r.string().starts_with(readonly ? "r" : "w") && r.number() == u32(readonly));
         r.finish();
     });
     if (init) co_return {init};
@@ -49,6 +49,26 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     if (queried) co_return {queried};
 
     if (readonly) {
+        request watch = msg::watch{"/"};
+        bool ended{};
+        auto [subscribed] = co_await peer.exchange({&watch, 1}, [&](u32, response r) {
+            check(r.kind == result::subscribed);
+            r.finish();
+            peer.retain(watch.tag(), [&](response part) {
+                check(part.kind == result::end);
+                part.finish();
+                ended = true;
+            });
+        });
+        if (subscribed) co_return {subscribed};
+        // The old tag must be drained before Rflush. A second flush is harmless.
+        arr flushes{request(msg::flush{watch.tag()}), request(msg::flush{watch.tag()})};
+        auto [flushed] = co_await peer.exchange(flushes, [&](u32, response r) {
+            check(ended);
+            status(r);
+        });
+        if (flushed) co_return {flushed};
+
         vec<request> denied;
         denied.push_back(write_at(0, 0, "x"));
         denied.emplace_back(msg::sync{0});

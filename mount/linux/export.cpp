@@ -6,9 +6,11 @@
 #include "export_watch.hpp"
 #include "mount_protocol.hpp"
 #include <ios>
+#include <boost/capy/ex/async_waker.hpp>
 #include <boost/corosio/delay.hpp>
 #include <boost/corosio/posix_stream_descriptor.hpp>
 #include <sys/inotify.h>
+#include <unordered_map>
 #include "export_platform.hpp"
 #include <dirent.h>
 #include <fcntl.h>
@@ -183,82 +185,105 @@ int main(int argc, char **argv) {
 
 
 namespace ssho::export_fs {
-struct directory_watches::state {
-    csio::posix_stream_descriptor source;
-    hash_map<int, str> watches;
+namespace {
+// inotify instances are limited per user. Share one epoll descriptor across
+// all tags, including multiple names for the same watched directory.
+struct inotify_source;
+struct subscription final : directory_watch {
+    inotify_source &source;
+    int wd;
+    capy::async_waker ready;
+    bool reset{};
 
-    explicit state(csio::io_context &ctx) : source(ctx) {
+    subscription(inotify_source &, const fio::dir &);
+    ~subscription() override;
+    task<bool> next() override;
+};
+
+struct inotify_source {
+    csio::posix_stream_descriptor input;
+    std::unordered_multimap<int, subscription *> watches;
+    bool failed{};
+
+    explicit inotify_source(csio::io_context &ctx) : input(ctx) {
         unique_fd handle(inotify_init1(IN_NONBLOCK | IN_CLOEXEC));
         if (handle.value < 0) throw std::system_error(errno, std::generic_category());
-        if (auto ec = source.assign(handle.value)) throw std::system_error(ec);
+        if (auto ec = input.assign(handle.value)) throw std::system_error(ec);
         handle.release();
     }
 
-    void replace(fio::dir dir, str name, str_view remove) {
-        for (auto it = watches.begin(); it != watches.end();) {
-            if (it->second == remove || it->second == name) {
-                inotify_rm_watch(source.native_handle(), it->first);
-                it = watches.erase(it);
-            } else {
-                ++it;
-            }
-        }
-        if (watches.size() >= watch_limit)
-            throw std::system_error(errors::no_buffer_space);
-        // Resolve through the already confined handle, never the untrusted path.
-        auto pinned = std::format("/proc/self/fd/{}", dir.get());
-        constexpr u32 mask = IN_CREATE | IN_DELETE | IN_MODIFY | IN_ATTRIB | IN_MOVE |
-                             IN_MOVE_SELF | IN_DELETE_SELF | IN_ONLYDIR;
-        int id = inotify_add_watch(source.native_handle(), pinned.c_str(), mask);
-        if (id < 0)
-            throw std::system_error(errno, std::generic_category());
-        watches.insert_or_assign(id, std::move(name));
-    }
-
-    changes collect() {
-        changes batch;
+    void collect() {
         alignas(inotify_event) arr<char, 32768> buf;
-        // Bound drain time under sustained churn so subscriptions still make progress.
         for (int pass = 0; pass < 16; ++pass) {
-            const auto size = read(source.native_handle(), buf.data(), buf.size());
+            const auto size = read(input.native_handle(), buf.data(), buf.size());
             if (size < 0) {
-                if (errno != EAGAIN && errno != EINTR)
-                    batch.reset = true;
-                break;
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN) return;
+                throw std::system_error(errno, std::generic_category());
             }
             for (isize pos = 0; pos < size;) {
                 const auto &event = *reinterpret_cast<const inotify_event *>(buf.data() + pos);
                 pos += sizeof(event) + event.len;
-                if (event.mask & IN_Q_OVERFLOW)
-                    batch.reset = true;
-                auto it = watches.find(event.wd);
-                if (it == watches.end())
+                if (event.mask & IN_Q_OVERFLOW) {
+                    for (auto &[wd, watch] : watches) {
+                        watch->reset = true;
+                        watch->ready.wake();
+                    }
                     continue;
-                if (event.mask & (IN_DELETE | IN_MOVED_FROM | IN_MOVE_SELF | IN_DELETE_SELF | IN_IGNORED))
-                    batch.reset = true;
-                if (event.mask & IN_IGNORED)
-                    watches.erase(it);
-                else
-                    batch.add(it->second);
+                }
+                auto [it, end] = watches.equal_range(event.wd);
+                for (; it != end; ++it) {
+                    auto &watch = *it->second;
+                    if (event.mask & (IN_DELETE | IN_MOVED_FROM | IN_MOVE_SELF | IN_DELETE_SELF | IN_IGNORED))
+                        watch.reset = true;
+                    watch.ready.wake();
+                }
             }
         }
-        return batch;
+    }
+
+    task<void> run() {
+        using namespace std::chrono_literals;
+        for (;;) {
+            auto [ec] = co_await input.wait(csio::wait_type::read);
+            if (ec) throw std::system_error(ec);
+            auto [timer_error] = co_await csio::delay(2ms);
+            if (timer_error) throw std::system_error(timer_error);
+            collect();
+        }
     }
 };
 
-task<changes> directory_watches::next() {
-    using namespace std::chrono_literals;
-    auto [ec] = co_await impl->source.wait(csio::wait_type::read);
-    if (ec) throw std::system_error(ec);
-    // Merge a burst only after the first change.
-    auto [timer_error] = co_await csio::delay(2ms);
-    if (timer_error) throw std::system_error(timer_error);
-    co_return impl->collect();
+subscription::subscription(inotify_source &owner, const fio::dir &dir) : source(owner) {
+    if (source.failed) throw std::system_error(errors::io_error);
+    auto pinned = std::format("/proc/self/fd/{}", dir.get());
+    constexpr u32 mask = IN_CREATE | IN_DELETE | IN_MODIFY | IN_ATTRIB | IN_MOVE |
+                         IN_MOVE_SELF | IN_DELETE_SELF | IN_ONLYDIR;
+    wd = inotify_add_watch(source.input.native_handle(), pinned.c_str(), mask);
+    if (wd < 0) throw std::system_error(errno, std::generic_category());
+    source.watches.emplace(wd, this);
 }
 
-directory_watches::directory_watches(csio::io_context &ctx) : impl(std::make_unique<state>(ctx)) {}
-directory_watches::~directory_watches() = default;
-void directory_watches::replace(fio::dir dir, str name, str_view remove) {
-    impl->replace(std::move(dir), std::move(name), remove);
+subscription::~subscription() {
+    auto [first, last] = source.watches.equal_range(wd);
+    source.watches.erase(std::find_if(first, last, [this](auto &item) { return item.second == this; }));
+    if (!source.watches.contains(wd)) inotify_rm_watch(source.input.native_handle(), wd);
+}
+
+task<bool> subscription::next() {
+    auto [ec] = co_await ready.wait();
+    if (ec) throw std::system_error(ec);
+    if (source.failed) throw std::system_error(errors::io_error);
+    co_return std::exchange(reset, false);
+}
+} // namespace
+
+watch_factory monitor(csio::io_context &ctx, std::stop_token stop) {
+    auto source = std::make_shared<inotify_source>(ctx);
+    capy::run_async(ctx.get_executor(), stop, [source](std::exception_ptr = {}) noexcept {
+        source->failed = true;
+        for (auto &[wd, watch] : source->watches) watch->ready.wake();
+    })(source->run());
+    return [source](fio::dir dir) { return std::make_unique<subscription>(*source, dir); };
 }
 } // namespace ssho::export_fs

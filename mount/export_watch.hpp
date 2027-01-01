@@ -2,26 +2,17 @@
 
 #include "coroutines.hpp"
 #include "export_fs.hpp"
-#include <algorithm>
+#include <functional>
+#include <stop_token>
 
 namespace ssho::export_fs {
-struct changes {
-    bool reset{};
-    vec<str> paths;
-
-    void add(const str &name) {
-        if (!reset && std::ranges::find(paths, name) == paths.end())
-            paths.push_back(name);
-    }
+// The native watch is armed before acknowledgement. A reset means names
+// may have disappeared or the platform dropped events.
+struct directory_watch {
+    virtual ~directory_watch() = default;
+    virtual task<bool> next() = 0;
 };
 
-class directory_watches {
-    struct state;
-    box<state> impl;
-public:
-    explicit directory_watches(csio::io_context &);
-    ~directory_watches();
-    void replace(fio::dir, str name, str_view remove);
-    task<changes> next();
-};
+using watch_factory = std::function<box<directory_watch>(fio::dir)>;
+watch_factory monitor(csio::io_context &, std::stop_token);
 } // namespace ssho::export_fs

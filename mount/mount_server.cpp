@@ -251,7 +251,6 @@ struct sfs_session {
             if (!claim.owned()) std::this_thread::sleep_for(read_lease);
         }
     };
-    box<export_fs::directory_watches> watches;
 
     sfs_session() = default;
     sfs_session(fio::dir root, bool ro, fs::path initial, bool exclude)
@@ -419,6 +418,7 @@ struct sfs_session {
         if (path.empty()) {
             auto it = tree.scopes.find(key);
             require(it != tree.scopes.end() && tree.scopes.size() > 1, code::denied);
+            it->second.revoked.request_stop();
             fids.revoke(it->second);
             tree.scopes.erase(it);
             return {};
@@ -433,12 +433,6 @@ struct sfs_session {
         } catch (const std::invalid_argument &) {
             throw failure{code::denied};
         }
-    }
-
-    void watch(msg::watch request) {
-        require(valid_export_path(request.path) && (request.remove.empty() || valid_export_path(request.remove)));
-        auto loc = tree.resolve(request.path);
-        watches->replace(fio::open_dir(loc.root, loc.path), str(request.path), request.remove);
     }
 
     bool match(msg::match request) {
@@ -527,7 +521,7 @@ struct rpc_server {
         }
     }
 
-    reply dispatch(sfs::op op, input in, reply_stream &stream) {
+    reply dispatch(sfs::op op, u32 id, input in, reply_stream &stream) {
         static constexpr auto table = [] consteval {
             arr<reply (rpc_server::*)(input, reply_stream &), 256> handlers{};
             sfs::bind_methods<sfs_session>([&]<class M, auto F> {
@@ -536,7 +530,25 @@ struct rpc_server {
             return handlers;
         }();
 
-        if (op == sfs::op::watch) require(bool(service.watches), code::unsupported);
+        if (op == sfs::op::watch) {
+            require(bool(monitor), code::unsupported);
+            auto [path] = in.decode<msg::watch>();
+            require(valid_export_path(path));
+            require(streams.size() < watch_limit, code::failure);
+            auto loc = service.tree.resolve(path);
+            auto sub = std::make_shared<subscription>(monitor(fio::open_dir(loc.root, loc.path)), loc.scope);
+            streams.emplace(id, sub);
+            capy::run_async(link.context.get_executor(), stop.get_token(),
+                [this, id, sub](std::exception_ptr error = {}) noexcept {
+                    streams.erase(id);
+                    if (error && !stop.stop_requested()) {
+                        failure_reason = error;
+                        stop.request_stop();
+                    }
+                    sub->done.set();
+                })(publish(id, *sub));
+            return reply(sfs::result::subscribed);
+        }
         if (op == sfs::op::mounted) {
             require(link.announce(in.decode<msg::mounted>().point));
             return reply(sfs::result::extended);
@@ -549,16 +561,51 @@ struct rpc_server {
     std::stop_source stop;
     std::exception_ptr failure_reason;
 
-    task<void> notify() {
+    struct subscription {
+        box<export_fs::directory_watch> source;
+        std::stop_token revoked;
+        std::stop_source cancel;
+        capy::async_event acknowledged, done;
+
+        subscription(box<export_fs::directory_watch> watch, const selected_root *root)
+            : source(std::move(watch)), revoked(root->revoked.get_token()) {}
+    };
+    export_fs::watch_factory monitor;
+    hash_map<u32, std::shared_ptr<subscription>> streams;
+
+    task<void> publish(u32 tag, subscription &sub) {
+        auto cancel = [&]() noexcept { sub.cancel.request_stop(); };
+        std::stop_callback shutdown(stop.get_token(), cancel);
+        std::stop_callback revoke(sub.revoked, cancel);
+        auto [ec] = co_await sub.acknowledged.wait();
+        if (ec) sub.cancel.request_stop();
+        // Only cancel native waits. An in-flight frame must finish before END.
         for (;;) {
-            auto batch = co_await service.watches->next();
-            if (batch.reset) batch.paths = {str{}};
-            for (const auto &dir : batch.paths) {
-                reply event{sfs::result(directory_change)};
-                event.add(dir);
-                co_await link.write(event.frame(0));
+            bool reset;
+            try {
+                reset = co_await capy::run(sub.cancel.get_token())(sub.source->next());
+            } catch (const std::system_error &) {
+                break;
             }
+            if (sub.cancel.stop_requested()) break;
+            reply chunk(sfs::result::chunk);
+            chunk.add(u8(reset));
+            co_await link.write(chunk.frame(tag));
+            if (sub.cancel.stop_requested()) break;
         }
+        if (!stop.stop_requested()) {
+            auto end = sub.cancel.stop_requested() ? reply(sfs::result::end) : status(code::failure);
+            co_await link.write(end.frame(tag));
+        }
+    }
+
+    task<void> flush(u32 oldtag) {
+        auto it = streams.find(oldtag);
+        if (it == streams.end()) co_return;
+        auto sub = it->second;
+        sub->cancel.request_stop();
+        auto [ec] = co_await sub->done.wait();
+        if (ec) throw std::system_error(ec);
     }
 
     // Charge a full block until the last byte is written. A slow peer bounds
@@ -613,15 +660,6 @@ struct rpc_server {
         }
     }
 
-    bool enable_watches() {
-        try {
-            service.watches = std::make_unique<export_fs::directory_watches>(link.context);
-            return true;
-        } catch (const std::system_error &) {
-            return false; // Advisory only. Normal TTL caching still works.
-        }
-    }
-
     reply hello(input in, u8 op, u32 id, source mode) {
         require(op == u8(sfs::op::hello) && id == sfs::version);
         auto [selector, features] = in.decode<msg::hello>();
@@ -632,8 +670,14 @@ struct rpc_server {
         auto identity = str(service.tree.read_only ? "r0" : "w0") + export_host::host_name() + paths;
         snappy = features & 2;
         service.leases = (features & 4) && !service.tree.read_only;
-        auto capabilities = service.leases ? 2u :
-            u32((features & 1) && service.tree.read_only && enable_watches());
+        if ((features & 1) && service.tree.read_only) {
+            try {
+                monitor = export_fs::monitor(link.context, stop.get_token());
+            } catch (const std::system_error &) {
+                // Read-only caches still expire when native watches are unavailable.
+            }
+        }
+        auto capabilities = service.leases ? 2u : u32(bool(monitor));
         ack.add(sfs::ready{identity, capabilities});
         return ack;
     }
@@ -657,13 +701,24 @@ struct rpc_server {
             if (!ready) {
                 auto ack = hello(in, op, id, mode);
                 co_await link.write(ack.frame(id));
-                if (service.watches) launch(notify());
                 ready = true;
                 continue;
             }
-            require(id != 0);
+            require(id != 0 && !streams.contains(id));
             SSHO_PROBE(begin, exporter, op, id, size + 4);
             const auto code = sfs::op(op);
+            if (code == sfs::op::flush) {
+                u32 oldtag{};
+                auto ack = respond([&] {
+                    oldtag = in.decode<msg::flush>().oldtag;
+                    require(oldtag && oldtag != id);
+                    return status();
+                });
+                if (oldtag && oldtag != id) co_await flush(oldtag);
+                co_await link.write(ack.frame(id));
+                SSHO_PROBE(end, exporter, op, id, ack.data.size());
+                continue;
+            }
             // Bulk reads own their arguments. No packet views escape to the disk pool.
             opt<msg::read> request;
             if (code == sfs::op::read && in.body.size() == sfs::wire_size(msg::read{})) {
@@ -679,7 +734,7 @@ struct rpc_server {
             if (code != sfs::op::read && code != sfs::op::lookup && active)
                 co_await drain();
             reply_stream stream;
-            auto out = request ? read_reply(*request) : respond([&] { return dispatch(code, in, stream); });
+            auto out = request ? read_reply(*request) : respond([&] { return dispatch(code, id, in, stream); });
             [[maybe_unused]] usize sent{};
             for (;;) {
                 co_await link.write(out.frame(id));
@@ -687,6 +742,8 @@ struct rpc_server {
                 if (out.type() != u8(sfs::result::chunk)) break;
                 out = respond(stream);
             }
+            if (out.type() == u8(sfs::result::subscribed))
+                streams.at(id)->acknowledged.set();
             SSHO_PROBE(end, exporter, op, id, sent);
         }
         if (active) co_await drain();

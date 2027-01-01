@@ -64,13 +64,6 @@ bool mount_pipes::scope_line(str &line) {
 }
 
 bool stream_stopped() {
-    return stdin_available() < 0;
-}
-
-int stdin_available() {
-    DWORD bytes{};
-    if (!PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0, nullptr, &bytes, nullptr))
-        return -1;
-    return bytes != 0;
+    return !PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0, nullptr, nullptr, nullptr);
 }
 } // namespace ssho

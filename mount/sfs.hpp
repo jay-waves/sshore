@@ -3,7 +3,7 @@
 #include "mount_protocol.hpp"
 
 namespace ssho::sfs {
-inline constexpr u32 version = 4;
+inline constexpr u32 version = 5;
 using fid = u64;
 inline constexpr fid root_fid = 0;
 inline constexpr u32 max_frame = 1024 * 1024;
@@ -18,18 +18,18 @@ inline constexpr u32 ok = 0, eof = 1, missing = 2, denied = 3, failure = 4,
 
 enum class lookup : u8 { path, link, canonical, target };
 enum class result : u8 {
-    status = 101, data = 103, name, attrs, extended = 201, snapshot = extended, chunk = 241, end, ready
+    status = 101, data = 103, name, attrs, extended = 201, snapshot = extended, chunk = 241, end, ready, subscribed
 };
 inline constexpr u32 read = 1, write = 2, append = 4, create = 8, truncate = 16,
                      exclusive = 32, prefetch = 128;
 inline constexpr u32 inline_limit = 16 * 1024;
 
-// shoreFS v4. Declaration order is wire order. Views borrow the current packet.
+// shoreFS v5. Declaration order is wire order. Views borrow the current packet.
 struct metadata { u64 size; u32 mode, atime, mtime; };
 struct block { str_view bytes; bool compressed; };
 struct ready { str_view identity; u32 capabilities; };
 
-// One v4 schema drives request encoding, reply validation and server binding.
+// One v5 schema drives request encoding, reply validation and server binding.
 // RPC methods are named after their request. Session operations own their I/O.
 // Columns: name, wire ID, success kind, alternate kind, write requirement, request fields.
 #define SSHO_SFS_SCHEMA(RPC, SESSION)                                                                   \
@@ -51,8 +51,9 @@ struct ready { str_view identity; u32 capabilities; };
     SESSION(mounted, 11, extended, extended, false, str_view point;)                                    \
     RPC(space,   12, extended, extended, false, str_view path;)                                         \
     RPC(match,   13, extended, extended, false, str_view path, digest;)                                 \
-    RPC(watch,   14, status,   status,   false, str_view path, remove;)                                 \
+    SESSION(watch, 14, subscribed, subscribed, false, str_view path;)                                 \
     RPC(scope,   15, extended, extended, false, str_view key, path;)                                    \
+    SESSION(flush, 19, status, status, false, u32 oldtag;)                                             \
     SESSION(hello, 240, ready, ready,    false, str_view root; u8 features;)
 
 enum class op : u8 {

@@ -9,7 +9,6 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <semaphore>
-#include <sys/ioctl.h>
 #include <system_error>
 
 namespace ssho {
@@ -107,9 +106,4 @@ bool stream_stopped() {
     return poll(&input, 1, 0) > 0;
 }
 
-int stdin_available() {
-    int bytes{};
-    if (ioctl(STDIN_FILENO, FIONREAD, &bytes) < 0) return -1;
-    return bytes != 0;
-}
 } // namespace ssho

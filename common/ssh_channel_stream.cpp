@@ -72,15 +72,6 @@ void ssh_channel_stream::cancel() noexcept {
     output_.changed.set();
 }
 
-int ssh_channel_stream::available() {
-    auto n = wolfSSH_stream_peek(channel_, nullptr, 1);
-    if (n) return n;
-    auto code = drive(channel_);
-    if (!progressed(channel_, code) && code != WS_WANT_READ && code != WS_WANT_WRITE)
-        return -1;
-    return wolfSSH_stream_peek(channel_, nullptr, 1);
-}
-
 int ssh_channel_stream::finish(int status) {
     const auto ssh = channel_;
     wolfSSH_stream_send_eof(ssh);

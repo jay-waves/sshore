@@ -1,4 +1,4 @@
-# shoreFS v4
+# shoreFS v5
 
 The [client](../mount/mount_client.cpp) and [exporter](../mount/mount_server.cpp)
 use one private RPC stream per volume. Upgrade both workers together. There is no
@@ -38,7 +38,7 @@ declarations for the channel, executor context and CLI parser.
 
 ## Serving requests
 
-The [v4 schema](../mount/sfs.hpp) declares each opcode, success replies and request
+The [v5 schema](../mount/sfs.hpp) declares each opcode, success replies and request
 fields once. It generates the request aggregates, client reply checks and server bindings.
 An RPC row binds the [filesystem method](../mount/mount_server.cpp) with the same name.
 The [export tree](../mount/export_tree.hpp) selects a grant and resolves names under its root.
@@ -67,7 +67,26 @@ CHUNK keeps the ID live. END or an error STATUS completes it. LIST uses the reco
 for both native and virtual directories. A partial result followed by an error fails the list.
 The client routes frames by request ID, including interleaved streams. The exporter drains
 a listing before dispatching the next request. READ retains its bounded disk scheduler.
-WATCH events are unsolicited and use ID zero.
+WATCH retains its request ID across exchanges. The client keeps a reader on the mount
+executor while watches are enabled. Idle notifications never need a filesystem call to
+start a read.
+
+### Subscription lifetime
+
+WATCH(path) arms a native watch before SUBSCRIBED completes the opening batch. Subsequent
+CHUNK frames use the original request ID and carry one byte. Zero invalidates that directory.
+One resets the cache after a move, deletion or lost events. A terminal error also resets it.
+The executor coalesces these signals in flags. The session lease holder applies them before
+cache hits and before publishing the results of an exchange.
+
+FLUSH(oldtag) has its own ID. It stops the native wait, lets any in-flight frame finish and
+waits for END on the old tag before replying OK. Flushing an already finished tag succeeds.
+Renewal and LRU eviction batch FLUSH, WATCH and the dependent operation in order.
+Revocation cancels the grant's subscriptions. Session shutdown cancels all remaining waits.
+
+[Linux](../mount/linux/export.cpp) shares a single inotify descriptor per session on epoll.
+[Windows](../mount/windows/export.cpp) waits on the OVERLAPPED event through Corosio and drains
+cancellation before releasing the buffer.
 
 ## Operation mapping
 
@@ -89,14 +108,15 @@ WATCH events are unsolicited and use ID zero.
 | MOUNTED | mount-v1 | Announce the mount point to the launcher |
 | SPACE | statvfs | Read volume counters for a path |
 | MATCH | match-sha256 | Compare a path against a 32-byte digest |
-| WATCH | directory-watch | Subscribe and optionally evict an old directory in one request |
+| WATCH | directory-watch | Start a tagged stream of directory invalidations |
+| FLUSH | — | Stop a subscription and acknowledge completion |
 | SCOPE | — | Add or revoke a managed import directory by task ID |
 | CLUNK | CLOSE | Release a path or file fid |
 
 RPC uses the existing big-endian frame, opaque nonzero 64-bit handles, attribute
 fields and result codes to share the exporter directly. No SFTP client library participates
 in the RPC exchange. A frame carries a 32-bit remaining length, a byte opcode and a 32-bit
-request ID. HELLO uses ID 4, a selector string and a feature byte.
+request ID. HELLO uses ID 5, a selector string and a feature byte.
 Use an empty selector locally, access letter plus root for standalone direct mounts, or
 `peer` for reverse mounts. A managed shared import prefixes the direct selector with `S`
 and its eight-character task ID. Older exporters reject this selector. Upgrade the exporter
@@ -107,13 +127,11 @@ and returns its canonical directory in an extended response. An empty path revok
 grant and returns an empty string. The final grant ends with the session. The exporter
 allows up to 256 simultaneous grants. It drains preceding reads before changing grants.
 READY returns the mount identity string and a 32-bit watch availability flag.
-The identity starts with `r0` or `w0`. The second byte is reserved in v4.
+The identity starts with `r0` or `w0`. The second byte is reserved in v5.
 Bit 0 requests notifications on read-only exports. The client sets bit 1 by default
 to enable Snappy. Bit 2 requests timed leases. Upgrade the exporter first because
 older exporters reject this bit. READY returns 2 for writable leases, 1 for
-read-only watches or 0 for neither. ID zero is reserved for directory changes.
-An empty path invalidates all subscriptions. Drain buffered events before using cached
-metadata, even between exchanges. Never switch protocols midstream. Peers using the
+read-only watches or 0 for neither. ID zero is invalid. Peers using the
 previous protocol versions fail negotiation before opening any files.
 
 The [mount entry point](../mount/mount_main.cpp) starts one [Corosio loop](../mount/mount_loop.hpp)
@@ -140,7 +158,8 @@ Registration ends before borrowed callbacks and buffers leave scope.
 
 Create the root task inside the Capy launcher so the frame uses its recycling allocator.
 The loop sets one 30-second
-deadline per exchange, including all requests in a batch, or per event read. Partial progress
+deadline per exchange, including all requests in a batch. The idle reader has no deadline.
+Partial progress
 does not restart it. Each exchange selects a typed SSH or buffered pipe client once.
 Only pipe reads use the 512-byte lookahead buffer.
 The [RPC writer](../mount/sfs_client.hpp) completes each frame across partial writes.
@@ -214,7 +233,7 @@ length or a byte string. SYNC and CLUNK take a single handle.
   alone makes no durability promise.
 - Treat a lost mutation reply as an unknown outcome. Never retry it automatically.
   Unlike [NFSv4.1 sessions](https://www.rfc-editor.org/rfc/rfc8881#section-2.10.6),
-  v4 has no persistent replay cache. Discard handles and cached state on disconnect.
+  v5 has no persistent replay cache. Discard handles and cached state on disconnect.
 - Keep writable metadata uncached until invalidation is wired up. Do not infer EOF from
   cached size alone. A directory listing is not an atomic snapshot.
 

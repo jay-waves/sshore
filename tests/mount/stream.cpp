@@ -4,7 +4,7 @@
 #include "mount_loop.hpp"
 #include "mount_client.hpp"
 #include "ssh_client.hpp"
-#include "sfs.hpp"
+#include "sfs_codec.hpp"
 #include "byte_order.hpp"
 #include <chrono>
 #include <cstdlib>
@@ -35,7 +35,8 @@ void expect(const fs::path &path, str_view data) {
 // Hold WATCH acknowledgement until LOOKUP completes. Inject overflow before LIST.
 task<results<usize>> reset_before_list(mount_pipes &pipes, capy::mutable_buffer dst) {
     static str pending;
-    static bool held{}, injected{};
+    static u32 held{};
+    static bool injected{};
     auto frame = [&pipes]() -> task<str> {
         str bytes(4, 0);
         for (usize pos = 0; pos < bytes.size();) {
@@ -53,17 +54,18 @@ task<results<usize>> reset_before_list(mount_pipes &pipes, capy::mutable_buffer 
     if (pending.empty()) {
         pending = co_await frame();
         auto kind = sfs::result(u8(pending[4]));
-        if (!held && kind == sfs::result::status) {
+        if (!held && kind == sfs::result::subscribed) {
+            held = load_uint<u32>(pending.data() + 5);
             auto lookup = co_await frame();
             if (u8(lookup[4]) != u8(sfs::result::attrs)) throw std::runtime_error("missing pipelined lookup");
             pending = lookup + pending;
-            held = true;
         }
         if (!injected && (kind == sfs::result::chunk || kind == sfs::result::end)) {
             if (!held) throw std::runtime_error("missing watch");
-            str reset(13, 0);
-            reset[3] = 9;
-            reset[4] = char(directory_change);
+            str reset;
+            sfs::start_frame(reset, u8(sfs::result::chunk));
+            reset.push_back(1);
+            sfs::finish_frame(reset, held);
             pending.insert(0, reset);
             injected = true;
         }

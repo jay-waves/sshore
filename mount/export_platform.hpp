@@ -2,6 +2,7 @@
 
 #include "export_fs.hpp"
 #include <map>
+#include <stop_token>
 
 namespace ssho::export_server {
 
@@ -33,6 +34,7 @@ struct selected_root {
     const char *platform;
     str name;
     drive_roots drives{};
+    std::stop_source revoked{};
 };
 selected_root select_root(str_view request, const export_fs::path &home);
 arr<u64, 11> volume_info(const fio::fd &file, bool read_only);

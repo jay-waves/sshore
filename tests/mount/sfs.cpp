@@ -7,7 +7,7 @@ using namespace ssho;
 static_assert(sfs::wire_size(sfs::msg::read{}) == 20);
 static_assert(sfs::wire_size(sfs::metadata{}) == 20);
 
-TEST_CASE("shoreFS v4 rename matches the wire bytes and borrows names") {
+TEST_CASE("shoreFS v5 rename matches the wire bytes and borrows names") {
     using namespace std::literals;
     constexpr auto wire = "\0\0\0\x11\x09\x01\x02\x03\x04\x01"
                           "\0\0\0\x01" "a" "\0\0\0\x02" "bc"sv;
@@ -31,7 +31,7 @@ TEST_CASE("shoreFS v4 rename matches the wire bytes and borrows names") {
     CHECK_THROWS_AS(in.decode<sfs::msg::rename>(), std::runtime_error);
 }
 
-TEST_CASE("shoreFS v4 write preserves big-endian offsets and flagged binary data") {
+TEST_CASE("shoreFS v5 write preserves big-endian offsets and flagged binary data") {
     using namespace std::literals;
     constexpr auto wire = "\0\0\0\x1c\x06\0\0\0\x07"
                           "\0\0\0\0\0\0\0\x01\x01\x02\x03\x04\x05\x06\x07\x08"
@@ -118,10 +118,7 @@ struct fragmented {
 };
 
 task<results<>> pipeline(fragmented &stream, vec<u32> &order) {
-    sfs::client peer(stream, [&](str_view dir) {
-        CHECK(dir == "/");
-        order.push_back(42);
-    });
+    sfs::client peer(stream);
     auto first = sfs::hello();
     auto [ec] = co_await peer.exchange({&first, 1}, [](u32, sfs::response) {});
     if (ec) co_return {ec};
@@ -142,16 +139,10 @@ TEST_CASE("shoreFS matches fragmented replies by ID and stops on malformed strea
         stream.reply(sfs::result::data, id, 10);
         stream.input.append("\0\0\0\1x", 5);
     };
-    stream.reply(sfs::result(directory_change), 0, 10);
-    stream.input.append("\0\0\0\1/", 5);
     data(sfs::version + 2);
     vec<u32> order;
     bool valid{};
     SUBCASE("reverse order") { data(sfs::version + 1); valid = true; }
-    SUBCASE("noncanonical notification") {
-        stream.reply(sfs::result(directory_change), 0, 12);
-        stream.input.append("\0\0\0\3/..", 7);
-    }
     SUBCASE("reserved ID") { data(0); }
     SUBCASE("duplicate") { data(sfs::version + 2); }
     SUBCASE("unknown ID") { data(sfs::version + 3); }
@@ -160,12 +151,12 @@ TEST_CASE("shoreFS matches fragmented replies by ID and stops on malformed strea
     SUBCASE("truncated body") { stream.reply(sfs::result::data, sfs::version + 1, 10); }
     if (valid) {
         CHECK(run(context, pipeline(stream, order)) == 0);
-        CHECK(order == vec<u32>{42, 1, 0});
+        CHECK(order == vec<u32>{1, 0});
         CHECK(load_uint<u32>(stream.output.data()) == 10);
         CHECK_FALSE(stream.canceled);
     } else {
         CHECK(run(context, pipeline(stream, order)) != 0);
-        CHECK(order == vec<u32>{42, 1});
+        CHECK(order == vec<u32>{1});
         CHECK(stream.canceled);
     }
 }
@@ -273,7 +264,7 @@ TEST_CASE("shoreFS rejects unsolicited changes without a listener") {
     auto hello = sfs::hello();
     stream.reply(sfs::result::ready, sfs::version);
     REQUIRE(run(context, peer.exchange({&hello, 1}, discard)) == 0);
-    stream.reply(sfs::result(directory_change), 0, 9);
+    stream.reply(sfs::result::chunk, 0, 9);
     stream.input.append(4, '\0');
     sfs::request lookup = sfs::msg::lookup{u8(sfs::lookup::path), "/"};
     CHECK(run(context, peer.exchange({&lookup, 1}, discard)) != 0);

@@ -38,6 +38,7 @@ public:
         start_frame(bytes, u8(T::opcode));
         encode(bytes, message);
     }
+    u32 tag() const { return load_uint<u32>(bytes.data() + prefix_size + 1); }
     op code() const { return op(u8(bytes[prefix_size])); }
     usize size() const { return bytes.size(); }
     str_view frame(u32 id) {
@@ -62,7 +63,7 @@ inline request write_at(u64 handle, u64 offset, str_view data, bool compressed =
 // Run send and receive concurrently so a full pipe cannot deadlock a batch.
 template<class Stream> class client {
     Stream &stream;
-    std::function<void(str_view)> changed;
+    hash_map<u32, std::function<void(response)>> streams;
     str packet;
     u32 next{version};
     bool started{}, receiving{}, failed{};
@@ -142,8 +143,7 @@ template<class Stream> class client {
             auto length = load_uint<u32>(header);
             auto id = load_uint<u32>(header + prefix_size + 1);
             auto kind = result(u8(header[prefix_size]));
-            bool event = !id && u8(kind) == directory_change && changed && self.first != version;
-            if (length < routing_size || length > (event ? max_root + header_size : max_frame))
+            if (!id || length < routing_size || length > max_frame)
                 co_return {errors::protocol_error};
             const auto size = length - routing_size;
             if (packet.size() < size) packet.resize(size);
@@ -164,18 +164,16 @@ template<class Stream> class client {
                     break;
                 }
             auto index = target ? id - target->first : 0;
-            if (!event && (!target || target->done[index] || !accepts(target->batch[index].code(), kind)))
-                co_return {errors::protocol_error};
-            if (event) {
-                response r{kind, body};
-                auto path = r.string();
-                r.finish();
-                if (!path.empty() && !valid_export_path(path))
-                    throw std::runtime_error("invalid watch path");
-                changed(path);
-                if (self.batch.empty()) break;
+            if (!target || target->done[index]) {
+                auto it = streams.find(id);
+                if (it == streams.end() || (kind != result::chunk && kind != result::end && kind != result::status))
+                    co_return {errors::protocol_error};
+                it->second(response{kind, body});
+                if (kind != result::chunk) streams.erase(it);
                 continue;
             }
+            if (!accepts(target->batch[index].code(), kind))
+                co_return {errors::protocol_error};
             target->consume(index, response{kind, body});
             if (kind != result::chunk) {
                 SSHO_PROBE(end, rpc, target->batch[index].code(), id, length + 4);
@@ -188,14 +186,18 @@ template<class Stream> class client {
     }
 
 public:
-    explicit client(Stream &s, std::function<void(str_view)> notify = {})
-        : stream(s), changed(std::move(notify)) {}
-    // The owner checks transport readiness before draining an idle notification.
-    task<results<>> read_event() {
-        if (!changed || !started || failed || !active.empty())
-            co_return {errors::invalid_argument};
-        flight idle{{}, next, {}, 1};
-        co_return co_await receive(idle);
+    explicit client(Stream &s) : stream(s) {}
+
+    // Acknowledgement completes the opening batch. The retained handler owns
+    // its captures until END, independently of the original request buffer.
+    void retain(u32 tag, std::function<void(response)> consume) {
+        if (!streams.emplace(tag, std::move(consume)).second)
+            invalid_reply("duplicate stream tag");
+    }
+
+    task<results<>> listen() {
+        flight reader{{}, 0, {}, 1};
+        co_return co_await receive(reader);
     }
 
     task<results<>> exchange(std::span<request> batch, auto consume, bool serial = false) {
@@ -206,7 +208,7 @@ public:
                 co_return {errors::invalid_argument};
         started = true;
         if (next > UINT32_MAX - batch.size()) {
-            if (!active.empty()) co_return {errors::value_too_large};
+            if (!active.empty() || !streams.empty()) co_return {errors::value_too_large};
             next = version + 1;
         }
         flight self{batch, next, std::move(consume), batch.size()};
