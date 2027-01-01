@@ -23,8 +23,6 @@ public:
     opt<directory_entry> next();
 };
 
-void apply_attributes(fio::file &file, bool writable_handle,
-                      u32 flags, u32 options, u32 mode, u32 atime, u32 mtime, u64 size);
 bool management_name(const export_fs::path &name);
 bool management_alias(const export_fs::path &name);
 str wire_path(const export_fs::path &path);

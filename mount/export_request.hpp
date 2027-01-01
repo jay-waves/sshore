@@ -3,6 +3,7 @@
 #include "file_types.hpp"
 #include "sfs.hpp"
 #include <algorithm>
+#include <filesystem>
 
 namespace ssho::export_server {
 namespace code = sfs::code;
@@ -12,13 +13,13 @@ inline void require(bool condition, u32 error = code::malformed) {
     if (!condition) throw failure{error};
 }
 
-inline fs::path relative_path(str_view name) {
+inline std::filesystem::path relative_path(str_view name) {
     if (name.starts_with('/'))
         name.remove_prefix(1);
     if (name.empty())
         name = ".";
     require(name.find_first_of("\\:") == name.npos && !name.contains('\0'), code::denied);
-    fs::path path(std::u8string_view(
+    std::filesystem::path path(std::u8string_view(
         reinterpret_cast<const char8_t *>(name.data()), name.size()));
     require(!path.has_root_path() && std::ranges::find(path, "..") == path.end(), code::denied);
 
@@ -28,7 +29,7 @@ inline fs::path relative_path(str_view name) {
     return path;
 }
 
-inline str mount_relative_name(const fs::path &relative) {
+inline str mount_relative_name(const std::filesystem::path &relative) {
     if (relative == ".") return "/";
     auto bytes = relative.generic_u8string();
     return str("/").append(reinterpret_cast<const char *>(bytes.data()), bytes.size());

@@ -128,6 +128,20 @@ void validate(const sfs::msg::setattr &change) {
     require(change.size <= INT64_MAX, code::failure);
 }
 
+attribute_update attributes_of(const msg::setattr &r) {
+    attribute_update change{};
+    if (r.flags & sfs::attr_size) change.size = r.size;
+    if (r.flags & sfs::attr_mode) change.mode = r.mode;
+    if (r.flags & sfs::attr_times) {
+        if (!(r.options & update::omit_access)) change.atime = r.atime;
+        if (!(r.options & update::omit_write)) change.mtime = r.mtime;
+    }
+    if (r.options & (update::protect | update::unprotect))
+        change.read_only = bool(r.options & update::protect);
+    change.shrink_only = r.options & update::shrink_only;
+    return change;
+}
+
 struct lookup_result {
     opt<str> name;
     opt<fio::metadata> attributes;
@@ -329,7 +343,7 @@ struct filesystem_service {
 
     struct entry {
         file f;
-        u32 access;
+        u32 permissions;
         std::shared_ptr<fio::read_claim> claim;
         alignas(std::atomic_ref<u64>::required_alignment) u64 extent_hint{};
         const selected_root *scope{};
@@ -340,18 +354,18 @@ struct filesystem_service {
 
     // Multiple opens and hard links in this session share a single claim.
     // No registry outlives the last handle. Only the stream owner opens files.
-    std::shared_ptr<fio::read_claim> claim_for(const file &f, bool writing) {
+    std::shared_ptr<fio::read_claim> claim_for(const file &f) {
         if (read_only) return {};
         auto key = f.identity();
         for (const auto &[id, item] : files)
             if (item.claim->key == key && item.claim->owned()) return item.claim;
-        return std::make_shared<fio::read_claim>(key, writing);
+        return std::make_shared<fio::read_claim>(key, f.writable());
     }
 
     entry &file_for(u64 key, u32 permission = 0) {
         auto it = files.find(key);
         require(it != files.end(), code::failure);
-        require(!permission || (it->second.access & permission), code::denied);
+        require(!permission || (it->second.permissions & permission), code::denied);
         return it->second;
     }
 
@@ -387,12 +401,12 @@ struct filesystem_service {
     reply open(msg::open request, const location &loc) {
         const bool prefetch = request.flags & sfs::prefetch;
         const auto flags = request.flags & ~sfs::prefetch;
-        const bool write = flags & sfs::write;
         const auto create = creation_mode(flags);
         require(files.size() < max_handles, code::failure);
-        auto access = write ? fio::access::write : fio::access::read;
+        auto access = flags & sfs::append ? fio::access::append :
+                      flags & sfs::write ? fio::access::write : fio::access::read;
         auto f = fio::open_file(loc.root, loc.path, access, create, (request.mode & 0200) != 0);
-        auto claim = claim_for(f, write);
+        auto claim = claim_for(f);
         if (flags & sfs::truncate) {
             mutation_guard guard(*this, *claim);
             f.resize(0);
@@ -413,7 +427,8 @@ struct filesystem_service {
                 return n && *n == extent ? base + usize(extent) : base;
             });
         }
-        files.emplace(key, entry{std::move(f), flags, std::move(claim), extent, loc.scope});
+        const auto permissions = flags & (sfs::read | sfs::write);
+        files.emplace(key, entry{std::move(f), permissions, std::move(claim), extent, loc.scope});
         return out;
     }
 
@@ -446,24 +461,22 @@ struct filesystem_service {
 
     // Resolve once. Even if a concurrent rename replaces the path, every
     // mutation and the returned snapshot refer to the same opened object.
-    fio::metadata setattr(msg::setattr change) {
-        const bool resize = change.flags & sfs::attr_size;
-        auto apply = [&](file &f, bool writable, const auto &claim) {
+    fio::metadata setattr(const msg::setattr &request) {
+        const auto change = attributes_of(request);
+        auto apply = [&](const file &f, const auto &claim) {
             opt<mutation_guard> guard;
-            if (resize) guard.emplace(*this, *claim);
-            if ((change.options & update::shrink_only) && change.size >= f.size())
-                change.flags &= ~sfs::attr_size;
-            apply_attributes(f, writable, change.flags, change.options,
-                             change.mode & 07777, change.atime, change.mtime, change.size);
+            if (change.size) guard.emplace(*this, *claim);
+            f.setattr(change);
             return f.stat();
         };
-        if (change.options & update::handle) {
-            auto &item = file_for(change.handle, resize ? sfs::write : 0);
-            return apply(item.f, item.access & sfs::write, item.claim);
+        if (request.options & update::handle) {
+            auto &item = file_for(request.handle, change.size ? sfs::write : 0);
+            return apply(item.f, item.claim);
         }
-        auto loc = writable_path(change.path);
-        auto f = fio::open_file(loc.root, loc.path, resize ? fio::access::resize : fio::access::attributes);
-        return apply(f, true, resize ? claim_for(f, true) : nullptr);
+        auto loc = writable_path(request.path);
+        auto mode = change.size ? fio::access::resize : fio::access::attributes;
+        auto f = fio::open_file(loc.root, loc.path, mode);
+        return apply(f, change.size ? claim_for(f) : nullptr);
     }
 
     location writable_path(str_view name) {
@@ -531,7 +544,7 @@ struct filesystem_service {
     void write(msg::write request) {
         auto &item = file_for(request.handle, sfs::write);
         mutation_guard guard(*this, *item.claim);
-        item.f.write(request.offset, request.data.bytes, item.access & sfs::append);
+        item.f.write(request.offset, request.data.bytes);
     }
 
     str scope(msg::scope request) {

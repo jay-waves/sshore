@@ -73,7 +73,8 @@ expected<usize> file::read(u64 offset, std::span<char> buffer) const noexcept {
     return usize(n);
 }
 
-void file::write(u64 offset, str_view data, bool append) const {
+void file::write(u64 offset, str_view data) const {
+    const bool append = mode() == access::append;
     if (!append && (offset > INT64_MAX || data.size() > INT64_MAX - offset))
         throw std::system_error(errors::invalid_argument);
     while (!data.empty()) {
@@ -98,6 +99,25 @@ void file::resize(u64 length) const {
     if (ftruncate(get(), off_t(length))) fail();
 }
 
+void file::setattr(const attribute_update &change) const {
+    if (change.size && (!change.shrink_only || *change.size < size()))
+        resize(*change.size);
+    if (change.read_only) {
+        struct stat current{};
+        if (fstat(get(), &current)) fail();
+        auto before = current.st_mode & 07777u;
+        auto after = *change.read_only ? before & ~0222u : before | 0200u;
+        if (!S_ISDIR(current.st_mode) && before != after && fchmod(get(), after)) fail();
+    } else if (change.mode && fchmod(get(), *change.mode & 07777)) {
+        fail();
+    }
+    if (change.atime || change.mtime) {
+        auto time = [](opt<u32> t) -> timespec { return {t.value_or(0), t ? 0 : UTIME_OMIT}; };
+        const timespec times[] = {time(change.atime), time(change.mtime)};
+        if (futimens(get(), times)) fail();
+    }
+}
+
 void file::sync() const {
     if (fsync(get())) fail();
 }
@@ -116,7 +136,7 @@ owner open_child(const dir &root, const std::filesystem::path &name, access mode
         how.flags = O_CLOEXEC | O_PATH;
     else if (mode == access::enumerate)
         how.flags |= O_DIRECTORY;
-    else if (mode == access::write || mode == access::resize)
+    else if (writable(mode))
         how.flags |= O_RDWR;
     if (create == creation::only_if_not_exist || create == creation::if_needed) {
         how.flags |= O_CREAT;
@@ -128,7 +148,7 @@ owner open_child(const dir &root, const std::filesystem::path &name, access mode
     if (fd < 0)
         throw std::system_error(errno, std::generic_category());
     owner result(fd);
-    if (mode == access::read || mode == access::write || mode == access::resize) {
+    if (mode == access::read || writable(mode)) {
         struct statx st{};
         if (statx(fd, "", AT_EMPTY_PATH, STATX_TYPE, &st))
             throw std::system_error(errno, std::generic_category());

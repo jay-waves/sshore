@@ -62,7 +62,8 @@ expected<usize> file::read(u64 offset, std::span<char> buffer) const noexcept {
     return n;
 }
 
-void file::write(u64 offset, str_view data, bool append) const {
+void file::write(u64 offset, str_view data) const {
+    const bool append = mode() == access::append;
     if (!append && (offset > INT64_MAX || data.size() > INT64_MAX - offset))
         throw std::system_error(errors::invalid_argument);
     while (!data.empty()) {
@@ -86,6 +87,40 @@ void file::resize(u64 length) const {
     FILE_END_OF_FILE_INFO info{};
     info.EndOfFile.QuadPart = length;
     if (!SetFileInformationByHandle(get(), FileEndOfFileInfo, &info, sizeof info)) fail();
+}
+
+void file::setattr(const attribute_update &change) const {
+    owner reopened;
+    if (!writable() && mode() != access::attributes) {
+        auto h = ReOpenFile(get(), FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0);
+        if (h == INVALID_HANDLE_VALUE) fail();
+        reopened.reset(h);
+    }
+    const HANDLE handle = reopened ? reopened.get() : get();
+    FILE_BASIC_INFO info{};
+    if (change.mode || change.read_only) {
+        FILE_BASIC_INFO current{};
+        if (!GetFileInformationByHandleEx(handle, FileBasicInfo, &current, sizeof current)) fail();
+        if (!(current.FileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            auto attrs = current.FileAttributes & ~(FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_READONLY);
+            if (change.read_only ? *change.read_only : !(*change.mode & 0222))
+                attrs |= FILE_ATTRIBUTE_READONLY;
+            info.FileAttributes = attrs ? attrs : FILE_ATTRIBUTE_NORMAL;
+        }
+    }
+    if (change.size && (!change.shrink_only || *change.size < size())) {
+        resize(*change.size);
+        // Windows can defer the automatic timestamp update until handle close.
+        FILETIME now;
+        GetSystemTimeAsFileTime(&now);
+        info.LastWriteTime = {now.dwLowDateTime, static_cast<LONG>(now.dwHighDateTime)};
+    }
+    auto ticks = [](u32 seconds) { return (seconds + 11644473600LL) * 10000000; };
+    if (change.atime) info.LastAccessTime.QuadPart = ticks(*change.atime);
+    if (change.mtime) info.LastWriteTime.QuadPart = ticks(*change.mtime);
+    if ((info.FileAttributes || info.LastWriteTime.QuadPart || info.LastAccessTime.QuadPart) &&
+        !SetFileInformationByHandle(handle, FileBasicInfo, &info, sizeof info)) fail();
 }
 
 void file::sync() const {
@@ -124,6 +159,7 @@ owner open_child(const dir &root, const std::filesystem::path &input, access mod
         rights |= FILE_LIST_DIRECTORY | FILE_TRAVERSE;
         flags |= FILE_DIRECTORY_FILE;
         break;
+    case access::append:
     case access::write:
         rights |= FILE_GENERIC_WRITE;
         [[fallthrough]];

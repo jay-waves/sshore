@@ -1,5 +1,6 @@
 #pragma once
 
+#include "file_types.hpp"
 #include "mount_types.hpp"
 #include <map>
 #include <stop_token>
@@ -12,13 +13,6 @@ using file_id = u64;
 struct filesystem_space {
     u64 f_bsize, f_frsize, f_blocks, f_bfree, f_bavail;
     u64 f_files, f_ffree, f_favail, f_namemax;
-};
-
-struct attribute_update {
-    opt<u64> size;
-    opt<u32> mode, atime, mtime;
-    opt<bool> read_only;
-    bool shrink_only{};
 };
 
 class mount_client {

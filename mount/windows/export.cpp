@@ -4,7 +4,7 @@
 #include <tuple>
 #include "export_digest.hpp"
 #include "export_watch.hpp"
-#include "sfs.hpp"
+#include "mount_protocol.hpp"
 #include <ios>
 #include <atomic>
 #include <boost/capy/ex/async_waker.hpp>
@@ -146,50 +146,6 @@ opt<directory_entry> directory_cursor::next() {
         return directory_entry{impl->utf8, u64(item.EndOfFile.QuadPart), fio::windows_mode(item.FileAttributes),
                                seconds(item.LastAccessTime), seconds(item.LastWriteTime)};
     }
-}
-
-void apply_attributes(fio::file &file, bool writable_handle, u32 flags, u32 options,
-                      u32 mode, u32 atime, u32 mtime, u64 size) {
-    wil::unique_hfile attributes;
-    if (!writable_handle) {
-        attributes.reset(ReOpenFile(file.get(), FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
-                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0));
-        if (!attributes)
-            throw std::system_error(GetLastError(), std::system_category());
-    }
-    const HANDLE handle = writable_handle ? file.get() : attributes.get();
-    FILE_BASIC_INFO info{};
-    if ((flags & sfs::attr_mode) || (options & (update::protect | update::unprotect))) {
-        try {
-            info = wil::GetFileInfo<FileBasicInfo>(handle);
-        } catch (const wil::ResultException &error) {
-            throw_system_error(error);
-        }
-        DWORD attrs = info.FileAttributes;
-        info = {};
-        if (!(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
-            attrs &= ~(FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_READONLY);
-            if ((options & update::protect) || (!(options & update::unprotect) && !(mode & 0222)))
-                attrs |= FILE_ATTRIBUTE_READONLY;
-            info.FileAttributes = attrs ? attrs : FILE_ATTRIBUTE_NORMAL;
-        }
-    }
-    if (flags & sfs::attr_size) {
-        file.resize(size);
-        // Windows can defer the automatic timestamp update until handle close.
-        FILETIME now;
-        GetSystemTimeAsFileTime(&now);
-        info.LastWriteTime = {now.dwLowDateTime, static_cast<LONG>(now.dwHighDateTime)};
-    }
-    if (flags & sfs::attr_times) {
-        if (!(options & update::omit_access))
-            info.LastAccessTime.QuadPart = (atime + 11644473600LL) * 10000000;
-        if (!(options & update::omit_write))
-            info.LastWriteTime.QuadPart = (mtime + 11644473600LL) * 10000000;
-    }
-    if ((info.FileAttributes || info.LastWriteTime.QuadPart || info.LastAccessTime.QuadPart) &&
-        !SetFileInformationByHandle(handle, FileBasicInfo, &info, sizeof info))
-        throw std::system_error(GetLastError(), std::system_category());
 }
 
 bool management_name(const export_fs::path &name) { return hidden_root_name(name.native()); }

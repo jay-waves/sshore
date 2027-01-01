@@ -134,6 +134,28 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     });
     if (listed) co_return {listed};
     check(found && pages > 1 && entries == 2049);
+
+    request append_open = msg::open{sfs::write | sfs::append, 0644, "moved"};
+    auto [reopened] = co_await peer.exchange({&append_open, 1}, [&](u32, response r) {
+        check(r.kind == sfs::result::snapshot);
+        handle = r.number<u64>();
+        check(r.attributes().size == 37);
+        r.finish();
+    });
+    if (reopened) co_return {reopened};
+    batch.clear();
+    batch.push_back(write_at(handle, 0, "x"));
+    batch.emplace_back(msg::setattr{.options = update::handle | update::shrink_only,
+                                    .handle = handle, .flags = attr_size, .size = 100});
+    batch.push_back(read_at(handle, 0, 1));
+    batch.emplace_back(msg::close{handle});
+    auto [appended] = co_await peer.exchange(batch, [](u32 i, response r) {
+        if (i == 2) return status(r, code::denied);
+        if (i != 1) return status(r);
+        check(r.kind == sfs::result::snapshot && r.attributes().size == 38);
+        r.finish();
+    });
+    if (appended) co_return {appended};
     batch.clear();
     batch.emplace_back(msg::rename{0, "moved", "../outside"});
     batch.emplace_back(msg::remove{0, "moved"});
