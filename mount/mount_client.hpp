@@ -8,7 +8,6 @@
 namespace ssho {
 class ssh_channel_stream;
 class mount_loop;
-using file_id = u64;
 
 struct filesystem_space {
     u64 f_bsize, f_frsize, f_blocks, f_bfree, f_bavail;
@@ -21,6 +20,26 @@ class mount_client {
     void initialize(str_view name, str_view key);
 
 public:
+    // The session outlives its files. Explicit close reports CLUNK errors.
+    class file {
+        friend class mount_client;
+        state *impl{};
+        u64 handle{};
+
+    public:
+        file() = default;
+        file(file &&) noexcept;
+        ~file();
+        explicit operator bool() const { return handle != 0; }
+        int stat(attrs &);
+        int setattr(attribute_update, attrs *updated = nullptr);
+        int read(u64, char *, size_t);
+        int write(u64, const char *, size_t);
+        int sync();
+        int try_lock(lock_type, u64 start = 0, u64 length = 0);
+        int close();
+    };
+
     using list_result = expected<directory_snapshot, int>;
     ~mount_client();
     mount_client(mount_loop &, ssh_channel_stream &, const str &, bool writable, str_view scope);
@@ -36,31 +55,20 @@ public:
     bool read_write() const;
     expected<entry, int> resolve(const str &);
     int stat(str_view, attrs &);
-    int fstat(file_id, attrs &);
     int readlink(const char *, char *, size_t);
     list_result list(const str &);
     void start_prefetch();
     void stop_prefetch();
     u64 metadata_epoch();
     int check_empty(const str &);
-    int walk(file_id base, str_view, file_id &);
-    int openat(file_id base, str_view, file_id &, int flags = 0, unsigned mode = 0,
-               attrs *opened = nullptr);
-    int open(str_view path, file_id &file, int flags = 0, unsigned mode = 0, attrs *opened = nullptr) {
-        return openat(0, path, file, flags, mode, opened);
-    }
+    int walk(str_view, file &);
+    int open(str_view, file &, int flags = 0, unsigned mode = 0, attrs *opened = nullptr);
     expected<bool, int> match_sha256(const str &, const arr<u8, 32> &);
     int space(filesystem_space &);
-    int write(file_id, u64, const char *, size_t);
-    int sync(file_id);
-    int try_lock(file_id, lock_type, u64 start = 0, u64 length = 0);
     int mkdir(const char *, unsigned);
     int remove(const char *, bool directory);
     int rename(const char *, const char *, bool replace);
     int setattr(str_view, attribute_update, attrs *updated = nullptr);
-    int fsetattr(file_id, attribute_update, attrs *updated = nullptr);
-    int read(file_id, u64, char *, size_t);
-    void close(file_id);
 };
 struct mount_lifetime {
     mount_loop &loop;

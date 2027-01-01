@@ -53,17 +53,10 @@ NTSTATUS status(int rc) {
     return rc ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS;
 }
 
-struct remote_file {
-    mount_client &owner;
-    file_id id{};
-    explicit remote_file(mount_client &remote) : owner(remote) {}
-    ~remote_file() { if (id) owner.close(id); }
-};
-
 // The pool owns one reference. Expiry and watch invalidation cannot rebind
 // a WinFsp file that still owns its own reference.
 class metadata_pool {
-    using lease = arc<remote_file>;
+    using lease = arc<mount_client::file>;
     struct item {
         str path;
         lease file;
@@ -88,11 +81,7 @@ class metadata_pool {
                 changed.wait_until(lock, stop, next, [] { return false; });
                 continue;
             }
-            auto file = std::move(entries.front().file);
             entries.pop_front();
-            lock.unlock();
-            file.reset();
-            lock.lock();
         }
     }
 
@@ -100,8 +89,6 @@ class metadata_pool {
     explicit metadata_pool(mount_client &owner) : remote(owner) {}
 
     int acquire(const str &path, lease &out) {
-        // Releasing the last reference can issue a CLOSE RPC. Do it after unlocking.
-        opt<std::list<item>> retired;
         std::lock_guard lock(mutex);
         const auto current = remote.metadata_epoch();
         const auto now = steady_clock::now();
@@ -111,17 +98,14 @@ class metadata_pool {
         } else {
             while (first != entries.end() && first->expires <= now) ++first;
         }
-        if (first != entries.begin()) {
-            auto &stale = retired.emplace();
-            stale.splice(stale.end(), entries, entries.begin(), first);
-        }
+        entries.erase(entries.begin(), first);
         epoch = current;
         if (auto it = std::ranges::find(entries, path, &item::path); it != entries.end()) {
             out = it->file;
             return 0;
         }
-        auto file = std::make_shared<remote_file>(remote);
-        if (int rc = remote.walk(0, path, file->id))
+        auto file = std::make_shared<mount_client::file>();
+        if (int rc = remote.walk(path, *file))
             return rc;
         out = std::move(file);
         if (entries.size() < 64) {
@@ -140,8 +124,8 @@ struct context {
     struct opened {
         str path;
         std::mutex init;
-        file_id handle{};
-        arc<remote_file> metadata;
+        mount_client::file handle;
+        arc<mount_client::file> metadata;
         bool directory{}, writable{}, append_only{};
     };
 
@@ -166,17 +150,15 @@ struct context {
             if (!info.directory && dir)
                 return STATUS_NOT_A_DIRECTORY;
         }
-        file->path = std::move(path);
         file->directory = info.directory;
         file->writable = write && !info.directory;
         file->append_only = write == FILE_APPEND_DATA;
         constexpr auto query = FILE_READ_ATTRIBUTES | FILE_READ_EA | READ_CONTROL | SYNCHRONIZE;
         if (!remote.read_write() && !info.directory && !info.symlink &&
             (r.access & FILE_READ_ATTRIBUTES) && !(r.access & ~query)) {
-            if (int rc = pool.acquire(file->path, file->metadata))
+            if (int rc = pool.acquire(path, file->metadata))
                 return status(rc);
-            file->handle = file->metadata->id;
-            if (int rc = remote.fstat(file->handle, info))
+            if (int rc = file->metadata->stat(info))
                 return status(rc);
         } else if (!info.directory && (create || write || (remote.read_write() &&
             (r.access & (FILE_READ_DATA | FILE_WRITE_ATTRIBUTES))))) {
@@ -185,8 +167,10 @@ struct context {
                 flags |= O_APPEND;
             if (create)
                 flags |= O_CREAT | O_EXCL;
-            if (int rc = remote.open(file->path, file->handle, flags, 0666, &info))
+            if (int rc = remote.open(path, file->handle, flags, 0666, &info))
                 return status(rc);
+        } else {
+            file->path = std::move(path);
         }
         r.info = describe(info, remote.read_write());
         *slot = file.release();
@@ -203,13 +187,13 @@ struct context {
             attribute_update change{};
             change.size = r.offset;
             change.shrink_only = r.options != 0;
-            if (int rc = remote.fsetattr(file.handle, change, &info))
+            if (int rc = file.handle.setattr(change, &info))
                 return status(rc);
             r.info = describe(info, true);
             return STATUS_SUCCESS;
         }
         if (r.options && !file.append_only) {
-            if (int rc = remote.fstat(file.handle, info))
+            if (int rc = file.handle.stat(info))
                 return status(rc);
         }
         if (file.append_only && r.options != 1)
@@ -223,7 +207,7 @@ struct context {
             }
             r.length = UINT32(std::min<UINT64>(r.length, info.filesize - r.offset));
         }
-        int n = remote.write(file.handle, r.offset, static_cast<const char *>(r.buffer), r.length);
+        int n = file.handle.write(r.offset, static_cast<const char *>(r.buffer), r.length);
         if (n < 0)
             return status(n);
         r.transferred = n;
@@ -232,7 +216,8 @@ struct context {
 
     NTSTATUS refresh(request &r, opened &file) {
         attrs info{};
-        int rc = file.handle ? remote.fstat(file.handle, info) : remote.stat(file.path, info);
+        auto &handle = file.metadata ? *file.metadata : file.handle;
+        int rc = handle ? handle.stat(info) : remote.stat(file.path, info);
         if (!rc)
             r.info = describe(info, remote.read_write());
         return status(rc);
@@ -282,7 +267,7 @@ struct context {
                 return STATUS_FILE_DELETED;
             r.name = nullptr;
         }
-        if (r.name && r.op != op::List && !file->handle)
+        if (r.name && r.op != op::List && !file->metadata && !file->handle)
             file->path = path_of(r.name);
         if (r.op == op::SetBasic) {
             if (!remote.read_write())
@@ -304,7 +289,7 @@ struct context {
             if (!convert(r.offset, change.atime) || !convert(r.writeTime, change.mtime))
                 return STATUS_INVALID_PARAMETER;
             attrs info{};
-            int rc = file->handle ? remote.fsetattr(file->handle, change, &info)
+            int rc = file->handle ? file->handle.setattr(change, &info)
                                   : remote.setattr(file->path, change, &info);
             if (rc)
                 return status(rc);
@@ -315,7 +300,7 @@ struct context {
             return update(r, *file);
         if (r.op == op::GetInfo || r.op == op::Flush) {
             if (r.op == op::Flush && file->writable) {
-                if (int rc = remote.sync(file->handle))
+                if (int rc = file->handle.sync())
                     return status(rc);
             }
             return refresh(r, *file);
@@ -324,9 +309,7 @@ struct context {
             // The bridge takes file.io exclusively for Close, including forced unmount.
             box<opened> owned(file);
             *slot = nullptr;
-            if (owned->handle && !owned->metadata)
-                remote.close(owned->handle);
-            return STATUS_SUCCESS;
+            return status(owned->handle.close());
         }
         if (r.op == op::read) {
             if (file->metadata)
@@ -340,7 +323,7 @@ struct context {
                         return status(rc);
                 }
             }
-            int n = remote.read(file->handle, r.offset, static_cast<char *>(r.buffer), r.length);
+            int n = file->handle.read(r.offset, static_cast<char *>(r.buffer), r.length);
             if (n < 0)
                 return status(n);
             r.transferred = n;

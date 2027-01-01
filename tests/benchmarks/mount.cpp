@@ -51,12 +51,12 @@ operation_type select_operation(str_view name) {
         };
     if (name == "open-small-read" || name == "ro-open-small-read")
         return [](mount_client &remote, usize) {
-            file_id small{};
+            mount_client::file small{};
             char data[14]{};
-            if (remote.open("/item", small) || remote.read(small, 0, data, sizeof(data)) != 14 ||
+            if (remote.open("/item", small) || small.read(0, data, sizeof(data)) != 14 ||
                 str_view(data, 14) != "short document")
                 throw std::runtime_error("invalid small read");
-            remote.close(small);
+            small.close();
         };
     throw std::invalid_argument("unknown mount benchmark");
 }
@@ -110,11 +110,11 @@ void measure(mount_client &remote, str_view scenario, usize count, bool solo) {
     if (scenario.contains("watch") &&
         (remote.stat("/item", info) || info.filesize))
         throw std::runtime_error("missing directory subscription");
-    file_id file{};
+    mount_client::file file{};
     if (remote.open("/bulk", file))
         throw std::runtime_error("cannot open bulk file after watch");
     str buffer(2 << 20, 0);
-    auto read = [&] { return remote.read(file, 0, buffer.data(), buffer.size()) == int(buffer.size()); };
+    auto read = [&] { return file.read(0, buffer.data(), buffer.size()) == int(buffer.size()); };
     if (scenario == "bulk" || scenario == "sequential" || scenario == "ro-sequential") {
         str expected(buffer.size(), 0);
         if (!std::ifstream("bulk", std::ios::binary).read(expected.data(), expected.size()))
@@ -123,7 +123,7 @@ void measure(mount_client &remote, str_view scenario, usize count, bool solo) {
             const int page = scenario == "bulk" ? int(expected.size()) : 4096;
             str actual(expected.size(), 0);
             for (usize pos = 0; pos < actual.size(); pos += page)
-                if (remote.read(file, pos, actual.data() + pos, page) != page)
+                if (file.read(pos, actual.data() + pos, page) != page)
                     throw std::runtime_error("short sequential read");
             if (actual != expected) throw std::runtime_error("incorrect sequential data");
         });
@@ -131,7 +131,7 @@ void measure(mount_client &remote, str_view scenario, usize count, bool solo) {
         const auto operation = select_operation(scenario);
         measure_load(scenario, count, solo, read, [&](usize i) { operation(remote, i); });
     }
-    remote.close(file);
+    file.close();
 }
 
 // One session per process. Both transports charge the same bytes to the download.

@@ -49,11 +49,11 @@ void probe_watch(mount_client &remote, str_view scenario) {
         std::this_thread::sleep_for(2ms);
     }
 
-    file_id file{};
+    mount_client::file file{};
     str buffer(2 << 20, 0);
-    if (remote.open("/bulk", file) || remote.read(file, 0, buffer.data(), buffer.size()) != int(buffer.size()) ||
+    if (remote.open("/bulk", file) || file.read(0, buffer.data(), buffer.size()) != int(buffer.size()) ||
         !std::ranges::all_of(buffer, [](char c) { return c == 0; }))
         throw std::runtime_error("corrupt pipelined read after notification");
-    remote.close(file);
+    file.close();
 }
 } // namespace ssho

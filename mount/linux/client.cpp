@@ -41,19 +41,19 @@ static struct stat describe(const attrs &info) {
     return st;
 }
 
-static file_id handle(fuse_file_info *fi) {
-    return fi->fh;
+static mount_client::file *handle(fuse_file_info *fi) {
+    return reinterpret_cast<mount_client::file *>(fi->fh);
 }
 
 static int set_attributes(const char *path, fuse_file_info *fi, attribute_update change) {
-    return fi && fi->fh ? remote().fsetattr(handle(fi), change) : remote().setattr(path, change);
+    return fi && fi->fh ? handle(fi)->setattr(change) : remote().setattr(path, change);
 }
 
 static int open_file(const char *path, fuse_file_info *fi, int flags, mode_t mode) {
-    file_id file{};
-    if (int rc = remote().open(path, file, flags, mode & 0777))
+    auto file = std::make_unique<mount_client::file>();
+    if (int rc = remote().open(path, *file, flags, mode & 0777))
         return rc;
-    fi->fh = file;
+    fi->fh = reinterpret_cast<uintptr_t>(file.release());
     return 0;
 }
 
@@ -62,10 +62,10 @@ static void enable_writes(fuse_operations &ops) {
         return open_file(path, fi, fi->flags | O_CREAT | O_EXCL, mode);
     };
     ops.write = [](const char *, const char *data, size_t size, off_t offset, fuse_file_info *fi) {
-        return remote().write(handle(fi), offset, data, size);
+        return handle(fi)->write(offset, data, size);
     };
     ops.fsync = [](const char *, int, fuse_file_info *fi) {
-        return remote().sync(handle(fi));
+        return handle(fi)->sync();
     };
     ops.truncate = [](const char *path, off_t size, fuse_file_info *fi) {
         if (size < 0) return -EINVAL;
@@ -143,7 +143,7 @@ int serve_mount(mount_client &mount, mount_lifetime &lifetime) {
     };
     ops.getattr = [](const char *path, struct stat *st, fuse_file_info *fi) {
         attrs info{};
-        int rc = fi && fi->fh ? remote().fstat(handle(fi), info) : remote().stat(path, info);
+        int rc = fi && fi->fh ? handle(fi)->stat(info) : remote().stat(path, info);
         if (rc)
             return rc;
         *st = describe(info);
@@ -185,11 +185,11 @@ int serve_mount(mount_client &mount, mount_lifetime &lifetime) {
         return open_file(path, fi, flags, 0);
     };
     ops.read = [](const char *, char *out, size_t size, off_t offset, fuse_file_info *fi) {
-        return remote().read(handle(fi), offset, out, size);
+        return handle(fi)->read(offset, out, size);
     };
     ops.release = [](const char *, fuse_file_info *fi) {
-        remote().close(handle(fi));
-        return 0;
+        box<mount_client::file> file(handle(fi));
+        return file->close();
     };
     char name[] = "ssho-mount", ro[] = "-oro";
     char rw[] = "-orw,attr_timeout=0,entry_timeout=0,negative_timeout=0";

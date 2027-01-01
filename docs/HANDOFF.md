@@ -1,21 +1,20 @@
 # Handoff — shoreFS client interfaces
 
 [SFS v6](sfs.md) already distinguishes request tags, session fids and object qids.
-The next change is on the client. [mount_client::state](../mount/mount_client.cpp)
-still coordinates path routing, open files, caching, watches and transport.
+[mount_client::file](../mount/mount_client.hpp) owns a single fid. WALK and OPENAT
+populate a move-only file. FUSE and WinFsp use it for attributes, I/O and close.
+Name-only requests still use stat and setattr without a temporary WALK/CLUNK.
 
-## First change — follow one open file
+## Follow one open file
 
-The adapters now use fstat and fsetattr for existing fids, including size changes.
-Keep stat and setattr for name-only requests so they need no temporary WALK/CLUNK.
+Explicit close reports RPC errors. Destruction queues unclosed fids for batched
+release before the next WALK or OPENAT. Disconnect releases the rest. Inline
+reads retain the OPENAT piggyback. The session must outlive its files.
+
 WinFsp consumes OPENAT attributes directly. Read-only data opens can still defer
 OPENAT until first read, so a rename before that read can change the lookup.
-
-Start with OPENAT → GETATTR → READ → CLUNK. Return a move-only open file from
-[openat](../mount/mount_client.cpp) to the platform adapter. Give it ownership of
-the fid and per-open read state. Make stat, read, write, sync and lock operate on it.
-Keep explicit close for error reporting. Destruction must never wait for network I/O.
-Preserve deferred CLUNK for inline reads and release each fid exactly once.
+Sequential progress still lives in the shared read windows keyed by fid.
+Preserve lease expiry and invalidation when changing ownership of that state.
 
 Use the following ownership boundaries as the migration guide. Introduce each type
 when moving its state and callers together.

@@ -31,6 +31,7 @@ namespace ssho {
 namespace {
 using namespace std::chrono_literals;
 namespace msg = sfs::msg;
+using file_id = sfs::fid;
 using sfs::op;
 using sfs::request;
 using sfs::response;
@@ -226,6 +227,10 @@ struct mount_client::state {
     read_cache<file_id> reads;
     sfs::fid next_fid{1};
     file_id inline_file{}, pending_close{};
+    std::mutex retired_mutex;
+    vec<file_id> retired;
+    void drain_retired();
+    bool release(file_id);
     vec<sfs::request> transfers;
     str encoded_write;
     // Stop prefetch workers before releasing the session they use.
@@ -745,8 +750,8 @@ int mount_client::stat(str_view path, attrs &info) {
     return impl->attributes({0, path}, info);
 }
 
-int mount_client::fstat(file_id file, attrs &info) {
-    return impl->attributes({file, {}}, info);
+int mount_client::file::stat(attrs &info) {
+    return handle ? impl->attributes({handle, {}}, info) : -EBADF;
 }
 
 int mount_client::readlink(const char *path, char *out, size_t capacity) {
@@ -837,14 +842,17 @@ int mount_client::state::read_directory(const str &path, listing *items, std::st
     return !items && found ? -ENOTEMPTY : 0;
 }
 
-int mount_client::walk(file_id base, str_view path, file_id &handle) {
+int mount_client::walk(str_view path, file &out) {
+    if (out) return -EBUSY;
     auto guard = impl->queue.acquire();
-    auto subscription = base ? std::nullopt : impl->watch(mount_parent(path));
+    impl->drain_retired();
+    const auto parent = mount_parent(path);
+    auto subscription = impl->watch(parent);
     const auto epoch = impl->generation;
     const auto id = impl->next_fid++;
     opt<attrs> info;
-    auto target = base ? state::address{base, path} : impl->locate(path);
-    if (!base && target.path.starts_with('/')) target.path.remove_prefix(1);
+    auto target = impl->locate(path);
+    if (target.path.starts_with('/')) target.path.remove_prefix(1);
     bool partial{};
     int rc = impl->call(std::move(subscription), msg::walk{target.base, id, target.path},
                         [&](u32, response &r) {
@@ -859,31 +867,34 @@ int mount_client::walk(file_id base, str_view path, file_id &handle) {
         impl->call(msg::clunk{id});
         return -EOPNOTSUPP;
     }
-    if (!base && !impl->writable && epoch == impl->generation) impl->cache.remember_file(id, *info);
-    if (!base && impl->watches) impl->handle_dirs.emplace(id, mount_parent(path));
-    handle = id;
+    if (!impl->writable && epoch == impl->generation) impl->cache.remember_file(id, *info);
+    if (impl->watches) impl->handle_dirs.emplace(id, parent);
+    out.impl = impl.get();
+    out.handle = id;
     return 0;
 }
 
-int mount_client::openat(file_id base, str_view path, file_id &handle, int flags, unsigned mode,
-                         attrs *opened) {
+int mount_client::open(str_view path, file &out, int flags, unsigned mode, attrs *opened) {
     if (!impl->writable && flags != O_RDONLY) return -EROFS;
+    if (out) return -EBUSY;
     auto guard = impl->queue.acquire();
+    impl->drain_retired();
+    const auto parent = mount_parent(path);
     if (flags & O_TRUNC) impl->invalidate_reads();
-    auto subscription = base ? std::nullopt : impl->watch(mount_parent(path));
+    auto subscription = impl->watch(parent);
     const auto epoch = impl->generation;
     u32 access = flags & O_RDWR ? sfs::read | sfs::write : flags & O_WRONLY ? sfs::write : sfs::read;
     if (flags & O_CREAT) access |= sfs::create;
     if (flags & O_EXCL) access |= sfs::exclusive;
     if (flags & O_TRUNC) access |= sfs::truncate;
     if (flags & O_APPEND) access |= sfs::append;
-    const auto file = impl->next_fid++;
+    const auto id = impl->next_fid++;
     opt<attrs> info;
-    const bool preload = !base && (!impl->writable || (impl->leases && access == sfs::read));
+    const bool preload = !impl->writable || (impl->leases && access == sfs::read);
     const auto expiry = steady_clock::now() + read_lease;
     if (preload) access |= sfs::prefetch;
-    auto target = base ? state::address{base, path} : impl->locate(path);
-    msg::openat req{target.base, file, access, mode, target.path, preload ? impl->pending_close : 0};
+    auto target = impl->locate(path);
+    msg::openat req{target.base, id, access, mode, target.path, preload ? impl->pending_close : 0};
     if (preload) impl->pending_close = 0;
     int rc = impl->call(std::move(subscription), std::move(req), [&](u32, response &r) {
         info = describe(r);
@@ -893,23 +904,24 @@ int mount_client::openat(file_id base, str_view path, file_id &handle, int flags
                 throw std::runtime_error("invalid inline file");
             if (impl->leases) {
                 if (impl->accept_grant(version) && steady_clock::now() < expiry)
-                    impl->reads.publish(file, 0, vec<char>(r.body.begin(), r.body.end()), 0, expiry);
+                    impl->reads.publish(id, 0, vec<char>(r.body.begin(), r.body.end()), 0, expiry);
             } else if (epoch == impl->generation) {
-                impl->reads.remember(file, 0, r.body);
-                impl->inline_file = file;
+                impl->reads.remember(id, 0, r.body);
+                impl->inline_file = id;
             }
             r.body = {};
         }
     });
     if (rc) return rc;
     if (!info || info->directory) {
-        impl->call(msg::clunk{file});
+        impl->call(msg::clunk{id});
         return info ? -EISDIR : -EOPNOTSUPP;
     }
-    if (!base && !impl->writable && epoch == impl->generation) impl->cache.remember_file(file, *info);
-    if (!base && impl->watches) impl->handle_dirs.emplace(file, mount_parent(path));
+    if (!impl->writable && epoch == impl->generation) impl->cache.remember_file(id, *info);
+    if (impl->watches) impl->handle_dirs.emplace(id, parent);
     if (opened) *opened = *info;
-    handle = file;
+    out.impl = impl.get();
+    out.handle = id;
     return 0;
 }
 
@@ -935,15 +947,17 @@ int mount_client::space(filesystem_space &out) {
     return 0;
 }
 
-int mount_client::sync(file_id handle) {
+int mount_client::file::sync() {
+    if (!handle) return -EBADF;
     auto guard = impl->queue.acquire();
     return impl->call(msg::fsync{handle});
 }
 
-int mount_client::try_lock(file_id file, lock_type type, u64 start, u64 length) {
+int mount_client::file::try_lock(lock_type type, u64 start, u64 length) {
+    if (!handle) return -EBADF;
     auto guard = impl->queue.acquire();
     bool blocked{};
-    int rc = impl->call(msg::lock{file, u8(type), start, length}, [&](u32, response &r) {
+    int rc = impl->call(msg::lock{handle, u8(type), start, length}, [&](u32, response &r) {
         blocked = r.number<u8>() != 0;
     });
     return rc ? rc : blocked ? -EAGAIN : 0;
@@ -975,8 +989,8 @@ int mount_client::setattr(str_view path, attribute_update change, attrs *updated
     return impl->update_attributes({0, path}, change, updated);
 }
 
-int mount_client::fsetattr(file_id file, attribute_update change, attrs *updated) {
-    return impl->update_attributes({file, {}}, change, updated);
+int mount_client::file::setattr(attribute_update change, attrs *updated) {
+    return handle ? impl->update_attributes({handle, {}}, change, updated) : -EBADF;
 }
 
 int mount_client::state::update_attributes(address object, attribute_update change, attrs *updated) {
@@ -1009,17 +1023,54 @@ int mount_client::state::update_attributes(address object, attribute_update chan
     return 0;
 }
 
-void mount_client::close(file_id handle) {
+mount_client::file::file(file &&other) noexcept
+    : impl(other.impl), handle(std::exchange(other.handle, 0)) {}
+
+mount_client::file::~file() {
+    if (!handle) return;
+    // Never wait for session admission or network I/O during unwinding.
+    std::lock_guard lock(impl->retired_mutex);
+    impl->retired.push_back(handle);
+}
+
+int mount_client::file::close() {
+    if (!handle) return 0;
     auto guard = impl->queue.acquire();
-    impl->handle_dirs.erase(handle);
-    impl->cache.forget(handle);
-    impl->reads.forget(handle);
-    // At most one read-only handle survives until the next OPEN or disconnect.
-    if (handle && handle == impl->inline_file && !impl->pending_close) {
-        impl->pending_close = handle;
-        return;
+    const auto id = std::exchange(handle, 0);
+    return impl->release(id) ? impl->call(msg::clunk{id}) : 0;
+}
+
+// Drain before allocating another fid. Disconnect releases any remaining fids.
+void mount_client::state::drain_retired() {
+    vec<file_id> files;
+    {
+        std::lock_guard lock(retired_mutex);
+        files.swap(retired);
     }
-    impl->call(msg::clunk{handle});
+    if (files.empty()) return;
+    const auto limit = over_ssh() ? sfs::window : 8u;
+    transfers.clear();
+    auto flush = [&] {
+        exchange(transfers, [](u32, response &r) { (void)status(r); });
+        transfers.clear();
+    };
+    for (auto id : files) {
+        if (release(id)) transfers.emplace_back(msg::clunk{id});
+        if (transfers.size() == limit) flush();
+    }
+    if (!transfers.empty()) flush();
+}
+
+// Return whether a standalone CLUNK is needed. Inline reads piggyback on OPENAT.
+bool mount_client::state::release(file_id handle) {
+    handle_dirs.erase(handle);
+    cache.forget(handle);
+    reads.forget(handle);
+    if (handle == inline_file && !pending_close) {
+        pending_close = handle;
+        return false;
+    }
+    return true;
 }
 
 namespace {
@@ -1137,7 +1188,8 @@ void mount_client::state::invalidate_reads() {
     reads.clear();
 }
 
-int mount_client::write(file_id handle, u64 offset, const char *data, size_t size) {
+int mount_client::file::write(u64 offset, const char *data, size_t size) {
+    if (!handle) return -EBADF;
     if (!impl->writable)
         return -EROFS;
     size_t done = 0;
@@ -1153,7 +1205,8 @@ int mount_client::write(file_id handle, u64 offset, const char *data, size_t siz
     return static_cast<int>(done);
 }
 
-int mount_client::read(file_id handle, u64 offset, char *out, size_t size) {
+int mount_client::file::read(u64 offset, char *out, size_t size) {
+    if (!handle) return -EBADF;
     auto guard = impl->queue.acquire(size > 4096);
     if (!impl->apply_changes())
         return -EIO;
