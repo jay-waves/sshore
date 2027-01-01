@@ -45,7 +45,7 @@ mount_pipes::mount_pipes(csio::io_context &ctx, bool scopes, std::uintptr_t stop
     attach(state_->output, STDOUT_FILENO);
     if (stop_pipe) {
         attach(state_->lease, static_cast<int>(stop_pipe));
-        // Arm before HELLO so lease EOF also interrupts a stalled handshake.
+        // Arm before VERSION so lease EOF also interrupts a stalled handshake.
         capy::run_async(ctx.get_executor(), shutdown_.get_token())(watch_lease());
     }
 }

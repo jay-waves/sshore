@@ -35,6 +35,7 @@ static struct stat describe(const attrs &info) {
     st.st_uid = uid;
     st.st_gid = gid;
     st.st_nlink = 1;
+    st.st_ino = info.id.path;
     st.st_size = info.filesize;
     st.st_mtime = info.mtime;
     return st;
@@ -102,6 +103,7 @@ int serve_mount(mount_client &mount, mount_lifetime &lifetime) {
     fuse_operations ops{};
     ops.init = [](fuse_conn_info *, fuse_config *config) -> void * {
         auto state = static_cast<fuse_mount_state *>(fuse_get_context()->private_data);
+        config->use_ino = 1;
         config->direct_io = state->lifetime.scopes || state->remote.read_write();
         if (state->lifetime.scopes) config->attr_timeout = config->entry_timeout = 0;
         state->lifetime.announce(state->remote);

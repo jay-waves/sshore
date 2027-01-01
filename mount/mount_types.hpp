@@ -1,6 +1,6 @@
 #pragma once
 
-#include "types.hpp"
+#include "file_types.hpp"
 
 namespace ssho {
 struct attrs {
@@ -9,6 +9,7 @@ struct attrs {
     bool directory;
     u32 atime{}, permissions{};
     bool symlink{};
+    qid id{};
 };
 
 struct entry {

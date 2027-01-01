@@ -30,6 +30,7 @@ enum class op : UINT32 {
 struct metadata {
     UINT64 size, modified;
     UINT32 attributes, accessSeconds;
+    UINT64 index;
 };
 
 struct request {

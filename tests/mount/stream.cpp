@@ -32,7 +32,7 @@ void expect(const fs::path &path, str_view data) {
         throw std::runtime_error("unexpected file contents after export");
 }
 
-// Hold WATCH acknowledgement until LOOKUP completes. Inject overflow before LIST.
+// Hold WATCH acknowledgement until GETATTR completes. Inject overflow before READDIR.
 task<results<usize>> reset_before_list(mount_pipes &pipes, capy::mutable_buffer dst) {
     static str pending;
     static u32 held{};

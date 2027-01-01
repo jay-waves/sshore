@@ -18,7 +18,7 @@ struct filesystem_space {
 class mount_client {
     struct state;
     box<state> impl;
-    void initialize(const str &request);
+    void initialize(str_view name, str_view key);
 
 public:
     using list_result = expected<directory_snapshot, int>;
@@ -30,7 +30,8 @@ public:
     const str &remote_home() const;
     bool uses_windows_paths() const;
     bool connected();
-    opt<str> change_scope(str_view key, str_view path);
+    opt<str> attach(str_view key, str_view path);
+    bool detach(str_view key);
     bool mounted(const str &point);
     bool read_write() const;
     expected<entry, int> resolve(const str &);
@@ -51,6 +52,7 @@ public:
     int fstat(file_id, attrs &);
     int write(file_id, u64, const char *, size_t);
     int sync(file_id);
+    int try_lock(file_id, lock_type, u64 start = 0, u64 length = 0);
     int mkdir(const char *, unsigned);
     int remove(const char *, bool directory);
     int rename(const char *, const char *, bool replace);

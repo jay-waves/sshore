@@ -38,9 +38,9 @@ constexpr void visit_fields(T &value, F visit) {
         visit(value.path);
         if (value.flags & prefetch) visit(value.release);
     } else if constexpr (std::same_as<M, msg::setattr>) {
+        visit(value.base);
+        visit(value.path);
         visit(value.options);
-        if (value.options & update::handle) visit(value.handle);
-        else visit(value.path);
         visit(value.flags);
         if (value.flags & attr_size) visit(value.size);
         if (value.flags & attr_mode) visit(value.mode);

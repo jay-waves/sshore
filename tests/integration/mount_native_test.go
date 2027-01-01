@@ -27,13 +27,14 @@ import (
 )
 
 const (
-	rpcHello   = 240
-	rpcLookup  = 1
-	rpcOpen    = 3
-	rpcClose   = 4
-	rpcRead    = 5
-	rpcWrite   = 6
-	rpcSetAttr = 7
+	rpcVersion = 100
+	rpcAttach  = 104
+	rpcGetAttr = 24
+	rpcOpenAt  = 12
+	rpcClunk   = 120
+	rpcRead    = 116
+	rpcWrite   = 118
+	rpcSetAttr = 26
 )
 
 type nativeReadHandler struct {
@@ -65,45 +66,40 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 		if _, err := io.ReadFull(src, frame[4:]); err != nil {
 			return err
 		}
-		if h.replaceRoot != "" && frame[4] == rpcHello {
+		if h.replaceRoot != "" && frame[4] == rpcAttach {
 			frame = bytes.Replace(frame, []byte("/first"), []byte(h.replaceRoot), 1)
 		}
 		payload := frame[9:]
-		var options uint32
-		switch frame[4] {
-		case rpcLookup:
-			if len(payload) < 1 || payload[0] != 1 {
-				break
-			}
-			payload = payload[1:]
-		case rpcOpen:
-			if len(payload) >= 8 {
-				payload = payload[8:]
-			}
-		case rpcSetAttr:
-			if len(payload) >= 4 {
-				options = binary.BigEndian.Uint32(payload)
-				payload = payload[4:]
-			}
-		}
 		var name string
 		var body []byte
-		switch {
-		case frame[4] == rpcClose || frame[4] == rpcWrite || frame[4] == rpcSetAttr && options&1 != 0:
+		switch frame[4] {
+		case rpcClunk, rpcWrite:
 			if len(payload) < 8 || binary.BigEndian.Uint64(payload) == 0 {
-				return fmt.Errorf("invalid file handle")
+				return fmt.Errorf("invalid file fid")
 			}
-			body = payload[8:]
-		case frame[4] == rpcLookup || frame[4] == rpcOpen || frame[4] == rpcSetAttr:
-			if len(payload) >= 4 {
-				length := int(binary.BigEndian.Uint32(payload))
-				if length <= len(payload)-4 {
-					name, body = string(payload[4:4+length]), payload[4+length:]
+		case rpcGetAttr, rpcOpenAt, rpcSetAttr:
+			offset := 8 // base fid
+			if frame[4] == rpcOpenAt {
+				offset += 16 // newfid, flags, mode
+			}
+			if len(payload) < offset+4 {
+				return fmt.Errorf("truncated file operand")
+			}
+			size := int(binary.BigEndian.Uint32(payload[offset:]))
+			payload = payload[offset+4:]
+			if size > len(payload) {
+				return fmt.Errorf("truncated file name")
+			}
+			name, body = string(payload[:size]), payload[size:]
+			if frame[4] == rpcSetAttr {
+				if len(body) < 4 {
+					return fmt.Errorf("truncated attribute options")
 				}
+				body = body[4:]
 			}
 		}
 		switch frame[4] {
-		case rpcLookup:
+		case rpcGetAttr:
 			h.lookups.Add(1)
 			switch filepath.Base(name) {
 			case "disconnect":
@@ -113,7 +109,7 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 			case "document":
 				h.document.Add(1)
 			}
-		case rpcOpen:
+		case rpcOpenAt:
 			h.opens.Add(1)
 			rejected = h.verifyUpdates && filepath.Base(name) == "rejected"
 		case rpcRead:
@@ -124,7 +120,7 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 				held = bytes.Clone(frame)
 				continue
 			}
-		case rpcClose:
+		case rpcClunk:
 			h.closes.Add(1)
 		case rpcWrite:
 			if h.cutWrite && h.writes.Add(1) == 2 {
@@ -132,20 +128,22 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 			}
 			if rejected && h.rejectedWrites.Add(1) == 2 {
 				// Preserve the ID and force a permission error without writing.
-				frame = frame[:16]
-				binary.BigEndian.PutUint32(frame, 12)
-				frame[4], frame[9] = rpcLookup, 1
-				binary.BigEndian.PutUint32(frame[10:], 2)
-				copy(frame[14:], "..")
+				frame = frame[:24]
+				binary.BigEndian.PutUint32(frame, 20)
+				frame[4] = rpcGetAttr
+				binary.BigEndian.PutUint64(frame[9:], 1)
+				binary.BigEndian.PutUint32(frame[17:], 2)
+				copy(frame[21:], "..")
+				frame[23] = 1
 			}
 		case rpcSetAttr:
-			if h.verifyUpdates && options&1 == 0 && filepath.Base(name) == "result" {
+			if h.verifyUpdates && name != "" && filepath.Base(name) == "result" {
 				h.pathUpdates.Add(1)
 				if len(body) < 4 || binary.BigEndian.Uint32(body)&9 != 9 {
 					return fmt.Errorf("split path update")
 				}
 			}
-			if h.verifyUpdates && options&1 != 0 && len(body) >= 12 && binary.BigEndian.Uint64(body[4:]) == 4 {
+			if h.verifyUpdates && name == "" && len(body) >= 12 && binary.BigEndian.Uint64(body[4:]) == 4 {
 				h.handleUpdates.Add(1)
 				if binary.BigEndian.Uint32(body)&13 != 13 {
 					return fmt.Errorf("split handle update")
@@ -226,22 +224,28 @@ func TestNativeMountLeaseBreak(t *testing.T) {
 			}
 			return reply
 		}
-		ready := call(rpcHello, []byte{0, 0, 0, 0, 4})
-		if len(ready) < 4 || be.Uint32(ready[len(ready)-4:]) != 2 {
-			t.Fatalf("no lease capability: %x", ready)
+		offer := be.AppendUint32(nil, 6)
+		offer = append(be.AppendUint32(offer, 1<<20), 4)
+		if reply := call(rpcVersion, offer); !bytes.Equal(reply, offer) {
+			t.Fatalf("version negotiation: %x", reply)
+		}
+		rootFid := append(be.AppendUint64(nil, 1), 1)
+		attached := call(rpcAttach, be.AppendUint32(rootFid, 0))
+		if len(attached) < 15 || attached[13] != 1 || attached[14] != 4 {
+			t.Fatalf("no lease capability: %x", attached)
 		}
 		return call
 	}
 	reader, writer := start(), start()
 	open := func(flags uint32) []byte {
-		body := be.AppendUint32(nil, flags)
+		body := be.AppendUint64(be.AppendUint64(nil, 1), 2)
+		body = be.AppendUint32(body, flags)
 		return append(be.AppendUint32(be.AppendUint32(body, 0), 4), "file"...)
 	}
-	handle := reader(rpcOpen, open(3))
-	if len(handle) != 40 {
+	if handle := reader(rpcOpenAt, open(3)); len(handle) != 41 {
 		t.Fatalf("unexpected OPEN reply %x", handle)
 	}
-	read := be.AppendUint32(be.AppendUint64(bytes.Clone(handle[:8]), 0), 3)
+	read := be.AppendUint32(be.AppendUint64(be.AppendUint64(nil, 2), 0), 3)
 	version := func(want string) uint64 {
 		reply := reader(rpcRead, read)
 		if len(reply) != 16 || string(reply[4:7]) != want {
@@ -249,22 +253,22 @@ func TestNativeMountLeaseBreak(t *testing.T) {
 		}
 		return be.Uint64(reply[7:])
 	}
-	write := func(call func(byte, []byte) []byte, handle []byte, value string) {
-		body := be.AppendUint32(be.AppendUint64(bytes.Clone(handle[:8]), 0), 3)
+	write := func(call func(byte, []byte) []byte, value string) {
+		body := be.AppendUint32(be.AppendUint64(be.AppendUint64(nil, 2), 0), 3)
 		if reply := call(rpcWrite, append(body, value...)); !bytes.Equal(reply, make([]byte, 4)) {
 			t.Fatalf("WRITE failed: %x", reply)
 		}
 	}
 	initial := version("old")
-	write(reader, handle, "one")
+	write(reader, "one")
 	if initial == 0 || version("one") <= initial {
 		t.Fatal("single-client write did not advance the grant version")
 	}
-	other := writer(rpcOpen, open(2))
-	if len(other) != 40 {
+	other := writer(rpcOpenAt, open(2))
+	if len(other) != 41 {
 		t.Fatalf("unexpected second OPEN reply %x", other)
 	}
-	write(writer, other, "two")
+	write(writer, "two")
 	if version("two") != 0 {
 		t.Fatal("competing exporter did not revoke the read grant")
 	}
@@ -707,14 +711,14 @@ func TestNativeMountCancelStreamHandshake(t *testing.T) {
 	}
 	defer input.Close()
 	defer output.Close()
-	// Wait for HELLO and leave the READY length incomplete. Only the
+	// Wait for TVERSION and leave the RVERSION length incomplete. Only the
 	// control pipe closes, so the worker must interrupt its own read.
 	var init [5]byte
 	_, readErr := io.ReadFull(output, init[:])
 	_, writeErr := input.Write([]byte{0})
 	stop.Close()
 	err = cmd.Wait()
-	if readErr != nil || writeErr != nil || init[4] != rpcHello || ctx.Err() != nil ||
+	if readErr != nil || writeErr != nil || init[4] != rpcVersion || ctx.Err() != nil ||
 		err == nil || !strings.Contains(log.String(), "Cannot initialize mount RPC") {
 		t.Fatalf("INIT %x, read %v, write %v, exit %v, context %v: %s",
 			init, readErr, writeErr, err, ctx.Err(), log.String())

@@ -33,7 +33,7 @@ auto version(const fio::file &f) {
 }
 } // namespace
 
-bool match_sha256(const fio::dir &root, const path &name, str_view expected) {
+bool match_sha256(const fio::path_handle &root, const path &name, str_view expected) {
     return match_digest(root, name, expected, version);
 }
 
@@ -82,7 +82,10 @@ metadata fd::stat() const {
         return u32(((u64(t.dwHighDateTime) << 32) | t.dwLowDateTime) / 10000000 - 11644473600LL);
     };
     return {(u64(info.nFileSizeHigh) << 32) | info.nFileSizeLow, windows_mode(info.dwFileAttributes),
-            seconds(info.ftLastAccessTime), seconds(info.ftLastWriteTime)};
+            seconds(info.ftLastAccessTime), seconds(info.ftLastWriteTime),
+            object_id(windows_mode(info.dwFileAttributes), info.dwVolumeSerialNumber,
+                      (u64(info.nFileIndexHigh) << 32) | info.nFileIndexLow,
+                      (u64(info.ftLastWriteTime.dwHighDateTime) << 32) | info.ftLastWriteTime.dwLowDateTime)};
 }
 } // namespace ssho::fio
 
@@ -104,11 +107,17 @@ bool hidden_root_name(wstr_view name) {
 struct directory_cursor::state {
     HANDLE handle; // Borrowed from the owning directory for the cursor lifetime.
     bool filter_root;
-    wistd::unique_ptr<FILE_FULL_DIR_INFO> batch;
-    const FILE_FULL_DIR_INFO *next{};
+    wistd::unique_ptr<FILE_ID_BOTH_DIR_INFO> batch;
+    const FILE_ID_BOTH_DIR_INFO *next{};
     str utf8;
 
-    state(const fio::dir &directory, bool filter) : handle(directory.get()), filter_root(filter) {}
+    DWORD volume{};
+    state(const fio::dir &directory, bool filter) : handle(directory.get()), filter_root(filter) {
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!GetFileInformationByHandle(handle, &info))
+            throw std::system_error(GetLastError(), std::system_category());
+        volume = info.dwVolumeSerialNumber;
+    }
 };
 
 directory_cursor::directory_cursor(const fio::dir &directory, bool filter_root)
@@ -121,7 +130,7 @@ opt<directory_entry> directory_cursor::next() {
     for (;;) {
         if (!impl->next) {
             try {
-                impl->batch = wil::GetFileInfo<FileFullDirectoryInfo>(impl->handle);
+                impl->batch = wil::GetFileInfo<FileIdBothDirectoryInfo>(impl->handle);
             } catch (const wil::ResultException &error) {
                 throw_system_error(error);
             }
@@ -129,7 +138,7 @@ opt<directory_entry> directory_cursor::next() {
             if (!impl->next) return {};
         }
         const auto &item = *impl->next;
-        impl->next = item.NextEntryOffset ? reinterpret_cast<const FILE_FULL_DIR_INFO *>(
+        impl->next = item.NextEntryOffset ? reinterpret_cast<const FILE_ID_BOTH_DIR_INFO *>(
             reinterpret_cast<const char *>(&item) + item.NextEntryOffset) : nullptr;
         wstr_view name(item.FileName, item.FileNameLength / sizeof(wchar_t));
         if (name == L"." || name == L".." || (impl->filter_root && hidden_root_name(name)) ||
@@ -144,8 +153,10 @@ opt<directory_entry> directory_cursor::next() {
         auto seconds = [](LARGE_INTEGER time) {
             return u32(time.QuadPart / 10000000 - 11644473600LL);
         };
-        return directory_entry{impl->utf8, u64(item.EndOfFile.QuadPart), fio::windows_mode(item.FileAttributes),
-                               seconds(item.LastAccessTime), seconds(item.LastWriteTime)};
+        const auto mode = fio::windows_mode(item.FileAttributes);
+        return directory_entry{impl->utf8, {u64(item.EndOfFile.QuadPart), mode,
+            seconds(item.LastAccessTime), seconds(item.LastWriteTime),
+            fio::object_id(mode, impl->volume, u64(item.FileId.QuadPart), u64(item.LastWriteTime.QuadPart))}};
     }
 }
 
@@ -221,7 +232,7 @@ selected_root select_root(str_view request, const export_fs::path &home) {
     return {std::move(root), "windows", std::move(name)};
 }
 
-opt<str> read_link(const fio::dir &, const export_fs::path &) { return {}; }
+opt<str> read_link(const fio::path_handle &, const export_fs::path &) { return {}; }
 bool supports_readlink() { return false; }
 } // namespace ssho::export_server
 

@@ -54,13 +54,41 @@ fs::path dir::current_path() const {
 }
 
 metadata fd::stat() const {
-    struct statx st{};
-    if (statx(get(), "", AT_EMPTY_PATH, STATX_MODE | STATX_TYPE | STATX_SIZE |
-              STATX_ATIME | STATX_MTIME, &st)) fail();
-    if (!S_ISREG(st.stx_mode) && !S_ISDIR(st.stx_mode) && !S_ISLNK(st.stx_mode))
+    struct stat st{};
+    if (fstat(get(), &st)) fail();
+    if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode))
         throw std::system_error(errors::operation_not_supported);
-    return {st.stx_size, st.stx_mode & (S_IFMT | 0777u),
-            u32(st.stx_atime.tv_sec), u32(st.stx_mtime.tv_sec)};
+    return {u64(st.st_size), st.st_mode & (S_IFMT | 0777u),
+            u32(st.st_atim.tv_sec), u32(st.st_mtim.tv_sec),
+            object_id(st.st_mode, st.st_dev, st.st_ino,
+                      u64(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec)};
+}
+
+path_handle path_handle::clone() const {
+    auto copy = fcntl(get(), F_DUPFD_CLOEXEC, 0);
+    if (copy < 0) fail();
+    return path_handle(owner(copy));
+}
+
+file reopen(const path_handle &node, access_mask mode) {
+    if (!S_ISREG(node.stat().mode)) throw std::system_error(errors::operation_not_supported);
+    int flags = mode & access::write ? (mode & access::read ? O_RDWR : O_WRONLY) : O_RDONLY;
+    if (mode == access::resize) flags = O_RDWR;
+    auto path = std::format("/proc/self/fd/{}", node.get());
+    auto fd = ::open(path.c_str(), flags | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
+    if (fd < 0) fail();
+    return file(owner(fd), mode);
+}
+
+bool file::try_lock(lock_type type, u64 start, u64 length) const {
+    struct flock range{};
+    range.l_type = type == lock_type::unlock ? F_UNLCK : type == lock_type::shared ? F_RDLCK : F_WRLCK;
+    range.l_whence = SEEK_SET;
+    range.l_start = off_t(start);
+    range.l_len = off_t(length);
+    if (!fcntl(get(), F_OFD_SETLK, &range)) return true;
+    if (errno == EAGAIN || errno == EACCES) return false;
+    fail();
 }
 
 expected<usize> file::read_at(u64 offset, std::span<char> buffer) const noexcept {

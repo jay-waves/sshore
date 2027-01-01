@@ -22,7 +22,7 @@ using volume_info = FSP_FSCTL_VOLUME_INFO;
 
 struct node {
     std::wstring name;
-    UINT64 index, generation = 0;
+    UINT64 generation = 0;
     size_t refs = 0;
     std::mutex update;
 };
@@ -47,21 +47,18 @@ struct mount {
     std::shared_mutex names;
     std::mutex registry;
     std::map<std::wstring, std::shared_ptr<node>> nodes;
-    UINT64 nextIndex = 0;
     file *files = nullptr;
 
-    void attach(file *file, PCWSTR name, info *info) {
+    void attach(file *file, PCWSTR name) {
         std::lock_guard guard(registry);
         auto &node = nodes[name];
         if (!node) {
             node = std::make_shared<struct node>();
             node->name = name;
-            node->index = ++nextIndex;
         }
         ++node->refs;
         file->node = node;
         file->generation = node->generation;
-        info->IndexNumber = node->index;
         file->link = &files;
         file->next = files;
         if (files)
@@ -132,6 +129,7 @@ mount &owner(fs *fs) {
 void describe(const metadata &m, info &info) {
     info = {};
     info.FileAttributes = m.attributes;
+    info.IndexNumber = m.index;
     info.FileSize = m.size;
     info.AllocationSize = (m.size + 4095) & ~UINT64(4095);
     info.CreationTime = info.LastWriteTime = info.ChangeTime = m.modified;
@@ -180,7 +178,6 @@ NTSTATUS call(fs *fs, request &r, info *info = nullptr) {
     if (NT_SUCCESS(status) && info) {
         file.generation = node.generation;
         describe(r.info, *info);
-        info->IndexNumber = node.index;
     }
     return status;
 }
@@ -244,7 +241,7 @@ NTSTATUS open_file(fs *fs, op op, PWSTR name, UINT32 options, UINT32 access, UIN
         return status;
     }
     describe(r.info, *info);
-    m.attach(file, name, info);
+    m.attach(file, name);
     *context = file;
     return STATUS_SUCCESS;
 }

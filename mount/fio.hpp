@@ -17,10 +17,12 @@ using owner = std::unique_ptr<void, close_handle>;
 using owner = unique_fd;
 #endif
 
-struct metadata {
-    u64 size;
-    u32 mode, atime, mtime;
-};
+using metadata = file_metadata;
+
+inline qid object_id(u32 mode, u64 volume, u64 ino, u64 stamp) noexcept {
+    const u8 type = (mode & 0170000) == 0040000 ? 0x80 : (mode & 0170000) == 0120000 ? 2 : 0;
+    return {type, u32(stamp ^ (stamp >> 32)), ino ^ (volume * 0x9e3779b97f4a7c15ULL)};
+}
 
 class fd {
 protected:
@@ -37,6 +39,7 @@ public:
 // anchor subsequent native opens even after the original name is replaced.
 struct path_handle : fd {
     using fd::fd;
+    path_handle clone() const;
     path_handle walk(const fs::path &) const;
 };
 
@@ -78,6 +81,7 @@ public:
         if (change.size) permit(writable());
         apply(change);
     }
+    bool try_lock(lock_type, u64 start, u64 length) const;
     file_key identity() const noexcept;
     u64 size() const;
     void resize(u64 length) const {
@@ -91,6 +95,7 @@ public:
     void close();
 };
 
+file reopen(const path_handle &, access_mask);
 owner open_child(const path_handle &, const std::filesystem::path &, access_mask, creation, bool writable_on_create = true);
 
 inline path_handle path_handle::walk(const fs::path &name) const {

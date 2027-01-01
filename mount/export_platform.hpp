@@ -8,8 +8,7 @@ namespace ssho::export_server {
 
 struct directory_entry {
     str_view name;
-    u64 size;
-    u32 mode, atime, mtime;
+    fio::metadata info;
 };
 
 class directory_cursor {
@@ -38,7 +37,7 @@ struct selected_root {
 };
 selected_root select_root(str_view request, const export_fs::path &home);
 arr<u64, 11> volume_info(const fio::fd &file, bool read_only);
-opt<str> read_link(const fio::dir &root, const export_fs::path &path);
+opt<str> read_link(const fio::path_handle &root, const export_fs::path &path);
 bool supports_readlink();
 }
 

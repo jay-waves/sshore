@@ -7,7 +7,7 @@
 #include <wolfssl/wolfcrypt/sha256.h>
 
 namespace ssho::export_fs {
-inline bool match_digest(const fio::dir &root, const path &name, str_view expected, auto version) {
+inline bool match_digest(const fio::path_handle &root, const path &name, str_view expected, auto version) {
     auto f = fio::open_file(root, name, fio::access::read);
     auto before = version(f);
     const auto size = std::get<0>(before);

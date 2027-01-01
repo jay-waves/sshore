@@ -31,19 +31,19 @@ arr<u64, 11> volume_info(const fio::fd &file, bool read_only) {
 } // namespace ssho::export_server
 
 namespace ssho::export_fs {
-void mkdir(const fio::dir &root, const path &name) {
-    fio::open_dir(root, name, fio::creation::only_if_not_exist);
+fio::metadata mkdir(const fio::path_handle &root, const path &name, u32) {
+    return fio::open_dir(root, name, fio::creation::only_if_not_exist).stat();
 }
 
-void remove(const fio::dir &root, const path &name, bool is_dir) {
+void remove(const fio::path_handle &root, const path &name, bool is_dir) {
     auto f = fio::open_file(root, name, is_dir ? fio::access::remove_dir : fio::access::remove);
     FILE_DISPOSITION_INFO info{TRUE};
     if (!SetFileInformationByHandle(f.get(), FileDispositionInfo, &info, sizeof info))
         throw std::system_error(GetLastError(), std::system_category());
 }
 
-void rename(const fio::dir &root, const path &from, const path &to, bool replace) {
-    auto dest = parent(root, to);
+void rename(const fio::path_handle &root, const path &from, const fio::path_handle &target, const path &to, bool replace) {
+    auto dest = parent(target, to);
     // Only the final entry may be a reparse point. Keep both parents pinned.
     auto src = parent(root, from);
     auto f = fio::open_file(src, from.filename(), fio::access::rename);

@@ -44,6 +44,40 @@ OVERLAPPED position(u64 offset) {
 }
 }
 
+path_handle path_handle::clone() const {
+    HANDLE copy{};
+    if (!DuplicateHandle(GetCurrentProcess(), get(), GetCurrentProcess(), &copy, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        fail();
+    return path_handle(owner(copy));
+}
+
+file reopen(const path_handle &node, access_mask mode) {
+    if ((mode & access::data) && node.stat().id.type != 0)
+        throw std::system_error(errors::operation_not_supported);
+    DWORD rights = FILE_READ_ATTRIBUTES;
+    if (mode & access::read) rights |= GENERIC_READ;
+    if (mode & access::write) rights |= GENERIC_WRITE;
+    if (mode == access::resize) rights |= FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES;
+    if (mode == access::attributes) rights |= FILE_WRITE_ATTRIBUTES;
+    auto h = ReOpenFile(node.get(), rights, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        FILE_FLAG_BACKUP_SEMANTICS);
+    if (h == INVALID_HANDLE_VALUE) fail();
+    return file(owner(h), mode);
+}
+
+bool file::try_lock(lock_type type, u64 start, u64 length) const {
+    auto range = position(start);
+    if (!length) length = UINT64_MAX - start;
+    if (type == lock_type::unlock) {
+        if (!UnlockFileEx(get(), 0, DWORD(length), DWORD(length >> 32), &range)) fail();
+        return true;
+    }
+    auto flags = LOCKFILE_FAIL_IMMEDIATELY | (type == lock_type::exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0);
+    if (LockFileEx(get(), flags, 0, DWORD(length), DWORD(length >> 32), &range)) return true;
+    if (GetLastError() == ERROR_LOCK_VIOLATION) return false;
+    fail();
+}
+
 expected<usize> file::read_at(u64 offset, std::span<char> buffer) const noexcept {
     if (offset > INT64_MAX) return unexpected_error(std::errc::invalid_argument);
     auto pos = position(offset);

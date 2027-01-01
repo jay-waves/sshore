@@ -22,7 +22,6 @@ struct response : reader<invalid_reply> {
     response(result kind, str_view body) : reader{body}, kind(kind) {}
 
     metadata attributes() {
-        if (number() != snapshot_fields) invalid_reply("invalid shoreFS attributes");
         return read<metadata>();
     }
 };
@@ -47,9 +46,10 @@ public:
     }
 };
 
-inline request hello(str_view root = {}, bool watch = false, bool compress = true, bool leases = false) {
-    return msg::hello{root, u8(u8(watch) | (compress ? 2 : 0) | (leases ? 4 : 0))};
+inline request negotiate(bool watch = false, bool compress = true, bool leases = false) {
+    return msg::version{protocol, max_frame, u8(u8(watch) | (compress ? 2 : 0) | (leases ? 4 : 0))};
 }
+
 inline request read_at(u64 handle, u64 offset, u32 length) {
     if (length > transfer_block) throw std::length_error("mount read too large");
     return msg::read{handle, offset, length};
@@ -65,7 +65,7 @@ template<class Stream> class client {
     Stream &stream;
     hash_map<u32, std::function<void(response)>> streams;
     str packet;
-    u32 next{version};
+    u32 next{first_tag};
     bool started{}, receiving{}, failed{};
     capy::async_mutex writer;
 
@@ -201,15 +201,16 @@ public:
     }
 
     task<results<>> exchange(std::span<request> batch, auto consume, bool serial = false) {
-        if (failed || batch.empty() || batch.size() > window || (!started && batch.size() != 1))
+        if (failed || batch.empty() || batch.size() > window)
             co_return {errors::invalid_argument};
-        for (const auto &item : batch)
-            if (item.size() > max_frame + prefix_size || (item.code() == op::hello) == started)
+        for (const auto &item : batch) {
+            if (item.size() > max_frame + prefix_size || (item.code() == op::version) == started)
                 co_return {errors::invalid_argument};
-        started = true;
+            started = true;
+        }
         if (next > UINT32_MAX - batch.size()) {
             if (!active.empty() || !streams.empty()) co_return {errors::value_too_large};
-            next = version + 1;
+            next = first_tag + 1;
         }
         flight self{batch, next, std::move(consume), batch.size()};
         next += u32(batch.size());

@@ -3,6 +3,23 @@
 #include "types.hpp"
 
 namespace ssho {
+// Object identity survives rename and aliases. Version is a change hint,
+// never a replacement for lease and watch invalidation.
+struct qid {
+    u8 type{};
+    u32 version{};
+    u64 path{};
+    bool operator==(const qid &) const = default;
+};
+
+struct file_metadata {
+    u64 size;
+    u32 mode, atime, mtime;
+    qid id{};
+};
+
+enum class lock_type : u8 { shared, exclusive, unlock };
+
 struct attribute_update {
     opt<u64> size;
     opt<u32> mode, atime, mtime;

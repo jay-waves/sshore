@@ -34,7 +34,7 @@ metadata describe(const attrs &a, bool writable) {
     return {dir ? 0 : a.filesize, (a.mtime + 11644473600ULL) * 10000000ULL,
             DWORD(dir ? FILE_ATTRIBUTE_DIRECTORY :
                   writable && (a.permissions & 0222) ? FILE_ATTRIBUTE_NORMAL : FILE_ATTRIBUTE_READONLY),
-            a.atime};
+            a.atime, a.id.path};
 }
 
 NTSTATUS status(int rc) {

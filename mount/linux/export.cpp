@@ -31,7 +31,7 @@ auto version(const fio::file &f) {
 }
 } // namespace
 
-bool match_sha256(const fio::dir &root, const path &name, str_view expected) {
+bool match_sha256(const fio::path_handle &root, const path &name, str_view expected) {
     return match_digest(root, name, expected, version);
 }
 } // namespace ssho::export_fs
@@ -84,8 +84,10 @@ opt<directory_entry> directory_cursor::next() {
         }
         if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode))
             continue;
-        return directory_entry{name, u64(st.st_size), u32(st.st_mode),
-                               u32(st.st_atim.tv_sec), u32(st.st_mtim.tv_sec)};
+        return directory_entry{name, {u64(st.st_size), u32(st.st_mode),
+            u32(st.st_atim.tv_sec), u32(st.st_mtim.tv_sec),
+            fio::object_id(st.st_mode, st.st_dev, st.st_ino,
+                           u64(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec)}};
     }
 }
 
@@ -153,7 +155,7 @@ arr<u64, 11> volume_info(const fio::fd &file, bool read_only) {
             u64((read_only || (st.f_flag & ST_RDONLY) ? 1 : 0) | (st.f_flag & ST_NOSUID ? 2 : 0)),
             st.f_namemax};
 }
-opt<str> read_link(const fio::dir &root, const export_fs::path &path) {
+opt<str> read_link(const fio::path_handle &root, const export_fs::path &path) {
     str target(4096, 0);
     auto dir = export_fs::parent(root, path);
     auto size = readlinkat(dir.get(), path.filename().c_str(), target.data(), target.size());

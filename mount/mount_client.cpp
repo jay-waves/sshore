@@ -41,7 +41,7 @@ opt<attrs> describe(response &r) {
     bool link = type == 0120000;
     if (type != 0040000 && type != 0100000 && !(link && expose_symlinks))
         return {};
-    return attrs{a.size, a.mtime, type == 0040000, a.atime, a.mode & 07777, link};
+    return attrs{a.size, a.mtime, type == 0040000, a.atime, a.mode & 07777, link, a.id};
 }
 
 int status(response &r) {
@@ -236,20 +236,13 @@ struct mount_client::state {
     int call(opt<sfs::request>, sfs::request, const callback &, session_queue::lease * = nullptr);
     template<class M, class Decode>
     auto query(M request, Decode decode) -> expected<std::invoke_result_t<Decode, response &>, int> {
-        auto guard = queue.acquire();
         std::invoke_result_t<Decode, response &> value{};
         int rc = call(request, [&](u32, response &r) { value = decode(r); });
         if (rc) return std::unexpected(rc);
         return value;
     }
 
-    int mutate(const auto &request) {
-        if (!writable) return -EROFS;
-        auto guard = queue.acquire();
-        return call(request);
-    }
-
-    int attributes(auto request, attrs &info);
+    int attributes(str_view path, file_id handle, attrs &info);
     void listen();
     bool accept_grant(u64 version);
     bool apply_changes();
@@ -259,9 +252,19 @@ struct mount_client::state {
     int read_directory(const str &, listing *, std::stop_token, opt<sfs::request>);
     list_result load_list(const str &, std::stop_token);
     void invalidate_reads();
+    void namespace_changed() {
+        if (watches) for (auto &sub : *watches) sub.deadline = {};
+        invalidate({});
+        invalidate_reads();
+    }
     template<class Byte>
     transfer_result transfer_window(file_id, u64 offset, std::span<Byte>, session_queue::lease * = nullptr);
-    void read_identity(str_view identity);
+    struct attachment { file_id id; str prefix; qid identity; };
+    std::map<str, attachment, std::less<>> roots;
+    struct address { file_id base; str_view path; };
+    address locate(str_view path) const;
+    str attached(str_view key, file_id id, response &);
+
 
     template<class Stream>
     state(mount_loop &loop, Stream &&stream)
@@ -415,14 +418,14 @@ mount_client::mount_client(mount_loop &loop, ssh_channel_stream &channel,
     : impl(std::make_unique<state>(loop, channel)) {
     if (!valid_mount_root(path)) throw std::invalid_argument("Invalid mount root");
     impl->writable = rw;
-    initialize(std::format("S{}{}{}", scope, rw ? 'w' : 'r', path));
+    initialize(path, scope);
 }
 
 mount_client::mount_client(mount_loop &loop)
     : impl(loop.read_filter
         ? std::make_unique<state>(loop, pipe_stream{loop.pipes, loop.read_filter})
         : std::make_unique<state>(loop, pipe_stream{loop.pipes, pipe_input{}})) {
-    initialize("peer");
+    initialize({}, {});
 }
 
 const str &mount_client::remote_root() const { return impl->root; }
@@ -505,7 +508,7 @@ mount_client::state::~state() {
 // changes in bounded flags without acquiring the lease or waiting on callers.
 bool mount_client::state::apply_changes() {
     if (failed) return false;
-    if (!watches || !changed.load() || !changed.exchange(false)) return true;
+    if (!watches || !changed.exchange(false)) return true;
     if (reset.exchange(false)) {
         for (auto &sub : *watches) sub.deadline = {};
         invalidate({});
@@ -518,6 +521,8 @@ bool mount_client::state::apply_changes() {
 
 opt<sfs::request> mount_client::state::watch(str_view name) {
     if (!watches || !valid_export_path(name)) return {};
+    auto [base, relative] = locate(name);
+    if (!base) return {};
     auto &dirs = *watches;
     auto it = std::ranges::find(dirs, name, &subscription::name);
     if (it != dirs.end()) {
@@ -532,7 +537,7 @@ opt<sfs::request> mount_client::state::watch(str_view name) {
     }
     auto &sub = dirs.front();
     if (!sub.dirty) invalidate(sub.name, false);
-    return sfs::request(msg::watch{sub.name});
+    return sfs::request(msg::watch{base, relative});
 }
 
 void mount_client::state::watched(u32 tag, response &r) {
@@ -580,46 +585,57 @@ void mount_client::state::invalidate(str_view wire, bool include_parent) {
 
 mount_client::~mount_client() = default;
 
-static str_view identity_field(str_view &fields) {
-    const auto end = fields.find('\n');
-    if (end == fields.npos)
-        throw std::runtime_error("Missing ssho-export identity");
-    auto field = fields.substr(0, end);
-    fields.remove_prefix(end + 1);
-    return field;
+// Only the mount adapter translates absolute kernel names. Ordinary RPCs
+// carry the most specific attachment and its relative suffix.
+mount_client::state::address mount_client::state::locate(str_view path) const {
+    if (!over_ssh()) return {roots.begin()->second.id, path};
+    const attachment *best{};
+    for (auto &[key, grant] : roots) {
+        if (mount_subtree(grant.prefix, path) && (!best || grant.prefix.size() > best->prefix.size()))
+            best = &grant;
+    }
+    if (!best) return {sfs::root_fid, path};
+    auto relative = path.substr(best->prefix.size());
+    if (relative.starts_with('/')) relative.remove_prefix(1);
+    return {best->id, relative};
 }
 
-void mount_client::state::read_identity(str_view identity) {
-    if (identity.size() < 3 || (identity[0] != 'r' && identity[0] != 'w') ||
-        identity[1] != '0' || (over_ssh() && writable != (identity[0] == 'w')))
-        throw std::runtime_error("Invalid ssho-export identity");
-    writable = identity[0] == 'w';
-    identity.remove_prefix(2);
-
-    // Reverse exports have already selected their root and send only a hostname.
-    hostname = over_ssh() ? identity_field(identity) : identity;
-    if (hostname.empty() || hostname.size() > 255 || hostname == "." || hostname == ".." ||
-        hostname.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != str::npos)
-        throw std::runtime_error("Invalid export host");
-    if (!over_ssh())
-        return;
-    const auto platform = identity_field(identity);
-    windows_paths = platform == "windows";
-    if (!windows_paths && platform != "unix")
-        throw std::runtime_error("Invalid export platform");
-    home = identity_field(identity);
-    root = identity;
-    if (!valid_resolved_root(home) || !valid_resolved_root(root))
-        throw std::runtime_error("Invalid export directory");
+str mount_client::state::attached(str_view key, file_id id, response &r) {
+    const auto a = r.decode<sfs::attached>();
+    if (a.writable > 1 || (over_ssh() && writable != bool(a.writable)) ||
+        !valid_resolved_root(a.root) || a.host.empty() || a.host.size() > 255 ||
+        a.host == "." || a.host == ".." ||
+        a.host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != str::npos)
+        throw std::runtime_error("Invalid export attachment");
+    if (roots.empty()) {
+        writable = a.writable;
+        hostname = a.host;
+        home = a.home;
+        root = a.root;
+        windows_paths = a.platform == "windows";
+        if (over_ssh() && ((!windows_paths && a.platform != "unix") || !valid_resolved_root(home)))
+            throw std::runtime_error("Invalid export platform");
+        if (a.features & 1) watches.emplace();
+        leases = a.features & 4;
+        if ((writable && watches) || (!writable && leases) || (a.features & ~7u))
+            throw std::runtime_error("Invalid export features");
+    }
+    roots.emplace(str(key), attachment{id, mount_prefix(str(a.root), windows_paths), a.id});
+    return str(a.root);
 }
 
-void mount_client::initialize(const str &request) {
-    if (impl->call(sfs::hello(request, !impl->writable, true, true), [&](u32, response &r) {
-            auto [identity, capabilities] = r.decode<sfs::ready>();
-            impl->read_identity(identity);
-            if (capabilities == 1 && !impl->writable) impl->watches.emplace();
-            else if (capabilities == 2 && impl->writable) impl->leases = true;
-            else if (capabilities) throw std::runtime_error("invalid mount capabilities");
+void mount_client::initialize(str_view name, str_view key) {
+    const auto root = impl->next_fid++;
+    arr batch{sfs::negotiate(!impl->writable, true, true),
+              request(msg::attach{root, u8(impl->writable), name})};
+    if (impl->exchange(batch, [&](u32 i, response &r) {
+            if (r.kind == sfs::result::status) throw std::runtime_error("Export attachment failed");
+            if (i == 0) {
+                auto negotiated = r.decode<sfs::negotiated>();
+                if (negotiated.revision != sfs::protocol || negotiated.msize < 2 * transfer_block ||
+                    negotiated.msize > sfs::max_frame)
+                    throw std::runtime_error("Unsupported shoreFS version or frame size");
+            } else impl->attached(key, root, r);
         }))
         throw std::runtime_error("Cannot initialize mount RPC");
     if (impl->watches) impl->listen();
@@ -633,7 +649,9 @@ void mount_client::initialize(const str &request) {
 expected<entry, int> mount_client::resolve(const str &path) {
     if (path.empty() || path.contains('\0'))
         return std::unexpected(-EINVAL);
-    return impl->query(msg::lookup{u8(sfs::lookup::canonical), path}, [](response &r) {
+    auto guard = impl->queue.acquire();
+    auto [base, name] = impl->locate(path);
+    return impl->query(msg::getattr{base, name, u8(sfs::view::canonical)}, [](response &r) {
         auto name = r.string();
         auto info = describe(r);
         if (!info || !valid_export_path(name)) throw std::runtime_error("invalid mount entry");
@@ -641,25 +659,29 @@ expected<entry, int> mount_client::resolve(const str &path) {
     });
 }
 
-opt<str> mount_client::change_scope(str_view key, str_view path) {
+opt<str> mount_client::attach(str_view key, str_view path) {
     auto guard = impl->queue.acquire();
-    // Revocation closes the grant's handles on the exporter. Do not piggyback
-    // one of those closes on the next OPEN from an unrelated grant.
-    if (path.empty()) {
-        impl->inline_file = 0;
-        if (auto pending = std::exchange(impl->pending_close, 0))
-            impl->call(msg::clunk{pending});
-    }
+    if (impl->roots.contains(key)) return {};
+    auto id = impl->next_fid++;
     str resolved;
-    if (impl->call(msg::scope{key, path}, [&](u32, response &r) {
-            resolved = r.string();
+    if (impl->call(msg::attach{id, u8(impl->writable), path}, [&](u32, response &r) {
+            resolved = impl->attached(key, id, r);
         })) return {};
-    if (path.empty() ? !resolved.empty() : !valid_resolved_root(resolved))
-        throw std::runtime_error("Invalid mount scope response");
-    if (impl->watches) for (auto &sub : *impl->watches) sub.deadline = {};
-    impl->invalidate({});
-    impl->invalidate_reads();
+    impl->namespace_changed();
     return resolved;
+}
+
+bool mount_client::detach(str_view key) {
+    auto guard = impl->queue.acquire();
+    auto it = impl->roots.find(key);
+    if (it == impl->roots.end() || impl->roots.size() == 1) return false;
+    impl->inline_file = 0;
+    if (auto pending = std::exchange(impl->pending_close, 0))
+        impl->call(msg::clunk{pending});
+    if (impl->call(msg::clunk{it->second.id})) return false;
+    impl->roots.erase(it);
+    impl->namespace_changed();
+    return true;
 }
 
 bool mount_client::mounted(const str &point) {
@@ -674,39 +696,42 @@ bool mount_client::connected() {
 }
 
 expected<bool, int> mount_client::match_sha256(const str &path, const arr<u8, 32> &digest) {
-    return impl->query(msg::match{path, {reinterpret_cast<const char *>(digest.data()), digest.size()}},
+    auto guard = impl->queue.acquire();
+    auto [base, name] = impl->locate(path);
+    return impl->query(msg::match{base, name, {reinterpret_cast<const char *>(digest.data()), digest.size()}},
                        [](response &r) { return r.number<u8>() == 1; });
 }
 
 // Path and handle lookups share admission, watch ordering and epoch checks.
 // Only path lookups cache a missing entry.
-int mount_client::state::attributes(auto request, attrs &info) {
-    constexpr bool by_path = std::same_as<decltype(request), msg::lookup>;
+int mount_client::state::attributes(str_view path, file_id handle, attrs &info) {
+    const bool by_path = !handle;
     auto guard = queue.acquire();
     if (!apply_changes()) return -EIO;
     const auto epoch = generation;
     opt<sfs::request> subscription;
-    if constexpr (by_path) {
-        subscription = watch(mount_parent(request.path));
-        if (auto hit = writable || subscription ? nullptr : cache.find(request.path)) {
+    if (by_path) {
+        subscription = watch(mount_parent(path));
+        if (auto hit = writable || subscription ? nullptr : cache.find(path)) {
             if (!*hit) return -ENOENT;
             info = **hit;
             return 0;
         }
     } else {
-        if (auto hit = writable ? nullptr : cache.file(request.handle)) {
+        if (auto hit = writable ? nullptr : cache.file(handle)) {
             info = *hit;
             return 0;
         }
-        if (auto it = handle_dirs.find(request.handle); it != handle_dirs.end())
+        if (auto it = handle_dirs.find(handle); it != handle_dirs.end())
             subscription = watch(it->second);
     }
     opt<attrs> value;
-    int rc = call(std::move(subscription), request, [&](u32, response &r) { value = describe(r); }, &guard);
+    auto [base, name] = by_path ? locate(path) : address{handle, {}};
+    int rc = call(std::move(subscription), msg::getattr{base, name, u8(sfs::view::link)}, [&](u32, response &r) { value = describe(r); }, &guard);
     if (!writable && epoch == generation) {
-        if constexpr (by_path) {
-            if ((!rc && value) || rc == -ENOENT) cache.remember(request.path, value);
-        } else if (!rc && value) cache.remember_file(request.handle, *value);
+        if (by_path) {
+            if ((!rc && value) || rc == -ENOENT) cache.remember(path, value);
+        } else if (!rc && value) cache.remember_file(handle, *value);
     }
     if (rc) return rc;
     if (!value) return by_path ? -EOPNOTSUPP : -EIO;
@@ -715,18 +740,19 @@ int mount_client::state::attributes(auto request, attrs &info) {
 }
 
 int mount_client::stat(const str &path, attrs &info) {
-    return impl->attributes(msg::lookup{u8(sfs::lookup::link), path}, info);
+    return impl->attributes(path, 0, info);
 }
 
 int mount_client::fstat(file_id handle, attrs &info) {
-    return impl->attributes(msg::fstat{handle}, info);
+    return impl->attributes({}, handle, info);
 }
 
 int mount_client::readlink(const char *path, char *out, size_t capacity) {
     if (!capacity)
         return -EINVAL;
     auto guard = impl->queue.acquire();
-    return impl->call(msg::lookup{u8(sfs::lookup::target), path}, [&](u32, response &r) {
+    auto [base, name] = impl->locate(path);
+    return impl->call(msg::getattr{base, name, u8(sfs::view::target)}, [&](u32, response &r) {
         out[r.string().copy(out, capacity - 1)] = 0;
     });
 }
@@ -790,7 +816,8 @@ int mount_client::state::read_directory(const str &path, listing *items, std::st
     const auto epoch = generation;
     const auto prefix = path.ends_with('/') ? path : path + '/';
     bool found{};
-    int rc = call(std::move(subscription), msg::list{path}, [&](u32, response &r) {
+    auto [base, name] = locate(path);
+    int rc = call(std::move(subscription), msg::readdir{base, name}, [&](u32, response &r) {
         for (auto n = r.number(); n; --n) {
             auto child = r.string();
             auto info = describe(r);
@@ -814,9 +841,18 @@ int mount_client::walk(file_id base, const str &path, file_id &handle) {
     const auto epoch = impl->generation;
     const auto id = impl->next_fid++;
     opt<attrs> info;
-    int rc = impl->call(std::move(subscription), msg::walk{base, id, path},
-                        [&](u32, response &r) { info = describe(r); });
-    if (rc) return rc;
+    auto target = base ? state::address{base, path} : impl->locate(path);
+    if (!base && target.path.starts_with('/')) target.path.remove_prefix(1);
+    bool partial{};
+    int rc = impl->call(std::move(subscription), msg::walk{target.base, id, target.path},
+                        [&](u32, response &r) {
+        auto count = r.number();
+        if (count > 256) throw std::runtime_error("invalid walk length");
+        for (u32 i = 0; i < count; ++i) r.read<qid>();
+        partial = r.body.empty();
+        if (!partial) info = describe(r);
+    });
+    if (rc || partial) return rc ? rc : -ENOENT;
     if (!info) {
         impl->call(msg::clunk{id});
         return -EOPNOTSUPP;
@@ -843,7 +879,8 @@ int mount_client::openat(file_id base, const str &path, file_id &handle, int fla
     const bool preload = !base && (!impl->writable || (impl->leases && access == sfs::read));
     const auto expiry = steady_clock::now() + read_lease;
     if (preload) access |= sfs::prefetch;
-    msg::openat req{base, file, access, mode, path, preload ? impl->pending_close : 0};
+    auto target = base ? state::address{base, path} : impl->locate(path);
+    msg::openat req{target.base, file, access, mode, target.path, preload ? impl->pending_close : 0};
     if (preload) impl->pending_close = 0;
     int rc = impl->call(std::move(subscription), std::move(req), [&](u32, response &r) {
         info = describe(r);
@@ -881,7 +918,7 @@ int mount_client::space(filesystem_space &out) {
         out = impl->volume;
         return 0;
     }
-    int rc = impl->call(msg::space{"/"}, [&](u32, response &r) {
+    int rc = impl->call(msg::statfs{impl->roots.begin()->second.id}, [&](u32, response &r) {
         arr<u64, 11> v;
         for (auto &x : v) x = r.number<u64>();
         out = {v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[10]};
@@ -896,19 +933,38 @@ int mount_client::space(filesystem_space &out) {
 
 int mount_client::sync(file_id handle) {
     auto guard = impl->queue.acquire();
-    return impl->call(msg::sync{handle});
+    return impl->call(msg::fsync{handle});
 }
 
-int mount_client::mkdir(const char *path, unsigned) {
-    return impl->mutate(msg::mkdir{path});
+int mount_client::try_lock(file_id file, lock_type type, u64 start, u64 length) {
+    auto guard = impl->queue.acquire();
+    bool blocked{};
+    int rc = impl->call(msg::lock{file, u8(type), start, length}, [&](u32, response &r) {
+        blocked = r.number<u8>() != 0;
+    });
+    return rc ? rc : blocked ? -EAGAIN : 0;
+}
+
+int mount_client::mkdir(const char *path, unsigned mode) {
+    if (!impl->writable) return -EROFS;
+    auto guard = impl->queue.acquire();
+    auto [base, name] = impl->locate(path);
+    return impl->call(msg::mkdir{base, name, mode}, [](u32, response &r) { r.attributes(); });
 }
 
 int mount_client::remove(const char *path, bool directory) {
-    return impl->mutate(msg::remove{directory, path});
+    if (!impl->writable) return -EROFS;
+    auto guard = impl->queue.acquire();
+    auto [base, name] = impl->locate(path);
+    return impl->call(msg::unlinkat{base, name, u8(directory)});
 }
 
 int mount_client::rename(const char *from, const char *to, bool replace) {
-    return impl->mutate(msg::rename{replace, from, to});
+    if (!impl->writable) return -EROFS;
+    auto guard = impl->queue.acquire();
+    auto src = impl->locate(from);
+    auto dst = impl->locate(to);
+    return impl->call(msg::renameat{src.base, src.path, dst.base, dst.path, u8(replace)});
 }
 
 int mount_client::truncate(const char *path, u64 size, file_id file) {
@@ -929,15 +985,15 @@ int mount_client::setattr(const char *path, file_id file, attribute_update chang
     if (change.atime.has_value() != change.mtime.has_value())
         options |= change.atime ? update::omit_write : update::omit_access;
 
-    if (file) options |= update::handle;
+    auto guard = impl->queue.acquire();
+    auto target = file ? state::address{file, {}} : impl->locate(path);
     u32 fields = (change.size ? sfs::attr_size : 0) | (change.mode ? sfs::attr_mode : 0) |
                  (change.atime || change.mtime ? sfs::attr_times : 0);
     msg::setattr req{
-        .options = options, .handle = file, .path = file ? str_view{} : str_view(path),
+        .base = target.base, .path = target.path, .options = options,
         .flags = fields, .size = change.size.value_or(0), .mode = change.mode.value_or(0) & 07777,
         .atime = change.atime.value_or(0), .mtime = change.mtime.value_or(0)
     };
-    auto guard = impl->queue.acquire();
     opt<attrs> value;
     if (change.size) impl->invalidate_reads();
     int rc = impl->call(req, [&](u32, response &r) { value = describe(r); });

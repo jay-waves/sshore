@@ -5,14 +5,24 @@
 namespace ssho {
 inline constexpr usize max_root = 4096;
 namespace update {
-inline constexpr u32 handle = 1, omit_access = 2, omit_write = 4, protect = 8, unprotect = 16;
-inline constexpr u32 shrink_only = 32;
-inline constexpr u32 mask = handle | omit_access | omit_write | protect | unprotect | shrink_only;
+inline constexpr u32 omit_access = 1, omit_write = 2, protect = 4, unprotect = 8;
+inline constexpr u32 shrink_only = 16;
+inline constexpr u32 mask = omit_access | omit_write | protect | unprotect | shrink_only;
 } // namespace update
 inline constexpr auto read_lease = std::chrono::milliseconds(10);
 inline constexpr u32 transfer_block = 256 * 1024;
 inline constexpr u32 read_limit = transfer_block;
 inline constexpr usize watch_limit = 128;
+
+// The launcher preserves the canonical Windows spelling. The mounted
+// namespace exposes each drive under a lower-case component.
+inline str mount_prefix(str name, bool windows) {
+    if (windows && name.size() >= 3 && name[2] == ':') {
+        name[1] = char(name[1] | 32);
+        name.erase(2, 1);
+    }
+    return name;
+}
 
 // Requests may be home-relative. The resolved paths in the reply are absolute.
 inline bool valid_mount_root(str_view path) {

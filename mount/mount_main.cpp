@@ -46,7 +46,9 @@ void ssho::mount_lifetime::wait(mount_client &remote, std::stop_token stop) {
                 throw std::runtime_error("Invalid mount control message");
             const auto key = line.substr(0, 8);
             const auto path = line.substr(8);
-            auto resolved = remote.change_scope(key, path);
+            opt<str> resolved;
+            if (!path.empty()) resolved = remote.attach(key, path);
+            else if (remote.detach(key)) resolved.emplace();
             if (!resolved) {
                 std::cout << "error" << std::endl;
             } else {
@@ -146,7 +148,7 @@ int run_mount(int argc, char **argv) {
             if (identity != peer || requested != remote.remote_root())
                 throw std::runtime_error("Mount destination changed during reconnect");
             for (const auto &[id, path] : scopes)
-                if (id != key && remote.change_scope(id, path) != path)
+                if (id != key && remote.attach(id, path) != path)
                     throw std::runtime_error("Mount scope changed during reconnect");
         }
         ssho::mount_lifetime lifetime{loop, ready, hostname};

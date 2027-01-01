@@ -1,4 +1,4 @@
-# shoreFS v5
+# shoreFS v6
 
 The [client](../mount/mount_client.cpp) and [exporter](../mount/mount_server.cpp)
 use one private RPC stream per volume. Upgrade both workers together. There is no
@@ -28,7 +28,8 @@ scheduler and connection are destroyed.
 mount_client.hpp → mount_types.hpp → types.hpp
 
 mount_client.cpp → mount_cache.hpp, sfs_client.hpp → sfs_codec.hpp → sfs.hpp
-mount_server.cpp → sfs_codec.hpp, fid_table.hpp → export_tree.hpp → export_platform.hpp → export_fs.hpp → fio.hpp
+mount_server.cpp → sfs_session.hpp → sfs_codec.hpp
+sfs_session.hpp → fid_table.hpp → export_tree.hpp → export_platform.hpp → export_fs.hpp → fio.hpp
 export_request.hpp → sfs.hpp, file_types.hpp
 ```
 
@@ -38,32 +39,45 @@ declarations for the channel, executor context and CLI parser.
 
 ## Serving requests
 
-The [v5 schema](../mount/sfs.hpp) declares each opcode, success replies and request
+The [v6 schema](../mount/sfs.hpp) declares each opcode, success replies and request
 fields once. It generates the request aggregates, client reply checks and server bindings.
-An RPC row binds the [filesystem method](../mount/mount_server.cpp) with the same name.
+An RPC row binds the [filesystem method](../mount/sfs_session.hpp) with the same name.
 The [export tree](../mount/export_tree.hpp) selects a grant and resolves names under its root.
-RENAME requires both names to share a root. Virtual directories represent ancestors of grants.
+RENAMEAT requires both names to share a root. Virtual directories represent ancestors of grants.
 
 ### References
 
-HELLO attaches the session to the export namespace at fid zero. The client chooses a fresh
-nonzero 64-bit fid for each WALK and OPENAT. The [fid table](../mount/fid_table.hpp) checks
-uniqueness before creation or truncation and holds up to 1024 live references per session.
+A tag identifies an exchange. A client-chosen 64-bit fid names one live reference in
+that session. A qid identifies the underlying object across opens, hard links and renames.
+The exporter derives the 64-bit qid path from the native volume and file number. Its type
+marks directories and symlinks. Its 32-bit version folds the modification timestamp and is
+only a hint. Watch invalidation and read leases remain authoritative for cache lifetime.
 
-WALK(base, newfid, path) resolves multiple components in one operation and returns attributes.
-A walked object pins a native path handle. FSTAT works even after a rename. For a walked
-directory, WALK and OPENAT accept relative names beneath it. Absolute names and parent
-traversal are rejected there. Virtual ancestors support LOOKUP and LIST only.
+VERSION and ATTACH travel in one batch. ATTACH binds a new root fid. The client selects
+the longest matching attachment prefix and sends the relative suffix. Fid zero exposes
+synthetic ancestors of grants. The launcher keeps task keys local. CLUNK on a root cancels
+its subscriptions and revokes all references derived from that grant.
 
-OPENAT combines traversal and data open in one round trip. Each open has its own access
-rights. Multiple opens can share a read claim by native file identity. CLUNK retires one
-fid after earlier reads drain. Revoking a grant retires all its fids. Disconnect releases all.
+WALK(base, newfid, names) returns one qid per resolved component. A complete walk also
+returns the final attributes. Partial success leaves the destination unchanged. An empty
+walk clones a reference. A walked fid can advance in place. Parent traversal follows the
+pinned ancestor chain and stops at the attachment boundary. Root fids retain their grants.
+
+OPENAT folds traversal and creation into one request. An empty name reopens a walked
+object. Independent opens retain separate rights and can share a read claim by native
+identity. GETATTR and SETATTR accept a base fid and a name, with an empty name selecting
+the fid itself. READDIR returns names with the same metadata as GETATTR.
+
+LOCK uses nonblocking byte ranges owned by the open fid. Length zero extends to EOF.
+Shared and exclusive requests report success or contention. Unlock releases the requested
+range. Linux uses OFD locks. Windows uses LockFileEx and requires matching unlock ranges.
+Closing the file releases its locks.
 
 ### Replies
 
 A unary handler returns a value or OK. A streaming handler returns a request-owned producer.
 The RPC writer pulls one bounded frame at a time after the previous write completes.
-CHUNK keeps the ID live. END or an error STATUS completes it. LIST uses the record encoder
+CHUNK keeps the ID live. END or an error STATUS completes it. READDIR uses the record encoder
 for both native and virtual directories. A partial result followed by an error fails the list.
 The client routes frames by request ID, including interleaved streams. The exporter drains
 a listing before dispatching the next request. READ retains its bounded disk scheduler.
@@ -90,49 +104,21 @@ cancellation before releasing the buffer.
 
 ## Operation mapping
 
-| Operation | SFTP v3 requests and extensions | RPC semantics |
-| --- | --- | --- |
-| HELLO | INIT, VERSION, limits, mount-v1 | Select the version, access mode and initial root |
-| LOOKUP | STAT, LSTAT, REALPATH, READLINK | Query a name or link |
-| WALK | — | Pin a path and return attributes |
-| FSTAT | FSTAT | Query a live fid |
-| LIST | OPENDIR, READDIR until EOF, CLOSE | Stream names with attributes and a final marker under one ID |
-| OPENAT | OPEN, open-stat | Bind a new file fid and return attributes |
-| MKDIR | MKDIR | Create a directory by name |
-| READ | READ, DATA, EOF, end-markers | Positional block with optional end marker |
-| WRITE | WRITE, STATUS | Positional or append, acknowledge after all bytes are written |
-| SETATTR | SETSTAT, FSETSTAT, update-stat | Apply selected fields and return attributes from the same object |
-| REMOVE | REMOVE, RMDIR | Require the caller's file or directory type |
-| RENAME | RENAME, posix-rename | Explicit replacement policy |
-| SYNC | fsync | Wait for the writable handle's barrier |
-| MOUNTED | mount-v1 | Announce the mount point to the launcher |
-| SPACE | statvfs | Read volume counters for a path |
-| MATCH | match-sha256 | Compare a path against a 32-byte digest |
-| WATCH | directory-watch | Start a tagged stream of directory invalidations |
-| FLUSH | — | Stop a subscription and acknowledge completion |
-| SCOPE | — | Add or revoke a managed import directory by task ID |
-| CLUNK | CLOSE | Release a path or file fid |
+| Family | Requests |
+| --- | --- |
+| Session | VERSION, ATTACH, FLUSH, CLUNK |
+| Namespace | WALK, MKDIR, RENAMEAT, UNLINKAT, READDIR |
+| Data | OPENAT, READ, WRITE, FSYNC, LOCK |
+| Metadata | GETATTR, SETATTR, STATFS |
+| Extensions | MATCH, WATCH, MOUNTED |
 
-RPC uses the existing big-endian frame, opaque nonzero 64-bit handles, attribute
-fields and result codes to share the exporter directly. No SFTP client library participates
-in the RPC exchange. A frame carries a 32-bit remaining length, a byte opcode and a 32-bit
-request ID. HELLO uses ID 5, a selector string and a feature byte.
-Use an empty selector locally, access letter plus root for standalone direct mounts, or
-`peer` for reverse mounts. A managed shared import prefixes the direct selector with `S`
-and its eight-character task ID. Older exporters reject this selector. Upgrade the exporter
-before enabling shared imports. Only this direct SSH mode accepts SCOPE (opcode 15).
-
-SCOPE carries two strings, the task ID and requested path. A nonempty path creates a grant
-and returns its canonical directory in an extended response. An empty path revokes the
-grant and returns an empty string. The final grant ends with the session. The exporter
-allows up to 256 simultaneous grants. It drains preceding reads before changing grants.
-READY returns the mount identity string and a 32-bit watch availability flag.
-The identity starts with `r0` or `w0`. The second byte is reserved in v5.
-Bit 0 requests notifications on read-only exports. The client sets bit 1 by default
-to enable Snappy. Bit 2 requests timed leases. Upgrade the exporter first because
-older exporters reject this bit. READY returns 2 for writable leases, 1 for
-read-only watches or 0 for neither. ID zero is invalid. Peers using the
-previous protocol versions fail negotiation before opening any files.
+Frames use big-endian integers. A 32-bit remaining length precedes the byte opcode,
+nonzero 32-bit tag and payload. VERSION negotiates revision 6, a maximum frame size
+between 512 KiB and 1 MiB, and feature bits for watches (1), Snappy (2) and leases (4).
+ATTACH returns the root qid, access mode, enabled features, host, platform, home and
+canonical root as distinct fields. A fixed export takes an empty attachment name and
+keeps the access policy selected at launch. Direct imports can attach up to 256 roots.
+Both workers must use the same protocol revision.
 
 The [mount entry point](../mount/mount_main.cpp) starts one [Corosio loop](../mount/mount_loop.hpp)
 per session before the RPC handshake. The loop drains pending work before releasing the pipes.
@@ -208,23 +194,18 @@ SETATTR, the client clears all eight windows and increments the generation under
 the session lock. This covers aliases, partial writes and lost mutation replies.
 Changes from outside the session do not participate in this invalidation.
 
-MKDIR sends a path. LOOKUP sends a byte
-selector and target. REMOVE and RENAME prefix their paths with one boolean byte for
-directory and replacement respectively. SETATTR sends options, target and selected
-attribute fields. The handle option selects an open file instead of a path.
-
-Each LIST page contains a count followed by name and attribute records. Only END or an
-error ends the request. STATUS carries only a 32-bit result code. Canonical lookup returns a path
-and attributes. A link target is a single string. A snapshot carries size, mode, access time and modification time
-in the exporter's existing format. READ and WRITE use handle, 64-bit offset and either
-length or a byte string. SYNC and CLUNK take a single handle.
+RENAMEAT takes two directory fids, their names and a replacement flag. UNLINKAT
+distinguishes files from directories. MKDIR returns the created directory attributes.
+SETATTR encodes only selected fields. Each READDIR chunk contains a count followed
+by name and attribute records. Attributes contain size, mode, access time, modification
+time and qid. READ and WRITE carry a fid, offset and length or bytes.
 
 ## Scheduling and consistency
 
 - Follow [READDIRPLUS](https://www.rfc-editor.org/rfc/rfc1813#section-3.3.17) and send
   attributes with each name. Keep the cursor on the exporter. Bound each page and let
   stream backpressure limit outstanding bytes. Discard incomplete listings on error.
-- Submit WATCH before the dependent LOOKUP, LIST, OPENAT or READ in the same batch.
+- Submit WATCH before the dependent GETATTR, READDIR, OPENAT or READ in the same batch.
   Match the acknowledgement independently and drain both replies before releasing the
   session. A rejected watch invalidates the affected cache without failing the file operation.
 - Pipeline up to 64 requests of 256 KiB per batch (16 MiB). Reverse pipes cap batches
@@ -233,7 +214,7 @@ length or a byte string. SYNC and CLUNK take a single handle.
   alone makes no durability promise.
 - Treat a lost mutation reply as an unknown outcome. Never retry it automatically.
   Unlike [NFSv4.1 sessions](https://www.rfc-editor.org/rfc/rfc8881#section-2.10.6),
-  v5 has no persistent replay cache. Discard handles and cached state on disconnect.
+  v6 has no persistent replay cache. Discard handles and cached state on disconnect.
 - Keep writable metadata uncached until invalidation is wired up. Do not infer EOF from
   cached size alone. A directory listing is not an atomic snapshot.
 
@@ -251,6 +232,6 @@ SSH server forwarding the exec channel to ssho-export. Run the test with verbose
 to see p50 and p99 for 1,000 six-byte open/read/close operations after warm-up. This covers
 the SSH transport and RPC without the kernel mount driver. [Fragmentation tests](../tests/mount/sfs.cpp) reorder replies and inject
 malformed frames. The client permits one active batch per stream. A failed transport or
-invalid frame retires the stream. A slow LIST currently delays subsequent operations.
+invalid frame retires the stream. A slow READDIR currently delays subsequent operations.
 
 See [mount benchmarks](benchmark.md) and [verification](../BUILD.md#mount-verification).
