@@ -6,6 +6,11 @@ still coordinates path routing, open files, caching, watches and transport.
 
 ## First change — follow one open file
 
+The adapters now use fstat and fsetattr for existing fids, including size changes.
+Keep stat and setattr for name-only requests so they need no temporary WALK/CLUNK.
+WinFsp consumes OPENAT attributes directly. Read-only data opens can still defer
+OPENAT until first read, so a rename before that read can change the lookup.
+
 Start with OPENAT → GETATTR → READ → CLUNK. Return a move-only open file from
 [openat](../mount/mount_client.cpp) to the platform adapter. Give it ownership of
 the fid and per-open read state. Make stat, read, write, sync and lock operate on it.

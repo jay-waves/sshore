@@ -242,7 +242,9 @@ struct mount_client::state {
         return value;
     }
 
-    int attributes(str_view path, file_id handle, attrs &info);
+    struct address { file_id base; str_view path; };
+    int attributes(address, attrs &info);
+    int update_attributes(address, attribute_update, attrs *);
     void listen();
     bool accept_grant(u64 version);
     bool apply_changes();
@@ -261,7 +263,6 @@ struct mount_client::state {
     transfer_result transfer_window(file_id, u64 offset, std::span<Byte>, session_queue::lease * = nullptr);
     struct attachment { file_id id; str prefix; qid identity; };
     std::map<str, attachment, std::less<>> roots;
-    struct address { file_id base; str_view path; };
     address locate(str_view path) const;
     str attached(str_view key, file_id id, response &);
 
@@ -704,7 +705,8 @@ expected<bool, int> mount_client::match_sha256(const str &path, const arr<u8, 32
 
 // Path and handle lookups share admission, watch ordering and epoch checks.
 // Only path lookups cache a missing entry.
-int mount_client::state::attributes(str_view path, file_id handle, attrs &info) {
+int mount_client::state::attributes(address object, attrs &info) {
+    auto [handle, path] = object;
     const bool by_path = !handle;
     auto guard = queue.acquire();
     if (!apply_changes()) return -EIO;
@@ -726,7 +728,7 @@ int mount_client::state::attributes(str_view path, file_id handle, attrs &info) 
             subscription = watch(it->second);
     }
     opt<attrs> value;
-    auto [base, name] = by_path ? locate(path) : address{handle, {}};
+    auto [base, name] = by_path ? locate(path) : object;
     int rc = call(std::move(subscription), msg::getattr{base, name, u8(sfs::view::link)}, [&](u32, response &r) { value = describe(r); }, &guard);
     if (!writable && epoch == generation) {
         if (by_path) {
@@ -739,12 +741,12 @@ int mount_client::state::attributes(str_view path, file_id handle, attrs &info) 
     return 0;
 }
 
-int mount_client::stat(const str &path, attrs &info) {
-    return impl->attributes(path, 0, info);
+int mount_client::stat(str_view path, attrs &info) {
+    return impl->attributes({0, path}, info);
 }
 
-int mount_client::fstat(file_id handle, attrs &info) {
-    return impl->attributes({}, handle, info);
+int mount_client::fstat(file_id file, attrs &info) {
+    return impl->attributes({file, {}}, info);
 }
 
 int mount_client::readlink(const char *path, char *out, size_t capacity) {
@@ -835,7 +837,7 @@ int mount_client::state::read_directory(const str &path, listing *items, std::st
     return !items && found ? -ENOTEMPTY : 0;
 }
 
-int mount_client::walk(file_id base, const str &path, file_id &handle) {
+int mount_client::walk(file_id base, str_view path, file_id &handle) {
     auto guard = impl->queue.acquire();
     auto subscription = base ? std::nullopt : impl->watch(mount_parent(path));
     const auto epoch = impl->generation;
@@ -863,7 +865,8 @@ int mount_client::walk(file_id base, const str &path, file_id &handle) {
     return 0;
 }
 
-int mount_client::openat(file_id base, const str &path, file_id &handle, int flags, unsigned mode) {
+int mount_client::openat(file_id base, str_view path, file_id &handle, int flags, unsigned mode,
+                         attrs *opened) {
     if (!impl->writable && flags != O_RDONLY) return -EROFS;
     auto guard = impl->queue.acquire();
     if (flags & O_TRUNC) impl->invalidate_reads();
@@ -905,6 +908,7 @@ int mount_client::openat(file_id base, const str &path, file_id &handle, int fla
     }
     if (!base && !impl->writable && epoch == impl->generation) impl->cache.remember_file(file, *info);
     if (!base && impl->watches) impl->handle_dirs.emplace(file, mount_parent(path));
+    if (opened) *opened = *info;
     handle = file;
     return 0;
 }
@@ -967,14 +971,16 @@ int mount_client::rename(const char *from, const char *to, bool replace) {
     return impl->call(msg::renameat{src.base, src.path, dst.base, dst.path, u8(replace)});
 }
 
-int mount_client::truncate(const char *path, u64 size, file_id file) {
-    attribute_update change{};
-    change.size = size;
-    return setattr(path, file, change);
+int mount_client::setattr(str_view path, attribute_update change, attrs *updated) {
+    return impl->update_attributes({0, path}, change, updated);
 }
 
-int mount_client::setattr(const char *path, file_id file, attribute_update change, attrs *updated) {
-    if (!impl->writable) return -EROFS;
+int mount_client::fsetattr(file_id file, attribute_update change, attrs *updated) {
+    return impl->update_attributes({file, {}}, change, updated);
+}
+
+int mount_client::state::update_attributes(address object, attribute_update change, attrs *updated) {
+    if (!writable) return -EROFS;
     if (change.shrink_only && (!change.size || change.atime || change.mtime || change.mode || change.read_only))
         return -EINVAL;
     u32 options = 0;
@@ -985,8 +991,8 @@ int mount_client::setattr(const char *path, file_id file, attribute_update chang
     if (change.atime.has_value() != change.mtime.has_value())
         options |= change.atime ? update::omit_write : update::omit_access;
 
-    auto guard = impl->queue.acquire();
-    auto target = file ? state::address{file, {}} : impl->locate(path);
+    auto guard = queue.acquire();
+    auto target = object.base ? object : locate(object.path);
     u32 fields = (change.size ? sfs::attr_size : 0) | (change.mode ? sfs::attr_mode : 0) |
                  (change.atime || change.mtime ? sfs::attr_times : 0);
     msg::setattr req{
@@ -995,8 +1001,8 @@ int mount_client::setattr(const char *path, file_id file, attribute_update chang
         .atime = change.atime.value_or(0), .mtime = change.mtime.value_or(0)
     };
     opt<attrs> value;
-    if (change.size) impl->invalidate_reads();
-    int rc = impl->call(req, [&](u32, response &r) { value = describe(r); });
+    if (change.size) invalidate_reads();
+    int rc = call(req, [&](u32, response &r) { value = describe(r); });
     if (rc || !updated) return rc;
     if (!value) return -EIO;
     *updated = *value;

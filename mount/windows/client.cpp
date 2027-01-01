@@ -185,14 +185,8 @@ struct context {
                 flags |= O_APPEND;
             if (create)
                 flags |= O_CREAT | O_EXCL;
-            if (int rc = remote.open(file->path, file->handle, flags, 0666))
+            if (int rc = remote.open(file->path, file->handle, flags, 0666, &info))
                 return status(rc);
-            if (create) {
-                if (int rc = remote.fstat(file->handle, info)) {
-                    remote.close(file->handle);
-                    return status(rc);
-                }
-            }
         }
         r.info = describe(info, remote.read_write());
         *slot = file.release();
@@ -209,7 +203,7 @@ struct context {
             attribute_update change{};
             change.size = r.offset;
             change.shrink_only = r.options != 0;
-            if (int rc = remote.setattr(nullptr, file.handle, change, &info))
+            if (int rc = remote.fsetattr(file.handle, change, &info))
                 return status(rc);
             r.info = describe(info, true);
             return STATUS_SUCCESS;
@@ -288,7 +282,7 @@ struct context {
                 return STATUS_FILE_DELETED;
             r.name = nullptr;
         }
-        if (r.name && r.op != op::List)
+        if (r.name && r.op != op::List && !file->handle)
             file->path = path_of(r.name);
         if (r.op == op::SetBasic) {
             if (!remote.read_write())
@@ -310,7 +304,9 @@ struct context {
             if (!convert(r.offset, change.atime) || !convert(r.writeTime, change.mtime))
                 return STATUS_INVALID_PARAMETER;
             attrs info{};
-            if (int rc = remote.setattr(file->path.c_str(), file->handle, change, &info))
+            int rc = file->handle ? remote.fsetattr(file->handle, change, &info)
+                                  : remote.setattr(file->path, change, &info);
+            if (rc)
                 return status(rc);
             r.info = describe(info, true);
             return STATUS_SUCCESS;

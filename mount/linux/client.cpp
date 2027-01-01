@@ -45,6 +45,10 @@ static file_id handle(fuse_file_info *fi) {
     return fi->fh;
 }
 
+static int set_attributes(const char *path, fuse_file_info *fi, attribute_update change) {
+    return fi && fi->fh ? remote().fsetattr(handle(fi), change) : remote().setattr(path, change);
+}
+
 static int open_file(const char *path, fuse_file_info *fi, int flags, mode_t mode) {
     file_id file{};
     if (int rc = remote().open(path, file, flags, mode & 0777))
@@ -64,12 +68,15 @@ static void enable_writes(fuse_operations &ops) {
         return remote().sync(handle(fi));
     };
     ops.truncate = [](const char *path, off_t size, fuse_file_info *fi) {
-        return size < 0 ? -EINVAL : remote().truncate(path, size, fi ? handle(fi) : 0);
+        if (size < 0) return -EINVAL;
+        attribute_update change{};
+        change.size = size;
+        return set_attributes(path, fi, change);
     };
     ops.chmod = [](const char *path, mode_t mode, fuse_file_info *fi) {
         attribute_update change{};
         change.mode = mode;
-        return remote().setattr(path, fi ? handle(fi) : 0, change);
+        return set_attributes(path, fi, change);
     };
     ops.utimens = [](const char *path, const timespec times[2], fuse_file_info *fi) {
         attribute_update change{};
@@ -82,7 +89,7 @@ static void enable_writes(fuse_operations &ops) {
                 return -EOVERFLOW;
             (i ? change.mtime : change.atime) = u32(seconds);
         }
-        return remote().setattr(path, fi ? handle(fi) : 0, change);
+        return set_attributes(path, fi, change);
     };
     ops.mkdir = [](const char *path, mode_t mode) {
         return remote().mkdir(path, mode & 0777);

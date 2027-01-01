@@ -35,7 +35,7 @@ static void check_writes(mount_client &remote, const str &root) {
               remote.read(file, 1, window.data(), window.size()) == int(window.size()) &&
               remote.write(file, 1, "XY", 2) == 2 &&
               remote.read(file, 1, window.data(), 2) == 2 && window.starts_with("XY") &&
-              !remote.truncate(nullptr, 5, file) &&
+              !remote.fsetattr(file, {.size = 5}) &&
               !remote.fstat(file, info) && info.filesize == 5 && !remote.sync(file);
     // The second of four negotiated blocks fails. Later replies still belong
     // to this batch, and the next operation must see a clean session.
@@ -56,31 +56,31 @@ static void check_writes(mount_client &remote, const str &root) {
     attribute_update change{};
     change.size = 2;
     change.atime = change.mtime = 1700000000;
-    if (remote.setattr(result.c_str(), 0, change) || remote.stat(result.c_str(), info) ||
+    if (remote.setattr(result, change) || remote.stat(result.c_str(), info) ||
         info.filesize != 2 || info.mtime != *change.mtime)
         throw std::runtime_error("combined path update failed");
     change.size = 4;
     change.mode = 0600;
     change.mtime = 1700000100;
-    if (remote.setattr(result.c_str(), file, change) || remote.fstat(file, info) ||
+    if (remote.fsetattr(file, change) || remote.fstat(file, info) ||
         info.filesize != 4 || info.mtime != *change.mtime ||
         remote.stat(result.c_str(), info) || info.filesize != 2)
         throw std::runtime_error("combined update lost handle identity");
     change.mode.reset();
     change.mtime.reset();
     change.size.reset();
-    if (remote.setattr(result.c_str(), file, change) || remote.fstat(file, info) ||
+    if (remote.fsetattr(file, change) || remote.fstat(file, info) ||
         info.mtime != 1700000100)
         throw std::runtime_error("access update changed modification time");
     change.size = 3;
-    if (remote.setattr(nullptr, file, change) || remote.fstat(file, info) ||
+    if (remote.fsetattr(file, change) || remote.fstat(file, info) ||
         info.filesize != 3 || info.mtime == 1700000100)
         throw std::runtime_error("truncate did not preserve its new mtime");
     remote.close(file);
     change.size.reset();
     change.mtime = 1700000200;
-    if (remote.setattr(scratch.c_str(), 0, change) || remote.stat(scratch.c_str(), info) ||
-        info.mtime != *change.mtime || remote.truncate(data_path.c_str(), 3) ||
+    if (remote.setattr(scratch, change) || remote.stat(scratch.c_str(), info) ||
+        info.mtime != *change.mtime || remote.setattr(data_path.c_str(), {.size = 3}) ||
         remote.remove(result.c_str(), false) ||
         remote.rename(data_path.c_str(), result.c_str(), false) || remote.remove(scratch.c_str(), true))
         throw std::runtime_error("write, truncate or directory cleanup failed");
@@ -182,7 +182,7 @@ static void check_replaced_handles(mount_client &remote) {
         remote.rename(path, "/old", false))
         throw std::runtime_error("cannot move open file");
     create_file(remote, path, "replacement");
-    if (remote.write(writer, 1, "XY", 2) != 2 || remote.truncate(nullptr, 3, writer) ||
+    if (remote.write(writer, 1, "XY", 2) != 2 || remote.fsetattr(writer, {.size = 3}) ||
         remote.sync(writer))
         throw std::runtime_error("cannot update moved writer");
     attrs info{};
@@ -212,7 +212,7 @@ static void check_paths(mount_client &remote) {
         throw std::runtime_error("invalid export root");
     create_file(remote, "/sub/source", "source");
     create_file(remote, "/sub/target", "target");
-    if (remote.truncate("/sub/source", 3) || remote.rename("/sub/source", "/sub/target", true))
+    if (remote.setattr("/sub/source", {.size = 3}) || remote.rename("/sub/source", "/sub/target", true))
         throw std::runtime_error("cannot replace target");
     check_resolve(remote);
 }
@@ -243,7 +243,7 @@ static void check_handle_time(mount_client &remote) {
     attribute_update change{};
     change.mtime = 1700000100;
     attrs info{};
-    if (remote.setattr(nullptr, file, change, &info) || info.mtime != *change.mtime)
+    if (remote.fsetattr(file, change, &info) || info.mtime != *change.mtime)
         throw std::runtime_error("cannot set time through moved read handle");
     char data[3]{};
     if (remote.read(file, 0, data, sizeof(data)) != 3 || str_view(data, 3) != "old" ||
@@ -299,7 +299,7 @@ static void check_transfer(mount_client &remote) {
     if (remote.read(reader, 8192, buffer.data(), 2) != 2 || !buffer.starts_with("AB"))
         throw std::runtime_error("expired read-ahead hid external write");
     prime();
-    if (remote.truncate("/bulk", 8192) || remote.read(reader, 8192, buffer.data(), 2) != 0)
+    if (remote.setattr("/bulk", {.size = 8192}) || remote.read(reader, 8192, buffer.data(), 2) != 0)
         throw std::runtime_error("stale read-ahead after path truncate");
     if (remote.write(file, 8192, "XY", 2) != 2)
         throw std::runtime_error("cannot extend file after truncate");
@@ -482,7 +482,7 @@ int serve_mount(mount_client &remote, mount_lifetime &lifetime) {
     }
     if (fixture != "read-probe")
         throw std::runtime_error("Unknown mount probe scenario");
-    if (remote.read_write() || remote.truncate(document.c_str(), 0) != -EROFS ||
+    if (remote.read_write() || remote.setattr(document.c_str(), {.size = 0}) != -EROFS ||
         remote.remove(document.c_str(), false) != -EROFS)
         throw std::runtime_error("read-only mode accepted mutation");
     attrs info{};

@@ -35,29 +35,30 @@ public:
     bool mounted(const str &point);
     bool read_write() const;
     expected<entry, int> resolve(const str &);
-    int stat(const str &, attrs &);
+    int stat(str_view, attrs &);
+    int fstat(file_id, attrs &);
     int readlink(const char *, char *, size_t);
     list_result list(const str &);
     void start_prefetch();
     void stop_prefetch();
     u64 metadata_epoch();
     int check_empty(const str &);
-    int walk(file_id base, const str &, file_id &);
-    int openat(file_id base, const str &, file_id &, int flags = 0, unsigned mode = 0);
-    int open(const str &path, file_id &file, int flags = 0, unsigned mode = 0) {
-        return openat(0, path, file, flags, mode);
+    int walk(file_id base, str_view, file_id &);
+    int openat(file_id base, str_view, file_id &, int flags = 0, unsigned mode = 0,
+               attrs *opened = nullptr);
+    int open(str_view path, file_id &file, int flags = 0, unsigned mode = 0, attrs *opened = nullptr) {
+        return openat(0, path, file, flags, mode, opened);
     }
     expected<bool, int> match_sha256(const str &, const arr<u8, 32> &);
     int space(filesystem_space &);
-    int fstat(file_id, attrs &);
     int write(file_id, u64, const char *, size_t);
     int sync(file_id);
     int try_lock(file_id, lock_type, u64 start = 0, u64 length = 0);
     int mkdir(const char *, unsigned);
     int remove(const char *, bool directory);
     int rename(const char *, const char *, bool replace);
-    int setattr(const char *, file_id, attribute_update, attrs *updated = nullptr);
-    int truncate(const char *, u64, file_id = 0);
+    int setattr(str_view, attribute_update, attrs *updated = nullptr);
+    int fsetattr(file_id, attribute_update, attrs *updated = nullptr);
     int read(file_id, u64, char *, size_t);
     void close(file_id);
 };
