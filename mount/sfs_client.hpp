@@ -40,8 +40,7 @@ public:
     op code() const { return op(u8(bytes[prefix_size])); }
     usize size() const { return bytes.size(); }
     str_view frame(u32 id) {
-        store_uint(bytes.data() + prefix_size + 1, id);
-        finish_frame(bytes);
+        finish_frame(bytes, id);
         return bytes;
     }
 };

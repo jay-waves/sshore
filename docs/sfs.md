@@ -36,6 +36,18 @@ The client keeps its queue, transport, watches, prefetch and transfer windows in
 implementation. The [SSH client interface](../common/ssh_client.hpp) uses forward
 declarations for the channel, executor context and CLI parser.
 
+## Serving requests
+
+The [exporter](../mount/mount_server.cpp) keeps the filesystem and RPC session separate.
+`rpc_server` builds its dispatch table from message opcodes at compile time. It validates
+each complete body before calling `filesystem_service::handle`, then maps the return value
+or exception to a response. Only the sender assigns the request ID. The [stream probe](../tests/mount/rpc_probe.cpp)
+checks that a rejected CLOSE leaves its handle usable.
+
+OPEN and LOOKUP use a discriminator to select their request layout. READ goes directly
+to the read scheduler. Large reads own their decoded arguments while queued. LIST decodes
+once and streams pages under the original ID. These paths retain direct buffer writes.
+
 ## Operation mapping
 
 | Operation | SFTP v3 requests and extensions | RPC semantics |

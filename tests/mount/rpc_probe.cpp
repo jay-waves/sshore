@@ -17,6 +17,18 @@ void status(response r, u32 expected = 0) {
     r.finish();
 }
 
+// Deliberately invalid v3 packets exercise server dispatch independently of
+// the normal request builders. A rejected CLOSE must leave the handle live.
+struct trailing_close {
+    static constexpr auto opcode = op::close;
+    u64 handle;
+    u8 extra;
+};
+struct unknown_request {
+    static constexpr auto opcode = op(239);
+    u8 extra;
+};
+
 task<results<>> exercise(stdio_stream &stream, bool readonly) {
     client peer(stream);
     // This probe parses raw DATA strings without a Snappy decoder.
@@ -57,6 +69,15 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
         r.finish();
     });
     if (opened || readonly) co_return {opened};
+
+    arr invalid{
+        request(trailing_close{handle, 1}),
+        request(unknown_request{0}),
+        request(msg::rename{2, "file", "renamed"}),
+        request(msg::lookup{255, "file"})
+    };
+    auto [rejected] = co_await peer.exchange(invalid, [](u32, response r) { status(r, code::malformed); });
+    if (rejected) co_return {rejected};
 
     // Cross the exporter's 2 MiB admission window before the mutation barrier.
     constexpr u32 blocks = 12;

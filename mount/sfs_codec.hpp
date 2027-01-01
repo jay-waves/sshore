@@ -12,13 +12,13 @@ inline constexpr usize prefix_size = sizeof(u32);
 inline constexpr usize routing_size = sizeof(u8) + sizeof(u32);
 inline constexpr usize header_size = prefix_size + routing_size;
 
-inline void start_frame(str &bytes, u8 kind, u32 id = 0) {
+inline void start_frame(str &bytes, u8 kind) {
     bytes.resize(header_size);
     bytes[prefix_size] = char(kind);
-    store_uint(bytes.data() + prefix_size + 1, id);
 }
 
-inline void finish_frame(str &bytes) {
+inline void finish_frame(str &bytes, u32 id) {
+    store_uint(bytes.data() + prefix_size + 1, id);
     store_uint(bytes.data(), u32(bytes.size() - prefix_size));
 }
 
