@@ -303,6 +303,7 @@ struct filesystem_service {
     struct location {
         const fio::dir &root;
         fs::path path;
+        const selected_root *scope;
     };
 
     location resolve_path(str_view name) {
@@ -314,7 +315,7 @@ struct filesystem_service {
             auto it = root->drives.find(name[1]);
             require(it != root->drives.end(), code::missing);
             if (!it->second) it->second.emplace(fio::dir::open(str{it->first, ':', '/'}));
-            return {*it->second, relative_path(name.substr(2))};
+            return {*it->second, relative_path(name.substr(2)), root};
         }
         auto path = relative_path(root->name == "/" ? name : name.substr(root->name.size()));
         if (!cwd.empty() && !name.starts_with('/'))
@@ -323,7 +324,7 @@ struct filesystem_service {
             const auto first = *path.begin();
             require(!management_name(first) && !management_alias(first), code::denied);
         }
-        return {root->handle, std::move(path)};
+        return {root->handle, std::move(path), root};
     }
 
     struct entry {
@@ -354,6 +355,27 @@ struct filesystem_service {
         return it->second;
     }
 
+    location bind_path(msg::mkdir r) { return writable_path(r.path); }
+    location bind_path(msg::remove r) {
+        require(r.directory <= 1);
+        return writable_path(r.path);
+    }
+    location bind_path(msg::space r) {
+        if (r.path != "/") return resolve_path(r.path);
+        auto &scope = scopes.begin()->second;
+        return {scope.handle, ".", &scope};
+    }
+    location bind_path(msg::watch r) {
+        require(valid_export_path(r.path) && (r.remove.empty() || valid_export_path(r.remove)));
+        return resolve_path(r.path);
+    }
+    location bind_path(msg::open r) {
+        if (r.flags & sfs::prefetch)
+            require((read_only || leases) && r.flags == (sfs::read | sfs::prefetch));
+        return resolve_path(r.path);
+    }
+    location bind_path(msg::match r) { return resolve_path(r.path); }
+
     template<class M> void authorize(const M &request) {
         // OPEN may piggyback a close even when the new open is denied.
         if constexpr (std::same_as<M, msg::open>) {
@@ -362,21 +384,14 @@ struct filesystem_service {
         require(!read_only || !request.needs_write(), code::denied);
     }
 
-    reply open(msg::open request) {
-        auto flags = request.flags;
-        auto name = request.path;
-        const bool prefetch = flags & sfs::prefetch;
-        if (prefetch) {
-            require((read_only || leases) && flags == (sfs::read | sfs::prefetch));
-            flags = sfs::read;
-        }
-        bool writable_on_create = (request.mode & 0200) != 0;
-        auto [root, path] = resolve_path(name);
+    reply open(msg::open request, const location &loc) {
+        const bool prefetch = request.flags & sfs::prefetch;
+        const auto flags = request.flags & ~sfs::prefetch;
         const bool write = flags & sfs::write;
         const auto create = creation_mode(flags);
         require(files.size() < max_handles, code::failure);
         auto access = write ? fio::access::write : fio::access::read;
-        auto f = fio::open_file(root, path, access, create, writable_on_create);
+        auto f = fio::open_file(loc.root, loc.path, access, create, (request.mode & 0200) != 0);
         auto claim = claim_for(f, write);
         if (flags & sfs::truncate) {
             mutation_guard guard(*this, *claim);
@@ -398,14 +413,12 @@ struct filesystem_service {
                 return n && *n == extent ? base + usize(extent) : base;
             });
         }
-        files.emplace(key, entry{std::move(f), flags, std::move(claim), extent, scope_for(name)});
+        files.emplace(key, entry{std::move(f), flags, std::move(claim), extent, loc.scope});
         return out;
     }
 
-    arr<u64, 11> space(msg::space request) {
-        auto [root, path] = request.path == "/" ? location{scopes.begin()->second.handle, "."}
-                                                : resolve_path(request.path);
-        auto target = fio::open_file(root, path, fio::access::inspect);
+    arr<u64, 11> space(msg::space, const location &loc) {
+        auto target = fio::open_file(loc.root, loc.path, fio::access::inspect);
         return volume_info(target, read_only);
     }
 
@@ -414,8 +427,8 @@ struct filesystem_service {
         const auto wire = request.path;
         if (op == sfs::lookup::target) {
             require(supports_readlink(), code::unsupported);
-            auto [root, path] = resolve_path(wire);
-            auto target = read_link(root, path);
+            auto loc = resolve_path(wire);
+            auto target = read_link(loc.root, loc.path);
             require(target.has_value(), code::unsupported);
             return {std::move(target), {}};
         }
@@ -423,12 +436,12 @@ struct filesystem_service {
         if (children(wire))
             return {resolve ? opt<str>(wire) : std::nullopt, fio::metadata{0, 0040555, 0, 0}};
 
-        auto [root, path] = resolve_path(wire);
+        auto loc = resolve_path(wire);
         auto mode = op == sfs::lookup::link ? fio::access::inspect_link : fio::access::inspect;
-        auto target = fio::open_file(root, path, mode);
+        auto target = fio::open_file(loc.root, loc.path, mode);
         if (!resolve) return {{}, target.stat()};
         if (!fixed()) return {str(wire), target.stat()};
-        return {mount_relative_name(path), target.stat()};
+        return {mount_relative_name(loc.path), target.stat()};
     }
 
     // Resolve once. Even if a concurrent rename replaces the path, every
@@ -448,8 +461,8 @@ struct filesystem_service {
             auto &item = file_for(change.handle, resize ? sfs::write : 0);
             return apply(item.f, item.access & sfs::write, item.claim);
         }
-        auto [root, path] = writable_path(change.path);
-        auto f = fio::open_file(root, path, resize ? fio::access::resize : fio::access::attributes);
+        auto loc = writable_path(change.path);
+        auto f = fio::open_file(loc.root, loc.path, resize ? fio::access::resize : fio::access::attributes);
         return apply(f, true, resize ? claim_for(f, true) : nullptr);
     }
 
@@ -460,23 +473,15 @@ struct filesystem_service {
         return loc;
     }
 
-    void mkdir(msg::mkdir request) {
-        auto [root, path] = writable_path(request.path);
-        export_fs::mkdir(root, path);
+    void mkdir(msg::mkdir, const location &loc) { export_fs::mkdir(loc.root, loc.path); }
+
+    void remove(msg::remove request, const location &loc) {
+        export_fs::remove(loc.root, loc.path, request.directory);
     }
 
-    void remove(msg::remove request) {
-        require(request.directory <= 1);
-        auto [root, path] = writable_path(request.path);
-        export_fs::remove(root, path, request.directory);
-    }
-
-    void rename(msg::rename request) {
-        require(request.replace <= 1);
-        auto [root, from] = writable_path(request.from);
-        auto [other, to] = writable_path(request.to);
-        require(&root == &other, code::denied);
-        export_fs::rename(root, from, to, request.replace);
+    void rename(msg::rename request, const location &from, const location &to) {
+        require(&from.root == &to.root, code::denied);
+        export_fs::rename(from.root, from.path, to.path, request.replace);
     }
 
     void close(msg::close request) {
@@ -552,18 +557,13 @@ struct filesystem_service {
         }
     }
 
-    void watch(msg::watch request) {
-        auto [name, remove] = request;
-        require(valid_export_path(name) && (remove.empty() || valid_export_path(remove)));
-        auto [root, path] = resolve_path(name);
-        watches->replace(fio::open_dir(root, path), str(name), remove);
+    void watch(msg::watch request, const location &loc) {
+        watches->replace(fio::open_dir(loc.root, loc.path), str(request.path), request.remove);
     }
 
-    bool match(msg::match request) {
-        auto [name, digest] = request;
-        auto [root, path] = resolve_path(name);
-        require(digest.size() == 32);
-        return export_fs::match_sha256(root, path, digest);
+    bool match(msg::match request, const location &loc) {
+        require(request.digest.size() == 32);
+        return export_fs::match_sha256(loc.root, loc.path, request.digest);
     }
 
     void sync(msg::sync request) { file_for(request.handle, sfs::write).f.sync(); }
@@ -581,8 +581,8 @@ struct filesystem_service {
             }
             return out;
         }
-        auto [root, path] = resolve_path(name);
-        listing.emplace(fio::open_dir(root, path), exclude_tree && path == ".");
+        auto loc = resolve_path(name);
+        listing.emplace(fio::open_dir(loc.root, loc.path), exclude_tree && loc.path == ".");
         return listing->page();
     }
 };
@@ -635,11 +635,23 @@ struct rpc_server {
         in.finish();
         service.authorize(request);
         if constexpr (std::same_as<M, msg::write>) unpack(request.data);
-        if constexpr (std::is_void_v<std::invoke_result_t<decltype(F), filesystem_service &, M>>) {
-            (service.*F)(request);
-            return status();
+        auto run = [&](const auto &...paths) -> reply {
+            if constexpr (std::is_void_v<decltype((service.*F)(request, paths...))>) {
+                (service.*F)(request, paths...);
+                return status();
+            } else {
+                return reply((service.*F)(request, paths...));
+            }
+        };
+        // Virtual directories and handle operations resolve paths only when needed.
+        if constexpr (std::is_invocable_v<decltype(F), filesystem_service &, M>) {
+            return run();
+        } else if constexpr (std::same_as<M, msg::rename>) {
+            require(request.replace <= 1);
+            auto from = service.writable_path(request.from);
+            return run(from, service.writable_path(request.to));
         } else {
-            return reply((service.*F)(request));
+            return run(service.bind_path(request));
         }
     }
 

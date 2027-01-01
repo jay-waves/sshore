@@ -41,6 +41,9 @@ declarations for the channel, executor context and CLI parser.
 The [v3 schema](../mount/sfs.hpp) declares each opcode, success replies and request
 fields once. It generates the request aggregates, client reply checks and server bindings.
 An RPC row binds the [filesystem method](../mount/mount_server.cpp) with the same name.
+A method can request a resolved `location` after its message. The server checks write
+access before binding paths. RENAME binds both operands and requires the same root.
+LOOKUP, LIST and SETATTR resolve lazily for virtual directories or handle requests.
 A session row delegates to the handshake, announcement or read scheduler.
 
 A `void` method sends OK. A value selects a typed reply. The server maps filesystem

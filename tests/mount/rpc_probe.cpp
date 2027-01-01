@@ -135,9 +135,12 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     if (listed) co_return {listed};
     check(found && pages > 1 && entries == 2049);
     batch.clear();
+    batch.emplace_back(msg::rename{0, "moved", "../outside"});
     batch.emplace_back(msg::remove{0, "moved"});
     batch.emplace_back(msg::lookup{u8(lookup::path), "../outside"});
-    co_return co_await peer.exchange(batch, [](u32 i, response r) { status(r, i ? 3 : 0); });
+    co_return co_await peer.exchange(batch, [](u32 i, response r) {
+        status(r, i == 1 ? code::ok : code::denied);
+    });
 }
 } // namespace
 
