@@ -29,25 +29,25 @@ struct ready { str_view identity; u32 capabilities; };
 
 // One v3 schema drives request encoding, reply validation and server binding.
 // RPC methods are named after their request. Session operations own their I/O.
-// Columns: name, wire ID, success kind, alternate kind, request fields.
-#define SSHO_SFS_SCHEMA(RPC, SESSION)                                                        \
-    RPC(lookup,   1, attrs,    name,     u8 mode; str_view path;)                            \
-    RPC(list,     2, page,     last,     str_view path;)                                     \
-    RPC(open,     3, snapshot, snapshot, u32 flags, mode; str_view path; u64 release{};)      \
-    RPC(close,    4, status,   status,   u64 handle;)                                        \
-    SESSION(read, 5, data,     data,     u64 handle, offset; u32 length;)                    \
-    RPC(write,    6, status,   status,   u64 handle, offset; block data;)                     \
-    RPC(setattr,  7, snapshot, snapshot, u32 options{}; u64 handle{}; str_view path{};       \
-                                         u32 flags{}; u64 size{}; u32 mode{}, atime{}, mtime{};) \
-    RPC(remove,   8, status,   status,   u8 directory; str_view path;)                        \
-    RPC(rename,   9, status,   status,   u8 replace; str_view from, to;)                      \
-    RPC(sync,    10, status,   status,   u64 handle;)                                        \
-    SESSION(mounted, 11, extended, extended, str_view point;)                                 \
-    RPC(space,   12, extended, extended, str_view path;)                                      \
-    RPC(match,   13, extended, extended, str_view path, digest;)                              \
-    RPC(watch,   14, status,   status,   str_view path, remove;)                             \
-    RPC(scope,   15, extended, extended, str_view key, path;)                                 \
-    SESSION(hello, 240, ready, ready,    str_view root; u8 features;)
+// Columns: name, wire ID, success kind, alternate kind, write requirement, request fields.
+#define SSHO_SFS_SCHEMA(RPC, SESSION)                                                                   \
+    RPC(lookup,   1, attrs,    name,     false, u8 mode; str_view path;)                                \
+    RPC(list,     2, page,     last,     false, str_view path;)                                         \
+    RPC(open,     3, snapshot, snapshot, flags & sfs::write, u32 flags, mode; str_view path; u64 release{};)\
+    RPC(close,    4, status,   status,   false, u64 handle;)                                            \
+    SESSION(read, 5, data,     data,     false, u64 handle, offset; u32 length;)                        \
+    RPC(write,    6, status,   status,   true, u64 handle, offset; block data;)                         \
+    RPC(setattr,  7, snapshot, snapshot, true, u32 options{}; u64 handle{}; str_view path{};            \
+                                         u32 flags{}; u64 size{}; u32 mode{}, atime{}, mtime{};)        \
+    RPC(remove,   8, status,   status,   true, u8 directory; str_view path;)                            \
+    RPC(rename,   9, status,   status,   true, u8 replace; str_view from, to;)                          \
+    RPC(sync,    10, status,   status,   true, u64 handle;)                                             \
+    SESSION(mounted, 11, extended, extended, false, str_view point;)                                    \
+    RPC(space,   12, extended, extended, false, str_view path;)                                         \
+    RPC(match,   13, extended, extended, false, str_view path, digest;)                                 \
+    RPC(watch,   14, status,   status,   false, str_view path, remove;)                                 \
+    RPC(scope,   15, extended, extended, false, str_view key, path;)                                    \
+    SESSION(hello, 240, ready, ready,    false, str_view root; u8 features;)
 
 enum class op : u8 {
 #define SFS_ID(name, id, ...) name = id,
@@ -56,14 +56,20 @@ enum class op : u8 {
 };
 
 namespace msg {
-#define SFS_MESSAGE(name, id, first, last, ...) \
-    struct name { static constexpr auto opcode = op::name; __VA_ARGS__ };
+#define SFS_LAYOUT(name, operation, writes, ...) \
+    struct name { \
+        static constexpr auto opcode = op::operation; \
+        __VA_ARGS__ \
+        constexpr bool needs_write() const { return bool(writes); } \
+    };
+#define SFS_MESSAGE(name, id, first, last, ...) SFS_LAYOUT(name, name, __VA_ARGS__)
 SSHO_SFS_SCHEMA(SFS_MESSAGE, SFS_MESSAGE)
 #undef SFS_MESSAGE
 
-// Alternate layouts selected by the leading discriminator.
-struct fstat { static constexpr auto opcode = op::lookup; u8 mode; u64 handle; };
-struct mkdir { static constexpr auto opcode = op::open; u32 flags; str_view path; };
+// Alternate layouts share their primary opcode.
+SFS_LAYOUT(fstat, lookup, false, u8 mode; u64 handle;)
+SFS_LAYOUT(mkdir, open, true, u32 flags; str_view path;)
+#undef SFS_LAYOUT
 } // namespace msg
 
 constexpr bool accepts(op request, result reply) {

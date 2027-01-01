@@ -50,6 +50,8 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
 
     if (readonly) {
         vec<request> denied;
+        denied.push_back(write_at(0, 0, "x"));
+        denied.emplace_back(msg::sync{0});
         denied.emplace_back(msg::mkdir{directory, "sub"});
         denied.emplace_back(msg::setattr{.path = "file", .flags = attr_size});
         denied.emplace_back(msg::rename{0, "file", "renamed"});

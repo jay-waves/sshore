@@ -28,6 +28,12 @@ inline fs::path relative_path(str_view name) {
     return path;
 }
 
+inline str mount_relative_name(const fs::path &relative) {
+    if (relative == ".") return "/";
+    auto bytes = relative.generic_u8string();
+    return str("/").append(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+}
+
 inline fio::creation creation_mode(u32 flags) {
     constexpr u32 access = sfs::read | sfs::write;
     constexpr u32 create = sfs::create | sfs::exclusive | sfs::truncate;

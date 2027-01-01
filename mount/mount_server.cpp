@@ -354,18 +354,25 @@ struct filesystem_service {
         return it->second;
     }
 
+    template<class M> void authorize(const M &request) {
+        // OPEN may piggyback a close even when the new open is denied.
+        if constexpr (std::same_as<M, msg::open>) {
+            if (request.release) require(read_only && files.erase(request.release), code::failure);
+        }
+        require(!read_only || !request.needs_write(), code::denied);
+    }
+
     reply open(msg::open request) {
-        auto [flags, mode, name, release] = request;
+        auto flags = request.flags;
+        auto name = request.path;
         const bool prefetch = flags & sfs::prefetch;
         if (prefetch) {
             require((read_only || leases) && flags == (sfs::read | sfs::prefetch));
             flags = sfs::read;
         }
-        bool writable_on_create = (mode & 0200) != 0;
-        if (release) require(read_only && files.erase(release), code::failure);
+        bool writable_on_create = (request.mode & 0200) != 0;
         auto [root, path] = resolve_path(name);
         const bool write = flags & sfs::write;
-        require(!write || !read_only, code::denied);
         const auto create = creation_mode(flags);
         require(files.size() < max_handles, code::failure);
         auto access = write ? fio::access::write : fio::access::read;
@@ -421,12 +428,7 @@ struct filesystem_service {
         auto target = fio::open_file(root, path, mode);
         if (!resolve) return {{}, target.stat()};
         if (!fixed()) return {str(wire), target.stat()};
-        str name{"/"};
-        if (path != ".") {
-            auto bytes = path.generic_u8string();
-            name.append(reinterpret_cast<const char *>(bytes.data()), bytes.size());
-        }
-        return {std::move(name), target.stat()};
+        return {mount_relative_name(path), target.stat()};
     }
 
     // Resolve once. Even if a concurrent rename replaces the path, every
@@ -452,21 +454,21 @@ struct filesystem_service {
     }
 
     location writable_path(str_view name) {
-        require(!read_only, code::denied);
         auto loc = resolve_path(name);
         require(loc.path.has_filename() && loc.path.filename() != ".", code::denied);
+        loc.path.make_preferred();
         return loc;
     }
 
     void mkdir(msg::mkdir request) {
         auto [root, path] = writable_path(request.path);
-        export_fs::mkdir(root, path.make_preferred());
+        export_fs::mkdir(root, path);
     }
 
     void remove(msg::remove request) {
         require(request.directory <= 1);
         auto [root, path] = writable_path(request.path);
-        export_fs::remove(root, path.make_preferred(), request.directory);
+        export_fs::remove(root, path, request.directory);
     }
 
     void rename(msg::rename request) {
@@ -474,7 +476,7 @@ struct filesystem_service {
         auto [root, from] = writable_path(request.from);
         auto [other, to] = writable_path(request.to);
         require(&root == &other, code::denied);
-        export_fs::rename(root, from.make_preferred(), to.make_preferred(), request.replace);
+        export_fs::rename(root, from, to, request.replace);
     }
 
     void close(msg::close request) {
@@ -631,6 +633,7 @@ struct rpc_server {
         auto request = in.read<M>();
         if constexpr (std::same_as<M, msg::setattr>) validate(request);
         in.finish();
+        service.authorize(request);
         if constexpr (std::same_as<M, msg::write>) unpack(request.data);
         if constexpr (std::is_void_v<std::invoke_result_t<decltype(F), filesystem_service &, M>>) {
             (service.*F)(request);
@@ -658,7 +661,6 @@ struct rpc_server {
         if (op == sfs::op::open && in.peek<u32>() == sfs::directory)
             return invoke<msg::mkdir, &filesystem_service::mkdir>(in);
         if (op == sfs::op::watch) require(bool(service.watches), code::unsupported);
-        if (op == sfs::op::setattr) require(!service.read_only, code::denied);
         if (op == sfs::op::mounted) {
             require(link.announce(in.decode<msg::mounted>().point));
             return reply(sfs::result::extended);
@@ -881,7 +883,7 @@ int ssho::export_host::run(int argc, const char *const *argv) try {
     fs::path cwd;
     if (args.count("cwd")) {
         try {
-            cwd = relative_path(args["cwd"].as<str>()).lexically_normal();
+            cwd = relative_path(args["cwd"].as<str>());
         } catch (failure) {
             throw std::invalid_argument("Invalid working directory");
         }
