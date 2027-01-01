@@ -82,7 +82,7 @@ public:
     void stop_prefetch();
     u64 metadata_epoch();
     int check_empty(const str &);
-    int walk(name, file &);
+    int walk(name, file &, attrs *walked = nullptr);
     int open(name, file &, int flags = 0, unsigned mode = 0, attrs *opened = nullptr);
     expected<bool, int> match_sha256(const str &, const arr<u8, 32> &);
     int space(filesystem_space &);

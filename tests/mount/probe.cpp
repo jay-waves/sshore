@@ -125,7 +125,9 @@ static void check_directory(mount_client &remote) {
     if (remote.mkdir("/sub", 0700))
         throw std::runtime_error("cannot create subdirectory");
     mount_client::file dir, child, alias, other;
-    if (remote.walk("/sub", dir) || remote.rename("/sub", "/moved", false) ||
+    attrs walked{};
+    if (remote.walk("/sub", dir, &walked) || !walked.directory || walked.id != dir.id() ||
+        remote.rename("/sub", "/moved", false) ||
         remote.mkdir("/sub", 0700) || remote.mkdir({dir, "nested"}, 0700) ||
         remote.open({dir, "child"}, child, O_CREAT | O_EXCL | O_RDWR, 0600) ||
         child.write(0, "old", 3) != 3 || remote.walk({dir, "child"}, alias) ||

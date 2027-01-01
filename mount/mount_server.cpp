@@ -413,10 +413,7 @@ struct rpc_server {
                 } else if (code == sfs::op::openat) {
                     auto request = in.decode<msg::openat>();
                     if (active && (request.needs_write() || request.release)) co_await drain();
-                    result = respond([&] {
-                        service.authorize(request);
-                        return service.openat(request);
-                    });
+                    result = respond([&] { return service.openat(request); });
                 } else {
                     if (active && code != sfs::op::getattr && code != sfs::op::walk)
                         co_await drain();

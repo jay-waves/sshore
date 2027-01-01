@@ -144,17 +144,16 @@ struct sfs_session {
     }
 
     template<class M> void authorize(const M &request) {
-        // OPEN may piggyback a close even when the new open is denied.
-        if constexpr (std::same_as<M, msg::openat>) {
-            if (request.release) {
-                require(tree.read_only && request.release != request.base, code::failure);
-                fids.close(request.release);
-            }
-        }
         require(!tree.read_only || !request.needs_write(), code::denied);
     }
 
     reply openat(msg::openat request) {
+        // The piggybacked CLUNK takes effect even if OPENAT is denied.
+        if (request.release) {
+            require(tree.read_only && request.release != request.base, code::failure);
+            fids.close(request.release);
+        }
+        authorize(request);
         fids.check_new(request.newfid);
         if (request.flags & sfs::prefetch)
             require((tree.read_only || leases) && request.flags == (sfs::read | sfs::prefetch));
@@ -232,20 +231,12 @@ struct sfs_session {
     // mutation and the returned snapshot refer to the same opened object.
     fio::metadata setattr(const msg::setattr &request) {
         const auto change = attributes_of(request);
-        auto apply = [&](const fio::file &f) {
+        const auto mode = change.size ? fio::access::resize : fio::access::attributes;
+        return fids.update(request.base, request.path, mode, [&](const fio::file &f) {
             if (change.size) ++revision;
             f.setattr(change);
             return f.stat();
-        };
-        if (request.path.empty() && fids.is_open(request.base)) {
-            auto &item = fids.file_for(request.base);
-            return apply(item.f);
-        }
-        auto mode = change.size ? fio::access::resize : fio::access::attributes;
-        auto loc = request.path.empty() ? fids.resolve(request.base, {}) : fids.entry(request.base, request.path);
-        auto f = request.path.empty() ? fio::reopen(loc.base, mode) : fio::open_file(loc.base, loc.name, mode);
-        if (change.size) fids.claim_for(f); // Signal a competing grant holder.
-        return apply(f);
+        });
     }
 
     fio::metadata mkdir(msg::mkdir request) {

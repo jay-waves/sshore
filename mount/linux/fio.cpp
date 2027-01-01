@@ -172,7 +172,9 @@ owner open_child(const path_handle &root, const std::filesystem::path &name, acc
         if (create == creation::only_if_not_exist)
             how.flags |= O_EXCL;
     }
-    int fd = static_cast<int>(syscall(SYS_openat2, root.get(), name.c_str(), &how, sizeof how));
+    // An independent enumeration cursor on a walked directory needs openat2(".").
+    const char *child = mode == access::enumerate && name.empty() ? "." : name.c_str();
+    int fd = static_cast<int>(syscall(SYS_openat2, root.get(), child, &how, sizeof how));
     if (fd < 0)
         throw std::system_error(errno, std::generic_category());
     owner result(fd);

@@ -100,8 +100,9 @@ ssho-mount-probe.exe --local ssho-export.exe transfer
 - In directory, tag 13 sent READDIR on fid 2 after rename. Resolution received zero
   bytes, relative_path produced a dot, then Windows open_child passed zero bytes
   relative to the pinned handle. Tags 14 and 17 repeated this on fids 5 and 2.
-  Separate enumeration needs a cursor. Move that handle conversion to the platform
-  boundary and keep namespace parsing out of operations on existing objects.
+  The follow-up keeps the empty name for a walked fid. Linux supplies a dot only
+  when opening the independent directory cursor. SETATTR uses the open file or
+  reopens the walked handle directly. Only named mutations resolve an entry.
 - In transfer, 640 creates used base 1 and 114-byte operands. A temporary variant
   walked listing once, used base 5 and 105-byte leaves and listed via that fid.
   Whole-probe client frame counts were 1326 and 1327 respectively. Reuse a parent
@@ -110,11 +111,12 @@ ssho-mount-probe.exe --local ssho-export.exe transfer
   Code inspection found single-request sends ignored depth and used all 64 slots.
   They now honor depth on multiplexed transports. WATCH-prefixed batches still
   take exclusive admission. Test saturation with 64 independent calls.
-- WinFsp open still stats existing names before OPENAT or WALK (source inspection).
-  Measure this on a mounted volume. Where type and access permit, consume attributes
-  returned by the binding operation. Preserve virtual roots and access checks.
+- WinFsp now takes attributes from WALK for directory and metadata opens. A metadata
+  pool hit stats its existing fid. Existing data opens still check type by name because
+  FILE_READ_DATA also requests directory listing access. Virtual ancestors need a
+  namespace lookup. Measure these paths on a mounted volume.
 
-After removing probes, 11 wire cases, 9 cache cases and local handles, transfer,
+Before the static follow-up, 11 wire cases, 9 cache cases and local handles, transfer,
 paths, directory, watch, watch-reset, rpc-read-only, remove and boundaries passed.
 
 ## Validation still needed

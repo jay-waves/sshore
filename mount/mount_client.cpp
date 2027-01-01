@@ -647,7 +647,7 @@ int mount_client::state::read_directory(address target, listing *items, std::sto
     return !items && found ? -ENOTEMPTY : 0;
 }
 
-int mount_client::walk(name entry, file &out) {
+int mount_client::walk(name entry, file &out, attrs *walked) {
     if (out) return -EBUSY;
     auto guard = impl->queue.acquire();
     impl->drain_retired();
@@ -679,6 +679,7 @@ int mount_client::walk(name entry, file &out) {
     }
     const auto hint = info->directory && !entry.dir ? entry.path : parent;
     impl->bind_file(out, id, scope, hint, *info, epoch);
+    if (walked) *walked = *info;
     return 0;
 }
 

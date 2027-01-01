@@ -89,7 +89,9 @@ public:
         auto &ref = find(base);
         auto path = std::get_if<node>(&ref.object);
         require(path && !name.starts_with('/'), code::denied);
-        return export_tree::beneath((*path)->node, relative_path(name), ref.scope, (*path)->filter_root);
+        const auto &pinned = **path;
+        if (name.empty()) return {pinned.node, {}, ref.scope, pinned.filter_root};
+        return export_tree::beneath(pinned.node, relative_path(name), ref.scope, pinned.filter_root);
     }
 
     export_tree::location entry(sfs::fid base, str_view name) {
@@ -155,8 +157,18 @@ public:
         return result;
     }
 
-    bool is_open(sfs::fid id) {
-        return std::holds_alternative<open_file>(find(id).object);
+    fio::metadata update(sfs::fid id, str_view name, fio::access_mask mode, auto apply) {
+        auto transient = [&](const fio::file &f) {
+            if (mode == fio::access::resize) claim_for(f);
+            return apply(f);
+        };
+        if (!name.empty()) {
+            auto loc = entry(id, name);
+            return transient(fio::open_file(loc.base, loc.name, mode));
+        }
+        auto &object = find(id).object;
+        if (auto file = std::get_if<open_file>(&object)) return apply(file->f);
+        return transient(fio::reopen(std::get<node>(object)->node, mode));
     }
 
     void clunk(sfs::fid id) {

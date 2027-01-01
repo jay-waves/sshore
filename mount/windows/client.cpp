@@ -88,8 +88,8 @@ class metadata_pool {
   public:
     explicit metadata_pool(mount_client &owner) : remote(owner) {}
 
-    int acquire(const str &path, lease &out) {
-        std::lock_guard lock(mutex);
+    int acquire(const str &path, lease &out, attrs &info) {
+        std::unique_lock lock(mutex);
         const auto current = remote.metadata_epoch();
         const auto now = steady_clock::now();
         auto first = entries.begin();
@@ -102,13 +102,14 @@ class metadata_pool {
         epoch = current;
         if (auto it = std::ranges::find(entries, path, &item::path); it != entries.end()) {
             out = it->file;
-            return 0;
+            lock.unlock();
+            return out->stat(info);
         }
         auto file = std::make_shared<mount_client::file>();
-        if (int rc = remote.walk(path, *file))
+        if (int rc = remote.walk(path, *file, &info))
             return rc;
         out = std::move(file);
-        if (entries.size() < 64) {
+        if (!info.directory && entries.size() < 64) {
             if (!timer.joinable())
                 timer = std::jthread([this](std::stop_token stop) { expire(stop); });
             entries.push_back({path, out, now + std::chrono::seconds(5)});
@@ -126,6 +127,8 @@ struct context {
         mount_client::file handle;
         arc<mount_client::file> metadata;
         bool directory{}, writable{}, append_only{};
+
+        mount_client::file &object() { return metadata ? *metadata : handle; }
     };
 
     NTSTATUS open(request &r, PVOID *slot) {
@@ -137,30 +140,18 @@ struct context {
         if (!remote.read_write() && (create || (write && !dir)))
             return STATUS_MEDIA_WRITE_PROTECTED;
         attrs info{};
+        const bool data = !dir && (create || write || (r.access & FILE_READ_DATA) ||
+                                   (remote.read_write() && (r.access & FILE_WRITE_ATTRIBUTES)));
         if (create && dir) {
-            if (int rc = remote.mkdir(path.c_str(), 0777))
+            if (int rc = remote.mkdir(path, 0777))
                 return status(rc);
-        }
-        if (!create || dir) {
+        } else if (!create && data) {
+            // FILE_READ_DATA also means FILE_LIST_DIRECTORY. OPENAT only opens files.
             if (int rc = remote.stat(path, info))
                 return status(rc);
-            if (info.directory && (r.options & FILE_NON_DIRECTORY_FILE))
-                return STATUS_FILE_IS_A_DIRECTORY;
-            if (!info.directory && dir)
-                return STATUS_NOT_A_DIRECTORY;
         }
-        file->directory = info.directory;
-        file->writable = write && !info.directory;
         file->append_only = write == FILE_APPEND_DATA;
-        constexpr auto query = FILE_READ_ATTRIBUTES | FILE_READ_EA | READ_CONTROL | SYNCHRONIZE;
-        if (!remote.read_write() && !info.directory && !info.symlink &&
-            (r.access & FILE_READ_ATTRIBUTES) && !(r.access & ~query)) {
-            if (int rc = pool.acquire(path, file->metadata))
-                return status(rc);
-            if (int rc = file->metadata->stat(info))
-                return status(rc);
-        } else if (!info.directory && (create || write || (r.access & FILE_READ_DATA) ||
-                                       (remote.read_write() && (r.access & FILE_WRITE_ATTRIBUTES)))) {
+        if (data && !info.directory) {
             int flags = write ? (r.access & FILE_READ_DATA ? O_RDWR : O_WRONLY) : O_RDONLY;
             if (file->append_only)
                 flags |= O_APPEND;
@@ -168,16 +159,32 @@ struct context {
                 flags |= O_CREAT | O_EXCL;
             if (int rc = remote.open(path, file->handle, flags, 0666, &info))
                 return status(rc);
+            file->writable = write;
         } else {
-            // Virtual ancestors and the drive list have no backing directory.
-            int rc = remote.walk(path, file->handle);
-            if (rc == -EOPNOTSUPP && info.directory)
+            constexpr auto query = FILE_READ_ATTRIBUTES | FILE_READ_EA | READ_CONTROL | SYNCHRONIZE;
+            const bool pooled = !dir && !remote.read_write() && (r.access & FILE_READ_ATTRIBUTES) &&
+                                !(r.access & ~query);
+            const auto expected = info.id.path;
+            int rc = pooled ? pool.acquire(path, file->metadata, info)
+                            : remote.walk(path, file->handle, &info);
+            if (rc == -EOPNOTSUPP) {
+                // Only synthetic directories can be opened without a backing fid.
+                if (!data) {
+                    if (int error = remote.stat(path, info)) return status(error);
+                    if (!info.directory) return STATUS_NOT_SUPPORTED;
+                }
                 file->virtual_path = std::move(path);
-            else if (rc)
+            } else if (rc) {
                 return status(rc);
-            else if (file->handle.id().path != info.id.path)
+            } else if (data && info.id.path != expected) {
                 return STATUS_OBJECT_NAME_NOT_FOUND;
+            }
+            if (info.directory && (r.options & FILE_NON_DIRECTORY_FILE))
+                return STATUS_FILE_IS_A_DIRECTORY;
+            if (!info.directory && (dir || data))
+                return STATUS_NOT_A_DIRECTORY;
         }
+        file->directory = info.directory;
         r.info = describe(info, remote.read_write());
         *slot = file.release();
         return STATUS_SUCCESS;
@@ -222,7 +229,7 @@ struct context {
 
     NTSTATUS refresh(request &r, opened &file) {
         attrs info{};
-        auto &handle = file.metadata ? *file.metadata : file.handle;
+        auto &handle = file.object();
         int rc = handle ? handle.stat(info) : remote.stat(file.virtual_path, info);
         if (!rc)
             r.info = describe(info, remote.read_write());
@@ -319,7 +326,7 @@ struct context {
             return !n && r.length ? STATUS_END_OF_FILE : STATUS_SUCCESS;
         }
         if (r.op == op::List) {
-            auto items = file->handle ? file->handle.list() : remote.list(file->virtual_path);
+            auto items = file->object() ? file->object().list() : remote.list(file->virtual_path);
             if (!items) return status(items.error());
             auto dir = static_cast<PVOID *>(r.buffer);
             wchar_t buffer[255];
