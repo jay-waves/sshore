@@ -80,6 +80,43 @@ does not cover mapped views. A replaced pathname can refer to a different file.
 Direct writers outside the coordinator remain outside the guarantee. Do not promise
 safe shared database access on this basis.
 
+## Windows runtime audit of d04806df
+
+MSVC Release, local pipes, real exporter. Temporary probes recorded operation, tag,
+base fid and operand length at submission, dispatch, fid resolution and native enumeration.
+Reproduce with the Windows preset binaries under target/windows-x64/bin.
+
+```text
+ssho-native-tests.exe --test-case=shoreFS*
+ssho-native-tests.exe --test-case=mount-cache*
+ssho-mount-probe.exe --local ssho-export.exe directory
+ssho-mount-probe.exe --local ssho-export.exe transfer
+```
+
+- Initially 6 of 11 wire cases failed. VERSION tag 1 returned NEGOTIATED (243).
+  Immediately after insertion the pending table iterated key 1 but could not find 1.
+  Changing only the route index to the project hash_map restored both handshake and
+  all wire cases. The underlying compiler or container cause remains unisolated.
+- In directory, tag 13 sent READDIR on fid 2 after rename. Resolution received zero
+  bytes, relative_path produced a dot, then Windows open_child passed zero bytes
+  relative to the pinned handle. Tags 14 and 17 repeated this on fids 5 and 2.
+  Separate enumeration needs a cursor. Move that handle conversion to the platform
+  boundary and keep namespace parsing out of operations on existing objects.
+- In transfer, 640 creates used base 1 and 114-byte operands. A temporary variant
+  walked listing once, used base 5 and 105-byte leaves and listed via that fid.
+  Whole-probe client frame counts were 1326 and 1327 respectively. Reuse a parent
+  already owned by the caller. Adding a WALK per open would cost another round trip.
+- The pipe path serializes exchanges. It cannot verify SSH capacity or fairness.
+  Code inspection found single-request sends ignored depth and used all 64 slots.
+  They now honor depth on multiplexed transports. WATCH-prefixed batches still
+  take exclusive admission. Test saturation with 64 independent calls.
+- WinFsp open still stats existing names before OPENAT or WALK (source inspection).
+  Measure this on a mounted volume. Where type and access permit, consume attributes
+  returned by the binding operation. Preserve virtual roots and access checks.
+
+After removing probes, 11 wire cases, 9 cache cases and local handles, transfer,
+paths, directory, watch, watch-reset, rpc-read-only, remove and boundaries passed.
+
 ## Validation still needed
 
 - Run [wire tests](../tests/mount/sfs.cpp), [RPC probes](../tests/mount/rpc_probe.cpp)

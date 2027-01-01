@@ -6,7 +6,6 @@
 #include "sfs_codec.hpp"
 #include "snappy_frame.hpp"
 
-#include <ankerl/unordered_dense.h>
 
 #include <algorithm>
 #include <atomic>
@@ -578,7 +577,7 @@ mount_client::list_result mount_client::state::load_list(address target, std::st
     if (stop.stop_requested()) return std::unexpected(-ECANCELED);
     if (!apply_changes()) return std::unexpected(-EIO);
 
-    // A name is only a cache and WATCH hint. READDIR itself uses the pinned fid.
+    // Opened directories use their fid. Path listings and prefetch still need namespace routing.
     str_view hint = target.path;
     inode_key key{};
     if (auto it = watched_files.find(target.base); it != watched_files.end()) {

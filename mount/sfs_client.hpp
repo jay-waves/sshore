@@ -9,7 +9,6 @@
 #include <boost/capy/ex/async_event.hpp>
 #include <boost/capy/ex/async_waker.hpp>
 #include <boost/capy/ex/async_mutex.hpp>
-#include <ankerl/unordered_dense.h>
 #include <algorithm>
 #include <functional>
 #include <mutex>
@@ -42,7 +41,7 @@ template<class Stream> class client {
         flight *owner;
         u32 index;
     };
-    ankerl::unordered_dense::map<u32, route> pending;
+    hash_map<u32, route> pending;
 
     struct registration {
         client &peer;
@@ -220,7 +219,7 @@ public:
         active.push_back(&self);
         registration registered{*this, self};
         if (serial || batch.size() == 1) {
-            auto [sent] = co_await send(self, window);
+            auto [sent] = co_await send(self, serial ? window : depth);
             if (sent) co_return {sent};
             auto [received] = co_await receive(self);
             if (received) co_return {received};
