@@ -1,7 +1,7 @@
 #pragma once
 
 #include "sfs_codec.hpp"
-#include "export_platform.hpp"
+#include "fio.hpp"
 #include "mount_protocol.hpp"
 #include "snappy_frame.hpp"
 #include "export_request.hpp"

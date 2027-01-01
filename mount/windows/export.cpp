@@ -1,3 +1,4 @@
+#include <windows.h>
 #include "export_fs.hpp"
 #include "export_host.hpp"
 #include <algorithm>
@@ -51,16 +52,16 @@ path root_path(const path &input) {
 
 namespace ssho::fio {
 dir dir::open(const fs::path &path) {
-    owner h(CreateFileW(export_fs::root_path(path).c_str(), FILE_READ_ATTRIBUTES | FILE_TRAVERSE,
-                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+    wil::unique_hfile h(CreateFileW(export_fs::root_path(path).c_str(),
+        FILE_READ_ATTRIBUTES | FILE_TRAVERSE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
     if (!h) throw std::system_error(GetLastError(), std::system_category());
     FILE_BASIC_INFO info{};
     if (!GetFileInformationByHandleEx(h.get(), FileBasicInfo, &info, sizeof info))
         throw std::system_error(GetLastError(), std::system_category());
     if (!(info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY))
         throw std::system_error(errors::not_a_directory);
-    return dir(std::move(h));
+    return dir(owner(h.release()));
 }
 
 fs::path dir::current_path() const {
@@ -290,7 +291,7 @@ namespace {
 // Each directory has one outstanding read. Keep the OVERLAPPED and its buffer
 // at stable addresses until cancellation has completed.
 class subscription {
-    wil::unique_hfile handle;
+    fio::owner handle;
     OVERLAPPED pending{};
     alignas(DWORD) arr<octet, 16384> buffer;
     capy::async_waker &signal;

@@ -17,6 +17,28 @@ leases that identity from its account daemon and passes stdin and stdout directl
 Closing the control pipe interrupts pending I/O.
 Once mounted, MOUNTED announces the local path on the same stream.
 
+## Header dependencies
+
+The FUSE and WinFsp adapters use [mount_client.hpp](../mount/mount_client.hpp) and
+[mount_types.hpp](../mount/mount_types.hpp). The client owns a private
+[session state](../mount/mount_state.hpp). Its prefetch workers stop before the caches,
+scheduler and connection are destroyed.
+
+```text
+mount_client.hpp → mount_types.hpp → types.hpp
+
+mount_state.hpp  → mount_cache.hpp, mount_scheduler.hpp
+                 → sfs_packet.hpp → sfs_codec.hpp → sfs.hpp
+sfs_client.hpp   → sfs_packet.hpp, Capy
+export_packet.hpp → sfs_codec.hpp, fio.hpp
+export_request.hpp → sfs.hpp, file_types.hpp
+```
+
+Only [mount_client.cpp](../mount/mount_client.cpp) binds client requests to SSH and pipes.
+Transfer and watch code build packets without including the async exchange implementation.
+The [SSH client interface](../common/ssh_client.hpp) uses forward declarations for the
+channel, executor context and CLI parser. Include their definitions where they are used.
+
 ## Message layout
 
 The [shoreFS declarations](../mount/sfs.hpp) define the wire order shared by both workers.

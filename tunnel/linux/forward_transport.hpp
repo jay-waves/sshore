@@ -1,6 +1,8 @@
 #pragma once
+#include "coroutines.hpp"
 
 #include "tunnel_main.hpp"
+#include <cxxopts.hpp>
 #include "tunnel_server.hpp"
 #include "linux/vsock.hpp"
 #include <boost/corosio/posix_stream_descriptor.hpp>

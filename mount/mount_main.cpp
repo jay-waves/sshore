@@ -1,5 +1,7 @@
 #include "profile.hpp"
 #include "ssh_client.hpp"
+#include <cxxopts.hpp>
+#include "ssh_channel_stream.hpp"
 #include <format>
 #include <algorithm>
 #include <fcntl.h>
@@ -9,6 +11,7 @@
 #include <spdlog/spdlog.h>
 using namespace ssho;
 #include "mount_client.hpp"
+#include "mount_protocol.hpp"
 #include "mount_loop.hpp"
 #ifdef _WIN32
 #include "windows/registration_input.hpp"

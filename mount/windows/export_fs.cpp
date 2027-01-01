@@ -13,6 +13,8 @@ extern "C" NTSYSAPI NTSTATUS NTAPI NtQueryVolumeInformationFile(
     HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, ULONG);
 
 namespace ssho::fio {
+void close_handle::operator()(void *handle) const noexcept { CloseHandle(handle); }
+
 file_key file::identity() const noexcept {
     FILE_ID_INFO id{};
     if (!GetFileInformationByHandleEx(get(), FileIdInfo, &id, sizeof(id))) return {};
@@ -24,7 +26,7 @@ file_key file::identity() const noexcept {
 read_claim::read_claim(file_key id, bool writing) : key(id) {
     if (key == file_key{}) return;
     auto name = std::format(L"Local\\ssho.file.{}.{}.{}", key[0], key[1], key[2]);
-    wil::unique_handle event(CreateEventW(nullptr, TRUE, FALSE, name.c_str()));
+    owner event(CreateEventW(nullptr, TRUE, FALSE, name.c_str()));
     if (!event) return;
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         if (writing) SetEvent(event.get());

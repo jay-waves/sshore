@@ -4,7 +4,6 @@
 #include <string_view>
 #include "ssh_client.hpp"
 #include "tunnel_setup.hpp"
-#include "stdio_stream.hpp"
 #include <stdexcept>
 
 namespace ssho {
@@ -22,13 +21,7 @@ struct tunnel_options {
     }
     void only(std::initializer_list<std::string_view>) const;
 
-    int connect(const str &command, auto handler) const {
-        ssh_options ssh;
-        parse_ssh(ssh, args);
-        return with_ssh(ssh, command, [&](auto &context, auto &channel, bool &announced) {
-            return channel.finish(handler(context, channel, announced));
-        });
-    }
+    int connect(const str &command, const ssh_handler &handler) const;
 };
 
 cxxopts::Options tunnel_options_for_role();

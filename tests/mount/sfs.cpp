@@ -13,7 +13,7 @@ TEST_CASE("shoreFS v3 rename matches the wire bytes and borrows names") {
                           "\0\0\0\x01" "a" "\0\0\0\x02" "bc"sv;
     sfs::request request = sfs::msg::rename{1, "a", "bc"};
     auto frame = request.frame(0x01020304);
-    CHECK(str_view(static_cast<const char *>(frame.data()), frame.size()) == wire);
+    CHECK(frame == wire);
 
     auto body = wire.substr(9);
     sfs::reader<sfs::invalid_reply> in{body};
@@ -38,7 +38,7 @@ TEST_CASE("shoreFS v3 write preserves big-endian offsets and flagged binary data
                           "\x80\0\0\x03" "a\0b"sv;
     auto request = sfs::write_at(1, 0x0102030405060708ULL, "a\0b"sv, true);
     auto frame = request.frame(7);
-    CHECK(str_view(static_cast<const char *>(frame.data()), frame.size()) == wire);
+    CHECK(frame == wire);
     sfs::reader<sfs::invalid_reply> in{wire.substr(9)};
     auto [handle, offset, data] = in.decode<sfs::msg::write>();
     CHECK(handle == 1);
@@ -72,7 +72,7 @@ TEST_CASE("shoreFS sparse updates encode only the selected target and fields") {
 TEST_CASE("shoreFS enables Snappy by default independently of watches") {
     auto features = [](sfs::request request) {
         auto frame = request.frame(sfs::version);
-        return static_cast<const unsigned char *>(frame.data())[frame.size() - 1];
+        return u8(frame.back());
     };
     CHECK(features(sfs::hello()) == 2);
     CHECK(features(sfs::hello({}, false, true, true)) == 6);

@@ -1,5 +1,7 @@
 #pragma once
+#include "coroutines.hpp"
 #include "tunnel_client.hpp"
+#include "ssh_client.hpp"
 #include <boost/corosio/tcp_acceptor.hpp>
 #include <cstdlib>
 #include <span>

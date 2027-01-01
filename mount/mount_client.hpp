@@ -1,24 +1,12 @@
 #pragma once
 
-#include "coroutines.hpp"
-#include <boost/capy/buffers.hpp>
-#include "mount_cache.hpp"
-#include "mount_scheduler.hpp"
-#include <cstdint>
-#include <memory>
+#include "mount_types.hpp"
 #include <map>
-#include <expected>
-#include <functional>
-#include <optional>
-#include <span>
 #include <stop_token>
 
 namespace ssho {
 class ssh_channel_stream;
 class mount_loop;
-class mount_pipes;
-using mount_reader = task<results<usize>>(mount_pipes &, capy::mutable_buffer);
-namespace sfs { class request; struct response; }
 using file_id = u64;
 
 struct filesystem_space {
@@ -34,62 +22,23 @@ struct attribute_update {
 };
 
 class mount_client {
-    bool over_ssh() const noexcept;
-    struct connection;
-    box<connection> wire;
-    using callback = std::function<void(u32, sfs::response &)>;
-    int exchange(std::span<sfs::request>, const callback &, session_queue::lease * = nullptr);
-    int call(sfs::request, const callback & = {});
-    int call(opt<sfs::request>, sfs::request, const callback &, session_queue::lease * = nullptr);
-    void changed(str_view);
-    str root{"/"}, home{"/"}, hostname;
-    bool windows_paths{};
-    bool writable;
-    session_queue queue;
-    vec<sfs::request> transfers;
-    str encoded_write;
-    metadata_cache cache;
-    struct subscriptions;
-    box<subscriptions> watches;
-    hash_map<file_id, str> handle_dirs;
-    u64 generation{}, read_version{};
-    bool leases{};
-    bool accept_grant(u64 version);
-    bool poll_events();
-    opt<sfs::request> watch(str_view);
-    void watched(bool ok);
-    void invalidate(str_view, bool include_parent = true);
-    using list_result = std::expected<directory_snapshot, int>;
-    int read_directory(const str &, listing *, std::stop_token, opt<sfs::request>);
-    list_result load_list(const str &, std::stop_token);
-    filesystem_space volume{};
-    steady_clock::time_point volume_expires{};
-    read_cache<file_id> reads;
-    void invalidate_reads();
-    struct transfer_result {
-        int count;
-        bool eof;
-        u64 version{};
-    };
-    template<class Byte>
-    transfer_result transfer_window(file_id, u64 offset, std::span<Byte>, session_queue::lease * = nullptr);
-    void read_identity(str_view identity);
+    struct state;
+    box<state> impl;
     void initialize(const str &request);
-    struct directory_prefetch;
-    box<directory_prefetch> prefetch;
 
-  public:
+public:
+    using list_result = expected<directory_snapshot, int>;
     ~mount_client();
     mount_client(mount_loop &, ssh_channel_stream &, const str &, bool writable, str_view scope);
-    explicit mount_client(mount_loop &, mount_reader * = nullptr);
-    const str &remote_root() const { return root; }
-    const str &remote_hostname() const { return hostname; }
-    const str &remote_home() const { return home; }
-    bool uses_windows_paths() const { return windows_paths; }
+    explicit mount_client(mount_loop &);
+    const str &remote_root() const;
+    const str &remote_hostname() const;
+    const str &remote_home() const;
+    bool uses_windows_paths() const;
     bool connected();
     opt<str> change_scope(str_view key, str_view path);
     bool mounted(const str &point);
-    bool read_write() const { return writable; }
+    bool read_write() const;
     expected<entry, int> resolve(const str &);
     int stat(const str &, attrs &);
     int readlink(const char *, char *, size_t);

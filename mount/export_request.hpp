@@ -1,6 +1,6 @@
 #pragma once
 
-#include "export_fs.hpp"
+#include "file_types.hpp"
 #include "sfs.hpp"
 #include <algorithm>
 

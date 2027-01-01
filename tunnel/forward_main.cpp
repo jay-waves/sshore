@@ -1,4 +1,7 @@
 #include "tunnel_main.hpp"
+#include "ssh_channel_stream.hpp"
+#include <cxxopts.hpp>
+#include "stdio_stream.hpp"
 #include "forward_transport.hpp"
 #include "tunnel_server_impl.hpp"
 

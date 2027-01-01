@@ -1,6 +1,5 @@
-#include "mount_client.hpp"
+#include "mount_state.hpp"
 #include "snappy_frame.hpp"
-#include "sfs_client.hpp"
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -31,8 +30,8 @@ struct read_prefix {
 } // namespace
 
 template<class Byte>
-mount_client::transfer_result mount_client::transfer_window(file_id file, u64 offset, span<Byte> data,
-                                                             session_queue::lease *owner) {
+auto mount_client::state::transfer_window(file_id file, u64 offset, span<Byte> data,
+                                          session_queue::lease *owner) -> transfer_result {
     constexpr bool writing = std::is_const_v<Byte>;
     constexpr auto op = writing ? session_queue::direction::write : session_queue::direction::read;
     // Blocking pipes submit at most eight frames. Read requests and
@@ -104,7 +103,7 @@ mount_client::transfer_result mount_client::transfer_window(file_id file, u64 of
     return {prefix.count, prefix.eof, version};
 }
 
-bool mount_client::accept_grant(u64 version) {
+bool mount_client::state::accept_grant(u64 version) {
     if (!version || version < read_version) return false;
     if (version != read_version) {
         reads.clear();
@@ -113,7 +112,7 @@ bool mount_client::accept_grant(u64 version) {
     return true;
 }
 
-void mount_client::invalidate_reads() {
+void mount_client::state::invalidate_reads() {
     // Different handles and hard links may refer to the same file. Invalidate
     // before sending, including when only part of a batch ultimately succeeds.
     ++generation;
@@ -121,65 +120,65 @@ void mount_client::invalidate_reads() {
 }
 
 int mount_client::write(file_id handle, u64 offset, const char *data, size_t size) {
-    if (!writable)
+    if (!impl->writable)
         return -EROFS;
     size_t done = 0;
     while (done < size) {
-        auto guard = queue.acquire(true);
-        invalidate_reads();
-        auto batch = transfer_window(handle, offset + done, span(data + done, size - done));
+        auto guard = impl->queue.acquire(true);
+        impl->invalidate_reads();
+        auto batch = impl->transfer_window(handle, offset + done, span(data + done, size - done));
         if (batch.count < 0)
             return batch.count;
-        queue.completed(session_queue::direction::write, batch.count);
+        impl->queue.completed(session_queue::direction::write, batch.count);
         done += batch.count;
     }
     return static_cast<int>(done);
 }
 
 int mount_client::read(file_id handle, u64 offset, char *out, size_t size) {
-    auto guard = queue.acquire(size > 4096);
-    if (!poll_events())
+    auto guard = impl->queue.acquire(size > 4096);
+    if (!impl->poll_events())
         return -EIO;
-    const auto epoch = generation;
+    const auto epoch = impl->generation;
     vec<char> ahead;
     const auto requested = size;
-    if (reads.copy(handle, offset, {out, size}))
+    if (impl->reads.copy(handle, offset, {out, size}))
         return static_cast<int>(size);
-    size = reads.read_size(handle, offset, requested);
-    if (writable) reads.forget(handle);
-    if (size > requested) ahead = reads.take_buffer(size);
+    size = impl->reads.read_size(handle, offset, requested);
+    if (impl->writable) impl->reads.forget(handle);
+    if (size > requested) ahead = impl->reads.take_buffer(size);
     auto *dst = ahead.empty() ? out : ahead.data();
     size_t done = 0;
     const auto expiry = steady_clock::now() + read_lease;
-    bool granted = !writable;
+    bool granted = !impl->writable;
     while (size) {
-        const auto [n, eof, version] = transfer_window(handle, offset + done, span(dst + done, size), &guard);
+        const auto [n, eof, version] = impl->transfer_window(handle, offset + done, span(dst + done, size), &guard);
         if (n <= 0) {
             if (!done) return n;
             break;
         }
-        if (leases && epoch == generation && requested <= read_limit)
-            granted = accept_grant(version) && steady_clock::now() < expiry;
+        if (impl->leases && epoch == impl->generation && requested <= read_limit)
+            granted = impl->accept_grant(version) && steady_clock::now() < expiry;
         if (size > 4096)
-            queue.completed(session_queue::direction::read, n);
+            impl->queue.completed(session_queue::direction::read, n);
         done += n;
         size -= n;
         if (eof || done >= requested)
             break;
-        queue.yield(guard, size > 4096);
+        impl->queue.yield(guard, size > 4096);
     }
     if (!ahead.empty()) {
         const auto delivered = std::min(done, requested);
         std::copy_n(dst, delivered, out);
-        if (granted && epoch == generation && done >= 4096) {
+        if (granted && epoch == impl->generation && done >= 4096) {
             ahead.resize(done);
-            reads.publish(handle, offset, std::move(ahead), writable ? opt<size_t>(delivered) : std::nullopt, expiry);
+            impl->reads.publish(handle, offset, std::move(ahead), impl->writable ? opt<size_t>(delivered) : std::nullopt, expiry);
         }
         return static_cast<int>(delivered);
     }
-    if (granted && done >= 4096 && epoch == generation) {
-        if (writable) reads.observe(handle, offset, done);
-        else reads.remember(handle, offset, {out, done});
+    if (granted && done >= 4096 && epoch == impl->generation) {
+        if (impl->writable) impl->reads.observe(handle, offset, done);
+        else impl->reads.remember(handle, offset, {out, done});
     }
     return static_cast<int>(done);
 }

@@ -1,22 +1,18 @@
 #pragma once
 
 #include "types.hpp"
-#include <filesystem>
+#include "file_types.hpp"
 #include <utility>
-#ifdef _WIN32
-#include <windows.h>
-#include <wil/resource.h>
-#else
+#ifndef _WIN32
 #include "unique_fd.hpp"
 #endif
 
 namespace ssho::fio {
 #ifdef _WIN32
-using owner = wil::unique_hfile;
-using marker_handle = wil::unique_handle;
+struct close_handle { void operator()(void *) const noexcept; };
+using owner = std::unique_ptr<void, close_handle>;
 #else
 using owner = unique_fd;
-using marker_handle = unique_fd;
 #endif
 
 struct metadata {
@@ -54,10 +50,6 @@ struct file final : fd {
     void close();
 };
 
-enum class creation { open_existing, only_if_not_exist, if_needed };
-
-enum class access { inspect, inspect_link, enumerate, watch, read, write, attributes, resize, remove, remove_dir, rename };
-
 owner open_child(const dir &, const std::filesystem::path &, access, creation, bool writable_on_create = true);
 
 inline dir open_dir(const dir &root, const std::filesystem::path &name, creation create = creation::open_existing) {
@@ -72,7 +64,7 @@ inline file open_file(const dir &root, const std::filesystem::path &name, access
 // One exporter can grant short read leases for a local file. A competing
 // writer signals the holder without locking any byte of the user's file.
 class read_claim {
-    marker_handle marker;
+    owner marker;
 public:
     const file_key key;
     read_claim(file_key, bool writing);

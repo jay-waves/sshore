@@ -176,7 +176,8 @@ void benchmark(str_view scenario, usize count) {
     const bool solo = scenario.starts_with("solo-");
     if (solo) scenario.remove_prefix(5);
     mount_loop loop(context, mount_loop::mode::rpc);
-    mount_client remote(loop, solo ? nullptr : paced_read);
+    if (!solo) loop.read_filter = paced_read;
+    mount_client remote(loop);
     measure(remote, scenario, count, solo);
 }
 } // namespace ssho

@@ -20,7 +20,7 @@ bool set_nonblocking(WS_SOCKET_T socket) noexcept {
     return ioctlsocket(socket, FIONBIO, &mode) == 0;
 }
 
-bool wait_ssh(ssh_session session, bool write, int timeout) {
+bool wait_ssh(WOLFSSH *session, bool write, int timeout) {
     WSAPOLLFD p{wolfSSH_get_fd(session), short(write ? POLLOUT : POLLIN), 0};
     return WSAPoll(&p, 1, timeout) > 0;
 }

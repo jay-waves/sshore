@@ -1,7 +1,7 @@
 target_sources(ssho-native-tests PRIVATE cache.cpp export_request.cpp path.cpp snappy.cpp sfs.cpp
     ../../mount/snappy_frame.cpp)
 target_include_directories(ssho-native-tests PRIVATE ../../mount)
-target_link_libraries(ssho-native-tests PRIVATE snappy crc32c unordered_dense::unordered_dense)
+target_link_libraries(ssho-native-tests PRIVATE Boost::pfr snappy crc32c unordered_dense::unordered_dense)
 if(WIN32)
     target_sources(ssho-native-tests PRIVATE mirror_windows.cpp load_windows.cpp io_windows.cpp)
     target_link_libraries(ssho-native-tests PRIVATE WinFsp WIL::WIL ole32 ssho-mount-core)
@@ -22,7 +22,7 @@ else()
 endif()
 
 add_executable(ssho-mount-probe probe.cpp watch_probe.cpp rpc_probe.cpp stream.cpp)
-target_link_libraries(ssho-mount-probe PRIVATE ssho-mount-entry mount-process)
+target_link_libraries(ssho-mount-probe PRIVATE ssho-mount-entry mount-process Boost::pfr)
 foreach(scenario rpc-files rpc-read-only handles paths directory transfer watch watch-reset
                  resolve-link outside-link remove ${windows_cases})
     add_test(NAME mount-stream-${scenario}

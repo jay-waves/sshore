@@ -1,4 +1,6 @@
 #include "tunnel_main.hpp"
+#include "ssh_channel_stream.hpp"
+#include <cxxopts.hpp>
 #include "tunnel_client_impl.hpp"
 #include "tunnel_pool.hpp"
 #include "windows/pipe.hpp"

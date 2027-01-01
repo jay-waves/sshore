@@ -1,6 +1,8 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include "ssh_client.hpp"
+#include <cxxopts.hpp>
+#include "ssh_channel_stream.hpp"
 #include "byte_order.hpp"
 #include "ssh_socket.hpp"
 #include <wolfssl/wolfcrypt/hash.h>

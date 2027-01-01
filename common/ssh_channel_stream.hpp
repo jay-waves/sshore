@@ -16,7 +16,7 @@ struct WOLFSSH;
 
 namespace ssho {
 using ssh_session = WOLFSSH *;
-bool wait_ssh(ssh_session, bool write, int timeout);
+bool configure_ssh_session(ssh_session, csio::tcp_socket &);
 
 inline constexpr u32 ssh_packet_size = 32 * 1024;
 

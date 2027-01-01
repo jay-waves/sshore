@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mount_protocol.hpp"
+#include "mount_types.hpp"
 #include <algorithm>
 #include <span>
 #include <ankerl/unordered_dense.h>
@@ -22,22 +23,6 @@ inline bool mount_subtree(str_view dir, str_view path) {
     return dir.empty() || dir == "/" || path == dir ||
            (path.starts_with(dir) && path[dir.size()] == '/');
 }
-
-struct attrs {
-    u64 filesize;
-    u32 mtime;
-    bool directory;
-    u32 atime{}, permissions{};
-    bool symlink{};
-};
-
-struct entry {
-    str name;
-    attrs info;
-};
-
-using listing = vec<entry>;
-using directory_snapshot = arc<const listing>;
 
 template<class Handle>
 class read_cache {

@@ -131,7 +131,8 @@ int exercise(const fs::path &exe, str_view name, const fs::path &base) {
         }
         csio::io_context context{1};
         mount_loop loop(context, mount_loop::mode::rpc);
-        mount_client remote(loop, name == "watch-reset" ? reset_before_list : nullptr);
+        if (name == "watch-reset") loop.read_filter = reset_before_list;
+        mount_client remote(loop);
         check_stream(remote, name);
     });
 

@@ -3,6 +3,7 @@
 #include "byte_order.hpp"
 #include "export_host.hpp"
 #include "export_packet.hpp"
+#include "export_platform.hpp"
 #include <format>
 #include <boost/capy/ex/async_event.hpp>
 #include <boost/capy/ex/async_mutex.hpp>
@@ -14,6 +15,7 @@
 #include "mount_protocol.hpp"
 #include "snappy_frame.hpp"
 #include "ssh_client.hpp"
+#include <cxxopts.hpp>
 #include <algorithm>
 #include <atomic>
 #include <bit>

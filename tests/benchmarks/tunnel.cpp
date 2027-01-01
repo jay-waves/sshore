@@ -1,6 +1,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include "ssh_client.hpp"
+#include "ssh_channel_stream.hpp"
 #include "tunnel_relay.hpp"
 #include "yamux_stream.hpp"
 #include <boost/corosio/tcp_acceptor.hpp>

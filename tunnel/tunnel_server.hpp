@@ -1,8 +1,9 @@
 #pragma once
-#include "coroutines.hpp"
 #include "tunnel_setup.hpp"
+
+namespace boost::corosio { class io_context; }
 
 namespace ssho {
 template<class Transport>
-int run_tunnel_server(csio::io_context &, Transport &, tunnel_setup &, bool *announced);
+int run_tunnel_server(boost::corosio::io_context &, Transport &, tunnel_setup &, bool *announced);
 }

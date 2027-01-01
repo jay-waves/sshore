@@ -17,6 +17,8 @@ public:
     enum class mode { rpc, scopes };
     csio::io_context &context;
     mount_pipes pipes;
+    using reader = task<results<usize>>(mount_pipes &, capy::mutable_buffer);
+    reader *read_filter{};
 
 private:
     capy::work_guard<csio::io_context::executor_type> guard_;

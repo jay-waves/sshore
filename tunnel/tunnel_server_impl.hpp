@@ -2,8 +2,7 @@
 #include "tunnel_server.hpp"
 #include "byte_order.hpp"
 
-#include "stdio_stream.hpp"
-#include "ssh_channel_stream.hpp"
+#include "coroutines.hpp"
 #include "tunnel_relay.hpp"
 #include "tunnel_loop.hpp"
 #include "tunnel_start.hpp"

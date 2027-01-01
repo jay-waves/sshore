@@ -2,10 +2,6 @@
 
 #include "fio.hpp"
 
-namespace ssho {
-namespace fs = std::filesystem;
-}
-
 namespace ssho::export_fs {
 using path = fs::path;
 inline auto parent(const fio::dir &root, const path &name) {

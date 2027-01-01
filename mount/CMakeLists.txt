@@ -12,13 +12,13 @@ add_library(ssho-mount-core STATIC
     mount_client.cpp mount_transfer.cpp mount_watch.cpp
     ${mount_io}/mount_io.cpp snappy_frame.cpp)
 target_include_directories(ssho-mount-core PUBLIC . PRIVATE ${mount_io})
-target_link_libraries(ssho-mount-core PUBLIC ssho-transport Boost::pfr unordered_dense::unordered_dense
-    PRIVATE snappy crc32c)
+target_link_libraries(ssho-mount-core PUBLIC ssho-transport
+    PRIVATE Boost::pfr unordered_dense::unordered_dense snappy crc32c)
 
 # Only the worker and probe provide serve_mount. Keep their entry point
 # out of the library used by event-loop tests and benchmarks.
 add_library(ssho-mount-entry STATIC mount_main.cpp)
-target_link_libraries(ssho-mount-entry PUBLIC ssho-mount-core)
+target_link_libraries(ssho-mount-entry PUBLIC ssho-mount-core PRIVATE cxxopts::cxxopts)
 
 add_executable(ssho-mount main.cpp ${mount_platform}/client.cpp)
 target_include_directories(ssho-mount PRIVATE ${mount_io})
@@ -29,7 +29,7 @@ add_executable(ssho-export
     ${mount_platform}/export.cpp
     ${mount_platform}/export_fs.cpp)
 target_include_directories(ssho-export PRIVATE .)
-target_link_libraries(ssho-export PRIVATE ssho-transport Boost::pfr snappy crc32c wolf-client)
+target_link_libraries(ssho-export PRIVATE ssho-transport cxxopts::cxxopts Boost::pfr snappy crc32c wolf-client)
 
 if(WIN32)
     include(WinFsp)

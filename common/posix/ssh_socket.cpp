@@ -12,7 +12,7 @@ bool set_nonblocking(WS_SOCKET_T socket) noexcept {
     return flags >= 0 && fcntl(socket, F_SETFL, flags | O_NONBLOCK) == 0;
 }
 
-bool wait_ssh(ssh_session session, bool write, int timeout) {
+bool wait_ssh(WOLFSSH *session, bool write, int timeout) {
     pollfd p{wolfSSH_get_fd(session), short(write ? POLLOUT : POLLIN), 0};
     int rc;
     do { rc = poll(&p, 1, timeout); } while (rc < 0 && errno == EINTR);

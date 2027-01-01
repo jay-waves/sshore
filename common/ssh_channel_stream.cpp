@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <boost/capy/ex/this_coro.hpp>
 #include <boost/corosio/wait_type.hpp>
-#include <wolfssh/ssh.h>
+#include "ssh_socket.hpp"
 #include <wolfssh/internal.h>
 #include <cstdio>
 #include <cstring>

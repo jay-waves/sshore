@@ -1,8 +1,9 @@
 #pragma once
 
-#include "mount_client.hpp"
+#include "mount_state.hpp"
 #include "mount_protocol.hpp"
 #include <algorithm>
+#include <ankerl/unordered_dense.h>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -10,10 +11,10 @@
 #include <thread>
 
 namespace ssho {
-struct mount_client::directory_prefetch {
+struct mount_client::state::directory_prefetch {
     static constexpr usize limit = 10;
     static constexpr auto lifetime = std::chrono::days(30);
-    mount_client &remote;
+    state &remote;
     hash_map<u64, std::chrono::sys_seconds> visits;
     std::mutex mutex;
     std::condition_variable_any ready;
@@ -27,7 +28,7 @@ struct mount_client::directory_prefetch {
         return std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
     }
 
-    explicit directory_prefetch(mount_client &owner) : remote(owner) {
+    explicit directory_prefetch(state &owner) : remote(owner) {
         for (auto &worker : workers)
             worker = std::jthread([this](std::stop_token stop) { run(stop); });
     }

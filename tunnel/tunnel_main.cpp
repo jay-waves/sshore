@@ -1,5 +1,8 @@
 #include "profile.hpp"
 #include "tunnel_main.hpp"
+#include "ssh_channel_stream.hpp"
+#include "stdio_stream.hpp"
+#include <cxxopts.hpp>
 #include <format>
 #include <boost/corosio/ipv4_address.hpp>
 #include <spdlog/sinks/stdout_color_sinks.h>
@@ -9,6 +12,14 @@
 #include <iostream>
 
 namespace ssho {
+int tunnel_options::connect(const str &command, const ssh_handler &handler) const {
+    ssh_options ssh;
+    parse_ssh(ssh, args);
+    return with_ssh(ssh, command, [&](auto &context, auto &channel, bool &announced) {
+        return channel.finish(handler(context, channel, announced));
+    });
+}
+
 str tunnel_options::required(const str &key) const {
     if (!args.count(key) || args[key].as<str>().empty())
         throw std::invalid_argument(std::format("Missing --{}", key));
