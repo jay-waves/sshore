@@ -9,7 +9,7 @@
 #include <boost/capy/ex/run.hpp>
 #include <boost/capy/ex/thread_pool.hpp>
 #include "export_watch.hpp"
-#include "fs_rpc.hpp"
+#include "sfs.hpp"
 #include "mount_link.hpp"
 #include "mount_protocol.hpp"
 #include "snappy_frame.hpp"
@@ -30,10 +30,11 @@
 namespace {
 using namespace ssho;
 using namespace ssho::export_server;
+namespace msg = sfs::msg;
 using fio::file;
 
 constexpr u32 max_handles = 1024;
-constexpr u32 max_packet = rpc::max_frame;
+constexpr u32 max_packet = sfs::max_frame;
 struct directory {
     fio::dir handle;
     directory_cursor cursor;
@@ -42,17 +43,17 @@ struct directory {
         : handle(std::move(h)), cursor(handle, filter) {}
 
     reply page(u32 id) {
-        reply out(u8(rpc::result::page), id);
+        reply out(u8(sfs::result::page), id);
         constexpr auto limit = transfer_block;
-        out.number(0);
+        out.add(u32{});
         u32 count{};
         while (out.data.size() < limit) {
             auto entry = cursor.next();
             if (!entry) {
-                out.data[reply::prefix] = char(rpc::result::last);
+                out.data[sfs::prefix_size] = char(sfs::result::last);
                 break;
             }
-            out.string(entry->name);
+            out.add(entry->name);
             out.attributes(entry->size, entry->mode, entry->atime, entry->mtime);
             ++count;
         }
@@ -118,7 +119,7 @@ struct session {
     // A missing path is a directory only if it leads to an active grant.
     opt<std::set<str>> children(str_view name) {
         if (fixed()) return {};
-        if (!valid_export_path(name)) throw failure{rpc::code::denied};
+        if (!valid_export_path(name)) throw failure{sfs::code::denied};
         if (auto root = scope_for(name)) {
             if (name != "/" || root->drives.empty()) return {};
         }
@@ -132,7 +133,7 @@ struct session {
                 names.emplace(rest.substr(0, rest.find('/')));
             }
         }
-        if (names.empty()) throw failure{rpc::code::missing};
+        if (names.empty()) throw failure{sfs::code::missing};
         return names;
     }
 
@@ -174,14 +175,14 @@ struct session {
 
     location resolve_path(str_view name) {
         if (!fixed() && !valid_export_path(name))
-            throw failure{rpc::code::denied};
+            throw failure{sfs::code::denied};
         auto root = scope_for(name);
-        if (!root) throw failure{rpc::code::missing};
+        if (!root) throw failure{sfs::code::missing};
         if (!root->drives.empty()) {
             if (name.size() < 2 || (name.size() > 2 && name[2] != '/'))
-                throw failure{rpc::code::missing};
+                throw failure{sfs::code::missing};
             auto it = root->drives.find(name[1]);
-            if (it == root->drives.end()) throw failure{rpc::code::missing};
+            if (it == root->drives.end()) throw failure{sfs::code::missing};
             if (!it->second) it->second.emplace(fio::dir::open(str{it->first, ':', '/'}));
             return {*it->second, relative_path(name.substr(2))};
         }
@@ -191,10 +192,10 @@ struct session {
         if (exclude_tree) {
             const auto first = *path.begin();
             if (management_name(first))
-                throw failure{rpc::code::denied};
+                throw failure{sfs::code::denied};
             // Reject DOS aliases of hidden root entries.
             if (management_alias(first))
-                throw failure{rpc::code::denied};
+                throw failure{sfs::code::denied};
         }
         return {root->handle, std::move(path)};
     }
@@ -223,55 +224,56 @@ struct session {
     entry &require_handle(u64 key) {
         auto it = files.find(key);
         if (it == files.end())
-            throw failure{rpc::code::failure};
+            throw failure{sfs::code::failure};
         return it->second;
     }
 
-    entry &file_for(input &in, u32 permission) {
-        auto &item = require_handle(in.number<u64>());
+    entry &file_for(u64 handle, u32 permission) {
+        auto &item = require_handle(handle);
         if (!(item.access & permission))
-            throw failure{rpc::code::denied};
+            throw failure{sfs::code::denied};
         return item;
     }
 
     void check_capacity() const {
         if (files.size() >= max_handles)
-            throw failure{rpc::code::failure};
+            throw failure{sfs::code::failure};
     }
 
     reply open(input in, u32 id) {
-        auto flags = in.number();
-        if (flags == rpc::directory)
-            return mutate(in, mutation::mkdir, id);
-        const bool prefetch = (read_only || leases) && flags == (rpc::read | rpc::prefetch);
-        if (prefetch) flags = rpc::read;
-        bool writable_on_create = (in.number() & 0200) != 0;
-        auto name = in.string();
-        const auto release = prefetch ? in.number<u64>() : 0;
-        in.finish();
-        if (release && (!read_only || !files.erase(release))) throw failure{rpc::code::failure};
+        if (in.peek<u32>() == sfs::directory)
+            return mutate(mutation::mkdir, id, in.decode<msg::mkdir>().path);
+        auto [flags, mode, name, release] = in.decode<msg::open>();
+        const bool prefetch = flags & sfs::prefetch;
+        if (prefetch) {
+            if (!(read_only || leases) || flags != (sfs::read | sfs::prefetch))
+                throw failure{sfs::code::malformed};
+            flags = sfs::read;
+        }
+        bool writable_on_create = (mode & 0200) != 0;
+        if (release && (!read_only || !files.erase(release))) throw failure{sfs::code::failure};
         auto [root, path] = resolve_path(name);
-        const bool write = flags & rpc::write;
+        const bool write = flags & sfs::write;
         if (write && read_only)
-            throw failure{rpc::code::denied};
+            throw failure{sfs::code::denied};
         const auto create = creation_mode(flags);
         check_capacity();
         auto access = write ? fio::access::write : fio::access::read;
         auto f = fio::open_file(root, path, access, create, writable_on_create);
         auto claim = claim_for(f, write);
-        if (flags & rpc::truncate) {
+        if (flags & sfs::truncate) {
             mutation_guard guard(*this, *claim);
             f.resize(0);
         }
         const auto key = ++next;
-        reply out(u8(rpc::result::extended), id);
-        out.wide(key);
+        reply out(u8(sfs::result::extended), id);
+        out.add(key);
         const auto st = f.stat();
         out.attributes(st.size, st.mode, st.atime, st.mtime);
         const auto extent = st.size;
         const bool grant = prefetch && (read_only || claim->available());
-        if (leases) out.wide(grant ? revision : 0);
-        if (grant && extent && extent <= rpc::inline_limit && (st.mode & 0170000) == 0100000) {
+        if (leases) out.add(grant ? revision : 0);
+        if (grant && extent && extent <= sfs::inline_limit && (st.mode & 0170000) == 0100000) {
             // A failed or short speculative read must not change OPEN semantics.
             const auto base = out.data.size();
             out.data.resize_and_overwrite(base + extent, [&](char *dst, usize) noexcept {
@@ -284,30 +286,27 @@ struct session {
     }
 
     reply space(input in, u32 id) {
-        auto name = in.string();
-        in.finish();
+        auto [name] = in.decode<msg::space>();
         auto [root, path] = name == "/" ? location{scopes.begin()->second.handle, "."} : resolve_path(name);
         auto target = fio::open_file(root, path, fio::access::inspect);
-        reply out(u8(rpc::result::extended), id);
+        reply out(u8(sfs::result::extended), id);
         for (auto value : volume_info(target, read_only))
-            out.wide(value);
+            out.add(value);
         return out;
     }
 
-    reply lookup(input in, u32 id, rpc::lookup op) {
-        auto wire = in.string();
-        in.finish();
-        const bool resolve = op == rpc::lookup::canonical;
-        reply out(resolve ? u8(rpc::result::name) : u8(rpc::result::attrs), id);
+    reply lookup(str_view wire, u32 id, sfs::lookup op) {
+        const bool resolve = op == sfs::lookup::canonical;
+        reply out(resolve ? u8(sfs::result::name) : u8(sfs::result::attrs), id);
         if (children(wire)) {
-            if (resolve) out.string(wire);
+            if (resolve) out.add(wire);
             out.attributes(0, 0040555, 0, 0);
             return out;
         }
         auto [root, path] = resolve_path(wire);
-        auto mode = op == rpc::lookup::link ? fio::access::inspect_link : fio::access::inspect;
+        auto mode = op == sfs::lookup::link ? fio::access::inspect_link : fio::access::inspect;
         auto target = fio::open_file(root, path, mode);
-        if (resolve && !fixed()) out.string(wire);
+        if (resolve && !fixed()) out.add(wire);
         else if (resolve) {
             str name;
             if (path != ".") {
@@ -315,7 +314,7 @@ struct session {
                 name += '/';
                 name.append(reinterpret_cast<const char *>(bytes.data()), bytes.size());
             }
-            out.string(name.empty() ? "/" : name);
+            out.add(name.empty() ? "/" : name);
         }
         out.attributes(target);
         return out;
@@ -323,34 +322,33 @@ struct session {
 
     // Resolve once. Even if a concurrent rename replaces the path, every
     // mutation and the returned snapshot refer to the same opened object.
-    reply set_attributes(input in, u32 id, bool by_handle, u32 options) {
-        if (read_only)
-            throw failure{rpc::code::denied};
-        auto key = by_handle ? in.number<u64>() : 0;
-        auto target = by_handle ? str_view{} : in.string();
-        attribute_change change(in, options);
-        const bool resize = change.flags & rpc::attr_size;
+    reply set_attributes(input in, u32 id) {
+        if (read_only) throw failure{sfs::code::denied};
+        auto change = in.read<msg::setattr>();
+        validate(change);
+        in.finish();
+        const bool resize = change.flags & sfs::attr_size;
         auto apply = [&](file &f, bool writable_handle) {
-            if ((options & update::shrink_only) && change.size >= f.size())
-                change.flags &= ~rpc::attr_size;
+            if ((change.options & update::shrink_only) && change.size >= f.size())
+                change.flags &= ~sfs::attr_size;
             apply_attributes(f, writable_handle, change.flags, change.options,
-                             change.mode, change.atime, change.mtime, change.size);
-            reply out(u8(rpc::result::extended), id);
+                             change.mode & 07777, change.atime, change.mtime, change.size);
+            reply out(u8(sfs::result::extended), id);
             out.attributes(f);
             return out;
         };
-        if (by_handle) {
-            auto &item = require_handle(key);
-            const bool writable = item.access & rpc::write;
+        if (change.options & update::handle) {
+            auto &item = require_handle(change.handle);
+            const bool writable = item.access & sfs::write;
             if (resize && !writable)
-                throw failure{rpc::code::denied};
+                throw failure{sfs::code::denied};
             if (!resize) return apply(item.f, writable);
             mutation_guard guard(*this, *item.claim);
             return apply(item.f, writable);
         }
-        auto [root, path] = resolve_path(target);
+        auto [root, path] = resolve_path(change.path);
         if (path.filename().empty() || path.filename() == ".")
-            throw failure{rpc::code::denied};
+            throw failure{sfs::code::denied};
         auto f = fio::open_file(root, path, resize ? fio::access::resize : fio::access::attributes);
         if (!resize) return apply(f, true);
         auto claim = claim_for(f, true);
@@ -359,25 +357,24 @@ struct session {
     }
 
     enum class mutation { mkdir, rename, rmdir, remove };
-    reply mutate(input in, mutation op, u32 id, bool replace = false) {
+    reply mutate(mutation op, u32 id, str_view name, str_view to = {}, bool replace = false) {
         if (read_only)
-            throw failure{rpc::code::denied};
-        auto operand = [&] {
-            auto [root, path] = resolve_path(in.string());
+            throw failure{sfs::code::denied};
+        auto operand = [&](str_view wire) {
+            auto [root, path] = resolve_path(wire);
             if (path.filename().empty() || path.filename() == ".")
-                throw failure{rpc::code::denied};
+                throw failure{sfs::code::denied};
             path.make_preferred();
             return location{root, std::move(path)};
         };
-        auto [root, path] = operand();
+        auto [root, path] = operand(name);
         fs::path dest;
         if (op == mutation::rename) {
-            auto target = operand();
+            auto target = operand(to);
             if (&target.root != &root)
-                throw failure{rpc::code::denied};
+                throw failure{sfs::code::denied};
             dest = std::move(target.path);
         }
-        in.finish();
         if (op == mutation::rename)
             export_fs::rename(root, path, dest, replace);
         else if (op == mutation::mkdir)
@@ -387,44 +384,39 @@ struct session {
         return status(id);
     }
 
-    reply readlink(input in, u32 id) {
+    reply readlink(str_view name, u32 id) {
         if (!supports_readlink())
-            throw failure{rpc::code::unsupported};
-        auto [root, path] = resolve_path(in.string());
-        in.finish();
+            throw failure{sfs::code::unsupported};
+        auto [root, path] = resolve_path(name);
         auto target = read_link(root, path);
         if (!target)
-            throw failure{rpc::code::unsupported};
-        reply out(u8(rpc::result::name), id);
-        out.string(*target);
+            throw failure{sfs::code::unsupported};
+        reply out(u8(sfs::result::name), id);
+        out.add(*target);
         return out;
     }
 
     reply close(input in, u32 id) {
-        auto key = in.number<u64>();
-        in.finish();
+        auto [key] = in.decode<msg::close>();
         auto node = files.extract(key);
         if (node.empty())
-            throw failure{rpc::code::failure};
+            throw failure{sfs::code::failure};
         node.mapped().f.close();
         return status(id);
     }
 
-    reply fstat(input in, u32 id) {
-        auto key = in.number<u64>();
-        in.finish();
-        reply out(u8(rpc::result::attrs), id);
+    reply fstat(u64 key, u32 id) {
+        reply out(u8(sfs::result::attrs), id);
         auto &item = require_handle(key);
         std::atomic_ref(item.extent_hint).store(out.attributes(item.f), std::memory_order_relaxed);
         return out;
     }
 
-    reply read(input in, u32 id, str storage) {
-        auto &item = file_for(in, rpc::read);
-        auto offset = in.number<u64>();
-        auto len = std::min(in.number(), transfer_block);
-        in.finish();
-        reply out(u8(rpc::result::data), id, std::move(storage));
+    reply read(msg::read request, u32 id, str storage) {
+        auto [handle, offset, length] = request;
+        auto &item = file_for(handle, sfs::read);
+        auto len = std::min(length, transfer_block);
+        reply out(u8(sfs::result::data), id, std::move(storage));
         constexpr auto payload = reply::body + sizeof(u32);
         // Read straight into the reply without zeroing the transfer block first.
         expected<usize> received;
@@ -437,8 +429,8 @@ struct session {
         if (!received) throw std::system_error(received.error());
         const auto n = *received;
         if (!n && len)
-            return status(id, rpc::code::eof);
-        if (leases) out.wide(len <= read_limit && item.claim->available() ? revision : 0);
+            return status(id, sfs::code::eof);
+        if (leases) out.add(len <= read_limit && item.claim->available() ? revision : 0);
         // A hint can suppress a size query, never assert EOF. Recheck the
         // same handle at the boundary so a later append stays visible.
         std::atomic_ref hint(item.extent_hint);
@@ -452,72 +444,66 @@ struct session {
     }
 
     reply write(input in, u32 id) {
-        auto &item = file_for(in, rpc::write);
-        auto offset = in.number<u64>();
-        const auto length = in.number();
-        auto data = in.take(length & ~snappy_flag);
-        in.finish();
-        if (length & snappy_flag) {
+        auto [handle, offset, payload] = in.decode<msg::write>();
+        auto &item = file_for(handle, sfs::write);
+        auto [data, compressed] = payload;
+        if (compressed) {
             if (!snappy)
-                throw failure{rpc::code::malformed};
+                throw failure{sfs::code::malformed};
             if (decoded_write.empty())
                 decoded_write.resize(transfer_block);
             const auto size = decompress_payload(data, decoded_write);
             if (!size)
-                throw failure{rpc::code::malformed};
+                throw failure{sfs::code::malformed};
             data = str_view(decoded_write).substr(0, size);
         }
-        if (data.size() > transfer_block) throw failure{rpc::code::malformed};
+        if (data.size() > transfer_block) throw failure{sfs::code::malformed};
         mutation_guard guard(*this, *item.claim);
-        item.f.write(offset, data, item.access & rpc::append);
+        item.f.write(offset, data, item.access & sfs::append);
         return status(id);
     }
 
     reply change_scope(input in, u32 id) {
-        auto key = str(in.string());
-        auto path = in.string();
-        in.finish();
-        if (fixed() || key.size() != 8) throw failure{rpc::code::denied};
-        reply out(u8(rpc::result::extended), id);
+        auto [token, path] = in.decode<msg::scope>();
+        str key(token);
+        if (fixed() || key.size() != 8) throw failure{sfs::code::denied};
+        reply out(u8(sfs::result::extended), id);
         if (path.empty()) {
             auto it = scopes.find(key);
-            if (it == scopes.end() || scopes.size() == 1) throw failure{rpc::code::denied};
+            if (it == scopes.end() || scopes.size() == 1) throw failure{sfs::code::denied};
             for (auto f = files.begin(); f != files.end();) {
                 if (f->second.scope == &it->second) f = files.erase(f);
                 else ++f;
             }
             scopes.erase(it);
-            out.string("");
+            out.add(str_view{});
         } else {
             if (!valid_mount_root(path) || scopes.contains(key) || scopes.size() >= 256)
-                throw failure{rpc::code::denied};
+                throw failure{sfs::code::denied};
             try {
                 auto selected = select_root(path, export_host::login_home());
-                if (!valid_resolved_root(selected.name)) throw failure{rpc::code::denied};
-                out.string(selected.name);
+                if (!valid_resolved_root(selected.name)) throw failure{sfs::code::denied};
+                out.add(selected.name);
                 selected.name = visible_root(selected);
                 scopes.emplace(key, std::move(selected));
             } catch (const std::invalid_argument &) {
-                throw failure{rpc::code::denied};
+                throw failure{sfs::code::denied};
             }
         }
         return out;
     }
 
     reply mounted(input in, u32 id) {
-        const auto point = in.string();
-        in.finish();
+        auto [point] = in.decode<msg::mounted>();
         if (!link.announce(point))
-            throw failure{rpc::code::malformed};
-        return reply(u8(rpc::result::extended), id);
+            throw failure{sfs::code::malformed};
+        return reply(u8(sfs::result::extended), id);
     }
 
     reply watch(input in, u32 id) {
-        auto name = in.string();
-        auto remove = in.string();
-        in.finish();
+        auto [name, remove] = in.decode<msg::watch>();
         if (!valid_export_path(name) || (!remove.empty() && !valid_export_path(remove)))
-            throw failure{rpc::code::malformed};
+            throw failure{sfs::code::malformed};
         auto [root, path] = resolve_path(name);
         auto dir = fio::open_dir(root, path);
         watches->replace(std::move(dir), str(name), remove);
@@ -525,20 +511,17 @@ struct session {
     }
 
     reply match(input in, u32 id) {
-        auto [root, path] = resolve_path(in.string());
-        auto digest = in.string();
-        in.finish();
+        auto [name, digest] = in.decode<msg::match>();
+        auto [root, path] = resolve_path(name);
         if (digest.size() != 32)
-            throw failure{rpc::code::malformed};
-        reply out(u8(rpc::result::extended), id);
+            throw failure{sfs::code::malformed};
+        reply out(u8(sfs::result::extended), id);
         out.data.push_back(export_fs::match_sha256(root, path, digest) ? 1 : 0);
         return out;
     }
 
     reply sync_file(input in, u32 id) {
-        auto &f = file_for(in, rpc::write).f;
-        in.finish();
-        f.sync();
+        file_for(in.decode<msg::sync>().handle, sfs::write).f.sync();
         return status(id);
     }
 
@@ -546,13 +529,12 @@ struct session {
 
     reply list(input in, u32 id) {
         if (listing) return listing->page(id);
-        auto name = in.string();
-        in.finish();
+        auto [name] = in.decode<msg::list>();
         if (auto entries = children(name)) {
-            reply out(u8(rpc::result::last), id);
-            out.number(u32(entries->size()));
+            reply out(u8(sfs::result::last), id);
+            out.add(u32(entries->size()));
             for (const auto &child : *entries) {
-                out.string(child);
+                out.add(child);
                 out.attributes(0, 0040555, 0, 0);
             }
             return out;
@@ -562,55 +544,62 @@ struct session {
         return listing->page(id);
     }
 
-    reply dispatch(input in, rpc::op op, u32 id, str storage = {}) try {
-        switch (op) {
-        case rpc::op::lookup:
-            switch (rpc::lookup(in.number<u8>())) {
-            case rpc::lookup::path: return lookup(in, id, rpc::lookup::path);
-            case rpc::lookup::link: return lookup(in, id, rpc::lookup::link);
-            case rpc::lookup::handle: return fstat(in, id);
-            case rpc::lookup::canonical: return lookup(in, id, rpc::lookup::canonical);
-            case rpc::lookup::target: return readlink(in, id);
-            }
-            break;
-        case rpc::op::list: return list(in, id);
-        case rpc::op::open: return open(in, id);
-        case rpc::op::close: return close(in, id);
-        case rpc::op::read: {
-            auto out = read(in, id, std::move(storage));
-            if (snappy && out.type() == u8(rpc::result::data)) out.compress();
-            return out;
-        }
-        case rpc::op::write: return write(in, id);
-        case rpc::op::setattr: {
-            auto options = in.number();
-            return set_attributes(in, id, options & update::handle, options);
-        }
-        case rpc::op::remove:
-        case rpc::op::rename: {
-            auto flag = in.number<u8>();
-            if (flag > 1) throw failure{rpc::code::malformed};
-            if (op == rpc::op::rename) return mutate(in, mutation::rename, id, flag);
-            return mutate(in, flag ? mutation::rmdir : mutation::remove, id);
-        }
-        case rpc::op::scope: return change_scope(in, id);
-        case rpc::op::mounted: return mounted(in, id);
-        case rpc::op::space: return space(in, id);
-        case rpc::op::match: return match(in, id);
-        case rpc::op::watch:
-            if (!watches) throw failure{rpc::code::unsupported};
-            return watch(in, id);
-        case rpc::op::sync: return sync_file(in, id);
-        default: break;
-        }
-        throw failure{rpc::code::malformed};
+    static reply respond(u32 id, auto operation) try {
+        return operation();
     } catch (failure e) {
         return status(id, e.code);
     } catch (const std::system_error &e) {
         auto code = e.code();
-        return status(id, code == std::errc::no_such_file_or_directory ? rpc::code::missing :
-                          code == std::errc::file_exists ? rpc::code::exists :
-                          code == std::errc::permission_denied ? rpc::code::denied : rpc::code::failure);
+        return status(id, code == std::errc::no_such_file_or_directory ? sfs::code::missing :
+                          code == std::errc::file_exists ? sfs::code::exists :
+                          code == std::errc::permission_denied ? sfs::code::denied : sfs::code::failure);
+    }
+
+    reply read_reply(msg::read request, u32 id, str storage = {}) {
+        return respond(id, [&] {
+            auto out = read(request, id, std::move(storage));
+            if (snappy && out.type() == u8(sfs::result::data)) out.compress();
+            return out;
+        });
+    }
+
+    reply dispatch(input in, sfs::op op, u32 id) {
+        switch (op) {
+        case sfs::op::lookup:
+            switch (auto mode = sfs::lookup(in.peek<u8>())) {
+            case sfs::lookup::path:
+            case sfs::lookup::link:
+            case sfs::lookup::canonical: return lookup(in.decode<msg::lookup>().path, id, mode);
+            case sfs::lookup::handle: return fstat(in.decode<msg::fstat>().handle, id);
+            case sfs::lookup::target: return readlink(in.decode<msg::lookup>().path, id);
+            }
+            break;
+        case sfs::op::list: return list(in, id);
+        case sfs::op::open: return open(in, id);
+        case sfs::op::close: return close(in, id);
+        case sfs::op::write: return write(in, id);
+        case sfs::op::setattr: return set_attributes(in, id);
+        case sfs::op::remove: {
+            auto [directory, path] = in.decode<msg::remove>();
+            if (directory > 1) throw failure{sfs::code::malformed};
+            return mutate(directory ? mutation::rmdir : mutation::remove, id, path);
+        }
+        case sfs::op::rename: {
+            auto [replace, from, to] = in.decode<msg::rename>();
+            if (replace > 1) throw failure{sfs::code::malformed};
+            return mutate(mutation::rename, id, from, to, replace);
+        }
+        case sfs::op::scope: return change_scope(in, id);
+        case sfs::op::mounted: return mounted(in, id);
+        case sfs::op::space: return space(in, id);
+        case sfs::op::match: return match(in, id);
+        case sfs::op::watch:
+            if (!watches) throw failure{sfs::code::unsupported};
+            return watch(in, id);
+        case sfs::op::sync: return sync_file(in, id);
+        default: break;
+        }
+        throw failure{sfs::code::malformed};
     }
 
     std::stop_source stop;
@@ -622,7 +611,7 @@ struct session {
             if (batch.reset) batch.paths = {str{}};
             for (const auto &dir : batch.paths) {
                 reply event(directory_change, 0);
-                event.string(dir);
+                event.add(dir);
                 co_await link.write(event.frame());
             }
         }
@@ -637,25 +626,25 @@ struct session {
     usize active{};
     capy::async_event progress;
 
-    task<reply> disk_read(str_view body, u32 id, str storage) {
-        co_return dispatch(input{body}, rpc::op::read, id, std::move(storage));
+    task<reply> disk_read(msg::read request, u32 id, str storage) {
+        co_return read_reply(request, id, std::move(storage));
     }
 
-    task<void> bulk(str body, u32 id) {
+    task<void> bulk(msg::read request, u32 id) {
         str storage;
         if (!buffers.empty()) {
             storage = std::move(buffers.back());
             buffers.pop_back();
         }
-        auto out = co_await capy::run(disk->get_executor())(disk_read(body, id, std::move(storage)));
+        auto out = co_await capy::run(disk->get_executor())(disk_read(request, id, std::move(storage)));
         // At most one bulk writer can queue at the shared output. A lookup
         // or notification can then pass the rest of a completed read batch.
         auto [ec] = co_await bulk_writer.lock();
         if (ec) throw std::system_error(ec);
         capy::async_mutex::lock_guard lock(&bulk_writer);
         co_await link.write(out.frame());
-        SSHO_PROBE(end, exporter, rpc::op::read, id, out.data.size());
-        if (out.type() == u8(rpc::result::data)) buffers.push_back(std::move(out.data));
+        SSHO_PROBE(end, exporter, sfs::op::read, id, out.data.size());
+        if (out.type() == u8(sfs::result::data)) buffers.push_back(std::move(out.data));
     }
 
     void finish(std::exception_ptr error) noexcept {
@@ -669,7 +658,7 @@ struct session {
             [this](std::exception_ptr error = {}) noexcept { finish(error); });
     }
 
-    void submit(str_view body, u32 id) {
+    void submit(msg::read request, u32 id) {
         if (!disk)
             disk.emplace(std::clamp<unsigned>(std::thread::hardware_concurrency(), 2, slots));
         ++active;
@@ -678,7 +667,7 @@ struct session {
                 if (error) finish(error);
                 --active;
                 progress.set();
-            })(bulk(str(body), id));
+            })(bulk(request, id));
     }
 
     task<void> drain(usize limit = 0) {
@@ -690,20 +679,18 @@ struct session {
     }
 
     reply hello(input in, u8 op, u32 id, source mode) {
-        if (op != u8(rpc::op::hello) || id != rpc::version) throw failure{rpc::code::malformed};
-        auto selector = in.string();
-        auto features = in.number<u8>();
-        in.finish();
+        if (op != u8(sfs::op::hello) || id != sfs::version) throw failure{sfs::code::malformed};
+        auto [selector, features] = in.decode<msg::hello>();
         if (features > 7 || (mode == source::reverse && selector != "peer") ||
             (mode == source::local && !selector.empty() && selector != "peer"))
-            throw failure{rpc::code::malformed};
-        reply ack(u8(rpc::result::ready), id);
+            throw failure{sfs::code::malformed};
+        reply ack(u8(sfs::result::ready), id);
         auto paths = mode == source::direct ? select(selector) : str{};
-        ack.string(str(read_only ? "r0" : "w0") +
-                   export_host::host_name() + paths);
+        auto identity = str(read_only ? "r0" : "w0") + export_host::host_name() + paths;
         snappy = features & 2;
         leases = (features & 4) && !read_only;
-        ack.number(leases ? 2 : ((features & 1) && read_only && enable_watches()));
+        auto capabilities = leases ? 2u : u32((features & 1) && read_only && enable_watches());
+        ack.add(sfs::ready{identity, capabilities});
         return ack;
     }
 
@@ -717,11 +704,11 @@ struct session {
         u32 size;
         while (co_await link.read(reinterpret_cast<char *>(&size), 4)) {
             size = byte_order<std::endian::big>(size);
-            if (size < 5 || size > max_packet)
-                throw failure{rpc::code::malformed};
+            if (size < sfs::routing_size || size > max_packet)
+                throw failure{sfs::code::malformed};
             packet.resize(size);
             if (!co_await link.read(packet.data(), size))
-                throw failure{rpc::code::malformed};
+                throw failure{sfs::code::malformed};
             input in{packet};
             auto op = in.number<u8>();
             auto id = in.number();
@@ -732,27 +719,30 @@ struct session {
                 ready = true;
                 continue;
             }
-            if (!id) throw failure{rpc::code::malformed};
+            if (!id) throw failure{sfs::code::malformed};
             SSHO_PROBE(begin, exporter, op, id, size + 4);
-            // READ = handle, offset, length. Serve single-page reads inline
-            // and only queue fixed-size requests for parallel bulk I/O.
-            if (op == u8(rpc::op::read) && in.data.size() == 20 &&
-                load_uint<u32>(in.data.data() + 16) > 4096) {
-                if (active == slots) co_await drain(slots - 1);
-                submit(in.data, id);
-                continue;
+            const auto code = sfs::op(op);
+            // Bulk reads own their arguments. No packet views escape to the disk pool.
+            opt<msg::read> request;
+            if (code == sfs::op::read && in.body.size() == sfs::wire_size(msg::read{})) {
+                request = in.decode<msg::read>();
+                if (request->length > 4096) {
+                    if (active == slots) co_await drain(slots - 1);
+                    submit(*request, id);
+                    continue;
+                }
             }
-            // Lookups and small positional reads may pass bulk reads. Changes
-            // to handles and file contents wait for every earlier reader.
-            const auto code = rpc::op(op);
-            if (code != rpc::op::read && code != rpc::op::lookup && active)
+            // Mutations wait for every earlier reader. Invalid READs fall through
+            // to the malformed-op response in dispatch.
+            if (code != sfs::op::read && code != sfs::op::lookup && active)
                 co_await drain();
             [[maybe_unused]] usize sent{};
             for (;;) {
-                auto out = dispatch(in, code, id);
+                auto out = request ? read_reply(*request, id)
+                                   : respond(id, [&] { return dispatch(in, code, id); });
                 co_await link.write(out.frame());
                 sent += out.data.size();
-                if (out.type() != u8(rpc::result::page)) break;
+                if (out.type() != u8(sfs::result::page)) break;
             }
             listing.reset();
             SSHO_PROBE(end, exporter, op, id, sent);

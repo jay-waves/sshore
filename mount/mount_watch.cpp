@@ -1,5 +1,5 @@
 #include "mount_watch.hpp"
-#include "fs_rpc_client.hpp"
+#include "sfs_client.hpp"
 #include <algorithm>
 
 namespace ssho {
@@ -16,7 +16,7 @@ void mount_client::changed(str_view dir) {
     invalidate(dir);
 }
 
-opt<rpc::request> mount_client::watch(str_view name) {
+opt<sfs::request> mount_client::watch(str_view name) {
     if (!watches || !valid_export_path(name)) return {};
     auto &dirs = watches->dirs;
     auto it = std::ranges::find(dirs, name, &subscriptions::subscription::name);
@@ -33,9 +33,7 @@ opt<rpc::request> mount_client::watch(str_view name) {
     }
     auto &sub = dirs.front();
     if (!sub.confirmed) invalidate(sub.name, false);
-    rpc::request req(rpc::op::watch);
-    req.string(sub.name).string(remove);
-    return req;
+    return sfs::request(sfs::msg::watch{sub.name, remove});
 }
 
 // A session lease pins the most recently selected directory through the batch.

@@ -1,4 +1,4 @@
-# Mount RPC v3
+# shoreFS v3
 
 The [client](../mount/mount_client.cpp) and [exporter](../mount/mount_server.cpp)
 use one private RPC stream per volume. Upgrade both workers together. There is no
@@ -16,6 +16,14 @@ leases that identity from its account daemon and passes stdin and stdout directl
 
 Closing the control pipe interrupts pending I/O.
 Once mounted, MOUNTED announces the local path on the same stream.
+
+## Message layout
+
+The [shoreFS declarations](../mount/sfs.hpp) define the wire order shared by both workers.
+The [codec](../mount/sfs_codec.hpp) uses Boost.PFR to visit fields in declaration order.
+Integers are big-endian. Strings and data blocks borrow the receive buffer during decoding.
+Changing field order or width changes the protocol. [Wire tests](../tests/mount/sfs.cpp)
+check representative frames against v3 bytes independently of the decoder.
 
 ## Operation mapping
 
@@ -70,14 +78,14 @@ reads RPC data. Lease closure cancels outstanding I/O even during the handshake.
 ### Admission and reply routing
 
 The [session queue](../mount/mount_scheduler.hpp) picks the next filesystem caller.
-Only the lease holder can reserve space in the [64-request window](../mount/fs_rpc.hpp).
+Only the lease holder can reserve space in the [64-request window](../mount/sfs.hpp).
 On writable SSH mounts, reads and stat calls reserve one slot per request and release the
 lease while waiting. Mutations, close, pipe exchanges and read-only sessions reserve the
 whole window. This drains previous work and prevents later reads from overtaking a mutation.
 The caller returns its slots **before** reacquiring the lease. A caller already holding that
 lease may be waiting for those same slots. The runner never waits for either resource.
 
-The [RPC client](../mount/fs_rpc_client.hpp) serializes writes and lets one reader route
+The [RPC client](../mount/sfs_client.hpp) serializes writes and lets one reader route
 replies by ID. Each batch owns a single-waiter notification. Completing another batch wakes
 only its caller. When the reader finishes, it hands the role to the oldest waiting batch
 with replies outstanding. A transport or decoding failure wakes all waiting batches.
@@ -88,7 +96,7 @@ The loop sets one 30-second
 deadline per exchange, including all requests in a batch, or per event read. Partial progress
 does not restart it. Each exchange selects a typed SSH or buffered pipe client once.
 Only pipe reads use the 512-byte lookahead buffer.
-The [RPC writer](../mount/fs_rpc_client.hpp) completes each frame across partial writes.
+The [RPC writer](../mount/sfs_client.hpp) completes each frame across partial writes.
 The [pipe adapter](../mount/mount_io.hpp) submits one descriptor operation at a time.
 
 On Windows, native RPC workers require overlapped pipe handles. The
@@ -101,7 +109,7 @@ the same IOCP executor. Lease closure cancels pending reads and writes and wakes
 The monitor checks idle EOF without consuming RPC input. It probes once per 10-second heartbeat
 with a lease and once per second without one. Lease closure and I/O failures wake it immediately.
 
-The [operation codes](../mount/fs_rpc.hpp) and [Capy exchange](../mount/fs_rpc_client.hpp)
+The [operation codes](../mount/sfs.hpp) and [Capy exchange](../mount/sfs_client.hpp)
 define the wire format. Strings have a 32-bit byte length. A file OPEN sends flags, mode
 and path. On read-only mounts the prefetch flag adds a 64-bit handle to release before
 opening the new path (zero for none). The server may append a complete regular file of up
@@ -175,7 +183,7 @@ through pipes. [TestNativeMountOpenStat](../tests/integration/mount_native_test.
 the [C++ probe](../tests/mount/probe.cpp) through a real wolfSSH connection to a local Go
 SSH server forwarding the exec channel to ssho-export. Run the test with verbose Go output
 to see p50 and p99 for 1,000 six-byte open/read/close operations after warm-up. This covers
-the SSH transport and RPC without the kernel mount driver. [Fragmentation tests](../tests/mount/fs_rpc.cpp) reorder replies and inject
+the SSH transport and RPC without the kernel mount driver. [Fragmentation tests](../tests/mount/sfs.cpp) reorder replies and inject
 malformed frames. The client permits one active batch per stream. A failed transport or
 invalid frame retires the stream. A slow LIST currently delays subsequent operations.
 

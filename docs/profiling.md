@@ -21,7 +21,7 @@ tracerpt.exe worker.etl -o worker.xml -of XML -lr
 ```
 
 The `ssho.Worker` provider emits `Worker` events. Select keywords by bitmask.
-Use 0x1 for mount RPC and export, 0x2 for SSH and Yamux, 0x4 for TCP and UDP relay,
+Use 0x1 for shoreFS and export, 0x2 for SSH and Yamux, 0x4 for TCP and UDP relay,
 or 0x8 for UDP queue and drop samples. The session includes all matching processes.
 Filter by PID. Phase 0 begins an interval, 1 ends it and 2 records a sample.
 Pair intervals by PID, Stage, Operation and Id. Value holds the byte count or sample value.
@@ -57,7 +57,7 @@ probes use zero as ID. Paths, addresses, credentials and payloads are never coll
 
 | Group | Operation | Interval | Begin / end bytes |
 | --- | --- | --- | --- |
-| 1 | [RPC opcode](../mount/fs_rpc.hpp) | Client send to final reply consumed | Request / final frame |
+| 1 | [RPC opcode](../mount/sfs.hpp) | Client send to final reply consumed | Request / final frame |
 | 2 | RPC opcode | Export request parsed to final write, including queueing | Request / final frame |
 | 3 | 0 read, 1 write | Async SSH retry wait, including timer delays | Requested / zero |
 | 4 | 0 read, 1 write | Yamux frame I/O, including time idle on read | Write size or zero / frame size |

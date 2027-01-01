@@ -1,4 +1,4 @@
-target_sources(ssho-native-tests PRIVATE cache.cpp export_request.cpp path.cpp snappy.cpp fs_rpc.cpp
+target_sources(ssho-native-tests PRIVATE cache.cpp export_request.cpp path.cpp snappy.cpp sfs.cpp
     ../../mount/snappy_frame.cpp)
 target_include_directories(ssho-native-tests PRIVATE ../../mount)
 target_link_libraries(ssho-native-tests PRIVATE snappy crc32c unordered_dense::unordered_dense)

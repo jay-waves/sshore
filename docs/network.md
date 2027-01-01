@@ -8,7 +8,7 @@ Managed shell
                                  └── owns workspace and retained sessions
 
 Native data paths                             Direct             Reverse
-  ssho-mount   ◄── Mount RPC ──► ssho-export    local mount        peer mount
+  ssho-mount   ◄── shoreFS ──► ssho-export    local mount        peer mount
   ssho-capture ◄── Yamux ──────► ssho-forward   local capture      peer capture
 ```
 
@@ -48,7 +48,7 @@ not reset the timer. WSL and native clients use separate transports.
 | Reverse tunnel | Daemon → forward | Validated IP | Cancel child |
 | Import | Daemon → mount | Volume and grant | Revoke grant |
 | Reverse export | Daemon → export | Peer mount point | Close stdin |
-| Incoming reverse mount | Dial handler → mount | Mount RPC | Close stop pipe |
+| Incoming reverse mount | Dial handler → mount | shoreFS | Close stop pipe |
 
 ```text
 CLI                 Daemon                         Native worker
@@ -75,7 +75,7 @@ and keep stdin open. Incoming mounts reserve stdio for binary RPC.
 
 Compatible [imports](mount.md) share a volume and SSH connection. Each task grants one
 directory. The last release closes stdin. Reverse exports expose one fixed root.
-See [Mount RPC](mount-rpc.md) and [teardown](mount.md#change-notification-and-teardown).
+See [shoreFS](sfs.md) and [teardown](mount.md#change-notification-and-teardown).
 
 ## Tunnels
 

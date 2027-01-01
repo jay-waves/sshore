@@ -4,7 +4,7 @@
 #include <tuple>
 #include "export_digest.hpp"
 #include "export_watch.hpp"
-#include "fs_rpc.hpp"
+#include "sfs.hpp"
 #include <ios>
 #include <atomic>
 #include <boost/capy/ex/async_waker.hpp>
@@ -159,7 +159,7 @@ void apply_attributes(fio::file &file, bool writable_handle, u32 flags, u32 opti
     }
     const HANDLE handle = writable_handle ? file.get() : attributes.get();
     FILE_BASIC_INFO info{};
-    if ((flags & rpc::attr_mode) || (options & (update::protect | update::unprotect))) {
+    if ((flags & sfs::attr_mode) || (options & (update::protect | update::unprotect))) {
         try {
             info = wil::GetFileInfo<FileBasicInfo>(handle);
         } catch (const wil::ResultException &error) {
@@ -174,14 +174,14 @@ void apply_attributes(fio::file &file, bool writable_handle, u32 flags, u32 opti
             info.FileAttributes = attrs ? attrs : FILE_ATTRIBUTE_NORMAL;
         }
     }
-    if (flags & rpc::attr_size) {
+    if (flags & sfs::attr_size) {
         file.resize(size);
         // Windows can defer the automatic timestamp update until handle close.
         FILETIME now;
         GetSystemTimeAsFileTime(&now);
         info.LastWriteTime = {now.dwLowDateTime, static_cast<LONG>(now.dwHighDateTime)};
     }
-    if (flags & rpc::attr_times) {
+    if (flags & sfs::attr_times) {
         if (!(options & update::omit_access))
             info.LastAccessTime.QuadPart = (atime + 11644473600LL) * 10000000;
         if (!(options & update::omit_write))

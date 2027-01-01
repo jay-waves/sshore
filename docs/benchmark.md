@@ -23,7 +23,7 @@ after SSH packet packing changes. Mount figures use five runs with exporter buff
 
 Bulk rates varied across runs. Repeat on the target host before drawing conclusions.
 
-## Mount RPC under load
+## shoreFS under load
 
 [Local pipes](../tests/benchmarks/mount.cpp) exclude SSH and filesystem adapters.
 WSL2 Linux 6.18 x86-64 Release, medians of three runs with a 31.25 MiB/s receive budget.

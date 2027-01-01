@@ -1,6 +1,6 @@
 #include "mount_client.hpp"
 #include "snappy_frame.hpp"
-#include "fs_rpc_client.hpp"
+#include "sfs_client.hpp"
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -37,9 +37,9 @@ mount_client::transfer_result mount_client::transfer_window(file_id file, u64 of
     constexpr auto op = writing ? session_queue::direction::write : session_queue::direction::read;
     // Blocking pipes submit at most eight frames. Read requests and
     // write acknowledgements fit in the pipe while the other end is sending.
-    auto limit = over_ssh() ? rpc::window : 8u;
+    auto limit = over_ssh() ? sfs::window : 8u;
     data = data.first(std::min(data.size(), queue.budget(op)));
-    vec<rpc::request> local;
+    vec<sfs::request> local;
     auto &batch = owner && over_ssh() && writable ? local : transfers;
     batch.clear();
     batch.reserve(std::clamp<usize>((data.size() + transfer_block - 1) / transfer_block, 8, limit));
@@ -54,34 +54,32 @@ mount_client::transfer_result mount_client::transfer_window(file_id file, u64 of
         if constexpr (writing) {
             str_view bytes(data.data() + sent, n);
             if (compress_payload(bytes, encoded_write))
-                batch.emplace_back(rpc::op::write).wide(file).wide(offset + sent)
-                    .payload(encoded_write, snappy_flag);
+                batch.push_back(sfs::write_at(file, offset + sent, encoded_write, true));
             else
-                batch.push_back(rpc::write_at(file, offset + sent, bytes));
+                batch.push_back(sfs::write_at(file, offset + sent, bytes));
         } else {
-            batch.push_back(rpc::read_at(file, offset + sent, u32(n)));
+            batch.push_back(sfs::read_at(file, offset + sent, u32(n)));
         }
         sent += n;
         if (queue.pending()) break;
     }
-    arr<int, rpc::window> lengths{};
-    arr<bool, rpc::window> ends{};
+    arr<int, sfs::window> lengths{};
+    arr<bool, sfs::window> ends{};
     int failure{};
     u64 version{};
-    int rc = exchange(batch, [&](u32 i, rpc::response &r) {
-        if (r.kind == rpc::result::status) {
+    int rc = exchange(batch, [&](u32 i, sfs::response &r) {
+        if (r.kind == sfs::result::status) {
             auto code = r.number();
             if constexpr (writing) {
-                if (code && !failure) failure = code == rpc::code::denied ? -EACCES : -EIO;
-            } else if (code != rpc::code::eof) lengths[i] = -EIO;
+                if (code && !failure) failure = code == sfs::code::denied ? -EACCES : -EIO;
+            } else if (code != sfs::code::eof) lengths[i] = -EIO;
             return;
         }
         if constexpr (!writing) {
             auto dst = data.subspan(i * transfer_block);
             dst = dst.first(std::min<usize>(dst.size(), transfer_block));
-            auto length = r.number();
-            auto bytes = r.take(length & ~snappy_flag);
-            if (length & snappy_flag) {
+            auto [bytes, compressed] = r.read<sfs::block>();
+            if (compressed) {
                 lengths[i] = int(decompress_payload(bytes, dst));
                 if (!lengths[i]) throw std::runtime_error("invalid compressed block");
             } else {

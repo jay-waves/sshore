@@ -4,7 +4,7 @@
 #include "mount_loop.hpp"
 #include "mount_client.hpp"
 #include "ssh_client.hpp"
-#include "fs_rpc.hpp"
+#include "sfs.hpp"
 #include "byte_order.hpp"
 #include <chrono>
 #include <cstdlib>
@@ -44,7 +44,7 @@ task<results<usize>> reset_before_list(mount_pipes &pipes, capy::mutable_buffer 
             pos += n;
             if (pos == 4) {
                 auto len = load_uint<u32>(bytes.data());
-                if (len < 5 || len > rpc::max_frame) throw std::runtime_error("invalid RPC size");
+                if (len < 5 || len > sfs::max_frame) throw std::runtime_error("invalid RPC size");
                 bytes.resize(4 + len);
             }
         }
@@ -52,14 +52,14 @@ task<results<usize>> reset_before_list(mount_pipes &pipes, capy::mutable_buffer 
     };
     if (pending.empty()) {
         pending = co_await frame();
-        auto kind = rpc::result(u8(pending[4]));
-        if (!held && kind == rpc::result::status) {
+        auto kind = sfs::result(u8(pending[4]));
+        if (!held && kind == sfs::result::status) {
             auto lookup = co_await frame();
-            if (u8(lookup[4]) != u8(rpc::result::attrs)) throw std::runtime_error("missing pipelined lookup");
+            if (u8(lookup[4]) != u8(sfs::result::attrs)) throw std::runtime_error("missing pipelined lookup");
             pending = lookup + pending;
             held = true;
         }
-        if (!injected && (kind == rpc::result::page || kind == rpc::result::last)) {
+        if (!injected && (kind == sfs::result::page || kind == sfs::result::last)) {
             if (!held) throw std::runtime_error("missing watch");
             str reset(13, 0);
             reset[3] = 9;

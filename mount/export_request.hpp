@@ -1,7 +1,7 @@
 #pragma once
 
 #include "export_fs.hpp"
-#include "fs_rpc.hpp"
+#include "sfs.hpp"
 #include <algorithm>
 
 namespace ssho::export_server {
@@ -13,11 +13,11 @@ inline fs::path relative_path(str_view name) {
     if (name.empty())
         name = ".";
     if (name.find_first_of("\\:") != name.npos || name.contains('\0'))
-        throw failure{rpc::code::denied};
+        throw failure{sfs::code::denied};
     fs::path path(std::u8string_view(
         reinterpret_cast<const char8_t *>(name.data()), name.size()));
     if (path.has_root_path() || std::ranges::find(path, "..") != path.end())
-        throw failure{rpc::code::denied};
+        throw failure{sfs::code::denied};
 
     path = path.lexically_normal();
     if (path.filename().empty())
@@ -26,20 +26,20 @@ inline fs::path relative_path(str_view name) {
 }
 
 inline fio::creation creation_mode(u32 flags) {
-    constexpr u32 access = rpc::read | rpc::write;
-    constexpr u32 create = rpc::create | rpc::exclusive | rpc::truncate;
-    if (!(flags & rpc::write) && (flags & rpc::append))
-        throw failure{rpc::code::denied};
-    if (!(flags & access) || (flags & ~(access | create | rpc::append)))
-        throw failure{rpc::code::unsupported};
-    if ((flags & rpc::exclusive) && !(flags & rpc::create))
-        throw failure{rpc::code::unsupported};
+    constexpr u32 access = sfs::read | sfs::write;
+    constexpr u32 create = sfs::create | sfs::exclusive | sfs::truncate;
+    if (!(flags & sfs::write) && (flags & sfs::append))
+        throw failure{sfs::code::denied};
+    if (!(flags & access) || (flags & ~(access | create | sfs::append)))
+        throw failure{sfs::code::unsupported};
+    if ((flags & sfs::exclusive) && !(flags & sfs::create))
+        throw failure{sfs::code::unsupported};
     if (!(flags & create))
         return fio::creation::open_existing;
-    if (!(flags & rpc::write))
-        throw failure{rpc::code::denied};
-    if (flags & rpc::exclusive)
+    if (!(flags & sfs::write))
+        throw failure{sfs::code::denied};
+    if (flags & sfs::exclusive)
         return fio::creation::only_if_not_exist;
-    return flags & rpc::create ? fio::creation::if_needed : fio::creation::open_existing;
+    return flags & sfs::create ? fio::creation::if_needed : fio::creation::open_existing;
 }
 } // namespace ssho::export_server

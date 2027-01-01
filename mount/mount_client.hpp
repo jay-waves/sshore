@@ -18,7 +18,7 @@ class ssh_channel_stream;
 class mount_loop;
 class mount_pipes;
 using mount_reader = task<results<usize>>(mount_pipes &, capy::mutable_buffer);
-namespace rpc { class request; struct response; }
+namespace sfs { class request; struct response; }
 using file_id = u64;
 
 struct filesystem_space {
@@ -37,16 +37,16 @@ class mount_client {
     bool over_ssh() const noexcept;
     struct connection;
     box<connection> wire;
-    using callback = std::function<void(u32, rpc::response &)>;
-    int exchange(std::span<rpc::request>, const callback &, session_queue::lease * = nullptr);
-    int call(rpc::request, const callback & = {});
-    int call(opt<rpc::request>, rpc::request, const callback &, session_queue::lease * = nullptr);
+    using callback = std::function<void(u32, sfs::response &)>;
+    int exchange(std::span<sfs::request>, const callback &, session_queue::lease * = nullptr);
+    int call(sfs::request, const callback & = {});
+    int call(opt<sfs::request>, sfs::request, const callback &, session_queue::lease * = nullptr);
     void changed(str_view);
     str root{"/"}, home{"/"}, hostname;
     bool windows_paths{};
     bool writable;
     session_queue queue;
-    vec<rpc::request> transfers;
+    vec<sfs::request> transfers;
     str encoded_write;
     metadata_cache cache;
     struct subscriptions;
@@ -56,11 +56,11 @@ class mount_client {
     bool leases{};
     bool accept_grant(u64 version);
     bool poll_events();
-    opt<rpc::request> watch(str_view);
+    opt<sfs::request> watch(str_view);
     void watched(bool ok);
     void invalidate(str_view, bool include_parent = true);
     using list_result = std::expected<directory_snapshot, int>;
-    int read_directory(const str &, listing *, std::stop_token, opt<rpc::request>);
+    int read_directory(const str &, listing *, std::stop_token, opt<sfs::request>);
     list_result load_list(const str &, std::stop_token);
     filesystem_space volume{};
     steady_clock::time_point volume_expires{};

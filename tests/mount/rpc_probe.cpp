@@ -1,19 +1,19 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
-#include "fs_rpc_client.hpp"
+#include "sfs_client.hpp"
 #include "stdio_stream.hpp"
 #include <iostream>
 
 namespace ssho {
 namespace {
-using namespace rpc;
+using namespace sfs;
 
 void check(bool ok) {
     if (!ok) throw std::runtime_error("unexpected filesystem RPC reply");
 }
 
 void status(response r, u32 expected = 0) {
-    check(r.kind == rpc::result::status && r.number() == expected);
+    check(r.kind == sfs::result::status && r.number() == expected);
     r.finish();
 }
 
@@ -22,15 +22,15 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     // This probe parses raw DATA strings without a Snappy decoder.
     request start = hello({}, false, false);
     auto [init] = co_await peer.exchange({&start, 1}, [&](u32, response r) {
-        check(r.kind == rpc::result::ready && r.string().starts_with(readonly ? "r" : "w") && !r.number());
+        check(r.kind == sfs::result::ready && r.string().starts_with(readonly ? "r" : "w") && !r.number());
         r.finish();
     });
     if (init) co_return {init};
 
-    arr queries{request(op::space).string("/"), request(op::match).string("missing").string("bad")};
+    arr queries{request(msg::space{"/"}), request(msg::match{"missing", "bad"})};
     auto [queried] = co_await peer.exchange(queries, [](u32 i, response r) {
         if (i) return status(r, 5);
-        check(r.kind == rpc::result::extended && r.number<u64>() > 0);
+        check(r.kind == sfs::result::extended && r.number<u64>() > 0);
         for (int j = 1; j < 11; ++j) r.number<u64>();
         r.finish();
     });
@@ -38,20 +38,20 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
 
     if (readonly) {
         vec<request> denied;
-        denied.emplace_back(op::open).number(directory).string("sub");
-        denied.emplace_back(op::setattr).number(0).string("file").number(attr_size).wide(0);
-        denied.emplace_back(op::rename).byte(0).string("file").string("renamed");
-        denied.emplace_back(op::remove).byte(0).string("file");
-        denied.push_back(open_file("file", rpc::write | rpc::truncate));
-        denied.push_back(open_file("missing", rpc::write | rpc::truncate));
+        denied.emplace_back(msg::mkdir{directory, "sub"});
+        denied.emplace_back(msg::setattr{.path = "file", .flags = attr_size});
+        denied.emplace_back(msg::rename{0, "file", "renamed"});
+        denied.emplace_back(msg::remove{0, "file"});
+        denied.push_back(open_file("file", sfs::write | sfs::truncate));
+        denied.push_back(open_file("missing", sfs::write | sfs::truncate));
         auto [ec] = co_await peer.exchange(denied, [](u32, response r) { status(r, code::denied); });
         if (ec) co_return {ec};
     }
     u64 handle{};
-    request open = open_file("file", rpc::read | rpc::write | create | exclusive);
+    request open = open_file("file", sfs::read | sfs::write | create | exclusive);
     auto [opened] = co_await peer.exchange({&open, 1}, [&](u32, response r) {
         if (readonly) return status(r, 3);
-        check(r.kind == rpc::result::snapshot);
+        check(r.kind == sfs::result::snapshot);
         handle = r.number<u64>();
         check(handle != 0 && r.attributes().size == 0);
         r.finish();
@@ -63,28 +63,29 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     vec<request> batch;
     for (u32 i = 0; i < blocks; ++i)
         batch.push_back(write_at(handle, i * transfer_block, str(transfer_block, char(i))));
-    batch.emplace_back(op::sync).wide(handle);
-    batch.emplace_back(op::rename).byte(0).string("file").string("moved");
+    batch.emplace_back(msg::sync{handle});
+    batch.emplace_back(msg::rename{0, "file", "moved"});
     auto [written] = co_await peer.exchange(batch, [](u32, response r) { status(r); });
     if (written) co_return {written};
 
     batch.clear();
     for (u32 i = 0; i < blocks; ++i)
         batch.push_back(read_at(handle, i * transfer_block, transfer_block));
-    batch.emplace_back(op::lookup).byte(u8(lookup::handle)).wide(handle);
-    batch.emplace_back(op::setattr).number(update::handle).wide(handle).number(1).wide(37);
-    batch.emplace_back(op::close).wide(handle);
+    batch.emplace_back(msg::fstat{u8(lookup::handle), handle});
+    batch.emplace_back(msg::setattr{.options = update::handle, .handle = handle,
+                                    .flags = attr_size, .size = 37});
+    batch.emplace_back(msg::close{handle});
     batch.push_back(lookup_request(lookup::path, "moved"));
     auto [read_error] = co_await peer.exchange(batch, [](u32 index, response r) {
         if (index < blocks) {
-            check(r.kind == rpc::result::data && r.string() == str(transfer_block, char(index)));
+            check(r.kind == sfs::result::data && r.string() == str(transfer_block, char(index)));
             if (index == blocks - 1) check(r.number<u8>() == 1);
         } else if (index == blocks) {
-            check(r.kind == rpc::result::attrs && r.attributes().size == blocks * transfer_block);
+            check(r.kind == sfs::result::attrs && r.attributes().size == blocks * transfer_block);
         } else if (index == blocks + 2) {
             return status(r);
         } else {
-            check(r.kind == (index == blocks + 1 ? rpc::result::snapshot : rpc::result::attrs));
+            check(r.kind == (index == blocks + 1 ? sfs::result::snapshot : sfs::result::attrs));
             check(r.attributes().size == 37);
         }
         r.finish();
@@ -93,10 +94,9 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
 
     bool found{};
     unsigned pages{}, entries{};
-    request list(op::list);
-    list.string("/");
+    request list = msg::list{"/"};
     auto [listed] = co_await peer.exchange({&list, 1}, [&](u32, response r) {
-        check(r.kind == rpc::result::page || r.kind == rpc::result::last);
+        check(r.kind == sfs::result::page || r.kind == sfs::result::last);
         ++pages;
         for (auto n = r.number(); n; --n) {
             ++entries;
@@ -112,7 +112,7 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     if (listed) co_return {listed};
     check(found && pages > 1 && entries == 2049);
     batch.clear();
-    batch.emplace_back(op::remove).byte(0).string("moved");
+    batch.emplace_back(msg::remove{0, "moved"});
     batch.push_back(lookup_request(lookup::path, "../outside"));
     co_return co_await peer.exchange(batch, [](u32 i, response r) { status(r, i ? 3 : 0); });
 }

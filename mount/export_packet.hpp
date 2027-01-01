@@ -1,6 +1,6 @@
 #pragma once
 
-#include "byte_order.hpp"
+#include "sfs_codec.hpp"
 #include "export_platform.hpp"
 #include "mount_protocol.hpp"
 #include "snappy_frame.hpp"
@@ -12,88 +12,36 @@
 
 namespace ssho::export_server {
 
-struct input {
-    str_view data;
-    str_view take(size_t n) {
-        if (n > data.size())
-            throw failure{rpc::code::malformed};
-        auto part = data.substr(0, n);
-        data.remove_prefix(n);
-        return part;
-    }
-    template<class T = u32> T number() {
-        return load_uint<T>(take(sizeof(T)).data());
-    }
-    str_view string() { return take(number()); }
-    void finish() const {
-        if (!data.empty())
-            throw failure{rpc::code::malformed};
-    }
-};
+[[noreturn]] inline void malformed(const char *) { throw failure{sfs::code::malformed}; }
+using input = sfs::reader<malformed>;
 
-struct attribute_change {
-    u32 flags, options, mode{}, atime{}, mtime{};
-    u64 size{};
-
-    explicit attribute_change(input in, u32 opts = 0) : flags(in.number()), options(opts) {
-        const auto omit = options & (update::omit_access | update::omit_write);
-        const auto protection = options & (update::protect | update::unprotect);
-        if ((options & ~update::mask) || omit == (update::omit_access | update::omit_write) ||
-            (omit && !(flags & rpc::attr_times)) ||
-            ((options & update::shrink_only) &&
-             (flags != rpc::attr_size || protection)) ||
-            protection == (update::protect | update::unprotect) ||
-            (protection && (flags & rpc::attr_mode)))
-            throw failure{rpc::code::malformed};
-        // Decode the entire packet before the first mutation.
-        if (flags & ~(rpc::snapshot_fields))
-            throw failure{rpc::code::unsupported};
-        if (flags & rpc::attr_size) {
-            size = in.number<u64>();
-            if (size > INT64_MAX)
-                throw failure{rpc::code::failure};
-        }
-        if (flags & rpc::attr_mode)
-            mode = in.number() & 07777;
-        if (flags & rpc::attr_times) {
-            atime = in.number();
-            mtime = in.number();
-        }
-        in.finish();
-    }
-
-};
+inline void validate(const sfs::msg::setattr &change) {
+    const auto options = change.options, flags = change.flags;
+    const auto omit = options & (update::omit_access | update::omit_write);
+    const auto protection = options & (update::protect | update::unprotect);
+    if ((options & ~update::mask) || omit == (update::omit_access | update::omit_write) ||
+        (omit && !(flags & sfs::attr_times)) ||
+        ((options & update::shrink_only) && (flags != sfs::attr_size || protection)) ||
+        protection == (update::protect | update::unprotect) ||
+        (protection && (flags & sfs::attr_mode)))
+        throw failure{sfs::code::malformed};
+    if (flags & ~sfs::snapshot_fields) throw failure{sfs::code::unsupported};
+    if (change.size > INT64_MAX) throw failure{sfs::code::failure};
+}
 
 struct reply {
     str data;
     // Reserve the frame prefix so a reply takes one stream write under the lock.
-    static constexpr usize prefix = sizeof(u32);
-    static constexpr usize body = prefix + 1 + sizeof(u32);
+    static constexpr usize body = sfs::header_size;
     reply(u8 type, u32 id, str storage = {}) : data(std::move(storage)) {
-        data.resize(body);
-        data[prefix] = char(type);
-        store_uint(data.data() + prefix + 1, id);
+        sfs::start_frame(data, type, id);
     }
-    u8 type() const { return u8(data[prefix]); }
+    u8 type() const { return u8(data[sfs::prefix_size]); }
     void set_count(u32 count) { store_uint(data.data() + body, count); }
-    void number(u32 n) {
-        n = byte_order<std::endian::big>(n);
-        data.append(reinterpret_cast<const char *>(&n), sizeof n);
-    }
-    void wide(u64 n) {
-        number(u32(n >> 32));
-        number(u32(n));
-    }
-    void string(str_view s) {
-        number(u32(s.size()));
-        data.append(s);
-    }
+    void add(const auto &value) { sfs::encode(data, value); }
     void attributes(u64 size, u32 mode, u32 atime, u32 mtime) {
-        number(rpc::snapshot_fields);
-        wide(size);
-        number(mode);
-        number(atime);
-        number(mtime);
+        add(sfs::snapshot_fields);
+        add(sfs::metadata{size, mode, atime, mtime});
     }
     u64 attributes(const fio::fd &f) {
         auto st = f.stat();
@@ -114,14 +62,14 @@ struct reply {
     }
 
     str_view frame() {
-        store_uint(data.data(), u32(data.size() - prefix));
+        sfs::finish_frame(data);
         return data;
     }
 };
 
-inline reply status(u32 id, u32 code = rpc::code::ok) {
-    reply out(u8(rpc::result::status), id);
-    out.number(code);
+inline reply status(u32 id, u32 code = sfs::code::ok) {
+    reply out(u8(sfs::result::status), id);
+    out.add(code);
     return out;
 }
 } // namespace ssho::export_server

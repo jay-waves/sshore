@@ -1,9 +1,8 @@
 #pragma once
 
 #include "probes.hpp"
-#include "byte_order.hpp"
+#include "sfs_codec.hpp"
 #include "coroutines.hpp"
-#include "fs_rpc.hpp"
 #include <boost/capy/io/read.hpp>
 #include <boost/capy/io/write.hpp>
 #include <boost/capy/when_all.hpp>
@@ -13,95 +12,56 @@
 #include <functional>
 #include <stdexcept>
 
-namespace ssho::rpc {
+namespace ssho::sfs {
 // Replies borrow the receive buffer only for the duration of the callback.
-struct response {
-    result kind;
-    str_view body;
+[[noreturn]] inline void invalid_reply(const char *why) { throw std::runtime_error(why); }
 
-    str_view take(usize n) {
-        if (n > body.size()) throw std::runtime_error("truncated mount reply");
-        auto value = body.substr(0, n);
-        body.remove_prefix(n);
-        return value;
-    }
-    template<class T = u32> T number() { return load_uint<T>(take(sizeof(T)).data()); }
-    str_view string() { return take(number()); }
-    struct metadata { u64 size; u32 mode, atime, mtime; };
+struct response : reader<invalid_reply> {
+    result kind;
+    response(result kind, str_view body) : reader{body}, kind(kind) {}
+
     metadata attributes() {
-        if (number() != snapshot_fields) throw std::runtime_error("invalid mount attributes");
-        return {number<u64>(), number(), number(), number()};
-    }
-    void finish() const {
-        if (!body.empty()) throw std::runtime_error("trailing mount reply data");
+        if (number() != snapshot_fields) invalid_reply("invalid shoreFS attributes");
+        return read<metadata>();
     }
 };
 
 class request {
-    str bytes = str(9, 0);
+    str bytes;
 public:
-    explicit request(op code, usize capacity = 0) {
-        if (capacity) bytes.reserve(capacity);
-        bytes[4] = char(code);
+    template<class T> requires requires { T::opcode; }
+    request(const T &message) {
+        const auto size = header_size + wire_size(message);
+        if (size > max_frame + prefix_size) throw std::length_error("shoreFS request too large");
+        bytes.reserve(size);
+        start_frame(bytes, u8(T::opcode));
+        encode(bytes, message);
     }
-    op code() const { return op(u8(bytes[4])); }
-    request &byte(u8 value) {
-        bytes.push_back(char(value));
-        return *this;
-    }
-    request &number(u32 value) {
-        value = byte_order<std::endian::big>(value);
-        bytes.append(reinterpret_cast<const char *>(&value), sizeof value);
-        return *this;
-    }
-    request &wide(u64 value) { return number(u32(value >> 32)).number(u32(value)); }
-    request &string(str_view value) {
-        if (value.size() > max_frame - 4 || bytes.size() > max_frame - value.size())
-            throw std::length_error("mount request too large");
-        number(u32(value.size()));
-        bytes.append(value);
-        return *this;
-    }
-    request &payload(str_view data, u32 flag) {
-        number(u32(data.size()) | flag);
-        bytes.append(data);
-        return *this;
-    }
+    op code() const { return op(u8(bytes[prefix_size])); }
     usize size() const { return bytes.size(); }
     capy::const_buffer frame(u32 id) {
-        store_uint(bytes.data(), u32(bytes.size() - 4));
-        store_uint(bytes.data() + 5, id);
+        store_uint(bytes.data() + prefix_size + 1, id);
+        finish_frame(bytes);
         return {bytes.data(), bytes.size()};
     }
 };
 
 inline request hello(str_view root = {}, bool watch = false, bool compress = true, bool leases = false) {
-    request r(op::hello);
-    r.string(root).byte(u8(watch) | (compress ? 2 : 0) | (leases ? 4 : 0));
-    return r;
+    return msg::hello{root, u8(u8(watch) | (compress ? 2 : 0) | (leases ? 4 : 0))};
 }
 inline request lookup_request(lookup mode, str_view target) {
-    request r(op::lookup);
-    r.byte(u8(mode)).string(target);
-    return r;
+    return msg::lookup{u8(mode), target};
 }
 inline request open_file(str_view path, u32 flags, u32 mode = 0644, u64 release = 0) {
-    request r(op::open, 9 + 12 + path.size() + ((flags & prefetch) ? 8 : 0));
-    r.number(flags).number(mode).string(path);
-    if (flags & prefetch) r.wide(release);
-    return r;
+    return msg::open{flags, mode, path, release};
 }
 inline request read_at(u64 handle, u64 offset, u32 length) {
     if (length > transfer_block) throw std::length_error("mount read too large");
-    request r(op::read);
-    r.wide(handle).wide(offset).number(length);
-    return r;
+    return msg::read{handle, offset, length};
 }
-inline request write_at(u64 handle, u64 offset, str_view data) {
+inline request write_at(u64 handle, u64 offset, str_view data, bool compressed = false) {
     if (data.size() > transfer_block) throw std::length_error("mount write too large");
-    request r(op::write);
-    r.wide(handle).wide(offset).string(data);
-    return r;
+    return msg::write{handle, offset, {data, compressed}};
 }
 
 // The executor owns the channel. Each caller retains its batch until its last reply.
@@ -179,17 +139,17 @@ template<class Stream> class client {
         } release{*this};
         while (self.left) {
             if (failed) co_return {errors::protocol_error};
-            char header[9];
+            char header[header_size];
             auto [ec, n] = co_await capy::read(stream, capy::mutable_buffer(header, sizeof header));
             if (ec || n != sizeof header)
                 co_return {ec ? ec : errors::protocol_error};
             auto length = load_uint<u32>(header);
-            auto id = load_uint<u32>(header + 5);
-            auto kind = result(u8(header[4]));
+            auto id = load_uint<u32>(header + prefix_size + 1);
+            auto kind = result(u8(header[prefix_size]));
             bool event = !id && u8(kind) == directory_change && changed && self.first != version;
-            if (length < 5 || length > (event ? max_root + 9 : max_frame))
+            if (length < routing_size || length > (event ? max_root + header_size : max_frame))
                 co_return {errors::protocol_error};
-            const auto size = length - 5;
+            const auto size = length - routing_size;
             if (packet.size() < size) packet.resize(size);
             const str_view body(packet.data(), size);
             if (size) {
@@ -246,7 +206,7 @@ public:
         if (failed || batch.empty() || batch.size() > window || (!started && batch.size() != 1))
             co_return {errors::invalid_argument};
         for (const auto &item : batch)
-            if (item.size() > max_frame + 4 || (item.code() == op::hello) == started)
+            if (item.size() > max_frame + prefix_size || (item.code() == op::hello) == started)
                 co_return {errors::invalid_argument};
         started = true;
         if (next > UINT32_MAX - batch.size()) {
@@ -281,4 +241,4 @@ public:
         co_return {error_code{}};
     }
 };
-} // namespace ssho::rpc
+} // namespace ssho::sfs

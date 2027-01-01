@@ -5,7 +5,7 @@
 #include <tuple>
 #include "export_digest.hpp"
 #include "export_watch.hpp"
-#include "fs_rpc.hpp"
+#include "sfs.hpp"
 #include <ios>
 #include <boost/corosio/delay.hpp>
 #include <boost/corosio/posix_stream_descriptor.hpp>
@@ -91,7 +91,7 @@ opt<directory_entry> directory_cursor::next() {
 void apply_attributes(fio::file &file, bool, u32 flags, u32 options,
                       u32 mode, u32 atime, u32 mtime, u64 size) {
     const auto fd = file.get();
-    if (flags & rpc::attr_size)
+    if (flags & sfs::attr_size)
         file.resize(size);
     if (options & (update::protect | update::unprotect)) {
         struct stat current{};
@@ -101,11 +101,11 @@ void apply_attributes(fio::file &file, bool, u32 flags, u32 options,
         auto after = options & update::protect ? before & ~0222u : before | 0200u;
         if (!S_ISDIR(current.st_mode) && before != after && fchmod(fd, after))
             throw std::system_error(errno, std::generic_category());
-    } else if (flags & rpc::attr_mode) {
+    } else if (flags & sfs::attr_mode) {
         if (fchmod(fd, mode))
             throw std::system_error(errno, std::generic_category());
     }
-    if (flags & rpc::attr_times) {
+    if (flags & sfs::attr_times) {
         const timespec times[] = {{atime, options & update::omit_access ? UTIME_OMIT : 0},
                                   {mtime, options & update::omit_write ? UTIME_OMIT : 0}};
         if (futimens(fd, times))
