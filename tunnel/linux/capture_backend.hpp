@@ -1,7 +1,7 @@
 #pragma once
 #include "coroutines.hpp"
 
-#include "tunnel_client.hpp"
+#include "tunnel.hpp"
 #include <boost/corosio/tcp_acceptor.hpp>
 #include <spdlog/spdlog.h>
 #include <boost/corosio/udp_socket.hpp>

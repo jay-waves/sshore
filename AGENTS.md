@@ -39,7 +39,7 @@
 | PTY | [client](internal/pty/transport.go) · [worker](cmd/ssho-pty/session.go) |
 | Mount | [client](cmd/ssho/mnt.go) · [worker, mount/export](mount/mount_loop.hpp) |
 | Reverse export | [launcher](cmd/ssho/mnt.go) · [server](mount/mount_server.cpp) |
-| Tunnel | [launcher](cmd/ssho/tun.go) · [worker, forward/capture](tunnel/tunnel_loop.cpp) |
+| Tunnel | [launcher](cmd/ssho/tun.go) · [worker, forward/capture](tunnel/tunnel_loop.hpp) |
 
 Dispatch once per wire boundary. Handlers interpret operands once and pass parsed values to services.
 Keep runtime capability checks out of parsing. Daemons own registered work and workers execute it.

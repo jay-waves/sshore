@@ -2,6 +2,8 @@
 #include "types.hpp"
 #include <format>
 
+namespace boost::corosio { class io_context; }
+
 namespace ssho {
 inline str tunnel_ip(u32 slot) {
     return std::format("127.9.{}.{}", slot >> 8, slot & 255);
@@ -26,4 +28,15 @@ struct tunnel_setup {
     bool quic() const { return profile == 4; }
     u8 mask() const { return quic() ? 2 : profile; }
 };
-}
+
+struct tunnel_client_config {
+    tunnel_setup setup;
+    bool *announced = nullptr;
+};
+
+template<class Transport>
+int run_tunnel_client(boost::corosio::io_context &context, Transport &transport, tunnel_client_config config);
+
+template<class Transport>
+int run_tunnel_server(boost::corosio::io_context &, Transport &, tunnel_setup &, bool *announced);
+} // namespace ssho

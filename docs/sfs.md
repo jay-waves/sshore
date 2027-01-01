@@ -21,31 +21,20 @@ Once mounted, MOUNTED announces the local path on the same stream.
 
 The FUSE and WinFsp adapters use [mount_client.hpp](../mount/mount_client.hpp) and
 [mount_types.hpp](../mount/mount_types.hpp). The client owns a private
-[session state](../mount/mount_state.hpp). Its prefetch workers stop before the caches,
+[session state](../mount/mount_client.cpp). Its prefetch workers stop before the caches,
 scheduler and connection are destroyed.
 
 ```text
 mount_client.hpp → mount_types.hpp → types.hpp
 
-mount_state.hpp  → mount_cache.hpp, mount_scheduler.hpp
-                 → sfs_packet.hpp → sfs_codec.hpp → sfs.hpp
-sfs_client.hpp   → sfs_packet.hpp, Capy
-export_packet.hpp → sfs_codec.hpp, fio.hpp
+mount_client.cpp → mount_cache.hpp, sfs_client.hpp → sfs_codec.hpp → sfs.hpp
+mount_server.cpp → sfs_codec.hpp, export_platform.hpp, fio.hpp
 export_request.hpp → sfs.hpp, file_types.hpp
 ```
 
-Only [mount_client.cpp](../mount/mount_client.cpp) binds client requests to SSH and pipes.
-Transfer and watch code build packets without including the async exchange implementation.
-The [SSH client interface](../common/ssh_client.hpp) uses forward declarations for the
-channel, executor context and CLI parser. Include their definitions where they are used.
-
-## Message layout
-
-The [shoreFS declarations](../mount/sfs.hpp) define the wire order shared by both workers.
-The [codec](../mount/sfs_codec.hpp) uses Boost.PFR to visit fields in declaration order.
-Integers are big-endian. Strings and data blocks borrow the receive buffer during decoding.
-Changing field order or width changes the protocol. [Wire tests](../tests/mount/sfs.cpp)
-check representative frames against v3 bytes independently of the decoder.
+The client keeps its queue, transport, watches, prefetch and transfer windows in one
+implementation. The [SSH client interface](../common/ssh_client.hpp) uses forward
+declarations for the channel, executor context and CLI parser.
 
 ## Operation mapping
 
@@ -99,7 +88,7 @@ reads RPC data. Lease closure cancels outstanding I/O even during the handshake.
 
 ### Admission and reply routing
 
-The [session queue](../mount/mount_scheduler.hpp) picks the next filesystem caller.
+The [session queue](../mount/mount_client.cpp) picks the next filesystem caller.
 Only the lease holder can reserve space in the [64-request window](../mount/sfs.hpp).
 On writable SSH mounts, reads and stat calls reserve one slot per request and release the
 lease while waiting. Mutations, close, pipe exchanges and read-only sessions reserve the
@@ -155,7 +144,7 @@ In both modes, consecutive reads of at least 4 KiB on the same handle can double
 the request size up to one 256 KiB transfer block. A writable stream that consumes a full prefetch
 within the first quarter of its lease can quadruple the next request up to the same cap.
 The first miss requests the caller's size. Larger requests retain their normal batching. The
-[client](../mount/mount_transfer.cpp) returns only the requested prefix and moves
+[client](../mount/mount_client.cpp) returns only the requested prefix and moves
 the buffer into the cache if no invalidation occurred during the transfer.
 Without inline data the first writable read records only position and length. The next
 contiguous request can grow. Unread bytes expire after 10 ms, with no renewal on

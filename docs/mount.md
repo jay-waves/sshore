@@ -54,7 +54,7 @@ after a stop request, the service terminates it.
 
 ## Request scheduling during bulk transfers
 
-The [session queue](../mount/mount_scheduler.hpp) prioritizes up to 32 interactive calls
+The [session queue](../mount/mount_client.cpp) prioritizes up to 32 interactive calls
 before a waiting bulk call. One event loop owns wolfSSH. On direct writable mounts, independent READ and
 attribute lookups can share up to 64 in-flight requests. Mutations drain earlier reads. A bulk read or write
 starts at 2 MiB and can grow to 16 MiB over SSH. Reverse pipes cap batches at 2 MiB.
@@ -93,7 +93,7 @@ Read-only attributes expire after one second and directory listings after five s
 WinFsp shares up to 64 read-only attribute handles for five seconds. Active references
 keep their original file identity after eviction.
 
-Read-only mounts [prefetch](../mount/mount_prefetch.hpp) up to ten visible subdirectories.
+Read-only mounts [prefetch](../mount/mount_client.cpp) up to ten visible subdirectories.
 Four workers share the session queue and yield to foreground requests. Larger directories
 only prefetch children visited in the last 30 days. Direct daemon mounts keep hashed visits
 in the user's cache by account, SSH destination, user and export root. Reverse mounts use

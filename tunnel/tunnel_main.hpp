@@ -3,7 +3,7 @@
 #include <initializer_list>
 #include <string_view>
 #include "ssh_client.hpp"
-#include "tunnel_setup.hpp"
+#include "tunnel.hpp"
 #include <stdexcept>
 
 namespace ssho {

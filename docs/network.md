@@ -89,7 +89,7 @@ SSH tunnels require direct IPv4 peers. A reverse tunnel fixes the destination lo
 | Component | Constraint |
 | --- | --- |
 | [Event loop](../tunnel/tunnel_loop.hpp) | Capture and forward each run Yamux and local I/O on one Corosio executor. |
-| [Setup](../tunnel/tunnel_start.hpp) | Both peers validate roles and protocols before traffic. |
+| [Setup](../tunnel/tunnel.hpp) | Both peers validate roles and protocols before traffic. |
 | [Lease](../tunnel/tunnel_pool.hpp) | TCP and UDP can share an IP. Overlapping leases fail. |
 | Reverse reconnect | Must recover the original virtual IP. |
 | Capture | Windows uses WinDivert. Linux cgroup v2 hooks filter by real UID. |

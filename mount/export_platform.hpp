@@ -41,3 +41,10 @@ arr<u64, 11> volume_info(const fio::fd &file, bool read_only);
 opt<str> read_link(const fio::dir &root, const export_fs::path &path);
 bool supports_readlink();
 }
+
+namespace ssho::export_host {
+str host_name();
+export_fs::path login_home();
+void configure_stdio();
+int run(int argc, const char *const *argv);
+} // namespace ssho::export_host

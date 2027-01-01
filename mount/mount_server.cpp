@@ -1,30 +1,41 @@
+#include "byte_order.hpp"
+#include "export_platform.hpp"
+#include "export_request.hpp"
+#include "export_watch.hpp"
+#include "mount_protocol.hpp"
 #include "probes.hpp"
 #include "profile.hpp"
-#include "byte_order.hpp"
-#include "export_host.hpp"
-#include "export_packet.hpp"
-#include "export_platform.hpp"
-#include <format>
+#include "sfs.hpp"
+#include "sfs_codec.hpp"
+#include "snappy_frame.hpp"
+#include "ssh_channel_stream.hpp"
+#include "ssh_client.hpp"
+#include "stdio_stream.hpp"
+
+#include <boost/capy/cond.hpp>
 #include <boost/capy/ex/async_event.hpp>
 #include <boost/capy/ex/async_mutex.hpp>
 #include <boost/capy/ex/run.hpp>
 #include <boost/capy/ex/thread_pool.hpp>
-#include "export_watch.hpp"
-#include "sfs.hpp"
-#include "mount_link.hpp"
-#include "mount_protocol.hpp"
-#include "snappy_frame.hpp"
-#include "ssh_client.hpp"
+#include <boost/capy/io/any_read_stream.hpp>
+#include <boost/capy/io/any_write_stream.hpp>
+#include <boost/capy/io/read.hpp>
+#include <boost/capy/io/write.hpp>
 #include <cxxopts.hpp>
+
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cstring>
 #include <filesystem>
+#include <format>
 #include <iostream>
 #include <memory>
 #include <set>
 #include <stdexcept>
 #include <thread>
+#include <utility>
+
 #ifdef _WIN32
 #include "windows/registration_input.hpp"
 #endif
@@ -34,6 +45,133 @@ using namespace ssho;
 using namespace ssho::export_server;
 namespace msg = sfs::msg;
 using fio::file;
+
+// The session executor owns both directions, including reverse SSH.
+class export_link {
+    ssh_channel_stream *channel{};
+    opt<stdio_stream> pipes;
+    capy::any_read_stream input;
+    capy::any_write_stream output;
+    arr<char, 4096> buffer;
+    str_view pending;
+    capy::async_mutex writer;
+    bool announced{}, write_failed{};
+
+public:
+    csio::io_context &context;
+    export_link(csio::io_context &ctx, ssh_channel_stream &stream)
+        : channel(&stream), input(&stream), output(&stream), context(ctx) {}
+
+    explicit export_link(csio::io_context &ctx, bool input_only = false) : context(ctx) {
+        pipes.emplace(ctx, input_only);
+        input = capy::any_read_stream(&*pipes);
+        if (!input_only) output = capy::any_write_stream(&*pipes);
+    }
+
+    bool announce(str_view point) {
+        if (!channel || announced || point.empty() || point.size() > max_root ||
+            point.contains('\0') || point.find_first_of("\r\n") != point.npos)
+            return false;
+        std::cout << "ready " << point << std::endl;
+        announced = true;
+        return true;
+    }
+
+    task<bool> read(char *dest, usize size) {
+        // A single pipe read often holds the prefix and an entire request batch.
+        // Large WRITE bodies go directly into the caller's packet.
+        if (pending.empty() && size < buffer.size()) {
+            auto [ec, n] = co_await input.read_some(capy::mutable_buffer(buffer.data(), buffer.size()));
+            if (ec == capy::cond::eof && !n) co_return false;
+            if (ec || !n) throw std::ios_base::failure("Cannot read mount frame");
+            pending = {buffer.data(), n};
+        }
+        const auto copied = pending.copy(dest, size);
+        pending.remove_prefix(copied);
+        if (copied < size) {
+            auto [ec, n] = co_await capy::read(input, capy::mutable_buffer(dest + copied, size - copied));
+            if (ec || copied + n != size) throw std::ios_base::failure("Incomplete mount frame");
+        }
+        co_return true;
+    }
+
+    task<void> write(str_view data) {
+        auto [error] = co_await writer.lock();
+        if (error) throw std::system_error(error);
+        capy::async_mutex::lock_guard lock(&writer);
+        if (write_failed) throw std::ios_base::failure("Mount output closed");
+        // Never append another frame after a partial write, even during cancellation.
+        write_failed = true;
+        auto [ec, n] = co_await capy::write(output, capy::const_buffer(data.data(), data.size()));
+        if (ec || n != data.size()) throw std::ios_base::failure("Cannot write mount frame");
+        write_failed = false;
+    }
+
+    int finish() {
+        return channel ? channel->finish(announced ? 0 : 1) : 0;
+    }
+};
+
+[[noreturn]] void malformed(const char *) { throw failure{sfs::code::malformed}; }
+using input = sfs::reader<malformed>;
+
+void validate(const sfs::msg::setattr &change) {
+    const auto options = change.options, flags = change.flags;
+    const auto omit = options & (update::omit_access | update::omit_write);
+    const auto protection = options & (update::protect | update::unprotect);
+    if ((options & ~update::mask) || omit == (update::omit_access | update::omit_write) ||
+        (omit && !(flags & sfs::attr_times)) ||
+        ((options & update::shrink_only) && (flags != sfs::attr_size || protection)) ||
+        protection == (update::protect | update::unprotect) ||
+        (protection && (flags & sfs::attr_mode)))
+        throw failure{sfs::code::malformed};
+    if (flags & ~sfs::snapshot_fields) throw failure{sfs::code::unsupported};
+    if (change.size > INT64_MAX) throw failure{sfs::code::failure};
+}
+
+struct reply {
+    str data;
+    // Reserve the frame prefix so a reply takes one stream write under the lock.
+    static constexpr usize body = sfs::header_size;
+    reply(u8 type, u32 id, str storage = {}) : data(std::move(storage)) {
+        sfs::start_frame(data, type, id);
+    }
+    u8 type() const { return u8(data[sfs::prefix_size]); }
+    void set_count(u32 count) { store_uint(data.data() + body, count); }
+    void add(const auto &value) { sfs::encode(data, value); }
+    void attributes(u64 size, u32 mode, u32 atime, u32 mtime) {
+        add(sfs::snapshot_fields);
+        add(sfs::metadata{size, mode, atime, mtime});
+    }
+    u64 attributes(const fio::fd &f) {
+        auto st = f.stat();
+        attributes(st.size, st.mode, st.atime, st.mtime);
+        return st.size;
+    }
+    void compress() {
+        thread_local str encoded;
+        constexpr auto payload = body + sizeof(u32);
+        const auto length = load_uint<u32>(data.data() + body);
+        const auto bytes = str_view(data).substr(payload, length);
+        if (compress_payload(bytes, encoded, payload)) {
+            std::memcpy(encoded.data(), data.data(), body);
+            store_uint(encoded.data() + body, snappy_flag | u32(encoded.size() - payload));
+            encoded.append(data, payload + length); // Revision and optional EOF marker.
+            data.swap(encoded);
+        }
+    }
+
+    str_view frame() {
+        sfs::finish_frame(data);
+        return data;
+    }
+};
+
+reply status(u32 id, u32 code = sfs::code::ok) {
+    reply out(u8(sfs::result::status), id);
+    out.add(code);
+    return out;
+}
 
 constexpr u32 max_handles = 1024;
 constexpr u32 max_packet = sfs::max_frame;
