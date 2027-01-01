@@ -31,6 +31,16 @@ Treat qid.version as a change hint. Scope qid.path to the live attachment. Keep
 [cache budgets](../mount/mount_cache.hpp) shared across opens. Retain names only
 where lookup or invalidation needs them. Avoid a second full directory tree.
 
+## Next — tag admission
+
+[sfs::client](../mount/sfs_client.hpp) routes replies by tag. A flight still joins
+the whole batch. The session still reserves credits and serializes OPENAT.
+Follow the `TODO(tag admission)` sites in [mount_client](../mount/mount_client.cpp).
+Move admission to the executor before removing the session barrier. Return a credit
+on each terminal reply, preserve WATCH ownership and keep the writer free while
+waiting for capacity. Then overlap independent read-only opens and refill READs
+without waiting for the slowest response in each batch.
+
 ## Acceptance
 
 - Rename and replace a name while the original open still reads the original object.

@@ -8,7 +8,7 @@
 #include <boost/capy/when_all.hpp>
 #include <boost/capy/ex/async_waker.hpp>
 #include <boost/capy/ex/async_mutex.hpp>
-#include <bitset>
+#include <ankerl/unordered_dense.h>
 #include <functional>
 #include <mutex>
 #include <stdexcept>
@@ -74,11 +74,32 @@ template<class Stream> class client {
         u32 first;
         std::function<void(u32, response)> consume;
         usize left;
-        std::bitset<window> done{};
         capy::async_waker ready{};
         bool waiting{};
     };
+    // Executor-owned. Batches group writes and join callers, tags route replies.
+    // Keep one waiter per flight for failure and reader handoff.
     vec<flight *> active;
+    struct route {
+        flight *owner;
+        u32 index;
+    };
+    ankerl::unordered_dense::map<u32, route> pending;
+
+    struct registration {
+        client &peer;
+        flight &entry;
+        bool complete{};
+
+        ~registration() {
+            std::erase(peer.active, &entry);
+            if (complete) return;
+            // Cancellation invalidates borrowed buffers before the frame disappears.
+            for (u32 i = 0; i < entry.batch.size(); ++i)
+                peer.pending.erase(entry.first + i);
+            peer.fail();
+        }
+    };
 
     void fail() {
         if (failed) return;
@@ -157,14 +178,8 @@ template<class Stream> class client {
             if (failed) co_return {errors::protocol_error};
             // A different caller can time out while the body is in flight.
             // Resolve its callback only after the last suspension point.
-            flight *target = nullptr;
-            for (auto *f : active)
-                if (id - f->first < f->batch.size()) {
-                    target = f;
-                    break;
-                }
-            auto index = target ? id - target->first : 0;
-            if (!target || target->done[index]) {
+            auto found = pending.find(id);
+            if (found == pending.end()) {
                 auto it = streams.find(id);
                 if (it == streams.end() || (kind != result::chunk && kind != result::end && kind != result::status))
                     co_return {errors::protocol_error};
@@ -172,12 +187,16 @@ template<class Stream> class client {
                 if (kind != result::chunk) streams.erase(it);
                 continue;
             }
+            const auto [target, index] = found->second;
             if (!accepts(target->batch[index].code(), kind))
                 co_return {errors::protocol_error};
             target->consume(index, response{kind, body});
             if (kind != result::chunk) {
                 SSHO_PROBE(end, rpc, target->batch[index].code(), id, length + 4);
-                target->done.set(index);
+                // WATCH acknowledgement transfers subsequent frames to streams.
+                // TODO: return one admission credit here and refill queued READs.
+                // Never resume a waiter until its borrowed response has been consumed.
+                pending.erase(id);
                 if (!--target->left && target->waiting) target->ready.wake();
             }
         }
@@ -186,7 +205,7 @@ template<class Stream> class client {
     }
 
 public:
-    explicit client(Stream &s) : stream(s) {}
+    explicit client(Stream &s) : stream(s) { pending.reserve(window); }
 
     // Acknowledgement completes the opening batch. The retained handler owns
     // its captures until END, independently of the original request buffer.
@@ -214,18 +233,12 @@ public:
         }
         flight self{batch, next, std::move(consume), batch.size()};
         next += u32(batch.size());
-        // Remove the borrowed flight before the coroutine frame can disappear,
-        // including when a consumer throws or a sibling cancels the exchange.
+        // Publish every route before send can suspend. The reader may already
+        // be running for another exchange or a long-lived WATCH.
         active.push_back(&self);
-        struct registration {
-            client &peer;
-            flight &entry;
-            bool complete{};
-            ~registration() {
-                std::erase(peer.active, &entry);
-                if (!complete) peer.fail();
-            }
-        } registered{*this, self};
+        registration registered{*this, self};
+        for (u32 i = 0; i < batch.size(); ++i)
+            pending.emplace(self.first + i, route{&self, i});
         if (serial || batch.size() == 1) {
             auto [sent] = co_await send(batch, self.first);
             if (sent) co_return {sent};

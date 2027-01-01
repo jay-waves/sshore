@@ -279,6 +279,9 @@ struct mount_client::state {
 
     bool over_ssh() const noexcept { return std::holds_alternative<ssh_link>(transport); }
 
+    // TODO(tag admission): move the window to sfs::client. Suspend on credits
+    // before taking the writer lock. Keep blocking waits at the kernel adapter
+    // boundary only. Mutation barriers must still drain conflicting operations.
     // The session lease serializes admissions. Only its holder can wait for
     // capacity. Returning credits must never require that lease.
     struct reservation {
@@ -894,6 +897,9 @@ int mount_client::open(str_view path, file &out, int flags, unsigned mode, attrs
     const auto expiry = steady_clock::now() + read_lease;
     if (preload) access |= sfs::prefetch;
     auto target = impl->locate(path);
+    // TODO(tag admission): let independent read-only OPENATs overlap after
+    // detaching WATCH and pending_close from shared state. Publish cache results
+    // under the lease only if the attachment and generation are still current.
     msg::openat req{target.base, id, access, mode, target.path, preload ? impl->pending_close : 0};
     if (preload) impl->pending_close = 0;
     int rc = impl->call(std::move(subscription), std::move(req), [&](u32, response &r) {
@@ -1131,6 +1137,9 @@ auto mount_client::state::transfer_window(file_id file, u64 offset, span<Byte> d
         sent += n;
         if (queue.pending()) break;
     }
+    // TODO(tag admission): refill READs as individual tags finish. Keep offsets
+    // stable across refills and drain speculative replies after EOF or failure.
+    // Only the contiguous prefix may reach the caller or the read cache.
     arr<int, sfs::window> lengths{};
     arr<bool, sfs::window> ends{};
     int failure{};
