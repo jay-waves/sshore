@@ -123,6 +123,9 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     for (u32 i = 0; i < blocks; ++i)
         batch.push_back(read_at(handle, i * transfer_block, transfer_block));
     batch.emplace_back(msg::getattr{handle});
+    // Insert a fresh binding while the disk pool still borrows the original.
+    batch.emplace_back(msg::openat{root, 99, sfs::read, 0, "moved"});
+    batch.emplace_back(msg::clunk{99});
     batch.emplace_back(msg::setattr{.base = handle,
                                     .flags = attr_size, .size = 37});
     batch.emplace_back(msg::clunk{handle});
@@ -131,9 +134,9 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
         if (index < blocks) {
             check(r.kind == sfs::result::data && r.string() == str(transfer_block, char(index)));
             if (index == blocks - 1) check(r.number<u8>() == 1);
-        } else if (index == blocks) {
+        } else if (index == blocks || index == blocks + 1) {
             check(r.kind == sfs::result::attrs && r.attributes().size == blocks * transfer_block);
-        } else if (index == blocks + 2) {
+        } else if (index == blocks + 2 || index == blocks + 4) {
             return status(r);
         } else {
             check(r.kind == sfs::result::attrs);

@@ -122,8 +122,7 @@ struct context {
     mount_client &remote;
     metadata_pool pool{remote};
     struct opened {
-        str path;
-        std::mutex init;
+        str virtual_path;
         mount_client::file handle;
         arc<mount_client::file> metadata;
         bool directory{}, writable{}, append_only{};
@@ -160,8 +159,8 @@ struct context {
                 return status(rc);
             if (int rc = file->metadata->stat(info))
                 return status(rc);
-        } else if (!info.directory && (create || write || (remote.read_write() &&
-            (r.access & (FILE_READ_DATA | FILE_WRITE_ATTRIBUTES))))) {
+        } else if (!info.directory && (create || write || (r.access & FILE_READ_DATA) ||
+                                       (remote.read_write() && (r.access & FILE_WRITE_ATTRIBUTES)))) {
             int flags = write ? (r.access & FILE_READ_DATA ? O_RDWR : O_WRONLY) : O_RDONLY;
             if (file->append_only)
                 flags |= O_APPEND;
@@ -170,7 +169,14 @@ struct context {
             if (int rc = remote.open(path, file->handle, flags, 0666, &info))
                 return status(rc);
         } else {
-            file->path = std::move(path);
+            // Virtual ancestors and the drive list have no backing directory.
+            int rc = remote.walk(path, file->handle);
+            if (rc == -EOPNOTSUPP && info.directory)
+                file->virtual_path = std::move(path);
+            else if (rc)
+                return status(rc);
+            else if (file->handle.id().path != info.id.path)
+                return STATUS_OBJECT_NAME_NOT_FOUND;
         }
         r.info = describe(info, remote.read_write());
         *slot = file.release();
@@ -217,7 +223,7 @@ struct context {
     NTSTATUS refresh(request &r, opened &file) {
         attrs info{};
         auto &handle = file.metadata ? *file.metadata : file.handle;
-        int rc = handle ? handle.stat(info) : remote.stat(file.path, info);
+        int rc = handle ? handle.stat(info) : remote.stat(file.virtual_path, info);
         if (!rc)
             r.info = describe(info, remote.read_write());
         return status(rc);
@@ -260,20 +266,12 @@ struct context {
                 return STATUS_MEDIA_WRITE_PROTECTED;
             if (!file->directory)
                 return STATUS_SUCCESS;
-            return status(remote.check_empty(path_of(r.name)));
+            return status(file->handle ? file->handle.check_empty() : remote.check_empty(file->virtual_path));
         }
-        if (r.op == op::SetBasic && r.name && !*r.name) {
-            if (!file->handle)
-                return STATUS_FILE_DELETED;
-            r.name = nullptr;
-        }
-        if (r.name && r.op != op::List && !file->metadata && !file->handle)
-            file->path = path_of(r.name);
         if (r.op == op::SetBasic) {
             if (!remote.read_write())
                 return STATUS_MEDIA_WRITE_PROTECTED;
-            if (!file->directory && !file->handle)
-                return STATUS_ACCESS_DENIED;
+            if (!file->handle) return STATUS_ACCESS_DENIED;
             attribute_update change{};
             if (!file->directory && r.attributes != INVALID_FILE_ATTRIBUTES)
                 change.read_only = (r.attributes & FILE_ATTRIBUTE_READONLY) != 0;
@@ -289,9 +287,7 @@ struct context {
             if (!convert(r.offset, change.atime) || !convert(r.writeTime, change.mtime))
                 return STATUS_INVALID_PARAMETER;
             attrs info{};
-            int rc = file->handle ? file->handle.setattr(change, &info)
-                                  : remote.setattr(file->path, change, &info);
-            if (rc)
+            if (int rc = file->handle.setattr(change, &info))
                 return status(rc);
             r.info = describe(info, true);
             return STATUS_SUCCESS;
@@ -312,17 +308,10 @@ struct context {
             return status(owned->handle.close());
         }
         if (r.op == op::read) {
-            if (file->metadata)
-                return STATUS_ACCESS_DENIED;
             if (file->directory)
                 return STATUS_FILE_IS_A_DIRECTORY;
-            {
-                std::lock_guard guard(file->init);
-                if (!file->handle) {
-                    if (int rc = remote.open(file->path, file->handle))
-                        return status(rc);
-                }
-            }
+            if (!file->handle)
+                return STATUS_ACCESS_DENIED;
             int n = file->handle.read(r.offset, static_cast<char *>(r.buffer), r.length);
             if (n < 0)
                 return status(n);
@@ -330,7 +319,7 @@ struct context {
             return !n && r.length ? STATUS_END_OF_FILE : STATUS_SUCCESS;
         }
         if (r.op == op::List) {
-            auto items = remote.list(path_of(r.name));
+            auto items = file->handle ? file->handle.list() : remote.list(file->virtual_path);
             if (!items) return status(items.error());
             auto dir = static_cast<PVOID *>(r.buffer);
             wchar_t buffer[255];

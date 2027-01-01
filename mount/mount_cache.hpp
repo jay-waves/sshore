@@ -4,6 +4,7 @@
 #include "mount_types.hpp"
 #include <algorithm>
 #include <span>
+#include <stop_token>
 #include <ankerl/unordered_dense.h>
 #include <chrono>
 #include <list>
@@ -121,11 +122,12 @@ class read_cache {
 };
 
 // The session lease protects one LRU. Index keys borrow stable list storage.
-// A negative LSTAT has no info. FSTAT keys live only until the handle closes.
+// A qid path identifies an inode only within one attachment. Version is a hint.
+using inode_key = std::pair<u64, u64>; // attachment fid, qid.path
 class metadata_cache {
     struct node {
         str path;
-        u64 handle;
+        inode_key key;
         opt<attrs> info;
         directory_snapshot entries;
         steady_clock::time_point expires;
@@ -134,15 +136,15 @@ class metadata_cache {
     using nodes = std::list<node>;
     nodes recent;
     ankerl::unordered_dense::map<std::string_view, nodes::iterator> paths, directories;
-    ankerl::unordered_dense::map<u64, nodes::iterator> handles;
+    ankerl::unordered_dense::map<inode_key, nodes::iterator> inodes;
     size_t bytes{}, count{};
 
     void erase(nodes::iterator item) {
         if (item->entries) {
             count -= item->entries->size();
             directories.erase(item->path);
-        } else if (item->handle)
-            handles.erase(item->handle);
+        } else if (item->key.first)
+            inodes.erase(item->key);
         else
             paths.erase(item->path);
         bytes -= item->bytes;
@@ -163,7 +165,7 @@ class metadata_cache {
         return &*item;
     }
 
-    void insert(std::string_view path, u64 handle, opt<attrs> info,
+    void insert(std::string_view path, inode_key key, opt<attrs> info,
                 directory_snapshot entries, steady_clock::time_point now, bool speculative = false) {
         if (path.size() > 4096)
             return;
@@ -180,23 +182,23 @@ class metadata_cache {
             if (cost > byte_limit)
                 return;
             count += entries->size();
-        } else if (handle)
-            forget(handle);
+        } else if (key.first)
+            forget(key);
         else if (auto it = paths.find(path); it != paths.end())
             erase(it->second);
 
         bytes += cost;
-        recent.push_front({str(path), handle, info, entries, expiry, cost});
+        recent.push_front({str(path), key, info, entries, expiry, cost});
         auto item = recent.begin();
         if (speculative)
             recent.splice(recent.end(), recent, item);
         if (entries)
             directories.emplace(item->path, item);
-        else if (handle)
-            handles.emplace(handle, item);
+        else if (key.first)
+            inodes.emplace(key, item);
         else
             paths.emplace(item->path, item);
-        while (paths.size() + handles.size() > capacity || directories.size() > 128 ||
+        while (paths.size() + inodes.size() > capacity || directories.size() > 128 ||
                count > entry_limit || bytes > byte_limit)
             erase(std::prev(recent.end()));
     }
@@ -210,7 +212,7 @@ class metadata_cache {
     void invalidate(str_view dir, bool include_parent = true) {
         for (auto it = recent.begin(); it != recent.end();) {
             auto item = it++;
-            if (dir.empty() || (!item->handle &&
+            if (dir.empty() || ((item->entries || !item->key.first) &&
                 (mount_subtree(dir, item->path) ||
                  (include_parent && item->entries && item->path == mount_parent(dir)))))
                 erase(item);
@@ -224,31 +226,104 @@ class metadata_cache {
 
     void remember(std::string_view path, opt<attrs> info,
                   steady_clock::time_point now = steady_clock::now()) {
-        insert(path, 0, info, {}, now);
+        insert(path, {}, info, {}, now);
     }
 
-    directory_snapshot list(std::string_view path, steady_clock::time_point now = steady_clock::now(), bool promote = true) {
+    directory_snapshot list(std::string_view path, steady_clock::time_point now = steady_clock::now(),
+                            bool promote = true, inode_key key = {}) {
         auto item = lookup(directories, path, now, promote);
-        return item ? item->entries : nullptr;
+        return item && item->key == key ? item->entries : nullptr;
     }
 
     void remember_list(std::string_view path, directory_snapshot items,
-                       steady_clock::time_point now = steady_clock::now(), bool speculative = false) {
-        insert(path, 0, {}, std::move(items), now, speculative);
+                       steady_clock::time_point now = steady_clock::now(), bool speculative = false,
+                       inode_key key = {}) {
+        insert(path, key, {}, std::move(items), now, speculative);
     }
 
-    const attrs *file(u64 handle) {
-        auto item = lookup(handles, handle, steady_clock::now());
+    const attrs *inode(inode_key key) {
+        auto item = lookup(inodes, key, steady_clock::now());
         return item ? &*item->info : nullptr;
     }
 
-    void remember_file(u64 handle, attrs info) {
-        insert({}, handle, info, {}, steady_clock::now());
+    void remember_inode(inode_key key, attrs info) {
+        insert({}, key, info, {}, steady_clock::now());
     }
 
-    void forget(u64 handle) {
-        if (auto it = handles.find(handle); it != handles.end())
+    void forget(inode_key key) {
+        if (auto it = inodes.find(key); it != inodes.end())
             erase(it->second);
+    }
+};
+// The session work mutex protects selection and dequeue. No I/O runs here.
+class directory_prefetch {
+    static constexpr usize limit = 10;
+    static constexpr auto lifetime = std::chrono::days(30);
+    hash_map<u64, std::chrono::sys_seconds> visits;
+    str parent;
+    steady_clock::time_point scheduled{};
+    std::stop_source batch;
+    vec<str> pending;
+
+    static auto now() {
+        return std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+    }
+
+public:
+    bool empty() const { return pending.empty(); }
+    void cancel() { batch.request_stop(); }
+    std::pair<str, std::stop_token> take() {
+        auto path = std::move(pending.back());
+        pending.pop_back();
+        return {std::move(path), batch.get_token()};
+    }
+
+    void schedule(const str &path, const listing &items) {
+        const auto start = steady_clock::now();
+        if (parent == path && start - scheduled < std::chrono::seconds(5))
+            return;
+        batch.request_stop();
+        batch = std::stop_source{};
+        pending.clear();
+        parent = path;
+        scheduled = start;
+        const auto time = now();
+        const ankerl::unordered_dense::hash<str> hash{};
+        if (path != "/")
+            visits[hash(path)] = time;
+
+        // Large directories speculate only on previously visited children.
+        struct candidate {
+            std::chrono::sys_seconds last;
+            str name;
+        };
+        vec<candidate> best;
+        const auto prefix = path.ends_with('/') ? path : path + '/';
+        usize visible{};
+        for (const auto &[name, info] : items) {
+            if (!info.directory || info.symlink || name.starts_with('.'))
+                continue;
+            auto child = prefix + name;
+            if (!valid_export_path(child))
+                continue;
+            ++visible;
+            auto it = visits.find(hash(child));
+            std::chrono::sys_seconds last{};
+            if (it != visits.end() && it->second > time - lifetime)
+                last = it->second;
+            if (visible > limit && last == std::chrono::sys_seconds{})
+                continue;
+            candidate next{last, std::move(child)};
+            auto pos = std::ranges::lower_bound(best, next, [](const candidate &a, const candidate &b) {
+                return a.last != b.last ? a.last > b.last : a.name < b.name;
+            });
+            best.insert(pos, std::move(next));
+            if (best.size() > limit)
+                best.pop_back();
+        }
+        for (auto it = best.rbegin(); it != best.rend(); ++it)
+            if (visible <= limit || it->last != std::chrono::sys_seconds{})
+                pending.push_back(std::move(it->name));
     }
 };
 } // namespace ssho

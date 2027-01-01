@@ -6,59 +6,16 @@
 #include <boost/capy/io/read.hpp>
 #include <boost/capy/io/write.hpp>
 #include <boost/capy/when_all.hpp>
+#include <boost/capy/ex/async_event.hpp>
 #include <boost/capy/ex/async_waker.hpp>
 #include <boost/capy/ex/async_mutex.hpp>
 #include <ankerl/unordered_dense.h>
+#include <algorithm>
 #include <functional>
 #include <mutex>
 #include <stdexcept>
 
 namespace ssho::sfs {
-// Replies borrow the receive buffer only for the duration of the callback.
-[[noreturn]] inline void invalid_reply(const char *why) { throw std::runtime_error(why); }
-
-struct response : reader<invalid_reply> {
-    result kind;
-    response(result kind, str_view body) : reader{body}, kind(kind) {}
-
-    metadata attributes() {
-        return read<metadata>();
-    }
-};
-
-class request {
-    str bytes;
-public:
-    template<class T> requires requires { T::opcode; }
-    request(const T &message) {
-        const auto size = header_size + wire_size(message);
-        if (size > max_frame + prefix_size) throw std::length_error("shoreFS request too large");
-        bytes.reserve(size);
-        start_frame(bytes, u8(T::opcode));
-        encode(bytes, message);
-    }
-    u32 tag() const { return load_uint<u32>(bytes.data() + prefix_size + 1); }
-    op code() const { return op(u8(bytes[prefix_size])); }
-    usize size() const { return bytes.size(); }
-    str_view frame(u32 id) {
-        finish_frame(bytes, id);
-        return bytes;
-    }
-};
-
-inline request negotiate(bool watch = false, bool compress = true, bool leases = false) {
-    return msg::version{protocol, max_frame, u8(u8(watch) | (compress ? 2 : 0) | (leases ? 4 : 0))};
-}
-
-inline request read_at(u64 handle, u64 offset, u32 length) {
-    if (length > transfer_block) throw std::length_error("mount read too large");
-    return msg::read{handle, offset, length};
-}
-inline request write_at(u64 handle, u64 offset, str_view data, bool compressed = false) {
-    if (data.size() > transfer_block) throw std::length_error("mount write too large");
-    return msg::write{handle, offset, {data, compressed}};
-}
-
 // The executor owns the channel. Each caller retains its batch until its last reply.
 // Run send and receive concurrently so a full pipe cannot deadlock a batch.
 template<class Stream> class client {
@@ -68,6 +25,7 @@ template<class Stream> class client {
     u32 next{first_tag};
     bool started{}, receiving{}, failed{};
     capy::async_mutex writer;
+    capy::async_event capacity;
 
     struct flight {
         std::span<request> batch;
@@ -104,22 +62,45 @@ template<class Stream> class client {
     void fail() {
         if (failed) return;
         failed = true;
+        capacity.set();
         stream.cancel();
         for (auto *f : active) if (f->waiting) f->ready.wake();
     }
 
-    task<results<>> send(std::span<request> batch, u32 first) {
-        auto [error] = co_await writer.lock();
-        if (error) co_return {error};
-        std::lock_guard lock(writer, std::adopt_lock);
-        if (failed) co_return {errors::io_error};
-        for (auto &item : batch) {
-            SSHO_PROBE(begin, rpc, item.code(), first, item.size());
-            auto bytes = item.frame(first++);
-            auto [ec, n] = co_await capy::write(stream, capy::const_buffer(bytes.data(), bytes.size()));
-            if (ec || n != bytes.size()) {
-                fail();
-                co_return {ec ? ec : errors::io_error};
+    task<results<>> send(flight &self, usize depth) {
+        // Leave a slot for metadata under bulk load. The executor is the sole
+        // owner of pending. Never hold the writer while waiting for replies.
+        const usize limit = depth < window ? window - 1 : window;
+        for (usize i = 0; i < self.batch.size();) {
+            auto available = [&]() -> usize {
+                const auto outstanding = self.left - (self.batch.size() - i);
+                if (pending.size() >= limit || outstanding >= depth) return 0;
+                return std::min(limit - pending.size(), depth - outstanding);
+            };
+            while (!failed && !available()) {
+                capacity.clear();
+                auto [ec] = co_await capacity.wait();
+                if (ec) co_return {ec};
+            }
+            if (failed) co_return {errors::io_error};
+            auto [error] = co_await writer.lock();
+            if (error) co_return {error};
+            std::lock_guard lock(writer, std::adopt_lock);
+            if (failed) co_return {errors::io_error};
+            const auto end = std::min(self.batch.size(), i + available());
+            // Register the entire admitted slice before the first write suspends.
+            for (auto j = i; j < end; ++j)
+                pending.emplace(self.first + u32(j), route{&self, u32(j)});
+            for (; i < end; ++i) {
+                auto &item = self.batch[i];
+                const auto tag = self.first + u32(i);
+                SSHO_PROBE(begin, rpc, item.code(), tag, item.size());
+                auto bytes = item.frame(tag);
+                auto [ec, n] = co_await capy::write(stream, capy::const_buffer(bytes.data(), bytes.size()));
+                if (ec || n != bytes.size()) {
+                    fail();
+                    co_return {ec ? ec : errors::io_error};
+                }
             }
         }
         co_return {error_code{}};
@@ -194,9 +175,9 @@ template<class Stream> class client {
             if (kind != result::chunk) {
                 SSHO_PROBE(end, rpc, target->batch[index].code(), id, length + 4);
                 // WATCH acknowledgement transfers subsequent frames to streams.
-                // TODO: return one admission credit here and refill queued READs.
                 // Never resume a waiter until its borrowed response has been consumed.
                 pending.erase(id);
+                capacity.set();
                 if (!--target->left && target->waiting) target->ready.wake();
             }
         }
@@ -206,6 +187,8 @@ template<class Stream> class client {
 
 public:
     explicit client(Stream &s) : stream(s) { pending.reserve(window); }
+
+    void cancel() { fail(); }
 
     // Acknowledgement completes the opening batch. The retained handler owns
     // its captures until END, independently of the original request buffer.
@@ -219,8 +202,9 @@ public:
         co_return co_await receive(reader);
     }
 
-    task<results<>> exchange(std::span<request> batch, auto consume, bool serial = false) {
-        if (failed || batch.empty() || batch.size() > window)
+    task<results<>> exchange(std::span<request> batch, auto consume, bool serial = false,
+                             usize depth = window) {
+        if (failed || batch.empty() || batch.size() > window || !depth || depth > window)
             co_return {errors::invalid_argument};
         for (const auto &item : batch) {
             if (item.size() > max_frame + prefix_size || (item.code() == op::version) == started)
@@ -233,20 +217,16 @@ public:
         }
         flight self{batch, next, std::move(consume), batch.size()};
         next += u32(batch.size());
-        // Publish every route before send can suspend. The reader may already
-        // be running for another exchange or a long-lived WATCH.
         active.push_back(&self);
         registration registered{*this, self};
-        for (u32 i = 0; i < batch.size(); ++i)
-            pending.emplace(self.first + i, route{&self, i});
         if (serial || batch.size() == 1) {
-            auto [sent] = co_await send(batch, self.first);
+            auto [sent] = co_await send(self, window);
             if (sent) co_return {sent};
             auto [received] = co_await receive(self);
             if (received) co_return {received};
         } else {
             auto [ec, sent, received] = co_await capy::when_all(
-                send(batch, self.first), receive(self));
+                send(self, depth), receive(self));
             if (ec) co_return {ec};
         }
         registered.complete = true;

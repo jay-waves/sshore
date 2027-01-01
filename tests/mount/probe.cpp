@@ -124,6 +124,20 @@ static void check_volume(mount_client &remote) {
 static void check_directory(mount_client &remote) {
     if (remote.mkdir("/sub", 0700))
         throw std::runtime_error("cannot create subdirectory");
+    mount_client::file dir, child, alias, other;
+    if (remote.walk("/sub", dir) || remote.rename("/sub", "/moved", false) ||
+        remote.mkdir("/sub", 0700) || remote.mkdir({dir, "nested"}, 0700) ||
+        remote.open({dir, "child"}, child, O_CREAT | O_EXCL | O_RDWR, 0600) ||
+        child.write(0, "old", 3) != 3 || remote.walk({dir, "child"}, alias) ||
+        !child.same_object(alias) || remote.walk("/sub", other) || dir.same_object(other))
+        throw std::runtime_error("relative operations lost directory or qid identity");
+    auto pinned = dir.list();
+    if (!pinned || (*pinned)->size() != 2 || other.check_empty() ||
+        remote.rename({dir, "child"}, {other, "renamed"}, false) || remote.remove({dir, "nested"}, true) ||
+        dir.check_empty() || alias.close() || child.close() ||
+        remote.remove({other, "renamed"}, false) || dir.close() || other.close() ||
+        remote.remove("/moved", true))
+        throw std::runtime_error("directory fid followed a reused name");
     create_file(remote, "/数据", "abc");
     auto items = remote.list("/");
     if (!items || (*items)->size() != 2 ||
@@ -424,6 +438,20 @@ int serve_mount(mount_client &remote, mount_lifetime &lifetime) {
         root.erase(2, 1);
     }
     const auto document = root + "/document";
+    if (fixture == "parallel-open") {
+        attrs info{};
+        // Establish WATCH first. Renewals remain ordered with their dependent operation.
+        if (remote.stat(document, info)) throw std::runtime_error("cannot warm parent watch");
+        mount_client::file a, b;
+        auto first = std::async(std::launch::async, [&] { return remote.open(document, a); });
+        int second = remote.open(root + "/other", b);
+        if (first.get() || second) throw std::runtime_error("parallel OPENAT failed");
+        char data[5];
+        if (a.read(0, data, 5) != 5 || str_view(data, 5) != "aaaaa")
+            throw std::runtime_error("misdirected OPENAT");
+        expect_data(b, "other");
+        return a.close();
+    }
     if (fixture == "parallel-probe") {
         mount_client::file file{};
         if (remote.open(document.c_str(), file)) throw std::runtime_error("parallel open failed");

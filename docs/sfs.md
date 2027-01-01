@@ -17,25 +17,18 @@ leases that identity from its account daemon and passes stdin and stdout directl
 Closing the control pipe interrupts pending I/O.
 Once mounted, MOUNTED announces the local path on the same stream.
 
-## Header dependencies
+## Implementation boundaries
 
-The FUSE and WinFsp adapters use [mount_client.hpp](../mount/mount_client.hpp) and
-[mount_types.hpp](../mount/mount_types.hpp). The client owns a private
-[session state](../mount/mount_client.cpp). Its prefetch workers stop before the caches,
-scheduler and connection are destroyed.
-
-```text
-mount_client.hpp → mount_types.hpp → types.hpp
-
-mount_client.cpp → mount_cache.hpp, sfs_client.hpp → sfs_codec.hpp → sfs.hpp
-mount_server.cpp → sfs_session.hpp → sfs_codec.hpp
-sfs_session.hpp → fid_table.hpp → export_tree.hpp → export_platform.hpp → export_fs.hpp → fio.hpp
-export_request.hpp → sfs.hpp, file_types.hpp
-```
-
-The client keeps its queue, transport, watches, prefetch and transfer windows in one
-implementation. The [SSH client interface](../common/ssh_client.hpp) uses forward
-declarations for the channel, executor context and CLI parser.
+- [mount_client](../mount/mount_client.cpp) owns file references, namespace operations,
+  cache policy and foreground admission. Its workers stop before RPC shutdown.
+- [mount_loop](../mount/mount_loop.cpp) owns the client connection, submission,
+  deadlines, cancellation and idle WATCH listener. Both endpoints use the buffered
+  input adapter in [mount_io](../mount/mount_io.hpp).
+- [sfs_client](../mount/sfs_client.hpp) multiplexes tags on a stream.
+  [sfs_codec](../mount/sfs_codec.hpp) builds and decodes messages using [sfs](../mount/sfs.hpp).
+- [export_main](../mount/export_main.cpp) starts the exporter.
+  [mount_server](../mount/mount_server.cpp) schedules work and dispatches frames.
+  [sfs_session](../mount/sfs_session.hpp) applies operations to the export tree and fid table.
 
 ## Serving requests
 
@@ -128,13 +121,14 @@ reads RPC data. Lease closure cancels outstanding I/O even during the handshake.
 
 ### Admission and reply routing
 
-The [session queue](../mount/mount_client.cpp) picks the next filesystem caller.
-Only the lease holder can reserve space in the [64-request window](../mount/sfs.hpp).
-On writable SSH mounts, reads and stat calls reserve one slot per request and release the
-lease while waiting. Mutations, close, pipe exchanges and read-only sessions reserve the
-whole window. This drains previous work and prevents later reads from overtaking a mutation.
-The caller returns its slots **before** reacquiring the lease. A caller already holding that
-lease may be waiting for those same slots. The runner never waits for either resource.
+The [client](../mount/mount_client.cpp) releases its state lock during independent
+direct SSH reads, attribute queries and read opens. It rechecks cache state on return.
+The [loop](../mount/mount_loop.cpp) drains shared exchanges for mutations, close,
+WATCH setup and pipe traffic. Only calling threads wait on this barrier.
+
+The stream owns [64 tags](../mount/sfs.hpp) worth of in-flight capacity. A terminal
+reply releases one slot. A streaming reply keeps its slot through the final frame.
+Depth-limited reads leave one slot for other requests and refill as replies arrive.
 
 The [RPC client](../mount/sfs_client.hpp) serializes writes and lets one reader route
 replies by ID. Each batch owns a single-waiter notification. Completing another batch wakes
@@ -176,10 +170,11 @@ A new revision invalidates all windows. Grants expire 10 ms from request start.
 
 Exporters sharing a Linux network namespace or Windows logon session coordinate
 by file identity through an abstract Unix socket or named event. One exporter
-can grant read leases. A competing writer signals revocation and delays mutation
-acknowledgement by one lease interval. Revocation lasts until the owner closes
-its handles. External writers, separate hosts and read-only mounts do not join
-this protocol. There is no write-back or distributed exclusive write lease.
+can grant read leases. A competing writer signals revocation and acknowledges
+the mutation without waiting for outstanding grants to expire. Other sessions may
+reuse older bytes until expiry. Revocation lasts until the owner closes its handles.
+External writers, separate hosts and read-only mounts do not join this protocol.
+There is no write-back or distributed exclusive write lease.
 
 In both modes, consecutive reads of at least 4 KiB on the same handle can double
 the request size up to one 256 KiB transfer block. A writable stream that consumes a full prefetch

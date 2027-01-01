@@ -40,8 +40,10 @@ Small sequential reads on the default mount can grow to 256 KiB per request.
 Only the next contiguous read on that handle can consume the remaining bytes.
 Writes and truncations through this mount discard pending read-ahead on all handles.
 Other clients and server-side writers can change bytes already in flight or prefetched.
-The 10 ms read lease starts before sending OPEN or READ. Reopening or reading back at
-an earlier offset goes to the server. Writes still wait for the exporter to reply.
+Writable mounts use weak consistency. A read grant expires 10 ms from request start.
+Another exporter can acknowledge a write while granted bytes are still readable.
+This interval bounds reuse of those bytes only. Reads spanning blocks have no snapshot.
+Writes wait for a reply. Use explicit sync for durability.
 
 ## Reverse mounts
 
@@ -54,12 +56,12 @@ after a stop request, the service terminates it.
 
 ## Request scheduling during bulk transfers
 
-The [session queue](../mount/mount_client.cpp) prioritizes up to 32 interactive calls
-before a waiting bulk call. One event loop owns wolfSSH. On direct writable mounts, independent READ and
-attribute lookups can share up to 64 in-flight requests. Mutations drain earlier reads. A bulk read or write
-starts at 2 MiB and can grow to 16 MiB over SSH. Reverse pipes cap batches at 2 MiB.
-When an interactive call passes queued bulk work, the next read budget drops to 128 KiB.
-Full batches double the budget again as contention clears.
+The [RPC loop](../mount/mount_loop.cpp) owns the connection. Direct SSH reads, attribute
+queries and independent read opens can overlap on both mount modes. A WATCH prefix,
+mutation or close requires exclusive access. Reverse pipe exchanges stay serialized.
+The [tag router](../mount/sfs_client.hpp) admits up to 64 requests and replenishes capacity
+on terminal replies. Bulk transfers adapt between 2 and 16 MiB over SSH and use at most
+2 MiB on reverse pipes.
 The [Linux adapter](../mount/linux/client.cpp) and
 [Windows adapter](../mount/windows/client.cpp) share the same request engine.
 
@@ -80,7 +82,8 @@ read completes. Neither platform needs a timer for idle subscriptions.
 
 Each bulk READ holds one of eight slots through the last byte of its reply. Disk workers
 read and compress blocks. Only one bulk writer at a time can enter the shared output queue,
-so lookups and notifications can pass the rest of a batch. Mutations and close wait for
+so lookups and notifications can pass the rest of a batch. Independent read opens,
+WALK and GETATTR can pass pending disk reads. Mutations and close wait for
 earlier reads. Small reads, metadata operations and filesystem writes still run synchronously
 on the session executor and can delay other work on slow storage.
 
@@ -90,6 +93,7 @@ See [mount verification](../BUILD.md#mount-verification) for real filesystem tes
 ## Change notification and teardown
 
 Read-only attributes expire after one second and directory listings after five seconds.
+An opened directory checks its attachment and qid before reusing a named snapshot.
 WinFsp shares up to 64 read-only attribute handles for five seconds. Active references
 keep their original file identity after eviction.
 

@@ -148,6 +148,30 @@ func TestWindowsMount(t *testing.T) {
 		}
 	})
 
+	t.Run("read-only open pins the file before first read", func(t *testing.T) {
+		source := t.TempDir()
+		path := filepath.Join(source, "before")
+		if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		mount := startWindowsMount(t, source, "~", true)
+		file, err := os.Open(filepath.Join(mount.destination, "before"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		if err := os.Rename(path, filepath.Join(source, "after")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("replaced"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 8)
+		if _, err := file.ReadAt(buf, 0); err != nil || string(buf) != "original" {
+			t.Fatalf("first read after path reuse: %q, %v", buf, err)
+		}
+	})
+
 	t.Run("attribute handle survives pool expiry and path reuse", func(t *testing.T) {
 		source := t.TempDir()
 		before := filepath.Join(source, "before")

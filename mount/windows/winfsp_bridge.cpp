@@ -22,7 +22,6 @@ using volume_info = FSP_FSCTL_VOLUME_INFO;
 
 struct node {
     std::wstring name;
-    UINT64 generation = 0;
     size_t refs = 0;
     std::mutex update;
 };
@@ -30,7 +29,6 @@ struct node {
 struct file {
     std::shared_ptr<node> node;
     std::shared_mutex io;
-    UINT64 generation = 0;
     file *next, **link;
     PVOID directory;
     PVOID client = nullptr;
@@ -58,7 +56,6 @@ struct mount {
         }
         ++node->refs;
         file->node = node;
-        file->generation = node->generation;
         file->link = &files;
         file->next = files;
         if (files)
@@ -82,7 +79,6 @@ struct mount {
             auto item = nodes.extract(it);
             item.key().replace(0, source.size(), target);
             item.mapped()->name = item.key();
-            ++item.mapped()->generation;
             nodes.insert(std::move(item));
         };
         move(nodes.find(source));
@@ -158,25 +154,16 @@ NTSTATUS call(fs *fs, request &r, info *info = nullptr) {
         }
         return status;
     }
-    std::shared_lock path(m.names);
     if (r.op == op::read) {
         std::shared_lock guard(file.io);
         return dispatch(m.client, r);
     }
     std::unique_lock guard(file.io);
-    if (r.op == op::List || r.op == op::CanDelete) {
-        r.name = node.name.data();
+    if (r.op == op::List || r.op == op::CanDelete)
         return dispatch(m.client, r);
-    }
-    if (node.name.empty() && r.op == op::SetBasic)
-        r.name = node.name.data(); // A detached directory no longer has a safe SETSTAT path.
-    // Only send paths when a handle needs to refresh its RPC cache key.
-    if (!node.name.empty() && file.generation != node.generation)
-        r.name = node.name.data();
     std::lock_guard update(node.update);
     auto status = dispatch(m.client, r);
     if (NT_SUCCESS(status) && info) {
-        file.generation = node.generation;
         describe(r.info, *info);
     }
     return status;

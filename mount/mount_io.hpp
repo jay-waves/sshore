@@ -8,6 +8,29 @@
 namespace ssho {
 bool stream_stopped();
 
+// Small headers share a read. Large payloads bypass the lookahead buffer.
+template<class Source, usize Size>
+struct buffered_input {
+    Source &source;
+    arr<char, Size> bytes{};
+    str_view pending{};
+
+    task<results<usize>> read_some(const auto &buffers) {
+        capy::mutable_buffer dest(*capy::buffer_sequence_begin(buffers));
+        if (!dest.size()) co_return {error_code{}, 0};
+        if (pending.empty()) {
+            if (dest.size() >= Size) co_return co_await source.read_some(dest);
+            auto [ec, n] = co_await source.read_some(capy::mutable_buffer(bytes.data(), Size));
+            if (ec) co_return {ec, 0};
+            if (!n) co_return {errors::io_error, 0};
+            pending = {bytes.data(), n};
+        }
+        auto n = pending.copy(static_cast<char *>(dest.data()), dest.size());
+        pending.remove_prefix(n);
+        co_return {error_code{}, n};
+    }
+};
+
 class mount_pipes {
     bool scopes_;
     bool closed_{};

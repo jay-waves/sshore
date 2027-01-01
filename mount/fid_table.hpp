@@ -32,7 +32,8 @@ class fid_table {
         const selected_root *scope;
         std::variant<node, open_file> object;
     };
-    // Only the stream owner changes bindings, between concurrent read groups.
+    // Executor-only lookup. Bulk readers borrow stable element references
+    // across insertions. Drain them before CLUNK, revoke or piggyback close.
     hash_map<sfs::fid, binding> refs;
 
     binding &find(sfs::fid id) {

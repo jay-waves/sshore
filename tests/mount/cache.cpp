@@ -94,9 +94,9 @@ TEST_CASE("mount-cache: invalidation respects subtree boundaries") {
     cache.invalidate("/");
     REQUIRE_FALSE(cache.find("/src2/file"));
     REQUIRE_FALSE(cache.list("/src2"));
-    cache.remember_file(1, attrs{});
+    cache.remember_inode({1, 0}, attrs{});
     cache.invalidate({});
-    CHECK_FALSE(cache.file(1));
+    CHECK_FALSE(cache.inode({1, 0}));
 }
 
 TEST_CASE("mount-cache: LRU eviction and metadata expiry") {
@@ -149,11 +149,13 @@ TEST_CASE("mount-cache: speculative listings yield to foreground listings") {
     CHECK(cache.list("/other", now));
 }
 
-TEST_CASE("mount-cache: handle identity and close") {
-    metadata_cache directories;
-    directories.remember_file(1, attrs{42, 0, false});
-    REQUIRE(directories.file(1));
-    REQUIRE_FALSE(directories.file(2));
-    directories.forget(1);
-    REQUIRE_FALSE(directories.file(1));
+TEST_CASE("mount-cache: qid paths are scoped to an attachment") {
+    metadata_cache cache;
+    cache.remember_inode({1, 0}, attrs{42, 0, false});
+    REQUIRE(cache.inode({1, 0}));
+    REQUIRE_FALSE(cache.inode({2, 0}));
+    cache.remember_inode({2, 0}, attrs{12, 0, false});
+    cache.forget({1, 0});
+    REQUIRE_FALSE(cache.inode({1, 0}));
+    REQUIRE(cache.inode({2, 0})->filesize == 12);
 }

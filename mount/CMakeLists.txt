@@ -9,7 +9,7 @@ else()
 endif()
 
 add_library(ssho-mount-core STATIC
-    mount_client.cpp ${mount_io}/mount_io.cpp snappy_frame.cpp)
+    mount_client.cpp mount_loop.cpp ${mount_io}/mount_io.cpp snappy_frame.cpp)
 target_include_directories(ssho-mount-core PUBLIC . PRIVATE ${mount_io})
 target_link_libraries(ssho-mount-core PUBLIC ssho-transport
     PRIVATE Boost::pfr unordered_dense::unordered_dense snappy crc32c)
@@ -24,7 +24,7 @@ target_include_directories(ssho-mount PRIVATE ${mount_io})
 target_link_libraries(ssho-mount PRIVATE ssho-mount-entry)
 
 add_executable(ssho-export
-    mount_server.cpp snappy_frame.cpp
+    export_main.cpp mount_server.cpp snappy_frame.cpp
     ${mount_platform}/export.cpp
     ${mount_platform}/fio.cpp
     ${mount_platform}/export_fs.cpp)

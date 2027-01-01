@@ -202,6 +202,31 @@ TEST_CASE("shoreFS hands off the reader across concurrent calls") {
     CHECK(stream.canceled == (expected != 3));
 }
 
+TEST_CASE("shoreFS refills a read slot before the oldest reply arrives") {
+    csio::io_context context{1};
+    fragmented stream;
+    sfs::client peer(stream);
+    auto offer = sfs::negotiate();
+    stream.reply(sfs::result::negotiated, sfs::first_tag);
+    REQUIRE(run(context, peer.exchange({&offer, 1}, [](u32, sfs::response) {})) == 0);
+
+    arr batch{sfs::read_at(1, 0, 1), sfs::read_at(1, 1, 1), sfs::read_at(1, 2, 1)};
+    const auto frame = batch.front().size();
+    stream.reply_after = stream.output.size() + 2 * frame;
+    for (auto index : {1u, 2u, 0u})
+        stream.reply(sfs::result::status, sfs::first_tag + 1 + index);
+    vec<u32> order;
+    auto consume = [&](u32 i, sfs::response) {
+        if (order.empty()) {
+            CHECK(stream.output.size() == stream.reply_after);
+            stream.reply_after += frame;
+        }
+        order.push_back(i);
+    };
+    CHECK(run(context, peer.exchange(batch, consume, false, 2)) == 0);
+    CHECK(order == vec<u32>{1, 2, 0});
+}
+
 TEST_CASE("shoreFS routes interleaved streams until each end or error") {
     csio::io_context context{1};
     fragmented stream;

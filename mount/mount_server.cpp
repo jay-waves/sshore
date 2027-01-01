@@ -1,15 +1,14 @@
+#include "mount_server.hpp"
+#include "mount_io.hpp"
 #include "byte_order.hpp"
 #include "sfs_session.hpp"
-#include <boost/corosio/delay.hpp>
 #include "export_watch.hpp"
 #include "mount_protocol.hpp"
 #include "probes.hpp"
-#include "profile.hpp"
 #include "sfs.hpp"
 #include "sfs_codec.hpp"
 #include "snappy_frame.hpp"
 #include "ssh_channel_stream.hpp"
-#include "ssh_client.hpp"
 #include "stdio_stream.hpp"
 
 #include <boost/capy/cond.hpp>
@@ -21,13 +20,11 @@
 #include <boost/capy/io/any_write_stream.hpp>
 #include <boost/capy/io/read.hpp>
 #include <boost/capy/io/write.hpp>
-#include <cxxopts.hpp>
 
 #include <algorithm>
 #include <bit>
 #include <cstring>
 #include <filesystem>
-#include <format>
 #include <functional>
 #include <mutex>
 #include <iostream>
@@ -36,10 +33,6 @@
 #include <thread>
 #include <type_traits>
 #include <utility>
-
-#ifdef _WIN32
-#include "windows/registration_input.hpp"
-#endif
 
 namespace {
 using namespace ssho;
@@ -51,8 +44,7 @@ class export_link {
     opt<stdio_stream> pipes;
     capy::any_read_stream input;
     capy::any_write_stream output;
-    arr<char, 4096> buffer;
-    str_view pending;
+    buffered_input<capy::any_read_stream, 4096> buffered{input};
     capy::async_mutex writer;
     bool announced{}, write_failed{};
 
@@ -76,20 +68,9 @@ public:
     }
 
     task<bool> read(char *dest, usize size) {
-        // A single pipe read often holds the prefix and an entire request batch.
-        // Large WRITE bodies go directly into the caller's packet.
-        if (pending.empty() && size < buffer.size()) {
-            auto [ec, n] = co_await input.read_some(capy::mutable_buffer(buffer.data(), buffer.size()));
-            if (ec == capy::cond::eof && !n) co_return false;
-            if (ec || !n) throw std::ios_base::failure("Cannot read mount frame");
-            pending = {buffer.data(), n};
-        }
-        const auto copied = pending.copy(dest, size);
-        pending.remove_prefix(copied);
-        if (copied < size) {
-            auto [ec, n] = co_await capy::read(input, capy::mutable_buffer(dest + copied, size - copied));
-            if (ec || copied + n != size) throw std::ios_base::failure("Incomplete mount frame");
-        }
+        auto [ec, n] = co_await capy::read(buffered, capy::mutable_buffer(dest, size));
+        if (ec == capy::cond::eof && !n) co_return false;
+        if (ec || n != size) throw std::ios_base::failure("Incomplete mount frame");
         co_return true;
     }
 
@@ -137,9 +118,9 @@ struct rpc_server {
                       ec == std::errc::permission_denied ? code::denied : code::failure);
     }
 
-    reply read_reply(msg::read request, str storage = {}) {
+    reply read_reply(open_file &file, msg::read request, str storage = {}) {
         return respond([&] {
-            auto out = service.read(request, std::move(storage));
+            auto out = service.read(file, request, std::move(storage));
             if (snappy && out.type() == u8(sfs::result::data)) out.compress();
             return out;
         });
@@ -271,17 +252,17 @@ struct rpc_server {
     usize active{};
     capy::async_event progress;
 
-    task<reply> disk_read(msg::read request, str storage) {
-        co_return read_reply(request, std::move(storage));
+    task<reply> disk_read(open_file &file, msg::read request, str storage) {
+        co_return read_reply(file, request, std::move(storage));
     }
 
-    task<void> bulk(msg::read request, u32 id) {
+    task<void> bulk(open_file &file, msg::read request, u32 id) {
         str storage;
         if (!buffers.empty()) {
             storage = std::move(buffers.back());
             buffers.pop_back();
         }
-        auto out = co_await capy::run(disk->get_executor())(disk_read(request, std::move(storage)));
+        auto out = co_await capy::run(disk->get_executor())(disk_read(file, request, std::move(storage)));
         // At most one bulk writer can queue at the shared output. A lookup
         // or notification can then pass the rest of a completed read batch.
         auto [ec] = co_await bulk_writer.lock();
@@ -414,26 +395,37 @@ struct rpc_server {
                 SSHO_PROBE(end, exporter, op, id, ack.data.size());
                 continue;
             }
-            // Bulk reads own their arguments. No packet views escape to the disk pool.
-            opt<msg::read> request;
-            if (code == sfs::op::read && in.body.size() == sfs::wire_size(msg::read{})) {
-                request = in.decode<msg::read>();
-                if (request->length > 4096) {
-                    if (active == slots) co_await drain(slots - 1);
-                    if (!disk) disk.emplace(std::clamp<unsigned>(std::thread::hardware_concurrency(), 2, slots));
-                    launch(bulk(*request, id), true);
-                    continue;
-                }
-            }
-            // Mutations wait for every earlier reader.
-            if (code != sfs::op::read && code != sfs::op::getattr && active)
-                co_await drain();
             reply_stream stream;
-            auto out = request ? read_reply(*request) : respond([&] { return dispatch(code, id, in, stream); });
-            if (std::exchange(service.wait_for_lease, false)) {
-                auto [ec] = co_await csio::delay(read_lease);
-                if (ec) throw std::system_error(ec);
+            opt<reply> result;
+            try {
+                if (code == sfs::op::read) {
+                    auto request = in.decode<msg::read>();
+                    // Resolve on the executor. Map insertion preserves references.
+                    // Any operation that can erase a binding must drain first.
+                    auto &file = service.fids.file_for(request.handle);
+                    if (request.length > 4096) {
+                        if (active == slots) co_await drain(slots - 1);
+                        if (!disk) disk.emplace(std::clamp<unsigned>(std::thread::hardware_concurrency(), 2, slots));
+                        launch(bulk(file, request, id), true);
+                        continue;
+                    }
+                    result = read_reply(file, request);
+                } else if (code == sfs::op::openat) {
+                    auto request = in.decode<msg::openat>();
+                    if (active && (request.needs_write() || request.release)) co_await drain();
+                    result = respond([&] {
+                        service.authorize(request);
+                        return service.openat(request);
+                    });
+                } else {
+                    if (active && code != sfs::op::getattr && code != sfs::op::walk)
+                        co_await drain();
+                    result = respond([&] { return dispatch(code, id, in, stream); });
+                }
+            } catch (failure e) {
+                result = status(e.code);
             }
+            auto &out = *result;
             [[maybe_unused]] usize sent{};
             for (;;) {
                 co_await link.write(out.frame(id));
@@ -485,87 +477,13 @@ task<void> register_mount(export_link &peer) {
 }
 } // namespace
 
-int ssho::export_host::run(int argc, const char *const *argv) try {
-    cxxopts::Options options("ssho-export", "Export a directory over SSH or stdio");
-    options.add_options()("h,help", "Show help")
-        ("root", "Local export directory", cxxopts::value<str>())
-        ("read-only", "Disable writes and deletion")
-        ("exclude-mount-tree", "Hide mount and management directories")
-        ("cwd", "Initial relative directory", cxxopts::value<str>())
-        ("managed", "Stop when the daemon closes stdin");
-    options.parse_positional({"root"});
-    add_ssh_options(options);
-    auto args = options.parse(argc, argv);
-    if (args.count("help")) {
-        std::cout << options.help() << '\n';
-        return 0;
-    }
-    if (!args.unmatched().empty() || (argc > 1 && !args.count("root")))
-        throw std::invalid_argument("Expected a local export root");
-    const bool reverse = args.count("ssh-host");
-    constexpr str_view stream_options[] = {"root", "read-only", "exclude-mount-tree", "cwd"};
-    for (const auto &arg : args.arguments()) {
-        if (args.count(arg.key()) > 1 && arg.key() != "host-key-sha256")
-            throw std::invalid_argument(std::format("Duplicate --{}", arg.key()));
-        if (!reverse && !std::ranges::contains(stream_options, arg.key()))
-            throw std::invalid_argument(std::format("Unexpected stream option --{}", arg.key()));
-    }
-    worker_profile summary("ssho-export");
-    bool read_only = args["read-only"].as<bool>();
-    bool exclude_tree = args["exclude-mount-tree"].as<bool>();
-    fs::path cwd;
-    if (args.count("cwd")) {
-        try {
-            cwd = relative_path(args["cwd"].as<str>());
-        } catch (failure) {
-            throw std::invalid_argument("Invalid working directory");
-        }
-    }
-    if (cwd == ".")
-        cwd.clear();
-    if (exclude_tree && !cwd.empty())
-        throw std::invalid_argument("Filtered exports require the root working directory");
-    configure_stdio();
-    std::ios::sync_with_stdio(false);
-    std::cin.tie(nullptr);
-    std::cout.exceptions(std::ios::badbit | std::ios::failbit);
-    if (argc == 1) {
-        csio::io_context context{1};
-        export_link stream(context);
-        sfs_session service;
-        return rpc_server(stream, service).run(rpc_server::source::direct);
-    }
-    auto name = args["root"].as<str>();
-    if (name.empty())
-        throw std::invalid_argument("Empty export root");
-    fs::path path(std::u8string_view(reinterpret_cast<const char8_t *>(name.data()), name.size()));
-    auto root = fio::dir::open(path);
-    if (!cwd.empty())
-        fio::open_dir(root, cwd);
-    if (!reverse) {
-        csio::io_context context{1};
-        export_link stream(context);
-        sfs_session service{std::move(root), read_only, std::move(cwd), exclude_tree};
-        return rpc_server(stream, service).run();
-    }
-    ssh_options client;
-    parse_ssh(client, args);
-    client.reconnect = false;
-    initialize_network();
-    const bool managed = args["managed"].as<bool>();
-#ifdef _WIN32
-    opt<windows::registration_input> startup;
-    if (managed) startup.emplace();
-#endif
-    return with_ssh(client, managed ? "ssho dial --stdio" : "ssho-mount", [&](auto &context, auto &channel, bool &) {
-        export_link peer(context, channel);
-        sfs_session service{std::move(root), read_only, std::move(cwd), exclude_tree};
+int ssho::export_server::serve_export(csio::io_context &context, sfs_session &service,
+                                       ssh_channel_stream *reverse, bool managed) {
+    if (reverse) {
+        export_link peer(context, *reverse);
         return rpc_server(peer, service).run(rpc_server::source::reverse, managed);
-    });
-} catch (failure) {
-    std::cerr << "Malformed RPC request\n";
-    return 1;
-} catch (const std::exception &e) {
-    std::cerr << e.what() << '\n';
-    return 1;
+    }
+    export_link stream(context);
+    return rpc_server(stream, service).run(service.tree.local ? rpc_server::source::local
+                                                             : rpc_server::source::direct);
 }

@@ -20,18 +20,29 @@ class mount_client {
     void initialize(str_view name, str_view key);
 
 public:
+    using list_result = expected<directory_snapshot, int>;
+
     // The session outlives its files. Explicit close reports CLUNK errors.
     class file {
         friend class mount_client;
+        friend struct state;
         state *impl{};
-        u64 handle{};
+        u64 handle{}, scope{};
+        qid identity{};
 
     public:
         file() = default;
         file(file &&) noexcept;
         ~file();
         explicit operator bool() const { return handle != 0; }
+        qid id() const { return identity; }
+        bool same_object(const file &other) const {
+            return handle && other.handle && impl == other.impl && scope == other.scope &&
+                   identity.path == other.identity.path;
+        }
         int stat(attrs &);
+        list_result list();
+        int check_empty();
         int setattr(attribute_update, attrs *updated = nullptr);
         int read(u64, char *, size_t);
         int write(u64, const char *, size_t);
@@ -40,7 +51,17 @@ public:
         int close();
     };
 
-    using list_result = expected<directory_snapshot, int>;
+    // Borrowed for one namespace operation. A relative name never goes
+    // through the attachment prefix router.
+    struct name {
+        const file *dir{};
+        str_view path;
+        name(str_view path) : path(path) {}
+        name(const str &path) : path(path) {}
+        name(const char *path) : path(path) {}
+        name(const file &dir, str_view path) : dir(&dir), path(path) {}
+    };
+
     ~mount_client();
     mount_client(mount_loop &, ssh_channel_stream &, const str &, bool writable, str_view scope);
     explicit mount_client(mount_loop &);
@@ -61,13 +82,13 @@ public:
     void stop_prefetch();
     u64 metadata_epoch();
     int check_empty(const str &);
-    int walk(str_view, file &);
-    int open(str_view, file &, int flags = 0, unsigned mode = 0, attrs *opened = nullptr);
+    int walk(name, file &);
+    int open(name, file &, int flags = 0, unsigned mode = 0, attrs *opened = nullptr);
     expected<bool, int> match_sha256(const str &, const arr<u8, 32> &);
     int space(filesystem_space &);
-    int mkdir(const char *, unsigned);
-    int remove(const char *, bool directory);
-    int rename(const char *, const char *, bool replace);
+    int mkdir(name, unsigned);
+    int remove(name, bool directory);
+    int rename(name, name, bool replace);
     int setattr(str_view, attribute_update, attrs *updated = nullptr);
 };
 struct mount_lifetime {

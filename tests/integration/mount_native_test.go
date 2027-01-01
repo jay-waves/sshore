@@ -38,7 +38,7 @@ const (
 )
 
 type nativeReadHandler struct {
-	pairReads                                                     bool
+	pairOp                                                        byte
 	replaceRoot                                                   string
 	cutWrite                                                      bool
 	writes                                                        atomic.Int32
@@ -114,12 +114,6 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 			rejected = h.verifyUpdates && filepath.Base(name) == "rejected"
 		case rpcRead:
 			h.reads.Add(1)
-			// The first caller cannot finish until a second independent
-			// request arrives. Forward them in reverse request-ID order.
-			if h.pairReads && held == nil {
-				held = bytes.Clone(frame)
-				continue
-			}
 		case rpcClunk:
 			h.closes.Add(1)
 		case rpcWrite:
@@ -150,10 +144,16 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 				}
 			}
 		}
+		// Hold the first request until an independent caller submits the second.
+		// Forward in reverse tag order so a serial client cannot pass this probe.
+		if h.pairOp != 0 && frame[4] == h.pairOp && held == nil {
+			held = bytes.Clone(frame)
+			continue
+		}
 		if _, err := dst.Write(frame); err != nil {
 			return err
 		}
-		if held != nil && frame[4] == rpcRead {
+		if held != nil && frame[4] == h.pairOp {
 			if _, err := dst.Write(held); err != nil {
 				return err
 			}
@@ -168,9 +168,18 @@ func TestNativeMountConcurrentReads(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "document"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, handler := runNativeProbe(t, root, "parallel-probe", false)
-	if handler.reads.Load() != 2 {
-		t.Fatalf("expected two concurrent reads, got %d", handler.reads.Load())
+	if err := os.WriteFile(filepath.Join(root, "other"), []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, readOnly := range []bool{false, true} {
+		_, handler := runNativeProbe(t, root, "parallel-probe", readOnly)
+		if handler.reads.Load() != 2 {
+			t.Fatalf("readOnly=%t: expected two concurrent reads, got %d", readOnly, handler.reads.Load())
+		}
+		_, handler = runNativeProbe(t, root, "parallel-open", readOnly)
+		if handler.opens.Load() != 2 {
+			t.Fatalf("readOnly=%t: expected two concurrent opens, got %d", readOnly, handler.opens.Load())
+		}
 	}
 }
 
@@ -384,7 +393,12 @@ func runNativeProbe(t *testing.T, root, fixture string, readOnly bool) ([]byte, 
 		t.Fatal(err)
 	}
 	handler := &nativeReadHandler{home: mountTestRemotePath(root), verifyUpdates: fixture == "write-probe", cutWrite: fixture == "reconnect-probe" && !readOnly}
-	handler.pairReads = fixture == "parallel-probe"
+	switch fixture {
+	case "parallel-probe":
+		handler.pairOp = rpcRead
+	case "parallel-open":
+		handler.pairOp = rpcOpenAt
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	cmd, wait := nativeMountCommand(t, ctx, probe, "~", fixture, readOnly, handler)

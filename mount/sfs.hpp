@@ -38,7 +38,7 @@ struct attached { qid id; u8 writable, features; str_view host, platform, home, 
     SESSION(attach, 104, attached, attached, false, fid root; u8 writable; str_view name;) \
     SESSION(flush, 108, status, status, false, u32 oldtag;) \
     RPC(walk, 110, walked, walked, false, fid base, newfid; str_view path;) \
-    RPC(openat, 12, attrs, attrs, flags & sfs::write, fid base, newfid; u32 flags, mode; \
+    SESSION(openat, 12, attrs, attrs, flags & sfs::write, fid base, newfid; u32 flags, mode; \
         str_view path; fid release{};) \
     SESSION(read, 116, data, data, false, fid handle; u64 offset; u32 length;) \
     RPC(write, 118, status, status, true, fid handle; u64 offset; block data;) \

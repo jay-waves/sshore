@@ -133,14 +133,8 @@ struct sfs_session {
     bool leases{};
     u64 revision{1};
 
-    // Delay the acknowledgement of a contending mutation until outstanding
-    // read grants expire. The transport schedules the timer on its executor.
-    bool wait_for_lease{};
-    void mutate(const fio::read_claim &claim) {
-        ++revision;
-        wait_for_lease = !claim.owned();
-    }
-
+    // TODO: optional exclusive writes require admission across exporters,
+    // including previously opened fids. Read grants only bound cached reuse.
     sfs_session() = default;
     sfs_session(fio::dir root, bool ro, fs::path initial, bool exclude)
         : tree(std::move(root), ro, std::move(initial), exclude) {}
@@ -176,7 +170,7 @@ struct sfs_session {
                                       : fio::open_file(loc.base, loc.name, rights, create, (request.mode & 0200) != 0);
         auto claim = tree.read_only ? nullptr : fids.claim_for(f);
         if (flags & sfs::truncate) {
-            mutate(*claim);
+            ++revision;
             f.resize(0);
         }
         reply out(sfs::result::attrs);
@@ -238,19 +232,20 @@ struct sfs_session {
     // mutation and the returned snapshot refer to the same opened object.
     fio::metadata setattr(const msg::setattr &request) {
         const auto change = attributes_of(request);
-        auto apply = [&](const fio::file &f, const auto &claim) {
-            if (change.size) mutate(*claim);
+        auto apply = [&](const fio::file &f) {
+            if (change.size) ++revision;
             f.setattr(change);
             return f.stat();
         };
         if (request.path.empty() && fids.is_open(request.base)) {
             auto &item = fids.file_for(request.base);
-            return apply(item.f, item.claim);
+            return apply(item.f);
         }
         auto mode = change.size ? fio::access::resize : fio::access::attributes;
         auto loc = request.path.empty() ? fids.resolve(request.base, {}) : fids.entry(request.base, request.path);
         auto f = request.path.empty() ? fio::reopen(loc.base, mode) : fio::open_file(loc.base, loc.name, mode);
-        return apply(f, change.size ? fids.claim_for(f) : nullptr);
+        if (change.size) fids.claim_for(f); // Signal a competing grant holder.
+        return apply(f);
     }
 
     fio::metadata mkdir(msg::mkdir request) {
@@ -286,10 +281,9 @@ struct sfs_session {
 
     void clunk(msg::clunk request) { fids.clunk(request.handle); }
 
-    reply read(msg::read request, str storage) {
-        auto [handle, offset, length] = request;
-        auto &item = fids.file_for(handle);
-        auto len = std::min(length, transfer_block);
+    reply read(open_file &item, msg::read request, str storage) const {
+        const auto offset = request.offset;
+        auto len = std::min(request.length, transfer_block);
         reply out(sfs::result::data, std::move(storage));
         constexpr auto payload = reply::body + sizeof(u32);
         // Read straight into the reply without zeroing the transfer block first.
@@ -319,7 +313,7 @@ struct sfs_session {
 
     void write(msg::write request) {
         auto &item = fids.file_for(request.handle);
-        mutate(*item.claim);
+        ++revision;
         item.f.write(request.offset, request.data.bytes);
     }
 

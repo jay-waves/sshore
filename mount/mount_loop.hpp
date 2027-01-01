@@ -5,15 +5,25 @@
 #include <boost/capy/cond.hpp>
 #include <chrono>
 #include <cstdio>
+#include <functional>
+#include <mutex>
+#include <span>
 #include <thread>
 #include <utility>
 
 namespace ssho {
 
+class ssh_channel_stream;
+namespace sfs {
+class request;
+struct response;
+}
+
 // One Corosio runner per mounted session. Filesystem callbacks submit RPCs
 // from other threads. The monitor waits on this same executor.
 class mount_loop {
 public:
+    class rpc;
     enum class mode { rpc, scopes };
     csio::io_context &context;
     mount_pipes pipes;
@@ -49,5 +59,23 @@ public:
         guard_.reset();
         // runner_ joins before the descriptors are destroyed.
     }
+};
+
+// The loop owns transport execution. A mounted session owns one RPC lifetime.
+// Only filesystem caller threads may wait for completion or a mutation barrier.
+class mount_loop::rpc {
+    struct impl;
+    box<impl> link;
+
+public:
+    explicit rpc(mount_loop &);
+    rpc(mount_loop &, ssh_channel_stream &);
+    ~rpc();
+    bool over_ssh() const;
+    bool connected() const;
+    bool exchange(std::span<sfs::request>, std::function<void(u32, sfs::response)>,
+                  usize depth, std::unique_lock<std::mutex> *shared);
+    void listen();
+    void retain(u32 tag, std::function<void(sfs::response)>);
 };
 } // namespace ssho
